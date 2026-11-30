@@ -147,24 +147,27 @@ export function SimplifiedEntryCopy({
             ? workspaceComposePath
             : undefined;
     const images = end?.finish?.images ?? [];
-    if (builds && end && composePath) {
+    const composeArtifactDefinitionId = release.composeArtifactDefinitionId;
+    if (builds && end && (composePath || composeArtifactDefinitionId)) {
       const selectedImages = release.imageIds ?? (release.imageId ? [release.imageId] : []);
       for (const image of images) {
         if (
           (images.length !== 1 && !selectedImages.includes(image.id)) ||
-          image.composePath === composePath
+          (composeArtifactDefinitionId
+            ? image.composeArtifactDefinitionId === composeArtifactDefinitionId
+            : image.composePath === composePath)
         )
           continue;
         changes.push({
           id: end.id + ':compose:' + image.id,
-          title: '构建结束归档 Compose · ' + (image.name || image.id) + ' · ' + composePath,
-          overwrite: Boolean(image.composePath),
+          title: '构建结束归档 Compose · ' + (image.name || image.id),
+          overwrite: Boolean(image.composePath || image.composeArtifactDefinitionId),
           apply: (node) => ({
             ...node,
             finish: {
               ...node.finish,
               images: node.finish?.images?.map((item) =>
-                item.id === image.id ? { ...item, composePath } : item,
+                item.id === image.id ? { ...item, composePath, composeArtifactDefinitionId } : item,
               ),
             },
           }),

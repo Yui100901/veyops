@@ -8,7 +8,6 @@ import {
   projectEntries,
   projectEntryPath,
   projectResourcePath,
-  projectResources,
   type readProjectWorkspace,
 } from './pages/projects/project-workspace-route';
 import { workspaceBackLink } from './workspace-navigation';
@@ -35,19 +34,20 @@ export function projectBreadcrumbs(
   const list = workspaceBackLink(workspace);
   const crumbs: Crumb[] = [
     { label: '项目发布', href: list.label === '项目发布' ? list.path : '/projects' },
-    { label: projectName, href: projectEntryPath(id, 'resources', workspace) },
+    { label: projectName, href: projectEntryPath(id, 'graph', workspace) },
     {
       label: projectEntries[entry],
-      href: projectEntryPath(id, entry, entry === 'resources' ? workspace : scope),
+      href: projectEntryPath(id, entry, scope),
     },
   ];
 
-  if (entry === 'resources' && location.resource) {
+  if (location.resource) {
     const resource = location.resource;
-    crumbs.push({
-      label: resource === 'environments' ? '环境' : projectResources[resource],
-      href: projectResourcePath(id, { ...workspace, resource }),
-    });
+    if (resource === 'environments')
+      crumbs.push({
+        label: '历史环境',
+        href: projectResourcePath(id, { ...workspace, resource }),
+      });
     const item =
       resource === 'services'
         ? project?.services.find(({ id }) => id === serviceId)?.name

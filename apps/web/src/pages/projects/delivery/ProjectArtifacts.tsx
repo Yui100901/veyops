@@ -295,9 +295,8 @@ function ProjectArtifactCatalog({
   function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const serviceId = String(form.get('serviceId') ?? '');
     const kind = String(form.get('kind') ?? '');
-    navigate(artifactPath(project.id, { ...scope, serviceId, kind }));
+    navigate(artifactPath(project.id, { ...scope, kind }));
   }
 
   return (
@@ -335,7 +334,6 @@ function ProjectArtifactCatalog({
             key={editing === 'new' ? editing : editing.id}
             project={project}
             definition={editing === 'new' ? undefined : editing}
-            initialServiceIds={scope.serviceId ? [scope.serviceId] : undefined}
             onSaved={() => setEditing(undefined)}
             onCancel={() => setEditing(undefined)}
           />
@@ -346,12 +344,6 @@ function ProjectArtifactCatalog({
         onSubmit={apply}
         key={JSON.stringify([scope.serviceId, scope.kind])}
       >
-        <SelectFilter
-          label="服务"
-          name="serviceId"
-          value={scope.serviceId}
-          options={[...project.services, ...(project.archivedServices ?? [])]}
-        />
         <SelectFilter
           label="类型"
           name="kind"
@@ -380,7 +372,7 @@ function ProjectArtifactCatalog({
               <tr>
                 <th>产物名称</th>
                 <th>类型</th>
-                <th>关联服务</th>
+                <th>相对路径</th>
                 <th>操作</th>
               </tr>
             </thead>
@@ -402,7 +394,7 @@ function ProjectArtifactCatalog({
                   </td>
                   <td>{artifactKindLabel(item.kind)}</td>
                   <td>
-                    <ArtifactOwnership project={project} definition={item} />
+                    <code className="artifact-object-name">{item.relativePath ?? '—'}</code>
                   </td>
                   <td>
                     <div className="heading-actions">
@@ -503,7 +495,10 @@ function ProjectArtifactList({
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     const values = Object.fromEntries(
-      [...filters, 'commit'].map((key) => [key, String(fields.get(key) ?? '').trim()]),
+      [...filters.filter((key) => key !== 'serviceId'), 'commit'].map((key) => [
+        key,
+        String(fields.get(key) ?? '').trim(),
+      ]),
     );
     navigate(artifactPath(project.id, { ...scope, ...values, cursor: undefined }));
   }
@@ -535,18 +530,13 @@ function ProjectArtifactList({
       {definition && (
         <div className="artifact-catalog-summary">
           <span>{artifactKindLabel(definition.kind)}</span>
+          {definition.relativePath && <code>{definition.relativePath}</code>}
           <ArtifactOwnership project={project} definition={definition} />
           {definition.description && <span>{definition.description}</span>}
         </div>
       )}
       <ErrorBanner error={definitions.error} retry={definitions.reload} />
       <form className="delivery-filters artifact-filters" onSubmit={apply} key={query.toString()}>
-        <SelectFilter
-          label="服务"
-          name="serviceId"
-          value={scope.serviceId}
-          options={[...project.services, ...(project.archivedServices ?? [])]}
-        />
         <SelectFilter
           label="变量集合"
           name="environmentSetId"
@@ -872,6 +862,14 @@ function Details({
               </dd>
             </div>
           )}
+          {artifactDefinition?.relativePath && (
+            <div>
+              <dt>定义路径</dt>
+              <dd>
+                <code>{artifactDefinition.relativePath}</code>
+              </dd>
+            </div>
+          )}
           <div>
             <dt>生产节点</dt>
             <dd>
@@ -1003,6 +1001,21 @@ function Details({
                       <small className="cell-detail mono" title={instanceId}>
                         实例 {instanceId.slice(0, 8)}
                       </small>
+                      {item.composeTemplate?.artifactId && (
+                        <a
+                          className="text-link cell-detail"
+                          href={
+                            '#' +
+                            artifactPath(project.id, {
+                              origin: scope.origin,
+                              originQuery: scope.originQuery,
+                              recordId: item.composeTemplate.artifactId,
+                            })
+                          }
+                        >
+                          查看关联的 Compose 文件版本
+                        </a>
+                      )}
                     </td>
                     <td>
                       <ArtifactStatus artifact={item} />

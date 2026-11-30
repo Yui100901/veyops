@@ -11,6 +11,7 @@ export interface ArtifactDefinition {
   projectId: string;
   name: string;
   kind: ArtifactKind;
+  relativePath?: string | null;
   description?: string | null;
   serviceIds: string[];
   createdAt: number;
@@ -26,6 +27,10 @@ export const artifactDefinitionKinds: readonly ArtifactKind[] = [
 const changed = 'veyops:artifact-definitions-changed';
 const definitionPath = (projectId: string) =>
   '/projects/' + encodeURIComponent(projectId) + '/artifact-definitions';
+
+export function notifyProjectArtifactDefinitionsChanged(projectId: string) {
+  window.dispatchEvent(new CustomEvent(changed, { detail: projectId }));
+}
 
 export function useProjectArtifactDefinitions(projectId: string, enabled = true) {
   const path = enabled ? definitionPath(projectId) : null;
@@ -54,8 +59,7 @@ export function ArtifactDefinitionForm({
   definition,
   kinds = artifactDefinitionKinds,
   defaultKind,
-  initialServiceIds,
-  requiredServiceId,
+  composeOnly,
   onSaved,
   onCancel,
 }: {
@@ -63,8 +67,7 @@ export function ArtifactDefinitionForm({
   definition?: ArtifactDefinition;
   kinds?: readonly ArtifactKind[];
   defaultKind?: ArtifactKind;
-  initialServiceIds?: string[];
-  requiredServiceId?: string;
+  composeOnly?: boolean;
   onSaved: (definition: ArtifactDefinition) => void;
   onCancel: () => void;
 }) {
@@ -73,9 +76,8 @@ export function ArtifactDefinitionForm({
     definition?.kind ?? (defaultKind && kinds.includes(defaultKind) ? defaultKind : kinds[0]!),
   );
   const [description, setDescription] = useState(definition?.description ?? '');
-  const [serviceIds, setServiceIds] = useState(
-    definition?.serviceIds ??
-      (initialServiceIds ?? []).filter((id) => project.services.some((item) => item.id === id)),
+  const [relativePath, setRelativePath] = useState(
+    definition?.relativePath ?? (kind === 'DIRECTORY' ? '.' : ''),
   );
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -83,14 +85,6 @@ export function ArtifactDefinitionForm({
   const firstInput = useRef<HTMLInputElement>(null);
   useEffect(() => firstInput.current?.focus(), []);
   const path = definitionPath(project.id);
-  const currentServices = [
-    ...project.services,
-    ...(project.archivedServices ?? []).filter(
-      ({ id }) =>
-        definition?.serviceIds.includes(id) && !project.services.some((item) => item.id === id),
-    ),
-  ];
-
   async function save() {
     if (saving.current) return;
     if (!name.trim()) {
@@ -102,22 +96,30 @@ export function ArtifactDefinitionForm({
       setError('请选择产物类型。');
       return;
     }
-    if (requiredServiceId && serviceIds.length && !serviceIds.includes(requiredServiceId)) {
-      setError('请关联当前发布服务，或留空作为项目产物。');
+    const source = relativePath.trim();
+    if (kind !== 'DOCKER_IMAGE' && !source) {
+      setError('请输入相对于执行目录的产物路径。');
+      return;
+    }
+    if (composeOnly && !/\.ya?ml$/i.test(source)) {
+      setError('Compose 文件路径必须以 .yml 或 .yaml 结尾。');
       return;
     }
     saving.current = true;
     setBusy(true);
     setError('');
     try {
-      const body = { description: description.trim(), serviceIds };
+      const body = {
+        description: description.trim(),
+        ...(kind !== 'DOCKER_IMAGE' && { relativePath: source }),
+      };
       const result = definition
         ? await api<ArtifactDefinition>(path + '/' + encodeURIComponent(definition.id), {
             method: 'PATCH',
             body: JSON.stringify(body),
           })
         : await post<ArtifactDefinition>(path, { ...body, name: name.trim(), kind });
-      window.dispatchEvent(new CustomEvent(changed, { detail: project.id }));
+      notifyProjectArtifactDefinitionsChanged(project.id);
       onSaved(result);
     } catch (cause) {
       setError(message(cause));
@@ -154,7 +156,11 @@ export function ArtifactDefinitionForm({
           <select
             value={kind}
             disabled={Boolean(definition) || kinds.length === 1}
-            onChange={(event) => setKind(event.target.value as ArtifactKind)}
+            onChange={(event) => {
+              const next = event.target.value as ArtifactKind;
+              setKind(next);
+              setRelativePath(next === 'DIRECTORY' ? '.' : '');
+            }}
           >
             {(definition ? [definition.kind] : kinds).map((value) => (
               <option value={value} key={value}>
@@ -164,38 +170,33 @@ export function ArtifactDefinitionForm({
           </select>
         </Field>
       </div>
+      {kind !== 'DOCKER_IMAGE' && (
+        <Field
+          label="相对路径"
+          required
+          hint={
+            kind === 'DIRECTORY'
+              ? '相对于本次执行目录。整个工作目录填 .，也可填 ./frontend/dist。'
+              : '相对于本次执行目录，例如 ./docker-compose.yml。'
+          }
+        >
+          <input
+            ref={definition ? firstInput : undefined}
+            value={relativePath}
+            maxLength={1024}
+            placeholder={kind === 'DIRECTORY' ? '.' : './docker-compose.yml'}
+            onChange={(event) => setRelativePath(event.target.value)}
+          />
+        </Field>
+      )}
       <Field label="说明">
         <input
-          ref={definition ? firstInput : undefined}
+          ref={definition && kind === 'DOCKER_IMAGE' ? firstInput : undefined}
           value={description}
           maxLength={1000}
           onChange={(event) => setDescription(event.target.value)}
         />
       </Field>
-      {currentServices.length > 0 && (
-        <fieldset className="artifact-definition-services">
-          <legend>关联服务</legend>
-          <div className="artifact-definition-service-options">
-            {currentServices.map((service) => (
-              <label key={service.id}>
-                <input
-                  type="checkbox"
-                  checked={serviceIds.includes(service.id)}
-                  onChange={(event) =>
-                    setServiceIds(
-                      event.target.checked
-                        ? [...serviceIds, service.id]
-                        : serviceIds.filter((id) => id !== service.id),
-                    )
-                  }
-                />
-                <span>{service.name}</span>
-              </label>
-            ))}
-          </div>
-          <p className="field-note">留空时作为项目产物，可供项目内各服务使用。</p>
-        </fieldset>
-      )}
       <ErrorBanner error={error} />
       <div className="workbench-actions">
         <button className="button primary small" type="button" onClick={() => void save()}>
@@ -216,7 +217,9 @@ export function ArtifactDefinitionPicker({
   onChange,
   kinds = artifactDefinitionKinds,
   serviceId,
-  initialServiceIds,
+  availableIds,
+  excludedIds,
+  composeOnly,
   defaultKind,
   canCreate,
   disabled,
@@ -230,7 +233,9 @@ export function ArtifactDefinitionPicker({
   onChange: (definition: ArtifactDefinition | undefined) => void;
   kinds?: readonly ArtifactKind[];
   serviceId?: string;
-  initialServiceIds?: string[];
+  availableIds?: readonly string[];
+  excludedIds?: readonly string[];
+  composeOnly?: boolean;
   defaultKind?: ArtifactKind;
   canCreate?: boolean;
   disabled?: boolean;
@@ -245,7 +250,12 @@ export function ArtifactDefinitionPicker({
   const options = (
     recent && !catalog.some(({ id }) => id === recent.id) ? [...catalog, recent] : catalog
   ).filter(
-    (item) => kinds.includes(item.kind) && artifactDefinitionAvailableForService(item, serviceId),
+    (item) =>
+      kinds.includes(item.kind) &&
+      (!availableIds || availableIds.includes(item.id)) &&
+      !excludedIds?.includes(item.id) &&
+      (!composeOnly || /\.ya?ml$/i.test(item.relativePath ?? '')) &&
+      artifactDefinitionAvailableForService(item, serviceId),
   );
   return (
     <div className="artifact-definition-picker">
@@ -266,7 +276,7 @@ export function ArtifactDefinitionPicker({
             )}
             {options.map((item) => (
               <option key={item.id} value={item.id}>
-                {item.name} · {artifactKindLabel(item.kind)}
+                {item.name} · {item.relativePath ?? artifactKindLabel(item.kind)}
               </option>
             ))}
           </select>
@@ -287,8 +297,7 @@ export function ArtifactDefinitionPicker({
           project={project}
           kinds={kinds}
           defaultKind={defaultKind}
-          initialServiceIds={initialServiceIds ?? (serviceId ? [serviceId] : undefined)}
-          requiredServiceId={serviceId}
+          composeOnly={composeOnly}
           onCancel={() => setCreating(false)}
           onSaved={(item) => {
             setRecent(item);

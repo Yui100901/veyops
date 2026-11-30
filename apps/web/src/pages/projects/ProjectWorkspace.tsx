@@ -1,18 +1,31 @@
 import './project-workspace.css';
 import { lazy, Suspense, useEffect, useRef } from 'react';
-import { ArrowLeft, Boxes, FolderGit2, GitFork, Settings2 } from 'lucide-react';
-import { useResource } from '../../api';
-import { ErrorBanner, Loading, PageHeader } from '../../components';
+import { ArrowLeft, Box, Boxes, Braces, FolderGit2, GitFork, Settings2 } from 'lucide-react';
+import { formatTime, useResource } from '../../api';
+import { ErrorBanner, Loading, PageHeader, Status } from '../../components';
 import type { ProjectDetail, User } from '../../models';
 import { workspaceBackLink } from '../../workspace-navigation';
 import type { GraphRunDrafts } from '../execution-graph/run/ExecutionGraphRun';
 import { ProjectConfiguration } from './settings/ProjectConfiguration';
 import { ProjectDelivery } from './delivery/ProjectDelivery';
 import { ProjectResources } from './ProjectResources';
-import { projectEntries, projectEntryPath, readProjectWorkspace } from './project-workspace-route';
+import {
+  projectEntries,
+  projectEntryPath,
+  projectGraphPath,
+  readProjectWorkspace,
+  type ProjectScope,
+} from './project-workspace-route';
 
 const ProjectExecutionGraph = lazy(() => import('../execution-graph/ProjectExecutionGraph'));
-const icons = { resources: FolderGit2, graph: GitFork, artifacts: Boxes, configuration: Settings2 };
+const icons = {
+  graph: GitFork,
+  services: Box,
+  artifacts: Boxes,
+  repositories: FolderGit2,
+  'environment-sets': Braces,
+  configuration: Settings2,
+};
 
 export function ProjectWorkspace({
   route,
@@ -24,6 +37,8 @@ export function ProjectWorkspace({
   onProject: (project: ProjectDetail) => void;
 }) {
   const { id, entry, location, search, tab } = route;
+  const query = new URLSearchParams(search);
+  const runId = query.get('run') ?? undefined;
   const graphRunDrafts = useRef<GraphRunDrafts>(new Map());
   const projectResource = useResource<ProjectDetail>(
     `/projects/${id}${entry === 'artifacts' || entry === 'graph' ? '/delivery-context' : ''}`,
@@ -76,19 +91,24 @@ export function ProjectWorkspace({
       {!project ? (
         projectResource.loading && <Loading />
       ) : entry === 'graph' ? (
-        <Suspense fallback={<Loading />}>
-          <ProjectExecutionGraph
-            key={id}
-            id={id}
-            user={user}
-            embedded
-            project={project}
-            reloadProject={projectResource.reload}
-            runDrafts={graphRunDrafts.current}
-            runId={new URLSearchParams(search).get('run') ?? undefined}
-            search={search}
-          />
-        </Suspense>
+        <>
+          {!runId && !query.has('pane') && !query.has('start') && (
+            <ProjectWorkspaceSummary project={project} scope={scope} />
+          )}
+          <Suspense fallback={<Loading />}>
+            <ProjectExecutionGraph
+              key={id}
+              id={id}
+              user={user}
+              embedded
+              project={project}
+              reloadProject={projectResource.reload}
+              runDrafts={graphRunDrafts.current}
+              runId={runId}
+              search={search}
+            />
+          </Suspense>
+        </>
       ) : entry === 'artifacts' ? (
         <ProjectDelivery
           key={tab + ':' + (search ?? '')}
@@ -108,13 +128,47 @@ export function ProjectWorkspace({
         />
       ) : (
         <ProjectResources
-          key={search ?? ''}
+          key={`${location.resource ?? entry}:${search ?? ''}`}
           project={project}
           user={user}
-          location={location}
+          location={{ ...location, resource: location.resource ?? entry }}
           reload={projectResource.reload}
         />
       )}
+    </div>
+  );
+}
+
+function ProjectWorkspaceSummary({
+  project,
+  scope,
+}: {
+  project: ProjectDetail;
+  scope: ProjectScope;
+}) {
+  const runs = useResource<{ id: string; flowName: string; status: string; createdAt: number }[]>(
+    `/projects/${project.id}/execution-graph/runs`,
+  );
+  const latest = runs.data?.[0];
+  return (
+    <div className="project-workspace-summary">
+      <Status value={project.status} />
+      <span>
+        服务 <strong>{project.services.length}</strong>
+      </span>
+      <span>
+        仓库 <strong>{project.repositories.length}</strong>
+      </span>
+      <span>
+        变量集合 <strong>{project.environmentSetCount ?? 0}</strong>
+      </span>
+      <a
+        className="text-link"
+        href={'#' + projectGraphPath(project.id, { ...scope, pane: 'history', run: latest?.id })}
+      >
+        {latest ? `最近运行 · ${latest.flowName} · ${formatTime(latest.createdAt)}` : '运行记录'}
+      </a>
+      {latest && <Status value={latest.status} />}
     </div>
   );
 }

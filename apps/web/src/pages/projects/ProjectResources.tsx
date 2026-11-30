@@ -14,6 +14,7 @@ import { ProjectServiceEditor } from './ProjectServiceEditor';
 import { RepositoryDetails } from './repositories/RepositoryBrowser';
 import { repositoryBranchLabel } from './repositories/RepositoryBranches';
 import { ProjectServiceDelivery } from './delivery/ProjectServiceDelivery';
+import { ProjectServiceArtifactDefinitions } from './delivery/ProjectServiceArtifactDefinitions';
 import { deliveryPath } from '../delivery/delivery-route';
 import type { GraphDocument, GraphRun } from '../execution-graph/execution-graph-definition';
 import { graphResourcePanel, graphStartHref } from '../execution-graph/graph-workbench-context';
@@ -28,9 +29,8 @@ import {
   type ResourceKind,
 } from './project-workspace-route';
 
-const resourceKinds = ['services', 'repositories'] as const;
 const icons = { repositories: FolderGit2, services: Box };
-type EditableKind = (typeof resourceKinds)[number];
+type EditableKind = keyof typeof icons;
 type Resource = Repository | Service;
 type Props = { project: ProjectDetail; user: User; reload: () => Promise<void> };
 
@@ -48,7 +48,7 @@ export function ProjectResources({
   user,
   reload,
   location,
-}: Props & { location: Location }) {
+}: Props & { location: Location & { resource: ResourceKind } }) {
   const { id } = project;
   const {
     origin,
@@ -81,6 +81,9 @@ export function ProjectResources({
     graphResourcePanel: originalPanel,
   };
   const canEdit = user.role !== 'VIEWER' && !project.archived;
+  const kind = editable(resource) ? resource : undefined;
+  const ResourceIcon = kind ? icons[kind] : undefined;
+  const label = kind ? projectResources[kind] : undefined;
   const [editing, setEditor] = useState<{ kind: EditableKind; item?: Resource }>();
   const [deleting, setDeleting] = useState<{ kind: EditableKind; item: Resource }>();
   const [busy, setBusy] = useState(false);
@@ -102,11 +105,11 @@ export function ProjectResources({
   const editor =
     editing ?? (addingRepository ? { kind: 'repositories' as const, item: undefined } : undefined);
   const cardRuns = useResource<Record<string, GraphRun>>(
-    !selected && !editor && (!resource || resource === 'services') && project.services.length
+    !selected && !editor && resource === 'services' && project.services.length
       ? `/projects/${id}/recent-service-graph-runs`
       : null,
   );
-  const resourceHref = (kind?: ResourceKind) =>
+  const resourceHref = (kind: ResourceKind) =>
     '#' + projectResourcePath(id, { ...graphBack, origin, originQuery, resource: kind });
   async function archive() {
     if (!deleting) return;
@@ -156,28 +159,11 @@ export function ProjectResources({
   }
   return (
     <div className="project-resources">
-      {!resource && (
-        <ProjectResourceSummary project={project} origin={origin} originQuery={originQuery} />
-      )}
       {graphPane && (
         <a className="back-link" href={graphResourceReturnHref(id, graphBack, origin, originQuery)}>
           {graphPane === 'run' && graphStart ? '← 返回运行参数' : '← 返回执行图'}
         </a>
       )}
-      <nav className="resource-section-switcher workbench-tabs" aria-label="项目资源分类">
-        <a href={resourceHref()} aria-current={!resource ? 'page' : undefined}>
-          全部资源
-        </a>
-        {(Object.keys(projectResources) as (keyof typeof projectResources)[]).map((kind) => (
-          <a
-            key={kind}
-            href={resourceHref(kind)}
-            aria-current={resource === kind ? 'page' : undefined}
-          >
-            {projectResources[kind]}
-          </a>
-        ))}
-      </nav>
       {missing ? (
         <ErrorBanner error="该资源已归档或不属于当前项目。" />
       ) : canEdit && editor ? (
@@ -225,105 +211,89 @@ export function ProjectResources({
         )
       ) : (
         <>
-          {!selected && (!resource || editable(resource)) && (
-            <div className={resource ? undefined : 'project-detail-grid'}>
-              {resourceKinds
-                .filter((kind) => !resource || kind === resource)
-                .map((kind) => {
-                  const Icon = icons[kind];
-                  const label = projectResources[kind];
-                  return (
-                    <Section
-                      key={kind}
-                      title={label}
-                      action={
-                        canEdit && (
-                          <button
-                            className="button secondary small"
-                            type="button"
-                            onClick={() => setEditor({ kind })}
+          {!selected && kind && ResourceIcon && label && (
+            <Section
+              key={kind}
+              title={label}
+              action={
+                canEdit && (
+                  <button
+                    className="button secondary small"
+                    type="button"
+                    onClick={() => setEditor({ kind })}
+                  >
+                    <Plus size={14} /> 添加{label}
+                  </button>
+                )
+              }
+            >
+              {kind === 'services' && (
+                <ErrorBanner error={cardRuns.error} retry={cardRuns.reload} />
+              )}
+              {project[kind].length ? (
+                <div className="resource-list">
+                  {project[kind].map((item) => {
+                    const latest = kind === 'services' ? cardRuns.data?.[item.id] : undefined;
+                    return (
+                      <div
+                        key={item.id}
+                        className={kind === 'services' ? 'project-service-card' : undefined}
+                      >
+                        <span className="resource-avatar">
+                          <ResourceIcon size={17} />
+                        </span>
+                        <div>
+                          <a
+                            className="text-link"
+                            href={
+                              '#' +
+                              projectResourcePath(id, {
+                                ...detail(kind, item.id, origin, originQuery),
+                                ...graphBack,
+                              })
+                            }
                           >
-                            <Plus size={14} /> 添加{label}
-                          </button>
-                        )
-                      }
-                    >
-                      {kind === 'services' && (
-                        <ErrorBanner error={cardRuns.error} retry={cardRuns.reload} />
-                      )}
-                      {project[kind].length ? (
-                        <div className="resource-list">
-                          {project[kind].map((item) => {
-                            const latest =
-                              kind === 'services' ? cardRuns.data?.[item.id] : undefined;
-                            return (
-                              <div
-                                key={item.id}
-                                className={kind === 'services' ? 'project-service-card' : undefined}
-                              >
-                                <span className="resource-avatar">
-                                  <Icon size={17} />
-                                </span>
-                                <div>
-                                  <a
-                                    className="text-link"
-                                    href={
-                                      '#' +
-                                      projectResourcePath(id, {
-                                        ...detail(kind, item.id, origin, originQuery),
-                                        ...graphBack,
-                                      })
-                                    }
-                                  >
-                                    {item.name}
-                                  </a>
-                                  <small>{'cloneUrl' in item ? item.cloneUrl : item.slug}</small>
-                                </div>
-                                <span className="tag">
-                                  {'cloneUrl' in item
-                                    ? repositoryBranchLabel(item)
-                                    : item.serviceType}
-                                </span>
-                                {itemActions(kind, item)}
-                                {'serviceType' in item && (
-                                  <div className="project-service-card-addresses">
-                                    <ProjectAccessLinks
-                                      addresses={item.addresses ?? []}
-                                      showEmpty
-                                    />
-                                    {latest && (
-                                      <div className="heading-actions">
-                                        <a
-                                          className="button secondary small"
-                                          href={
-                                            '#' +
-                                            projectGraphPath(id, {
-                                              serviceId: item.id,
-                                              origin,
-                                              originQuery,
-                                              pane: 'history',
-                                              run: latest.id,
-                                            })
-                                          }
-                                        >
-                                          最近运行 · {latest.flowName}
-                                        </a>
-                                        <Status value={latest.status} />
-                                      </div>
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })}
+                            {item.name}
+                          </a>
+                          <small>{'cloneUrl' in item ? item.cloneUrl : item.slug}</small>
                         </div>
-                      ) : (
-                        <p className="mini-empty">尚未添加{label}</p>
-                      )}
-                    </Section>
-                  );
-                })}
-            </div>
+                        <span className="tag">
+                          {'cloneUrl' in item ? repositoryBranchLabel(item) : item.serviceType}
+                        </span>
+                        {itemActions(kind, item)}
+                        {'serviceType' in item && (
+                          <div className="project-service-card-addresses">
+                            <ProjectAccessLinks addresses={item.addresses ?? []} showEmpty />
+                            {latest && (
+                              <div className="heading-actions">
+                                <a
+                                  className="button secondary small"
+                                  href={
+                                    '#' +
+                                    projectGraphPath(id, {
+                                      serviceId: item.id,
+                                      origin,
+                                      originQuery,
+                                      pane: 'history',
+                                      run: latest.id,
+                                    })
+                                  }
+                                >
+                                  最近运行 · {latest.flowName}
+                                </a>
+                                <Status value={latest.status} />
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="mini-empty">尚未添加{label}</p>
+              )}
+            </Section>
           )}
           {service && (
             <ServiceDetails
@@ -413,6 +383,7 @@ export function ProjectResources({
               environmentSetId={environmentSetId}
               origin={origin}
               originQuery={originQuery}
+              graphBack={graphBack}
             />
           )}
         </>
@@ -429,54 +400,6 @@ export function ProjectResources({
           onConfirm={archive}
         />
       )}
-    </div>
-  );
-}
-
-function ProjectResourceSummary({
-  project,
-  origin,
-  originQuery,
-}: {
-  project: ProjectDetail;
-  origin?: string;
-  originQuery?: string;
-}) {
-  const runs = useResource<{ id: string; flowName: string; status: string; createdAt: number }[]>(
-    `/projects/${project.id}/execution-graph/runs`,
-  );
-  const latest = runs.data?.[0];
-  return (
-    <div className="project-workspace-summary">
-      <Status value={project.status} />
-      {resourceKinds.map((kind) => (
-        <a
-          className="text-link"
-          key={kind}
-          href={'#' + projectResourcePath(project.id, { resource: kind, origin, originQuery })}
-        >
-          {projectResources[kind]} <strong>{project[kind].length}</strong>
-        </a>
-      ))}
-      <a
-        className="text-link"
-        href={
-          '#' +
-          projectResourcePath(project.id, { resource: 'environment-sets', origin, originQuery })
-        }
-      >
-        变量集合 <strong>{project.environmentSetCount ?? 0}</strong>
-      </a>
-      <a
-        className="text-link"
-        href={
-          '#' +
-          projectGraphPath(project.id, { origin, originQuery, pane: 'history', run: latest?.id })
-        }
-      >
-        {latest ? `最近运行 · ${latest.flowName} · ${formatTime(latest.createdAt)}` : '运行记录'}
-      </a>
-      {latest && <Status value={latest.status} />}
     </div>
   );
 }
@@ -542,6 +465,12 @@ function ServiceDetails({
           </div>
         </div>
       </Section>
+      <ProjectServiceArtifactDefinitions
+        projectId={id}
+        serviceId={serviceId}
+        canEdit={user.role !== 'VIEWER' && !project.archived}
+        scope={scope}
+      />
       <Section
         title="已发布执行流"
         body="regular"

@@ -103,7 +103,7 @@ export function ServicePortal({ search }: { search?: string }) {
   }
 
   return (
-    <div className="workbench-stack">
+    <div className="workbench-stack service-portal-page">
       <PageHeader
         title="服务门户"
         description={
@@ -170,12 +170,13 @@ export function ServicePortal({ search }: { search?: string }) {
       ) : (
         !resource.error &&
         (resource.data?.projects.length ? (
-          <div className="workbench-stack">
+          <div className="workbench-stack portal-project-catalog">
             {resource.data.projects.map((project) => (
               <Section
                 key={project.id}
                 title={project.name}
-                body="regular"
+                className="portal-project-card"
+                body="compact"
                 subtitle={project.tags.length ? project.tags.join(' · ') : undefined}
                 action={
                   <a className="text-link" href={'#' + projectResourcePath(project.id, source)}>
@@ -205,7 +206,11 @@ export function ServicePortal({ search }: { search?: string }) {
                           </h3>
                           <DeliveryStatus targets={service.targets} />
                         </div>
-                        <ProjectAccessLinks addresses={service.addresses} density="compact" showEmpty />
+                        <ProjectAccessLinks
+                          addresses={service.addresses}
+                          density="compact"
+                          showEmpty
+                        />
                       </div>
                     ))}
                   </div>

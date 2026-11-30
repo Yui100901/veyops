@@ -150,9 +150,11 @@
 
 | 入口     | 页面地址                                                                                                                                                      |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 项目资源 | `#/projects/:id` 默认入口。`resource` 选择 `repositories`、`services` 或 `environment-sets`，可用 `repositoryId`、`serviceId`、`environmentSetId` 定位。      |
-| 执行图   | `#/projects/:id/execution-graph`。使用 `start`、`run`、`pane`、`version`、`node` 和 `flow` 定位。服务详情打开开始节点时带入 `serviceId`。                     |
-| 产物     | `#/projects/:id/artifacts`。`artifactId` 定位产物，可按服务及源码筛选，验证、固定保留、提交清理或跳转到生产节点。部署、回滚和待审批事项从执行图运行详情查看。 |
+| 执行图   | `#/projects/:id/execution-graph`，也是项目默认入口。使用 `start`、`run`、`pane`、`version`、`node` 和 `flow` 定位。服务详情打开开始节点时带入 `serviceId`。 |
+| 服务     | `#/projects/:id/services`。`serviceId` 定位服务及其产物关联。 |
+| 产物     | `#/projects/:id/artifacts`。`artifactDefinitionId` 定位产物定义，`artifactId` 定位版本。部署、回滚和待审批事项从执行图运行详情查看。 |
+| 仓库     | `#/projects/:id/repositories`。`repositoryId` 定位仓库。 |
+| 变量集合 | `#/projects/:id/environment-sets`。`environmentSetId` 定位集合。 |
 | 项目配置 | `#/projects/:id/configuration`。同页维护基本信息、执行默认值、项目公共变量和 AI 策略。                                                                        |
 
 `view` 和 `viewSearch` 保留返回的项目视图及筛选。平台服务器通过 `#/servers?serverId=:serverId` 或 `#/servers?groupId=:groupId` 打开详情。项目来的链接可附 `projectId` 和该项目的 `returnPath`。服务链接按照已发布开始节点配置的服务筛选执行流。
@@ -216,13 +218,13 @@ Git 版本由发布版的开始节点固定，匹配的仓库推送和轮询采�
 
 目标端按 `<工作根目录>/<项目标识>/<执行 ID>` 创建工作区，默认工作根目录是 `~/.veyops/workspace`。`END.finish.saveWorkspace` 省略或为 `true` 时，保留实际使用的整个执行目录并允许后续运行引用。既有草稿在读取时移除旧保留范围，既有发布版本的新运行采用相同规则。`saveWorkspace: false` 时，本次文件发布仍会固定所需的临时实物。历史发布使用既有实例，本次另外生成的工作区按结束规则处理。
 
-`END.finish.images` 为 `{id,name,source,buildNodeId?,reference?,registryId?,composePath?}[]`。每条流内登记名称规范化为小写且唯一，`id` 用于稳定引用。`BUILT_IN` 采用 `BUILD.build.dockerfilePath` 构建出的实际 Image ID，存在多个 Dockerfile 构建节点时用 `buildNodeId` 指定来源。`WORKSPACE` 读取 `<name>:<VEYOPS_IMAGE_TAG>`，该保留变量由运行 ID 导出。`REGISTRY` 需要 `registryId` 和带固定 Digest 的完整 `reference`。`START.start.release.imageId` 选择单镜像，只有一项时可省略。本次多个内置构建镜像可用 `imageIds` 选择，并在 Compose 中用 `VEYOPS_IMAGE_<ID>` 引用各项。启用 `useUpstreamArtifact` 后，可用 `upstreamArtifactName` 选定上游持久产物，实际实例 ID 在触发时固定。
+`END.finish.images` 为 `{id,name,source,buildNodeId?,reference?,registryId?,artifactDefinitionId?,composeArtifactDefinitionId?}[]`。每条流内登记名称规范化为小写且唯一，`id` 用于稳定引用。`BUILT_IN` 采用 `BUILD.build.dockerfilePath` 构建出的实际 Image ID，存在多个 Dockerfile 构建节点时用 `buildNodeId` 指定来源。`WORKSPACE` 读取 `<name>:<VEYOPS_IMAGE_TAG>`，该保留变量由运行 ID 导出。`REGISTRY` 需要 `registryId` 和带固定 Digest 的完整 `reference`。`START.start.release.imageId` 选择单镜像，只有一项时可省略。本次多个内置构建镜像可用 `imageIds` 选择，并在 Compose 中用 `VEYOPS_IMAGE_<ID>` 引用各项。启用 `useUpstreamArtifact` 后，可用 `upstreamArtifactName` 选定上游持久产物，实际实例 ID 在触发时固定。
 
-`START.start.release.compose` 使用 `{sourceId?,path}`。省略 `sourceId` 时，从工作区归档所选镜像的 Compose YAML。指定源码时从其已确认提交读取。历史镜像允许使用随产物归档的配置。`ROLLBACK_ARTIFACT` 使用开始节点选定的历史产物和预览时各目标的当前版本，要求人工审批。
+`START.start.release.composeArtifactDefinitionId` 和 `END.finish.images[].composeArtifactDefinitionId` 引用同项目的 YAML 文件产物定义。执行时登记实际工作区内的文件版本，可供同次运行的多个镜像使用。镜像记录通过 `composeTemplate.artifactId` 引用该版本，历史发布使用已校验的随附配置。`ROLLBACK_ARTIFACT` 使用开始节点选定的历史产物和预览时各目标的当前版本，要求人工审批。
 
-`START.start.release.artifactSource: "RUN_PARAMETER"` 允许没有预填产物的仅部署入口发布。发起预览和运行时须提供 `inputs.parameters.artifactId`。固定历史实例或上游产物使用各自的来源配置。纯历史发布路径只应用结束节点的发布核对。纯构建镜像登记项可加 `composePath`，相对本次工作区，供历史镜像部署时读取随附配置。
+`START.start.release.artifactSource: "RUN_PARAMETER"` 允许没有预填产物的仅部署入口发布。发起预览和运行时须提供 `inputs.parameters.artifactId`。固定历史实例或上游产物使用各自的来源配置。纯历史发布路径只应用结束节点的发布核对。
 
-使用 `END.finish.workspaceDefinitionId` 为本次工作目录登记命名版本，或用 `END.finish.images[].artifactDefinitionId` 为镜像登记命名版本。镜像登记项的 `name` 与定义名称一致。`START.start.release.artifactDefinitionId` 可限定固定历史、运行时或上游选择的版本范围。模板展开接口可接收同项目、同类型的 `artifactDefinitionId`，应用于构建输出和仅部署入口。
+使用 `END.finish.workspaceDefinitionId` 为整个工作目录登记命名版本，使用 `END.finish.pathArtifactDefinitionIds` 按定义登记目录和文件，或用 `END.finish.images[].artifactDefinitionId` 为镜像登记命名版本。镜像登记项的 `name` 与定义名称一致。`START.start.release.pathArtifactDefinitionId` 选定本次构建发布的目录或文件。`START.start.release.artifactDefinitionId` 可限定固定历史、运行时或上游选择的版本范围。模板展开接口可接收同项目、同类型的 `artifactDefinitionId`，以及 Docker 模板使用的 `composeArtifactDefinitionId`。
 
 ### 历史执行图
 
@@ -405,9 +407,10 @@ Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑�
 
 ### 项目产物定义
 
-- `GET /projects/:projectId/artifact-definitions` 列出定义。每项包含 `id`、`name`、`kind`、`description`、`serviceIds` 及时间戳。
-- `POST /projects/:projectId/artifact-definitions` 接收 `{name,kind,description?,serviceIds?}`。类型为 `FILE`、`DIRECTORY` 或 `DOCKER_IMAGE`，名称在项目内唯一。
-- `GET /projects/:projectId/artifact-definitions/:definitionId` 读取单项。`PATCH` 同一路径可修改说明或完整替换服务关联。空的 `serviceIds` 表示项目内共享。
+- `GET /projects/:projectId/artifact-definitions` 列出定义。每项包含 `id`、`name`、`kind`、`relativePath`、`description`、`serviceIds` 及时间戳。
+- `POST /projects/:projectId/artifact-definitions` 接收 `{name,kind,relativePath?,description?}`。名称在项目内唯一。`DIRECTORY` 的 `.` 指整个工作区，`FILE` 的 `./docker-compose.yml` 指工作区下的具体文件，`DOCKER_IMAGE` 省略路径。
+- `GET /projects/:projectId/artifact-definitions/:definitionId` 读取单项。`PATCH` 同一路径可修改相对路径或说明。
+- `PUT /projects/:projectId/services/:serviceId/artifact-definitions` 接收 `{artifactDefinitionIds}`，替换该服务关联的产物定义。定义的 `serviceIds` 为空时，产物由项目共享。
 - `GET /artifacts?projectId=:projectId&artifactDefinitionId=:definitionId` 查询该名称下的版本。结果的 `artifactDefinitionId` 可为空，以保留原有历史。传入 `serviceId` 可限定为该服务允许使用的版本。
 
 | 方法与路径                                                                                                                                                                  | 说明                                                                                                                                                                                        |

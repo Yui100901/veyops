@@ -5,7 +5,7 @@ import { Empty, ErrorBanner, Loading, Section } from '../../../components';
 import type { User } from '../../../models';
 import { VariableEditor, type VariableSnapshot, type VariableWrite } from './EnvironmentVariables';
 import { hiddenVariableValue } from './environment-dotenv';
-import { projectResourcePath } from '../project-workspace-route';
+import { projectResourcePath, type GraphResourceReturn } from '../project-workspace-route';
 
 export type EnvironmentSetSummary = {
   id: string;
@@ -23,6 +23,7 @@ export function ProjectEnvironmentSets({
   environmentSetId,
   origin,
   originQuery,
+  graphBack,
   user,
   projectArchived = false,
 }: {
@@ -30,6 +31,7 @@ export function ProjectEnvironmentSets({
   environmentSetId?: string;
   origin?: string;
   originQuery?: string;
+  graphBack: GraphResourceReturn;
   user: User;
   projectArchived?: boolean;
 }) {
@@ -48,6 +50,7 @@ export function ProjectEnvironmentSets({
   );
   const resourcePath = (id?: string) =>
     projectResourcePath(projectId, {
+      ...graphBack,
       resource: 'environment-sets',
       environmentSetId: id,
       origin,

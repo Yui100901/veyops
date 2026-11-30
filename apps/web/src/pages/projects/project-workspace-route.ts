@@ -8,9 +8,11 @@ import {
 } from '../execution-graph/graph-workbench-context';
 
 export const projectEntries = {
-  resources: '项目资源',
   graph: '执行图',
+  services: '服务',
   artifacts: '产物',
+  repositories: '仓库',
+  'environment-sets': '变量集合',
   configuration: '项目配置',
 } as const;
 
@@ -48,9 +50,11 @@ export type ResourceLocation = ProjectScope &
   };
 
 export function projectResourcePath(id: string, location: ResourceLocation = {}) {
+  const { resource, ...query } = location;
+  if (!resource) return projectGraphPath(id, query);
   const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(location)) if (value) params.set(key, value);
-  return `/projects/${encodeURIComponent(id)}${params.size ? '?' + params : ''}`;
+  for (const [key, value] of Object.entries(query)) if (value) params.set(key, value);
+  return `/projects/${encodeURIComponent(id)}/${resource}${params.size ? '?' + params : ''}`;
 }
 
 export function graphSetupResourceHref(
@@ -124,15 +128,22 @@ export function readProjectWorkspace(path: string, search?: string) {
   };
   const rawResource = params.get('resource') ?? '';
   const legacyConfig = params.get('section') === 'deployment';
+  const isResource = (value?: string): value is ResourceKind =>
+    value === 'environments' || Boolean(value && Object.hasOwn(projectResources, value));
+  // Read both resource tabs and links created before resources had dedicated routes.
+  const resource = isResource(section)
+    ? section
+    : !section || section === 'resources'
+      ? isResource(rawResource)
+        ? rawResource
+        : legacyConfig
+          ? 'services'
+          : undefined
+      : undefined;
   const graphPane = params.get('graphPane');
   const location: ResourceLocation = {
     ...scope,
-    resource:
-      rawResource === 'environments' || Object.hasOwn(projectResources, rawResource)
-        ? (rawResource as ResourceKind)
-        : legacyConfig
-          ? 'services'
-          : undefined,
+    resource,
     repositoryId: params.get('repositoryId') || undefined,
     environmentSetId: params.get('environmentSetId') || undefined,
     panel: params.get('panel') || (legacyConfig && scope.environmentId ? 'settings' : undefined),
@@ -149,9 +160,10 @@ export function readProjectWorkspace(path: string, search?: string) {
     graphEnvironmentId: params.get('graphEnvironmentId') || undefined,
     graphResourcePanel: params.get('graphResourcePanel') || undefined,
   };
-  let entry: Entry = 'resources';
+  let entry: Entry = 'graph';
   let tab: DeliveryTab = 'artifacts';
-  if (section === 'execution-graph') entry = 'graph';
+  if (resource) entry = resource === 'environments' ? 'environment-sets' : resource;
+  else if (section === 'execution-graph') entry = 'graph';
   else if (section === 'configuration') entry = 'configuration';
   else if (section === 'delivery' || (section && Object.hasOwn(deliveryTabs, section))) {
     entry = 'artifacts';
@@ -171,7 +183,8 @@ export function projectEntryPath(id: string, entry: Entry, scope: ProjectScope) 
     return `/projects/${encodeURIComponent(id)}/configuration${params.size ? '?' + params : ''}`;
   }
   return projectResourcePath(id, {
-    ...scope,
-    resource: scope.serviceId ? 'services' : undefined,
+    origin: scope.origin,
+    originQuery: scope.originQuery,
+    resource: entry,
   });
 }

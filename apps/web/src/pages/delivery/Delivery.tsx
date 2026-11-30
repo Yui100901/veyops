@@ -85,7 +85,7 @@ export type Artifact = {
     path?: string;
   }[];
   sourceEvent?: { eventId?: string; repositoryId?: string; commitSha?: string; ref?: string };
-  composeTemplate?: { source: 'ARCHIVE'; path?: string; checksum: string };
+  composeTemplate?: { source: 'ARCHIVE'; path?: string; checksum: string; artifactId?: string };
   imageOrigin?: 'REGISTERED_IMAGE' | 'BUILD';
   sourceImageReference?: string;
   checksum?: string;

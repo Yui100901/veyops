@@ -28,6 +28,8 @@ export interface SimplifiedRelease {
   artifactSource?: 'RUN_PARAMETER';
   artifactId?: string;
   artifactDefinitionId?: string;
+  pathArtifactDefinitionId?: string;
+  composeArtifactDefinitionId?: string;
   allowArtifactOverride?: boolean;
   useUpstreamArtifact?: boolean;
   upstreamArtifactName?: string;
@@ -55,6 +57,7 @@ export interface SimplifiedStart {
 export interface SimplifiedFinish {
   saveWorkspace?: boolean;
   workspaceDefinitionId?: string;
+  pathArtifactDefinitionIds?: string[];
   images?: SimplifiedFinishImage[];
   requireRelease?: 'ACTIVATED' | 'HEALTHY';
 }
@@ -67,6 +70,7 @@ export interface SimplifiedFinishImage {
   reference?: string;
   registryId?: string;
   composePath?: string;
+  composeArtifactDefinitionId?: string;
   buildNodeId?: string;
 }
 

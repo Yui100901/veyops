@@ -28,6 +28,7 @@ import {
 } from '../simplified-flow';
 import { GraphFieldValue, referenceId } from './ExecutionGraphFields';
 import { SimplifiedImageSettings } from './SimplifiedImageSettings';
+import { SimplifiedPathArtifactSettings } from './SimplifiedPathArtifactSettings';
 
 type NodeSettings = {
   node: GraphNode;
@@ -146,7 +147,8 @@ export function SimplifiedStartSettings({
       item.finish?.images?.length,
   );
   const composeRelease = releaseAction?.deploy?.method === 'COMPOSE';
-  const images = flowNodes.find(({ type }) => type === 'END')?.finish?.images ?? [];
+  const finish = flowNodes.find(({ type }) => type === 'END')?.finish;
+  const images = finish?.images ?? [];
   const historical = artifactMode !== 'CURRENT';
   const targets = useBatchTargetResources(fixedExecution);
   const runtime = useResource<ProjectExecutionSettings>(
@@ -192,6 +194,8 @@ export function SimplifiedStartSettings({
       ...(mode !== 'CURRENT' && {
         imageId: undefined,
         imageIds: undefined,
+        pathArtifactDefinitionId: undefined,
+        composeArtifactDefinitionId: undefined,
         ...(!release.compose?.sourceId && { compose: undefined }),
       }),
     });
@@ -402,6 +406,25 @@ export function SimplifiedStartSettings({
                 此发布版本使用子路径 · <code>{release.contentPath}</code>
               </p>
             )}
+          {!composeRelease &&
+            !historical &&
+            (Boolean(finish?.pathArtifactDefinitionIds?.length) ||
+              release.pathArtifactDefinitionId) && (
+              <ArtifactDefinitionPicker
+                project={project}
+                label="本次发布的文件或目录"
+                fieldId="start.release.pathArtifactDefinitionId"
+                kinds={['FILE', 'DIRECTORY']}
+                availableIds={finish?.pathArtifactDefinitionIds ?? []}
+                serviceId={release.serviceId}
+                value={release.pathArtifactDefinitionId}
+                disabled={!canEdit}
+                placeholder="使用结束节点的默认目录产物"
+                onChange={(definition) =>
+                  changeRelease({ pathArtifactDefinitionId: definition?.id })
+                }
+              />
+            )}
           {composeRelease && (
             <div className="form-grid" data-graph-node-field="start.release.compose">
               {!historical && (
@@ -450,38 +473,63 @@ export function SimplifiedStartSettings({
                   )}
                 </fieldset>
               )}
-              <Field label="Compose 配置来源">
-                <select
-                  data-graph-node-field="start.release.compose.sourceId"
+              {!historical && (
+                <ArtifactDefinitionPicker
+                  project={project}
+                  label="Compose 文件产物"
+                  fieldId="start.release.composeArtifactDefinitionId"
+                  kinds={['FILE']}
+                  composeOnly
+                  serviceId={release.serviceId}
+                  value={release.composeArtifactDefinitionId}
+                  canCreate={canEdit}
                   disabled={!canEdit}
-                  value={release.compose ? (release.compose.sourceId ?? '__workspace__') : ''}
-                  onChange={(event) => {
-                    const value = event.target.value;
+                  placeholder="使用镜像登记项关联的 Compose 文件"
+                  onChange={(definition) =>
                     changeRelease({
-                      compose: value
-                        ? {
-                            sourceId: value === '__workspace__' ? undefined : value,
-                            path: release.compose?.path ?? '',
-                          }
-                        : undefined,
-                    });
-                  }}
-                >
-                  <option value="">
-                    {historical ? '沿用随产物保存的配置' : '请选择 Compose 配置来源'}
-                  </option>
-                  <option value="__workspace__" disabled={historical}>
-                    本次工作区
-                  </option>
-                  {sources.map((source, index) => (
-                    <option key={source.id} value={source.id}>
-                      {project.repositories.find(({ id }) => id === source.repositoryId)?.name ??
-                        '源码 ' + (index + 1)}
-                      {' · 固定提交'}
+                      composeArtifactDefinitionId: definition?.id,
+                      ...(definition && { compose: undefined }),
+                    })
+                  }
+                />
+              )}
+              {historical && !release.compose && (
+                <p className="field-note">发布时使用所选镜像版本关联的 Compose 文件。</p>
+              )}
+              {release.compose && (
+                <Field label="现有 Compose 配置来源">
+                  <select
+                    data-graph-node-field="start.release.compose.sourceId"
+                    disabled={!canEdit}
+                    value={release.compose ? (release.compose.sourceId ?? '__workspace__') : ''}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      changeRelease({
+                        compose: value
+                          ? {
+                              sourceId: value === '__workspace__' ? undefined : value,
+                              path: release.compose?.path ?? '',
+                            }
+                          : undefined,
+                      });
+                    }}
+                  >
+                    <option value="">
+                      {historical ? '沿用随产物保存的配置' : '请选择 Compose 配置来源'}
                     </option>
-                  ))}
-                </select>
-              </Field>
+                    <option value="__workspace__" disabled={historical}>
+                      本次工作区
+                    </option>
+                    {sources.map((source, index) => (
+                      <option key={source.id} value={source.id}>
+                        {project.repositories.find(({ id }) => id === source.repositoryId)?.name ??
+                          '源码 ' + (index + 1)}
+                        {' · 固定提交'}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              )}
               {release.compose && (
                 <SimplifiedText
                   id="start.release.compose.path"
@@ -538,7 +586,6 @@ export function SimplifiedStartSettings({
                   fieldId="start.release.artifactDefinitionId"
                   kinds={simplifiedReleaseKinds(releaseAction.deploy?.method)}
                   serviceId={release.serviceId}
-                  initialServiceIds={release.serviceId ? [release.serviceId] : undefined}
                   value={release.artifactDefinitionId}
                   canCreate={canEdit}
                   disabled={!canEdit}
@@ -777,6 +824,7 @@ export function SimplifiedEndSettings({
   const hasWorkspace = flowNodes.some(producesWorkspace);
   const requiresFileSnapshot =
     !startRelease?.artifactId &&
+    !startRelease?.pathArtifactDefinitionId &&
     startRelease?.artifactSource !== 'RUN_PARAMETER' &&
     !startRelease?.useUpstreamArtifact &&
     flowNodes.some(
@@ -789,7 +837,7 @@ export function SimplifiedEndSettings({
       {hasWorkspace && (
         <>
           <Check
-            label="保留整个执行目录"
+            label="保留默认目录产物"
             id="finish.saveWorkspace"
             value={saveWorkspace}
             canEdit={canEdit}
@@ -804,22 +852,28 @@ export function SimplifiedEndSettings({
               fieldId="finish.workspaceDefinitionId"
               kinds={['DIRECTORY']}
               value={finish.workspaceDefinitionId}
-              initialServiceIds={startRelease?.serviceId ? [startRelease.serviceId] : undefined}
+              excludedIds={finish.pathArtifactDefinitionIds}
               canCreate={canEdit}
               disabled={!canEdit}
-              placeholder="执行目录（默认）"
+              placeholder="整个执行目录（.）"
               onChange={(definition) => change({ workspaceDefinitionId: definition?.id })}
             />
           )}
           {!saveWorkspace && requiresFileSnapshot && (
             <p className="field-note">本次文件发布所需的执行目录会作为临时产物保留。</p>
           )}
+          <SimplifiedPathArtifactSettings
+            project={project}
+            ids={finish.pathArtifactDefinitionIds ?? []}
+            workspaceId={finish.workspaceDefinitionId}
+            canEdit={canEdit}
+            change={(ids) => change({ pathArtifactDefinitionIds: ids.length ? ids : undefined })}
+          />
           <SimplifiedImageSettings
             node={node}
             canEdit={canEdit}
             project={project}
             flowNodes={flowNodes}
-            initialServiceId={startRelease?.serviceId}
             patch={patch}
           />
         </>

@@ -1,3 +1,18 @@
+.service-portal-page {
+  container: service-portal / inline-size;
+}
+
+.portal-project-catalog {
+  --workbench-gap: 0.8rem;
+  align-items: start;
+}
+
+@container service-portal (min-width: 48rem) {
+  .portal-project-catalog {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .portal-filters {
   grid-template-columns: minmax(10rem, 2fr) auto minmax(8rem, 1fr) auto;
   grid-template-areas: 'keyword actions tag abnormal';
@@ -25,12 +40,12 @@
 
 .portal-services {
   display: grid;
-  gap: var(--section-gap);
+  gap: 0.7rem;
 }
 
 .portal-service {
   min-inline-size: 0;
-  padding: var(--surface-inset);
+  padding: clamp(9px, 1vw, 14px);
   border-radius: var(--control-radius);
   background: #f6f8fa;
 }

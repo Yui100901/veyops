@@ -10,14 +10,12 @@ export function SimplifiedImageSettings({
   node,
   project,
   flowNodes,
-  initialServiceId,
   canEdit,
   patch,
 }: {
   node: GraphNode;
   project: ProjectDetail;
   flowNodes: GraphNode[];
-  initialServiceId?: string;
   canEdit: boolean;
   patch: (fields: Partial<GraphNode>) => void;
 }) {
@@ -56,7 +54,6 @@ export function SimplifiedImageSettings({
               fieldId={field + '.artifactDefinitionId'}
               kinds={['DOCKER_IMAGE']}
               value={image.artifactDefinitionId}
-              initialServiceIds={initialServiceId ? [initialServiceId] : undefined}
               canCreate={canEdit}
               disabled={!canEdit}
               onChange={(definition) =>
@@ -147,18 +144,33 @@ export function SimplifiedImageSettings({
                 </Field>
               </>
             )}
-            <Field
-              label="随产物归档的 Compose 文件（选填）"
-              hint="相对本次工作区，用于历史镜像部署。"
-            >
-              <input
-                data-graph-node-field={field + '.composePath'}
-                value={image.composePath ?? ''}
-                placeholder="api/compose.yaml"
-                readOnly={!canEdit}
-                onChange={(event) => update({ composePath: event.target.value || undefined })}
-              />
-            </Field>
+            <ArtifactDefinitionPicker
+              project={project}
+              label="随镜像归档的 Compose 文件"
+              fieldId={field + '.composeArtifactDefinitionId'}
+              kinds={['FILE']}
+              composeOnly
+              value={image.composeArtifactDefinitionId}
+              canCreate={canEdit}
+              disabled={!canEdit}
+              placeholder="不关联 Compose 文件"
+              onChange={(definition) =>
+                update({
+                  composeArtifactDefinitionId: definition?.id,
+                  ...(definition && { composePath: undefined }),
+                })
+              }
+            />
+            {image.composePath && !image.composeArtifactDefinitionId && (
+              <Field label="现有 Compose 相对路径">
+                <input
+                  data-graph-node-field={field + '.composePath'}
+                  value={image.composePath}
+                  readOnly={!canEdit}
+                  onChange={(event) => update({ composePath: event.target.value || undefined })}
+                />
+              </Field>
+            )}
             {canEdit && (
               <div>
                 <button
