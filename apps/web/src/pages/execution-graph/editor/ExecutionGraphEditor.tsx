@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { DragEvent, ReactNode } from 'react';
 import { Copy, Plus, Trash2, ArrowRight, ArrowLeft, ChevronDown } from 'lucide-react';
 import { useResource, type GraphIssueLocation } from '../../../api';
@@ -298,7 +298,14 @@ export function ProjectGraphEditor({
     diagnosticEdgeIndex >= 0
       ? new Set([...(highlight?.edges ?? []), diagnosticEdgeIndex])
       : highlight?.edges;
-  const flow = { id: project.id, name: project.name, nodes: canvas.nodes, edges: canvas.edges };
+  const flow = useMemo(
+    () => ({ id: project.id, name: project.name, nodes: canvas.nodes, edges: canvas.edges }),
+    [project.id, project.name, canvas.nodes, canvas.edges],
+  );
+  const triggerLinks = useMemo(
+    () => upstreamTriggerLinks(triggers.data, canvas.endpoints),
+    [triggers.data, canvas.endpoints],
+  );
   const boundField = Boolean(
     focusRequest &&
     (!focusRequest.fieldSection || focusRequest.fieldSection === 'input') &&
@@ -1181,7 +1188,7 @@ export function ProjectGraphEditor({
           </div>
           <NodeMap
             flow={flow}
-            triggerLinks={upstreamTriggerLinks(triggers.data, canvas.endpoints)}
+            triggerLinks={triggerLinks}
             selected={activeNode ? [activeNode.id] : []}
             selectedEdge={activeEdge && selection?.kind === 'edge' ? selection.index : undefined}
             highlighted={highlight?.nodes}

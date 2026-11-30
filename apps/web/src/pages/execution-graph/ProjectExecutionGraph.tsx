@@ -1442,15 +1442,27 @@ function PublishedNodes({
     });
     return () => window.cancelAnimationFrame(frame);
   }, [scrollToInitialNode, stickyCanvas]);
-  const flow: GraphFlow | undefined = definition.canvas
-    ? {
-        id: 'canvas',
-        model: definition.canvas.model,
-        name: '执行图',
-        nodes: definition.canvas.nodes,
-        edges: definition.canvas.edges,
-      }
-    : (definition.flows.find(({ id }) => id === legacyId) ?? definition.flows[0]);
+  const flow = useMemo<GraphFlow | undefined>(
+    () =>
+      definition.canvas
+        ? {
+            id: 'canvas',
+            model: definition.canvas.model,
+            name: '执行图',
+            nodes: definition.canvas.nodes,
+            edges: definition.canvas.edges,
+          }
+        : (definition.flows.find(({ id }) => id === legacyId) ?? definition.flows[0]),
+    [definition.canvas, definition.flows, legacyId],
+  );
+  const triggerLinks = useMemo(
+    () =>
+      upstreamTriggerLinks(
+        triggers.data?.filter((rule) => rule.version === version),
+        definition.canvas?.endpoints ?? [],
+      ),
+    [triggers.data, version, definition.canvas?.endpoints],
+  );
   if (!flow) return null;
   const node = flow.nodes.find((item) => item.id === selected);
   const flowsByStart = new Map(
@@ -1499,10 +1511,7 @@ function PublishedNodes({
   const renderCanvas = (expanded: boolean) => (
     <NodeMap
       flow={flow}
-      triggerLinks={upstreamTriggerLinks(
-        triggers.data?.filter((rule) => rule.version === version),
-        definition.canvas?.endpoints ?? [],
-      )}
+      triggerLinks={triggerLinks}
       selected={selected ? [selected] : []}
       highlighted={new Set(highlight?.nodes.map(({ id }) => id))}
       highlightEdges={
