@@ -8,6 +8,7 @@ import {
   resolveSelectedServerIds,
   useBatchTargetResources,
 } from '../../operations/CompactTargetPicker';
+import { ArtifactDefinitionPicker } from '../../projects/delivery/ArtifactDefinitionPicker';
 import { effectiveNodeType, graphKey, isReleaseNode } from '../execution-graph-definition';
 import type { GraphField, GraphNode } from '../execution-graph-definition';
 import {
@@ -174,7 +175,10 @@ export function SimplifiedStartSettings({
     const [mode, override] = value.split(':');
     const allowArtifactOverride = override === 'override' ? true : undefined;
     if (mode === artifactMode) {
-      changeRelease({ allowArtifactOverride });
+      changeRelease({
+        allowArtifactOverride,
+        ...(mode === 'CURRENT' && !allowArtifactOverride && { artifactDefinitionId: undefined }),
+      });
       return;
     }
     setSourceChoice(mode === 'FIXED' ? 'FIXED' : undefined);
@@ -184,6 +188,7 @@ export function SimplifiedStartSettings({
       useUpstreamArtifact: mode === 'UPSTREAM' || undefined,
       upstreamArtifactName: undefined,
       allowArtifactOverride,
+      ...(mode === 'CURRENT' && !allowArtifactOverride && { artifactDefinitionId: undefined }),
       ...(mode !== 'CURRENT' && {
         imageId: undefined,
         imageIds: undefined,
@@ -378,7 +383,7 @@ export function SimplifiedStartSettings({
         (savesArtifact || release.serviceId) &&
         control(
           'start.release.serviceId',
-          '产物归属服务（可选）',
+          '构建关联服务（可选）',
           'SERVICE',
           release.serviceId,
           (value) => changeRelease({ serviceId: value as string | undefined }),
@@ -510,7 +515,7 @@ export function SimplifiedStartSettings({
                   onChange={(event) => changeArtifactMode(event.target.value)}
                 >
                   <optgroup label="启动时可选">
-                    {!rollback && <option value="RUN_PARAMETER">启动时选择已有产物</option>}
+                    {!rollback && <option value="RUN_PARAMETER">启动时选择产物版本</option>}
                     {!rollback && producesFiles && (
                       <option value="CURRENT:override">默认本次构建，启动时可更换</option>
                     )}
@@ -526,26 +531,46 @@ export function SimplifiedStartSettings({
                   </optgroup>
                 </select>
               </Field>
-              {artifactMode === 'RUN_PARAMETER' && (
-                <p className="field-note">
-                  运行此执行流时必须选择同一服务的产物。自动交付可使用上游产物模式。
-                </p>
-              )}
-              {release.useUpstreamArtifact && (
-                <SimplifiedText
-                  id="start.release.upstreamArtifactName"
-                  label="上游产物登记名称"
-                  value={release.upstreamArtifactName}
-                  placeholder={composeRelease ? 'team/api' : 'workspace'}
-                  hint={
-                    composeRelease
-                      ? '上游登记多件镜像时，填写要使用的名称。'
-                      : '读取本次上游成功运行登记的产物。跨服务器时优先直传，必要时由平台中转。'
+              {(historical || release.allowArtifactOverride) && (
+                <ArtifactDefinitionPicker
+                  project={project}
+                  label="交付产物名称"
+                  fieldId="start.release.artifactDefinitionId"
+                  kinds={simplifiedReleaseKinds(releaseAction.deploy?.method)}
+                  serviceId={release.serviceId}
+                  initialServiceIds={release.serviceId ? [release.serviceId] : undefined}
+                  value={release.artifactDefinitionId}
+                  canCreate={canEdit}
+                  disabled={!canEdit}
+                  placeholder={
+                    artifactMode === 'RUN_PARAMETER' ? '启动时选择名称' : '选择已定义的产物'
                   }
-                  canEdit={canEdit}
-                  change={(upstreamArtifactName) => changeRelease({ upstreamArtifactName })}
+                  onChange={(definition) =>
+                    changeRelease({
+                      artifactDefinitionId: definition?.id,
+                      artifactId: undefined,
+                      upstreamArtifactName: undefined,
+                    })
+                  }
                 />
               )}
+              {artifactMode === 'RUN_PARAMETER' && (
+                <p className="field-note">
+                  启动时按产物名称选择版本。选择名称后，仅显示该产物可用的版本。
+                </p>
+              )}
+              {release.useUpstreamArtifact &&
+                !release.artifactDefinitionId &&
+                release.upstreamArtifactName && (
+                  <SimplifiedText
+                    id="start.release.upstreamArtifactName"
+                    label="上游产物登记名称"
+                    value={release.upstreamArtifactName}
+                    hint="使用当前发布配置中的登记名称。也可以改用上方的产物定义。"
+                    canEdit={canEdit}
+                    change={(upstreamArtifactName) => changeRelease({ upstreamArtifactName })}
+                  />
+                )}
               {artifactMode === 'FIXED' && (
                 <GraphFieldValue
                   project={project}
@@ -571,6 +596,7 @@ export function SimplifiedStartSettings({
                   artifactInstancesOnly
                   scope={{
                     serviceId: release.serviceId,
+                    artifactDefinitionId: release.artifactDefinitionId,
                     deliveryMethod: releaseAction?.deploy?.method,
                     targets: selectedTargets,
                   }}
@@ -767,10 +793,23 @@ export function SimplifiedEndSettings({
             id="finish.saveWorkspace"
             value={saveWorkspace}
             canEdit={canEdit}
-            change={(saveWorkspace) => change({ saveWorkspace })}
+            change={(saveWorkspace) =>
+              change({ saveWorkspace, ...(!saveWorkspace && { workspaceDefinitionId: undefined }) })
+            }
           />
           {saveWorkspace && (
-            <p className="field-note">执行目录会登记为目录产物，可在后续运行中使用。</p>
+            <ArtifactDefinitionPicker
+              project={project}
+              label="目录产物名称"
+              fieldId="finish.workspaceDefinitionId"
+              kinds={['DIRECTORY']}
+              value={finish.workspaceDefinitionId}
+              initialServiceIds={startRelease?.serviceId ? [startRelease.serviceId] : undefined}
+              canCreate={canEdit}
+              disabled={!canEdit}
+              placeholder="执行目录（默认）"
+              onChange={(definition) => change({ workspaceDefinitionId: definition?.id })}
+            />
           )}
           {!saveWorkspace && requiresFileSnapshot && (
             <p className="field-note">本次文件发布所需的执行目录会作为临时产物保留。</p>
@@ -780,6 +819,7 @@ export function SimplifiedEndSettings({
             canEdit={canEdit}
             project={project}
             flowNodes={flowNodes}
+            initialServiceId={startRelease?.serviceId}
             patch={patch}
           />
         </>

@@ -62,6 +62,7 @@ export type Artifact = {
   artifactId?: string | null;
   instanceId?: string;
   projectId?: string;
+  artifactDefinitionId?: string | null;
   artifactType: string;
   name?: string | null;
   kind?: string;

@@ -835,6 +835,7 @@ function Workspace({
           {canEditDraft && templateOpen && (
             <ExecutionGraphTemplateDialog
               path={path}
+              project={project}
               insert={insertTemplate}
               close={() => setTemplateOpen(false)}
             />

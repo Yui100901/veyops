@@ -26,6 +26,10 @@ import {
   BranchSyncControls,
   useRepositoryBranches,
 } from '../../projects/repositories/RepositoryBranches';
+import {
+  artifactDefinitionAvailableForService,
+  useProjectArtifactDefinitions,
+} from '../../projects/delivery/ArtifactDefinitionPicker';
 import { GraphResourceDialog } from '../GraphResourceDialog';
 import { GraphResourceContext } from '../graph-resource-context';
 import { graphPresetTypePatch, matchingGraphPreset, presetReference } from './graph-field-presets';
@@ -52,6 +56,7 @@ export type FieldScope = {
   serviceId?: string;
   targets?: DeploymentSelection;
   deliveryMethod?: 'FILE' | 'COMPOSE';
+  artifactDefinitionId?: string;
 };
 
 interface ValueProps {
@@ -308,6 +313,8 @@ function GitVersionValue({
   );
 }
 
+const legacyArtifactVersions = 'unclassified';
+
 function ArtifactValue({
   project,
   field,
@@ -318,20 +325,30 @@ function ArtifactValue({
   checkRequired,
   artifactInstancesOnly,
 }: ValueProps) {
+  const [selectedDefinition, setSelectedDefinition] = useState<string>();
+  const legacyOnly = !scope?.artifactDefinitionId && selectedDefinition === legacyArtifactVersions;
+  const definitionId = scope?.artifactDefinitionId || (legacyOnly ? undefined : selectedDefinition);
+  const definitions = useProjectArtifactDefinitions(
+    project.id,
+    Boolean(project.id && (artifactInstancesOnly || scope?.artifactDefinitionId)),
+  );
   const query = new URLSearchParams({ projectId: project.id });
   if (scope?.serviceId) query.set('serviceId', scope.serviceId);
+  if (definitionId) query.set('artifactDefinitionId', definitionId);
+  if (legacyOnly) query.set('unclassified', 'true');
   const requestedKind =
     field.artifactType ?? (scope?.deliveryMethod === 'COMPOSE' ? 'DOCKER_IMAGE' : undefined);
   if (requestedKind) query.set('kind', requestedKind);
-  const versions = useResource<Artifact[]>(project.id ? '/artifacts?' + query : null);
-  const inventory = useDeploymentInventory();
-  const servers = new Set([
-    ...(scope?.targets?.serverIds ?? []),
-    ...(inventory.groups.data ?? [])
-      .filter(({ id }) => scope?.targets?.groupIds?.includes(id))
-      .flatMap(({ serverIds }) => serverIds),
-  ]);
-  const pendingTargets = !!scope?.targets?.groupIds?.length && inventory.groups.loading;
+  const eligibleDefinitions = (definitions.data ?? []).filter(
+    (item) =>
+      artifactDefinitionAvailableForService(item, scope?.serviceId) &&
+      (!requestedKind || item.kind === requestedKind) &&
+      (!field.acceptedArtifactTypes || field.acceptedArtifactTypes.includes(item.kind)) &&
+      (scope?.deliveryMethod !== 'FILE' || item.kind !== 'DOCKER_IMAGE'),
+  );
+  const fixedDefinition = scope?.artifactDefinitionId
+    ? eligibleDefinitions.find(({ id }) => id === scope.artifactDefinitionId)
+    : undefined;
   const selected = (Array.isArray(value) ? value : [value])
     .map((item) => {
       const id = referenceId(item);
@@ -340,6 +357,24 @@ function ArtifactValue({
         : id;
     })
     .filter(Boolean);
+  const selectName =
+    artifactInstancesOnly &&
+    !scope?.artifactDefinitionId &&
+    (eligibleDefinitions.length > 0 || Boolean(selectedDefinition));
+  const awaitingName = selectName && !selectedDefinition && !selected.length;
+  const awaitingCatalog =
+    artifactInstancesOnly && !definitionId && definitions.loading && !selected.length;
+  const versions = useResource<Artifact[]>(
+    project.id && !awaitingName && !awaitingCatalog ? '/artifacts?' + query : null,
+  );
+  const inventory = useDeploymentInventory();
+  const servers = new Set([
+    ...(scope?.targets?.serverIds ?? []),
+    ...(inventory.groups.data ?? [])
+      .filter(({ id }) => scope?.targets?.groupIds?.includes(id))
+      .flatMap(({ serverIds }) => serverIds),
+  ]);
+  const pendingTargets = !!scope?.targets?.groupIds?.length && inventory.groups.loading;
   const groups = new Map<string, Artifact[]>();
   const serverNames = new Map((inventory.servers.data ?? []).map(({ id, name }) => [id, name]));
   const isRegistry = (artifact: Artifact) =>
@@ -354,7 +389,11 @@ function ArtifactValue({
       (requestedKind && requestedKind !== kind) ||
       (field.acceptedArtifactTypes && !field.acceptedArtifactTypes.some((type) => type === kind)) ||
       (scope?.deliveryMethod === 'FILE' && kind === 'DOCKER_IMAGE') ||
-      (scope?.serviceId && artifact.serviceId !== scope.serviceId) ||
+      (scope?.serviceId &&
+        !artifact.artifactDefinitionId &&
+        artifact.serviceId !== scope.serviceId) ||
+      (definitionId && artifact.artifactDefinitionId !== definitionId) ||
+      (legacyOnly && artifact.artifactDefinitionId) ||
       (server &&
         servers.size > 0 &&
         !servers.has(server) &&
@@ -370,7 +409,7 @@ function ArtifactValue({
   for (const [artifactId, instances] of groups) {
     const artifact = instances[0]!;
     const title = [
-      artifact.name,
+      !definitionId && artifact.name,
       artifactKindLabel(artifact.kind ?? artifact.artifactType),
       artifact.graphFlowName ?? (artifact.graphRunId ? artifact.graphRunId.slice(0, 8) : undefined),
       artifact.sourceCommit?.slice(0, 12),
@@ -419,18 +458,44 @@ function ArtifactValue({
   const rows = [...selectable].map(([id, { name }]) => ({ id, name }));
   const stale = selected.filter((id) => !selectable.has(id));
   const latest = field.selection === 'LATEST_COMPATIBLE';
+  const versionLabel =
+    artifactInstancesOnly && (definitionId || selectName) ? '产物版本' : field.name;
+  const versionDisabled =
+    disabled || versions.loading || pendingTargets || awaitingName || awaitingCatalog;
   return (
     <>
+      {scope?.artifactDefinitionId ? (
+        <p className="field-note">
+          产物名称 · {fixedDefinition?.name ?? (definitions.loading ? '加载中…' : '当前不可用')}
+        </p>
+      ) : selectName ? (
+        <ResourceSelect
+          label="产物名称"
+          options={[
+            ...eligibleDefinitions.map(({ id, name }) => ({ id, name })),
+            { id: legacyArtifactVersions, name: '历史未归类版本' },
+          ]}
+          value={selectedDefinition}
+          disabled={disabled || definitions.loading}
+          required={checkRequired && field.required && !latest && !selected.length}
+          empty="先选择产物名称"
+          change={(next) => {
+            setSelectedDefinition(next);
+            change(undefined);
+          }}
+        />
+      ) : null}
+      <ErrorBanner error={definitions.error} retry={definitions.reload} />
       {field.multiple ? (
         <Field
-          label={field.name}
+          label={versionLabel}
           hint={latest ? '不选择时，预览会锁定最新兼容产物。' : '可按目标选择一组产物。'}
         >
           <select
             multiple
             size={Math.min(5, Math.max(2, rows.length))}
-            aria-label={field.name}
-            disabled={disabled || versions.loading || pendingTargets}
+            aria-label={versionLabel}
+            disabled={versionDisabled}
             required={checkRequired && field.required && !latest}
             value={selected}
             onChange={(event) => {
@@ -455,7 +520,7 @@ function ArtifactValue({
         </Field>
       ) : (
         <ResourceSelect
-          label={field.name}
+          label={versionLabel}
           hint={
             artifactInstancesOnly && scope?.deliveryMethod === 'FILE'
               ? '可选择其他服务器上的文件或目录产物，启动后会自动分发。'
@@ -467,15 +532,23 @@ function ArtifactValue({
             const ref = id ? selectable.get(id)?.ref : undefined;
             change(artifactInstancesOnly ? ref?.instanceId : ref);
           }}
-          disabled={disabled || versions.loading || pendingTargets}
+          disabled={versionDisabled}
           required={checkRequired && field.required && !latest}
-          empty={latest ? '使用最新兼容产物' : '选择已有产物'}
+          empty={
+            latest
+              ? '使用最新兼容产物'
+              : awaitingName
+                ? '先选择产物名称'
+                : definitionId || selectName
+                  ? '选择产物版本'
+                  : '选择已有产物'
+          }
         />
       )}
-      {!versions.loading && !pendingTargets && !rows.length && (
+      {!versionDisabled && !rows.length && (
         <p className="field-note">
           {artifactInstancesOnly && field.required
-            ? '没有匹配的可用产物。请先为所选服务运行构建并保留产物。'
+            ? '没有匹配的可用产物。请先运行构建生成产物版本。'
             : '没有匹配的可用产物。'}
         </p>
       )}

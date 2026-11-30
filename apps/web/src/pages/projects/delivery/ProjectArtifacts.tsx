@@ -1,6 +1,6 @@
 import '../../delivery/delivery-filters.css';
 import { useEffect, useState, type FormEvent } from 'react';
-import { ClipboardCheck, Trash2 } from 'lucide-react';
+import { ClipboardCheck, Plus, Trash2 } from 'lucide-react';
 import { api, formatTime, message, navigate, post, useResource } from '../../../api';
 import { Empty, ErrorBanner, Loading, RefreshButton, Section } from '../../../components';
 import type { ProjectDetail, Server, User } from '../../../models';
@@ -26,6 +26,13 @@ import {
 } from '../../execution-graph/graph-workbench-context';
 import type { EnvironmentSetSummary } from '../environments/ProjectEnvironmentSets';
 import { serverResourceHref } from '../../infrastructure/server-resource-route';
+import {
+  ArtifactDefinitionForm,
+  artifactDefinitionAvailableForService,
+  artifactDefinitionKinds,
+  useProjectArtifactDefinitions,
+  type ArtifactDefinition,
+} from './ArtifactDefinitionPicker';
 import './project-artifacts.css';
 
 interface ArtifactDetail {
@@ -37,11 +44,13 @@ function ArtifactReleaseChoices({
   project,
   artifactId,
   artifact,
+  artifactDefinition,
   scope,
 }: {
   project: ProjectDetail;
   artifactId: string;
   artifact: Artifact;
+  artifactDefinition?: ArtifactDefinition;
   scope: DeliveryScope;
 }) {
   const path = `/projects/${encodeURIComponent(project.id)}/execution-graph`;
@@ -57,16 +66,27 @@ function ArtifactReleaseChoices({
       : undefined;
   const serviceId =
     scope.serviceId ||
-    (project.services.some(({ id }) => id === artifact.serviceId) ? artifact.serviceId : undefined);
-  const graphScope = { serviceId: serviceId || undefined };
+    (!artifactDefinition && project.services.some(({ id }) => id === artifact.serviceId)
+      ? artifact.serviceId
+      : undefined);
   const definition = published.data?.definition;
   const flows =
     definition?.canvas?.model === simplifiedModel
       ? definition.flows.flatMap((flow) => {
           const field = releaseArtifactInput(flow, artifactType);
+          const release = flow.nodes.find(({ type }) => type === 'START')?.start?.release;
+          const targetService = release?.serviceId;
+          if (
+            (release?.artifactDefinitionId &&
+              release.artifactDefinitionId !== artifact.artifactDefinitionId) ||
+            (artifactDefinition &&
+              !artifactDefinitionAvailableForService(artifactDefinition, targetService))
+          )
+            return [];
+          const graphScope = { serviceId: serviceId || targetService || undefined };
           return field &&
             graphStartReadiness(flow, graphScope, project).status !== 'CONTEXT_MISMATCH'
-            ? [{ flow, field }]
+            ? [{ flow, field, graphScope }]
             : [];
         })
       : [];
@@ -81,7 +101,7 @@ function ArtifactReleaseChoices({
         <Loading />
       ) : flows?.length ? (
         <div className="row-actions">
-          {flows.map(({ flow, field }) => (
+          {flows.map(({ flow, field, graphScope }) => (
             <a
               key={flow.id}
               className="button secondary small"
@@ -92,7 +112,9 @@ function ArtifactReleaseChoices({
                   pane: 'run',
                   start: flow.id,
                   field: field.id,
-                  artifactId,
+                  artifactId: artifact.artifactDefinitionId
+                    ? artifactInstanceId(artifact)
+                    : artifactId,
                   artifactType,
                   version: published.data?.version,
                   deliveryTab: 'artifacts',
@@ -185,6 +207,26 @@ function serviceName(project: ProjectDetail, id?: string | null) {
   );
 }
 
+function ArtifactOwnership({
+  project,
+  definition,
+}: {
+  project: ProjectDetail;
+  definition: ArtifactDefinition;
+}) {
+  return definition.serviceIds.length ? (
+    <div className="artifact-ownership">
+      {definition.serviceIds.map((id) => (
+        <span key={id} className="tag">
+          {serviceName(project, id)}
+        </span>
+      ))}
+    </div>
+  ) : (
+    <span className="tag">项目产物</span>
+  );
+}
+
 function artifactLocation(artifact: Artifact, serverNames?: ReadonlyMap<string, string>) {
   const physical = artifact.physical;
   if (physical?.location === 'REGISTRY') return 'Registry';
@@ -232,6 +274,187 @@ function SelectFilter({
   );
 }
 
+function ProjectArtifactCatalog({
+  project,
+  user,
+  scope,
+}: {
+  project: ProjectDetail;
+  user: User;
+  scope: DeliveryScope;
+}) {
+  const definitions = useProjectArtifactDefinitions(project.id);
+  const [editing, setEditing] = useState<ArtifactDefinition | 'new'>();
+  const [policy, setPolicy] = useState(false);
+  const canEdit = !project.archived && user.role !== 'VIEWER';
+  const visible = (definitions.data ?? []).filter(
+    (item) =>
+      artifactDefinitionAvailableForService(item, scope.serviceId) &&
+      (!scope.kind || scope.kind === item.kind),
+  );
+  function apply(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const serviceId = String(form.get('serviceId') ?? '');
+    const kind = String(form.get('kind') ?? '');
+    navigate(artifactPath(project.id, { ...scope, serviceId, kind }));
+  }
+
+  return (
+    <Section
+      title="构建产物"
+      className="project-artifacts"
+      action={
+        <div className="heading-actions">
+          {canEdit && (
+            <button
+              type="button"
+              className="button primary small"
+              disabled={editing !== undefined}
+              onClick={() => setEditing('new')}
+            >
+              <Plus size={15} aria-hidden="true" /> 新建产物
+            </button>
+          )}
+          {!project.archived && user.role === 'ADMIN' && (
+            <button
+              type="button"
+              className="button secondary small"
+              onClick={() => setPolicy(true)}
+            >
+              {scope.serviceId ? '服务保留策略' : '项目保留策略'}
+            </button>
+          )}
+          <RefreshButton onClick={definitions.reload} />
+        </div>
+      }
+    >
+      {editing && (
+        <div className="artifact-catalog-editor">
+          <ArtifactDefinitionForm
+            key={editing === 'new' ? editing : editing.id}
+            project={project}
+            definition={editing === 'new' ? undefined : editing}
+            initialServiceIds={scope.serviceId ? [scope.serviceId] : undefined}
+            onSaved={() => setEditing(undefined)}
+            onCancel={() => setEditing(undefined)}
+          />
+        </div>
+      )}
+      <form
+        className="delivery-filters artifact-filters"
+        onSubmit={apply}
+        key={JSON.stringify([scope.serviceId, scope.kind])}
+      >
+        <SelectFilter
+          label="服务"
+          name="serviceId"
+          value={scope.serviceId}
+          options={[...project.services, ...(project.archivedServices ?? [])]}
+        />
+        <SelectFilter
+          label="类型"
+          name="kind"
+          value={scope.kind}
+          options={artifactDefinitionKinds.map((id) => ({ id, name: artifactKindLabel(id) }))}
+        />
+        <div className="workbench-actions">
+          <button className="button secondary small" type="submit">
+            应用筛选
+          </button>
+          <a
+            className="text-link"
+            href={'#' + artifactPath(project.id, { ...scope, unclassified: 'true' })}
+          >
+            历史未归类版本
+          </a>
+        </div>
+      </form>
+      <ErrorBanner error={definitions.error} retry={definitions.reload} />
+      {definitions.loading ? (
+        <Loading />
+      ) : visible.length ? (
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>产物名称</th>
+                <th>类型</th>
+                <th>关联服务</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visible.map((item) => (
+                <tr key={item.id}>
+                  <td>
+                    <a
+                      className="text-link artifact-object-name"
+                      href={
+                        '#' + artifactPath(project.id, { ...scope, artifactDefinitionId: item.id })
+                      }
+                    >
+                      {item.name}
+                    </a>
+                    {item.description && (
+                      <small className="cell-detail artifact-object-name">{item.description}</small>
+                    )}
+                  </td>
+                  <td>{artifactKindLabel(item.kind)}</td>
+                  <td>
+                    <ArtifactOwnership project={project} definition={item} />
+                  </td>
+                  <td>
+                    <div className="heading-actions">
+                      <a
+                        className="button secondary small"
+                        href={
+                          '#' +
+                          artifactPath(project.id, { ...scope, artifactDefinitionId: item.id })
+                        }
+                        aria-label={'查看版本 · ' + item.name}
+                      >
+                        查看版本
+                      </a>
+                      {canEdit && (
+                        <button
+                          type="button"
+                          className="button secondary small"
+                          onClick={() => setEditing(item)}
+                          aria-label={'编辑产物 · ' + item.name}
+                        >
+                          编辑
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        !definitions.error && (
+          <Empty
+            title={scope.serviceId || scope.kind ? '没有匹配的产物' : '暂无产物定义'}
+            description={
+              scope.serviceId || scope.kind
+                ? '调整筛选条件可查看其他产物。'
+                : '先定义产物名称，再在执行流中选择该产物。'
+            }
+          />
+        )
+      )}
+      {policy && (
+        <ArtifactRetentionPolicy
+          scope={{ projectId: project.id, serviceId: scope.serviceId ?? undefined }}
+          onClose={() => setPolicy(false)}
+        />
+      )}
+    </Section>
+  );
+}
+
 function ProjectArtifactList({
   project,
   user,
@@ -242,6 +465,11 @@ function ProjectArtifactList({
   scope: DeliveryScope;
 }) {
   const [policy, setPolicy] = useState(false);
+  const definitions = useProjectArtifactDefinitions(
+    project.id,
+    Boolean(scope.artifactDefinitionId),
+  );
+  const definition = definitions.data?.find(({ id }) => id === scope.artifactDefinitionId);
   const suites = useResource<EnvironmentSetSummary[]>(
     '/projects/' + project.id + '/environment-sets',
   );
@@ -250,6 +478,8 @@ function ProjectArtifactList({
   for (const key of [...filters, 'environmentId', 'pipelineRunId', 'taskId', 'cursor'] as const)
     if (scope[key]) query.set(key, scope[key]);
   if (scope.commit) query.set('commitSha', scope.commit);
+  if (scope.artifactDefinitionId) query.set('artifactDefinitionId', scope.artifactDefinitionId);
+  if (scope.unclassified) query.set('unclassified', scope.unclassified);
   const records = useResource<Artifact[]>('/artifacts?' + query);
   const groups = new Map<string, Artifact[]>();
   for (const artifact of records.data ?? []) {
@@ -260,6 +490,14 @@ function ProjectArtifactList({
   }
   const serverNames = new Map((servers.data ?? []).map(({ id, name }) => [id, name]));
   const routeScope = { origin: scope.origin, originQuery: scope.originQuery };
+  const versionScope = {
+    ...routeScope,
+    artifactDefinitionId: scope.artifactDefinitionId,
+    unclassified: scope.unclassified,
+  };
+  const narrowed = [...query.keys()].some(
+    (key) => !['projectId', 'limit', 'artifactDefinitionId', 'unclassified'].includes(key),
+  );
 
   function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -271,9 +509,15 @@ function ProjectArtifactList({
   }
   return (
     <Section
-      title="构建产物"
+      title={definition?.name ?? (scope.unclassified ? '历史未归类版本' : '产物版本')}
       action={
         <div className="heading-actions">
+          <a
+            className="button secondary small"
+            href={'#' + artifactPath(project.id, { ...routeScope, serviceId: scope.serviceId })}
+          >
+            返回产物列表
+          </a>
           {!project.archived && user.role === 'ADMIN' && (
             <button
               className="button secondary small"
@@ -288,6 +532,14 @@ function ProjectArtifactList({
       }
       className="project-artifacts"
     >
+      {definition && (
+        <div className="artifact-catalog-summary">
+          <span>{artifactKindLabel(definition.kind)}</span>
+          <ArtifactOwnership project={project} definition={definition} />
+          {definition.description && <span>{definition.description}</span>}
+        </div>
+      )}
+      <ErrorBanner error={definitions.error} retry={definitions.reload} />
       <form className="delivery-filters artifact-filters" onSubmit={apply} key={query.toString()}>
         <SelectFilter
           label="服务"
@@ -338,8 +590,8 @@ function ProjectArtifactList({
         <button className="button secondary small" type="submit">
           应用筛选
         </button>
-        {query.size > 2 && (
-          <a className="text-link" href={'#' + artifactPath(project.id, routeScope)}>
+        {narrowed && (
+          <a className="text-link" href={'#' + artifactPath(project.id, versionScope)}>
             清除筛选
           </a>
         )}
@@ -349,9 +601,9 @@ function ProjectArtifactList({
         <Loading />
       ) : !groups.size ? (
         <Empty
-          title="没有匹配的产物"
+          title="没有匹配的产物版本"
           description={
-            query.size > 2 ? '可调整筛选条件后重新查看。' : '完成登记的构建产物将在这里显示。'
+            narrowed ? '可调整筛选条件后重新查看。' : '执行流登记的产物版本将在这里显示。'
           }
         />
       ) : (
@@ -359,8 +611,8 @@ function ProjectArtifactList({
           <table>
             <thead>
               <tr>
-                <th>产物</th>
-                <th>服务 / 变量集合</th>
+                <th>版本</th>
+                <th>构建来源 / 变量集合</th>
                 <th>实际位置和状态</th>
                 <th>源码</th>
                 <th>创建时间</th>
@@ -374,7 +626,13 @@ function ProjectArtifactList({
                 return (
                   <tr key={id}>
                     <td>
-                      <strong className="table-name">{artifactTitle(artifact)}</strong>
+                      <strong className="table-name">
+                        {definition ? (
+                          <code title={id}>{id.slice(0, 8)}</code>
+                        ) : (
+                          artifactTitle(artifact)
+                        )}
+                      </strong>
                       <small className="cell-detail">
                         {artifactKindLabel(artifact.kind ?? artifact.artifactType)} ·{' '}
                         {instances.length} 个实例
@@ -507,6 +765,13 @@ function Details({
   const instances = detail.data?.instances ?? [];
   const artifactId = detail.data?.artifactId ?? id;
   const artifact = instances[0];
+  const definitions = useProjectArtifactDefinitions(
+    project.id,
+    Boolean(artifact?.artifactDefinitionId),
+  );
+  const artifactDefinition = definitions.data?.find(
+    ({ id }) => id === artifact?.artifactDefinitionId,
+  );
 
   async function submit(key: string, action: () => Promise<void>) {
     if (busy) return;
@@ -528,6 +793,7 @@ function Details({
         '#' +
         artifactPath(project.id, {
           ...scope,
+          artifactDefinitionId: artifact?.artifactDefinitionId ?? scope.artifactDefinitionId,
           recordId: undefined,
           cleanupJob: undefined,
         })
@@ -585,6 +851,27 @@ function Details({
               <code>{artifactId}</code>
             </dd>
           </div>
+          {artifactDefinition && (
+            <div>
+              <dt>产物名称及归属</dt>
+              <dd>
+                <a
+                  className="text-link"
+                  href={
+                    '#' +
+                    artifactPath(project.id, {
+                      artifactDefinitionId: artifactDefinition.id,
+                      origin: scope.origin,
+                      originQuery: scope.originQuery,
+                    })
+                  }
+                >
+                  {artifactDefinition.name}
+                </a>
+                <ArtifactOwnership project={project} definition={artifactDefinition} />
+              </dd>
+            </div>
+          )}
           <div>
             <dt>生产节点</dt>
             <dd>
@@ -655,7 +942,8 @@ function Details({
           <ArtifactReleaseChoices
             project={project}
             artifactId={artifactId}
-            artifact={artifact}
+            artifact={active[0]!}
+            artifactDefinition={artifactDefinition}
             scope={scope}
           />
         )}
@@ -895,9 +1183,28 @@ export function ProjectArtifacts({
   user: User;
   scope: DeliveryScope;
 }) {
-  return scope.recordId ? (
-    <Details key={scope.recordId} project={project} user={user} scope={scope} id={scope.recordId} />
-  ) : (
+  if (scope.recordId)
+    return (
+      <Details
+        key={scope.recordId}
+        project={project}
+        user={user}
+        scope={scope}
+        id={scope.recordId}
+      />
+    );
+  const showVersions =
+    scope.artifactDefinitionId ||
+    scope.unclassified ||
+    scope.environmentId ||
+    scope.pipelineRunId ||
+    scope.taskId ||
+    scope.commit ||
+    scope.cursor ||
+    filters.some((key) => key !== 'serviceId' && key !== 'kind' && scope[key]);
+  return showVersions ? (
     <ProjectArtifactList project={project} user={user} scope={scope} />
+  ) : (
+    <ProjectArtifactCatalog project={project} user={user} scope={scope} />
   );
 }

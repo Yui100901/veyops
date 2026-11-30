@@ -2,23 +2,22 @@ import { Plus, Trash2 } from 'lucide-react';
 import { useResource } from '../../../api';
 import { ErrorBanner, Field } from '../../../components';
 import type { ProjectDetail } from '../../../models';
+import { ArtifactDefinitionPicker } from '../../projects/delivery/ArtifactDefinitionPicker';
 import { graphKey, type GraphNode } from '../execution-graph-definition';
-import {
-  isNativeDockerBuild,
-  simplifiedSourceDirectory,
-  type SimplifiedFinishImage,
-} from '../simplified-flow';
+import { isNativeDockerBuild, type SimplifiedFinishImage } from '../simplified-flow';
 
 export function SimplifiedImageSettings({
   node,
   project,
   flowNodes,
+  initialServiceId,
   canEdit,
   patch,
 }: {
   node: GraphNode;
   project: ProjectDetail;
   flowNodes: GraphNode[];
+  initialServiceId?: string;
   canEdit: boolean;
   patch: (fields: Partial<GraphNode>) => void;
 }) {
@@ -28,24 +27,14 @@ export function SimplifiedImageSettings({
   const registries = useResource<{ id: string; name: string }[]>(
     images.some(({ source }) => source === 'REGISTRY') ? '/registries' : null,
   );
-  const suggestions = new Map<string, { name: string; label: string }>();
-  for (const start of flowNodes.filter(({ type }) => type === 'START')) {
-    for (const source of start.start?.sources ?? []) {
-      const repo = project.repositories.find(({ id }) => id === source.repositoryId);
-      const path = repo && simplifiedSourceDirectory(repo.cloneUrl);
-      const name = path?.split('/').at(-1)?.toLowerCase();
-      if (name && repo)
-        suggestions.set(repo.id + ':' + path, { name, label: `${repo.name} · ./${path}` });
-    }
-  }
   const change = (next: SimplifiedFinishImage[]) =>
     patch({ finish: { ...node.finish, images: next } });
-  const add = (name: string) =>
+  const add = () =>
     change([
       ...images,
       {
         id: graphKey('image'),
-        name,
+        name: '',
         source: hasNativeBuild ? 'BUILT_IN' : 'WORKSPACE',
         ...(nativeBuilds.length === 1 && { buildNodeId: nativeBuilds[0]!.id }),
       },
@@ -61,15 +50,29 @@ export function SimplifiedImageSettings({
           change(images.map((item) => (item.id === image.id ? { ...item, ...next } : item)));
         return (
           <div key={image.id} className="form-grid" data-graph-node-field={field}>
-            <Field label="镜像登记名称">
-              <input
-                data-graph-node-field={field + '.name'}
-                value={image.name}
-                placeholder="team/api"
-                readOnly={!canEdit}
-                onChange={(event) => update({ name: event.target.value })}
-              />
-            </Field>
+            <ArtifactDefinitionPicker
+              project={project}
+              label="镜像产物名称"
+              fieldId={field + '.artifactDefinitionId'}
+              kinds={['DOCKER_IMAGE']}
+              value={image.artifactDefinitionId}
+              initialServiceIds={initialServiceId ? [initialServiceId] : undefined}
+              canCreate={canEdit}
+              disabled={!canEdit}
+              onChange={(definition) =>
+                update({ artifactDefinitionId: definition?.id, name: definition?.name ?? '' })
+              }
+            />
+            {!image.artifactDefinitionId && image.name && (
+              <Field label="当前镜像登记名称">
+                <input
+                  data-graph-node-field={field + '.name'}
+                  value={image.name}
+                  readOnly={!canEdit}
+                  onChange={(event) => update({ name: event.target.value })}
+                />
+              </Field>
+            )}
             <Field label="镜像来源">
               <select
                 data-graph-node-field={field + '.source'}
@@ -179,24 +182,7 @@ export function SimplifiedImageSettings({
       <ErrorBanner error={registries.error} retry={registries.reload} />
       {canEdit && images.length < 20 && (
         <div className="heading-actions">
-          {suggestions.size > 0 && (
-            <select
-              aria-label="从源码添加镜像名称"
-              value=""
-              onChange={(event) => {
-                const suggested = suggestions.get(event.target.value);
-                if (suggested) add(suggested.name);
-              }}
-            >
-              <option value="">从源码添加镜像名称</option>
-              {[...suggestions].map(([key, { name, label }]) => (
-                <option key={key} value={key}>
-                  {name} · {label}
-                </option>
-              ))}
-            </select>
-          )}
-          <button type="button" className="button secondary small" onClick={() => add('')}>
+          <button type="button" className="button secondary small" onClick={add}>
             <Plus size={15} /> 添加镜像登记项
           </button>
         </div>

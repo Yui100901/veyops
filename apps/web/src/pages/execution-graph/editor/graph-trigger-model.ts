@@ -144,6 +144,7 @@ export interface TriggerFlow {
   requiredArtifact?: {
     field: GraphField;
     serviceId?: string;
+    artifactDefinitionId?: string;
     targets?: DeploymentSelection;
     deliveryMethod?: 'FILE' | 'COMPOSE';
   };
@@ -156,12 +157,13 @@ function requiredArtifact(start: GraphNode | undefined, path: GraphNode[]) {
   return {
     field: {
       id: 'artifactId',
-      name: '触发时使用的产物实例',
+      name: '触发时使用的产物版本',
       type: 'ARTIFACT' as const,
       required: true,
       acceptedArtifactTypes: simplifiedReleaseKinds(deliveryMethod),
     },
     serviceId: release.serviceId,
+    artifactDefinitionId: release.artifactDefinitionId,
     targets: simplifiedTarget(start?.start),
     deliveryMethod,
   };

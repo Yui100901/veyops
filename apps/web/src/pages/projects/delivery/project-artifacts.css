@@ -37,3 +37,17 @@
 .project-artifacts .heading-actions + .table-scroll {
   margin-top: 0.75rem;
 }
+
+.artifact-catalog-editor,
+.artifact-catalog-summary {
+  padding: 0.65rem var(--surface-inset);
+}
+
+.artifact-catalog-summary,
+.artifact-ownership {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.55rem;
+  overflow-wrap: anywhere;
+}

@@ -22,6 +22,8 @@ export type DeliveryScope = {
   pipelineRunId?: string | null;
   taskId?: string | null;
   repositoryId?: string | null;
+  artifactDefinitionId?: string | null;
+  unclassified?: string | null;
   origin?: string | null;
   originQuery?: string | null;
 };
@@ -41,6 +43,8 @@ export function readDeliveryScope(params: URLSearchParams): DeliveryScope {
     pipelineRunId: params.get('pipelineRunId'),
     taskId: params.get('taskId'),
     repositoryId: params.get('repositoryId'),
+    artifactDefinitionId: params.get('artifactDefinitionId'),
+    unclassified: params.get('unclassified') === 'true' ? 'true' : undefined,
     ...readWorkspaceOrigin(params),
   };
 }

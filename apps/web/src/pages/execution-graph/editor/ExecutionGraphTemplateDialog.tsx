@@ -1,6 +1,8 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { message, post, useResource } from '../../../api';
 import { ErrorBanner, Field, Loading, Modal } from '../../../components';
+import type { ProjectDetail } from '../../../models';
+import { ArtifactDefinitionPicker } from '../../projects/delivery/ArtifactDefinitionPicker';
 import type {
   GraphArtifactType,
   GraphCatalog,
@@ -16,10 +18,12 @@ const artifactNames: Record<GraphArtifactType, string> = {
 
 export function ExecutionGraphTemplateDialog({
   path,
+  project,
   insert,
   close,
 }: {
   path: string;
+  project: ProjectDetail;
   insert: (expansion: GraphFlowExpansion) => void;
   close: () => void;
 }) {
@@ -27,6 +31,7 @@ export function ExecutionGraphTemplateDialog({
   const templates = catalog.data?.flowTemplates ?? [];
   const [templateId, setTemplateId] = useState('');
   const [artifact, setArtifact] = useState<GraphArtifactType>('DIRECTORY');
+  const [artifactDefinitionId, setArtifactDefinitionId] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef(false);
@@ -43,6 +48,7 @@ export function ExecutionGraphTemplateDialog({
         await post<GraphFlowExpansion>(path + '/draft/templates/expand', {
           templateId,
           artifactType: artifact,
+          artifactDefinitionId,
           model: simplifiedModel,
         }),
       );
@@ -85,10 +91,12 @@ export function ExecutionGraphTemplateDialog({
                     disabled={busy}
                     onChange={() => {
                       setTemplateId(id);
-                      if (!artifactTypes.includes(artifact))
+                      if (!artifactTypes.includes(artifact)) {
+                        setArtifactDefinitionId(undefined);
                         setArtifact(
                           artifactTypes.includes('DIRECTORY') ? 'DIRECTORY' : artifactTypes[0]!,
                         );
+                      }
                     }}
                   />
                   <span>
@@ -115,7 +123,10 @@ export function ExecutionGraphTemplateDialog({
               <select
                 disabled={busy}
                 value={artifact}
-                onChange={(event) => setArtifact(event.target.value as GraphArtifactType)}
+                onChange={(event) => {
+                  setArtifactDefinitionId(undefined);
+                  setArtifact(event.target.value as GraphArtifactType);
+                }}
               >
                 {template.artifactTypes.map((type) => (
                   <option key={type} value={type}>
@@ -124,6 +135,19 @@ export function ExecutionGraphTemplateDialog({
                 ))}
               </select>
             </Field>
+          )}
+          {template && (
+            <ArtifactDefinitionPicker
+              key={artifact}
+              project={project}
+              label="交付产物名称"
+              kinds={[artifact]}
+              value={artifactDefinitionId}
+              placeholder="稍后在执行链中设置"
+              canCreate
+              disabled={busy}
+              onChange={(definition) => setArtifactDefinitionId(definition?.id)}
+            />
           )}
         </div>
         <div className="modal-footer">

@@ -27,6 +27,7 @@ export interface SimplifiedRelease {
   serviceId?: string;
   artifactSource?: 'RUN_PARAMETER';
   artifactId?: string;
+  artifactDefinitionId?: string;
   allowArtifactOverride?: boolean;
   useUpstreamArtifact?: boolean;
   upstreamArtifactName?: string;
@@ -53,6 +54,7 @@ export interface SimplifiedStart {
 
 export interface SimplifiedFinish {
   saveWorkspace?: boolean;
+  workspaceDefinitionId?: string;
   images?: SimplifiedFinishImage[];
   requireRelease?: 'ACTIVATED' | 'HEALTHY';
 }
@@ -60,6 +62,7 @@ export interface SimplifiedFinish {
 export interface SimplifiedFinishImage {
   id: string;
   name: string;
+  artifactDefinitionId?: string;
   source: 'BUILT_IN' | 'WORKSPACE' | 'REGISTRY';
   reference?: string;
   registryId?: string;

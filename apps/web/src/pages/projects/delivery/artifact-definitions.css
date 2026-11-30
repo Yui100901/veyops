@@ -1,0 +1,67 @@
+.artifact-definition-picker,
+.artifact-definition-form {
+  display: grid;
+  gap: 0.65rem;
+  min-inline-size: 0;
+}
+
+.artifact-definition-picker-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.5rem;
+  min-inline-size: 0;
+}
+
+.artifact-definition-picker-field > .field {
+  flex: 1 1 13rem;
+}
+
+.artifact-definition-form {
+  margin: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius);
+  background: #f8fafb;
+}
+
+.artifact-definition-form :is(.field, .field-note) {
+  margin-block: 0;
+}
+
+.artifact-definition-form legend {
+  padding-inline: 0.25rem;
+  font-weight: 600;
+}
+
+.artifact-definition-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: 0.65rem;
+}
+
+.artifact-definition-services {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.artifact-definition-services legend {
+  padding-inline: 0;
+}
+
+.artifact-definition-service-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.95rem;
+  margin-block: 0.3rem 0.55rem;
+}
+
+.artifact-definition-service-options label {
+  display: flex;
+  align-items: start;
+  gap: 0.35rem;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}

@@ -222,6 +222,8 @@ Git 版本由发布版的开始节点固定，匹配的仓库推送和轮询采�
 
 `START.start.release.artifactSource: "RUN_PARAMETER"` 允许没有预填产物的仅部署入口发布。发起预览和运行时须提供 `inputs.parameters.artifactId`。固定历史实例或上游产物使用各自的来源配置。纯历史发布路径只应用结束节点的发布核对。纯构建镜像登记项可加 `composePath`，相对本次工作区，供历史镜像部署时读取随附配置。
 
+使用 `END.finish.workspaceDefinitionId` 为本次工作目录登记命名版本，或用 `END.finish.images[].artifactDefinitionId` 为镜像登记命名版本。镜像登记项的 `name` 与定义名称一致。`START.start.release.artifactDefinitionId` 可限定固定历史、运行时或上游选择的版本范围。模板展开接口可接收同项目、同类型的 `artifactDefinitionId`，应用于构建输出和仅部署入口。
+
 ### 历史执行图
 
 已有旧版发布定义、运行记录和日志保留为只读历史。草稿保存、发布、版本恢复、运行预览和启动使用 `FLOW_V2`。旧触发规则可暂停。需要重新编排时，在草稿画布确认清空历史草稿并建立简化执行图。
@@ -400,6 +402,13 @@ Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑�
 ## 交付记录与保护
 
 执行预览固定开始节点所选服务器、关联服务及配置摘要。每次执行流使用一台服务器。跨服务器交付可在同一项目内拆成两条执行流，通过上游成功事件关联。命令中心及运维方案继续使用各自的批量目标配置。
+
+### 项目产物定义
+
+- `GET /projects/:projectId/artifact-definitions` 列出定义。每项包含 `id`、`name`、`kind`、`description`、`serviceIds` 及时间戳。
+- `POST /projects/:projectId/artifact-definitions` 接收 `{name,kind,description?,serviceIds?}`。类型为 `FILE`、`DIRECTORY` 或 `DOCKER_IMAGE`，名称在项目内唯一。
+- `GET /projects/:projectId/artifact-definitions/:definitionId` 读取单项。`PATCH` 同一路径可修改说明或完整替换服务关联。空的 `serviceIds` 表示项目内共享。
+- `GET /artifacts?projectId=:projectId&artifactDefinitionId=:definitionId` 查询该名称下的版本。结果的 `artifactDefinitionId` 可为空，以保留原有历史。传入 `serviceId` 可限定为该服务允许使用的版本。
 
 | 方法与路径                                                                                                                                                                  | 说明                                                                                                                                                                                        |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

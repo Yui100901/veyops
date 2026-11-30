@@ -154,6 +154,7 @@ export function ExecutionGraphStart({
   const draftKey = JSON.stringify([
     flow.id,
     flow.model,
+    start?.release?.artifactDefinitionId,
     workbenchScope.serviceId,
     workbenchScope.environmentId,
   ]);
@@ -185,6 +186,7 @@ export function ExecutionGraphStart({
   const fieldRefs = useRef(new Map<string, HTMLElement>());
   const scope: FieldScope = {
     serviceId: start?.release?.serviceId,
+    artifactDefinitionId: start?.release?.artifactDefinitionId,
     targets: targetIds.length ? { serverIds: targetIds } : undefined,
     deliveryMethod: flow.nodes.find(isReleaseNode)?.deploy?.method,
   };
