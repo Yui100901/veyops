@@ -170,6 +170,27 @@ export function SimplifiedStartSettings({
   function changeRelease(next: Partial<typeof release>) {
     patchStart({ release: { ...release, ...next } });
   }
+  function changeArtifactMode(value: string) {
+    const [mode, override] = value.split(':');
+    const allowArtifactOverride = override === 'override' ? true : undefined;
+    if (mode === artifactMode) {
+      changeRelease({ allowArtifactOverride });
+      return;
+    }
+    setSourceChoice(mode === 'FIXED' ? 'FIXED' : undefined);
+    changeRelease({
+      artifactSource: mode === 'RUN_PARAMETER' ? 'RUN_PARAMETER' : undefined,
+      artifactId: undefined,
+      useUpstreamArtifact: mode === 'UPSTREAM' || undefined,
+      upstreamArtifactName: undefined,
+      allowArtifactOverride,
+      ...(mode !== 'CURRENT' && {
+        imageId: undefined,
+        imageIds: undefined,
+        ...(!release.compose?.sourceId && { compose: undefined }),
+      }),
+    });
+  }
   function control(
     id: string,
     name: string,
@@ -477,36 +498,34 @@ export function SimplifiedStartSettings({
           <details className="graph-field-card" open={historical ? true : undefined}>
             <summary>交付产物来源</summary>
             <div className="graph-fields" data-graph-node-field="start.release.artifactId">
-              {!rollback && (
-                <Field label="产物来源">
-                  <select
-                    value={artifactMode}
-                    data-graph-node-field="start.release.artifactSource"
-                    disabled={!canEdit}
-                    onChange={(event) => {
-                      const mode = event.target.value;
-                      setSourceChoice(mode === 'FIXED' ? 'FIXED' : undefined);
-                      changeRelease({
-                        artifactSource: mode === 'RUN_PARAMETER' ? 'RUN_PARAMETER' : undefined,
-                        artifactId: undefined,
-                        useUpstreamArtifact: mode === 'UPSTREAM' || undefined,
-                        upstreamArtifactName: undefined,
-                        ...(mode === 'RUN_PARAMETER' && { allowArtifactOverride: undefined }),
-                        ...(mode !== 'CURRENT' && {
-                          imageId: undefined,
-                          imageIds: undefined,
-                          ...(!release.compose?.sourceId && { compose: undefined }),
-                        }),
-                      });
-                    }}
-                  >
-                    {producesFiles && <option value="CURRENT">本次构建产物</option>}
-                    <option value="RUN_PARAMETER">运行时选择已有产物</option>
+              <Field label="产物来源">
+                <select
+                  value={
+                    artifactMode !== 'RUN_PARAMETER' && release.allowArtifactOverride
+                      ? artifactMode + ':override'
+                      : artifactMode
+                  }
+                  data-graph-node-field="start.release.artifactSource"
+                  disabled={!canEdit}
+                  onChange={(event) => changeArtifactMode(event.target.value)}
+                >
+                  <optgroup label="启动时可选">
+                    {!rollback && <option value="RUN_PARAMETER">启动时选择已有产物</option>}
+                    {!rollback && producesFiles && (
+                      <option value="CURRENT:override">默认本次构建，启动时可更换</option>
+                    )}
+                    <option value="FIXED:override">默认指定产物，启动时可更换</option>
+                    {!rollback && (
+                      <option value="UPSTREAM:override">自动用上游产物，手动启动时选择</option>
+                    )}
+                  </optgroup>
+                  <optgroup label="按配置取用">
+                    {!rollback && producesFiles && <option value="CURRENT">本次构建产物</option>}
                     <option value="FIXED">固定已有产物</option>
-                    <option value="UPSTREAM">上游成功运行的产物</option>
-                  </select>
-                </Field>
-              )}
+                    {!rollback && <option value="UPSTREAM">上游成功运行的产物</option>}
+                  </optgroup>
+                </select>
+              </Field>
               {artifactMode === 'RUN_PARAMETER' && (
                 <p className="field-note">
                   运行此执行流时必须选择同一服务的产物。自动交付可使用上游产物模式。
@@ -551,15 +570,6 @@ export function SimplifiedStartSettings({
                     deliveryMethod: releaseAction?.deploy?.method,
                     targets: selectedTargets,
                   }}
-                />
-              )}
-              {artifactMode !== 'RUN_PARAMETER' && (
-                <Check
-                  id="start.release.allowArtifactOverride"
-                  label="允许运行时选择历史产物"
-                  value={release.allowArtifactOverride}
-                  canEdit={canEdit}
-                  change={(allowArtifactOverride) => changeRelease({ allowArtifactOverride })}
                 />
               )}
             </div>
