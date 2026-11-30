@@ -82,6 +82,8 @@ export class SimplifiedRelease {
   @ValidateIf((_o, v) => v !== undefined) @IsUUID() serviceId?: string;
   @ValidateIf((_o, v) => v !== undefined) @IsUUID() artifactId?: string;
   @ValidateIf((_o, v) => v !== undefined) @IsUUID() artifactDefinitionId?: string;
+  @ValidateIf((_o, v) => v !== undefined) @IsUUID() pathArtifactDefinitionId?: string;
+  @ValidateIf((_o, v) => v !== undefined) @IsUUID() composeArtifactDefinitionId?: string;
   @ValidateIf((_o, v) => v !== undefined) @IsIn(['RUN_PARAMETER']) artifactSource?: 'RUN_PARAMETER';
   @ValidateIf((_o, v) => v !== undefined) @IsBoolean() useUpstreamArtifact?: boolean;
   @ValidateIf((_o, v) => v !== undefined) @IsBoolean() allowArtifactOverride?: boolean;
@@ -158,11 +160,18 @@ export class SimplifiedFinishImage {
   @ValidateIf((_o, v) => v !== undefined) @IsUUID() registryId?: string;
   @ValidateIf((_o, v) => v !== undefined) @Matches(idFormat) buildNodeId?: string;
   @ValidateIf((_o, v) => v !== undefined) @IsString() @Length(1, 1024) composePath?: string;
+  @ValidateIf((_o, v) => v !== undefined) @IsUUID() composeArtifactDefinitionId?: string;
 }
 
 export class SimplifiedFinish {
   @ValidateIf((_o, v) => v !== undefined) @IsBoolean() saveWorkspace?: boolean;
   @ValidateIf((_o, v) => v !== undefined) @IsUUID() workspaceDefinitionId?: string;
+  @ValidateIf((_o, v) => v !== undefined)
+  @IsArray()
+  @ArrayMaxSize(20)
+  @ArrayUnique()
+  @IsUUID(undefined, { each: true })
+  pathArtifactDefinitionIds?: string[];
   @ValidateIf((_o, v) => v !== undefined)
   @IsArray()
   @ArrayMaxSize(20)
@@ -532,7 +541,22 @@ export function validateSimplifiedFlow(flow: GraphFlow, ordered: GraphNode[]) {
       report('start.release.upstreamArtifactName', '请填写有效的上游产物登记名称');
     if (release?.imageId && release.imageIds?.length)
       report('start.release.imageIds', '请选择一组本次发布镜像');
-    if (deploys[0]!.deploy?.method !== 'COMPOSE') {
+    const compose = deploys[0]!.deploy?.method === 'COMPOSE';
+    if (release?.pathArtifactDefinitionId && (compose || existingArtifact))
+      report('start.release.pathArtifactDefinitionId', '请选择本次构建生成的文件或目录产物');
+    if (
+      release?.pathArtifactDefinitionId &&
+      !activeFinish.pathArtifactDefinitionIds?.includes(release.pathArtifactDefinitionId)
+    )
+      report('start.release.pathArtifactDefinitionId', '请先在结束节点登记要发布的产物');
+    if (release?.composeArtifactDefinitionId && (!compose || existingArtifact || release.compose))
+      report(
+        'start.release.composeArtifactDefinitionId',
+        '请选择本次构建使用的一个 Compose 文件来源',
+      );
+    if (compose && release?.composeArtifactDefinitionId && !simplifiedUsesWorkspace(ordered))
+      report('start.release.composeArtifactDefinitionId', 'Compose 文件产物需要本次执行目录');
+    if (!compose) {
       if (release?.imageId || release?.imageIds?.length)
         report('start.release.imageIds', '文件发布无需选择本次镜像');
     }
@@ -547,6 +571,13 @@ export function validateSimplifiedFlow(flow: GraphFlow, ordered: GraphNode[]) {
     nodeIssue(finish, 'finish.workspaceDefinitionId', '登记目录产物时需保留执行目录', flow.id);
   if (activeFinish.workspaceDefinitionId && !simplifiedUsesWorkspace(ordered))
     nodeIssue(finish, 'finish.workspaceDefinitionId', '登记目录需要本次执行目录', flow.id);
+  if (activeFinish.pathArtifactDefinitionIds?.length && !simplifiedUsesWorkspace(ordered))
+    nodeIssue(finish, 'finish.pathArtifactDefinitionIds', '登记产物需要本次执行目录', flow.id);
+  if (
+    activeFinish.workspaceDefinitionId &&
+    activeFinish.pathArtifactDefinitionIds?.includes(activeFinish.workspaceDefinitionId)
+  )
+    nodeIssue(finish, 'finish.pathArtifactDefinitionIds', '同一产物只需登记一次', flow.id);
 
   const dockerBuilds = ordered.filter(
     (node) => node.type === 'BUILD' && node.build?.dockerfilePath,
@@ -566,6 +597,16 @@ export function validateSimplifiedFlow(flow: GraphFlow, ordered: GraphNode[]) {
         flow.id,
       );
     if (imageIds.has(image.id)) nodeIssue(finish, field + '.id', '镜像登记项标识重复', flow.id);
+    if (
+      image.composeArtifactDefinitionId &&
+      (image.composePath || !simplifiedUsesWorkspace(ordered))
+    )
+      nodeIssue(
+        finish,
+        field + '.composeArtifactDefinitionId',
+        '请选择本次执行目录中的一个 Compose 文件来源',
+        flow.id,
+      );
     if (image.composePath) {
       safeRelative(finish, field + '.composePath', image.composePath, flow.id);
       if (!/\.ya?ml$/i.test(image.composePath) || !simplifiedUsesWorkspace(ordered))
@@ -636,8 +677,23 @@ export function validateSimplifiedFlow(flow: GraphFlow, ordered: GraphNode[]) {
           'start.release.imageIds',
           '多镜像发布需选择本机镜像，登记标识转换后的 Compose 变量必须唯一',
         );
-      if (!existingArtifact && !compose && (selection.length > 1 || !selection[0]?.composePath))
-        report('start.release.compose', '从本次构建发布时请选择 Compose 文件');
+      const linkedCompose = selection[0]?.composeArtifactDefinitionId;
+      const sharedCompose =
+        linkedCompose &&
+        selection.every(
+          ({ composeArtifactDefinitionId }) => composeArtifactDefinitionId === linkedCompose,
+        );
+      if (
+        !existingArtifact &&
+        !compose &&
+        !config.release?.composeArtifactDefinitionId &&
+        !sharedCompose &&
+        (selection.length !== 1 || !selection[0]?.composePath)
+      )
+        report(
+          'start.release.composeArtifactDefinitionId',
+          '从本次构建发布时请选择 Compose 文件产物',
+        );
       if (compose) {
         safeRelative(start, 'start.release.compose.path', compose.path, flow.id);
         if (!/\.ya?ml$/i.test(compose.path))

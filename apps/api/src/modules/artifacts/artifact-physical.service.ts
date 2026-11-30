@@ -61,6 +61,7 @@ export interface ArtifactPhysical {
   digest?: string;
   ownerToken?: string;
   workspace?: WorkspaceArtifactLocation;
+  sourceRelativePath?: string;
 }
 export type ArtifactVerification = {
   status: 'AVAILABLE' | 'MISSING' | 'CHANGED' | 'UNVERIFIABLE';
@@ -86,6 +87,7 @@ interface CollectPathInput {
   kind: PathArtifactKind;
   instanceId: string;
   signal?: AbortSignal;
+  flowSource?: WorkspaceArtifactLocation;
 }
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -313,11 +315,23 @@ export class ArtifactPhysicalService {
     const { directory, path: declared, snapshot, excluded } = ensureCollection(input);
     if (!remotePath(input.workspace) || !input.target.hostKeyFingerprint)
       throw new BadRequestException('目标端登记需要规范工作区和已确认 SSH 指纹');
+    if (input.flowSource) checkWorkspaceSelection(declared, input.flowSource);
+    const flowSnapshot = Boolean(input.flowSource && input.kind === 'DIRECTORY');
     const ownerToken = token(input.target.id, input.instanceId);
     const receipt = await this.server(
       input.target,
       [
         'umask 077',
+        ...(input.flowSource
+          ? [
+              checkRemoteWorkspaceArtifact(
+                input.workspace,
+                input.flowSource,
+                workspaceArtifactOwner(input.flowSource, input.target),
+                input.target,
+              ),
+            ]
+          : []),
         remoteArtifactRoot,
         linuxArtifactDigest,
         'instance=' + q(input.instanceId),
@@ -327,6 +341,7 @@ export class ArtifactPhysicalService {
         'directory=' + q(directory),
         'declared=' + q(declared),
         'snapshot=' + q(snapshot ? 'yes' : 'no'),
+        'flowSnapshot=' + q(flowSnapshot ? 'yes' : 'no'),
         'excludes=(' +
           excluded.map((path) => q('./' + path.replace(/[\\*?\[\]]/g, '\\$&'))).join(' ') +
           ')',
@@ -336,8 +351,8 @@ mkdir -p -- "$root"
 slot="$root/$instance"
 lock="$root/.lock-$instance"
 [[ ! -L "$lock" ]]
-exec 9>>"$lock"
-flock -x 9
+exec 8>>"$lock"
+flock -x 8
 if [[ -e "$slot" || -L "$slot" ]]; then
   ${remoteSlotCheck}
   [[ -f "$slot/.digest" && ! -L "$slot/.digest" ]] || exit 45
@@ -354,7 +369,7 @@ else
   if [[ ! -e "$requested" && ! -L "$requested" ]]; then exit 44; fi
   source=$(realpath -e -- "$requested")
   [[ "$source" == "$requested" && ! -L "$requested" ]] || exit 45
-  if [[ "$snapshot" == no ]]; then original=$(artifact_digest "$kind" "$source"); fi
+  if [[ "$snapshot" == no && "$flowSnapshot" == no ]]; then original=$(artifact_digest "$kind" "$source"); fi
   stage="$root/.staging-$instance"
   [[ ! -L "$stage" ]]
   if [[ -e "$stage" ]]; then
@@ -367,10 +382,16 @@ else
   fi
   mkdir -- "$stage"
   printf '%s' "$owner" > "$stage/.owner"
-  if [[ "$snapshot" == yes ]]; then
+  if [[ "$snapshot" == yes || "$flowSnapshot" == yes ]]; then
     mkdir -- "$stage/payload"
     selector=( -name .git -o -name .veyops -o -name .env -o -name '.env.*' )
     for exclusion in "${'${excludes[@]}'}"; do selector+=( -o -path "$exclusion" ); done
+    if [[ "$flowSnapshot" == yes ]]; then
+      unsupported=$(cd -- "$source" && find . \( "${'${selector[@]}'}" \) -prune -o ! \( -type f -o -type d \) -printf x -quit)
+      [[ -z "$unsupported" ]] || exit 45
+      workspace="$source"
+      original=$(workspace_digest)
+    fi
     (
       cd -- "$source"
       find . \( "${'${selector[@]}'}" \) -prune -o \( -type f -o -type d \) -print0 |
@@ -409,9 +430,88 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
       serverId: input.target.id,
       hostKeyFingerprint: input.target.hostKeyFingerprint,
       ...(snapshot && { collection: 'WORK_DIRECTORY' }),
+      ...(input.flowSource && { sourceRelativePath: declared }),
       ...(input.kind === 'FILE' && { fileName: posix.basename(declared) }),
       ...parseDigest(measured),
     };
+  }
+
+  async collectFlowPath(input: {
+    workspace: FlowWorkspace;
+    kind: PathArtifactKind;
+    relativePath: string;
+    instanceId: string;
+    excludePaths?: string[];
+    signal?: AbortSignal;
+  }): Promise<ArtifactPhysical> {
+    const { runId, path, placement } = input.workspace;
+    if (placement.location !== 'TARGET') throw new BadRequestException('工作区产物需要目标服务器');
+    if (input.kind === 'DIRECTORY' && input.relativePath === '.')
+      return {
+        ...(await this.retainFlowWorkspace(input)),
+        sourceRelativePath: '.',
+      };
+    const flowSource = {
+      runId,
+      projectSlug: placement.projectSlug,
+      targetRoot: placement.root,
+      excludePaths: input.excludePaths,
+    };
+    const prefix = input.relativePath + '/';
+    return this.collectServerPath({
+      target: placement.target,
+      workspace: path,
+      kind: input.kind,
+      instanceId: input.instanceId,
+      relativePath: input.relativePath,
+      excludePaths: input.excludePaths
+        ?.filter((entry) => entry.startsWith(prefix))
+        .map((entry) => entry.slice(prefix.length)),
+      flowSource,
+      signal: input.signal,
+    });
+  }
+
+  async readRetainedFile(
+    physical: ArtifactPhysical,
+    signal?: AbortSignal,
+    maxBytes = 256 * 1024,
+  ): Promise<Buffer> {
+    if (
+      physical.kind !== 'FILE' ||
+      physical.location !== 'SERVER_PATH' ||
+      !physical.serverId ||
+      !Number.isSafeInteger(maxBytes) ||
+      maxBytes < 1 ||
+      maxBytes > 1024 * 1024 ||
+      !sha256.test(physical.sha256 ?? '') ||
+      !Number.isSafeInteger(physical.sizeBytes) ||
+      physical.sizeBytes! < 0 ||
+      physical.sizeBytes! > maxBytes
+    )
+      throw new ConflictException('文件产物缺少有效校验或超出大小限制');
+    const target = await this.servers.get(physical.serverId);
+    const result = await this.ssh.execute(
+      target,
+      'bash -c ' +
+        q(
+          [
+            'set -euo pipefail',
+            this.serverSlot(physical, target),
+            '[[ -f "$slot/payload" ]] || exit 45',
+            'head -c ' + (maxBytes + 1) + ' -- "$slot/payload" | base64 -w0',
+          ].join('\n'),
+        ),
+      { timeout: 30, signal, captureStdout: true },
+    );
+    const bytes = Buffer.from(result.stdout ?? '', 'base64');
+    if (
+      result.exitCode !== 0 ||
+      bytes.length !== physical.sizeBytes ||
+      createHash('sha256').update(bytes).digest('hex') !== physical.sha256
+    )
+      throw new ConflictException('文件产物内容与登记版本不一致');
+    return bytes;
   }
 
   private async builderRoot(create: boolean) {

@@ -1594,7 +1594,7 @@ export class PipelinesService implements OnModuleInit {
     if (p.graphDeployment?.method === 'COMPOSE' && !p.graphDeployment.template) {
       const templates = await db
         .selectFrom('artifacts')
-        .select(['id', 'compose_yaml', 'compose_checksum'])
+        .select(['id', 'compose_yaml', 'compose_checksum', 'compose_artifact_id', 'graph_run_id'])
         .where('id', 'in', artifactIds)
         .execute();
       if (templates.length !== rows.length)
@@ -1608,6 +1608,13 @@ export class PipelinesService implements OnModuleInit {
         )
           throw artifactIssue(new ConflictException('归档 Compose 模板已变化'));
         assertGraphCompose(template.compose_yaml, imageBindings);
+        if (template.compose_artifact_id)
+          await this.artifacts
+            .assertArchivedComposeScope(db, p.pipeline.projectId, p.pipeline.serviceId, template)
+            .catch((error: unknown) => {
+              if (error instanceof ConflictException) throw artifactIssue(error);
+              throw error;
+            });
       }
     }
     if (p.managedCompose)
@@ -1690,13 +1697,22 @@ export class PipelinesService implements OnModuleInit {
         ]),
       )
       .digest('hex');
-    const build = rows.some((row) => row.compose_checksum)
-      ? await db
-          .selectFrom('tasks')
-          .select('payload_json')
-          .where('id', '=', source.task_id)
-          .executeTakeFirst()
-      : undefined;
+    const composeImageIds = rows.filter((row) => row.compose_checksum).map(({ id }) => id);
+    const [build, composeLinks] = composeImageIds.length
+      ? await Promise.all([
+          db
+            .selectFrom('tasks')
+            .select('payload_json')
+            .where('id', '=', source.task_id)
+            .executeTakeFirst(),
+          db
+            .selectFrom('artifacts')
+            .select(['id', 'compose_artifact_id'])
+            .where('id', 'in', composeImageIds)
+            .execute(),
+        ])
+      : [undefined, []];
+    const linkedCompose = new Map(composeLinks.map((row) => [row.id, row.compose_artifact_id]));
     const artifactDetails = rows.map((row) => ({
       id: row.id,
       checksum: row.checksum,
@@ -1708,6 +1724,7 @@ export class PipelinesService implements OnModuleInit {
         build?.payload_json ?? null,
         row.artifact_name,
         row.compose_checksum,
+        linkedCompose.get(row.id),
       ),
     }));
     return {

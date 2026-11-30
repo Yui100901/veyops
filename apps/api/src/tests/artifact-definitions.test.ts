@@ -66,16 +66,22 @@ async function checkArtifactDefinitions(databaseUrl?: string) {
       serviceIds: [front.id, back.id],
     });
     assert.equal(shared.name, '前后端快照');
+    assert.equal(shared.relativePath, '.');
     assert.deepEqual(shared.serviceIds, [front.id, back.id].sort());
     const sharedPath = base + path + '/' + shared.id;
     assert.equal((await api.get(sharedPath).expect(200)).body.data.kind, 'DIRECTORY');
     await api
       .post(base + path)
-      .send({ name: shared.name, kind: 'FILE' })
+      .send({ name: shared.name, kind: 'FILE', relativePath: './compose.yml' })
       .expect(409);
     await api
       .post(base + path)
-      .send({ name: '跨项目引用', kind: 'FILE', serviceIds: [crossProject.id] })
+      .send({
+        name: '跨项目引用',
+        kind: 'FILE',
+        relativePath: './compose.yml',
+        serviceIds: [crossProject.id],
+      })
       .expect(400);
     await api
       .post(base + path)
@@ -96,7 +102,56 @@ async function checkArtifactDefinitions(databaseUrl?: string) {
 
     const projectArtifact = await post(path, { name: 'Demo/Web', kind: 'DOCKER_IMAGE' });
     assert.equal(projectArtifact.name, 'demo/web');
+    assert.equal(projectArtifact.relativePath, null);
     assert.deepEqual(projectArtifact.serviceIds, []);
+    const compose = await post(path, {
+      name: 'Compose',
+      kind: 'FILE',
+      relativePath: './docker-compose.yml',
+    });
+    assert.equal(compose.relativePath, 'docker-compose.yml');
+    const composePath = base + path + '/' + compose.id;
+    for (const invalid of [
+      '.',
+      '../docker-compose.yml',
+      '/tmp/docker-compose.yml',
+      '.git/config',
+      'repo/.env.production',
+    ])
+      await api.patch(composePath).send({ relativePath: invalid }).expect(400);
+    await api
+      .post(base + path)
+      .send({ name: 'Unspecified file', kind: 'FILE' })
+      .expect(400);
+    await api
+      .patch(base + path + '/' + projectArtifact.id)
+      .send({ relativePath: 'image' })
+      .expect(400);
+    const updatedPath = (
+      await api.patch(composePath).send({ relativePath: './dist/compose.yaml' }).expect(200)
+    ).body.data.relativePath;
+    assert.equal(updatedPath, 'dist/compose.yaml');
+    const serviceLink = base + services + '/' + front.id + '/artifact-definitions';
+    const serviceAssociations = (
+      await api
+        .put(serviceLink)
+        .send({ artifactDefinitionIds: [compose.id, shared.id] })
+        .expect(200)
+    ).body.data.artifactDefinitionIds;
+    assert.deepEqual(serviceAssociations, [compose.id, shared.id]);
+    await api
+      .put(serviceLink)
+      .send({ artifactDefinitionIds: [compose.id] })
+      .expect(200);
+    assert.deepEqual((await api.get(sharedPath).expect(200)).body.data.serviceIds, [back.id]);
+    await api
+      .put(serviceLink)
+      .send({ artifactDefinitionIds: [compose.id, shared.id] })
+      .expect(200);
+    await api
+      .put(base + services + '/' + crossProject.id + '/artifact-definitions')
+      .send({ artifactDefinitionIds: [compose.id] })
+      .expect(404);
     await assertArtifactDefinitionService(db, project.id, projectArtifact.id, extra.id);
     await api
       .patch(sharedPath)

@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +10,7 @@ import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import type { GraphCanvas } from '../modules/execution-graphs/execution-graph-definition';
+import type { PipelineSnapshot } from '../modules/pipelines/pipeline.types';
 import { flowTarget } from './helpers/flow-target';
 
 test('upstream fanout pins one receipt, checks each server, and queues all targets once', async (t) => {
@@ -318,6 +319,105 @@ test('upstream fanout pins one receipt, checks each server, and queues all targe
       assert.equal(run.simplified.release.artifactId, upstream.artifactId);
       assert.deepEqual(run.simplified.release.serverIds, [serverId]);
     }
+    await t.test('Compose archives pin exact file bytes from the same run', async () => {
+      const { ArtifactsService } = await import('../modules/artifacts/artifacts.service.js');
+      const artifacts = app.get(ArtifactsService);
+      const compose = await post(projectPath + '/artifact-definitions', {
+        name: 'Compose 配置',
+        kind: 'FILE',
+        relativePath: './docker-compose.yml',
+        serviceIds: [service.id],
+      });
+      const yaml = 'services:\n  app:\n    image: ${VEYOPS_IMAGE}\n';
+      const sha = createHash('sha256').update(yaml).digest('hex');
+      async function snapshot(receipt: {
+        runId: string;
+        artifactId: string;
+      }): Promise<PipelineSnapshot> {
+        const { pipeline_run_id: runId } = await database
+          .selectFrom('artifacts')
+          .select('pipeline_run_id')
+          .where('id', '=', receipt.artifactId)
+          .executeTakeFirstOrThrow();
+        assert.ok(runId);
+        const pipeline = await database
+          .selectFrom('pipeline_runs')
+          .select(['pipeline_id', 'pipeline_version_id'])
+          .where('id', '=', runId)
+          .executeTakeFirstOrThrow();
+        assert.ok(pipeline.pipeline_id && pipeline.pipeline_version_id);
+        return {
+          graph: { runId: receipt.runId, nodeRunId: randomUUID() },
+          runId,
+          pipelineId: pipeline.pipeline_id,
+          pipelineVersionId: pipeline.pipeline_version_id,
+          projectId: project.id,
+          serviceId: service.id,
+          environmentId,
+          commitSha: commit,
+          repository: { url: '', credentialId: null },
+          definition,
+          variables: {},
+          secretVariables: {},
+        };
+      }
+      const producer = await snapshot(upstream);
+      const receipt = await artifacts.create(
+        producer,
+        {
+          name: compose.name,
+          artifactDefinitionId: compose.id,
+          kind: 'FILE',
+          serverId: a,
+          checksum: sha,
+          sizeBytes: Buffer.byteLength(yaml),
+          storageKey: '/fixture/artifact/docker-compose.yml',
+          physical: { location: 'SERVER_PATH', kind: 'FILE', owner: 'MANAGED', serverId: a },
+        },
+        'path:' + compose.id,
+      );
+      const image = {
+        name: 'example/web',
+        kind: 'DOCKER_IMAGE',
+        storageType: 'REGISTRY_IMAGE',
+        storageKey: 'registry.example.test/example/web@sha256:' + 'a'.repeat(64),
+        composeArtifactId: receipt.id,
+        composeYaml: yaml,
+      } as const;
+      await assert.rejects(
+        artifacts.create(await snapshot(contested), image, 'web'),
+        /文件版本不一致/,
+      );
+      await assert.rejects(
+        artifacts.create(producer, { ...image, composeYaml: yaml.replace('app', 'api') }, 'web'),
+        /文件版本不一致/,
+      );
+      const saved = await artifacts.create(producer, image, 'web');
+      assert.equal((await artifacts.create(producer, image, 'web')).id, saved.id);
+      const detail = (await api.get(root + '/artifacts/' + saved.id).expect(200)).body.data;
+      const instance = detail.instances.find(({ id }: { id: string }) => id === saved.id);
+      assert.equal(instance.composeTemplate.artifactId, receipt.id);
+      assert.equal(instance.composeTemplate.checksum, sha);
+      const source = await database
+        .selectFrom('artifacts')
+        .selectAll()
+        .where('id', '=', saved.id)
+        .executeTakeFirstOrThrow();
+      const alternate = await post(projectPath + '/services', {
+        name: 'Other Compose consumer',
+        slug: 'other-compose-consumer',
+      });
+      await assert.rejects(
+        artifacts.assertArchivedComposeScope(database, project.id, alternate.id, source),
+        /未关联当前服务/,
+      );
+      await database
+        .updateTable('artifacts')
+        .set({ pruned_at: Date.now(), lifecycle_state: 'DELETED' })
+        .where('id', '=', receipt.id)
+        .execute();
+      await artifacts.assertArchivedComposeScope(database, project.id, service.id, source);
+    });
     await t.test('named versions are selectable by associated services only', async () => {
       const { PipelinesService } = await import('../modules/pipelines/pipelines.service.js');
       const planner = app.get(PipelinesService);

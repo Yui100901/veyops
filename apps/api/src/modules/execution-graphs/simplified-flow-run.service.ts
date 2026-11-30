@@ -13,6 +13,7 @@ import {
   requireArtifactDefinition,
 } from '../artifacts/artifact-definitions.service';
 import { artifactServiceScope } from '../artifacts/artifact-service-scope';
+import { artifactRelativePath } from '../artifacts/artifact-relative-path';
 import {
   ArtifactPhysicalService,
   type ArtifactPhysical,
@@ -117,6 +118,7 @@ type FixedRelease = {
   targets: DeploymentSelection;
   serverIds: string[];
   artifactId?: string;
+  pathArtifactDefinitionId?: string;
   artifactTransfer?: {
     sourceServerId?: string;
     sourceServerName?: string;
@@ -129,10 +131,18 @@ type FixedRelease = {
   images?: { id: string; name: string }[];
   path: string;
   workspaceComposePath?: string;
+  composeArtifactDefinitionId?: string;
   rollbackBaseline?: Record<string, string>;
   requireApproval: boolean;
   requireCodeReview: boolean;
   profile: DeliveryExecutionProfile;
+};
+
+export type FixedPathArtifact = {
+  id: string;
+  name: string;
+  kind: 'FILE' | 'DIRECTORY';
+  relativePath: string;
 };
 
 export type SimplifiedRunPlan = {
@@ -146,6 +156,9 @@ export type SimplifiedRunPlan = {
   dotenv?: GraphEnvironmentFilePin;
   finish: SimplifiedFinish;
   workspaceArtifactName?: string;
+  workspaceArtifactRelativePath?: string;
+  pathArtifacts?: FixedPathArtifact[];
+  composeArtifacts?: Record<string, FixedPathArtifact>;
   release?: FixedRelease;
   value?: string;
   automation?: GraphAutomation;
@@ -160,6 +173,7 @@ export function workspaceRetention(finish: SimplifiedFinish, currentFileRelease:
 
 export type SimplifiedSnapshotRequest = {
   workspace: boolean;
+  pathArtifactDefinitionIds?: string[];
   imageIds: string[];
   expectedImageId?: string;
   expectedImageIds?: Record<string, string>;
@@ -385,6 +399,7 @@ export class SimplifiedFlowRunService {
     const finish: SimplifiedFinish = {
       saveWorkspace: configuredFinish.saveWorkspace,
       workspaceDefinitionId: configuredFinish.workspaceDefinitionId,
+      pathArtifactDefinitionIds: configuredFinish.pathArtifactDefinitionIds,
       requireRelease: configuredFinish.requireRelease,
       images: configuredFinish.images?.map((image) => ({
         ...image,
@@ -399,6 +414,33 @@ export class SimplifiedFlowRunService {
       : undefined;
     if (workspaceDefinition && workspaceDefinition.kind !== 'DIRECTORY')
       throw issue('ARTIFACT', 'finish.workspaceDefinitionId', '执行目录需要目录类型的产物定义');
+    const loadPath = (id: string, field: string) =>
+      this.pathArtifact(this.database.db, projectId, id).catch((error: unknown) => {
+        throw issue('ARTIFACT', field, error instanceof Error ? error.message : '无法读取产物路径');
+      });
+    const pathArtifacts = await Promise.all(
+      (finish.pathArtifactDefinitionIds ?? []).map((id) =>
+        loadPath(id, 'finish.pathArtifactDefinitionIds'),
+      ),
+    );
+    const linkedComposeIds = [
+      ...new Set(
+        [
+          ...(finish.images ?? []).map(
+            ({ composeArtifactDefinitionId }) => composeArtifactDefinitionId,
+          ),
+          release?.composeArtifactDefinitionId,
+        ].filter((id): id is string => Boolean(id)),
+      ),
+    ];
+    const composeArtifacts = await Promise.all(
+      linkedComposeIds.map(async (id) => {
+        const definition = await loadPath(id, 'finish.images');
+        if (definition.kind !== 'FILE')
+          throw issue('ARTIFACT', 'finish.images', 'Compose 需要文件类型的产物定义');
+        return definition;
+      }),
+    );
     const event = graphCheckoutEvent(trigger);
     const fixedSources = await Promise.all(
       (workspaceSource ? [] : sources).map(async (entry) => {
@@ -566,7 +608,17 @@ export class SimplifiedFlowRunService {
       environment,
       dotenv: dotenvPin,
       finish,
-      ...(workspaceDefinition && { workspaceArtifactName: workspaceDefinition.name }),
+      ...(workspaceDefinition && {
+        workspaceArtifactName: workspaceDefinition.name,
+        workspaceArtifactRelativePath: artifactRelativePath(
+          workspaceDefinition.kind,
+          workspaceDefinition.relative_path,
+        )!,
+      }),
+      ...(pathArtifacts.length && { pathArtifacts }),
+      ...(composeArtifacts.length && {
+        composeArtifacts: Object.fromEntries(composeArtifacts.map((entry) => [entry.id, entry])),
+      }),
       release: fixedRelease,
       automation,
       trigger,
@@ -574,6 +626,22 @@ export class SimplifiedFlowRunService {
     };
     assertSingleReleaseServer(plan);
     return { plan, selectedSet, environmentSet: environmentSetSummary(selectedSet) };
+  }
+
+  private async pathArtifact(
+    db: Kysely<Database>,
+    projectId: string,
+    id: string,
+  ): Promise<FixedPathArtifact> {
+    const definition = await requireArtifactDefinition(db, projectId, id);
+    if (definition.kind === 'DOCKER_IMAGE')
+      throw new BadRequestException('请选择文件或目录类型的产物定义');
+    return {
+      id,
+      name: definition.name,
+      kind: definition.kind,
+      relativePath: artifactRelativePath(definition.kind, definition.relative_path)!,
+    };
   }
 
   private async freezeVariables(
@@ -681,10 +749,17 @@ export class SimplifiedFlowRunService {
         ? simplifiedReleaseImages(finish, release)
         : [];
     const image = images.length === 1 ? images[0] : undefined;
+    const pathArtifactDefinitionId =
+      method === 'FILE' && !usesHistoricalArtifact ? release.pathArtifactDefinitionId : undefined;
+    if (
+      pathArtifactDefinitionId &&
+      !finish.pathArtifactDefinitionIds?.includes(pathArtifactDefinitionId)
+    )
+      throw new BadRequestException('本次文件发布需要选择结束节点登记的产物');
     const artifactDefinitionId = usesHistoricalArtifact
       ? release.artifactDefinitionId
       : method === 'FILE'
-        ? finish.workspaceDefinitionId
+        ? (pathArtifactDefinitionId ?? finish.workspaceDefinitionId)
         : image?.artifactDefinitionId;
     if (artifactDefinitionId) {
       const named = await assertArtifactDefinitionService(
@@ -708,6 +783,26 @@ export class SimplifiedFlowRunService {
       release.compose?.sourceId && sources.find(({ id }) => id === release.compose!.sourceId);
     if (artifactId && release.compose && !compose)
       throw new BadRequestException('历史镜像只能使用归档配置或已确认的仓库 Compose 文件');
+    const firstComposeDefinitionId = images[0]?.composeArtifactDefinitionId;
+    const commonComposeDefinitionId =
+      firstComposeDefinitionId &&
+      images.every(
+        ({ composeArtifactDefinitionId }) =>
+          composeArtifactDefinitionId === firstComposeDefinitionId,
+      )
+        ? firstComposeDefinitionId
+        : undefined;
+    const composeArtifactDefinitionId =
+      method === 'COMPOSE' && !usesHistoricalArtifact && !release.compose
+        ? (release.composeArtifactDefinitionId ?? commonComposeDefinitionId)
+        : undefined;
+    if (composeArtifactDefinitionId)
+      await assertArtifactDefinitionService(
+        this.database.db,
+        projectId,
+        composeArtifactDefinitionId,
+        serviceId,
+      );
     const definition = Object.assign(new PipelineDefinitionDto(), {
       repositoryId:
         historical?.definition.repositoryId ??
@@ -807,6 +902,7 @@ export class SimplifiedFlowRunService {
       planHash: upcoming.configurationHash,
       path,
       method,
+      ...(pathArtifactDefinitionId && { pathArtifactDefinitionId }),
       image: image && { id: image.id, name: image.name },
       ...(images.length > 1 && { images: images.map(({ id, name }) => ({ id, name })) }),
       profile,
@@ -814,6 +910,7 @@ export class SimplifiedFlowRunService {
         method === 'COMPOSE' && !artifactId && !compose
           ? (release.compose?.path ?? image?.composePath)
           : undefined,
+      ...(composeArtifactDefinitionId && { composeArtifactDefinitionId }),
       rollbackBaseline: upcoming.rollbackBaseline,
       requireApproval: upcoming.requireApproval,
       requireCodeReview: upcoming.requireCodeReview,
@@ -833,8 +930,36 @@ export class SimplifiedFlowRunService {
         plan.release.profile.artifactDefinitionId,
         plan.release.serviceId,
       );
+    if (plan.release?.composeArtifactDefinitionId)
+      await assertArtifactDefinitionService(
+        tx,
+        projectId,
+        plan.release.composeArtifactDefinitionId,
+        plan.release.serviceId,
+      );
     if (plan.workspaceSource)
       await this.artifacts.confirmHistoricalWorkspace(tx, projectId, plan.workspaceSource);
+    const readings = new Map(
+      [...(plan.pathArtifacts ?? []), ...Object.values(plan.composeArtifacts ?? {})].map(
+        (entry) => [entry.id, entry],
+      ),
+    );
+    if (plan.finish.workspaceDefinitionId && plan.workspaceArtifactRelativePath)
+      readings.set(plan.finish.workspaceDefinitionId, {
+        id: plan.finish.workspaceDefinitionId,
+        name: plan.workspaceArtifactName!,
+        kind: 'DIRECTORY',
+        relativePath: plan.workspaceArtifactRelativePath,
+      });
+    for (const expected of readings.values()) {
+      const actual = await this.pathArtifact(tx, projectId, expected.id);
+      if (
+        actual.kind !== expected.kind ||
+        actual.name !== expected.name ||
+        actual.relativePath !== expected.relativePath
+      )
+        throw new ConflictException('已确认的产物路径发生变化，请重新预览');
+    }
   }
 
   task(
@@ -986,12 +1111,15 @@ export class SimplifiedFlowRunService {
     const requiresWorkspace =
       stage !== 'SNAPSHOT' ||
       snapshot?.workspace ||
+      Boolean(snapshot?.pathArtifactDefinitionIds?.length) ||
       Boolean(priorWorkspacePath) ||
       plan.finish.images?.some(
-        (image) => Boolean(image.composePath) && snapshot?.imageIds.includes(image.id),
+        (image) =>
+          Boolean(image.composePath || image.composeArtifactDefinitionId) &&
+          snapshot?.imageIds.includes(image.id),
       ) ||
       (releaseImageEntries(plan.release).some(({ id }) => snapshot?.imageIds.includes(id)) &&
-        Boolean(plan.release?.workspaceComposePath));
+        Boolean(plan.release?.workspaceComposePath || plan.release?.composeArtifactDefinitionId));
     if (!requiresWorkspace && snapshot) {
       await this.capture(this.captureSession(task, context, plan), plan, undefined, snapshot);
       return { snapshotReady: true, location: plan.placement.location };
@@ -1160,12 +1288,81 @@ export class SimplifiedFlowRunService {
       .where('graph_run_id', '=', runId)
       .where('artifact_kind', '=', 'DIRECTORY')
       .where('artifact_type', '=', 'FILE')
+      .where('storage_key', '=', path)
       .where('pruned_at', 'is', null)
       .executeTakeFirst();
     if (retained) return;
     await this.workspaces.cleanup({ runId, placement: plan.placement, path }).catch(() => {
       this.logger.warn(`执行流 ${runId} 的工作区清理失败`);
     });
+  }
+
+  private artifactExclusions(snapshot: PipelineSnapshot, plan: SimplifiedRunPlan) {
+    const dotenv = plan.dotenv;
+    return dotenv
+      ? (snapshot.artifactSources ?? []).flatMap(({ repositoryId, commitSha, path }) =>
+          path && repositoryId === dotenv.repositoryId && commitSha === dotenv.commitSha
+            ? [normalizeRelativePath(path + '/' + dotenv.path)]
+            : [],
+        )
+      : [];
+  }
+
+  private async captureNamedPathArtifact(
+    session: BuildSession,
+    plan: SimplifiedRunPlan,
+    workspace: string,
+    definition: FixedPathArtifact,
+    inspect?: (physical: ArtifactPhysical) => Promise<void>,
+  ) {
+    const { snapshot, context } = session;
+    if (plan.placement.location !== 'TARGET') throw new ConflictException('登记产物需要目标服务器');
+    const target = plan.placement.target;
+    const runId = snapshot.graph!.runId;
+    const itemId = 'path:' + definition.id;
+    const { instanceId } = artifactIdentity(snapshot, definition.name, target.id, itemId);
+    const existing = await this.artifactRows(this.database.db, runId)
+      .where('id', '=', instanceId)
+      .executeTakeFirst();
+    if (existing) {
+      const physical = JSON.parse(existing.physical_json ?? 'null') as ArtifactPhysical | null;
+      if (
+        !physical ||
+        existing.artifact_definition_id !== definition.id ||
+        physical.kind !== definition.kind ||
+        physical.sourceRelativePath !== definition.relativePath ||
+        (await this.physical.verify(physical, target, context.signal)).status !== 'AVAILABLE'
+      )
+        throw new ConflictException('已登记的产物版本发生变化');
+      await inspect?.(physical);
+      return { id: instanceId, physical };
+    }
+    const physical = await this.physical.collectFlowPath({
+      workspace: { runId, placement: plan.placement, path: workspace },
+      kind: definition.kind,
+      relativePath: definition.relativePath,
+      instanceId,
+      excludePaths: this.artifactExclusions(snapshot, plan),
+      signal: context.signal,
+    });
+    await inspect?.(physical);
+    const artifact = await this.artifacts.create(
+      snapshot,
+      {
+        name: definition.name,
+        artifactDefinitionId: definition.id,
+        kind: definition.kind,
+        storageType: 'REMOTE_FILE',
+        storageKey: physical.path!,
+        serverId: target.id,
+        checksum: physical.sha256,
+        sizeBytes: physical.sizeBytes,
+        physical,
+      },
+      itemId,
+    );
+    context.log(`产物「${definition.name}」已校验并登记。\n`, target.id);
+    return { id: artifact.id, physical };
   }
 
   private async capture(
@@ -1180,32 +1377,33 @@ export class SimplifiedFlowRunService {
     const target = plan.placement.target;
     if (capture.workspace) {
       if (!workspace) throw new ConflictException('工作区快照缺少实际目录');
-      const dotenv = plan.dotenv;
-      const dotenvPaths = dotenv
-        ? (snapshot.artifactSources ?? []).flatMap(({ repositoryId, commitSha, path }) =>
-            path && repositoryId === dotenv.repositoryId && commitSha === dotenv.commitSha
-              ? [path + '/' + dotenv.path]
-              : [],
-          )
-        : [];
-      const physical = await this.physical.retainFlowWorkspace({
-        workspace: { runId: snapshot.graph!.runId, placement: plan.placement, path: workspace },
-        excludePaths: dotenvPaths,
-        signal: ctx.signal,
-      });
-      await this.artifacts.create(snapshot, {
-        name: plan.workspaceArtifactName ?? workspaceArtifact,
-        artifactDefinitionId: plan.finish.workspaceDefinitionId,
-        kind: 'DIRECTORY',
-        storageType: 'REMOTE_FILE',
-        storageKey: physical.path!,
-        serverId: target.id,
-        checksum: physical.sha256,
-        sizeBytes: physical.sizeBytes,
-        physical,
-        persist: workspaceRetention(plan.finish, true) === 'PERSISTENT',
-      });
-      ctx.log('执行目录已校验并登记为产物。\n', target.id);
+      if (plan.finish.workspaceDefinitionId && plan.workspaceArtifactRelativePath)
+        await this.captureNamedPathArtifact(session, plan, workspace, {
+          id: plan.finish.workspaceDefinitionId,
+          kind: 'DIRECTORY',
+          name: plan.workspaceArtifactName!,
+          relativePath: plan.workspaceArtifactRelativePath,
+        });
+      else {
+        const physical = await this.physical.retainFlowWorkspace({
+          workspace: { runId: snapshot.graph!.runId, placement: plan.placement, path: workspace },
+          excludePaths: this.artifactExclusions(snapshot, plan),
+          signal: ctx.signal,
+        });
+        await this.artifacts.create(snapshot, {
+          name: plan.workspaceArtifactName ?? workspaceArtifact,
+          artifactDefinitionId: plan.finish.workspaceDefinitionId,
+          kind: 'DIRECTORY',
+          storageType: 'REMOTE_FILE',
+          storageKey: physical.path!,
+          serverId: target.id,
+          checksum: physical.sha256,
+          sizeBytes: physical.sizeBytes,
+          physical,
+          persist: workspaceRetention(plan.finish, true) === 'PERSISTENT',
+        });
+        ctx.log('执行目录已校验并登记为产物。\n', target.id);
+      }
     }
     for (const id of capture.imageIds) {
       const image = plan.finish.images?.find((entry) => entry.id === id);
@@ -1225,6 +1423,12 @@ export class SimplifiedFlowRunService {
         const reason = error instanceof Error ? redactTaskLog(error.message) : '无法核对镜像实物';
         throw new ConflictException(`镜像「${image.name}」登记失败。${reason}`);
       }
+    }
+    for (const id of capture.pathArtifactDefinitionIds ?? []) {
+      if (!workspace) throw new ConflictException('产物登记缺少执行目录');
+      const definition = plan.pathArtifacts?.find((entry) => entry.id === id);
+      if (!definition) throw new ConflictException('留档请求引用了未确认的产物定义');
+      await this.captureNamedPathArtifact(session, plan, workspace, definition);
     }
   }
 
@@ -1249,18 +1453,53 @@ export class SimplifiedFlowRunService {
     if (await this.artifacts.requireFlowInstance(identity.instanceId, runId)) return;
     const releaseImage = releaseImageEntries(plan.release).some(({ id }) => id === entry.id);
     const releaseComposePath = releaseImage ? plan.release?.workspaceComposePath : undefined;
-    const composePath = releaseComposePath ?? entry.composePath;
-    const composeYaml = composePath
-      ? workspace &&
-        (await this.builds.flowComposeSnapshot(session, workspace, composePath, target))
+    const releaseComposeDefinitionId = releaseImage
+      ? plan.release?.composeArtifactDefinitionId
       : undefined;
-    if (composePath && (!composeYaml || redactTaskLog(composeYaml) !== composeYaml))
-      throw new BadRequestException('Compose 文件缺失或包含应使用凭据引用的内容');
-    if (composeYaml)
-      assertGraphCompose(
-        composeYaml,
-        releaseComposePath ? plan.release?.profile.delivery?.imageBindings : undefined,
+    const composeDefinitionId =
+      releaseComposeDefinitionId ??
+      (releaseComposePath ? undefined : entry.composeArtifactDefinitionId);
+    const imageBindings =
+      releaseComposePath || releaseComposeDefinitionId
+        ? plan.release?.profile.delivery?.imageBindings
+        : undefined;
+    function verifyCompose(yaml?: string) {
+      if (!yaml || redactTaskLog(yaml) !== yaml)
+        throw new BadRequestException('Compose 文件缺失或包含应使用凭据引用的内容');
+      assertGraphCompose(yaml, imageBindings);
+      return yaml;
+    }
+    let composeYaml: string | undefined;
+    let composeArtifactId: string | undefined;
+    if (composeDefinitionId) {
+      const definition = plan.composeArtifacts?.[composeDefinitionId];
+      if (definition?.kind !== 'FILE' || !workspace)
+        throw new ConflictException('本次运行缺少已确认的 Compose 文件产物');
+      const { id } = await this.captureNamedPathArtifact(
+        session,
+        plan,
+        workspace,
+        definition,
+        async (physical) => {
+          const bytes = await this.physical.readRetainedFile(physical, ctx.signal);
+          let text: string;
+          try {
+            text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+          } catch {
+            throw new BadRequestException('Compose 文件需要使用有效的 UTF-8 编码');
+          }
+          composeYaml = verifyCompose(text);
+        },
       );
+      composeArtifactId = id;
+    } else {
+      const composePath = releaseComposePath ?? entry.composePath;
+      if (composePath)
+        composeYaml = verifyCompose(
+          workspace &&
+            (await this.builds.flowComposeSnapshot(session, workspace, composePath, target)),
+        );
+    }
     if (entry.source === 'REGISTRY') {
       const reference = entry.reference!;
       const digest = reference.match(/@(sha256:[a-f0-9]{64})$/)?.[1];
@@ -1290,6 +1529,7 @@ export class SimplifiedFlowRunService {
           imageReference: reference,
           imageDigest: digest,
           physical,
+          composeArtifactId,
           composeYaml,
         },
         entry.id,
@@ -1323,6 +1563,7 @@ export class SimplifiedFlowRunService {
         imageId: image.imageId,
         serverId: target.id,
         physical: image,
+        composeArtifactId,
         composeYaml,
       },
       entry.id,

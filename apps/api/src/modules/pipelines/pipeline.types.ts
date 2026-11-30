@@ -170,6 +170,7 @@ export interface PipelineArtifact {
   archiveImageId?: string;
   archiveImagePlatform?: string;
   storageType?: 'LOCAL_FILE' | 'REMOTE_FILE' | 'LOCAL_IMAGE' | 'REMOTE_IMAGE' | 'REGISTRY_IMAGE';
+  composeArtifactId?: string;
   composeYaml?: string;
   checksum?: string;
   sizeBytes?: number;

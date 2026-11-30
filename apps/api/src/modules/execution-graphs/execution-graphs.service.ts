@@ -140,7 +140,13 @@ export class ExecutionGraphsService {
 
   async expandTemplate(
     projectId: string,
-    { templateId, artifactType, artifactDefinitionId, model = 'FLOW_V2' }: ExpandGraphTemplateDto,
+    {
+      templateId,
+      artifactType,
+      artifactDefinitionId,
+      composeArtifactDefinitionId,
+      model = 'FLOW_V2',
+    }: ExpandGraphTemplateDto,
   ) {
     await requireProject(this.database.db, projectId);
     await this.graph(projectId);
@@ -149,7 +155,26 @@ export class ExecutionGraphsService {
       : undefined;
     if (artifact && artifact.kind !== (artifactType ?? 'DIRECTORY'))
       throw new BadRequestException('产物定义的类型与模板交付类型不一致');
-    return expandGraphTemplate(templateId, artifactType, model, artifact);
+    if (composeArtifactDefinitionId) {
+      const compose = await requireArtifactDefinition(
+        this.database.db,
+        projectId,
+        composeArtifactDefinitionId,
+      );
+      if (
+        artifactType !== 'DOCKER_IMAGE' ||
+        compose.kind !== 'FILE' ||
+        !/\.ya?ml$/i.test(compose.relative_path ?? '')
+      )
+        throw new BadRequestException('Docker 模板须选择 YAML 文件产物作为 Compose 配置');
+    }
+    return expandGraphTemplate(
+      templateId,
+      artifactType,
+      model,
+      artifact,
+      composeArtifactDefinitionId,
+    );
   }
 
   private async lockDraft(tx: Transaction<Database>, projectId: string, expectedRevision: number) {
@@ -299,7 +324,14 @@ export class ExecutionGraphsService {
         throw error;
       });
       if (!kinds.includes(artifact.kind)) fail(node, field, '所选产物的类型与该动作不匹配');
+      if (artifact.kind === 'FILE' && !artifact.relative_path)
+        fail(node, field, '请先在产物定义中填写文件的相对路径');
       return artifact;
+    };
+    const checkCompose = async (id: string, node: GraphNode, field: string, serviceId?: string) => {
+      const artifact = await check(id, ['FILE'], node, field, serviceId);
+      if (!/\.ya?ml$/i.test(artifact.relative_path ?? ''))
+        fail(node, field, 'Compose 文件产物需要使用 .yml 或 .yaml 相对路径');
     };
 
     const release = start.start?.release;
@@ -330,17 +362,41 @@ export class ExecutionGraphsService {
     }
     const end = flow.nodes.find(({ type }) => type === 'END')!;
     const finish = simplifiedEffectiveFinish(flow.nodes, end.finish ?? {}, existing);
+    if (release?.composeArtifactDefinitionId)
+      await checkCompose(
+        release.composeArtifactDefinitionId,
+        start,
+        'start.release.composeArtifactDefinitionId',
+        release.serviceId,
+      );
+    for (const [index, id] of (finish.pathArtifactDefinitionIds ?? []).entries())
+      await check(
+        id,
+        ['FILE', 'DIRECTORY'],
+        end,
+        `finish.pathArtifactDefinitionIds.${index}`,
+        id === release?.pathArtifactDefinitionId ? release?.serviceId : undefined,
+      );
     if (finish.workspaceDefinitionId)
       await check(
         finish.workspaceDefinitionId,
         ['DIRECTORY'],
         end,
         'finish.workspaceDefinitionId',
-        deploy && !compose && !existing ? release?.serviceId : undefined,
+        deploy && !compose && !existing && !release?.pathArtifactDefinitionId
+          ? release?.serviceId
+          : undefined,
       );
     const deliveredImages =
       deploy && compose && !existing && release ? simplifiedReleaseImages(finish, release) : [];
     for (const [index, image] of (finish.images ?? []).entries()) {
+      if (image.composeArtifactDefinitionId)
+        await checkCompose(
+          image.composeArtifactDefinitionId,
+          end,
+          `finish.images.${index}.composeArtifactDefinitionId`,
+          deliveredImages.includes(image) ? release?.serviceId : undefined,
+        );
       if (!image.artifactDefinitionId) continue;
       const field = `finish.images.${index}.artifactDefinitionId`;
       const artifact = await check(

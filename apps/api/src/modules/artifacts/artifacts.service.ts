@@ -97,21 +97,36 @@ export function archivedComposeTemplate(
   value: string | null,
   name: string | null,
   checksum: string | null,
+  artifactId?: string | null,
 ): Extract<ComposeTemplateReference, { source: 'ARCHIVE' }> | undefined {
   if (!checksum) return undefined;
   const payload = value ? (JSON.parse(value) as TaskPayload) : undefined;
   const definition = payload?.pipeline?.definition;
-  const release = payload?.simplifiedAction?.plan.release;
+  const simplified = payload?.simplifiedAction?.plan;
+  const release = simplified?.release;
+  const image = simplified?.finish?.images?.find((image) => image.name === name);
+  const releaseImage =
+    release?.image?.name === name || release?.images?.some((image) => image.name === name);
+  const linkedDefinitionId =
+    (releaseImage ? release?.composeArtifactDefinitionId : undefined) ??
+    image?.composeArtifactDefinitionId;
+  const linkedPath =
+    artifactId && linkedDefinitionId
+      ? simplified?.composeArtifacts?.[linkedDefinitionId]?.relativePath
+      : undefined;
   const path =
     definition?.artifacts?.find((declaration) => declaration.name === name)?.composeFilePath ??
     definition?.composeFilePath;
   return {
     source: 'ARCHIVE',
-    path: path
-      ? posix.join(definition?.repoPath ?? '.', path)
-      : release?.image?.name === name || release?.images?.some((image) => image.name === name)
-        ? release?.workspaceComposePath
-        : undefined,
+    ...(artifactId && { artifactId }),
+    path:
+      linkedPath ??
+      (path
+        ? posix.join(definition?.repoPath ?? '.', path)
+        : releaseImage
+          ? release?.workspaceComposePath
+          : undefined),
     checksum,
   };
 }
@@ -159,6 +174,10 @@ type FileSelectionRow = Pick<
   'physical_json' | 'storage_type' | 'archive_key' | 'storage_key'
 > &
   ArchiveRow;
+type LinkedComposeArchive = Pick<
+  Instance,
+  'compose_artifact_id' | 'compose_checksum' | 'compose_yaml' | 'graph_run_id'
+>;
 type Verification = {
   status: 'AVAILABLE' | 'MISSING' | 'CHANGED' | 'UNVERIFIABLE';
   reason?: string;
@@ -316,6 +335,7 @@ export function deploymentFingerprint(row: Selectable<ArtifactsTable>) {
       row.compose_checksum,
       row.physical_json,
       ...(row.artifact_definition_id ? [row.artifact_definition_id] : []),
+      ...(row.compose_artifact_id ? [row.compose_artifact_id] : []),
     ]),
   );
 }
@@ -327,6 +347,40 @@ export class ArtifactsService {
     @Optional() private readonly physical?: ArtifactPhysicalService,
     @Optional() private readonly audit?: AuditService,
   ) {}
+
+  async assertArchivedComposeScope(
+    db: Kysely<Database>,
+    projectId: string,
+    serviceId: string,
+    image: LinkedComposeArchive,
+  ) {
+    if (!image.compose_artifact_id) return;
+    if (
+      !image.graph_run_id ||
+      !image.compose_yaml ||
+      checksumOf(image.compose_yaml) !== image.compose_checksum
+    )
+      throw new ConflictException('镜像关联的 Compose 归档不完整或校验失败');
+    // The image stores verified bytes. The original file record proves the origin
+    // and current service scope even after the remote file is cleaned up.
+    const file = await db
+      .selectFrom('artifacts')
+      .select('id')
+      .where('id', '=', image.compose_artifact_id)
+      .where('project_id', '=', projectId)
+      .where('graph_run_id', '=', image.graph_run_id)
+      .where('artifact_type', '=', 'FILE')
+      .where('artifact_kind', '=', 'FILE')
+      .where('temporary_root_id', 'is', null)
+      .where('artifact_definition_id', 'is not', null)
+      .where('checksum', '=', image.compose_checksum)
+      .where('size_bytes', '=', Buffer.byteLength(image.compose_yaml))
+      .where(artifactServiceScope('artifacts', serviceId))
+      .executeTakeFirst();
+    if (!file)
+      throw new ConflictException('Compose 文件版本与镜像来源不一致，或该文件未关联当前服务');
+  }
+
   async create(
     snapshot: PipelineSnapshot,
     artifact: Omit<PipelineArtifact, 'id'>,
@@ -364,7 +418,8 @@ export class ArtifactsService {
     const locationKey = artifact.physical ? physicalKey(artifact.physical) : null;
     const composeChecksum = artifact.composeYaml ? checksumOf(artifact.composeYaml) : null;
     await this.database.db.transaction().execute(async (tx) => {
-      if (grouped || locationKey || artifact.artifactDefinitionId) await lockProjectGraph(tx);
+      if (grouped || locationKey || artifact.artifactDefinitionId || artifact.composeArtifactId)
+        await lockProjectGraph(tx);
       if (artifact.artifactDefinitionId) {
         const definition = await requireArtifactDefinition(
           tx,
@@ -373,6 +428,30 @@ export class ArtifactsService {
         );
         if (definition.kind !== artifact.kind || definition.name !== artifact.name)
           throw new ConflictException('登记的产物类型或名称与项目产物定义不一致');
+      }
+      if (artifact.composeArtifactId) {
+        if (artifactType !== 'DOCKER_IMAGE' || !snapshot.graph || !artifact.composeYaml)
+          throw new BadRequestException('Compose 文件版本只能与同次运行的镜像一起登记');
+        const file = await tx
+          .selectFrom('artifacts')
+          .select(['checksum', 'size_bytes'])
+          .where('id', '=', artifact.composeArtifactId)
+          .where('project_id', '=', snapshot.projectId)
+          .where('graph_run_id', '=', snapshot.graph.runId)
+          .where('artifact_type', '=', 'FILE')
+          .where('artifact_kind', '=', 'FILE')
+          .where('artifact_definition_id', 'is not', null)
+          .where('lifecycle_state', '=', 'ACTIVE')
+          .where('pruned_at', 'is', null)
+          .where('temporary_root_id', 'is', null)
+          .where('verification_status', '=', 'AVAILABLE')
+          .executeTakeFirst();
+        if (
+          !file ||
+          file.checksum !== composeChecksum ||
+          file.size_bytes !== Buffer.byteLength(artifact.composeYaml)
+        )
+          throw new ConflictException('Compose 归档与本次登记的文件版本不一致');
       }
       if (
         temporaryRootId &&
@@ -404,6 +483,7 @@ export class ArtifactsService {
             'pipeline_run_id',
             'physical_json',
             'compose_checksum',
+            'compose_artifact_id',
             'source_commit',
             'lifecycle_state',
           ])
@@ -419,7 +499,10 @@ export class ArtifactsService {
             previous.lifecycle_state !== 'ACTIVE'
           )
             throw new ConflictException('已登记的产物与本次恢复的实物不一致');
-          if (previous.compose_checksum !== composeChecksum)
+          if (
+            previous.compose_checksum !== composeChecksum ||
+            previous.compose_artifact_id !== (artifact.composeArtifactId ?? null)
+          )
             throw new ConflictException(
               '已登记的产物「' + artifact.name + '」的 Compose 归档与本次恢复不一致',
             );
@@ -470,6 +553,7 @@ export class ArtifactsService {
           image_digest: artifact.imageId ?? artifact.imageDigest ?? null,
           compose_yaml: artifact.composeYaml ?? null,
           compose_checksum: composeChecksum,
+          compose_artifact_id: artifact.composeArtifactId ?? null,
           checksum: artifact.checksum ?? null,
           size_bytes: artifact.sizeBytes ?? null,
           source_commit: snapshot.commitSha,
@@ -707,6 +791,7 @@ export class ArtifactsService {
         r.sourceTaskPayload,
         r.artifact_name,
         r.compose_checksum,
+        r.compose_artifact_id,
       ),
       imageOrigin:
         r.artifact_type === 'DOCKER_IMAGE'
@@ -1096,6 +1181,13 @@ export class ArtifactsService {
       checksumOf(row.compose_yaml) !== row.compose_checksum
     )
       throw new ConflictException('Compose 配置未通过完整性校验');
+    if (row.compose_artifact_id && !snapshot.managedCompose && !snapshot.graphDeployment?.template)
+      await this.assertArchivedComposeScope(
+        this.database.db,
+        snapshot.projectId,
+        snapshot.serviceId,
+        row,
+      );
     const key = row.pruned_at === null ? archiveKey(row) : null;
     const registry = row.storage_type === 'REGISTRY_IMAGE';
     const archive = key && !registry ? await this.verifiedArchive(key, row) : undefined;
@@ -1126,6 +1218,7 @@ export class ArtifactsService {
         row.build_payload,
         row.artifact_name,
         row.compose_checksum,
+        row.compose_artifact_id,
       ),
       imageReference: row.artifact_type === 'DOCKER_IMAGE' ? row.storage_key : undefined,
       imageId: isLocalImage(row.storage_type) ? (row.image_digest ?? undefined) : undefined,

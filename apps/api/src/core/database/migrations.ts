@@ -2225,7 +2225,10 @@ export const migrationProvider: MigrationProvider = {
               column.references('servers.id').onDelete('set null'),
             )
             .execute();
-          await db.schema.alterTable('service_addresses').addColumn('binding_json', 'text').execute();
+          await db.schema
+            .alterTable('service_addresses')
+            .addColumn('binding_json', 'text')
+            .execute();
         },
         async down(db) {
           await db.schema.alterTable('service_addresses').dropColumn('binding_json').execute();
@@ -2254,7 +2257,10 @@ export const migrationProvider: MigrationProvider = {
             .where(
               'schedule_id',
               'in',
-              data.selectFrom('operation_schedules').select('id').where('kind', '=', 'COMMAND_TEMPLATE'),
+              data
+                .selectFrom('operation_schedules')
+                .select('id')
+                .where('kind', '=', 'COMMAND_TEMPLATE'),
             )
             .execute();
         },
@@ -2372,6 +2378,34 @@ export const migrationProvider: MigrationProvider = {
           await db.schema.alterTable('artifacts').dropColumn('artifact_definition_id').execute();
           await db.schema.dropTable('project_artifact_definition_services').execute();
           await db.schema.dropTable('project_artifact_definitions').execute();
+        },
+      } satisfies Migration,
+      '052_artifact_definition_paths': {
+        async up(db) {
+          await db.schema
+            .alterTable('project_artifact_definitions')
+            .addColumn('relative_path', 'text')
+            .execute();
+          await sql`update project_artifact_definitions set relative_path = '.' where kind = 'DIRECTORY'`.execute(
+            db,
+          );
+          await db.schema
+            .alterTable('artifacts')
+            .addColumn('compose_artifact_id', 'text')
+            .execute();
+          await db.schema
+            .createIndex('artifacts_compose_artifact')
+            .on('artifacts')
+            .column('compose_artifact_id')
+            .execute();
+        },
+        async down(db) {
+          await db.schema.dropIndex('artifacts_compose_artifact').execute();
+          await db.schema.alterTable('artifacts').dropColumn('compose_artifact_id').execute();
+          await db.schema
+            .alterTable('project_artifact_definitions')
+            .dropColumn('relative_path')
+            .execute();
         },
       } satisfies Migration,
     };

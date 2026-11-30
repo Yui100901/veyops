@@ -13,9 +13,7 @@ function object(value: unknown): value is Record<string, unknown> {
 
 export function composeImageVariable(image: unknown) {
   if (typeof image !== 'string') return undefined;
-  const match = /^(?:\$([A-Z][A-Z\d_]*)|\$\{([A-Z][A-Z\d_]*)(?:(?::?[-?])[^}]*)?\})$/.exec(
-    image,
-  );
+  const match = /^(?:\$([A-Z][A-Z\d_]*)|\$\{([A-Z][A-Z\d_]*)(?:(?::?[-?])[^}]*)?\})$/.exec(image);
   return match ? (match[1] ?? match[2]) : undefined;
 }
 
@@ -58,7 +56,7 @@ export function parseComposeTemplate(content?: string, requiredImageVariables = 
 }
 
 export type ComposeTemplateReference =
-  | { source: 'ARCHIVE'; path?: string; checksum: string }
+  | { source: 'ARCHIVE'; path?: string; checksum: string; artifactId?: string }
   | {
       source: 'REPOSITORY_FILE';
       repositoryId: string;

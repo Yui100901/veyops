@@ -323,6 +323,47 @@ test('SQLite FLOW_V2 pins the server, rejects split releases, and plans both Com
       .post(root + endpoint + '/preview')
       .send({ ...fixedArgs, inputs: { serverIds: [a] } })
       .expect(400);
+
+    await t.test('both images share the Compose file confirmed for this run', async () => {
+      const artifactPath = `${path}/artifact-definitions`;
+      const compose = await post(artifactPath, {
+        name: 'Compose 配置',
+        kind: 'FILE',
+        relativePath: './app/compose.yaml',
+        serviceIds: [service.id],
+      });
+      const release = canvas.nodes[0]!.start!.release!;
+      const finish = canvas.nodes.at(-1)!.finish!;
+      delete release.compose;
+      for (const image of finish.images!) image.composeArtifactDefinitionId = compose.id;
+      canvas.nodes[0]!.start!.execution = { serverId: a };
+      let revision = fixedDraft.body.data.revision;
+      const publish = async () => {
+        const draft = await api
+          .put(root + graph + '/draft')
+          .send({ expectedRevision: revision, definition: { canvas } })
+          .expect(200);
+        revision = draft.body.data.revision;
+        return post(graph + '/publish', { expectedRevision: revision });
+      };
+      const shared = await publish();
+      const selected = (await post(endpoint + '/preview', { version: shared.publishedVersion }))
+        .simplified.release.compose;
+      assert.equal(selected.definitionId, compose.id);
+      assert.match(selected.path, /app\/compose\.yaml$/);
+
+      const override = await post(artifactPath, {
+        name: '替代 Compose 配置',
+        kind: 'FILE',
+        relativePath: './app/override.yaml',
+      });
+      release.composeArtifactDefinitionId = override.id;
+      const explicit = await publish();
+      const overridden = (await post(endpoint + '/preview', { version: explicit.publishedVersion }))
+        .simplified.release.compose;
+      assert.equal(overridden.definitionId, override.id);
+      assert.match(overridden.path, /app\/override\.yaml$/);
+    });
   } finally {
     await app.close();
     await rm(directory, { recursive: true, force: true });

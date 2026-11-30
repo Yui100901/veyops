@@ -89,6 +89,7 @@ export class ExpandGraphTemplateDto {
   @Allow() artifactType?: GraphArtifactType;
   @Allow() model?: 'FLOW_V2';
   @ValidateIf((_dto, value) => value !== undefined) @IsUUID() artifactDefinitionId?: string;
+  @ValidateIf((_dto, value) => value !== undefined) @IsUUID() composeArtifactDefinitionId?: string;
 }
 
 function invalidTemplateField(path: keyof ExpandGraphTemplateDto, message: string): never {
@@ -117,6 +118,7 @@ export function expandGraphTemplate(
   artifactType: GraphArtifactType = 'DIRECTORY',
   model?: 'FLOW_V2',
   artifact?: { id: string; name: string },
+  composeArtifactDefinitionId?: string,
 ): { canvas: GraphCanvas; startId: string } {
   if (model !== undefined && model !== 'FLOW_V2')
     invalidTemplateField('model', '请选择有效的执行流定义');
@@ -125,7 +127,7 @@ export function expandGraphTemplate(
     if (!template) invalidTemplateField('templateId', '请选择有效的流程模板');
     if (artifactType !== 'DIRECTORY' && artifactType !== 'DOCKER_IMAGE')
       invalidTemplateField('artifactType', '请选择目录或 Docker 镜像');
-    return expandSimplifiedTemplate(template, artifactType, artifact);
+    return expandSimplifiedTemplate(template, artifactType, artifact, composeArtifactDefinitionId);
   }
   const template = legacyTemplates.find(({ id }) => id === templateId);
   if (!template) invalidTemplateField('templateId', '请选择有效的流程模板');
@@ -278,6 +280,7 @@ function expandSimplifiedTemplate(
   template: SimplifiedTemplate,
   artifactType: 'DIRECTORY' | 'DOCKER_IMAGE',
   artifact?: { id: string; name: string },
+  composeArtifactDefinitionId?: string,
 ): { canvas: GraphCanvas; startId: string } {
   const image = artifactType === 'DOCKER_IMAGE';
   const column = (index: number) => 48 + index * 220;
@@ -310,6 +313,7 @@ function expandSimplifiedTemplate(
             id: 'app',
             name: artifact?.name ?? 'app',
             ...(artifact && { artifactDefinitionId: artifact.id }),
+            ...(composeArtifactDefinitionId && { composeArtifactDefinitionId }),
             source: 'BUILT_IN',
           },
         ],
@@ -336,7 +340,14 @@ function expandSimplifiedTemplate(
     entryNames.delivery,
     {
       ...buildInput(),
-      release: image ? { compose: { path: 'compose.yaml' }, imageId: 'app' } : {},
+      release: image
+        ? {
+            ...(composeArtifactDefinitionId
+              ? { composeArtifactDefinitionId }
+              : { compose: { path: 'compose.yaml' } }),
+            imageId: 'app',
+          }
+        : {},
     },
     column(0),
     148,

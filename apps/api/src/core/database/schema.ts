@@ -398,6 +398,7 @@ export interface RegistriesTable {
 
 export interface ArtifactsTable {
   artifact_definition_id: Generated<string | null>;
+  compose_artifact_id: Generated<string | null>;
   logical_artifact_id: Generated<string | null>;
   physical_json: Generated<string | null>;
   physical_key: Generated<string | null>;
@@ -444,6 +445,7 @@ export interface ProjectArtifactDefinitionsTable {
   project_id: string;
   name: string;
   kind: 'FILE' | 'DIRECTORY' | 'DOCKER_IMAGE';
+  relative_path: Generated<string | null>;
   description: string;
   created_at: number;
   updated_at: number;

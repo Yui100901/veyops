@@ -769,8 +769,15 @@ export class GraphTriggersService implements OnModuleInit {
       const declared =
         deploy?.deploy?.method === 'COMPOSE'
           ? finish?.images?.some((image) => image.artifactDefinitionId === artifactDefinitionId)
-          : finish?.saveWorkspace !== false &&
-            finish?.workspaceDefinitionId === artifactDefinitionId;
+          : (finish?.saveWorkspace !== false &&
+              finish?.workspaceDefinitionId === artifactDefinitionId) ||
+            finish?.pathArtifactDefinitionIds?.includes(artifactDefinitionId) ||
+            finish?.images?.some(
+              ({ composeArtifactDefinitionId }) =>
+                composeArtifactDefinitionId === artifactDefinitionId,
+            ) ||
+            flowStart(upstream).start?.release?.composeArtifactDefinitionId ===
+              artifactDefinitionId;
       if (!declared)
         throw this.triggerPlanIssue(
           input.flowId,

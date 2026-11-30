@@ -10,6 +10,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
   Req,
 } from '@nestjs/common';
 import {
@@ -32,6 +33,7 @@ import { Roles } from '../auth/auth.decorators';
 import type { AuthRequest } from '../auth/auth.guard';
 import { simplifiedImageName } from '../execution-graphs/simplified-flow-definition';
 import { lockProjectGraph, requireProject } from '../projects/project-guards';
+import { artifactRelativePath } from './artifact-relative-path';
 
 type ArtifactDefinitionKind = ProjectArtifactDefinitionsTable['kind'];
 
@@ -47,6 +49,19 @@ class UpdateArtifactDefinitionDto {
   @ArrayUnique()
   @IsUUID(undefined, { each: true })
   serviceIds?: string[];
+
+  @ValidateIf((_dto, value) => value !== undefined)
+  @IsString()
+  @Length(1, 1024)
+  relativePath?: string;
+}
+
+class ReplaceServiceArtifactDefinitionsDto {
+  @IsArray()
+  @ArrayMaxSize(100)
+  @ArrayUnique()
+  @IsUUID(undefined, { each: true })
+  artifactDefinitionIds!: string[];
 }
 
 class CreateArtifactDefinitionDto extends UpdateArtifactDefinitionDto {
@@ -128,6 +143,7 @@ export class ArtifactDefinitionsService {
         projectId: string;
         name: string;
         kind: ArtifactDefinitionKind;
+        relativePath: string | null;
         description: string;
         serviceIds: string[];
         createdAt: number;
@@ -140,6 +156,7 @@ export class ArtifactDefinitionsService {
         projectId: row.project_id,
         name: row.name,
         kind: row.kind,
+        relativePath: row.relative_path,
         description: row.description,
         serviceIds: [],
         createdAt: row.created_at,
@@ -175,6 +192,7 @@ export class ArtifactDefinitionsService {
         input.kind === 'DOCKER_IMAGE' ? '请输入有效的 Docker 镜像名称' : '请输入有效的产物名称',
       );
     const id = randomUUID();
+    const relativePath = artifactRelativePath(input.kind, input.relativePath);
     return this.database.db.transaction().execute(async (tx) => {
       await lockProjectGraph(tx);
       await requireProject(tx, projectId);
@@ -186,6 +204,7 @@ export class ArtifactDefinitionsService {
           project_id: projectId,
           name,
           kind: input.kind,
+          relative_path: relativePath,
           description: input.description?.trim() ?? '',
           created_at: now,
           updated_at: now,
@@ -201,7 +220,7 @@ export class ArtifactDefinitionsService {
         'artifact_definition.create',
         'artifact_definition',
         id,
-        { projectId, name, kind: input.kind, serviceIds },
+        { projectId, name, kind: input.kind, relativePath, serviceIds },
         tx,
       );
       return this.requireView(tx, projectId, id);
@@ -213,12 +232,17 @@ export class ArtifactDefinitionsService {
       await lockProjectGraph(tx);
       await requireProject(tx, projectId);
       const definition = await requireArtifactDefinition(tx, projectId, id);
+      const relativePath =
+        input.relativePath === undefined
+          ? definition.relative_path
+          : artifactRelativePath(definition.kind, input.relativePath);
       if (input.serviceIds !== undefined)
         await this.setServices(tx, projectId, id, input.serviceIds);
       await tx
         .updateTable('project_artifact_definitions')
         .set({
           description: input.description?.trim() ?? definition.description,
+          relative_path: relativePath,
           updated_at: Date.now(),
         })
         .where('id', '=', id)
@@ -228,10 +252,67 @@ export class ArtifactDefinitionsService {
         'artifact_definition.update',
         'artifact_definition',
         id,
-        { projectId, ...(input.serviceIds !== undefined && { serviceIds: input.serviceIds }) },
+        {
+          projectId,
+          ...(input.relativePath !== undefined && { relativePath }),
+          ...(input.serviceIds !== undefined && { serviceIds: input.serviceIds }),
+        },
         tx,
       );
       return this.requireView(tx, projectId, id);
+    });
+  }
+
+  async replaceForService(
+    projectId: string,
+    serviceId: string,
+    artifactDefinitionIds: string[],
+    userId: string,
+  ) {
+    return this.database.db.transaction().execute(async (tx) => {
+      await lockProjectGraph(tx);
+      await requireProject(tx, projectId);
+      const service = await tx
+        .selectFrom('services')
+        .select('id')
+        .where('id', '=', serviceId)
+        .where('project_id', '=', projectId)
+        .where('archived_at', 'is', null)
+        .executeTakeFirst();
+      if (!service) throw new NotFoundException('项目服务已归档或不存在');
+      if (artifactDefinitionIds.length) {
+        const definitions = await tx
+          .selectFrom('project_artifact_definitions')
+          .select('id')
+          .where('project_id', '=', projectId)
+          .where('id', 'in', artifactDefinitionIds)
+          .execute();
+        if (definitions.length !== artifactDefinitionIds.length)
+          throw new BadRequestException('请选择当前项目的产物定义');
+      }
+      await tx
+        .deleteFrom('project_artifact_definition_services')
+        .where('service_id', '=', serviceId)
+        .execute();
+      if (artifactDefinitionIds.length)
+        await tx
+          .insertInto('project_artifact_definition_services')
+          .values(
+            artifactDefinitionIds.map((artifact_definition_id) => ({
+              artifact_definition_id,
+              service_id: serviceId,
+            })),
+          )
+          .execute();
+      await this.audit.record(
+        userId,
+        'service.artifact_definitions.replace',
+        'service',
+        serviceId,
+        { projectId, artifactDefinitionIds },
+        tx,
+      );
+      return { artifactDefinitionIds };
     });
   }
 
@@ -275,16 +356,16 @@ export class ArtifactDefinitionsService {
   }
 }
 
-@Controller('projects/:projectId/artifact-definitions')
+@Controller('projects/:projectId')
 export class ArtifactDefinitionsController {
   constructor(private readonly definitions: ArtifactDefinitionsService) {}
 
-  @Get()
+  @Get('artifact-definitions')
   list(@Param('projectId', ParseUUIDPipe) projectId: string) {
     return this.definitions.list(projectId);
   }
 
-  @Get(':definitionId')
+  @Get('artifact-definitions/:definitionId')
   get(
     @Param('projectId', ParseUUIDPipe) projectId: string,
     @Param('definitionId', ParseUUIDPipe) definitionId: string,
@@ -292,7 +373,7 @@ export class ArtifactDefinitionsController {
     return this.definitions.get(projectId, definitionId);
   }
 
-  @Post()
+  @Post('artifact-definitions')
   @Roles('ADMIN', 'OPERATOR')
   create(
     @Param('projectId', ParseUUIDPipe) projectId: string,
@@ -302,7 +383,7 @@ export class ArtifactDefinitionsController {
     return this.definitions.create(projectId, body, req.user.id);
   }
 
-  @Patch(':definitionId')
+  @Patch('artifact-definitions/:definitionId')
   @Roles('ADMIN', 'OPERATOR')
   update(
     @Param('projectId', ParseUUIDPipe) projectId: string,
@@ -311,5 +392,21 @@ export class ArtifactDefinitionsController {
     @Req() req: AuthRequest,
   ) {
     return this.definitions.update(projectId, definitionId, body, req.user.id);
+  }
+
+  @Put('services/:serviceId/artifact-definitions')
+  @Roles('ADMIN', 'OPERATOR')
+  replaceForService(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Param('serviceId', ParseUUIDPipe) serviceId: string,
+    @Body() body: ReplaceServiceArtifactDefinitionsDto,
+    @Req() req: AuthRequest,
+  ) {
+    return this.definitions.replaceForService(
+      projectId,
+      serviceId,
+      body.artifactDefinitionIds,
+      req.user.id,
+    );
   }
 }

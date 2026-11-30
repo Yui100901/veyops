@@ -654,6 +654,7 @@ export class GraphRunnerService implements OnModuleInit {
         'artifacts.checksum',
         'artifacts.image_digest',
         'artifacts.compose_checksum',
+        'artifacts.compose_artifact_id',
         'artifacts.image_repository',
         'artifacts.storage_key',
         'build_task.payload_json as build_payload',
@@ -788,6 +789,7 @@ export class GraphRunnerService implements OnModuleInit {
           row.build_payload,
           row.artifact_name,
           row.compose_checksum,
+          row.compose_artifact_id,
         ),
         serverId: row.server_id,
         serviceId: row.service_id,
@@ -1626,11 +1628,13 @@ export class GraphRunnerService implements OnModuleInit {
       plan.finish,
       Boolean(release?.artifactId || plan.trigger?.upstreamArtifactPending),
     );
+    if (!plan.finish.pathArtifactDefinitionIds?.length) plan.pathArtifacts = undefined;
     const workspaceDisposition = simplifiedUsesWorkspace(selectedNodes)
       ? workspaceRetention(
           plan.finish,
           release?.method === 'FILE' &&
             !release.artifactId &&
+            !release.pathArtifactDefinitionId &&
             selection.selected.has(release.nodeId),
         )
       : 'OFF';
@@ -1783,9 +1787,15 @@ export class GraphRunnerService implements OnModuleInit {
           compose:
             release.profile.delivery?.composeSource?.kind === 'REPOSITORY_FILE'
               ? { path: release.profile.delivery.composeSource.path }
-              : release.workspaceComposePath
-                ? { path: release.workspaceComposePath }
-                : undefined,
+              : release.composeArtifactDefinitionId
+                ? {
+                    definitionId: release.composeArtifactDefinitionId,
+                    path: plan.composeArtifacts?.[release.composeArtifactDefinitionId]
+                      ?.relativePath,
+                  }
+                : release.workspaceComposePath
+                  ? { path: release.workspaceComposePath }
+                  : undefined,
         },
       },
     };
@@ -4213,26 +4223,47 @@ export class GraphRunnerService implements OnModuleInit {
             ? await this.simplifiedRuns.snapshotArtifacts(tx, run.id)
             : [];
           const currentFileRelease = Boolean(preparingRelease && selectedRelease.method === 'FILE');
+          const currentPathArtifact = currentFileRelease
+            ? selectedRelease?.pathArtifactDefinitionId
+            : undefined;
+          const needsDefaultWorkspace = currentFileRelease && !currentPathArtifact;
           const workspaceSnapshot = artifacts.some(
-            ({ artifact_type, artifact_name, artifact_definition_id }) =>
+            ({ artifact_type, artifact_kind, artifact_name, artifact_definition_id }) =>
               artifact_type === 'FILE' &&
               (plan.finish.workspaceDefinitionId
                 ? artifact_definition_id === plan.finish.workspaceDefinitionId
-                : artifact_name === 'workspace'),
+                : !artifact_definition_id &&
+                  artifact_kind === 'DIRECTORY' &&
+                  artifact_name === 'workspace'),
           );
           const workspaceUsed =
             Boolean(workspacePath) &&
             rows.some(
               ({ node_id, node_type }) => workspaceActions.has(node_type) && outputs.has(node_id),
             );
-          if (currentFileRelease && !workspaceUsed && !workspaceSnapshot) {
+          const sawPathArtifact = (id: string) =>
+            artifacts.some(
+              ({ artifact_definition_id, artifact_type }) =>
+                artifact_definition_id === id && artifact_type === 'FILE',
+            );
+          const pathArtifactDefinitionIds = (
+            node.type === 'END'
+              ? (plan.pathArtifacts ?? []).map(({ id }) => id)
+              : currentPathArtifact
+                ? [currentPathArtifact]
+                : []
+          ).filter((id) => !sawPathArtifact(id));
+          if (
+            !workspaceUsed &&
+            ((needsDefaultWorkspace && !workspaceSnapshot) || pathArtifactDefinitionIds.length)
+          ) {
             await this.terminalNode(tx, row, 'FAILED', '本次文件发布前没有已完成的工作区动作。');
             continue;
           }
           const collectWorkspace =
-            (currentFileRelease || node.type === 'END') &&
+            (needsDefaultWorkspace || node.type === 'END') &&
             workspaceUsed &&
-            workspaceRetention(plan.finish, currentFileRelease) !== 'OFF' &&
+            workspaceRetention(plan.finish, needsDefaultWorkspace) !== 'OFF' &&
             !workspaceSnapshot;
           const checkoutCompleted = rows.some(
             ({ node_id, node_type }) => node_type === 'CHECKOUT' && outputs.has(node_id),
@@ -4287,13 +4318,16 @@ export class GraphRunnerService implements OnModuleInit {
           const capture = needsArtifactFacts
             ? {
                 workspace: collectWorkspace,
+                pathArtifactDefinitionIds,
                 imageIds,
                 expectedImageId,
                 expectedImageIds,
                 checkoutCompleted,
               }
             : undefined;
-          const shouldSnapshot = capture?.workspace || Boolean(capture?.imageIds.length);
+          const shouldSnapshot =
+            capture?.workspace ||
+            Boolean(capture?.imageIds.length || capture?.pathArtifactDefinitionIds.length);
           if (shouldSnapshot && snapshotReady.has(node.id)) {
             await this.terminalNode(tx, row, 'FAILED', '未找到本次已登记的交付产物。');
             continue;
