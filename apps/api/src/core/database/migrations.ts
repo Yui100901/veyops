@@ -2408,6 +2408,27 @@ export const migrationProvider: MigrationProvider = {
             .execute();
         },
       } satisfies Migration,
+      '053_artifact_definition_slugs': {
+        async up(db) {
+          // The old unique key is also embedded in published graphs and artifact versions.
+          await db.schema
+            .alterTable('project_artifact_definitions')
+            .renameColumn('name', 'slug')
+            .execute();
+          await db.schema
+            .alterTable('project_artifact_definitions')
+            .addColumn('name', 'text', (column) => column.notNull().defaultTo(''))
+            .execute();
+          await sql`update project_artifact_definitions set name = slug`.execute(db);
+        },
+        async down(db) {
+          await db.schema.alterTable('project_artifact_definitions').dropColumn('name').execute();
+          await db.schema
+            .alterTable('project_artifact_definitions')
+            .renameColumn('slug', 'name')
+            .execute();
+        },
+      } satisfies Migration,
     };
   },
 };

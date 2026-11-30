@@ -328,6 +328,7 @@ test('SQLite FLOW_V2 pins the server, rejects split releases, and plans both Com
       const artifactPath = `${path}/artifact-definitions`;
       const compose = await post(artifactPath, {
         name: 'Compose 配置',
+        slug: 'compose',
         kind: 'FILE',
         relativePath: './app/compose.yaml',
         serviceIds: [service.id],
@@ -354,6 +355,7 @@ test('SQLite FLOW_V2 pins the server, rejects split releases, and plans both Com
 
       const override = await post(artifactPath, {
         name: '替代 Compose 配置',
+        slug: 'override-compose',
         kind: 'FILE',
         relativePath: './app/override.yaml',
       });

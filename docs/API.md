@@ -224,7 +224,7 @@ Git 版本由发布版的开始节点固定，匹配的仓库推送和轮询采�
 
 `START.start.release.artifactSource: "RUN_PARAMETER"` 允许没有预填产物的仅部署入口发布。发起预览和运行时须提供 `inputs.parameters.artifactId`。固定历史实例或上游产物使用各自的来源配置。纯历史发布路径只应用结束节点的发布核对。
 
-使用 `END.finish.workspaceDefinitionId` 为整个工作目录登记命名版本，使用 `END.finish.pathArtifactDefinitionIds` 按定义登记目录和文件，或用 `END.finish.images[].artifactDefinitionId` 为镜像登记命名版本。镜像登记项的 `name` 与定义名称一致。`START.start.release.pathArtifactDefinitionId` 选定本次构建发布的目录或文件。`START.start.release.artifactDefinitionId` 可限定固定历史、运行时或上游选择的版本范围。模板展开接口可接收同项目、同类型的 `artifactDefinitionId`，以及 Docker 模板使用的 `composeArtifactDefinitionId`。
+使用 `END.finish.workspaceDefinitionId` 为整个工作目录登记命名版本，使用 `END.finish.pathArtifactDefinitionIds` 按定义登记目录和文件，或用 `END.finish.images[].artifactDefinitionId` 为镜像登记命名版本。镜像登记项的 `name` 保存定义的 `slug`。`START.start.release.pathArtifactDefinitionId` 选定本次构建发布的目录或文件。`START.start.release.artifactDefinitionId` 可限定固定历史、运行时或上游选择的版本范围。模板展开接口可接收同项目、同类型的 `artifactDefinitionId`，以及 Docker 模板使用的 `composeArtifactDefinitionId`。
 
 ### 历史执行图
 
@@ -407,11 +407,11 @@ Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑�
 
 ### 项目产物定义
 
-- `GET /projects/:projectId/artifact-definitions` 列出定义。每项包含 `id`、`name`、`kind`、`relativePath`、`description`、`serviceIds` 及时间戳。
-- `POST /projects/:projectId/artifact-definitions` 接收 `{name,kind,relativePath?,description?}`。名称在项目内唯一。`DIRECTORY` 的 `.` 指整个工作区，`FILE` 的 `./docker-compose.yml` 指工作区下的具体文件，`DOCKER_IMAGE` 省略路径。
-- `GET /projects/:projectId/artifact-definitions/:definitionId` 读取单项。`PATCH` 同一路径可修改相对路径或说明。
-- `PUT /projects/:projectId/services/:serviceId/artifact-definitions` 接收 `{artifactDefinitionIds}`，替换该服务关联的产物定义。定义的 `serviceIds` 为空时，产物由项目共享。
-- `GET /artifacts?projectId=:projectId&artifactDefinitionId=:definitionId` 查询该名称下的版本。结果的 `artifactDefinitionId` 可为空，以保留原有历史。传入 `serviceId` 可限定为该服务允许使用的版本。
+- `GET /projects/:projectId/artifact-definitions` 列出定义。每项包含 `id`、`name`、`slug`、`kind`、`relativePath`、`description`、`serviceIds` 及时间戳。
+- `POST /projects/:projectId/artifact-definitions` 接收 `{name,slug,kind,relativePath?,description?}`。`name` 用于展示，`slug` 在项目内唯一，创建后固定。镜像产物标识使用 Docker 仓库名称。`DIRECTORY` 的 `.` 指整个工作区，`FILE` 的 `./docker-compose.yml` 指工作区下的具体文件，`DOCKER_IMAGE` 省略路径。
+- `GET /projects/:projectId/artifact-definitions/:definitionId` 读取单项。`PATCH` 同一路径可修改展示名称、相对路径或说明。
+- 新增或编辑服务的接口可传 `artifactDefinitionIds`，在同一事务保存服务配置和产物关联。省略时保留现有关联，传空数组时全部移除。`PUT /projects/:projectId/services/:serviceId/artifact-definitions` 可单独替换关联。定义的 `serviceIds` 为空时，产物由项目共享。
+- `GET /artifacts?projectId=:projectId&artifactDefinitionId=:definitionId` 查询产物的版本。`displayName` 和 `slug` 来自产物定义，`name` 是该版本登记时的键。传入 `serviceId` 可限定为该服务允许使用的版本。
 
 | 方法与路径                                                                                                                                                                  | 说明                                                                                                                                                                                        |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

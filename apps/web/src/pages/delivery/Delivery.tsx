@@ -65,6 +65,8 @@ export type Artifact = {
   artifactDefinitionId?: string | null;
   artifactType: string;
   name?: string | null;
+  displayName?: string | null;
+  slug?: string | null;
   kind?: string;
   graphRunId?: string | null;
   graphNodeRunId?: string | null;
@@ -194,7 +196,9 @@ export function RunArtifacts({ runId, polling }: { runId: string; polling: boole
                 <tr key={artifact.id}>
                   <td>
                     <strong>
-                      {artifact.name ?? artifactKindLabel(artifact.kind ?? artifact.artifactType)}
+                      {artifact.displayName ??
+                        artifact.name ??
+                        artifactKindLabel(artifact.kind ?? artifact.artifactType)}
                     </strong>
                     <small className="cell-detail">
                       <ArtifactStatus artifact={artifact} />

@@ -406,7 +406,8 @@ export class ExecutionGraphsService {
         field,
         deliveredImages.includes(image) ? release?.serviceId : undefined,
       );
-      if (image.name !== artifact.name) fail(end, field, '镜像名称与产物定义不一致，请重新选择');
+      if (image.name !== artifact.slug)
+        fail(end, field, '镜像登记标识与产物定义不一致，请重新选择');
     }
   }
 

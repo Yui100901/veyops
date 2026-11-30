@@ -324,6 +324,7 @@ test('upstream fanout pins one receipt, checks each server, and queues all targe
       const artifacts = app.get(ArtifactsService);
       const compose = await post(projectPath + '/artifact-definitions', {
         name: 'Compose 配置',
+        slug: 'compose',
         kind: 'FILE',
         relativePath: './docker-compose.yml',
         serviceIds: [service.id],
@@ -365,7 +366,7 @@ test('upstream fanout pins one receipt, checks each server, and queues all targe
       const receipt = await artifacts.create(
         producer,
         {
-          name: compose.name,
+          name: compose.slug,
           artifactDefinitionId: compose.id,
           kind: 'FILE',
           serverId: a,
@@ -394,6 +395,17 @@ test('upstream fanout pins one receipt, checks each server, and queues all targe
       );
       const saved = await artifacts.create(producer, image, 'web');
       assert.equal((await artifacts.create(producer, image, 'web')).id, saved.id);
+      await api
+        .patch(root + projectPath + '/artifact-definitions/' + compose.id)
+        .send({ name: '对外发布清单' })
+        .expect(200);
+      const renamed = (
+        await api.get(root + '/artifacts/' + receipt.id).expect(200)
+      ).body.data.instances.find(({ id }: { id: string }) => id === receipt.id);
+      assert.equal(renamed.artifactDefinitionId, compose.id);
+      assert.equal(renamed.slug, compose.slug);
+      assert.equal(renamed.name, compose.slug);
+      assert.equal(renamed.displayName, '对外发布清单');
       const detail = (await api.get(root + '/artifacts/' + saved.id).expect(200)).body.data;
       const instance = detail.instances.find(({ id }: { id: string }) => id === saved.id);
       assert.equal(instance.composeTemplate.artifactId, receipt.id);
@@ -437,15 +449,17 @@ test('upstream fanout pins one receipt, checks each server, and queues all targe
       const definitions = projectPath + '/artifact-definitions';
       const named = await post(definitions, {
         name: 'Shared workspace',
+        slug: 'shared-workspace',
         kind: 'DIRECTORY',
         serviceIds: [service.id, other.id],
       });
       const publicNamed = await post(definitions, {
         name: 'Project workspace',
+        slug: 'project-workspace',
         kind: 'DIRECTORY',
       });
-      const linked = await buildWithArtifact(named.name, producer.id, named.id);
-      const projectWide = await buildWithArtifact(publicNamed.name, producer.id, publicNamed.id);
+      const linked = await buildWithArtifact(named.slug, producer.id, named.id);
+      const projectWide = await buildWithArtifact(publicNamed.slug, producer.id, publicNamed.id);
       const plan = (serviceId: string, selectedId: string, versionId: string) =>
         planner.deliveryArtifactBuild(
           project.id,

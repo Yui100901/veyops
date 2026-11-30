@@ -10,6 +10,7 @@ export interface ArtifactDefinition {
   id: string;
   projectId: string;
   name: string;
+  slug: string;
   kind: ArtifactKind;
   relativePath?: string | null;
   description?: string | null;
@@ -25,6 +26,7 @@ export const artifactDefinitionKinds: readonly ArtifactKind[] = [
 ];
 
 const changed = 'veyops:artifact-definitions-changed';
+const artifactSlug = /^[a-z0-9][a-z0-9._-]{0,254}$/;
 const definitionPath = (projectId: string) =>
   '/projects/' + encodeURIComponent(projectId) + '/artifact-definitions';
 
@@ -54,6 +56,10 @@ export function artifactDefinitionAvailableForService(
   return !serviceId || !definition.serviceIds.length || definition.serviceIds.includes(serviceId);
 }
 
+export function artifactDefinitionLabel({ name, slug }: Pick<ArtifactDefinition, 'name' | 'slug'>) {
+  return slug && name !== slug ? `${name} · ${slug}` : name;
+}
+
 export function ArtifactDefinitionForm({
   project,
   definition,
@@ -72,6 +78,9 @@ export function ArtifactDefinitionForm({
   onCancel: () => void;
 }) {
   const [name, setName] = useState(definition?.name ?? '');
+  const [slug, setSlug] = useState(definition?.slug ?? '');
+  const slugEdited = useRef(Boolean(definition));
+  const slugInput = useRef<HTMLInputElement>(null);
   const [kind, setKind] = useState(
     definition?.kind ?? (defaultKind && kinds.includes(defaultKind) ? defaultKind : kinds[0]!),
   );
@@ -96,6 +105,19 @@ export function ArtifactDefinitionForm({
       setError('请选择产物类型。');
       return;
     }
+    const identifier = slug.trim().toLowerCase();
+    if (
+      !definition &&
+      (!identifier || (kind !== 'DOCKER_IMAGE' && !artifactSlug.test(identifier)))
+    ) {
+      setError(
+        kind === 'DOCKER_IMAGE'
+          ? '请填写镜像产物标识，例如 team/app。'
+          : '产物标识以小写英文字母或数字开头，可包含小写英文字母、数字、点、短横线和下划线。',
+      );
+      slugInput.current?.focus();
+      return;
+    }
     const source = relativePath.trim();
     if (kind !== 'DOCKER_IMAGE' && !source) {
       setError('请输入相对于执行目录的产物路径。');
@@ -110,6 +132,7 @@ export function ArtifactDefinitionForm({
     setError('');
     try {
       const body = {
+        name: name.trim(),
         description: description.trim(),
         ...(kind !== 'DOCKER_IMAGE' && { relativePath: source }),
       };
@@ -118,7 +141,7 @@ export function ArtifactDefinitionForm({
             method: 'PATCH',
             body: JSON.stringify(body),
           })
-        : await post<ArtifactDefinition>(path, { ...body, name: name.trim(), kind });
+        : await post<ArtifactDefinition>(path, { ...body, slug: identifier, kind });
       notifyProjectArtifactDefinitionsChanged(project.id);
       onSaved(result);
     } catch (cause) {
@@ -133,22 +156,47 @@ export function ArtifactDefinitionForm({
     <fieldset className="artifact-definition-form" disabled={busy}>
       <legend>{definition ? '编辑产物' : '新建产物'}</legend>
       <div className="artifact-definition-fields">
-        <Field
-          label="名称"
-          required
-          hint={kind === 'DOCKER_IMAGE' ? '填写 Docker 镜像仓库名称，例如 team/app。' : undefined}
-        >
+        <Field label="显示名称" required>
           <input
-            ref={definition ? undefined : firstInput}
+            ref={firstInput}
             value={name}
-            disabled={Boolean(definition)}
             maxLength={255}
-            onChange={(event) => setName(event.target.value)}
+            onChange={(event) => {
+              const value = event.target.value;
+              setName(value);
+              if (!slugEdited.current) {
+                const guess = value.trim().toLowerCase().replace(/\s+/g, '-');
+                setSlug(/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(guess) ? guess : '');
+              }
+            }}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 void save();
               }
+            }}
+          />
+        </Field>
+        <Field
+          label="标识"
+          required
+          hint={
+            kind === 'DOCKER_IMAGE'
+              ? '项目内唯一，创建后固定。使用镜像仓库名，例如 team/app。'
+              : '项目内唯一，创建后固定。可使用英文小写字母、数字、点、短横线和下划线。'
+          }
+        >
+          <input
+            ref={slugInput}
+            value={slug}
+            readOnly={Boolean(definition)}
+            maxLength={255}
+            placeholder={kind === 'DOCKER_IMAGE' ? 'team/app' : 'frontend-dist'}
+            autoCapitalize="none"
+            spellCheck={false}
+            onChange={(event) => {
+              slugEdited.current = true;
+              setSlug(event.target.value);
             }}
           />
         </Field>
@@ -181,7 +229,6 @@ export function ArtifactDefinitionForm({
           }
         >
           <input
-            ref={definition ? firstInput : undefined}
             value={relativePath}
             maxLength={1024}
             placeholder={kind === 'DIRECTORY' ? '.' : './docker-compose.yml'}
@@ -191,7 +238,6 @@ export function ArtifactDefinitionForm({
       )}
       <Field label="说明">
         <input
-          ref={definition && kind === 'DOCKER_IMAGE' ? firstInput : undefined}
           value={description}
           maxLength={1000}
           onChange={(event) => setDescription(event.target.value)}
@@ -276,7 +322,8 @@ export function ArtifactDefinitionPicker({
             )}
             {options.map((item) => (
               <option key={item.id} value={item.id}>
-                {item.name} · {item.relativePath ?? artifactKindLabel(item.kind)}
+                {artifactDefinitionLabel(item)} ·{' '}
+                {item.relativePath ?? artifactKindLabel(item.kind)}
               </option>
             ))}
           </select>

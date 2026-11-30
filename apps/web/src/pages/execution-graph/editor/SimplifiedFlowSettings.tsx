@@ -8,7 +8,11 @@ import {
   resolveSelectedServerIds,
   useBatchTargetResources,
 } from '../../operations/CompactTargetPicker';
-import { ArtifactDefinitionPicker } from '../../projects/delivery/ArtifactDefinitionPicker';
+import {
+  ArtifactDefinitionPicker,
+  artifactDefinitionLabel,
+  useProjectArtifactDefinitions,
+} from '../../projects/delivery/ArtifactDefinitionPicker';
 import { effectiveNodeType, graphKey, isReleaseNode } from '../execution-graph-definition';
 import type { GraphField, GraphNode } from '../execution-graph-definition';
 import {
@@ -150,6 +154,12 @@ export function SimplifiedStartSettings({
   const finish = flowNodes.find(({ type }) => type === 'END')?.finish;
   const images = finish?.images ?? [];
   const historical = artifactMode !== 'CURRENT';
+  const imageDefinitions = useProjectArtifactDefinitions(
+    project.id,
+    !!composeRelease &&
+      !historical &&
+      images.some(({ artifactDefinitionId }) => artifactDefinitionId),
+  );
   const targets = useBatchTargetResources(fixedExecution);
   const runtime = useResource<ProjectExecutionSettings>(
     producesFiles && project.id ? '/projects/' + project.id + '/execution-settings' : null,
@@ -434,25 +444,32 @@ export function SimplifiedStartSettings({
                 >
                   <legend>本次发布镜像</legend>
                   {!images.length && <p className="field-note">请在结束节点添加镜像登记项。</p>}
-                  {images.map(({ id, name }) => (
-                    <div className="graph-compose-image" key={id}>
-                      <Check
-                        label={name || '未命名镜像'}
-                        value={imageIds.includes(id)}
-                        canEdit={canEdit && images.length > 1}
-                        change={(selected) => changeImage(id, selected)}
-                      />
-                      {imageIds.includes(id) && (
-                        <code className="field-note">
-                          {'${' +
-                            (imageIds.length > 1
-                              ? simplifiedComposeImageVariable(id)
-                              : 'VEYOPS_IMAGE') +
-                            '}'}
-                        </code>
-                      )}
-                    </div>
-                  ))}
+                  {images.map(({ id, name, artifactDefinitionId }) => {
+                    const definition = imageDefinitions.data?.find(
+                      ({ id }) => id === artifactDefinitionId,
+                    );
+                    return (
+                      <div className="graph-compose-image" key={id}>
+                        <Check
+                          label={
+                            definition ? artifactDefinitionLabel(definition) : name || '未命名镜像'
+                          }
+                          value={imageIds.includes(id)}
+                          canEdit={canEdit && images.length > 1}
+                          change={(selected) => changeImage(id, selected)}
+                        />
+                        {imageIds.includes(id) && (
+                          <code className="field-note">
+                            {'${' +
+                              (imageIds.length > 1
+                                ? simplifiedComposeImageVariable(id)
+                                : 'VEYOPS_IMAGE') +
+                              '}'}
+                          </code>
+                        )}
+                      </div>
+                    );
+                  })}
                   {imageIds.some((id) => !images.some((image) => image.id === id)) && (
                     <button
                       type="button"
@@ -582,7 +599,7 @@ export function SimplifiedStartSettings({
               {(historical || release.allowArtifactOverride) && (
                 <ArtifactDefinitionPicker
                   project={project}
-                  label="交付产物名称"
+                  label="交付产物"
                   fieldId="start.release.artifactDefinitionId"
                   kinds={simplifiedReleaseKinds(releaseAction.deploy?.method)}
                   serviceId={release.serviceId}
@@ -590,7 +607,7 @@ export function SimplifiedStartSettings({
                   canCreate={canEdit}
                   disabled={!canEdit}
                   placeholder={
-                    artifactMode === 'RUN_PARAMETER' ? '启动时选择名称' : '选择已定义的产物'
+                    artifactMode === 'RUN_PARAMETER' ? '启动时选择产物' : '选择已定义的产物'
                   }
                   onChange={(definition) =>
                     changeRelease({
@@ -602,18 +619,16 @@ export function SimplifiedStartSettings({
                 />
               )}
               {artifactMode === 'RUN_PARAMETER' && (
-                <p className="field-note">
-                  启动时按产物名称选择版本。选择名称后，仅显示该产物可用的版本。
-                </p>
+                <p className="field-note">启动时先选择产物，即可查看可用的版本。</p>
               )}
               {release.useUpstreamArtifact &&
                 !release.artifactDefinitionId &&
                 release.upstreamArtifactName && (
                   <SimplifiedText
                     id="start.release.upstreamArtifactName"
-                    label="上游产物登记名称"
+                    label="上游产物登记标识"
                     value={release.upstreamArtifactName}
-                    hint="使用当前发布配置中的登记名称。也可以改用上方的产物定义。"
+                    hint="使用当前发布配置中的登记标识。也可从上方选择产物。"
                     canEdit={canEdit}
                     change={(upstreamArtifactName) => changeRelease({ upstreamArtifactName })}
                   />
@@ -848,7 +863,7 @@ export function SimplifiedEndSettings({
           {saveWorkspace && (
             <ArtifactDefinitionPicker
               project={project}
-              label="目录产物名称"
+              label="目录产物"
               fieldId="finish.workspaceDefinitionId"
               kinds={['DIRECTORY']}
               value={finish.workspaceDefinitionId}

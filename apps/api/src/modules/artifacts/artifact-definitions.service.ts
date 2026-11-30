@@ -40,6 +40,11 @@ type ArtifactDefinitionKind = ProjectArtifactDefinitionsTable['kind'];
 class UpdateArtifactDefinitionDto {
   @ValidateIf((_dto, value) => value !== undefined)
   @IsString()
+  @Length(1, 255)
+  name?: string;
+
+  @ValidateIf((_dto, value) => value !== undefined)
+  @IsString()
   @MaxLength(1000)
   description?: string;
 
@@ -67,10 +72,30 @@ class ReplaceServiceArtifactDefinitionsDto {
 class CreateArtifactDefinitionDto extends UpdateArtifactDefinitionDto {
   @IsString()
   @Length(1, 255)
-  name!: string;
+  slug!: string;
 
   @IsIn(['FILE', 'DIRECTORY', 'DOCKER_IMAGE'])
   kind!: ArtifactDefinitionKind;
+}
+
+function definitionName(value = '') {
+  const name = value.trim();
+  if (!name || /\p{Cc}/u.test(value)) throw new BadRequestException('请输入有效的产物名称');
+  return name;
+}
+
+function definitionSlug(kind: ArtifactDefinitionKind, value: string) {
+  if (kind === 'DOCKER_IMAGE') {
+    const name = simplifiedImageName(value);
+    if (!name) throw new BadRequestException('镜像产物标识须使用有效的 Docker 镜像仓库名称');
+    return name;
+  }
+  const slug = value.trim();
+  if (!/^[a-z0-9][a-z0-9._-]{0,254}$/.test(slug))
+    throw new BadRequestException(
+      '产物标识须以小写字母或数字开头，可使用小写字母、数字、点、下划线和短横线',
+    );
+  return slug;
 }
 
 export async function requireArtifactDefinition(
@@ -113,6 +138,38 @@ export async function assertArtifactDefinitionService(
   return definition;
 }
 
+export async function setArtifactDefinitionsForService(
+  tx: Transaction<Database>,
+  projectId: string,
+  serviceId: string,
+  artifactDefinitionIds: string[],
+) {
+  if (artifactDefinitionIds.length) {
+    const definitions = await tx
+      .selectFrom('project_artifact_definitions')
+      .select('id')
+      .where('project_id', '=', projectId)
+      .where('id', 'in', artifactDefinitionIds)
+      .execute();
+    if (definitions.length !== artifactDefinitionIds.length)
+      throw new BadRequestException('请选择当前项目的产物定义');
+  }
+  await tx
+    .deleteFrom('project_artifact_definition_services')
+    .where('service_id', '=', serviceId)
+    .execute();
+  if (artifactDefinitionIds.length)
+    await tx
+      .insertInto('project_artifact_definition_services')
+      .values(
+        artifactDefinitionIds.map((artifact_definition_id) => ({
+          artifact_definition_id,
+          service_id: serviceId,
+        })),
+      )
+      .execute();
+}
+
 @Injectable()
 export class ArtifactDefinitionsService {
   constructor(
@@ -133,6 +190,7 @@ export class ArtifactDefinitionsService {
       .where('definition.project_id', '=', projectId)
       .$if(id !== undefined, (query) => query.where('definition.id', '=', id!))
       .orderBy('definition.name')
+      .orderBy('definition.slug')
       .orderBy('association.service_id')
       .execute();
 
@@ -142,6 +200,7 @@ export class ArtifactDefinitionsService {
         id: string;
         projectId: string;
         name: string;
+        slug: string;
         kind: ArtifactDefinitionKind;
         relativePath: string | null;
         description: string;
@@ -155,6 +214,7 @@ export class ArtifactDefinitionsService {
         id: row.id,
         projectId: row.project_id,
         name: row.name,
+        slug: row.slug,
         kind: row.kind,
         relativePath: row.relative_path,
         description: row.description,
@@ -185,12 +245,8 @@ export class ArtifactDefinitionsService {
   }
 
   async create(projectId: string, input: CreateArtifactDefinitionDto, userId: string) {
-    const name =
-      input.kind === 'DOCKER_IMAGE' ? simplifiedImageName(input.name) : input.name.trim();
-    if (!name || /\p{Cc}/u.test(name))
-      throw new BadRequestException(
-        input.kind === 'DOCKER_IMAGE' ? '请输入有效的 Docker 镜像名称' : '请输入有效的产物名称',
-      );
+    const name = definitionName(input.name);
+    const slug = definitionSlug(input.kind, input.slug);
     const id = randomUUID();
     const relativePath = artifactRelativePath(input.kind, input.relativePath);
     return this.database.db.transaction().execute(async (tx) => {
@@ -203,16 +259,17 @@ export class ArtifactDefinitionsService {
           id,
           project_id: projectId,
           name,
+          slug,
           kind: input.kind,
           relative_path: relativePath,
           description: input.description?.trim() ?? '',
           created_at: now,
           updated_at: now,
         })
-        .onConflict((conflict) => conflict.columns(['project_id', 'name']).doNothing())
+        .onConflict((conflict) => conflict.columns(['project_id', 'slug']).doNothing())
         .returning('id')
         .executeTakeFirst();
-      if (!inserted) throw new ConflictException('当前项目已有同名产物');
+      if (!inserted) throw new ConflictException('当前项目已有此产物标识');
       const serviceIds = input.serviceIds ?? [];
       await this.setServices(tx, projectId, id, serviceIds);
       await this.audit.record(
@@ -220,7 +277,7 @@ export class ArtifactDefinitionsService {
         'artifact_definition.create',
         'artifact_definition',
         id,
-        { projectId, name, kind: input.kind, relativePath, serviceIds },
+        { projectId, name, slug, kind: input.kind, relativePath, serviceIds },
         tx,
       );
       return this.requireView(tx, projectId, id);
@@ -232,6 +289,7 @@ export class ArtifactDefinitionsService {
       await lockProjectGraph(tx);
       await requireProject(tx, projectId);
       const definition = await requireArtifactDefinition(tx, projectId, id);
+      const name = input.name === undefined ? definition.name : definitionName(input.name);
       const relativePath =
         input.relativePath === undefined
           ? definition.relative_path
@@ -241,6 +299,7 @@ export class ArtifactDefinitionsService {
       await tx
         .updateTable('project_artifact_definitions')
         .set({
+          name,
           description: input.description?.trim() ?? definition.description,
           relative_path: relativePath,
           updated_at: Date.now(),
@@ -254,6 +313,7 @@ export class ArtifactDefinitionsService {
         id,
         {
           projectId,
+          ...(input.name !== undefined && { name }),
           ...(input.relativePath !== undefined && { relativePath }),
           ...(input.serviceIds !== undefined && { serviceIds: input.serviceIds }),
         },
@@ -280,30 +340,12 @@ export class ArtifactDefinitionsService {
         .where('archived_at', 'is', null)
         .executeTakeFirst();
       if (!service) throw new NotFoundException('项目服务已归档或不存在');
-      if (artifactDefinitionIds.length) {
-        const definitions = await tx
-          .selectFrom('project_artifact_definitions')
-          .select('id')
-          .where('project_id', '=', projectId)
-          .where('id', 'in', artifactDefinitionIds)
-          .execute();
-        if (definitions.length !== artifactDefinitionIds.length)
-          throw new BadRequestException('请选择当前项目的产物定义');
-      }
+      await setArtifactDefinitionsForService(tx, projectId, serviceId, artifactDefinitionIds);
       await tx
-        .deleteFrom('project_artifact_definition_services')
-        .where('service_id', '=', serviceId)
+        .updateTable('services')
+        .set((eb) => ({ revision: eb('revision', '+', 1), updated_at: Date.now() }))
+        .where('id', '=', serviceId)
         .execute();
-      if (artifactDefinitionIds.length)
-        await tx
-          .insertInto('project_artifact_definition_services')
-          .values(
-            artifactDefinitionIds.map((artifact_definition_id) => ({
-              artifact_definition_id,
-              service_id: serviceId,
-            })),
-          )
-          .execute();
       await this.audit.record(
         userId,
         'service.artifact_definitions.replace',

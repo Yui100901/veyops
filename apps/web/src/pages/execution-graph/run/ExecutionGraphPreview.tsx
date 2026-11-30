@@ -958,7 +958,7 @@ export function SimplifiedPlanDetails({
                   })
                 }
               >
-                {artifact.name} · {artifactKindLabel(artifact.kind)}
+                {artifact.displayName ?? artifact.name} · {artifactKindLabel(artifact.kind)}
               </a>
               {artifact.temporary && <span className="tag">运行内临时产物</span>}
               {artifact.lifecycleState === 'CLEANING' && <span className="tag">清理中</span>}

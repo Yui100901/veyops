@@ -233,6 +233,7 @@ export interface SimplifiedPublicPlan {
       };
   artifacts?: {
     id: string;
+    displayName?: string | null;
     name: string;
     kind: string;
     checksum?: string | null;

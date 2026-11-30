@@ -1,10 +1,16 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
 import { ApiError, api, message, post, useResource } from '../../api';
-import { Field, Form, Modal } from '../../components';
+import { ErrorBanner, Field, Form, Modal } from '../../components';
 import { InlineEditor } from '../../InlineEditor';
 import type { Server, Service, ServiceAddressBinding } from '../../models';
 import { ProjectAccessLinks, projectAccessUrl } from './ProjectAccessLinks';
+import { artifactKindLabel } from '../delivery/Delivery';
+import {
+  artifactDefinitionLabel,
+  notifyProjectArtifactDefinitionsChanged,
+  useProjectArtifactDefinitions,
+} from './delivery/ArtifactDefinitionPicker';
 
 type AddressDraft = {
   id?: string;
@@ -59,12 +65,14 @@ export function ProjectServiceEditor({
   projectId,
   service,
   modal = false,
+  focusArtifactAssociations = false,
   onClose,
   onSaved,
 }: {
   projectId: string;
   service?: Service;
   modal?: boolean;
+  focusArtifactAssociations?: boolean;
   onClose: () => void;
   onSaved: (service: Service) => void | Promise<void>;
 }) {
@@ -78,10 +86,27 @@ export function ProjectServiceEditor({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [errors, setErrors] = useState<AddressErrors>({});
+  const [artifactSelection, setArtifactSelection] = useState<string[]>();
+  const artifactFieldset = useRef<HTMLFieldSetElement>(null);
+  const artifactDefinitions = useProjectArtifactDefinitions(projectId);
+  const initialArtifactIds = service
+    ? (artifactDefinitions.data ?? [])
+        .filter(({ serviceIds }) => serviceIds.includes(service.id))
+        .map(({ id }) => id)
+    : [];
+  const selectedArtifactIds = artifactSelection ?? initialArtifactIds;
+  const changedArtifacts =
+    artifactSelection !== undefined &&
+    (artifactSelection.length !== initialArtifactIds.length ||
+      initialArtifactIds.some((id) => !artifactSelection.includes(id)));
   const hasBinding = rows.some((row) => row.binding);
   const servers = useResource<Server[]>(hasBinding ? '/servers' : null);
   const path = `/projects/${projectId}/services`;
   const itemPath = service ? `${path}/${service.id}` : undefined;
+
+  useEffect(() => {
+    if (focusArtifactAssociations) artifactFieldset.current?.focus();
+  }, [focusArtifactAssociations]);
 
   async function readLatest() {
     if (!itemPath || busy) return;
@@ -176,6 +201,7 @@ export function ProjectServiceEditor({
             JSON.stringify(row.binding) !== JSON.stringify(initial.binding)
           );
         });
+      const artifactFields = changedArtifacts ? { artifactDefinitionIds: artifactSelection } : {};
       const saved = itemPath
         ? await api<Service>(itemPath, {
             method: 'PATCH',
@@ -183,9 +209,11 @@ export function ProjectServiceEditor({
               ...modified,
               expectedRevision: revision,
               ...(changedAddresses && { addresses }),
+              ...artifactFields,
             }),
           })
-        : await post<Service>(path, { ...fields, addresses });
+        : await post<Service>(path, { ...fields, addresses, ...artifactFields });
+      if (changedArtifacts) notifyProjectArtifactDefinitionsChanged(projectId);
       await onSaved(saved);
     } catch (cause) {
       setError(message(cause));
@@ -224,7 +252,13 @@ export function ProjectServiceEditor({
       >
         <div className="form-grid">
           <Field label="名称" required>
-            <input name="name" required autoFocus defaultValue={service?.name} maxLength={100} />
+            <input
+              name="name"
+              required
+              autoFocus={!focusArtifactAssociations}
+              defaultValue={service?.name}
+              maxLength={100}
+            />
           </Field>
           <Field label="标识" required>
             <input
@@ -255,6 +289,52 @@ export function ProjectServiceEditor({
             rows={2}
           />
         </Field>
+        <fieldset
+          className="service-artifact-association"
+          ref={artifactFieldset}
+          tabIndex={-1}
+          disabled={busy}
+        >
+          <legend>关联产物</legend>
+          {artifactDefinitions.loading ? (
+            <span className="field-note" role="status">
+              正在加载项目产物…
+            </span>
+          ) : artifactDefinitions.error ? (
+            <>
+              <ErrorBanner error={artifactDefinitions.error} />
+              <button
+                type="button"
+                className="button secondary small"
+                onClick={() => void artifactDefinitions.reload()}
+              >
+                重新加载产物
+              </button>
+            </>
+          ) : artifactDefinitions.data?.length ? (
+            <div className="service-artifact-options">
+              {artifactDefinitions.data.map((definition) => (
+                <label className="service-artifact-option" key={definition.id}>
+                  <input
+                    type="checkbox"
+                    checked={selectedArtifactIds.includes(definition.id)}
+                    onChange={(event) =>
+                      setArtifactSelection(
+                        event.target.checked
+                          ? [...selectedArtifactIds, definition.id]
+                          : selectedArtifactIds.filter((id) => id !== definition.id),
+                      )
+                    }
+                  />
+                  <span>{artifactDefinitionLabel(definition)}</span>
+                  <span className="tag">{artifactKindLabel(definition.kind)}</span>
+                </label>
+              ))}
+            </div>
+          ) : (
+            <span className="field-note">可以在「产物」标签页创建产物。</span>
+          )}
+        </fieldset>
         <fieldset className="service-address-editor">
           <legend>访问地址</legend>
           {!rows.length && <p className="muted">暂无访问地址</p>}

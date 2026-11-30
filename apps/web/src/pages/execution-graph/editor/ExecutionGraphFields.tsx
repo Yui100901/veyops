@@ -28,6 +28,7 @@ import {
 } from '../../projects/repositories/RepositoryBranches';
 import {
   artifactDefinitionAvailableForService,
+  artifactDefinitionLabel,
   useProjectArtifactDefinitions,
 } from '../../projects/delivery/ArtifactDefinitionPicker';
 import { GraphResourceDialog } from '../GraphResourceDialog';
@@ -406,10 +407,19 @@ function ArtifactValue({
     else groups.set(id, [artifact]);
   }
   const selectable = new Map<string, { name: string; ref: ArtifactRef }>();
+  const definitionLabels = new Map(
+    (definitions.data ?? []).map((definition) => [
+      definition.id,
+      artifactDefinitionLabel(definition),
+    ]),
+  );
   for (const [artifactId, instances] of groups) {
     const artifact = instances[0]!;
     const title = [
-      !definitionId && artifact.name,
+      !definitionId &&
+        ((artifact.artifactDefinitionId && definitionLabels.get(artifact.artifactDefinitionId)) ??
+          artifact.displayName ??
+          artifact.name),
       artifactKindLabel(artifact.kind ?? artifact.artifactType),
       artifact.graphFlowName ?? (artifact.graphRunId ? artifact.graphRunId.slice(0, 8) : undefined),
       artifact.sourceCommit?.slice(0, 12),
@@ -466,19 +476,27 @@ function ArtifactValue({
     <>
       {scope?.artifactDefinitionId ? (
         <p className="field-note">
-          产物名称 · {fixedDefinition?.name ?? (definitions.loading ? '加载中…' : '当前不可用')}
+          产物 ·{' '}
+          {fixedDefinition
+            ? artifactDefinitionLabel(fixedDefinition)
+            : definitions.loading
+              ? '加载中…'
+              : '当前不可用'}
         </p>
       ) : selectName ? (
         <ResourceSelect
-          label="产物名称"
+          label="产物"
           options={[
-            ...eligibleDefinitions.map(({ id, name }) => ({ id, name })),
+            ...eligibleDefinitions.map((definition) => ({
+              id: definition.id,
+              name: artifactDefinitionLabel(definition),
+            })),
             { id: legacyArtifactVersions, name: '历史未归类版本' },
           ]}
           value={selectedDefinition}
           disabled={disabled || definitions.loading}
           required={checkRequired && field.required && !latest && !selected.length}
-          empty="先选择产物名称"
+          empty="先选择产物"
           change={(next) => {
             setSelectedDefinition(next);
             change(undefined);
@@ -538,7 +556,7 @@ function ArtifactValue({
             latest
               ? '使用最新兼容产物'
               : awaitingName
-                ? '先选择产物名称'
+                ? '先选择产物'
                 : definitionId || selectName
                   ? '选择产物版本'
                   : '选择已有产物'

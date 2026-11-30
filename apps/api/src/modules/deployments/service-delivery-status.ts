@@ -285,6 +285,11 @@ async function deliveryDetails(
           .selectFrom('deployment_records as record')
           .innerJoin('pipeline_runs as release', 'release.id', 'record.pipeline_run_id')
           .leftJoin('artifacts as artifact', 'artifact.id', 'record.artifact_id')
+          .leftJoin('project_artifact_definitions as definition', (join) =>
+            join
+              .onRef('definition.id', '=', 'artifact.artifact_definition_id')
+              .onRef('definition.project_id', '=', 'artifact.project_id'),
+          )
           .leftJoin('pipeline_runs as build', 'build.id', 'artifact.pipeline_run_id')
           .select([
             'record.id',
@@ -293,11 +298,11 @@ async function deliveryDetails(
             'artifact.graph_run_id as buildRunId',
             'artifact.id as artifactInstanceId',
             'artifact.logical_artifact_id as artifactId',
-            'artifact.artifact_name as artifactName',
           ])
-          .select(({ fn }) =>
+          .select(({ fn }) => [
+            fn.coalesce('definition.name', 'artifact.artifact_name').as('artifactName'),
             fn.coalesce('artifact.source_commit', 'release.commit_sha').as('commitSha'),
-          )
+          ])
           .where('record.id', 'in', recordIds)
           .execute()
       : [],

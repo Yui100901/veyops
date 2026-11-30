@@ -426,8 +426,8 @@ export class ArtifactsService {
           snapshot.projectId,
           artifact.artifactDefinitionId,
         );
-        if (definition.kind !== artifact.kind || definition.name !== artifact.name)
-          throw new ConflictException('登记的产物类型或名称与项目产物定义不一致');
+        if (definition.kind !== artifact.kind || definition.slug !== artifact.name)
+          throw new ConflictException('登记的产物类型或标识与项目产物定义不一致');
       }
       if (artifact.composeArtifactId) {
         if (artifactType !== 'DOCKER_IMAGE' || !snapshot.graph || !artifact.composeYaml)
@@ -603,6 +603,11 @@ export class ArtifactsService {
   ) {
     let query = this.database.db
       .selectFrom('artifacts')
+      .leftJoin('project_artifact_definitions as definition', (join) =>
+        join
+          .onRef('definition.id', '=', 'artifacts.artifact_definition_id')
+          .onRef('definition.project_id', '=', 'artifacts.project_id'),
+      )
       .leftJoin('pipeline_runs', 'pipeline_runs.id', 'artifacts.pipeline_run_id')
       .leftJoin('pipeline_versions', 'pipeline_versions.id', 'pipeline_runs.pipeline_version_id')
       .leftJoin('tasks', 'tasks.id', 'pipeline_runs.task_id')
@@ -618,6 +623,8 @@ export class ArtifactsService {
       )
       .selectAll('artifacts')
       .select([
+        'definition.name as artifactDisplayName',
+        'definition.slug as artifactSlug',
         'pipeline_runs.pipeline_id as pipelineId',
         'pipeline_runs.task_id as taskId',
         'pipeline_versions.version as pipelineVersion',
@@ -761,6 +768,8 @@ export class ArtifactsService {
         hasDeployableMetadata(r, Boolean(r.managedComposeChecksum)),
       artifactType: r.artifact_type,
       name: r.artifact_name,
+      displayName: r.artifactDisplayName,
+      slug: r.artifactSlug,
       kind: r.artifact_kind ?? r.artifact_type,
       graphRunId: r.graph_run_id,
       graphNodeRunId: r.graph_node_run_id,

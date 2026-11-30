@@ -117,7 +117,7 @@ export function expandGraphTemplate(
   templateId: TemplateId,
   artifactType: GraphArtifactType = 'DIRECTORY',
   model?: 'FLOW_V2',
-  artifact?: { id: string; name: string },
+  artifact?: { id: string; slug: string },
   composeArtifactDefinitionId?: string,
 ): { canvas: GraphCanvas; startId: string } {
   if (model !== undefined && model !== 'FLOW_V2')
@@ -279,7 +279,7 @@ export function expandGraphTemplate(
 function expandSimplifiedTemplate(
   template: SimplifiedTemplate,
   artifactType: 'DIRECTORY' | 'DOCKER_IMAGE',
-  artifact?: { id: string; name: string },
+  artifact?: { id: string; slug: string },
   composeArtifactDefinitionId?: string,
 ): { canvas: GraphCanvas; startId: string } {
   const image = artifactType === 'DOCKER_IMAGE';
@@ -311,7 +311,7 @@ function expandSimplifiedTemplate(
         images: [
           {
             id: 'app',
-            name: artifact?.name ?? 'app',
+            name: artifact?.slug ?? 'app',
             ...(artifact && { artifactDefinitionId: artifact.id }),
             ...(composeArtifactDefinitionId && { composeArtifactDefinitionId }),
             source: 'BUILT_IN',

@@ -84,7 +84,11 @@ export function ProjectResources({
   const kind = editable(resource) ? resource : undefined;
   const ResourceIcon = kind ? icons[kind] : undefined;
   const label = kind ? projectResources[kind] : undefined;
-  const [editing, setEditor] = useState<{ kind: EditableKind; item?: Resource }>();
+  const [editing, setEditor] = useState<{
+    kind: EditableKind;
+    item?: Resource;
+    focusArtifactAssociations?: boolean;
+  }>();
   const [deleting, setDeleting] = useState<{ kind: EditableKind; item: Resource }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -172,6 +176,7 @@ export function ProjectResources({
             key={editor.item?.id ?? 'new-service'}
             projectId={id}
             service={editor.item as Service | undefined}
+            focusArtifactAssociations={editor.focusArtifactAssociations}
             onClose={() => setEditor(undefined)}
             onSaved={async (item) => {
               setEditor(undefined);
@@ -305,6 +310,16 @@ export function ProjectResources({
               panel={panel}
               graphBack={graphBack}
               actions={itemActions('services', service)}
+              editArtifactAssociations={
+                canEdit
+                  ? () =>
+                      setEditor({
+                        kind: 'services',
+                        item: service,
+                        focusArtifactAssociations: true,
+                      })
+                  : undefined
+              }
             />
           )}
           {resource === 'environments' && environment && (
@@ -412,6 +427,7 @@ function ServiceDetails({
   originQuery,
   panel,
   actions,
+  editArtifactAssociations,
   graphBack,
 }: Pick<Props, 'project' | 'user'> & {
   service: Service;
@@ -419,6 +435,7 @@ function ServiceDetails({
   originQuery?: string;
   panel?: string;
   actions: React.ReactNode;
+  editArtifactAssociations?: () => void;
   graphBack: GraphResourceReturn;
 }) {
   const { id } = project;
@@ -468,7 +485,7 @@ function ServiceDetails({
       <ProjectServiceArtifactDefinitions
         projectId={id}
         serviceId={serviceId}
-        canEdit={user.role !== 'VIEWER' && !project.archived}
+        onEdit={editArtifactAssociations}
         scope={scope}
       />
       <Section

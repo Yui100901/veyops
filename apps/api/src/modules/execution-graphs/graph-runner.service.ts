@@ -5882,6 +5882,7 @@ export class GraphRunnerService implements OnModuleInit {
           id: artifact.id,
           artifactDefinitionId: artifact.artifact_definition_id,
           name: artifact.artifact_name,
+          displayName: artifact.artifactDisplayName,
           kind: artifact.artifact_kind,
           checksum: artifact.checksum,
           digest: artifact.image_digest,

@@ -443,6 +443,7 @@ export interface ArtifactsTable {
 export interface ProjectArtifactDefinitionsTable {
   id: string;
   project_id: string;
+  slug: string;
   name: string;
   kind: 'FILE' | 'DIRECTORY' | 'DOCKER_IMAGE';
   relative_path: Generated<string | null>;

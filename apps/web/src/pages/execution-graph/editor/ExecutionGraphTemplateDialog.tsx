@@ -143,7 +143,7 @@ export function ExecutionGraphTemplateDialog({
             <ArtifactDefinitionPicker
               key={artifact}
               project={project}
-              label="交付产物名称"
+              label="交付产物"
               kinds={[artifact]}
               value={artifactDefinitionId}
               placeholder="稍后在执行链中设置"

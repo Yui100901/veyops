@@ -24,6 +24,7 @@ import type { Database } from '../../core/database/schema';
 import {
   Allow,
   ArrayMaxSize,
+  ArrayUnique,
   IsArray,
   IsIn,
   IsInt,
@@ -42,6 +43,7 @@ import { DatabaseService } from '../../core/database/database.service';
 import { compileCanvas } from '../execution-graphs/execution-graph-canvas';
 import { expandGraphTemplate } from '../execution-graphs/graph-flow-templates';
 import { AuditService } from '../audit/audit.service';
+import { setArtifactDefinitionsForService } from '../artifacts/artifact-definitions.service';
 import { Roles } from '../auth/auth.decorators';
 import type { CurrentUser } from '../auth/auth.decorators';
 import type { AuthRequest } from '../auth/auth.guard';
@@ -110,6 +112,12 @@ class ServiceDto {
   serviceType?: string;
   @IsOptional() @IsString() @MaxLength(2000) description?: string;
   @Allow() addresses?: unknown;
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsArray()
+  @ArrayMaxSize(100)
+  @ArrayUnique()
+  @IsUUID(undefined, { each: true })
+  artifactDefinitionIds?: string[];
 }
 class UpdateServiceDto extends ServiceDto {
   @IsInt() @Min(1) expectedRevision!: number;
@@ -708,12 +716,21 @@ export class ProjectsService {
             .executeTakeFirstOrThrow();
         }
         const { addresses, removedIds } = await saveServiceAddresses(tx, id, dto.addresses);
+        if (dto.artifactDefinitionIds !== undefined)
+          await setArtifactDefinitionsForService(tx, projectId, id, dto.artifactDefinitionIds);
         await this.audit.record(
           userId,
           serviceId ? 'service.update' : 'service.create',
           'project',
           projectId,
-          { serviceId: id, revision: row.revision, removedAddressIds: removedIds },
+          {
+            serviceId: id,
+            revision: row.revision,
+            removedAddressIds: removedIds,
+            ...(dto.artifactDefinitionIds !== undefined && {
+              artifactDefinitionIds: dto.artifactDefinitionIds,
+            }),
+          },
           tx,
         );
         return serviceDto(row, addresses);

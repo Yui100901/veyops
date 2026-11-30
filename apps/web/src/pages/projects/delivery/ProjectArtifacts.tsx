@@ -30,6 +30,7 @@ import {
   ArtifactDefinitionForm,
   artifactDefinitionAvailableForService,
   artifactDefinitionKinds,
+  artifactDefinitionLabel,
   useProjectArtifactDefinitions,
   type ArtifactDefinition,
 } from './ArtifactDefinitionPicker';
@@ -196,7 +197,10 @@ function sourceHref(projectId: string, artifact: Artifact, scope: DeliveryScope)
 }
 
 function artifactTitle(artifact: Artifact) {
-  return artifact.name || artifactKindLabel(artifact.kind ?? artifact.artifactType);
+  return (
+    artifact.displayName ??
+    (artifact.name || artifactKindLabel(artifact.kind ?? artifact.artifactType))
+  );
 }
 
 function serviceName(project: ProjectDetail, id?: string | null) {
@@ -370,7 +374,8 @@ function ProjectArtifactCatalog({
           <table>
             <thead>
               <tr>
-                <th>产物名称</th>
+                <th>显示名称</th>
+                <th>标识</th>
                 <th>类型</th>
                 <th>相对路径</th>
                 <th>操作</th>
@@ -392,6 +397,9 @@ function ProjectArtifactCatalog({
                       <small className="cell-detail artifact-object-name">{item.description}</small>
                     )}
                   </td>
+                  <td>
+                    <code className="artifact-object-name">{item.slug}</code>
+                  </td>
                   <td>{artifactKindLabel(item.kind)}</td>
                   <td>
                     <code className="artifact-object-name">{item.relativePath ?? '—'}</code>
@@ -404,7 +412,7 @@ function ProjectArtifactCatalog({
                           '#' +
                           artifactPath(project.id, { ...scope, artifactDefinitionId: item.id })
                         }
-                        aria-label={'查看版本 · ' + item.name}
+                        aria-label={'查看版本 · ' + artifactDefinitionLabel(item)}
                       >
                         查看版本
                       </a>
@@ -413,7 +421,7 @@ function ProjectArtifactCatalog({
                           type="button"
                           className="button secondary small"
                           onClick={() => setEditing(item)}
-                          aria-label={'编辑产物 · ' + item.name}
+                          aria-label={'编辑产物 · ' + artifactDefinitionLabel(item)}
                         >
                           编辑
                         </button>
@@ -432,7 +440,7 @@ function ProjectArtifactCatalog({
             description={
               scope.serviceId || scope.kind
                 ? '调整筛选条件可查看其他产物。'
-                : '先定义产物名称，再在执行流中选择该产物。'
+                : '先定义产物的显示名称和标识，再在执行流中选择该产物。'
             }
           />
         )
@@ -529,6 +537,9 @@ function ProjectArtifactList({
     >
       {definition && (
         <div className="artifact-catalog-summary">
+          <span>
+            标识 <code>{definition.slug}</code>
+          </span>
           <span>{artifactKindLabel(definition.kind)}</span>
           {definition.relativePath && <code>{definition.relativePath}</code>}
           <ArtifactOwnership project={project} definition={definition} />
@@ -822,7 +833,11 @@ function Details({
 
   return (
     <>
-      <Section title={artifactTitle(artifact)} action={back} className="project-artifacts">
+      <Section
+        title={artifactDefinition?.name ?? artifactTitle(artifact)}
+        action={back}
+        className="project-artifacts"
+      >
         <div className="artifact-detail-summary">
           <span>{artifactKindLabel(artifact.kind ?? artifact.artifactType)}</span>
           <span>{serviceName(project, artifact.serviceId)}</span>
@@ -843,7 +858,7 @@ function Details({
           </div>
           {artifactDefinition && (
             <div>
-              <dt>产物名称及归属</dt>
+              <dt>产物标识与归属</dt>
               <dd>
                 <a
                   className="text-link"
@@ -856,7 +871,7 @@ function Details({
                     })
                   }
                 >
-                  {artifactDefinition.name}
+                  <code>{artifactDefinition.slug}</code>
                 </a>
                 <ArtifactOwnership project={project} definition={artifactDefinition} />
               </dd>

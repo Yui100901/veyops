@@ -50,18 +50,18 @@ export function SimplifiedImageSettings({
           <div key={image.id} className="form-grid" data-graph-node-field={field}>
             <ArtifactDefinitionPicker
               project={project}
-              label="镜像产物名称"
+              label="镜像产物"
               fieldId={field + '.artifactDefinitionId'}
               kinds={['DOCKER_IMAGE']}
               value={image.artifactDefinitionId}
               canCreate={canEdit}
               disabled={!canEdit}
               onChange={(definition) =>
-                update({ artifactDefinitionId: definition?.id, name: definition?.name ?? '' })
+                update({ artifactDefinitionId: definition?.id, name: definition?.slug ?? '' })
               }
             />
             {!image.artifactDefinitionId && image.name && (
-              <Field label="当前镜像登记名称">
+              <Field label="当前镜像登记标识">
                 <input
                   data-graph-node-field={field + '.name'}
                   value={image.name}
@@ -187,7 +187,7 @@ export function SimplifiedImageSettings({
       })}
       {images.some(({ source }) => source === 'WORKSPACE') && (
         <p className="field-note">
-          构建命令使用镜像名称和 <code>VEYOPS_IMAGE_TAG</code>，例如{' '}
+          构建命令使用镜像产物标识和 <code>VEYOPS_IMAGE_TAG</code>，例如{' '}
           <code>{'docker build -t "team/api:$VEYOPS_IMAGE_TAG" .'}</code>。
         </p>
       )}

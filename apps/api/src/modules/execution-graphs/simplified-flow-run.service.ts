@@ -609,7 +609,7 @@ export class SimplifiedFlowRunService {
       dotenv: dotenvPin,
       finish,
       ...(workspaceDefinition && {
-        workspaceArtifactName: workspaceDefinition.name,
+        workspaceArtifactName: workspaceDefinition.slug,
         workspaceArtifactRelativePath: artifactRelativePath(
           workspaceDefinition.kind,
           workspaceDefinition.relative_path,
@@ -638,7 +638,7 @@ export class SimplifiedFlowRunService {
       throw new BadRequestException('请选择文件或目录类型的产物定义');
     return {
       id,
-      name: definition.name,
+      name: definition.slug,
       kind: definition.kind,
       relativePath: artifactRelativePath(definition.kind, definition.relative_path)!,
     };
@@ -1580,7 +1580,17 @@ export class SimplifiedFlowRunService {
   }
 
   async snapshotArtifacts(db: Kysely<Database>, runId: string, includeInactive = false) {
-    return this.artifactRows(db, runId, includeInactive).orderBy('artifact_name').execute();
+    return this.artifactRows(db, runId, includeInactive)
+      .leftJoin('project_artifact_definitions as definition', (join) =>
+        join
+          .onRef('definition.id', '=', 'artifacts.artifact_definition_id')
+          .onRef('definition.project_id', '=', 'artifacts.project_id'),
+      )
+      .clearSelect()
+      .selectAll('artifacts')
+      .select('definition.name as artifactDisplayName')
+      .orderBy('artifact_name')
+      .execute();
   }
 
   private async releaseArtifacts(db: Kysely<Database>, runId: string, release: FixedRelease) {
