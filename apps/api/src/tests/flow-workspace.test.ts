@@ -5,7 +5,8 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import test from 'node:test';
-import type { SshOptions, SshTarget } from '../infrastructure/ssh/ssh.service';
+import type { SshOptions, SshService, SshTarget } from '../infrastructure/ssh/ssh.service';
+import type { BuildSession } from '../modules/builds/builds.service';
 import type { GraphCheckoutSnapshot } from '../modules/projects/repository-metadata.service';
 import type { TaskExecutionContext } from '../modules/tasks/tasks.types';
 
@@ -249,6 +250,44 @@ test('flow workspaces preserve files across actions, isolate runs and verify pat
   assert.doesNotMatch(request.command, /fixture-password/);
   assert.equal(request.options.variables?.variables.VEYOPS_WORKSPACE, remotePath);
   assert.deepEqual(request.options.secrets, ['fixture-password']);
+  await t.test('capturing Compose leaves the retained remote workspace unchanged', async () => {
+    const { BuildsService } = await import('../modules/builds/builds.service.js');
+    const yaml = 'services: { web: { image: "${VEYOPS_IMAGE}" } }\n';
+    const commands: string[] = [];
+    const paths: string[] = [];
+    let downloadFailure = false;
+    const builds = new BuildsService(
+      {
+        async execute(_server: SshTarget, command: string) {
+          commands.push(command);
+          return { exitCode: 0 };
+        },
+        async download(_server: SshTarget, source: string, destination: string) {
+          assert.match(source, /^\/tmp\/compose-[a-f0-9-]{36}\.snapshot\.yaml$/);
+          paths.push(source);
+          if (downloadFailure) throw new Error('fixture SFTP failure');
+          await writeFile(destination, yaml);
+        },
+      } as unknown as SshService,
+      null!,
+      null!,
+      null!,
+    );
+    const session = {
+      snapshot: { definition: {} },
+      context,
+      secrets: [],
+    } as unknown as BuildSession;
+    const capture = () => builds.flowComposeSnapshot(session, remote.path, 'compose.yaml', server);
+    assert.equal(await capture(), yaml);
+    downloadFailure = true;
+    await assert.rejects(capture(), /fixture SFTP failure/);
+    assert.equal(new Set(paths).size, 2);
+    for (const [index, path] of paths.entries()) {
+      assert.ok(commands[index * 2]?.includes(`> '${path}'`));
+      assert.equal(commands[index * 2 + 1], `rm -f -- '${path}'`);
+    }
+  });
   remoteReceipt = '/srv/other/project1/' + runId;
   await assert.rejects(target.cleanup(remote), /未确认/);
   remoteReceipt = remotePath;

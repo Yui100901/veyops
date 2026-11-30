@@ -907,7 +907,8 @@ export class BuildsService {
     const root = source?.root ?? work + '/repo';
     const directory = relativePath(source?.directory ?? d.repoPath);
     const file = relativePath(source?.path ?? d.composeFilePath);
-    const path = work + '/compose-' + randomUUID() + '.snapshot.yaml';
+    // A graph workspace may already be registered as an immutable directory artifact.
+    const path = '/tmp/compose-' + randomUUID() + '.snapshot.yaml';
     const localDirectory = await mkdtemp(join(tmpdir(), 'veyops-compose-'));
     const local = join(localDirectory, 'compose.yaml');
     try {
@@ -949,7 +950,10 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
       }
       throw error;
     } finally {
-      await rm(localDirectory, { recursive: true, force: true });
+      await Promise.all([
+        this.ssh.execute(target, `rm -f -- ${q(path)}`, { timeout: 15 }).catch(() => undefined),
+        rm(localDirectory, { recursive: true, force: true }),
+      ]);
     }
   }
   async retainRemoteArchive(
