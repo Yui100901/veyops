@@ -263,7 +263,7 @@ export function ProjectsPage({ user, search }: { user: User; search?: string }) 
   }
 
   return (
-    <div className="workbench-stack">
+    <div className="workbench-stack project-release-page">
       <PageHeader
         title="项目发布"
         description=""
@@ -329,7 +329,7 @@ export function ProjectsPage({ user, search }: { user: User; search?: string }) 
                 <article key={project.id} className="panel project-card">
                   <div className="project-card-top">
                     <span className="project-avatar" aria-hidden="true">
-                      <FolderGit2 size={22} />
+                      <FolderGit2 size={19} />
                     </span>
                     <div className="project-card-heading">
                       <h2>

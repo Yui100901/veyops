@@ -1,3 +1,16 @@
+.project-release-page {
+  container: project-release / inline-size;
+}
+.project-catalog {
+  --workbench-gap: 0.8rem;
+  align-items: start;
+}
+@container project-release (min-width: 48rem) {
+  .project-release-page .project-catalog {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .workbench-filterbar.project-search {
   grid-template-columns: minmax(0, 24rem) auto;
   justify-content: start;
@@ -14,22 +27,22 @@
   container-type: inline-size;
   container-name: project-card;
   min-width: 0;
-  padding: var(--surface-inset);
-  gap: var(--section-gap);
+  padding: clamp(12px, 1.05vw, 16px);
+  gap: 0.7rem;
 }
 .project-catalog .project-card-top {
   display: flex;
   margin-bottom: 0;
   align-items: center;
   flex-wrap: wrap;
-  gap: 0.7rem;
+  gap: 0.55rem;
 }
 .project-catalog .project-avatar {
   display: grid;
   place-items: center;
   flex-shrink: 0;
-  width: 42px;
-  height: 42px;
+  width: 36px;
+  height: 36px;
   border-radius: 9px;
   background: #edf6f2;
   color: #4d826e;
@@ -60,9 +73,9 @@
 .project-card-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--section-gap);
+  gap: 0.65rem;
   min-width: 0;
-  padding-block-start: calc(0.65 * var(--section-gap));
+  padding-block-start: 0.55rem;
   border-top: 1px solid var(--border);
 }
 .project-card-flows {
@@ -102,7 +115,7 @@
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 0.45rem 0.9rem;
-  padding-block: 0.45rem;
+  padding-block: 0.38rem;
   overflow-wrap: anywhere;
 }
 .project-flow-actions {
