@@ -2301,6 +2301,23 @@ export const migrationProvider: MigrationProvider = {
             .execute();
         },
       } satisfies Migration,
+      '050_upstream_trigger_event_runs': {
+        async up(db) {
+          await db.schema
+            .createTable('execution_graph_trigger_event_runs')
+            .addColumn('event_id', 'text', (column) =>
+              column.notNull().references('execution_graph_trigger_events.id').onDelete('cascade'),
+            )
+            .addColumn('run_id', 'text', (column) =>
+              column.notNull().references('execution_flow_runs.id').onDelete('restrict').unique(),
+            )
+            .addPrimaryKeyConstraint('execution_graph_trigger_event_run_pk', ['event_id', 'run_id'])
+            .execute();
+        },
+        async down(db) {
+          await db.schema.dropTable('execution_graph_trigger_event_runs').execute();
+        },
+      } satisfies Migration,
     };
   },
 };

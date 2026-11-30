@@ -197,6 +197,11 @@ export interface SimplifiedPublicPlan {
     serviceId: string;
     serverIds: string[];
     artifactId?: string;
+    artifactTransfer?: {
+      sourceServerId?: string;
+      sourceServerName?: string;
+      mode: 'DIRECT_OR_MANAGER' | 'MANAGER' | 'SAME_SERVER';
+    };
     contentPath?: string;
     method: string;
     image?: { id: string; name: string };

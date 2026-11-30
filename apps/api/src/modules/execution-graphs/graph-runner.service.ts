@@ -443,6 +443,15 @@ interface AutomaticRunOrigin {
   afterInsert?: (tx: Transaction<Database>, runId: string) => Promise<void>;
 }
 
+type UpstreamBatchOrigin = Omit<AutomaticRunOrigin, 'triggerType' | 'afterInsert'> & {
+  triggerType: 'UPSTREAM';
+  afterBatchInsert: (
+    tx: Transaction<Database>,
+    runs: { runId: string; serverId: string }[],
+    parameters: Values,
+  ) => Promise<void>;
+};
+
 export interface GraphPlanAccessScope {
   serverIds: string[];
   repositoryIds: string[];
@@ -1765,6 +1774,7 @@ export class GraphRunnerService implements OnModuleInit {
           serviceId: release.serviceId,
           serverIds: release.serverIds,
           artifactId: release.artifactId,
+          artifactTransfer: release.artifactTransfer,
           contentPath: release.path === '.' ? undefined : release.path,
           method: release.method,
           image: release.image,
@@ -2991,7 +3001,8 @@ export class GraphRunnerService implements OnModuleInit {
     const requestHash = digest(['OPERATION_PLAN', batch.configurationHash]);
     const keys = batch.prepared.map(
       ({ serverId }, index) =>
-        'operation-' + digest([operationPlanVersionId, idempotencyKey, index === 0 ? null : serverId]),
+        'operation-' +
+        digest([operationPlanVersionId, idempotencyKey, index === 0 ? null : serverId]),
     );
     const existing = await tx
       .selectFrom('execution_flow_runs')
@@ -3063,15 +3074,49 @@ export class GraphRunnerService implements OnModuleInit {
   }
 
   async runTargets(projectId: string, flowId: string, request: GraphRunDto, userId: string) {
+    return this.runTargetBatch(projectId, flowId, request, userId);
+  }
+
+  async runUpstreamTargets(
+    projectId: string,
+    flowId: string,
+    request: GraphPreviewDto & { idempotencyKey: string },
+    userId: string,
+    origin: UpstreamBatchOrigin,
+  ) {
+    return this.runTargetBatch(projectId, flowId, request, userId, origin);
+  }
+
+  private async runTargetBatch(
+    projectId: string,
+    flowId: string,
+    request: GraphPreviewDto & { expectedConfigurationHash?: string; idempotencyKey: string },
+    userId: string,
+    origin?: UpstreamBatchOrigin,
+  ) {
     const db = this.database.db;
     const serverIds = await this.targetBatchIds(projectId, flowId, request);
+    if (
+      origin &&
+      (origin.authorization.kind !== 'UPSTREAM' ||
+        serverIds.length < 2 ||
+        request.inputs?.serverIds)
+    )
+      throw new BadRequestException('上游批量发布需要多个固定执行目标');
     const requestHash = digest([
-      'TARGET_BATCH',
+      origin ? 'UPSTREAM_TARGET_BATCH' : 'TARGET_BATCH',
       flowId,
       request.version,
       { ...request.inputs, serverIds },
-      request.expectedConfigurationHash,
+      origin ? origin.metadata : request.expectedConfigurationHash,
     ]);
+    const runOrigin = origin && {
+      triggerType: origin.triggerType,
+      authorization: origin.authorization,
+      metadata: origin.metadata,
+    };
+    const results = (runIds: string[]) =>
+      runIds.map((runId, index) => ({ runId, serverId: serverIds[index]! }));
     const keys = serverIds.map(
       (serverId, index) =>
         'targets-' + digest([request.idempotencyKey, index === 0 ? null : serverId]),
@@ -3096,14 +3141,22 @@ export class GraphRunnerService implements OnModuleInit {
         flowId,
         request,
         serverIds,
+        { trigger: origin?.metadata, automation: origin?.authorization },
       );
-      if (request.expectedConfigurationHash !== configurationHash)
+      if (!origin && request.expectedConfigurationHash !== configurationHash)
         throw new ConflictException('有服务器的实际执行配置已变化，请重新预览');
+      const artifactId = origin?.metadata?.upstreamArtifactId;
+      if (
+        artifactId &&
+        prepared.some(({ plan }) => plan.simplified?.release?.artifactId !== artifactId)
+      )
+        throw new ConflictException('目标服务器未确认同一份上游产物');
       runIds = await db.transaction().execute(async (tx) => {
         await lockProjectGraph(tx);
         await this.lockProject(tx, projectId);
         const existing = await stored(tx);
         if (existing) return existing;
+        await origin?.beforeInsert?.(tx);
         const inserted: string[] = [];
         for (const [index, { plan }] of prepared.entries()) {
           const row = await this.insertConfirmedRun(
@@ -3114,10 +3167,12 @@ export class GraphRunnerService implements OnModuleInit {
             userId,
             requestHash,
             plan,
+            runOrigin,
           );
           if (!row) throw new ConflictException('批量运行标识已被使用');
           inserted.push(row.id);
         }
+        await origin?.afterBatchInsert(tx, results(inserted), prepared[0]!.plan.preview.parameters);
         return inserted;
       });
     }
@@ -3128,7 +3183,7 @@ export class GraphRunnerService implements OnModuleInit {
         ),
       );
     }
-    return { runs: runIds.map((runId, index) => ({ runId, serverId: serverIds[index]! })) };
+    return { runs: results(runIds) };
   }
 
   private async lockProject(tx: Transaction<Database>, projectId: string) {
@@ -3433,6 +3488,12 @@ export class GraphRunnerService implements OnModuleInit {
       ].filter((id): id is string => Boolean(id));
       if (referenced.length) await lockAvailableArtifacts(tx, referenced);
       await this.simplifiedRuns!.confirm(tx, simplified, projectId);
+      if (
+        origin &&
+        simplified.placement.location === 'TARGET' &&
+        (simplified.release || simplifiedUsesWorkspace(flow.nodes))
+      )
+        await assertAutomaticTargets(tx, [simplified.placement.target]);
     }
     for (const previous of environmentSets) {
       const latest = await resolveEnvironmentSet(tx, projectId, previous.id).catch(
@@ -5720,9 +5781,10 @@ export class GraphRunnerService implements OnModuleInit {
       projectId,
       graphId: row.graphId,
       version: row.version,
-      ...(row.operationPlanId && row.operationPlanVersion !== null && {
-        operationPlan: { id: row.operationPlanId, version: row.operationPlanVersion },
-      }),
+      ...(row.operationPlanId &&
+        row.operationPlanVersion !== null && {
+          operationPlan: { id: row.operationPlanId, version: row.operationPlanVersion },
+        }),
       flowId: row.flowId,
       flowName: row.flowName,
       status: row.status,
@@ -5770,6 +5832,7 @@ export class GraphRunnerService implements OnModuleInit {
           serviceId: simplified.release.serviceId,
           serverIds: simplified.release.serverIds,
           artifactId: releaseArtifactId,
+          artifactTransfer: simplified.release.artifactTransfer,
           contentPath: simplified.release.path === '.' ? undefined : simplified.release.path,
           method: simplified.release.method,
           image: simplified.release.image,

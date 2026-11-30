@@ -85,6 +85,7 @@ export function referenceId(value: unknown) {
 
 function ResourceSelect({
   label,
+  hint,
   options,
   value,
   change,
@@ -93,6 +94,7 @@ function ResourceSelect({
   empty = '请选择',
 }: {
   label: string;
+  hint?: string;
   options: { id: string; name: string }[];
   value: unknown;
   change: (value: string | undefined) => void;
@@ -102,7 +104,7 @@ function ResourceSelect({
 }) {
   const selected = referenceId(value);
   return (
-    <Field label={label}>
+    <Field label={label} hint={hint}>
       <select
         aria-label={label}
         required={required}
@@ -400,10 +402,16 @@ function ArtifactValue({
         const location = isRegistry(instance)
           ? '镜像仓库'
           : server
-            ? (serverNames.get(server) ?? server)
+            ? (serverNames.get(server) ?? instance.serverName ?? server)
             : '管理端';
+        const crossesServers =
+          artifactInstancesOnly &&
+          server &&
+          servers.size > 0 &&
+          (servers.size > 1 || !servers.has(server)) &&
+          ['FILE', 'DIRECTORY'].includes(instance.kind ?? instance.artifactType);
         selectable.set(artifactInstancesOnly ? instanceId : artifactId + ':' + instanceId, {
-          name: title + ' · ' + location,
+          name: title + ' · ' + location + (crossesServers ? ' → 跨服务器分发' : ''),
           ref: { artifactId, instanceId },
         });
       }
@@ -448,6 +456,11 @@ function ArtifactValue({
       ) : (
         <ResourceSelect
           label={field.name}
+          hint={
+            artifactInstancesOnly && scope?.deliveryMethod === 'FILE'
+              ? '可选择其他服务器上的文件或目录产物，启动后会自动分发。'
+              : undefined
+          }
           options={rows}
           value={selected[0]}
           change={(id) => {

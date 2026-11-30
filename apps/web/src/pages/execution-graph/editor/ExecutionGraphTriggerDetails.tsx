@@ -89,7 +89,7 @@ export function ExecutionGraphTriggerDetails({
               </div>
               <div className="heading-actions">
                 <code>{item.eventId}</code>
-                {item.runStatus && <Status value={item.runStatus} />}
+                {!item.runs?.length && item.runStatus && <Status value={item.runStatus} />}
               </div>
               {item.error && <p>{item.error}</p>}
               <EventEvidence
@@ -98,16 +98,33 @@ export function ExecutionGraphTriggerDetails({
                 timeZone={rule.timeZone ?? undefined}
                 onRun={onRun}
               />
-              {item.runId && (
-                <div>
-                  <button
-                    type="button"
-                    className="button secondary small"
-                    onClick={() => item.runId && onRun(item.runId)}
-                  >
-                    查看运行
-                  </button>
+              {item.runs?.length ? (
+                <div className="graph-fields" aria-label="目标服务器运行">
+                  {item.runs.map(({ runId, serverName, serverId, status }) => (
+                    <div className="heading-actions" key={runId}>
+                      <button
+                        type="button"
+                        className="button secondary small"
+                        onClick={() => onRun(runId)}
+                      >
+                        {serverName ?? serverId ?? '查看运行'}
+                      </button>
+                      <Status value={status} />
+                    </div>
+                  ))}
                 </div>
+              ) : (
+                item.runId && (
+                  <div>
+                    <button
+                      type="button"
+                      className="button secondary small"
+                      onClick={() => item.runId && onRun(item.runId)}
+                    >
+                      查看运行
+                    </button>
+                  </div>
+                )
               )}
             </li>
           ))}

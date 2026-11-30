@@ -90,6 +90,7 @@ export interface TriggerEvent {
   source?: string;
   runId?: string | null;
   runStatus?: string | null;
+  runs?: { runId: string; serverId: string | null; serverName: string | null; status: string }[];
   error?: string | null;
   createdAt: number;
   finishedAt?: number | null;

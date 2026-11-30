@@ -537,7 +537,11 @@ export function SimplifiedStartSettings({
                   label="上游产物登记名称"
                   value={release.upstreamArtifactName}
                   placeholder={composeRelease ? 'team/api' : 'workspace'}
-                  hint="上游登记多件同类型产物时，填写要使用的名称。"
+                  hint={
+                    composeRelease
+                      ? '上游登记多件镜像时，填写要使用的名称。'
+                      : '读取本次上游成功运行登记的产物。跨服务器时优先直传，必要时由平台中转。'
+                  }
                   canEdit={canEdit}
                   change={(upstreamArtifactName) => changeRelease({ upstreamArtifactName })}
                 />

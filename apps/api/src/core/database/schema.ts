@@ -784,6 +784,10 @@ export interface Database {
     created_at: number;
     finished_at: Generated<number | null>;
   };
+  execution_graph_trigger_event_runs: {
+    event_id: string;
+    run_id: string;
+  };
   execution_graph_source_observations: {
     project_id: string;
     flow_id: string;

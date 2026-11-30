@@ -705,14 +705,20 @@ export class PipelineExecutor {
                   (deploymentInput?.physical?.location === 'BUILDER_PATH' &&
                     snapshot.graphDeployment?.artifactPath)
                 ) {
-                  ({ checksum, sizeBytes } = await step('TRANSFER', '校验并准备所选文件产物', () =>
-                    this.transferGraphFileArtifact(
-                      deploymentInput,
-                      target,
-                      archive,
-                      snapshot.graphDeployment?.artifactPath,
-                      context.signal,
-                    ),
+                  ({ checksum, sizeBytes } = await step(
+                    'TRANSFER',
+                    '校验并准备所选文件产物',
+                    async () => {
+                      const receipt = await this.transferGraphFileArtifact(
+                        deploymentInput,
+                        target,
+                        archive,
+                        snapshot.graphDeployment?.artifactPath,
+                        context.signal,
+                      );
+                      await this.logArtifactTransfer(context, target.id, receipt.mode);
+                      return receipt;
+                    },
                   ));
                 } else if (localArchive) {
                   await step('TRANSFER', 'SFTP分发已归档的构建产物', () =>
@@ -1238,13 +1244,15 @@ export class PipelineExecutor {
           artifact.physical?.location === 'SERVER_PATH' ||
           (artifact.physical?.location === 'BUILDER_PATH' && snapshot.graphDeployment?.artifactPath)
         ) {
-          ({ checksum } = await this.transferGraphFileArtifact(
+          const receipt = await this.transferGraphFileArtifact(
             artifact,
             target,
             archive,
             snapshot.graphDeployment?.artifactPath,
             session.context.signal,
-          ));
+          );
+          checksum = receipt.checksum;
+          await this.logArtifactTransfer(session.context, target.id, receipt.mode);
         } else {
           if (!artifact.localArchive || !checksum)
             throw new ConflictException('缺少已校验的回滚文件归档');
@@ -1726,12 +1734,12 @@ test "$(${docker} image inspect --format ${q(inspect)} ${q(imageReference)})" = 
     signal: AbortSignal,
   ) {
     if (!artifact.physical || !this.physical) throw new ConflictException('文件产物适配器不可用');
-    if (artifact.physical.location === 'SERVER_PATH' && artifact.physical.serverId === target.id)
-      return this.physical.stageServerArchive(artifact.physical, target, archive, signal, path);
+    if (artifact.physical.location === 'SERVER_PATH')
+      return this.physical.stageRemotePathArchive(artifact.physical, target, archive, path, signal);
     if (artifact.workspaceArchive && (!path || path === '.')) {
       const { localArchive, checksum, sizeBytes } = artifact.workspaceArchive;
       await this.ssh.upload(target, localArchive, archive, { timeout: 300, signal });
-      return { checksum, sizeBytes };
+      return { checksum, sizeBytes, mode: 'RELAY' as const };
     }
     const directory = await mkdtemp(join(tmpdir(), 'veyops-artifact-'));
     try {
@@ -1746,10 +1754,19 @@ test "$(${docker} image inspect --format ${q(inspect)} ${q(imageReference)})" = 
           )
         : await this.physical.stageLocalPathArchive(artifact.physical, local, path, signal);
       await this.ssh.upload(target, local, archive, { timeout: 300, signal });
-      return receipt;
+      return { ...receipt, mode: 'RELAY' as const };
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  }
+
+  private logArtifactTransfer(
+    context: TaskExecutionContext,
+    serverId: string,
+    mode: 'DIRECT' | 'RELAY' | 'LOCAL',
+  ) {
+    const label = { DIRECT: '服务器直传', RELAY: '平台中转', LOCAL: '同机交付' }[mode];
+    return context.log(`产物分发 · ${label}\n`, serverId);
   }
 
   private async inRelease(

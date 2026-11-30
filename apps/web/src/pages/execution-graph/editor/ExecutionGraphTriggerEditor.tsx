@@ -101,6 +101,14 @@ export function ExecutionGraphTriggerEditor({
     setError('');
   }
 
+  const targetCount = start?.fixedExecutionServerCount;
+  const invalidFixedTargets =
+    targetCount !== undefined && (!targetCount || (form.kind !== 'UPSTREAM' && targetCount !== 1));
+  const fixedTargetHint =
+    form.kind === 'UPSTREAM'
+      ? '上游触发需要在开始节点配置一台或多台固定的执行服务器。'
+      : '此触发方式需要在开始节点配置一台固定的执行服务器。';
+
   async function check(request: ReturnType<typeof triggerRequest>) {
     const preflight = await post<TriggerPreflight>(path + '/preflight', {
       ...request,
@@ -112,12 +120,8 @@ export function ExecutionGraphTriggerEditor({
 
   async function act(action: 'check' | 'save' | 'enable') {
     if (busy || !valid) return;
-    if (
-      start?.fixedExecutionServerCount !== undefined &&
-      start.fixedExecutionServerCount !== 1 &&
-      (action !== 'save' || rule?.enabled)
-    ) {
-      setError('请先在开始节点配置一台固定的执行服务器，再启用自动触发。');
+    if (invalidFixedTargets && (action !== 'save' || rule?.enabled)) {
+      setError(fixedTargetHint);
       return;
     }
     if (start?.requiresHistoryDirectory && (action !== 'save' || rule?.enabled)) {
@@ -188,9 +192,7 @@ export function ExecutionGraphTriggerEditor({
   return (
     <form className="graph-properties graph-trigger-editor" onSubmit={submit}>
       <h4>{rule ? '编辑触发规则' : '添加触发规则'}</h4>
-      {start?.fixedExecutionServerCount !== undefined && start.fixedExecutionServerCount !== 1 && (
-        <p className="field-note">自动触发需要在开始节点配置一台固定的执行服务器。</p>
-      )}
+      {invalidFixedTargets && <p className="field-note">{fixedTargetHint}</p>}
       {start?.requiresHistoryDirectory && (
         <p className="field-note">此入口需要在运行时手动选择历史目录。配置源码后可启用自动触发。</p>
       )}

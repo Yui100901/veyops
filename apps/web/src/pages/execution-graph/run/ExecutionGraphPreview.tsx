@@ -571,6 +571,12 @@ function sourceReviewStatus(source: ArtifactChoice) {
 
 type PreviewNames = ReturnType<typeof names>;
 
+const artifactTransferPolicy = {
+  DIRECT_OR_MANAGER: '优先服务器直传，直传不可用时由平台中转',
+  MANAGER: '由平台中转',
+  SAME_SERVER: '同机使用',
+};
+
 function SourceDetails({ source, name }: { source: ArtifactChoice; name: PreviewNames }) {
   return (
     <>
@@ -739,6 +745,7 @@ export function SimplifiedPlanDetails({
   showSources?: boolean;
 }) {
   const release = plan.release;
+  const transfer = release?.artifactTransfer;
   const finish = plan.finish;
   const source = plan.workspaceSource;
   const historical = source?.kind === 'HISTORICAL' ? source : undefined;
@@ -861,6 +868,26 @@ export function SimplifiedPlanDetails({
                 >
                   <code>{release.artifactId}</code>
                 </a>
+              </small>
+            )}
+            {transfer && (
+              <small>
+                产物分发 ·{' '}
+                {transfer.sourceServerId ? (
+                  <a
+                    className="text-link"
+                    href={serverResourceHref({ serverId: transfer.sourceServerId })}
+                  >
+                    {transfer.sourceServerName ?? transfer.sourceServerId}
+                  </a>
+                ) : (
+                  '管理端归档'
+                )}
+                {transfer.mode !== 'SAME_SERVER' && (plan.serverName || plan.serverId)
+                  ? ` → ${plan.serverName ?? plan.serverId}`
+                  : ''}
+                {' · '}
+                {artifactTransferPolicy[transfer.mode]}
               </small>
             )}
             {(release.images ?? (release.image ? [release.image] : [])).map((image) => (

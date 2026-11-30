@@ -14,6 +14,7 @@ import type { Kysely, Selectable, Transaction } from 'kysely';
 import { ExecutionPlanIssueError } from '../../core/execution-plan-issue';
 import { DatabaseService } from '../../core/database/database.service';
 import type { Database } from '../../core/database/schema';
+import { lockAvailableArtifacts } from '../artifacts/artifact-availability';
 import { AuditService } from '../audit/audit.service';
 import { CredentialsService } from '../credentials/credentials.service';
 import {
@@ -44,7 +45,11 @@ import {
   type UpstreamResult,
 } from './graph-trigger.dto';
 import { GraphRunnerService } from './graph-runner.service';
-import { simplifiedImageName, simplifiedTriggerArtifactInput } from './simplified-flow-definition';
+import {
+  fixedFlowServerIds,
+  simplifiedImageName,
+  simplifiedTriggerArtifactInput,
+} from './simplified-flow-definition';
 import {
   branchPrefix,
   compareSourceObservation,
@@ -207,13 +212,21 @@ function visibleRule(row: Rule) {
   };
 }
 
-function visibleEvent(row: Event & { runStatus?: string | null }) {
+type TriggerTargetRun = {
+  runId: string;
+  serverId: string | null;
+  serverName: string | null;
+  status: string;
+};
+
+function visibleEvent(row: Event & { runStatus?: string | null }, runs?: TriggerTargetRun[]) {
   return {
     id: row.id,
     eventId: row.event_key,
     status: row.status,
     runId: row.run_id,
     runStatus: row.runStatus,
+    ...(runs?.length && { runs }),
     version: row.graph_version,
     flowId: row.flow_id,
     ruleRevision: row.rule_revision,
@@ -595,25 +608,46 @@ export class GraphTriggersService implements OnModuleInit {
   async events(projectId: string, triggerId: string) {
     await requireProject(this.database.db, projectId);
     if (!(await this.getRule(projectId, triggerId))) throw new NotFoundException('触发器不存在');
-    return (
-      await this.database.db
-        .selectFrom('execution_graph_trigger_events as event')
-        .leftJoin(
-          'execution_graph_trigger_events as canonical',
-          'canonical.id',
-          'event.duplicate_of',
-        )
-        .leftJoin('execution_flow_runs as run', (join) =>
-          join.on((eb) => eb('run.id', '=', eb.fn.coalesce('event.run_id', 'canonical.run_id'))),
-        )
-        .selectAll('event')
-        .select(['run.status as runStatus', 'run.id as effectiveRunId'])
-        .where('event.trigger_id', '=', triggerId)
-        .orderBy('event.created_at', 'desc')
-        .orderBy('event.id', 'desc')
-        .limit(100)
-        .execute()
-    ).map(({ effectiveRunId, ...row }) => visibleEvent({ ...row, run_id: effectiveRunId }));
+    const db = this.database.db;
+    const rows = await db
+      .selectFrom('execution_graph_trigger_events as event')
+      .leftJoin('execution_graph_trigger_events as canonical', 'canonical.id', 'event.duplicate_of')
+      .leftJoin('execution_flow_runs as run', (join) =>
+        join.on((eb) => eb('run.id', '=', eb.fn.coalesce('event.run_id', 'canonical.run_id'))),
+      )
+      .selectAll('event')
+      .select(['run.status as runStatus', 'run.id as effectiveRunId'])
+      .where('event.trigger_id', '=', triggerId)
+      .orderBy('event.created_at', 'desc')
+      .orderBy('event.id', 'desc')
+      .limit(100)
+      .execute();
+    const runs = new Map<string, TriggerTargetRun[]>();
+    if (rows.length) {
+      const links = await db
+        .selectFrom('execution_graph_trigger_event_runs as link')
+        .innerJoin('execution_flow_runs as run', 'run.id', 'link.run_id')
+        .leftJoin('servers as server', 'server.id', 'run.execution_server_id')
+        .select([
+          'link.event_id as eventId',
+          'run.id as runId',
+          'run.status',
+          'run.execution_server_id as serverId',
+          'server.name as serverName',
+        ])
+        .where('link.event_id', 'in', [...new Set(rows.map((row) => row.duplicate_of ?? row.id))])
+        .orderBy('server.name')
+        .orderBy('run.id')
+        .execute();
+      for (const { eventId, ...target } of links) {
+        const group = runs.get(eventId);
+        if (group) group.push(target);
+        else runs.set(eventId, [target]);
+      }
+    }
+    return rows.map(({ effectiveRunId, ...row }) =>
+      visibleEvent({ ...row, run_id: effectiveRunId }, runs.get(row.duplicate_of ?? row.id)),
+    );
   }
 
   private async projectGraph(projectId: string, db: Kysely<Database> = this.database.db) {
@@ -816,17 +850,22 @@ export class GraphTriggersService implements OnModuleInit {
       revision: settings.revision,
     };
     assertAutomaticGraphFlow(definition, input.flowId, input.kind);
-    await this.runner.preview(
-      projectId,
-      input.flowId,
-      { version, inputs: { value: settings.inputValue ?? undefined, parameters } },
-      {
-        automation,
-        definitionOverride: { graphId, definition },
-        pendingArtifactParameters: artifacts,
-        ...(useUpstreamArtifact && { trigger: { upstreamArtifactPending: true } }),
-      },
-    );
+    const fixed = fixedFlowServerIds(start?.execution);
+    const targets = input.kind === 'UPSTREAM' && fixed.length > 1 ? fixed : [undefined];
+    for (const batchServerId of targets) {
+      await this.runner.preview(
+        projectId,
+        input.flowId,
+        { version, inputs: { value: settings.inputValue ?? undefined, parameters } },
+        {
+          automation,
+          definitionOverride: { graphId, definition },
+          pendingArtifactParameters: artifacts,
+          batchServerId,
+          ...(useUpstreamArtifact && { trigger: { upstreamArtifactPending: true } }),
+        },
+      );
+    }
     return checkout;
   }
 
@@ -1784,10 +1823,16 @@ export class GraphTriggersService implements OnModuleInit {
             : completed;
       const runs = await this.database.db
         .selectFrom('execution_flow_runs as run')
+        .innerJoin('execution_graph_versions as version', (join) =>
+          join
+            .onRef('version.graph_id', '=', 'run.graph_id')
+            .onRef('version.version', '=', 'run.version'),
+        )
         .select(['run.id', 'run.status', 'run.version'])
         .where('run.project_id', '=', rule.project_id)
         .where('run.flow_id', '=', settings.upstreamFlowId!)
         .where('run.parent_run_id', 'is', null)
+        .where('version.operation_plan_version_id', 'is', null)
         .where('run.finished_at', '>=', settings.enabledSince ?? rule.updated_at)
         .where('run.status', 'in', statuses)
         .where((eb) =>
@@ -1945,6 +1990,63 @@ export class GraphTriggersService implements OnModuleInit {
         triggeredAt: eventInput.scheduledAt ?? event.created_at,
         parameterSources,
       };
+      const beforeInsert = async (tx: Transaction<Database>) => {
+        await this.lockRule(tx, rule, false);
+        await this.requireAdmin(tx, rule.created_by);
+        await this.lockCredential(tx, config(rule));
+        await assertGraphAutomation(
+          tx,
+          rule.project_id,
+          rule.created_by,
+          authorization,
+          hasDelivery,
+        );
+        const pending = await tx
+          .updateTable('execution_graph_trigger_events')
+          .set({ status: 'PENDING' })
+          .where('id', '=', event.id)
+          .where('status', '=', 'PENDING')
+          .returning('id')
+          .executeTakeFirst();
+        if (!pending) throw new ConflictException('该触发事件已处理');
+        if (kind === 'UPSTREAM' && flowStart(flow).start?.release?.useUpstreamArtifact)
+          await this.confirmUpstreamArtifact(tx, rule, settings, flow, eventInput);
+      };
+      const finishEvent = async (tx: Transaction<Database>, runId: string, resolved: Values) => {
+        await tx
+          .updateTable('execution_graph_trigger_events')
+          .set({
+            status: 'QUEUED',
+            run_id: runId,
+            finished_at: Date.now(),
+            resolved_inputs: JSON.stringify(resolved),
+          })
+          .where('id', '=', event.id)
+          .execute();
+      };
+      const idempotencyKey = 'trigger:' + event.id;
+      if (kind === 'UPSTREAM' && fixedFlowServerIds(flowStart(flow).start?.execution).length > 1) {
+        await this.runner.runUpstreamTargets(
+          rule.project_id,
+          flowId,
+          { version, inputs, idempotencyKey },
+          rule.created_by,
+          {
+            triggerType: kind,
+            authorization,
+            metadata,
+            beforeInsert,
+            afterBatchInsert: async (tx, runs, resolved) => {
+              await tx
+                .insertInto('execution_graph_trigger_event_runs')
+                .values(runs.map(({ runId }) => ({ event_id: event.id, run_id: runId })))
+                .execute();
+              await finishEvent(tx, runs[0]!.runId, resolved);
+            },
+          },
+        );
+        return;
+      }
       const preview = await this.runner.preview(
         rule.project_id,
         flowId,
@@ -1961,45 +2063,15 @@ export class GraphTriggersService implements OnModuleInit {
           version,
           inputs,
           expectedConfigurationHash: preview.configurationHash,
-          idempotencyKey: 'trigger:' + event.id,
+          idempotencyKey,
         },
         rule.created_by,
         {
           triggerType: kind,
           authorization,
           metadata,
-          beforeInsert: async (tx) => {
-            await this.lockRule(tx, rule, false);
-            await this.requireAdmin(tx, rule.created_by);
-            await this.lockCredential(tx, config(rule));
-            await assertGraphAutomation(
-              tx,
-              rule.project_id,
-              rule.created_by,
-              authorization,
-              hasDelivery,
-            );
-            const pending = await tx
-              .updateTable('execution_graph_trigger_events')
-              .set({ status: 'PENDING' })
-              .where('id', '=', event.id)
-              .where('status', '=', 'PENDING')
-              .returning('id')
-              .executeTakeFirst();
-            if (!pending) throw new ConflictException('该触发事件已处理');
-          },
-          afterInsert: async (tx, runId) => {
-            await tx
-              .updateTable('execution_graph_trigger_events')
-              .set({
-                status: 'QUEUED',
-                run_id: runId,
-                finished_at: Date.now(),
-                resolved_inputs: JSON.stringify(preview.parameters),
-              })
-              .where('id', '=', event.id)
-              .execute();
-          },
+          beforeInsert,
+          afterInsert: (tx, runId) => finishEvent(tx, runId, preview.parameters),
         },
       );
     } catch (error) {
@@ -2018,6 +2090,55 @@ export class GraphTriggersService implements OnModuleInit {
         .where('status', '=', 'PENDING')
         .execute();
     }
+  }
+
+  private async confirmUpstreamArtifact(
+    tx: Transaction<Database>,
+    rule: Rule,
+    settings: TriggerConfig,
+    flow: GraphFlow,
+    event: TriggerEventInput,
+  ) {
+    const release = flowStart(flow).start?.release;
+    const deployment = flow.nodes.find(({ type }) => type === 'DEPLOY_ARTIFACT');
+    if (
+      !event.upstreamArtifactId ||
+      !event.upstreamRunId ||
+      event.upstreamVersion === undefined ||
+      !settings.upstreamFlowId ||
+      !release?.serviceId ||
+      !deployment
+    )
+      throw new ConflictException('触发事件缺少已固定的上游产物');
+    await lockAvailableArtifacts(tx, [event.upstreamArtifactId]);
+    const artifactName =
+      release.upstreamArtifactName && simplifiedImageName(release.upstreamArtifactName);
+    const match = await tx
+      .selectFrom('artifacts as artifact')
+      .innerJoin('execution_flow_runs as upstream', 'upstream.id', 'artifact.graph_run_id')
+      .select('artifact.id')
+      .where('artifact.id', '=', event.upstreamArtifactId)
+      .where('artifact.project_id', '=', rule.project_id)
+      .where('artifact.service_id', '=', release.serviceId)
+      .where(
+        'artifact.artifact_type',
+        '=',
+        deployment.deploy?.method === 'COMPOSE' ? 'DOCKER_IMAGE' : 'FILE',
+      )
+      .where('artifact.temporary_root_id', 'is', null)
+      .where('artifact.pruned_at', 'is', null)
+      .where('artifact.verification_status', '=', 'AVAILABLE')
+      .$if(Boolean(artifactName), (query) =>
+        query.where('artifact.artifact_name', '=', artifactName!),
+      )
+      .where('upstream.id', '=', event.upstreamRunId)
+      .where('upstream.project_id', '=', rule.project_id)
+      .where('upstream.flow_id', '=', settings.upstreamFlowId)
+      .where('upstream.version', '=', event.upstreamVersion)
+      .where('upstream.status', '=', 'SUCCESS')
+      .where('upstream.parent_run_id', 'is', null)
+      .executeTakeFirst();
+    if (!match) throw new ConflictException('上游运行或其已登记产物发生变化');
   }
 
   private async upstreamValues(

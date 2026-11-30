@@ -206,7 +206,9 @@
 
 运行时 `inputs.parameters` 使用 `var:<key>` 或 `artifactId` 提供开始节点允许的参数。启动时选择模式通过 `inputs.serverIds` 提交所选服务器。`POST /flows/:flowId/preview-targets` 返回逐服务器预览和批次 `configurationHash`。带该摘要及 `idempotencyKey` 调用 `POST /flows/:flowId/run-targets` 后返回 `{runs:[{serverId,runId}]}`。固定多台模式须一起提交全部已固定的服务器，或省略 `inputs.serverIds` 以使用配置。每台服务器拥有独立运行记录和工作区。
 
-Git 版本由发布版的开始节点固定，匹配的仓库推送和轮询采用事件提交。自动触发的入口需要固定单台服务器。开始节点设置了 `useUpstreamArtifact` 时，上游成功事件继承实际登记并符合条件的产物。模板或草稿出现所需资源缺失、旧端口、无效路径或当前版本尚未支持的动作时，发布检查返回定位诊断。
+Git 版本由发布版的开始节点固定，匹配的仓库推送和轮询采用事件提交。`UPSTREAM` 入口可固定多台服务器，其他自动触发入口使用固定单台。开始节点设置 `useUpstreamArtifact` 后，上游成功事件将该次登记并符合服务及名称条件的产物固定到所有目标运行。触发事件历史返回 `runs`，每个元素关联该事件的目标服务器及运行。模板或草稿出现所需资源缺失、旧端口、无效路径或当前版本尚未支持的动作时，发布检查返回定位诊断。
+
+文件发布预览可通过 `simplified.release.artifactTransfer` 返回产物来源及策略。`DIRECT_OR_MANAGER` 表示先从产物服务器尝试加密直传，直传不可用后经平台中转。`MANAGER` 表示使用平台归档，`SAME_SERVER` 表示目标与产物同机。实际路径以目标的执行日志为准。
 
 `POST /projects/:id/execution-graph/ai-draft` 提交 `repositoryId` 及可选的 `ref`、`environmentSetId`、`serverIds`、`instructions`。`serviceId` 关联现有服务，`suggestService:true` 请求新增服务建议，两者互斥。响应附执行图草稿、证据提交和读取文件。新增建议含有 `proposedService`，用户确认后可创建服务并用实际服务 ID 替换草稿中的建议 ID。
 

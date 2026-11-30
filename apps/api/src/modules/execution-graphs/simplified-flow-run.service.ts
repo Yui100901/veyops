@@ -112,6 +112,11 @@ type FixedRelease = {
   targets: DeploymentSelection;
   serverIds: string[];
   artifactId?: string;
+  artifactTransfer?: {
+    sourceServerId?: string;
+    sourceServerName?: string;
+    mode: 'DIRECT_OR_MANAGER' | 'MANAGER' | 'SAME_SERVER';
+  };
   knownHash?: string;
   planHash: string;
   method: 'FILE' | 'COMPOSE';
@@ -284,8 +289,14 @@ export class SimplifiedFlowRunService {
         '请选择唯一的执行服务器并重新发布执行流。跨服务器交付请拆成两条依赖链。',
       );
     }
-    if (automation && fixed.length !== 1)
-      throw issue('BUILD_TARGET', 'start.execution.serverId', '自动触发需要固定一台执行服务器');
+    if (automation && (!fixed.length || (automation.kind !== 'UPSTREAM' && fixed.length !== 1)))
+      throw issue(
+        'BUILD_TARGET',
+        'start.execution.serverId',
+        automation.kind === 'UPSTREAM'
+          ? '上游触发需要固定执行服务器'
+          : '自动触发需要固定一台执行服务器',
+      );
     if (
       !serverId ||
       (fixed.length > 1 && !batchServerId) ||
@@ -719,12 +730,32 @@ export class SimplifiedFlowRunService {
           automation,
         )
       : undefined;
+    const artifactSource = method === 'FILE' ? known?.artifactDetails[0] : undefined;
+    const sourceServerId = artifactSource?.sourceServerId ?? undefined;
+    const sourceServer = sourceServerId
+      ? await this.database.db
+          .selectFrom('servers')
+          .select('name')
+          .where('id', '=', sourceServerId)
+          .executeTakeFirst()
+      : undefined;
+    const artifactTransfer: FixedRelease['artifactTransfer'] = artifactSource && {
+      sourceServerId,
+      sourceServerName: sourceServer?.name,
+      mode:
+        artifactSource.storageType === 'REMOTE_FILE' && sourceServerId
+          ? upcoming.serverIds.includes(sourceServerId)
+            ? 'SAME_SERVER'
+            : 'DIRECT_OR_MANAGER'
+          : 'MANAGER',
+    };
     return {
       nodeId: node.id,
       serviceId,
       targets,
       serverIds: upcoming.serverIds,
       artifactId,
+      artifactTransfer,
       knownHash: known?.configurationHash,
       planHash: upcoming.configurationHash,
       path,

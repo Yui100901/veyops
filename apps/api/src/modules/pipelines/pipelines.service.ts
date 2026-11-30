@@ -1698,6 +1698,8 @@ export class PipelinesService implements OnModuleInit {
     const artifactDetails = rows.map((row) => ({
       id: row.id,
       checksum: row.checksum,
+      sourceServerId: row.server_id,
+      storageType: row.storage_type,
       imageRepository: row.image_repository,
       imageDigest: row.image_digest,
       composeTemplate: archivedComposeTemplate(

@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { dataDirectory, encryptionKey } from '../../core/config';
 import { ProcessRunnerService } from '../../infrastructure/build-runner/process-runner.service';
+import { transferArtifactDirect } from '../../infrastructure/ssh/direct-artifact-transfer';
 import { SshService, type SshTarget } from '../../infrastructure/ssh/ssh.service';
 import { CredentialsService } from '../credentials/credentials.service';
 import type { FlowWorkspace } from '../execution-graphs/flow-workspace-paths';
@@ -71,6 +72,9 @@ export type WorkspaceDeploymentArchive = {
   localArchive: string;
   checksum: string;
   sizeBytes: number;
+};
+export type StagedArtifactArchive = Pick<WorkspaceDeploymentArchive, 'checksum' | 'sizeBytes'> & {
+  mode: 'LOCAL' | 'DIRECT' | 'RELAY';
 };
 
 interface CollectPathInput {
@@ -1075,6 +1079,90 @@ printf '%s:%s\n' "$(checksum "$archive")" "$(stat -c '%s' -- "$archive")"
   ) {
     if (physical.location === 'BUILDER_PATH')
       return this.stageBuilderArchive(physical, archive, path, signal);
+    return this.withServerPathArchive(physical, path, signal, async (target, remote, receipt) => {
+      await this.downloadVerifiedArchive(target, remote, archive, receipt, signal);
+      return receipt;
+    });
+  }
+
+  async stageRemotePathArchive(
+    physical: ArtifactPhysical,
+    target: SshTarget,
+    archive: string,
+    path: string | undefined,
+    signal: AbortSignal,
+  ): Promise<StagedArtifactArchive> {
+    if (physical.location === 'SERVER_PATH' && physical.serverId === target.id)
+      return {
+        ...(await this.stageServerArchive(physical, target, archive, signal, path)),
+        mode: 'LOCAL',
+      };
+    if (!remotePath(archive)) throw new ConflictException('目标归档路径无效');
+    const relay = async (
+      stage: (local: string) => Promise<Pick<StagedArtifactArchive, 'checksum' | 'sizeBytes'>>,
+    ) => {
+      const temporary = await mkdtemp(join(tmpdir(), 'veyops-artifact-relay-'));
+      try {
+        const local = join(temporary, 'artifact.tar.gz');
+        const receipt = await stage(local);
+        const ready = await this.server(
+          target,
+          [
+            'archive=' + q(archive),
+            'parent=$(dirname -- "$archive")',
+            '[[ "$(realpath -e -- "$parent")" == "$parent" && ! -e "$archive" && ! -L "$archive" ]]',
+          ].join('\n'),
+          signal,
+          30,
+        );
+        if (ready.exitCode !== 0) throw new ConflictException('目标归档位置不可用');
+        await this.ssh.upload(target, local, archive, { timeout: 300, signal });
+        return { ...receipt, mode: 'RELAY' as const };
+      } finally {
+        await rm(temporary, { recursive: true, force: true });
+      }
+    };
+    if (physical.location === 'BUILDER_PATH')
+      return relay((local) => this.stageBuilderArchive(physical, local, path, signal));
+    return this.withServerPathArchive(physical, path, signal, async (producer, staged, receipt) => {
+      const direct = await transferArtifactDirect(
+        this.ssh,
+        { target: producer, path: staged },
+        { target, path: archive },
+        receipt,
+        signal,
+      );
+      if (direct) return { ...receipt, mode: 'DIRECT' };
+      return relay(async (local) => {
+        await this.downloadVerifiedArchive(producer, staged, local, receipt, signal);
+        return receipt;
+      });
+    });
+  }
+
+  private async downloadVerifiedArchive(
+    target: SshTarget,
+    remote: string,
+    local: string,
+    receipt: Pick<StagedArtifactArchive, 'checksum' | 'sizeBytes'>,
+    signal: AbortSignal,
+  ) {
+    await this.ssh.download(target, remote, local, { timeout: 300, signal });
+    const measured = await artifactPathDigest(local, 'FILE', signal);
+    if (measured.sha256 !== receipt.checksum || measured.sizeBytes !== receipt.sizeBytes)
+      throw new ConflictException('分发产物归档校验失败');
+  }
+
+  private async withServerPathArchive<T>(
+    physical: ArtifactPhysical,
+    path: string | undefined,
+    signal: AbortSignal,
+    use: (
+      target: SshTarget,
+      remote: string,
+      receipt: Pick<StagedArtifactArchive, 'checksum' | 'sizeBytes'>,
+    ) => Promise<T>,
+  ) {
     if (physical.location !== 'SERVER_PATH' || !physical.serverId)
       throw new ConflictException('产物没有可分发的文件实物');
     const target = await this.servers.get(physical.serverId);
@@ -1104,11 +1192,7 @@ printf '%s:%s\n' "$(checksum "$archive")" "$(stat -c '%s' -- "$archive")"
     try {
       const remote = directory + '/artifact.tar.gz';
       const receipt = await this.stageServerArchive(physical, target, remote, signal, path);
-      await this.ssh.download(target, remote, archive, { timeout: 300, signal });
-      const measured = await artifactPathDigest(archive, 'FILE', signal);
-      if (measured.sha256 !== receipt.checksum || measured.sizeBytes !== receipt.sizeBytes)
-        throw new ConflictException('分发产物归档校验失败');
-      return receipt;
+      return await use(target, remote, receipt);
     } finally {
       await this.server(
         target,
