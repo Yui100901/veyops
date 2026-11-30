@@ -2,6 +2,7 @@ import type { Kysely } from 'kysely';
 import type { Database } from '../../core/database/schema';
 import { ExecutionPlanIssueError } from '../../core/execution-plan-issue';
 import { readArtifactSources, type ArtifactSource } from '../artifacts/artifact-sources';
+import { artifactServiceScope } from '../artifacts/artifact-service-scope';
 import type { PipelineSnapshot } from '../pipelines/pipeline.types';
 import type { TaskPayload } from '../tasks/tasks.types';
 import type { ReviewSource } from './source-review.service';
@@ -50,9 +51,9 @@ export async function releaseArtifactSources(
     .select(['artifact.id', 'artifact.source_commit', 'build.commit_sha', 'task.payload_json'])
     .where('artifact.id', 'in', ids)
     .where('artifact.project_id', '=', scope.projectId)
-    .where('artifact.service_id', '=', scope.serviceId)
+    .where(artifactServiceScope('artifact', scope.serviceId))
     .where('build.project_id', '=', scope.projectId)
-    .where('build.service_id', '=', scope.serviceId)
+    .whereRef('build.service_id', '=', 'artifact.service_id')
     .where('build.environment_id', '=', scope.environmentId)
     .orderBy('artifact.id')
     .execute();

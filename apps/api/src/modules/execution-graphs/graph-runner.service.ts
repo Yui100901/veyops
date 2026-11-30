@@ -1774,6 +1774,7 @@ export class GraphRunnerService implements OnModuleInit {
           serviceId: release.serviceId,
           serverIds: release.serverIds,
           artifactId: release.artifactId,
+          artifactDefinitionId: release.profile.artifactDefinitionId,
           artifactTransfer: release.artifactTransfer,
           contentPath: release.path === '.' ? undefined : release.path,
           method: release.method,
@@ -4213,8 +4214,11 @@ export class GraphRunnerService implements OnModuleInit {
             : [];
           const currentFileRelease = Boolean(preparingRelease && selectedRelease.method === 'FILE');
           const workspaceSnapshot = artifacts.some(
-            ({ artifact_type, artifact_name }) =>
-              artifact_type === 'FILE' && artifact_name === 'workspace',
+            ({ artifact_type, artifact_name, artifact_definition_id }) =>
+              artifact_type === 'FILE' &&
+              (plan.finish.workspaceDefinitionId
+                ? artifact_definition_id === plan.finish.workspaceDefinitionId
+                : artifact_name === 'workspace'),
           );
           const workspaceUsed =
             Boolean(workspacePath) &&
@@ -5832,6 +5836,7 @@ export class GraphRunnerService implements OnModuleInit {
           serviceId: simplified.release.serviceId,
           serverIds: simplified.release.serverIds,
           artifactId: releaseArtifactId,
+          artifactDefinitionId: simplified.release.profile.artifactDefinitionId,
           artifactTransfer: simplified.release.artifactTransfer,
           contentPath: simplified.release.path === '.' ? undefined : simplified.release.path,
           method: simplified.release.method,
@@ -5841,6 +5846,7 @@ export class GraphRunnerService implements OnModuleInit {
         workspacePath: row.workspacePath,
         artifacts: snapshots.map((artifact) => ({
           id: artifact.id,
+          artifactDefinitionId: artifact.artifact_definition_id,
           name: artifact.artifact_name,
           kind: artifact.artifact_kind,
           checksum: artifact.checksum,

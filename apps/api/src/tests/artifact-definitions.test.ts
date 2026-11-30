@@ -1,0 +1,245 @@
+import 'reflect-metadata';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import type { GraphCanvas } from '../modules/execution-graphs/execution-graph-definition';
+import { withIsolatedPostgres } from './helpers/isolated-postgres';
+
+async function checkArtifactDefinitions(databaseUrl?: string) {
+  const directory = await mkdtemp(join(tmpdir(), 'veyops-artifact-definitions-'));
+  Object.assign(process.env, {
+    DATABASE_CLIENT: databaseUrl ? 'postgres' : 'sqlite',
+    ...(databaseUrl && { DATABASE_URL: databaseUrl }),
+    DATABASE_PATH: join(directory, 'definitions.db'),
+    DATA_DIR: directory,
+    ENCRYPTION_KEY: randomBytes(32).toString('hex'),
+    WORKER_ENABLED: 'false',
+    ADMIN_PASSWORD: 'artifact-definitions-fixture',
+  });
+  const { AppModule } = await import('../app.module.js');
+  const { configureApp } = await import('../bootstrap.js');
+  const { DatabaseService } = await import('../core/database/database.service.js');
+  const { assertArtifactDefinitionService } =
+    await import('../modules/artifacts/artifact-definitions.service.js');
+  const fixture = await Test.createTestingModule({ imports: [AppModule] }).compile();
+  const app = fixture.createNestApplication<NestExpressApplication>({ logger: false });
+  configureApp(app);
+  try {
+    await app.init();
+    const api = request.agent(app.getHttpServer());
+    const db = app.get(DatabaseService).db;
+    const base = '/api/v1';
+    await api
+      .post(base + '/auth/login')
+      .send({ username: 'root', password: process.env.ADMIN_PASSWORD })
+      .expect(201);
+    const post = async (path: string, body: object) =>
+      (
+        await api
+          .post(base + path)
+          .send(body)
+          .expect(201)
+      ).body.data;
+    const project = await post('/projects', {
+      name: 'Common deployment',
+      slug: 'common-deployment',
+    });
+    const peer = await post('/projects', { name: 'Separate project', slug: 'separate-project' });
+    const services = '/projects/' + project.id + '/services';
+    const front = await post(services, { name: 'Frontend', slug: 'frontend' });
+    const back = await post(services, { name: 'Backend', slug: 'backend' });
+    const extra = await post(services, { name: 'Worker', slug: 'worker' });
+    const crossProject = await post('/projects/' + peer.id + '/services', {
+      name: 'Other service',
+      slug: 'other-service',
+    });
+    const path = '/projects/' + project.id + '/artifact-definitions';
+    const shared = await post(path, {
+      name: '  前后端快照  ',
+      kind: 'DIRECTORY',
+      serviceIds: [front.id, back.id],
+    });
+    assert.equal(shared.name, '前后端快照');
+    assert.deepEqual(shared.serviceIds, [front.id, back.id].sort());
+    const sharedPath = base + path + '/' + shared.id;
+    assert.equal((await api.get(sharedPath).expect(200)).body.data.kind, 'DIRECTORY');
+    await api
+      .post(base + path)
+      .send({ name: shared.name, kind: 'FILE' })
+      .expect(409);
+    await api
+      .post(base + path)
+      .send({ name: '跨项目引用', kind: 'FILE', serviceIds: [crossProject.id] })
+      .expect(400);
+    await api
+      .post(base + path)
+      .send({ name: 'invalid@sha256:abcdef', kind: 'DOCKER_IMAGE' })
+      .expect(400);
+    await api.get(base + '/projects/' + peer.id + '/artifact-definitions/' + shared.id).expect(404);
+
+    await assertArtifactDefinitionService(db, project.id, shared.id, front.id);
+    await assertArtifactDefinitionService(db, project.id, shared.id, back.id);
+    await assert.rejects(
+      assertArtifactDefinitionService(db, project.id, shared.id, extra.id),
+      /未关联此项目服务/,
+    );
+    await assert.rejects(
+      assertArtifactDefinitionService(db, project.id, shared.id, crossProject.id),
+      /项目服务已归档或不存在/,
+    );
+
+    const projectArtifact = await post(path, { name: 'Demo/Web', kind: 'DOCKER_IMAGE' });
+    assert.equal(projectArtifact.name, 'demo/web');
+    assert.deepEqual(projectArtifact.serviceIds, []);
+    await assertArtifactDefinitionService(db, project.id, projectArtifact.id, extra.id);
+    await api
+      .patch(sharedPath)
+      .send({ serviceIds: [front.id, crossProject.id] })
+      .expect(400);
+    assert.deepEqual(
+      (await api.get(sharedPath).expect(200)).body.data.serviceIds,
+      shared.serviceIds,
+    );
+    await api.patch(sharedPath).send({ name: 'in-place rename' }).expect(400);
+
+    await api.delete(base + services + '/' + back.id).expect(200);
+    const list = (await api.get(base + path).expect(200)).body.data;
+    assert.deepEqual(
+      list.find(({ id }: { id: string }) => id === shared.id).serviceIds,
+      shared.serviceIds,
+    );
+    await assert.rejects(
+      assertArtifactDefinitionService(db, project.id, shared.id, back.id),
+      /项目服务已归档或不存在/,
+    );
+    await assert.rejects(
+      assertArtifactDefinitionService(db, project.id, shared.id, extra.id),
+      /未关联此项目服务/,
+    );
+    const withoutBack = await post(path, { name: '其他产物', kind: 'DIRECTORY' });
+    await api
+      .patch(base + path + '/' + withoutBack.id)
+      .send({ serviceIds: [back.id] })
+      .expect(400);
+    await api.patch(sharedPath).send({ serviceIds: shared.serviceIds }).expect(200);
+    const updated = (
+      await api.patch(sharedPath).send({ serviceIds: [], description: '  项目共用  ' }).expect(200)
+    ).body.data;
+    assert.equal(updated.description, '项目共用');
+    assert.deepEqual(updated.serviceIds, []);
+    await assertArtifactDefinitionService(db, project.id, shared.id, extra.id);
+
+    const graph = '/projects/' + project.id + '/execution-graph';
+    const template = graph + '/draft/templates/expand';
+    const expansion = { templateId: 'MINIMAL_CI_CD', artifactType: 'DIRECTORY' };
+    const named = await post(path, {
+      name: '仅前端发布目录',
+      kind: 'DIRECTORY',
+      serviceIds: [front.id],
+    });
+    const foreign = await post('/projects/' + peer.id + '/artifact-definitions', {
+      name: '另一项目目录',
+      kind: 'DIRECTORY',
+    });
+    await api
+      .post(base + template)
+      .send({ ...expansion, artifactDefinitionId: projectArtifact.id })
+      .expect(400);
+    await api
+      .post(base + template)
+      .send({ ...expansion, artifactDefinitionId: foreign.id })
+      .expect(404);
+    const { canvas } = (await post(template, {
+      ...expansion,
+      artifactDefinitionId: named.id,
+    })) as { canvas: GraphCanvas };
+    const releaseOnlyId = canvas.endpoints[2]!.startId;
+    const buildExitId = canvas.endpoints[1]!.endId;
+    assert.ok(
+      canvas.nodes
+        .filter(({ type }) => type === 'END')
+        .every(({ finish }) => finish?.workspaceDefinitionId === named.id),
+    );
+    assert.equal(
+      canvas.nodes.find(({ id }) => id === releaseOnlyId)?.start?.release?.artifactDefinitionId,
+      named.id,
+    );
+    const repository = await post('/projects/' + project.id + '/repositories', {
+      name: 'Template Git',
+      cloneUrl: 'https://git.example.test/project.git',
+    });
+    const credential = await post('/credentials', {
+      name: 'Template target password',
+      type: 'SSH_PASSWORD',
+      secret: { password: 'fixture' },
+    });
+    const target = await post('/servers', {
+      name: 'Template build target',
+      host: 'ssh.example.test',
+      username: 'fixture',
+      port: 22,
+      credentialId: credential.id,
+      hostKeyFingerprint: 'a'.repeat(64),
+    });
+    for (const node of canvas.nodes) {
+      if (node.start) {
+        for (const source of node.start.sources ?? []) source.repositoryId = repository.id;
+        node.start.execution = { serverId: target.id };
+        node.start.release = { ...node.start.release, serviceId: front.id };
+      } else if (node.operation === 'BUILD') {
+        node.build = { repoPath: 'project', buildCommand: 'mkdir -p dist' };
+      }
+    }
+    const wrongKind = structuredClone(canvas);
+    wrongKind.nodes.find(({ id }) => id === buildExitId)!.finish!.workspaceDefinitionId =
+      projectArtifact.id;
+    const wrongKindIssues = (await post(graph + '/validate', { definition: { canvas: wrongKind } }))
+      .issues;
+    assert.equal(wrongKindIssues[0].fieldId, 'finish.workspaceDefinitionId');
+    assert.match(wrongKindIssues[0].message, /类型与该动作不匹配/);
+    const wrongService = structuredClone(canvas);
+    wrongService.nodes.find(({ id }) => id === releaseOnlyId)!.start!.release!.serviceId = extra.id;
+    const wrongServiceIssues = (
+      await post(graph + '/validate', { definition: { canvas: wrongService } })
+    ).issues;
+    assert.equal(wrongServiceIssues[0].fieldId, 'start.release.artifactDefinitionId');
+    assert.match(wrongServiceIssues[0].message, /未关联此项目服务/);
+    assert.deepEqual((await post(graph + '/validate', { definition: { canvas } })).issues, []);
+    const graphDocument = (await api.get(base + graph).expect(200)).body.data;
+    const saved = (
+      await api
+        .put(base + graph + '/draft')
+        .send({ expectedRevision: graphDocument.revision, definition: { canvas } })
+        .expect(200)
+    ).body.data;
+    const published = await post(graph + '/publish', { expectedRevision: saved.revision });
+    assert.equal(published.publishedVersion, 1);
+    const version = (await api.get(base + graph + '/versions/1').expect(200)).body.data;
+    assert.equal(
+      version.definition.canvas.nodes.find(({ id }: { id: string }) => id === buildExitId).finish
+        .workspaceDefinitionId,
+      named.id,
+    );
+  } finally {
+    await app.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+test('SQLite artifact definitions safely share one reference across project services', async () => {
+  await checkArtifactDefinitions();
+});
+
+test(
+  'PostgreSQL artifact definitions safely share one reference across project services',
+  { skip: !process.env.VEYOPS_TEST_POSTGRES_URL },
+  async () => {
+    await withIsolatedPostgres(process.env.VEYOPS_TEST_POSTGRES_URL!, checkArtifactDefinitions);
+  },
+);

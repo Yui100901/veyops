@@ -81,6 +81,7 @@ export class SimplifiedComposeFile {
 export class SimplifiedRelease {
   @ValidateIf((_o, v) => v !== undefined) @IsUUID() serviceId?: string;
   @ValidateIf((_o, v) => v !== undefined) @IsUUID() artifactId?: string;
+  @ValidateIf((_o, v) => v !== undefined) @IsUUID() artifactDefinitionId?: string;
   @ValidateIf((_o, v) => v !== undefined) @IsIn(['RUN_PARAMETER']) artifactSource?: 'RUN_PARAMETER';
   @ValidateIf((_o, v) => v !== undefined) @IsBoolean() useUpstreamArtifact?: boolean;
   @ValidateIf((_o, v) => v !== undefined) @IsBoolean() allowArtifactOverride?: boolean;
@@ -97,6 +98,10 @@ export class SimplifiedRelease {
   @ValidateNested()
   @Type(() => SimplifiedComposeFile)
   compose?: SimplifiedComposeFile;
+}
+
+export function simplifiedUsesExistingArtifact(release?: SimplifiedRelease) {
+  return Boolean(release?.artifactId || release?.useUpstreamArtifact || release?.artifactSource);
 }
 
 export class SimplifiedVariable {
@@ -147,6 +152,7 @@ export class SimplifiedStart {
 export class SimplifiedFinishImage {
   @Matches(idFormat) id!: string;
   @IsString() @MaxLength(255) name!: string;
+  @ValidateIf((_o, v) => v !== undefined) @IsUUID() artifactDefinitionId?: string;
   @IsIn(['BUILT_IN', 'WORKSPACE', 'REGISTRY']) source!: 'BUILT_IN' | 'WORKSPACE' | 'REGISTRY';
   @ValidateIf((_o, v) => v !== undefined) @IsString() @Length(1, 512) reference?: string;
   @ValidateIf((_o, v) => v !== undefined) @IsUUID() registryId?: string;
@@ -156,6 +162,7 @@ export class SimplifiedFinishImage {
 
 export class SimplifiedFinish {
   @ValidateIf((_o, v) => v !== undefined) @IsBoolean() saveWorkspace?: boolean;
+  @ValidateIf((_o, v) => v !== undefined) @IsUUID() workspaceDefinitionId?: string;
   @ValidateIf((_o, v) => v !== undefined)
   @IsArray()
   @ArrayMaxSize(20)
@@ -490,12 +497,7 @@ export function validateSimplifiedFlow(flow: GraphFlow, ordered: GraphNode[]) {
   const deploys = ordered.filter(
     ({ type }) => type === 'DEPLOY_ARTIFACT' || type === 'ROLLBACK_ARTIFACT',
   );
-  const releaseConfig = config.release;
-  const existingArtifact = Boolean(
-    releaseConfig?.artifactId ||
-    releaseConfig?.useUpstreamArtifact ||
-    releaseConfig?.artifactSource === 'RUN_PARAMETER',
-  );
+  const existingArtifact = simplifiedUsesExistingArtifact(config.release);
   const activeFinish = simplifiedEffectiveFinish(ordered, finish.finish ?? {}, existingArtifact);
   if (deploys.length > 1)
     nodeIssue(deploys[1]!, 'operation', '一条流程配置一个受管发布动作', flow.id);
@@ -522,6 +524,10 @@ export function validateSimplifiedFlow(flow: GraphFlow, ordered: GraphNode[]) {
       report('start.release.artifactId', '请在固定历史产物与接收上游产物之间选择一种来源');
     if (release?.upstreamArtifactName && !release.useUpstreamArtifact)
       report('start.release.upstreamArtifactName', '选择接收上游产物后才可指定登记名称');
+    if (release?.artifactDefinitionId && release.upstreamArtifactName)
+      report('start.release.artifactDefinitionId', '请选择一项上游产物定义');
+    if (release?.artifactDefinitionId && !existingArtifact && !release.allowArtifactOverride)
+      report('start.release.artifactDefinitionId', '产物定义用于选择已有产物或接收上游产物');
     if (release?.upstreamArtifactName && !simplifiedImageName(release.upstreamArtifactName))
       report('start.release.upstreamArtifactName', '请填写有效的上游产物登记名称');
     if (release?.imageId && release.imageIds?.length)
@@ -537,6 +543,10 @@ export function validateSimplifiedFlow(flow: GraphFlow, ordered: GraphNode[]) {
     report('start.execution.serverId', '请至少选择一台固定执行服务器');
   if (activeFinish.requireRelease && !deploys.length)
     nodeIssue(finish, 'finish.requireRelease', '核对发布结果需要受管发布动作', flow.id);
+  if (activeFinish.workspaceDefinitionId && activeFinish.saveWorkspace === false)
+    nodeIssue(finish, 'finish.workspaceDefinitionId', '登记目录产物时需保留执行目录', flow.id);
+  if (activeFinish.workspaceDefinitionId && !simplifiedUsesWorkspace(ordered))
+    nodeIssue(finish, 'finish.workspaceDefinitionId', '登记目录需要本次执行目录', flow.id);
 
   const dockerBuilds = ordered.filter(
     (node) => node.type === 'BUILD' && node.build?.dockerfilePath,
@@ -551,7 +561,7 @@ export function validateSimplifiedFlow(flow: GraphFlow, ordered: GraphNode[]) {
     if (!canonical || imageNames.has(canonical))
       nodeIssue(
         finish,
-        field + '.name',
+        field + (image.artifactDefinitionId || !image.name ? '.artifactDefinitionId' : '.name'),
         '镜像名称无效或重复，请填写唯一的 Docker 仓库名称',
         flow.id,
       );

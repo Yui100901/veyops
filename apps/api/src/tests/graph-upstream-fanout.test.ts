@@ -150,7 +150,11 @@ test('upstream fanout pins one receipt, checks each server, and queues all targe
     });
     const commit = unversionedArtifactCommit;
     const environmentId = graphDeliveryEnvironment(project.id).id;
-    async function buildWithArtifact(name = 'workspace') {
+    async function buildWithArtifact(
+      name = 'workspace',
+      producerServiceId = service.id,
+      artifactDefinitionId?: string,
+    ) {
       const { runId } = await post(graphPath + '/flows/build/run-defaults', {
         version,
         idempotencyKey: randomUUID(),
@@ -168,7 +172,7 @@ test('upstream fanout pins one receipt, checks each server, and queues all targe
       const path = `/fixture/workspace/${runId}`;
       const profile = deliveryExecutionProfile(
         project.id,
-        service.id,
+        producerServiceId,
         runId,
         version,
         'Fixture artifact',
@@ -209,7 +213,7 @@ test('upstream fanout pins one receipt, checks each server, and queues all targe
             pipeline_id: profile.id,
             pipeline_version_id: profile.versionId,
             project_id: project.id,
-            service_id: service.id,
+            service_id: producerServiceId,
             environment_id: environmentId,
             git_ref: commit,
             commit_sha: commit,
@@ -224,7 +228,8 @@ test('upstream fanout pins one receipt, checks each server, and queues all targe
             id,
             pipeline_run_id: buildId,
             project_id: project.id,
-            service_id: service.id,
+            service_id: producerServiceId,
+            artifact_definition_id: artifactDefinitionId,
             graph_run_id: runId,
             artifact_type: 'FILE',
             artifact_name: name,
@@ -313,6 +318,101 @@ test('upstream fanout pins one receipt, checks each server, and queues all targe
       assert.equal(run.simplified.release.artifactId, upstream.artifactId);
       assert.deepEqual(run.simplified.release.serverIds, [serverId]);
     }
+    await t.test('named versions are selectable by associated services only', async () => {
+      const { PipelinesService } = await import('../modules/pipelines/pipelines.service.js');
+      const planner = app.get(PipelinesService);
+      const producer = await post(projectPath + '/services', {
+        name: 'Producer',
+        slug: 'producer',
+      });
+      const other = await post(projectPath + '/services', {
+        name: 'Other consumer',
+        slug: 'other-consumer',
+      });
+      const outsider = await post('/projects', { name: 'Other project', slug: 'other-project' });
+      const unrelated = await post('/projects/' + outsider.id + '/services', {
+        name: 'Unrelated',
+        slug: 'unrelated',
+      });
+      const definitions = projectPath + '/artifact-definitions';
+      const named = await post(definitions, {
+        name: 'Shared workspace',
+        kind: 'DIRECTORY',
+        serviceIds: [service.id, other.id],
+      });
+      const publicNamed = await post(definitions, {
+        name: 'Project workspace',
+        kind: 'DIRECTORY',
+      });
+      const linked = await buildWithArtifact(named.name, producer.id, named.id);
+      const projectWide = await buildWithArtifact(publicNamed.name, producer.id, publicNamed.id);
+      const plan = (serviceId: string, selectedId: string, versionId: string) =>
+        planner.deliveryArtifactBuild(
+          project.id,
+          serviceId,
+          environmentId,
+          [versionId],
+          undefined,
+          selectedId,
+        );
+      assert.equal((await plan(service.id, named.id, linked.artifactId)).commitSha, commit);
+      assert.equal((await plan(other.id, named.id, linked.artifactId)).commitSha, commit);
+      await assert.rejects(plan(producer.id, named.id, linked.artifactId));
+      await assert.rejects(plan(service.id, publicNamed.id, linked.artifactId));
+      await assert.rejects(plan(unrelated.id, publicNamed.id, projectWide.artifactId));
+      assert.equal(
+        (await plan(producer.id, publicNamed.id, projectWide.artifactId)).commitSha,
+        commit,
+      );
+      const versions = async (serviceId: string) =>
+        (
+          await api
+            .get(root + '/artifacts')
+            .query({ projectId: project.id, serviceId, artifactDefinitionId: named.id })
+            .expect(200)
+        ).body.data;
+      assert.deepEqual(await versions(producer.id), []);
+      const [version] = await versions(other.id);
+      assert.equal(version.id, linked.artifactId);
+      assert.equal(version.artifactDefinitionId, named.id);
+      await api
+        .patch(root + definitions + '/' + named.id)
+        .send({ serviceIds: [service.id] })
+        .expect(200);
+      await assert.rejects(plan(other.id, named.id, linked.artifactId));
+      assert.deepEqual(await versions(other.id), []);
+
+      const proposed = structuredClone(canvas);
+      const deploy = proposed.nodes.find(({ id }) => id === 'deploy')!.start!.release!;
+      delete deploy.upstreamArtifactName;
+      deploy.artifactDefinitionId = named.id;
+      const saveCandidate = async () => {
+        const graph = (await api.get(root + graphPath).expect(200)).body.data;
+        return (
+          await api
+            .put(root + graphPath + '/draft')
+            .send({ expectedRevision: graph.revision, definition: { canvas: proposed } })
+            .expect(200)
+        ).body.data.revision;
+      };
+      const rejected = await api
+        .post(root + graphPath + '/publish')
+        .send({ expectedRevision: await saveCandidate() });
+      assert.equal(rejected.status, 400);
+      assert.match(JSON.stringify(rejected.body), /上游执行流的结束节点没有登记/);
+      const action = proposed.nodes.findIndex(({ id }) => id === 'build-log');
+      proposed.nodes[action] = {
+        id: 'build-log',
+        name: 'Build workspace',
+        type: 'SHELL',
+        shell: { command: 'printf ready' },
+      };
+      proposed.nodes.find(({ id }) => id === 'build-end')!.finish = {
+        saveWorkspace: true,
+        workspaceDefinitionId: named.id,
+      };
+      await post(graphPath + '/publish', { expectedRevision: await saveCandidate() });
+    });
   } finally {
     await app.close();
     await rm(directory, { recursive: true, force: true });

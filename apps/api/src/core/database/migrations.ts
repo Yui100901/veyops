@@ -2318,6 +2318,62 @@ export const migrationProvider: MigrationProvider = {
           await db.schema.dropTable('execution_graph_trigger_event_runs').execute();
         },
       } satisfies Migration,
+      '051_project_artifact_definitions': {
+        async up(db) {
+          await db.schema
+            .createTable('project_artifact_definitions')
+            .addColumn('id', 'text', (column) => column.primaryKey())
+            .addColumn('project_id', 'text', (column) =>
+              column.notNull().references('projects.id').onDelete('cascade'),
+            )
+            .addColumn('name', 'text', (column) => column.notNull())
+            .addColumn('kind', 'text', (column) => column.notNull())
+            .addColumn('description', 'text', (column) => column.notNull())
+            .addColumn('created_at', 'bigint', (column) => column.notNull())
+            .addColumn('updated_at', 'bigint', (column) => column.notNull())
+            .addUniqueConstraint('project_artifact_definition_name', ['project_id', 'name'])
+            .addCheckConstraint(
+              'project_artifact_definition_kind',
+              sql`kind in ('FILE', 'DIRECTORY', 'DOCKER_IMAGE')`,
+            )
+            .execute();
+          await db.schema
+            .createTable('project_artifact_definition_services')
+            .addColumn('artifact_definition_id', 'text', (column) =>
+              column.notNull().references('project_artifact_definitions.id').onDelete('cascade'),
+            )
+            .addColumn('service_id', 'text', (column) =>
+              column.notNull().references('services.id').onDelete('restrict'),
+            )
+            .addPrimaryKeyConstraint('project_artifact_definition_service_pk', [
+              'artifact_definition_id',
+              'service_id',
+            ])
+            .execute();
+          await db.schema
+            .createIndex('project_artifact_definitions_service')
+            .on('project_artifact_definition_services')
+            .columns(['service_id', 'artifact_definition_id'])
+            .execute();
+          await db.schema
+            .alterTable('artifacts')
+            .addColumn('artifact_definition_id', 'text', (column) =>
+              column.references('project_artifact_definitions.id').onDelete('restrict'),
+            )
+            .execute();
+          await db.schema
+            .createIndex('artifacts_definition_created_at')
+            .on('artifacts')
+            .columns(['artifact_definition_id', 'created_at'])
+            .execute();
+        },
+        async down(db) {
+          await db.schema.dropIndex('artifacts_definition_created_at').execute();
+          await db.schema.alterTable('artifacts').dropColumn('artifact_definition_id').execute();
+          await db.schema.dropTable('project_artifact_definition_services').execute();
+          await db.schema.dropTable('project_artifact_definitions').execute();
+        },
+      } satisfies Migration,
     };
   },
 };

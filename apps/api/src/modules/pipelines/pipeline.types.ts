@@ -138,6 +138,7 @@ export interface PipelineSnapshot {
   }[];
   sourceBuildTaskId?: string;
   artifactServiceScope?: boolean;
+  artifactDefinitionId?: string;
   triggerType?: 'MANUAL' | AutomaticPipelineTrigger | GraphAutomation['kind'];
   graphAutomation?: GraphAutomation;
   runId: string;
@@ -161,6 +162,7 @@ export interface PipelineSnapshot {
   secretCredentialNonces?: Record<string, string>;
 }
 export interface PipelineArtifact {
+  artifactDefinitionId?: string;
   sources?: import('../artifacts/artifact-sources').ArtifactSource[];
   id: string;
   storageKey: string;

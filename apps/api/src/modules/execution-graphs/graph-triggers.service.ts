@@ -15,6 +15,7 @@ import { ExecutionPlanIssueError } from '../../core/execution-plan-issue';
 import { DatabaseService } from '../../core/database/database.service';
 import type { Database } from '../../core/database/schema';
 import { lockAvailableArtifacts } from '../artifacts/artifact-availability';
+import { artifactServiceScope } from '../artifacts/artifact-service-scope';
 import { AuditService } from '../audit/audit.service';
 import { CredentialsService } from '../credentials/credentials.service';
 import {
@@ -742,17 +743,15 @@ export class GraphTriggersService implements OnModuleInit {
     const flow = this.currentTriggerFlow(definition, input.flowId);
     const fields = triggerFields(flow);
     this.validateMappings(fields, this.mappingInput(input, version, settings), definition);
-    if (
-      settings.upstreamFlowId &&
-      !definition.flows.some(({ id }) => id === settings.upstreamFlowId)
-    )
+    const upstream = settings.upstreamFlowId
+      ? definition.flows.find(({ id }) => id === settings.upstreamFlowId)
+      : undefined;
+    if (settings.upstreamFlowId && !upstream)
       throw this.triggerPlanIssue(input.flowId, '发布版本中缺少上游执行流', 'upstreamFlowId');
     const start = flowStart(flow).start;
     const useUpstreamArtifact = start?.release?.useUpstreamArtifact;
-    if (
-      useUpstreamArtifact &&
-      (!start.release?.serviceId || !flow?.nodes.some(({ type }) => type === 'DEPLOY_ARTIFACT'))
-    )
+    const deploy = flow.nodes.find(({ type }) => type === 'DEPLOY_ARTIFACT');
+    if (useUpstreamArtifact && (!start.release?.serviceId || !deploy))
       throw this.triggerPlanIssue(
         input.flowId,
         '使用上游产物需要选择受管发布服务',
@@ -764,6 +763,21 @@ export class GraphTriggersService implements OnModuleInit {
         '使用上游产物的流程需要关联上游成功事件',
         'start.release.useUpstreamArtifact',
       );
+    const artifactDefinitionId = start?.release?.artifactDefinitionId;
+    if (upstream && useUpstreamArtifact && artifactDefinitionId) {
+      const finish = flowEnd(upstream).finish;
+      const declared =
+        deploy?.deploy?.method === 'COMPOSE'
+          ? finish?.images?.some((image) => image.artifactDefinitionId === artifactDefinitionId)
+          : finish?.saveWorkspace !== false &&
+            finish?.workspaceDefinitionId === artifactDefinitionId;
+      if (!declared)
+        throw this.triggerPlanIssue(
+          input.flowId,
+          '所选上游执行流的结束节点没有登记该产物定义',
+          'start.release.artifactDefinitionId',
+        );
+    }
     const sourceRule =
       this.sourceRule(input.kind, settings) ||
       (input.kind === 'WEBHOOK' && Boolean(start?.sources?.length));
@@ -1861,7 +1875,9 @@ export class GraphTriggersService implements OnModuleInit {
           const deploy = flow.nodes.find(({ type }) => type === 'DEPLOY_ARTIFACT');
           const artifactType = deploy?.deploy?.method === 'COMPOSE' ? 'DOCKER_IMAGE' : 'FILE';
           const artifactName =
-            release?.upstreamArtifactName && simplifiedImageName(release.upstreamArtifactName);
+            !release?.artifactDefinitionId && release?.upstreamArtifactName
+              ? simplifiedImageName(release.upstreamArtifactName)
+              : undefined;
           for (const run of runs) {
             const fields = {
               value: settings.inputValue,
@@ -1880,7 +1896,13 @@ export class GraphTriggersService implements OnModuleInit {
                     .select('id')
                     .where('graph_run_id', '=', run.id)
                     .where('project_id', '=', rule.project_id)
-                    .where('service_id', '=', release.serviceId)
+                    .where(
+                      artifactServiceScope(
+                        'artifacts',
+                        release.serviceId,
+                        release.artifactDefinitionId,
+                      ),
+                    )
                     .where('artifact_type', '=', artifactType)
                     .where('temporary_root_id', 'is', null)
                     .where('lifecycle_state', '=', 'ACTIVE')
@@ -2112,14 +2134,16 @@ export class GraphTriggersService implements OnModuleInit {
       throw new ConflictException('触发事件缺少已固定的上游产物');
     await lockAvailableArtifacts(tx, [event.upstreamArtifactId]);
     const artifactName =
-      release.upstreamArtifactName && simplifiedImageName(release.upstreamArtifactName);
+      !release.artifactDefinitionId && release.upstreamArtifactName
+        ? simplifiedImageName(release.upstreamArtifactName)
+        : undefined;
     const match = await tx
       .selectFrom('artifacts as artifact')
       .innerJoin('execution_flow_runs as upstream', 'upstream.id', 'artifact.graph_run_id')
       .select('artifact.id')
       .where('artifact.id', '=', event.upstreamArtifactId)
       .where('artifact.project_id', '=', rule.project_id)
-      .where('artifact.service_id', '=', release.serviceId)
+      .where(artifactServiceScope('artifact', release.serviceId, release.artifactDefinitionId))
       .where(
         'artifact.artifact_type',
         '=',

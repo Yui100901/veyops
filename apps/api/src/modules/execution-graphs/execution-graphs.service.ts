@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -8,17 +9,29 @@ import { randomUUID } from 'node:crypto';
 import type { Kysely, Selectable, Transaction } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
 import type { Database } from '../../core/database/schema';
+import {
+  assertArtifactDefinitionService,
+  requireArtifactDefinition,
+} from '../artifacts/artifact-definitions.service';
 import { AuditService } from '../audit/audit.service';
 import { lockProjectGraph, operationProjectId, requireProject } from '../projects/project-guards';
 import { graphResourceReferences } from '../projects/project-resource-references';
 import { unavailableReference } from '../projects/project-resource-protection';
 import { canvasIssues, compileCanvas, withDraftCanvas } from './execution-graph-canvas';
-import { type GraphDefinition, type SaveGraphDraftDto } from './execution-graph-definition';
-import { GraphCompileError, type GraphDiagnostic } from './graph-fields';
+import {
+  type GraphDefinition,
+  type GraphFlow,
+  type GraphNode,
+  type SaveGraphDraftDto,
+} from './execution-graph-definition';
+import { GraphCompileError, type GraphArtifactType, type GraphDiagnostic } from './graph-fields';
 import { expandGraphTemplate, type ExpandGraphTemplateDto } from './graph-flow-templates';
 import { GraphTriggersService } from './graph-triggers.service';
 import {
   fixedFlowServerIds,
+  simplifiedEffectiveFinish,
+  simplifiedReleaseImages,
+  simplifiedUsesExistingArtifact,
   type HistoricalSimplifiedExecution,
   type HistoricalSimplifiedRelease,
   validateSimplifiedSourceDirectories,
@@ -127,11 +140,16 @@ export class ExecutionGraphsService {
 
   async expandTemplate(
     projectId: string,
-    { templateId, artifactType, model = 'FLOW_V2' }: ExpandGraphTemplateDto,
+    { templateId, artifactType, artifactDefinitionId, model = 'FLOW_V2' }: ExpandGraphTemplateDto,
   ) {
     await requireProject(this.database.db, projectId);
     await this.graph(projectId);
-    return expandGraphTemplate(templateId, artifactType, model);
+    const artifact = artifactDefinitionId
+      ? await requireArtifactDefinition(this.database.db, projectId, artifactDefinitionId)
+      : undefined;
+    if (artifact && artifact.kind !== (artifactType ?? 'DIRECTORY'))
+      throw new BadRequestException('产物定义的类型与模板交付类型不一致');
+    return expandGraphTemplate(templateId, artifactType, model, artifact);
   }
 
   private async lockDraft(tx: Transaction<Database>, projectId: string, expectedRevision: number) {
@@ -162,6 +180,7 @@ export class ExecutionGraphsService {
     const simplifiedFlows = definition.flows.filter(({ model }) => model === 'FLOW_V2');
     for (const flow of simplifiedFlows) {
       const start = flow.nodes.find(({ type }) => type === 'START')!;
+      await this.validateArtifactDefinitions(tx, projectId, flow, start);
       const serverIds = fixedFlowServerIds(start.start?.execution);
       if (!serverIds.length) continue;
       const ready = await tx
@@ -246,6 +265,92 @@ export class ExecutionGraphsService {
     } catch (error) {
       if (error instanceof GraphCompileError) return { issues: error.issues };
       throw error;
+    }
+  }
+
+  private async validateArtifactDefinitions(
+    db: Kysely<Database>,
+    projectId: string,
+    flow: GraphFlow,
+    start: GraphNode,
+  ) {
+    const fail = (node: GraphNode, fieldId: string, message: string): never => {
+      throw new GraphCompileError({
+        flowId: flow.id,
+        nodeId: node.id,
+        fieldId,
+        fieldSection: 'execution',
+        message: `「${node.name}」 · ${message}`,
+      });
+    };
+    const check = async (
+      id: string,
+      kinds: GraphArtifactType[],
+      node: GraphNode,
+      field: string,
+      serviceId?: string,
+    ) => {
+      const artifact = await (
+        serviceId
+          ? assertArtifactDefinitionService(db, projectId, id, serviceId)
+          : requireArtifactDefinition(db, projectId, id)
+      ).catch((error: unknown) => {
+        if (error instanceof HttpException) return fail(node, field, error.message);
+        throw error;
+      });
+      if (!kinds.includes(artifact.kind)) fail(node, field, '所选产物的类型与该动作不匹配');
+      return artifact;
+    };
+
+    const release = start.start?.release;
+    const deploy = flow.nodes.find(({ type }) =>
+      ['DEPLOY_ARTIFACT', 'ROLLBACK_ARTIFACT'].includes(type),
+    );
+    const compose = deploy?.deploy?.method === 'COMPOSE';
+    const existing = simplifiedUsesExistingArtifact(release);
+    if (release?.artifactDefinitionId && deploy) {
+      const field = 'start.release.artifactDefinitionId';
+      await check(
+        release.artifactDefinitionId,
+        compose ? ['DOCKER_IMAGE'] : ['FILE', 'DIRECTORY'],
+        start,
+        field,
+        release.serviceId,
+      );
+      if (release.artifactId) {
+        const version = await db
+          .selectFrom('artifacts')
+          .select('id')
+          .where('id', '=', release.artifactId)
+          .where('project_id', '=', projectId)
+          .where('artifact_definition_id', '=', release.artifactDefinitionId)
+          .executeTakeFirst();
+        if (!version) fail(start, 'start.release.artifactId', '固定版本不属于所选产物');
+      }
+    }
+    const end = flow.nodes.find(({ type }) => type === 'END')!;
+    const finish = simplifiedEffectiveFinish(flow.nodes, end.finish ?? {}, existing);
+    if (finish.workspaceDefinitionId)
+      await check(
+        finish.workspaceDefinitionId,
+        ['DIRECTORY'],
+        end,
+        'finish.workspaceDefinitionId',
+        deploy && !compose && !existing ? release?.serviceId : undefined,
+      );
+    const deliveredImages =
+      deploy && compose && !existing && release ? simplifiedReleaseImages(finish, release) : [];
+    for (const [index, image] of (finish.images ?? []).entries()) {
+      if (!image.artifactDefinitionId) continue;
+      const field = `finish.images.${index}.artifactDefinitionId`;
+      const artifact = await check(
+        image.artifactDefinitionId,
+        ['DOCKER_IMAGE'],
+        end,
+        field,
+        deliveredImages.includes(image) ? release?.serviceId : undefined,
+      );
+      if (image.name !== artifact.name) fail(end, field, '镜像名称与产物定义不一致，请重新选择');
     }
   }
 

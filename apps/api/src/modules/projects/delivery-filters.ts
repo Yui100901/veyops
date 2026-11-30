@@ -26,6 +26,8 @@ export class DeliveryRecordFilters extends DeliveryFilters {
 }
 
 export class ArtifactFilters extends DeliveryRecordFilters {
+  @IsOptional() @IsUUID() artifactDefinitionId?: string;
+  @IsOptional() @IsIn(['true']) unclassified?: 'true';
   @IsOptional() @IsUUID() environmentSetId?: string;
   @IsOptional() @IsUUID() serverId?: string;
   @IsOptional() @IsUUID() cursor?: string;

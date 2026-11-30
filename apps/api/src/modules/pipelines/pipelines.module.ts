@@ -3,6 +3,10 @@ import { PipelinesService } from './pipelines.service';
 import { PipelineExecutor } from './pipeline-executor.service';
 import { BuildsService } from '../builds/builds.service';
 import { ArtifactsController, ArtifactsService } from '../artifacts/artifacts.service';
+import {
+  ArtifactDefinitionsController,
+  ArtifactDefinitionsService,
+} from '../artifacts/artifact-definitions.service';
 import { ArtifactPhysicalService } from '../artifacts/artifact-physical.service';
 import { DeploymentsController, DeploymentsService } from '../deployments/deployments.service';
 import { RegistriesController, RegistriesService } from '../registries/registries.service';
@@ -14,6 +18,7 @@ import {
 @Module({
   controllers: [
     ArtifactsController,
+    ArtifactDefinitionsController,
     DeploymentsController,
     ReleaseRequestsController,
     RegistriesController,
@@ -23,6 +28,7 @@ import {
     PipelineExecutor,
     BuildsService,
     ArtifactsService,
+    ArtifactDefinitionsService,
     ArtifactPhysicalService,
     DeploymentsService,
     ReleaseRequestsService,

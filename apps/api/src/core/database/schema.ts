@@ -397,6 +397,7 @@ export interface RegistriesTable {
 }
 
 export interface ArtifactsTable {
+  artifact_definition_id: Generated<string | null>;
   logical_artifact_id: Generated<string | null>;
   physical_json: Generated<string | null>;
   physical_key: Generated<string | null>;
@@ -436,6 +437,16 @@ export interface ArtifactsTable {
   size_bytes: Generated<number | null>;
   source_commit: Generated<string | null>;
   created_at: number;
+}
+
+export interface ProjectArtifactDefinitionsTable {
+  id: string;
+  project_id: string;
+  name: string;
+  kind: 'FILE' | 'DIRECTORY' | 'DOCKER_IMAGE';
+  description: string;
+  created_at: number;
+  updated_at: number;
 }
 
 export interface ArtifactSourcesTable {
@@ -978,6 +989,11 @@ export interface Database {
   task_steps: TaskStepsTable;
   pipeline_runs: PipelineRunsTable;
   registries: RegistriesTable;
+  project_artifact_definitions: ProjectArtifactDefinitionsTable;
+  project_artifact_definition_services: {
+    artifact_definition_id: string;
+    service_id: string;
+  };
   artifacts: ArtifactsTable;
   artifact_cleanup_jobs: ArtifactCleanupJobsTable;
   artifact_cleanup_items: ArtifactCleanupItemsTable;

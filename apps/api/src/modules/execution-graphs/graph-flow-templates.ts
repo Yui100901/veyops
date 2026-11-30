@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { Allow } from 'class-validator';
+import { Allow, IsUUID, ValidateIf } from 'class-validator';
 import type { GraphCanvas, GraphEndpoint, GraphNode } from './execution-graph-definition';
 import {
   graphArtifactTypes,
@@ -88,6 +88,7 @@ export class ExpandGraphTemplateDto {
   @Allow() templateId!: TemplateId;
   @Allow() artifactType?: GraphArtifactType;
   @Allow() model?: 'FLOW_V2';
+  @ValidateIf((_dto, value) => value !== undefined) @IsUUID() artifactDefinitionId?: string;
 }
 
 function invalidTemplateField(path: keyof ExpandGraphTemplateDto, message: string): never {
@@ -115,6 +116,7 @@ export function expandGraphTemplate(
   templateId: TemplateId,
   artifactType: GraphArtifactType = 'DIRECTORY',
   model?: 'FLOW_V2',
+  artifact?: { id: string; name: string },
 ): { canvas: GraphCanvas; startId: string } {
   if (model !== undefined && model !== 'FLOW_V2')
     invalidTemplateField('model', '请选择有效的执行流定义');
@@ -123,7 +125,7 @@ export function expandGraphTemplate(
     if (!template) invalidTemplateField('templateId', '请选择有效的流程模板');
     if (artifactType !== 'DIRECTORY' && artifactType !== 'DOCKER_IMAGE')
       invalidTemplateField('artifactType', '请选择目录或 Docker 镜像');
-    return expandSimplifiedTemplate(template, artifactType);
+    return expandSimplifiedTemplate(template, artifactType, artifact);
   }
   const template = legacyTemplates.find(({ id }) => id === templateId);
   if (!template) invalidTemplateField('templateId', '请选择有效的流程模板');
@@ -275,6 +277,7 @@ export function expandGraphTemplate(
 function expandSimplifiedTemplate(
   template: SimplifiedTemplate,
   artifactType: 'DIRECTORY' | 'DOCKER_IMAGE',
+  artifact?: { id: string; name: string },
 ): { canvas: GraphCanvas; startId: string } {
   const image = artifactType === 'DOCKER_IMAGE';
   const column = (index: number) => 48 + index * 220;
@@ -300,7 +303,17 @@ function expandSimplifiedTemplate(
     position: { x, y },
     finish: {
       saveWorkspace: true,
-      ...(image && { images: [{ id: 'app', name: 'app', source: 'BUILT_IN' }] }),
+      ...(!image && artifact && { workspaceDefinitionId: artifact.id }),
+      ...(image && {
+        images: [
+          {
+            id: 'app',
+            name: artifact?.name ?? 'app',
+            ...(artifact && { artifactDefinitionId: artifact.id }),
+            source: 'BUILT_IN',
+          },
+        ],
+      }),
       ...(requireRelease && { requireRelease }),
     },
   });
@@ -331,7 +344,12 @@ function expandSimplifiedTemplate(
   const buildStart = start(entryNames.build, buildInput(), column(0), 292);
   const releaseStart = start(
     entryNames.release,
-    { release: { artifactSource: 'RUN_PARAMETER' } },
+    {
+      release: {
+        artifactSource: 'RUN_PARAMETER',
+        ...(artifact && { artifactDefinitionId: artifact.id }),
+      },
+    },
     column(firstRelease),
     12,
   );

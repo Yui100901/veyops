@@ -19,6 +19,7 @@ import { TasksService } from '../tasks/tasks.service';
 import { TaskHandlerRegistry } from '../tasks/task-handler.registry';
 import { AuditService } from '../audit/audit.service';
 import { archivedComposeTemplate, ArtifactsService } from '../artifacts/artifacts.service';
+import { artifactServiceScope } from '../artifacts/artifact-service-scope';
 import { artifactSourceRef, type ArtifactSource } from '../artifacts/artifact-sources';
 import { ServiceConfigsService } from '../service-configs/service-configs.service';
 import { lockRegistry, RegistriesService } from '../registries/registries.service';
@@ -1313,6 +1314,7 @@ export class PipelinesService implements OnModuleInit {
     environmentId: string,
     artifactIds: string[],
     imageBindings?: Record<string, string>,
+    artifactDefinitionId?: string,
   ) {
     const issue: Omit<ExecutionPlanIssue, 'message'> = {
       code: 'ARTIFACT',
@@ -1335,9 +1337,9 @@ export class PipelinesService implements OnModuleInit {
       ])
       .where('artifacts.id', 'in', artifactIds)
       .where('artifacts.project_id', '=', projectId)
-      .where('artifacts.service_id', '=', serviceId)
+      .where(artifactServiceScope('artifacts', serviceId, artifactDefinitionId))
       .where('build.project_id', '=', projectId)
-      .where('build.service_id', '=', serviceId)
+      .whereRef('build.service_id', '=', 'artifacts.service_id')
       .where('build.environment_id', '=', environmentId)
       .where('task.status', 'in', ['SUCCESS', 'PARTIAL_FAILED'])
       .execute();
@@ -1505,9 +1507,9 @@ export class PipelinesService implements OnModuleInit {
     const scoped = profile
       ? query
           .where('pipeline_runs.project_id', '=', profile.projectId)
-          .where('pipeline_runs.service_id', '=', profile.serviceId)
+          .whereRef('pipeline_runs.service_id', '=', 'artifacts.service_id')
           .where('artifacts.project_id', '=', profile.projectId)
-          .where('artifacts.service_id', '=', profile.serviceId)
+          .where(artifactServiceScope('artifacts', profile.serviceId, profile.artifactDefinitionId))
       : query.where('pipeline_runs.pipeline_id', '=', id);
     const rows = await scoped.orderBy('artifacts.id').execute();
     const source = rows[0];
@@ -1861,6 +1863,9 @@ export class PipelinesService implements OnModuleInit {
       graphReleaseEnvironmentFile: options.profile?.graphReleaseEnvironmentFile,
       graphRollback,
       ...(options.profile && { artifactServiceScope: true }),
+      ...(options.profile?.artifactDefinitionId && {
+        artifactDefinitionId: options.profile.artifactDefinitionId,
+      }),
       ...(automation && {
         graphAutomation: automation,
         triggerType: automation.kind,
@@ -1876,6 +1881,19 @@ export class PipelinesService implements OnModuleInit {
       userId,
       async (tx) => {
         await lockProjectGraph(tx);
+        if (snapshot.artifactServiceScope) {
+          const allowed = await tx
+            .selectFrom('artifacts')
+            .select('id')
+            .where('id', 'in', artifactIds)
+            .where('project_id', '=', snapshot.projectId)
+            .where(
+              artifactServiceScope('artifacts', snapshot.serviceId, snapshot.artifactDefinitionId),
+            )
+            .execute();
+          if (allowed.length !== artifactIds.length)
+            throw new ConflictException('已确认产物的服务关联已变化，请重新预览');
+        }
         if (snapshot.definition.artifactType === 'DOCKER_IMAGE' && !snapshot.graphDeployment) {
           const active = managedComposeReference(
             await activeComposeRevision(tx, snapshot.serviceId, snapshot.environmentId),

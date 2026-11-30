@@ -31,6 +31,8 @@ import type { TaskPayload } from '../tasks/tasks.types';
 import type { EnvironmentSetSummary } from '../projects/environment-sets.service';
 import { storedDeploymentSelection } from '../deployment-targets/deployment-selection';
 import { archiveKey, isLocalImage } from './artifact-availability';
+import { requireArtifactDefinition } from './artifact-definitions.service';
+import { artifactServiceScope } from './artifact-service-scope';
 import { ArtifactFilters } from '../projects/delivery-filters';
 import { lockProjectGraph } from '../projects/project-guards';
 import { AuditService } from '../audit/audit.service';
@@ -313,6 +315,7 @@ export function deploymentFingerprint(row: Selectable<ArtifactsTable>) {
       row.archive_image_platform,
       row.compose_checksum,
       row.physical_json,
+      ...(row.artifact_definition_id ? [row.artifact_definition_id] : []),
     ]),
   );
 }
@@ -361,7 +364,16 @@ export class ArtifactsService {
     const locationKey = artifact.physical ? physicalKey(artifact.physical) : null;
     const composeChecksum = artifact.composeYaml ? checksumOf(artifact.composeYaml) : null;
     await this.database.db.transaction().execute(async (tx) => {
-      if (grouped || locationKey) await lockProjectGraph(tx);
+      if (grouped || locationKey || artifact.artifactDefinitionId) await lockProjectGraph(tx);
+      if (artifact.artifactDefinitionId) {
+        const definition = await requireArtifactDefinition(
+          tx,
+          snapshot.projectId,
+          artifact.artifactDefinitionId,
+        );
+        if (definition.kind !== artifact.kind || definition.name !== artifact.name)
+          throw new ConflictException('登记的产物类型或名称与项目产物定义不一致');
+      }
       if (
         temporaryRootId &&
         !(await tx
@@ -388,6 +400,7 @@ export class ArtifactsService {
           .selectFrom('artifacts')
           .select([
             'project_id',
+            'artifact_definition_id',
             'pipeline_run_id',
             'physical_json',
             'compose_checksum',
@@ -399,6 +412,7 @@ export class ArtifactsService {
         if (previous) {
           if (
             previous.project_id !== snapshot.projectId ||
+            previous.artifact_definition_id !== (artifact.artifactDefinitionId ?? null) ||
             previous.pipeline_run_id !== snapshot.runId ||
             previous.physical_json !== physicalJson ||
             previous.source_commit !== snapshot.commitSha ||
@@ -433,6 +447,7 @@ export class ArtifactsService {
           verified_at: artifact.physical || (localImage && artifact.archiveKey) ? Date.now() : null,
           project_id: snapshot.projectId,
           service_id: snapshot.serviceId,
+          artifact_definition_id: artifact.artifactDefinitionId ?? null,
           pipeline_run_id: snapshot.runId,
           artifact_type: artifactType,
           artifact_name: artifact.name ?? null,
@@ -556,7 +571,11 @@ export class ArtifactsService {
           eb('artifacts.logical_artifact_id', '=', filters.recordId!),
         ]),
       );
-    if (filters.serviceId) query = query.where('artifacts.service_id', '=', filters.serviceId);
+    if (filters.serviceId)
+      query = query.where(artifactServiceScope('artifacts', filters.serviceId));
+    if (filters.artifactDefinitionId)
+      query = query.where('artifacts.artifact_definition_id', '=', filters.artifactDefinitionId);
+    if (filters.unclassified) query = query.where('artifacts.artifact_definition_id', 'is', null);
     if (filters.environmentId)
       query = query.where('pipeline_runs.environment_id', '=', filters.environmentId);
     if (filters.environmentSetId)
@@ -628,6 +647,7 @@ export class ArtifactsService {
     return rows.map((r) => ({
       id: r.id,
       artifactId: r.logical_artifact_id ?? r.id,
+      artifactDefinitionId: r.artifact_definition_id,
       instanceId: r.id,
       physical: displayPhysical(r),
       lifecycleState: r.lifecycle_state,
@@ -652,7 +672,8 @@ export class ArtifactsService {
         storedDeploymentSelection(r.targetSelectionJson),
       deployable:
         (r.taskStatus === 'SUCCESS' || r.taskStatus === 'PARTIAL_FAILED') &&
-        r.service_id !== graphUnscopedArtifactService(r.project_id).id &&
+        (Boolean(r.artifact_definition_id) ||
+          r.service_id !== graphUnscopedArtifactService(r.project_id).id) &&
         hasDeployableMetadata(r, Boolean(r.managedComposeChecksum)),
       artifactType: r.artifact_type,
       name: r.artifact_name,
@@ -1021,15 +1042,19 @@ export class ArtifactsService {
       .where('pipeline_runs.environment_id', '=', snapshot.environmentId)
       .where('pipeline_runs.commit_sha', '=', snapshot.commitSha)
       .where('artifacts.project_id', '=', snapshot.projectId)
-      .where('artifacts.service_id', '=', snapshot.serviceId)
       .where('artifacts.artifact_type', '=', snapshot.definition.artifactType)
       .where('artifacts.source_commit', '=', snapshot.commitSha);
     const row = await (
       snapshot.artifactServiceScope
         ? lookup
             .where('pipeline_runs.project_id', '=', snapshot.projectId)
-            .where('pipeline_runs.service_id', '=', snapshot.serviceId)
-        : lookup.where('pipeline_runs.pipeline_id', '=', snapshot.pipelineId)
+            .whereRef('pipeline_runs.service_id', '=', 'artifacts.service_id')
+            .where(
+              artifactServiceScope('artifacts', snapshot.serviceId, snapshot.artifactDefinitionId),
+            )
+        : lookup
+            .where('pipeline_runs.pipeline_id', '=', snapshot.pipelineId)
+            .where('artifacts.service_id', '=', snapshot.serviceId)
     ).executeTakeFirst();
     if (
       !row ||

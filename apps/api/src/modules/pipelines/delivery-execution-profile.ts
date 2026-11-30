@@ -32,6 +32,7 @@ export interface DeliveryExecutionProfile {
   graphVariables?: GraphVariableSnapshot;
   graphReleaseEnvironmentFile?: GraphEnvironmentFilePin;
   artifactRootRunId?: string;
+  artifactDefinitionId?: string;
   delivery?: GraphDeliveryConfiguration;
 }
 

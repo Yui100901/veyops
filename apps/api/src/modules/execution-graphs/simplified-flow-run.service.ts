@@ -9,6 +9,11 @@ import { resolveExecutionVariables } from '../../infrastructure/execution-variab
 import { SshExecutionError } from '../../infrastructure/ssh/ssh.service';
 import { artifactIdentity } from '../artifacts/artifact-identities';
 import {
+  assertArtifactDefinitionService,
+  requireArtifactDefinition,
+} from '../artifacts/artifact-definitions.service';
+import { artifactServiceScope } from '../artifacts/artifact-service-scope';
+import {
   ArtifactPhysicalService,
   type ArtifactPhysical,
 } from '../artifacts/artifact-physical.service';
@@ -140,6 +145,7 @@ export type SimplifiedRunPlan = {
   environment: GraphVariableSnapshot;
   dotenv?: GraphEnvironmentFilePin;
   finish: SimplifiedFinish;
+  workspaceArtifactName?: string;
   release?: FixedRelease;
   value?: string;
   automation?: GraphAutomation;
@@ -378,6 +384,7 @@ export class SimplifiedFlowRunService {
     );
     const finish: SimplifiedFinish = {
       saveWorkspace: configuredFinish.saveWorkspace,
+      workspaceDefinitionId: configuredFinish.workspaceDefinitionId,
       requireRelease: configuredFinish.requireRelease,
       images: configuredFinish.images?.map((image) => ({
         ...image,
@@ -387,6 +394,11 @@ export class SimplifiedFlowRunService {
           : {}),
       })),
     };
+    const workspaceDefinition = finish.workspaceDefinitionId
+      ? await requireArtifactDefinition(this.database.db, projectId, finish.workspaceDefinitionId)
+      : undefined;
+    if (workspaceDefinition && workspaceDefinition.kind !== 'DIRECTORY')
+      throw issue('ARTIFACT', 'finish.workspaceDefinitionId', '执行目录需要目录类型的产物定义');
     const event = graphCheckoutEvent(trigger);
     const fixedSources = await Promise.all(
       (workspaceSource ? [] : sources).map(async (entry) => {
@@ -554,6 +566,7 @@ export class SimplifiedFlowRunService {
       environment,
       dotenv: dotenvPin,
       finish,
+      ...(workspaceDefinition && { workspaceArtifactName: workspaceDefinition.name }),
       release: fixedRelease,
       automation,
       trigger,
@@ -649,14 +662,47 @@ export class SimplifiedFlowRunService {
     const deployPath = `${projectWorkspace}/.deployments/${serviceId}`;
     const environmentId = graphDeliveryEnvironment(projectId).id;
     const historical = artifactId
-      ? await this.pipelines.deliveryArtifactBuild(projectId, serviceId, environmentId, [
-          artifactId,
-        ])
+      ? await this.pipelines.deliveryArtifactBuild(
+          projectId,
+          serviceId,
+          environmentId,
+          [artifactId],
+          undefined,
+          release.artifactDefinitionId,
+        )
       : undefined;
     const method = node.deploy?.method ?? 'FILE';
+    const usesHistoricalArtifact =
+      Boolean(artifactId) ||
+      release.useUpstreamArtifact ||
+      release.artifactSource === 'RUN_PARAMETER';
     const images =
-      method === 'COMPOSE' && !artifactId ? simplifiedReleaseImages(finish, release) : [];
+      method === 'COMPOSE' && !usesHistoricalArtifact
+        ? simplifiedReleaseImages(finish, release)
+        : [];
     const image = images.length === 1 ? images[0] : undefined;
+    const artifactDefinitionId = usesHistoricalArtifact
+      ? release.artifactDefinitionId
+      : method === 'FILE'
+        ? finish.workspaceDefinitionId
+        : image?.artifactDefinitionId;
+    if (artifactDefinitionId) {
+      const named = await assertArtifactDefinitionService(
+        this.database.db,
+        projectId,
+        artifactDefinitionId,
+        serviceId,
+      );
+      if ((named.kind === 'DOCKER_IMAGE') !== (method === 'COMPOSE'))
+        throw new ExecutionPlanIssueError({
+          code: 'ARTIFACT',
+          fieldId: 'artifact',
+          parameterId: 'artifactId',
+          message: '所选产物定义与部署方式不匹配',
+          flowId: flow.id,
+          serviceId,
+        });
+    }
     const path = normalizeRelativePath((release as HistoricalSimplifiedRelease).contentPath || '.');
     const compose =
       release.compose?.sourceId && sources.find(({ id }) => id === release.compose!.sourceId);
@@ -690,6 +736,7 @@ export class SimplifiedFlowRunService {
         Object.keys(node.deploy ?? {}),
       ),
       graphVariables: environment,
+      ...(artifactDefinitionId && { artifactDefinitionId }),
       delivery:
         method === 'FILE'
           ? { method, artifactPath: path }
@@ -779,6 +826,13 @@ export class SimplifiedFlowRunService {
       await confirmDeploymentMembers(tx, plan.buildSelection, [plan.placement.target.id]);
     if (plan.release)
       await confirmDeploymentMembers(tx, plan.release.targets, plan.release.serverIds);
+    if (plan.release?.profile.artifactDefinitionId)
+      await assertArtifactDefinitionService(
+        tx,
+        projectId,
+        plan.release.profile.artifactDefinitionId,
+        plan.release.serviceId,
+      );
     if (plan.workspaceSource)
       await this.artifacts.confirmHistoricalWorkspace(tx, projectId, plan.workspaceSource);
   }
@@ -1104,7 +1158,8 @@ export class SimplifiedFlowRunService {
       .selectFrom('artifacts')
       .select('id')
       .where('graph_run_id', '=', runId)
-      .where('artifact_name', '=', workspaceArtifact)
+      .where('artifact_kind', '=', 'DIRECTORY')
+      .where('artifact_type', '=', 'FILE')
       .where('pruned_at', 'is', null)
       .executeTakeFirst();
     if (retained) return;
@@ -1139,7 +1194,8 @@ export class SimplifiedFlowRunService {
         signal: ctx.signal,
       });
       await this.artifacts.create(snapshot, {
-        name: workspaceArtifact,
+        name: plan.workspaceArtifactName ?? workspaceArtifact,
+        artifactDefinitionId: plan.finish.workspaceDefinitionId,
         kind: 'DIRECTORY',
         storageType: 'REMOTE_FILE',
         storageKey: physical.path!,
@@ -1227,6 +1283,7 @@ export class SimplifiedFlowRunService {
         registrySnapshot,
         {
           name: entry.name,
+          artifactDefinitionId: entry.artifactDefinitionId,
           kind: 'DOCKER_IMAGE',
           storageType: 'REGISTRY_IMAGE',
           storageKey: reference,
@@ -1258,6 +1315,7 @@ export class SimplifiedFlowRunService {
       snapshot,
       {
         name: entry.name,
+        artifactDefinitionId: entry.artifactDefinitionId,
         kind: 'DOCKER_IMAGE',
         storageType: 'REMOTE_IMAGE',
         storageKey: image.imageReference!,
@@ -1294,7 +1352,14 @@ export class SimplifiedFlowRunService {
           .selectFrom('artifacts')
           .selectAll()
           .where('id', '=', release.artifactId)
-          .where('service_id', '=', release.serviceId)
+          .where('project_id', '=', release.profile.projectId)
+          .where(
+            artifactServiceScope(
+              'artifacts',
+              release.serviceId,
+              release.profile.artifactDefinitionId,
+            ),
+          )
           .where('temporary_root_id', 'is', null)
           .where('lifecycle_state', '=', 'ACTIVE')
           .execute()
@@ -1302,7 +1367,16 @@ export class SimplifiedFlowRunService {
         ? []
         : this.artifactRows(db, runId)
             .where('artifact_type', '=', release.method === 'FILE' ? 'FILE' : 'DOCKER_IMAGE')
-            .where('artifact_name', 'in', names)
+            .where(
+              artifactServiceScope(
+                'artifacts',
+                release.serviceId,
+                release.profile.artifactDefinitionId,
+              ),
+            )
+            .$if(!release.profile.artifactDefinitionId, (query) =>
+              query.where('artifact_name', 'in', names),
+            )
             .orderBy('artifact_name')
             .execute();
   }
