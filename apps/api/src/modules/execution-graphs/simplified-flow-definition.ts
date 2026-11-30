@@ -22,6 +22,7 @@ import { httpCloneUrl } from '../projects/http-clone-url';
 import { redactTaskLog } from '../tasks/task-log.service';
 import type { GraphCanvas, GraphFlow, GraphNode } from './execution-graph-definition';
 import { graphBranchPaths } from './graph-binding-validation';
+import { environmentFilePath } from './graph-environment';
 import {
   GraphCompileError,
   safeGraphEnvironmentKey,
@@ -106,10 +107,13 @@ export function simplifiedUsesExistingArtifact(release?: SimplifiedRelease) {
   return Boolean(release?.artifactId || release?.useUpstreamArtifact || release?.artifactSource);
 }
 
-export class SimplifiedVariable {
-  @Matches(variableFormat) key!: string;
+class SimplifiedVariableValue {
   @ValidateIf((_o, v) => v !== undefined) @IsString() @MaxLength(65536) value?: string;
   @ValidateIf((_o, v) => v !== undefined) @IsUUID() credentialId?: string;
+}
+
+export class SimplifiedVariable extends SimplifiedVariableValue {
+  @Matches(variableFormat) key!: string;
   @ValidateIf((_o, v) => v !== undefined) @IsBoolean() allowOverride?: boolean;
 }
 
@@ -117,6 +121,31 @@ export class SimplifiedDotenv {
   @Matches(idFormat) sourceId!: string;
   @IsString() @Length(1, 1024) path!: string;
 }
+
+class SimplifiedEnvironmentEntryType {
+  @IsIn(['SET', 'FILE', 'VARIABLE']) kind!: 'SET' | 'FILE' | 'VARIABLE';
+}
+
+class SimplifiedEnvironmentSetEntry {
+  @IsIn(['SET']) kind!: 'SET';
+  @ValidateIf((_o, value) => value !== '') @IsUUID() environmentSetId!: string;
+}
+
+class SimplifiedEnvironmentFileEntry {
+  @IsIn(['FILE']) kind!: 'FILE';
+  @ValidateIf((_o, value) => value !== '') @Matches(idFormat) sourceId!: string;
+  @IsString() @MaxLength(1024) path!: string;
+}
+
+class SimplifiedEnvironmentVariableEntry extends SimplifiedVariableValue {
+  @IsIn(['VARIABLE']) kind!: 'VARIABLE';
+  @ValidateIf((_o, value) => value !== '') @Matches(variableFormat) key!: string;
+}
+
+export type SimplifiedEnvironmentEntry =
+  | SimplifiedEnvironmentSetEntry
+  | SimplifiedEnvironmentFileEntry
+  | SimplifiedEnvironmentVariableEntry;
 
 export class SimplifiedStart {
   @ValidateIf((_o, v) => v !== undefined)
@@ -136,6 +165,23 @@ export class SimplifiedStart {
   @ValidateNested()
   @Type(() => SimplifiedRelease)
   release?: SimplifiedRelease;
+  @ValidateIf((_o, v) => v !== undefined)
+  @IsArray()
+  @ArrayMaxSize(40)
+  @IsObject({ each: true })
+  @ValidateNested({ each: true })
+  @Type(() => SimplifiedEnvironmentEntryType, {
+    discriminator: {
+      property: 'kind',
+      subTypes: [
+        { name: 'SET', value: SimplifiedEnvironmentSetEntry },
+        { name: 'FILE', value: SimplifiedEnvironmentFileEntry },
+        { name: 'VARIABLE', value: SimplifiedEnvironmentVariableEntry },
+      ],
+    },
+    keepDiscriminatorProperty: true,
+  })
+  environmentEntries?: SimplifiedEnvironmentEntry[];
   @ValidateIf((_o, v) => v !== undefined) @IsUUID() environmentSetId?: string;
   @ValidateIf((_o, v) => v !== undefined)
   @IsArray()
@@ -149,6 +195,25 @@ export class SimplifiedStart {
   @ValidateNested()
   @Type(() => SimplifiedDotenv)
   dotenv?: SimplifiedDotenv;
+}
+
+export function simplifiedEnvironmentEntries(
+  start: SimplifiedStart = {},
+): SimplifiedEnvironmentEntry[] {
+  return (
+    start.environmentEntries ?? [
+      ...(start.dotenv ? [{ kind: 'FILE' as const, ...start.dotenv }] : []),
+      ...(start.environmentSetId
+        ? [{ kind: 'SET' as const, environmentSetId: start.environmentSetId }]
+        : []),
+      ...(start.variables ?? []).map(({ key, value, credentialId }) => ({
+        kind: 'VARIABLE' as const,
+        key,
+        ...(value !== undefined && { value }),
+        ...(credentialId !== undefined && { credentialId }),
+      })),
+    ]
+  );
 }
 
 export class SimplifiedFinishImage {
@@ -329,6 +394,13 @@ export function validateSimplifiedCanvas(canvas: GraphCanvas) {
     }
     if (node.start !== undefined && node.type !== 'START')
       nodeIssue(node, 'start', '仅开始节点可配置运行资源');
+    if (
+      node.start?.environmentEntries !== undefined &&
+      (node.start.dotenv !== undefined ||
+        node.start.environmentSetId !== undefined ||
+        node.start.variables !== undefined)
+    )
+      nodeIssue(node, 'start.environmentEntries', '请统一使用环境变量列表，移除旧来源字段');
     if (node.finish !== undefined && node.type !== 'END')
       nodeIssue(node, 'finish', '仅结束节点可配置交付结果');
   }
@@ -486,21 +558,32 @@ export function validateSimplifiedFlow(flow: GraphFlow, ordered: GraphNode[]) {
   if (sources.length && !checkouts.length)
     report('start.sources', '请添加代码拉取动作以检出配置的仓库');
 
-  const keys = new Set<string>();
-  for (const { key, value, credentialId, allowOverride } of config.variables ?? []) {
-    if (!safeGraphEnvironmentKey(key) || keys.has(key))
-      report('start.variables.' + key, '变量名不合法、已保留或重复');
-    if ((value === undefined) === (credentialId === undefined))
-      report('start.variables.' + key, '请填写普通值或选择一项凭据');
-    if ((value !== undefined && redactTaskLog(value) !== value) || (credentialId && allowOverride))
-      report('start.variables.' + key, '敏感值须使用凭据引用，凭据变量不能接受运行时文本覆盖');
-    keys.add(key);
-  }
-  if (config.dotenv) {
-    if (!sourceIds.has(config.dotenv.sourceId))
-      report('start.dotenv.sourceId', '请选择变量文件的源码项');
-    if (safeRelative(start, 'start.dotenv.path', config.dotenv.path, flow.id) === '.')
-      report('start.dotenv.path', '请填写变量文件路径');
+  const declaredVariables = new Map<string, boolean>();
+  for (const [index, entry] of simplifiedEnvironmentEntries(config).entries()) {
+    const field = 'start.environmentEntries.' + index;
+    if (entry.kind === 'FILE') {
+      const prefix = config.environmentEntries ? field : 'start.dotenv';
+      if (!sourceIds.has(entry.sourceId)) report(prefix + '.sourceId', '请选择变量文件的源码项');
+      try {
+        environmentFilePath(entry.path);
+      } catch {
+        report(prefix + '.path', '请填写仓库内的相对文件路径');
+      }
+    } else if (entry.kind === 'SET') {
+      if (!entry.environmentSetId) report(field + '.environmentSetId', '请选择项目变量集合');
+    } else if (entry.kind === 'VARIABLE') {
+      const { key, value, credentialId } = entry;
+      const prefix = config.environmentEntries ? field : 'start.variables.' + key;
+      if (!safeGraphEnvironmentKey(key))
+        report(config.environmentEntries ? prefix + '.key' : prefix, '变量名不合法或已保留');
+      if (!config.environmentEntries && declaredVariables.has(key))
+        report(prefix, '变量名不能重复');
+      if ((value === undefined) === (credentialId === undefined))
+        report(prefix, '请填写普通值或选择一项凭据');
+      if (value !== undefined && (value.includes('\0') || redactTaskLog(value) !== value))
+        report(prefix, '普通值包含不支持的字符或明文凭据，请使用凭据引用存放敏感值');
+      declaredVariables.set(key, !credentialId);
+    }
   }
 
   const deploys = ordered.filter(
@@ -709,10 +792,7 @@ export function validateSimplifiedFlow(flow: GraphFlow, ordered: GraphNode[]) {
     }
     const parameter =
       node.condition?.parameterKey ?? node.branch?.parameterKey ?? node.switch?.parameterKey;
-    if (
-      parameter &&
-      !(config.variables ?? []).some(({ key, credentialId }) => key === parameter && !credentialId)
-    )
+    if (parameter && !declaredVariables.get(parameter))
       nodeIssue(node, 'parameterKey', '分支条件须选择开始节点的普通变量', flow.id);
     if (node.type === 'BUILD') {
       safeRelative(node, 'build.repoPath', node.build?.repoPath, flow.id);

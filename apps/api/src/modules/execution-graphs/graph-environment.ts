@@ -24,6 +24,28 @@ export interface GraphEnvironmentFilePin extends GraphEnvironmentSource {
   path: string;
 }
 
+export type OrderedGraphEnvironmentFile = GraphEnvironmentFilePin & {
+  /** Only keys for which this file is the final writer in the start-node list. */
+  keys: string[];
+};
+
+export async function resolveOrderedGraphEnvironmentFiles(
+  projectId: string,
+  files: readonly OrderedGraphEnvironmentFile[],
+  environment: { values: Record<string, string>; secrets: string[] },
+  read: (projectId: string, pin: GraphEnvironmentFilePin) => Promise<Record<string, string>>,
+) {
+  for (const { keys, ...pin } of files) {
+    const loaded = await read(projectId, pin);
+    for (const key of keys) {
+      if (!safeGraphEnvironmentKey(key) || !Object.hasOwn(loaded, key))
+        throw new ConflictException('已确认的仓库环境文件与实际变量不一致，请重新预览');
+      environment.values[key] = loaded[key]!;
+    }
+    environment.secrets.push(...Object.values(loaded).filter(Boolean));
+  }
+}
+
 export type GraphEnvironmentFileSource = 'NODE';
 
 export interface GraphVariableSource {

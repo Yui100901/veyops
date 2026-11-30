@@ -3,6 +3,7 @@ import {
   graphNodeLabels,
   isReleaseNode,
   type GraphArtifactType,
+  type GraphEnvironmentSetSummary,
   type GraphField,
   type GraphFlow,
   type GraphNode,
@@ -42,16 +43,49 @@ export interface SimplifiedVariable {
   key: string;
   value?: string;
   credentialId?: string;
-  allowOverride?: boolean;
 }
+
+export type SimplifiedEnvironmentEntry =
+  | { kind: 'SET'; environmentSetId: string }
+  | { kind: 'FILE'; sourceId: string; path: string }
+  | ({ kind: 'VARIABLE' } & SimplifiedVariable);
 
 export interface SimplifiedStart {
   sources?: SimplifiedSource[];
   execution?: SimplifiedExecution;
   release?: SimplifiedRelease;
+  environmentEntries?: SimplifiedEnvironmentEntry[];
   environmentSetId?: string;
   variables?: SimplifiedVariable[];
   dotenv?: { sourceId: string; path: string };
+}
+
+export function simplifiedEnvironmentEntries(
+  start?: SimplifiedStart,
+): SimplifiedEnvironmentEntry[] {
+  return (
+    start?.environmentEntries ?? [
+      ...(start?.dotenv ? [{ kind: 'FILE' as const, ...start.dotenv }] : []),
+      ...(start?.environmentSetId
+        ? [{ kind: 'SET' as const, environmentSetId: start.environmentSetId }]
+        : []),
+      ...(start?.variables ?? []).map(({ key, value, credentialId }) => ({
+        kind: 'VARIABLE' as const,
+        key,
+        value,
+        credentialId,
+      })),
+    ]
+  );
+}
+
+export function simplifiedEnvironmentPatch(environmentEntries: SimplifiedEnvironmentEntry[]) {
+  return {
+    environmentEntries,
+    environmentSetId: undefined,
+    dotenv: undefined,
+    variables: undefined,
+  };
 }
 
 export interface SimplifiedFinish {
@@ -197,6 +231,11 @@ export interface SimplifiedPublicPlan {
     path: string;
   }[];
   finish: SimplifiedFinish;
+  environmentEntries?: (
+    | ({ kind: 'SET' } & GraphEnvironmentSetSummary)
+    | { kind: 'FILE'; repositoryId: string; commitSha: string; path: string }
+    | { kind: 'VARIABLE'; key: string; isSecret: boolean }
+  )[];
   workspaceRetention?: 'PERSISTENT' | 'RUN' | 'OFF';
   imageTagVariable?: string;
   imageTag?: string;
@@ -246,24 +285,10 @@ export interface SimplifiedPublicPlan {
 }
 
 export function simplifiedRuntimeInputs(flow: GraphFlow): GraphField[] {
-  const start = flow.nodes.find(({ type }) => type === 'START')?.start;
   const artifact = simplifiedReleaseInput(flow);
   const workspace = simplifiedWorkspaceInput(flow);
   return [
     ...(workspace ? [workspace] : []),
-    ...(start?.variables ?? []).flatMap((variable) =>
-      variable.allowOverride && !variable.credentialId
-        ? [
-            {
-              id: 'var:' + variable.key,
-              name: variable.key,
-              type: 'TEXT' as const,
-              required: false,
-              defaultValue: variable.value,
-            },
-          ]
-        : [],
-    ),
     ...(artifact ? [artifact] : []),
     ...(flow.nodes.some((node) => {
       const comparison = node.condition ?? node.branch ?? node.switch;

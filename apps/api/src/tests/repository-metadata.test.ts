@@ -13,6 +13,7 @@ import { promisify } from 'node:util';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
+import type { PipelineSnapshot } from '../modules/pipelines/pipeline.types';
 import { flowTarget } from './helpers/flow-target';
 
 const exec = promisify(execFile);
@@ -714,7 +715,8 @@ async function checkMetadata(t: TestContext, databaseUrl?: string) {
     { key: 'SHOULD_NOT_SEND', source: 'FILE', isSecret: true },
   ]);
   assert.equal(JSON.stringify(configured).includes('env-file-private'), false);
-  const resolved = await app.get(BuildsService).resolveVariables({
+  const builds = app.get(BuildsService);
+  const environmentFixture: PipelineSnapshot = {
     runId: 'fixture-run',
     pipelineId: 'fixture-pipeline',
     pipelineVersionId: 'fixture-version',
@@ -726,6 +728,9 @@ async function checkMetadata(t: TestContext, databaseUrl?: string) {
     definition: new PipelineDefinitionDto(),
     variables: { SHOULD_NOT_SEND: 'higher-layer-value' },
     secretVariables: {},
+  };
+  const resolved = await builds.resolveVariables({
+    ...environmentFixture,
     graph: {
       runId: 'fixture-run',
       nodeRunId: 'fixture-node',
@@ -745,6 +750,32 @@ async function checkMetadata(t: TestContext, databaseUrl?: string) {
   assert.deepEqual(
     explicit.variables.map(({ key }) => key),
     ['TEST_KEY'],
+  );
+  const graphReleaseEnvironmentFiles = [
+    { ...currentSource, commitSha: first, path: configured.path, keys: [] },
+    { ...currentSource, path: explicit.path, keys: ['TEST_KEY'] },
+  ];
+  const releaseEnvironment = await builds.resolveVariables({
+    ...environmentFixture,
+    graphReleaseEnvironmentFiles,
+  });
+  assert.equal(releaseEnvironment.values.SHOULD_NOT_SEND, 'higher-layer-value');
+  assert.equal(releaseEnvironment.values.TEST_KEY, 'test-value');
+  assert.equal(releaseEnvironment.values.VEYOPS_PROJECT_ID, project);
+  assert.deepEqual(releaseEnvironment.secrets, ['env-file-private', 'test-value']);
+  const laterFile = { ...currentSource, path: configured.path, keys: ['SHOULD_NOT_SEND'] };
+  const fileWins = await builds.resolveVariables({
+    ...environmentFixture,
+    graphReleaseEnvironmentFiles: [...graphReleaseEnvironmentFiles, laterFile],
+  });
+  assert.equal(fileWins.values.SHOULD_NOT_SEND, 'new-private-value');
+  assert.ok(fileWins.secrets.includes('new-private-value'));
+  await assert.rejects(
+    builds.resolveVariables({
+      ...environmentFixture,
+      graphReleaseEnvironmentFiles: [{ ...laterFile, keys: ['MISSING'] }],
+    }),
+    /实际变量不一致/,
   );
   await assert.rejects(
     graphNodes.prepareEnvironment(

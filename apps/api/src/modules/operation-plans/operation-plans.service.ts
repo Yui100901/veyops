@@ -34,6 +34,7 @@ import { compileCanvas } from '../execution-graphs/execution-graph-canvas';
 import type { GraphCanvas } from '../execution-graphs/execution-graph-definition';
 import { GraphRunnerService } from '../execution-graphs/graph-runner.service';
 import { GraphCompileError } from '../execution-graphs/graph-fields';
+import { simplifiedEnvironmentEntries } from '../execution-graphs/simplified-flow-definition';
 import { requireProject } from '../projects/project-guards';
 import { operationPlanCanvas } from './operation-plan-canvas';
 
@@ -83,7 +84,7 @@ function planDefinition(input: CreatePlanDto) {
         nodes.some(
           ({ start }) =>
             start?.sources?.some(({ repositoryId }) => repositoryId) ||
-            start?.environmentSetId ||
+            simplifiedEnvironmentEntries(start).some(({ kind }) => kind === 'SET') ||
             start?.release?.serviceId ||
             start?.release?.artifactId,
         ),

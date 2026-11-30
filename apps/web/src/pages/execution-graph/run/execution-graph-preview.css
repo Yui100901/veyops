@@ -83,6 +83,11 @@
   padding-inline-start: 1.15rem;
 }
 
+.execution-plan-list.execution-environment-entries {
+  overflow-wrap: anywhere;
+  padding-inline-start: 1.9rem;
+}
+
 .execution-plan-table,
 .execution-plan-before-after {
   margin: 0;

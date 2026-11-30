@@ -2,7 +2,10 @@ import type { SshTarget } from '../../infrastructure/ssh/ssh.service';
 import type { DeploymentSelection } from '../deployment-targets/deployment-selection';
 import type { GraphExecutionScope } from '../execution-graphs/graph-workspace';
 import type { GraphAutomation } from '../execution-graphs/graph-automatic-delivery';
-import type { GraphEnvironmentFilePin } from '../execution-graphs/graph-environment';
+import type {
+  GraphEnvironmentFilePin,
+  OrderedGraphEnvironmentFile,
+} from '../execution-graphs/graph-environment';
 
 export interface NamedArtifactDefinition {
   name: string;
@@ -99,6 +102,7 @@ export interface PipelineDefinition {
 }
 export interface PipelineSnapshot {
   graphReleaseEnvironmentFile?: GraphEnvironmentFilePin;
+  graphReleaseEnvironmentFiles?: OrderedGraphEnvironmentFile[];
   managedCompose?: import('../service-configs/compose-template-reference').ManagedComposeReference;
   graphDeployment?: {
     method: 'FILE' | 'COMPOSE';

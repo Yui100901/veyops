@@ -766,6 +766,7 @@ export class PipelinesService implements OnModuleInit {
       sources,
       commitSha,
       env,
+      graphReleaseEnvironmentFiles: profile?.graphReleaseEnvironmentFiles,
       mode,
       allowPartialDeploy: input.allowPartialDeploy === true,
       graphTargets,
@@ -940,6 +941,7 @@ export class PipelinesService implements OnModuleInit {
             Object.entries(
               ('secretCredentialNonces' in p.env && p.env.secretCredentialNonces) || {},
             ).sort(),
+            ...(p.graphReleaseEnvironmentFiles?.length ? [p.graphReleaseEnvironmentFiles] : []),
           ]),
         )
         .digest('hex'),
@@ -966,6 +968,9 @@ export class PipelinesService implements OnModuleInit {
             definition: p.definition,
             ...(p.managedCompose && { managedCompose: p.managedCompose }),
             ...(p.graphDeployment && { graphDeployment: p.graphDeployment }),
+            ...(p.graphReleaseEnvironmentFiles?.length && {
+              graphReleaseEnvironmentFiles: p.graphReleaseEnvironmentFiles,
+            }),
             ...(p.rollbackBaseline && { rollbackBaseline: p.rollbackBaseline }),
             ...(p.graphTargets && {
               targetSource: p.graphTargets.source,
@@ -1878,6 +1883,7 @@ export class PipelinesService implements OnModuleInit {
       sourceBuildTaskId: source.task_id,
       graphGate: options.graphGate,
       graphReleaseEnvironmentFile: options.profile?.graphReleaseEnvironmentFile,
+      graphReleaseEnvironmentFiles: p.graphReleaseEnvironmentFiles,
       graphRollback,
       ...(options.profile && { artifactServiceScope: true }),
       ...(options.profile?.artifactDefinitionId && {

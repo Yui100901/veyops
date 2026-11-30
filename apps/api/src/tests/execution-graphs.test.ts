@@ -14,19 +14,15 @@ import type { GraphCanvas } from '../modules/execution-graphs/execution-graph-de
 import { withIsolatedPostgres } from './helpers/isolated-postgres';
 import { flowTarget } from './helpers/flow-target';
 
-const choice = { variables: [{ key: 'CHOICE', value: 'ordinary', allowOverride: true }] };
-const parameters = (value: string) => ({ 'var:CHOICE': value });
-
 const plainBranchCanvas: GraphCanvas = {
   model: 'FLOW_V2',
   nodes: [
-    { id: 'start-plain', type: 'START', name: '普通分叉', start: choice },
+    { id: 'start-plain', type: 'START', name: '普通分叉' },
     {
       id: 'rules',
       type: 'CONDITION',
       name: '条件分支',
       branch: {
-        parameterKey: 'CHOICE',
         cases: [
           { id: 'publish', value: 'release' },
           { id: 'verify', value: 'test' },
@@ -66,13 +62,13 @@ const plainBranchCanvas: GraphCanvas = {
 const dagCanvas: GraphCanvas = {
   model: 'FLOW_V2',
   nodes: [
-    { id: 'orchestrate', type: 'START', name: '条件与并行', start: choice },
+    { id: 'orchestrate', type: 'START', name: '条件与并行' },
     { id: 'split', type: 'PARALLEL', name: '并行' },
     {
       id: 'choose',
       type: 'CONDITION',
       name: '判断',
-      condition: { value: 'release', parameterKey: 'CHOICE' },
+      condition: { value: 'release' },
     },
     { id: 'yes', type: 'LOG', name: '发布分支', message: 'release-path' },
     { id: 'no', type: 'LOG', name: '常规分支', message: 'regular-path' },
@@ -105,12 +101,12 @@ const dagCanvas: GraphCanvas = {
 const advancedCanvas: GraphCanvas = {
   model: 'FLOW_V2',
   nodes: [
-    { id: 'advanced', type: 'START', name: '可控流程', start: choice },
+    { id: 'advanced', type: 'START', name: '可控流程' },
     {
       id: 'switch',
       type: 'SWITCH',
       name: '选择执行路径',
-      switch: { cases: ['approve', 'delay'], parameterKey: 'CHOICE' },
+      switch: { cases: ['approve', 'delay'] },
     },
     { id: 'approve', type: 'LOG', name: '执行命令', message: 'approved path chosen' },
     { id: 'continue', type: 'LOG', name: '继续发布', message: 'approved-path' },
@@ -262,7 +258,7 @@ async function checkGraph(url?: string) {
       .expect(201);
     const runDag = async (id: string, version: number, value: string) => {
       const flowPath = otherPath + '/flows/' + id;
-      const args = { version, inputs: { parameters: parameters(value) } };
+      const args = { version, inputs: { value } };
       const preview = (
         await api
           .post(flowPath + '/preview')
@@ -334,7 +330,7 @@ async function checkGraph(url?: string) {
     };
     const plainFlow = plainPath + '/flows/start-plain';
     const initialPlainVersion = await publishPlain(plainBranchCanvas);
-    const args = { version: initialPlainVersion, inputs: { parameters: parameters('release') } };
+    const args = { version: initialPlainVersion, inputs: { value: 'release' } };
     const before = (
       await api
         .post(plainFlow + '/preview')
@@ -658,7 +654,7 @@ async function checkGraph(url?: string) {
       .send({ expectedRevision: savedAdvanced.revision })
       .expect(201);
     const start = async (value: string) => {
-      const args = { version: 1, inputs: { parameters: parameters(value) } };
+      const args = { version: 1, inputs: { value } };
       const endpoint = advancedPath + '/flows/advanced';
       const preview = (
         await api

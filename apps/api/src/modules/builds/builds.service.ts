@@ -46,6 +46,7 @@ import {
   shellQuote as q,
 } from '../pipelines/pipeline.validation';
 import type { TaskExecutionContext } from '../tasks/tasks.types';
+import { resolveOrderedGraphEnvironmentFiles } from '../execution-graphs/graph-environment';
 import {
   copyGraphDependencies,
   copyGraphRepository,
@@ -432,7 +433,15 @@ export class BuildsService {
       values.VEYOPS_SERVICE_ID = snapshot.serviceId;
     if (snapshot.projectName !== undefined) values.VEYOPS_PROJECT_NAME = snapshot.projectName;
     if (snapshot.serviceName !== undefined) values.VEYOPS_SERVICE_NAME = snapshot.serviceName;
-    if (snapshot.graphReleaseEnvironmentFile) {
+    if (snapshot.graphReleaseEnvironmentFiles?.length) {
+      if (!this.repositories) throw new ConflictException('仓库环境文件读取服务不可用');
+      await resolveOrderedGraphEnvironmentFiles(
+        snapshot.projectId,
+        snapshot.graphReleaseEnvironmentFiles,
+        { values, secrets },
+        this.repositories.readGraphEnvironmentFile.bind(this.repositories),
+      );
+    } else if (snapshot.graphReleaseEnvironmentFile) {
       if (!this.repositories) throw new ConflictException('仓库环境文件读取服务不可用');
       const loaded = await this.repositories.readGraphEnvironmentFile(
         snapshot.projectId,

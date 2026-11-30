@@ -123,6 +123,7 @@ async function checkPlan(t: TestContext, url?: string) {
         assert.equal(source.commitSha, pin);
         assert.equal(paths.length, 1);
         if (paths[0] === '.env') return { path: '.env', keys: ['UNEXPECTED_FALLBACK'] };
+        if (paths[0] === '.env.last') return { path: '.env.last', keys: ['OVERLAP', 'FINAL_FILE'] };
         return paths.includes('.env.test')
           ? { path: '.env.test', keys: ['FROM_FILE', 'OVERLAP'] }
           : undefined;
@@ -180,6 +181,22 @@ async function checkPlan(t: TestContext, url?: string) {
       }),
       makeFlow('combined', { ...managed, environmentSetId: empty.id }, true),
       makeFlow('sensitive', { ...managed, environmentSetId: env.id }, true),
+      makeFlow(
+        'ordered',
+        {
+          ...managed,
+          environmentEntries: [
+            { kind: 'VARIABLE', key: 'OVERLAP', value: 'initial-value-hidden' },
+            { kind: 'FILE', sourceId: 'main', path: '.env.test' },
+            { kind: 'SET', environmentSetId: env.id },
+            { kind: 'FILE', sourceId: 'main', path: '.env.last' },
+            { kind: 'VARIABLE', key: 'PASSWORD', value: 'resolved-ordinary-value' },
+            { kind: 'VARIABLE', key: 'FINAL_FILE', value: 'later-direct-value' },
+            { kind: 'SET', environmentSetId: empty.id },
+          ],
+        },
+        true,
+      ),
       makeFlow('target', {
         sources: [source],
         execution: { serverId: second.id },
@@ -240,6 +257,31 @@ async function checkPlan(t: TestContext, url?: string) {
     assert.equal(Object.hasOwn(preview.simplified.release, 'contentPath'), false);
     assert.equal(Object.hasOwn(preview.simplified.release, 'deployPath'), false);
     assert.equal(preview.deliveries[0].requireApproval, false);
+    const ordered = await create(flow('ordered') + '/preview', args);
+    assert.deepEqual(
+      ordered.simplified.environmentEntries.map(({ kind }: { kind: string }) => kind),
+      ['VARIABLE', 'FILE', 'SET', 'FILE', 'VARIABLE', 'VARIABLE', 'SET'],
+    );
+    const orderedProfile = releasePlans.mock.calls.at(-1)!.arguments[2]!;
+    assert.deepEqual(
+      orderedProfile.graphReleaseEnvironmentFiles?.map(({ path, keys }) => [path, keys]),
+      [
+        ['.env.test', ['FROM_FILE']],
+        ['.env.last', ['OVERLAP']],
+      ],
+    );
+    assert.equal(orderedProfile.graphVariables?.variables.OVERLAP, undefined);
+    assert.equal(orderedProfile.graphVariables?.variables.FINAL_FILE, 'later-direct-value');
+    assert.equal(orderedProfile.graphVariables?.variables.PASSWORD, 'resolved-ordinary-value');
+    assert.equal(orderedProfile.graphVariables?.secretVariables.PASSWORD, undefined);
+    assert.doesNotMatch(
+      JSON.stringify(ordered),
+      /initial-value-hidden|resolved-ordinary-value|later-direct-value|secret-must-not-be-in-preview/,
+    );
+    await api
+      .post(base + flow('ordered') + '/preview')
+      .send({ version, inputs: { parameters: { 'var:OVERLAP': 'override' } } })
+      .expect(400);
     const runner = app.get(GraphRunnerService);
     const automation = { kind: 'API' as const, ruleId: 'fixture', revision: '1' };
     const previous = process.env.VEYOPS_AUTO_DELIVERY_TRIGGERS;

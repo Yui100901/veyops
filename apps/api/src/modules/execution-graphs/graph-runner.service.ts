@@ -1567,10 +1567,11 @@ export class GraphRunnerService implements OnModuleInit {
     automation?: GraphAutomation,
     authorizePlan?: GraphPlanAuthorizer,
     batchServerId?: string,
+    operationPlan = false,
   ) {
     if (!this.simplifiedRuns) throw new ConflictException('运行工作区服务不可用');
     if (automation) assertAutomaticGraphFlow(definition, flow.id, automation.kind);
-    const { plan, selectedSet, environmentSet } = await this.simplifiedRuns.plan(
+    const { plan, selectedSet, environmentSet, environmentSets } = await this.simplifiedRuns.plan(
       projectId,
       flow,
       request.version,
@@ -1578,10 +1579,24 @@ export class GraphRunnerService implements OnModuleInit {
       trigger,
       automation,
       batchServerId,
+      operationPlan,
     );
     const target = plan.placement.location === 'TARGET' ? plan.placement.target : undefined;
     const release = plan.release;
     const inputs: GraphInputsDto = { value: plan.value, parameters: plan.environment.variables };
+    if (plan.environmentEntries)
+      for (const node of flow.nodes) {
+        const key =
+          node.condition?.parameterKey ?? node.branch?.parameterKey ?? node.switch?.parameterKey;
+        if (key && !Object.hasOwn(plan.environment.variables, key))
+          throw new ExecutionPlanIssueError({
+            code: 'CONFIGURATION',
+            flowId: flow.id,
+            nodeId: node.id,
+            nodeName: node.name,
+            message: `条件变量「${key}」需要由环境变量列表提供普通值`,
+          });
+      }
     if (authorizePlan)
       await authorizePlan({
         serverIds: [
@@ -1766,6 +1781,7 @@ export class GraphRunnerService implements OnModuleInit {
         serverName: target?.name,
         targetFacts: plan.targetFacts,
         sources,
+        environmentEntries: plan.environmentEntries,
         workspaceSource: simplifiedUsesWorkspace(selectedNodes)
           ? publicWorkspaceSource(plan)
           : undefined,
@@ -1819,7 +1835,7 @@ export class GraphRunnerService implements OnModuleInit {
       parameterSources,
       checkoutProvenance,
       credentials,
-      environmentSets: selectedSet ? [selectedSet] : [],
+      environmentSets,
       simplified: plan,
     };
   }
@@ -1862,6 +1878,7 @@ export class GraphRunnerService implements OnModuleInit {
         automation,
         authorizePlan,
         batchServerId,
+        Boolean(operationPlanVersionId),
       );
     if (!rootId && !automation) {
       assertRuntimeParameterOverrides(flow, request.inputs?.parameters);
@@ -5862,6 +5879,7 @@ export class GraphRunnerService implements OnModuleInit {
         workspaceSource: simplifiedUsesWorkspace(flow.nodes)
           ? publicWorkspaceSource(simplified)
           : undefined,
+        environmentEntries: simplified.environmentEntries,
         finish: simplified.finish,
         imageTag: simplified.finish.images?.some(({ source }) => source !== 'REGISTRY')
           ? flowImageTag(id)

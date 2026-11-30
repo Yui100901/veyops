@@ -33,6 +33,7 @@ import { projectGraphPath, projectResourcePath } from '../../projects/project-wo
 import { graphStartReadiness, type GraphWorkbenchScope } from '../graph-workbench-context';
 import {
   simplifiedConditionField,
+  simplifiedEnvironmentEntries,
   simplifiedRuntimeInputs,
   simplifiedTarget,
   simplifiedWorkspaceArtifactField,
@@ -134,9 +135,10 @@ export function ExecutionGraphStart({
 }) {
   const startNode = flow.nodes.find(({ type }) => type === 'START');
   const start = startNode?.start;
-  const fixedSetId = start?.environmentSetId;
-  const fixedSets = useProjectEnvironmentSets(project.id, !!fixedSetId);
-  const fixedSet = fixedSets.data?.find(({ id }) => id === fixedSetId);
+  const fixedSetIds = simplifiedEnvironmentEntries(start).flatMap((entry) =>
+    entry.kind === 'SET' && entry.environmentSetId ? [entry.environmentSetId] : [],
+  );
+  const fixedSets = useProjectEnvironmentSets(project.id, Boolean(fixedSetIds.length));
   const fields = simplifiedRuntimeInputs(flow);
   const workspaceField = fields.find(({ id }) => id === simplifiedWorkspaceArtifactField);
   const entryFields = fields.filter(({ id }) => id !== simplifiedWorkspaceArtifactField);
@@ -474,23 +476,29 @@ export function ExecutionGraphStart({
             )}
           </div>
         )}
-        {fixedSetId && (
+        {fixedSetIds.length > 0 && (
           <p className="field-note">
-            固定变量集合 ·{' '}
-            <a
-              className="text-link"
-              href={
-                '#' +
-                projectResourcePath(project.id, {
-                  resource: 'environment-sets',
-                  environmentSetId: fixedSetId,
-                  origin: workbenchScope.origin,
-                  originQuery: workbenchScope.originQuery,
-                })
-              }
-            >
-              {fixedSet?.name ?? (fixedSets.loading ? '正在读取集合' : '集合不可用')}
-            </a>
+            变量集合
+            {fixedSetIds.map((id, index) => (
+              <span key={id + ':' + index}>
+                {' · '}
+                <a
+                  className="text-link"
+                  href={
+                    '#' +
+                    projectResourcePath(project.id, {
+                      resource: 'environment-sets',
+                      environmentSetId: id,
+                      origin: workbenchScope.origin,
+                      originQuery: workbenchScope.originQuery,
+                    })
+                  }
+                >
+                  {fixedSets.data?.find((set) => set.id === id)?.name ??
+                    (fixedSets.loading ? '正在读取集合' : '集合不可用')}
+                </a>
+              </span>
+            ))}
           </p>
         )}
         {fields.length ? (

@@ -8,8 +8,11 @@ import {
 } from '../execution-graph-definition';
 import {
   producesWorkspace,
+  simplifiedEnvironmentEntries,
+  simplifiedEnvironmentPatch,
   simplifiedSourceDirectory,
   simplifiedTarget,
+  type SimplifiedEnvironmentEntry,
   type SimplifiedRelease,
   type SimplifiedStart,
 } from '../simplified-flow';
@@ -87,9 +90,9 @@ export function SimplifiedEntryCopy({
     if (builds && start.sources?.some(({ repositoryId }) => repositoryId))
       add(
         'sources',
-        '仓库、版本和变量文件',
+        '仓库与版本',
         Boolean(draft.sources?.some(({ repositoryId }) => repositoryId)),
-        { sources: start.sources, dotenv: start.dotenv },
+        { sources: start.sources },
       );
     const targets = simplifiedTarget(start);
     const draftTargets = simplifiedTarget(draft);
@@ -104,17 +107,6 @@ export function SimplifiedEntryCopy({
         ),
         { execution: targets },
       );
-    if (start.environmentSetId)
-      add('environmentSet', '项目变量集合', Boolean(draft.environmentSetId), {
-        environmentSetId: start.environmentSetId,
-      });
-    if (start.variables?.length)
-      add('variables', '流程变量和凭据引用', Boolean(draft.variables?.length), {
-        variables: start.variables.map((variable) => ({
-          ...variable,
-          allowOverride: draft.variables?.find(({ key }) => key === variable.key)?.allowOverride,
-        })),
-      });
     if (release.serviceId && release.serviceId !== draft.release?.serviceId)
       addRelease(
         'service',
@@ -127,6 +119,51 @@ export function SimplifiedEntryCopy({
       );
     const sourceChange = changes.find(({ id }) => id === entry.id + ':sources');
     const receivingSources = sourceChange && included(sourceChange) ? start.sources : draft.sources;
+    const destinationEnvironment = simplifiedEnvironmentEntries(draft);
+    const mapFileSource = (id: string, from: SimplifiedStart['sources']) => {
+      const repositoryId = from?.find((item) => item.id === id)?.repositoryId;
+      return (
+        receivingSources?.find((item) => item.id === id && item.repositoryId === repositoryId) ??
+        receivingSources?.find((item) => repositoryId && item.repositoryId === repositoryId)
+      )?.id;
+    };
+    if (
+      sourceChange &&
+      included(sourceChange) &&
+      destinationEnvironment.some((item) => item.kind === 'FILE')
+    ) {
+      const apply = sourceChange.apply;
+      sourceChange.apply = (node) => {
+        const patched = apply(node);
+        return {
+          ...patched,
+          start: {
+            ...patched.start,
+            ...simplifiedEnvironmentPatch(
+              destinationEnvironment.map((item) =>
+                item.kind === 'FILE'
+                  ? { ...item, sourceId: mapFileSource(item.sourceId, draft.sources) ?? '' }
+                  : item,
+              ),
+            ),
+          },
+        };
+      };
+    }
+    const availableEnvironment = simplifiedEnvironmentEntries(
+      start,
+    ).flatMap<SimplifiedEnvironmentEntry>((item) => {
+      if (item.kind !== 'FILE') return [item];
+      const sourceId = mapFileSource(item.sourceId, start.sources);
+      return sourceId ? [{ ...item, sourceId }] : [];
+    });
+    if (availableEnvironment.length)
+      add(
+        'environment',
+        '环境变量及加载顺序',
+        Boolean(destinationEnvironment.length),
+        simplifiedEnvironmentPatch(availableEnvironment),
+      );
     const workspaceComposePath = compose?.path.replace(/^\.\//, '');
     const composeSource = compose?.sourceId
       ? start.sources?.find(({ id }) => id === compose.sourceId)

@@ -9,6 +9,7 @@ import type { TaskPayload } from '../tasks/tasks.types';
 import { unversionedArtifactRepository } from '../execution-graphs/graph-workspace';
 import {
   isSimplifiedCanvasNode,
+  simplifiedEnvironmentEntries,
   simplifiedTriggerArtifactInput,
   type HistoricalSimplifiedExecution,
   type HistoricalSimplifiedRelease,
@@ -305,6 +306,26 @@ function simplifiedNodeReferences(source: ReferenceSource, node: GraphNode) {
     serviceId: config?.release?.serviceId,
   };
   const field = (fieldId: string) => ({ ...context, fieldId });
+  const environmentRefs = simplifiedEnvironmentEntries(config).flatMap((entry, index) => {
+    const prefix = `start.environmentEntries.${index}`;
+    if (entry.kind === 'SET')
+      return referenceRows(
+        field(config?.environmentEntries ? prefix + '.environmentSetId' : 'start.environmentSetId'),
+        'ENVIRONMENT_SET',
+        entry.environmentSetId,
+      );
+    if (entry.kind === 'VARIABLE')
+      return referenceRows(
+        field(
+          config?.environmentEntries
+            ? prefix + '.credentialId'
+            : 'start.variables.' + entry.key + '.credentialId',
+        ),
+        'CREDENTIAL',
+        entry.credentialId,
+      );
+    return [];
+  });
   return [
     ...(config?.sources ?? []).flatMap(({ id, repositoryId }) =>
       referenceRows(field('start.sources.' + id + '.repositoryId'), 'REPOSITORY', repositoryId),
@@ -318,10 +339,7 @@ function simplifiedNodeReferences(source: ReferenceSource, node: GraphNode) {
           ),
           ...referenceRows(field('start.execution.groupId'), 'SERVER_GROUP', execution?.groupId),
         ]),
-    ...referenceRows(field('start.environmentSetId'), 'ENVIRONMENT_SET', config?.environmentSetId),
-    ...(config?.variables ?? []).flatMap(({ key, credentialId }) =>
-      referenceRows(field('start.variables.' + key + '.credentialId'), 'CREDENTIAL', credentialId),
-    ),
+    ...environmentRefs,
     ...referenceRows(field('start.release.serviceId'), 'SERVICE', config?.release?.serviceId),
     ...selectionReferences(field('start.release.targets'), oldRelease?.targets),
     ...referenceRows(field('start.release.artifactId'), 'ARTIFACT', config?.release?.artifactId),
@@ -543,8 +561,31 @@ export function runResourceReferences(
       ...selectionReferences(context, inputs),
       ...referenceRows(context, 'ENVIRONMENT', inputs.environmentId),
       ...referenceRows(context, 'ENVIRONMENT_SET', prepared.environmentSet),
+      ...samples(simplified.environmentEntries).flatMap((item, index) => {
+        const entry = objectValue(item);
+        const field = `start.environmentEntries.${index}`;
+        if (entry.kind === 'SET')
+          return referenceRows(
+            { ...context, fieldId: field + '.environmentSetId' },
+            'ENVIRONMENT_SET',
+            entry.id,
+          );
+        if (entry.kind === 'FILE')
+          return referenceRows(
+            { ...context, fieldId: field + '.sourceId' },
+            'REPOSITORY',
+            entry.repositoryId,
+          );
+        return [];
+      }),
+      ...referenceRows(
+        { ...context, fieldId: 'start.dotenv.sourceId' },
+        'REPOSITORY',
+        objectValue(simplified.dotenv).repositoryId,
+      ),
       ...referenceRows(context, 'CREDENTIAL', Object.keys(objectValue(prepared.credentials))),
       ...credentialReferences(context, prepared.frozenEnvironment),
+      ...credentialReferences(context, simplified.environment),
       ...referenceRows(context, 'ARTIFACT', inputs.artifactIds),
       ...referenceRows(context, 'ARTIFACT', release.artifactId),
       ...referenceRows(

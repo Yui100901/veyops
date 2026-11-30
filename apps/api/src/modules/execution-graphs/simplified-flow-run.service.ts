@@ -59,11 +59,17 @@ import {
   type GraphAutomation,
 } from './graph-automatic-delivery';
 import {
+  environmentFilePath,
   environmentSetSummary,
+  graphVariableSources,
+  mergeEnvironmentSet,
   mergeGraphNodeEnvironment,
+  resolveOrderedGraphEnvironmentFiles,
   type GraphEnvironmentFilePin,
+  type OrderedGraphEnvironmentFile,
   type GraphVariableSnapshot,
 } from './graph-environment';
+import { safeGraphEnvironmentKey } from './graph-fields';
 import {
   FlowWorkspaceService,
   type FlowCheckout,
@@ -79,6 +85,7 @@ import {
 import {
   fixedFlowServerIds,
   simplifiedEffectiveFinish,
+  simplifiedEnvironmentEntries,
   simplifiedComposeImageVariable,
   simplifiedImageName,
   simplifiedReleaseImages,
@@ -154,6 +161,8 @@ export type SimplifiedRunPlan = {
   workspaceSource?: HistoricalWorkspace & { fingerprint: string };
   environment: GraphVariableSnapshot;
   dotenv?: GraphEnvironmentFilePin;
+  environmentFiles?: OrderedGraphEnvironmentFile[];
+  environmentEntries?: RunEnvironmentEntry[];
   finish: SimplifiedFinish;
   workspaceArtifactName?: string;
   workspaceArtifactRelativePath?: string;
@@ -164,6 +173,11 @@ export type SimplifiedRunPlan = {
   automation?: GraphAutomation;
   trigger?: Record<string, unknown>;
 };
+
+type RunEnvironmentEntry =
+  | ({ kind: 'SET' } & NonNullable<ReturnType<typeof environmentSetSummary>>)
+  | ({ kind: 'FILE' } & GraphEnvironmentFilePin)
+  | { kind: 'VARIABLE'; key: string; isSecret: boolean };
 
 export function workspaceRetention(finish: SimplifiedFinish, currentFileRelease: boolean) {
   if (finish.saveWorkspace === false) return currentFileRelease ? 'RUN' : 'OFF';
@@ -252,6 +266,7 @@ export class SimplifiedFlowRunService {
     trigger?: Record<string, unknown>,
     automation?: GraphAutomation,
     batchServerId?: string,
+    operationPlan = false,
   ) {
     const start = flow.nodes.find(({ type }) => type === 'START')!;
     const {
@@ -330,10 +345,13 @@ export class SimplifiedFlowRunService {
       );
     const buildSelection = directDeploymentSelection({ serverIds: [serverId] }, 1)!;
     const requiresArtifact = release?.artifactSource === 'RUN_PARAMETER';
+    const ordered = start.start?.environmentEntries !== undefined;
     const allowed = new Set([
-      ...variables
-        .filter((entry) => entry.allowOverride && !entry.credentialId)
-        .map(({ key }) => 'var:' + key),
+      ...(operationPlan && !ordered
+        ? variables
+            .filter((entry) => entry.allowOverride && !entry.credentialId)
+            .map(({ key }) => 'var:' + key)
+        : []),
       ...(requiresArtifact || release?.allowArtifactOverride ? ['artifactId'] : []),
       ...(workspaceInput && !automation ? ['workspaceArtifactId'] : []),
     ]);
@@ -353,7 +371,7 @@ export class SimplifiedFlowRunService {
           value !== undefined && !['value', 'parameters', 'serverIds'].includes(key),
       )
     )
-      throw issue('CONFIGURATION', 'start', '请使用开始节点允许临时覆盖的运行参数');
+      throw issue('CONFIGURATION', 'start', '运行参数必须由流程入口声明，环境变量请在开始节点配置');
     if (workspaceInput?.required && overrides.workspaceArtifactId === undefined)
       throw issue(
         'ARTIFACT',
@@ -517,49 +535,64 @@ export class SimplifiedFlowRunService {
         error instanceof Error ? error.message : '无法解析执行服务器',
       );
     }
-    const selectedSet = environmentSetId
-      ? await resolveEnvironmentSet(this.database.db, projectId, environmentSetId)
-      : undefined;
-    const environment = await this.freezeVariables(
-      projectId,
-      release?.serviceId,
-      selectedSet,
-      variables,
-      overrides,
-    );
-    if (automation && (Object.keys(environment.secretVariables).length || dotenv))
-      throw issue('CONFIGURATION', 'variables', '自动执行不能使用敏感变量或仓库变量文件');
-    let dotenvSource: Pick<FlowCheckout['source'], 'repositoryId' | 'commitSha'> | undefined =
-      dotenv && fixedSources.find(({ id }) => id === dotenv.sourceId)?.source;
-    if (dotenv && workspaceSource) {
-      const configured = sources.find(({ id }) => id === dotenv.sourceId);
-      const matches = workspaceSource.sources.filter(
-        ({ repositoryId }) => repositoryId === configured?.repositoryId,
-      );
-      if (matches.length !== 1)
-        throw issue(
-          'ARTIFACT',
-          'workspaceArtifactId',
-          '所选历史目录不能唯一定位变量文件对应的仓库和提交',
+    const inspectFile = async (sourceId: string, rawPath: string, field: string) => {
+      let source: Pick<FlowCheckout['source'], 'repositoryId' | 'commitSha'> | undefined =
+        fixedSources.find(({ id }) => id === sourceId)?.source;
+      if (workspaceSource) {
+        const configured = sources.find(({ id }) => id === sourceId);
+        const matches = workspaceSource.sources.filter(
+          ({ repositoryId }) => repositoryId === configured?.repositoryId,
         );
-      dotenvSource = matches[0];
-    }
-    const dotenvPin =
-      dotenv && dotenvSource
-        ? {
-            repositoryId: dotenvSource.repositoryId,
-            commitSha: dotenvSource.commitSha,
-            path: normalizeRelativePath(dotenv.path),
-          }
+        if (matches.length !== 1)
+          throw issue(
+            'ARTIFACT',
+            'workspaceArtifactId',
+            '所选历史目录不能唯一定位变量文件对应的仓库和提交',
+          );
+        source = matches[0];
+      }
+      const pin = source && {
+        repositoryId: source.repositoryId,
+        commitSha: source.commitSha,
+        path: environmentFilePath(rawPath),
+      };
+      const file =
+        pin && (await this.metadata.inspectGraphEnvironmentFile(projectId, pin, [pin.path]));
+      if (!pin || !file)
+        throw workspaceSource
+          ? issue('ARTIFACT', 'workspaceArtifactId', '所选历史目录的固定源码缺少指定的变量文件')
+          : issue('CONFIGURATION', field, '已确认的源码缺少指定的变量文件');
+      return { pin, keys: file.keys.filter(safeGraphEnvironmentKey) };
+    };
+    const entries = simplifiedEnvironmentEntries(start.start);
+    const fileIndex = entries.findIndex(({ kind }) => kind === 'FILE');
+    if (automation && fileIndex >= 0)
+      throw issue(
+        'CONFIGURATION',
+        ordered ? `start.environmentEntries.${fileIndex}.path` : 'start.dotenv.path',
+        '自动执行不能使用仓库变量文件',
+      );
+    const resolved = ordered
+      ? await this.freezeOrderedEnvironment(projectId, release?.serviceId, entries, inspectFile)
+      : undefined;
+    const legacySet =
+      !ordered && environmentSetId
+        ? await resolveEnvironmentSet(this.database.db, projectId, environmentSetId)
         : undefined;
-    if (
-      dotenv &&
-      (!dotenvPin ||
-        !(await this.metadata.inspectGraphEnvironmentFile(projectId, dotenvPin, [dotenvPin.path])))
-    )
-      throw workspaceSource
-        ? issue('ARTIFACT', 'workspaceArtifactId', '所选历史目录的固定源码缺少指定的变量文件')
-        : issue('CONFIGURATION', 'dotenv', '已确认的源码缺少指定的变量文件');
+    const environment =
+      resolved?.environment ??
+      (await this.freezeVariables(projectId, release?.serviceId, legacySet, variables, overrides));
+    if (automation && Object.keys(environment.secretVariables).length)
+      throw issue(
+        'CONFIGURATION',
+        ordered ? 'start.environmentEntries' : 'variables',
+        '自动执行不能使用敏感变量',
+      );
+    const dotenvPin =
+      !ordered && dotenv
+        ? (await inspectFile(dotenv.sourceId, dotenv.path, 'start.dotenv.path')).pin
+        : undefined;
+    const environmentSets = resolved?.sets ?? (legacySet ? [legacySet] : []);
     let fixedRelease: FixedRelease | undefined;
     if (releaseNode) {
       if (!release?.serviceId) throw issue('RELEASE_TARGET', 'release', '请选择项目服务');
@@ -591,6 +624,7 @@ export class SimplifiedFlowRunService {
         release,
         projectWorkspace: `${defaults.targetWorkspaceRoot}/${projectSlug}`,
         environment,
+        environmentFiles: resolved?.files,
         targets: buildSelection,
         sources: fixedSources,
         artifactId: artifact,
@@ -607,6 +641,8 @@ export class SimplifiedFlowRunService {
       serviceId: release?.serviceId,
       environment,
       dotenv: dotenvPin,
+      ...(resolved && { environmentEntries: resolved.entries }),
+      ...(resolved?.files.length && { environmentFiles: resolved.files }),
       finish,
       ...(workspaceDefinition && {
         workspaceArtifactName: workspaceDefinition.slug,
@@ -625,7 +661,13 @@ export class SimplifiedFlowRunService {
       value: input.value === undefined ? undefined : redactTaskLog(input.value),
     };
     assertSingleReleaseServer(plan);
-    return { plan, selectedSet, environmentSet: environmentSetSummary(selectedSet) };
+    const selectedSet = environmentSets.length === 1 ? environmentSets[0] : undefined;
+    return {
+      plan,
+      selectedSet,
+      environmentSets,
+      environmentSet: environmentSetSummary(selectedSet),
+    };
   }
 
   private async pathArtifact(
@@ -660,28 +702,11 @@ export class SimplifiedFlowRunService {
     const secretVariables: Record<string, string> = Object.create(null);
     const secretCredentialNonces: Record<string, string> = Object.create(null);
     for (const { key, value, credentialId } of entries) {
-      const supplied = overrides['var:' + key];
       if (credentialId) {
-        const row = await this.database.db
-          .selectFrom('credentials')
-          .select('nonce')
-          .where('id', '=', credentialId)
-          .where('status', '=', 'ACTIVE')
-          .where('type', 'in', ['API_KEY', 'API_SECRET', 'CUSTOM_SECRET', 'USERNAME_PASSWORD'])
-          .executeTakeFirst();
-        if (!row) throw new BadRequestException('流程变量的凭据不可用');
         secretVariables[key] = credentialId;
-        secretCredentialNonces[key] = row.nonce;
+        secretCredentialNonces[key] = await this.variableCredentialNonce(credentialId);
       } else {
-        const text = supplied ?? value ?? '';
-        if (
-          typeof text !== 'string' ||
-          text.includes('\0') ||
-          text.length > 65536 ||
-          redactTaskLog(text) !== text
-        )
-          throw new BadRequestException('流程变量包含不支持的字符或明文凭据');
-        variables[key] = text;
+        variables[key] = this.plainVariable(overrides['var:' + key] ?? value ?? '');
       }
     }
     const keys = new Set(entries.map(({ key }) => key));
@@ -698,6 +723,101 @@ export class SimplifiedFlowRunService {
     };
   }
 
+  private async freezeOrderedEnvironment(
+    projectId: string,
+    serviceId: string | undefined,
+    entries: ReturnType<typeof simplifiedEnvironmentEntries>,
+    inspectFile: (
+      sourceId: string,
+      path: string,
+      field: string,
+    ) => Promise<{ pin: GraphEnvironmentFilePin; keys: string[] }>,
+  ) {
+    let environment = await this.pipelines.graphVariables(
+      projectId,
+      serviceId ?? graphUnscopedArtifactService(projectId).id,
+    );
+    const sets = new Map<string, FrozenEnvironmentSet>();
+    const files: OrderedGraphEnvironmentFile[] = [];
+    const summaries: RunEnvironmentEntry[] = [];
+    const fileWriters = new Map<string, OrderedGraphEnvironmentFile>();
+    for (const [index, entry] of entries.entries()) {
+      if (entry.kind === 'SET') {
+        const set =
+          sets.get(entry.environmentSetId) ??
+          (await resolveEnvironmentSet(this.database.db, projectId, entry.environmentSetId));
+        sets.set(set.id, set);
+        environment = mergeEnvironmentSet(environment, set);
+        for (const key of [...Object.keys(set.variables), ...Object.keys(set.secretVariables)])
+          fileWriters.delete(key);
+        summaries.push({ kind: 'SET', ...environmentSetSummary(set)! });
+      } else if (entry.kind === 'FILE') {
+        const { pin, keys } = await inspectFile(
+          entry.sourceId,
+          entry.path,
+          `start.environmentEntries.${index}.path`,
+        );
+        const binding: OrderedGraphEnvironmentFile = { ...pin, keys: [] };
+        files.push(binding);
+        for (const key of keys) {
+          fileWriters.set(key, binding);
+          delete environment.variables[key];
+          delete environment.secretVariables[key];
+          if (environment.secretCredentialNonces) delete environment.secretCredentialNonces[key];
+        }
+        environment.variableSources = graphVariableSources(
+          undefined,
+          environment.variableSources,
+          keys.map((key) => ({ key, source: 'FILE', isSecret: true })),
+        );
+        summaries.push({ kind: 'FILE', ...pin });
+      } else {
+        const { key, value, credentialId } = entry;
+        const layer = credentialId
+          ? {
+              variables: {},
+              secretVariables: { [key]: credentialId },
+              secretCredentialNonces: { [key]: await this.variableCredentialNonce(credentialId) },
+            }
+          : { variables: { [key]: this.plainVariable(value ?? '') }, secretVariables: {} };
+        const isSecret = Boolean(credentialId);
+        environment = {
+          ...mergeGraphNodeEnvironment(environment, layer),
+          variableSources: graphVariableSources(undefined, environment.variableSources, [
+            { key, source: 'NODE', isSecret },
+          ]),
+        };
+        fileWriters.delete(key);
+        summaries.push({ kind: 'VARIABLE', key, isSecret });
+      }
+    }
+    for (const [key, binding] of fileWriters) binding.keys.push(key);
+    return { environment, files, sets: [...sets.values()], entries: summaries };
+  }
+
+  private async variableCredentialNonce(credentialId: string) {
+    const row = await this.database.db
+      .selectFrom('credentials')
+      .select('nonce')
+      .where('id', '=', credentialId)
+      .where('status', '=', 'ACTIVE')
+      .where('type', 'in', ['API_KEY', 'API_SECRET', 'CUSTOM_SECRET', 'USERNAME_PASSWORD'])
+      .executeTakeFirst();
+    if (!row) throw new BadRequestException('流程变量的凭据不可用');
+    return row.nonce;
+  }
+
+  private plainVariable(value: unknown) {
+    if (
+      typeof value !== 'string' ||
+      value.includes('\0') ||
+      value.length > 65536 ||
+      redactTaskLog(value) !== value
+    )
+      throw new BadRequestException('流程变量包含不支持的字符或明文凭据');
+    return value;
+  }
+
   private async planRelease(input: {
     projectId: string;
     flow: GraphFlow;
@@ -706,6 +826,7 @@ export class SimplifiedFlowRunService {
     release: NonNullable<SimplifiedStart['release']>;
     projectWorkspace: string;
     environment: GraphVariableSnapshot;
+    environmentFiles?: OrderedGraphEnvironmentFile[];
     targets: DeploymentSelection;
     sources: SimplifiedRunPlan['sources'];
     artifactId?: string;
@@ -720,6 +841,7 @@ export class SimplifiedFlowRunService {
       release,
       projectWorkspace,
       environment,
+      environmentFiles,
       targets,
       sources,
       artifactId,
@@ -831,6 +953,7 @@ export class SimplifiedFlowRunService {
         Object.keys(node.deploy ?? {}),
       ),
       graphVariables: environment,
+      ...(environmentFiles?.length && { graphReleaseEnvironmentFiles: environmentFiles }),
       ...(artifactDefinitionId && { artifactDefinitionId }),
       delivery:
         method === 'FILE'
@@ -1201,6 +1324,13 @@ export class SimplifiedFlowRunService {
       },
       secrets: [...secrets, ...Object.values(file).filter(Boolean)],
     };
+    if (plan.environmentFiles?.length)
+      await resolveOrderedGraphEnvironmentFiles(
+        projectId,
+        plan.environmentFiles,
+        environment,
+        (id, pin) => this.metadata.readGraphEnvironmentFile(id, pin),
+      );
     const directory = normalizeRelativePath(
       (node.type === 'BUILD' ? node.build?.repoPath : node.shell?.directory) || '.',
     );
@@ -1298,14 +1428,14 @@ export class SimplifiedFlowRunService {
   }
 
   private artifactExclusions(snapshot: PipelineSnapshot, plan: SimplifiedRunPlan) {
-    const dotenv = plan.dotenv;
-    return dotenv
-      ? (snapshot.artifactSources ?? []).flatMap(({ repositoryId, commitSha, path }) =>
-          path && repositoryId === dotenv.repositoryId && commitSha === dotenv.commitSha
-            ? [normalizeRelativePath(path + '/' + dotenv.path)]
-            : [],
-        )
-      : [];
+    const files = plan.environmentFiles ?? (plan.dotenv ? [plan.dotenv] : []);
+    return (snapshot.artifactSources ?? []).flatMap(({ repositoryId, commitSha, path }) =>
+      path
+        ? files
+            .filter((file) => repositoryId === file.repositoryId && commitSha === file.commitSha)
+            .map((file) => normalizeRelativePath(path + '/' + file.path))
+        : [],
+    );
   }
 
   private async captureNamedPathArtifact(

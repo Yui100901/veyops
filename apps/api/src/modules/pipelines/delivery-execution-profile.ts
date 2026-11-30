@@ -5,6 +5,7 @@ import type { PipelineDefinition } from './pipeline.types';
 import type {
   GraphEnvironmentFilePin,
   GraphVariableSnapshot,
+  OrderedGraphEnvironmentFile,
 } from '../execution-graphs/graph-environment';
 
 export type GraphDeliveryConfiguration = {
@@ -31,6 +32,7 @@ export interface DeliveryExecutionProfile {
   authoredFields: string[];
   graphVariables?: GraphVariableSnapshot;
   graphReleaseEnvironmentFile?: GraphEnvironmentFilePin;
+  graphReleaseEnvironmentFiles?: OrderedGraphEnvironmentFile[];
   artifactRootRunId?: string;
   artifactDefinitionId?: string;
   delivery?: GraphDeliveryConfiguration;

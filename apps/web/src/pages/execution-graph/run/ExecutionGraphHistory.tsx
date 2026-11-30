@@ -656,7 +656,7 @@ export function ExecutionGraphRunDetails({
                       源码提交 · <code>{item.commitSha}</code>
                     </p>
                   )}
-                  {item.environmentSet && (
+                  {item.environmentSet && !item.simplified?.environmentEntries?.length && (
                     <div>
                       入口变量集合 ·{' '}
                       <a

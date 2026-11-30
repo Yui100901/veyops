@@ -754,6 +754,48 @@ export function SimplifiedPlanDetails({
   );
   return (
     <>
+      {Boolean(plan.environmentEntries?.length) && (
+        <section>
+          <h4>环境变量加载顺序</h4>
+          <ol className="execution-plan-list execution-plan-row execution-environment-entries">
+            {plan.environmentEntries?.map((entry, index) => (
+              <li key={index}>
+                {entry.kind === 'SET' ? (
+                  <>
+                    变量集合 ·{' '}
+                    <a
+                      className="text-link"
+                      href={
+                        '#' +
+                        projectResourcePath(project.id, {
+                          resource: 'environment-sets',
+                          environmentSetId: entry.id,
+                          origin,
+                          originQuery,
+                        })
+                      }
+                    >
+                      {entry.name} · 修订 {entry.revision}
+                    </a>
+                  </>
+                ) : entry.kind === 'FILE' ? (
+                  <>
+                    文件 ·{' '}
+                    {project.repositories.find(({ id }) => id === entry.repositoryId)?.name ??
+                      entry.repositoryId}{' '}
+                    · <code>{entry.path}</code> · <code>{entry.commitSha}</code>
+                  </>
+                ) : (
+                  <>
+                    单个变量 · <code>{entry.key}</code>
+                    {entry.isSecret && ' · 敏感'}
+                  </>
+                )}
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
       {hasWorkspace && (
         <section>
           <h4>执行工作区</h4>
@@ -1012,32 +1054,33 @@ export function ExecutionPlan({
           showSources={!preview.checkouts?.length}
         />
       )}
-      {(!preview.simplified?.release ||
-        preview.simplified.workspaceSource ||
-        preview.simplified.sources?.length ||
-        preview.environmentSet) && (
-        <section>
-          <h4>入口变量集合</h4>
-          {preview.environmentSet ? (
-            <a
-              className="text-link"
-              href={
-                '#' +
-                projectResourcePath(project.id, {
-                  resource: 'environment-sets',
-                  environmentSetId: preview.environmentSet.id,
-                  origin,
-                  originQuery,
-                })
-              }
-            >
-              {preview.environmentSet.name} · 修订 {preview.environmentSet.revision}
-            </a>
-          ) : (
-            <span>使用项目公共变量</span>
-          )}
-        </section>
-      )}
+      {!preview.simplified?.environmentEntries?.length &&
+        (!preview.simplified?.release ||
+          preview.simplified.workspaceSource ||
+          preview.simplified.sources?.length ||
+          preview.environmentSet) && (
+          <section>
+            <h4>入口变量集合</h4>
+            {preview.environmentSet ? (
+              <a
+                className="text-link"
+                href={
+                  '#' +
+                  projectResourcePath(project.id, {
+                    resource: 'environment-sets',
+                    environmentSetId: preview.environmentSet.id,
+                    origin,
+                    originQuery,
+                  })
+                }
+              >
+                {preview.environmentSet.name} · 修订 {preview.environmentSet.revision}
+              </a>
+            ) : (
+              <span>使用项目公共变量</span>
+            )}
+          </section>
+        )}
       {!!releaseSteps.length && (
         <section>
           <h4>审核与发布步骤</h4>
@@ -1298,8 +1341,12 @@ export function ExecutionPlan({
                 )
               )}
               <small>
-                {preview.environmentSet?.name ??
-                  (script.environmentId ? name.environment(script.environmentId) : '项目公共变量')}
+                {preview.simplified?.environmentEntries?.length
+                  ? '按环境变量配置加载'
+                  : (preview.environmentSet?.name ??
+                    (script.environmentId
+                      ? name.environment(script.environmentId)
+                      : '项目公共变量'))}
                 {script.serviceId && ` · ${name.service(script.serviceId)}`}
               </small>
             </div>
@@ -1452,15 +1499,31 @@ function reviewRows(preview: Preview, project: ProjectDetail) {
         : `历史目录 · ${workspace.artifactId} · 运行 ${workspace.runId}`,
     );
   }
-  add(
-    'variables',
-    {},
-    'environmentSet',
-    '入口变量集合',
-    preview.environmentSet
-      ? `${preview.environmentSet.name} · 修订 ${preview.environmentSet.revision}`
-      : '使用项目公共变量',
-  );
+  const orderedEnvironment = preview.simplified?.environmentEntries ?? [];
+  if (orderedEnvironment.length)
+    orderedEnvironment.forEach((entry, index) =>
+      add(
+        'variables',
+        {},
+        'environment-' + index,
+        `环境变量加载顺序 · ${index + 1}`,
+        entry.kind === 'SET'
+          ? `变量集合 · ${entry.name} · 修订 ${entry.revision}`
+          : entry.kind === 'FILE'
+            ? `文件 · ${name.repository(entry.repositoryId)} · ${entry.path} · ${entry.commitSha}`
+            : `单个变量 · ${entry.key}${entry.isSecret ? ' · 敏感' : ''}`,
+      ),
+    );
+  else
+    add(
+      'variables',
+      {},
+      'environmentSet',
+      '入口变量集合',
+      preview.environmentSet
+        ? `${preview.environmentSet.name} · 修订 ${preview.environmentSet.revision}`
+        : '使用项目公共变量',
+    );
   for (const target of plan?.targets ?? []) {
     const members = target.servers.map((server) =>
       [server.name, address(server.host, server.port)].filter(Boolean).join(' '),

@@ -28,7 +28,14 @@ import {
   inspectNodeEnvironment,
   inspectNodeInputs,
 } from '../modules/execution-graphs/graph-run-bindings';
-import { graphResourceReferences } from '../modules/projects/project-resource-extraction';
+import {
+  simplifiedEnvironmentEntries,
+  type SimplifiedStart,
+} from '../modules/execution-graphs/simplified-flow-definition';
+import {
+  graphResourceReferences,
+  runResourceReferences,
+} from '../modules/projects/project-resource-extraction';
 
 const sharedCanvas = (): GraphCanvas => ({
   nodes: [
@@ -47,6 +54,116 @@ const sharedCanvas = (): GraphCanvas => ({
     { startId: 'deploy-start', endId: 'end' },
   ],
   templates: [{ id: 'template-report', type: 'LOG', name: '通用总结', message: '模板日志' }],
+});
+
+test('ordered environment entries round-trip through graph drafts and guard typed resource references', () => {
+  const repositoryId = '076e3179-c343-44bd-837d-e5f6493f42d8';
+  const setId = '928c02ba-ab44-469c-9c90-50a6158be81b';
+  const credentialId = 'b15f9dfa-dd86-4fde-85ff-4d46aadf8d92';
+  const environmentEntries: SimplifiedStart['environmentEntries'] = [
+    { kind: 'VARIABLE', key: 'MODE', value: 'first' },
+    { kind: 'FILE', sourceId: 'source', path: './.env' },
+    { kind: 'SET', environmentSetId: setId },
+    { kind: 'VARIABLE', key: 'MODE', value: 'second' },
+    { kind: 'VARIABLE', key: 'API_KEY', credentialId },
+  ];
+  const canvas: GraphCanvas = {
+    model: 'FLOW_V2',
+    nodes: [
+      {
+        id: 'start',
+        name: '开始',
+        type: 'START',
+        start: { sources: [{ id: 'source', repositoryId }], environmentEntries },
+      },
+      { id: 'checkout', name: '检出', type: 'FUNCTION', operation: 'CHECKOUT' },
+      { id: 'end', name: '结束', type: 'END' },
+    ],
+    edges: [
+      { from: 'start', to: 'checkout' },
+      { from: 'checkout', to: 'end' },
+    ],
+    endpoints: [{ startId: 'start', endId: 'end' }],
+    templates: [],
+  };
+  const draft = plainToInstance(SaveGraphDraftDto, { expectedRevision: 1, definition: { canvas } });
+  const options = { whitelist: true, forbidNonWhitelisted: true };
+  assert.deepEqual(validateSync(draft, options), []);
+  const compiled = compileCanvas(draft.definition.canvas!, true);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(compiled.flows[0]!.nodes[0]!.start!.environmentEntries)),
+    environmentEntries,
+  );
+  const refs = graphResourceReferences(compiled, { state: 'RUNNABLE', sourceId: 'fixture' });
+  assert.deepEqual(
+    refs
+      .filter(
+        ({ resourceType }) => resourceType === 'CREDENTIAL' || resourceType === 'ENVIRONMENT_SET',
+      )
+      .map(({ fieldId, resourceId }) => [fieldId, resourceId]),
+    [
+      ['start.environmentEntries.2.environmentSetId', setId],
+      ['start.environmentEntries.4.credentialId', credentialId],
+    ],
+  );
+  const run = runResourceReferences(
+    compiled,
+    { state: 'PENDING', sourceId: 'run', flowId: 'start', version: 1 },
+    {
+      simplified: {
+        environmentEntries: [
+          { kind: 'FILE', repositoryId, commitSha: 'a'.repeat(40), path: '.env' },
+          { kind: 'SET', id: setId },
+          { kind: 'VARIABLE', key: 'API_KEY', isSecret: true },
+        ],
+        environment: { secretVariables: { API_KEY: credentialId } },
+      },
+    },
+  );
+  assert.deepEqual(
+    run.map(({ resourceType, resourceId }) => [resourceType, resourceId]),
+    [
+      ['REPOSITORY', repositoryId],
+      ['ENVIRONMENT_SET', setId],
+      ['CREDENTIAL', credentialId],
+    ],
+  );
+
+  const start = canvas.nodes[0]!.start!;
+  start.environmentEntries = [{ kind: 'SET', environmentSetId: '' }];
+  const emptySet = plainToInstance(SaveGraphDraftDto, {
+    expectedRevision: 1,
+    definition: { canvas },
+  });
+  assert.deepEqual(validateSync(emptySet, options), []);
+  assert.equal(canvasIssues(canvas)[0]?.fieldId, 'start.environmentEntries.0.environmentSetId');
+  start.environmentEntries = [{ kind: 'FILE', sourceId: 'source', path: '../.env' }];
+  assert.equal(canvasIssues(canvas)[0]?.fieldId, 'start.environmentEntries.0.path');
+  start.environmentEntries = [{ kind: 'FILE', sourceId: 'not-a-source', path: '.env' }];
+  assert.equal(canvasIssues(canvas)[0]?.fieldId, 'start.environmentEntries.0.sourceId');
+  start.environmentEntries = [{ kind: 'VARIABLE', key: 'VEYOPS_PRIVATE', value: '' }];
+  assert.equal(canvasIssues(canvas)[0]?.fieldId, 'start.environmentEntries.0.key');
+  start.environmentEntries = [{ kind: 'VARIABLE', key: 'MODE', value: 'release' }];
+  Object.assign(start.environmentEntries[0]!, { allowOverride: true });
+  const override = plainToInstance(SaveGraphDraftDto, {
+    expectedRevision: 1,
+    definition: { canvas },
+  });
+  assert.match(
+    JSON.stringify(validateSync(override, options)),
+    /property allowOverride should not exist/,
+  );
+  const old = {
+    dotenv: { sourceId: 'source', path: '.env' },
+    environmentSetId: setId,
+    variables: [{ key: 'MODE', value: '', allowOverride: true }],
+  };
+  assert.deepEqual(simplifiedEnvironmentEntries(old), [
+    { kind: 'FILE', sourceId: 'source', path: '.env' },
+    { kind: 'SET', environmentSetId: setId },
+    { kind: 'VARIABLE', key: 'MODE', value: '' },
+  ]);
+  assert.deepEqual(simplifiedEnvironmentEntries({ ...old, environmentEntries: [] }), []);
 });
 
 test('each paired start defines its own named flow and independent incoming edges at shared nodes', () => {

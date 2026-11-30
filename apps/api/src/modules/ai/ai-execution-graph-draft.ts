@@ -292,7 +292,9 @@ export class AiExecutionGraphDraftService {
       name: clean(recipe.name, 96) ?? 'AI 构建',
       start: {
         sources: [{ id: sourceId, repositoryId: repository.id, ref }],
-        ...(environmentSet && { environmentSetId: environmentSet.id }),
+        ...(environmentSet && {
+          environmentEntries: [{ kind: 'SET', environmentSetId: environmentSet.id }],
+        }),
       },
     };
     const end: GraphNode = {

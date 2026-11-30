@@ -15,6 +15,7 @@ import type { AuthRequest } from '../auth/auth.guard';
 import { TargetResolver } from '../command-center/target-resolver.service';
 import { compileCanvas } from '../execution-graphs/execution-graph-canvas';
 import { flowSelection } from '../execution-graphs/graph-run-lifecycle';
+import { simplifiedEnvironmentEntries } from '../execution-graphs/simplified-flow-definition';
 import {
   operationFacts,
   operationPackageManagers,
@@ -181,11 +182,16 @@ function compatible(candidate: AvailablePlan, targets: PlanActionContext[]) {
       )
     )
       return false;
-    const parameters = Object.fromEntries(
-      (flow.nodes.find(({ type }) => type === 'START')?.start?.variables ?? [])
-        .filter(({ credentialId }) => !credentialId)
-        .map(({ key, value }) => [key, value]),
+    const entries = simplifiedEnvironmentEntries(
+      flow.nodes.find(({ type }) => type === 'START')?.start,
     );
+    if (entries.some(({ kind }) => kind !== 'VARIABLE')) return false;
+    const parameters: Record<string, string> = Object.create(null);
+    for (const entry of entries) {
+      if (entry.kind !== 'VARIABLE') continue;
+      if (entry.credentialId) delete parameters[entry.key];
+      else parameters[entry.key] = entry.value ?? '';
+    }
     return targets.every(({ os, manager, uid }) => {
       const route = flowSelection(
         flow,

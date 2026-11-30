@@ -64,7 +64,7 @@ async function checkTypedRuns(url?: string) {
             type: 'START',
             start: {
               execution: { serverId },
-              variables: [{ key: 'REF', value: 'manual', allowOverride: true }],
+              environmentEntries: [{ kind: 'VARIABLE', key: 'REF', value: 'manual' }],
             },
           },
           {
@@ -98,10 +98,10 @@ async function checkTypedRuns(url?: string) {
     };
     const { publishedVersion: version } = await publish(definition);
     const flow = graph + '/flows/start';
-    const args = { version, inputs: { value: 'manual', parameters: { 'var:REF': 'manual' } } };
+    const args = { version, inputs: { value: 'manual' } };
     await api
       .post(prefix + flow + '/preview')
-      .send({ version, inputs: { parameters: { REF: 'unapproved key' } } })
+      .send({ version, inputs: { parameters: { 'var:REF': 'unapproved value' } } })
       .expect(400);
     const plan = await post(flow + '/preview', args);
     const manual = await post(flow + '/run', {

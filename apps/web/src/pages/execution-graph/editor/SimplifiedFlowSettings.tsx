@@ -19,6 +19,8 @@ import {
   isSimplifiedAction,
   producesWorkspace,
   simplifiedComposeImageVariable,
+  simplifiedEnvironmentEntries,
+  simplifiedEnvironmentPatch,
   simplifiedNodeGroups,
   simplifiedNodeLabel,
   simplifiedReleaseKinds,
@@ -31,6 +33,7 @@ import {
   type SimplifiedStart,
 } from '../simplified-flow';
 import { GraphFieldValue, referenceId } from './ExecutionGraphFields';
+import { SimplifiedEnvironmentSettings } from './SimplifiedEnvironmentSettings';
 import { SimplifiedImageSettings } from './SimplifiedImageSettings';
 import { SimplifiedPathArtifactSettings } from './SimplifiedPathArtifactSettings';
 
@@ -111,8 +114,6 @@ function Check({
   );
 }
 
-const variableCredentialTypes = ['API_KEY', 'API_SECRET', 'CUSTOM_SECRET', 'USERNAME_PASSWORD'];
-
 export function SimplifiedStartSettings({
   node,
   project,
@@ -164,13 +165,22 @@ export function SimplifiedStartSettings({
   const runtime = useResource<ProjectExecutionSettings>(
     producesFiles && project.id ? '/projects/' + project.id + '/execution-settings' : null,
   );
-  const variables = start.variables ?? [];
+  const environmentEntries = simplifiedEnvironmentEntries(start);
 
   function updateSources(next: SimplifiedSource[]) {
+    const missingSource = (id: string) => !next.some((source) => source.id === id);
     patchStart({
       sources: next,
-      ...(start.dotenv &&
-        !next.some(({ id }) => id === start.dotenv?.sourceId) && { dotenv: undefined }),
+      ...(environmentEntries.some(
+        (entry) => entry.kind === 'FILE' && missingSource(entry.sourceId),
+      ) &&
+        simplifiedEnvironmentPatch(
+          environmentEntries.map((entry) =>
+            entry.kind === 'FILE' && missingSource(entry.sourceId)
+              ? { ...entry, sourceId: '' }
+              : entry,
+          ),
+        )),
       ...(release.compose?.sourceId &&
         !next.some(({ id }) => id === release.compose?.sourceId) && {
           release: { ...release, compose: undefined },
@@ -668,154 +678,13 @@ export function SimplifiedStartSettings({
           </details>
         </fieldset>
       )}
-      <fieldset className="graph-fields">
-        <legend>环境变量</legend>
-        {project.id &&
-          control(
-            'start.environmentSetId',
-            '项目变量集合',
-            'ENVIRONMENT_SET',
-            start.environmentSetId,
-            (value) => patchStart({ environmentSetId: value as string | undefined }),
-          )}
-        <details className="graph-field-card">
-          <summary>流程变量与 dotenv</summary>
-          <div className="graph-fields" data-graph-node-field="start.variables">
-            {variables.map((variable, index) => {
-              const fieldId = 'start.variables.' + variable.key;
-              const update = (next: Partial<typeof variable>) =>
-                patchStart({
-                  variables: variables.map((item, i) =>
-                    i === index ? { ...item, ...next } : item,
-                  ),
-                });
-              return (
-                <div
-                  className="graph-fields graph-field-card"
-                  key={index}
-                  data-graph-node-field={fieldId}
-                >
-                  <div className="form-grid">
-                    <SimplifiedText
-                      id={fieldId + '.key'}
-                      label="变量名"
-                      placeholder="BUILD_PROFILE"
-                      value={variable.key}
-                      canEdit={canEdit}
-                      change={(key) => update({ key: key ?? '' })}
-                    />
-                    {variable.value === undefined ? (
-                      <GraphFieldValue
-                        project={project}
-                        field={{
-                          id: fieldId,
-                          name: '敏感变量凭据',
-                          type: 'CREDENTIAL',
-                          required: false,
-                        }}
-                        credentialTypes={variableCredentialTypes}
-                        value={variable.credentialId}
-                        change={(value) => update({ credentialId: value as string | undefined })}
-                        disabled={!canEdit}
-                      />
-                    ) : (
-                      <SimplifiedText
-                        id={fieldId + '.value'}
-                        label="变量值"
-                        value={variable.value}
-                        canEdit={canEdit}
-                        change={(value) => update({ value: value ?? '' })}
-                      />
-                    )}
-                  </div>
-                  <div className="heading-actions">
-                    <Check
-                      label="使用敏感凭据"
-                      value={variable.value === undefined}
-                      canEdit={canEdit}
-                      change={(secret) =>
-                        update({
-                          value: secret ? undefined : '',
-                          credentialId: undefined,
-                          allowOverride: false,
-                        })
-                      }
-                    />
-                    {variable.value !== undefined && (
-                      <Check
-                        label="允许运行时覆盖"
-                        value={variable.allowOverride}
-                        canEdit={canEdit}
-                        change={(allowOverride) => update({ allowOverride })}
-                      />
-                    )}
-                    {canEdit && (
-                      <button
-                        type="button"
-                        className="button secondary small"
-                        onClick={() =>
-                          patchStart({ variables: variables.filter((_, i) => i !== index) })
-                        }
-                      >
-                        <Trash2 size={14} /> 移除变量
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-            {canEdit && (
-              <div className="heading-actions">
-                <button
-                  type="button"
-                  className="button secondary small"
-                  onClick={() => patchStart({ variables: [...variables, { key: '', value: '' }] })}
-                >
-                  <Plus size={14} /> 添加变量
-                </button>
-              </div>
-            )}
-            {sources.length > 0 && (
-              <div className="form-grid" data-graph-node-field="start.dotenv">
-                <Field label="dotenv 来源（可选）">
-                  <select
-                    data-graph-node-field="start.dotenv.sourceId"
-                    value={start.dotenv?.sourceId ?? ''}
-                    disabled={!canEdit}
-                    onChange={(event) =>
-                      patchStart({
-                        dotenv: event.target.value
-                          ? { sourceId: event.target.value, path: start.dotenv?.path ?? '' }
-                          : undefined,
-                      })
-                    }
-                  >
-                    <option value="">不加载文件</option>
-                    {sources.map((source, index) => (
-                      <option key={source.id} value={source.id}>
-                        {project.repositories.find(({ id }) => id === source.repositoryId)?.name ??
-                          '源码 ' + (index + 1)}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-                {start.dotenv && (
-                  <SimplifiedText
-                    id="start.dotenv.path"
-                    label="仓库内相对路径"
-                    placeholder=".env.test"
-                    canEdit={canEdit}
-                    value={start.dotenv.path}
-                    change={(path) =>
-                      patchStart({ dotenv: { sourceId: start.dotenv!.sourceId, path: path ?? '' } })
-                    }
-                  />
-                )}
-              </div>
-            )}
-          </div>
-        </details>
-      </fieldset>
+      <SimplifiedEnvironmentSettings
+        entries={environmentEntries}
+        sources={sources}
+        project={project}
+        canEdit={canEdit}
+        change={(next) => patchStart(simplifiedEnvironmentPatch(next))}
+      />
     </>
   );
 }

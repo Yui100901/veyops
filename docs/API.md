@@ -45,7 +45,7 @@
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | 构建位置、并发、工作区根目录、日志保留 | 系统默认，项目可覆盖。预设的开始节点可设置 `buildLocation` 为 `INHERIT`、`MANAGER` 或 `TARGET`。已声明且允许调整的运行参数可指定并发。     |
 | 代码与构建产物                         | Git 节点固定仓库、ref 和实际 SHA。构建节点声明工作目录、命令及具名产物，部署节点绑定已登记产物。                                           |
-| 环境文件和变量                         | 简化执行流可在开始节点选择仓库中的文件和项目变量集合。变量由低到高为仓库文件、项目公共变量、所选集合、开始节点变量。平台保留键由系统赋值。 |
+| 环境文件和变量                         | 简化执行流继承项目公共变量，再按开始节点的条目顺序加载项目变量集合、仓库文件或单个变量。同名键以后加载的条目为准。 |
 | 构建和发布目标                         | 功能节点各自绑定平台服务器或分组。发布目录及启停配置由部署节点声明。                                                                       |
 
 | 方法                 | 路径                                                                   | 请求 / 说明                                                                                                                                 |
@@ -201,7 +201,7 @@
 | `START.start.sources[]`                                 | `{id,repositoryId,ref?}`。`ref` 为 `{kind:"BRANCH"\|"TAG"\|"COMMIT",value}`。留空时使用仓库默认分支。各仓库在工作区下以克隆地址末段去掉 `.git` 命名。预览固定实际 SHA。                                                                   |
 | `START.start.execution`                                 | 省略目标时在启动时选择。固定目标使用 `{serverIds:[...]}`，已有的 `{serverId}` 继续表示固定单台。每台服务器承担各自完整的一次运行。 |
 | `START.start.release`                                   | `{serviceId?,artifactSource?,artifactId?,useUpstreamArtifact?,allowArtifactOverride?,imageId?,imageIds?,compose?}`。服务关联决定托管发布范围。发布和构建共用开始节点的执行服务器。                                                        |
-| `START.start.environmentSetId`、`variables[]`、`dotenv` | 变量条目为 `{key,value?,credentialId?,allowOverride?}`，仓库变量文件为 `{sourceId,path}`。敏感值通过凭据引用。                                                                                                                            |
+| `START.start.environmentEntries` | 有序数组。项目变量集合为 `{kind:"SET",environmentSetId}`，仓库文件为 `{kind:"FILE",sourceId,path}`，单个变量为 `{kind:"VARIABLE",key,value?,credentialId?}`。用空数组清空。 |
 | 功能节点                                                | 代码拉取使用 `checkout.fullClone`。构建使用 `build.repoPath`、`installCommand`、`buildCommand`、`dockerfilePath`。检查和 Shell 使用 `shell.directory`、`command`、`timeout`。文件部署使用 `deploy.method:"FILE"` 和选填的停止、启动命令。 |
 | 条件节点                                                | 用 `condition.parameterKey`、`branch.parameterKey` 或 `switch.parameterKey` 读取开始节点显式声明的普通变量。默认使用运行条件值。                                                                                                          |
 | `END.finish`                                            | `{saveWorkspace?,images?,requireRelease?:"ACTIVATED"\|"HEALTHY"}`。发布开始前登记并校验实际执行目录。结束阶段核对要求的发布状态。 |
@@ -435,7 +435,7 @@ Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑�
 
 项目公共变量的查询和保存返回 `{revision, variables}`。保存整份变量时提交 `{expectedRevision, variables:[{key,value?,isSecret?,description?,keepSecret?,credentialId?}]}`，其中 `expectedRevision` 取自本次编辑所用的读取结果。作用域已更新时，接口返回 `409`。继承变量的历史查询仍返回变量列表。新变量集合使用项目变量集合接口。
 
-敏感变量以加密凭据引用存储，查询接口隐藏值。`keepSecret: true` 保留当前敏感值，提供新值可替换。新图的变量按仓库文件、项目公共变量、变量集合及节点绑定逐层覆盖。构建和部署会注入项目及已关联服务的标识。目录、文件和镜像交付详见 [执行流交付说明](执行流交付.md)。
+敏感变量以加密凭据引用存储，查询接口隐藏值。`keepSecret: true` 保留当前敏感值，提供新值可替换。执行流按开始节点的环境变量条目顺序覆盖同名值，单个变量在开始节点配置。预览和历史的 `simplified.environmentEntries` 返回按顺序固定的来源摘要。构建和部署会注入项目及已关联服务的标识。目录、文件和镜像交付详见 [执行流交付说明](执行流交付.md)。
 
 管理员和操作员可调用 `/projects/:projectId/repositories/:repositoryId/connection`、`/branches` 和 `/commits` 的 GET 接口检查仓库、读取分支和查询最近提交。`/commits` 接受 `branch` 和 `limit`，默认 20 条，最多 50 条。给仓库绑定凭据需要管理员角色。
 
