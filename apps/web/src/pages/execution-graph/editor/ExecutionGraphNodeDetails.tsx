@@ -95,17 +95,29 @@ export function ConfiguredNodeExecution({
 }) {
   const type = effectiveNodeType(node);
   const command = node.shell?.command ?? node.build?.buildCommand ?? node.healthCheck?.command;
+  const comparison = node.condition ?? node.branch ?? node.switch;
+  const comparesCommit = (node.condition?.key ?? node.switch?.key) === 'commitSha';
+  const comparisonSource =
+    comparison?.targetFact === 'OS'
+      ? '目标系统发行版'
+      : comparison?.targetFact === 'PACKAGE_MANAGER'
+        ? '目标包管理器'
+        : (comparison?.parameterKey ?? (comparesCommit ? '提交 SHA' : '节点输入'));
+  const cases = node.branch?.cases.map(({ label, value }) => label || value) ?? node.switch?.cases;
   return (
     <div className="graph-node-execution-config">
       {node.message && <p>{node.message}</p>}
       {type === 'CHECKOUT' && <p>解析 Git 版本，检出固定提交，输出源码版本和工作区。</p>}
       {node.condition && (
         <p>
-          比较{node.condition.key === 'input' ? '节点输入' : '提交 SHA'}是否等于{' '}
-          <code>{node.condition.value}</code>。
+          比较{comparisonSource}是否等于 <code>{node.condition.value}</code>。
         </p>
       )}
-      {node.switch && <p>匹配项 · {node.switch.cases.join('、')}</p>}
+      {cases?.length ? (
+        <p>
+          {comparisonSource} · 匹配项 {cases.join('、')}
+        </p>
+      ) : null}
       {type === 'DELAY' && <p>等待 {node.delaySeconds} 秒</p>}
       {(type === 'APPROVAL' || type === 'SOURCE_REVIEW') && (
         <p>管理员审批 · {node.approval?.timeoutSeconds ?? 86400} 秒后超时</p>

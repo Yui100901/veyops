@@ -321,7 +321,7 @@ function ArtifactValue({
   const requestedKind =
     field.artifactType ?? (scope?.deliveryMethod === 'COMPOSE' ? 'DOCKER_IMAGE' : undefined);
   if (requestedKind) query.set('kind', requestedKind);
-  const versions = useResource<Artifact[]>('/artifacts?' + query);
+  const versions = useResource<Artifact[]>(project.id ? '/artifacts?' + query : null);
   const inventory = useDeploymentInventory();
   const servers = new Set([
     ...(scope?.targets?.serverIds ?? []),

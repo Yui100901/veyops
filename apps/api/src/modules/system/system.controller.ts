@@ -9,6 +9,7 @@ import {
 } from '../deployments/deployment-history';
 import { taskDto } from '../tasks/tasks.service';
 import { failedTaskStatuses } from '../tasks/tasks.types';
+import { operationProjectId } from '../projects/project-guards';
 import {
   SystemSettingsModule,
   SystemSettingsService,
@@ -66,7 +67,11 @@ class SystemController {
   @Get('dashboard') async dashboard() {
     const db = this.database.db;
     const limit = 6;
-    const liveProjects = db.selectFrom('projects').where('deleted_at', 'is', null).select('id');
+    const liveProjects = db
+      .selectFrom('projects')
+      .where('deleted_at', 'is', null)
+      .where('id', '!=', operationProjectId)
+      .select('id');
     const recentTasks = db
       .selectFrom('tasks')
       .selectAll()

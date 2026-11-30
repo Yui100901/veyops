@@ -31,5 +31,6 @@ import { SimplifiedFlowRunService } from './simplified-flow-run.service';
     SimplifiedFlowRunService,
     GraphReleaseInspectionService,
   ],
+  exports: [GraphRunnerService],
 })
 export class ExecutionGraphsModule {}

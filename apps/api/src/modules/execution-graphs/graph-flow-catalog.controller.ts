@@ -2,6 +2,7 @@ import { Controller, Get } from '@nestjs/common';
 import { sql } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
 import type { GraphDefinition } from './execution-graph-definition';
+import { operationProjectId } from '../projects/project-guards';
 import { flowStart } from './graph-run-bindings';
 import { simplifiedWorkspaceInput } from './simplified-flow-definition';
 
@@ -21,6 +22,7 @@ export class GraphFlowCatalogController {
           .onRef('version.version', '=', 'graph.published_version'),
       )
       .where('project.deleted_at', 'is', null)
+      .where('project.id', '!=', operationProjectId)
       .select([
         'project.id',
         'project.name',
@@ -52,12 +54,18 @@ export class GraphFlowCatalogController {
       db
         .selectFrom((eb) =>
           eb
-            .selectFrom('execution_flow_runs')
-            .where('project_id', 'in', ids)
-            .where('parent_run_id', 'is', null)
-            .select(['project_id', 'flow_id', 'id', 'status', 'created_at'])
+            .selectFrom('execution_flow_runs as run')
+            .innerJoin('execution_graph_versions as source', (join) =>
+              join
+                .onRef('source.graph_id', '=', 'run.graph_id')
+                .onRef('source.version', '=', 'run.version'),
+            )
+            .where('run.project_id', 'in', ids)
+            .where('run.parent_run_id', 'is', null)
+            .where('source.operation_plan_version_id', 'is', null)
+            .select(['run.project_id', 'run.flow_id', 'run.id', 'run.status', 'run.created_at'])
             .select(
-              sql<number>`row_number() over (partition by project_id, flow_id order by created_at desc, id desc)`.as(
+              sql<number>`row_number() over (partition by run.project_id, run.flow_id order by run.created_at desc, run.id desc)`.as(
                 'position',
               ),
             )

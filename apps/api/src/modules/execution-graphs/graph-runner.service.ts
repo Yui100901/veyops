@@ -35,7 +35,12 @@ import { pendingReleaseApprovalTime } from '../deployments/release-policy';
 import { SourceReviewConflict } from '../deployments/release-source-policy';
 import type { ComposeTemplateReference } from '../service-configs/compose-template-reference';
 import type { SourceReviewProof } from '../deployments/source-review.service';
-import { lockProjectGraph, requireProject } from '../projects/project-guards';
+import {
+  lockProjectGraph,
+  operationProjectId,
+  operationProjectSlug,
+  requireProject,
+} from '../projects/project-guards';
 import { runResourceReferences } from '../projects/project-resource-references';
 import { unavailableReference } from '../projects/project-resource-protection';
 import { defaultServerConcurrency, SystemSettingsService } from '../system/system-settings.service';
@@ -60,6 +65,7 @@ import { redactTaskLog } from '../tasks/task-log.service';
 import { variableCredentialType } from '../credentials/credentials.service';
 import {
   defaultApprovalSeconds,
+  graphNodeTargetFact,
   orderedFlowNodes,
   type GraphDefinition,
   type GraphFlow,
@@ -292,8 +298,11 @@ function parallelBuildDirectory(node?: GraphNode) {
 
 function separateBuildDirectories(first?: string, second?: string) {
   return Boolean(
-    first && second && first !== second &&
-    !first.startsWith(second + '/') && !second.startsWith(first + '/'),
+    first &&
+    second &&
+    first !== second &&
+    !first.startsWith(second + '/') &&
+    !second.startsWith(first + '/'),
   );
 }
 
@@ -445,6 +454,8 @@ export type GraphPlanAuthorizer = (scope: GraphPlanAccessScope) => void | Promis
 
 export interface GraphRunControl {
   authorizePlan?: GraphPlanAuthorizer;
+  operationPlanVersionId?: string;
+  operationPlanName?: string;
   requestIdentity?: string;
   beforeInsert?: (tx: Transaction<Database>) => Promise<void>;
   afterInsert?: (tx: Transaction<Database>, runId: string) => Promise<void>;
@@ -453,6 +464,7 @@ export interface GraphRunControl {
 interface PlanContext {
   trigger?: Values;
   automation?: GraphAutomation;
+  operationPlanVersionId?: string;
   allowRetired?: boolean;
   rootId?: string;
   authorizePlan?: GraphPlanAuthorizer;
@@ -460,6 +472,22 @@ interface PlanContext {
   pendingArtifactParameters?: ReadonlySet<string>;
   batchServerId?: string;
 }
+
+export interface OperationBatchInput {
+  operationPlanVersionId: string;
+  projectId?: string;
+  entryStartId: string;
+  definition: GraphDefinition;
+  serverIds: string[];
+  parameters?: Record<string, unknown>;
+}
+
+export interface OperationBatchResult {
+  projectId: string;
+  runs: { runId: string; serverId: string }[];
+}
+
+const operationGraphVersionBase = 1_000_000_000;
 
 function digest(value: unknown) {
   const encoded = JSON.stringify(value, (_key, item: unknown) => {
@@ -521,6 +549,7 @@ export class GraphRunnerService implements OnModuleInit {
     version: number,
     db = this.database.db,
     runnable = false,
+    operationPlanVersionId?: string,
   ) {
     const row = await db
       .selectFrom('execution_graph_versions as version')
@@ -528,10 +557,26 @@ export class GraphRunnerService implements OnModuleInit {
       .select(['graph.id as graphId', 'version.definition_json', 'version.retired_at'])
       .where('graph.project_id', '=', projectId)
       .where('version.version', '=', version)
+      .where(
+        'version.operation_plan_version_id',
+        operationPlanVersionId ? '=' : 'is',
+        operationPlanVersionId ?? null,
+      )
       .executeTakeFirst();
     if (!row) throw new NotFoundException('项目执行图发布版本不存在');
     if (runnable && row.retired_at !== null) throw new ConflictException('该执行图版本已停用');
     return { graphId: row.graphId, definition: JSON.parse(row.definition_json) as GraphDefinition };
+  }
+
+  private async runDefinition(graphId: string, version: number, db = this.database.db) {
+    const row = await db
+      .selectFrom('execution_graph_versions')
+      .select('definition_json')
+      .where('graph_id', '=', graphId)
+      .where('version', '=', version)
+      .executeTakeFirst();
+    if (!row) throw new NotFoundException('执行图发布版本不存在');
+    return JSON.parse(row.definition_json) as GraphDefinition;
   }
 
   private flow(definition: GraphDefinition, id: string) {
@@ -1526,7 +1571,46 @@ export class GraphRunnerService implements OnModuleInit {
     const target = plan.placement.location === 'TARGET' ? plan.placement.target : undefined;
     const release = plan.release;
     const inputs: GraphInputsDto = { value: plan.value, parameters: plan.environment.variables };
-    const selection = flowSelection(flow, inputs);
+    if (authorizePlan)
+      await authorizePlan({
+        serverIds: [
+          ...new Set([
+            ...(target ? [target.id] : []),
+            ...(release?.serverIds ?? []),
+            ...(plan.workspaceSource?.serverId ? [plan.workspaceSource.serverId] : []),
+          ]),
+        ],
+        repositoryIds: [
+          ...new Set(
+            [
+              ...plan.sources.map(({ source }) => source),
+              ...(plan.workspaceSource?.sources ?? []),
+            ].map(({ repositoryId }) => repositoryId),
+          ),
+        ],
+        serviceIds: plan.serviceId ? [plan.serviceId] : [],
+        unbounded:
+          flow.nodes.some(({ type }) => ['CHECK', 'SHELL', 'BUILD'].includes(type)) ||
+          Boolean(release?.artifactId),
+      });
+    let selection = flowSelection(flow, inputs);
+    const factNode = selection.ordered.find(
+      (node) => selection.selected.has(node.id) && graphNodeTargetFact(node),
+    );
+    if (factNode && target) {
+      try {
+        plan.targetFacts = await this.simplifiedRuns.readTargetFacts(target);
+      } catch {
+        throw new ExecutionPlanIssueError({
+          code: 'BUILD_TARGET',
+          flowId: flow.id,
+          nodeId: factNode.id,
+          nodeName: factNode.name,
+          message: `无法读取服务器「${target.name}」的系统信息`,
+        });
+      }
+      selection = flowSelection(flow, inputs, { context: {}, targetFacts: plan.targetFacts });
+    }
     const selectedNodes = selection.ordered.filter(({ id }) => selection.selected.has(id));
     plan.finish = simplifiedEffectiveFinish(
       selectedNodes,
@@ -1575,27 +1659,6 @@ export class GraphRunnerService implements OnModuleInit {
       tag: source.tag,
       path: directory,
     }));
-    if (authorizePlan)
-      await authorizePlan({
-        serverIds: [
-          ...new Set([
-            ...(target ? [target.id] : []),
-            ...(release?.serverIds ?? []),
-            ...(plan.workspaceSource?.serverId ? [plan.workspaceSource.serverId] : []),
-          ]),
-        ],
-        repositoryIds: [
-          ...new Set(
-            [...sources, ...(plan.workspaceSource?.sources ?? [])].map(
-              ({ repositoryId }) => repositoryId,
-            ),
-          ),
-        ],
-        serviceIds: plan.serviceId ? [plan.serviceId] : [],
-        unbounded:
-          flow.nodes.some(({ type }) => ['CHECK', 'SHELL', 'BUILD'].includes(type)) ||
-          Boolean(release?.artifactId),
-      });
     const publicRelease: Delivery | undefined = release && {
       nodeId: release.nodeId,
       flowId: flow.id,
@@ -1688,6 +1751,7 @@ export class GraphRunnerService implements OnModuleInit {
         location: plan.placement.location,
         serverId: target?.id,
         serverName: target?.name,
+        targetFacts: plan.targetFacts,
         sources,
         workspaceSource: simplifiedUsesWorkspace(selectedNodes)
           ? publicWorkspaceSource(plan)
@@ -1746,6 +1810,7 @@ export class GraphRunnerService implements OnModuleInit {
     {
       trigger,
       automation,
+      operationPlanVersionId,
       allowRetired = false,
       rootId,
       authorizePlan,
@@ -1754,10 +1819,16 @@ export class GraphRunnerService implements OnModuleInit {
       batchServerId,
     }: PlanContext = {},
   ) {
-    await requireProject(this.database.db, projectId);
+    await requireProject(this.database.db, projectId, Boolean(operationPlanVersionId));
     const { graphId, definition } =
       definitionOverride ??
-      (await this.published(projectId, request.version, this.database.db, !allowRetired));
+      (await this.published(
+        projectId,
+        request.version,
+        this.database.db,
+        !allowRetired,
+        operationPlanVersionId,
+      ));
     const flow = rootId ? this.flow(definition, flowId) : this.currentFlow(definition, flowId);
     if (flow.model === 'FLOW_V2')
       return this.prepareSimplified(
@@ -2700,6 +2771,7 @@ export class GraphRunnerService implements OnModuleInit {
     flowId: string,
     request: GraphPreviewDto,
     serverIds: string[],
+    context: PlanContext = {},
   ) {
     const prepared = [];
     for (const serverId of serverIds) {
@@ -2709,7 +2781,7 @@ export class GraphRunnerService implements OnModuleInit {
           projectId,
           flowId,
           { version: request.version, inputs: { ...request.inputs, serverIds: undefined } },
-          { batchServerId: serverId },
+          { ...context, batchServerId: serverId },
         ),
       });
     }
@@ -2744,6 +2816,250 @@ export class GraphRunnerService implements OnModuleInit {
       configurationHash,
       targets: prepared.map(({ serverId, plan }) => ({ serverId, preview: plan.preview })),
     };
+  }
+
+  private async operationProject(userId: string) {
+    const db = this.database.db;
+    const existing = await db
+      .selectFrom('projects')
+      .select('id')
+      .where('id', '=', operationProjectId)
+      .executeTakeFirst();
+    if (existing) return operationProjectId;
+    await db.transaction().execute(async (tx) => {
+      await lockProjectGraph(tx);
+      const now = Date.now();
+      await tx
+        .insertInto('projects')
+        .values({
+          id: operationProjectId,
+          name: '系统运维',
+          slug: operationProjectSlug,
+          created_by: userId,
+          created_at: now,
+          updated_at: now,
+        })
+        .onConflict((conflict) => conflict.column('id').doNothing())
+        .execute();
+      await tx
+        .insertInto('execution_graphs')
+        .values({
+          id: operationProjectId,
+          project_id: operationProjectId,
+          revision: 1,
+          draft_json: JSON.stringify({
+            flows: [],
+            canvas: { model: 'FLOW_V2', nodes: [], edges: [], endpoints: [], templates: [] },
+          }),
+          created_at: now,
+          updated_at: now,
+        })
+        .onConflict((conflict) => conflict.column('id').doNothing())
+        .execute();
+    });
+    return operationProjectId;
+  }
+
+  private async operationProjection(
+    db: Kysely<Database>,
+    graphId: string,
+    operationPlanVersionId: string,
+  ) {
+    return db
+      .selectFrom('execution_graph_versions')
+      .select(['version', 'definition_json'])
+      .where('graph_id', '=', graphId)
+      .where('operation_plan_version_id', '=', operationPlanVersionId)
+      .executeTakeFirst();
+  }
+
+  private async nextOperationVersion(db: Kysely<Database>, graphId: string) {
+    // Keep projections out of the contiguous numbering visible in the project editor.
+    const written = await db
+      .selectFrom('execution_graph_versions')
+      .select(({ fn }) => fn.max<number>('version').as('latest'))
+      .where('graph_id', '=', graphId)
+      .where('version', '>=', operationGraphVersionBase)
+      .executeTakeFirstOrThrow();
+    const version = (written.latest ?? operationGraphVersionBase) + 1;
+    if (version > 2_147_483_647) throw new ConflictException('运维执行链版本已达到上限');
+    return version;
+  }
+
+  private async assertOperationVersion(db: Kysely<Database>, id: string, lock = false) {
+    const saved = await db
+      .selectFrom('operation_plan_versions')
+      .select(['plan_id', 'definition_json'])
+      .where('id', '=', id)
+      .executeTakeFirst();
+    if (!saved) throw new NotFoundException('方案版本不存在');
+    const active = lock
+      ? await db
+          .updateTable('operation_plans')
+          .set((eb) => ({ enabled: eb.ref('enabled') }))
+          .where('id', '=', saved.plan_id)
+          .where('enabled', '=', 1)
+          .returning('name')
+          .executeTakeFirst()
+      : await db
+          .selectFrom('operation_plans')
+          .select('name')
+          .where('id', '=', saved.plan_id)
+          .where('enabled', '=', 1)
+          .executeTakeFirst();
+    if (!active) throw new ConflictException('运维方案已禁用');
+    const storedName = (JSON.parse(saved.definition_json) as { name?: string }).name;
+    return storedName ?? active.name;
+  }
+
+  async prepareOperationBatch(input: OperationBatchInput, userId: string) {
+    const { operationPlanVersionId, entryStartId, parameters } = input;
+    const db = this.database.db;
+    await this.assertOperationVersion(db, operationPlanVersionId);
+    const projectId = input.projectId ?? (await this.operationProject(userId));
+    await requireProject(db, projectId, input.projectId === undefined);
+    const graph = await db
+      .selectFrom('execution_graphs')
+      .select('id')
+      .where('project_id', '=', projectId)
+      .executeTakeFirst();
+    if (!graph) throw new NotFoundException('项目执行图不存在');
+    const graphId = graph.id;
+    const projection = await this.operationProjection(db, graphId, operationPlanVersionId);
+    const definition = projection
+      ? (JSON.parse(projection.definition_json) as GraphDefinition)
+      : input.definition;
+    const flow = this.currentFlow(definition, entryStartId);
+    const fixed = fixedFlowServerIds(
+      flow.nodes.find(({ type }) => type === 'START')?.start?.execution,
+    );
+    const serverIds = [...new Set(input.serverIds)].sort();
+    if (!serverIds.length || serverIds.length > 100)
+      throw new BadRequestException('请选择 1 至 100 台执行服务器');
+    if (fixed.length && !sameIds(fixed, serverIds))
+      throw new BadRequestException('本次运行需要使用执行流中配置的全部服务器');
+    const version = projection?.version ?? (await this.nextOperationVersion(db, graphId));
+    const definitionHash = digest(definition);
+    const planned = await this.prepareTargetBatch(
+      projectId,
+      entryStartId,
+      { version, inputs: { parameters } },
+      serverIds,
+      { operationPlanVersionId, definitionOverride: { graphId, definition } },
+    );
+    const configurationHash = digest([
+      operationPlanVersionId,
+      definitionHash,
+      planned.configurationHash,
+    ]);
+    const targets = planned.prepared.map(({ serverId, plan }) => ({
+      serverId,
+      preview: plan.preview,
+    }));
+    return {
+      ...planned,
+      projectId,
+      graphId,
+      version,
+      entryStartId,
+      operationPlanVersionId,
+      definition,
+      definitionHash,
+      configurationHash,
+      targets,
+      preview: { configurationHash, targets },
+    };
+  }
+
+  async enqueueOperationBatchWithin(
+    tx: Transaction<Database>,
+    batch: Awaited<ReturnType<GraphRunnerService['prepareOperationBatch']>>,
+    userId: string,
+    idempotencyKey: string,
+  ): Promise<OperationBatchResult> {
+    const {
+      projectId,
+      graphId,
+      version,
+      entryStartId,
+      operationPlanVersionId,
+      definition,
+      definitionHash,
+    } = batch;
+    await lockProjectGraph(tx);
+    await this.lockProject(tx, projectId);
+    const requestHash = digest(['OPERATION_PLAN', batch.configurationHash]);
+    const keys = batch.prepared.map(
+      ({ serverId }, index) =>
+        'operation-' + digest([operationPlanVersionId, idempotencyKey, index === 0 ? null : serverId]),
+    );
+    const existing = await tx
+      .selectFrom('execution_flow_runs')
+      .select(['id', 'idempotency_key', 'request_hash'])
+      .where('project_id', '=', projectId)
+      .where('created_by', '=', userId)
+      .where('idempotency_key', 'in', keys)
+      .execute();
+    if (existing.length) {
+      for (const row of existing) checkRequest(row, requestHash);
+      if (existing.length !== keys.length) throw new ConflictException('批量运行记录不完整');
+      return {
+        projectId,
+        runs: batch.prepared.map(({ serverId }, index) => ({
+          serverId,
+          runId: existing.find((row) => row.idempotency_key === keys[index]!)!.id,
+        })),
+      };
+    }
+    const operationPlanName = await this.assertOperationVersion(tx, operationPlanVersionId, true);
+    const projection = await this.operationProjection(tx, graphId, operationPlanVersionId);
+    if (
+      projection
+        ? projection.version !== version ||
+          digest(JSON.parse(projection.definition_json)) !== definitionHash
+        : (await this.nextOperationVersion(tx, graphId)) !== version
+    )
+      throw new ConflictException('运维方案执行链的版本已变化，请重新预览');
+    if (!projection)
+      await tx
+        .insertInto('execution_graph_versions')
+        .values({
+          id: randomUUID(),
+          graph_id: graphId,
+          version,
+          source_revision: -version,
+          operation_plan_version_id: operationPlanVersionId,
+          definition_json: JSON.stringify(definition),
+          created_at: Date.now(),
+          created_by: userId,
+        })
+        .execute();
+    const runs = [];
+    for (const [index, { serverId, plan }] of batch.prepared.entries()) {
+      const row = await this.insertConfirmedRun(
+        tx,
+        projectId,
+        entryStartId,
+        { version, idempotencyKey: keys[index]! },
+        userId,
+        requestHash,
+        plan,
+        undefined,
+        { operationPlanVersionId, operationPlanName },
+      );
+      if (!row) throw new ConflictException('批量运行标识已被使用');
+      runs.push({ serverId, runId: row.id });
+    }
+    return { projectId, runs };
+  }
+
+  async advanceOperationBatch(batch: OperationBatchResult) {
+    // A committed run remains recoverable by the worker if immediate dispatch is unavailable.
+    for (const { runId } of batch.runs) {
+      await this.advance(runId).catch((error: unknown) =>
+        this.logger.warn(`已加入队列的运维执行链 ${runId} 将由调度器重试: ${String(error)}`),
+      );
+    }
   }
 
   async runTargets(projectId: string, flowId: string, request: GraphRunDto, userId: string) {
@@ -2835,9 +3151,8 @@ export class GraphRunnerService implements OnModuleInit {
   ) {
     const snapshot = JSON.parse(values.inputs_json) as RunSnapshot;
     const placement = snapshot.simplified?.placement;
-    const serverId = placement?.location === 'TARGET' && !values.parent_run_id
-      ? placement.target.id
-      : null;
+    const serverId =
+      placement?.location === 'TARGET' && !values.parent_run_id ? placement.target.id : null;
     const queuedAt = serverId ? await nextServerWorkOrder(tx, serverId) : Date.now();
     const row = await tx
       .insertInto('execution_flow_runs')
@@ -2899,8 +3214,15 @@ export class GraphRunnerService implements OnModuleInit {
   private runValues(
     values: Omit<
       Run,
-      'created_at' | 'finished_at' | 'status' | 'task_id' | 'trigger_type' | 'workspace_path'
-      | 'execution_server_id' | 'execution_admitted_at'
+      | 'created_at'
+      | 'finished_at'
+      | 'status'
+      | 'task_id'
+      | 'trigger_type'
+      | 'workspace_path'
+      | 'execution_server_id'
+      | 'execution_admitted_at'
+      | 'operation_schedule_run_id'
     > &
       Pick<Partial<Run>, 'trigger_type'>,
   ) {
@@ -3097,7 +3419,13 @@ export class GraphRunnerService implements OnModuleInit {
       credentials,
       simplified,
     } = prepared;
-    const confirmed = await this.published(projectId, request.version, tx, true);
+    const confirmed = await this.published(
+      projectId,
+      request.version,
+      tx,
+      true,
+      control?.operationPlanVersionId,
+    );
     if (simplified) {
       const referenced = [
         simplified.release?.artifactId,
@@ -3207,7 +3535,7 @@ export class GraphRunnerService implements OnModuleInit {
         graph_id: preview.graphId,
         version: request.version,
         flow_id: flowId,
-        flow_name: flow.name,
+        flow_name: control?.operationPlanName ?? flow.name,
         created_by: userId,
         parent_run_id: null,
         trigger_type: origin?.triggerType ?? null,
@@ -3512,11 +3840,15 @@ export class GraphRunnerService implements OnModuleInit {
     const serverId = run.execution_server_id;
     if (!serverId || run.execution_admitted_at !== null || run.status === 'CANCEL_REQUESTED')
       return true;
-    const limit = (await this.settings?.get(undefined, tx))?.maxConcurrentFlowsPerServer ??
+    const limit =
+      (await this.settings?.get(undefined, tx))?.maxConcurrentFlowsPerServer ??
       defaultServerConcurrency;
     if (!(await canAdmitServerWork(tx, serverId, 'FLOW', run.id, limit))) return false;
-    await tx.updateTable('execution_flow_runs').set({ execution_admitted_at: Date.now() })
-      .where('id', '=', run.id).execute();
+    await tx
+      .updateTable('execution_flow_runs')
+      .set({ execution_admitted_at: Date.now() })
+      .where('id', '=', run.id)
+      .execute();
     return true;
   }
 
@@ -3525,12 +3857,13 @@ export class GraphRunnerService implements OnModuleInit {
       const run = await this.lockRun(tx, runId);
       if (!run) return undefined;
       if (!(await this.admitTargetRun(tx, run))) return undefined;
-      const { definition } = await this.published(run.project_id, run.version, tx);
+      const definition = await this.runDefinition(run.graph_id, run.version, tx);
       const flow = this.flow(definition, run.flow_id);
       const snapshot = JSON.parse(run.inputs_json) as RunSnapshot;
       const plan = snapshot.simplified;
-      const dockerBuilds =
-        plan ? flow.nodes.filter(({ type, build }) => type === 'BUILD' && build?.dockerfilePath) : [];
+      const dockerBuilds = plan
+        ? flow.nodes.filter(({ type, build }) => type === 'BUILD' && build?.dockerfilePath)
+        : [];
       const rows = await tx
         .selectFrom('execution_node_runs')
         .selectAll()
@@ -3550,7 +3883,7 @@ export class GraphRunnerService implements OnModuleInit {
       );
       const trigger = snapshot.trigger ?? { triggeredAt: run.created_at };
       const bindings = plan
-        ? { context: {}, outputs }
+        ? { context: {}, outputs, targetFacts: plan.targetFacts }
         : {
             ...bindingContext(run.project_id, flow, snapshot.inputs, outputs, trigger),
             environmentSet: snapshot.frozenEnvironment,
@@ -3559,6 +3892,15 @@ export class GraphRunnerService implements OnModuleInit {
             producerStatus: (id: string) => byId.get(id)?.status,
           };
       let selection = flowSelection(flow, snapshot.inputs, bindings);
+      const continuesAfterFailure = new Set(
+        plan
+          ? flow.nodes.flatMap((node) =>
+              ['SHELL', 'CHECK'].includes(node.type) && node.shell?.continueOnFailure
+                ? [node.id]
+                : [],
+            )
+          : [],
+      );
       const tasks = rows.flatMap((row) => (row.task_id ? [row.task_id] : []));
       const children = rows.flatMap((row) => (row.child_run_id ? [row.child_run_id] : []));
       const jobStates = tasks.length
@@ -3782,6 +4124,8 @@ export class GraphRunnerService implements OnModuleInit {
         const failedParent = parents.find(({ from, when }) => {
           const status = byId.get(from)!.status;
           if (!isNodeTerminal(status)) return false;
+          if (status === 'FAILED' && when === undefined && continuesAfterFailure.has(from))
+            return false;
           return when === 'PARTIAL_SUCCESS'
             ? status !== 'PARTIAL_FAILED' || selection.matches.get(from) !== 'PARTIAL_SUCCESS'
             : status !== 'SUCCESS';
@@ -3840,8 +4184,9 @@ export class GraphRunnerService implements OnModuleInit {
             dockerBuilds.length === 1 ? expectedImageIds[dockerBuilds[0]!.id] : undefined;
           const releaseImages =
             preparingRelease && selectedRelease.method === 'COMPOSE'
-              ? (selectedRelease.images ?? (selectedRelease.image ? [selectedRelease.image] : []))
-                  .map(({ id }) => images.find((entry) => entry.id === id))
+              ? (
+                  selectedRelease.images ?? (selectedRelease.image ? [selectedRelease.image] : [])
+                ).map(({ id }) => images.find((entry) => entry.id === id))
               : [];
           const hasBuiltImage = (image: (typeof images)[number]) =>
             image.source !== 'BUILT_IN' ||
@@ -3862,7 +4207,9 @@ export class GraphRunnerService implements OnModuleInit {
             );
             continue;
           }
-          const imageIds = (node.type === 'END' ? images : releaseImages.filter((image) => image !== undefined))
+          const imageIds = (
+            node.type === 'END' ? images : releaseImages.filter((image) => image !== undefined)
+          )
             .filter(
               (image) =>
                 hasBuiltImage(image) &&
@@ -3912,9 +4259,10 @@ export class GraphRunnerService implements OnModuleInit {
                 busyActions.every((action) =>
                   separateBuildDirectories(directory, parallelBuildDirectory(action)),
                 ) &&
-                ready.every((entry) =>
-                  entry.stage === 'ACTION' &&
-                  separateBuildDirectories(directory, parallelBuildDirectory(entry.action)),
+                ready.every(
+                  (entry) =>
+                    entry.stage === 'ACTION' &&
+                    separateBuildDirectories(directory, parallelBuildDirectory(entry.action)),
                 ))
             ) {
               ready.push({
@@ -3979,8 +4327,9 @@ export class GraphRunnerService implements OnModuleInit {
                       !scope.artifactIds.includes(target.artifactInstanceId) ||
                       !sameIds(
                         scope.artifactIds,
-                        target.consumedArtifacts?.map(({ artifactId }) => artifactId) ??
-                          [target.artifactInstanceId],
+                        target.consumedArtifacts?.map(({ artifactId }) => artifactId) ?? [
+                          target.artifactInstanceId,
+                        ],
                       ),
                   )
                 )
@@ -4268,7 +4617,7 @@ export class GraphRunnerService implements OnModuleInit {
         deliveries: prepared.plans,
         children: prepared.children,
       };
-      const { definition } = await this.published(run.project_id, run.version, tx);
+      const definition = await this.runDefinition(run.graph_id, run.version, tx);
       const references = runResourceReferences(
         definition,
         { sourceId: run.id, version: run.version, flowId: flow.id, state: 'PENDING' },
@@ -4389,8 +4738,10 @@ export class GraphRunnerService implements OnModuleInit {
       const conflicts = outstanding.some(({ payload_json }) => {
         if (!workspace.buildDirectory) return true;
         const action = (JSON.parse(payload_json) as TaskPayload).simplifiedAction;
-        return action?.stage !== 'ACTION' ||
-          !separateBuildDirectories(workspace.buildDirectory, parallelBuildDirectory(action.node));
+        return (
+          action?.stage !== 'ACTION' ||
+          !separateBuildDirectories(workspace.buildDirectory, parallelBuildDirectory(action.node))
+        );
       });
       if (conflicts) throw new FlowWorkspaceBusy();
     }
@@ -4948,10 +5299,16 @@ export class GraphRunnerService implements OnModuleInit {
       .select(['id', 'created_at'])
       .where('status', 'in', activeFlowStatuses);
     const cursor = this.cursor;
-    const rows = await (cursor ? query.where((eb) => eb.or([
-      eb('created_at', '>', cursor.created_at),
-      eb.and([eb('created_at', '=', cursor.created_at), eb('id', '>', cursor.id)]),
-    ])) : query)
+    const rows = await (
+      cursor
+        ? query.where((eb) =>
+            eb.or([
+              eb('created_at', '>', cursor.created_at),
+              eb.and([eb('created_at', '=', cursor.created_at), eb('id', '>', cursor.id)]),
+            ]),
+          )
+        : query
+    )
       .orderBy('created_at')
       .orderBy('id')
       .limit(50)
@@ -5031,7 +5388,7 @@ export class GraphRunnerService implements OnModuleInit {
       if (!row) throw new NotFoundException('审批节点不存在');
       if (row.status !== 'WAITING' || row.started_at === null)
         throw new ConflictException('此节点没有等待审批');
-      const { definition } = await this.published(projectId, run.version, tx);
+      const definition = await this.runDefinition(run.graph_id, run.version, tx);
       const node = this.flow(definition, run.flow_id).nodes.find(({ id }) => id === nodeId)!;
       const now = Date.now();
       const expiresAt = approvalDeadline(node, row.started_at);
@@ -5123,7 +5480,11 @@ export class GraphRunnerService implements OnModuleInit {
       .where('id', '=', projectId)
       .executeTakeFirst();
     if (!project) throw new NotFoundException('项目不存在');
-    let query = this.runs(projectId);
+    let query = this.runs(projectId)
+      .innerJoin('execution_graph_versions as source', (join) =>
+        join.onRef('source.graph_id', '=', 'r.graph_id').onRef('source.version', '=', 'r.version'),
+      )
+      .where('source.operation_plan_version_id', 'is', null);
     if (before) {
       const cursor = await db
         .selectFrom('execution_flow_runs')
@@ -5205,7 +5566,13 @@ export class GraphRunnerService implements OnModuleInit {
     const rows = await this.runs(projectId)
       .innerJoin('execution_node_runs as n', 'n.run_id', 'r.id')
       .leftJoin('tasks as t', 'n.task_id', 't.id')
+      .leftJoin('execution_graph_versions as source', (join) =>
+        join.onRef('source.graph_id', '=', 'r.graph_id').onRef('source.version', '=', 'r.version'),
+      )
+      .leftJoin('operation_plan_versions as plan', 'plan.id', 'source.operation_plan_version_id')
       .select([
+        'plan.plan_id as operationPlanId',
+        'plan.version as operationPlanVersion',
         'r.inputs_json',
         'r.workspace_path as workspacePath',
         'n.node_id as nodeId',
@@ -5230,7 +5597,7 @@ export class GraphRunnerService implements OnModuleInit {
       .execute();
     const row = rows[0];
     if (!row) throw new NotFoundException('执行记录不存在');
-    const { definition } = await this.published(projectId, row.version);
+    const definition = await this.runDefinition(row.graphId, row.version);
     const flow = this.flow(definition, row.flowId);
     const { inputs, trigger, environmentSet, parameterSources, checkoutProvenance, simplified } =
       JSON.parse(row.inputs_json) as RunSnapshot;
@@ -5353,6 +5720,9 @@ export class GraphRunnerService implements OnModuleInit {
       projectId,
       graphId: row.graphId,
       version: row.version,
+      ...(row.operationPlanId && row.operationPlanVersion !== null && {
+        operationPlan: { id: row.operationPlanId, version: row.operationPlanVersion },
+      }),
       flowId: row.flowId,
       flowName: row.flowName,
       status: row.status,

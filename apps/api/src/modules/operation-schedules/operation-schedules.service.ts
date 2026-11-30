@@ -16,8 +16,9 @@ import type { CurrentUser } from '../auth/auth.decorators';
 import { TargetResolver } from '../command-center/target-resolver.service';
 import { OperationPlansService } from '../operation-plans/operation-plans.service';
 import { SystemSettingsService } from '../system/system-settings.service';
+import { lockProjectGraph } from '../projects/project-guards';
 import { TasksService } from '../tasks/tasks.service';
-import type { CreateTaskInput, TaskPayload } from '../tasks/tasks.types';
+import type { TaskPayload } from '../tasks/tasks.types';
 import type {
   PreviewOperationScheduleDto,
   SaveOperationScheduleDto,
@@ -50,10 +51,19 @@ type RunSnapshot = {
   revision: number;
   steps?: string[];
 };
-type PreparedAction = {
-  input: CreateTaskInput;
-  beforeInsert(tx: Transaction<Database>): Promise<void>;
-};
+type PreparedAction = Awaited<ReturnType<OperationPlansService['prepareRun']>>;
+type ScheduledGraphRun = { id: string; projectId: string; serverId: string | null; status: string };
+const activeGraphStates = ['QUEUED', 'RUNNING', 'WAITING', 'CANCEL_REQUESTED', 'WAITING_APPROVAL'];
+
+function graphRunStatus(runs: ScheduledGraphRun[]) {
+  if (!runs.length) return undefined;
+  const statuses = runs.map(({ status }) => status);
+  if (statuses.every((status) => status === 'QUEUED')) return 'QUEUED';
+  if (statuses.some((status) => activeGraphStates.includes(status))) return 'RUNNING';
+  if (statuses.every((status) => status === 'SUCCESS')) return 'SUCCESS';
+  if (statuses.every((status) => status === 'CANCELLED')) return 'CANCELLED';
+  return statuses.includes('SUCCESS') ? 'PARTIAL_FAILED' : 'FAILED';
+}
 
 function configOf(row: ScheduleRow) {
   const saved = JSON.parse(row.config_json) as Omit<
@@ -102,7 +112,11 @@ export class OperationSchedulesService {
     private readonly settings: SystemSettingsService,
   ) {}
 
-  private async prepare(config: ScheduleConfig, targetHash: string): Promise<PreparedAction> {
+  private async prepare(
+    config: ScheduleConfig,
+    targetHash: string,
+    ownerId: string,
+  ): Promise<PreparedAction> {
     if (config.kind !== 'OPERATION_PLAN')
       throw new BadRequestException('此计划使用已停用的命令模板，请编辑并选择运维方案');
     const options = {
@@ -116,10 +130,10 @@ export class OperationSchedulesService {
       timeout: config.timeoutSeconds,
       expectedTargetHash: targetHash,
     };
-    return this.plans.prepareRun(config.sourceId, options);
+    return this.plans.prepareRun(config.sourceId, options, ownerId);
   }
 
-  private async previewConfig(input: PreviewOperationScheduleDto, now: number) {
+  private async previewConfig(input: PreviewOperationScheduleDto, now: number, ownerId: string) {
     const name = input.name.trim();
     if (!name) throw new BadRequestException('计划名称不能为空');
     const settings = await this.settings.get();
@@ -141,7 +155,7 @@ export class OperationSchedulesService {
     };
     const upcoming = upcomingTimes(config.timing, now, now, 5);
     const targetPreview = await this.targets.preview(config.target);
-    const prepared = await this.prepare(config, targetPreview.targetHash);
+    const prepared = await this.prepare(config, targetPreview.targetHash, ownerId);
     const approved = {
       hash: targetPreview.targetHash,
       ids: targetPreview.targets.map(({ id }) => id),
@@ -151,7 +165,9 @@ export class OperationSchedulesService {
         JSON.stringify([
           config,
           approved.hash,
-          prepared.input.payload.operationChain ?? prepared.input.payload.steps,
+          prepared.graph?.configurationHash ??
+            prepared.input.payload.operationChain ??
+            prepared.input.payload.steps,
         ]),
       )
       .digest('hex');
@@ -165,8 +181,8 @@ export class OperationSchedulesService {
     };
   }
 
-  async preview(input: PreviewOperationScheduleDto) {
-    const result = await this.previewConfig(input, Date.now());
+  async preview(input: PreviewOperationScheduleDto, actor: Actor) {
+    const result = await this.previewConfig(input, Date.now(), actor.id);
     return {
       nextRunAt: result.upcoming[0] ?? null,
       upcoming: result.upcoming,
@@ -209,6 +225,7 @@ export class OperationSchedulesService {
     row: Awaited<
       ReturnType<ReturnType<OperationSchedulesService['runQuery']>['executeTakeFirstOrThrow']>
     >,
+    graphRuns: ScheduledGraphRun[] = [],
   ) {
     const { name, ownerId, sourceId, sourceVersion, kind, targetIds, steps } = JSON.parse(
       row.snapshot_json,
@@ -226,17 +243,44 @@ export class OperationSchedulesService {
       scheduleId: row.schedule_id,
       scheduledAt: row.scheduled_at,
       triggeredAt: row.triggered_at,
-      status: row.task_status ?? row.status,
+      status: graphRunStatus(graphRuns) ?? row.task_status ?? row.status,
       taskId: row.task_id,
+      graphRuns,
       reason: row.task_error ?? row.reason,
       confirmationExpiresAt: row.confirmation_expires_at,
       missedUntil: row.missed_until,
     };
   }
 
+  private async scheduledGraphRuns(occurrenceIds: string[]) {
+    const grouped = new Map<string, ScheduledGraphRun[]>();
+    if (!occurrenceIds.length) return grouped;
+    const rows = await this.database.db
+      .selectFrom('execution_flow_runs')
+      .select([
+        'operation_schedule_run_id as occurrenceId',
+        'id',
+        'project_id as projectId',
+        'execution_server_id as serverId',
+        'status',
+      ])
+      .where('operation_schedule_run_id', 'in', occurrenceIds)
+      .orderBy('created_at')
+      .orderBy('id')
+      .execute();
+    for (const { occurrenceId, ...run } of rows) {
+      if (!occurrenceId) continue;
+      const entries = grouped.get(occurrenceId) ?? [];
+      entries.push(run);
+      grouped.set(occurrenceId, entries);
+    }
+    return grouped;
+  }
+
   private async present(row: ScheduleRow) {
     const { config } = configOf(row);
     const last = await this.runQuery(this.database.db, row.id).limit(1).executeTakeFirst();
+    const flows = last ? await this.scheduledGraphRuns([last.id]) : undefined;
     return {
       ...config,
       id: row.id,
@@ -244,7 +288,7 @@ export class OperationSchedulesService {
       status: row.status,
       statusReason: row.status_reason,
       nextRunAt: row.next_run_at,
-      lastRun: last ? this.presentRun(last) : null,
+      lastRun: last ? this.presentRun(last, flows?.get(last.id)) : null,
       approvedTargetIds: targetsOf(row).ids,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -271,7 +315,8 @@ export class OperationSchedulesService {
     if (!row || (actor.role !== 'ADMIN' && actor.id !== row.owner_id))
       throw new NotFoundException('定时运维计划不存在');
     const rows = await this.runQuery(this.database.db, id).limit(200).execute();
-    return rows.map((run) => this.presentRun(run));
+    const flows = await this.scheduledGraphRuns(rows.map(({ id }) => id));
+    return rows.map((run) => this.presentRun(run, flows.get(run.id)));
   }
 
   private async verifyActor(tx: Transaction<Database>, id: string, adminOnly = false) {
@@ -292,6 +337,7 @@ export class OperationSchedulesService {
     approved: ApprovedTargets,
     prepared: PreparedAction,
   ) {
+    if (prepared.graph) await lockProjectGraph(tx);
     for (const id of [...(config.target.groupIds ?? [])].sort()) {
       const group = await tx
         .updateTable('server_groups')
@@ -354,13 +400,14 @@ export class OperationSchedulesService {
     actor: Actor,
     existing?: ScheduleRow,
   ) {
+    const owner = existing?.owner_id ?? actor.id;
     const { config, approved, prepared, configurationHash } = await this.previewConfig(
       input,
       Date.now(),
+      owner,
     );
     if (configurationHash !== expectedHash)
       throw new ConflictException('计划内容、执行版本或目标已变化，请重新预览确认');
-    const owner = existing?.owner_id ?? actor.id;
     const id = existing?.id ?? randomUUID();
     const { name, kind, sourceId, sourceVersion, ...save } = config;
     const row = await this.database.db.transaction().execute(async (tx) => {
@@ -512,7 +559,7 @@ export class OperationSchedulesService {
     let reason: string | null = null;
     if (!missed) {
       try {
-        prepared = await this.prepare(config, approved.hash);
+        prepared = await this.prepare(config, approved.hash, row.owner_id);
       } catch (error) {
         const detail = errorReason(error);
         if (!detail) throw error;
@@ -534,6 +581,7 @@ export class OperationSchedulesService {
       };
       let status: RunState = 'FAILED';
       let taskId: string | null = null;
+      let graphRunIds: string[] = [];
       let confirmationExpiresAt: number | null = null;
       if (missed) {
         status = 'SKIPPED';
@@ -551,12 +599,14 @@ export class OperationSchedulesService {
           const active = await tx
             .selectFrom('operation_schedule_runs as run')
             .leftJoin('tasks', 'tasks.id', 'run.task_id')
+            .leftJoin('execution_flow_runs as flow', 'flow.operation_schedule_run_id', 'run.id')
             .select('run.id')
             .where('run.schedule_id', '=', row.id)
             .where((eb) =>
               eb.or([
                 eb('run.status', '=', 'AWAITING_CONFIRMATION'),
                 eb('tasks.status', 'in', ['PENDING', 'RUNNING', 'CANCEL_REQUESTED']),
+                eb('flow.status', 'in', activeGraphStates),
               ]),
             )
             .executeTakeFirst();
@@ -568,7 +618,7 @@ export class OperationSchedulesService {
             confirmationExpiresAt = now + confirmationWindow;
           } else {
             status = 'QUEUED';
-            taskId = await this.enqueue(tx, row, due, prepared);
+            ({ taskId, graphRunIds } = await this.enqueue(tx, row, due, prepared));
           }
         }
       }
@@ -587,6 +637,7 @@ export class OperationSchedulesService {
           missed_until: missed ? now : null,
         })
         .execute();
+      await this.linkGraphRuns(tx, runId, graphRunIds);
       await tx
         .updateTable('operation_schedules')
         .set({
@@ -612,21 +663,36 @@ export class OperationSchedulesService {
     });
   }
 
-  private enqueue(
+  private async enqueue(
     tx: Transaction<Database>,
     row: ScheduleRow,
     scheduledAt: number,
     prepared: PreparedAction,
   ) {
-    return this.tasks.createInTransaction(
+    const key = `operation-schedule:${row.id}:${scheduledAt}`;
+    if (prepared.graph) {
+      const result = await this.plans.enqueueGraphWithin(tx, prepared.graph, row.owner_id, key);
+      return { taskId: null, graphRunIds: result.runs.map(({ runId }) => runId) };
+    }
+    const taskId = await this.tasks.createInTransaction(
       tx,
       {
         ...prepared.input,
         name: row.name,
-        idempotencyKey: `operation-schedule:${row.id}:${scheduledAt}`,
+        idempotencyKey: key,
       },
       row.owner_id,
     );
+    return { taskId, graphRunIds: [] };
+  }
+
+  private async linkGraphRuns(tx: Transaction<Database>, runId: string, graphRunIds: string[]) {
+    if (!graphRunIds.length) return;
+    await tx
+      .updateTable('execution_flow_runs')
+      .set({ operation_schedule_run_id: runId })
+      .where('id', 'in', graphRunIds)
+      .execute();
   }
 
   async approve(id: string, runId: string, actor: Actor, confirmed: boolean) {
@@ -637,7 +703,7 @@ export class OperationSchedulesService {
     let prepared: PreparedAction | undefined;
     let prepareFailure: string | undefined;
     try {
-      prepared = await this.prepare(config, approved.hash);
+      prepared = await this.prepare(config, approved.hash, schedule.owner_id);
     } catch (error) {
       prepareFailure = errorReason(error);
       if (!prepareFailure) throw error;
@@ -694,7 +760,8 @@ export class OperationSchedulesService {
         );
         return { reason };
       }
-      const taskId = await this.enqueue(tx, schedule, run.scheduled_at, prepared);
+      const { taskId, graphRunIds } = await this.enqueue(tx, schedule, run.scheduled_at, prepared);
+      await this.linkGraphRuns(tx, runId, graphRunIds);
       await tx
         .updateTable('operation_schedule_runs')
         .set({ status: 'QUEUED', task_id: taskId })
@@ -708,9 +775,12 @@ export class OperationSchedulesService {
         { runId, taskId },
         tx,
       );
-      return { taskId };
+      return { taskId, graphRunIds };
     });
-    if (!result.taskId) throw new ConflictException(result.reason);
-    return { taskId: result.taskId };
+    if (!result.taskId && !result.graphRunIds?.length) throw new ConflictException(result.reason);
+    return {
+      taskId: result.taskId,
+      ...(result.graphRunIds?.length && { graphRunIds: result.graphRunIds }),
+    };
   }
 }

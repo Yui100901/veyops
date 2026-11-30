@@ -13,15 +13,20 @@ import { AuditService } from '../audit/audit.service';
 import { Roles } from '../auth/auth.decorators';
 import type { AuthRequest } from '../auth/auth.guard';
 import { TargetResolver } from '../command-center/target-resolver.service';
+import { compileCanvas } from '../execution-graphs/execution-graph-canvas';
+import { flowSelection } from '../execution-graphs/graph-run-lifecycle';
 import {
   operationFacts,
   operationPackageManagers,
-  resolveOperationChain,
   validateOperationChain,
   type OperationChain,
   type OperationChainNode,
   type OperationPackageManager,
 } from '../operation-plans/operation-chain';
+import {
+  operationPlanCanvas,
+  unmatchedOperationCommand,
+} from '../operation-plans/operation-plan-canvas';
 import { OperationPlansService } from '../operation-plans/operation-plans.service';
 import { initializationPlans, AiDeploymentToolsService } from './ai-deployment-tools.service';
 import { AiPolicyService } from './ai-policy.service';
@@ -165,23 +170,53 @@ function compatible(candidate: AvailablePlan, targets: PlanActionContext[]) {
         (!['docker', 'nginx'].includes(component) || init === 'systemd'),
     );
   }
-  return targets.every(({ os, manager, uid }) => {
-    try {
-      const plan = resolveOperationChain(candidate.chain, { OS: os, PACKAGE_MANAGER: manager });
+  try {
+    const definition = compileCanvas(operationPlanCanvas(candidate), true);
+    const entry = 'entryStartId' in candidate ? candidate.entryStartId : undefined;
+    const flow = entry ? definition.flows.find(({ id }) => id === entry) : definition.flows[0];
+    if (
+      !flow ||
+      flow.nodes.some(
+        ({ type }) => !['START', 'END', 'SHELL', 'CHECK', 'CONDITION', 'SWITCH'].includes(type),
+      )
+    )
+      return false;
+    const parameters = Object.fromEntries(
+      (flow.nodes.find(({ type }) => type === 'START')?.start?.variables ?? [])
+        .filter(({ credentialId }) => !credentialId)
+        .map(({ key, value }) => [key, value]),
+    );
+    return targets.every(({ os, manager, uid }) => {
+      const route = flowSelection(
+        flow,
+        { parameters },
+        { context: {}, targetFacts: { OS: os, PACKAGE_MANAGER: manager } },
+      );
+      if (
+        route.ordered.some(
+          ({ id, type }) =>
+            (type === 'CONDITION' || type === 'SWITCH') &&
+            route.selected.has(id) &&
+            !route.matches.has(id),
+        )
+      )
+        return false;
+      const commands = route.ordered.flatMap(({ id, shell }) =>
+        route.selected.has(id) && shell?.command ? [shell.command] : [],
+      );
       const availableManagers = operationPackageManagers.filter((tool) =>
-        plan.steps.some(({ command }) =>
-          new RegExp(`(?:^|[^a-z0-9_-])${tool}(?:\\s|$)`).test(command),
-        ),
+        commands.some((command) => new RegExp(`(?:^|[^a-z0-9_-])${tool}(?:\\s|$)`).test(command)),
       );
       return (
-        plan.steps.length > 0 &&
+        commands.length > 0 &&
+        !commands.includes(unmatchedOperationCommand) &&
         (!availableManagers.length ||
           (uid === '0' && availableManagers.some((tool) => tool === manager)))
       );
-    } catch {
-      return false;
-    }
-  });
+    });
+  } catch {
+    return false;
+  }
 }
 
 @Injectable()
@@ -271,8 +306,8 @@ export class AiOperationPlanAssistant {
               name: redraw(candidate.name),
               description: redraw(candidate.description).slice(0, 340),
               osRequirements: redraw(candidate.osRequirements ?? ''),
-              steps: candidate.chain.nodes
-                .filter(({ type }) => type === 'COMMAND')
+              steps: operationPlanCanvas(candidate)
+                .nodes.filter(({ operation }) => operation === 'SHELL' || operation === 'CHECK')
                 .slice(0, 12)
                 .map(({ name }) => redraw(name).slice(0, 70)),
             })),
@@ -311,6 +346,8 @@ export class AiOperationPlanAssistant {
         targets,
         notes: notes || '当前请求缺少可用的运维动作',
       };
+    const canvas = operationPlanCanvas({ chain: draftOperationActions(answer.actions, targets) });
+    compileCanvas(canvas, true);
     return {
       kind: 'DRAFT' as const,
       targets,
@@ -326,7 +363,7 @@ export class AiOperationPlanAssistant {
         osRequirements: Array.from(new Set(targets.map(({ os }) => os ?? 'Linux')))
           .join('、')
           .slice(0, 200),
-        chain: draftOperationActions(answer.actions, targets),
+        canvas,
       },
     };
   }

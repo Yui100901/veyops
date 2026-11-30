@@ -1,13 +1,18 @@
-import { useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 import { ArrowLeft, CirclePlay, Pencil, Plus, Sparkles, Trash2, Workflow } from 'lucide-react';
 import { api, formatTime, message, post, remove, useResource } from '../../api';
 import { Confirm, Empty, ErrorBanner, Field, Loading, Section } from '../../components';
-import type { OperationParameter, ParameterValue, Plan, User } from '../../models';
+import type { OperationParameter, Plan, Project, ProjectDetail, User } from '../../models';
+import type { GraphCanvas } from '../execution-graph/execution-graph-definition';
+import { ProjectGraphEditor } from '../execution-graph/editor/ExecutionGraphEditor';
+import { makeNode } from '../execution-graph/editor/graph-presets';
+import { simplifiedModel } from '../execution-graph/simplified-flow';
 import { BatchTargetPicker, type TargetSelection } from './BatchTargets';
-import { OperationCanvas, type Chain } from './OperationPlanCanvas';
+import '../execution-graph/execution-graph.css';
 import './operation-plan-workspace.css';
 
-type CanvasPlan = Plan & { chain: Chain };
+type PlanGraph = { canvas: GraphCanvas; projectId?: string; entryStartId?: string };
+type CanvasPlan = Plan & PlanGraph & { legacyParameters?: OperationParameter[] };
 type PlanVersion = {
   id: string;
   version: number;
@@ -15,17 +20,15 @@ type PlanVersion = {
   name?: string;
   description?: string;
   osRequirements?: string;
-  chain: Chain;
   parameters?: OperationParameter[];
-};
+} & PlanGraph;
 type PlanInput = {
   name: string;
   description: string;
   category: string;
   osRequirements: string;
-  parameters?: OperationParameter[];
-  chain: Chain;
-};
+  legacyParameters?: OperationParameter[];
+} & PlanGraph;
 type Advice = {
   targets: { serverId: string; name: string; os?: string; manager?: string }[];
   notes?: string;
@@ -36,130 +39,73 @@ type Advice = {
 );
 
 function starterPlan(): PlanInput {
+  const start = makeNode('START', simplifiedModel);
+  const command = makeNode('SHELL', simplifiedModel);
+  const end = makeNode('END', simplifiedModel);
   return {
     name: '',
     description: '',
     category: 'CUSTOM',
     osRequirements: '',
-    chain: {
+    entryStartId: start.id,
+    canvas: {
+      model: simplifiedModel,
       nodes: [
-        { id: 'start', type: 'START', name: '开始', x: 30, y: 60 },
-        { id: 'command', type: 'COMMAND', name: '执行命令', x: 270, y: 60, command: '' },
-        { id: 'end', type: 'END', name: '结束', x: 510, y: 60 },
+        { ...start, position: { x: 30, y: 60 } },
+        { ...command, position: { x: 270, y: 60 } },
+        { ...end, position: { x: 510, y: 60 }, finish: { saveWorkspace: false } },
       ],
       edges: [
-        { from: 'start', to: 'command' },
-        { from: 'command', to: 'end' },
+        { from: start.id, to: command.id },
+        { from: command.id, to: end.id },
       ],
+      endpoints: [{ startId: start.id, endId: end.id }],
+      templates: [],
     },
   };
 }
 
-function ParameterEditor({
-  value,
+function PlanExecutionEditor({
+  plan,
+  name,
   onChange,
 }: {
-  value: OperationParameter[];
-  onChange: (value: OperationParameter[]) => void;
+  plan: PlanGraph;
+  name: string;
+  onChange?: (next: GraphCanvas | ((latest: GraphCanvas) => GraphCanvas)) => void;
 }) {
-  function patch(index: number, next: Partial<OperationParameter>) {
-    onChange(value.map((row, key) => (key === index ? { ...row, ...next } : row)));
-  }
-  function defaultValue(raw: string, type: OperationParameter['type']): ParameterValue | undefined {
-    return raw === ''
-      ? undefined
-      : type === 'NUMBER'
-        ? Number(raw)
-        : type === 'BOOLEAN'
-          ? raw === 'true'
-          : raw;
-  }
+  const { projectId, canvas, entryStartId } = plan;
+  const project = useResource<ProjectDetail>(
+    projectId ? `/projects/${encodeURIComponent(projectId)}` : null,
+  );
+  const current = project.data?.id === projectId ? project.data : undefined;
+  const editorProject: ProjectDetail = current ?? {
+    id: '',
+    name,
+    slug: '',
+    description: '',
+    tags: [],
+    status: 'ACTIVE',
+    createdAt: 0,
+    serviceCount: 0,
+    environmentCount: 0,
+    services: [],
+    repositories: [],
+    environments: [],
+  };
+  if (projectId && !current && project.loading) return <Loading />;
   return (
-    <details className="operation-plan-parameters">
-      <summary>运行参数{value.length ? ` · ${value.length} 项` : ''}</summary>
-      <p className="field-note">在命令中使用 $VEYOPS_PARAM_参数名。</p>
-      {value.map((parameter, index) => (
-        <div key={index} className="operation-plan-parameter">
-          <Field label="参数名">
-            <input
-              value={parameter.name}
-              maxLength={64}
-              placeholder="PACKAGE_NAME"
-              onChange={(event) => patch(index, { name: event.target.value })}
-            />
-          </Field>
-          <Field label="类型">
-            <select
-              value={parameter.type}
-              onChange={(event) =>
-                patch(index, {
-                  type: event.target.value as OperationParameter['type'],
-                  defaultValue: undefined,
-                })
-              }
-            >
-              <option value="STRING">文本</option>
-              <option value="NUMBER">数字</option>
-              <option value="BOOLEAN">布尔值</option>
-            </select>
-          </Field>
-          <Field label="默认值">
-            {parameter.type === 'BOOLEAN' ? (
-              <select
-                value={String(parameter.defaultValue ?? '')}
-                onChange={(event) =>
-                  patch(index, { defaultValue: defaultValue(event.target.value, parameter.type) })
-                }
-              >
-                <option value="">无</option>
-                <option value="true">是</option>
-                <option value="false">否</option>
-              </select>
-            ) : (
-              <input
-                type={parameter.type === 'NUMBER' ? 'number' : 'text'}
-                value={String(parameter.defaultValue ?? '')}
-                onChange={(event) =>
-                  patch(index, { defaultValue: defaultValue(event.target.value, parameter.type) })
-                }
-              />
-            )}
-          </Field>
-          <Field label="说明">
-            <input
-              value={parameter.description ?? ''}
-              maxLength={200}
-              onChange={(event) => patch(index, { description: event.target.value })}
-            />
-          </Field>
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={parameter.required ?? false}
-              onChange={(event) => patch(index, { required: event.target.checked })}
-            />
-            必填
-          </label>
-          <button
-            type="button"
-            className="icon-button bare"
-            aria-label={`删除参数 ${parameter.name || index + 1}`}
-            onClick={() => onChange(value.filter((_row, key) => key !== index))}
-          >
-            <Trash2 size={15} />
-          </button>
-        </div>
-      ))}
-      <button
-        type="button"
-        className="button compact"
-        disabled={value.length >= 32}
-        onClick={() => onChange([...value, { name: '', type: 'STRING' }])}
-      >
-        <Plus size={15} />
-        添加参数
-      </button>
-    </details>
+    <>
+      <ErrorBanner error={project.error} retry={project.reload} />
+      <ProjectGraphEditor
+        context="operation-plan"
+        canvas={canvas}
+        project={editorProject}
+        canEdit={Boolean(onChange)}
+        initialFlowId={entryStartId}
+        onChange={onChange ?? (() => {})}
+      />
+    </>
   );
 }
 
@@ -282,11 +228,22 @@ function PlanEditor({
   const [plan, setPlan] = useState(initial);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const formId = useId();
+  const projects = useResource<Project[]>('/projects');
+  const entries = plan.canvas.endpoints;
+  const entryStartId =
+    entries.find(({ startId }) => startId === plan.entryStartId)?.startId ?? entries[0]?.startId;
   async function save(event: FormEvent) {
     event.preventDefault();
     setError('');
     setBusy(true);
-    const payload = { ...plan, name: plan.name.trim() };
+    const { legacyParameters, ...definition } = plan;
+    const payload = {
+      ...definition,
+      name: plan.name.trim(),
+      entryStartId,
+      ...(legacyParameters?.length && { parameters: legacyParameters }),
+    };
     try {
       if (id)
         await api(`/operation-plans/${id}`, { method: 'PATCH', body: JSON.stringify(payload) });
@@ -308,47 +265,87 @@ function PlanEditor({
         </button>
       }
     >
-      <form className="operation-plan-form" onSubmit={save}>
-        <div className="operation-chain-fields">
-          <Field label="方案名称">
-            <input
-              value={plan.name}
-              onChange={(event) => setPlan({ ...plan, name: event.target.value })}
-              required
-              maxLength={120}
+      <div className="operation-plan-form">
+        <form id={formId} className="operation-plan-form" onSubmit={save}>
+          <div className="operation-plan-fields">
+            <Field label="方案名称">
+              <input
+                value={plan.name}
+                onChange={(event) => setPlan({ ...plan, name: event.target.value })}
+                required
+                maxLength={120}
+              />
+            </Field>
+            <Field label="适用系统">
+              <input
+                value={plan.osRequirements}
+                onChange={(event) => setPlan({ ...plan, osRequirements: event.target.value })}
+                maxLength={200}
+              />
+            </Field>
+            <Field label="关联项目" hint="需要使用项目仓库、服务或产物时选择。">
+              <select
+                value={plan.projectId ?? ''}
+                onChange={(event) =>
+                  setPlan({ ...plan, projectId: event.target.value || undefined })
+                }
+              >
+                <option value="">不关联项目</option>
+                {plan.projectId && !projects.data?.some(({ id }) => id === plan.projectId) && (
+                  <option value={plan.projectId}>选中的项目</option>
+                )}
+                {projects.data?.map(({ id, name }) => (
+                  <option key={id} value={id}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            {entries.length > 1 && (
+              <Field label="方案执行入口">
+                <select
+                  value={entryStartId}
+                  onChange={(event) => setPlan({ ...plan, entryStartId: event.target.value })}
+                >
+                  {entries.map(({ startId }) => (
+                    <option key={startId} value={startId}>
+                      {plan.canvas.nodes.find(({ id }) => id === startId)?.name ?? startId}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
+          </div>
+          <ErrorBanner error={projects.error} retry={projects.reload} />
+          <Field label="说明">
+            <textarea
+              rows={2}
+              value={plan.description}
+              onChange={(event) => setPlan({ ...plan, description: event.target.value })}
+              maxLength={2000}
             />
           </Field>
-          <Field label="适用系统">
-            <input
-              value={plan.osRequirements}
-              onChange={(event) => setPlan({ ...plan, osRequirements: event.target.value })}
-              maxLength={200}
-            />
-          </Field>
-        </div>
-        <Field label="说明">
-          <textarea
-            rows={2}
-            value={plan.description}
-            onChange={(event) => setPlan({ ...plan, description: event.target.value })}
-            maxLength={2000}
-          />
-        </Field>
-        <OperationCanvas
-          chain={plan.chain}
-          onChange={(chain) => setPlan((previous) => ({ ...previous, chain }))}
-        />
-        <ParameterEditor
-          value={plan.parameters ?? []}
-          onChange={(parameters) => setPlan({ ...plan, parameters })}
+        </form>
+        <PlanExecutionEditor
+          plan={{ ...plan, entryStartId }}
+          name={plan.name || '运维方案'}
+          onChange={
+            busy
+              ? undefined
+              : (next) =>
+                  setPlan((previous) => ({
+                    ...previous,
+                    canvas: typeof next === 'function' ? next(previous.canvas) : next,
+                  }))
+          }
         />
         <ErrorBanner error={error} />
         <div>
-          <button className="button primary" disabled={busy || !plan.name.trim()}>
+          <button form={formId} className="button primary" disabled={busy || !plan.name.trim()}>
             {busy ? '保存中' : '保存方案版本'}
           </button>
         </div>
-      </form>
+      </div>
     </Section>
   );
 }
@@ -423,7 +420,11 @@ function PlanViewer({
                 )}
               </div>
             )}
-            <OperationCanvas key={version} chain={definition.chain} />
+            <PlanExecutionEditor
+              key={version}
+              plan={definition}
+              name={definition.name ?? plan.name}
+            />
             {Boolean(definition.parameters?.length) && (
               <p className="field-note">
                 运行参数 · {definition.parameters?.map(({ name }) => name).join('、')}
@@ -451,7 +452,17 @@ export function OperationPlanWorkspace({ user }: { user: User }) {
   const canEdit = user.role !== 'VIEWER';
   const viewing = resource.data?.find(({ id }) => id === view?.id);
   function edit(plan: CanvasPlan) {
-    const { id, name, description, category, osRequirements, chain, parameters } = plan;
+    const {
+      id,
+      name,
+      description,
+      category,
+      osRequirements,
+      canvas,
+      projectId,
+      entryStartId,
+      legacyParameters,
+    } = plan;
     setView(undefined);
     setEditor({
       id,
@@ -460,8 +471,10 @@ export function OperationPlanWorkspace({ user }: { user: User }) {
         description,
         category,
         osRequirements: osRequirements ?? '',
-        chain,
-        parameters,
+        canvas,
+        projectId,
+        entryStartId,
+        legacyParameters,
       },
     });
   }

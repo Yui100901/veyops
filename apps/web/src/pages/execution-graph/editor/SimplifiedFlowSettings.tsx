@@ -149,7 +149,7 @@ export function SimplifiedStartSettings({
   const historical = artifactMode !== 'CURRENT';
   const targets = useBatchTargetResources(fixedExecution);
   const runtime = useResource<ProjectExecutionSettings>(
-    producesFiles ? '/projects/' + project.id + '/execution-settings' : null,
+    producesFiles && project.id ? '/projects/' + project.id + '/execution-settings' : null,
   );
   const variables = start.variables ?? [];
 
@@ -256,7 +256,7 @@ export function SimplifiedStartSettings({
             }
           />
         )}
-        {producesFiles && legacyExecution?.location !== 'MANAGER' && (
+        {producesFiles && project.id && legacyExecution?.location !== 'MANAGER' && (
           <p className="field-note graph-workspace-path">
             工作区 · <code>{projectWorkspace}/&lt;执行 ID&gt;</code>
           </p>
@@ -578,13 +578,14 @@ export function SimplifiedStartSettings({
       )}
       <fieldset className="graph-fields">
         <legend>环境变量</legend>
-        {control(
-          'start.environmentSetId',
-          '项目变量集合',
-          'ENVIRONMENT_SET',
-          start.environmentSetId,
-          (value) => patchStart({ environmentSetId: value as string | undefined }),
-        )}
+        {project.id &&
+          control(
+            'start.environmentSetId',
+            '项目变量集合',
+            'ENVIRONMENT_SET',
+            start.environmentSetId,
+            (value) => patchStart({ environmentSetId: value as string | undefined }),
+          )}
         <details className="graph-field-card">
           <summary>流程变量与 dotenv</summary>
           <div className="graph-fields" data-graph-node-field="start.variables">
@@ -1002,6 +1003,13 @@ export function SimplifiedActionSettings({
               patch({ shell: { ...shell, timeout } }),
             )}
           </div>
+          <Check
+            id="shell.continueOnFailure"
+            label="命令失败后继续执行下游"
+            value={shell.continueOnFailure}
+            canEdit={canEdit}
+            change={(continueOnFailure) => patch({ shell: { ...shell, continueOnFailure } })}
+          />
         </>
       )}
       {operation === 'BUILD' && (

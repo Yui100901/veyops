@@ -2262,6 +2262,45 @@ export const migrationProvider: MigrationProvider = {
           // Retired schedules remain disabled until their owners explicitly enable them.
         },
       } satisfies Migration,
+      '049_operation_graph_projections': {
+        async up(db) {
+          await db.schema
+            .alterTable('execution_graph_versions')
+            .addColumn('operation_plan_version_id', 'text', (column) =>
+              column.references('operation_plan_versions.id').onDelete('restrict'),
+            )
+            .execute();
+          await db.schema
+            .createIndex('operation_graph_version_projection')
+            .unique()
+            .on('execution_graph_versions')
+            .columns(['graph_id', 'operation_plan_version_id'])
+            .execute();
+          await db.schema
+            .alterTable('execution_flow_runs')
+            .addColumn('operation_schedule_run_id', 'text', (column) =>
+              column.references('operation_schedule_runs.id').onDelete('set null'),
+            )
+            .execute();
+          await db.schema
+            .createIndex('execution_flow_runs_operation_occurrence')
+            .on('execution_flow_runs')
+            .column('operation_schedule_run_id')
+            .execute();
+        },
+        async down(db) {
+          await db.schema.dropIndex('execution_flow_runs_operation_occurrence').execute();
+          await db.schema
+            .alterTable('execution_flow_runs')
+            .dropColumn('operation_schedule_run_id')
+            .execute();
+          await db.schema.dropIndex('operation_graph_version_projection').execute();
+          await db.schema
+            .alterTable('execution_graph_versions')
+            .dropColumn('operation_plan_version_id')
+            .execute();
+        },
+      } satisfies Migration,
     };
   },
 };

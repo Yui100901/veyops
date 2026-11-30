@@ -454,6 +454,7 @@ export class GraphTriggersService implements OnModuleInit {
       .innerJoin('execution_graphs as graph', 'graph.id', 'version.graph_id')
       .where('graph.project_id', '=', projectId)
       .where('version.version', '=', version)
+      .where('version.operation_plan_version_id', 'is', null)
       .select(['version.definition_json', 'version.retired_at'])
       .executeTakeFirst();
     if (!row) throw new NotFoundException('已发布的图版本不存在');

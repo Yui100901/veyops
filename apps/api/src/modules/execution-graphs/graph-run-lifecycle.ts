@@ -4,6 +4,7 @@ import { redactTaskLog } from '../tasks/task-log.service';
 import { terminalTaskStatuses } from '../tasks/tasks.types';
 import {
   graphConditionMatch,
+  graphNodeTargetFact,
   orderedFlowNodes,
   type GraphEdge,
   type GraphFlow,
@@ -84,6 +85,8 @@ export function branchMatch(
   const configuration = node.condition ?? node.switch;
   if (!configuration && !node.branch) return undefined;
   if (flow.model === 'FLOW_V2') {
+    const fact = graphNodeTargetFact(node);
+    if (fact) return state?.targetFacts && graphConditionMatch(node, state.targetFacts[fact]);
     const key = (node.condition ?? node.branch ?? node.switch)?.parameterKey;
     const value = key ? inputs.parameters?.[key] : inputs.value;
     return value === undefined ? undefined : graphConditionMatch(node, value);

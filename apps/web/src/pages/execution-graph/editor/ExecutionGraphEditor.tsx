@@ -54,7 +54,7 @@ import {
   SimplifiedEndSettings,
   SimplifiedStartSettings,
 } from './SimplifiedFlowSettings';
-import { simplifiedModel, simplifiedNodeGroups, simplifiedNodeLabel } from '../simplified-flow';
+import { graphPaletteGroups, simplifiedModel, simplifiedNodeLabel } from '../simplified-flow';
 import './execution-graph-editor.css';
 
 type NodeType = GraphNode['type'];
@@ -75,7 +75,6 @@ const functionalTabs = {
   output: '输出',
   environment: '环境变量',
 };
-const [commonNodes, ...advancedNodeGroups] = simplifiedNodeGroups;
 type FunctionalTab = keyof typeof functionalTabs;
 
 function focusInspectorField(inspector: HTMLElement, focus: FieldFocus, bound: boolean) {
@@ -137,6 +136,7 @@ export function ProjectGraphEditor({
   initialFieldId,
   initialFieldLocation,
   insertedStartId,
+  context = 'project',
 }: {
   canvas: GraphCanvas;
   project: ProjectDetail;
@@ -150,7 +150,9 @@ export function ProjectGraphEditor({
   initialFieldId?: string;
   initialFieldLocation?: GraphIssueLocation;
   insertedStartId?: string;
+  context?: 'project' | 'operation-plan';
 }) {
+  const [commonNodes, ...advancedNodeGroups] = graphPaletteGroups(context);
   const defaultEntry = canvas.model === simplifiedModel ? canvas.endpoints[0]?.startId : undefined;
   const initialSelection = initialNodeId ?? initialFlowId ?? defaultEntry;
   const [selection, select] = useState<Selection | undefined>(
@@ -199,12 +201,14 @@ export function ProjectGraphEditor({
     setFocusRequest(undefined);
   }, [insertedStartId]);
   const catalog = useResource<GraphCatalog>(
-    canvas.model === simplifiedModel
+    canvas.model === simplifiedModel || context !== 'project'
       ? null
       : '/projects/' + project.id + '/execution-graph/catalog',
   );
   const triggers = useResource<TriggerRule[]>(
-    project.archived ? null : '/projects/' + project.id + '/execution-graph/triggers',
+    context !== 'project' || project.archived
+      ? null
+      : '/projects/' + project.id + '/execution-graph/triggers',
     8000,
   );
   const activeNode =
@@ -2172,10 +2176,34 @@ export function NodeOperationFields({
       ?.filter(({ credentialId, value }) => !credentialId && value !== undefined)
       .map(({ key }) => key)
       .filter(Boolean) ?? [];
-  function changeParameterKey(parameterKey?: string) {
-    if (node.condition) patch({ condition: { ...node.condition, parameterKey } });
-    else if (node.branch) patch({ branch: { ...node.branch, parameterKey } });
-    else if (node.switch) patch({ switch: { ...node.switch, parameterKey } });
+  function changeBranchSource(source: string) {
+    const targetFact =
+      source === 'target:OS'
+        ? 'OS'
+        : source === 'target:PACKAGE_MANAGER'
+          ? 'PACKAGE_MANAGER'
+          : undefined;
+    const selection = {
+      targetFact,
+      parameterKey: targetFact ? undefined : source || undefined,
+    } as const;
+    if (node.condition)
+      patch({
+        condition: {
+          ...node.condition,
+          ...selection,
+          key: targetFact ? undefined : (node.condition.key ?? 'input'),
+        },
+      });
+    else if (node.branch) patch({ branch: { ...node.branch, ...selection } });
+    else if (node.switch)
+      patch({
+        switch: {
+          ...node.switch,
+          ...selection,
+          key: targetFact ? undefined : (node.switch.key ?? 'input'),
+        },
+      });
   }
   return (
     <>
@@ -2184,10 +2212,12 @@ export function NodeOperationFields({
           <select
             data-graph-node-field="parameterKey"
             disabled={!canEdit}
-            value={branch.parameterKey ?? ''}
-            onChange={(event) => changeParameterKey(event.target.value || undefined)}
+            value={branch.targetFact ? 'target:' + branch.targetFact : (branch.parameterKey ?? '')}
+            onChange={(event) => changeBranchSource(event.target.value)}
           >
             <option value="">运行时填写的条件值</option>
+            <option value="target:OS">目标服务器的系统发行版</option>
+            <option value="target:PACKAGE_MANAGER">目标服务器的包管理器</option>
             {variableNames.map((key) => (
               <option key={key} value={key}>
                 {key}
@@ -2393,7 +2423,7 @@ export function NodeOperationFields({
                 patch({
                   condition: {
                     ...node.condition,
-                    key: node.condition?.key ?? 'input',
+                    key: node.condition?.targetFact ? undefined : (node.condition?.key ?? 'input'),
                     value: event.target.value,
                   },
                 })

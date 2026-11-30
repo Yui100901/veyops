@@ -66,7 +66,12 @@ import {
   type DeploymentSelection,
 } from '../deployment-targets/deployment-selection';
 import { SystemSettingsService } from '../system/system-settings.service';
-import { lockProjectGraph, requireProject } from './project-guards';
+import {
+  lockProjectGraph,
+  operationProjectId,
+  operationProjectSlug,
+  requireProject,
+} from './project-guards';
 import {
   branchCache,
   httpCloneUrl,
@@ -166,7 +171,10 @@ export class ProjectsService {
   ) {}
   async list(includeAddresses = false) {
     const db = this.database.db;
-    const activeProjects = db.selectFrom('projects').where('deleted_at', 'is', null);
+    const activeProjects = db
+      .selectFrom('projects')
+      .where('deleted_at', 'is', null)
+      .where('id', '!=', operationProjectId);
     const [rows, services, envs, environmentSets, addresses] = await Promise.all([
       activeProjects.selectAll().orderBy('created_at', 'desc').execute(),
       db.selectFrom('services').select(['project_id']).where('archived_at', 'is', null).execute(),
@@ -203,7 +211,9 @@ export class ProjectsService {
       ...(includeAddresses && { addresses: links.get(r.id) ?? [] }),
     }));
   }
-  async get(id: string, includeArchived = false) {
+  async get(id: string, includeArchived = false, allowOperationContext = false) {
+    if (id === operationProjectId && !allowOperationContext)
+      throw new NotFoundException('项目不存在');
     const db = this.database.db;
     let query = db.selectFrom('projects').selectAll().where('id', '=', id);
     if (!includeArchived) query = query.where('deleted_at', 'is', null);
@@ -251,7 +261,7 @@ export class ProjectsService {
     };
   }
   async deliveryContext(id: string) {
-    const project = await this.get(id, true);
+    const project = await this.get(id, true, true);
     const db = this.database.db;
     const [archivedServices, archivedEnvironments, archivedRepositories] = await Promise.all([
       db
@@ -445,6 +455,7 @@ export class ProjectsService {
     return projectResourceInventory(this.database.db, projectId);
   }
   async create(dto: ProjectDto, userId: string) {
+    if (dto.slug === operationProjectSlug) throw new BadRequestException('项目标识由系统保留');
     const id = randomUUID();
     const now = Date.now();
     try {
@@ -490,6 +501,7 @@ export class ProjectsService {
   }
   async update(id: string, dto: ProjectDto, userId: string) {
     await requireProject(this.database.db, id);
+    if (dto.slug === operationProjectSlug) throw new BadRequestException('项目标识由系统保留');
     try {
       await this.database.db
         .updateTable('projects')

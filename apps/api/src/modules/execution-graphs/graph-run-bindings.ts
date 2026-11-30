@@ -3,7 +3,7 @@ import type { ExecutionVariables } from '../../infrastructure/execution-variable
 import { isUUID } from 'class-validator';
 import type { FrozenEnvironmentSet } from '../projects/environment-sets.service';
 import type { GraphVariableSource } from './graph-environment';
-import type { GraphFlow, GraphNode } from './execution-graph-definition';
+import type { GraphFlow, GraphNode, GraphTargetFact } from './execution-graph-definition';
 import { graphInputIssue } from './graph-execution-plan-issues';
 import {
   graphDefaultBinding,
@@ -22,6 +22,7 @@ export type Values = Record<string, unknown>;
 
 export interface GraphBindingContext {
   parameters?: Values;
+  targetFacts?: Partial<Record<GraphTargetFact, string>>;
   outputs?: ReadonlyMap<string, Values>;
   context: Values;
   environmentSet?: FrozenEnvironmentSet;

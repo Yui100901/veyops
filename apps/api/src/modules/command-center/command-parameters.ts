@@ -40,20 +40,29 @@ export function parameterEnvironment(
   definitions: CommandParameterDto[],
   values: Record<string, unknown> = {},
 ) {
+  return Object.entries(resolveCommandParameters(definitions, values))
+    .map(([name, value]) => `export VEYOPS_PARAM_${name}=${shellQuote(value)}\n`)
+    .join('');
+}
+
+export function resolveCommandParameters(
+  definitions: CommandParameterDto[],
+  values: Record<string, unknown> = {},
+) {
   const parameters = validateParameterDefinitions(definitions);
   const allowed = new Set(parameters.map((parameter) => parameter.name));
   if (Object.keys(values).some((name) => !allowed.has(name)))
     throw new BadRequestException('提交包含未定义参数');
 
-  return parameters
-    .map((parameter) => {
+  return Object.fromEntries(
+    parameters.map((parameter) => {
       const value = Object.hasOwn(values, parameter.name)
         ? values[parameter.name]
         : parameter.defaultValue;
       if (value === undefined) {
         if (parameter.required) throw new BadRequestException(`缺少必填参数 ${parameter.name}`);
       } else validateValue(parameter, value);
-      return `export VEYOPS_PARAM_${parameter.name}=${shellQuote(String(value ?? ''))}\n`;
-    })
-    .join('');
+      return [parameter.name, String(value ?? '')];
+    }),
+  );
 }

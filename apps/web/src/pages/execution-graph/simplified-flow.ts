@@ -94,9 +94,22 @@ export type SimplifiedAction = (typeof simplifiedActions)[number];
 
 export const simplifiedNodeGroups = [
   { name: '常用节点', types: ['START', 'END', 'CHECKOUT', 'SHELL', 'BUILD', 'DEPLOY_ARTIFACT'] },
-  { name: '流程控制', types: ['CONDITION', 'PARALLEL', 'JOIN', 'DELAY'] },
+  { name: '流程控制', types: ['CONDITION', 'SWITCH', 'PARALLEL', 'JOIN', 'DELAY'] },
+  { name: '检查', types: ['CHECK'] },
   { name: '审核与发布', types: ['SOURCE_REVIEW', 'APPROVAL', 'HEALTH_CHECK', 'ROLLBACK_ARTIFACT'] },
 ] as const;
+
+export function graphPaletteGroups(context: 'project' | 'operation-plan') {
+  if (context === 'project') return simplifiedNodeGroups;
+  const primary: GraphNode['type'][] = ['START', 'END', 'SHELL', 'CONDITION', 'CHECK'];
+  const groups = simplifiedNodeGroups
+    .map(({ name, types }, index) => ({
+      name: index === 0 ? '构建与部署' : name,
+      types: types.filter((type) => !primary.includes(type)),
+    }))
+    .filter(({ types }) => types.length);
+  return [{ name: '常用节点', types: primary }, ...groups] as const;
+}
 
 export function isSimplifiedAction(type: GraphNode['type']): type is SimplifiedAction {
   return simplifiedActions.some((action) => action === type);
@@ -239,11 +252,14 @@ export function simplifiedRuntimeInputs(flow: GraphFlow): GraphField[] {
         : [],
     ),
     ...(artifact ? [artifact] : []),
-    ...(flow.nodes.some(
-      (node) =>
+    ...(flow.nodes.some((node) => {
+      const comparison = node.condition ?? node.branch ?? node.switch;
+      return (
         ['CONDITION', 'SWITCH'].includes(effectiveNodeType(node)) &&
-        !(node.condition ?? node.branch ?? node.switch)?.parameterKey,
-    )
+        !comparison?.parameterKey &&
+        !comparison?.targetFact
+      );
+    })
       ? [{ id: simplifiedConditionField, name: '条件值', type: 'TEXT' as const, required: false }]
       : []),
   ];

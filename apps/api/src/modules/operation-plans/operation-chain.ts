@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import type { SshService, SshTarget } from '../../infrastructure/ssh/ssh.service';
 import type { ExecutionStep } from '../tasks/tasks.types';
 
 export const operationPackageManagers = [
@@ -192,6 +193,26 @@ export function parseOperationFacts(output: string) {
   }
   if (values.probeComplete !== '1') throw new Error('未收到完整的执行目标系统信息');
   return operationFacts(values);
+}
+
+/** Fixed, read-only system probe shared by the graph planner and older queued plans. */
+export async function readOperationFacts(
+  ssh: SshService,
+  target: SshTarget,
+  timeout = 15,
+  signal?: AbortSignal,
+) {
+  let output = '';
+  const result = await ssh.execute(target, operationFactsProbe, {
+    timeout,
+    signal,
+    onData: (text, stream) => {
+      if (stream === 'stdout' && output.length < 4096)
+        output += text.slice(0, 4096 - output.length);
+    },
+  });
+  if (result.exitCode !== 0) throw new Error('无法探查执行目标系统信息');
+  return parseOperationFacts(output);
 }
 
 export function resolveOperationChain(

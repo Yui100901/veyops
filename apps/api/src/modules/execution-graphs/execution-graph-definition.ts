@@ -73,8 +73,12 @@ const functionOperations = nodeTypes.filter(
   (type) => type !== 'START' && type !== 'END' && type !== 'CONDITION' && type !== 'SWITCH',
 );
 
+const graphTargetFacts = ['OS', 'PACKAGE_MANAGER'] as const;
+export type GraphTargetFact = (typeof graphTargetFacts)[number];
+
 class GraphCondition {
   @IsOptional() @IsIn(['input', 'commitSha']) key?: 'input' | 'commitSha';
+  @ValidateIf((_o, v) => v !== undefined) @IsIn(graphTargetFacts) targetFact?: GraphTargetFact;
   @ValidateIf((_o, v) => v !== undefined)
   @Matches(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/)
   parameterKey?: string;
@@ -94,6 +98,7 @@ class GraphBranchCase {
 }
 
 class GraphBranch {
+  @ValidateIf((_o, v) => v !== undefined) @IsIn(graphTargetFacts) targetFact?: GraphTargetFact;
   @ValidateIf((_o, v) => v !== undefined)
   @Matches(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/)
   parameterKey?: string;
@@ -107,6 +112,7 @@ class GraphBranch {
 
 class GraphSwitch {
   @IsOptional() @IsIn(['input', 'commitSha']) key?: 'input' | 'commitSha';
+  @ValidateIf((_o, v) => v !== undefined) @IsIn(graphTargetFacts) targetFact?: GraphTargetFact;
   @ValidateIf((_o, v) => v !== undefined)
   @Matches(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/)
   parameterKey?: string;
@@ -147,7 +153,7 @@ class GraphCheckout {
 
 class GraphShell {
   @ValidateIf((_o, v) => v !== undefined) @IsUUID() serverId?: string;
-  @ValidateIf((_o, v) => v !== undefined) @IsString() @MaxLength(10_000) command?: string;
+  @ValidateIf((_o, v) => v !== undefined) @IsString() @MaxLength(65_536) command?: string;
   @ValidateIf((_o, v) => v !== undefined)
   @IsIn(['MANAGER', 'TARGET'])
   location?: 'MANAGER' | 'TARGET';
@@ -450,6 +456,10 @@ export function graphConditionMatch(
   const index = node.switch?.cases.findIndex(matches);
   return index === undefined ? undefined : index < 0 ? 'DEFAULT' : `CASE:${index}`;
 }
+
+export function graphNodeTargetFact(node: GraphNode) {
+  return (node.condition ?? node.branch ?? node.switch)?.targetFact;
+}
 class GraphFlowConfiguration {
   @IsOptional() @IsUUID() serviceId?: string;
   @IsOptional() @IsObject() inputBindings?: Record<string, Record<string, GraphBinding>>;
@@ -622,6 +632,15 @@ function hasValidOutputs(node: GraphNode, edges: GraphEdge[]) {
 }
 
 function validateAdvancedNode(node: GraphNode) {
+  const conditionSource = node.condition ?? node.branch ?? node.switch;
+  const targetFact = conditionSource?.targetFact;
+  if (
+    targetFact !== undefined &&
+    (!graphTargetFacts.includes(targetFact) ||
+      conditionSource?.parameterKey !== undefined ||
+      Boolean(conditionSource && 'key' in conditionSource && conditionSource.key !== undefined))
+  )
+    throw new BadRequestException('系统信息条件只能选择一种比较来源');
   if (node.branch !== undefined) {
     const cases = node.branch?.cases;
     if (
@@ -820,6 +839,8 @@ export function validateGraphDefinition(
             message: `「${flow.name}」 → 「${node.name}」 · ${issue.message}`,
           });
         validateAdvancedNode(node);
+        if (flow.model !== 'FLOW_V2' && graphNodeTargetFact(node))
+          throw new BadRequestException('目标系统条件须使用简化流程画布');
         if (flow.model !== 'FLOW_V2' && (node.start !== undefined || node.finish !== undefined))
           throw new BadRequestException('开始配置与结束核对需使用简化流程画布');
         if (

@@ -7,6 +7,7 @@ import type {
   OperationStep,
   ParameterValue,
   Plan,
+  ProjectDetail,
   Task,
   User,
 } from '../../models';
@@ -18,7 +19,21 @@ import {
   type TargetSelection,
 } from './BatchTargets';
 import { OperationPlanWorkspace } from './OperationPlanWorkspace';
-import type { Chain } from './OperationPlanCanvas';
+import {
+  graphKey,
+  isReleaseNode,
+  type GraphCanvas,
+  type GraphFlow,
+} from '../execution-graph/execution-graph-definition';
+import { executionFlowTaskPath } from '../execution-graph/graph-workbench-context';
+import { GraphFieldValue } from '../execution-graph/editor/ExecutionGraphFields';
+import { pathHighlight } from '../execution-graph/editor/execution-graph-draft-impact';
+import { ExecutionPlan, type Preview } from '../execution-graph/run/ExecutionGraphPreview';
+import { WorkspaceHistoryInput } from '../execution-graph/run/WorkspaceHistoryInput';
+import {
+  simplifiedReleaseInput,
+  simplifiedWorkspaceInput,
+} from '../execution-graph/simplified-flow';
 import { OperationSchedulesPage } from './OperationSchedules';
 import { TargetedOperationsAI } from './TargetedOperationsAI';
 import { TerminalCommands } from './TerminalCommands';
@@ -37,7 +52,35 @@ interface PlanVersion {
   version: number;
   createdAt: number;
   parameters?: OperationParameter[];
-  chain?: Chain;
+  canvas?: GraphCanvas;
+  sharedExecution?: boolean;
+  projectId?: string;
+  entryStartId?: string;
+}
+
+type OperationGraphRun = {
+  kind: 'EXECUTION_GRAPH';
+  projectId: string;
+  runs: { runId: string; serverId: string }[];
+};
+type OperationGraphPreview = {
+  configurationHash: string;
+  targets: { serverId: string; preview: Preview }[];
+};
+
+function selectedFlow(version?: PlanVersion): GraphFlow | undefined {
+  const canvas = version?.sharedExecution ? version.canvas : undefined;
+  const id = version?.entryStartId;
+  const path = canvas && pathHighlight(canvas, id);
+  const start = canvas?.nodes.find((node) => node.id === id && node.type === 'START');
+  if (!canvas || !start || !path) return;
+  return {
+    model: canvas.model,
+    id: start.id,
+    name: start.name,
+    nodes: canvas.nodes.filter((node) => path.nodes.has(node.id)),
+    edges: canvas.edges.filter((_edge, index) => path.edges.has(index)),
+  };
 }
 
 interface TaskReview {
@@ -48,6 +91,8 @@ interface TaskReview {
     version: number;
     parameters: Record<string, ParameterValue>;
     steps: Pick<OperationStep, 'name' | 'command'>[];
+    graph?: OperationGraphPreview;
+    idempotencyKey: string;
   };
 }
 
@@ -197,6 +242,7 @@ function CommandTaskPage({
   const [planId, setPlanId] = useState(initialPlanId);
   const [versionNumber, setVersionNumber] = useState(initialVersion);
   const [review, setReview] = useState<TaskReview>();
+  const [started, setStarted] = useState<OperationGraphRun>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [lastPreview, setLastPreview] = useState<Pick<TargetPreview, 'targets' | 'targetHash'>>();
@@ -209,10 +255,35 @@ function CommandTaskPage({
   const version = versions.data?.find(
     (item) => item.version === (versionNumber ?? plan?.currentVersion),
   );
+  const flow = selectedFlow(version);
+  const execution = flow?.nodes.find(({ type }) => type === 'START')?.start;
+  const fixedServerIds =
+    execution?.execution?.serverIds ??
+    (execution?.execution?.serverId ? [execution.execution.serverId] : []);
+  const targetsSelection = fixedServerIds.length ? { serverIds: fixedServerIds } : selection;
+  const project = useResource<ProjectDetail>(
+    version?.projectId ? `/projects/${version.projectId}/delivery-context` : null,
+  );
+  const releaseField = flow && simplifiedReleaseInput(flow);
+  const workspaceField = flow && simplifiedWorkspaceInput(flow);
+  const [artifact, setArtifact] = useState<{ versionId: string; value?: string }>();
+  const [history, setHistory] = useState<{ versionId: string; value?: string }>();
+  const selectedArtifact =
+    artifact?.versionId === version?.id ? artifact?.value : releaseField?.defaultValue;
+  const useHistory = Boolean(
+    workspaceField && (workspaceField.required || history?.versionId === version?.id),
+  );
+  const selectedWorkspace = history?.versionId === version?.id ? history?.value : undefined;
   const preview = review?.targets;
   const editing = canEdit && !busy && !review;
   const ready =
-    editing && hasTargets(selection) && (planId ? Boolean(version) : Boolean(command.trim()));
+    editing &&
+    hasTargets(targetsSelection) &&
+    (planId
+      ? Boolean(version) &&
+        (!releaseField?.required || !!selectedArtifact) &&
+        (!useHistory || !!selectedWorkspace)
+      : Boolean(command.trim()));
   const comparison =
     lastPreview ??
     (reuse && { targets: reuse.previousTargets, targetHash: reuse.previousTargetHash });
@@ -234,29 +305,50 @@ function CommandTaskPage({
   async function prepare(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!ready) return;
-    const executionPlan =
+    const executionPlan: TaskReview['plan'] =
       plan && version
         ? {
             id: plan.id,
             name: plan.name,
             version: version.version,
-            parameters: operationParameters(
-              new FormData(event.currentTarget),
-              version.parameters ?? [],
-            ),
+            idempotencyKey: graphKey('ops'),
+            parameters: {
+              ...operationParameters(new FormData(event.currentTarget), version.parameters ?? []),
+              ...(releaseField &&
+                typeof selectedArtifact === 'string' && { artifactId: selectedArtifact }),
+              ...(useHistory && selectedWorkspace && { workspaceArtifactId: selectedWorkspace }),
+            },
             steps:
-              version.chain?.nodes.flatMap(({ type, name, command }) =>
-                type === 'COMMAND' && command ? [{ name, command }] : [],
+              version.canvas?.nodes.flatMap(({ name, shell, build, deploy, healthCheck }) =>
+                [
+                  shell?.command,
+                  build?.installCommand,
+                  build?.buildCommand,
+                  deploy?.stopCommand,
+                  deploy?.startCommand,
+                  healthCheck?.command,
+                ]
+                  .filter((command): command is string => Boolean(command))
+                  .map((command) => ({ name, command })),
               ) ?? [],
           }
         : undefined;
     setBusy(true);
     setError('');
+    setStarted(undefined);
     try {
-      setReview({
-        targets: await post<TargetPreview>('/commands/preview', selection),
-        plan: executionPlan,
-      });
+      const targets = await post<TargetPreview>('/commands/preview', targetsSelection);
+      if (executionPlan && version?.sharedExecution) {
+        const proposal = await post<{ graph: OperationGraphPreview }>(`${planEndpoint}/preview`, {
+          ...targetsSelection,
+          confirmed: true,
+          expectedTargetHash: targets.targetHash,
+          version: executionPlan.version,
+          parameters: executionPlan.parameters,
+        });
+        executionPlan.graph = proposal.graph;
+      }
+      setReview({ targets, plan: executionPlan });
     } catch (err) {
       setError(message(err));
     } finally {
@@ -270,22 +362,33 @@ function CommandTaskPage({
     setError('');
     try {
       const confirmed = {
-        ...selection,
+        ...targetsSelection,
         expectedTargetHash: review.targets.targetHash,
         confirmed: true,
       };
       const task = review.plan
-        ? await post<Task>(`/operation-plans/${encodeURIComponent(review.plan.id)}/run`, {
-            ...confirmed,
-            version: review.plan.version,
-            parameters: review.plan.parameters,
-          })
+        ? await post<Task | OperationGraphRun>(
+            `/operation-plans/${encodeURIComponent(review.plan.id)}/run`,
+            {
+              ...confirmed,
+              version: review.plan.version,
+              parameters: review.plan.parameters,
+              ...(review.plan.graph && {
+                expectedConfigurationHash: review.plan.graph.configurationHash,
+                idempotencyKey: review.plan.idempotencyKey,
+              }),
+            },
+          )
         : await post<Task>('/commands/execute', {
             ...confirmed,
             name: name.trim() || '执行命令任务',
             command,
           });
-      navigate(`/tasks/${task.id}`);
+      if ('kind' in task && task.kind === 'EXECUTION_GRAPH') {
+        setLastPreview(review.targets);
+        setStarted(task);
+        setReview(undefined);
+      } else if ('id' in task) navigate(`/tasks/${task.id}`);
     } catch (err) {
       if (err instanceof ApiError && [400, 409].includes(err.status)) {
         setLastPreview(review.targets);
@@ -300,10 +403,33 @@ function CommandTaskPage({
   return (
     <>
       <ErrorBanner error={plans.error} retry={plans.reload} />
+      {started && (
+        <Section title="执行流已入队">
+          <div className="row-actions">
+            {started.runs.map(({ runId, serverId }) => (
+              <a
+                className="button secondary small"
+                key={runId}
+                href={'#' + executionFlowTaskPath(started.projectId, runId)}
+              >
+                {lastPreview?.targets.find(({ id }) => id === serverId)?.name ??
+                  `查看 ${serverId.slice(0, 8)} 的运行`}
+              </a>
+            ))}
+          </div>
+        </Section>
+      )}
       <form className="command-layout" onSubmit={prepare}>
         <div>
           <Section title="执行目标" body="compact">
-            <BatchTargetPicker selection={selection} onChange={setSelection} disabled={!editing} />
+            <BatchTargetPicker
+              selection={targetsSelection}
+              onChange={setSelection}
+              disabled={!editing || fixedServerIds.length > 0}
+            />
+            {fixedServerIds.length > 0 && (
+              <p className="field-note">该版本使用开始节点配置的固定目标。</p>
+            )}
           </Section>
         </div>
         <Section title="执行任务" className="operations-task-command">
@@ -359,6 +485,50 @@ function CommandTaskPage({
                     ))}
                   </div>
                 )}
+                {project.data && releaseField && version && (
+                  <GraphFieldValue
+                    project={project.data}
+                    field={releaseField}
+                    value={selectedArtifact}
+                    change={(value) =>
+                      setArtifact({
+                        versionId: version.id,
+                        value: typeof value === 'string' ? value : undefined,
+                      })
+                    }
+                    scope={{
+                      serviceId: execution?.release?.serviceId,
+                      targets: targetsSelection,
+                      deliveryMethod: flow?.nodes.find(isReleaseNode)?.deploy?.method,
+                    }}
+                    disabled={!editing}
+                    checkRequired
+                    artifactInstancesOnly
+                  />
+                )}
+                {project.data && workspaceField && version && (
+                  <>
+                    {!workspaceField.required && (
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={useHistory}
+                          onChange={(event) =>
+                            setHistory(event.target.checked ? { versionId: version.id } : undefined)
+                          }
+                        />{' '}
+                        从历史目录开始
+                      </label>
+                    )}
+                    {useHistory && (
+                      <WorkspaceHistoryInput
+                        projectId={project.data.id}
+                        value={selectedWorkspace}
+                        change={(value) => setHistory({ versionId: version.id, value })}
+                      />
+                    )}
+                  </>
+                )}
               </fieldset>
             ) : (
               <>
@@ -408,6 +578,22 @@ function CommandTaskPage({
         >
           <div className="form-body">
             <ResolvedTargets preview={preview} />
+            {review.plan?.graph?.targets.map(({ serverId, preview: graph }) => (
+              <details className="version-entry" key={serverId}>
+                <summary>
+                  {preview.targets.find(({ id }) => id === serverId)?.name ?? serverId} · 执行路线
+                </summary>
+                <ul>
+                  {graph.nodes.map((node) => (
+                    <li key={node.nodeId}>
+                      {node.name}
+                      {node.selected === false ? ' · 跳过' : ''}
+                    </li>
+                  ))}
+                </ul>
+                {project.data && <ExecutionPlan preview={graph} project={project.data} />}
+              </details>
+            ))}
             {review.plan?.steps.map(({ name: stepName, command: shell }, index) => (
               <details className="version-entry" key={index}>
                 <summary>{stepName}</summary>

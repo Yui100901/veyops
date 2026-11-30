@@ -118,6 +118,7 @@ interface RunDetail extends GraphRun {
   trigger?: Record<string, unknown>;
   environmentSet?: GraphEnvironmentSetSummary | null;
   simplified?: SimplifiedPublicPlan;
+  operationPlan?: { id: string; version: number };
 }
 
 function failedRunStatus(status: string) {
@@ -465,6 +466,9 @@ export function ExecutionGraphRunDetails({
   const sticky = useRef<HTMLDivElement>(null);
   const nodeDetail = useRef<HTMLElement>(null);
   const item = run.data;
+  const versionLabel = item?.operationPlan
+    ? `方案版本 v${item.operationPlan.version}`
+    : `图版本 v${item?.version}`;
   const definition = item?.definition;
   const nodeDefinitions = useMemo(
     () => new Map(definition?.nodes.map((node) => [node.id, node])),
@@ -581,7 +585,12 @@ export function ExecutionGraphRunDetails({
             <ArrowLeft size={15} aria-hidden="true" />{' '}
             {taskCenter ? '返回任务中心' : '返回运行记录'}
           </a>
-          {taskCenter && item && (
+          {taskCenter && item?.operationPlan && (
+            <a className="button secondary small" href="#/operations/plans">
+              查看运维方案
+            </a>
+          )}
+          {taskCenter && item && !item.operationPlan && (
             <a
               className="button secondary small"
               href={
@@ -621,7 +630,7 @@ export function ExecutionGraphRunDetails({
                   <Status value={item.status} />
                 </div>
                 <small>
-                  图版本 v{item.version} · {formatTime(item.createdAt)}
+                  {versionLabel} · {formatTime(item.createdAt)}
                 </small>
               </div>
               {returnLink && delivery && (
@@ -873,9 +882,10 @@ export function ExecutionGraphRunDetails({
                             scope={scope}
                             version={item.version}
                             nodeHref={nodeHref}
-                            canRepair={canCancel}
+                            canRepair={canCancel && !item.operationPlan}
                             canReplan={
                               canCancel &&
+                              !item.operationPlan &&
                               failedRunStatus(item.status) &&
                               item.status !== 'NEEDS_ATTENTION' &&
                               releaseChecks.length === 0
@@ -1172,7 +1182,7 @@ export function ExecutionGraphRunDetails({
           }
           detail={
             <p>
-              {item.flowName} · 图版本 v{item.version}
+              {item.flowName} · {versionLabel}
             </p>
           }
           label="确认取消运行"

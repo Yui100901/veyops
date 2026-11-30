@@ -38,4 +38,11 @@ export class OperationPlansController {
   ) {
     return this.plans.run(id, input, req.user.id);
   }
+  @Post(':id/preview') @Roles('ADMIN', 'OPERATOR') preview(
+    @Param('id') id: string,
+    @Body() input: RunPlanDto,
+    @Req() req: { user: { id: string } },
+  ) {
+    return this.plans.preview(id, input, req.user.id);
+  }
 }

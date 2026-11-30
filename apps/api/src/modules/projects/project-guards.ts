@@ -2,7 +2,16 @@ import { NotFoundException } from '@nestjs/common';
 import type { Kysely, Transaction } from 'kysely';
 import type { Database } from '../../core/database/schema';
 
-export async function requireProject(db: Kysely<Database>, id: string) {
+export const operationProjectId = '00000000-0000-4f70-8000-000000000001';
+export const operationProjectSlug = 'veyops-operation-system';
+
+export async function requireProject(
+  db: Kysely<Database>,
+  id: string,
+  allowOperationContext = false,
+) {
+  if (id === operationProjectId && !allowOperationContext)
+    throw new NotFoundException('项目不存在');
   const project = await db
     .selectFrom('projects')
     .select('id')

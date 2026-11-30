@@ -365,7 +365,9 @@ test('versioned batch operations validate parameters, preserve snapshots and sto
       .expect(201);
     assert.equal(suggestion.body.data.kind, 'DRAFT');
     assert.deepEqual(
-      suggestion.body.data.draft.chain.edges.flatMap(({ when }: { when?: string }) => when ?? []),
+      suggestion.body.data.draft.canvas.nodes
+        .find(({ type }: { type: string }) => type === 'CONDITION')
+        .branch.cases.map(({ value }: { value: string }) => value),
       ['apt-get', 'dnf'],
     );
     assert.match(assistantRequests[1]!, /"packageManager":"dnf"/);

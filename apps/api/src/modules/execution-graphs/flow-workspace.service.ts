@@ -18,6 +18,7 @@ import { executionVariableName } from '../../infrastructure/execution-variables'
 import { SshService, type SshOptions, type SshTarget } from '../../infrastructure/ssh/ssh.service';
 import { artifactPathDigest, linuxArtifactDigest } from '../artifacts/artifact-physical-paths';
 import { BuildCommandError, BuildsService, enterSourceDirectory } from '../builds/builds.service';
+import { readOperationFacts } from '../operation-plans/operation-chain';
 import { normalizeRelativePath, shellQuote as q } from '../pipelines/pipeline.validation';
 import {
   RepositoryMetadataService,
@@ -130,6 +131,10 @@ export class FlowWorkspaceService {
     private readonly repositories: RepositoryMetadataService,
     private readonly processes: ProcessRunnerService,
   ) {}
+
+  readTargetFacts(target: SshTarget) {
+    return readOperationFacts(this.ssh, target);
+  }
 
   /** The caller serializes this run's tasks and records the first verified path. */
   async open(

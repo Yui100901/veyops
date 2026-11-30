@@ -3,12 +3,18 @@ import { test } from 'node:test';
 import { MultiTargetExecutor } from '../infrastructure/ssh/multi-target.executor';
 import type { SshOptions, SshService, SshTarget } from '../infrastructure/ssh/ssh.service';
 import { draftOperationActions } from '../modules/ai/ai-operation-plan-assistant';
+import { compileCanvas } from '../modules/execution-graphs/execution-graph-canvas';
+import { flowSelection } from '../modules/execution-graphs/graph-run-lifecycle';
 import {
   legacyOperationChain,
   operationFactsProbe,
   resolveOperationChain,
   validateOperationChain,
 } from '../modules/operation-plans/operation-chain';
+import {
+  operationPlanCanvas,
+  unmatchedOperationCommand,
+} from '../modules/operation-plans/operation-plan-canvas';
 import type { TaskExecutionContext, TaskStatus } from '../modules/tasks/tasks.types';
 
 const targets = [
@@ -84,6 +90,49 @@ test('AI install recipes require grounded branches and safe package identifiers'
     ['apt-get', 'dnf'],
   );
   assert.throws(() => resolveOperationChain(chain, { PACKAGE_MANAGER: 'apk' }), /没有匹配分支/);
+});
+
+test('canonical project compiler and branch selector interpret migrated operation plans', () => {
+  const canvas = operationPlanCanvas({
+    chain: draftOperationActions(actions, targets),
+    parameters: [{ name: 'SERVICE_NAME', type: 'STRING', defaultValue: 'nginx' }],
+  });
+  const {
+    flows: [flow],
+  } = compileCanvas(canvas, true);
+  assert.ok(flow);
+  assert.deepEqual(flow.nodes.find(({ type }) => type === 'START')?.start?.variables, [
+    { key: 'OP_PARAM_SERVICE_NAME', value: 'nginx', allowOverride: true },
+  ]);
+  assert.ok(
+    flow.nodes
+      .find(({ id }) => id === 'read-0')
+      ?.shell?.command?.startsWith(
+        'export VEYOPS_PARAM_SERVICE_NAME="${OP_PARAM_SERVICE_NAME:-}"\n',
+      ),
+  );
+  const route = (manager: string) => {
+    const selection = flowSelection(
+      flow,
+      {},
+      { context: {}, targetFacts: { PACKAGE_MANAGER: manager } },
+    );
+    return selection.ordered.filter(
+      ({ id, type }) => type === 'SHELL' && selection.selected.has(id),
+    );
+  };
+  assert.deepEqual(
+    route('apt-get').map(({ id }) => id),
+    ['read-0', 'install-1-apt-get', 'read-2'],
+  );
+  assert.deepEqual(
+    route('dnf').map(({ id }) => id),
+    ['read-0', 'install-1-dnf', 'read-2'],
+  );
+  assert.equal(route('apk').at(-1)?.shell?.command, unmatchedOperationCommand);
+  const branch = canvas.nodes.find(({ type }) => type === 'CONDITION')!;
+  branch.branch!.parameterKey = 'OP_PARAM_SERVICE_NAME';
+  assert.throws(() => compileCanvas(canvas, true), /只能选择一种比较来源/);
 });
 
 test('operation worker executes only the selected branch on each server and isolates an unmatched target', async () => {

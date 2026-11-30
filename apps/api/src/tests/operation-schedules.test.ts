@@ -240,6 +240,88 @@ async function verifySchedules(databaseUrl?: string) {
     assert.match((await history(interval.id))[0].reason, /目标/);
     await disable(interval.id);
 
+    const graphPlan = await create('/operation-plans', {
+      name: 'Fixture shared execution graph',
+      entryStartId: 'scheduled-start',
+      canvas: {
+        model: 'FLOW_V2',
+        nodes: [
+          { id: 'scheduled-start', type: 'START', name: 'Scheduled execution' },
+          {
+            id: 'scheduled-shell',
+            type: 'FUNCTION',
+            operation: 'SHELL',
+            name: 'Observe host',
+            shell: { command: 'printf "scheduled"' },
+          },
+          { id: 'scheduled-end', type: 'END', name: 'Finished', finish: { saveWorkspace: false } },
+        ],
+        edges: [
+          { from: 'scheduled-start', to: 'scheduled-shell' },
+          { from: 'scheduled-shell', to: 'scheduled-end' },
+        ],
+        endpoints: [{ startId: 'scheduled-start', endId: 'scheduled-end' }],
+        templates: [],
+      },
+    });
+    const scheduledGraph = await save(
+      {
+        ...body,
+        name: 'Shared graph approval',
+        sourceId: graphPlan.id,
+        target: { serverIds: [serverA.id, serverB.id] },
+        timing: { type: 'ONCE', runAt: Date.now() + 25_000, timeZone: 'UTC' },
+        parameters: {},
+        requireConfirmation: true,
+      },
+      operator,
+    );
+    await schedule.tick(scheduledGraph.nextRunAt);
+    const [pendingGraph] = await history(scheduledGraph.id);
+    assert.equal(pendingGraph.status, 'AWAITING_CONFIRMATION');
+    assert.deepEqual(pendingGraph.graphRuns, []);
+    const graphApprovalPath =
+      root + '/' + scheduledGraph.id + '/runs/' + pendingGraph.id + '/approve';
+    const acceptedGraph = await create(graphApprovalPath, { confirmed: true });
+    assert.equal(acceptedGraph.taskId, null);
+    assert.equal(acceptedGraph.graphRunIds.length, 2);
+    const [graphOccurrence] = await history(scheduledGraph.id);
+    assert.equal(graphOccurrence.status, 'QUEUED');
+    assert.equal(graphOccurrence.taskId, null);
+    assert.deepEqual(
+      graphOccurrence.graphRuns.map(({ id }: { id: string }) => id).sort(),
+      acceptedGraph.graphRunIds.sort(),
+    );
+    assert.deepEqual(
+      graphOccurrence.graphRuns.map(({ serverId }: { serverId: string }) => serverId).sort(),
+      [serverA.id, serverB.id].sort(),
+    );
+    const [planVersion] = (
+      await api.get(base + '/operation-plans/' + graphPlan.id + '/versions').expect(200)
+    ).body.data;
+    const linkedGraph = await db
+      .selectFrom('execution_flow_runs as run')
+      .innerJoin('execution_graph_versions as version', (join) =>
+        join
+          .onRef('version.graph_id', '=', 'run.graph_id')
+          .onRef('version.version', '=', 'run.version'),
+      )
+      .select(['run.created_by', 'run.flow_id', 'version.operation_plan_version_id'])
+      .where('run.operation_schedule_run_id', '=', pendingGraph.id)
+      .execute();
+    assert.deepEqual(
+      linkedGraph,
+      Array.from({ length: 2 }, () => ({
+        created_by: user.id,
+        flow_id: 'scheduled-start',
+        operation_plan_version_id: planVersion.id,
+      })),
+    );
+    await api
+      .post(base + graphApprovalPath)
+      .send({ confirmed: true })
+      .expect(409);
+
     const guarded = await save(
       {
         ...body,

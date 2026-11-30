@@ -45,7 +45,7 @@ import { ServersService } from '../servers/servers.service';
 import { SystemSettingsService } from '../system/system-settings.service';
 import { redactTaskLog } from '../tasks/task-log.service';
 import type { CreateTaskInput, TaskExecutionContext, TaskRecord } from '../tasks/tasks.types';
-import type { GraphFlow, GraphNode } from './execution-graph-definition';
+import type { GraphFlow, GraphNode, GraphTargetFact } from './execution-graph-definition';
 import {
   assertAutomaticTargets,
   assertGraphAutomation,
@@ -127,6 +127,7 @@ type FixedRelease = {
 
 export type SimplifiedRunPlan = {
   placement: FlowWorkspacePlacement;
+  targetFacts?: Partial<Record<GraphTargetFact, string>>;
   serviceId?: string;
   buildSelection?: DeploymentSelection;
   sources: (FlowCheckout & { id: string })[];
@@ -213,6 +214,10 @@ export class SimplifiedFlowRunService {
     private readonly physical: ArtifactPhysicalService,
     private readonly pipelines: PipelinesService,
   ) {}
+
+  readTargetFacts(target: Extract<FlowWorkspacePlacement, { location: 'TARGET' }>['target']) {
+    return this.workspaces.readTargetFacts(target);
+  }
 
   async plan(
     projectId: string,

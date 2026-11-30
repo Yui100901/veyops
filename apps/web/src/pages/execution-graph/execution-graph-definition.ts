@@ -257,6 +257,8 @@ export type GraphEnvironmentSet =
 
 export type GraphEnvironmentSetSummary = { id: string; name: string; revision: number };
 
+type GraphComparisonSource = { parameterKey?: string; targetFact?: 'OS' | 'PACKAGE_MANAGER' };
+
 export interface GraphNode {
   id: string;
   type: keyof typeof graphNodeLabels;
@@ -295,9 +297,9 @@ export interface GraphNode {
   outputs?: GraphField[];
   moduleId?: string;
   moduleVersion?: number;
-  condition?: { key: 'input' | 'commitSha'; value: string; parameterKey?: string };
-  branch?: { cases: { id: string; value: string; label?: string }[]; parameterKey?: string };
-  switch?: { key: 'input' | 'commitSha'; cases: string[]; parameterKey?: string };
+  condition?: GraphComparisonSource & { key?: 'input' | 'commitSha'; value: string };
+  branch?: GraphComparisonSource & { cases: { id: string; value: string; label?: string }[] };
+  switch?: GraphComparisonSource & { key?: 'input' | 'commitSha'; cases: string[] };
   delaySeconds?: number;
   approval?: { timeoutSeconds?: number; releaseNodeId?: string; buildNodeId?: string };
   healthCheck?: { command?: string; timeoutSeconds?: number; requireHealthy?: boolean };

@@ -805,6 +805,7 @@ export interface Database {
   };
   execution_graph_versions: {
     retired_at: Generated<number | null>;
+    operation_plan_version_id: Generated<string | null>;
     id: string;
     graph_id: string;
     version: number;
@@ -815,6 +816,7 @@ export interface Database {
   };
   execution_flow_runs: {
     id: string;
+    operation_schedule_run_id: Generated<string | null>;
     graph_id: string;
     project_id: string;
     version: number;

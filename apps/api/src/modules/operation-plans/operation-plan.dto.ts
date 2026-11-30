@@ -9,6 +9,7 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  IsUUID,
   Length,
   Matches,
   Max,
@@ -19,6 +20,7 @@ import {
 import { ExecutionOptionsDto } from '../command-center/command.dto';
 import { CommandParameterDto } from '../command-center/command-parameters';
 import type { OperationChain, OperationChainEdge, OperationChainNode } from './operation-chain';
+import { GraphCanvas } from '../execution-graphs/execution-graph-definition';
 
 export class PlanStepDto {
   @IsString() @Length(1, 120) name!: string;
@@ -73,6 +75,13 @@ export class CreatePlanDto {
   @IsOptional() @IsString() @Length(0, 2000) description = '';
   @IsOptional() @IsString() @Length(0, 100) category = 'CUSTOM';
   @IsOptional() @IsString() @Length(0, 200) osRequirements?: string;
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsObject()
+  @ValidateNested()
+  @Type(() => GraphCanvas)
+  canvas?: GraphCanvas;
+  @IsOptional() @IsUUID() projectId?: string;
+  @IsOptional() @Matches(/^[a-zA-Z0-9_-]{1,64}$/) entryStartId?: string;
   @IsOptional()
   @IsObject()
   @ValidateNested()
@@ -107,4 +116,6 @@ export class CreatePlanDto {
 export class RunPlanDto extends ExecutionOptionsDto {
   @IsOptional() @IsInt() @Min(1) version?: number;
   @IsOptional() @IsObject() parameters?: Record<string, unknown>;
+  @IsOptional() @Matches(/^[a-zA-Z0-9_-]{1,96}$/) idempotencyKey?: string;
+  @IsOptional() @Matches(/^[a-f0-9]{64}$/) expectedConfigurationHash?: string;
 }

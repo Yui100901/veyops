@@ -182,56 +182,66 @@ async function configuredReferences(
           ),
         );
     }
-    const [projectVariables, environmentVariables, serviceVariables, environmentSetVariables] = await Promise.all([
-      db
-        .selectFrom('project_variables')
-        .select(['id', 'key', 'credential_id'])
-        .where('project_id', '=', projectId)
-        .where('credential_id', 'is not', null)
-        .orderBy('id')
-        .execute(),
-      db
-        .selectFrom('environment_variables as variable')
-        .innerJoin('environments as environment', 'environment.id', 'variable.environment_id')
-        .select([
-          'variable.id',
-          'variable.key',
-          'variable.credential_id',
-          'variable.environment_id as environmentId',
-          'environment.archived_at',
-        ])
-        .where('environment.project_id', '=', projectId)
-        .where('variable.credential_id', 'is not', null)
-        .orderBy('variable.id')
-        .execute(),
-      db
-        .selectFrom('service_environment_variables as variable')
-        .innerJoin('services as service', 'service.id', 'variable.service_id')
-        .innerJoin('environments as environment', 'environment.id', 'variable.environment_id')
-        .select([
-          'variable.id',
-          'variable.key',
-          'variable.credential_id',
-          'variable.service_id as serviceId',
-          'variable.environment_id as environmentId',
-          'service.archived_at',
-          'environment.archived_at as environmentArchived',
-        ])
-        .where('service.project_id', '=', projectId)
-        .where('environment.project_id', '=', projectId)
-        .where('variable.credential_id', 'is not', null)
-        .orderBy('variable.id')
-        .execute(),
-      db
-        .selectFrom('project_environment_set_variables as variable')
-        .innerJoin('project_environment_sets as env_set', 'env_set.id', 'variable.environment_set_id')
-        .select(['variable.id', 'variable.key', 'variable.credential_id', 'env_set.archived_at'])
-        .where('env_set.project_id', '=', projectId)
-        .where('variable.credential_id', 'is not', null)
-        .orderBy('variable.id')
-        .execute(),
-    ]);
-    for (const row of [...projectVariables, ...environmentVariables, ...serviceVariables, ...environmentSetVariables]) {
+    const [projectVariables, environmentVariables, serviceVariables, environmentSetVariables] =
+      await Promise.all([
+        db
+          .selectFrom('project_variables')
+          .select(['id', 'key', 'credential_id'])
+          .where('project_id', '=', projectId)
+          .where('credential_id', 'is not', null)
+          .orderBy('id')
+          .execute(),
+        db
+          .selectFrom('environment_variables as variable')
+          .innerJoin('environments as environment', 'environment.id', 'variable.environment_id')
+          .select([
+            'variable.id',
+            'variable.key',
+            'variable.credential_id',
+            'variable.environment_id as environmentId',
+            'environment.archived_at',
+          ])
+          .where('environment.project_id', '=', projectId)
+          .where('variable.credential_id', 'is not', null)
+          .orderBy('variable.id')
+          .execute(),
+        db
+          .selectFrom('service_environment_variables as variable')
+          .innerJoin('services as service', 'service.id', 'variable.service_id')
+          .innerJoin('environments as environment', 'environment.id', 'variable.environment_id')
+          .select([
+            'variable.id',
+            'variable.key',
+            'variable.credential_id',
+            'variable.service_id as serviceId',
+            'variable.environment_id as environmentId',
+            'service.archived_at',
+            'environment.archived_at as environmentArchived',
+          ])
+          .where('service.project_id', '=', projectId)
+          .where('environment.project_id', '=', projectId)
+          .where('variable.credential_id', 'is not', null)
+          .orderBy('variable.id')
+          .execute(),
+        db
+          .selectFrom('project_environment_set_variables as variable')
+          .innerJoin(
+            'project_environment_sets as env_set',
+            'env_set.id',
+            'variable.environment_set_id',
+          )
+          .select(['variable.id', 'variable.key', 'variable.credential_id', 'env_set.archived_at'])
+          .where('env_set.project_id', '=', projectId)
+          .where('variable.credential_id', 'is not', null)
+          .orderBy('variable.id')
+          .execute(),
+      ]);
+    for (const row of [
+      ...projectVariables,
+      ...environmentVariables,
+      ...serviceVariables,
+      ...environmentSetVariables,
+    ]) {
       const state = stateOf(
         'archived_at' in row ? row.archived_at : null,
         'environmentArchived' in row ? row.environmentArchived : null,
@@ -281,16 +291,32 @@ async function graphAndRunReferences(
       }),
     );
   const published = await db
-    .selectFrom('execution_graph_versions')
-    .select(['id', 'version', 'definition_json', 'retired_at'])
-    .where('graph_id', '=', graph.id)
-    .orderBy('version', 'desc')
+    .selectFrom('execution_graph_versions as version')
+    .leftJoin(
+      'operation_plan_versions as operation',
+      'operation.id',
+      'version.operation_plan_version_id',
+    )
+    .leftJoin('operation_plans as plan', 'plan.id', 'operation.plan_id')
+    .select([
+      'version.id',
+      'version.version',
+      'version.definition_json',
+      'version.retired_at',
+      'version.operation_plan_version_id',
+      'plan.enabled',
+    ])
+    .where('version.graph_id', '=', graph.id)
+    .orderBy('version.version', 'desc')
     .execute();
   const definitions = new Map(
     published.map((row) => [row.version, JSON.parse(row.definition_json) as GraphDefinition]),
   );
   for (const row of published) {
-    const state = archived || row.retired_at !== null ? 'HISTORY' : 'RUNNABLE';
+    const state =
+      archived || row.retired_at !== null || (row.operation_plan_version_id && row.enabled !== 1)
+        ? 'HISTORY'
+        : 'RUNNABLE';
     if (includes(options, state))
       result.push(
         ...graphResourceReferences(definitions.get(row.version)!, {
@@ -669,13 +695,14 @@ export async function targetProjectReferences(
   resourceType: 'SERVER' | 'SERVER_GROUP',
   resourceId: string,
 ) {
-  const projects = await db.selectFrom('projects')
+  const projects = await db
+    .selectFrom('projects')
     .select(['id', 'name', 'slug'])
     .where('deleted_at', 'is', null)
     .orderBy('name')
     .orderBy('id')
     .execute();
-  const result: (typeof projects[number] & { references: ProjectResourceReference[] })[] = [];
+  const result: ((typeof projects)[number] & { references: ProjectResourceReference[] })[] = [];
   for (const project of projects) {
     const references = await projectResourceReferences(db, project.id, {
       resourceType,

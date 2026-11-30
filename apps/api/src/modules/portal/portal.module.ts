@@ -16,6 +16,7 @@ import {
   serviceDeliveryStatus,
 } from '../deployments/service-delivery-status';
 import { projectAddressDto, projectAddressLinks } from '../projects/project-card-data';
+import { operationProjectId } from '../projects/project-guards';
 
 class PortalQuery {
   @IsOptional() @IsString() @MaxLength(160) q?: string;
@@ -34,6 +35,7 @@ export class PortalService {
     const active = db
       .selectFrom('projects')
       .where('deleted_at', 'is', null)
+      .where('id', '!=', operationProjectId)
       .$if(Boolean(filters.projectId), (query) => query.where('id', '=', filters.projectId!));
     const inScope = active.select('id');
     const [projectRows, serviceRows, addresses] = await Promise.all([

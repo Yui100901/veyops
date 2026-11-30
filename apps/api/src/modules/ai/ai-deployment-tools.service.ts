@@ -226,7 +226,7 @@ export class AiDeploymentToolsService {
       planVersionId: version.id,
       targetHash: preview.targetHash,
       summary: template.description,
-      steps: [...version.preChecks, ...version.steps, ...version.postChecks].map(
+      steps: [...(version.preChecks ?? []), ...(version.steps ?? []), ...(version.postChecks ?? [])].map(
         ({ name, command, timeout }) => ({ name, command, timeout }),
       ),
     };
@@ -270,7 +270,7 @@ export class AiDeploymentToolsService {
           `目标 ${report.name} 已具备所选组件，请重新选择需要初始化的目标`,
         );
     }
-    return this.plans.run(
+    return this.plans.runProtected(
       plan.planId,
       {
         serverIds,

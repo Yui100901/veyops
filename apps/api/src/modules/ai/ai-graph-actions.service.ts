@@ -95,6 +95,7 @@ export class AiGraphActionsService {
       .where('graph.project_id', '=', projectId)
       .where('project.deleted_at', 'is', null)
       .where('version.retired_at', 'is', null)
+      .where('version.operation_plan_version_id', 'is', null)
       .$if(version !== undefined, (query) => query.where('version.version', '=', version!))
       .orderBy('version.version', 'desc')
       .executeTakeFirst();

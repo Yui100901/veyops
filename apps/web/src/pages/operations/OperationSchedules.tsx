@@ -30,6 +30,7 @@ import {
   TargetOptions,
 } from './BatchTargets';
 import type { ExecutionOptions, TargetSelection } from './BatchTargets';
+import { executionFlowTaskPath } from '../execution-graph/graph-workbench-context';
 
 const endpoint = '/operation-schedules';
 type ScheduleKind = 'COMMAND_TEMPLATE' | 'OPERATION_PLAN';
@@ -60,6 +61,7 @@ interface ScheduleRun {
   triggeredAt: number | null;
   status: string;
   taskId: string | null;
+  graphRuns?: { id: string; projectId: string; serverId: string | null; status: string }[];
   reason: string | null;
   confirmationExpiresAt: number | null;
   missedUntil: number | null;
@@ -695,6 +697,16 @@ function ScheduleHistory({
                         查看任务
                       </a>
                     )}
+                    {run.graphRuns?.map(({ id, projectId, serverId, status }) => (
+                      <a
+                        className="text-link"
+                        key={id}
+                        href={'#' + executionFlowTaskPath(projectId, id)}
+                      >
+                        {serverNames.get(serverId ?? '') ?? '查看执行流'} ·{' '}
+                        <RunStatus value={status} />
+                      </a>
+                    ))}
                     {run.status === 'AWAITING_CONFIRMATION' && canEdit && (
                       <button
                         className="button secondary small"

@@ -4,8 +4,7 @@ import { SshExecutionError, SshService, type SshTarget } from './ssh.service';
 import { TaskExecutionContext, TaskRecord, TaskStatus } from '../../modules/tasks/tasks.types';
 import { InteractiveCommandInputs } from './interactive-command-inputs';
 import {
-  operationFactsProbe,
-  parseOperationFacts,
+  readOperationFacts,
   resolveOperationChain,
 } from '../../modules/operation-plans/operation-chain';
 
@@ -30,23 +29,11 @@ export class MultiTargetExecutor {
         let steps = task.payload.steps;
         if (operationChain) {
           try {
-            let output = '';
             const needsFacts = operationChain.nodes.some(({ type }) => type === 'CONDITION');
-            if (needsFacts) {
-              const result = await this.ssh.execute(target, operationFactsProbe, {
-                timeout: Math.min(15, timeout),
-                signal,
-                onData: (text, stream) => {
-                  if (stream === 'stdout' && output.length < 4096)
-                    output += text.slice(0, 4096 - output.length);
-                },
-              });
-              if (result.exitCode !== 0) throw new Error('无法探查执行目标系统信息');
-            }
-            const route = resolveOperationChain(
-              operationChain,
-              needsFacts ? parseOperationFacts(output) : {},
-            );
+            const facts = needsFacts
+              ? await readOperationFacts(this.ssh, target, Math.min(15, timeout), signal)
+              : {};
+            const route = resolveOperationChain(operationChain, facts);
             steps = route.steps;
             for (const branch of route.branches) context.log(`${branch}\n`, target.id);
           } catch (caught) {

@@ -9,7 +9,7 @@ import type { Kysely, Selectable, Transaction } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
 import type { Database } from '../../core/database/schema';
 import { AuditService } from '../audit/audit.service';
-import { lockProjectGraph, requireProject } from '../projects/project-guards';
+import { lockProjectGraph, operationProjectId, requireProject } from '../projects/project-guards';
 import { graphResourceReferences } from '../projects/project-resource-references';
 import { unavailableReference } from '../projects/project-resource-protection';
 import { canvasIssues, compileCanvas, withDraftCanvas } from './execution-graph-canvas';
@@ -111,6 +111,7 @@ export class ExecutionGraphsService {
   ) {}
 
   private async graph(projectId: string, db = this.database.db) {
+    if (projectId === operationProjectId) throw new NotFoundException('项目执行图不存在');
     const row = await db
       .selectFrom('execution_graphs')
       .selectAll()
@@ -398,6 +399,7 @@ export class ExecutionGraphsService {
         'retired_at as retiredAt',
       ])
       .where('graph_id', '=', graph.id)
+      .where('operation_plan_version_id', 'is', null)
       .orderBy('version', 'desc')
       .execute();
   }
@@ -484,6 +486,7 @@ export class ExecutionGraphsService {
       .selectAll()
       .where('graph_id', '=', graphId)
       .where('version', '=', version)
+      .where('operation_plan_version_id', 'is', null)
       .executeTakeFirst();
     if (!row) throw new NotFoundException('执行图发布版本不存在');
     return row;

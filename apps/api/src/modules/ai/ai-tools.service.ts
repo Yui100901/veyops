@@ -18,6 +18,7 @@ import { AiSourceChangeService } from './ai-source-change.service';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { aiWriteActions } from './ai.dto';
 import { OperationPlansService } from '../operation-plans/operation-plans.service';
+import { operationPlanCanvas } from '../operation-plans/operation-plan-canvas';
 import { assertAiPipelineScope, pinAiContextField, type ResolvedAiContext } from './ai-context';
 import type { PipelineDefinition } from '../pipelines/pipeline.types';
 import { pipelineSourceRepositories } from '../pipelines/pipeline-node-config';
@@ -692,20 +693,23 @@ export class AiToolsService {
             ? versions[0]
             : versions.find(({ version }) => version === context.input.version);
         if (!plan) throw new BadRequestException('运维方案版本不存在');
+        const canvas = operationPlanCanvas(plan);
         return {
           name: plan.name,
           version: plan.version,
           category: plan.category,
-          steps: plan.steps.map(({ name, timeout }) => ({ name, timeout })),
-          chain: {
-            nodes: plan.chain.nodes.map(({ id, type, name, timeout, fact }) => ({
-              id,
-              type,
-              name,
-              timeout,
-              fact,
-            })),
-            edges: plan.chain.edges,
+          canvas: {
+            nodes: canvas.nodes.map(
+              ({ id, type, operation, name, shell, branch, condition, switch: match }) => ({
+                id,
+                type,
+                operation,
+                name,
+                timeout: shell?.timeout,
+                fact: branch?.targetFact ?? condition?.targetFact ?? match?.targetFact,
+              }),
+            ),
+            edges: canvas.edges,
           },
         };
       }

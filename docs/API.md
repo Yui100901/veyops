@@ -344,34 +344,38 @@ Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑�
 
 ## 运维方案
 
-`GET /operation-plans` 查询方案，`POST /operation-plans` 创建，`PATCH /operation-plans/:id` 保存新版本，`DELETE /operation-plans/:id` 归档。`GET /operation-plans/:id/versions` 查询历史版本，`POST /operation-plans/:id/run` 执行指定版本。
+`GET /operation-plans` 查询方案，`POST /operation-plans` 创建，`PATCH /operation-plans/:id` 保存新版本，`DELETE /operation-plans/:id` 归档。`GET /operation-plans/:id/versions` 查询历史版本。运维方案与项目执行图共用 `FLOW_V2` 画布、编译和执行引擎。可选的 `projectId` 为仓库、变量集、服务和产物提供项目上下文。
 
-创建与更新：
+创建或更新一个独立的检查方案。
 
 ```json
 {
   "name": "只读检查",
   "description": "检查系统版本",
   "category": "CUSTOM",
-  "chain": {
+  "entryStartId": "start",
+  "canvas": {
+    "model": "FLOW_V2",
     "nodes": [
-      { "id": "start", "type": "START", "name": "开始", "x": 32, "y": 48 },
-      { "id": "inspect", "type": "COMMAND", "name": "系统信息", "x": 270, "y": 48, "command": "uname -srm", "timeout": 30 },
-      { "id": "end", "type": "END", "name": "结束", "x": 508, "y": 48 }
+      { "id": "start", "type": "START", "name": "检查系统" },
+      { "id": "inspect", "type": "FUNCTION", "operation": "SHELL", "name": "系统信息", "shell": { "command": "uname -srm", "timeout": 30 } },
+      { "id": "end", "type": "END", "name": "结束", "finish": { "saveWorkspace": false } }
     ],
     "edges": [
       { "from": "start", "to": "inspect" },
       { "from": "inspect", "to": "end" }
-    ]
+    ],
+    "endpoints": [{ "startId": "start", "endId": "end" }],
+    "templates": []
   }
 }
 ```
 
-每次更新创建新版本。执行链包含一个 `START`、至少一个 `COMMAND` 和至少一个 `END`。条件节点使用 `CONDITION` 和 `fact`（`PACKAGE_MANAGER` 或 `OS`）。条件出线可通过 `when` 指定匹配值，例如 `apt-get`、`dnf` 或 `ubuntu`，省略 `when` 表示默认分支。运行时每台服务器根据实测结果选择分支，缺少匹配分支的目标会失败。连线必须从开始可达并通向结束，执行链不能有循环。
+每次更新创建新版本。画布有多个开始节点时，`entryStartId` 指定该方案运行的入口。条件节点以 `branch.targetFact` 读取 `PACKAGE_MANAGER` 或 `OS`，用 `branch.cases` 定义匹配值。出线使用 `CASE:<id>` 或 `DEFAULT`。预览为每台目标采集事实，确定分支后随确认计划保存。
 
-现有版本中的 `preChecks`、`steps`、`postChecks` 会按原顺序转换成画布，旧版本和定时任务仍可按原版本运行。定义可以设置 `parameters`。参数包含 `name`、`type`，可设置 `required`、`defaultValue` 和 `description`。命令中可用 `"$VEYOPS_PARAM_NODE_VERSION"` 读取参数。
+旧 `chain` 和 `preChecks`、`steps`、`postChecks` 会在读取时转换为统一画布。已有版本和定时任务仍沿用其已确认的历史执行格式。保存为 `canvas` 后使用公共执行引擎，开始节点允许覆盖的变量通过 `parameters["var:<key>"]` 提交。旧参数在已迁移流程中仍可供原命令读取。
 
-从执行任务页引用方案时，先读取 `GET /operation-plans/:id/versions` 并选定版本，再向 `POST /commands/preview` 提交目标选择。核对执行链、参数及服务器后，通过 `POST /operation-plans/:id/run` 提交同一目标选择、固定版本和预览返回的哈希。
+先调用 `POST /commands/preview` 解析目标。用固定版本、运行参数和 `expectedTargetHash` 调用 `POST /operation-plans/:id/preview`，读取 `graph.targets` 和 `graph.configurationHash`。运行时向 `POST /operation-plans/:id/run` 传回同一参数、`confirmed:true`、`expectedConfigurationHash` 和 `idempotencyKey`。响应包含 `kind:"EXECUTION_GRAPH"`、`projectId` 和 `runs:[{runId,serverId}]`。每台服务器生成一条执行流记录。定时运维历史通过 `graphRuns` 返回同一次计划触发关联的执行流。
 
 ```json
 {

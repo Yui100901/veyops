@@ -33,8 +33,11 @@ export class OperationSchedulesController {
   @Get('time-zone') timeZone() {
     return { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone };
   }
-  @Post('preview') @Roles('ADMIN', 'OPERATOR') preview(@Body() input: PreviewOperationScheduleDto) {
-    return this.schedules.preview(input);
+  @Post('preview') @Roles('ADMIN', 'OPERATOR') preview(
+    @Body() input: PreviewOperationScheduleDto,
+    @Req() request: AuthRequest,
+  ) {
+    return this.schedules.preview(input, request.user);
   }
   @Post() @Roles('ADMIN', 'OPERATOR') create(
     @Body() input: SaveOperationScheduleDto,
