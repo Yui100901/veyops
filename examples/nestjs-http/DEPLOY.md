@@ -1,5 +1,7 @@
 # NestJS HTTP 服务部署
 
+> 本页的平台配置对应历史验收版本。当前执行流的配置见 [示例使用说明](../README.md#在当前版本中使用)。
+
 示例使用 NestJS 11 和 TypeScript。构建通过 npm 锁文件编译服务，在 `dist` 安装生产依赖，并禁用 npm 的可执行文件链接以便生成普通文件归档。部署后由 Node.js 直接启动 NestJS 服务，无需在目标机下载 npm 依赖。
 
 在测试仓库中将此示例提交到 `staging` 分支，选择该分支的完整 Commit SHA，在 VeyOps 中为 NestJS 服务配置 Staging 环境和隔离的 Linux 部署目标。可另建 `test` 分支与 Testing 环境，使用独立发布目录和端口。独立建仓时把本目录内容放到仓库根。

@@ -1,24 +1,37 @@
-# 执行流交付示例
+# 测试项目示例
 
-Go、Java、Rust、Python 示例使用各自语言的标准库，可在无需下载应用依赖的情况下生成可独立部署的文件产物。示例监听 `127.0.0.1`，默认端口为 `8080`，可通过 `PORT` 更改。`GET /healthz` 返回包含 `status` 和 `language` 的 JSON。
+这里保存可以单独建仓的测试项目源码。VeyOps 的启动、`npm run build` 和 `npm test` 使用 `apps/`。示例按需安装各自的依赖并生成 `dist/`。
 
-在项目执行图中为示例服务创建构建流，将示例目录设为构建配置的 `repoPath`，并选择分支或固定提交。下表的构建命令适用于 Linux，`outputPath` 相对于示例目录。然后为同一服务创建部署流，使用当前环境下最新可用产物或选择某次构建。平台在产物解包后的发布目录内执行启动命令。[执行流交付指南](../docs/执行流交付.md)
+| 目录                                         | 用途                                                                 |
+| -------------------------------------------- | -------------------------------------------------------------------- |
+| [go-http](go-http/DEPLOY.md)                 | 用 Go 构建 Linux 可执行文件，检查 HTTP 健康接口。                    |
+| [java-http](java-http/DEPLOY.md)             | 用 JDK 生成可运行的 JAR，验证构建机与运行机的 Java 环境。            |
+| [rust-http](rust-http/DEPLOY.md)             | 用 Rust 生成可执行文件，验证架构和本机链接环境。                     |
+| [python-http](python-http/DEPLOY.md)         | 用 Python 标准库生成可部署的 zipapp。                                |
+| [typescript-http](typescript-http/DEPLOY.md) | 用同一个项目验证 npm 和 pnpm、不同分支及环境配置。                   |
+| [react-static](react-static/DEPLOY.md)       | 用 Vite 构建静态站点并检查页面和资源。                               |
+| [nestjs-http](nestjs-http/DEPLOY.md)         | 构建 NestJS 服务并打包生产依赖，检查 HTTP 路由和进程。               |
+| [static-site](static-site/)                  | 用简单静态页验证目录产物，也可将页面打包为 Docker 镜像。             |
+| [docker-auth](docker-auth/DEPLOY.md)         | 用 Docker 和 Compose 验证带 TLS 鉴权的镜像仓库，以及按 Digest 交付。 |
 
-| 目录 | 构建环境 | `buildCommand` | `outputPath` | 启动命令 |
-| --- | --- | --- | --- | --- |
-| [`go-http`](go-http) | Go 1.18+ | `mkdir -p dist && GOMAXPROCS=2 CGO_ENABLED=0 go build -p 2 -trimpath -o dist/veyops-go .` | `dist/veyops-go` | `./veyops-go` |
-| [`java-http`](java-http) | JDK 17+ | `mkdir -p dist build/classes && javac --release 17 -d build/classes src/main/java/HealthServer.java && jar --create --file dist/veyops-java.jar --main-class HealthServer -C build/classes .` | `dist/veyops-java.jar` | `java -jar veyops-java.jar` |
-| [`rust-http`](rust-http) | Rust 1.58+，本机链接器 | `mkdir -p dist && rustc --edition=2021 -O src/main.rs -o dist/veyops-rust` | `dist/veyops-rust` | `./veyops-rust` |
-| [`python-http`](python-http) | Python 3.8+ | `mkdir -p dist && python3 -m zipapp app -o dist/veyops-python.pyz` | `dist/veyops-python.pyz` | `python3 veyops-python.pyz` |
+## 在当前版本中使用
 
-Go 和 Rust 产物需要匹配目标主机的操作系统与架构。Rust 还需要兼容目标主机的 C 运行库。Java 目标主机需要 Java 17+，Python 目标主机需要 Python 3.8+。Rust 示例也可以在本地执行 `cargo build --offline --locked --release`。
+1. 将一个示例放入测试 Git 仓库，在项目中登记仓库。开始节点选择 Git 版本和执行服务器。
+2. 在目标端运行构建命令。若登记的是整个 VeyOps 仓库，构建节点的工作目录为 `<仓库目录>/examples/<示例>`。单独建仓时填 `<仓库目录>`。仓库目录名称由克隆地址末段去掉 `.git` 得到。
+3. 在项目的「产物」页创建定义。文件和目录的相对路径从该次工作区根目录计算，例如 `<仓库目录>/examples/go-http/dist/veyops-go`。在结束节点选择该定义登记。
+4. 在部署流的开始节点引用产物。命令通过页面显示的 `VEYOPS_ARTIFACT_*` 变量读取产物路径或镜像名，再复制到持久目录、启动服务并检查健康。完整操作见 [执行流交付指南](../docs/执行流交付.md)。
 
-各语言的分支、环境、构建、启动与健康检查见 [Go](go-http/DEPLOY.md)、[Java](java-http/DEPLOY.md)、[Rust](rust-http/DEPLOY.md) 和 [Python](python-http/DEPLOY.md) 部署指南。
+以下构建命令在对应示例目录中执行。四个 HTTP 示例使用语言标准库，启动后默认监听 `127.0.0.1:8080`，可通过 `PORT` 更改。健康检查路径为 `/healthz`。
 
-启动命令会以前台进程运行。手工验证时，在另一个终端执行 `curl -fsS http://127.0.0.1:8080/healthz`，完成后停止示例进程。配置部署流时，可把启动交给已有的进程管理器，再将该 `curl` 命令用作健康检查。静态文件与 Docker Compose 示例见 [`static-site`](static-site)。
+| 示例   | Linux 构建命令                                                                                                                                                                                | 输出                     |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
+| Go     | `mkdir -p dist && GOMAXPROCS=2 CGO_ENABLED=0 go build -p 2 -trimpath -o dist/veyops-go .`                                                                                                     | `dist/veyops-go`         |
+| Java   | `mkdir -p dist build/classes && javac --release 17 -d build/classes src/main/java/HealthServer.java && jar --create --file dist/veyops-java.jar --main-class HealthServer -C build/classes .` | `dist/veyops-java.jar`   |
+| Rust   | `mkdir -p dist && rustc --edition=2021 -O src/main.rs -o dist/veyops-rust`                                                                                                                    | `dist/veyops-rust`       |
+| Python | `mkdir -p dist && python3 -m zipapp app -o dist/veyops-python.pyz`                                                                                                                            | `dist/veyops-python.pyz` |
 
-[`typescript-http`](typescript-http) 使用 npm 与 pnpm 的锁文件验证 Node.js 应用构建。`test` 分支部署到 Testing 环境的回环端口 `38781`，`staging` 分支部署到 Staging 环境的回环端口 `38782`。两个环境分别保存发布目录和进程状态。管理端构建、SFTP 分发、健康检查与清理命令见 [TypeScript 部署指南](typescript-http/DEPLOY.md)。
+各示例的 `DEPLOY.md` 记录验收时使用的命令和配置。文中的管理端构建、`outputPath`、受管发布等平台字段属于历史版本，当前配置以上述执行流指南为准。
 
-[React 静态站点](react-static/DEPLOY.md) 使用 Vite 构建静态 HTML、JavaScript 和 CSS，验收脚本检查实际发布的页面和资源。[NestJS 服务](nestjs-http/DEPLOY.md) 使用 TypeScript 编译并打包生产依赖，验收脚本检查 HTTP 路由和当前发布实例。两个项目均可独立建仓，支持管理端或目标端构建。
+## 历史验收资料
 
-[TLS 鉴权镜像发布示例](docker-auth/DEPLOY.md) 用于验证管理端和目标端构建镜像、鉴权推拉以及按 Digest 发布到 Compose。
+[refactor-stage0](refactor-stage0/README.md) 保存早期执行图的 YAML 配置和固定提交快照。`tools/acceptance/refactor-demo.cjs` 与 `tools/acceptance/p1-linux.sh` 仍按此路径读取它，用于复现对应版本的验收。该图使用旧发布契约，当前版本请从执行图模板建立测试链。

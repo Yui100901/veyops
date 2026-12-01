@@ -1,5 +1,7 @@
 # React 静态站点部署
 
+> 本页的平台配置对应历史验收版本。当前执行流的配置见 [示例使用说明](../README.md#在当前版本中使用)。
+
 示例使用 React 19 和 Vite 7，依赖版本由 `package-lock.json` 固定。Vite 生成的站点位于 `dist/public`，其余产物文件用于通过 VeyOps 启动静态服务器和验证发布。验收页面包含「VeyOps React 发布成功」，静态服务器监听回环地址。
 
 在测试仓库中将此示例提交到 `test` 分支，选择该分支的完整 Commit SHA，在 VeyOps 中为 React 服务配置 Testing 环境和隔离的 Linux 部署目标。可另建 `staging` 分支与 Staging 环境，使用独立发布目录和端口。独立建仓时把本目录内容放到仓库根。

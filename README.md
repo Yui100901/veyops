@@ -167,6 +167,11 @@ apps/api/src/
   tests/                 API、任务与 SSH 协议测试
 apps/web/src/            React 管理界面
 docs/                   需求梳理、API、验证与后续工作
+examples/               独立测试项目源码和历史验收配置
+tools/acceptance/       手动验收与历史版本复测脚本
+data/                   本地运行数据和验证文件（Git 忽略）
 ```
 
 API 与独立 Worker 使用同一套任务处理器。
+
+要测试多语言构建、前后端打包或镜像交付，可从 [测试项目示例](examples/README.md) 选择独立仓库素材。

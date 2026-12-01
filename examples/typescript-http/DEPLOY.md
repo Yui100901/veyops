@@ -1,5 +1,7 @@
 # TypeScript 服务部署
 
+> 本页的平台配置对应历史验收版本。当前执行流的配置见 [示例使用说明](../README.md#在当前版本中使用)。
+
 这个示例将 TypeScript 编译成 Node.js 服务。运行时使用 `node:http`，产物不依赖 `node_modules`。同一份源代码可放到 `test` 与 `staging` 两个分支，分别通过 npm 和 pnpm 构建，并在同一台目标机运行。
 
 ## 准备仓库和环境
