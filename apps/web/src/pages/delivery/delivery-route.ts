@@ -23,12 +23,14 @@ export type DeliveryScope = {
   taskId?: string | null;
   repositoryId?: string | null;
   artifactDefinitionId?: string | null;
+  artifactForm?: 'new' | 'edit';
   unclassified?: string | null;
   origin?: string | null;
   originQuery?: string | null;
 };
 
 export function readDeliveryScope(params: URLSearchParams): DeliveryScope {
+  const artifactForm = params.get('artifactForm');
   return {
     serviceId: params.get('serviceId'),
     environmentId: params.get('environmentId'),
@@ -44,6 +46,7 @@ export function readDeliveryScope(params: URLSearchParams): DeliveryScope {
     taskId: params.get('taskId'),
     repositoryId: params.get('repositoryId'),
     artifactDefinitionId: params.get('artifactDefinitionId'),
+    artifactForm: artifactForm === 'new' || artifactForm === 'edit' ? artifactForm : undefined,
     unclassified: params.get('unclassified') === 'true' ? 'true' : undefined,
     ...readWorkspaceOrigin(params),
   };

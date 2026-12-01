@@ -34,6 +34,12 @@
   font-weight: 600;
 }
 
+.artifact-definition-page-form {
+  padding: var(--form-gap) var(--surface-inset);
+  border: 0;
+  background: transparent;
+}
+
 .artifact-definition-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));

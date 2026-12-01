@@ -29,8 +29,161 @@
 }
 
 .artifact-detail-summary {
+  gap: 0.35rem 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.artifact-version-detail > .workbench-section-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: stretch;
   gap: 0.75rem;
-  margin-bottom: 0.8rem;
+}
+
+.artifact-version-detail > .workbench-section-body > :is(p, .error-banner) {
+  margin: 0;
+}
+
+.artifact-version-metadata {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.65rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius);
+  margin: 0;
+  padding: 0.65rem 0.75rem;
+}
+
+.artifact-version-metadata > div {
+  min-inline-size: 0;
+}
+
+.artifact-version-metadata dt {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.artifact-version-metadata dd {
+  margin: 0.2rem 0 0;
+  overflow-wrap: anywhere;
+}
+
+.artifact-version-ownership {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.5rem;
+}
+
+.artifact-version-sources {
+  grid-column: 1 / -1;
+}
+
+.artifact-version-sources .cell-detail {
+  max-width: none;
+  margin-block-start: 0.2rem;
+}
+
+.artifact-version-sources summary {
+  cursor: pointer;
+}
+
+.artifact-version-sources ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 0.4rem;
+  margin: 0.35rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.artifact-version-sources li {
+  min-inline-size: 0;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius);
+}
+
+.artifact-version-actions:empty {
+  display: none;
+}
+
+.artifact-version-disclosure {
+  min-inline-size: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius);
+}
+
+.artifact-version-disclosure > summary {
+  padding: 0.55rem 0.75rem;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.artifact-version-disclosure[open] > summary {
+  border-block-end: 1px solid var(--border);
+}
+
+.artifact-version-disclosure-body {
+  padding: 0.55rem 0.75rem;
+}
+
+.artifact-version-disclosure-body > :is(.field-note, .error-banner) {
+  margin: 0;
+}
+
+.artifact-version-disclosure-body > .loading {
+  padding: 0.35rem 0;
+}
+
+.artifact-version-flow-actions .button {
+  max-inline-size: 100%;
+  text-align: start;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.artifact-instance-count {
+  margin-inline-start: 0.4rem;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.artifact-version-table table {
+  min-inline-size: 38rem;
+  table-layout: fixed;
+}
+
+.artifact-version-table :is(th, td) {
+  padding: 0.5rem 0.75rem;
+}
+
+.artifact-version-table th:nth-child(1) {
+  width: 35%;
+}
+
+.artifact-version-table th:nth-child(2) {
+  width: 28%;
+}
+
+.artifact-version-table th:nth-child(3) {
+  width: 16%;
+}
+
+.artifact-version-table td {
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.artifact-version-table .artifact-instance-action-column {
+  text-align: end;
+}
+
+.artifact-version-table .cell-detail {
+  margin-block-start: 0.2rem;
+  overflow-wrap: anywhere;
 }
 
 .artifact-object-name {
@@ -42,7 +195,6 @@
   margin-top: 0.75rem;
 }
 
-.artifact-catalog-editor,
 .artifact-catalog-summary {
   padding: 0.65rem var(--surface-inset);
 }

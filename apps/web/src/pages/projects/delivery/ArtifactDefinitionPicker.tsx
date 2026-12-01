@@ -66,6 +66,7 @@ export function ArtifactDefinitionForm({
   kinds = artifactDefinitionKinds,
   defaultKind,
   composeOnly,
+  standalone = false,
   onSaved,
   onCancel,
 }: {
@@ -74,6 +75,7 @@ export function ArtifactDefinitionForm({
   kinds?: readonly ArtifactKind[];
   defaultKind?: ArtifactKind;
   composeOnly?: boolean;
+  standalone?: boolean;
   onSaved: (definition: ArtifactDefinition) => void;
   onCancel: () => void;
 }) {
@@ -153,8 +155,16 @@ export function ArtifactDefinitionForm({
   }
 
   return (
-    <fieldset className="artifact-definition-form" disabled={busy}>
-      <legend>{definition ? '编辑产物' : '新建产物'}</legend>
+    <fieldset
+      className={
+        standalone
+          ? 'artifact-definition-form artifact-definition-page-form'
+          : 'artifact-definition-form'
+      }
+      disabled={busy}
+      aria-label={standalone ? '产物配置' : undefined}
+    >
+      {!standalone && <legend>{definition ? '编辑产物' : '新建产物'}</legend>}
       <div className="artifact-definition-fields">
         <Field label="显示名称" required>
           <input

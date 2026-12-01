@@ -35,13 +35,13 @@ import {
 import type { EnvironmentSetSummary } from '../environments/ProjectEnvironmentSets';
 import { serverResourceHref } from '../../infrastructure/server-resource-route';
 import {
-  ArtifactDefinitionForm,
   artifactDefinitionAvailableForService,
   artifactDefinitionKinds,
   artifactDefinitionLabel,
   useProjectArtifactDefinitions,
   type ArtifactDefinition,
 } from './ArtifactDefinitionPicker';
+import { ProjectArtifactDefinitionPage } from './ProjectArtifactDefinitionPage';
 import './project-artifacts.css';
 
 interface ArtifactDetail {
@@ -104,46 +104,48 @@ function ArtifactReleaseChoices({
         })
       : [];
   return (
-    <details className="graph-field-card">
+    <details className="artifact-version-disclosure" open>
       <summary>使用此产物启动执行流</summary>
-      <ErrorBanner
-        error={graph.error || published.error}
-        retry={graph.error ? graph.reload : published.reload}
-      />
-      {graph.loading || published.loading ? (
-        <Loading />
-      ) : flows?.length ? (
-        <div className="row-actions">
-          {flows.map(({ flow, field, graphScope }) => (
-            <a
-              key={flow.id + ':' + field.id}
-              className="button secondary small"
-              href={
-                '#' +
-                graphWorkbenchPath(project.id, {
-                  ...graphScope,
-                  pane: 'run',
-                  start: flow.id,
-                  field: field.id,
-                  artifactId: artifact.artifactDefinitionId
-                    ? artifactInstanceId(artifact)
-                    : artifactId,
-                  artifactType,
-                  version: published.data?.version,
-                  deliveryTab: 'artifacts',
-                  recordId: artifactId,
-                })
-              }
-            >
-              {flow.name}
-              {field.id.startsWith('artifact:') && ' · ' + field.id.slice('artifact:'.length)}
-            </a>
-          ))}
-        </div>
-      ) : (
-        !graph.error &&
-        !published.error && <p className="mini-empty">暂无可以接收此产物的已发布执行流。</p>
-      )}
+      <div className="artifact-version-disclosure-body">
+        <ErrorBanner
+          error={graph.error || published.error}
+          retry={graph.error ? graph.reload : published.reload}
+        />
+        {graph.loading || published.loading ? (
+          <Loading />
+        ) : flows?.length ? (
+          <div className="row-actions artifact-version-flow-actions">
+            {flows.map(({ flow, field, graphScope }) => (
+              <a
+                key={flow.id + ':' + field.id}
+                className="button secondary small"
+                href={
+                  '#' +
+                  graphWorkbenchPath(project.id, {
+                    ...graphScope,
+                    pane: 'run',
+                    start: flow.id,
+                    field: field.id,
+                    artifactId: artifact.artifactDefinitionId
+                      ? artifactInstanceId(artifact)
+                      : artifactId,
+                    artifactType,
+                    version: published.data?.version,
+                    deliveryTab: 'artifacts',
+                    recordId: artifactId,
+                  })
+                }
+              >
+                {flow.name}
+                {field.id.startsWith('artifact:') && ' · ' + field.id.slice('artifact:'.length)}
+              </a>
+            ))}
+          </div>
+        ) : (
+          !graph.error &&
+          !published.error && <p className="field-note">暂无可以接收此产物的已发布执行流。</p>
+        )}
+      </div>
     </details>
   );
 }
@@ -301,7 +303,6 @@ function ProjectArtifactCatalog({
   scope: DeliveryScope;
 }) {
   const definitions = useProjectArtifactDefinitions(project.id);
-  const [editing, setEditing] = useState<ArtifactDefinition | 'new'>();
   const [policy, setPolicy] = useState(false);
   const canEdit = !project.archived && user.role !== 'VIEWER';
   const visible = (definitions.data ?? []).filter(
@@ -323,14 +324,12 @@ function ProjectArtifactCatalog({
       action={
         <div className="heading-actions">
           {canEdit && (
-            <button
-              type="button"
+            <a
               className="button primary small"
-              disabled={editing !== undefined}
-              onClick={() => setEditing('new')}
+              href={'#' + artifactPath(project.id, { ...scope, artifactForm: 'new' })}
             >
               <Plus size={15} aria-hidden="true" /> 新建产物
-            </button>
+            </a>
           )}
           {!project.archived && user.role === 'ADMIN' && (
             <button
@@ -345,17 +344,6 @@ function ProjectArtifactCatalog({
         </div>
       }
     >
-      {editing && (
-        <div className="artifact-catalog-editor">
-          <ArtifactDefinitionForm
-            key={editing === 'new' ? editing : editing.id}
-            project={project}
-            definition={editing === 'new' ? undefined : editing}
-            onSaved={() => setEditing(undefined)}
-            onCancel={() => setEditing(undefined)}
-          />
-        </div>
-      )}
       <form
         className="delivery-filters artifact-filters"
         onSubmit={apply}
@@ -430,14 +418,20 @@ function ProjectArtifactCatalog({
                         查看版本
                       </a>
                       {canEdit && (
-                        <button
-                          type="button"
+                        <a
                           className="button secondary small edit-action"
-                          onClick={() => setEditing(item)}
+                          href={
+                            '#' +
+                            artifactPath(project.id, {
+                              ...scope,
+                              artifactDefinitionId: item.id,
+                              artifactForm: 'edit',
+                            })
+                          }
                           aria-label={'编辑产物 · ' + artifactDefinitionLabel(item)}
                         >
                           编辑
-                        </button>
+                        </a>
                       )}
                     </div>
                   </td>
@@ -819,7 +813,7 @@ function Details({
   if (detail.loading && !artifact) return <Loading />;
   if (!artifact || instances.some((item) => item.projectId !== project.id))
     return (
-      <Section title="产物详情" action={back}>
+      <Section title="产物详情" action={back} body="compact" className="artifact-version-detail">
         <ErrorBanner error={detail.error || '当前项目内没有这条产物记录。'} retry={detail.reload} />
       </Section>
     );
@@ -849,7 +843,8 @@ function Details({
       <Section
         title={artifactDefinition?.name ?? artifactTitle(artifact)}
         action={back}
-        className="project-artifacts"
+        className="artifact-version-detail"
+        body="compact"
       >
         <div className="artifact-detail-summary">
           <span>{artifactKindLabel(artifact.kind ?? artifact.artifactType)}</span>
@@ -862,7 +857,7 @@ function Details({
           {artifact.temporary && <span className="tag">运行内临时产物</span>}
           {pinned && <span className="tag">已固定</span>}
         </div>
-        <dl className="graph-field-values">
+        <dl className="artifact-version-metadata">
           <div>
             <dt>产物 ID</dt>
             <dd>
@@ -872,7 +867,7 @@ function Details({
           {artifactDefinition && (
             <div>
               <dt>产物标识与归属</dt>
-              <dd>
+              <dd className="artifact-version-ownership">
                 <a
                   className="text-link"
                   href={
@@ -911,14 +906,14 @@ function Details({
               )}
             </dd>
           </div>
-          <div>
+          <div className="artifact-version-sources">
             <dt>源码</dt>
             <dd>
-              <ArtifactOrigins artifact={artifact} project={project} scope={scope} />
+              <ArtifactOrigins artifact={artifact} project={project} scope={scope} defaultOpen />
             </dd>
           </div>
         </dl>
-        <div className="heading-actions">
+        <div className="row-actions artifact-version-actions">
           {canVerify && active.some(({ physical }) => physical) && (
             <button
               className="button secondary small"
@@ -973,118 +968,128 @@ function Details({
             scope={scope}
           />
         )}
-        <div className="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>实物位置</th>
-                <th>身份</th>
-                <th>验证</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {instances.map((item) => {
-                const instanceId = artifactInstanceId(item);
-                const physical = item.physical;
-                const serverId = item.serverId ?? physical?.serverId;
-                const digest =
-                  physical?.sha256 ??
-                  physical?.imageId ??
-                  physical?.digest ??
-                  item.checksum ??
-                  item.imageId ??
-                  item.imageDigest;
-                return (
-                  <tr key={instanceId}>
-                    <td>
-                      {serverId ? (
-                        <a
-                          className="text-link"
-                          href={serverResourceHref({
-                            serverId,
-                            projectId: project.id,
-                            returnPath: artifactPath(project.id, scope),
-                          })}
-                        >
-                          {artifactLocation(item)}
-                        </a>
-                      ) : (
-                        artifactLocation(item)
-                      )}
-                      <small className="cell-detail mono artifact-object-name">
-                        {physical?.path || physical?.imageReference || item.storageKey}
-                      </small>
-                      {physical?.owner && (
-                        <small className="cell-detail">
-                          {physical.owner === 'MANAGED' ? '平台托管' : '外部引用'}
-                        </small>
-                      )}
-                    </td>
-                    <td>
-                      <code className="artifact-object-name">{digest ?? '—'}</code>
-                      {physical?.platform && (
-                        <small className="cell-detail">{physical.platform}</small>
-                      )}
-                      <small className="cell-detail mono" title={instanceId}>
-                        实例 {instanceId.slice(0, 8)}
-                      </small>
-                      {item.composeTemplate?.artifactId && (
-                        <a
-                          className="text-link cell-detail"
-                          href={
-                            '#' +
-                            artifactPath(project.id, {
-                              origin: scope.origin,
-                              originQuery: scope.originQuery,
-                              recordId: item.composeTemplate.artifactId,
-                            })
-                          }
-                        >
-                          查看关联的 Compose 文件版本
-                        </a>
-                      )}
-                    </td>
-                    <td>
-                      <ArtifactStatus artifact={item} />
-                      {item.verifiedAt && (
-                        <small className="cell-detail">{formatTime(item.verifiedAt)}</small>
-                      )}
-                      {item.verificationReason && (
-                        <small className="cell-detail">{item.verificationReason}</small>
-                      )}
-                    </td>
-                    <td>
-                      <div className="row-actions artifact-instance-actions">
-                        <ArtifactDownload artifact={item} />
-                        {canVerify && physical && active.includes(item) && (
-                          <button
-                            className="button secondary small"
-                            type="button"
-                            disabled={!!busy}
-                            onClick={() => void verify(instanceId)}
+        <details className="artifact-version-disclosure" open>
+          <summary>
+            实物实例 <span className="artifact-instance-count">{instances.length} 个</span>
+          </summary>
+          <div
+            className="table-scroll artifact-version-table"
+            role="region"
+            aria-label="产物实物实例"
+            tabIndex={0}
+          >
+            <table>
+              <thead>
+                <tr>
+                  <th>实物位置</th>
+                  <th>身份</th>
+                  <th>验证</th>
+                  <th className="artifact-instance-action-column">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {instances.map((item) => {
+                  const instanceId = artifactInstanceId(item);
+                  const physical = item.physical;
+                  const serverId = item.serverId ?? physical?.serverId;
+                  const digest =
+                    physical?.sha256 ??
+                    physical?.imageId ??
+                    physical?.digest ??
+                    item.checksum ??
+                    item.imageId ??
+                    item.imageDigest;
+                  return (
+                    <tr key={instanceId}>
+                      <td>
+                        {serverId ? (
+                          <a
+                            className="text-link"
+                            href={serverResourceHref({
+                              serverId,
+                              projectId: project.id,
+                              returnPath: artifactPath(project.id, scope),
+                            })}
                           >
-                            {busy === instanceId ? '验证中…' : '验证实例'}
-                          </button>
+                            {artifactLocation(item)}
+                          </a>
+                        ) : (
+                          artifactLocation(item)
                         )}
-                        {canManage && !item.temporary && active.includes(item) && (
-                          <DeleteIconButton
-                            label={`清理实例 ${instanceId.slice(0, 8)}`}
-                            disabled={!!busy}
-                            onClick={() => void previewCleanup(instanceId)}
-                          />
+                        <small className="cell-detail mono artifact-object-name">
+                          {physical?.path || physical?.imageReference || item.storageKey}
+                        </small>
+                        {physical?.owner && (
+                          <small className="cell-detail">
+                            {physical.owner === 'MANAGED' ? '平台托管' : '外部引用'}
+                          </small>
                         )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                      </td>
+                      <td>
+                        <code className="artifact-object-name">{digest ?? '—'}</code>
+                        {physical?.platform && (
+                          <small className="cell-detail">{physical.platform}</small>
+                        )}
+                        <small className="cell-detail mono" title={instanceId}>
+                          实例 {instanceId.slice(0, 8)}
+                        </small>
+                        {item.composeTemplate?.artifactId && (
+                          <a
+                            className="text-link cell-detail"
+                            href={
+                              '#' +
+                              artifactPath(project.id, {
+                                origin: scope.origin,
+                                originQuery: scope.originQuery,
+                                recordId: item.composeTemplate.artifactId,
+                              })
+                            }
+                          >
+                            查看关联的 Compose 文件版本
+                          </a>
+                        )}
+                      </td>
+                      <td>
+                        <ArtifactStatus artifact={item} />
+                        {item.verifiedAt && (
+                          <small className="cell-detail">{formatTime(item.verifiedAt)}</small>
+                        )}
+                        {item.verificationReason && (
+                          <small className="cell-detail">{item.verificationReason}</small>
+                        )}
+                      </td>
+                      <td>
+                        <div className="row-actions artifact-instance-actions">
+                          <ArtifactDownload artifact={item} />
+                          {canVerify && physical && active.includes(item) && (
+                            <button
+                              className="button secondary small"
+                              type="button"
+                              disabled={!!busy}
+                              onClick={() => void verify(instanceId)}
+                            >
+                              {busy === instanceId ? '验证中…' : '验证实例'}
+                            </button>
+                          )}
+                          {canManage && !item.temporary && active.includes(item) && (
+                            <DeleteIconButton
+                              label={`清理实例 ${instanceId.slice(0, 8)}`}
+                              disabled={!!busy}
+                              onClick={() => void previewCleanup(instanceId)}
+                            />
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </details>
       </Section>
       {canManage && plan && (
-        <Section title="核对清理影响">
+        <Section title="核对清理影响" className="artifact-version-detail" body="compact">
           <p className="field-note">清理会再次检查引用和所有权，并保留产物和实例的历史记录。</p>
           <CleanupRows instances={plan.data.instances} />
           <div className="heading-actions">
@@ -1128,6 +1133,8 @@ function Details({
       {canManage && jobPath && (
         <Section
           title="清理结果"
+          className="artifact-version-detail"
+          body="compact"
           action={
             <RefreshButton
               onClick={() => {
@@ -1223,6 +1230,8 @@ export function ProjectArtifacts({
   user: User;
   scope: DeliveryScope;
 }) {
+  if (scope.artifactForm)
+    return <ProjectArtifactDefinitionPage project={project} user={user} scope={scope} />;
   if (scope.recordId)
     return (
       <Details

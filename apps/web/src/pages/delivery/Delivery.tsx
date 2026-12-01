@@ -301,16 +301,18 @@ export function ArtifactOrigins({
   artifact,
   project,
   scope,
+  defaultOpen = false,
 }: {
   artifact: Artifact;
   project?: ProjectDetail;
   scope: DeliveryScope;
+  defaultOpen?: boolean;
 }) {
   const { sources, sourceEvent, sourceCommit, projectId } = artifact;
   return (
     <div className="cell-detail">
       {sources?.length ? (
-        <details>
+        <details open={defaultOpen}>
           <summary>{sources.length} 项源码来源</summary>
           <ul>
             {sources.map((source, index) => {
