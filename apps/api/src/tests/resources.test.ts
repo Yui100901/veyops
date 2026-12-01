@@ -364,6 +364,12 @@ async function checkResources(databaseUrl?: string) {
     const envVarsPath = `/environments/${environment.id}/variables`;
     const putVariables = (path: string, variables: object[], status?: number) =>
       replaceVariables(api, base + path, variables, status);
+    await putVariables(
+      projectVarsPath,
+      [{ key: 'VEYOPS_ARTIFACT_WEB_DIST', value: 'override' }],
+      400,
+    );
+    await putVariables(envVarsPath, [{ key: 'veyops_service_slug', value: 'override' }], 400);
     const secretKey = 'DATABASE_URL';
     const secretValue = 'fixture-secret-value-to-encrypt';
     const common = [

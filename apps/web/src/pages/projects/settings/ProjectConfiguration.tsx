@@ -4,6 +4,7 @@ import { Confirm, DeleteIconButton, ErrorBanner, Field, Section } from '../../..
 import type { Project, ProjectDetail, User } from '../../../models';
 import { ProjectAISettings } from '../../ai/AI';
 import { EnvironmentVariables } from '../environments/EnvironmentVariables';
+import { projectResourceIdentifier } from '../resource-identifiers';
 import { ProjectExecutionSettingsPanel } from './ProjectExecutionSettings';
 
 export function projectBasicsValues(form: FormData) {
@@ -37,12 +38,12 @@ export function ProjectBasicsFields({
           defaultValue={project?.name}
         />
       </Field>
-      <Field label="唯一标识" required hint="使用小写字母、数字和连字符。">
+      <Field label="唯一标识" required hint={projectResourceIdentifier.hint}>
         <input
           name="slug"
           required
-          maxLength={63}
-          pattern={'[a-z0-9][a-z0-9\\-]{0,62}'}
+          maxLength={projectResourceIdentifier.maxLength}
+          pattern={projectResourceIdentifier.pattern}
           defaultValue={project?.slug}
           placeholder="core-platform"
         />

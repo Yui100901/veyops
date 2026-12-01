@@ -147,7 +147,7 @@ const variableFields = [
   'created_at',
   'updated_at',
 ] as const;
-const systemVariableName = /^VEYOPS_(PROJECT|SERVICE)_(ID|SLUG)$/i;
+const systemVariableName = /^VEYOPS_/i;
 const secretMask = '••••••••••••';
 
 function variableRevision(scope: VariableScope, rows: VariableRow[]) {

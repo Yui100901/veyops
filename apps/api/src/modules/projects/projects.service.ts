@@ -82,9 +82,11 @@ import {
   RepositoryMetadataService,
 } from './repository-metadata.service';
 
+const projectResourceIdentifier = /^[a-z0-9][a-z0-9-]{0,62}$/;
+
 class ProjectDto {
   @IsString() @MinLength(1) @MaxLength(100) name!: string;
-  @IsString() @Matches(/^[a-z0-9][a-z0-9-]{0,62}$/) slug!: string;
+  @IsString() @Matches(projectResourceIdentifier) slug!: string;
   @IsOptional() @IsString() @MaxLength(2000) description?: string;
   @IsOptional() @IsArray() @ArrayMaxSize(20) @IsString({ each: true }) tags?: string[];
 }
@@ -105,7 +107,7 @@ class ServiceDto {
   name?: string;
   @ValidateIf((_object, value) => value !== undefined)
   @IsString()
-  @Matches(/^[a-z0-9][a-z0-9-]{0,62}$/)
+  @Matches(projectResourceIdentifier)
   slug?: string;
   @ValidateIf((_object, value) => value !== undefined)
   @IsIn(['WEB', 'API', 'WORKER', 'SCHEDULED_JOB', 'STATIC_SITE', 'DOCKER_SERVICE', 'CUSTOM'])
@@ -130,7 +132,7 @@ export class EnvironmentDto {
   name?: string;
   @ValidateIf((_object, value) => value !== undefined)
   @IsString()
-  @Matches(/^[a-z0-9][a-z0-9-]{0,62}$/)
+  @Matches(projectResourceIdentifier)
   slug?: string;
   @ValidateIf((_object, value) => value !== undefined)
   @IsIn(['DEVELOPMENT', 'TESTING', 'STAGING', 'PRODUCTION', 'CUSTOM'])

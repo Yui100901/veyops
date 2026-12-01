@@ -12,6 +12,7 @@ import {
   notifyProjectArtifactDefinitionsChanged,
   useProjectArtifactDefinitions,
 } from './delivery/ArtifactDefinitionPicker';
+import { projectResourceIdentifier } from './resource-identifiers';
 
 type AddressDraft = {
   id?: string;
@@ -261,12 +262,13 @@ export function ProjectServiceEditor({
               maxLength={100}
             />
           </Field>
-          <Field label="标识" required>
+          <Field label="标识" required hint={projectResourceIdentifier.hint}>
             <input
               name="slug"
               required
               defaultValue={service?.slug}
-              pattern="[a-z0-9]+(?:-[a-z0-9]+)*"
+              maxLength={projectResourceIdentifier.maxLength}
+              pattern={projectResourceIdentifier.pattern}
               placeholder="web"
             />
           </Field>
