@@ -12,8 +12,10 @@ import { SaveGraphDraftDto } from '../modules/execution-graphs/execution-graph-d
 import type { GraphCanvas } from '../modules/execution-graphs/execution-graph-definition';
 import {
   legacySimplifiedSourceDirectory,
+  simplifiedEffectiveFinish,
   simplifiedSourceDirectory,
   simplifiedWorkspaceInput,
+  simplifiedWorkspaceRetention,
   validateSimplifiedSourceDirectories,
 } from '../modules/execution-graphs/simplified-flow-definition';
 import { GraphCompileError } from '../modules/execution-graphs/graph-fields';
@@ -96,6 +98,44 @@ test('a V2 canvas publishes actions and resource references without generic bind
   );
 });
 
+test('workspace cleanup policy is independent from explicit artifact registration', () => {
+  const canvas = deployment();
+  const [start, , , , end] = canvas.nodes;
+  const definitionId = '3e09e540-0d0b-41b8-96bc-98eb47fac029';
+  start!.start!.release!.pathArtifactDefinitionId = definitionId;
+  for (const policy of ['ALWAYS_CLEAN', 'KEEP_ON_FAILURE', 'ALWAYS_KEEP'] as const) {
+    end!.finish = {
+      workspaceRetention: policy,
+      pathArtifactDefinitionIds: [definitionId],
+      requireRelease: 'ACTIVATED',
+    };
+    const accepted = plainToInstance(SaveGraphDraftDto, {
+      expectedRevision: 1,
+      definition: { canvas },
+    });
+    assert.deepEqual(validateSync(accepted, { whitelist: true, forbidNonWhitelisted: true }), []);
+    const graph = compileCanvas(accepted.definition.canvas!, true);
+    const compiled = graph.flows[0]!.nodes.at(-1)!.finish!;
+    assert.equal(simplifiedWorkspaceRetention(compiled), policy);
+    assert.deepEqual(compiled.pathArtifactDefinitionIds, [definitionId]);
+  }
+  const invalid = plainToInstance(SaveGraphDraftDto, {
+    expectedRevision: 1,
+    definition: {
+      canvas: {
+        ...canvas,
+        nodes: canvas.nodes.map((node) =>
+          node.id === end!.id ? { ...node, finish: { workspaceRetention: 'FOREVER' } } : node,
+        ),
+      },
+    },
+  });
+  assert.notEqual(validateSync(invalid, { whitelist: true, forbidNonWhitelisted: true }).length, 0);
+  assert.equal(simplifiedWorkspaceRetention({}), 'KEEP_ON_FAILURE');
+  assert.equal(simplifiedWorkspaceRetention({ saveWorkspace: true }), 'ALWAYS_KEEP');
+  assert.equal(simplifiedWorkspaceRetention({ saveWorkspace: false }), 'ALWAYS_CLEAN');
+});
+
 test('a historical Compose-only route shares its end with a build without registering another image', () => {
   const canvas = deployment();
   const [start, , , deploy, end] = canvas.nodes;
@@ -109,7 +149,11 @@ test('a historical Compose-only route shares its end with a build without regist
     { from: deploy!.id, to: end!.id },
   ];
 
-  assert.doesNotThrow(() => compileCanvas(canvas, true));
+  end!.finish!.workspaceRetention = 'ALWAYS_KEEP';
+  const { flows } = compileCanvas(canvas, true);
+  const effective = simplifiedEffectiveFinish(flows[0]!.nodes, end!.finish!, true);
+  assert.equal(effective.workspaceRetention, 'ALWAYS_KEEP');
+  assert.equal(effective.images, undefined);
   start!.start!.release!.artifactId = '3e09e540-0d0b-41b8-96bc-98eb47fac029';
   assert.equal(canvasIssues(canvas)[0]?.fieldId, 'start.release.artifactSource');
   delete start!.start!.release!.artifactId;

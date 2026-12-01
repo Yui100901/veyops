@@ -305,8 +305,8 @@ function expandSimplifiedTemplate(
     type: 'END',
     position: { x, y },
     finish: {
-      saveWorkspace: true,
-      ...(!image && artifact && { workspaceDefinitionId: artifact.id }),
+      workspaceRetention: 'KEEP_ON_FAILURE',
+      ...(!image && artifact && { pathArtifactDefinitionIds: [artifact.id] }),
       ...(image && {
         images: [
           {
@@ -347,7 +347,9 @@ function expandSimplifiedTemplate(
               : { compose: { path: 'compose.yaml' } }),
             imageId: 'app',
           }
-        : {},
+        : artifact
+          ? { pathArtifactDefinitionId: artifact.id }
+          : {},
     },
     column(0),
     148,

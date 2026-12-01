@@ -34,7 +34,7 @@ export function WorkspaceHistoryInput({
           {options.map((item) => (
             <option value={artifactInstanceId(item)} key={artifactInstanceId(item)}>
               {[
-                item.name ?? '执行目录',
+                item.displayName ?? item.name ?? '工作区快照',
                 [item.graphFlowName, item.graphRunId?.slice(0, 8)].filter(Boolean).join(' '),
                 formatTime(item.createdAt),
                 item.sourceCommit?.slice(0, 12),
@@ -47,7 +47,7 @@ export function WorkspaceHistoryInput({
       </Field>
       <div id={noteId} className="workspace-history-note field-note">
         {!candidates.loading && missing && !candidates.error && (
-          <p>当前项目没有可用的历史目录。请先完成一次构建并保留执行目录。</p>
+          <p>当前项目没有可用的历史目录。请先运行一条登记了路径为「.」的目录产物的执行流。</p>
         )}
         {!candidates.loading && !missing && typeof value === 'string' && !selected && (
           <p>原先选择的目录已不可用，请重新选择。</p>

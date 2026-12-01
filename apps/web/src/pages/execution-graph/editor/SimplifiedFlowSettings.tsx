@@ -23,14 +23,18 @@ import {
   simplifiedEnvironmentPatch,
   simplifiedNodeGroups,
   simplifiedNodeLabel,
+  simplifiedPathArtifactIds,
   simplifiedReleaseKinds,
   simplifiedSourceDirectory,
   simplifiedTarget,
+  simplifiedWorkspaceRetention,
+  workspaceRetentionLabels,
   type SimplifiedAction,
   type SimplifiedFinish,
   type SimplifiedGitRef,
   type SimplifiedSource,
   type SimplifiedStart,
+  type SimplifiedWorkspaceRetention,
 } from '../simplified-flow';
 import { GraphFieldValue, referenceId } from './ExecutionGraphFields';
 import { SimplifiedEnvironmentSettings } from './SimplifiedEnvironmentSettings';
@@ -153,6 +157,7 @@ export function SimplifiedStartSettings({
   );
   const composeRelease = releaseAction?.deploy?.method === 'COMPOSE';
   const finish = flowNodes.find(({ type }) => type === 'END')?.finish;
+  const pathArtifactIds = simplifiedPathArtifactIds(finish);
   const images = finish?.images ?? [];
   const historical = artifactMode !== 'CURRENT';
   const imageDefinitions = useProjectArtifactDefinitions(
@@ -428,22 +433,29 @@ export function SimplifiedStartSettings({
             )}
           {!composeRelease &&
             !historical &&
-            (Boolean(finish?.pathArtifactDefinitionIds?.length) ||
-              release.pathArtifactDefinitionId) && (
+            (pathArtifactIds.length > 0 || release.pathArtifactDefinitionId) && (
               <ArtifactDefinitionPicker
                 project={project}
                 label="本次发布的文件或目录"
                 fieldId="start.release.pathArtifactDefinitionId"
                 kinds={['FILE', 'DIRECTORY']}
-                availableIds={finish?.pathArtifactDefinitionIds ?? []}
+                availableIds={pathArtifactIds}
                 serviceId={release.serviceId}
                 value={release.pathArtifactDefinitionId}
                 disabled={!canEdit}
-                placeholder="使用结束节点的默认目录产物"
+                placeholder="使用本次工作区的临时副本"
                 onChange={(definition) =>
                   changeRelease({ pathArtifactDefinitionId: definition?.id })
                 }
               />
+            )}
+          {!composeRelease &&
+            !historical &&
+            !pathArtifactIds.length &&
+            !release.pathArtifactDefinitionId && (
+              <p className="field-note">
+                本次发布使用工作区的临时副本。可在结束节点登记要归档的文件和目录。
+              </p>
             )}
           {composeRelease && (
             <div className="form-grid" data-graph-node-field="start.release.compose">
@@ -703,53 +715,44 @@ export function SimplifiedEndSettings({
   sharedFlows?: string[];
 }) {
   const finish = node.finish ?? {};
-  const saveWorkspace = finish.saveWorkspace !== false;
-  const startRelease = flowNodes.find((item) => item.type === 'START')?.start?.release;
+  const workspaceRetention = simplifiedWorkspaceRetention(finish);
+  const pathArtifactIds = simplifiedPathArtifactIds(finish);
   const hasWorkspace = flowNodes.some(producesWorkspace);
-  const requiresFileSnapshot =
-    !startRelease?.artifactId &&
-    !startRelease?.pathArtifactDefinitionId &&
-    startRelease?.artifactSource !== 'RUN_PARAMETER' &&
-    !startRelease?.useUpstreamArtifact &&
-    flowNodes.some(
-      (item) => effectiveNodeType(item) === 'DEPLOY_ARTIFACT' && item.deploy?.method !== 'COMPOSE',
-    );
-  const change = (next: Partial<SimplifiedFinish>) => patch({ finish: { ...finish, ...next } });
+  const change = (next: Partial<SimplifiedFinish>) =>
+    patch({
+      finish: {
+        ...finish,
+        workspaceRetention,
+        ...(pathArtifactIds.length > 0 && { pathArtifactDefinitionIds: pathArtifactIds }),
+        ...next,
+        saveWorkspace: undefined,
+        workspaceDefinitionId: undefined,
+      },
+    });
   return (
     <fieldset className="graph-fields" data-graph-node-field="finish">
       <legend>交付结果</legend>
+      <Field label="工作区保留" hint="控制本次执行目录的清理时机。已登记产物按版本独立保留。">
+        <select
+          data-graph-node-field="finish.workspaceRetention"
+          disabled={!canEdit}
+          value={workspaceRetention}
+          onChange={(event) =>
+            change({ workspaceRetention: event.target.value as SimplifiedWorkspaceRetention })
+          }
+        >
+          {Object.entries(workspaceRetentionLabels).map(([policy, label]) => (
+            <option value={policy} key={policy}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </Field>
       {hasWorkspace && (
         <>
-          <Check
-            label="保留默认目录产物"
-            id="finish.saveWorkspace"
-            value={saveWorkspace}
-            canEdit={canEdit}
-            change={(saveWorkspace) =>
-              change({ saveWorkspace, ...(!saveWorkspace && { workspaceDefinitionId: undefined }) })
-            }
-          />
-          {saveWorkspace && (
-            <ArtifactDefinitionPicker
-              project={project}
-              label="目录产物"
-              fieldId="finish.workspaceDefinitionId"
-              kinds={['DIRECTORY']}
-              value={finish.workspaceDefinitionId}
-              excludedIds={finish.pathArtifactDefinitionIds}
-              canCreate={canEdit}
-              disabled={!canEdit}
-              placeholder="整个执行目录（.）"
-              onChange={(definition) => change({ workspaceDefinitionId: definition?.id })}
-            />
-          )}
-          {!saveWorkspace && requiresFileSnapshot && (
-            <p className="field-note">本次文件发布所需的执行目录会作为临时产物保留。</p>
-          )}
           <SimplifiedPathArtifactSettings
             project={project}
-            ids={finish.pathArtifactDefinitionIds ?? []}
-            workspaceId={finish.workspaceDefinitionId}
+            ids={pathArtifactIds}
             canEdit={canEdit}
             change={(ids) => change({ pathArtifactDefinitionIds: ids.length ? ids : undefined })}
           />
@@ -758,7 +761,7 @@ export function SimplifiedEndSettings({
             canEdit={canEdit}
             project={project}
             flowNodes={flowNodes}
-            patch={patch}
+            change={(images) => change({ images })}
           />
         </>
       )}

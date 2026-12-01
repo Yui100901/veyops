@@ -6,21 +6,22 @@ import { ArtifactDefinitionPicker } from '../../projects/delivery/ArtifactDefini
 export function SimplifiedPathArtifactSettings({
   project,
   ids,
-  workspaceId,
   canEdit,
   change,
 }: {
   project: ProjectDetail;
   ids: string[];
-  workspaceId?: string;
   canEdit: boolean;
   change: (ids: string[]) => void;
 }) {
   const [adding, setAdding] = useState(false);
-  const choices = workspaceId ? [...ids, workspaceId] : ids;
   return (
     <div className="graph-fields" data-graph-node-field="finish.pathArtifactDefinitionIds">
-      <strong>文件和目录产物</strong>
+      <strong>登记文件和目录产物</strong>
+      <p className="field-note">
+        选择要归档的文件或目录。目录路径 <code>.</code> 会归档整个工作区，包括隐藏文件、Git
+        元数据和环境配置。
+      </p>
       {ids.map((id, index) => (
         <div key={id} className="graph-field-card graph-fields">
           <ArtifactDefinitionPicker
@@ -29,7 +30,7 @@ export function SimplifiedPathArtifactSettings({
             fieldId={`finish.pathArtifactDefinitionIds.${index}`}
             kinds={['FILE', 'DIRECTORY']}
             value={id}
-            excludedIds={choices.filter((choice) => choice !== id)}
+            excludedIds={ids.filter((choice) => choice !== id)}
             disabled={!canEdit}
             onChange={(value) =>
               change(ids.flatMap((other) => (other === id ? (value ? [value.id] : []) : [other])))
@@ -56,7 +57,7 @@ export function SimplifiedPathArtifactSettings({
               project={project}
               label="选择文件或目录产物"
               kinds={['FILE', 'DIRECTORY']}
-              excludedIds={choices}
+              excludedIds={ids}
               canCreate
               onChange={(value) => {
                 if (!value) return;

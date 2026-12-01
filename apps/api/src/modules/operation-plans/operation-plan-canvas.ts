@@ -130,7 +130,7 @@ export function operationPlanCanvas(source: OperationPlanSource): GraphCanvas {
           },
         }),
       });
-    else nodes.push({ ...base, type: 'END', finish: { saveWorkspace: false } });
+    else nodes.push({ ...base, type: 'END', finish: { workspaceRetention: 'KEEP_ON_FAILURE' } });
     for (const edge of links) edges.push({ from: edge.from, to: to(edge.to) });
   }
   return {

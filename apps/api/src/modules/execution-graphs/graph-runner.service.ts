@@ -159,7 +159,8 @@ import {
   SimplifiedFlowRunService,
   type SimplifiedRunPlan,
   type SimplifiedSnapshotRequest,
-  workspaceRetention,
+  legacyWorkspaceDisposition,
+  shouldCleanWorkspace,
 } from './simplified-flow-run.service';
 import {
   fixedFlowServerIds,
@@ -1644,15 +1645,17 @@ export class GraphRunnerService implements OnModuleInit {
       Boolean(release?.artifactId || plan.trigger?.upstreamArtifactPending),
     );
     if (!plan.finish.pathArtifactDefinitionIds?.length) plan.pathArtifacts = undefined;
-    const workspaceDisposition = simplifiedUsesWorkspace(selectedNodes)
-      ? workspaceRetention(
-          plan.finish,
-          release?.method === 'FILE' &&
-            !release.artifactId &&
-            !release.pathArtifactDefinitionId &&
-            selection.selected.has(release.nodeId),
-        )
-      : 'OFF';
+    const workspaceDisposition =
+      plan.finish.workspaceRetention ??
+      (simplifiedUsesWorkspace(selectedNodes)
+        ? legacyWorkspaceDisposition(
+            plan.finish,
+            release?.method === 'FILE' &&
+              !release.artifactId &&
+              !release.pathArtifactDefinitionId &&
+              selection.selected.has(release.nodeId),
+          )
+        : 'OFF');
     if (release && selection.selected.has(release.nodeId)) {
       const required = [
         [
@@ -1786,6 +1789,7 @@ export class GraphRunnerService implements OnModuleInit {
           ? publicWorkspaceSource(plan)
           : undefined,
         finish: plan.finish,
+        pathArtifacts: plan.pathArtifacts,
         imageTagVariable: plan.finish.images?.some(({ source }) => source !== 'REGISTRY')
           ? flowImageTagVariable
           : undefined,
@@ -3303,6 +3307,8 @@ export class GraphRunnerService implements OnModuleInit {
       | 'task_id'
       | 'trigger_type'
       | 'workspace_path'
+      | 'workspace_cleanup_after'
+      | 'workspace_cleaned_at'
       | 'execution_server_id'
       | 'execution_admitted_at'
       | 'operation_schedule_run_id'
@@ -4270,18 +4276,26 @@ export class GraphRunnerService implements OnModuleInit {
                 ? [currentPathArtifact]
                 : []
           ).filter((id) => !sawPathArtifact(id));
+          const namedWorkspaceOutput = Boolean(
+            node.type === 'END' &&
+            plan.finish.workspaceRetention &&
+            plan.finish.workspaceDefinitionId,
+          );
           if (
             !workspaceUsed &&
-            ((needsDefaultWorkspace && !workspaceSnapshot) || pathArtifactDefinitionIds.length)
+            (((needsDefaultWorkspace || namedWorkspaceOutput) && !workspaceSnapshot) ||
+              pathArtifactDefinitionIds.length)
           ) {
-            await this.terminalNode(tx, row, 'FAILED', '本次文件发布前没有已完成的工作区动作。');
+            await this.terminalNode(tx, row, 'FAILED', '登记产物需要已完成的工作区动作。');
             continue;
           }
           const collectWorkspace =
-            (needsDefaultWorkspace || node.type === 'END') &&
             workspaceUsed &&
-            workspaceRetention(plan.finish, needsDefaultWorkspace) !== 'OFF' &&
-            !workspaceSnapshot;
+            !workspaceSnapshot &&
+            (plan.finish.workspaceRetention
+              ? needsDefaultWorkspace || namedWorkspaceOutput
+              : (needsDefaultWorkspace || node.type === 'END') &&
+                legacyWorkspaceDisposition(plan.finish, needsDefaultWorkspace) !== 'OFF');
           const checkoutCompleted = rows.some(
             ({ node_id, node_type }) => node_type === 'CHECKOUT' && outputs.has(node_id),
           );
@@ -4656,7 +4670,17 @@ export class GraphRunnerService implements OnModuleInit {
             : 'WAITING';
       await tx
         .updateTable('execution_flow_runs')
-        .set({ status, finished_at: finished ? now : null })
+        .set({
+          status,
+          finished_at: finished ? now : null,
+          ...(finished &&
+            workspacePath &&
+            plan &&
+            shouldCleanWorkspace(plan.finish, status) && {
+              workspace_path: workspacePath,
+              workspace_cleanup_after: now,
+            }),
+        })
         .where('id', '=', run.id)
         .execute();
       return { run, flow, definition, snapshot, ready, cancel, status, workspacePath };
@@ -5364,17 +5388,38 @@ export class GraphRunnerService implements OnModuleInit {
       }
     }
     const final = state.ready.length || state.cancel.length ? await this.settle(runId) : state;
-    if (
-      final?.snapshot.simplified &&
-      final.workspacePath &&
-      isNodeTerminal(final.status) &&
-      final.status !== 'NEEDS_ATTENTION'
-    )
-      await this.simplifiedRuns?.cleanup(
-        final.run.id,
-        final.snapshot.simplified,
-        final.workspacePath,
-      );
+    if (final?.snapshot.simplified && final.workspacePath && isNodeTerminal(final.status)) {
+      const plan = final.snapshot.simplified;
+      if (plan.finish.workspaceRetention) await this.cleanFinishedWorkspace(final.run.id);
+      else if (final.status !== 'NEEDS_ATTENTION')
+        await this.simplifiedRuns?.cleanup(final.run.id, plan, final.workspacePath);
+    }
+  }
+
+  private async cleanFinishedWorkspace(id: string) {
+    if (!this.simplifiedRuns) return;
+    const db = this.database.db;
+    const now = Date.now();
+    // Keep a retry window longer than the remote cleanup timeout, including after worker restart.
+    const retryAt = now + 120_000;
+    const run = await db
+      .updateTable('execution_flow_runs')
+      .set({ workspace_cleanup_after: retryAt })
+      .where('id', '=', id)
+      .where('workspace_cleanup_after', '<=', now)
+      .returning(['inputs_json', 'workspace_path', 'status'])
+      .executeTakeFirst();
+    if (!run?.workspace_path) return;
+    const plan = (JSON.parse(run.inputs_json) as RunSnapshot).simplified;
+    if (!plan || !isNodeTerminal(run.status) || !shouldCleanWorkspace(plan.finish, run.status))
+      return;
+    if (await this.simplifiedRuns.cleanup(id, plan, run.workspace_path))
+      await db
+        .updateTable('execution_flow_runs')
+        .set({ workspace_cleaned_at: Date.now(), workspace_cleanup_after: null })
+        .where('id', '=', id)
+        .where('workspace_cleanup_after', '=', retryAt)
+        .execute();
   }
 
   private async taskChanged(taskId: string) {
@@ -5437,6 +5482,18 @@ export class GraphRunnerService implements OnModuleInit {
         this.logger.warn('执行流状态暂未更新，将在下一轮重试。');
       }
     }
+    const due = await db
+      .selectFrom('execution_flow_runs')
+      .select('id')
+      .where('workspace_cleanup_after', '<=', Date.now())
+      .orderBy('workspace_cleanup_after')
+      .orderBy('id')
+      .limit(5)
+      .execute();
+    for (const { id } of due)
+      await this.cleanFinishedWorkspace(id).catch(() => {
+        this.logger.warn(`执行流 ${id} 的工作区清理暂未完成`);
+      });
   }
 
   async cancel(projectId: string, id: string, userId: string) {
@@ -5691,6 +5748,8 @@ export class GraphRunnerService implements OnModuleInit {
         'plan.version as operationPlanVersion',
         'r.inputs_json',
         'r.workspace_path as workspacePath',
+        'r.workspace_cleanup_after as workspaceCleanupAfter',
+        'r.workspace_cleaned_at as workspaceCleanedAt',
         'n.node_id as nodeId',
         'n.node_type as type',
         'n.name',
@@ -5896,6 +5955,18 @@ export class GraphRunnerService implements OnModuleInit {
           images: simplified.release.images,
         },
         workspacePath: row.workspacePath,
+        workspaceRetention: simplified.finish.workspaceRetention,
+        workspaceState:
+          simplified.finish.workspaceRetention && row.workspacePath
+            ? row.workspaceCleanedAt !== null
+              ? ('CLEANED' as const)
+              : row.workspaceCleanupAfter !== null
+                ? ('PENDING_CLEANUP' as const)
+                : isNodeTerminal(row.status)
+                  ? ('RETAINED' as const)
+                  : undefined
+            : undefined,
+        pathArtifacts: simplified.pathArtifacts,
         artifacts: snapshots.map((artifact) => ({
           id: artifact.id,
           artifactDefinitionId: artifact.artifact_definition_id,

@@ -11,13 +11,13 @@ export function SimplifiedImageSettings({
   project,
   flowNodes,
   canEdit,
-  patch,
+  change,
 }: {
   node: GraphNode;
   project: ProjectDetail;
   flowNodes: GraphNode[];
   canEdit: boolean;
-  patch: (fields: Partial<GraphNode>) => void;
+  change: (images: SimplifiedFinishImage[]) => void;
 }) {
   const images = node.finish?.images ?? [];
   const nativeBuilds = flowNodes.filter(isNativeDockerBuild);
@@ -25,8 +25,6 @@ export function SimplifiedImageSettings({
   const registries = useResource<{ id: string; name: string }[]>(
     images.some(({ source }) => source === 'REGISTRY') ? '/registries' : null,
   );
-  const change = (next: SimplifiedFinishImage[]) =>
-    patch({ finish: { ...node.finish, images: next } });
   const add = () =>
     change([
       ...images,

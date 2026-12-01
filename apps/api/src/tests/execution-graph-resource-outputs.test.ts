@@ -25,6 +25,11 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
   });
   const { AppModule } = await import('../app.module.js');
   const { configureApp } = await import('../bootstrap.js');
+  const { DatabaseService } = await import('../core/database/database.service.js');
+  const { GraphRunnerService } =
+    await import('../modules/execution-graphs/graph-runner.service.js');
+  const { ArtifactPhysicalService } =
+    await import('../modules/artifacts/artifact-physical.service.js');
   const { FlowWorkspaceService } =
     await import('../modules/execution-graphs/flow-workspace.service.js');
   const { TaskWorkerService } = await import('../modules/tasks/task-worker.service.js');
@@ -67,10 +72,17 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
       placement,
       path: '/tmp/fixture/' + runId,
     });
-    workspace.cleanup = async () => undefined;
+    const cleaned: string[] = [];
+    let failAction = false;
+    let failCleanup = false;
+    workspace.cleanup = async ({ runId }) => {
+      if (failCleanup) throw new Error('Fixture cleanup failed');
+      cleaned.push(runId);
+    };
     workspace.command = async (current, options, context) => {
       assert.equal(options.variables?.values.VEYOPS_SERVICE_ID, serviceId);
       context.log('自动采集的脚本日志');
+      if (failAction) throw new Error('Fixture shell failed after creating workspace');
       return { exitCode: 0, directory: current.path };
     };
     const graphPath = `${root}/projects/${projectId}/execution-graph`;
@@ -125,8 +137,8 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
     ).body.data.publishedVersion;
     const worker = app.get(TaskWorkerService);
     const flow = graphPath + '/flows/start';
-    const launch = async () => {
-      const args = { version };
+    const launch = async (runVersion = version) => {
+      const args = { version: runVersion };
       const preview = (
         await api
           .post(flow + '/preview')
@@ -154,6 +166,9 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
 
     const selected = await launch();
     assert.equal(selected.status, 'SUCCESS');
+    assert.ok(cleaned.includes(selected.id));
+    assert.equal(selected.simplified.workspaceState, 'CLEANED');
+    assert.equal(selected.simplified.artifacts.length, 0);
     const logs = (runId: string, nodeId: string) => `/runs/${runId}/nodes/${nodeId}/logs`;
     const shellLog = (await api.get(graphPath + logs(selected.id, 'shell')).expect(200)).body.data;
     assert.equal(shellLog.source, 'TASK');
@@ -180,6 +195,112 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
       .get(`${root}/projects/${otherId}/execution-graph` + logs(selected.id, 'shell'))
       .expect(404);
     await api.get(graphPath + logs(selected.id, 'shell') + '?offset=-1').expect(400);
+
+    const publishPolicy = async (
+      workspaceRetention: string,
+      pathArtifactDefinitionIds?: string[],
+    ) => {
+      const graph = (await api.get(graphPath).expect(200)).body.data;
+      graph.draft.canvas.nodes.find(({ id }: { id: string }) => id === 'end').finish = {
+        workspaceRetention,
+        pathArtifactDefinitionIds,
+      };
+      const next = (
+        await api
+          .put(graphPath + '/draft')
+          .send({ expectedRevision: graph.revision, definition: graph.draft })
+          .expect(200)
+      ).body.data;
+      return (
+        await api
+          .post(graphPath + '/publish')
+          .send({ expectedRevision: next.revision })
+          .expect(201)
+      ).body.data.publishedVersion as number;
+    };
+    const onFailure = await publishPolicy('KEEP_ON_FAILURE');
+    const ok = await launch(onFailure);
+    assert.equal(ok.status, 'SUCCESS');
+    assert.ok(cleaned.includes(ok.id));
+    failAction = true;
+    const failed = await launch(onFailure);
+    assert.equal(failed.status, 'FAILED');
+    assert.equal(failed.simplified.workspaceState, 'RETAINED');
+    assert.ok(!cleaned.includes(failed.id));
+    failAction = false;
+    const alwaysKeep = await launch(await publishPolicy('ALWAYS_KEEP'));
+    assert.equal(alwaysKeep.simplified.workspaceState, 'RETAINED');
+    assert.equal(alwaysKeep.simplified.artifacts.length, 0);
+    assert.ok(!cleaned.includes(alwaysKeep.id));
+
+    failAction = true;
+    failCleanup = true;
+    const deferred = await launch(await publishPolicy('ALWAYS_CLEAN'));
+    assert.equal(deferred.status, 'FAILED');
+    assert.equal(deferred.simplified.workspaceState, 'PENDING_CLEANUP');
+    failCleanup = false;
+    await app
+      .get(DatabaseService)
+      .db.updateTable('execution_flow_runs')
+      .set({ workspace_cleanup_after: Date.now() - 1 })
+      .where('id', '=', deferred.id)
+      .execute();
+    await app.get(GraphRunnerService).tick();
+    assert.ok(cleaned.includes(deferred.id));
+    const repaired = (await api.get(graphPath + '/runs/' + deferred.id).expect(200)).body.data;
+    assert.equal(repaired.simplified.workspaceState, 'CLEANED');
+
+    const selectedArtifact = (
+      await api
+        .post(root + '/projects/' + projectId + '/artifact-definitions')
+        .send({ name: 'Complete snapshot', slug: 'complete', kind: 'DIRECTORY', relativePath: '.' })
+        .expect(201)
+    ).body.data;
+    const physical = app.get(ArtifactPhysicalService);
+    const captures: string[] = [];
+    physical.collectFlowPath = async ({ relativePath, instanceId, workspace: source }) => {
+      assert.equal(relativePath, '.');
+      captures.push(source.runId);
+      return {
+        kind: 'DIRECTORY',
+        collection: 'WORK_DIRECTORY',
+        location: 'SERVER_PATH',
+        owner: 'MANAGED',
+        serverId,
+        hostKeyFingerprint: 'fixture',
+        path: '/tmp/managed-artifacts/' + instanceId + '/payload',
+        sourceRelativePath: '.',
+        snapshotRunId: source.runId,
+        snapshotMode: 'FULL',
+        sha256: 'a'.repeat(64),
+        sizeBytes: 42,
+      };
+    };
+    failAction = false;
+    const independent = await launch(await publishPolicy('ALWAYS_CLEAN', [selectedArtifact.id]));
+    assert.equal(independent.status, 'SUCCESS');
+    assert.equal(independent.simplified.workspaceState, 'CLEANED');
+    assert.deepEqual(captures, [independent.id]);
+    assert.deepEqual(
+      independent.simplified.artifacts.map(
+        ({
+          artifactDefinitionId,
+          temporary,
+        }: {
+          artifactDefinitionId: string;
+          temporary: boolean;
+        }) => [artifactDefinitionId, temporary],
+      ),
+      [[selectedArtifact.id, false]],
+    );
+    const catalog = (
+      await api
+        .get(root + '/artifacts')
+        .query({ projectId, artifactDefinitionId: selectedArtifact.id })
+        .expect(200)
+    ).body.data;
+    assert.equal(catalog.length, 1);
+    assert.equal(catalog[0].workspaceReusable, true);
 
     const { revision, draft: current } = (await api.get(graphPath).expect(200)).body.data;
     current.canvas.nodes[0].start.release.serviceId = foreignServiceId;

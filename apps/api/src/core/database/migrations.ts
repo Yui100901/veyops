@@ -2429,6 +2429,34 @@ export const migrationProvider: MigrationProvider = {
             .execute();
         },
       } satisfies Migration,
+      '054_execution_workspace_cleanup': {
+        async up(db) {
+          await db.schema
+            .alterTable('execution_flow_runs')
+            .addColumn('workspace_cleanup_after', 'bigint')
+            .execute();
+          await db.schema
+            .alterTable('execution_flow_runs')
+            .addColumn('workspace_cleaned_at', 'bigint')
+            .execute();
+          await db.schema
+            .createIndex('execution_flow_workspace_cleanup')
+            .on('execution_flow_runs')
+            .columns(['workspace_cleanup_after', 'id'])
+            .execute();
+        },
+        async down(db) {
+          await db.schema.dropIndex('execution_flow_workspace_cleanup').execute();
+          await db.schema
+            .alterTable('execution_flow_runs')
+            .dropColumn('workspace_cleaned_at')
+            .execute();
+          await db.schema
+            .alterTable('execution_flow_runs')
+            .dropColumn('workspace_cleanup_after')
+            .execute();
+        },
+      } satisfies Migration,
     };
   },
 };

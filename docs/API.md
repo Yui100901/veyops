@@ -204,7 +204,7 @@
 | `START.start.environmentEntries` | 有序数组。项目变量集合为 `{kind:"SET",environmentSetId}`，仓库文件为 `{kind:"FILE",sourceId,path}`，单个变量为 `{kind:"VARIABLE",key,value?,credentialId?}`。用空数组清空。 |
 | 功能节点                                                | 代码拉取使用 `checkout.fullClone`。构建使用 `build.repoPath`、`installCommand`、`buildCommand`、`dockerfilePath`。检查和 Shell 使用 `shell.directory`、`command`、`timeout`。文件部署使用 `deploy.method:"FILE"` 和选填的停止、启动命令。 |
 | 条件节点                                                | 用 `condition.parameterKey`、`branch.parameterKey` 或 `switch.parameterKey` 读取开始节点显式声明的普通变量。默认使用运行条件值。                                                                                                          |
-| `END.finish`                                            | `{saveWorkspace?,images?,requireRelease?:"ACTIVATED"\|"HEALTHY"}`。发布开始前登记并校验实际执行目录。结束阶段核对要求的发布状态。 |
+| `END.finish`                                            | `{workspaceRetention?,pathArtifactDefinitionIds?,images?,requireRelease?:"ACTIVATED"\|"HEALTHY"}`。工作区清理时机与产物登记独立配置。结束阶段核对要求的发布状态。 |
 
 运行时 `inputs.parameters` 使用 `var:<key>` 或 `artifactId` 提供开始节点允许的参数。启动时选择模式通过 `inputs.serverIds` 提交所选服务器。`POST /flows/:flowId/preview-targets` 返回逐服务器预览和批次 `configurationHash`。带该摘要及 `idempotencyKey` 调用 `POST /flows/:flowId/run-targets` 后返回 `{runs:[{serverId,runId}]}`。固定多台模式须一起提交全部已固定的服务器，或省略 `inputs.serverIds` 以使用配置。每台服务器拥有独立运行记录和工作区。
 
@@ -214,9 +214,9 @@ Git 版本由发布版的开始节点固定，匹配的仓库推送和轮询采�
 
 `POST /projects/:id/execution-graph/ai-draft` 提交 `repositoryId` 及可选的 `ref`、`environmentSetId`、`serverIds`、`instructions`。`serviceId` 关联现有服务，`suggestService:true` 请求新增服务建议，两者互斥。响应附执行图草稿、证据提交和读取文件。新增建议含有 `proposedService`，用户确认后可创建服务并用实际服务 ID 替换草稿中的建议 ID。
 
-纯构建使用 `inputs.parameters.workspaceArtifactId` 选择同项目的持久目录产物。存在拉取动作且未配置仓库时，该参数必填并限定手动运行。`GET /artifacts?projectId=:id&kind=DIRECTORY` 的 `workspaceReusable` 标记候选目录。预览和运行详情的 `simplified.workspaceSource` 区分 `NEW` 和 `HISTORICAL`，历史模式附带实例、来源运行和固定提交。本次执行使用新工作区，代码拉取记录 `checkoutSkipped: "HISTORICAL_WORKSPACE"`。
+纯构建使用 `inputs.parameters.workspaceArtifactId` 选择同项目可复用的工作区产物，可在源流程登记路径为 `.` 的目录产物。存在拉取动作且未配置仓库时，该参数必填并限定手动运行。`GET /artifacts?projectId=:id&kind=DIRECTORY` 的 `workspaceReusable` 标记候选目录。预览和运行详情的 `simplified.workspaceSource` 区分 `NEW` 和 `HISTORICAL`，历史模式附带实例、来源运行和固定提交。本次执行使用新工作区，代码拉取记录 `checkoutSkipped: "HISTORICAL_WORKSPACE"`。
 
-目标端按 `<工作根目录>/<项目标识>/<执行 ID>` 创建工作区，默认工作根目录是 `~/.veyops/workspace`。`END.finish.saveWorkspace` 省略或为 `true` 时，保留实际使用的整个执行目录并允许后续运行引用。既有草稿在读取时移除旧保留范围，既有发布版本的新运行采用相同规则。`saveWorkspace: false` 时，本次文件发布仍会固定所需的临时实物。历史发布使用既有实例，本次另外生成的工作区按结束规则处理。
+目标端按 `<工作根目录>/<项目标识>/<执行 ID>` 创建工作区，默认工作根目录是 `~/.veyops/workspace`。`END.finish.workspaceRetention` 支持 `ALWAYS_CLEAN`（运行结束后清理）、`KEEP_ON_FAILURE`（成功或取消后清理，失败、部分失败、超时和待人工核查时保留）和 `ALWAYS_KEEP`（始终保留）。新模板默认 `KEEP_ON_FAILURE`。预览的 `simplified.workspaceRetention` 返回生效的策略。运行结束后可通过 `simplified.workspaceState` 查看 `PENDING_CLEANUP`、`CLEANED` 或 `RETAINED`。临时无法清理时会重试。对仍使用旧字段的新运行，`saveWorkspace: true` 解析为 `ALWAYS_KEEP`，`false` 解析为 `ALWAYS_CLEAN`。
 
 `END.finish.images` 为 `{id,name,source,buildNodeId?,reference?,registryId?,artifactDefinitionId?,composeArtifactDefinitionId?}[]`。每条流内登记名称规范化为小写且唯一，`id` 用于稳定引用。`BUILT_IN` 采用 `BUILD.build.dockerfilePath` 构建出的实际 Image ID，存在多个 Dockerfile 构建节点时用 `buildNodeId` 指定来源。`WORKSPACE` 读取 `<name>:<VEYOPS_IMAGE_TAG>`，该保留变量由运行 ID 导出。`REGISTRY` 需要 `registryId` 和带固定 Digest 的完整 `reference`。`START.start.release.imageId` 选择单镜像，只有一项时可省略。本次多个内置构建镜像可用 `imageIds` 选择，并在 Compose 中用 `VEYOPS_IMAGE_<ID>` 引用各项。启用 `useUpstreamArtifact` 后，可用 `upstreamArtifactName` 选定上游持久产物，实际实例 ID 在触发时固定。
 
@@ -224,7 +224,9 @@ Git 版本由发布版的开始节点固定，匹配的仓库推送和轮询采�
 
 `START.start.release.artifactSource: "RUN_PARAMETER"` 允许没有预填产物的仅部署入口发布。发起预览和运行时须提供 `inputs.parameters.artifactId`。固定历史实例或上游产物使用各自的来源配置。纯历史发布路径只应用结束节点的发布核对。
 
-使用 `END.finish.workspaceDefinitionId` 为整个工作目录登记命名版本，使用 `END.finish.pathArtifactDefinitionIds` 按定义登记目录和文件，或用 `END.finish.images[].artifactDefinitionId` 为镜像登记命名版本。镜像登记项的 `name` 保存定义的 `slug`。`START.start.release.pathArtifactDefinitionId` 选定本次构建发布的目录或文件。`START.start.release.artifactDefinitionId` 可限定固定历史、运行时或上游选择的版本范围。模板展开接口可接收同项目、同类型的 `artifactDefinitionId`，以及 Docker 模板使用的 `composeArtifactDefinitionId`。
+使用 `END.finish.pathArtifactDefinitionIds` 显式登记文件和目录，使用 `END.finish.images` 登记指定镜像。每次登记生成独立保留的产物版本。镜像关联产物定义时，登记项的 `name` 保存定义的 `slug`。目录路径为 `.` 时全量归档工作区，包括 Git 元数据、隐藏文件和环境配置。归档保留可验证的内部相对符号链接，发现越界链接、失效链接、循环链接或不支持的特殊文件会报错。
+
+`START.start.release.pathArtifactDefinitionId` 选定本次构建发布的目录或文件。留空的本次文件发布使用临时内容，产物列表只列出已登记版本。`START.start.release.artifactDefinitionId` 可限定固定历史、运行时或上游选择的版本范围。模板展开接口可接收同项目、同类型的 `artifactDefinitionId`，以及 Docker 模板使用的 `composeArtifactDefinitionId`。
 
 ### 历史执行图
 
@@ -365,7 +367,7 @@ Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑�
     "nodes": [
       { "id": "start", "type": "START", "name": "检查系统" },
       { "id": "inspect", "type": "FUNCTION", "operation": "SHELL", "name": "系统信息", "shell": { "command": "uname -srm", "timeout": 30 } },
-      { "id": "end", "type": "END", "name": "结束", "finish": { "saveWorkspace": false } }
+      { "id": "end", "type": "END", "name": "结束", "finish": { "workspaceRetention": "KEEP_ON_FAILURE" } }
     ],
     "edges": [
       { "from": "start", "to": "inspect" },

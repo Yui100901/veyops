@@ -88,12 +88,43 @@ export function simplifiedEnvironmentPatch(environmentEntries: SimplifiedEnviron
   };
 }
 
+export const workspaceRetentionLabels = {
+  ALWAYS_CLEAN: '始终清理',
+  KEEP_ON_FAILURE: '失败时保留',
+  ALWAYS_KEEP: '始终保留',
+} as const;
+
+export type SimplifiedWorkspaceRetention = keyof typeof workspaceRetentionLabels;
+
 export interface SimplifiedFinish {
+  workspaceRetention?: SimplifiedWorkspaceRetention;
   saveWorkspace?: boolean;
   workspaceDefinitionId?: string;
   pathArtifactDefinitionIds?: string[];
   images?: SimplifiedFinishImage[];
   requireRelease?: 'ACTIVATED' | 'HEALTHY';
+}
+
+export function simplifiedWorkspaceRetention(
+  finish: SimplifiedFinish,
+): SimplifiedWorkspaceRetention {
+  return (
+    finish.workspaceRetention ??
+    (finish.saveWorkspace === true
+      ? 'ALWAYS_KEEP'
+      : finish.saveWorkspace === false
+        ? 'ALWAYS_CLEAN'
+        : 'KEEP_ON_FAILURE')
+  );
+}
+
+export function simplifiedPathArtifactIds(finish?: SimplifiedFinish) {
+  return [
+    ...new Set([
+      ...(finish?.workspaceDefinitionId ? [finish.workspaceDefinitionId] : []),
+      ...(finish?.pathArtifactDefinitionIds ?? []),
+    ]),
+  ];
 }
 
 export interface SimplifiedFinishImage {
@@ -236,7 +267,14 @@ export interface SimplifiedPublicPlan {
     | { kind: 'FILE'; repositoryId: string; commitSha: string; path: string }
     | { kind: 'VARIABLE'; key: string; isSecret: boolean }
   )[];
-  workspaceRetention?: 'PERSISTENT' | 'RUN' | 'OFF';
+  workspaceRetention?: SimplifiedWorkspaceRetention | 'PERSISTENT' | 'RUN' | 'OFF';
+  workspaceState?: 'PENDING_CLEANUP' | 'CLEANED' | 'RETAINED';
+  pathArtifacts?: {
+    id: string;
+    name: string;
+    kind: 'FILE' | 'DIRECTORY';
+    relativePath: string;
+  }[];
   imageTagVariable?: string;
   imageTag?: string;
   release?: {

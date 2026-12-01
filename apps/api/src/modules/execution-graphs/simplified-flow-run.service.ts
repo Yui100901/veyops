@@ -89,6 +89,7 @@ import {
   simplifiedComposeImageVariable,
   simplifiedImageName,
   simplifiedReleaseImages,
+  simplifiedWorkspaceRetention,
   legacySimplifiedSourceDirectory,
   simplifiedUsesWorkspace,
   simplifiedWorkspaceInput,
@@ -179,10 +180,18 @@ type RunEnvironmentEntry =
   | ({ kind: 'FILE' } & GraphEnvironmentFilePin)
   | { kind: 'VARIABLE'; key: string; isSecret: boolean };
 
-export function workspaceRetention(finish: SimplifiedFinish, currentFileRelease: boolean) {
+export function legacyWorkspaceDisposition(finish: SimplifiedFinish, currentFileRelease: boolean) {
   if (finish.saveWorkspace === false) return currentFileRelease ? 'RUN' : 'OFF';
   // Only snapshots confirmed before the setting was removed can still contain this key.
   return Reflect.get(finish, 'retention') === 'RUN' ? 'RUN' : 'PERSISTENT';
+}
+
+export function shouldCleanWorkspace(finish: SimplifiedFinish, status: string) {
+  if (finish.workspaceRetention === 'ALWAYS_CLEAN') return true;
+  return (
+    finish.workspaceRetention === 'KEEP_ON_FAILURE' &&
+    (status === 'SUCCESS' || status === 'CANCELLED')
+  );
 }
 
 export type SimplifiedSnapshotRequest = {
@@ -415,7 +424,7 @@ export class SimplifiedFlowRunService {
       ({ type, build }) => type === 'BUILD' && build?.dockerfilePath,
     );
     const finish: SimplifiedFinish = {
-      saveWorkspace: configuredFinish.saveWorkspace,
+      workspaceRetention: simplifiedWorkspaceRetention(configuredFinish),
       workspaceDefinitionId: configuredFinish.workspaceDefinitionId,
       pathArtifactDefinitionIds: configuredFinish.pathArtifactDefinitionIds,
       requireRelease: configuredFinish.requireRelease,
@@ -1421,10 +1430,14 @@ export class SimplifiedFlowRunService {
       .where('storage_key', '=', path)
       .where('pruned_at', 'is', null)
       .executeTakeFirst();
-    if (retained) return;
-    await this.workspaces.cleanup({ runId, placement: plan.placement, path }).catch(() => {
+    if (retained) return false;
+    try {
+      await this.workspaces.cleanup({ runId, placement: plan.placement, path });
+      return true;
+    } catch {
       this.logger.warn(`执行流 ${runId} 的工作区清理失败`);
-    });
+      return false;
+    }
   }
 
   private artifactExclusions(snapshot: PipelineSnapshot, plan: SimplifiedRunPlan) {
@@ -1467,14 +1480,22 @@ export class SimplifiedFlowRunService {
       await inspect?.(physical);
       return { id: instanceId, physical };
     }
-    const physical = await this.physical.collectFlowPath({
+    const source = {
       workspace: { runId, placement: plan.placement, path: workspace },
-      kind: definition.kind,
-      relativePath: definition.relativePath,
-      instanceId,
       excludePaths: this.artifactExclusions(snapshot, plan),
       signal: context.signal,
-    });
+    };
+    const physical =
+      !plan.finish.workspaceRetention &&
+      definition.kind === 'DIRECTORY' &&
+      definition.relativePath === '.'
+        ? { ...(await this.physical.retainFlowWorkspace(source)), sourceRelativePath: '.' }
+        : await this.physical.collectFlowPath({
+            ...source,
+            kind: definition.kind,
+            relativePath: definition.relativePath,
+            instanceId,
+          });
     await inspect?.(physical);
     const artifact = await this.artifacts.create(
       snapshot,
@@ -1515,13 +1536,24 @@ export class SimplifiedFlowRunService {
           relativePath: plan.workspaceArtifactRelativePath,
         });
       else {
-        const physical = await this.physical.retainFlowWorkspace({
+        const workspaceSource = {
           workspace: { runId: snapshot.graph!.runId, placement: plan.placement, path: workspace },
           excludePaths: this.artifactExclusions(snapshot, plan),
           signal: ctx.signal,
-        });
+        };
+        const independent = plan.finish.workspaceRetention !== undefined;
+        const name = plan.workspaceArtifactName ?? workspaceArtifact;
+        const physical = independent
+          ? await this.physical.collectFlowPath({
+              ...workspaceSource,
+              kind: 'DIRECTORY',
+              relativePath: '.',
+              instanceId: artifactIdentity(snapshot, name, target.id).instanceId,
+              fullWorkspace: false,
+            })
+          : await this.physical.retainFlowWorkspace(workspaceSource);
         await this.artifacts.create(snapshot, {
-          name: plan.workspaceArtifactName ?? workspaceArtifact,
+          name,
           artifactDefinitionId: plan.finish.workspaceDefinitionId,
           kind: 'DIRECTORY',
           storageType: 'REMOTE_FILE',
@@ -1530,9 +1562,12 @@ export class SimplifiedFlowRunService {
           checksum: physical.sha256,
           sizeBytes: physical.sizeBytes,
           physical,
-          persist: workspaceRetention(plan.finish, true) === 'PERSISTENT',
+          persist: !independent && legacyWorkspaceDisposition(plan.finish, true) === 'PERSISTENT',
         });
-        ctx.log('执行目录已校验并登记为产物。\n', target.id);
+        ctx.log(
+          independent ? '本次发布的临时文件快照已就绪。\n' : '执行目录已校验并登记为产物。\n',
+          target.id,
+        );
       }
     }
     for (const id of capture.imageIds) {
@@ -1756,7 +1791,11 @@ export class SimplifiedFlowRunService {
               ),
             )
             .$if(!release.profile.artifactDefinitionId, (query) =>
-              query.where('artifact_name', 'in', names),
+              query
+                .where('artifact_name', 'in', names)
+                .$if(release.method === 'FILE', (files) =>
+                  files.where('artifact_definition_id', 'is', null),
+                ),
             )
             .orderBy('artifact_name')
             .execute();

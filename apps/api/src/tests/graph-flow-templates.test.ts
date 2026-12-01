@@ -73,6 +73,11 @@ async function checkTemplates(databaseUrl?: string) {
     assert.equal(releaseOnly?.nodes.at(-1)?.name, '发布结束');
     assert.equal(releaseOnly?.nodes[0]?.start?.release?.artifactSource, 'RUN_PARAMETER');
     assert.equal(releaseOnly?.nodes[0]?.start?.release?.artifactId, undefined);
+    assert.ok(
+      canvas.nodes
+        .filter(({ type }) => type === 'END')
+        .every(({ finish }) => finish?.workspaceRetention === 'KEEP_ON_FAILURE'),
+    );
   };
   const app = (
     await Test.createTestingModule({ imports: [AppModule] }).compile()
@@ -97,7 +102,8 @@ async function checkTemplates(databaseUrl?: string) {
     const seed: GraphCanvas = draft.draft.canvas;
     assertSharedCanvas(seed, seed.nodes[0]!.id, false);
     assert.equal(seed.nodes[0]?.start?.execution, undefined);
-    assert.equal(seed.nodes[4]?.finish?.saveWorkspace, true);
+    assert.equal(seed.nodes[4]?.finish?.saveWorkspace, undefined);
+    assert.equal(seed.nodes[4]?.finish?.pathArtifactDefinitionIds, undefined);
     assert.equal(seed.nodes[4]?.finish?.requireRelease, 'ACTIVATED');
     assert.equal(Object.hasOwn(seed.nodes[4]!.finish!, 'retention'), false);
     assert.ok(

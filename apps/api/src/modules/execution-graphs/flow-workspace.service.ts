@@ -11,7 +11,7 @@ import {
   rm,
   writeFile,
 } from 'node:fs/promises';
-import { basename, join, posix } from 'node:path';
+import { join, posix } from 'node:path';
 import { dataDirectory } from '../../core/config';
 import { ProcessRunnerService } from '../../infrastructure/build-runner/process-runner.service';
 import { executionVariableName } from '../../infrastructure/execution-variables';
@@ -63,6 +63,7 @@ type RestoreArchive = {
   sizeBytes: number;
   treeChecksum: string;
   treeSize: number;
+  treeAllowsLinks?: boolean;
 };
 
 function ownership(runId: string, placement: FlowWorkspacePlacement) {
@@ -517,7 +518,13 @@ export class FlowWorkspaceService {
       { timeout: 300, signal },
     );
     if (unpacked.exitCode !== 0) throw new ConflictException('无法解开历史目录归档');
-    const tree = await artifactPathDigest(path, 'DIRECTORY', signal);
+    const tree = await artifactPathDigest(
+      path,
+      'DIRECTORY',
+      signal,
+      undefined,
+      receipt.treeAllowsLinks,
+    );
     if (tree.sha256 !== receipt.treeChecksum || tree.sizeBytes !== receipt.treeSize)
       throw new ConflictException('还原后的历史目录与登记摘要不一致');
     await rename(pending, join(control, restoredLeaf));
@@ -570,7 +577,7 @@ export class FlowWorkspaceService {
         '  ( set -C; printf "%s\n" "$expected" > "$pending" )',
         'fi',
         `tar -xzf ${q(input)} --no-same-owner --no-same-permissions`,
-        `[[ "$(artifact_digest DIRECTORY .)" == ${q(receipt.treeChecksum + ':' + receipt.treeSize)} ]]`,
+        `[[ "$(artifact_digest DIRECTORY . ${receipt.treeAllowsLinks ? 'yes' : 'no'})" == ${q(receipt.treeChecksum + ':' + receipt.treeSize)} ]]`,
         'mv -T -- "$pending" "$done_file"',
       ].join('\n');
       await this.requireRemote(workspace, target, `bash -c ${q(command)}`, {
@@ -661,20 +668,56 @@ export class FlowWorkspaceService {
   }
 
   async cleanup(workspace: FlowWorkspace, signal?: AbortSignal) {
-    await this.open(workspace.runId, workspace.placement, signal, workspace.path);
-    if (workspace.placement.location === 'MANAGER') {
-      if (basename(workspace.path) !== workspace.runId)
-        throw new ConflictException('拒绝清理未经确认的执行流工作目录');
-      await rm(workspace.path, { recursive: true, force: true });
-      const control = localWorkspaceControl(workspace.path, workspace.runId);
+    signal?.throwIfAborted();
+    const { runId, placement, path } = workspace;
+    if (!validWorkspaceNames(runId, placement.projectSlug))
+      throw new ConflictException('拒绝清理未经确认的执行流工作目录');
+    const owner = ownership(runId, placement);
+    if (placement.location === 'MANAGER') {
+      const base = join(await realpath(dataDirectory), managerWorkspaceDirectory);
+      const expected = join(base, placement.projectSlug, runId);
+      if (path !== expected) throw new ConflictException('执行流的管理端工作目录已变化');
+      const control = localWorkspaceControl(path, runId);
+      if (await entry(path)) {
+        await this.open(runId, placement, signal, path);
+        await rm(path, { recursive: true, force: true });
+      }
+      if (!(await entry(control))) return;
+      await checkedDirectory(control);
+      const marker = join(control, markerLeaf);
+      if (!(await entry(marker))?.isFile() || (await readFile(marker, 'utf8')) !== owner + '\n')
+        throw new ConflictException('执行流工作目录的归属无法确认');
       await rm(control, { recursive: true, force: true });
-    } else {
-      await this.requireRemote(
-        workspace,
-        workspace.placement.target,
-        `rm -rf -- ${q(workspace.path)} ${q(remoteWorkspaceControl(workspace.path, workspace.runId))}`,
-        { timeout: 60, signal },
-      );
+      return;
     }
+    const configured = validateWorkspaceRoot(placement.root);
+    const root = configured.startsWith('~/')
+      ? `root=$(cd -P -- "${'${HOME:?}'}" && pwd -P)/${q(configured.slice(2))}`
+      : `root=${q(configured)}`;
+    const result = await this.ssh.execute(
+      placement.target,
+      [
+        'set -eu',
+        root,
+        `workspace="$root"/${q(placement.projectSlug)}/${q(runId)}`,
+        `test "$workspace" = ${q(path)}`,
+        `control=${q(remoteWorkspaceControl(path, runId))}`,
+        'test "$(realpath -m -- "$root")" = "$root"',
+        'test "$(realpath -m -- "$workspace")" = "$workspace"',
+        'test "$(realpath -m -- "$control")" = "$control"',
+        'if test ! -e "$workspace" && test ! -e "$control"; then exit 0; fi',
+        remoteControlChecks(owner),
+        `exec 9<"$control/${lockLeaf}"`,
+        'flock -n 9',
+        'if test -e "$workspace"; then',
+        remoteWorkspaceChecks(),
+        '  rm -rf -- "$workspace"',
+        'fi',
+        'rm -rf -- "$control"',
+      ].join('\n'),
+      { timeout: 60, signal },
+    );
+    if (result.exitCode !== 0)
+      throw new ConflictException('工作区正在使用或归属无法确认，暂不能清理');
   }
 }

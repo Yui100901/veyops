@@ -62,6 +62,8 @@ export interface ArtifactPhysical {
   ownerToken?: string;
   workspace?: WorkspaceArtifactLocation;
   sourceRelativePath?: string;
+  snapshotRunId?: string;
+  snapshotMode?: 'FULL' | 'FILTERED';
 }
 export type ArtifactVerification = {
   status: 'AVAILABLE' | 'MISSING' | 'CHANGED' | 'UNVERIFIABLE';
@@ -88,6 +90,7 @@ interface CollectPathInput {
   instanceId: string;
   signal?: AbortSignal;
   flowSource?: WorkspaceArtifactLocation;
+  fullWorkspace?: boolean;
 }
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -98,6 +101,18 @@ const engineIdentity = /^[A-Za-z0-9:_-]{1,180}$/;
 const imageReference = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,511}$/;
 export function isDockerImageReference(value: string) {
   return imageReference.test(value);
+}
+
+export function allowsWorkspaceSnapshotLinks(physical: ArtifactPhysical) {
+  return (
+    physical.kind === 'DIRECTORY' &&
+    physical.collection === 'WORK_DIRECTORY' &&
+    physical.sourceRelativePath === '.' &&
+    typeof physical.snapshotRunId === 'string' &&
+    uuid.test(physical.snapshotRunId) &&
+    physical.snapshotMode === 'FULL' &&
+    !physical.workspace
+  );
 }
 const managedTag =
   /^veyops-build\/[a-f0-9-]{36}(?:\/[a-f0-9-]{36})?:[a-f0-9]{40,64}-[a-f0-9-]{36}$/;
@@ -179,7 +194,7 @@ function snapshotEntry(name: string) {
 }
 
 export function artifactSelection(physical: ArtifactPhysical | undefined, configured?: string) {
-  if (!configured && physical?.collection === 'WORK_DIRECTORY')
+  if (!configured && physical?.collection === 'WORK_DIRECTORY' && !physical.snapshotRunId)
     throw new ConflictException('请选择工作目录快照中的子路径，或填写 . 使用整个目录');
   if (!configured) return '.';
   const path = posix.normalize(relativePath(configured)).replace(/\/$/, '');
@@ -221,7 +236,7 @@ if [[ "$selected" != . ]]; then
   else
     [[ -d "$source" ]] || exit 45
   fi
-  expected=$(artifact_digest "$kind" "$source")
+  expected=$(artifact_digest "$kind" "$source" "${'${snapshotLinks:-no}'}")
 fi
 `;
 
@@ -317,6 +332,8 @@ export class ArtifactPhysicalService {
       throw new BadRequestException('目标端登记需要规范工作区和已确认 SSH 指纹');
     if (input.flowSource) checkWorkspaceSelection(declared, input.flowSource);
     const flowSnapshot = Boolean(input.flowSource && input.kind === 'DIRECTORY');
+    const fullWorkspace = Boolean(flowSnapshot && snapshot && input.fullWorkspace);
+    const wholeWorkspace = snapshot && input.flowSource;
     const ownerToken = token(input.target.id, input.instanceId);
     const receipt = await this.server(
       input.target,
@@ -342,6 +359,7 @@ export class ArtifactPhysicalService {
         'declared=' + q(declared),
         'snapshot=' + q(snapshot ? 'yes' : 'no'),
         'flowSnapshot=' + q(flowSnapshot ? 'yes' : 'no'),
+        'fullSnapshot=' + q(fullWorkspace ? 'yes' : 'no'),
         'excludes=(' +
           excluded.map((path) => q('./' + path.replace(/[\\*?\[\]]/g, '\\$&'))).join(' ') +
           ')',
@@ -356,7 +374,7 @@ flock -x 8
 if [[ -e "$slot" || -L "$slot" ]]; then
   ${remoteSlotCheck}
   [[ -f "$slot/.digest" && ! -L "$slot/.digest" ]] || exit 45
-  measured=$(artifact_digest "$kind" "$slot/payload")
+  measured=$(artifact_digest "$kind" "$slot/payload" "$fullSnapshot")
   [[ "$(cat -- "$slot/.digest")" == "$measured" ]] || exit 45
 else
   [[ -d "$workspace" && "$(realpath -e -- "$workspace")" == "$workspace" ]]
@@ -381,14 +399,22 @@ else
     fi
   fi
   mkdir -- "$stage"
+  if [[ "$fullSnapshot" == yes ]]; then trap 'rm -rf -- "$stage"' EXIT; fi
   printf '%s' "$owner" > "$stage/.owner"
-  if [[ "$snapshot" == yes || "$flowSnapshot" == yes ]]; then
+  if [[ "$fullSnapshot" == yes ]]; then
+    original=$(artifact_digest DIRECTORY "$source" yes) || exit 45
+    mkdir -- "$stage/payload"
+    tar --hard-dereference -cf - -C "$source" . |
+      tar --no-same-owner --no-same-permissions -xf - -C "$stage/payload"
+  elif [[ "$snapshot" == yes || "$flowSnapshot" == yes ]]; then
     mkdir -- "$stage/payload"
     selector=( -name .git -o -name .veyops -o -name .env -o -name '.env.*' )
     for exclusion in "${'${excludes[@]}'}"; do selector+=( -o -path "$exclusion" ); done
     if [[ "$flowSnapshot" == yes ]]; then
-      unsupported=$(cd -- "$source" && find . \( "${'${selector[@]}'}" \) -prune -o ! \( -type f -o -type d \) -printf x -quit)
-      [[ -z "$unsupported" ]] || exit 45
+      if [[ "$snapshot" == no ]]; then
+        unsupported=$(cd -- "$source" && find . \( "${'${selector[@]}'}" \) -prune -o ! \( -type f -o -type d \) -printf x -quit)
+        [[ -z "$unsupported" ]] || exit 45
+      fi
       workspace="$source"
       original=$(workspace_digest)
     fi
@@ -400,10 +426,13 @@ else
   else
     cp -a -- "$source" "$stage/payload"
   fi
-  measured=$(artifact_digest "$kind" "$stage/payload")
-  [[ "$snapshot" == yes || "$measured" == "$original" ]] || exit 45
+  measured=$(artifact_digest "$kind" "$stage/payload" "$fullSnapshot")
+  if [[ "$snapshot" == no || "$flowSnapshot" == yes ]]; then
+    [[ "$measured" == "$original" ]] || exit 45
+  fi
   printf '%s' "$measured" > "$stage/.digest"
   mv -T -- "$stage" "$slot"
+  if [[ "$fullSnapshot" == yes ]]; then trap - EXIT; fi
 fi
 printf '%s\n%s\n' "$slot/payload" "$measured"
 `,
@@ -411,8 +440,12 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
       input.signal,
     );
     if (receipt.exitCode === 44) throw new ArtifactOutputMissing();
+    if (receipt.exitCode === 45 && fullWorkspace)
+      throw new ConflictException('完整工作区快照包含不支持的文件、外部链接或登记时内容发生变化');
     if (receipt.exitCode !== 0)
-      throw new ConflictException('目标端产物登记失败，已保留待核对的实物');
+      throw new ConflictException(
+        fullWorkspace ? '完整工作区快照登记失败' : '目标端产物登记失败，已保留待核对的实物',
+      );
     const [path, measured] = receipt.stdout.trimEnd().split('\n');
     if (
       !path ||
@@ -431,6 +464,10 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
       hostKeyFingerprint: input.target.hostKeyFingerprint,
       ...(snapshot && { collection: 'WORK_DIRECTORY' }),
       ...(input.flowSource && { sourceRelativePath: declared }),
+      ...(wholeWorkspace && {
+        snapshotRunId: wholeWorkspace.runId,
+        snapshotMode: fullWorkspace ? ('FULL' as const) : ('FILTERED' as const),
+      }),
       ...(input.kind === 'FILE' && { fileName: posix.basename(declared) }),
       ...parseDigest(measured),
     };
@@ -442,31 +479,35 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
     relativePath: string;
     instanceId: string;
     excludePaths?: string[];
+    fullWorkspace?: boolean;
     signal?: AbortSignal;
   }): Promise<ArtifactPhysical> {
     const { runId, path, placement } = input.workspace;
     if (placement.location !== 'TARGET') throw new BadRequestException('工作区产物需要目标服务器');
-    if (input.kind === 'DIRECTORY' && input.relativePath === '.')
-      return {
-        ...(await this.retainFlowWorkspace(input)),
-        sourceRelativePath: '.',
-      };
+    const selected = posix.normalize(relativePath(input.relativePath)).replace(/\/$/, '');
+    const wholeWorkspace = input.kind === 'DIRECTORY' && selected === '.';
     const flowSource = {
       runId,
       projectSlug: placement.projectSlug,
       targetRoot: placement.root,
       excludePaths: input.excludePaths,
     };
-    const prefix = input.relativePath + '/';
+    const prefix = selected + '/';
     return this.collectServerPath({
       target: placement.target,
       workspace: path,
       kind: input.kind,
       instanceId: input.instanceId,
-      relativePath: input.relativePath,
-      excludePaths: input.excludePaths
-        ?.filter((entry) => entry.startsWith(prefix))
-        .map((entry) => entry.slice(prefix.length)),
+      relativePath: selected,
+      ...(wholeWorkspace && {
+        collection: 'WORK_DIRECTORY' as const,
+        fullWorkspace: input.fullWorkspace !== false,
+      }),
+      excludePaths: wholeWorkspace
+        ? input.excludePaths
+        : input.excludePaths
+            ?.filter((entry) => entry.startsWith(prefix))
+            .map((entry) => entry.slice(prefix.length)),
       flowSource,
       signal: input.signal,
     });
@@ -869,7 +910,10 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
           [
             this.serverSlot(physical, target),
             linuxArtifactDigest,
-            'artifact_digest ' + q(physical.kind) + ' "$slot/payload"',
+            'artifact_digest ' +
+              q(physical.kind) +
+              ' "$slot/payload" ' +
+              (allowsWorkspaceSnapshotLinks(physical) ? 'yes' : 'no'),
           ].join('\n'),
           signal,
         );
@@ -970,6 +1014,7 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
         'archive=' + q(archive),
         'name=' + q(name),
         'kind=' + q(physical.kind),
+        'snapshotLinks=' + (allowsWorkspaceSnapshotLinks(physical) ? 'yes' : 'no'),
         'selected=' + q(selected),
         String.raw`
 parent=$(dirname -- "$archive")
@@ -985,13 +1030,13 @@ workspace_copy "$slot/payload"
 `
           : '',
         String.raw`
-[[ "$(artifact_digest "$kind" "$slot/payload")" == "$expected" ]] || exit 45
+[[ "$(artifact_digest "$kind" "$slot/payload" "$snapshotLinks")" == "$expected" ]] || exit 45
 ${remoteSelectPath}
 mkdir -- "$stage/files"
 cp -a -- "$source" "$stage/files/$name"
-[[ "$(artifact_digest "$kind" "$stage/files/$name")" == "$expected" ]] || exit 45
+[[ "$(artifact_digest "$kind" "$stage/files/$name" "$snapshotLinks")" == "$expected" ]] || exit 45
 if [[ "$kind" == DIRECTORY ]]; then
-  tar -czf "$stage/.payload.tar.gz" -C "$stage/files/$name" .
+  tar --hard-dereference -czf "$stage/.payload.tar.gz" -C "$stage/files/$name" .
 else
   tar -czf "$stage/.payload.tar.gz" -C "$stage/files" -- "$name"
 fi
@@ -1332,6 +1377,7 @@ printf '%s:%s\n' "$(checksum "$archive")" "$(stat -c '%s' -- "$archive")"
             this.serverSlot(physical, target),
             linuxArtifactDigest,
             'kind=' + q(physical.kind),
+            'snapshotLinks=' + (allowsWorkspaceSnapshotLinks(physical) ? 'yes' : 'no'),
             'selected=' + q(path),
             physical.workspace
               ? 'source="$workspace/$selected"; [[ "$(realpath -e -- "$source")" == "$source" && ( -f "$source" || -d "$source" ) ]]'
@@ -1449,7 +1495,9 @@ printf '%s:%s\n' "$(checksum "$archive")" "$(stat -c '%s' -- "$archive")"
             'expected=' + q(physical.sha256 + ':' + physical.sizeBytes),
             '[[ "$(artifact_digest ' +
               q(physical.kind) +
-              ' "$slot/payload")" == "$expected" ]] || exit 45',
+              ' "$slot/payload" ' +
+              (allowsWorkspaceSnapshotLinks(physical) ? 'yes' : 'no') +
+              ')" == "$expected" ]] || exit 45',
             'rm -rf -- "$slot"',
           ].join('\n'),
           signal,

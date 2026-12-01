@@ -40,6 +40,7 @@ import { Roles } from '../auth/auth.decorators';
 import type { AuthRequest } from '../auth/auth.guard';
 import type { SshTarget } from '../../infrastructure/ssh/ssh.service';
 import {
+  allowsWorkspaceSnapshotLinks,
   ArtifactPhysicalService,
   isDockerImageReference,
   physicalKey,
@@ -220,7 +221,8 @@ function reusableWorkspace(row: Instance, status: string | null) {
   const physical = physicalOf(row);
   if (
     physical?.kind !== 'DIRECTORY' ||
-    physical.workspace?.runId !== row.graph_run_id ||
+    (physical.workspace?.runId !== row.graph_run_id &&
+      !(physical.snapshotRunId === row.graph_run_id && allowsWorkspaceSnapshotLinks(physical))) ||
     !physical.sha256 ||
     !sha256.test(physical.sha256) ||
     !Number.isSafeInteger(physical.sizeBytes) ||
@@ -961,6 +963,7 @@ export class ArtifactsService {
       source,
     );
     if (!this.physical) throw new ConflictException('历史目录验证服务不可用');
+    const treeAllowsLinks = allowsWorkspaceSnapshotLinks(physical);
     const key = archiveKey(row);
     if (key) {
       const archive = await this.archiveReceipt(key, row);
@@ -973,6 +976,7 @@ export class ArtifactsService {
         sizeBytes: archive.sizeBytes,
         treeChecksum: physical.sha256!,
         treeSize: physical.sizeBytes!,
+        ...(treeAllowsLinks && { treeAllowsLinks }),
       };
     }
     const receipt = await this.physical.stageLocalPathArchive(physical, destination, '.', signal);
@@ -980,6 +984,7 @@ export class ArtifactsService {
       ...receipt,
       treeChecksum: physical.sha256!,
       treeSize: physical.sizeBytes!,
+      ...(treeAllowsLinks && { treeAllowsLinks }),
     };
   }
 

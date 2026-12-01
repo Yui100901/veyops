@@ -157,6 +157,7 @@ test('flow workspaces preserve files across actions, isolate runs and verify pat
   assert.equal((await artifacts.remove(retained)).status, 'DELETED');
   await assert.rejects(managed.open(runId, placement, undefined, workspace.path));
   await managed.cleanup(other);
+  await managed.cleanup(other);
 
   const server: SshTarget = {
     id: randomUUID(),
@@ -179,6 +180,8 @@ test('flow workspaces preserve files across actions, isolate runs and verify pat
         requests.push({ command: commandText, options });
         if (commandText.includes('VEYOPS_FLOW_WORKSPACE='))
           options.onData?.('VEYOPS_FLOW_WORKSPACE=' + remoteReceipt + '\n', 'stdout');
+        if (commandText.includes('rm -rf -- "$workspace"') && remoteReceipt !== remotePath)
+          return { exitCode: 1 };
         if (commandText.includes('git fixture checkout'))
           options.onData?.('VEYOPS_FLOW_GIT=' + checkoutSha + ':true\n', 'stdout');
         return { exitCode: 0 };
@@ -289,7 +292,7 @@ test('flow workspaces preserve files across actions, isolate runs and verify pat
     }
   });
   remoteReceipt = '/srv/other/project1/' + runId;
-  await assert.rejects(target.cleanup(remote), /未确认/);
+  await assert.rejects(target.cleanup(remote), /归属无法确认/);
   remoteReceipt = remotePath;
   await target.cleanup(remote);
   assert.match(requests.at(-1)!.command, /flock -n 9.*rm -rf/s);

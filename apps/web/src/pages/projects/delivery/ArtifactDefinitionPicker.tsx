@@ -224,7 +224,7 @@ export function ArtifactDefinitionForm({
           required
           hint={
             kind === 'DIRECTORY'
-              ? '相对于本次执行目录。整个工作目录填 .，也可填 ./frontend/dist。'
+              ? '相对于本次执行目录，例如 ./frontend/dist。填 . 会完整归档工作区，包括隐藏文件、Git 元数据和环境配置。'
               : '相对于本次执行目录，例如 ./docker-compose.yml。'
           }
         >

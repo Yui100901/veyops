@@ -228,7 +228,15 @@ export class SimplifiedFinishImage {
   @ValidateIf((_o, v) => v !== undefined) @IsUUID() composeArtifactDefinitionId?: string;
 }
 
+const workspaceRetentionPolicies = ['ALWAYS_CLEAN', 'KEEP_ON_FAILURE', 'ALWAYS_KEEP'] as const;
+export type WorkspaceRetentionPolicy = (typeof workspaceRetentionPolicies)[number];
+
 export class SimplifiedFinish {
+  @ValidateIf((_o, v) => v !== undefined)
+  @IsIn(workspaceRetentionPolicies)
+  workspaceRetention?: WorkspaceRetentionPolicy;
+
+  /** Historical fields accepted so published graphs and unedited drafts remain usable. */
   @ValidateIf((_o, v) => v !== undefined) @IsBoolean() saveWorkspace?: boolean;
   @ValidateIf((_o, v) => v !== undefined) @IsUUID() workspaceDefinitionId?: string;
   @ValidateIf((_o, v) => v !== undefined)
@@ -491,13 +499,24 @@ export function simplifiedWorkspaceInput(flow: GraphFlow): GraphField | undefine
   };
 }
 
+export function simplifiedWorkspaceRetention(finish: SimplifiedFinish): WorkspaceRetentionPolicy {
+  if (finish.workspaceRetention) return finish.workspaceRetention;
+  if (finish.saveWorkspace === true) return 'ALWAYS_KEEP';
+  if (finish.saveWorkspace === false) return 'ALWAYS_CLEAN';
+  return 'KEEP_ON_FAILURE';
+}
+
 export function simplifiedEffectiveFinish(
   nodes: readonly GraphNode[],
   finish: SimplifiedFinish,
   usesExistingArtifact: boolean,
 ): SimplifiedFinish {
   return usesExistingArtifact && !simplifiedUsesWorkspace(nodes)
-    ? { saveWorkspace: false, requireRelease: finish.requireRelease }
+    ? {
+        saveWorkspace: false,
+        workspaceRetention: simplifiedWorkspaceRetention(finish),
+        requireRelease: finish.requireRelease,
+      }
     : finish;
 }
 
@@ -650,8 +669,6 @@ export function validateSimplifiedFlow(flow: GraphFlow, ordered: GraphNode[]) {
     report('start.execution.serverId', '请至少选择一台固定执行服务器');
   if (activeFinish.requireRelease && !deploys.length)
     nodeIssue(finish, 'finish.requireRelease', '核对发布结果需要受管发布动作', flow.id);
-  if (activeFinish.workspaceDefinitionId && activeFinish.saveWorkspace === false)
-    nodeIssue(finish, 'finish.workspaceDefinitionId', '登记目录产物时需保留执行目录', flow.id);
   if (activeFinish.workspaceDefinitionId && !simplifiedUsesWorkspace(ordered))
     nodeIssue(finish, 'finish.workspaceDefinitionId', '登记目录需要本次执行目录', flow.id);
   if (activeFinish.pathArtifactDefinitionIds?.length && !simplifiedUsesWorkspace(ordered))

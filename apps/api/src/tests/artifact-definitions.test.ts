@@ -368,10 +368,15 @@ async function checkArtifactDefinitions(databaseUrl?: string) {
     })) as { canvas: GraphCanvas };
     const releaseOnlyId = canvas.endpoints[2]!.startId;
     const buildExitId = canvas.endpoints[1]!.endId;
-    assert.ok(
-      canvas.nodes
-        .filter(({ type }) => type === 'END')
-        .every(({ finish }) => finish?.workspaceDefinitionId === named.id),
+    for (const { finish } of canvas.nodes.filter(({ type }) => type === 'END')) {
+      assert.deepEqual(finish?.pathArtifactDefinitionIds, [named.id]);
+      assert.equal(finish?.workspaceRetention, 'KEEP_ON_FAILURE');
+      assert.equal(finish?.workspaceDefinitionId, undefined);
+    }
+    assert.equal(
+      canvas.nodes.find(({ id }) => id === canvas.endpoints[0]!.startId)?.start?.release
+        ?.pathArtifactDefinitionId,
+      named.id,
     );
     assert.equal(
       canvas.nodes.find(({ id }) => id === releaseOnlyId)?.start?.release?.artifactDefinitionId,
@@ -404,11 +409,12 @@ async function checkArtifactDefinitions(databaseUrl?: string) {
       }
     }
     const wrongKind = structuredClone(canvas);
-    wrongKind.nodes.find(({ id }) => id === buildExitId)!.finish!.workspaceDefinitionId =
-      projectArtifact.id;
+    wrongKind.nodes.find(({ id }) => id === buildExitId)!.finish!.pathArtifactDefinitionIds = [
+      projectArtifact.id,
+    ];
     const wrongKindIssues = (await post(graph + '/validate', { definition: { canvas: wrongKind } }))
       .issues;
-    assert.equal(wrongKindIssues[0].fieldId, 'finish.workspaceDefinitionId');
+    assert.equal(wrongKindIssues[0].fieldId, 'finish.pathArtifactDefinitionIds.0');
     assert.match(wrongKindIssues[0].message, /类型与该动作不匹配/);
     const wrongService = structuredClone(canvas);
     wrongService.nodes.find(({ id }) => id === releaseOnlyId)!.start!.release!.serviceId = extra.id;
@@ -428,10 +434,10 @@ async function checkArtifactDefinitions(databaseUrl?: string) {
     const published = await post(graph + '/publish', { expectedRevision: saved.revision });
     assert.equal(published.publishedVersion, 1);
     const version = (await api.get(base + graph + '/versions/1').expect(200)).body.data;
-    assert.equal(
+    assert.deepEqual(
       version.definition.canvas.nodes.find(({ id }: { id: string }) => id === buildExitId).finish
-        .workspaceDefinitionId,
-      named.id,
+        .pathArtifactDefinitionIds,
+      [named.id],
     );
   } finally {
     await app.close();

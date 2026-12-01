@@ -301,7 +301,7 @@ export class AiExecutionGraphDraftService {
       id: endId,
       type: 'END',
       name: '完成',
-      finish: { saveWorkspace: true },
+      finish: { workspaceRetention: 'KEEP_ON_FAILURE' },
     };
     const nodes = [start];
     const edges: GraphEdge[] = [];

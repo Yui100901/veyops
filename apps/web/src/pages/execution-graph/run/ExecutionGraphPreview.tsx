@@ -18,7 +18,7 @@ import {
 import { projectResourcePath } from '../../projects/project-workspace-route';
 import { graphWorkbenchPath } from '../graph-workbench-context';
 import { serverResourceHref } from '../../infrastructure/server-resource-route';
-import type { SimplifiedPublicPlan } from '../simplified-flow';
+import { workspaceRetentionLabels, type SimplifiedPublicPlan } from '../simplified-flow';
 import './execution-graph-preview.css';
 
 interface NodeScope {
@@ -747,11 +747,10 @@ export function SimplifiedPlanDetails({
   const release = plan.release;
   const transfer = release?.artifactTransfer;
   const finish = plan.finish;
+  const workspaceRetention = finish.workspaceRetention ?? plan.workspaceRetention;
   const source = plan.workspaceSource;
   const historical = source?.kind === 'HISTORICAL' ? source : undefined;
-  const hasWorkspace = Boolean(
-    source || plan.workspacePath || plan.workspaceRetention || plan.sources?.length,
-  );
+  const hasWorkspace = Boolean(source || plan.workspacePath || plan.sources?.length);
   return (
     <>
       {Boolean(plan.environmentEntries?.length) && (
@@ -810,6 +809,17 @@ export function SimplifiedPlanDetails({
             ) : (
               source && <small>启动后分配本次独立执行目录</small>
             )}
+            {plan.workspaceState && (
+              <span className="tag">
+                {
+                  {
+                    PENDING_CLEANUP: '待清理',
+                    CLEANED: '已清理',
+                    RETAINED: '已保留',
+                  }[plan.workspaceState]
+                }
+              </span>
+            )}
             {historical && (
               <>
                 <div>
@@ -828,7 +838,7 @@ export function SimplifiedPlanDetails({
                   >
                     {historical.runId.slice(0, 8)}
                   </a>{' '}
-                  的目录构建
+                  的工作区快照构建
                 </div>
                 <small>
                   <a
@@ -953,9 +963,33 @@ export function SimplifiedPlanDetails({
       <section>
         <h4>结束结果</h4>
         <div className="execution-plan-row">
-          {plan.workspaceRetention === 'PERSISTENT' && <span>保留整个执行目录，可历史重发</span>}
-          {plan.workspaceRetention === 'RUN' && <span>执行目录仅供本次运行使用</span>}
-          {plan.workspaceRetention === 'OFF' && <span>执行目录随运行结束清理</span>}
+          {workspaceRetention === 'PERSISTENT' && <span>执行目录作为产物保留</span>}
+          {workspaceRetention === 'RUN' && <span>执行目录仅供本次运行使用</span>}
+          {workspaceRetention === 'OFF' && <span>执行目录随运行结束清理</span>}
+          {(workspaceRetention === 'ALWAYS_CLEAN' ||
+            workspaceRetention === 'KEEP_ON_FAILURE' ||
+            workspaceRetention === 'ALWAYS_KEEP') && (
+            <span>工作区保留 · {workspaceRetentionLabels[workspaceRetention]}</span>
+          )}
+          {plan.pathArtifacts?.map(({ id, name, kind, relativePath }) => (
+            <span key={id}>
+              登记{artifactKindLabel(kind)}{' '}
+              <a
+                className="text-link"
+                href={
+                  '#' +
+                  deliveryPath(project.id, 'artifacts', {
+                    artifactDefinitionId: id,
+                    origin,
+                    originQuery,
+                  })
+                }
+              >
+                {name}
+              </a>{' '}
+              · <code>{relativePath}</code>
+            </span>
+          ))}
           {plan.imageTagVariable && (
             <span>
               脚本镜像标签变量 <code>{plan.imageTagVariable}</code>
@@ -978,7 +1012,8 @@ export function SimplifiedPlanDetails({
                 : '检查所有目标均已激活'}
             </span>
           )}
-          {!plan.workspaceRetention &&
+          {!workspaceRetention &&
+            !plan.pathArtifacts?.length &&
             !finish.images?.length &&
             !finish.requireRelease &&
             !plan.artifacts?.length && <span>汇总动作状态</span>}

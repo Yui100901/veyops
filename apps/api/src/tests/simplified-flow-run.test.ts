@@ -153,7 +153,7 @@ test('SQLite FLOW_V2 pins the server, rejects split releases, and plans both Com
     const preview = await post(endpoint + '/preview', args);
     assert.equal(preview.simplified.location, 'TARGET');
     assert.equal(preview.simplified.serverId, a);
-    assert.equal(preview.simplified.workspaceRetention, 'OFF');
+    assert.equal(preview.simplified.workspaceRetention, 'ALWAYS_CLEAN');
     assert.deepEqual(preview.simplified.release.serverIds, [a]);
     assert.deepEqual(preview.simplified.release.images, [
       { id: 'frontend', name: 'fixture/front' },
@@ -194,7 +194,7 @@ test('SQLite FLOW_V2 pins the server, rejects split releases, and plans both Com
     oldFinish.retention = 'RUN';
     await replaceProjection();
     const reusable = await post(endpoint + '/preview', args);
-    assert.equal(reusable.simplified.workspaceRetention, 'PERSISTENT');
+    assert.equal(reusable.simplified.workspaceRetention, 'ALWAYS_KEEP');
     assert.equal(Object.hasOwn(reusable.simplified.finish, 'retention'), false);
     const stored = await db
       .selectFrom('execution_graph_versions')

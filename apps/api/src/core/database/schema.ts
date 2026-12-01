@@ -846,6 +846,8 @@ export interface Database {
     configuration_hash: string;
     inputs_json: string;
     workspace_path: Generated<string | null>;
+    workspace_cleanup_after: Generated<number | null>;
+    workspace_cleaned_at: Generated<number | null>;
     execution_server_id: Generated<string | null>;
     execution_admitted_at: Generated<number | null>;
     status: string;
