@@ -29,6 +29,7 @@ import { ArtifactPhysicalService } from '../artifacts/artifact-physical.service'
 import { artifactIdentity } from '../artifacts/artifact-identities';
 import { graphUnscopedArtifactService } from '../pipelines/delivery-execution-profile';
 import { RegistriesService } from '../registries/registries.service';
+import { pushedImageDigest } from '../registries/pushed-image-digest';
 import { gitCredentialHelper } from '../projects/git-credential';
 import {
   RepositoryMetadataService,
@@ -289,17 +290,7 @@ export function registryImageTag(session: BuildSession, targetId?: string) {
   return tag;
 }
 
-export function pushedImageDigest(output: string, tag: string) {
-  const digests = output.split(/\r?\n/).flatMap((line) => {
-    if (!line.startsWith(`${tag}: `)) return [];
-    const match = /^digest: (sha256:[a-f0-9]{64})\s+size: [0-9]+\s*$/.exec(
-      line.slice(tag.length + 2),
-    );
-    return match ? [match[1]] : [];
-  });
-  if (digests.length !== 1) throw new Error('Registry推送未返回本次标签的唯一镜像Digest');
-  return digests[0]!;
-}
+export { pushedImageDigest } from '../registries/pushed-image-digest';
 
 function inspectedImageId(output: string): string {
   const id = output.trim();

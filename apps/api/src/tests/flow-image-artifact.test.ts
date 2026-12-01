@@ -1,0 +1,286 @@
+import 'reflect-metadata';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
+import test from 'node:test';
+import type { SshOptions, SshService, SshTarget } from '../infrastructure/ssh/ssh.service';
+import {
+  ArtifactPhysicalService,
+  type ArtifactPhysical,
+} from '../modules/artifacts/artifact-physical.service';
+import type { CredentialsService } from '../modules/credentials/credentials.service';
+import type { RegistriesService } from '../modules/registries/registries.service';
+import type { ServersService } from '../modules/servers/servers.service';
+
+const registry = {
+  id: 'registry',
+  registryUrl: 'registry.example:5000',
+  credentialId: 'credential',
+};
+const digest = 'sha256:' + 'f'.repeat(64);
+const imageId = 'sha256:' + 'a'.repeat(64);
+const platform = 'linux/amd64';
+const reference = 'web:run-example';
+const mirrorReference = `${registry.registryUrl}/example/web@${digest}`;
+const expected = `${imageId} ${platform}`;
+const archive = Buffer.from('docker image archive fixture');
+const archiveHash = createHash('sha256').update(archive).digest('hex');
+
+function sshTarget(id: string): SshTarget {
+  return {
+    id,
+    name: id,
+    host: id,
+    port: 22,
+    username: 'tester',
+    credentialId: 'ssh',
+    hostKeyFingerprint: 'signed-' + id,
+  };
+}
+
+const source = sshTarget('source');
+const target = sshTarget('target');
+const physical: ArtifactPhysical = {
+  kind: 'DOCKER_IMAGE',
+  location: 'DOCKER_ENGINE',
+  owner: 'EXTERNAL',
+  serverId: source.id,
+  hostKeyFingerprint: source.hostKeyFingerprint!,
+  engineId: 'source-engine',
+  imageReference: reference,
+  imageId,
+  platform,
+};
+const published: ArtifactPhysical = {
+  ...physical,
+  publishedImage: {
+    registryId: registry.id,
+    registryUrl: registry.registryUrl,
+    reference: mirrorReference,
+    digest,
+  },
+};
+
+function client(
+  options: {
+    blockedRegistry?: boolean;
+    corruptArchive?: boolean;
+    directLink?: boolean;
+    editRegistry?: boolean;
+    onPull?: () => void;
+  } = {},
+) {
+  const steps: string[] = [];
+  let stage = 0;
+  let finishReceiving: (() => void) | undefined;
+  const ssh = {
+    async execute(server: SshTarget, command: string, opts: SshOptions) {
+      const respond = (stdout = '', stderr = '', exitCode = 0) => {
+        opts.onData?.(stdout, 'stdout');
+        opts.onData?.(stderr, 'stderr');
+        return { exitCode };
+      };
+      assert(!command.includes('secr3t'));
+      if (command.includes('rm -rf')) {
+        steps.push('cleanup:' + server.id);
+        return respond();
+      }
+      if (command.includes('.image-XXXXXXXX'))
+        return respond(`/home/${server.id}/.veyops/artifacts/.image-0000000${++stage}\n`);
+      if (command.includes('command -v node')) {
+        steps.push('direct-probe');
+        if (options.directLink) {
+          const folder = /\/home\/target\/\.veyops\/artifacts\/\.image-[0-9]{8}/.exec(command)?.[0];
+          assert(folder);
+          return respond(`${folder}/.arrival-12345678\n`);
+        }
+        return respond('', 'node unavailable', 1);
+      }
+      if (command.includes(' -- receive ')) {
+        steps.push('receive:' + server.id);
+        opts.onData?.('READY:15555\n', 'stdout');
+        await new Promise<void>((resolve) => {
+          finishReceiving = resolve;
+        });
+        return respond();
+      }
+      if (command.includes(' -- send ')) {
+        steps.push('send:' + server.id);
+        assert(finishReceiving);
+        finishReceiving();
+        return respond();
+      }
+      if (command.includes('ln -T --')) {
+        steps.push('publish:' + server.id);
+        assert(command.includes(archiveHash));
+        return respond();
+      }
+      if (command.includes('rm -f --')) return respond();
+      if (command.includes(' image pull ')) {
+        steps.push('pull:' + server.id);
+        assert(command.includes(mirrorReference));
+        assert(command.includes(expected));
+        options.onPull?.();
+        return options.blockedRegistry ? respond('', 'registry unavailable', 1) : respond();
+      }
+      if (command.includes(' image push ')) {
+        steps.push('push:' + server.id);
+        const tag = /5000\/example\/web:(run-example-[0-9a-f]{12})/.exec(command)?.[1];
+        assert(tag);
+        return respond(`${tag}: digest: ${digest} size: 500\n`);
+      }
+      if (command.includes('docker image save')) {
+        steps.push('save:' + server.id);
+        assert(command.includes(imageId));
+        return respond(`${archiveHash}:${archive.length}\n`);
+      }
+      if (command.includes('docker image load')) {
+        steps.push('load:' + server.id);
+        assert(command.indexOf(archiveHash) < command.indexOf('docker image load'));
+        assert(command.includes(expected));
+        return respond();
+      }
+      if (command.includes('docker ') && command.includes('{{.ID}}'))
+        return respond(server.id + '-engine\n');
+      if (command.includes('{{.Server.Os}}/{{.Server.Arch}}')) return respond(platform + '\n');
+      if (command.includes('{{.Id}} {{.Os}}/{{.Architecture}}')) {
+        return server.id === source.id ? respond(expected + '\n') : respond('', 'No such image', 1);
+      }
+      assert(
+        command.includes('目标') || command.includes('realpath'),
+        'unexpected command: ' + command,
+      );
+      return respond();
+    },
+    async uploadContent(server: SshTarget, content: string, path: string, opts: { mode: number }) {
+      assert.equal(opts.mode, 0o600);
+      if (path.endsWith('receive.json') || path.endsWith('.direct-send.json')) {
+        assert(options.directLink);
+        assert.match(JSON.parse(content).key, /^[a-f0-9]{64}$/);
+        return;
+      }
+      steps.push('config:' + server.id);
+      assert(path.endsWith('/config.json'));
+      assert.deepEqual(JSON.parse(content), {
+        auths: {
+          [registry.registryUrl]: { auth: Buffer.from('build-user:secr3t').toString('base64') },
+        },
+      });
+    },
+    async download(server: SshTarget, _remote: string, local: string) {
+      steps.push('download:' + server.id);
+      await writeFile(local, options.corruptArchive ? 'tampered' : archive);
+    },
+    async upload(server: SshTarget, local: string) {
+      steps.push('upload:' + server.id);
+      assert.deepEqual(await readFile(local), archive);
+    },
+  } as unknown as SshService;
+  const servers = {
+    async get(id: string) {
+      assert.equal(id, source.id);
+      steps.push('lookup:' + id);
+      return source;
+    },
+  } as unknown as ServersService;
+  const credentials = {
+    async decrypt() {
+      return { username: 'build-user', password: 'secr3t' };
+    },
+  } as unknown as CredentialsService;
+  const registries = {
+    async get() {
+      return {
+        ...registry,
+        registryUrl: options.editRegistry ? 'changed.example:5000' : registry.registryUrl,
+      };
+    },
+  } as unknown as RegistriesService;
+  return { steps, app: new ArtifactPhysicalService(ssh, servers, null!, credentials, registries) };
+}
+
+test('registration pushes a run-specific tag and retains both the build engine and the fixed registry digest', async () => {
+  const { app, steps } = client();
+  const result = await app.pushFlowImage(physical, source, {
+    registryId: registry.id,
+    registryUrl: registry.registryUrl,
+    repository: 'example/web',
+    tag: 'run-example',
+  });
+  assert.deepEqual(result, published);
+  assert.deepEqual(steps, ['config:source', 'push:source', 'cleanup:source']);
+});
+
+test('another server pulls the fixed registry digest without needing the original build server', async () => {
+  const { app, steps } = client();
+  assert.deepEqual(await app.materializeFlowImage(published, target), {
+    reference,
+    mode: 'REGISTRY',
+  });
+  assert.deepEqual(steps, ['config:target', 'pull:target', 'cleanup:target']);
+});
+
+test('a registry or direct network failure falls back to a checksummed SSH relay archive', async () => {
+  const { app, steps } = client({ blockedRegistry: true });
+  assert.deepEqual(await app.materializeFlowImage(published, target), { reference, mode: 'RELAY' });
+  assert.deepEqual(steps, [
+    'config:target',
+    'pull:target',
+    'cleanup:target',
+    'lookup:source',
+    'save:source',
+    'direct-probe',
+    'download:source',
+    'upload:target',
+    'load:target',
+    'cleanup:target',
+    'cleanup:source',
+  ]);
+});
+
+test('an unpublished image is exported by ID and sent directly when the servers can connect', async () => {
+  const { app, steps } = client({ directLink: true });
+  assert.deepEqual(await app.materializeFlowImage(physical, target), { reference, mode: 'DIRECT' });
+  assert.deepEqual(steps, [
+    'lookup:source',
+    'save:source',
+    'direct-probe',
+    'receive:target',
+    'send:source',
+    'publish:target',
+    'load:target',
+    'cleanup:target',
+    'cleanup:source',
+  ]);
+});
+
+test('registry address changes do not leak credentials and corrupt archives never reach Docker', async () => {
+  const { app, steps } = client({ editRegistry: true, corruptArchive: true });
+  await assert.rejects(app.materializeFlowImage(published, target), /归档校验失败/);
+  assert.deepEqual(steps, [
+    'lookup:source',
+    'save:source',
+    'direct-probe',
+    'download:source',
+    'cleanup:target',
+    'cleanup:source',
+  ]);
+});
+
+test('a same-server unpublished artifact uses its verified build image and never opens a transfer', async () => {
+  const { app, steps } = client();
+  assert.deepEqual(await app.materializeFlowImage(physical, source), {
+    reference,
+    mode: 'SAME_SERVER',
+  });
+  assert.deepEqual(steps, []);
+});
+
+test('a cancelled registry pull cleans its temporary configuration and does not start an archive transfer', async () => {
+  const controller = new AbortController();
+  const { app, steps } = client({ blockedRegistry: true, onPull: () => controller.abort() });
+  await assert.rejects(app.materializeFlowImage(published, target, controller.signal), {
+    name: 'AbortError',
+  });
+  assert.deepEqual(steps, ['config:target', 'pull:target', 'cleanup:target']);
+});

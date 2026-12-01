@@ -545,7 +545,10 @@ export class ArtifactsService {
           archive_image_id: artifact.archiveImageId ?? null,
           archive_image_platform: artifact.archiveImagePlatform ?? null,
           server_id: artifact.serverId ?? null,
-          registry_id: storageType === 'REGISTRY_IMAGE' ? (d.registryId ?? null) : null,
+          registry_id:
+            storageType === 'REGISTRY_IMAGE'
+              ? (d.registryId ?? null)
+              : (artifact.physical?.publishedImage?.registryId ?? null),
           image_repository: localImage
             ? artifact.imageReference!.slice(0, imageTagPosition)
             : (artifact.imageReference?.split('@')[0] ?? d.imageRepository ?? null),
@@ -788,6 +791,7 @@ export class ArtifactsService {
       archiveImageId: r.archive_image_id,
       archiveImagePlatform: r.archive_image_platform,
       serverId: r.server_id,
+      publishedImage: physicalOf(r)?.publishedImage,
       imageRepository: r.image_repository,
       imageTag: r.image_tag,
       imageDigest: isLocalImage(r.storage_type) ? null : r.image_digest,
@@ -864,7 +868,9 @@ export class ArtifactsService {
     const physical = physicalOf(row);
     if (physical && !archivedWorkspace(physical, row.storage_type))
       return this.physical
-        ? this.physical.verify(physical, target)
+        ? physical.publishedImage
+          ? this.physical.verifyFlowImage(physical, target)
+          : this.physical.verify(physical, target)
         : {
             status: 'UNVERIFIABLE',
             reason: '产物实物验证服务不可用',

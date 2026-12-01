@@ -22,6 +22,7 @@ import { CredentialsService } from '../credentials/credentials.service';
 import type { FlowWorkspace } from '../execution-graphs/flow-workspace-paths';
 import { relativePath, shellQuote as q } from '../pipelines/pipeline.validation';
 import { checkRegistryManifest } from '../registries/registry-connection';
+import { pushedImageDigest } from '../registries/pushed-image-digest';
 import { RegistriesService } from '../registries/registries.service';
 import { ServersService } from '../servers/servers.service';
 import {
@@ -59,6 +60,12 @@ export interface ArtifactPhysical {
   imageReference?: string;
   registryId?: string;
   digest?: string;
+  publishedImage?: {
+    registryId: string;
+    registryUrl: string;
+    reference: string;
+    digest: string;
+  };
   ownerToken?: string;
   workspace?: WorkspaceArtifactLocation;
   sourceRelativePath?: string;
@@ -79,6 +86,24 @@ export type WorkspaceDeploymentArchive = {
 export type StagedArtifactArchive = Pick<WorkspaceDeploymentArchive, 'checksum' | 'sizeBytes'> & {
   mode: 'LOCAL' | 'DIRECT' | 'RELAY';
 };
+type ArchiveReceipt = Pick<StagedArtifactArchive, 'checksum' | 'sizeBytes'>;
+type PushImageOptions = {
+  registryId: string;
+  registryUrl?: string;
+  repository?: string;
+  tag: string;
+};
+type DistributedFlowImage = {
+  reference: string;
+  mode: 'SAME_SERVER' | 'CACHED' | 'REGISTRY' | 'DIRECT' | 'RELAY';
+};
+type RegisteredFlowImage = ArtifactPhysical &
+  Required<
+    Pick<
+      ArtifactPhysical,
+      'imageReference' | 'imageId' | 'platform' | 'engineId' | 'serverId' | 'hostKeyFingerprint'
+    >
+  >;
 
 interface CollectPathInput {
   workspace: string;
@@ -99,8 +124,46 @@ const imageDigest = /^sha256:[a-f0-9]{64}$/;
 const imagePlatform = /^[a-z0-9]+\/[a-z0-9]+$/;
 const engineIdentity = /^[A-Za-z0-9:_-]{1,180}$/;
 const imageReference = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,511}$/;
+const repositoryPath =
+  /^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$/;
+const maxImageArchiveBytes = 1024 * 1024 * 1024;
+const dockerPlatformFormat = '{{.Server.Os}}/{{.Server.Arch}}';
+const dockerImageFormat = '{{.Id}} {{.Os}}/{{.Architecture}}';
 export function isDockerImageReference(value: string) {
   return imageReference.test(value);
+}
+
+export function isDockerRegistryRepository(value: string) {
+  return value.length <= 255 && repositoryPath.test(value);
+}
+
+function isRegisteredFlowImage(physical: ArtifactPhysical): physical is RegisteredFlowImage {
+  return (
+    physical.kind === 'DOCKER_IMAGE' &&
+    physical.location === 'DOCKER_ENGINE' &&
+    !!physical.serverId &&
+    !!physical.hostKeyFingerprint &&
+    imageReference.test(physical.imageReference ?? '') &&
+    imageDigest.test(physical.imageId ?? '') &&
+    imagePlatform.test(physical.platform ?? '') &&
+    engineIdentity.test(physical.engineId ?? '')
+  );
+}
+
+function publishedFlowImage(physical: ArtifactPhysical) {
+  const published = physical.publishedImage;
+  if (
+    !published ||
+    !imageDigest.test(published.digest) ||
+    !imageReference.test(published.reference)
+  )
+    return undefined;
+  const prefix = published.registryUrl + '/';
+  const suffix = '@' + published.digest;
+  if (!published.reference.startsWith(prefix) || !published.reference.endsWith(suffix))
+    return undefined;
+  const repository = published.reference.slice(prefix.length, -suffix.length);
+  return isDockerRegistryRepository(repository) ? published : undefined;
 }
 
 export function allowsWorkspaceSnapshotLinks(physical: ArtifactPhysical) {
@@ -765,7 +828,7 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
     signal?: AbortSignal,
   ) {
     const inspected = await this.docker(
-      ['image', 'inspect', '--format', '{{.Id}} {{.Os}}/{{.Architecture}}', '--', reference],
+      ['image', 'inspect', '--format', dockerImageFormat, '--', reference],
       target,
       builderId,
       signal,
@@ -857,6 +920,291 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
     if (built && image.imageId !== built.id)
       throw new ConflictException('镜像 Tag 与确认的 Image ID 不一致');
     return image;
+  }
+
+  async pushFlowImage(
+    physical: ArtifactPhysical,
+    target: SshTarget,
+    options: PushImageOptions,
+    signal?: AbortSignal,
+  ): Promise<ArtifactPhysical> {
+    if (
+      !isRegisteredFlowImage(physical) ||
+      (await this.verify(physical, target, signal)).status !== 'AVAILABLE'
+    )
+      throw new ConflictException('产物镜像与构建服务器上的实物不一致');
+    const registry = await this.registries.get(options.registryId);
+    const host = registry.registryUrl;
+    if (
+      (options.registryUrl && host !== options.registryUrl) ||
+      (!/[.:]/.test(host) && host !== 'localhost')
+    )
+      throw new ConflictException('镜像仓库地址已变化或无法用作 Docker 仓库地址');
+    const untagged = physical.imageReference.split('@', 1)[0]!;
+    const repository = options.repository ?? untagged.replace(/:[^/:]+$/, '');
+    const fingerprint = createHash('sha256')
+      .update(physical.imageReference)
+      .digest('hex')
+      .slice(0, 12);
+    const tag = `${options.tag}-${fingerprint}`;
+    const reference = `${host}/${repository}:${tag}`;
+    if (
+      !isDockerRegistryRepository(repository) ||
+      !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(tag) ||
+      !imageReference.test(reference)
+    )
+      throw new ConflictException('镜像仓库路径或版本标签无效');
+    const digest = await this.withImageStage(target, signal, async (stage) => {
+      await this.writeRegistryConfig(target, stage, registry, signal);
+      const docker = 'docker --config ' + q(stage);
+      const pushed = await this.server(
+        target,
+        [
+          `[[ "$(${docker} info --format ${q('{{.ID}}')})" == ${q(physical.engineId)} ]]`,
+          this.safeImageTag(docker, physical, reference),
+          `${docker} image push ${q(reference)}`,
+        ].join('\n'),
+        signal,
+        300,
+      );
+      if (pushed.exitCode !== 0)
+        throw new ConflictException('镜像推送失败，请检查构建服务器到镜像仓库的连通性与推送权限');
+      return pushedImageDigest(pushed.stdout, tag);
+    });
+    return {
+      ...physical,
+      publishedImage: {
+        registryId: registry.id,
+        registryUrl: host,
+        reference: `${host}/${repository}@${digest}`,
+        digest,
+      },
+    };
+  }
+
+  async materializeFlowImage(
+    physical: ArtifactPhysical,
+    target: SshTarget,
+    signal = new AbortController().signal,
+  ): Promise<DistributedFlowImage> {
+    signal.throwIfAborted();
+    if (!isRegisteredFlowImage(physical) || !target.hostKeyFingerprint)
+      throw new ConflictException('产物没有可分发的已登记 Docker 镜像');
+    const { imageReference: reference } = physical;
+    const sameServer = physical.serverId === target.id;
+    if (sameServer && physical.hostKeyFingerprint !== target.hostKeyFingerprint)
+      throw new ConflictException(fingerprintChanged);
+    const engineId = await this.dockerId(target, undefined, signal);
+    if (sameServer && engineId !== physical.engineId)
+      throw new ConflictException('Docker 引擎与登记时不同');
+    const platform = await this.docker(
+      ['version', '--format', dockerPlatformFormat],
+      target,
+      undefined,
+      signal,
+    );
+    if (platform.exitCode !== 0 || platform.stdout.trim() !== physical.platform)
+      throw new ConflictException('目标端 Docker 引擎平台与产物镜像不一致');
+    const current = await this.image(reference, target, undefined, signal);
+    if (current) {
+      if (current.imageId !== physical.imageId || current.platform !== physical.platform)
+        throw new ConflictException('目标端镜像标签已指向不同的镜像');
+      return { reference, mode: sameServer ? 'SAME_SERVER' : 'CACHED' };
+    }
+    const published = publishedFlowImage(physical);
+    if (published && (await this.pullPublishedImage(physical, published, target, engineId, signal)))
+      return { reference, mode: 'REGISTRY' };
+    signal.throwIfAborted();
+    if (sameServer) throw new ConflictException('本机已登记的镜像不存在，且无法从镜像仓库恢复');
+    const source = await this.servers.get(physical.serverId);
+    if ((await this.verify(physical, source, signal)).status !== 'AVAILABLE') {
+      signal.throwIfAborted();
+      throw new ConflictException('镜像仓库不可用，且无法验证构建服务器上的镜像');
+    }
+    const mode = await this.withImageStage(source, signal, async (sourceStage) => {
+      const staged = sourceStage + '/image.tar.gz';
+      const receipt = await this.exportRegisteredImage(physical, source, staged, signal);
+      return this.withImageStage(target, signal, async (targetStage) => {
+        const archive = targetStage + '/image.tar.gz';
+        const { mode } = await this.transferServerArchive(
+          source,
+          staged,
+          target,
+          archive,
+          receipt,
+          signal,
+        );
+        const loaded = await this.server(
+          target,
+          [
+            `[[ "$(docker info --format ${q('{{.ID}}')})" == ${q(engineId)} ]]`,
+            `archive=${q(archive)}`,
+            '[[ -f "$archive" && ! -L "$archive" ]]',
+            `[[ "$(stat -c %s -- "$archive")" == ${receipt.sizeBytes} ]]`,
+            'actual=$(sha256sum -- "$archive"); actual=${actual%% *}',
+            `[[ "$actual" == ${q(receipt.checksum)} ]]`,
+            'docker image load --input "$archive" >/dev/null',
+            this.safeImageTag('docker', physical, reference),
+          ].join('\n'),
+          signal,
+          300,
+        );
+        if (loaded.exitCode !== 0)
+          throw new ConflictException('目标端镜像归档校验、导入或标签绑定失败');
+        return mode;
+      });
+    });
+    return { reference, mode };
+  }
+
+  async verifyFlowImage(physical: ArtifactPhysical, target?: SshTarget, signal?: AbortSignal) {
+    const local = await this.verify(physical, target, signal);
+    const published = publishedFlowImage(physical);
+    if (local.status === 'AVAILABLE' || !published) return local;
+    const mirror = await this.verifyRegistry(
+      {
+        kind: 'DOCKER_IMAGE',
+        location: 'REGISTRY',
+        owner: 'EXTERNAL',
+        registryId: published.registryId,
+        digest: published.digest,
+        imageReference: published.reference,
+      },
+      signal,
+    );
+    return mirror.status === 'AVAILABLE' ? mirror : local;
+  }
+
+  private async pullPublishedImage(
+    physical: RegisteredFlowImage,
+    published: NonNullable<ArtifactPhysical['publishedImage']>,
+    target: SshTarget,
+    engineId: string,
+    signal: AbortSignal,
+  ) {
+    try {
+      const registry = await this.registries.get(published.registryId);
+      if (registry.registryUrl !== published.registryUrl) return false;
+      return await this.withImageStage(target, signal, async (stage) => {
+        await this.writeRegistryConfig(target, stage, registry, signal);
+        const docker = 'docker --config ' + q(stage);
+        const result = await this.server(
+          target,
+          [
+            `[[ "$(${docker} info --format ${q('{{.ID}}')})" == ${q(engineId)} ]]`,
+            `${docker} image pull --platform ${q(physical.platform)} ${q(published.reference)} >/dev/null`,
+            `[[ "$(${docker} image inspect --format ${q(dockerImageFormat)} -- ${q(published.reference)})" == ${q(physical.imageId + ' ' + physical.platform)} ]]`,
+            this.safeImageTag(docker, physical, physical.imageReference),
+          ].join('\n'),
+          signal,
+          120,
+        );
+        return result.exitCode === 0;
+      });
+    } catch {
+      signal.throwIfAborted();
+      return false;
+    }
+  }
+
+  private async writeRegistryConfig(
+    target: SshTarget,
+    stage: string,
+    registry: Awaited<ReturnType<RegistriesService['get']>>,
+    signal?: AbortSignal,
+  ) {
+    if (!registry.credentialId) return;
+    const { username, password } = await this.credentials.decrypt(registry.credentialId);
+    if (
+      !username ||
+      !password ||
+      username.includes(':') ||
+      username.length + password.length > 4096
+    )
+      throw new ConflictException('镜像仓库凭据缺少有效的用户名和密码');
+    const auth = Buffer.from(`${username}:${password}`).toString('base64');
+    const host = registry.registryUrl;
+    const authKey = ['docker.io', 'index.docker.io', 'registry-1.docker.io'].includes(host)
+      ? 'https://index.docker.io/v1/'
+      : host;
+    await this.ssh.uploadContent(
+      target,
+      JSON.stringify({ auths: { [authKey]: { auth } } }),
+      stage + '/config.json',
+      { timeout: 30, mode: 0o600, signal },
+    );
+  }
+
+  private safeImageTag(docker: string, physical: RegisteredFlowImage, reference: string) {
+    const inspect = `${docker} image inspect --format ${q(dockerImageFormat)} --`;
+    const expected = q(physical.imageId + ' ' + physical.platform);
+    return [
+      `[[ "$(${inspect} ${q(physical.imageId)})" == ${expected} ]]`,
+      `existing=$(${inspect} ${q(reference)} 2>/dev/null || true)`,
+      `[[ -z "$existing" || "$existing" == ${expected} ]]`,
+      `${docker} image tag ${q(physical.imageId)} ${q(reference)}`,
+      `[[ "$(${inspect} ${q(reference)})" == ${expected} ]]`,
+    ].join('\n');
+  }
+
+  private async exportRegisteredImage(
+    physical: RegisteredFlowImage,
+    source: SshTarget,
+    archive: string,
+    signal: AbortSignal,
+  ): Promise<ArchiveReceipt> {
+    const result = await this.server(
+      source,
+      [
+        `[[ "$(docker info --format ${q('{{.ID}}')})" == ${q(physical.engineId)} ]]`,
+        `[[ "$(docker image inspect --format ${q(dockerImageFormat)} -- ${q(physical.imageReference)})" == ${q(physical.imageId + ' ' + physical.platform)} ]]`,
+        `ulimit -f ${maxImageArchiveBytes / 1024}`,
+        `archive=${q(archive)}`,
+        'umask 077',
+        `docker image save ${q(physical.imageId)} | gzip -1 > "$archive"`,
+        'hash=$(sha256sum -- "$archive"); hash=${hash%% *}',
+        'printf "%s:%s\\n" "$hash" "$(stat -c %s -- "$archive")"',
+      ].join('\n'),
+      signal,
+      300,
+    );
+    if (result.exitCode !== 0)
+      throw new ConflictException('构建服务器无法导出镜像，或镜像归档超过 1 GiB');
+    const { sha256: checksum, sizeBytes } = parseDigest(result.stdout);
+    if (sizeBytes < 1 || sizeBytes > maxImageArchiveBytes)
+      throw new ConflictException('导出的镜像归档大小无效');
+    return { checksum, sizeBytes };
+  }
+
+  private async withImageStage<T>(
+    target: SshTarget,
+    signal: AbortSignal | undefined,
+    use: (directory: string) => Promise<T>,
+  ) {
+    const stage = await this.server(
+      target,
+      [
+        'umask 077',
+        remoteArtifactRoot,
+        'mkdir -p -- "$root"',
+        '[[ "$(realpath -e -- "$root")" == "$root" ]]',
+        'mktemp -d "$root/.image-XXXXXXXX"',
+      ].join('\n'),
+      signal,
+      30,
+    );
+    const directory = stage.stdout.trim();
+    if (
+      stage.exitCode !== 0 ||
+      !remotePath(directory) ||
+      !/\/\.veyops\/artifacts\/\.image-[A-Za-z0-9]{8}$/.test(directory)
+    )
+      throw new ConflictException('无法准备镜像操作的临时目录');
+    try {
+      return await use(directory);
+    } finally {
+      await this.server(target, 'rm -rf -- ' + q(directory), undefined, 30).catch(() => undefined);
+    }
   }
 
   async verify(
@@ -1243,45 +1591,62 @@ printf '%s:%s\n' "$(checksum "$archive")" "$(stat -c '%s' -- "$archive")"
         mode: 'LOCAL',
       };
     if (!remotePath(archive)) throw new ConflictException('目标归档路径无效');
-    const relay = async (
-      stage: (local: string) => Promise<Pick<StagedArtifactArchive, 'checksum' | 'sizeBytes'>>,
-    ) => {
-      const temporary = await mkdtemp(join(tmpdir(), 'veyops-artifact-relay-'));
-      try {
-        const local = join(temporary, 'artifact.tar.gz');
-        const receipt = await stage(local);
-        const ready = await this.server(
-          target,
-          [
-            'archive=' + q(archive),
-            'parent=$(dirname -- "$archive")',
-            '[[ "$(realpath -e -- "$parent")" == "$parent" && ! -e "$archive" && ! -L "$archive" ]]',
-          ].join('\n'),
-          signal,
-          30,
-        );
-        if (ready.exitCode !== 0) throw new ConflictException('目标归档位置不可用');
-        await this.ssh.upload(target, local, archive, { timeout: 300, signal });
-        return { ...receipt, mode: 'RELAY' as const };
-      } finally {
-        await rm(temporary, { recursive: true, force: true });
-      }
-    };
     if (physical.location === 'BUILDER_PATH')
-      return relay((local) => this.stageBuilderArchive(physical, local, path, signal));
-    return this.withServerPathArchive(physical, path, signal, async (producer, staged, receipt) => {
-      const direct = await transferArtifactDirect(
-        this.ssh,
-        { target: producer, path: staged },
-        { target, path: archive },
-        receipt,
-        signal,
+      return this.relayArchive(target, archive, signal, (local) =>
+        this.stageBuilderArchive(physical, local, path, signal),
       );
-      if (direct) return { ...receipt, mode: 'DIRECT' };
-      return relay(async (local) => {
-        await this.downloadVerifiedArchive(producer, staged, local, receipt, signal);
-        return receipt;
-      });
+    return this.withServerPathArchive(physical, path, signal, (producer, staged, receipt) =>
+      this.transferServerArchive(producer, staged, target, archive, receipt, signal),
+    );
+  }
+
+  private async relayArchive(
+    target: SshTarget,
+    archive: string,
+    signal: AbortSignal,
+    stage: (local: string) => Promise<ArchiveReceipt>,
+  ) {
+    const temporary = await mkdtemp(join(tmpdir(), 'veyops-artifact-relay-'));
+    try {
+      const local = join(temporary, 'artifact.tar.gz');
+      const receipt = await stage(local);
+      const ready = await this.server(
+        target,
+        [
+          'archive=' + q(archive),
+          'parent=$(dirname -- "$archive")',
+          '[[ "$(realpath -e -- "$parent")" == "$parent" && ! -e "$archive" && ! -L "$archive" ]]',
+        ].join('\n'),
+        signal,
+        30,
+      );
+      if (ready.exitCode !== 0) throw new ConflictException('目标归档位置不可用');
+      await this.ssh.upload(target, local, archive, { timeout: 300, signal });
+      return { ...receipt, mode: 'RELAY' as const };
+    } finally {
+      await rm(temporary, { recursive: true, force: true });
+    }
+  }
+
+  private async transferServerArchive(
+    source: SshTarget,
+    staged: string,
+    target: SshTarget,
+    archive: string,
+    receipt: ArchiveReceipt,
+    signal: AbortSignal,
+  ) {
+    const direct = await transferArtifactDirect(
+      this.ssh,
+      { target: source, path: staged },
+      { target, path: archive },
+      receipt,
+      signal,
+    );
+    if (direct) return { ...receipt, mode: 'DIRECT' as const };
+    return this.relayArchive(target, archive, signal, async (local) => {
+      await this.downloadVerifiedArchive(source, staged, local, receipt, signal);
+      return receipt;
     });
   }
 
