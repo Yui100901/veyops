@@ -16,6 +16,8 @@
   --page-inset: clamp(12px, 1.8vw, 28px);
   --section-gap: clamp(12px, 1.1vw, 20px);
   --surface-inset: clamp(12px, 1.4vw, 20px);
+  --form-gap: 12px;
+  --form-column-gap: 14px;
   --topbar-height: 56px;
   --sidebar: #111e28;
 }
@@ -1406,9 +1408,13 @@ tbody tr:hover {
 .dashboard-task-compact th:last-child {
   width: 100px;
 }
-.form-body {
+.form-body,
+form.section-body {
+  display: grid;
+  align-content: start;
+  gap: var(--form-gap);
   min-width: 0;
-  padding: var(--surface-inset);
+  padding: max(10px, calc(var(--surface-inset) * 0.8)) var(--surface-inset);
 }
 .field {
   display: flex;
@@ -1456,21 +1462,36 @@ tbody tr:hover {
 .form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px var(--section-gap);
+  gap: var(--form-gap) var(--form-column-gap);
 }
-.form-grid > .field {
-  margin-bottom: 0;
+.form-grid--settings {
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+}
+.form-grid > *,
+:is(.form-body, form.section-body) > * {
+  min-inline-size: 0;
+}
+:is(.form-body, form.section-body) > :is(button, .button) {
+  justify-self: start;
+}
+form.section-body > fieldset:not([class]):not(:has(> legend)) {
+  display: grid;
+  gap: var(--form-gap);
+}
+form.section-body > fieldset > :is(button, .button) {
+  justify-self: start;
+}
+:is(.form-body, form.section-body, .form-grid, .form-stack)
+  > :is(.field, .field-note, .error-banner) {
+  margin-block: 0;
 }
 .form-stack {
   display: grid;
   min-width: 0;
-  gap: var(--section-gap);
+  gap: var(--form-gap);
 }
 .form-stack > :is(h3, p) {
   margin: 0;
-}
-.form-stack > .field {
-  margin-bottom: 0;
 }
 .form-stack .subpanel {
   min-width: 0;
@@ -1491,9 +1512,6 @@ tbody tr:hover {
 .form-stack .table-wrap {
   min-width: 0;
   overflow-x: auto;
-}
-.form-body > .error-banner:last-child {
-  margin-bottom: 0;
 }
 .security-banner {
   display: flex;
@@ -2142,12 +2160,13 @@ tbody tr:hover {
 }
 .setting-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  padding: 12px var(--surface-inset);
-  font-size: 11px;
+  padding: 9px var(--surface-inset);
+  font-size: 13px;
   border-bottom: 1px solid #edf1f4;
-  gap: 15px;
+  gap: 6px var(--form-column-gap);
 }
 .setting-row:last-child {
   border: 0;
@@ -2156,11 +2175,12 @@ tbody tr:hover {
   display: flex;
   align-items: center;
   gap: 9px;
-  color: #91a1ad;
+  color: var(--muted);
 }
 .setting-row strong {
   font-weight: 500;
   color: #5e7783;
+  overflow-wrap: anywhere;
 }
 .security-feature {
   display: flex;
@@ -3204,10 +3224,10 @@ fieldset {
   margin-top: 28px;
 }
 .section-body {
-  padding: 24px;
+  padding: var(--surface-inset);
 }
-.section-body > .field-note {
-  margin-bottom: 0;
+.section-body > .field-note:first-child {
+  margin-block-start: 0;
 }
 .provider-list {
   display: grid;
@@ -3292,22 +3312,23 @@ fieldset {
 }
 .inline-form-footer {
   display: flex;
-  gap: 20px;
+  flex-wrap: wrap;
+  gap: 8px;
   justify-content: flex-end;
   align-items: center;
-  padding-top: 15px;
+  padding-top: var(--form-gap);
   border-top: 1px solid #e9efea;
 }
 .ai-mode-options {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 13px;
-  margin: 22px 0;
+  gap: var(--form-gap);
+  margin: 0;
 }
 .ai-mode-option {
   border: 1px solid #e0e8e2;
   border-radius: 8px;
-  padding: 16px;
+  padding: 12px;
   cursor: pointer;
 }
 .ai-mode-option.selected {
@@ -3713,7 +3734,6 @@ fieldset {
   .ai-mode-option small {
     padding-top: 6px;
   }
-  .section-body,
   .target-grid {
     padding: 18px;
   }

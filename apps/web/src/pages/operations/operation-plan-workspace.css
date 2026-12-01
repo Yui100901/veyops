@@ -1,11 +1,61 @@
 .operation-plan-workspace,
 .operation-plan-form,
+.operation-plan-form-fields,
 .operation-plan-view,
-.operation-plan-assistant {
+.operation-plan-assistant,
+.operation-graph-workspace {
   display: grid;
-  gap: 14px;
-  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--form-gap);
+  min-inline-size: 0;
 }
+
+.operation-plan-form-fields {
+  padding-block-end: var(--form-gap);
+  border-block-end: 1px solid var(--border);
+}
+
+.operation-plan-form-fields > .field,
+.operation-plan-fields > .field,
+.operation-plan-assistant > .field,
+.operation-plan-view-actions > .field {
+  margin-block: 0;
+}
+
+.operation-graph-workspace {
+  container: graph-editor / inline-size;
+}
+
+.operation-graph-workspace > .project-graph-editor {
+  padding: 0;
+}
+
+.operation-plan-save {
+  justify-content: flex-end;
+  border-block-start: 1px solid var(--border);
+  padding-block-start: var(--form-gap);
+}
+
+.operation-plan-assistant {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  align-items: end;
+}
+
+.operation-plan-assistant-targets {
+  align-self: start;
+  min-inline-size: 0;
+}
+
+.operation-plan-assistant-actions,
+.operation-plan-assistant-error {
+  grid-column: 1 / -1;
+}
+
+.operation-plan-assistant-actions {
+  justify-content: flex-end;
+}
+
 .operation-plan-list-actions,
 .operation-plan-view-actions,
 .operation-plan-target-facts {
@@ -29,8 +79,8 @@
 }
 .operation-plan-fields {
   display: grid;
-  gap: 10px;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--form-gap) var(--form-column-gap);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
 }
 .operation-plan-target-facts > span {
   display: inline-flex;
@@ -53,5 +103,9 @@
 @media (max-width: 760px) {
   .operation-plan-list > div {
     flex-wrap: wrap;
+  }
+
+  .operation-plan-assistant {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

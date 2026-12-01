@@ -28,7 +28,7 @@ export function ProjectBasicsFields({
   autoFocus?: boolean;
 }) {
   return (
-    <div className="form-grid">
+    <div className="form-grid form-grid--settings">
       <Field label="项目名称" required>
         <input
           name="name"
@@ -48,14 +48,6 @@ export function ProjectBasicsFields({
           placeholder="core-platform"
         />
       </Field>
-      <Field label="项目描述">
-        <textarea
-          name="description"
-          rows={3}
-          maxLength={2000}
-          defaultValue={project?.description}
-        />
-      </Field>
       <Field label="标签">
         <input
           name="tags"
@@ -63,6 +55,16 @@ export function ProjectBasicsFields({
           placeholder="多个标签使用逗号分隔"
         />
       </Field>
+      <div className="project-description-field">
+        <Field label="项目描述">
+          <textarea
+            name="description"
+            rows={2}
+            maxLength={2000}
+            defaultValue={project?.description}
+          />
+        </Field>
+      </div>
     </div>
   );
 }
@@ -184,7 +186,7 @@ export function ProjectConfiguration({
       </Section>
       <ProjectExecutionSettingsPanel projectId={id} projectSlug={slug} user={user} />
       <Section title="项目公共变量" subtitle="项目各环境自动继承公共变量，并可用同名变量覆盖。">
-        <div className="section-body">
+        <div className="form-body project-config-variables">
           <p className="field-note">
             执行图可使用 <code>VEYOPS_PROJECT_SLUG</code> 和 <code>VEYOPS_PROJECT_ID</code>。
             关联服务的执行流还可使用 <code>VEYOPS_SERVICE_SLUG</code> 和{' '}

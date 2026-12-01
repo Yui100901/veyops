@@ -234,6 +234,29 @@
   padding-top: 0.15rem;
 }
 
+.graph-execution-settings {
+  container: graph-execution / inline-size;
+}
+
+.graph-execution-row {
+  display: grid;
+  grid-template-columns: minmax(0, 13rem) minmax(0, 30rem);
+  align-items: end;
+  gap: 0.5rem var(--form-column-gap);
+}
+
+.graph-execution-targets {
+  display: grid;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+@container graph-execution (max-width: 25rem) {
+  .graph-execution-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .graph-ai-steps {
   display: grid;
   gap: 0.75rem;
@@ -254,8 +277,8 @@
 
 .graph-source-settings > .graph-source-card {
   display: grid;
-  gap: 0.75rem;
-  padding: var(--surface-inset);
+  gap: 0.5rem;
+  padding: clamp(9px, 1.2vw, 14px);
 }
 
 .graph-source-fields {

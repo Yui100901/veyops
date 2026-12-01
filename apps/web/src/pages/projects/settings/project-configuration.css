@@ -10,6 +10,18 @@
   margin-block: 0;
 }
 
+.project-description-field {
+  grid-column: 1 / -1;
+}
+
+.project-execution-path {
+  overflow-wrap: anywhere;
+}
+
+.project-config-variables > .environment-variables {
+  padding: 0;
+}
+
 .project-policy-summary {
   min-width: 0;
   margin-bottom: var(--section-gap);

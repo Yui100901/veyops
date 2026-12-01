@@ -176,20 +176,22 @@ export function SystemPage({ user }: { user: User }) {
                 <span>
                   <Archive size={17} /> 构建产物保留
                 </span>
-                <button
-                  className="button secondary small"
-                  type="button"
-                  onClick={() => setEditingRetention(true)}
-                >
-                  保留策略
-                </button>
-                <button
-                  className="button secondary small"
-                  type="button"
-                  onClick={() => setCleanup(true)}
-                >
-                  全局清理预览
-                </button>
+                <div className="workbench-actions">
+                  <button
+                    className="button secondary small"
+                    type="button"
+                    onClick={() => setEditingRetention(true)}
+                  >
+                    保留策略
+                  </button>
+                  <button
+                    className="button secondary small"
+                    type="button"
+                    onClick={() => setCleanup(true)}
+                  >
+                    全局清理预览
+                  </button>
+                </div>
               </div>
             )}
           </Section>

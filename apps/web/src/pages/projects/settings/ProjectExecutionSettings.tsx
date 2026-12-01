@@ -30,7 +30,7 @@ export function ExecutionSettingsFields({
   const placeholder = (key: keyof SystemRuntimeDefaults) =>
     system ? '继承系统 · ' + settingValue(key, system[key]) : undefined;
   return (
-    <div className="form-grid">
+    <div className="form-grid form-grid--settings">
       <Field
         label={labels.defaultMaxParallelTargets}
         hint="一项批量运维任务可同时操作的服务器数量，范围 1–10 台。"
@@ -131,12 +131,6 @@ export function ProjectExecutionSettingsPanel({
       }
     >
       <ErrorBanner error={resource.error} retry={resource.reload} />
-      {settings && (
-        <p className="field-note">
-          项目在目标端的工作目录{' '}
-          <code>{settings.effective.targetWorkspaceRoot + '/' + projectSlug}</code>
-        </p>
-      )}
       {resource.loading ? (
         <Loading />
       ) : (
@@ -149,6 +143,10 @@ export function ProjectExecutionSettingsPanel({
             key={JSON.stringify(settings.overrides)}
           >
             <ExecutionSettingsFields values={settings.overrides} system={settings.system} />
+            <p className="field-note project-execution-path">
+              项目工作目录 ·{' '}
+              <code>{settings.effective.targetWorkspaceRoot + '/' + projectSlug}</code>
+            </p>
             <ErrorBanner error={error} />
             <div className="heading-actions">
               <button type="submit" className="button primary" disabled={busy}>
@@ -169,15 +167,23 @@ export function ProjectExecutionSettingsPanel({
             </div>
           </form>
         ) : (
-          keys.map((key) => (
-            <div key={key} className="setting-row">
-              <span>{labels[key]}</span>
-              <strong>{settingValue(key, settings.effective[key])}</strong>
-              <span className="tag">
-                {settings.overrides[key] == null ? '继承系统' : '项目设置'}
-              </span>
+          <>
+            {keys.map((key) => (
+              <div key={key} className="setting-row">
+                <span>{labels[key]}</span>
+                <strong>{settingValue(key, settings.effective[key])}</strong>
+                <span className="tag">
+                  {settings.overrides[key] == null ? '继承系统' : '项目设置'}
+                </span>
+              </div>
+            ))}
+            <div className="setting-row project-execution-path">
+              <span>项目工作目录</span>
+              <strong className="mono">
+                {settings.effective.targetWorkspaceRoot + '/' + projectSlug}
+              </strong>
             </div>
-          ))
+          </>
         ))
       )}
     </Section>

@@ -3,11 +3,7 @@ import { useId, useState } from 'react';
 import { useResource } from '../../../api';
 import { Field } from '../../../components';
 import type { ProjectDetail, ProjectExecutionSettings } from '../../../models';
-import {
-  BatchTargetPicker,
-  resolveSelectedServerIds,
-  useBatchTargetResources,
-} from '../../operations/CompactTargetPicker';
+import { BatchTargetPicker, useBatchTargetResources } from '../../operations/CompactTargetPicker';
 import {
   ArtifactDefinitionPicker,
   artifactDefinitionLabel,
@@ -260,41 +256,57 @@ export function SimplifiedStartSettings({
   }
   return (
     <>
-      <div className="graph-fields" data-graph-node-field="start.execution">
-        <Field label="执行服务器" hint="可以选择多台。每台服务器各自运行一次完整执行流。">
-          <select
-            data-graph-node-field="start.execution.serverId"
-            value={fixedExecution ? 'FIXED' : 'RUNTIME'}
-            disabled={!canEdit}
-            onChange={(event) =>
-              patchStart({
-                execution: event.target.value === 'FIXED' ? { serverIds: [] } : undefined,
-              })
-            }
-          >
-            <option value="RUNTIME">运行时选择</option>
-            <option value="FIXED">固定服务器</option>
-          </select>
-        </Field>
-        {fixedExecution && (
-          <BatchTargetPicker
-            resources={targets}
-            selection={selectedTargets ?? {}}
-            disabled={!canEdit}
-            onChange={(selection) =>
-              patchStart({
-                execution: {
-                  serverIds: [...resolveSelectedServerIds(selection, targets.groups.data ?? [])],
-                },
-              })
-            }
-          />
-        )}
-        {producesFiles && project.id && legacyExecution?.location !== 'MANAGER' && (
-          <p className="field-note graph-workspace-path">
-            工作区 · <code>{projectWorkspace}/&lt;执行 ID&gt;</code>
-          </p>
-        )}
+      <div
+        className="graph-fields graph-execution-settings"
+        data-graph-node-field="start.execution"
+      >
+        <div className="graph-execution-row">
+          <Field label="执行服务器">
+            <select
+              data-graph-node-field="start.execution.serverId"
+              value={fixedExecution ? 'FIXED' : 'RUNTIME'}
+              disabled={!canEdit}
+              onChange={(event) =>
+                patchStart({
+                  execution: event.target.value === 'FIXED' ? { serverIds: [] } : undefined,
+                })
+              }
+            >
+              <option value="RUNTIME">运行时选择</option>
+              <option value="FIXED">固定服务器</option>
+            </select>
+          </Field>
+          {fixedExecution && (
+            <div
+              className="graph-execution-targets"
+              data-graph-node-field="start.execution.serverIds"
+            >
+              <BatchTargetPicker
+                resources={targets}
+                selection={selectedTargets ?? {}}
+                fixedServers
+                maxServers={100}
+                disabled={!canEdit}
+                onChange={(selection) =>
+                  patchStart({
+                    execution: {
+                      serverIds: selection.serverIds ?? [],
+                    },
+                  })
+                }
+              />
+            </div>
+          )}
+        </div>
+        <p className="field-note graph-workspace-path">
+          每台服务器各自运行一次完整执行流。
+          {producesFiles && project.id && legacyExecution?.location !== 'MANAGER' && (
+            <>
+              {' '}
+              工作区 · <code>{projectWorkspace}/&lt;执行 ID&gt;</code>
+            </>
+          )}
+        </p>
       </div>
       {(hasCheckout || sources.length > 0) && (
         <fieldset

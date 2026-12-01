@@ -53,7 +53,7 @@ function starterPlan(): PlanInput {
       nodes: [
         { ...start, position: { x: 30, y: 60 } },
         { ...command, position: { x: 270, y: 60 } },
-        { ...end, position: { x: 510, y: 60 }, finish: { saveWorkspace: false } },
+        { ...end, position: { x: 510, y: 60 }, finish: { workspaceRetention: 'KEEP_ON_FAILURE' } },
       ],
       edges: [
         { from: start.id, to: command.id },
@@ -95,7 +95,7 @@ function PlanExecutionEditor({
   };
   if (projectId && !current && project.loading) return <Loading />;
   return (
-    <>
+    <div className="operation-graph-workspace">
       <ErrorBanner error={project.error} retry={project.reload} />
       <ProjectGraphEditor
         context="operation-plan"
@@ -105,7 +105,7 @@ function PlanExecutionEditor({
         initialFlowId={entryStartId}
         onChange={onChange ?? (() => {})}
       />
-    </>
+    </div>
   );
 }
 
@@ -141,16 +141,18 @@ function PlanAssistant({
     }
   }
   return (
-    <Section title="AI 运维方案">
+    <Section title="AI 运维方案" body="compact">
       <form className="operation-plan-assistant" onSubmit={suggest}>
-        <BatchTargetPicker
-          selection={selection}
-          disabled={busy}
-          onChange={(next) => {
-            setSelection(next);
-            setAdvice(undefined);
-          }}
-        />
+        <div className="operation-plan-assistant-targets">
+          <BatchTargetPicker
+            selection={selection}
+            disabled={busy}
+            onChange={(next) => {
+              setSelection(next);
+              setAdvice(undefined);
+            }}
+          />
+        </div>
         <Field label="运维要求">
           <textarea
             value={instructions}
@@ -165,7 +167,7 @@ function PlanAssistant({
             required
           />
         </Field>
-        <div>
+        <div className="workbench-actions operation-plan-assistant-actions">
           <button
             className="button primary"
             disabled={
@@ -178,7 +180,11 @@ function PlanAssistant({
             {busy ? '正在检查目标和方案' : '检查目标并获取建议'}
           </button>
         </div>
-        <ErrorBanner error={error} />
+        {error && (
+          <div className="operation-plan-assistant-error">
+            <ErrorBanner error={error} />
+          </div>
+        )}
       </form>
       {advice && (
         <div className="operation-plan-advice">
@@ -258,6 +264,7 @@ function PlanEditor({
   return (
     <Section
       title={id ? '编辑运维方案' : '新建运维方案'}
+      body="compact"
       action={
         <button type="button" className="button compact" onClick={onClose}>
           <ArrowLeft size={16} />
@@ -266,7 +273,7 @@ function PlanEditor({
       }
     >
       <div className="operation-plan-form">
-        <form id={formId} className="operation-plan-form" onSubmit={save}>
+        <form id={formId} className="operation-plan-form-fields" onSubmit={save}>
           <div className="operation-plan-fields">
             <Field label="方案名称">
               <input
@@ -340,7 +347,7 @@ function PlanEditor({
           }
         />
         <ErrorBanner error={error} />
-        <div>
+        <div className="workbench-actions operation-plan-save">
           <button form={formId} className="button primary" disabled={busy || !plan.name.trim()}>
             {busy ? '保存中' : '保存方案版本'}
           </button>
@@ -371,6 +378,7 @@ function PlanViewer({
   return (
     <Section
       title={definition?.name ?? plan.name}
+      body="compact"
       action={
         <button className="button compact" onClick={onClose}>
           <ArrowLeft size={16} />
