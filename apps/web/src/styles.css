@@ -1185,12 +1185,12 @@ tbody tr:hover {
 .button.delete-icon-button:focus-visible {
   outline-color: #ad3039;
 }
-:is(.button:not(.primary), .text-button, .icon-button).add-action {
+.add-action:not(.primary) {
   background: #eef8ef;
   border-color: #a7cab0;
   color: #246239;
 }
-:is(.button:not(.primary), .text-button, .icon-button).add-action:hover:not(:disabled) {
+.add-action:hover:not(.primary, :disabled) {
   background: #e1f1e4;
   border-color: #74a882;
 }
