@@ -48,12 +48,16 @@ test(
       hostKeyFingerprint: 'SHA256:fixture',
     };
     const ssh = {
-      execute: (_target: SshTarget, command: string, options: SshOptions) =>
-        processes.run('env', ['HOME=' + home, 'bash', '-c', command], {
+      execute: async (_target: SshTarget, command: string, options: SshOptions) => {
+        const result = await processes.run('env', ['HOME=' + home, 'bash', '-c', command], {
           timeout: options.timeout ?? 10,
           signal: options.signal,
           onData: options.onData,
-        }),
+        });
+        if (command.includes('input-BUILD_FILE') && !options.captureStdout)
+          return { ...result, stdout: undefined };
+        return result;
+      },
       upload: (_target: SshTarget, origin: string, destination: string) =>
         copyFile(origin, destination),
     } as unknown as SshService;

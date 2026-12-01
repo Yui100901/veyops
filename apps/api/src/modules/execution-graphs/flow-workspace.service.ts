@@ -638,7 +638,7 @@ export class FlowWorkspaceService {
         `  mkdir -- ${q(staging)}`,
         'fi',
       ].join('\n'),
-      { timeout: 30, signal: context.signal },
+      { timeout: 30, signal: context.signal, captureStdout: true },
     );
     if (ready.stdout?.trim() === 'ready') return payload;
     try {
