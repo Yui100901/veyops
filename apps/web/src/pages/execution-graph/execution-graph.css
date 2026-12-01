@@ -57,9 +57,10 @@
 .graph-fields {
   padding: var(--surface-inset);
 }
-.graph-fields > .graph-fields,
-.graph-field-card > .graph-fields,
-.graph-run-field > .graph-fields {
+.graph-fields > .graph-fields:not(.graph-field-card),
+.form-card-with-actions > .graph-fields:not(.graph-field-card),
+.graph-field-card > .graph-fields:not(.graph-field-card),
+.graph-run-field > .graph-fields:not(.graph-field-card) {
   padding: 0;
 }
 .graph-run-form > fieldset {
@@ -382,6 +383,22 @@ button.graph-node:focus-visible {
 .graph-edge-list > li {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+.graph-binding-source-list {
+  display: grid;
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.graph-binding-source-list > li {
+  align-items: center;
+}
+.graph-binding-source-list > li > span {
+  overflow-wrap: anywhere;
+}
+.graph-inspector-delete {
+  margin-inline-start: auto;
 }
 .graph-canvas-editing .graph-node {
   cursor: grab;

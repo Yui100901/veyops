@@ -1,8 +1,15 @@
 import '../../delivery/delivery-filters.css';
 import { useEffect, useState, type FormEvent } from 'react';
-import { ClipboardCheck, Plus, Trash2 } from 'lucide-react';
+import { ClipboardCheck, ListChecks, Plus } from 'lucide-react';
 import { api, formatTime, message, navigate, post, useResource } from '../../../api';
-import { Empty, ErrorBanner, Loading, RefreshButton, Section } from '../../../components';
+import {
+  DeleteIconButton,
+  Empty,
+  ErrorBanner,
+  Loading,
+  RefreshButton,
+  Section,
+} from '../../../components';
 import type { ProjectDetail, Server, User } from '../../../models';
 import {
   ArtifactDownload,
@@ -425,7 +432,7 @@ function ProjectArtifactCatalog({
                       {canEdit && (
                         <button
                           type="button"
-                          className="button secondary small"
+                          className="button secondary small edit-action"
                           onClick={() => setEditing(item)}
                           aria-label={'编辑产物 · ' + artifactDefinitionLabel(item)}
                         >
@@ -950,7 +957,7 @@ function Details({
                 disabled={!!busy}
                 onClick={() => void previewCleanup()}
               >
-                <Trash2 size={15} />
+                <ListChecks size={15} />
                 清理预览
               </button>
             </>
@@ -1048,27 +1055,26 @@ function Details({
                       )}
                     </td>
                     <td>
-                      <ArtifactDownload artifact={item} />
-                      {canVerify && physical && active.includes(item) && (
-                        <button
-                          className="button secondary small"
-                          type="button"
-                          disabled={!!busy}
-                          onClick={() => void verify(instanceId)}
-                        >
-                          {busy === instanceId ? '验证中…' : '验证实例'}
-                        </button>
-                      )}
-                      {canManage && !item.temporary && active.includes(item) && (
-                        <button
-                          className="button secondary small"
-                          type="button"
-                          disabled={!!busy}
-                          onClick={() => void previewCleanup(instanceId)}
-                        >
-                          清理实例
-                        </button>
-                      )}
+                      <div className="row-actions artifact-instance-actions">
+                        <ArtifactDownload artifact={item} />
+                        {canVerify && physical && active.includes(item) && (
+                          <button
+                            className="button secondary small"
+                            type="button"
+                            disabled={!!busy}
+                            onClick={() => void verify(instanceId)}
+                          >
+                            {busy === instanceId ? '验证中…' : '验证实例'}
+                          </button>
+                        )}
+                        {canManage && !item.temporary && active.includes(item) && (
+                          <DeleteIconButton
+                            label={`清理实例 ${instanceId.slice(0, 8)}`}
+                            disabled={!!busy}
+                            onClick={() => void previewCleanup(instanceId)}
+                          />
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );

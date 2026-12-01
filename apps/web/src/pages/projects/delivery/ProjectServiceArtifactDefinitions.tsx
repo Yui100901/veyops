@@ -27,7 +27,7 @@ export function ProjectServiceArtifactDefinitions({
       action={
         onEdit &&
         Boolean(definitions.data?.length) && (
-          <button type="button" className="button secondary small" onClick={onEdit}>
+          <button type="button" className="button secondary small edit-action" onClick={onEdit}>
             <Pencil size={14} aria-hidden="true" /> 设置产物关联
           </button>
         )

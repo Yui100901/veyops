@@ -103,7 +103,7 @@ function UserManagement({ currentUserId }: { currentUserId: string }) {
                           ) : (
                             <>
                               <button
-                                className="text-button"
+                                className="text-button edit-action"
                                 type="button"
                                 onClick={() => setAction({ kind: 'role', user: account })}
                               >

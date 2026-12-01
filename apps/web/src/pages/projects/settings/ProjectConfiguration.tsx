@@ -1,7 +1,6 @@
 import { useState, type FormEvent } from 'react';
-import { Trash2 } from 'lucide-react';
 import { api, message, navigate, remove } from '../../../api';
-import { Confirm, ErrorBanner, Field, Section } from '../../../components';
+import { Confirm, DeleteIconButton, ErrorBanner, Field, Section } from '../../../components';
 import type { Project, ProjectDetail, User } from '../../../models';
 import { ProjectAISettings } from '../../ai/AI';
 import { EnvironmentVariables } from '../environments/EnvironmentVariables';
@@ -129,17 +128,14 @@ export function ProjectConfiguration({
         title="项目基本信息"
         action={
           user.role !== 'VIEWER' && (
-            <button
-              className="button secondary"
-              type="button"
+            <DeleteIconButton
+              label="删除项目"
               disabled={busy}
               onClick={() => {
                 setDeletionError('');
                 setDeleting(true);
               }}
-            >
-              <Trash2 size={16} aria-hidden="true" /> 删除项目
-            </button>
+            />
           )
         }
       >

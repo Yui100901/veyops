@@ -27,8 +27,8 @@ import {
   Unlink2,
   Workflow,
   Upload,
-  X,
 } from 'lucide-react';
+import { DeleteIconButton } from '../../../components';
 import {
   branchLabel,
   effectiveNodeType,
@@ -649,10 +649,9 @@ export function NodeMap({
                 return (
                   from &&
                   to && (
-                    <button
-                      type="button"
+                    <DeleteIconButton
                       className="graph-edge-remove"
-                      aria-label="删除所选连线"
+                      label="删除所选连线"
                       aria-haspopup="menu"
                       title="删除连线"
                       style={{
@@ -667,9 +666,7 @@ export function NodeMap({
                         openMenu(event, { kind: 'edge', index: selectedEdge })
                       }
                       onKeyDown={(event) => openMenu(event, { kind: 'edge', index: selectedEdge })}
-                    >
-                      <X size={16} />
-                    </button>
+                    />
                   )
                 );
               })()}

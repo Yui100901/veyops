@@ -24,6 +24,10 @@
   margin-top: 0.3rem;
 }
 
+.artifact-instance-actions {
+  justify-content: flex-end;
+}
+
 .artifact-detail-summary {
   gap: 0.75rem;
   margin-bottom: 0.8rem;

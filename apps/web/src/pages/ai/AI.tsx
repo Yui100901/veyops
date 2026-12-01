@@ -17,12 +17,12 @@ import {
   Settings2,
   ShieldCheck,
   Sparkles,
-  Trash2,
   UserRound,
 } from 'lucide-react';
 import { api, formatTime, message, post, remove, useResource } from '../../api';
 import {
   Confirm,
+  DeleteIconButton,
   Empty,
   ErrorBanner,
   Field,
@@ -311,7 +311,7 @@ export function AISettings({ user }: { user: User }) {
                           {busyId === p.id ? '处理中…' : '测试连接'}
                         </button>
                         <button
-                          className="text-button"
+                          className="text-button edit-action"
                           disabled={!!busyId}
                           onClick={() => setEditing(p)}
                         >
@@ -325,17 +325,15 @@ export function AISettings({ user }: { user: User }) {
                         >
                           {p.enabled ? '禁用' : '启用'}
                         </button>
-                        <button
-                          className="text-button danger-text"
-                          aria-label={`删除 ${p.name}`}
+                        <DeleteIconButton
+                          className="provider-delete-action"
+                          label={`删除 ${p.name}`}
                           disabled={!!busyId}
                           onClick={() => {
                             setError('');
                             setDeleting(p);
                           }}
-                        >
-                          <Trash2 size={14} />
-                        </button>
+                        />
                       </div>
                     )}
                   </div>
@@ -1317,7 +1315,11 @@ export function AIPage({
         <div className={context ? undefined : 'ai-workspace'}>
           {!context && (
             <aside className="panel conversation-sidebar">
-              <button className="button secondary" onClick={newConversation} disabled={busy}>
+              <button
+                className="button secondary add-action"
+                onClick={newConversation}
+                disabled={busy}
+              >
                 <MessageSquarePlus size={16} />
                 新建对话
               </button>

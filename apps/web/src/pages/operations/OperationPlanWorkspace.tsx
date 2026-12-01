@@ -1,7 +1,15 @@
 import { useId, useState, type FormEvent } from 'react';
-import { ArrowLeft, CirclePlay, Pencil, Plus, Sparkles, Trash2, Workflow } from 'lucide-react';
+import { ArrowLeft, CirclePlay, Pencil, Plus, Sparkles, Workflow } from 'lucide-react';
 import { api, formatTime, message, post, remove, useResource } from '../../api';
-import { Confirm, Empty, ErrorBanner, Field, Loading, Section } from '../../components';
+import {
+  Confirm,
+  DeleteIconButton,
+  Empty,
+  ErrorBanner,
+  Field,
+  Loading,
+  Section,
+} from '../../components';
 import type { OperationParameter, Plan, Project, ProjectDetail, User } from '../../models';
 import type { GraphCanvas } from '../execution-graph/execution-graph-definition';
 import { ProjectGraphEditor } from '../execution-graph/editor/ExecutionGraphEditor';
@@ -207,7 +215,7 @@ function PlanAssistant({
           )}
           {advice.kind === 'DRAFT' && (
             <button
-              className="button secondary"
+              className="button secondary add-action"
               type="button"
               onClick={() => onDraft(advice.draft)}
             >
@@ -411,7 +419,7 @@ function PlanViewer({
             </a>
           )}
           {canEdit && (
-            <button className="button compact" onClick={onEdit}>
+            <button className="button compact edit-action" onClick={onEdit}>
               <Pencil size={15} />
               编辑最新版本
             </button>
@@ -539,7 +547,7 @@ export function OperationPlanWorkspace({ user }: { user: User }) {
                 AI 辅助
               </button>
               <button
-                className="button secondary"
+                className="button secondary add-action"
                 onClick={() => setEditor({ start: starterPlan() })}
               >
                 <Plus size={16} />
@@ -570,7 +578,7 @@ export function OperationPlanWorkspace({ user }: { user: User }) {
                 <span className="tag">
                   {plan.enabled === false ? '已归档' : `v${plan.currentVersion}`}
                 </span>
-                <span className="row-actions">
+                <span className="row-actions row-actions-end">
                   <button
                     className="button compact"
                     onClick={() => setView({ id: plan.id, version: plan.currentVersion })}
@@ -579,7 +587,7 @@ export function OperationPlanWorkspace({ user }: { user: User }) {
                   </button>
                   {canEdit && (
                     <button
-                      className="icon-button bare"
+                      className="button small icon-button edit-action"
                       aria-label={`编辑 ${plan.name}`}
                       onClick={() => edit(plan)}
                     >
@@ -587,16 +595,13 @@ export function OperationPlanWorkspace({ user }: { user: User }) {
                     </button>
                   )}
                   {canEdit && plan.enabled !== false && (
-                    <button
-                      className="icon-button bare"
-                      aria-label={`归档 ${plan.name}`}
+                    <DeleteIconButton
+                      label={`归档 ${plan.name}`}
                       onClick={() => {
                         setError('');
                         setArchive(plan);
                       }}
-                    >
-                      <Trash2 size={16} />
-                    </button>
+                    />
                   )}
                 </span>
               </div>

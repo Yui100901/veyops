@@ -1,7 +1,7 @@
-import { Plus, Trash2 } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { EditableCombobox } from '../../../EditableCombobox';
 import { useResource } from '../../../api';
-import { Field } from '../../../components';
+import { DeleteIconButton, Field } from '../../../components';
 import type { ProjectDetail, ProjectExecutionSettings } from '../../../models';
 import { BatchTargetPicker, useBatchTargetResources } from '../../operations/CompactTargetPicker';
 import { effectiveNodeType, graphKey } from '../execution-graph-definition';
@@ -249,36 +249,44 @@ export function SimplifiedStartSettings({
               : undefined;
             const directory = repo && simplifiedSourceDirectory(repo.cloneUrl);
             return (
-              <div className="graph-field-card graph-source-card" key={source.id}>
-                <div className="graph-source-fields">
-                  {control(
-                    sourcePath + 'repositoryId',
-                    '项目仓库',
-                    'REPOSITORY',
-                    source.repositoryId,
-                    (value) =>
-                      sourceChange(source.id, {
-                        repositoryId: value as string | undefined,
-                        ref: undefined,
-                      }),
-                  )}
-                  <div data-graph-node-field={sourcePath + 'ref'}>
-                    <GraphFieldValue
-                      project={project}
-                      field={{ id: source.id, name: 'Git 版本', type: 'GIT_REF', required: false }}
-                      value={source.ref}
-                      change={(value) =>
-                        sourceChange(source.id, { ref: value as SimplifiedGitRef | undefined })
-                      }
-                      disabled={!canEdit}
-                      scope={{ repositoryId: source.repositoryId }}
-                      useRepositoryDefault
-                    />
+              <div
+                className="graph-field-card graph-entry-card form-card-with-actions"
+                key={source.id}
+              >
+                <div className="graph-entry-body">
+                  <div className="graph-source-fields">
+                    {control(
+                      sourcePath + 'repositoryId',
+                      '项目仓库',
+                      'REPOSITORY',
+                      source.repositoryId,
+                      (value) =>
+                        sourceChange(source.id, {
+                          repositoryId: value as string | undefined,
+                          ref: undefined,
+                        }),
+                    )}
+                    <div data-graph-node-field={sourcePath + 'ref'}>
+                      <GraphFieldValue
+                        project={project}
+                        field={{
+                          id: source.id,
+                          name: 'Git 版本',
+                          type: 'GIT_REF',
+                          required: false,
+                        }}
+                        value={source.ref}
+                        change={(value) =>
+                          sourceChange(source.id, { ref: value as SimplifiedGitRef | undefined })
+                        }
+                        disabled={!canEdit}
+                        scope={{ repositoryId: source.repositoryId }}
+                        useRepositoryDefault
+                      />
+                    </div>
                   </div>
-                </div>
-                {(directory || legacy?.allowRefOverride || canEdit) && (
-                  <div className="graph-source-footer">
-                    <div className="graph-source-meta">
+                  {(directory || legacy?.allowRefOverride) && (
+                    <div className="graph-source-footer">
                       {directory && (
                         <span className="field-note graph-workspace-path">
                           源码目录 ·{' '}
@@ -295,16 +303,14 @@ export function SimplifiedStartSettings({
                         <span className="field-note">此发布版本允许运行时更换 Git 版本。</span>
                       )}
                     </div>
-                    {canEdit && (
-                      <button
-                        type="button"
-                        className="button secondary small"
-                        aria-label={'移除源码 ' + (repo?.name ?? index + 1)}
-                        onClick={() => updateSources(sources.filter(({ id }) => id !== source.id))}
-                      >
-                        <Trash2 size={14} aria-hidden="true" /> 移除源码
-                      </button>
-                    )}
+                  )}
+                </div>
+                {canEdit && (
+                  <div className="form-card-actions">
+                    <DeleteIconButton
+                      label={'移除源码 ' + (repo?.name ?? index + 1)}
+                      onClick={() => updateSources(sources.filter(({ id }) => id !== source.id))}
+                    />
                   </div>
                 )}
               </div>
@@ -313,7 +319,7 @@ export function SimplifiedStartSettings({
           {canEdit && hasCheckout && sources.length < 12 && (
             <button
               type="button"
-              className="button secondary small graph-source-add"
+              className="button secondary small graph-source-add add-action"
               onClick={() => updateSources([...sources, { id: graphKey('source') }])}
             >
               <Plus size={14} aria-hidden="true" /> 添加源码
@@ -327,13 +333,13 @@ export function SimplifiedStartSettings({
           patchStart({ release: value ? { serviceId: String(value) } : undefined }),
         )}
       {legacyRelease && (
-        <div className="graph-field-card graph-fields" data-graph-node-field="start.release">
+        <div className="graph-field-card graph-entry-card" data-graph-node-field="start.release">
           <p className="field-note">此节点包含旧的发布配置。请在引用产物中设置各个产物来源。</p>
           {canEdit && (
             <div>
               <button
                 type="button"
-                className="button secondary small"
+                className="text-button danger-text"
                 onClick={() =>
                   patchStart({
                     release: serviceId ? { serviceId } : undefined,

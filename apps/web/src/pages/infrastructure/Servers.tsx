@@ -9,7 +9,6 @@ import {
   Search,
   Server as ServerIcon,
   ShieldCheck,
-  Trash2,
   Wifi,
 } from 'lucide-react';
 import { api, ApiError, formatTime, message, navigate, post, remove, useResource } from '../../api';
@@ -21,6 +20,7 @@ import type { MetricKey, MonitorRow } from './monitoring-data';
 import { readServerResourceLocation, serverResourceHref } from './server-resource-route';
 import {
   Confirm,
+  DeleteIconButton,
   Empty,
   ErrorBanner,
   Field,
@@ -374,7 +374,7 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
                         </td>
                         <td className="muted nowrap">{formatTime(server.lastCheckedAt)}</td>
                         <td>
-                          <div className="row-actions">
+                          <div className="row-actions row-actions-end">
                             {canTest && (
                               <button
                                 className="text-button"
@@ -388,7 +388,7 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
                             {canEdit && (
                               <>
                                 <button
-                                  className="icon-button bare muted"
+                                  className="button small icon-button edit-action"
                                   aria-label={`编辑服务器 ${server.name}`}
                                   onClick={() => {
                                     setError('');
@@ -405,16 +405,13 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
                                 >
                                   <ShieldCheck size={17} />
                                 </button>
-                                <button
-                                  className="icon-button bare muted"
-                                  aria-label={`删除服务器 ${server.name}`}
+                                <DeleteIconButton
+                                  label={`删除服务器 ${server.name}`}
                                   onClick={() => {
                                     setError('');
                                     setDeleting(server);
                                   }}
-                                >
-                                  <Trash2 size={15} />
-                                </button>
+                                />
                               </>
                             )}
                           </div>

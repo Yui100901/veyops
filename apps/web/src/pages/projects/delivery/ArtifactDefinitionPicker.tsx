@@ -331,7 +331,7 @@ export function ArtifactDefinitionPicker({
         {canCreate && !project.archived && !creating && (
           <button
             type="button"
-            className="button secondary small"
+            className="button secondary small add-action"
             disabled={disabled}
             onClick={() => setCreating(true)}
           >

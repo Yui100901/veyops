@@ -113,7 +113,7 @@ export function SystemPage({ user }: { user: User }) {
               user.role === 'ADMIN' &&
               value && (
                 <button
-                  className="button secondary small"
+                  className="button secondary small edit-action"
                   type="button"
                   onClick={() => setEditing(true)}
                 >
@@ -178,7 +178,7 @@ export function SystemPage({ user }: { user: User }) {
                 </span>
                 <div className="workbench-actions">
                   <button
-                    className="button secondary small"
+                    className="button secondary small edit-action"
                     type="button"
                     onClick={() => setEditingRetention(true)}
                   >

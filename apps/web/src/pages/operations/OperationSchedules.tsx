@@ -1,11 +1,12 @@
 import { InlineEditor, useInlineEditor } from '../../InlineEditor';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { Clock3, History, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Clock3, History, Pencil, Plus } from 'lucide-react';
 import { api, message, post, remove, useResource } from '../../api';
 import { EditableCombobox } from '../../EditableCombobox';
 import {
   Confirm,
+  DeleteIconButton,
   Empty,
   ErrorBanner,
   Field,
@@ -886,7 +887,7 @@ export function OperationSchedulesPage({ user }: { user: User }) {
                           )}
                         </td>
                         <td>
-                          <div className="schedule-actions">
+                          <div className="schedule-actions row-actions-end">
                             <button
                               className="button secondary small"
                               type="button"
@@ -898,7 +899,7 @@ export function OperationSchedulesPage({ user }: { user: User }) {
                             {editable && (
                               <>
                                 <button
-                                  className="button secondary small"
+                                  className="button secondary small edit-action"
                                   type="button"
                                   disabled={busy}
                                   onClick={() => setEditing(schedule)}
@@ -929,18 +930,14 @@ export function OperationSchedulesPage({ user }: { user: User }) {
                                     启用
                                   </button>
                                 )}
-                                <button
-                                  className="icon-button bare"
-                                  type="button"
+                                <DeleteIconButton
                                   disabled={busy}
-                                  aria-label={'删除 ' + schedule.name}
+                                  label={'删除 ' + schedule.name}
                                   onClick={() => {
                                     setError('');
                                     setDeleting(schedule);
                                   }}
-                                >
-                                  <Trash2 size={16} />
-                                </button>
+                                />
                               </>
                             )}
                           </div>

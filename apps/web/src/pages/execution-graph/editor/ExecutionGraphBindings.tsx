@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { useResource } from '../../../api';
-import { Field } from '../../../components';
+import { DeleteIconButton, Field } from '../../../components';
 import type { ProjectDetail, Server } from '../../../models';
 import {
   graphPresetTypePatch,
@@ -270,7 +270,7 @@ function AddFunctionField({
         </select>
       </Field>
       <button
-        className="button secondary small"
+        className="button secondary small add-action"
         type="button"
         disabled={selection !== '__custom' && !current && !selectedPreset}
         onClick={() => {
@@ -300,7 +300,6 @@ function FunctionFieldNames({
   catalog,
   canEdit,
   patch,
-  remove,
 }: {
   field: GraphField;
   native: boolean;
@@ -310,7 +309,6 @@ function FunctionFieldNames({
   catalog?: GraphCatalog;
   canEdit: boolean;
   patch: (value: Partial<GraphField>) => void;
-  remove: () => void;
 }) {
   const fieldTypes = catalog?.fieldTypes ?? { [field.type]: field.type };
   const invalidReference = !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(field.referenceName ?? '');
@@ -383,11 +381,6 @@ function FunctionFieldNames({
               ))}
           </select>
         </Field>
-      )}
-      {canEdit && (
-        <button type="button" className="button secondary small graph-port-remove" onClick={remove}>
-          <Trash2 size={14} /> 移除声明
-        </button>
       )}
     </>
   );
@@ -868,12 +861,16 @@ export function ExecutionGraphBindings({
       }),
     });
   const repairDeclaration = (field: GraphField, remove: () => void) => (
-    <div key={field.id} className="graph-repair" data-graph-node-field={field.id}>
+    <div
+      key={field.id}
+      className="graph-repair form-card-with-actions"
+      data-graph-node-field={field.id}
+    >
       <p className="field-note">「{field.name}」是旧的自定义声明。此预设动作使用系统端口。</p>
       {canEdit && patchNode && (
-        <button type="button" className="button secondary small" onClick={remove}>
-          移除旧的{field.name}声明
-        </button>
+        <div className="form-card-actions">
+          <DeleteIconButton label={`移除旧的${field.name}声明`} onClick={remove} />
+        </div>
       )}
     </div>
   );
@@ -905,30 +902,41 @@ export function ExecutionGraphBindings({
           return (
             <section
               key={field.id}
-              className="graph-inspector-port"
+              className="graph-inspector-port form-card-with-actions"
               data-graph-node-field={field.id}
             >
-              <FunctionFieldNames
-                field={field}
-                native={native}
-                preset={functionPreset(field, 'outputs')}
-                input={false}
-                allowedTypes={script ? outputTypes : undefined}
-                catalog={catalog}
-                canEdit={canEdit}
-                patch={(value) => patchDeclaration('outputs', field.id, value)}
-                remove={() => patchDeclaration('outputs', field.id)}
-              />
-              {script && !native && acceptsFixedGraphValue(field) && (
-                <GraphFieldValue
-                  project={project}
-                  field={{ ...field, name: '默认值', required: false }}
-                  value={field.defaultValue}
-                  disabled={!canEdit}
-                  canManageProjectResources={canEdit}
-                  repositoryAddress={field.type === 'REPOSITORY'}
-                  change={(defaultValue) => patchDeclaration('outputs', field.id, { defaultValue })}
+              <div className="graph-fields">
+                <FunctionFieldNames
+                  field={field}
+                  native={native}
+                  preset={functionPreset(field, 'outputs')}
+                  input={false}
+                  allowedTypes={script ? outputTypes : undefined}
+                  catalog={catalog}
+                  canEdit={canEdit}
+                  patch={(value) => patchDeclaration('outputs', field.id, value)}
                 />
+                {script && !native && acceptsFixedGraphValue(field) && (
+                  <GraphFieldValue
+                    project={project}
+                    field={{ ...field, name: '默认值', required: false }}
+                    value={field.defaultValue}
+                    disabled={!canEdit}
+                    canManageProjectResources={canEdit}
+                    repositoryAddress={field.type === 'REPOSITORY'}
+                    change={(defaultValue) =>
+                      patchDeclaration('outputs', field.id, { defaultValue })
+                    }
+                  />
+                )}
+              </div>
+              {canEdit && (
+                <div className="form-card-actions">
+                  <DeleteIconButton
+                    label={'移除声明 ' + field.name}
+                    onClick={() => patchDeclaration('outputs', field.id)}
+                  />
+                </div>
               )}
             </section>
           );
@@ -1221,123 +1229,134 @@ export function ExecutionGraphBindings({
           const port = (
             <section
               key={node.id + ':' + field.id}
-              className="graph-inspector-port"
+              className="graph-inspector-port form-card-with-actions"
               data-graph-node-field={field.id}
             >
-              {declared && custom && !native && (
-                <FunctionFieldNames
-                  field={field}
-                  native={native}
-                  preset={functionPreset(field, 'inputs')}
-                  input
-                  allowedTypes={script ? inputTypes : undefined}
-                  catalog={catalog}
-                  canEdit={canEdit}
-                  patch={(value) => patchDeclaration('inputs', field.id, value)}
-                  remove={() => patchDeclaration('inputs', field.id)}
-                />
-              )}
-              {!endpoint && !fixed && (
-                <p className="field-note">
-                  {field.name}
-                  {typeLabel === field.name ? '' : ' · ' + typeLabel} · 连接执行流后可选取来源
-                </p>
-              )}
-              {endpoint && (
-                <GraphBindingField
-                  field={review ? { ...field, required: true } : field}
-                  value={legacyFixedBinding ? undefined : bound}
-                  project={project}
-                  disabled={!canEdit}
-                  choices={choices}
-                  directSource={Boolean(review)}
-                  nodeDefaults={fixed}
-                  referenceLookup={declared || undefined}
-                  allowFixedValue={!startResource}
-                  allowEnvironmentKey={Boolean(
-                    node.branch &&
-                    field.id === 'value' &&
-                    start?.environmentSet &&
-                    start.environmentSet.mode !== 'NONE',
-                  )}
-                  scope={repositoryScope}
-                  canManageProjectResources={canEdit}
-                  allowRepositoryDefault={
-                    field.id === 'version' && ['CHECKOUT', 'BUILD'].includes(operation)
-                  }
-                  fallback={implicitHint}
-                  change={changeBinding}
-                />
-              )}
-              {legacyFixedBinding && (
-                <div className="row-actions">
-                  <p className="field-note">此端口仍引用旧的固定值。请选择开始配置或上游来源。</p>
-                  {canEdit && (
-                    <button
-                      type="button"
-                      className="button secondary small"
-                      onClick={() => changeBinding()}
-                    >
-                      清除原有固定来源
-                    </button>
-                  )}
+              <div className="graph-fields">
+                {declared && custom && !native && (
+                  <FunctionFieldNames
+                    field={field}
+                    native={native}
+                    preset={functionPreset(field, 'inputs')}
+                    input
+                    allowedTypes={script ? inputTypes : undefined}
+                    catalog={catalog}
+                    canEdit={canEdit}
+                    patch={(value) => patchDeclaration('inputs', field.id, value)}
+                  />
+                )}
+                {!endpoint && !fixed && (
+                  <p className="field-note">
+                    {field.name}
+                    {typeLabel === field.name ? '' : ' · ' + typeLabel} · 连接执行流后可选取来源
+                  </p>
+                )}
+                {endpoint && (
+                  <GraphBindingField
+                    field={review ? { ...field, required: true } : field}
+                    value={legacyFixedBinding ? undefined : bound}
+                    project={project}
+                    disabled={!canEdit}
+                    choices={choices}
+                    directSource={Boolean(review)}
+                    nodeDefaults={fixed}
+                    referenceLookup={declared || undefined}
+                    allowFixedValue={!startResource}
+                    allowEnvironmentKey={Boolean(
+                      node.branch &&
+                      field.id === 'value' &&
+                      start?.environmentSet &&
+                      start.environmentSet.mode !== 'NONE',
+                    )}
+                    scope={repositoryScope}
+                    canManageProjectResources={canEdit}
+                    allowRepositoryDefault={
+                      field.id === 'version' && ['CHECKOUT', 'BUILD'].includes(operation)
+                    }
+                    fallback={implicitHint}
+                    change={changeBinding}
+                  />
+                )}
+                {legacyFixedBinding && (
+                  <div className="row-actions">
+                    <p className="field-note">此端口仍引用旧的固定值。请选择开始配置或上游来源。</p>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        className="button secondary small"
+                        onClick={() => changeBinding()}
+                      >
+                        清除原有固定来源
+                      </button>
+                    )}
+                  </div>
+                )}
+                {legacyDefault && (
+                  <div className="row-actions">
+                    <p className="field-note">此端口仍有旧的节点默认值。请移到开始配置。</p>
+                    {canEdit && patchNode && (
+                      <button
+                        type="button"
+                        className="button secondary small"
+                        onClick={() =>
+                          patchNode({
+                            ...patchInputDefault(node, field.id, undefined),
+                            ...(declared && {
+                              inputs: node.inputs?.map((input) =>
+                                input.id === field.id
+                                  ? { ...input, defaultValue: undefined }
+                                  : input,
+                              ),
+                            }),
+                          })
+                        }
+                      >
+                        清除原有默认值
+                      </button>
+                    )}
+                  </div>
+                )}
+                {endpoint && canEdit && (unique || canMakeParameter) && (
+                  <div className="graph-field-pair">
+                    {unique && (
+                      <button
+                        type="button"
+                        className="button secondary small"
+                        title={unique.label}
+                        onClick={() => changeBinding(unique.binding)}
+                      >
+                        采用唯一来源
+                      </button>
+                    )}
+                    {canMakeParameter && (
+                      <button
+                        type="button"
+                        className="button secondary small add-action"
+                        onClick={() => createStartParameter(field)}
+                      >
+                        <Plus size={14} /> 创建并绑定开始参数
+                      </button>
+                    )}
+                  </div>
+                )}
+                {fixed &&
+                  (bound ? (
+                    <details className="graph-field-card">
+                      <summary>节点默认值</summary>
+                      {defaultEditor}
+                    </details>
+                  ) : (
+                    defaultEditor
+                  ))}
+              </div>
+              {declared && custom && !native && canEdit && (
+                <div className="form-card-actions">
+                  <DeleteIconButton
+                    label={'移除声明 ' + field.name}
+                    onClick={() => patchDeclaration('inputs', field.id)}
+                  />
                 </div>
               )}
-              {legacyDefault && (
-                <div className="row-actions">
-                  <p className="field-note">此端口仍有旧的节点默认值。请移到开始配置。</p>
-                  {canEdit && patchNode && (
-                    <button
-                      type="button"
-                      className="button secondary small"
-                      onClick={() =>
-                        patchNode({
-                          ...patchInputDefault(node, field.id, undefined),
-                          ...(declared && {
-                            inputs: node.inputs?.map((input) =>
-                              input.id === field.id ? { ...input, defaultValue: undefined } : input,
-                            ),
-                          }),
-                        })
-                      }
-                    >
-                      清除原有默认值
-                    </button>
-                  )}
-                </div>
-              )}
-              {endpoint && canEdit && (unique || canMakeParameter) && (
-                <div className="graph-field-pair">
-                  {unique && (
-                    <button
-                      type="button"
-                      className="button secondary small"
-                      title={unique.label}
-                      onClick={() => changeBinding(unique.binding)}
-                    >
-                      采用唯一来源
-                    </button>
-                  )}
-                  {canMakeParameter && (
-                    <button
-                      type="button"
-                      className="button secondary small"
-                      onClick={() => createStartParameter(field)}
-                    >
-                      <Plus size={14} /> 创建并绑定开始参数
-                    </button>
-                  )}
-                </div>
-              )}
-              {fixed &&
-                (bound ? (
-                  <details className="graph-field-card">
-                    <summary>节点默认值</summary>
-                    {defaultEditor}
-                  </details>
-                ) : (
-                  defaultEditor
-                ))}
             </section>
           );
           return operation === 'CHECKOUT' && field.id === 'fetchMode' ? (
@@ -1425,7 +1444,7 @@ function GraphNodeEnvironment({
       <section className="graph-fields">
         <h4>节点固定变量</h4>
         {Object.entries(defaults).map(([name, value]) => (
-          <div className="graph-field-pair" key={name}>
+          <div className="form-card-with-actions" key={name}>
             <Field label={name}>
               <input
                 value={value}
@@ -1434,18 +1453,16 @@ function GraphNodeEnvironment({
               />
             </Field>
             {canEdit && (
-              <button
-                className="button secondary small"
-                type="button"
-                aria-label={'移除 ' + name}
-                onClick={() => {
-                  const next = { ...defaults };
-                  delete next[name];
-                  updateDefaults(next);
-                }}
-              >
-                <Trash2 size={15} />
-              </button>
+              <div className="form-card-actions">
+                <DeleteIconButton
+                  label={'移除 ' + name}
+                  onClick={() => {
+                    const next = { ...defaults };
+                    delete next[name];
+                    updateDefaults(next);
+                  }}
+                />
+              </div>
             )}
           </div>
         ))}
@@ -1560,7 +1577,7 @@ function AddGraphEnvironmentKey({
       </Field>
       <button
         type="button"
-        className="button secondary small"
+        className="button secondary small add-action"
         disabled={!valid}
         onClick={() => {
           add(key);

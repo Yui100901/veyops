@@ -1,5 +1,5 @@
-import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
-import { Field } from '../../../components';
+import { ArrowDown, ArrowUp, Plus } from 'lucide-react';
+import { DeleteIconButton, Field } from '../../../components';
 import type { DeploymentSelection, ProjectDetail } from '../../../models';
 import { effectiveNodeType, graphKey, isReleaseNode } from '../execution-graph-definition';
 import type {
@@ -312,8 +312,8 @@ export function ExecutionGraphStartSettings({
     const next = list[index + 1];
     const users = groupUsers(group, kind);
     return (
-      <>
-        {users.length > 0 && (
+      <div className="form-card-with-actions">
+        {users.length > 0 ? (
           <div className="graph-start-group-users">
             <p className="field-note">移除前，请先在执行流「{node.name}」中更新以下节点的来源。</p>
             <div className="row-actions">
@@ -333,36 +333,39 @@ export function ExecutionGraphStartSettings({
               )}
             </div>
           </div>
+        ) : (
+          <div />
         )}
-        <div className="row-actions">
+        <div className="form-card-actions">
           <button
-            className="button secondary small"
+            className="button secondary icon-button"
             type="button"
+            aria-label={'上移 ' + group.label}
+            title="上移"
             disabled={!previous}
             onClick={() => previous && moveGroup(group, previous)}
           >
-            <ArrowUp size={14} /> 上移
+            <ArrowUp size={16} aria-hidden="true" />
           </button>
           <button
-            className="button secondary small"
+            className="button secondary icon-button"
             type="button"
+            aria-label={'下移 ' + group.label}
+            title="下移"
             disabled={!next}
             onClick={() => next && moveGroup(group, next)}
           >
-            <ArrowDown size={14} /> 下移
+            <ArrowDown size={16} aria-hidden="true" />
           </button>
-          <button
-            className="button secondary small"
-            type="button"
+          <DeleteIconButton
+            label={'移除 ' + group.label}
             disabled={users.length > 0}
             onClick={() =>
               change(fields.filter(({ id }) => id !== group.id && id !== group.companion?.id))
             }
-          >
-            <Trash2 size={14} /> 移除 {group.label}
-          </button>
+          />
         </div>
-      </>
+      </div>
     );
   }
 
@@ -487,7 +490,7 @@ export function ExecutionGraphStartSettings({
           {canEdit && (
             <div>
               <button
-                className="button secondary small"
+                className="button secondary small add-action"
                 type="button"
                 onClick={() => addNamed('source')}
               >
@@ -563,7 +566,7 @@ export function ExecutionGraphStartSettings({
           {canEdit && (
             <div>
               <button
-                className="button secondary small"
+                className="button secondary small add-action"
                 type="button"
                 onClick={() => addNamed('release')}
               >

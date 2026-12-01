@@ -1,7 +1,7 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { Download, Eye, EyeOff, Plus, Trash2 } from 'lucide-react';
+import { Download, Eye, EyeOff, Plus } from 'lucide-react';
 import { ApiError, api, message, post, useResource } from '../../../api';
-import { ErrorBanner, Loading } from '../../../components';
+import { DeleteIconButton, ErrorBanner, Loading } from '../../../components';
 import type { User } from '../../../models';
 import {
   formatVariables,
@@ -511,19 +511,14 @@ export function VariableEditor<Revision extends string | number = string>({
                                 </button>
                               )}
                               {canEdit && (
-                                <button
-                                  type="button"
-                                  className="icon-button bare muted"
-                                  title="删除变量"
-                                  aria-label={`删除变量 ${name}`}
+                                <DeleteIconButton
+                                  label={`删除变量 ${name}`}
                                   disabled={busy}
                                   onClick={() => {
                                     setRowSecrets((current) => withoutSecret(current, row.id));
                                     edit(rows.filter((item) => item.id !== row.id));
                                   }}
-                                >
-                                  <Trash2 size={16} />
-                                </button>
+                                />
                               )}
                             </div>
                           </td>
@@ -540,7 +535,7 @@ export function VariableEditor<Revision extends string | number = string>({
           {canEdit && (
             <button
               type="button"
-              className="button secondary small"
+              className="button secondary small add-action"
               disabled={busy || rows.length >= 100}
               onClick={() =>
                 edit([

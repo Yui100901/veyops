@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Plus } from 'lucide-react';
 import { ApiError, api, message, post } from '../../api';
-import { ErrorBanner, Field, Form, Modal } from '../../components';
+import { DeleteIconButton, ErrorBanner, Field, Form, Modal } from '../../components';
 import { InlineEditor } from '../../InlineEditor';
 import type { Service, ServiceAddressBinding } from '../../models';
 import { ServerSelect, useBatchTargetResources } from '../operations/CompactTargetPicker';
@@ -346,158 +346,168 @@ export function ProjectServiceEditor({
             return (
               <div
                 key={row.key}
-                className="service-address-editor-row"
+                className="service-address-editor-row form-card-with-actions"
                 data-address-row={row.key}
                 role="group"
                 aria-label={`第 ${index + 1} 条地址`}
               >
-                <Field label="地址名称">
-                  <input
-                    value={row.name}
-                    data-address-field="name"
-                    maxLength={100}
-                    onChange={(event) => change(row.key, 'name', event.target.value)}
-                    aria-invalid={Boolean(errors[row.key]?.name)}
-                  />
-                  {errors[row.key]?.name && (
+                <div className="service-address-content">
+                  <Field label="地址名称">
+                    <input
+                      value={row.name}
+                      data-address-field="name"
+                      maxLength={100}
+                      onChange={(event) => change(row.key, 'name', event.target.value)}
+                      aria-invalid={Boolean(errors[row.key]?.name)}
+                    />
+                    {errors[row.key]?.name && (
+                      <small className="error-text" role="alert">
+                        {errors[row.key].name}
+                      </small>
+                    )}
+                  </Field>
+                  <div className="service-address-fields">
+                    <Field label="地址来源">
+                      <select
+                        value={binding ? 'PORT' : 'URL'}
+                        disabled={busy}
+                        onChange={(event) => {
+                          setBinding(
+                            row.key,
+                            event.target.value === 'PORT'
+                              ? { serverId: '', protocol: 'http', port: 0 }
+                              : undefined,
+                          );
+                        }}
+                      >
+                        <option value="URL">手动填写完整 URL</option>
+                        <option value="PORT">按服务器和端口生成</option>
+                      </select>
+                    </Field>
+                    {binding ? (
+                      <>
+                        <div className="service-address-binding">
+                          <Field label="服务器">
+                            <ServerSelect
+                              data-address-field="binding"
+                              servers={servers.data ?? []}
+                              groups={groups.data ?? []}
+                              emptyText={servers.loading ? '读取服务器…' : '选择服务器'}
+                              value={binding.serverId}
+                              disabled={busy || servers.loading}
+                              onChange={(event) =>
+                                setBinding(row.key, { ...binding, serverId: event.target.value })
+                              }
+                            />
+                          </Field>
+                          <Field label="监听端口">
+                            <input
+                              type="number"
+                              min={1}
+                              max={65535}
+                              value={binding.port || ''}
+                              onChange={(event) =>
+                                setBinding(row.key, {
+                                  ...binding,
+                                  port: Number(event.target.value),
+                                })
+                              }
+                            />
+                          </Field>
+                          <Field label="协议">
+                            <select
+                              value={binding.protocol}
+                              onChange={(event) =>
+                                setBinding(row.key, {
+                                  ...binding,
+                                  protocol: event.target.value === 'https' ? 'https' : 'http',
+                                })
+                              }
+                            >
+                              <option value="http">HTTP</option>
+                              <option value="https">HTTPS</option>
+                            </select>
+                          </Field>
+                          <Field label="访问主机（可选）">
+                            <input
+                              value={binding.host ?? ''}
+                              placeholder={host ?? '默认使用服务器地址'}
+                              maxLength={253}
+                              onChange={(event) =>
+                                setBinding(row.key, {
+                                  ...binding,
+                                  host: event.target.value || undefined,
+                                })
+                              }
+                            />
+                          </Field>
+                          <Field label="对外端口（可选）">
+                            <input
+                              type="number"
+                              min={1}
+                              max={65535}
+                              value={binding.externalPort ?? ''}
+                              onChange={(event) =>
+                                setBinding(row.key, {
+                                  ...binding,
+                                  externalPort: Number(event.target.value) || undefined,
+                                })
+                              }
+                            />
+                          </Field>
+                          <Field label="路径（可选）">
+                            <input
+                              value={binding.path ?? ''}
+                              placeholder="/"
+                              maxLength={1024}
+                              onChange={(event) =>
+                                setBinding(row.key, {
+                                  ...binding,
+                                  path: event.target.value || undefined,
+                                })
+                              }
+                            />
+                          </Field>
+                        </div>
+                        <p className="muted">
+                          SSH 地址与服务入口不同时，可填写实际访问主机及对外端口。
+                        </p>
+                        {preview && (
+                          <p className="service-address-preview">
+                            <code>{preview}</code>
+                          </p>
+                        )}
+                        {(errors[row.key]?.binding || servers.error) && (
+                          <small className="error-text" role="alert">
+                            {errors[row.key]?.binding || servers.error}
+                          </small>
+                        )}
+                      </>
+                    ) : (
+                      <Field label="访问 URL">
+                        <input
+                          value={row.url}
+                          data-address-field="url"
+                          maxLength={2048}
+                          inputMode="url"
+                          onChange={(event) => change(row.key, 'url', event.target.value)}
+                          aria-invalid={Boolean(errors[row.key]?.url)}
+                        />
+                        {errors[row.key]?.url && (
+                          <small className="error-text" role="alert">
+                            {errors[row.key].url}
+                          </small>
+                        )}
+                      </Field>
+                    )}
+                  </div>
+                  {errors[row.key]?.id && (
                     <small className="error-text" role="alert">
-                      {errors[row.key].name}
+                      {errors[row.key].id}
                     </small>
                   )}
-                </Field>
-                <div className="service-address-fields">
-                  <Field label="地址来源">
-                    <select
-                      value={binding ? 'PORT' : 'URL'}
-                      disabled={busy}
-                      onChange={(event) => {
-                        setBinding(
-                          row.key,
-                          event.target.value === 'PORT'
-                            ? { serverId: '', protocol: 'http', port: 0 }
-                            : undefined,
-                        );
-                      }}
-                    >
-                      <option value="URL">手动填写完整 URL</option>
-                      <option value="PORT">按服务器和端口生成</option>
-                    </select>
-                  </Field>
-                  {binding ? (
-                    <>
-                      <div className="service-address-binding">
-                        <Field label="服务器">
-                          <ServerSelect
-                            data-address-field="binding"
-                            servers={servers.data ?? []}
-                            groups={groups.data ?? []}
-                            emptyText={servers.loading ? '读取服务器…' : '选择服务器'}
-                            value={binding.serverId}
-                            disabled={busy || servers.loading}
-                            onChange={(event) =>
-                              setBinding(row.key, { ...binding, serverId: event.target.value })
-                            }
-                          />
-                        </Field>
-                        <Field label="监听端口">
-                          <input
-                            type="number"
-                            min={1}
-                            max={65535}
-                            value={binding.port || ''}
-                            onChange={(event) =>
-                              setBinding(row.key, { ...binding, port: Number(event.target.value) })
-                            }
-                          />
-                        </Field>
-                        <Field label="协议">
-                          <select
-                            value={binding.protocol}
-                            onChange={(event) =>
-                              setBinding(row.key, {
-                                ...binding,
-                                protocol: event.target.value === 'https' ? 'https' : 'http',
-                              })
-                            }
-                          >
-                            <option value="http">HTTP</option>
-                            <option value="https">HTTPS</option>
-                          </select>
-                        </Field>
-                        <Field label="访问主机（可选）">
-                          <input
-                            value={binding.host ?? ''}
-                            placeholder={host ?? '默认使用服务器地址'}
-                            maxLength={253}
-                            onChange={(event) =>
-                              setBinding(row.key, {
-                                ...binding,
-                                host: event.target.value || undefined,
-                              })
-                            }
-                          />
-                        </Field>
-                        <Field label="对外端口（可选）">
-                          <input
-                            type="number"
-                            min={1}
-                            max={65535}
-                            value={binding.externalPort ?? ''}
-                            onChange={(event) =>
-                              setBinding(row.key, {
-                                ...binding,
-                                externalPort: Number(event.target.value) || undefined,
-                              })
-                            }
-                          />
-                        </Field>
-                        <Field label="路径（可选）">
-                          <input
-                            value={binding.path ?? ''}
-                            placeholder="/"
-                            maxLength={1024}
-                            onChange={(event) =>
-                              setBinding(row.key, {
-                                ...binding,
-                                path: event.target.value || undefined,
-                              })
-                            }
-                          />
-                        </Field>
-                      </div>
-                      <p className="muted">
-                        SSH 地址与服务入口不同时，可填写实际访问主机及对外端口。
-                      </p>
-                      {preview && (
-                        <p className="service-address-preview">
-                          <code>{preview}</code>
-                        </p>
-                      )}
-                      {(errors[row.key]?.binding || servers.error) && (
-                        <small className="error-text" role="alert">
-                          {errors[row.key]?.binding || servers.error}
-                        </small>
-                      )}
-                    </>
-                  ) : (
-                    <Field label="访问 URL">
-                      <input
-                        value={row.url}
-                        data-address-field="url"
-                        maxLength={2048}
-                        inputMode="url"
-                        onChange={(event) => change(row.key, 'url', event.target.value)}
-                        aria-invalid={Boolean(errors[row.key]?.url)}
-                      />
-                      {errors[row.key]?.url && (
-                        <small className="error-text" role="alert">
-                          {errors[row.key].url}
-                        </small>
-                      )}
-                    </Field>
-                  )}
                 </div>
-                <div className="row-actions service-address-order">
+                <div className="form-card-actions">
                   <button
                     type="button"
                     className="button secondary small"
@@ -518,30 +528,20 @@ export function ProjectServiceEditor({
                   >
                     <ArrowDown size={16} />
                   </button>
-                  <button
-                    type="button"
-                    className="button secondary small"
-                    aria-label={`删除第 ${index + 1} 条地址`}
-                    title="删除地址"
+                  <DeleteIconButton
+                    label={`删除第 ${index + 1} 条地址`}
                     disabled={busy}
                     onClick={() =>
                       setRows((current) => current.filter((item) => item.key !== row.key))
                     }
-                  >
-                    <Trash2 size={16} />
-                  </button>
+                  />
                 </div>
-                {errors[row.key]?.id && (
-                  <small className="error-text" role="alert">
-                    {errors[row.key].id}
-                  </small>
-                )}
               </div>
             );
           })}
           <button
             type="button"
-            className="button secondary small"
+            className="button secondary small add-action"
             disabled={busy}
             onClick={() => {
               const key = `new-${nextRow.current++}`;

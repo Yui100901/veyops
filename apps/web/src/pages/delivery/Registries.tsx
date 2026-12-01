@@ -1,10 +1,11 @@
 import { InlineEditor, useInlineEditor } from '../../InlineEditor';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { Boxes, Pencil, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import { Boxes, Pencil, Plus, ShieldCheck } from 'lucide-react';
 import { api, message, post, remove, useResource } from '../../api';
 import {
   Confirm,
+  DeleteIconButton,
   Empty,
   ErrorBanner,
   Field,
@@ -156,23 +157,20 @@ export function RegistriesPage({ user }: { user: User }) {
                         <ShieldCheck size={14} /> {checking === r.id ? '测试中…' : '测试连接'}
                       </button>
                       <button
-                        className="button compact"
+                        className="button compact edit-action"
                         disabled={checking !== null}
                         onClick={() => open(r)}
                       >
                         <Pencil size={14} /> 编辑
                       </button>
-                      <button
-                        className="button compact"
-                        aria-label={`删除 ${r.name}`}
+                      <DeleteIconButton
+                        label={`删除 ${r.name}`}
                         disabled={checking !== null}
                         onClick={() => {
                           setError('');
                           setDeleting(r);
                         }}
-                      >
-                        <Trash2 size={14} /> 删除
-                      </button>
+                      />
                     </span>
                   )}
                 </div>

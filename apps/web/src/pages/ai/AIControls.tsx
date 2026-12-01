@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
+import { Plus } from 'lucide-react';
 import { api, message, useResource } from '../../api';
-import { ErrorBanner, Field, Section } from '../../components';
+import { DeleteIconButton, ErrorBanner, Field, Section } from '../../components';
 import type { Server, ServerGroup } from '../../models';
 import { ServerSelect } from '../operations/CompactTargetPicker';
 
@@ -109,99 +110,106 @@ export function ActionRules({
     onChange(rules.map((rule, i) => (i === index ? { ...rule, ...fields } : rule)));
   }
   return (
-    <div>
+    <div className="form-stack">
       <h3 className="field-title">按条件限制写操作</h3>
       {rules.map((rule, index) => (
-        <div className="form-grid" key={index}>
-          <Field label="操作">
-            <select
-              value={rule.action}
-              onChange={(event) => {
-                const action = event.target.value as Action;
-                update(index, {
-                  action,
-                  ...(isRepositoryAction(action) && {
-                    serverId: undefined,
-                    minimumTargets: undefined,
-                  }),
-                });
-              }}
-            >
-              {Object.entries(writeActions).map(([key, label]) => (
-                <option value={key} key={key}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="执行角色">
-            <select
-              value={rule.role ?? ''}
-              onChange={(event) =>
-                update(index, { role: (event.target.value as ActionRule['role']) || undefined })
-              }
-            >
-              <option value="">全部</option>
-              <option value="ADMIN">管理员</option>
-              <option value="OPERATOR">运维人员</option>
-            </select>
-          </Field>
-          {!isRepositoryAction(rule.action) && (
-            <>
-              <Field label="目标包含">
-                <ServerSelect
-                  servers={servers}
-                  groups={groups}
-                  emptyText="任意服务器"
-                  unavailableText="已移除的服务器"
-                  value={rule.serverId ?? ''}
-                  onChange={(event) => update(index, { serverId: event.target.value || undefined })}
-                />
-              </Field>
-              <Field label="至少几台目标">
-                <input
-                  type="number"
-                  min="1"
-                  max="100"
-                  placeholder="不限"
-                  value={rule.minimumTargets ?? ''}
-                  onChange={(event) =>
-                    update(index, {
-                      minimumTargets: event.target.value ? Number(event.target.value) : undefined,
-                    })
-                  }
-                />
-              </Field>
-            </>
-          )}
-          <Field label="匹配时">
-            <select
-              value={rule.effect}
-              onChange={(event) =>
-                update(index, { effect: event.target.value as ActionRule['effect'] })
-              }
-            >
-              <option value="CONFIRM">要求确认</option>
-              <option value="DENY">禁止执行</option>
-            </select>
-          </Field>
-          <button
-            className="button secondary small"
-            type="button"
-            onClick={() => onChange(rules.filter((_, i) => i !== index))}
-          >
-            删除此规则
-          </button>
+        <div className="subpanel form-card-with-actions" key={index}>
+          <div className="form-grid">
+            <Field label="操作">
+              <select
+                value={rule.action}
+                onChange={(event) => {
+                  const action = event.target.value as Action;
+                  update(index, {
+                    action,
+                    ...(isRepositoryAction(action) && {
+                      serverId: undefined,
+                      minimumTargets: undefined,
+                    }),
+                  });
+                }}
+              >
+                {Object.entries(writeActions).map(([key, label]) => (
+                  <option value={key} key={key}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="执行角色">
+              <select
+                value={rule.role ?? ''}
+                onChange={(event) =>
+                  update(index, { role: (event.target.value as ActionRule['role']) || undefined })
+                }
+              >
+                <option value="">全部</option>
+                <option value="ADMIN">管理员</option>
+                <option value="OPERATOR">运维人员</option>
+              </select>
+            </Field>
+            {!isRepositoryAction(rule.action) && (
+              <>
+                <Field label="目标包含">
+                  <ServerSelect
+                    servers={servers}
+                    groups={groups}
+                    emptyText="任意服务器"
+                    unavailableText="已移除的服务器"
+                    value={rule.serverId ?? ''}
+                    onChange={(event) =>
+                      update(index, { serverId: event.target.value || undefined })
+                    }
+                  />
+                </Field>
+                <Field label="至少几台目标">
+                  <input
+                    type="number"
+                    min="1"
+                    max="100"
+                    placeholder="不限"
+                    value={rule.minimumTargets ?? ''}
+                    onChange={(event) =>
+                      update(index, {
+                        minimumTargets: event.target.value ? Number(event.target.value) : undefined,
+                      })
+                    }
+                  />
+                </Field>
+              </>
+            )}
+            <Field label="匹配时">
+              <select
+                value={rule.effect}
+                onChange={(event) =>
+                  update(index, { effect: event.target.value as ActionRule['effect'] })
+                }
+              >
+                <option value="CONFIRM">要求确认</option>
+                <option value="DENY">禁止执行</option>
+              </select>
+            </Field>
+          </div>
+          <div className="form-card-actions">
+            <DeleteIconButton
+              label={`删除第 ${index + 1} 条操作规则`}
+              onClick={() => onChange(rules.filter((_, i) => i !== index))}
+            />
+          </div>
         </div>
       ))}
-      <button
-        className="button secondary small"
-        type="button"
-        disabled={rules.length >= 32}
-        onClick={() => onChange([...rules, { action: 'initialize_component', effect: 'CONFIRM' }])}
-      >
-        添加条件规则
-      </button>
+      <div className="actions">
+        <button
+          className="button secondary small add-action"
+          type="button"
+          disabled={rules.length >= 32}
+          onClick={() =>
+            onChange([...rules, { action: 'initialize_component', effect: 'CONFIRM' }])
+          }
+        >
+          <Plus size={15} aria-hidden="true" /> 添加条件规则
+        </button>
+      </div>
     </div>
   );
 }

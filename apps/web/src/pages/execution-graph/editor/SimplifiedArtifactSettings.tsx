@@ -1,7 +1,7 @@
-import { Plus, Trash2 } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { useState } from 'react';
 import { useResource } from '../../../api';
-import { ErrorBanner, Field } from '../../../components';
+import { DeleteIconButton, ErrorBanner, Field } from '../../../components';
 import type { ProjectDetail } from '../../../models';
 import {
   ArtifactDefinitionPicker,
@@ -46,7 +46,7 @@ function AddArtifact({
 }) {
   const [open, setOpen] = useState(false);
   return open ? (
-    <div className="graph-field-card graph-fields">
+    <div className="graph-field-card graph-entry-card">
       <ArtifactDefinitionPicker
         project={project}
         label="选择产物"
@@ -68,21 +68,11 @@ function AddArtifact({
   ) : (
     <button
       type="button"
-      className="button secondary small graph-source-add"
+      className="button secondary small graph-source-add add-action"
       onClick={() => setOpen(true)}
     >
       <Plus size={14} aria-hidden="true" /> {label}
     </button>
-  );
-}
-
-function RemoveArtifact({ label, remove }: { label: string; remove: () => void }) {
-  return (
-    <div>
-      <button type="button" className="button secondary small" aria-label={label} onClick={remove}>
-        <Trash2 size={14} aria-hidden="true" /> 移除
-      </button>
-    </div>
   );
 }
 
@@ -100,7 +90,7 @@ export function SimplifiedArtifactInputs({
   change: (next: SimplifiedInputArtifact[]) => void;
 }) {
   return (
-    <fieldset className="graph-fields" data-graph-node-field="start.artifacts">
+    <fieldset className="graph-fields graph-entry-settings" data-graph-node-field="start.artifacts">
       <legend>引用产物</legend>
       <p className="field-note">命令可通过环境变量引用产物的路径或镜像。</p>
       {entries.map((entry, index) => {
@@ -109,7 +99,11 @@ export function SimplifiedArtifactInputs({
         const update = (patch: Partial<SimplifiedInputArtifact>) =>
           change(entries.map((item, i) => (i === index ? { ...item, ...patch } : item)));
         return (
-          <div key={index} className="graph-field-card graph-fields" data-graph-node-field={field}>
+          <div
+            key={index}
+            className="graph-field-card graph-entry-card form-card-with-actions"
+            data-graph-node-field={field}
+          >
             <div className="form-grid">
               <ArtifactDefinitionPicker
                 project={project}
@@ -175,10 +169,12 @@ export function SimplifiedArtifactInputs({
               )}
             </div>
             {canEdit && (
-              <RemoveArtifact
-                label={'移除引用产物 ' + entry.key}
-                remove={() => change(entries.filter((_, i) => i !== index))}
-              />
+              <div className="form-card-actions">
+                <DeleteIconButton
+                  label={'移除引用产物 ' + entry.key}
+                  onClick={() => change(entries.filter((_, i) => i !== index))}
+                />
+              </div>
             )}
           </div>
         );
@@ -233,7 +229,10 @@ export function SimplifiedArtifactOutputs({
   }
 
   return (
-    <fieldset className="graph-fields" data-graph-node-field="finish.artifacts">
+    <fieldset
+      className="graph-fields graph-entry-settings"
+      data-graph-node-field="finish.artifacts"
+    >
       <legend>登记产物</legend>
       {entries.map((entry, index) => {
         const field = 'finish.artifacts.' + index;
@@ -241,7 +240,11 @@ export function SimplifiedArtifactOutputs({
         const update = (patch: Partial<SimplifiedOutputArtifact>) =>
           change(entries.map((item, i) => (i === index ? { ...item, ...patch } : item)));
         return (
-          <div key={index} className="graph-field-card graph-fields" data-graph-node-field={field}>
+          <div
+            key={index}
+            className="graph-field-card graph-entry-card form-card-with-actions"
+            data-graph-node-field={field}
+          >
             <div className="form-grid">
               <ArtifactDefinitionPicker
                 project={project}
@@ -339,10 +342,12 @@ export function SimplifiedArtifactOutputs({
               )}
             </div>
             {canEdit && (
-              <RemoveArtifact
-                label={'移除登记产物 ' + (definition?.name ?? index + 1)}
-                remove={() => change(entries.filter((_, i) => i !== index))}
-              />
+              <div className="form-card-actions">
+                <DeleteIconButton
+                  label={'移除登记产物 ' + (definition?.name ?? index + 1)}
+                  onClick={() => change(entries.filter((_, i) => i !== index))}
+                />
+              </div>
             )}
           </div>
         );

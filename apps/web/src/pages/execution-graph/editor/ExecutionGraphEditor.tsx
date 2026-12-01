@@ -1,8 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { DragEvent, ReactNode } from 'react';
-import { Copy, Plus, Trash2, ArrowRight, ArrowLeft, ChevronDown } from 'lucide-react';
+import { Copy, Plus, ArrowRight, ArrowLeft, ArrowUp, ChevronDown } from 'lucide-react';
 import { useResource, type GraphIssueLocation } from '../../../api';
-import { Confirm, ErrorBanner, Field } from '../../../components';
+import { Confirm, DeleteIconButton, ErrorBanner, Field } from '../../../components';
 import type { ProjectDetail } from '../../../models';
 import { ServerSelect, useBatchTargetResources } from '../../operations/CompactTargetPicker';
 import { graphDragType, NodeMap } from './ExecutionGraphCanvas';
@@ -988,7 +988,7 @@ export function ProjectGraphEditor({
         type="button"
         key={type}
         draggable
-        className="graph-palette-node"
+        className="graph-palette-node add-action"
         onDragStart={(event) => drag(event, 'type:' + type)}
         onClick={() => addNode(makeNode(type, paletteModel))}
       >
@@ -1642,20 +1642,25 @@ export function ProjectGraphEditor({
                 {isFunction && activeNode && (
                   <button
                     type="button"
-                    className="button secondary small"
+                    className="button secondary small add-action"
                     onClick={() => saveReusableNode(activeNode)}
                   >
                     保存为复用节点
                   </button>
                 )}
-                <button type="button" className="button secondary small" onClick={duplicate}>
+                <button
+                  type="button"
+                  className="button secondary small edit-action"
+                  onClick={duplicate}
+                >
                   <Copy size={15} />
                   {template ? '复制复用节点' : '复制节点'}
                 </button>
-                <button type="button" className="button secondary small" onClick={removeSelection}>
-                  <Trash2 size={15} />
-                  {template ? '删除复用节点' : '删除节点'}
-                </button>
+                <DeleteIconButton
+                  className="graph-inspector-delete"
+                  label={template ? '删除复用节点' : '删除节点'}
+                  onClick={removeSelection}
+                />
               </div>
             )}
           </>
@@ -1765,7 +1770,7 @@ function EndPairs({ node, canvas, canEdit, assign }: PairProps) {
         <div className="graph-pair-buttons">
           <button
             type="button"
-            className="button secondary small"
+            className="button secondary small add-action"
             aria-label="添加对应开始节点"
             disabled={!available.some(({ id }) => id === candidate)}
             onClick={() => {
@@ -1866,9 +1871,13 @@ function ConnectorFields({
             {index === undefined ? '连接' : '更新分支'}
           </button>
         )}
-        <button type="button" className="button secondary small" onClick={onClose}>
-          {index === undefined ? '取消' : '删除连线'}
-        </button>
+        {index === undefined ? (
+          <button type="button" className="button secondary small" onClick={onClose}>
+            取消
+          </button>
+        ) : (
+          <DeleteIconButton className="graph-inspector-delete" label="删除连线" onClick={onClose} />
+        )}
       </div>
     </>
   );
@@ -2542,7 +2551,7 @@ function ConditionBranchFields({
   return (
     <div className="graph-fields">
       {cases.map(({ id, value, label }, index) => (
-        <section className="graph-field-card" key={id}>
+        <section className="graph-field-card form-card-with-actions" key={id}>
           <div className="graph-field-pair">
             <Field label="匹配值">
               <input
@@ -2562,23 +2571,22 @@ function ConditionBranchFields({
             </Field>
           </div>
           {canEdit && (
-            <div className="heading-actions">
+            <div className="form-card-actions">
               <button
                 type="button"
-                className="button secondary small"
+                className="button secondary icon-button"
+                aria-label={'上移第 ' + (index + 1) + ' 条规则'}
+                title="上移"
                 disabled={index === 0}
                 onClick={() => moveUp(index)}
               >
-                上移
+                <ArrowUp size={16} aria-hidden="true" />
               </button>
-              <button
-                type="button"
-                className="button secondary small"
+              <DeleteIconButton
+                label={'删除第 ' + (index + 1) + ' 条规则'}
                 disabled={cases.length === 1}
                 onClick={() => save(cases.filter((rule) => rule.id !== id))}
-              >
-                删除规则
-              </button>
+              />
             </div>
           )}
         </section>
@@ -2587,7 +2595,7 @@ function ConditionBranchFields({
       {canEdit && (
         <button
           type="button"
-          className="button secondary small"
+          className="button secondary small add-action"
           disabled={cases.length >= 10}
           onClick={() => save([...cases, { id: graphKey('rule'), value: '' }])}
         >
@@ -2609,27 +2617,38 @@ function SwitchFields({
     <>
       {!simplified && <p className="field-note">设置下面的匹配项，并在当前流绑定比较值。</p>}
       {config.cases.map((value, index) => (
-        <Field label={'选项 ' + (index + 1)} key={index}>
-          <input
-            readOnly={!canEdit}
-            maxLength={500}
-            value={value}
-            onChange={(event) =>
-              patch({
-                switch: {
-                  ...config,
-                  cases: config.cases.map((item, i) => (i === index ? event.target.value : item)),
-                },
-              })
-            }
-          />
-        </Field>
+        <div className="form-card-with-actions" key={index}>
+          <Field label={'选项 ' + (index + 1)}>
+            <input
+              readOnly={!canEdit}
+              maxLength={500}
+              value={value}
+              onChange={(event) =>
+                patch({
+                  switch: {
+                    ...config,
+                    cases: config.cases.map((item, i) => (i === index ? event.target.value : item)),
+                  },
+                })
+              }
+            />
+          </Field>
+          {canEdit && index === config.cases.length - 1 && (
+            <div className="form-card-actions">
+              <DeleteIconButton
+                label="移除末尾匹配项"
+                disabled={config.cases.length <= 1}
+                onClick={() => patch({ switch: { ...config, cases: config.cases.slice(0, -1) } })}
+              />
+            </div>
+          )}
+        </div>
       ))}
       {canEdit && (
         <div className="heading-actions">
           <button
             type="button"
-            className="button secondary small"
+            className="button secondary small add-action"
             disabled={config.cases.length >= 10}
             onClick={() =>
               patch({
@@ -2641,14 +2660,6 @@ function SwitchFields({
             }
           >
             添加匹配项
-          </button>
-          <button
-            type="button"
-            className="button secondary small"
-            disabled={config.cases.length <= 1}
-            onClick={() => patch({ switch: { ...config, cases: config.cases.slice(0, -1) } })}
-          >
-            移除末尾匹配项
           </button>
         </div>
       )}

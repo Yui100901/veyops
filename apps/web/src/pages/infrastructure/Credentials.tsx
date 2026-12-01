@@ -1,10 +1,11 @@
 import { InlineEditor, useInlineEditor } from '../../InlineEditor';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { KeyRound, Pencil, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import { KeyRound, Pencil, Plus, ShieldCheck } from 'lucide-react';
 import { api, formatTime, message, post, remove, useResource } from '../../api';
 import {
   Confirm,
+  DeleteIconButton,
   Empty,
   ErrorBanner,
   Field,
@@ -202,9 +203,9 @@ export function CredentialsPage({ user }: { user: User }) {
                       <td className="muted">{formatTime(item.createdAt)}</td>
                       <td>
                         {user.role === 'ADMIN' && (
-                          <div className="row-actions">
+                          <div className="row-actions row-actions-end">
                             <button
-                              className="text-button"
+                              className="text-button edit-action"
                               onClick={() => {
                                 setError('');
                                 setManaging(item);
@@ -213,16 +214,13 @@ export function CredentialsPage({ user }: { user: User }) {
                               <Pencil size={13} />
                               管理
                             </button>
-                            <button
-                              className="icon-button bare muted"
-                              aria-label={`删除凭据 ${item.name}`}
+                            <DeleteIconButton
+                              label={`删除凭据 ${item.name}`}
                               onClick={() => {
                                 setError('');
                                 setDeleting(item);
                               }}
-                            >
-                              <Trash2 size={16} />
-                            </button>
+                            />
                           </div>
                         )}
                       </td>

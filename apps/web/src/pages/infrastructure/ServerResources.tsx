@@ -1,10 +1,11 @@
 import { InlineEditor, useInlineEditor } from '../../InlineEditor';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { Pencil, Plus, Trash2, Users } from 'lucide-react';
+import { Pencil, Plus, Users } from 'lucide-react';
 import { api, formatTime, message, post, remove, useResource } from '../../api';
 import {
   Confirm,
+  DeleteIconButton,
   ErrorBanner,
   Field,
   Form,
@@ -107,24 +108,21 @@ export function ServerGroups({
                   </div>
                   <span className="tag">{group.serverIds.length} 台</span>
                   {canEdit && (
-                    <span className="row-actions">
+                    <span className="row-actions row-actions-end">
                       <button
-                        className="icon-button bare muted"
+                        className="button small icon-button edit-action"
                         aria-label={`编辑分组 ${group.name}`}
                         onClick={() => setEditing(group)}
                       >
                         <Pencil size={15} />
                       </button>
-                      <button
-                        className="icon-button bare muted"
-                        aria-label={`删除分组 ${group.name}`}
+                      <DeleteIconButton
+                        label={`删除分组 ${group.name}`}
                         onClick={() => {
                           setError('');
                           setDeleting(group);
                         }}
-                      >
-                        <Trash2 size={15} />
-                      </button>
+                      />
                     </span>
                   )}
                 </div>

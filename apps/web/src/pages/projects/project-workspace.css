@@ -190,13 +190,20 @@
   justify-self: start;
 }
 .service-address-editor-row {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+.service-address-content {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
   align-items: start;
-  gap: 8px;
+  min-width: 0;
+  gap: 10px;
 }
 
-.service-address-editor-row > .field,
+.service-address-content > .field,
 .service-address-editor > p,
 .service-address-fields p {
   margin: 0;
@@ -217,11 +224,7 @@
   overflow-wrap: anywhere;
 }
 
-.service-address-order {
-  margin-top: 26px;
-}
-
-.service-address-editor-row > .error-text {
+.service-address-content > .error-text {
   grid-column: 1 / -1;
 }
 .service-address-editor-row .error-text {
@@ -256,11 +259,19 @@
     font-size: 13px;
   }
 
-  .service-address-editor-row {
-    grid-template-columns: 1fr;
+  .service-address-content {
+    grid-template-columns: minmax(0, 1fr);
   }
-  .service-address-order {
-    margin-top: 0;
+
+  .service-address-editor-row.form-card-with-actions:has(> .form-card-actions) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .service-address-editor-row > .form-card-actions {
+    justify-content: flex-end;
+    padding: 8px 0 0;
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--border);
   }
 }
 

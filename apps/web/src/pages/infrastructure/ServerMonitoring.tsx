@@ -52,7 +52,7 @@ export function MonitoringSettings({ user }: { user: User }) {
         user.role === 'ADMIN' && (
           <button
             type="button"
-            className="button secondary small"
+            className="button secondary small edit-action"
             onClick={() => {
               setError('');
               setEditing(true);

@@ -1,6 +1,15 @@
 import { Children, useId, useLayoutEffect, useRef } from 'react';
-import type { FormEvent, ReactNode } from 'react';
-import { AlertCircle, ArrowUpRight, Check, LoaderCircle, Plus, RefreshCw, X } from 'lucide-react';
+import type { ComponentPropsWithoutRef, FormEvent, ReactNode } from 'react';
+import {
+  AlertCircle,
+  ArrowUpRight,
+  Check,
+  LoaderCircle,
+  Plus,
+  RefreshCw,
+  Trash2,
+  X,
+} from 'lucide-react';
 import './dialog.css';
 
 export function ErrorBanner({ error, retry }: { error?: string; retry?: () => void }) {
@@ -75,6 +84,29 @@ export function RefreshButton({ onClick }: { onClick: () => void }) {
       title="刷新数据"
     >
       <RefreshCw size={16} />
+    </button>
+  );
+}
+
+export function DeleteIconButton({
+  label,
+  title = label,
+  className,
+  ...props
+}: Omit<ComponentPropsWithoutRef<'button'>, 'children' | 'type' | 'aria-label'> & {
+  label: string;
+}) {
+  return (
+    <button
+      {...props}
+      type="button"
+      className={['button', 'icon-button', 'delete-icon-button', className]
+        .filter(Boolean)
+        .join(' ')}
+      aria-label={label}
+      title={title}
+    >
+      <Trash2 size={18} aria-hidden="true" />
     </button>
   );
 }

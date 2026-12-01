@@ -53,8 +53,9 @@
 }
 
 .environment-variable-table .heading-actions {
+  justify-content: flex-end;
   flex-wrap: nowrap;
-  gap: 4px;
+  gap: 6px;
 }
 
 .environment-variable-code {

@@ -1,6 +1,6 @@
-import { Plus, Trash2 } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { useResource } from '../../../api';
-import { ErrorBanner, Field } from '../../../components';
+import { DeleteIconButton, ErrorBanner, Field } from '../../../components';
 import type { ProjectDetail } from '../../../models';
 import { artifactTypes } from './ExecutionGraphFields';
 import { graphKey } from '../execution-graph-definition';
@@ -361,213 +361,214 @@ export function ArtifactOutputEditor({
           data-graph-field={output.id ?? output.name}
         >
           <summary>{output.name || '未命名产物'}</summary>
-          <div className="graph-fields">
-            <Field label="产物名称">
-              <input
-                value={output.name}
-                disabled={!canEdit}
-                maxLength={100}
-                onChange={(event) =>
-                  patch(index, { id: output.id ?? output.name, name: event.target.value })
-                }
-              />
-            </Field>
-            <Field label="引用名称" hint={'稳定端口 ID · ' + (output.id ?? output.name)}>
-              <input
-                data-graph-artifact-field="referenceName"
-                value={output.referenceName ?? ''}
-                disabled={!canEdit}
-                maxLength={64}
-                onChange={(event) =>
-                  patch(index, { referenceName: event.target.value || undefined })
-                }
-              />
-            </Field>
-            <Field label="来源类型">
-              <select
-                value={output.type}
-                disabled={!canEdit}
-                onChange={(event) => {
-                  const type = event.target.value as GraphArtifactType;
-                  if (build && output.id === 'primaryArtifact') {
-                    const previous = primaryBuildArtifact(output.type);
-                    const next = primaryBuildArtifact(type);
-                    patch(index, {
-                      type,
-                      path: next.path,
-                      collection: next.collection,
-                      excludePaths: undefined,
-                      pathInput: undefined,
-                      imageReference: undefined,
-                      name: output.name === previous.name ? next.name : output.name,
-                      referenceName:
-                        output.referenceName === previous.referenceName
-                          ? next.referenceName
-                          : output.referenceName,
-                    });
-                  } else {
-                    patch(index, {
-                      type,
-                      path: undefined,
-                      collection: build && type === 'DIRECTORY' ? 'WORK_DIRECTORY' : undefined,
-                      excludePaths: undefined,
-                      pathInput: undefined,
-                      imageReference: undefined,
-                    });
+          <div className="form-card-with-actions">
+            <div className="graph-fields">
+              <Field label="产物名称">
+                <input
+                  value={output.name}
+                  disabled={!canEdit}
+                  maxLength={100}
+                  onChange={(event) =>
+                    patch(index, { id: output.id ?? output.name, name: event.target.value })
                   }
-                }}
-              >
-                {artifactTypes.map(({ value, label }) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            {output.type === 'DOCKER_IMAGE' ? (
-              <>
-                {build && (
-                  <Text
-                    label="Dockerfile 路径"
-                    artifactField="path"
-                    placeholder="Dockerfile"
-                    value={output.path}
-                    canEdit={canEdit}
-                    onChange={(path) => patch(index, { path })}
-                  />
-                )}
-                <Text
-                  label={build ? '构建镜像名称（可选）' : '镜像引用'}
-                  artifactField="imageReference"
-                  value={output.imageReference}
-                  canEdit={canEdit}
-                  onChange={(imageReference) => patch(index, { imageReference })}
                 />
-                <Text
-                  label="Compose 配置路径（可选）"
-                  artifactField="composeFilePath"
-                  value={output.composeFilePath}
-                  canEdit={canEdit}
-                  onChange={(composeFilePath) => patch(index, { composeFilePath })}
+              </Field>
+              <Field label="引用名称" hint={'稳定端口 ID · ' + (output.id ?? output.name)}>
+                <input
+                  data-graph-artifact-field="referenceName"
+                  value={output.referenceName ?? ''}
+                  disabled={!canEdit}
+                  maxLength={64}
+                  onChange={(event) =>
+                    patch(index, { referenceName: event.target.value || undefined })
+                  }
                 />
-              </>
-            ) : build && output.type === 'DIRECTORY' && output.collection === 'WORK_DIRECTORY' ? (
-              <>
-                <Field label="收集范围">
-                  <select
-                    value="WORK_DIRECTORY"
-                    disabled={!canEdit}
-                    onChange={() => patch(index, { collection: 'PATH', excludePaths: undefined })}
-                  >
-                    <option value="WORK_DIRECTORY">保存工作目录</option>
-                    <option value="PATH">仅保存指定路径</option>
-                  </select>
-                </Field>
-                <Field
-                  label="排除路径"
-                  hint="每行一条相对工作目录的路径。Git 元数据和 .env 文件自动排除。"
-                >
-                  <textarea
-                    defaultValue={output.excludePaths?.join('\n') ?? ''}
-                    readOnly={!canEdit}
-                    rows={3}
-                    onChange={(event) =>
+              </Field>
+              <Field label="来源类型">
+                <select
+                  value={output.type}
+                  disabled={!canEdit}
+                  onChange={(event) => {
+                    const type = event.target.value as GraphArtifactType;
+                    if (build && output.id === 'primaryArtifact') {
+                      const previous = primaryBuildArtifact(output.type);
+                      const next = primaryBuildArtifact(type);
                       patch(index, {
-                        excludePaths: event.target.value
-                          .split(/\r?\n/)
-                          .map((path) => path.trim())
-                          .filter(Boolean),
-                      })
+                        type,
+                        path: next.path,
+                        collection: next.collection,
+                        excludePaths: undefined,
+                        pathInput: undefined,
+                        imageReference: undefined,
+                        name: output.name === previous.name ? next.name : output.name,
+                        referenceName:
+                          output.referenceName === previous.referenceName
+                            ? next.referenceName
+                            : output.referenceName,
+                      });
+                    } else {
+                      patch(index, {
+                        type,
+                        path: undefined,
+                        collection: build && type === 'DIRECTORY' ? 'WORK_DIRECTORY' : undefined,
+                        excludePaths: undefined,
+                        pathInput: undefined,
+                        imageReference: undefined,
+                      });
                     }
+                  }}
+                >
+                  {artifactTypes.map(({ value, label }) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              {output.type === 'DOCKER_IMAGE' ? (
+                <>
+                  {build && (
+                    <Text
+                      label="Dockerfile 路径"
+                      artifactField="path"
+                      placeholder="Dockerfile"
+                      value={output.path}
+                      canEdit={canEdit}
+                      onChange={(path) => patch(index, { path })}
+                    />
+                  )}
+                  <Text
+                    label={build ? '构建镜像名称（可选）' : '镜像引用'}
+                    artifactField="imageReference"
+                    value={output.imageReference}
+                    canEdit={canEdit}
+                    onChange={(imageReference) => patch(index, { imageReference })}
                   />
-                </Field>
-              </>
-            ) : (
-              <>
-                {build && output.type === 'DIRECTORY' && (
+                  <Text
+                    label="Compose 配置路径（可选）"
+                    artifactField="composeFilePath"
+                    value={output.composeFilePath}
+                    canEdit={canEdit}
+                    onChange={(composeFilePath) => patch(index, { composeFilePath })}
+                  />
+                </>
+              ) : build && output.type === 'DIRECTORY' && output.collection === 'WORK_DIRECTORY' ? (
+                <>
                   <Field label="收集范围">
                     <select
-                      value="PATH"
+                      value="WORK_DIRECTORY"
                       disabled={!canEdit}
-                      onChange={() =>
-                        patch(index, { collection: 'WORK_DIRECTORY', path: undefined })
-                      }
+                      onChange={() => patch(index, { collection: 'PATH', excludePaths: undefined })}
                     >
                       <option value="WORK_DIRECTORY">保存工作目录</option>
                       <option value="PATH">仅保存指定路径</option>
                     </select>
                   </Field>
-                )}
-                {(pathInputs.length > 0 || output.pathInput) && (
-                  <Field label="路径来源">
-                    <select
-                      data-graph-artifact-field="pathInput"
-                      value={output.pathInput ?? ''}
-                      disabled={!canEdit}
+                  <Field
+                    label="排除路径"
+                    hint="每行一条相对工作目录的路径。Git 元数据和 .env 文件自动排除。"
+                  >
+                    <textarea
+                      defaultValue={output.excludePaths?.join('\n') ?? ''}
+                      readOnly={!canEdit}
+                      rows={3}
                       onChange={(event) =>
-                        patch(index, { pathInput: event.target.value || undefined })
+                        patch(index, {
+                          excludePaths: event.target.value
+                            .split(/\r?\n/)
+                            .map((path) => path.trim())
+                            .filter(Boolean),
+                        })
                       }
-                    >
-                      <option value="">填写相对路径</option>
-                      {output.pathInput &&
-                        !pathInputs.some(({ id }) => id === output.pathInput) && (
-                          <option value={output.pathInput} disabled>
-                            已失效的路径输入
-                          </option>
-                        )}
-                      {pathInputs.map(({ id, name }) => (
-                        <option key={id} value={id}>
-                          {name}
-                        </option>
-                      ))}
-                    </select>
+                    />
                   </Field>
-                )}
-                <Text
-                  label={
-                    output.pathInput ? '备用相对路径' : build ? '工作目录相对路径' : '相对路径'
+                </>
+              ) : (
+                <>
+                  {build && output.type === 'DIRECTORY' && (
+                    <Field label="收集范围">
+                      <select
+                        value="PATH"
+                        disabled={!canEdit}
+                        onChange={() =>
+                          patch(index, { collection: 'WORK_DIRECTORY', path: undefined })
+                        }
+                      >
+                        <option value="WORK_DIRECTORY">保存工作目录</option>
+                        <option value="PATH">仅保存指定路径</option>
+                      </select>
+                    </Field>
+                  )}
+                  {(pathInputs.length > 0 || output.pathInput) && (
+                    <Field label="路径来源">
+                      <select
+                        data-graph-artifact-field="pathInput"
+                        value={output.pathInput ?? ''}
+                        disabled={!canEdit}
+                        onChange={(event) =>
+                          patch(index, { pathInput: event.target.value || undefined })
+                        }
+                      >
+                        <option value="">填写相对路径</option>
+                        {output.pathInput &&
+                          !pathInputs.some(({ id }) => id === output.pathInput) && (
+                            <option value={output.pathInput} disabled>
+                              已失效的路径输入
+                            </option>
+                          )}
+                        {pathInputs.map(({ id, name }) => (
+                          <option key={id} value={id}>
+                            {name}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                  )}
+                  <Text
+                    label={
+                      output.pathInput ? '备用相对路径' : build ? '工作目录相对路径' : '相对路径'
+                    }
+                    artifactField="path"
+                    hint={build ? '相对构建工作目录。发布执行图时必填。' : undefined}
+                    required={build}
+                    placeholder={output.type === 'DIRECTORY' ? 'dist/' : 'dist/app.tar.gz'}
+                    value={output.path}
+                    canEdit={canEdit}
+                    onChange={(path) => patch(index, { path })}
+                  />
+                </>
+              )}
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  disabled={!canEdit}
+                  checked={output.required !== false}
+                  onChange={(event) => patch(index, { required: event.target.checked })}
+                />{' '}
+                必需产物
+              </label>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  disabled={!canEdit}
+                  checked={output.persist !== false}
+                  onChange={(event) =>
+                    patch(index, { persist: event.target.checked ? undefined : false })
                   }
-                  artifactField="path"
-                  hint={build ? '相对构建工作目录。发布执行图时必填。' : undefined}
-                  required={build}
-                  placeholder={output.type === 'DIRECTORY' ? 'dist/' : 'dist/app.tar.gz'}
-                  value={output.path}
-                  canEdit={canEdit}
-                  onChange={(path) => patch(index, { path })}
                 />
-              </>
-            )}
-            <label className="checkbox-row">
-              <input
-                type="checkbox"
-                disabled={!canEdit}
-                checked={output.required !== false}
-                onChange={(event) => patch(index, { required: event.target.checked })}
-              />{' '}
-              必需产物
-            </label>
-            <label className="checkbox-row">
-              <input
-                type="checkbox"
-                disabled={!canEdit}
-                checked={output.persist !== false}
-                onChange={(event) =>
-                  patch(index, { persist: event.target.checked ? undefined : false })
-                }
-              />
-              登记供后续运行使用
-            </label>
-            {output.persist === false && (
-              <p className="field-note">临时产物可在本次运行和子流中使用。</p>
-            )}
+                登记供后续运行使用
+              </label>
+              {output.persist === false && (
+                <p className="field-note">临时产物可在本次运行和子流中使用。</p>
+              )}
+            </div>
             {canEdit && (
-              <button
-                type="button"
-                className="button secondary small"
-                onClick={() => onChange(value.filter((_, i) => i !== index))}
-              >
-                <Trash2 size={14} /> 移除产物
-              </button>
+              <div className="form-card-actions">
+                <DeleteIconButton
+                  label={'移除产物 ' + (output.name || index + 1)}
+                  onClick={() => onChange(value.filter((_, i) => i !== index))}
+                />
+              </div>
             )}
           </div>
         </details>
@@ -575,7 +576,7 @@ export function ArtifactOutputEditor({
       {canEdit && (
         <button
           type="button"
-          className="button secondary small"
+          className="button secondary small add-action"
           onClick={() => {
             let i = value.length + 1;
             while (value.some(({ name }) => name === 'artifact-' + i)) i++;

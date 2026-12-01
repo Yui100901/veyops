@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Box, FolderGit2, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Box, FolderGit2, Pencil, Plus } from 'lucide-react';
 import { formatTime, message, navigate, remove, useResource } from '../../api';
-import { Confirm, ErrorBanner, Loading, Section, Status } from '../../components';
+import { Confirm, DeleteIconButton, ErrorBanner, Loading, Section, Status } from '../../components';
 import type { ProjectDetail, Repository, Service, User } from '../../models';
 import { RepositoryBinding } from './repositories/RepositoryBinding';
 import { ExecutionGraphStartList } from '../execution-graph/run/ExecutionGraphStartStatus';
@@ -140,24 +140,20 @@ export function ProjectResources({
     return (
       <span className="row-actions">
         <button
-          className="button secondary small"
+          className="button secondary small edit-action"
           type="button"
           aria-label={`编辑${label} ${item.name}`}
           onClick={() => setEditor({ kind, item })}
         >
           <Pencil size={14} /> 编辑
         </button>
-        <button
-          className="icon-button bare muted"
-          type="button"
-          aria-label={`移除${label} ${item.name}`}
+        <DeleteIconButton
+          label={`移除${label} ${item.name}`}
           onClick={() => {
             setError('');
             setDeleting({ kind, item });
           }}
-        >
-          <Trash2 size={15} />
-        </button>
+        />
       </span>
     );
   }
@@ -223,7 +219,7 @@ export function ProjectResources({
               action={
                 canEdit && (
                   <button
-                    className="button secondary small"
+                    className="button secondary small add-action"
                     type="button"
                     onClick={() => setEditor({ kind })}
                   >

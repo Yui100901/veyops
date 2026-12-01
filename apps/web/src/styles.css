@@ -1153,15 +1153,55 @@ tbody tr:hover {
   flex-wrap: wrap;
   gap: 6px 8px;
 }
-.row-actions .icon-button.bare {
+.row-actions-end {
+  justify-content: flex-end;
+  margin-inline-start: auto;
+}
+.row-actions .icon-button.bare:where(:not(.add-action, .edit-action)) {
   background: #fff;
   border: 1px solid var(--border);
   color: #516774;
 }
-.row-actions .icon-button.bare:hover:not(:disabled) {
+.row-actions .icon-button.bare:hover:not(:disabled):where(:not(.add-action, .edit-action)) {
   background: #eff6f4;
   border-color: #91afa6;
   color: var(--accent-dark);
+}
+.button.delete-icon-button {
+  flex: 0 0 auto;
+  min-height: 36px;
+  min-width: 36px;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  background: #fff5f5;
+  border-color: #e8b8bc;
+  color: #ad3039;
+}
+.button.delete-icon-button:hover:not(:disabled) {
+  background: #fde5e7;
+  border-color: #c66770;
+}
+.button.delete-icon-button:focus-visible {
+  outline-color: #ad3039;
+}
+:is(.button:not(.primary), .text-button, .icon-button).add-action {
+  background: #eef8ef;
+  border-color: #a7cab0;
+  color: #246239;
+}
+:is(.button:not(.primary), .text-button, .icon-button).add-action:hover:not(:disabled) {
+  background: #e1f1e4;
+  border-color: #74a882;
+}
+:is(.button, .text-button, .icon-button).edit-action {
+  background: #f0f5fc;
+  border-color: #b8cbe5;
+  color: #2b5688;
+}
+:is(.button, .text-button, .icon-button).edit-action:hover:not(:disabled) {
+  background: #e4eefc;
+  border-color: #89a9cf;
 }
 .user-management-table {
   table-layout: fixed;
@@ -1466,6 +1506,24 @@ form.section-body {
 }
 .form-grid--settings {
   grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+}
+.form-card-with-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+.form-card-with-actions:has(> .form-card-actions) {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.form-card-with-actions > * {
+  min-inline-size: 0;
+}
+.form-card-actions {
+  display: flex;
+  align-items: start;
+  gap: 0.5rem;
+  padding-inline-start: 0.65rem;
+  border-inline-start: 1px solid var(--border);
 }
 .form-grid > *,
 :is(.form-body, form.section-body) > * {
@@ -3275,6 +3333,7 @@ fieldset {
 }
 .provider-actions {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 17px;
   padding-top: 15px;
@@ -3283,8 +3342,8 @@ fieldset {
 .provider-actions .text-button {
   font-size: 13px;
 }
-.provider-actions .danger-text {
-  margin-left: auto;
+.provider-actions .provider-delete-action {
+  margin-inline-start: auto;
 }
 .field-note {
   font-size: 13px;

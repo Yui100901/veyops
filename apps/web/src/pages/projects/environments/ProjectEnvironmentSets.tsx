@@ -68,7 +68,7 @@ export function ProjectEnvironmentSets({
       action={
         canEdit &&
         !isNew && (
-          <a className="button secondary small" href={`#${resourcePath('new')}`}>
+          <a className="button secondary small add-action" href={`#${resourcePath('new')}`}>
             <Plus size={16} /> 新建变量集合
           </a>
         )

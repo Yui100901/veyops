@@ -1,7 +1,7 @@
 import { useContext, useEffect, useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { formatTime, useResource } from '../../../api';
-import { ErrorBanner, Field } from '../../../components';
+import { DeleteIconButton, ErrorBanner, Field } from '../../../components';
 import { EditableCombobox } from '../../../EditableCombobox';
 import type {
   Credential,
@@ -201,7 +201,7 @@ function ProjectResourceValue({
       {canCreate && (
         <button
           type="button"
-          className="button secondary small graph-resource-add"
+          className="button secondary small add-action graph-resource-add"
           onClick={() => setOpen(true)}
         >
           <Plus size={14} aria-hidden="true" /> {repository ? '添加项目仓库' : '添加项目服务'}
@@ -780,26 +780,28 @@ export function GraphFieldValue(props: ValueProps) {
       <fieldset className="graph-fields" disabled={disabled}>
         <legend>{field.name}</legend>
         {values.map((item, index) => (
-          <div key={index} className="graph-field-pair">
-            <GraphFieldValue
-              {...props}
-              field={{ ...field, name: '第 ' + (index + 1) + ' 项', multiple: false }}
-              value={item}
-              change={(next) => change(values.map((current, i) => (i === index ? next : current)))}
-            />
-            <button
-              type="button"
-              className="button secondary small"
-              aria-label={'移除第 ' + (index + 1) + ' 项'}
-              onClick={() => change(values.filter((_, i) => i !== index))}
-            >
-              <Trash2 size={14} />
-            </button>
+          <div key={index} className="form-card-with-actions">
+            <div className="graph-fields">
+              <GraphFieldValue
+                {...props}
+                field={{ ...field, name: '第 ' + (index + 1) + ' 项', multiple: false }}
+                value={item}
+                change={(next) =>
+                  change(values.map((current, i) => (i === index ? next : current)))
+                }
+              />
+            </div>
+            <div className="form-card-actions">
+              <DeleteIconButton
+                label={'移除第 ' + (index + 1) + ' 项'}
+                onClick={() => change(values.filter((_, i) => i !== index))}
+              />
+            </div>
           </div>
         ))}
         <button
           type="button"
-          className="button secondary small"
+          className="button secondary small add-action"
           onClick={() => change([...values, field.type === 'BOOLEAN' ? false : ''])}
         >
           <Plus size={14} /> 添加一项
@@ -975,137 +977,138 @@ export function GraphFieldEditor({
               {field.source === 'CURRENT_RUN' && ' · 本次运行产出'}
             </small>
           </summary>
-          <div className="graph-fields">
-            <Field label="显示名称">
-              <input
-                disabled={disabled}
-                maxLength={100}
-                value={field.name}
-                onChange={(event) => patch(field.id, { name: event.target.value })}
-              />
-            </Field>
-            <Field label="引用名称" hint="建议使用大写英文与下划线。改名后原有绑定仍有效。">
-              <input
-                disabled={disabled}
-                maxLength={64}
-                value={field.referenceName ?? ''}
-                onChange={(event) =>
-                  patch(field.id, { referenceName: event.target.value || undefined })
-                }
-              />
-            </Field>
-            <Field label="数据类型">
-              <select
-                disabled={
-                  disabled || Boolean(matchingGraphPreset(field.referenceName, catalog, isInput))
-                }
-                value={field.type}
-                onChange={(event) =>
-                  patch(field.id, {
-                    type: event.target.value as GraphFieldType,
-                    required: true,
-                    defaultValue: undefined,
-                    artifactType: undefined,
-                    selection: undefined,
-                    source: undefined,
-                    options: undefined,
-                    multiple: undefined,
-                  })
-                }
-              >
-                {Object.entries(fieldTypes ?? { [field.type]: field.type })
-                  .filter(([id]) => isInput || id !== 'CREDENTIAL')
-                  .map(([id, label]) => (
-                    <option value={id} key={id}>
-                      {label}
-                    </option>
-                  ))}
-              </select>
-            </Field>
-            {!!field.options?.length && (
-              <p className="field-note">可用值 {field.options.length} 项</p>
-            )}
-            {field.type === 'ARTIFACT' && (
-              <Field label="产物类型">
-                <select
+          <div className="form-card-with-actions">
+            <div className="graph-fields">
+              <Field label="显示名称">
+                <input
                   disabled={disabled}
-                  value={field.artifactType ?? ''}
+                  maxLength={100}
+                  value={field.name}
+                  onChange={(event) => patch(field.id, { name: event.target.value })}
+                />
+              </Field>
+              <Field label="引用名称" hint="建议使用大写英文与下划线。改名后原有绑定仍有效。">
+                <input
+                  disabled={disabled}
+                  maxLength={64}
+                  value={field.referenceName ?? ''}
+                  onChange={(event) =>
+                    patch(field.id, { referenceName: event.target.value || undefined })
+                  }
+                />
+              </Field>
+              <Field label="数据类型">
+                <select
+                  disabled={
+                    disabled || Boolean(matchingGraphPreset(field.referenceName, catalog, isInput))
+                  }
+                  value={field.type}
                   onChange={(event) =>
                     patch(field.id, {
-                      artifactType: (event.target.value || undefined) as
-                        GraphArtifactType | undefined,
+                      type: event.target.value as GraphFieldType,
+                      required: true,
+                      defaultValue: undefined,
+                      artifactType: undefined,
+                      selection: undefined,
+                      source: undefined,
+                      options: undefined,
+                      multiple: undefined,
                     })
                   }
                 >
-                  <option value="">任意类型</option>
-                  {artifactTypes.map(({ value, label }) => (
-                    <option value={value} key={value}>
-                      {label}
-                    </option>
-                  ))}
+                  {Object.entries(fieldTypes ?? { [field.type]: field.type })
+                    .filter(([id]) => isInput || id !== 'CREDENTIAL')
+                    .map(([id, label]) => (
+                      <option value={id} key={id}>
+                        {label}
+                      </option>
+                    ))}
                 </select>
               </Field>
-            )}
-            {field.type === 'ARTIFACT' && isInput && (
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  disabled={disabled}
-                  checked={field.selection === 'LATEST_COMPATIBLE'}
-                  onChange={(event) => {
-                    const selection = event.target.checked ? 'LATEST_COMPATIBLE' : undefined;
-                    patch(field.id, { selection, ...(selection && { defaultValue: undefined }) });
-                  }}
-                />{' '}
-                自动选择最新兼容产物
-              </label>
-            )}
-            {isInput && allowRuntimeOverride && (
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  disabled={disabled}
-                  checked={field.runtimeOverride !== false}
-                  onChange={(event) => patch(field.id, { runtimeOverride: event.target.checked })}
-                />
-                允许运行时修改
-              </label>
-            )}
-            {isInput &&
-              !field.selection &&
-              [
-                'TEXT',
-                'NUMBER',
-                'BOOLEAN',
-                'PATH',
-                'IMAGE',
-                'REPOSITORY',
-                'GIT_REF',
-                'GIT_FETCH_MODE',
-                'ENVIRONMENT',
-                'ENVIRONMENT_SET',
-                'SERVICE',
-                'TARGETS',
-                'CREDENTIAL',
-                'ARTIFACT',
-              ].includes(field.type) && (
-                <GraphFieldValue
-                  project={project}
-                  field={{ ...field, name: '默认值', required: false }}
-                  value={field.defaultValue}
-                  disabled={disabled}
-                  canManageProjectResources={!disabled}
-                  change={(defaultValue) => patch(field.id, { defaultValue })}
-                />
+              {!!field.options?.length && (
+                <p className="field-note">可用值 {field.options.length} 项</p>
               )}
+              {field.type === 'ARTIFACT' && (
+                <Field label="产物类型">
+                  <select
+                    disabled={disabled}
+                    value={field.artifactType ?? ''}
+                    onChange={(event) =>
+                      patch(field.id, {
+                        artifactType: (event.target.value || undefined) as
+                          GraphArtifactType | undefined,
+                      })
+                    }
+                  >
+                    <option value="">任意类型</option>
+                    {artifactTypes.map(({ value, label }) => (
+                      <option value={value} key={value}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              )}
+              {field.type === 'ARTIFACT' && isInput && (
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    disabled={disabled}
+                    checked={field.selection === 'LATEST_COMPATIBLE'}
+                    onChange={(event) => {
+                      const selection = event.target.checked ? 'LATEST_COMPATIBLE' : undefined;
+                      patch(field.id, { selection, ...(selection && { defaultValue: undefined }) });
+                    }}
+                  />{' '}
+                  自动选择最新兼容产物
+                </label>
+              )}
+              {isInput && allowRuntimeOverride && (
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    disabled={disabled}
+                    checked={field.runtimeOverride !== false}
+                    onChange={(event) => patch(field.id, { runtimeOverride: event.target.checked })}
+                  />
+                  允许运行时修改
+                </label>
+              )}
+              {isInput &&
+                !field.selection &&
+                [
+                  'TEXT',
+                  'NUMBER',
+                  'BOOLEAN',
+                  'PATH',
+                  'IMAGE',
+                  'REPOSITORY',
+                  'GIT_REF',
+                  'GIT_FETCH_MODE',
+                  'ENVIRONMENT',
+                  'ENVIRONMENT_SET',
+                  'SERVICE',
+                  'TARGETS',
+                  'CREDENTIAL',
+                  'ARTIFACT',
+                ].includes(field.type) && (
+                  <GraphFieldValue
+                    project={project}
+                    field={{ ...field, name: '默认值', required: false }}
+                    value={field.defaultValue}
+                    disabled={disabled}
+                    canManageProjectResources={!disabled}
+                    change={(defaultValue) => patch(field.id, { defaultValue })}
+                  />
+                )}
+            </div>
             {!disabled && (
-              <button
-                className="button secondary small"
-                type="button"
-                onClick={() => change(fields.filter(({ id }) => id !== field.id))}
-              >
-                <Trash2 size={14} /> 移除此字段
-              </button>
+              <div className="form-card-actions">
+                <DeleteIconButton
+                  label={'移除字段 ' + field.name}
+                  onClick={() => change(fields.filter(({ id }) => id !== field.id))}
+                />
+              </div>
             )}
           </div>
         </details>
@@ -1127,7 +1130,12 @@ export function GraphFieldEditor({
               ))}
             </select>
           </Field>
-          <button className="button secondary small" type="button" disabled={!preset} onClick={add}>
+          <button
+            className="button secondary small add-action"
+            type="button"
+            disabled={!preset}
+            onClick={add}
+          >
             <Plus size={14} /> 添加{isInput ? '输入' : '输出'}
           </button>
         </div>
@@ -1366,34 +1374,36 @@ export function GraphBindingField({
       {!directSource && value?.kind === 'FIRST_AVAILABLE' && (
         <fieldset disabled={disabled}>
           <legend>候选优先顺序</legend>
-          <ol className="graph-edge-list">
+          <ol className="graph-binding-source-list">
             {value.sources.map((source, index) => {
               const key = bindingKey(source);
               const choice = choices.find(({ binding }) => bindingKey(binding) === key);
               return (
-                <li key={key}>
+                <li key={key} className="form-card-with-actions">
                   <span>{choice ? choiceLabel(choice) : '来源已失效'}</span>
-                  <button
-                    type="button"
-                    className="button secondary small"
-                    disabled={index === 0}
-                    onClick={() => {
-                      const sources = [...value.sources];
-                      [sources[index - 1], sources[index]] = [sources[index]!, sources[index - 1]!];
-                      update({ ...value, sources });
-                    }}
-                  >
-                    上移
-                  </button>
-                  <button
-                    type="button"
-                    className="button secondary small"
-                    onClick={() =>
-                      update({ ...value, sources: value.sources.filter((_, i) => i !== index) })
-                    }
-                  >
-                    移除
-                  </button>
+                  <div className="form-card-actions">
+                    <button
+                      type="button"
+                      className="button secondary small"
+                      disabled={index === 0}
+                      onClick={() => {
+                        const sources = [...value.sources];
+                        [sources[index - 1], sources[index]] = [
+                          sources[index]!,
+                          sources[index - 1]!,
+                        ];
+                        update({ ...value, sources });
+                      }}
+                    >
+                      上移
+                    </button>
+                    <DeleteIconButton
+                      label={'移除第 ' + (index + 1) + ' 个候选来源'}
+                      onClick={() =>
+                        update({ ...value, sources: value.sources.filter((_, i) => i !== index) })
+                      }
+                    />
+                  </div>
                 </li>
               );
             })}
