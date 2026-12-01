@@ -3,6 +3,7 @@ import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { Clock3, History, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api, message, post, remove, useResource } from '../../api';
+import { EditableCombobox } from '../../EditableCombobox';
 import {
   Confirm,
   Empty,
@@ -22,6 +23,7 @@ import type {
   SystemRuntimeDefaults,
   User,
 } from '../../models';
+import { timeZoneOptions } from '../../time-zone-options';
 import { BatchStrategy, BatchTargetPicker, defaultExecutionOptions } from './BatchTargets';
 import type { ExecutionOptions, TargetSelection } from './BatchTargets';
 import { executionFlowTaskPath } from '../execution-graph/graph-workbench-context';
@@ -212,6 +214,7 @@ function ScheduleEditor({
   const [timing, setTiming] = useState<'ONCE' | 'INTERVAL' | 'CRON' | 'DAILY' | 'WEEKLY'>(
     initial?.timing.type ?? 'INTERVAL',
   );
+  const [editedTimeZone, setEditedTimeZone] = useState<string>();
   const [target, setTarget] = useState<ScheduleConfig['target']>(initial?.target ?? {});
   const [options, setOptions] = useState<ExecutionOptions>(initial ?? defaultExecutionOptions);
   const [preview, setPreview] = useState<{
@@ -451,18 +454,14 @@ function ScheduleEditor({
               </select>
             </Field>
             <Field label="IANA 时区" required>
-              <input
+              <EditableCombobox
                 name="timeZone"
-                list="schedule-time-zones"
                 required
-                defaultValue={defaultZone}
+                value={editedTimeZone ?? defaultZone}
+                options={timeZoneOptions}
                 placeholder="Asia/Shanghai"
+                onChange={setEditedTimeZone}
               />
-              <datalist id="schedule-time-zones">
-                {['UTC', ...Intl.supportedValuesOf('timeZone')].map((zone) => (
-                  <option key={zone} value={zone} />
-                ))}
-              </datalist>
             </Field>
             {timing === 'ONCE' && (
               <Field label="执行时间" hint="按上方时区填写当地时间。" required>

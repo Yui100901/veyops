@@ -1,0 +1,21 @@
+:is(.server-target-popup, .editable-combobox-popup) {
+  z-index: 90;
+  padding: 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: white;
+  box-shadow: 0 8px 22px #1b3c4224;
+}
+
+:is(.server-target-option, .editable-combobox-popup [role='option']) {
+  min-block-size: 2rem;
+  padding: 0.25rem 0.4rem;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.server-target-option[data-highlighted],
+.editable-combobox-popup [role='option']:is([data-highlighted], :hover) {
+  outline: none;
+  background: #e9f5f0;
+}

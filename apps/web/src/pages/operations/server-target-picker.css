@@ -1,3 +1,5 @@
+@import '../../select-popup.css';
+
 .server-target-picker {
   display: grid;
   align-content: start;
@@ -36,18 +38,12 @@
 }
 
 .server-target-popup {
-  z-index: 90;
   display: flex;
   flex-direction: column;
   inline-size: max(17rem, var(--radix-dropdown-menu-trigger-width));
   max-inline-size: min(34rem, var(--radix-dropdown-menu-content-available-width));
   max-block-size: min(21rem, var(--radix-dropdown-menu-content-available-height));
-  padding: 0.35rem;
   overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: white;
-  box-shadow: 0 8px 22px #1b3c4224;
 }
 
 .server-target-search {
@@ -75,15 +71,6 @@
   grid-template-columns: 1rem minmax(0, 1fr) auto;
   align-items: center;
   gap: 0.45rem;
-  min-block-size: 2rem;
-  padding: 0.25rem 0.4rem;
-  border-radius: 5px;
-  cursor: pointer;
-}
-
-.server-target-option[data-highlighted] {
-  outline: none;
-  background: #e9f5f0;
 }
 
 .server-target-option[data-disabled] {

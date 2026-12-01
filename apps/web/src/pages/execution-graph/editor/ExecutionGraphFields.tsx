@@ -1,7 +1,8 @@
-import { useContext, useEffect, useId, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { formatTime, useResource } from '../../../api';
 import { ErrorBanner, Field } from '../../../components';
+import { EditableCombobox } from '../../../EditableCombobox';
 import type {
   Credential,
   DeploymentSelection,
@@ -254,7 +255,6 @@ function GitVersionValue({
   const current = value as { kind?: string; value?: string } | undefined;
   const kind = current?.kind ?? (useRepositoryDefault ? 'DEFAULT' : 'BRANCH');
   const trackBranches = kind === 'BRANCH' || kind === 'DEFAULT';
-  const list = useId();
   const repositoryPath = scope?.repositoryId
     ? '/projects/' + project.id + '/repositories/' + scope.repositoryId
     : null;
@@ -289,26 +289,36 @@ function GitVersionValue({
             <option value="COMMIT">提交 SHA</option>
           </select>
         </Field>
-        {kind !== 'DEFAULT' && (
-          <Field
-            label={kind === 'BRANCH' ? '分支名称' : kind === 'TAG' ? '标签名称' : '完整提交 SHA'}
-          >
+        {kind === 'BRANCH' ? (
+          <Field label="分支名称">
+            <EditableCombobox
+              required={checkRequired && (field.required || value !== undefined)}
+              disabled={disabled}
+              value={current?.value ?? ''}
+              options={(branches.data?.branches ?? []).map(({ name }) => ({ value: name }))}
+              onChange={(value) => change({ kind, value })}
+              onOpen={() => void refresh(branchRefreshCooldown)}
+              placeholder="搜索或输入分支"
+              emptyLabel={
+                branches.syncing
+                  ? '正在获取分支…'
+                  : branchError
+                    ? '分支列表暂不可用，可直接输入分支'
+                    : undefined
+              }
+            />
+          </Field>
+        ) : kind !== 'DEFAULT' ? (
+          <Field label={kind === 'TAG' ? '标签名称' : '完整提交 SHA'}>
             <input
               required={checkRequired && (field.required || value !== undefined)}
               disabled={disabled}
               value={current?.value ?? ''}
-              list={kind === 'BRANCH' ? list : undefined}
               pattern={kind === 'COMMIT' ? '(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})' : undefined}
-              onFocus={kind === 'BRANCH' ? () => void refresh(branchRefreshCooldown) : undefined}
               onChange={(event) => change({ kind, value: event.target.value })}
             />
-            <datalist id={list}>
-              {branches.data?.branches.map(({ name }) => (
-                <option value={name} key={name} />
-              ))}
-            </datalist>
           </Field>
-        )}
+        ) : null}
       </div>
       {repositoryPath &&
         trackBranches &&

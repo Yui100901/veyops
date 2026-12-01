@@ -1,0 +1,58 @@
+@import './select-popup.css';
+
+.editable-combobox {
+  position: relative;
+  display: block;
+  min-inline-size: 0;
+}
+
+.editable-combobox > input {
+  inline-size: 100%;
+  padding-inline-end: 2.2rem;
+}
+
+.editable-combobox-chevron {
+  position: absolute;
+  inset-inline-end: 10px;
+  inset-block-start: 50%;
+  translate: 0 -50%;
+  color: #445964;
+  pointer-events: none;
+}
+
+.editable-combobox-chevron[data-open='true'] {
+  rotate: 180deg;
+}
+
+.editable-combobox:has(> input:is(:disabled, [readonly])) .editable-combobox-chevron {
+  opacity: 0.5;
+}
+
+.editable-combobox-popup {
+  position: fixed;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.editable-combobox-popup > ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.editable-combobox-popup [role='option'] {
+  display: grid;
+  align-content: center;
+  overflow-wrap: anywhere;
+}
+
+.editable-combobox-popup [aria-selected='true'] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.editable-combobox-empty {
+  padding: 0.25rem 0.4rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
