@@ -26,6 +26,7 @@ import { posix } from 'node:path';
 import { DatabaseService } from '../../core/database/database.service';
 import { OpenAiCompatibleService } from '../../infrastructure/ai-provider/openai-compatible.service';
 import { ArtifactDefinitionsService } from '../artifacts/artifact-definitions.service';
+import { artifactEnvironmentVariable } from '../artifacts/artifact-environment-variable';
 import { AuditService } from '../audit/audit.service';
 import { Roles } from '../auth/auth.decorators';
 import { AuthRequest } from '../auth/auth.guard';
@@ -71,7 +72,7 @@ const systemPrompt = `你根据固定 Git 提交中的代码、部署说明和�
 返回 JSON 对象 {name, builds, artifacts?, check?, release?, service?, notes?}。builds 是 1 至 4 个 {name?, directory?, installCommand?, buildCommand?, dockerfile?}。
 directory 相对仓库根，缺省为“.”。dockerfile 相对该构建目录，必须是证据中的文件。无 Dockerfile 时，必须给出安装或构建命令。
 check 为 {directory?, command}，在构建完成后、发布前运行。有确切测试或检查证据才填写。命令只用于项目构建、测试或应用发布，不安装系统组件，不访问机密，不写入工作区和应用范围以外的文件。
-artifacts 是 {slug, buildIndex?, key?} 列表。slug 必须使用现有项目产物中的标识。目录和文件必须由此流生成，或是仓库中的文件。内置 Dockerfile 产生的镜像需填写对应 buildIndex（从 1 开始）。命令自行构建的镜像必须使用产物标识和 $VEYOPS_IMAGE_TAG 作为标签，再省略 buildIndex。key 可选，仅当发布命令引用该产物时填写，为大写英文开头的变量标识，如 FRONTEND，命令引用 $VEYOPS_ARTIFACT_FRONTEND。项目没有相应的产物定义时，在 notes 写出需新建的定义，不虚构标识。
+artifacts 是 {slug, buildIndex?} 列表。slug 必须使用现有项目产物中的标识。目录和文件必须由此流生成，或是仓库中的文件。内置 Dockerfile 产生的镜像需填写对应 buildIndex（从 1 开始）。命令自行构建的镜像必须使用产物标识和 $VEYOPS_IMAGE_TAG 作为标签，再省略 buildIndex。检查和发布命令引用产物时使用对应产物的 environmentVariable（例如 "$VEYOPS_ARTIFACT_FRONTEND_DIST"）。项目没有相应的产物定义时，在 notes 写出需新建的定义，不虚构标识。
 有明确发布说明且 projectService 或 suggestService 存在时才建议 release {directory?, command, healthCommand?}。directory 相对仓库根，发布和健康检查命令均在该目录运行。若文档要求 Docker Compose，由 command 提供依据仓库内容的完整命令。没有明确的发布命令就只返回构建、检查和登记项。
 仅当 suggestService 为真，返回服务建议 service {name,slug,serviceType,ports?}，serviceType 为 WEB、API、WORKER、SCHEDULED_JOB、STATIC_SITE、DOCKER_SERVICE 或 CUSTOM。ports 是 {port,protocol,file} 列表，仅列证据文件中可核对的 HTTP(S) 监听端口，protocol 为 http 或 https，file 是读取的仓库文件。容器明确配置主机映射时用主机端口。没有明确证据就留空。
 按文件证据选择命令、包管理器和路径。构建节点使用单台服务器。禁止虚构凭据、环境变量值、发布位置或服务器。未知配置写入 notes。`;
@@ -196,6 +197,7 @@ export class AiExecutionGraphDraftService {
             artifacts: availableArtifacts.map(({ name, slug, kind, relativePath }) => ({
               name: redact(name),
               slug: redact(slug),
+              environmentVariable: artifactEnvironmentVariable(slug),
               kind,
               relativePath: relativePath && redact(relativePath),
             })),
@@ -385,26 +387,14 @@ export class AiExecutionGraphDraftService {
       tail = join.id;
     } else for (const { node } of builds) add(node);
 
-    const check = object(recipe.check);
-    const checkCommand = clean(check?.command, 10_000);
-    if (checkCommand)
-      add(
-        action('CHECK', '检查与测试', {
-          shell: {
-            command: checkCommand,
-            directory: posix.join(root, directory(check?.directory)),
-          },
-        }),
-      );
-
     const notes = (Array.isArray(recipe.notes) ? recipe.notes : [])
       .slice(0, 10)
       .map((note) => clean(note, 500))
       .filter((note): note is string => Boolean(note));
     const definitionsBySlug = new Map(availableArtifacts.map((entry) => [entry.slug, entry]));
     const seenArtifacts = new Set<string>();
-    const availableKeys = new Set<string>();
-    const artifactInputs = [];
+    const artifactsByVariable = new Map<string, string>();
+    const ambiguousVariables = new Set<string>();
     let hasUnmatchedArtifact = false;
     for (const item of Array.isArray(recipe.artifacts) ? recipe.artifacts.slice(0, 20) : []) {
       const entry = object(item);
@@ -428,11 +418,9 @@ export class AiExecutionGraphDraftService {
         artifactDefinitionId: definition.id,
         ...(build && { buildNodeId: build.node.id }),
       });
-      const key = clean(entry.key, 64);
-      if (key && /^[A-Z][A-Z0-9_]{0,63}$/.test(key) && !availableKeys.has(key)) {
-        availableKeys.add(key);
-        artifactInputs.push({ key, artifactDefinitionId: definition.id });
-      }
+      const variable = artifactEnvironmentVariable(definition.slug);
+      if (artifactsByVariable.has(variable)) ambiguousVariables.add(variable);
+      artifactsByVariable.set(variable, definition.id);
     }
     if (hasUnmatchedArtifact)
       notes.push('部分登记项需要有效的项目产物定义或构建节点，可在结束节点补充。');
@@ -442,25 +430,51 @@ export class AiExecutionGraphDraftService {
     )
       notes.push('若要保留构建出的 Docker 镜像，请在结束节点选择镜像产物及构建节点。');
 
+    const commandArtifacts = (...commands: Array<string | undefined>) =>
+      new Set(
+        commands.flatMap((command) => command?.match(/\bVEYOPS_ARTIFACT_[A-Z0-9_]+\b/g) ?? []),
+      );
+    const hasArtifacts = (required: Set<string>) =>
+      [...required].every((name) => artifactsByVariable.has(name) && !ambiguousVariables.has(name));
+    const referenceArtifacts = (required: Set<string>) => {
+      const inputs = start.start!.artifacts!;
+      for (const [name, artifactDefinitionId] of artifactsByVariable) {
+        if (
+          required.has(name) &&
+          !inputs.some((input) => input.artifactDefinitionId === artifactDefinitionId)
+        )
+          inputs.push({ artifactDefinitionId });
+      }
+    };
+    const check = object(recipe.check);
+    const checkCommand = clean(check?.command, 10_000);
+    if (checkCommand) {
+      const required = commandArtifacts(checkCommand);
+      if (hasArtifacts(required)) {
+        referenceArtifacts(required);
+        add(
+          action('CHECK', '检查与测试', {
+            shell: {
+              command: checkCommand,
+              directory: posix.join(root, directory(check?.directory)),
+            },
+          }),
+        );
+      } else notes.push('检查命令引用了缺失或重名的产物变量，可在草稿中补充。');
+    }
+
     const release = object(recipe.release);
     const releaseCommand = clean(release?.command, 10_000);
     if (release && !serviceId) {
       notes.push('可在开始节点关联项目服务，并在画布中编辑部署命令。');
     } else if (release) {
       const health = clean(release.healthCommand, 10_000);
-      const commands = [releaseCommand, health].filter((command): command is string =>
-        Boolean(command),
-      );
-      const requiredKeys = new Set(
-        commands.flatMap((command) =>
-          Array.from(command.matchAll(/\bVEYOPS_ARTIFACT_([A-Z][A-Z0-9_]*)\b/g), ([, key]) => key!),
-        ),
-      );
-      if (!releaseCommand || [...requiredKeys].some((key) => !availableKeys.has(key))) {
+      const required = commandArtifacts(releaseCommand, health);
+      if (!releaseCommand || !hasArtifacts(required)) {
         notes.push('部署命令需要补充或引用了尚未配置的产物，已保留构建流程。');
       } else {
         const releaseDirectory = posix.join(root, directory(release.directory));
-        start.start!.artifacts = artifactInputs.filter(({ key }) => requiredKeys.has(key));
+        referenceArtifacts(required);
         add(
           action('SHELL', '部署命令', {
             shell: { command: releaseCommand, directory: releaseDirectory },

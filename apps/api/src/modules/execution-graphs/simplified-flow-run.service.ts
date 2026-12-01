@@ -12,6 +12,12 @@ import {
   assertArtifactDefinitionService,
   requireArtifactDefinition,
 } from '../artifacts/artifact-definitions.service';
+import {
+  artifactEnvironmentNames,
+  artifactEnvironmentPrefix,
+  artifactEnvironmentVariable,
+  legacyArtifactEnvironmentVariable,
+} from '../artifacts/artifact-environment-variable';
 import { artifactServiceScope } from '../artifacts/artifact-service-scope';
 import { artifactRelativePath } from '../artifacts/artifact-relative-path';
 import {
@@ -86,7 +92,6 @@ import {
   fixedFlowServerIds,
   simplifiedEffectiveFinish,
   simplifiedArtifactParameterKey,
-  simplifiedArtifactVariable,
   simplifiedEnvironmentEntries,
   simplifiedComposeImageVariable,
   simplifiedImageName,
@@ -157,6 +162,9 @@ export type FixedPathArtifact = {
 
 type FixedArtifactInput = {
   key: string;
+  environmentVariable?: string;
+  legacyEnvironmentVariable?: string;
+  parameterId?: string;
   artifactDefinitionId: string;
   kind: 'FILE' | 'DIRECTORY' | 'DOCKER_IMAGE';
   name: string;
@@ -199,13 +207,26 @@ export type SimplifiedRunPlan = {
 
 export function publicFlowArtifacts(plan: SimplifiedRunPlan) {
   return plan.artifactInputs?.map(
-    ({ key, artifactDefinitionId, kind, name, source, artifactId }) => ({
+    ({
       key,
       artifactDefinitionId,
       kind,
       name,
       source,
       artifactId,
+      environmentVariable,
+      legacyEnvironmentVariable,
+      parameterId,
+    }) => ({
+      key,
+      artifactDefinitionId,
+      kind,
+      name,
+      source,
+      artifactId,
+      environmentVariable: environmentVariable ?? legacyArtifactEnvironmentVariable(key),
+      legacyEnvironmentVariable,
+      parameterId: parameterId ?? simplifiedArtifactParameterKey({ key, artifactDefinitionId }),
     }),
   );
 }
@@ -393,7 +414,7 @@ export class SimplifiedFlowRunService {
     const allowed = new Set([
       ...(start.start?.artifacts ?? [])
         .filter(({ source }) => source === 'RUN_PARAMETER')
-        .map(({ key }) => simplifiedArtifactParameterKey(key)),
+        .map(simplifiedArtifactParameterKey),
       ...(operationPlan && !ordered
         ? variables
             .filter((entry) => entry.allowOverride && !entry.credentialId)
@@ -796,9 +817,10 @@ export class SimplifiedFlowRunService {
   ) {
     const db = this.database.db;
     const bindings: FixedArtifactInput[] = [];
+    const variableNames = new Set<string>();
     for (const [index, entry] of inputs.entries()) {
       const { key, artifactDefinitionId, source = 'CURRENT' } = entry;
-      const parameterId = simplifiedArtifactParameterKey(key);
+      const parameterId = simplifiedArtifactParameterKey(entry);
       const issue = (message: string) =>
         new ExecutionPlanIssueError({
           code: 'ARTIFACT',
@@ -809,8 +831,16 @@ export class SimplifiedFlowRunService {
       const definition = await (serviceId
         ? assertArtifactDefinitionService(db, projectId, artifactDefinitionId, serviceId)
         : requireArtifactDefinition(db, projectId, artifactDefinitionId));
+      const names = artifactEnvironmentNames(definition.slug, key);
+      for (const name of Object.values(names)) {
+        if (!name) continue;
+        if (variableNames.has(name)) throw issue(`产物环境变量 ${name} 重复，请选择不同标识的产物`);
+        variableNames.add(name);
+      }
       const base: FixedArtifactInput = {
-        key,
+        key: key ?? names.environmentVariable.slice(artifactEnvironmentPrefix.length),
+        parameterId,
+        ...names,
         artifactDefinitionId,
         kind: definition.kind,
         name: definition.name,
@@ -913,16 +943,21 @@ export class SimplifiedFlowRunService {
     if (plan.placement.location !== 'TARGET') return variables;
     const target = plan.placement.target;
     for (const input of plan.artifactInputs ?? []) {
-      const variable = simplifiedArtifactVariable(input.key);
+      const variable = input.environmentVariable ?? legacyArtifactEnvironmentVariable(input.key);
+      const insert = (value: string) => {
+        variables[variable] = value;
+        if (input.legacyEnvironmentVariable) variables[input.legacyEnvironmentVariable] = value;
+      };
       if (input.source === 'CURRENT') {
-        variables[variable] =
+        insert(
           input.kind === 'DOCKER_IMAGE'
             ? input.buildNodeId
               ? this.nativeImageReference(workspace.runId, input.buildNodeId)
               : `${input.imageName}:${flowImageTag(workspace.runId)}`
             : input.relativePath === '.'
               ? workspace.path
-              : `${workspace.path}/${input.relativePath}`;
+              : `${workspace.path}/${input.relativePath}`,
+        );
         continue;
       }
       if (!input.artifactId || !input.fingerprint)
@@ -932,7 +967,7 @@ export class SimplifiedFlowRunService {
       if (physical.kind !== input.kind) throw new ConflictException('产物实体类型已变化');
       if (physical.kind === 'DOCKER_IMAGE') {
         const image = await this.physical.materializeFlowImage(physical, target, context.signal);
-        variables[variable] = image.reference;
+        insert(image.reference);
         const route = {
           SAME_SERVER: '同服务器',
           CACHED: '目标端缓存',
@@ -940,19 +975,29 @@ export class SimplifiedFlowRunService {
           DIRECT: '服务器直传',
           RELAY: '平台中转',
         }[image.mode];
-        context.log(`镜像输入 ${input.key} 已就绪（${route}）。\n`, target.id);
+        context.log(`镜像输入 ${variable} 已就绪（${route}）。\n`, target.id);
       } else {
-        variables[variable] = await this.workspaces.stageArtifactInput(
-          workspace,
-          target,
-          {
-            key: input.key,
-            fingerprint: input.fingerprint,
-            fileName: physical.kind === 'FILE' ? (physical.fileName ?? 'artifact') : undefined,
-          },
-          context,
-          (archive) =>
-            this.physical.stageRemotePathArchive(physical, target, archive, '.', context.signal),
+        insert(
+          await this.workspaces.stageArtifactInput(
+            workspace,
+            target,
+            {
+              key: input.parameterId
+                ? 'A_' +
+                  createHash('sha256')
+                    .update(input.parameterId)
+                    .digest('hex')
+                    .slice(0, 32)
+                    .toUpperCase()
+                : input.key,
+              label: variable,
+              fingerprint: input.fingerprint,
+              fileName: physical.kind === 'FILE' ? (physical.fileName ?? 'artifact') : undefined,
+            },
+            context,
+            (archive) =>
+              this.physical.stageRemotePathArchive(physical, target, archive, '.', context.signal),
+          ),
         );
       }
     }
@@ -1346,6 +1391,8 @@ export class SimplifiedFlowRunService {
         : await requireArtifactDefinition(tx, projectId, entry.artifactDefinitionId);
       if (
         current.kind !== entry.kind ||
+        (entry.environmentVariable &&
+          entry.environmentVariable !== artifactEnvironmentVariable(current.slug)) ||
         (entry.source === 'CURRENT' &&
           (entry.kind === 'DOCKER_IMAGE'
             ? entry.imageName !== current.slug

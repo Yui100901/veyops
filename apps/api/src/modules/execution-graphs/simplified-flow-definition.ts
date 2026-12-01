@@ -111,7 +111,7 @@ const artifactSources = ['CURRENT', 'FIXED', 'UPSTREAM', 'RUN_PARAMETER'] as con
 export type SimplifiedArtifactSource = (typeof artifactSources)[number];
 
 export class SimplifiedArtifactInput {
-  @Matches(artifactKeyFormat) key!: string;
+  @ValidateIf((_o, v) => v !== undefined) @Matches(artifactKeyFormat) key?: string;
   @IsUUID() artifactDefinitionId!: string;
   @ValidateIf((_o, v) => v !== undefined)
   @IsIn(artifactSources)
@@ -119,12 +119,10 @@ export class SimplifiedArtifactInput {
   @ValidateIf((_o, v) => v !== undefined) @IsUUID() artifactId?: string;
 }
 
-export function simplifiedArtifactVariable(key: string) {
-  return 'VEYOPS_ARTIFACT_' + key;
-}
-
-export function simplifiedArtifactParameterKey(key: string) {
-  return 'artifact:' + key;
+export function simplifiedArtifactParameterKey(
+  input: Pick<SimplifiedArtifactInput, 'key' | 'artifactDefinitionId'>,
+) {
+  return 'artifact:' + (input.key ?? input.artifactDefinitionId);
 }
 
 class SimplifiedVariableValue {
@@ -582,12 +580,12 @@ export function simplifiedTriggerArtifactInputs(flow?: GraphFlow): GraphField[] 
   const legacy = simplifiedTriggerArtifactInput(flow);
   return [
     ...(legacy ? [legacy] : []),
-    ...simplifiedArtifactBindings(flow).flatMap(({ key, source }) =>
-      source === 'RUN_PARAMETER'
+    ...simplifiedArtifactBindings(flow).flatMap((input) =>
+      input.source === 'RUN_PARAMETER'
         ? [
             {
-              id: simplifiedArtifactParameterKey(key),
-              name: '产物版本 · ' + key,
+              id: simplifiedArtifactParameterKey(input),
+              name: input.key ? '产物版本 · ' + input.key : '产物版本',
               type: 'ARTIFACT' as const,
               required: true,
             },
@@ -655,14 +653,26 @@ function validateArtifactDeclarations(flow: GraphFlow, ordered: GraphNode[]) {
   const finish = end.finish ?? {};
   const workspace = simplifiedUsesWorkspace(ordered);
   const keys = new Set<string>();
-  for (const [index, { key, source = 'CURRENT', artifactId }] of artifacts.entries()) {
+  const inputsByDefinition = new Map<string, string | undefined>();
+  for (const [
+    index,
+    { artifactDefinitionId, key, source = 'CURRENT', artifactId },
+  ] of artifacts.entries()) {
     const field = `start.artifacts.${index}`;
-    if (!artifactKeyFormat.test(key) || keys.has(key))
-      issueAtStart(
-        `${field}.key`,
-        '产物变量标识须以大写字母开头，可包含大写字母、数字和下划线，且不可重复',
-      );
-    keys.add(key);
+    if (key !== undefined) {
+      if (!artifactKeyFormat.test(key) || keys.has(key))
+        issueAtStart(
+          `${field}.key`,
+          '旧产物变量标识须以大写字母开头，可包含大写字母、数字和下划线，且不可重复',
+        );
+      keys.add(key);
+    }
+    if (
+      inputsByDefinition.has(artifactDefinitionId) &&
+      (!key || !inputsByDefinition.get(artifactDefinitionId))
+    )
+      issueAtStart(`${field}.artifactDefinitionId`, '同一执行流只能引用此产物一次');
+    inputsByDefinition.set(artifactDefinitionId, key);
     if (source === 'CURRENT' && !workspace)
       issueAtStart(`${field}.source`, '引用本次产物需要执行工作区动作');
     if ((source === 'FIXED') !== Boolean(artifactId))

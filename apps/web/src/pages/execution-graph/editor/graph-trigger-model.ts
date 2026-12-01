@@ -157,9 +157,9 @@ function requiredArtifacts(
   path: GraphNode[],
 ): NonNullable<TriggerFlow['requiredArtifacts']> {
   const bindings = new Map(
-    start?.start?.artifacts?.map(({ key, artifactDefinitionId }) => [
-      simplifiedArtifactParameterKey(key),
-      artifactDefinitionId,
+    start?.start?.artifacts?.map((artifact) => [
+      simplifiedArtifactParameterKey(artifact),
+      artifact.artifactDefinitionId,
     ]),
   );
   const modern = simplifiedArtifactRuntimeInputs(start?.start).map((field) => ({

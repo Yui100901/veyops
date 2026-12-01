@@ -270,9 +270,9 @@ function CommandTaskPage({
   const releaseField = flow && simplifiedReleaseInput(flow);
   const runtimeArtifacts = simplifiedArtifactRuntimeInputs(execution);
   const artifactDefinitions = new Map(
-    execution?.artifacts?.map(({ key, artifactDefinitionId }) => [
-      simplifiedArtifactParameterKey(key),
-      artifactDefinitionId,
+    execution?.artifacts?.map((artifact) => [
+      simplifiedArtifactParameterKey(artifact),
+      artifact.artifactDefinitionId,
     ]),
   );
   const requiresUpstreamArtifacts = execution?.artifacts?.some(

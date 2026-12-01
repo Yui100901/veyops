@@ -594,7 +594,7 @@ export class FlowWorkspaceService {
   async stageArtifactInput(
     workspace: FlowWorkspace,
     target: SshTarget,
-    input: { key: string; fingerprint: string; fileName?: string },
+    input: { key: string; label?: string; fingerprint: string; fileName?: string },
     context: TaskExecutionContext,
     transfer: (archive: string) => Promise<{
       checksum: string;
@@ -662,7 +662,7 @@ export class FlowWorkspaceService {
         signal: context.signal,
       });
       const route = { LOCAL: '同服务器', DIRECT: '服务器直传', RELAY: '平台中转' }[mode];
-      context.log(`产物输入 ${key} 已就绪（${route}）。\n`, target.id);
+      context.log(`产物输入 ${input.label ?? key} 已就绪（${route}）。\n`, target.id);
       return payload;
     } finally {
       await this.requireRemote(workspace, target, `rm -rf -- ${q(staging)}`, {

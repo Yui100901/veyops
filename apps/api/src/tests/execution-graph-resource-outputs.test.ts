@@ -9,6 +9,7 @@ import test from 'node:test';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
+import type { SimplifiedArtifactInput } from '../modules/execution-graphs/simplified-flow-definition';
 import { flowTarget } from './helpers/flow-target';
 
 test('FLOW_V2 exposes node and task logs and validates artifact ownership', async () => {
@@ -75,12 +76,25 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
     const cleaned: string[] = [];
     let failAction = false;
     let failCleanup = false;
+    const slug = 'complete-' + 'build'.repeat(25);
+    const generatedVariable = 'VEYOPS_ARTIFACT_' + slug.toUpperCase().replace('-', '_');
+    const stagedPath = '/tmp/verified-fixture-artifact';
+    let usingHistorical: 'CURRENT_NAME' | 'LEGACY_ALIAS' | undefined;
     workspace.cleanup = async ({ runId }) => {
       if (failCleanup) throw new Error('Fixture cleanup failed');
       cleaned.push(runId);
     };
     workspace.command = async (current, options, context) => {
       assert.equal(options.variables?.values.VEYOPS_SERVICE_ID, serviceId);
+      assert.equal(options.variables?.values.VEYOPS_PROJECT_SLUG, 'service-outputs');
+      assert.equal(options.variables?.values.VEYOPS_SERVICE_SLUG, 'valid-service');
+      if (usingHistorical) {
+        assert.equal(options.variables?.values[generatedVariable], stagedPath);
+        assert.equal(
+          options.variables?.values.VEYOPS_ARTIFACT_PACKAGE,
+          usingHistorical === 'LEGACY_ALIAS' ? stagedPath : undefined,
+        );
+      }
       context.log('自动采集的脚本日志');
       if (failAction) throw new Error('Fixture shell failed after creating workspace');
       return { exitCode: 0, directory: current.path };
@@ -142,8 +156,8 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
     ).body.data.publishedVersion;
     const worker = app.get(TaskWorkerService);
     const flow = graphPath + '/flows/start';
-    const launch = async (runVersion = version) => {
-      const args = { version: runVersion };
+    const launch = async (runVersion = version, parameters?: Record<string, string>) => {
+      const args = { version: runVersion, ...(parameters && { inputs: { parameters } }) };
       const preview = (
         await api
           .post(flow + '/preview')
@@ -204,8 +218,11 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
     const publishPolicy = async (
       workspaceRetention: string,
       pathArtifactDefinitionIds?: string[],
+      artifactInputs?: SimplifiedArtifactInput[],
     ) => {
       const graph = (await api.get(graphPath).expect(200)).body.data;
+      graph.draft.canvas.nodes.find(({ id }: { id: string }) => id === 'start').start.artifacts =
+        artifactInputs;
       graph.draft.canvas.nodes.find(({ id }: { id: string }) => id === 'end').finish = {
         workspaceRetention,
         artifacts: pathArtifactDefinitionIds?.map((artifactDefinitionId) => ({
@@ -260,7 +277,7 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
     const selectedArtifact = (
       await api
         .post(root + '/projects/' + projectId + '/artifact-definitions')
-        .send({ name: 'Complete snapshot', slug: 'complete', kind: 'DIRECTORY', relativePath: '.' })
+        .send({ name: 'Complete snapshot', slug, kind: 'DIRECTORY', relativePath: '.' })
         .expect(201)
     ).body.data;
     const physical = app.get(ArtifactPhysicalService);
@@ -309,8 +326,39 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
     assert.equal(catalog.length, 1);
     assert.equal(catalog[0].workspaceReusable, true);
 
+    workspace.stageArtifactInput = async (_workspace, _target, input) => {
+      assert.match(input.key, /^A_[A-F0-9]{32}$/);
+      assert.equal(input.label, generatedVariable);
+      return stagedPath;
+    };
+    const versionId = catalog[0].id;
+    const input: SimplifiedArtifactInput = {
+      artifactDefinitionId: selectedArtifact.id,
+      source: 'RUN_PARAMETER',
+    };
+    usingHistorical = 'CURRENT_NAME';
+    const parameterId = 'artifact:' + selectedArtifact.id;
+    const canonical = await launch(await publishPolicy('ALWAYS_CLEAN', [], [input]), {
+      [parameterId]: versionId,
+    });
+    assert.equal(canonical.status, 'SUCCESS');
+    assert.equal(canonical.simplified.artifactInputs[0].environmentVariable, generatedVariable);
+    assert.equal(canonical.simplified.artifactInputs[0].parameterId, parameterId);
+
+    usingHistorical = 'LEGACY_ALIAS';
+    const legacy = await launch(
+      await publishPolicy('ALWAYS_CLEAN', [], [{ ...input, key: 'PACKAGE' }]),
+      { 'artifact:PACKAGE': versionId },
+    );
+    assert.equal(legacy.status, 'SUCCESS');
+    assert.equal(
+      legacy.simplified.artifactInputs[0].legacyEnvironmentVariable,
+      'VEYOPS_ARTIFACT_PACKAGE',
+    );
+
     const { revision, draft: current } = (await api.get(graphPath).expect(200)).body.data;
     current.canvas.nodes[0].start.release.serviceId = foreignServiceId;
+    current.canvas.nodes[0].start.artifacts = [];
     const validation = await api
       .post(graphPath + '/validate')
       .send({ definition: current })

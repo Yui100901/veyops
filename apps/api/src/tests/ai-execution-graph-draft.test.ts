@@ -108,13 +108,13 @@ test('AI graph proposal uses fixed repository evidence and compiles the reviewed
       { directory: 'backend', dockerfile: 'Dockerfile' },
     ],
     artifacts: [
-      { slug: 'demo/frontend', buildIndex: 1, key: 'FRONTEND' },
-      { slug: 'demo/backend', buildIndex: 2, key: 'BACKEND' },
-      { slug: 'compose', key: 'COMPOSE' },
+      { slug: 'demo/frontend', buildIndex: 1 },
+      { slug: 'demo/backend', buildIndex: 2 },
+      { slug: 'compose' },
     ],
     release: {
       command:
-        'docker compose -f "$VEYOPS_ARTIFACT_COMPOSE" up -d && docker image ls "$VEYOPS_ARTIFACT_FRONTEND" "$VEYOPS_ARTIFACT_BACKEND"',
+        'docker compose -f "$VEYOPS_ARTIFACT_COMPOSE" up -d && docker image ls "$VEYOPS_ARTIFACT_DEMO_FRONTEND" "$VEYOPS_ARTIFACT_DEMO_BACKEND"',
       healthCommand: 'docker compose -f "$VEYOPS_ARTIFACT_COMPOSE" ps',
     },
   });
@@ -129,6 +129,7 @@ test('AI graph proposal uses fixed repository evidence and compiles the reviewed
   const payload = JSON.stringify(calls[1]?.[2]);
   assert.match(payload, /frontend\/index\.html/);
   assert.match(payload, /DEPLOY\.md/);
+  assert.match(payload, /VEYOPS_ARTIFACT_DEMO_FRONTEND/);
   assert.match(payload, /\[REDACTED\]/);
   assert.doesNotMatch(payload, new RegExp(repoSecret));
   const start = proposal.canvas.nodes.find(({ id }) => id === proposal.startId)!;
@@ -141,9 +142,9 @@ test('AI graph proposal uses fixed repository evidence and compiles the reviewed
   assert.ok(flow?.nodes.some(({ type }) => type === 'JOIN'));
   assert.deepEqual(start.start?.release, { serviceId });
   assert.deepEqual(start.start?.artifacts, [
-    { key: 'FRONTEND', artifactDefinitionId: frontendImageId },
-    { key: 'BACKEND', artifactDefinitionId: backendImageId },
-    { key: 'COMPOSE', artifactDefinitionId: composeId },
+    { artifactDefinitionId: frontendImageId },
+    { artifactDefinitionId: backendImageId },
+    { artifactDefinitionId: composeId },
   ]);
   const builds = proposal.canvas.nodes.filter(({ operation }) => operation === 'BUILD');
   assert.deepEqual(proposal.canvas.nodes.find(({ type }) => type === 'END')?.finish?.artifacts, [
@@ -165,7 +166,7 @@ test('AI graph proposal uses fixed repository evidence and compiles the reviewed
 test('AI keeps a compilable build draft when the proposed deployment references a missing artifact', async () => {
   const { service } = fixture({
     builds: [{ directory: 'backend', buildCommand: 'make build' }],
-    artifacts: [{ slug: 'unconfigured', key: 'UNCONFIGURED' }],
+    artifacts: [{ slug: 'unconfigured' }],
     release: { command: 'cp "$VEYOPS_ARTIFACT_UNCONFIGURED" ./release' },
   });
   const { canvas, notes } = await service.propose(

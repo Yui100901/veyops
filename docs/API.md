@@ -76,7 +76,7 @@
 
 仓库可通过 `PATCH /projects/:id/repositories/:resourceId` 更新，或通过同路径的 `DELETE` 归档。仓库凭据传 `null` 可解除关联。有效配置、可运行版本或在途任务仍引用资源时返回 409。只有已完成历史引用的资源可归档，历史继续使用原 ID 和快照。
 
-项目详情在 `services` 中返回服务及地址，并包含仓库、环境、`deploymentTargets` 和 `recentDeployments`。管理员可以通过 `DELETE /projects/:id` 软删除项目。
+项目详情在 `services` 中返回服务及地址，并包含仓库、环境、`deploymentTargets` 和 `recentDeployments`。管理员可以通过 `DELETE /projects/:id` 软删除项目。项目、服务、产物的标识格式和脚本变量见 [标识符与环境变量](标识符与环境变量.md)。
 
 ### 服务与访问地址
 
@@ -188,7 +188,7 @@
 
 服务卡片通过 `GET /projects/:id/recent-service-graph-runs` 读取最近的相关图运行。可对单个服务请求 `GET /projects/:id/services/:serviceId/recent-graph-runs`。关联来自实际任务或仍在等待的已确认交付节点。
 
-预览或确认时发现明确的运行条件问题，可通过 `error.planIssue` 获取 `code`、`message` 和已知的 `flowId`、`flowName`、`nodeId`、`nodeName`、`fieldId`、`fieldName`。绑定到开始参数时可附 `parameterId`，源码审核问题可附 `repositoryId` 与完整的 `commitSha`。`simplified.artifactInputs` 列出每项产物的 `key`、`artifactDefinitionId`、`kind`、`name`、`source` 及已固定的 `artifactId`。
+预览或确认时发现明确的运行条件问题，可通过 `error.planIssue` 获取 `code`、`message` 和已知的 `flowId`、`flowName`、`nodeId`、`nodeName`、`fieldId`、`fieldName`。绑定到开始参数时可附 `parameterId`，源码审核问题可附 `repositoryId` 与完整的 `commitSha`。`simplified.artifactInputs` 列出每项产物的 `artifactDefinitionId`、`kind`、`name`、`source`、`environmentVariable` 及已固定的 `artifactId`。既有别名配置可另含 `key`。
 
 ### 简化执行流 `FLOW_V2`
 
@@ -199,7 +199,7 @@
 | `START.start.sources[]`          | `{id,repositoryId,ref?}`。版本使用 `{kind:"BRANCH"\|"TAG"\|"COMMIT",value}`，留空使用仓库默认分支。预览固定实际 SHA。源码目录为克隆地址末段去掉 `.git`。                   |
 | `START.start.execution`          | 固定目标使用 `{serverIds:[...]}`。已有 `{serverId}` 表示固定单台。省略配置时在启动时选择。                                                                                 |
 | `START.start.release`            | 可选 `{serviceId}`，把运行关联到一个项目服务。                                                                                                                             |
-| `START.start.artifacts[]`        | `{key,artifactDefinitionId,source?,artifactId?}`。键须以大写字母开头，可包含大写字母、数字及下划线，同一开始节点内唯一。固定历史版本时提供 `artifactId`。                  |
+| `START.start.artifacts[]`        | `{artifactDefinitionId,source?,artifactId?}`。同一开始节点内每个定义引用一次。固定历史版本时提供 `artifactId`。                                                            |
 | `START.start.environmentEntries` | 按顺序加载。变量集合为 `{kind:"SET",environmentSetId}`，仓库文件为 `{kind:"FILE",sourceId,path}`，单项为 `{kind:"VARIABLE",key,value?,credentialId?}`。                    |
 | 功能节点                         | 代码拉取使用 `checkout.fullClone`。构建使用 `build.repoPath`、`installCommand`、`buildCommand`、`dockerfilePath`。检查和命令使用 `shell.directory`、`command`、`timeout`。 |
 | 条件节点                         | 用 `condition.parameterKey`、`branch.parameterKey` 或 `switch.parameterKey` 读取已声明的普通变量。                                                                         |
@@ -207,14 +207,14 @@
 
 产物从以下来源获取，项目服务已限定的定义按服务关联校验。
 
-| `source`        | 取值方式                                                                                                                                      |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CURRENT`       | 默认值。文件和目录来自本次工作区内定义的相对路径，镜像来自本机本次运行生成的镜像。                                                            |
-| `FIXED`         | 使用配置的 `artifactId`。该版本必须有效且属于所选定义。                                                                                       |
-| `UPSTREAM`      | 按定义匹配同项目中触发本次运行的上游成功运行所登记的版本。                                                                                    |
-| `RUN_PARAMETER` | 启动时通过 `inputs.parameters["artifact:<KEY>"]` 选择版本，每项独立。例 `{"artifact:IMAGE":"<版本 ID>","artifact:COMPOSE":"<文件版本 ID>"}`。 |
+| `source`        | 取值方式                                                                                           |
+| --------------- | -------------------------------------------------------------------------------------------------- |
+| `CURRENT`       | 默认值。文件和目录来自本次工作区内定义的相对路径，镜像来自本机本次运行生成的镜像。                 |
+| `FIXED`         | 使用配置的 `artifactId`。该版本必须有效且属于所选定义。                                            |
+| `UPSTREAM`      | 按定义匹配同项目中触发本次运行的上游成功运行所登记的版本。                                         |
+| `RUN_PARAMETER` | 启动时通过 `inputs.parameters["artifact:<产物定义 UUID>"]` 选择版本。各定义分别提交对应的版本 ID。 |
 
-命令从环境变量 `VEYOPS_ARTIFACT_<KEY>` 读取本次可用的文件或目录路径，或经过核验的本地镜像引用。Compose 配置作为普通文件产物单独登记和选择。跨机使用文件、目录和镜像归档时，平台先尝试加密直传，再尝试通过平台中转，目标端使用前核对归档。配置 Registry 镜像副本时，可在目标端按核验过的固定 Digest 拉取。实际交付方式见节点日志。
+命令从 `environmentVariable` 指定的环境变量读取本次可用的文件或目录路径，或经过核验的本地镜像引用。例如 `web-dist` 对应 `VEYOPS_ARTIFACT_WEB_DIST`。同一开始节点内的产物变量必须唯一，转换规则见 [标识符与环境变量](标识符与环境变量.md)。已保存的旧 `key` 仍可用于脚本及 `artifact:<KEY>` 参数。Compose 配置作为普通文件产物单独登记和选择。跨机使用文件、目录和镜像归档时，平台先尝试加密直传，再尝试通过平台中转，目标端使用前核对归档。配置 Registry 镜像副本时，可在目标端按核验过的固定 Digest 拉取。实际交付方式见节点日志。
 
 结束节点按产物定义的相对路径登记文件和目录。目录取 `.` 时全量归档工作区，包括 Git 元数据、隐藏文件和环境配置。Docker 镜像登记可以指定本流的 Dockerfile 构建节点，也可以在脚本生成 `<产物标识>:<VEYOPS_IMAGE_TAG>`。可选的 `pushRegistryId` 是向 Registry 额外推送的配置，`pushRepository` 可指定仓库路径。镜像在原构建服务器登记并保留版本，推送结果另记录经核验的 Digest。工作区清理和登记版本保留分别管理。
 
@@ -249,7 +249,7 @@
 - `WEBHOOK` 的 `webhookProtocol:"GITEA"` 核验原始 JSON 的 `X-Gitea-Signature`，使用 `X-Gitea-Event: push` 和 `X-Gitea-Delivery`。`"BEARER"` 使用 `Authorization: Bearer <token>` 提交 `{eventId,ref,commitSha}`。创建时响应给出接收路径和一次性密钥。当前分支变化只固定选中的检出节点，仓库及其凭据由维序配置决定。
 - `/api/v1/graph-webhooks/:triggerId/test` 使用与接收端相同的认证和事件校验，记录验证结果。正式投递为 `/api/v1/graph-webhooks/:triggerId`。现有签名模式继续使用 `X-Veyops-Timestamp`、`X-Veyops-Delivery`、`X-Veyops-Signature`。
 
-`parameterMappings` 按开始字段 ID 指定固定值、事件字段或上游输出。启动时选版本的具名产物以 `artifact:<KEY>` 为字段 ID，可用固定映射提供该定义的版本 ID。事件字段按规则类型开放，包括 `repository`、`commit`、`ref`、`eventId`、`scheduledAt`、`upstreamRunId` 和 `upstreamStatus`。
+`parameterMappings` 按开始字段 ID 指定固定值、事件字段或上游输出。启动时选版本的具名产物以 `artifact:<产物定义 UUID>` 为字段 ID，可用固定映射提供该定义的版本 ID。既有配置使用原有的 `artifact:<KEY>`。事件字段按规则类型开放，包括 `repository`、`commit`、`ref`、`eventId`、`scheduledAt`、`upstreamRunId` 和 `upstreamStatus`。
 
 自动执行有外部影响的节点时，入口类型须在 API 和执行器进程的 `VEYOPS_AUTO_DELIVERY_TRIGGERS` 中放行。通过 `PATCH /servers/:id/automatic-execution` 提交 `{enabled:true}` 为已验证 SSH 身份的目标授权。运行使用已确认的资源和私有工作目录。
 
@@ -417,7 +417,7 @@ Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑�
 ### 项目产物定义
 
 - `GET /projects/:projectId/artifact-definitions` 列出定义。每项包含 `id`、`name`、`slug`、`kind`、`relativePath`、`description`、`serviceIds` 及时间戳。
-- `POST /projects/:projectId/artifact-definitions` 接收 `{name,slug,kind,relativePath?,description?}`。`name` 用于展示，`slug` 在项目内唯一，创建后固定。镜像产物标识使用 Docker 仓库名称。`DIRECTORY` 的 `.` 指整个工作区，`FILE` 的 `./docker-compose.yml` 指工作区下的具体文件，`DOCKER_IMAGE` 省略路径。
+- `POST /projects/:projectId/artifact-definitions` 接收 `{name,slug,kind,relativePath?,description?}`。`name` 用于展示，`slug` 在项目内唯一，创建后固定。定义响应的 `environmentVariable` 为按此标识生成的脚本变量名。镜像产物标识使用 Docker 仓库名称。`DIRECTORY` 的 `.` 指整个工作区，`FILE` 的 `./docker-compose.yml` 指工作区下的具体文件，`DOCKER_IMAGE` 省略路径。
 - `GET /projects/:projectId/artifact-definitions/:definitionId` 读取单项。`PATCH` 同一路径可修改展示名称、相对路径或说明。
 - 新增或编辑服务的接口可传 `artifactDefinitionIds`，在同一事务保存服务配置和产物关联。省略时保留现有关联，传空数组时全部移除。`PUT /projects/:projectId/services/:serviceId/artifact-definitions` 可单独替换关联。定义的 `serviceIds` 为空时，产物由项目共享。
 - `GET /artifacts?projectId=:projectId&artifactDefinitionId=:definitionId` 查询产物的版本。`displayName` 和 `slug` 来自产物定义，`name` 是该版本登记时的键。传入 `serviceId` 可限定为该服务允许使用的版本。

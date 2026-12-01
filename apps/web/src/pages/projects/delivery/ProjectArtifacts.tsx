@@ -137,7 +137,8 @@ function ArtifactReleaseChoices({
                 }
               >
                 {flow.name}
-                {field.id.startsWith('artifact:') && ' · ' + field.id.slice('artifact:'.length)}
+                {field.name.startsWith('产物版本 · ') &&
+                  ' · ' + field.name.slice('产物版本 · '.length)}
               </a>
             ))}
           </div>

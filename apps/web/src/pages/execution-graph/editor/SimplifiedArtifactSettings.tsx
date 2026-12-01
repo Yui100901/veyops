@@ -12,24 +12,11 @@ import type { GraphNode } from '../execution-graph-definition';
 import {
   isNativeDockerBuild,
   simplifiedArtifactSourceLabels,
-  simplifiedArtifactVariable,
   type SimplifiedArtifactSource,
   type SimplifiedInputArtifact,
   type SimplifiedOutputArtifact,
 } from '../simplified-flow';
 import { GraphFieldValue } from './ExecutionGraphFields';
-
-function nextArtifactKey(definition: ArtifactDefinition, entries: SimplifiedInputArtifact[]) {
-  const base = definition.slug
-    .toUpperCase()
-    .replace(/[^A-Z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '');
-  const prefix = (/^[A-Z]/.test(base) ? base : 'ARTIFACT_' + base).slice(0, 60);
-  let key = prefix;
-  let sequence = 2;
-  while (entries.some((entry) => entry.key === key)) key = prefix + '_' + sequence++;
-  return key;
-}
 
 function AddArtifact({
   project,
@@ -111,12 +98,20 @@ export function SimplifiedArtifactInputs({
                 fieldId={field + '.artifactDefinitionId'}
                 serviceId={serviceId}
                 value={entry.artifactDefinitionId}
+                excludedIds={entries
+                  .map(({ artifactDefinitionId }) => artifactDefinitionId)
+                  .filter((id) => id !== entry.artifactDefinitionId)}
+                showEnvironmentVariable
                 canCreate={canEdit}
                 disabled={!canEdit}
                 required
                 onChange={(definition) => {
-                  if (definition)
-                    update({ artifactDefinitionId: definition.id, artifactId: undefined });
+                  if (definition && definition.id !== entry.artifactDefinitionId)
+                    update({
+                      artifactDefinitionId: definition.id,
+                      artifactId: undefined,
+                      key: undefined,
+                    });
                 }}
               />
               <Field label="来源">
@@ -138,20 +133,6 @@ export function SimplifiedArtifactInputs({
                   ))}
                 </select>
               </Field>
-              <Field
-                label="变量标识"
-                hint={'命令引用 $' + simplifiedArtifactVariable(entry.key)}
-                required
-              >
-                <input
-                  data-graph-node-field={field + '.key'}
-                  readOnly={!canEdit}
-                  value={entry.key}
-                  maxLength={64}
-                  pattern="[A-Z][A-Z0-9_]{0,63}"
-                  onChange={(event) => update({ key: event.target.value.toUpperCase() })}
-                />
-              </Field>
               {source === 'FIXED' && (
                 <div data-graph-node-field={field + '.artifactId'}>
                   <GraphFieldValue
@@ -171,7 +152,7 @@ export function SimplifiedArtifactInputs({
             {canEdit && (
               <div className="form-card-actions">
                 <DeleteIconButton
-                  label={'移除引用产物 ' + entry.key}
+                  label={'移除引用产物 ' + (entry.key ?? index + 1)}
                   onClick={() => change(entries.filter((_, i) => i !== index))}
                 />
               </div>
@@ -184,12 +165,8 @@ export function SimplifiedArtifactInputs({
           project={project}
           label="添加引用产物"
           serviceId={serviceId}
-          onAdd={(definition) =>
-            change([
-              ...entries,
-              { key: nextArtifactKey(definition, entries), artifactDefinitionId: definition.id },
-            ])
-          }
+          excludedIds={entries.map(({ artifactDefinitionId }) => artifactDefinitionId)}
+          onAdd={(definition) => change([...entries, { artifactDefinitionId: definition.id }])}
         />
       )}
     </fieldset>

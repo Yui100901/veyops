@@ -11,6 +11,7 @@ export interface ArtifactDefinition {
   projectId: string;
   name: string;
   slug: string;
+  environmentVariable: string;
   kind: ArtifactKind;
   relativePath?: string | null;
   description?: string | null;
@@ -281,6 +282,7 @@ export function ArtifactDefinitionPicker({
   disabled,
   required,
   fieldId,
+  showEnvironmentVariable,
   placeholder = '请选择产物',
 }: {
   project: ProjectDetail;
@@ -297,6 +299,7 @@ export function ArtifactDefinitionPicker({
   disabled?: boolean;
   required?: boolean;
   fieldId?: string;
+  showEnvironmentVariable?: boolean;
   placeholder?: string;
 }) {
   const definitions = useProjectArtifactDefinitions(project.id);
@@ -313,6 +316,9 @@ export function ArtifactDefinitionPicker({
       (!composeOnly || /\.ya?ml$/i.test(item.relativePath ?? '')) &&
       artifactDefinitionAvailableForService(item, serviceId),
   );
+  const environmentVariable = showEnvironmentVariable
+    ? options.find(({ id }) => id === value)?.environmentVariable
+    : undefined;
   return (
     <div className="artifact-definition-picker">
       <div className="artifact-definition-picker-field">
@@ -349,6 +355,11 @@ export function ArtifactDefinitionPicker({
           </button>
         )}
       </div>
+      {environmentVariable && (
+        <p className="field-note artifact-definition-variable">
+          命令引用 <code>{'$' + environmentVariable}</code>
+        </p>
+      )}
       {creating && !disabled && (
         <ArtifactDefinitionForm
           project={project}

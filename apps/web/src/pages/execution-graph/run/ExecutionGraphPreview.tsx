@@ -20,7 +20,8 @@ import { graphWorkbenchPath } from '../graph-workbench-context';
 import { serverResourceHref } from '../../infrastructure/server-resource-route';
 import {
   simplifiedArtifactSourceLabels,
-  simplifiedArtifactVariable,
+  legacySimplifiedArtifactVariable,
+  simplifiedArtifactParameterKey,
   workspaceRetentionLabels,
   type SimplifiedPublicPlan,
 } from '../simplified-flow';
@@ -804,11 +805,20 @@ export function SimplifiedPlanDetails({
         <section>
           <h4>引用产物</h4>
           <ul className="execution-plan-list execution-plan-row">
-            {plan.artifactInputs?.map(
-              ({ key, name, kind, source, artifactId, artifactDefinitionId }) => (
-                <li key={key}>
-                  <code>{'$' + simplifiedArtifactVariable(key)}</code>
-                  {' · '}
+            {plan.artifactInputs?.map((input) => {
+              const { key, name, kind, source, artifactId, artifactDefinitionId } = input;
+              const variable =
+                input.environmentVariable ??
+                input.legacyEnvironmentVariable ??
+                (key ? legacySimplifiedArtifactVariable(key) : undefined);
+              return (
+                <li key={input.parameterId ?? simplifiedArtifactParameterKey(input)}>
+                  {variable && (
+                    <>
+                      <code>{'$' + variable}</code>
+                      {' · '}
+                    </>
+                  )}
                   <a
                     className="text-link"
                     href={
@@ -824,8 +834,8 @@ export function SimplifiedPlanDetails({
                   </a>
                   {' · ' + artifactKindLabel(kind) + ' · ' + simplifiedArtifactSourceLabels[source]}
                 </li>
-              ),
-            )}
+              );
+            })}
           </ul>
         </section>
       )}

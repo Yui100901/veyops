@@ -49,7 +49,7 @@ export const simplifiedArtifactSourceLabels: Record<SimplifiedArtifactSource, st
 };
 
 export interface SimplifiedInputArtifact {
-  key: string;
+  key?: string;
   artifactDefinitionId: string;
   source?: SimplifiedArtifactSource;
   artifactId?: string;
@@ -209,21 +209,24 @@ export function simplifiedNodeLabel(type: GraphNode['type']) {
 export const simplifiedConditionField = 'conditionValue';
 export const simplifiedWorkspaceArtifactField = 'workspaceArtifactId';
 
-export function simplifiedArtifactParameterKey(key: string) {
-  return 'artifact:' + key;
+export function simplifiedArtifactParameterKey({
+  key,
+  artifactDefinitionId,
+}: Pick<SimplifiedInputArtifact, 'key' | 'artifactDefinitionId'>) {
+  return 'artifact:' + (key ?? artifactDefinitionId);
 }
 
-export function simplifiedArtifactVariable(key: string) {
+export function legacySimplifiedArtifactVariable(key: string) {
   return 'VEYOPS_ARTIFACT_' + key;
 }
 
 export function simplifiedArtifactRuntimeInputs(start?: SimplifiedStart): GraphField[] {
-  return (start?.artifacts ?? []).flatMap(({ key, source }) =>
-    source === 'RUN_PARAMETER'
+  return (start?.artifacts ?? []).flatMap((artifact) =>
+    artifact.source === 'RUN_PARAMETER'
       ? [
           {
-            id: simplifiedArtifactParameterKey(key),
-            name: '产物版本 · ' + key,
+            id: simplifiedArtifactParameterKey(artifact),
+            name: artifact.key ? '产物版本 · ' + artifact.key : '产物版本',
             type: 'ARTIFACT',
             required: true,
           },
@@ -315,7 +318,10 @@ export interface SimplifiedPublicPlan {
     relativePath: string;
   }[];
   artifactInputs?: {
-    key: string;
+    key?: string;
+    environmentVariable?: string;
+    legacyEnvironmentVariable?: string;
+    parameterId?: string;
     artifactDefinitionId: string;
     source: SimplifiedArtifactSource;
     artifactId?: string;

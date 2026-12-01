@@ -143,9 +143,9 @@ export function ExecutionGraphStart({
     (start?.release?.useUpstreamArtifact && !start.release.allowArtifactOverride),
   );
   const artifactDefinitions = new Map(
-    artifactInputs.map(({ key, artifactDefinitionId }) => [
-      simplifiedArtifactParameterKey(key),
-      artifactDefinitionId,
+    artifactInputs.map((artifact) => [
+      simplifiedArtifactParameterKey(artifact),
+      artifact.artifactDefinitionId,
     ]),
   );
   const workspaceField = fields.find(({ id }) => id === simplifiedWorkspaceArtifactField);

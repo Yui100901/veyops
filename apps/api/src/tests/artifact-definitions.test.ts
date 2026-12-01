@@ -143,6 +143,7 @@ async function checkArtifactDefinitions(databaseUrl?: string) {
     });
     assert.equal(shared.name, '前后端快照');
     assert.equal(shared.slug, 'shared-snapshot');
+    assert.equal(shared.environmentVariable, 'VEYOPS_ARTIFACT_SHARED_SNAPSHOT');
     assert.equal(shared.relativePath, '.');
     assert.deepEqual(shared.serviceIds, [front.id, back.id].sort());
     const sharedPath = base + path + '/' + shared.id;
@@ -196,8 +197,18 @@ async function checkArtifactDefinitions(databaseUrl?: string) {
     });
     assert.equal(projectArtifact.name, '前端镜像');
     assert.equal(projectArtifact.slug, 'demo/web');
+    assert.equal(projectArtifact.environmentVariable, 'VEYOPS_ARTIFACT_DEMO_WEB');
     assert.equal(projectArtifact.relativePath, null);
     assert.deepEqual(projectArtifact.serviceIds, []);
+    const registryArtifact = await post(path, {
+      name: '私有仓库镜像',
+      slug: 'registry.example:5000/team/app',
+      kind: 'DOCKER_IMAGE',
+    });
+    assert.equal(
+      registryArtifact.environmentVariable,
+      'VEYOPS_ARTIFACT_REGISTRY_EXAMPLE_5000_TEAM_APP',
+    );
     const compose = await post(path, {
       name: 'Compose',
       slug: 'compose',
@@ -331,7 +342,7 @@ async function checkArtifactDefinitions(databaseUrl?: string) {
       const source = index === 2 ? 'RUN_PARAMETER' : 'CURRENT';
       assert.deepEqual(
         start?.artifacts,
-        index === 1 ? [] : [{ key: 'IMAGE', artifactDefinitionId: projectArtifact.id, source }],
+        index === 1 ? [] : [{ artifactDefinitionId: projectArtifact.id, source }],
       );
     }
     const file = (await post(template, {
@@ -340,7 +351,7 @@ async function checkArtifactDefinitions(databaseUrl?: string) {
       artifactDefinitionId: compose.id,
     })) as { canvas: GraphCanvas };
     assert.deepEqual(file.canvas.nodes[0]?.start?.artifacts, [
-      { key: 'PACKAGE', artifactDefinitionId: compose.id, source: 'CURRENT' },
+      { artifactDefinitionId: compose.id, source: 'CURRENT' },
     ]);
 
     const serviceEditorPath = base + services + '/' + extra.id;
@@ -391,10 +402,10 @@ async function checkArtifactDefinitions(databaseUrl?: string) {
     }
     const deliveryStartId = canvas.endpoints[0]!.startId;
     assert.deepEqual(canvas.nodes.find(({ id }) => id === deliveryStartId)?.start?.artifacts, [
-      { key: 'PACKAGE', artifactDefinitionId: named.id, source: 'CURRENT' },
+      { artifactDefinitionId: named.id, source: 'CURRENT' },
     ]);
     assert.deepEqual(canvas.nodes.find(({ id }) => id === releaseOnlyId)?.start?.artifacts, [
-      { key: 'PACKAGE', artifactDefinitionId: named.id, source: 'RUN_PARAMETER' },
+      { artifactDefinitionId: named.id, source: 'RUN_PARAMETER' },
     ]);
     const repository = await post('/projects/' + project.id + '/repositories', {
       name: 'Template Git',
@@ -421,7 +432,7 @@ async function checkArtifactDefinitions(databaseUrl?: string) {
       } else if (node.operation === 'BUILD') {
         node.build = { repoPath: 'project', buildCommand: 'mkdir -p dist' };
       } else if (node.operation === 'SHELL') {
-        node.shell = { command: 'test -d "$VEYOPS_ARTIFACT_PACKAGE"' };
+        node.shell = { command: 'test -d "$VEYOPS_ARTIFACT_FRONTEND_RELEASE"' };
       }
     }
     const wrongKind = structuredClone(canvas);
@@ -444,7 +455,17 @@ async function checkArtifactDefinitions(databaseUrl?: string) {
     aliases.push({ ...aliases[0]! });
     const duplicateIssues = (await post(graph + '/validate', { definition: { canvas: duplicate } }))
       .issues;
-    assert.equal(duplicateIssues[0].fieldId, 'start.artifacts.1.key');
+    assert.equal(duplicateIssues[0].fieldId, 'start.artifacts.1.artifactDefinitionId');
+    const colliding = await post(path, {
+      name: '相同变量的产物',
+      slug: 'frontend_release',
+      kind: 'DIRECTORY',
+    });
+    aliases[1]!.artifactDefinitionId = colliding.id;
+    const collisionIssues = (await post(graph + '/validate', { definition: { canvas: duplicate } }))
+      .issues;
+    assert.equal(collisionIssues[0].fieldId, 'start.artifacts.1.artifactDefinitionId');
+    assert.match(collisionIssues[0].message, /VEYOPS_ARTIFACT_FRONTEND_RELEASE.*重复/);
     const missingFixed = structuredClone(canvas);
     Object.assign(
       missingFixed.nodes.find(({ id }) => id === releaseOnlyId)!.start!.artifacts![0]!,

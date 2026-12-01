@@ -91,7 +91,7 @@ export function flowArtifactRunFields(flow: GraphFlow, artifactDefinitionId?: st
   const matching = new Set(
     start?.artifacts?.flatMap((artifact) =>
       artifact.artifactDefinitionId === artifactDefinitionId
-        ? [simplifiedArtifactParameterKey(artifact.key)]
+        ? [simplifiedArtifactParameterKey(artifact)]
         : [],
     ),
   );

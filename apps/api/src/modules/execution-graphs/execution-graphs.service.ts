@@ -13,6 +13,7 @@ import {
   assertArtifactDefinitionService,
   requireArtifactDefinition,
 } from '../artifacts/artifact-definitions.service';
+import { artifactEnvironmentNames } from '../artifacts/artifact-environment-variable';
 import { AuditService } from '../audit/audit.service';
 import { lockProjectGraph, operationProjectId, requireProject } from '../projects/project-guards';
 import { graphResourceReferences } from '../projects/project-resource-references';
@@ -295,14 +296,25 @@ export class ExecutionGraphsService {
     };
     const release = start.start?.release;
     const end = flow.nodes.find(({ type }) => type === 'END')!;
+    const variableNames = new Set<string>();
     for (const [index, input] of (start.start?.artifacts ?? []).entries()) {
       const field = `start.artifacts.${index}`;
-      await check(
+      const definition = await check(
         input.artifactDefinitionId,
         start,
         `${field}.artifactDefinitionId`,
         release?.serviceId,
       );
+      for (const name of Object.values(artifactEnvironmentNames(definition.slug, input.key))) {
+        if (!name) continue;
+        if (variableNames.has(name))
+          fail(
+            start,
+            `${field}.artifactDefinitionId`,
+            `产物环境变量 ${name} 重复，请选择不同标识的产物`,
+          );
+        variableNames.add(name);
+      }
       const { source, artifactId } = input;
       if (source !== 'FIXED' || !artifactId) continue;
       const version = await db

@@ -33,6 +33,7 @@ import { Roles } from '../auth/auth.decorators';
 import type { AuthRequest } from '../auth/auth.guard';
 import { simplifiedImageName } from '../execution-graphs/simplified-flow-definition';
 import { lockProjectGraph, requireProject } from '../projects/project-guards';
+import { artifactEnvironmentVariable } from './artifact-environment-variable';
 import { artifactRelativePath } from './artifact-relative-path';
 
 type ArtifactDefinitionKind = ProjectArtifactDefinitionsTable['kind'];
@@ -201,6 +202,7 @@ export class ArtifactDefinitionsService {
         projectId: string;
         name: string;
         slug: string;
+        environmentVariable: string;
         kind: ArtifactDefinitionKind;
         relativePath: string | null;
         description: string;
@@ -215,6 +217,7 @@ export class ArtifactDefinitionsService {
         projectId: row.project_id,
         name: row.name,
         slug: row.slug,
+        environmentVariable: artifactEnvironmentVariable(row.slug),
         kind: row.kind,
         relativePath: row.relative_path,
         description: row.description,

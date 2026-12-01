@@ -326,9 +326,7 @@ function expandSimplifiedTemplate(
     ? [{ artifactDefinitionId: artifact.id, ...(image && { buildNodeId: buildNode.id }) }]
     : [];
   const artifactInputs = (source: 'CURRENT' | 'RUN_PARAMETER') =>
-    artifact
-      ? [{ key: image ? 'IMAGE' : 'PACKAGE', artifactDefinitionId: artifact.id, source }]
-      : [];
+    artifact ? [{ artifactDefinitionId: artifact.id, source }] : [];
   const deliveryStart = start(
     entryNames.delivery,
     { ...buildInput(), artifacts: artifactInputs('CURRENT') },
