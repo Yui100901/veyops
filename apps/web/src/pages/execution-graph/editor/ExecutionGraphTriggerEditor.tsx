@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from 'react';
 import { api, message, post, useResource } from '../../../api';
 import { ErrorBanner, Field } from '../../../components';
+import { EditableCombobox } from '../../../EditableCombobox';
 import type { Credential, ProjectDetail } from '../../../models';
+import { timeZoneOptions } from '../../../time-zone-options';
 import type { GraphField } from '../execution-graph-definition';
 import { GraphFieldValue } from './ExecutionGraphFields';
 import {
@@ -60,12 +62,13 @@ export function ExecutionGraphTriggerEditor({
   const hasSource = choice === 'POLL' || choice === 'WEBHOOK' || choice === 'API';
   const signed = choice === 'WEBHOOK' && form.webhookProtocol === 'SIGNED';
   const start = flows.find(({ id }) => id === startId);
-  const requiredArtifact = start?.requiredArtifact;
-  const artifactMapping = form.parameterMappings?.artifactId;
-  const triggerArtifactId =
-    artifactMapping?.source === 'VALUE' && typeof artifactMapping.value === 'string'
-      ? artifactMapping.value
+  const requiredArtifacts = start?.requiredArtifacts ?? [];
+  function triggerArtifactId(id: string) {
+    const mapping = form.parameterMappings?.[id];
+    return mapping?.source === 'VALUE' && typeof mapping.value === 'string'
+      ? mapping.value
       : undefined;
+  }
   const sources = start?.sources?.filter(
     ({ repositoryId, ref }) => repositoryId && (!ref || ref.kind === 'BRANCH'),
   );
@@ -135,8 +138,11 @@ export function ExecutionGraphTriggerEditor({
       const enabled =
         action === 'enable' ||
         ((action === 'save' || action === 'check') && Boolean(rule?.enabled));
-      if (requiredArtifact && (enabled || action === 'check') && !triggerArtifactId) {
-        setError('请为自动触发选择同一服务的产物实例。');
+      if (
+        (enabled || action === 'check') &&
+        requiredArtifacts.some(({ field }) => !triggerArtifactId(field.id))
+      ) {
+        setError('请为自动触发选择每项引用产物的版本。');
         return;
       }
       const body = triggerRequest(
@@ -145,9 +151,12 @@ export function ExecutionGraphTriggerEditor({
           ...(showSources && { sourceId }),
           parameterMappings:
             start?.sources !== undefined
-              ? requiredArtifact && triggerArtifactId
-                ? { artifactId: { source: 'VALUE', value: triggerArtifactId } }
-                : {}
+              ? Object.fromEntries(
+                  requiredArtifacts.flatMap(({ field }) => {
+                    const value = triggerArtifactId(field.id);
+                    return value ? [[field.id, { source: 'VALUE' as const, value }]] : [];
+                  }),
+                )
               : Object.fromEntries(
                   Object.entries(form.parameterMappings ?? {}).filter(
                     ([id]) =>
@@ -252,18 +261,13 @@ export function ExecutionGraphTriggerEditor({
                     : '填写 IANA 时区，例如 Asia/Shanghai。'
                 }
               >
-                <input
-                  list="graph-trigger-time-zones"
+                <EditableCombobox
                   value={form.timeZone ?? ''}
+                  options={timeZoneOptions}
                   maxLength={80}
                   placeholder={timeZone.data?.timeZone ?? '系统默认'}
-                  onChange={(e) => patch({ timeZone: e.target.value })}
+                  onChange={(value) => patch({ timeZone: value })}
                 />
-                <datalist id="graph-trigger-time-zones">
-                  {['UTC', ...(Intl.supportedValuesOf?.('timeZone') ?? [])].map((zone) => (
-                    <option value={zone} key={zone} />
-                  ))}
-                </datalist>
               </Field>
             </>
           )}
@@ -414,23 +418,18 @@ export function ExecutionGraphTriggerEditor({
                 </Field>
               ) : (
                 <Field label="分支" hint="留空继承执行流的分支。">
-                  <input
-                    list="graph-trigger-branches"
+                  <EditableCombobox
                     maxLength={256}
                     value={(form.ref ?? '').replace(/^refs\/heads\//, '')}
-                    onChange={(e) =>
+                    options={branches.data?.branches?.map(({ name }) => ({ value: name })) ?? []}
+                    onChange={(value) =>
                       patch({
-                        ref: e.target.value
-                          ? 'refs/heads/' + e.target.value.replace(/^refs\/heads\//, '')
+                        ref: value
+                          ? 'refs/heads/' + value.replace(/^refs\/heads\//, '')
                           : undefined,
                       })
                     }
                   />
-                  <datalist id="graph-trigger-branches">
-                    {branches.data?.branches?.map(({ name }) => (
-                      <option key={name} value={name} />
-                    ))}
-                  </datalist>
                 </Field>
               )}
             </>
@@ -449,21 +448,25 @@ export function ExecutionGraphTriggerEditor({
         {start?.useUpstreamArtifact && (
           <p className="field-note">此执行流使用上游产物，触发条件选择“上游成功”。</p>
         )}
-        {requiredArtifact && (
-          <GraphFieldValue
-            project={project}
-            field={requiredArtifact.field}
-            scope={requiredArtifact}
-            value={triggerArtifactId}
-            artifactInstancesOnly
-            change={(value) =>
-              patch({
-                parameterMappings:
-                  typeof value === 'string' ? { artifactId: { source: 'VALUE', value } } : {},
-              })
-            }
-          />
-        )}
+        {requiredArtifacts.map(({ field, ...scope }) => (
+          <div className="graph-fields" key={field.id}>
+            {field.id !== 'artifactId' && <strong>{field.name}</strong>}
+            <GraphFieldValue
+              project={project}
+              field={field}
+              scope={scope}
+              value={triggerArtifactId(field.id)}
+              artifactInstancesOnly
+              change={(value) => {
+                const parameterMappings = { ...form.parameterMappings };
+                if (typeof value === 'string')
+                  parameterMappings[field.id] = { source: 'VALUE', value };
+                else delete parameterMappings[field.id];
+                patch({ parameterMappings });
+              }}
+            />
+          </div>
+        ))}
         {start?.sources === undefined && Boolean(fields.length) && (
           <details className="graph-field-card" open={form.kind === 'UPSTREAM' || undefined}>
             <summary>高级参数映射</summary>

@@ -251,7 +251,6 @@ export function ProjectGraphEditor({
       : [];
   const inspection =
     inspectedPaths.find(({ start }) => start.id === activePair?.startId) ?? inspectedPaths[0];
-  const inspectedEndPaths = activeNode?.type === 'END' ? inspectedPaths : [];
   const inspectedEndScope =
     activeNode?.type === 'END'
       ? (inspection?.path.nodes ?? reachable(canvas, activeNode.id, true))
@@ -1361,7 +1360,6 @@ export function ProjectGraphEditor({
                         key={inspected.id}
                         canvas={canvas}
                         source={inspected}
-                        project={project}
                         onChange={onChange}
                       />
                     )}
@@ -1385,16 +1383,6 @@ export function ProjectGraphEditor({
                       canEdit={canEdit}
                       patch={patch}
                       flowNodes={canvas.nodes.filter(({ id }) => inspectedEndScope?.has(id))}
-                      sharedFlows={inspectedEndPaths.map(({ start }) => start.name)}
-                      hasReleaseOnAllFlows={
-                        inspectedEndPaths.length
-                          ? inspectedEndPaths.every(({ path }) =>
-                              canvas.nodes.some(
-                                (item) => path.nodes.has(item.id) && isReleaseNode(item),
-                              ),
-                            )
-                          : undefined
-                      }
                     />
                     <EndPairs
                       node={inspected}

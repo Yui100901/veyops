@@ -39,6 +39,29 @@ export interface SimplifiedRelease {
   compose?: { sourceId?: string; path: string };
 }
 
+export type SimplifiedArtifactSource = 'CURRENT' | 'FIXED' | 'UPSTREAM' | 'RUN_PARAMETER';
+
+export const simplifiedArtifactSourceLabels: Record<SimplifiedArtifactSource, string> = {
+  CURRENT: '本次构建',
+  FIXED: '固定已有版本',
+  UPSTREAM: '上游成功运行',
+  RUN_PARAMETER: '启动时选择版本',
+};
+
+export interface SimplifiedInputArtifact {
+  key: string;
+  artifactDefinitionId: string;
+  source?: SimplifiedArtifactSource;
+  artifactId?: string;
+}
+
+export interface SimplifiedOutputArtifact {
+  artifactDefinitionId: string;
+  buildNodeId?: string;
+  pushRegistryId?: string;
+  pushRepository?: string;
+}
+
 export interface SimplifiedVariable {
   key: string;
   value?: string;
@@ -54,6 +77,7 @@ export interface SimplifiedStart {
   sources?: SimplifiedSource[];
   execution?: SimplifiedExecution;
   release?: SimplifiedRelease;
+  artifacts?: SimplifiedInputArtifact[];
   environmentEntries?: SimplifiedEnvironmentEntry[];
   environmentSetId?: string;
   variables?: SimplifiedVariable[];
@@ -98,6 +122,7 @@ export type SimplifiedWorkspaceRetention = keyof typeof workspaceRetentionLabels
 
 export interface SimplifiedFinish {
   workspaceRetention?: SimplifiedWorkspaceRetention;
+  artifacts?: SimplifiedOutputArtifact[];
   saveWorkspace?: boolean;
   workspaceDefinitionId?: string;
   pathArtifactDefinitionIds?: string[];
@@ -118,15 +143,6 @@ export function simplifiedWorkspaceRetention(
   );
 }
 
-export function simplifiedPathArtifactIds(finish?: SimplifiedFinish) {
-  return [
-    ...new Set([
-      ...(finish?.workspaceDefinitionId ? [finish.workspaceDefinitionId] : []),
-      ...(finish?.pathArtifactDefinitionIds ?? []),
-    ]),
-  ];
-}
-
 export interface SimplifiedFinishImage {
   id: string;
   name: string;
@@ -137,16 +153,13 @@ export interface SimplifiedFinishImage {
   composePath?: string;
   composeArtifactDefinitionId?: string;
   buildNodeId?: string;
+  push?: { registryId: string; registryUrl: string; repository?: string };
 }
 
 export function simplifiedTarget(start?: SimplifiedStart) {
   const execution = start?.execution;
   const serverIds = execution?.serverIds ?? (execution?.serverId ? [execution.serverId] : []);
   return serverIds.length ? { serverIds } : undefined;
-}
-
-export function simplifiedComposeImageVariable(id: string) {
-  return 'VEYOPS_IMAGE_' + id.toUpperCase().replace(/-/g, '_');
 }
 
 export const simplifiedActions = [
@@ -165,10 +178,10 @@ export const simplifiedActions = [
 export type SimplifiedAction = (typeof simplifiedActions)[number];
 
 export const simplifiedNodeGroups = [
-  { name: '常用节点', types: ['START', 'END', 'CHECKOUT', 'SHELL', 'BUILD', 'DEPLOY_ARTIFACT'] },
+  { name: '常用节点', types: ['START', 'END', 'CHECKOUT', 'SHELL', 'BUILD'] },
   { name: '流程控制', types: ['CONDITION', 'SWITCH', 'PARALLEL', 'JOIN', 'DELAY'] },
   { name: '检查', types: ['CHECK'] },
-  { name: '审核与发布', types: ['SOURCE_REVIEW', 'APPROVAL', 'HEALTH_CHECK', 'ROLLBACK_ARTIFACT'] },
+  { name: '审核', types: ['SOURCE_REVIEW'] },
 ] as const;
 
 export function graphPaletteGroups(context: 'project' | 'operation-plan') {
@@ -196,6 +209,29 @@ export function simplifiedNodeLabel(type: GraphNode['type']) {
 export const simplifiedConditionField = 'conditionValue';
 export const simplifiedWorkspaceArtifactField = 'workspaceArtifactId';
 
+export function simplifiedArtifactParameterKey(key: string) {
+  return 'artifact:' + key;
+}
+
+export function simplifiedArtifactVariable(key: string) {
+  return 'VEYOPS_ARTIFACT_' + key;
+}
+
+export function simplifiedArtifactRuntimeInputs(start?: SimplifiedStart): GraphField[] {
+  return (start?.artifacts ?? []).flatMap(({ key, source }) =>
+    source === 'RUN_PARAMETER'
+      ? [
+          {
+            id: simplifiedArtifactParameterKey(key),
+            name: '产物版本 · ' + key,
+            type: 'ARTIFACT',
+            required: true,
+          },
+        ]
+      : [],
+  );
+}
+
 export function isNativeDockerBuild(node: GraphNode) {
   return effectiveNodeType(node) === 'BUILD' && Boolean(node.build?.dockerfilePath?.trim());
 }
@@ -207,6 +243,9 @@ export function producesWorkspace(node: GraphNode) {
 export function simplifiedWorkspaceInput(flow: GraphFlow): GraphField | undefined {
   if (
     flow.model !== simplifiedModel ||
+    flow.nodes.some(
+      ({ start, finish }) => start?.artifacts !== undefined || finish?.artifacts !== undefined,
+    ) ||
     flow.nodes.some((node) => isReleaseNode(node) || effectiveNodeType(node) === 'SOURCE_REVIEW') ||
     !flow.nodes.some((node) => ['BUILD', 'SHELL', 'CHECK'].includes(effectiveNodeType(node)))
   )
@@ -275,6 +314,14 @@ export interface SimplifiedPublicPlan {
     kind: 'FILE' | 'DIRECTORY';
     relativePath: string;
   }[];
+  artifactInputs?: {
+    key: string;
+    artifactDefinitionId: string;
+    source: SimplifiedArtifactSource;
+    artifactId?: string;
+    kind: string;
+    name: string;
+  }[];
   imageTagVariable?: string;
   imageTag?: string;
   release?: {
@@ -328,6 +375,7 @@ export function simplifiedRuntimeInputs(flow: GraphFlow): GraphField[] {
   return [
     ...(workspace ? [workspace] : []),
     ...(artifact ? [artifact] : []),
+    ...simplifiedArtifactRuntimeInputs(flow.nodes.find(({ type }) => type === 'START')?.start),
     ...(flow.nodes.some((node) => {
       const comparison = node.condition ?? node.branch ?? node.switch;
       return (

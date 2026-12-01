@@ -24,14 +24,11 @@ import {
   type GraphNode,
   type SaveGraphDraftDto,
 } from './execution-graph-definition';
-import { GraphCompileError, type GraphArtifactType, type GraphDiagnostic } from './graph-fields';
+import { GraphCompileError, type GraphDiagnostic } from './graph-fields';
 import { expandGraphTemplate, type ExpandGraphTemplateDto } from './graph-flow-templates';
 import { GraphTriggersService } from './graph-triggers.service';
 import {
   fixedFlowServerIds,
-  simplifiedEffectiveFinish,
-  simplifiedReleaseImages,
-  simplifiedUsesExistingArtifact,
   type HistoricalSimplifiedExecution,
   type HistoricalSimplifiedRelease,
   validateSimplifiedSourceDirectories,
@@ -140,13 +137,7 @@ export class ExecutionGraphsService {
 
   async expandTemplate(
     projectId: string,
-    {
-      templateId,
-      artifactType,
-      artifactDefinitionId,
-      composeArtifactDefinitionId,
-      model = 'FLOW_V2',
-    }: ExpandGraphTemplateDto,
+    { templateId, artifactType, artifactDefinitionId, model = 'FLOW_V2' }: ExpandGraphTemplateDto,
   ) {
     await requireProject(this.database.db, projectId);
     await this.graph(projectId);
@@ -155,26 +146,7 @@ export class ExecutionGraphsService {
       : undefined;
     if (artifact && artifact.kind !== (artifactType ?? 'DIRECTORY'))
       throw new BadRequestException('产物定义的类型与模板交付类型不一致');
-    if (composeArtifactDefinitionId) {
-      const compose = await requireArtifactDefinition(
-        this.database.db,
-        projectId,
-        composeArtifactDefinitionId,
-      );
-      if (
-        artifactType !== 'DOCKER_IMAGE' ||
-        compose.kind !== 'FILE' ||
-        !/\.ya?ml$/i.test(compose.relative_path ?? '')
-      )
-        throw new BadRequestException('Docker 模板须选择 YAML 文件产物作为 Compose 配置');
-    }
-    return expandGraphTemplate(
-      templateId,
-      artifactType,
-      model,
-      artifact,
-      composeArtifactDefinitionId,
-    );
+    return expandGraphTemplate(templateId, artifactType, model, artifact);
   }
 
   private async lockDraft(tx: Transaction<Database>, projectId: string, expectedRevision: number) {
@@ -308,13 +280,7 @@ export class ExecutionGraphsService {
         message: `「${node.name}」 · ${message}`,
       });
     };
-    const check = async (
-      id: string,
-      kinds: GraphArtifactType[],
-      node: GraphNode,
-      field: string,
-      serviceId?: string,
-    ) => {
+    const check = async (id: string, node: GraphNode, field: string, serviceId?: string) => {
       const artifact = await (
         serviceId
           ? assertArtifactDefinitionService(db, projectId, id, serviceId)
@@ -323,91 +289,53 @@ export class ExecutionGraphsService {
         if (error instanceof HttpException) return fail(node, field, error.message);
         throw error;
       });
-      if (!kinds.includes(artifact.kind)) fail(node, field, '所选产物的类型与该动作不匹配');
       if (artifact.kind === 'FILE' && !artifact.relative_path)
         fail(node, field, '请先在产物定义中填写文件的相对路径');
       return artifact;
     };
-    const checkCompose = async (id: string, node: GraphNode, field: string, serviceId?: string) => {
-      const artifact = await check(id, ['FILE'], node, field, serviceId);
-      if (!/\.ya?ml$/i.test(artifact.relative_path ?? ''))
-        fail(node, field, 'Compose 文件产物需要使用 .yml 或 .yaml 相对路径');
-    };
-
     const release = start.start?.release;
-    const deploy = flow.nodes.find(({ type }) =>
-      ['DEPLOY_ARTIFACT', 'ROLLBACK_ARTIFACT'].includes(type),
-    );
-    const compose = deploy?.deploy?.method === 'COMPOSE';
-    const existing = simplifiedUsesExistingArtifact(release);
-    if (release?.artifactDefinitionId && deploy) {
-      const field = 'start.release.artifactDefinitionId';
-      await check(
-        release.artifactDefinitionId,
-        compose ? ['DOCKER_IMAGE'] : ['FILE', 'DIRECTORY'],
-        start,
-        field,
-        release.serviceId,
-      );
-      if (release.artifactId) {
-        const version = await db
-          .selectFrom('artifacts')
-          .select('id')
-          .where('id', '=', release.artifactId)
-          .where('project_id', '=', projectId)
-          .where('artifact_definition_id', '=', release.artifactDefinitionId)
-          .executeTakeFirst();
-        if (!version) fail(start, 'start.release.artifactId', '固定版本不属于所选产物');
-      }
-    }
     const end = flow.nodes.find(({ type }) => type === 'END')!;
-    const finish = simplifiedEffectiveFinish(flow.nodes, end.finish ?? {}, existing);
-    if (release?.composeArtifactDefinitionId)
-      await checkCompose(
-        release.composeArtifactDefinitionId,
+    for (const [index, input] of (start.start?.artifacts ?? []).entries()) {
+      const field = `start.artifacts.${index}`;
+      await check(
+        input.artifactDefinitionId,
         start,
-        'start.release.composeArtifactDefinitionId',
-        release.serviceId,
+        `${field}.artifactDefinitionId`,
+        release?.serviceId,
       );
-    for (const [index, id] of (finish.pathArtifactDefinitionIds ?? []).entries())
-      await check(
-        id,
-        ['FILE', 'DIRECTORY'],
+      const { source, artifactId } = input;
+      if (source !== 'FIXED' || !artifactId) continue;
+      const version = await db
+        .selectFrom('artifacts')
+        .select('id')
+        .where('id', '=', artifactId)
+        .where('project_id', '=', projectId)
+        .where('artifact_definition_id', '=', input.artifactDefinitionId)
+        .where('lifecycle_state', '=', 'ACTIVE')
+        .where('temporary_root_id', 'is', null)
+        .where('pruned_at', 'is', null)
+        .where('archive_deleted_at', 'is', null)
+        .executeTakeFirst();
+      if (!version) fail(start, `${field}.artifactId`, '固定版本不可用或不属于所选产物');
+    }
+    for (const [index, output] of (end.finish?.artifacts ?? []).entries()) {
+      const field = `finish.artifacts.${index}`;
+      const definition = await check(
+        output.artifactDefinitionId,
         end,
-        `finish.pathArtifactDefinitionIds.${index}`,
-        id === release?.pathArtifactDefinitionId ? release?.serviceId : undefined,
+        `${field}.artifactDefinitionId`,
       );
-    if (finish.workspaceDefinitionId)
-      await check(
-        finish.workspaceDefinitionId,
-        ['DIRECTORY'],
-        end,
-        'finish.workspaceDefinitionId',
-        deploy && !compose && !existing && !release?.pathArtifactDefinitionId
-          ? release?.serviceId
-          : undefined,
-      );
-    const deliveredImages =
-      deploy && compose && !existing && release ? simplifiedReleaseImages(finish, release) : [];
-    for (const [index, image] of (finish.images ?? []).entries()) {
-      if (image.composeArtifactDefinitionId)
-        await checkCompose(
-          image.composeArtifactDefinitionId,
-          end,
-          `finish.images.${index}.composeArtifactDefinitionId`,
-          deliveredImages.includes(image) ? release?.serviceId : undefined,
-        );
-      if (!image.artifactDefinitionId) continue;
-      const field = `finish.images.${index}.artifactDefinitionId`;
-      const artifact = await check(
-        image.artifactDefinitionId,
-        ['DOCKER_IMAGE'],
-        end,
-        field,
-        deliveredImages.includes(image) ? release?.serviceId : undefined,
-      );
-      if (image.name !== artifact.slug)
-        fail(end, field, '镜像登记标识与产物定义不一致，请重新选择');
+      if (definition.kind !== 'DOCKER_IMAGE') {
+        if (output.buildNodeId)
+          fail(end, `${field}.buildNodeId`, '只有 Docker 镜像可以选择构建节点');
+        if (output.pushRegistryId)
+          fail(end, `${field}.pushRegistryId`, '只有 Docker 镜像可以设置推送仓库');
+      } else if (
+        !output.buildNodeId &&
+        !flow.nodes.some(({ type }) => ['SHELL', 'CHECK', 'BUILD'].includes(type))
+      ) {
+        fail(end, `${field}.artifactDefinitionId`, '请添加生成本次镜像的命令或构建节点');
+      }
     }
   }
 

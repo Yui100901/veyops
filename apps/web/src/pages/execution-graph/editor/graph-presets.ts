@@ -25,8 +25,8 @@ export function makeNode(type: GraphNode['type'], model?: GraphCanvas['model']):
     name,
     ...(simple && { model }),
     ...(type === 'START' &&
-      (simple ? { start: { execution: {} } } : { contract: 'PRESET' as const })),
-    ...(simple && type === 'END' && { finish: {} }),
+      (simple ? { start: { execution: {}, artifacts: [] } } : { contract: 'PRESET' as const })),
+    ...(simple && type === 'END' && { finish: { artifacts: [] } }),
     ...(type === 'LOG' && { message: name }),
     ...(operation === 'SHELL' || operation === 'CHECK' ? { shell: { timeout: 180 } } : {}),
     ...(type === 'BUILD' && { build: {} }),

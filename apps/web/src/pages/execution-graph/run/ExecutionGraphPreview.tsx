@@ -18,7 +18,12 @@ import {
 import { projectResourcePath } from '../../projects/project-workspace-route';
 import { graphWorkbenchPath } from '../graph-workbench-context';
 import { serverResourceHref } from '../../infrastructure/server-resource-route';
-import { workspaceRetentionLabels, type SimplifiedPublicPlan } from '../simplified-flow';
+import {
+  simplifiedArtifactSourceLabels,
+  simplifiedArtifactVariable,
+  workspaceRetentionLabels,
+  type SimplifiedPublicPlan,
+} from '../simplified-flow';
 import './execution-graph-preview.css';
 
 interface NodeScope {
@@ -795,6 +800,35 @@ export function SimplifiedPlanDetails({
           </ol>
         </section>
       )}
+      {Boolean(plan.artifactInputs?.length) && (
+        <section>
+          <h4>引用产物</h4>
+          <ul className="execution-plan-list execution-plan-row">
+            {plan.artifactInputs?.map(
+              ({ key, name, kind, source, artifactId, artifactDefinitionId }) => (
+                <li key={key}>
+                  <code>{'$' + simplifiedArtifactVariable(key)}</code>
+                  {' · '}
+                  <a
+                    className="text-link"
+                    href={
+                      '#' +
+                      deliveryPath(project.id, 'artifacts', {
+                        ...(artifactId ? { recordId: artifactId } : { artifactDefinitionId }),
+                        origin,
+                        originQuery,
+                      })
+                    }
+                  >
+                    {name}
+                  </a>
+                  {' · ' + artifactKindLabel(kind) + ' · ' + simplifiedArtifactSourceLabels[source]}
+                </li>
+              ),
+            )}
+          </ul>
+        </section>
+      )}
       {hasWorkspace && (
         <section>
           <h4>执行工作区</h4>
@@ -1000,9 +1034,19 @@ export function SimplifiedPlanDetails({
               本次镜像 Tag <code>{plan.imageTag}</code>
             </span>
           )}
-          {finish.images?.map(({ id, name, reference }) => (
+          {finish.images?.map(({ id, name, reference, push }) => (
             <span key={id}>
               登记镜像 <code>{reference ?? name}</code>
+              {push && (
+                <>
+                  {' · 推送至 '}
+                  <code>
+                    {push.registryUrl}
+                    {' / '}
+                    {push.repository ?? name}
+                  </code>
+                </>
+              )}
             </span>
           ))}
           {finish.requireRelease && (

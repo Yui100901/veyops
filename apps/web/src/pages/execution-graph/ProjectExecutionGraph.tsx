@@ -67,6 +67,7 @@ import { appendFlowTemplate } from './editor/graph-presets';
 import {
   graphResourcePanel,
   graphReturnDelivery,
+  flowArtifactRunFields,
   graphScopeBackHref,
   graphStartReadiness,
   graphWorkbenchPath,
@@ -794,8 +795,7 @@ function Workspace({
           )}
           {graph.draftReviewRequired && (
             <p className="graph-notice" role="status">
-              旧草稿使用了已移除的配置。请核对各入口的发布目标、工作目录、Compose
-              路径和启动命令，再保存草稿。
+              请核对各入口的执行服务器、引用产物、登记项与部署命令，再保存草稿。
             </p>
           )}
           {!canEdit && simplifiedDraft && (
@@ -1002,7 +1002,11 @@ function PublishedRun({
   );
   const readiness = selected && starts.get(selected.id);
   const artifactField =
-    artifactId && selected ? releaseArtifactInput(selected, artifactType) : undefined;
+    artifactId && selected
+      ? focusFieldId?.startsWith('artifact:')
+        ? flowArtifactRunFields(selected).find(({ id }) => id === focusFieldId)
+        : releaseArtifactInput(selected, artifactType)
+      : undefined;
   const invalidArtifact = Boolean(
     artifactId &&
     (!artifactField || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(artifactId)),
@@ -1028,7 +1032,7 @@ function PublishedRun({
   return (
     <>
       {invalidArtifact && (
-        <ErrorBanner error="当前执行流没有唯一可覆盖且类型匹配的部署产物输入，请选择其他发布流程。" />
+        <ErrorBanner error="此版本的执行流没有匹配的产物输入，请从产物详情重新选择执行流。" />
       )}
       {startId && !selected && <ErrorBanner error="当前发布版本中找不到此开始节点。" />}
       {published.retiredAt && <p className="field-note">此版本已停用，可查看节点配置。</p>}
@@ -1636,7 +1640,6 @@ function PublishedNodes({
                     canEdit={false}
                     patch={() => {}}
                     flowNodes={inspectedFlow?.nodes ?? []}
-                    sharedFlows={flowsWithNode.map(({ name }) => name)}
                   />
                 ) : simplified &&
                   simplifiedActions.some(

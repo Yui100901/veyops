@@ -3,6 +3,8 @@ import type { DeploymentSelection } from '../../../models';
 import { graphCanvasNodeModel, isReleaseNode, type GraphNode } from '../execution-graph-definition';
 import type { GraphDocument, GraphField } from '../execution-graph-definition';
 import {
+  simplifiedArtifactParameterKey,
+  simplifiedArtifactRuntimeInputs,
   simplifiedModel,
   simplifiedReleaseKinds,
   simplifiedTarget,
@@ -141,32 +143,55 @@ export interface TriggerFlow {
   useUpstreamArtifact?: boolean;
   requiresHistoryDirectory?: boolean;
   fixedExecutionServerCount?: number;
-  requiredArtifact?: {
+  requiredArtifacts?: {
     field: GraphField;
     serviceId?: string;
     artifactDefinitionId?: string;
     targets?: DeploymentSelection;
     deliveryMethod?: 'FILE' | 'COMPOSE';
-  };
+  }[];
 }
 
-function requiredArtifact(start: GraphNode | undefined, path: GraphNode[]) {
+function requiredArtifacts(
+  start: GraphNode | undefined,
+  path: GraphNode[],
+): NonNullable<TriggerFlow['requiredArtifacts']> {
+  const bindings = new Map(
+    start?.start?.artifacts?.map(({ key, artifactDefinitionId }) => [
+      simplifiedArtifactParameterKey(key),
+      artifactDefinitionId,
+    ]),
+  );
+  const modern = simplifiedArtifactRuntimeInputs(start?.start).map((field) => ({
+    field,
+    artifactDefinitionId: bindings.get(field.id),
+  }));
   const release = start?.start?.release;
-  if (release?.artifactSource !== 'RUN_PARAMETER') return;
+  if (release?.artifactSource !== 'RUN_PARAMETER') return modern;
   const deliveryMethod = path.find(isReleaseNode)?.deploy?.method;
-  return {
-    field: {
-      id: 'artifactId',
-      name: '触发时使用的产物版本',
-      type: 'ARTIFACT' as const,
-      required: true,
-      acceptedArtifactTypes: simplifiedReleaseKinds(deliveryMethod),
+  return [
+    ...modern,
+    {
+      field: {
+        id: 'artifactId',
+        name: '触发时使用的产物版本',
+        type: 'ARTIFACT' as const,
+        required: true,
+        acceptedArtifactTypes: simplifiedReleaseKinds(deliveryMethod),
+      },
+      serviceId: release.serviceId,
+      artifactDefinitionId: release.artifactDefinitionId,
+      targets: simplifiedTarget(start?.start),
+      deliveryMethod,
     },
-    serviceId: release.serviceId,
-    artifactDefinitionId: release.artifactDefinitionId,
-    targets: simplifiedTarget(start?.start),
-    deliveryMethod,
-  };
+  ];
+}
+
+function usesUpstreamArtifact(start?: GraphNode) {
+  return Boolean(
+    start?.start?.release?.useUpstreamArtifact ||
+    start?.start?.artifacts?.some(({ source }) => source === 'UPSTREAM'),
+  );
 }
 
 export function triggerChoice(rule: TriggerConfig): TriggerChoice {
@@ -185,9 +210,9 @@ export function triggerFlows(definition: GraphDocument['draft']): TriggerFlow[] 
         outputs: nodes.find(({ type }) => type === 'END')?.outputs ?? [],
         ...(model === simplifiedModel && {
           sources: start?.start?.sources ?? [],
-          useUpstreamArtifact: start?.start?.release?.useUpstreamArtifact,
+          useUpstreamArtifact: usesUpstreamArtifact(start),
           fixedExecutionServerCount: simplifiedTarget(start?.start)?.serverIds.length ?? 0,
-          requiredArtifact: requiredArtifact(start, nodes),
+          requiredArtifacts: requiredArtifacts(start, nodes),
           requiresHistoryDirectory: simplifiedWorkspaceInput({ id, name, model, nodes, edges: [] })
             ?.required,
         }),
@@ -209,9 +234,9 @@ export function triggerFlows(definition: GraphDocument['draft']): TriggerFlow[] 
         outputs: (endId ? nodes.get(endId)?.outputs : undefined) ?? [],
         ...(model === simplifiedModel && {
           sources: start.start?.sources ?? [],
-          useUpstreamArtifact: start.start?.release?.useUpstreamArtifact,
+          useUpstreamArtifact: usesUpstreamArtifact(start),
           fixedExecutionServerCount: simplifiedTarget(start.start)?.serverIds.length ?? 0,
-          requiredArtifact: requiredArtifact(start, flowNodes),
+          requiredArtifacts: requiredArtifacts(start, flowNodes),
           requiresHistoryDirectory: simplifiedWorkspaceInput({
             id: start.id,
             name: start.name,

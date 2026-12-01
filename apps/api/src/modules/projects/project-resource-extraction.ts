@@ -10,7 +10,7 @@ import { unversionedArtifactRepository } from '../execution-graphs/graph-workspa
 import {
   isSimplifiedCanvasNode,
   simplifiedEnvironmentEntries,
-  simplifiedTriggerArtifactInput,
+  simplifiedTriggerArtifactInputs,
   type HistoricalSimplifiedExecution,
   type HistoricalSimplifiedRelease,
 } from '../execution-graphs/simplified-flow-definition';
@@ -26,6 +26,7 @@ export const projectResourceTypes = [
   'REGISTRY',
   'LEGACY_TARGET',
   'ARTIFACT',
+  'ARTIFACT_DEFINITION',
 ] as const;
 export type ProjectResourceType = (typeof projectResourceTypes)[number];
 export const projectResourceStates = [
@@ -343,6 +344,26 @@ function simplifiedNodeReferences(source: ReferenceSource, node: GraphNode) {
     ...referenceRows(field('start.release.serviceId'), 'SERVICE', config?.release?.serviceId),
     ...selectionReferences(field('start.release.targets'), oldRelease?.targets),
     ...referenceRows(field('start.release.artifactId'), 'ARTIFACT', config?.release?.artifactId),
+    ...(config?.artifacts ?? []).flatMap(({ artifactDefinitionId, artifactId }, index) => [
+      ...referenceRows(
+        field(`start.artifacts.${index}.artifactDefinitionId`),
+        'ARTIFACT_DEFINITION',
+        artifactDefinitionId,
+      ),
+      ...referenceRows(field(`start.artifacts.${index}.artifactId`), 'ARTIFACT', artifactId),
+    ]),
+    ...(node.finish?.artifacts ?? []).flatMap(({ artifactDefinitionId, pushRegistryId }, index) => [
+      ...referenceRows(
+        field(`finish.artifacts.${index}.artifactDefinitionId`),
+        'ARTIFACT_DEFINITION',
+        artifactDefinitionId,
+      ),
+      ...referenceRows(
+        field(`finish.artifacts.${index}.pushRegistryId`),
+        'REGISTRY',
+        pushRegistryId,
+      ),
+    ]),
     ...(node.finish?.images ?? []).flatMap(({ registryId }, index) =>
       referenceRows(field(`finish.images.${index}.registryId`), 'REGISTRY', registryId),
     ),
@@ -410,8 +431,10 @@ export function graphResourceReferences(
 
 function startFields(definition: GraphDefinition | undefined, flowId: string) {
   const flow = definition?.flows?.find(({ id }) => id === flowId);
-  const artifact = simplifiedTriggerArtifactInput(flow);
-  return artifact ? [artifact] : (flow?.nodes.find(({ type }) => type === 'START')?.inputs ?? []);
+  const artifacts = simplifiedTriggerArtifactInputs(flow);
+  return artifacts.length
+    ? artifacts
+    : (flow?.nodes.find(({ type }) => type === 'START')?.inputs ?? []);
 }
 
 export function graphTriggerReferences(
@@ -588,6 +611,37 @@ export function runResourceReferences(
       ...credentialReferences(context, simplified.environment),
       ...referenceRows(context, 'ARTIFACT', inputs.artifactIds),
       ...referenceRows(context, 'ARTIFACT', release.artifactId),
+      ...samples(simplified.artifactInputs).flatMap((item, index) => {
+        const input = objectValue(item);
+        const field = `start.artifacts.${index}`;
+        return [
+          ...referenceRows(
+            { ...context, fieldId: `${field}.artifactDefinitionId` },
+            'ARTIFACT_DEFINITION',
+            input.artifactDefinitionId,
+          ),
+          ...referenceRows(
+            { ...context, fieldId: `${field}.artifactId` },
+            'ARTIFACT',
+            input.artifactId,
+          ),
+          ...referenceRows(
+            { ...context, fieldId: `${field}.sourceServerId` },
+            'SERVER',
+            input.sourceServerId,
+          ),
+        ];
+      }),
+      ...samples(objectValue(simplified.finish).artifacts).flatMap((item, index) =>
+        referenceRows(
+          { ...context, fieldId: `finish.artifacts.${index}.artifactDefinitionId` },
+          'ARTIFACT_DEFINITION',
+          objectValue(item).artifactDefinitionId,
+        ),
+      ),
+      ...samples(simplified.imageOutputs).flatMap((item) =>
+        referenceRows(context, 'REGISTRY', objectValue(objectValue(item).push).registryId),
+      ),
       ...referenceRows(
         { ...context, fieldId: 'workspaceArtifactId' },
         'ARTIFACT',

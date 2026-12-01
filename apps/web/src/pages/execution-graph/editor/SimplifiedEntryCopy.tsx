@@ -1,22 +1,12 @@
 import { useState } from 'react';
-import type { ProjectDetail } from '../../../models';
+import type { GraphCanvas, GraphNode } from '../execution-graph-definition';
 import {
-  effectiveNodeType,
-  isReleaseNode,
-  type GraphCanvas,
-  type GraphNode,
-} from '../execution-graph-definition';
-import {
-  producesWorkspace,
   simplifiedEnvironmentEntries,
   simplifiedEnvironmentPatch,
-  simplifiedSourceDirectory,
   simplifiedTarget,
   type SimplifiedEnvironmentEntry,
-  type SimplifiedRelease,
   type SimplifiedStart,
 } from '../simplified-flow';
-import { pathHighlight } from './execution-graph-draft-impact';
 
 type Change = {
   id: string;
@@ -28,41 +18,19 @@ type Change = {
 export function SimplifiedEntryCopy({
   canvas,
   source,
-  project,
   onChange,
 }: {
   canvas: GraphCanvas;
   source: GraphNode;
-  project: ProjectDetail;
   onChange: (next: GraphCanvas) => void;
 }) {
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState('');
   const start = source.start ?? {};
-  const sourcePath = pathHighlight(canvas, source.id);
-  const mainNodes = canvas.nodes.filter(({ id }) => sourcePath?.nodes.has(id));
-  const releaseAction = mainNodes.find(isReleaseNode);
-  const sharedBuild = mainNodes.find((node) => effectiveNodeType(node) === 'BUILD');
-  if (!releaseAction || !sharedBuild) return null;
-
   const included = (item: Change) => selected[item.id] ?? !item.overwrite;
-  const release = start.release ?? {};
-  const compose = release.compose;
-  function sourceDirectory(repositoryId?: string) {
-    const repo = project.repositories.find(({ id }) => id === repositoryId);
-    return repo && simplifiedSourceDirectory(repo.cloneUrl);
-  }
-  const destinations = canvas.endpoints.flatMap(({ startId, endId }) => {
-    if (startId === source.id) return [];
-    const entry = canvas.nodes.find(({ id }) => id === startId);
-    const end = canvas.nodes.find(({ id }) => id === endId);
-    const path = pathHighlight(canvas, startId)?.nodes;
-    if (!entry || !path) return [];
-    const nodes = canvas.nodes.filter(({ id }) => path.has(id));
-    const builds = path.has(sharedBuild.id) && !nodes.some(isReleaseNode);
-    const deploys = path.has(releaseAction.id) && !nodes.some(producesWorkspace);
-    if (!builds && !deploys) return [];
-
+  const serviceId = start.release?.serviceId;
+  const destinations = canvas.nodes.flatMap((entry) => {
+    if (entry.type !== 'START' || entry.id === source.id) return [];
     const draft = entry.start ?? {};
     const changes: Change[] = [];
     const add = (key: string, title: string, overwrite: boolean, patch: Partial<SimplifiedStart>) =>
@@ -72,22 +40,7 @@ export function SimplifiedEntryCopy({
         overwrite,
         apply: (node) => ({ ...node, start: { ...node.start, ...structuredClone(patch) } }),
       });
-    const addRelease = (
-      key: string,
-      title: string,
-      overwrite: boolean,
-      patch: Partial<SimplifiedRelease>,
-    ) =>
-      changes.push({
-        id: entry.id + ':' + key,
-        title,
-        overwrite,
-        apply: (node) => ({
-          ...node,
-          start: { ...node.start, release: { ...node.start?.release, ...structuredClone(patch) } },
-        }),
-      });
-    if (builds && start.sources?.some(({ repositoryId }) => repositoryId))
+    if (start.sources?.some(({ repositoryId }) => repositoryId))
       add(
         'sources',
         '仓库与版本',
@@ -107,16 +60,14 @@ export function SimplifiedEntryCopy({
         ),
         { execution: targets },
       );
-    if (release.serviceId && release.serviceId !== draft.release?.serviceId)
-      addRelease(
-        'service',
-        draft.release?.artifactId ? '项目服务（清除旧服务的固定产物）' : '项目服务',
-        Boolean(draft.release?.serviceId),
-        {
-          serviceId: release.serviceId,
-          artifactId: undefined,
-        },
-      );
+    if (serviceId && serviceId !== draft.release?.serviceId)
+      add('service', '项目服务', Boolean(draft.release?.serviceId), {
+        release: { serviceId },
+      });
+    if (start.artifacts?.length)
+      add('artifacts', '引用产物与来源', Boolean(draft.artifacts?.length), {
+        artifacts: start.artifacts,
+      });
     const sourceChange = changes.find(({ id }) => id === entry.id + ':sources');
     const receivingSources = sourceChange && included(sourceChange) ? start.sources : draft.sources;
     const destinationEnvironment = simplifiedEnvironmentEntries(draft);
@@ -164,54 +115,7 @@ export function SimplifiedEntryCopy({
         Boolean(destinationEnvironment.length),
         simplifiedEnvironmentPatch(availableEnvironment),
       );
-    const workspaceComposePath = compose?.path.replace(/^\.\//, '');
-    const composeSource = compose?.sourceId
-      ? start.sources?.find(({ id }) => id === compose.sourceId)
-      : start.sources?.find(({ repositoryId }) => {
-          const directory = sourceDirectory(repositoryId);
-          return directory && workspaceComposePath?.startsWith(directory + '/');
-        });
-    const receivingSource = receivingSources?.find(
-      ({ repositoryId }) => repositoryId && repositoryId === composeSource?.repositoryId,
-    );
-    const receivingDirectory = sourceDirectory(receivingSource?.repositoryId);
-    const composePath =
-      !workspaceComposePath || (compose?.sourceId && !receivingDirectory)
-        ? undefined
-        : compose?.sourceId
-          ? `${receivingDirectory}/${workspaceComposePath}`
-          : !composeSource || receivingDirectory
-            ? workspaceComposePath
-            : undefined;
-    const images = end?.finish?.images ?? [];
-    const composeArtifactDefinitionId = release.composeArtifactDefinitionId;
-    if (builds && end && (composePath || composeArtifactDefinitionId)) {
-      const selectedImages = release.imageIds ?? (release.imageId ? [release.imageId] : []);
-      for (const image of images) {
-        if (
-          (images.length !== 1 && !selectedImages.includes(image.id)) ||
-          (composeArtifactDefinitionId
-            ? image.composeArtifactDefinitionId === composeArtifactDefinitionId
-            : image.composePath === composePath)
-        )
-          continue;
-        changes.push({
-          id: end.id + ':compose:' + image.id,
-          title: '构建结束归档 Compose · ' + (image.name || image.id),
-          overwrite: Boolean(image.composePath || image.composeArtifactDefinitionId),
-          apply: (node) => ({
-            ...node,
-            finish: {
-              ...node.finish,
-              images: node.finish?.images?.map((item) =>
-                item.id === image.id ? { ...item, composePath, composeArtifactDefinitionId } : item,
-              ),
-            },
-          }),
-        });
-      }
-    }
-    return changes.length ? [{ entry, end, changes }] : [];
+    return changes.length ? [{ entry, changes }] : [];
   });
   if (!destinations.length) return null;
   return (
@@ -244,8 +148,8 @@ export function SimplifiedEntryCopy({
           disabled={!destinations.some(({ changes }) => changes.some(included))}
           onClick={() => {
             const nodes = canvas.nodes.map((node) =>
-              destinations.reduce((value, { entry, end, changes }) => {
-                if (node.id !== entry.id && node.id !== end?.id) return value;
+              destinations.reduce((value, { entry, changes }) => {
+                if (node.id !== entry.id) return value;
                 return changes.reduce(
                   (next, item) =>
                     included(item) && item.id.startsWith(node.id + ':') ? item.apply(next) : next,

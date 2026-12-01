@@ -21,7 +21,6 @@ import { isGitBranchName } from '../projects/git-ref';
 import { httpCloneUrl } from '../projects/http-clone-url';
 import { redactTaskLog } from '../tasks/task-log.service';
 import type { GraphCanvas, GraphFlow, GraphNode } from './execution-graph-definition';
-import { graphBranchPaths } from './graph-binding-validation';
 import { environmentFilePath } from './graph-environment';
 import {
   GraphCompileError,
@@ -32,6 +31,7 @@ import {
 
 const idFormat = /^[A-Za-z0-9_-]{1,64}$/;
 const variableFormat = /^[a-zA-Z_][a-zA-Z0-9_]{0,127}$/;
+const artifactKeyFormat = /^[A-Z][A-Z0-9_]{0,63}$/;
 const shaFormat = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
 
 export class SimplifiedGitRef {
@@ -107,6 +107,26 @@ export function simplifiedUsesExistingArtifact(release?: SimplifiedRelease) {
   return Boolean(release?.artifactId || release?.useUpstreamArtifact || release?.artifactSource);
 }
 
+const artifactSources = ['CURRENT', 'FIXED', 'UPSTREAM', 'RUN_PARAMETER'] as const;
+export type SimplifiedArtifactSource = (typeof artifactSources)[number];
+
+export class SimplifiedArtifactInput {
+  @Matches(artifactKeyFormat) key!: string;
+  @IsUUID() artifactDefinitionId!: string;
+  @ValidateIf((_o, v) => v !== undefined)
+  @IsIn(artifactSources)
+  source?: SimplifiedArtifactSource;
+  @ValidateIf((_o, v) => v !== undefined) @IsUUID() artifactId?: string;
+}
+
+export function simplifiedArtifactVariable(key: string) {
+  return 'VEYOPS_ARTIFACT_' + key;
+}
+
+export function simplifiedArtifactParameterKey(key: string) {
+  return 'artifact:' + key;
+}
+
 class SimplifiedVariableValue {
   @ValidateIf((_o, v) => v !== undefined) @IsString() @MaxLength(65536) value?: string;
   @ValidateIf((_o, v) => v !== undefined) @IsUUID() credentialId?: string;
@@ -165,6 +185,13 @@ export class SimplifiedStart {
   @ValidateNested()
   @Type(() => SimplifiedRelease)
   release?: SimplifiedRelease;
+  @ValidateIf((_o, v) => v !== undefined)
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsObject({ each: true })
+  @ValidateNested({ each: true })
+  @Type(() => SimplifiedArtifactInput)
+  artifacts?: SimplifiedArtifactInput[];
   @ValidateIf((_o, v) => v !== undefined)
   @IsArray()
   @ArrayMaxSize(40)
@@ -231,10 +258,25 @@ export class SimplifiedFinishImage {
 const workspaceRetentionPolicies = ['ALWAYS_CLEAN', 'KEEP_ON_FAILURE', 'ALWAYS_KEEP'] as const;
 export type WorkspaceRetentionPolicy = (typeof workspaceRetentionPolicies)[number];
 
+export class SimplifiedArtifactOutput {
+  @IsUUID() artifactDefinitionId!: string;
+  @ValidateIf((_o, v) => v !== undefined) @Matches(idFormat) buildNodeId?: string;
+  @ValidateIf((_o, v) => v !== undefined) @IsUUID() pushRegistryId?: string;
+  @ValidateIf((_o, v) => v !== undefined) @IsString() @Length(1, 255) pushRepository?: string;
+}
+
 export class SimplifiedFinish {
   @ValidateIf((_o, v) => v !== undefined)
   @IsIn(workspaceRetentionPolicies)
   workspaceRetention?: WorkspaceRetentionPolicy;
+
+  @ValidateIf((_o, v) => v !== undefined)
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsObject({ each: true })
+  @ValidateNested({ each: true })
+  @Type(() => SimplifiedArtifactOutput)
+  artifacts?: SimplifiedArtifactOutput[];
 
   /** Historical fields accepted so published graphs and unedited drafts remain usable. */
   @ValidateIf((_o, v) => v !== undefined) @IsBoolean() saveWorkspace?: boolean;
@@ -272,6 +314,10 @@ export function simplifiedImageName(value: string) {
     : undefined;
 }
 
+function isImageRepository(value: string) {
+  return value.length <= 255 && value.split('/').every((part) => imageComponent.test(part));
+}
+
 export function simplifiedReleaseImages(
   finish: SimplifiedFinish,
   release: SimplifiedRelease,
@@ -285,16 +331,6 @@ export function simplifiedReleaseImages(
 
 export function simplifiedComposeImageVariable(id: string) {
   return 'VEYOPS_IMAGE_' + id.toUpperCase().replaceAll('-', '_');
-}
-
-function dockerImageName(name: string) {
-  const [first, ...rest] = name.split('/');
-  const hasRegistry = rest.length && (first === 'localhost' || /[.:]/.test(first!));
-  const host = hasRegistry ? (first === 'index.docker.io' ? 'docker.io' : first) : 'docker.io';
-  const path = hasRegistry ? rest : [first, ...rest];
-  return [host, ...(host === 'docker.io' && path.length === 1 ? ['library'] : []), ...path].join(
-    '/',
-  );
 }
 
 export function simplifiedRelativePath(path?: string) {
@@ -480,9 +516,20 @@ export function simplifiedUsesWorkspace(nodes: readonly GraphNode[]) {
   return nodes.some(({ type }) => workspaceActions.has(type));
 }
 
+export function simplifiedArtifactBindings(flow: GraphFlow) {
+  return flow.nodes.find(({ type }) => type === 'START')?.start?.artifacts ?? [];
+}
+
+function usesSimplifiedArtifactDeclarations(nodes: readonly GraphNode[]) {
+  return nodes.some(
+    ({ start, finish }) => start?.artifacts !== undefined || finish?.artifacts !== undefined,
+  );
+}
+
 export function simplifiedWorkspaceInput(flow: GraphFlow): GraphField | undefined {
   if (
     flow.model !== 'FLOW_V2' ||
+    usesSimplifiedArtifactDeclarations(flow.nodes) ||
     flow.nodes.some(({ type }) =>
       ['DEPLOY_ARTIFACT', 'ROLLBACK_ARTIFACT', 'SOURCE_REVIEW'].includes(type),
     ) ||
@@ -529,6 +576,27 @@ export function simplifiedTriggerArtifactInput(flow?: GraphFlow): GraphField | u
     return undefined;
   return { id: 'artifactId', name: '发布产物', type: 'ARTIFACT', required: true };
 }
+
+export function simplifiedTriggerArtifactInputs(flow?: GraphFlow): GraphField[] {
+  if (flow?.model !== 'FLOW_V2') return [];
+  const legacy = simplifiedTriggerArtifactInput(flow);
+  return [
+    ...(legacy ? [legacy] : []),
+    ...simplifiedArtifactBindings(flow).flatMap(({ key, source }) =>
+      source === 'RUN_PARAMETER'
+        ? [
+            {
+              id: simplifiedArtifactParameterKey(key),
+              name: '产物版本 · ' + key,
+              type: 'ARTIFACT' as const,
+              required: true,
+            },
+          ]
+        : [],
+    ),
+  ];
+}
+
 const simpleActions = new Set([
   'START',
   'END',
@@ -536,11 +604,7 @@ const simpleActions = new Set([
   'SHELL',
   'CHECK',
   'BUILD',
-  'DEPLOY_ARTIFACT',
-  'ROLLBACK_ARTIFACT',
-  'APPROVAL',
   'SOURCE_REVIEW',
-  'HEALTH_CHECK',
   'LOG',
   'DELAY',
   'CONDITION',
@@ -549,11 +613,96 @@ const simpleActions = new Set([
   'JOIN',
 ]);
 
+export function assertSimplifiedCommandContract(flow: GraphFlow, nodes = flow.nodes) {
+  const start = nodes.find(({ type }) => type === 'START')!;
+  const end = nodes.find(({ type }) => type === 'END')!;
+  const issueAtStart = (field: string, message: string) =>
+    nodeIssue(start, field, message, flow.id);
+  const issueAtEnd = (field: string, message: string) => nodeIssue(end, field, message, flow.id);
+  const { release } = start.start ?? {};
+  const finish = end.finish ?? {};
+  for (const [field, value] of Object.entries(release ?? {})) {
+    if (field !== 'serviceId' && value !== undefined)
+      issueAtStart(`start.release.${field}`, '在「引用产物」设置来源，发布仅关联项目服务');
+  }
+  if (release && !release.serviceId)
+    issueAtStart('start.release.serviceId', '请选择发布的项目服务');
+  for (const field of [
+    'saveWorkspace',
+    'workspaceDefinitionId',
+    'pathArtifactDefinitionIds',
+    'images',
+    'requireRelease',
+  ] as const) {
+    if (finish[field] !== undefined)
+      issueAtEnd(`finish.${field}`, '请使用工作区保留策略、统一的产物登记和命令执行结果');
+  }
+  const managed = nodes.find(({ type }) =>
+    ['DEPLOY_ARTIFACT', 'ROLLBACK_ARTIFACT', 'APPROVAL', 'HEALTH_CHECK'].includes(type),
+  );
+  if (managed)
+    nodeIssue(managed, 'operation', '请移除旧受管发布节点，使用命令节点设置部署和检查', flow.id);
+}
+
+function validateArtifactDeclarations(flow: GraphFlow, ordered: GraphNode[]) {
+  assertSimplifiedCommandContract(flow, ordered);
+  const start = ordered[0]!;
+  const end = ordered.at(-1)!;
+  const issueAtStart = (field: string, message: string) =>
+    nodeIssue(start, field, message, flow.id);
+  const issueAtEnd = (field: string, message: string) => nodeIssue(end, field, message, flow.id);
+  const artifacts = start.start?.artifacts ?? [];
+  const finish = end.finish ?? {};
+  const workspace = simplifiedUsesWorkspace(ordered);
+  const keys = new Set<string>();
+  for (const [index, { key, source = 'CURRENT', artifactId }] of artifacts.entries()) {
+    const field = `start.artifacts.${index}`;
+    if (!artifactKeyFormat.test(key) || keys.has(key))
+      issueAtStart(
+        `${field}.key`,
+        '产物变量标识须以大写字母开头，可包含大写字母、数字和下划线，且不可重复',
+      );
+    keys.add(key);
+    if (source === 'CURRENT' && !workspace)
+      issueAtStart(`${field}.source`, '引用本次产物需要执行工作区动作');
+    if ((source === 'FIXED') !== Boolean(artifactId))
+      issueAtStart(
+        `${field}.artifactId`,
+        source === 'FIXED' ? '请选择固定的产物版本' : '只有固定版本来源可设置产物版本',
+      );
+  }
+
+  const definitions = new Set<string>();
+  for (const [index, artifact] of (finish.artifacts ?? []).entries()) {
+    const field = `finish.artifacts.${index}`;
+    if (!workspace) issueAtEnd(`${field}.artifactDefinitionId`, '登记本次产物需要执行工作区动作');
+    if (definitions.has(artifact.artifactDefinitionId))
+      issueAtEnd(`${field}.artifactDefinitionId`, '同一产物只需登记一次');
+    definitions.add(artifact.artifactDefinitionId);
+    if (
+      artifact.buildNodeId &&
+      !ordered.some(
+        (node) =>
+          node.id === artifact.buildNodeId && node.type === 'BUILD' && node.build?.dockerfilePath,
+      )
+    )
+      issueAtEnd(`${field}.buildNodeId`, '请选择此流中产生该镜像的 Dockerfile 构建节点');
+    if (
+      artifact.pushRepository !== undefined &&
+      (!artifact.pushRegistryId || !isImageRepository(artifact.pushRepository))
+    )
+      issueAtEnd(
+        `${field}.pushRepository`,
+        '请选择镜像仓库并填写不含地址、标签和 Digest 的仓库路径',
+      );
+  }
+}
+
 export function validateSimplifiedFlow(flow: GraphFlow, ordered: GraphNode[]) {
   const start = ordered[0]!;
-  const finish = ordered.at(-1)!;
   const config = start.start ?? {};
   const report = (id: string, message: string) => nodeIssue(start, id, message, flow.id);
+  validateArtifactDeclarations(flow, ordered);
   const sources = config.sources ?? [];
   const sourceIds = new Set<string>();
   for (const source of sources) {
@@ -565,8 +714,7 @@ export function validateSimplifiedFlow(flow: GraphFlow, ordered: GraphNode[]) {
       report('start.sources.' + source.id + '.ref', '请选择有效的分支、标签或完整提交 SHA');
   }
   const checkouts = ordered.filter(({ type }) => type === 'CHECKOUT');
-  if (checkouts.length && !sources.length && !simplifiedWorkspaceInput(flow)?.required)
-    report('start.sources', '请配置代码拉取使用的项目仓库');
+  if (checkouts.length && !sources.length) report('start.sources', '请配置代码拉取使用的项目仓库');
   if (checkouts.length > 1)
     nodeIssue(
       checkouts[1]!,
@@ -605,208 +753,13 @@ export function validateSimplifiedFlow(flow: GraphFlow, ordered: GraphNode[]) {
     }
   }
 
-  const deploys = ordered.filter(
-    ({ type }) => type === 'DEPLOY_ARTIFACT' || type === 'ROLLBACK_ARTIFACT',
-  );
-  const existingArtifact = simplifiedUsesExistingArtifact(config.release);
-  const activeFinish = simplifiedEffectiveFinish(ordered, finish.finish ?? {}, existingArtifact);
-  if (deploys.length > 1)
-    nodeIssue(deploys[1]!, 'operation', '一条流程配置一个受管发布动作', flow.id);
-  if (!deploys.length) {
-    for (const [field, value] of Object.entries(config.release ?? {})) {
-      if (field !== 'serviceId' && value)
-        report('start.release.' + field, '本流没有受管发布动作，请清除该发布配置');
-    }
-  }
-  if (deploys.length) {
-    const release = config.release;
-    if (deploys[0]!.type === 'ROLLBACK_ARTIFACT' && !release?.artifactId)
-      report('start.release.artifactId', '按产物回滚需要在开始节点指定曾成功发布的实例');
-    if (!release?.serviceId) report('start.release.serviceId', '请选择发布的项目服务');
-    if (
-      release?.artifactSource === 'RUN_PARAMETER' &&
-      (release.artifactId ||
-        release.useUpstreamArtifact ||
-        release.imageId ||
-        release.imageIds?.length)
-    )
-      report('start.release.artifactSource', '运行时选择产物不能与其他产物来源同时设置');
-    if (release?.useUpstreamArtifact && release.artifactId)
-      report('start.release.artifactId', '请在固定历史产物与接收上游产物之间选择一种来源');
-    if (release?.upstreamArtifactName && !release.useUpstreamArtifact)
-      report('start.release.upstreamArtifactName', '选择接收上游产物后才可指定登记名称');
-    if (release?.artifactDefinitionId && release.upstreamArtifactName)
-      report('start.release.artifactDefinitionId', '请选择一项上游产物定义');
-    if (release?.artifactDefinitionId && !existingArtifact && !release.allowArtifactOverride)
-      report('start.release.artifactDefinitionId', '产物定义用于选择已有产物或接收上游产物');
-    if (release?.upstreamArtifactName && !simplifiedImageName(release.upstreamArtifactName))
-      report('start.release.upstreamArtifactName', '请填写有效的上游产物登记名称');
-    if (release?.imageId && release.imageIds?.length)
-      report('start.release.imageIds', '请选择一组本次发布镜像');
-    const compose = deploys[0]!.deploy?.method === 'COMPOSE';
-    if (release?.pathArtifactDefinitionId && (compose || existingArtifact))
-      report('start.release.pathArtifactDefinitionId', '请选择本次构建生成的文件或目录产物');
-    if (
-      release?.pathArtifactDefinitionId &&
-      !activeFinish.pathArtifactDefinitionIds?.includes(release.pathArtifactDefinitionId)
-    )
-      report('start.release.pathArtifactDefinitionId', '请先在结束节点登记要发布的产物');
-    if (release?.composeArtifactDefinitionId && (!compose || existingArtifact || release.compose))
-      report(
-        'start.release.composeArtifactDefinitionId',
-        '请选择本次构建使用的一个 Compose 文件来源',
-      );
-    if (compose && release?.composeArtifactDefinitionId && !simplifiedUsesWorkspace(ordered))
-      report('start.release.composeArtifactDefinitionId', 'Compose 文件产物需要本次执行目录');
-    if (!compose) {
-      if (release?.imageId || release?.imageIds?.length)
-        report('start.release.imageIds', '文件发布无需选择本次镜像');
-    }
-  }
   if (config.execution?.serverId && config.execution.serverIds)
     report('start.execution.serverId', '请使用一组固定执行服务器');
   if (config.execution?.serverIds?.length === 0)
     report('start.execution.serverId', '请至少选择一台固定执行服务器');
-  if (activeFinish.requireRelease && !deploys.length)
-    nodeIssue(finish, 'finish.requireRelease', '核对发布结果需要受管发布动作', flow.id);
-  if (activeFinish.workspaceDefinitionId && !simplifiedUsesWorkspace(ordered))
-    nodeIssue(finish, 'finish.workspaceDefinitionId', '登记目录需要本次执行目录', flow.id);
-  if (activeFinish.pathArtifactDefinitionIds?.length && !simplifiedUsesWorkspace(ordered))
-    nodeIssue(finish, 'finish.pathArtifactDefinitionIds', '登记产物需要本次执行目录', flow.id);
-  if (
-    activeFinish.workspaceDefinitionId &&
-    activeFinish.pathArtifactDefinitionIds?.includes(activeFinish.workspaceDefinitionId)
-  )
-    nodeIssue(finish, 'finish.pathArtifactDefinitionIds', '同一产物只需登记一次', flow.id);
-
-  const dockerBuilds = ordered.filter(
-    (node) => node.type === 'BUILD' && node.build?.dockerfilePath,
-  );
-  const imageIds = new Set<string>();
-  const imageNames = new Set<string>();
-  const images = activeFinish.images ?? [];
-  for (const [index, image] of images.entries()) {
-    const field = 'finish.images.' + index;
-    const name = simplifiedImageName(image.name);
-    const canonical = name && dockerImageName(name);
-    if (!canonical || imageNames.has(canonical))
-      nodeIssue(
-        finish,
-        field + (image.artifactDefinitionId || !image.name ? '.artifactDefinitionId' : '.name'),
-        '镜像名称无效或重复，请填写唯一的 Docker 仓库名称',
-        flow.id,
-      );
-    if (imageIds.has(image.id)) nodeIssue(finish, field + '.id', '镜像登记项标识重复', flow.id);
-    if (
-      image.composeArtifactDefinitionId &&
-      (image.composePath || !simplifiedUsesWorkspace(ordered))
-    )
-      nodeIssue(
-        finish,
-        field + '.composeArtifactDefinitionId',
-        '请选择本次执行目录中的一个 Compose 文件来源',
-        flow.id,
-      );
-    if (image.composePath) {
-      safeRelative(finish, field + '.composePath', image.composePath, flow.id);
-      if (!/\.ya?ml$/i.test(image.composePath) || !simplifiedUsesWorkspace(ordered))
-        nodeIssue(
-          finish,
-          field + '.composePath',
-          '请选择本次工作区内的 Compose YAML 文件',
-          flow.id,
-        );
-    }
-    if (image.source === 'BUILT_IN') {
-      const producer = image.buildNodeId
-        ? dockerBuilds.find(({ id }) => id === image.buildNodeId)
-        : dockerBuilds.length === 1
-          ? dockerBuilds[0]
-          : undefined;
-      if (!producer)
-        nodeIssue(
-          finish,
-          field + '.buildNodeId',
-          '请选择本流中产生该镜像的 Dockerfile 构建节点',
-          flow.id,
-        );
-    } else if (image.buildNodeId) {
-      nodeIssue(finish, field + '.buildNodeId', '只有内置 Dockerfile 镜像关联构建节点', flow.id);
-    }
-    if (
-      image.source === 'WORKSPACE' &&
-      !ordered.some(({ type }) => ['BUILD', 'SHELL', 'CHECK'].includes(type))
-    )
-      nodeIssue(finish, field + '.source', '请添加生成本次镜像的命令动作', flow.id);
-    if (image.source === 'REGISTRY') {
-      if (!image.registryId) nodeIssue(finish, field + '.registryId', '请选择镜像仓库', flow.id);
-      if (!/^[a-z0-9][a-z0-9._:/-]*@sha256:[a-f0-9]{64}$/.test(image.reference ?? ''))
-        nodeIssue(
-          finish,
-          field + '.reference',
-          '请填写含固定 Digest 的完整 Registry 引用',
-          flow.id,
-        );
-    } else if (image.registryId || image.reference) {
-      nodeIssue(finish, field + '.source', '本次构建镜像由登记名称和运行 Tag 生成引用', flow.id);
-    }
-    imageIds.add(image.id);
-    imageNames.add(canonical);
-  }
-  const ancestors = new Map<string, Set<string>>();
   for (const node of ordered) {
     if (!simpleActions.has(node.type))
       nodeIssue(node, 'operation', '当前简化流程尚未支持此动作', flow.id);
-    if (
-      ['DEPLOY_ARTIFACT', 'ROLLBACK_ARTIFACT'].includes(node.type) &&
-      node.deploy?.method === 'COMPOSE'
-    ) {
-      const compose = config.release?.compose;
-      const selection = simplifiedReleaseImages(activeFinish, config.release ?? {});
-      if (!existingArtifact && !selection.length) {
-        if (images.length) report('start.release.imageIds', '请选择本次要发布的镜像登记项');
-        nodeIssue(finish, 'finish.images', '从本次构建发布时请登记镜像', flow.id);
-      }
-      if (
-        selection.length > 1 &&
-        (selection.some(({ source }) => source === 'REGISTRY') ||
-          new Set(selection.map(({ id }) => simplifiedComposeImageVariable(id))).size !==
-            selection.length)
-      )
-        report(
-          'start.release.imageIds',
-          '多镜像发布需选择本机镜像，登记标识转换后的 Compose 变量必须唯一',
-        );
-      const linkedCompose = selection[0]?.composeArtifactDefinitionId;
-      const sharedCompose =
-        linkedCompose &&
-        selection.every(
-          ({ composeArtifactDefinitionId }) => composeArtifactDefinitionId === linkedCompose,
-        );
-      if (
-        !existingArtifact &&
-        !compose &&
-        !config.release?.composeArtifactDefinitionId &&
-        !sharedCompose &&
-        (selection.length !== 1 || !selection[0]?.composePath)
-      )
-        report(
-          'start.release.composeArtifactDefinitionId',
-          '从本次构建发布时请选择 Compose 文件产物',
-        );
-      if (compose) {
-        safeRelative(start, 'start.release.compose.path', compose.path, flow.id);
-        if (!/\.ya?ml$/i.test(compose.path))
-          report('start.release.compose.path', '请选择 YAML 文件');
-        if (compose.sourceId && !sources.some(({ id }) => id === compose.sourceId))
-          report('start.release.compose.sourceId', '请选择此流开始节点中的源码');
-        if (existingArtifact && !compose.sourceId)
-          report(
-            'start.release.compose.sourceId',
-            '历史发布请选择固定提交中的 Compose 文件，或沿用产物内的文件',
-          );
-      }
-    }
     const parameter =
       node.condition?.parameterKey ?? node.branch?.parameterKey ?? node.switch?.parameterKey;
     if (parameter && !declaredVariables.get(parameter))
@@ -823,88 +776,7 @@ export function validateSimplifiedFlow(flow: GraphFlow, ordered: GraphNode[]) {
       safeRelative(node, 'shell.directory', node.shell?.directory, flow.id);
       if (!node.shell?.command?.trim()) nodeIssue(node, 'shell.command', '请填写执行命令', flow.id);
     }
-    if (node.type === 'HEALTH_CHECK' && !node.healthCheck?.command?.trim())
-      nodeIssue(node, 'healthCheck.command', '请填写健康检查命令', flow.id);
-    const parents = new Set<string>();
-    for (const { from } of flow.edges.filter(({ to }) => to === node.id)) {
-      parents.add(from);
-      for (const ancestor of ancestors.get(from) ?? []) parents.add(ancestor);
-    }
-    ancestors.set(node.id, parents);
-  }
-  const release = deploys[0];
-  for (const node of ordered) {
-    if ((node.type === 'APPROVAL' || node.type === 'HEALTH_CHECK') && !release)
-      nodeIssue(node, 'operation', '此动作需要同一流程中的受管发布', flow.id);
-    if (node.type === 'APPROVAL' && release && !ancestors.get(release.id)?.has(node.id))
-      nodeIssue(node, 'operation', '请将审批连在发布之前', flow.id);
-    if (node.type === 'HEALTH_CHECK' && release && !ancestors.get(node.id)?.has(release.id))
-      nodeIssue(node, 'operation', '请将健康检查连在发布之后', flow.id);
     if (node.type === 'SOURCE_REVIEW' && !sources.length)
       nodeIssue(node, 'operation', '源码审核需要开始节点的仓库', flow.id);
-  }
-  if (
-    activeFinish.requireRelease === 'HEALTHY' &&
-    !ordered.some(({ type }) => type === 'HEALTH_CHECK')
-  )
-    nodeIssue(finish, 'finish.requireRelease', '请在发布后添加健康检查', flow.id);
-  if (!release) return;
-  const probes = ordered.filter(({ type }) => type === 'HEALTH_CHECK');
-  const approvals = ordered.filter(({ type }) => type === 'APPROVAL');
-  for (const path of graphBranchPaths(flow, ordered)) {
-    if (!path.active.has(release.id)) {
-      if (activeFinish.requireRelease)
-        nodeIssue(
-          finish,
-          'finish.requireRelease',
-          '要求核对发布结果时，每条分支均须执行受管发布',
-          flow.id,
-        );
-      continue;
-    }
-    if (release.type === 'ROLLBACK_ARTIFACT' && !approvals.some(({ id }) => path.active.has(id)))
-      nodeIssue(release, 'operation', '每条回滚分支都须先完成人工审批', flow.id);
-    if (activeFinish.requireRelease === 'HEALTHY' && !probes.some(({ id }) => path.active.has(id)))
-      nodeIssue(
-        finish,
-        'finish.requireRelease',
-        '要求健康时，每条发布分支均须执行健康检查',
-        flow.id,
-      );
-    if (existingArtifact) continue;
-    const happensBefore = new Map<string, Set<string>>();
-    for (const node of ordered) {
-      const direct = path.edges.filter(({ to }) => to === node.id).map(({ from }) => from);
-      happensBefore.set(
-        node.id,
-        new Set(direct.flatMap((from) => [from, ...(happensBefore.get(from) ?? [])])),
-      );
-    }
-    const stage = approvals.find(({ id }) => path.active.has(id)) ?? release;
-    const before = happensBefore.get(stage.id)!;
-    const compose = release.deploy?.method === 'COMPOSE';
-    const releaseImages = compose ? simplifiedReleaseImages(activeFinish, config.release!) : [];
-    if (
-      releaseImages.some(
-        (image) =>
-          image.source === 'BUILT_IN' && !before.has(image.buildNodeId ?? dockerBuilds[0]!.id),
-      )
-    )
-      report(
-        'start.release.imageIds',
-        '所选镜像的 Dockerfile 构建须在每条发布路径上的审批与部署之前执行',
-      );
-    const writers = ordered.filter(
-      ({ id, type }) => workspaceActions.has(type) && path.active.has(id),
-    );
-    if (
-      !writers.some(({ id }) => before.has(id)) &&
-      (!compose || releaseImages[0]?.source !== 'REGISTRY' || !config.release?.compose?.sourceId)
-    )
-      report('start.release.artifactId', '请选择历史产物，或在固化交付内容前添加工作区动作');
-    for (const node of writers) {
-      if (!before.has(node.id) && !happensBefore.get(node.id)?.has(stage.id))
-        nodeIssue(node, 'operation', '请用连线明确此动作与固化交付内容的先后关系', flow.id);
-    }
   }
 }

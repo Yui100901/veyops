@@ -155,6 +155,7 @@ import { normalizeRelativePath } from '../pipelines/pipeline.validation';
 import {
   flowImageTag,
   flowImageTagVariable,
+  publicFlowArtifacts,
   publicWorkspaceSource,
   SimplifiedFlowRunService,
   type SimplifiedRunPlan,
@@ -163,6 +164,7 @@ import {
   shouldCleanWorkspace,
 } from './simplified-flow-run.service';
 import {
+  assertSimplifiedCommandContract,
   fixedFlowServerIds,
   simplifiedEffectiveFinish,
   simplifiedUsesWorkspace,
@@ -295,6 +297,12 @@ function parallelBuildDirectory(node?: GraphNode) {
   if (node?.type !== 'BUILD') return undefined;
   const directory = normalizeRelativePath(node.build?.repoPath || '.');
   return directory === '.' ? undefined : directory;
+}
+
+function simplifiedBuildDirectory(plan: SimplifiedRunPlan, node?: GraphNode) {
+  return plan.artifactInputs?.some((input) => input.source !== 'CURRENT')
+    ? undefined
+    : parallelBuildDirectory(node);
 }
 
 function separateBuildDirectories(first?: string, second?: string) {
@@ -599,6 +607,7 @@ export class GraphRunnerService implements OnModuleInit {
     const flow = this.flow(definition, id);
     if (definition.canvas?.model !== 'FLOW_V2' || flow.model !== 'FLOW_V2')
       throw new ConflictException('此执行流使用旧版编排，请发布简化执行链（FLOW_V2）后运行');
+    assertSimplifiedCommandContract(flow);
     return flow;
   }
 
@@ -1605,6 +1614,9 @@ export class GraphRunnerService implements OnModuleInit {
             ...(target ? [target.id] : []),
             ...(release?.serverIds ?? []),
             ...(plan.workspaceSource?.serverId ? [plan.workspaceSource.serverId] : []),
+            ...(plan.artifactInputs ?? []).flatMap(({ sourceServerId }) =>
+              sourceServerId ? [sourceServerId] : [],
+            ),
           ]),
         ],
         repositoryIds: [
@@ -1790,6 +1802,7 @@ export class GraphRunnerService implements OnModuleInit {
           : undefined,
         finish: plan.finish,
         pathArtifacts: plan.pathArtifacts,
+        artifactInputs: publicFlowArtifacts(plan),
         imageTagVariable: plan.finish.images?.some(({ source }) => source !== 'REGISTRY')
           ? flowImageTagVariable
           : undefined,
@@ -3519,6 +3532,7 @@ export class GraphRunnerService implements OnModuleInit {
       const referenced = [
         simplified.release?.artifactId,
         simplified.workspaceSource?.artifactId,
+        ...(simplified.artifactInputs ?? []).map(({ artifactId }) => artifactId),
       ].filter((id): id is string => Boolean(id));
       if (referenced.length) await lockAvailableArtifacts(tx, referenced);
       await this.simplifiedRuns!.confirm(tx, simplified, projectId);
@@ -4375,7 +4389,7 @@ export class GraphRunnerService implements OnModuleInit {
                   ? 'HEALTH'
                   : undefined;
           if (stage) {
-            const directory = stage === 'ACTION' ? parallelBuildDirectory(node) : undefined;
+            const directory = stage === 'ACTION' ? simplifiedBuildDirectory(plan, node) : undefined;
             if (rows.some((entry) => entry.status === 'NEEDS_ATTENTION')) {
               await this.terminalNode(
                 tx,
@@ -5322,7 +5336,8 @@ export class GraphRunnerService implements OnModuleInit {
             throw new ConflictException('运行工作区服务不可用');
           const link = (tx: Transaction<Database>, id: string) =>
             this.linkTask(tx, state.run, node, id, undefined, {
-              buildDirectory: stage === 'ACTION' ? parallelBuildDirectory(action) : undefined,
+              buildDirectory:
+                stage === 'ACTION' ? simplifiedBuildDirectory(delivery, action) : undefined,
             });
           if (stage === 'RELEASE')
             await this.simplifiedRuns.deploy(state.run, node, delivery, link);
@@ -5967,6 +5982,7 @@ export class GraphRunnerService implements OnModuleInit {
                   : undefined
             : undefined,
         pathArtifacts: simplified.pathArtifacts,
+        artifactInputs: publicFlowArtifacts(simplified),
         artifacts: snapshots.map((artifact) => ({
           id: artifact.id,
           artifactDefinitionId: artifact.artifact_definition_id,

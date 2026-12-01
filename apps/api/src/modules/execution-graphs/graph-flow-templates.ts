@@ -36,35 +36,36 @@ const simplifiedTemplates = [
     name: '最小构建并部署',
     description: '适合首次交付，也可以单独构建或部署已有产物。',
     build: ['CHECKOUT', 'BUILD'],
-    release: ['DEPLOY_ARTIFACT'],
-    requireRelease: 'ACTIVATED',
+    release: ['DEPLOY_COMMAND'],
   },
   {
     id: 'COMPLETE_CI_CD',
     name: '较完整的构建并部署',
-    description: '构建前检查与测试，发布前审批，部署后检查健康状态。',
+    description: '构建前检查与测试，使用命令部署并检查服务健康。',
     build: ['CHECKOUT', 'CHECK', 'BUILD'],
-    release: ['APPROVAL', 'DEPLOY_ARTIFACT', 'HEALTH_CHECK'],
-    requireRelease: 'HEALTHY',
+    release: ['DEPLOY_COMMAND', 'HEALTH_COMMAND'],
   },
 ] as const;
 
 type SimplifiedTemplate = (typeof simplifiedTemplates)[number];
 type TemplateId = (typeof legacyTemplates)[number]['id'] | SimplifiedTemplate['id'];
-type TemplateOperation =
+type LegacyTemplateOperation = (typeof legacyTemplates)[number]['operations'][number];
+type SimplifiedTemplateOperation =
   SimplifiedTemplate['build'][number] | SimplifiedTemplate['release'][number];
 
-const labels: Record<TemplateOperation, string> = {
+const labels: Record<LegacyTemplateOperation | SimplifiedTemplateOperation, string> = {
   CHECKOUT: '代码拉取',
   CHECK: '检查与测试',
   BUILD: '构建',
   APPROVAL: '发布审批',
   DEPLOY_ARTIFACT: '部署',
   HEALTH_CHECK: '发布健康检查',
+  DEPLOY_COMMAND: '部署命令',
+  HEALTH_COMMAND: '发布健康检查',
 };
 
 const entryNames = { delivery: '构建并部署', build: '仅构建', release: '仅部署' };
-const endNames = { build: '构建结束', release: '发布结束' };
+const endNames = { build: '构建结束', release: '发布结束', deployOnly: '部署结束' };
 
 export const simplifiedFlowTemplates = simplifiedTemplates.map((template) => {
   const build = template.build.map((operation) => labels[operation]);
@@ -78,9 +79,9 @@ export const simplifiedFlowTemplates = simplifiedTemplates.map((template) => {
     entries: [
       { name: entryNames.delivery, steps },
       { name: entryNames.build, steps: [entryNames.build, ...build, endNames.build] },
-      { name: entryNames.release, steps: [entryNames.release, ...release, endNames.release] },
+      { name: entryNames.release, steps: [entryNames.release, ...release, endNames.deployOnly] },
     ],
-    artifactTypes: ['DIRECTORY', 'DOCKER_IMAGE'] as const,
+    artifactTypes: graphArtifactTypes,
   };
 });
 
@@ -89,7 +90,6 @@ export class ExpandGraphTemplateDto {
   @Allow() artifactType?: GraphArtifactType;
   @Allow() model?: 'FLOW_V2';
   @ValidateIf((_dto, value) => value !== undefined) @IsUUID() artifactDefinitionId?: string;
-  @ValidateIf((_dto, value) => value !== undefined) @IsUUID() composeArtifactDefinitionId?: string;
 }
 
 function invalidTemplateField(path: keyof ExpandGraphTemplateDto, message: string): never {
@@ -117,17 +117,16 @@ export function expandGraphTemplate(
   templateId: TemplateId,
   artifactType: GraphArtifactType = 'DIRECTORY',
   model?: 'FLOW_V2',
-  artifact?: { id: string; slug: string },
-  composeArtifactDefinitionId?: string,
+  artifact?: { id: string },
 ): { canvas: GraphCanvas; startId: string } {
   if (model !== undefined && model !== 'FLOW_V2')
     invalidTemplateField('model', '请选择有效的执行流定义');
   if (model === 'FLOW_V2') {
     const template = simplifiedTemplates.find(({ id }) => id === templateId);
     if (!template) invalidTemplateField('templateId', '请选择有效的流程模板');
-    if (artifactType !== 'DIRECTORY' && artifactType !== 'DOCKER_IMAGE')
-      invalidTemplateField('artifactType', '请选择目录或 Docker 镜像');
-    return expandSimplifiedTemplate(template, artifactType, artifact, composeArtifactDefinitionId);
+    if (!graphArtifactTypes.includes(artifactType))
+      invalidTemplateField('artifactType', '请选择文件、目录或 Docker 镜像');
+    return expandSimplifiedTemplate(template, artifactType, artifact);
   }
   const template = legacyTemplates.find(({ id }) => id === templateId);
   if (!template) invalidTemplateField('templateId', '请选择有效的流程模板');
@@ -150,8 +149,8 @@ export function expandGraphTemplate(
     type: 'END',
     outputs: endOutputs,
   };
-  const byOperation = new Map<TemplateOperation, GraphNode>(
-    template.operations.map((operation): [TemplateOperation, GraphNode] => [
+  const byOperation = new Map<LegacyTemplateOperation, GraphNode>(
+    template.operations.map((operation): [LegacyTemplateOperation, GraphNode] => [
       operation,
       { id: `node-${randomUUID()}`, name: labels[operation], type: 'FUNCTION', operation },
     ]),
@@ -278,9 +277,8 @@ export function expandGraphTemplate(
 
 function expandSimplifiedTemplate(
   template: SimplifiedTemplate,
-  artifactType: 'DIRECTORY' | 'DOCKER_IMAGE',
-  artifact?: { id: string; slug: string },
-  composeArtifactDefinitionId?: string,
+  artifactType: GraphArtifactType,
+  artifact?: { id: string },
 ): { canvas: GraphCanvas; startId: string } {
   const image = artifactType === 'DOCKER_IMAGE';
   const column = (index: number) => 48 + index * 220;
@@ -293,12 +291,13 @@ function expandSimplifiedTemplate(
   });
   const buildInput = (): NonNullable<GraphNode['start']> => ({
     sources: [{ id: 'source' }],
+    artifacts: [],
   });
   const end = (
     name: string,
     x: number,
     y: number,
-    requireRelease?: SimplifiedTemplate['requireRelease'],
+    artifacts: NonNullable<GraphNode['finish']>['artifacts'] = [],
   ): GraphNode => ({
     id: `end-${randomUUID()}`,
     name,
@@ -306,87 +305,61 @@ function expandSimplifiedTemplate(
     position: { x, y },
     finish: {
       workspaceRetention: 'KEEP_ON_FAILURE',
-      ...(!image && artifact && { pathArtifactDefinitionIds: [artifact.id] }),
-      ...(image && {
-        images: [
-          {
-            id: 'app',
-            name: artifact?.slug ?? 'app',
-            ...(artifact && { artifactDefinitionId: artifact.id }),
-            ...(composeArtifactDefinitionId && { composeArtifactDefinitionId }),
-            source: 'BUILT_IN',
-          },
-        ],
-      }),
-      ...(requireRelease && { requireRelease }),
+      artifacts,
     },
   });
-  const action = (operation: TemplateOperation, index: number): GraphNode => ({
+  const action = (step: SimplifiedTemplateOperation, index: number): GraphNode => ({
     id: `node-${randomUUID()}`,
-    name: labels[operation],
+    name: labels[step],
     type: 'FUNCTION',
-    operation,
+    operation: step === 'DEPLOY_COMMAND' || step === 'HEALTH_COMMAND' ? 'SHELL' : step,
     position: { x: column(index + 1), y: 148 },
-    ...(operation === 'CHECK' && { shell: { timeout: 180 } }),
-    ...(operation === 'BUILD' && image && { build: { dockerfilePath: 'Dockerfile' } }),
-    ...(operation === 'DEPLOY_ARTIFACT' && { deploy: { method: image ? 'COMPOSE' : 'FILE' } }),
-    ...(operation === 'HEALTH_CHECK' && {
-      healthCheck: { timeoutSeconds: 30, requireHealthy: true },
-    }),
+    ...(step === 'CHECK' && { shell: { timeout: 180 } }),
+    ...(step === 'BUILD' && image && { build: { dockerfilePath: 'Dockerfile' } }),
+    ...(step === 'DEPLOY_COMMAND' && { shell: {} }),
+    ...(step === 'HEALTH_COMMAND' && { shell: { timeout: 30 } }),
   });
   const operations = [...template.build, ...template.release].map(action);
   const firstRelease = template.build.length;
+  const buildNode = operations[firstRelease - 1]!;
+  const registered = artifact
+    ? [{ artifactDefinitionId: artifact.id, ...(image && { buildNodeId: buildNode.id }) }]
+    : [];
+  const artifactInputs = (source: 'CURRENT' | 'RUN_PARAMETER') =>
+    artifact
+      ? [{ key: image ? 'IMAGE' : 'PACKAGE', artifactDefinitionId: artifact.id, source }]
+      : [];
   const deliveryStart = start(
     entryNames.delivery,
-    {
-      ...buildInput(),
-      release: image
-        ? {
-            ...(composeArtifactDefinitionId
-              ? { composeArtifactDefinitionId }
-              : { compose: { path: 'compose.yaml' } }),
-            imageId: 'app',
-          }
-        : artifact
-          ? { pathArtifactDefinitionId: artifact.id }
-          : {},
-    },
+    { ...buildInput(), artifacts: artifactInputs('CURRENT') },
     column(0),
     148,
   );
   const buildStart = start(entryNames.build, buildInput(), column(0), 292);
   const releaseStart = start(
     entryNames.release,
-    {
-      release: {
-        artifactSource: 'RUN_PARAMETER',
-        ...(artifact && { artifactDefinitionId: artifact.id }),
-      },
-    },
+    { artifacts: artifactInputs('RUN_PARAMETER') },
     column(firstRelease),
     12,
   );
-  const releaseEnd = end(
-    endNames.release,
-    column(operations.length + 1),
-    148,
-    template.requireRelease,
-  );
-  const buildEnd = end(endNames.build, column(firstRelease + 1), 292);
-  const mainRoute = [deliveryStart, ...operations, releaseEnd];
+  const deliveryEnd = end(endNames.release, column(operations.length + 1), 148, registered);
+  const buildEnd = end(endNames.build, column(firstRelease + 1), 292, registered);
+  const releaseEnd = end(endNames.deployOnly, column(operations.length + 1), 12);
+  const mainRoute = [deliveryStart, ...operations, deliveryEnd];
   return {
     startId: deliveryStart.id,
     canvas: {
       model: 'FLOW_V2',
-      nodes: [...mainRoute, buildStart, buildEnd, releaseStart],
+      nodes: [...mainRoute, buildStart, buildEnd, releaseStart, releaseEnd],
       edges: [
         ...mainRoute.slice(1).map(({ id }, index) => ({ from: mainRoute[index]!.id, to: id })),
         { from: buildStart.id, to: operations[0]!.id },
         { from: operations[firstRelease - 1]!.id, to: buildEnd.id },
         { from: releaseStart.id, to: operations[firstRelease]!.id },
+        { from: operations.at(-1)!.id, to: releaseEnd.id },
       ],
       endpoints: [
-        { startId: deliveryStart.id, endId: releaseEnd.id },
+        { startId: deliveryStart.id, endId: deliveryEnd.id },
         { startId: buildStart.id, endId: buildEnd.id },
         { startId: releaseStart.id, endId: releaseEnd.id },
       ],

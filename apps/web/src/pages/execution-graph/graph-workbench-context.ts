@@ -10,6 +10,8 @@ import type {
 } from './execution-graph-definition';
 import type { DeliveryScope, DeliveryTab } from '../delivery/delivery-route';
 import {
+  simplifiedArtifactParameterKey,
+  simplifiedArtifactRuntimeInputs,
   simplifiedModel,
   simplifiedReleaseInput,
   simplifiedWorkspaceInput,
@@ -79,6 +81,21 @@ export function executionFlowTaskPath(projectId: string, runId: string, node?: s
 
 export function releaseArtifactInput(flow: GraphFlow, artifactType?: GraphArtifactType) {
   if (flow.model === simplifiedModel) return simplifiedReleaseInput(flow, artifactType);
+}
+
+export function flowArtifactRunFields(flow: GraphFlow, artifactDefinitionId?: string) {
+  if (flow.model !== simplifiedModel) return [];
+  const start = flow.nodes.find(({ type }) => type === 'START')?.start;
+  const fields = simplifiedArtifactRuntimeInputs(start);
+  if (!artifactDefinitionId) return fields;
+  const matching = new Set(
+    start?.artifacts?.flatMap((artifact) =>
+      artifact.artifactDefinitionId === artifactDefinitionId
+        ? [simplifiedArtifactParameterKey(artifact.key)]
+        : [],
+    ),
+  );
+  return fields.filter(({ id }) => matching.has(id));
 }
 
 export function graphStartHref(
@@ -327,7 +344,12 @@ export function graphStartReadiness(
       });
     }
     const artifact = simplifiedReleaseInput(flow);
-    if (artifact?.required && !inputs?.[artifact.id]) missingFields.push(artifact);
+    for (const field of [
+      ...simplifiedArtifactRuntimeInputs(start.start),
+      ...(artifact ? [artifact] : []),
+    ]) {
+      if (field.required && !inputs?.[field.id]) missingFields.push(field);
+    }
   }
   for (const field of start?.inputs ?? []) {
     const { id, name, type } = field;

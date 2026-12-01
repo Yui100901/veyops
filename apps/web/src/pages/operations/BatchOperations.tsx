@@ -31,6 +31,8 @@ import { pathHighlight } from '../execution-graph/editor/execution-graph-draft-i
 import { ExecutionPlan, type Preview } from '../execution-graph/run/ExecutionGraphPreview';
 import { WorkspaceHistoryInput } from '../execution-graph/run/WorkspaceHistoryInput';
 import {
+  simplifiedArtifactParameterKey,
+  simplifiedArtifactRuntimeInputs,
   simplifiedReleaseInput,
   simplifiedWorkspaceInput,
 } from '../execution-graph/simplified-flow';
@@ -266,8 +268,24 @@ function CommandTaskPage({
     version?.projectId ? `/projects/${version.projectId}/delivery-context` : null,
   );
   const releaseField = flow && simplifiedReleaseInput(flow);
+  const runtimeArtifacts = simplifiedArtifactRuntimeInputs(execution);
+  const artifactDefinitions = new Map(
+    execution?.artifacts?.map(({ key, artifactDefinitionId }) => [
+      simplifiedArtifactParameterKey(key),
+      artifactDefinitionId,
+    ]),
+  );
+  const requiresUpstreamArtifacts = execution?.artifacts?.some(
+    ({ source }) => source === 'UPSTREAM',
+  );
   const workspaceField = flow && simplifiedWorkspaceInput(flow);
   const [artifact, setArtifact] = useState<{ versionId: string; value?: string }>();
+  const [artifactParameters, setArtifactParameters] = useState<{
+    versionId: string;
+    values: Record<string, string>;
+  }>();
+  const selectedArtifactParameters =
+    artifactParameters?.versionId === version?.id ? (artifactParameters?.values ?? {}) : {};
   const [history, setHistory] = useState<{ versionId: string; value?: string }>();
   const selectedArtifact =
     artifact?.versionId === version?.id ? artifact?.value : releaseField?.defaultValue;
@@ -282,6 +300,8 @@ function CommandTaskPage({
     hasTargets(targetsSelection) &&
     (planId
       ? Boolean(version) &&
+        !requiresUpstreamArtifacts &&
+        runtimeArtifacts.every(({ id }) => Boolean(selectedArtifactParameters[id])) &&
         (!releaseField?.required || !!selectedArtifact) &&
         (!useHistory || !!selectedWorkspace)
       : Boolean(command.trim()));
@@ -315,6 +335,7 @@ function CommandTaskPage({
             idempotencyKey: graphKey('ops'),
             parameters: {
               ...operationParameters(new FormData(event.currentTarget), version.parameters ?? []),
+              ...selectedArtifactParameters,
               ...(releaseField &&
                 typeof selectedArtifact === 'string' && { artifactId: selectedArtifact }),
               ...(useHistory && selectedWorkspace && { workspaceArtifactId: selectedWorkspace }),
@@ -509,6 +530,31 @@ function CommandTaskPage({
                     artifactInstancesOnly
                   />
                 )}
+                {requiresUpstreamArtifacts && (
+                  <p className="field-note">此执行流使用上游产物，需要通过上游触发器启动。</p>
+                )}
+                {project.data &&
+                  version &&
+                  runtimeArtifacts.map((field) => (
+                    <div className="graph-fields" key={field.id}>
+                      <strong>{field.name}</strong>
+                      <GraphFieldValue
+                        project={project.data!}
+                        field={field}
+                        value={selectedArtifactParameters[field.id]}
+                        scope={{ artifactDefinitionId: artifactDefinitions.get(field.id) }}
+                        disabled={!editing}
+                        checkRequired
+                        artifactInstancesOnly
+                        change={(value) => {
+                          const values = { ...selectedArtifactParameters };
+                          if (typeof value === 'string') values[field.id] = value;
+                          else delete values[field.id];
+                          setArtifactParameters({ versionId: version.id, values });
+                        }}
+                      />
+                    </div>
+                  ))}
                 {project.data && workspaceField && version && (
                   <>
                     {!workspaceField.required && (

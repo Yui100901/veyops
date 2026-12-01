@@ -591,6 +591,86 @@ export class FlowWorkspaceService {
     }
   }
 
+  async stageArtifactInput(
+    workspace: FlowWorkspace,
+    target: SshTarget,
+    input: { key: string; fingerprint: string; fileName?: string },
+    context: TaskExecutionContext,
+    transfer: (archive: string) => Promise<{
+      checksum: string;
+      sizeBytes: number;
+      mode: 'LOCAL' | 'DIRECT' | 'RELAY';
+    }>,
+  ) {
+    const { key, fileName, fingerprint } = input;
+    if (
+      !/^[A-Z][A-Z0-9_]{0,63}$/.test(key) ||
+      !/^[a-f0-9]{64}$/.test(fingerprint) ||
+      (fileName !== undefined &&
+        (!fileName ||
+          ['.', '..'].includes(fileName) ||
+          posix.basename(fileName) !== fileName ||
+          /[\x00-\x1f\x7f]/.test(fileName)))
+    )
+      throw new ConflictException('产物输入的名称或摘要无效');
+    const control = remoteWorkspaceControl(workspace.path, workspace.runId);
+    const slot = control + '/input-' + key;
+    const staging = control + '/stage-' + randomUUID();
+    const archive = staging + '/artifact.tar.gz';
+    const payloadSuffix = '/payload' + (fileName ? '/' + fileName : '');
+    const payload = slot + payloadSuffix;
+    const validateSlot = [
+      `test "$(realpath -e -- ${q(slot)})" = ${q(slot)}`,
+      `test -f ${q(slot + '/receipt')} && test ! -L ${q(slot + '/receipt')} || exit 1`,
+      `test "$(cat -- ${q(slot + '/receipt')})" = ${q(fingerprint)}`,
+      `test "$(realpath -e -- ${q(payload)})" = ${q(payload)}`,
+      `test ${fileName ? '-f' : '-d'} ${q(payload)}`,
+    ].join('\n');
+    const ready = await this.requireRemote(
+      workspace,
+      target,
+      [
+        'umask 077',
+        `if test -e ${q(slot)} || test -L ${q(slot)}; then`,
+        validateSlot,
+        "  printf 'ready\\n'",
+        'else',
+        `  mkdir -- ${q(staging)}`,
+        'fi',
+      ].join('\n'),
+      { timeout: 30, signal: context.signal },
+    );
+    if (ready.stdout?.trim() === 'ready') return payload;
+    try {
+      const { checksum, sizeBytes, mode } = await transfer(archive);
+      const command = [
+        'set -euo pipefail',
+        'umask 077',
+        linuxArtifactDigest,
+        `[[ "$(artifact_digest FILE ${q(archive)})" == ${q(checksum + ':' + sizeBytes)} ]]`,
+        `mkdir -- ${q(staging + '/payload')}`,
+        `tar -xzf ${q(archive)} --no-same-owner --no-same-permissions -C ${q(staging + '/payload')}`,
+        `test "$(realpath -e -- ${q(staging + payloadSuffix)})" = ${q(staging + payloadSuffix)}`,
+        `test ${fileName ? '-f' : '-d'} ${q(staging + payloadSuffix)}`,
+        `rm -- ${q(archive)}`,
+        `printf '%s\\n' ${q(fingerprint)} > ${q(staging + '/receipt')}`,
+        `mv -T -- ${q(staging)} ${q(slot)}`,
+        validateSlot,
+      ].join('\n');
+      await this.requireRemote(workspace, target, `bash -c ${q(command)}`, {
+        timeout: 300,
+        signal: context.signal,
+      });
+      const route = { LOCAL: '同服务器', DIRECT: '服务器直传', RELAY: '平台中转' }[mode];
+      context.log(`产物输入 ${key} 已就绪（${route}）。\n`, target.id);
+      return payload;
+    } finally {
+      await this.requireRemote(workspace, target, `rm -rf -- ${q(staging)}`, {
+        timeout: 30,
+      }).catch(() => undefined);
+    }
+  }
+
   async command(workspace: FlowWorkspace, options: FlowCommand, context: TaskExecutionContext) {
     await this.open(workspace.runId, workspace.placement, context.signal, workspace.path);
     const directory = normalizeRelativePath(options.directory || '.');

@@ -22,6 +22,7 @@ const resourceLabels: Record<ProjectResourceType, string> = {
   REGISTRY: '镜像仓库',
   LEGACY_TARGET: '部署目标',
   ARTIFACT: '产物',
+  ARTIFACT_DEFINITION: '产物定义',
 };
 
 export class ResourceReferenceConflict extends ConflictException {
@@ -162,6 +163,13 @@ async function availableIds(
       return db.selectFrom('registries').select('id').where('id', 'in', ids).execute();
     case 'LEGACY_TARGET':
       return db.selectFrom('deployment_targets').select('id').where('id', 'in', ids).execute();
+    case 'ARTIFACT_DEFINITION':
+      return db
+        .selectFrom('project_artifact_definitions')
+        .select('id')
+        .where('project_id', '=', projectId)
+        .where('id', 'in', ids)
+        .execute();
     case 'ARTIFACT':
       return db
         .selectFrom('artifacts')

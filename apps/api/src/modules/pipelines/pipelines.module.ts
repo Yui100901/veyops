@@ -39,6 +39,7 @@ import {
     PipelineExecutor,
     BuildsService,
     ArtifactsService,
+    ArtifactDefinitionsService,
     ArtifactPhysicalService,
     DeploymentsService,
     ReleaseRequestsService,

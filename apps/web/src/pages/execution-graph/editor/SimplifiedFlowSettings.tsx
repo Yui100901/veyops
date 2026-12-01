@@ -1,26 +1,18 @@
 import { Plus, Trash2 } from 'lucide-react';
-import { useId, useState } from 'react';
+import { EditableCombobox } from '../../../EditableCombobox';
 import { useResource } from '../../../api';
 import { Field } from '../../../components';
 import type { ProjectDetail, ProjectExecutionSettings } from '../../../models';
 import { BatchTargetPicker, useBatchTargetResources } from '../../operations/CompactTargetPicker';
-import {
-  ArtifactDefinitionPicker,
-  artifactDefinitionLabel,
-  useProjectArtifactDefinitions,
-} from '../../projects/delivery/ArtifactDefinitionPicker';
-import { effectiveNodeType, graphKey, isReleaseNode } from '../execution-graph-definition';
+import { effectiveNodeType, graphKey } from '../execution-graph-definition';
 import type { GraphField, GraphNode } from '../execution-graph-definition';
 import {
   isSimplifiedAction,
   producesWorkspace,
-  simplifiedComposeImageVariable,
   simplifiedEnvironmentEntries,
   simplifiedEnvironmentPatch,
   simplifiedNodeGroups,
   simplifiedNodeLabel,
-  simplifiedPathArtifactIds,
-  simplifiedReleaseKinds,
   simplifiedSourceDirectory,
   simplifiedTarget,
   simplifiedWorkspaceRetention,
@@ -34,8 +26,7 @@ import {
 } from '../simplified-flow';
 import { GraphFieldValue, referenceId } from './ExecutionGraphFields';
 import { SimplifiedEnvironmentSettings } from './SimplifiedEnvironmentSettings';
-import { SimplifiedImageSettings } from './SimplifiedImageSettings';
-import { SimplifiedPathArtifactSettings } from './SimplifiedPathArtifactSettings';
+import { SimplifiedArtifactInputs, SimplifiedArtifactOutputs } from './SimplifiedArtifactSettings';
 
 type NodeSettings = {
   node: GraphNode;
@@ -129,39 +120,10 @@ export function SimplifiedStartSettings({
   const legacyExecution = !canEdit
     ? (start.execution as { location?: string; groupId?: string } | undefined)
     : undefined;
-  const release = start.release ?? {};
-  const releaseAction = flowNodes.find(isReleaseNode);
-  const rollback = releaseAction && effectiveNodeType(releaseAction) === 'ROLLBACK_ARTIFACT';
+  const serviceId = start.release?.serviceId;
+  const legacyRelease = Object.keys(start.release ?? {}).some((field) => field !== 'serviceId');
   const producesFiles = flowNodes.some(producesWorkspace);
   const hasCheckout = flowNodes.some((item) => effectiveNodeType(item) === 'CHECKOUT');
-  const [sourceChoice, setSourceChoice] = useState<'FIXED'>();
-  const artifactMode =
-    rollback || release.artifactId
-      ? 'FIXED'
-      : release.useUpstreamArtifact
-        ? 'UPSTREAM'
-        : release.artifactSource === 'RUN_PARAMETER'
-          ? 'RUN_PARAMETER'
-          : (sourceChoice ?? (producesFiles ? 'CURRENT' : 'FIXED'));
-  const staleRelease =
-    !releaseAction &&
-    Object.entries(release).some(([field, value]) => field !== 'serviceId' && value);
-  const savesArtifact = flowNodes.some(
-    (item) =>
-      ['CHECKOUT', 'BUILD', 'CHECK', 'SHELL'].includes(effectiveNodeType(item)) ||
-      item.finish?.images?.length,
-  );
-  const composeRelease = releaseAction?.deploy?.method === 'COMPOSE';
-  const finish = flowNodes.find(({ type }) => type === 'END')?.finish;
-  const pathArtifactIds = simplifiedPathArtifactIds(finish);
-  const images = finish?.images ?? [];
-  const historical = artifactMode !== 'CURRENT';
-  const imageDefinitions = useProjectArtifactDefinitions(
-    project.id,
-    !!composeRelease &&
-      !historical &&
-      images.some(({ artifactDefinitionId }) => artifactDefinitionId),
-  );
   const targets = useBatchTargetResources(fixedExecution);
   const runtime = useResource<ProjectExecutionSettings>(
     producesFiles && project.id ? '/projects/' + project.id + '/execution-settings' : null,
@@ -182,44 +144,10 @@ export function SimplifiedStartSettings({
               : entry,
           ),
         )),
-      ...(release.compose?.sourceId &&
-        !next.some(({ id }) => id === release.compose?.sourceId) && {
-          release: { ...release, compose: undefined },
-        }),
     });
   }
   function sourceChange(id: string, config: Partial<SimplifiedSource>) {
     updateSources(sources.map((source) => (source.id === id ? { ...source, ...config } : source)));
-  }
-  function changeRelease(next: Partial<typeof release>) {
-    patchStart({ release: { ...release, ...next } });
-  }
-  function changeArtifactMode(value: string) {
-    const [mode, override] = value.split(':');
-    const allowArtifactOverride = override === 'override' ? true : undefined;
-    if (mode === artifactMode) {
-      changeRelease({
-        allowArtifactOverride,
-        ...(mode === 'CURRENT' && !allowArtifactOverride && { artifactDefinitionId: undefined }),
-      });
-      return;
-    }
-    setSourceChoice(mode === 'FIXED' ? 'FIXED' : undefined);
-    changeRelease({
-      artifactSource: mode === 'RUN_PARAMETER' ? 'RUN_PARAMETER' : undefined,
-      artifactId: undefined,
-      useUpstreamArtifact: mode === 'UPSTREAM' || undefined,
-      upstreamArtifactName: undefined,
-      allowArtifactOverride,
-      ...(mode === 'CURRENT' && !allowArtifactOverride && { artifactDefinitionId: undefined }),
-      ...(mode !== 'CURRENT' && {
-        imageId: undefined,
-        imageIds: undefined,
-        pathArtifactDefinitionId: undefined,
-        composeArtifactDefinitionId: undefined,
-        ...(!release.compose?.sourceId && { compose: undefined }),
-      }),
-    });
   }
   function control(
     id: string,
@@ -247,13 +175,6 @@ export function SimplifiedStartSettings({
     (runtime.data?.effective.targetWorkspaceRoot ?? '~/.veyops/workspace').replace(/\/+$/, '') +
     '/' +
     project.slug;
-  const imageIds =
-    release.imageIds ??
-    (release.imageId ? [release.imageId] : images.length === 1 ? [images[0]!.id] : []);
-  function changeImage(id: string, selected: boolean) {
-    const ids = selected ? [...imageIds, id] : imageIds.filter((value) => value !== id);
-    changeRelease({ imageId: undefined, imageIds: ids.length ? ids : undefined });
-  }
   return (
     <>
       <div
@@ -314,8 +235,8 @@ export function SimplifiedStartSettings({
           data-graph-node-field="start.sources"
         >
           <legend>源码</legend>
-          {hasCheckout && !sources.length && !releaseAction && (
-            <p className="field-note">未配置源码时，手动运行需选择同项目的历史目录。</p>
+          {hasCheckout && !sources.length && (
+            <p className="field-note">添加要拉取的项目仓库和版本。</p>
           )}
           {sources.map((source, index) => {
             const sourcePath = 'start.sources.' + source.id + '.';
@@ -400,307 +321,40 @@ export function SimplifiedStartSettings({
           )}
         </fieldset>
       )}
-      {staleRelease && (
-        <div className="graph-field-card" data-graph-node-field="start.release">
-          <p className="field-note">
-            这条执行流已没有受管发布动作。请清除发布专用配置后再发布执行图。
-          </p>
+      {project.id &&
+        (project.services.length > 0 || serviceId) &&
+        control('start.release.serviceId', '关联项目服务（可选）', 'SERVICE', serviceId, (value) =>
+          patchStart({ release: value ? { serviceId: String(value) } : undefined }),
+        )}
+      {legacyRelease && (
+        <div className="graph-field-card graph-fields" data-graph-node-field="start.release">
+          <p className="field-note">此节点包含旧的发布配置。请在引用产物中设置各个产物来源。</p>
           {canEdit && (
-            <button
-              type="button"
-              className="button secondary small"
-              onClick={() =>
-                patchStart({
-                  release: release.serviceId ? { serviceId: release.serviceId } : undefined,
-                })
-              }
-            >
-              清除发布配置
-            </button>
+            <div>
+              <button
+                type="button"
+                className="button secondary small"
+                onClick={() =>
+                  patchStart({
+                    release: serviceId ? { serviceId } : undefined,
+                    artifacts: start.artifacts ?? [],
+                  })
+                }
+              >
+                清除旧发布配置
+              </button>
+            </div>
           )}
         </div>
       )}
-      {!releaseAction &&
-        (savesArtifact || release.serviceId) &&
-        control(
-          'start.release.serviceId',
-          '构建关联服务（可选）',
-          'SERVICE',
-          release.serviceId,
-          (value) => changeRelease({ serviceId: value as string | undefined }),
-        )}
-      {releaseAction && (
-        <fieldset className="graph-fields" data-graph-node-field="start.release">
-          <legend>发布设置</legend>
-          {control('start.release.serviceId', '项目服务', 'SERVICE', release.serviceId, (value) =>
-            changeRelease({ serviceId: value as string | undefined, artifactId: undefined }),
-          )}
-          {!canEdit &&
-            'contentPath' in release &&
-            typeof release.contentPath === 'string' &&
-            release.contentPath !== '.' && (
-              <p className="field-note graph-workspace-path">
-                此发布版本使用子路径 · <code>{release.contentPath}</code>
-              </p>
-            )}
-          {!composeRelease &&
-            !historical &&
-            (pathArtifactIds.length > 0 || release.pathArtifactDefinitionId) && (
-              <ArtifactDefinitionPicker
-                project={project}
-                label="本次发布的文件或目录"
-                fieldId="start.release.pathArtifactDefinitionId"
-                kinds={['FILE', 'DIRECTORY']}
-                availableIds={pathArtifactIds}
-                serviceId={release.serviceId}
-                value={release.pathArtifactDefinitionId}
-                disabled={!canEdit}
-                placeholder="使用本次工作区的临时副本"
-                onChange={(definition) =>
-                  changeRelease({ pathArtifactDefinitionId: definition?.id })
-                }
-              />
-            )}
-          {!composeRelease &&
-            !historical &&
-            !pathArtifactIds.length &&
-            !release.pathArtifactDefinitionId && (
-              <p className="field-note">
-                本次发布使用工作区的临时副本。可在结束节点登记要归档的文件和目录。
-              </p>
-            )}
-          {composeRelease && (
-            <div className="form-grid" data-graph-node-field="start.release.compose">
-              {!historical && (
-                <fieldset
-                  className="graph-fields graph-compose-images"
-                  data-graph-node-field="start.release.imageIds"
-                >
-                  <legend>本次发布镜像</legend>
-                  {!images.length && <p className="field-note">请在结束节点添加镜像登记项。</p>}
-                  {images.map(({ id, name, artifactDefinitionId }) => {
-                    const definition = imageDefinitions.data?.find(
-                      ({ id }) => id === artifactDefinitionId,
-                    );
-                    return (
-                      <div className="graph-compose-image" key={id}>
-                        <Check
-                          label={
-                            definition ? artifactDefinitionLabel(definition) : name || '未命名镜像'
-                          }
-                          value={imageIds.includes(id)}
-                          canEdit={canEdit && images.length > 1}
-                          change={(selected) => changeImage(id, selected)}
-                        />
-                        {imageIds.includes(id) && (
-                          <code className="field-note">
-                            {'${' +
-                              (imageIds.length > 1
-                                ? simplifiedComposeImageVariable(id)
-                                : 'VEYOPS_IMAGE') +
-                              '}'}
-                          </code>
-                        )}
-                      </div>
-                    );
-                  })}
-                  {imageIds.some((id) => !images.some((image) => image.id === id)) && (
-                    <button
-                      type="button"
-                      className="button secondary small"
-                      disabled={!canEdit}
-                      onClick={() => {
-                        const available = imageIds.filter((id) =>
-                          images.some((image) => image.id === id),
-                        );
-                        changeRelease({
-                          imageId: undefined,
-                          imageIds: available.length ? available : undefined,
-                        });
-                      }}
-                    >
-                      移除失效的镜像登记项
-                    </button>
-                  )}
-                </fieldset>
-              )}
-              {!historical && (
-                <ArtifactDefinitionPicker
-                  project={project}
-                  label="Compose 文件产物"
-                  fieldId="start.release.composeArtifactDefinitionId"
-                  kinds={['FILE']}
-                  composeOnly
-                  serviceId={release.serviceId}
-                  value={release.composeArtifactDefinitionId}
-                  canCreate={canEdit}
-                  disabled={!canEdit}
-                  placeholder="使用镜像登记项关联的 Compose 文件"
-                  onChange={(definition) =>
-                    changeRelease({
-                      composeArtifactDefinitionId: definition?.id,
-                      ...(definition && { compose: undefined }),
-                    })
-                  }
-                />
-              )}
-              {historical && !release.compose && (
-                <p className="field-note">发布时使用所选镜像版本关联的 Compose 文件。</p>
-              )}
-              {release.compose && (
-                <Field label="现有 Compose 配置来源">
-                  <select
-                    data-graph-node-field="start.release.compose.sourceId"
-                    disabled={!canEdit}
-                    value={release.compose ? (release.compose.sourceId ?? '__workspace__') : ''}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      changeRelease({
-                        compose: value
-                          ? {
-                              sourceId: value === '__workspace__' ? undefined : value,
-                              path: release.compose?.path ?? '',
-                            }
-                          : undefined,
-                      });
-                    }}
-                  >
-                    <option value="">
-                      {historical ? '沿用随产物保存的配置' : '请选择 Compose 配置来源'}
-                    </option>
-                    <option value="__workspace__" disabled={historical}>
-                      本次工作区
-                    </option>
-                    {sources.map((source, index) => (
-                      <option key={source.id} value={source.id}>
-                        {project.repositories.find(({ id }) => id === source.repositoryId)?.name ??
-                          '源码 ' + (index + 1)}
-                        {' · 固定提交'}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-              )}
-              {release.compose && (
-                <SimplifiedText
-                  id="start.release.compose.path"
-                  label={
-                    release.compose.sourceId
-                      ? '仓库内 Compose 相对路径'
-                      : '工作区内 Compose 相对路径'
-                  }
-                  value={release.compose.path}
-                  placeholder="compose.yaml"
-                  canEdit={canEdit}
-                  change={(path) =>
-                    changeRelease({ compose: { ...release.compose, path: path ?? '' } })
-                  }
-                />
-              )}
-            </div>
-          )}
-          <details className="graph-field-card" open={historical ? true : undefined}>
-            <summary>交付产物来源</summary>
-            <div className="graph-fields" data-graph-node-field="start.release.artifactId">
-              <Field label="产物来源">
-                <select
-                  value={
-                    artifactMode !== 'RUN_PARAMETER' && release.allowArtifactOverride
-                      ? artifactMode + ':override'
-                      : artifactMode
-                  }
-                  data-graph-node-field="start.release.artifactSource"
-                  disabled={!canEdit}
-                  onChange={(event) => changeArtifactMode(event.target.value)}
-                >
-                  <optgroup label="启动时可选">
-                    {!rollback && <option value="RUN_PARAMETER">启动时选择产物版本</option>}
-                    {!rollback && producesFiles && (
-                      <option value="CURRENT:override">默认本次构建，启动时可更换</option>
-                    )}
-                    <option value="FIXED:override">默认指定产物，启动时可更换</option>
-                    {!rollback && (
-                      <option value="UPSTREAM:override">自动用上游产物，手动启动时选择</option>
-                    )}
-                  </optgroup>
-                  <optgroup label="按配置取用">
-                    {!rollback && producesFiles && <option value="CURRENT">本次构建产物</option>}
-                    <option value="FIXED">固定已有产物</option>
-                    {!rollback && <option value="UPSTREAM">上游成功运行的产物</option>}
-                  </optgroup>
-                </select>
-              </Field>
-              {(historical || release.allowArtifactOverride) && (
-                <ArtifactDefinitionPicker
-                  project={project}
-                  label="交付产物"
-                  fieldId="start.release.artifactDefinitionId"
-                  kinds={simplifiedReleaseKinds(releaseAction.deploy?.method)}
-                  serviceId={release.serviceId}
-                  value={release.artifactDefinitionId}
-                  canCreate={canEdit}
-                  disabled={!canEdit}
-                  placeholder={
-                    artifactMode === 'RUN_PARAMETER' ? '启动时选择产物' : '选择已定义的产物'
-                  }
-                  onChange={(definition) =>
-                    changeRelease({
-                      artifactDefinitionId: definition?.id,
-                      artifactId: undefined,
-                      upstreamArtifactName: undefined,
-                    })
-                  }
-                />
-              )}
-              {artifactMode === 'RUN_PARAMETER' && (
-                <p className="field-note">启动时先选择产物，即可查看可用的版本。</p>
-              )}
-              {release.useUpstreamArtifact &&
-                !release.artifactDefinitionId &&
-                release.upstreamArtifactName && (
-                  <SimplifiedText
-                    id="start.release.upstreamArtifactName"
-                    label="上游产物登记标识"
-                    value={release.upstreamArtifactName}
-                    hint="使用当前发布配置中的登记标识。也可从上方选择产物。"
-                    canEdit={canEdit}
-                    change={(upstreamArtifactName) => changeRelease({ upstreamArtifactName })}
-                  />
-                )}
-              {artifactMode === 'FIXED' && (
-                <GraphFieldValue
-                  project={project}
-                  field={{
-                    id: 'artifactId',
-                    name: rollback ? '曾成功发布的产物实例' : '已登记产物实例',
-                    type: 'ARTIFACT',
-                    required: true,
-                    acceptedArtifactTypes: simplifiedReleaseKinds(releaseAction?.deploy?.method),
-                  }}
-                  value={release.artifactId}
-                  change={(value) =>
-                    changeRelease({
-                      artifactId: value as string | undefined,
-                      artifactSource: undefined,
-                      useUpstreamArtifact: undefined,
-                      ...(typeof value === 'string' &&
-                        !release.compose?.sourceId && { compose: undefined }),
-                      ...(typeof value === 'string' && { imageId: undefined, imageIds: undefined }),
-                    })
-                  }
-                  disabled={!canEdit}
-                  artifactInstancesOnly
-                  scope={{
-                    serviceId: release.serviceId,
-                    artifactDefinitionId: release.artifactDefinitionId,
-                    deliveryMethod: releaseAction?.deploy?.method,
-                    targets: selectedTargets,
-                  }}
-                />
-              )}
-            </div>
-          </details>
-        </fieldset>
+      {project.id && (
+        <SimplifiedArtifactInputs
+          entries={start.artifacts ?? []}
+          project={project}
+          serviceId={serviceId}
+          canEdit={canEdit}
+          change={(artifacts) => patchStart({ artifacts })}
+        />
       )}
       <SimplifiedEnvironmentSettings
         entries={environmentEntries}
@@ -719,28 +373,17 @@ export function SimplifiedEndSettings({
   canEdit,
   patch,
   flowNodes,
-  hasReleaseOnAllFlows = flowNodes.some(isReleaseNode),
-  sharedFlows = [],
-}: NodeSettings & {
-  flowNodes: GraphNode[];
-  hasReleaseOnAllFlows?: boolean;
-  sharedFlows?: string[];
-}) {
+}: NodeSettings & { flowNodes: GraphNode[] }) {
   const finish = node.finish ?? {};
   const workspaceRetention = simplifiedWorkspaceRetention(finish);
-  const pathArtifactIds = simplifiedPathArtifactIds(finish);
-  const hasWorkspace = flowNodes.some(producesWorkspace);
-  const change = (next: Partial<SimplifiedFinish>) =>
-    patch({
-      finish: {
-        ...finish,
-        workspaceRetention,
-        ...(pathArtifactIds.length > 0 && { pathArtifactDefinitionIds: pathArtifactIds }),
-        ...next,
-        saveWorkspace: undefined,
-        workspaceDefinitionId: undefined,
-      },
-    });
+  const legacyFinish = [
+    'saveWorkspace',
+    'workspaceDefinitionId',
+    'pathArtifactDefinitionIds',
+    'images',
+    'requireRelease',
+  ].some((field) => Object.hasOwn(finish, field));
+  const change = (next: Partial<SimplifiedFinish>) => patch({ finish: { ...finish, ...next } });
   return (
     <fieldset className="graph-fields" data-graph-node-field="finish">
       <legend>交付结果</legend>
@@ -760,60 +403,35 @@ export function SimplifiedEndSettings({
           ))}
         </select>
       </Field>
-      {hasWorkspace && (
-        <>
-          <SimplifiedPathArtifactSettings
-            project={project}
-            ids={pathArtifactIds}
-            canEdit={canEdit}
-            change={(ids) => change({ pathArtifactDefinitionIds: ids.length ? ids : undefined })}
-          />
-          <SimplifiedImageSettings
-            node={node}
-            canEdit={canEdit}
-            project={project}
-            flowNodes={flowNodes}
-            change={(images) => change({ images })}
-          />
-        </>
-      )}
-      {hasReleaseOnAllFlows ? (
-        <Field
-          label="发布结果核对"
-          hint={sharedFlows.length > 1 ? sharedFlows.join('、') + '共用此设置。' : undefined}
-        >
-          <select
-            data-graph-node-field="finish.requireRelease"
-            disabled={!canEdit}
-            value={finish.requireRelease ?? ''}
-            onChange={(event) =>
-              change({
-                requireRelease: (event.target.value ||
-                  undefined) as SimplifiedFinish['requireRelease'],
-              })
-            }
-          >
-            <option value="">汇总动作状态</option>
-            <option value="ACTIVATED">所有目标均已激活</option>
-            <option value="HEALTHY">所有目标均已激活且健康</option>
-          </select>
-        </Field>
-      ) : finish.requireRelease ? (
-        <div className="graph-field-card" data-graph-node-field="finish.requireRelease">
+      {legacyFinish && (
+        <div className="graph-field-card graph-fields">
           <p className="field-note">
-            此结束节点对应的执行流中存在未配置受管发布的流程。请清除发布结果核对后再发布执行图。
+            此节点包含旧的登记或发布核对设置。请在「登记产物」中重新选择要保留的产物。
           </p>
           {canEdit && (
-            <button
-              type="button"
-              className="button secondary small"
-              onClick={() => change({ requireRelease: undefined })}
-            >
-              清除发布结果核对
-            </button>
+            <div>
+              <button
+                type="button"
+                className="button secondary small"
+                onClick={() =>
+                  patch({ finish: { workspaceRetention, artifacts: finish.artifacts ?? [] } })
+                }
+              >
+                清除旧登记设置
+              </button>
+            </div>
           )}
         </div>
-      ) : null}
+      )}
+      {project.id && (
+        <SimplifiedArtifactOutputs
+          project={project}
+          flowNodes={flowNodes}
+          entries={finish.artifacts ?? []}
+          canEdit={canEdit}
+          change={(artifacts) => change({ artifacts })}
+        />
+      )}
     </fieldset>
   );
 }
@@ -831,7 +449,6 @@ function WorkingDirectory({
   value?: string;
   change: (value: string | undefined) => void;
 }) {
-  const listId = useId();
   const options = new Set<string>();
   for (const source of sources) {
     const repo = project.repositories.find(({ id }) => id === source.repositoryId);
@@ -855,20 +472,14 @@ function WorkingDirectory({
           : '相对本次工作区。可选择源码目录并填写子目录，留空使用根目录。'
       }
     >
-      <input
+      <EditableCombobox
         data-graph-node-field={id}
-        list={listId}
         value={value ?? ''}
+        options={[{ value: '.', label: '工作区根' }, ...[...options].map((value) => ({ value }))]}
         placeholder="."
         readOnly={!canEdit}
-        onChange={(event) => change(event.target.value || undefined)}
+        onChange={(next) => change(next || undefined)}
       />
-      <datalist id={listId}>
-        <option value="." label="工作区根" />
-        {[...options].map((path) => (
-          <option key={path} value={path} />
-        ))}
-      </datalist>
     </Field>
   );
 }
@@ -1065,45 +676,24 @@ export function SimplifiedActionSettings({
         </>
       )}
       {(operation === 'DEPLOY_ARTIFACT' || operation === 'ROLLBACK_ARTIFACT') && (
-        <>
-          <p className="field-note">服务、目标和产物来源在开始节点配置。</p>
-          <Field label="发布方式">
-            <select
-              data-graph-node-field="deploy.method"
-              value={deploy.method ?? 'FILE'}
-              disabled={!canEdit}
-              onChange={(event) =>
-                patch({
-                  deploy:
-                    event.target.value === 'COMPOSE'
-                      ? { method: 'COMPOSE' }
-                      : { ...deploy, method: 'FILE' },
-                })
-              }
-            >
-              <option value="FILE">文件发布</option>
-              <option value="COMPOSE">Docker Compose</option>
-            </select>
-          </Field>
-          {deploy.method !== 'COMPOSE' &&
-            text(
-              'deploy.stopCommand',
-              '停用旧版本命令（可选）',
-              deploy.stopCommand,
-              (stopCommand) => patch({ deploy: { ...deploy, stopCommand } }),
-              true,
-            )}
-          {deploy.method !== 'COMPOSE' &&
-            text(
-              'deploy.startCommand',
-              '启动新版本命令（可选）',
-              deploy.startCommand,
-              (startCommand) => patch({ deploy: { ...deploy, startCommand } }),
-              true,
-            )}
-        </>
+        <div className="graph-field-card graph-fields">
+          {canEdit ? (
+            <p className="field-note">请将此动作更换为「执行命令」，然后填写部署或回滚脚本。</p>
+          ) : (
+            <p className="field-note">
+              历史发布方式 · {deploy.method === 'COMPOSE' ? 'Docker Compose' : '文件发布'}
+            </p>
+          )}
+        </div>
       )}
-      {operation === 'HEALTH_CHECK' && (
+      {canEdit && (operation === 'HEALTH_CHECK' || operation === 'APPROVAL') && (
+        <p className="field-note">
+          {operation === 'HEALTH_CHECK'
+            ? '请将此动作更换为「检查」，然后填写健康检查命令。'
+            : '此动作仅用于历史发布，请在草稿中移除。'}
+        </p>
+      )}
+      {operation === 'HEALTH_CHECK' && !canEdit && (
         <>
           {text(
             'healthCheck.command',
@@ -1120,7 +710,7 @@ export function SimplifiedActionSettings({
           )}
         </>
       )}
-      {(operation === 'APPROVAL' || operation === 'SOURCE_REVIEW') &&
+      {((operation === 'APPROVAL' && !canEdit) || operation === 'SOURCE_REVIEW') &&
         timeout(
           'approval.timeoutSeconds',
           node.approval?.timeoutSeconds,

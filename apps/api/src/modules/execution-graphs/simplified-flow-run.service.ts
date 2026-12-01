@@ -85,6 +85,8 @@ import {
 import {
   fixedFlowServerIds,
   simplifiedEffectiveFinish,
+  simplifiedArtifactParameterKey,
+  simplifiedArtifactVariable,
   simplifiedEnvironmentEntries,
   simplifiedComposeImageVariable,
   simplifiedImageName,
@@ -153,6 +155,24 @@ export type FixedPathArtifact = {
   relativePath: string;
 };
 
+type FixedArtifactInput = {
+  key: string;
+  artifactDefinitionId: string;
+  kind: 'FILE' | 'DIRECTORY' | 'DOCKER_IMAGE';
+  name: string;
+  source: 'CURRENT' | 'FIXED' | 'UPSTREAM' | 'RUN_PARAMETER';
+  relativePath?: string;
+  artifactId?: string;
+  fingerprint?: string;
+  sourceServerId?: string;
+  buildNodeId?: string;
+  imageName?: string;
+};
+
+type FlowImageOutput = NonNullable<SimplifiedFinish['images']>[number] & {
+  push?: { registryId: string; registryUrl: string; repository?: string };
+};
+
 export type SimplifiedRunPlan = {
   placement: FlowWorkspacePlacement;
   targetFacts?: Partial<Record<GraphTargetFact, string>>;
@@ -165,6 +185,8 @@ export type SimplifiedRunPlan = {
   environmentFiles?: OrderedGraphEnvironmentFile[];
   environmentEntries?: RunEnvironmentEntry[];
   finish: SimplifiedFinish;
+  artifactInputs?: FixedArtifactInput[];
+  imageOutputs?: FlowImageOutput[];
   workspaceArtifactName?: string;
   workspaceArtifactRelativePath?: string;
   pathArtifacts?: FixedPathArtifact[];
@@ -174,6 +196,19 @@ export type SimplifiedRunPlan = {
   automation?: GraphAutomation;
   trigger?: Record<string, unknown>;
 };
+
+export function publicFlowArtifacts(plan: SimplifiedRunPlan) {
+  return plan.artifactInputs?.map(
+    ({ key, artifactDefinitionId, kind, name, source, artifactId }) => ({
+      key,
+      artifactDefinitionId,
+      kind,
+      name,
+      source,
+      artifactId,
+    }),
+  );
+}
 
 type RunEnvironmentEntry =
   | ({ kind: 'SET' } & NonNullable<ReturnType<typeof environmentSetSummary>>)
@@ -356,6 +391,9 @@ export class SimplifiedFlowRunService {
     const requiresArtifact = release?.artifactSource === 'RUN_PARAMETER';
     const ordered = start.start?.environmentEntries !== undefined;
     const allowed = new Set([
+      ...(start.start?.artifacts ?? [])
+        .filter(({ source }) => source === 'RUN_PARAMETER')
+        .map(({ key }) => simplifiedArtifactParameterKey(key)),
       ...(operationPlan && !ordered
         ? variables
             .filter((entry) => entry.allowOverride && !entry.credentialId)
@@ -423,18 +461,59 @@ export class SimplifiedFlowRunService {
     const dockerBuilds = flow.nodes.filter(
       ({ type, build }) => type === 'BUILD' && build?.dockerfilePath,
     );
+    const imageOutputs: FlowImageOutput[] = [];
+    const pathOutputIds = [];
+    for (const output of configuredFinish.artifacts ?? []) {
+      const definition = await requireArtifactDefinition(
+        this.database.db,
+        projectId,
+        output.artifactDefinitionId,
+      );
+      if (definition.kind !== 'DOCKER_IMAGE') {
+        pathOutputIds.push(definition.id);
+        continue;
+      }
+      const registry = output.pushRegistryId
+        ? await this.database.db
+            .selectFrom('registries')
+            .select(['id', 'registry_url'])
+            .where('id', '=', output.pushRegistryId)
+            .executeTakeFirst()
+        : undefined;
+      if (output.pushRegistryId && !registry)
+        throw issue('CONFIGURATION', 'finish.artifacts', '所选镜像仓库不可用');
+      imageOutputs.push({
+        id: definition.id,
+        name: definition.slug,
+        artifactDefinitionId: definition.id,
+        source: output.buildNodeId ? 'BUILT_IN' : 'WORKSPACE',
+        buildNodeId: output.buildNodeId,
+        ...(registry && {
+          push: {
+            registryId: registry.id,
+            registryUrl: registry.registry_url,
+            repository: output.pushRepository,
+          },
+        }),
+      });
+    }
     const finish: SimplifiedFinish = {
       workspaceRetention: simplifiedWorkspaceRetention(configuredFinish),
       workspaceDefinitionId: configuredFinish.workspaceDefinitionId,
-      pathArtifactDefinitionIds: configuredFinish.pathArtifactDefinitionIds,
+      pathArtifactDefinitionIds: configuredFinish.artifacts
+        ? pathOutputIds
+        : configuredFinish.pathArtifactDefinitionIds,
+      artifacts: configuredFinish.artifacts,
       requireRelease: configuredFinish.requireRelease,
-      images: configuredFinish.images?.map((image) => ({
-        ...image,
-        name: simplifiedImageName(image.name)!,
-        ...(image.source === 'BUILT_IN' && !image.buildNodeId && dockerBuilds.length === 1
-          ? { buildNodeId: dockerBuilds[0]!.id }
-          : {}),
-      })),
+      images: configuredFinish.artifacts
+        ? imageOutputs
+        : configuredFinish.images?.map((image) => ({
+            ...image,
+            name: simplifiedImageName(image.name)!,
+            ...(image.source === 'BUILT_IN' && !image.buildNodeId && dockerBuilds.length === 1
+              ? { buildNodeId: dockerBuilds[0]!.id }
+              : {}),
+          })),
     };
     const workspaceDefinition = finish.workspaceDefinitionId
       ? await requireArtifactDefinition(this.database.db, projectId, finish.workspaceDefinitionId)
@@ -468,6 +547,16 @@ export class SimplifiedFlowRunService {
         return definition;
       }),
     );
+    const artifactInputs =
+      start.start?.artifacts &&
+      (await this.planArtifactInputs(
+        projectId,
+        release?.serviceId,
+        start.start.artifacts,
+        imageOutputs,
+        overrides,
+        trigger,
+      ));
     const event = graphCheckoutEvent(trigger);
     const fixedSources = await Promise.all(
       (workspaceSource ? [] : sources).map(async (entry) => {
@@ -653,6 +742,8 @@ export class SimplifiedFlowRunService {
       ...(resolved && { environmentEntries: resolved.entries }),
       ...(resolved?.files.length && { environmentFiles: resolved.files }),
       finish,
+      artifactInputs,
+      ...(imageOutputs.length > 0 && { imageOutputs }),
       ...(workspaceDefinition && {
         workspaceArtifactName: workspaceDefinition.slug,
         workspaceArtifactRelativePath: artifactRelativePath(
@@ -693,6 +784,179 @@ export class SimplifiedFlowRunService {
       kind: definition.kind,
       relativePath: artifactRelativePath(definition.kind, definition.relative_path)!,
     };
+  }
+
+  private async planArtifactInputs(
+    projectId: string,
+    serviceId: string | undefined,
+    inputs: NonNullable<SimplifiedStart['artifacts']>,
+    images: FlowImageOutput[],
+    parameters: Record<string, unknown>,
+    trigger: Record<string, unknown> | undefined,
+  ) {
+    const db = this.database.db;
+    const bindings: FixedArtifactInput[] = [];
+    for (const [index, entry] of inputs.entries()) {
+      const { key, artifactDefinitionId, source = 'CURRENT' } = entry;
+      const parameterId = simplifiedArtifactParameterKey(key);
+      const issue = (message: string) =>
+        new ExecutionPlanIssueError({
+          code: 'ARTIFACT',
+          fieldId: `start.artifacts.${index}`,
+          parameterId,
+          message,
+        });
+      const definition = await (serviceId
+        ? assertArtifactDefinitionService(db, projectId, artifactDefinitionId, serviceId)
+        : requireArtifactDefinition(db, projectId, artifactDefinitionId));
+      const base: FixedArtifactInput = {
+        key,
+        artifactDefinitionId,
+        kind: definition.kind,
+        name: definition.name,
+        source,
+      };
+      if (source === 'CURRENT') {
+        bindings.push({
+          ...base,
+          ...(definition.kind !== 'DOCKER_IMAGE' && {
+            relativePath: artifactRelativePath(definition.kind, definition.relative_path)!,
+          }),
+          ...(definition.kind === 'DOCKER_IMAGE' && {
+            imageName: definition.slug,
+            buildNodeId: images.find((image) => image.artifactDefinitionId === definition.id)
+              ?.buildNodeId,
+          }),
+        });
+        continue;
+      }
+      if (source === 'UPSTREAM' && trigger?.upstreamArtifactPending === true) {
+        bindings.push(base);
+        continue;
+      }
+      const versionId = source === 'RUN_PARAMETER' ? parameters[parameterId] : entry.artifactId;
+      const upstream = trigger?.upstreamRunId;
+      if (
+        source === 'UPSTREAM'
+          ? typeof upstream !== 'string' || !isUUID(upstream)
+          : typeof versionId !== 'string' || !isUUID(versionId)
+      )
+        throw issue(
+          source === 'UPSTREAM' ? '此入口需要上游成功事件提供产物' : '请选择此产物的一个版本',
+        );
+      if (
+        source === 'UPSTREAM' &&
+        !(await db
+          .selectFrom('execution_flow_runs')
+          .select('id')
+          .where('id', '=', upstream as string)
+          .where('project_id', '=', projectId)
+          .where('status', '=', 'SUCCESS')
+          .executeTakeFirst())
+      )
+        throw issue('上游执行不存在或尚未成功');
+      const rows = await db
+        .selectFrom('artifacts')
+        .selectAll()
+        .where('project_id', '=', projectId)
+        .where('artifact_definition_id', '=', artifactDefinitionId)
+        .where('artifact_kind', '=', definition.kind)
+        .where('lifecycle_state', '=', 'ACTIVE')
+        .where('pruned_at', 'is', null)
+        .where('temporary_root_id', 'is', null)
+        .where('archive_deleted_at', 'is', null)
+        .$if(source === 'UPSTREAM', (query) => query.where('graph_run_id', '=', upstream as string))
+        .$if(source !== 'UPSTREAM', (query) => query.where('id', '=', versionId as string))
+        .limit(2)
+        .execute();
+      const row = rows[0];
+      if (rows.length !== 1 || !row?.physical_json) throw issue('未找到唯一可验证的产物版本');
+      bindings.push({
+        ...base,
+        artifactId: row.id,
+        fingerprint: deploymentFingerprint(row),
+        sourceServerId: row.server_id ?? undefined,
+      });
+    }
+    return bindings;
+  }
+
+  private async artifactInputRow(
+    db: Kysely<Database>,
+    projectId: string,
+    input: FixedArtifactInput,
+  ) {
+    const row = await db
+      .selectFrom('artifacts')
+      .selectAll()
+      .where('id', '=', input.artifactId!)
+      .where('project_id', '=', projectId)
+      .where('artifact_definition_id', '=', input.artifactDefinitionId)
+      .where('artifact_kind', '=', input.kind)
+      .where('lifecycle_state', '=', 'ACTIVE')
+      .where('pruned_at', 'is', null)
+      .where('temporary_root_id', 'is', null)
+      .where('archive_deleted_at', 'is', null)
+      .executeTakeFirst();
+    if (!row?.physical_json || deploymentFingerprint(row) !== input.fingerprint)
+      throw new ConflictException(`产物输入 ${input.key} 已变化，请重新选择产物版本`);
+    return row;
+  }
+
+  private async artifactEnvironment(
+    plan: SimplifiedRunPlan,
+    workspace: Awaited<ReturnType<FlowWorkspaceService['open']>>,
+    projectId: string,
+    context: TaskExecutionContext,
+  ) {
+    const variables: Record<string, string> = {};
+    if (plan.placement.location !== 'TARGET') return variables;
+    const target = plan.placement.target;
+    for (const input of plan.artifactInputs ?? []) {
+      const variable = simplifiedArtifactVariable(input.key);
+      if (input.source === 'CURRENT') {
+        variables[variable] =
+          input.kind === 'DOCKER_IMAGE'
+            ? input.buildNodeId
+              ? this.nativeImageReference(workspace.runId, input.buildNodeId)
+              : `${input.imageName}:${flowImageTag(workspace.runId)}`
+            : input.relativePath === '.'
+              ? workspace.path
+              : `${workspace.path}/${input.relativePath}`;
+        continue;
+      }
+      if (!input.artifactId || !input.fingerprint)
+        throw new ConflictException(`产物输入 ${input.key} 缺少已确认的版本`);
+      const row = await this.artifactInputRow(this.database.db, projectId, input);
+      const physical = JSON.parse(row.physical_json!) as ArtifactPhysical;
+      if (physical.kind !== input.kind) throw new ConflictException('产物实体类型已变化');
+      if (physical.kind === 'DOCKER_IMAGE') {
+        const image = await this.physical.materializeFlowImage(physical, target, context.signal);
+        variables[variable] = image.reference;
+        const route = {
+          SAME_SERVER: '同服务器',
+          CACHED: '目标端缓存',
+          REGISTRY: '镜像仓库',
+          DIRECT: '服务器直传',
+          RELAY: '平台中转',
+        }[image.mode];
+        context.log(`镜像输入 ${input.key} 已就绪（${route}）。\n`, target.id);
+      } else {
+        variables[variable] = await this.workspaces.stageArtifactInput(
+          workspace,
+          target,
+          {
+            key: input.key,
+            fingerprint: input.fingerprint,
+            fileName: physical.kind === 'FILE' ? (physical.fileName ?? 'artifact') : undefined,
+          },
+          context,
+          (archive) =>
+            this.physical.stageRemotePathArchive(physical, target, archive, '.', context.signal),
+        );
+      }
+    }
+    return variables;
   }
 
   private async freezeVariables(
@@ -1071,6 +1335,37 @@ export class SimplifiedFlowRunService {
       );
     if (plan.workspaceSource)
       await this.artifacts.confirmHistoricalWorkspace(tx, projectId, plan.workspaceSource);
+    for (const entry of plan.artifactInputs ?? []) {
+      const current = plan.serviceId
+        ? await assertArtifactDefinitionService(
+            tx,
+            projectId,
+            entry.artifactDefinitionId,
+            plan.serviceId,
+          )
+        : await requireArtifactDefinition(tx, projectId, entry.artifactDefinitionId);
+      if (
+        current.kind !== entry.kind ||
+        (entry.source === 'CURRENT' &&
+          (entry.kind === 'DOCKER_IMAGE'
+            ? entry.imageName !== current.slug
+            : entry.relativePath !== artifactRelativePath(current.kind, current.relative_path)))
+      )
+        throw new ConflictException(`产物输入 ${entry.key} 的定义已变更，请重新预览`);
+      if (entry.artifactId) await this.artifactInputRow(tx, projectId, entry);
+    }
+    for (const { push } of plan.imageOutputs ?? []) {
+      if (
+        push &&
+        !(await tx
+          .selectFrom('registries')
+          .select('id')
+          .where('id', '=', push.registryId)
+          .where('registry_url', '=', push.registryUrl)
+          .executeTakeFirst())
+      )
+        throw new ConflictException('镜像推送仓库已变更，请重新预览');
+    }
     const readings = new Map(
       [...(plan.pathArtifacts ?? []), ...Object.values(plan.composeArtifacts ?? {})].map(
         (entry) => [entry.id, entry],
@@ -1340,6 +1635,10 @@ export class SimplifiedFlowRunService {
         environment,
         (id, pin) => this.metadata.readGraphEnvironmentFile(id, pin),
       );
+    Object.assign(
+      environment.values,
+      await this.artifactEnvironment(plan, workspace, projectId, context),
+    );
     const directory = normalizeRelativePath(
       (node.type === 'BUILD' ? node.build?.repoPath : node.shell?.directory) || '.',
     );
@@ -1704,7 +2003,7 @@ export class SimplifiedFlowRunService {
     const reference = `${entry.name}:${flowImageTag(runId)}`;
     if (entry.source === 'BUILT_IN' && !expectedImageId)
       throw new ConflictException('本次未取得内置 Docker 构建的镜像 ID');
-    const image = await this.physical.describeFlowImage(
+    let image = await this.physical.describeFlowImage(
       reference,
       plan.automation ? 'manager-webhook' : 'manager',
       target,
@@ -1716,6 +2015,16 @@ export class SimplifiedFlowRunService {
           }
         : undefined,
     );
+    const push = plan.imageOutputs?.find((output) => output.id === entry.id)?.push;
+    if (push) {
+      image = await this.physical.pushFlowImage(
+        image,
+        target,
+        { ...push, tag: flowImageTag(runId) },
+        ctx.signal,
+      );
+      ctx.log(`镜像 ${entry.name} 已推送并校验仓库摘要。\n`, target.id);
+    }
     await this.artifacts.create(
       snapshot,
       {

@@ -28,6 +28,7 @@ import type { GraphField, GraphFlow, GraphRun } from '../execution-graph-definit
 import { projectGraphPath, projectResourcePath } from '../../projects/project-workspace-route';
 import { graphStartReadiness, type GraphWorkbenchScope } from '../graph-workbench-context';
 import {
+  simplifiedArtifactParameterKey,
   simplifiedConditionField,
   simplifiedEnvironmentEntries,
   simplifiedRuntimeInputs,
@@ -136,6 +137,17 @@ export function ExecutionGraphStart({
   );
   const fixedSets = useProjectEnvironmentSets(project.id, Boolean(fixedSetIds.length));
   const fields = simplifiedRuntimeInputs(flow);
+  const artifactInputs = start?.artifacts ?? [];
+  const requiresUpstream = Boolean(
+    artifactInputs.some(({ source }) => source === 'UPSTREAM') ||
+    (start?.release?.useUpstreamArtifact && !start.release.allowArtifactOverride),
+  );
+  const artifactDefinitions = new Map(
+    artifactInputs.map(({ key, artifactDefinitionId }) => [
+      simplifiedArtifactParameterKey(key),
+      artifactDefinitionId,
+    ]),
+  );
   const workspaceField = fields.find(({ id }) => id === simplifiedWorkspaceArtifactField);
   const entryFields = fields.filter(({ id }) => id !== simplifiedWorkspaceArtifactField);
   const fixedTargets = simplifiedTarget(start);
@@ -153,6 +165,7 @@ export function ExecutionGraphStart({
     flow.id,
     flow.model,
     start?.release?.artifactDefinitionId,
+    [...artifactDefinitions],
     workbenchScope.serviceId,
     workbenchScope.environmentId,
   ]);
@@ -224,6 +237,8 @@ export function ExecutionGraphStart({
   const useDefaults =
     fixedTargets?.serverIds.length === 1 &&
     !historicalWorkspace &&
+    !requiresUpstream &&
+    !artifactInputs.some(({ source }) => source === 'RUN_PARAMETER') &&
     !start?.release?.useUpstreamArtifact &&
     start?.release?.artifactSource !== 'RUN_PARAMETER' &&
     !preview &&
@@ -411,7 +426,7 @@ export function ExecutionGraphStart({
       {Object.keys(runtimePresets).length > 0 && (
         <p className="field-note">已填入当前入口传来的参数。</p>
       )}
-      {start?.release?.useUpstreamArtifact && !start.release.allowArtifactOverride && (
+      {requiresUpstream && (
         <p className="field-note">此流使用上游产物，通过配置的上游触发器运行。</p>
       )}
       <fieldset
@@ -498,29 +513,33 @@ export function ExecutionGraphStart({
           </p>
         )}
         {fields.length ? (
-          entryFields.map((field) => (
-            <div
-              key={field.id}
-              className="graph-run-field"
-              tabIndex={-1}
-              ref={(element) => {
-                if (element) fieldRefs.current.set(field.id, element);
-                else fieldRefs.current.delete(field.id);
-              }}
-            >
-              <GraphFieldValue
-                field={field}
-                project={project}
-                scope={scope}
-                disabled={Object.hasOwn(runtimePresets, field.id)}
-                checkRequired
-                canManageProjectResources
-                artifactInstancesOnly
-                value={parameters[field.id]}
-                change={(value) => updateParameter(field, value)}
-              />
-            </div>
-          ))
+          entryFields.map((field) => {
+            const artifactDefinitionId = artifactDefinitions.get(field.id);
+            return (
+              <div
+                key={field.id}
+                className="graph-run-field"
+                tabIndex={-1}
+                ref={(element) => {
+                  if (element) fieldRefs.current.set(field.id, element);
+                  else fieldRefs.current.delete(field.id);
+                }}
+              >
+                {artifactDefinitionId && <strong>{field.name}</strong>}
+                <GraphFieldValue
+                  field={field}
+                  project={project}
+                  scope={artifactDefinitionId ? { artifactDefinitionId } : scope}
+                  disabled={Object.hasOwn(runtimePresets, field.id)}
+                  checkRequired
+                  canManageProjectResources
+                  artifactInstancesOnly
+                  value={parameters[field.id]}
+                  change={(value) => updateParameter(field, value)}
+                />
+              </div>
+            );
+          })
         ) : (
           <p className="field-note">此执行流没有运行输入。</p>
         )}
@@ -681,7 +700,7 @@ export function ExecutionGraphStart({
             busy ||
             !targetIds.length ||
             (!preview && historicalWorkspace && !parameters[simplifiedWorkspaceArtifactField]) ||
-            Boolean(start?.release?.useUpstreamArtifact && !start.release.allowArtifactOverride)
+            requiresUpstream
           }
         >
           <Play size={15} />

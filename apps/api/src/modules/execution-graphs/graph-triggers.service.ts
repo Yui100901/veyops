@@ -48,8 +48,9 @@ import {
 import { GraphRunnerService } from './graph-runner.service';
 import {
   fixedFlowServerIds,
+  simplifiedArtifactBindings,
   simplifiedImageName,
-  simplifiedTriggerArtifactInput,
+  simplifiedTriggerArtifactInputs,
 } from './simplified-flow-definition';
 import {
   branchPrefix,
@@ -115,8 +116,8 @@ function eventFields(row: Event): TriggerEventInput {
 }
 
 function triggerFields(flow: GraphFlow): GraphField[] {
-  const artifact = simplifiedTriggerArtifactInput(flow);
-  return artifact ? [artifact] : (flowStart(flow).inputs ?? []);
+  const artifacts = simplifiedTriggerArtifactInputs(flow);
+  return artifacts.length ? artifacts : (flowStart(flow).inputs ?? []);
 }
 
 function mappedValue(
@@ -508,6 +509,15 @@ export class GraphTriggersService implements OnModuleInit {
       const field = fields.find((candidate) => candidate.id === id);
       if (!field || !mapping || !['VALUE', 'EVENT', 'UPSTREAM_OUTPUT'].includes(mapping.source))
         throw new BadRequestException('触发参数映射未引用有效的开始参数');
+      if (
+        id.startsWith('artifact:') &&
+        (mapping.source !== 'VALUE' || typeof mapping.value !== 'string')
+      )
+        throw this.triggerPlanIssue(
+          input.flowId,
+          '请为参数「' + field.name + '」指定固定产物版本',
+          id,
+        );
       if (field.runtimeOverride === false)
         throw this.triggerPlanIssue(
           input.flowId,
@@ -750,6 +760,32 @@ export class GraphTriggersService implements OnModuleInit {
       throw this.triggerPlanIssue(input.flowId, '发布版本中缺少上游执行流', 'upstreamFlowId');
     const start = flowStart(flow).start;
     const useUpstreamArtifact = start?.release?.useUpstreamArtifact;
+    const upstreamInputs = simplifiedArtifactBindings(flow)
+      .map((artifact, index) => ({ artifact, index }))
+      .filter(({ artifact }) => artifact.source === 'UPSTREAM');
+    if (
+      upstreamInputs.length &&
+      (input.kind !== 'UPSTREAM' || settings.upstreamStatus !== 'SUCCESS')
+    )
+      throw this.triggerPlanIssue(
+        input.flowId,
+        '使用上游产物的流程需要关联上游成功事件',
+        'start.artifacts.' + upstreamInputs[0]!.index + '.source',
+      );
+    if (upstream && upstreamInputs.length) {
+      const outputs = new Set(
+        flowEnd(upstream).finish?.artifacts?.map(
+          ({ artifactDefinitionId }) => artifactDefinitionId,
+        ),
+      );
+      for (const { artifact, index } of upstreamInputs)
+        if (!outputs.has(artifact.artifactDefinitionId))
+          throw this.triggerPlanIssue(
+            input.flowId,
+            '所选上游执行流的结束节点没有登记该产物定义',
+            'start.artifacts.' + index + '.artifactDefinitionId',
+          );
+    }
     const deploy = flow.nodes.find(({ type }) => type === 'DEPLOY_ARTIFACT');
     if (useUpstreamArtifact && (!start.release?.serviceId || !deploy))
       throw this.triggerPlanIssue(
@@ -882,7 +918,9 @@ export class GraphTriggersService implements OnModuleInit {
           definitionOverride: { graphId, definition },
           pendingArtifactParameters: artifacts,
           batchServerId,
-          ...(useUpstreamArtifact && { trigger: { upstreamArtifactPending: true } }),
+          ...((useUpstreamArtifact || upstreamInputs.length > 0) && {
+            trigger: { upstreamArtifactPending: true },
+          }),
         },
       );
     }

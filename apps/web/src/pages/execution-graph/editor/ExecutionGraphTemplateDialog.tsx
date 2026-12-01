@@ -32,7 +32,6 @@ export function ExecutionGraphTemplateDialog({
   const [templateId, setTemplateId] = useState('');
   const [artifact, setArtifact] = useState<GraphArtifactType>('DIRECTORY');
   const [artifactDefinitionId, setArtifactDefinitionId] = useState<string>();
-  const [composeArtifactDefinitionId, setComposeArtifactDefinitionId] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef(false);
@@ -50,8 +49,6 @@ export function ExecutionGraphTemplateDialog({
           templateId,
           artifactType: artifact,
           artifactDefinitionId,
-          composeArtifactDefinitionId:
-            artifact === 'DOCKER_IMAGE' ? composeArtifactDefinitionId : undefined,
           model: simplifiedModel,
         }),
       );
@@ -150,19 +147,6 @@ export function ExecutionGraphTemplateDialog({
               canCreate
               disabled={busy}
               onChange={(definition) => setArtifactDefinitionId(definition?.id)}
-            />
-          )}
-          {template && artifact === 'DOCKER_IMAGE' && (
-            <ArtifactDefinitionPicker
-              project={project}
-              label="Compose 文件产物"
-              kinds={['FILE']}
-              composeOnly
-              value={composeArtifactDefinitionId}
-              placeholder="稍后在执行链中设置"
-              canCreate
-              disabled={busy}
-              onChange={(definition) => setComposeArtifactDefinitionId(definition?.id)}
             />
           )}
         </div>

@@ -20,6 +20,7 @@ import { ArtifactRetentionPolicy } from '../../delivery/ArtifactRetention';
 import { graphKey, type GraphDocument } from '../../execution-graph/execution-graph-definition';
 import { simplifiedModel } from '../../execution-graph/simplified-flow';
 import {
+  flowArtifactRunFields,
   graphStartReadiness,
   graphWorkbenchPath,
   releaseArtifactInput,
@@ -74,9 +75,17 @@ function ArtifactReleaseChoices({
   const flows =
     definition?.canvas?.model === simplifiedModel
       ? definition.flows.flatMap((flow) => {
-          const field = releaseArtifactInput(flow, artifactType);
           const release = flow.nodes.find(({ type }) => type === 'START')?.start?.release;
           const targetService = release?.serviceId;
+          const graphScope = { serviceId: serviceId || targetService || undefined };
+          if (graphStartReadiness(flow, graphScope, project).status === 'CONTEXT_MISMATCH')
+            return [];
+          const modernFields = artifact.artifactDefinitionId
+            ? flowArtifactRunFields(flow, artifact.artifactDefinitionId)
+            : [];
+          if (modernFields.length)
+            return modernFields.map((field) => ({ flow, field, graphScope }));
+          const field = releaseArtifactInput(flow, artifactType);
           if (
             (release?.artifactDefinitionId &&
               release.artifactDefinitionId !== artifact.artifactDefinitionId) ||
@@ -84,16 +93,12 @@ function ArtifactReleaseChoices({
               !artifactDefinitionAvailableForService(artifactDefinition, targetService))
           )
             return [];
-          const graphScope = { serviceId: serviceId || targetService || undefined };
-          return field &&
-            graphStartReadiness(flow, graphScope, project).status !== 'CONTEXT_MISMATCH'
-            ? [{ flow, field, graphScope }]
-            : [];
+          return field ? [{ flow, field, graphScope }] : [];
         })
       : [];
   return (
     <details className="graph-field-card">
-      <summary>使用此产物部署</summary>
+      <summary>使用此产物启动执行流</summary>
       <ErrorBanner
         error={graph.error || published.error}
         retry={graph.error ? graph.reload : published.reload}
@@ -104,7 +109,7 @@ function ArtifactReleaseChoices({
         <div className="row-actions">
           {flows.map(({ flow, field, graphScope }) => (
             <a
-              key={flow.id}
+              key={flow.id + ':' + field.id}
               className="button secondary small"
               href={
                 '#' +
@@ -124,6 +129,7 @@ function ArtifactReleaseChoices({
               }
             >
               {flow.name}
+              {field.id.startsWith('artifact:') && ' · ' + field.id.slice('artifact:'.length)}
             </a>
           ))}
         </div>

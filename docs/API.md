@@ -41,12 +41,12 @@
 
 执行预览按下列规则解析配置并返回生效来源，资源查询以已保存配置和执行快照为准。
 
-| 字段                                   | 所属配置与顺序                                                                                                                             |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| 构建位置、并发、工作区根目录、日志保留 | 系统默认，项目可覆盖。预设的开始节点可设置 `buildLocation` 为 `INHERIT`、`MANAGER` 或 `TARGET`。已声明且允许调整的运行参数可指定并发。     |
-| 代码与构建产物                         | Git 节点固定仓库、ref 和实际 SHA。构建节点声明工作目录、命令及具名产物，部署节点绑定已登记产物。                                           |
-| 环境文件和变量                         | 简化执行流继承项目公共变量，再按开始节点的条目顺序加载项目变量集合、仓库文件或单个变量。同名键以后加载的条目为准。 |
-| 构建和发布目标                         | 功能节点各自绑定平台服务器或分组。发布目录及启停配置由部署节点声明。                                                                       |
+| 字段                                     | 所属配置与顺序                                                                                                                     |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| 执行服务器、并发、工作区根目录、日志保留 | 开始节点固定服务器或在启动时选择。每台服务器独立运行整条流，构建与部署命令共用单机任务上限。工作区和日志采用生效的系统及项目设置。 |
+| 代码与构建产物                           | 开始节点选择仓库、版本与输入产物，预览固定实际 SHA 和历史产物版本。结束节点选择要登记的产物定义。                                  |
+| 环境文件和变量                           | 简化执行流继承项目公共变量，再按开始节点的条目顺序加载项目变量集合、仓库文件或单个变量。同名键以后加载的条目为准。                 |
+| 部署命令与服务                           | 开始节点可关联项目服务。执行命令节点的脚本负责使用输入产物、启停服务与检查结果。                                                   |
 
 | 方法                 | 路径                                                                   | 请求 / 说明                                                                                                                                 |
 | -------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -114,16 +114,16 @@
 | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /projects/:id/execution-graph/runs` | 读取执行流运行记录，通过运行详情获取关联任务和日志。                                                                                                                                                                                          |
 | `GET /artifacts`、`GET /deployments`     | 支持 `projectId`、上述三个条件及 `taskId`、`recordId`。有执行图来源时返回 `graphRunId`、`graphVersion`、`graphFlowName` 和 `graphNodeName`。逐服务器发布还返回当次的 `serverName`、`serverHost`、`serverPort` 快照和实际使用的 `artifactId`。 |
-| `GET /deployments/approvals`             | 管理员可查询旧交付的待审批记录。新的审核、审批和回滚通过执行图运行接口处理。                                                                                                                                                                  |
+| `GET /deployments/approvals`             | 管理员可查询历史受管交付的待审批记录。                                                                                                                                                                                                        |
 
 产物和部署列表可附加 `repositoryId`。同时传入提交前缀 `commit` 时，两个条件匹配同一项产物来源。产物的 `sources` 列出实际绑定并供构建使用的源码工作区及额外文件来源，包含 `repositoryId`、`commitSha`、可用的 `ref`、提交说明 `subject`、相对路径 `path` 和 `workspace` 节点引用。空列表表示当前产物缺少可核实来源，旧记录可以省略该字段。触发事件另由 `sourceEvent` 返回。镜像档案可返回 `imageOrigin` 及归档内的 `composeTemplate` 路径与摘要。登记现有镜像时，`sourceImageReference` 记录登记来源，Git 来源列表为空。
 
 ### 历史服务环境 Compose 模板
 
 - `GET /services/:serviceId/environments/:environmentId/compose-templates` 返回 `revision` 和最近 100 个 `versions` 的元数据。修订号 0 表示默认使用产物归档。
-- `GET /services/:serviceId/environments/:environmentId/compose-templates/:id` 供管理员和操作员读取指定历史版本的内容，读取记入审计。新部署在图节点选择归档模板或固定仓库文件。
+- `GET /services/:serviceId/environments/:environmentId/compose-templates/:id` 供管理员和操作员读取指定历史版本的内容，读取记入审计。新流程通过文件产物和执行命令使用 Compose 配置。
 
-图内交付预览包含所选 Compose 来源。历史产物显示归档路径、摘要和固定镜像引用。成功激活的交付记录可返回 `composeRelease`，包括校验过的 `template`、实际使用的 `imageReference` 和 `imageId`。
+历史受管发布记录可返回 `composeRelease`，包括校验过的 `template`、实际使用的 `imageReference` 和 `imageId`。
 
 ### 首页汇总
 
@@ -148,14 +148,14 @@
 
 ## 项目工作台地址
 
-| 入口     | 页面地址                                                                                                                                                      |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 入口     | 页面地址                                                                                                                                                    |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 执行图   | `#/projects/:id/execution-graph`，也是项目默认入口。使用 `start`、`run`、`pane`、`version`、`node` 和 `flow` 定位。服务详情打开开始节点时带入 `serviceId`。 |
-| 服务     | `#/projects/:id/services`。`serviceId` 定位服务及其产物关联。 |
-| 产物     | `#/projects/:id/artifacts`。`artifactDefinitionId` 定位产物定义，`artifactId` 定位版本。部署、回滚和待审批事项从执行图运行详情查看。 |
-| 仓库     | `#/projects/:id/repositories`。`repositoryId` 定位仓库。 |
-| 变量集合 | `#/projects/:id/environment-sets`。`environmentSetId` 定位集合。 |
-| 项目配置 | `#/projects/:id/configuration`。同页维护基本信息、执行默认值、项目公共变量和 AI 策略。                                                                        |
+| 服务     | `#/projects/:id/services`。`serviceId` 定位服务及其产物关联。                                                                                               |
+| 产物     | `#/projects/:id/artifacts`。`artifactDefinitionId` 定位产物定义，`artifactId` 定位版本。部署、回滚和待审批事项从执行图运行详情查看。                        |
+| 仓库     | `#/projects/:id/repositories`。`repositoryId` 定位仓库。                                                                                                    |
+| 变量集合 | `#/projects/:id/environment-sets`。`environmentSetId` 定位集合。                                                                                            |
+| 项目配置 | `#/projects/:id/configuration`。同页维护基本信息、执行默认值、项目公共变量和 AI 策略。                                                                      |
 
 `view` 和 `viewSearch` 保留返回的项目视图及筛选。平台服务器通过 `#/servers?serverId=:serverId` 或 `#/servers?groupId=:groupId` 打开详情。项目来的链接可附 `projectId` 和该项目的 `returnPath`。服务链接按照已发布开始节点配置的服务筛选执行流。
 
@@ -167,7 +167,7 @@
 | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /`                                                             | 查询项目图、草稿修订号和当前发布版本。                                                                                                                                                                                              |
 | `GET /catalog`                                                      | 返回 `flowTemplates[]`，各项含 `id`、`name`、`steps` 和 `artifactTypes`。现存版本的模块与端口元数据也通过此接口读取。                                                                                                               |
-| `POST /draft/templates/expand`                                      | 接收 `{templateId,artifactType?,model?}`，返回 `{canvas,startId}`。默认使用 `FLOW_V2` 和目录交付模板。管理员和操作员可通过草稿接口按修订号保存。                                                                                    |
+| `POST /draft/templates/expand`                                      | 接收 `{templateId,artifactType?,artifactDefinitionId?,model?}`，返回 `{canvas,startId}`。产物类型可选 `FILE`、`DIRECTORY` 或 `DOCKER_IMAGE`，默认为 `DIRECTORY`。选填的定义须属于同一项目且类型相符。                               |
 | `POST /validate`                                                    | 提交 `{definition}`。响应的 `issues` 用 `flowId`、`nodeId`、`fieldId` 和 `message` 定位发布问题。图结构检查通过后，汇总各流的绑定问题。已知问题分支可附 `branchId` 和 `edge:{from,to,when?}`。                                      |
 | `PUT /draft`                                                        | 提交 `{expectedRevision,definition:{canvas:{model:"FLOW_V2",nodes,edges,endpoints,templates:[]}}}`。可保存未配齐的定义。                                                                                                            |
 | `POST /publish`                                                     | 提交 `{expectedRevision}`，校验并固定已保存的图版本。                                                                                                                                                                               |
@@ -184,53 +184,49 @@
 | `POST /runs/:runId/nodes/:nodeId/decision`                          | 管理员提交 `{decision:"APPROVE"\|"REJECT",expectedScopeHash?}`。源码审核与绑定发布的审批必须传回等待节点 `output.scopeHash`。响应保留实际范围、决定、操作者及时间。                                                                 |
 | `POST /runs/:runId/nodes/:nodeId/targets/:serverId/inspect-release` | 管理员或原发起操作员核查已结束的失败或待核查目标。返回 `CURRENT`、`PREVIOUS`、`NO_ACTIVE_RELEASE` 或 `UNKNOWN`，附时间及可确认的发布和锁信息。仅执行远端读取并写审计；运行详情的逐目标 `inspection` 返回最近一次核查。              |
 
-内置模板 ID 为 `MINIMAL_CI_CD`、`COMPLETE_CI_CD`。两套模板各生成三个端点，`startId` 指向「构建并部署」入口。最小模板生成 8 个节点和 7 条线，完整模板生成 11 个节点和 10 条线。新项目以最小目录产物模板保存修订 `1`。预览响应的 `routing` 区分已纳入、待分支决定、本次跳过和流外连线。条件分支 `branch.cases` 使用 `{id,value,label?}`，连线按 `CASE:<id>` 或 `DEFAULT` 识别。
+内置模板 ID 为 `MINIMAL_CI_CD`、`COMPLETE_CI_CD`。两套模板各生成三个端点，`startId` 指向「构建并部署」入口。最小模板生成 9 个节点和 8 条线，完整模板生成 11 个节点和 10 条线。三个入口各有自己的结束节点。新项目以最小目录产物模板保存修订 `1`。预览响应的 `routing` 区分已纳入、待分支决定、本次跳过和流外连线。条件分支 `branch.cases` 使用 `{id,value,label?}`，连线按 `CASE:<id>` 或 `DEFAULT` 识别。
 
 服务卡片通过 `GET /projects/:id/recent-service-graph-runs` 读取最近的相关图运行。可对单个服务请求 `GET /projects/:id/services/:serviceId/recent-graph-runs`。关联来自实际任务或仍在等待的已确认交付节点。
 
-预览或确认时发现明确的运行条件问题，可通过 `error.planIssue` 获取 `code`、`message` 和已知的 `flowId`、`flowName`、`nodeId`、`nodeName`、`fieldId`、`fieldName`。问题类别包括 `INPUT`、`REPOSITORY`、`BUILD_TARGET`、`RELEASE_TARGET`、`ARTIFACT`、`SOURCE_REVIEW` 和 `CONFIGURATION`。绑定到开始参数时可附 `parameterId`，定位目标问题时可附 `serviceId`、`environmentId` 和 `targetSource`。源码审核问题可附 `repositoryId` 与完整的 `commitSha`。成功预览会提供本次运行的产物节点及输出字段，或已固定的历史制品。存在多个候选来源时，各候选可附实际源码快照和对应审核记录。发布审批以 `requireApproval` 单独表示。
+预览或确认时发现明确的运行条件问题，可通过 `error.planIssue` 获取 `code`、`message` 和已知的 `flowId`、`flowName`、`nodeId`、`nodeName`、`fieldId`、`fieldName`。绑定到开始参数时可附 `parameterId`，源码审核问题可附 `repositoryId` 与完整的 `commitSha`。`simplified.artifactInputs` 列出每项产物的 `key`、`artifactDefinitionId`、`kind`、`name`、`source` 及已固定的 `artifactId`。
 
 ### 简化执行流 `FLOW_V2`
 
-`canvas.endpoints` 中每条记录保存 `{startId,endId}`。开始节点在 `start` 中集中选择资源。结束节点在 `finish` 中描述留档和验收。动作按连线共享当前运行的工作目录，运行详情用内置事实记录检出版本、工作目录、审批、发布及健康检查。
+`canvas.endpoints` 中每条记录保存 `{startId,endId}`。开始节点集中选择资源，结束节点设置产物登记和工作区保留。动作按普通连线共享本次运行的工作区。部署、健康检查和重发使用 `SHELL` 命令节点。
 
-模板展开生成三个入口及共享节点。将返回的节点、连线和端点整体追加到现有 `FLOW_V2` 画布，再按草稿修订号保存。
+| 位置                             | 字段                                                                                                                                                                       |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `START.start.sources[]`          | `{id,repositoryId,ref?}`。版本使用 `{kind:"BRANCH"\|"TAG"\|"COMMIT",value}`，留空使用仓库默认分支。预览固定实际 SHA。源码目录为克隆地址末段去掉 `.git`。                   |
+| `START.start.execution`          | 固定目标使用 `{serverIds:[...]}`。已有 `{serverId}` 表示固定单台。省略配置时在启动时选择。                                                                                 |
+| `START.start.release`            | 可选 `{serviceId}`，把运行关联到一个项目服务。                                                                                                                             |
+| `START.start.artifacts[]`        | `{key,artifactDefinitionId,source?,artifactId?}`。键须以大写字母开头，可包含大写字母、数字及下划线，同一开始节点内唯一。固定历史版本时提供 `artifactId`。                  |
+| `START.start.environmentEntries` | 按顺序加载。变量集合为 `{kind:"SET",environmentSetId}`，仓库文件为 `{kind:"FILE",sourceId,path}`，单项为 `{kind:"VARIABLE",key,value?,credentialId?}`。                    |
+| 功能节点                         | 代码拉取使用 `checkout.fullClone`。构建使用 `build.repoPath`、`installCommand`、`buildCommand`、`dockerfilePath`。检查和命令使用 `shell.directory`、`command`、`timeout`。 |
+| 条件节点                         | 用 `condition.parameterKey`、`branch.parameterKey` 或 `switch.parameterKey` 读取已声明的普通变量。                                                                         |
+| `END.finish`                     | `{workspaceRetention?,artifacts?}`。登记项为 `{artifactDefinitionId,buildNodeId?,pushRegistryId?,pushRepository?}`，同一结束节点中每项定义只能登记一次。                   |
 
-| 位置                                                    | 字段                                                                                                                                                                                                                                      |
-| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `START.start.sources[]`                                 | `{id,repositoryId,ref?}`。`ref` 为 `{kind:"BRANCH"\|"TAG"\|"COMMIT",value}`。留空时使用仓库默认分支。各仓库在工作区下以克隆地址末段去掉 `.git` 命名。预览固定实际 SHA。                                                                   |
-| `START.start.execution`                                 | 省略目标时在启动时选择。固定目标使用 `{serverIds:[...]}`，已有的 `{serverId}` 继续表示固定单台。每台服务器承担各自完整的一次运行。 |
-| `START.start.release`                                   | `{serviceId?,artifactSource?,artifactId?,useUpstreamArtifact?,allowArtifactOverride?,imageId?,imageIds?,compose?}`。服务关联决定托管发布范围。发布和构建共用开始节点的执行服务器。                                                        |
-| `START.start.environmentEntries` | 有序数组。项目变量集合为 `{kind:"SET",environmentSetId}`，仓库文件为 `{kind:"FILE",sourceId,path}`，单个变量为 `{kind:"VARIABLE",key,value?,credentialId?}`。用空数组清空。 |
-| 功能节点                                                | 代码拉取使用 `checkout.fullClone`。构建使用 `build.repoPath`、`installCommand`、`buildCommand`、`dockerfilePath`。检查和 Shell 使用 `shell.directory`、`command`、`timeout`。文件部署使用 `deploy.method:"FILE"` 和选填的停止、启动命令。 |
-| 条件节点                                                | 用 `condition.parameterKey`、`branch.parameterKey` 或 `switch.parameterKey` 读取开始节点显式声明的普通变量。默认使用运行条件值。                                                                                                          |
-| `END.finish`                                            | `{workspaceRetention?,pathArtifactDefinitionIds?,images?,requireRelease?:"ACTIVATED"\|"HEALTHY"}`。工作区清理时机与产物登记独立配置。结束阶段核对要求的发布状态。 |
+产物从以下来源获取，项目服务已限定的定义按服务关联校验。
 
-运行时 `inputs.parameters` 使用 `var:<key>` 或 `artifactId` 提供开始节点允许的参数。启动时选择模式通过 `inputs.serverIds` 提交所选服务器。`POST /flows/:flowId/preview-targets` 返回逐服务器预览和批次 `configurationHash`。带该摘要及 `idempotencyKey` 调用 `POST /flows/:flowId/run-targets` 后返回 `{runs:[{serverId,runId}]}`。固定多台模式须一起提交全部已固定的服务器，或省略 `inputs.serverIds` 以使用配置。每台服务器拥有独立运行记录和工作区。
+| `source`        | 取值方式                                                                                                                                      |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CURRENT`       | 默认值。文件和目录来自本次工作区内定义的相对路径，镜像来自本机本次运行生成的镜像。                                                            |
+| `FIXED`         | 使用配置的 `artifactId`。该版本必须有效且属于所选定义。                                                                                       |
+| `UPSTREAM`      | 按定义匹配同项目中触发本次运行的上游成功运行所登记的版本。                                                                                    |
+| `RUN_PARAMETER` | 启动时通过 `inputs.parameters["artifact:<KEY>"]` 选择版本，每项独立。例 `{"artifact:IMAGE":"<版本 ID>","artifact:COMPOSE":"<文件版本 ID>"}`。 |
 
-Git 版本由发布版的开始节点固定，匹配的仓库推送和轮询采用事件提交。`UPSTREAM` 入口可固定多台服务器，其他自动触发入口使用固定单台。开始节点设置 `useUpstreamArtifact` 后，上游成功事件将该次登记并符合服务及名称条件的产物固定到所有目标运行。触发事件历史返回 `runs`，每个元素关联该事件的目标服务器及运行。模板或草稿出现所需资源缺失、旧端口、无效路径或当前版本尚未支持的动作时，发布检查返回定位诊断。
+命令从环境变量 `VEYOPS_ARTIFACT_<KEY>` 读取本次可用的文件或目录路径，或经过核验的本地镜像引用。Compose 配置作为普通文件产物单独登记和选择。跨机使用文件、目录和镜像归档时，平台先尝试加密直传，再尝试通过平台中转，目标端使用前核对归档。配置 Registry 镜像副本时，可在目标端按核验过的固定 Digest 拉取。实际交付方式见节点日志。
 
-文件发布预览可通过 `simplified.release.artifactTransfer` 返回产物来源及策略。`DIRECT_OR_MANAGER` 表示先从产物服务器尝试加密直传，直传不可用后经平台中转。`MANAGER` 表示使用平台归档，`SAME_SERVER` 表示目标与产物同机。实际路径以目标的执行日志为准。
+结束节点按产物定义的相对路径登记文件和目录。目录取 `.` 时全量归档工作区，包括 Git 元数据、隐藏文件和环境配置。Docker 镜像登记可以指定本流的 Dockerfile 构建节点，也可以在脚本生成 `<产物标识>:<VEYOPS_IMAGE_TAG>`。可选的 `pushRegistryId` 是向 Registry 额外推送的配置，`pushRepository` 可指定仓库路径。镜像在原构建服务器登记并保留版本，推送结果另记录经核验的 Digest。工作区清理和登记版本保留分别管理。
 
-`POST /projects/:id/execution-graph/ai-draft` 提交 `repositoryId` 及可选的 `ref`、`environmentSetId`、`serverIds`、`instructions`。`serviceId` 关联现有服务，`suggestService:true` 请求新增服务建议，两者互斥。响应附执行图草稿、证据提交和读取文件。新增建议含有 `proposedService`，用户确认后可创建服务并用实际服务 ID 替换草稿中的建议 ID。
+工作区默认在 `~/.veyops/workspace/<项目标识>/<执行 ID>`。保留策略为 `ALWAYS_CLEAN`、`KEEP_ON_FAILURE`、`ALWAYS_KEEP`。新模板默认 `KEEP_ON_FAILURE`，成功或取消后清理。运行详情通过 `simplified.workspaceState` 返回 `PENDING_CLEANUP`、`CLEANED` 或 `RETAINED`。
 
-纯构建使用 `inputs.parameters.workspaceArtifactId` 选择同项目可复用的工作区产物，可在源流程登记路径为 `.` 的目录产物。存在拉取动作且未配置仓库时，该参数必填并限定手动运行。`GET /artifacts?projectId=:id&kind=DIRECTORY` 的 `workspaceReusable` 标记候选目录。预览和运行详情的 `simplified.workspaceSource` 区分 `NEW` 和 `HISTORICAL`，历史模式附带实例、来源运行和固定提交。本次执行使用新工作区，代码拉取记录 `checkoutSkipped: "HISTORICAL_WORKSPACE"`。
+在 `inputs.serverIds` 提交运行时选择的服务器。`POST /flows/:flowId/preview-targets` 返回逐服务器预览和批次 `configurationHash`。使用该摘要及 `idempotencyKey` 调用 `POST /flows/:flowId/run-targets` 后返回 `{runs:[{serverId,runId}]}`。固定多台时提交全部已固定的服务器，或省略以使用开始节点配置。每台服务器分别运行整条链。
 
-目标端按 `<工作根目录>/<项目标识>/<执行 ID>` 创建工作区，默认工作根目录是 `~/.veyops/workspace`。`END.finish.workspaceRetention` 支持 `ALWAYS_CLEAN`（运行结束后清理）、`KEEP_ON_FAILURE`（成功或取消后清理，失败、部分失败、超时和待人工核查时保留）和 `ALWAYS_KEEP`（始终保留）。新模板默认 `KEEP_ON_FAILURE`。预览的 `simplified.workspaceRetention` 返回生效的策略。运行结束后可通过 `simplified.workspaceState` 查看 `PENDING_CLEANUP`、`CLEANED` 或 `RETAINED`。临时无法清理时会重试。对仍使用旧字段的新运行，`saveWorkspace: true` 解析为 `ALWAYS_KEEP`，`false` 解析为 `ALWAYS_CLEAN`。
-
-`END.finish.images` 为 `{id,name,source,buildNodeId?,reference?,registryId?,artifactDefinitionId?,composeArtifactDefinitionId?}[]`。每条流内登记名称规范化为小写且唯一，`id` 用于稳定引用。`BUILT_IN` 采用 `BUILD.build.dockerfilePath` 构建出的实际 Image ID，存在多个 Dockerfile 构建节点时用 `buildNodeId` 指定来源。`WORKSPACE` 读取 `<name>:<VEYOPS_IMAGE_TAG>`，该保留变量由运行 ID 导出。`REGISTRY` 需要 `registryId` 和带固定 Digest 的完整 `reference`。`START.start.release.imageId` 选择单镜像，只有一项时可省略。本次多个内置构建镜像可用 `imageIds` 选择，并在 Compose 中用 `VEYOPS_IMAGE_<ID>` 引用各项。启用 `useUpstreamArtifact` 后，可用 `upstreamArtifactName` 选定上游持久产物，实际实例 ID 在触发时固定。
-
-`START.start.release.composeArtifactDefinitionId` 和 `END.finish.images[].composeArtifactDefinitionId` 引用同项目的 YAML 文件产物定义。执行时登记实际工作区内的文件版本，可供同次运行的多个镜像使用。镜像记录通过 `composeTemplate.artifactId` 引用该版本，历史发布使用已校验的随附配置。`ROLLBACK_ARTIFACT` 使用开始节点选定的历史产物和预览时各目标的当前版本，要求人工审批。
-
-`START.start.release.artifactSource: "RUN_PARAMETER"` 允许没有预填产物的仅部署入口发布。发起预览和运行时须提供 `inputs.parameters.artifactId`。固定历史实例或上游产物使用各自的来源配置。纯历史发布路径只应用结束节点的发布核对。
-
-使用 `END.finish.pathArtifactDefinitionIds` 显式登记文件和目录，使用 `END.finish.images` 登记指定镜像。每次登记生成独立保留的产物版本。镜像关联产物定义时，登记项的 `name` 保存定义的 `slug`。目录路径为 `.` 时全量归档工作区，包括 Git 元数据、隐藏文件和环境配置。归档保留可验证的内部相对符号链接，发现越界链接、失效链接、循环链接或不支持的特殊文件会报错。
-
-`START.start.release.pathArtifactDefinitionId` 选定本次构建发布的目录或文件。留空的本次文件发布使用临时内容，产物列表只列出已登记版本。`START.start.release.artifactDefinitionId` 可限定固定历史、运行时或上游选择的版本范围。模板展开接口可接收同项目、同类型的 `artifactDefinitionId`，以及 Docker 模板使用的 `composeArtifactDefinitionId`。
+`POST /projects/:id/execution-graph/ai-draft` 提交 `repositoryId` 及可选的 `ref`、`environmentSetId`、`serverIds`、`instructions`。`serviceId` 关联现有服务，`suggestService:true` 请求新增服务建议，两者互斥。响应包含建议执行图、固定提交、读取文件及可选 `proposedService`。
 
 ### 历史执行图
 
-已有旧版发布定义、运行记录和日志保留为只读历史。草稿保存、发布、版本恢复、运行预览和启动使用 `FLOW_V2`。旧触发规则可暂停。需要重新编排时，在草稿画布确认清空历史草稿并建立简化执行图。
+已有发布定义及运行日志可供追溯。新发布使用 `FLOW_V2`。旧受管发布节点及开始、结束的旧发布字段会在发布检查中报错。可在草稿中清除旧配置，改用产物引用、登记与命令节点。
 
 构建发布工作台通过 `GET /delivery-flows` 读取简化执行图的草稿、发布状态、关联服务、触发类型及最近运行。
 
@@ -249,13 +245,13 @@ Git 版本由发布版的开始节点固定，匹配的仓库推送和轮询采�
 | POST  | `/triggers/:triggerId/invoke`        | 已认证的 API 调用，提交 `{eventId,inputValue?,repositoryId?,ref?,commitSha?}`                |
 
 - `CRON` 接受五段 `cron` 和可选 IANA `timeZone`。默认 `cronMode:"RUN"` 每次到期运行。使用 `cronMode:"POLL"` 检查指定或继承的仓库分支，可设置 `buildOnFirstObservation`。启用轮询与推送时，同一执行流、仓库、分支的同一次观察共用构建。回退到历史 SHA 仍可构成新变化。
-- `UPSTREAM` 按稳定 `upstreamFlowId` 关联同项目的执行流，`upstreamStatus` 默认为 `SUCCESS`。上游结束输出从该次运行实际使用的版本读取。成功规则可用 `{source:"UPSTREAM_OUTPUT",fieldId}` 映射兼容结束字段，跨运行产物使用已登记实例。
+- `UPSTREAM` 按 `upstreamFlowId` 关联同项目的执行流，`upstreamStatus` 默认为 `SUCCESS`。下游使用 `source:"UPSTREAM"` 时，按产物定义选取当次上游成功登记的版本。下游入口可固定多台服务器，每台各自收到同一触发事件和对应产物。触发事件的 `runs` 列出逐服务器运行。
 - `WEBHOOK` 的 `webhookProtocol:"GITEA"` 核验原始 JSON 的 `X-Gitea-Signature`，使用 `X-Gitea-Event: push` 和 `X-Gitea-Delivery`。`"BEARER"` 使用 `Authorization: Bearer <token>` 提交 `{eventId,ref,commitSha}`。创建时响应给出接收路径和一次性密钥。当前分支变化只固定选中的检出节点，仓库及其凭据由维序配置决定。
 - `/api/v1/graph-webhooks/:triggerId/test` 使用与接收端相同的认证和事件校验，记录验证结果。正式投递为 `/api/v1/graph-webhooks/:triggerId`。现有签名模式继续使用 `X-Veyops-Timestamp`、`X-Veyops-Delivery`、`X-Veyops-Signature`。
 
-`parameterMappings` 按开始字段 ID 指定固定值、事件字段或上游输出。事件字段按规则类型开放，包括 `repository`、`commit`、`ref`、`eventId`、`scheduledAt`、`upstreamRunId` 和 `upstreamStatus`。自动运行用已发布默认值填充未映射字段。
+`parameterMappings` 按开始字段 ID 指定固定值、事件字段或上游输出。启动时选版本的具名产物以 `artifact:<KEY>` 为字段 ID，可用固定映射提供该定义的版本 ID。事件字段按规则类型开放，包括 `repository`、`commit`、`ref`、`eventId`、`scheduledAt`、`upstreamRunId` 和 `upstreamStatus`。
 
-自动执行有外部影响的节点时，入口类型须在 API 和执行器进程的 `VEYOPS_AUTO_DELIVERY_TRIGGERS` 中放行。通过 `PATCH /servers/:id/automatic-execution` 提交 `{enabled:true}` 为已验证 SSH 身份的目标授权。目标端使用私有工作目录。上游触发仅接受同项目执行流。发布继续执行已配置的审批、资源权限和产物校验。
+自动执行有外部影响的节点时，入口类型须在 API 和执行器进程的 `VEYOPS_AUTO_DELIVERY_TRIGGERS` 中放行。通过 `PATCH /servers/:id/automatic-execution` 提交 `{enabled:true}` 为已验证 SSH 身份的目标授权。运行使用已确认的资源和私有工作目录。
 
 ## 服务门户、项目发布和服务器
 
@@ -300,17 +296,17 @@ Git 版本由发布版的开始节点固定，匹配的仓库推送和轮询采�
 
 ## 任务与日志
 
-| 方法 | 路径                            | 说明                                                                                     |
-| ---- | ------------------------------- | ---------------------------------------------------------------------------------------- |
-| GET  | /tasks                          | 最近100条任务                                                                            |
-| GET  | /tasks/:id                      | `{id,type,name,status,createdBy,createdAt,startedAt,finishedAt,errorSummary,result,...}` |
-| GET  | /tasks/:id/targets              | 每目标名称、Host、状态、退出码、错误摘要及 `canRetry`                                    |
-| GET  | /tasks/:id/command-reuse        | 管理员或原执行者可读取临时命令及上次确认的目标选择，用于重新预览和确认                   |
-| GET  | /tasks/:id/steps                | 每目标步骤记录                                                                           |
-| GET  | /tasks/:id/logs?offset=0        | `{content,nextOffset}`；偏移单位字节，单次最多256 KiB                                    |
-| GET  | /tasks/:id/targets/:targetId/logs?offset=0 | 交互命令的单目标输出。`targetId` 为任务内目标 ID，响应仍为 `{content,nextOffset}`。 |
-| GET  | /tasks/:id/logs/stream?offset=0 | SSE，事件 `{content,nextOffset,status}`，id为偏移；支持Last-Event-ID                     |
-| POST | /tasks/:id/cancel               | PENDING直接取消；RUNNING请求取消；终态拒绝                                               |
+| 方法 | 路径                                       | 说明                                                                                     |
+| ---- | ------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| GET  | /tasks                                     | 最近100条任务                                                                            |
+| GET  | /tasks/:id                                 | `{id,type,name,status,createdBy,createdAt,startedAt,finishedAt,errorSummary,result,...}` |
+| GET  | /tasks/:id/targets                         | 每目标名称、Host、状态、退出码、错误摘要及 `canRetry`                                    |
+| GET  | /tasks/:id/command-reuse                   | 管理员或原执行者可读取临时命令及上次确认的目标选择，用于重新预览和确认                   |
+| GET  | /tasks/:id/steps                           | 每目标步骤记录                                                                           |
+| GET  | /tasks/:id/logs?offset=0                   | `{content,nextOffset}`；偏移单位字节，单次最多256 KiB                                    |
+| GET  | /tasks/:id/targets/:targetId/logs?offset=0 | 交互命令的单目标输出。`targetId` 为任务内目标 ID，响应仍为 `{content,nextOffset}`。      |
+| GET  | /tasks/:id/logs/stream?offset=0            | SSE，事件 `{content,nextOffset,status}`，id为偏移；支持Last-Event-ID                     |
+| POST | /tasks/:id/cancel                          | PENDING直接取消；RUNNING请求取消；终态拒绝                                               |
 
 终态为 SUCCESS、FAILED、PARTIAL_FAILED、CANCELLED、TIMED_OUT、NEEDS_ATTENTION。Worker 租约过期进入 NEEDS_ATTENTION，不隐式重试。
 
@@ -366,8 +362,19 @@ Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑�
     "model": "FLOW_V2",
     "nodes": [
       { "id": "start", "type": "START", "name": "检查系统" },
-      { "id": "inspect", "type": "FUNCTION", "operation": "SHELL", "name": "系统信息", "shell": { "command": "uname -srm", "timeout": 30 } },
-      { "id": "end", "type": "END", "name": "结束", "finish": { "workspaceRetention": "KEEP_ON_FAILURE" } }
+      {
+        "id": "inspect",
+        "type": "FUNCTION",
+        "operation": "SHELL",
+        "name": "系统信息",
+        "shell": { "command": "uname -srm", "timeout": 30 }
+      },
+      {
+        "id": "end",
+        "type": "END",
+        "name": "结束",
+        "finish": { "workspaceRetention": "KEEP_ON_FAILURE" }
+      }
     ],
     "edges": [
       { "from": "start", "to": "inspect" },
@@ -443,9 +450,9 @@ Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑�
 
 新建仓库、修改克隆地址或凭据时，系统探测远端 HEAD、分支和完整提交 SHA。使用 `GET /projects/:projectId/repositories/:repositoryId/branch-cache` 查询快照，使用该路径的 `POST /refresh` 重新探测。状态有 `PENDING`、`CURRENT`、`STALE` 和 `ERROR`。同一仓库探测失败时保留上次成功分支，切换仓库地址或凭据会清除旧快照。
 
-### 发布保护与回滚
+### 命令部署和历史发布记录
 
-新发布通过执行图节点确定源码审核、审批、健康检查和回滚条件。管理员从对应运行节点提交决定，独立回滚使用已发布的回滚执行流。运行详情保存逐目标结果和核查记录。
+命令部署的结果可以在执行流运行详情逐目标查询。重发和回滚通过执行同一条部署命令并选择对应的历史产物版本完成。部署切换和健康判断由命令定义。
 
 `GET /projects/:projectId/services/:serviceId/environments/:environmentId/source-reviews` 保留历史审核，可按 `repositoryId` 和 `commitSha` 筛选。`GET /deployments/approvals` 保留管理员可见的旧审批记录。`GET /deployments` 提供 `isCurrent`、`rollbackOfDeploymentId` 和关联任务及图运行 ID。旧环境发布配置、独立部署目标、审批和回滚的写接口已退出正式应用。
 
@@ -517,4 +524,4 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 | 接口                                                    | 权限与用途                                                                                                                                                                                                     |
 | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /portal`                                           | 登录用户可查看活动项目、服务、按配置排序的完整访问地址及发布状态摘要。可传 `q` 搜索项目、服务、地址名称和标签，或传 `tag`、`projectId`、`serviceId` 筛选。摘要包含最近尝试与当前版本的健康状态及已知观察时间。 |
-| `GET /projects/:id/services/:serviceId/delivery-status` | 登录用户可查看服务的逐目标当前发布和最近尝试。当前记录包括已确认激活的版本和需要核查的激活结果。响应关联发布、构建任务、产物及实际仓库提交。健康观察时间缺失的历史记录返回 `null`。                            |
+| `GET /projects/:id/services/:serviceId/delivery-status` | 登录用户可查询历史受管发布的逐目标记录，包括已确认激活的版本和待核查结果。命令部署的结果见服务关联的执行流运行。                                                                                               |
