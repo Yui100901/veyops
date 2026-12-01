@@ -1,0 +1,136 @@
+.server-target-picker {
+  display: grid;
+  align-content: start;
+  gap: 0.35rem;
+  min-inline-size: 0;
+}
+
+.server-target-trigger.button {
+  inline-size: 100%;
+  min-inline-size: 0;
+  justify-content: flex-start;
+  gap: 0.45rem;
+  padding-inline: 0.65rem;
+  font-weight: 500;
+}
+
+.server-target-trigger > span {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.server-target-trigger > small {
+  margin-inline-start: auto;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.server-target-trigger > svg {
+  flex: none;
+}
+
+.server-target-trigger[data-state='open'] > svg:last-child {
+  transform: rotate(180deg);
+}
+
+.server-target-popup {
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  inline-size: max(17rem, var(--radix-dropdown-menu-trigger-width));
+  max-inline-size: min(34rem, var(--radix-dropdown-menu-content-available-width));
+  max-block-size: min(21rem, var(--radix-dropdown-menu-content-available-height));
+  padding: 0.35rem;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: white;
+  box-shadow: 0 8px 22px #1b3c4224;
+}
+
+.server-target-search {
+  padding: 0.15rem 0.15rem 0.35rem;
+}
+
+.server-target-options {
+  min-block-size: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.server-target-section + .server-target-section {
+  margin-block-start: 0.2rem;
+  padding-block-start: 0.2rem;
+  border-block-start: 1px solid var(--border);
+}
+
+.server-target-popup [data-radix-menu-content] {
+  outline: none;
+}
+
+.server-target-option {
+  display: grid;
+  grid-template-columns: 1rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.45rem;
+  min-block-size: 2rem;
+  padding: 0.25rem 0.4rem;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.server-target-option[data-highlighted] {
+  outline: none;
+  background: #e9f5f0;
+}
+
+.server-target-option[data-disabled] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.server-target-option.server-target-member {
+  padding-inline-start: 1.25rem;
+}
+
+.server-target-option > span:nth-child(2) {
+  overflow-wrap: anywhere;
+}
+
+.server-target-option > small {
+  max-inline-size: 16ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.server-target-check {
+  display: grid;
+  place-items: center;
+  inline-size: 0.95rem;
+  block-size: 0.95rem;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: white;
+}
+
+.server-target-check > span {
+  display: grid;
+  place-items: center;
+}
+
+.server-target-option:is([data-state='checked'], [data-state='indeterminate'])
+  .server-target-check {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.server-target-list-label {
+  padding: 0.25rem 0.4rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+}

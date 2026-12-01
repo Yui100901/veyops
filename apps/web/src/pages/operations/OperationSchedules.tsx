@@ -19,16 +19,10 @@ import type {
   OperationParameter,
   ParameterValue,
   Server,
-  ServerGroup,
   SystemRuntimeDefaults,
   User,
 } from '../../models';
-import {
-  BatchStrategy,
-  defaultExecutionOptions,
-  ServerPicker,
-  TargetOptions,
-} from './BatchTargets';
+import { BatchStrategy, BatchTargetPicker, defaultExecutionOptions } from './BatchTargets';
 import type { ExecutionOptions, TargetSelection } from './BatchTargets';
 import { executionFlowTaskPath } from '../execution-graph/graph-workbench-context';
 
@@ -231,8 +225,6 @@ function ScheduleEditor({
   const versions = useResource<SourceVersion[]>(
     sourceId ? planPath + '/' + encodeURIComponent(sourceId) + '/versions' : null,
   );
-  const servers = useResource<Server[]>('/servers');
-  const groups = useResource<ServerGroup[]>('/server-groups');
   const settings = useResource<SystemRuntimeDefaults>('/system');
   const current = sources.data?.find((item) => item.id === sourceId);
   const selectedVersion = version ?? current?.currentVersion;
@@ -348,10 +340,10 @@ function ScheduleEditor({
           submit="预览执行计划"
           error={!preview ? error : ''}
         >
-          <Field label="任务名称" required>
-            <input name="name" required maxLength={120} defaultValue={initial?.name} />
-          </Field>
-          <div className="form-grid">
+          <div className="operation-form-grid">
+            <Field label="任务名称" required>
+              <input name="name" required maxLength={120} defaultValue={initial?.name} />
+            </Field>
             <Field label="运维方案" required>
               <select
                 required
@@ -402,8 +394,8 @@ function ScheduleEditor({
           <ErrorBanner error={sources.error || versions.error} />
           {definitions.length > 0 && (
             <>
-              <h3>执行参数</h3>
-              <div className="form-grid">
+              <h3 className="operation-form-section-title">执行参数</h3>
+              <div className="operation-form-grid">
                 {definitions.map((field) => {
                   const defaultValue = String(
                     (sourceId === initial?.sourceId && selectedVersion === initial?.sourceVersion
@@ -444,8 +436,8 @@ function ScheduleEditor({
               </div>
             </>
           )}
-          <h3>调度</h3>
-          <div className="form-grid">
+          <h3 className="operation-form-section-title">调度</h3>
+          <div className="operation-form-grid">
             <Field label="计划类型">
               <select
                 value={timing}
@@ -523,40 +515,31 @@ function ScheduleEditor({
               </Field>
             )}
           </div>
-          <h3>执行目标</h3>
-          <ErrorBanner error={servers.error || groups.error} />
-          {servers.loading ? (
-            <Loading />
-          ) : (
-            <ServerPicker
-              servers={servers.data ?? []}
-              selected={target.serverIds ?? []}
-              setSelected={(serverIds) => setTarget({ ...target, serverIds })}
-            />
-          )}
-          <TargetOptions
-            label="服务器分组"
-            options={groups.data ?? []}
-            selected={target.groupIds ?? []}
-            onChange={(groupIds) => setTarget({ ...target, groupIds })}
+          <h3 className="operation-form-section-title">执行目标</h3>
+          <BatchTargetPicker
+            selection={target}
+            onChange={({ serverIds, groupIds }) => setTarget({ serverIds, groupIds })}
+            disabled={busy}
           />
           <BatchStrategy options={options} onChange={setOptions} disabled={busy} />
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              name="requireConfirmation"
-              defaultChecked={initial?.requireConfirmation ?? true}
-            />
-            每次触发后等待人工确认
-          </label>
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              name="enabled"
-              defaultChecked={initial ? initial.status === 'ENABLED' : true}
-            />
-            保存后启用
-          </label>
+          <div className="workbench-actions schedule-switches">
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                name="requireConfirmation"
+                defaultChecked={initial?.requireConfirmation ?? true}
+              />
+              每次触发后等待人工确认
+            </label>
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                name="enabled"
+                defaultChecked={initial ? initial.status === 'ENABLED' : true}
+              />
+              保存后启用
+            </label>
+          </div>
         </Form>
       </div>
       {preview && (

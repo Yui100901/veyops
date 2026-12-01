@@ -39,8 +39,6 @@ export const defaultExecutionOptions: ExecutionOptions = {
   failurePolicy: 'CONTINUE',
 };
 
-type NamedTarget = { id: string; name: string };
-
 export function ServerPicker({
   servers,
   selected,
@@ -86,51 +84,6 @@ export function ServerPicker({
         </div>
       )}
     </div>
-  );
-}
-
-export function TargetOptions({
-  label,
-  options,
-  selected,
-  onChange,
-  disabled,
-}: {
-  label: string;
-  options: NamedTarget[];
-  selected: string[];
-  onChange: (ids: string[]) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <details className="version-entry">
-      <summary>
-        {label} · 已选 {selected.length}
-      </summary>
-      {options.length ? (
-        <div className="batch-option-list">
-          {options.map((option) => (
-            <label key={option.id} className="checkbox-row">
-              <input
-                type="checkbox"
-                checked={selected.includes(option.id)}
-                disabled={disabled}
-                onChange={(event) =>
-                  onChange(
-                    event.target.checked
-                      ? [...selected, option.id]
-                      : selected.filter((id) => id !== option.id),
-                  )
-                }
-              />
-              {option.name}
-            </label>
-          ))}
-        </div>
-      ) : (
-        <p className="field-note">暂无可选{label}</p>
-      )}
-    </details>
   );
 }
 

@@ -499,7 +499,11 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
         </>
       )}
       {compare && (
-        <ServerComparison servers={resource.data ?? []} onClose={() => setCompare(undefined)} />
+        <ServerComparison
+          servers={resource.data ?? []}
+          groups={groups.data ?? []}
+          onClose={() => setCompare(undefined)}
+        />
       )}
     </>
   );

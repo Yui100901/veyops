@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
-import { ApiError, api, message, post, useResource } from '../../api';
+import { ApiError, api, message, post } from '../../api';
 import { ErrorBanner, Field, Form, Modal } from '../../components';
 import { InlineEditor } from '../../InlineEditor';
-import type { Server, Service, ServiceAddressBinding } from '../../models';
+import type { Service, ServiceAddressBinding } from '../../models';
+import { ServerSelect, useBatchTargetResources } from '../operations/CompactTargetPicker';
 import { ProjectAccessLinks, projectAccessUrl } from './ProjectAccessLinks';
 import { artifactKindLabel } from '../delivery/Delivery';
 import {
@@ -100,7 +101,7 @@ export function ProjectServiceEditor({
     (artifactSelection.length !== initialArtifactIds.length ||
       initialArtifactIds.some((id) => !artifactSelection.includes(id)));
   const hasBinding = rows.some((row) => row.binding);
-  const servers = useResource<Server[]>(hasBinding ? '/servers' : null);
+  const { servers, groups } = useBatchTargetResources(hasBinding);
   const path = `/projects/${projectId}/services`;
   const itemPath = service ? `${path}/${service.id}` : undefined;
 
@@ -386,25 +387,17 @@ export function ProjectServiceEditor({
                     <>
                       <div className="service-address-binding">
                         <Field label="服务器">
-                          <select
+                          <ServerSelect
                             data-address-field="binding"
+                            servers={servers.data ?? []}
+                            groups={groups.data ?? []}
+                            emptyText={servers.loading ? '读取服务器…' : '选择服务器'}
                             value={binding.serverId}
                             disabled={busy || servers.loading}
                             onChange={(event) =>
                               setBinding(row.key, { ...binding, serverId: event.target.value })
                             }
-                          >
-                            <option value="">选择服务器</option>
-                            {binding.serverId &&
-                              !servers.data?.some(({ id }) => id === binding.serverId) && (
-                                <option value={binding.serverId}>已关联服务器</option>
-                              )}
-                            {servers.data?.map((server) => (
-                              <option key={server.id} value={server.id}>
-                                {server.name} · {server.host}
-                              </option>
-                            ))}
-                          </select>
+                          />
                         </Field>
                         <Field label="监听端口">
                           <input

@@ -33,8 +33,9 @@ import {
   Section,
   Status,
 } from '../../components';
-import type { Project, Repository, Server, Task, User } from '../../models';
+import type { Project, Repository, Server, ServerGroup, Task, User } from '../../models';
 import { ActionRules, ModelRouting, type ActionRule } from './AIControls';
+import { GroupedTargetPicker } from '../operations/CompactTargetPicker';
 import '../projects/settings/project-configuration.css';
 
 interface AIProvider {
@@ -735,6 +736,7 @@ function PolicyEditor({
   const [saveError, setSaveError] = useState('');
   const [saved, setSaved] = useState(false);
   const [restoring, setRestoring] = useState(false);
+  const groups = useResource<ServerGroup[]>(servers ? '/server-groups' : null);
   const policy = projectId
     ? policies?.projects.find((p) => p.projectId === projectId)
     : policies?.system;
@@ -862,13 +864,15 @@ function PolicyEditor({
                 />
                 限定为选中的服务器
               </label>
-              <PolicyResourceOptions
-                resources={servers ?? []}
-                selected={ids}
-                enabled={!!servers && (restrictServers || mode === 'FULL_CONTROL')}
-                resourceLabel="服务器"
-                onChange={setIds}
+              <GroupedTargetPicker
+                servers={servers ?? []}
+                groups={groups.data ?? []}
+                selection={{ serverIds: ids }}
+                fixedServers
+                disabled={!servers || busy || (!restrictServers && mode !== 'FULL_CONTROL')}
+                onChange={({ serverIds }) => setIds(serverIds ?? [])}
               />
+              <ErrorBanner error={groups.error} retry={groups.reload} />
             </div>
             {projectId && projectRepositories && (
               <div>
@@ -926,7 +930,12 @@ function PolicyEditor({
           </div>
           <details className="advanced-options">
             <summary>操作规则</summary>
-            <ActionRules rules={actionRules} onChange={setActionRules} servers={servers ?? []} />
+            <ActionRules
+              rules={actionRules}
+              onChange={setActionRules}
+              servers={servers ?? []}
+              groups={groups.data ?? []}
+            />
             <label className="checkbox-row">
               <input
                 type="checkbox"
@@ -1544,8 +1553,11 @@ export function AIPage({
               />
               <div>
                 <small>
-                  {context && currentMode &&
-                  (projectId || context.kind === 'OPERATION_PLAN' || context.kind === 'COMMAND_TARGETS')
+                  {context &&
+                  currentMode &&
+                  (projectId ||
+                    context.kind === 'OPERATION_PLAN' ||
+                    context.kind === 'COMMAND_TARGETS')
                     ? `执行权限 · ${currentMode.name}。`
                     : ''}
                   请勿在对话中粘贴密码或 API Key。变更请求按当前策略执行或等待审批。

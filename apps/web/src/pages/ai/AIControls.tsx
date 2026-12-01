@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api, message, useResource } from '../../api';
 import { ErrorBanner, Field, Section } from '../../components';
-import type { Server } from '../../models';
+import type { Server, ServerGroup } from '../../models';
+import { ServerSelect } from '../operations/CompactTargetPicker';
 
 const routeLabels = { chat: '助手对话', repository: '仓库分析', diagnosis: '任务诊断' };
 type Purpose = keyof typeof routeLabels;
@@ -97,10 +98,12 @@ export function ActionRules({
   rules,
   onChange,
   servers,
+  groups,
 }: {
   rules: ActionRule[];
   onChange: (rules: ActionRule[]) => void;
   servers: Server[];
+  groups: ServerGroup[];
 }) {
   function update(index: number, fields: Partial<ActionRule>) {
     onChange(rules.map((rule, i) => (i === index ? { ...rule, ...fields } : rule)));
@@ -146,20 +149,14 @@ export function ActionRules({
           {!isRepositoryAction(rule.action) && (
             <>
               <Field label="目标包含">
-                <select
+                <ServerSelect
+                  servers={servers}
+                  groups={groups}
+                  emptyText="任意服务器"
+                  unavailableText="已移除的服务器"
                   value={rule.serverId ?? ''}
                   onChange={(event) => update(index, { serverId: event.target.value || undefined })}
-                >
-                  <option value="">任意服务器</option>
-                  {rule.serverId && !servers.some((s) => s.id === rule.serverId) && (
-                    <option value={rule.serverId}>已移除的服务器</option>
-                  )}
-                  {servers.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
+                />
               </Field>
               <Field label="至少几台目标">
                 <input

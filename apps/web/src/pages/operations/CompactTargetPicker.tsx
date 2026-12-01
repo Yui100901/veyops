@@ -1,91 +1,17 @@
 import { useState } from 'react';
-import { ChevronDown, Layers, Server as ServerIcon } from 'lucide-react';
+import type { ComponentProps } from 'react';
+import * as Dropdown from '@radix-ui/react-dropdown-menu';
+import { Check, ChevronDown, Minus, Server as ServerIcon } from 'lucide-react';
 import { useResource } from '../../api';
-import { ErrorBanner, Loading } from '../../components';
+import { ErrorBanner } from '../../components';
 import type { Server, ServerGroup } from '../../models';
 import type { TargetSelection } from './BatchTargets';
-import './operation-workspace.css';
+import './server-target-picker.css';
 
 export function useBatchTargetResources(enabled = true) {
   const servers = useResource<Server[]>(enabled ? '/servers' : null);
   const groups = useResource<ServerGroup[]>(enabled ? '/server-groups' : null);
   return { servers, groups };
-}
-
-function CompactTargetMenu({
-  label,
-  icon: Icon,
-  options,
-  selected,
-  partial = new Set(),
-  onToggle,
-  disabled,
-}: {
-  label: '服务器' | '服务器分组';
-  icon: typeof ServerIcon;
-  options: { id: string; name: string; hint: string }[];
-  selected: Set<string>;
-  partial?: Set<string>;
-  onToggle: (id: string, checked: boolean) => void;
-  disabled?: boolean;
-}) {
-  const [query, setQuery] = useState('');
-  const keyword = query.trim().toLowerCase();
-  const unavailable = [...selected]
-    .filter((id) => !options.some((option) => option.id === id))
-    .map((id) => ({ id, name: `已不在清单中的目标 ${id.slice(0, 8)}`, hint: '' }));
-  const matches = [...options, ...unavailable].filter(({ name, hint }) =>
-    `${name} ${hint}`.toLowerCase().includes(keyword),
-  );
-  return (
-    <details className="ops-target-menu">
-      <summary>
-        <Icon size={16} aria-hidden="true" />
-        <span>{label}</span>
-        <small>已选 {selected.size}</small>
-        <ChevronDown size={15} className="ops-target-menu-chevron" aria-hidden="true" />
-      </summary>
-      <div className="ops-target-menu-body">
-        {options.length > 6 && (
-          <input
-            type="search"
-            aria-label={`搜索${label}`}
-            placeholder={`搜索${label}`}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-        )}
-        <div className="ops-target-menu-options">
-          {matches.map(({ id, name, hint }) => (
-            <label key={id}>
-              <input
-                type="checkbox"
-                checked={selected.has(id)}
-                ref={(input) => {
-                  if (input) input.indeterminate = partial.has(id);
-                }}
-                disabled={disabled}
-                onChange={(event) => onToggle(id, event.target.checked)}
-              />
-              <span>{name}</span>
-              {hint && <small>{hint}</small>}
-            </label>
-          ))}
-          {!matches.length && (
-            <p className="field-note">
-              {options.length ? '没有匹配项' : `暂无可选${label}`}
-              {!options.length && label === '服务器' && (
-                <>
-                  {' · '}
-                  <a href="#/servers">接入服务器</a>
-                </>
-              )}
-            </p>
-          )}
-        </div>
-      </div>
-    </details>
-  );
 }
 
 export function resolveSelectedServerIds(selection: TargetSelection, groups: ServerGroup[]) {
@@ -97,35 +23,145 @@ export function resolveSelectedServerIds(selection: TargetSelection, groups: Ser
   return ids;
 }
 
-export function BatchTargetPicker({
+function organizeServers(servers: readonly Server[], groups: readonly ServerGroup[]) {
+  const byId = new Map(servers.map((server) => [server.id, server]));
+  const sections = groups.map((group) => ({
+    ...group,
+    members: group.serverIds.flatMap((id) => {
+      const member = byId.get(id);
+      return member ? [member] : [];
+    }),
+  }));
+  const groupedIds = new Set(sections.flatMap(({ serverIds }) => serverIds));
+  return { byId, sections, ungrouped: servers.filter(({ id }) => !groupedIds.has(id)) };
+}
+
+export function ServerSelect({
+  servers,
+  groups,
+  groupValue,
+  emptyText = '选择服务器',
+  unavailableText = '已关联服务器不可用',
+  ...props
+}: Omit<ComponentProps<'select'>, 'children'> & {
+  servers: readonly Server[];
+  groups: readonly ServerGroup[];
+  groupValue?: (group: ServerGroup) => string | undefined;
+  emptyText?: string;
+  unavailableText?: string;
+}) {
+  const { sections, ungrouped, byId } = organizeServers(servers, groups);
+  const value = String(props.value ?? props.defaultValue ?? '');
+  const optionsByGroup = sections.map((group) => ({ ...group, targetValue: groupValue?.(group) }));
+  const available =
+    byId.has(value) || optionsByGroup.some(({ targetValue }) => targetValue === value);
+  const options = (members: readonly Server[]) =>
+    members.map(({ id, name, host }) => (
+      <option key={id} value={id}>
+        {name} · {host}
+      </option>
+    ));
+  return (
+    <select {...props}>
+      <option value="">{emptyText}</option>
+      {value && !available && <option value={value}>{unavailableText}</option>}
+      {optionsByGroup
+        .filter(({ members, targetValue }) => members.length > 0 || targetValue)
+        .map(({ id, name, members, targetValue }) => (
+          <optgroup key={id} label={name}>
+            {targetValue && <option value={targetValue}>{name}（整组）</option>}
+            {options(members)}
+          </optgroup>
+        ))}
+      {ungrouped.length > 0 && <optgroup label="未分组">{options(ungrouped)}</optgroup>}
+    </select>
+  );
+}
+
+function TargetMenuItem({
+  name,
+  hint,
+  checked,
+  disabled,
+  onToggle,
+  member,
+}: {
+  name: string;
+  hint?: string;
+  checked: boolean | 'indeterminate';
+  disabled?: boolean;
+  onToggle: () => void;
+  member?: boolean;
+}) {
+  return (
+    <Dropdown.CheckboxItem
+      className={'server-target-option' + (member ? ' server-target-member' : '')}
+      checked={checked}
+      disabled={disabled}
+      onSelect={(event) => event.preventDefault()}
+      onCheckedChange={onToggle}
+      textValue={name}
+    >
+      <span className="server-target-check" aria-hidden="true">
+        <Dropdown.ItemIndicator>
+          {checked === 'indeterminate' ? <Minus size={12} /> : <Check size={12} />}
+        </Dropdown.ItemIndicator>
+      </span>
+      <span>{name}</span>
+      {hint && <small>{hint}</small>}
+    </Dropdown.CheckboxItem>
+  );
+}
+
+export function GroupedTargetPicker({
+  servers,
+  groups,
   selection,
   onChange,
+  label = '服务器',
   disabled,
-  resources,
+  fixedServers = false,
+  maxServers,
 }: {
+  servers: readonly Server[];
+  groups: ServerGroup[];
   selection: TargetSelection;
   onChange: (selection: TargetSelection) => void;
+  label?: string;
   disabled?: boolean;
-  resources?: ReturnType<typeof useBatchTargetResources>;
+  fixedServers?: boolean;
+  maxServers?: number;
 }) {
-  const fetched = useBatchTargetResources(!resources);
-  const { servers, groups } = resources ?? fetched;
-  const groupList = groups.data ?? [];
-  const serversSelected = resolveSelectedServerIds(selection, groupList);
+  const [query, setQuery] = useState('');
+  const { byId, sections, ungrouped } = organizeServers(servers, groups);
+  const selected = resolveSelectedServerIds(selection, groups);
   const explicitGroups = new Set(selection.groupIds);
-  const groupsSelected = new Set(explicitGroups);
-  const groupsPartial = new Set<string>();
-  for (const { id, serverIds } of groupList) {
-    if (serverIds.length && serverIds.every((serverId) => serversSelected.has(serverId)))
-      groupsSelected.add(id);
-    else if (!groupsSelected.has(id) && serverIds.some((serverId) => serversSelected.has(serverId)))
-      groupsPartial.add(id);
+  const knownGroups = new Set(groups.map(({ id }) => id));
+  const unavailable = [...selected].filter((id) => !byId.has(id));
+  const unavailableGroups = [...explicitGroups].filter((id) => !knownGroups.has(id));
+  const term = query.trim().toLocaleLowerCase();
+  const matches = (value: string) => value.toLocaleLowerCase().includes(term);
+  const matchingServer = ({ name, host, tags }: Server) =>
+    matches([name, host, ...(tags ?? [])].join(' '));
+  const matchingSections = sections
+    .map((group) => ({
+      group,
+      visible: matches(group.name) ? group.members : group.members.filter(matchingServer),
+    }))
+    .filter(({ group, visible }) => matches(group.name) || visible.length);
+  const matchingUngrouped = ungrouped.filter(matchingServer);
+  const matchingUnavailable = unavailable.filter((id) => matches('不可用服务器 ' + id));
+  const matchingUnavailableGroups = unavailableGroups.filter((id) => matches('不可用分组 ' + id));
+
+  function exceedsLimit(ids: readonly string[]) {
+    return maxServers !== undefined && new Set([...selected, ...ids]).size > maxServers;
   }
 
-  function update(ids: string[], checked: boolean, groupId?: string) {
-    const nextServers = new Set(serversSelected);
+  function toggle(ids: string[], checked: boolean, groupId?: string) {
+    if (checked && exceedsLimit(ids)) return;
+    const nextServers = new Set(selected);
     const nextGroups = new Set(explicitGroups);
-    if (groupId !== undefined) {
+    if (groupId) {
       if (checked) nextGroups.add(groupId);
       else nextGroups.delete(groupId);
     }
@@ -133,52 +169,154 @@ export function BatchTargetPicker({
       if (checked) nextServers.add(id);
       else nextServers.delete(id);
     }
-    // A group can only remain an explicit target while every member is selected.
-    // Keep the remaining members as individual targets when breaking a group selection.
-    for (const group of groupList) {
-      if (!nextGroups.has(group.id)) continue;
+    // Removing a member breaks explicitly selected overlapping groups as well.
+    for (const group of groups)
       if (group.serverIds.some((id) => !nextServers.has(id))) nextGroups.delete(group.id);
-    }
-    const covered = resolveSelectedServerIds({ groupIds: [...nextGroups] }, groupList);
+    const groupIds = fixedServers ? [] : [...nextGroups];
+    const covered = resolveSelectedServerIds({ groupIds }, groups);
     onChange({
       ...selection,
       serverIds: [...nextServers].filter((id) => !covered.has(id)),
-      groupIds: [...nextGroups],
+      groupIds,
     });
   }
+
+  function serverRows(members: readonly Server[], nested = false) {
+    return members.map(({ id, name, host }) => (
+      <TargetMenuItem
+        key={id}
+        name={name}
+        hint={host}
+        checked={selected.has(id)}
+        disabled={!selected.has(id) && exceedsLimit([id])}
+        onToggle={() => toggle([id], !selected.has(id))}
+        member={nested}
+      />
+    ));
+  }
+
+  const empty =
+    !matchingSections.length &&
+    !matchingUngrouped.length &&
+    !matchingUnavailable.length &&
+    !matchingUnavailableGroups.length;
   return (
-    <>
+    <Dropdown.Root modal={false} onOpenChange={() => setQuery('')}>
+      <Dropdown.Trigger asChild>
+        <button
+          type="button"
+          className="button secondary server-target-trigger"
+          disabled={disabled}
+        >
+          <ServerIcon size={15} aria-hidden="true" />
+          <span>{label}</span>
+          <small>{selected.size ? `已选 ${selected.size} 台` : '请选择'}</small>
+          <ChevronDown size={14} aria-hidden="true" />
+        </button>
+      </Dropdown.Trigger>
+      <Dropdown.Portal>
+        <Dropdown.Content
+          className="server-target-popup"
+          align="start"
+          sideOffset={5}
+          collisionPadding={8}
+        >
+          {servers.length + groups.length > 6 && (
+            <div className="server-target-search">
+              <input
+                type="search"
+                aria-label="搜索服务器与分组"
+                placeholder="搜索服务器与分组"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (!['Escape', 'Tab'].includes(event.key)) event.stopPropagation();
+                  if (event.key === 'Enter') event.preventDefault();
+                }}
+              />
+            </div>
+          )}
+          <div className="server-target-options">
+            {matchingSections.map(({ group, visible }) => {
+              const ids = fixedServers ? group.members.map(({ id }) => id) : group.serverIds;
+              const selectedCount = ids.filter((id) => selected.has(id)).length;
+              const checked =
+                explicitGroups.has(group.id) || (ids.length > 0 && ids.length === selectedCount);
+              return (
+                <Dropdown.Group
+                  key={group.id}
+                  className="server-target-section"
+                  aria-label={group.name}
+                >
+                  <TargetMenuItem
+                    name={group.name}
+                    hint={`${ids.length} 台`}
+                    checked={checked || (selectedCount > 0 ? 'indeterminate' : false)}
+                    disabled={!checked && (!ids.length || exceedsLimit(ids))}
+                    onToggle={() => toggle(ids, !checked, group.id)}
+                  />
+                  {serverRows(visible, true)}
+                </Dropdown.Group>
+              );
+            })}
+            {!!matchingUngrouped.length && (
+              <Dropdown.Group className="server-target-section" aria-label="未分组">
+                <Dropdown.Label className="server-target-list-label">未分组</Dropdown.Label>
+                {serverRows(matchingUngrouped)}
+              </Dropdown.Group>
+            )}
+            {(matchingUnavailable.length > 0 || matchingUnavailableGroups.length > 0) && (
+              <Dropdown.Group className="server-target-section" aria-label="不可用目标">
+                <Dropdown.Label className="server-target-list-label">不可用目标</Dropdown.Label>
+                {matchingUnavailableGroups.map((id) => (
+                  <TargetMenuItem
+                    key={id}
+                    name={`分组 ${id.slice(0, 8)}`}
+                    checked
+                    onToggle={() => toggle([], false, id)}
+                  />
+                ))}
+                {matchingUnavailable.map((id) => (
+                  <TargetMenuItem
+                    key={id}
+                    name={`服务器 ${id.slice(0, 8)}`}
+                    checked
+                    onToggle={() => toggle([id], false)}
+                  />
+                ))}
+              </Dropdown.Group>
+            )}
+            {empty && (
+              <Dropdown.Label className="server-target-list-label">
+                {term ? '没有匹配的目标' : '暂无可选服务器'}
+              </Dropdown.Label>
+            )}
+          </div>
+        </Dropdown.Content>
+      </Dropdown.Portal>
+    </Dropdown.Root>
+  );
+}
+
+export function BatchTargetPicker({
+  resources,
+  ...props
+}: Omit<ComponentProps<typeof GroupedTargetPicker>, 'servers' | 'groups'> & {
+  resources?: ReturnType<typeof useBatchTargetResources>;
+}) {
+  const fetched = useBatchTargetResources(!resources);
+  const { servers, groups } = resources ?? fetched;
+  return (
+    <div className="server-target-picker">
+      <GroupedTargetPicker
+        {...props}
+        label={servers.loading || groups.loading ? '读取服务器…' : props.label}
+        disabled={props.disabled || servers.loading || groups.loading}
+        servers={servers.data ?? []}
+        groups={groups.data ?? []}
+      />
       <ErrorBanner error={servers.error} retry={servers.reload} />
       <ErrorBanner error={groups.error} retry={groups.reload} />
-      {servers.loading || groups.loading ? (
-        <Loading />
-      ) : (
-        <div className="ops-target-picker">
-          <CompactTargetMenu
-            label="服务器"
-            icon={ServerIcon}
-            options={(servers.data ?? []).map(({ id, name, host }) => ({ id, name, hint: host }))}
-            selected={serversSelected}
-            disabled={disabled}
-            onToggle={(id, checked) => update([id], checked)}
-          />
-          <CompactTargetMenu
-            label="服务器分组"
-            icon={Layers}
-            options={(groups.data ?? []).map(({ id, name, serverIds }) => ({
-              id,
-              name,
-              hint: `${serverIds.length} 台`,
-            }))}
-            selected={groupsSelected}
-            partial={groupsPartial}
-            disabled={disabled}
-            onToggle={(id, checked) =>
-              update(groupList.find((group) => group.id === id)?.serverIds ?? [], checked, id)
-            }
-          />
-        </div>
-      )}
-    </>
+    </div>
   );
 }

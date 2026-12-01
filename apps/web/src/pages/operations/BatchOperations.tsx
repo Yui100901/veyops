@@ -38,6 +38,7 @@ import { OperationSchedulesPage } from './OperationSchedules';
 import { TargetedOperationsAI } from './TargetedOperationsAI';
 import { TerminalCommands } from './TerminalCommands';
 import { operationsTabs, type OperationsTab } from './operation-routes';
+import './operation-workspace.css';
 
 interface CommandReuse {
   name: string;
@@ -401,11 +402,11 @@ function CommandTaskPage({
   }
 
   return (
-    <>
+    <div className="workbench-stack">
       <ErrorBanner error={plans.error} retry={plans.reload} />
       {started && (
-        <Section title="执行流已入队">
-          <div className="row-actions">
+        <Section title="执行流已入队" body="compact">
+          <div className="workbench-actions">
             {started.runs.map(({ runId, serverId }) => (
               <a
                 className="button secondary small"
@@ -419,65 +420,67 @@ function CommandTaskPage({
           </div>
         </Section>
       )}
-      <form className="command-layout" onSubmit={prepare}>
-        <div>
-          <Section title="执行目标" body="compact">
-            <BatchTargetPicker
-              selection={targetsSelection}
-              onChange={setSelection}
-              disabled={!editing || fixedServerIds.length > 0}
-            />
-            {fixedServerIds.length > 0 && (
-              <p className="field-note">该版本使用开始节点配置的固定目标。</p>
-            )}
-          </Section>
-        </div>
-        <Section title="执行任务" className="operations-task-command">
+      <form onSubmit={prepare}>
+        <Section title="执行任务" className="operations-task-command" body="compact">
           <div className="command-options">
-            {canEdit && (
-              <Field label="任务内容">
-                <select
-                  value={planId}
-                  disabled={!editing}
-                  onChange={(event) => {
-                    setPlanId(event.target.value);
-                    setVersionNumber(undefined);
-                    setError('');
-                  }}
-                >
-                  <option value="">编写 Shell 命令</option>
-                  {planId && !plan && <option value={planId}>运维方案不可用</option>}
-                  {availablePlans.map(({ id, name: label }) => (
-                    <option key={id} value={id}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            )}
+            <div className="operation-form-grid">
+              <div className="operation-task-targets" role="group" aria-label="执行目标">
+                <span className="operation-task-field-label">执行目标</span>
+                <BatchTargetPicker
+                  selection={targetsSelection}
+                  onChange={setSelection}
+                  disabled={!editing || fixedServerIds.length > 0}
+                />
+                {fixedServerIds.length > 0 && (
+                  <p className="field-note">该版本使用开始节点配置的固定目标。</p>
+                )}
+              </div>
+              {canEdit && (
+                <Field label="任务内容">
+                  <select
+                    value={planId}
+                    disabled={!editing}
+                    onChange={(event) => {
+                      setPlanId(event.target.value);
+                      setVersionNumber(undefined);
+                      setError('');
+                    }}
+                  >
+                    <option value="">编写 Shell 命令</option>
+                    {planId && !plan && <option value={planId}>运维方案不可用</option>}
+                    {availablePlans.map(({ id, name: label }) => (
+                      <option key={id} value={id}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              )}
+              {planId && !!versions.data?.length && (
+                <Field label="执行版本">
+                  <select
+                    value={version?.version ?? ''}
+                    disabled={!editing}
+                    onChange={(event) => setVersionNumber(Number(event.target.value))}
+                  >
+                    {!version && (
+                      <option value="" disabled>
+                        请选择版本
+                      </option>
+                    )}
+                    {versions.data.map((item) => (
+                      <option key={item.id} value={item.version}>
+                        v{item.version} · {formatTime(item.createdAt)}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              )}
+            </div>
             {planId ? (
               <fieldset disabled={!editing} className="task-plan-fields">
                 <ErrorBanner error={versions.error} retry={versions.reload} />
                 {versions.loading && <Loading />}
-                {!!versions.data?.length && (
-                  <Field label="执行版本">
-                    <select
-                      value={version?.version ?? ''}
-                      onChange={(event) => setVersionNumber(Number(event.target.value))}
-                    >
-                      {!version && (
-                        <option value="" disabled>
-                          请选择版本
-                        </option>
-                      )}
-                      {versions.data.map((item) => (
-                        <option key={item.id} value={item.version}>
-                          v{item.version} · {formatTime(item.createdAt)}
-                        </option>
-                      ))}
-                    </select>
-                  </Field>
-                )}
                 {!!version?.parameters?.length && (
                   <div className="form-grid" key={version.id}>
                     {version.parameters.map((parameter) => (
@@ -509,7 +512,7 @@ function CommandTaskPage({
                 {project.data && workspaceField && version && (
                   <>
                     {!workspaceField.required && (
-                      <label>
+                      <label className="checkbox-row">
                         <input
                           type="checkbox"
                           checked={useHistory}
@@ -557,7 +560,7 @@ function CommandTaskPage({
             )}
             <ErrorBanner error={preview ? '' : error} />
             {!review && (
-              <div className="row-actions">
+              <div className="workbench-actions operation-task-submit">
                 <button className="button primary" disabled={!ready}>
                   <Play size={16} />
                   预览并执行
@@ -570,13 +573,14 @@ function CommandTaskPage({
       {review && preview && (
         <Section
           title="确认执行目标"
+          body="compact"
           subtitle={
             review.plan
               ? `将在 ${preview.count} 台服务器上运行 ${review.plan.name} · v${review.plan.version}`
               : `将在 ${preview.count} 台服务器上运行上方命令`
           }
         >
-          <div className="form-body">
+          <div className="form-stack">
             <ResolvedTargets preview={preview} />
             {review.plan?.graph?.targets.map(({ serverId, preview: graph }) => (
               <details className="version-entry" key={serverId}>
@@ -651,6 +655,6 @@ function CommandTaskPage({
           disabled={!editing || !hasTargets(selection)}
         />
       )}
-    </>
+    </div>
   );
 }

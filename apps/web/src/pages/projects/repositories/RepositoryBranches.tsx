@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { message, post, useResource } from '../../../api';
 import { ErrorBanner } from '../../../components';
@@ -24,35 +24,79 @@ export function repositoryBranchLabel(repository: Repository) {
 
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 
+const pendingRefreshes = new Map<string, Promise<RepositoryBranches>>();
+
+function refreshBranchCache(path: string) {
+  const pending = pendingRefreshes.get(path);
+  if (pending) return pending;
+  const request = post<RepositoryBranches>(`${path}/branch-cache/refresh`).finally(() => {
+    pendingRefreshes.delete(path);
+  });
+  pendingRefreshes.set(path, request);
+  return request;
+}
+
 export function useRepositoryBranches(path: string | null, onSynced?: () => void) {
   const branches = useResource<RepositoryBranches>(path ? `${path}/branch-cache` : null);
-  const [syncing, setSyncing] = useState(false);
-  const [syncError, setSyncError] = useState('');
-  const currentPath = useRef(path);
+  const [syncingPath, setSyncingPath] = useState<string | null>(null);
+  const [snapshot, setSnapshot] = useState<{
+    path: string;
+    data?: RepositoryBranches;
+    error?: string;
+  }>();
+  const activeRequest = useRef<{ path: string } | undefined>(undefined);
+  const lastAttempt = useRef<{ path: string; finishedAt: number } | undefined>(undefined);
   useEffect(() => {
-    currentPath.current = path;
-    setSyncError('');
-    setSyncing(false);
+    setSyncingPath(null);
     return () => {
-      currentPath.current = null;
+      activeRequest.current = undefined;
+      lastAttempt.current = undefined;
     };
   }, [path]);
-  const refresh = async () => {
-    if (!path) return;
-    setSyncing(true);
-    setSyncError('');
-    try {
-      await post(`${path}/branch-cache/refresh`);
-      if (path !== currentPath.current) return;
-      await branches.reload();
-      onSynced?.();
-    } catch (err) {
-      if (path === currentPath.current) setSyncError(message(err));
-    } finally {
-      if (path === currentPath.current) setSyncing(false);
-    }
+  const refresh = useCallback(
+    async (minimumInterval = 0) => {
+      if (
+        !path ||
+        activeRequest.current?.path === path ||
+        (lastAttempt.current?.path === path &&
+          Date.now() - lastAttempt.current.finishedAt < minimumInterval)
+      )
+        return;
+      const request = { path };
+      activeRequest.current = request;
+      setSyncingPath(path);
+      setSnapshot((previous) => ({
+        path,
+        data: previous?.path === path ? previous.data : undefined,
+      }));
+      try {
+        const data = await refreshBranchCache(path);
+        if (activeRequest.current !== request) return;
+        setSnapshot({ path, data });
+        onSynced?.();
+      } catch (err) {
+        if (activeRequest.current === request)
+          setSnapshot((previous) => ({ path, data: previous?.data, error: message(err) }));
+      } finally {
+        if (activeRequest.current === request) {
+          activeRequest.current = undefined;
+          lastAttempt.current = { path, finishedAt: Date.now() };
+          setSyncingPath(null);
+        }
+      }
+    },
+    [path, onSynced],
+  );
+  const result = snapshot?.path === path ? snapshot : undefined;
+  return {
+    ...branches,
+    data: result?.data ?? branches.data,
+    error: result?.data ? '' : branches.error,
+    loading: !result?.data && branches.loading,
+    refresh,
+    syncing: Boolean(path && syncingPath === path),
+    syncError: result?.error ?? '',
   };
-  return { ...branches, refresh, syncing, syncError };
 }
 
 export function BranchSyncControls({

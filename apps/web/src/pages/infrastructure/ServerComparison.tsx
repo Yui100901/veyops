@@ -2,7 +2,8 @@ import { InlineEditor } from '../../InlineEditor';
 import { useState } from 'react';
 import { post, formatTime, message } from '../../api';
 import { Empty, ErrorBanner, Field } from '../../components';
-import type { Server } from '../../models';
+import type { Server, ServerGroup } from '../../models';
+import { ServerSelect } from '../operations/CompactTargetPicker';
 
 interface Source {
   id: string;
@@ -21,7 +22,15 @@ interface Comparison {
     status: 'EQUAL' | 'DIFFERENT' | 'UNKNOWN';
   }[];
 }
-export function ServerComparison({ servers, onClose }: { servers: Server[]; onClose: () => void }) {
+export function ServerComparison({
+  servers,
+  groups,
+  onClose,
+}: {
+  servers: Server[];
+  groups: ServerGroup[];
+  onClose: () => void;
+}) {
   const [baseline, setBaseline] = useState(servers[0]?.id ?? '');
   const [comparison, setComparison] = useState(servers[1]?.id ?? '');
   const [result, setResult] = useState<Comparison>();
@@ -56,7 +65,9 @@ export function ServerComparison({ servers, onClose }: { servers: Server[]; onCl
       <div className="form-body">
         <div className="form-grid">
           <Field label="基准服务器">
-            <select
+            <ServerSelect
+              servers={servers}
+              groups={groups}
               value={baseline}
               disabled={busy}
               onChange={(e) => {
@@ -65,16 +76,12 @@ export function ServerComparison({ servers, onClose }: { servers: Server[]; onCl
                 setResult(undefined);
                 setError('');
               }}
-            >
-              {servers.map((s) => (
-                <option value={s.id} key={s.id}>
-                  {s.name} · {s.host}
-                </option>
-              ))}
-            </select>
+            />
           </Field>
           <Field label="对比服务器">
-            <select
+            <ServerSelect
+              servers={servers.filter(({ id }) => id !== baseline)}
+              groups={groups}
               value={comparison}
               disabled={busy}
               onChange={(e) => {
@@ -82,15 +89,7 @@ export function ServerComparison({ servers, onClose }: { servers: Server[]; onCl
                 setResult(undefined);
                 setError('');
               }}
-            >
-              {servers
-                .filter((s) => s.id !== baseline)
-                .map((s) => (
-                  <option value={s.id} key={s.id}>
-                    {s.name} · {s.host}
-                  </option>
-                ))}
-            </select>
+            />
           </Field>
         </div>
         <div className="monitor-toolbar">

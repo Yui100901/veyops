@@ -3,7 +3,8 @@ import type { DragEvent, ReactNode } from 'react';
 import { Copy, Plus, Trash2, ArrowRight, ArrowLeft, ChevronDown } from 'lucide-react';
 import { useResource, type GraphIssueLocation } from '../../../api';
 import { Confirm, ErrorBanner, Field } from '../../../components';
-import type { ProjectDetail, Server } from '../../../models';
+import type { ProjectDetail } from '../../../models';
+import { ServerSelect, useBatchTargetResources } from '../../operations/CompactTargetPicker';
 import { graphDragType, NodeMap } from './ExecutionGraphCanvas';
 import { upstreamTriggerLinks, type TriggerRule } from './graph-trigger-model';
 import { ExecutionGraphInputSummary } from './ExecutionGraphInputSummary';
@@ -2675,7 +2676,7 @@ function ShellFields({
 }: Pick<FieldsProps, 'node' | 'canEdit' | 'patch'> & { useStartDefaults?: boolean }) {
   const shell = node.shell ?? {};
   const chooseServer = !useStartDefaults && shell.location !== 'MANAGER';
-  const servers = useResource<Server[]>(chooseServer ? '/servers' : null);
+  const { servers, groups } = useBatchTargetResources(chooseServer);
   return (
     <>
       <ErrorBanner error={servers.error} retry={servers.reload} />
@@ -2699,21 +2700,17 @@ function ShellFields({
       </Field>
       {chooseServer && (
         <Field label="执行服务器" hint="可在当前流绑定目标。">
-          <select
+          <ServerSelect
             data-graph-node-field="targets"
+            servers={servers.data ?? []}
+            groups={groups.data ?? []}
+            emptyText={servers.loading ? '读取服务器…' : '选择服务器'}
             disabled={!canEdit}
             value={shell.serverId ?? ''}
             onChange={(event) =>
               patch({ shell: { ...shell, serverId: event.target.value || undefined } })
             }
-          >
-            <option value="">{servers.loading ? '读取服务器…' : '选择服务器'}</option>
-            {servers.data?.map(({ id, name, host }) => (
-              <option key={id} value={id}>
-                {name} · {host}
-              </option>
-            ))}
-          </select>
+          />
         </Field>
       )}
       <Field label="工作目录" hint="相对本节点工作区根目录，留空使用根目录。">

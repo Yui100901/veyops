@@ -3,11 +3,7 @@ import { AlertCircle, Play } from 'lucide-react';
 import { ApiError, message, post, type ExecutionPlanIssue } from '../../../api';
 import { ErrorBanner, Field } from '../../../components';
 import type { ProjectDetail } from '../../../models';
-import {
-  BatchTargetPicker,
-  resolveSelectedServerIds,
-  useBatchTargetResources,
-} from '../../operations/CompactTargetPicker';
+import { BatchTargetPicker, useBatchTargetResources } from '../../operations/CompactTargetPicker';
 import {
   GraphFieldValue,
   useProjectEnvironmentSets,
@@ -430,10 +426,10 @@ export function ExecutionGraphStart({
             <BatchTargetPicker
               resources={targets}
               selection={{ serverIds: runServerIds }}
-              onChange={(selection) => {
-                setRunServerIds([
-                  ...resolveSelectedServerIds(selection, targets.groups.data ?? []),
-                ]);
+              fixedServers
+              maxServers={100}
+              onChange={({ serverIds }) => {
+                setRunServerIds(serverIds ?? []);
                 setPlanIssue(undefined);
                 setError('');
               }}

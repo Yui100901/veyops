@@ -1,4 +1,4 @@
-import { useContext, useId, useState } from 'react';
+import { useContext, useEffect, useId, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { formatTime, useResource } from '../../../api';
 import { ErrorBanner, Field } from '../../../components';
@@ -14,6 +14,7 @@ import {
   selectedDeploymentServers,
   useDeploymentInventory,
 } from '../../delivery/DeploymentSelection';
+import { ServerSelect } from '../../operations/CompactTargetPicker';
 import {
   artifactInstanceId,
   artifactKindLabel,
@@ -22,10 +23,7 @@ import {
   type Artifact,
   type ArtifactRef,
 } from '../../delivery/Delivery';
-import {
-  BranchSyncControls,
-  useRepositoryBranches,
-} from '../../projects/repositories/RepositoryBranches';
+import { useRepositoryBranches } from '../../projects/repositories/RepositoryBranches';
 import {
   artifactDefinitionAvailableForService,
   artifactDefinitionLabel,
@@ -241,6 +239,8 @@ function ProjectResourceValue({
   );
 }
 
+const branchRefreshCooldown = 3_000;
+
 function GitVersionValue({
   project,
   field,
@@ -259,6 +259,11 @@ function GitVersionValue({
     ? '/projects/' + project.id + '/repositories/' + scope.repositoryId
     : null;
   const branches = useRepositoryBranches(trackBranches ? repositoryPath : null);
+  const { refresh } = branches;
+  useEffect(() => {
+    if (kind === 'BRANCH' && !disabled) void refresh(branchRefreshCooldown);
+  }, [disabled, kind, refresh]);
+  const branchError = branches.syncError || branches.data?.error || branches.error;
   const defaultBranch = branches.data
     ? branches.data.defaultBranch
     : project.repositories.find(({ id }) => id === scope?.repositoryId)?.defaultBranch;
@@ -294,6 +299,7 @@ function GitVersionValue({
               value={current?.value ?? ''}
               list={kind === 'BRANCH' ? list : undefined}
               pattern={kind === 'COMMIT' ? '(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})' : undefined}
+              onFocus={kind === 'BRANCH' ? () => void refresh(branchRefreshCooldown) : undefined}
               onChange={(event) => change({ kind, value: event.target.value })}
             />
             <datalist id={list}>
@@ -304,7 +310,22 @@ function GitVersionValue({
           </Field>
         )}
       </div>
-      {repositoryPath && trackBranches && !disabled && <BranchSyncControls branches={branches} />}
+      {repositoryPath &&
+        trackBranches &&
+        !disabled &&
+        (branches.syncing ? (
+          <span className="field-note" role="status">
+            正在获取远端分支…
+          </span>
+        ) : branchError ? (
+          <ErrorBanner error={`无法获取远端分支。${branchError}`} />
+        ) : kind === 'BRANCH' &&
+          branches.data?.status === 'CURRENT' &&
+          !branches.data.branches.length ? (
+          <span className="field-note" role="status">
+            远端仓库暂无分支。
+          </span>
+        ) : null)}
       {!useRepositoryDefault && !field.required && value !== undefined && !disabled && (
         <button type="button" className="button secondary small" onClick={() => change(undefined)}>
           清除版本
@@ -603,31 +624,29 @@ function TargetsValue({
           : undefined;
     return (
       <>
-        <ResourceSelect
-          label={field.name}
-          options={[
-            ...(servers.data ?? []),
-            ...(groups.data ?? [])
-              .filter(({ serverIds }) => !compactTargets || serverIds.length === 1)
-              .map(({ id, name }) => ({
-                id: groupPrefix + id,
-                name: '分组 · ' + name + (compactTargets ? '（1 台）' : ''),
-              })),
-          ]}
-          value={selected}
-          change={(id) =>
-            change(
-              id
-                ? id.startsWith(groupPrefix)
-                  ? { groupIds: [id.slice(groupPrefix.length)] }
-                  : { serverIds: [id] }
-                : undefined,
-            )
-          }
-          disabled={disabled || servers.loading || groups.loading}
-          required={checkRequired && field.required}
-          empty={compactTargets ? '选择服务器或单机分组' : '选择服务器或分组'}
-        />
+        <Field label={field.name} required={checkRequired && field.required}>
+          <ServerSelect
+            servers={servers.data ?? []}
+            groups={groups.data ?? []}
+            groupValue={({ id, serverIds }) =>
+              !compactTargets || serverIds.length === 1 ? groupPrefix + id : undefined
+            }
+            emptyText={compactTargets ? '选择服务器或单机分组' : '选择服务器或分组'}
+            unavailableText="已选目标不可用"
+            value={selected ?? ''}
+            onChange={({ target: { value: id } }) =>
+              change(
+                id
+                  ? id.startsWith(groupPrefix)
+                    ? { groupIds: [id.slice(groupPrefix.length)] }
+                    : { serverIds: [id] }
+                  : undefined,
+              )
+            }
+            disabled={disabled || servers.loading || groups.loading}
+            required={checkRequired && field.required}
+          />
+        </Field>
         {compactTargets && selected?.startsWith(groupPrefix) && memberNames.length > 0 && (
           <details className="graph-target-members">
             <summary>查看分组成员 · {memberNames.length} 台</summary>

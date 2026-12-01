@@ -1,8 +1,9 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { Sparkles } from 'lucide-react';
-import { api, message, post, useResource } from '../../../api';
+import { api, message, post } from '../../../api';
 import { ErrorBanner, Field } from '../../../components';
-import type { ProjectDetail, Server, Service } from '../../../models';
+import type { ProjectDetail, Service } from '../../../models';
+import { BatchTargetPicker, useBatchTargetResources } from '../../operations/CompactTargetPicker';
 import type { GraphFlowExpansion } from '../execution-graph-definition';
 import { GraphResourceContext } from '../graph-resource-context';
 import type { SimplifiedGitRef } from '../simplified-flow';
@@ -42,7 +43,8 @@ export function ExecutionGraphAiDraft({
   const [busy, setBusy] = useState(false);
   const [applying, setApplying] = useState(false);
   const pending = useRef<AbortController | undefined>(undefined);
-  const serverResource = useResource<Server[]>(open ? '/servers' : null);
+  const targets = useBatchTargetResources(open);
+  const serverResource = targets.servers;
   const environmentSets = useProjectEnvironmentSets(project.id, open);
   const selected = project.repositories.some(({ id }) => id === repositoryId);
   const locked = busy || applying || !canEdit;
@@ -202,34 +204,19 @@ export function ExecutionGraphAiDraft({
             </select>
           </Field>
         </div>
-        {serverResource.data?.length ? (
-          <details>
-            <summary>附加服务器信息{serverIds.length ? `（${serverIds.length} 台）` : ''}</summary>
-            <p className="field-note">用于编排参考。发布草稿后，运行时仍可独立选择执行目标。</p>
-            <div className="form-grid">
-              {serverResource.data.map(({ id, name, osType }) => (
-                <label key={id}>
-                  <input
-                    type="checkbox"
-                    checked={serverIds.includes(id)}
-                    disabled={locked || (serverIds.length >= 20 && !serverIds.includes(id))}
-                    onChange={(event) => {
-                      setServers(
-                        event.target.checked
-                          ? [...serverIds, id]
-                          : serverIds.filter((item) => item !== id),
-                      );
-                      resetProposal();
-                    }}
-                  />{' '}
-                  {name}
-                  {osType ? ` · ${osType}` : ''}
-                </label>
-              ))}
-            </div>
-          </details>
-        ) : null}
-        <ErrorBanner error={serverResource.error || environmentSets.error} />
+        <BatchTargetPicker
+          label="附加服务器信息"
+          resources={targets}
+          selection={{ serverIds }}
+          fixedServers
+          maxServers={20}
+          disabled={locked}
+          onChange={({ serverIds }) => {
+            setServers(serverIds ?? []);
+            resetProposal();
+          }}
+        />
+        <ErrorBanner error={environmentSets.error} />
         <Field label="编排要求（可选）">
           <textarea
             rows={3}
