@@ -148,7 +148,7 @@ test('AI draft attaches selected resource references and only proposes ports fou
   assert.equal(proposal.proposedService?.slug, 'demo-2');
   const start = proposal.canvas.nodes.find(({ id }) => id === proposal.startId)?.start;
   assert.equal(start?.release?.serviceId, proposal.proposedService?.id);
-  assert.equal(start?.environmentSetId, environmentSetId);
+  assert.deepEqual(start?.environmentEntries, [{ kind: 'SET', environmentSetId }]);
   assert.equal(start?.execution, undefined);
   const payload = JSON.stringify(calls[1]?.[2]);
   assert.match(payload, /fixture-host/);
