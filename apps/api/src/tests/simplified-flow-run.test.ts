@@ -12,7 +12,7 @@ import request from 'supertest';
 import type { GraphCanvas } from '../modules/execution-graphs/execution-graph-definition';
 import { flowTarget } from './helpers/flow-target';
 
-test('SQLite FLOW_V2 pins the server, rejects split releases, and plans both Compose images', async (t) => {
+test('SQLite FLOW_V2 pins the server and plans five named artifacts for command delivery', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'veyops-simplified-run-'));
   const password = randomBytes(16).toString('hex');
   Object.assign(process.env, {
@@ -57,6 +57,17 @@ test('SQLite FLOW_V2 pins the server, rejects split releases, and plans both Com
       cloneUrl: 'https://example.invalid/app.git',
     });
     const service = await post(path + '/services', { name: 'App', slug: 'app' });
+    const outputs = await Promise.all(
+      [
+        ['Frontend', 'fixture/front', 'DOCKER_IMAGE'],
+        ['Backend', 'fixture/back', 'DOCKER_IMAGE'],
+        ['Compose file', 'compose-file', 'FILE', './app/compose.yaml'],
+        ['Frontend dist', 'frontend-dist', 'DIRECTORY', './app/frontend/dist'],
+        ['Backend dist', 'backend-dist', 'DIRECTORY', './app/backend/dist'],
+      ].map(([name, slug, kind, relativePath]) =>
+        post(path + '/artifact-definitions', { name, slug, kind, relativePath }),
+      ),
+    );
     t.mock.method(app.get(RepositoryMetadataService), 'planGraphCheckout', async () => ({
       repositoryId: repository.id,
       repositoryName: 'App',
@@ -78,11 +89,10 @@ test('SQLite FLOW_V2 pins the server, rejects split releases, and plans both Com
           start: {
             execution: { serverId: a },
             sources: [{ id: 'monorepo', repositoryId: repository.id }],
-            release: {
-              serviceId: service.id,
-              compose: { path: 'app/compose.yaml' },
-              imageIds: ['frontend', 'backend'],
-            },
+            release: { serviceId: service.id },
+            artifacts: ['FRONTEND', 'BACKEND', 'COMPOSE', 'FRONTEND_DIR', 'BACKEND_DIR'].map(
+              (key, index) => ({ key, artifactDefinitionId: outputs[index].id }),
+            ),
           },
         },
         { id: 'checkout', name: '检出', type: 'CHECKOUT' },
@@ -98,27 +108,22 @@ test('SQLite FLOW_V2 pins the server, rejects split releases, and plans both Com
           type: 'BUILD',
           build: { repoPath: 'app/backend', dockerfilePath: 'Dockerfile' },
         },
-        { id: 'release', name: '发布', type: 'DEPLOY_ARTIFACT', deploy: { method: 'COMPOSE' } },
+        {
+          id: 'release',
+          name: '发布',
+          type: 'SHELL',
+          shell: { command: 'test -s "$VEYOPS_ARTIFACT_COMPOSE"' },
+        },
         {
           id: 'end',
           name: '结束',
           type: 'END',
           finish: {
-            saveWorkspace: false,
-            images: [
-              {
-                id: 'frontend',
-                name: 'fixture/front',
-                source: 'BUILT_IN',
-                buildNodeId: 'front-image',
-              },
-              {
-                id: 'backend',
-                name: 'fixture/back',
-                source: 'BUILT_IN',
-                buildNodeId: 'back-image',
-              },
-            ],
+            workspaceRetention: 'ALWAYS_CLEAN',
+            artifacts: outputs.map(({ id }, index) => ({
+              artifactDefinitionId: id,
+              buildNodeId: ['front-image', 'back-image'][index],
+            })),
           },
         },
       ],
@@ -154,15 +159,32 @@ test('SQLite FLOW_V2 pins the server, rejects split releases, and plans both Com
     assert.equal(preview.simplified.location, 'TARGET');
     assert.equal(preview.simplified.serverId, a);
     assert.equal(preview.simplified.workspaceRetention, 'ALWAYS_CLEAN');
-    assert.deepEqual(preview.simplified.release.serverIds, [a]);
-    assert.deepEqual(preview.simplified.release.images, [
-      { id: 'frontend', name: 'fixture/front' },
-      { id: 'backend', name: 'fixture/back' },
-    ]);
-    assert.deepEqual(releases.mock.calls[0]?.arguments[2]?.delivery?.imageBindings, {
-      VEYOPS_IMAGE_FRONTEND: 'fixture/front',
-      VEYOPS_IMAGE_BACKEND: 'fixture/back',
-    });
+    assert.equal(preview.simplified.release, undefined);
+    assert.deepEqual(
+      preview.simplified.artifactInputs.map(
+        ({ artifactDefinitionId, source }: { artifactDefinitionId: string; source: string }) => [
+          artifactDefinitionId,
+          source,
+        ],
+      ),
+      outputs.map(({ id }) => [id, 'CURRENT']),
+    );
+    assert.deepEqual(
+      preview.simplified.finish.images.map(
+        ({ name, buildNodeId }: { name: string; buildNodeId: string }) => [name, buildNodeId],
+      ),
+      [
+        ['fixture/front', 'front-image'],
+        ['fixture/back', 'back-image'],
+      ],
+    );
+    assert.deepEqual(
+      preview.simplified.pathArtifacts.map(
+        ({ relativePath }: { relativePath: string }) => relativePath,
+      ),
+      ['app/compose.yaml', 'app/frontend/dist', 'app/backend/dist'],
+    );
+    assert.equal(releases.mock.callCount(), 0);
     await post(endpoint + '/run', {
       ...args,
       expectedConfigurationHash: preview.configurationHash,
@@ -190,7 +212,7 @@ test('SQLite FLOW_V2 pins the server, rejects split releases, and plans both Com
         .set({ definition_json: JSON.stringify(definition) })
         .where('id', '=', published.id)
         .execute();
-    oldFinish.saveWorkspace = true;
+    oldFinish.workspaceRetention = 'ALWAYS_KEEP';
     oldFinish.retention = 'RUN';
     await replaceProjection();
     const reusable = await post(endpoint + '/preview', args);
@@ -210,7 +232,7 @@ test('SQLite FLOW_V2 pins the server, rejects split releases, and plans both Com
         .send(args)
         .expect(400)
     ).body;
-    assert.equal(incompatible.error.planIssue.fieldId, 'start.execution.serverId');
+    assert.match(incompatible.error.message, /引用产物/);
     delete oldStart.release.targets;
     oldStart.execution = { location: 'MANAGER' };
     await replaceProjection();
@@ -248,10 +270,10 @@ test('SQLite FLOW_V2 pins the server, rejects split releases, and plans both Com
           preview,
         }: {
           serverId: string;
-          preview: { simplified: { serverId: string; release: { serverIds: string[] } } };
-        }) => [serverId, preview.simplified.serverId, preview.simplified.release.serverIds],
+          preview: { simplified: { serverId: string } };
+        }) => [serverId, preview.simplified.serverId],
       ),
-      [a, b].sort().map((id) => [id, id, [id]]),
+      [a, b].sort().map((id) => [id, id]),
     );
     const startBatch = {
       ...parameters,
@@ -324,47 +346,26 @@ test('SQLite FLOW_V2 pins the server, rejects split releases, and plans both Com
       .send({ ...fixedArgs, inputs: { serverIds: [a] } })
       .expect(400);
 
-    await t.test('both images share the Compose file confirmed for this run', async () => {
-      const artifactPath = `${path}/artifact-definitions`;
-      const compose = await post(artifactPath, {
-        name: 'Compose 配置',
-        slug: 'compose',
-        kind: 'FILE',
-        relativePath: './app/compose.yaml',
-        serviceIds: [service.id],
-      });
-      const release = canvas.nodes[0]!.start!.release!;
-      const finish = canvas.nodes.at(-1)!.finish!;
-      delete release.compose;
-      for (const image of finish.images!) image.composeArtifactDefinitionId = compose.id;
-      canvas.nodes[0]!.start!.execution = { serverId: a };
-      let revision = fixedDraft.body.data.revision;
-      const publish = async () => {
-        const draft = await api
-          .put(root + graph + '/draft')
-          .send({ expectedRevision: revision, definition: { canvas } })
-          .expect(200);
-        revision = draft.body.data.revision;
-        return post(graph + '/publish', { expectedRevision: revision });
-      };
-      const shared = await publish();
-      const selected = (await post(endpoint + '/preview', { version: shared.publishedVersion }))
-        .simplified.release.compose;
-      assert.equal(selected.definitionId, compose.id);
-      assert.match(selected.path, /app\/compose\.yaml$/);
-
-      const override = await post(artifactPath, {
-        name: '替代 Compose 配置',
-        slug: 'override-compose',
-        kind: 'FILE',
-        relativePath: './app/override.yaml',
-      });
-      release.composeArtifactDefinitionId = override.id;
-      const explicit = await publish();
-      const overridden = (await post(endpoint + '/preview', { version: explicit.publishedVersion }))
-        .simplified.release.compose;
-      assert.equal(overridden.definitionId, override.id);
-      assert.match(overridden.path, /app\/override\.yaml$/);
+    await t.test('旧受管发布不能通过省略产物配置再次发布', async () => {
+      const legacy = structuredClone(canvas);
+      delete legacy.nodes[0]!.start!.artifacts;
+      delete legacy.nodes.at(-1)!.finish!.artifacts;
+      const oldRelease = legacy.nodes.find(({ id }) => id === 'release')!;
+      oldRelease.type = 'DEPLOY_ARTIFACT';
+      delete oldRelease.shell;
+      oldRelease.deploy = { method: 'COMPOSE' };
+      const historicalDraft = await api
+        .put(root + graph + '/draft')
+        .send({
+          expectedRevision: fixedDraft.body.data.revision,
+          definition: { canvas: legacy },
+        })
+        .expect(200);
+      const refused = await api
+        .post(root + graph + '/publish')
+        .send({ expectedRevision: historicalDraft.body.data.revision })
+        .expect(400);
+      assert.match(refused.body.error.message, /使用命令节点/);
     });
   } finally {
     await app.close();

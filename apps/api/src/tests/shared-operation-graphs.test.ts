@@ -35,8 +35,8 @@ function canvas(serviceId?: string): GraphCanvas {
               id: 'release',
               type: 'FUNCTION' as const,
               name: '发布服务',
-              operation: 'DEPLOY_ARTIFACT' as const,
-              deploy: { method: 'FILE' as const },
+              operation: 'SHELL' as const,
+              shell: { command: 'test -f ready.txt' },
             },
           ]
         : []),
@@ -135,8 +135,13 @@ test('operation plans use immutable canonical graph projections without pollutin
     const scopedPath = `/operation-plans/${scoped.id}`;
     const scopedPreview = await post(scopedPath + '/preview', selection);
     for (const { serverId, preview } of scopedPreview.graph.targets) {
-      assert.equal(preview.simplified.release.serviceId, service.id);
-      assert.deepEqual(preview.simplified.release.serverIds, [serverId]);
+      assert.equal(preview.simplified.serverId, serverId);
+      assert.ok(
+        preview.scripts.some(
+          (step: { nodeId: string; serverId: string }) =>
+            step.nodeId === 'release' && step.serverId === serverId,
+        ),
+      );
     }
     const scopedRuns = await post(scopedPath + '/run', {
       ...selection,
@@ -144,6 +149,12 @@ test('operation plans use immutable canonical graph projections without pollutin
       idempotencyKey: randomUUID(),
     });
     assert.equal(scopedRuns.projectId, project.id);
+    const scopedRun = await get(graphPath + '/runs/' + scopedRuns.runs[0]!.runId);
+    assert.equal(
+      scopedRun.definition.nodes.find(({ type }: { type: string }) => type === 'START')?.start
+        ?.release?.serviceId,
+      service.id,
+    );
     assert.deepEqual(await get(graphPath + '/versions'), []);
     assert.deepEqual(await get(graphPath + '/runs'), []);
     const projected = await db

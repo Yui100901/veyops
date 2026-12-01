@@ -28,7 +28,8 @@ async function checkPlan(t: TestContext, url?: string) {
   const { configureApp } = await import('../bootstrap.js');
   const { GraphRunnerService } =
     await import('../modules/execution-graphs/graph-runner.service.js');
-  const { PipelinesService } = await import('../modules/pipelines/pipelines.service.js');
+  const { SimplifiedFlowRunService } =
+    await import('../modules/execution-graphs/simplified-flow-run.service.js');
   const { RepositoryMetadataService } =
     await import('../modules/projects/repository-metadata.service.js');
   const { ServersService } = await import('../modules/servers/servers.service.js');
@@ -135,7 +136,7 @@ async function checkPlan(t: TestContext, url?: string) {
     const flow = (id: string) => path + '/flows/' + id;
     const source = { id: 'main', repositoryId: repo.id, ref: { kind: 'COMMIT', value: pin } };
     const release = { serviceId: service.id };
-    const makeFlow = (id: string, start: object, managed = false) => {
+    const makeFlow = (id: string, start: object, includesDeploy = false) => {
       const nodes = [
         { id, name: id, type: 'START', start },
         { id: id + '-checkout', name: '检出固定源码', type: 'CHECKOUT' },
@@ -145,14 +146,13 @@ async function checkPlan(t: TestContext, url?: string) {
           type: 'BUILD',
           build: { buildCommand: 'npm run build', repoPath: 'repository' },
         },
-        ...(managed
+        ...(includesDeploy
           ? [
-              { id: id + '-approval', name: '确认发布', type: 'APPROVAL' },
               {
                 id: id + '-release',
-                name: '发布',
-                type: 'DEPLOY_ARTIFACT',
-                deploy: { method: 'FILE' },
+                name: '发布命令',
+                type: 'SHELL',
+                shell: { command: 'test -d dist', directory: 'repository' },
               },
             ]
           : []),
@@ -164,7 +164,7 @@ async function checkPlan(t: TestContext, url?: string) {
         endpoint: { startId: id, endId: id + '-end' },
       };
     };
-    const managed = { sources: [source], execution: { serverId: first.id }, release };
+    const linkedService = { sources: [source], execution: { serverId: first.id }, release };
     const builds = [
       makeFlow('fresh', {
         sources: [
@@ -179,12 +179,12 @@ async function checkPlan(t: TestContext, url?: string) {
         environmentSetId: env.id,
         dotenv: { sourceId: 'main', path: '.env.test' },
       }),
-      makeFlow('combined', { ...managed, environmentSetId: empty.id }, true),
-      makeFlow('sensitive', { ...managed, environmentSetId: env.id }, true),
+      makeFlow('combined', { ...linkedService, environmentSetId: empty.id }, true),
+      makeFlow('sensitive', { ...linkedService, environmentSetId: env.id }, true),
       makeFlow(
         'ordered',
         {
-          ...managed,
+          ...linkedService,
           environmentEntries: [
             { kind: 'VARIABLE', key: 'OVERLAP', value: 'initial-value-hidden' },
             { kind: 'FILE', sourceId: 'main', path: '.env.test' },
@@ -245,35 +245,38 @@ async function checkPlan(t: TestContext, url?: string) {
     assert.equal(target.simplified.location, 'TARGET');
     assert.equal(target.simplified.serverId, second.id);
     const combined = flow('combined');
-    const releasePlans = t.mock.method(app.get(PipelinesService), 'previewArtifactDeployPlan');
+    const flowPlans = t.mock.method(app.get(SimplifiedFlowRunService), 'plan');
     const preview = await create(combined + '/preview', args);
-    assert.equal(releasePlans.mock.callCount(), 1);
-    assert.equal(
-      releasePlans.mock.calls[0]?.arguments[2]?.definition.deployPath,
-      `~/.veyops/workspace/${project.slug}/.deployments/${service.id}`,
-    );
     assert.equal(preview.simplified.location, 'TARGET');
-    assert.deepEqual(preview.simplified.release.serverIds, [first.id]);
-    assert.equal(Object.hasOwn(preview.simplified.release, 'contentPath'), false);
-    assert.equal(Object.hasOwn(preview.simplified.release, 'deployPath'), false);
-    assert.equal(preview.deliveries[0].requireApproval, false);
+    assert.equal(preview.simplified.serverId, first.id);
+    assert.equal((await flowPlans.mock.calls[0]?.result)?.plan.serviceId, service.id);
+    assert.deepEqual(
+      preview.scripts.map(({ nodeId, serverId }: { nodeId: string; serverId: string }) => [
+        nodeId,
+        serverId,
+      ]),
+      [
+        ['combined-build', first.id],
+        ['combined-release', first.id],
+      ],
+    );
     const ordered = await create(flow('ordered') + '/preview', args);
     assert.deepEqual(
       ordered.simplified.environmentEntries.map(({ kind }: { kind: string }) => kind),
       ['VARIABLE', 'FILE', 'SET', 'FILE', 'VARIABLE', 'VARIABLE', 'SET'],
     );
-    const orderedProfile = releasePlans.mock.calls.at(-1)!.arguments[2]!;
+    const { plan: orderedPlan } = (await flowPlans.mock.calls.at(-1)!.result)!;
     assert.deepEqual(
-      orderedProfile.graphReleaseEnvironmentFiles?.map(({ path, keys }) => [path, keys]),
+      orderedPlan.environmentFiles?.map(({ path, keys }) => [path, keys]),
       [
         ['.env.test', ['FROM_FILE']],
         ['.env.last', ['OVERLAP']],
       ],
     );
-    assert.equal(orderedProfile.graphVariables?.variables.OVERLAP, undefined);
-    assert.equal(orderedProfile.graphVariables?.variables.FINAL_FILE, 'later-direct-value');
-    assert.equal(orderedProfile.graphVariables?.variables.PASSWORD, 'resolved-ordinary-value');
-    assert.equal(orderedProfile.graphVariables?.secretVariables.PASSWORD, undefined);
+    assert.equal(orderedPlan.environment.variables.OVERLAP, undefined);
+    assert.equal(orderedPlan.environment.variables.FINAL_FILE, 'later-direct-value');
+    assert.equal(orderedPlan.environment.variables.PASSWORD, 'resolved-ordinary-value');
+    assert.equal(orderedPlan.environment.secretVariables.PASSWORD, undefined);
     assert.doesNotMatch(
       JSON.stringify(ordered),
       /initial-value-hidden|resolved-ordinary-value|later-direct-value|secret-must-not-be-in-preview/,
@@ -309,14 +312,10 @@ async function checkPlan(t: TestContext, url?: string) {
       );
       const automatic = await runner.preview(project.id, 'combined', args, { automation });
       assert.ok(
-        automatic.gates.some(
-          ({ nodeId, kind, releaseNodeId }) =>
-            nodeId === 'combined-approval' &&
-            kind === 'APPROVAL' &&
-            releaseNodeId === 'combined-release',
+        automatic.scripts.some(
+          ({ nodeId, serverId }) => nodeId === 'combined-release' && serverId === first.id,
         ),
       );
-      assert.deepEqual(automatic.deliveries[0]!.serverIds, [first.id]);
     } finally {
       if (previous === undefined) delete process.env.VEYOPS_AUTO_DELIVERY_TRIGGERS;
       else process.env.VEYOPS_AUTO_DELIVERY_TRIGGERS = previous;
@@ -335,7 +334,7 @@ async function checkPlan(t: TestContext, url?: string) {
       .send({ name: 'Release', serverIds: [first.id, second.id] })
       .expect(200);
     const changed = await create(combined + '/preview', args);
-    assert.deepEqual(changed.simplified.release.serverIds, [first.id]);
+    assert.equal(changed.simplified.serverId, first.id);
     assert.equal(changed.configurationHash, beforeGroupEdit.configurationHash);
     await run(combined, beforeGroupEdit).expect(201);
 

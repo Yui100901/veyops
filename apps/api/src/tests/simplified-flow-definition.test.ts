@@ -24,6 +24,8 @@ import { graphResourceReferences } from '../modules/projects/project-resource-ex
 const repositoryId = 'd408caad-b09a-4c8e-95a4-a74a44a60387';
 const serviceId = 'ad122a9c-1026-43c2-a1f4-32b99ac5a40a';
 const serverId = 'c225d607-01ed-46bf-9e43-4e1096ab165f';
+const definitionId = '3e09e540-0d0b-41b8-96bc-98eb47fac029';
+const secondDefinitionId = 'd6c1048c-082b-4f61-bd67-6b2356469272';
 
 function deployment(): GraphCanvas {
   return {
@@ -39,6 +41,7 @@ function deployment(): GraphCanvas {
           release: {
             serviceId,
           },
+          artifacts: [],
         },
       },
       { id: 'checkout', name: '检出', type: 'FUNCTION', operation: 'CHECKOUT' },
@@ -53,14 +56,14 @@ function deployment(): GraphCanvas {
         id: 'deploy',
         name: '部署',
         type: 'FUNCTION',
-        operation: 'DEPLOY_ARTIFACT',
-        deploy: { method: 'FILE' },
+        operation: 'SHELL',
+        shell: { command: 'test -d app/dist' },
       },
       {
         id: 'end',
         name: '结果',
         type: 'END',
-        finish: { saveWorkspace: true, requireRelease: 'ACTIVATED' },
+        finish: { workspaceRetention: 'ALWAYS_KEEP', artifacts: [] },
       },
     ],
     edges: [
@@ -101,13 +104,11 @@ test('a V2 canvas publishes actions and resource references without generic bind
 test('workspace cleanup policy is independent from explicit artifact registration', () => {
   const canvas = deployment();
   const [start, , , , end] = canvas.nodes;
-  const definitionId = '3e09e540-0d0b-41b8-96bc-98eb47fac029';
-  start!.start!.release!.pathArtifactDefinitionId = definitionId;
+  start!.start!.artifacts = [{ key: 'OUTPUT', artifactDefinitionId: definitionId }];
   for (const policy of ['ALWAYS_CLEAN', 'KEEP_ON_FAILURE', 'ALWAYS_KEEP'] as const) {
     end!.finish = {
       workspaceRetention: policy,
-      pathArtifactDefinitionIds: [definitionId],
-      requireRelease: 'ACTIVATED',
+      artifacts: [{ artifactDefinitionId: definitionId }],
     };
     const accepted = plainToInstance(SaveGraphDraftDto, {
       expectedRevision: 1,
@@ -117,7 +118,9 @@ test('workspace cleanup policy is independent from explicit artifact registratio
     const graph = compileCanvas(accepted.definition.canvas!, true);
     const compiled = graph.flows[0]!.nodes.at(-1)!.finish!;
     assert.equal(simplifiedWorkspaceRetention(compiled), policy);
-    assert.deepEqual(compiled.pathArtifactDefinitionIds, [definitionId]);
+    assert.deepEqual(JSON.parse(JSON.stringify(compiled.artifacts)), [
+      { artifactDefinitionId: definitionId },
+    ]);
   }
   const invalid = plainToInstance(SaveGraphDraftDto, {
     expectedRevision: 1,
@@ -136,12 +139,16 @@ test('workspace cleanup policy is independent from explicit artifact registratio
   assert.equal(simplifiedWorkspaceRetention({ saveWorkspace: false }), 'ALWAYS_CLEAN');
 });
 
-test('a historical Compose-only route shares its end with a build without registering another image', () => {
+test('historical Compose projections remain readable and cannot be published again', () => {
   const canvas = deployment();
   const [start, , , deploy, end] = canvas.nodes;
   delete start!.start!.sources;
+  delete start!.start!.artifacts;
   start!.start!.release!.artifactSource = 'RUN_PARAMETER';
+  delete deploy!.shell;
+  deploy!.operation = 'DEPLOY_ARTIFACT';
   deploy!.deploy = { method: 'COMPOSE' };
+  delete end!.finish!.artifacts;
   end!.finish!.images = [{ id: 'image', name: 'fixture/image', source: 'BUILT_IN' }];
   canvas.nodes = [start!, deploy!, end!];
   canvas.edges = [
@@ -150,18 +157,18 @@ test('a historical Compose-only route shares its end with a build without regist
   ];
 
   end!.finish!.workspaceRetention = 'ALWAYS_KEEP';
-  const { flows } = compileCanvas(canvas, true);
+  const { flows } = compileCanvas(canvas, false);
   const effective = simplifiedEffectiveFinish(flows[0]!.nodes, end!.finish!, true);
   assert.equal(effective.workspaceRetention, 'ALWAYS_KEEP');
   assert.equal(effective.images, undefined);
-  start!.start!.release!.artifactId = '3e09e540-0d0b-41b8-96bc-98eb47fac029';
   assert.equal(canvasIssues(canvas)[0]?.fieldId, 'start.release.artifactSource');
-  delete start!.start!.release!.artifactId;
-  start!.start!.release!.compose = { path: 'compose.yaml' };
-  assert.equal(canvasIssues(canvas)[0]?.fieldId, 'start.release.compose.sourceId');
+  delete start!.start!.release!.artifactSource;
+  assert.equal(canvasIssues(canvas)[0]?.fieldId, 'finish.images');
+  delete end!.finish!.images;
+  assert.equal(canvasIssues(canvas)[0]?.nodeId, deploy!.id);
 });
 
-test('parallel Docker builds publish a Compose group from two explicit image registrations', () => {
+test('parallel Docker builds register two named images for a delivery command', () => {
   const canvas = deployment();
   const [start, checkout, front, deploy, finish] = canvas.nodes;
   front!.build = { repoPath: 'app/front', dockerfilePath: 'Dockerfile' };
@@ -174,23 +181,25 @@ test('parallel Docker builds publish a Compose group from two explicit image reg
   };
   canvas.nodes.push(back);
   canvas.edges.push({ from: checkout!.id, to: back.id }, { from: back.id, to: deploy!.id });
-  deploy!.deploy = { method: 'COMPOSE' };
-  start!.start!.release!.imageIds = ['front', 'back'];
-  start!.start!.release!.compose = { path: 'app/compose.yaml' };
-  finish!.finish!.images = [
-    { id: 'front', name: 'fixture/frontend', source: 'BUILT_IN', buildNodeId: front!.id },
-    { id: 'back', name: 'fixture/backend', source: 'BUILT_IN', buildNodeId: back.id },
+  start!.start!.artifacts = [
+    { key: 'FRONT', artifactDefinitionId: definitionId },
+    { key: 'BACK', artifactDefinitionId: secondDefinitionId },
+  ];
+  deploy!.shell = {
+    command: 'docker image inspect "$VEYOPS_ARTIFACT_FRONT" "$VEYOPS_ARTIFACT_BACK"',
+  };
+  finish!.finish!.artifacts = [
+    { artifactDefinitionId: definitionId, buildNodeId: front!.id },
+    { artifactDefinitionId: secondDefinitionId, buildNodeId: back.id },
   ];
   assert.doesNotThrow(() => compileCanvas(canvas, true));
 
-  delete finish!.finish!.images[1]!.buildNodeId;
-  assert.equal(canvasIssues(canvas)[0]?.fieldId, 'finish.images.1.buildNodeId');
-  finish!.finish!.images[1]!.buildNodeId = 'unrelated';
-  assert.equal(canvasIssues(canvas)[0]?.fieldId, 'finish.images.1.buildNodeId');
+  finish!.finish!.artifacts[1]!.buildNodeId = 'unrelated';
+  assert.equal(canvasIssues(canvas)[0]?.fieldId, 'finish.artifacts.1.buildNodeId');
 
-  finish!.finish!.images[1]!.buildNodeId = back.id;
-  start!.start!.release!.imageIds = ['front', 'missing'];
-  assert.equal(canvasIssues(canvas)[0]?.fieldId, 'start.release.imageIds');
+  finish!.finish!.artifacts[1]!.buildNodeId = back.id;
+  start!.start!.artifacts[1]!.key = 'FRONT';
+  assert.equal(canvasIssues(canvas)[0]?.fieldId, 'start.artifacts.1.key');
 });
 
 function existingCanvas(): GraphCanvas {
@@ -377,7 +386,7 @@ test('V2 computes safe repository roots and diagnoses every colliding source row
   );
 });
 
-test('V2 rejects superseded start fields and permits a history-only build path', () => {
+test('V2 rejects superseded start fields and permits an explicit historical directory input', () => {
   const old = deployment();
   Object.assign(old.nodes[0]!.start!.sources![0]!, {
     parentDirectory: 'nested',
@@ -398,15 +407,21 @@ test('V2 rejects superseded start fields and permits a history-only build path',
   delete canvas.nodes[0]!.start!.sources;
   assert.equal(canvasIssues(canvas)[0]?.fieldId, 'start.sources');
   delete canvas.nodes[0]!.start!.release;
-  delete canvas.nodes.find(({ id }) => id === 'end')!.finish!.requireRelease;
-  canvas.nodes = canvas.nodes.filter(({ id }) => id !== 'deploy');
-  canvas.edges = canvas.edges.filter(({ from, to }) => from !== 'deploy' && to !== 'deploy');
-  canvas.edges.push({ from: 'build', to: 'end' });
+  canvas.nodes[0]!.start!.artifacts = [
+    { key: 'WORKSPACE', artifactDefinitionId: definitionId, source: 'RUN_PARAMETER' },
+  ];
+  canvas.nodes = canvas.nodes.filter(({ id }) => id !== 'checkout');
+  canvas.nodes.find(({ id }) => id === 'build')!.build = {
+    buildCommand: 'test -d "$VEYOPS_ARTIFACT_WORKSPACE" && mkdir -p app/dist',
+  };
+  canvas.edges = canvas.edges.filter(({ from, to }) => from !== 'checkout' && to !== 'checkout');
+  canvas.edges.unshift({ from: 'start', to: 'build' });
   const [flow] = compileCanvas(canvas, true).flows;
-  assert.equal(simplifiedWorkspaceInput(flow!)?.required, true);
+  assert.equal(simplifiedWorkspaceInput(flow!), undefined);
+  assert.equal(flow!.nodes[0]!.start!.artifacts![0]!.key, 'WORKSPACE');
 });
 
-test('V2 requires an explicit order between snapshot creation and parallel writes', () => {
+test('V2 command flows can have independent steps in parallel paths', () => {
   const canvas = deployment();
   canvas.nodes.push({
     id: 'write',
@@ -416,7 +431,7 @@ test('V2 requires an explicit order between snapshot creation and parallel write
     shell: { command: 'touch ready' },
   });
   canvas.edges.push({ from: 'checkout', to: 'write' }, { from: 'write', to: 'end' });
-  assert.equal(canvasIssues(canvas)[0]?.nodeId, 'write');
+  assert.deepEqual(canvasIssues(canvas), []);
   canvas.edges.at(-1)!.to = 'deploy';
   assert.deepEqual(canvasIssues(canvas), []);
 });

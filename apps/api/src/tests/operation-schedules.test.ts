@@ -254,7 +254,12 @@ async function verifySchedules(databaseUrl?: string) {
             name: 'Observe host',
             shell: { command: 'printf "scheduled"' },
           },
-          { id: 'scheduled-end', type: 'END', name: 'Finished', finish: { saveWorkspace: false } },
+          {
+            id: 'scheduled-end',
+            type: 'END',
+            name: 'Finished',
+            finish: { workspaceRetention: 'ALWAYS_CLEAN', artifacts: [] },
+          },
         ],
         edges: [
           { from: 'scheduled-start', to: 'scheduled-shell' },

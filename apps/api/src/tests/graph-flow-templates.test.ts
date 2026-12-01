@@ -32,23 +32,18 @@ async function checkTemplates(databaseUrl?: string) {
   const entryNames = ['构建并部署', '仅构建', '仅部署'];
   const assertSharedCanvas = (canvas: GraphCanvas, startId: string, complete: boolean) => {
     assert.equal(canvas.model, 'FLOW_V2');
-    assert.equal(canvas.nodes.length, complete ? 11 : 8);
-    assert.equal(canvas.edges.length, complete ? 10 : 7);
+    assert.equal(canvas.nodes.length, complete ? 11 : 9);
+    assert.equal(canvas.edges.length, complete ? 10 : 8);
     assert.equal(canvas.endpoints.length, 3);
     assert.equal(canvas.endpoints[0]?.startId, startId);
-    assert.equal(canvas.endpoints[0]?.endId, canvas.endpoints[2]?.endId);
-    assert.notEqual(canvas.endpoints[0]?.endId, canvas.endpoints[1]?.endId);
+    assert.equal(new Set(canvas.endpoints.map(({ endId }) => endId)).size, 3);
     const { flows } = compileCanvas(canvas, false);
     assert.deepEqual(
       flows.map(({ name }) => name),
       entryNames,
     );
     const build = ['CHECKOUT', ...(complete ? ['CHECK'] : []), 'BUILD'];
-    const release = [
-      ...(complete ? ['APPROVAL'] : []),
-      'DEPLOY_ARTIFACT',
-      ...(complete ? ['HEALTH_CHECK'] : []),
-    ];
+    const release = complete ? ['SHELL', 'SHELL'] : ['SHELL'];
     assert.deepEqual(
       flows.map((flow) => {
         const { ordered, selected, incoming } = flowSelection(flow, {});
@@ -70,9 +65,9 @@ async function checkTemplates(databaseUrl?: string) {
     const [delivery, buildOnly, releaseOnly] = flows;
     assert.equal(delivery?.nodes.at(-1)?.name, '发布结束');
     assert.equal(buildOnly?.nodes.at(-1)?.name, '构建结束');
-    assert.equal(releaseOnly?.nodes.at(-1)?.name, '发布结束');
-    assert.equal(releaseOnly?.nodes[0]?.start?.release?.artifactSource, 'RUN_PARAMETER');
-    assert.equal(releaseOnly?.nodes[0]?.start?.release?.artifactId, undefined);
+    assert.equal(releaseOnly?.nodes.at(-1)?.name, '部署结束');
+    assert.equal(releaseOnly?.nodes[0]?.start?.release, undefined);
+    assert.deepEqual(releaseOnly?.nodes.at(-1)?.finish?.artifacts, []);
     assert.ok(
       canvas.nodes
         .filter(({ type }) => type === 'END')
@@ -104,7 +99,7 @@ async function checkTemplates(databaseUrl?: string) {
     assert.equal(seed.nodes[0]?.start?.execution, undefined);
     assert.equal(seed.nodes[4]?.finish?.saveWorkspace, undefined);
     assert.equal(seed.nodes[4]?.finish?.pathArtifactDefinitionIds, undefined);
-    assert.equal(seed.nodes[4]?.finish?.requireRelease, 'ACTIVATED');
+    assert.deepEqual(seed.nodes[4]?.finish?.artifacts, []);
     assert.equal(Object.hasOwn(seed.nodes[4]!.finish!, 'retention'), false);
     assert.ok(
       seed.nodes.every(({ inputs, outputs }) => inputs === undefined && outputs === undefined),
@@ -134,7 +129,7 @@ async function checkTemplates(databaseUrl?: string) {
         template.entries.map(({ name }: { name: string }) => name),
         entryNames,
       );
-      assert.deepEqual(template.artifactTypes, ['DIRECTORY', 'DOCKER_IMAGE']);
+      assert.deepEqual(template.artifactTypes, ['FILE', 'DIRECTORY', 'DOCKER_IMAGE']);
     }
 
     const expand = `${path}/draft/templates/expand`;
@@ -151,10 +146,7 @@ async function checkTemplates(databaseUrl?: string) {
     const complete = left.body.data.canvas as GraphCanvas;
     assertSharedCanvas(complete, left.body.data.startId, true);
     assertSharedCanvas(right.body.data.canvas, right.body.data.startId, true);
-    assert.equal(
-      complete.nodes.find(({ name }) => name === '发布结束')?.finish?.requireRelease,
-      'HEALTHY',
-    );
+    assert.equal(complete.nodes.find(({ name }) => name === '发布健康检查')?.shell?.timeout, 30);
     assert.notEqual(left.body.data.startId, right.body.data.startId);
     assert.ok(
       left.body.data.canvas.nodes.some(
@@ -175,15 +167,7 @@ async function checkTemplates(databaseUrl?: string) {
           canvas.nodes.find(({ operation }) => operation === 'BUILD')?.build?.dockerfilePath,
           'Dockerfile',
         );
-        assert.equal(
-          canvas.nodes.find(({ operation }) => operation === 'DEPLOY_ARTIFACT')?.deploy?.method,
-          'COMPOSE',
-        );
-        assert.ok(
-          canvas.nodes
-            .filter(({ type }) => type === 'END')
-            .every(({ finish }) => finish?.images?.some(({ source }) => source === 'BUILT_IN')),
-        );
+        assert.equal(canvas.nodes.find(({ name }) => name === '部署命令')?.operation, 'SHELL');
         return canvas;
       }),
     );
@@ -200,7 +184,7 @@ async function checkTemplates(databaseUrl?: string) {
     await api
       .post(expand)
       .send({ ...payload, artifactType: 'FILE' })
-      .expect(400);
+      .expect(201);
     await api.post(expand).send({ templateId: 'CD_DEPLOY' }).expect(400);
     assert.deepEqual((await api.get(path).expect(200)).body.data, draft);
     assert.deepEqual((await api.get(`${path}/runs`).expect(200)).body.data, []);
@@ -257,8 +241,9 @@ async function checkTemplates(databaseUrl?: string) {
       ),
       seed.endpoints.map(({ startId }, index) => ({
         flowId: startId,
-        nodeId: startId,
-        fieldId: index === 2 ? 'start.release.serviceId' : 'start.sources.source.repositoryId',
+        nodeId:
+          index === 2 ? seed.nodes.find(({ operation }) => operation === 'SHELL')!.id : startId,
+        fieldId: index === 2 ? 'shell.command' : 'start.sources.source.repositoryId',
       })),
     );
     await api.post(`${path}/publish`).send({ expectedRevision: saved.revision }).expect(400);
@@ -300,9 +285,8 @@ async function checkTemplates(databaseUrl?: string) {
         if (node.start) {
           for (const source of node.start.sources ?? []) source.repositoryId = repository.id;
           node.start.execution = { serverId: target.id };
-          node.start.release = node.start.release
-            ? { ...node.start.release, serviceId: service.id }
-            : { serviceId: service.id };
+          if (node.id !== canvas.endpoints[1]!.startId)
+            node.start.release = { serviceId: service.id };
         }
         if (node.operation === 'BUILD')
           node.build = node.build?.dockerfilePath
@@ -310,12 +294,31 @@ async function checkTemplates(databaseUrl?: string) {
             : { repoPath: 'project', buildCommand: 'mkdir -p dist' };
         if (node.operation === 'CHECK')
           node.shell = { ...node.shell, directory: 'project', command: 'test -d .' };
-        if (node.operation === 'HEALTH_CHECK')
-          node.healthCheck = { ...node.healthCheck, command: 'test -f .veyops-managed' };
+        if (node.operation === 'SHELL') node.shell = { ...node.shell, command: 'test -d .' };
       }
       return canvas;
     };
     const ready = configured(seed);
+    const oldManaged = structuredClone(ready);
+    for (const node of oldManaged.nodes) {
+      if (node.start) delete node.start.artifacts;
+      if (node.finish) delete node.finish.artifacts;
+      if (node.operation === 'SHELL') {
+        delete node.shell;
+        node.operation = 'DEPLOY_ARTIFACT';
+        node.deploy = { method: 'FILE' };
+      }
+    }
+    const managedIssues = (
+      await api
+        .post(`${path}/validate`)
+        .send({ definition: { canvas: oldManaged } })
+        .expect(201)
+    ).body.data.issues;
+    assert.equal(managedIssues.length, 2);
+    assert.ok(managedIssues.every(({ fieldId }: { fieldId: string }) => fieldId === 'operation'));
+    assert.match(managedIssues[0].message, /旧受管发布节点/);
+
     const buildOnlyId = ready.endpoints[1]!.startId;
     const withoutTarget = structuredClone(ready);
     delete withoutTarget.nodes.find(({ id }) => id === buildOnlyId)!.start!.execution;
@@ -332,11 +335,14 @@ async function checkTemplates(databaseUrl?: string) {
     );
 
     ready.nodes.find(({ id }) => id === buildOnlyId)!.start!.sources = [];
-    const wholeWorkspace = await api
+    const missingRepository = await api
       .post(`${path}/validate`)
       .send({ definition: { canvas: ready } })
       .expect(201);
-    assert.deepEqual(wholeWorkspace.body.data.issues, []);
+    assert.equal(missingRepository.body.data.issues[0]?.fieldId, 'start.sources');
+    ready.nodes.find(({ id }) => id === buildOnlyId)!.start!.sources = [
+      { id: 'source', repositoryId: repository.id },
+    ];
     const savedReady = (await save(ready, saved.revision + 1).expect(200)).body.data;
     const oldDraft = JSON.parse(JSON.stringify(savedReady.draft));
     oldDraft.canvas.nodes[0].start.release.contentPath = 'project/dist';
@@ -354,28 +360,17 @@ async function checkTemplates(databaseUrl?: string) {
     assert.deepEqual(
       readyDraft.draft.canvas.nodes.find(({ id }: { id: string }) => id === buildOnlyId).start
         .sources,
-      [],
+      [{ id: 'source', repositoryId: repository.id }],
     );
     const published = (
       await api.post(`${path}/publish`).send({ expectedRevision: readyDraft.revision }).expect(201)
     ).body.data;
     assert.equal(published.publishedVersion, 1);
-    const releaseOnlyId = ready.endpoints[2]!.startId;
-    const requiresArtifact = await api
-      .post(`${path}/flows/${releaseOnlyId}/preview`)
-      .send({ version: published.publishedVersion })
-      .expect(400);
-    assert.match(requiresArtifact.body.error.message, /历史产物/);
-    const requiresWorkspace = await api
-      .post(`${path}/flows/${buildOnlyId}/preview`)
-      .send({ version: published.publishedVersion })
-      .expect(400);
-    assert.equal(requiresWorkspace.body.error.planIssue.fieldId, 'workspaceArtifactId');
-    const historyEntry = (await projectCatalog()).flows.find(
+    const buildEntry = (await projectCatalog()).flows.find(
       ({ id }: { id: string }) => id === buildOnlyId,
     );
-    assert.equal(historyEntry.needsWorkspaceInput, true);
-    assert.equal(historyEntry.supportsWorkspaceInput, true);
+    assert.equal(buildEntry.needsWorkspaceInput, false);
+    assert.equal(buildEntry.supportsWorkspaceInput, false);
 
     const disconnected = structuredClone(ready);
     disconnected.nodes = disconnected.nodes.filter(({ id }) => id !== buildOnlyId);

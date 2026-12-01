@@ -320,15 +320,28 @@ async function checkArtifactDefinitions(databaseUrl?: string) {
       artifactType: 'DOCKER_IMAGE',
       artifactDefinitionId: projectArtifact.id,
     })) as { canvas: GraphCanvas };
-    assert.ok(
-      docker.canvas.nodes
-        .filter(({ type }) => type === 'END')
-        .flatMap(({ finish }) => finish?.images ?? [])
-        .every(
-          ({ name, artifactDefinitionId }) =>
-            name === projectArtifact.slug && artifactDefinitionId === projectArtifact.id,
-        ),
-    );
+    const dockerBuild = docker.canvas.nodes.find(({ operation }) => operation === 'BUILD');
+    const expectedOutput = [
+      { artifactDefinitionId: projectArtifact.id, buildNodeId: dockerBuild!.id },
+    ];
+    for (const [index, { startId, endId }] of docker.canvas.endpoints.entries()) {
+      const start = docker.canvas.nodes.find(({ id }) => id === startId)!.start;
+      const end = docker.canvas.nodes.find(({ id }) => id === endId)!.finish;
+      assert.deepEqual(end?.artifacts, index === 2 ? [] : expectedOutput);
+      const source = index === 2 ? 'RUN_PARAMETER' : 'CURRENT';
+      assert.deepEqual(
+        start?.artifacts,
+        index === 1 ? [] : [{ key: 'IMAGE', artifactDefinitionId: projectArtifact.id, source }],
+      );
+    }
+    const file = (await post(template, {
+      templateId: 'MINIMAL_CI_CD',
+      artifactType: 'FILE',
+      artifactDefinitionId: compose.id,
+    })) as { canvas: GraphCanvas };
+    assert.deepEqual(file.canvas.nodes[0]?.start?.artifacts, [
+      { key: 'PACKAGE', artifactDefinitionId: compose.id, source: 'CURRENT' },
+    ]);
 
     const serviceEditorPath = base + services + '/' + extra.id;
     const title = 'Worker revision 2';
@@ -366,22 +379,23 @@ async function checkArtifactDefinitions(databaseUrl?: string) {
       ...expansion,
       artifactDefinitionId: named.id,
     })) as { canvas: GraphCanvas };
-    const releaseOnlyId = canvas.endpoints[2]!.startId;
+    const { startId: releaseOnlyId, endId: releaseOnlyExit } = canvas.endpoints[2]!;
     const buildExitId = canvas.endpoints[1]!.endId;
-    for (const { finish } of canvas.nodes.filter(({ type }) => type === 'END')) {
-      assert.deepEqual(finish?.pathArtifactDefinitionIds, [named.id]);
+    for (const { id, finish } of canvas.nodes.filter(({ type }) => type === 'END')) {
+      assert.deepEqual(
+        finish?.artifacts,
+        id === releaseOnlyExit ? [] : [{ artifactDefinitionId: named.id }],
+      );
       assert.equal(finish?.workspaceRetention, 'KEEP_ON_FAILURE');
       assert.equal(finish?.workspaceDefinitionId, undefined);
     }
-    assert.equal(
-      canvas.nodes.find(({ id }) => id === canvas.endpoints[0]!.startId)?.start?.release
-        ?.pathArtifactDefinitionId,
-      named.id,
-    );
-    assert.equal(
-      canvas.nodes.find(({ id }) => id === releaseOnlyId)?.start?.release?.artifactDefinitionId,
-      named.id,
-    );
+    const deliveryStartId = canvas.endpoints[0]!.startId;
+    assert.deepEqual(canvas.nodes.find(({ id }) => id === deliveryStartId)?.start?.artifacts, [
+      { key: 'PACKAGE', artifactDefinitionId: named.id, source: 'CURRENT' },
+    ]);
+    assert.deepEqual(canvas.nodes.find(({ id }) => id === releaseOnlyId)?.start?.artifacts, [
+      { key: 'PACKAGE', artifactDefinitionId: named.id, source: 'RUN_PARAMETER' },
+    ]);
     const repository = await post('/projects/' + project.id + '/repositories', {
       name: 'Template Git',
       cloneUrl: 'https://git.example.test/project.git',
@@ -406,23 +420,44 @@ async function checkArtifactDefinitions(databaseUrl?: string) {
         node.start.release = { ...node.start.release, serviceId: front.id };
       } else if (node.operation === 'BUILD') {
         node.build = { repoPath: 'project', buildCommand: 'mkdir -p dist' };
+      } else if (node.operation === 'SHELL') {
+        node.shell = { command: 'test -d "$VEYOPS_ARTIFACT_PACKAGE"' };
       }
     }
     const wrongKind = structuredClone(canvas);
-    wrongKind.nodes.find(({ id }) => id === buildExitId)!.finish!.pathArtifactDefinitionIds = [
-      projectArtifact.id,
+    wrongKind.nodes.find(({ id }) => id === buildExitId)!.finish!.artifacts = [
+      { artifactDefinitionId: named.id, pushRegistryId: randomUUID() },
     ];
     const wrongKindIssues = (await post(graph + '/validate', { definition: { canvas: wrongKind } }))
       .issues;
-    assert.equal(wrongKindIssues[0].fieldId, 'finish.pathArtifactDefinitionIds.0');
-    assert.match(wrongKindIssues[0].message, /类型与该动作不匹配/);
+    assert.equal(wrongKindIssues[0].fieldId, 'finish.artifacts.0.pushRegistryId');
+    assert.match(wrongKindIssues[0].message, /只有 Docker 镜像/);
     const wrongService = structuredClone(canvas);
     wrongService.nodes.find(({ id }) => id === releaseOnlyId)!.start!.release!.serviceId = extra.id;
     const wrongServiceIssues = (
       await post(graph + '/validate', { definition: { canvas: wrongService } })
     ).issues;
-    assert.equal(wrongServiceIssues[0].fieldId, 'start.release.artifactDefinitionId');
+    assert.equal(wrongServiceIssues[0].fieldId, 'start.artifacts.0.artifactDefinitionId');
     assert.match(wrongServiceIssues[0].message, /未关联此项目服务/);
+    const duplicate = structuredClone(canvas);
+    const aliases = duplicate.nodes.find(({ id }) => id === deliveryStartId)!.start!.artifacts!;
+    aliases.push({ ...aliases[0]! });
+    const duplicateIssues = (await post(graph + '/validate', { definition: { canvas: duplicate } }))
+      .issues;
+    assert.equal(duplicateIssues[0].fieldId, 'start.artifacts.1.key');
+    const missingFixed = structuredClone(canvas);
+    Object.assign(
+      missingFixed.nodes.find(({ id }) => id === releaseOnlyId)!.start!.artifacts![0]!,
+      {
+        source: 'FIXED',
+        artifactId: randomUUID(),
+      },
+    );
+    const missingFixedIssues = (
+      await post(graph + '/validate', { definition: { canvas: missingFixed } })
+    ).issues;
+    assert.equal(missingFixedIssues[0].fieldId, 'start.artifacts.0.artifactId');
+    assert.match(missingFixedIssues[0].message, /固定版本不可用/);
     assert.deepEqual((await post(graph + '/validate', { definition: { canvas } })).issues, []);
     const graphDocument = (await api.get(base + graph).expect(200)).body.data;
     const saved = (
@@ -436,8 +471,8 @@ async function checkArtifactDefinitions(databaseUrl?: string) {
     const version = (await api.get(base + graph + '/versions/1').expect(200)).body.data;
     assert.deepEqual(
       version.definition.canvas.nodes.find(({ id }: { id: string }) => id === buildExitId).finish
-        .pathArtifactDefinitionIds,
-      [named.id],
+        .artifacts,
+      [{ artifactDefinitionId: named.id }],
     );
   } finally {
     await app.close();

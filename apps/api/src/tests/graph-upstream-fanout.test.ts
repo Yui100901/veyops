@@ -63,30 +63,39 @@ test('upstream fanout pins one receipt, checks each server, and queues all targe
     const a = await flowTarget(api);
     const b = await flowTarget(api, true, '127.0.0.2');
     const c = await flowTarget(api, false, '127.0.0.3');
+    const asset = await post(projectPath + '/artifact-definitions', {
+      name: 'Site output',
+      slug: 'site-output',
+      kind: 'DIRECTORY',
+      relativePath: 'dist',
+      serviceIds: [service.id],
+    });
     const canvas: GraphCanvas = {
       model: 'FLOW_V2',
       nodes: [
         { id: 'build', name: 'Build', type: 'START', start: { execution: { serverId: a } } },
-        { id: 'build-log', name: 'Build result', type: 'LOG', message: 'build finished' },
-        { id: 'build-end', name: 'Build end', type: 'END' },
+        { id: 'build-log', name: 'Build result', type: 'SHELL', shell: { command: 'mkdir dist' } },
+        {
+          id: 'build-end',
+          name: 'Build end',
+          type: 'END',
+          finish: { artifacts: [{ artifactDefinitionId: asset.id }] },
+        },
         {
           id: 'deploy',
           name: 'Deploy',
           type: 'START',
           start: {
             execution: { serverIds: [b, c] },
-            release: {
-              serviceId: service.id,
-              useUpstreamArtifact: true,
-              upstreamArtifactName: 'workspace',
-            },
+            release: { serviceId: service.id },
+            artifacts: [{ key: 'DIST', source: 'UPSTREAM', artifactDefinitionId: asset.id }],
           },
         },
         {
           id: 'release',
           name: 'Publish files',
-          type: 'DEPLOY_ARTIFACT',
-          deploy: { method: 'FILE' },
+          type: 'SHELL',
+          shell: { command: 'test -d "$VEYOPS_ARTIFACT_DIST"' },
         },
         { id: 'deploy-end', name: 'Deploy end', type: 'END' },
       ],
@@ -154,12 +163,22 @@ test('upstream fanout pins one receipt, checks each server, and queues all targe
     async function buildWithArtifact(
       name = 'workspace',
       producerServiceId = service.id,
-      artifactDefinitionId?: string,
+      artifactDefinitionId: string | null = asset.id,
     ) {
-      const { runId } = await post(graphPath + '/flows/build/run-defaults', {
+      const endpoint = graphPath + '/flows/build';
+      const preview = await post(endpoint + '/preview', { version });
+      const { id: runId } = await post(endpoint + '/run', {
         version,
+        expectedConfigurationHash: preview.configurationHash,
+        expectedPlanSections: preview.planSections,
         idempotencyKey: randomUUID(),
       });
+      const time = Date.now();
+      await database
+        .updateTable('execution_flow_runs')
+        .set({ status: 'SUCCESS', finished_at: time })
+        .where('id', '=', runId)
+        .execute();
       const { created_by: userId } = await database
         .selectFrom('execution_flow_runs')
         .select('created_by')
@@ -169,7 +188,6 @@ test('upstream fanout pins one receipt, checks each server, and queues all targe
       const id = randomUUID();
       const taskId = randomUUID();
       const buildId = randomUUID();
-      const time = Date.now();
       const path = `/fixture/workspace/${runId}`;
       const profile = deliveryExecutionProfile(
         project.id,
@@ -265,7 +283,7 @@ test('upstream fanout pins one receipt, checks each server, and queues all targe
         .where('flow_id', '=', 'deploy')
         .execute();
 
-    const unavailable = await buildWithArtifact('unexpected-name');
+    const unavailable = await buildWithArtifact('unexpected-name', service.id, null);
     await store.tick();
     assert.equal((await eventFor(unavailable.runId)).status, 'REJECTED');
     assert.equal((await downstream()).length, 0);
@@ -303,7 +321,6 @@ test('upstream fanout pins one receipt, checks each server, and queues all targe
     await store.tick();
     const event = await eventFor(upstream.runId);
     assert.equal(event.status, 'QUEUED');
-    assert.equal(event.metadata.upstreamArtifactId, upstream.artifactId);
     assert.equal(event.runs.length, 2);
     assert.deepEqual(
       event.runs.map(({ serverId }: { serverId: string }) => serverId).sort(),
@@ -316,8 +333,8 @@ test('upstream fanout pins one receipt, checks each server, and queues all targe
       const run = (await api.get(root + graphPath + '/runs/' + runId).expect(200)).body.data;
       assert.equal(run.triggerType, 'UPSTREAM');
       assert.equal(run.trigger.upstreamRunId, upstream.runId);
-      assert.equal(run.simplified.release.artifactId, upstream.artifactId);
-      assert.deepEqual(run.simplified.release.serverIds, [serverId]);
+      assert.equal(run.simplified.artifactInputs[0].artifactId, upstream.artifactId);
+      assert.equal(run.simplified.serverId, serverId);
     }
     await t.test('Compose archives pin exact file bytes from the same run', async () => {
       const { ArtifactsService } = await import('../modules/artifacts/artifacts.service.js');
@@ -497,9 +514,8 @@ test('upstream fanout pins one receipt, checks each server, and queues all targe
       assert.deepEqual(await versions(other.id), []);
 
       const proposed = structuredClone(canvas);
-      const deploy = proposed.nodes.find(({ id }) => id === 'deploy')!.start!.release!;
-      delete deploy.upstreamArtifactName;
-      deploy.artifactDefinitionId = named.id;
+      proposed.nodes.find(({ id }) => id === 'deploy')!.start!.artifacts![0]!.artifactDefinitionId =
+        named.id;
       const saveCandidate = async () => {
         const graph = (await api.get(root + graphPath).expect(200)).body.data;
         return (
@@ -514,16 +530,8 @@ test('upstream fanout pins one receipt, checks each server, and queues all targe
         .send({ expectedRevision: await saveCandidate() });
       assert.equal(rejected.status, 400);
       assert.match(JSON.stringify(rejected.body), /上游执行流的结束节点没有登记/);
-      const action = proposed.nodes.findIndex(({ id }) => id === 'build-log');
-      proposed.nodes[action] = {
-        id: 'build-log',
-        name: 'Build workspace',
-        type: 'SHELL',
-        shell: { command: 'printf ready' },
-      };
       proposed.nodes.find(({ id }) => id === 'build-end')!.finish = {
-        saveWorkspace: true,
-        workspaceDefinitionId: named.id,
+        artifacts: [{ artifactDefinitionId: named.id }],
       };
       await post(graphPath + '/publish', { expectedRevision: await saveCandidate() });
     });

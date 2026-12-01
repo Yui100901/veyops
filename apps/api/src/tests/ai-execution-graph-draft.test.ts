@@ -9,6 +9,9 @@ const repositoryId = 'cb043719-f7a1-418a-9c4e-8f4c9adcdbf1';
 const serviceId = 'c4c92a33-ea48-460e-a2d2-764a1ae58219';
 const serverId = 'bf2bf2c4-a76d-4cbf-8087-5765bc44a9a5';
 const environmentSetId = 'e255e9c0-2d9e-4f44-8e08-bdb1e2e57d8b';
+const frontendImageId = '9bd50b98-9d53-422e-8065-d784db40e88a';
+const backendImageId = '859060de-a90c-4130-9261-bc2be529a580';
+const composeId = '2db3cb0b-9844-40d0-af60-fa6e92193a4c';
 const commitSha = 'a'.repeat(40);
 const repoSecret = 'example-fake-password-33';
 const files = [
@@ -20,7 +23,7 @@ const files = [
     path: 'compose.yaml',
     kind: 'configuration',
     content:
-      'services:\n  front:\n    image: ${VEYOPS_IMAGE_FRONTEND}\n  back:\n    image: ${VEYOPS_IMAGE_BACKEND}\n',
+      'services:\n  front:\n    image: ${VEYOPS_ARTIFACT_FRONTEND}\n  back:\n    image: ${VEYOPS_ARTIFACT_BACKEND}\n',
   },
 ];
 
@@ -67,6 +70,32 @@ function fixture(recipe: unknown) {
       },
     },
     { record: async () => {} },
+    {
+      list: async () => [
+        {
+          id: frontendImageId,
+          name: '前端镜像',
+          slug: 'demo/frontend',
+          kind: 'DOCKER_IMAGE',
+          serviceIds: [],
+        },
+        {
+          id: backendImageId,
+          name: '后端镜像',
+          slug: 'demo/backend',
+          kind: 'DOCKER_IMAGE',
+          serviceIds: [serviceId],
+        },
+        {
+          id: composeId,
+          name: 'Compose 文件',
+          slug: 'compose',
+          kind: 'FILE',
+          serviceIds: [],
+          relativePath: 'demo/compose.yaml',
+        },
+      ],
+    },
   ] as unknown as ConstructorParameters<typeof AiExecutionGraphDraftService>;
   return { service: new AiExecutionGraphDraftService(...argumentsForService), calls };
 }
@@ -75,10 +104,19 @@ test('AI graph proposal uses fixed repository evidence and compiles the reviewed
   const { service, calls } = fixture({
     name: '前后端部署',
     builds: [
-      { directory: 'frontend', dockerfile: 'Dockerfile', composeVariable: 'VEYOPS_IMAGE_FRONTEND' },
-      { directory: 'backend', dockerfile: 'Dockerfile', composeVariable: 'VEYOPS_IMAGE_BACKEND' },
+      { directory: 'frontend', dockerfile: 'Dockerfile' },
+      { directory: 'backend', dockerfile: 'Dockerfile' },
     ],
-    release: { method: 'COMPOSE', composePath: 'compose.yaml' },
+    artifacts: [
+      { slug: 'demo/frontend', buildIndex: 1, key: 'FRONTEND' },
+      { slug: 'demo/backend', buildIndex: 2, key: 'BACKEND' },
+      { slug: 'compose', key: 'COMPOSE' },
+    ],
+    release: {
+      command:
+        'docker compose -f "$VEYOPS_ARTIFACT_COMPOSE" up -d && docker image ls "$VEYOPS_ARTIFACT_FRONTEND" "$VEYOPS_ARTIFACT_BACKEND"',
+      healthCommand: 'docker compose -f "$VEYOPS_ARTIFACT_COMPOSE" ps',
+    },
   });
   const ref = { kind: 'BRANCH' as const, value: 'release' };
   const proposal = await service.propose(projectId, { repositoryId, serviceId, ref }, 'operator');
@@ -101,9 +139,48 @@ test('AI graph proposal uses fixed repository evidence and compiles the reviewed
   assert.equal(flow?.model, 'FLOW_V2');
   assert.ok(flow?.nodes.some(({ type }) => type === 'PARALLEL'));
   assert.ok(flow?.nodes.some(({ type }) => type === 'JOIN'));
-  assert.deepEqual(start.start?.release?.imageIds, ['frontend', 'backend']);
-  assert.ok(flow?.nodes.some(({ deploy }) => deploy?.method === 'COMPOSE'));
+  assert.deepEqual(start.start?.release, { serviceId });
+  assert.deepEqual(start.start?.artifacts, [
+    { key: 'FRONTEND', artifactDefinitionId: frontendImageId },
+    { key: 'BACKEND', artifactDefinitionId: backendImageId },
+    { key: 'COMPOSE', artifactDefinitionId: composeId },
+  ]);
+  const builds = proposal.canvas.nodes.filter(({ operation }) => operation === 'BUILD');
+  assert.deepEqual(proposal.canvas.nodes.find(({ type }) => type === 'END')?.finish?.artifacts, [
+    { artifactDefinitionId: frontendImageId, buildNodeId: builds[0]?.id },
+    { artifactDefinitionId: backendImageId, buildNodeId: builds[1]?.id },
+    { artifactDefinitionId: composeId },
+  ]);
+  assert.ok(
+    flow?.nodes.some(
+      ({ type, shell }) => type === 'SHELL' && shell?.command?.startsWith('docker compose -f'),
+    ),
+  );
+  assert.ok(
+    flow?.nodes.some(({ type, shell }) => type === 'CHECK' && shell?.command?.endsWith(' ps')),
+  );
   assert.equal(proposal.commitSha, commitSha);
+});
+
+test('AI keeps a compilable build draft when the proposed deployment references a missing artifact', async () => {
+  const { service } = fixture({
+    builds: [{ directory: 'backend', buildCommand: 'make build' }],
+    artifacts: [{ slug: 'unconfigured', key: 'UNCONFIGURED' }],
+    release: { command: 'cp "$VEYOPS_ARTIFACT_UNCONFIGURED" ./release' },
+  });
+  const { canvas, notes } = await service.propose(
+    projectId,
+    { repositoryId, serviceId },
+    'operator',
+  );
+  const [flow] = compileCanvas(canvas, true).flows;
+  assert.equal(
+    flow?.nodes.some(({ type }) => type === 'SHELL'),
+    false,
+  );
+  assert.deepEqual(flow?.nodes.find(({ type }) => type === 'START')?.start?.artifacts, []);
+  assert.deepEqual(flow?.nodes.find(({ type }) => type === 'END')?.finish?.artifacts, []);
+  assert.match(notes.join(' '), /尚未配置的产物/);
 });
 
 test('AI graph proposal rejects unknown repository selections and directories outside the evidence', async () => {

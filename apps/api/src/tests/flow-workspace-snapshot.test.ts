@@ -137,29 +137,69 @@ test(
     assert.equal(await readFile(join(snapshot.path, 'bin', 'build'), 'utf8'), 'v1');
 
     const restored = await workspaces.open(randomUUID(), placement);
-    await workspaces.restore(
-      restored,
-      snapshot.sha256!,
-      {
-        signal: new AbortController().signal,
-        log: () => undefined,
-        startTarget: async () => randomUUID(),
-        finishTarget: async () => undefined,
-        startStep: async () => randomUUID(),
-        finishStep: async () => undefined,
-      } satisfies TaskExecutionContext,
-      async (destination) => {
-        await copyFile(archive, destination);
-        return {
-          ...receipt,
-          treeChecksum: snapshot.sha256!,
-          treeSize: snapshot.sizeBytes!,
-          treeAllowsLinks: true,
-        };
-      },
-    );
+    const context: TaskExecutionContext = {
+      signal: new AbortController().signal,
+      log: () => undefined,
+      startTarget: async () => randomUUID(),
+      finishTarget: async () => undefined,
+      startStep: async () => randomUUID(),
+      finishStep: async () => undefined,
+    };
+    await workspaces.restore(restored, snapshot.sha256!, context, async (destination) => {
+      await copyFile(archive, destination);
+      return {
+        ...receipt,
+        treeChecksum: snapshot.sha256!,
+        treeSize: snapshot.sizeBytes!,
+        treeAllowsLinks: true,
+      };
+    });
     assert.equal(await readlink(join(restored.path, 'command')), 'bin/build');
     assert.equal(await readFile(join(restored.path, 'command'), 'utf8'), 'v1');
+    await t.test(
+      'stages named artifacts outside the active checkout and reuses the pinned receipt',
+      async () => {
+        const binding = { key: 'BUILD_FILE', fingerprint: file.sha256!, fileName: file.fileName };
+        const stageFile = (destination: string) =>
+          artifacts.stageRemotePathArchive(file, target, destination, '.', context.signal);
+        await assert.rejects(
+          workspaces.stageArtifactInput(
+            restored,
+            target,
+            binding,
+            context,
+            async (destination) => ({
+              ...(await stageFile(destination)),
+              checksum: '0'.repeat(64),
+            }),
+          ),
+        );
+        const materialized = await workspaces.stageArtifactInput(
+          restored,
+          target,
+          binding,
+          context,
+          stageFile,
+        );
+        assert.equal(await readFile(materialized, 'utf8'), 'v1');
+        assert.ok(!materialized.startsWith(restored.path + '/'));
+        assert.equal(
+          await workspaces.stageArtifactInput(restored, target, binding, context, async () => {
+            throw new Error('a confirmed transfer should not be repeated');
+          }),
+          materialized,
+        );
+        await assert.rejects(
+          workspaces.stageArtifactInput(
+            restored,
+            target,
+            { ...binding, fingerprint: '1'.repeat(64) },
+            context,
+            stageFile,
+          ),
+        );
+      },
+    );
     await symlink(home, join(restored.path, 'external'));
     const rejectedInstanceId = randomUUID();
     await assert.rejects(

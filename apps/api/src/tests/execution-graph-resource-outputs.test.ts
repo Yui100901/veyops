@@ -116,7 +116,12 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
                   operation: 'SHELL',
                   shell: { command: 'printf ok' },
                 },
-                { id: 'end', name: '结束', type: 'END', finish: { saveWorkspace: false } },
+                {
+                  id: 'end',
+                  name: '结束',
+                  type: 'END',
+                  finish: { workspaceRetention: 'ALWAYS_CLEAN' },
+                },
               ],
               edges: [
                 { from: 'start', to: 'legacy-log' },
@@ -203,7 +208,9 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
       const graph = (await api.get(graphPath).expect(200)).body.data;
       graph.draft.canvas.nodes.find(({ id }: { id: string }) => id === 'end').finish = {
         workspaceRetention,
-        pathArtifactDefinitionIds,
+        artifacts: pathArtifactDefinitionIds?.map((artifactDefinitionId) => ({
+          artifactDefinitionId,
+        })),
       };
       const next = (
         await api
