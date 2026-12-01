@@ -234,15 +234,45 @@
   padding-top: 0.15rem;
 }
 
+.graph-start-config {
+  display: grid;
+  gap: 0.8rem;
+  min-width: 0;
+}
+
+.graph-start-config .graph-fields:not(.graph-field-card) {
+  gap: 0.5rem;
+  padding: 0;
+}
+
+.graph-start-config :is(.field, .field-note) {
+  margin: 0;
+}
+
+.graph-start-config .graph-workspace-path {
+  line-height: 1.5;
+}
+
 .graph-execution-settings {
   container: graph-execution / inline-size;
 }
 
 .graph-execution-row {
   display: grid;
-  grid-template-columns: minmax(0, 13rem) minmax(0, 30rem);
-  align-items: end;
-  gap: 0.5rem var(--form-column-gap);
+  grid-template-columns: minmax(0, 12rem) minmax(0, 25rem);
+  align-items: start;
+  gap: 0.35rem var(--form-column-gap);
+}
+
+.graph-execution-label {
+  grid-column: 1 / -1;
+  line-height: 1.5;
+}
+
+.graph-execution-row > select,
+.graph-execution-targets .server-target-trigger {
+  min-height: 40px;
+  padding-block: 7px;
 }
 
 .graph-execution-targets {
@@ -272,7 +302,7 @@
 .graph-entry-settings > legend,
 .graph-source-settings > legend,
 .graph-environment-settings > legend {
-  margin-block-end: 0.5rem;
+  margin-block-end: 0.35rem;
   padding: 0;
 }
 
@@ -306,16 +336,21 @@
   min-width: 0;
 }
 
+.graph-source-settings .graph-entry-card {
+  padding: 0.65rem;
+}
+
 .graph-source-fields .graph-field-pair {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+  align-items: start;
 }
 
 .graph-source-footer {
   display: grid;
   min-width: 0;
   gap: 0.25rem;
-  padding-block-start: 0.65rem;
+  padding-block-start: 0.4rem;
   border-top: 1px solid var(--border);
   overflow-wrap: anywhere;
 }

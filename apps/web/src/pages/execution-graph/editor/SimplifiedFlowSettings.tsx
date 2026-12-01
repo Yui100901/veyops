@@ -1,4 +1,5 @@
 import { Plus } from 'lucide-react';
+import { useId } from 'react';
 import { EditableCombobox } from '../../../EditableCombobox';
 import { useResource } from '../../../api';
 import { DeleteIconButton, Field } from '../../../components';
@@ -113,6 +114,7 @@ export function SimplifiedStartSettings({
   patch,
 }: NodeSettings & { flowNodes: GraphNode[] }) {
   const start = node.start ?? {};
+  const executionModeId = useId();
   const patchStart = (next: Partial<SimplifiedStart>) => patch({ start: { ...start, ...next } });
   const sources = start.sources ?? [];
   const fixedExecution =
@@ -176,27 +178,29 @@ export function SimplifiedStartSettings({
     '/' +
     project.slug;
   return (
-    <>
+    <div className="graph-start-config">
       <div
         className="graph-fields graph-execution-settings"
         data-graph-node-field="start.execution"
       >
         <div className="graph-execution-row">
-          <Field label="执行服务器">
-            <select
-              data-graph-node-field="start.execution.serverId"
-              value={fixedExecution ? 'FIXED' : 'RUNTIME'}
-              disabled={!canEdit}
-              onChange={(event) =>
-                patchStart({
-                  execution: event.target.value === 'FIXED' ? { serverIds: [] } : undefined,
-                })
-              }
-            >
-              <option value="RUNTIME">运行时选择</option>
-              <option value="FIXED">固定服务器</option>
-            </select>
-          </Field>
+          <label className="field graph-execution-label" htmlFor={executionModeId}>
+            执行服务器
+          </label>
+          <select
+            id={executionModeId}
+            data-graph-node-field="start.execution.serverId"
+            value={fixedExecution ? 'FIXED' : 'RUNTIME'}
+            disabled={!canEdit}
+            onChange={(event) =>
+              patchStart({
+                execution: event.target.value === 'FIXED' ? { serverIds: [] } : undefined,
+              })
+            }
+          >
+            <option value="RUNTIME">运行时选择</option>
+            <option value="FIXED">固定服务器</option>
+          </select>
           {fixedExecution && (
             <div
               className="graph-execution-targets"
@@ -369,7 +373,7 @@ export function SimplifiedStartSettings({
         canEdit={canEdit}
         change={(next) => patchStart(simplifiedEnvironmentPatch(next))}
       />
-    </>
+    </div>
   );
 }
 

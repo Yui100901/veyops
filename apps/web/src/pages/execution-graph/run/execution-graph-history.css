@@ -13,21 +13,12 @@
   color: var(--muted);
 }
 
-.graph-history-view-controls {
-  display: flex;
-  flex: 1 1 auto;
-  min-width: 0;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.6rem;
-}
-
-.graph-history-view-controls .field {
-  min-width: 0;
-}
-
-.graph-history-view-controls .resource-section-switcher {
+.resource-section-switcher.graph-history-view-switcher {
   margin: 0;
+}
+
+.graph-history-node-workspace .graph-sticky-canvas-toolbar > .button {
+  margin-inline-start: auto;
 }
 
 .graph-history-node-workspace > article {

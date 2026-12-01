@@ -1,28 +1,48 @@
 .graph-start-rules,
 .graph-start-rule-list {
   display: grid;
-  gap: 0.75rem;
   min-width: 0;
 }
 
 .graph-start-rule-list {
+  gap: 0.5rem;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.graph-start-rules,
-.graph-start-rules .graph-properties {
-  gap: 0.65rem;
-  padding: 0.75rem;
+.graph-properties.graph-start-rules {
+  gap: 0.5rem;
+  padding: 0.65rem 0.75rem;
   overflow-wrap: anywhere;
+}
+
+.graph-start-rules .graph-properties {
+  gap: 0.5rem;
+  padding: 0.65rem 0.75rem;
 }
 
 .graph-start-rules :is(h4, p, dl) {
   margin: 0;
 }
 
+.graph-trigger-heading > .heading-actions {
+  margin-inline-start: auto;
+}
+
+.graph-trigger-heading .button {
+  min-height: 36px;
+}
+
+.graph-trigger-heading .icon-button {
+  min-width: 36px;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+}
+
 .graph-trigger-manual,
+.graph-trigger-manual-summary,
 .graph-trigger-copy .input-action-row {
   display: flex;
   align-items: center;
@@ -30,10 +50,31 @@
   gap: 0.6rem;
 }
 
+.graph-trigger-manual,
+.graph-trigger-manual-summary {
+  row-gap: 0.25rem;
+}
+
 .graph-trigger-manual {
   justify-content: space-between;
-  padding-block-end: 0.55rem;
+  padding-block-end: 0.5rem;
   border-block-end: 1px solid var(--border);
+}
+
+.graph-trigger-manual-summary {
+  font-size: 0.875rem;
+}
+
+.graph-trigger-manual-summary small,
+.graph-trigger-empty {
+  color: var(--muted);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.graph-start-rules > .loading {
+  justify-content: start;
+  padding: 0.25rem 0;
 }
 
 .graph-trigger-editor fieldset {

@@ -80,7 +80,7 @@ export function ExecutionGraphTriggers({
 
   return (
     <section className="graph-start-rules graph-properties" aria-label="触发器管理">
-      <div className="heading-actions">
+      <header className="heading-actions graph-trigger-heading">
         <h4>触发器管理</h4>
         <div className="heading-actions">
           <RefreshButton onClick={rules.reload} />
@@ -94,12 +94,12 @@ export function ExecutionGraphTriggers({
             </button>
           )}
         </div>
-      </div>
+      </header>
       {(canManage || canInvoke) && (
         <div className="graph-trigger-manual">
-          <div>
+          <div className="graph-trigger-manual-summary">
             <strong>手动运行</strong>
-            <small className="cell-detail">
+            <small>
               {latestVersion ? '当前发布版 v' + latestVersion : '发布可运行的执行流后可手动运行。'}
             </small>
           </div>
@@ -207,7 +207,7 @@ export function ExecutionGraphTriggers({
           ))}
         </ul>
       ) : (
-        !editing && <div className="mini-empty">此开始节点尚无自动触发规则。</div>
+        !editing && <p className="graph-trigger-empty">此开始节点尚无自动触发规则。</p>
       )}
       {rule && (
         <ExecutionGraphTriggerDetails

@@ -755,9 +755,9 @@ export function ExecutionGraphRunDetails({
                   <ExecutionGraphStickyCanvas
                     containerRef={sticky}
                     controls={
-                      <div className="graph-history-view-controls">
+                      <>
                         <div
-                          className="resource-section-switcher"
+                          className="resource-section-switcher graph-history-view-switcher"
                           role="group"
                           aria-label="运行查看方式"
                         >
@@ -794,7 +794,7 @@ export function ExecutionGraphRunDetails({
                             </select>
                           </Field>
                         )}
-                      </div>
+                      </>
                     }
                     renderCanvas={
                       definition
