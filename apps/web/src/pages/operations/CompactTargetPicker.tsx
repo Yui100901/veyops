@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import type { ComponentProps } from 'react';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
-import { Check, ChevronDown, Minus, Server as ServerIcon } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Minus, Server as ServerIcon } from 'lucide-react';
 import { useResource } from '../../api';
 import { ErrorBanner } from '../../components';
 import type { Server, ServerGroup } from '../../models';
@@ -84,18 +84,16 @@ function TargetMenuItem({
   checked,
   disabled,
   onToggle,
-  member,
 }: {
   name: string;
   hint?: string;
   checked: boolean | 'indeterminate';
   disabled?: boolean;
   onToggle: () => void;
-  member?: boolean;
 }) {
   return (
     <Dropdown.CheckboxItem
-      className={'server-target-option' + (member ? ' server-target-member' : '')}
+      className="server-target-option"
       checked={checked}
       disabled={disabled}
       onSelect={(event) => event.preventDefault()}
@@ -133,6 +131,8 @@ export function GroupedTargetPicker({
   maxServers?: number;
 }) {
   const [query, setQuery] = useState('');
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
+  const pickerId = useId();
   const { byId, sections, ungrouped } = organizeServers(servers, groups);
   const selected = resolveSelectedServerIds(selection, groups);
   const explicitGroups = new Set(selection.groupIds);
@@ -181,7 +181,16 @@ export function GroupedTargetPicker({
     });
   }
 
-  function serverRows(members: readonly Server[], nested = false) {
+  function toggleGroupVisibility(groupId: string) {
+    setCollapsedGroups((previous) => {
+      const next = new Set(previous);
+      if (next.has(groupId)) next.delete(groupId);
+      else next.add(groupId);
+      return next;
+    });
+  }
+
+  function serverRows(members: readonly Server[]) {
     return members.map(({ id, name, host }) => (
       <TargetMenuItem
         key={id}
@@ -190,7 +199,6 @@ export function GroupedTargetPicker({
         checked={selected.has(id)}
         disabled={!selected.has(id) && exceedsLimit([id])}
         onToggle={() => toggle([id], !selected.has(id))}
-        member={nested}
       />
     ));
   }
@@ -242,20 +250,49 @@ export function GroupedTargetPicker({
               const selectedCount = ids.filter((id) => selected.has(id)).length;
               const checked =
                 explicitGroups.has(group.id) || (ids.length > 0 && ids.length === selectedCount);
+              const expanded = !!term || !collapsedGroups.has(group.id);
+              const membersId = pickerId + '-' + group.id;
+              const disclosureLabel = (expanded ? '收起' : '展开') + '分组 ' + group.name;
               return (
                 <Dropdown.Group
                   key={group.id}
                   className="server-target-section"
                   aria-label={group.name}
                 >
-                  <TargetMenuItem
-                    name={group.name}
-                    hint={`${ids.length} 台`}
-                    checked={checked || (selectedCount > 0 ? 'indeterminate' : false)}
-                    disabled={!checked && (!ids.length || exceedsLimit(ids))}
-                    onToggle={() => toggle(ids, !checked, group.id)}
-                  />
-                  {serverRows(visible, true)}
+                  <div className="server-target-group-heading">
+                    <TargetMenuItem
+                      name={group.name}
+                      hint={`${ids.length} 台`}
+                      checked={checked || (selectedCount > 0 ? 'indeterminate' : false)}
+                      disabled={!checked && (!ids.length || exceedsLimit(ids))}
+                      onToggle={() => toggle(ids, !checked, group.id)}
+                    />
+                    {visible.length > 0 && (
+                      <Dropdown.Item
+                        className="server-target-group-toggle"
+                        aria-label={disclosureLabel}
+                        aria-controls={membersId}
+                        aria-expanded={expanded}
+                        title={term ? '搜索时显示匹配的组内服务器' : disclosureLabel}
+                        disabled={!!term}
+                        onSelect={(event) => {
+                          event.preventDefault();
+                          toggleGroupVisibility(group.id);
+                        }}
+                      >
+                        {expanded ? (
+                          <ChevronDown size={15} aria-hidden="true" />
+                        ) : (
+                          <ChevronRight size={15} aria-hidden="true" />
+                        )}
+                      </Dropdown.Item>
+                    )}
+                  </div>
+                  {visible.length > 0 && (
+                    <div id={membersId} className="server-target-group-members" hidden={!expanded}>
+                      {expanded && serverRows(visible)}
+                    </div>
+                  )}
                 </Dropdown.Group>
               );
             })}

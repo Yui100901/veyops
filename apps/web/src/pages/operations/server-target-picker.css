@@ -78,8 +78,46 @@
   cursor: default;
 }
 
-.server-target-option.server-target-member {
-  padding-inline-start: 1.25rem;
+.server-target-group-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+  border-radius: 5px;
+  background: #f0f6f5;
+}
+
+.server-target-group-heading > .server-target-option {
+  font-weight: 600;
+}
+
+.server-target-group-toggle {
+  display: grid;
+  place-items: center;
+  min-inline-size: 2rem;
+  min-block-size: 2rem;
+  border-inline-start: 1px solid var(--border);
+  border-start-end-radius: 5px;
+  border-end-end-radius: 5px;
+  color: #465e69;
+  cursor: pointer;
+}
+
+.server-target-group-toggle[data-highlighted] {
+  background: #e1f1eb;
+  outline: none;
+  color: var(--accent-dark);
+}
+
+.server-target-group-toggle[data-disabled] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.server-target-group-members {
+  margin-block-start: 0.15rem;
+  margin-inline-start: 0.85rem;
+  padding-inline-start: 0.55rem;
+  border-inline-start: 1px solid var(--border);
 }
 
 .server-target-option > span:nth-child(2) {
