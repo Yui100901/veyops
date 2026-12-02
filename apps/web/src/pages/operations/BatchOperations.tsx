@@ -37,7 +37,7 @@ import {
   simplifiedWorkspaceInput,
 } from '../execution-graph/simplified-flow';
 import { OperationSchedulesPage } from './OperationSchedules';
-import { TargetedOperationsAI } from './TargetedOperationsAI';
+import { TargetedOperationsAILink } from './TargetedOperationsAI';
 import { TerminalCommands } from './TerminalCommands';
 import { operationsTabs, type OperationsTab } from './operation-routes';
 import './operation-workspace.css';
@@ -182,8 +182,17 @@ export function OperationsCenterPage({ tab, user }: { tab: OperationsTab; user: 
         />
       ) : activeTab === 'schedules' ? (
         <OperationSchedulesPage user={user} />
+      ) : activeTab === 'ai' ? (
+        <OperationPlanWorkspace
+          key="assistant"
+          user={user}
+          assistantSelection={{
+            serverIds: query.getAll('serverId'),
+            groupIds: query.getAll('groupId'),
+          }}
+        />
       ) : (
-        <OperationPlanWorkspace user={user} />
+        <OperationPlanWorkspace key="plans" user={user} />
       )}
     </>
   );
@@ -694,9 +703,7 @@ function CommandTaskPage({
         </Section>
       )}
       {canEdit && !planId && (
-        <TargetedOperationsAI
-          key={JSON.stringify(selection)}
-          user={user}
+        <TargetedOperationsAILink
           selection={selection}
           disabled={!editing || !hasTargets(selection)}
         />

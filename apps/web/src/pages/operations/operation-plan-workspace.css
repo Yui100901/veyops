@@ -37,19 +37,25 @@
   padding-block-start: var(--form-gap);
 }
 
-.operation-plan-assistant {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
-  align-items: end;
-}
-
 .operation-plan-assistant-targets {
-  align-self: start;
   min-inline-size: 0;
 }
 
-.operation-plan-assistant-actions,
-.operation-plan-assistant-error {
-  grid-column: 1 / -1;
+.operation-plan-assistant-targets > .field-note {
+  margin: 6px 0 0;
+}
+
+.operation-plan-assistant-body {
+  margin-block-start: var(--form-gap);
+}
+
+.operation-ai-plan-options {
+  padding: var(--surface-inset);
+}
+
+.operation-ai-plan-options > summary {
+  cursor: pointer;
+  font-weight: 600;
 }
 
 .operation-plan-assistant-actions {
@@ -73,8 +79,7 @@
 .operation-plan-view-actions .button {
   min-height: 37px;
 }
-.operation-plan-description p,
-.operation-plan-advice p {
+.operation-plan-description p {
   margin: 0 0 5px;
 }
 .operation-plan-fields {
@@ -100,12 +105,13 @@
   border: 1px solid var(--border);
   border-radius: 8px;
 }
+.operation-plan-advice-notes {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
 @media (max-width: 760px) {
   .operation-plan-list > div {
     flex-wrap: wrap;
-  }
-
-  .operation-plan-assistant {
-    grid-template-columns: minmax(0, 1fr);
   }
 }

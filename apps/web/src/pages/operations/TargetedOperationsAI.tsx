@@ -1,71 +1,38 @@
-import { useState } from 'react';
-import { Sparkles, X } from 'lucide-react';
-import { message, post } from '../../api';
-import { ErrorBanner, Section } from '../../components';
+import { Sparkles } from 'lucide-react';
 import type { User } from '../../models';
 import { AIPage } from '../ai/AI';
-import type { TargetPreview, TargetSelection } from './BatchTargets';
+import type { TargetSelection } from './BatchTargets';
 
-export function TargetedOperationsAI({
-  user,
+export function TargetedOperationsAI({ user, serverIds }: { user: User; serverIds: string[] }) {
+  return <AIPage user={user} context={{ kind: 'COMMAND_TARGETS', serverIds }} />;
+}
+
+export function TargetedOperationsAILink({
   selection,
-  projectId,
   disabled,
 }: {
-  user: User;
   selection: TargetSelection;
-  projectId?: string;
-  disabled: boolean;
+  disabled?: boolean;
 }) {
-  const [targets, setTargets] = useState<TargetPreview['targets']>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  async function open() {
-    setBusy(true);
-    setError('');
-    try {
-      setTargets((await post<TargetPreview>('/commands/preview', selection)).targets);
-    } catch (err) {
-      setError(message(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-  if (!targets)
-    return (
-      <div className="workbench-stack">
-        <div>
-          <button
-            className="button secondary"
-            type="button"
-            disabled={disabled || busy}
-            onClick={() => void open()}
-          >
-            <Sparkles size={16} /> {busy ? '正在解析目标…' : 'AI 运维助手'}
-          </button>
-        </div>
-        <ErrorBanner error={error} />
-      </div>
-    );
+  const query = new URLSearchParams();
+  selection.serverIds?.forEach((id) => query.append('serverId', id));
+  selection.groupIds?.forEach((id) => query.append('groupId', id));
+  const label = (
+    <>
+      <Sparkles size={16} aria-hidden="true" /> AI 运维助手
+    </>
+  );
   return (
-    <Section
-      title="AI 运维助手"
-      subtitle={`本对话绑定 ${targets.length} 台服务器 · ${targets.map(({ name }) => name).join('、')}`}
-      action={
-        <button
-          className="button secondary small"
-          type="button"
-          onClick={() => setTargets(undefined)}
-        >
-          <X size={14} /> 关闭助手
+    <div>
+      {disabled ? (
+        <button className="button secondary" type="button" disabled>
+          {label}
         </button>
-      }
-    >
-      <AIPage
-        user={user}
-        scopedProjectId={projectId}
-        context={{ kind: 'COMMAND_TARGETS', serverIds: targets.map(({ id }) => id) }}
-      />
-    </Section>
+      ) : (
+        <a className="button secondary" href={'#/operations/ai' + (query.size ? `?${query}` : '')}>
+          {label}
+        </a>
+      )}
+    </div>
   );
 }

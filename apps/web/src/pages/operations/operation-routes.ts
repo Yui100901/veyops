@@ -1,6 +1,7 @@
 export const operationsTabs = {
   commands: '执行命令',
   tasks: '执行任务',
+  ai: 'AI 助手',
   plans: '运维方案',
   schedules: '定时运维',
 };

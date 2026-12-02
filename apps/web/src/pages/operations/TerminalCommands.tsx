@@ -6,7 +6,7 @@ import type { Server, Task, TaskTarget, User } from '../../models';
 import { BatchTargetPicker, useBatchTargetResources } from './BatchTargets';
 import type { TargetPreview, TargetSelection } from './BatchTargets';
 import { resolveSelectedServerIds } from './CompactTargetPicker';
-import { TargetedOperationsAI } from './TargetedOperationsAI';
+import { TargetedOperationsAILink } from './TargetedOperationsAI';
 import { useExecutionDefaults } from '../projects/settings/useExecutionDefaults';
 import './terminal-commands.css';
 
@@ -353,11 +353,7 @@ export function TerminalCommands({ user }: { user: User }) {
           resources={resources}
         />
       </section>
-      <TargetedOperationsAI
-        user={user}
-        selection={selection}
-        disabled={!canRun || !selected.length}
-      />
+      {canRun && <TargetedOperationsAILink selection={selection} />}
       <ErrorBanner error={error || task.error || targets.error} />
       {displayed.length > 0 && (
         <>

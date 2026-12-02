@@ -1,6 +1,6 @@
 import { useId, useState, type FormEvent } from 'react';
 import { ArrowLeft, CirclePlay, Pencil, Plus, Sparkles, Workflow } from 'lucide-react';
-import { api, formatTime, message, post, remove, useResource } from '../../api';
+import { api, formatTime, message, navigate, post, remove, useResource } from '../../api';
 import {
   Confirm,
   DeleteIconButton,
@@ -15,7 +15,9 @@ import type { GraphCanvas } from '../execution-graph/execution-graph-definition'
 import { ProjectGraphEditor } from '../execution-graph/editor/ExecutionGraphEditor';
 import { makeNode } from '../execution-graph/editor/graph-presets';
 import { simplifiedModel } from '../execution-graph/simplified-flow';
-import { BatchTargetPicker, type TargetSelection } from './BatchTargets';
+import { BatchTargetPicker, useBatchTargetResources, type TargetSelection } from './BatchTargets';
+import { resolveSelectedServerIds } from './CompactTargetPicker';
+import { TargetedOperationsAI } from './TargetedOperationsAI';
 import '../execution-graph/execution-graph.css';
 import './operation-plan-workspace.css';
 
@@ -43,7 +45,7 @@ type Advice = {
 } & (
   | { kind: 'RECOMMENDATION'; plan: Pick<CanvasPlan, 'id' | 'name'> & { version: number } }
   | { kind: 'DRAFT'; draft: PlanInput }
-  | { kind: 'UNAVAILABLE' }
+  | { kind: 'ADVICE' | 'UNAVAILABLE' }
 );
 
 function starterPlan(): PlanInput {
@@ -118,17 +120,24 @@ function PlanExecutionEditor({
 }
 
 function PlanAssistant({
+  user,
+  initialSelection,
   onDraft,
   onView,
 }: {
+  user: User;
+  initialSelection: TargetSelection;
   onDraft: (draft: PlanInput) => void;
   onView: (id: string, version: number) => void;
 }) {
-  const [selection, setSelection] = useState<TargetSelection>({});
+  const [selection, setSelection] = useState(initialSelection);
   const [instructions, setInstructions] = useState('');
   const [advice, setAdvice] = useState<Advice>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const targets = useBatchTargetResources();
+  const hasTargets = Boolean(selection.serverIds?.length || selection.groupIds?.length);
+  const serverIds = [...resolveSelectedServerIds(selection, targets.groups.data ?? [])].sort();
   async function suggest(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
@@ -148,20 +157,10 @@ function PlanAssistant({
       setBusy(false);
     }
   }
-  return (
-    <Section title="AI 运维方案" body="compact">
+  const planForm = (
+    <div className="operation-plan-assistant-body">
       <form className="operation-plan-assistant" onSubmit={suggest}>
-        <div className="operation-plan-assistant-targets">
-          <BatchTargetPicker
-            selection={selection}
-            disabled={busy}
-            onChange={(next) => {
-              setSelection(next);
-              setAdvice(undefined);
-            }}
-          />
-        </div>
-        <Field label="运维要求">
+        <Field label={hasTargets ? '运维要求' : '问题或运维要求'}>
           <textarea
             value={instructions}
             disabled={busy}
@@ -171,21 +170,18 @@ function PlanAssistant({
             }}
             rows={3}
             maxLength={2000}
-            placeholder="在所选服务器上使用系统包管理器安装 Nginx。"
+            placeholder={
+              hasTargets
+                ? '为所选服务器生成安装 Nginx 的方案'
+                : '例如：如何排查磁盘占用？或帮我生成适用于不同 Linux 发行版的 Nginx 安装执行链。'
+            }
             required
           />
         </Field>
         <div className="workbench-actions operation-plan-assistant-actions">
-          <button
-            className="button primary"
-            disabled={
-              busy ||
-              !instructions.trim() ||
-              !(selection.serverIds?.length || selection.groupIds?.length)
-            }
-          >
+          <button className="button primary" disabled={busy || !instructions.trim()}>
             <Sparkles size={16} />
-            {busy ? '正在检查目标和方案' : '检查目标并获取建议'}
+            {busy ? '正在获取回答…' : hasTargets ? '检查目标并获取建议' : '发送'}
           </button>
         </div>
         {error && (
@@ -195,15 +191,18 @@ function PlanAssistant({
         )}
       </form>
       {advice && (
-        <div className="operation-plan-advice">
-          <div className="operation-plan-target-facts">
-            {advice.targets.map(({ serverId, name, os, manager }) => (
-              <span key={serverId}>
-                {name} · {os ?? '未知发行版'} · {manager ?? '无已识别包管理器'}
-              </span>
-            ))}
-          </div>
-          {advice.notes && <p>{advice.notes}</p>}
+        <div className="operation-plan-advice" role="status">
+          {advice.targets.length > 0 && (
+            <div className="operation-plan-target-facts">
+              {advice.targets.map(({ serverId, name, os, manager }) => (
+                <span key={serverId}>
+                  {name} · {os ?? '未知发行版'} · {manager ?? '无已识别包管理器'}
+                </span>
+              ))}
+            </div>
+          )}
+          {advice.kind === 'ADVICE' && <strong>AI 回答</strong>}
+          {advice.notes && <p className="operation-plan-advice-notes">{advice.notes}</p>}
           {advice.kind === 'RECOMMENDATION' && (
             <button
               className="button secondary"
@@ -224,18 +223,60 @@ function PlanAssistant({
           )}
         </div>
       )}
-    </Section>
+    </div>
+  );
+  return (
+    <div className="operation-plan-workspace">
+      <Section title="AI 助手" body="compact">
+        <div className="operation-plan-assistant-targets">
+          <BatchTargetPicker
+            label="操作服务器（可选）"
+            selection={selection}
+            resources={targets}
+            disabled={busy}
+            onChange={(next) => {
+              setSelection(next);
+              setAdvice(undefined);
+              setError('');
+            }}
+          />
+          <p className="field-note">
+            {hasTargets
+              ? '对话仅使用当前选定的服务器。'
+              : '可直接提问，也可生成在运行时选择目标的运维执行链。'}
+          </p>
+        </div>
+        {!hasTargets && planForm}
+      </Section>
+      {hasTargets && (
+        <>
+          {targets.servers.loading || targets.groups.loading ? (
+            <Loading />
+          ) : serverIds.length ? (
+            <TargetedOperationsAI key={serverIds.join(',')} user={user} serverIds={serverIds} />
+          ) : (
+            <ErrorBanner error="所选服务器分组中没有可用的服务器。" />
+          )}
+          <details className="panel operation-ai-plan-options">
+            <summary>生成或推荐运维方案</summary>
+            {planForm}
+          </details>
+        </>
+      )}
+    </div>
   );
 }
 
 function PlanEditor({
   initial,
   id,
+  backLabel = '返回方案列表',
   onClose,
   onSaved,
 }: {
   initial: PlanInput;
   id?: string;
+  backLabel?: string;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -276,7 +317,7 @@ function PlanEditor({
       action={
         <button type="button" className="button compact" onClick={onClose}>
           <ArrowLeft size={16} />
-          返回方案列表
+          {backLabel}
         </button>
       }
     >
@@ -369,12 +410,14 @@ function PlanViewer({
   plan,
   user,
   initialVersion,
+  backLabel = '返回方案列表',
   onClose,
   onEdit,
 }: {
   plan: CanvasPlan;
   user: User;
   initialVersion: number;
+  backLabel?: string;
   onClose: () => void;
   onEdit: () => void;
 }) {
@@ -390,7 +433,7 @@ function PlanViewer({
       action={
         <button className="button compact" onClick={onClose}>
           <ArrowLeft size={16} />
-          返回方案列表
+          {backLabel}
         </button>
       }
     >
@@ -457,11 +500,16 @@ function PlanViewer({
   );
 }
 
-export function OperationPlanWorkspace({ user }: { user: User }) {
+export function OperationPlanWorkspace({
+  user,
+  assistantSelection,
+}: {
+  user: User;
+  assistantSelection?: TargetSelection;
+}) {
   const resource = useResource<CanvasPlan[]>('/operation-plans');
   const [editor, setEditor] = useState<{ start: PlanInput; id?: string }>();
   const [view, setView] = useState<{ id: string; version: number }>();
-  const [assistant, setAssistant] = useState(false);
   const [archive, setArchive] = useState<CanvasPlan>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -513,10 +561,12 @@ export function OperationPlanWorkspace({ user }: { user: User }) {
       <PlanEditor
         initial={editor.start}
         id={editor.id}
+        backLabel={assistantSelection ? '返回 AI 助手' : undefined}
         onClose={() => setEditor(undefined)}
         onSaved={() => {
           setEditor(undefined);
-          void resource.reload();
+          if (assistantSelection) navigate('/operations/plans');
+          else void resource.reload();
         }}
       />
     );
@@ -526,9 +576,21 @@ export function OperationPlanWorkspace({ user }: { user: User }) {
         plan={viewing}
         user={user}
         initialVersion={view.version}
+        backLabel={assistantSelection ? '返回 AI 助手' : undefined}
         onEdit={() => edit(viewing)}
         onClose={() => setView(undefined)}
       />
+    );
+  if (assistantSelection)
+    return canEdit ? (
+      <PlanAssistant
+        user={user}
+        initialSelection={assistantSelection}
+        onDraft={(start) => setEditor({ start })}
+        onView={(id, version) => setView({ id, version })}
+      />
+    ) : (
+      <Empty title="需要运维权限" description="操作员和管理员可使用运维 AI 助手。" />
     );
   return (
     <div className="operation-plan-workspace">
@@ -538,14 +600,10 @@ export function OperationPlanWorkspace({ user }: { user: User }) {
         action={
           canEdit && (
             <div className="operation-plan-list-actions">
-              <button
-                className="button compact"
-                onClick={() => setAssistant(!assistant)}
-                aria-expanded={assistant}
-              >
+              <a className="button compact" href="#/operations/ai">
                 <Sparkles size={16} />
-                AI 辅助
-              </button>
+                AI 助手
+              </a>
               <button
                 className="button secondary add-action"
                 onClick={() => setEditor({ start: starterPlan() })}
@@ -609,15 +667,6 @@ export function OperationPlanWorkspace({ user }: { user: User }) {
           </div>
         )}
       </Section>
-      {assistant && (
-        <PlanAssistant
-          onDraft={(start) => {
-            setEditor({ start });
-            setAssistant(false);
-          }}
-          onView={(id, version) => setView({ id, version })}
-        />
-      )}
       {archive && (
         <Confirm
           title="归档运维方案"

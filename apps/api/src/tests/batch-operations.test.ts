@@ -34,12 +34,23 @@ test('versioned batch operations validate parameters, preserve snapshots and sto
   const { TaskWorkerService } = await import('../modules/tasks/task-worker.service.js');
   const executed: string[] = [];
   const assistantRequests: string[] = [];
+  const generalAnswer = '先用 df -h 确认占用较高的分区。\n再用 du 检查对应目录。';
   const assistantResponses = [
     { existingPlanId: initializationPlans.nginx },
     {
       name: 'Install Nginx on Linux',
       actions: [{ type: 'INSTALL_PACKAGES', packages: { 'apt-get': ['nginx'], dnf: ['nginx'] } }],
     },
+    {
+      name: 'Portable Nginx plan',
+      actions: [
+        {
+          type: 'INSTALL_PACKAGES',
+          packages: { 'apt-get': ['nginx'], dnf: ['nginx'], apk: ['nginx'] },
+        },
+      ],
+    },
+    { actions: [], notes: generalAnswer },
   ];
   const module = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(SshService)
@@ -372,6 +383,35 @@ test('versioned batch operations validate parameters, preserve snapshots and sto
     );
     assert.match(assistantRequests[1]!, /"packageManager":"dnf"/);
     assert.equal(assistantRequests[1]!.includes(initializationPlans.nginx), false);
+    const portable = await api
+      .post('/api/v1/operation-plans/ai-assist')
+      .send({ instructions: '创建可在不同 Linux 发行版上安装 Nginx 的执行链' })
+      .expect(201);
+    assert.equal(portable.body.data.kind, 'DRAFT');
+    assert.deepEqual(portable.body.data.targets, []);
+    const condition = portable.body.data.draft.canvas.nodes.find(
+      ({ type }: { type: string }) => type === 'CONDITION',
+    );
+    assert.equal(condition.branch.targetFact, 'PACKAGE_MANAGER');
+    assert.deepEqual(
+      condition.branch.cases.map(({ value }: { value: string }) => value),
+      ['apt-get', 'dnf', 'apk'],
+    );
+    const portableRequest = JSON.parse(assistantRequests[2]!);
+    assert.equal(portableRequest.targetMode, 'PORTABLE');
+    assert.deepEqual(portableRequest.targets, []);
+    assert.deepEqual(portableRequest.existingPlans, []);
+    const answer = await api
+      .post('/api/v1/operation-plans/ai-assist')
+      .send({ instructions: '如何排查磁盘占用？' })
+      .expect(201);
+    assert.deepEqual(answer.body.data, { kind: 'ADVICE', notes: generalAnswer, targets: [] });
+    assert.deepEqual(JSON.parse(assistantRequests[3]!), {
+      instructions: '如何排查磁盘占用？',
+      targetMode: 'PORTABLE',
+      targets: [],
+      existingPlans: [],
+    });
     assert.deepEqual(executed.slice(inspectStart), [
       deploymentProbe,
       deploymentProbe,
