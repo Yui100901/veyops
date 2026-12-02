@@ -62,7 +62,7 @@
 | GET / POST           | /server-groups                                                         | 列表 / `{name,description?,serverIds:[]}`                                                                                                   |
 | GET / PATCH / DELETE | /server-groups/:id                                                     | 详情含有序的启用成员 `serverIds` 和项目引用 `projects` / 更新分组和成员 / 删除分组                                                          |
 | GET                  | /servers/:id/project-references、/server-groups/:id/project-references | 查询该全局目标被项目使用的来源                                                                                                              |
-| GET / POST           | /projects                                                              | 列表支持 `?include=addresses`，追加按服务和服务内顺序排列的地址，含 `serviceId`、`serviceName`。创建时提交 `{name,slug,description?,tags?}` |
+| GET / POST           | /projects                                                              | 列表支持 `?include=addresses`，追加按服务和服务内顺序排列的地址，含 `serviceId`、`serviceName`。创建可提交初始资源 |
 | GET / PATCH / DELETE | /projects/:id                                                          | 详情 / 完整基本配置 / 软删除                                                                                                                |
 | POST                 | /projects/:id/repositories                                             | `{name,cloneUrl,defaultBranch?,credentialId?}`                                                                                              |
 | GET / POST           | /projects/:id/services                                                 | 读取项目的可用服务 / 创建服务及有序地址                                                                                                     |
@@ -75,6 +75,8 @@
 凭据 `type` 包括 SSH_PASSWORD、SSH_KEY、GIT_TOKEN、GIT_PASSWORD、API_KEY、API_SECRET、DOCKER_REGISTRY、USERNAME_PASSWORD、CUSTOM_SECRET。SSH_PASSWORD 使用 `secret:{password}`；SSH_KEY 使用 `{privateKey,passphrase?}`；GIT_TOKEN 使用 `{token}`；API_KEY 使用 `{apiKey}`。GET 永不返回 secret、ciphertext、nonce、auth_tag。
 
 仓库可通过 `PATCH /projects/:id/repositories/:resourceId` 更新，或通过同路径的 `DELETE` 归档。仓库凭据传 `null` 可解除关联。有效配置、可运行版本或在途任务仍引用资源时返回 409。只有已完成历史引用的资源可归档，历史继续使用原 ID 和快照。
+
+`POST /projects` 接收 `{name,slug,description?,tags?,repositories?,services?,artifactDefinitions?,environmentSets?}`。初始资源与项目一并提交。产物定义可用 `serviceSlugs` 关联同批创建的服务。分支探测在提交成功后进行。
 
 项目详情在 `services` 中返回服务及地址，并包含仓库、环境、`deploymentTargets` 和 `recentDeployments`。管理员可以通过 `DELETE /projects/:id` 软删除项目。项目、服务、产物的标识格式和脚本变量见 [标识符与环境变量](标识符与环境变量.md)。
 
@@ -225,7 +227,9 @@
 
 在 `inputs.serverIds` 提交运行时选择的服务器。`POST /flows/:flowId/preview-targets` 返回逐服务器预览和批次 `configurationHash`。使用该摘要及 `idempotencyKey` 调用 `POST /flows/:flowId/run-targets` 后返回 `{runs:[{serverId,runId}]}`。固定多台时提交全部已固定的服务器，或省略以使用开始节点配置。每台服务器分别运行整条链。
 
-`POST /projects/:id/execution-graph/ai-draft` 提交 `repositoryId` 及可选的 `ref`、`environmentSetId`、`serverIds`、`instructions`。`serviceId` 关联现有服务，`suggestService:true` 请求新增服务建议，两者互斥。响应包含建议执行图、固定提交、读取文件及可选 `proposedService`。
+`POST /projects/:id/execution-graph/ai-draft` 接收 `mode`（`DRAFT` 或 `ADVICE`）和 `instructions`。可选的重点资源为 `repositoryId`、`ref`、`environmentSetId`、`serverIds` 和 `serviceId`。`suggestService:true` 可在生成链时允许建议新服务，与 `serviceId` 互斥。问答返回 `kind:ADVICE`、答案及可参考的 `repositoryEvidence`。编排返回 `kind:DRAFT`、单条链的画布、建议的产物定义及可选的服务。
+
+`POST /projects/:id/execution-graph/ai-draft/apply` 接收 `{expectedRevision,canvas,proposedService?,proposedArtifacts?}`。在一个事务内创建资源、替换画布中引用的临时 ID 并追加执行链，返回 `{revision,startId}`。
 
 ### 历史执行图
 
@@ -407,10 +411,11 @@ Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑�
 }
 ```
 
-`POST /operation-plans/ai-assist` 接收 `instructions`、`serverIds` 和 `groupIds`。系统按 AI 策略以只读方式采集所选目标的发行版及包管理器，并查找兼容方案。响应包含检测到的 `targets` 和以下结果之一。
+`POST /operation-plans/ai-assist` 接收 `instructions`，可选填 `serverIds` 和 `groupIds`。选择目标时，系统按 AI 策略采集所选目标的发行版及包管理器，并查找兼容方案。留空可提问或生成由运行时识别系统的执行链。响应包含 `targets` 和以下结果之一。
 
 - `RECOMMENDATION` 附带可查看的 `plan.id` 和 `plan.version`。
-- `DRAFT` 附带待审核的 `draft.chain`，可审阅后另行调用创建接口保存。
+- `DRAFT` 附带待审核的 `draft.canvas`，可审阅后另行调用创建接口保存。
+- `ADVICE` 的 `notes` 给出问答结果。
 - `UNAVAILABLE` 附带 `notes`，说明当前请求缺少可用的动作。
 
 方案新增版本后，显式选择的旧版本仍可执行。目标成员或 SSH 连接信息与预览不一致时，接口拒绝入队。重新预览并核对目标后可再次提交。管理员和运维人员可执行，只读账号可查看版本。成功入队后从返回的任务 ID 查询 `GET /tasks/:id`、`/tasks/:id/targets` 和 `/tasks/:id/logs?offset=0`。
@@ -488,7 +493,7 @@ Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑�
 | POST         | /ai/providers/:id/test                                               | 管理员测试模型连接，安全摘要响应                                                                                                                               |
 | GET/PATCH    | /ai/policies                                                         | 查询/管理员保存系统或项目策略                                                                                                                                  |
 | DELETE       | /ai/policies/projects/:projectId                                     | 管理员移除该项目的策略覆盖，立即恢复继承系统默认值                                                                                                             |
-| POST         | /ai/chat                                                             | `{message,conversationId?,projectId?,providerId?,context?}`。响应包含生效的项目、服务、页面上下文、消息、提案、任务和草稿                                      |
+| POST         | /ai/chat                                                             | `{message,conversationId?,projectId?,context?}`。响应包含生效的项目、服务、页面上下文、消息、提案、任务和草稿                                                  |
 | GET          | /ai/services/:serviceId/environments/:environmentId/failure-handling | 返回该服务环境的配置及最近的故障记录。可用 `taskId` 限定到一次失败                                                                                             |
 | PATCH        | /ai/services/:serviceId/environments/:environmentId/failure-handling | 管理员设置 `{enabled,component?}`。组件可选 `docker`、`compose`、`node`、`nginx`，省略或传 null 表示仅诊断                                                     |
 | POST         | /ai/repository-analysis                                              | 管理员或操作员按 `{projectId,repositoryId,serviceId?,environmentId?,branch?,commitSha?,docPath?,repoPath?}` 读取仓库证据，响应包含固定提交、证据路径和配置建议 |
@@ -498,7 +503,7 @@ Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑�
 | POST         | /ai/proposals/:id/confirm                                            | 重新校验权限、目标与配置后最多提交一次                                                                                                                         |
 | POST         | /ai/proposals/:id/reject                                             | 拒绝提案，不执行                                                                                                                                               |
 
-登录用户可通过 `GET /ai/routing` 查看模型用途映射。管理员用 `PUT /ai/routing` 整体保存 `{chat?, repository?, diagnosis?}`，每个字段引用一个 Provider ID。省略某个用途可恢复该用途的默认选择。
+可保存多个 Provider。创建或更新时传 `enabled:true` 选用该连接，同时取消启用其他连接。所有 AI 功能使用当前启用的 Provider。管理员可单独测试已配置的候选连接。
 
 `PATCH /ai/policies` 支持 `actionRules` 条件写操作规则，每条包含 `action`、`effect`（`DENY` 或 `CONFIRM`），以及可选的 `role`、`serverId`、`minimumTargets`。仓库写操作仅支持角色条件。省略数组保留已有规则，传空数组清除当前策略的条件规则。
 
