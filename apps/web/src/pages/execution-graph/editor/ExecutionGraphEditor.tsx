@@ -53,6 +53,7 @@ import {
   SimplifiedActionSettings,
   SimplifiedEndSettings,
   SimplifiedStartSettings,
+  SimplifiedText,
 } from './SimplifiedFlowSettings';
 import { graphPaletteGroups, simplifiedModel, simplifiedNodeLabel } from '../simplified-flow';
 import './execution-graph-editor.css';
@@ -2245,16 +2246,25 @@ export function NodeOperationFields({
           </select>
         </Field>
       )}
-      {operation === 'LOG' && (
-        <Field label="日志内容">
-          <textarea
-            readOnly={!canEdit}
-            maxLength={2000}
+      {operation === 'LOG' &&
+        (canEdit ? (
+          <Field label="日志内容">
+            <textarea
+              maxLength={2000}
+              value={node.message ?? ''}
+              onChange={(event) => patch({ message: event.target.value || undefined })}
+            />
+          </Field>
+        ) : (
+          <SimplifiedText
+            id="message"
+            label="日志内容"
             value={node.message ?? ''}
-            onChange={(event) => patch({ message: event.target.value || undefined })}
+            canEdit={false}
+            change={() => {}}
+            multiline
           />
-        </Field>
-      )}
+        ))}
       {operation === 'CHECKOUT' && (
         <>
           <p className="field-note">

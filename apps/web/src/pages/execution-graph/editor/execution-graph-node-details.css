@@ -82,7 +82,8 @@
   font-weight: 400;
 }
 
-.graph-node-detail pre {
+.graph-node-detail pre,
+.graph-readonly-command > pre {
   max-height: 24rem;
   overflow: auto;
   margin: 0;
@@ -91,6 +92,43 @@
   border-radius: 0.4rem;
   background: #f5f8fc;
   white-space: pre-wrap;
+}
+
+.graph-published-node-detail {
+  gap: 0.55rem;
+}
+
+.graph-published-node-detail :is(.graph-fields, .graph-start-config, .graph-node-execution-config) {
+  gap: 0.5rem;
+}
+
+.graph-published-node-detail .graph-fields:not(.graph-field-card) {
+  padding: 0;
+}
+
+.graph-published-node-detail :is(.field, .field-note, .checkbox-row, .graph-node-detail-section p) {
+  margin: 0;
+}
+
+.graph-published-node-detail .form-grid {
+  gap: 0.5rem 0.75rem;
+}
+
+.graph-published-node-detail
+  :is(input:not([type='checkbox'], [type='radio']), select, textarea):is(:disabled, [readonly]) {
+  border-color: var(--border);
+  background-color: #f1f4f6;
+  color: var(--muted);
+}
+
+.graph-readonly-command > pre,
+.graph-published-node-detail .graph-node-execution-config > pre {
+  max-height: none;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  background: #f1f4f6;
+  color: #344d5a;
+  font-weight: 400;
 }
 
 .graph-node-actions {

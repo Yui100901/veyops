@@ -1602,7 +1602,11 @@ function PublishedNodes({
           ) : (
             renderCanvas(true)
           )}
-          <article ref={nodeDetail} className="graph-node-detail" aria-label="发布节点详情">
+          <article
+            ref={nodeDetail}
+            className="graph-node-detail graph-published-node-detail"
+            aria-label="发布节点详情"
+          >
             {node && inspectedNode ? (
               <>
                 <header>

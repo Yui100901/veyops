@@ -55,22 +55,29 @@ export function SimplifiedText({
   multiline?: boolean;
   hint?: string;
 }) {
+  if (!canEdit && multiline && value) {
+    return (
+      <div className="field graph-readonly-command" data-graph-node-field={id}>
+        <span>{label}</span>
+        <pre>{value}</pre>
+      </div>
+    );
+  }
   return (
-    <Field label={label} hint={hint}>
-      {multiline ? (
+    <Field label={label} hint={canEdit ? hint : undefined}>
+      {canEdit && multiline ? (
         <textarea
           data-graph-node-field={id}
           rows={4}
           value={value ?? ''}
           placeholder={placeholder}
-          readOnly={!canEdit}
           onChange={(event) => change(event.target.value || undefined)}
         />
       ) : (
         <input
           data-graph-node-field={id}
           value={value ?? ''}
-          placeholder={placeholder}
+          placeholder={canEdit ? placeholder : '未设置'}
           readOnly={!canEdit}
           onChange={(event) => change(event.target.value || undefined)}
         />
@@ -459,6 +466,17 @@ function WorkingDirectory({
   value?: string;
   change: (value: string | undefined) => void;
 }) {
+  if (!canEdit) {
+    return (
+      <Field label="工作目录">
+        <input
+          data-graph-node-field={id}
+          value={value && value !== '.' ? value : '工作区根'}
+          readOnly
+        />
+      </Field>
+    );
+  }
   const options = new Set<string>();
   for (const source of sources) {
     const repo = project.repositories.find(({ id }) => id === source.repositoryId);
@@ -487,7 +505,6 @@ function WorkingDirectory({
         value={value ?? ''}
         options={[{ value: '.', label: '工作区根' }, ...[...options].map((value) => ({ value }))]}
         placeholder="."
-        readOnly={!canEdit}
         onChange={(next) => change(next || undefined)}
       />
     </Field>
@@ -541,6 +558,7 @@ export function SimplifiedActionSettings({
         min={1}
         max={max}
         value={value ?? ''}
+        placeholder={canEdit ? undefined : '未设置'}
         readOnly={!canEdit}
         onChange={(event) => change(event.target.value ? Number(event.target.value) : undefined)}
       />
@@ -548,45 +566,47 @@ export function SimplifiedActionSettings({
   );
   return (
     <div className="graph-inspector-panel graph-fields">
-      <div className="graph-fields">
-        <p className="graph-action-name">
-          <span className="field-note">执行动作</span>
-          <strong>{simplifiedNodeLabel(operation)}</strong>
-        </p>
-        {canEdit && selectOperation && (
-          <details key={node.id + ':' + operation} className="graph-field-card">
-            <summary>更换动作</summary>
-            <Field label="选择新动作">
-              <select
-                data-graph-node-field="operation"
-                value=""
-                onChange={(event) => {
-                  const action = event.target.value as GraphNode['type'];
-                  if (isSimplifiedAction(action) && action !== operation) selectOperation(action);
-                }}
-              >
-                <option value="" disabled>
-                  请选择动作
-                </option>
-                {simplifiedNodeGroups.map(({ name, types }) => {
-                  const choices = types.filter(
-                    (type) => isSimplifiedAction(type) && type !== operation,
-                  );
-                  return choices.length ? (
-                    <optgroup key={name} label={name}>
-                      {choices.map((type) => (
-                        <option key={type} value={type}>
-                          {simplifiedNodeLabel(type)}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ) : null;
-                })}
-              </select>
-            </Field>
-          </details>
-        )}
-      </div>
+      {canEdit && (
+        <div className="graph-fields">
+          <p className="graph-action-name">
+            <span className="field-note">执行动作</span>
+            <strong>{simplifiedNodeLabel(operation)}</strong>
+          </p>
+          {selectOperation && (
+            <details key={node.id + ':' + operation} className="graph-field-card">
+              <summary>更换动作</summary>
+              <Field label="选择新动作">
+                <select
+                  data-graph-node-field="operation"
+                  value=""
+                  onChange={(event) => {
+                    const action = event.target.value as GraphNode['type'];
+                    if (isSimplifiedAction(action) && action !== operation) selectOperation(action);
+                  }}
+                >
+                  <option value="" disabled>
+                    请选择动作
+                  </option>
+                  {simplifiedNodeGroups.map(({ name, types }) => {
+                    const choices = types.filter(
+                      (type) => isSimplifiedAction(type) && type !== operation,
+                    );
+                    return choices.length ? (
+                      <optgroup key={name} label={name}>
+                        {choices.map((type) => (
+                          <option key={type} value={type}>
+                            {simplifiedNodeLabel(type)}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ) : null;
+                  })}
+                </select>
+              </Field>
+            </details>
+          )}
+        </div>
+      )}
       {operation === 'CHECKOUT' && (
         <>
           <p className="field-note">按开始节点配置拉取。</p>
