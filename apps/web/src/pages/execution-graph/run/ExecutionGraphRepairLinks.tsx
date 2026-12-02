@@ -49,13 +49,13 @@ export function ExecutionGraphRepairLinks({
   flow,
   start,
   issue,
-  onFocusParameter,
+  parametersOnPage,
 }: {
   project: ProjectDetail;
   flow: GraphFlow;
   start: GraphStartLocation;
   issue: GraphSetupIssue;
-  onFocusParameter?: (fieldId: string) => void;
+  parametersOnPage?: boolean;
 }) {
   const fields = runParameterFields(flow);
   const parameter = fields.find(
@@ -94,10 +94,11 @@ export function ExecutionGraphRepairLinks({
     const edit = nodeLink(label);
     if (edit) links.push(edit);
   }
-  if (!parameter && !links.length) return null;
+  const showParameterLink = parameter && !parametersOnPage;
+  if (!showParameterLink && !links.length) return null;
   return (
     <span className="heading-actions graph-repair-links">
-      {parameter && (
+      {showParameterLink && (
         <ExecutionGraphParameterLink
           projectId={project.id}
           start={start}
@@ -107,7 +108,6 @@ export function ExecutionGraphRepairLinks({
               ? '重新选择历史目录'
               : parameterLabels[issue.kind]
           }
-          onFocus={onFocusParameter}
         />
       )}
       {links.map(({ href, label }) => (
@@ -124,19 +124,13 @@ export function ExecutionGraphParameterLink({
   start,
   fieldId,
   label,
-  onFocus,
 }: {
   projectId: string;
   start: GraphStartLocation;
   fieldId: string;
   label: string;
-  onFocus?: (fieldId: string) => void;
 }) {
-  return onFocus ? (
-    <button className="button secondary small" type="button" onClick={() => onFocus(fieldId)}>
-      {label}
-    </button>
-  ) : (
+  return (
     <a
       className="button secondary small"
       href={'#' + graphWorkbenchPath(projectId, { ...start, field: fieldId })}

@@ -65,18 +65,23 @@ export function ExecutionGraphStartStatus({
   flow,
   project,
   repairStart,
-  onFocusParameter,
+  parametersOnPage,
 }: {
   readiness: Readiness;
   flow: GraphFlow;
   project: ProjectDetail;
   repairStart?: GraphStartLocation;
-  onFocusParameter?: (fieldId: string) => void;
+  parametersOnPage?: boolean;
 }) {
+  const configurationIssue =
+    readiness.status === 'NEEDS_CONFIGURATION' || readiness.status === 'CONTEXT_MISMATCH';
+  if (parametersOnPage && !configurationIssue && !readiness.scopeNotice) return null;
   const startFields = flow.nodes.find(({ type }) => type === 'START')?.inputs;
   return (
     <div className="execution-start-status" data-status={readiness.status}>
-      <span className="tag">{statusLabels[readiness.status]}</span>
+      {(!parametersOnPage || configurationIssue) && (
+        <span className="tag">{statusLabels[readiness.status]}</span>
+      )}
       {readiness.status === 'CONTEXT_MISMATCH' ? (
         <p className="field-note">{scopeReason(readiness, project)}</p>
       ) : (
@@ -117,31 +122,31 @@ export function ExecutionGraphStartStatus({
                       flow={flow}
                       start={repairStart}
                       issue={setupIssue}
-                      onFocusParameter={onFocusParameter}
+                      parametersOnPage={parametersOnPage}
                     />
                   )}
                 </div>
               );
             })}
-          {readiness.missingFields.map((field) => (
-            <div className="graph-setup-reason" key={field.id}>
-              <p className="field-note">需要填写「{field.name}」。</p>
-              {repairStart && (
-                <ExecutionGraphParameterLink
-                  projectId={project.id}
-                  start={repairStart}
-                  fieldId={field.id}
-                  label={
-                    field.id === simplifiedWorkspaceArtifactField
-                      ? '选择历史目录'
-                      : (missingLabels[field.type as keyof typeof missingLabels] ??
-                        `填写${field.name}`)
-                  }
-                  onFocus={onFocusParameter}
-                />
-              )}
-            </div>
-          ))}
+          {!parametersOnPage &&
+            readiness.missingFields.map((field) => (
+              <div className="graph-setup-reason" key={field.id}>
+                <p className="field-note">需要填写「{field.name}」。</p>
+                {repairStart && (
+                  <ExecutionGraphParameterLink
+                    projectId={project.id}
+                    start={repairStart}
+                    fieldId={field.id}
+                    label={
+                      field.id === simplifiedWorkspaceArtifactField
+                        ? '选择历史目录'
+                        : (missingLabels[field.type as keyof typeof missingLabels] ??
+                          `填写${field.name}`)
+                    }
+                  />
+                )}
+              </div>
+            ))}
           {readiness.scopeNotice && (
             <p className="field-note">当前环境无法自动填入，请在运行参数或预览中确认。</p>
           )}
@@ -198,6 +203,7 @@ export function ExecutionGraphStartList({
               flow={flow}
               project={project}
               repairStart={canRepair ? { ...scope, start: flow.id, version } : undefined}
+              parametersOnPage={canRepair && flow.id === selectedId}
             />
           </li>
         ))}

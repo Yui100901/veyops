@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
 import { ListPlus, Play, Redo2, Save, Undo2, Upload } from 'lucide-react';
 import {
   api,
@@ -1040,7 +1040,9 @@ function PublishedRun({
         }
       : undefined;
   const start = selected?.nodes.find(({ type }) => type === 'START');
+  const runCard = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const runCardTitle = useId();
   const stickyCanvas = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (canRun && flow && !focusFieldId && !inspectNodeId)
@@ -1069,7 +1071,7 @@ function PublishedRun({
         onRunSetup={
           canRun && flow
             ? () => {
-                scrollBelowGraphCanvas(heading.current, stickyCanvas.current);
+                scrollBelowGraphCanvas(runCard.current, stickyCanvas.current);
                 heading.current?.focus({ preventScroll: true });
               }
             : undefined
@@ -1109,6 +1111,7 @@ function PublishedRun({
                       ? { ...scope, start: inspectedFlow.id, version: published.version }
                       : undefined
                   }
+                  parametersOnPage={canRun && inspectedFlow.id === flow?.id}
                 />
               )}
               <ExecutionGraphResourceLinks
@@ -1146,24 +1149,17 @@ function PublishedRun({
         }}
       >
         {canRun && flow && readiness && (
-          <div className="graph-properties graph-manual-start" key={flow.id}>
-            <div className="heading-actions">
-              <h3 ref={heading} tabIndex={-1}>
+          <section
+            ref={runCard}
+            className="graph-properties graph-manual-start"
+            aria-labelledby={runCardTitle}
+            key={flow.id}
+          >
+            <header>
+              <h3 id={runCardTitle} ref={heading} tabIndex={-1}>
                 <Play size={17} aria-hidden="true" /> 运行 {flow.name}
               </h3>
-            </div>
-            {start && (
-              <ExecutionGraphResourceLinks
-                node={start}
-                start={start}
-                flow={flow}
-                flowId={flow.id}
-                pane="run"
-                version={published.version}
-                project={project}
-                scope={scope}
-              />
-            )}
+            </header>
             <ExecutionGraphStart
               project={project}
               path={path}
@@ -1175,7 +1171,7 @@ function PublishedRun({
               focusFieldId={focusFieldId}
               onRun={onRun}
             />
-          </div>
+          </section>
         )}
       </PublishedNodes>
       {scoped && simplifiedVersion && (

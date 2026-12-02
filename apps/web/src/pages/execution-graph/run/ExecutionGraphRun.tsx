@@ -10,11 +10,7 @@ import {
   type FieldScope,
 } from '../editor/ExecutionGraphFields';
 import { ExecutionPlan, ExecutionPlanChanges, type Preview } from './ExecutionGraphPreview';
-import {
-  ExecutionGraphParameterLink,
-  ExecutionGraphRepairLinks,
-  runParameterFields,
-} from './ExecutionGraphRepairLinks';
+import { ExecutionGraphRepairLinks, runParameterFields } from './ExecutionGraphRepairLinks';
 import { GraphRunResults, planIssueLabels, repairKind } from './ExecutionGraphRunEvidence';
 import { ExecutionGraphStartStatus } from './ExecutionGraphStartStatus';
 import { WorkspaceHistoryInput } from './WorkspaceHistoryInput';
@@ -161,6 +157,11 @@ export function ExecutionGraphStart({
       initialInputs && Object.hasOwn(initialInputs, id) ? [[id, initialInputs[id]]] : [],
     ),
   );
+  const hasRuntimePreset = ({ id }: GraphField) => Object.hasOwn(runtimePresets, id);
+  const orderedEntryFields = [
+    ...entryFields.filter((field) => !hasRuntimePreset(field)),
+    ...entryFields.filter(hasRuntimePreset),
+  ];
   const draftKey = JSON.stringify([
     flow.id,
     flow.model,
@@ -215,11 +216,7 @@ export function ExecutionGraphStart({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [planIssue, setPlanIssue] = useState<ExecutionPlanIssue>();
-  const issueParameter =
-    planIssue && (!planIssue.flowId || planIssue.flowId === flow.id)
-      ? (planIssue.parameterId ??
-        (planIssue.nodeId === startNode?.id ? planIssue.fieldId : undefined))
-      : undefined;
+  const issueParameter = planIssue && parameterForIssue(planIssue);
   const issueKind = planIssue && repairKind(planIssue.code);
   const runLocation = { ...workbenchScope, start: flow.id, version, field: focusFieldId };
   useEffect(() => {
@@ -269,11 +266,7 @@ export function ExecutionGraphStart({
       }
     } catch (err) {
       if (err instanceof ApiError && err.planIssue) {
-        setPlanIssue(err.planIssue);
-        const field =
-          err.planIssue.parameterId ??
-          (err.planIssue.nodeId === startNode?.id ? err.planIssue.fieldId : undefined);
-        if (field) window.requestAnimationFrame(() => focusRunField(fieldRefs.current.get(field)));
+        showPlanIssue(err.planIssue);
       } else {
         setError(message(err));
       }
@@ -325,10 +318,7 @@ export function ExecutionGraphStart({
     } catch (err) {
       const apiError = err instanceof ApiError ? err : undefined;
       if (apiError?.planIssue) {
-        setPlanIssue(apiError.planIssue);
-        setPreview(undefined);
-        setBatchPreview(undefined);
-        setRevision(undefined);
+        showPlanIssue(apiError.planIssue);
       } else {
         setError(message(err));
         if (preview && apiError && [400, 409].includes(apiError.status)) {
@@ -373,10 +363,17 @@ export function ExecutionGraphStart({
       setError('');
     }
   }
-  function openParameter(fieldId: string) {
+  function parameterForIssue(issue: ExecutionPlanIssue) {
+    if (issue.flowId && issue.flowId !== flow.id) return;
+    return issue.parameterId ?? (issue.nodeId === startNode?.id ? issue.fieldId : undefined);
+  }
+  function showPlanIssue(issue: ExecutionPlanIssue) {
+    setPlanIssue(issue);
     setPreview(undefined);
     setBatchPreview(undefined);
     setRevision(undefined);
+    const fieldId = parameterForIssue(issue);
+    if (!fieldId || !fields.some(({ id }) => id === fieldId)) return;
     if (fieldId === simplifiedWorkspaceArtifactField) setWorkspaceMode('HISTORICAL');
     window.requestAnimationFrame(() => focusRunField(fieldRefs.current.get(fieldId)));
   }
@@ -414,30 +411,14 @@ export function ExecutionGraphStart({
       }}
     >
       <h3>{preview ? '确认执行预览' : revision ? '预览已失效' : '运行参数'}</h3>
-      {!preview && !revision && (
-        <ExecutionGraphStartStatus
-          readiness={readiness}
-          flow={flow}
-          project={project}
-          repairStart={runLocation}
-          onFocusParameter={openParameter}
-        />
-      )}
-      {Object.keys(runtimePresets).length > 0 && (
-        <p className="field-note">已填入当前入口传来的参数。</p>
-      )}
-      {requiresUpstream && (
-        <p className="field-note">此流使用上游产物，通过配置的上游触发器运行。</p>
-      )}
       <fieldset
+        aria-label="运行输入"
         disabled={busy || Boolean(preview || revision)}
         hidden={Boolean(preview || revision)}
       >
-        <div className="graph-fields">
-          <strong>执行服务器</strong>
-          {fixedTargets ? (
-            <p className="field-note">{targetIds.map(targetName).join('、')}</p>
-          ) : (
+        {!fixedTargets && (
+          <div className="graph-run-target-picker">
+            <strong>执行服务器</strong>
             <BatchTargetPicker
               resources={targets}
               selection={{ serverIds: runServerIds }}
@@ -449,9 +430,9 @@ export function ExecutionGraphStart({
                 setError('');
               }}
             />
-          )}
-          {targetIds.length > 1 && <p className="field-note">每台服务器各运行一次完整执行流。</p>}
-        </div>
+            {targetIds.length > 1 && <p className="field-note">每台服务器各运行一次完整执行流。</p>}
+          </div>
+        )}
         {workspaceField && (
           <div className="workspace-history-setup">
             {!workspaceField.required && (
@@ -487,6 +468,39 @@ export function ExecutionGraphStart({
             )}
           </div>
         )}
+        {orderedEntryFields.map((field) => {
+          const artifactDefinitionId = artifactDefinitions.get(field.id);
+          return (
+            <div
+              key={field.id}
+              className="graph-run-field"
+              tabIndex={-1}
+              ref={(element) => {
+                if (element) fieldRefs.current.set(field.id, element);
+                else fieldRefs.current.delete(field.id);
+              }}
+            >
+              {artifactDefinitionId && <strong>{field.name}</strong>}
+              <GraphFieldValue
+                field={field}
+                project={project}
+                scope={artifactDefinitionId ? { artifactDefinitionId } : scope}
+                disabled={hasRuntimePreset(field)}
+                checkRequired
+                canManageProjectResources
+                artifactInstancesOnly
+                value={parameters[field.id]}
+                change={(value) => updateParameter(field, value)}
+              />
+            </div>
+          );
+        })}
+        {fixedTargets && (
+          <p className="field-note">
+            执行服务器 · {targetIds.map(targetName).join('、')}
+            {targetIds.length > 1 && '。每台服务器各运行一次完整执行流。'}
+          </p>
+        )}
         {fixedSetIds.length > 0 && (
           <p className="field-note">
             变量集合
@@ -512,38 +526,22 @@ export function ExecutionGraphStart({
             ))}
           </p>
         )}
-        {fields.length ? (
-          entryFields.map((field) => {
-            const artifactDefinitionId = artifactDefinitions.get(field.id);
-            return (
-              <div
-                key={field.id}
-                className="graph-run-field"
-                tabIndex={-1}
-                ref={(element) => {
-                  if (element) fieldRefs.current.set(field.id, element);
-                  else fieldRefs.current.delete(field.id);
-                }}
-              >
-                {artifactDefinitionId && <strong>{field.name}</strong>}
-                <GraphFieldValue
-                  field={field}
-                  project={project}
-                  scope={artifactDefinitionId ? { artifactDefinitionId } : scope}
-                  disabled={Object.hasOwn(runtimePresets, field.id)}
-                  checkRequired
-                  canManageProjectResources
-                  artifactInstancesOnly
-                  value={parameters[field.id]}
-                  change={(value) => updateParameter(field, value)}
-                />
-              </div>
-            );
-          })
-        ) : (
-          <p className="field-note">此执行流没有运行输入。</p>
-        )}
       </fieldset>
+      {!preview && !revision && (
+        <ExecutionGraphStartStatus
+          readiness={readiness}
+          flow={flow}
+          project={project}
+          repairStart={runLocation}
+          parametersOnPage
+        />
+      )}
+      {Object.keys(runtimePresets).length > 0 && (
+        <p className="field-note">已填入当前入口传来的参数。</p>
+      )}
+      {requiresUpstream && (
+        <p className="field-note">此流使用上游产物，通过配置的上游触发器运行。</p>
+      )}
       {revision && (
         <ExecutionPlanChanges
           previous={revision.previous}
@@ -652,20 +650,9 @@ export function ExecutionGraphStart({
             serviceId: planIssue.serviceId ?? scope.serviceId,
             environmentId: planIssue.environmentId ?? scope.environmentId,
           }}
-          onFocusParameter={openParameter}
+          parametersOnPage
         />
       )}
-      {planIssue?.code === 'INPUT' &&
-        issueParameter &&
-        fields.some(({ id }) => id === issueParameter) && (
-          <ExecutionGraphParameterLink
-            projectId={project.id}
-            start={runLocation}
-            fieldId={issueParameter}
-            label="查看运行参数"
-            onFocus={openParameter}
-          />
-        )}
       <div className="heading-actions">
         {(preview || revision) && (
           <button

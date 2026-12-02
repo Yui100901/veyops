@@ -85,6 +85,12 @@
   scroll-margin: 1rem;
 }
 
+.graph-run-target-picker {
+  display: grid;
+  justify-items: start;
+  gap: 0.35rem;
+}
+
 .workspace-history-setup {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
