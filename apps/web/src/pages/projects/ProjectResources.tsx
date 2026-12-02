@@ -15,7 +15,6 @@ import { RepositoryDetails } from './repositories/RepositoryBrowser';
 import { repositoryBranchLabel } from './repositories/RepositoryBranches';
 import { ProjectServiceDelivery } from './delivery/ProjectServiceDelivery';
 import { ProjectServiceArtifactDefinitions } from './delivery/ProjectServiceArtifactDefinitions';
-import { deliveryPath } from '../delivery/delivery-route';
 import type { GraphDocument, GraphRun } from '../execution-graph/execution-graph-definition';
 import { graphResourcePanel, graphStartHref } from '../execution-graph/graph-workbench-context';
 import {
@@ -469,14 +468,7 @@ function ServiceDetails({
         className="project-service-detail"
         body="compact"
       >
-        <div className="workbench-stack">
-          <ProjectAccessLinks addresses={service.addresses ?? []} showEmpty />
-          <div className="workbench-actions">
-            <a className="button secondary small" href={'#' + deliveryPath(id, 'artifacts', scope)}>
-              {user.role === 'VIEWER' || project.archived ? '查看服务产物' : '选择历史产物部署'}
-            </a>
-          </div>
-        </div>
+        <ProjectAccessLinks addresses={service.addresses ?? []} showEmpty />
       </Section>
       <ProjectServiceArtifactDefinitions
         projectId={id}
