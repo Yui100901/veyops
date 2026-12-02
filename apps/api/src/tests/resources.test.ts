@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -319,6 +319,68 @@ async function checkResources(databaseUrl?: string) {
     const details = await fetch(`${boundServicePath}/${boundService.id}`);
     assert.equal(details.addresses[0].url, 'http://[2001:db8::2]:8080/');
     assert.equal(details.addresses[1].url, 'https://service.example.invalid/app');
+
+    const localHost = await create('/servers', {
+      ...serverInput,
+      name: 'Local DNS host',
+      host: 'localhost',
+    });
+    const generatePath = base + boundServicePath + '/generate-addresses';
+    const batch = {
+      serverIds: [accessServer.id, server.id, localHost.id],
+      protocol: 'http',
+      port: 8081,
+    };
+    const generated = (await api.post(generatePath).send(batch).expect(200)).body.data.addresses;
+    assert.deepEqual(
+      generated.map(({ serverId }: { serverId: string }) => serverId),
+      batch.serverIds,
+    );
+    assert.deepEqual(generated[0], {
+      serverId: accessServer.id,
+      name: 'Access test host · 8081',
+      url: 'http://[2001:db8::2]:8081/',
+    });
+    assert.equal(generated[1].url, 'http://127.0.0.1:8081/');
+    assert.match(generated[2].url, /^http:\/\/(127\.0\.0\.1|\[::1\]):8081\/$/);
+    const single = (
+      await api
+        .post(generatePath)
+        .send({ serverIds: [server.id], protocol: 'https', port: 443 })
+        .expect(200)
+    ).body.data.addresses;
+    assert.equal(single[0].url, 'https://127.0.0.1/');
+
+    await api
+      .post(generatePath)
+      .send({ ...batch, port: 0 })
+      .expect(400);
+    await api
+      .post(generatePath)
+      .send({ ...batch, port: 65536 })
+      .expect(400);
+    await api
+      .post(generatePath)
+      .send({ ...batch, serverIds: [] })
+      .expect(400);
+    await api
+      .post(generatePath)
+      .send({ ...batch, serverIds: [server.id, server.id.toUpperCase()] })
+      .expect(400);
+    await api
+      .post(generatePath)
+      .send({ ...batch, serverIds: [accessServer.id, randomUUID()] })
+      .expect(400);
+    await app
+      .get(DatabaseService)
+      .db.updateTable('servers')
+      .set({ is_active: 0 })
+      .where('id', '=', localHost.id)
+      .execute();
+    const disabled = await api.post(generatePath).send(batch).expect(400);
+    assert.match(disabled.body.error.message, /Local DNS host/);
+    assert.deepEqual(await fetch(`${boundServicePath}/${boundService.id}`), details);
+
     const portal = await fetch(`/portal?projectId=${peer.id}`);
     assert.equal(portal.projects[0].services[0].addresses[0].url, details.addresses[0].url);
     await api

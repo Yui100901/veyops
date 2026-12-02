@@ -262,7 +262,9 @@
 
 `GET /projects?include=addresses` 返回活动项目和有序服务地址。`GET /delivery-flows` 返回按项目分组的草稿及当前已发布执行流，带草稿存在、未发布修改和最近运行信息。项目卡片的快捷运行提交所显示的版本及幂等键。
 
-项目服务的 `addresses` 每项接收 `{name,url}` 或 `{name,binding:{serverId,port,protocol,host?,externalPort?,path?}}`。`port` 是监听端口，`protocol` 为 `http` 或 `https`。缺省时采用关联服务器地址和监听端口，可用 `host`、`externalPort` 表达独立的服务入口。详情、项目卡片和门户均返回解析后的完整 `url`。
+项目服务的 `addresses` 使用 `{name,url}`，更新已有地址时可传入 `id`。详情、项目卡片和门户均返回完整 `url`，历史服务器绑定仍按保存时的规则解析。
+
+`POST /projects/:id/services/generate-addresses` 接收 `{serverIds,protocol,port}`。服务器可选 1–100 台，`protocol` 为 `http` 或 `https`，`port` 为访问端口，范围为 1–65535。使用已登记服务器的 IP，登记为主机名时先解析 IP。返回 `{addresses:[{serverId,name,url}]}`，由服务保存接口写入选用的地址。
 
 `GET /servers/:id` 和 `GET /server-groups/:id` 的 `deployedServices` 按项目服务、实际服务器和发布范围提供当前版本及最近尝试。分组查询使用当前启用成员。只有失败尝试的服务可从原发布记录或门户异常入口查看。
 

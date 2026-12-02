@@ -7,6 +7,7 @@ import {
   ForbiddenException,
   Get,
   Global,
+  HttpCode,
   Injectable,
   Module,
   NotFoundException,
@@ -49,7 +50,13 @@ import type { CurrentUser } from '../auth/auth.decorators';
 import type { AuthRequest } from '../auth/auth.guard';
 import { recentDeployments } from '../deployments/deployment-history';
 import { byProject, projectAddressDto, projectAddressLinks } from './project-card-data';
-import { projectServices, saveServiceAddresses, serviceDto } from './service-addresses';
+import {
+  GenerateServiceAddressesDto,
+  generateServiceAddresses,
+  projectServices,
+  saveServiceAddresses,
+  serviceDto,
+} from './service-addresses';
 import { pipelineSourceRepositories } from '../pipelines/pipeline-node-config';
 import type { PipelineDefinition } from '../pipelines/pipeline.types';
 import {
@@ -653,6 +660,13 @@ export class ProjectsService {
     if (!service) throw new NotFoundException('服务不存在');
     return service;
   }
+
+  async generateServiceAddresses(projectId: string, input: GenerateServiceAddressesDto) {
+    const db = this.database.db;
+    await requireProject(db, projectId);
+    return generateServiceAddresses(db, input);
+  }
+
   async service(
     projectId: string,
     dto: ServiceDto | UpdateServiceDto,
@@ -916,6 +930,15 @@ class ProjectsController {
   }
   @Get(':id/services') listServices(@Param('id', ParseUUIDPipe) id: string) {
     return this.service.listServices(id);
+  }
+  @Post(':id/services/generate-addresses')
+  @HttpCode(200)
+  @Roles('ADMIN', 'OPERATOR')
+  generateAddresses(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() input: GenerateServiceAddressesDto,
+  ) {
+    return this.service.generateServiceAddresses(id, input);
   }
   @Get(':id/services/:serviceId') serviceDetail(
     @Param('id', ParseUUIDPipe) id: string,

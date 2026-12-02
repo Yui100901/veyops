@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowDown, ArrowUp, Plus } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { ArrowDown, ArrowUp, Plus, WandSparkles } from 'lucide-react';
 import { ApiError, api, message, post } from '../../api';
 import { DeleteIconButton, ErrorBanner, Field, Form, Modal } from '../../components';
 import { InlineEditor } from '../../InlineEditor';
 import type { Service, ServiceAddressBinding } from '../../models';
-import { ServerSelect, useBatchTargetResources } from '../operations/CompactTargetPicker';
+import { BatchTargetPicker, useBatchTargetResources } from '../operations/CompactTargetPicker';
 import { ProjectAccessLinks, projectAccessUrl } from './ProjectAccessLinks';
 import { artifactKindLabel } from '../delivery/Delivery';
 import {
@@ -13,6 +13,7 @@ import {
   useProjectArtifactDefinitions,
 } from './delivery/ArtifactDefinitionPicker';
 import { projectResourceIdentifier } from './resource-identifiers';
+import { generateServiceAddresses } from './service-address-generation';
 
 type AddressDraft = {
   id?: string;
@@ -23,6 +24,7 @@ type AddressDraft = {
 };
 type AddressField = 'name' | 'url' | 'id' | 'binding';
 type AddressErrors = Record<string, Partial<Record<AddressField, string>>>;
+const maxAddresses = 100;
 
 function fieldErrors(details: Record<string, unknown> | undefined, rows: AddressDraft[]) {
   const errors: AddressErrors = {};
@@ -40,27 +42,17 @@ function fieldErrors(details: Record<string, unknown> | undefined, rows: Address
   return errors;
 }
 
+function focusAddressInput(element: HTMLElement | null, key: string, field: 'name' | 'url') {
+  element
+    ?.querySelector<HTMLInputElement>(`[data-address-row="${key}"] [data-address-field="${field}"]`)
+    ?.focus();
+}
+
 function focusAddress(form: HTMLFormElement, errors: AddressErrors) {
   const first = Object.entries(errors)[0];
   if (!first) return;
   const [key, fields] = first;
-  const field = fields.name || fields.id ? 'name' : fields.binding ? 'binding' : 'url';
-  form
-    .querySelector<HTMLInputElement>(`[data-address-row="${key}"] [data-address-field="${field}"]`)
-    ?.focus();
-}
-
-function previewAddress(binding: ServiceAddressBinding, serverHost = '') {
-  const host = binding.host?.trim() || serverHost;
-  if (!host || !binding.port || /[\s/@?#\\]/.test(host)) return;
-  const authority = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
-  const parsed = URL.parse(
-    `${binding.protocol}://${authority}:${binding.externalPort ?? binding.port}`,
-  );
-  if (!parsed || (binding.path && (!binding.path.startsWith('/') || /[?#\\]/.test(binding.path))))
-    return;
-  if (binding.path) parsed.pathname = binding.path;
-  return parsed.href;
+  focusAddressInput(form, key, fields.name || fields.id ? 'name' : 'url');
 }
 
 export function ProjectServiceEditor({
@@ -86,10 +78,18 @@ export function ProjectServiceEditor({
   const [latest, setLatest] = useState<Service>();
   const [conflict, setConflict] = useState<number>();
   const [busy, setBusy] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [showGenerator, setShowGenerator] = useState(false);
+  const [serverIds, setServerIds] = useState<string[]>([]);
+  const [protocol, setProtocol] = useState<'http' | 'https'>('http');
+  const [accessPort, setAccessPort] = useState('80');
+  const [generationError, setGenerationError] = useState('');
+  const [generationNotice, setGenerationNotice] = useState('');
   const [error, setError] = useState('');
   const [errors, setErrors] = useState<AddressErrors>({});
   const [artifactSelection, setArtifactSelection] = useState<string[]>();
   const artifactFieldset = useRef<HTMLFieldSetElement>(null);
+  const addressFieldset = useRef<HTMLFieldSetElement>(null);
   const artifactDefinitions = useProjectArtifactDefinitions(projectId);
   const initialArtifactIds = service
     ? (artifactDefinitions.data ?? [])
@@ -101,8 +101,10 @@ export function ProjectServiceEditor({
     artifactSelection !== undefined &&
     (artifactSelection.length !== initialArtifactIds.length ||
       initialArtifactIds.some((id) => !artifactSelection.includes(id)));
-  const hasBinding = rows.some((row) => row.binding);
-  const { servers, groups } = useBatchTargetResources(hasBinding);
+  const generatorId = useId();
+  const targets = useBatchTargetResources(showGenerator);
+  const locked = busy || generating;
+  const addressesFull = rows.length >= maxAddresses;
   const path = `/projects/${projectId}/services`;
   const itemPath = service ? `${path}/${service.id}` : undefined;
 
@@ -111,7 +113,7 @@ export function ProjectServiceEditor({
   }, [focusArtifactAssociations]);
 
   async function readLatest() {
-    if (!itemPath || busy) return;
+    if (!itemPath || locked) return;
     setBusy(true);
     setError('');
     try {
@@ -133,23 +135,71 @@ export function ProjectServiceEditor({
 
   function change(key: string, field: 'name' | 'url', value: string) {
     setRows((current) =>
-      current.map((row) => (row.key === key ? { ...row, [field]: value } : row)),
+      current.map((row) =>
+        row.key === key
+          ? { ...row, [field]: value, ...(field === 'url' && { binding: undefined }) }
+          : row,
+      ),
     );
-    setErrors((current) => ({ ...current, [key]: { ...current[key], [field]: undefined } }));
-  }
-
-  function setBinding(key: string, binding?: ServiceAddressBinding) {
-    setRows((current) => current.map((row) => (row.key === key ? { ...row, binding } : row)));
     setErrors((current) => ({
       ...current,
-      [key]: { ...current[key], binding: undefined, url: undefined },
+      [key]: {
+        ...current[key],
+        [field]: undefined,
+        ...(field === 'url' && { binding: undefined }),
+      },
     }));
+  }
+
+  async function generate() {
+    if (locked || !serverIds.length || addressesFull) return;
+    setGenerationNotice('');
+    setGenerationError('');
+    const port = Number(accessPort);
+    if (!/^\d{1,5}$/.test(accessPort) || port < 1 || port > 65535) {
+      setGenerationError('请输入 1 到 65535 之间的访问端口。');
+      return;
+    }
+    setGenerating(true);
+    try {
+      const generated = await generateServiceAddresses(projectId, serverIds, protocol, port);
+      const urls = new Set(rows.map(({ url }) => projectAccessUrl(url)));
+      const added = generated.filter(({ url }) => {
+        const normalized = projectAccessUrl(url);
+        if (!normalized || urls.has(normalized)) return false;
+        urls.add(normalized);
+        return true;
+      });
+      if (rows.length + added.length > maxAddresses) {
+        setGenerationError(`最多可保存 ${maxAddresses} 条访问地址，请减少本次选择的服务器。`);
+        return;
+      }
+      if (!added.length) {
+        setGenerationNotice('这些地址已在列表中。');
+        return;
+      }
+      const newRows = added.map(({ name, url }) => ({
+        name,
+        url,
+        key: `new-${nextRow.current++}`,
+      }));
+      setRows((current) => [...current, ...newRows]);
+      setShowGenerator(false);
+      setGenerationNotice(`已加入 ${added.length} 条访问地址。`);
+      window.requestAnimationFrame(() =>
+        focusAddressInput(addressFieldset.current, newRows[0]!.key, 'url'),
+      );
+    } catch (cause) {
+      setGenerationError(message(cause));
+    } finally {
+      setGenerating(false);
+    }
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (modal) event.stopPropagation();
-    if (busy || conflict !== undefined) return;
+    if (locked || conflict !== undefined) return;
     const element = event.currentTarget;
     const form = new FormData(element);
     const value = (key: string) => String(form.get(key) ?? '').trim();
@@ -170,8 +220,6 @@ export function ProjectServiceEditor({
         const issues = {
           ...(!name && { name: '请输入地址名称。' }),
           ...(!binding && !projectAccessUrl(url) && { url: '请输入不含登录凭据的 HTTP(S) 地址。' }),
-          ...(binding &&
-            (!binding.serverId || !binding.port) && { binding: '请选择服务器并填写监听端口。' }),
         };
         return Object.keys(issues).length ? [[rows[index].key, issues]] : [];
       }),
@@ -236,18 +284,18 @@ export function ProjectServiceEditor({
 
   const Editor = modal ? Modal : InlineEditor;
   const close = () => {
-    if (!busy) onClose();
+    if (!locked) onClose();
   };
   return (
     <Editor
       title={service ? '编辑服务' : '添加服务'}
       onClose={close}
       wide
-      {...(!modal && { busy })}
+      {...(!modal && { busy: locked })}
     >
       <Form
         onSubmit={save}
-        busy={busy}
+        busy={locked}
         error={error}
         onCancel={close}
         submitDisabled={conflict !== undefined}
@@ -338,13 +386,100 @@ export function ProjectServiceEditor({
             <span className="field-note">可以在「产物」标签页创建产物。</span>
           )}
         </fieldset>
-        <fieldset className="service-address-editor">
+        <fieldset className="service-address-editor" ref={addressFieldset} disabled={locked}>
           <legend>访问地址</legend>
+          <div className="heading-actions">
+            <button
+              type="button"
+              className="button secondary small add-action"
+              disabled={addressesFull}
+              onClick={() => {
+                const key = `new-${nextRow.current++}`;
+                setRows((current) => [...current, { key, name: '', url: '' }]);
+                setGenerationNotice('');
+                window.requestAnimationFrame(() =>
+                  focusAddressInput(addressFieldset.current, key, 'name'),
+                );
+              }}
+            >
+              <Plus size={16} aria-hidden="true" /> 手动添加地址
+            </button>
+            <button
+              type="button"
+              className="button secondary small"
+              disabled={addressesFull}
+              aria-expanded={showGenerator}
+              aria-controls={showGenerator ? generatorId : undefined}
+              onClick={() => {
+                setShowGenerator((open) => !open);
+                setGenerationError('');
+                setGenerationNotice('');
+              }}
+            >
+              <WandSparkles size={16} aria-hidden="true" /> 按服务器生成
+            </button>
+          </div>
+          {showGenerator && (
+            <div id={generatorId} className="service-address-generator">
+              <div className="service-address-generator-fields">
+                <BatchTargetPicker
+                  label="选择服务器"
+                  resources={targets}
+                  selection={{ serverIds }}
+                  onChange={({ serverIds = [] }) => setServerIds(serverIds)}
+                  disabled={locked}
+                  maxServers={maxAddresses}
+                  fixedServers
+                />
+                <Field label="协议">
+                  <select
+                    value={protocol}
+                    onChange={(event) => {
+                      const next = event.target.value === 'https' ? 'https' : 'http';
+                      if (accessPort === (protocol === 'https' ? '443' : '80'))
+                        setAccessPort(next === 'https' ? '443' : '80');
+                      setProtocol(next);
+                    }}
+                  >
+                    <option value="http">HTTP</option>
+                    <option value="https">HTTPS</option>
+                  </select>
+                </Field>
+                <Field label="访问端口">
+                  <input
+                    value={accessPort}
+                    inputMode="numeric"
+                    maxLength={5}
+                    onChange={(event) => setAccessPort(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        void generate();
+                      }
+                    }}
+                  />
+                </Field>
+              </div>
+              <ErrorBanner error={generationError} />
+              <button
+                type="button"
+                className="button primary small"
+                disabled={!serverIds.length || addressesFull}
+                onClick={() => void generate()}
+              >
+                {generating ? '正在生成…' : '生成并加入列表'}
+              </button>
+            </div>
+          )}
+          {generationNotice && (
+            <p className="field-note" role="status">
+              {generationNotice}
+            </p>
+          )}
+          {addressesFull && <p className="field-note">最多可保存 {maxAddresses} 条访问地址。</p>}
           {!rows.length && <p className="muted">暂无访问地址</p>}
           {rows.map((row, index) => {
-            const binding = row.binding;
-            const host = servers.data?.find(({ id }) => id === binding?.serverId)?.host;
-            const preview = binding && previewAddress(binding, host);
+            const urlError = errors[row.key]?.url || errors[row.key]?.binding;
             return (
               <div
                 key={row.key}
@@ -368,141 +503,21 @@ export function ProjectServiceEditor({
                       </small>
                     )}
                   </Field>
-                  <div className="service-address-fields">
-                    <Field label="地址来源">
-                      <select
-                        value={binding ? 'PORT' : 'URL'}
-                        disabled={busy}
-                        onChange={(event) => {
-                          setBinding(
-                            row.key,
-                            event.target.value === 'PORT'
-                              ? { serverId: '', protocol: 'http', port: 0 }
-                              : undefined,
-                          );
-                        }}
-                      >
-                        <option value="URL">手动填写完整 URL</option>
-                        <option value="PORT">按服务器和端口生成</option>
-                      </select>
-                    </Field>
-                    {binding ? (
-                      <>
-                        <div className="service-address-binding">
-                          <Field label="服务器">
-                            <ServerSelect
-                              data-address-field="binding"
-                              servers={servers.data ?? []}
-                              groups={groups.data ?? []}
-                              emptyText={servers.loading ? '读取服务器…' : '选择服务器'}
-                              value={binding.serverId}
-                              disabled={busy || servers.loading}
-                              onChange={(event) =>
-                                setBinding(row.key, { ...binding, serverId: event.target.value })
-                              }
-                            />
-                          </Field>
-                          <Field label="监听端口">
-                            <input
-                              type="number"
-                              min={1}
-                              max={65535}
-                              value={binding.port || ''}
-                              onChange={(event) =>
-                                setBinding(row.key, {
-                                  ...binding,
-                                  port: Number(event.target.value),
-                                })
-                              }
-                            />
-                          </Field>
-                          <Field label="协议">
-                            <select
-                              value={binding.protocol}
-                              onChange={(event) =>
-                                setBinding(row.key, {
-                                  ...binding,
-                                  protocol: event.target.value === 'https' ? 'https' : 'http',
-                                })
-                              }
-                            >
-                              <option value="http">HTTP</option>
-                              <option value="https">HTTPS</option>
-                            </select>
-                          </Field>
-                          <Field label="访问主机（可选）">
-                            <input
-                              value={binding.host ?? ''}
-                              placeholder={host ?? '默认使用服务器地址'}
-                              maxLength={253}
-                              onChange={(event) =>
-                                setBinding(row.key, {
-                                  ...binding,
-                                  host: event.target.value || undefined,
-                                })
-                              }
-                            />
-                          </Field>
-                          <Field label="对外端口（可选）">
-                            <input
-                              type="number"
-                              min={1}
-                              max={65535}
-                              value={binding.externalPort ?? ''}
-                              onChange={(event) =>
-                                setBinding(row.key, {
-                                  ...binding,
-                                  externalPort: Number(event.target.value) || undefined,
-                                })
-                              }
-                            />
-                          </Field>
-                          <Field label="路径（可选）">
-                            <input
-                              value={binding.path ?? ''}
-                              placeholder="/"
-                              maxLength={1024}
-                              onChange={(event) =>
-                                setBinding(row.key, {
-                                  ...binding,
-                                  path: event.target.value || undefined,
-                                })
-                              }
-                            />
-                          </Field>
-                        </div>
-                        <p className="muted">
-                          SSH 地址与服务入口不同时，可填写实际访问主机及对外端口。
-                        </p>
-                        {preview && (
-                          <p className="service-address-preview">
-                            <code>{preview}</code>
-                          </p>
-                        )}
-                        {(errors[row.key]?.binding || servers.error) && (
-                          <small className="error-text" role="alert">
-                            {errors[row.key]?.binding || servers.error}
-                          </small>
-                        )}
-                      </>
-                    ) : (
-                      <Field label="访问 URL">
-                        <input
-                          value={row.url}
-                          data-address-field="url"
-                          maxLength={2048}
-                          inputMode="url"
-                          onChange={(event) => change(row.key, 'url', event.target.value)}
-                          aria-invalid={Boolean(errors[row.key]?.url)}
-                        />
-                        {errors[row.key]?.url && (
-                          <small className="error-text" role="alert">
-                            {errors[row.key].url}
-                          </small>
-                        )}
-                      </Field>
+                  <Field label="访问 URL">
+                    <input
+                      value={row.url}
+                      data-address-field="url"
+                      maxLength={2048}
+                      inputMode="url"
+                      onChange={(event) => change(row.key, 'url', event.target.value)}
+                      aria-invalid={Boolean(urlError)}
+                    />
+                    {urlError && (
+                      <small className="error-text" role="alert">
+                        {urlError}
+                      </small>
                     )}
-                  </div>
+                  </Field>
                   {errors[row.key]?.id && (
                     <small className="error-text" role="alert">
                       {errors[row.key].id}
@@ -515,7 +530,7 @@ export function ProjectServiceEditor({
                     className="button secondary small"
                     aria-label={`上移第 ${index + 1} 条地址`}
                     title="上移"
-                    disabled={busy || index === 0}
+                    disabled={index === 0}
                     onClick={() => move(index, -1)}
                   >
                     <ArrowUp size={16} />
@@ -525,14 +540,13 @@ export function ProjectServiceEditor({
                     className="button secondary small"
                     aria-label={`下移第 ${index + 1} 条地址`}
                     title="下移"
-                    disabled={busy || index === rows.length - 1}
+                    disabled={index === rows.length - 1}
                     onClick={() => move(index, 1)}
                   >
                     <ArrowDown size={16} />
                   </button>
                   <DeleteIconButton
                     label={`删除第 ${index + 1} 条地址`}
-                    disabled={busy}
                     onClick={() =>
                       setRows((current) => current.filter((item) => item.key !== row.key))
                     }
@@ -541,17 +555,6 @@ export function ProjectServiceEditor({
               </div>
             );
           })}
-          <button
-            type="button"
-            className="button secondary small add-action"
-            disabled={busy}
-            onClick={() => {
-              const key = `new-${nextRow.current++}`;
-              setRows((current) => [...current, { key, name: '', url: '' }]);
-            }}
-          >
-            <Plus size={16} /> 添加地址
-          </button>
         </fieldset>
         {conflict !== undefined && (
           <div className="service-revision-conflict">

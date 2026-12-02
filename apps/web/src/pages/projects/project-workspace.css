@@ -185,7 +185,6 @@
   border: 1px solid var(--border);
   border-radius: 0.5rem;
 }
-.service-address-editor > .button,
 .service-revision-conflict > .button {
   justify-self: start;
 }
@@ -205,23 +204,35 @@
 
 .service-address-content > .field,
 .service-address-editor > p,
-.service-address-fields p {
+.service-address-generator-fields > .field {
   margin: 0;
 }
 
-.service-address-fields,
-.service-address-binding {
+.service-address-generator,
+.service-address-generator-fields {
   display: grid;
   min-width: 0;
-  gap: 8px;
+  gap: 10px;
 }
 
-.service-address-binding {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+.service-address-generator {
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--surface-muted, #f7f9fa);
 }
 
-.service-address-preview {
-  overflow-wrap: anywhere;
+.service-address-generator-fields {
+  grid-template-columns: minmax(0, 2fr) minmax(85px, 1fr) minmax(90px, 1fr);
+  align-items: end;
+}
+
+.service-address-generator > .button {
+  justify-self: start;
+}
+
+.service-address-generator > .error-banner {
+  margin: 0;
 }
 
 .service-address-content > .error-text {
@@ -259,7 +270,8 @@
     font-size: 13px;
   }
 
-  .service-address-content {
+  .service-address-content,
+  .service-address-generator-fields {
     grid-template-columns: minmax(0, 1fr);
   }
 

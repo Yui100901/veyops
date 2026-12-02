@@ -4,6 +4,7 @@ import { api, message, post } from '../../../api';
 import { ErrorBanner, Field } from '../../../components';
 import type { ProjectDetail, Service } from '../../../models';
 import { BatchTargetPicker, useBatchTargetResources } from '../../operations/CompactTargetPicker';
+import { generateServiceAddresses } from '../../projects/service-address-generation';
 import type { GraphFlowExpansion } from '../execution-graph-definition';
 import { GraphResourceContext } from '../graph-resource-context';
 import type { SimplifiedGitRef } from '../simplified-flow';
@@ -44,7 +45,6 @@ export function ExecutionGraphAiDraft({
   const [applying, setApplying] = useState(false);
   const pending = useRef<AbortController | undefined>(undefined);
   const targets = useBatchTargetResources(open);
-  const serverResource = targets.servers;
   const environmentSets = useProjectEnvironmentSets(project.id, open);
   const selected = project.repositories.some(({ id }) => id === repositoryId);
   const locked = busy || applying || !canEdit;
@@ -95,21 +95,20 @@ export function ExecutionGraphAiDraft({
     try {
       if (suggestion && !service) {
         const { name, slug, serviceType, ports } = suggestion;
+        const generated =
+          includeAddresses && serverIds.length
+            ? await Promise.all(
+                ports.map(({ port, protocol }) =>
+                  generateServiceAddresses(project.id, serverIds, protocol, port),
+                ),
+              )
+            : [];
+        const addresses = new Map(generated.flat().map(({ name, url }) => [url, { name, url }]));
         service = await post<Service>(`/projects/${project.id}/services`, {
           name,
           slug,
           serviceType,
-          addresses: includeAddresses
-            ? serverIds.flatMap((serverId) =>
-                ports.map(({ port, protocol }) => ({
-                  name: `${serverResource.data?.find(({ id }) => id === serverId)?.name ?? '服务器'} · ${port}`.slice(
-                    0,
-                    100,
-                  ),
-                  binding: { serverId, port, protocol },
-                })),
-              )
-            : [],
+          addresses: [...addresses.values()],
         });
         setCreatedService(service);
         void resources?.reload();

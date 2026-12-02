@@ -1,6 +1,18 @@
 import { BadRequestException } from '@nestjs/common';
-import { isUUID } from 'class-validator';
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  ArrayUnique,
+  IsArray,
+  IsIn,
+  IsInt,
+  IsUUID,
+  Max,
+  Min,
+  isUUID,
+} from 'class-validator';
 import { randomUUID } from 'node:crypto';
+import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import type { Kysely, Selectable, Transaction } from 'kysely';
 import type { Database } from '../../core/database/schema';
@@ -23,6 +35,18 @@ type StoredAddress = {
 };
 type FieldError = { path: (string | number)[]; code: string; message: string };
 
+export class GenerateServiceAddressesDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(100)
+  @ArrayUnique((id: unknown) => (typeof id === 'string' ? id.toLowerCase() : id))
+  @IsUUID(undefined, { each: true })
+  serverIds!: string[];
+
+  @IsIn(['http', 'https']) protocol!: 'http' | 'https';
+  @IsInt() @Min(1) @Max(65535) port!: number;
+}
+
 function invalidAddresses(fieldErrors: FieldError[]): never {
   throw new BadRequestException({ message: '请检查服务访问地址', details: { fieldErrors } });
 }
@@ -44,6 +68,46 @@ function boundUrl(binding: AddressBinding, serverHost: string) {
   if (!url) return;
   if (binding.path) url.pathname = binding.path;
   return serviceUrl(url.href);
+}
+
+async function serverIp(host: string) {
+  const address = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  if (isIP(address)) return address;
+  const records = await lookup(host, { all: true });
+  return records.find(({ family }) => family === 4)?.address ?? records[0]?.address;
+}
+
+export async function generateServiceAddresses(
+  db: Kysely<Database>,
+  { serverIds, protocol, port }: GenerateServiceAddressesDto,
+) {
+  const ids = serverIds.map((id) => id.toLowerCase());
+  const servers = new Map(
+    (
+      await db
+        .selectFrom('servers')
+        .select(['id', 'name', 'host', 'is_active'])
+        .where('id', 'in', ids)
+        .execute()
+    ).map((server) => [server.id, server]),
+  );
+  const selected = ids.map((id) => {
+    const server = servers.get(id);
+    if (!server) throw new BadRequestException('找不到所选服务器，请刷新服务器列表');
+    if (!server.is_active) throw new BadRequestException(`服务器「${server.name}」已停用`);
+    return server;
+  });
+  const addresses = await Promise.all(
+    selected.map(async ({ id, name, host }) => {
+      const ip = await serverIp(host).catch(() => undefined);
+      const url = ip && boundUrl({ serverId: id, protocol, port }, ip);
+      if (!url)
+        throw new BadRequestException(`无法解析服务器「${name}」的 IP 地址，请检查服务器配置`);
+      const suffix = ` · ${port}`;
+      return { serverId: id, name: name.slice(0, 100 - suffix.length) + suffix, url };
+    }),
+  );
+  return { addresses };
 }
 
 function parseBinding(value: unknown): AddressBinding | undefined {
