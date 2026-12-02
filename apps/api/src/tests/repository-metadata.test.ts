@@ -931,20 +931,22 @@ async function checkMetadata(t: TestContext, databaseUrl?: string) {
       apiKey: 'fixture-provider-key',
     })
     .expect(201);
-  const repositoryProvider = await admin
+  await admin
     .post('/api/v1/ai/providers')
     .send({
-      name: 'Repository route',
+      name: 'Active provider',
       baseUrl: `http://127.0.0.1:${(provider.address() as AddressInfo).port}`,
       model: 'repository-specialist',
       apiKey: 'fixture-provider-key',
+      enabled: true,
     })
     .expect(201);
-  const routing = { repository: repositoryProvider.body.data.id };
-  await operator.put('/api/v1/ai/routing').send(routing).expect(403);
-  await admin.put('/api/v1/ai/routing').send({ chat: 'invalid' }).expect(400);
-  await admin.put('/api/v1/ai/routing').send(routing).expect(200);
-  assert.deepEqual((await admin.get('/api/v1/ai/routing').expect(200)).body.data, routing);
+  await admin.get('/api/v1/ai/routing').expect(404);
+  await admin.put('/api/v1/ai/routing').send({ chat: randomUUID() }).expect(404);
+  await admin
+    .post('/api/v1/ai/chat')
+    .send({ message: 'use stale override', providerId: randomUUID() })
+    .expect(400);
   await admin.patch('/api/v1/ai/policies').send({ mode: 'READ_ONLY' }).expect(200);
   const analysisRequest = {
     projectId: project,

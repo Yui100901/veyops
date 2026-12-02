@@ -99,8 +99,8 @@ export class CredentialsService {
     )[type];
     if (required && !secret[required]) throw new BadRequestException(`凭据缺少 ${required}`);
   }
-  async list() {
-    const rows = await this.database.db
+  async list(db = this.database.db) {
+    const rows = await db
       .selectFrom('credentials')
       .select(['id', 'name', 'type', 'status', 'created_at', 'updated_at'])
       .where('type', '!=', variableCredentialType)
@@ -115,7 +115,7 @@ export class CredentialsService {
       updatedAt: r.updated_at,
     }));
   }
-  async create(dto: CredentialDto, userId: string) {
+  async create(dto: CredentialDto, userId: string, transaction?: Transaction<Database>) {
     this.validateSecret(dto.type, dto.secret);
     if (
       dto.metadata &&
@@ -127,7 +127,8 @@ export class CredentialsService {
     const now = Date.now();
     // Metadata is deliberately restricted to a description to prevent accidental secret disclosure.
     const metadata = { description: dto.metadata?.description || '' };
-    await this.database.db
+    const db = transaction ?? this.database.db;
+    await db
       .insertInto('credentials')
       .values({
         id,
@@ -141,8 +142,8 @@ export class CredentialsService {
         updated_at: now,
       })
       .execute();
-    await this.audit.record(userId, 'credential.create', 'credential', id);
-    return (await this.list()).find((c) => c.id === id)!;
+    await this.audit.record(userId, 'credential.create', 'credential', id, {}, transaction);
+    return (await this.list(db)).find((c) => c.id === id)!;
   }
   async storeWebhookSecret(
     tx: Transaction<Database>,

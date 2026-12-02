@@ -34,7 +34,7 @@ import {
   Status,
 } from '../../components';
 import type { Project, Repository, Server, ServerGroup, Task, User } from '../../models';
-import { ActionRules, ModelRouting, type ActionRule } from './AIControls';
+import { ActionRules, type ActionRule } from './AIControls';
 import { GroupedTargetPicker } from '../operations/CompactTargetPicker';
 import '../projects/settings/project-configuration.css';
 
@@ -216,12 +216,13 @@ export function AISettings({ user }: { user: User }) {
   async function toggle(p: AIProvider) {
     setBusyId(p.id);
     setError('');
+    setNotice('');
     try {
       await api(`/ai/providers/${p.id}`, {
         method: 'PATCH',
         body: JSON.stringify({ enabled: !p.enabled }),
       });
-      void providers.reload();
+      await providers.reload();
     } catch (err) {
       setError(message(err));
     } finally {
@@ -247,10 +248,20 @@ export function AISettings({ user }: { user: User }) {
       <div className="editor-origin" hidden={Boolean(editing)}>
         <Section
           title="AI 模型连接"
-          subtitle="管理 OpenAI 兼容服务的模型和连接。"
+          subtitle="可保存多个连接。所有 AI 功能共用当前启用的 Provider。"
           action={
             admin && (
-              <button className="button primary small" onClick={() => setEditing({})}>
+              <button
+                className="button primary small"
+                disabled={providers.loading}
+                onClick={() =>
+                  setEditing({
+                    enabled: !providers.data?.some(
+                      ({ enabled, configured }) => enabled || configured,
+                    ),
+                  })
+                }
+              >
                 <Plus size={15} />
                 添加 Provider
               </button>
@@ -320,7 +331,7 @@ export function AISettings({ user }: { user: User }) {
                         </button>
                         <button
                           className="text-button"
-                          disabled={!!busyId}
+                          disabled={!!busyId || (!p.enabled && !p.configured)}
                           onClick={() => toggle(p)}
                         >
                           {p.enabled ? '禁用' : '启用'}
@@ -343,7 +354,6 @@ export function AISettings({ user }: { user: User }) {
             <p className="field-note">API Key 加密保存在凭据中心。</p>
           </div>
         </Section>
-        <ModelRouting providers={providers.data ?? []} admin={admin} />
         <PolicyEditor
           user={user}
           policies={policies.data}
@@ -496,7 +506,7 @@ function ProviderEditor({
         </Field>
         <label className="checkbox-row">
           <input name="enabled" type="checkbox" defaultChecked={provider.enabled ?? true} />
-          启用此连接
+          启用此连接（自动停用其他连接）
         </label>
       </Form>
     </InlineEditor>
@@ -1136,7 +1146,6 @@ export function AIPage({
   const proposals = useResource<Proposal[]>('/ai/proposals', 5000);
   const policies = useResource<Policies>('/ai/policies');
   const [conversationId, setConversationId] = useState('');
-  const [providerId, setProviderId] = useState('');
   const [projectId, setProjectId] = useState(scopedProjectId ?? '');
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -1208,7 +1217,6 @@ export function AIPage({
         message: prompt,
         conversationId: conversationId || undefined,
         projectId: projectId || undefined,
-        providerId: providerId || undefined,
         context: conversationId ? undefined : context,
       });
       setConversationId(result.conversationId);
@@ -1349,20 +1357,9 @@ export function AIPage({
           )}
           <section className="panel chat-panel">
             <div className="chat-toolbar">
-              <Field label="模型连接">
-                <select
-                  value={providerId}
-                  onChange={(e) => setProviderId(e.target.value)}
-                  disabled={busy || !!conversationId}
-                >
-                  <option value="">按用途路由</option>
-                  {available.map((p) => (
-                    <option value={p.id} key={p.id}>
-                      {p.name} · {p.model}
-                    </option>
-                  ))}
-                </select>
-              </Field>
+              <p className="field-note">
+                当前模型 · {available[0]?.name} · {available[0]?.model}
+              </p>
               {context ? (
                 <Field label="当前功能的对话">
                   <select

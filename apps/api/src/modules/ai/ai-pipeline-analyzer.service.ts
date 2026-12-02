@@ -167,7 +167,7 @@ export class AiPipelineAnalyzer {
     if (signal?.aborted || !terminalStatuses.has(input.status)) return null;
     try {
       const metadata = analysisMetadata(input);
-      const connection = await this.providers.resolve(undefined, 'diagnosis');
+      const connection = await this.providers.resolve();
       if (signal?.aborted) return null;
       const response = await this.wire.complete(
         { ...connection, timeoutSeconds: Math.min(connection.timeoutSeconds, maximumSeconds) },

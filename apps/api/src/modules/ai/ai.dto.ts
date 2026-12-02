@@ -24,7 +24,7 @@ export class CreateAiProviderDto {
   @IsOptional() @IsString() @MinLength(1) @MaxLength(4096) apiKey?: string;
   @IsOptional() @IsUUID() credentialId?: string;
   @IsOptional() @IsInt() @Min(5) @Max(180) timeoutSeconds = 60;
-  @IsOptional() @IsBoolean() enabled = true;
+  @IsOptional() @IsBoolean() enabled?: boolean;
 }
 export class UpdateAiProviderDto {
   @IsOptional() @IsString() @MinLength(1) @MaxLength(100) name?: string;
@@ -36,11 +36,6 @@ export class UpdateAiProviderDto {
   @IsOptional() @IsBoolean() enabled?: boolean;
 }
 export type AiMode = 'READ_ONLY' | 'CONFIRM' | 'FULL_CONTROL';
-export class AiRoutesDto {
-  @IsOptional() @IsUUID() chat?: string;
-  @IsOptional() @IsUUID() repository?: string;
-  @IsOptional() @IsUUID() diagnosis?: string;
-}
 export const aiWriteActions = [
   'execute_command',
   'run_pipeline',
@@ -111,7 +106,6 @@ export class AiChatDto {
   @IsString() @MinLength(1) @MaxLength(16000) message!: string;
   @IsOptional() @IsUUID() conversationId?: string;
   @IsOptional() @IsUUID() projectId?: string;
-  @IsOptional() @IsUUID() providerId?: string;
   @IsOptional() @ValidateNested() @Type(() => AiContextDto) context?: AiContextDto;
 }
 

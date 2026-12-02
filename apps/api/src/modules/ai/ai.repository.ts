@@ -1,14 +1,14 @@
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { Insertable } from 'kysely';
+import type { Insertable, Transaction } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
-import { AiActionProposalsTable, AiProvidersTable } from '../../core/database/schema';
+import type { AiActionProposalsTable, Database } from '../../core/database/schema';
 import type { CurrentUser } from '../auth/auth.decorators';
 import type { ResolvedAiContext } from './ai-context';
 import type { PipelineDefinition } from '../pipelines/pipeline.types';
 import { pipelineSourceRepositories } from '../pipelines/pipeline-node-config';
 import type { TaskPayload } from '../tasks/tasks.types';
-import type { AiContextDto, AiPolicyDto, AiRoutesDto } from './ai.dto';
+import type { AiContextDto, AiPolicyDto } from './ai.dto';
 import { lockProjectGraph } from '../projects/project-guards';
 
 const contextRole = 'PAGE_CONTEXT';
@@ -16,8 +16,8 @@ const contextRole = 'PAGE_CONTEXT';
 @Injectable()
 export class AiRepository {
   constructor(private readonly database: DatabaseService) {}
-  providers() {
-    return this.database.db
+  providers(db = this.database.db) {
+    return db
       .selectFrom('ai_providers')
       .leftJoin('credentials', 'credentials.id', 'ai_providers.credential_id')
       .selectAll('ai_providers')
@@ -26,24 +26,8 @@ export class AiRepository {
       .orderBy('ai_providers.id')
       .execute();
   }
-  async routes(): Promise<AiRoutesDto> {
-    const row = await this.database.db
-      .selectFrom('system_settings')
-      .select('value_json')
-      .where('key', '=', 'ai:model-routes')
-      .executeTakeFirst();
-    return row ? JSON.parse(row.value_json) : {};
-  }
-  async saveRoutes(routes: AiRoutesDto) {
-    const values = { value_json: JSON.stringify(routes), updated_at: Date.now() };
-    await this.database.db
-      .insertInto('system_settings')
-      .values({ key: 'ai:model-routes', ...values })
-      .onConflict((c) => c.column('key').doUpdateSet(values))
-      .execute();
-  }
-  async provider(id: string) {
-    const row = await this.database.db
+  async provider(id: string, db = this.database.db) {
+    const row = await db
       .selectFrom('ai_providers')
       .selectAll()
       .where('id', '=', id)
@@ -51,14 +35,20 @@ export class AiRepository {
     if (!row) throw new NotFoundException('AI Provider 不存在');
     return row;
   }
-  createProvider(row: Insertable<AiProvidersTable>) {
-    return this.database.db.insertInto('ai_providers').values(row).execute();
+  activeProvider(db = this.database.db) {
+    return db.selectFrom('ai_providers').selectAll().where('enabled', '=', 1).executeTakeFirst();
   }
-  updateProvider(id: string, row: Partial<Insertable<AiProvidersTable>>) {
-    return this.database.db.updateTable('ai_providers').set(row).where('id', '=', id).execute();
-  }
-  deleteProvider(id: string) {
-    return this.database.db.deleteFrom('ai_providers').where('id', '=', id).execute();
+  providerChange<T>(write: (tx: Transaction<Database>) => Promise<T>) {
+    return this.database.db.transaction().execute(async (tx) => {
+      // Take a write lock even when there is no active provider yet.
+      const now = Date.now();
+      await tx
+        .insertInto('system_settings')
+        .values({ key: 'ai:provider-selection-lock', value_json: '{}', updated_at: now })
+        .onConflict((conflict) => conflict.column('key').doUpdateSet({ updated_at: now }))
+        .execute();
+      return write(tx);
+    });
   }
   async policies(db = this.database.db) {
     return db.selectFrom('ai_permission_policies').selectAll().execute();

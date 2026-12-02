@@ -149,13 +149,7 @@ export class AiService {
       scopedProjectId,
       user,
     );
-    const purpose =
-      context?.input.kind === 'TASK'
-        ? 'diagnosis'
-        : context?.input.kind === 'REPOSITORY'
-          ? 'repository'
-          : 'chat';
-    const connection = await this.providers.resolve(input.providerId, purpose);
+    const connection = await this.providers.resolve();
     const text = sanitizeAiText(input.message, [connection.apiKey]);
     if (!text.trim()) throw new BadRequestException('请输入消息');
     const conversation =

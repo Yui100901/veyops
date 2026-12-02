@@ -24,6 +24,8 @@ import {
   sanitizeAiText,
 } from '../infrastructure/ai-provider/openai-compatible.service';
 import { ProjectsService } from '../modules/projects/projects.service';
+import { ArtifactDefinitionsService } from '../modules/artifacts/artifact-definitions.service';
+import { EnvironmentSetsService } from '../modules/projects/environment-sets.service';
 import { RepositoryMetadataService } from '../modules/projects/repository-metadata.service';
 import { SystemSettingsService } from '../modules/system/system-settings.service';
 import { ServersService } from '../modules/servers/servers.service';
@@ -80,6 +82,8 @@ async function fixture() {
     audit,
     new RepositoryMetadataService(database, credentials),
     new SystemSettingsService(database, audit),
+    new ArtifactDefinitionsService(database, audit),
+    new EnvironmentSetsService(database, credentials, audit),
   );
   const wire = new OpenAiCompatibleService();
   const providers = new AiProvidersService(repository, credentials, wire, audit);
@@ -260,7 +264,7 @@ test('AI permits plain HTTP only for loopback or the exact configured private en
     else process.env.VEYOPS_AI_HTTP_ENDPOINTS = before;
   }
 });
-test('routes chat, repository analysis and failure diagnosis to configured providers and preserves explicit selection', async () => {
+test('one enabled Provider serves runtime requests while alternatives remain testable', async () => {
   const f = await fixture();
   const calls: string[] = [];
   const http = await upstream((body) => {
@@ -275,7 +279,6 @@ test('routes chat, repository analysis and failure diagnosis to configured provi
           model,
           baseUrl: http.url,
           apiKey: 'local-fixture-key',
-          enabled: true,
           timeoutSeconds: 8,
         },
         f.actor.id,
@@ -283,22 +286,36 @@ test('routes chat, repository analysis and failure diagnosis to configured provi
     }
     const first = await provider('general'),
       second = await provider('analysis');
-    await f.providers.setRoutes(
-      { chat: second.id, repository: first.id, diagnosis: second.id },
+    assert.equal(first.enabled, true);
+    assert.equal(second.enabled, false);
+    assert.equal((await f.providers.test(second.id, f.actor.id)).model, 'analysis');
+    await f.ai.chat({ message: 'test active provider' }, f.actor);
+    assert.deepEqual(calls, ['analysis', 'general']);
+    const incomplete = await f.providers.create(
+      { name: 'Incomplete', model: 'placeholder', baseUrl: http.url, timeoutSeconds: 60 },
       f.actor.id,
     );
-    await f.ai.chat({ message: 'test chat' }, f.actor);
-    await f.ai.chat({ message: 'explicit', providerId: first.id }, f.actor);
-    assert.deepEqual(calls, ['analysis', 'general']);
-    assert.equal((await f.providers.resolve(undefined, 'repository')).id, first.id);
-    assert.equal((await f.providers.resolve(undefined, 'diagnosis')).id, second.id);
-    await f.providers.update(second.id, { enabled: false }, f.actor.id);
-    await assert.rejects(f.ai.chat({ message: 'unavailable' }, f.actor), /禁用/);
-    await assert.rejects(f.providers.setRoutes({ repository: second.id }, f.actor.id), /启用/);
-    assert.equal((await f.providers.routes()).chat, second.id);
-    assert.equal(calls.length, 2);
-    await f.providers.setRoutes({}, f.actor.id);
+    assert.equal(incomplete.enabled, false);
+    await assert.rejects(
+      f.providers.update(incomplete.id, { enabled: true }, f.actor.id),
+      /API_KEY/,
+    );
     assert.equal((await f.providers.resolve()).id, first.id);
+    await f.providers.update(second.id, { enabled: true }, f.actor.id);
+    assert.equal((await f.providers.resolve()).id, second.id);
+    assert.deepEqual(
+      (await f.providers.list()).filter(({ enabled }) => enabled).map(({ id }) => id),
+      [second.id],
+    );
+    await f.ai.chat({ message: 'test active switch' }, f.actor);
+    await f.providers.update(second.id, { enabled: false }, f.actor.id);
+    await assert.rejects(f.ai.chat({ message: 'unavailable' }, f.actor), /启用/);
+    assert.equal((await provider('another-alternate')).enabled, false);
+    assert.deepEqual(calls, ['analysis', 'general', 'analysis']);
+    await Promise.all(
+      [first.id, second.id].map((id) => f.providers.update(id, { enabled: true }, f.actor.id)),
+    );
+    assert.equal((await f.providers.list()).filter(({ enabled }) => enabled).length, 1);
   } finally {
     await http.close();
     await f.close();
@@ -379,7 +396,7 @@ test('AI is optional; provider keys are encrypted and metadata never returns pla
       .selectAll()
       .executeTakeFirstOrThrow();
     assert.equal(stored.ciphertext.includes('sk-test'), false);
-    await assert.rejects(f.providers.resolve(provider.id), /禁用/);
+    await assert.rejects(f.providers.resolve(), /尚未配置并启用/);
     await f.providers.update(provider.id, { enabled: true }, f.actor.id);
     assert.equal((await f.providers.resolve()).model, 'custom-model');
     await f.providers.remove(provider.id, f.actor.id);

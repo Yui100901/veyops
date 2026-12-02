@@ -2473,6 +2473,52 @@ export const migrationProvider: MigrationProvider = {
           await db.schema.alterTable('tasks').dropColumn('deleted_at').execute();
         },
       } satisfies Migration,
+      '056_single_enabled_ai_provider': {
+        async up(db) {
+          const database = db as Kysely<Database>;
+          const providers = await database
+            .selectFrom('ai_providers as provider')
+            .leftJoin('credentials as credential', 'credential.id', 'provider.credential_id')
+            .select(['provider.id', 'credential.status', 'credential.type'])
+            .where('provider.enabled', '=', 1)
+            .orderBy('provider.created_at')
+            .orderBy('provider.id')
+            .execute();
+          if (providers.length > 1) {
+            const routing = await database
+              .selectFrom('system_settings')
+              .select('value_json')
+              .where('key', '=', 'ai:model-routes')
+              .executeTakeFirst();
+            let chatProvider: unknown;
+            try {
+              chatProvider = (JSON.parse(routing?.value_json ?? '{}') as { chat?: unknown } | null)
+                ?.chat;
+            } catch {
+              // An obsolete or malformed routing setting cannot choose the migrated provider.
+            }
+            const configured = providers.filter(
+              ({ status, type }) => status === 'ACTIVE' && type === 'API_KEY',
+            );
+            const selected = configured.find(({ id }) => id === chatProvider) ?? configured[0];
+            await database
+              .updateTable('ai_providers')
+              .set({ enabled: 0 })
+              .where('enabled', '=', 1)
+              .$if(Boolean(selected), (query) => query.where('id', '!=', selected!.id))
+              .execute();
+          }
+          await database
+            .deleteFrom('system_settings')
+            .where('key', '=', 'ai:model-routes')
+            .execute();
+          await sql`create unique index ai_providers_single_enabled
+            on ai_providers (enabled) where enabled = 1`.execute(db);
+        },
+        async down(db) {
+          await db.schema.dropIndex('ai_providers_single_enabled').execute();
+        },
+      } satisfies Migration,
     };
   },
 };

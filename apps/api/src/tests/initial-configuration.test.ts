@@ -126,7 +126,7 @@ async function fixture(withAdmin = true) {
         name: config.name,
         baseUrl: config.baseUrl.replace(/\/+$/, ''),
         model: config.model,
-        enabled: config.enabled,
+        enabled: config.enabled ?? !providers.length,
       };
       providers.push(row);
       return row;

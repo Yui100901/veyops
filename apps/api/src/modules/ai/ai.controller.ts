@@ -7,7 +7,6 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
-  Put,
   Req,
 } from '@nestjs/common';
 import { Roles } from '../auth/auth.decorators';
@@ -15,7 +14,6 @@ import { AuthRequest } from '../auth/auth.guard';
 import {
   AiChatDto,
   AiPolicyDto,
-  AiRoutesDto,
   AiRepositoryAnalysisDto,
   CreateAiProviderDto,
   UpdateAiProviderDto,
@@ -65,15 +63,6 @@ export class AiController {
   }
   @Get('policies') listPolicies() {
     return this.policy.list();
-  }
-  @Get('routing') routing() {
-    return this.providers.routes();
-  }
-  @Roles('ADMIN') @Put('routing') updateRouting(
-    @Body() input: AiRoutesDto,
-    @Req() req: AuthRequest,
-  ) {
-    return this.providers.setRoutes(input, req.user.id);
   }
   @Roles('ADMIN') @Patch('policies') updatePolicy(
     @Body() input: AiPolicyDto,

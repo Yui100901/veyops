@@ -1,9 +1,11 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import type { Kysely, Selectable, Transaction } from 'kysely';
+import type { AiProvidersTable, Database } from '../../core/database/schema';
 import { CredentialsService } from '../credentials/credentials.service';
 import { AuditService } from '../audit/audit.service';
 import { AiRepository } from './ai.repository';
-import { AiRoutesDto, CreateAiProviderDto, UpdateAiProviderDto } from './ai.dto';
+import type { CreateAiProviderDto, UpdateAiProviderDto } from './ai.dto';
 import {
   completionUrl,
   OpenAiCompatibleService,
@@ -17,8 +19,8 @@ export class AiProvidersService {
     private readonly wire: OpenAiCompatibleService,
     private readonly audit: AuditService,
   ) {}
-  async list() {
-    return (await this.repository.providers()).map((p) => ({
+  async list(db?: Kysely<Database>) {
+    return (await this.repository.providers(db)).map((p) => ({
       id: p.id,
       name: p.name,
       baseUrl: p.base_url,
@@ -32,24 +34,37 @@ export class AiProvidersService {
   }
   async create(input: CreateAiProviderDto, userId: string) {
     completionUrl(input.baseUrl);
-    const credentialId = await this.credential(input, userId);
-    const id = randomUUID();
-    await this.repository.createProvider({
-      id,
-      name: input.name,
-      base_url: input.baseUrl.replace(/\/+$/, ''),
-      model: input.model,
-      credential_id: credentialId,
-      timeout_seconds: input.timeoutSeconds ?? 60,
-      enabled: input.enabled === false ? 0 : 1,
-      created_at: Date.now(),
+    return this.repository.providerChange(async (tx) => {
+      const credentialId = await this.credential(input, userId, tx);
+      const enabled =
+        input.enabled ??
+        (Boolean(credentialId) &&
+          !(await this.repository.providers(tx)).some(
+            (provider) => provider.enabled === 1 || provider.credential_status === 'ACTIVE',
+          ));
+      const id = randomUUID();
+      if (enabled) await this.activate(tx, id, credentialId);
+      await tx
+        .insertInto('ai_providers')
+        .values({
+          id,
+          name: input.name,
+          base_url: input.baseUrl.replace(/\/+$/, ''),
+          model: input.model,
+          credential_id: credentialId,
+          timeout_seconds: input.timeoutSeconds ?? 60,
+          enabled: enabled ? 1 : 0,
+          created_at: Date.now(),
+        })
+        .execute();
+      await this.audit.record(userId, 'ai.provider.create', 'ai_provider', id, { enabled }, tx);
+      return (await this.list(tx)).find((p) => p.id === id)!;
     });
-    await this.audit.record(userId, 'ai.provider.create', 'ai_provider', id);
-    return (await this.list()).find((p) => p.id === id)!;
   }
   private async credential(
     input: { apiKey?: string; credentialId?: string; name?: string },
     userId: string,
+    tx: Transaction<Database>,
   ) {
     if (input.apiKey && input.credentialId)
       throw new BadRequestException('API Key 与凭据引用只能选择一种');
@@ -62,67 +77,82 @@ export class AiProvidersService {
             secret: { apiKey: input.apiKey },
           },
           userId,
+          tx,
         )
       ).id;
-    if (input.credentialId) {
-      const meta = (await this.credentials.list()).find(
-        (c) => c.id === input.credentialId && c.type === 'API_KEY' && c.status === 'ACTIVE',
-      );
-      if (!meta) throw new BadRequestException('请选择启用的 API_KEY 凭据');
-      return input.credentialId;
-    }
-    return null;
+    if (!input.credentialId) return null;
+    await this.requireCredential(tx, input.credentialId);
+    return input.credentialId;
   }
+
+  private async requireCredential(tx: Transaction<Database>, id: string | null) {
+    const credential =
+      id &&
+      (await this.credentials.list(tx)).find(
+        (item) => item.id === id && item.type === 'API_KEY' && item.status === 'ACTIVE',
+      );
+    if (!credential) throw new BadRequestException('请选择启用的 API_KEY 凭据');
+  }
+
+  private async activate(tx: Transaction<Database>, id: string, credentialId: string | null) {
+    await this.requireCredential(tx, credentialId);
+    await tx
+      .updateTable('ai_providers')
+      .set({ enabled: 0 })
+      .where('enabled', '=', 1)
+      .where('id', '!=', id)
+      .execute();
+  }
+
   async update(id: string, input: UpdateAiProviderDto, userId: string) {
-    const row = await this.repository.provider(id);
     if (input.baseUrl) completionUrl(input.baseUrl);
-    const changedCredential =
-      input.apiKey || input.credentialId ? await this.credential(input, userId) : row.credential_id;
-    await this.repository.updateProvider(id, {
-      name: input.name,
-      base_url: input.baseUrl?.replace(/\/+$/, ''),
-      model: input.model,
-      credential_id: changedCredential,
-      timeout_seconds: input.timeoutSeconds,
-      enabled: input.enabled === undefined ? undefined : input.enabled ? 1 : 0,
+    return this.repository.providerChange(async (tx) => {
+      const row = await this.repository.provider(id, tx);
+      const credentialId =
+        input.apiKey || input.credentialId
+          ? await this.credential(input, userId, tx)
+          : row.credential_id;
+      if (input.enabled) await this.activate(tx, id, credentialId);
+      await tx
+        .updateTable('ai_providers')
+        .set({
+          name: input.name,
+          base_url: input.baseUrl?.replace(/\/+$/, ''),
+          model: input.model,
+          credential_id: credentialId,
+          timeout_seconds: input.timeoutSeconds,
+          enabled: input.enabled === undefined ? undefined : input.enabled ? 1 : 0,
+        })
+        .where('id', '=', id)
+        .execute();
+      await this.audit.record(
+        userId,
+        'ai.provider.update',
+        'ai_provider',
+        id,
+        { enabled: input.enabled },
+        tx,
+      );
+      return (await this.list(tx)).find((p) => p.id === id)!;
     });
-    await this.audit.record(userId, 'ai.provider.update', 'ai_provider', id);
-    return (await this.list()).find((p) => p.id === id)!;
   }
   async remove(id: string, userId: string) {
-    await this.repository.provider(id);
-    await this.repository.deleteProvider(id);
-    await this.audit.record(userId, 'ai.provider.delete', 'ai_provider', id);
-    return { success: true };
+    return this.repository.providerChange(async (tx) => {
+      await this.repository.provider(id, tx);
+      await tx.deleteFrom('ai_providers').where('id', '=', id).execute();
+      await this.audit.record(userId, 'ai.provider.delete', 'ai_provider', id, {}, tx);
+      return { success: true };
+    });
   }
-  routes() {
-    return this.repository.routes();
-  }
-  async setRoutes(input: AiRoutesDto, userId: string) {
-    const routes: AiRoutesDto = {};
-    const providers = await this.repository.providers();
-    for (const purpose of ['chat', 'repository', 'diagnosis'] as const) {
-      const id = input[purpose];
-      if (!id) continue;
-      if (!providers.some((p) => p.id === id && p.enabled && p.credential_status === 'ACTIVE'))
-        throw new BadRequestException('模型路由必须选择启用且已配置凭据的连接');
-      routes[purpose] = id;
-    }
-    await this.repository.saveRoutes(routes);
-    await this.audit.record(userId, 'ai.routing.update', 'ai_routing', 'system', { ...routes });
-    return routes;
-  }
-  async resolve(id?: string, purpose: keyof AiRoutesDto = 'chat') {
-    const route = !id ? (await this.routes())[purpose] : undefined;
-    if (route) id = route;
-    const provider = id
-      ? await this.repository.provider(id)
-      : (await this.repository.providers()).find(
-          (p) => p.enabled === 1 && p.credential_status === 'ACTIVE',
-        );
+
+  async resolve() {
+    const provider = await this.repository.activeProvider();
     if (!provider)
-      throw new BadRequestException('尚未配置 AI Provider。AI 为可选功能，可在系统设置中添加');
-    if (!provider.enabled) throw new BadRequestException('所选 AI Provider 已禁用');
+      throw new BadRequestException('尚未配置并启用 AI Provider，请在系统设置中启用一个连接');
+    return this.connection(provider);
+  }
+
+  private async connection(provider: Selectable<AiProvidersTable>) {
     if (!provider.credential_id) throw new BadRequestException('所选 AI Provider 尚未配置 API Key');
     const secret = await this.credentials.decrypt(provider.credential_id);
     if (!secret.apiKey) throw new BadRequestException('AI Provider 凭据不包含 API Key');
@@ -135,7 +165,7 @@ export class AiProvidersService {
     };
   }
   async test(id: string, userId: string) {
-    const c = await this.resolve(id);
+    const c = await this.connection(await this.repository.provider(id));
     const result = await this.wire.complete(c, [{ role: 'user', content: 'Reply with OK only.' }]);
     if (!result.content) throw new NotFoundException('模型未返回文本，请检查模型配置');
     await this.audit.record(userId, 'ai.provider.test', 'ai_provider', id);

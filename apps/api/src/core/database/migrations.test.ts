@@ -422,6 +422,42 @@ async function verifyUpgrade(db: Kysely<Database>, migrator: Migrator) {
     position: 0,
   };
   await db.insertInto('service_addresses').values(address).execute();
+  await db
+    .insertInto('credentials')
+    .values({
+      id: 'ai-key',
+      name: 'AI fixture',
+      type: 'API_KEY',
+      ciphertext: 'fixture',
+      nonce: 'fixture',
+      auth_tag: 'fixture',
+      created_by: 'existing-user',
+      created_at: now,
+      updated_at: now,
+    })
+    .execute();
+  await db
+    .insertInto('ai_providers')
+    .values(
+      ['earlier-provider', 'chat-provider', 'unconfigured-provider'].map((id, index) => ({
+        id,
+        name: id,
+        base_url: 'https://example.test/v1',
+        model: 'demo',
+        credential_id: index < 2 ? 'ai-key' : null,
+        created_at: now + index,
+        enabled: 1,
+      })),
+    )
+    .execute();
+  await db
+    .insertInto('system_settings')
+    .values({
+      key: 'ai:model-routes',
+      value_json: JSON.stringify({ chat: 'chat-provider' }),
+      updated_at: now,
+    })
+    .execute();
   const cleanup = await migrator.migrateToLatest();
   assert.ifError(cleanup.error);
   assert.ok(
@@ -440,6 +476,30 @@ async function verifyUpgrade(db: Kysely<Database>, migrator: Migrator) {
     { ...address, binding_server_id: null, binding_json: null },
   ]);
   assert.deepEqual(await db.selectFrom('services').select('id').execute(), [{ id: 'service' }]);
+  assert.deepEqual(
+    await db.selectFrom('ai_providers').select(['id', 'enabled']).orderBy('created_at').execute(),
+    [
+      { id: 'earlier-provider', enabled: 0 },
+      { id: 'chat-provider', enabled: 1 },
+      { id: 'unconfigured-provider', enabled: 0 },
+    ],
+  );
+  assert.equal(
+    await db
+      .selectFrom('system_settings')
+      .select('key')
+      .where('key', '=', 'ai:model-routes')
+      .executeTakeFirst(),
+    undefined,
+  );
+  await assert.rejects(
+    db
+      .updateTable('ai_providers')
+      .set({ enabled: 1 })
+      .where('id', '=', 'earlier-provider')
+      .execute(),
+    /unique|duplicate/i,
+  );
   assert.deepEqual(
     await db.selectFrom('execution_flow_runs').select('id').orderBy('id').execute(),
     [{ id: 'nested-run' }, { id: 'run-published' }],
