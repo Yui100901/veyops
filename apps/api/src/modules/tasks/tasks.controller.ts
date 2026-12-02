@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   Headers,
   MessageEvent,
@@ -36,6 +37,12 @@ export class TasksController {
   }
   @Get(':id') get(@Param('id') id: string) {
     return this.tasks.get(id);
+  }
+  @Delete(':id') @Roles('ADMIN', 'OPERATOR') remove(
+    @Param('id') id: string,
+    @Req() req: { user: CurrentUser },
+  ) {
+    return this.tasks.remove(id, req.user);
   }
   @Get(':id/command-reuse') @Roles('ADMIN', 'OPERATOR') reuseCommand(
     @Param('id') id: string,

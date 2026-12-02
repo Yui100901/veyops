@@ -178,13 +178,17 @@ async function verifySchedules(databaseUrl?: string) {
       target: { serverIds: [], groupIds: [group.id] },
       parameters: { MESSAGE: 'first version' },
       requireConfirmation: false,
-      maxParallel: 2,
+      maxParallel: 100,
       failurePolicy: 'STOP',
       timeoutSeconds: 37,
     };
     await api
       .post(base + root + '/preview')
       .send({ ...body, kind: 'COMMAND_TEMPLATE' })
+      .expect(400);
+    await api
+      .post(base + root + '/preview')
+      .send({ ...body, maxParallel: 101 })
       .expect(400);
     const save = async (data: object, session = api) => {
       const preview = await create(root + '/preview', data, session);
@@ -225,7 +229,7 @@ async function verifySchedules(databaseUrl?: string) {
     );
     assert.equal(task.targets[0].id, serverA.id);
     assert.match(task.steps[0].command, /first version/);
-    assert.equal(task.maxParallel, 2);
+    assert.equal(task.maxParallel, 100);
     assert.equal(task.timeout, 37);
     assert.equal(persisted.created_by, user.id);
     await schedule.tick(interval.nextRunAt + 10_000);

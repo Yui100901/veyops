@@ -52,7 +52,13 @@ type RunSnapshot = {
   steps?: string[];
 };
 type PreparedAction = Awaited<ReturnType<OperationPlansService['prepareRun']>>;
-type ScheduledGraphRun = { id: string; projectId: string; serverId: string | null; status: string };
+type ScheduledGraphRun = {
+  id: string;
+  projectId: string;
+  serverId: string | null;
+  status: string;
+  deletedAt: number | null;
+};
 const activeGraphStates = ['QUEUED', 'RUNNING', 'WAITING', 'CANCEL_REQUESTED', 'WAITING_APPROVAL'];
 
 function graphRunStatus(runs: ScheduledGraphRun[]) {
@@ -215,6 +221,7 @@ export class OperationSchedulesService {
       .select([
         'tasks.status as task_status',
         'tasks.error_summary as task_error',
+        'tasks.deleted_at as task_deleted_at',
         'owner.username as owner_name',
       ])
       .where('run.schedule_id', '=', id)
@@ -244,8 +251,10 @@ export class OperationSchedulesService {
       scheduledAt: row.scheduled_at,
       triggeredAt: row.triggered_at,
       status: graphRunStatus(graphRuns) ?? row.task_status ?? row.status,
-      taskId: row.task_id,
-      graphRuns,
+      taskId: row.task_deleted_at === null ? row.task_id : null,
+      graphRuns: graphRuns
+        .filter(({ deletedAt }) => deletedAt === null)
+        .map(({ id, projectId, serverId, status }) => ({ id, projectId, serverId, status })),
       reason: row.task_error ?? row.reason,
       confirmationExpiresAt: row.confirmation_expires_at,
       missedUntil: row.missed_until,
@@ -263,6 +272,7 @@ export class OperationSchedulesService {
         'project_id as projectId',
         'execution_server_id as serverId',
         'status',
+        'deleted_at as deletedAt',
       ])
       .where('operation_schedule_run_id', 'in', occurrenceIds)
       .orderBy('created_at')

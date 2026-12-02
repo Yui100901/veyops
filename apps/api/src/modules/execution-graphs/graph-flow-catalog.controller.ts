@@ -62,6 +62,7 @@ export class GraphFlowCatalogController {
             )
             .where('run.project_id', 'in', ids)
             .where('run.parent_run_id', 'is', null)
+            .where('run.deleted_at', 'is', null)
             .where('source.operation_plan_version_id', 'is', null)
             .select(['run.project_id', 'run.flow_id', 'run.id', 'run.status', 'run.created_at'])
             .select(

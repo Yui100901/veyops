@@ -339,7 +339,6 @@ export class AiToolsService {
         name,
         confirmed: true,
         strategy: 'PARALLEL',
-        maxParallel: 3,
         failurePolicy: 'CONTINUE',
         timeout: 300,
       });

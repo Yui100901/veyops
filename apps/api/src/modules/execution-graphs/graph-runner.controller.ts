@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseUUIDPipe,
@@ -136,6 +137,16 @@ export class GraphRunnerController {
   @Get('runs/:runId')
   get(@Param('id', ParseUUIDPipe) projectId: string, @Param('runId', ParseUUIDPipe) runId: string) {
     return this.runner.get(projectId, runId);
+  }
+
+  @Delete('runs/:runId')
+  @Roles('ADMIN', 'OPERATOR')
+  remove(
+    @Param('id', ParseUUIDPipe) projectId: string,
+    @Param('runId', ParseUUIDPipe) runId: string,
+    @Req() req: AuthRequest,
+  ) {
+    return this.runner.remove(projectId, runId, req.user);
   }
 
   @Get('runs/:runId/nodes/:nodeId/logs')

@@ -329,6 +329,7 @@ export interface TasksTable {
   log_file_key: Generated<string | null>;
   log_size_bytes: Generated<number>;
   error_summary: Generated<string | null>;
+  deleted_at: Generated<number | null>;
   created_at: number;
   updated_at: number;
   name: Generated<string>;
@@ -851,6 +852,7 @@ export interface Database {
     execution_server_id: Generated<string | null>;
     execution_admitted_at: Generated<number | null>;
     status: string;
+    deleted_at: Generated<number | null>;
     created_at: number;
     finished_at: Generated<number | null>;
     parent_run_id: Generated<string | null>;

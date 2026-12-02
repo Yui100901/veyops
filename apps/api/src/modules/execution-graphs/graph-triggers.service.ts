@@ -624,7 +624,9 @@ export class GraphTriggersService implements OnModuleInit {
       .selectFrom('execution_graph_trigger_events as event')
       .leftJoin('execution_graph_trigger_events as canonical', 'canonical.id', 'event.duplicate_of')
       .leftJoin('execution_flow_runs as run', (join) =>
-        join.on((eb) => eb('run.id', '=', eb.fn.coalesce('event.run_id', 'canonical.run_id'))),
+        join
+          .on((eb) => eb('run.id', '=', eb.fn.coalesce('event.run_id', 'canonical.run_id')))
+          .on('run.deleted_at', 'is', null),
       )
       .selectAll('event')
       .select(['run.status as runStatus', 'run.id as effectiveRunId'])
@@ -647,6 +649,7 @@ export class GraphTriggersService implements OnModuleInit {
           'server.name as serverName',
         ])
         .where('link.event_id', 'in', [...new Set(rows.map((row) => row.duplicate_of ?? row.id))])
+        .where('run.deleted_at', 'is', null)
         .orderBy('server.name')
         .orderBy('run.id')
         .execute();

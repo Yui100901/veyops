@@ -21,12 +21,10 @@ export interface SystemRuntimeDefaults {
   defaultOperationFailurePolicy: 'CONTINUE' | 'STOP';
   defaultOperationTimeoutSeconds: number;
   maxConcurrentFlowsPerServer: number;
-  logRetentionDays: number;
   targetWorkspaceRoot: string;
 }
 export type ProjectExecutionOverrides = {
-  [Key in 'defaultMaxParallelTargets' | 'logRetentionDays' | 'targetWorkspaceRoot']?:
-    SystemRuntimeDefaults[Key] | null;
+  [Key in 'defaultMaxParallelTargets' | 'targetWorkspaceRoot']?: SystemRuntimeDefaults[Key] | null;
 };
 export interface ProjectExecutionSettings {
   system: SystemRuntimeDefaults;
@@ -278,6 +276,7 @@ export interface Task {
   interactive?: boolean;
   id: string;
   canReuseCommand?: boolean;
+  canDelete?: boolean;
   flowRunId?: string;
   flowNodeId?: string;
   createdBy?: string | null;

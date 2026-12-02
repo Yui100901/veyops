@@ -1,4 +1,8 @@
-import { useExecutionDefaults } from '../projects/settings/useExecutionDefaults';
+import {
+  defaultBatchParallelTargets,
+  maxBatchParallelTargets,
+  useExecutionDefaults,
+} from '../projects/settings/useExecutionDefaults';
 import { useState } from 'react';
 import { Server as ServerIcon } from 'lucide-react';
 import { Field, Status } from '../../components';
@@ -134,9 +138,11 @@ export function BatchStrategy({
         <input
           type="number"
           min={1}
-          max={10}
+          max={maxBatchParallelTargets}
           value={options.strategy === 'SEQUENTIAL' ? 1 : (options.maxParallel ?? '')}
-          placeholder={String(defaults.data?.defaultMaxParallelTargets ?? '')}
+          placeholder={String(
+            defaults.data?.defaultMaxParallelTargets ?? defaultBatchParallelTargets,
+          )}
           disabled={disabled || options.strategy === 'SEQUENTIAL'}
           onChange={(event) =>
             onChange({

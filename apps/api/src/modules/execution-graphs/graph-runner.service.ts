@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   HttpException,
   Injectable,
   Logger,
@@ -16,6 +17,7 @@ import type { Database } from '../../core/database/schema';
 import { ExecutionPlanIssueError, type ExecutionPlanIssue } from '../../core/execution-plan-issue';
 import type { ExecutionVariables } from '../../infrastructure/execution-variables';
 import { AuditService } from '../audit/audit.service';
+import type { CurrentUser } from '../auth/auth.decorators';
 import { lockAvailableArtifacts } from '../artifacts/artifact-availability';
 import { artifactSourceRef } from '../artifacts/artifact-sources';
 import { archivedComposeTemplate, deploymentFingerprint } from '../artifacts/artifacts.service';
@@ -3316,6 +3318,7 @@ export class GraphRunnerService implements OnModuleInit {
       Run,
       | 'created_at'
       | 'finished_at'
+      | 'deleted_at'
       | 'status'
       | 'task_id'
       | 'trigger_type'
@@ -5520,6 +5523,7 @@ export class GraphRunnerService implements OnModuleInit {
         .select(['id', 'status', 'parent_run_id'])
         .where('id', '=', id)
         .where('project_id', '=', projectId)
+        .where('deleted_at', 'is', null)
         .executeTakeFirst();
       if (!target) throw new NotFoundException('执行记录不存在');
       if (isNodeTerminal(target.status)) throw new ConflictException('执行流已经结束');
@@ -5561,6 +5565,7 @@ export class GraphRunnerService implements OnModuleInit {
         .set((eb) => ({ status: eb.ref('status') }))
         .where('id', '=', runId)
         .where('project_id', '=', projectId)
+        .where('deleted_at', 'is', null)
         .returningAll()
         .executeTakeFirst();
       if (!run) throw new NotFoundException('执行记录不存在');
@@ -5639,6 +5644,82 @@ export class GraphRunnerService implements OnModuleInit {
     return this.get(projectId, runId);
   }
 
+  async remove(projectId: string, id: string, user: CurrentUser) {
+    const taskIds = await this.database.db.transaction().execute(async (tx) => {
+      await lockProjectGraph(tx);
+      const run = await tx
+        .selectFrom('execution_flow_runs')
+        .select(['id', 'task_id', 'status', 'created_by', 'parent_run_id'])
+        .where('id', '=', id)
+        .where('project_id', '=', projectId)
+        .where('deleted_at', 'is', null)
+        .executeTakeFirst();
+      if (!run) throw new NotFoundException('执行记录不存在');
+      if (user.role !== 'ADMIN' && run.created_by !== user.id)
+        throw new ForbiddenException('仅执行者和管理员可以删除运行记录');
+      if (run.parent_run_id) throw new ConflictException('请在主执行流中删除子执行流记录');
+
+      const runs: (typeof run)[] = [];
+      let batch = [run];
+      while (batch.length) {
+        if (batch.some(({ status }) => !isNodeTerminal(status)))
+          throw new ConflictException('执行流结束后才可以删除');
+        runs.push(...batch);
+        batch = await tx
+          .selectFrom('execution_flow_runs')
+          .select(['id', 'task_id', 'status', 'created_by', 'parent_run_id'])
+          .where(
+            'parent_run_id',
+            'in',
+            batch.map(({ id }) => id),
+          )
+          .execute();
+      }
+      const runIds = runs.map(({ id }) => id);
+      const nodes = await tx
+        .selectFrom('execution_node_runs')
+        .select(['task_id', 'evidence_json'])
+        .where('run_id', 'in', runIds)
+        .execute();
+      const related = [
+        ...new Set([
+          ...runs.map(({ task_id }) => task_id),
+          ...nodes.flatMap(({ task_id, evidence_json }) => [
+            task_id,
+            (JSON.parse(evidence_json ?? '{}') as NodeEvidence).snapshotTaskId,
+          ]),
+        ]),
+      ].filter((taskId): taskId is string => Boolean(taskId));
+      const now = Date.now();
+      if (related.length) {
+        const updated = await tx
+          .updateTable('tasks')
+          .set({ deleted_at: now, updated_at: now })
+          .where('id', 'in', related)
+          .where('status', 'in', terminalTaskStatuses)
+          .where('lease_owner', 'is', null)
+          .returning('id')
+          .execute();
+        if (updated.length !== related.length)
+          throw new ConflictException('执行流仍有关联任务正在处理，请稍后再删除');
+      }
+      await tx
+        .updateTable('execution_node_runs')
+        .set({ log: '' })
+        .where('run_id', 'in', runIds)
+        .execute();
+      await tx
+        .updateTable('execution_flow_runs')
+        .set({ deleted_at: now })
+        .where('id', 'in', runIds)
+        .execute();
+      await this.audit.record(user.id, 'execution-flow.delete', 'flow-run', id, { projectId }, tx);
+      return related;
+    });
+    await this.tasks?.cleanupDeletedLogs(taskIds);
+    return { id };
+  }
+
   private runs(projectId: string) {
     return this.database.db
       .selectFrom('execution_flow_runs as r')
@@ -5657,7 +5738,8 @@ export class GraphRunnerService implements OnModuleInit {
         'r.parent_run_id as parentRunId',
         'r.trigger_type as triggerType',
       ])
-      .where('r.project_id', '=', projectId);
+      .where('r.project_id', '=', projectId)
+      .where('r.deleted_at', 'is', null);
   }
 
   async list(projectId: string, before?: string) {
@@ -5713,6 +5795,7 @@ export class GraphRunnerService implements OnModuleInit {
       ])
       .where('run.project_id', '=', projectId)
       .where('run.id', '=', runId)
+      .where('run.deleted_at', 'is', null)
       .where('node.node_id', '=', nodeId)
       .executeTakeFirst();
     if (!row) throw new NotFoundException('执行节点不存在');

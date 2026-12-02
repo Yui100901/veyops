@@ -411,28 +411,39 @@ async function checkApi(databaseUrl?: string) {
       .send({ username: 'viewer', password: newPassword })
       .expect(201);
     await viewer.get('/api/v1/servers').expect(200);
+    // Existing installations can have an age-based log setting in storage.
+    await db
+      .insertInto('system_settings')
+      .values({
+        key: 'system:execution-defaults',
+        value_json: JSON.stringify({ logRetentionDays: 7 }),
+        updated_at: Date.now(),
+      })
+      .execute();
     const initialSettings = await viewer.get('/api/v1/system').expect(200);
     assert.equal(initialSettings.body.data.defaultBuildLocation, 'TARGET');
-    assert.equal(initialSettings.body.data.defaultMaxParallelTargets, 3);
+    assert.equal(initialSettings.body.data.defaultMaxParallelTargets, 10);
     assert.equal(initialSettings.body.data.defaultOperationFailurePolicy, 'CONTINUE');
     assert.equal(initialSettings.body.data.defaultOperationTimeoutSeconds, 300);
     assert.equal(initialSettings.body.data.maxConcurrentFlowsPerServer, 10);
-    assert.equal(initialSettings.body.data.logRetentionDays, 0);
-    await viewer.patch('/api/v1/system').send({ logRetentionDays: 7 }).expect(403);
-    await api.patch('/api/v1/system').send({ defaultMaxParallelTargets: 11 }).expect(400);
+    assert.equal(initialSettings.body.data.logRetentionDays, undefined);
+    await viewer.patch('/api/v1/system').send({ defaultMaxParallelTargets: 20 }).expect(403);
+    await api.patch('/api/v1/system').send({ defaultMaxParallelTargets: 101 }).expect(400);
     await api.patch('/api/v1/system').send({ maxConcurrentFlowsPerServer: 0 }).expect(400);
-    await api.patch('/api/v1/system').send({ defaultOperationFailurePolicy: 'UNKNOWN' }).expect(400);
+    await api
+      .patch('/api/v1/system')
+      .send({ defaultOperationFailurePolicy: 'UNKNOWN' })
+      .expect(400);
     await api.patch('/api/v1/system').send({ defaultOperationTimeoutSeconds: 0 }).expect(400);
-    await api.patch('/api/v1/system').send({ logRetentionDays: null }).expect(400);
+    await api.patch('/api/v1/system').send({ logRetentionDays: 7 }).expect(400);
     await api.patch('/api/v1/system').send({ defaultBuildLocation: 'OTHER' }).expect(400);
     await Promise.all([
       api.patch('/api/v1/system').send({ defaultBuildLocation: 'MANAGER' }).expect(200),
       api
         .patch('/api/v1/system')
         .send({
-          defaultMaxParallelTargets: 6,
+          defaultMaxParallelTargets: 100,
           maxConcurrentFlowsPerServer: 2,
-          logRetentionDays: 7,
           defaultOperationFailurePolicy: 'STOP',
           defaultOperationTimeoutSeconds: 73,
         })
@@ -440,12 +451,14 @@ async function checkApi(databaseUrl?: string) {
     ]);
     const savedSettings = await viewer.get('/api/v1/system').expect(200);
     assert.equal(savedSettings.body.data.defaultBuildLocation, 'MANAGER');
-    assert.equal(savedSettings.body.data.defaultMaxParallelTargets, 6);
+    assert.equal(savedSettings.body.data.defaultMaxParallelTargets, 100);
     assert.equal(savedSettings.body.data.maxConcurrentFlowsPerServer, 2);
-    assert.equal(savedSettings.body.data.logRetentionDays, 7);
+    assert.equal(savedSettings.body.data.logRetentionDays, undefined);
     assert.equal(savedSettings.body.data.targetWorkspaceRoot, '~/.veyops/workspace');
     const executionPath = `/api/v1/projects/${projectId}/execution-settings`;
-    await viewer.patch(executionPath).send({ logRetentionDays: 4 }).expect(403);
+    await viewer.patch(executionPath).send({ defaultMaxParallelTargets: 20 }).expect(403);
+    await api.patch(executionPath).send({ logRetentionDays: 4 }).expect(400);
+    await api.patch(executionPath).send({ defaultMaxParallelTargets: 101 }).expect(400);
     await api.patch(executionPath).send({ maxConcurrentFlowsPerServer: 4 }).expect(400);
     await api.patch(executionPath).send({ defaultOperationTimeoutSeconds: 100 }).expect(400);
     const inherited = await viewer.get(executionPath).expect(200);
@@ -454,12 +467,9 @@ async function checkApi(databaseUrl?: string) {
     await Promise.all([
       api
         .patch(executionPath)
-        .send({ targetWorkspaceRoot: '/srv/team builds', defaultMaxParallelTargets: 2 })
+        .send({ targetWorkspaceRoot: '/srv/team builds', defaultMaxParallelTargets: 80 })
         .expect(200),
-      api
-        .patch(executionPath)
-        .send({ defaultBuildLocation: 'TARGET', logRetentionDays: 0 })
-        .expect(200),
+      api.patch(executionPath).send({ defaultBuildLocation: 'TARGET' }).expect(200),
     ]);
     for (const path of ['/', '~/../outside', 'relative/path', '/srv/./jobs']) {
       await api.patch(executionPath).send({ targetWorkspaceRoot: path }).expect(400);
@@ -467,22 +477,20 @@ async function checkApi(databaseUrl?: string) {
     const overridden = (await viewer.get(executionPath).expect(200)).body.data;
     assert.deepEqual(overridden.effective, {
       targetWorkspaceRoot: '/srv/team builds',
-      defaultMaxParallelTargets: 2,
+      defaultMaxParallelTargets: 80,
       defaultOperationFailurePolicy: 'STOP',
       defaultOperationTimeoutSeconds: 73,
       maxConcurrentFlowsPerServer: 2,
       defaultBuildLocation: 'TARGET',
-      logRetentionDays: 0,
     });
     assert.equal(overridden.system.targetWorkspaceRoot, '~/.veyops/workspace');
     const partialReset = (
       await api.patch(executionPath).send({ targetWorkspaceRoot: null }).expect(200)
     ).body.data;
     assert.equal(partialReset.effective.targetWorkspaceRoot, '~/.veyops/workspace');
-    assert.equal(partialReset.effective.logRetentionDays, 0);
     const reset = await api
       .patch(executionPath)
-      .send({ logRetentionDays: null, defaultBuildLocation: null, defaultMaxParallelTargets: null })
+      .send({ defaultBuildLocation: null, defaultMaxParallelTargets: null })
       .expect(200);
     assert.deepEqual(reset.body.data.effective, reset.body.data.system);
 
@@ -490,7 +498,7 @@ async function checkApi(databaseUrl?: string) {
       .post('/api/v1/deployment-targets')
       .send({ name: 'System default target', serverIds: [serverId] })
       .expect(201);
-    assert.equal(targetWithDefaults.body.data.maxParallel, 6);
+    assert.equal(targetWithDefaults.body.data.maxParallel, 32);
     const commandWithDefaults = await api
       .post('/api/v1/commands/execute')
       .send({
@@ -506,7 +514,7 @@ async function checkApi(databaseUrl?: string) {
       .where('id', '=', commandWithDefaults.body.data.id)
       .executeTakeFirstOrThrow();
     const commandDefaults = JSON.parse(queuedCommand.payload_json);
-    assert.equal(commandDefaults.maxParallel, 6);
+    assert.equal(commandDefaults.maxParallel, 100);
     assert.equal(commandDefaults.failurePolicy, 'STOP');
     assert.equal(commandDefaults.timeout, 73);
 
@@ -549,7 +557,7 @@ async function checkApi(databaseUrl?: string) {
       .patch(`/api/v1/deployment-targets/${targetWithDefaults.body.data.id}`)
       .send({ name: 'System default target updated', serverIds: [serverId] })
       .expect(200);
-    assert.equal(retainedTarget.body.data.maxParallel, 6);
+    assert.equal(retainedTarget.body.data.maxParallel, 32);
     await viewer.post(retryUrl).send({ confirmed: true }).expect(403);
     await viewer
       .post('/api/v1/credentials')

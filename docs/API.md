@@ -43,7 +43,7 @@
 
 | 字段                                     | 所属配置与顺序                                                                                                                     |
 | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| 执行服务器、并发、工作区根目录、日志保留 | 开始节点固定服务器或在启动时选择。每台服务器独立运行整条流，构建与部署命令共用单机任务上限。工作区和日志采用生效的系统及项目设置。 |
+| 执行服务器、并发、工作区根目录、日志保留 | 开始节点固定服务器或在启动时选择。每台服务器独立运行整条流，构建与部署命令共用单机任务上限。工作区使用生效的系统及项目设置，日志随运行记录保留。 |
 | 代码与构建产物                           | 开始节点选择仓库、版本与输入产物，预览固定实际 SHA 和历史产物版本。结束节点选择要登记的产物定义。                                  |
 | 环境文件和变量                           | 简化执行流继承项目公共变量，再按开始节点的条目顺序加载项目变量集合、仓库文件或单个变量。同名键以后加载的条目为准。                 |
 | 部署命令与服务                           | 开始节点可关联项目服务。执行命令节点的脚本负责使用输入产物、启停服务与检查结果。                                                   |
@@ -70,7 +70,7 @@
 | GET / POST           | /projects/:id/environment-sets                                         | 查询或创建可由开始节点引用的项目变量集合                                                                                                    |
 | GET                  | /dashboard                                                             | 服务器、项目、服务和任务统计，最近部署、最近任务及失败任务                                                                                  |
 | GET                  | /audit                                                                 | 最近200条非敏感操作审计                                                                                                                     |
-| GET / PATCH          | /system                                                                | 查看版本、数据库和当前 API 进程的 Worker / 管理员更新执行默认值和日志保留期                                                                 |
+| GET / PATCH          | /system                                                                | 查看版本、数据库和当前 API 进程的 Worker / 管理员更新执行默认值                                                                 |
 
 凭据 `type` 包括 SSH_PASSWORD、SSH_KEY、GIT_TOKEN、GIT_PASSWORD、API_KEY、API_SECRET、DOCKER_REGISTRY、USERNAME_PASSWORD、CUSTOM_SECRET。SSH_PASSWORD 使用 `secret:{password}`；SSH_KEY 使用 `{privateKey,passphrase?}`；GIT_TOKEN 使用 `{token}`；API_KEY 使用 `{apiKey}`。GET 永不返回 secret、ciphertext、nonce、auth_tag。
 
@@ -179,6 +179,7 @@
 | `POST /publication-impact`                                          | 提交 `{expectedRevision}`，返回准备发布的版本，以及新增、修改、移除的执行流和相关触发规则。                                                                                                                                         |
 | `POST /flows/:flowId/run`                                           | 提交同样的版本和输入，附 `expectedConfigurationHash` 和 `idempotencyKey`。可原样传回 `planSections` 为 `expectedPlanSections`。配置变更返回 409，`error.changes` 给出失效字段或计划段落，重新预览后方可确认。相同确认可取回原运行。 |
 | `GET /runs`、`GET /runs/:runId`                                     | 查询运行、任务和结束节点的 `outputs`。节点详情含 `inputs`、`environment`、`output`、逐目标状态和可定位的 `issue`。                                                                                                                  |
+| `DELETE /runs/:runId`                                              | 管理员或发起运行的操作员删除已结束的主运行记录，子运行和关联的节点、任务及逐目标日志一并清理。保留产物、发布和审计所需的来源引用。 |
 | `GET /runs/:runId/nodes/:nodeId/logs?offset=0`                      | 从字节偏移读取该节点日志，返回来源、摘要、状态、时间和下一偏移。                                                                                                                                                                    |
 | `POST /runs/:runId/cancel`                                          | 取消运行及尚未完成的节点和子流。                                                                                                                                                                                                    |
 | `POST /runs/:runId/nodes/:nodeId/decision`                          | 管理员提交 `{decision:"APPROVE"\|"REJECT",expectedScopeHash?}`。源码审核与绑定发布的审批必须传回等待节点 `output.scopeHash`。响应保留实际范围、决定、操作者及时间。                                                                 |
@@ -267,11 +268,11 @@
 
 ## 系统运行设置
 
-`GET /system` 返回系统执行默认值。`PATCH /system` 接受 `{defaultBuildLocation?,targetWorkspaceRoot?,defaultMaxParallelTargets?,maxConcurrentFlowsPerServer?,defaultOperationFailurePolicy?,defaultOperationTimeoutSeconds?,logRetentionDays?}`。仅管理员可修改，省略字段保留原值。目标端工作目录默认 `~/.veyops/workspace`，可设为绝对路径或以 `~/` 开头的子目录。`maxConcurrentFlowsPerServer` 的范围为 1–10，默认 10。同一服务器上的执行流和运维命令共用该限额。`defaultMaxParallelTargets` 用于单批运维的目标并行数，默认 3。运维任务失败策略默认 `CONTINUE`，单目标超时默认 300 秒，可在 1–3600 秒内设置。
+`GET /system` 返回系统执行默认值。`PATCH /system` 接受 `{defaultBuildLocation?,targetWorkspaceRoot?,defaultMaxParallelTargets?,maxConcurrentFlowsPerServer?,defaultOperationFailurePolicy?,defaultOperationTimeoutSeconds?}`。仅管理员可修改，省略字段保留原值。目标端工作目录默认 `~/.veyops/workspace`，可设为绝对路径或以 `~/` 开头的子目录。`maxConcurrentFlowsPerServer` 的范围为 1–10，默认 10。同一服务器上的执行流和运维命令共用该限额。`defaultMaxParallelTargets` 用于单批运维命令的目标并行数，范围为 1–100，默认 10。运维任务失败策略默认 `CONTINUE`，单目标超时默认 300 秒，可在 1–3600 秒内设置。
 
 `GET /projects/:id/execution-settings` 返回 `{system,overrides,effective}`，分别为系统默认值、项目显式覆盖值和项目生效值。管理员可用 `PATCH` 修改同一路径，字段与系统设置一致。单项传 `null` 恢复继承，省略则保留原值。构建配置继承位置时，预览会解析项目当前的默认构建位置。目标端构建预览会返回 `targetWorkspaceRoot`，该值随运行快照保存。
 
-日志保留期为 0–3650 天，默认 0 表示长期保留。Worker 周期性清理已结束且超过所属项目保留期的任务日志，保留任务记录、子步骤、审计和产物。未关联项目的任务使用系统保留期。
+任务日志随记录保留。管理员或发起任务的操作员可用 `DELETE /tasks/:id` 删除已结束的独立任务及其日志。节点任务随所属执行流运行记录删除。清理未完成时由 Worker 重试。
 
 批量命令和运维方案只选一个项目，或只选该项目下的一个环境时，省略 `maxParallel` 会使用该项目的并发设置。混合选择、跨项目选择或直接选择服务器、分组时，省略并发数会使用系统设置。
 

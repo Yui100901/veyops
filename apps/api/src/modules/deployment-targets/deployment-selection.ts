@@ -12,6 +12,7 @@ import {
 } from 'class-validator';
 import type { Kysely, Transaction } from 'kysely';
 import type { Database } from '../../core/database/schema';
+import { maxOperationParallelTargets } from '../system/system-settings.service';
 
 export class DeploymentSelectionDto {
   @IsOptional() @IsUUID() targetId?: string;
@@ -28,7 +29,7 @@ export class DeploymentSelectionDto {
   @IsUUID(undefined, { each: true })
   groupIds?: string[];
   @IsOptional() @IsIn(['PARALLEL', 'SEQUENTIAL']) strategy?: 'PARALLEL' | 'SEQUENTIAL';
-  @IsOptional() @IsInt() @Min(1) @Max(10) maxParallel?: number;
+  @IsOptional() @IsInt() @Min(1) @Max(maxOperationParallelTargets) maxParallel?: number;
   @IsOptional() @IsIn(['CONTINUE', 'STOP']) failurePolicy?: 'CONTINUE' | 'STOP';
 }
 

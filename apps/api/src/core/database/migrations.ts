@@ -2457,6 +2457,22 @@ export const migrationProvider: MigrationProvider = {
             .execute();
         },
       } satisfies Migration,
+      '055_task_run_record_deletion': {
+        async up(db) {
+          await db.schema.alterTable('tasks').addColumn('deleted_at', 'bigint').execute();
+          await db.schema
+            .alterTable('execution_flow_runs')
+            .addColumn('deleted_at', 'bigint')
+            .execute();
+          await sql`create index tasks_deleted_log_cleanup on tasks (id)
+            where deleted_at is not null and log_file_key is not null`.execute(db);
+        },
+        async down(db) {
+          await db.schema.dropIndex('tasks_deleted_log_cleanup').execute();
+          await db.schema.alterTable('execution_flow_runs').dropColumn('deleted_at').execute();
+          await db.schema.alterTable('tasks').dropColumn('deleted_at').execute();
+        },
+      } satisfies Migration,
     };
   },
 };

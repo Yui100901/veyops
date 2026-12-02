@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import {
   activeTask,
+  api,
   formatTime,
   message,
   navigate,
@@ -21,6 +22,7 @@ import {
 } from '../../api';
 import {
   Confirm,
+  DeleteIconButton,
   Empty,
   ErrorBanner,
   Loading,
@@ -203,6 +205,7 @@ export function TaskPage({ id, user, search }: { id: string; user: User; search?
     if (selectedLogPresent) logMarker.current?.scrollIntoView({ block: 'nearest' });
   }, [selectedStepId, selectedLogPresent]);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [retryTarget, setRetryTarget] = useState<TaskTarget>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -229,6 +232,18 @@ export function TaskPage({ id, user, search }: { id: string; user: User; search?
         confirmed: true,
       });
       navigate(`/tasks/${task.id}`);
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function remove() {
+    setBusy(true);
+    setError('');
+    try {
+      await api(`/tasks/${id}`, { method: 'DELETE' });
+      navigate('/tasks');
     } catch (err) {
       setError(message(err));
     } finally {
@@ -358,6 +373,17 @@ export function TaskPage({ id, user, search }: { id: string; user: User; search?
                 取消任务
               </button>
             )}
+            {value.canDelete &&
+              (user.role === 'ADMIN' ||
+                (user.role === 'OPERATOR' && value.createdBy === user.id)) && (
+                <DeleteIconButton
+                  label="删除任务记录"
+                  onClick={() => {
+                    setError('');
+                    setConfirmDelete(true);
+                  }}
+                />
+              )}
           </>
         }
       />
@@ -667,6 +693,18 @@ export function TaskPage({ id, user, search }: { id: string; user: User; search?
           <ShieldCheck size={18} />
           <p>任务执行曾中断，远程操作可能已经生效。请先检查目标服务器，再决定是否重新提交命令。</p>
         </div>
+      )}
+      {confirmDelete && (
+        <Confirm
+          title="删除任务记录？"
+          description={`「${value.name}」的任务日志及各服务器的输出将一并删除。`}
+          label="确认删除"
+          destructive
+          busy={busy}
+          error={error}
+          onClose={() => !busy && setConfirmDelete(false)}
+          onConfirm={remove}
+        />
       )}
       {confirmCancel && (
         <Confirm

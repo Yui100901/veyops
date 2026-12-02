@@ -7,10 +7,10 @@ import { BatchTargetPicker, useBatchTargetResources } from './BatchTargets';
 import type { TargetPreview, TargetSelection } from './BatchTargets';
 import { resolveSelectedServerIds } from './CompactTargetPicker';
 import { TargetedOperationsAI } from './TargetedOperationsAI';
+import { useExecutionDefaults } from '../projects/settings/useExecutionDefaults';
 import './terminal-commands.css';
 
 const shellTimeout = 3600;
-const maxParallelSessions = 10;
 
 type Target = Pick<Server, 'id' | 'name' | 'host'>;
 type Prompt = { input: string; masked: boolean };
@@ -185,6 +185,8 @@ function TerminalPane({
 export function TerminalCommands({ user }: { user: User }) {
   const canRun = user.role !== 'VIEWER';
   const resources = useBatchTargetResources();
+  const defaults = useExecutionDefaults();
+  const maxParallelSessions = defaults.data?.defaultMaxParallelTargets;
   const [selection, setSelection] = useState<TargetSelection>({});
   const [session, setSession] = useState<Session>();
   const [initial, setInitial] = useState<InitialInput>();
@@ -389,7 +391,7 @@ export function TerminalCommands({ user }: { user: User }) {
               </button>
             )}
           </div>
-          {displayed.length > maxParallelSessions && (
+          {maxParallelSessions !== undefined && displayed.length > maxParallelSessions && (
             <p className="field-note">
               超过 {maxParallelSessions} 台时，其余会话在本批有空位后启动。
             </p>

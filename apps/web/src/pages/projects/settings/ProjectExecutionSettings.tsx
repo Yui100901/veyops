@@ -7,15 +7,14 @@ import type {
   SystemRuntimeDefaults,
   User,
 } from '../../../models';
+import { defaultBatchParallelTargets, maxBatchParallelTargets } from './useExecutionDefaults';
 
 const labels = {
   defaultMaxParallelTargets: '单批运维并行目标数',
   targetWorkspaceRoot: '目标端工作根目录',
-  logRetentionDays: '任务日志保留天数',
 };
 const keys = Object.keys(labels) as (keyof typeof labels)[];
-function settingValue(key: keyof SystemRuntimeDefaults, value: string | number) {
-  if (key === 'logRetentionDays') return value === 0 ? '一直保留' : value + ' 天';
+function settingValue(key: keyof typeof labels, value: string | number) {
   if (key === 'defaultMaxParallelTargets') return value + ' 台';
   return String(value);
 }
@@ -27,21 +26,23 @@ export function ExecutionSettingsFields({
   values: ProjectExecutionOverrides;
   system?: SystemRuntimeDefaults;
 }) {
-  const placeholder = (key: keyof SystemRuntimeDefaults) =>
+  const placeholder = (key: keyof typeof labels) =>
     system ? '继承系统 · ' + settingValue(key, system[key]) : undefined;
   return (
     <div className="form-grid form-grid--settings">
       <Field
         label={labels.defaultMaxParallelTargets}
-        hint="一项批量运维任务可同时操作的服务器数量，范围 1–10 台。"
+        hint={`单个运维批次可同时操作的服务器数量，范围 1–${maxBatchParallelTargets} 台。`}
       >
         <input
           type="number"
           name="defaultMaxParallelTargets"
           min={1}
-          max={10}
+          max={maxBatchParallelTargets}
           required={!system}
-          defaultValue={values.defaultMaxParallelTargets ?? ''}
+          defaultValue={
+            values.defaultMaxParallelTargets ?? (system ? '' : defaultBatchParallelTargets)
+          }
           placeholder={placeholder('defaultMaxParallelTargets')}
         />
       </Field>
@@ -57,20 +58,6 @@ export function ExecutionSettingsFields({
           placeholder={placeholder('targetWorkspaceRoot')}
         />
       </Field>
-      <Field
-        label={labels.logRetentionDays}
-        hint="已结束任务的日志按此天数清理。填 0 表示一直保留，产物由保留策略管理。"
-      >
-        <input
-          type="number"
-          name="logRetentionDays"
-          min={0}
-          max={3650}
-          required={!system}
-          defaultValue={values.logRetentionDays ?? ''}
-          placeholder={placeholder('logRetentionDays')}
-        />
-      </Field>
     </div>
   );
 }
@@ -79,11 +66,7 @@ export function executionChanges(form: FormData, initial: ProjectExecutionOverri
   const changed: Record<string, string | number | null> = {};
   for (const key of keys) {
     const field = String(form.get(key) ?? '').trim();
-    const value = !field
-      ? null
-      : key === 'defaultMaxParallelTargets' || key === 'logRetentionDays'
-        ? Number(field)
-        : field;
+    const value = !field ? null : key === 'defaultMaxParallelTargets' ? Number(field) : field;
     if (value !== (initial[key] ?? null)) changed[key] = value;
   }
   return changed;

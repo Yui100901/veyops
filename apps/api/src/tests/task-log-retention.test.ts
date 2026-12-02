@@ -5,7 +5,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -14,11 +13,12 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { after, test } from 'node:test';
-import type { Insertable, Kysely } from 'kysely';
-import type { Database, TasksTable } from '../core/database/schema';
+import type { Insertable } from 'kysely';
+import type { DatabaseService } from '../core/database/database.service';
+import type { TasksTable } from '../core/database/schema';
 
-// Set the fixture path before loading config or activating any database adapter.
-const directory = mkdtempSync(join(tmpdir(), 'veyops-task-log-retention-'));
+// Set fixture paths before loading the configuration module.
+const directory = mkdtempSync(join(tmpdir(), 'veyops-task-log-cleanup-'));
 process.env.DATA_DIR = directory;
 process.env.DATABASE_CLIENT = 'sqlite';
 process.env.DATABASE_PATH = ':memory:';
@@ -26,7 +26,8 @@ process.env.DATABASE_PATH = ':memory:';
 const fixtures = Promise.all([
   import('../core/database/database.service.js'),
   import('../modules/tasks/task-log.service.js'),
-  import('../modules/tasks/task-log-retention.js'),
+  import('../modules/tasks/tasks.service.js'),
+  import('../modules/audit/audit.service.js'),
   import('./helpers/isolated-postgres.js'),
 ]);
 
@@ -35,289 +36,155 @@ after(() => {
   rmSync(directory, { recursive: true, force: true });
 });
 
-const day = 86_400_000;
-const now = Date.UTC(2026, 10, 4);
-const old = now - 2 * day;
-
-async function user(database: Kysely<Database>) {
-  const id = randomUUID();
-  await database
+async function checkLogLifecycle(database: DatabaseService) {
+  const [, { TaskLogService }, { TasksService }, { AuditService }] = await fixtures;
+  const logStore = new TaskLogService();
+  const tasks = new TasksService(
+    database,
+    logStore,
+    undefined,
+    undefined,
+    new AuditService(database),
+  );
+  const db = database.db;
+  const now = Date.now();
+  const old = Date.UTC(2020, 0, 1);
+  const user = { id: randomUUID(), username: randomUUID(), role: 'OPERATOR' as const };
+  await db
     .insertInto('users')
-    .values({ id, username: id, password_hash: 'fixture', created_at: now, updated_at: now })
+    .values({
+      id: user.id,
+      username: user.username,
+      password_hash: 'fixture',
+      created_at: now,
+      updated_at: now,
+    })
     .execute();
-  return id;
-}
 
-function task(
-  creator: string,
-  overrides: Partial<Insertable<TasksTable>> = {},
-): Insertable<TasksTable> {
-  return {
-    id: randomUUID(),
-    task_type: 'COMMAND',
-    status: 'SUCCESS',
-    payload_json: '{}',
-    result_json: '{"fixture":true}',
-    name: 'fixture',
-    created_by: creator,
-    created_at: old,
-    updated_at: old,
-    finished_at: old,
-    log_size_bytes: 17,
-    ...overrides,
-  };
-}
-
-async function testRetention(database: Kysely<Database>) {
-  const [, { TaskLogService }] = await fixtures;
-  const logs = new TaskLogService();
-  const creator = await user(database);
-  const expired = task(creator);
-  const boundary = task(creator, { finished_at: now - day });
-  const active = task(creator, { status: 'RUNNING' });
-  const missing = task(creator, { status: 'CANCELLED' });
-  const unfinished = task(creator, { finished_at: null });
-  const leased = task(creator, { lease_owner: randomUUID() });
-  for (const row of [expired, boundary, active, missing, unfinished, leased])
-    row.log_file_key = logs.key(row.id, old);
-  const foreign = task(creator, { log_file_key: active.log_file_key });
-  const artifact = task(creator, { log_file_key: 'artifacts/keep.log' });
-  const escaped = task(creator, { created_at: Date.UTC(2020, 0, 1) });
-  escaped.log_file_key = logs.key(escaped.id, Number(escaped.created_at));
-  const artifactPath = join(directory, 'artifacts', 'keep.log');
-  mkdirSync(dirname(artifactPath), { recursive: true });
-  writeFileSync(artifactPath, 'artifact');
-  const external = join(directory, 'other-files');
-  mkdirSync(external);
-  const escapedFile = join(external, `${escaped.id}.log`);
-  writeFileSync(escapedFile, 'must stay');
-  const linkedMonth = dirname(logs.path(String(escaped.log_file_key)));
-  mkdirSync(dirname(linkedMonth), { recursive: true });
-  symlinkSync(external, linkedMonth, 'junction');
-  try {
-    const interactiveServer = randomUUID();
-    const otherServer = randomUUID();
-    for (const row of [expired, boundary, active, unfinished, leased])
-      logs.append(row.id, String(row.log_file_key), 'fixture log');
-    logs.appendTarget(String(expired.log_file_key), interactiveServer, '回显 password=value\n');
-    logs.appendTarget(String(expired.log_file_key), otherServer, 'other target\n');
-    logs.appendTarget(String(active.log_file_key), interactiveServer, 'active target\n');
-    const first = logs.readTarget(String(expired.log_file_key), interactiveServer);
-    assert.equal(first.content, '回显 password=[REDACTED]\n');
-    assert.equal(first.nextOffset, Buffer.byteLength(first.content));
-    assert.equal(
-      logs.readTarget(String(expired.log_file_key), otherServer).content,
-      'other target\n',
-    );
-    const rows = [
-      expired,
-      boundary,
-      active,
-      missing,
-      unfinished,
-      leased,
-      foreign,
-      artifact,
-      escaped,
-    ];
-    await database.insertInto('tasks').values(rows).execute();
-
-    assert.deepEqual(await logs.pruneExpired(database, 0, now), {
-      removed: 0,
-      missing: 0,
-      skipped: 0,
-      failed: 0,
-      more: false,
-    });
-    assert.equal(logs.read(String(expired.log_file_key)).content, 'fixture log');
-    assert.deepEqual(await logs.pruneExpired(database, 1, now), {
-      removed: 1,
-      missing: 1,
-      skipped: 3,
-      failed: 0,
-      more: false,
-    });
-
-    for (const row of [boundary, active, unfinished, leased])
-      assert.equal(logs.read(String(row.log_file_key)).content, 'fixture log');
-    assert.equal(readFileSync(artifactPath, 'utf8'), 'artifact');
-    assert.equal(readFileSync(escapedFile, 'utf8'), 'must stay');
-    assert.equal(existsSync(logs.path(String(expired.log_file_key))), false);
-    assert.equal(existsSync(logs.path(String(expired.log_file_key) + '.targets')), false);
-    assert.equal(
-      logs.readTarget(String(active.log_file_key), interactiveServer).content,
-      'active target\n',
-    );
-    assert.deepEqual(logs.read(String(expired.log_file_key), 11), { content: '', nextOffset: 11 });
-    assert.deepEqual(logs.read(null, 11), { content: '', nextOffset: 11 });
-    assert.equal(logs.tail(String(expired.log_file_key)), '');
-    assert.deepEqual(await logs.pruneExpired(database, 1, now), {
-      removed: 0,
-      missing: 0,
-      skipped: 3,
-      failed: 0,
-      more: false,
-    });
-
-    const saved = await database
-      .selectFrom('tasks')
-      .select(['id', 'status', 'result_json', 'log_size_bytes', 'log_file_key'])
+  async function makeTask(overrides: Partial<Insertable<TasksTable>> = {}) {
+    const id = randomUUID();
+    const key = logStore.key(id, Number(overrides.created_at ?? old));
+    await db
+      .insertInto('tasks')
+      .values({
+        id,
+        task_type: 'COMMAND',
+        status: 'SUCCESS',
+        payload_json: '{}',
+        name: 'fixture',
+        created_by: user.id,
+        created_at: old,
+        finished_at: old,
+        updated_at: old,
+        log_file_key: key,
+        ...overrides,
+      })
       .execute();
-    assert.equal(saved.length, rows.length);
-    const finished = saved.find(({ id }) => id === expired.id);
-    assert.deepEqual(finished, {
-      id: expired.id,
-      status: 'SUCCESS',
-      result_json: '{"fixture":true}',
-      log_size_bytes: 17,
-      log_file_key: null,
+    return { id, key };
+  }
+
+  const live = await makeTask();
+  const server = randomUUID();
+  logStore.append(live.id, live.key, 'completed log\n');
+  logStore.appendTarget(live.key, server, '回显 password=value\n');
+  assert.deepEqual(await logStore.cleanupDeleted(db, [live.id]), { failed: 0, more: false });
+  assert.equal((await tasks.logs(live.id)).content, 'completed log\n');
+  assert.equal((await tasks.get(live.id)).canDelete, true);
+  assert.equal(logStore.readTarget(live.key, server).content, '回显 password=[REDACTED]\n');
+  await assert.rejects(tasks.remove(live.id, { ...user, id: randomUUID() }), /仅执行者和管理员/);
+  const active = await makeTask({ status: 'RUNNING', finished_at: null });
+  assert.equal((await tasks.get(active.id)).canDelete, undefined);
+  await assert.rejects(tasks.remove(active.id, user), /任务结束后才可以删除/);
+  const graphTask = await makeTask({ idempotency_key: 'execution-flow:' + randomUUID() });
+  assert.equal((await tasks.get(graphTask.id)).canDelete, undefined);
+  await assert.rejects(tasks.remove(graphTask.id, user), /所属执行流/);
+
+  // A committed deletion waiting for its first cleanup can be recovered by the worker.
+  const pending = await makeTask({ deleted_at: now });
+  logStore.append(pending.id, pending.key, 'waiting for cleanup');
+  const foreign = await makeTask({ deleted_at: now, log_file_key: live.key });
+  assert.deepEqual(await logStore.cleanupDeleted(db), { failed: 1, more: false });
+  assert.equal(existsSync(logStore.path(pending.key)), false);
+  assert.equal(existsSync(logStore.path(live.key)), true);
+  assert.equal(existsSync(logStore.path(live.key + '.targets')), true);
+
+  await tasks.remove(live.id, user);
+  await assert.rejects(tasks.get(live.id), /任务不存在/);
+  await assert.rejects(tasks.logs(live.id), /任务不存在/);
+  assert.equal(
+    (await tasks.list()).some(({ id }) => id === live.id),
+    false,
+  );
+  assert.equal(
+    (await tasks.center({})).items.some(({ id }) => id === live.id),
+    false,
+  );
+  assert.equal(existsSync(logStore.path(live.key)), false);
+  assert.equal(existsSync(logStore.path(live.key + '.targets')), false);
+  const deleted = await db
+    .selectFrom('tasks')
+    .selectAll()
+    .where('id', '=', live.id)
+    .executeTakeFirstOrThrow();
+  assert.notEqual(deleted.deleted_at, null);
+  assert.equal(deleted.log_file_key, null);
+  assert.equal(
+    (
+      await db
+        .selectFrom('audit_logs')
+        .select('action')
+        .where('resource_id', '=', live.id)
+        .executeTakeFirst()
+    )?.action,
+    'task.delete',
+  );
+  assert.equal(
+    (
+      await db
+        .selectFrom('tasks')
+        .select('log_file_key')
+        .where('id', '=', foreign.id)
+        .executeTakeFirst()
+    )?.log_file_key,
+    live.key,
+  );
+
+  const linkedAt = Date.UTC(2019, 1, 1);
+  const linkedTask = await makeTask({ created_at: linkedAt, deleted_at: now });
+  const external = mkdtempSync(join(directory, 'external-'));
+  const link = dirname(logStore.path(linkedTask.key));
+  mkdirSync(dirname(link), { recursive: true });
+  writeFileSync(join(external, `${linkedTask.id}.log`), 'keep');
+  symlinkSync(external, link, 'junction');
+  try {
+    assert.deepEqual(await logStore.cleanupDeleted(db, [linkedTask.id]), {
+      failed: 1,
+      more: false,
     });
-    assert.equal(saved.find(({ id }) => id === missing.id)?.log_file_key, null);
-    assert.equal(saved.find(({ id }) => id === escaped.id)?.log_file_key, escaped.log_file_key);
+    assert.equal(existsSync(join(external, `${linkedTask.id}.log`)), true);
   } finally {
-    unlinkSync(linkedMonth);
-    rmSync(external, { recursive: true, force: true });
+    unlinkSync(link);
   }
 }
 
-test('SQLite log retention only removes owned, expired, finished task logs', async () => {
+test('SQLite task logs follow the lifetime of their owning record', async () => {
   const [{ DatabaseService }] = await fixtures;
   const database = new DatabaseService();
   try {
     await database.onModuleInit();
-    await testRetention(database.db);
+    await checkLogLifecycle(database);
   } finally {
     await database.onApplicationShutdown();
   }
 });
 
 test(
-  'PostgreSQL log retention only removes owned, expired, finished task logs',
+  'PostgreSQL task logs follow the lifetime of their owning record',
   {
     skip: !process.env.VEYOPS_TEST_POSTGRES_URL,
   },
-  async () => {
-    const [, , , { createPostgresService, postgresTestUrl, withIsolatedPostgres }] = await fixtures;
-    assert.ok(postgresTestUrl);
-    await withIsolatedPostgres(postgresTestUrl, async (connection) => {
-      const database = createPostgresService(connection);
-      try {
-        await database.onModuleInit();
-        await testRetention(database.db);
-      } finally {
-        await database.onApplicationShutdown();
-      }
-    });
+  async (context) => {
+    const [, , , , { createPostgresTestDatabase }] = await fixtures;
+    await checkLogLifecycle(await createPostgresTestDatabase(context));
   },
 );
-
-test('log retention continues the next batch past unsafe log rows', async () => {
-  const [{ DatabaseService }, { TaskLogService }, { logRetentionBatchSize }] = await fixtures;
-  const database = new DatabaseService();
-  try {
-    await database.onModuleInit();
-    const creator = await user(database.db);
-    const logs = new TaskLogService();
-    const legitimate = task(creator, { id: 'ffffffff-ffff-ffff-ffff-ffffffffffff' });
-    legitimate.log_file_key = logs.key(legitimate.id, old);
-    logs.append(legitimate.id, legitimate.log_file_key, 'latest batch');
-    const malformed = Array.from({ length: logRetentionBatchSize }, (_, index) =>
-      task(creator, {
-        id: `00000000-0000-0000-0000-${index.toString(16).padStart(12, '0')}`,
-        log_file_key: legitimate.log_file_key,
-      }),
-    );
-    await database.db
-      .insertInto('tasks')
-      .values([...malformed, legitimate])
-      .execute();
-    assert.deepEqual(await logs.pruneExpired(database.db, 1, now), {
-      removed: 0,
-      missing: 0,
-      skipped: logRetentionBatchSize,
-      failed: 0,
-      more: true,
-    });
-    assert.equal(logs.read(legitimate.log_file_key).content, 'latest batch');
-    assert.deepEqual(await logs.pruneExpired(database.db, 1, now), {
-      removed: 1,
-      missing: 0,
-      skipped: 0,
-      failed: 0,
-      more: false,
-    });
-  } finally {
-    await database.onApplicationShutdown();
-  }
-});
-
-for (const client of ['SQLite', 'PostgreSQL']) {
-  test(
-    `${client} rechecks project log retention and inherits the system policy for unscoped history`,
-    { skip: client === 'PostgreSQL' && !process.env.VEYOPS_TEST_POSTGRES_URL },
-    async (t) => {
-      const [{ DatabaseService }, { TaskLogService }, , { createPostgresTestDatabase }] =
-        await fixtures;
-      const database =
-        client === 'PostgreSQL' ? await createPostgresTestDatabase(t) : new DatabaseService();
-      if (client === 'SQLite') {
-        t.after(() => database.onApplicationShutdown());
-        await database.onModuleInit();
-      }
-      const { SystemSettingsService } =
-        await import('../modules/system/system-settings.service.js');
-      const { AuditService } = await import('../modules/audit/audit.service.js');
-      const settings = new SystemSettingsService(database, new AuditService(database));
-      const logs = new TaskLogService();
-      const creator = await user(database.db);
-      const projectId = randomUUID();
-      await database.db
-        .insertInto('projects')
-        .values({
-          id: projectId,
-          slug: projectId,
-          name: 'Project',
-          created_by: creator,
-          created_at: old,
-          updated_at: old,
-        })
-        .execute();
-      const projectTask = task(creator, { project_id: projectId });
-      const unscoped = task(creator);
-      for (const row of [projectTask, unscoped]) {
-        row.log_file_key = logs.key(row.id, old);
-        logs.append(row.id, row.log_file_key, 'saved');
-        await database.db.insertInto('tasks').values(row).execute();
-      }
-      await settings.updateProject(projectId, { logRetentionDays: 1 }, creator);
-      const previouslyExpired = await settings.logRetentionPolicies();
-      await settings.updateProject(projectId, { logRetentionDays: 0 }, creator);
-      const raced = await logs.pruneExpired(database.db, previouslyExpired, now, (tx) =>
-        settings.logRetentionPolicies(tx),
-      );
-      assert.equal(raced.removed, 0);
-      assert.equal(logs.read(projectTask.log_file_key!).content, 'saved');
-
-      await settings.updateProject(projectId, { logRetentionDays: 1 }, creator);
-      assert.equal(
-        (await logs.pruneExpired(database.db, await settings.logRetentionPolicies(), now)).removed,
-        1,
-      );
-      assert.equal(logs.read(projectTask.log_file_key!).content, '');
-      assert.equal(logs.read(unscoped.log_file_key!).content, 'saved');
-
-      const protectedTask = task(creator, { project_id: projectId });
-      protectedTask.log_file_key = logs.key(protectedTask.id, old);
-      await database.db.insertInto('tasks').values(protectedTask).execute();
-      logs.append(protectedTask.id, protectedTask.log_file_key, 'retained');
-      await settings.update({ logRetentionDays: 1 }, creator);
-      await settings.updateProject(projectId, { logRetentionDays: 0 }, creator);
-      assert.equal(
-        (await logs.pruneExpired(database.db, await settings.logRetentionPolicies(), now)).removed,
-        1,
-      );
-      assert.equal(logs.read(unscoped.log_file_key!).content, '');
-      assert.equal(logs.read(protectedTask.log_file_key).content, 'retained');
-    },
-  );
-}

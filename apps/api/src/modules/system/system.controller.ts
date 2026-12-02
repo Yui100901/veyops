@@ -75,6 +75,7 @@ class SystemController {
     const recentTasks = db
       .selectFrom('tasks')
       .selectAll()
+      .where('deleted_at', 'is', null)
       .orderBy('created_at', 'desc')
       .orderBy('id', 'desc')
       .limit(limit);
@@ -95,6 +96,7 @@ class SystemController {
         .executeTakeFirstOrThrow(),
       db
         .selectFrom('tasks')
+        .where('deleted_at', 'is', null)
         .select(({ fn }) => [
           fn.countAll<number>().as('total'),
           fn

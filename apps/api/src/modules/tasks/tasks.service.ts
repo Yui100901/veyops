@@ -3,6 +3,7 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   Optional,
   NotFoundException,
 } from '@nestjs/common';
@@ -10,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { activeFlowStatuses, graphTaskKeyPrefix } from '../execution-graphs/graph-run-lifecycle';
 import { TaskHandlerRegistry } from './task-handler.registry';
-import { Selectable, sql, Transaction } from 'kysely';
+import { Kysely, Selectable, sql, Transaction } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
 import { Database, TaskTargetsTable, TasksTable } from '../../core/database/schema';
 import {
@@ -23,6 +24,7 @@ import {
 import { TaskLogService, redactTaskLog } from './task-log.service';
 import { lockTaskLease, TaskLeaseUnavailableError } from './task-lease';
 import type { CurrentUser } from '../auth/auth.decorators';
+import { AuditService } from '../audit/audit.service';
 import { pendingReleaseApprovalTime, serviceReleasePolicy } from '../deployments/release-policy';
 import { deploymentScopeKey } from '../deployments/deployment-scope';
 import { lockAvailableArtifacts } from '../artifacts/artifact-availability';
@@ -107,12 +109,14 @@ function presentTask(task: Selectable<TasksTable>, payload: TaskPayload) {
 
 @Injectable()
 export class TasksService {
+  private readonly logger = new Logger(TasksService.name);
   private readonly cancellations = new Map<string, AbortController>();
   constructor(
     private readonly database: DatabaseService,
     private readonly logStore: TaskLogService,
     @Optional() private readonly registry?: TaskHandlerRegistry,
     @Optional() private readonly settings?: SystemSettingsService,
+    @Optional() private readonly audit?: AuditService,
   ) {}
   bindCancellation(id: string, controller: AbortController): () => void {
     this.cancellations.set(id, controller);
@@ -331,7 +335,7 @@ export class TasksService {
     return id;
   }
   async list(type?: string) {
-    let query = this.database.db.selectFrom('tasks').selectAll();
+    let query = this.database.db.selectFrom('tasks').selectAll().where('deleted_at', 'is', null);
     if (type) query = query.where('task_type', '=', type);
     return (await query.orderBy('created_at', 'desc').limit(100).execute()).map(taskDto);
   }
@@ -353,6 +357,7 @@ export class TasksService {
         sql<number | null>`null`.as('version'),
         sql<0 | 1>`0`.as('kind'),
       ])
+      .where('task.deleted_at', 'is', null)
       .where(
         'task.id',
         'not in',
@@ -406,6 +411,7 @@ export class TasksService {
         'run.version',
         sql<1>`1`.as('kind'),
       ])
+      .where('run.deleted_at', 'is', null)
       .where('run.parent_run_id', 'is', null);
     let entries = db.selectFrom(tasks.unionAll(runs).as('entry')).selectAll();
     if (status === 'ACTIVE')
@@ -441,7 +447,12 @@ export class TasksService {
     const page = rows.slice(0, limit);
     const taskIds = page.filter(({ kind }) => kind === 0).map(({ id }) => id);
     const details = taskIds.length
-      ? await db.selectFrom('tasks').selectAll().where('id', 'in', taskIds).execute()
+      ? await db
+          .selectFrom('tasks')
+          .selectAll()
+          .where('id', 'in', taskIds)
+          .where('deleted_at', 'is', null)
+          .execute()
       : [];
     const byId = new Map(details.map((task) => [task.id, taskDto(task)]));
     const items = page
@@ -461,6 +472,7 @@ export class TasksService {
       .selectFrom('tasks')
       .selectAll()
       .where('id', '=', id)
+      .where('deleted_at', 'is', null)
       .executeTakeFirst();
     if (!task) throw new NotFoundException('任务不存在');
     return task;
@@ -487,6 +499,11 @@ export class TasksService {
     return {
       ...dto,
       ...linkedNode,
+      ...(isTerminalStatus(task.status) &&
+        !task.lease_owner &&
+        !(await this.ownedByFlow(task)) && {
+          canDelete: true as const,
+        }),
       ...(this.reusableCommand(task.task_type, payload) && { canReuseCommand: true as const }),
       ...(definition?.nodes?.length && {
         pipelineGraph: {
@@ -680,6 +697,64 @@ export class TasksService {
   async recentLog(id: string) {
     return this.logStore.tail((await this.row(id)).log_file_key);
   }
+
+  private async ownedByFlow(
+    task: Pick<Selectable<TasksTable>, 'id' | 'idempotency_key'>,
+    db: Kysely<Database> = this.database.db,
+  ) {
+    if (task.idempotency_key?.startsWith(graphTaskKeyPrefix)) return true;
+    const linked = await db
+      .selectFrom('execution_flow_runs')
+      .select('task_id')
+      .where('task_id', '=', task.id)
+      .unionAll(
+        db.selectFrom('execution_node_runs').select('task_id').where('task_id', '=', task.id),
+      )
+      .executeTakeFirst();
+    return Boolean(linked);
+  }
+
+  async remove(id: string, user: CurrentUser) {
+    await this.database.db.transaction().execute(async (tx) => {
+      const task = await tx
+        .selectFrom('tasks')
+        .select(['id', 'created_by', 'status', 'lease_owner', 'idempotency_key'])
+        .where('id', '=', id)
+        .where('deleted_at', 'is', null)
+        .executeTakeFirst();
+      if (!task) throw new NotFoundException('任务不存在');
+      if (user.role !== 'ADMIN' && task.created_by !== user.id)
+        throw new ForbiddenException('仅执行者和管理员可以删除任务');
+      if (await this.ownedByFlow(task, tx))
+        throw new ConflictException('请在所属执行流中删除该运行记录');
+      if (!isTerminalStatus(task.status) || task.lease_owner)
+        throw new ConflictException('任务结束后才可以删除');
+      const now = Date.now();
+      const updated = await tx
+        .updateTable('tasks')
+        .set({ deleted_at: now, updated_at: now })
+        .where('id', '=', id)
+        .where('deleted_at', 'is', null)
+        .where('status', 'in', terminalTaskStatuses)
+        .where('lease_owner', 'is', null)
+        .returning('id')
+        .executeTakeFirst();
+      if (!updated) throw new ConflictException('任务状态已变化，请刷新后重试');
+      await this.audit?.record(user.id, 'task.delete', 'task', id, {}, tx);
+    });
+    await this.cleanupDeletedLogs([id]);
+    return { id };
+  }
+
+  async cleanupDeletedLogs(taskIds: readonly string[]) {
+    try {
+      const { failed } = await this.logStore.cleanupDeleted(this.database.db, taskIds);
+      if (failed) this.logger.warn(`有 ${failed} 份已删除任务的日志等待清理`);
+    } catch {
+      this.logger.warn('已删除任务的日志等待后台清理');
+    }
+  }
+
   async cancel(id: string, reconcileGraph = true) {
     const row = await this.row(id);
     if (isTerminalStatus(row.status)) throw new BadRequestException('已结束的任务不能取消');

@@ -1,8 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowLeft } from 'lucide-react';
-import { formatTime, message, post, useResource, type ExecutionPlanIssue } from '../../../api';
+import {
+  api,
+  formatTime,
+  message,
+  navigate,
+  post,
+  useResource,
+  type ExecutionPlanIssue,
+} from '../../../api';
 import {
   Confirm,
+  DeleteIconButton,
   ErrorBanner,
   Field,
   Loading,
@@ -454,6 +463,7 @@ export function ExecutionGraphRunDetails({
 }) {
   const projectId = project.id;
   const run = useResource<RunDetail>(path, 3000);
+  const [deleteDialog, setDeleteDialog] = useState(false);
   const [cancelDialog, setCancelDialog] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState('');
@@ -539,6 +549,14 @@ export function ExecutionGraphRunDetails({
         taskId: delivery.taskId,
       });
   const active = ['PENDING', 'QUEUED', 'WAITING', 'RUNNING'].includes(item?.status ?? '');
+  const canDelete =
+    item &&
+    !item.parentRunId &&
+    (canApprove || (canCancel && item.createdBy === userId)) &&
+    (failedRunStatus(item.status) || ['SUCCESS', 'CANCELLED', 'SKIPPED'].includes(item.status));
+  const returnPath = taskCenter
+    ? '/tasks'
+    : graphWorkbenchPath(projectId, { ...scope, ...delivery, pane: 'history' });
   const releaseChecks =
     item?.nodes.flatMap(
       (node) => node.targets?.filter((target) => needsReleaseInspection(node, target)) ?? [],
@@ -568,20 +586,25 @@ export function ExecutionGraphRunDetails({
       setCancelling(false);
     }
   }
+  async function remove() {
+    setCancelling(true);
+    setCancelError('');
+    try {
+      await api(path, { method: 'DELETE' });
+      navigate(returnPath);
+    } catch (err) {
+      setCancelError(message(err));
+    } finally {
+      setCancelling(false);
+    }
+  }
   return (
     <Section
       title="执行流运行详情"
       className="graph-history-detail graph-pane-panel"
       action={
         <div className="heading-actions">
-          <a
-            className="button secondary small"
-            href={
-              taskCenter
-                ? '#/tasks'
-                : '#' + graphWorkbenchPath(projectId, { ...scope, ...delivery, pane: 'history' })
-            }
-          >
+          <a className="button secondary small" href={'#' + returnPath}>
             <ArrowLeft size={15} aria-hidden="true" />{' '}
             {taskCenter ? '返回任务中心' : '返回运行记录'}
           </a>
@@ -613,6 +636,15 @@ export function ExecutionGraphRunDetails({
             >
               取消运行
             </button>
+          )}
+          {canDelete && (
+            <DeleteIconButton
+              label="删除运行记录"
+              onClick={() => {
+                setCancelError('');
+                setDeleteDialog(true);
+              }}
+            />
           )}
         </div>
       }
@@ -1172,6 +1204,18 @@ export function ExecutionGraphRunDetails({
           )
         )}
       </div>
+      {deleteDialog && item && (
+        <Confirm
+          title="删除运行记录？"
+          description={`「${item.flowName}」的本次运行、子流程和任务日志将一并删除。已登记的产物仍可使用。`}
+          label="确认删除"
+          destructive
+          busy={cancelling}
+          error={cancelError}
+          onClose={() => !cancelling && setDeleteDialog(false)}
+          onConfirm={remove}
+        />
+      )}
       {cancelDialog && item && (
         <Confirm
           title="取消本次执行流运行"

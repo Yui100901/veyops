@@ -824,11 +824,6 @@ export class PipelinesService implements OnModuleInit {
             value: redactTaskLog(p.definition.installCommand),
             source: 'NODE',
           },
-          {
-            field: 'logRetentionDays',
-            value: p.settings.effective.logRetentionDays,
-            source: scope('logRetentionDays'),
-          },
           ...(p.targetWorkspaceRoot
             ? [
                 {
@@ -975,7 +970,6 @@ export class PipelinesService implements OnModuleInit {
             ...(p.graphTargets && {
               targetSource: p.graphTargets.source,
               targetId: p.graphTargets.legacyId,
-              logRetentionDays: p.settings?.effective.logRetentionDays,
             }),
             targetWorkspaceRoot: p.targetWorkspaceRoot,
             // Preserve existing deploy confirmations made before execution modes were introduced.

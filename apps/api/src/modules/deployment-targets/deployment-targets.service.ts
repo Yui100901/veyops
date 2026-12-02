@@ -36,6 +36,9 @@ import {
   unavailableReference,
 } from '../projects/project-resource-protection';
 
+// The legacy deployment_targets table constrains persisted concurrency to 32.
+const legacyParallelTargetLimit = 32;
+
 export class DeploymentTargetDto {
   @IsString() @MinLength(1) @MaxLength(100) name!: string;
   @IsOptional() @IsString() @MaxLength(2000) description = '';
@@ -48,7 +51,7 @@ export class DeploymentTargetDto {
   @ValidateIf((_object, value) => value !== undefined)
   @IsInt()
   @Min(1)
-  @Max(10)
+  @Max(legacyParallelTargetLimit)
   maxParallel?: number;
   @IsOptional() @IsIn(['CONTINUE', 'STOP']) failurePolicy = 'CONTINUE';
 }
@@ -97,7 +100,13 @@ export class DeploymentTargetsService {
     await this.servers.snapshot(serverIds);
     if (id) await this.get(id);
     const maxParallel =
-      input.maxParallel ?? (id ? undefined : (await this.settings.get()).defaultMaxParallelTargets);
+      input.maxParallel ??
+      (id
+        ? undefined
+        : Math.min(
+            (await this.settings.get()).defaultMaxParallelTargets,
+            legacyParallelTargetLimit,
+          ));
     const targetId = id || randomUUID(),
       now = Date.now();
     await this.database.db.transaction().execute(async (tx) => {

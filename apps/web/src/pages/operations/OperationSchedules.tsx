@@ -28,6 +28,7 @@ import { timeZoneOptions } from '../../time-zone-options';
 import { BatchStrategy, BatchTargetPicker, defaultExecutionOptions } from './BatchTargets';
 import type { ExecutionOptions, TargetSelection } from './BatchTargets';
 import { executionFlowTaskPath } from '../execution-graph/graph-workbench-context';
+import { defaultBatchParallelTargets } from '../projects/settings/useExecutionDefaults';
 
 const endpoint = '/operation-schedules';
 type ScheduleKind = 'COMMAND_TEMPLATE' | 'OPERATION_PLAN';
@@ -294,7 +295,9 @@ function ScheduleEditor({
         maxParallel:
           options.strategy === 'SEQUENTIAL'
             ? 1
-            : (options.maxParallel ?? settings.data?.defaultMaxParallelTargets ?? 3),
+            : (options.maxParallel ??
+              settings.data?.defaultMaxParallelTargets ??
+              defaultBatchParallelTargets),
         failurePolicy: options.failurePolicy,
         timeoutSeconds: Number(data.get('timeoutSeconds')),
         requireConfirmation: data.has('requireConfirmation'),

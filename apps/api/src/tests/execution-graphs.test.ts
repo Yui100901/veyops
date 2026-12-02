@@ -146,6 +146,7 @@ async function checkGraph(url?: string) {
   const { AppModule } = await import('../app.module.js');
   const { configureApp } = await import('../bootstrap.js');
   const { DatabaseService } = await import('../core/database/database.service.js');
+  const { TaskLogService } = await import('../modules/tasks/task-log.service.js');
   const { TaskWorkerService } = await import('../modules/tasks/task-worker.service.js');
   const app = (
     await Test.createTestingModule({ imports: [AppModule] }).compile()
@@ -417,6 +418,7 @@ async function checkGraph(url?: string) {
         .expect(201)
     ).body.data;
     assert.equal(pendingJoin.status, 'WAITING');
+    await api.delete(plainPath + '/runs/' + pendingJoin.id).expect(409);
     assert.equal(state(pendingJoin, 'parallel-delay'), 'WAITING');
     assert.equal(state(pendingJoin, 'combined'), 'PENDING');
     assert.equal(state(pendingJoin, 'default-path'), 'SKIPPED');
@@ -750,6 +752,55 @@ async function checkGraph(url?: string) {
     ).body.data;
     assert.equal(cancelledDetail.status, 'CANCELLED');
     assert.equal(findNode(cancelledDetail, 'delay').status, 'CANCELLED');
+
+    const logStore = app.get(TaskLogService);
+    const ownedTaskId = randomUUID();
+    const loggedAt = Date.now();
+    const logKey = logStore.key(ownedTaskId, loggedAt);
+    await db
+      .insertInto('tasks')
+      .values({
+        id: ownedTaskId,
+        task_type: 'COMMAND',
+        status: 'SUCCESS',
+        payload_json: '{}',
+        created_by: rerun.createdBy,
+        project_id: rerun.projectId,
+        created_at: loggedAt,
+        finished_at: loggedAt,
+        updated_at: loggedAt,
+        log_file_key: logKey,
+      })
+      .execute();
+    await db
+      .updateTable('execution_node_runs')
+      .set({ task_id: ownedTaskId })
+      .where('run_id', '=', rerun.id)
+      .where('node_id', '=', 'combined')
+      .execute();
+    logStore.append(ownedTaskId, logKey, 'owned task log\n');
+    logStore.appendTarget(logKey, serverId, 'owned target log\n');
+    const runPath = plainPath + '/runs/' + rerun.id;
+    assert.equal(
+      (await api.get(runPath + '/nodes/combined/logs').expect(200)).body.data.content,
+      'owned task log\n',
+    );
+    await api.delete(root + '/tasks/' + ownedTaskId).expect(409);
+    await api.delete(runPath).expect(200);
+    await api.get(runPath).expect(404);
+    await api.get(runPath + '/nodes/combined/logs').expect(404);
+    await api.get(root + '/tasks/' + ownedTaskId + '/logs').expect(404);
+    assert.equal(logStore.read(logKey).content, '');
+    assert.equal(logStore.readTarget(logKey, serverId).content, '');
+    const deletedNode = await db
+      .selectFrom('execution_node_runs')
+      .select('log')
+      .where('run_id', '=', rerun.id)
+      .where('node_id', '=', 'combined')
+      .executeTakeFirstOrThrow();
+    assert.equal(deletedNode.log, '');
+    const history = (await api.get(plainPath + '/runs').expect(200)).body.data as { id: string }[];
+    assert.ok(!history.some(({ id }) => id === rerun.id));
 
     const historicProject = await project('historic-graph');
     const historicPath = root + '/projects/' + historicProject + '/execution-graph';

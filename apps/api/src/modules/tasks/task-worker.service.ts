@@ -37,7 +37,7 @@ const EXECUTION_INTERRUPTED = '执行进程中断，远程执行结果需人工�
 const EXECUTION_FAILED = '执行记录未完整保存，远程执行结果需人工核查';
 const LOG_FAILED = '任务日志存储失败，远程执行结果需人工核查';
 const CANCELLED = '任务已取消';
-const LOG_PRUNE_INTERVAL_MS = 60 * 60_000;
+const LOG_CLEANUP_INTERVAL_MS = 60_000;
 const ARTIFACT_PRUNE_INTERVAL_MS = 60 * 60_000;
 const CLAIM_BATCH_SIZE = 50;
 
@@ -63,7 +63,7 @@ export class TaskWorkerService implements OnApplicationBootstrap, OnModuleDestro
   private shutdownPromise?: Promise<void>;
   private stopping = false;
   private sqliteLeaseLost = false;
-  private nextLogPruneAt = 0;
+  private nextLogCleanupAt = 0;
   private nextArtifactPruneAt = Date.now() + ARTIFACT_PRUNE_INTERVAL_MS;
   constructor(
     private readonly database: DatabaseService,
@@ -180,7 +180,7 @@ export class TaskWorkerService implements OnApplicationBootstrap, OnModuleDestro
         this.logger.warn('定时运维评估失败，将在下一轮重试');
       }
     }
-    await this.pruneLogs();
+    await this.cleanupDeletedLogs();
     await this.pruneArtifacts();
     this.tickArtifactCleanup();
     if (!this.activeJobs.size) this.sqliteLeaseLost = false;
@@ -239,23 +239,15 @@ export class TaskWorkerService implements OnApplicationBootstrap, OnModuleDestro
       });
   }
 
-  private async pruneLogs() {
-    if (!this.settings || this.stopping || Date.now() < this.nextLogPruneAt) return;
-    this.nextLogPruneAt = Date.now() + LOG_PRUNE_INTERVAL_MS;
+  private async cleanupDeletedLogs() {
+    if (this.stopping || Date.now() < this.nextLogCleanupAt) return;
+    this.nextLogCleanupAt = Date.now() + LOG_CLEANUP_INTERVAL_MS;
     try {
-      const settings = this.settings;
-      const policies = await settings.logRetentionPolicies();
-      if (!policies.systemDays && ![...policies.projectDays.values()].some((days) => days > 0)) {
-        this.nextLogPruneAt = Date.now() + 60_000;
-        return;
-      }
-      const result = await this.logs.pruneExpired(this.database.db, policies, Date.now(), (tx) =>
-        settings.logRetentionPolicies(tx),
-      );
-      if (result.more) this.nextLogPruneAt = Date.now() + 60_000;
-      if (result.failed) this.logger.warn(`本轮有 ${result.failed} 份过期任务日志清理失败`);
+      const result = await this.logs.cleanupDeleted(this.database.db);
+      if (result.more) this.nextLogCleanupAt = 0;
+      if (result.failed) this.logger.warn(`本轮有 ${result.failed} 份已删除任务的日志清理失败`);
     } catch {
-      this.logger.warn('任务日志保留策略执行失败，下次周期将重试');
+      this.logger.warn('已删除任务的日志清理失败，下次周期将重试');
     }
   }
   async claim(requireSqliteLease = false, parallelShared = false) {

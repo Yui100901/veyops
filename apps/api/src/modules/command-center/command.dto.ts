@@ -13,6 +13,7 @@ import {
   ValidateIf,
   Equals,
 } from 'class-validator';
+import { maxOperationParallelTargets } from '../system/system-settings.service';
 
 export class TargetSelectionDto {
   @IsOptional() @IsArray() @ArrayMaxSize(100) @IsString({ each: true }) serverIds?: string[];
@@ -33,7 +34,7 @@ export class ExecutionOptionsDto extends TargetSelectionDto {
   @ValidateIf((_object, value) => value !== undefined)
   @IsInt()
   @Min(1)
-  @Max(10)
+  @Max(maxOperationParallelTargets)
   maxParallel?: number;
   @IsOptional() @IsIn(['STOP', 'CONTINUE']) failurePolicy?: 'STOP' | 'CONTINUE';
   @IsOptional() @IsInt() @Min(1) @Max(3600) timeout?: number;

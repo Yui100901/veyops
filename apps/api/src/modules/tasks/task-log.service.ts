@@ -13,13 +13,10 @@ import { Subject } from 'rxjs';
 import type { Kysely } from 'kysely';
 import { dataDirectory } from '../../core/config';
 import type { Database } from '../../core/database/schema';
-import {
-  missingLogFile,
-  pruneTaskLogs,
-  targetLogDirectory,
-  type LogRetentionPolicies,
-  type LogRetentionResult,
-} from './task-log-retention';
+import { missingLogFile, removeDeletedTaskLogs, targetLogDirectory } from './task-log-cleanup';
+import { terminalTaskStatuses } from './tasks.types';
+
+const cleanupBatchSize = 100;
 
 export function redactTaskLog(text: string) {
   return text.replace(
@@ -32,39 +29,38 @@ export function redactTaskLog(text: string) {
 export class TaskLogService {
   readonly changes = new Subject<{ taskId: string }>();
   private readonly dataDir = dataDirectory;
-  private retentionCursor?: { policy: string; id: string };
+  private cleanupCursor?: string;
 
-  async pruneExpired(
-    database: Kysely<Database>,
-    policy: number | LogRetentionPolicies,
-    now = Date.now(),
-    reread?: (database: Kysely<Database>) => Promise<LogRetentionPolicies>,
-  ): Promise<LogRetentionResult> {
-    if (!Number.isSafeInteger(now)) {
-      this.retentionCursor = undefined;
-      return { removed: 0, missing: 0, skipped: 0, failed: 0, more: false };
+  async cleanupDeleted(database: Kysely<Database>, taskIds?: readonly string[]) {
+    let ids = taskIds;
+    let more = false;
+    if (!ids) {
+      let pending = database
+        .selectFrom('tasks')
+        .select('id')
+        .where('deleted_at', 'is not', null)
+        .where('status', 'in', terminalTaskStatuses)
+        .where('lease_owner', 'is', null)
+        .where('log_file_key', 'is not', null);
+      if (this.cleanupCursor) pending = pending.where('id', '>', this.cleanupCursor);
+      const rows = await pending
+        .orderBy('id')
+        .limit(cleanupBatchSize + 1)
+        .execute();
+      more = rows.length > cleanupBatchSize;
+      ids = rows.slice(0, cleanupBatchSize).map(({ id }) => id);
+      this.cleanupCursor = more ? ids.at(-1) : undefined;
     }
-    const policies =
-      typeof policy === 'number'
-        ? { systemDays: policy, projectDays: new Map<string, number>() }
-        : policy;
-    const signature = JSON.stringify([
-      policies.systemDays,
-      Array.from(policies.projectDays).sort(([a], [b]) => a.localeCompare(b)),
-    ]);
-    const current =
-      this.retentionCursor?.policy === signature ? this.retentionCursor.id : undefined;
-    const { result, nextCursor } = await pruneTaskLogs(
-      database,
-      this.dataDir,
-      policies,
-      now,
-      current,
-      (id, createdAt) => this.key(id, createdAt),
-      reread,
-    );
-    this.retentionCursor = nextCursor ? { policy: signature, id: nextCursor } : undefined;
-    return result;
+    let failed = 0;
+    for (let offset = 0; offset < ids.length; offset += cleanupBatchSize) {
+      failed += await removeDeletedTaskLogs(
+        database,
+        this.dataDir,
+        ids.slice(offset, offset + cleanupBatchSize),
+        (id, createdAt) => this.key(id, createdAt),
+      );
+    }
+    return { failed, more };
   }
   key(taskId: string, at: number): string {
     const date = new Date(at);

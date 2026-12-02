@@ -431,6 +431,7 @@ export class ProjectsService {
         'serviceRun.serviceId',
       ])
       .where('run.project_id', '=', projectId)
+      .where('run.deleted_at', 'is', null)
       .select(({ fn }) =>
         fn
           .agg<number>('row_number', [])

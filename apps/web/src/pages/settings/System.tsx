@@ -52,7 +52,7 @@ export function SystemPage({ user }: { user: User }) {
       <PageHeader
         eyebrow="WORKSPACE SETTINGS"
         title="系统设置"
-        description="查看运行环境，管理执行默认值、日志保留、数据备份和 AI 权限。"
+        description="查看运行环境，管理执行默认值、数据备份和 AI 权限。"
         action={
           user.role === 'ADMIN' && (
             <>
@@ -163,13 +163,7 @@ export function SystemPage({ user }: { user: User }) {
                 <FileClock size={17} />
                 任务日志保留
               </span>
-              <strong>
-                {value?.logRetentionDays === 0
-                  ? '一直保留'
-                  : value?.logRetentionDays
-                    ? `${value.logRetentionDays} 天`
-                    : '—'}
-              </strong>
+              <strong>随任务记录保留</strong>
             </div>
             {user.role === 'ADMIN' && (
               <div className="setting-row">

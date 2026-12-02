@@ -314,6 +314,7 @@ export class GraphReleaseInspectionService {
       ])
       .where('run.id', '=', runId)
       .where('run.project_id', '=', projectId)
+      .where('run.deleted_at', 'is', null)
       .where('project.deleted_at', 'is', null)
       .where('node.node_id', '=', nodeId)
       .where('node.node_type', 'in', ['DEPLOY_ARTIFACT', 'ROLLBACK_ARTIFACT', 'HEALTH_CHECK'])

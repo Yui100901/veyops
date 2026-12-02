@@ -20,19 +20,18 @@ export interface SystemSettings {
   defaultOperationFailurePolicy: 'CONTINUE' | 'STOP';
   defaultOperationTimeoutSeconds: number;
   maxConcurrentFlowsPerServer: number;
-  logRetentionDays: number;
   targetWorkspaceRoot: string;
 }
 
 const settingsKey = 'system:execution-defaults';
 export const defaultServerConcurrency = 10;
+export const maxOperationParallelTargets = 100;
 const defaults: SystemSettings = {
   defaultBuildLocation: 'TARGET',
-  defaultMaxParallelTargets: 3,
+  defaultMaxParallelTargets: 10,
   defaultOperationFailurePolicy: 'CONTINUE',
   defaultOperationTimeoutSeconds: 300,
   maxConcurrentFlowsPerServer: defaultServerConcurrency,
-  logRetentionDays: 0,
   targetWorkspaceRoot: '~/.veyops/workspace',
 };
 
@@ -44,7 +43,7 @@ export class UpdateSystemSettingsDto implements Partial<SystemSettings> {
   @ValidateIf((_object, value) => value !== undefined)
   @IsInt()
   @Min(1)
-  @Max(10)
+  @Max(maxOperationParallelTargets)
   defaultMaxParallelTargets?: number;
 
   @ValidateIf((_object, value) => value !== undefined)
@@ -64,11 +63,6 @@ export class UpdateSystemSettingsDto implements Partial<SystemSettings> {
   maxConcurrentFlowsPerServer?: number;
 
   @ValidateIf((_object, value) => value !== undefined)
-  @IsInt()
-  @Min(0)
-  @Max(3650)
-  logRetentionDays?: number;
-  @ValidateIf((_object, value) => value !== undefined)
   @IsString()
   @MaxLength(512)
   targetWorkspaceRoot?: string;
@@ -77,8 +71,11 @@ export class UpdateSystemSettingsDto implements Partial<SystemSettings> {
 export class UpdateProjectSettingsDto {
   @IsOptional() @IsIn(['TARGET', 'MANAGER']) defaultBuildLocation?:
     SystemSettings['defaultBuildLocation'] | null;
-  @IsOptional() @IsInt() @Min(1) @Max(10) defaultMaxParallelTargets?: number | null;
-  @IsOptional() @IsInt() @Min(0) @Max(3650) logRetentionDays?: number | null;
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(maxOperationParallelTargets)
+  defaultMaxParallelTargets?: number | null;
   @IsOptional() @IsString() @MaxLength(512) targetWorkspaceRoot?: string | null;
 }
 
@@ -104,7 +101,14 @@ const projectKey = (id: string) => `project:${id}:execution-defaults`;
 const settingFields = Object.keys(defaults) as (keyof SystemSettings)[];
 
 function stored(row?: { value_json: string }): Partial<SystemSettings> {
-  return row ? (JSON.parse(row.value_json) as Partial<SystemSettings>) : {};
+  if (!row) return {};
+  const configuration = JSON.parse(row.value_json) as Partial<SystemSettings> | null;
+  if (!configuration) return {};
+  return Object.fromEntries(
+    settingFields
+      .filter((field) => configuration[field] !== undefined)
+      .map((field) => [field, configuration[field]]),
+  );
 }
 
 @Injectable()
@@ -139,25 +143,6 @@ export class SystemSettingsService {
     let query = db.selectFrom('projects').select('id').where('id', '=', id);
     if (activeOnly) query = query.where('deleted_at', 'is', null);
     if (!(await query.executeTakeFirst())) throw new NotFoundException('项目不存在或已归档');
-  }
-
-  async logRetentionPolicies(db: Kysely<Database> = this.database.db) {
-    const rows = await db
-      .selectFrom('system_settings')
-      .select(['key', 'value_json'])
-      .where((eb) =>
-        eb.or([eb('key', '=', settingsKey), eb('key', 'like', 'project:%:execution-defaults')]),
-      )
-      .execute();
-    const projectDays = new Map<string, number>();
-    let systemDays = defaults.logRetentionDays;
-    for (const row of rows) {
-      const days = stored(row).logRetentionDays;
-      if (days === undefined) continue;
-      if (row.key === settingsKey) systemDays = days;
-      else projectDays.set(row.key.split(':')[1]!, days);
-    }
-    return { systemDays, projectDays };
   }
 
   async update(input: UpdateSystemSettingsDto, userId: string) {

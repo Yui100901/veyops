@@ -18,6 +18,7 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
+import { maxOperationParallelTargets } from '../system/system-settings.service';
 import type { ScheduleTiming } from './operation-schedule-time';
 
 export class OperationScheduleTimingDto {
@@ -60,7 +61,7 @@ export class PreviewOperationScheduleDto {
   target!: OperationScheduleTargetDto;
   @IsOptional() @IsObject() parameters?: Record<string, string | number | boolean>;
   @IsOptional() @IsIn(['PARALLEL', 'SEQUENTIAL']) strategy?: 'PARALLEL' | 'SEQUENTIAL';
-  @IsOptional() @IsInt() @Min(1) @Max(10) maxParallel?: number;
+  @IsOptional() @IsInt() @Min(1) @Max(maxOperationParallelTargets) maxParallel?: number;
   @IsOptional() @IsIn(['CONTINUE', 'STOP']) failurePolicy?: 'CONTINUE' | 'STOP';
   @IsOptional() @IsInt() @Min(1) @Max(3600) timeoutSeconds?: number;
   @IsOptional() @IsBoolean() requireConfirmation?: boolean;
