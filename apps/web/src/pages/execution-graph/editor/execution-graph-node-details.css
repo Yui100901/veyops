@@ -1,5 +1,4 @@
 .graph-node-layout {
-  container-type: inline-size;
   display: grid;
   gap: 0.75rem;
   min-width: 0;
@@ -103,25 +102,4 @@
 
 .graph-node-execution-config:empty {
   display: none;
-}
-
-.graph-node-location {
-  min-width: 0;
-}
-
-.graph-node-location .field {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  margin: 0;
-}
-
-@container (min-width: 52rem) {
-  .graph-node-layout-inner:has(> .graph-canvas) {
-    grid-template-columns: minmax(0, 1fr) clamp(18rem, 34cqi, 26rem);
-  }
-
-  .graph-node-location {
-    width: calc(100% - clamp(18rem, 34cqi, 26rem) - 0.75rem);
-  }
 }
