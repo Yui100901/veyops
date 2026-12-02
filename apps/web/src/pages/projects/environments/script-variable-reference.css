@@ -1,0 +1,52 @@
+.script-variable-reference {
+  min-inline-size: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius);
+  background: #f7fafb;
+}
+
+.script-variable-reference > summary {
+  padding: 0.55rem 0.75rem;
+  color: var(--accent-dark);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.script-variable-reference-body {
+  display: grid;
+  gap: 0.45rem;
+  min-width: 0;
+  padding: 0 0.75rem 0.75rem;
+}
+
+.script-variable-table {
+  table-layout: fixed;
+  border: 1px solid var(--border);
+  background: #fff;
+}
+
+.script-variable-table th:first-child {
+  width: 38%;
+}
+
+.script-variable-table th:last-child {
+  width: 23%;
+}
+
+.script-variable-table :is(th, td) {
+  padding: 0.4rem 0.55rem;
+  overflow-wrap: anywhere;
+}
+
+.script-variable-table td {
+  vertical-align: top;
+}
+
+.script-variable-table code {
+  white-space: pre-wrap;
+}
+
+.script-variable-table small {
+  display: block;
+  color: var(--muted);
+}

@@ -4,6 +4,11 @@ import { Confirm, DeleteIconButton, ErrorBanner, Field, Section } from '../../..
 import type { Project, ProjectDetail, User } from '../../../models';
 import { ProjectAISettings } from '../../ai/AI';
 import { EnvironmentVariables } from '../environments/EnvironmentVariables';
+import {
+  projectScriptVariables,
+  ScriptVariableReference,
+  ScriptVariableTable,
+} from '../environments/ScriptVariableReference';
 import { projectResourceIdentifier } from '../resource-identifiers';
 import { ProjectExecutionSettingsPanel } from './ProjectExecutionSettings';
 
@@ -184,11 +189,9 @@ export function ProjectConfiguration({
       <ProjectExecutionSettingsPanel projectId={id} projectSlug={slug} user={user} />
       <Section title="项目公共变量" subtitle="项目各环境自动继承公共变量，并可用同名变量覆盖。">
         <div className="form-body project-config-variables">
-          <p className="field-note">
-            执行图可使用 <code>VEYOPS_PROJECT_SLUG</code> 和 <code>VEYOPS_PROJECT_ID</code>。
-            关联服务的执行流还可使用 <code>VEYOPS_SERVICE_SLUG</code> 和{' '}
-            <code>VEYOPS_SERVICE_ID</code>。
-          </p>
+          <ScriptVariableReference title="项目固定变量">
+            <ScriptVariableTable rows={projectScriptVariables(project)} />
+          </ScriptVariableReference>
           <EnvironmentVariables projectId={id} user={user} />
         </div>
       </Section>

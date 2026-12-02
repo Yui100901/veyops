@@ -49,6 +49,7 @@ import {
   reachable,
 } from './execution-graph-draft-impact';
 import { authoredNode, makeNode } from './graph-presets';
+import { ExecutionGraphVariableReference } from './ExecutionGraphVariableReference';
 import {
   SimplifiedActionSettings,
   SimplifiedEndSettings,
@@ -1309,6 +1310,12 @@ export function ProjectGraphEditor({
               patch={patch}
               simplified={simplified}
             />
+            {context === 'project' && simplified && (
+              <ExecutionGraphVariableReference
+                project={project}
+                start={inspected.type === 'START' ? inspected : inspectedActionStart}
+              />
+            )}
             {!simplified &&
               parameterRepair?.consumerId === inspected.id &&
               repairBinding?.kind === 'INPUT' &&
