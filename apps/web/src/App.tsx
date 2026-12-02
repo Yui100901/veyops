@@ -34,7 +34,11 @@ import { AuditPage } from './pages/settings/Audit';
 import { DeliveryRecordsPage } from './pages/delivery/Delivery';
 import { RegistriesPage } from './pages/delivery/Registries';
 import { LegacyDeliveryLink } from './pages/projects/delivery/ProjectDelivery';
-import { readProjectWorkspace } from './pages/projects/project-workspace-route';
+import {
+  projectCreationPath,
+  readProjectWorkspace,
+} from './pages/projects/project-workspace-route';
+import { workspaceBackLink } from './workspace-navigation';
 import {
   NotificationBell,
   NotificationPage,
@@ -51,6 +55,7 @@ const ServersPage = lazy(() =>
 const ProjectsPage = lazy(() =>
   import('./pages/projects/Projects').then(({ ProjectsPage }) => ({ default: ProjectsPage })),
 );
+const ProjectCreatePage = lazy(() => import('./pages/projects/ProjectCreatePage'));
 const ProjectWorkspace = lazy(() =>
   import('./pages/projects/ProjectWorkspace').then(({ ProjectWorkspace }) => ({
     default: ProjectWorkspace,
@@ -95,6 +100,7 @@ const platformPages = [
 ];
 
 const routeTitles: Record<string, string> = {
+  [projectCreationPath]: '新建项目',
   '/artifacts': '构建产物',
   '/deployments': '交付记录',
   '/settings/users': '用户管理',
@@ -465,6 +471,7 @@ export function App() {
   const [routePath, routeSearch] = route.split('?', 2);
   const [, routeRoot, routeId, routeSection] = routePath.split('/');
   const params = new URLSearchParams(routeSearch);
+  const creatingProject = routePath === projectCreationPath;
   const projectRoute = readProjectWorkspace(routePath, routeSearch);
   const flowTaskRoute = /^\/tasks\/flows\/([^/]+)\/([^/]+)$/.exec(routePath);
   async function boot() {
@@ -594,7 +601,14 @@ export function App() {
       )
     : [
         ...(current && current.name !== pageTitle
-          ? [{ label: current.name, href: current.path }]
+          ? [
+              {
+                label: current.name,
+                href: creatingProject
+                  ? workspaceBackLink({ origin: 'projects', originQuery: routeSearch }).path
+                  : current.path,
+              },
+            ]
           : []),
         ...(platformPage && platformPage.name !== pageTitle
           ? [{ label: platformPage.name, href: platformPage.path }]
@@ -611,6 +625,7 @@ export function App() {
     page = <ServersPage user={user} search={routeSearch} />;
   else if (routePath === '/credentials') page = <CredentialsPage user={user} />;
   else if (routePath === '/projects') page = <ProjectsPage user={user} search={routeSearch} />;
+  else if (creatingProject) page = <ProjectCreatePage user={user} search={routeSearch} />;
   else if (projectRoute)
     page = (
       <ProjectWorkspace

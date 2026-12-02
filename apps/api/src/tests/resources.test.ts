@@ -670,6 +670,119 @@ async function checkResources(databaseUrl?: string) {
     );
     await api.delete(base + '/server-groups/' + group.id).expect(200);
     await fetch('/servers/' + server.id);
+
+    const starter = {
+      name: 'Project with initial resources',
+      slug: 'initial-resources',
+      repositories: [
+        { name: 'Source', cloneUrl: 'http://127.0.0.1:1/source.git', provider: 'GITEA' },
+      ],
+      services: [
+        {
+          name: 'Web',
+          slug: 'web',
+          serviceType: 'WEB',
+          addresses: [{ name: 'Site', url: 'http://127.0.0.1:8080/' }],
+        },
+        { name: 'API', slug: 'api', serviceType: 'API' },
+      ],
+      artifactDefinitions: [
+        {
+          name: 'Site files',
+          slug: 'web-dist',
+          kind: 'DIRECTORY',
+          relativePath: 'dist',
+          serviceSlugs: ['web'],
+        },
+        { name: 'API image', slug: 'team/api', kind: 'DOCKER_IMAGE', serviceSlugs: ['web', 'api'] },
+      ],
+      environmentSets: [
+        {
+          name: 'Test variables',
+          variables: [
+            { key: 'APP_PORT', value: '8080' },
+            { key: 'ADMIN_TOKEN', value: 'initializer-secret-fixture', isSecret: true },
+          ],
+        },
+      ],
+    };
+    const initialized = await create('/projects', starter);
+    const initialPath = '/projects/' + initialized.id;
+    assert.equal(initialized.repositories[0].cloneUrl, starter.repositories[0].cloneUrl);
+    assert.equal(initialized.repositories[0].defaultBranch, null);
+    assert.equal(initialized.repositories[0].branchSyncStatus, 'ERROR');
+    const web = initialized.services.find((resource: { slug: string }) => resource.slug === 'web');
+    const serviceApi = initialized.services.find(
+      (resource: { slug: string }) => resource.slug === 'api',
+    );
+    assert.equal(web.addresses[0].url, 'http://127.0.0.1:8080/');
+    const definitions = await fetch(initialPath + '/artifact-definitions');
+    assert.deepEqual(
+      definitions.find((item: { slug: string }) => item.slug === 'web-dist')?.serviceIds,
+      [web.id],
+    );
+    assert.deepEqual(
+      new Set(definitions.find((item: { slug: string }) => item.slug === 'team/api')?.serviceIds),
+      new Set([web.id, serviceApi.id]),
+    );
+    const [initialSet] = await fetch(initialPath + '/environment-sets');
+    const variables = await fetch(`${initialPath}/environment-sets/${initialSet.id}`);
+    const initialSecret = variables.variables.find(
+      (row: { key: string }) => row.key === 'ADMIN_TOKEN',
+    );
+    assert.equal(initialSecret?.value, null);
+    assert.equal(initialSecret?.isSecret, true);
+    assert.doesNotMatch(JSON.stringify({ initialized, variables }), /initializer-secret-fixture/);
+    const seeded = await fetch(initialPath + '/execution-graph');
+    assert.equal(seeded.revision, 1);
+    assert.equal(seeded.publishedVersion, null);
+
+    const failed = await api
+      .post(base + '/projects')
+      .send({
+        ...starter,
+        slug: 'rollback-initial-resources',
+        environmentSets: [
+          {
+            name: 'Invalid variables',
+            variables: [{ key: 'VEYOPS_PROJECT_ID', value: 'forbidden' }],
+          },
+        ],
+      })
+      .expect(400);
+    assert.deepEqual(failed.body.error.details.fieldErrors[0].path, [
+      'environmentSets',
+      0,
+      'variables',
+      0,
+      'key',
+    ]);
+    await api
+      .post(base + '/projects')
+      .send({
+        ...starter,
+        slug: 'duplicate-initial-services',
+        services: [starter.services[0], starter.services[0]],
+      })
+      .expect(409);
+    await staff
+      .post(base + '/projects')
+      .send({
+        ...starter,
+        slug: 'operator-initial-credential',
+        repositories: [{ ...starter.repositories[0], credentialId: credential.id }],
+      })
+      .expect(403);
+    const rolledBack = await db
+      .selectFrom('projects')
+      .select('slug')
+      .where('slug', 'in', [
+        'rollback-initial-resources',
+        'duplicate-initial-services',
+        'operator-initial-credential',
+      ])
+      .execute();
+    assert.deepEqual(rolledBack, []);
   } finally {
     await app.close();
     await rm(directory, { recursive: true, force: true });

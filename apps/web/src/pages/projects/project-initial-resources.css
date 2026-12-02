@@ -1,0 +1,78 @@
+.project-initial-resources {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: 0.55rem;
+}
+
+.project-initial-resources > legend {
+  padding: 0 0 0.5rem;
+  font-weight: 650;
+}
+
+.project-initial-resources > legend small {
+  margin-inline-start: 0.3rem;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.initial-resource-section {
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  min-width: 0;
+}
+
+.initial-resource-section > summary {
+  padding: 0.65rem 0.8rem;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.initial-resource-section-body {
+  border-block-start: 1px solid var(--border);
+  padding: 0.7rem 0.8rem;
+}
+
+.initial-resource-rows {
+  display: grid;
+  min-width: 0;
+  gap: 0.55rem;
+}
+
+.initial-resource-rows > .button {
+  justify-self: start;
+}
+
+.initial-resource-row {
+  padding: 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+}
+
+.initial-resource-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  align-items: start;
+  gap: 0.5rem;
+}
+
+.initial-resource-fields > .field {
+  margin: 0;
+}
+
+.initial-resource-nested {
+  grid-column: 1 / -1;
+}
+
+.initial-artifact-services {
+  min-width: 0;
+  margin: 0;
+  padding: 0.3rem 0.6rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.8rem;
+}

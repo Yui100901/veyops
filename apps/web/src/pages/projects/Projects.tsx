@@ -1,18 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { FolderGit2, Play, Plus } from 'lucide-react';
 import { ActionMenu } from '../../ActionMenu';
-import { InlineEditor, useInlineEditor } from '../../InlineEditor';
 import { ApiError, formatTime, message, navigate, post, useResource } from '../../api';
-import { Empty, ErrorBanner, Form, Loading, PageHeader, Status } from '../../components';
-import { submittedForm } from '../../form-data';
+import { Empty, ErrorBanner, Loading, PageHeader, Status } from '../../components';
 import type { Project, User } from '../../models';
 import { workspaceOrigin, type EntryOrigin } from '../../workspace-navigation';
 import { graphKey } from '../execution-graph/execution-graph-definition';
 import { graphWorkbenchPath } from '../execution-graph/graph-workbench-context';
 import { simplifiedWorkspaceArtifactField } from '../execution-graph/simplified-flow';
 import { ProjectAccessLinks, type ProjectAccessLink } from './ProjectAccessLinks';
-import { projectResourcePath } from './project-workspace-route';
-import { ProjectBasicsFields, projectBasicsValues } from './settings/ProjectConfiguration';
+import { projectCreationPath, projectResourcePath } from './project-workspace-route';
 import './project-cards.css';
 
 type ListedProject = Project & { addresses: ProjectAccessLink[] };
@@ -35,36 +32,6 @@ function projectListPath(query: string) {
 
 function matchesProject(project: Pick<Project, 'name' | 'slug'>, query: string) {
   return [project.name, project.slug].some((value) => value.toLowerCase().includes(query));
-}
-
-function ProjectEditor({
-  onClose,
-  onSaved,
-}: {
-  onClose: () => void;
-  onSaved: (project: Project) => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  async function save(event: FormEvent<HTMLFormElement>) {
-    const payload = projectBasicsValues(submittedForm(event));
-    setBusy(true);
-    setError('');
-    try {
-      onSaved(await post<Project>('/projects', payload));
-    } catch (err) {
-      setError(message(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <InlineEditor title="新建项目" onClose={onClose} busy={busy}>
-      <Form onSubmit={save} error={error} busy={busy} submit="创建项目" onCancel={onClose}>
-        <ProjectBasicsFields autoFocus />
-      </Form>
-    </InlineEditor>
-  );
 }
 
 function ProjectFlowRow({
@@ -170,8 +137,6 @@ export function ProjectsPage({ user, search }: { user: User; search?: string }) 
   const origin = workspaceOrigin('projects', new URLSearchParams({ q: effectiveQuery }).toString());
   const keyword = effectiveQuery.toLowerCase();
   const canEdit = user.role !== 'VIEWER';
-  const [creating, setCreating] = useInlineEditor<true>();
-  const [focusProject, setFocusProject] = useState<string>();
   const [busy, setBusy] = useState('');
   const [runError, setRunError] = useState<{ projectId: string; message: string }>();
   const active = useRef(false);
@@ -184,23 +149,6 @@ export function ProjectsPage({ user, search }: { user: User; search?: string }) 
     );
 
   useEffect(() => setSearchDraft(undefined), [routeQuery]);
-
-  useEffect(() => {
-    if (!focusProject) return;
-    const title = document.getElementById('project-title-' + focusProject);
-    if (!title) return;
-    title.scrollIntoView({ block: 'nearest' });
-    title.focus({ preventScroll: true });
-    setFocusProject(undefined);
-  }, [focusProject, projects.data, query]);
-
-  function saved(project: Project) {
-    setCreating(undefined);
-    setFocusProject(project.id);
-    if (!matchesProject(project, keyword)) clearSearch();
-    void projects.reload();
-    void catalog.reload();
-  }
 
   function clearSearch() {
     setSearchDraft(undefined);
@@ -269,17 +217,17 @@ export function ProjectsPage({ user, search }: { user: User; search?: string }) 
         description=""
         action={
           canEdit && (
-            <button
+            <a
               className="button primary"
-              disabled={creating}
-              onClick={(event) => setCreating(true, event.currentTarget)}
+              href={
+                '#' + projectCreationPath + (origin.originQuery ? '?' + origin.originQuery : '')
+              }
             >
               <Plus size={17} aria-hidden="true" /> 新建项目
-            </button>
+            </a>
           )
         }
       />
-      {creating && <ProjectEditor onClose={() => setCreating(undefined)} onSaved={saved} />}
       <form className="workbench-filterbar project-search" onSubmit={submitSearch}>
         <input
           type="search"

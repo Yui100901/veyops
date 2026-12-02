@@ -7,6 +7,8 @@ import {
   type GraphStartLocation,
 } from '../execution-graph/graph-workbench-context';
 
+export const projectCreationPath = '/projects/new';
+
 export const projectEntries = {
   graph: '执行图',
   services: '服务',
@@ -117,6 +119,7 @@ export function projectGraphPath(
 }
 
 export function readProjectWorkspace(path: string, search?: string) {
+  if (path === projectCreationPath) return;
   const match = /^\/projects\/([\w-]+)(?:\/([\w-]+))?$/.exec(path);
   if (!match) return;
   const [, id, section] = match;

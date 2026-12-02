@@ -46,7 +46,7 @@ const secretMask = '••••••••••••';
 type SetRow = Selectable<Database['project_environment_sets']>;
 type VariableRow = Selectable<Database['project_environment_set_variables']>;
 
-class CreateEnvironmentSetDto {
+export class CreateEnvironmentSetDto {
   @IsString() @MaxLength(100) name!: string;
   @ValidateIf((_object, value) => value !== undefined)
   @IsString()
@@ -187,7 +187,7 @@ export async function resolveEnvironmentSet(
 }
 
 @Injectable()
-class EnvironmentSetsService {
+export class EnvironmentSetsService {
   constructor(
     private readonly database: DatabaseService,
     private readonly credentials: CredentialsService,
@@ -245,9 +245,9 @@ class EnvironmentSetsService {
     dto: CreateEnvironmentSetDto | UpdateEnvironmentSetDto,
     user: CurrentUser,
     id?: string,
+    transaction?: Transaction<Database>,
   ) {
-    return this.database.db.transaction().execute(async (tx) => {
-      await this.lockScope(tx, projectId);
+    const write = async (tx: Transaction<Database>) => {
       const now = Date.now();
       const setId = id ?? randomUUID();
       const name = dto.name?.trim();
@@ -294,6 +294,11 @@ class EnvironmentSetsService {
         tx,
       );
       return saved;
+    };
+    if (transaction) return write(transaction);
+    return this.database.db.transaction().execute(async (tx) => {
+      await this.lockScope(tx, projectId);
+      return write(tx);
     });
   }
 
@@ -525,5 +530,9 @@ class EnvironmentSetsController {
   }
 }
 
-@Module({ controllers: [EnvironmentSetsController], providers: [EnvironmentSetsService] })
+@Module({
+  controllers: [EnvironmentSetsController],
+  providers: [EnvironmentSetsService],
+  exports: [EnvironmentSetsService],
+})
 export class EnvironmentSetsModule {}

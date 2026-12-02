@@ -8,6 +8,7 @@ import {
   Get,
   Global,
   HttpCode,
+  HttpException,
   Injectable,
   Module,
   NotFoundException,
@@ -18,9 +19,10 @@ import {
   Query,
   Req,
 } from '@nestjs/common';
+import { OmitType } from '@nestjs/swagger';
 import { randomUUID } from 'node:crypto';
 import { Type } from 'class-transformer';
-import { sql, type Selectable } from 'kysely';
+import { sql, type Selectable, type Transaction } from 'kysely';
 import type { Database } from '../../core/database/schema';
 import {
   Allow,
@@ -44,11 +46,20 @@ import { DatabaseService } from '../../core/database/database.service';
 import { compileCanvas } from '../execution-graphs/execution-graph-canvas';
 import { expandGraphTemplate } from '../execution-graphs/graph-flow-templates';
 import { AuditService } from '../audit/audit.service';
-import { setArtifactDefinitionsForService } from '../artifacts/artifact-definitions.service';
+import {
+  ArtifactDefinitionsService,
+  CreateArtifactDefinitionDto,
+  setArtifactDefinitionsForService,
+} from '../artifacts/artifact-definitions.service';
 import { Roles } from '../auth/auth.decorators';
 import type { CurrentUser } from '../auth/auth.decorators';
 import type { AuthRequest } from '../auth/auth.guard';
 import { recentDeployments } from '../deployments/deployment-history';
+import {
+  CreateEnvironmentSetDto,
+  EnvironmentSetsModule,
+  EnvironmentSetsService,
+} from './environment-sets.service';
 import { byProject, projectAddressDto, projectAddressLinks } from './project-card-data';
 import {
   GenerateServiceAddressesDto,
@@ -131,6 +142,64 @@ class ServiceDto {
 class UpdateServiceDto extends ServiceDto {
   @IsInt() @Min(1) expectedRevision!: number;
 }
+
+class InitialServiceAddressDto {
+  @IsString() @MinLength(1) @MaxLength(100) name!: string;
+  @IsString() @MaxLength(2048) url!: string;
+}
+
+class InitialServiceDto extends OmitType(ServiceDto, ['addresses', 'artifactDefinitionIds']) {
+  @ValidateIf((_dto, value) => value !== undefined)
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsObject({ each: true })
+  @ValidateNested({ each: true })
+  @Type(() => InitialServiceAddressDto)
+  addresses?: InitialServiceAddressDto[];
+}
+
+class InitialArtifactDefinitionDto extends OmitType(CreateArtifactDefinitionDto, ['serviceIds']) {
+  @ValidateIf((_dto, value) => value !== undefined)
+  @IsArray()
+  @ArrayMaxSize(20)
+  @ArrayUnique()
+  @Matches(projectResourceIdentifier, { each: true })
+  serviceSlugs?: string[];
+}
+
+class CreateProjectDto extends ProjectDto {
+  @ValidateIf((_dto, value) => value !== undefined)
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsObject({ each: true })
+  @ValidateNested({ each: true })
+  @Type(() => RepositoryDto)
+  repositories?: RepositoryDto[];
+
+  @ValidateIf((_dto, value) => value !== undefined)
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsObject({ each: true })
+  @ValidateNested({ each: true })
+  @Type(() => InitialServiceDto)
+  services?: InitialServiceDto[];
+
+  @ValidateIf((_dto, value) => value !== undefined)
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsObject({ each: true })
+  @ValidateNested({ each: true })
+  @Type(() => InitialArtifactDefinitionDto)
+  artifactDefinitions?: InitialArtifactDefinitionDto[];
+
+  @ValidateIf((_dto, value) => value !== undefined)
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsObject({ each: true })
+  @ValidateNested({ each: true })
+  @Type(() => CreateEnvironmentSetDto)
+  environmentSets?: CreateEnvironmentSetDto[];
+}
 export class EnvironmentDto {
   @ValidateIf((_object, value) => value !== undefined)
   @IsString()
@@ -178,6 +247,50 @@ function hasConstraint(error: unknown, ...codes: string[]) {
   return codes.includes((error as { code?: string } | null)?.code ?? '');
 }
 
+const initialResourceLabels = {
+  repositories: '仓库',
+  services: '服务',
+  artifactDefinitions: '产物',
+  environmentSets: '变量集合',
+};
+
+async function writeInitialResources<T, R>(
+  items: T[] | undefined,
+  section: keyof typeof initialResourceLabels,
+  write: (item: T) => Promise<R>,
+) {
+  const results: R[] = [];
+  for (const [index, item] of (items ?? []).entries()) {
+    try {
+      results.push(await write(item));
+    } catch (error) {
+      if (!(error instanceof HttpException)) throw error;
+      const response = error.getResponse() as
+        | string
+        | {
+            details?: {
+              fieldErrors?: { path: (string | number)[]; code: string; message: string }[];
+            };
+          };
+      const fieldErrors = typeof response === 'string' ? undefined : response.details?.fieldErrors;
+      const message = `第 ${index + 1} 项${initialResourceLabels[section]} · ${error.message}`;
+      throw new HttpException(
+        {
+          message,
+          details: {
+            fieldErrors: fieldErrors?.map((field) => ({
+              ...field,
+              path: [section, index, ...field.path],
+            })),
+          },
+        },
+        error.getStatus(),
+      );
+    }
+  }
+  return results;
+}
+
 @Injectable()
 export class ProjectsService {
   constructor(
@@ -185,6 +298,8 @@ export class ProjectsService {
     private readonly audit: AuditService,
     private readonly metadata: RepositoryMetadataService,
     private readonly settings: SystemSettingsService,
+    private readonly artifactDefinitions: ArtifactDefinitionsService,
+    private readonly environmentSets: EnvironmentSetsService,
   ) {}
   async list(includeAddresses = false) {
     const db = this.database.db;
@@ -472,12 +587,14 @@ export class ProjectsService {
     await requireProject(this.database.db, projectId);
     return projectResourceInventory(this.database.db, projectId);
   }
-  async create(dto: ProjectDto, userId: string) {
+  async create(dto: CreateProjectDto, user: CurrentUser) {
     if (dto.slug === operationProjectSlug) throw new BadRequestException('项目标识由系统保留');
     const id = randomUUID();
     const now = Date.now();
+    let repositoryIds: string[];
     try {
-      await this.database.db.transaction().execute(async (tx) => {
+      repositoryIds = await this.database.db.transaction().execute(async (tx) => {
+        await lockProjectGraph(tx);
         await tx
           .insertInto('projects')
           .values({
@@ -487,7 +604,7 @@ export class ProjectsService {
             description: dto.description || '',
             tags_json: JSON.stringify(dto.tags || []),
             status: 'ACTIVE',
-            created_by: userId,
+            created_by: user.id,
             created_at: now,
             updated_at: now,
           })
@@ -508,13 +625,42 @@ export class ProjectsService {
             updated_at: now,
           })
           .execute();
-        await this.audit.record(userId, 'project.create', 'project', id, {}, tx);
+        await this.audit.record(user.id, 'project.create', 'project', id, {}, tx);
+        const repositories = await writeInitialResources(dto.repositories, 'repositories', (repo) =>
+          this.writeRepository(id, repo, user, undefined, tx),
+        );
+        const services = await writeInitialResources(dto.services, 'services', (service) =>
+          this.service(id, service, user.id, undefined, tx),
+        );
+        const serviceIds = new Map(services.map((item) => [item.slug, item.id]));
+        await writeInitialResources(dto.artifactDefinitions, 'artifactDefinitions', (artifact) => {
+          const { serviceSlugs, ...input } = artifact;
+          const associated = serviceSlugs?.map((slug) => {
+            const serviceId = serviceIds.get(slug);
+            if (!serviceId) throw new BadRequestException('请选择本次创建的服务');
+            return serviceId;
+          });
+          return this.artifactDefinitions.create(
+            id,
+            { ...input, serviceIds: associated },
+            user.id,
+            tx,
+          );
+        });
+        await writeInitialResources(dto.environmentSets, 'environmentSets', (set) =>
+          this.environmentSets.save(id, set, user, undefined, tx),
+        );
+        return repositories.map(({ id: repositoryId }) => repositoryId);
       });
     } catch (error) {
       if (hasConstraint(error, 'SQLITE_CONSTRAINT_UNIQUE', '23505'))
         throw new ConflictException('项目标识已存在');
       throw error;
     }
+    // Remote discovery can fail after the project and resource definitions are durable.
+    await Promise.allSettled(
+      repositoryIds.map((repoId) => this.metadata.refreshBranches(id, repoId, 5_000)),
+    );
     return this.get(id);
   }
   async update(id: string, dto: ProjectDto, userId: string) {
@@ -558,7 +704,24 @@ export class ProjectsService {
     user: CurrentUser,
     repositoryId?: string,
   ) {
-    const db = this.database.db;
+    const row = await this.writeRepository(projectId, dto, user, repositoryId);
+    const cache = branchCache(row);
+    return repositoryDto(
+      row,
+      cache.status === 'CURRENT'
+        ? cache
+        : await this.metadata.refreshBranches(projectId, row.id, 5_000),
+    );
+  }
+
+  private async writeRepository(
+    projectId: string,
+    dto: RepositoryDto,
+    user: CurrentUser,
+    repositoryId?: string,
+    transaction?: Transaction<Database>,
+  ) {
+    const db = transaction ?? this.database.db;
     await requireProject(db, projectId);
     const current = repositoryId
       ? await db
@@ -639,14 +802,9 @@ export class ProjectsService {
       'project',
       projectId,
       { repositoryId: id },
+      transaction,
     );
-    const cache = branchCache(row);
-    return repositoryDto(
-      row,
-      cache.status === 'CURRENT'
-        ? cache
-        : await this.metadata.refreshBranches(projectId, id, 5_000),
-    );
+    return row;
   }
   async listServices(projectId: string) {
     const db = this.database.db;
@@ -672,91 +830,94 @@ export class ProjectsService {
     dto: ServiceDto | UpdateServiceDto,
     userId: string,
     serviceId?: string,
+    transaction?: Transaction<Database>,
   ) {
-    const db = this.database.db;
     const id = serviceId ?? randomUUID();
     const name = dto.name?.trim();
     if (dto.name !== undefined && !name) throw new BadRequestException('请输入服务名称');
     const expectedRevision = 'expectedRevision' in dto ? dto.expectedRevision : undefined;
-    return db
-      .transaction()
-      .execute(async (tx) => {
+    const write = async (tx: Transaction<Database>) => {
+      const now = Date.now();
+      const values = {
+        name,
+        slug: dto.slug,
+        service_type: dto.serviceType,
+        description: dto.description ?? undefined,
+        updated_at: now,
+      };
+      const previous = serviceId
+        ? await tx
+            .selectFrom('services')
+            .select('revision')
+            .where('id', '=', serviceId)
+            .where('project_id', '=', projectId)
+            .where('archived_at', 'is', null)
+            .executeTakeFirst()
+        : undefined;
+      if (serviceId && !previous) throw new NotFoundException('服务不存在');
+      if (previous && previous.revision !== expectedRevision) {
+        throw new ConflictException({
+          message: '服务已被其他用户修改，请重新载入当前版本',
+          details: { currentRevision: previous.revision },
+        });
+      }
+      let row: Selectable<Database['services']>;
+      if (previous) {
+        row = await tx
+          .updateTable('services')
+          .set({ ...values, revision: previous.revision + 1 })
+          .where('id', '=', id)
+          .where('revision', '=', previous.revision)
+          .returningAll()
+          .executeTakeFirstOrThrow();
+      } else {
+        if (!name || !dto.slug) throw new BadRequestException('新服务必须设置名称和标识');
+        row = await tx
+          .insertInto('services')
+          .values({
+            ...values,
+            id,
+            name,
+            slug: dto.slug,
+            project_id: projectId,
+            service_type: dto.serviceType ?? 'WEB',
+            created_at: now,
+          })
+          .returningAll()
+          .executeTakeFirstOrThrow();
+      }
+      const { addresses, removedIds } = await saveServiceAddresses(tx, id, dto.addresses);
+      if (dto.artifactDefinitionIds !== undefined)
+        await setArtifactDefinitionsForService(tx, projectId, id, dto.artifactDefinitionIds);
+      await this.audit.record(
+        userId,
+        serviceId ? 'service.update' : 'service.create',
+        'project',
+        projectId,
+        {
+          serviceId: id,
+          revision: row.revision,
+          removedAddressIds: removedIds,
+          ...(dto.artifactDefinitionIds !== undefined && {
+            artifactDefinitionIds: dto.artifactDefinitionIds,
+          }),
+        },
+        tx,
+      );
+      return serviceDto(row, addresses);
+    };
+    try {
+      if (transaction) return await write(transaction);
+      return await this.database.db.transaction().execute(async (tx) => {
         await lockProjectGraph(tx);
         await requireProject(tx, projectId);
-        const now = Date.now();
-        const values = {
-          name,
-          slug: dto.slug,
-          service_type: dto.serviceType,
-          description: dto.description ?? undefined,
-          updated_at: now,
-        };
-        const previous = serviceId
-          ? await tx
-              .selectFrom('services')
-              .select('revision')
-              .where('id', '=', serviceId)
-              .where('project_id', '=', projectId)
-              .where('archived_at', 'is', null)
-              .executeTakeFirst()
-          : undefined;
-        if (serviceId && !previous) throw new NotFoundException('服务不存在');
-        if (previous && previous.revision !== expectedRevision) {
-          throw new ConflictException({
-            message: '服务已被其他用户修改，请重新载入当前版本',
-            details: { currentRevision: previous.revision },
-          });
-        }
-        let row: Selectable<Database['services']>;
-        if (previous) {
-          row = await tx
-            .updateTable('services')
-            .set({ ...values, revision: previous.revision + 1 })
-            .where('id', '=', id)
-            .where('revision', '=', previous.revision)
-            .returningAll()
-            .executeTakeFirstOrThrow();
-        } else {
-          if (!name || !dto.slug) throw new BadRequestException('新服务必须设置名称和标识');
-          row = await tx
-            .insertInto('services')
-            .values({
-              ...values,
-              id,
-              name,
-              slug: dto.slug,
-              project_id: projectId,
-              service_type: dto.serviceType ?? 'WEB',
-              created_at: now,
-            })
-            .returningAll()
-            .executeTakeFirstOrThrow();
-        }
-        const { addresses, removedIds } = await saveServiceAddresses(tx, id, dto.addresses);
-        if (dto.artifactDefinitionIds !== undefined)
-          await setArtifactDefinitionsForService(tx, projectId, id, dto.artifactDefinitionIds);
-        await this.audit.record(
-          userId,
-          serviceId ? 'service.update' : 'service.create',
-          'project',
-          projectId,
-          {
-            serviceId: id,
-            revision: row.revision,
-            removedAddressIds: removedIds,
-            ...(dto.artifactDefinitionIds !== undefined && {
-              artifactDefinitionIds: dto.artifactDefinitionIds,
-            }),
-          },
-          tx,
-        );
-        return serviceDto(row, addresses);
-      })
-      .catch((error: unknown) => {
-        if (hasConstraint(error, 'SQLITE_CONSTRAINT_UNIQUE', '23505'))
-          throw new ConflictException('该项目中服务标识已存在');
-        throw error;
+        return write(tx);
       });
+    } catch (error: unknown) {
+      if (hasConstraint(error, 'SQLITE_CONSTRAINT_UNIQUE', '23505'))
+        throw new ConflictException('该项目中服务标识已存在');
+      throw error;
+    }
   }
   async environment(
     projectId: string,
@@ -964,8 +1125,11 @@ class ProjectsController {
   ) {
     return this.service.recentServiceGraphRuns(id);
   }
-  @Roles('ADMIN', 'OPERATOR') @Post() create(@Body() dto: ProjectDto, @Req() req: AuthRequest) {
-    return this.service.create(dto, req.user.id);
+  @Roles('ADMIN', 'OPERATOR') @Post() create(
+    @Body() dto: CreateProjectDto,
+    @Req() req: AuthRequest,
+  ) {
+    return this.service.create(dto, req.user);
   }
   @Roles('ADMIN', 'OPERATOR') @Patch(':id') update(
     @Param('id') id: string,
@@ -1027,6 +1191,7 @@ class ProjectsController {
 }
 @Global()
 @Module({
+  imports: [EnvironmentSetsModule],
   controllers: [ProjectsController, RepositoryMetadataController],
   providers: [ProjectsService, RepositoryMetadataService],
   exports: [ProjectsService, RepositoryMetadataService],

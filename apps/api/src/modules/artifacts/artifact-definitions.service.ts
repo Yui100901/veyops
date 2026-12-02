@@ -70,7 +70,7 @@ class ReplaceServiceArtifactDefinitionsDto {
   artifactDefinitionIds!: string[];
 }
 
-class CreateArtifactDefinitionDto extends UpdateArtifactDefinitionDto {
+export class CreateArtifactDefinitionDto extends UpdateArtifactDefinitionDto {
   @IsString()
   @Length(1, 255)
   slug!: string;
@@ -247,14 +247,17 @@ export class ArtifactDefinitionsService {
     return this.requireView(this.database.db, projectId, id);
   }
 
-  async create(projectId: string, input: CreateArtifactDefinitionDto, userId: string) {
+  async create(
+    projectId: string,
+    input: CreateArtifactDefinitionDto,
+    userId: string,
+    transaction?: Transaction<Database>,
+  ) {
     const name = definitionName(input.name);
     const slug = definitionSlug(input.kind, input.slug);
     const id = randomUUID();
     const relativePath = artifactRelativePath(input.kind, input.relativePath);
-    return this.database.db.transaction().execute(async (tx) => {
-      await lockProjectGraph(tx);
-      await requireProject(tx, projectId);
+    const write = async (tx: Transaction<Database>) => {
       const now = Date.now();
       const inserted = await tx
         .insertInto('project_artifact_definitions')
@@ -284,6 +287,12 @@ export class ArtifactDefinitionsService {
         tx,
       );
       return this.requireView(tx, projectId, id);
+    };
+    if (transaction) return write(transaction);
+    return this.database.db.transaction().execute(async (tx) => {
+      await lockProjectGraph(tx);
+      await requireProject(tx, projectId);
+      return write(tx);
     });
   }
 
