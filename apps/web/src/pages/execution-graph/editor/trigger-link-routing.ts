@@ -10,6 +10,7 @@ type Step = { point: Point; axis: Axis; cost: number; priority: number; previous
 const clearance = 7;
 const laneGap = 10;
 const bendCost = 18;
+const crossingCost = 96;
 export const triggerCanvasInset = clearance + laneGap + 6;
 
 function rectangle(point: Point, width: number, height: number, padding: number): Rectangle {
@@ -66,6 +67,8 @@ function contains(box: Rectangle, point: Point) {
 }
 
 function sample([a, b, c, d]: Cubic): Segment[] {
+  if (a.y === b.y && b.y === c.y && c.y === d.y && a.x <= b.x && b.x <= c.x && c.x <= d.x)
+    return [[a, d]];
   const points = Array.from({ length: 9 }, (_, i) => {
     const t = i / 8;
     const u = 1 - t;
@@ -104,7 +107,7 @@ function corridorTraffic(axis: Axis, fixed: number, solid: Segment[], dashed: Se
     return lo;
   }
   return (start: number, end: number) =>
-    (before(end) - before(start)) * 28 +
+    (before(end) - before(start)) * crossingCost +
     parallels.reduce(
       (total, line) =>
         total + Math.max(0, positiveOverlap(start, end, line.start, line.end)) * line.cost,

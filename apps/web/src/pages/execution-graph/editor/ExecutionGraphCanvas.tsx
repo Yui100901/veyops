@@ -34,9 +34,18 @@ import {
   effectiveNodeType,
   graphNodeFamily,
   graphNodeTypeLabel,
-  orderedNodes,
 } from '../execution-graph-definition';
 import type { GraphCanvas, GraphEdge, GraphFlow, GraphNode } from '../execution-graph-definition';
+import {
+  cardHeight,
+  cardWidth,
+  columnGap,
+  layoutGraph,
+  margin,
+  moveGraphPoint,
+  rowGap,
+  type Point,
+} from './execution-graph-layout';
 import { routeTriggerLinks, triggerCanvasInset } from './trigger-link-routing';
 
 const icons = {
@@ -61,68 +70,15 @@ const icons = {
   SHELL: Code2,
   END: CheckCircle2,
 };
-const columnGap = 76;
-const rowGap = 38;
-const cardWidth = 154;
-const cardHeight = 60;
-const margin = 18;
 const minZoom = 50;
 const maxZoom = 100;
 
 const clampZoom = (value: number) => Math.max(minZoom, Math.min(maxZoom, value));
 
-function layout(
-  flow: GraphFlow,
-  { autoLayout, manual }: { autoLayout?: boolean; manual?: { id: string; point: Point } } = {},
-) {
-  const nodes = orderedNodes(flow);
-  const depth = new Map<string, number>();
-  const columns: (typeof nodes)[] = [];
-  for (const node of nodes) {
-    const column = Math.max(
-      0,
-      ...flow.edges
-        .filter((edge) => edge.to === node.id && depth.has(edge.from))
-        .map((edge) => depth.get(edge.from)! + 1),
-    );
-    depth.set(node.id, column);
-    columns[column] ??= [];
-    columns[column].push(node);
-  }
-  const maxRows = Math.max(1, ...columns.map((col) => col.length));
-  const points = new Map<string, { x: number; y: number }>();
-  columns.forEach((column, level) => {
-    column.forEach((node, lane) => {
-      const saved = autoLayout ? undefined : manual?.id === node.id ? manual.point : node.position;
-      points.set(
-        node.id,
-        saved ?? {
-          x: margin + level * (cardWidth + columnGap),
-          y: margin + (lane + (maxRows - column.length) / 2) * (cardHeight + rowGap),
-        },
-      );
-    });
-  });
-  const coords = [...points.values()];
-  return {
-    points,
-    width: Math.max(
-      margin * 2 +
-        Math.max(1, columns.length) * cardWidth +
-        Math.max(0, columns.length - 1) * columnGap,
-      ...coords.map(({ x }) => x + cardWidth + margin),
-    ),
-    height: Math.max(
-      margin * 2 + maxRows * cardHeight + (maxRows - 1) * rowGap,
-      ...coords.map(({ y }) => y + cardHeight + margin),
-    ),
-  };
-}
-
 export function placeFlowTemplate(canvas: GraphCanvas, fragment: GraphCanvas): GraphNode[] {
   const nodes = [...canvas.nodes, ...fragment.nodes];
   const edges = [...canvas.edges, ...fragment.edges];
-  const { points } = layout({ id: '', name: '', nodes, edges });
+  const { points } = layoutGraph({ id: '', name: '', nodes, edges });
   const occupied = canvas.nodes.map(({ id }) => points.get(id)!);
   const base = fragment.nodes.map(({ id }) => points.get(id)!);
   const left = Math.min(...base.map(({ x }) => x));
@@ -153,18 +109,36 @@ export function placeFlowTemplate(canvas: GraphCanvas, fragment: GraphCanvas): G
   throw new Error('画布空间不足，无法放置整条执行流。');
 }
 
-interface Point {
-  x: number;
-  y: number;
-}
-
 type MenuTarget = { kind: 'node'; id: string } | { kind: 'edge'; index: number };
 type CanvasMenuState = { target: MenuTarget; point: Point; trigger: HTMLElement | SVGElement };
 
 export const graphDragType = 'application/x-veyops-graph-node';
 const noTriggerLinks: ReturnType<typeof upstreamTriggerLinks> = [];
 
-function regularConnections(edges: GraphEdge[], points: ReadonlyMap<string, Point>) {
+type ConnectionCurve = readonly [Point, Point, Point, Point];
+
+function connectionCurve(from: Point, to: Point, offset = 0): ConnectionCurve {
+  const control = Math.max(25, (to.x - from.x) / 2);
+  return [
+    from,
+    { x: from.x + control, y: from.y + offset },
+    { x: to.x - control, y: to.y + offset },
+    to,
+  ];
+}
+
+function curveMidpoint([from, a, b, to]: ConnectionCurve): Point {
+  return {
+    x: (from.x + 3 * a.x + 3 * b.x + to.x) / 8,
+    y: (from.y + 3 * a.y + 3 * b.y + to.y) / 8,
+  };
+}
+
+function regularConnections(
+  edges: GraphEdge[],
+  points: ReadonlyMap<string, Point>,
+  waypoints: ReadonlyMap<number, readonly Point[]>,
+) {
   const repeated = new Map<string, number[]>();
   edges.forEach(({ from, to }, index) => {
     const key = JSON.stringify([from, to]);
@@ -173,25 +147,27 @@ function regularConnections(edges: GraphEdge[], points: ReadonlyMap<string, Poin
     repeated.set(key, indices);
   });
   const offsets = new Map<number, number>();
-  for (const indices of repeated.values())
-    indices.forEach((index, slot) => offsets.set(index, (slot - (indices.length - 1) / 2) * 24));
+  for (const indices of repeated.values()) {
+    const space = Math.min(24, 64 / Math.max(1, indices.length - 1));
+    indices.forEach((index, slot) => offsets.set(index, (slot - (indices.length - 1) / 2) * space));
+  }
   return edges.map(({ from, to }, index) => {
     const source = points.get(from);
     const target = points.get(to);
     if (!source || !target) return;
-    const start = source.x + cardWidth;
-    const end = target.x - 5;
-    const y = source.y + cardHeight / 2;
-    const endY = target.y + cardHeight / 2;
-    const control = Math.max(25, (end - start) / 2);
-    const offset = offsets.get(index) ?? 0;
-    const curve = [
-      { x: start, y },
-      { x: start + control, y: y + offset },
-      { x: end - control, y: endY + offset },
-      { x: end, y: endY },
-    ] as const;
-    return { curve, offset };
+    const start = { x: source.x + cardWidth, y: source.y + cardHeight / 2 };
+    const end = { x: target.x - 5, y: target.y + cardHeight / 2 };
+    // Cross the full skipped column horizontally, then bend in the gap between columns.
+    const route = (waypoints.get(index) ?? []).flatMap(({ x, y }) => [
+      { x: x - cardWidth / 2 - 5, y },
+      { x: x + cardWidth / 2 + 5, y },
+    ]);
+    const stops = [start, ...route, end];
+    const curves = stops
+      .slice(1)
+      .map((point, i) => connectionCurve(stops[i]!, point, route.length ? 0 : offsets.get(index)));
+    const path = `M ${start.x} ${start.y} ${curves.map(([, a, b, to]) => `C ${a.x} ${a.y}, ${b.x} ${b.y}, ${to.x} ${to.y}`).join(' ')}`;
+    return { curves, path, anchor: curveMidpoint(curves[0]!) };
   });
 }
 
@@ -265,17 +241,16 @@ export function NodeMap({
   const [menu, setMenu] = useState<CanvasMenuState>();
   const scroll = useRef<HTMLDivElement>(null);
   const moving = useRef<{ id: string; pointer: Point; position: Point } | null>(null);
-  const initialLayout = useMemo(() => layout(flow, { autoLayout }), [flow, autoLayout]);
-  const {
-    points,
-    width: layoutWidth,
-    height: layoutHeight,
-  } = manual ? layout(flow, { autoLayout, manual }) : initialLayout;
+  const initialLayout = useMemo(() => layoutGraph(flow, autoLayout), [flow, autoLayout]);
+  const currentLayout = manual ? moveGraphPoint(initialLayout, flow.edges, manual) : initialLayout;
+  const { points, width: layoutWidth, height: layoutHeight } = currentLayout;
   const initialRegular = useMemo(
-    () => regularConnections(flow.edges, initialLayout.points),
-    [flow.edges, initialLayout.points],
+    () => regularConnections(flow.edges, initialLayout.points, initialLayout.waypoints),
+    [flow.edges, initialLayout],
   );
-  const regular = manual ? regularConnections(flow.edges, points) : initialRegular;
+  const regular = manual
+    ? regularConnections(flow.edges, points, currentLayout.waypoints)
+    : initialRegular;
   const deferRouting = Boolean(manual && points.size > 80);
   const routingPoints = deferRouting ? initialLayout.points : points;
   const routingRegular = deferRouting ? initialRegular : regular;
@@ -284,7 +259,7 @@ export function NodeMap({
       routeTriggerLinks(
         routingPoints,
         triggerLinks,
-        routingRegular.flatMap((connection) => (connection ? [connection.curve] : [])),
+        routingRegular.flatMap((connection) => connection?.curves ?? []),
         { width: cardWidth, height: cardHeight },
       ),
     [routingRegular, routingPoints, triggerLinks],
@@ -302,14 +277,15 @@ export function NodeMap({
   );
   const target = reveal && 'nodeId' in reveal ? points.get(reveal.nodeId) : undefined;
   const edge = reveal && 'edge' in reveal ? reveal.edge : undefined;
-  const edgeFrom = edge && points.get(edge.from);
-  const edgeTo = edge && points.get(edge.to);
-  const revealX = target
-    ? target.x + cardWidth / 2
-    : edgeFrom && edgeTo && (edgeFrom.x + edgeTo.x + cardWidth) / 2;
-  const revealY = target
-    ? target.y + cardHeight / 2
-    : edgeFrom && edgeTo && (edgeFrom.y + edgeTo.y + cardHeight) / 2;
+  const edgeIndex = edge
+    ? flow.edges.findIndex(
+        ({ from, to, when }) => from === edge.from && to === edge.to && when === edge.when,
+      )
+    : -1;
+  const anchor = regular[edgeIndex]?.anchor;
+  const selectedConnection = selectedEdge === undefined ? undefined : regular[selectedEdge];
+  const revealX = target ? target.x + cardWidth / 2 : anchor?.x;
+  const revealY = target ? target.y + cardHeight / 2 : anchor?.y;
 
   useLayoutEffect(() => {
     const viewport = scroll.current;
@@ -584,18 +560,11 @@ export function NodeMap({
               {flow.edges.map((edge, i) => {
                 const connection = regular[i];
                 if (!connection) return null;
-                const {
-                  curve: [from, a, b, to],
-                  offset,
-                } = connection;
-                const { x: start, y } = from;
-                const { x: end, y: endY } = to;
-                const midpoint = (start + end) / 2;
+                const { path, anchor } = connection;
                 const label = branchLabel(
                   edge.when,
                   flow.nodes.find(({ id }) => id === edge.from),
                 );
-                const path = `M ${start} ${y} C ${a.x} ${a.y}, ${b.x} ${b.y}, ${end} ${endY}`;
                 return (
                   <g
                     key={JSON.stringify([edge.from, edge.to, edge.when])}
@@ -632,7 +601,7 @@ export function NodeMap({
                       />
                     )}
                     {edge.when && (
-                      <text x={midpoint} y={(y + endY) / 2 - 7 + 0.75 * offset} textAnchor="middle">
+                      <text x={anchor.x} y={anchor.y - 7} textAnchor="middle">
                         {label?.slice(0, 30)}
                       </text>
                     )}
@@ -640,36 +609,18 @@ export function NodeMap({
                 );
               })}
             </svg>
-            {onEdgeDelete &&
-              selectedEdge !== undefined &&
-              (() => {
-                const edge = flow.edges[selectedEdge];
-                const from = edge && points.get(edge.from),
-                  to = edge && points.get(edge.to);
-                return (
-                  from &&
-                  to && (
-                    <DeleteIconButton
-                      className="graph-edge-remove"
-                      label="删除所选连线"
-                      aria-haspopup="menu"
-                      title="删除连线"
-                      style={{
-                        left: (from.x + cardWidth + to.x) / 2,
-                        top:
-                          (from.y + to.y + cardHeight) / 2 +
-                          9 +
-                          0.75 * (regular[selectedEdge]?.offset ?? 0),
-                      }}
-                      onClick={() => onEdgeDelete(selectedEdge)}
-                      onContextMenu={(event) =>
-                        openMenu(event, { kind: 'edge', index: selectedEdge })
-                      }
-                      onKeyDown={(event) => openMenu(event, { kind: 'edge', index: selectedEdge })}
-                    />
-                  )
-                );
-              })()}
+            {onEdgeDelete && selectedEdge !== undefined && selectedConnection && (
+              <DeleteIconButton
+                className="graph-edge-remove"
+                label="删除所选连线"
+                aria-haspopup="menu"
+                title="删除连线"
+                style={{ left: selectedConnection.anchor.x, top: selectedConnection.anchor.y + 9 }}
+                onClick={() => onEdgeDelete(selectedEdge)}
+                onContextMenu={(event) => openMenu(event, { kind: 'edge', index: selectedEdge })}
+                onKeyDown={(event) => openMenu(event, { kind: 'edge', index: selectedEdge })}
+              />
+            )}
             {flow.nodes.map((node) => {
               const nodeType = effectiveNodeType(node);
               const family = graphNodeFamily(node);
