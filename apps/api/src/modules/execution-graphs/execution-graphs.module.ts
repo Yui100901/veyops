@@ -12,11 +12,13 @@ import { GraphReleaseInspectionService } from './graph-release-inspection.servic
 import { GraphFlowCatalogController } from './graph-flow-catalog.controller';
 import { FlowWorkspaceService } from './flow-workspace.service';
 import { SimplifiedFlowRunService } from './simplified-flow-run.service';
+import { GraphAiProposalController } from './graph-ai-proposal.controller';
 
 @Module({
   imports: [PipelinesModule, CommandCenterModule],
   controllers: [
     ExecutionGraphsController,
+    GraphAiProposalController,
     GraphRunnerController,
     GraphTriggersController,
     GraphTriggerHooksController,

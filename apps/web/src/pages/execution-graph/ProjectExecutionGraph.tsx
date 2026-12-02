@@ -51,7 +51,6 @@ import {
 import { GraphVersionTools } from './ExecutionGraphVersions';
 import { effectiveNodeType, graphNodeTypeLabel, isReleaseNode } from './execution-graph-definition';
 import { GraphResourceContext } from './graph-resource-context';
-import { ExecutionGraphAiDraft } from './editor/ExecutionGraphAiDraft';
 import type {
   GraphCanvas,
   GraphArtifactType,
@@ -856,9 +855,6 @@ function Workspace({
               insert={insertTemplate}
               close={() => setTemplateOpen(false)}
             />
-          )}
-          {canEditDraft && (
-            <ExecutionGraphAiDraft project={project} canEdit={!busy} insert={insertTemplate} />
           )}
           {canEditDraft && returnStart && (
             <div className="graph-fields graph-setup-return">

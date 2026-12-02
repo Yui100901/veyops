@@ -194,6 +194,112 @@ async function checkGraph(url?: string) {
     assert.equal(initialGraph.publishedVersion, null);
     assert.equal(initialGraph.id, (await api.get(path).expect(200)).body.data.id);
     assert.notEqual(initialGraph.id, (await api.get(otherPath).expect(200)).body.data.id);
+
+    const aiProjectPath = root + '/projects/' + (await project('graph-ai-apply'));
+    const aiGraphPath = aiProjectPath + '/execution-graph';
+    const applyPath = aiGraphPath + '/ai-draft/apply';
+    const beforeApply = (await api.get(aiGraphPath).expect(200)).body.data;
+    const proposedService = {
+      id: randomUUID(),
+      name: 'Generated Web',
+      slug: 'generated-web',
+      serviceType: 'WEB',
+    };
+    const proposedArtifact = {
+      id: randomUUID(),
+      name: 'Web files',
+      slug: 'generated-dist',
+      kind: 'DIRECTORY',
+      relativePath: 'dist',
+    };
+    const aiCanvas: GraphCanvas = {
+      model: 'FLOW_V2',
+      nodes: [
+        {
+          id: 'ai-start',
+          type: 'START',
+          name: 'Build web',
+          start: {
+            execution: { serverId },
+            release: { serviceId: proposedService.id },
+            artifacts: [{ artifactDefinitionId: proposedArtifact.id, source: 'CURRENT' }],
+          },
+        },
+        {
+          id: 'ai-build',
+          type: 'FUNCTION',
+          operation: 'BUILD',
+          name: 'Prepare files',
+          build: { buildCommand: 'mkdir -p dist' },
+        },
+        {
+          id: 'ai-end',
+          type: 'END',
+          name: 'Record files',
+          finish: { artifacts: [{ artifactDefinitionId: proposedArtifact.id }] },
+        },
+      ],
+      edges: [
+        { from: 'ai-start', to: 'ai-build' },
+        { from: 'ai-build', to: 'ai-end' },
+      ],
+      endpoints: [{ startId: 'ai-start', endId: 'ai-end' }],
+      templates: [],
+    };
+    const aiProposal = {
+      expectedRevision: beforeApply.revision,
+      canvas: aiCanvas,
+      proposedService,
+      proposedArtifacts: [proposedArtifact],
+    };
+    const readAiProject = async () => {
+      const [graph, services, artifacts] = await Promise.all([
+        api.get(aiGraphPath).expect(200),
+        api.get(aiProjectPath + '/services').expect(200),
+        api.get(aiProjectPath + '/artifact-definitions').expect(200),
+      ]);
+      return {
+        graph: graph.body.data,
+        services: services.body.data,
+        artifacts: artifacts.body.data,
+      };
+    };
+    const staleApply = { ...aiProposal, expectedRevision: beforeApply.revision + 1 };
+    await api.post(applyPath).send(staleApply).expect(409);
+    const brokenApply = { ...aiProposal, canvas: { ...aiCanvas, edges: aiCanvas.edges.slice(0, 1) } };
+    await api.post(applyPath).send(brokenApply).expect(400);
+    const afterRejected = await readAiProject();
+    assert.equal(afterRejected.graph.revision, beforeApply.revision);
+    assert.deepEqual(afterRejected.graph.draft, beforeApply.draft);
+    assert.deepEqual(afterRejected.services, []);
+    assert.deepEqual(afterRejected.artifacts, []);
+
+    const aiApplied = (await api.post(applyPath).send(aiProposal).expect(201)).body.data;
+    const afterApply = await readAiProject();
+    assert.deepEqual(aiApplied, { revision: beforeApply.revision + 1, startId: 'ai-start' });
+    assert.equal(afterApply.graph.revision, aiApplied.revision);
+    assert.equal(afterApply.graph.publishedVersion, beforeApply.publishedVersion);
+    const { nodes, endpoints } = afterApply.graph.draft.canvas as GraphCanvas;
+    assert.deepEqual(endpoints, [...beforeApply.draft.canvas.endpoints, aiCanvas.endpoints[0]]);
+    assert.deepEqual(
+      nodes.slice(0, beforeApply.draft.canvas.nodes.length),
+      beforeApply.draft.canvas.nodes,
+    );
+    assert.equal(afterApply.services.length, 1);
+    assert.equal(afterApply.artifacts.length, 1);
+    const [savedService] = afterApply.services;
+    const [savedArtifact] = afterApply.artifacts;
+    assert.notEqual(savedService.id, proposedService.id);
+    assert.notEqual(savedArtifact.id, proposedArtifact.id);
+    assert.equal(savedService.slug, proposedService.slug);
+    assert.equal(savedArtifact.slug, proposedArtifact.slug);
+    assert.deepEqual(savedArtifact.serviceIds, [savedService.id]);
+    const aiStart = nodes.find(({ id }) => id === 'ai-start')?.start;
+    assert.equal(aiStart?.release?.serviceId, savedService.id);
+    assert.equal(aiStart?.artifacts?.[0]?.artifactDefinitionId, savedArtifact.id);
+    const aiEnd = nodes.find(({ id }) => id === 'ai-end')?.finish;
+    assert.equal(aiEnd?.artifacts?.[0]?.artifactDefinitionId, savedArtifact.id);
+
     const repairPath =
       root + '/projects/' + (await project('graph-build-path')) + '/execution-graph';
     const { revision: blankRevision } = (await api.get(repairPath).expect(200)).body.data;

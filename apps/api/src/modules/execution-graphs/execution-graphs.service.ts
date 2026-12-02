@@ -21,6 +21,9 @@ import { graphResourceReferences } from '../projects/project-resource-references
 import { unavailableReference } from '../projects/project-resource-protection';
 import { canvasIssues, compileCanvas, withDraftCanvas } from './execution-graph-canvas';
 import {
+  maxCanvasEdges,
+  maxCanvasNodes,
+  maxFlows,
   type GraphCanvas,
   type GraphDefinition,
   type GraphFlow,
@@ -439,6 +442,50 @@ export class ExecutionGraphsService {
       .where('id', '=', graph.id)
       .returningAll()
       .executeTakeFirstOrThrow();
+  }
+
+  async appendDraft(
+    projectId: string,
+    expectedRevision: number,
+    userId: string,
+    prepareFragment: (tx: Transaction<Database>) => Promise<GraphCanvas>,
+  ) {
+    return this.database.db.transaction().execute(async (tx) => {
+      await lockProjectGraph(tx);
+      const graph = await this.lockDraft(tx, projectId, expectedRevision);
+      const current = readStoredDraft(graph.draft_json);
+      if (current.review) throw new ConflictException('请先复核并保存现有执行图草稿');
+      const canvas = writableCanvas(current.definition);
+      const fragment = await prepareFragment(tx);
+      if (
+        canvas.nodes.length + fragment.nodes.length > maxCanvasNodes ||
+        canvas.edges.length + fragment.edges.length > maxCanvasEdges ||
+        canvas.endpoints.length + fragment.endpoints.length > maxFlows
+      )
+        throw new BadRequestException('追加后超出执行图容量，请清理草稿后重试');
+      const compiled = compileCanvas(fragment, true);
+      await this.validateReferences(tx, projectId, compiled);
+      const merged = compileCanvas(
+        {
+          ...canvas,
+          nodes: [...canvas.nodes, ...fragment.nodes],
+          edges: [...canvas.edges, ...fragment.edges],
+          endpoints: [...canvas.endpoints, ...fragment.endpoints],
+        },
+        false,
+      );
+      const row = await this.updateDraft(tx, graph, JSON.stringify(merged));
+      const startId = fragment.endpoints[0]!.startId;
+      await this.audit.record(
+        userId,
+        'execution_graph.ai_append',
+        'execution_graph',
+        graph.id,
+        { projectId, revision: row.revision, startId },
+        tx,
+      );
+      return { revision: row.revision, startId };
+    });
   }
 
   async publicationImpact(projectId: string, expectedRevision: number) {

@@ -43,7 +43,9 @@ import {
 } from './simplified-flow-definition';
 
 const idFormat = /^[A-Za-z0-9_-]{1,64}$/;
-const maxFlows = 50;
+export const maxFlows = 50;
+export const maxCanvasNodes = 500;
+export const maxCanvasEdges = 1500;
 const maxNodes = 100;
 const maxEdges = 300;
 const maxExpandedNodes = 1000;
@@ -496,13 +498,13 @@ export class GraphCanvas {
   @ValidateIf((_o, v) => v !== undefined) @IsIn(['FLOW_V2']) model?: 'FLOW_V2';
   @IsArray()
   @IsObject({ each: true })
-  @ArrayMaxSize(500)
+  @ArrayMaxSize(maxCanvasNodes)
   @ValidateNested({ each: true })
   @Type(() => GraphNode)
   nodes!: GraphNode[];
   @IsArray()
   @IsObject({ each: true })
-  @ArrayMaxSize(1500)
+  @ArrayMaxSize(maxCanvasEdges)
   @ValidateNested({ each: true })
   @Type(() => GraphEdge)
   edges!: GraphEdge[];

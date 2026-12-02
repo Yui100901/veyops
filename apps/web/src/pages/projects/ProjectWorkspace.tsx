@@ -1,12 +1,22 @@
 import './project-workspace.css';
 import { lazy, Suspense, useEffect, useRef } from 'react';
-import { ArrowLeft, Box, Boxes, Braces, FolderGit2, GitFork, Settings2 } from 'lucide-react';
+import {
+  ArrowLeft,
+  Box,
+  Boxes,
+  Braces,
+  FolderGit2,
+  GitFork,
+  Settings2,
+  Sparkles,
+} from 'lucide-react';
 import { formatTime, useResource } from '../../api';
 import { ErrorBanner, Loading, PageHeader, Status } from '../../components';
 import type { ProjectDetail, User } from '../../models';
 import { workspaceBackLink } from '../../workspace-navigation';
 import type { GraphRunDrafts } from '../execution-graph/run/ExecutionGraphRun';
 import { ProjectConfiguration } from './settings/ProjectConfiguration';
+import { ProjectAIAssistant } from './ProjectAIAssistant';
 import { ProjectDelivery } from './delivery/ProjectDelivery';
 import { ProjectResources } from './ProjectResources';
 import {
@@ -24,6 +34,7 @@ const icons = {
   artifacts: Boxes,
   repositories: FolderGit2,
   'environment-sets': Braces,
+  ai: Sparkles,
   configuration: Settings2,
 };
 
@@ -119,6 +130,8 @@ export function ProjectWorkspace({
           tab={tab}
           search={search}
         />
+      ) : entry === 'ai' ? (
+        <ProjectAIAssistant project={project} user={user} scope={scope} />
       ) : entry === 'configuration' ? (
         <ProjectConfiguration
           project={project}
