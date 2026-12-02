@@ -41,7 +41,7 @@ interface PortalResult {
 const failed = new Set(['FAILED', 'PARTIAL_FAILED', 'TIMED_OUT']);
 
 function DeliveryStatus({ targets }: { targets: PortalTarget[] }) {
-  if (!targets.length) return <span>暂无发布记录</span>;
+  if (!targets.length) return null;
   const current = targets.filter(({ current }) => current != null);
   const uncertain = targets.filter(
     ({ current, health }) => current === 'NEEDS_ATTENTION' || health === 'UNKNOWN',
