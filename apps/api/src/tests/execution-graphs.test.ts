@@ -312,14 +312,18 @@ async function checkGraph(url?: string) {
     const state = (run: Parameters<typeof findNode>[0], nodeId: string) =>
       findNode(run, nodeId)?.status;
     const plainPath = root + '/projects/' + (await project('plain-dag')) + '/execution-graph';
+    const savePlain = (canvas: GraphCanvas, expectedRevision: number, applyPositionOnly = true) =>
+      api.put(plainPath + '/draft').send({
+        expectedRevision,
+        definition: { canvas: withTarget(canvas) },
+        applyPositionOnly,
+      });
+    const plainVersion = async (version: number) =>
+      (await api.get(plainPath + '/versions/' + version).expect(200)).body.data;
     const publishPlain = async (canvas: GraphCanvas) => {
       const { revision } = (await api.get(plainPath).expect(200)).body.data;
-      const draft = (
-        await api
-          .put(plainPath + '/draft')
-          .send({ expectedRevision: revision, definition: { canvas: withTarget(canvas) } })
-          .expect(200)
-      ).body.data;
+      const draft = (await savePlain(canvas, revision).expect(200)).body.data;
+      assert.equal(draft.layoutUpdatedVersion, undefined);
       const { publishedVersion } = (
         await api
           .post(plainPath + '/publish')
@@ -345,11 +349,48 @@ async function checkGraph(url?: string) {
       before.routing.find(({ when }: { when: string }) => when === 'CASE:verify').status,
       'EXCLUDED',
     );
-    const reordered = structuredClone(plainBranchCanvas);
+    const firstPublication = await plainVersion(initialPlainVersion);
+    const moved = structuredClone(plainBranchCanvas);
+    const position = { x: 32, y: 64 };
+    moved.nodes[0]!.position = position;
+    const positionDraft = (
+      await savePlain(moved, firstPublication.sourceRevision, false).expect(200)
+    ).body.data;
+    assert.equal(positionDraft.layoutUpdatedVersion, undefined);
+    assert.deepEqual(await plainVersion(initialPlainVersion), firstPublication);
+    const applied = (await savePlain(moved, positionDraft.revision).expect(200)).body.data;
+    assert.equal(applied.layoutUpdatedVersion, initialPlainVersion);
+    assert.equal(applied.publishedVersion, initialPlainVersion);
+    const updatedPublication = structuredClone(firstPublication);
+    updatedPublication.sourceRevision = applied.revision;
+    updatedPublication.definition.canvas.nodes[0].position = position;
+    updatedPublication.definition.flows[0].nodes[0].position = position;
+    assert.deepEqual(await plainVersion(initialPlainVersion), updatedPublication);
+    const { body: versionList } = await api.get(plainPath + '/versions').expect(200);
+    assert.deepEqual(
+      versionList.data.map(({ version }: { version: number }) => version),
+      [initialPlainVersion],
+    );
+    await savePlain(moved, firstPublication.sourceRevision).expect(409);
+    const unchanged = (await savePlain(moved, applied.revision).expect(200)).body.data;
+    assert.equal(unchanged.revision, applied.revision);
+    assert.equal(unchanged.layoutUpdatedVersion, undefined);
+    const afterMove = (
+      await api
+        .post(plainFlow + '/preview')
+        .send(args)
+        .expect(201)
+    ).body.data;
+    assert.equal(afterMove.configurationHash, before.configurationHash);
+
+    const reordered = structuredClone(moved);
+    reordered.nodes[0]!.position = { x: 48, y: 64 };
     const rules = reordered.nodes.find(({ id }) => id === 'rules')!.branch!.cases;
     rules.reverse();
     rules[1]!.label = '新显示名称';
     args.version = await publishPlain(reordered);
+    assert.equal(args.version, initialPlainVersion + 1);
+    assert.deepEqual(await plainVersion(initialPlainVersion), updatedPublication);
     await api
       .post(plainFlow + '/run')
       .send({

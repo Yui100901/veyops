@@ -327,30 +327,47 @@ function Workspace({
     setNotice('');
     try {
       let draft = graph;
+      const checkingPublication = action === 'publish' && !confirmed;
+      const applyPositionOnly = checkingPublication && graph.publishedVersion !== null;
       if (
         action === 'save' ||
         action === 'reset' ||
-        (action === 'publish' && !confirmed && requiresSave)
+        (checkingPublication && requiresSave) ||
+        applyPositionOnly
       ) {
-        draft = await api(path + '/draft', {
-          method: 'PUT',
-          body: JSON.stringify({
-            expectedRevision: graph.revision,
-            definition: {
-              flows: [],
-              canvas: action === 'reset' ? emptyCanvas : submittedCanvas,
-            },
-          }),
-        });
+        const savedDraft = await api<GraphDocument & { layoutUpdatedVersion?: number }>(
+          path + '/draft',
+          {
+            method: 'PUT',
+            body: JSON.stringify({
+              expectedRevision: graph.revision,
+              ...(applyPositionOnly && { applyPositionOnly: true }),
+              definition: {
+                flows: [],
+                canvas: action === 'reset' ? emptyCanvas : submittedCanvas,
+              },
+            }),
+          },
+        );
+        draft = savedDraft;
         setGraph(draft);
         setConflict(false);
+        const layoutNotice =
+          savedDraft.layoutUpdatedVersion === undefined
+            ? undefined
+            : `已在当前版本 v${savedDraft.layoutUpdatedVersion} 保存节点布局，版本号保持不变。`;
+        if (layoutNotice) void latest.reload();
         if (submittedRevision !== editRevision.current) {
-          setNotice('本次提交的草稿已保存，较新的修改待保存。');
+          setNotice((layoutNotice ?? '本次提交的草稿已保存。') + '较新的修改待保存。');
           return;
         }
         setCanvas(draftCanvas(draft.draft.canvas));
         setPublication(undefined);
         setIssues([]);
+        if (layoutNotice) {
+          setNotice(layoutNotice);
+          return draft;
+        }
         if (action === 'reset') {
           setUndo([]);
           setRedo([]);
@@ -358,10 +375,10 @@ function Workspace({
           setNotice('已建立简化执行图草稿');
           return draft;
         }
-        setNotice('草稿已保存');
+        if (requiresSave) setNotice('草稿已保存');
         if (action === 'save') return draft;
       }
-      if (action === 'validate' || (action === 'publish' && !confirmed)) {
+      if (action === 'validate' || checkingPublication) {
         setPublication(undefined);
         const result = await post<{ issues: GraphIssue[] }>(path + '/validate', {
           definition: {

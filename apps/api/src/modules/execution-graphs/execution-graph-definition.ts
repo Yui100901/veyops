@@ -540,6 +540,7 @@ export class ExpectedGraphRevisionDto {
 }
 export class SaveGraphDraftDto extends ExpectedGraphRevisionDto {
   @IsObject() @ValidateNested() @Type(() => GraphDefinition) definition!: GraphDefinition;
+  @ValidateIf((_o, v) => v !== undefined) @IsBoolean() applyPositionOnly?: boolean;
 }
 export class ValidateGraphDraftDto {
   @IsObject() @ValidateNested() @Type(() => GraphDefinition) definition!: GraphDefinition;

@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { Kysely, Selectable, Transaction } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
 import type { Database } from '../../core/database/schema';
@@ -20,6 +21,7 @@ import { graphResourceReferences } from '../projects/project-resource-references
 import { unavailableReference } from '../projects/project-resource-protection';
 import { canvasIssues, compileCanvas, withDraftCanvas } from './execution-graph-canvas';
 import {
+  type GraphCanvas,
   type GraphDefinition,
   type GraphFlow,
   type GraphNode,
@@ -99,6 +101,33 @@ function savedPublicationCanvas(json: string) {
   const { definition, review } = readStoredDraft(json);
   if (review) throw new GraphCompileError(review);
   return writableCanvas(definition);
+}
+
+function withUpdatedPublishedPositions(published: GraphDefinition, draft: GraphDefinition) {
+  const before = published.canvas;
+  const after = draft.canvas;
+  if (before?.model !== 'FLOW_V2' || after?.model !== 'FLOW_V2') return;
+
+  const withoutPositions = (canvas: GraphCanvas) => ({
+    ...canvas,
+    nodes: canvas.nodes.map((node) => ({ ...node, position: undefined })),
+  });
+  if (!isDeepStrictEqual(withoutPositions(before), withoutPositions(after))) return;
+
+  const positions = new Map(
+    after.nodes
+      .filter(({ position }, index) => !isDeepStrictEqual(position, before.nodes[index]!.position))
+      .map(({ id, position }) => [id, position] as const),
+  );
+  if (!positions.size) return;
+
+  const updateNode = (node: GraphNode) =>
+    positions.has(node.id) ? { ...node, position: positions.get(node.id) } : node;
+  return {
+    ...published,
+    canvas: { ...before, nodes: before.nodes.map(updateNode) },
+    flows: published.flows.map((flow) => ({ ...flow, nodes: flow.nodes.map(updateNode) })),
+  };
 }
 
 function graphResponse(row: Selectable<Database['execution_graphs']>) {
@@ -353,30 +382,57 @@ export class ExecutionGraphsService {
 
   async save(projectId: string, input: SaveGraphDraftDto, userId: string) {
     return this.database.db.transaction().execute(async (tx) => {
+      if (input.applyPositionOnly) await lockProjectGraph(tx);
       const graph = await this.lockDraft(tx, projectId, input.expectedRevision);
       const definition = compileCanvas(writableCanvas(input.definition), false);
-      const row = await this.updateDraft(tx, graph, definition);
+      const definitionJson = JSON.stringify(definition);
+      const draft = input.applyPositionOnly
+        ? (JSON.parse(definitionJson) as GraphDefinition)
+        : null;
+      const row =
+        draft && isDeepStrictEqual(JSON.parse(graph.draft_json), draft)
+          ? graph
+          : await this.updateDraft(tx, graph, definitionJson);
+      let layoutUpdatedVersion: number | undefined;
+      if (draft && graph.published_version !== null) {
+        const published = await this.publishedVersion(tx, graph.id, graph.published_version);
+        const updated = withUpdatedPublishedPositions(
+          JSON.parse(published.definition_json) as GraphDefinition,
+          draft,
+        );
+        if (updated) {
+          await tx
+            .updateTable('execution_graph_versions')
+            .set({ definition_json: JSON.stringify(updated), source_revision: row.revision })
+            .where('id', '=', published.id)
+            .execute();
+          layoutUpdatedVersion = published.version;
+        }
+      }
+      if (row === graph && layoutUpdatedVersion === undefined) return graphResponse(row);
+
+      const layoutUpdate = layoutUpdatedVersion === undefined ? {} : { layoutUpdatedVersion };
       await this.audit.record(
         userId,
         'execution_graph.save',
         'execution_graph',
         graph.id,
-        { projectId, revision: row.revision },
+        { projectId, revision: row.revision, ...layoutUpdate },
         tx,
       );
-      return graphResponse(row);
+      return { ...graphResponse(row), ...layoutUpdate };
     });
   }
 
   private updateDraft(
     tx: Transaction<Database>,
     graph: Selectable<Database['execution_graphs']>,
-    definition: GraphDefinition,
+    definitionJson: string,
   ) {
     return tx
       .updateTable('execution_graphs')
       .set({
-        draft_json: JSON.stringify(definition),
+        draft_json: definitionJson,
         revision: graph.revision + 1,
         updated_at: Date.now(),
       })
@@ -525,7 +581,7 @@ export class ExecutionGraphsService {
       const published = await this.publishedVersion(tx, graph.id, version);
       const definition = compileCanvas(savedPublicationCanvas(published.definition_json), true);
       await this.validateReferences(tx, projectId, definition);
-      const row = await this.updateDraft(tx, graph, definition);
+      const row = await this.updateDraft(tx, graph, JSON.stringify(definition));
       await this.audit.record(
         userId,
         'execution_graph.restore',
