@@ -49,7 +49,6 @@ import {
   reachable,
 } from './execution-graph-draft-impact';
 import { authoredNode, makeNode } from './graph-presets';
-import { SimplifiedEntryCopy } from './SimplifiedEntryCopy';
 import {
   SimplifiedActionSettings,
   SimplifiedEndSettings,
@@ -1355,14 +1354,6 @@ export function ProjectGraphEditor({
                       patch={patch}
                       flowNodes={canvas.nodes.filter(({ id }) => inspectedStartScope?.has(id))}
                     />
-                    {canEdit && (
-                      <SimplifiedEntryCopy
-                        key={inspected.id}
-                        canvas={canvas}
-                        source={inspected}
-                        onChange={onChange}
-                      />
-                    )}
                     {renderResources?.(inspected, activePair)}
                     {renderStart?.(inspected.id)}
                     <details className="graph-field-card">
