@@ -309,7 +309,15 @@ export class ProjectsService {
       .where('id', '!=', operationProjectId);
     const [rows, services, envs, environmentSets, addresses] = await Promise.all([
       activeProjects.selectAll().orderBy('created_at', 'desc').execute(),
-      db.selectFrom('services').select(['project_id']).where('archived_at', 'is', null).execute(),
+      db
+        .selectFrom('services')
+        .select(['project_id as projectId', 'id', 'name'])
+        .where('project_id', 'in', activeProjects.select('id'))
+        .where('archived_at', 'is', null)
+        .where('slug', '!=', graphUnscopedArtifactServiceSlug)
+        .orderBy('name')
+        .orderBy('id')
+        .execute(),
       db
         .selectFrom('environments')
         .select(['project_id'])
@@ -328,6 +336,7 @@ export class ProjectsService {
         : [],
     ]);
     const links = byProject(addresses.map(projectAddressDto));
+    const serviceLists = byProject(services);
     const sets = byProject(environmentSets);
     return rows.map((r) => ({
       id: r.id,
@@ -337,10 +346,13 @@ export class ProjectsService {
       tags: JSON.parse(r.tags_json) as string[],
       status: r.status,
       createdAt: r.created_at,
-      serviceCount: services.filter((s) => s.project_id === r.id).length,
+      serviceCount: serviceLists.get(r.id)?.length ?? 0,
       environmentCount: envs.filter((e) => e.project_id === r.id).length,
       environmentSetCount: sets.get(r.id)?.length ?? 0,
-      ...(includeAddresses && { addresses: links.get(r.id) ?? [] }),
+      ...(includeAddresses && {
+        services: serviceLists.get(r.id) ?? [],
+        addresses: links.get(r.id) ?? [],
+      }),
     }));
   }
   async get(id: string, includeArchived = false, allowOperationContext = false) {

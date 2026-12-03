@@ -268,7 +268,7 @@
 
 `GET /portal` 接受 `q`、`tag`、`projectId`、`serviceId` 和 `abnormal=true`。异常按服务过滤。当前版本和最近一次发布尝试分别返回，例如当前健康与最近发布失败可以同时存在。健康检查失败、待核查和首次发布失败均计入异常。未检测、未发布、执行中或取消独立展示。
 
-`GET /projects?include=addresses` 返回活动项目和有序服务地址。`GET /delivery-flows` 返回按项目分组的草稿及当前已发布执行流，带草稿存在、未发布修改和最近运行信息。项目卡片的快捷运行提交所显示的版本及幂等键。
+`GET /projects?include=addresses` 在每个活动项目中返回服务清单 `services` 和有序访问地址 `addresses`。地址通过 `serviceId` 归属服务，尚未配置地址的服务也包含在清单中。`GET /delivery-flows` 返回按项目分组的草稿及当前已发布执行流，带草稿存在、未发布修改和最近运行信息。项目卡片的快捷运行提交所显示的版本及幂等键。
 
 项目服务的 `addresses` 使用 `{name,url}`，更新已有地址时可传入 `id`。详情、项目卡片和门户均返回完整 `url`，历史服务器绑定仍按保存时的规则解析。
 

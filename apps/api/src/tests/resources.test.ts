@@ -245,6 +245,11 @@ async function checkResources(databaseUrl?: string) {
       { key: 'ENVIRONMENT_MODE', value: 'fixture' },
     ]);
     const servicePath = root + '/services/' + service.id;
+    const cardBeforeAddress = (await fetch('/projects?include=addresses')).find(
+      (card: { id: string }) => card.id === project.id,
+    );
+    assert.deepEqual(cardBeforeAddress.services, [{ id: service.id, name: editedService.name }]);
+    assert.deepEqual(cardBeforeAddress.addresses, []);
     const serviceWithAddresses = await patch(servicePath, {
       expectedRevision: editedService.revision,
       addresses: [
