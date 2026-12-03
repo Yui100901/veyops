@@ -14,7 +14,11 @@ export class MultiTargetExecutor {
     private readonly ssh: SshService,
     @Optional() private readonly inputs?: InteractiveCommandInputs,
   ) {}
-  async execute(task: TaskRecord, context: TaskExecutionContext): Promise<void> {
+  async execute(
+    task: TaskRecord,
+    context: TaskExecutionContext,
+    runStep?: (target: SshTarget, signal: AbortSignal) => Promise<{ exitCode: number }>,
+  ): Promise<void> {
     const { targets, operationChain, strategy, maxParallel, failurePolicy, timeout, interactive } =
       task.payload;
     const abortSiblings = new AbortController();
@@ -64,16 +68,24 @@ export class MultiTargetExecutor {
           try {
             if (interactive && (!this.inputs || !context.leaseOwner))
               throw new SshExecutionError('交互输入服务或 Worker 租约不可用');
-            const result = await this.ssh.execute(target, step.command, {
-              timeout: step.timeout ?? timeout,
-              signal,
-              variables: task.payload.environment,
-              onData: (text) => context.log(text, target.id),
-              ...(interactive && {
-                interactiveInput: (write, inputSignal) =>
-                  this.inputs!.receive(task.id, targetId, context.leaseOwner!, write, inputSignal),
-              }),
-            });
+            const result = runStep
+              ? await runStep(target, signal)
+              : await this.ssh.execute(target, step.command, {
+                  timeout: step.timeout ?? timeout,
+                  signal,
+                  variables: task.payload.environment,
+                  onData: (text) => context.log(text, target.id),
+                  ...(interactive && {
+                    interactiveInput: (write, inputSignal) =>
+                      this.inputs!.receive(
+                        task.id,
+                        targetId,
+                        context.leaseOwner!,
+                        write,
+                        inputSignal,
+                      ),
+                  }),
+                });
             exitCode = result.exitCode;
             if (result.exitCode !== 0) {
               stepStatus = 'FAILED';

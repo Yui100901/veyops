@@ -43,6 +43,7 @@ import {
   nextServerWorkOrder,
 } from './server-execution-queue';
 import { defaultServerConcurrency, SystemSettingsService } from '../system/system-settings.service';
+import { imageOperationSummary } from '../images/image-operation.types';
 
 const terminal = new Set<string>(terminalTaskStatuses);
 export const isTerminalStatus = (status: string) => terminal.has(status);
@@ -85,6 +86,9 @@ function presentTask(task: Selectable<TasksTable>, payload: TaskPayload) {
     operationPlanVersionId: task.operation_plan_version_id,
     ...(payload.interactive && { interactive: true as const }),
     commandTemplate: payload.commandTemplate ?? null,
+    ...(payload.imageOperation && {
+      imageOperation: imageOperationSummary(task.id, payload.imageOperation),
+    }),
     retryOf: payload.retryOf ?? null,
     ...(task.project_id && flowRunId && { flowRunId, flowNodeId }),
     ...(task.task_type === 'PIPELINE'
@@ -792,34 +796,54 @@ export class TasksService {
     const queued = isQueuedOperation(task.task_type, task.idempotency_key);
     const interactive =
       task.task_type === 'COMMAND' && (JSON.parse(task.payload_json) as TaskPayload).interactive;
-    const tryStartTarget = (serverId: string) =>
+    const tryStartTargets = (serverIds: readonly string[]) =>
       this.database.db.transaction().execute(async (tx) => {
         if (signal.aborted || !(await lockTaskLease(tx, task.id, owner)))
           throw new TaskLeaseUnavailableError();
-        const target = await tx
+        const targets = await tx
           .selectFrom('task_targets')
-          .select('id')
+          .select(['id', 'server_id'])
           .where('task_id', '=', task.id)
-          .where('server_id', '=', serverId)
+          .where('server_id', 'in', serverIds)
           .where('status', '=', 'PENDING')
-          .executeTakeFirstOrThrow();
+          .orderBy('server_id')
+          .execute();
+        if (!targets.length || targets.length !== serverIds.length)
+          throw new TaskLeaseUnavailableError();
         if (queued) {
           const limit =
             (await this.settings?.get(undefined, tx))?.maxConcurrentFlowsPerServer ??
             defaultServerConcurrency;
-          if (!(await canAdmitServerWork(tx, serverId, 'OPERATION', target.id, limit))) return;
+          for (const target of targets) {
+            if (!(await canAdmitServerWork(tx, target.server_id!, 'OPERATION', target.id, limit)))
+              return;
+          }
         }
         await tx
           .updateTable('task_targets')
           .set({ status: 'RUNNING', started_at: Date.now() })
-          .where('id', '=', target.id)
+          .where(
+            'id',
+            'in',
+            targets.map((target) => target.id),
+          )
           .execute();
-        return target.id;
+        return new Map(targets.map((target) => [target.server_id!, target.id]));
       });
+    const tryStartTarget = async (serverId: string) =>
+      (await tryStartTargets([serverId]))?.get(serverId);
+    const startTargetsTogether = async (serverIds: readonly string[]) => {
+      while (!signal.aborted) {
+        const ids = await tryStartTargets(serverIds);
+        if (ids) return ids;
+        await delay(250, undefined, { signal }).catch(() => undefined);
+      }
+      throw new TaskLeaseUnavailableError();
+    };
     return {
       signal,
       leaseOwner: owner,
-      ...(queued && { tryStartTarget }),
+      ...(queued && { tryStartTarget, startTargetsTogether }),
       log: (text, serverId) => {
         if (interactive && serverId) this.logStore.appendTarget(task.log_file_key!, serverId, text);
         this.logStore.append(
@@ -828,14 +852,7 @@ export class TasksService {
           serverId ? `[${serverId}] ${text}` : text,
         );
       },
-      startTarget: async (serverId) => {
-        while (!signal.aborted) {
-          const id = await tryStartTarget(serverId);
-          if (id) return id;
-          await delay(250, undefined, { signal }).catch(() => undefined);
-        }
-        throw new TaskLeaseUnavailableError();
-      },
+      startTarget: async (serverId) => (await startTargetsTogether([serverId])).get(serverId)!,
       finishTarget: (targetId, status, exitCode, error) =>
         this.database.db.transaction().execute(async (tx) => {
           if (!(await lockTaskLease(tx, task.id, owner, true))) return;

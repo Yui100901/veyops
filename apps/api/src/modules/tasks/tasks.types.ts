@@ -46,6 +46,7 @@ export interface AiRepairOrigin {
   automatic: boolean;
 }
 export interface TaskPayload {
+  imageOperation?: import('../images/image-operation.types').ImageOperationSnapshot;
   operationChain?: import('../operation-plans/operation-chain').OperationChain;
   interactive?: boolean;
   graphModule?: GraphModulePayload;
@@ -75,6 +76,7 @@ export interface TaskExecutionContext {
   log(text: string, serverId?: string): void;
   startTarget(serverId: string): Promise<string>;
   tryStartTarget?(serverId: string): Promise<string | undefined>;
+  startTargetsTogether?(serverIds: readonly string[]): Promise<Map<string, string>>;
   finishTarget(
     targetId: string,
     status: TaskStatus,
@@ -110,7 +112,7 @@ export interface TaskHandler {
 }
 
 export interface CreateTaskInput {
-  type: 'COMMAND' | 'OPERATION_PLAN' | 'PIPELINE' | 'GRAPH_MODULE';
+  type: 'COMMAND' | 'OPERATION_PLAN' | 'PIPELINE' | 'GRAPH_MODULE' | 'IMAGE_OPERATION';
   name: string;
   payload: TaskPayload;
   operationPlanVersionId?: string;

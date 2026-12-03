@@ -2,11 +2,11 @@ import { sql, type Kysely, type Transaction } from 'kysely';
 import type { Database } from '../../core/database/schema';
 import { activeFlowStatuses, graphTaskKeyPrefix } from '../execution-graphs/graph-run-lifecycle';
 
-export const operationTaskTypes = ['COMMAND', 'OPERATION_PLAN'] as const;
+export const operationTaskTypes = ['COMMAND', 'OPERATION_PLAN', 'IMAGE_OPERATION'] as const;
 
 export function isQueuedOperation(type: string, idempotencyKey: string | null | undefined) {
   return (
-    (type === 'COMMAND' || type === 'OPERATION_PLAN') &&
+    operationTaskTypes.some((candidate) => candidate === type) &&
     !idempotencyKey?.startsWith(graphTaskKeyPrefix)
   );
 }
@@ -70,7 +70,7 @@ function occupying(db: Kysely<Database>) {
 }
 
 /** The same database row serializes submission and admission on all workers. */
-async function lockServerQueue(tx: Transaction<Database>, serverId: string) {
+export async function lockServerQueue(tx: Transaction<Database>, serverId: string) {
   await tx
     .updateTable('servers')
     .set((eb) => ({ id: eb.ref('id') }))
