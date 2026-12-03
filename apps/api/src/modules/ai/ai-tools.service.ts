@@ -32,6 +32,9 @@ import {
 } from './ai-operation-plan-assistant';
 import { ArtifactDefinitionsService } from '../artifacts/artifact-definitions.service';
 import { EnvironmentSetsService } from '../projects/environment-sets.service';
+import { ImageInventoryService } from '../images/image-inventory.service';
+import { ImageOperationDto, operationSelections } from '../images/image-operation.dto';
+import { RegistriesService } from '../registries/registries.service';
 
 function aiPipelineDefinition(definition: PipelineDefinition) {
   if (!definition.nodes) return definition;
@@ -108,6 +111,40 @@ function tool(
   };
 }
 export const aiToolDefinitions = [
+  tool(
+    'list_server_images',
+    '查询服务器实际 Docker 镜像、标签、Digest 和关联产物。可按关键词过滤，offset 翻页。',
+    { serverId: str, keyword: str, offset: { type: 'integer', minimum: 0 } },
+    ['serverId'],
+  ),
+  tool(
+    'browse_image_registry',
+    '不传参数列出镜像仓库。指定 registryId 浏览镜像库，增加 repository 列出标签，after 可翻页。',
+    { registryId: str, repository: str, after: str },
+  ),
+  tool(
+    'manage_image',
+    '提交一个镜像操作。每次选一个镜像，可发往多个目标服务器；多个镜像分次提交。PULL 传 references 和 targetServerIds；其余操作传 images 中的来源服务器和不可变 ID。EXPORT 指定 DOWNLOAD 或 SERVER_DIRECTORY。优先从产物入口管理已登记镜像。',
+    {
+      operation: { type: 'string', enum: ['PULL', 'DELETE', 'MIGRATE', 'EXPORT'] },
+      references: { type: 'array', items: str, maxItems: 1 },
+      images: {
+        type: 'array',
+        maxItems: 1,
+        items: {
+          type: 'object',
+          properties: { serverId: str, imageId: str, reference: str },
+          required: ['serverId', 'imageId'],
+          additionalProperties: false,
+        },
+      },
+      targetServerIds: ids,
+      registryId: str,
+      destination: { type: 'string', enum: ['DOWNLOAD', 'SERVER_DIRECTORY'] },
+      directory: str,
+    },
+    ['operation'],
+  ),
   tool('list_servers', '列出授权范围内服务器的非敏感信息，不返回凭据', {}),
   tool('list_projects', '列出授权范围内项目', {}),
   tool('list_tasks', '列出授权范围内最近任务', {}),
@@ -287,6 +324,7 @@ export type PreparedAiAction = {
   failureTaskId?: string;
   action:
     | 'execute_command'
+    | 'manage_image'
     | 'inspect_servers'
     | 'run_pipeline'
     | typeof aiGraphAction
@@ -361,6 +399,47 @@ export class AiToolsService {
     user?: CurrentUser,
     context?: ResolvedAiContext,
   ): Promise<PreparedAiAction> {
+    if (action === 'manage_image') {
+      const input = plainToInstance(ImageOperationDto, data);
+      if ((await validate(input, { whitelist: true, forbidNonWhitelisted: true })).length)
+        throw new BadRequestException('镜像管理参数无效');
+      const items = operationSelections(input);
+      if (items.length !== 1) throw new BadRequestException('每个镜像单独提交提案');
+      const item = items[0]!;
+      const ids = [
+        ...new Set([...(input.targetServerIds ?? []), ...(item.serverId ? [item.serverId] : [])]),
+      ];
+      const targets = await this.servers.snapshot(ids);
+      const registry = input.registryId
+        ? await this.moduleRef.get(RegistriesService, { strict: false }).get(input.registryId)
+        : undefined;
+      const bindingsHash = createHash('sha256')
+        .update(
+          JSON.stringify([
+            this.bindingHash(targets),
+            data,
+            registry?.registryUrl,
+            registry?.credentialId,
+          ]),
+        )
+        .digest('hex');
+      return {
+        action,
+        payload: data,
+        serverIds: ids,
+        bindingsHash,
+        preview: {
+          operation: input.operation,
+          reference: item.reference,
+          imageId: item.imageId,
+          sourceServerId: item.serverId,
+          targets: targets.map((s) => ({ id: s.id, name: s.name, host: s.host })),
+          registry: registry?.name,
+          destination: input.destination,
+          directory: input.directory,
+        },
+      };
+    }
     if (action === aiGraphAction) {
       if (!user) throw new ForbiddenException('请先登录');
       return this.graphActions().prepare(data, user, context);
@@ -510,6 +589,13 @@ export class AiToolsService {
     user: CurrentUser,
     repair?: import('../tasks/tasks.types').AiRepairOrigin,
   ) {
+    if (prepared.action === 'manage_image') {
+      const { ImageOperationsService } = await import('../images/image-operations.service.js');
+      const result = await this.moduleRef
+        .get(ImageOperationsService, { strict: false })
+        .create(plainToInstance(ImageOperationDto, prepared.payload), user.id);
+      return this.tasks.get(result.tasks[0]!.id);
+    }
     if (prepared.action === 'initialize_component')
       return this.deploymentTools.initialize(
         prepared.payload.component as InitializationComponent,
@@ -579,6 +665,59 @@ export class AiToolsService {
   ) {
     this.policy.assertRead(name, snapshot, projectId);
     switch (name) {
+      case 'list_server_images': {
+        const id = this.string(data, 'serverId');
+        this.policy.assertRead(name, snapshot, projectId, [id]);
+        const inventory = await this.moduleRef
+          .get(ImageInventoryService, { strict: false })
+          .refresh(id);
+        const offset = data.offset ?? 0;
+        if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0)
+          throw new BadRequestException('无效页起点');
+        const keyword = (typeof data.keyword === 'string' ? data.keyword : '').trim().toLowerCase();
+        const hits = inventory.items.filter((i) =>
+          [i.imageId, ...i.tags, ...i.digests].some((v) => v.toLowerCase().includes(keyword)),
+        );
+        return {
+          ...inventory,
+          items: hits
+            .slice(offset, offset + 25)
+            .map((i) => ({
+              ...i,
+              artifacts: i.artifacts.filter(
+                (a) =>
+                  (!projectId || a.projectId === projectId) &&
+                  this.policy.allowedProject(a.projectId, snapshot),
+              ),
+            })),
+          total: hits.length,
+          next: offset + 25 < hits.length ? offset + 25 : undefined,
+        };
+      }
+      case 'browse_image_registry': {
+        const registries = this.moduleRef.get(RegistriesService, { strict: false });
+        if (data.registryId === undefined)
+          return (await registries.list()).map(({ id, name, registryUrl }) => ({
+            id,
+            name,
+            registryUrl,
+          }));
+        const page = await registries.imagePage(
+          this.string(data, 'registryId'),
+          data.repository === undefined ? undefined : this.string(data, 'repository', 255),
+          data.after === undefined ? undefined : this.string(data, 'after', 255),
+        );
+        return page.artifacts
+          ? {
+              ...page,
+              artifacts: page.artifacts.filter(
+                (a) =>
+                  (!projectId || a.projectId === projectId) &&
+                  this.policy.allowedProject(a.projectId, snapshot),
+              ),
+            }
+          : page;
+      }
       case 'advise_project':
       case 'draft_execution_graph': {
         if (!user || user.role === 'VIEWER')
@@ -753,7 +892,11 @@ export class AiToolsService {
           );
         }
         return {
-          task: aiTaskSummary(task),
+          task: {
+            ...aiTaskSummary(task),
+            ...(task.status === 'SUCCESS' &&
+              task.imageOperation?.downloadUrl && { downloadUrl: task.imageOperation.downloadUrl }),
+          },
           targets: targets.map(({ serverId, status, exitCode, startedAt, finishedAt }) => ({
             serverId,
             status,

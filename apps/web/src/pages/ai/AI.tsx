@@ -84,6 +84,9 @@ export const modes: { value: AIMode; name: string; description: string }[] = [
   },
 ];
 export const actionLabels: Record<string, string> = {
+  list_server_images: '查询服务器镜像',
+  browse_image_registry: '浏览镜像仓库',
+  manage_image: '管理 Docker 镜像',
   execute_command: '执行远程命令',
   inspect_servers: '只读服务器巡检',
   initialize_component: '初始化目标环境',
@@ -1029,6 +1032,47 @@ export function ProposalPreview({ proposal, servers }: { proposal: Proposal; ser
               <small>{t.host}</small>
             </p>
           ))}
+        </div>
+      )}
+      {proposal.actionType === 'manage_image' && (
+        <div className="deployment-review">
+          <span>操作</span>
+          <strong>
+            {
+              { PULL: '拉取镜像', MIGRATE: '迁移镜像', DELETE: '删除镜像', EXPORT: '导出镜像' }[
+                String(preview.operation)
+              ]
+            }
+          </strong>
+          <span>镜像</span>
+          <code>{String(preview.reference)}</code>
+          {Boolean(preview.sourceServerId) && (
+            <>
+              <span>来源服务器</span>
+              <strong>
+                {servers.find((s) => s.id === preview.sourceServerId)?.name ??
+                  String(preview.sourceServerId)}
+              </strong>
+            </>
+          )}
+          {Boolean(preview.imageId) && (
+            <>
+              <span>镜像 ID</span>
+              <code>{String(preview.imageId)}</code>
+            </>
+          )}
+          {Boolean(preview.registry) && (
+            <>
+              <span>仓库</span>
+              <strong>{String(preview.registry)}</strong>
+            </>
+          )}
+          {Boolean(preview.destination) && (
+            <>
+              <span>导出位置</span>
+              <code>{String(preview.directory ?? '从任务详情下载')}</code>
+            </>
+          )}
         </div>
       )}
       {typeof preview.command === 'string' && (

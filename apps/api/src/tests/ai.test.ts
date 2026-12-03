@@ -1178,7 +1178,14 @@ test('command-center AI limits tools to its selected targets and requires initia
     }
     assert.deepEqual(
       body.tools.map((tool: { function: { name: string } }) => tool.function.name).sort(),
-      ['execute_command', 'initialize_component', 'inspect_servers', 'respond_to_operator'],
+      [
+        'execute_command',
+        'initialize_component',
+        'inspect_servers',
+        'list_server_images',
+        'manage_image',
+        'respond_to_operator',
+      ],
     );
     const toolCalls = [
       ['inspect_servers', { serverIds: [randomUUID()] }],

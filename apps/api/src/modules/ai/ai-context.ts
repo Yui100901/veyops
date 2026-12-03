@@ -80,7 +80,13 @@ const contextualTools: Record<AiContextKind, string[]> = {
   ],
   TASK: ['get_task', 'diagnose_deployment'],
   OPERATION_PLAN: ['get_operation_plan', 'draft_operation_plan'],
-  COMMAND_TARGETS: ['inspect_servers', 'initialize_component', 'execute_command'],
+  COMMAND_TARGETS: [
+    'inspect_servers',
+    'initialize_component',
+    'execute_command',
+    'list_server_images',
+    'manage_image',
+  ],
 };
 
 export function aiContextAllows(kind: AiContextKind, tool: string) {
@@ -110,6 +116,16 @@ export function scopeAiToolArguments(
   const scoped = { ...args };
   if (input.kind === 'COMMAND_TARGETS') {
     const selected = new Set(context.serverIds);
+    if (name === 'manage_image' || name === 'list_server_images') {
+      const allowed = (id: unknown) => typeof id === 'string' && selected.has(id.toLowerCase());
+      const sourceIds = Array.isArray(args.images) ? args.images.map((i) => i?.serverId) : [];
+      const targets = Array.isArray(args.targetServerIds) ? args.targetServerIds : [];
+      const requested =
+        name === 'list_server_images' ? [args.serverId] : [...sourceIds, ...targets];
+      if (!requested.length || !requested.every(allowed))
+        throw new ForbiddenException('镜像操作涉及当前选择以外的服务器');
+      return scoped;
+    }
     const requested = args.serverIds ?? context.serverIds;
     if (
       !Array.isArray(requested) ||

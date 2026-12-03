@@ -4,6 +4,7 @@ import type { Server, ServerGroup } from '../../models';
 import { ServerSelect } from '../operations/CompactTargetPicker';
 
 const writeActions = {
+  manage_image: '管理 Docker 镜像',
   initialize_component: '初始化组件',
   execute_command: '执行命令',
   run_execution_flow: '启动已发布执行流',

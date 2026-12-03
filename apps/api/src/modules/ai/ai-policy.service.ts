@@ -35,6 +35,7 @@ function limitedMode(requested: AiMode, ceiling: AiMode) {
 }
 export interface AiActionScope {
   action: string;
+  payload?: Record<string, unknown>;
   serverIds: string[];
   projectId?: string;
   repositoryId?: string;
@@ -42,6 +43,9 @@ export interface AiActionScope {
   aiApprovalHash?: string;
 }
 const validActions = new Set([
+  'list_server_images',
+  'browse_image_registry',
+  'manage_image',
   'advise_project',
   'list_project_resources',
   'draft_execution_graph',
@@ -254,6 +258,11 @@ export class AiPolicyService {
         ? 'ALLOW'
         : 'REQUIRE_CONFIRM';
     if (input.action === 'initialize_component' || input.action === 'inspect_servers')
+      return 'ALLOW';
+    if (
+      input.action === 'manage_image' &&
+      ['PULL', 'MIGRATE', 'EXPORT'].includes(String(input.payload?.operation))
+    )
       return 'ALLOW';
     if (input.action === 'run_pipeline' && input.aiApprovalHash) {
       const definitions = this.scopes(snapshot).flatMap((scope) =>

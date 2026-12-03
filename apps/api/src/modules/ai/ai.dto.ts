@@ -72,6 +72,7 @@ export class AiConversationDto {
   resources?: AiResourceRef[];
 }
 export const aiWriteActions = [
+  'manage_image',
   'execute_command',
   'run_pipeline',
   'run_execution_flow',
