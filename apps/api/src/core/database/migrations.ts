@@ -2519,6 +2519,70 @@ export const migrationProvider: MigrationProvider = {
           await db.schema.dropIndex('ai_providers_single_enabled').execute();
         },
       } satisfies Migration,
+      '057_ai_conversation_settings': {
+        async up(db) {
+          await db.schema
+            .alterTable('ai_conversations')
+            .addColumn('permission_mode', 'text', (c) => c.notNull().defaultTo('READ_ONLY'))
+            .execute();
+          await db.schema
+            .alterTable('ai_conversations')
+            .addColumn('resources_json', 'text', (c) => c.notNull().defaultTo('[]'))
+            .execute();
+        },
+        async down(db) {
+          await db.schema.alterTable('ai_conversations').dropColumn('resources_json').execute();
+          await db.schema.alterTable('ai_conversations').dropColumn('permission_mode').execute();
+        },
+      } satisfies Migration,
+      '058_ai_proposal_conversation': {
+        async up(db) {
+          await db.schema
+            .alterTable('ai_action_proposals')
+            .addColumn('conversation_id', 'text', (c) => c.references('ai_conversations.id'))
+            .execute();
+          const database = db as Kysely<Database>;
+          let lastId = '';
+          while (true) {
+            const batch = await database
+              .selectFrom('ai_action_proposals')
+              .select(['id', 'payload_json', 'created_by'])
+              .where('id', '>', lastId)
+              .orderBy('id')
+              .limit(500)
+              .execute();
+            if (!batch.length) break;
+            for (const row of batch) {
+              const { conversationId } = JSON.parse(row.payload_json);
+              if (typeof conversationId === 'string')
+                await database
+                  .updateTable('ai_action_proposals')
+                  .set({ conversation_id: conversationId })
+                  .where('id', '=', row.id)
+                  .where((eb) =>
+                    eb.exists(
+                      eb
+                        .selectFrom('ai_conversations')
+                        .select('id')
+                        .where('id', '=', conversationId)
+                        .where('user_id', '=', row.created_by),
+                    ),
+                  )
+                  .execute();
+            }
+            lastId = batch[batch.length - 1]!.id;
+          }
+          await db.schema
+            .createIndex('ai_proposals_session_order')
+            .on('ai_action_proposals')
+            .columns(['conversation_id', 'created_at'])
+            .execute();
+        },
+        async down(db) {
+          await db.schema.dropIndex('ai_proposals_session_order').execute();
+          await db.schema.alterTable('ai_action_proposals').dropColumn('conversation_id').execute();
+        },
+      } satisfies Migration,
     };
   },
 };

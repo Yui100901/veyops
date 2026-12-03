@@ -15,6 +15,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import type { PipelineSnapshot } from '../modules/pipelines/pipeline.types';
 import { flowTarget } from './helpers/flow-target';
+import { agentToolTurn } from './helpers/agent-tool-model';
 
 const exec = promisify(execFile);
 
@@ -891,7 +892,15 @@ async function checkMetadata(t: TestContext, databaseUrl?: string) {
   const provider = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
-    providerRequests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+    const completion = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (completion.tools?.length) {
+      const message = agentToolTurn(completion.messages, 'analyze_repository_deployment');
+      res
+        .writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ choices: [{ message }] }));
+      return;
+    }
+    providerRequests.push(completion);
     res.writeHead(200, { 'content-type': 'application/json' }).end(
       JSON.stringify({
         choices: [
@@ -954,38 +963,45 @@ async function checkMetadata(t: TestContext, databaseUrl?: string) {
     commitSha: first,
     repoPath: 'services/web',
   };
-  await viewer.post('/api/v1/ai/repository-analysis').send(analysisRequest).expect(403);
+  await admin.post('/api/v1/ai/repository-analysis').send(analysisRequest).expect(404);
+  async function analyze(input: Record<string, unknown>, account = operator) {
+    const { body } = await account
+      .post('/api/v1/ai/chat')
+      .send({ message: JSON.stringify(input) })
+      .expect(201);
+    const result = JSON.parse(body.data.message);
+    if (!result.error) assert.deepEqual(body.data.drafts, [result]);
+    return result;
+  }
+  assert.match((await analyze(analysisRequest, viewer)).error, /权限|无权/);
   await admin
     .patch('/api/v1/ai/policies')
     .send({ mode: 'READ_ONLY', repositoryIds: [] })
     .expect(200);
   const requestsBeforeDenial = fixture.authenticatedRequests();
-  await operator.post('/api/v1/ai/repository-analysis').send(analysisRequest).expect(403);
+  assert.match((await analyze(analysisRequest)).error, /授权范围/);
   assert.equal(fixture.authenticatedRequests(), requestsBeforeDenial);
   assert.equal(providerRequests.length, 0);
   await admin
     .patch('/api/v1/ai/policies')
     .send({ mode: 'READ_ONLY', repositoryIds: [id] })
     .expect(200);
-  const { body } = await operator
-    .post('/api/v1/ai/repository-analysis')
-    .send(analysisRequest)
-    .expect(201);
-  assert.equal(body.data.source.commitSha, first);
-  assert.equal(body.data.source.path, 'services/web/README.md');
-  assert.deepEqual(body.data.technologies, ['Node.js', 'TypeScript']);
-  assert.deepEqual(body.data.detectedServices, [
+  const analysis = await analyze(analysisRequest);
+  assert.equal(analysis.source.commitSha, first);
+  assert.equal(analysis.source.path, 'services/web/README.md');
+  assert.deepEqual(analysis.technologies, ['Node.js', 'TypeScript']);
+  assert.deepEqual(analysis.detectedServices, [
     { name: 'Web', path: 'services/web', technology: 'TypeScript' },
   ]);
-  assert.equal(body.data.draft.definition.repositoryId, id);
-  assert.equal(body.data.draft.definition.repoPath, 'services/web');
-  assert.equal(body.data.draft.definition.buildCommand, 'corepack pnpm run build');
-  assert.equal(body.data.draft.definition.nodes, undefined);
-  assert.equal(body.data.draft.definition.registryId, undefined);
-  assert.equal(body.data.draft.definition.deployPath, undefined);
-  assert.equal(body.data.draft.serviceId, undefined);
-  assert.ok(body.data.missingFields.includes('deployPath'));
-  assert.ok(body.data.evidencePaths.includes('services/web/pnpm-lock.yaml'));
+  assert.equal(analysis.draft.definition.repositoryId, id);
+  assert.equal(analysis.draft.definition.repoPath, 'services/web');
+  assert.equal(analysis.draft.definition.buildCommand, 'corepack pnpm run build');
+  assert.equal(analysis.draft.definition.nodes, undefined);
+  assert.equal(analysis.draft.definition.registryId, undefined);
+  assert.equal(analysis.draft.definition.deployPath, undefined);
+  assert.equal(analysis.draft.serviceId, undefined);
+  assert.ok(analysis.missingFields.includes('deployPath'));
+  assert.ok(analysis.evidencePaths.includes('services/web/pnpm-lock.yaml'));
   const [providerRequest] = providerRequests;
   assert.ok(providerRequest);
   assert.equal(providerRequest.model, 'repository-specialist');
@@ -998,14 +1014,11 @@ async function checkMetadata(t: TestContext, databaseUrl?: string) {
     evidenceRequest,
     /current-source-entry|sample-quoted-secret|env-file-private|secrets-file-private|ignored-lock-data|outside-selected-subdirectory/,
   );
-  const { body: repositoryOnly } = await operator
-    .post('/api/v1/ai/repository-analysis')
-    .send({ projectId: project, repositoryId: id })
-    .expect(201);
-  assert.deepEqual(repositoryOnly.data.source, { path: 'docs/DEPLOY.md', commitSha: main });
-  assert.equal(repositoryOnly.data.draft.definition.repoPath, undefined);
-  assert.equal(repositoryOnly.data.draft.definition.nodes, undefined);
-  assert.ok(repositoryOnly.data.missingFields.includes('repoPath'));
+  const repositoryOnly = await analyze({ projectId: project, repositoryId: id });
+  assert.deepEqual(repositoryOnly.source, { path: 'docs/DEPLOY.md', commitSha: main });
+  assert.equal(repositoryOnly.draft.definition.repoPath, undefined);
+  assert.equal(repositoryOnly.draft.definition.nodes, undefined);
+  assert.ok(repositoryOnly.missingFields.includes('repoPath'));
   assert.match(providerRequests[1].messages[1].content, /Second release/);
   const pipeline = { buildLocation: 'MANAGER', artifactType: 'FILE', defaultMode: 'BUILD_ONLY' };
   const nodeDraftRequest = {
@@ -1015,12 +1028,9 @@ async function checkMetadata(t: TestContext, databaseUrl?: string) {
     branch: 'feature/release',
     pipeline,
   };
-  const { body: nodeDraft } = await operator
-    .post('/api/v1/ai/repository-analysis')
-    .send(nodeDraftRequest)
-    .expect(201);
-  assert.equal(nodeDraft.data.source.commitSha, feature);
-  const definition = nodeDraft.data.draft.definition;
+  const nodeDraft = await analyze(nodeDraftRequest);
+  assert.equal(nodeDraft.source.commitSha, feature);
+  const definition = nodeDraft.draft.definition;
   assert.equal(definition.nodes[0].branch, 'feature/release');
   assert.deepEqual(
     definition.nodes.map((node: { type: string }) => node.type),
@@ -1030,28 +1040,22 @@ async function checkMetadata(t: TestContext, databaseUrl?: string) {
   assert.equal(definition.nodes[2].command, 'corepack pnpm run build');
   assert.equal(definition.nodes[3].command, 'corepack pnpm test');
   assert.equal(definition.buildLocation, 'MANAGER');
-  assert.equal(nodeDraft.data.missingFields.includes('deployPath'), false);
+  assert.equal(nodeDraft.missingFields.includes('deployPath'), false);
   assert.deepEqual(JSON.parse(providerRequests.at(-1)!.messages[1].content).pipeline, pipeline);
-  const deployDraft = await operator
-    .post('/api/v1/ai/repository-analysis')
-    .send({
-      ...nodeDraftRequest,
-      commitSha: first,
-      pipeline: { buildLocation: 'TARGET', artifactType: 'DOCKER_IMAGE', defaultMode: 'DEPLOY' },
-    })
-    .expect(201);
-  assert.equal(deployDraft.body.data.source.commitSha, first);
-  assert.equal(deployDraft.body.data.draft.definition.nodes.at(-1).type, 'DEPLOY');
-  assert.equal(deployDraft.body.data.draft.definition.outputPath, undefined);
-  assert.ok(deployDraft.body.data.missingFields.includes('dockerfilePath'));
+  const deployDraft = await analyze({
+    ...nodeDraftRequest,
+    commitSha: first,
+    pipeline: { buildLocation: 'TARGET', artifactType: 'DOCKER_IMAGE', defaultMode: 'DEPLOY' },
+  });
+  assert.equal(deployDraft.source.commitSha, first);
+  assert.equal(deployDraft.draft.definition.nodes.at(-1).type, 'DEPLOY');
+  assert.equal(deployDraft.draft.definition.outputPath, undefined);
+  assert.ok(deployDraft.missingFields.includes('dockerfilePath'));
   const beforeInvalidBranch = providerRequests.length;
-  await operator
-    .post('/api/v1/ai/repository-analysis')
-    .send({ ...nodeDraftRequest, branch: 'missing' })
-    .expect(400);
+  assert.match((await analyze({ ...nodeDraftRequest, branch: 'missing' })).error, /分支/);
   assert.equal(providerRequests.length, beforeInvalidBranch);
   conflictingDraft = true;
-  await operator.post('/api/v1/ai/repository-analysis').send(nodeDraftRequest).expect(502);
+  assert.match((await analyze(nodeDraftRequest)).error, /草稿|模型|冲突/);
   conflictingDraft = false;
   assert.deepEqual(
     (await db.selectFrom('pipelines').select('id').execute()).map(({ id }) => id).sort(),

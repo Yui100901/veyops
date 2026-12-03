@@ -207,6 +207,20 @@ export class OperationPlansService implements OnModuleInit {
       .execute();
     return plans.map((plan) => presentPlan(plan, readPlanDefinition(plan.definition_json)));
   }
+  async listForActiveProjects() {
+    const plans = await this.list();
+    if (!plans.some(({ projectId }) => projectId)) return plans;
+    const active = new Set(
+      (
+        await this.database.db
+          .selectFrom('projects')
+          .select('id')
+          .where('deleted_at', 'is', null)
+          .execute()
+      ).map(({ id }) => id),
+    );
+    return plans.filter(({ projectId }) => !projectId || active.has(projectId));
+  }
   async create(input: CreatePlanDto, userId: string) {
     const id = randomUUID();
     const now = Date.now();

@@ -5,10 +5,11 @@ import {
   Injectable,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { Selectable } from 'kysely';
-import { AiActionProposalsTable } from '../../core/database/schema';
+import type { Kysely, Selectable } from 'kysely';
+import type { AiActionProposalsTable, Database } from '../../core/database/schema';
 import { CurrentUser } from '../auth/auth.decorators';
 import { AuditService } from '../audit/audit.service';
+import type { AiMode } from './ai.dto';
 import { AiRepository } from './ai.repository';
 import { AiPolicyService, AiPolicySnapshot } from './ai-policy.service';
 import { AiToolsService, PreparedAiAction } from './ai-tools.service';
@@ -42,15 +43,29 @@ export class AiProposalsService {
     private readonly audit: AuditService,
     private readonly failureGuard?: AiFailureGuard,
   ) {}
-  private scopedPreview(
+  private async sessionScope(
+    scope: AiPolicySnapshot,
+    action: PreparedAiAction,
+    user: CurrentUser,
+    db?: Kysely<Database>,
+  ) {
+    if (!action.conversationId) return scope;
+    const conversation = await this.repository.conversation(action.conversationId, user.id, db);
+    return this.policy.forConversation(scope, conversation.permission_mode, user.role);
+  }
+  private async scopedPreview(
     row: Selectable<AiActionProposalsTable>,
     policies: (id?: string) => AiPolicySnapshot,
     user: CurrentUser,
+    mode?: AiMode,
   ) {
     const prepared = JSON.parse(row.payload_json) as PreparedAiAction;
     const dto = proposalDto(row);
-    const scope = policies(prepared.projectId);
     try {
+      const policy = policies(prepared.projectId);
+      const scope = mode
+        ? this.policy.forConversation(policy, mode, user.role)
+        : await this.sessionScope(policy, prepared, user);
       this.policy.assertRead(prepared.action, scope, prepared.projectId, prepared.serverIds);
       if (prepared.failureTaskId)
         this.policy.assertRead(
@@ -68,23 +83,25 @@ export class AiProposalsService {
       return { ...dto, scopeRevoked: true, payload: {}, preview: {}, taskId: null };
     }
   }
-  async list(user: CurrentUser) {
+  async list(user: CurrentUser, conversationId?: string) {
+    const conversation = conversationId
+      ? await this.repository.conversation(conversationId, user.id)
+      : undefined;
     const policies = await this.policy.projectSnapshots();
-    return (await this.repository.proposals(user.id)).map((row) =>
-      this.scopedPreview(row, policies, user),
+    return Promise.all(
+      (await this.repository.proposals(user.id, conversationId)).map((row) =>
+        this.scopedPreview(row, policies, user, conversation?.permission_mode),
+      ),
     );
   }
   async waiting(conversationId: string, user: CurrentUser) {
-    return (await this.list(user)).some(
-      (proposal) => proposal.conversationId === conversationId && proposal.status === 'PENDING',
-    );
+    return Boolean(await this.repository.pendingProposal(conversationId, user.id));
   }
   async waitingForGraph(conversationId: string, user: CurrentUser) {
-    const ids = (await this.repository.proposals(user.id)).flatMap((row) => {
+    const ids = (await this.repository.proposals(user.id, conversationId)).flatMap((row) => {
       if (row.action_type !== aiGraphAction || row.status !== 'APPROVED') return [];
       const { graphRun } = JSON.parse(row.preview_json) as { graphRun?: { id: string } };
-      const { conversationId: source } = JSON.parse(row.payload_json) as PreparedAiAction;
-      return source === conversationId && graphRun ? [graphRun.id] : [];
+      return graphRun ? [graphRun.id] : [];
     });
     return ids.length > 0 && this.tools.graphActions().ongoing(ids, user);
   }
@@ -119,7 +136,7 @@ export class AiProposalsService {
     if (stored.action === aiGraphAction) {
       if (automatic) throw new ForbiddenException('执行流提案必须由用户确认');
       if (row.status === 'APPROVED') {
-        const proposal = this.scopedPreview(row, await this.policy.projectSnapshots(), user);
+        const proposal = await this.scopedPreview(row, await this.policy.projectSnapshots(), user);
         if ('scopeRevoked' in proposal) throw new ForbiddenException('执行流提案授权已失效');
         const graphRun = proposal.preview.graphRun;
         if (!graphRun) throw new ConflictException('该提案已处理，无法读取执行流记录');
@@ -175,12 +192,29 @@ export class AiProposalsService {
         JSON.stringify([...(stored.sourceRepositoryIds ?? [])].sort())
     )
       throw new ConflictException('服务器配置或部署目标已改变，请重新生成提案');
-    const snapshot = await this.policy.snapshot(prepared.projectId);
-    this.policy.evaluate(user, prepared, snapshot);
-    if (prepared.action === aiGraphAction)
-      return this.confirmGraph(id, user, snapshot, stored, prepared, context);
-    if (!(await this.repository.approve(id, user.id, snapshot)))
-      throw new ConflictException('操作提案已处理或过期');
+    if (prepared.action === aiGraphAction) {
+      const scope = await this.sessionScope(
+        await this.policy.snapshot(prepared.projectId),
+        stored,
+        user,
+      );
+      this.policy.evaluate(user, prepared, scope);
+      return this.confirmGraph(id, user, scope, stored, prepared, context);
+    }
+    const accessKey = await this.repository.withPolicyLock(async (tx) => {
+      const grantedAccess = await this.policy.historyAccessKey(user, tx);
+      const scope = await this.sessionScope(
+        await this.policy.snapshot(prepared.projectId, tx),
+        stored,
+        user,
+        tx,
+      );
+      const decision = this.policy.evaluate(user, prepared, scope);
+      if (automatic && decision !== 'ALLOW') throw new ForbiddenException('当前权限要求人工确认');
+      if (!(await this.repository.approve(id, user.id, scope, tx)))
+        throw new ConflictException('操作提案已处理或过期');
+      return grantedAccess;
+    });
     try {
       // Consume first. If the process crashes here, a human must inspect rather than replay a write.
       const task = await this.tools.execute(prepared, user, repair);
@@ -191,9 +225,11 @@ export class AiProposalsService {
         });
         await this.audit.record(user.id, 'ai.proposal.confirm', 'ai_proposal', id, {
           sourceChangeId: task.sourceChange.id,
+          automatic,
         });
-        if (stored.conversationId)
+        if (stored.conversationId && !automatic)
           await this.repository.addMessage(stored.conversationId, 'TOOL', {
+            accessKey,
             text: JSON.stringify(task.sourceChange),
             name: stored.action,
           });
@@ -203,8 +239,9 @@ export class AiProposalsService {
         };
       }
       await this.repository.attachTask(id, task.id);
-      if (stored.conversationId)
+      if (stored.conversationId && !automatic)
         await this.repository.addMessage(stored.conversationId, 'TOOL', {
+          accessKey,
           text: JSON.stringify({
             status: 'TASK_CREATED',
             taskId: task.id,
@@ -214,6 +251,7 @@ export class AiProposalsService {
         });
       await this.audit.record(user.id, 'ai.proposal.confirm', 'ai_proposal', id, {
         taskId: task.id,
+        automatic,
       });
       return { proposal: proposalDto(await this.repository.proposal(id, user.id)), task };
     } catch {
@@ -249,20 +287,14 @@ export class AiProposalsService {
         authorizedScope = scope;
       },
       beforeInsert: async (transaction) => {
-        const actor = await transaction
-          .selectFrom('users')
-          .select(['role', 'status', 'must_change_password'])
-          .where('id', '=', user.id)
-          .executeTakeFirst();
-        if (
-          !actor ||
-          actor.status !== 'ACTIVE' ||
-          actor.must_change_password ||
-          actor.role !== user.role
-        )
-          throw new ForbiddenException('用户权限已变化，请重新登录');
+        await this.repository.assertCurrentActor(user, transaction);
         if (!authorizedScope) throw new ForbiddenException('执行流未提供完整授权范围');
-        const current = await this.policy.snapshot(projectId, transaction);
+        const current = await this.sessionScope(
+          await this.policy.snapshot(projectId, transaction),
+          stored,
+          user,
+          transaction,
+        );
         graph.authorize(user, current, projectId, authorizedScope, context);
         if (!(await this.repository.approve(id, user.id, current, transaction)))
           throw new ConflictException('操作提案已处理或过期');
@@ -289,6 +321,7 @@ export class AiProposalsService {
             stored.conversationId,
             'TOOL',
             {
+              accessKey: await this.policy.historyAccessKey(user, transaction),
               text: JSON.stringify({ status: 'GRAPH_RUN_CREATED', proposalId: id, graphRun }),
               name: aiGraphAction,
             },
@@ -312,7 +345,7 @@ export class AiProposalsService {
     }
     await this.audit.record(user.id, 'ai.proposal.reject', 'ai_proposal', id);
     return {
-      proposal: this.scopedPreview(
+      proposal: await this.scopedPreview(
         await this.repository.proposal(id, user.id),
         await this.policy.projectSnapshots(),
         user,

@@ -13,8 +13,8 @@ import { Roles } from '../auth/auth.decorators';
 import { AuthRequest } from '../auth/auth.guard';
 import {
   AiChatDto,
+  AiConversationDto,
   AiPolicyDto,
-  AiRepositoryAnalysisDto,
   CreateAiProviderDto,
   UpdateAiProviderDto,
 } from './ai.dto';
@@ -22,7 +22,6 @@ import { AiProvidersService } from './ai-providers.service';
 import { AiService } from './ai.service';
 import { AiPolicyService } from './ai-policy.service';
 import { AiProposalsService } from './ai-proposals.service';
-import { AiRepositoryAnalysisService } from './ai-repository-analysis.service';
 
 @Controller('ai')
 export class AiController {
@@ -31,7 +30,6 @@ export class AiController {
     private readonly ai: AiService,
     private readonly policy: AiPolicyService,
     private readonly proposals: AiProposalsService,
-    private readonly repositoryAnalysis: AiRepositoryAnalysisService,
   ) {}
   @Get('providers') listProviders() {
     return this.providers.list();
@@ -79,17 +77,30 @@ export class AiController {
   @Post('chat') chat(@Body() input: AiChatDto, @Req() req: AuthRequest) {
     return this.ai.chat(input, req.user);
   }
-  @Roles('ADMIN', 'OPERATOR') @Post('repository-analysis') analyzeRepository(
-    @Body() input: AiRepositoryAnalysisDto,
+  @Get('conversations') conversations(@Req() req: AuthRequest) {
+    return this.ai.conversations(req.user.id, req.user.role);
+  }
+  @Post('conversations') createConversation(
+    @Body() input: AiConversationDto,
     @Req() req: AuthRequest,
   ) {
-    return this.repositoryAnalysis.analyze(input, req.user.id);
+    return this.ai.saveConversation(undefined, input, req.user);
   }
-  @Get('conversations') conversations(@Req() req: AuthRequest) {
-    return this.ai.conversations(req.user.id);
+  @Patch('conversations/:id') updateConversation(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() input: AiConversationDto,
+    @Req() req: AuthRequest,
+  ) {
+    return this.ai.saveConversation(id, input, req.user);
   }
   @Get('conversations/:id/messages') messages(@Param('id') id: string, @Req() req: AuthRequest) {
     return this.ai.messages(id, req.user);
+  }
+  @Get('conversations/:id/proposals') conversationProposals(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() req: AuthRequest,
+  ) {
+    return this.proposals.list(req.user, id);
   }
   @Get('proposals') listProposals(@Req() req: AuthRequest) {
     return this.proposals.list(req.user);

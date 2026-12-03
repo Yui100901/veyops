@@ -32,7 +32,7 @@ class SystemController {
       database: this.database.client,
       workerEnabled: process.env.WORKER_ENABLED !== 'false',
       ...(await this.settings.get()),
-      defaultAiPermission: 'CONFIRM',
+      defaultAiPermission: 'READ_ONLY',
       stage: '项目执行图、构建部署与可选 AI',
       features: {
         authentication: true,

@@ -15,6 +15,8 @@ import {
   Min,
   MinLength,
   ValidateNested,
+  ValidateIf,
+  ArrayUnique,
 } from 'class-validator';
 
 export class CreateAiProviderDto {
@@ -36,6 +38,39 @@ export class UpdateAiProviderDto {
   @IsOptional() @IsBoolean() enabled?: boolean;
 }
 export type AiMode = 'READ_ONLY' | 'CONFIRM' | 'FULL_CONTROL';
+const resourceKinds = [
+  'PROJECT',
+  'REPOSITORY',
+  'SERVICE',
+  'SERVER',
+  'TASK',
+  'OPERATION_PLAN',
+  'ARTIFACT_DEFINITION',
+  'ENVIRONMENT_SET',
+] as const;
+export class AiResourceRef {
+  @IsIn(resourceKinds) kind!: (typeof resourceKinds)[number];
+  @IsUUID() id!: string;
+  @ValidateIf((_dto, v) => v !== undefined) @IsUUID() projectId?: string;
+}
+export class AiConversationDto {
+  @ValidateIf((_dto, v) => v !== undefined)
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(100)
+  title?: string;
+  @ValidateIf((_dto, v) => v !== undefined)
+  @IsIn(['READ_ONLY', 'CONFIRM', 'FULL_CONTROL'])
+  mode?: AiMode;
+  @ValidateIf((_dto, v) => v !== undefined)
+  @IsArray()
+  @ArrayMaxSize(20)
+  @ArrayUnique((r: AiResourceRef) => r && r.kind + ':' + String(r.id).toLowerCase())
+  @IsObject({ each: true })
+  @ValidateNested({ each: true })
+  @Type(() => AiResourceRef)
+  resources?: AiResourceRef[];
+}
 export const aiWriteActions = [
   'execute_command',
   'run_pipeline',

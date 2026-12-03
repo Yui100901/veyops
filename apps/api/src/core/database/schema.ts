@@ -598,6 +598,7 @@ export interface AiPolicyRulesTable {
 }
 
 export interface AiActionProposalsTable {
+  conversation_id: Generated<string | null>;
   id: string;
   created_by: string;
   action_type: string;
@@ -614,6 +615,8 @@ export interface AiActionProposalsTable {
 }
 
 export interface AiConversationsTable {
+  permission_mode: Generated<'READ_ONLY' | 'CONFIRM' | 'FULL_CONTROL'>;
+  resources_json: Generated<string>;
   id: string;
   user_id: string;
   title: string;

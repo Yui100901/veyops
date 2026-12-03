@@ -1,4 +1,5 @@
 import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 import { AiRepository } from './ai.repository';
 import { AiActionRuleDto, AiMode, AiPolicyDto } from './ai.dto';
 import { CurrentUser } from '../auth/auth.decorators';
@@ -25,6 +26,12 @@ export interface AiPolicySnapshot {
   system: AiPolicy;
   project?: AiPolicy;
   mode: AiMode;
+  modeCeiling?: AiMode;
+  conversationBound?: boolean;
+}
+const modes: AiMode[] = ['READ_ONLY', 'CONFIRM', 'FULL_CONTROL'];
+function limitedMode(requested: AiMode, ceiling: AiMode) {
+  return modes[Math.min(modes.indexOf(requested), modes.indexOf(ceiling))]!;
 }
 export interface AiActionScope {
   action: string;
@@ -35,6 +42,11 @@ export interface AiActionScope {
   aiApprovalHash?: string;
 }
 const validActions = new Set([
+  'advise_project',
+  'list_project_resources',
+  'draft_execution_graph',
+  'suggest_operation_plan',
+  'list_operation_plans',
   'execute_command',
   'run_pipeline',
   'run_execution_flow',
@@ -63,15 +75,33 @@ export class AiPolicyService {
     private readonly projects: ProjectsService,
     private readonly audit: AuditService,
   ) {}
-  async list(db?: Kysely<Database>) {
+  async historyAccessKey(user: CurrentUser, db?: Kysely<Database>) {
+    const [rows] = await Promise.all([
+      this.repository.policies(db),
+      this.repository.assertCurrentActor(user, db),
+    ]);
+    // An assistant answer may combine several earlier tool outputs. Reuse it only under the same grants.
+    const policies = rows
+      .sort((a, b) => a.scope_key.localeCompare(b.scope_key))
+      .map((row) => [row.scope_key, row.mode, row.scope_json]);
+    return createHash('sha256')
+      .update(JSON.stringify([user.id, user.role, policies]))
+      .digest('hex');
+  }
+  private async configuredPolicies(db?: Kysely<Database>) {
     const rows = await this.repository.policies(db);
-    const policies = rows.map((r) => ({
+    return rows.map((r) => ({
       ...(JSON.parse(r.scope_json) as AiScope),
       mode: r.mode as AiMode,
       ...(r.project_id ? { projectId: r.project_id } : {}),
     }));
+  }
+  async list(db?: Kysely<Database>) {
+    const policies = await this.configuredPolicies(db);
+    const system = policies.find((p) => !p.projectId);
     return {
-      system: policies.find((r) => !r.projectId) ?? { mode: 'CONFIRM' as AiMode },
+      systemConfigured: Boolean(system),
+      system: system ?? { mode: 'CONFIRM' as AiMode },
       projects: policies.filter((r) => r.projectId),
     };
   }
@@ -109,15 +139,33 @@ export class AiPolicyService {
     return (await this.projectSnapshots(db))(projectId);
   }
   async projectSnapshots(db?: Kysely<Database>) {
-    const all = await this.list(db);
-    const byId = new Map(all.projects.map((policy) => [policy.projectId, policy]));
+    const all = await this.configuredPolicies(db);
+    const byId = new Map(all.map((policy) => [policy.projectId, policy]));
+    const configuredSystem = byId.get(undefined);
+    const system = configuredSystem ?? { mode: 'CONFIRM' as AiMode };
     return (projectId?: string): AiPolicySnapshot => {
       const project = projectId ? byId.get(projectId) : undefined;
       return {
-        system: all.system,
+        system,
         ...(project && { project }),
-        mode: project?.mode ?? all.system.mode,
+        mode: project?.mode ?? system.mode,
+        modeCeiling: limitedMode(
+          configuredSystem?.mode ?? 'FULL_CONTROL',
+          project?.mode ?? 'FULL_CONTROL',
+        ),
       };
+    };
+  }
+  forConversation(
+    snapshot: AiPolicySnapshot,
+    mode: AiMode,
+    role: CurrentUser['role'],
+  ): AiPolicySnapshot {
+    return {
+      ...snapshot,
+      conversationBound: true,
+      mode:
+        role === 'VIEWER' ? 'READ_ONLY' : limitedMode(mode, snapshot.modeCeiling ?? 'FULL_CONTROL'),
     };
   }
   allowedRepository(repositoryId: string, snapshot: AiPolicySnapshot) {
@@ -189,8 +237,10 @@ export class AiPolicyService {
       !sourceWrite &&
       snapshot.mode === 'FULL_CONTROL' &&
       !this.scopes(snapshot).some((s) => s.serverIds?.length)
-    )
+    ) {
+      if (snapshot.conversationBound) return 'REQUIRE_CONFIRM';
       throw new ForbiddenException('完全控制模式缺少明确的服务器授权范围');
+    }
     if (
       snapshot.mode === 'CONFIRM' ||
       rules.some((rule) => rule.effect === 'CONFIRM') ||

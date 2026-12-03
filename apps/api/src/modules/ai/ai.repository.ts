@@ -1,4 +1,9 @@
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type { Insertable, Transaction } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
@@ -8,8 +13,9 @@ import type { ResolvedAiContext } from './ai-context';
 import type { PipelineDefinition } from '../pipelines/pipeline.types';
 import { pipelineSourceRepositories } from '../pipelines/pipeline-node-config';
 import type { TaskPayload } from '../tasks/tasks.types';
-import type { AiContextDto, AiPolicyDto } from './ai.dto';
+import type { AiContextDto, AiPolicyDto, AiConversationDto, AiResourceRef } from './ai.dto';
 import { lockProjectGraph } from '../projects/project-guards';
+import { taskSourceRepositoryIds } from './ai-task-repositories';
 
 const contextRole = 'PAGE_CONTEXT';
 
@@ -49,6 +55,26 @@ export class AiRepository {
         .execute();
       return write(tx);
     });
+  }
+  withPolicyLock<T>(callback: (tx: Transaction<Database>) => Promise<T>) {
+    return this.database.db.transaction().execute(async (tx) => {
+      await lockProjectGraph(tx);
+      return callback(tx);
+    });
+  }
+  async assertCurrentActor(user: CurrentUser, db = this.database.db) {
+    const actor = await db
+      .selectFrom('users')
+      .select(['role', 'status', 'must_change_password'])
+      .where('id', '=', user.id)
+      .executeTakeFirst();
+    if (
+      !actor ||
+      actor.status !== 'ACTIVE' ||
+      actor.must_change_password ||
+      actor.role !== user.role
+    )
+      throw new ForbiddenException('用户权限已变化，请重新登录');
   }
   async policies(db = this.database.db) {
     return db.selectFrom('ai_permission_policies').selectAll().execute();
@@ -154,15 +180,16 @@ export class AiRepository {
           .selectFrom('tasks')
           .select(['project_id', 'service_id', 'created_by', 'payload_json'])
           .where('id', '=', input.taskId!)
+          .where('deleted_at', 'is', null)
           .executeTakeFirst();
         if (!task) throw new NotFoundException('AI 上下文任务不存在');
         if (!task.project_id && task.created_by !== user.id && user.role !== 'ADMIN')
           throw new ForbiddenException('无权读取该运维任务的 AI 上下文');
         result.projectId = task.project_id ?? undefined;
         result.serviceId = task.service_id ?? undefined;
-        const pipeline = (JSON.parse(task.payload_json) as TaskPayload).pipeline;
-        if (pipeline?.definition)
-          result.sourceRepositoryIds = pipelineSourceRepositories(pipeline.definition);
+        result.sourceRepositoryIds = taskSourceRepositoryIds(
+          JSON.parse(task.payload_json) as TaskPayload,
+        );
         result.serverIds = (
           await db
             .selectFrom('task_targets')
@@ -174,14 +201,12 @@ export class AiRepository {
       }
       case 'OPERATION_PLAN':
         if (input.operationPlanId) {
-          const plan = await db
-            .selectFrom('operation_plans')
-            .select('id')
-            .where('id', '=', input.operationPlanId)
-            .executeTakeFirst();
-          if (!plan) throw new NotFoundException('AI 上下文运维方案不存在');
-        }
-        result.projectId = requestedProjectId;
+          const plan = await this.resource(
+            { kind: 'OPERATION_PLAN', id: input.operationPlanId },
+            user,
+          );
+          result.projectId = plan.projectId ?? requestedProjectId;
+        } else result.projectId = requestedProjectId;
         break;
       case 'COMMAND_TARGETS': {
         const serverIds = input.serverIds ?? [];
@@ -223,8 +248,8 @@ export class AiRepository {
     }
     return result;
   }
-  async conversation(id: string, userId: string) {
-    const row = await this.database.db
+  async conversation(id: string, userId: string, db = this.database.db) {
+    const row = await db
       .selectFrom('ai_conversations')
       .selectAll()
       .where('id', '=', id)
@@ -233,17 +258,129 @@ export class AiRepository {
     if (!row) throw new NotFoundException('对话不存在');
     return row;
   }
+  async taskRepositoryScopes(ids: string[]) {
+    const result = new Map<string, string[]>();
+    if (!ids.length) return result;
+    const rows = await this.database.db
+      .selectFrom('tasks as task')
+      .leftJoin('projects as project', 'project.id', 'task.project_id')
+      .select(['task.id', 'task.payload_json'])
+      .where('task.id', 'in', ids)
+      .where('task.deleted_at', 'is', null)
+      .where('project.deleted_at', 'is', null)
+      .execute();
+    for (const row of rows)
+      result.set(row.id, taskSourceRepositoryIds(JSON.parse(row.payload_json) as TaskPayload));
+    return result;
+  }
+  async resource(
+    ref: AiResourceRef,
+    user: CurrentUser,
+  ): Promise<{
+    name: string;
+    projectId?: string;
+    serverIds?: string[];
+    sourceRepositoryIds?: string[];
+  }> {
+    const db = this.database.db;
+    let item: { name: string; projectId?: string } | undefined;
+    switch (ref.kind) {
+      case 'PROJECT':
+        item = await db
+          .selectFrom('projects')
+          .select(['name', 'id as projectId'])
+          .where('id', '=', ref.id)
+          .where('deleted_at', 'is', null)
+          .executeTakeFirst();
+        break;
+      case 'SERVER':
+        item = await db
+          .selectFrom('servers')
+          .select('name')
+          .where('id', '=', ref.id)
+          .where('is_active', '=', 1)
+          .executeTakeFirst();
+        break;
+      case 'TASK': {
+        const context = await this.resolveContext(
+          { kind: 'TASK', taskId: ref.id },
+          ref.projectId,
+          user,
+        );
+        const task = await db
+          .selectFrom('tasks')
+          .select('name')
+          .where('id', '=', ref.id)
+          .where('deleted_at', 'is', null)
+          .executeTakeFirstOrThrow();
+        return {
+          name: task.name,
+          projectId: context.projectId,
+          serverIds: context.serverIds,
+          sourceRepositoryIds: context.sourceRepositoryIds,
+        };
+      }
+      case 'OPERATION_PLAN': {
+        const plan = await db
+          .selectFrom('operation_plans as p')
+          .innerJoin('operation_plan_versions as v', (join) =>
+            join.onRef('v.plan_id', '=', 'p.id').onRef('v.version', '=', 'p.current_version'),
+          )
+          .select(['p.name', 'v.definition_json'])
+          .where('p.id', '=', ref.id)
+          .where('p.enabled', '=', 1)
+          .executeTakeFirst();
+        if (plan)
+          item = {
+            name: plan.name,
+            projectId: (JSON.parse(plan.definition_json) as { projectId?: string }).projectId,
+          };
+        break;
+      }
+      default: {
+        if (!ref.projectId) throw new BadRequestException('请指定资源所属的项目');
+        const tables = {
+          SERVICE: 'services',
+          REPOSITORY: 'repositories',
+          ARTIFACT_DEFINITION: 'project_artifact_definitions',
+          ENVIRONMENT_SET: 'project_environment_sets',
+        } as const;
+        let query = db
+          .selectFrom(tables[ref.kind])
+          .select(['name', 'project_id as projectId'])
+          .where('id', '=', ref.id)
+          .where('project_id', '=', ref.projectId);
+        if (ref.kind !== 'ARTIFACT_DEFINITION') query = query.where('archived_at', 'is', null);
+        item = await query.executeTakeFirst();
+      }
+    }
+    if (!item || (ref.projectId && ref.projectId !== item.projectId))
+      throw new NotFoundException('所选资源不存在或不属于该项目');
+    if (item.projectId && ref.kind !== 'PROJECT') {
+      const project = await db
+        .selectFrom('projects')
+        .select('id')
+        .where('id', '=', item.projectId)
+        .where('deleted_at', 'is', null)
+        .executeTakeFirst();
+      if (!project) throw new NotFoundException('项目不存在');
+    }
+    return item;
+  }
   async createConversation(
     userId: string,
     title: string,
     projectId?: string,
     context?: AiContextDto,
+    settings: AiConversationDto = {},
   ) {
     const row = {
       id: randomUUID(),
       user_id: userId,
       title,
       project_id: projectId ?? null,
+      permission_mode: settings.mode ?? ('READ_ONLY' as const),
+      resources_json: JSON.stringify(settings.resources ?? []),
       created_at: Date.now(),
       updated_at: Date.now(),
     };
@@ -263,6 +400,25 @@ export class AiRepository {
     });
     return row;
   }
+  async updateConversation(id: string, userId: string, settings: AiConversationDto) {
+    return this.withPolicyLock(async (tx) => {
+      const row = await tx
+        .updateTable('ai_conversations')
+        .set({
+          title: settings.title,
+          permission_mode: settings.mode,
+          resources_json:
+            settings.resources === undefined ? undefined : JSON.stringify(settings.resources),
+          updated_at: Date.now(),
+        })
+        .where('id', '=', id)
+        .where('user_id', '=', userId)
+        .returningAll()
+        .executeTakeFirst();
+      if (!row) throw new NotFoundException('对话不存在');
+      return row;
+    });
+  }
   conversations(userId: string) {
     return this.database.db
       .selectFrom('ai_conversations as conversation')
@@ -275,7 +431,6 @@ export class AiRepository {
       .select('context.content_json as context_json')
       .where('conversation.user_id', '=', userId)
       .orderBy('conversation.updated_at', 'desc')
-      .limit(100)
       .execute();
   }
   async conversationContext(id: string): Promise<AiContextDto | undefined> {
@@ -333,27 +488,20 @@ export class AiRepository {
   async createProposal(row: Insertable<AiActionProposalsTable>, conversationId?: string) {
     return this.database.db.transaction().execute(async (tx) => {
       if (conversationId) {
-        await tx
+        const owner = await tx
           .updateTable('ai_conversations')
           .set((eb) => ({ updated_at: eb.ref('updated_at') }))
           .where('id', '=', conversationId)
           .where('user_id', '=', row.created_by)
+          .returning('id')
           .executeTakeFirst();
-        const pending = await tx
-          .selectFrom('ai_action_proposals')
-          .select('payload_json')
-          .where('created_by', '=', row.created_by)
-          .where('status', '=', 'PENDING')
-          .where('expires_at', '>', Date.now())
-          .execute();
-        if (
-          pending.some(
-            ({ payload_json }) => JSON.parse(payload_json).conversationId === conversationId,
-          )
-        )
-          return false;
+        if (!owner) throw new NotFoundException('对话不存在');
+        if (await this.pendingProposal(conversationId, row.created_by, tx)) return false;
       }
-      await tx.insertInto('ai_action_proposals').values(row).execute();
+      await tx
+        .insertInto('ai_action_proposals')
+        .values({ ...row, conversation_id: conversationId ?? null })
+        .execute();
       return true;
     });
   }
@@ -367,21 +515,33 @@ export class AiRepository {
     if (!row) throw new NotFoundException('操作提案不存在');
     return row;
   }
-  async proposals(userId: string) {
+  pendingProposal(conversationId: string, ownerId: string, db = this.database.db) {
+    return db
+      .selectFrom('ai_action_proposals')
+      .select('id')
+      .where('conversation_id', '=', conversationId)
+      .where('created_by', '=', ownerId)
+      .where('status', '=', 'PENDING')
+      .where('expires_at', '>', Date.now())
+      .executeTakeFirst();
+  }
+  async proposals(userId: string, conversationId?: string) {
     await this.database.db
       .updateTable('ai_action_proposals')
       .set({ status: 'EXPIRED' })
       .where('created_by', '=', userId)
+      .$if(Boolean(conversationId), (q) => q.where('conversation_id', '=', conversationId!))
       .where('status', '=', 'PENDING')
       .where('expires_at', '<=', Date.now())
       .execute();
-    return this.database.db
+    const rows = this.database.db
       .selectFrom('ai_action_proposals')
       .selectAll()
       .where('created_by', '=', userId)
-      .orderBy('created_at', 'desc')
-      .limit(100)
-      .execute();
+      .orderBy('created_at', 'desc');
+    return (
+      conversationId ? rows.where('conversation_id', '=', conversationId) : rows.limit(100)
+    ).execute();
   }
   async approve(id: string, userId: string, snapshot: unknown, db = this.database.db) {
     return db

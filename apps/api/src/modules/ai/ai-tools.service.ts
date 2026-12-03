@@ -8,6 +8,7 @@ import { isTerminalStatus, TasksService } from '../tasks/tasks.service';
 import { CommandCenterService } from '../command-center/command-center.service';
 import { ExecuteCommandDto } from '../command-center/command.dto';
 import { AiPolicyService, AiPolicySnapshot } from './ai-policy.service';
+import { AiRepository } from './ai.repository';
 import { CurrentUser } from '../auth/auth.decorators';
 import { sanitizeAiText } from '../../infrastructure/ai-provider/openai-compatible.service';
 import { createHash } from 'node:crypto';
@@ -23,6 +24,14 @@ import { assertAiPipelineScope, pinAiContextField, type ResolvedAiContext } from
 import type { PipelineDefinition } from '../pipelines/pipeline.types';
 import { pipelineSourceRepositories } from '../pipelines/pipeline-node-config';
 import { AiGraphActionsService, aiGraphAction } from './ai-graph-actions.service';
+import { AiExecutionGraphDraftService, AiGraphDraftDto } from './ai-execution-graph-draft';
+import {
+  AiOperationPlanAssistant,
+  AiOperationPlanInput,
+  canListOperationPlan,
+} from './ai-operation-plan-assistant';
+import { ArtifactDefinitionsService } from '../artifacts/artifact-definitions.service';
+import { EnvironmentSetsService } from '../projects/environment-sets.service';
 
 function aiPipelineDefinition(definition: PipelineDefinition) {
   if (!definition.nodes) return definition;
@@ -69,6 +78,20 @@ function aiTaskSummary(task: Awaited<ReturnType<TasksService['get']>>) {
 
 const str = { type: 'string' };
 const ids = { type: 'array', items: str, minItems: 1, maxItems: 100 };
+const graphFocus = {
+  projectId: str,
+  instructions: { type: 'string', minLength: 1, maxLength: 1500 },
+  repositoryId: str,
+  ref: {
+    type: 'object',
+    properties: { kind: { type: 'string', enum: ['BRANCH', 'TAG', 'COMMIT'] }, value: str },
+    required: ['kind', 'value'],
+    additionalProperties: false,
+  },
+  serviceId: str,
+  environmentSetId: str,
+  serverIds: { ...ids, maxItems: 20 },
+};
 function tool(
   name: string,
   description: string,
@@ -98,6 +121,28 @@ export const aiToolDefinitions = [
     ['taskId'],
   ),
   tool('get_project', '读取项目的仓库、服务和环境元数据', { projectId: str }, ['projectId']),
+  tool('list_project_resources', '读取项目内产物定义和变量集合的标识与名称', { projectId: str }, [
+    'projectId',
+  ]),
+  tool(
+    'advise_project',
+    '分析项目资源和授权仓库的代码与文档。比较同项目多个仓库时，在 instructions 指明仓库名称，省略 repositoryId。',
+    graphFocus,
+    ['projectId', 'instructions'],
+  ),
+  tool(
+    'draft_execution_graph',
+    '生成项目执行链的待审核草稿。可建议关联服务与新产物定义。仓库、Git 版本、已有服务、变量集合和服务器均可选。',
+    { ...graphFocus, suggestService: { type: 'boolean' } },
+    ['projectId', 'instructions'],
+  ),
+  tool(
+    'suggest_operation_plan',
+    '根据需求生成可审核的运维执行链或推荐已存在的方案。仅当问题要基于具体服务器情况时指定服务器。不选目标可生成按发行版判断的通用方案。',
+    { instructions: { type: 'string', minLength: 1, maxLength: 2000 }, serverIds: ids },
+    ['instructions'],
+  ),
+  tool('list_operation_plans', '列出可见运维方案的标识、名称和版本', {}),
   tool('query_pipeline', '读取一个Pipeline配置或列出Pipeline', { pipelineId: str }),
   tool(
     'draft_pipeline',
@@ -111,8 +156,9 @@ export const aiToolDefinitions = [
     { definition: str },
     ['definition'],
   ),
-  tool('get_operation_plan', '读取当前页面已选运维方案的版本、节点和分支', {
+  tool('get_operation_plan', '按方案标识读取运维方案的版本、节点和分支', {
     operationPlanId: str,
+    version: { type: 'integer', minimum: 1 },
   }),
   tool(
     'inspect_servers',
@@ -272,6 +318,7 @@ export class AiToolsService {
     private readonly deploymentTools: AiDeploymentToolsService,
     private readonly repositoryAnalysis: AiRepositoryAnalysisService,
     private readonly sourceChange: AiSourceChangeService,
+    private readonly repository: AiRepository,
   ) {}
   private async pipelines() {
     const { PipelinesService } = await import('../pipelines/pipelines.service.js');
@@ -486,7 +533,10 @@ export class AiToolsService {
   }
   async continuation(taskIds: string[], projectId: string | undefined, user: CurrentUser) {
     if (!taskIds.length) return [];
-    const policies = await this.policy.projectSnapshots();
+    const [policies, repositories] = await Promise.all([
+      this.policy.projectSnapshots(),
+      this.repository.taskRepositoryScopes(taskIds),
+    ]);
     const results = await Promise.all(
       taskIds.map(async (id) => {
         const task = await this.tasks.get(id);
@@ -496,6 +546,7 @@ export class AiToolsService {
         )
           throw new ForbiddenException('对话中的任务不在当前授权范围');
         const scope = task.projectId ?? projectId;
+        this.assertTaskRepositories(repositories.get(id), policies(scope));
         const targets = await this.tasks.targets(id);
         this.policy.assertRead(
           'get_task',
@@ -507,6 +558,10 @@ export class AiToolsService {
       }),
     );
     return results;
+  }
+  private assertTaskRepositories(repositoryIds: string[] | undefined, scope: AiPolicySnapshot) {
+    if (!repositoryIds) throw new ForbiddenException('任务或所属项目已不可用');
+    for (const id of repositoryIds) this.policy.assertRepository(id, scope);
   }
   private canReadProject(action: string, projectId: string, policy: AiPolicySnapshot) {
     return (
@@ -524,6 +579,87 @@ export class AiToolsService {
   ) {
     this.policy.assertRead(name, snapshot, projectId);
     switch (name) {
+      case 'advise_project':
+      case 'draft_execution_graph': {
+        if (!user || user.role === 'VIEWER')
+          throw new ForbiddenException('当前角色无权分析仓库或生成执行链');
+        const { projectId: id, ...fields } = data;
+        if (typeof id !== 'string' || !id || (projectId && id !== projectId))
+          throw new ForbiddenException('请选择当前范围内的项目');
+        this.string(fields, 'instructions', 1500);
+        const scope = projectId ? snapshot : await this.policy.snapshot(id);
+        this.policy.assertRead(name, scope, id);
+        const input = plainToInstance(AiGraphDraftDto, {
+          ...fields,
+          mode: name === 'advise_project' ? 'ADVICE' : 'DRAFT',
+        });
+        if ((await validate(input, { whitelist: true, forbidNonWhitelisted: true })).length)
+          throw new BadRequestException('项目分析或执行链草稿参数无效');
+        const service = this.moduleRef.get(AiExecutionGraphDraftService, { strict: false });
+        const result = await service.propose(id, input, user.id);
+        return result.kind === 'DRAFT'
+          ? {
+              type: 'PROJECT_GRAPH',
+              projectId: id,
+              serverIds: input.serverIds ?? [],
+              draftOnly: true,
+              definition: result,
+            }
+          : result;
+      }
+      case 'list_project_resources': {
+        const id = this.string(data, 'projectId');
+        if (projectId && id !== projectId) throw new ForbiddenException('项目与当前对话项目不一致');
+        const scope = projectId ? snapshot : await this.policy.snapshot(id);
+        this.policy.assertRead('get_project', scope, id);
+        this.policy.assertRead(name, scope, id);
+        const [artifacts, sets] = await Promise.all([
+          this.moduleRef.get(ArtifactDefinitionsService, { strict: false }).list(id),
+          this.moduleRef.get(EnvironmentSetsService, { strict: false }).list(id),
+        ]);
+        return {
+          artifactDefinitions: artifacts.map(({ id, slug, name, kind, relativePath }) => ({
+            id,
+            slug,
+            name,
+            kind,
+            relativePath,
+          })),
+          environmentSets: sets.map(({ id, name }) => ({ id, name })),
+        };
+      }
+      case 'suggest_operation_plan': {
+        if (!user || user.role === 'VIEWER')
+          throw new ForbiddenException('当前角色无权生成运维执行链');
+        const input = plainToInstance(AiOperationPlanInput, data);
+        if ((await validate(input, { whitelist: true, forbidNonWhitelisted: true })).length)
+          throw new BadRequestException('运维方案参数无效');
+        const assistant = this.moduleRef.get(AiOperationPlanAssistant, { strict: false });
+        const result = await assistant.suggest(input, user.id, projectId);
+        return result.kind === 'DRAFT'
+          ? { type: 'OPERATION_PLAN', draftOnly: true, definition: result.draft }
+          : result;
+      }
+      case 'list_operation_plans': {
+        const policies = await this.policy.projectSnapshots();
+        const plans = this.moduleRef.get(OperationPlansService, { strict: false });
+        return (await plans.listForActiveProjects())
+          .filter((plan) =>
+            canListOperationPlan(
+              this.policy,
+              policies(plan.projectId ?? projectId),
+              plan.projectId,
+              projectId,
+            ),
+          )
+          .map(({ id, name, projectId, category, currentVersion }) => ({
+            id,
+            name,
+            projectId,
+            category,
+            version: currentVersion,
+          }));
+      }
       case 'list_execution_flows': {
         const id = this.string(data, 'projectId');
         if (projectId && id !== projectId) throw new ForbiddenException('项目与当前对话项目不一致');
@@ -548,8 +684,16 @@ export class AiToolsService {
               this.canReadProject(name, task.projectId, policies(task.projectId))
             : !projectId && (user?.role === 'ADMIN' || task.createdBy === user?.id),
         );
+        const repositories = await this.repository.taskRepositoryScopes(tasks.map(({ id }) => id));
+        const visible = tasks.filter((task) =>
+          repositories
+            .get(task.id)
+            ?.every((id) =>
+              this.policy.allowedRepository(id, policies(task.projectId ?? undefined)),
+            ),
+        );
         const rows = await Promise.all(
-          tasks.map(async (task) => ({ task, targets: await this.tasks.targets(task.id) })),
+          visible.map(async (task) => ({ task, targets: await this.tasks.targets(task.id) })),
         );
         return rows
           .filter((r) =>
@@ -571,11 +715,17 @@ export class AiToolsService {
         )
           throw new ForbiddenException('任务不属于当前对话项目');
         let targets = await this.tasks.targets(id);
-        this.policy.assertRead(
-          name,
+        const scope =
           task.projectId && task.projectId !== projectId
             ? await this.policy.snapshot(task.projectId)
-            : snapshot,
+            : snapshot;
+        this.assertTaskRepositories(
+          (await this.repository.taskRepositoryScopes([id])).get(id),
+          scope,
+        );
+        this.policy.assertRead(
+          name,
+          scope,
           task.projectId ?? projectId,
           targets.map((t) => t.serverId || 'deleted'),
         );
@@ -590,6 +740,17 @@ export class AiToolsService {
             task = await this.tasks.get(id);
           }
           targets = await this.tasks.targets(id);
+          const refreshedScope = await this.policy.snapshot(task.projectId ?? projectId);
+          this.assertTaskRepositories(
+            (await this.repository.taskRepositoryScopes([id])).get(id),
+            refreshedScope,
+          );
+          this.policy.assertRead(
+            name,
+            refreshedScope,
+            task.projectId ?? projectId,
+            targets.map((t) => t.serverId ?? 'deleted'),
+          );
         }
         return {
           task: aiTaskSummary(task),
@@ -628,9 +789,21 @@ export class AiToolsService {
               defaultBranch,
               description,
             })),
-          services: project.services.filter(
-            (s) => !context?.serviceId || s.id === context.serviceId,
-          ),
+          services: project.services
+            .filter((s) => !context?.serviceId || s.id === context.serviceId)
+            .map(({ id, name, slug, serviceType, description }) => ({
+              id,
+              name,
+              slug,
+              serviceType,
+              description,
+            })),
+          environments: project.environments.map(({ id, name, slug, environmentType }) => ({
+            id,
+            name,
+            slug,
+            environmentType,
+          })),
         };
       }
       case 'query_pipeline': {
@@ -683,15 +856,40 @@ export class AiToolsService {
         return this.sourceChange.suggest(data);
       }
       case 'get_operation_plan': {
-        if (context?.input.kind !== 'OPERATION_PLAN' || !context.input.operationPlanId)
-          throw new ForbiddenException('请先在页面选择需要读取的运维方案');
+        const fixed = context?.input.kind === 'OPERATION_PLAN' ? context.input : undefined;
+        const id = fixed?.operationPlanId ?? this.string(data, 'operationPlanId');
+        if (data.operationPlanId !== undefined && id !== data.operationPlanId)
+          throw new ForbiddenException('运维方案与当前对话范围不一致');
+        if (fixed?.version != null && data.version != null && data.version !== fixed.version)
+          throw new ForbiddenException('运维方案版本与当前对话范围不一致');
+        const version = fixed?.version ?? data.version;
+        if (
+          version !== undefined &&
+          (typeof version !== 'number' || !Number.isInteger(version) || version < 1)
+        )
+          throw new BadRequestException('运维方案版本无效');
+        if (!user) throw new ForbiddenException('请先登录');
+        const current = await this.repository.resource({ kind: 'OPERATION_PLAN', id }, user);
+        if (current.projectId) {
+          if (projectId && projectId !== current.projectId)
+            throw new ForbiddenException('运维方案不属于当前对话项目');
+          this.policy.assertRead(
+            name,
+            await this.policy.snapshot(current.projectId),
+            current.projectId,
+          );
+        }
         const plans = this.moduleRef.get(OperationPlansService, { strict: false });
-        const versions = await plans.versions(context.input.operationPlanId);
+        const versions = await plans.versions(id);
         const plan =
-          context.input.version == null
-            ? versions[0]
-            : versions.find(({ version }) => version === context.input.version);
+          version == null ? versions[0] : versions.find((entry) => entry.version === version);
         if (!plan) throw new BadRequestException('运维方案版本不存在');
+        if (plan.projectId && plan.projectId !== current.projectId) {
+          if (projectId && projectId !== plan.projectId)
+            throw new ForbiddenException('运维方案不属于当前对话项目');
+          this.policy.assertRead(name, await this.policy.snapshot(plan.projectId), plan.projectId);
+          await this.repository.resource({ kind: 'PROJECT', id: plan.projectId }, user);
+        }
         const canvas = operationPlanCanvas(plan);
         return {
           name: plan.name,

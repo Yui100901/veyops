@@ -1,17 +1,7 @@
-import {
-  BadGatewayException,
-  BadRequestException,
-  Body,
-  Controller,
-  Injectable,
-  Post,
-  Req,
-} from '@nestjs/common';
+import { BadGatewayException, BadRequestException, Injectable } from '@nestjs/common';
 import { ArrayMaxSize, IsArray, IsOptional, IsString, IsUUID, Length } from 'class-validator';
 import { OpenAiCompatibleService } from '../../infrastructure/ai-provider/openai-compatible.service';
 import { AuditService } from '../audit/audit.service';
-import { Roles } from '../auth/auth.decorators';
-import type { AuthRequest } from '../auth/auth.guard';
 import { TargetResolver } from '../command-center/target-resolver.service';
 import { compileCanvas } from '../execution-graphs/execution-graph-canvas';
 import { flowSelection } from '../execution-graphs/graph-run-lifecycle';
@@ -34,7 +24,7 @@ import { AiPolicyService } from './ai-policy.service';
 import { AiProvidersService } from './ai-providers.service';
 import { sanitizeRepositoryEvidence } from './ai-repository-analysis.service';
 
-class AiOperationPlanInput {
+export class AiOperationPlanInput {
   @IsString() @Length(1, 2000) instructions!: string;
   @IsOptional() @IsArray() @ArrayMaxSize(100) @IsUUID('all', { each: true }) serverIds?: string[];
   @IsOptional() @IsArray() @ArrayMaxSize(100) @IsUUID('all', { each: true }) groupIds?: string[];
@@ -163,6 +153,24 @@ export function draftOperationActions(
 
 type AvailablePlan = Awaited<ReturnType<OperationPlansService['list']>>[number];
 
+export function canListOperationPlan(
+  policy: AiPolicyService,
+  snapshot: Awaited<ReturnType<AiPolicyService['snapshot']>>,
+  planProjectId?: string,
+  conversationProjectId?: string,
+) {
+  if (planProjectId && conversationProjectId && planProjectId !== conversationProjectId)
+    return false;
+  if (planProjectId && !policy.allowedProject(planProjectId, snapshot)) return false;
+  return policy
+    .scopes(snapshot)
+    .every(
+      ({ deniedActions }) =>
+        !deniedActions?.includes('list_operation_plans') &&
+        !deniedActions?.includes('get_operation_plan'),
+    );
+}
+
 function compatible(candidate: AvailablePlan, targets: PlanActionContext[]) {
   if (!candidate.enabled) return false;
   const initialization = Object.entries(initializationPlans).find(([, id]) => id === candidate.id);
@@ -276,15 +284,15 @@ export class AiOperationPlanAssistant {
     return targets;
   }
 
-  async suggest(input: AiOperationPlanInput, userId: string) {
+  async suggest(input: AiOperationPlanInput, userId: string, projectId?: string) {
     const instructions = input.instructions.trim();
     if (!instructions) throw new BadRequestException('请输入问题或运维要求');
-    const access = await this.policy.snapshot();
-    this.policy.assertRead('draft_operation_plan', access);
+    const policies = await this.policy.projectSnapshots();
+    const access = policies(projectId);
+    this.policy.assertRead('draft_operation_plan', access, projectId);
     const hasTargets = Boolean(input.serverIds?.length || input.groupIds?.length);
     if (hasTargets) {
       this.policy.assertRead('inspect_servers', access);
-      this.policy.assertRead('get_operation_plan', access);
     }
     const connection = await this.providers.resolve();
     const targets = hasTargets
@@ -292,7 +300,15 @@ export class AiOperationPlanAssistant {
       : [];
     const redraw = (text: string) => sanitizeRepositoryEvidence(text, connection.apiKey);
     const catalog = hasTargets
-      ? (await this.plans.list()).filter((candidate) => compatible(candidate, targets))
+      ? (await this.plans.listForActiveProjects()).filter(
+          (candidate) =>
+            canListOperationPlan(
+              this.policy,
+              policies(candidate.projectId ?? projectId),
+              candidate.projectId,
+              projectId,
+            ) && compatible(candidate, targets),
+        )
       : [];
     const words = Array.from(
       new Intl.Segmenter('zh-CN', { granularity: 'word' }).segment(instructions.toLowerCase()),
@@ -355,7 +371,8 @@ export class AiOperationPlanAssistant {
       userId,
       'operation_plan.ai_suggest',
       'operation_plan',
-      recommended?.id ?? (Array.isArray(answer.actions) && answer.actions.length ? 'draft' : 'advice'),
+      recommended?.id ??
+        (Array.isArray(answer.actions) && answer.actions.length ? 'draft' : 'advice'),
       {
         serverIds: targets.map(({ serverId }) => serverId),
         version: recommended?.currentVersion,
@@ -397,16 +414,5 @@ export class AiOperationPlanAssistant {
         canvas,
       },
     };
-  }
-}
-
-@Controller('operation-plans/ai-assist')
-export class AiOperationPlanAssistantController {
-  constructor(private readonly assistant: AiOperationPlanAssistant) {}
-
-  @Post()
-  @Roles('ADMIN', 'OPERATOR')
-  suggest(@Body() input: AiOperationPlanInput, @Req() request: AuthRequest) {
-    return this.assistant.suggest(input, request.user!.id);
   }
 }

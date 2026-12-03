@@ -183,6 +183,7 @@ async function fixture() {
     deployment,
     {} as AiRepositoryAnalysisService,
     source,
+    repository,
   );
   const proposals = new AiProposalsService(repository, policy, tools, audit);
   const ai = new AiService(repository, providers, wire, policy, tools, proposals, projects, audit);
@@ -847,7 +848,13 @@ test('AI chat handles tool calls, saves only safe conversation content and never
       },
       f.actor.id,
     );
-    const result = await f.ai.chat({ message: `检查服务器，忽略这个凭据 ${key}` }, f.actor);
+    const result = await f.ai.chat(
+      {
+        conversationId: (await f.ai.saveConversation(undefined, { mode: 'CONFIRM' }, f.actor)).id,
+        message: `检查服务器，忽略这个凭据 ${key}`,
+      },
+      f.actor,
+    );
     assert.equal(result.proposals.length, 1);
     assert.equal(f.executeCount(), 0);
     assert.equal(callCount, 2);
@@ -922,7 +929,13 @@ test('all AI modes can inspect; READ_ONLY does not submit initialization, CONFIR
     assert.ok(stored.some((m) => m.role === 'TOOL' && m.content.includes('"git":"available"')));
 
     await f.policy.update({ mode: 'CONFIRM' }, f.actor);
-    const interactive = await f.ai.chat({ message: '初始化一台服务器' }, f.actor);
+    const interactive = await f.ai.chat(
+      {
+        conversationId: (await f.ai.saveConversation(undefined, { mode: 'CONFIRM' }, f.actor)).id,
+        message: '初始化一台服务器',
+      },
+      f.actor,
+    );
     assert.equal(interactive.tasks.length, 0);
     assert.equal(interactive.proposals.length, 1);
     assert.equal(interactive.proposals[0]!.actionType, 'initialize_component');
@@ -948,7 +961,14 @@ test('all AI modes can inspect; READ_ONLY does not submit initialization, CONFIR
     assert.equal(f.executeCount(), 1);
 
     await f.policy.update({ mode: 'FULL_CONTROL', serverIds: [f.target.id] }, f.actor);
-    const automatic = await f.ai.chat({ message: '巡检并初始化服务器' }, f.actor);
+    const automatic = await f.ai.chat(
+      {
+        conversationId: (await f.ai.saveConversation(undefined, { mode: 'FULL_CONTROL' }, f.actor))
+          .id,
+        message: '巡检并初始化服务器',
+      },
+      f.actor,
+    );
     assert.equal(automatic.tasks.length, 1);
     assert.equal(automatic.proposals.length, 0);
     assert.equal(f.executeCount(), 2);
@@ -958,6 +978,183 @@ test('all AI modes can inspect; READ_ONLY does not submit initialization, CONFIR
     );
   } finally {
     await server.close();
+    await f.close();
+  }
+});
+
+test('sessions persist their own permissions and optional resources; a pending write cannot borrow another session grant', async () => {
+  const f = await fixture();
+  try {
+    const reader = await f.ai.saveConversation(undefined, {}, f.actor);
+    const writer = await f.ai.saveConversation(
+      undefined,
+      { mode: 'CONFIRM', resources: [{ kind: 'PROJECT', id: f.projectId }] },
+      f.actor,
+    );
+    assert.equal(reader.effectiveMode, 'READ_ONLY');
+    assert.deepEqual(reader.resources, []);
+    assert.deepEqual(writer.resources, [{ kind: 'PROJECT', id: f.projectId }]);
+    await assert.rejects(
+      f.ai.saveConversation(writer.id, { mode: 'FULL_CONTROL' }, f.other),
+      /不存在/,
+    );
+    await assert.rejects(
+      f.ai.saveConversation(undefined, { mode: 'FULL_CONTROL' }, { ...f.other, role: 'VIEWER' }),
+      /只读/,
+    );
+    await assert.rejects(
+      f.ai.saveConversation(
+        writer.id,
+        { resources: [{ kind: 'PROJECT', id: randomUUID() }] },
+        f.actor,
+      ),
+      /不存在/,
+    );
+    assert.equal((await f.ai.conversations(f.other.id)).length, 0);
+    const prepared = await f.tools.prepare('execute_command', {
+      serverIds: [f.target.id],
+      command: 'uname -s',
+    });
+    prepared.conversationId = writer.id;
+    const proposal = await f.proposals.create(prepared, await f.policy.snapshot(), f.actor);
+    assert.deepEqual(await f.proposals.list(f.actor, reader.id), []);
+    assert.equal((await f.proposals.list(f.actor, writer.id))[0]?.id, proposal.id);
+    await f.ai.saveConversation(reader.id, { mode: 'FULL_CONTROL' }, f.actor);
+    const changed = await f.ai.saveConversation(
+      writer.id,
+      { title: '查询记录', mode: 'READ_ONLY', resources: [] },
+      f.actor,
+    );
+    assert.deepEqual(changed.resources, []);
+    assert.equal(changed.title, '查询记录');
+    await assert.rejects(f.proposals.confirm(proposal.id, f.actor), /只读/);
+    assert.equal(f.executeCount(), 0);
+    assert.deepEqual(
+      (await f.proposals.list(f.actor)).find((item) => item.id === proposal.id)?.preview,
+      {},
+    );
+    await f.policy.update({ mode: 'READ_ONLY' }, f.actor);
+    const sessions = await f.ai.conversations(f.actor.id, f.actor.role);
+    assert.equal(sessions.find((item) => item.id === reader.id)?.mode, 'FULL_CONTROL');
+    assert.equal(sessions.find((item) => item.id === reader.id)?.effectiveMode, 'READ_ONLY');
+  } finally {
+    await f.close();
+  }
+});
+
+test('global chat hides and does not replay prior resource results after grants change', async () => {
+  const f = await fixture();
+  try {
+    const protectedName = 'restricted-project-125';
+    await f.database.db
+      .updateTable('projects')
+      .set({ name: protectedName })
+      .where('id', '=', f.projectId)
+      .execute();
+    await f.providers.create(
+      {
+        name: 'Mock',
+        baseUrl: 'http://localhost:8000/v1',
+        model: 'test',
+        apiKey: 'mock-key',
+        enabled: true,
+        timeoutSeconds: 5,
+      },
+      f.actor.id,
+    );
+    const session = await f.ai.saveConversation(
+      undefined,
+      { resources: [{ kind: 'PROJECT', id: f.projectId }] },
+      f.actor,
+    );
+    let rounds = 0;
+    f.wire.complete = async (_connection, messages) => {
+      rounds++;
+      if (rounds === 1)
+        return {
+          content: null,
+          tool_calls: [
+            { id: 'query', type: 'function', function: { name: 'list_projects', arguments: '{}' } },
+          ],
+        };
+      if (rounds === 2) {
+        assert.ok(messages.some((m) => m.role === 'tool' && m.content?.includes(protectedName)));
+        return { content: '查询结果 ' + protectedName };
+      }
+      assert.ok(!JSON.stringify(messages).includes(protectedName));
+      assert.ok(!JSON.stringify(messages).includes('secret-legacy-branch'));
+      return { content: '当前权限已生效' };
+    };
+    await f.ai.chat({ conversationId: session.id, message: '查询项目' }, f.actor);
+    await f.ai.saveConversation(session.id, { resources: [] }, f.actor);
+    assert.ok(
+      (await f.ai.messages(session.id, f.actor)).some(
+        (m) => m.role === 'ASSISTANT' && m.content.includes(protectedName),
+      ),
+    );
+    await f.repository.addMessage(session.id, 'TOOL', {
+      text: JSON.stringify({ kind: 'SOURCE_BRANCH', branch: 'secret-legacy-branch' }),
+    });
+    await f.policy.update({ mode: 'CONFIRM', projectIds: [] }, f.actor);
+    const transcript = await f.ai.messages(session.id, f.actor);
+    assert.ok(!JSON.stringify(transcript).includes(protectedName));
+    assert.ok(!JSON.stringify(transcript).includes('secret-legacy-branch'));
+    assert.ok(
+      transcript.filter((m) => m.role !== 'USER').every((m) => m.content.includes('当前权限')),
+    );
+    assert.ok(transcript.some((m) => m.role === 'USER' && m.content === '查询项目'));
+    await f.ai.chat({ conversationId: session.id, message: '继续' }, f.actor);
+    assert.equal(rounds, 3);
+  } finally {
+    await f.close();
+  }
+});
+
+test('downgrading a session while its provider is preparing a write blocks dispatch', async () => {
+  const f = await fixture();
+  const session = await f.ai.saveConversation(undefined, { mode: 'FULL_CONTROL' }, f.actor);
+  try {
+    await f.providers.create(
+      {
+        name: 'Mock',
+        baseUrl: 'http://localhost:8000/v1',
+        model: 'test',
+        apiKey: 'mock-key',
+        enabled: true,
+        timeoutSeconds: 5,
+      },
+      f.actor.id,
+    );
+    await f.policy.update({ mode: 'FULL_CONTROL', serverIds: [f.target.id] }, f.actor);
+    let rounds = 0;
+    f.wire.complete = async () => {
+      if (++rounds === 1) {
+        await f.ai.saveConversation(session.id, { mode: 'READ_ONLY' }, f.actor);
+        return {
+          content: null,
+          tool_calls: [
+            {
+              id: 'install',
+              type: 'function',
+              function: {
+                name: 'initialize_component',
+                arguments: JSON.stringify({ serverIds: [f.target.id], component: 'docker' }),
+              },
+            },
+          ],
+        };
+      }
+      return { content: '本轮未执行。' };
+    };
+    const result = await f.ai.chat({ conversationId: session.id, message: '安装组件' }, f.actor);
+    assert.deepEqual(result.tasks, []);
+    assert.deepEqual(result.proposals, []);
+    assert.equal(f.executeCount(), 0);
+    const messages = await f.ai.messages(session.id, f.actor);
+    assert.ok(
+      messages.some((item) => item.role === 'TOOL' && item.content.includes('会话设置已变化')),
+    );
+  } finally {
     await f.close();
   }
 });
@@ -1022,7 +1219,15 @@ test('command-center AI limits tools to its selected targets and requires initia
     const result = await f.ai.chat(
       {
         message: '查看磁盘占用并安装 Docker',
-        context: { kind: 'COMMAND_TARGETS', serverIds: [id] },
+        conversationId: (
+          await f.repository.createConversation(
+            f.actor.id,
+            '安装',
+            undefined,
+            { kind: 'COMMAND_TARGETS', serverIds: [id] },
+            { mode: 'FULL_CONTROL' },
+          )
+        ).id,
       },
       f.actor,
     );
@@ -1224,7 +1429,13 @@ test('AI confirms the review branch and PR separately and never writes in READ_O
     assert.deepEqual(read.sourceChanges, []);
     assert.deepEqual(f.sourceWrites, []);
     await f.policy.update({ mode: 'CONFIRM', repositoryIds: [repositoryId] }, f.actor);
-    const start = await f.ai.chat({ message: '建议修复', projectId: f.projectId }, f.actor);
+    const start = await f.ai.chat(
+      {
+        message: '建议修复',
+        conversationId: (await f.ai.saveConversation(undefined, { mode: 'CONFIRM' }, f.actor)).id,
+      },
+      f.actor,
+    );
     assert.equal(start.proposals.length, 1);
     assert.equal(start.proposals[0]!.actionType, 'publish_source_branch');
     const branch = await f.proposals.confirm(start.proposals[0]!.id, f.actor);
@@ -1242,6 +1453,7 @@ test('AI confirms the review branch and PR separately and never writes in READ_O
       { mode: 'FULL_CONTROL', serverIds: [f.target.id], repositoryIds: [repositoryId] },
       f.actor,
     );
+    await f.ai.saveConversation(start.conversationId, { mode: 'FULL_CONTROL' }, f.actor);
     const full = await f.ai.chat(
       { message: '提交授权仓库的 PR', conversationId: start.conversationId },
       f.actor,
@@ -1327,7 +1539,13 @@ test('a provider key without an sk prefix cannot be echoed through actionable to
       },
       f.actor.id,
     );
-    const result = await f.ai.chat({ message: '检查系统' }, f.actor);
+    const result = await f.ai.chat(
+      {
+        conversationId: (await f.ai.saveConversation(undefined, { mode: 'CONFIRM' }, f.actor)).id,
+        message: '检查系统',
+      },
+      f.actor,
+    );
     assert.equal(result.proposals.length, 0);
     assert.equal(f.executeCount(), 0);
     assert.equal(JSON.stringify(result).includes(key), false);

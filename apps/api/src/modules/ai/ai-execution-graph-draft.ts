@@ -1,14 +1,4 @@
-import {
-  BadGatewayException,
-  BadRequestException,
-  Body,
-  Controller,
-  Injectable,
-  Param,
-  ParseUUIDPipe,
-  Post,
-  Req,
-} from '@nestjs/common';
+import { BadGatewayException, BadRequestException, Injectable } from '@nestjs/common';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -30,8 +20,6 @@ import { ArtifactDefinitionsService } from '../artifacts/artifact-definitions.se
 import { artifactEnvironmentVariable } from '../artifacts/artifact-environment-variable';
 import { artifactRelativePath } from '../artifacts/artifact-relative-path';
 import { AuditService } from '../audit/audit.service';
-import { Roles } from '../auth/auth.decorators';
-import { AuthRequest } from '../auth/auth.guard';
 import type {
   GraphCanvas,
   GraphDefinition,
@@ -51,7 +39,7 @@ import { AiPolicyService } from './ai-policy.service';
 import { AiProvidersService } from './ai-providers.service';
 import { sanitizeRepositoryEvidence } from './ai-repository-analysis.service';
 
-class AiGraphDraftDto {
+export class AiGraphDraftDto {
   @ValidateIf((_o, value) => value !== undefined) @IsUUID() repositoryId?: string;
   @ValidateIf((_o, value) => value !== undefined)
   @IsIn(['DRAFT', 'ADVICE'])
@@ -206,6 +194,8 @@ export class AiExecutionGraphDraftService {
     const db = this.database.db;
     const serverIds = [...new Set(input.serverIds ?? [])];
     if (serverIds.length) this.policy.assertRead('inspect_servers', access, projectId, serverIds);
+    if (input.environmentSetId) this.policy.assertRead('list_project_resources', access, projectId);
+    const includeResources = hasAction('list_project_resources');
     const [graph, environmentSets, artifactDefinitions, publicVariableKeys] = await Promise.all([
       hasAction('list_execution_flows')
         ? db
@@ -214,20 +204,24 @@ export class AiExecutionGraphDraftService {
             .where('project_id', '=', projectId)
             .executeTakeFirst()
         : undefined,
-      db
-        .selectFrom('project_environment_sets')
-        .select(['id', 'name'])
-        .where('project_id', '=', projectId)
-        .where('archived_at', 'is', null)
-        .orderBy('name')
-        .execute(),
-      this.artifacts.list(projectId),
-      db
-        .selectFrom('project_variables')
-        .select('key')
-        .where('project_id', '=', projectId)
-        .orderBy('key')
-        .execute(),
+      includeResources
+        ? db
+            .selectFrom('project_environment_sets')
+            .select(['id', 'name'])
+            .where('project_id', '=', projectId)
+            .where('archived_at', 'is', null)
+            .orderBy('name')
+            .execute()
+        : [],
+      includeResources ? this.artifacts.list(projectId) : [],
+      includeResources
+        ? db
+            .selectFrom('project_variables')
+            .select('key')
+            .where('project_id', '=', projectId)
+            .orderBy('key')
+            .execute()
+        : [],
     ]);
     const draft = graph && (JSON.parse(graph.draft_json) as GraphDefinition);
     const latest =
@@ -837,20 +831,5 @@ export class AiExecutionGraphDraftService {
       proposedArtifacts: proposedArtifacts.filter(({ id }) => seenArtifacts.has(id)),
       ...source,
     };
-  }
-}
-
-@Controller('projects/:projectId/execution-graph')
-@Roles('ADMIN', 'OPERATOR')
-export class AiExecutionGraphDraftController {
-  constructor(private readonly drafts: AiExecutionGraphDraftService) {}
-
-  @Post('ai-draft')
-  propose(
-    @Param('projectId', ParseUUIDPipe) projectId: string,
-    @Body() input: AiGraphDraftDto,
-    @Req() request: AuthRequest,
-  ) {
-    return this.drafts.propose(projectId, input, request.user.id);
   }
 }

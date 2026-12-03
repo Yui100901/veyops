@@ -411,6 +411,37 @@ async function checkApi(databaseUrl?: string) {
       .send({ username: 'viewer', password: newPassword })
       .expect(201);
     await viewer.get('/api/v1/servers').expect(200);
+    const chatPath = '/api/v1/ai/conversations';
+    const chatSession = (await api.post(chatPath).send({ title: '服务器维护' }).expect(201)).body
+      .data;
+    assert.equal(chatSession.mode, 'READ_ONLY');
+    assert.deepEqual(chatSession.resources, []);
+    const chatEndpoint = chatPath + '/' + chatSession.id;
+    await viewer.patch(chatEndpoint).send({ title: '无权修改' }).expect(404);
+    await viewer.get(chatEndpoint + '/messages').expect(404);
+    await viewer.get(chatEndpoint + '/proposals').expect(404);
+    assert.deepEqual((await api.get(chatEndpoint + '/proposals').expect(200)).body.data, []);
+    await viewer.post(chatPath).send({ mode: 'CONFIRM' }).expect(403);
+    for (const invalid of [
+      { mode: null },
+      { resources: null },
+      { resources: [null] },
+      { title: '   ' },
+      { resources: [{ kind: 'SERVER', id: 'x' }] },
+    ]) {
+      await api.patch(chatEndpoint).send(invalid).expect(400);
+    }
+    const configuredSession = (
+      await api.patch(chatEndpoint).send({ mode: 'CONFIRM', title: '交互式维护' }).expect(200)
+    ).body.data;
+    assert.equal(configuredSession.effectiveMode, 'CONFIRM');
+    assert.ok(
+      (await api.get(chatPath).expect(200)).body.data.some(
+        (entry: { id: string }) => entry.id === chatSession.id,
+      ),
+    );
+    assert.deepEqual((await viewer.get(chatPath).expect(200)).body.data, []);
+
     // Existing installations can have an age-based log setting in storage.
     await db
       .insertInto('system_settings')

@@ -15,7 +15,9 @@ import type { Database } from './schema';
 const now = 1_800_000_000_000;
 const artifactBytes = 3_000_000_000;
 
-async function verifyUpgrade(db: Kysely<Database>, migrator: Migrator) {
+async function verifyUpgrade(db: Kysely<Database>, migrator: Migrator, schema?: string) {
+  const tables = async () =>
+    (await db.introspection.getTables()).filter((table) => !schema || table.schema === schema);
   const initial = await migrator.migrateTo('001_initial');
   assert.ifError(initial.error);
   await db
@@ -234,7 +236,7 @@ async function verifyUpgrade(db: Kysely<Database>, migrator: Migrator) {
   const graphUpgrade = await migrator.migrateTo('041_execution_flow_workspace');
   assert.ifError(graphUpgrade.error);
   assert.equal(
-    (await db.introspection.getTables()).some(({ name }) => name === 'project_dependencies'),
+    (await tables()).some(({ name }) => name === 'project_dependencies'),
     false,
   );
   assert.deepEqual(await db.selectFrom('projects').select('id').orderBy('id').execute(), [
@@ -458,8 +460,49 @@ async function verifyUpgrade(db: Kysely<Database>, migrator: Migrator) {
       updated_at: now,
     })
     .execute();
+  await db
+    .insertInto('ai_conversations')
+    .values({
+      id: 'existing-conversation',
+      user_id: 'existing-user',
+      title: 'Previous chat',
+      created_at: now,
+      updated_at: now,
+    })
+    .execute();
+  await db
+    .insertInto('ai_action_proposals')
+    .values({
+      id: 'existing-proposal',
+      created_by: 'existing-user',
+      action_type: 'execute_command',
+      payload_json: JSON.stringify({ conversationId: 'existing-conversation' }),
+      preview_json: '{}',
+      risk_level: 'UNKNOWN',
+      expires_at: now,
+      created_at: now,
+    })
+    .execute();
   const cleanup = await migrator.migrateToLatest();
   assert.ifError(cleanup.error);
+  assert.deepEqual(
+    await db
+      .selectFrom('ai_conversations')
+      .select(['title', 'permission_mode', 'resources_json'])
+      .where('id', '=', 'existing-conversation')
+      .executeTakeFirst(),
+    { title: 'Previous chat', permission_mode: 'READ_ONLY', resources_json: '[]' },
+  );
+  assert.equal(
+    (
+      await db
+        .selectFrom('ai_action_proposals')
+        .select('conversation_id')
+        .where('id', '=', 'existing-proposal')
+        .executeTakeFirstOrThrow()
+    ).conversation_id,
+    'existing-conversation',
+  );
   assert.ok(
     cleanup.results?.some(
       ({ migrationName, status }) =>
@@ -467,9 +510,7 @@ async function verifyUpgrade(db: Kysely<Database>, migrator: Migrator) {
     ),
   );
   assert.equal(
-    (await db.introspection.getTables()).some(
-      ({ name }) => name === 'views' || name === 'view_projects',
-    ),
+    (await tables()).some(({ name }) => name === 'views' || name === 'view_projects'),
     false,
   );
   assert.deepEqual(await db.selectFrom('service_addresses').selectAll().execute(), [
@@ -739,7 +780,7 @@ test(
               provider: migrationProvider,
               migrationTableSchema: schema,
             });
-            await verifyUpgrade(database.db, migrator);
+            await verifyUpgrade(database.db, migrator, schema);
             await database.onModuleInit();
             assert.deepEqual(await database.db.selectFrom('users').select('id').execute(), []);
             assert.equal(
