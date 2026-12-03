@@ -187,9 +187,13 @@ export function ServicePortal({ search }: { search?: string }) {
                 {project.services.length ? (
                   <div className="portal-services">
                     {project.services.map((service) => (
-                      <div className="portal-service" key={service.id}>
+                      <article
+                        className="portal-service"
+                        key={service.id}
+                        aria-labelledby={`portal-service-${service.id}`}
+                      >
                         <div className="portal-service-header">
-                          <h3>
+                          <h3 id={`portal-service-${service.id}`}>
                             <a
                               className="text-link"
                               href={
@@ -211,7 +215,7 @@ export function ServicePortal({ search }: { search?: string }) {
                           density="compact"
                           showEmpty
                         />
-                      </div>
+                      </article>
                     ))}
                   </div>
                 ) : (
