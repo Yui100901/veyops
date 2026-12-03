@@ -23,6 +23,7 @@ import {
   executionChanges,
 } from '../projects/settings/ProjectExecutionSettings';
 import { AISettings } from '../ai/AI';
+import { FailureHandlingSettings } from '../delivery/FailureHandling';
 import { ArtifactCleanup, ArtifactRetentionPolicy } from '../delivery/ArtifactRetention';
 import { MonitoringSettings } from '../infrastructure/ServerMonitoring';
 
@@ -32,7 +33,6 @@ type SystemInfo = Partial<SystemRuntimeDefaults> & {
   databaseClient?: string;
   workerEnabled?: boolean;
   worker?: { enabled?: boolean; concurrency?: number };
-  defaultAiPermission?: string;
   dataDir?: string;
   [key: string]: unknown;
 };
@@ -235,6 +235,7 @@ export function SystemPage({ user }: { user: User }) {
         <p>数据库连接、加密主密钥与 Worker 进程由服务端配置。</p>
       </div>
       <AISettings user={user} />
+      <FailureHandlingSettings user={user} />
       {editingRetention && <ArtifactRetentionPolicy onClose={() => setEditingRetention(false)} />}
       {cleanup && <ArtifactCleanup onClose={() => setCleanup(false)} onPruned={resource.reload} />}
     </>

@@ -1,25 +1,17 @@
 import { InlineEditor, useInlineEditor } from '../../InlineEditor';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { createPortal } from 'react-dom';
 import {
   Bot,
   Check,
-  ChevronRight,
-  FileCode2,
   KeyRound,
   LoaderCircle,
-  MessageSquarePlus,
   Pencil,
   PlugZap,
   Plus,
-  Send,
-  Settings2,
   ShieldCheck,
-  Sparkles,
-  UserRound,
 } from 'lucide-react';
-import { api, formatTime, message, post, remove, useResource } from '../../api';
+import { api, message, post, remove, useResource } from '../../api';
 import {
   Confirm,
   DeleteIconButton,
@@ -28,12 +20,10 @@ import {
   Field,
   Form,
   Loading,
-  Modal,
-  PageHeader,
   Section,
   Status,
 } from '../../components';
-import type { Project, Repository, Server, ServerGroup, Task, User } from '../../models';
+import type { Project, Repository, Server, ServerGroup, ProjectDetail, User } from '../../models';
 import { ActionRules, type ActionRule } from './AIControls';
 import { GroupedTargetPicker } from '../operations/CompactTargetPicker';
 import '../projects/settings/project-configuration.css';
@@ -49,7 +39,7 @@ interface AIProvider {
   configured: boolean;
   createdAt: number;
 }
-type AIMode = 'READ_ONLY' | 'CONFIRM' | 'FULL_CONTROL';
+export type AIMode = 'READ_ONLY' | 'CONFIRM' | 'FULL_CONTROL';
 interface AIPolicy {
   mode: AIMode;
   projectId?: string;
@@ -63,6 +53,7 @@ interface AIPolicy {
   actionRules?: ActionRule[];
 }
 interface Policies {
+  systemConfigured: boolean;
   system: AIPolicy;
   projects: AIPolicy[];
 }
@@ -79,65 +70,7 @@ export interface Proposal {
   createdAt: number;
   conversationId?: string | null;
 }
-export type AIContext =
-  | { kind: 'REPOSITORY'; repositoryId: string; commitSha?: string; serviceId?: string }
-  | { kind: 'SERVICE'; serviceId: string }
-  | { kind: 'TASK'; taskId: string }
-  | { kind: 'OPERATION_PLAN'; operationPlanId: string; version: number }
-  | { kind: 'COMMAND_TARGETS'; serverIds: string[] };
-interface Conversation {
-  id: string;
-  title: string;
-  projectId?: string;
-  createdAt: number;
-  updatedAt: number;
-  context?: AIContext | null;
-}
-interface AIMessage {
-  id: string;
-  role: string;
-  content: unknown;
-  createdAt: number;
-}
-interface DefinitionDraft {
-  type: 'PIPELINE' | 'OPERATION_PLAN';
-  definition: Record<string, unknown>;
-}
-interface RepositoryDraft {
-  source: { commitSha: string; path: string };
-  draft: { name: string; projectId: string; definition: Record<string, unknown> };
-  notes: string[];
-}
-interface SourceDraft {
-  draftOnly: true;
-  title: string;
-  notes: string;
-  baseBranch: string;
-  baseCommit: string;
-  files?: { path: string; content: string }[];
-}
-type Draft = DefinitionDraft | RepositoryDraft | SourceDraft;
-type SourceChange =
-  | { id: string; kind: 'SOURCE_BRANCH'; branch: string; commitSha: string }
-  | { id: string; kind: 'PULL_REQUEST'; number: number; url: string };
-type AiGraphRun = {
-  id: string;
-  projectId: string;
-  flowId: string;
-  flowName: string;
-  version: number;
-};
-interface ChatResponse {
-  conversationId: string;
-  projectId?: string | null;
-  serviceId?: string | null;
-  message: string;
-  proposals: Proposal[];
-  tasks: Task[];
-  drafts: Draft[];
-  sourceChanges?: SourceChange[];
-}
-const modes: { value: AIMode; name: string; description: string }[] = [
+export const modes: { value: AIMode; name: string; description: string }[] = [
   {
     value: 'READ_ONLY',
     name: '只读规划',
@@ -150,7 +83,7 @@ const modes: { value: AIMode; name: string; description: string }[] = [
     description: '在明确授权范围内安装预置组件、执行获准操作或打开 PR。PR 由人工合并。',
   },
 ];
-const actionLabels: Record<string, string> = {
+export const actionLabels: Record<string, string> = {
   execute_command: '执行远程命令',
   inspect_servers: '只读服务器巡检',
   initialize_component: '初始化目标环境',
@@ -164,31 +97,12 @@ const componentLabels: Record<string, string> = {
   node: 'Node.js',
   nginx: 'Nginx',
 };
-const riskLabels: Record<string, string> = {
+export const riskLabels: Record<string, string> = {
   LOW: '低风险',
   MEDIUM: '中等风险',
   HIGH: '高风险',
   UNKNOWN: '未知风险，需核对全部操作',
 };
-function textContent(value: unknown): string {
-  if (typeof value === 'string') return value;
-  if (value && typeof value === 'object' && 'content' in value)
-    return textContent((value as { content: unknown }).content);
-  if (value == null) return '';
-  return JSON.stringify(value, null, 2);
-}
-
-function externalHttpUrl(value: string) {
-  try {
-    const url = new URL(value);
-    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password
-      ? url.href
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 export function AISettings({ user }: { user: User }) {
   const providers = useResource<AIProvider[]>('/ai/providers');
   const policies = useResource<Policies>('/ai/policies');
@@ -196,6 +110,10 @@ export function AISettings({ user }: { user: User }) {
   const servers = useResource<Server[]>('/servers');
   const [editing, setEditing] = useInlineEditor<Partial<AIProvider>>();
   const [deleting, setDeleting] = useState<AIProvider>();
+  const [policyProject, setPolicyProject] = useState('');
+  const projectScope = useResource<ProjectDetail>(
+    policyProject ? '/projects/' + policyProject : null,
+  );
   const [busyId, setBusyId] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -354,11 +272,29 @@ export function AISettings({ user }: { user: User }) {
             <p className="field-note">API Key 加密保存在凭据中心。</p>
           </div>
         </Section>
+        <div className="ai-policy-scope">
+          <Field label="AI 授权范围">
+            <select
+              value={policyProject}
+              onChange={(event) => setPolicyProject(event.target.value)}
+            >
+              <option value="">系统</option>
+              {projects.data?.map((project) => (
+                <option key={project.id} value={project.id}>
+                  {project.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
         <PolicyEditor
+          key={policyProject}
           user={user}
+          projectId={policyProject || undefined}
+          repositories={policyProject ? projectScope.data?.repositories : undefined}
           policies={policies.data}
-          error={policies.error}
-          projects={projects.data || []}
+          error={policies.error || projects.error || projectScope.error}
+          projects={policyProject ? undefined : projects.data || []}
           servers={servers.data || []}
           onSaved={policies.reload}
         />
@@ -388,30 +324,6 @@ export function AISettings({ user }: { user: User }) {
   );
 }
 
-export function ProjectAISettings({
-  user,
-  projectId,
-  repositories,
-}: {
-  user: User;
-  projectId: string;
-  repositories: Repository[];
-}) {
-  const policies = useResource<Policies>('/ai/policies');
-  const servers = useResource<Server[]>('/servers');
-  return (
-    <PolicyEditor
-      key={projectId}
-      user={user}
-      projectId={projectId}
-      policies={policies.data}
-      error={policies.error || servers.error}
-      servers={servers.data}
-      repositories={repositories}
-      onSaved={policies.reload}
-    />
-  );
-}
 function ProviderEditor({
   provider,
   onClose,
@@ -534,7 +446,7 @@ function ProjectPolicySummary({
   projectId: string;
   system: AIPolicy;
   project?: AIPolicy;
-  mode: AIMode;
+  mode?: AIMode;
   servers?: Server[];
   repositories?: Repository[];
 }) {
@@ -590,14 +502,11 @@ function ProjectPolicySummary({
       <div className="project-policy-heading">
         <ShieldCheck size={19} aria-hidden="true" />
         <strong>{project ? '项目自定义策略' : '继承系统默认策略'}</strong>
-        <a className="text-link" href="#/settings">
-          查看系统策略
-        </a>
       </div>
       <dl>
         <div>
-          <dt>生效模式</dt>
-          <dd>{modes.find((item) => item.value === mode)?.name}</dd>
+          <dt>会话权限上限</dt>
+          <dd>{modes.find((item) => item.value === mode)?.name ?? '由会话选择'}</dd>
         </div>
         <div>
           <dt>项目权限</dt>
@@ -748,7 +657,11 @@ function PolicyEditor({
   const policy = projectId
     ? policies?.projects.find((p) => p.projectId === projectId)
     : policies?.system;
-  const effectiveMode = user.role === 'VIEWER' ? 'READ_ONLY' : (policy ?? policies?.system)?.mode;
+  const systemLimit = policies?.systemConfigured ? policies.system.mode : undefined;
+  const projectLimit = projectId ? policy?.mode : undefined;
+  const effectiveMode = modes.find(
+    (m) => m.value === systemLimit || m.value === projectLimit,
+  )?.value;
   useEffect(() => {
     const p = policy;
     setMode(p?.mode || policies?.system.mode || 'CONFIRM');
@@ -826,12 +739,21 @@ function PolicyEditor({
   }
   return (
     <Section
-      title={projectId ? '项目 AI 执行权限' : '系统默认 AI 执行权限'}
-      subtitle="AI 始终继承发起用户的角色权限。系统禁止与强制确认规则优先于项目配置。"
+      title={projectId ? '项目授权限制' : '系统授权限制'}
+      subtitle="每个会话可选择自己的权限。会话操作同时受账号角色、系统和涉及项目的授权限制。"
     >
       <form className="section-body" onSubmit={save}>
         <ErrorBanner error={error || saveError} />
-        {projectId && policies && effectiveMode && (
+        {!projectId && policies && (
+          <p className="field-note">
+            {systemLimit
+              ? '当前系统会话权限上限为「' +
+                modes.find((m) => m.value === systemLimit)?.name +
+                '」。'
+              : '尚未设置系统会话权限上限。保存后，下方选择将作为所有会话的上限。'}
+          </p>
+        )}
+        {projectId && policies && (
           <ProjectPolicySummary
             projectId={projectId}
             system={policies.system}
@@ -1033,7 +955,7 @@ function PolicyEditor({
       {restoring && (
         <Confirm
           title="恢复继承系统策略"
-          description={`当前项目的覆盖配置将被清除。继承后的模式为${modes.find((item) => item.value === policies?.system.mode)?.name ?? '系统默认'}。`}
+          description={`当前项目的覆盖配置将被清除。恢复后，会话权限上限为「${modes.find((item) => item.value === systemLimit)?.name ?? '由会话选择'}」。`}
           onClose={() => {
             if (!busy) setRestoring(false);
           }}
@@ -1044,683 +966,6 @@ function PolicyEditor({
         />
       )}
     </Section>
-  );
-}
-
-const contextActions = {
-  REPOSITORY: {
-    title: 'AI 源码分析',
-    suggestion: '分析当前仓库，说明如何构建与部署，并根据仓库内容生成构建部署建议。',
-  },
-  SERVICE: {
-    title: 'AI 构建部署建议',
-    suggestion: '根据当前服务与关联仓库生成构建部署建议。',
-  },
-  TASK: {
-    title: 'AI 排查任务',
-    suggestion: '诊断当前失败任务并给出验证和修复步骤。',
-  },
-  OPERATION_PLAN: {
-    title: 'AI 运维方案',
-    suggestion: '帮我整理一份运维方案草稿，并说明必要的前置检查。',
-  },
-  COMMAND_TARGETS: {
-    title: 'AI 运维助手',
-    suggestion: '查询所选服务器的根分区占用率和剩余空间。',
-  },
-} satisfies Record<AIContext['kind'], { title: string; suggestion: string }>;
-
-function contextKey(context?: AIContext | null) {
-  switch (context?.kind) {
-    case 'REPOSITORY':
-      return [
-        context.kind,
-        context.repositoryId,
-        context.commitSha?.toLowerCase(),
-        context.serviceId,
-      ].join(':');
-    case 'SERVICE':
-      return `${context.kind}:${context.serviceId}`;
-    case 'TASK':
-      return `${context.kind}:${context.taskId}`;
-    case 'OPERATION_PLAN':
-      return `${context.kind}:${context.operationPlanId}:${context.version ?? ''}`;
-    case 'COMMAND_TARGETS':
-      return `${context.kind}:${[...context.serverIds].sort().join(',')}`;
-    default:
-      return '';
-  }
-}
-
-export function ContextAIButton({
-  user,
-  context,
-  projectId,
-  objectName,
-  label = contextActions[context.kind].title,
-}: {
-  user: User;
-  context: AIContext;
-  projectId?: string;
-  objectName?: string;
-  label?: string;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <button className="button secondary small" type="button" onClick={() => setOpen(true)}>
-        <Sparkles size={16} />
-        {label}
-      </button>
-      {open &&
-        createPortal(
-          <Modal title={label} description={objectName} wide onClose={() => setOpen(false)}>
-            <div className="section-body" onSubmit={(event) => event.stopPropagation()}>
-              <AIPage
-                key={contextKey(context)}
-                user={user}
-                context={context}
-                scopedProjectId={projectId}
-              />
-            </div>
-          </Modal>,
-          document.body,
-        )}
-    </>
-  );
-}
-
-export function AIPage({
-  user,
-  context,
-  scopedProjectId,
-}: {
-  user: User;
-  context?: AIContext;
-  scopedProjectId?: string;
-}) {
-  const servers = useResource<Server[]>('/servers');
-  const providers = useResource<AIProvider[]>('/ai/providers');
-  const conversations = useResource<Conversation[]>('/ai/conversations');
-  const projects = useResource<Project[]>(context ? null : '/projects');
-  const proposals = useResource<Proposal[]>('/ai/proposals', 5000);
-  const policies = useResource<Policies>('/ai/policies');
-  const [conversationId, setConversationId] = useState('');
-  const [projectId, setProjectId] = useState(scopedProjectId ?? '');
-  const [input, setInput] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [optimistic, setOptimistic] = useState<AIMessage[]>([]);
-  const [drafts, setDrafts] = useState<Draft[]>([]);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [sourceChanges, setSourceChanges] = useState<SourceChange[]>([]);
-  const [proposalId, setProposalId] = useState('');
-  const proposal = proposals.data?.find((item) => item.id === proposalId);
-  const [proposalBusy, setProposalBusy] = useState(false);
-  const [proposalError, setProposalError] = useState('');
-  const messages = useResource<AIMessage[]>(
-    conversationId ? `/ai/conversations/${conversationId}/messages` : null,
-  );
-  const bottom = useRef<HTMLDivElement>(null);
-  const available = providers.data?.filter((p) => p.enabled && p.configured) || [];
-  const visibleConversations = context
-    ? (conversations.data ?? []).filter(
-        (item) =>
-          (!scopedProjectId || item.projectId === scopedProjectId) &&
-          contextKey(item.context) === contextKey(context),
-      )
-    : (conversations.data ?? []);
-  const activeContext =
-    context ?? visibleConversations.find((item) => item.id === conversationId)?.context;
-  const currentPolicy = projectId
-    ? policies.data?.projects.find((p) => p.projectId === projectId) || policies.data?.system
-    : policies.data?.system;
-  const currentMode = modes.find(
-    (mode) =>
-      mode.value === (user.role === 'VIEWER' ? 'READ_ONLY' : currentPolicy?.mode || 'CONFIRM'),
-  );
-  useEffect(() => {
-    bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  }, [messages.data, optimistic, busy]);
-  function selectConversation(c: Conversation) {
-    if (busy) return;
-    setConversationId(c.id);
-    setProjectId(c.projectId || '');
-    setOptimistic([]);
-    setDrafts([]);
-    setTasks([]);
-    setSourceChanges([]);
-    setInput('');
-    setError('');
-  }
-  function newConversation() {
-    if (busy) return;
-    setConversationId('');
-    if (context) setProjectId(scopedProjectId ?? '');
-    setOptimistic([]);
-    setDrafts([]);
-    setTasks([]);
-    setSourceChanges([]);
-    setInput('');
-    setError('');
-  }
-  async function chat(e: FormEvent) {
-    e.preventDefault();
-    if (!input.trim() || busy) return;
-    const prompt = input.trim();
-    setInput('');
-    setError('');
-    setBusy(true);
-    setOptimistic([{ id: 'pending-user', role: 'USER', content: prompt, createdAt: Date.now() }]);
-    try {
-      const result = await post<ChatResponse>('/ai/chat', {
-        message: prompt,
-        conversationId: conversationId || undefined,
-        projectId: projectId || undefined,
-        context: conversationId ? undefined : context,
-      });
-      setConversationId(result.conversationId);
-      if (result.projectId !== undefined) setProjectId(result.projectId ?? '');
-      setDrafts(result.drafts || []);
-      setTasks(result.tasks || []);
-      setSourceChanges(result.sourceChanges || []);
-      setOptimistic([]);
-      void conversations.reload();
-      void proposals.reload();
-      if (result.conversationId === conversationId) await messages.reload();
-    } catch (err) {
-      setError(message(err));
-      setOptimistic([]);
-      setInput(prompt);
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function decide(approve: boolean) {
-    if (
-      !proposal ||
-      proposal.status !== 'PENDING' ||
-      (approve && (proposal.scopeRevoked || user.role === 'VIEWER'))
-    )
-      return;
-    setProposalBusy(true);
-    setProposalError('');
-    try {
-      const r = await post<{
-        proposal: Proposal;
-        task?: Task;
-        sourceChange?: SourceChange;
-        graphRun?: AiGraphRun;
-      }>(`/ai/proposals/${proposal.id}/${approve ? 'confirm' : 'reject'}`);
-      if (r.task) setTasks((v) => [...v, r.task!]);
-      if (r.sourceChange) setSourceChanges((v) => [...v, r.sourceChange!]);
-      setProposalId('');
-      if (r.graphRun) await proposals.reload();
-      else void proposals.reload();
-      if (conversationId) void messages.reload();
-    } catch (err) {
-      setProposalError(message(err));
-      void proposals.reload();
-    } finally {
-      setProposalBusy(false);
-    }
-  }
-  const graphRuns = (proposals.data ?? []).flatMap((item) => {
-    const run = item.preview.graphRun as AiGraphRun | undefined;
-    return item.actionType === 'run_execution_flow' &&
-      item.status === 'APPROVED' &&
-      !item.scopeRevoked &&
-      run &&
-      conversationId &&
-      item.conversationId === conversationId
-      ? [run]
-      : [];
-  });
-  const pending = (proposals.data || []).filter(
-    (p) =>
-      p.status === 'PENDING' &&
-      p.expiresAt > Date.now() &&
-      (!context || (conversationId && p.conversationId === conversationId)),
-  );
-  return (
-    <>
-      {!context && (
-        <PageHeader
-          eyebrow="INTELLIGENT OPERATIONS"
-          title="AI 运维助手"
-          description="基于可信业务工具分析资源、生成配置，在明确权限范围内辅助执行。"
-          action={
-            <a href="#/settings" className="button secondary">
-              <Settings2 size={16} />
-              模型与权限配置
-            </a>
-          }
-        />
-      )}
-      <ErrorBanner
-        error={providers.error || conversations.error || policies.error || proposals.error}
-      />
-      {!providers.loading && !available.length ? (
-        <div className="panel">
-          <Empty
-            icon={<PlugZap size={29} />}
-            title="按需连接你的 AI 服务"
-            description={
-              user.role === 'ADMIN'
-                ? '在系统设置中添加并启用 OpenAI 兼容连接后，即可开始对话。'
-                : '管理员在系统设置中启用模型连接后，即可开始对话。'
-            }
-            action={
-              user.role === 'ADMIN' && (
-                <a className="button primary" href="#/settings">
-                  前往配置
-                </a>
-              )
-            }
-          />
-        </div>
-      ) : (
-        <div className={context ? undefined : 'ai-workspace'}>
-          {!context && (
-            <aside className="panel conversation-sidebar">
-              <button
-                className="button secondary add-action"
-                onClick={newConversation}
-                disabled={busy}
-              >
-                <MessageSquarePlus size={16} />
-                新建对话
-              </button>
-              <div className="conversation-list">
-                {visibleConversations.map((c) => (
-                  <button
-                    className={conversationId === c.id ? 'active' : ''}
-                    aria-pressed={conversationId === c.id}
-                    key={c.id}
-                    onClick={() => selectConversation(c)}
-                    disabled={busy}
-                  >
-                    <span>{c.title}</span>
-                    <small>{formatTime(c.updatedAt)}</small>
-                  </button>
-                ))}
-                {!visibleConversations.length && <p className="muted">你的对话会保存在这里。</p>}
-              </div>
-              <div className="ai-permission-chip">
-                <ShieldCheck size={16} />
-                <div>
-                  <strong>{currentMode?.name}</strong>
-                  <small>{currentMode?.description}</small>
-                </div>
-              </div>
-            </aside>
-          )}
-          <section className="panel chat-panel">
-            <div className="chat-toolbar">
-              <p className="field-note">
-                当前模型 · {available[0]?.name} · {available[0]?.model}
-              </p>
-              {context ? (
-                <Field label="当前功能的对话">
-                  <select
-                    value={conversationId}
-                    disabled={busy}
-                    onChange={(e) => {
-                      const selected = visibleConversations.find(
-                        (item) => item.id === e.target.value,
-                      );
-                      if (selected) selectConversation(selected);
-                      else newConversation();
-                    }}
-                  >
-                    <option value="">新建对话</option>
-                    {conversationId &&
-                      !visibleConversations.some((item) => item.id === conversationId) && (
-                        <option value={conversationId}>当前对话</option>
-                      )}
-                    {visibleConversations.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.title}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-              ) : (
-                <Field label="项目上下文">
-                  <select
-                    value={projectId}
-                    onChange={(e) => setProjectId(e.target.value)}
-                    disabled={busy || !!conversationId}
-                  >
-                    <option value="">全局资源</option>
-                    {projects.data?.map((p) => (
-                      <option value={p.id} key={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-              )}
-            </div>
-            <div className="chat-history" aria-live="polite">
-              {messages.loading && conversationId ? (
-                <Loading />
-              ) : !messages.data?.length && !optimistic.length ? (
-                <div className="chat-welcome">
-                  <span className="ai-orb">
-                    <Sparkles size={28} />
-                  </span>
-                  {!activeContext && (
-                    <>
-                      <h2>从一个运维问题开始</h2>
-                      <p>查询服务器、分析任务失败原因，或描述你想构建的部署流程。</p>
-                    </>
-                  )}
-                  <div className="prompt-suggestions">
-                    {(activeContext
-                      ? [contextActions[activeContext.kind].suggestion]
-                      : [
-                          '列出当前服务器并总结最近连接状态',
-                          '帮我生成 Node.js 项目的文件部署配置建议',
-                          '查看最近失败的任务，给出排查建议',
-                        ]
-                    ).map((s) => (
-                      <button key={s} onClick={() => setInput(s)}>
-                        {s}
-                        <ChevronRight size={14} />
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <>
-                  {[...(messages.data || []), ...optimistic].map((m) => (
-                    <div
-                      className={`chat-message ${m.role.toUpperCase() === 'USER' ? 'user' : 'assistant'}`}
-                      key={m.id}
-                    >
-                      <span className="message-avatar">
-                        {m.role.toUpperCase() === 'USER' ? (
-                          <UserRound size={17} />
-                        ) : (
-                          <Bot size={18} />
-                        )}
-                      </span>
-                      <div>
-                        <span className="message-label">
-                          {m.role.toUpperCase() === 'USER'
-                            ? '你'
-                            : m.role.toUpperCase() === 'TOOL'
-                              ? '工具执行结果'
-                              : 'AI 助手'}
-                        </span>
-                        {m.role.toUpperCase() === 'TOOL' ? (
-                          <details className="tool-result">
-                            <summary>查看工具返回内容</summary>
-                            <pre>{textContent(m.content)}</pre>
-                          </details>
-                        ) : (
-                          <div className="message-content">{textContent(m.content)}</div>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </>
-              )}
-              {busy && (
-                <div className="chat-thinking">
-                  <LoaderCircle size={16} className="spin" />
-                  正在分析并调用获准的工具…
-                </div>
-              )}
-              {drafts.map((draft, i) => (
-                <DraftCard
-                  key={i}
-                  draft={draft}
-                  onDismiss={() => setDrafts((items) => items.filter((item) => item !== draft))}
-                  onError={setError}
-                />
-              ))}
-              {tasks.map((t) => (
-                <a className="ai-task-result" key={t.id} href={`#/tasks/${t.id}`}>
-                  <Check size={16} />
-                  <span>
-                    {t.name || '已创建执行任务'}
-                    <small>{t.id}</small>
-                  </span>
-                  <ChevronRight size={16} />
-                </a>
-              ))}
-              {graphRuns.map((run) => (
-                <a
-                  className="ai-task-result"
-                  key={run.id}
-                  href={`#/projects/${encodeURIComponent(run.projectId)}/execution-graph?run=${encodeURIComponent(run.id)}`}
-                >
-                  <Check size={16} />
-                  <span>
-                    {run.flowName}
-                    <small>执行流已启动 · v{run.version}</small>
-                  </span>
-                  <ChevronRight size={16} />
-                </a>
-              ))}
-              {sourceChanges.map((change) => {
-                if (change.kind === 'SOURCE_BRANCH')
-                  return (
-                    <div className="ai-task-result" key={change.id}>
-                      <Check size={16} />
-                      <span>
-                        已推送代码审查分支 {change.branch}
-                        <small>{change.commitSha}</small>
-                      </span>
-                    </div>
-                  );
-                const href = externalHttpUrl(change.url);
-                const label = `PR #${change.number} · 待人工审核`;
-                return href ? (
-                  <a
-                    className="ai-task-result"
-                    key={change.id}
-                    href={href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    <Check size={16} />
-                    <span>{label}</span>
-                    <ChevronRight size={16} />
-                  </a>
-                ) : (
-                  <p className="field-note" key={change.id}>
-                    {label}
-                  </p>
-                );
-              })}
-              <div ref={bottom} />
-            </div>
-            <form className="chat-composer" onSubmit={chat}>
-              <ErrorBanner error={error || messages.error} />
-              <textarea
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                placeholder="描述你的运维问题或需要生成的配置…"
-                aria-label="发送给 AI 的消息"
-                required
-                maxLength={12000}
-                rows={3}
-                disabled={busy}
-              />
-              <div>
-                <small>
-                  {context &&
-                  currentMode &&
-                  (projectId ||
-                    context.kind === 'OPERATION_PLAN' ||
-                    context.kind === 'COMMAND_TARGETS')
-                    ? `执行权限 · ${currentMode.name}。`
-                    : ''}
-                  请勿在对话中粘贴密码或 API Key。变更请求按当前策略执行或等待审批。
-                </small>
-                <button
-                  className="button primary"
-                  type="submit"
-                  disabled={busy || !input.trim() || !available.length}
-                >
-                  {busy ? <LoaderCircle size={16} className="spin" /> : <Send size={16} />}发送
-                </button>
-              </div>
-            </form>
-          </section>
-        </div>
-      )}
-      {pending.length > 0 && (
-        <Section
-          title={`等待审批的操作 · ${pending.length}`}
-          subtitle="逐项核对目标、变更和风险。你可批准或拒绝当前步骤。"
-        >
-          <div className="proposal-list">
-            {pending.map((p) => (
-              <div className="proposal-row" key={p.id}>
-                <ShieldCheck size={21} />
-                <div>
-                  <strong>{actionLabels[p.actionType] || p.actionType}</strong>
-                  {p.scopeRevoked && <small>授权范围已变化，须重新生成提案</small>}
-                  <small>
-                    {riskLabels[p.riskLevel] || p.riskLevel} · 有效至 {formatTime(p.expiresAt)}
-                  </small>
-                </div>
-                <button
-                  className="button secondary small"
-                  onClick={() => {
-                    setProposalError('');
-                    setProposalId(p.id);
-                  }}
-                >
-                  预览操作
-                </button>
-              </div>
-            ))}
-          </div>
-        </Section>
-      )}
-      {proposal && (
-        <Modal
-          title="审批 AI 操作"
-          description="批准仅对当前步骤有效。执行前会重新核对用户、权限策略和资源范围。"
-          onClose={() => {
-            if (!proposalBusy) setProposalId('');
-          }}
-          wide
-        >
-          <div className="form-body">
-            <div className="confirmation-summary">
-              <ShieldCheck size={23} />
-              <div>
-                <strong>
-                  {actionLabels[proposal.actionType] || proposal.actionType} ·{' '}
-                  {riskLabels[proposal.riskLevel] || proposal.riskLevel}
-                </strong>
-                <p>有效至 {formatTime(proposal.expiresAt)}</p>
-              </div>
-            </div>
-            <ProposalPreview proposal={proposal} servers={servers.data || []} />
-            <ErrorBanner error={proposalError} />
-          </div>
-          <div className="modal-footer">
-            <button
-              className="button secondary"
-              disabled={proposalBusy || proposal.status !== 'PENDING'}
-              onClick={() => decide(false)}
-            >
-              拒绝操作
-            </button>
-            <button
-              className="button primary"
-              disabled={
-                proposalBusy ||
-                proposal.status !== 'PENDING' ||
-                proposal.scopeRevoked ||
-                user.role === 'VIEWER' ||
-                proposal.expiresAt <= Date.now()
-              }
-              onClick={() => decide(true)}
-            >
-              {proposalBusy ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />}
-              批准此步骤
-            </button>
-          </div>
-        </Modal>
-      )}
-    </>
-  );
-}
-
-function DraftCard({
-  draft,
-  onDismiss,
-  onError,
-}: {
-  draft: Draft;
-  onDismiss: () => void;
-  onError: (error: string) => void;
-}) {
-  let title: string;
-  let content: unknown;
-  if ('source' in draft) {
-    title = draft.draft.name;
-    content = draft.draft;
-  } else if ('type' in draft) {
-    title = draft.type === 'PIPELINE' ? '构建部署建议' : '运维方案草稿';
-    content = draft.definition;
-  } else {
-    title = draft.title || '源代码修改建议';
-    content = draft;
-  }
-  return (
-    <div className="ai-draft-card">
-      <div>
-        <FileCode2 size={18} />
-        <strong>{title}</strong>
-      </div>
-      {'source' in draft && (
-        <p className="field-note">
-          固定提交 <code>{draft.source.commitSha}</code>
-        </p>
-      )}
-      {'baseCommit' in draft && (
-        <p className="field-note">
-          基线 <code>{draft.baseBranch}</code> · <code>{draft.baseCommit}</code>
-        </p>
-      )}
-      {'notes' in draft && !!draft.notes.length && (
-        <p className="field-note">
-          {Array.isArray(draft.notes) ? draft.notes.join(' ') : draft.notes}
-        </p>
-      )}
-      <details>
-        <summary>{'baseCommit' in draft ? '预览修改建议' : '预览配置'}</summary>
-        <pre className="code-preview">{JSON.stringify(content, null, 2)}</pre>
-      </details>
-      <div className="row-actions">
-        <button
-          className="button secondary small"
-          onClick={() => {
-            if (!navigator.clipboard) {
-              onError('无法复制，请展开预览后手动复制。');
-              return;
-            }
-            void navigator.clipboard
-              .writeText(JSON.stringify(content, null, 2))
-              .catch(() => onError('无法复制，请展开预览后手动复制。'));
-          }}
-        >
-          复制草稿
-        </button>
-        <button className="button secondary small" onClick={onDismiss}>
-          放弃草稿
-        </button>
-      </div>
-    </div>
   );
 }
 

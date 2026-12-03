@@ -36,8 +36,6 @@ import { workspaceOrigin } from '../../workspace-navigation';
 import { TaskTable, taskTypeLabel } from './TaskTable';
 import { deliveryPath, deliveryTaskReturn, readDeliveryScope } from '../delivery/delivery-route';
 import { graphWorkbenchPath } from '../execution-graph/graph-workbench-context';
-import { ContextAIButton } from '../ai/AI';
-import { FailureHandling } from '../delivery/FailureHandling';
 import { RunArtifacts } from '../delivery/Delivery';
 import { InteractiveCommandInput } from './InteractiveCommandInput';
 import type { DeliveryLogSelection, DeliveryTaskStep } from '../delivery/DeliveryTaskStages';
@@ -281,12 +279,6 @@ export function TaskPage({ id, user, search }: { id: string; user: User; search?
     value.canReuseCommand &&
     (user.role === 'ADMIN' || (user.role === 'OPERATOR' && value.createdBy === user.id));
   const analysis = value.result?.aiAnalysis;
-  const failed = ['FAILED', 'PARTIAL_FAILED', 'TIMED_OUT', 'NEEDS_ATTENTION'].includes(
-    value.status,
-  );
-  const canInspectFailure = Boolean(
-    value.projectId || user.role === 'ADMIN' || value.createdBy === user.id,
-  );
   const failedPhase = analysis?.status === 'SUCCESS' && analysis.failedPhase;
   const nodeTypes = new Map(
     value.pipelineGraph?.nodes.map((node) => [`node:${node.id}`, node.type]),
@@ -351,14 +343,6 @@ export function TaskPage({ id, user, search }: { id: string; user: User; search?
               <a className="button secondary" href="#/operations/plans">
                 查看运维方案
               </a>
-            )}
-            {failed && canInspectFailure && (
-              <ContextAIButton
-                user={user}
-                projectId={value.projectId ?? undefined}
-                context={{ kind: 'TASK', taskId: id }}
-                objectName={value.name}
-              />
             )}
             {activeTask(value.status) && user.role !== 'VIEWER' && (
               <button
@@ -496,14 +480,6 @@ export function TaskPage({ id, user, search }: { id: string; user: User; search?
           key={value.pipelineRunId}
           runId={value.pipelineRunId}
           polling={activeTask(value.status)}
-        />
-      )}
-      {value.type === 'PIPELINE' && value.serviceId && value.environmentId && failed && (
-        <FailureHandling
-          user={user}
-          serviceId={value.serviceId}
-          environmentId={value.environmentId}
-          taskId={id}
         />
       )}
       {analysis && (

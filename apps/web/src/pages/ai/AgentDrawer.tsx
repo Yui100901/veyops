@@ -1,0 +1,83 @@
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { Bot, PanelRightClose } from 'lucide-react';
+import type { User } from '../../models';
+import './agent-drawer.css';
+
+const AgentPanel = lazy(() => import('./AgentPanel'));
+
+export default function AgentDrawer({ user }: { user: User }) {
+  const [open, setOpen] = useState(false);
+  const [visited, setVisited] = useState(false);
+  const launch = useRef<HTMLButtonElement>(null);
+  const hide = useRef<HTMLButtonElement>(null);
+  function show() {
+    setVisited(true);
+    setOpen(true);
+  }
+  function close() {
+    setOpen(false);
+    requestAnimationFrame(() => launch.current?.focus());
+  }
+  useEffect(() => {
+    window.addEventListener('veyops:open-agent', show);
+    return () => window.removeEventListener('veyops:open-agent', show);
+  }, []);
+  useEffect(() => {
+    if (open) hide.current?.focus();
+  }, [open]);
+  return (
+    <>
+      <button
+        type="button"
+        className="agent-launch"
+        hidden={open}
+        ref={launch}
+        onClick={show}
+        aria-label="展开 AI 助手"
+        aria-expanded={open}
+        aria-controls="agent-drawer"
+      >
+        <Bot size={20} />
+        AI 助手
+      </button>
+      {visited && (
+        <aside
+          id="agent-drawer"
+          className="agent-drawer"
+          hidden={!open}
+          aria-label="系统 AI 助手"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && !e.defaultPrevented) {
+              e.stopPropagation();
+              close();
+            }
+          }}
+        >
+          <header className="agent-heading">
+            <Bot size={21} />
+            <h2>AI 助手</h2>
+            <button
+              ref={hide}
+              type="button"
+              className="icon-button"
+              onClick={close}
+              title="收起 AI 助手"
+              aria-label="收起 AI 助手"
+            >
+              <PanelRightClose size={19} />
+            </button>
+          </header>
+          <Suspense
+            fallback={
+              <p className="agent-loading" role="status">
+                正在打开会话…
+              </p>
+            }
+          >
+            <AgentPanel user={user} open={open} close={close} />
+          </Suspense>
+        </aside>
+      )}
+    </>
+  );
+}

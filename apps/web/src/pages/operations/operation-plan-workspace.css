@@ -2,7 +2,6 @@
 .operation-plan-form,
 .operation-plan-form-fields,
 .operation-plan-view,
-.operation-plan-assistant,
 .operation-graph-workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -18,7 +17,6 @@
 
 .operation-plan-form-fields > .field,
 .operation-plan-fields > .field,
-.operation-plan-assistant > .field,
 .operation-plan-view-actions > .field {
   margin-block: 0;
 }
@@ -37,34 +35,8 @@
   padding-block-start: var(--form-gap);
 }
 
-.operation-plan-assistant-targets {
-  min-inline-size: 0;
-}
-
-.operation-plan-assistant-targets > .field-note {
-  margin: 6px 0 0;
-}
-
-.operation-plan-assistant-body {
-  margin-block-start: var(--form-gap);
-}
-
-.operation-ai-plan-options {
-  padding: var(--surface-inset);
-}
-
-.operation-ai-plan-options > summary {
-  cursor: pointer;
-  font-weight: 600;
-}
-
-.operation-plan-assistant-actions {
-  justify-content: flex-end;
-}
-
 .operation-plan-list-actions,
-.operation-plan-view-actions,
-.operation-plan-target-facts {
+.operation-plan-view-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -86,29 +58,6 @@
   display: grid;
   gap: var(--form-gap) var(--form-column-gap);
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
-}
-.operation-plan-target-facts > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 4px 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: #f8fafb;
-}
-.operation-plan-advice {
-  display: grid;
-  gap: 8px;
-  justify-items: start;
-  margin-top: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-}
-.operation-plan-advice-notes {
-  margin: 0;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
 }
 @media (max-width: 760px) {
   .operation-plan-list > div {

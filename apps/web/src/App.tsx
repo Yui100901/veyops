@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { ApiError, api, message, navigate, post, useRoute } from './api';
 import { ErrorBanner, Loading, PageHeader, Section } from './components';
-import { AIPage } from './pages/ai/AI';
+import AgentDrawer from './pages/ai/AgentDrawer';
 import { DashboardPage } from './pages/dashboard/Dashboard';
 import { CredentialsPage } from './pages/infrastructure/Credentials';
 import { TaskPage, TasksPage } from './pages/operations/Operations';
@@ -499,6 +499,23 @@ export function App() {
     setNavTooltip(undefined);
     window.scrollTo(0, 0);
   }, [route]);
+  useEffect(() => {
+    if (!user || user.mustChangePassword || user.passwordChangeRecommended) return;
+    if (
+      routePath === '/ai' ||
+      routePath === '/operations/ai' ||
+      /^\/projects\/[^/]+\/ai$/.test(routePath)
+    ) {
+      window.dispatchEvent(new Event('veyops:open-agent'));
+      const destination =
+        routePath === '/ai'
+          ? '/portal'
+          : routePath === '/operations/ai'
+            ? '/operations/commands'
+            : routePath.replace(/\/ai$/, '/execution-graph');
+      window.location.replace('#' + destination);
+    }
+  }, [routePath, user]);
   function toggleSidebar() {
     const collapsed = !sidebarCollapsed;
     setSidebarCollapsed(collapsed);
@@ -675,7 +692,7 @@ export function App() {
   else if (routePath === '/notifications') page = <NotificationPage />;
   else if (routePath === '/account/notifications') page = <NotificationPreferencesPage />;
   else if (routePath === '/account/password') page = changePassword;
-  else if (route === '/ai') page = <AIPage user={user} />;
+  else if (routePath === '/ai') page = <Loading />;
   else
     page = (
       <div className="panel not-found">
@@ -813,6 +830,7 @@ export function App() {
           <Suspense fallback={<Loading />}>{page}</Suspense>
         </main>
       </div>
+      <AgentDrawer key={user.id} user={user} />
     </div>
   );
 }

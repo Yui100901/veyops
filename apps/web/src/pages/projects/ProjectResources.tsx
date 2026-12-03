@@ -369,8 +369,6 @@ export function ProjectResources({
               originQuery={originQuery}
               panel={panel}
               graphBack={graphBack}
-              services={project.services}
-              environments={project.environments}
               onSynced={reload}
               onClose={() =>
                 navigate(

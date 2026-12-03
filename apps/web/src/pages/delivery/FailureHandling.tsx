@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { api, formatTime, message, post, useResource } from '../../api';
 import { ErrorBanner, Field, Loading, Modal, Section } from '../../components';
-import type { User } from '../../models';
+import type { Project, ProjectDetail, User } from '../../models';
 import { ProposalPreview, type Proposal } from '../ai/AI';
 
 const components = { docker: 'Docker', compose: 'Docker Compose', node: 'Node.js', nginx: 'Nginx' };
@@ -28,22 +28,96 @@ type Incident = {
   canReject?: boolean;
 };
 
-export function FailureHandling({
+export function FailureHandlingSettings({ user }: { user: User }) {
+  const [open, setOpen] = useState(false);
+  const [scope, setScope] = useState({ project: '', service: '', environment: '' });
+  const projects = useResource<Project[]>(open ? '/projects' : null);
+  const project = useResource<ProjectDetail>(
+    open && scope.project ? `/projects/${encodeURIComponent(scope.project)}` : null,
+  );
+  const selected = project.data?.id === scope.project ? project.data : undefined;
+  return (
+    <Section title="自动故障处理" body="compact">
+      <details className="section-body" onToggle={(event) => setOpen(event.currentTarget.open)}>
+        <summary>按服务和环境查看诊断与修复设置</summary>
+        {open && (
+          <>
+            <div className="form-grid">
+              <Field label="项目">
+                <select
+                  value={scope.project}
+                  onChange={(e) =>
+                    setScope({ project: e.target.value, service: '', environment: '' })
+                  }
+                >
+                  <option value="">选择项目</option>
+                  {projects.data?.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="服务">
+                <select
+                  value={scope.service}
+                  disabled={!selected}
+                  onChange={(e) => setScope({ ...scope, service: e.target.value })}
+                >
+                  <option value="">选择服务</option>
+                  {selected?.services.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="环境">
+                <select
+                  value={scope.environment}
+                  disabled={!selected}
+                  onChange={(e) => setScope({ ...scope, environment: e.target.value })}
+                >
+                  <option value="">选择环境</option>
+                  {selected?.environments.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </div>
+            <ErrorBanner
+              error={projects.error || project.error}
+              retry={projects.error ? projects.reload : project.reload}
+            />
+            {selected?.services.some((s) => s.id === scope.service) &&
+              selected.environments.some((e) => e.id === scope.environment) && (
+                <FailureHandling
+                  key={scope.service + scope.environment}
+                  user={user}
+                  serviceId={scope.service}
+                  environmentId={scope.environment}
+                />
+              )}
+          </>
+        )}
+      </details>
+    </Section>
+  );
+}
+
+function FailureHandling({
   user,
   serviceId,
   environmentId,
-  taskId,
 }: {
   user: User;
   serviceId: string;
   environmentId: string;
-  taskId?: string;
 }) {
   const path = `/ai/services/${serviceId}/environments/${environmentId}/failure-handling`;
-  const resource = useResource<Settings & { incidents: Incident[] }>(
-    taskId ? `${path}?taskId=${encodeURIComponent(taskId)}` : path,
-    5000,
-  );
+  const resource = useResource<Settings & { incidents: Incident[] }>(path, 5000);
   const [draft, setDraft] = useState<Settings>();
   const [reviewId, setReviewId] = useState('');
   const [busy, setBusy] = useState(false);
@@ -69,13 +143,13 @@ export function FailureHandling({
       setBusy(false);
     }
   }
-  const incidents = resource.data?.incidents.filter((item) => !taskId || item.taskId === taskId);
+  const incidents = resource.data?.incidents;
   return (
     <Section title="AI 故障处理">
       <div className="section-body">
         <ErrorBanner error={error || resource.error} retry={resource.reload} />
         {resource.loading && <Loading />}
-        {value && !taskId && (
+        {value && (
           <form onSubmit={save} onChange={() => setSaved(false)}>
             <fieldset disabled={user.role !== 'ADMIN' || busy}>
               <label className="checkbox-row">
@@ -142,11 +216,9 @@ export function FailureHandling({
                   </ul>
                 )}
                 <div className="row-actions">
-                  {!taskId && (
-                    <a className="text-link" href={`#/tasks/${item.taskId}`}>
-                      查看失败任务
-                    </a>
-                  )}
+                  <a className="text-link" href={`#/tasks/${item.taskId}`}>
+                    查看失败任务
+                  </a>
                   {item.repairTaskId && (
                     <a className="text-link" href={`#/tasks/${item.repairTaskId}`}>
                       修复任务与验证日志
@@ -167,9 +239,7 @@ export function FailureHandling({
               </article>
             ))
           ) : (
-            <p className="field-note">
-              {taskId ? '该任务暂无自动诊断记录。' : '此服务环境暂无故障处理记录。'}
-            </p>
+            <p className="field-note">此服务环境暂无故障处理记录。</p>
           ))}
       </div>
       {reviewId && (

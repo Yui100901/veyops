@@ -2,7 +2,6 @@ import { useState, type FormEvent } from 'react';
 import { api, message, navigate, remove } from '../../../api';
 import { Confirm, DeleteIconButton, ErrorBanner, Field, Section } from '../../../components';
 import type { Project, ProjectDetail, User } from '../../../models';
-import { ProjectAISettings } from '../../ai/AI';
 import { EnvironmentVariables } from '../environments/EnvironmentVariables';
 import {
   projectScriptVariables,
@@ -195,7 +194,6 @@ export function ProjectConfiguration({
           <EnvironmentVariables projectId={id} user={user} />
         </div>
       </Section>
-      <ProjectAISettings user={user} projectId={id} repositories={project.repositories} />
       {deleting && (
         <Confirm
           title="删除项目"
