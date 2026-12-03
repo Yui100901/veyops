@@ -1,0 +1,64 @@
+.image-workspace {
+  min-inline-size: 0;
+}
+.image-source-controls,
+.image-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--form-gap);
+}
+.image-source-controls.panel {
+  padding: var(--surface-inset);
+}
+.image-source-controls .field {
+  flex: 0 1 24rem;
+  min-width: 0;
+}
+.image-filter {
+  margin-block-end: 0.65rem;
+}
+.image-filter input {
+  max-inline-size: 24rem;
+}
+.image-inventory td {
+  vertical-align: top;
+}
+.image-inventory code,
+.image-inventory strong,
+.image-relationships small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.image-inventory code,
+.image-relationships small {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+.image-inventory td:first-child {
+  max-width: 28rem;
+}
+.image-relationships,
+.image-tags,
+.image-repositories {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.image-repositories,
+.image-tags,
+.image-pagination {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-block-start: 0.55rem;
+}
+.image-tags li {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.image-repositories button[aria-pressed='true'] {
+  color: var(--accent-dark);
+  border-color: var(--accent);
+}

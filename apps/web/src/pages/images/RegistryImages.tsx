@@ -1,0 +1,192 @@
+import { useState, type FormEvent } from 'react';
+import { navigate, useResource } from '../../api';
+import { ErrorBanner, Field, Loading, RefreshButton, Section } from '../../components';
+import type { Server, ServerGroup } from '../../models';
+import type { RegistryConnection } from './image-types';
+
+type RepositoryPage = { repositories: string[]; next?: string };
+type TagPage = { tags: string[]; next?: string };
+
+function usePageCursor() {
+  const [pages, setPages] = useState<string[]>([]);
+  return {
+    after: pages.at(-1),
+    previous: () => setPages((p) => p.slice(0, -1)),
+    next: (cursor: string) => setPages((p) => [...p, cursor]),
+  };
+}
+
+function PageActions({
+  cursor,
+  next,
+}: {
+  cursor: ReturnType<typeof usePageCursor>;
+  next?: string;
+}) {
+  if (!cursor.after && !next) return null;
+  return (
+    <div className="workbench-actions image-pagination">
+      <button
+        type="button"
+        className="button secondary small"
+        disabled={!cursor.after}
+        onClick={cursor.previous}
+      >
+        上一页
+      </button>
+      <button
+        type="button"
+        className="button secondary small"
+        disabled={!next}
+        onClick={() => next && cursor.next(next)}
+      >
+        下一页
+      </button>
+    </div>
+  );
+}
+
+function RepositoryTags({ registryId, repository }: { registryId: string; repository: string }) {
+  const cursor = usePageCursor();
+  const params = new URLSearchParams({ repository });
+  if (cursor.after) params.set('after', cursor.after);
+  const resource = useResource<TagPage>(
+    '/images/registries/' + encodeURIComponent(registryId) + '/tags?' + params,
+  );
+  return (
+    <Section title={repository} action={<RefreshButton onClick={resource.reload} />} body="compact">
+      <ErrorBanner error={resource.error} retry={resource.reload} />
+      {resource.loading && <Loading />}
+      {resource.data && (
+        <>
+          {resource.data.tags.length ? (
+            <ul className="image-tags">
+              {resource.data.tags.map((tag) => (
+                <li key={tag}>
+                  <code>{tag}</code>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mini-empty">没有镜像标签</p>
+          )}
+          <PageActions cursor={cursor} next={resource.data.next} />
+        </>
+      )}
+    </Section>
+  );
+}
+
+function RegistryBrowser({ registry }: { registry: RegistryConnection }) {
+  const cursor = usePageCursor();
+  const [repository, setRepository] = useState('');
+  const [draft, setDraft] = useState('');
+  const params = cursor.after ? '?' + new URLSearchParams({ after: cursor.after }) : '';
+  const catalog = useResource<RepositoryPage>(
+    '/images/registries/' + encodeURIComponent(registry.id) + params,
+  );
+  function lookup(e: FormEvent) {
+    e.preventDefault();
+    setRepository(draft.trim());
+  }
+  return (
+    <>
+      <Section
+        title="镜像库目录"
+        body="compact"
+        action={<RefreshButton onClick={catalog.reload} />}
+      >
+        <form onSubmit={lookup} className="image-source-controls">
+          <Field label="镜像库路径">
+            <input
+              required
+              maxLength={255}
+              placeholder="team/app"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+            />
+          </Field>
+          <button type="submit" className="button secondary small">
+            查看标签
+          </button>
+        </form>
+        <ErrorBanner error={catalog.error} retry={catalog.reload} />
+        {catalog.loading && <Loading />}
+        {catalog.data && (
+          <>
+            {catalog.data.repositories.length ? (
+              <ul className="image-repositories">
+                {catalog.data.repositories.map((path) => (
+                  <li key={path}>
+                    <button
+                      type="button"
+                      className="button secondary small"
+                      aria-pressed={repository === path}
+                      onClick={() => {
+                        setRepository(path);
+                        setDraft(path);
+                      }}
+                    >
+                      {path}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mini-empty">未列出镜像库，可直接输入镜像库路径查看标签。</p>
+            )}
+            <PageActions cursor={cursor} next={catalog.data.next} />
+          </>
+        )}
+      </Section>
+      {repository && (
+        <RepositoryTags key={repository} registryId={registry.id} repository={repository} />
+      )}
+    </>
+  );
+}
+
+export function RegistryImages({
+  registryId,
+}: {
+  registryId: string;
+  canOperate: boolean;
+  servers: Server[];
+  groups: ServerGroup[];
+}) {
+  const registries = useResource<RegistryConnection[]>('/registries');
+  const current = registries.data?.find((r) => r.id === registryId);
+  return (
+    <>
+      <div className="panel image-source-controls">
+        <Field label="来源仓库">
+          <select
+            value={registryId}
+            onChange={(e) =>
+              navigate(
+                e.target.value
+                  ? '/images/registry?' + new URLSearchParams({ registryId: e.target.value })
+                  : '/images/registry',
+              )
+            }
+          >
+            <option value="">选择镜像仓库</option>
+            {registryId && !current && <option value={registryId}>仓库不可用</option>}
+            {registries.data?.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.name} · {r.registryUrl}
+              </option>
+            ))}
+          </select>
+        </Field>
+        {registries.data?.length === 0 && (
+          <a className="text-link" href="#/images/registries">
+            配置镜像仓库
+          </a>
+        )}
+      </div>
+      <ErrorBanner error={registries.error} retry={registries.reload} />
+      {current && <RegistryBrowser key={current.id} registry={current} />}
+    </>
+  );
+}

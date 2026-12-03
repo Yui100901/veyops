@@ -12,7 +12,6 @@ import {
   Form,
   Loading,
   Modal,
-  PageHeader,
   Section,
 } from '../../components';
 import type { Credential, User } from '../../models';
@@ -113,27 +112,25 @@ export function RegistriesPage({ user }: { user: User }) {
   return (
     <>
       <div className="editor-origin" hidden={Boolean(editing)}>
-        <PageHeader
-          eyebrow="IMAGE DISTRIBUTION"
-          title="镜像仓库"
-          description="配置 Registry 地址与凭据引用，为管理端镜像构建和多服务器部署提供分发通道。"
+        <ErrorBanner error={registries.error} retry={registries.reload} />
+        <Section
+          title="镜像仓库配置"
+          subtitle="连接测试从管理端访问 Registry V2"
           action={
             canManage && (
               <button className="button primary" onClick={() => open('new')}>
                 <Plus size={16} />
-                添加 Registry
+                添加仓库
               </button>
             )
           }
-        />
-        <ErrorBanner error={registries.error} />
-        <Section title="Registry" subtitle="连接测试从管理端访问 Registry V2">
+        >
           {registries.loading ? (
             <Loading />
           ) : !registries.data?.length ? (
             <Empty
               title="暂无镜像仓库"
-              description="文件部署无需配置 Registry；Docker 镜像分发时再添加。"
+              description="添加仓库地址后即可浏览镜像。私有仓库可关联访问凭据。"
             />
           ) : (
             <div className="resource-list">

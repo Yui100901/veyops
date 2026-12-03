@@ -33,7 +33,6 @@ import { TaskPage, TasksPage } from './pages/operations/Operations';
 import { operationsTabForPath, operationsTabs } from './pages/operations/operation-routes';
 import { AuditPage } from './pages/settings/Audit';
 import { DeliveryRecordsPage } from './pages/delivery/Delivery';
-import { RegistriesPage } from './pages/delivery/Registries';
 import { LegacyDeliveryLink } from './pages/projects/delivery/ProjectDelivery';
 import {
   projectCreationPath,
@@ -65,6 +64,7 @@ const ProjectWorkspace = lazy(() =>
 const SystemPage = lazy(() =>
   import('./pages/settings/System').then(({ SystemPage }) => ({ default: SystemPage })),
 );
+const ImageWorkspace = lazy(() => import('./pages/images/ImageWorkspace'));
 const BackupsPage = lazy(() =>
   import('./pages/settings/Backups').then(({ BackupsPage }) => ({ default: BackupsPage })),
 );
@@ -88,6 +88,7 @@ const navigation = [
   { path: '/operations', name: '运维命令', icon: Terminal },
   { path: '/tasks', name: '任务中心', icon: ListTodo },
   { path: '/servers', name: '服务器', icon: Server },
+  { path: '/images', name: '镜像管理', icon: Boxes },
   { path: '/platform', name: '平台管理', icon: Settings2 },
 ];
 const sidebarPreference = 'veyops:sidebar-collapsed';
@@ -95,7 +96,6 @@ const sidebarPreference = 'veyops:sidebar-collapsed';
 const platformPages = [
   { path: '/overview', name: '平台概览', icon: LayoutDashboard },
   { path: '/credentials', name: '凭据中心', icon: KeyRound },
-  { path: '/registries', name: '镜像仓库', icon: Boxes },
   { path: '/audit', name: '操作审计', icon: FileClock },
   { path: '/settings', name: '系统设置', icon: Settings2 },
 ];
@@ -104,6 +104,8 @@ const routeTitles: Record<string, string> = {
   [projectCreationPath]: '新建项目',
   '/artifacts': '构建产物',
   '/deployments': '交付记录',
+  '/images/registry': '仓库镜像',
+  '/images/registries': '仓库配置',
   '/settings/users': '用户管理',
   '/settings/backups': '数据备份',
   '/settings/smtp': 'SMTP 发件设置',
@@ -670,7 +672,9 @@ export function App() {
     page = <DeliveryRecordsPage key={route} type="artifacts" user={user} />;
   else if (routePath === '/deployments')
     page = <DeliveryRecordsPage key={route} type="deployments" user={user} />;
-  else if (routePath === '/registries') page = <RegistriesPage user={user} />;
+  else if (routePath === '/registries') page = <Redirect path="/images/registries" />;
+  else if (['/images', '/images/registry', '/images/registries'].includes(routePath))
+    page = <ImageWorkspace key={route} path={routePath} query={params} user={user} />;
   else if (operationsTab) page = <OperationsCenterPage tab={operationsTab} user={user} />;
   else if (routePath === '/tasks') page = <TasksPage />;
   else if (flowTaskRoute)
