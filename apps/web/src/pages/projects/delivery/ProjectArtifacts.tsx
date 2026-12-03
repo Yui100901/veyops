@@ -548,6 +548,9 @@ function ProjectArtifactList({
           <span>
             标识 <code>{definition.slug}</code>
           </span>
+          <span>
+            项目内完整标识 <code>{definition.qualifiedIdentifier}</code>
+          </span>
           <span>{artifactKindLabel(definition.kind)}</span>
           {definition.relativePath && <code>{definition.relativePath}</code>}
           <ArtifactOwnership project={project} definition={definition} />

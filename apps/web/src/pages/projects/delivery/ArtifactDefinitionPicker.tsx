@@ -12,6 +12,7 @@ export interface ArtifactDefinition {
   name: string;
   slug: string;
   environmentVariable: string;
+  qualifiedIdentifier: string;
   kind: ArtifactKind;
   relativePath?: string | null;
   description?: string | null;
