@@ -1,0 +1,254 @@
+import { useRef, useState, type FormEvent } from 'react';
+import { Confirm, ErrorBanner, Field } from '../../components';
+import { message, post, useResource } from '../../api';
+import type { Server, ServerGroup } from '../../models';
+import { GroupedTargetPicker } from '../operations/CompactTargetPicker';
+import type { TargetSelection } from '../operations/BatchTargets';
+import type {
+  ImageAction,
+  RegistryConnection,
+  SourceImage,
+  SubmittedImageTask,
+} from './image-types';
+
+const actionNames: Record<ImageAction, string> = {
+  PULL: '拉取镜像',
+  MIGRATE: '迁移镜像',
+  EXPORT: '导出镜像',
+  DELETE: '删除镜像',
+};
+
+export function ImageOperationForm({
+  operation,
+  sourceServerId,
+  images = [],
+  references,
+  registryId,
+  servers,
+  groups,
+  onDone,
+  onClose,
+}: {
+  operation: ImageAction;
+  sourceServerId?: string;
+  images?: SourceImage[];
+  references?: string[];
+  registryId?: string;
+  servers: Server[];
+  groups: ServerGroup[];
+  onDone: (tasks: SubmittedImageTask[]) => void;
+  onClose: () => void;
+}) {
+  const [manual, setManual] = useState('');
+  const [registry, setRegistry] = useState(registryId ?? '');
+  const registries = useResource<RegistryConnection[]>(
+    operation === 'PULL' && !registryId ? '/registries' : null,
+  );
+  const [destination, setDestination] = useState<'DOWNLOAD' | 'SERVER_DIRECTORY'>('DOWNLOAD');
+  const [directory, setDirectory] = useState('');
+  const [selection, setSelection] = useState<TargetSelection>({
+    serverIds: operation === 'PULL' && sourceServerId ? [sourceServerId] : [],
+  });
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const sending = useRef(false);
+  const refs = references ?? [...new Set(manual.split(/\s+/).filter(Boolean))];
+  const targetIds = selection.serverIds ?? [];
+  const count = operation === 'PULL' ? refs.length : images.length;
+  const needsTargets = operation === 'MIGRATE' || operation === 'PULL';
+  const serverExport = operation === 'EXPORT' && destination === 'SERVER_DIRECTORY';
+  const eligible =
+    operation === 'MIGRATE' ? servers.filter((s) => s.id !== sourceServerId) : servers;
+  const eligibleIds = new Set(eligible.map((s) => s.id));
+  const eligibleGroups = groups
+    .map((g) => ({ ...g, serverIds: g.serverIds.filter((id) => eligibleIds.has(id)) }))
+    .filter((g) => g.serverIds.length);
+  const invalidTargets =
+    (needsTargets && targetIds.length === 0) || targetIds.some((id) => !eligibleIds.has(id));
+  const combinations = count * (needsTargets || serverExport ? Math.max(targetIds.length, 1) : 1);
+  const limitError =
+    count > 20
+      ? '每次最多操作 20 个镜像。'
+      : combinations > 100
+        ? '镜像与目标的组合超过 100 项，请分批提交。'
+        : '';
+  const enabled =
+    count > 0 && !limitError && !invalidTargets && (!serverExport || !!directory.trim());
+  const summary =
+    operation === 'PULL' ? refs : images.map((image) => image.reference ?? image.imageId);
+  async function send() {
+    if (!enabled || sending.current) return;
+    sending.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const body =
+        operation === 'PULL'
+          ? {
+              operation,
+              references: refs,
+              targetServerIds: targetIds,
+              ...(registry && { registryId: registry }),
+            }
+          : {
+              operation,
+              images,
+              ...(operation === 'MIGRATE' && { targetServerIds: targetIds }),
+              ...(operation === 'EXPORT' && {
+                destination,
+                ...(serverExport && {
+                  directory: directory.trim(),
+                  ...(targetIds.length && { targetServerIds: targetIds }),
+                }),
+              }),
+            };
+      const result = await post<{ tasks: SubmittedImageTask[] }>('/images/operations', body);
+      onDone(result.tasks);
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
+  }
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    if (operation === 'DELETE') setConfirm(true);
+    else void send();
+  }
+  return (
+    <form onSubmit={submit} className="image-operation" aria-label={actionNames[operation]}>
+      <h3>{actionNames[operation]}</h3>
+      <fieldset disabled={busy}>
+        {operation === 'PULL' && references === undefined ? (
+          <Field label="镜像引用" hint="每行一个镜像名称与标签或摘要。">
+            <textarea
+              required
+              rows={3}
+              spellCheck={false}
+              value={manual}
+              onChange={(e) => setManual(e.target.value)}
+              placeholder={'nginx:stable\nregistry.example.com/team/api:v2'}
+            />
+          </Field>
+        ) : (
+          <ul className="image-selection" aria-label="已选镜像">
+            {summary.map((reference, i) => (
+              <li key={images[i]?.imageId ?? reference}>
+                <code>{reference}</code>
+              </li>
+            ))}
+          </ul>
+        )}
+        {operation === 'PULL' && !registryId && (
+          <Field label="认证仓库（可选）">
+            <select value={registry} onChange={(e) => setRegistry(e.target.value)}>
+              <option value="">默认认证</option>
+              {registries.data?.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name} · {r.registryUrl}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
+        <ErrorBanner error={registries.error} retry={registries.reload} />
+        {operation === 'EXPORT' && (
+          <Field label="导出位置">
+            <select
+              value={destination}
+              onChange={(e) => setDestination(e.target.value as typeof destination)}
+            >
+              <option value="DOWNLOAD">系统下载</option>
+              <option value="SERVER_DIRECTORY">服务器目录</option>
+            </select>
+          </Field>
+        )}
+        {(needsTargets || serverExport) && (
+          <div className="image-target">
+            <strong>{serverExport ? '保存服务器' : '目标服务器'}</strong>
+            <GroupedTargetPicker
+              label={serverExport ? '选择保存服务器' : '选择目标服务器'}
+              servers={eligible}
+              groups={eligibleGroups}
+              selection={selection}
+              onChange={setSelection}
+              maxServers={20}
+              fixedServers
+              disabled={busy}
+            />
+            {serverExport && !targetIds.length && <small>保存到来源服务器</small>}
+          </div>
+        )}
+        {serverExport && (
+          <Field label="保存目录" required>
+            <input
+              required
+              value={directory}
+              placeholder="~/images"
+              onChange={(e) => setDirectory(e.target.value)}
+            />
+          </Field>
+        )}
+        {operation === 'DELETE' && (
+          <p className="field-note">
+            删除来源服务器上的所选镜像。系统会检查容器使用情况和产物保护。
+          </p>
+        )}
+        {operation === 'EXPORT' && !serverExport && (
+          <p className="field-note">任务成功后，可在任务详情中下载压缩包。</p>
+        )}
+        <ErrorBanner error={limitError || (!confirm ? error : undefined)} />
+        <div className="workbench-actions">
+          <button
+            type="submit"
+            className={operation === 'DELETE' ? 'button danger' : 'button primary'}
+            disabled={!enabled || busy}
+          >
+            {busy ? '提交中…' : actionNames[operation]}
+          </button>
+          <button type="button" className="button secondary" onClick={onClose}>
+            取消
+          </button>
+        </div>
+      </fieldset>
+      {confirm && (
+        <Confirm
+          destructive
+          title="确认删除镜像"
+          description={
+            '从 ' +
+            (servers.find((s) => s.id === sourceServerId)?.name ?? sourceServerId) +
+            ' 删除 ' +
+            summary.join('、') +
+            '。'
+          }
+          label="确认删除"
+          busy={busy}
+          error={error}
+          onConfirm={() => void send()}
+          onClose={() => !busy && setConfirm(false)}
+        />
+      )}
+    </form>
+  );
+}
+
+export function ImageTaskLinks({ tasks }: { tasks: SubmittedImageTask[] }) {
+  if (!tasks.length) return null;
+  return (
+    <div className="image-task-links" role="status">
+      <strong>已提交 {tasks.length} 个任务</strong>
+      <ul>
+        {tasks.map((task) => (
+          <li key={task.id}>
+            <a href={'#/tasks/' + encodeURIComponent(task.id)} className="text-link">
+              {task.reference} · 查看任务
+            </a>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

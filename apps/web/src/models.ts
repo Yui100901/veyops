@@ -273,6 +273,14 @@ export interface DeliveryStepNode {
   type: DeliveryStepType;
 }
 export interface Task {
+  imageOperation?: {
+    operation: 'PULL' | 'DELETE' | 'MIGRATE' | 'EXPORT';
+    reference: string;
+    sourceServerId?: string;
+    destination?: 'DOWNLOAD' | 'SERVER_DIRECTORY';
+    directory?: string;
+    downloadUrl?: string;
+  };
   interactive?: boolean;
   id: string;
   canReuseCommand?: boolean;

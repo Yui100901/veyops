@@ -2,7 +2,8 @@ import { useState, type FormEvent } from 'react';
 import { navigate, useResource } from '../../api';
 import { ErrorBanner, Field, Loading, RefreshButton, Section } from '../../components';
 import type { Server, ServerGroup } from '../../models';
-import type { RegistryConnection } from './image-types';
+import type { RegistryConnection, SubmittedImageTask } from './image-types';
+import { ImageOperationForm, ImageTaskLinks } from './ImageOperationForm';
 
 type RepositoryPage = { repositories: string[]; next?: string };
 type TagPage = { tags: string[]; next?: string };
@@ -46,12 +47,22 @@ function PageActions({
   );
 }
 
-function RepositoryTags({ registryId, repository }: { registryId: string; repository: string }) {
+function RepositoryTags({
+  registry,
+  repository,
+  selected,
+  toggle,
+}: {
+  registry: RegistryConnection;
+  repository: string;
+  selected: string[];
+  toggle?: (ref: string) => void;
+}) {
   const cursor = usePageCursor();
   const params = new URLSearchParams({ repository });
   if (cursor.after) params.set('after', cursor.after);
   const resource = useResource<TagPage>(
-    '/images/registries/' + encodeURIComponent(registryId) + '/tags?' + params,
+    '/images/registries/' + encodeURIComponent(registry.id) + '/tags?' + params,
   );
   return (
     <Section title={repository} action={<RefreshButton onClick={resource.reload} />} body="compact">
@@ -61,11 +72,32 @@ function RepositoryTags({ registryId, repository }: { registryId: string; reposi
         <>
           {resource.data.tags.length ? (
             <ul className="image-tags">
-              {resource.data.tags.map((tag) => (
-                <li key={tag}>
-                  <code>{tag}</code>
-                </li>
-              ))}
+              {resource.data.tags.map((tag) => {
+                const ref =
+                  registry.registryUrl.replace(/^https?:\/\//i, '').replace(/\/$/, '') +
+                  '/' +
+                  repository +
+                  ':' +
+                  tag;
+                return (
+                  <li key={tag}>
+                    {toggle ? (
+                      <label className="checkbox-row">
+                        <input
+                          type="checkbox"
+                          aria-label={'选择 ' + ref}
+                          checked={selected.includes(ref)}
+                          disabled={!selected.includes(ref) && selected.length >= 20}
+                          onChange={() => toggle(ref)}
+                        />
+                        <code>{tag}</code>
+                      </label>
+                    ) : (
+                      <code>{tag}</code>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           ) : (
             <p className="mini-empty">没有镜像标签</p>
@@ -77,10 +109,19 @@ function RepositoryTags({ registryId, repository }: { registryId: string; reposi
   );
 }
 
-function RegistryBrowser({ registry }: { registry: RegistryConnection }) {
+type OperationContext = { canOperate: boolean; servers: Server[]; groups: ServerGroup[] };
+function RegistryBrowser({
+  registry,
+  canOperate,
+  servers,
+  groups,
+}: { registry: RegistryConnection } & OperationContext) {
   const cursor = usePageCursor();
   const [repository, setRepository] = useState('');
   const [draft, setDraft] = useState('');
+  const [selected, setSelected] = useState<string[]>([]);
+  const [pulling, setPulling] = useState(false);
+  const [tasks, setTasks] = useState<SubmittedImageTask[]>([]);
   const params = cursor.after ? '?' + new URLSearchParams({ after: cursor.after }) : '';
   const catalog = useResource<RepositoryPage>(
     '/images/registries/' + encodeURIComponent(registry.id) + params,
@@ -140,20 +181,56 @@ function RegistryBrowser({ registry }: { registry: RegistryConnection }) {
         )}
       </Section>
       {repository && (
-        <RepositoryTags key={repository} registryId={registry.id} repository={repository} />
+        <RepositoryTags
+          key={repository}
+          registry={registry}
+          repository={repository}
+          selected={selected}
+          toggle={
+            canOperate
+              ? (ref) =>
+                  setSelected((old) =>
+                    old.includes(ref) ? old.filter((x) => x !== ref) : [...old, ref],
+                  )
+              : undefined
+          }
+        />
       )}
+      {canOperate &&
+        selected.length > 0 &&
+        (pulling ? (
+          <ImageOperationForm
+            operation="PULL"
+            references={selected}
+            registryId={registry.id}
+            servers={servers}
+            groups={groups}
+            onClose={() => setPulling(false)}
+            onDone={(results) => {
+              setTasks(results);
+              setSelected([]);
+              setPulling(false);
+            }}
+          />
+        ) : (
+          <div className="workbench-actions">
+            <button type="button" className="button primary" onClick={() => setPulling(true)}>
+              拉取所选镜像（{selected.length}）
+            </button>
+            <button type="button" className="button secondary" onClick={() => setSelected([])}>
+              清除选择
+            </button>
+          </div>
+        ))}
+      <ImageTaskLinks tasks={tasks} />
     </>
   );
 }
 
 export function RegistryImages({
   registryId,
-}: {
-  registryId: string;
-  canOperate: boolean;
-  servers: Server[];
-  groups: ServerGroup[];
-}) {
+  ...context
+}: { registryId: string } & OperationContext) {
   const registries = useResource<RegistryConnection[]>('/registries');
   const current = registries.data?.find((r) => r.id === registryId);
   return (
@@ -186,7 +263,7 @@ export function RegistryImages({
         )}
       </div>
       <ErrorBanner error={registries.error} retry={registries.reload} />
-      {current && <RegistryBrowser key={current.id} registry={current} />}
+      {current && <RegistryBrowser key={current.id} registry={current} {...context} />}
     </>
   );
 }

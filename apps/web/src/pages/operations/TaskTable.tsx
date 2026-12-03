@@ -10,6 +10,7 @@ const taskTypeNames: Record<string, string> = {
   PIPELINE: '构建与部署',
   GRAPH_CHECKOUT: '执行图源码拉取',
   EXECUTION_FLOW: '执行流',
+  IMAGE_OPERATION: '镜像操作',
 };
 
 export function taskTypeLabel(task: Task) {

@@ -451,6 +451,30 @@ export function TaskPage({ id, user, search }: { id: string; user: User; search?
       {(value.errorSummary || value.errorMessage) && (
         <ErrorBanner error={value.errorSummary || value.errorMessage} />
       )}
+      {value.imageOperation && (
+        <Section title="镜像操作" body="compact">
+          <span className="mono">{value.imageOperation.reference}</span>
+          {value.imageOperation.directory && (
+            <p>
+              保存目录 · <code>{value.imageOperation.directory}</code>
+            </p>
+          )}
+          {value.status === 'SUCCESS' &&
+            (user.role === 'ADMIN' || (user.role === 'OPERATOR' && value.createdBy === user.id)) &&
+            value.imageOperation.destination === 'DOWNLOAD' &&
+            value.imageOperation.downloadUrl && (
+              <p>
+                <a
+                  className="button secondary small"
+                  download
+                  href={value.imageOperation.downloadUrl}
+                >
+                  下载镜像压缩包
+                </a>
+              </p>
+            )}
+        </Section>
+      )}
       {value.deploymentSkippedReason && (
         <p className="field-note">已跳过部署 · {value.deploymentSkippedReason}</p>
       )}

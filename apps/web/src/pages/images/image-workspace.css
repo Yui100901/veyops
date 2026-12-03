@@ -62,3 +62,60 @@
   color: var(--accent-dark);
   border-color: var(--accent);
 }
+.image-action-bar,
+.image-task-links {
+  margin-block: 0.35rem 0.8rem;
+}
+.image-operation {
+  min-width: 0;
+  margin-block: 0.65rem;
+  padding: var(--surface-inset);
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius);
+  background: #f7faf9;
+}
+.image-operation > h3 {
+  margin: 0 0 0.65rem;
+}
+.image-operation > fieldset {
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
+  display: grid;
+  gap: var(--form-gap);
+  border: 0;
+}
+.image-operation .field,
+.image-target {
+  max-width: 42rem;
+}
+.image-operation textarea {
+  font-family: ui-monospace, monospace;
+}
+.image-selection,
+.image-task-links ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 0.25rem;
+  overflow-wrap: anywhere;
+}
+.image-target,
+.image-ref-choice {
+  display: grid;
+  gap: 0.25rem;
+  justify-items: start;
+  min-inline-size: 0;
+}
+.image-ref-choice select {
+  max-width: 100%;
+  min-width: 0;
+}
+.image-inventory td:has(> strong) {
+  min-width: 10rem;
+  max-width: 28rem;
+}
+.image-inventory th {
+  white-space: nowrap;
+}
