@@ -14,6 +14,7 @@ import {
 } from './delivery/ArtifactDefinitionPicker';
 import { projectResourceIdentifier } from './resource-identifiers';
 import { generateServiceAddresses } from './service-address-generation';
+import { ServiceLogSettings, defaultLogCollection } from './ServiceLogSettings';
 
 type AddressDraft = {
   id?: string;
@@ -75,6 +76,9 @@ export function ProjectServiceEditor({
     (service?.addresses ?? []).map((address) => ({ ...address, key: address.id })),
   );
   const [revision, setRevision] = useState(service?.revision);
+  const [logCollection, setLogCollection] = useState(
+    service?.logCollection ?? defaultLogCollection,
+  );
   const [latest, setLatest] = useState<Service>();
   const [conflict, setConflict] = useState<number>();
   const [busy, setBusy] = useState(false);
@@ -230,6 +234,10 @@ export function ProjectServiceEditor({
       focusAddress(element, invalid);
       return;
     }
+    if (logCollection.enabled && !logCollection.serverIds.length) {
+      setError('请选择至少一台日志采集服务器。');
+      return;
+    }
     setBusy(true);
     try {
       const modified = service
@@ -260,9 +268,10 @@ export function ProjectServiceEditor({
               expectedRevision: revision,
               ...(changedAddresses && { addresses }),
               ...artifactFields,
+              ...(logCollection !== service?.logCollection && { logCollection }),
             }),
           })
-        : await post<Service>(path, { ...fields, addresses, ...artifactFields });
+        : await post<Service>(path, { ...fields, addresses, ...artifactFields, logCollection });
       if (changedArtifacts) notifyProjectArtifactDefinitionsChanged(projectId);
       await onSaved(saved);
     } catch (cause) {
@@ -340,6 +349,12 @@ export function ProjectServiceEditor({
             rows={2}
           />
         </Field>
+        <ServiceLogSettings
+          value={logCollection}
+          runtimeName={service?.runtimeName}
+          onChange={setLogCollection}
+          disabled={locked}
+        />
         <fieldset
           className="service-artifact-association"
           ref={artifactFieldset}

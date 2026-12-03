@@ -2,7 +2,8 @@ import { useRef, type ReactNode } from 'react';
 import { Plus } from 'lucide-react';
 import { useResource } from '../../api';
 import { DeleteIconButton, ErrorBanner, Field } from '../../components';
-import type { Credential, User } from '../../models';
+import type { Credential, ServiceLogCollection, User } from '../../models';
+import { ServiceLogSettings, defaultLogCollection } from './ServiceLogSettings';
 import { artifactKindLabel, type ArtifactKind } from '../delivery/Delivery';
 import { graphKey } from '../execution-graph/execution-graph-definition';
 import { artifactDefinitionKinds } from './delivery/ArtifactDefinitionPicker';
@@ -24,6 +25,7 @@ type InitialService = Draft & {
   serviceType: string;
   description: string;
   addresses: InitialAddress[];
+  logCollection: ServiceLogCollection;
 };
 type InitialArtifact = Draft & {
   name: string;
@@ -59,6 +61,11 @@ export const emptyProjectInitialResources: ProjectInitialResourcesValue = {
 };
 
 export function projectInitialResourcesPayload(value: ProjectInitialResourcesValue) {
+  const incomplete = value.services.find(
+    (s) => s.logCollection?.enabled && !s.logCollection.serverIds.length,
+  );
+  if (incomplete)
+    throw new Error('请为服务「' + incomplete.name + '」选择至少一台日志采集服务器。');
   const serviceSlugs = new Map(value.services.map(({ draftKey, slug }) => [draftKey, slug.trim()]));
   return {
     repositories: value.repositories.map(
@@ -70,16 +77,19 @@ export function projectInitialResourcesPayload(value: ProjectInitialResourcesVal
         description: description.trim(),
       }),
     ),
-    services: value.services.map(({ name, slug, description, serviceType, addresses }) => ({
-      name: name.trim(),
-      slug: slug.trim(),
-      description: description.trim(),
-      serviceType,
-      addresses: addresses.map((address) => ({
-        name: address.name.trim(),
-        url: address.url.trim(),
-      })),
-    })),
+    services: value.services.map(
+      ({ name, slug, description, serviceType, addresses, logCollection }) => ({
+        name: name.trim(),
+        slug: slug.trim(),
+        description: description.trim(),
+        serviceType,
+        logCollection,
+        addresses: addresses.map((address) => ({
+          name: address.name.trim(),
+          url: address.url.trim(),
+        })),
+      }),
+    ),
     artifactDefinitions: value.artifactDefinitions.map(
       ({ name, slug, kind, relativePath, description, serviceKeys }) => ({
         name: name.trim(),
@@ -296,7 +306,7 @@ export function ProjectInitialResources({
         />
       </ResourceFields>
       <ResourceFields label="服务">
-        <DraftRows
+        <DraftRows<InitialService>
           label="服务"
           max={20}
           rows={value.services}
@@ -304,6 +314,7 @@ export function ProjectInitialResources({
             name: '',
             slug: '',
             serviceType: 'WEB',
+            logCollection: defaultLogCollection,
             description: '',
             addresses: [],
           })}
@@ -349,6 +360,12 @@ export function ProjectInitialResources({
                   onChange={(e) => update({ description: e.target.value })}
                 />
               </Field>
+              <div className="initial-resource-nested">
+                <ServiceLogSettings
+                  value={row.logCollection}
+                  onChange={(logCollection) => update({ logCollection })}
+                />
+              </div>
               <div className="initial-resource-nested">
                 <DraftRows
                   label="访问地址"

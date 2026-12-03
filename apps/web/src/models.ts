@@ -236,11 +236,18 @@ export interface ServiceAddress {
   url: string;
   binding?: ServiceAddressBinding;
 }
+export interface ServiceLogCollection {
+  enabled: boolean;
+  mode: 'DOCKER' | 'SYSTEMD';
+  serverIds: string[];
+}
 export interface Service {
   id: string;
   name: string;
   slug: string;
   serviceType: string;
+  runtimeName: string;
+  logCollection: ServiceLogCollection;
   description?: string;
   revision: number;
   addresses: ServiceAddress[];

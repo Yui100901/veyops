@@ -97,6 +97,12 @@ function ExecutionGraphVariableList({
     fixed.push(
       { name: 'VEYOPS_SERVICE_SLUG', value: service.slug, source: `关联服务 · ${service.name}` },
       { name: 'VEYOPS_SERVICE_ID', value: service.id, source: `关联服务 · ${service.name}` },
+      {
+        name: 'VEYOPS_SERVICE_RUNTIME_NAME',
+        value: service.runtimeName,
+        source: `关联服务 · ${service.name}`,
+        detail: '部署脚本与日志采集共用的固定运行名',
+      },
     );
   if (startNode)
     fixed.push(

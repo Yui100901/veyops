@@ -11,6 +11,7 @@ import { ProjectEnvironmentSets } from './environments/ProjectEnvironmentSets';
 import { ProjectAccessLinks } from './ProjectAccessLinks';
 import { ProjectRepositoryEditor } from './repositories/ProjectRepositoryEditor';
 import { ProjectServiceEditor } from './ProjectServiceEditor';
+import { ProjectServiceLogs } from './ProjectServiceLogs';
 import { RepositoryDetails } from './repositories/RepositoryBrowser';
 import { repositoryBranchLabel } from './repositories/RepositoryBranches';
 import { ProjectServiceDelivery } from './delivery/ProjectServiceDelivery';
@@ -473,6 +474,12 @@ function ServiceDetails({
         serviceId={serviceId}
         onEdit={editArtifactAssociations}
         scope={scope}
+      />
+      <ProjectServiceLogs
+        key={serviceId}
+        projectId={id}
+        service={service}
+        canCollect={user.role !== 'VIEWER' && !project.archived}
       />
       <Section
         title="已发布执行流"
