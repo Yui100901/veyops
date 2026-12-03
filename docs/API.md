@@ -33,6 +33,10 @@
 
 ## 资源
 
+`GET /search?q=<关键词>&kind=<可选资源类型>` 提供已登录工作台的全局资源搜索。响应为 `{items,hasMore}`，每项包含 `kind`、`id`、`name`、`identifier`，项目内资源另含 `projectId` 和 `projectName`。当 `hasMore` 为真时，可进一步限定类型或补充关键词。
+
+支持的类型为 `SERVER`、`SERVER_GROUP`、`PROJECT`、`SERVICE`、`REPOSITORY`、`ENVIRONMENT_SET`、`ARTIFACT_DEFINITION`、`ARTIFACT_VERSION` 和 `OPERATION_PLAN`。
+
 `GET /projects/:projectId/resource-references` 返回 `{servers, references}`。服务器按 ID 合并，列表保留直接选择、分组成员、旧部署目标及执行图等来源。每条引用包含 `resourceType`、`resourceId`、`sourceKind`、`sourceId`、`state`，并按来源附带服务、环境、图版本、节点、触发器、运行、任务或分组 ID。`CONFIGURED` 表示配置中使用，`DRAFT` 表示草稿引用，`RUNNABLE` 表示可运行版本或已启用规则，`PENDING` 表示尚未完成的运行或任务，`HISTORY` 表示冻结的历史来源。`RUN` 来源包含该次确认的计划和候选目标，逐目标结果以任务或部署记录为准。仅在某次运行选中的主机通过运行或任务来源追溯。两项目共享同一主机时，各自返回本项目的来源。
 
 项目仓库、服务和环境移除后归档并退出新选择，历史数据继续使用原 ID。仍有可运行、已配置或待执行引用时返回 409，`error.references` 提供需先调整的来源。草稿保持可编辑，发布时重新校验归属和可用状态。

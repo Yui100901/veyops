@@ -26,6 +26,7 @@ import {
 import { ApiError, api, message, navigate, post, useRoute } from './api';
 import { ErrorBanner, Loading, PageHeader, Section } from './components';
 import AgentDrawer from './pages/ai/AgentDrawer';
+import { GlobalResourceSearch } from './GlobalResourceSearch';
 import { DashboardPage } from './pages/dashboard/Dashboard';
 import { CredentialsPage } from './pages/infrastructure/Credentials';
 import { TaskPage, TasksPage } from './pages/operations/Operations';
@@ -810,6 +811,7 @@ export function App() {
             <WorkspaceBreadcrumb items={breadcrumb} />
           </div>
           <div className="topbar-right">
+            <GlobalResourceSearch key={user.id + route} />
             <NotificationBell key={user.id} active={routePath === '/notifications'} />
             <span className="secure-indicator">
               <ShieldCheck size={14} />
