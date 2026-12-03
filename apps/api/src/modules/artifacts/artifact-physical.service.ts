@@ -1107,7 +1107,7 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
     }
   }
 
-  private async writeRegistryConfig(
+  async writeRegistryConfig(
     target: SshTarget,
     stage: string,
     registry: Awaited<ReturnType<RegistriesService['get']>>,
@@ -1147,6 +1147,23 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
     ].join('\n');
   }
 
+  async withDockerImageArchive<T>(
+    source: SshTarget,
+    reference: string,
+    expectedId: string,
+    signal: AbortSignal,
+    use: (archive: string, receipt: ArchiveReceipt, platform: string) => Promise<T>,
+  ) {
+    const physical = await this.describeImage({ target: source, reference, owner: 'EXTERNAL', signal });
+    if (!isRegisteredFlowImage(physical) || physical.imageId !== expectedId)
+      throw new ConflictException('来源镜像身份已变化，请刷新清单');
+    return this.withImageStage(source, signal, async (directory) => {
+      const archive = directory + '/image.tar.gz';
+      const receipt = await this.exportRegisteredImage(physical, source, archive, signal);
+      return use(archive, receipt, physical.platform);
+    });
+  }
+
   private async exportRegisteredImage(
     physical: RegisteredFlowImage,
     source: SshTarget,
@@ -1176,7 +1193,7 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
     return { checksum, sizeBytes };
   }
 
-  private async withImageStage<T>(
+  async withImageStage<T>(
     target: SshTarget,
     signal: AbortSignal | undefined,
     use: (directory: string) => Promise<T>,
@@ -1628,7 +1645,7 @@ printf '%s:%s\n' "$(checksum "$archive")" "$(stat -c '%s' -- "$archive")"
     }
   }
 
-  private async transferServerArchive(
+  async transferServerArchive(
     source: SshTarget,
     staged: string,
     target: SshTarget,
@@ -1650,7 +1667,7 @@ printf '%s:%s\n' "$(checksum "$archive")" "$(stat -c '%s' -- "$archive")"
     });
   }
 
-  private async downloadVerifiedArchive(
+  async downloadVerifiedArchive(
     target: SshTarget,
     remote: string,
     local: string,
