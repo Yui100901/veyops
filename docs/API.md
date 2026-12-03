@@ -227,7 +227,7 @@
 
 在 `inputs.serverIds` 提交运行时选择的服务器。`POST /flows/:flowId/preview-targets` 返回逐服务器预览和批次 `configurationHash`。使用该摘要及 `idempotencyKey` 调用 `POST /flows/:flowId/run-targets` 后返回 `{runs:[{serverId,runId}]}`。固定多台时提交全部已固定的服务器，或省略以使用开始节点配置。每台服务器分别运行整条链。
 
-`POST /projects/:id/execution-graph/ai-draft` 接收 `mode`（`DRAFT` 或 `ADVICE`）和 `instructions`。可选的重点资源为 `repositoryId`、`ref`、`environmentSetId`、`serverIds` 和 `serviceId`。`suggestService:true` 可在生成链时允许建议新服务，与 `serviceId` 互斥。问答返回 `kind:ADVICE`、答案及可参考的 `repositoryEvidence`。编排返回 `kind:DRAFT`、单条链的画布、建议的产物定义及可选的服务。
+项目答疑和执行图草稿通过 `POST /ai/chat` 的会话工具 `advise_project` 和 `draft_execution_graph` 生成。项目草稿结果包含目标项目、画布、建议新增的产物定义及可选的服务。
 
 `POST /projects/:id/execution-graph/ai-draft/apply` 接收 `{expectedRevision,canvas,proposedService?,proposedArtifacts?}`。在一个事务内创建资源、替换画布中引用的临时 ID 并追加执行链，返回 `{revision,startId}`。
 
@@ -411,12 +411,7 @@ Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑�
 }
 ```
 
-`POST /operation-plans/ai-assist` 接收 `instructions`，可选填 `serverIds` 和 `groupIds`。选择目标时，系统按 AI 策略采集所选目标的发行版及包管理器，并查找兼容方案。留空可提问或生成由运行时识别系统的执行链。响应包含 `targets` 和以下结果之一。
-
-- `RECOMMENDATION` 附带可查看的 `plan.id` 和 `plan.version`。
-- `DRAFT` 附带待审核的 `draft.canvas`，可审阅后另行调用创建接口保存。
-- `ADVICE` 的 `notes` 给出问答结果。
-- `UNAVAILABLE` 附带 `notes`，说明当前请求缺少可用的动作。
+在助手会话中使用 `suggest_operation_plan`，可选填目标服务器。它可以返回已有方案的 ID 和版本，或返回 `{type:"OPERATION_PLAN", definition}` 草稿。用户从工具消息打开画布，核对后使用普通方案创建接口保存。
 
 方案新增版本后，显式选择的旧版本仍可执行。目标成员或 SSH 连接信息与预览不一致时，接口拒绝入队。重新预览并核对目标后可再次提交。管理员和运维人员可执行，只读账号可查看版本。成功入队后从返回的任务 ID 查询 `GET /tasks/:id`、`/tasks/:id/targets` 和 `/tasks/:id/logs?offset=0`。
 
@@ -493,12 +488,14 @@ Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑�
 | POST         | /ai/providers/:id/test                                               | 管理员测试模型连接，安全摘要响应                                                                                                                               |
 | GET/PATCH    | /ai/policies                                                         | 查询/管理员保存系统或项目策略                                                                                                                                  |
 | DELETE       | /ai/policies/projects/:projectId                                     | 管理员移除该项目的策略覆盖，立即恢复继承系统默认值                                                                                                             |
-| POST         | /ai/chat                                                             | `{message,conversationId?,projectId?,context?}`。响应包含生效的项目、服务、页面上下文、消息、提案、任务和草稿                                                  |
+| POST         | /ai/chat | 发送 `{message,conversationId?}`。未提供会话时创建只读会话；响应含会话 ID、答复和本轮工具结果 |
 | GET          | /ai/services/:serviceId/environments/:environmentId/failure-handling | 返回该服务环境的配置及最近的故障记录。可用 `taskId` 限定到一次失败                                                                                             |
 | PATCH        | /ai/services/:serviceId/environments/:environmentId/failure-handling | 管理员设置 `{enabled,component?}`。组件可选 `docker`、`compose`、`node`、`nginx`，省略或传 null 表示仅诊断                                                     |
-| POST         | /ai/repository-analysis                                              | 管理员或操作员按 `{projectId,repositoryId,serviceId?,environmentId?,branch?,commitSha?,docPath?,repoPath?}` 读取仓库证据，响应包含固定提交、证据路径和配置建议 |
-| GET          | /ai/conversations                                                    | 仅当前用户的会话                                                                                                                                               |
+| GET          | /ai/conversations                                                    | 当前账号的会话，含名称、权限、关注资源和更新时间 |
+| POST         | /ai/conversations                                                    | 创建会话，可传 `{title?,mode?,resources?}`。模式默认为 `READ_ONLY`，也可选 `CONFIRM`、`FULL_CONTROL` |
+| PATCH        | /ai/conversations/:id                                                | 仅发起者可更新名称、权限或整个关注资源列表。传入 `resources: []` 清空 |
 | GET          | /ai/conversations/:id/messages                                       | 仅会话发起者可读                                                                                                                                               |
+| GET          | /ai/conversations/:id/proposals                                      | 当前账号在指定会话中的提案与处理状态 |
 | GET          | /ai/proposals                                                        | 当前用户的执行提案                                                                                                                                             |
 | POST         | /ai/proposals/:id/confirm                                            | 重新校验权限、目标与配置后最多提交一次                                                                                                                         |
 | POST         | /ai/proposals/:id/reject                                             | 拒绝提案，不执行                                                                                                                                               |
@@ -509,7 +506,7 @@ Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑�
 
 API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会影响手工运维。策略与工具限制见 [AI 说明](AI工具与权限.md)。
 
-`context.kind` 支持 `SERVICE`、`REPOSITORY`、`TASK`、`OPERATION_PLAN`。分别使用 `serviceId`、`repositoryId`、`taskId`、`operationPlanId` 绑定页面对象。仓库可附完整 `commitSha` 和同项目的 `serviceId`。运维方案可附正整数 `version`。后续轮次只需传 `conversationId`，更换已绑定对象会返回 400。提案超出当前资源范围或执行权限时，列表中的 `scopeRevoked` 为 true，执行参数和预览均为空，发起人仍可放弃提案。
+每个会话可附加最多 20 项关注资源。单项格式为 `{kind,id,projectId?}`。项目、服务器、任务和运维方案分别使用 `PROJECT`、`SERVER`、`TASK`、`OPERATION_PLAN`。项目内的仓库、服务、产物定义和变量集合分别使用 `REPOSITORY`、`SERVICE`、`ARTIFACT_DEFINITION`、`ENVIRONMENT_SET` 并提供所属 `projectId`。资源列表可留空，助手仍可通过工具查找资源。提案确认时重新核对会话权限和资源授权。
 
 仓库分析省略 `commitSha` 时固定远端默认分支的完整提交，返回证据路径、技术栈、服务线索、草稿和缺失字段。巡检通过固定 SSH 查询采集目标环境，诊断只返回结构化故障分类与失败步骤。
 
