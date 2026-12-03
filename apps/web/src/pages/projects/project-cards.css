@@ -1,14 +1,7 @@
-.project-release-page {
-  container: project-release / inline-size;
-}
 .project-catalog {
   --workbench-gap: 0.8rem;
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
-}
-@container project-release (min-width: 48rem) {
-  .project-release-page .project-catalog {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 .workbench-filterbar.project-search {
@@ -72,6 +65,7 @@
 }
 .project-card-body {
   display: grid;
+  align-items: start;
   grid-template-columns: minmax(0, 1fr);
   gap: 0.65rem;
   min-width: 0;
@@ -82,27 +76,68 @@
   min-width: 0;
 }
 @container project-card (min-width: 48rem) {
-  .project-card-body:has(> .project-access > .project-access-services) {
-    grid-template-columns: minmax(0, 1fr) minmax(17rem, 0.55fr);
+  .project-card-body:has(.project-access-services) {
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
   }
-  .project-card-body:has(> .project-access > .project-access-services) > .project-access {
+  .project-card-services:has(.project-access-services) {
     padding-inline-start: var(--section-gap);
     border-inline-start: 1px solid var(--border);
   }
 }
-.project-card-body > .project-access:has(> .project-access-empty) {
+.project-card-services:has(> .project-access-empty) {
   display: flex;
   align-items: baseline;
   gap: 0.5rem;
 }
-.project-card-body > .project-access:has(> .project-access-empty) > * {
+.project-card-services:has(> .project-access-empty) > * {
   margin: 0;
 }
+.project-card-services {
+  min-width: 0;
+}
+.project-services-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block-end: 0.4rem;
+}
+.project-card-services .project-access-services {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.65rem;
+  overflow: clip;
+  overflow-clip-margin: 4px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.project-card-services .project-access-service[aria-hidden='true'] {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.project-card-services .project-access-service h4 {
+  margin: 0 0 0.35rem;
+  font-size: 0.88rem;
+  overflow-wrap: anywhere;
+}
+.project-card-flows > .project-disclosure {
+  margin-block-start: 0.4rem;
+}
+.project-services-heading h3,
 .project-card-flows h3 {
   margin: 0 0 0.4rem;
   color: #3c5361;
   font-size: 0.86rem;
   font-weight: 600;
+}
+.project-services-heading h3 {
+  margin: 0;
 }
 .project-flow-list {
   list-style: none;

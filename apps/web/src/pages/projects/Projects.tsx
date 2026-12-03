@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { FolderGit2, Play, Plus } from 'lucide-react';
+import { ChevronDown, ChevronUp, FolderGit2, Play, Plus } from 'lucide-react';
 import { ActionMenu } from '../../ActionMenu';
 import { ApiError, formatTime, message, navigate, post, useResource } from '../../api';
 import { Empty, ErrorBanner, Loading, PageHeader, Status } from '../../components';
@@ -8,11 +8,15 @@ import { workspaceOrigin, type EntryOrigin } from '../../workspace-navigation';
 import { graphKey } from '../execution-graph/execution-graph-definition';
 import { graphWorkbenchPath } from '../execution-graph/graph-workbench-context';
 import { simplifiedWorkspaceArtifactField } from '../execution-graph/simplified-flow';
-import { ProjectAccessLinks, type ProjectAccessLink } from './ProjectAccessLinks';
+import type { ProjectAccessLink } from './ProjectAccessLinks';
+import { ProjectCardServices } from './ProjectCardServices';
 import { projectCreationPath, projectResourcePath } from './project-workspace-route';
 import './project-cards.css';
 
-type ListedProject = Project & { addresses: ProjectAccessLink[] };
+type ListedProject = Project & {
+  services: { id: string; name: string }[];
+  addresses: ProjectAccessLink[];
+};
 type Flow = {
   id: string;
   name: string;
@@ -25,6 +29,7 @@ type Flow = {
   latestRun?: { id: string; status: string; createdAt: number };
 };
 type ProjectFlows = { projectId: string; hasDraftChanges: boolean; flows: Flow[] };
+const flowPreviewLimit = 5;
 
 function projectListPath(query: string) {
   return '/projects' + (query ? '?' + new URLSearchParams({ q: query }) : '');
@@ -123,6 +128,98 @@ function ProjectFlowRow({
         </div>
       )}
     </li>
+  );
+}
+
+function ProjectCardLists({
+  project,
+  entry,
+  origin,
+  canEdit,
+  busy,
+  start,
+  loading,
+  error,
+  runError,
+}: {
+  project: ListedProject;
+  entry?: ProjectFlows;
+  origin: EntryOrigin;
+  canEdit: boolean;
+  busy: string;
+  start: (projectId: string, flow: Flow) => Promise<void>;
+  loading: boolean;
+  error: boolean;
+  runError?: string;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const flowSection = useRef<HTMLElement>(null);
+  const listId = 'project-flows-' + project.id;
+  const flows = entry?.flows ?? [];
+  const visibleFlows = expanded ? flows : flows.slice(0, flowPreviewLimit);
+  return (
+    <div className="project-card-body">
+      <section
+        ref={flowSection}
+        className="project-card-flows"
+        aria-label={project.name + '的执行流'}
+      >
+        <h3>执行流</h3>
+        {loading && (
+          <div className="project-flow-empty" role="status">
+            正在加载执行流…
+          </div>
+        )}
+        {error && <div className="project-flow-empty">执行流暂不可用</div>}
+        <ErrorBanner error={runError} />
+        {!loading && !error && flows.length === 0 && (
+          <div className="project-flow-empty">
+            <span>暂无执行流</span>
+            {canEdit && (
+              <a
+                className="button secondary small"
+                href={'#' + graphWorkbenchPath(project.id, { ...origin, pane: 'draft' })}
+              >
+                配置画布
+              </a>
+            )}
+          </div>
+        )}
+        {flows.length > 0 && (
+          <ul id={listId} className="project-flow-list">
+            {visibleFlows.map((flow) => (
+              <ProjectFlowRow
+                key={flow.id}
+                projectId={project.id}
+                flow={flow}
+                origin={origin}
+                canEdit={canEdit}
+                busy={busy}
+                start={start}
+              />
+            ))}
+          </ul>
+        )}
+        {flows.length > flowPreviewLimit && (
+          <button
+            type="button"
+            className="button secondary small project-disclosure"
+            aria-controls={listId}
+            aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+          >
+            {expanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+            {expanded ? '收起执行流' : `展开其余 ${flows.length - flowPreviewLimit} 条执行流`}
+          </button>
+        )}
+      </section>
+      <ProjectCardServices
+        project={project}
+        origin={origin}
+        flowSection={flowSection}
+        hasFlows={flows.length > 0}
+      />
+    </div>
   );
 }
 
@@ -302,64 +399,17 @@ export function ProjectsPage({ user, search }: { user: User; search?: string }) 
                       ))}
                     </div>
                   )}
-                  <div className="project-card-body">
-                    <section className="project-card-flows" aria-label={project.name + '的执行流'}>
-                      <h3>执行流</h3>
-                      {catalog.loading && (
-                        <div className="project-flow-empty" role="status">
-                          正在加载执行流…
-                        </div>
-                      )}
-                      {catalog.error && <div className="project-flow-empty">执行流暂不可用</div>}
-                      <ErrorBanner
-                        error={runError?.projectId === project.id ? runError.message : undefined}
-                      />
-                      {!catalog.loading && !catalog.error && !entry?.flows.length && (
-                        <div className="project-flow-empty">
-                          <span>暂无执行流</span>
-                          {canEdit && (
-                            <a
-                              className="button secondary small"
-                              href={
-                                '#' + graphWorkbenchPath(project.id, { ...origin, pane: 'draft' })
-                              }
-                            >
-                              配置画布
-                            </a>
-                          )}
-                        </div>
-                      )}
-                      {Boolean(entry?.flows.length) && (
-                        <ul className="project-flow-list">
-                          {entry?.flows.map((flow) => (
-                            <ProjectFlowRow
-                              key={flow.id}
-                              projectId={project.id}
-                              flow={flow}
-                              origin={origin}
-                              canEdit={canEdit}
-                              busy={busy}
-                              start={start}
-                            />
-                          ))}
-                        </ul>
-                      )}
-                    </section>
-                    <ProjectAccessLinks
-                      showEmpty
-                      density="compact"
-                      title="服务访问"
-                      addresses={project.addresses ?? []}
-                      serviceHref={(serviceId) =>
-                        '#' +
-                        projectResourcePath(project.id, {
-                          ...origin,
-                          resource: 'services',
-                          serviceId,
-                        })
-                      }
-                    />
-                  </div>
+                  <ProjectCardLists
+                    project={project}
+                    entry={entry}
+                    origin={origin}
+                    canEdit={canEdit}
+                    busy={busy}
+                    start={start}
+                    loading={catalog.loading}
+                    error={Boolean(catalog.error)}
+                    runError={runError?.projectId === project.id ? runError.message : undefined}
+                  />
                 </article>
               );
             })}

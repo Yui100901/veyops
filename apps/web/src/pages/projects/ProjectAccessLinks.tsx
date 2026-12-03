@@ -96,13 +96,11 @@ function AccessLinkList({ links }: { links: AccessLink[] }) {
 
 export function ProjectAccessLinks({
   addresses,
-  serviceHref,
   density,
   showEmpty = false,
   title = '访问地址',
 }: {
   addresses: ProjectAccessLink[];
-  serviceHref?: (serviceId: string) => string;
   density?: 'compact';
   showEmpty?: boolean;
   title?: string;
@@ -112,41 +110,15 @@ export function ProjectAccessLinks({
     return href ? [{ ...address, href }] : [];
   });
   if (!links.length && !showEmpty) return null;
-  const services = new Map<string | null, AccessLink[]>();
-  if (serviceHref) {
-    for (const link of links) {
-      const id = link.serviceId || null;
-      const group = services.get(id);
-      if (group) group.push(link);
-      else services.set(id, [link]);
-    }
-  }
   return (
     <div
       className={
         density === 'compact' ? 'project-access project-access--compact' : 'project-access'
       }
     >
-      <h4>{title}</h4>
+      {title && <h4>{title}</h4>}
       {!links.length ? (
         <div className="project-access-empty">暂无访问地址</div>
-      ) : serviceHref ? (
-        <ul className="project-access-services">
-          {[...services].map(([id, group]) => (
-            <li className="project-access-service" key={id ?? ''}>
-              <h5>
-                {id ? (
-                  <a className="text-link" href={serviceHref(id)}>
-                    {group[0]?.serviceName || '打开服务'}
-                  </a>
-                ) : (
-                  '其他地址'
-                )}
-              </h5>
-              <AccessLinkList links={group} />
-            </li>
-          ))}
-        </ul>
       ) : (
         <AccessLinkList links={links} />
       )}

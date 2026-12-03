@@ -13,7 +13,7 @@
   font-weight: 600;
   margin: 0 0 0.4rem;
 }
-.project-access :is(.project-access-services, .project-access-links) {
+.project-access .project-access-links {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
@@ -21,31 +21,6 @@
   padding: 0;
   margin: 0;
   list-style: none;
-}
-.project-access-service {
-  flex: 1 1 14rem;
-  min-width: 0;
-  max-inline-size: 24rem;
-  padding: 0.65rem;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: #f7f9fa;
-}
-.project-access--compact .project-access-services {
-  display: grid;
-  gap: 0.65rem;
-}
-.project-access--compact .project-access-service {
-  max-inline-size: 100%;
-  padding: 0;
-  border: 0;
-  background: transparent;
-}
-.project-access-service > h5 {
-  margin: 0 0 0.45rem;
-  font-size: 0.87rem;
-  font-weight: 650;
-  overflow-wrap: anywhere;
 }
 .project-access-actions {
   flex: 1 1 13rem;
