@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Bot, PanelRightClose } from 'lucide-react';
 import type { User } from '../../models';
 import './agent-drawer.css';
@@ -16,15 +16,14 @@ export default function AgentDrawer({ user }: { user: User }) {
   }
   function close() {
     setOpen(false);
-    requestAnimationFrame(() => launch.current?.focus());
   }
   useEffect(() => {
     window.addEventListener('veyops:open-agent', show);
     return () => window.removeEventListener('veyops:open-agent', show);
   }, []);
-  useEffect(() => {
-    if (open) hide.current?.focus();
-  }, [open]);
+  useLayoutEffect(() => {
+    if (visited) (open ? hide : launch).current?.focus({ preventScroll: true });
+  }, [open, visited]);
   return (
     <>
       <button

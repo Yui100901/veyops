@@ -42,8 +42,11 @@ export function InlineEditor({
   const editor = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   useLayoutEffect(() => {
-    if (!editor.current?.contains(document.activeElement))
-      heading.current?.focus({ preventScroll: true });
+    const active = document.activeElement;
+    const page = editor.current?.closest('main');
+    // A detail request can finish after the user has started another task in the app shell.
+    if (page && active && active !== document.body && !page.contains(active)) return;
+    if (!editor.current?.contains(active)) heading.current?.focus({ preventScroll: true });
     editor.current?.scrollIntoView({ block: 'nearest' });
   }, []);
   return (
