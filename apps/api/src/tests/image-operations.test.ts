@@ -1,0 +1,346 @@
+import 'reflect-metadata';
+import assert from 'node:assert/strict';
+import { randomUUID, randomBytes } from 'node:crypto';
+import { mkdtemp, rm, writeFile, access } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { after, test } from 'node:test';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import type { SshOptions, SshTarget } from '../infrastructure/ssh/ssh.service';
+
+const directoryPromise = mkdtemp(join(tmpdir(), 'veyops-images-'));
+after(async () => rm(await directoryPromise, { recursive: true, force: true }));
+
+async function imageOperations(url?: string) {
+  const dir = await directoryPromise;
+  const password = 'image-fixture-password';
+  Object.assign(process.env, {
+    DATA_DIR: dir,
+    DATABASE_PATH: join(dir, 'fixture.db'),
+    DATABASE_CLIENT: url ? 'postgres' : 'sqlite',
+    ENCRYPTION_KEY: randomBytes(32).toString('hex'),
+    ADMIN_PASSWORD: password,
+    COOKIE_SECURE: 'false',
+    WORKER_ENABLED: 'false',
+  });
+  if (url) process.env.DATABASE_URL = url;
+  const { AppModule } = await import('../app.module.js');
+  const { DatabaseService } = await import('../core/database/database.service.js');
+  const { configureApp } = await import('../bootstrap.js');
+  const { TaskWorkerService } = await import('../modules/tasks/task-worker.service.js');
+  const { SystemSettingsService } = await import('../modules/system/system-settings.service.js');
+  const { SshService } = await import('../infrastructure/ssh/ssh.service.js');
+  const { ImageInventoryService } = await import('../modules/images/image-inventory.service.js');
+  const { ArtifactPhysicalService } =
+    await import('../modules/artifacts/artifact-physical.service.js');
+  const { imageReference, validateExportDirectory } =
+    await import('../modules/images/image-operation.dto.js');
+  const id = 'sha256:' + 'a'.repeat(64),
+    protectedId = 'sha256:' + 'b'.repeat(64);
+  const servers = [randomUUID(), randomUUID(), randomUUID()];
+  const actions: { server: string; script: string }[] = [];
+  const transfers: string[][] = [];
+  const tagChecks: string[] = [];
+  let waitingForCancellation = false;
+  let failDownload = false;
+  const ssh = {
+    execute: async (target: SshTarget, script: string, options: SshOptions) => {
+      actions.push({ server: target.id, script });
+      if (script.includes(' image pull ') && target.id === servers[2]) {
+        options.onData?.('registry not reachable', 'stderr');
+        return { exitCode: 1 };
+      }
+      return { exitCode: 0 };
+    },
+  };
+  const module = await Test.createTestingModule({ imports: [AppModule] })
+    .overrideProvider(SshService)
+    .useValue(ssh)
+    .overrideProvider(ImageInventoryService)
+    .useValue({
+      refresh: async () => ({ stale: false }),
+      assertRemovable: async (_: string, imageId: string) => {
+        if (imageId === protectedId) throw new Error('镜像与已登记产物关联');
+      },
+      assertTagWritable: async (_: string, ref: string) => tagChecks.push(ref),
+    })
+    .overrideProvider(ArtifactPhysicalService)
+    .useValue({
+      withImageStage: async (
+        _: SshTarget,
+        _signal: AbortSignal,
+        use: (dir: string) => Promise<unknown>,
+      ) => use('/staging'),
+      withDockerImageArchive: async (
+        _: SshTarget,
+        ref: string,
+        imageId: string,
+        signal: AbortSignal,
+        use: (
+          file: string,
+          receipt: { checksum: string; sizeBytes: number },
+          platform: string,
+        ) => Promise<unknown>,
+      ) => {
+        assert.equal(imageId, id);
+        if (ref === 'sample/blocked:v1') {
+          waitingForCancellation = true;
+          await delay(30000, undefined, { signal });
+        }
+        return use(
+          '/source/image.tar.gz',
+          { checksum: 'a'.repeat(64), sizeBytes: 4 },
+          'linux/amd64',
+        );
+      },
+      transferServerArchive: async (source: SshTarget, _file: string, target: SshTarget) => {
+        transfers.push([source.id, target.id]);
+        return { mode: 'DIRECT' };
+      },
+      downloadVerifiedArchive: async (_: SshTarget, _file: string, path: string) => {
+        await writeFile(path, 'demo');
+        if (failDownload) throw new Error('incomplete download');
+      },
+    })
+    .compile();
+  const app = module.createNestApplication<NestExpressApplication>({ logger: false });
+  configureApp(app);
+  try {
+    await app.init();
+    const api = request.agent(app.getHttpServer()),
+      viewer = request.agent(app.getHttpServer()),
+      other = request.agent(app.getHttpServer());
+    const db = app.get(DatabaseService).db,
+      worker = app.get(TaskWorkerService);
+    const endpoint = '/api/v1/images/operations';
+    await api.post(endpoint).send({}).expect(401);
+    await api.post('/api/v1/auth/login').send({ username: 'root', password }).expect(201);
+    const root = await db
+      .selectFrom('users')
+      .select(['id', 'password_hash'])
+      .where('username', '=', 'root')
+      .executeTakeFirstOrThrow();
+    const time = { created_at: Date.now(), updated_at: Date.now() };
+    await db
+      .insertInto('users')
+      .values(
+        (['VIEWER', 'OPERATOR'] as const).map((role) => ({
+          id: randomUUID(),
+          username: role.toLowerCase(),
+          role,
+          status: 'ACTIVE',
+          password_hash: root.password_hash,
+          ...time,
+        })),
+      )
+      .execute();
+    await viewer.post('/api/v1/auth/login').send({ username: 'viewer', password }).expect(201);
+    await other.post('/api/v1/auth/login').send({ username: 'operator', password }).expect(201);
+    await viewer.post(endpoint).send({ operation: 'DELETE' }).expect(403);
+    const credential = (
+      await api
+        .post('/api/v1/credentials')
+        .send({ name: 'Fixture SSH', type: 'SSH_PASSWORD', secret: { password: 'fixture' } })
+        .expect(201)
+    ).body.data;
+    await db
+      .insertInto('servers')
+      .values(
+        servers.map((server, i) => ({
+          id: server,
+          name: 'Fixture ' + i,
+          host: '192.0.2.' + (i + 1),
+          username: 'fixture',
+          credential_id: credential.id,
+          host_key_fingerprint: 'e'.repeat(64),
+          ...time,
+        })),
+      )
+      .execute();
+    assert.equal(
+      imageReference('registry.example:5000/team/name:Ver').canonical,
+      'registry.example:5000/team/name:Ver',
+    );
+    assert.equal(imageReference('alpine').canonical, 'docker.io/library/alpine:latest');
+    const selected = { serverId: servers[0], imageId: id, reference: 'sample/app:v1' };
+    for (const dto of [
+      { operation: 'PULL', references: ['ok:v1', 'bad;touch'], targetServerIds: [servers[0]] },
+      { operation: 'PULL', references: ['ok:v1'], targetServerIds: [servers[0], randomUUID()] },
+      {
+        operation: 'PULL',
+        references: ['busybox', 'docker.io/library/busybox:latest'],
+        targetServerIds: [servers[0]],
+      },
+      { operation: 'MIGRATE', images: [selected], targetServerIds: [servers[0]] },
+      {
+        operation: 'EXPORT',
+        images: [selected],
+        destination: 'SERVER_DIRECTORY',
+        directory: '/var/../etc',
+      },
+    ])
+      await api.post(endpoint).send(dto).expect(400);
+    assert.throws(() => validateExportDirectory('/tmp/test\npath'));
+    assert.equal(
+      (
+        await db
+          .selectFrom('tasks')
+          .select('id')
+          .where('task_type', '=', 'IMAGE_OPERATION')
+          .execute()
+      ).length,
+      0,
+    );
+    const start = async (body: object) =>
+      (await api.post(endpoint).send(body).expect(201)).body.data.tasks as {
+        id: string;
+        downloadUrl?: string;
+      }[];
+    const finish = async (taskId: string, status: string) => {
+      for (let i = 0; i < 400; i++) {
+        await worker.tick();
+        const task = (await api.get('/api/v1/tasks/' + taskId).expect(200)).body.data;
+        if (!['PENDING', 'RUNNING', 'CANCEL_REQUESTED'].includes(task.status)) {
+          assert.equal(task.status, status, task.errorSummary);
+          return task;
+        }
+        await delay(30);
+      }
+      assert.fail('image worker did not finish');
+    };
+    const pulls = await start({
+      operation: 'PULL',
+      references: ['sample/app:v2', 'sample/api@' + id],
+      targetServerIds: [servers[1], servers[2]],
+    });
+    assert.equal(pulls.length, 2);
+    for (const task of pulls) await finish(task.id, 'PARTIAL_FAILED');
+    assert.equal(tagChecks.filter((ref) => ref === 'sample/app:v2').length, 2);
+    const remove = await start({
+      operation: 'DELETE',
+      images: [{ ...selected, imageId: protectedId }],
+    });
+    await finish(remove[0]!.id, 'FAILED');
+    assert.equal(
+      actions.some((a) => a.script.includes('image rm')),
+      false,
+    );
+    const migrated = await start({
+      operation: 'MIGRATE',
+      images: [selected],
+      targetServerIds: servers.slice(1),
+    });
+    await finish(migrated[0]!.id, 'SUCCESS');
+    assert.equal(actions.filter((a) => a.script.includes('image load')).length, 2);
+    assert.deepEqual(transfers.map((t) => t[1]).sort(), servers.slice(1).sort());
+    await app.get(SystemSettingsService).update({ maxConcurrentFlowsPerServer: 1 }, root.id);
+    const [holding] = await start({
+      operation: 'MIGRATE',
+      images: [{ ...selected, reference: 'sample/blocked:v1' }],
+      targetServerIds: [servers[1]],
+    });
+    for (let i = 0; i < 100 && !waitingForCancellation; i++) {
+      await worker.tick();
+      await delay(20);
+    }
+    assert.ok(waitingForCancellation, 'first transfer acquired its source and destination');
+    const [queued] = await start({
+      operation: 'MIGRATE',
+      images: [selected],
+      targetServerIds: [servers[2]],
+    });
+    await worker.tick();
+    await delay(150);
+    const participants = await db
+      .selectFrom('task_targets')
+      .select(['server_id', 'status'])
+      .where('task_id', '=', queued!.id)
+      .execute();
+    assert.equal(participants.length, 2);
+    assert.ok(
+      participants.every((target) => target.status === 'PENDING'),
+      'busy source keeps both slots queued',
+    );
+    await api.post('/api/v1/tasks/' + holding!.id + '/cancel').expect(201);
+    await finish(holding!.id, 'CANCELLED');
+    await finish(queued!.id, 'SUCCESS');
+    assert.deepEqual(
+      (
+        await db
+          .selectFrom('task_targets')
+          .select('status')
+          .where('task_id', '=', holding!.id)
+          .execute()
+      ).map((row) => row.status),
+      ['CANCELLED', 'CANCELLED'],
+    );
+    const directories = await start({
+      operation: 'EXPORT',
+      images: [selected],
+      destination: 'SERVER_DIRECTORY',
+      directory: '~/demo exports',
+      targetServerIds: [servers[0], servers[2]],
+    });
+    await finish(directories[0]!.id, 'SUCCESS');
+    assert.equal(actions.filter((a) => a.script.includes('ln -T --')).length, 2);
+    assert.equal(actions.filter((a) => a.script.includes('image load')).length, 3);
+    const [download] = await start({
+      operation: 'EXPORT',
+      images: [selected],
+      destination: 'DOWNLOAD',
+    });
+    const task = await finish(download!.id, 'SUCCESS');
+    assert.equal(task.imageOperation.downloadUrl, download!.downloadUrl);
+    await viewer.get(download!.downloadUrl!).expect(403);
+    await other.get(download!.downloadUrl!).expect(403);
+    await api.get(download!.downloadUrl!.replace(servers[0]!, servers[1]!)).expect(404);
+    await api
+      .get(download!.downloadUrl!)
+      .expect(200)
+      .expect('content-type', 'application/gzip')
+      .expect('content-length', '4');
+    const row = await db
+      .selectFrom('tasks')
+      .select('log_file_key')
+      .where('id', '=', download!.id)
+      .executeTakeFirstOrThrow();
+    const file = join(dir, row.log_file_key! + '.image.tar.gz');
+    await access(file);
+    await api.delete('/api/v1/tasks/' + download!.id).expect(200);
+    await assert.rejects(access(file));
+    await api.get(download!.downloadUrl!).expect(404);
+    failDownload = true;
+    const [broken] = await start({
+      operation: 'EXPORT',
+      images: [selected],
+      destination: 'DOWNLOAD',
+    });
+    await finish(broken!.id, 'FAILED');
+    const failedRow = await db
+      .selectFrom('tasks')
+      .select('log_file_key')
+      .where('id', '=', broken!.id)
+      .executeTakeFirstOrThrow();
+    const failedPath = join(dir, failedRow.log_file_key! + '.image.tar.gz');
+    await assert.rejects(access(failedPath));
+    await assert.rejects(access(failedPath + '.part'));
+    await api.get(broken!.downloadUrl!).expect(404);
+  } finally {
+    await app.close();
+  }
+}
+test('SQLite image operations enforce identity, queue batches and keep exports with their task', () =>
+  imageOperations());
+test(
+  'PostgreSQL image operations enforce identity, queue batches and keep exports with their task',
+  { skip: !process.env.VEYOPS_TEST_POSTGRES_URL },
+  async () => {
+    process.env.DATA_DIR = await directoryPromise;
+    const { withIsolatedPostgres, postgresTestUrl } =
+      await import('./helpers/isolated-postgres.js');
+    await withIsolatedPostgres(postgresTestUrl!, imageOperations);
+  },
+);

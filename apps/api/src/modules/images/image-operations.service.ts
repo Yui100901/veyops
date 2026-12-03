@@ -1,0 +1,414 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  OnModuleInit,
+} from '@nestjs/common';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import { DatabaseService } from '../../core/database/database.service';
+import { MultiTargetExecutor } from '../../infrastructure/ssh/multi-target.executor';
+import {
+  SshExecutionError,
+  SshService,
+  type SshTarget,
+} from '../../infrastructure/ssh/ssh.service';
+import { ArtifactPhysicalService } from '../artifacts/artifact-physical.service';
+import { AuditService } from '../audit/audit.service';
+import type { CurrentUser } from '../auth/auth.decorators';
+import { TargetResolver } from '../command-center/target-resolver.service';
+import { shellQuote } from '../pipelines/pipeline.validation';
+import { RegistriesService } from '../registries/registries.service';
+import { SystemSettingsService } from '../system/system-settings.service';
+import { TaskHandlerRegistry } from '../tasks/task-handler.registry';
+import { TasksService } from '../tasks/tasks.service';
+import { lockServerQueue } from '../tasks/server-execution-queue';
+import type { TaskExecutionContext, TaskRecord } from '../tasks/tasks.types';
+import { ImageInventoryService } from './image-inventory.service';
+import {
+  imageReference,
+  dockerRegistryHost,
+  ImageOperationDto,
+  operationSelections,
+} from './image-operation.dto';
+import {
+  imageOperationSummary,
+  type ImageOperation,
+  type ImageOperationSnapshot,
+} from './image-operation.types';
+import { readImageExport, saveImageExport } from './image-export-file';
+import {
+  deleteImageCommand,
+  imageArchiveName,
+  loadImageCommand,
+  pullImageCommand,
+  writeArchiveCommand,
+} from './image-operation-commands';
+
+const verbs: Record<ImageOperation, string> = {
+  PULL: '拉取镜像',
+  DELETE: '删除镜像',
+  MIGRATE: '迁移镜像',
+  EXPORT: '导出镜像',
+};
+
+@Injectable()
+export class ImageOperationsService implements OnModuleInit {
+  constructor(
+    private readonly database: DatabaseService,
+    private readonly tasks: TasksService,
+    private readonly handlers: TaskHandlerRegistry,
+    private readonly executor: MultiTargetExecutor,
+    private readonly ssh: SshService,
+    private readonly targets: TargetResolver,
+    private readonly settings: SystemSettingsService,
+    private readonly physical: ArtifactPhysicalService,
+    private readonly registries: RegistriesService,
+    private readonly inventory: ImageInventoryService,
+    private readonly audit: AuditService,
+  ) {}
+
+  onModuleInit() {
+    this.handlers.register({
+      type: 'IMAGE_OPERATION',
+      execute: (task, context) => this.run(task, context),
+    });
+  }
+
+  async create(input: ImageOperationDto, userId: string) {
+    // Agent proposals use the same validation and atomic batch insertion as the HTTP entry point.
+    const dto = plainToInstance(ImageOperationDto, input);
+    if ((await validate(dto, { whitelist: true, forbidNonWhitelisted: true })).length)
+      throw new BadRequestException('镜像操作字段、来源或目标格式无效');
+    const selected = operationSelections(dto);
+    const settings = await this.settings.get();
+    const registry = dto.registryId ? await this.registries.get(dto.registryId) : undefined;
+    if (
+      registry &&
+      selected.some(
+        ({ reference }) =>
+          imageReference(reference).host !== dockerRegistryHost(registry.registryUrl),
+      )
+    )
+      throw new BadRequestException('镜像引用与所选 Registry 地址不匹配');
+    const ids = [
+      ...new Set([
+        ...selected.flatMap((i) => (i.serverId ? [i.serverId] : [])),
+        ...(dto.targetServerIds ?? []),
+      ]),
+    ];
+    return this.database.db.transaction().execute(async (tx) => {
+      const targets = new Map(
+        (await this.targets.resolve({ serverIds: ids }, tx)).map((t) => [t.id, t]),
+      );
+      // Order all locks in the batch, including sources shared by multiple transfers.
+      for (const id of [...targets.keys()].sort()) await lockServerQueue(tx, id);
+      const tasks = [];
+      for (const item of selected) {
+        const source = item.serverId ? targets.get(item.serverId) : undefined;
+        const image: ImageOperationSnapshot = {
+          operation: dto.operation,
+          reference: item.reference,
+          imageId: item.imageId,
+          source,
+          destination: dto.destination,
+          directory: dto.directory,
+          ...(registry && {
+            registry: {
+              id: registry.id,
+              registryUrl: registry.registryUrl,
+              credentialId: registry.credentialId,
+            },
+          }),
+        };
+        const destinations = dto.targetServerIds?.map((id) => targets.get(id)!) ?? [source!];
+        const participants =
+          source && destinations.some((t) => t.id !== source.id)
+            ? [source, ...destinations.filter((t) => t.id !== source.id)]
+            : destinations;
+        if (participants !== destinations)
+          image.destinationServerIds = destinations.map((t) => t.id);
+        const label = verbs[image.operation];
+        const id = await this.tasks.createInTransaction(
+          tx,
+          {
+            type: 'IMAGE_OPERATION',
+            name: label + ' · ' + item.reference,
+            payload: {
+              imageOperation: image,
+              targets: participants,
+              steps: [{ name: label, command: '' }],
+              strategy: 'PARALLEL',
+              failurePolicy: 'CONTINUE',
+              maxParallel: settings.defaultMaxParallelTargets,
+              timeout: settings.defaultOperationTimeoutSeconds,
+            },
+          },
+          userId,
+        );
+        await this.audit.record(
+          userId,
+          'image.' + image.operation.toLowerCase(),
+          'task',
+          id,
+          {
+            reference: item.reference,
+            sourceServerId: item.serverId,
+            targetServerIds: destinations.map((t) => t.id),
+          },
+          tx,
+        );
+        tasks.push({
+          id,
+          reference: item.reference,
+          serverId: item.serverId,
+          downloadUrl: imageOperationSummary(id, image).downloadUrl,
+        });
+      }
+      return { tasks };
+    });
+  }
+
+  private async run(task: TaskRecord, context: TaskExecutionContext) {
+    const image = task.payload.imageOperation!;
+    const perform = async (target: SshTarget, parent: AbortSignal) => {
+      const deadline = AbortSignal.timeout(task.payload.timeout * 1000);
+      const signal = AbortSignal.any([parent, deadline]);
+      const log = (text: string) => context.log(text, target.id);
+      try {
+        await this.recheckTargets(target, image.source);
+        await this.operate(task.id, image, target, signal, log);
+      } catch (error) {
+        if (parent.aborted)
+          throw new SshExecutionError('操作已取消，请核对 Docker 实际状态', 'CANCELLED');
+        if (deadline.aborted)
+          throw new SshExecutionError('镜像操作超时，请核对 Docker 实际状态', 'TIMED_OUT');
+        throw error;
+      }
+      if (image.operation !== 'EXPORT') {
+        try {
+          if ((await this.inventory.refresh(target.id)).stale)
+            log('镜像操作已完成，服务器当前无法刷新镜像清单。\n');
+        } catch {
+          log('镜像操作已完成，清单刷新失败，请重新采集。\n');
+        }
+      }
+      return { exitCode: 0 };
+    };
+    if (!image.destinationServerIds) return this.executor.execute(task, context, perform);
+
+    // Reserve source and destinations in a single transaction. Holding a source while
+    // waiting for another task's destination would deadlock opposite-direction transfers.
+    const sourceId = image.source!.id;
+    const entries = await context.startTargetsTogether!(task.payload.targets.map((t) => t.id));
+    const sourceEntry = entries.get(sourceId)!;
+    const remaining = new Set(entries.values());
+    type Outcome = Parameters<TaskExecutionContext['finishTarget']>;
+    let sourceResult: Outcome | undefined,
+      firstFailure: Outcome | undefined,
+      succeeded = false;
+    const destinations = task.payload.targets.filter((t) =>
+      image.destinationServerIds!.includes(t.id),
+    );
+    try {
+      await this.executor.execute(
+        { ...task, payload: { ...task.payload, targets: destinations } },
+        {
+          ...context,
+          tryStartTarget: async (id) => entries.get(id),
+          finishTarget: async (...outcome: Outcome) => {
+            if (outcome[1] === 'SUCCESS') succeeded = true;
+            else firstFailure ??= outcome;
+            if (outcome[0] === sourceEntry) sourceResult = outcome;
+            else {
+              await context.finishTarget(...outcome);
+              remaining.delete(outcome[0]);
+            }
+          },
+        },
+        perform,
+      );
+    } finally {
+      for (const targetEntry of remaining) {
+        if (targetEntry === sourceEntry && sourceResult)
+          await context.finishTarget(...sourceResult);
+        else if (targetEntry === sourceEntry && succeeded)
+          await context.finishTarget(sourceEntry, 'SUCCESS', 0);
+        else if (targetEntry === sourceEntry && firstFailure)
+          await context.finishTarget(
+            sourceEntry,
+            firstFailure[1],
+            firstFailure[2],
+            firstFailure[3],
+          );
+        else
+          await context.finishTarget(
+            targetEntry,
+            context.signal.aborted ? 'CANCELLED' : 'NEEDS_ATTENTION',
+            null,
+            '镜像操作已中断',
+          );
+      }
+    }
+  }
+
+  private async recheckTargets(target: SshTarget, source?: SshTarget) {
+    const snapshots = source && source.id !== target.id ? [target, source] : [target];
+    const current = await this.targets.resolve({ serverIds: snapshots.map((t) => t.id) });
+    for (const [i, old] of snapshots.entries()) {
+      const fresh = current[i]!;
+      if (
+        old.host !== fresh.host ||
+        old.port !== fresh.port ||
+        old.username !== fresh.username ||
+        old.hostKeyFingerprint !== fresh.hostKeyFingerprint ||
+        old.credentialId !== fresh.credentialId ||
+        old.credentialNonce !== fresh.credentialNonce
+      )
+        throw new ConflictException('服务器 SSH 配置已变化，请重新提交操作');
+    }
+  }
+
+  private async command(
+    target: SshTarget,
+    script: string,
+    signal: AbortSignal,
+    log: (text: string) => void,
+  ) {
+    let diagnostic = '';
+    const result = await this.ssh.execute(
+      target,
+      'bash -c ' + shellQuote('set -euo pipefail\n' + script),
+      {
+        timeout: 3600,
+        signal,
+        onData: (text, stream) => {
+          log(text);
+          if (stream === 'stderr') diagnostic = (diagnostic + text).slice(-320);
+        },
+      },
+    );
+    if (result.exitCode !== 0)
+      throw new ConflictException(
+        diagnostic.trim() || 'Docker 命令失败（退出码 ' + result.exitCode + '）',
+      );
+  }
+
+  private async operate(
+    taskId: string,
+    image: ImageOperationSnapshot,
+    target: SshTarget,
+    signal: AbortSignal,
+    log: (text: string) => void,
+  ) {
+    const { operation, reference, source, imageId, destination, registry } = image;
+    if (operation === 'DELETE') {
+      await this.inventory.assertRemovable(target.id, imageId!);
+      return this.command(target, deleteImageCommand(reference, imageId!), signal, log);
+    }
+    if (operation === 'PULL') {
+      const parsed = imageReference(reference);
+      if (!parsed.digest) await this.inventory.assertTagWritable(target.id, reference);
+      return this.physical.withImageStage(target, signal, async (stage) => {
+        if (registry) {
+          const checked = await this.registries.get(registry.id);
+          if (
+            checked.registryUrl !== registry.registryUrl ||
+            checked.credentialId !== registry.credentialId
+          )
+            throw new ConflictException('Registry 配置已更改，请重新提交拉取');
+          await this.physical.writeRegistryConfig(target, stage, checked, signal);
+        }
+        await this.command(
+          target,
+          pullImageCommand(parsed.digest ? parsed.canonical : reference, stage),
+          signal,
+          log,
+        );
+      });
+    }
+    const id = imageId!;
+    const tagged =
+      operation === 'MIGRATE' && reference !== id && !imageReference(reference).digest
+        ? reference
+        : undefined;
+    if (tagged) await this.inventory.assertTagWritable(target.id, tagged);
+    return this.physical.withDockerImageArchive(
+      source!,
+      reference,
+      id,
+      signal,
+      async (archive, receipt, platform) => {
+        if (destination === 'DOWNLOAD') {
+          const row = await this.database.db
+            .selectFrom('tasks')
+            .select('log_file_key')
+            .where('id', '=', taskId)
+            .executeTakeFirstOrThrow();
+          await saveImageExport(taskId, row.log_file_key, async (path) => {
+            await this.physical.downloadVerifiedArchive(source!, archive, path, receipt, signal);
+            signal.throwIfAborted();
+          });
+          log('镜像归档已校验，可在任务详情下载。\n');
+          return;
+        }
+        const finish = (path: string) =>
+          this.command(
+            target,
+            operation === 'MIGRATE'
+              ? loadImageCommand(path, receipt.checksum, platform, id, tagged)
+              : writeArchiveCommand(
+                  image.directory!,
+                  imageArchiveName(id, reference),
+                  path,
+                  receipt.checksum,
+                ),
+            signal,
+            log,
+          );
+        if (source!.id === target.id) return finish(archive);
+        await this.physical.withImageStage(target, signal, async (stage) => {
+          const path = stage + '/image.tar.gz';
+          const { mode } = await this.physical.transferServerArchive(
+            source!,
+            archive,
+            target,
+            path,
+            receipt,
+            signal,
+          );
+          log((mode === 'DIRECT' ? '服务器直传' : '管理端中转') + '已完成。\n');
+          await finish(path);
+        });
+      },
+    );
+  }
+
+  async download(taskId: string, serverId: string, user: CurrentUser) {
+    const row = await this.database.db
+      .selectFrom('tasks')
+      .select(['payload_json', 'created_by', 'log_file_key', 'status'])
+      .where('id', '=', taskId)
+      .where('deleted_at', 'is', null)
+      .where('task_type', '=', 'IMAGE_OPERATION')
+      .executeTakeFirst();
+    const image = row && (JSON.parse(row.payload_json) as TaskRecord['payload']).imageOperation;
+    if (
+      !row ||
+      !image?.imageId ||
+      image.destination !== 'DOWNLOAD' ||
+      row.status !== 'SUCCESS' ||
+      image.source?.id !== serverId
+    )
+      throw new NotFoundException('该任务没有可下载的镜像归档');
+    if (user.role !== 'ADMIN' && user.id !== row.created_by)
+      throw new ForbiddenException('只能下载自己任务的镜像归档');
+    return readImageExport(
+      taskId,
+      row.log_file_key,
+      imageArchiveName(image.imageId, image.reference),
+    );
+  }
+}
