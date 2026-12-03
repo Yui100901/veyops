@@ -672,7 +672,6 @@ export class SimplifiedFlowRunService {
         imageOutputs,
         overrides,
         trigger,
-        placement.target,
       ));
     const inspectFile = async (sourceId: string, rawPath: string, field: string) => {
       let source: Pick<FlowCheckout['source'], 'repositoryId' | 'commitSha'> | undefined =
@@ -834,7 +833,6 @@ export class SimplifiedFlowRunService {
     images: FlowImageOutput[],
     parameters: Record<string, unknown>,
     trigger: Record<string, unknown> | undefined,
-    target: SshTarget,
   ) {
     const db = this.database.db;
     const bindings: FixedArtifactInput[] = [];
@@ -842,16 +840,13 @@ export class SimplifiedFlowRunService {
     for (const [index, entry] of inputs.entries()) {
       const { key, artifactDefinitionId, source = 'CURRENT' } = entry;
       const parameterId = simplifiedArtifactParameterKey(entry);
-      const issue = (message: string, status = 400) =>
-        new ExecutionPlanIssueError(
-          {
-            code: 'ARTIFACT',
-            fieldId: `start.artifacts.${index}`,
-            parameterId,
-            message,
-          },
-          status,
-        );
+      const issue = (message: string) =>
+        new ExecutionPlanIssueError({
+          code: 'ARTIFACT',
+          fieldId: `start.artifacts.${index}`,
+          parameterId,
+          message,
+        });
       const definition = await (serviceId
         ? assertArtifactDefinitionService(db, projectId, artifactDefinitionId, serviceId)
         : requireArtifactDefinition(db, projectId, artifactDefinitionId));
@@ -944,12 +939,6 @@ export class SimplifiedFlowRunService {
       );
       if ((source === 'UPSTREAM' || row.id !== versionId) && copies.length !== rows.length - 1)
         throw issue('同一产物版本的实例内容不同，请明确选择实例');
-      try {
-        await this.availableInput([row, ...copies], target, definition.name);
-      } catch (err) {
-        if (!(err instanceof ConflictException)) throw err;
-        throw issue(err.message, 409);
-      }
       bindings.push({
         ...base,
         artifactId: row.id,
@@ -965,6 +954,28 @@ export class SimplifiedFlowRunService {
       });
     }
     return bindings;
+  }
+
+  async verifyPlannedInputs(projectId: string, plan: SimplifiedRunPlan) {
+    if (plan.placement.location !== 'TARGET') return;
+    for (const [index, input] of (plan.artifactInputs ?? []).entries()) {
+      if (!input.artifactId) continue;
+      try {
+        const rows = await this.artifactInputRows(this.database.db, projectId, input);
+        await this.availableInput(rows, plan.placement.target, input.name);
+      } catch (err) {
+        if (!(err instanceof ConflictException)) throw err;
+        throw new ExecutionPlanIssueError(
+          {
+            code: 'ARTIFACT',
+            fieldId: `start.artifacts.${index}`,
+            parameterId: input.parameterId,
+            message: err.message,
+          },
+          409,
+        );
+      }
+    }
   }
 
   private async availableInput(

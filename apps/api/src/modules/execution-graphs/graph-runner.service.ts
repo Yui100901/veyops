@@ -1636,6 +1636,7 @@ export class GraphRunnerService implements OnModuleInit {
           flow.nodes.some(({ type }) => ['CHECK', 'SHELL', 'BUILD'].includes(type)) ||
           Boolean(release?.artifactId),
       });
+    await this.simplifiedRuns.verifyPlannedInputs(projectId, plan);
     let selection = flowSelection(flow, inputs);
     const factNode = selection.ordered.find(
       (node) => selection.selected.has(node.id) && graphNodeTargetFact(node),

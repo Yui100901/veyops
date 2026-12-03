@@ -333,10 +333,13 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
 
     const missing = new Set<string>();
     const transferred: string[] = [];
-    physical.verify = async (p) =>
-      missing.has(p.path!)
+    const probes: string[] = [];
+    physical.verify = async (p) => {
+      probes.push(p.path!);
+      return missing.has(p.path!)
         ? { status: 'MISSING', reason: '测试实物已删除' }
         : { status: 'AVAILABLE' };
+    };
     physical.stageRemotePathArchive = async (p) => {
       assert.ok(!missing.has(p.path!));
       transferred.push(p.path!);
@@ -429,16 +432,29 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
       .content;
     assert.doesNotMatch(failureLog, /自动采集的脚本日志/);
     const copyId = randomUUID();
-    const copy = { ...origin, path: origin.path + '-replica' };
+    const replicaServer = await flowTarget(api, false, '127.0.0.2');
+    const copy = { ...origin, serverId: replicaServer, path: origin.path + '-replica' };
     const replica = {
       ...original,
       id: copyId,
+      server_id: replicaServer,
       physical_json: JSON.stringify(copy),
       storage_key: original.storage_key + '-replica',
       physical_key: null,
     };
     await db.insertInto('artifacts').values(replica).execute();
     assert.ok(original.logical_artifact_id);
+    const priorProbes = probes.length;
+    await assert.rejects(
+      app.get(GraphRunnerService).preview(projectId, 'start', replayRequest, {
+        authorizePlan(scope) {
+          assert.ok(scope.serverIds.includes(replicaServer));
+          throw new Error('Replica outside authorized scope');
+        },
+      }),
+      /Replica outside authorized scope/,
+    );
+    assert.equal(probes.length, priorProbes);
     const restored = await launch(replay, replayRequest.inputs.parameters);
     assert.equal(restored.status, 'SUCCESS');
     assert.equal(transferred.at(-1), copy.path);
