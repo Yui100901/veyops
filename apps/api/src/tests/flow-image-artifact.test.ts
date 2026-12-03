@@ -68,6 +68,8 @@ function client(
     directLink?: boolean;
     editRegistry?: boolean;
     onPull?: () => void;
+    missingSource?: boolean;
+    cachedTarget?: string;
   } = {},
 ) {
   const steps: string[] = [];
@@ -144,7 +146,13 @@ function client(
         return respond(server.id + '-engine\n');
       if (command.includes('{{.Server.Os}}/{{.Server.Arch}}')) return respond(platform + '\n');
       if (command.includes('{{.Id}} {{.Os}}/{{.Architecture}}')) {
-        return server.id === source.id ? respond(expected + '\n') : respond('', 'No such image', 1);
+        const result =
+          server.id === source.id
+            ? options.missingSource
+              ? undefined
+              : expected
+            : options.cachedTarget;
+        return result ? respond(result + '\n') : respond('', 'No such image', 1);
       }
       assert(
         command.includes('目标') || command.includes('realpath'),
@@ -274,6 +282,19 @@ test('a same-server unpublished artifact uses its verified build image and never
     mode: 'SAME_SERVER',
   });
   assert.deepEqual(steps, []);
+});
+
+test('source deletion can use a matching target cache, but a different image under the same tag blocks deployment', async () => {
+  const { app } = client({ missingSource: true, cachedTarget: expected });
+  assert.equal((await app.verifyFlowImage(physical)).status, 'MISSING');
+  assert.ok(await app.verifyCachedFlowImage(physical, target));
+  assert.deepEqual(await app.materializeFlowImage(physical, target), { reference, mode: 'CACHED' });
+  const changed = client({
+    missingSource: true,
+    cachedTarget: 'sha256:' + 'b'.repeat(64) + ' ' + platform,
+  }).app;
+  assert.equal(await changed.verifyCachedFlowImage(physical, target), false);
+  await assert.rejects(changed.materializeFlowImage(physical, target), /指向不同的镜像/);
 });
 
 test('a cancelled registry pull cleans its temporary configuration and does not start an archive transfer', async () => {

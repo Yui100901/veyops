@@ -163,7 +163,13 @@ test(
     await t.test(
       'stages named artifacts outside the active checkout and reuses the pinned receipt',
       async () => {
-        const binding = { key: 'BUILD_FILE', fingerprint: file.sha256!, fileName: file.fileName };
+        const binding = {
+          key: 'BUILD_FILE',
+          fingerprint: file.sha256!,
+          fileName: file.fileName,
+          sha256: file.sha256,
+          sizeBytes: file.sizeBytes,
+        };
         const stageFile = (destination: string) =>
           artifacts.stageRemotePathArchive(file, target, destination, '.', context.signal);
         await assert.rejects(
@@ -201,6 +207,14 @@ test(
             context,
             stageFile,
           ),
+        );
+        await writeFile(materialized, 'v2');
+        await assert.rejects(
+          workspaces.stageArtifactInput(restored, target, binding, context, stageFile),
+        );
+        await rm(materialized);
+        await assert.rejects(
+          workspaces.stageArtifactInput(restored, target, binding, context, stageFile),
         );
       },
     );

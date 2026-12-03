@@ -1075,6 +1075,22 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
     return mirror.status === 'AVAILABLE' ? mirror : local;
   }
 
+  async verifyCachedFlowImage(physical: ArtifactPhysical, target: SshTarget, signal?: AbortSignal) {
+    if (
+      !isRegisteredFlowImage(physical) ||
+      !target.hostKeyFingerprint ||
+      physical.serverId === target.id
+    )
+      return false;
+    try {
+      const image = await this.image(physical.imageReference, target, undefined, signal);
+      return image?.imageId === physical.imageId && image.platform === physical.platform;
+    } catch {
+      signal?.throwIfAborted();
+      return false;
+    }
+  }
+
   private async pullPublishedImage(
     physical: RegisteredFlowImage,
     published: NonNullable<ArtifactPhysical['publishedImage']>,

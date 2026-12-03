@@ -1616,8 +1616,10 @@ export class GraphRunnerService implements OnModuleInit {
             ...(target ? [target.id] : []),
             ...(release?.serverIds ?? []),
             ...(plan.workspaceSource?.serverId ? [plan.workspaceSource.serverId] : []),
-            ...(plan.artifactInputs ?? []).flatMap(({ sourceServerId }) =>
-              sourceServerId ? [sourceServerId] : [],
+            ...(plan.artifactInputs ?? []).flatMap(({ sourceServerId, replicas }) =>
+              [sourceServerId, ...(replicas ?? []).map((copy) => copy.sourceServerId)].filter(
+                (id): id is string => Boolean(id),
+              ),
             ),
           ]),
         ],

@@ -902,6 +902,17 @@ export class ArtifactsService {
     return true;
   }
 
+  async checkFlowInput(row: Instance, target: SshTarget) {
+    const check = await this.check(row);
+    await this.recordCheck(row, check);
+    if (check.status !== 'AVAILABLE' && row.artifact_kind === 'DOCKER_IMAGE') {
+      const physical = physicalOf(row);
+      if (physical && (await this.physical?.verifyCachedFlowImage(physical, target)))
+        return { status: 'AVAILABLE' as const };
+    }
+    return check;
+  }
+
   private async historicalWorkspaceRow(db: Kysely<Database>, projectId: string, id: string) {
     const row = await db
       .selectFrom('artifacts')

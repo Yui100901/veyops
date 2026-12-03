@@ -1,12 +1,12 @@
 import { BadRequestException, ConflictException, Injectable, Logger } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { isUUID } from 'class-validator';
-import type { Kysely, Transaction } from 'kysely';
+import type { Kysely, Selectable, Transaction } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
-import type { Database } from '../../core/database/schema';
+import type { ArtifactsTable, Database } from '../../core/database/schema';
 import { ExecutionPlanIssueError } from '../../core/execution-plan-issue';
 import { resolveExecutionVariables } from '../../infrastructure/execution-variables';
-import { SshExecutionError } from '../../infrastructure/ssh/ssh.service';
+import { SshExecutionError, type SshTarget } from '../../infrastructure/ssh/ssh.service';
 import { artifactIdentity } from '../artifacts/artifact-identities';
 import {
   assertArtifactDefinitionService,
@@ -22,6 +22,7 @@ import { artifactServiceScope } from '../artifacts/artifact-service-scope';
 import { artifactRelativePath } from '../artifacts/artifact-relative-path';
 import {
   ArtifactPhysicalService,
+  allowsWorkspaceSnapshotLinks,
   type ArtifactPhysical,
 } from '../artifacts/artifact-physical.service';
 import {
@@ -173,9 +174,27 @@ type FixedArtifactInput = {
   artifactId?: string;
   fingerprint?: string;
   sourceServerId?: string;
+  replicas?: { id: string; fingerprint: string; sourceServerId?: string }[];
   buildNodeId?: string;
   imageName?: string;
 };
+
+function replicaContent(row: Selectable<ArtifactsTable>) {
+  const physical = row.physical_json && (JSON.parse(row.physical_json) as ArtifactPhysical);
+  if (!physical || physical.kind !== row.artifact_kind) return undefined;
+  if (physical.kind === 'DOCKER_IMAGE')
+    return physical.imageId && physical.platform && physical.imageReference
+      ? JSON.stringify([
+          physical.kind,
+          physical.imageId,
+          physical.platform,
+          physical.imageReference,
+        ])
+      : undefined;
+  return physical.sha256 && physical.sizeBytes !== undefined
+    ? JSON.stringify([physical.kind, physical.sha256, physical.sizeBytes, physical.fileName])
+    : undefined;
+}
 
 type FlowImageOutput = NonNullable<SimplifiedFinish['images']>[number] & {
   push?: { registryId: string; registryUrl: string; repository?: string };
@@ -568,16 +587,6 @@ export class SimplifiedFlowRunService {
         return definition;
       }),
     );
-    const artifactInputs =
-      start.start?.artifacts &&
-      (await this.planArtifactInputs(
-        projectId,
-        release?.serviceId,
-        start.start.artifacts,
-        imageOutputs,
-        overrides,
-        trigger,
-      ));
     const event = graphCheckoutEvent(trigger);
     const fixedSources = await Promise.all(
       (workspaceSource ? [] : sources).map(async (entry) => {
@@ -654,6 +663,17 @@ export class SimplifiedFlowRunService {
         error instanceof Error ? error.message : '无法解析执行服务器',
       );
     }
+    const artifactInputs =
+      start.start?.artifacts &&
+      (await this.planArtifactInputs(
+        projectId,
+        release?.serviceId,
+        start.start.artifacts,
+        imageOutputs,
+        overrides,
+        trigger,
+        placement.target,
+      ));
     const inspectFile = async (sourceId: string, rawPath: string, field: string) => {
       let source: Pick<FlowCheckout['source'], 'repositoryId' | 'commitSha'> | undefined =
         fixedSources.find(({ id }) => id === sourceId)?.source;
@@ -814,6 +834,7 @@ export class SimplifiedFlowRunService {
     images: FlowImageOutput[],
     parameters: Record<string, unknown>,
     trigger: Record<string, unknown> | undefined,
+    target: SshTarget,
   ) {
     const db = this.database.db;
     const bindings: FixedArtifactInput[] = [];
@@ -821,13 +842,16 @@ export class SimplifiedFlowRunService {
     for (const [index, entry] of inputs.entries()) {
       const { key, artifactDefinitionId, source = 'CURRENT' } = entry;
       const parameterId = simplifiedArtifactParameterKey(entry);
-      const issue = (message: string) =>
-        new ExecutionPlanIssueError({
-          code: 'ARTIFACT',
-          fieldId: `start.artifacts.${index}`,
-          parameterId,
-          message,
-        });
+      const issue = (message: string, status = 400) =>
+        new ExecutionPlanIssueError(
+          {
+            code: 'ARTIFACT',
+            fieldId: `start.artifacts.${index}`,
+            parameterId,
+            message,
+          },
+          status,
+        );
       const definition = await (serviceId
         ? assertArtifactDefinitionService(db, projectId, artifactDefinitionId, serviceId)
         : requireArtifactDefinition(db, projectId, artifactDefinitionId));
@@ -885,7 +909,7 @@ export class SimplifiedFlowRunService {
           .executeTakeFirst())
       )
         throw issue('上游执行不存在或尚未成功');
-      const rows = await db
+      const candidates = db
         .selectFrom('artifacts')
         .selectAll()
         .where('project_id', '=', projectId)
@@ -895,31 +919,83 @@ export class SimplifiedFlowRunService {
         .where('pruned_at', 'is', null)
         .where('temporary_root_id', 'is', null)
         .where('archive_deleted_at', 'is', null)
-        .$if(source === 'UPSTREAM', (query) => query.where('graph_run_id', '=', upstream as string))
-        .$if(source !== 'UPSTREAM', (query) => query.where('id', '=', versionId as string))
-        .limit(2)
-        .execute();
-      const row = rows[0];
-      if (rows.length !== 1 || !row?.physical_json) throw issue('未找到唯一可验证的产物版本');
+        .orderBy('id');
+      let rows =
+        source === 'UPSTREAM'
+          ? await candidates.where('graph_run_id', '=', upstream as string).execute()
+          : await candidates
+              .where((eb) =>
+                eb.or([
+                  eb('id', '=', versionId as string),
+                  eb('logical_artifact_id', '=', versionId as string),
+                ]),
+              )
+              .execute();
+      const row = rows.find(({ id }) => id === versionId) ?? rows[0];
+      if (!row?.physical_json || new Set(rows.map((r) => r.logical_artifact_id ?? r.id)).size !== 1)
+        throw issue('未找到唯一可验证的产物版本');
+      if (source !== 'UPSTREAM' && row.logical_artifact_id && row.id === versionId)
+        rows = await candidates
+          .where('logical_artifact_id', '=', row.logical_artifact_id)
+          .execute();
+      const identity = replicaContent(row);
+      const copies = rows.filter(
+        (r) => r.id !== row.id && identity && replicaContent(r) === identity,
+      );
+      if ((source === 'UPSTREAM' || row.id !== versionId) && copies.length !== rows.length - 1)
+        throw issue('同一产物版本的实例内容不同，请明确选择实例');
+      try {
+        await this.availableInput([row, ...copies], target, definition.name);
+      } catch (err) {
+        if (!(err instanceof ConflictException)) throw err;
+        throw issue(err.message, 409);
+      }
       bindings.push({
         ...base,
         artifactId: row.id,
         fingerprint: deploymentFingerprint(row),
         sourceServerId: row.server_id ?? undefined,
+        ...(copies.length > 0 && {
+          replicas: copies.map((r) => ({
+            id: r.id,
+            fingerprint: deploymentFingerprint(r),
+            sourceServerId: r.server_id ?? undefined,
+          })),
+        }),
       });
     }
     return bindings;
   }
 
-  private async artifactInputRow(
+  private async availableInput(
+    rows: Selectable<ArtifactsTable>[],
+    target: SshTarget,
+    name: string,
+  ) {
+    const reasons = new Set<string>();
+    for (const row of rows) {
+      const check = await this.artifacts.checkFlowInput(row, target);
+      if (check.status === 'AVAILABLE') return row;
+      reasons.add(check.reason ?? check.status);
+    }
+    throw new ConflictException(
+      `产物「${name}」没有可用的已确认实例：${[...reasons].join('；') || '登记已变化'}`,
+    );
+  }
+
+  private async artifactInputRows(
     db: Kysely<Database>,
     projectId: string,
     input: FixedArtifactInput,
   ) {
-    const row = await db
+    const pins = new Map([
+      [input.artifactId!, input.fingerprint!],
+      ...(input.replicas ?? []).map((r) => [r.id, r.fingerprint] as const),
+    ]);
+    const rows = await db
       .selectFrom('artifacts')
       .selectAll()
-      .where('id', '=', input.artifactId!)
+      .where('id', 'in', [...pins.keys()])
       .where('project_id', '=', projectId)
       .where('artifact_definition_id', '=', input.artifactDefinitionId)
       .where('artifact_kind', '=', input.kind)
@@ -927,10 +1003,15 @@ export class SimplifiedFlowRunService {
       .where('pruned_at', 'is', null)
       .where('temporary_root_id', 'is', null)
       .where('archive_deleted_at', 'is', null)
-      .executeTakeFirst();
-    if (!row?.physical_json || deploymentFingerprint(row) !== input.fingerprint)
+      .execute();
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const confirmed = [...pins].flatMap(([id, fingerprint]) => {
+      const row = byId.get(id);
+      return row?.physical_json && deploymentFingerprint(row) === fingerprint ? [row] : [];
+    });
+    if (!confirmed.length)
       throw new ConflictException(`产物输入 ${input.key} 已变化，请重新选择产物版本`);
-    return row;
+    return confirmed;
   }
 
   private async artifactEnvironment(
@@ -962,11 +1043,16 @@ export class SimplifiedFlowRunService {
       }
       if (!input.artifactId || !input.fingerprint)
         throw new ConflictException(`产物输入 ${input.key} 缺少已确认的版本`);
-      const row = await this.artifactInputRow(this.database.db, projectId, input);
-      const physical = JSON.parse(row.physical_json!) as ArtifactPhysical;
+      const rows = await this.artifactInputRows(this.database.db, projectId, input);
+      const physical = JSON.parse(rows[0]!.physical_json!) as ArtifactPhysical;
       if (physical.kind !== input.kind) throw new ConflictException('产物实体类型已变化');
       if (physical.kind === 'DOCKER_IMAGE') {
-        const image = await this.physical.materializeFlowImage(physical, target, context.signal);
+        const row = await this.availableInput(rows, target, input.name);
+        const image = await this.physical.materializeFlowImage(
+          JSON.parse(row.physical_json!),
+          target,
+          context.signal,
+        );
         insert(image.reference);
         const route = {
           SAME_SERVER: '同服务器',
@@ -993,10 +1079,21 @@ export class SimplifiedFlowRunService {
               label: variable,
               fingerprint: input.fingerprint,
               fileName: physical.kind === 'FILE' ? (physical.fileName ?? 'artifact') : undefined,
+              sha256: physical.sha256,
+              sizeBytes: physical.sizeBytes,
+              allowsLinks: allowsWorkspaceSnapshotLinks(physical),
             },
             context,
-            (archive) =>
-              this.physical.stageRemotePathArchive(physical, target, archive, '.', context.signal),
+            async (archive) => {
+              const row = await this.availableInput(rows, target, input.name);
+              return this.physical.stageRemotePathArchive(
+                JSON.parse(row.physical_json!),
+                target,
+                archive,
+                '.',
+                context.signal,
+              );
+            },
           ),
         );
       }
@@ -1399,7 +1496,7 @@ export class SimplifiedFlowRunService {
             : entry.relativePath !== artifactRelativePath(current.kind, current.relative_path)))
       )
         throw new ConflictException(`产物输入 ${entry.key} 的定义已变更，请重新预览`);
-      if (entry.artifactId) await this.artifactInputRow(tx, projectId, entry);
+      if (entry.artifactId) await this.artifactInputRows(tx, projectId, entry);
     }
     for (const { push } of plan.imageOutputs ?? []) {
       if (

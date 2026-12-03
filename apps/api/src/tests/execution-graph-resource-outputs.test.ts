@@ -156,7 +156,11 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
     ).body.data.publishedVersion;
     const worker = app.get(TaskWorkerService);
     const flow = graphPath + '/flows/start';
-    const launch = async (runVersion = version, parameters?: Record<string, string>) => {
+    const launch = async (
+      runVersion = version,
+      parameters?: Record<string, string>,
+      afterEnqueue?: () => void,
+    ) => {
       const args = { version: runVersion, ...(parameters && { inputs: { parameters } }) };
       const preview = (
         await api
@@ -174,6 +178,7 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
           })
           .expect(201)
       ).body.data;
+      afterEnqueue?.();
       for (let attempt = 0; attempt < 15; attempt++) {
         await worker.tick();
         const current = (await api.get(graphPath + '/runs/' + run.id).expect(200)).body.data;
@@ -326,9 +331,21 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
     assert.equal(catalog.length, 1);
     assert.equal(catalog[0].workspaceReusable, true);
 
-    workspace.stageArtifactInput = async (_workspace, _target, input) => {
+    const missing = new Set<string>();
+    const transferred: string[] = [];
+    physical.verify = async (p) =>
+      missing.has(p.path!)
+        ? { status: 'MISSING', reason: '测试实物已删除' }
+        : { status: 'AVAILABLE' };
+    physical.stageRemotePathArchive = async (p) => {
+      assert.ok(!missing.has(p.path!));
+      transferred.push(p.path!);
+      return { mode: 'LOCAL', checksum: 'a'.repeat(64), sizeBytes: 42 };
+    };
+    workspace.stageArtifactInput = async (_workspace, _target, input, _context, transfer) => {
       assert.match(input.key, /^A_[A-F0-9]{32}$/);
       assert.equal(input.label, generatedVariable);
+      await transfer('/tmp/test-input.tar.gz');
       return stagedPath;
     };
     const versionId = catalog[0].id;
@@ -355,6 +372,82 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
       legacy.simplified.artifactInputs[0].legacyEnvironmentVariable,
       'VEYOPS_ARTIFACT_PACKAGE',
     );
+
+    usingHistorical = 'CURRENT_NAME';
+    const db = app.get(DatabaseService).db;
+    const original = await db
+      .selectFrom('artifacts')
+      .selectAll()
+      .where('id', '=', versionId)
+      .executeTakeFirstOrThrow();
+    const origin = JSON.parse(original.physical_json!);
+    const replay = await publishPolicy('ALWAYS_CLEAN', [], [input]);
+    const replayRequest = { version: replay, inputs: { parameters: { [parameterId]: versionId } } };
+    const firstPreview = (
+      await api
+        .post(flow + '/preview')
+        .send(replayRequest)
+        .expect(201)
+    ).body.data;
+    const runCount = () =>
+      db
+        .selectFrom('execution_flow_runs')
+        .select('id')
+        .execute()
+        .then((rows) => rows.length);
+    const before = await runCount();
+    missing.add(origin.path);
+    const unavailable = await api.post(flow + '/preview').send(replayRequest);
+    assert.equal(unavailable.status, 409);
+    assert.match(JSON.stringify(unavailable.body), /测试实物已删除/);
+    await api
+      .post(flow + '/run')
+      .send({
+        ...replayRequest,
+        expectedConfigurationHash: firstPreview.configurationHash,
+        idempotencyKey: randomUUID(),
+      })
+      .expect(409);
+    assert.equal(await runCount(), before);
+    assert.equal(
+      (
+        await db
+          .selectFrom('artifacts')
+          .select('verification_status')
+          .where('id', '=', versionId)
+          .executeTakeFirstOrThrow()
+      ).verification_status,
+      'MISSING',
+    );
+
+    missing.clear();
+    const queued = await launch(replay, replayRequest.inputs.parameters, () =>
+      missing.add(origin.path),
+    );
+    assert.equal(queued.status, 'FAILED');
+    const failureLog = (await api.get(graphPath + logs(queued.id, 'shell')).expect(200)).body.data
+      .content;
+    assert.doesNotMatch(failureLog, /自动采集的脚本日志/);
+    const copyId = randomUUID();
+    const copy = { ...origin, path: origin.path + '-replica' };
+    const replica = {
+      ...original,
+      id: copyId,
+      physical_json: JSON.stringify(copy),
+      storage_key: original.storage_key + '-replica',
+      physical_key: null,
+    };
+    await db.insertInto('artifacts').values(replica).execute();
+    assert.ok(original.logical_artifact_id);
+    const restored = await launch(replay, replayRequest.inputs.parameters);
+    assert.equal(restored.status, 'SUCCESS');
+    assert.equal(transferred.at(-1), copy.path);
+    await db
+      .updateTable('artifacts')
+      .set({ physical_json: JSON.stringify({ ...copy, sha256: 'b'.repeat(64) }) })
+      .where('id', '=', copyId)
+      .execute();
+    assert.equal((await api.post(flow + '/preview').send(replayRequest)).status, 409);
 
     const { revision, draft: current } = (await api.get(graphPath).expect(200)).body.data;
     current.canvas.nodes[0].start.release.serviceId = foreignServiceId;

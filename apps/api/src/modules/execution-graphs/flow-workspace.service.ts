@@ -594,7 +594,15 @@ export class FlowWorkspaceService {
   async stageArtifactInput(
     workspace: FlowWorkspace,
     target: SshTarget,
-    input: { key: string; label?: string; fingerprint: string; fileName?: string },
+    input: {
+      key: string;
+      label?: string;
+      fingerprint: string;
+      fileName?: string;
+      sha256?: string;
+      sizeBytes?: number;
+      allowsLinks?: boolean;
+    },
     context: TaskExecutionContext,
     transfer: (archive: string) => Promise<{
       checksum: string;
@@ -606,6 +614,9 @@ export class FlowWorkspaceService {
     if (
       !/^[A-Z][A-Z0-9_]{0,63}$/.test(key) ||
       !/^[a-f0-9]{64}$/.test(fingerprint) ||
+      !/^[a-f0-9]{64}$/.test(input.sha256 ?? '') ||
+      !Number.isSafeInteger(input.sizeBytes) ||
+      input.sizeBytes! < 0 ||
       (fileName !== undefined &&
         (!fileName ||
           ['.', '..'].includes(fileName) ||
@@ -619,26 +630,33 @@ export class FlowWorkspaceService {
     const archive = staging + '/artifact.tar.gz';
     const payloadSuffix = '/payload' + (fileName ? '/' + fileName : '');
     const payload = slot + payloadSuffix;
+    const checkPayload = (path: string) =>
+      `[[ "$(artifact_digest ${fileName ? 'FILE' : 'DIRECTORY'} ${q(path)} ${input.allowsLinks ? 'yes' : 'no'})" == ${q(input.sha256 + ':' + input.sizeBytes)} ]] || { echo '产物缓存内容与登记的摘要不符' >&2; exit 1; }`;
     const validateSlot = [
       `test "$(realpath -e -- ${q(slot)})" = ${q(slot)}`,
       `test -f ${q(slot + '/receipt')} && test ! -L ${q(slot + '/receipt')} || exit 1`,
       `test "$(cat -- ${q(slot + '/receipt')})" = ${q(fingerprint)}`,
       `test "$(realpath -e -- ${q(payload)})" = ${q(payload)}`,
       `test ${fileName ? '-f' : '-d'} ${q(payload)}`,
+      checkPayload(payload),
     ].join('\n');
     const ready = await this.requireRemote(
       workspace,
       target,
-      [
-        'umask 077',
-        `if test -e ${q(slot)} || test -L ${q(slot)}; then`,
-        validateSlot,
-        "  printf 'ready\\n'",
-        'else',
-        `  mkdir -- ${q(staging)}`,
-        'fi',
-      ].join('\n'),
-      { timeout: 30, signal: context.signal, captureStdout: true },
+      'bash -euo pipefail -c ' +
+        q(
+          [
+            'umask 077',
+            linuxArtifactDigest,
+            `if test -e ${q(slot)} || test -L ${q(slot)}; then`,
+            validateSlot,
+            "  printf 'ready\\n'",
+            'else',
+            `  mkdir -- ${q(staging)}`,
+            'fi',
+          ].join('\n'),
+        ),
+      { timeout: 300, signal: context.signal, captureStdout: true },
     );
     if (ready.stdout?.trim() === 'ready') return payload;
     try {
@@ -652,6 +670,7 @@ export class FlowWorkspaceService {
         `tar -xzf ${q(archive)} --no-same-owner --no-same-permissions -C ${q(staging + '/payload')}`,
         `test "$(realpath -e -- ${q(staging + payloadSuffix)})" = ${q(staging + payloadSuffix)}`,
         `test ${fileName ? '-f' : '-d'} ${q(staging + payloadSuffix)}`,
+        checkPayload(staging + payloadSuffix),
         `rm -- ${q(archive)}`,
         `printf '%s\\n' ${q(fingerprint)} > ${q(staging + '/receipt')}`,
         `mv -T -- ${q(staging)} ${q(slot)}`,
