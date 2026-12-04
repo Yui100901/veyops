@@ -282,20 +282,20 @@ export async function registryImagePage(
   }
 }
 
-export async function checkRegistryManifest(
+async function registryManifestDigest(
   address: string,
   repository: string,
-  digest: string,
+  reference: string,
   credentials?: RegistryCredentials,
   cancellation?: AbortSignal,
-): Promise<'AVAILABLE' | 'MISSING' | 'CHANGED' | 'UNVERIFIABLE'> {
+): Promise<`sha256:${string}` | 'MISSING' | 'UNVERIFIABLE'> {
   if (
     !/^[a-z0-9]+(?:[._-]+[a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-]+[a-z0-9]+)*)*$/.test(repository) ||
-    !/^sha256:[a-f0-9]{64}$/.test(digest)
+    !/^(?:sha256:[a-f0-9]{64}|[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})$/.test(reference)
   )
     return 'UNVERIFIABLE';
   const host = hubAliases.has(address) ? 'registry-1.docker.io' : registryAddress(address);
-  const endpoint = new URL('https://' + host + '/v2/' + repository + '/manifests/' + digest);
+  const endpoint = new URL('https://' + host + '/v2/' + repository + '/manifests/' + reference);
   const timeout = AbortSignal.timeout(15_000);
   const signal = cancellation ? AbortSignal.any([cancellation, timeout]) : timeout;
   const basic = credentials
@@ -360,11 +360,56 @@ export async function checkRegistryManifest(
         if (size > 4 * 1024 * 1024) return 'UNVERIFIABLE';
         hash.update(value);
       }
-      return 'sha256:' + hash.digest('hex') === digest ? 'AVAILABLE' : 'CHANGED';
+      return `sha256:${hash.digest('hex')}`;
     } finally {
       await reader.cancel().catch(() => undefined);
     }
   } catch {
     return 'UNVERIFIABLE';
   }
+}
+
+export async function checkRegistryManifest(
+  address: string,
+  repository: string,
+  digest: string,
+  credentials?: RegistryCredentials,
+  cancellation?: AbortSignal,
+): Promise<'AVAILABLE' | 'MISSING' | 'CHANGED' | 'UNVERIFIABLE'> {
+  if (!/^sha256:[a-f0-9]{64}$/.test(digest)) return 'UNVERIFIABLE';
+  const observed = await registryManifestDigest(
+    address,
+    repository,
+    digest,
+    credentials,
+    cancellation,
+  );
+  if (observed === 'MISSING' || observed === 'UNVERIFIABLE') return observed;
+  return observed === digest ? 'AVAILABLE' : 'CHANGED';
+}
+
+export async function registryTagDigests(
+  address: string,
+  repository: string,
+  tags: string[],
+  credentials?: RegistryCredentials,
+) {
+  const digests = new Map<string, string | null>(tags.map((tag) => [tag, null]));
+  const pending = digests.keys();
+  const deadline = AbortSignal.timeout(10_000);
+  async function inspect() {
+    for (const tag of pending) {
+      if (deadline.aborted) return;
+      const observed = await registryManifestDigest(
+        address,
+        repository,
+        tag,
+        credentials,
+        deadline,
+      );
+      if (observed !== 'MISSING' && observed !== 'UNVERIFIABLE') digests.set(tag, observed);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(4, digests.size) }, inspect));
+  return Object.fromEntries(digests);
 }

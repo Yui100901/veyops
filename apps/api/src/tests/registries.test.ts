@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { test, type TestContext } from 'node:test';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -264,7 +264,7 @@ test('Registry edits require explicit credential selection on address changes an
   }
 });
 
-async function checkRegistryRemoval(connectionString?: string) {
+async function checkRegistryRemoval(t: TestContext, connectionString?: string) {
   const directory = await mkdtemp(join(tmpdir(), 'veyops-registry-removal-'));
   const initialPassword = 'registry-removal-initial-password';
   const password = 'registry-removal-second-password';
@@ -385,6 +385,14 @@ async function checkRegistryRemoval(connectionString?: string) {
       .expect(200);
     await api.delete(base + '/registries/' + historical.id).expect(409);
     const image = randomUUID();
+    const manifest = JSON.stringify({ schemaVersion: 2, layers: [] });
+    const digest = 'sha256:' + createHash('sha256').update(manifest).digest('hex');
+    const ref = artifactRegistry.registryUrl + '/fixture/image@' + digest;
+    const imageDefinition = await post(projectPath + '/artifact-definitions', {
+      name: '站点镜像',
+      slug: 'fixture/image',
+      kind: 'DOCKER_IMAGE',
+    });
     await database
       .insertInto('artifacts')
       .values({
@@ -393,12 +401,92 @@ async function checkRegistryRemoval(connectionString?: string) {
         service_id: service.id,
         artifact_type: 'DOCKER_IMAGE',
         storage_type: 'REGISTRY_IMAGE',
-        storage_key: 'fixture/image:tag',
+        storage_key: ref,
+        artifact_definition_id: imageDefinition.id,
         registry_id: artifactRegistry.id,
         created_at: Date.now(),
       })
       .execute();
     await api.delete(base + '/registries/' + artifactRegistry.id).expect(409);
+    await t.test(
+      'catalogue links stay scoped to repository and live tags match manifest bytes',
+      async (t) => {
+        const secondVersion = randomUUID();
+        const second = {
+          id: secondVersion,
+          project_id: project.id,
+          service_id: service.id,
+          artifact_type: 'DOCKER_IMAGE' as const,
+          storage_type: 'REMOTE_IMAGE' as const,
+          storage_key: 'fixture/image:build',
+          artifact_definition_id: imageDefinition.id,
+          registry_id: artifactRegistry.id,
+          physical_json: JSON.stringify({
+            publishedImage: { reference: ref, registryId: artifactRegistry.id },
+          }),
+          created_at: Date.now(),
+        };
+        await database
+          .insertInto('artifacts')
+          .values([
+            second,
+            {
+              ...second,
+              id: randomUUID(),
+              registry_id: historical.id,
+              image_repository: artifactRegistry.registryUrl + '/fixture/image',
+            },
+            { ...second, id: randomUUID(), pruned_at: Date.now() },
+          ])
+          .execute();
+        const manifests: string[] = [];
+        let moved = false;
+        t.mock.method(globalThis, 'fetch', async (url: URL) => {
+          if (url.pathname.endsWith('/_catalog'))
+            return Response.json({ repositories: ['fixture/image', 'fixture/image-other'] });
+          if (url.pathname.endsWith('/tags/list'))
+            return Response.json({ tags: ['latest', 'alias', 'unknown', 'private'] });
+          manifests.push(url.pathname);
+          if (url.pathname.endsWith('/private')) return new Response(null, { status: 403 });
+          const matches =
+            url.pathname.endsWith('/alias') || (url.pathname.endsWith('/latest') && !moved);
+          return new Response(matches ? manifest : '{"schemaVersion":2}', {
+            headers: { 'Docker-Content-Digest': digest },
+          });
+        });
+        const inventoryPath = base + '/images/registries/' + artifactRegistry.id;
+        const catalog = (await api.get(inventoryPath).expect(200)).body.data;
+        const linked = catalog.repositoryArtifacts['fixture/image'];
+        assert.deepEqual(
+          new Set(linked.map((v: { artifactId: string }) => v.artifactId)),
+          new Set([image, secondVersion]),
+        );
+        assert.equal(linked.length, 2);
+        for (const version of linked) {
+          assert.equal(version.projectName, project.name);
+          assert.equal(version.definitionId, imageDefinition.id);
+          assert.equal(version.digest, digest);
+        }
+        assert.deepEqual(catalog.repositoryArtifacts['fixture/image-other'], []);
+        const readTags = async (repository: string) =>
+          (
+            await api
+              .get(inventoryPath + '/tags')
+              .query({ repository })
+              .expect(200)
+          ).body.data;
+        assert.deepEqual((await readTags('fixture/image-other')).tagDigests, {});
+        assert.equal(manifests.length, 0);
+        const page = await readTags('fixture/image');
+        assert.equal(page.tagDigests.alias, digest);
+        assert.equal(page.tagDigests.latest, digest);
+        assert.notEqual(page.tagDigests.unknown, digest);
+        assert.equal(page.tagDigests.private, null);
+        assert.deepEqual(page.artifacts, linked);
+        moved = true;
+        assert.equal((await readTags('fixture/image')).tagDigests.latest, page.tagDigests.unknown);
+      },
+    );
     assert.equal(
       (
         await database
@@ -470,11 +558,11 @@ async function checkRegistryRemoval(connectionString?: string) {
   }
 }
 
-test('SQLite Registry removal enforces authorization and protects history and concurrent references', () =>
-  checkRegistryRemoval());
+test('SQLite Registry removal enforces authorization and protects history and concurrent references', (t) =>
+  checkRegistryRemoval(t));
 
 test(
   'PostgreSQL Registry removal enforces authorization and protects history and concurrent references',
   { skip: !postgresTestUrl && 'VEYOPS_TEST_POSTGRES_URL is unset' },
-  () => withIsolatedPostgres(postgresTestUrl!, (url) => checkRegistryRemoval(url)),
+  (t) => withIsolatedPostgres(postgresTestUrl!, (url) => checkRegistryRemoval(t, url)),
 );

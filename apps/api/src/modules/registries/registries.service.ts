@@ -22,7 +22,12 @@ import { AuditService } from '../audit/audit.service';
 import { Roles } from '../auth/auth.decorators';
 import type { AuthRequest } from '../auth/auth.guard';
 import { CredentialsService } from '../credentials/credentials.service';
-import { checkRegistryConnection, registryAddress, registryImagePage } from './registry-connection';
+import {
+  checkRegistryConnection,
+  registryAddress,
+  registryImagePage,
+  registryTagDigests,
+} from './registry-connection';
 import { lockProjectGraph } from '../projects/project-guards';
 import { cacheRegistryPage } from './registry-browse-cache';
 import { assertProjectResourceRemovable } from '../projects/project-resource-protection';
@@ -48,6 +53,16 @@ function present(registry: Selectable<RegistriesTable>) {
     createdAt: registry.created_at,
   };
 }
+
+type RegistryArtifact = {
+  artifactId: string;
+  projectId: string;
+  projectName: string;
+  definitionId: string | null;
+  name: string;
+  reference: string;
+  digest: string;
+};
 
 export async function lockRegistry(tx: Transaction<Database>, id: string) {
   // Pipeline versions store Registry references in JSON, so their writers take the same row lock.
@@ -227,12 +242,17 @@ export class RegistriesService {
   async imagePage(id: string, repository?: string, after?: string) {
     const row = await this.row(id);
     const registry = present(row);
-    const page = await registryImagePage(
-      registry.registryUrl,
-      await this.registryLogin(registry),
-      repository,
-      after,
+    const login = await this.registryLogin(registry);
+    const page = await registryImagePage(registry.registryUrl, login, repository, after);
+    const artifactsByRepo = await this.artifactsForRepositories(
+      registry,
+      repository === undefined ? page.entries : [repository],
     );
+    const artifacts = repository === undefined ? [] : artifactsByRepo[repository];
+    const tagDigests =
+      repository && artifacts.length
+        ? await registryTagDigests(registry.registryUrl, repository, page.entries, login)
+        : {};
     await this.database.db.transaction().execute(async (tx) => {
       const valid = await tx
         .updateTable('registries')
@@ -245,8 +265,31 @@ export class RegistriesService {
       await cacheRegistryPage(tx, id, repository, after, page);
     });
     if (repository === undefined)
-      return { registryId: id, repositories: page.entries, next: page.next };
-    const fullName = registry.registryUrl + '/' + repository;
+      return {
+        registryId: id,
+        repositories: page.entries,
+        next: page.next,
+        repositoryArtifacts: artifactsByRepo,
+      };
+    return {
+      registryId: id,
+      repository,
+      tags: page.entries,
+      next: page.next,
+      artifacts,
+      tagDigests,
+    };
+  }
+  private async artifactsForRepositories(
+    registry: ReturnType<typeof present>,
+    repositories: string[],
+  ): Promise<Record<string, RegistryArtifact[]>> {
+    const byRepository = new Map(
+      repositories.map((repository) => [repository, new Map<string, RegistryArtifact>()]),
+    );
+    if (!byRepository.size) return {};
+    const prefix = registry.registryUrl + '/';
+    const fullNames = Array.from(byRepository.keys(), (name) => prefix + name);
     const rows = await this.database.db
       .selectFrom('artifacts as a')
       .innerJoin('projects as p', 'p.id', 'a.project_id')
@@ -256,11 +299,18 @@ export class RegistriesService {
       .where('a.lifecycle_state', '=', 'ACTIVE')
       .where('a.pruned_at', 'is', null)
       .where('a.temporary_root_id', 'is', null)
-      .where((eb) => eb.or([eb('a.registry_id', '=', id), eb('a.image_repository', '=', fullName)]))
+      .where((eb) =>
+        eb.or([
+          eb('a.registry_id', '=', registry.id),
+          eb.and([eb('a.registry_id', 'is', null), eb('a.image_repository', 'in', fullNames)]),
+        ]),
+      )
       .select([
         'a.id',
         'a.logical_artifact_id',
         'a.project_id',
+        'p.name as projectName',
+        'a.artifact_definition_id',
         'd.name',
         'a.artifact_name',
         'a.storage_type',
@@ -269,33 +319,31 @@ export class RegistriesService {
       ])
       .orderBy('a.created_at', 'desc')
       .execute();
-    const artifacts = new Map<
-      string,
-      { artifactId: string; projectId: string; name: string; reference: string; digest: string }
-    >();
     for (const row of rows) {
       const published = row.physical_json && JSON.parse(row.physical_json)?.publishedImage;
       const reference: unknown =
         row.storage_type === 'REGISTRY_IMAGE' ? row.storage_key : published?.reference;
-      if (typeof reference !== 'string' || !reference.startsWith(fullName + '@')) continue;
-      const digest = reference.slice(fullName.length + 1);
-      if (!/^sha256:[a-f0-9]{64}$/.test(digest)) continue;
+      if (typeof reference !== 'string' || !reference.startsWith(prefix)) continue;
+      const separator = reference.lastIndexOf('@');
+      if (separator < prefix.length) continue;
+      const artifacts = byRepository.get(reference.slice(prefix.length, separator));
+      const digest = reference.slice(separator + 1);
+      if (!artifacts || !/^sha256:[a-f0-9]{64}$/.test(digest)) continue;
       const artifactId = row.logical_artifact_id ?? row.id;
+      if (artifacts.has(artifactId)) continue;
       artifacts.set(artifactId, {
         artifactId,
         projectId: row.project_id,
+        projectName: row.projectName,
+        definitionId: row.artifact_definition_id,
         name: row.name ?? row.artifact_name ?? artifactId,
         reference,
         digest,
       });
     }
-    return {
-      registryId: id,
-      repository,
-      tags: page.entries,
-      next: page.next,
-      artifacts: [...artifacts.values()],
-    };
+    return Object.fromEntries(
+      Array.from(byRepository, ([name, versions]) => [name, [...versions.values()]]),
+    );
   }
   async test(id: string, userId: string) {
     const registry = await this.get(id);
