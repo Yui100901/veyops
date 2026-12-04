@@ -1170,7 +1170,12 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
     signal: AbortSignal,
     use: (archive: string, receipt: ArchiveReceipt, platform: string) => Promise<T>,
   ) {
-    const physical = await this.describeImage({ target: source, reference, owner: 'EXTERNAL', signal });
+    const physical = await this.describeImage({
+      target: source,
+      reference,
+      owner: 'EXTERNAL',
+      signal,
+    });
     if (!isRegisteredFlowImage(physical) || physical.imageId !== expectedId)
       throw new ConflictException('来源镜像身份已变化，请刷新清单');
     return this.withImageStage(source, signal, async (directory) => {

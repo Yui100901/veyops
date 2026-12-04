@@ -769,6 +769,12 @@ export interface PipelineTriggerHistoryTable {
 }
 
 export interface Database {
+  server_image_inventories: {
+    server_id: string;
+    endpoint: string;
+    observed_at: number;
+    images_json: string;
+  };
   execution_graph_triggers: {
     id: string;
     project_id: string;

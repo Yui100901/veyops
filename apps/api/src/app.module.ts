@@ -26,6 +26,7 @@ import { AiModule } from './modules/ai/ai.module';
 import { InitialConfigurationModule } from './core/initial-configuration';
 import { PortalModule } from './modules/portal/portal.module';
 import { ResourceSearchModule } from './modules/search/resource-search.module';
+import { ImagesModule } from './modules/images/images.module';
 import { OperationSchedulesModule } from './modules/operation-schedules/operation-schedules.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { MonitoringModule } from './modules/monitoring/monitoring.module';
@@ -44,6 +45,7 @@ import { SourceReviewModule } from './modules/deployments/source-review.service'
     EnvironmentSetsModule,
     PortalModule,
     ResourceSearchModule,
+    ImagesModule,
     DeploymentTargetsModule,
     ServiceConfigsModule,
     ComposeTemplatesModule,

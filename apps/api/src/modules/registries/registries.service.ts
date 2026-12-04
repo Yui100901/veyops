@@ -22,7 +22,7 @@ import { AuditService } from '../audit/audit.service';
 import { Roles } from '../auth/auth.decorators';
 import type { AuthRequest } from '../auth/auth.guard';
 import { CredentialsService } from '../credentials/credentials.service';
-import { checkRegistryConnection, registryAddress } from './registry-connection';
+import { checkRegistryConnection, registryAddress, registryImagePage } from './registry-connection';
 import { lockProjectGraph } from '../projects/project-guards';
 import { assertProjectResourceRemovable } from '../projects/project-resource-protection';
 
@@ -184,8 +184,7 @@ export class RegistriesService {
     await this.audit.record(userId, 'registry.delete', 'registry', id);
     return { success: true };
   }
-  async test(id: string, userId: string) {
-    const registry = await this.get(id);
+  private async registryLogin(registry: Awaited<ReturnType<RegistriesService['get']>>) {
     let login: { username: string; password: string } | undefined;
     if (registry.credentialId) {
       await this.assertCredential(registry.credentialId);
@@ -205,7 +204,75 @@ export class RegistriesService {
         );
       }
     }
-    const result = await checkRegistryConnection(registryAddress(registry.registryUrl), login);
+    return login;
+  }
+  async imagePage(id: string, repository?: string, after?: string) {
+    const registry = await this.get(id);
+    const page = await registryImagePage(
+      registry.registryUrl,
+      await this.registryLogin(registry),
+      repository,
+      after,
+    );
+    if (repository === undefined)
+      return { registryId: id, repositories: page.entries, next: page.next };
+    const fullName = registry.registryUrl + '/' + repository;
+    const rows = await this.database.db
+      .selectFrom('artifacts as a')
+      .innerJoin('projects as p', 'p.id', 'a.project_id')
+      .leftJoin('project_artifact_definitions as d', 'd.id', 'a.artifact_definition_id')
+      .where('p.deleted_at', 'is', null)
+      .where('a.artifact_type', '=', 'DOCKER_IMAGE')
+      .where('a.lifecycle_state', '=', 'ACTIVE')
+      .where('a.pruned_at', 'is', null)
+      .where('a.temporary_root_id', 'is', null)
+      .where((eb) => eb.or([eb('a.registry_id', '=', id), eb('a.image_repository', '=', fullName)]))
+      .select([
+        'a.id',
+        'a.logical_artifact_id',
+        'a.project_id',
+        'd.name',
+        'a.artifact_name',
+        'a.storage_type',
+        'a.storage_key',
+        'a.physical_json',
+      ])
+      .orderBy('a.created_at', 'desc')
+      .execute();
+    const artifacts = new Map<
+      string,
+      { artifactId: string; projectId: string; name: string; reference: string; digest: string }
+    >();
+    for (const row of rows) {
+      const published = row.physical_json && JSON.parse(row.physical_json)?.publishedImage;
+      const reference: unknown =
+        row.storage_type === 'REGISTRY_IMAGE' ? row.storage_key : published?.reference;
+      if (typeof reference !== 'string' || !reference.startsWith(fullName + '@')) continue;
+      const digest = reference.slice(fullName.length + 1);
+      if (!/^sha256:[a-f0-9]{64}$/.test(digest)) continue;
+      const artifactId = row.logical_artifact_id ?? row.id;
+      artifacts.set(artifactId, {
+        artifactId,
+        projectId: row.project_id,
+        name: row.name ?? row.artifact_name ?? artifactId,
+        reference,
+        digest,
+      });
+    }
+    return {
+      registryId: id,
+      repository,
+      tags: page.entries,
+      next: page.next,
+      artifacts: [...artifacts.values()],
+    };
+  }
+  async test(id: string, userId: string) {
+    const registry = await this.get(id);
+    const result = await checkRegistryConnection(
+      registryAddress(registry.registryUrl),
+      await this.registryLogin(registry),
+    );
     await this.audit.record(userId, 'registry.test', 'registry', id, {
       success: result.success,
       authenticated: result.authenticated,

@@ -119,3 +119,29 @@
 .image-inventory th {
   white-space: nowrap;
 }
+.image-registry-artifacts {
+  margin-block-start: 0.8rem;
+  border-block-start: 1px solid var(--border);
+  padding-block-start: 0.6rem;
+}
+.image-registry-artifacts h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+.image-registry-artifacts ul {
+  padding: 0;
+  margin: 0.35rem 0 0;
+  list-style: none;
+}
+.image-registry-artifacts li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem 0.8rem;
+  flex-wrap: wrap;
+  padding-block: 0.3rem;
+}
+.image-registry-artifacts code {
+  overflow-wrap: anywhere;
+  min-width: 0;
+  color: var(--muted);
+}

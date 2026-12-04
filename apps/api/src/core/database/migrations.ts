@@ -2583,6 +2583,22 @@ export const migrationProvider: MigrationProvider = {
           await db.schema.alterTable('ai_action_proposals').dropColumn('conversation_id').execute();
         },
       } satisfies Migration,
+      '059_server_image_inventory': {
+        async up(db) {
+          await db.schema
+            .createTable('server_image_inventories')
+            .addColumn('server_id', 'text', (c) =>
+              c.primaryKey().references('servers.id').onDelete('cascade'),
+            )
+            .addColumn('endpoint', 'text', (c) => c.notNull())
+            .addColumn('observed_at', 'bigint', (c) => c.notNull())
+            .addColumn('images_json', 'text', (c) => c.notNull())
+            .execute();
+        },
+        async down(db) {
+          await db.schema.dropTable('server_image_inventories').execute();
+        },
+      } satisfies Migration,
     };
   },
 };

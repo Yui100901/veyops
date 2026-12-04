@@ -1,3 +1,4 @@
+import { ImageInventoryService } from '../images/image-inventory.service';
 import {
   BadRequestException,
   Body,
@@ -348,6 +349,7 @@ export class ArtifactsService {
     private readonly database: DatabaseService,
     @Optional() private readonly physical?: ArtifactPhysicalService,
     @Optional() private readonly audit?: AuditService,
+    @Optional() private readonly images?: ImageInventoryService,
   ) {}
 
   async assertArchivedComposeScope(
@@ -598,6 +600,8 @@ export class ArtifactsService {
           tx,
         );
     });
+    if (artifactType === 'DOCKER_IMAGE' && artifact.serverId && this.images)
+      await this.images.afterRegistration(artifact.serverId).catch(() => undefined);
     return { ...artifact, id };
   }
   async list(

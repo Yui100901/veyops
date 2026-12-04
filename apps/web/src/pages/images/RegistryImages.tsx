@@ -4,9 +4,20 @@ import { ErrorBanner, Field, Loading, RefreshButton, Section } from '../../compo
 import type { Server, ServerGroup } from '../../models';
 import type { RegistryConnection, SubmittedImageTask } from './image-types';
 import { ImageOperationForm, ImageTaskLinks } from './ImageOperationForm';
+import { deliveryPath } from '../delivery/delivery-route';
 
 type RepositoryPage = { repositories: string[]; next?: string };
-type TagPage = { tags: string[]; next?: string };
+type TagPage = {
+  tags: string[];
+  next?: string;
+  artifacts: {
+    artifactId: string;
+    projectId: string;
+    name: string;
+    reference: string;
+    digest: string;
+  }[];
+};
 
 function usePageCursor() {
   const [pages, setPages] = useState<string[]>([]);
@@ -103,6 +114,41 @@ function RepositoryTags({
             <p className="mini-empty">没有镜像标签</p>
           )}
           <PageActions cursor={cursor} next={resource.data.next} />
+          {Boolean(resource.data.artifacts?.length) && (
+            <div className="image-registry-artifacts">
+              <h3>已登记的产物版本</h3>
+              <ul>
+                {resource.data.artifacts.map((artifact) => (
+                  <li key={artifact.artifactId}>
+                    <a
+                      className="text-link"
+                      href={
+                        '#' +
+                        deliveryPath(artifact.projectId, 'artifacts', {
+                          recordId: artifact.artifactId,
+                        })
+                      }
+                    >
+                      {artifact.name}
+                    </a>
+                    <code>{artifact.digest}</code>
+                    {toggle && (
+                      <label className="checkbox-row">
+                        <input
+                          type="checkbox"
+                          aria-label={'按摘要选择 ' + artifact.name}
+                          checked={selected.includes(artifact.reference)}
+                          disabled={!selected.includes(artifact.reference) && selected.length >= 20}
+                          onChange={() => toggle(artifact.reference)}
+                        />
+                        按摘要拉取
+                      </label>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </>
       )}
     </Section>

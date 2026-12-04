@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, BadGatewayException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 
 const authOrigins: Record<string, { origin: string; path: string }> = {
@@ -178,6 +178,102 @@ export async function checkRegistryConnection(
       false,
       signal.aborted ? '连接镜像仓库超时' : '无法建立 HTTPS 连接，请检查仓库地址、网络及 TLS 证书',
     );
+  }
+}
+
+export async function registryImagePage(
+  address: string,
+  login: RegistryCredentials | undefined,
+  repository?: string,
+  after?: string,
+) {
+  const repo =
+    /^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$/;
+  const tag = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/;
+  const valid = repository === undefined ? repo : tag;
+  if (
+    repository !== undefined &&
+    (typeof repository !== 'string' || repository.length > 255 || !repo.test(repository))
+  )
+    throw new BadRequestException('请输入有效的镜像库路径');
+  if (
+    after !== undefined &&
+    (typeof after !== 'string' || after.length > 255 || !valid.test(after))
+  )
+    throw new BadRequestException('镜像仓库分页标记无效');
+  const host = hubAliases.has(address) ? 'registry-1.docker.io' : registryAddress(address);
+  const endpoint = new URL(
+    'https://' + host + '/v2/' + (repository ? repository + '/tags/list' : '_catalog'),
+  );
+  endpoint.searchParams.set('n', '100');
+  if (after) endpoint.searchParams.set('last', after);
+  const signal = AbortSignal.timeout(15000);
+  const request = (url: URL, auth?: string) =>
+    fetch(url, { signal, redirect: 'manual', headers: auth ? { Authorization: auth } : {} });
+  try {
+    let response = await request(endpoint);
+    if (response.status === 401) {
+      const header = response.headers.get('www-authenticate') ?? '';
+      await response.body?.cancel();
+      const challenge = challengeParameters(header);
+      const basic = login
+        ? 'Basic ' + Buffer.from(login.username + ':' + login.password).toString('base64')
+        : undefined;
+      let auth: string | undefined;
+      if (challenge) {
+        const tokenUrl = tokenEndpoint(endpoint, challenge);
+        if (!tokenUrl) throw new BadGatewayException('镜像仓库认证地址不受信任');
+        tokenUrl.searchParams.set(
+          'scope',
+          repository ? 'repository:' + repository + ':pull' : 'registry:catalog:*',
+        );
+        const grant = await request(tokenUrl, basic);
+        if (grant.ok) {
+          const token = await readToken(grant);
+          if (token) auth = 'Bearer ' + token;
+        } else await grant.body?.cancel();
+      } else if (/(?:^|,)\s*Basic(?:\s|,|$)/i.test(header)) auth = basic;
+      if (!auth) throw new BadGatewayException('镜像仓库拒绝认证，请检查凭据和读取权限');
+      response = await request(endpoint, auth);
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new BadGatewayException(
+        repository
+          ? '无法读取镜像标签，请检查路径和权限'
+          : '该镜像仓库未开放目录或凭据无权列举，请直接输入镜像库路径',
+      );
+    }
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error();
+    const chunks: Buffer[] = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > 2 * 1024 * 1024) throw new BadGatewayException('镜像仓库单页响应过大');
+        chunks.push(Buffer.from(value));
+      }
+    } finally {
+      await reader.cancel().catch(() => undefined);
+    }
+    const page = JSON.parse(Buffer.concat(chunks).toString());
+    const entries: unknown =
+      repository && page.tags === null ? [] : page[repository ? 'tags' : 'repositories'];
+    if (
+      !Array.isArray(entries) ||
+      !entries.every((s) => typeof s === 'string' && s.length <= 255 && valid.test(s))
+    )
+      throw new Error();
+    const link = response.headers.get('link')?.match(/<([^>]+)>\s*;\s*rel="?next"?/i);
+    const cursor = link ? new URL(link[1]!, endpoint).searchParams.get('last') : null;
+    const next = cursor && valid.test(cursor) && cursor !== after ? cursor : undefined;
+    return { entries: entries as string[], next };
+  } catch (error) {
+    if (error instanceof BadGatewayException) throw error;
+    throw new BadGatewayException('无法读取 Registry V2 响应，请检查网络、证书和仓库服务');
   }
 }
 
