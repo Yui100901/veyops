@@ -7,6 +7,8 @@ import type { Service, ServiceAddressBinding } from '../../models';
 import { BatchTargetPicker, useBatchTargetResources } from '../operations/CompactTargetPicker';
 import { ProjectAccessLinks, projectAccessUrl } from './ProjectAccessLinks';
 import { artifactKindLabel } from '../delivery/Delivery';
+import { deliveryPath } from '../delivery/delivery-route';
+import { ResourceCreateLink } from '../../ResourceCreateLink';
 import {
   artifactDefinitionLabel,
   notifyProjectArtifactDefinitionsChanged,
@@ -398,7 +400,15 @@ export function ProjectServiceEditor({
               ))}
             </div>
           ) : (
-            <span className="field-note">可以在「产物」标签页创建产物。</span>
+            <span className="field-note">项目暂无产物。</span>
+          )}
+          {!locked && (
+            <ResourceCreateLink
+              href={'#' + deliveryPath(projectId, 'artifacts', { artifactForm: 'new' })}
+              onReturn={artifactDefinitions.reload}
+            >
+              新建产物
+            </ResourceCreateLink>
           )}
         </fieldset>
         <fieldset className="service-address-editor" ref={addressFieldset} disabled={locked}>

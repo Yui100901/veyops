@@ -174,6 +174,7 @@ export function SimplifiedStartSettings({
           value={value}
           change={(next) => change(kind === 'SERVICE' ? referenceId(next) || undefined : next)}
           disabled={!canEdit}
+          canManageProjectResources={canEdit}
           compactTargets
         />
       </div>

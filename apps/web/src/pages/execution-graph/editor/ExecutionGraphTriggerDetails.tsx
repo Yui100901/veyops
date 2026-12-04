@@ -4,6 +4,7 @@ import { message, post, useResource } from '../../../api';
 import { ErrorBanner, Field, Loading, Status } from '../../../components';
 import type { ProjectDetail } from '../../../models';
 import { graphKey } from '../execution-graph-definition';
+import { GraphCreateResourceLink } from '../GraphCreateResourceLink';
 import {
   triggerDate,
   triggerSourceName,
@@ -473,20 +474,23 @@ function LegacyApiInvoke({
         <Field label="事件 ID">
           <input name="eventId" defaultValue={graphKey('event')} required maxLength={120} />
         </Field>
-        <Field label="事件仓库">
-          <select
-            name="repositoryId"
-            required={required.has('repository')}
-            defaultValue={rule.repositoryId ?? ''}
-          >
-            <option value="">请选择仓库</option>
-            {project.repositories.map(({ id, name }) => (
-              <option key={id} value={id}>
-                {name}
-              </option>
-            ))}
-          </select>
-        </Field>
+        <div className="graph-start-resource">
+          <Field label="事件仓库">
+            <select
+              name="repositoryId"
+              required={required.has('repository')}
+              defaultValue={rule.repositoryId ?? ''}
+            >
+              <option value="">请选择仓库</option>
+              {project.repositories.map(({ id, name }) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <GraphCreateResourceLink project={project} resource="repositories" />
+        </div>
         <Field label="事件 Git 引用">
           <input name="ref" required={required.has('ref')} placeholder="refs/heads/main" />
         </Field>

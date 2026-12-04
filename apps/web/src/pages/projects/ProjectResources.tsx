@@ -108,10 +108,14 @@ export function ProjectResources({
     (resource === 'environments' && environmentId && !environment) ||
     (resource === 'repositories' && repositoryId && !repository);
   const selected = Boolean(service || (resource === 'environments' && environment) || repository);
-  const addingRepository =
-    canEdit && resource === 'repositories' && !repositoryId && panel === 'new';
+  const addingResource = canEdit && kind && !selected && panel === 'new' ? kind : undefined;
   const editor =
-    editing ?? (addingRepository ? { kind: 'repositories' as const, item: undefined } : undefined);
+    editing ?? (addingResource ? { kind: addingResource, item: undefined } : undefined);
+  function closeEditor() {
+    setEditor(undefined);
+    if (addingResource)
+      navigate(projectResourcePath(id, { ...graphBack, origin, originQuery, resource }));
+  }
   const showServiceCards =
     !selected && !editor && resource === 'services' && project.services.length > 0;
   const cardRuns = useResource<Record<string, GraphRun>>(
@@ -178,7 +182,7 @@ export function ProjectResources({
             projectId={id}
             service={editor.item as Service | undefined}
             focusArtifactAssociations={editor.focusArtifactAssociations}
-            onClose={() => setEditor(undefined)}
+            onClose={closeEditor}
             onSaved={async (item) => {
               setEditor(undefined);
               await reload();
@@ -197,11 +201,7 @@ export function ProjectResources({
             projectId={id}
             role={user.role}
             repository={editor.item as Repository | undefined}
-            onClose={() => {
-              setEditor(undefined);
-              if (addingRepository)
-                navigate(projectResourcePath(id, { ...graphBack, origin, originQuery, resource }));
-            }}
+            onClose={closeEditor}
             onSaved={async (item) => {
               setEditor(undefined);
               await reload();
@@ -329,6 +329,7 @@ export function ProjectResources({
           {service && (
             <ServiceDetails
               project={project}
+              reload={reload}
               user={user}
               service={service}
               origin={origin}
@@ -445,6 +446,7 @@ export function ProjectResources({
 
 function ServiceDetails({
   project,
+  reload,
   user,
   service,
   origin,
@@ -453,7 +455,7 @@ function ServiceDetails({
   actions,
   editArtifactAssociations,
   graphBack,
-}: Pick<Props, 'project' | 'user'> & {
+}: Props & {
   service: Service;
   origin?: string;
   originQuery?: string;
@@ -542,6 +544,7 @@ function ServiceDetails({
       {panel === 'repositories' && user.role !== 'VIEWER' && !project.archived ? (
         <RepositoryBinding
           project={project}
+          reloadProject={reload}
           serviceId={serviceId}
           onClose={() => navigate(path())}
         />

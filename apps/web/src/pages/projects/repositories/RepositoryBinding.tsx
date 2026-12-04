@@ -4,14 +4,18 @@ import { Check } from 'lucide-react';
 import { api, message, useResource } from '../../../api';
 import { ErrorBanner, Field, Form } from '../../../components';
 import type { ProjectDetail } from '../../../models';
+import { ResourceCreateLink } from '../../../ResourceCreateLink';
+import { projectResourcePath } from '../project-workspace-route';
 
 export function RepositoryBinding({
   project,
   serviceId,
+  reloadProject,
   onClose,
 }: {
   project: ProjectDetail;
   serviceId: string;
+  reloadProject: () => Promise<void>;
   onClose: () => void;
 }) {
   const existing = useResource<{ repositoryId: string; repoPath: string; isPrimary: boolean }[]>(
@@ -94,7 +98,14 @@ export function RepositoryBinding({
             )}
           </div>
         ))}
-        {!project.repositories.length && <p className="muted">请先在项目中添加仓库。</p>}
+        {!busy && (
+          <ResourceCreateLink
+            href={'#' + projectResourcePath(project.id, { resource: 'repositories', panel: 'new' })}
+            onReturn={reloadProject}
+          >
+            添加项目仓库
+          </ResourceCreateLink>
+        )}
       </Form>
     </InlineEditor>
   );

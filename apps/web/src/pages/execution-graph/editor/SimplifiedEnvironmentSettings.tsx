@@ -93,6 +93,7 @@ export function SimplifiedEnvironmentSettings({
                           required: true,
                         }}
                         value={entry.environmentSetId}
+                        canManageProjectResources={canEdit}
                         change={(value) =>
                           replace(index, { ...entry, environmentSetId: String(value ?? '') })
                         }

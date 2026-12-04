@@ -4,6 +4,7 @@ import { DeleteIconButton, ErrorBanner, Field } from '../../../components';
 import type { ProjectDetail } from '../../../models';
 import { artifactTypes } from './ExecutionGraphFields';
 import { graphKey } from '../execution-graph-definition';
+import { GraphCreateResourceLink } from '../GraphCreateResourceLink';
 import { primaryBuildArtifact } from './graph-presets';
 import type {
   FlowBuildDefinition,
@@ -282,22 +283,25 @@ export function DeployFields({
         )}
         {repositoryFile && (
           <>
-            <Field label="模板仓库">
-              <select
-                disabled={!canEdit}
-                value={repositoryFile.repositoryId}
-                onChange={(event) =>
-                  patchRepositoryFile({ repositoryId: event.target.value, commitSha: '' })
-                }
-              >
-                <option value="">选择仓库</option>
-                {project.repositories.map(({ id, name }) => (
-                  <option key={id} value={id}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </Field>
+            <div className="graph-start-resource">
+              <Field label="模板仓库">
+                <select
+                  disabled={!canEdit}
+                  value={repositoryFile.repositoryId}
+                  onChange={(event) =>
+                    patchRepositoryFile({ repositoryId: event.target.value, commitSha: '' })
+                  }
+                >
+                  <option value="">选择仓库</option>
+                  {project.repositories.map(({ id, name }) => (
+                    <option key={id} value={id}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              {canEdit && <GraphCreateResourceLink project={project} resource="repositories" />}
+            </div>
             <Text
               label="模板提交 SHA"
               fieldId="composeCommitSha"

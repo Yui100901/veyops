@@ -3,6 +3,7 @@ import { Plus } from 'lucide-react';
 import { formatTime, useResource } from '../../../api';
 import { DeleteIconButton, ErrorBanner, Field } from '../../../components';
 import { EditableCombobox } from '../../../EditableCombobox';
+import { ResourceCreateLink } from '../../../ResourceCreateLink';
 import type {
   Credential,
   DeploymentSelection,
@@ -32,6 +33,7 @@ import {
 } from '../../projects/delivery/ArtifactDefinitionPicker';
 import { GraphResourceDialog } from '../GraphResourceDialog';
 import { GraphResourceContext } from '../graph-resource-context';
+import { GraphCreateResourceLink } from '../GraphCreateResourceLink';
 import { graphPresetTypePatch, matchingGraphPreset, presetReference } from './graph-field-presets';
 import { graphKey } from '../execution-graph-definition';
 import type { EnvironmentSetSummary } from '../../projects/environments/ProjectEnvironmentSets';
@@ -174,6 +176,7 @@ function ProjectResourceValue({
     context &&
     !disabled &&
     context.role !== 'VIEWER' &&
+    !!project.id &&
     !project.archived &&
     !field.options?.length;
 
@@ -657,6 +660,11 @@ function TargetsValue({
             required={checkRequired && field.required}
           />
         </Field>
+        {!disabled && servers.data?.length === 0 && (
+          <ResourceCreateLink href="#/servers?new=server" adminOnly onReturn={servers.reload}>
+            添加服务器
+          </ResourceCreateLink>
+        )}
         {compactTargets && selected?.startsWith(groupPrefix) && memberNames.length > 0 && (
           <details className="graph-target-members">
             <summary>查看分组成员 · {memberNames.length} 台</summary>
@@ -748,6 +756,7 @@ function EnvironmentSetValue({
   field,
   value,
   disabled,
+  canManageProjectResources,
   checkRequired,
   change,
 }: ValueProps) {
@@ -766,6 +775,13 @@ function EnvironmentSetValue({
         required={checkRequired && field.required}
         empty={field.required ? '选择变量集合' : '不使用变量集合'}
       />
+      {canManageProjectResources && !disabled && !field.options?.length && (
+        <GraphCreateResourceLink
+          project={project}
+          resource="environment-sets"
+          onReturn={sets.reload}
+        />
+      )}
       <ErrorBanner error={sets.error} retry={sets.reload} />
     </>
   );

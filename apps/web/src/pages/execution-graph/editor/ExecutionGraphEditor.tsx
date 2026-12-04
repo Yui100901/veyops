@@ -3,6 +3,7 @@ import type { DragEvent, ReactNode } from 'react';
 import { Copy, Plus, ArrowRight, ArrowLeft, ArrowUp, ChevronDown } from 'lucide-react';
 import { useResource, type GraphIssueLocation } from '../../../api';
 import { Confirm, DeleteIconButton, ErrorBanner, Field } from '../../../components';
+import { ResourceCreateLink } from '../../../ResourceCreateLink';
 import type { ProjectDetail } from '../../../models';
 import { ServerSelect, useBatchTargetResources } from '../../operations/CompactTargetPicker';
 import { graphDragType, NodeMap } from './ExecutionGraphCanvas';
@@ -11,6 +12,7 @@ import { ExecutionGraphInputSummary } from './ExecutionGraphInputSummary';
 import { ExecutionGraphStartSettings, isStartBusinessField } from './ExecutionGraphStartSettings';
 import { ArtifactOutputEditor, BuildFields, DeployFields } from './ExecutionGraphPresets';
 import { GraphFieldEditor, GraphFieldValue } from './ExecutionGraphFields';
+import { GraphCreateResourceLink } from '../GraphCreateResourceLink';
 import { actionCardText, graphActionSources, startCardText } from './graph-action-sources';
 import { useGraphTargetNames } from './graph-start-groups';
 import {
@@ -1563,25 +1565,28 @@ export function ProjectGraphEditor({
                     assign={assignEnd}
                   />
                   {activeNode.contract !== 'PRESET' && selectedPair?.startId === activeNode.id && (
-                    <Field label="此流关联发布的服务（可选）">
-                      <select
-                        value={selectedPair.serviceId ?? ''}
-                        disabled={!canEdit}
-                        onChange={(event) =>
-                          updatePair({
-                            ...selectedPair,
-                            serviceId: event.target.value || undefined,
-                          })
-                        }
-                      >
-                        <option value="">无固定关联</option>
-                        {project.services.map(({ id, name }) => (
-                          <option value={id} key={id}>
-                            {name}
-                          </option>
-                        ))}
-                      </select>
-                    </Field>
+                    <>
+                      <Field label="此流关联发布的服务（可选）">
+                        <select
+                          value={selectedPair.serviceId ?? ''}
+                          disabled={!canEdit}
+                          onChange={(event) =>
+                            updatePair({
+                              ...selectedPair,
+                              serviceId: event.target.value || undefined,
+                            })
+                          }
+                        >
+                          <option value="">无固定关联</option>
+                          {project.services.map(({ id, name }) => (
+                            <option value={id} key={id}>
+                              {name}
+                            </option>
+                          ))}
+                        </select>
+                      </Field>
+                      {canEdit && <GraphCreateResourceLink project={project} resource="services" />}
+                    </>
                   )}
                 </details>
               </>
@@ -1930,6 +1935,7 @@ function StartEnvironmentFields({
       <GraphFieldValue
         project={project}
         field={{ id, name: '变量集合', type: 'ENVIRONMENT_SET', required: false }}
+        canManageProjectResources={canEdit}
         value={value}
         disabled={!canEdit}
         change={(next) => configure(next, runtimeOverride)}
@@ -2706,19 +2712,26 @@ function ShellFields({
         </select>
       </Field>
       {chooseServer && (
-        <Field label="执行服务器" hint="可在当前流绑定目标。">
-          <ServerSelect
-            data-graph-node-field="targets"
-            servers={servers.data ?? []}
-            groups={groups.data ?? []}
-            emptyText={servers.loading ? '读取服务器…' : '选择服务器'}
-            disabled={!canEdit}
-            value={shell.serverId ?? ''}
-            onChange={(event) =>
-              patch({ shell: { ...shell, serverId: event.target.value || undefined } })
-            }
-          />
-        </Field>
+        <div className="graph-start-resource">
+          <Field label="执行服务器" hint="可在当前流绑定目标。">
+            <ServerSelect
+              data-graph-node-field="targets"
+              servers={servers.data ?? []}
+              groups={groups.data ?? []}
+              emptyText={servers.loading ? '读取服务器…' : '选择服务器'}
+              disabled={!canEdit}
+              value={shell.serverId ?? ''}
+              onChange={(event) =>
+                patch({ shell: { ...shell, serverId: event.target.value || undefined } })
+              }
+            />
+          </Field>
+          {canEdit && servers.data?.length === 0 && (
+            <ResourceCreateLink href="#/servers?new=server" adminOnly onReturn={servers.reload}>
+              添加服务器
+            </ResourceCreateLink>
+          )}
+        </div>
       )}
       <Field label="工作目录" hint="相对本节点工作区根目录，留空使用根目录。">
         <input

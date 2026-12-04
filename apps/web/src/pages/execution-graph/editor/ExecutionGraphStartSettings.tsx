@@ -392,6 +392,7 @@ export function ExecutionGraphStartSettings({
           value={field.defaultValue}
           scope={{ repositoryId }}
           disabled={!canEdit}
+          canManageProjectResources={canEdit}
           change={(value) => setDefault(field, value, companion)}
         />
         {runtimeToggle(field, companion)}
