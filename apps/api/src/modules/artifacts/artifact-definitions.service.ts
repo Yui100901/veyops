@@ -181,12 +181,14 @@ export class ArtifactDefinitionsService {
   private async read(db: Kysely<Database>, projectId: string, id?: string) {
     const rows = await db
       .selectFrom('project_artifact_definitions as definition')
+      .innerJoin('projects as project', 'project.id', 'definition.project_id')
       .leftJoin(
         'project_artifact_definition_services as association',
         'association.artifact_definition_id',
         'definition.id',
       )
       .selectAll('definition')
+      .select('project.slug as projectSlug')
       .select('association.service_id')
       .where('definition.project_id', '=', projectId)
       .$if(id !== undefined, (query) => query.where('definition.id', '=', id!))
@@ -203,6 +205,7 @@ export class ArtifactDefinitionsService {
         name: string;
         slug: string;
         environmentVariable: string;
+        qualifiedIdentifier: string;
         kind: ArtifactDefinitionKind;
         relativePath: string | null;
         description: string;
@@ -218,6 +221,7 @@ export class ArtifactDefinitionsService {
         name: row.name,
         slug: row.slug,
         environmentVariable: artifactEnvironmentVariable(row.slug),
+        qualifiedIdentifier: row.projectSlug + '/' + row.slug,
         kind: row.kind,
         relativePath: row.relative_path,
         description: row.description,
