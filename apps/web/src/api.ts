@@ -178,6 +178,12 @@ export function message(error: unknown) {
   return error instanceof Error ? error.message : '操作失败，请重试。';
 }
 
+const refreshListsEvent = 'veyops:refresh-resource-lists';
+
+export function refreshResourceLists(...paths: string[]) {
+  window.dispatchEvent(new CustomEvent(refreshListsEvent, { detail: paths }));
+}
+
 export function useResource<T>(path: string | null, interval = 0) {
   const [data, setData] = useState<T>();
   const [error, setError] = useState('');
@@ -206,6 +212,11 @@ export function useResource<T>(path: string | null, interval = 0) {
     setError('');
     setLoading(true);
     void reload();
+    const refreshList = (event: Event) => {
+      if (path && (event as CustomEvent<string[]>).detail.includes(path.split('?')[0]))
+        void reload();
+    };
+    if (path) window.addEventListener(refreshListsEvent, refreshList);
     const timer = interval
       ? window.setInterval(() => {
           if (!document.hidden) void reload();
@@ -214,9 +225,10 @@ export function useResource<T>(path: string | null, interval = 0) {
     return () => {
       ++version.current;
       window.clearInterval(timer);
+      window.removeEventListener(refreshListsEvent, refreshList);
     };
-  }, [reload, interval]);
-  return { data, error, loading, reload };
+  }, [path, reload, interval]);
+  return { data, error, loading, reload, setData };
 }
 
 export function navigate(path: string) {

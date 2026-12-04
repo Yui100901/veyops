@@ -2,7 +2,7 @@ import { InlineEditor, useInlineEditor } from '../../InlineEditor';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { Boxes, Pencil, Plus, ShieldCheck } from 'lucide-react';
-import { api, message, post, remove, useResource } from '../../api';
+import { api, message, navigate, post, remove, useResource } from '../../api';
 import {
   Confirm,
   DeleteIconButton,
@@ -14,7 +14,11 @@ import {
   Modal,
   Section,
 } from '../../components';
-import type { Credential, User } from '../../models';
+import type { User } from '../../models';
+import {
+  CredentialSelectField,
+  useCredentialChoices,
+} from '../infrastructure/CredentialCreateForm';
 
 interface Registry {
   id: string;
@@ -22,11 +26,18 @@ interface Registry {
   registryUrl: string;
   credentialId: string | null;
 }
-export function RegistriesPage({ user }: { user: User }) {
+export function RegistriesPage({
+  user,
+  initialCreate = false,
+}: {
+  user: User;
+  initialCreate?: boolean;
+}) {
   const registries = useResource<Registry[]>('/registries');
   const canManage = user.role === 'ADMIN';
-  const credentials = useResource<Credential[]>(canManage ? '/credentials' : null);
-  const [editing, setEditing] = useInlineEditor<Registry | 'new'>();
+  const credentials = useCredentialChoices(canManage);
+  const [inlineEditor, setEditing] = useInlineEditor<Registry | 'new'>();
+  const editing = initialCreate && canManage ? 'new' : inlineEditor;
   const [address, setAddress] = useState('');
   const [credentialId, setCredentialId] = useState('');
   const [busy, setBusy] = useState(false);
@@ -50,6 +61,18 @@ export function RegistriesPage({ user }: { user: User }) {
     setEditing(registry);
   }
 
+  function closeEditor() {
+    setEditing(undefined);
+    setCredentialId('');
+    setAddress('');
+    setError('');
+    if (initialCreate) {
+      const params = new URLSearchParams(window.location.hash.split('?')[1]);
+      params.delete('new');
+      navigate('/images/registries' + (params.size ? '?' + params : ''));
+    }
+  }
+
   async function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setBusy(true);
@@ -69,7 +92,7 @@ export function RegistriesPage({ user }: { user: User }) {
       } else {
         await post('/registries', definition);
       }
-      setEditing(undefined);
+      closeEditor();
       void registries.reload();
     } catch (err) {
       setError(message(err));
@@ -201,11 +224,11 @@ export function RegistriesPage({ user }: { user: User }) {
         <InlineEditor
           busy={busy}
           title={current ? '编辑镜像仓库' : '添加镜像仓库'}
-          onClose={() => !busy && setEditing(undefined)}
+          onClose={closeEditor}
         >
           <Form
             onSubmit={save}
-            onCancel={() => setEditing(undefined)}
+            onCancel={closeEditor}
             error={error || credentials.error}
             busy={busy || credentials.loading}
           >
@@ -230,32 +253,34 @@ export function RegistriesPage({ user }: { user: User }) {
                 }}
               />
             </Field>
-            <Field
+            <CredentialSelectField
               label="Registry 凭据"
               hint={
                 current?.credentialId && address !== current.registryUrl
                   ? '地址已变更，请确认新地址使用的凭据。'
                   : undefined
               }
+              types={['DOCKER_REGISTRY']}
+              disabled={busy}
+              onCreated={(item) => {
+                credentials.includeCreated(item);
+                setCredentialId(item.id);
+              }}
+              name="credentialId"
+              value={credentialId}
+              onChange={(event) => setCredentialId(event.target.value)}
             >
-              <select
-                name="credentialId"
-                value={credentialId}
-                onChange={(event) => setCredentialId(event.target.value)}
-              >
-                <option value="">匿名访问</option>
-                {current?.credentialId &&
-                  !availableCredentials?.some((c) => c.id === current.credentialId) && (
-                    <option value={current.credentialId}>原凭据不可用</option>
-                  )}
-                {availableCredentials?.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <p className="muted">需要认证时，请先在凭据中心创建 Docker Registry 凭据。</p>
+              <option value="">匿名访问</option>
+              {current?.credentialId &&
+                !availableCredentials?.some((c) => c.id === current.credentialId) && (
+                  <option value={current.credentialId}>原凭据不可用</option>
+                )}
+              {availableCredentials?.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </CredentialSelectField>
           </Form>
         </InlineEditor>
       )}

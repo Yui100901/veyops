@@ -1,8 +1,12 @@
 import { useState, type FormEvent } from 'react';
-import { api, message, post, useResource } from '../../../api';
+import { api, message, post } from '../../../api';
 import { ErrorBanner, Field, Form, Modal } from '../../../components';
 import { InlineEditor } from '../../../InlineEditor';
-import type { Credential, Repository, User } from '../../../models';
+import type { Repository, User } from '../../../models';
+import {
+  CredentialSelectField,
+  useCredentialChoices,
+} from '../../infrastructure/CredentialCreateForm';
 
 export function ProjectRepositoryEditor({
   projectId,
@@ -22,7 +26,8 @@ export function ProjectRepositoryEditor({
   onSaved: (repository: Repository) => void | Promise<void>;
 }) {
   const canChooseCredential = role === 'ADMIN';
-  const credentials = useResource<Credential[]>(canChooseCredential ? '/credentials' : null);
+  const credentials = useCredentialChoices(canChooseCredential);
+  const [credentialId, setCredentialId] = useState(repository?.credentialId ?? '');
   const gitCredentials = credentials.data?.filter(
     ({ type, status }) => (type === 'GIT_TOKEN' || type === 'GIT_PASSWORD') && status === 'ACTIVE',
   );
@@ -86,20 +91,29 @@ export function ProjectRepositoryEditor({
         </Field>
         {canChooseCredential && (
           <>
-            <Field label="Git 认证凭据（可选）">
-              <select name="credentialId" defaultValue={repository?.credentialId ?? ''}>
-                <option value="">公开仓库，无需认证</option>
-                {repository?.credentialId &&
-                  !gitCredentials?.some(({ id }) => id === repository.credentialId) && (
-                    <option value={repository.credentialId}>保留当前凭据</option>
-                  )}
-                {gitCredentials?.map(({ id, name }) => (
-                  <option key={id} value={id}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </Field>
+            <CredentialSelectField
+              label="Git 认证凭据（可选）"
+              name="credentialId"
+              types={['GIT_TOKEN', 'GIT_PASSWORD']}
+              value={credentialId}
+              disabled={busy}
+              onChange={(event) => setCredentialId(event.target.value)}
+              onCreated={(item) => {
+                credentials.includeCreated(item);
+                setCredentialId(item.id);
+              }}
+            >
+              <option value="">公开仓库，无需认证</option>
+              {repository?.credentialId &&
+                !gitCredentials?.some(({ id }) => id === repository.credentialId) && (
+                  <option value={repository.credentialId}>保留当前凭据</option>
+                )}
+              {gitCredentials?.map(({ id, name }) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </CredentialSelectField>
             <ErrorBanner error={credentials.error} retry={credentials.reload} />
           </>
         )}

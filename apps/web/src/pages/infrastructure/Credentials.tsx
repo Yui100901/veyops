@@ -2,7 +2,7 @@ import { InlineEditor, useInlineEditor } from '../../InlineEditor';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { KeyRound, Pencil, Plus, ShieldCheck } from 'lucide-react';
-import { api, formatTime, message, post, remove, useResource } from '../../api';
+import { api, formatTime, message, remove, useResource } from '../../api';
 import {
   Confirm,
   DeleteIconButton,
@@ -18,55 +18,21 @@ import {
 import type { Credential, User } from '../../models';
 import { submittedForm, trimmedFormValue } from '../../form-data';
 
-const credentialLabels: Record<string, string> = {
-  SSH_PASSWORD: 'SSH 密码',
-  SSH_KEY: 'SSH 私钥',
-  SSH_PRIVATE_KEY: 'SSH 私钥',
-  GIT_TOKEN: 'Git Token',
-  API_KEY: 'API Key',
-  DOCKER_REGISTRY: 'Docker Registry 密码',
-  GIT_PASSWORD: 'Git 账号密码',
-  CUSTOM_SECRET: '共享密钥',
-};
+import {
+  CredentialCreateForm,
+  credentialKinds,
+  credentialLabels,
+  isAccountCredential,
+  readCredentialSecret,
+} from './CredentialCreateForm';
+
 export function CredentialsPage({ user }: { user: User }) {
   const resource = useResource<Credential[]>('/credentials');
   const [creating, setCreating] = useInlineEditor<true>();
   const [managing, setManaging] = useInlineEditor<Credential>();
   const [deleting, setDeleting] = useState<Credential>();
-  const [type, setType] = useState('SSH_PASSWORD');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  async function create(event: FormEvent<HTMLFormElement>) {
-    const form = submittedForm(event);
-    setBusy(true);
-    setError('');
-    const secret: Record<string, string> = {};
-    if (type === 'SSH_KEY') {
-      secret.privateKey = String(form.get('secret') ?? '');
-      if (form.get('passphrase')) secret.passphrase = String(form.get('passphrase'));
-    } else if (['DOCKER_REGISTRY', 'GIT_PASSWORD'].includes(type)) {
-      secret.username = trimmedFormValue(form, 'username');
-      secret.password = String(form.get('secret') ?? '');
-    } else if (type === 'CUSTOM_SECRET') {
-      secret.value = String(form.get('secret') ?? '');
-    } else
-      secret[type === 'SSH_PASSWORD' ? 'password' : type === 'GIT_TOKEN' ? 'token' : 'apiKey'] =
-        String(form.get('secret') ?? '');
-    try {
-      await post('/credentials', {
-        name: trimmedFormValue(form, 'name'),
-        type,
-        secret,
-        metadata: {},
-      });
-      setCreating(undefined);
-      await resource.reload();
-    } catch (err) {
-      setError(message(err));
-    } finally {
-      setBusy(false);
-    }
-  }
   async function deleteCredential() {
     if (!deleting) return;
     setBusy(true);
@@ -91,29 +57,8 @@ export function CredentialsPage({ user }: { user: User }) {
       name: trimmedFormValue(form, 'name'),
       status: trimmedFormValue(form, 'status'),
     };
-    if (replacement && ['DOCKER_REGISTRY', 'GIT_PASSWORD'].includes(managing.type)) {
-      if (!trimmedFormValue(form, 'username')) {
-        setError('更换密码时需要同时提供用户名');
-        setBusy(false);
-        return;
-      }
-      payload.secret = { username: trimmedFormValue(form, 'username'), password: replacement };
-    } else if (replacement && managing.type === 'CUSTOM_SECRET') {
-      payload.secret = { value: replacement };
-    } else if (replacement) {
-      const key =
-        managing.type === 'SSH_KEY'
-          ? 'privateKey'
-          : managing.type === 'SSH_PASSWORD'
-            ? 'password'
-            : managing.type === 'GIT_TOKEN'
-              ? 'token'
-              : 'apiKey';
-      payload.secret = { [key]: replacement };
-      if (managing.type === 'SSH_KEY' && form.get('passphrase'))
-        payload.secret.passphrase = String(form.get('passphrase'));
-    }
     try {
+      if (replacement) payload.secret = readCredentialSecret(managing.type, form);
       await api(`/credentials/${managing.id}`, { method: 'PATCH', body: JSON.stringify(payload) });
       setManaging(undefined);
       await resource.reload();
@@ -233,82 +178,10 @@ export function CredentialsPage({ user }: { user: User }) {
         </Section>
       </div>
       {creating && (
-        <InlineEditor
-          busy={busy}
-          title="创建安全凭据"
-          description="敏感内容只用于加密保存，API 不会返回明文。"
+        <CredentialCreateForm
           onClose={() => setCreating(undefined)}
-        >
-          <Form
-            onSubmit={create}
-            busy={busy}
-            error={error}
-            submit="加密并保存"
-            onCancel={() => setCreating(undefined)}
-          >
-            <Field label="凭据名称" required>
-              <input
-                name="name"
-                required
-                autoFocus
-                placeholder="例如 production SSH"
-                maxLength={100}
-              />
-            </Field>
-            <Field label="凭据类型" required>
-              <select value={type} onChange={(event) => setType(event.target.value)}>
-                <option value="SSH_PASSWORD">SSH 密码</option>
-                <option value="SSH_KEY">SSH 私钥</option>
-                <option value="GIT_TOKEN">Git Token</option>
-                <option value="API_KEY">API Key</option>
-                <option value="DOCKER_REGISTRY">Docker Registry 账号密码</option>
-                <option value="GIT_PASSWORD">Git 账号密码</option>
-                <option value="CUSTOM_SECRET">共享密钥</option>
-              </select>
-            </Field>
-            {['DOCKER_REGISTRY', 'GIT_PASSWORD'].includes(type) && (
-              <Field label="用户名" required>
-                <input name="username" required autoComplete="off" />
-              </Field>
-            )}
-            <Field
-              label={type === 'SSH_KEY' ? '私钥内容' : credentialLabels[type]}
-              hint={
-                type === 'CUSTOM_SECRET'
-                  ? '用于 Gitea Webhook 时，请使用至少 32 字节的随机密钥。'
-                  : undefined
-              }
-              required
-            >
-              {type === 'SSH_KEY' ? (
-                <textarea
-                  key={type}
-                  name="secret"
-                  required
-                  rows={7}
-                  className="mono"
-                  placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-              ) : (
-                <input
-                  key={type}
-                  name="secret"
-                  type="password"
-                  required
-                  autoComplete="new-password"
-                  placeholder="输入需要安全保存的认证信息"
-                />
-              )}
-            </Field>
-            {type === 'SSH_KEY' && (
-              <Field label="私钥口令（可选）">
-                <input name="passphrase" type="password" autoComplete="new-password" />
-              </Field>
-            )}
-          </Form>
-        </InlineEditor>
+          onCreated={() => void resource.reload()}
+        />
       )}
       {managing && (
         <InlineEditor
@@ -333,17 +206,9 @@ export function CredentialsPage({ user }: { user: User }) {
                 <option value="DISABLED">已禁用</option>
               </select>
             </Field>
-            {[
-              'SSH_KEY',
-              'SSH_PASSWORD',
-              'GIT_TOKEN',
-              'API_KEY',
-              'DOCKER_REGISTRY',
-              'GIT_PASSWORD',
-              'CUSTOM_SECRET',
-            ].includes(managing.type) && (
+            {credentialKinds.some((kind) => kind === managing.type) && (
               <>
-                {['DOCKER_REGISTRY', 'GIT_PASSWORD'].includes(managing.type) && (
+                {isAccountCredential(managing.type) && (
                   <Field label="新用户名" hint="仅在同时替换密码时生效；原用户名不会回显。">
                     <input name="username" autoComplete="off" />
                   </Field>

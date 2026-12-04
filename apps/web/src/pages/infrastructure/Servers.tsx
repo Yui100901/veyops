@@ -12,7 +12,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { api, ApiError, formatTime, message, navigate, post, remove, useResource } from '../../api';
-import { ServerGroupOverview, ServerGroups, ServerOverview } from './ServerResources';
+import { GroupEditor, ServerGroupOverview, ServerGroups, ServerOverview } from './ServerResources';
 import { ServerComparison } from './ServerComparison';
 import { MonitorSummary } from './ServerMonitoring';
 import { metricNames, metricValue } from './monitoring-data';
@@ -31,7 +31,8 @@ import {
   Section,
   Status,
 } from '../../components';
-import type { Credential, Server, ServerDetail, ServerGroup, User } from '../../models';
+import type { Server, ServerDetail, ServerGroup, User } from '../../models';
+import { CredentialSelectField, useCredentialChoices } from './CredentialCreateForm';
 import './server-access.css';
 import { submittedForm, trimmedFormValue } from '../../form-data';
 
@@ -55,6 +56,10 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
     detailGroupId && !serverId ? `/server-groups/${encodeURIComponent(detailGroupId)}` : null,
   );
   const canEdit = user.role === 'ADMIN';
+  const requestedEditor =
+    canEdit && !serverId && !detailGroupId ? new URLSearchParams(routeSearch).get('new') : null;
+  const createServer = requestedEditor === 'server';
+  const createGroup = requestedEditor === 'group';
   const canTest = user.role !== 'VIEWER';
   const [compare, setCompare] = useInlineEditor<true>();
   const [groupId, setGroupId] = useState('');
@@ -87,7 +92,17 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
     };
     list.sort((left, right) => value(right.id) - value(left.id));
   }
-  const panelOpen = Boolean(editor || serverId || detailGroupId || compare);
+  const panelOpen = Boolean(
+    editor || createServer || createGroup || serverId || detailGroupId || compare,
+  );
+  function closeServerEditor() {
+    setEditor(undefined);
+    if (createServer) navigate('/servers');
+  }
+  function closeGroupEditor() {
+    setSection('groups');
+    navigate('/servers');
+  }
   function inspect(server: Server, showMetrics: boolean) {
     navigate(
       serverResourceHref({ serverId: server.id, panel: showMetrics ? 'metrics' : undefined }).slice(
@@ -133,7 +148,7 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
     }
   }
   function saved(server: Server, verify: boolean) {
-    setEditor(undefined);
+    closeServerEditor();
     setCheckingKey(undefined);
     setError('');
     setKeyMismatch(undefined);
@@ -431,11 +446,22 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
           />
         )}
       </div>
-      {editor && (
+      {(createServer || editor) && (
         <ServerEditor
-          editing={editor === 'new' ? undefined : editor}
-          onClose={() => setEditor(undefined)}
+          editing={createServer || editor === 'new' ? undefined : editor}
+          onClose={closeServerEditor}
           onSaved={saved}
+        />
+      )}
+      {createGroup && (
+        <GroupEditor
+          servers={resource.data ?? []}
+          serversLoading={resource.loading}
+          onClose={closeGroupEditor}
+          onSave={() => {
+            void groups.reload();
+            closeGroupEditor();
+          }}
         />
       )}
       {checkingKey && (
@@ -645,7 +671,7 @@ function ServerEditor({
   onClose: () => void;
   onSaved: (server: Server, verify: boolean) => void;
 }) {
-  const credentials = useResource<Credential[]>('/credentials');
+  const credentials = useCredentialChoices();
   const [host, setHost] = useState(editing?.host ?? '');
   const [port, setPort] = useState(String(editing?.port ?? 22));
   const [credentialId, setCredentialId] = useState(editing?.credentialId ?? '');
@@ -774,35 +800,32 @@ function ServerEditor({
             <Field label="登录用户名" required>
               <input name="username" defaultValue={editing?.username ?? 'deploy'} required />
             </Field>
-            <Field label="SSH 凭据" required>
-              <select
-                name="credentialId"
-                required
-                value={credentialId}
-                onChange={(event) => setCredentialId(event.target.value)}
-              >
-                <option value="">选择凭据</option>
-                {credentialId && !usableCredential && (
-                  <option value={credentialId} disabled>
-                    {credentials.loading ? '正在加载凭据…' : '当前凭据不可用'}
-                  </option>
-                )}
-                {available.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
-            </Field>
+            <CredentialSelectField
+              label="SSH 凭据"
+              types={['SSH_PASSWORD', 'SSH_KEY']}
+              onCreated={(item) => {
+                credentials.includeCreated(item);
+                setCredentialId(item.id);
+              }}
+              name="credentialId"
+              required
+              disabled={busy}
+              value={credentialId}
+              onChange={(event) => setCredentialId(event.target.value)}
+            >
+              <option value="">选择凭据</option>
+              {credentialId && !usableCredential && (
+                <option value={credentialId} disabled>
+                  {credentials.loading ? '正在加载凭据…' : '当前凭据不可用'}
+                </option>
+              )}
+              {available.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}
+                </option>
+              ))}
+            </CredentialSelectField>
           </div>
-          {!available.length && !credentials.loading && !credentials.error && (
-            <p className="inline-note">
-              暂无可用 SSH 凭据。
-              <a href="#/credentials" onClick={onClose}>
-                打开凭据中心
-              </a>
-            </p>
-          )}
           <ErrorBanner error={credentials.error} retry={credentials.reload} />
           <Field label="标签" hint="多个标签使用逗号分隔。">
             <input

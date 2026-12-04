@@ -159,7 +159,7 @@ export function ServerGroups({
   );
 }
 
-function GroupEditor({
+export function GroupEditor({
   group,
   servers,
   serversLoading,

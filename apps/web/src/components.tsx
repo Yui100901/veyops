@@ -198,6 +198,7 @@ export function Modal({
       aria-describedby={description ? descriptionId : undefined}
       aria-busy={busy || undefined}
       onCancel={(event) => {
+        if (event.target !== event.currentTarget) return;
         event.preventDefault();
         if (!busy) onClose();
       }}

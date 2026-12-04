@@ -1,8 +1,11 @@
 import { useRef, type ReactNode } from 'react';
 import { Plus } from 'lucide-react';
-import { useResource } from '../../api';
 import { DeleteIconButton, ErrorBanner, Field } from '../../components';
-import type { Credential, ServiceLogCollection, User } from '../../models';
+import type { ServiceLogCollection, User } from '../../models';
+import {
+  CredentialSelectField,
+  useCredentialChoices,
+} from '../infrastructure/CredentialCreateForm';
 import { ServiceLogSettings, defaultLogCollection } from './ServiceLogSettings';
 import { artifactKindLabel, type ArtifactKind } from '../delivery/Delivery';
 import { graphKey } from '../execution-graph/execution-graph-definition';
@@ -203,9 +206,7 @@ export function ProjectInitialResources({
   disabled?: boolean;
 }) {
   const admin = user.role === 'ADMIN';
-  const credentials = useResource<Credential[]>(
-    admin && value.repositories.length ? '/credentials' : null,
-  );
+  const credentials = useCredentialChoices(admin && value.repositories.length > 0);
   const activeCredentials = credentials.data?.filter(({ status }) => status === 'ACTIVE');
   return (
     <fieldset
@@ -278,20 +279,24 @@ export function ProjectInitialResources({
                   </select>
                 </Field>
                 {admin && (
-                  <Field label="Git 认证凭据">
-                    <select
-                      value={row.credentialId}
-                      disabled={credentials.loading}
-                      onChange={(e) => update({ credentialId: e.target.value })}
-                    >
-                      <option value="">公开仓库，无需认证</option>
-                      {gitCredentials?.map(({ id, name }) => (
-                        <option value={id} key={id}>
-                          {name}
-                        </option>
-                      ))}
-                    </select>
-                  </Field>
+                  <CredentialSelectField
+                    label="Git 认证凭据"
+                    types={ssh ? ['SSH_KEY'] : ['GIT_TOKEN', 'GIT_PASSWORD']}
+                    onCreated={(item) => {
+                      credentials.includeCreated(item);
+                      update({ credentialId: item.id });
+                    }}
+                    value={row.credentialId}
+                    disabled={credentials.loading}
+                    onChange={(e) => update({ credentialId: e.target.value })}
+                  >
+                    <option value="">公开仓库，无需认证</option>
+                    {gitCredentials?.map(({ id, name }) => (
+                      <option value={id} key={id}>
+                        {name}
+                      </option>
+                    ))}
+                  </CredentialSelectField>
                 )}
                 <Field label="仓库说明">
                   <input
