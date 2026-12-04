@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { executionGraphsMigration } from './execution-graphs-migration';
+import { serviceLogsMigration } from './service-log-migration';
+import { serviceRuntimeMigration } from './service-runtime-migration';
 import { executionGraphTriggersMigration } from './execution-graph-triggers-migration';
 import { executionGraphSourceTriggersMigration } from './execution-graph-source-triggers-migration';
 import { recordedDeploymentLocation } from '../../modules/deployments/deployment-scope';
@@ -2599,6 +2601,8 @@ export const migrationProvider: MigrationProvider = {
           await db.schema.dropTable('server_image_inventories').execute();
         },
       } satisfies Migration,
+      '060_service_runtime_identity': serviceRuntimeMigration,
+      '061_service_log_collection': serviceLogsMigration,
     };
   },
 };

@@ -516,6 +516,7 @@ async function checkResources(databaseUrl?: string) {
       VEYOPS_PROJECT_ID: project.id,
       VEYOPS_PROJECT_SLUG: project.slug,
       VEYOPS_SERVICE_ID: service.id,
+      VEYOPS_SERVICE_RUNTIME_NAME: project.slug + '.' + service.slug,
       VEYOPS_SERVICE_SLUG: service.slug,
     };
     const platformSources = Object.keys(identifiers).map((key) => ({
@@ -722,6 +723,12 @@ async function checkResources(databaseUrl?: string) {
     );
     assert.equal(web.addresses[0].url, 'http://127.0.0.1:8080/');
     const definitions = await fetch(initialPath + '/artifact-definitions');
+    assert.equal(
+      definitions.find((item: { slug: string }) => item.slug === 'team/api')?.qualifiedIdentifier,
+      starter.slug + '/team/api',
+    );
+    assert.deepEqual(web.logCollection, { enabled: false, mode: 'DOCKER', serverIds: [] });
+    assert.equal(web.runtimeName, starter.slug + '.web');
     assert.deepEqual(
       definitions.find((item: { slug: string }) => item.slug === 'web-dist')?.serviceIds,
       [web.id],
@@ -788,6 +795,39 @@ async function checkResources(databaseUrl?: string) {
       ])
       .execute();
     assert.deepEqual(rolledBack, []);
+    const config = { enabled: true, mode: 'SYSTEMD', serverIds: [accessServer.id] };
+    const logging = await create('/projects', {
+      name: 'Logs fixture',
+      slug: 'logs-fixture',
+      services: [{ name: 'Web', slug: 'web', logCollection: config }],
+    });
+    const [original] = logging.services;
+    const logPath = '/projects/' + logging.id + '/services';
+    assert.equal(original.runtimeName, 'logs-fixture.web');
+    assert.deepEqual(original.logCollection, config);
+    const sources = await fetch(logPath + '/' + original.id + '/logs/sources');
+    assert.deepEqual(
+      sources.items.map((row: { serverId: string }) => row.serverId),
+      [accessServer.id],
+    );
+    const renamed = await patch(logPath + '/' + original.id, {
+      slug: 'new-web',
+      expectedRevision: original.revision,
+    });
+    assert.equal(renamed.runtimeName, original.runtimeName);
+    assert.deepEqual(renamed.logCollection, config);
+    const replacement = await create(logPath, { name: 'Replacement', slug: 'web' });
+    assert.equal(replacement.runtimeName, original.runtimeName + '.' + replacement.id);
+    for (const serverIds of [[], [randomUUID()]]) {
+      await api
+        .patch(base + logPath + '/' + original.id)
+        .send({
+          expectedRevision: renamed.revision,
+          logCollection: { ...config, serverIds },
+        })
+        .expect(400);
+    }
+    assert.equal((await fetch(logPath + '/' + original.id)).revision, renamed.revision);
   } finally {
     await app.close();
     await rm(directory, { recursive: true, force: true });

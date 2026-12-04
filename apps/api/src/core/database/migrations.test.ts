@@ -516,7 +516,16 @@ async function verifyUpgrade(db: Kysely<Database>, migrator: Migrator, schema?: 
   assert.deepEqual(await db.selectFrom('service_addresses').selectAll().execute(), [
     { ...address, binding_server_id: null, binding_json: null },
   ]);
-  assert.deepEqual(await db.selectFrom('services').select('id').execute(), [{ id: 'service' }]);
+  assert.deepEqual(
+    await db.selectFrom('services').select(['id', 'runtime_name', 'log_settings_json']).execute(),
+    [
+      {
+        id: 'service',
+        runtime_name: 'existing.existing',
+        log_settings_json: '{"enabled":false,"mode":"DOCKER","serverIds":[]}',
+      },
+    ],
+  );
   assert.deepEqual(
     await db.selectFrom('ai_providers').select(['id', 'enabled']).orderBy('created_at').execute(),
     [

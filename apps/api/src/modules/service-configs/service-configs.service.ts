@@ -217,7 +217,7 @@ export class ServiceConfigsService {
     const r = await db
       .selectFrom('services')
       .innerJoin('projects', 'projects.id', 'services.project_id')
-      .select(['services.id', 'services.slug', 'services.project_id'])
+      .select(['services.id', 'services.slug', 'services.project_id', 'services.runtime_name'])
       .where('services.id', '=', id)
       .where('services.archived_at', 'is', null)
       .where('projects.deleted_at', 'is', null)
@@ -421,6 +421,9 @@ export class ServiceConfigsService {
       VEYOPS_PROJECT_ID: project.id,
       VEYOPS_PROJECT_SLUG: project.slug,
       ...(service && { VEYOPS_SERVICE_ID: service.id, VEYOPS_SERVICE_SLUG: service.slug }),
+      ...(service && {
+        VEYOPS_SERVICE_RUNTIME_NAME: service.runtime_name ?? project.slug + '.' + service.slug,
+      }),
     };
     const variables: Record<string, string> = {
       ...Object.fromEntries(

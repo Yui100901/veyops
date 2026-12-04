@@ -1,4 +1,5 @@
 import type { Generated } from 'kysely';
+import type { ServiceLogSchema } from './service-log-schema';
 
 /** Storage contract: UUID text IDs, UTC milliseconds, 0/1 flags and JSON text. */
 export interface UsersTable {
@@ -109,6 +110,8 @@ export interface RepositoriesTable {
 }
 
 export interface ServicesTable {
+  runtime_name: Generated<string | null>;
+  log_settings_json: Generated<string>;
   archived_at: Generated<number | null>;
   revision: Generated<number>;
   id: string;
@@ -768,7 +771,7 @@ export interface PipelineTriggerHistoryTable {
   created_at: number;
 }
 
-export interface Database {
+export interface Database extends ServiceLogSchema {
   server_image_inventories: {
     server_id: string;
     endpoint: string;

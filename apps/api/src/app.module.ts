@@ -31,6 +31,7 @@ import { OperationSchedulesModule } from './modules/operation-schedules/operatio
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { MonitoringModule } from './modules/monitoring/monitoring.module';
 import { SourceReviewModule } from './modules/deployments/source-review.service';
+import { ServiceLogsModule } from './modules/service-logs/service-logs.module';
 
 @Module({
   imports: [
@@ -64,6 +65,7 @@ import { SourceReviewModule } from './modules/deployments/source-review.service'
     NotificationsModule,
     MonitoringModule,
     SourceReviewModule,
+    ServiceLogsModule,
   ],
   providers: [{ provide: APP_GUARD, useClass: AuthGuard }],
 })

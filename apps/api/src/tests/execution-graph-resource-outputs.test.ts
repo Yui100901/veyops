@@ -88,6 +88,10 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
       assert.equal(options.variables?.values.VEYOPS_SERVICE_ID, serviceId);
       assert.equal(options.variables?.values.VEYOPS_PROJECT_SLUG, 'service-outputs');
       assert.equal(options.variables?.values.VEYOPS_SERVICE_SLUG, 'valid-service');
+      assert.equal(
+        options.variables?.values.VEYOPS_SERVICE_RUNTIME_NAME,
+        'service-outputs.valid-service',
+      );
       if (usingHistorical) {
         assert.equal(options.variables?.values[generatedVariable], stagedPath);
         assert.equal(
