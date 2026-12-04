@@ -544,7 +544,7 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 | 接口 | 行为 |
 | --- | --- |
 | `GET /images/servers/:id` | 通过 SSH 同步镜像，返回 `observedAt`、`stale`、镜像 ID、标签、Digest 和项目产物关联。 |
-| `GET /images/registries/:id`、`GET /images/registries/:id/tags?repository=team/app` | 分页列出镜像库或标签，可用 `after` 续页。仓库连接沿用 `/registries`。 |
+| `GET /images/registries/:id`、`GET /images/registries/:id/tags?repository=team/app` | 分页列出镜像库或标签，可用 `after` 续页。目录的 `repositoryArtifacts` 按镜像库路径列出已登记产物版本。标签页返回本库的 `artifacts`，存在候选产物时还返回本页的 `tagDigests`，值为当前 manifest 摘要或表示未核验的 `null`。 |
 | `POST /images/operations` | 管理员或运维员创建拉取、迁移、导出或删除任务。拉取使用 `references`；已有镜像使用 `images` 指定来源服务器和完整镜像 ID。迁移可指定多个 `targetServerIds`。 |
 | `GET /images/exports/:taskId/:serverId` | 下载当前用户有权读取的已完成导出。导出到服务器时，创建任务传 `destination: "SERVER_DIRECTORY"`、目标和绝对目录。 |
 

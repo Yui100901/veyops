@@ -1,22 +1,24 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { api, message, navigate, useResource } from '../../api';
 import { ErrorBanner, Field, Loading, RefreshButton, Section } from '../../components';
 import type { Server, ServerGroup } from '../../models';
 import type { RegistryConnection, SubmittedImageTask } from './image-types';
 import { ImageOperationForm, ImageTaskLinks } from './ImageOperationForm';
+import { ImageInventoryList, ImageInventoryRow } from './ImageInventoryList';
+import { ImageArtifactLinks, type ImageArtifactLink } from './ImageArtifactLinks';
 import { deliveryPath } from '../delivery/delivery-route';
 
-type RepositoryPage = { repositories: string[]; next?: string };
+type RegistryArtifact = ImageArtifactLink & { reference: string; digest: string };
+type RepositoryPage = {
+  repositories: string[];
+  repositoryArtifacts: Record<string, RegistryArtifact[]>;
+  next?: string;
+};
 type TagPage = {
   tags: string[];
+  tagDigests: Record<string, string | null>;
   next?: string;
-  artifacts: {
-    artifactId: string;
-    projectId: string;
-    name: string;
-    reference: string;
-    digest: string;
-  }[];
+  artifacts: RegistryArtifact[];
 };
 
 function usePageCursor() {
@@ -78,7 +80,6 @@ function RepositoryTags({
   const [error, setError] = useState('');
   const [pages, setPages] = useState<string[]>([]);
   const [notFound, setNotFound] = useState(false);
-  const matchedTag = useRef<HTMLLIElement>(null);
   useEffect(() => {
     const controller = new AbortController();
     async function load() {
@@ -120,9 +121,6 @@ function RepositoryTags({
     });
     return () => controller.abort();
   }, [registry.id, repository, request, tag]);
-  useEffect(() => {
-    if (request.find && data) matchedTag.current?.scrollIntoView({ block: 'nearest' });
-  }, [request, data]);
   const cursor = {
     after: pages.at(-1),
     previous: () => setRequest({ pages: pages.slice(0, -1), find: false }),
@@ -140,46 +138,54 @@ function RepositoryTags({
       )}
       {data && (
         <>
-          {data.tags.length ? (
-            <ul className="image-tags">
-              {data.tags.map((item) => {
-                const ref =
-                  registry.registryUrl.replace(/^https?:\/\//i, '').replace(/\/$/, '') +
-                  '/' +
-                  repository +
-                  ':' +
-                  item;
-                return (
-                  <li
-                    key={item}
-                    aria-current={tag === item || undefined}
-                    ref={tag === item ? matchedTag : undefined}
-                  >
-                    {toggle ? (
-                      <label className="checkbox-row">
-                        <input
-                          type="checkbox"
-                          aria-label={'选择 ' + ref}
-                          checked={selected.includes(ref)}
-                          disabled={!selected.includes(ref) && selected.length >= 20}
-                          onChange={() => toggle(ref)}
-                        />
-                        <code>{item}</code>
-                      </label>
+          <ImageInventoryList
+            label={repository + ' 的镜像标签'}
+            columns={['镜像标签', '关联产物']}
+            selectable={!!toggle}
+            emptyMessage="没有镜像标签"
+          >
+            {data.tags.map((item) => {
+              const ref =
+                registry.registryUrl.replace(/^https?:\/\//i, '').replace(/\/$/, '') +
+                '/' +
+                repository +
+                ':' +
+                item;
+              const checked = selected.includes(ref);
+              const digest = data.tagDigests[item];
+              return (
+                <ImageInventoryRow
+                  key={item}
+                  name={item}
+                  located={tag === item}
+                  selection={
+                    toggle
+                      ? {
+                          label: '选择 ' + ref,
+                          checked,
+                          disabled: !checked && selected.length >= 20,
+                          onChange: () => toggle(ref),
+                        }
+                      : undefined
+                  }
+                >
+                  <td>
+                    {data.artifacts.length > 0 && typeof digest !== 'string' ? (
+                      <span className="field-note">标签摘要未核验</span>
                     ) : (
-                      <code>{item}</code>
+                      <ImageArtifactLinks
+                        artifacts={data.artifacts.filter((a) => a.digest === digest)}
+                      />
                     )}
-                  </li>
-                );
-              })}
-            </ul>
-          ) : (
-            <p className="mini-empty">没有镜像标签</p>
-          )}
+                  </td>
+                </ImageInventoryRow>
+              );
+            })}
+          </ImageInventoryList>
           <PageActions cursor={cursor} next={data.next} />
           {Boolean(data.artifacts?.length) && (
             <div className="image-registry-artifacts">
-              <h3>已登记的产物版本</h3>
+              <h3>此镜像库登记的产物版本</h3>
               <ul>
                 {data.artifacts.map((artifact) => (
                   <li key={artifact.artifactId}>
@@ -192,7 +198,7 @@ function RepositoryTags({
                         })
                       }
                     >
-                      {artifact.name}
+                      {artifact.projectName} / {artifact.name} · {artifact.artifactId.slice(0, 8)}
                     </a>
                     <code>{artifact.digest}</code>
                     {toggle && (
@@ -243,6 +249,7 @@ export function RegistryBrowser({
   const catalog = useResource<RepositoryPage>(
     '/images/registries/' + encodeURIComponent(registry.id) + params,
   );
+  const artifactsByRepository = catalog.data?.repositoryArtifacts ?? {};
   function lookup(e: FormEvent) {
     e.preventDefault();
     openRepository(draft.trim());
@@ -275,24 +282,40 @@ export function RegistryBrowser({
         {catalog.loading && <Loading />}
         {catalog.data && (
           <>
-            {catalog.data.repositories.length ? (
-              <ul className="image-repositories">
-                {catalog.data.repositories.map((path) => (
-                  <li key={path}>
+            <ImageInventoryList
+              label="镜像库目录"
+              columns={['镜像库路径', '关联产物']}
+              emptyMessage="未列出镜像库，可直接输入镜像库路径查看标签。"
+            >
+              {catalog.data.repositories.map((path) => (
+                <ImageInventoryRow
+                  key={path}
+                  name={path}
+                  located={!tag && repository === path}
+                  nameContent={
                     <button
                       type="button"
                       className="button secondary small"
+                      title={path}
                       aria-pressed={repository === path}
                       onClick={() => openRepository(path)}
                     >
                       {path}
                     </button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="mini-empty">未列出镜像库，可直接输入镜像库路径查看标签。</p>
-            )}
+                  }
+                >
+                  <td>
+                    <ImageArtifactLinks
+                      artifacts={
+                        Object.hasOwn(artifactsByRepository, path)
+                          ? artifactsByRepository[path]
+                          : []
+                      }
+                    />
+                  </td>
+                </ImageInventoryRow>
+              ))}
+            </ImageInventoryList>
             <PageActions cursor={cursor} next={catalog.data.next} />
           </>
         )}

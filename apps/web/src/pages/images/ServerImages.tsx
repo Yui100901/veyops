@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { formatTime, useResource } from '../../api';
 import { DeleteIconButton, ErrorBanner, Loading, RefreshButton, Section } from '../../components';
 import type { Server, ServerGroup } from '../../models';
+import { ImageInventoryList } from './ImageInventoryList';
 import { ServerImageRow, preferredReference } from './ServerImageRow';
 import type { ImageAction, ImageInventory, ServerImage, SubmittedImageTask } from './image-types';
 import { ImageOperationForm, ImageTaskLinks } from './ImageOperationForm';
@@ -146,56 +147,42 @@ export function ServerImages({
                 />
               </div>
             )}
-            {images.length ? (
-              <div className="table-scroll">
-                <table className="image-inventory">
-                  <thead>
-                    <tr>
-                      {canOperate && <th scope="col">选择</th>}
-                      <th scope="col">镜像名</th>
-                      <th scope="col">镜像 ID</th>
-                      <th scope="col">关联产物</th>
-                      <th scope="col" aria-label="镜像详情" />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {images.map((image) => (
-                      <ServerImageRow
-                        key={image.imageId}
-                        image={image}
-                        located={locating}
-                        canOperate={canOperate}
-                        selected={selected.includes(image.imageId)}
-                        disabled={
-                          !live || (!selected.includes(image.imageId) && selected.length >= 20)
-                        }
-                        reference={reference(image)}
-                        onSelect={(checked) =>
-                          setSelected((previous) =>
-                            checked
-                              ? [...previous, image.imageId]
-                              : previous.filter((id) => id !== image.imageId),
-                          )
-                        }
-                        onReference={(value) =>
-                          setReferences((previous) => ({ ...previous, [image.imageId]: value }))
-                        }
-                      />
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              !data.stale && (
-                <p className="mini-empty">
-                  {locating
-                    ? '本次盘点未找到此镜像 ID。'
-                    : term
-                      ? '没有匹配的镜像'
-                      : '此服务器没有本地镜像'}
-                </p>
-              )
-            )}
+            <ImageInventoryList
+              label="服务器镜像清单"
+              columns={['镜像名', '镜像 ID', '关联产物']}
+              selectable={canOperate}
+              expandable
+              emptyMessage={
+                !data.stale &&
+                (locating
+                  ? '本次盘点未找到此镜像 ID。'
+                  : term
+                    ? '没有匹配的镜像'
+                    : '此服务器没有本地镜像')
+              }
+            >
+              {images.map((image) => (
+                <ServerImageRow
+                  key={image.imageId}
+                  image={image}
+                  located={locating}
+                  canOperate={canOperate}
+                  selected={selected.includes(image.imageId)}
+                  disabled={!live || (!selected.includes(image.imageId) && selected.length >= 20)}
+                  reference={reference(image)}
+                  onSelect={(checked) =>
+                    setSelected((previous) =>
+                      checked
+                        ? [...previous, image.imageId]
+                        : previous.filter((id) => id !== image.imageId),
+                    )
+                  }
+                  onReference={(value) =>
+                    setReferences((previous) => ({ ...previous, [image.imageId]: value }))
+                  }
+                />
+              ))}
+            </ImageInventoryList>
           </>
         )
       )}
