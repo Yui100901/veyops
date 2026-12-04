@@ -536,3 +536,28 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /portal`                                           | 登录用户可查看活动项目、服务、按配置排序的完整访问地址及发布状态摘要。可传 `q` 搜索项目、服务、地址名称和标签，或传 `tag`、`projectId`、`serviceId` 筛选。摘要包含最近尝试与当前版本的健康状态及已知观察时间。 |
 | `GET /projects/:id/services/:serviceId/delivery-status` | 登录用户可查询历史受管发布的逐目标记录，包括已确认激活的版本和待核查结果。命令部署的结果见服务关联的执行流运行。                                                                                               |
+
+## 镜像管理
+
+| 接口 | 行为 |
+| --- | --- |
+| `GET /images/servers/:id` | 通过 SSH 同步镜像，返回 `observedAt`、`stale`、镜像 ID、标签、Digest 和项目产物关联。 |
+| `GET /images/registries/:id`、`GET /images/registries/:id/tags?repository=team/app` | 分页列出镜像库或标签，可用 `after` 续页。仓库连接沿用 `/registries`。 |
+| `POST /images/operations` | 管理员或运维员创建拉取、迁移、导出或删除任务。拉取使用 `references`；已有镜像使用 `images` 指定来源服务器和完整镜像 ID。迁移可指定多个 `targetServerIds`。 |
+| `GET /images/exports/:taskId/:serverId` | 下载当前用户有权读取的已完成导出。导出到服务器时，创建任务传 `destination: "SERVER_DIRECTORY"`、目标和绝对目录。 |
+
+## 服务运行日志
+
+创建或修改服务时传入 `logCollection`，包含 `enabled`、`mode`（`DOCKER` 或 `SYSTEMD`）和 `serverIds`。打开采集时至少选择一个有效目标。服务返回固定的 `runtimeName`，关联该服务的执行流可引用 `VEYOPS_SERVICE_RUNTIME_NAME`。
+
+服务日志路径以 `/projects/:projectId/services/:serviceId/logs` 开头。
+
+| 接口 | 行为 |
+| --- | --- |
+| `GET /sources` | 返回各服务器的采集状态、最近成功时间、错误及保留上限。 |
+| `POST /refresh` | 管理员或运维员立即采集启用的来源，可传 `sourceIds` 选择部分来源。 |
+| `GET /entries` | 按 `serverId`、`sourceId`、`instance`、`from`、`to` 筛选。时间使用毫秒，使用响应中的 `nextCursor` 作为下一页 `before`。 |
+
+## AI 会话管理
+
+使用 `GET /ai/conversations` 查看自己的会话，`POST /ai/conversations` 创建，`PATCH /ai/conversations/:id` 修改名称、权限或关注资源。使用 `DELETE /ai/conversations/:id` 删除，成功返回 204。其他账号访问该会话返回 404。删除会清除消息并撤销待审批提案，任务执行记录和操作审计独立保存。
