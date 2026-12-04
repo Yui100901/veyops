@@ -183,7 +183,7 @@ function RegistryBrowser({
         body="compact"
         action={<RefreshButton onClick={catalog.reload} />}
       >
-        <form onSubmit={lookup} className="image-source-controls">
+        <form onSubmit={lookup} className="workbench-filterbar image-repository-lookup">
           <Field label="镜像库路径">
             <input
               required
