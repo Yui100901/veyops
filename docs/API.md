@@ -35,7 +35,9 @@
 
 `GET /search?q=<关键词>&kind=<可选资源类型>` 提供已登录工作台的全局资源搜索。响应为 `{items,hasMore}`，每项包含 `kind`、`id`、`name`、`identifier`，项目内资源另含 `projectId` 和 `projectName`。当 `hasMore` 为真时，可进一步限定类型或补充关键词。
 
-支持的类型为 `SERVER`、`SERVER_GROUP`、`PROJECT`、`SERVICE`、`REPOSITORY`、`ENVIRONMENT_SET`、`ARTIFACT_DEFINITION`、`ARTIFACT_VERSION` 和 `OPERATION_PLAN`。
+支持的类型为 `SERVER`、`SERVER_GROUP`、`DOCKER_IMAGE`、`PROJECT`、`SERVICE`、`REPOSITORY`、`ENVIRONMENT_SET`、`ARTIFACT_DEFINITION`、`ARTIFACT_VERSION` 和 `OPERATION_PLAN`。
+
+`DOCKER_IMAGE` 查询本地保存的服务器盘点和 Registry 浏览记录。服务器结果携带 `serverId`、完整 `imageId`，可按仓库名、标签、镜像 ID 或已盘点的摘要匹配。Registry 结果携带 `registryId`、`repository`，命中具体标签时还可包含 `tag` 和所在页的游标 `after`。
 
 `GET /projects/:projectId/resource-references` 返回 `{servers, references}`。服务器按 ID 合并，列表保留直接选择、分组成员、旧部署目标及执行图等来源。每条引用包含 `resourceType`、`resourceId`、`sourceKind`、`sourceId`、`state`，并按来源附带服务、环境、图版本、节点、触发器、运行、任务或分组 ID。`CONFIGURED` 表示配置中使用，`DRAFT` 表示草稿引用，`RUNNABLE` 表示可运行版本或已启用规则，`PENDING` 表示尚未完成的运行或任务，`HISTORY` 表示冻结的历史来源。`RUN` 来源包含该次确认的计划和候选目标，逐目标结果以任务或部署记录为准。仅在某次运行选中的主机通过运行或任务来源追溯。两项目共享同一主机时，各自返回本项目的来源。
 
@@ -457,7 +459,7 @@ Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑�
 
 管理员和操作员可调用 `/projects/:projectId/repositories/:repositoryId/connection`、`/branches` 和 `/commits` 的 GET 接口检查仓库、读取分支和查询最近提交。`/commits` 接受 `branch` 和 `limit`，默认 20 条，最多 50 条。给仓库绑定凭据需要管理员角色。
 
-新建仓库、修改克隆地址或凭据时，系统探测远端 HEAD、分支和完整提交 SHA。使用 `GET /projects/:projectId/repositories/:repositoryId/branch-cache` 查询快照，使用该路径的 `POST /refresh` 重新探测。状态有 `PENDING`、`CURRENT`、`STALE` 和 `ERROR`。同一仓库探测失败时保留上次成功分支，切换仓库地址或凭据会清除旧快照。
+新建仓库、修改克隆地址或凭据时，系统探测远端 HEAD、分支及其完整提交 SHA，并记录 Git 标签名。使用 `GET /projects/:projectId/repositories/:repositoryId/branch-cache` 查询快照，使用该路径的 `POST /refresh` 重新探测。状态有 `PENDING`、`CURRENT`、`STALE` 和 `ERROR`。同一仓库探测失败时保留上次成功快照，切换仓库地址或凭据会清除旧快照。项目详情中的仓库包含 `defaultBranch`、`branchNames`、`branchCount`、`tagNames` 和 `tagCount`。尚未同步的名称列表及未知标签数返回 `null`，成功同步的空列表返回 `[]`。
 
 ### 命令部署和历史发布记录
 
