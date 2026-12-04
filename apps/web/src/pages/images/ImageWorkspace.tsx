@@ -1,6 +1,7 @@
 import { ArrowLeft, Settings2 } from 'lucide-react';
-import { navigate, useResource } from '../../api';
+import { navigate, refreshResourceLists, useResource } from '../../api';
 import { ErrorBanner, Field, PageHeader } from '../../components';
+import { ResourceCreateLink } from '../../ResourceCreateLink';
 import type { Server, User } from '../../models';
 import { organizeServers, useBatchTargetResources } from '../operations/CompactTargetPicker';
 import { RegistriesPage } from './Registries';
@@ -37,7 +38,9 @@ export default function ImageWorkspace({
   const { sections, ungrouped, byId } = organizeServers(servers.data ?? [], groups.data ?? []);
   const missing = source && !(registryId ? registry : byId.has(serverId));
   const loadingSource = registryId ? registries.loading : servers.loading;
-  const selectionQuery = query.size ? '?' + query.toString() : '';
+  const sourceQuery = new URLSearchParams(query);
+  sourceQuery.delete('new');
+  const selectionQuery = sourceQuery.size ? '?' + sourceQuery.toString() : '';
   const canOperate = user.role !== 'VIEWER';
   if (configuring)
     return (
@@ -51,7 +54,7 @@ export default function ImageWorkspace({
             </a>
           }
         />
-        <RegistriesPage user={user} />
+        <RegistriesPage user={user} initialCreate={query.get('new') === 'registry'} />
       </div>
     );
   return (
@@ -106,6 +109,20 @@ export default function ImageWorkspace({
             )}
           </select>
         </Field>
+        <ResourceCreateLink
+          href="#/servers?new=server"
+          adminOnly
+          onReturn={() => refreshResourceLists('/servers')}
+        >
+          接入服务器
+        </ResourceCreateLink>
+        <ResourceCreateLink
+          href="#/images/registries?new=registry"
+          adminOnly
+          onReturn={() => refreshResourceLists('/registries')}
+        >
+          添加镜像仓库
+        </ResourceCreateLink>
       </div>
       <ErrorBanner
         error={servers.error || groups.error || registries.error}

@@ -2,7 +2,8 @@ import { useId, useState } from 'react';
 import type { ComponentProps } from 'react';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
 import { Check, ChevronDown, ChevronRight, Minus, Server as ServerIcon } from 'lucide-react';
-import { useResource } from '../../api';
+import { refreshResourceLists, useResource } from '../../api';
+import { ResourceCreateLink } from '../../ResourceCreateLink';
 import { ErrorBanner } from '../../components';
 import type { Server, ServerGroup } from '../../models';
 import type { TargetSelection } from './BatchTargets';
@@ -328,6 +329,26 @@ export function GroupedTargetPicker({
                 {term ? '没有匹配的目标' : '暂无可选服务器'}
               </Dropdown.Label>
             )}
+          </div>
+          <div className="server-target-create-actions">
+            <Dropdown.Item asChild>
+              <ResourceCreateLink
+                href="#/servers?new=server"
+                adminOnly
+                onReturn={() => refreshResourceLists('/servers')}
+              >
+                接入服务器
+              </ResourceCreateLink>
+            </Dropdown.Item>
+            <Dropdown.Item asChild>
+              <ResourceCreateLink
+                href="#/servers?new=group"
+                adminOnly
+                onReturn={() => refreshResourceLists('/servers', '/server-groups')}
+              >
+                新建分组
+              </ResourceCreateLink>
+            </Dropdown.Item>
           </div>
         </Dropdown.Content>
       </Dropdown.Portal>

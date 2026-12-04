@@ -6,6 +6,8 @@ import {
 import { useState } from 'react';
 import { Server as ServerIcon } from 'lucide-react';
 import { Field, Status } from '../../components';
+import { refreshResourceLists } from '../../api';
+import { ResourceCreateLink } from '../../ResourceCreateLink';
 import type { Server } from '../../models';
 export { BatchTargetPicker, useBatchTargetResources } from './CompactTargetPicker';
 
@@ -83,9 +85,16 @@ export function ServerPicker({
           </label>
         ))
       ) : (
-        <div className="mini-empty">
-          还没有服务器。<a href="#/servers">接入服务器</a>
-        </div>
+        <div className="mini-empty">还没有服务器。</div>
+      )}
+      {!disabled && (
+        <ResourceCreateLink
+          href="#/servers?new=server"
+          adminOnly
+          onReturn={() => refreshResourceLists('/servers')}
+        >
+          接入服务器
+        </ResourceCreateLink>
       )}
     </div>
   );

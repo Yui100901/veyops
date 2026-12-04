@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { Confirm, ErrorBanner, Field } from '../../components';
-import { message, post, useResource } from '../../api';
+import { ResourceCreateLink } from '../../ResourceCreateLink';
+import { message, post, refreshResourceLists, useResource } from '../../api';
 import type { Server, ServerGroup } from '../../models';
 import { GroupedTargetPicker } from '../operations/CompactTargetPicker';
 import type { TargetSelection } from '../operations/BatchTargets';
@@ -142,16 +143,27 @@ export function ImageOperationForm({
           </ul>
         )}
         {operation === 'PULL' && !registryId && (
-          <Field label="认证仓库（可选）">
-            <select value={registry} onChange={(e) => setRegistry(e.target.value)}>
-              <option value="">默认认证</option>
-              {registries.data?.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.name} · {r.registryUrl}
-                </option>
-              ))}
-            </select>
-          </Field>
+          <div className="image-source-controls">
+            <Field label="认证仓库（可选）">
+              <select value={registry} onChange={(e) => setRegistry(e.target.value)}>
+                <option value="">默认认证</option>
+                {registries.data?.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name} · {r.registryUrl}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            {!busy && (
+              <ResourceCreateLink
+                href="#/images/registries?new=registry"
+                adminOnly
+                onReturn={() => refreshResourceLists('/registries')}
+              >
+                添加镜像仓库
+              </ResourceCreateLink>
+            )}
+          </div>
         )}
         <ErrorBanner error={registries.error} retry={registries.reload} />
         {operation === 'EXPORT' && (

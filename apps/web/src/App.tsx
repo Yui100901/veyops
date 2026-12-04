@@ -27,6 +27,7 @@ import { ApiError, api, message, navigate, post, useRoute } from './api';
 import { ErrorBanner, Loading, PageHeader, Section } from './components';
 import AgentDrawer from './pages/ai/AgentDrawer';
 import { GlobalResourceSearch } from './GlobalResourceSearch';
+import { ResourceNavigationProvider } from './ResourceCreateLink';
 import { DashboardPage } from './pages/dashboard/Dashboard';
 import { CredentialsPage } from './pages/infrastructure/Credentials';
 import { TaskPage, TasksPage } from './pages/operations/Operations';
@@ -708,7 +709,7 @@ export function App() {
         </a>
       </div>
     );
-  return (
+  const shell = (
     <div className={'app-shell' + (sidebarCollapsed ? ' sidebar-collapsed' : '')}>
       {menu && (
         <button className="sidebar-backdrop" aria-label="关闭菜单" onClick={() => setMenu(false)} />
@@ -839,5 +840,10 @@ export function App() {
       </div>
       <AgentDrawer key={user.id} user={user} />
     </div>
+  );
+  return (
+    <ResourceNavigationProvider key={user.id} role={user.role}>
+      {shell}
+    </ResourceNavigationProvider>
   );
 }
