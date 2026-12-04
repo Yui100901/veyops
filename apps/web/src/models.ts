@@ -218,6 +218,9 @@ export interface Repository {
   defaultBranch: string | null;
   branchSyncStatus: 'PENDING' | 'CURRENT' | 'STALE' | 'ERROR';
   branchCount: number;
+  branchNames: string[] | null;
+  tagCount: number | null;
+  tagNames: string[] | null;
   provider?: string;
   credentialId?: string | null;
   description?: string;

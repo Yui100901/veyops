@@ -1,0 +1,35 @@
+.resource-list .project-repository-card {
+  flex-wrap: wrap;
+}
+
+.resource-list > .project-repository-card > .repository-card-refs {
+  flex-basis: 100%;
+  display: grid;
+  gap: 0.45rem;
+  min-width: 0;
+  font-size: 0.88rem;
+}
+
+.repository-card-refs-toolbar,
+.repository-card-ref-list:not([hidden]),
+.repository-card-ref-list ul {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.repository-card-refs-toolbar bdi,
+.repository-card-ref-list .tag {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.repository-card-ref-list h4,
+.repository-card-ref-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}

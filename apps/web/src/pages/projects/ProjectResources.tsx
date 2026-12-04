@@ -13,7 +13,7 @@ import { ProjectRepositoryEditor } from './repositories/ProjectRepositoryEditor'
 import { ProjectServiceEditor } from './ProjectServiceEditor';
 import { ProjectServiceLogs } from './ProjectServiceLogs';
 import { RepositoryDetails } from './repositories/RepositoryBrowser';
-import { repositoryBranchLabel } from './repositories/RepositoryBranches';
+import { RepositoryCardRefs } from './repositories/RepositoryCardRefs';
 import { ProjectServiceDelivery } from './delivery/ProjectServiceDelivery';
 import {
   ProjectServiceArtifactDefinitions,
@@ -246,7 +246,9 @@ export function ProjectResources({
                     return (
                       <div
                         key={item.id}
-                        className={kind === 'services' ? 'project-service-card' : undefined}
+                        className={
+                          kind === 'services' ? 'project-service-card' : 'project-repository-card'
+                        }
                       >
                         <span className="resource-avatar">
                           <ResourceIcon size={17} />
@@ -266,10 +268,16 @@ export function ProjectResources({
                           </a>
                           <small>{'cloneUrl' in item ? item.cloneUrl : item.slug}</small>
                         </div>
-                        <span className="tag">
-                          {'cloneUrl' in item ? repositoryBranchLabel(item) : item.serviceType}
-                        </span>
+                        {'serviceType' in item && <span className="tag">{item.serviceType}</span>}
                         {itemActions(kind, item)}
+                        {'cloneUrl' in item && (
+                          <RepositoryCardRefs
+                            projectId={id}
+                            repository={item}
+                            canSync={canEdit}
+                            reload={reload}
+                          />
+                        )}
                         {'serviceType' in item && (
                           <div className="project-service-card-addresses">
                             <ProjectAccessLinks addresses={item.addresses ?? []} showEmpty />

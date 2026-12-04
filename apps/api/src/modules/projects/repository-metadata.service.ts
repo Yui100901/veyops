@@ -41,6 +41,7 @@ export { httpCloneUrl } from './http-clone-url';
 const exec = promisify(execFile);
 const shaPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const branchPrefix = 'refs/heads/';
+const tagPrefix = 'refs/tags/';
 const deploymentDocMaxBytes = 12 * 1024;
 const analysisFileMaxBytes = 6 * 1024;
 const analysisTotalMaxBytes = 24 * 1024;
@@ -87,6 +88,7 @@ type BranchCacheRow = Pick<
 type BranchSnapshot = {
   defaultBranch: string | null;
   branches: { name: string; sha: string }[];
+  tags?: string[];
   syncedAt: number;
 };
 
@@ -98,12 +100,13 @@ export function branchCache(row: BranchCacheRow) {
     ? 'ERROR'
     : !snapshot
       ? 'PENDING'
-      : Date.now() - snapshot.syncedAt > 15 * 60_000
+      : !snapshot.tags || Date.now() - snapshot.syncedAt > 15 * 60_000
         ? 'STALE'
         : 'CURRENT';
   return {
     defaultBranch: snapshot?.defaultBranch ?? null,
     branches: snapshot?.branches ?? [],
+    tags: snapshot?.tags ?? null,
     syncedAt: snapshot?.syncedAt ?? null,
     checkedAt: row.branch_checked_at,
     error: row.branch_error,
@@ -203,10 +206,13 @@ export class RepositoryMetadataService {
     return { ok: true as const, defaultBranch };
   }
 
-  branches(projectId: string, repositoryId: string) {
-    return this.withRepository(projectId, repositoryId, (repository) =>
-      this.listBranches(repository),
+  async branches(projectId: string, repositoryId: string) {
+    const { defaultBranch, branches } = await this.withRepository(
+      projectId,
+      repositoryId,
+      (repository) => this.listBranches(repository),
     );
+    return { defaultBranch, branches };
   }
 
   private repositoryRow(projectId: string, repositoryId: string) {
@@ -246,7 +252,7 @@ export class RepositoryMetadataService {
       snapshot = await this.withRepository(
         projectId,
         repositoryId,
-        (repository) => this.listBranches(repository),
+        (repository) => this.listBranches(repository, true),
         row,
         timeoutMs,
       );
@@ -867,8 +873,8 @@ export class RepositoryMetadataService {
     return redacted;
   }
 
-  private async listBranches(repository: GitRepository) {
-    const result = await repository.run([
+  private async listBranches(repository: GitRepository, includeTags = false) {
+    const args = [
       'ls-remote',
       '--symref',
       '--sort=refname',
@@ -876,9 +882,12 @@ export class RepositoryMetadataService {
       repository.url,
       'HEAD',
       `${branchPrefix}*`,
-    ]);
+    ];
+    if (includeTags) args.push(`${tagPrefix}*`);
+    const result = (await repository.runBytes(args, 8 * 1024 * 1024)).toString('utf8');
     let head: string | undefined;
     const branches: { name: string; sha: string }[] = [];
+    const tags: string[] = [];
     for (const line of result.split(/\r?\n/)) {
       const [value, ref] = line.split('\t');
       if (ref === 'HEAD' && value.startsWith(`ref: ${branchPrefix}`))
@@ -888,10 +897,15 @@ export class RepositoryMetadataService {
         if (isBranchName(name) && repository.redact(name) === name)
           branches.push({ name, sha: value });
       }
+      if (ref?.startsWith(tagPrefix) && !ref.endsWith('^{}') && shaPattern.test(value)) {
+        const name = ref.slice(tagPrefix.length);
+        if (repository.redact(name) === name) tags.push(name);
+      }
     }
     return {
       defaultBranch: branches.find((branch) => branch.name === head)?.name ?? null,
       branches,
+      tags,
     };
   }
 

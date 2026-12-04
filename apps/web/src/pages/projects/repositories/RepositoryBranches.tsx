@@ -15,18 +15,11 @@ interface RepositoryBranches {
   error: string | null;
   status: Repository['branchSyncStatus'];
 }
-export function repositoryBranchLabel(repository: Repository) {
-  if (repository.branchSyncStatus === 'PENDING') return '待同步';
-  if (repository.branchSyncStatus === 'ERROR') return '同步失败';
-  const head = repository.defaultBranch || `${repository.branchCount} 个分支`;
-  return repository.branchSyncStatus === 'STALE' ? `${head} · 已过期` : head;
-}
-
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 
 const pendingRefreshes = new Map<string, Promise<RepositoryBranches>>();
 
-function refreshBranchCache(path: string) {
+export function refreshBranchCache(path: string) {
   const pending = pendingRefreshes.get(path);
   if (pending) return pending;
   const request = post<RepositoryBranches>(`${path}/branch-cache/refresh`).finally(() => {

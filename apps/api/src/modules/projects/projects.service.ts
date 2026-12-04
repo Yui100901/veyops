@@ -247,6 +247,9 @@ const repositoryDto = (row: Selectable<Database['repositories']>, cache = branch
   defaultBranch: cache.defaultBranch,
   branchSyncStatus: cache.status,
   branchCount: cache.branches.length,
+  branchNames: cache.syncedAt === null ? null : cache.branches.map(({ name }) => name),
+  tagCount: cache.tags?.length ?? null,
+  tagNames: cache.tags,
   credentialId: row.credential_id,
   description: row.description,
 });
