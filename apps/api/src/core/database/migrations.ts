@@ -2603,6 +2603,42 @@ export const migrationProvider: MigrationProvider = {
       } satisfies Migration,
       '060_service_runtime_identity': serviceRuntimeMigration,
       '061_service_log_collection': serviceLogsMigration,
+      '062_registry_browse_cache': {
+        async up(db) {
+          await db.schema
+            .alterTable('registries')
+            .addColumn('cache_revision', 'integer', (c) => c.notNull().defaultTo(0))
+            .execute();
+          await db.schema
+            .createTable('registry_repositories')
+            .addColumn('registry_id', 'text', (c) =>
+              c.notNull().references('registries.id').onDelete('cascade'),
+            )
+            .addColumn('repository', 'text', (c) => c.notNull())
+            .addPrimaryKeyConstraint('registry_repository_key', ['registry_id', 'repository'])
+            .execute();
+          await db.schema
+            .createTable('registry_tags')
+            .addColumn('registry_id', 'text', (c) => c.notNull())
+            .addColumn('repository', 'text', (c) => c.notNull())
+            .addColumn('tag', 'text', (c) => c.notNull())
+            .addColumn('page_after', 'text')
+            .addPrimaryKeyConstraint('registry_tag_key', ['registry_id', 'repository', 'tag'])
+            .addForeignKeyConstraint(
+              'registry_tag_repository',
+              ['registry_id', 'repository'],
+              'registry_repositories',
+              ['registry_id', 'repository'],
+              (c) => c.onDelete('cascade'),
+            )
+            .execute();
+        },
+        async down(db) {
+          await db.schema.dropTable('registry_tags').execute();
+          await db.schema.dropTable('registry_repositories').execute();
+          await db.schema.alterTable('registries').dropColumn('cache_revision').execute();
+        },
+      } satisfies Migration,
     };
   },
 };

@@ -396,6 +396,7 @@ export interface RegistriesTable {
   id: string;
   name: string;
   registry_url: string;
+  cache_revision: Generated<number>;
   credential_id: Generated<string | null>;
   created_at: number;
 }
@@ -1008,6 +1009,13 @@ export interface Database extends ServiceLogSchema {
   task_steps: TaskStepsTable;
   pipeline_runs: PipelineRunsTable;
   registries: RegistriesTable;
+  registry_repositories: { registry_id: string; repository: string };
+  registry_tags: {
+    registry_id: string;
+    repository: string;
+    tag: string;
+    page_after: string | null;
+  };
   project_artifact_definitions: ProjectArtifactDefinitionsTable;
   project_artifact_definition_services: {
     artifact_definition_id: string;

@@ -241,17 +241,37 @@ export class CredentialsService {
       .executeTakeFirst();
     if (!row) throw new NotFoundException('凭据不存在');
     if (dto.secret) this.validateSecret(row.type, dto.secret);
-    await this.database.db
-      .updateTable('credentials')
-      .set({
-        name: dto.name,
-        status: dto.status,
-        ...(dto.secret ? this.encrypt(dto.secret) : {}),
-        updated_at: Date.now(),
-      })
-      .where('id', '=', id)
-      .execute();
-    await this.audit.record(userId, 'credential.update', 'credential', id);
+    await this.database.db.transaction().execute(async (tx) => {
+      await tx
+        .updateTable('credentials')
+        .set({
+          name: dto.name,
+          status: dto.status,
+          ...(dto.secret ? this.encrypt(dto.secret) : {}),
+          updated_at: Date.now(),
+        })
+        .where('id', '=', id)
+        .execute();
+      if (
+        (dto.secret || dto.status !== undefined) &&
+        ['DOCKER_REGISTRY', 'USERNAME_PASSWORD'].includes(row.type)
+      ) {
+        const registryIds = tx
+          .selectFrom('registries')
+          .select('id')
+          .where('credential_id', '=', id);
+        await tx
+          .updateTable('registries')
+          .set((eb) => ({ cache_revision: eb('cache_revision', '+', 1) }))
+          .where('credential_id', '=', id)
+          .execute();
+        await tx
+          .deleteFrom('registry_repositories')
+          .where('registry_id', 'in', registryIds)
+          .execute();
+      }
+      await this.audit.record(userId, 'credential.update', 'credential', id, {}, tx);
+    });
     return (await this.list()).find((c) => c.id === id)!;
   }
   async remove(id: string, userId: string) {

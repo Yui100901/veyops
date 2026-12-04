@@ -267,10 +267,15 @@ export async function registryImagePage(
       !entries.every((s) => typeof s === 'string' && s.length <= 255 && valid.test(s))
     )
       throw new Error();
-    const link = response.headers.get('link')?.match(/<([^>]+)>\s*;\s*rel="?next"?/i);
+    const links = response.headers.get('link');
+    const link = links?.match(/<([^>]+)>\s*;\s*rel="?next"?/i);
     const cursor = link ? new URL(link[1]!, endpoint).searchParams.get('last') : null;
-    const next = cursor && valid.test(cursor) && cursor !== after ? cursor : undefined;
-    return { entries: entries as string[], next };
+    if (
+      links?.includes('next') &&
+      (!cursor || cursor.length > 255 || !valid.test(cursor) || cursor === after)
+    )
+      throw new BadGatewayException('镜像仓库返回无效的分页标记');
+    return { entries: entries as string[], next: cursor ?? undefined };
   } catch (error) {
     if (error instanceof BadGatewayException) throw error;
     throw new BadGatewayException('无法读取 Registry V2 响应，请检查网络、证书和仓库服务');

@@ -24,6 +24,7 @@ import type { AuthRequest } from '../auth/auth.guard';
 import { CredentialsService } from '../credentials/credentials.service';
 import { checkRegistryConnection, registryAddress, registryImagePage } from './registry-connection';
 import { lockProjectGraph } from '../projects/project-guards';
+import { cacheRegistryPage } from './registry-browse-cache';
 import { assertProjectResourceRemovable } from '../projects/project-resource-protection';
 
 class RegistryDto {
@@ -75,14 +76,17 @@ export class RegistriesService {
         .execute()
     ).map(present);
   }
-  async get(id: string) {
+  private async row(id: string) {
     const row = await this.database.db
       .selectFrom('registries')
       .selectAll()
       .where('id', '=', id)
       .executeTakeFirst();
     if (!row) throw new NotFoundException('Registry不存在');
-    return present(row);
+    return row;
+  }
+  async get(id: string) {
+    return present(await this.row(id));
   }
   private async assertCredential(id: string) {
     const credential = await this.database.db
@@ -120,32 +124,46 @@ export class RegistriesService {
     return this.get(id);
   }
   async update(id: string, dto: UpdateRegistryDto, userId: string) {
-    const registry = await this.get(id);
     const address = dto.registryUrl === undefined ? undefined : registryAddress(dto.registryUrl);
-    if (
-      address &&
-      address !== registry.registryUrl &&
-      registry.credentialId &&
-      dto.credentialId === undefined
-    )
-      throw new BadRequestException('变更地址时请重新选择凭据，或改为匿名访问');
     if (dto.credentialId) await this.assertCredential(dto.credentialId);
-    const name = dto.name === undefined ? undefined : this.name(dto.name);
-    if (name === undefined && address === undefined && dto.credentialId === undefined)
-      return registry;
-    const updated = await this.database.db
-      .updateTable('registries')
-      .set({
-        name,
-        registry_url: address,
-        credential_id: dto.credentialId,
-      })
-      .where('id', '=', id)
-      .returningAll()
-      .executeTakeFirst();
-    if (!updated) throw new NotFoundException('Registry不存在');
-    await this.audit.record(userId, 'registry.update', 'registry', id);
-    return present(updated);
+    return this.database.db.transaction().execute(async (tx) => {
+      await lockRegistry(tx, id);
+      const current = await tx
+        .selectFrom('registries')
+        .selectAll()
+        .where('id', '=', id)
+        .executeTakeFirstOrThrow();
+      const registry = present(current);
+      if (
+        address &&
+        address !== registry.registryUrl &&
+        registry.credentialId &&
+        dto.credentialId === undefined
+      )
+        throw new BadRequestException('变更地址时请重新选择凭据，或改为匿名访问');
+      const name = dto.name === undefined ? undefined : this.name(dto.name);
+      if (name === undefined && address === undefined && dto.credentialId === undefined)
+        return registry;
+      const changedAccess =
+        (address !== undefined && address !== registry.registryUrl) ||
+        (dto.credentialId !== undefined && dto.credentialId !== registry.credentialId);
+      const updated = await tx
+        .updateTable('registries')
+        .set({
+          name,
+          registry_url: address,
+          credential_id: dto.credentialId,
+          ...(changedAccess && { cache_revision: current.cache_revision + 1 }),
+        })
+        .where('id', '=', id)
+        .returningAll()
+        .executeTakeFirst();
+      if (!updated) throw new NotFoundException('Registry不存在');
+      if (changedAccess)
+        await tx.deleteFrom('registry_repositories').where('registry_id', '=', id).execute();
+      await this.audit.record(userId, 'registry.update', 'registry', id, {}, tx);
+      return present(updated);
+    });
   }
   async remove(id: string, userId: string) {
     const referenced = () =>
@@ -207,13 +225,25 @@ export class RegistriesService {
     return login;
   }
   async imagePage(id: string, repository?: string, after?: string) {
-    const registry = await this.get(id);
+    const row = await this.row(id);
+    const registry = present(row);
     const page = await registryImagePage(
       registry.registryUrl,
       await this.registryLogin(registry),
       repository,
       after,
     );
+    await this.database.db.transaction().execute(async (tx) => {
+      const valid = await tx
+        .updateTable('registries')
+        .set((eb) => ({ cache_revision: eb.ref('cache_revision') }))
+        .where('id', '=', id)
+        .where('cache_revision', '=', row.cache_revision)
+        .returning('id')
+        .executeTakeFirst();
+      if (!valid) throw new ConflictException('镜像仓库连接已更改，请重新加载');
+      await cacheRegistryPage(tx, id, repository, after, page);
+    });
     if (repository === undefined)
       return { registryId: id, repositories: page.entries, next: page.next };
     const fullName = registry.registryUrl + '/' + repository;

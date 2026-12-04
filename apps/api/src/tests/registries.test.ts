@@ -184,6 +184,81 @@ test('Registry edits require explicit credential selection on address changes an
     assert.equal(moved.registryUrl, 'other.example.test');
     assert.equal(moved.credentialId, null);
     assert.equal((await registries.test(registry.id, userId)).authenticated, false);
+    let response = () =>
+      Response.json(
+        { repositories: ['team/a', 'team/b'] },
+        {
+          headers: { link: '</v2/_catalog?last=team%2Fb>; rel="next"' },
+        },
+      );
+    t.mock.method(globalThis, 'fetch', async () => response());
+    const db = database.db;
+    const repoNames = async () =>
+      (
+        await db
+          .selectFrom('registry_repositories')
+          .select('repository')
+          .where('registry_id', '=', registry.id)
+          .orderBy('repository')
+          .execute()
+      ).map((r) => r.repository);
+    const tags = () =>
+      db
+        .selectFrom('registry_tags')
+        .select(['tag', 'page_after'])
+        .where('registry_id', '=', registry.id)
+        .orderBy('tag')
+        .execute();
+    await registries.imagePage(registry.id);
+    response = () => Response.json({ repositories: ['team/c'] });
+    await registries.imagePage(registry.id, undefined, 'team/b');
+    assert.deepEqual(await repoNames(), ['team/a', 'team/b', 'team/c']);
+    response = () =>
+      Response.json(
+        { tags: ['v1', 'v2'] },
+        { headers: { link: '</v2/team/b/tags/list?last=v2>; rel="next"' } },
+      );
+    await registries.imagePage(registry.id, 'team/b');
+    response = () => Response.json({ tags: ['v3'] });
+    await registries.imagePage(registry.id, 'team/b', 'v2');
+    response = () =>
+      Response.json(
+        { tags: ['v2'] },
+        { headers: { link: '</v2/team/b/tags/list?last=v2>; rel="next"' } },
+      );
+    await registries.imagePage(registry.id, 'team/b');
+    response = () => new Response(null, { status: 414 });
+    await assert.rejects(registries.imagePage(registry.id, 'team/b'), /无法读取/);
+    assert.deepEqual(await tags(), [
+      { tag: 'v2', page_after: null },
+      { tag: 'v3', page_after: 'v2' },
+    ]);
+    response = () =>
+      Response.json(
+        { repositories: ['team/b'] },
+        { headers: { link: '</v2/_catalog?last=team%2Fb>; rel="next"' } },
+      );
+    await registries.imagePage(registry.id);
+    assert.deepEqual(await repoNames(), ['team/b', 'team/c']);
+    assert.equal((await tags()).length, 2);
+    response = () => Response.json({ repositories: ['team/c'] });
+    await registries.imagePage(registry.id);
+    assert.deepEqual(await tags(), []);
+    await registries.update(registry.id, { credentialId: credential.id }, userId);
+    assert.deepEqual(await repoNames(), []);
+    response = () => Response.json({ tags: ['private'] });
+    await registries.imagePage(registry.id, 'team/restricted');
+    await credentials.update(
+      credential.id,
+      { secret: { ...fixtureLogin, password: 'rotated-secret' } },
+      userId,
+    );
+    assert.deepEqual(await repoNames(), []);
+    assert.deepEqual(await tags(), []);
+    await registries.imagePage(registry.id, 'team/removable');
+    await registries.remove(registry.id, userId);
+    assert.deepEqual(await repoNames(), []);
+    assert.deepEqual(await tags(), []);
   } finally {
     await database.onApplicationShutdown();
   }
