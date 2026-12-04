@@ -143,6 +143,23 @@
   gap: 0.45rem;
   overflow-wrap: anywhere;
 }
+
+.project-service-card-artifacts .service-artifact-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+}
+
+.project-service-card-artifacts h4 {
+  color: #3c5361;
+  font-size: 0.84rem;
+  font-weight: 600;
+  margin: 0 0 0.4rem;
+}
+
+.project-service-card-artifacts .field-note {
+  margin: 0;
+}
 .project-resources .resource-list > .project-service-card {
   flex-wrap: wrap;
   align-items: center;

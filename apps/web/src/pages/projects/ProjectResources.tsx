@@ -15,7 +15,11 @@ import { ProjectServiceLogs } from './ProjectServiceLogs';
 import { RepositoryDetails } from './repositories/RepositoryBrowser';
 import { repositoryBranchLabel } from './repositories/RepositoryBranches';
 import { ProjectServiceDelivery } from './delivery/ProjectServiceDelivery';
-import { ProjectServiceArtifactDefinitions } from './delivery/ProjectServiceArtifactDefinitions';
+import {
+  ProjectServiceArtifactDefinitions,
+  ServiceArtifactLinks,
+} from './delivery/ProjectServiceArtifactDefinitions';
+import { useProjectArtifactDefinitions } from './delivery/ArtifactDefinitionPicker';
 import type { GraphDocument, GraphRun } from '../execution-graph/execution-graph-definition';
 import { graphResourcePanel, graphStartHref } from '../execution-graph/graph-workbench-context';
 import {
@@ -108,11 +112,12 @@ export function ProjectResources({
     canEdit && resource === 'repositories' && !repositoryId && panel === 'new';
   const editor =
     editing ?? (addingRepository ? { kind: 'repositories' as const, item: undefined } : undefined);
+  const showServiceCards =
+    !selected && !editor && resource === 'services' && project.services.length > 0;
   const cardRuns = useResource<Record<string, GraphRun>>(
-    !selected && !editor && resource === 'services' && project.services.length
-      ? `/projects/${id}/recent-service-graph-runs`
-      : null,
+    showServiceCards ? `/projects/${id}/recent-service-graph-runs` : null,
   );
+  const cardArtifacts = useProjectArtifactDefinitions(id, showServiceCards);
   const resourceHref = (kind: ResourceKind) =>
     '#' + projectResourcePath(id, { ...graphBack, origin, originQuery, resource: kind });
   async function archive() {
@@ -228,8 +233,11 @@ export function ProjectResources({
                 )
               }
             >
-              {kind === 'services' && (
-                <ErrorBanner error={cardRuns.error} retry={cardRuns.reload} />
+              {showServiceCards && (
+                <>
+                  <ErrorBanner error={cardRuns.error} retry={cardRuns.reload} />
+                  <ErrorBanner error={cardArtifacts.error} retry={cardArtifacts.reload} />
+                </>
               )}
               {project[kind].length ? (
                 <div className="resource-list">
@@ -265,6 +273,20 @@ export function ProjectResources({
                         {'serviceType' in item && (
                           <div className="project-service-card-addresses">
                             <ProjectAccessLinks addresses={item.addresses ?? []} showEmpty />
+                            <div className="project-service-card-artifacts">
+                              <h4>关联产物</h4>
+                              {cardArtifacts.data ? (
+                                <ServiceArtifactLinks
+                                  definitions={cardArtifacts.data}
+                                  serviceId={item.id}
+                                  scope={{ origin, originQuery }}
+                                />
+                              ) : (
+                                <p className="field-note">
+                                  {cardArtifacts.error ? '关联产物暂不可用' : '正在加载关联产物…'}
+                                </p>
+                              )}
+                            </div>
                             {latest && (
                               <div className="heading-actions">
                                 <a

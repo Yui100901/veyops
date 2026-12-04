@@ -2,7 +2,46 @@ import { Pencil } from 'lucide-react';
 import { ErrorBanner, Loading, Section } from '../../../components';
 import { artifactKindLabel } from '../../delivery/Delivery';
 import { deliveryPath, type DeliveryScope } from '../../delivery/delivery-route';
-import { artifactDefinitionLabel, useProjectArtifactDefinitions } from './ArtifactDefinitionPicker';
+import {
+  artifactDefinitionLabel,
+  useProjectArtifactDefinitions,
+  type ArtifactDefinition,
+} from './ArtifactDefinitionPicker';
+
+export function ServiceArtifactLinks({
+  definitions,
+  serviceId,
+  scope,
+}: {
+  definitions: ArtifactDefinition[];
+  serviceId: string;
+  scope: DeliveryScope;
+}) {
+  const linked = definitions.filter(({ serviceIds }) => serviceIds.includes(serviceId));
+  if (!linked.length) return <p className="field-note">此服务暂无关联产物。</p>;
+  return (
+    <ul className="service-artifact-links" aria-label="关联产物">
+      {linked.map((definition) => (
+        <li key={definition.id}>
+          <a
+            className="text-link"
+            href={
+              '#' +
+              deliveryPath(definition.projectId, 'artifacts', {
+                ...scope,
+                serviceId,
+                artifactDefinitionId: definition.id,
+              })
+            }
+          >
+            {artifactDefinitionLabel(definition)}
+          </a>
+          <span className="tag">{artifactKindLabel(definition.kind)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export function ProjectServiceArtifactDefinitions({
   projectId,
@@ -16,9 +55,6 @@ export function ProjectServiceArtifactDefinitions({
   scope: DeliveryScope;
 }) {
   const definitions = useProjectArtifactDefinitions(projectId);
-  const linked = (definitions.data ?? []).filter(({ serviceIds }) =>
-    serviceIds.includes(serviceId),
-  );
 
   return (
     <Section
@@ -36,28 +72,8 @@ export function ProjectServiceArtifactDefinitions({
       <ErrorBanner error={definitions.error} retry={definitions.reload} />
       {definitions.loading ? (
         <Loading />
-      ) : linked.length ? (
-        <ul className="service-artifact-links">
-          {linked.map((definition) => (
-            <li key={definition.id}>
-              <a
-                className="text-link"
-                href={
-                  '#' +
-                  deliveryPath(projectId, 'artifacts', {
-                    ...scope,
-                    artifactDefinitionId: definition.id,
-                  })
-                }
-              >
-                {artifactDefinitionLabel(definition)}
-              </a>
-              <span className="tag">{artifactKindLabel(definition.kind)}</span>
-            </li>
-          ))}
-        </ul>
-      ) : !definitions.error ? (
-        <p className="field-note">此服务暂无关联产物。</p>
+      ) : definitions.data ? (
+        <ServiceArtifactLinks definitions={definitions.data} serviceId={serviceId} scope={scope} />
       ) : null}
     </Section>
   );
