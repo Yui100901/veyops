@@ -1,8 +1,11 @@
-import { ArrowRight, Terminal, Workflow } from 'lucide-react';
+import { Fragment, useState } from 'react';
+import { ChevronDown, ChevronUp, Terminal, Workflow } from 'lucide-react';
 import { formatTime } from '../../api';
 import { Status } from '../../components';
 import type { Task } from '../../models';
 import { executionFlowTaskPath } from '../execution-graph/graph-workbench-context';
+
+import './task-center.css';
 
 const taskTypeNames: Record<string, string> = {
   COMMAND: '命令任务',
@@ -23,68 +26,122 @@ export function taskTypeLabel(task: Task) {
 }
 
 export function TaskTable({ tasks, compact = false }: { tasks: Task[]; compact?: boolean }) {
+  const [expanded, setExpanded] = useState<string | null>(null);
   return (
-    <div className="table-scroll">
-      <table className={compact ? 'dashboard-task-compact' : undefined}>
+    <div className="table-scroll task-summary">
+      <table className={'task-summary-table' + (compact ? ' dashboard-task-compact' : '')}>
         <thead>
           <tr>
             <th scope="col">任务名称</th>
-            {!compact && <th scope="col">类型</th>}
-            <th scope="col">状态</th>
-            {!compact && <th scope="col">创建时间</th>}
-            {!compact && <th />}
+            {!compact && (
+              <th scope="col" className="task-type-col">
+                类型
+              </th>
+            )}
+            <th scope="col" className="task-status-col">
+              状态
+            </th>
+            {!compact && (
+              <th scope="col" className="task-time-col">
+                创建时间
+              </th>
+            )}
+            <th scope="col" className="task-toggle-col" aria-label="详情" />
           </tr>
         </thead>
         <tbody>
           {tasks.map((task) => {
             const type = taskTypeLabel(task);
+            const key = task.type + ':' + task.id;
             const executionFlow = task.type === 'EXECUTION_FLOW';
             const href =
               executionFlow && task.projectId
                 ? '#' + executionFlowTaskPath(task.projectId, task.flowRunId ?? task.id)
-                : `#/tasks/${task.id}`;
+                : '#/tasks/' + task.id;
             const Icon = executionFlow ? Workflow : Terminal;
+            const open = expanded === key;
+            const Chevron = open ? ChevronUp : ChevronDown;
+            const image = task.imageOperation;
             return (
-              <tr key={`${task.type}:${task.id}`}>
-                <td>
-                  <a href={href} className="table-name">
-                    {!compact && (
-                      <span className="tiny-icon">
-                        <Icon size={15} aria-hidden="true" />
-                      </span>
-                    )}
-                    {task.name}
-                  </a>
-                  {!compact && executionFlow && task.projectName && (
-                    <small className="cell-sub">{task.projectName}</small>
-                  )}
-                  {compact && (
-                    <small className="cell-sub">
-                      {type} · {formatTime(task.finishedAt ?? task.createdAt)}
-                    </small>
-                  )}
-                </td>
-                {!compact && (
+              <Fragment key={key}>
+                <tr>
                   <td>
-                    <span className="muted">{type}</span>
-                  </td>
-                )}
-                <td>
-                  {task.approvalStatus === 'PENDING' ? (
-                    <span className="tag">待审批</span>
-                  ) : (
-                    <Status value={task.status} />
-                  )}
-                </td>
-                {!compact && <td className="muted nowrap">{formatTime(task.createdAt)}</td>}
-                {!compact && (
-                  <td>
-                    <a href={href} className="row-link" aria-label={`查看任务 ${task.name}`}>
-                      <ArrowRight size={16} />
+                    <a href={href} className="table-name" title={task.name}>
+                      {!compact && (
+                        <span className="tiny-icon">
+                          <Icon size={15} aria-hidden="true" />
+                        </span>
+                      )}
+                      <span className="task-title-text">{task.name}</span>
                     </a>
                   </td>
+                  {!compact && <td className="task-type-col">{type}</td>}
+                  <td>
+                    {task.approvalStatus === 'PENDING' ? (
+                      <span className="tag">待审批</span>
+                    ) : (
+                      <Status value={task.status} />
+                    )}
+                  </td>
+                  {!compact && <td className="task-time-col">{formatTime(task.createdAt)}</td>}
+                  <td className="task-toggle-col">
+                    <button
+                      type="button"
+                      className="button secondary small"
+                      aria-expanded={open}
+                      aria-label={(open ? '收起' : '展开') + '任务详情 ' + task.name}
+                      onClick={() => setExpanded(open ? null : key)}
+                    >
+                      <Chevron size={16} aria-hidden="true" />
+                    </button>
+                  </td>
+                </tr>
+                {open && (
+                  <tr className="task-expanded">
+                    <td colSpan={compact ? 3 : 5}>
+                      <dl>
+                        <dt>任务名称</dt>
+                        <dd>{task.name}</dd>
+                        <dt>类型</dt>
+                        <dd>{type}</dd>
+                        <dt>创建时间</dt>
+                        <dd>{formatTime(task.createdAt)}</dd>
+                        {task.projectName && (
+                          <>
+                            <dt>项目</dt>
+                            <dd>{task.projectName}</dd>
+                          </>
+                        )}
+                        {image && (
+                          <>
+                            <dt>完整镜像引用</dt>
+                            <dd>
+                              <code>{image.reference}</code>
+                            </dd>
+                          </>
+                        )}
+                        {image?.imageId && (
+                          <>
+                            <dt>镜像 ID</dt>
+                            <dd>
+                              <code>{image.imageId}</code>
+                            </dd>
+                          </>
+                        )}
+                        {image?.sourceServerName && (
+                          <>
+                            <dt>来源服务器</dt>
+                            <dd>{image.sourceServerName}</dd>
+                          </>
+                        )}
+                      </dl>
+                      <a className="text-link" href={href}>
+                        打开任务记录
+                      </a>
+                    </td>
+                  </tr>
                 )}
-              </tr>
+              </Fragment>
             );
           })}
         </tbody>

@@ -6,3 +6,79 @@
   gap: 0.6rem;
   padding: 0.8rem var(--surface-inset);
 }
+
+.task-summary {
+  container-type: inline-size;
+}
+.task-summary-table {
+  width: 100%;
+  table-layout: fixed;
+}
+.task-summary-table :is(th, td) {
+  padding-block: 0.45rem;
+}
+.task-summary-table .task-type-col {
+  width: 7.5rem;
+}
+.task-summary-table .task-status-col {
+  width: 7rem;
+}
+.task-summary-table .task-time-col {
+  width: 10rem;
+  white-space: nowrap;
+}
+.task-summary-table .task-toggle-col {
+  width: 4rem;
+  text-align: right;
+}
+.task-toggle-col .button {
+  inline-size: 2rem;
+  padding-inline: 0;
+  justify-content: center;
+}
+.task-summary-table .table-name {
+  display: flex;
+  white-space: nowrap;
+  min-width: 0;
+}
+.task-summary-table .tiny-icon {
+  flex: none;
+}
+.task-title-text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.task-expanded dl {
+  margin: 0 0 0.6rem;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.4rem 1rem;
+}
+.task-expanded dt {
+  color: var(--muted);
+}
+.task-expanded dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+@container (max-width: 45rem) {
+  .task-summary-table .task-time-col {
+    display: none;
+  }
+}
+@container (max-width: 34rem) {
+  .task-summary-table .task-type-col {
+    display: none;
+  }
+  .task-summary-table .task-status-col {
+    width: 5rem;
+  }
+  .task-summary-table .task-toggle-col {
+    width: 3rem;
+  }
+  .task-summary-table :is(th, td) {
+    padding-inline: 0.45rem;
+  }
+}

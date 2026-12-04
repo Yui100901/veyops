@@ -283,6 +283,8 @@ export interface Task {
   imageOperation?: {
     operation: 'PULL' | 'DELETE' | 'MIGRATE' | 'EXPORT';
     reference: string;
+    imageId?: string;
+    sourceServerName?: string;
     sourceServerId?: string;
     destination?: 'DOWNLOAD' | 'SERVER_DIRECTORY';
     directory?: string;

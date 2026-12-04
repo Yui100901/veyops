@@ -35,7 +35,8 @@ import {
 } from './image-operation.dto';
 import {
   imageOperationSummary,
-  type ImageOperation,
+  imageOperationLabels,
+  imageTaskName,
   type ImageOperationSnapshot,
 } from './image-operation.types';
 import { readImageExport, saveImageExport } from './image-export-file';
@@ -46,13 +47,6 @@ import {
   pullImageCommand,
   writeArchiveCommand,
 } from './image-operation-commands';
-
-const verbs: Record<ImageOperation, string> = {
-  PULL: '拉取镜像',
-  DELETE: '删除镜像',
-  MIGRATE: '迁移镜像',
-  EXPORT: '导出镜像',
-};
 
 @Injectable()
 export class ImageOperationsService implements OnModuleInit {
@@ -130,12 +124,13 @@ export class ImageOperationsService implements OnModuleInit {
             : destinations;
         if (participants !== destinations)
           image.destinationServerIds = destinations.map((t) => t.id);
-        const label = verbs[image.operation];
+        const label = imageOperationLabels[image.operation];
+        const name = imageTaskName(image);
         const id = await this.tasks.createInTransaction(
           tx,
           {
             type: 'IMAGE_OPERATION',
-            name: label + ' · ' + item.reference,
+            name,
             payload: {
               imageOperation: image,
               targets: participants,
@@ -162,6 +157,7 @@ export class ImageOperationsService implements OnModuleInit {
         );
         tasks.push({
           id,
+          name,
           reference: item.reference,
           serverId: item.serverId,
           downloadUrl: imageOperationSummary(id, image).downloadUrl,

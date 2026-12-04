@@ -43,7 +43,7 @@ import {
   nextServerWorkOrder,
 } from './server-execution-queue';
 import { defaultServerConcurrency, SystemSettingsService } from '../system/system-settings.service';
-import { imageOperationSummary } from '../images/image-operation.types';
+import { imageOperationSummary, imageTaskName } from '../images/image-operation.types';
 
 const terminal = new Set<string>(terminalTaskStatuses);
 export const isTerminalStatus = (status: string) => terminal.has(status);
@@ -72,7 +72,7 @@ function presentTask(task: Selectable<TasksTable>, payload: TaskPayload) {
   return {
     id: task.id,
     type: task.task_type,
-    name: task.name,
+    name: payload.imageOperation ? imageTaskName(payload.imageOperation) : task.name,
     status: task.status,
     createdBy: task.created_by,
     projectId: task.project_id,

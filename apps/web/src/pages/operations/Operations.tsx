@@ -39,7 +39,6 @@ import { graphWorkbenchPath } from '../execution-graph/graph-workbench-context';
 import { RunArtifacts } from '../delivery/Delivery';
 import { InteractiveCommandInput } from './InteractiveCommandInput';
 import type { DeliveryLogSelection, DeliveryTaskStep } from '../delivery/DeliveryTaskStages';
-import './task-center.css';
 
 const DeliveryTaskStages = lazy(() => import('../delivery/DeliveryTaskStages'));
 

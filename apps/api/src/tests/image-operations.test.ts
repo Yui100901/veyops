@@ -10,6 +10,23 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import type { SshOptions, SshTarget } from '../infrastructure/ssh/ssh.service';
+import { imageTaskName, imageOperationSummary } from '../modules/images/image-operation.types';
+
+test('image tasks show readable references while keeping the exact execution identity', () => {
+  const run = '0fafdb42-3fc3-489b-901f-b7903b20a1b4';
+  const imageId = 'sha256:' + 'a'.repeat(64);
+  for (const [reference, title] of [
+    ['branchpair/test:run-' + run, 'branchpair/test:run-0fafdb42'],
+    ['veyops-build/' + run + ':' + run, '构建镜像 aaaaaaaaaaaa'],
+    ['registry.example:5000/app:stable', 'registry.example:5000/app:stable'],
+    ['example@' + imageId, 'example@sha256:aaaaaaaaaaaa…'],
+    [imageId, 'aaaaaaaaaaaa'],
+  ] as const) {
+    const image = { operation: 'MIGRATE' as const, reference, imageId };
+    assert.equal(imageTaskName(image), '迁移镜像 · ' + title);
+    assert.equal(imageOperationSummary('task', image).reference, reference);
+  }
+});
 
 const directoryPromise = mkdtemp(join(tmpdir(), 'veyops-images-'));
 after(async () => rm(await directoryPromise, { recursive: true, force: true }));
