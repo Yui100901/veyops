@@ -3,6 +3,7 @@ import {
   Box,
   Boxes,
   Braces,
+  Container,
   FolderGit2,
   GitFork,
   Layers3,
@@ -21,6 +22,7 @@ import './global-resource-search.css';
 const types = {
   SERVER: { label: '服务器', icon: Server },
   SERVER_GROUP: { label: '服务器分组', icon: Network },
+  DOCKER_IMAGE: { label: 'Docker 镜像', icon: Container },
   PROJECT: { label: '项目', icon: FolderGit2 },
   SERVICE: { label: '服务', icon: Box },
   ARTIFACT_DEFINITION: { label: '产物定义', icon: Package },
@@ -30,10 +32,13 @@ const types = {
   OPERATION_PLAN: { label: '运维方案', icon: Layers3 },
 } as const;
 type Kind = keyof typeof types;
+type WorkspaceKind = 'SERVER' | 'SERVER_GROUP' | 'PROJECT' | 'OPERATION_PLAN';
 type Hit = { id: string; name: string; identifier: string; projectName?: string } & (
-  | { kind: 'SERVER' | 'SERVER_GROUP' | 'PROJECT' | 'OPERATION_PLAN'; projectId?: string }
+  | { kind: WorkspaceKind }
+  | { kind: 'DOCKER_IMAGE'; serverId: string; imageId: string }
+  | { kind: 'DOCKER_IMAGE'; registryId: string; repository: string; tag?: string; after?: string }
   | {
-      kind: Exclude<Kind, 'SERVER' | 'SERVER_GROUP' | 'PROJECT' | 'OPERATION_PLAN'>;
+      kind: Exclude<Kind, WorkspaceKind | 'DOCKER_IMAGE'>;
       projectId: string;
     }
 );
@@ -45,6 +50,17 @@ function resourceHref(hit: Hit) {
       return serverResourceHref({ serverId: hit.id });
     case 'SERVER_GROUP':
       return serverResourceHref({ groupId: hit.id });
+    case 'DOCKER_IMAGE': {
+      if ('serverId' in hit)
+        return '#/images?' + new URLSearchParams({ serverId: hit.serverId, imageId: hit.imageId });
+      const params = new URLSearchParams({
+        registryId: hit.registryId,
+        repository: hit.repository,
+      });
+      if (hit.tag) params.set('tag', hit.tag);
+      if (hit.tag && hit.after) params.set('after', hit.after);
+      return '#/images?' + params;
+    }
     case 'OPERATION_PLAN':
       return '#/operations/plans?' + new URLSearchParams({ planId: hit.id });
     case 'PROJECT':
@@ -133,7 +149,9 @@ function SearchPanel({ close, id }: { close: () => void; id: string }) {
             aria-expanded={hits.length > 0}
             aria-controls={listId}
             aria-activedescendant={hits[active] ? listId + '-' + active : undefined}
-            placeholder="搜索名称、标识或地址"
+            placeholder={
+              kind === 'DOCKER_IMAGE' ? '搜索镜像名、标签、ID 或摘要' : '搜索名称、标识或地址'
+            }
             maxLength={160}
             value={text}
             onChange={(e) => {
