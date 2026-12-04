@@ -91,8 +91,8 @@ async function checkInventory(pg?: string) {
     const inventory = new ImageInventoryService(
       database,
       {
-        get: async () => ({
-          id: serverId,
+        get: async (id: string) => ({
+          id,
           host,
           port: 22,
           username: 'test',
@@ -128,6 +128,112 @@ async function checkInventory(pg?: string) {
     assert.deepEqual((await inventory.refresh(serverId)).items, []);
     await assert.rejects(inventory.assertTagWritable(serverId, 'test/site:v1'), /已登记/);
     assert.ok(calls >= 8);
+
+    const definitionId = randomUUID(),
+      secondVersion = randomUUID(),
+      replica = randomUUID(),
+      removedProject = randomUUID();
+    await db
+      .insertInto('servers')
+      .values({ id: replica, name: '副本', host: '192.0.2.3', username: 'test', ...time })
+      .execute();
+    await db
+      .insertInto('projects')
+      .values({
+        id: removedProject,
+        name: '已删除',
+        slug: 'removed',
+        created_by: ownerId,
+        deleted_at: Date.now(),
+        ...time,
+      })
+      .execute();
+    const oldService = randomUUID();
+    await db
+      .insertInto('services')
+      .values({ id: oldService, name: '旧服务', slug: 'old', project_id: removedProject, ...time })
+      .execute();
+    await db
+      .insertInto('project_artifact_definitions')
+      .values({
+        id: definitionId,
+        project_id: projectId,
+        slug: 'test/site',
+        name: '站点镜像',
+        kind: 'DOCKER_IMAGE',
+        description: '',
+        ...time,
+      })
+      .execute();
+    await db
+      .updateTable('artifacts')
+      .set({ artifact_definition_id: definitionId })
+      .where('id', '=', artifactId)
+      .execute();
+    const version = (id: string, tag: string) => ({
+      id,
+      project_id: projectId,
+      service_id: serviceId,
+      server_id: serverId,
+      artifact_type: 'DOCKER_IMAGE',
+      storage_type: 'REMOTE_IMAGE',
+      storage_key: 'test/site:' + tag,
+      image_repository: 'test/site',
+      image_tag: tag,
+      image_digest: imageId,
+      created_at: Date.now(),
+    });
+    await db
+      .insertInto('artifacts')
+      .values([
+        { ...version(secondVersion, 'v2'), artifact_definition_id: definitionId },
+        { ...version(randomUUID(), 'retired'), project_id: removedProject, service_id: oldService },
+        { ...version(randomUUID(), 'temporary'), temporary_root_id: randomUUID() },
+        {
+          ...version(randomUUID(), 'unused'),
+          storage_type: 'REGISTRY_IMAGE',
+          storage_key: 'other/site@' + digest,
+          image_digest: digest,
+          archive_image_id: imageId,
+        },
+      ])
+      .execute();
+    output = ['v1', 'v2', 'retired', 'temporary'].map((tag) => row(imageId, tag)).join('\n');
+    const linked = (await inventory.refresh(serverId)).items[0]!.artifacts;
+    assert.deepEqual(
+      new Set(linked.map((v) => v.artifactId)),
+      new Set([artifactId, secondVersion]),
+    );
+    assert.ok(
+      linked.every(
+        (v) =>
+          v.definitionId === definitionId &&
+          v.projectName === '镜像关联' &&
+          v.relation === 'REGISTERED',
+      ),
+    );
+    assert.deepEqual(
+      new Set(linked.map((v) => v.reference)),
+      new Set(['test/site:v1', 'test/site:v2']),
+    );
+    const copies = (await inventory.refresh(replica)).items[0]!.artifacts;
+    assert.deepEqual(
+      new Set(copies.map((v) => v.artifactId)),
+      new Set([artifactId, secondVersion]),
+    );
+    assert.ok(copies.every((v) => v.relation === 'MATCHING_REFERENCE'));
+    await assert.rejects(inventory.assertRemovable(replica, imageId), /产物详情/);
+    // Unrelated aliases, or the same manifest digest under another repository, cannot prove a replica.
+    output = row(imageId, 'unrelated');
+    assert.deepEqual((await inventory.refresh(replica)).items[0]!.artifacts, []);
+    await inventory.assertRemovable(replica, imageId);
+    // The local registration is still protected, even when its original tag disappeared.
+    assert.deepEqual((await inventory.refresh(serverId)).items[0]!.artifacts, []);
+    await assert.rejects(inventory.assertRemovable(serverId, imageId), /实物记录保护/);
+    await assert.rejects(inventory.assertTagWritable(serverId, 'test/site:v2'), /已登记/);
+    output = row(otherId, 'retired');
+    assert.deepEqual((await inventory.refresh(serverId)).items[0]!.artifacts, []);
+    await assert.rejects(inventory.assertRemovable(serverId, otherId), /实物记录保护/);
   } finally {
     await database.onApplicationShutdown();
   }
