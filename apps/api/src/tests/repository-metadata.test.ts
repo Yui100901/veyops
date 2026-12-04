@@ -321,9 +321,21 @@ async function checkMetadata(t: TestContext, databaseUrl?: string) {
       .expect(201)
   ).body.data;
   const id = created.id;
+  const expectedBranches = ['feature/release', 'main'];
+  const expectedTags = ['release/lightweight', 'release/v1'];
   assert.equal(created.defaultBranch, 'feature/release');
   assert.equal(created.branchSyncStatus, 'CURRENT');
   const metadataPath = `${repositoryPath}/${id}`;
+  const repositoryCard = async () => {
+    const detail = (await viewer.get(`/api/v1/projects/${project}`).expect(200)).body.data;
+    return detail.repositories.find((repository: { id: string }) => repository.id === id);
+  };
+  const card = await repositoryCard();
+  assert.equal(card.defaultBranch, 'feature/release');
+  assert.equal(card.branchCount, 2);
+  assert.deepEqual(card.branchNames, expectedBranches);
+  assert.equal(card.tagCount, 2);
+  assert.deepEqual(card.tagNames, expectedTags);
 
   await viewer.get(`${metadataPath}/connection`).expect(403);
   await admin.get(`/api/v1/projects/${other}/repositories/${id}/branches`).expect(404);
@@ -333,9 +345,25 @@ async function checkMetadata(t: TestContext, databaseUrl?: string) {
     { name: 'main', sha: main },
   ]);
   assert.equal(cached.defaultBranch, 'feature/release');
+  assert.deepEqual(cached.tags, expectedTags);
   assert.equal(cached.status, 'CURRENT');
   await viewer.post(`${metadataPath}/branch-cache/refresh`).expect(403);
   await admin.get(`/api/v1/projects/${other}/repositories/${id}/branch-cache`).expect(404);
+  await db
+    .updateTable('repositories')
+    .set({
+      branch_cache_json: JSON.stringify({
+        branches: cached.branches,
+        defaultBranch: cached.defaultBranch,
+        syncedAt: cached.syncedAt,
+      }),
+    })
+    .where('id', '=', id)
+    .execute();
+  const branchOnly = await repositoryCard();
+  assert.deepEqual(branchOnly.branchNames, expectedBranches);
+  assert.equal(branchOnly.tagNames, null);
+  assert.equal(branchOnly.tagCount, null);
   await db
     .updateTable('repositories')
     .set({
@@ -352,6 +380,7 @@ async function checkMetadata(t: TestContext, databaseUrl?: string) {
     .data;
   assert.equal(offline.status, 'ERROR');
   assert.deepEqual(offline.branches, cached.branches);
+  assert.deepEqual(offline.tags, expectedTags);
   fixture.setAvailable(true);
   await git('--git-dir', bare, 'symbolic-ref', 'HEAD', 'refs/heads/main');
   const recovered = (await operator.post(`${metadataPath}/branch-cache/refresh`).expect(201)).body
@@ -1139,6 +1168,9 @@ async function checkMetadata(t: TestContext, databaseUrl?: string) {
     assert.equal(empty.branchSyncStatus, 'CURRENT');
     assert.equal(empty.defaultBranch, null);
     assert.equal(empty.branchCount, 0);
+    assert.deepEqual(empty.branchNames, []);
+    assert.deepEqual(empty.tagNames, []);
+    assert.equal(empty.tagCount, 0);
   } finally {
     held.release();
   }
@@ -1150,6 +1182,9 @@ async function checkMetadata(t: TestContext, databaseUrl?: string) {
       .expect(200)
   ).body.data;
   assert.equal(invalid.branchSyncStatus, 'ERROR');
+  assert.equal(invalid.branchNames, null);
+  assert.equal(invalid.tagNames, null);
+  assert.equal(invalid.tagCount, null);
   const invalidCache = (await operator.get(`${metadataPath}/branch-cache`).expect(200)).body.data;
   assert.deepEqual(invalidCache.branches, []);
   assert.equal(invalidCache.syncedAt, null);
