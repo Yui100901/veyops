@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { deliveryPath } from '../delivery/delivery-route';
 import type { ServerImage } from './image-types';
@@ -45,6 +45,7 @@ function artifactLink(version: Artifact, definition = false) {
 
 export function ServerImageRow({
   image,
+  located,
   canOperate,
   selected,
   disabled,
@@ -53,6 +54,7 @@ export function ServerImageRow({
   onReference,
 }: {
   image: ServerImage;
+  located: boolean;
   canOperate: boolean;
   selected: boolean;
   disabled: boolean;
@@ -60,7 +62,11 @@ export function ServerImageRow({
   onSelect: (checked: boolean) => void;
   onReference: (reference: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(located);
+  const row = useRef<HTMLTableRowElement>(null);
+  useEffect(() => {
+    if (located) row.current?.scrollIntoView({ block: 'nearest' });
+  }, [located]);
   const detailsId = useId();
   const name = repositoryName(preferredReference(image));
   const shortId = image.imageId.replace(/^sha256:/, '').slice(0, 12);
@@ -70,7 +76,7 @@ export function ServerImageRow({
   const Chevron = open ? ChevronUp : ChevronDown;
   return (
     <>
-      <tr className="image-summary-row">
+      <tr ref={row} className="image-summary-row" aria-current={located || undefined}>
         {canOperate && (
           <td className="image-check">
             <input

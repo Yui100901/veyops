@@ -1,17 +1,21 @@
-import { navigate } from '../../api';
+import { ArrowLeft, Settings2 } from 'lucide-react';
+import { navigate, useResource } from '../../api';
 import { ErrorBanner, Field, PageHeader } from '../../components';
-import type { User } from '../../models';
-import { ServerSelect, useBatchTargetResources } from '../operations/CompactTargetPicker';
+import type { Server, User } from '../../models';
+import { organizeServers, useBatchTargetResources } from '../operations/CompactTargetPicker';
 import { RegistriesPage } from './Registries';
-import { RegistryImages } from './RegistryImages';
+import { RegistryBrowser } from './RegistryImages';
 import { ServerImages } from './ServerImages';
+import type { RegistryConnection } from './image-types';
 import './image-workspace.css';
 
-const tabs = [
-  ['/images', '服务器镜像'],
-  ['/images/registry', '仓库镜像'],
-  ['/images/registries', '仓库配置'],
-] as const;
+function serverOptions(servers: Server[]) {
+  return servers.map(({ id, name, host }) => (
+    <option key={id} value={'server:' + id}>
+      {name} · {host}
+    </option>
+  ));
+}
 
 export default function ImageWorkspace({
   path,
@@ -22,68 +26,116 @@ export default function ImageWorkspace({
   query: URLSearchParams;
   user: User;
 }) {
-  const { servers, groups } = useBatchTargetResources(path !== '/images/registries');
-  const serverId = query.get('serverId') ?? '';
+  const configuring = path === '/images/registries';
+  const { servers, groups } = useBatchTargetResources(!configuring);
+  const registries = useResource<RegistryConnection[]>(configuring ? null : '/registries');
+  const registryId = query.get('registryId') ?? '';
+  const serverId = registryId ? '' : (query.get('serverId') ?? '');
+  const imageId = query.get('imageId') ?? '';
+  const source = registryId ? 'registry:' + registryId : serverId ? 'server:' + serverId : '';
+  const registry = registries.data?.find(({ id }) => id === registryId);
+  const { sections, ungrouped, byId } = organizeServers(servers.data ?? [], groups.data ?? []);
+  const missing = source && !(registryId ? registry : byId.has(serverId));
+  const loadingSource = registryId ? registries.loading : servers.loading;
+  const selectionQuery = query.size ? '?' + query.toString() : '';
   const canOperate = user.role !== 'VIEWER';
+  if (configuring)
+    return (
+      <div className="workbench-stack image-workspace">
+        <PageHeader
+          title="仓库配置"
+          description=""
+          action={
+            <a className="button secondary" href={'#/images' + selectionQuery}>
+              <ArrowLeft size={16} /> 返回镜像管理
+            </a>
+          }
+        />
+        <RegistriesPage user={user} />
+      </div>
+    );
   return (
     <div className="workbench-stack image-workspace">
-      <PageHeader title="镜像管理" description="" />
-      <nav aria-label="镜像管理" className="record-tabs">
-        {tabs.map(([href, label]) => (
-          <a
-            key={href}
-            href={'#' + href}
-            className={path === href ? 'active' : ''}
-            aria-current={path === href ? 'page' : undefined}
-          >
-            {label}
+      <PageHeader
+        title="镜像管理"
+        description=""
+        action={
+          <a className="button secondary" href={'#/images/registries' + selectionQuery}>
+            <Settings2 size={16} /> 仓库配置
           </a>
-        ))}
-      </nav>
+        }
+      />
+      <div className="panel image-source-controls">
+        <Field label="来源">
+          <select
+            value={source}
+            onChange={({ target: { value } }) => {
+              const [type, id] = value.split(':');
+              navigate(
+                id
+                  ? '/images?' +
+                      new URLSearchParams({
+                        [type === 'registry' ? 'registryId' : 'serverId']: id,
+                      })
+                  : '/images',
+              );
+            }}
+          >
+            <option value="">选择服务器或镜像仓库</option>
+            {missing && (
+              <option value={source}>{loadingSource ? '正在加载来源…' : '来源不可用'}</option>
+            )}
+            {sections
+              .filter(({ members }) => members.length > 0)
+              .map(({ id, name, members }) => (
+                <optgroup key={id} label={'服务器 · ' + name}>
+                  {serverOptions(members)}
+                </optgroup>
+              ))}
+            {ungrouped.length > 0 && (
+              <optgroup label="服务器 · 未分组">{serverOptions(ungrouped)}</optgroup>
+            )}
+            {Boolean(registries.data?.length) && (
+              <optgroup label="镜像仓库">
+                {registries.data?.map(({ id, name, registryUrl }) => (
+                  <option key={id} value={'registry:' + id}>
+                    {name} · {registryUrl}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+          </select>
+        </Field>
+      </div>
       <ErrorBanner
-        error={servers.error || groups.error}
+        error={servers.error || groups.error || registries.error}
         retry={() => {
           void servers.reload();
           void groups.reload();
+          void registries.reload();
         }}
       />
-      {path === '/images/registries' ? (
-        <RegistriesPage user={user} />
-      ) : path === '/images/registry' ? (
-        <RegistryImages
-          registryId={query.get('registryId') ?? ''}
+      {registry && (
+        <RegistryBrowser
+          key={registry.id}
+          registry={registry}
+          repository={query.get('repository') ?? undefined}
+          tag={query.get('tag') ?? undefined}
+          tagAfter={query.get('after') ?? undefined}
           canOperate={canOperate}
           servers={servers.data ?? []}
           groups={groups.data ?? []}
         />
-      ) : (
-        <>
-          <div className="panel image-source-controls">
-            <Field label="来源服务器">
-              <ServerSelect
-                servers={servers.data ?? []}
-                groups={groups.data ?? []}
-                value={serverId}
-                onChange={(event) =>
-                  navigate(
-                    event.target.value
-                      ? '/images?' + new URLSearchParams({ serverId: event.target.value })
-                      : '/images',
-                  )
-                }
-              />
-            </Field>
-          </div>
-          {serverId && (
-            <ServerImages
-              key={serverId}
-              serverId={serverId}
-              canOperate={canOperate}
-              servers={servers.data ?? []}
-              groups={groups.data ?? []}
-            />
-          )}
-        </>
+      )}
+      {serverId && byId.has(serverId) && (
+        <ServerImages
+          key={JSON.stringify([serverId, imageId])}
+          serverId={serverId}
+          imageId={imageId}
+          canOperate={canOperate}
+          servers={servers.data ?? []}
+          groups={groups.data ?? []}
+        />
       )}
     </div>
   );

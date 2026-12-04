@@ -104,7 +104,6 @@ const routeTitles: Record<string, string> = {
   [projectCreationPath]: '新建项目',
   '/artifacts': '构建产物',
   '/deployments': '交付记录',
-  '/images/registry': '仓库镜像',
   '/images/registries': '仓库配置',
   '/settings/users': '用户管理',
   '/settings/backups': '数据备份',
@@ -673,7 +672,9 @@ export function App() {
   else if (routePath === '/deployments')
     page = <DeliveryRecordsPage key={route} type="deployments" user={user} />;
   else if (routePath === '/registries') page = <Redirect path="/images/registries" />;
-  else if (['/images', '/images/registry', '/images/registries'].includes(routePath))
+  else if (routePath === '/images/registry')
+    page = <Redirect path={'/images' + (routeSearch ? '?' + routeSearch : '')} />;
+  else if (['/images', '/images/registries'].includes(routePath))
     page = <ImageWorkspace key={route} path={routePath} query={params} user={user} />;
   else if (operationsTab) page = <OperationsCenterPage tab={operationsTab} user={user} />;
   else if (routePath === '/tasks') page = <TasksPage />;

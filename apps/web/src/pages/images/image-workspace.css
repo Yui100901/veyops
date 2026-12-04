@@ -29,6 +29,9 @@
 .image-summary-row td {
   vertical-align: middle;
 }
+.image-summary-row[aria-current='true'] > td {
+  background: #eaf5f1;
+}
 .image-name strong {
   display: block;
   max-inline-size: clamp(12rem, 28vw, 32rem);
@@ -101,6 +104,12 @@
 .image-tags li {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+.image-tags li[aria-current='true'] {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--control-radius);
+  background: #eaf5f1;
 }
 .image-repositories li,
 .image-repositories button {

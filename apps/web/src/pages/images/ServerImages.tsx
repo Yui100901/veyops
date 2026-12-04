@@ -8,17 +8,19 @@ import { ImageOperationForm, ImageTaskLinks } from './ImageOperationForm';
 
 export function ServerImages({
   serverId,
+  imageId,
   canOperate,
   servers,
   groups,
 }: {
   serverId: string;
+  imageId: string;
   canOperate: boolean;
   servers: Server[];
   groups: ServerGroup[];
 }) {
   const inventory = useResource<ImageInventory>('/images/servers/' + encodeURIComponent(serverId));
-  const [term, setTerm] = useState('');
+  const [term, setTerm] = useState(imageId);
   const [selected, setSelected] = useState<string[]>([]);
   const [references, setReferences] = useState<Record<string, string>>({});
   const [action, setAction] = useState<ImageAction>();
@@ -47,10 +49,14 @@ export function ServerImages({
       setRefreshing(false);
     }
   }
-  const images = (data?.items ?? []).filter((i) =>
-    [i.imageId, ...i.tags, ...i.digests].some((s) =>
-      s.toLowerCase().includes(term.trim().toLowerCase()),
-    ),
+  const locating = Boolean(imageId) && term === imageId;
+  const needle = term.trim().toLowerCase();
+  const images = (data?.items ?? []).filter((image) =>
+    locating
+      ? image.imageId === imageId
+      : [image.imageId, ...image.tags, ...image.digests].some((value) =>
+          value.toLowerCase().includes(needle),
+        ),
   );
   return (
     <Section
@@ -129,7 +135,7 @@ export function ServerImages({
                   : '此服务器还没有可用的镜像清单。'}
               </p>
             )}
-            {!!data.items.length && (
+            {(!!data.items.length || Boolean(term)) && (
               <div className="image-filter">
                 <input
                   type="search"
@@ -157,6 +163,7 @@ export function ServerImages({
                       <ServerImageRow
                         key={image.imageId}
                         image={image}
+                        located={locating}
                         canOperate={canOperate}
                         selected={selected.includes(image.imageId)}
                         disabled={
@@ -180,7 +187,13 @@ export function ServerImages({
               </div>
             ) : (
               !data.stale && (
-                <p className="mini-empty">{term ? '没有匹配的镜像' : '此服务器没有本地镜像'}</p>
+                <p className="mini-empty">
+                  {locating
+                    ? '本次盘点未找到此镜像 ID。'
+                    : term
+                      ? '没有匹配的镜像'
+                      : '此服务器没有本地镜像'}
+                </p>
               )
             )}
           </>

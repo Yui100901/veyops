@@ -23,7 +23,7 @@ export function resolveSelectedServerIds(selection: TargetSelection, groups: Ser
   return ids;
 }
 
-function organizeServers(servers: readonly Server[], groups: readonly ServerGroup[]) {
+export function organizeServers(servers: readonly Server[], groups: readonly ServerGroup[]) {
   const byId = new Map(servers.map((server) => [server.id, server]));
   const sections = groups.map((group) => ({
     ...group,

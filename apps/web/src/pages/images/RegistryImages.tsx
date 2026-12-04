@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react';
-import { navigate, useResource } from '../../api';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { api, message, navigate, useResource } from '../../api';
 import { ErrorBanner, Field, Loading, RefreshButton, Section } from '../../components';
 import type { Server, ServerGroup } from '../../models';
 import type { RegistryConnection, SubmittedImageTask } from './image-types';
@@ -61,37 +61,100 @@ function PageActions({
 function RepositoryTags({
   registry,
   repository,
+  tag,
+  tagAfter,
   selected,
   toggle,
 }: {
   registry: RegistryConnection;
   repository: string;
+  tag?: string;
+  tagAfter?: string;
   selected: string[];
   toggle?: (ref: string) => void;
 }) {
-  const cursor = usePageCursor();
-  const params = new URLSearchParams({ repository });
-  if (cursor.after) params.set('after', cursor.after);
-  const resource = useResource<TagPage>(
-    '/images/registries/' + encodeURIComponent(registry.id) + '/tags?' + params,
-  );
+  const [request, setRequest] = useState({ pages: tag && tagAfter ? [tagAfter] : [], find: !!tag });
+  const [data, setData] = useState<TagPage>();
+  const [error, setError] = useState('');
+  const [pages, setPages] = useState<string[]>([]);
+  const [notFound, setNotFound] = useState(false);
+  const matchedTag = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    async function load() {
+      setData(undefined);
+      setError('');
+      setNotFound(false);
+      // A tag may have moved since its search result was cached.
+      let trail = request.pages;
+      let tryFirstPage = request.find && trail.length > 0;
+      for (;;) {
+        const params = new URLSearchParams({ repository });
+        const after = trail.at(-1);
+        if (after) params.set('after', after);
+        const page = await api<TagPage>(
+          '/images/registries/' + encodeURIComponent(registry.id) + '/tags?' + params,
+          { signal: controller.signal },
+        );
+        if (controller.signal.aborted) return;
+        const found = !!tag && page.tags.includes(tag);
+        if (request.find && !found) {
+          if (tryFirstPage) {
+            tryFirstPage = false;
+            trail = [];
+            continue;
+          }
+          if (page.next && !trail.includes(page.next)) {
+            trail = [...trail, page.next];
+            continue;
+          }
+        }
+        setNotFound(request.find && !found);
+        setPages(trail);
+        setData(page);
+        return;
+      }
+    }
+    void load().catch((err) => {
+      if (!controller.signal.aborted) setError(message(err));
+    });
+    return () => controller.abort();
+  }, [registry.id, repository, request, tag]);
+  useEffect(() => {
+    if (request.find && data) matchedTag.current?.scrollIntoView({ block: 'nearest' });
+  }, [request, data]);
+  const cursor = {
+    after: pages.at(-1),
+    previous: () => setRequest({ pages: pages.slice(0, -1), find: false }),
+    next: (next: string) => setRequest({ pages: [...pages, next], find: false }),
+  };
+  const reload = () => setRequest({ ...request, pages: data ? pages : request.pages });
   return (
-    <Section title={repository} action={<RefreshButton onClick={resource.reload} />} body="compact">
-      <ErrorBanner error={resource.error} retry={resource.reload} />
-      {resource.loading && <Loading />}
-      {resource.data && (
+    <Section title={repository} action={<RefreshButton onClick={reload} />} body="compact">
+      <ErrorBanner error={error} retry={reload} />
+      {!data && !error && <Loading />}
+      {notFound && (
+        <p className="field-note" role="status">
+          当前镜像库中未找到标签 <code>{tag}</code>。
+        </p>
+      )}
+      {data && (
         <>
-          {resource.data.tags.length ? (
+          {data.tags.length ? (
             <ul className="image-tags">
-              {resource.data.tags.map((tag) => {
+              {data.tags.map((item) => {
                 const ref =
                   registry.registryUrl.replace(/^https?:\/\//i, '').replace(/\/$/, '') +
                   '/' +
                   repository +
                   ':' +
-                  tag;
+                  item;
                 return (
-                  <li key={tag}>
+                  <li
+                    key={item}
+                    aria-current={tag === item || undefined}
+                    ref={tag === item ? matchedTag : undefined}
+                  >
                     {toggle ? (
                       <label className="checkbox-row">
                         <input
@@ -101,10 +164,10 @@ function RepositoryTags({
                           disabled={!selected.includes(ref) && selected.length >= 20}
                           onChange={() => toggle(ref)}
                         />
-                        <code>{tag}</code>
+                        <code>{item}</code>
                       </label>
                     ) : (
-                      <code>{tag}</code>
+                      <code>{item}</code>
                     )}
                   </li>
                 );
@@ -113,12 +176,12 @@ function RepositoryTags({
           ) : (
             <p className="mini-empty">没有镜像标签</p>
           )}
-          <PageActions cursor={cursor} next={resource.data.next} />
-          {Boolean(resource.data.artifacts?.length) && (
+          <PageActions cursor={cursor} next={data.next} />
+          {Boolean(data.artifacts?.length) && (
             <div className="image-registry-artifacts">
               <h3>已登记的产物版本</h3>
               <ul>
-                {resource.data.artifacts.map((artifact) => (
+                {data.artifacts.map((artifact) => (
                   <li key={artifact.artifactId}>
                     <a
                       className="text-link"
@@ -156,15 +219,23 @@ function RepositoryTags({
 }
 
 type OperationContext = { canOperate: boolean; servers: Server[]; groups: ServerGroup[] };
-function RegistryBrowser({
+export function RegistryBrowser({
   registry,
+  repository = '',
+  tag,
+  tagAfter,
   canOperate,
   servers,
   groups,
-}: { registry: RegistryConnection } & OperationContext) {
+}: {
+  registry: RegistryConnection;
+  repository?: string;
+  tag?: string;
+  tagAfter?: string;
+} & OperationContext) {
   const cursor = usePageCursor();
-  const [repository, setRepository] = useState('');
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(repository);
+  useEffect(() => setDraft(repository), [repository]);
   const [selected, setSelected] = useState<string[]>([]);
   const [pulling, setPulling] = useState(false);
   const [tasks, setTasks] = useState<SubmittedImageTask[]>([]);
@@ -174,7 +245,10 @@ function RegistryBrowser({
   );
   function lookup(e: FormEvent) {
     e.preventDefault();
-    setRepository(draft.trim());
+    openRepository(draft.trim());
+  }
+  function openRepository(name: string) {
+    navigate('/images?' + new URLSearchParams({ registryId: registry.id, repository: name }));
   }
   return (
     <>
@@ -209,10 +283,7 @@ function RegistryBrowser({
                       type="button"
                       className="button secondary small"
                       aria-pressed={repository === path}
-                      onClick={() => {
-                        setRepository(path);
-                        setDraft(path);
-                      }}
+                      onClick={() => openRepository(path)}
                     >
                       {path}
                     </button>
@@ -228,9 +299,11 @@ function RegistryBrowser({
       </Section>
       {repository && (
         <RepositoryTags
-          key={repository}
+          key={JSON.stringify([repository, tag, tagAfter])}
           registry={registry}
           repository={repository}
+          tag={tag}
+          tagAfter={tagAfter}
           selected={selected}
           toggle={
             canOperate
@@ -269,47 +342,6 @@ function RegistryBrowser({
           </div>
         ))}
       <ImageTaskLinks tasks={tasks} />
-    </>
-  );
-}
-
-export function RegistryImages({
-  registryId,
-  ...context
-}: { registryId: string } & OperationContext) {
-  const registries = useResource<RegistryConnection[]>('/registries');
-  const current = registries.data?.find((r) => r.id === registryId);
-  return (
-    <>
-      <div className="panel image-source-controls">
-        <Field label="来源仓库">
-          <select
-            value={registryId}
-            onChange={(e) =>
-              navigate(
-                e.target.value
-                  ? '/images/registry?' + new URLSearchParams({ registryId: e.target.value })
-                  : '/images/registry',
-              )
-            }
-          >
-            <option value="">选择镜像仓库</option>
-            {registryId && !current && <option value={registryId}>仓库不可用</option>}
-            {registries.data?.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.name} · {r.registryUrl}
-              </option>
-            ))}
-          </select>
-        </Field>
-        {registries.data?.length === 0 && (
-          <a className="text-link" href="#/images/registries">
-            配置镜像仓库
-          </a>
-        )}
-      </div>
-      <ErrorBanner error={registries.error} retry={registries.reload} />
-      {current && <RegistryBrowser key={current.id} registry={current} {...context} />}
     </>
   );
 }
