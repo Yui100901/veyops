@@ -2,7 +2,8 @@ import { useRef, useState, type ReactNode } from 'react';
 import { Download, Eye, EyeOff, Plus } from 'lucide-react';
 import { ApiError, api, message, post, useResource } from '../../../api';
 import { DeleteIconButton, ErrorBanner, Loading } from '../../../components';
-import type { User } from '../../../models';
+import type { Credential, User } from '../../../models';
+import { CreateCredentialButton } from '../../infrastructure/CredentialCreateForm';
 import {
   formatVariables,
   hiddenVariableValue,
@@ -107,6 +108,7 @@ export function VariableEditor<Revision extends string | number = string>({
   persistence,
   editable = true,
   credentialOptions,
+  onCredentialCreated,
 }: {
   path: string;
   initial: VariableSnapshot<Revision>;
@@ -122,6 +124,7 @@ export function VariableEditor<Revision extends string | number = string>({
   };
   editable?: boolean;
   credentialOptions?: ReadonlyArray<{ id: string; name: string }>;
+  onCredentialCreated?: (item: Credential) => void;
 }) {
   const [revision, setRevision] = useState(initial.revision);
   const [baseline, setBaseline] = useState(() => toDraft(initial.variables));
@@ -434,25 +437,42 @@ export function VariableEditor<Revision extends string | number = string>({
                             row.secretSource === 'CREDENTIAL' &&
                             hasStoredValue &&
                             row.value === undefined && <span className="muted">凭据引用</span>}
-                          {row.isSecret && !!credentialOptions?.length && (
-                            <select
-                              aria-label={`变量凭据 ${name}`}
-                              value={row.credentialId ?? ''}
-                              disabled={busy || !canEdit}
-                              onChange={(event) =>
-                                update(row, {
-                                  credentialId: event.target.value || undefined,
-                                  value: event.target.value ? undefined : row.value,
-                                })
-                              }
-                            >
-                              <option value="">使用输入值或保留原值</option>
-                              {credentialOptions.map((option) => (
-                                <option key={option.id} value={option.id}>
-                                  {option.name}
-                                </option>
-                              ))}
-                            </select>
+                          {row.isSecret && credentialOptions && (
+                            <div className="credential-choice-controls">
+                              <select
+                                aria-label={`变量凭据 ${name}`}
+                                value={row.credentialId ?? ''}
+                                disabled={busy || !canEdit}
+                                onChange={(event) =>
+                                  update(row, {
+                                    credentialId: event.target.value || undefined,
+                                    value: event.target.value ? undefined : row.value,
+                                  })
+                                }
+                              >
+                                <option value="">使用输入值或保留原值</option>
+                                {credentialOptions.map((option) => (
+                                  <option key={option.id} value={option.id}>
+                                    {option.name}
+                                  </option>
+                                ))}
+                              </select>
+                              {onCredentialCreated && canEdit && (
+                                <CreateCredentialButton
+                                  types={[
+                                    'CUSTOM_SECRET',
+                                    'API_KEY',
+                                    'API_SECRET',
+                                    'USERNAME_PASSWORD',
+                                  ]}
+                                  disabled={busy}
+                                  onCreated={(item) => {
+                                    onCredentialCreated(item);
+                                    update(row, { credentialId: item.id, value: undefined });
+                                  }}
+                                />
+                              )}
+                            </div>
                           )}
                         </td>
                         <td>

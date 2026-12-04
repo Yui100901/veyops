@@ -12,7 +12,13 @@ import {
   Section,
   Status,
 } from '../../components';
-import type { Credential, Project, User } from '../../models';
+import type { Project, User } from '../../models';
+import { ResourceCreateLink } from '../../ResourceCreateLink';
+import { projectCreationPath } from '../projects/project-workspace-route';
+import {
+  CredentialSelectField,
+  useCredentialChoices,
+} from '../infrastructure/CredentialCreateForm';
 
 const notificationsPath = '/notifications';
 const unreadChanged = 'veyops:notifications-read';
@@ -251,9 +257,7 @@ export function NotificationPage() {
                     {summary.needsAttention}
                   </p>
                   {summary.deploymentSkipped && <p>构建阶段结束，部署未开始，当前发布未变更。</p>}
-                  {summary.releases.length > 0 && (
-                    <p>恢复版本 {summary.releases.join('、')}</p>
-                  )}
+                  {summary.releases.length > 0 && <p>恢复版本 {summary.releases.join('、')}</p>}
                   {mail && (
                     <p>
                       邮件投递{' '}
@@ -426,10 +430,12 @@ function EmailPreferences({ value, reload }: { value: Preferences; reload: () =>
 function ProjectSubscriptions({
   subscriptions,
   projects,
+  reloadProjects,
   reload,
 }: {
   subscriptions: Subscription[];
   projects: Project[];
+  reloadProjects: () => Promise<void>;
   reload: () => Promise<void>;
 }) {
   const [selected, setSelected] = useState(
@@ -460,7 +466,17 @@ function ProjectSubscriptions({
     }
   }
   return (
-    <Section title="项目订阅" subtitle="按项目选择接收的自动执行通知。">
+    <Section
+      title="项目订阅"
+      subtitle="按项目选择接收的自动执行通知。"
+      action={
+        !projects.length && (
+          <ResourceCreateLink href={'#' + projectCreationPath} onReturn={reloadProjects}>
+            新建项目
+          </ResourceCreateLink>
+        )
+      }
+    >
       {!projects.length ? (
         <Empty title="暂无可订阅的项目" description="有读取权限的项目会显示在这里。" />
       ) : (
@@ -552,6 +568,7 @@ export function NotificationPreferencesPage() {
             <ProjectSubscriptions
               subscriptions={subscriptions.data.subscriptions}
               projects={projects.data}
+              reloadProjects={projects.reload}
               reload={subscriptions.reload}
             />
           )}
@@ -568,7 +585,8 @@ function SmtpForm({
   settings: SmtpSettings | null;
   reload: () => Promise<void>;
 }) {
-  const credentials = useResource<Credential[]>('/credentials');
+  const credentials = useCredentialChoices();
+  const [credentialId, setCredentialId] = useState(settings?.credentialId ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
@@ -601,8 +619,9 @@ function SmtpForm({
     }, 'SMTP 设置已保存。');
   }
   const applicable =
-    credentials.data?.filter((item) =>
-      ['USERNAME_PASSWORD', 'CUSTOM_SECRET'].includes(item.type),
+    credentials.data?.filter(
+      (item) =>
+        item.status === 'ACTIVE' && ['USERNAME_PASSWORD', 'CUSTOM_SECRET'].includes(item.type),
     ) ?? [];
   return (
     <Section title="SMTP 发件账户">
@@ -636,24 +655,30 @@ function SmtpForm({
           <Field label="发件邮箱" required>
             <input name="fromEmail" type="email" required defaultValue={settings?.fromEmail} />
           </Field>
-          <Field label="认证凭据" hint="使用凭据中心的用户名和密码。">
-            <select
-              name="credentialId"
-              defaultValue={settings?.credentialId ?? ''}
-              aria-busy={credentials.loading}
-            >
-              <option value="">无需认证</option>
-              {settings?.credentialId &&
-                !applicable.some((item) => item.id === settings.credentialId) && (
-                  <option value={settings.credentialId}>已配置的凭据</option>
-                )}
-              {applicable.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
-          </Field>
+          <CredentialSelectField
+            label="认证凭据"
+            hint="使用凭据中心的用户名和密码。"
+            types={['USERNAME_PASSWORD']}
+            onCreated={(item) => {
+              credentials.includeCreated(item);
+              setCredentialId(item.id);
+            }}
+            name="credentialId"
+            value={credentialId}
+            onChange={(event) => setCredentialId(event.target.value)}
+            aria-busy={credentials.loading}
+          >
+            <option value="">无需认证</option>
+            {settings?.credentialId &&
+              !applicable.some((item) => item.id === settings.credentialId) && (
+                <option value={settings.credentialId}>已配置的凭据</option>
+              )}
+            {applicable.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
+            ))}
+          </CredentialSelectField>
           <Field label="工作台地址" hint="用于邮件中的任务详情链接。" required>
             <input
               name="baseUrl"

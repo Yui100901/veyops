@@ -2,10 +2,15 @@ import { useState, type FormEvent } from 'react';
 import { api, message, post, useResource } from '../../../api';
 import { ErrorBanner, Field } from '../../../components';
 import { EditableCombobox } from '../../../EditableCombobox';
-import type { Credential, ProjectDetail } from '../../../models';
+import type { ProjectDetail } from '../../../models';
+import {
+  CredentialSelectField,
+  useCredentialChoices,
+} from '../../infrastructure/CredentialCreateForm';
 import { timeZoneOptions } from '../../../time-zone-options';
 import type { GraphField } from '../execution-graph-definition';
 import { GraphFieldValue } from './ExecutionGraphFields';
+import { GraphCreateResourceLink } from '../GraphCreateResourceLink';
 import {
   eventFields,
   triggerChoice,
@@ -77,7 +82,7 @@ export function ExecutionGraphTriggerEditor({
   const timeZone = useResource<{ timeZone: string }>(
     form.kind === 'CRON' ? '/operation-schedules/time-zone' : null,
   );
-  const credentials = useResource<Credential[]>(signed ? '/credentials' : null);
+  const credentials = useCredentialChoices(signed);
   const branches = useResource<{ branches: { name: string }[] }>(
     hasSource && !showSources && form.repositoryId
       ? '/projects/' + project.id + '/repositories/' + form.repositoryId + '/branches'
@@ -289,22 +294,27 @@ export function ExecutionGraphTriggerEditor({
             </Field>
           )}
           {signed && (
-            <Field label="签名凭据">
-              <select
-                required
-                value={form.credentialId ?? ''}
-                onChange={(e) => patch({ credentialId: e.target.value || undefined })}
-              >
-                <option value="">请选择凭据</option>
-                {credentials.data
-                  ?.filter(({ type, status }) => type === 'TOKEN' && status === 'ACTIVE')
-                  .map(({ id, name }) => (
-                    <option value={id} key={id}>
-                      {name}
-                    </option>
-                  ))}
-              </select>
-            </Field>
+            <CredentialSelectField
+              label="签名凭据"
+              hint="使用至少 32 字节的共享密钥。"
+              types={['CUSTOM_SECRET']}
+              onCreated={(item) => {
+                credentials.includeCreated(item);
+                patch({ credentialId: item.id });
+              }}
+              required
+              value={form.credentialId ?? ''}
+              onChange={(e) => patch({ credentialId: e.target.value || undefined })}
+            >
+              <option value="">请选择凭据</option>
+              {credentials.data
+                ?.filter(({ type, status }) => type === 'CUSTOM_SECRET' && status === 'ACTIVE')
+                .map(({ id, name }) => (
+                  <option value={id} key={id}>
+                    {name}
+                  </option>
+                ))}
+            </CredentialSelectField>
           )}
           {form.kind === 'UPSTREAM' && (
             <>
@@ -387,27 +397,30 @@ export function ExecutionGraphTriggerEditor({
           )}
           {hasSource && !showSources && (
             <>
-              <Field label="仓库">
-                <select
-                  value={form.repositoryId ?? ''}
-                  onChange={(e) => patch({ repositoryId: e.target.value || undefined })}
-                >
-                  <option value="">
-                    {signed || form.kind === 'API' ? '按现有过滤规则' : '继承执行流配置'}
-                  </option>
-                  {project.repositories.map(({ id, name }) => (
-                    <option value={id} key={id}>
-                      {name}
+              <div className="graph-start-resource">
+                <Field label="仓库">
+                  <select
+                    value={form.repositoryId ?? ''}
+                    onChange={(e) => patch({ repositoryId: e.target.value || undefined })}
+                  >
+                    <option value="">
+                      {signed || form.kind === 'API' ? '按现有过滤规则' : '继承执行流配置'}
                     </option>
-                  ))}
-                  {form.repositoryId &&
-                    !project.repositories.some(({ id }) => id === form.repositoryId) && (
-                      <option value={form.repositoryId} disabled>
-                        仓库已不可用
+                    {project.repositories.map(({ id, name }) => (
+                      <option value={id} key={id}>
+                        {name}
                       </option>
-                    )}
-                </select>
-              </Field>
+                    ))}
+                    {form.repositoryId &&
+                      !project.repositories.some(({ id }) => id === form.repositoryId) && (
+                        <option value={form.repositoryId} disabled>
+                          仓库已不可用
+                        </option>
+                      )}
+                  </select>
+                </Field>
+                <GraphCreateResourceLink project={project} resource="repositories" />
+              </div>
               {signed || form.kind === 'API' ? (
                 <Field label="Git 引用前缀" hint="如 refs/heads/main，留空接收全部。">
                   <input

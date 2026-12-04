@@ -123,6 +123,13 @@ export function ProjectEnvironmentSets({
             source: '项目公共变量',
           }))}
           credentials={credentials.data}
+          onCredentialCreated={(item) => {
+            credentials.setData((rows) => [
+              item,
+              ...(rows ?? []).filter(({ id }) => id !== item.id),
+            ]);
+            void credentials.reload();
+          }}
           onChanged={(id) => {
             void list.reload();
             if (id !== selected) navigate(resourcePath(id));
@@ -141,6 +148,7 @@ function EnvironmentSetEditor({
   user,
   inherited,
   credentials,
+  onCredentialCreated,
   projectArchived,
   onChanged,
 }: {
@@ -149,6 +157,7 @@ function EnvironmentSetEditor({
   user: User;
   inherited: (EnvironmentSet['variables'][number] & { source: string })[];
   credentials?: CredentialOption[];
+  onCredentialCreated: (item: CredentialOption) => void;
   projectArchived: boolean;
   onChanged: (id?: string) => void;
 }) {
@@ -219,7 +228,8 @@ function EnvironmentSetEditor({
       user={user}
       editable={!projectArchived && baseline.archivedAt === null}
       inherited={inherited}
-      credentialOptions={canEdit && user.role === 'ADMIN' ? credentials : undefined}
+      credentialOptions={canEdit && user.role === 'ADMIN' ? (credentials ?? []) : undefined}
+      onCredentialCreated={canEdit && user.role === 'ADMIN' ? onCredentialCreated : undefined}
       metadata={(busy) => (
         <div className="environment-set-fields">
           <h3>{initial.id ? baseline.name : '新建变量集合'}</h3>
