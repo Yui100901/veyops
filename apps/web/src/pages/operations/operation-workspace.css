@@ -25,6 +25,19 @@
   min-inline-size: 0;
 }
 
+.operation-resource-field {
+  display: grid;
+  align-content: start;
+  gap: 0.35rem;
+  min-width: 0;
+}
+.operation-resource-field > .field {
+  margin: 0;
+}
+.operation-resource-field > .button {
+  justify-self: start;
+}
+
 .operation-form-grid > :is(.field, div),
 .operations-task-command .command-options > .field {
   min-inline-size: 0;

@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Play } from 'lucide-react';
 import { ApiError, formatTime, message, navigate, post, useResource, useRoute } from '../../api';
+import { ResourceCreateLink } from '../../ResourceCreateLink';
 import { ErrorBanner, Field, Loading, PageHeader, Section } from '../../components';
 import type {
   OperationParameter,
@@ -456,25 +457,32 @@ function CommandTaskPage({
                 )}
               </div>
               {canEdit && (
-                <Field label="任务内容">
-                  <select
-                    value={planId}
-                    disabled={!editing}
-                    onChange={(event) => {
-                      setPlanId(event.target.value);
-                      setVersionNumber(undefined);
-                      setError('');
-                    }}
-                  >
-                    <option value="">编写 Shell 命令</option>
-                    {planId && !plan && <option value={planId}>运维方案不可用</option>}
-                    {availablePlans.map(({ id, name: label }) => (
-                      <option key={id} value={id}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
+                <div className="operation-resource-field">
+                  <Field label="任务内容">
+                    <select
+                      value={planId}
+                      disabled={!editing}
+                      onChange={(event) => {
+                        setPlanId(event.target.value);
+                        setVersionNumber(undefined);
+                        setError('');
+                      }}
+                    >
+                      <option value="">编写 Shell 命令</option>
+                      {planId && !plan && <option value={planId}>运维方案不可用</option>}
+                      {availablePlans.map(({ id, name: label }) => (
+                        <option key={id} value={id}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  {editing && (
+                    <ResourceCreateLink href="#/operations/plans?new=plan" onReturn={plans.reload}>
+                      新建运维方案
+                    </ResourceCreateLink>
+                  )}
+                </div>
               )}
               {planId && !!versions.data?.length && (
                 <Field label="执行版本">

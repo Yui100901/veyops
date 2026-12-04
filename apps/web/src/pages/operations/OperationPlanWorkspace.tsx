@@ -11,6 +11,9 @@ import {
   Section,
 } from '../../components';
 import type { OperationParameter, Plan, Project, ProjectDetail, User } from '../../models';
+import { ResourceCreateLink } from '../../ResourceCreateLink';
+import { projectCreationPath } from '../projects/project-workspace-route';
+import { GraphResourceContext } from '../execution-graph/graph-resource-context';
 import type { GraphCanvas } from '../execution-graph/execution-graph-definition';
 import { ProjectGraphEditor } from '../execution-graph/editor/ExecutionGraphEditor';
 import { makeNode } from '../execution-graph/editor/graph-presets';
@@ -66,10 +69,12 @@ function starterPlan(): PlanInput {
 function PlanExecutionEditor({
   plan,
   name,
+  role,
   onChange,
 }: {
   plan: PlanGraph;
   name: string;
+  role?: User['role'];
   onChange?: (next: GraphCanvas | ((latest: GraphCanvas) => GraphCanvas)) => void;
 }) {
   const { projectId, canvas, entryStartId } = plan;
@@ -95,25 +100,35 @@ function PlanExecutionEditor({
   return (
     <div className="operation-graph-workspace">
       <ErrorBanner error={project.error} retry={project.reload} />
-      <ProjectGraphEditor
-        context="operation-plan"
-        canvas={canvas}
-        project={editorProject}
-        canEdit={Boolean(onChange)}
-        initialFlowId={entryStartId}
-        onChange={onChange ?? (() => {})}
-      />
+      <GraphResourceContext.Provider
+        value={
+          current && !current.archived && onChange && role
+            ? { role, reload: project.reload }
+            : undefined
+        }
+      >
+        <ProjectGraphEditor
+          context="operation-plan"
+          canvas={canvas}
+          project={editorProject}
+          canEdit={Boolean(onChange)}
+          initialFlowId={entryStartId}
+          onChange={onChange ?? (() => {})}
+        />
+      </GraphResourceContext.Provider>
     </div>
   );
 }
 
 function PlanEditor({
   initial,
+  role,
   id,
   onClose,
   onSaved,
 }: {
   initial: PlanInput;
+  role: User['role'];
   id?: string;
   onClose: () => void;
   onSaved: () => void;
@@ -177,24 +192,31 @@ function PlanEditor({
                 maxLength={200}
               />
             </Field>
-            <Field label="关联项目" hint="需要使用项目仓库、服务或产物时选择。">
-              <select
-                value={plan.projectId ?? ''}
-                onChange={(event) =>
-                  setPlan({ ...plan, projectId: event.target.value || undefined })
-                }
-              >
-                <option value="">不关联项目</option>
-                {plan.projectId && !projects.data?.some(({ id }) => id === plan.projectId) && (
-                  <option value={plan.projectId}>选中的项目</option>
-                )}
-                {projects.data?.map(({ id, name }) => (
-                  <option key={id} value={id}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </Field>
+            <div className="operation-resource-field">
+              <Field label="关联项目" hint="需要使用项目仓库、服务或产物时选择。">
+                <select
+                  value={plan.projectId ?? ''}
+                  onChange={(event) =>
+                    setPlan({ ...plan, projectId: event.target.value || undefined })
+                  }
+                >
+                  <option value="">不关联项目</option>
+                  {plan.projectId && !projects.data?.some(({ id }) => id === plan.projectId) && (
+                    <option value={plan.projectId}>选中的项目</option>
+                  )}
+                  {projects.data?.map(({ id, name }) => (
+                    <option key={id} value={id}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              {!busy && (
+                <ResourceCreateLink href={'#' + projectCreationPath} onReturn={projects.reload}>
+                  新建项目
+                </ResourceCreateLink>
+              )}
+            </div>
             {entries.length > 1 && (
               <Field label="方案执行入口">
                 <select
@@ -221,6 +243,7 @@ function PlanEditor({
           </Field>
         </form>
         <PlanExecutionEditor
+          role={role}
           plan={{ ...plan, entryStartId }}
           name={plan.name || '运维方案'}
           onChange={
@@ -338,10 +361,12 @@ function PlanViewer({
 
 function ConversationPlanDraft({
   conversation,
+  role,
   messageId,
   onClose,
 }: {
   conversation: string;
+  role: User['role'];
   messageId: string;
   onClose: () => void;
 }) {
@@ -367,7 +392,7 @@ function ConversationPlanDraft({
       /* A tool message may contain a plain text response. */
     }
   }
-  if (draft) return <PlanEditor initial={draft} onClose={onClose} onSaved={onClose} />;
+  if (draft) return <PlanEditor role={role} initial={draft} onClose={onClose} onSaved={onClose} />;
   return (
     <Section
       title="运维方案草稿"
@@ -384,7 +409,10 @@ function ConversationPlanDraft({
 
 export function OperationPlanWorkspace({ user, query }: { user: User; query: URLSearchParams }) {
   const resource = useResource<CanvasPlan[]>('/operation-plans');
-  const [editor, setEditor] = useState<{ start: PlanInput; id?: string }>();
+  const creating = query.get('new') === 'plan' && user.role !== 'VIEWER';
+  const [editor, setEditor] = useState<{ start: PlanInput; id?: string } | undefined>(() =>
+    creating ? { start: starterPlan() } : undefined,
+  );
   const [view, setView] = useState<{ id: string; version?: number } | undefined>(() => {
     const id = query.get('planId');
     return id ? { id, version: Number(query.get('version')) || undefined } : undefined;
@@ -441,6 +469,7 @@ export function OperationPlanWorkspace({ user, query }: { user: User; query: URL
   if (canEdit && conversation && messageId)
     return (
       <ConversationPlanDraft
+        role={user.role}
         conversation={conversation}
         messageId={messageId}
         onClose={returnToList}
@@ -449,10 +478,12 @@ export function OperationPlanWorkspace({ user, query }: { user: User; query: URL
   if (editor)
     return (
       <PlanEditor
+        role={user.role}
         initial={editor.start}
         id={editor.id}
-        onClose={() => setEditor(undefined)}
+        onClose={() => (creating ? returnToList() : setEditor(undefined))}
         onSaved={() => {
+          if (creating) return returnToList();
           setEditor(undefined);
           void resource.reload();
         }}
@@ -479,7 +510,7 @@ export function OperationPlanWorkspace({ user, query }: { user: User; query: URL
             <div className="operation-plan-list-actions">
               <button
                 className="button secondary add-action"
-                onClick={() => setEditor({ start: starterPlan() })}
+                onClick={() => navigate('/operations/plans?new=plan')}
               >
                 <Plus size={16} />
                 创建方案

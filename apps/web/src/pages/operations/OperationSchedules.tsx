@@ -3,6 +3,7 @@ import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { Clock3, History, Pencil, Plus } from 'lucide-react';
 import { api, message, post, remove, useResource } from '../../api';
+import { ResourceCreateLink } from '../../ResourceCreateLink';
 import { EditableCombobox } from '../../EditableCombobox';
 import {
   Confirm,
@@ -351,27 +352,34 @@ function ScheduleEditor({
             <Field label="任务名称" required>
               <input name="name" required maxLength={120} defaultValue={initial?.name} />
             </Field>
-            <Field label="运维方案" required>
-              <select
-                required
-                value={sourceId}
-                onChange={(event) => {
-                  setSourceId(event.target.value);
-                  setVersion(undefined);
-                }}
-              >
-                <option value="" disabled>
-                  请选择运维方案
-                </option>
-                {sources.data
-                  ?.filter((item) => item.enabled !== false || item.id === sourceId)
-                  .map((item) => (
-                    <option key={item.id} value={item.id} disabled={item.enabled === false}>
-                      {item.name}
-                    </option>
-                  ))}
-              </select>
-            </Field>
+            <div className="operation-resource-field">
+              <Field label="运维方案" required>
+                <select
+                  required
+                  value={sourceId}
+                  onChange={(event) => {
+                    setSourceId(event.target.value);
+                    setVersion(undefined);
+                  }}
+                >
+                  <option value="" disabled>
+                    请选择运维方案
+                  </option>
+                  {sources.data
+                    ?.filter((item) => item.enabled !== false || item.id === sourceId)
+                    .map((item) => (
+                      <option key={item.id} value={item.id} disabled={item.enabled === false}>
+                        {item.name}
+                      </option>
+                    ))}
+                </select>
+              </Field>
+              {!busy && (
+                <ResourceCreateLink href="#/operations/plans?new=plan" onReturn={sources.reload}>
+                  新建运维方案
+                </ResourceCreateLink>
+              )}
+            </div>
             <Field label="固定版本" required>
               <select
                 required

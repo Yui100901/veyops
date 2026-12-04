@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { api, message } from '../../api';
 import { DeleteIconButton, ErrorBanner, Field } from '../../components';
+import { ResourceCreateLink } from '../../ResourceCreateLink';
+import { deliveryPath } from '../delivery/delivery-route';
+import { projectCreationPath, projectResourcePath } from '../projects/project-workspace-route';
 
 const labels = {
   PROJECT: '项目',
@@ -49,6 +52,40 @@ function items(catalog: Catalog | undefined, kind: Kind): Item[] {
   return kind === 'REPOSITORY' ? catalog.repositories : catalog.services;
 }
 
+function createDestination(kind: Kind, projectId: string) {
+  if (kind === 'PROJECT' || (isProjectResource(kind) && !projectId))
+    return { href: '#' + projectCreationPath, label: '新建项目' };
+  switch (kind) {
+    case 'SERVER':
+      return { href: '#/servers?new=server', label: '接入服务器', adminOnly: true };
+    case 'OPERATION_PLAN':
+      return { href: '#/operations/plans?new=plan', label: '新建运维方案' };
+    case 'ARTIFACT_DEFINITION':
+      return {
+        href: '#' + deliveryPath(projectId, 'artifacts', { artifactForm: 'new' }),
+        label: '新建产物',
+      };
+    case 'ENVIRONMENT_SET':
+      return {
+        href:
+          '#' +
+          projectResourcePath(projectId, { resource: 'environment-sets', environmentSetId: 'new' }),
+        label: '新建变量集合',
+      };
+    case 'REPOSITORY':
+    case 'SERVICE':
+      return {
+        href:
+          '#' +
+          projectResourcePath(projectId, {
+            resource: kind === 'REPOSITORY' ? 'repositories' : 'services',
+            panel: 'new',
+          }),
+        label: '添加' + labels[kind],
+      };
+  }
+}
+
 export function AgentResources({
   resources,
   change,
@@ -66,6 +103,7 @@ export function AgentResources({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [attempt, retry] = useState(0);
   const currentPath = catalogPath(kind, projectId);
+  const destination = createDestination(kind, projectId);
   const paths = open
     ? [
         ...new Set(
@@ -192,20 +230,31 @@ export function AgentResources({
             error={errors[currentPath] || (isProjectResource(kind) && errors['/projects']) || ''}
             retry={() => retry((n) => n + 1)}
           />
-          <button
-            type="button"
-            className="button secondary small add-action"
-            disabled={!selectedId || resources.length >= 20}
-            onClick={() => {
-              change([
-                ...resources,
-                { kind, id: selectedId, ...(isProjectResource(kind) && { projectId }) },
-              ]);
-              setItem('');
-            }}
-          >
-            <Plus size={15} /> 添加资源
-          </button>
+          <div className="heading-actions">
+            <button
+              type="button"
+              className="button secondary small add-action"
+              disabled={!selectedId || resources.length >= 20}
+              onClick={() => {
+                change([
+                  ...resources,
+                  { kind, id: selectedId, ...(isProjectResource(kind) && { projectId }) },
+                ]);
+                setItem('');
+              }}
+            >
+              <Plus size={15} /> 添加资源
+            </button>
+            {destination && !disabled && (
+              <ResourceCreateLink
+                href={destination.href}
+                adminOnly={destination.adminOnly}
+                onReturn={() => retry((n) => n + 1)}
+              >
+                {destination.label}
+              </ResourceCreateLink>
+            )}
+          </div>
         </fieldset>
       )}
     </details>
