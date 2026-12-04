@@ -3,14 +3,13 @@ import { Plus } from 'lucide-react';
 import { formatTime, useResource } from '../../../api';
 import { DeleteIconButton, ErrorBanner, Field } from '../../../components';
 import { EditableCombobox } from '../../../EditableCombobox';
-import { ResourceCreateLink } from '../../../ResourceCreateLink';
-import type {
-  Credential,
-  DeploymentSelection,
-  ProjectDetail,
-  Repository,
-  Service,
-} from '../../../models';
+import { ResourceCreateLink, useResourceRole } from '../../../ResourceCreateLink';
+import {
+  credentialKinds,
+  CredentialSelectField,
+  useCredentialChoices,
+} from '../../infrastructure/CredentialCreateForm';
+import type { DeploymentSelection, ProjectDetail, Repository, Service } from '../../../models';
 import {
   DeploymentSelectionPicker,
   selectedDeploymentServers,
@@ -726,20 +725,46 @@ function CredentialsValue({
   checkRequired,
   credentialTypes,
 }: ValueProps) {
-  const credentials = useResource<Credential[]>('/credentials');
+  const credentials = useCredentialChoices();
+  const role = useResourceRole();
+  const selection = referenceId(value);
+  const types = credentialKinds.filter(
+    (type) => !credentialTypes || credentialTypes.includes(type),
+  );
+  const choices = (credentials.data ?? []).filter(
+    ({ type, status }) =>
+      status === 'ACTIVE' && (!credentialTypes || credentialTypes.includes(type)),
+  );
   return (
     <>
-      <ResourceSelect
+      <CredentialSelectField
         label={field.name}
-        options={(credentials.data ?? []).filter(
-          ({ type }) => !credentialTypes || credentialTypes.includes(type),
-        )}
-        value={value}
-        change={change}
+        types={types}
+        value={selection}
+        onChange={(event) => change(event.target.value || undefined)}
+        onCreated={
+          role === 'ADMIN' && !disabled && types.length > 0
+            ? (item) => {
+                credentials.includeCreated(item);
+                change(item.id);
+              }
+            : undefined
+        }
         disabled={disabled}
         required={checkRequired && field.required}
-        empty="选择凭据引用"
-      />
+      >
+        <option value="">选择凭据引用</option>
+        {selection && !choices.some(({ id }) => id === selection) && (
+          <option value={selection} disabled>
+            原有引用不可用
+          </option>
+        )}
+        {choices.map(({ id, name }) => (
+          <option value={id} key={id}>
+            {name}
+          </option>
+        ))}
+      </CredentialSelectField>
       <ErrorBanner error={credentials.error} retry={credentials.reload} />
     </>
   );
