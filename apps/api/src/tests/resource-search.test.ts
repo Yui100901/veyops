@@ -16,6 +16,12 @@ type Hit = {
   identifier: string;
   projectId?: string;
   projectName?: string;
+  serverId?: string;
+  imageId?: string;
+  registryId?: string;
+  repository?: string;
+  tag?: string;
+  after?: string;
 };
 async function checkSearch(url?: string) {
   const dir = await mkdtemp(join(tmpdir(), 'veyops-search-'));
@@ -82,6 +88,8 @@ async function checkSearch(url?: string) {
       repo = randomUUID(),
       definition = randomUUID();
     const owned = { project_id: projectId, ...time };
+    const serverId = randomUUID();
+    const retiredServerId = randomUUID();
     await db
       .insertInto('projects')
       .values({ id: projectId, name: '样例项目', slug: 'fixture', created_by: root.id, ...time })
@@ -90,7 +98,7 @@ async function checkSearch(url?: string) {
       .insertInto('servers')
       .values([
         {
-          id: randomUUID(),
+          id: serverId,
           name: 'Fixture 节点_100%!',
           host: '192.0.2.44',
           username: 'deploy',
@@ -98,7 +106,7 @@ async function checkSearch(url?: string) {
           ...time,
         },
         {
-          id: randomUUID(),
+          id: retiredServerId,
           name: 'Fixture 已删除节点',
           host: '192.0.2.45',
           username: 'deploy',
@@ -278,6 +286,117 @@ async function checkSearch(url?: string) {
     }
     for (const term of ['pruned-tag', 'temporary-tag'])
       assert.deepEqual((await search(term)).items, []);
+    const imageId = 'sha256:' + '1234567890abcdef'.repeat(4);
+    const imageDigest = 'sha256:' + 'abcdef0123456789'.repeat(4);
+    const inventory = [
+      {
+        imageId,
+        tags: ['veyops-build/internal:v1', 'team/app:stable', 'mirror/alias:rc_3'],
+        digests: ['registry.local/team/app@' + imageDigest],
+        size: '12MB',
+        createdAt: '2026-01-01',
+      },
+    ];
+    const danglingImage = 'sha256:' + 'f'.repeat(64);
+    inventory.push({
+      imageId: danglingImage,
+      tags: [],
+      digests: [],
+      size: '1MB',
+      createdAt: '2026-01-01',
+    });
+    for (const [id, host] of [
+      [serverId, '192.0.2.44'],
+      [retiredServerId, '192.0.2.45'],
+    ]) {
+      await db
+        .insertInto('server_image_inventories')
+        .values({
+          server_id: id,
+          endpoint: JSON.stringify([id, host, 22, 'deploy', '']),
+          observed_at: time.created_at,
+          images_json: JSON.stringify(inventory),
+        })
+        .execute();
+    }
+    for (const query of [
+      imageId,
+      imageId.slice(7, 19),
+      'team/app',
+      'RC_3',
+      imageDigest,
+      'registry.local/team/app@' + imageDigest,
+    ]) {
+      const { items } = await search(query, 'DOCKER_IMAGE');
+      assert.equal(items.length, 1, query);
+      assert.equal(items[0].serverId, serverId);
+      assert.equal(items[0].imageId, imageId);
+      assert.match(items[0].identifier, /Fixture 节点.*1234567890ab/);
+    }
+    assert.equal((await search('mirror/alias:rc_3')).items[0].name, 'mirror/alias:rc_3');
+    const danglingHit = (await search(danglingImage, 'DOCKER_IMAGE')).items[0];
+    assert.equal(danglingHit.name, '无标签镜像');
+    assert.equal(danglingHit.imageId, danglingImage);
+    await db
+      .updateTable('servers')
+      .set({ is_active: 1 })
+      .where('id', '=', retiredServerId)
+      .execute();
+    const copies = (await search(imageId, 'DOCKER_IMAGE')).items;
+    assert.deepEqual(copies.map((hit) => hit.serverId).sort(), [serverId, retiredServerId].sort());
+    assert.equal(new Set(copies.map((hit) => hit.id)).size, 2);
+    await db
+      .updateTable('servers')
+      .set({ is_active: 0 })
+      .where('id', '=', retiredServerId)
+      .execute();
+    assert.deepEqual((await search('rc%3', 'DOCKER_IMAGE')).items, []);
+    await db.updateTable('servers').set({ port: 2222 }).where('id', '=', serverId).execute();
+    assert.deepEqual((await search('team/app', 'DOCKER_IMAGE')).items, []);
+    const registryId = randomUUID();
+    const repository = 'release/app';
+    await db
+      .insertInto('registries')
+      .values({
+        id: registryId,
+        name: '演示仓库',
+        registry_url: 'reg.test:5010',
+        created_at: time.created_at,
+      })
+      .execute();
+    await db
+      .insertInto('registry_repositories')
+      .values({ registry_id: registryId, repository })
+      .execute();
+    await db
+      .insertInto('registry_tags')
+      .values([
+        { registry_id: registryId, repository, tag: 'v1', page_after: null },
+        { registry_id: registryId, repository, tag: 'Release_RC', page_after: 'v1' },
+      ])
+      .execute();
+    const repoHit = (await search('reg.test:5010/release/app')).items;
+    assert.deepEqual(repoHit, [
+      {
+        kind: 'DOCKER_IMAGE',
+        id: registryId + '/' + repository,
+        registryId,
+        repository,
+        name: repository,
+        identifier: '演示仓库',
+      },
+    ]);
+    for (const query of [
+      'Release_RC',
+      'release/app:Release_RC',
+      'reg.test:5010/release/app:Release_RC',
+    ]) {
+      const items = (await search(query, 'DOCKER_IMAGE')).items;
+      assert.deepEqual(items, [
+        { ...repoHit[0], name: 'release/app:Release_RC', tag: 'Release_RC', after: 'v1' },
+      ]);
+    }
+    assert.deepEqual((await search(imageDigest, 'DOCKER_IMAGE')).items, []);
     const truncated = await search('分页组');
     assert.equal(truncated.items.length, 30);
     assert.equal(truncated.hasMore, true);

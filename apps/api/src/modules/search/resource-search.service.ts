@@ -3,12 +3,15 @@ import { sql, type RawBuilder } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
 import { graphUnscopedArtifactServiceSlug } from '../pipelines/delivery-execution-profile';
 import { operationProjectId } from '../projects/project-guards';
+import { imageInventorySearch, registryImageSearch } from './image-inventory-search';
+import { imageReferenceLabel } from '../images/image-operation.types';
 
 export const resourceKinds = [
   'PROJECT',
   'SERVICE',
   'SERVER',
   'SERVER_GROUP',
+  'DOCKER_IMAGE',
   'ARTIFACT_DEFINITION',
   'ARTIFACT_VERSION',
   'REPOSITORY',
@@ -23,7 +26,11 @@ type SearchRow = {
   identifier: string;
   projectId: string | null;
   projectName: string | null;
+  image_context: string | null;
 };
+type ImageContext =
+  | { serverId: string; imageId: string }
+  | { registryId: string; repository: string; tag: string | null; after: string | null };
 
 const resultLimit = 30;
 type Expression = RawBuilder<unknown>;
@@ -56,7 +63,7 @@ export class ResourceSearchService {
 
     // Only catalogue fields are searched. Variable values, credentials, commands and task payloads
     // never enter the result set. Project children use the same active parent as their detail pages.
-    const sources: Record<ResourceKind, Source> = {
+    const sources: Record<Exclude<ResourceKind, 'DOCKER_IMAGE'>, Source> = {
       PROJECT: { from: sql`from visible_projects r where 1=1`, identifier: sql`r.slug` },
       SERVER: {
         from: sql`from servers r where r.is_active = 1`,
@@ -114,6 +121,10 @@ export class ResourceSearchService {
       },
     };
     const searches = (kind ? [kind] : resourceKinds).map((type) => {
+      if (type === 'DOCKER_IMAGE') {
+        const postgres = this.database.client === 'postgres';
+        return sql`${imageInventorySearch(postgres, term, prefix, contains)} union all ${registryImageSearch(postgres, term, prefix, contains)}`;
+      }
       const source = sources[type];
       const id = source.id ?? sql`r.id`;
       const name = source.name ?? sql`r.name`;
@@ -134,27 +145,39 @@ export class ResourceSearchService {
           when ${sql.join(
             fields.map((field) => matches(field, prefix)),
             sql` or `,
-          )} then 1 else 2 end as priority
+          )} then 1 else 2 end as priority, cast(null as text) as image_context
         ${source.from} and (${sql.join(conditions, sql` or `)})`;
       // Multiple physical copies of an artifact open the same version details.
       return type !== 'ARTIFACT_VERSION'
         ? ranked
         : sql`
         select kind, id, min(name) as name, min(identifier) as identifier, "projectId", "projectName",
-          min(priority) as priority from (${ranked}) copies group by kind, id, "projectId", "projectName"`;
+          min(priority) as priority, cast(null as text) as image_context from (${ranked}) copies group by kind, id, "projectId", "projectName"`;
     });
     const { rows } = await sql<SearchRow>`with visible_projects as (
       select id, name, slug from projects where deleted_at is null and id <> ${operationProjectId}
     ), hits as (${sql.join(searches, sql` union all `)})
-      select kind, id, name, identifier, "projectId", "projectName" from hits
+      select kind, id, name, identifier, "projectId", "projectName", image_context from hits
       order by priority, case when kind = 'ARTIFACT_VERSION' then 1 else 0 end,
         lower(name), kind, id limit ${resultLimit + 1}`.execute(this.database.db);
     return {
-      items: rows
-        .slice(0, resultLimit)
-        .map(({ projectId, projectName, ...row }) =>
-          projectId ? { ...row, projectId, projectName } : row,
-        ),
+      items: rows.slice(0, resultLimit).map(({ projectId, projectName, image_context, ...row }) => {
+        if (image_context) {
+          const context = JSON.parse(image_context) as ImageContext;
+          if ('serverId' in context)
+            return { ...row, name: imageReferenceLabel(row.name, context.imageId), ...context };
+          const { registryId, repository, tag, after } = context;
+          return {
+            ...row,
+            name: imageReferenceLabel(row.name),
+            registryId,
+            repository,
+            ...(tag && { tag }),
+            ...(after && { after }),
+          };
+        }
+        return projectId ? { ...row, projectId, projectName } : row;
+      }),
       hasMore: rows.length > resultLimit,
     };
   }

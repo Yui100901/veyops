@@ -20,20 +20,23 @@ export const imageOperationLabels: Record<ImageOperation, string> = {
   EXPORT: '导出镜像',
 };
 
-export function imageTaskName(image: ImageOperationSnapshot) {
-  const { reference } = image;
-  const shortId = (image.imageId ?? '').replace(/^sha256:/, '').slice(0, 12);
-  let label = reference;
+export function imageReferenceLabel(reference: string, imageId?: string) {
   if (reference.startsWith('veyops-build/')) {
-    label = shortId ? '构建镜像 ' + shortId : '构建镜像';
-  } else if (reference.startsWith('sha256:')) {
-    label = reference.slice(7, 19);
-  } else {
-    label = reference
-      .replace(/:run-([0-9a-f]{8})-[0-9a-f-]{27}$/i, ':run-$1')
-      .replace(/(@sha256:[0-9a-f]{12})[0-9a-f]{52}$/i, '$1…');
+    const shortId = imageId?.replace(/^sha256:/, '').slice(0, 12);
+    return shortId ? '构建镜像 ' + shortId : '构建镜像';
   }
-  return imageOperationLabels[image.operation] + ' · ' + label;
+  if (reference.startsWith('sha256:')) return reference.slice(7, 19);
+  return reference
+    .replace(/:run-([0-9a-f]{8})-[0-9a-f-]{27}$/i, ':run-$1')
+    .replace(/(@sha256:[0-9a-f]{12})[0-9a-f]{52}$/i, '$1…');
+}
+
+export function imageTaskName(image: ImageOperationSnapshot) {
+  return (
+    imageOperationLabels[image.operation] +
+    ' · ' +
+    imageReferenceLabel(image.reference, image.imageId)
+  );
 }
 
 export function imageOperationSummary(taskId: string, image: ImageOperationSnapshot) {
