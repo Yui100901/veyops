@@ -21,22 +21,61 @@
 .image-filter input {
   max-inline-size: 24rem;
 }
-.image-inventory td {
-  vertical-align: top;
+.image-summary-row td {
+  vertical-align: middle;
 }
-.image-inventory code,
-.image-inventory strong,
-.image-relationships small {
+.image-name strong {
   display: block;
-  overflow-wrap: anywhere;
+  max-inline-size: clamp(12rem, 28vw, 32rem);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.image-inventory code,
-.image-relationships small {
+.image-short-id code {
+  white-space: nowrap;
+}
+.image-relationships small,
+.image-drift {
   color: var(--muted);
   font-size: 0.82rem;
 }
-.image-inventory td:first-child {
-  max-width: 28rem;
+.image-check,
+.image-disclosure {
+  width: 1%;
+  white-space: nowrap;
+}
+.image-relationships li {
+  display: flex;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  align-items: baseline;
+  overflow-wrap: anywhere;
+}
+.image-summary-row td:has(.image-relationships) {
+  min-inline-size: 13rem;
+}
+.image-detail-row > td {
+  background: #f7faf9;
+}
+.image-properties {
+  margin: 0;
+  display: grid;
+  gap: 0.45rem;
+}
+.image-properties > div {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr);
+  gap: 0.7rem;
+}
+.image-properties dt {
+  color: var(--muted);
+}
+.image-properties dd {
+  margin: 0;
+  display: grid;
+  gap: 0.2rem;
+  justify-items: start;
+  overflow-wrap: anywhere;
 }
 .image-relationships,
 .image-tags,
@@ -101,6 +140,13 @@
   gap: 0.25rem;
   overflow-wrap: anywhere;
 }
+.image-task-links .text-link {
+  display: block;
+  max-inline-size: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .image-target,
 .image-ref-choice {
   display: grid;
@@ -109,12 +155,11 @@
   min-inline-size: 0;
 }
 .image-ref-choice select {
-  max-width: 100%;
+  max-inline-size: min(24rem, 100%);
   min-width: 0;
 }
-.image-inventory td:has(> strong) {
-  min-width: 10rem;
-  max-width: 28rem;
+.image-ref-choice {
+  margin-top: 0.65rem;
 }
 .image-inventory th {
   white-space: nowrap;

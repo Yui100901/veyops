@@ -243,8 +243,12 @@ export function ImageTaskLinks({ tasks }: { tasks: SubmittedImageTask[] }) {
       <ul>
         {tasks.map((task) => (
           <li key={task.id}>
-            <a href={'#/tasks/' + encodeURIComponent(task.id)} className="text-link">
-              {task.reference} · 查看任务
+            <a
+              href={'#/tasks/' + encodeURIComponent(task.id)}
+              className="text-link"
+              title={task.reference}
+            >
+              {task.name}
             </a>
           </li>
         ))}

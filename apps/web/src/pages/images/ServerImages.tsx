@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { formatTime, useResource } from '../../api';
 import { DeleteIconButton, ErrorBanner, Loading, RefreshButton, Section } from '../../components';
 import type { Server, ServerGroup } from '../../models';
-import { deliveryPath } from '../delivery/delivery-route';
+import { ServerImageRow, preferredReference } from './ServerImageRow';
 import type { ImageAction, ImageInventory, ServerImage, SubmittedImageTask } from './image-types';
 import { ImageOperationForm, ImageTaskLinks } from './ImageOperationForm';
 
@@ -27,13 +27,13 @@ export function ServerImages({
   const data = inventory.data;
   const live = !!data && !data.stale && !inventory.error && !refreshing;
   function reference(image: ServerImage) {
-    return references[image.imageId] ?? image.tags[0] ?? image.digests[0];
+    return references[image.imageId] ?? preferredReference(image);
   }
   const sourceImages = (data?.items ?? [])
     .filter((image) => selected.includes(image.imageId))
     .map((image) => ({ serverId, imageId: image.imageId, reference: reference(image) }));
   const protectedSelection = data?.items.some(
-    (i) => selected.includes(i.imageId) && i.artifacts.some((a) => a.match === 'IDENTITY'),
+    (i) => selected.includes(i.imageId) && i.artifacts.length > 0,
   );
   async function refresh() {
     if (refreshing) return;
@@ -146,69 +146,34 @@ export function ServerImages({
                   <thead>
                     <tr>
                       {canOperate && <th scope="col">选择</th>}
-                      <th>镜像与标签</th>
-                      <th>大小</th>
-                      <th>创建时间</th>
-                      <th>关联产物</th>
+                      <th scope="col">镜像名</th>
+                      <th scope="col">镜像 ID</th>
+                      <th scope="col">关联产物</th>
+                      <th scope="col" aria-label="镜像详情" />
                     </tr>
                   </thead>
                   <tbody>
                     {images.map((image) => (
-                      <tr key={image.imageId}>
-                        {canOperate && (
-                          <td>
-                            <input
-                              type="checkbox"
-                              aria-label={'选择镜像 ' + (image.tags[0] ?? image.imageId)}
-                              disabled={
-                                !live ||
-                                (!selected.includes(image.imageId) && selected.length >= 20)
-                              }
-                              checked={selected.includes(image.imageId)}
-                              onChange={(e) =>
-                                setSelected((previous) =>
-                                  e.target.checked
-                                    ? [...previous, image.imageId]
-                                    : previous.filter((id) => id !== image.imageId),
-                                )
-                              }
-                            />
-                          </td>
-                        )}
-                        <td>
-                          <strong>{image.tags.join('、') || '无标签镜像'}</strong>
-                          {canOperate &&
-                            selected.includes(image.imageId) &&
-                            image.tags.length + image.digests.length > 1 && (
-                              <label className="image-ref-choice">
-                                操作引用
-                                <select
-                                  aria-label={'操作引用 ' + image.imageId}
-                                  value={reference(image)}
-                                  onChange={(e) =>
-                                    setReferences({
-                                      ...references,
-                                      [image.imageId]: e.target.value,
-                                    })
-                                  }
-                                >
-                                  {[...image.tags, ...image.digests].map((ref) => (
-                                    <option key={ref}>{ref}</option>
-                                  ))}
-                                </select>
-                              </label>
-                            )}
-                          <code>{image.imageId}</code>
-                          {image.digests.map((digest) => (
-                            <code key={digest}>{digest}</code>
-                          ))}
-                        </td>
-                        <td>{image.size || '—'}</td>
-                        <td>{image.createdAt || '—'}</td>
-                        <td>
-                          <ImageArtifacts image={image} />
-                        </td>
-                      </tr>
+                      <ServerImageRow
+                        key={image.imageId}
+                        image={image}
+                        canOperate={canOperate}
+                        selected={selected.includes(image.imageId)}
+                        disabled={
+                          !live || (!selected.includes(image.imageId) && selected.length >= 20)
+                        }
+                        reference={reference(image)}
+                        onSelect={(checked) =>
+                          setSelected((previous) =>
+                            checked
+                              ? [...previous, image.imageId]
+                              : previous.filter((id) => id !== image.imageId),
+                          )
+                        }
+                        onReference={(value) =>
+                          setReferences((previous) => ({ ...previous, [image.imageId]: value }))
+                        }
+                      />
                     ))}
                   </tbody>
                 </table>
@@ -222,26 +187,5 @@ export function ServerImages({
         )
       )}
     </Section>
-  );
-}
-
-function ImageArtifacts({ image }: { image: ServerImage }) {
-  if (!image.artifacts.length) return <>—</>;
-  return (
-    <ul className="image-relationships">
-      {image.artifacts.map((artifact) => (
-        <li key={artifact.artifactId}>
-          <a
-            className="text-link"
-            href={
-              '#' + deliveryPath(artifact.projectId, 'artifacts', { recordId: artifact.artifactId })
-            }
-          >
-            {artifact.name}
-          </a>
-          {artifact.match === 'TAG_CHANGED' && <small>标签已指向其他镜像</small>}
-        </li>
-      ))}
-    </ul>
   );
 }

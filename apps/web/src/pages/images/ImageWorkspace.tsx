@@ -76,6 +76,7 @@ export default function ImageWorkspace({
           </div>
           {serverId && (
             <ServerImages
+              key={serverId}
               serverId={serverId}
               canOperate={canOperate}
               servers={servers.data ?? []}
