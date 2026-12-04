@@ -56,7 +56,7 @@
   overscroll-behavior: contain;
 }
 
-.server-target-create-actions:not(:empty) {
+.server-target-create-actions {
   display: flex;
   flex: none;
   flex-wrap: wrap;

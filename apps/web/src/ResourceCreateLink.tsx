@@ -14,6 +14,10 @@ const CreationContext = createContext<{
   watch: (href: string, refresh: () => void) => void;
 } | null>(null);
 
+export function useResourceRole() {
+  return useContext(CreationContext)?.role;
+}
+
 export function ResourceNavigationProvider({
   role,
   children,

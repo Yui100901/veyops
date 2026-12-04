@@ -3,7 +3,7 @@ import type { ComponentProps } from 'react';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
 import { Check, ChevronDown, ChevronRight, Minus, Server as ServerIcon } from 'lucide-react';
 import { refreshResourceLists, useResource } from '../../api';
-import { ResourceCreateLink } from '../../ResourceCreateLink';
+import { ResourceCreateLink, useResourceRole } from '../../ResourceCreateLink';
 import { ErrorBanner } from '../../components';
 import type { Server, ServerGroup } from '../../models';
 import type { TargetSelection } from './BatchTargets';
@@ -134,6 +134,7 @@ export function GroupedTargetPicker({
   const [query, setQuery] = useState('');
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
   const pickerId = useId();
+  const canManageTargets = useResourceRole() === 'ADMIN';
   const { byId, sections, ungrouped } = organizeServers(servers, groups);
   const selected = resolveSelectedServerIds(selection, groups);
   const explicitGroups = new Set(selection.groupIds);
@@ -330,26 +331,28 @@ export function GroupedTargetPicker({
               </Dropdown.Label>
             )}
           </div>
-          <div className="server-target-create-actions">
-            <Dropdown.Item asChild>
-              <ResourceCreateLink
-                href="#/servers?new=server"
-                adminOnly
-                onReturn={() => refreshResourceLists('/servers')}
-              >
-                接入服务器
-              </ResourceCreateLink>
-            </Dropdown.Item>
-            <Dropdown.Item asChild>
-              <ResourceCreateLink
-                href="#/servers?new=group"
-                adminOnly
-                onReturn={() => refreshResourceLists('/servers', '/server-groups')}
-              >
-                新建分组
-              </ResourceCreateLink>
-            </Dropdown.Item>
-          </div>
+          {canManageTargets && (
+            <div className="server-target-create-actions">
+              <Dropdown.Item asChild>
+                <ResourceCreateLink
+                  href="#/servers?new=server"
+                  adminOnly
+                  onReturn={() => refreshResourceLists('/servers')}
+                >
+                  接入服务器
+                </ResourceCreateLink>
+              </Dropdown.Item>
+              <Dropdown.Item asChild>
+                <ResourceCreateLink
+                  href="#/servers?new=group"
+                  adminOnly
+                  onReturn={() => refreshResourceLists('/servers', '/server-groups')}
+                >
+                  新建分组
+                </ResourceCreateLink>
+              </Dropdown.Item>
+            </div>
+          )}
         </Dropdown.Content>
       </Dropdown.Portal>
     </Dropdown.Root>
