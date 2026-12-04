@@ -208,6 +208,91 @@ async function fixture() {
     },
   };
 }
+test('deleting a conversation removes owned history, revokes pending approvals and preserves other sessions', async () => {
+  const f = await fixture();
+  try {
+    const deleted = await f.ai.saveConversation(undefined, { title: '旧会话' }, f.actor);
+    const kept = await f.ai.saveConversation(undefined, { title: '保留会话' }, f.actor);
+    await f.repository.addMessage(deleted.id, 'ASSISTANT', { text: '旧记录' });
+    await f.repository.addMessage(kept.id, 'USER', { text: '其他会话' });
+    const proposalId = randomUUID();
+    await f.repository.createProposal(
+      {
+        id: proposalId,
+        created_by: f.actor.id,
+        action_type: 'initialize_component',
+        payload_json: JSON.stringify({ conversationId: deleted.id, payload: {} }),
+        preview_json: '{}',
+        risk_level: 'MEDIUM',
+        created_at: Date.now(),
+        expires_at: Date.now() + 60_000,
+      },
+      deleted.id,
+    );
+    await assert.rejects(f.ai.removeConversation(deleted.id, f.other), /对话不存在/);
+    assert.equal((await f.repository.proposal(proposalId, f.actor.id)).status, 'PENDING');
+    await f.ai.removeConversation(deleted.id, f.actor);
+    await assert.rejects(f.ai.messages(deleted.id, f.actor), /对话不存在/);
+    assert.deepEqual(
+      (await f.ai.conversations(f.actor.id)).map((x) => x.id),
+      [kept.id],
+    );
+    assert.equal((await f.repository.messages(kept.id, f.actor.id)).length, 1);
+    await f.repository.addToolReceipt(deleted.id, f.actor.id, { text: '迟到的回执' });
+    assert.deepEqual(
+      await f.database.db
+        .selectFrom('ai_messages')
+        .select('id')
+        .where('conversation_id', '=', deleted.id)
+        .execute(),
+      [],
+    );
+    const [receipt] = await f.proposals.list(f.actor);
+    assert.equal(receipt?.status, 'REJECTED');
+    assert.equal(receipt?.conversationId, null);
+    await assert.rejects(f.proposals.confirm(proposalId, f.actor), /已处理/);
+  } finally {
+    await f.close();
+  }
+});
+
+test('an approval already consumed when its conversation is deleted retains its task and audit receipt', async () => {
+  const f = await fixture();
+  try {
+    const session = await f.ai.saveConversation(undefined, { mode: 'CONFIRM' }, f.actor);
+    const action = await f.tools.prepare('execute_command', {
+      serverIds: [f.target.id],
+      command: 'uname -s',
+    });
+    const pending = await f.proposals.create(
+      { ...action, conversationId: session.id },
+      await f.policy.snapshot(),
+      f.actor,
+    );
+    const execute = f.tools.execute.bind(f.tools);
+    f.tools.execute = async (...args) => {
+      await f.ai.removeConversation(session.id, f.actor);
+      return execute(...args);
+    };
+    const result = await f.proposals.confirm(pending.id, f.actor);
+    assert.ok(result.task);
+    assert.equal(result.proposal.status, 'APPROVED');
+    assert.equal(result.proposal.taskId, result.task.id);
+    assert.equal(result.proposal.conversationId, null);
+    assert.ok(
+      await f.database.db
+        .selectFrom('tasks')
+        .select('id')
+        .where('id', '=', result.task.id)
+        .executeTakeFirst(),
+    );
+    assert.equal(f.executeCount(), 1);
+    await assert.rejects(f.proposals.confirm(pending.id, f.actor), /已处理/);
+  } finally {
+    await f.close();
+  }
+});
+
 async function upstream(
   handler: (
     body: Record<string, any>,
@@ -1105,6 +1190,143 @@ test('global chat hides and does not replay prior resource results after grants 
     assert.ok(transcript.some((m) => m.role === 'USER' && m.content === '查询项目'));
     await f.ai.chat({ conversationId: session.id, message: '继续' }, f.actor);
     assert.equal(rounds, 3);
+  } finally {
+    await f.close();
+  }
+});
+
+test('old command-page history can be viewed and continued only inside its original grants', async () => {
+  const f = await fixture();
+  try {
+    const { id, name, host, username } = f.target;
+    await f.database.db
+      .insertInto('servers')
+      .values({
+        id,
+        name,
+        host,
+        username,
+        created_at: Date.now(),
+        updated_at: Date.now(),
+      })
+      .execute();
+    // The deployed legacy database has unrelated project policies and no message fingerprints.
+    await f.policy.update({ mode: 'CONFIRM', projectId: f.projectId, serverIds: [] }, f.actor);
+    const session = await f.repository.createConversation(f.actor.id, '旧服务器巡检', undefined, {
+      kind: 'COMMAND_TARGETS',
+      serverIds: [id],
+    });
+    await f.repository.addMessage(session.id, 'USER', { text: '检查服务器' });
+    await f.repository.addMessage(session.id, 'TOOL', {
+      name: 'inspect_servers',
+      text: 'old-inspection',
+    });
+    await f.repository.addMessage(session.id, 'ASSISTANT', { text: 'old-answer' });
+    assert.deepEqual(
+      (await f.ai.messages(session.id, f.actor)).map((m) => m.content),
+      ['检查服务器', 'old-inspection', 'old-answer'],
+    );
+    await assert.rejects(f.ai.messages(session.id, f.other));
+    await f.providers.create(
+      {
+        name: 'Mock',
+        baseUrl: 'http://localhost:8000/v1',
+        model: 'test',
+        apiKey: 'mock-key',
+        enabled: true,
+        timeoutSeconds: 5,
+      },
+      f.actor.id,
+    );
+    f.wire.complete = async (_connection, messages) => {
+      assert.ok(messages.some((m) => m.role === 'assistant' && m.content === 'old-answer'));
+      return { content: '继续完成' };
+    };
+    await f.ai.chat({ conversationId: session.id, message: '继续' }, f.actor);
+    await f.policy.update(
+      { mode: 'CONFIRM', serverIds: [id], deniedActions: ['execute_command'] },
+      f.actor,
+    );
+    assert.ok((await f.ai.messages(session.id, f.actor)).some((m) => m.content === 'old-answer'));
+    await f.policy.update({ mode: 'CONFIRM', serverIds: [] }, f.actor);
+    await assert.rejects(f.ai.messages(session.id, f.actor), /未授权/);
+    await assert.rejects(
+      f.ai.chat({ conversationId: session.id, message: '继续' }, f.actor),
+      /未授权/,
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('unsafe legacy tools also hide derived answers, including from model context', async () => {
+  const f = await fixture();
+  try {
+    const { id, name, host, username } = f.target;
+    await f.database.db
+      .insertInto('servers')
+      .values({
+        id,
+        name,
+        host,
+        username,
+        created_at: Date.now(),
+        updated_at: Date.now(),
+      })
+      .execute();
+    const session = await f.repository.createConversation(f.actor.id, '旧会话', undefined, {
+      kind: 'COMMAND_TARGETS',
+      serverIds: [id],
+    });
+    await f.repository.addMessage(session.id, 'TOOL', {
+      name: 'execute_command',
+      text: 'private-tool',
+    });
+    await f.repository.addMessage(session.id, 'ASSISTANT', { text: 'private-answer' });
+    await f.policy.update(
+      { mode: 'CONFIRM', serverIds: [id], deniedActions: ['execute_command'] },
+      f.actor,
+    );
+    assert.ok(
+      (await f.ai.messages(session.id, f.actor)).every((m) => m.content.includes('当前权限')),
+    );
+    await f.providers.create(
+      {
+        name: 'Mock',
+        baseUrl: 'http://localhost:8000/v1',
+        model: 'test',
+        apiKey: 'mock-key',
+        enabled: true,
+        timeoutSeconds: 5,
+      },
+      f.actor.id,
+    );
+    f.wire.complete = async (_connection, messages) => {
+      assert.ok(!JSON.stringify(messages).includes('private-'));
+      return { content: '当前可读' };
+    };
+    await f.ai.chat({ conversationId: session.id, message: '继续' }, f.actor);
+    await f.repository.addMessage(session.id, 'ASSISTANT', { text: 'unsigned-after-new-grants' });
+    assert.ok(
+      !(await f.ai.messages(session.id, f.actor)).some(
+        (m) => m.content === 'unsigned-after-new-grants',
+      ),
+    );
+    const global = await f.repository.createConversation(f.actor.id, '旧无绑定会话');
+    await f.repository.addMessage(global.id, 'ASSISTANT', { text: 'global-answer' });
+    assert.ok((await f.ai.messages(global.id, f.actor))[0]?.content.includes('当前权限'));
+    await f.policy.update({ mode: 'READ_ONLY' }, f.actor);
+    assert.equal((await f.ai.messages(global.id, f.actor))[0]?.content, 'global-answer');
+    await f.database.db
+      .updateTable('users')
+      .set({ role: 'VIEWER' })
+      .where('id', '=', f.actor.id)
+      .execute();
+    assert.ok(
+      (await f.ai.messages(global.id, { ...f.actor, role: 'VIEWER' }))[0]?.content.includes(
+        '当前权限',
+      ),
+    );
   } finally {
     await f.close();
   }

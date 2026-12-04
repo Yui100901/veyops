@@ -7,6 +7,7 @@ import { ProjectsService } from '../projects/projects.service';
 import { AuditService } from '../audit/audit.service';
 import type { Kysely } from 'kysely';
 import type { Database } from '../../core/database/schema';
+import type { AiHistoryAccess } from './ai-history-access';
 
 export interface AiScope {
   serverIds?: string[];
@@ -80,6 +81,9 @@ export class AiPolicyService {
     private readonly audit: AuditService,
   ) {}
   async historyAccessKey(user: CurrentUser, db?: Kysely<Database>) {
+    return (await this.historyAccess(user, db)).key;
+  }
+  async historyAccess(user: CurrentUser, db?: Kysely<Database>): Promise<AiHistoryAccess> {
     const [rows] = await Promise.all([
       this.repository.policies(db),
       this.repository.assertCurrentActor(user, db),
@@ -88,17 +92,29 @@ export class AiPolicyService {
     const policies = rows
       .sort((a, b) => a.scope_key.localeCompare(b.scope_key))
       .map((row) => [row.scope_key, row.mode, row.scope_json]);
-    return createHash('sha256')
+    const key = createHash('sha256')
       .update(JSON.stringify([user.id, user.role, policies]))
       .digest('hex');
+    return {
+      key,
+      role: user.role,
+      policies: rows.map(this.policyFromRow),
+    };
+  }
+  private policyFromRow(row: {
+    scope_json: string;
+    mode: string;
+    project_id: string | null;
+  }): AiPolicy {
+    return {
+      ...(JSON.parse(row.scope_json) as AiScope),
+      mode: row.mode as AiMode,
+      ...(row.project_id && { projectId: row.project_id }),
+    };
   }
   private async configuredPolicies(db?: Kysely<Database>) {
     const rows = await this.repository.policies(db);
-    return rows.map((r) => ({
-      ...(JSON.parse(r.scope_json) as AiScope),
-      mode: r.mode as AiMode,
-      ...(r.project_id ? { projectId: r.project_id } : {}),
-    }));
+    return rows.map(this.policyFromRow);
   }
   async list(db?: Kysely<Database>) {
     const policies = await this.configuredPolicies(db);

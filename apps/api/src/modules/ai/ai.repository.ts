@@ -419,6 +419,44 @@ export class AiRepository {
       return row;
     });
   }
+  private lockConversation(tx: Transaction<Database>, id: string, ownerId: string) {
+    return tx
+      .updateTable('ai_conversations')
+      .set((eb) => ({ updated_at: eb.ref('updated_at') }))
+      .where('id', '=', id)
+      .where('user_id', '=', ownerId)
+      .returning('id')
+      .executeTakeFirst();
+  }
+  async removeConversation(id: string, ownerId: string, tx: Transaction<Database>) {
+    if (!(await this.lockConversation(tx, id, ownerId))) throw new NotFoundException('对话不存在');
+    await tx
+      .updateTable('ai_action_proposals')
+      .set({ status: 'REJECTED', confirmed_by: ownerId, confirmed_at: Date.now() })
+      .where('conversation_id', '=', id)
+      .where('status', '=', 'PENDING')
+      .execute();
+    // Completed task and incident receipts keep their proposal IDs for auditing.
+    await tx
+      .updateTable('ai_action_proposals')
+      .set({ conversation_id: null })
+      .where('conversation_id', '=', id)
+      .execute();
+    await tx.deleteFrom('ai_messages').where('conversation_id', '=', id).execute();
+    await tx
+      .deleteFrom('ai_conversations')
+      .where('id', '=', id)
+      .where('user_id', '=', ownerId)
+      .execute();
+  }
+
+  async addToolReceipt(conversationId: string, ownerId: string, content: unknown) {
+    await this.database.db.transaction().execute(async (tx) => {
+      if (await this.lockConversation(tx, conversationId, ownerId))
+        await this.addMessage(conversationId, 'TOOL', content, undefined, tx);
+    });
+  }
+
   conversations(userId: string) {
     return this.database.db
       .selectFrom('ai_conversations as conversation')
@@ -488,14 +526,8 @@ export class AiRepository {
   async createProposal(row: Insertable<AiActionProposalsTable>, conversationId?: string) {
     return this.database.db.transaction().execute(async (tx) => {
       if (conversationId) {
-        const owner = await tx
-          .updateTable('ai_conversations')
-          .set((eb) => ({ updated_at: eb.ref('updated_at') }))
-          .where('id', '=', conversationId)
-          .where('user_id', '=', row.created_by)
-          .returning('id')
-          .executeTakeFirst();
-        if (!owner) throw new NotFoundException('对话不存在');
+        if (!(await this.lockConversation(tx, conversationId, row.created_by)))
+          throw new NotFoundException('对话不存在');
         if (await this.pendingProposal(conversationId, row.created_by, tx)) return false;
       }
       await tx

@@ -31,7 +31,7 @@ export function proposalDto(row: Selectable<AiActionProposalsTable>) {
     expiresAt: row.expires_at,
     taskId: row.task_id,
     createdAt: row.created_at,
-    conversationId: stored.conversationId ?? null,
+    conversationId: row.conversation_id,
   };
 }
 @Injectable()
@@ -61,6 +61,8 @@ export class AiProposalsService {
   ) {
     const prepared = JSON.parse(row.payload_json) as PreparedAiAction;
     const dto = proposalDto(row);
+    if (prepared.conversationId && !row.conversation_id)
+      return { ...dto, scopeRevoked: true, payload: {}, preview: {}, taskId: null };
     try {
       const policy = policies(prepared.projectId);
       const scope = mode
@@ -228,7 +230,7 @@ export class AiProposalsService {
           automatic,
         });
         if (stored.conversationId && !automatic)
-          await this.repository.addMessage(stored.conversationId, 'TOOL', {
+          await this.repository.addToolReceipt(stored.conversationId, user.id, {
             accessKey,
             text: JSON.stringify(task.sourceChange),
             name: stored.action,
@@ -240,7 +242,7 @@ export class AiProposalsService {
       }
       await this.repository.attachTask(id, task.id);
       if (stored.conversationId && !automatic)
-        await this.repository.addMessage(stored.conversationId, 'TOOL', {
+        await this.repository.addToolReceipt(stored.conversationId, user.id, {
           accessKey,
           text: JSON.stringify({
             status: 'TASK_CREATED',

@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  HttpCode,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -95,6 +96,11 @@ export class AiController {
   }
   @Get('conversations/:id/messages') messages(@Param('id') id: string, @Req() req: AuthRequest) {
     return this.ai.messages(id, req.user);
+  }
+  @Delete('conversations/:id')
+  @HttpCode(204)
+  removeConversation(@Param('id', ParseUUIDPipe) id: string, @Req() req: AuthRequest) {
+    return this.ai.removeConversation(id, req.user);
   }
   @Get('conversations/:id/proposals') conversationProposals(
     @Param('id', ParseUUIDPipe) id: string,
