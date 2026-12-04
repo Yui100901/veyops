@@ -157,8 +157,10 @@ export class ExecutionGraphsService {
     if (projectId === operationProjectId) throw new NotFoundException('项目执行图不存在');
     const row = await db
       .selectFrom('execution_graphs')
-      .selectAll()
-      .where('project_id', '=', projectId)
+      .innerJoin('projects', 'projects.id', 'execution_graphs.project_id')
+      .selectAll('execution_graphs')
+      .where('execution_graphs.project_id', '=', projectId)
+      .where('projects.deleted_at', 'is', null)
       .executeTakeFirst();
     if (!row) throw new NotFoundException('项目执行图不存在');
     return row;

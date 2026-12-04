@@ -954,6 +954,9 @@ async function checkGraph(url?: string) {
       .expect(400);
 
     await api.delete(root + '/projects/' + id).expect(200);
+    await api.get(path).expect(404);
+    await api.get(path + '/versions').expect(404);
+    await api.get(path + '/versions/' + v1).expect(404);
     await api.get(path + '/runs/' + runId).expect(200);
     await submit(input).expect(404);
     const archivedWrite = await save(nextRevision, old);
