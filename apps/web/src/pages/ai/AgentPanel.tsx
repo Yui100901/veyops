@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { MessageSquarePlus, Pencil, Send, ShieldCheck } from 'lucide-react';
-import { api, message, post, useResource } from '../../api';
-import { ErrorBanner } from '../../components';
+import { History, MessageSquarePlus, Pencil, Send, ShieldCheck } from 'lucide-react';
+import { api, formatTime, message, post, remove, useResource } from '../../api';
+import { Confirm, DeleteIconButton, ErrorBanner } from '../../components';
 import type { Server, User } from '../../models';
 import { actionLabels, modes, ProposalPreview, riskLabels, type AIMode, type Proposal } from './AI';
 import { AgentResources, type AgentResource } from './AgentResources';
@@ -10,6 +10,7 @@ import { AgentToolResult } from './AgentToolResult';
 type Session = {
   id: string;
   title: string;
+  updatedAt: number;
   mode: AIMode;
   effectiveMode: AIMode;
   resources: AgentResource[];
@@ -189,7 +190,10 @@ export default function AgentPanel({
   const [saved, setSaved] = useState<Session>();
   const [mode, setMode] = useState<AIMode>('READ_ONLY');
   const [resources, setResources] = useState<AgentResource[]>([]);
-  const [input, setInput] = useState('');
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [deleting, setDeleting] = useState<Session>();
+  const [deleteError, setDeleteError] = useState('');
   const [rename, setRename] = useState<string | null>(null);
   const [sending, setSending] = useState('');
   const [saving, setSaving] = useState(false);
@@ -211,6 +215,8 @@ export default function AgentPanel({
   const current =
     sessions.data?.find((row) => row.id === id) || (saved?.id === id ? saved : undefined);
   const sessionMode = current?.mode ?? mode;
+  const draftKey = id;
+  const input = drafts[draftKey] ?? '';
   const disabled = !!sending || saving || sessions.loading || !!sessions.error;
   const available = !!provider.data?.some((p) => p.enabled && p.configured);
   const viewer = user.role === 'VIEWER';
@@ -221,6 +227,14 @@ export default function AgentPanel({
       ? [current, ...(sessions.data ?? [])]
       : (sessions.data ?? []);
   useEffect(() => {
+    if (!id || sessions.loading || !sessions.data || sessions.error || saved?.id === id) return;
+    if (!sessions.data.some((row) => row.id === id)) {
+      setId(sessions.data[0]?.id ?? '');
+      setRename(null);
+      setDeleting(undefined);
+    }
+  }, [id, saved, sessions.data, sessions.error, sessions.loading]);
+  useEffect(() => {
     if (current && id) sessionStorage.setItem(storageKey, id);
     else if (!id) sessionStorage.removeItem(storageKey);
   }, [storageKey, current, id]);
@@ -229,11 +243,52 @@ export default function AgentPanel({
   }, [refresh, sending, open]);
   function select(next: string) {
     setId(next);
-    setInput('');
     setError('');
     setRename(null);
+    setHistoryOpen(false);
     setMode('READ_ONLY');
     setResources([]);
+  }
+  async function newSession() {
+    if (disabled) return;
+    setSaving(true);
+    setError('');
+    try {
+      const session = await post<Session>(
+        '/ai/conversations',
+        current ? { mode: 'READ_ONLY' } : { mode, resources },
+      );
+      setSaved(session);
+      if (!current && input) setDrafts((all) => ({ ...all, '': '', [session.id]: input }));
+      select(session.id);
+      await sessions.reload();
+      editor.current?.focus();
+    } catch (cause) {
+      setError(message(cause));
+    } finally {
+      setSaving(false);
+    }
+  }
+  async function deleteSession() {
+    if (!deleting || disabled) return;
+    setSaving(true);
+    setDeleteError('');
+    try {
+      await remove('/ai/conversations/' + deleting.id);
+      setSaved(undefined);
+      setDrafts((all) => {
+        const next = { ...all };
+        delete next[deleting.id];
+        return next;
+      });
+      select(rows.find((row) => row.id !== deleting.id)?.id ?? '');
+      setDeleting(undefined);
+      await sessions.reload();
+    } catch (cause) {
+      setDeleteError(message(cause));
+    } finally {
+      setSaving(false);
+    }
   }
   async function update(changes: Changes) {
     if (disabled) return;
@@ -270,10 +325,11 @@ export default function AgentPanel({
       if (!current) {
         setSaved(session);
         setId(session.id);
+        setDrafts((all) => ({ ...all, '': '', [session.id]: prompt }));
       }
       started = true;
       await post('/ai/chat', { conversationId: session.id, message: prompt });
-      setInput('');
+      setDrafts((all) => ({ ...all, [session.id]: '' }));
     } catch (cause) {
       setError(message(cause));
     } finally {
@@ -290,43 +346,73 @@ export default function AgentPanel({
     <>
       <div className="agent-settings">
         <div className="agent-session-line">
-          <select
-            aria-label="选择会话"
-            value={current?.id ?? ''}
-            disabled={disabled}
-            onChange={(e) => select(e.target.value)}
-          >
-            <option value="">新会话</option>
-            {rows.map((row) => (
-              <option key={row.id} value={row.id}>
-                {row.title}
-              </option>
-            ))}
-          </select>
-          {current && (
-            <button
-              type="button"
-              className="icon-button"
-              title="重命名会话"
-              aria-label="重命名会话"
-              disabled={disabled}
-              onClick={() => setRename(rename === null ? current.title : null)}
-            >
-              <Pencil size={16} />
-            </button>
-          )}
           <button
             type="button"
             className="button secondary small"
+            aria-expanded={historyOpen}
+            aria-controls="agent-conversations"
             disabled={disabled}
-            onClick={() => {
-              select('');
-              editor.current?.focus();
-            }}
+            onClick={() => setHistoryOpen((open) => !open)}
           >
-            <MessageSquarePlus size={16} />
-            新会话
+            <History size={15} /> 历史会话 <span>{rows.length}</span>
           </button>
+          <button
+            type="button"
+            className="button secondary small add-action"
+            disabled={disabled}
+            onClick={() => void newSession()}
+          >
+            <MessageSquarePlus size={16} /> 新建会话
+          </button>
+        </div>
+        {historyOpen && (
+          <nav id="agent-conversations" className="agent-history" aria-label="历史会话">
+            {rows.length ? (
+              rows.map((row) => (
+                <button
+                  key={row.id}
+                  type="button"
+                  className="agent-history-item"
+                  aria-current={row.id === id ? 'true' : undefined}
+                  disabled={disabled}
+                  onClick={() => select(row.id)}
+                >
+                  <span>{row.title}</span>
+                  <small>{formatTime(row.updatedAt)}</small>
+                </button>
+              ))
+            ) : (
+              <p className="field-note">暂无历史会话</p>
+            )}
+          </nav>
+        )}
+        <div className="agent-current-session">
+          <div className="agent-current-title">
+            <span>当前会话</span>
+            <strong>{current?.title ?? '新会话'}</strong>
+          </div>
+          {current && (
+            <>
+              <button
+                type="button"
+                className="icon-button"
+                title="重命名会话"
+                aria-label="重命名会话"
+                disabled={disabled}
+                onClick={() => setRename(rename === null ? current.title : null)}
+              >
+                <Pencil size={16} />
+              </button>
+              <DeleteIconButton
+                label="删除当前会话"
+                disabled={disabled}
+                onClick={() => {
+                  setDeleteError('');
+                  setDeleting(current);
+                }}
+              />
+            </>
+          )}
         </div>
         {rename !== null && current && (
           <form
@@ -346,6 +432,14 @@ export default function AgentPanel({
             />
             <button className="button small secondary" disabled={!rename.trim() || disabled}>
               保存
+            </button>
+            <button
+              type="button"
+              className="button small secondary"
+              disabled={disabled}
+              onClick={() => setRename(null)}
+            >
+              取消
             </button>
           </form>
         )}
@@ -436,8 +530,11 @@ export default function AgentPanel({
           value={input}
           maxLength={8000}
           rows={3}
-          disabled={!!sending}
-          onChange={(e) => setInput(e.target.value)}
+          disabled={!!sending || saving || sessions.loading || (!!id && !current)}
+          onChange={(e) => {
+            const text = e.target.value;
+            setDrafts((all) => ({ ...all, [draftKey]: text }));
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
               e.preventDefault();
@@ -456,6 +553,19 @@ export default function AgentPanel({
           </button>
         </div>
       </form>
+      {deleting && (
+        <Confirm
+          title="删除会话？"
+          description="会话消息将被删除，待确认的操作将被拒绝。已创建的任务仍可在任务中心查看。"
+          detail={<p className="agent-delete-title">{deleting.title}</p>}
+          error={deleteError}
+          destructive
+          label="删除会话"
+          busy={saving}
+          onClose={() => setDeleting(undefined)}
+          onConfirm={() => void deleteSession()}
+        />
+      )}
     </>
   );
 }

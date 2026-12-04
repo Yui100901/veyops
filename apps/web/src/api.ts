@@ -137,6 +137,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
     credentials: 'include',
     headers: { 'Content-Type': 'application/json', ...options.headers },
   });
+  if (response.status === 204) return undefined as T;
   let body: {
     data?: T;
     error?: { message?: string; changes?: unknown; planIssue?: unknown; details?: unknown };

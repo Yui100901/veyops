@@ -46,6 +46,7 @@ export default function AgentDrawer({ user }: { user: User }) {
           hidden={!open}
           aria-label="系统 AI 助手"
           onKeyDown={(e) => {
+            if (e.target instanceof Element && e.target.closest('dialog[open]')) return;
             if (e.key === 'Escape' && !e.defaultPrevented) {
               e.stopPropagation();
               close();
