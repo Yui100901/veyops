@@ -14,6 +14,15 @@
 .image-source-controls .field {
   flex: 0 1 24rem;
   min-width: 0;
+  margin: 0;
+}
+.image-source-controls :is(select, .button) {
+  min-block-size: 40px;
+}
+@media (max-width: 640px) {
+  .image-source-controls .field {
+    flex-basis: 100%;
+  }
 }
 .image-repository-lookup {
   --workbench-control-height: 40px;
