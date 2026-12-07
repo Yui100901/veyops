@@ -175,7 +175,7 @@ export async function sampleLocation(
   }
   if (!instances.length) return result('MISSING', words.MISSING);
   const format =
-    '{{.Id}}\t{{.State.Status}}\t{{if .State.Health}}{{.State.Health.Status}}{{end}}\t{{.RestartCount}}\t{{.State.StartedAt}}\t{{.State.ExitCode}}';
+    '{{.Id}}\t{{.State.Status}}\t{{with index .State "Health"}}{{.Status}}{{end}}\t{{.RestartCount}}\t{{.State.StartedAt}}\t{{.State.ExitCode}}';
   const output = await command(
     'docker container inspect --format ' +
       q(format) +

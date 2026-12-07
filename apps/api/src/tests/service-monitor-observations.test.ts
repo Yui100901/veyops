@@ -10,6 +10,7 @@ import {
   dockerObservation,
   emptyObservation,
   observationChanges,
+  sampleLocation,
   systemdObservation,
 } from '../modules/service-logs/runtime-observation';
 import { postgresTestUrl, withIsolatedPostgres } from './helpers/isolated-postgres';
@@ -56,6 +57,39 @@ test('deployment selectors precisely distinguish container names, runtime labels
     'orders@west.service',
   );
   assert.throws(() => systemdUnit({ kind: 'SYSTEMD_UNIT', unit: '../orders.service' }, null));
+});
+
+test('sampling a running Docker container without a HEALTHCHECK preserves its state', async () => {
+  const id = 'a'.repeat(64);
+  const target = {
+    id: 'test-a',
+    name: 'Test A',
+    host: 'test-a',
+    port: 22,
+    username: 'ops',
+    credentialId: null,
+    hostKeyFingerprint: null,
+  };
+  const ssh = {
+    execute: async (_: unknown, command: string) => {
+      if (command.includes('docker ps'))
+        return { exitCode: 0, stdout: [id, 'orders-1', '"shop"', '"orders"'].join('\t') };
+      assert.match(command, /docker container inspect/);
+      // Docker inspect uses missingkey=error; looking up an absent Health with index is safe.
+      assert.ok(command.includes('{{with index .State "Health"}}{{.Status}}{{end}}'));
+      return { exitCode: 0, stdout: [id, 'running', '', 0, '2026-12-07T00:00:00Z', 0].join('\t') };
+    },
+  } as unknown as SshService;
+  const sample = await sampleLocation(
+    ssh,
+    target,
+    'DOCKER',
+    { kind: 'COMPOSE_SERVICE', project: 'shop', service: 'orders' },
+    null,
+    new AbortController().signal,
+  );
+  assert.equal(sample.status, 'RUNNING');
+  assert.equal(sample.instances[0]?.name, 'orders-1');
 });
 
 test('Docker exits, unhealthy containers, automatic restart counters and manual restarts produce stable transitions', () => {
