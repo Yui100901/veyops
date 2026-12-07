@@ -59,8 +59,8 @@ function removeOwnedLog(root: string, id: string, key: string, expectedKey: stri
   )
     return 'skipped';
   if (!removeOwnedTargetLogs(path)) return 'skipped';
-  // Image downloads and interrupted transfers share their task's log lifecycle.
-  for (const suffix of ['.image.tar.gz', '.image.tar.gz.part']) {
+  // Confirmed imports and exports share their task's log lifecycle.
+  for (const suffix of ['.image.tar.gz', '.image.tar.gz.part', '.image-import.tar']) {
     const exportPath = path + suffix;
     const archive = lstatSync(exportPath, { throwIfNoEntry: false });
     if (!archive) continue;

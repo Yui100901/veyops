@@ -204,7 +204,10 @@ export class TargetResolver {
     return undefined;
   }
 
-  async resolveForExecution(input: ExecutionOptionsDto, db: Kysely<Database> = this.database.db) {
+  async resolveForExecution(
+    input: Partial<ExecutionOptionsDto>,
+    db: Kysely<Database> = this.database.db,
+  ) {
     if (
       !input.expectedTargetHash &&
       (input.groupIds?.length ||

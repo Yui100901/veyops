@@ -27,6 +27,8 @@ import { TasksService } from '../tasks/tasks.service';
 import { lockServerQueue } from '../tasks/server-execution-queue';
 import type { TaskExecutionContext, TaskRecord } from '../tasks/tasks.types';
 import { ImageInventoryService } from './image-inventory.service';
+import { ImageImportService } from './image-import.service';
+import { imageImportTaskPath } from './offline-image-archive';
 import {
   imageReference,
   dockerRegistryHost,
@@ -43,6 +45,7 @@ import { readImageExport, saveImageExport } from './image-export-file';
 import {
   deleteImageCommand,
   imageArchiveName,
+  importImageCommand,
   loadImageCommand,
   pullImageCommand,
   writeArchiveCommand,
@@ -62,6 +65,7 @@ export class ImageOperationsService implements OnModuleInit {
     private readonly registries: RegistriesService,
     private readonly inventory: ImageInventoryService,
     private readonly audit: AuditService,
+    private readonly imports: ImageImportService,
   ) {}
 
   onModuleInit() {
@@ -300,6 +304,29 @@ export class ImageOperationsService implements OnModuleInit {
     log: (text: string) => void,
   ) {
     const { operation, reference, source, imageId, destination, registry } = image;
+    if (operation === 'IMPORT') {
+      const archive = image.archive!;
+      const { log_file_key: key } = await this.database.db
+        .selectFrom('tasks')
+        .select('log_file_key')
+        .where('id', '=', taskId)
+        .executeTakeFirstOrThrow();
+      const local = await imageImportTaskPath(taskId, key);
+      return this.physical.withImageStage(target, signal, async (stage) => {
+        const remote = stage + '/import.tar';
+        await this.ssh.upload(target, local, remote, { timeout: 3600, signal });
+        const checked = await this.imports.assess(target, archive.images, signal);
+        if (!checked.canImport) throw new ConflictException(checked.issues.join('\n'));
+        const script = stage + '/verify-and-load.sh';
+        await this.ssh.uploadContent(
+          target,
+          importImageCommand(remote, archive, checked.targetPlatform),
+          script,
+          { timeout: 30, signal },
+        );
+        await this.command(target, 'bash -eu -o pipefail -- ' + shellQuote(script), signal, log);
+      });
+    }
     if (operation === 'DELETE') {
       await this.inventory.assertRemovable(target.id, imageId!);
       return this.command(target, deleteImageCommand(reference, imageId!), signal, log);

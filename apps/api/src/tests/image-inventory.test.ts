@@ -110,6 +110,23 @@ async function checkInventory(pg?: string) {
     assert.equal(live.items[0]?.artifacts[0]?.artifactId, artifactId);
     assert.equal(live.items[0]?.artifacts[0]?.match, 'IDENTITY');
     await assert.rejects(inventory.assertRemovable(serverId, imageId), /产物详情/);
+    assert.match(
+      (await inventory.importTagConflicts(serverId, [{ imageId, tags: ['test/site:v1'] }]))[0]!,
+      /产物/,
+    );
+    output = row(otherId, 'unrelated', '<none>');
+    assert.match(
+      (
+        await inventory.importTagConflicts(serverId, [{ imageId, tags: ['test/site:unrelated'] }])
+      )[0]!,
+      /其他镜像/,
+    );
+    assert.deepEqual(
+      await inventory.importTagConflicts(serverId, [
+        { imageId: otherId, tags: ['test/site:unrelated'] },
+      ]),
+      [],
+    );
     output = row(otherId, 'v1', '<none>');
     await inventory.afterRegistration(serverId);
     const drift = await inventory.refresh(serverId);

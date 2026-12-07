@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { randomUUID, randomBytes } from 'node:crypto';
-import { mkdtemp, rm, writeFile, access } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, access, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -11,6 +11,7 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import type { SshOptions, SshTarget } from '../infrastructure/ssh/ssh.service';
 import { imageTaskName, imageOperationSummary } from '../modules/images/image-operation.types';
+import { dockerSaveFixture } from './helpers/docker-save-fixture';
 
 test('image tasks show readable references while keeping the exact execution identity', () => {
   const run = '0fafdb42-3fc3-489b-901f-b7903b20a1b4';
@@ -55,17 +56,51 @@ async function imageOperations(url?: string) {
     await import('../modules/artifacts/artifact-physical.service.js');
   const { imageReference, validateExportDirectory } =
     await import('../modules/images/image-operation.dto.js');
+  const { dockerPlatformCommand, importPlatformIssue } =
+    await import('../modules/images/image-operation-commands.js');
   const id = 'sha256:' + 'a'.repeat(64),
     protectedId = 'sha256:' + 'b'.repeat(64);
   const servers = [randomUUID(), randomUUID(), randomUUID()];
+  const armImage = {
+    imageId: id,
+    tags: [],
+    os: 'linux',
+    architecture: 'arm',
+    variant: 'v7',
+    platform: 'linux/arm/v7',
+  };
+  assert.match(importPlatformIssue(armImage, 'linux/arm')!, /无法核对架构变体/);
+  assert.match(importPlatformIssue(armImage, 'linux/arm/v6')!, /linux\/arm\/v6/);
+  assert.equal(importPlatformIssue(armImage, 'linux/arm/v7'), undefined);
+  assert.equal(
+    importPlatformIssue(
+      { ...armImage, architecture: 'arm64', variant: 'v8', platform: 'linux/arm64/v8' },
+      'linux/arm64',
+    ),
+    undefined,
+  );
   const actions: { server: string; script: string }[] = [];
   const transfers: string[][] = [];
   const tagChecks: string[] = [];
   let waitingForCancellation = false;
   let failDownload = false;
+  const imported: Buffer[] = [];
+  const importScripts: string[] = [];
+  let importConflicts: string[] = [];
   const ssh = {
+    upload: async (_target: SshTarget, file: string) => {
+      imported.push(await readFile(file));
+    },
+    uploadContent: async (_target: SshTarget, script: string) => {
+      importScripts.push(script);
+    },
     execute: async (target: SshTarget, script: string, options: SshOptions) => {
       actions.push({ server: target.id, script });
+      if (script === dockerPlatformCommand)
+        return {
+          exitCode: 0,
+          stdout: target.id === servers[2] ? 'linux/arm64\n' : 'linux/amd64\n',
+        };
       if (script.includes(' image pull ') && target.id === servers[2]) {
         options.onData?.('registry not reachable', 'stderr');
         return { exitCode: 1 };
@@ -83,6 +118,7 @@ async function imageOperations(url?: string) {
         if (imageId === protectedId) throw new Error('镜像与已登记产物关联');
       },
       assertTagWritable: async (_: string, ref: string) => tagChecks.push(ref),
+      importTagConflicts: async () => importConflicts,
     })
     .overrideProvider(ArtifactPhysicalService)
     .useValue({
@@ -345,14 +381,95 @@ async function imageOperations(url?: string) {
     await assert.rejects(access(failedPath));
     await assert.rejects(access(failedPath + '.part'));
     await api.get(broken!.downloadUrl!).expect(404);
+
+    const imports = (serverId: string) => '/api/v1/images/servers/' + serverId + '/imports';
+    const endpointA = imports(servers[0]!);
+    const { archive, imageId } = dockerSaveFixture();
+    const preview = (serverId: string) =>
+      api
+        .post(imports(serverId) + '/preview')
+        .type('application/octet-stream')
+        .send(archive)
+        .expect(201);
+    await viewer
+      .post(endpointA + '/preview')
+      .type('application/octet-stream')
+      .send(archive)
+      .expect(403);
+    await api
+      .post(endpointA + '/preview')
+      .send({ archive: 'base64' })
+      .expect(415);
+    await api
+      .post(endpoint)
+      .send({ operation: 'IMPORT', targetServerIds: [servers[0]] })
+      .expect(400);
+    const wrongArch = (await preview(servers[2]!)).body.data;
+    assert.equal(wrongArch.targetPlatform, 'linux/arm64');
+    assert.equal(wrongArch.canImport, false);
+    await api.post(imports(servers[2]!) + '/' + wrongArch.uploadId + '/confirm').expect(409);
+    assert.equal(imported.length, 0);
+
+    const ready = (await preview(servers[0]!)).body.data;
+    assert.equal(ready.canImport, true);
+    assert.equal(ready.images[0].imageId, imageId);
+    assert.deepEqual(ready.images[0].tags, ['example/app:v1']);
+    assert.equal(ready.sizeBytes, archive.length);
+    const confirmation = endpointA + '/' + ready.uploadId + '/confirm';
+    await other.post(confirmation).expect(404);
+    await api.post(imports(servers[1]!) + '/' + ready.uploadId + '/confirm').expect(404);
+    await db
+      .updateTable('servers')
+      .set({ host: '192.0.2.99' })
+      .where('id', '=', servers[0]!)
+      .execute();
+    await api.post(confirmation).expect(409);
+    await db
+      .updateTable('servers')
+      .set({ host: '192.0.2.1' })
+      .where('id', '=', servers[0]!)
+      .execute();
+    importConflicts = ['目标标签关联已登记产物，请从产物详情管理'];
+    await api.post(confirmation).expect(409);
+    importConflicts = [];
+    const [first, second] = await Promise.all([
+      api.post(confirmation).expect(201),
+      api.post(confirmation).expect(201),
+    ]);
+    const taskId = first.body.data.tasks[0].id;
+    assert.equal(second.body.data.tasks[0].id, taskId);
+    const completed = await finish(taskId, 'SUCCESS');
+    assert.equal(completed.type, 'IMAGE_OPERATION');
+    assert.equal(completed.imageOperation.operation, 'IMPORT');
+    assert.equal(completed.imageOperation.archive.checksum, ready.checksum);
+    assert.deepEqual(imported, [archive]);
+    assert.ok(importScripts[0]?.includes(ready.checksum));
+    assert.ok(importScripts[0]?.includes(imageId));
+    assert.ok(importScripts[0]?.includes('docker image load --input'));
+    const changed = (await preview(servers[0]!)).body.data;
+    const changedId = (await api.post(endpointA + '/' + changed.uploadId + '/confirm').expect(201))
+      .body.data.tasks[0].id;
+    importConflicts = ['目标标签已用于其他镜像'];
+    await finish(changedId, 'FAILED');
+    assert.equal(importScripts.length, 1, 'worker must recheck live tags before calling Docker');
+    const importTask = await db
+      .selectFrom('tasks')
+      .select('log_file_key')
+      .where('id', '=', taskId)
+      .executeTakeFirstOrThrow();
+    const importFile = join(dir, importTask.log_file_key! + '.image-import.tar');
+    await access(importFile);
+    await api.delete('/api/v1/tasks/' + taskId).expect(200);
+    await assert.rejects(access(importFile));
+    await api.post(confirmation).expect(410);
   } finally {
     await app.close();
   }
 }
-test('SQLite image operations enforce identity, queue batches and keep exports with their task', () =>
+test('SQLite image operations enforce identity, queue batches and retain imported and exported archives with their task', () =>
   imageOperations());
 test(
-  'PostgreSQL image operations enforce identity, queue batches and keep exports with their task',
+  'PostgreSQL image operations enforce identity, queue batches and retain imported and exported archives with their task',
   { skip: !process.env.VEYOPS_TEST_POSTGRES_URL },
   async () => {
     process.env.DATA_DIR = await directoryPromise;

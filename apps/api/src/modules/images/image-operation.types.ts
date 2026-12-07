@@ -1,19 +1,22 @@
 import type { SshTarget } from '../../infrastructure/ssh/ssh.service';
+import type { ImageImportPreview } from './offline-image-archive';
 export const operations = ['PULL', 'DELETE', 'MIGRATE', 'EXPORT'] as const;
 export type ImageOperation = (typeof operations)[number];
 export type ExportDestination = 'DOWNLOAD' | 'SERVER_DIRECTORY';
 
 export interface ImageOperationSnapshot {
-  operation: ImageOperation;
+  operation: ImageOperation | 'IMPORT';
   reference: string;
   imageId?: string;
+  archive?: Pick<ImageImportPreview, 'checksum' | 'sizeBytes' | 'images'>;
   source?: SshTarget;
   destinationServerIds?: string[];
   destination?: ExportDestination;
   directory?: string;
   registry?: { id: string; registryUrl: string; credentialId: string | null };
 }
-export const imageOperationLabels: Record<ImageOperation, string> = {
+export const imageOperationLabels: Record<ImageOperationSnapshot['operation'], string> = {
+  IMPORT: '导入镜像',
   PULL: '拉取镜像',
   DELETE: '删除镜像',
   MIGRATE: '迁移镜像',
@@ -32,10 +35,12 @@ export function imageReferenceLabel(reference: string, imageId?: string) {
 }
 
 export function imageTaskName(image: ImageOperationSnapshot) {
+  const count = image.archive?.images.length ?? 0;
   return (
     imageOperationLabels[image.operation] +
     ' · ' +
-    imageReferenceLabel(image.reference, image.imageId)
+    imageReferenceLabel(image.reference, image.imageId) +
+    (count > 1 ? ` 等 ${count} 个镜像` : '')
   );
 }
 
@@ -44,6 +49,7 @@ export function imageOperationSummary(taskId: string, image: ImageOperationSnaps
     operation: image.operation,
     reference: image.reference,
     imageId: image.imageId,
+    ...(image.archive && { archive: image.archive }),
     sourceServerName: image.source?.name,
     sourceServerId: image.source?.id,
     destination: image.destination,

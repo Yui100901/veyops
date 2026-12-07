@@ -1,5 +1,6 @@
 import { shellQuote as q } from '../pipelines/pipeline.validation';
 import { validateExportDirectory } from './image-operation.dto';
+import type { ImageImportPreview } from './offline-image-archive';
 
 // Lock an owned directory instead of a mutable, user-selected lock file. Docker itself
 // never receives a force option. A selected tag is checked again under this lock.
@@ -81,6 +82,70 @@ export function imageArchiveName(id: string, reference: string) {
   const name =
     reference === id ? 'image' : reference.replace(/[^a-zA-Z0-9_.-]+/g, '-').slice(0, 88);
   return name + '-' + id.slice(7, 19) + '.tar.gz';
+}
+
+export const dockerPlatformCommand = [
+  "engine=$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}') || exit 1",
+  'case "$engine" in',
+  '  */arm)',
+  "    machine=$(docker info --format '{{.Architecture}}') || exit 1",
+  '    case "$machine" in',
+  '      armv5*|armv6*|armv7*|armv8*) gen=${machine#armv}; engine="$engine/v${gen%%[!0-9]*}" ;;',
+  '    esac ;;',
+  'esac',
+  'printf "%s\\n" "$engine"',
+].join('\n');
+
+/** arm64 implies the v8 baseline, amd64 implies v1. Other variants need observed evidence. */
+export function importPlatformIssue(image: ImageImportPreview['images'][number], target: string) {
+  const [os, architecture, variant] = target.split('/');
+  const label = image.tags[0] ?? image.imageId;
+  if (image.os !== os || image.architecture !== architecture)
+    return `${label} 的平台为 ${image.platform}，目标平台为 ${target}。`;
+  if (!image.variant || image.variant === variant) return;
+  if (architecture === 'arm64' && ['v8', 'v8.0'].includes(image.variant)) return;
+  if (architecture === 'amd64' && image.variant === 'v1') return;
+  if (!variant)
+    return `${label} 需要 ${image.platform}，目标仅能确认 ${target}，无法核对架构变体。`;
+  return `${label} 需要 ${image.platform}，目标报告的架构变体为 ${target}。`;
+}
+
+export function importImageCommand(
+  path: string,
+  archive: Pick<ImageImportPreview, 'checksum' | 'images'>,
+  platform: string,
+) {
+  const checks = archive.images.flatMap(({ imageId, tags }) =>
+    [imageId, ...tags].map((reference) => 'check ' + q(imageId) + ' ' + q(reference)),
+  );
+  return [
+    engineLock,
+    `platform=${q(platform)}`,
+    `os_arch=${q(platform.split('/').slice(0, 2).join('/'))}`,
+    `[[ "$(${dockerPlatformCommand})" == "$platform" ]] || { echo 'Docker 目标平台已变化' >&2; exit 1; }`,
+    `archive=${q(path)}`,
+    'actual=$(sha256sum -- "$archive"); actual=${actual%% *}',
+    `[[ "$actual" == ${q(archive.checksum)} ]] || { echo '镜像归档校验失败' >&2; exit 1; }`,
+    'complete=true',
+    'check() {',
+    '  local current',
+    '  if ! current=$(docker image inspect --format \'{{.Id}} {{.Os}}/{{.Architecture}}\' -- "$2" 2>/dev/null); then',
+    '    complete=false; return 0',
+    '  fi',
+    '  [[ "$current" == "$1 $os_arch" ]] || { printf "目标镜像 %s 的身份或架构不一致\\n" "$2" >&2; return 1; }',
+    '}',
+    'check_all() {',
+    ...checks.map((check) => '  ' + check),
+    '}',
+    'check_all',
+    'if [[ "$complete" == false ]]; then',
+    '  docker image load --input "$archive"',
+    '  complete=true',
+    '  check_all',
+    '  [[ "$complete" == true ]] || { echo "导入后缺少预期镜像或标签" >&2; exit 1; }',
+    'fi',
+    'echo "目标镜像 ID、平台和标签均已验证。"',
+  ].join('\n');
 }
 
 export function writeArchiveCommand(

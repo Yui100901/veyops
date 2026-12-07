@@ -303,4 +303,27 @@ export class ImageInventoryService {
     if (reservedTags.has(tag))
       throw new ConflictException('目标标签已登记为项目产物，请从产物详情管理');
   }
+
+  async importTagConflicts(serverId: string, images: { imageId: string; tags: string[] }[]) {
+    const { inventory, reservedTags, protectedIds } = await this.inspect(serverId);
+    if (inventory.stale) throw new ServiceUnavailableException(inventory.error);
+    const current = new Map(
+      inventory.items.flatMap((image) =>
+        image.tags.map((reference) => [canonicalTag(reference), image.imageId] as const),
+      ),
+    );
+    const conflicts: string[] = [];
+    for (const image of images) {
+      for (const reference of image.tags) {
+        const tag = canonicalTag(reference);
+        const previous = current.get(tag);
+        if (reservedTags.has(tag) || (previous && protectedIds.has(previous))) {
+          conflicts.push(`标签 ${reference} 关联已登记产物，请从产物详情管理。`);
+        } else if (previous && previous !== image.imageId) {
+          conflicts.push(`标签 ${reference} 在目标服务器上已指向其他镜像。`);
+        }
+      }
+    }
+    return conflicts;
+  }
 }

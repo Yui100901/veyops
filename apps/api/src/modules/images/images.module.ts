@@ -4,6 +4,7 @@ import { RegistriesService } from '../registries/registries.service';
 import { ImageInventoryService } from './image-inventory.service';
 import { ImageOperationsService } from './image-operations.service';
 import { ImageOperationsController } from './image-operations.controller';
+import { ImageImportService } from './image-import.service';
 
 @Controller('images')
 class ImageInventoryController {
@@ -31,7 +32,7 @@ class ImageInventoryController {
 @Module({
   imports: [CommandCenterModule],
   controllers: [ImageInventoryController, ImageOperationsController],
-  providers: [ImageInventoryService, ImageOperationsService],
+  providers: [ImageInventoryService, ImageImportService, ImageOperationsService],
   exports: [ImageInventoryService, ImageOperationsService],
 })
 export class ImagesModule {}
