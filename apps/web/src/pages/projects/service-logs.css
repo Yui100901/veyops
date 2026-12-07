@@ -50,8 +50,7 @@
 .service-log-sources ul {
   margin-block: 0.5rem 0;
 }
-.service-log-examples pre,
-.service-log-entries pre {
+.service-log-examples pre {
   font: 0.88rem/1.5 var(--mono, ui-monospace, monospace);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -62,8 +61,7 @@
   padding: 0.5rem 0.75rem;
 }
 .service-log-identity,
-.service-log-sources li,
-.service-log-entry-meta {
+.service-log-sources li {
   display: flex;
   flex-wrap: wrap;
   gap: 0.3rem 0.75rem;
@@ -85,37 +83,95 @@
 .service-log-status.status-ok {
   color: #086b51;
 }
-.service-log-entries {
-  padding: 0.35rem 0.8rem;
-  margin: 0;
-  list-style: none;
-  background: #192936;
-  color: #edf3f7;
+.service-log-terminal {
+  min-width: 0;
+  overflow: hidden;
   border-radius: 0.45rem;
+  color: #edf3f7;
+  background: #192936;
 }
-.service-log-entries li {
-  padding: 0.5rem 0;
+.service-log-terminal-toolbar,
+.service-log-terminal-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.6rem;
 }
-.service-log-entries li + li {
-  border-top: 1px solid #3a4852;
-}
-.service-log-entry-meta {
-  color: #b7c9d5;
+.service-log-terminal-toolbar {
+  padding: 0.3rem 0.65rem;
+  border-bottom: 1px solid #40535f;
+  background: #203440;
   font-size: 0.82rem;
 }
-.service-log-entry-meta button {
-  padding: 0;
-  border: 0;
-  color: #a5e2d7;
+.service-log-terminal-actions {
+  margin-inline-start: auto;
+}
+.service-log-terminal button {
+  border: none;
+  border-radius: 0.2rem;
   background: transparent;
-  text-decoration: underline;
-  text-underline-offset: 0.18em;
-  overflow-wrap: anywhere;
+  color: #a5e2d7;
   cursor: pointer;
+  font: inherit;
+}
+.service-log-terminal button:hover:not(:disabled),
+.service-log-terminal button:focus-visible {
+  color: white;
+  text-decoration: underline;
+}
+.service-log-terminal button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.service-log-terminal-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem;
+}
+.service-log-viewport {
+  height: 18rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 0.4rem 0.65rem;
+  font: 0.82rem/1.45 var(--mono, ui-monospace, monospace);
+}
+.service-log-entries {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.service-log-entries li {
+  padding-block: 0.04rem;
+  overflow-wrap: anywhere;
+}
+.service-log-entry-meta {
+  color: #adc5d5;
+}
+.service-log-entry-meta time,
+.service-log-entry-meta button,
+.service-log-entry-meta > span {
+  margin-inline-end: 0.3rem;
+}
+.service-log-entry-meta button {
+  display: inline;
+  padding: 0;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
 }
 .service-log-entries pre {
-  margin: 0.25rem 0 0;
+  display: inline;
+  padding: 0;
+  background: transparent;
+  margin: 0;
   color: inherit;
+  font: inherit;
+  white-space: pre-wrap;
+}
+.service-log-empty {
+  color: #b7c9d5;
 }
 @media (max-width: 720px) {
   .service-log-settings-grid,

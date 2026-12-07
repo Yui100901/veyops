@@ -3,6 +3,7 @@ import { RefreshCw } from 'lucide-react';
 import { formatTime, message, post, useResource } from '../../api';
 import { ErrorBanner, Field, Loading, Section } from '../../components';
 import type { Service, ServiceLogCollection } from '../../models';
+import { ServiceLogTerminal } from './ServiceLogTerminal';
 import { RuntimeNameHelp } from './ServiceLogSettings';
 
 const statuses = {
@@ -23,25 +24,11 @@ interface LogSource {
   lastSuccessAt: number | null;
   error: string | null;
 }
-interface LogEntry {
-  id: string;
-  serverName: string;
-  instance: string;
-  instanceName: string;
-  at: number;
-  message: string;
-  stream: string;
-}
 interface Sources {
   items: LogSource[];
   retentionDays: number;
   maxEntriesPerSource: number;
 }
-interface Entries {
-  items: LogEntry[];
-  nextCursor: string | null;
-}
-
 export function ProjectServiceLogs({
   projectId,
   service,
@@ -52,21 +39,18 @@ export function ProjectServiceLogs({
   canCollect: boolean;
 }) {
   const base = `/projects/${projectId}/services/${service.id}/logs`;
-  const sources = useResource<Sources>(base + '/sources');
+  const sources = useResource<Sources>(base + '/sources', 15000);
   const [serverId, setServerId] = useState('');
   const [instance, setInstance] = useState('');
-  const [cursor, setCursor] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
-  const [reloadKey, setReloadKey] = useState(0);
   const [instanceInput, setInstanceInput] = useState('');
   const all = sources.data?.items ?? [];
   const servers = new Map(all.map((s) => [s.serverId, s.serverName]));
   const selectedSources = all.filter((s) => !serverId || s.serverId === serverId);
-  const url = new URLSearchParams({ limit: '100' });
+  const url = new URLSearchParams({ limit: '50' });
   if (serverId) url.set('serverId', serverId);
   if (instance) url.set('instance', instance);
-  if (cursor) url.set('before', cursor);
   const live = selectedSources.filter((s) => s.enabled);
 
   async function collect() {
@@ -76,8 +60,6 @@ export function ProjectServiceLogs({
     try {
       await post(base + '/refresh', { sourceIds: live.map((s) => s.id) });
       await sources.reload();
-      setCursor('');
-      setReloadKey((k) => k + 1);
     } catch (e) {
       setError(message(e));
     } finally {
@@ -145,8 +127,6 @@ export function ProjectServiceLogs({
               onSubmit={(e) => {
                 e.preventDefault();
                 setInstance(instanceInput.trim());
-                setCursor('');
-                setReloadKey((k) => k + 1);
               }}
             >
               <Field label="日志服务器">
@@ -156,7 +136,6 @@ export function ProjectServiceLogs({
                     setServerId(e.target.value);
                     setInstance('');
                     setInstanceInput('');
-                    setCursor('');
                   }}
                 >
                   <option value="">全部服务器</option>
@@ -179,16 +158,14 @@ export function ProjectServiceLogs({
                 查询日志
               </button>
             </form>
-            <ServiceLogEntries
-              key={base + url.toString() + reloadKey}
-              path={base + '/entries?' + url}
-              onInstance={(item) => {
-                setInstance(item.instance);
-                setInstanceInput(item.instance);
-                setCursor('');
+            <ServiceLogTerminal
+              key={base + '?' + url}
+              base={base}
+              query={url.toString()}
+              onInstance={(value) => {
+                setInstance(value);
+                setInstanceInput(value);
               }}
-              onOlder={setCursor}
-              onNewest={cursor ? () => setCursor('') : undefined}
             />
             {sources.data && (
               <span className="field-note">
@@ -206,70 +183,5 @@ export function ProjectServiceLogs({
         )}
       </div>
     </Section>
-  );
-}
-
-function ServiceLogEntries({
-  path,
-  onInstance,
-  onOlder,
-  onNewest,
-}: {
-  path: string;
-  onInstance: (entry: LogEntry) => void;
-  onOlder: (cursor: string) => void;
-  onNewest?: () => void;
-}) {
-  const list = useResource<Entries>(path);
-  const nextCursor = list.data?.nextCursor;
-  return (
-    <>
-      <ErrorBanner error={list.error} retry={list.reload} />
-      {list.loading ? (
-        <Loading />
-      ) : list.data?.items.length ? (
-        <ol className="service-log-entries" aria-label="日志记录">
-          {list.data.items.map((row) => (
-            <li key={row.id}>
-              <div className="service-log-entry-meta">
-                <time dateTime={new Date(row.at).toISOString()}>
-                  {new Date(row.at).toLocaleString('zh-CN', { hour12: false })}
-                </time>
-                <span>{row.serverName}</span>
-                <button
-                  type="button"
-                  title={'按实例筛选 ' + row.instance}
-                  onClick={() => onInstance(row)}
-                >
-                  {row.instanceName || row.instance}
-                </button>
-                <span>{row.stream}</span>
-              </div>
-              <pre>{row.message}</pre>
-            </li>
-          ))}
-        </ol>
-      ) : (
-        !list.error && <p className="field-note">当前条件下暂无日志。</p>
-      )}
-      {(nextCursor || onNewest) && (
-        <div className="row-actions">
-          {onNewest && (
-            <button className="button secondary small" type="button" onClick={onNewest}>
-              回到最新日志
-            </button>
-          )}
-          {nextCursor && (
-            <button
-              className="button secondary small"
-              type="button"
-              onClick={() => onOlder(nextCursor)}
-            >
-              查看更早日志
-            </button>
-          )}
-        </div>
-      )}
-    </>
   );
 }
