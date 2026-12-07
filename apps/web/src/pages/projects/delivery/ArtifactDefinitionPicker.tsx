@@ -69,6 +69,7 @@ export function ArtifactDefinitionForm({
   defaultKind,
   composeOnly,
   standalone = false,
+  onBusyChange,
   onSaved,
   onCancel,
 }: {
@@ -78,6 +79,7 @@ export function ArtifactDefinitionForm({
   defaultKind?: ArtifactKind;
   composeOnly?: boolean;
   standalone?: boolean;
+  onBusyChange?: (busy: boolean) => void;
   onSaved: (definition: ArtifactDefinition) => void;
   onCancel: () => void;
 }) {
@@ -133,6 +135,7 @@ export function ArtifactDefinitionForm({
     }
     saving.current = true;
     setBusy(true);
+    onBusyChange?.(true);
     setError('');
     try {
       const body = {
@@ -153,6 +156,7 @@ export function ArtifactDefinitionForm({
     } finally {
       saving.current = false;
       setBusy(false);
+      onBusyChange?.(false);
     }
   }
 

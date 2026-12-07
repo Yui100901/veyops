@@ -1,9 +1,10 @@
 import { Plus } from 'lucide-react';
 import { useState } from 'react';
 import { useResource } from '../../../api';
-import { DeleteIconButton, ErrorBanner, Field } from '../../../components';
+import { DeleteIconButton, ErrorBanner, Field, Modal } from '../../../components';
 import type { ProjectDetail } from '../../../models';
 import {
+  ArtifactDefinitionForm,
   ArtifactDefinitionPicker,
   useProjectArtifactDefinitions,
   type ArtifactDefinition,
@@ -18,48 +19,93 @@ import {
 } from '../simplified-flow';
 import { GraphFieldValue } from './ExecutionGraphFields';
 
-function AddArtifact({
+function ArtifactListActions({
   project,
   label,
   serviceId,
   excludedIds,
   onAdd,
+  onSelect,
 }: {
   project: ProjectDetail;
   label: string;
   serviceId?: string;
-  excludedIds?: string[];
+  excludedIds: string[];
   onAdd: (definition: ArtifactDefinition) => void;
+  onSelect: (index: number, definition: ArtifactDefinition) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  return open ? (
-    <div className="graph-field-card graph-entry-card">
-      <ArtifactDefinitionPicker
-        project={project}
-        label="选择产物"
-        serviceId={serviceId}
-        excludedIds={excludedIds}
-        canCreate
-        onChange={(definition) => {
-          if (!definition) return;
-          onAdd(definition);
-          setOpen(false);
-        }}
-      />
-      <div>
-        <button type="button" className="button secondary small" onClick={() => setOpen(false)}>
-          取消添加
-        </button>
+  const [selecting, setSelecting] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const canAdd = excludedIds.length < 20;
+  const picking = selecting && canAdd;
+
+  function add(definition: ArtifactDefinition) {
+    onAdd(definition);
+    setSelecting(false);
+  }
+
+  function created(definition: ArtifactDefinition) {
+    setCreating(false);
+    const emptyRows = excludedIds.flatMap((id, index) => (id ? [] : [index]));
+    if (picking && !emptyRows.length) add(definition);
+    if (!picking && emptyRows.length === 1) onSelect(emptyRows[0]!, definition);
+  }
+
+  return (
+    <>
+      {picking && (
+        <div className="graph-field-card graph-entry-card">
+          <ArtifactDefinitionPicker
+            project={project}
+            label="选择产物"
+            serviceId={serviceId}
+            excludedIds={excludedIds}
+            onChange={(definition) => definition && add(definition)}
+          />
+        </div>
+      )}
+      <div className="workbench-actions">
+        {canAdd &&
+          (picking ? (
+            <button
+              type="button"
+              className="button secondary small"
+              onClick={() => setSelecting(false)}
+            >
+              取消添加
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="button secondary small add-action"
+              onClick={() => setSelecting(true)}
+            >
+              <Plus size={14} aria-hidden="true" /> {label}
+            </button>
+          ))}
+        {!project.archived && (
+          <button
+            type="button"
+            className="button secondary small add-action"
+            onClick={() => setCreating(true)}
+          >
+            <Plus size={14} aria-hidden="true" /> 新建产物
+          </button>
+        )}
       </div>
-    </div>
-  ) : (
-    <button
-      type="button"
-      className="button secondary small graph-source-add add-action"
-      onClick={() => setOpen(true)}
-    >
-      <Plus size={14} aria-hidden="true" /> {label}
-    </button>
+      {creating && !project.archived && (
+        <Modal title="新建产物" onClose={() => setCreating(false)} busy={saving}>
+          <ArtifactDefinitionForm
+            project={project}
+            standalone
+            onBusyChange={setSaving}
+            onCancel={() => setCreating(false)}
+            onSaved={created}
+          />
+        </Modal>
+      )}
+    </>
   );
 }
 
@@ -76,6 +122,15 @@ export function SimplifiedArtifactInputs({
   canEdit: boolean;
   change: (next: SimplifiedInputArtifact[]) => void;
 }) {
+  function selectDefinition(index: number, definition: ArtifactDefinition) {
+    change(
+      entries.map((item, i) =>
+        i === index
+          ? { ...item, artifactDefinitionId: definition.id, artifactId: undefined, key: undefined }
+          : item,
+      ),
+    );
+  }
   return (
     <fieldset className="graph-fields graph-entry-settings" data-graph-node-field="start.artifacts">
       <legend>引用产物</legend>
@@ -102,16 +157,11 @@ export function SimplifiedArtifactInputs({
                   .map(({ artifactDefinitionId }) => artifactDefinitionId)
                   .filter((id) => id !== entry.artifactDefinitionId)}
                 showEnvironmentVariable
-                canCreate={canEdit}
                 disabled={!canEdit}
                 required
                 onChange={(definition) => {
                   if (definition && definition.id !== entry.artifactDefinitionId)
-                    update({
-                      artifactDefinitionId: definition.id,
-                      artifactId: undefined,
-                      key: undefined,
-                    });
+                    selectDefinition(index, definition);
                 }}
               />
               <Field label="来源">
@@ -160,13 +210,14 @@ export function SimplifiedArtifactInputs({
           </div>
         );
       })}
-      {canEdit && entries.length < 20 && (
-        <AddArtifact
+      {canEdit && (
+        <ArtifactListActions
           project={project}
           label="添加引用产物"
           serviceId={serviceId}
           excludedIds={entries.map(({ artifactDefinitionId }) => artifactDefinitionId)}
           onAdd={(definition) => change([...entries, { artifactDefinitionId: definition.id }])}
+          onSelect={selectDefinition}
         />
       )}
     </fieldset>
@@ -204,6 +255,12 @@ export function SimplifiedArtifactOutputs({
   function rememberDefinition(definition: ArtifactDefinition) {
     setRecentDefinitions((previous) => ({ ...previous, [definition.id]: definition }));
   }
+  function selectDefinition(index: number, definition: ArtifactDefinition) {
+    rememberDefinition(definition);
+    change(
+      entries.map((item, i) => (i === index ? { artifactDefinitionId: definition.id } : item)),
+    );
+  }
 
   return (
     <fieldset
@@ -231,18 +288,11 @@ export function SimplifiedArtifactOutputs({
                 excludedIds={entries
                   .filter((_, i) => i !== index)
                   .map(({ artifactDefinitionId }) => artifactDefinitionId)}
-                canCreate={canEdit}
                 disabled={!canEdit}
                 required
                 onChange={(next) => {
                   if (!next || next.id === entry.artifactDefinitionId) return;
-                  rememberDefinition(next);
-                  update({
-                    artifactDefinitionId: next.id,
-                    buildNodeId: undefined,
-                    pushRegistryId: undefined,
-                    pushRepository: undefined,
-                  });
+                  selectDefinition(index, next);
                 }}
               />
               {definition?.kind === 'DOCKER_IMAGE' && (
@@ -330,11 +380,12 @@ export function SimplifiedArtifactOutputs({
         );
       })}
       <ErrorBanner error={registries.error} retry={registries.reload} />
-      {canEdit && entries.length < 20 && (
-        <AddArtifact
+      {canEdit && (
+        <ArtifactListActions
           project={project}
           label="添加登记产物"
           excludedIds={entries.map(({ artifactDefinitionId }) => artifactDefinitionId)}
+          onSelect={selectDefinition}
           onAdd={(definition) => {
             rememberDefinition(definition);
             change([...entries, { artifactDefinitionId: definition.id }]);
