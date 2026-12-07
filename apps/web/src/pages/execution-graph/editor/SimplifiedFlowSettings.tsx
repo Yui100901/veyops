@@ -1,5 +1,5 @@
 import { Plus } from 'lucide-react';
-import { useId } from 'react';
+import { useContext, useId, useState } from 'react';
 import { EditableCombobox } from '../../../EditableCombobox';
 import { useResource } from '../../../api';
 import { DeleteIconButton, Field } from '../../../components';
@@ -26,6 +26,8 @@ import {
   type SimplifiedWorkspaceRetention,
 } from '../simplified-flow';
 import { GraphFieldValue, referenceId } from './ExecutionGraphFields';
+import { GraphResourceDialog } from '../GraphResourceDialog';
+import { GraphResourceContext } from '../graph-resource-context';
 import { SimplifiedEnvironmentSettings } from './SimplifiedEnvironmentSettings';
 import { SimplifiedArtifactInputs, SimplifiedArtifactOutputs } from './SimplifiedArtifactSettings';
 
@@ -122,6 +124,14 @@ export function SimplifiedStartSettings({
 }: NodeSettings & { flowNodes: GraphNode[] }) {
   const start = node.start ?? {};
   const executionModeId = useId();
+  const resourceContext = useContext(GraphResourceContext);
+  const [creatingRepository, setCreatingRepository] = useState(false);
+  const canCreateRepository =
+    canEdit &&
+    project.id &&
+    !project.archived &&
+    resourceContext &&
+    resourceContext.role !== 'VIEWER';
   const patchStart = (next: Partial<SimplifiedStart>) => patch({ start: { ...start, ...next } });
   const sources = start.sources ?? [];
   const fixedExecution =
@@ -174,7 +184,7 @@ export function SimplifiedStartSettings({
           value={value}
           change={(next) => change(kind === 'SERVICE' ? referenceId(next) || undefined : next)}
           disabled={!canEdit}
-          canManageProjectResources={canEdit}
+          canManageProjectResources={canEdit && kind !== 'REPOSITORY'}
           compactTargets
         />
       </div>
@@ -328,14 +338,42 @@ export function SimplifiedStartSettings({
               </div>
             );
           })}
-          {canEdit && hasCheckout && sources.length < 12 && (
-            <button
-              type="button"
-              className="button secondary small graph-source-add add-action"
-              onClick={() => updateSources([...sources, { id: graphKey('source') }])}
-            >
-              <Plus size={14} aria-hidden="true" /> 添加源码
-            </button>
+          {canEdit && (
+            <div className="workbench-actions">
+              {hasCheckout && sources.length < 12 && (
+                <button
+                  type="button"
+                  className="button secondary small add-action"
+                  onClick={() => updateSources([...sources, { id: graphKey('source') }])}
+                >
+                  <Plus size={14} aria-hidden="true" /> 添加源码
+                </button>
+              )}
+              {canCreateRepository && (
+                <button
+                  type="button"
+                  className="button secondary small add-action"
+                  onClick={() => setCreatingRepository(true)}
+                >
+                  <Plus size={14} aria-hidden="true" /> 添加项目仓库
+                </button>
+              )}
+            </div>
+          )}
+          {canCreateRepository && creatingRepository && (
+            <GraphResourceDialog
+              kind="repository"
+              project={project}
+              role={resourceContext.role}
+              onClose={() => setCreatingRepository(false)}
+              onSaved={(repository) => {
+                const emptySources = sources.filter((source) => !source.repositoryId);
+                if (emptySources.length === 1)
+                  sourceChange(emptySources[0].id, { repositoryId: repository.id, ref: undefined });
+                setCreatingRepository(false);
+                void resourceContext.reload();
+              }}
+            />
           )}
         </fieldset>
       )}
