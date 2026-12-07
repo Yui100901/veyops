@@ -144,29 +144,69 @@
   overflow-wrap: anywhere;
 }
 
-.project-service-card-artifacts .service-artifact-links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem 1rem;
-}
-
-.project-service-card-artifacts h4 {
-  color: #3c5361;
-  font-size: 0.84rem;
-  font-weight: 600;
-  margin: 0 0 0.4rem;
-}
-
-.project-service-card-artifacts .field-note {
+.project-service-card .field-note,
+.project-service-card .project-access-empty {
   margin: 0;
 }
-.project-resources .resource-list > .project-service-card {
-  flex-wrap: wrap;
-  align-items: center;
+.project-service-card {
+  container: service-card / inline-size;
+  display: grid;
+  gap: 0.8rem;
+  min-width: 0;
   margin-block: 0.65rem;
-  padding: 0.65rem;
+  padding: 0.8rem 0.9rem;
   border: 1px solid var(--border);
   border-radius: 8px;
+}
+.project-service-card-header,
+.project-service-card-actions,
+.project-service-card-footer,
+.project-service-last-run {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.65rem;
+}
+.project-service-card-name {
+  min-width: 0;
+  flex: 1 1 10rem;
+  overflow-wrap: anywhere;
+}
+.project-service-card-name h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+.project-service-card-name code,
+.project-service-card-footer {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.project-service-card-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 0.75rem 1.4rem;
+}
+.project-service-card-columns > * {
+  min-width: 0;
+}
+@container service-card (min-width: 44rem) {
+  .project-service-card-columns {
+    grid-template-columns: minmax(0, 1.3fr) repeat(2, minmax(0, 1fr));
+  }
+}
+.project-service-card-footer {
+  border-top: 1px solid var(--border);
+  padding-top: 0.55rem;
+}
+.project-service-last-run {
+  margin-inline-start: auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+@container service-card (max-width: 32rem) {
+  .project-service-card-actions { flex-basis: 100%; }
+  .project-service-last-run { margin-inline-start: 0; }
 }
 
 .project-resources .resource-list > div {
@@ -177,22 +217,6 @@
   flex: none;
 }
 
-.resource-list > .project-service-card > .project-service-card-addresses {
-  display: grid;
-  flex-basis: 100%;
-  gap: 8px;
-}
-
-.project-service-card-addresses .button {
-  max-width: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  text-align: start;
-}
-
-.project-service-card-addresses .project-access-empty {
-  margin: 0;
-}
 .service-address-editor,
 .service-revision-conflict {
   display: grid;

@@ -1,0 +1,33 @@
+.service-card-flows {
+  min-width: 0;
+}
+.service-card-flows h4,
+.project-service-card-columns h4 {
+  margin: 0 0 0.4rem;
+  color: #3c5361;
+  font-size: 0.84rem;
+}
+.service-card-flows .field-note {
+  margin: 0;
+}
+.service-card-flow-links {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.service-card-flow-links li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.35rem;
+}
+.service-card-flow-links svg {
+  flex: none;
+  align-self: center;
+  color: var(--muted);
+}
+.service-card-flow-links a {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

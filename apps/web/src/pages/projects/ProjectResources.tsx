@@ -12,13 +12,12 @@ import { ProjectAccessLinks } from './ProjectAccessLinks';
 import { ProjectRepositoryEditor } from './repositories/ProjectRepositoryEditor';
 import { ProjectServiceEditor } from './ProjectServiceEditor';
 import { ProjectServiceLogs } from './ProjectServiceLogs';
+import { ProjectServiceCard } from './ProjectServiceCard';
+import type { ServiceFlowCatalog } from './ServiceCardFlows';
 import { RepositoryDetails } from './repositories/RepositoryBrowser';
 import { RepositoryCardRefs } from './repositories/RepositoryCardRefs';
 import { ProjectServiceDelivery } from './delivery/ProjectServiceDelivery';
-import {
-  ProjectServiceArtifactDefinitions,
-  ServiceArtifactLinks,
-} from './delivery/ProjectServiceArtifactDefinitions';
+import { ProjectServiceArtifactDefinitions } from './delivery/ProjectServiceArtifactDefinitions';
 import { useProjectArtifactDefinitions } from './delivery/ArtifactDefinitionPicker';
 import type { GraphDocument, GraphRun } from '../execution-graph/execution-graph-definition';
 import { graphResourcePanel, graphStartHref } from '../execution-graph/graph-workbench-context';
@@ -122,6 +121,9 @@ export function ProjectResources({
     showServiceCards ? `/projects/${id}/recent-service-graph-runs` : null,
   );
   const cardArtifacts = useProjectArtifactDefinitions(id, showServiceCards);
+  const cardFlows = useResource<ServiceFlowCatalog[]>(
+    showServiceCards ? '/delivery-flows?projectId=' + encodeURIComponent(id) : null,
+  );
   const resourceHref = (kind: ResourceKind) =>
     '#' + projectResourcePath(id, { ...graphBack, origin, originQuery, resource: kind });
   async function archive() {
@@ -237,19 +239,31 @@ export function ProjectResources({
                 <>
                   <ErrorBanner error={cardRuns.error} retry={cardRuns.reload} />
                   <ErrorBanner error={cardArtifacts.error} retry={cardArtifacts.reload} />
+                  <ErrorBanner error={cardFlows.error} retry={cardFlows.reload} />
                 </>
               )}
               {project[kind].length ? (
                 <div className="resource-list">
                   {project[kind].map((item) => {
-                    const latest = kind === 'services' ? cardRuns.data?.[item.id] : undefined;
+                    if ('serviceType' in item)
+                      return (
+                        <ProjectServiceCard
+                          key={item.id}
+                          projectId={id}
+                          service={item}
+                          scope={{ origin, originQuery }}
+                          graphBack={graphBack}
+                          actions={itemActions('services', item)}
+                          showDrafts={canEdit}
+                          definitions={cardArtifacts.data}
+                          artifactError={cardArtifacts.error}
+                          catalog={cardFlows.data}
+                          flowError={cardFlows.error}
+                          latest={cardRuns.data?.[item.id]}
+                        />
+                      );
                     return (
-                      <div
-                        key={item.id}
-                        className={
-                          kind === 'services' ? 'project-service-card' : 'project-repository-card'
-                        }
-                      >
+                      <div key={item.id} className="project-repository-card">
                         <span className="resource-avatar">
                           <ResourceIcon size={17} />
                         </span>
@@ -266,57 +280,10 @@ export function ProjectResources({
                           >
                             {item.name}
                           </a>
-                          <small>{'cloneUrl' in item ? item.cloneUrl : item.slug}</small>
+                          <small>{item.cloneUrl}</small>
                         </div>
-                        {'serviceType' in item && <span className="tag">{item.serviceType}</span>}
                         {itemActions(kind, item)}
-                        {'cloneUrl' in item && (
-                          <RepositoryCardRefs
-                            projectId={id}
-                            repository={item}
-                            canSync={canEdit}
-                            reload={reload}
-                          />
-                        )}
-                        {'serviceType' in item && (
-                          <div className="project-service-card-addresses">
-                            <ProjectAccessLinks addresses={item.addresses ?? []} showEmpty />
-                            <div className="project-service-card-artifacts">
-                              <h4>关联产物</h4>
-                              {cardArtifacts.data ? (
-                                <ServiceArtifactLinks
-                                  definitions={cardArtifacts.data}
-                                  serviceId={item.id}
-                                  scope={{ origin, originQuery }}
-                                />
-                              ) : (
-                                <p className="field-note">
-                                  {cardArtifacts.error ? '关联产物暂不可用' : '正在加载关联产物…'}
-                                </p>
-                              )}
-                            </div>
-                            {latest && (
-                              <div className="heading-actions">
-                                <a
-                                  className="button secondary small"
-                                  href={
-                                    '#' +
-                                    projectGraphPath(id, {
-                                      serviceId: item.id,
-                                      origin,
-                                      originQuery,
-                                      pane: 'history',
-                                      run: latest.id,
-                                    })
-                                  }
-                                >
-                                  最近运行 · {latest.flowName}
-                                </a>
-                                <Status value={latest.status} />
-                              </div>
-                            )}
-                          </div>
-                        )}
+                        <RepositoryCardRefs projectId={id} repository={item} canSync={canEdit} reload={reload} />
                       </div>
                     );
                   })}
@@ -326,7 +293,13 @@ export function ProjectResources({
               )}
             </Section>
           )}
-          {service && (
+          {service && panel === 'logs' && (
+            <>
+              <a className="back-link" href={resourceHref('services')}>← 返回服务列表</a>
+              <ProjectServiceLogs key={service.id} projectId={id} service={service} canCollect={canEdit} />
+            </>
+          )}
+          {service && panel !== 'logs' && (
             <ServiceDetails
               project={project}
               reload={reload}

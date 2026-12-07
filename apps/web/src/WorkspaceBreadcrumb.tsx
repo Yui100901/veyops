@@ -58,7 +58,10 @@ export function projectBreadcrumbs(
             : location.environmentSetId
               ? '变量集合详情'
               : undefined;
-    if (item) crumbs.push({ label: item });
+    if (item && resource === 'services' && location.panel === 'logs') {
+      crumbs.push({ label: item, href: projectResourcePath(id, { ...workspace, resource, serviceId }) });
+      crumbs.push({ label: '服务日志' });
+    } else if (item) crumbs.push({ label: item });
   }
   if (entry === 'graph') {
     const run = query.get('run');

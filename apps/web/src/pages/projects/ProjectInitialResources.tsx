@@ -1,7 +1,7 @@
 import { useRef, type ReactNode } from 'react';
 import { Plus } from 'lucide-react';
 import { DeleteIconButton, ErrorBanner, Field } from '../../components';
-import type { Credential, ServiceLogCollection, User } from '../../models';
+import { serviceTypeNames, type Credential, type ServiceLogCollection, type User } from '../../models';
 import {
   CreateCredentialButton,
   useCredentialChoices,
@@ -394,13 +394,9 @@ export function ProjectInitialResources({
                   value={row.serviceType}
                   onChange={(e) => update({ serviceType: e.target.value })}
                 >
-                  <option value="WEB">Web</option>
-                  <option value="API">API</option>
-                  <option value="WORKER">Worker</option>
-                  <option value="SCHEDULED_JOB">定时任务</option>
-                  <option value="STATIC_SITE">静态站点</option>
-                  <option value="DOCKER_SERVICE">Docker 服务</option>
-                  <option value="CUSTOM">自定义</option>
+                  {Object.entries(serviceTypeNames).map(([type, label]) => (
+                    <option value={type} key={type}>{label}</option>
+                  ))}
                 </select>
               </Field>
               <Field label="服务说明">

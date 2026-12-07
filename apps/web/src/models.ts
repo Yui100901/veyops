@@ -244,6 +244,15 @@ export interface ServiceLogCollection {
   mode: 'DOCKER' | 'SYSTEMD';
   serverIds: string[];
 }
+export const serviceTypeNames: Record<string, string> = {
+  WEB: 'Web',
+  API: 'API',
+  WORKER: 'Worker',
+  SCHEDULED_JOB: '定时任务',
+  STATIC_SITE: '静态站点',
+  DOCKER_SERVICE: 'Docker 服务',
+  CUSTOM: '自定义',
+};
 export interface Service {
   id: string;
   name: string;
