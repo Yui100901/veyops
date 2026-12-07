@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { executionGraphsMigration } from './execution-graphs-migration';
 import { serviceLogsMigration } from './service-log-migration';
+import { serviceMonitorsMigration } from './service-monitors-migration';
+import { serviceMonitorStateMigration } from './service-monitor-state-migration';
 import { serviceRuntimeMigration } from './service-runtime-migration';
 import { executionGraphTriggersMigration } from './execution-graph-triggers-migration';
 import { executionGraphSourceTriggersMigration } from './execution-graph-source-triggers-migration';
@@ -2649,6 +2651,16 @@ export const migrationProvider: MigrationProvider = {
         },
         async down(db) {
           await db.schema.dropIndex('audit_logs_history').execute();
+        },
+      } satisfies Migration,
+      '064_service_monitors': {
+        async up(db) {
+          await serviceMonitorsMigration.up(db);
+          await serviceMonitorStateMigration.up(db);
+        },
+        async down(db) {
+          await serviceMonitorStateMigration.down!(db);
+          await serviceMonitorsMigration.down!(db);
         },
       } satisfies Migration,
     };

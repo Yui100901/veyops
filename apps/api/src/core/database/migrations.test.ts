@@ -616,6 +616,101 @@ async function verifyUpgrade(db: Kysely<Database>, migrator: Migrator, schema?: 
       confirmation_expires_at: now + 120_000,
     })
     .execute();
+  assert.ifError((await migrator.migrateTo('063_audit_history_order')).error);
+  const legacyLogs = { enabled: true, mode: 'DOCKER', serverIds: ['one'] };
+  await db
+    .updateTable('services')
+    .set({ log_settings_json: JSON.stringify(legacyLogs) })
+    .where('id', '=', 'service')
+    .execute();
+  await sql`insert into service_log_sources(id,project_id,service_id,server_id,type,enabled,read_from,next_at,lease_until)
+    values ('old-source','project','service','one','DOCKER',1,0,0,0),
+      ('retired-source','project','service','two','SYSTEMD',0,0,0,0)`.execute(db);
+  const oldEntry = {
+    id: 'old-entry',
+    source_id: 'old-source',
+    instance_id: 'container',
+    instance_name: 'first-container',
+    at: now,
+    stream: 'combined' as const,
+    message: 'preserved across upgrade',
+  };
+  await db.insertInto('service_log_entries').values(oldEntry).execute();
+  await db
+    .insertInto('service_log_streams')
+    .values({
+      source_id: 'old-source',
+      instance_id: 'container',
+      cursor: 'historical cursor',
+      updated_at: now,
+    })
+    .execute();
+  assert.ifError((await migrator.migrateToLatest()).error);
+  const source = await db
+    .selectFrom('service_log_sources')
+    .selectAll()
+    .where('id', '=', 'old-source')
+    .executeTakeFirstOrThrow();
+  assert.equal(source.monitor_id, 'service');
+  assert.equal(source.monitor_enabled, 1);
+  assert.equal(source.alerts_enabled, 1);
+  assert.equal(source.removed_at, null);
+  assert.ok(
+    (
+      await db
+        .selectFrom('service_log_sources')
+        .select('removed_at')
+        .where('id', '=', 'retired-source')
+        .executeTakeFirstOrThrow()
+    ).removed_at,
+  );
+  assert.equal(
+    (
+      await db
+        .selectFrom('service_log_streams')
+        .select('cursor')
+        .where('source_id', '=', 'old-source')
+        .executeTakeFirstOrThrow()
+    ).cursor,
+    'historical cursor',
+  );
+  assert.deepEqual(
+    await db
+      .selectFrom('service_log_entries')
+      .selectAll()
+      .where('id', '=', 'old-entry')
+      .executeTakeFirstOrThrow(),
+    oldEntry,
+  );
+  const migrated = JSON.parse(
+    (
+      await db
+        .selectFrom('services')
+        .select('log_settings_json')
+        .where('id', '=', 'service')
+        .executeTakeFirstOrThrow()
+    ).log_settings_json,
+  );
+  assert.deepEqual(migrated.locations, [
+    {
+      id: 'old-source',
+      serverId: 'one',
+      type: 'DOCKER',
+      selector: { kind: 'RUNTIME_NAME' },
+      logsEnabled: true,
+      monitorEnabled: true,
+      alertsEnabled: true,
+    },
+  ]);
+  assert.ifError((await migrator.migrateTo('063_audit_history_order')).error);
+  assert.deepEqual(
+    await db
+      .selectFrom('service_log_entries')
+      .selectAll()
+      .where('id', '=', 'old-entry')
+      .executeTakeFirstOrThrow(),
+    oldEntry,
+  );
   assert.ifError((await migrator.migrateToLatest()).error);
   const retired = await db
     .selectFrom('operation_schedules')

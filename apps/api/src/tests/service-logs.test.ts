@@ -124,6 +124,7 @@ async function checkServiceLogs(url?: string) {
               ? 'repeated line'
               : 'ENTRY ' +
                 i +
+                (i === 2 ? ' LIMIT_70%!' : i === 3 ? ' LIMITX70a!' : '') +
                 ' bare-sensitive password=demo-secret {"api_key":"json-secret"} Authorization: Bearer header-secret'),
         );
         return {
@@ -136,6 +137,20 @@ async function checkServiceLogs(url?: string) {
       }
       if (command.includes('systemctl show')) return { exitCode: 0, stdout: 'loaded\n' };
       if (command.includes('journalctl')) {
+        const external = ['nginx.service', 'orders.service'].find((unit) =>
+          command.includes("'" + unit + "'"),
+        );
+        if (external)
+          return {
+            exitCode: 0,
+            stdout: command.includes('--after-cursor')
+              ? ''
+              : JSON.stringify({
+                  __REALTIME_TIMESTAMP: String(Date.now() * 1000),
+                  __CURSOR: 's=external;i=1',
+                  MESSAGE: external + ' ready',
+                }) + '\n',
+          };
         assert.ok(command.includes("'log-fixture.backend.service'"));
         if (journalDenied) {
           options.onData?.(
@@ -270,6 +285,33 @@ async function checkServiceLogs(url?: string) {
           serverIds: [host, missingHost],
         }),
       );
+    const monitors = '/api/v1/service-monitors';
+    const linked = monitors + '/' + service;
+    const servicePath = base.slice(0, -'/logs'.length);
+    const placeholder = (await viewer.get(linked).expect(200)).body.data;
+    assert.equal(placeholder.revision, 0);
+    assert.deepEqual(placeholder.locations, []);
+    for (const path of ['/events', '/logs/sources', '/logs/entries']) {
+      assert.deepEqual((await viewer.get(linked + path).expect(200)).body.data.items, []);
+    }
+    assert.deepEqual(
+      (
+        await api
+          .post(linked + '/refresh')
+          .send({})
+          .expect(201)
+      ).body.data.items,
+      [],
+    );
+    assert.deepEqual(
+      (
+        await api
+          .post(linked + '/logs/refresh')
+          .send({})
+          .expect(201)
+      ).body.data.items,
+      [],
+    );
     await sampler.tick();
     assert.equal(calls.length, 0);
     await config('DOCKER');
@@ -307,6 +349,17 @@ async function checkServiceLogs(url?: string) {
         nextCursor: string | null;
       };
     const page = await entries({ limit: 100, sourceId: a.id });
+    const query = { q: 'limit_70%!', sourceId: a.id, serverId: host };
+    const matches = await entries(query);
+    assert.equal(matches.items.length, 1);
+    assert.match(matches.items[0]!.message, /LIMIT_70%!/);
+    await withLogStream(
+      (await app.getUrl()) + linked + '/logs/stream?' + new URLSearchParams(query),
+      cookie,
+      async (next) => {
+        assert.deepEqual(await next(), matches);
+      },
+    );
     const readsBeforeStream = calls.length;
     await viewer
       .get(base + '/stream')
@@ -441,6 +494,125 @@ async function checkServiceLogs(url?: string) {
       undefined,
     );
     await competitor.onModuleDestroy();
+    assert.deepEqual(
+      (
+        await viewer
+          .get(linked + '/logs/entries')
+          .query({ sourceId: a.id, limit: 10 })
+          .expect(200)
+      ).body.data,
+      await entries({ sourceId: a.id, limit: 10 }),
+    );
+    await withLogStream(
+      (await app.getUrl()) + linked + '/logs/stream?sourceId=' + a.id + '&limit=10',
+      cookie,
+      async (next) => {
+        assert.deepEqual(await next(), await entries({ sourceId: a.id, limit: 10 }));
+      },
+    );
+    const unitLocation = (unit: string) => ({
+      serverId: host,
+      type: 'SYSTEMD',
+      selector: { kind: 'SYSTEMD_UNIT', unit },
+      logsEnabled: true,
+      monitorEnabled: true,
+      alertsEnabled: true,
+    });
+    const composeLocation = {
+      serverId: missingHost,
+      type: 'DOCKER',
+      selector: { kind: 'COMPOSE_SERVICE', project: 'existing', service: 'orders' },
+      logsEnabled: false,
+      monitorEnabled: true,
+      alertsEnabled: false,
+    };
+    const before = (await viewer.get(linked).expect(200)).body.data;
+    const input = {
+      name: 'Orders API',
+      expectedRevision: before.revision,
+      locations: [unitLocation('orders.service'), composeLocation],
+    };
+    await viewer.patch(linked).send(input).expect(403);
+    const edited = (await api.patch(linked).send(input).expect(200)).body.data;
+    assert.equal(edited.name, 'Orders API');
+    assert.equal(edited.projectId, project);
+    assert.equal(edited.serviceId, service);
+    assert.equal(edited.locations.length, 2);
+    await api.patch(linked).send(input).expect(409);
+    const serviceInfo = (await viewer.get(servicePath).expect(200)).body.data;
+    assert.equal(serviceInfo.logCollection.locations[0].selector.unit, 'orders.service');
+    await api
+      .patch(servicePath)
+      .send({ expectedRevision: serviceInfo.revision, logCollection: { locations: null } })
+      .expect(400);
+    await api
+      .patch(servicePath)
+      .send({
+        expectedRevision: serviceInfo.revision,
+        name: 'New Orders',
+        logCollection: {
+          locations: [{ ...composeLocation, logsEnabled: true }, unitLocation('orders.service')],
+        },
+      })
+      .expect(200);
+    const updated = (await viewer.get(linked).expect(200)).body.data;
+    assert.equal(updated.name, 'Orders API');
+    assert.equal(updated.serviceName, 'New Orders');
+    assert.equal(
+      updated.locations.find((l: { serverId: string }) => l.serverId === missingHost).logsEnabled,
+      true,
+    );
+    const unit = updated.locations.find((l: { serverId: string }) => l.serverId === host).id;
+    await api
+      .post(linked + '/logs/refresh')
+      .send({ sourceIds: [unit] })
+      .expect(201);
+    assert.equal((await entries({ sourceId: unit })).items[0]?.message, 'orders.service ready');
+    const independent = { name: 'nginx', locations: [unitLocation('nginx.service')] };
+    await viewer.post(monitors).send(independent).expect(403);
+    await api
+      .post(monitors)
+      .send({ ...independent, locations: [...independent.locations, ...independent.locations] })
+      .expect(400);
+    await api
+      .post(monitors)
+      .send({
+        ...independent,
+        locations: [{ ...unitLocation('nginx.service'), selector: { kind: 'RUNTIME_NAME' } }],
+      })
+      .expect(400);
+    await api
+      .post(monitors)
+      .send({ ...independent, locations: [unitLocation('invalid unit')] })
+      .expect(400);
+    const standalone = (await api.post(monitors).send(independent).expect(201)).body.data;
+    assert.equal(standalone.projectId, null);
+    assert.equal(standalone.serviceId, null);
+    const system = monitors + '/' + standalone.id;
+    await viewer
+      .post(system + '/logs/refresh')
+      .send({})
+      .expect(403);
+    await api
+      .post(system + '/logs/refresh')
+      .send({ sourceIds: [unit] })
+      .expect(400);
+    await api
+      .post(system + '/logs/refresh')
+      .send({})
+      .expect(201);
+    const systemLogs = (await viewer.get(system + '/logs/entries').expect(200)).body.data.items;
+    assert.equal(systemLogs.length, 1);
+    assert.deepEqual(
+      [systemLogs[0].serverId, systemLogs[0].instanceName, systemLogs[0].message],
+      [host, 'nginx.service', 'nginx.service ready'],
+    );
+    await api.get(base.replace(service, standalone.id) + '/entries').expect(404);
+    assert.equal((await viewer.get(monitors).expect(200)).body.data.items.length, 2);
+    await viewer.delete(system).expect(403);
+    await api.delete(system).expect(200);
+    await api.get(system + '/logs/entries').expect(404);
+    assert.equal((await entries({ sourceId: unit })).items.length, 1);
     await db
       .updateTable('services')
       .set({ archived_at: Date.now() })

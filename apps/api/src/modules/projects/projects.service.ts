@@ -62,7 +62,11 @@ import {
   EnvironmentSetsService,
 } from './environment-sets.service';
 import { byProject, projectAddressDto, projectAddressLinks } from './project-card-data';
-import { syncServiceLogSources, type ServiceLogConfig } from '../service-logs/service-log-config';
+import {
+  MonitorLocationInput,
+  syncServiceLogSources,
+  type ServiceLogConfig,
+} from '../service-logs/service-log-config';
 import {
   GenerateServiceAddressesDto,
   generateServiceAddresses,
@@ -120,13 +124,24 @@ class RepositoryDto {
   @IsOptional() @IsString() @MaxLength(2000) description?: string;
 }
 class ServiceLogsDto implements ServiceLogConfig {
-  @IsBoolean() enabled!: boolean;
-  @IsIn(['DOCKER', 'SYSTEMD']) mode!: ServiceLogConfig['mode'];
+  @ValidateIf((o) => o.locations === undefined || o.enabled !== undefined)
+  @IsBoolean()
+  enabled!: boolean;
+  @ValidateIf((o) => o.locations === undefined || o.mode !== undefined)
+  @IsIn(['DOCKER', 'SYSTEMD'])
+  mode!: ServiceLogConfig['mode'];
+  @ValidateIf((o) => o.locations === undefined || o.serverIds !== undefined)
   @IsArray()
   @ArrayMaxSize(100)
   @ArrayUnique()
   @IsUUID(undefined, { each: true })
   serverIds!: string[];
+  @ValidateIf((_o, value) => value !== undefined)
+  @IsArray()
+  @ArrayMaxSize(100)
+  @ValidateNested({ each: true })
+  @Type(() => MonitorLocationInput)
+  locations?: MonitorLocationInput[];
 }
 
 class ServiceDto {
@@ -872,7 +887,6 @@ export class ProjectsService {
       const now = Date.now();
       const values = {
         name,
-        log_settings_json: dto.logCollection && JSON.stringify(dto.logCollection),
         slug: dto.slug,
         service_type: dto.serviceType,
         description: dto.description ?? undefined,
@@ -881,7 +895,7 @@ export class ProjectsService {
       const previous = serviceId
         ? await tx
             .selectFrom('services')
-            .select('revision')
+            .select(['revision', 'name'])
             .where('id', '=', serviceId)
             .where('project_id', '=', projectId)
             .where('archived_at', 'is', null)
@@ -933,20 +947,21 @@ export class ProjectsService {
       }
       const { addresses, removedIds } = await saveServiceAddresses(tx, id, dto.addresses);
       if (dto.logCollection) {
-        const { enabled, serverIds } = dto.logCollection;
-        if (enabled && !serverIds.length)
-          throw new BadRequestException('开启日志收集时至少选择一台服务器');
-        if (serverIds.length) {
-          const servers = await tx
-            .selectFrom('servers')
-            .select('id')
-            .where('id', 'in', serverIds)
-            .$if(enabled, (q) => q.where('is_active', '=', 1))
-            .execute();
-          if (servers.length !== serverIds.length)
-            throw new BadRequestException('日志收集包含不存在或不可用的服务器');
-        }
-        await syncServiceLogSources(tx, projectId, id, dto.logCollection);
+        const config = await syncServiceLogSources(tx, projectId, id, dto.logCollection);
+        row = await tx
+          .updateTable('services')
+          .set({ log_settings_json: JSON.stringify(config) })
+          .where('id', '=', id)
+          .returningAll()
+          .executeTakeFirstOrThrow();
+      }
+      if (name && previous && name !== previous.name) {
+        await tx
+          .updateTable('service_monitors')
+          .set((eb) => ({ name, revision: eb('revision', '+', 1) }))
+          .where('service_id', '=', id)
+          .where('name', '=', previous.name)
+          .execute();
       }
       if (dto.artifactDefinitionIds !== undefined)
         await setArtifactDefinitionsForService(tx, projectId, id, dto.artifactDefinitionIds);

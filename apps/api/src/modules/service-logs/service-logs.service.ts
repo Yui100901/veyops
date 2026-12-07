@@ -8,7 +8,7 @@ import {
   type MessageEvent,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import type { Selectable, Transaction } from 'kysely';
+import { sql, type Selectable, type Transaction } from 'kysely';
 import {
   EMPTY,
   Subject,
@@ -41,6 +41,7 @@ export interface ServiceLogQuery {
   serverId?: string;
   sourceId?: string;
   instance?: string;
+  q?: string;
   from?: number;
   to?: number;
   before?: string;
@@ -61,6 +62,8 @@ function present(row: Source & { serverName: string }) {
     serverId: row.server_id,
     serverName: row.serverName,
     type: row.type,
+    selector: JSON.parse(row.selector_json),
+    removed: row.removed_at !== null,
     enabled: Boolean(row.enabled),
     status,
     lastAttemptAt: row.attempted_at === null ? null : Number(row.attempted_at),
@@ -112,23 +115,45 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
       .where('s.archived_at', 'is', null)
       .where('p.deleted_at', 'is', null);
   }
-  private async requireService(projectId: string, serviceId: string) {
+  private async requireService(projectId: string | null, serviceId: string) {
+    if (projectId === null) {
+      const monitor = await this.store.db
+        .selectFrom('service_monitors as m')
+        .leftJoin('services as s', 's.id', 'm.service_id')
+        .leftJoin('projects as p', 'p.id', 'm.project_id')
+        .select('m.runtime_name as runtimeName')
+        .where('m.id', '=', serviceId)
+        .where('s.archived_at', 'is', null)
+        .where('p.deleted_at', 'is', null)
+        .executeTakeFirst();
+      if (monitor) return monitor;
+      const pending = await this.store.db
+        .selectFrom('services as s')
+        .innerJoin('projects as p', 'p.id', 's.project_id')
+        .select('s.runtime_name as runtimeName')
+        .where('s.id', '=', serviceId)
+        .where('s.archived_at', 'is', null)
+        .where('p.deleted_at', 'is', null)
+        .executeTakeFirst();
+      if (pending) return pending;
+      throw new NotFoundException('监控资源不存在或已归档');
+    }
     const service = await this.scope(projectId, serviceId).executeTakeFirst();
     if (!service) throw new NotFoundException('项目服务不存在或已归档');
     return service;
   }
-  private sources(projectId: string, serviceId: string) {
+  private sources(projectId: string | null, serviceId: string) {
     return this.store.db
       .selectFrom('service_log_sources as source')
       .innerJoin('servers as host', 'source.server_id', 'host.id')
       .selectAll('source')
       .select('host.name as serverName')
-      .where('source.service_id', '=', serviceId)
-      .where('source.project_id', '=', projectId)
+      .where('source.monitor_id', '=', serviceId)
+      .$if(projectId !== null, (q) => q.where('source.project_id', '=', projectId!))
       .orderBy('host.name')
       .orderBy('source.type');
   }
-  async list(projectId: string, serviceId: string) {
+  async list(projectId: string | null, serviceId: string) {
     await this.requireService(projectId, serviceId);
     return {
       items: (await this.sources(projectId, serviceId).execute()).map(present),
@@ -136,7 +161,7 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
       maxEntriesPerSource,
     };
   }
-  async entries(projectId: string, serviceId: string, query: ServiceLogQuery) {
+  async entries(projectId: string | null, serviceId: string, query: ServiceLogQuery) {
     await this.requireService(projectId, serviceId);
     if (query.from !== undefined && query.to !== undefined && query.from > query.to)
       throw new BadRequestException('开始时间晚于结束时间');
@@ -149,6 +174,7 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
         'source.project_id as projectId',
         'source.service_id as serviceId',
         'source.id as sourceId',
+        'source.monitor_id as monitorId',
         'host.id as serverId',
         'host.name as serverName',
         'source.type',
@@ -158,12 +184,16 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
         'log.stream',
         'log.message',
       ])
-      .where('source.service_id', '=', serviceId)
-      .where('source.project_id', '=', projectId)
+      .where('source.monitor_id', '=', serviceId)
+      .$if(projectId !== null, (q) => q.where('source.project_id', '=', projectId!))
       .where('log.at', '>=', Math.max(query.from ?? 0, Date.now() - retentionDays * 86400000));
     if (query.serverId) rows = rows.where('host.id', '=', query.serverId);
     if (query.sourceId) rows = rows.where('source.id', '=', query.sourceId);
     if (query.instance) rows = rows.where('log.instance_id', '=', query.instance);
+    if (query.q?.trim()) {
+      const pattern = '%' + query.q.trim().replace(/[!%_]/g, '!$&') + '%';
+      rows = rows.where(sql<boolean>`lower(log.message) like lower(${pattern}) escape '!'`);
+    }
     if (query.to !== undefined) rows = rows.where('log.at', '<=', query.to);
     if (query.before) {
       const cursor = /^(\d{1,16})\.([a-f0-9]{64})$/.exec(query.before);
@@ -189,7 +219,7 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
     };
   }
   async stream(
-    projectId: string,
+    projectId: string | null,
     serviceId: string,
     query: ServiceLogQuery,
     authorize: () => Promise<void>,
@@ -217,7 +247,12 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
       takeUntil(fromEvent(this.shutdown.signal, 'abort')),
     );
   }
-  async refresh(projectId: string, serviceId: string, ids: string[] | undefined, userId: string) {
+  async refresh(
+    projectId: string | null,
+    serviceId: string,
+    ids: string[] | undefined,
+    userId: string,
+  ) {
     await this.requireService(projectId, serviceId);
     let selected = this.sources(projectId, serviceId).where('source.enabled', '=', 1);
     if (ids) selected = selected.where('source.id', 'in', ids);
@@ -234,10 +269,16 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
           enabled.map((s) => s.id),
         )
         .execute();
-    await this.audit.record(userId, 'service.logs.refresh', 'service', serviceId, {
-      projectId,
-      sourceIds: enabled.map((s) => s.id),
-    });
+    await this.audit.record(
+      userId,
+      'service.logs.refresh',
+      projectId ? 'service' : 'service_monitor',
+      serviceId,
+      {
+        projectId,
+        sourceIds: enabled.map((s) => s.id),
+      },
+    );
     for (let i = 0; i < enabled.length; i += 2)
       await Promise.all(enabled.slice(i, i + 2).map((row) => this.collect(row.id)));
     return this.list(projectId, serviceId);
@@ -263,10 +304,12 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
     }
     const due = await this.store.db
       .selectFrom('service_log_sources as src')
-      .innerJoin('services as s', 's.id', 'src.service_id')
-      .innerJoin('projects as p', 'p.id', 'src.project_id')
+      .innerJoin('servers as h', 'h.id', 'src.server_id')
+      .leftJoin('services as s', 's.id', 'src.service_id')
+      .leftJoin('projects as p', 'p.id', 'src.project_id')
       .select('src.id')
       .where('src.enabled', '=', 1)
+      .where('h.is_active', '=', 1)
       .where('s.archived_at', 'is', null)
       .where('p.deleted_at', 'is', null)
       .where('src.next_at', '<=', now)
@@ -285,7 +328,9 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
     this.pending.set(id, work);
     return work;
   }
-  private async values(projectId: string, serviceId: string, hostId?: string | null) {
+  private async values(projectId: string | null, serviceId: string | null, hostId?: string | null) {
+    if (!projectId || !serviceId)
+      return hostId ? Object.values(await this.credentials.decrypt(hostId)) : [];
     const db = this.store.db;
     const refs = await db
       .selectFrom('project_variables')
@@ -329,12 +374,12 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
       .where((eb) =>
         eb.exists(
           eb
-            .selectFrom('services as s')
-            .innerJoin('projects as p', 'p.id', 's.project_id')
+            .selectFrom('service_monitors as m')
+            .leftJoin('services as s', 's.id', 'm.service_id')
+            .leftJoin('projects as p', 'p.id', 'm.project_id')
             .innerJoin('servers as h', (join) => join.on('h.id', '=', source.server_id))
-            .select('s.id')
-            .where('s.id', '=', source.service_id)
-            .where('p.id', '=', source.project_id)
+            .select('m.id')
+            .where('m.id', '=', source.monitor_id)
             .where('s.archived_at', 'is', null)
             .where('p.deleted_at', 'is', null)
             .where('h.is_active', '=', 1),
@@ -360,11 +405,17 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
     let more = false,
       failure = '';
     try {
-      const { runtimeName } = await this.requireService(source.project_id, source.service_id);
-      if (!runtimeName) throw new LogSourceUnavailable('服务缺少运行标识');
+      const { runtimeName } = await this.requireService(source.project_id, source.monitor_id);
       const target = await this.servers.get(source.server_id);
       const values = await this.values(source.project_id, source.service_id, target.credentialId);
-      const reader = new HostLogReader(this.ssh, target, runtimeName, values, signal);
+      const reader = new HostLogReader(
+        this.ssh,
+        target,
+        runtimeName,
+        values,
+        signal,
+        JSON.parse(source.selector_json),
+      );
       const instances = await reader.instances(source.type);
       for (const instance of instances) {
         try {
@@ -403,7 +454,7 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
             return true;
           });
           if (!valid) return;
-          if (page.entries.length) this.changed.next(source.service_id);
+          if (page.entries.length) this.changed.next(source.monitor_id);
         } catch (error) {
           if (signal.aborted) throw error;
           failure =

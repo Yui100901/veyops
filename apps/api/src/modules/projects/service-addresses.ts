@@ -16,7 +16,7 @@ import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import type { Kysely, Selectable, Transaction } from 'kysely';
 import type { Database } from '../../core/database/schema';
-import type { ServiceLogConfig } from '../service-logs/service-log-config';
+import { configuredLocations, type ServiceLogConfig } from '../service-logs/service-log-config';
 
 type ServiceRow = Selectable<Database['services']>;
 type AddressBinding = {
@@ -170,6 +170,7 @@ function serviceDetails(db: Kysely<Database>, projectId: string, serviceId?: str
 }
 
 export function serviceDto(row: ServiceRow, addresses: Address[]) {
+  const config = JSON.parse(row.log_settings_json) as ServiceLogConfig;
   return {
     id: row.id,
     projectId: row.project_id,
@@ -177,7 +178,7 @@ export function serviceDto(row: ServiceRow, addresses: Address[]) {
     slug: row.slug,
     serviceType: row.service_type,
     runtimeName: row.runtime_name,
-    logCollection: JSON.parse(row.log_settings_json) as ServiceLogConfig,
+    logCollection: { ...config, locations: configuredLocations(config) },
     description: row.description,
     revision: row.revision,
     addresses,

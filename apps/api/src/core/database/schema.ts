@@ -1,5 +1,6 @@
 import type { Generated } from 'kysely';
 import type { ServiceLogSchema } from './service-log-schema';
+import type { ServiceMonitorStateSchema } from './service-monitor-state-schema';
 
 /** Storage contract: UUID text IDs, UTC milliseconds, 0/1 flags and JSON text. */
 export interface UsersTable {
@@ -772,7 +773,7 @@ export interface PipelineTriggerHistoryTable {
   created_at: number;
 }
 
-export interface Database extends ServiceLogSchema {
+export interface Database extends ServiceLogSchema, ServiceMonitorStateSchema {
   server_image_inventories: {
     server_id: string;
     endpoint: string;

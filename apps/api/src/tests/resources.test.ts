@@ -727,7 +727,12 @@ async function checkResources(databaseUrl?: string) {
       definitions.find((item: { slug: string }) => item.slug === 'team/api')?.qualifiedIdentifier,
       starter.slug + '/team/api',
     );
-    assert.deepEqual(web.logCollection, { enabled: false, mode: 'DOCKER', serverIds: [] });
+    assert.deepEqual(web.logCollection, {
+      enabled: false,
+      mode: 'DOCKER',
+      serverIds: [],
+      locations: [],
+    });
     assert.equal(web.runtimeName, starter.slug + '.web');
     assert.deepEqual(
       definitions.find((item: { slug: string }) => item.slug === 'web-dist')?.serviceIds,
@@ -804,8 +809,21 @@ async function checkResources(databaseUrl?: string) {
     const [original] = logging.services;
     const logPath = '/projects/' + logging.id + '/services';
     assert.equal(original.runtimeName, 'logs-fixture.web');
-    assert.deepEqual(original.logCollection, config);
     const sources = await fetch(logPath + '/' + original.id + '/logs/sources');
+    assert.deepEqual(original.logCollection, {
+      ...config,
+      locations: [
+        {
+          id: sources.items[0].id,
+          serverId: accessServer.id,
+          type: 'SYSTEMD',
+          selector: { kind: 'RUNTIME_NAME' },
+          logsEnabled: true,
+          monitorEnabled: true,
+          alertsEnabled: true,
+        },
+      ],
+    });
     assert.deepEqual(
       sources.items.map((row: { serverId: string }) => row.serverId),
       [accessServer.id],
@@ -815,7 +833,7 @@ async function checkResources(databaseUrl?: string) {
       expectedRevision: original.revision,
     });
     assert.equal(renamed.runtimeName, original.runtimeName);
-    assert.deepEqual(renamed.logCollection, config);
+    assert.deepEqual(renamed.logCollection, original.logCollection);
     const replacement = await create(logPath, { name: 'Replacement', slug: 'web' });
     assert.equal(replacement.runtimeName, original.runtimeName + '.' + replacement.id);
     for (const serverIds of [[], [randomUUID()]]) {

@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { dockerInstanceSelection, systemdUnit, type MonitorSelector } from './monitor-selector';
 import { createHash } from 'node:crypto';
 import type { Selectable } from 'kysely';
 import type { ServiceLogSchema } from '../../core/database/service-log-schema';
@@ -24,7 +24,6 @@ type Cursor = DockerCursor | JournalCursor;
 export const batchSize = 150;
 export const retentionDays = 7;
 export const maxEntriesPerSource = 5000;
-const safeDockerId = /^[a-f0-9]{64}$/;
 const safeJournalCursor = (s: unknown): s is string =>
   typeof s === 'string' && s.length > 0 && s.length < 1024 && !/[\s\x00-\x1f]/.test(s);
 const dockerTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
@@ -50,13 +49,11 @@ export class HostLogReader {
   constructor(
     private readonly ssh: SshService,
     private readonly target: SshTarget,
-    private readonly runtimeName: string,
+    private readonly runtimeName: string | null,
     private readonly secrets: string[],
     private readonly signal: AbortSignal,
-  ) {
-    if (!/^[a-z0-9][a-z0-9.-]{0,246}$/.test(runtimeName))
-      throw new BadRequestException('服务运行标识无效');
-  }
+    private readonly selector: MonitorSelector = { kind: 'RUNTIME_NAME' },
+  ) {}
   private async command(script: string, failure: string) {
     // IDs, journal cursors and timestamps are protocol fields; redact only decoded messages.
     let diagnostic = '';
@@ -87,9 +84,8 @@ export class HostLogReader {
     return result.stdout;
   }
   async instances(type: Source['type']): Promise<LogInstance[]> {
-    const name = this.runtimeName;
     if (type === 'SYSTEMD') {
-      const unit = name + '.service';
+      const unit = systemdUnit(this.selector, this.runtimeName);
       const result = await this.command(
         'systemctl show --property=LoadState --value -- ' + q(unit),
         '无法读取 systemd 单元状态',
@@ -97,28 +93,12 @@ export class HostLogReader {
       if (result.trim() !== 'loaded') throw new LogSourceUnavailable('未找到约定的 systemd 单元');
       return [{ id: unit, name: unit }];
     }
-    const format = q('{{.ID}}\t{{.Names}}\t{{.Label "io.veyops.service"}}');
-    const byFilter = (filter: string) =>
-      'docker ps -a --no-trunc --format ' + format + ' --filter ' + q(filter);
-    const result = await this.command(
-      [
-        byFilter('label=io.veyops.service=' + name),
-        byFilter('name=^/' + name.replace(/\./g, '\\.') + '$'),
-      ].join('\n'),
-      '无法读取 Docker 容器清单',
+    const selection = dockerInstanceSelection(this.selector, this.runtimeName);
+    const matches = selection.parse(
+      await this.command(selection.script, '无法读取 Docker 容器清单'),
     );
-    const matches = new Map<string, LogInstance>();
-    for (const row of result.split('\n')) {
-      if (!row) continue;
-      const [id, instance, label] = row.replace(/\r$/, '').split('\t');
-      if (!id || !safeDockerId.test(id) || !instance)
-        throw new LogSourceUnavailable('Docker 容器清单格式无效');
-      if (label === name || (instance === name && !label)) matches.set(id, { id, name: instance });
-    }
-    if (!matches.size) throw new LogSourceUnavailable('未找到具有约定名称或服务标签的容器');
-    if (matches.size > 16)
-      throw new LogSourceUnavailable('单个日志源匹配超过 16 个容器，请核对部署标签');
-    return [...matches.values()];
+    if (!matches.length) throw new LogSourceUnavailable('未找到匹配的 Docker 容器');
+    return matches;
   }
   async read(source: Source, instance: LogInstance, stored?: string) {
     const prior: Cursor | undefined = stored ? JSON.parse(stored) : undefined;

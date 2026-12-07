@@ -1,10 +1,23 @@
 import type { ServiceLogType } from '../../modules/service-logs/service-log-config';
 
 export interface ServiceLogSchema {
+  service_monitors: {
+    id: string;
+    name: string;
+    project_id: string | null;
+    service_id: string | null;
+    runtime_name: string | null;
+    revision: number;
+  };
   service_log_sources: {
     id: string;
-    project_id: string;
-    service_id: string;
+    monitor_id: string;
+    project_id: string | null;
+    service_id: string | null;
+    selector_json: string;
+    monitor_enabled: number;
+    alerts_enabled: number;
+    removed_at: number | null;
     server_id: string;
     type: ServiceLogType;
     enabled: number;
