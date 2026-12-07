@@ -34,12 +34,14 @@ export function DeploymentSelectionPicker({
   value,
   onChange,
   disabled,
+  showCreateActions,
 }: {
   projectId?: string;
   inventory: ReturnType<typeof useDeploymentInventory>;
   value: DeploymentSelection;
   onChange: (value: DeploymentSelection) => void;
   disabled?: boolean;
+  showCreateActions?: boolean;
 }) {
   const serverNames = new Map(inventory.servers.data?.map(({ id, name }) => [id, name]));
   const groupNames = new Map(inventory.groups.data?.map(({ id, name }) => [id, name]));
@@ -53,6 +55,7 @@ export function DeploymentSelectionPicker({
         selection={value}
         onChange={({ serverIds, groupIds }) => onChange({ ...value, serverIds, groupIds })}
         disabled={disabled}
+        showCreateActions={showCreateActions}
       />
       {(selected.length > 0 || groupIds.length > 0) && (
         <details className="advanced-options">

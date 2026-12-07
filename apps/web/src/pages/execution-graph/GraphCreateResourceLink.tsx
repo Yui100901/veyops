@@ -1,4 +1,5 @@
 import { useContext } from 'react';
+import { refreshResourceLists } from '../../api';
 import { ResourceCreateLink } from '../../ResourceCreateLink';
 import type { ProjectDetail } from '../../models';
 import { projectResourcePath } from '../projects/project-workspace-route';
@@ -25,7 +26,13 @@ export function GraphCreateResourceLink({
   return (
     <ResourceCreateLink
       href={'#' + projectResourcePath(project.id, { resource, ...target })}
-      onReturn={onReturn ?? context.reload}
+      onReturn={
+        onReturn ??
+        (resource === 'environment-sets'
+          ? () =>
+              refreshResourceLists(`/projects/${encodeURIComponent(project.id)}/environment-sets`)
+          : context.reload)
+      }
     >
       {actions[resource]}
     </ResourceCreateLink>

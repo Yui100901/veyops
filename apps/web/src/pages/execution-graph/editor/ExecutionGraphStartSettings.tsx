@@ -10,6 +10,7 @@ import type {
   GraphStartGroup,
 } from '../execution-graph-definition';
 import { GraphFieldValue } from './ExecutionGraphFields';
+import { GraphFieldCreateActions, repeatedResourceTypes } from './GraphFieldCreateActions';
 import {
   getGraphStartGroups,
   graphResourceId,
@@ -113,6 +114,15 @@ export function ExecutionGraphStartSettings({
     (typedArtifact.runtimeOverride === false || typedArtifact.defaultValue !== undefined);
   const sources = groups('source', current('repository'), current('gitVersion'));
   const releases = groups('release', primaryService, primaryRelease);
+  const sharedSourceResources = repeatedResourceTypes(sources.map(({ primary }) => primary));
+  const sharedReleaseResources = repeatedResourceTypes(
+    releaseNodes.length
+      ? releases.flatMap((group) => [
+          group.primary,
+          group.companion ?? groupCompanion(group, 'release'),
+        ])
+      : [],
+  );
   const usesLegacySharedTarget = releaseNodes.some(({ id }) => {
     const binding = endpoint?.inputBindings?.[id]?.targets;
     return binding?.kind === 'INPUT' && binding.fieldId === 'buildTargets';
@@ -392,7 +402,11 @@ export function ExecutionGraphStartSettings({
           value={field.defaultValue}
           scope={{ repositoryId }}
           disabled={!canEdit}
-          canManageProjectResources={canEdit}
+          canManageProjectResources={
+            canEdit &&
+            !sharedSourceResources.has(field.type) &&
+            !sharedReleaseResources.has(field.type)
+          }
           change={(value) => setDefault(field, value, companion)}
         />
         {runtimeToggle(field, companion)}
@@ -489,7 +503,7 @@ export function ExecutionGraphStartSettings({
         <>
           {sources.map(source)}
           {canEdit && (
-            <div>
+            <div className="workbench-actions">
               <button
                 className="button secondary small add-action"
                 type="button"
@@ -497,6 +511,11 @@ export function ExecutionGraphStartSettings({
               >
                 <Plus size={14} /> 添加具名源码
               </button>
+              <GraphFieldCreateActions
+                project={project}
+                types={sharedSourceResources}
+                canManageProjectResources
+              />
             </div>
           )}
         </>
@@ -565,7 +584,7 @@ export function ExecutionGraphStartSettings({
           )}
           {releases.map(releaseSettings)}
           {canEdit && (
-            <div>
+            <div className="workbench-actions">
               <button
                 className="button secondary small add-action"
                 type="button"
@@ -573,6 +592,11 @@ export function ExecutionGraphStartSettings({
               >
                 <Plus size={14} /> 添加发布组合
               </button>
+              <GraphFieldCreateActions
+                project={project}
+                types={sharedReleaseResources}
+                canManageProjectResources
+              />
             </div>
           )}
         </>

@@ -9,6 +9,7 @@ import {
   useProjectEnvironmentSets,
   type FieldScope,
 } from '../editor/ExecutionGraphFields';
+import { GraphFieldCreateActions, repeatedResourceTypes } from '../editor/GraphFieldCreateActions';
 import { ExecutionPlan, ExecutionPlanChanges, type Preview } from './ExecutionGraphPreview';
 import { ExecutionGraphRepairLinks, runParameterFields } from './ExecutionGraphRepairLinks';
 import { GraphRunResults, planIssueLabels, repairKind } from './ExecutionGraphRunEvidence';
@@ -158,10 +159,9 @@ export function ExecutionGraphStart({
     ),
   );
   const hasRuntimePreset = ({ id }: GraphField) => Object.hasOwn(runtimePresets, id);
-  const orderedEntryFields = [
-    ...entryFields.filter((field) => !hasRuntimePreset(field)),
-    ...entryFields.filter(hasRuntimePreset),
-  ];
+  const editableEntryFields = entryFields.filter((field) => !hasRuntimePreset(field));
+  const shared = repeatedResourceTypes(editableEntryFields);
+  const orderedEntryFields = [...editableEntryFields, ...entryFields.filter(hasRuntimePreset)];
   const draftKey = JSON.stringify([
     flow.id,
     flow.model,
@@ -487,7 +487,7 @@ export function ExecutionGraphStart({
                 scope={artifactDefinitionId ? { artifactDefinitionId } : scope}
                 disabled={hasRuntimePreset(field)}
                 checkRequired
-                canManageProjectResources
+                canManageProjectResources={!shared.has(field.type)}
                 artifactInstancesOnly
                 value={parameters[field.id]}
                 change={(value) => updateParameter(field, value)}
@@ -495,6 +495,11 @@ export function ExecutionGraphStart({
             </div>
           );
         })}
+        {shared.size > 0 && (
+          <div className="workbench-actions">
+            <GraphFieldCreateActions project={project} types={shared} canManageProjectResources />
+          </div>
+        )}
         {fixedTargets && (
           <p className="field-note">
             执行服务器 · {targetIds.map(targetName).join('、')}

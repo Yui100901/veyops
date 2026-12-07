@@ -33,6 +33,7 @@ import {
 import { GraphResourceDialog } from '../GraphResourceDialog';
 import { GraphResourceContext } from '../graph-resource-context';
 import { GraphCreateResourceLink } from '../GraphCreateResourceLink';
+import { GraphFieldCreateActions, repeatedResourceTypes } from './GraphFieldCreateActions';
 import { graphPresetTypePatch, matchingGraphPreset, presetReference } from './graph-field-presets';
 import { graphKey } from '../execution-graph-definition';
 import type { EnvironmentSetSummary } from '../../projects/environments/ProjectEnvironmentSets';
@@ -89,7 +90,7 @@ export function referenceId(value: unknown) {
   return stringValue(value);
 }
 
-function ResourceSelect({
+export function ResourceSelect({
   label,
   hint,
   options,
@@ -616,6 +617,7 @@ function TargetsValue({
   disabled,
   checkRequired,
   compactTargets,
+  canManageProjectResources,
 }: ValueProps) {
   const single = field.purpose === 'BUILD_TARGETS';
   const inventory = useDeploymentInventory();
@@ -659,7 +661,7 @@ function TargetsValue({
             required={checkRequired && field.required}
           />
         </Field>
-        {!disabled && servers.data?.length === 0 && (
+        {!disabled && canManageProjectResources !== false && servers.data?.length === 0 && (
           <ResourceCreateLink href="#/servers?new=server" adminOnly onReturn={servers.reload}>
             添加服务器
           </ResourceCreateLink>
@@ -695,6 +697,7 @@ function TargetsValue({
         </summary>
         <DeploymentSelectionPicker
           projectId={project.id}
+          showCreateActions={canManageProjectResources !== false}
           inventory={inventory}
           value={selection}
           onChange={change}
@@ -708,6 +711,7 @@ function TargetsValue({
       <strong>{field.name}</strong>
       <DeploymentSelectionPicker
         projectId={project.id}
+        showCreateActions={canManageProjectResources !== false}
         inventory={inventory}
         value={selection}
         onChange={change}
@@ -724,6 +728,7 @@ function CredentialsValue({
   disabled,
   checkRequired,
   credentialTypes,
+  canManageProjectResources,
 }: ValueProps) {
   const credentials = useCredentialChoices();
   const role = useResourceRole();
@@ -743,7 +748,7 @@ function CredentialsValue({
         value={selection}
         onChange={(event) => change(event.target.value || undefined)}
         onCreated={
-          role === 'ADMIN' && !disabled && types.length > 0
+          role === 'ADMIN' && !disabled && canManageProjectResources !== false && types.length > 0
             ? (item) => {
                 credentials.includeCreated(item);
                 change(item.id);
@@ -817,6 +822,7 @@ export function GraphFieldValue(props: ValueProps) {
   const required = checkRequired && field.required;
   if (field.multiple && field.type !== 'ARTIFACT') {
     const values = Array.isArray(value) ? value : [];
+    const shared = repeatedResourceTypes([field]);
     return (
       <fieldset className="graph-fields" disabled={disabled}>
         <legend>{field.name}</legend>
@@ -825,6 +831,9 @@ export function GraphFieldValue(props: ValueProps) {
             <div className="graph-fields">
               <GraphFieldValue
                 {...props}
+                canManageProjectResources={
+                  shared.has(field.type) ? false : props.canManageProjectResources
+                }
                 field={{ ...field, name: '第 ' + (index + 1) + ' 项', multiple: false }}
                 value={item}
                 change={(next) =>
@@ -840,13 +849,23 @@ export function GraphFieldValue(props: ValueProps) {
             </div>
           </div>
         ))}
-        <button
-          type="button"
-          className="button secondary small add-action"
-          onClick={() => change([...values, field.type === 'BOOLEAN' ? false : ''])}
-        >
-          <Plus size={14} /> 添加一项
-        </button>
+        <div className="workbench-actions">
+          <button
+            type="button"
+            className="button secondary small add-action"
+            onClick={() => change([...values, field.type === 'BOOLEAN' ? false : ''])}
+          >
+            <Plus size={14} /> 添加一项
+          </button>
+          {!disabled && props.canManageProjectResources !== false && (
+            <GraphFieldCreateActions
+              project={project}
+              types={shared}
+              canManageProjectResources={props.canManageProjectResources}
+              credentialTypes={props.credentialTypes}
+            />
+          )}
+        </div>
       </fieldset>
     );
   }
@@ -962,6 +981,9 @@ export function GraphFieldEditor({
     ...field,
     ...graphPresetTypePatch(field, matchingGraphPreset(field.referenceName, catalog, isInput)),
   }));
+  const shared = repeatedResourceTypes(
+    isInput ? editorFields.filter((field) => !field.selection) : [],
+  );
   function add() {
     const standard = standards?.find(({ id }) => id === preset);
     if (!standard && preset !== 'custom') return;
@@ -1138,7 +1160,7 @@ export function GraphFieldEditor({
                     field={{ ...field, name: '默认值', required: false }}
                     value={field.defaultValue}
                     disabled={disabled}
-                    canManageProjectResources={!disabled}
+                    canManageProjectResources={!disabled && !shared.has(field.type)}
                     change={(defaultValue) => patch(field.id, { defaultValue })}
                   />
                 )}
@@ -1179,6 +1201,7 @@ export function GraphFieldEditor({
           >
             <Plus size={14} /> 添加{isInput ? '输入' : '输出'}
           </button>
+          <GraphFieldCreateActions project={project} types={shared} canManageProjectResources />
         </div>
       )}
     </section>
@@ -1410,6 +1433,7 @@ export function GraphBindingField({
           value={value.credentialId}
           change={(next) => update({ kind: 'CREDENTIAL', credentialId: stringValue(next) })}
           disabled={disabled}
+          canManageProjectResources={canManageProjectResources}
         />
       )}
       {!directSource && value?.kind === 'FIRST_AVAILABLE' && (

@@ -18,6 +18,7 @@ import {
   hasMissingGraphBindingSource,
 } from './ExecutionGraphFields';
 import type { BindingChoice } from './ExecutionGraphFields';
+import { GraphFieldCreateActions, repeatedResourceTypes } from './GraphFieldCreateActions';
 import { ExecutionGraphGroupSelection } from './ExecutionGraphGroupSelection';
 import {
   graphStartGroupFields,
@@ -878,6 +879,8 @@ export function ExecutionGraphBindings({
     const declared = custom
       ? (node.outputs ?? []).filter((field) => !nativeOutputs.some(({ id }) => id === field.id))
       : [];
+    const outputFields = declared.map((field) => effectiveDeclaration(field, 'outputs'));
+    const shared = repeatedResourceTypes(script ? outputFields.filter(acceptsFixedGraphValue) : []);
     const implicit = outputs.filter((port) => !declared.some(({ id }) => id === port.id));
     return (
       <>
@@ -896,8 +899,7 @@ export function ExecutionGraphBindings({
             patch={patchNode}
           />
         )}
-        {declared.map((raw) => {
-          const field = effectiveDeclaration(raw, 'outputs');
+        {outputFields.map((field) => {
           const native = nativeOutputs.some(({ id }) => id === field.id);
           return (
             <section
@@ -922,7 +924,7 @@ export function ExecutionGraphBindings({
                     field={{ ...field, name: '默认值', required: false }}
                     value={field.defaultValue}
                     disabled={!canEdit}
-                    canManageProjectResources={canEdit}
+                    canManageProjectResources={canEdit && !shared.has(field.type)}
                     repositoryAddress={field.type === 'REPOSITORY'}
                     change={(defaultValue) =>
                       patchDeclaration('outputs', field.id, { defaultValue })
@@ -941,6 +943,11 @@ export function ExecutionGraphBindings({
             </section>
           );
         })}
+        {canEdit && shared.size > 0 && (
+          <div className="workbench-actions">
+            <GraphFieldCreateActions project={project} types={shared} canManageProjectResources />
+          </div>
+        )}
         {script && declared.some(({ id }) => !nativeOutputs.some((port) => port.id === id)) && (
           <p className="field-note">
             脚本用 <code>{'VEYOPS_OUTPUT={"OUTPUT":"ok"}'}</code> 输出结果，JSON 键使用引用名称。
@@ -990,6 +997,29 @@ export function ExecutionGraphBindings({
     );
   if (!fields.length && !functional)
     return patchNode ? <p className="field-note">此操作没有待配置的输入。</p> : null;
+  const visibleFields = fields.filter(
+    ({ id }) =>
+      (!groupConfig || (id !== groupConfig.input && id !== groupConfig.pairedInput)) &&
+      !(preset && operation === 'CHECKOUT' && id === 'fetchMode') &&
+      !(
+        preset &&
+        operation === 'BUILD' &&
+        !buildUsesStart &&
+        (id === 'repository' || id === 'version') &&
+        !bindings?.[id]
+      ),
+  );
+  const shared = repeatedResourceTypes(
+    visibleFields.flatMap((field) => {
+      if (externalInput(field) || (requiredReview && field.id === 'review')) return [];
+      const editors: GraphField[] = [];
+      if (patchNode && acceptsFixedGraphValue(field)) editors.push(field);
+      const binding = bindings?.[field.id];
+      if (binding?.kind === 'VALUE') editors.push(field);
+      if (binding?.kind === 'CREDENTIAL') editors.push({ ...field, type: 'CREDENTIAL' });
+      return editors;
+    }),
+  );
   const repositoryValue = fields
     .filter(({ type }) => type === 'REPOSITORY')
     .map((field) => {
@@ -1088,19 +1118,7 @@ export function ExecutionGraphBindings({
             </div>
           ) : null,
         )}
-      {[...fields]
-        .filter(
-          ({ id }) =>
-            (!groupConfig || (id !== groupConfig.input && id !== groupConfig.pairedInput)) &&
-            !(preset && operation === 'CHECKOUT' && id === 'fetchMode') &&
-            !(
-              preset &&
-              operation === 'BUILD' &&
-              !buildUsesStart &&
-              (id === 'repository' || id === 'version') &&
-              !bindings?.[id]
-            ),
-        )
+      {visibleFields
         .sort(
           (left, right) =>
             Number(operation === 'CHECKOUT' && left.id === 'fetchMode') -
@@ -1203,7 +1221,7 @@ export function ExecutionGraphBindings({
                 project={project}
                 scope={repositoryScope}
                 disabled={!canEdit}
-                canManageProjectResources={canEdit}
+                canManageProjectResources={canEdit && !shared.has(field.type)}
                 repositoryAddress={declared || undefined}
                 change={(value) =>
                   declared
@@ -1269,7 +1287,10 @@ export function ExecutionGraphBindings({
                       start.environmentSet.mode !== 'NONE',
                     )}
                     scope={repositoryScope}
-                    canManageProjectResources={canEdit}
+                    canManageProjectResources={
+                      canEdit &&
+                      !shared.has(bound?.kind === 'CREDENTIAL' ? 'CREDENTIAL' : field.type)
+                    }
                     allowRepositoryDefault={
                       field.id === 'version' && ['CHECKOUT', 'BUILD'].includes(operation)
                     }
@@ -1372,6 +1393,11 @@ export function ExecutionGraphBindings({
             port
           );
         })}
+      {canEdit && shared.size > 0 && (
+        <div className="workbench-actions">
+          <GraphFieldCreateActions project={project} types={shared} canManageProjectResources />
+        </div>
+      )}
     </section>
   );
 }
@@ -1398,6 +1424,8 @@ function GraphNodeEnvironment({
   canEdit: boolean;
 }) {
   const defaults = node.environmentDefaults ?? {};
+  const sharedCredentials =
+    Object.values(bindings ?? {}).filter(({ kind }) => kind === 'CREDENTIAL').length > 1;
   const permitsProjection = ['SHELL', 'CHECK'].includes(effectiveNodeType(node));
   const servers = useResource<Pick<Server, 'id' | 'name'>[]>(
     permitsProjection && bindings ? '/servers' : null,
@@ -1505,6 +1533,7 @@ function GraphNodeEnvironment({
                   ]}
                   environment
                   disabled={!canEdit}
+                  canManageProjectResources={canEdit && !sharedCredentials}
                   change={(next) => {
                     const copied = { ...bindings };
                     if (next) copied[name] = next;
@@ -1550,6 +1579,11 @@ function GraphNodeEnvironment({
               existing={bindings}
               add={(name) => update({ ...bindings, [name]: { kind: 'VALUE', value: '' } })}
             />
+          )}
+          {canEdit && sharedCredentials && (
+            <div className="workbench-actions">
+              <GraphFieldCreateActions project={project} types={new Set(['CREDENTIAL'])} />
+            </div>
           )}
         </section>
       )}

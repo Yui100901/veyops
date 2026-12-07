@@ -1,10 +1,16 @@
 import { ArrowDown, ArrowUp, Plus } from 'lucide-react';
-import { DeleteIconButton, Field } from '../../../components';
+import { DeleteIconButton, ErrorBanner, Field } from '../../../components';
+import { useResourceRole } from '../../../ResourceCreateLink';
 import type { ProjectDetail } from '../../../models';
+import {
+  CreateCredentialButton,
+  useCredentialChoices,
+} from '../../infrastructure/CredentialCreateForm';
+import { GraphCreateResourceLink } from '../GraphCreateResourceLink';
 import { type SimplifiedEnvironmentEntry, type SimplifiedSource } from '../simplified-flow';
-import { GraphFieldValue } from './ExecutionGraphFields';
+import { ResourceSelect, useProjectEnvironmentSets } from './ExecutionGraphFields';
 
-const credentialTypes = ['API_KEY', 'API_SECRET', 'CUSTOM_SECRET', 'USERNAME_PASSWORD'];
+const credentialTypes = ['API_KEY', 'API_SECRET', 'CUSTOM_SECRET', 'USERNAME_PASSWORD'] as const;
 const fieldId = 'start.environmentEntries';
 const entryKinds = [
   { title: '项目变量集合', entry: { kind: 'SET', environmentSetId: '' } },
@@ -25,6 +31,19 @@ export function SimplifiedEnvironmentSettings({
   canEdit: boolean;
   change: (entries: SimplifiedEnvironmentEntry[]) => void;
 }) {
+  const role = useResourceRole();
+  const sets = useProjectEnvironmentSets(
+    project.id,
+    !!project.id && entries.some((entry) => entry.kind === 'SET'),
+  );
+  const usesCredentials = entries.some(
+    (entry) => entry.kind === 'VARIABLE' && entry.value === undefined,
+  );
+  const credentials = useCredentialChoices(usesCredentials);
+  const credentialOptions = (credentials.data ?? []).filter(
+    ({ status, type }) => status === 'ACTIVE' && credentialTypes.some((kind) => kind === type),
+  );
+
   function replace(index: number, next: SimplifiedEnvironmentEntry) {
     change(entries.map((entry, position) => (position === index ? next : entry)));
   }
@@ -84,20 +103,15 @@ export function SimplifiedEnvironmentSettings({
                   </div>
                   {entry.kind === 'SET' && (
                     <div data-graph-node-field={path + '.environmentSetId'}>
-                      <GraphFieldValue
-                        project={project}
-                        field={{
-                          id: path + '.environmentSetId',
-                          name: '变量集合',
-                          type: 'ENVIRONMENT_SET',
-                          required: true,
-                        }}
+                      <ResourceSelect
+                        label="变量集合"
+                        empty="选择变量集合"
+                        options={sets.data ?? []}
                         value={entry.environmentSetId}
-                        canManageProjectResources={canEdit}
                         change={(value) =>
-                          replace(index, { ...entry, environmentSetId: String(value ?? '') })
+                          replace(index, { ...entry, environmentSetId: value ?? '' })
                         }
-                        disabled={!canEdit}
+                        disabled={!canEdit || sets.loading}
                       />
                     </div>
                   )}
@@ -158,22 +172,12 @@ export function SimplifiedEnvironmentSettings({
                         </Field>
                         {entry.value === undefined ? (
                           <div data-graph-node-field={path + '.credentialId'}>
-                            <GraphFieldValue
-                              project={project}
-                              field={{
-                                id: path + '.credentialId',
-                                name: '敏感变量凭据',
-                                type: 'CREDENTIAL',
-                                required: true,
-                              }}
-                              credentialTypes={credentialTypes}
+                            <ResourceSelect
+                              label="敏感变量凭据"
+                              empty="选择凭据引用"
+                              options={credentialOptions}
                               value={entry.credentialId}
-                              change={(value) =>
-                                replace(index, {
-                                  ...entry,
-                                  credentialId: value as string | undefined,
-                                })
-                              }
+                              change={(credentialId) => replace(index, { ...entry, credentialId })}
                               disabled={!canEdit}
                             />
                           </div>
@@ -222,6 +226,8 @@ export function SimplifiedEnvironmentSettings({
           );
         })}
       </ol>
+      <ErrorBanner error={sets.error} retry={sets.reload} />
+      <ErrorBanner error={credentials.error} retry={credentials.reload} />
       {canEdit && (
         <div className="graph-environment-actions">
           <div className="heading-actions">
@@ -247,6 +253,26 @@ export function SimplifiedEnvironmentSettings({
                   {entry.kind === 'FILE' ? title : '添加' + title}
                 </button>
               ))}
+            <GraphCreateResourceLink
+              project={project}
+              resource="environment-sets"
+              onReturn={sets.reload}
+            />
+            {usesCredentials && role === 'ADMIN' && (
+              <CreateCredentialButton
+                types={credentialTypes}
+                onCreated={(item) => {
+                  credentials.includeCreated(item);
+                  const empty = entries.filter(
+                    (entry) =>
+                      entry.kind === 'VARIABLE' && entry.value === undefined && !entry.credentialId,
+                  );
+                  if (empty.length === 1 && empty[0].kind === 'VARIABLE') {
+                    replace(entries.indexOf(empty[0]), { ...empty[0], credentialId: item.id });
+                  }
+                }}
+              />
+            )}
           </div>
           {entries.length > 0 && (
             <DeleteIconButton label="清空环境变量" onClick={() => change([])} />
