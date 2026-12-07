@@ -1,0 +1,258 @@
+import type { SshService, SshTarget } from '../../infrastructure/ssh/ssh.service';
+import { shellQuote as q } from '../pipelines/pipeline.validation';
+import type { ServiceLogType } from './service-log-config';
+import { dockerInstanceSelection, systemdUnit, type MonitorSelector } from './monitor-selector';
+
+export type MonitorStatus =
+  | 'PENDING'
+  | 'RUNNING'
+  | 'STOPPED'
+  | 'FAILED'
+  | 'RESTARTING'
+  | 'MISSING'
+  | 'UNREACHABLE'
+  | 'UNKNOWN';
+export type MonitorEventKind =
+  Exclude<MonitorStatus, 'PENDING' | 'RESTARTING'> | 'RESTARTED' | 'RECOVERED';
+export interface RuntimeInstance {
+  id: string;
+  name: string;
+  state: MonitorStatus;
+  restarts: number | null;
+  startedAt: string | null;
+  runToken: string | null;
+  exitCode: number | null;
+}
+export interface MonitorObservation {
+  status: MonitorStatus;
+  checkedAt: number | null;
+  message: string;
+  instances: RuntimeInstance[];
+}
+export const emptyObservation = (): MonitorObservation => ({
+  status: 'PENDING',
+  checkedAt: null,
+  message: '等待首次采样',
+  instances: [],
+});
+const words: Record<MonitorStatus, string> = {
+  PENDING: '等待采样',
+  RUNNING: '运行中',
+  STOPPED: '已停止',
+  FAILED: '运行故障',
+  RESTARTING: '正在重启',
+  MISSING: '未找到部署实例',
+  UNREACHABLE: '无法连接服务器',
+  UNKNOWN: '无法读取运行状态',
+};
+const severity: MonitorStatus[] = ['FAILED', 'RESTARTING', 'STOPPED', 'UNKNOWN', 'RUNNING'];
+function number(value: string | undefined) {
+  return value && /^\d{1,15}$/.test(value) ? Number(value) : null;
+}
+function result(
+  status: MonitorStatus,
+  message: string,
+  instances: RuntimeInstance[] = [],
+): MonitorObservation {
+  return { status, message, instances, checkedAt: Date.now() };
+}
+function summarize(instances: RuntimeInstance[]) {
+  const status = severity.find((s) => instances.some((i) => i.state === s)) ?? 'MISSING';
+  const details = instances
+    .filter((i) => i.state === status)
+    .map(
+      (i) => i.name + (i.state === 'FAILED' && i.exitCode ? '（退出码 ' + i.exitCode + '）' : ''),
+    )
+    .join('、');
+  return result(status, details ? details + ' ' + words[status] : words[status], instances);
+}
+
+export function systemdObservation(unit: string, output: string, exitCode: number) {
+  const props = Object.fromEntries(
+    output
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => {
+        const i = line.indexOf('=');
+        return [line.slice(0, i), line.slice(i + 1)];
+      }),
+  );
+  if (props.LoadState === 'not-found') return result('MISSING', '未找到 ' + unit);
+  if (exitCode !== 0 || !props.LoadState || !props.ActiveState)
+    return result('UNKNOWN', '无法读取 ' + unit + ' 的 systemd 状态');
+  const state: MonitorStatus =
+    props.ActiveState === 'failed' || props.LoadState === 'error'
+      ? 'FAILED'
+      : props.SubState?.startsWith('auto-restart')
+        ? 'RESTARTING'
+        : props.ActiveState === 'active' || props.ActiveState === 'reloading'
+          ? 'RUNNING'
+          : props.ActiveState === 'inactive' || props.ActiveState === 'deactivating'
+            ? 'STOPPED'
+            : 'UNKNOWN';
+  return summarize([
+    {
+      id: unit,
+      name: unit,
+      state,
+      restarts: number(props.NRestarts),
+      startedAt: props.ExecMainStartTimestamp || null,
+      runToken:
+        props.InvocationID && !/^0+$/.test(props.InvocationID)
+          ? props.InvocationID
+          : props.ExecMainStartTimestampMonotonic || null,
+      exitCode: number(props.ExecMainStatus),
+    },
+  ]);
+}
+
+export function dockerObservation(instances: { id: string; name: string }[], output: string) {
+  const wanted = new Map(instances.map((i) => [i.id, i.name]));
+  const states: RuntimeInstance[] = [];
+  for (const line of output.split(/\r?\n/).filter(Boolean)) {
+    const [id, status, health, count, started, code] = line.split('\t');
+    const name = wanted.get(id);
+    if (!name || number(count) === null || number(code) === null)
+      return result('UNKNOWN', 'Docker 实例状态不完整');
+    wanted.delete(id);
+    const exitCode = number(code);
+    const state: MonitorStatus =
+      status === 'restarting'
+        ? 'RESTARTING'
+        : status === 'dead' || health === 'unhealthy' || (status === 'exited' && exitCode !== 0)
+          ? 'FAILED'
+          : status === 'running'
+            ? 'RUNNING'
+            : ['exited', 'paused', 'created', 'removing'].includes(status)
+              ? 'STOPPED'
+              : 'UNKNOWN';
+    const startedAt = started && !started.startsWith('0001-') ? started : null;
+    states.push({
+      id,
+      name,
+      state,
+      restarts: number(count),
+      startedAt,
+      runToken: startedAt,
+      exitCode,
+    });
+  }
+  return wanted.size ? result('UNKNOWN', '容器在采样期间发生变化') : summarize(states);
+}
+
+export async function sampleLocation(
+  ssh: SshService,
+  target: SshTarget,
+  type: ServiceLogType,
+  selector: MonitorSelector,
+  runtimeName: string | null,
+  signal: AbortSignal,
+) {
+  const command = async (script: string) => {
+    const output = await ssh.execute(
+      target,
+      'bash -c ' + q('set -eu\nexport LC_ALL=C\n' + script),
+      { signal, timeout: 12, captureStdout: true },
+    );
+    if (Buffer.byteLength(output.stdout ?? '') > 128 * 1024) return { code: 1, text: '' };
+    return { code: output.exitCode, text: output.stdout ?? '' };
+  };
+  if (type === 'SYSTEMD') {
+    const unit = systemdUnit(selector, runtimeName);
+    const props =
+      'LoadState,ActiveState,SubState,NRestarts,InvocationID,ExecMainStartTimestamp,ExecMainStartTimestampMonotonic,ExecMainStatus';
+    const output = await command('systemctl show --property=' + props + ' -- ' + q(unit));
+    return systemdObservation(unit, output.text, output.code);
+  }
+  const select = dockerInstanceSelection(selector, runtimeName);
+  const listed = await command(select.script);
+  if (listed.code !== 0) return result('UNKNOWN', '服务器可达，无法读取 Docker 清单');
+  let instances: { id: string; name: string }[];
+  try {
+    instances = select.parse(listed.text);
+  } catch {
+    return result('UNKNOWN', 'Docker 返回的容器清单无效或超出上限');
+  }
+  if (!instances.length) return result('MISSING', words.MISSING);
+  const format =
+    '{{.Id}}\t{{.State.Status}}\t{{if .State.Health}}{{.State.Health.Status}}{{end}}\t{{.RestartCount}}\t{{.State.StartedAt}}\t{{.State.ExitCode}}';
+  const output = await command(
+    'docker container inspect --format ' +
+      q(format) +
+      ' -- ' +
+      instances.map((i) => q(i.id)).join(' '),
+  );
+  return output.code === 0
+    ? dockerObservation(instances, output.text)
+    : result('UNKNOWN', '无法读取容器状态，可能已重新创建');
+}
+
+export function observationChanges(previous: MonitorObservation, current: MonitorObservation) {
+  const changes: { kind: MonitorEventKind; message: string }[] = [];
+  const kind = (s: MonitorStatus): MonitorEventKind =>
+    s === 'RESTARTING' ? 'RESTARTED' : s === 'PENDING' ? 'UNKNOWN' : s;
+  if (previous.status !== current.status) {
+    const recovered = current.status === 'RUNNING' && previous.status !== 'PENDING';
+    changes.push({
+      kind: recovered ? 'RECOVERED' : kind(current.status),
+      message: recovered ? '运行恢复，' + current.message : current.message,
+    });
+  }
+  const previousInstances = new Map(previous.instances.map((i) => [i.name, i]));
+  for (const instance of current.instances) {
+    const prior = previousInstances.get(instance.name);
+    if (!prior) {
+      if (previous.status === current.status && instance.state !== 'RUNNING')
+        changes.push({
+          kind: kind(instance.state),
+          message: instance.name + ' ' + words[instance.state],
+        });
+      continue;
+    }
+    const restarted =
+      (instance.restarts !== null &&
+        prior.restarts !== null &&
+        instance.restarts > prior.restarts) ||
+      (instance.state === 'RUNNING' &&
+        prior.state === 'RUNNING' &&
+        (prior.id !== instance.id ||
+          (prior.runToken && instance.runToken && prior.runToken !== instance.runToken)));
+    if (
+      restarted &&
+      !(
+        current.status === 'RESTARTING' &&
+        previous.status !== current.status &&
+        instance.state === 'RESTARTING'
+      )
+    )
+      changes.push({
+        kind: 'RESTARTED',
+        message:
+          instance.name +
+          ' 发生重启' +
+          (instance.restarts !== null ? '，累计 ' + instance.restarts + ' 次' : ''),
+      });
+    if (
+      previous.status === current.status &&
+      prior.state !== instance.state &&
+      prior.state !== 'RESTARTING' &&
+      instance.state !== 'RESTARTING'
+    )
+      changes.push({
+        kind: instance.state === 'RUNNING' ? 'RECOVERED' : kind(instance.state),
+        message: instance.name + ' ' + words[instance.state],
+      });
+  }
+  if (
+    current.instances.length &&
+    current.status !== 'UNREACHABLE' &&
+    current.status !== 'UNKNOWN'
+  ) {
+    const observed = new Set(current.instances.map((i) => i.name));
+    for (const prior of previous.instances) {
+      if (!observed.has(prior.name))
+        changes.push({ kind: 'MISSING', message: prior.name + ' 已从部署位置移除' });
+    }
+  }
+  return changes;
+}

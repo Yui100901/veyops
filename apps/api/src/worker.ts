@@ -6,6 +6,7 @@ import { TaskWorkerService } from './modules/tasks/task-worker.service';
 import { NotificationsService } from './modules/notifications/notifications.service';
 import { MonitoringService } from './modules/monitoring/monitoring.service';
 import { ServiceLogsService } from './modules/service-logs/service-logs.service';
+import { ServiceMonitorObservations } from './modules/service-logs/service-monitor-observations.service';
 
 async function main() {
   const app = await NestFactory.createApplicationContext(AppModule, { abortOnError: false });
@@ -14,6 +15,7 @@ async function main() {
   app.get(NotificationsService).start();
   app.get(MonitoringService).start();
   app.get(ServiceLogsService).start();
+  app.get(ServiceMonitorObservations).start();
   console.log('veyops Worker ready');
 }
 

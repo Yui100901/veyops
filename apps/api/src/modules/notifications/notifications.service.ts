@@ -14,6 +14,7 @@ import type { Database } from '../../core/database/schema';
 import type { TaskPayload } from '../tasks/tasks.types';
 import { meetsMinimum, NotificationMailService } from './notification-mail.service';
 import { isAutomaticTrigger } from './notification.types';
+import { monitorInbox, monitorNotices } from '../service-logs/monitor-activity';
 import type {
   NotificationLevel,
   NotificationPreferencesDto,
@@ -247,7 +248,11 @@ export class NotificationsService implements OnApplicationBootstrap {
       .select((eb) => eb.fn.countAll<number | string>().as('count'))
       .where('n.read_at', 'is', null)
       .executeTakeFirstOrThrow();
-    return { unreadCount: Number(count) };
+    const monitor = await monitorInbox(this.database.db, userId)
+      .select((eb) => eb.fn.countAll().as('count'))
+      .where('n.read_at', 'is', null)
+      .executeTakeFirstOrThrow();
+    return { unreadCount: Number(count) + Number(monitor.count) };
   }
 
   async list(userId: string, filters: NotificationsQuery) {
@@ -282,18 +287,25 @@ export class NotificationsService implements OnApplicationBootstrap {
       .orderBy('n.id', 'desc')
       .limit(200)
       .execute();
-    return {
-      unreadCount,
-      items: rows.map(({ summary_json, ...row }) => ({
-        ...row,
-        summary: JSON.parse(summary_json) as NotificationSummary,
-      })),
-    };
+    const taskItems = rows.map(({ summary_json, ...row }) => ({
+      ...row,
+      summary: JSON.parse(summary_json) as NotificationSummary,
+    }));
+    const monitorItems = await monitorNotices(this.database.db, userId, filters);
+    const items = [...taskItems, ...monitorItems]
+      .sort((a, b) => Number(b.createdAt) - Number(a.createdAt) || b.id.localeCompare(a.id))
+      .slice(0, 200);
+    return { unreadCount, items };
   }
 
   async markRead(userId: string, id?: string) {
     const visible = this.inbox(userId).select('n.id');
-    if (id && !(await visible.where('n.id', '=', id).executeTakeFirst()))
+    const monitor = monitorInbox(this.database.db, userId).select('n.id');
+    if (
+      id &&
+      !(await visible.where('n.id', '=', id).executeTakeFirst()) &&
+      !(await monitor.where('n.id', '=', id).executeTakeFirst())
+    )
       throw new NotFoundException('通知不存在');
     let update = this.database.db
       .updateTable('user_notifications')
@@ -301,7 +313,16 @@ export class NotificationsService implements OnApplicationBootstrap {
       .where('read_at', 'is', null)
       .where('id', 'in', visible);
     if (id) update = update.where('id', '=', id);
-    await update.execute();
+    let monitorUpdate = this.database.db
+      .updateTable('service_monitor_notices')
+      .set({ read_at: Date.now() })
+      .where('read_at', 'is', null)
+      .where('id', 'in', monitor);
+    if (id) monitorUpdate = monitorUpdate.where('id', '=', id);
+    await this.database.db.transaction().execute(async (tx) => {
+      await tx.executeQuery(update.compile());
+      await tx.executeQuery(monitorUpdate.compile());
+    });
     return { success: true };
   }
 
