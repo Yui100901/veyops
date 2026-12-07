@@ -72,6 +72,17 @@ test('Docker exits, unhealthy containers, automatic restart counters and manual 
     'RESTARTED',
   );
   assert.equal(observationChanges(running, measure('exited', '', 2, '', 0))[0]?.kind, 'STOPPED');
+  const before = measure('running', 'healthy', 0, 'first-start', 0);
+  const after = measure('running', 'healthy', 0, 'second-start', 0);
+  assert.deepEqual(observationChanges(before, after), [
+    { kind: 'RESTARTED', message: 'web 发生重启' },
+  ]);
+  const resumed = observationChanges({ ...before, status: 'UNREACHABLE' }, after);
+  assert.deepEqual(
+    resumed.map((e) => e.kind),
+    ['RECOVERED'],
+  );
+  assert.match(resumed[0]!.message, /发生重启/);
   assert.equal(measure('running', 'unhealthy', 2, 'now', 0).status, 'FAILED');
   assert.match(observationChanges(running, measure('exited', '', 2, '', 137))[0]!.message, /137/);
   assert.equal(

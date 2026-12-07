@@ -78,7 +78,16 @@ export class ServiceMonitorObservations implements OnApplicationBootstrap, OnMod
       .where('p.deleted_at', 'is', null)
       .where('s.archived_at', 'is', null)
       .executeTakeFirst();
-    if (!row) throw new NotFoundException('服务监控不存在');
+    if (row) return;
+    const projectService = await this.database.db
+      .selectFrom('services as s')
+      .innerJoin('projects as p', 'p.id', 's.project_id')
+      .select('s.id')
+      .where('s.id', '=', id)
+      .where('s.archived_at', 'is', null)
+      .where('p.deleted_at', 'is', null)
+      .executeTakeFirst();
+    if (!projectService) throw new NotFoundException('服务监控不存在');
   }
   async forLocations(ids: readonly string[]) {
     const results = new Map<string, MonitorObservation>();

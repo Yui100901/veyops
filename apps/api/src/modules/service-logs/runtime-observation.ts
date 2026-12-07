@@ -209,10 +209,10 @@ export function observationChanges(previous: MonitorObservation, current: Monito
         });
       continue;
     }
+    const counterIncreased =
+      instance.restarts !== null && prior.restarts !== null && instance.restarts > prior.restarts;
     const restarted =
-      (instance.restarts !== null &&
-        prior.restarts !== null &&
-        instance.restarts > prior.restarts) ||
+      counterIncreased ||
       (instance.state === 'RUNNING' &&
         prior.state === 'RUNNING' &&
         (prior.id !== instance.id ||
@@ -224,14 +224,15 @@ export function observationChanges(previous: MonitorObservation, current: Monito
         previous.status !== current.status &&
         instance.state === 'RESTARTING'
       )
-    )
-      changes.push({
-        kind: 'RESTARTED',
-        message:
-          instance.name +
-          ' 发生重启' +
-          (instance.restarts !== null ? '，累计 ' + instance.restarts + ' 次' : ''),
-      });
+    ) {
+      const message =
+        instance.name +
+        ' 发生重启' +
+        (counterIncreased ? '，自动重启计数 ' + prior.restarts + ' → ' + instance.restarts : '');
+      const recovery = changes.find((c) => c.kind === 'RECOVERED');
+      if (recovery) recovery.message += '。' + message;
+      else changes.push({ kind: 'RESTARTED', message });
+    }
     if (
       previous.status === current.status &&
       prior.state !== instance.state &&

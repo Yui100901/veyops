@@ -20,6 +20,7 @@ const locationFields = [
   'h.name as serverName',
   'l.type',
   'm.project_id as projectId',
+  'p.name as projectName',
   'm.service_id as serviceId',
 ] as const;
 function events(db: Kysely<Database>) {
@@ -77,7 +78,6 @@ export async function monitorNotices(
 ) {
   let query = monitorInbox(db, userId).select([
     ...eventFields,
-    'p.name as projectName',
     's.name as serviceName',
     'n.id as noticeId',
     'n.read_at as readAt',
@@ -91,7 +91,7 @@ export async function monitorNotices(
     .orderBy('n.id', 'desc')
     .limit(200)
     .execute();
-  return rows.map(({ noticeId, readAt, projectName, serviceName, ...event }) => ({
+  return rows.map(({ noticeId, readAt, serviceName, ...event }) => ({
     id: noticeId,
     readAt,
     createdAt: event.createdAt,
@@ -100,7 +100,7 @@ export async function monitorNotices(
     status: event.status,
     taskId: null,
     projectId: event.projectId,
-    projectName,
+    projectName: event.projectName,
     serviceId: event.serviceId,
     serviceName,
     environmentId: null,
