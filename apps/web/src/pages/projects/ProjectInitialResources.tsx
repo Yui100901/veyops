@@ -1,12 +1,13 @@
 import { useRef, type ReactNode } from 'react';
 import { Plus } from 'lucide-react';
 import { DeleteIconButton, ErrorBanner, Field } from '../../components';
-import type { ServiceLogCollection, User } from '../../models';
+import type { Credential, ServiceLogCollection, User } from '../../models';
 import {
-  CredentialSelectField,
+  CreateCredentialButton,
   useCredentialChoices,
 } from '../infrastructure/CredentialCreateForm';
 import { ServiceLogSettings, defaultLogCollection } from './ServiceLogSettings';
+import { ServerTargetCreateLinks } from '../operations/CompactTargetPicker';
 import { artifactKindLabel, type ArtifactKind } from '../delivery/Delivery';
 import { graphKey } from '../execution-graph/execution-graph-definition';
 import { artifactDefinitionKinds } from './delivery/ArtifactDefinitionPicker';
@@ -62,6 +63,14 @@ export const emptyProjectInitialResources: ProjectInitialResourcesValue = {
   artifactDefinitions: [],
   environmentSets: [],
 };
+
+const repositoryCredentialKinds = ['GIT_TOKEN', 'GIT_PASSWORD', 'SSH_KEY'] as const;
+
+function acceptsRepositoryCredential(cloneUrl: string, type: string) {
+  return cloneUrl.startsWith('git@')
+    ? type === 'SSH_KEY'
+    : type === 'GIT_TOKEN' || type === 'GIT_PASSWORD';
+}
 
 export function projectInitialResourcesPayload(value: ProjectInitialResourcesValue) {
   const incomplete = value.services.find(
@@ -142,6 +151,7 @@ function DraftRows<T extends Draft>({
   create,
   change,
   render,
+  actions,
 }: {
   label: string;
   rows: T[];
@@ -149,6 +159,7 @@ function DraftRows<T extends Draft>({
   create: () => Omit<T, 'draftKey'>;
   change: (rows: T[]) => void;
   render: (row: T, update: (fields: Partial<Omit<T, 'draftKey'>>) => void) => ReactNode;
+  actions?: ReactNode;
 }) {
   const container = useRef<HTMLDivElement>(null);
   function append() {
@@ -182,14 +193,17 @@ function DraftRows<T extends Draft>({
           </div>
         </div>
       ))}
-      <button
-        type="button"
-        className="button secondary small add-action"
-        onClick={append}
-        disabled={rows.length >= max}
-      >
-        <Plus size={15} aria-hidden="true" /> 添加{label}
-      </button>
+      <div className="heading-actions">
+        <button
+          type="button"
+          className="button secondary small add-action"
+          onClick={append}
+          disabled={rows.length >= max}
+        >
+          <Plus size={15} aria-hidden="true" /> 添加{label}
+        </button>
+        {actions}
+      </div>
     </div>
   );
 }
@@ -208,6 +222,26 @@ export function ProjectInitialResources({
   const admin = user.role === 'ADMIN';
   const credentials = useCredentialChoices(admin && value.repositories.length > 0);
   const activeCredentials = credentials.data?.filter(({ status }) => status === 'ACTIVE');
+  const availableKinds = value.repositories.length
+    ? repositoryCredentialKinds.filter((type) =>
+        value.repositories.some(({ cloneUrl }) => acceptsRepositoryCredential(cloneUrl, type)),
+      )
+    : repositoryCredentialKinds;
+
+  function credentialCreated(item: Credential) {
+    credentials.includeCreated(item);
+    const unassigned = value.repositories.filter(
+      ({ credentialId, cloneUrl }) =>
+        !credentialId && acceptsRepositoryCredential(cloneUrl, item.type),
+    );
+    if (unassigned.length === 1)
+      onChange({
+        ...value,
+        repositories: value.repositories.map((repo) =>
+          repo === unassigned[0] ? { ...repo, credentialId: item.id } : repo,
+        ),
+      });
+  }
   return (
     <fieldset
       className="project-initial-resources"
@@ -234,10 +268,19 @@ export function ProjectInitialResources({
             description: '',
           })}
           change={(repositories) => onChange({ ...value, repositories })}
+          actions={
+            admin && (
+              <CreateCredentialButton
+                types={availableKinds}
+                disabled={disabled || credentials.loading}
+                onCreated={credentialCreated}
+              />
+            )
+          }
           render={(row, update) => {
             const ssh = row.cloneUrl.startsWith('git@');
             const gitCredentials = activeCredentials?.filter(({ type }) =>
-              ssh ? type === 'SSH_KEY' : type === 'GIT_TOKEN' || type === 'GIT_PASSWORD',
+              acceptsRepositoryCredential(row.cloneUrl, type),
             );
             return (
               <>
@@ -279,24 +322,20 @@ export function ProjectInitialResources({
                   </select>
                 </Field>
                 {admin && (
-                  <CredentialSelectField
-                    label="Git 认证凭据"
-                    types={ssh ? ['SSH_KEY'] : ['GIT_TOKEN', 'GIT_PASSWORD']}
-                    onCreated={(item) => {
-                      credentials.includeCreated(item);
-                      update({ credentialId: item.id });
-                    }}
-                    value={row.credentialId}
-                    disabled={credentials.loading}
-                    onChange={(e) => update({ credentialId: e.target.value })}
-                  >
-                    <option value="">公开仓库，无需认证</option>
-                    {gitCredentials?.map(({ id, name }) => (
-                      <option value={id} key={id}>
-                        {name}
-                      </option>
-                    ))}
-                  </CredentialSelectField>
+                  <Field label="Git 认证凭据">
+                    <select
+                      value={row.credentialId}
+                      disabled={credentials.loading}
+                      onChange={(e) => update({ credentialId: e.target.value })}
+                    >
+                      <option value="">公开仓库，无需认证</option>
+                      {gitCredentials?.map(({ id, name }) => (
+                        <option value={id} key={id}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
                 )}
                 <Field label="仓库说明">
                   <input
@@ -324,6 +363,12 @@ export function ProjectInitialResources({
             addresses: [],
           })}
           change={(services) => onChange({ ...value, services })}
+          actions={
+            !disabled &&
+            value.services.some(({ logCollection }) => logCollection.enabled) && (
+              <ServerTargetCreateLinks />
+            )
+          }
           render={(row, update) => (
             <>
               <Field label="服务名称" required>
@@ -368,6 +413,7 @@ export function ProjectInitialResources({
               <div className="initial-resource-nested">
                 <ServiceLogSettings
                   value={row.logCollection}
+                  showCreateActions={false}
                   onChange={(logCollection) => update({ logCollection })}
                 />
               </div>

@@ -438,41 +438,24 @@ export function VariableEditor<Revision extends string | number = string>({
                             hasStoredValue &&
                             row.value === undefined && <span className="muted">凭据引用</span>}
                           {row.isSecret && credentialOptions && (
-                            <div className="credential-choice-controls">
-                              <select
-                                aria-label={`变量凭据 ${name}`}
-                                value={row.credentialId ?? ''}
-                                disabled={busy || !canEdit}
-                                onChange={(event) =>
-                                  update(row, {
-                                    credentialId: event.target.value || undefined,
-                                    value: event.target.value ? undefined : row.value,
-                                  })
-                                }
-                              >
-                                <option value="">使用输入值或保留原值</option>
-                                {credentialOptions.map((option) => (
-                                  <option key={option.id} value={option.id}>
-                                    {option.name}
-                                  </option>
-                                ))}
-                              </select>
-                              {onCredentialCreated && canEdit && (
-                                <CreateCredentialButton
-                                  types={[
-                                    'CUSTOM_SECRET',
-                                    'API_KEY',
-                                    'API_SECRET',
-                                    'USERNAME_PASSWORD',
-                                  ]}
-                                  disabled={busy}
-                                  onCreated={(item) => {
-                                    onCredentialCreated(item);
-                                    update(row, { credentialId: item.id, value: undefined });
-                                  }}
-                                />
-                              )}
-                            </div>
+                            <select
+                              aria-label={`变量凭据 ${name}`}
+                              value={row.credentialId ?? ''}
+                              disabled={busy || !canEdit}
+                              onChange={(event) =>
+                                update(row, {
+                                  credentialId: event.target.value || undefined,
+                                  value: event.target.value ? undefined : row.value,
+                                })
+                              }
+                            >
+                              <option value="">使用输入值或保留原值</option>
+                              {credentialOptions.map((option) => (
+                                <option key={option.id} value={option.id}>
+                                  {option.name}
+                                </option>
+                              ))}
+                            </select>
                           )}
                         </td>
                         <td>
@@ -553,25 +536,41 @@ export function VariableEditor<Revision extends string | number = string>({
             <p className="muted">这里还没有定义变量。</p>
           )}
           {canEdit && (
-            <button
-              type="button"
-              className="button secondary small add-action"
-              disabled={busy || rows.length >= 100}
-              onClick={() =>
-                edit([
-                  ...rows,
-                  {
-                    id: `new-${rowNumber.current++}`,
-                    key: '',
-                    value: '',
-                    isSecret: false,
-                    description: '',
-                  },
-                ])
-              }
-            >
-              <Plus size={16} /> 添加变量
-            </button>
+            <div className="heading-actions">
+              <button
+                type="button"
+                className="button secondary small add-action"
+                disabled={busy || rows.length >= 100}
+                onClick={() =>
+                  edit([
+                    ...rows,
+                    {
+                      id: `new-${rowNumber.current++}`,
+                      key: '',
+                      value: '',
+                      isSecret: false,
+                      description: '',
+                    },
+                  ])
+                }
+              >
+                <Plus size={16} /> 添加变量
+              </button>
+              {secretCount > 0 && credentialOptions && onCredentialCreated && (
+                <CreateCredentialButton
+                  types={['CUSTOM_SECRET', 'API_KEY', 'API_SECRET', 'USERNAME_PASSWORD']}
+                  disabled={busy}
+                  onCreated={(item) => {
+                    onCredentialCreated(item);
+                    const unassigned = rows.filter(
+                      (row) => row.isSecret && !row.storedKey && !row.value && !row.credentialId,
+                    );
+                    if (unassigned.length === 1)
+                      update(unassigned[0], { credentialId: item.id, value: undefined });
+                  }}
+                />
+              )}
+            </div>
           )}
         </>
       ) : (

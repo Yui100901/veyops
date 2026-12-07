@@ -169,14 +169,6 @@ export function CredentialsPage({ user }: { user: User }) {
               icon={<KeyRound size={25} />}
               title="创建第一个安全凭据"
               description="添加 SSH 密码或私钥，即可用于连接服务器。只有管理员可以管理凭据。"
-              action={
-                user.role === 'ADMIN' && (
-                  <button className="button primary" onClick={() => setCreating(true)}>
-                    <Plus size={16} />
-                    创建凭据
-                  </button>
-                )
-              }
             />
           ) : !visible.length ? (
             <p role="status" className="mini-empty">

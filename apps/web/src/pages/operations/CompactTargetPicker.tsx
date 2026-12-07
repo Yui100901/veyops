@@ -15,6 +15,42 @@ export function useBatchTargetResources(enabled = true) {
   return { servers, groups };
 }
 
+export function ServerTargetCreateLinks({ menu = false }: { menu?: boolean }) {
+  const role = useResourceRole();
+  if (role !== 'ADMIN') return null;
+  const server = (
+    <ResourceCreateLink
+      href="#/servers?new=server"
+      adminOnly
+      onReturn={() => refreshResourceLists('/servers')}
+    >
+      接入服务器
+    </ResourceCreateLink>
+  );
+  const group = (
+    <ResourceCreateLink
+      href="#/servers?new=group"
+      adminOnly
+      onReturn={() => refreshResourceLists('/servers', '/server-groups')}
+    >
+      新建分组
+    </ResourceCreateLink>
+  );
+  if (menu)
+    return (
+      <div className="server-target-create-actions">
+        <Dropdown.Item asChild>{server}</Dropdown.Item>
+        <Dropdown.Item asChild>{group}</Dropdown.Item>
+      </div>
+    );
+  return (
+    <>
+      {server}
+      {group}
+    </>
+  );
+}
+
 export function resolveSelectedServerIds(selection: TargetSelection, groups: ServerGroup[]) {
   const ids = new Set(selection.serverIds);
   const selectedGroups = new Set(selection.groupIds);
@@ -121,6 +157,7 @@ export function GroupedTargetPicker({
   disabled,
   fixedServers = false,
   maxServers,
+  showCreateActions = true,
 }: {
   servers: readonly Server[];
   groups: ServerGroup[];
@@ -130,11 +167,11 @@ export function GroupedTargetPicker({
   disabled?: boolean;
   fixedServers?: boolean;
   maxServers?: number;
+  showCreateActions?: boolean;
 }) {
   const [query, setQuery] = useState('');
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
   const pickerId = useId();
-  const canManageTargets = useResourceRole() === 'ADMIN';
   const { byId, sections, ungrouped } = organizeServers(servers, groups);
   const selected = resolveSelectedServerIds(selection, groups);
   const explicitGroups = new Set(selection.groupIds);
@@ -331,28 +368,7 @@ export function GroupedTargetPicker({
               </Dropdown.Label>
             )}
           </div>
-          {canManageTargets && (
-            <div className="server-target-create-actions">
-              <Dropdown.Item asChild>
-                <ResourceCreateLink
-                  href="#/servers?new=server"
-                  adminOnly
-                  onReturn={() => refreshResourceLists('/servers')}
-                >
-                  接入服务器
-                </ResourceCreateLink>
-              </Dropdown.Item>
-              <Dropdown.Item asChild>
-                <ResourceCreateLink
-                  href="#/servers?new=group"
-                  adminOnly
-                  onReturn={() => refreshResourceLists('/servers', '/server-groups')}
-                >
-                  新建分组
-                </ResourceCreateLink>
-              </Dropdown.Item>
-            </div>
-          )}
+          {showCreateActions && <ServerTargetCreateLinks menu />}
         </Dropdown.Content>
       </Dropdown.Portal>
     </Dropdown.Root>

@@ -312,14 +312,6 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
                 icon={<ServerIcon size={25} />}
                 title="接入你的第一台服务器"
                 description="填写服务器地址，探测并确认 SSH 主机指纹。"
-                action={
-                  canEdit && (
-                    <button className="button primary" onClick={() => setEditor('new')}>
-                      <Plus size={16} />
-                      接入服务器
-                    </button>
-                  )
-                }
               />
             ) : !list.length ? (
               <Empty title="没有匹配的服务器" description="尝试其他名称、IP 地址或标签。" />

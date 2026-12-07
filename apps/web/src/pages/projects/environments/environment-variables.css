@@ -18,10 +18,6 @@
   margin: 0;
 }
 
-.environment-variables > .button {
-  justify-self: start;
-}
-
 .environment-variables > .table-scroll,
 .environment-variable-text,
 .environment-variable-inheritance {
@@ -48,7 +44,8 @@
   resize: vertical;
 }
 
-.environment-variable-table textarea[readonly] {
+.environment-variable-table textarea[readonly],
+.environment-variable-table td > select:not(:first-child) {
   margin-top: 6px;
 }
 

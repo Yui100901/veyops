@@ -60,11 +60,13 @@ export function ServiceLogSettings({
   onChange,
   runtimeName,
   disabled,
+  showCreateActions,
 }: {
   value: ServiceLogCollection;
   onChange: (value: ServiceLogCollection) => void;
   runtimeName?: string;
   disabled?: boolean;
+  showCreateActions?: boolean;
 }) {
   return (
     <fieldset className="service-log-settings" disabled={disabled}>
@@ -103,6 +105,7 @@ export function ServiceLogSettings({
                 selection={{ serverIds: value.serverIds }}
                 fixedServers
                 maxServers={100}
+                showCreateActions={showCreateActions}
                 disabled={disabled}
                 onChange={({ serverIds = [] }) => onChange({ ...value, serverIds })}
               />
