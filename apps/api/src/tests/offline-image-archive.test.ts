@@ -127,6 +127,64 @@ test('Docker and OCI metadata agree on tag ownership and compressed layers', asy
   await assert.rejects(() => inspect(tarFixture(parts)), /标签与 Docker/);
 });
 
+const ociIndex = 'application/vnd.oci.image.index.v1+json';
+const dockerList = 'application/vnd.docker.distribution.manifest.list.v2+json';
+function nestedFixture(
+  children: (leaf: Record<string, unknown>) => Record<string, unknown>[],
+  levels = 2,
+) {
+  const { parts, desc, imageId } = modernFixture();
+  const { annotations, ...manifest } = desc;
+  let manifests = children({ ...manifest, platform: { os: 'linux', architecture: 'amd64' } });
+  for (let depth = 0; depth < levels; depth++) {
+    const mediaType = depth % 2 ? dockerList : ociIndex;
+    const document = Buffer.from(JSON.stringify({ schemaVersion: 2, mediaType, manifests }));
+    const hash = sha256(document);
+    parts.push(['blobs/sha256/' + hash, document]);
+    manifests = [{ mediaType, digest: 'sha256:' + hash, size: document.length }];
+  }
+  manifests[0]!.annotations = annotations;
+  parts[5]![1] = Buffer.from(JSON.stringify({ schemaVersion: 2, manifests }));
+  return { parts, imageId };
+}
+
+test('nested single-platform OCI indexes and Docker manifest lists bind the outer tag to its validated image', async () => {
+  const { parts, imageId } = nestedFixture((leaf) => [leaf]);
+  const [image] = await inspect(tarFixture(parts));
+  assert.deepEqual(
+    [image?.imageId, image?.platform, image?.tags],
+    [imageId, 'linux/amd64', ['example/api:v2']],
+  );
+});
+
+test('rejects ambiguous, incomplete, inconsistent and excessively deep nested indexes', async () => {
+  const cases: [ReturnType<typeof nestedFixture>, RegExp][] = [
+    [nestedFixture((leaf) => [leaf, leaf]), /单一目标平台/],
+    [nestedFixture((leaf) => [{ ...leaf, size: 1 }]), /大小校验/],
+    [
+      nestedFixture((leaf) => [{ ...leaf, digest: 'sha256:' + '0'.repeat(64) }]),
+      /缺少.*单一目标平台/,
+    ],
+    [
+      nestedFixture((leaf) => [{ ...leaf, platform: { os: 'linux', architecture: 'arm64' } }]),
+      /平台与镜像配置/,
+    ],
+    [
+      nestedFixture((leaf) => [
+        { ...leaf, annotations: { 'io.containerd.image.name': 'other/app:v1' } },
+      ]),
+      /标签与 Docker/,
+    ],
+    [nestedFixture((leaf) => [leaf], 9), /层级/],
+  ];
+  for (const [{ parts }, pattern] of cases)
+    await assert.rejects(() => inspect(tarFixture(parts)), pattern);
+  const { parts } = nestedFixture((leaf) => [leaf]);
+  const nested = parts.at(-1)![1];
+  nested[0] ^= 1;
+  await assert.rejects(() => inspect(tarFixture(parts)), /摘要校验/);
+});
+
 test('broken, conflicting and unsupported archives fail before target access', async () => {
   const { archive, entries, manifest } = dockerSaveFixture();
   const reManifest = (value: string) =>

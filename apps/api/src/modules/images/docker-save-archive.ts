@@ -258,6 +258,63 @@ interface ImageEntry {
   names: Set<string>;
 }
 
+const indexTypes = new Set([
+  'application/vnd.oci.image.index.v1+json',
+  'application/vnd.docker.distribution.manifest.list.v2+json',
+]);
+const manifestTypes = new Set([
+  'application/vnd.oci.image.manifest.v1+json',
+  'application/vnd.docker.distribution.manifest.v2+json',
+]);
+const singlePlatformHint = '请使用 docker image save --platform 按单一目标平台重新导出';
+
+function checkedBlob(value: unknown, members: Members) {
+  const descriptor = record(value);
+  checkFields(descriptor, ['digest', 'size', 'data', 'mediaType', 'annotations', 'platform']);
+  if (
+    typeof descriptor.digest !== 'string' ||
+    !sha.test(descriptor.digest) ||
+    descriptor.data !== undefined
+  )
+    invalid('OCI 镜像描述符无效');
+  const path = 'blobs/sha256/' + descriptor.digest.slice(7);
+  const member = members.get(path);
+  if (!member) invalid('归档缺少 OCI 索引引用的内容，' + singlePlatformHint);
+  if (member.size !== descriptor.size) invalid('OCI 描述符的文件大小校验失败');
+  return { descriptor, path, digest: descriptor.digest };
+}
+
+function verifyDescriptorPlatform(value: unknown, image: ArchivedImage) {
+  if (value === undefined) return;
+  const platform = record(value);
+  checkFields(platform, ['os', 'architecture', 'variant']);
+  const defaultVariant =
+    image.architecture === 'arm64' ? 'v8' : image.architecture === 'amd64' ? 'v1' : undefined;
+  if (
+    platform.os !== image.os ||
+    platform.architecture !== image.architecture ||
+    (platform.variant !== undefined && platform.variant !== (image.variant ?? defaultVariant))
+  )
+    invalid('OCI 描述符的平台与镜像配置不一致，' + singlePlatformHint);
+}
+
+function descriptorTag(value: unknown, entry: ImageEntry) {
+  const annotations = record(value ?? {});
+  const full = annotations['io.containerd.image.name'];
+  const ref = annotations['org.opencontainers.image.ref.name'];
+  if (full === undefined && ref === undefined) return;
+  const name = canonicalTag(full ?? ref);
+  if (
+    !entry.names.has(name) ||
+    (full !== undefined &&
+      ref !== undefined &&
+      ref !== imageReference(String(full)).tag &&
+      ref !== full)
+  )
+    invalid('OCI 标签与 Docker 镜像清单不一致');
+  return name;
+}
+
 async function checkIndexes(
   metadata: ReturnType<typeof metadataReader>,
   members: Members,
@@ -289,62 +346,53 @@ async function checkIndexes(
   checkFields(idx, ['schemaVersion', 'manifests']);
   const found = new Set<string>();
   const ociTags = new Set<string>();
-  const manifests = new Map<string, Record<string, unknown>>();
-  for (const value of list(idx.manifests, 1024)) {
-    const desc = record(value);
-    checkFields(desc, ['mediaType', 'digest', 'annotations', 'size']);
-    if (
-      ![
-        'application/vnd.oci.image.manifest.v1+json',
-        'application/vnd.docker.distribution.manifest.v2+json',
-      ].includes(String(desc.mediaType))
-    )
-      invalid('请按单一目标平台导出 Docker 镜像；暂不支持嵌套的 OCI 镜像索引');
-    if (typeof desc.digest !== 'string' || !sha.test(desc.digest)) invalid('OCI 镜像摘要无效');
-    let mf = manifests.get(desc.digest);
-    if (!mf) {
-      const data = await metadata('blobs/sha256/' + desc.digest.slice(7));
-      if (data.length !== desc.size || digest(data) !== desc.digest)
-        invalid('OCI 镜像清单校验失败');
-      mf = record(parseJson(data));
-      checkFields(mf, ['config', 'layers', 'schemaVersion']);
-      manifests.set(desc.digest, mf);
+  const documents = new Map<string, Record<string, unknown>>();
+  let visits = 0;
+
+  async function resolve(value: unknown, depth: number): Promise<ImageEntry> {
+    if (depth > 8 || ++visits > 4096) invalid('OCI 索引的层级或描述符数量超出上限');
+    const blob = checkedBlob(value, members);
+    const kind = String(blob.descriptor.mediaType);
+    if (!indexTypes.has(kind) && !manifestTypes.has(kind)) invalid('不支持此 OCI 描述符类型');
+    let doc = documents.get(blob.digest);
+    if (!doc) {
+      const data = await metadata(blob.path);
+      if (digest(data) !== blob.digest) invalid('OCI 镜像清单摘要校验失败');
+      doc = record(parseJson(data));
+      checkFields(doc, ['schemaVersion', 'mediaType', 'manifests', 'config', 'layers']);
+      documents.set(blob.digest, doc);
     }
-    const config = record(mf.config);
-    checkFields(config, ['digest']);
-    const id = config.digest;
-    const entry = typeof id === 'string' && entries.get(id);
-    if (!entry || mf.schemaVersion !== 2) invalid('OCI 索引中包含 Docker 清单以外的镜像');
-    found.add(entry.image.imageId);
-    const layers = list(mf.layers ?? [], 512);
-    if (
-      layers.length !== entry.layers.length ||
-      layers.some((v, i) => {
-        const layer = record(v);
-        checkFields(layer, ['digest']);
-        return (
-          typeof layer.digest !== 'string' ||
-          !sha.test(layer.digest) ||
-          'blobs/sha256/' + layer.digest.slice(7) !== entry.layers[i]
-        );
-      })
-    )
-      invalid('OCI 镜像层与 Docker 清单不一致');
-    const annotations = record(desc.annotations ?? {});
-    const full = annotations['io.containerd.image.name'];
-    const ref = annotations['org.opencontainers.image.ref.name'];
-    if (full !== undefined || ref !== undefined) {
-      const name = canonicalTag(full ?? ref);
+    if (doc.schemaVersion !== 2 || (doc.mediaType !== undefined && doc.mediaType !== kind))
+      invalid('OCI 描述符与镜像清单类型不一致');
+
+    let entry: ImageEntry;
+    if (indexTypes.has(kind)) {
+      const children = list(doc.manifests, 1024);
+      if (children.length !== 1) invalid('OCI 嵌套索引未唯一指定镜像，' + singlePlatformHint);
+      entry = await resolve(children[0], depth + 1);
+    } else {
+      const config = checkedBlob(doc.config, members);
+      const match = entries.get(config.digest);
+      if (!match) invalid('OCI 索引中包含 Docker 清单以外的镜像，' + singlePlatformHint);
+      entry = match;
+      const layers = list(doc.layers ?? [], 512);
       if (
-        !entry.names.has(name) ||
-        (full !== undefined &&
-          ref !== undefined &&
-          ref !== imageReference(String(full)).tag &&
-          ref !== full)
+        layers.length !== entry.layers.length ||
+        layers.some((v, i) => checkedBlob(v, members).path !== entry.layers[i])
       )
-        invalid('OCI 标签与 Docker 镜像清单不一致');
-      ociTags.add(name);
+        invalid('OCI 镜像层与 Docker 清单不一致');
     }
+    verifyDescriptorPlatform(blob.descriptor.platform, entry.image);
+    const tag = descriptorTag(blob.descriptor.annotations, entry);
+    // Docker/containerd registers top-level names; a child hint cannot take
+    // the place of an actual top-level name expected by the Docker manifest.
+    if (depth === 0 && tag) ociTags.add(tag);
+    return entry;
+  }
+
+  for (const desc of list(idx.manifests, 1024)) {
+    const entry = await resolve(desc, 0);
+    found.add(entry.image.imageId);
   }
   if (found.size !== entries.size || [...byTag.keys()].some((tag) => !ociTags.has(tag)))
     invalid('OCI 索引与 Docker 镜像清单不一致');
@@ -411,7 +459,8 @@ export async function inspectDockerSave(filePath: string): Promise<ArchivedImage
       }
       for (const tag of list(spec.RepoTags ?? [], 256)) {
         const name = canonicalTag(tag);
-        if (assigned.has(name) && assigned.get(name) !== id) invalid('同一标签指向多个镜像');
+        if (assigned.has(name) && assigned.get(name) !== id)
+          invalid('同一标签指向多个镜像，' + singlePlatformHint);
         assigned.set(name, id);
         if (!entry.names.has(name)) entry.image.tags.push(tag as string);
         entry.names.add(name);
