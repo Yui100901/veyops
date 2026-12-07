@@ -1,4 +1,4 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, ParseUUIDPipe, Query } from '@nestjs/common';
 import { sql } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
 import type { GraphDefinition } from './execution-graph-definition';
@@ -11,7 +11,7 @@ export class GraphFlowCatalogController {
   constructor(private readonly database: DatabaseService) {}
 
   @Get()
-  async list() {
+  async list(@Query('projectId', new ParseUUIDPipe({ optional: true })) projectId?: string) {
     const db = this.database.db;
     const projects = await db
       .selectFrom('projects as project')
@@ -23,6 +23,7 @@ export class GraphFlowCatalogController {
       )
       .where('project.deleted_at', 'is', null)
       .where('project.id', '!=', operationProjectId)
+      .$if(projectId !== undefined, (query) => query.where('project.id', '=', projectId!))
       .select([
         'project.id',
         'project.name',

@@ -88,8 +88,13 @@ async function checkTemplates(databaseUrl?: string) {
     const project = (await createProject('template-fixture').expect(201)).body.data;
     const path = `${root}/projects/${project.id}/execution-graph`;
     async function projectCatalog() {
-      const { body } = await api.get(`${root}/delivery-flows`).expect(200);
-      return body.data.find(({ projectId }: { projectId: string }) => projectId === project.id);
+      const { body } = await api
+        .get(`${root}/delivery-flows`)
+        .query({ projectId: project.id })
+        .expect(200);
+      assert.equal(body.data.length, 1);
+      assert.equal(body.data[0].projectId, project.id);
+      return body.data[0];
     }
     const draft = (await api.get(path).expect(200)).body.data;
     assert.equal(draft.revision, 1);
@@ -546,7 +551,23 @@ async function checkTemplates(databaseUrl?: string) {
     );
     const graphs = await db.selectFrom('execution_graphs').select('project_id').execute();
     assert.deepEqual(graphs, [{ project_id: project.id }]);
+    const other = (await createProject('other-template-project').expect(201)).body.data;
+    const catalogUrl = `${root}/delivery-flows`;
+    const global = (await api.get(catalogUrl).expect(200)).body.data;
+    assert.deepEqual(
+      new Set(global.map((row: { projectId: string }) => row.projectId)),
+      new Set([project.id, other.id]),
+    );
+    assert.deepEqual(
+      await projectCatalog(),
+      global.find((row: { projectId: string }) => row.projectId === project.id),
+    );
+    await api.get(catalogUrl).query({ projectId: 'invalid' }).expect(400);
     await api.delete(`${root}/projects/${project.id}`).expect(200);
+    assert.deepEqual(
+      (await api.get(catalogUrl).query({ projectId: project.id }).expect(200)).body.data,
+      [],
+    );
     await api.post(expand).send(payload).expect(404);
   } finally {
     await app.close();
