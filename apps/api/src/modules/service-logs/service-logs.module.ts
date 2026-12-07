@@ -1,9 +1,13 @@
 import {
   Body,
+  BadRequestException,
+  type CanActivate,
   Controller,
   Delete,
+  type ExecutionContext,
   ForbiddenException,
   Get,
+  Injectable,
   Module,
   Param,
   Patch,
@@ -12,6 +16,7 @@ import {
   Query,
   Req,
   Sse,
+  UseGuards,
 } from '@nestjs/common';
 import { Type } from 'class-transformer';
 import {
@@ -23,6 +28,7 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  isUUID,
   ValidateIf,
   ValidateNested,
   MinLength,
@@ -58,6 +64,20 @@ class RefreshLogs {
   @IsUUID('all', { each: true })
   sourceIds?: string[];
 }
+@Injectable()
+class ServiceLogStreamScopeGuard implements CanActivate {
+  constructor(private readonly logs: ServiceLogsService) {}
+  async canActivate(context: ExecutionContext) {
+    const { projectId, serviceId } = context.switchToHttp().getRequest<{
+      params: { projectId?: string; serviceId: string };
+    }>().params;
+    if (!isUUID(serviceId) || (projectId !== undefined && !isUUID(projectId)))
+      throw new BadRequestException('资源标识无效');
+    // A slow database lookup inside an SSE handler can finish after its HTTP headers are sent.
+    await this.logs.requireService(projectId ?? null, serviceId);
+    return true;
+  }
+}
 @Controller(['projects/:projectId/services/:serviceId/logs', 'service-monitors/:serviceId/logs'])
 class ServiceLogsController {
   constructor(
@@ -77,7 +97,9 @@ class ServiceLogsController {
   ) {
     return this.logs.entries(projectId ?? null, serviceId, query);
   }
-  @Sse('stream') stream(
+  @UseGuards(ServiceLogStreamScopeGuard)
+  @Sse('stream')
+  stream(
     @Param('projectId', new ParseUUIDPipe({ optional: true })) projectId: string | undefined,
     @Param('serviceId', ParseUUIDPipe) serviceId: string,
     @Query() query: LogWindow,
@@ -150,6 +172,6 @@ class ServiceMonitorsController {
 }
 @Module({
   controllers: [ServiceLogsController, ServiceMonitorsController],
-  providers: [ServiceLogsService, ServiceMonitorsService],
+  providers: [ServiceLogsService, ServiceMonitorsService, ServiceLogStreamScopeGuard],
 })
 export class ServiceLogsModule {}

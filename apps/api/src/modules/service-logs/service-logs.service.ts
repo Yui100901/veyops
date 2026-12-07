@@ -115,7 +115,7 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
       .where('s.archived_at', 'is', null)
       .where('p.deleted_at', 'is', null);
   }
-  private async requireService(projectId: string | null, serviceId: string) {
+  async requireService(projectId: string | null, serviceId: string) {
     if (projectId === null) {
       const monitor = await this.store.db
         .selectFrom('service_monitors as m')
@@ -162,9 +162,9 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
     };
   }
   async entries(projectId: string | null, serviceId: string, query: ServiceLogQuery) {
-    await this.requireService(projectId, serviceId);
     if (query.from !== undefined && query.to !== undefined && query.from > query.to)
       throw new BadRequestException('开始时间晚于结束时间');
+    await this.requireService(projectId, serviceId);
     let rows = this.store.db
       .selectFrom('service_log_entries as log')
       .innerJoin('service_log_sources as source', 'source.id', 'log.source_id')

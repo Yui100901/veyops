@@ -99,7 +99,7 @@ async function checkServiceLogs(url?: string) {
               [forbiddenContainer, runtimeName, 'some.other'],
               [forbiddenContainer, 'another-container', ''],
             ]
-              .map((r) => r.join('\t'))
+              .map(([id, name, label]) => [id, name, JSON.stringify(label)].join('\t'))
               .join('\n') + '\n',
         };
       if (command.includes('docker logs')) {
@@ -366,6 +366,11 @@ async function checkServiceLogs(url?: string) {
       .query({ before: 'old-cursor' })
       .expect(400);
     await viewer.get(base.replace(project, randomUUID()) + '/stream').expect(404);
+    await viewer.get(monitors + '/' + randomUUID() + '/logs/stream').expect(404);
+    await viewer
+      .get(linked + '/logs/stream')
+      .query({ from: 20, to: 10 })
+      .expect(400);
     await withLogStream(stream + '?instance=' + container, cookie, async (next) => {
       assert.deepEqual(await next(), await entries({ instance: container, limit: 50 }));
     });
