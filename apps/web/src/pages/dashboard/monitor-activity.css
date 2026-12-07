@@ -1,0 +1,31 @@
+.dashboard-activity {
+  margin: 0;
+  padding: 0 var(--surface-inset);
+  list-style: none;
+}
+.dashboard-activity li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.15rem 0.6rem;
+  padding-block: 0.55rem;
+}
+.dashboard-activity li + li {
+  border-top: 1px solid var(--border);
+}
+.activity-location {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.12rem 0.5rem;
+  overflow-wrap: anywhere;
+}
+.dashboard-activity :is(small, time, p) {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.dashboard-activity p {
+  grid-column: 1 / -1;
+  margin: 0;
+  overflow-wrap: anywhere;
+}

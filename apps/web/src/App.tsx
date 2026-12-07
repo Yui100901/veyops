@@ -4,6 +4,7 @@ import { version as appVersion } from '../../../package.json';
 import type { FormEvent, ReactNode } from 'react';
 import {
   ArrowRight,
+  Activity,
   Command,
   FileClock,
   Boxes,
@@ -29,6 +30,7 @@ import AgentDrawer from './pages/ai/AgentDrawer';
 import { GlobalResourceSearch } from './GlobalResourceSearch';
 import { ResourceNavigationProvider } from './ResourceCreateLink';
 import { DashboardPage } from './pages/dashboard/Dashboard';
+import { serviceMonitorLogPath } from './pages/service-monitor/service-monitor-route';
 import { CredentialsPage } from './pages/infrastructure/Credentials';
 import { TaskPage, TasksPage } from './pages/operations/Operations';
 import { operationsTabForPath, operationsTabs } from './pages/operations/operation-routes';
@@ -66,6 +68,7 @@ const SystemPage = lazy(() =>
   import('./pages/settings/System').then(({ SystemPage }) => ({ default: SystemPage })),
 );
 const ImageWorkspace = lazy(() => import('./pages/images/ImageWorkspace'));
+const ServiceMonitor = lazy(() => import('./pages/service-monitor/ServiceMonitor'));
 const BackupsPage = lazy(() =>
   import('./pages/settings/Backups').then(({ BackupsPage }) => ({ default: BackupsPage })),
 );
@@ -84,7 +87,9 @@ const ServicePortal = lazy(() =>
   })),
 );
 const navigation = [
+  { path: '/overview', name: '平台概览', icon: LayoutDashboard },
   { path: '/portal', name: '服务门户', icon: LayoutGrid },
+  { path: '/service-monitor', name: '服务监控', icon: Activity },
   { path: '/projects', name: '项目发布', icon: FolderGit2 },
   { path: '/operations', name: '运维命令', icon: Terminal },
   { path: '/tasks', name: '任务中心', icon: ListTodo },
@@ -95,7 +100,6 @@ const navigation = [
 const sidebarPreference = 'veyops:sidebar-collapsed';
 
 const platformPages = [
-  { path: '/overview', name: '平台概览', icon: LayoutDashboard },
   { path: '/credentials', name: '凭据中心', icon: KeyRound },
   { path: '/audit', name: '操作审计', icon: FileClock },
   { path: '/settings', name: '系统设置', icon: Settings2 },
@@ -588,10 +592,9 @@ export function App() {
   );
   if (user.mustChangePassword || user.passwordChangeRecommended) return changePassword;
   const operationsTab = operationsTabForPath(routePath);
-  const platformPage =
-    routePath === '/platform'
-      ? platformPages[0]
-      : platformPages.find(({ path }) => routePath === path || routePath.startsWith(path + '/'));
+  const platformPage = platformPages.find(
+    ({ path }) => routePath === path || routePath.startsWith(path + '/'),
+  );
   const navigationPath = platformPage
     ? '/platform'
     : operationsTab
@@ -606,6 +609,13 @@ export function App() {
   );
   const pageTitle =
     routeTitles[routePath] ??
+    (routeRoot === 'service-monitor' && routeId
+      ? routeId === 'new'
+        ? '接入系统服务'
+        : routeSection === 'edit'
+          ? '编辑监控'
+          : '监控详情'
+      : undefined) ??
     (operationsTab ? operationsTabs[operationsTab] : undefined) ??
     platformPage?.name ??
     (flowTaskRoute
@@ -640,12 +650,28 @@ export function App() {
     page = <ServicePortal key={route} search={routeSearch} />;
   else if (routePath === '/builds')
     page = <Redirect path={'/projects' + (routeSearch ? '?' + routeSearch : '')} />;
-  else if (routePath === '/platform' || routePath === '/overview') page = <DashboardPage />;
+  else if (routePath === '/platform') page = <Redirect path={platformPages[0].path} />;
+  else if (routePath === '/overview') page = <DashboardPage />;
+  else if (routeRoot === 'service-monitor')
+    page = <ServiceMonitor key={routePath} path={routePath} query={params} user={user} />;
   else if (routePath === '/servers' || routePath === '/targets')
     page = <ServersPage user={user} search={routeSearch} />;
   else if (routePath === '/credentials') page = <CredentialsPage user={user} />;
   else if (routePath === '/projects') page = <ProjectsPage user={user} search={routeSearch} />;
   else if (creatingProject) page = <ProjectCreatePage user={user} search={routeSearch} />;
+  else if (
+    projectRoute?.location.resource === 'services' &&
+    projectRoute.location.panel === 'logs' &&
+    projectRoute.location.serviceId
+  )
+    page = (
+      <Redirect
+        path={serviceMonitorLogPath(
+          projectRoute.location.serviceId,
+          params.get('sourceId') ?? undefined,
+        )}
+      />
+    );
   else if (projectRoute)
     page = (
       <ProjectWorkspace
@@ -704,7 +730,7 @@ export function App() {
     page = (
       <div className="panel not-found">
         <h1>页面不存在</h1>
-        <a className="button primary" href="#/">
+        <a className="button primary" href="#/overview">
           返回概览
         </a>
       </div>

@@ -15,6 +15,8 @@ import {
 import type { Project, User } from '../../models';
 import { ResourceCreateLink } from '../../ResourceCreateLink';
 import { projectCreationPath } from '../projects/project-workspace-route';
+import { serviceMonitorPath } from '../service-monitor/service-monitor-route';
+import { monitorEventNames, type MonitorEvent } from '../service-monitor/monitor-activity';
 import {
   CredentialSelectField,
   useCredentialChoices,
@@ -35,18 +37,24 @@ const mailLabels: Record<string, { label: string; tone: string }> = {
 type Level = keyof typeof levelNames;
 type Stage = keyof typeof stageNames;
 
-interface Notice {
+interface NoticeBase {
   id: string;
   taskId: string | null;
-  projectId: string;
+  projectId: string | null;
   projectName: string | null;
   serviceId: string | null;
   serviceName: string | null;
   environmentId: string | null;
   environmentName: string | null;
-  stage: Stage;
   level: Level;
   status: string;
+  readAt: number | null;
+  createdAt: number;
+  mailStatus: string | null;
+}
+
+interface DeliveryNotice extends NoticeBase {
+  stage: Stage;
   summary: {
     success: number;
     failed: number;
@@ -55,10 +63,10 @@ interface Notice {
     deploymentSkipped: boolean;
     releases: string[];
   };
-  readAt: number | null;
-  createdAt: number;
-  mailStatus: string | null;
 }
+
+type Notice =
+  DeliveryNotice | (NoticeBase & { stage: 'SERVICE_MONITOR'; monitorEvent: MonitorEvent });
 
 interface Preferences {
   email: string | null;
@@ -160,7 +168,7 @@ export function NotificationPage() {
     <>
       <PageHeader
         title="通知"
-        description="查看构建、部署和回滚的结果。"
+        description="查看服务告警、恢复通知和交付结果。"
         action={
           <>
             <a className="button secondary" href="#/account/notifications">
@@ -224,13 +232,14 @@ export function NotificationPage() {
         ) : !notifications.data?.items.length ? (
           <Empty
             title="暂无匹配的通知"
-            description="调整筛选条件，或等待新的交付结果。"
+            description="可调整项目、等级或阅读状态。"
             icon={<Bell size={24} />}
           />
         ) : (
           <ul className="delivery-notices">
             {notifications.data.items.map((notice) => {
-              const summary = notice.summary;
+              const monitor = notice.stage === 'SERVICE_MONITOR' ? notice.monitorEvent : undefined;
+              const summary = notice.stage === 'SERVICE_MONITOR' ? undefined : notice.summary;
               const mail = notice.mailStatus ? mailLabels[notice.mailStatus] : undefined;
               return (
                 <li key={notice.id} className={notice.readAt ? '' : 'is-unread'}>
@@ -239,25 +248,42 @@ export function NotificationPage() {
                       {!notice.readAt && (
                         <span className="notice-unread-dot" title="未读" aria-label="未读" />
                       )}
-                      <h3>{stageNames[notice.stage]}</h3>
+                      <h3>
+                        {notice.stage === 'SERVICE_MONITOR'
+                          ? monitorEventNames[notice.monitorEvent.kind]
+                          : stageNames[notice.stage]}
+                      </h3>
                       <LevelBadge level={notice.level} />
-                      <Status value={notice.status} />
+                      {!monitor && <Status value={notice.status} />}
                     </div>
                     <time dateTime={new Date(notice.createdAt).toISOString()}>
                       {formatTime(notice.createdAt)}
                     </time>
                   </div>
                   <p>
-                    {[notice.projectName, notice.serviceName, notice.environmentName]
+                    {(monitor
+                      ? [
+                          notice.projectName ?? '系统服务',
+                          monitor.monitorName,
+                          monitor.serverName,
+                          monitor.type === 'DOCKER' ? 'Docker' : 'systemd',
+                        ]
+                      : [notice.projectName, notice.serviceName, notice.environmentName]
+                    )
                       .filter(Boolean)
                       .join(' · ') || '—'}
                   </p>
-                  <p>
-                    成功 {summary.success} · 失败 {summary.failed} · 跳过 {summary.skipped} · 待核查{' '}
-                    {summary.needsAttention}
-                  </p>
-                  {summary.deploymentSkipped && <p>构建阶段结束，部署未开始，当前发布未变更。</p>}
-                  {summary.releases.length > 0 && <p>恢复版本 {summary.releases.join('、')}</p>}
+                  {monitor && <p>{monitor.message}</p>}
+                  {summary && (
+                    <p>
+                      成功 {summary.success} · 失败 {summary.failed} · 跳过 {summary.skipped} ·
+                      待核查 {summary.needsAttention}
+                    </p>
+                  )}
+                  {summary?.deploymentSkipped && <p>构建阶段结束，部署未开始，当前发布未变更。</p>}
+                  {Boolean(summary?.releases.length) && (
+                    <p>恢复版本 {summary?.releases.join('、')}</p>
+                  )}
                   {mail && (
                     <p>
                       邮件投递{' '}
@@ -268,6 +294,14 @@ export function NotificationPage() {
                     </p>
                   )}
                   <div className="schedule-actions">
+                    {monitor && (
+                      <a
+                        className="text-link"
+                        href={'#' + serviceMonitorPath(monitor.monitorId, monitor.locationId)}
+                      >
+                        查看服务监控
+                      </a>
+                    )}
                     {notice.taskId && (
                       <a className="text-link" href={'#/tasks/' + notice.taskId}>
                         查看任务

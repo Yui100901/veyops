@@ -553,17 +553,39 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 | `POST /images/servers/:serverId/imports/preview` | 管理员或运维员以 `application/octet-stream` 上传 Docker 镜像归档。响应包含临时上传 ID、归档 SHA-256、镜像 ID、标签、平台、目标平台和校验结果。 |
 | `POST /images/servers/:serverId/imports/:uploadId/confirm` | 在同一账号、同一目标下复核归档并提交导入任务。重复确认同一次上传返回已有任务。可在任务中心查看结果。 |
 
-## 服务运行日志
+## 服务监控与运行日志
 
-创建或修改服务时传入 `logCollection`，包含 `enabled`、`mode`（`DOCKER` 或 `SYSTEMD`）和 `serverIds`。打开采集时至少选择一个有效目标。服务返回固定的 `runtimeName`，关联该服务的执行流可引用 `VEYOPS_SERVICE_RUNTIME_NAME`。
+`GET /service-monitors` 返回 `{items}`。每个监控包含所属项目、服务及部署位置 `locations`。项目服务沿用服务 ID。独立系统服务的 `projectId` 和 `serviceId` 为空。
 
-服务日志路径以 `/projects/:projectId/services/:serviceId/logs` 开头。
+| 接口 | 行为 |
+| --- | --- |
+| `GET /service-monitors/:id` | 返回监控配置和各位置的最近状态、时间及实例。 |
+| `POST /service-monitors` | 提交 `name` 和 `locations` 创建监控。接入项目服务时同时提供 `projectId`、`serviceId`。 |
+| `PATCH /service-monitors/:id` | 提交 `expectedRevision`，以及需要修改的名称或完整位置列表。版本冲突返回 409。 |
+| `DELETE /service-monitors/:id` | 移除监控配置及其采集记录。 |
+| `POST /service-monitors/:id/refresh` | 立即采样启用状态监控的位置。 |
+| `GET /service-monitors/:id/events` | 列出该服务的状态变化。 |
+| `GET /service-monitor-activity` | 返回最近动态 `items`、当前异常位置 `issues`、异常位置总数 `issueCount` 和监控位置数 `monitoredLocations`。 |
+
+每个位置指定 `serverId`、`type`（`DOCKER` 或 `SYSTEMD`）、`selector` 和三个开关 `logsEnabled`、`monitorEnabled`、`alertsEnabled`。启用告警需要同时启用状态监控。匹配方式如下。
+
+| selector.kind | 其他字段 | 含义 |
+| --- | --- | --- |
+| `COMPOSE_SERVICE` | `project`、`service` | 同时匹配 Compose 的项目和服务标签，支持多个副本。 |
+| `CONTAINER_NAME` | `name` | 精确匹配已有容器名。 |
+| `SYSTEMD_UNIT` | `unit` | 使用已有 unit 全名，例如 `orders.service`。 |
+| `RUNTIME_NAME` | 无 | 使用项目服务固定运行名，部署命令可引用 `VEYOPS_SERVICE_RUNTIME_NAME`。 |
+
+日志接口以 `/service-monitors/:id/logs` 开头，项目服务也可使用既有路径 `/projects/:projectId/services/:serviceId/logs`。
 
 | 接口 | 行为 |
 | --- | --- |
 | `GET /sources` | 返回各服务器的采集状态、最近成功时间、错误及保留上限。 |
 | `POST /refresh` | 管理员或运维员立即采集启用的来源，可传 `sourceIds` 选择部分来源。 |
-| `GET /entries` | 按 `serverId`、`sourceId`、`instance`、`from`、`to` 筛选。时间使用毫秒，使用响应中的 `nextCursor` 作为下一页 `before`。 |
+| `GET /entries` | 按 `serverId`、`sourceId`、`instance`、`q`（日志文本子串）、`from`、`to` 筛选。时间使用毫秒，使用响应中的 `nextCursor` 作为下一页 `before`。 |
+| `GET /stream` | 以 SSE 推送已采集的日志，支持按位置和实例筛选。 |
+
+监控事件的站内通知使用 `stage: "SERVICE_MONITOR"`，详情位于 `monitorEvent`。读取通知和更新已读状态沿用 `/notifications` 接口。
 
 ## AI 会话管理
 

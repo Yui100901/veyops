@@ -1,5 +1,5 @@
 import { TaskTable } from '../operations/TaskTable';
-import { Activity, ArrowRight, FolderGit2, Server, TriangleAlert } from 'lucide-react';
+import { ArrowRight, Box, FolderGit2, ListTodo, Server } from 'lucide-react';
 import { formatTime, useResource } from '../../api';
 import {
   CardLink,
@@ -11,6 +11,8 @@ import {
   Status,
 } from '../../components';
 import type { Dashboard, DashboardDeployment } from '../../models';
+import type { MonitorActivity } from '../service-monitor/monitor-activity';
+import { MonitorActivityPanels } from './MonitorActivityPanels';
 
 const healthNames: Record<string, string> = {
   HEALTHY: '健康检查通过',
@@ -68,7 +70,7 @@ function DeploymentTable({ rows }: { rows: DashboardDeployment[] }) {
   );
 }
 
-function DashboardSummary({ data }: { data: Dashboard }) {
+function DashboardSummary({ data, activity }: { data: Dashboard; activity?: MonitorActivity }) {
   const stats = [
     {
       label: '服务器',
@@ -82,25 +84,25 @@ function DashboardSummary({ data }: { data: Dashboard }) {
       label: '项目',
       value: data.projects,
       icon: FolderGit2,
-      detail: `${data.services.total} 个服务`,
+      detail: '查看项目发布',
       link: '/projects',
       color: 'blue',
     },
     {
-      label: '运行中服务',
-      value: data.services.running,
-      icon: Activity,
-      detail: '最近部署成功且健康',
-      link: '/deployments',
+      label: '项目服务',
+      value: data.services.total,
+      icon: Box,
+      detail: '查看服务门户',
+      link: '/portal',
       color: 'teal',
     },
     {
-      label: '异常服务',
-      value: data.services.abnormal,
-      icon: TriangleAlert,
-      detail: '查看异常项目',
-      link: '/portal?abnormal=true',
-      color: 'red',
+      label: '任务',
+      value: data.totalTasks,
+      icon: ListTodo,
+      detail: `${data.activeTasks} 项待执行或处理中`,
+      link: '/tasks',
+      color: 'blue',
     },
   ];
   return (
@@ -123,6 +125,7 @@ function DashboardSummary({ data }: { data: Dashboard }) {
         ))}
       </div>
       <div className="dashboard-main">
+        {activity && <MonitorActivityPanels data={activity} />}
         <Section
           title="最近部署"
           subtitle="依据最近发布与健康检查"
@@ -162,23 +165,28 @@ function DashboardSummary({ data }: { data: Dashboard }) {
           </Section>
         )}
       </div>
-      <p className="footnote">服务器和服务状态依据最近记录更新。</p>
     </>
   );
 }
 
 export function DashboardPage() {
   const { data, error, loading, reload } = useResource<Dashboard>('/dashboard', 10000);
+  const activity = useResource<MonitorActivity>('/service-monitor-activity?limit=6', 10000);
   return (
     <>
       <PageHeader
-        title="工作空间概览"
-        description="查看服务器连接、服务健康和近期执行。"
-        action={<RefreshButton onClick={reload} />}
+        title="平台概览"
+        description=""
+        action={
+          <RefreshButton
+            onClick={() => Promise.all([reload(), activity.reload()]).then(() => undefined)}
+          />
+        }
       />
       <ErrorBanner error={error} retry={reload} />
+      <ErrorBanner error={activity.error} retry={activity.reload} />
       {loading && <Loading />}
-      {data && <DashboardSummary data={data} />}
+      {data && <DashboardSummary data={data} activity={activity.data} />}
     </>
   );
 }
