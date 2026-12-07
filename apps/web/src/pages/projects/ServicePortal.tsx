@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Search, X } from 'lucide-react';
+import { ScrollText, Search, X } from 'lucide-react';
 import { formatTime, navigate, useResource } from '../../api';
 import { portalFilterParams, workspaceOrigin } from '../../workspace-navigation';
 import {
@@ -12,6 +12,7 @@ import {
   Section,
 } from '../../components';
 import { ProjectAccessLinks, type ProjectAccessLink } from './ProjectAccessLinks';
+import { ServiceCardFlows, type ServiceFlowCatalog } from './ServiceCardFlows';
 import { projectResourcePath } from './project-workspace-route';
 import './service-portal.css';
 
@@ -86,6 +87,7 @@ export function ServicePortal({ search }: { search?: string }) {
   const [tag, setTag] = useState(query.get('tag') ?? '');
   const [abnormal, setAbnormal] = useState(query.get('abnormal') === 'true');
   const resource = useResource<PortalResult>(`/portal${query.size ? '?' + query : ''}`);
+  const catalog = useResource<ServiceFlowCatalog[]>('/delivery-flows');
   const source = workspaceOrigin('portal', query.toString());
 
   function applyFilters(onlyAbnormal: boolean) {
@@ -109,7 +111,9 @@ export function ServicePortal({ search }: { search?: string }) {
         description={
           query.has('serviceId') ? '仅显示所选服务' : query.has('projectId') ? '仅显示所选项目' : ''
         }
-        action={<RefreshButton onClick={resource.reload} />}
+        action={
+          <RefreshButton onClick={() => Promise.all([resource.reload(), catalog.reload()])} />
+        }
       />
       <form className="panel workbench-filterbar portal-filters" onSubmit={searchServices}>
         <div className="portal-filter-keyword">
@@ -193,27 +197,51 @@ export function ServicePortal({ search }: { search?: string }) {
                         aria-labelledby={`portal-service-${service.id}`}
                       >
                         <div className="portal-service-header">
-                          <h3 id={`portal-service-${service.id}`}>
+                          <div className="portal-service-title">
+                            <h3 id={`portal-service-${service.id}`}>
+                              <a
+                                className="text-link"
+                                href={
+                                  '#' +
+                                  projectResourcePath(project.id, {
+                                    ...source,
+                                    resource: 'services',
+                                    serviceId: service.id,
+                                  })
+                                }
+                              >
+                                {service.name}
+                              </a>
+                            </h3>
                             <a
-                              className="text-link"
+                              className="portal-service-logs text-link"
                               href={
                                 '#' +
                                 projectResourcePath(project.id, {
                                   ...source,
                                   resource: 'services',
                                   serviceId: service.id,
+                                  panel: 'logs',
                                 })
                               }
                             >
-                              {service.name}
+                              <ScrollText size={15} aria-hidden="true" /> 查看日志
                             </a>
-                          </h3>
+                          </div>
                           <DeliveryStatus targets={service.targets} />
                         </div>
                         <ProjectAccessLinks
                           addresses={service.addresses}
                           density="compact"
                           showEmpty
+                        />
+                        <ServiceCardFlows
+                          projectId={project.id}
+                          serviceId={service.id}
+                          catalog={catalog.data}
+                          error={catalog.error}
+                          scope={source}
+                          showDrafts={false}
                         />
                       </article>
                     ))}
