@@ -2639,6 +2639,18 @@ export const migrationProvider: MigrationProvider = {
           await db.schema.alterTable('registries').dropColumn('cache_revision').execute();
         },
       } satisfies Migration,
+      '063_audit_history_order': {
+        async up(db) {
+          await db.schema
+            .createIndex('audit_logs_history')
+            .on('audit_logs')
+            .columns(['created_at', 'id'])
+            .execute();
+        },
+        async down(db) {
+          await db.schema.dropIndex('audit_logs_history').execute();
+        },
+      } satisfies Migration,
     };
   },
 };

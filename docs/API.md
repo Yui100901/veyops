@@ -76,7 +76,10 @@
 | GET / POST           | /projects/:id/environment-sets                                         | 查询或创建可由开始节点引用的项目变量集合                                                                                                    |
 | GET                  | /dashboard                                                             | 服务器、项目、服务和任务统计，最近部署、最近任务及失败任务                                                                                  |
 | GET                  | /audit                                                                 | 最近200条非敏感操作审计                                                                                                                     |
+| GET                  | /audit/records                                                         | 在全部审计记录中组合筛选，以游标分页返回列表字段                                                                                             |
 | GET / PATCH          | /system                                                                | 查看版本、数据库和当前 API 进程的 Worker / 管理员更新执行默认值                                                                 |
+
+所有登录角色可访问 `GET /audit/records`。可用 `action`、`resourceType`、`resourceId`、`actor` 组合筛选，支持不区分大小写的字面子串，每项最多 160 字符。`actor` 匹配用户名或用户 ID，`actorType=USER|SYSTEM` 区分用户与系统。`from` 与 `to` 为 Unix 毫秒时间戳，包含起点、排除终点。结果按发生时间及记录 ID 倒序排列。响应数据为 `{items,nextCursor}`，每项包含 `id,action,resourceType,resourceId,actorType,actorId,actorName,createdAt`。`limit` 默认 50，范围 1–200。查询下一页时保留筛选条件，并将 `nextCursor` 传入 `cursor`；`null` 表示已到末页。
 
 凭据 `type` 包括 SSH_PASSWORD、SSH_KEY、GIT_TOKEN、GIT_PASSWORD、API_KEY、API_SECRET、DOCKER_REGISTRY、USERNAME_PASSWORD、CUSTOM_SECRET。SSH_PASSWORD 使用 `secret:{password}`；SSH_KEY 使用 `{privateKey,passphrase?}`；GIT_TOKEN 使用 `{token}`；API_KEY 使用 `{apiKey}`。GET 永不返回 secret、ciphertext、nonce、auth_tag。
 
