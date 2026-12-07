@@ -18,34 +18,39 @@ test('deployment selectors precisely distinguish container names, runtime labels
   const a = 'a'.repeat(64),
     b = 'b'.repeat(64),
     c = 'c'.repeat(64);
+  const row = (id: string, name: string, ...labels: string[]) =>
+    [id, name, ...labels.map((label) => JSON.stringify(label))].join('\t');
   const compose = dockerInstanceSelection(
     { kind: 'COMPOSE_SERVICE', project: 'orders', service: 'api' },
     null,
   );
   assert.match(compose.script, /com.docker.compose.project=orders/);
   assert.match(compose.script, /com.docker.compose.service=api/);
+  assert.ok(compose.script.includes('{{json (.Label "com.docker.compose.project")}}'));
   assert.deepEqual(
     compose.parse(
       [
-        a + '\torders-api-1\torders\tapi',
-        b + '\tsandbox-api-1\tsandbox\tapi',
-        c + '\torders-worker-1\torders\tworker',
+        row(a, 'orders-api-1', 'orders', 'api'),
+        row(b, 'sandbox-api-1', 'sandbox', 'api'),
+        row(c, 'orders-worker-1', 'orders', 'worker\nmaintenance\twindow'),
       ].join('\n'),
     ),
     [{ id: a, name: 'orders-api-1' }],
   );
   assert.deepEqual(
     dockerInstanceSelection({ kind: 'CONTAINER_NAME', name: 'orders.api' }, null).parse(
-      a + '\torders.api\tother\n' + b + '\torders_api\t',
+      [row(a, 'orders.api', 'other'), row(b, 'orders_api', '')].join('\n'),
     ),
     [{ id: a, name: 'orders.api' }],
   );
   assert.deepEqual(
     dockerInstanceSelection({ kind: 'RUNTIME_NAME' }, 'project.api').parse(
-      a + '\talias\tproject.api\n' + b + '\tproject.api\twrong',
+      [row(a, 'alias', 'project.api'), row(b, 'project.api', 'wrong\r\nlabel')].join('\n'),
     ),
     [{ id: a, name: 'alias' }],
   );
+  assert.throws(() => compose.parse(row(a, 'orders-api-1', 'orders', 'api', 'extra')));
+  assert.throws(() => compose.parse([a, 'orders-api-1', 'null', '"api"'].join('\t')));
   assert.equal(
     systemdUnit({ kind: 'SYSTEMD_UNIT', unit: 'orders@west.service' }, null),
     'orders@west.service',

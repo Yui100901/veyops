@@ -51,8 +51,8 @@ export function dockerInstanceSelection(selector: MonitorSelector, runtimeName: 
   const valid = parseMonitorSelector(selector, 'DOCKER', runtimeName);
   const compose = valid.kind === 'COMPOSE_SERVICE';
   const format = compose
-    ? '{{.ID}}\t{{.Names}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.service"}}'
-    : '{{.ID}}\t{{.Names}}\t{{.Label "io.veyops.service"}}';
+    ? '{{.ID}}\t{{.Names}}\t{{json (.Label "com.docker.compose.project")}}\t{{json (.Label "com.docker.compose.service")}}'
+    : '{{.ID}}\t{{.Names}}\t{{json (.Label "io.veyops.service")}}';
   const command = (filters: string[]) =>
     'docker ps -a --no-trunc --format ' +
     q(format) +
@@ -72,13 +72,20 @@ export function dockerInstanceSelection(selector: MonitorSelector, runtimeName: 
     parse(output: string) {
       const found = new Map<string, { id: string; name: string }>();
       for (const line of output.split(/\r?\n/).filter(Boolean)) {
-        const [id, instance, label, service] = line.split('\t');
+        const fields = line.split('\t');
+        const [id, instance] = fields;
         if (
+          fields.length !== (compose ? 4 : 3) ||
           !/^[a-f0-9]{64}$/.test(id ?? '') ||
           !instance ||
           !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$/.test(instance)
         )
           throw new Error('Docker 容器清单格式无效');
+        const [label, service] = fields.slice(2).map((field) => {
+          const value: unknown = JSON.parse(field);
+          if (typeof value !== 'string') throw new Error('Docker 容器标签格式无效');
+          return value;
+        });
         if (
           compose
             ? label === valid.project && service === valid.service
