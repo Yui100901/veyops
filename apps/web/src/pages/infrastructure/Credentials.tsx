@@ -1,7 +1,7 @@
 import { InlineEditor, useInlineEditor } from '../../InlineEditor';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { KeyRound, Pencil, Plus, ShieldCheck } from 'lucide-react';
+import { KeyRound, Pencil, Plus } from 'lucide-react';
 import { api, formatTime, message, remove, useResource } from '../../api';
 import {
   Confirm,
@@ -33,6 +33,27 @@ export function CredentialsPage({ user }: { user: User }) {
   const [deleting, setDeleting] = useState<Credential>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [nameFilter, setNameFilter] = useState('');
+  const [typeFilter, setTypeFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const credentials = resource.data ?? [];
+  const nameQuery = nameFilter.trim().toLowerCase();
+  const filtering = Boolean(nameQuery || typeFilter || statusFilter);
+  const typeLabel = (item: Credential) => credentialLabels[item.type] ?? item.type;
+  const types = [...new Set([...credentials.map(typeLabel), typeFilter].filter(Boolean))].sort(
+    (a, b) => a.localeCompare(b, 'zh-CN'),
+  );
+  const visible = credentials.filter(
+    (item) =>
+      item.name.toLowerCase().includes(nameQuery) &&
+      (!typeFilter || typeLabel(item) === typeFilter) &&
+      (!statusFilter || item.status === statusFilter),
+  );
+  function clearFilters() {
+    setNameFilter('');
+    setTypeFilter('');
+    setStatusFilter('');
+  }
   async function deleteCredential() {
     if (!deleting) return;
     setBusy(true);
@@ -91,20 +112,59 @@ export function CredentialsPage({ user }: { user: User }) {
           }
         />
         <ErrorBanner error={resource.error} retry={resource.reload} />
-        <div className="security-banner">
-          <span className="security-icon">
-            <ShieldCheck size={25} />
-          </span>
-          <div>
-            <h3>凭据在使用时解密，保存后不可查看明文</h3>
-            <p>AES-256-GCM 加密 · 密钥保存在数据库之外 · 凭据引用检查</p>
-          </div>
-          <span className="small-tag">加密存储</span>
-        </div>
-        <Section title="认证凭据" subtitle={`共 ${resource.data?.length ?? 0} 项凭据`}>
+        <Section
+          title="认证凭据"
+          subtitle={
+            resource.data &&
+            (filtering
+              ? `匹配 ${visible.length} 项，共 ${credentials.length} 项凭据`
+              : `共 ${credentials.length} 项凭据`)
+          }
+        >
+          {resource.data && (credentials.length > 0 || filtering) && (
+            <div
+              role="search"
+              aria-label="筛选凭据"
+              className="workbench-filterbar credentials-filterbar"
+            >
+              <Field label="凭据名称">
+                <input
+                  type="search"
+                  placeholder="搜索名称"
+                  value={nameFilter}
+                  onChange={(e) => setNameFilter(e.target.value)}
+                />
+              </Field>
+              <Field label="类型">
+                <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
+                  <option value="">全部类型</option>
+                  {types.map((type) => (
+                    <option key={type} value={type}>
+                      {type}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="状态">
+                <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+                  <option value="">全部状态</option>
+                  <option value="ACTIVE">已启用</option>
+                  <option value="DISABLED">已禁用</option>
+                </select>
+              </Field>
+              <button
+                type="button"
+                className="button secondary small"
+                disabled={!nameFilter && !typeFilter && !statusFilter}
+                onClick={clearFilters}
+              >
+                清除筛选
+              </button>
+            </div>
+          )}
           {resource.loading ? (
             <Loading />
-          ) : !resource.data?.length ? (
+          ) : !resource.data ? null : !credentials.length ? (
             <Empty
               icon={<KeyRound size={25} />}
               title="创建第一个安全凭据"
@@ -118,6 +178,10 @@ export function CredentialsPage({ user }: { user: User }) {
                 )
               }
             />
+          ) : !visible.length ? (
+            <p role="status" className="mini-empty">
+              没有符合筛选条件的凭据
+            </p>
           ) : (
             <div className="table-scroll">
               <table>
@@ -131,7 +195,7 @@ export function CredentialsPage({ user }: { user: User }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {resource.data.map((item) => (
+                  {visible.map((item) => (
                     <tr key={item.id}>
                       <td>
                         <div className="table-name">
@@ -141,7 +205,7 @@ export function CredentialsPage({ user }: { user: User }) {
                           <strong>{item.name}</strong>
                         </div>
                       </td>
-                      <td>{credentialLabels[item.type] ?? item.type}</td>
+                      <td>{typeLabel(item)}</td>
                       <td>
                         <Status value={item.status} />
                       </td>

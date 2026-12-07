@@ -196,15 +196,6 @@ export function SystemPage({ user }: { user: User }) {
                 <Check size={16} />
               </span>
               <div>
-                <strong>凭据加密</strong>
-                <p>AES-256-GCM，主密钥与数据库分离。</p>
-              </div>
-            </div>
-            <div className="security-feature">
-              <span>
-                <Check size={16} />
-              </span>
-              <div>
                 <strong>严格主机验证</strong>
                 <p>连接前验证 SSH 主机指纹。</p>
               </div>
