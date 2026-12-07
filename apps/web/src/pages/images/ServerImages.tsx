@@ -1,11 +1,12 @@
-import { useState } from 'react';
-import { formatTime, useResource } from '../../api';
+import { useEffect, useState } from 'react';
+import { activeTask, formatTime, useResource } from '../../api';
 import { DeleteIconButton, ErrorBanner, Loading, RefreshButton, Section } from '../../components';
-import type { Server, ServerGroup } from '../../models';
+import type { Server, ServerGroup, Task } from '../../models';
 import { ImageInventoryList } from './ImageInventoryList';
 import { ServerImageRow, preferredReference } from './ServerImageRow';
 import type { ImageAction, ImageInventory, ServerImage, SubmittedImageTask } from './image-types';
 import { ImageOperationForm, ImageTaskLinks } from './ImageOperationForm';
+import { ImageImportForm } from './ImageImportForm';
 
 export function ServerImages({
   serverId,
@@ -24,9 +25,21 @@ export function ServerImages({
   const [term, setTerm] = useState(imageId);
   const [selected, setSelected] = useState<string[]>([]);
   const [references, setReferences] = useState<Record<string, string>>({});
-  const [action, setAction] = useState<ImageAction>();
+  const [action, setAction] = useState<ImageAction | 'IMPORT'>();
   const [tasks, setTasks] = useState<SubmittedImageTask[]>([]);
+  const [pendingImport, setPendingImport] = useState('');
+  const importTask = useResource<Task>(
+    pendingImport ? '/tasks/' + pendingImport : null,
+    pendingImport ? 2500 : 0,
+  );
   const [refreshing, setRefreshing] = useState(false);
+  const { reload: reloadInventory } = inventory;
+  useEffect(() => {
+    const task = importTask.data;
+    if (task?.id !== pendingImport || !task || activeTask(task.status)) return;
+    setPendingImport('');
+    void reloadInventory();
+  }, [pendingImport, importTask.data, reloadInventory]);
   const data = inventory.data;
   const live = !!data && !data.stale && !inventory.error && !refreshing;
   function reference(image: ServerImage) {
@@ -83,6 +96,13 @@ export function ServerImages({
           <button
             type="button"
             className="button secondary small"
+            onClick={() => setAction('IMPORT')}
+          >
+            导入镜像归档
+          </button>
+          <button
+            type="button"
+            className="button secondary small"
             disabled={!live || !sourceImages.length}
             onClick={() => setAction('MIGRATE')}
           >
@@ -107,7 +127,19 @@ export function ServerImages({
       {action === 'DELETE' && protectedSelection && (
         <p className="field-note">所选镜像已关联产物。可打开对应的产物详情查看保留和清理情况。</p>
       )}
-      {canOperate && action && (action === 'PULL' || live) && (
+      {canOperate && action === 'IMPORT' && (
+        <ImageImportForm
+          serverId={serverId}
+          serverName={servers.find((server) => server.id === serverId)?.name ?? serverId}
+          onClose={() => setAction(undefined)}
+          onDone={(items) => {
+            setPendingImport(items[0]?.id ?? '');
+            setTasks(items);
+            setAction(undefined);
+          }}
+        />
+      )}
+      {canOperate && action && action !== 'IMPORT' && (action === 'PULL' || live) && (
         <ImageOperationForm
           key={action}
           operation={action}

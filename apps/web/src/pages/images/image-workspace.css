@@ -149,6 +149,18 @@
 .image-operation textarea {
   font-family: ui-monospace, monospace;
 }
+.image-archive-preview {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.image-archive-preview td code {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.image-archive-preview summary {
+  cursor: pointer;
+}
 .image-selection,
 .image-task-links ul {
   list-style: none;

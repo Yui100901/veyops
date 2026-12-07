@@ -4,8 +4,22 @@ export type SourceImage = { serverId: string; imageId: string; reference?: strin
 export type SubmittedImageTask = {
   id: string;
   name: string;
-  reference: string;
+  reference?: string;
   downloadUrl?: string;
+};
+
+export type ArchiveImage = {
+  imageId: string;
+  tags: string[];
+  os: string;
+  architecture: string;
+  variant?: string;
+};
+
+export type ImageArchive = {
+  images: ArchiveImage[];
+  checksum: string;
+  sizeBytes: number;
 };
 
 export type ServerImage = {

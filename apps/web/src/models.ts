@@ -293,7 +293,8 @@ export interface DeliveryStepNode {
 }
 export interface Task {
   imageOperation?: {
-    operation: 'PULL' | 'DELETE' | 'MIGRATE' | 'EXPORT';
+    operation: 'PULL' | 'DELETE' | 'MIGRATE' | 'EXPORT' | 'IMPORT';
+    archive?: import('./pages/images/image-types').ImageArchive;
     reference: string;
     imageId?: string;
     sourceServerName?: string;

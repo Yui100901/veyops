@@ -34,6 +34,7 @@ import {
 import type { Task, TaskTarget, User } from '../../models';
 import { workspaceOrigin } from '../../workspace-navigation';
 import { TaskTable, taskTypeLabel } from './TaskTable';
+import { ImageArchivePreview } from '../images/ImageArchivePreview';
 import { deliveryPath, deliveryTaskReturn, readDeliveryScope } from '../delivery/delivery-route';
 import { graphWorkbenchPath } from '../execution-graph/graph-workbench-context';
 import { RunArtifacts } from '../delivery/Delivery';
@@ -452,7 +453,11 @@ export function TaskPage({ id, user, search }: { id: string; user: User; search?
       )}
       {value.imageOperation && (
         <Section title="镜像操作" body="compact">
-          <span className="mono">{value.imageOperation.reference}</span>
+          {value.imageOperation.archive ? (
+            <ImageArchivePreview archive={value.imageOperation.archive} />
+          ) : (
+            <span className="mono">{value.imageOperation.reference}</span>
+          )}
           {value.imageOperation.directory && (
             <p>
               保存目录 · <code>{value.imageOperation.directory}</code>
