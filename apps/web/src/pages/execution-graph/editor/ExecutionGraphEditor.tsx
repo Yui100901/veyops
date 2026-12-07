@@ -1351,6 +1351,7 @@ export function ProjectGraphEditor({
                     canEdit={canEdit}
                     patch={patch}
                     sources={inspectedActionStart?.start?.sources ?? []}
+                    serviceId={inspectedActionStart?.start?.release?.serviceId}
                     selectOperation={(operation) =>
                       patch(changeOperation(inspected, operation, inspectedModel))
                     }

@@ -27,6 +27,7 @@ import {
 } from '../simplified-flow';
 import { GraphFieldValue, referenceId } from './ExecutionGraphFields';
 import { GraphResourceDialog } from '../GraphResourceDialog';
+import { GraphServiceLogHint } from '../GraphServiceLogHint';
 import { GraphResourceContext } from '../graph-resource-context';
 import { SimplifiedEnvironmentSettings } from './SimplifiedEnvironmentSettings';
 import { SimplifiedArtifactInputs, SimplifiedArtifactOutputs } from './SimplifiedArtifactSettings';
@@ -382,6 +383,13 @@ export function SimplifiedStartSettings({
         control('start.release.serviceId', '关联项目服务（可选）', 'SERVICE', serviceId, (value) =>
           patchStart({ release: value ? { serviceId: String(value) } : undefined }),
         )}
+      {serviceId && (
+        <GraphServiceLogHint
+          project={project}
+          serviceId={serviceId}
+          servers={fixedExecution ? targets.servers : undefined}
+        />
+      )}
       {legacyRelease && (
         <div className="graph-field-card graph-entry-card" data-graph-node-field="start.release">
           <p className="field-note">此节点包含旧的发布配置。请在引用产物中设置各个产物来源。</p>
@@ -556,9 +564,11 @@ export function SimplifiedActionSettings({
   canEdit,
   patch,
   sources,
+  serviceId,
   selectOperation,
 }: NodeSettings & {
   sources: SimplifiedSource[];
+  serviceId?: string;
   selectOperation?: (operation: SimplifiedAction) => void;
 }) {
   const operation = effectiveNodeType(node);
@@ -605,6 +615,9 @@ export function SimplifiedActionSettings({
   );
   return (
     <div className="graph-inspector-panel graph-fields">
+      {serviceId && (operation === 'BUILD' || operation === 'SHELL' || operation === 'CHECK') && (
+        <GraphServiceLogHint project={project} serviceId={serviceId} />
+      )}
       {canEdit && (
         <div className="graph-fields">
           <p className="graph-action-name">

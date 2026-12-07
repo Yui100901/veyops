@@ -1,0 +1,20 @@
+.graph-service-log-hint {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--surface-soft, #f7faf9);
+  overflow-wrap: anywhere;
+}
+.graph-service-log-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.65rem;
+}
+.graph-service-log-hint p {
+  margin: 0;
+  font-size: 0.875rem;
+}

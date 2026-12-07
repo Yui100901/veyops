@@ -1664,6 +1664,7 @@ function PublishedNodes({
                     canEdit={false}
                     patch={() => {}}
                     sources={inspectedStart?.sources ?? []}
+                    serviceId={inspectedStart?.release?.serviceId}
                   />
                 ) : simplified && definition.canvas ? (
                   <NodeOperationFields

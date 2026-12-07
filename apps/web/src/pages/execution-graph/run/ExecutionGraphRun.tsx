@@ -10,6 +10,7 @@ import {
   type FieldScope,
 } from '../editor/ExecutionGraphFields';
 import { GraphFieldCreateActions, repeatedResourceTypes } from '../editor/GraphFieldCreateActions';
+import { GraphServiceLogHint } from '../GraphServiceLogHint';
 import { ExecutionPlan, ExecutionPlanChanges, type Preview } from './ExecutionGraphPreview';
 import { ExecutionGraphRepairLinks, runParameterFields } from './ExecutionGraphRepairLinks';
 import { GraphRunResults, planIssueLabels, repairKind } from './ExecutionGraphRunEvidence';
@@ -411,6 +412,13 @@ export function ExecutionGraphStart({
       }}
     >
       <h3>{preview ? '确认执行预览' : revision ? '预览已失效' : '运行参数'}</h3>
+      {start?.release?.serviceId && (
+        <GraphServiceLogHint
+          project={project}
+          serviceId={start.release.serviceId}
+          servers={targets.servers}
+        />
+      )}
       <fieldset
         aria-label="运行输入"
         disabled={busy || Boolean(preview || revision)}
