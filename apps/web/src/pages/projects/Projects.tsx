@@ -131,7 +131,7 @@ function ProjectFlowRow({
   );
 }
 
-function ProjectCardLists({
+function ProjectCard({
   project,
   entry,
   origin,
@@ -154,72 +154,110 @@ function ProjectCardLists({
 }) {
   const [expanded, setExpanded] = useState(false);
   const flowSection = useRef<HTMLElement>(null);
-  const listId = 'project-flows-' + project.id;
+  const [servicesOverflow, setServicesOverflow] = useState(false);
+  const detailsId = 'project-details-' + project.id;
   const flows = entry?.flows ?? [];
   const visibleFlows = expanded ? flows : flows.slice(0, flowPreviewLimit);
   return (
-    <div className="project-card-body">
-      <section
-        ref={flowSection}
-        className="project-card-flows"
-        aria-label={project.name + '的执行流'}
-      >
-        <h3>执行流</h3>
-        {loading && (
-          <div className="project-flow-empty" role="status">
-            正在加载执行流…
+    <article className="panel project-card">
+      <div className="project-card-top">
+        <span className="project-avatar" aria-hidden="true">
+          <FolderGit2 size={19} />
+        </span>
+        <div className="project-card-heading">
+          <h2>
+            <a
+              id={'project-title-' + project.id}
+              className="text-link"
+              href={'#' + projectResourcePath(project.id, origin)}
+            >
+              {project.name}
+            </a>
+          </h2>
+          <div className="project-card-meta">
+            <span className="project-slug mono">{project.slug}</span>
+            {entry?.hasDraftChanges && <span className="tag">有未发布修改</span>}
           </div>
-        )}
-        {error && <div className="project-flow-empty">执行流暂不可用</div>}
-        <ErrorBanner error={runError} />
-        {!loading && !error && flows.length === 0 && (
-          <div className="project-flow-empty">
-            <span>暂无执行流</span>
-            {canEdit && (
-              <a
-                className="button secondary small"
-                href={'#' + graphWorkbenchPath(project.id, { ...origin, pane: 'draft' })}
-              >
-                配置画布
-              </a>
-            )}
-          </div>
-        )}
-        {flows.length > 0 && (
-          <ul id={listId} className="project-flow-list">
-            {visibleFlows.map((flow) => (
-              <ProjectFlowRow
-                key={flow.id}
-                projectId={project.id}
-                flow={flow}
-                origin={origin}
-                canEdit={canEdit}
-                busy={busy}
-                start={start}
-              />
-            ))}
-          </ul>
-        )}
-        {flows.length > flowPreviewLimit && (
+        </div>
+        {(expanded || flows.length > flowPreviewLimit || servicesOverflow) && (
           <button
             type="button"
-            className="button secondary small project-disclosure"
-            aria-controls={listId}
+            className="button secondary small project-details-toggle"
             aria-expanded={expanded}
+            aria-controls={detailsId}
             onClick={() => setExpanded(!expanded)}
           >
-            {expanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-            {expanded ? '收起执行流' : `展开其余 ${flows.length - flowPreviewLimit} 条执行流`}
+            {expanded ? (
+              <ChevronUp size={15} aria-hidden="true" />
+            ) : (
+              <ChevronDown size={15} aria-hidden="true" />
+            )}
+            {expanded ? '收起项目详情' : '展开项目详情'}
           </button>
         )}
-      </section>
-      <ProjectCardServices
-        project={project}
-        origin={origin}
-        flowSection={flowSection}
-        hasFlows={flows.length > 0}
-      />
-    </div>
+      </div>
+      {project.tags.length > 0 && (
+        <div className="tags">
+          {project.tags.map((tag) => (
+            <span className="tag" key={tag}>
+              {tag}
+            </span>
+          ))}
+        </div>
+      )}
+      <div id={detailsId} className="project-card-body">
+        <section
+          ref={flowSection}
+          className="project-card-flows"
+          aria-label={project.name + '的执行流'}
+        >
+          <h3>执行流</h3>
+          {loading && (
+            <div className="project-flow-empty" role="status">
+              正在加载执行流…
+            </div>
+          )}
+          {error && <div className="project-flow-empty">执行流暂不可用</div>}
+          <ErrorBanner error={runError} />
+          {!loading && !error && flows.length === 0 && (
+            <div className="project-flow-empty">
+              <span>暂无执行流</span>
+              {canEdit && (
+                <a
+                  className="button secondary small"
+                  href={'#' + graphWorkbenchPath(project.id, { ...origin, pane: 'draft' })}
+                >
+                  配置画布
+                </a>
+              )}
+            </div>
+          )}
+          {flows.length > 0 && (
+            <ul className="project-flow-list">
+              {visibleFlows.map((flow) => (
+                <ProjectFlowRow
+                  key={flow.id}
+                  projectId={project.id}
+                  flow={flow}
+                  origin={origin}
+                  canEdit={canEdit}
+                  busy={busy}
+                  start={start}
+                />
+              ))}
+            </ul>
+          )}
+        </section>
+        <ProjectCardServices
+          project={project}
+          origin={origin}
+          flowSection={flowSection}
+          hasFlows={flows.length > 0}
+          expanded={expanded}
+          onOverflowChange={setServicesOverflow}
+        />
+      </div>
+    </article>
   );
 }
 
@@ -371,46 +409,18 @@ export function ProjectsPage({ user, search }: { user: User; search?: string }) 
             {list.map((project) => {
               const entry = catalog.error ? undefined : byProject.get(project.id);
               return (
-                <article key={project.id} className="panel project-card">
-                  <div className="project-card-top">
-                    <span className="project-avatar" aria-hidden="true">
-                      <FolderGit2 size={19} />
-                    </span>
-                    <div className="project-card-heading">
-                      <h2>
-                        <a
-                          id={'project-title-' + project.id}
-                          className="text-link"
-                          href={'#' + projectResourcePath(project.id, origin)}
-                        >
-                          {project.name}
-                        </a>
-                      </h2>
-                      <span className="project-slug mono">{project.slug}</span>
-                    </div>
-                    {entry?.hasDraftChanges && <span className="tag">有未发布修改</span>}
-                  </div>
-                  {project.tags.length > 0 && (
-                    <div className="tags">
-                      {project.tags.map((tag) => (
-                        <span className="tag" key={tag}>
-                          {tag}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                  <ProjectCardLists
-                    project={project}
-                    entry={entry}
-                    origin={origin}
-                    canEdit={canEdit}
-                    busy={busy}
-                    start={start}
-                    loading={catalog.loading}
-                    error={Boolean(catalog.error)}
-                    runError={runError?.projectId === project.id ? runError.message : undefined}
-                  />
-                </article>
+                <ProjectCard
+                  key={project.id}
+                  project={project}
+                  entry={entry}
+                  origin={origin}
+                  canEdit={canEdit}
+                  busy={busy}
+                  start={start}
+                  loading={catalog.loading}
+                  error={Boolean(catalog.error)}
+                  runError={runError?.projectId === project.id ? runError.message : undefined}
+                />
               );
             })}
           </div>
