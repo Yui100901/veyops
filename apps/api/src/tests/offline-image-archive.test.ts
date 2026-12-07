@@ -44,6 +44,41 @@ test('docker save previews multiple image IDs, names, platforms and shared layer
   );
 });
 
+test('many layers share the archive file without accumulating close listeners', async () => {
+  const layers: [string, Buffer][] = Array.from({ length: 20 }, (_, i) => {
+    const data = tarFixture([['entry', Buffer.from(String(i))]]);
+    return [sha256(data) + '/layer.tar', data];
+  });
+  const config = Buffer.from(
+    JSON.stringify({
+      os: 'linux',
+      architecture: 'amd64',
+      rootfs: { type: 'layers', diff_ids: layers.map(([, data]) => 'sha256:' + sha256(data)) },
+    }),
+  );
+  const name = sha256(config) + '.json';
+  const manifest = [{ Config: name, Layers: layers.map(([path]) => path), RepoTags: [] }];
+  const warnings: string[] = [];
+  const onWarning = (warning: Error) => {
+    if (warning.name === 'MaxListenersExceededWarning') warnings.push(warning.message);
+  };
+  process.on('warning', onWarning);
+  try {
+    const images = await inspect(
+      tarFixture([
+        ['manifest.json', Buffer.from(JSON.stringify(manifest))],
+        [name, config],
+        ...layers,
+      ]),
+    );
+    assert.equal(images[0]?.imageId, 'sha256:' + sha256(config));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(warnings, []);
+  } finally {
+    process.off('warning', onWarning);
+  }
+});
+
 function modernFixture() {
   const tags = ['example/api:v2'];
   const { entries, imageId } = dockerSaveFixture(tags);

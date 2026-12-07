@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { open, type FileHandle } from 'node:fs/promises';
-import { Transform, Writable } from 'node:stream';
+import { Readable, Transform, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createGunzip } from 'node:zlib';
 import { imageReference } from './image-operation.dto';
@@ -202,16 +202,19 @@ function metadataReader(file: FileHandle, members: Members) {
   };
 }
 
+async function* memberChunks(file: FileHandle, { start, size }: Member) {
+  const end = start + size;
+  for (let pos = start; pos < end; pos += 64 * 1024) {
+    yield await read(file, pos, Math.min(64 * 1024, end - pos));
+  }
+}
+
 async function layerHashes(file: FileHandle, member: Member, budget: { remaining: number }) {
   if (member.size < 2) invalid('镜像层为空或已损坏');
   const compressed = (await read(file, member.start, 2)).equals(Buffer.from([0x1f, 0x8b]));
   const raw = createHash('sha256');
   const diff = createHash('sha256');
-  const source = file.createReadStream({
-    start: member.start,
-    end: member.start + member.size - 1,
-    autoClose: false,
-  });
+  const source = Readable.from(memberChunks(file, member), { objectMode: false });
   const hashRaw = new Transform({
     transform(chunk: Buffer, _enc, cb) {
       raw.update(chunk);
