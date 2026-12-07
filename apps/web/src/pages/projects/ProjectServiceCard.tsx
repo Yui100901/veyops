@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react';
 import { Box, ScrollText } from 'lucide-react';
 import { formatTime } from '../../api';
+import { serviceMonitorLogPath } from '../service-monitor/service-monitor-route';
+import { collectionLocations, runtimeLabels } from '../service-monitor/monitor-types';
 import { Status } from '../../components';
 import { serviceTypeNames, type Service } from '../../models';
 import type { GraphRun } from '../execution-graph/execution-graph-definition';
@@ -41,7 +43,7 @@ export function ProjectServiceCard({
   latest?: GraphRun;
 }) {
   const location = { ...graphBack, ...scope, resource: 'services' as const, serviceId: service.id };
-  const logs = service.logCollection;
+  const logs = collectionLocations(service.logCollection).filter(loc => loc.logsEnabled);
   return (
     <article className="project-service-card" aria-label={service.name}>
       <header className="project-service-card-header">
@@ -59,7 +61,7 @@ export function ProjectServiceCard({
         <div className="project-service-card-actions">
           <a
             className="button secondary small"
-            href={'#' + projectResourcePath(projectId, { ...location, panel: 'logs' })}
+            href={'#' + serviceMonitorLogPath(service.id)}
           >
             <ScrollText size={15} aria-hidden="true" /> 查看日志
           </a>
@@ -88,11 +90,11 @@ export function ProjectServiceCard({
       <footer className="project-service-card-footer">
         <span className="tag">{serviceTypeNames[service.serviceType] ?? service.serviceType}</span>
         <span>
-          {logs?.enabled
-            ? (logs.mode === 'SYSTEMD' ? 'systemd' : 'Docker') +
+          {logs.length
+            ? [...new Set(logs.map(loc => runtimeLabels[loc.type]))].join(' / ') +
               ' 日志 · ' +
-              logs.serverIds.length +
-              ' 台服务器'
+              logs.length +
+              ' 个部署位置'
             : '日志采集未启用'}
         </span>
         {latest && (

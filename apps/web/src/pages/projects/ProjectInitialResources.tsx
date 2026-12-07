@@ -6,6 +6,7 @@ import {
   CreateCredentialButton,
   useCredentialChoices,
 } from '../infrastructure/CredentialCreateForm';
+import { collectionLocations, locationError } from '../service-monitor/monitor-types';
 import { ServiceLogSettings, defaultLogCollection } from './ServiceLogSettings';
 import { ServerTargetCreateLinks } from '../operations/CompactTargetPicker';
 import { artifactKindLabel, type ArtifactKind } from '../delivery/Delivery';
@@ -73,11 +74,10 @@ function acceptsRepositoryCredential(cloneUrl: string, type: string) {
 }
 
 export function projectInitialResourcesPayload(value: ProjectInitialResourcesValue) {
-  const incomplete = value.services.find(
-    (s) => s.logCollection?.enabled && !s.logCollection.serverIds.length,
-  );
-  if (incomplete)
-    throw new Error('请为服务「' + incomplete.name + '」选择至少一台日志采集服务器。');
+  for (const service of value.services) {
+    const issue = locationError(collectionLocations(service.logCollection));
+    if (issue) throw new Error('服务「' + service.name + '」的' + issue);
+  }
   const serviceSlugs = new Map(value.services.map(({ draftKey, slug }) => [draftKey, slug.trim()]));
   return {
     repositories: value.repositories.map(
@@ -365,7 +365,7 @@ export function ProjectInitialResources({
           change={(services) => onChange({ ...value, services })}
           actions={
             !disabled &&
-            value.services.some(({ logCollection }) => logCollection.enabled) && (
+            value.services.some(({ logCollection }) => collectionLocations(logCollection).length > 0) && (
               <ServerTargetCreateLinks />
             )
           }

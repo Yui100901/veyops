@@ -16,6 +16,7 @@ import {
 } from './delivery/ArtifactDefinitionPicker';
 import { projectResourceIdentifier } from './resource-identifiers';
 import { generateServiceAddresses } from './service-address-generation';
+import { collectionLocations, locationError } from '../service-monitor/monitor-types';
 import { ServiceLogSettings, defaultLogCollection } from './ServiceLogSettings';
 
 type AddressDraft = {
@@ -236,8 +237,9 @@ export function ProjectServiceEditor({
       focusAddress(element, invalid);
       return;
     }
-    if (logCollection.enabled && !logCollection.serverIds.length) {
-      setError('请选择至少一台日志采集服务器。');
+    const invalidLocation = locationError(collectionLocations(logCollection));
+    if (invalidLocation) {
+      setError(invalidLocation);
       return;
     }
     setBusy(true);

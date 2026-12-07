@@ -1,5 +1,12 @@
 import { useResource } from '../../api';
 import type { ProjectDetail, Server } from '../../models';
+import {
+  collectionLocations,
+  runtimeLabels,
+  selectorLabels,
+  selectorValue,
+} from '../service-monitor/monitor-types';
+import { serviceMonitorLogPath } from '../service-monitor/service-monitor-route';
 import { projectResourcePath } from '../projects/project-workspace-route';
 import './graph-service-log-hint.css';
 
@@ -13,9 +20,9 @@ export function GraphServiceLogHint({
   servers?: { data?: Pick<Server, 'id' | 'name'>[] };
 }) {
   const service = project.services.find(({ id }) => id === serviceId);
-  const config = service?.logCollection;
+  const locations = collectionLocations(service?.logCollection).filter((loc) => loc.logsEnabled);
   const inventory = useResource<Pick<Server, 'id' | 'name'>[]>(
-    config?.enabled && !servers ? '/servers' : null,
+    locations.length && !servers ? '/servers' : null,
   );
   if (!serviceId) return null;
   if (!service) {
@@ -43,10 +50,9 @@ export function GraphServiceLogHint({
           </a>
         </strong>
         <span className="tag">
-          {config?.enabled
-            ? config.mode === 'DOCKER'
-              ? 'Docker 日志采集'
-              : 'systemd 日志采集'
+          {locations.length
+            ? [...new Set(locations.map((loc) => runtimeLabels[loc.type]))].join(' / ') +
+              ' 日志采集'
             : '日志采集未启用'}
         </span>
       </div>
@@ -54,28 +60,25 @@ export function GraphServiceLogHint({
         固定运行名 <code>{service.runtimeName}</code>，部署命令可引用{' '}
         <code>$VEYOPS_SERVICE_RUNTIME_NAME</code>。
       </p>
-      {config?.enabled && (
+      {locations.length > 0 && (
         <>
-          <p>
-            {config.mode === 'DOCKER' ? (
-              <>
-                采集同名容器，或带有 <code>io.veyops.service={service.runtimeName}</code>{' '}
-                标签的所有容器的标准输出和标准错误。
-              </>
-            ) : (
-              <>
-                采集 <code>{service.runtimeName}.service</code> 单元的 journal 日志。
-              </>
-            )}
-          </p>
-          <p>
-            采集服务器 ·{' '}
-            {availableServers
-              ? config.serverIds
-                  .map((id) => serverNames.get(id) ?? `未知服务器（${id.slice(0, 8)}）`)
-                  .join('、') || '尚未配置'
-              : `${config.serverIds.length} 台`}
-          </p>
+          <ul>
+            {locations.map((loc) => (
+              <li key={JSON.stringify([loc.serverId, loc.type, loc.selector])}>
+                {serverNames.get(loc.serverId) ?? '服务器 ' + loc.serverId.slice(0, 8)} ·{' '}
+                {runtimeLabels[loc.type]} · {selectorLabels[loc.selector.kind]}{' '}
+                <code>{selectorValue(loc.type, loc.selector, service.runtimeName)}</code>
+                {loc.type === 'DOCKER' && loc.selector.kind === 'RUNTIME_NAME' && (
+                  <>
+                    ，匹配同名容器或 <code>io.veyops.service={service.runtimeName}</code> 标签
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+          <a className="text-link" href={'#' + serviceMonitorLogPath(service.id)}>
+            查看服务日志
+          </a>
         </>
       )}
     </aside>

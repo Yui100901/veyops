@@ -243,6 +243,7 @@ export interface ServiceLogCollection {
   enabled: boolean;
   mode: 'DOCKER' | 'SYSTEMD';
   serverIds: string[];
+  locations?: import('./pages/service-monitor/monitor-types').LocationInput[];
 }
 export const serviceTypeNames: Record<string, string> = {
   WEB: 'Web',

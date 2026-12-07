@@ -1,6 +1,6 @@
-import { Field } from '../../components';
 import type { ServiceLogCollection } from '../../models';
-import { BatchTargetPicker } from '../operations/CompactTargetPicker';
+import { LocationFields } from '../service-monitor/LocationFields';
+import { collectionLocations, locationInput } from '../service-monitor/monitor-types';
 import './service-logs.css';
 
 export const defaultLogCollection: ServiceLogCollection = {
@@ -18,7 +18,7 @@ export function RuntimeNameHelp({
 }) {
   return (
     <details className="service-log-examples">
-      <summary>部署命令示例</summary>
+      <summary>{mode === 'DOCKER' ? 'Docker' : 'systemd'} 部署命令示例</summary>
       {mode === 'DOCKER' ? (
         <>
           <p>用容器名匹配单个实例，或给多个实例加上同一服务标签。将示例中的镜像换成实际镜像。</p>
@@ -68,58 +68,31 @@ export function ServiceLogSettings({
   disabled?: boolean;
   showCreateActions?: boolean;
 }) {
+  const locations = collectionLocations(value);
+  const modes = new Set(
+    locations.filter((loc) => loc.selector.kind === 'RUNTIME_NAME').map((loc) => loc.type),
+  );
   return (
-    <fieldset className="service-log-settings" disabled={disabled}>
-      <legend>运行日志</legend>
-      <label className="checkbox-line">
-        <input
-          type="checkbox"
-          checked={value.enabled}
-          onChange={(e) => onChange({ ...value, enabled: e.target.checked })}
-        />{' '}
-        启用服务日志采集
-      </label>
-      {runtimeName && (
-        <div>
-          固定运行名 <code>{runtimeName}</code>
-        </div>
-      )}
-      {value.enabled && (
-        <>
-          <div className="service-log-settings-grid">
-            <Field label="日志来源">
-              <select
-                value={value.mode}
-                onChange={(e) =>
-                  onChange({ ...value, mode: e.target.value === 'SYSTEMD' ? 'SYSTEMD' : 'DOCKER' })
-                }
-              >
-                <option value="DOCKER">Docker 容器</option>
-                <option value="SYSTEMD">systemd 单元</option>
-              </select>
-            </Field>
-            <div className="service-log-target">
-              <span className="field-label">采集目标</span>
-              <BatchTargetPicker
-                label="选择采集服务器"
-                selection={{ serverIds: value.serverIds }}
-                fixedServers
-                maxServers={100}
-                showCreateActions={showCreateActions}
-                disabled={disabled}
-                onChange={({ serverIds = [] }) => onChange({ ...value, serverIds })}
-              />
-            </div>
-          </div>
-          {!runtimeName && (
-            <p className="field-note">
-              保存后分配固定运行名。关联此服务的执行流可通过{' '}
-              <code>VEYOPS_SERVICE_RUNTIME_NAME</code> 使用该名称。
-            </p>
-          )}
-          <RuntimeNameHelp runtimeName={runtimeName} mode={value.mode} />
-        </>
-      )}
-    </fieldset>
+    <div className="service-log-settings-block">
+      <LocationFields
+        locations={locations}
+        projectService
+        runtimeName={runtimeName}
+        disabled={disabled}
+        showCreateActions={showCreateActions}
+        onChange={(items) => {
+          const enabled = items.filter((loc) => loc.logsEnabled);
+          onChange({
+            locations: items.map(locationInput),
+            enabled: enabled.length > 0,
+            mode: enabled[0]?.type ?? 'DOCKER',
+            serverIds: [...new Set(enabled.map((loc) => loc.serverId).filter(Boolean))],
+          });
+        }}
+      />
+      {[...modes].map((mode) => (
+        <RuntimeNameHelp key={mode} mode={mode} runtimeName={runtimeName} />
+      ))}
+    </div>
   );
 }

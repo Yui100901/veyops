@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Box, FolderGit2, Pencil, Plus } from 'lucide-react';
+import { Box, FolderGit2, Pencil, Plus, ScrollText } from 'lucide-react';
 import { formatTime, message, navigate, remove, useResource } from '../../api';
 import { Confirm, DeleteIconButton, ErrorBanner, Loading, Section, Status } from '../../components';
 import type { ProjectDetail, Repository, Service, User } from '../../models';
@@ -11,7 +11,7 @@ import { ProjectEnvironmentSets } from './environments/ProjectEnvironmentSets';
 import { ProjectAccessLinks } from './ProjectAccessLinks';
 import { ProjectRepositoryEditor } from './repositories/ProjectRepositoryEditor';
 import { ProjectServiceEditor } from './ProjectServiceEditor';
-import { ProjectServiceLogs } from './ProjectServiceLogs';
+import { serviceMonitorLogPath } from '../service-monitor/service-monitor-route';
 import { ProjectServiceCard } from './ProjectServiceCard';
 import type { ServiceFlowCatalog } from './ServiceCardFlows';
 import { RepositoryDetails } from './repositories/RepositoryBrowser';
@@ -293,13 +293,7 @@ export function ProjectResources({
               )}
             </Section>
           )}
-          {service && panel === 'logs' && (
-            <>
-              <a className="back-link" href={resourceHref('services')}>← 返回服务列表</a>
-              <ProjectServiceLogs key={service.id} projectId={id} service={service} canCollect={canEdit} />
-            </>
-          )}
-          {service && panel !== 'logs' && (
+          {service && (
             <ServiceDetails
               project={project}
               reload={reload}
@@ -468,7 +462,14 @@ function ServiceDetails({
       <Section
         title={service.name}
         subtitle={service.description || service.slug}
-        action={actions}
+        action={
+          <div className="workbench-actions">
+            <a className="button secondary small" href={'#' + serviceMonitorLogPath(serviceId)}>
+              <ScrollText size={15} /> 查看日志
+            </a>
+            {actions}
+          </div>
+        }
         className="project-service-detail"
         body="compact"
       >
@@ -479,12 +480,6 @@ function ServiceDetails({
         serviceId={serviceId}
         onEdit={editArtifactAssociations}
         scope={scope}
-      />
-      <ProjectServiceLogs
-        key={serviceId}
-        projectId={id}
-        service={service}
-        canCollect={user.role !== 'VIEWER' && !project.archived}
       />
       <Section
         title="已发布执行流"

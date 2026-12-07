@@ -13,6 +13,7 @@ import {
 } from '../../components';
 import { ProjectAccessLinks, type ProjectAccessLink } from './ProjectAccessLinks';
 import { ServiceCardFlows, type ServiceFlowCatalog } from './ServiceCardFlows';
+import { serviceMonitorLogPath } from '../service-monitor/service-monitor-route';
 import { projectResourcePath } from './project-workspace-route';
 import './service-portal.css';
 
@@ -215,15 +216,7 @@ export function ServicePortal({ search }: { search?: string }) {
                             </h3>
                             <a
                               className="portal-service-logs text-link"
-                              href={
-                                '#' +
-                                projectResourcePath(project.id, {
-                                  ...source,
-                                  resource: 'services',
-                                  serviceId: service.id,
-                                  panel: 'logs',
-                                })
-                              }
+                              href={'#' + serviceMonitorLogPath(service.id)}
                             >
                               <ScrollText size={15} aria-hidden="true" /> 查看日志
                             </a>

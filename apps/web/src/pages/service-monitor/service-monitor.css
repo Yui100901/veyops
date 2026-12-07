@@ -1,0 +1,205 @@
+.monitor-workspace,
+.monitor-location-fields,
+.monitor-location-fields-main,
+.monitor-editor-form,
+.service-log-settings-block {
+  display: grid;
+  min-width: 0;
+  gap: 0.65rem;
+}
+.monitor-editor-form,
+.monitor-location-fields {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.monitor-location-fields {
+  padding: 0.65rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+.monitor-location-fields legend {
+  font-weight: 650;
+  padding-inline: 0.25rem;
+}
+.monitor-location-editor {
+  display: flex;
+  align-items: stretch;
+  gap: 0.7rem;
+  border-bottom: 1px solid var(--border);
+  padding-block: 0.4rem 0.75rem;
+}
+.monitor-location-fields-main {
+  flex: 1;
+}
+.monitor-remove {
+  padding-inline-start: 0.6rem;
+  border-inline-start: 1px solid var(--border);
+}
+.monitor-location-grid,
+.monitor-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 0.6rem;
+  align-items: start;
+}
+.monitor-filters {
+  grid-template-columns: minmax(8rem, 23rem) minmax(7rem, 12rem);
+}
+.monitor-location-grid input,
+.monitor-location-grid select,
+.monitor-filters .field {
+  min-width: 0;
+}
+.monitor-switches,
+.monitor-switches label,
+.monitor-heading-meta,
+.monitor-tabs a,
+.monitor-statuses,
+.monitor-location-meta,
+.monitor-instances li,
+.monitor-deployment-header {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem 0.8rem;
+  flex-wrap: wrap;
+}
+.monitor-switches label {
+  gap: 0.3rem;
+}
+.monitor-switches input {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+}
+.monitor-heading-meta,
+.monitor-location-meta,
+.monitor-list small,
+.monitor-instances {
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+.monitor-list,
+.monitor-deployments,
+.monitor-events,
+.monitor-instances {
+  min-width: 0;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.monitor-list > li,
+.monitor-events > li {
+  display: grid;
+  align-items: center;
+  gap: 0.45rem 0.9rem;
+  grid-template-columns: minmax(8rem, 1.3fr) minmax(7rem, 1fr) minmax(7rem, 1fr) max-content;
+  padding: 0.65rem 1rem;
+}
+.monitor-list > li + li,
+.monitor-events > li + li,
+.monitor-deployments > li + li {
+  border-top: 1px solid var(--border);
+}
+.monitor-list-title,
+.monitor-target-summary {
+  min-width: 0;
+  display: grid;
+  gap: 0.15rem;
+}
+.monitor-list-title *,
+.monitor-target-summary small {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.monitor-tabs {
+  width: fit-content;
+}
+.monitor-tabs a {
+  gap: 0.3rem;
+}
+.monitor-log-filters {
+  display: grid;
+  gap: 0.6rem;
+}
+.monitor-log-fields,
+.monitor-date-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.65rem;
+  align-items: end;
+}
+.monitor-log-fields .field,
+.monitor-date-fields .field {
+  flex: 1 1 12rem;
+  max-width: 21rem;
+  min-width: 0;
+}
+.monitor-log-fields .field > :is(select, input),
+.monitor-date-fields input {
+  min-width: 0;
+}
+.monitor-log-filters summary {
+  cursor: pointer;
+  font-size: 0.9rem;
+}
+.monitor-date-fields {
+  margin-top: 0.45rem;
+}
+.monitor-deployment {
+  display: grid;
+  gap: 0.45rem;
+  padding-block: 0.55rem;
+}
+.monitor-deployment:first-child {
+  padding-top: 0;
+}
+.monitor-deployment:last-child {
+  padding-bottom: 0;
+}
+.monitor-deployment h3,
+.monitor-deployment p,
+.monitor-editor-form p {
+  margin: 0;
+}
+.monitor-deployment-header a {
+  margin-inline-start: auto;
+}
+.monitor-deployment p,
+.monitor-instances,
+.monitor-events,
+.monitor-location-meta {
+  overflow-wrap: anywhere;
+}
+.monitor-instances {
+  display: grid;
+  gap: 0.25rem;
+}
+.monitor-events > li {
+  padding: 0.55rem 0;
+  grid-template-columns: max-content max-content minmax(5rem, 0.5fr) minmax(10rem, 2fr);
+}
+@media (max-width: 650px) {
+  .monitor-list > li,
+  .monitor-events > li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .monitor-events > li > span:last-child {
+    grid-column: 1 / -1;
+  }
+  .monitor-location-editor {
+    gap: 0.35rem;
+  }
+  .monitor-remove {
+    padding-inline-start: 0.35rem;
+  }
+  .monitor-filters {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.7fr);
+  }
+  .monitor-list-title *,
+  .monitor-target-summary small {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
