@@ -5,9 +5,24 @@ import {
   NotFoundException,
   OnApplicationBootstrap,
   OnModuleDestroy,
+  type MessageEvent,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type { Selectable, Transaction } from 'kysely';
+import {
+  EMPTY,
+  Subject,
+  catchError,
+  concat,
+  exhaustMap,
+  filter,
+  fromEvent,
+  map,
+  merge,
+  of,
+  takeUntil,
+  timer,
+} from 'rxjs';
 import { DatabaseService } from '../../core/database/database.service';
 import type { Database } from '../../core/database/schema';
 import { SshService } from '../../infrastructure/ssh/ssh.service';
@@ -58,6 +73,7 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
   private readonly logger = new Logger('ServiceLogs');
   private readonly shutdown = new AbortController();
   private readonly pending = new Map<string, Promise<void>>();
+  private readonly changed = new Subject<string>();
   private timer?: NodeJS.Timeout;
   private polling?: Promise<void>;
   private pruneAt = 0;
@@ -82,6 +98,7 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
   async onModuleDestroy() {
     clearInterval(this.timer);
     this.shutdown.abort();
+    this.changed.complete();
     await this.polling?.catch(() => undefined);
     await Promise.allSettled(this.pending.values());
   }
@@ -170,6 +187,35 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
       items,
       nextCursor: found.length > limit && last ? String(last.at) + '.' + last.id : null,
     };
+  }
+  async stream(
+    projectId: string,
+    serviceId: string,
+    query: ServiceLogQuery,
+    authorize: () => Promise<void>,
+  ) {
+    const window = { ...query, limit: query.limit ?? 50 };
+    let last = JSON.stringify(await this.entries(projectId, serviceId, window));
+    // Other API/worker processes may ingest entries without notifying this process.
+    const updates = merge(
+      this.changed.pipe(filter((id) => id === serviceId)),
+      timer(15_000, 15_000),
+    ).pipe(
+      exhaustMap(async () => {
+        await authorize();
+        return JSON.stringify(await this.entries(projectId, serviceId, window));
+      }),
+      map((data): MessageEvent => {
+        if (data === last) return { type: 'heartbeat', data: '{}' };
+        last = data;
+        return { data };
+      }),
+      // Close on revoked access or a failed read. EventSource reconnects through the guard.
+      catchError(() => EMPTY),
+    );
+    return concat(of<MessageEvent>({ data: last }), updates).pipe(
+      takeUntil(fromEvent(this.shutdown.signal, 'abort')),
+    );
   }
   async refresh(projectId: string, serviceId: string, ids: string[] | undefined, userId: string) {
     await this.requireService(projectId, serviceId);
@@ -357,6 +403,7 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
             return true;
           });
           if (!valid) return;
+          if (page.entries.length) this.changed.next(source.service_id);
         } catch (error) {
           if (signal.aborted) throw error;
           failure =

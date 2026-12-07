@@ -12,6 +12,42 @@ import {
   type ServiceLogConfig,
 } from '../modules/service-logs/service-log-config';
 
+async function withLogStream(
+  url: string,
+  cookie: string,
+  check: (next: () => Promise<unknown>) => Promise<void>,
+) {
+  const controller = new AbortController();
+  try {
+    const response = await fetch(url, {
+      headers: { cookie },
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+    });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type') ?? '', /text\/event-stream/);
+    const reader = response.body!.getReader(),
+      decoder = new TextDecoder();
+    let buffer = '';
+    await check(async () => {
+      for (;;) {
+        const boundary = buffer.indexOf('\n\n');
+        if (boundary < 0) {
+          const { done, value } = await reader.read();
+          assert.ok(!done, 'service log stream ended before a snapshot');
+          buffer += decoder.decode(value, { stream: true });
+          continue;
+        }
+        const frame = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        const data = /^data: (.+)$/m.exec(frame);
+        if (data && !/^event: /m.test(frame)) return JSON.parse(data[1]!);
+      }
+    });
+  } finally {
+    controller.abort();
+  }
+}
+
 async function checkServiceLogs(url?: string) {
   Object.assign(process.env, {
     DATABASE_CLIENT: url ? 'postgres' : 'sqlite',
@@ -136,13 +172,14 @@ async function checkServiceLogs(url?: string) {
   const app = module.createNestApplication<NestExpressApplication>({ logger: false });
   configureApp(app);
   try {
-    await app.init();
+    await app.listen(0, '127.0.0.1');
     const db = app.get(DatabaseService).db,
       decrypt = app.get(CredentialsService),
       sampler = app.get(ServiceLogsService);
     const api = request.agent(app.getHttpServer());
     const base = '/api/v1/projects/' + project + '/services/' + service + '/logs';
     await api.get(base + '/entries').expect(401);
+    await api.get(base + '/stream').expect(401);
     await api
       .post('/api/v1/auth/login')
       .send({ username: 'root', password: 'logs-admin-fixture' })
@@ -164,10 +201,12 @@ async function checkServiceLogs(url?: string) {
       })
       .execute();
     const viewer = request.agent(app.getHttpServer());
-    await viewer
+    const login = await viewer
       .post('/api/v1/auth/login')
       .send({ username: 'log-viewer', password: 'logs-admin-fixture' })
       .expect(201);
+    const cookie = login.get('set-cookie')![0]!.split(';')[0]!;
+    const stream = (await app.getUrl()) + base + '/stream';
     await viewer
       .post(base + '/refresh')
       .send({})
@@ -268,6 +307,16 @@ async function checkServiceLogs(url?: string) {
         nextCursor: string | null;
       };
     const page = await entries({ limit: 100, sourceId: a.id });
+    const readsBeforeStream = calls.length;
+    await viewer
+      .get(base + '/stream')
+      .query({ before: 'old-cursor' })
+      .expect(400);
+    await viewer.get(base.replace(project, randomUUID()) + '/stream').expect(404);
+    await withLogStream(stream + '?instance=' + container, cookie, async (next) => {
+      assert.deepEqual(await next(), await entries({ instance: container, limit: 50 }));
+    });
+    assert.equal(calls.length, readsBeforeStream);
     assert.equal(page.items.length, 100);
     assert.ok(page.nextCursor);
     const tail = await entries({ before: page.nextCursor!, limit: 100 });
@@ -293,8 +342,17 @@ async function checkServiceLogs(url?: string) {
     assert.equal(error.status, 'ERROR');
     assert.equal((await entries({ serverId: host, limit: 200 })).items.length, 152);
     online = true;
-    recreated = true;
-    await refresh([a.id]);
+    const filteredStream = stream + '?serverId=' + host + '&sourceId=' + a.id + '&limit=200';
+    const filteredPage = () => entries({ serverId: host, sourceId: a.id, limit: 200 });
+    await withLogStream(filteredStream, cookie, async (next) => {
+      assert.deepEqual(await next(), await filteredPage());
+      recreated = true;
+      await refresh([a.id]);
+      assert.deepEqual(await next(), await filteredPage());
+    });
+    await withLogStream(filteredStream, cookie, async (next) => {
+      assert.deepEqual(await next(), await filteredPage());
+    });
     assert.equal((await entries({ instance: 'c'.repeat(64) })).items[0]?.message, 'new container');
     assert.equal((await entries({ instance: container, limit: 200 })).items.length, 152);
     recreated = false;
