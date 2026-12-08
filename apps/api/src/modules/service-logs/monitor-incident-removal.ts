@@ -75,7 +75,7 @@ export async function preserveHostIncidents(
     // Preserve its receipt and timestamp without adding a false raw recovery at the surviving location.
     await tx
       .updateTable('service_monitor_events')
-      .set({ kind: 'HOST_RECOVERED', location_id: successor.location_id })
+      .set({ kind: 'HOST_RECOVERED', location_id: successor.location_id, instances_json: '[]' })
       .where('host_event_id', '=', root.id)
       .where('location_id', 'in', locations)
       .where('kind', 'in', ['RECOVERED', 'HOST_RECOVERED'])

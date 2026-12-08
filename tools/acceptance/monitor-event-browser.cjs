@@ -139,14 +139,15 @@ async function run() {
   const ssh = {
     async execute(target, command, options) {
       commands.push({ host: target.id, command });
-      const containerId = target.id === hostA ? containerA : containerB;
+      const containerId =
+        target.id === hostA ? containerA : target.id === hostB ? containerB : null;
       if (command.includes('docker container inspect')) {
-        if (command.includes(containerId))
+        if (containerId && command.includes(containerId))
           return { exitCode: 0, stdout: [containerId, '/orders', '""', '""', '""'].join('\t') };
         options.onData?.('Error: No such container', 'stderr');
         return { exitCode: 1, stdout: '' };
       }
-      if (command.includes('docker ps'))
+      if (containerId && command.includes('docker ps'))
         return {
           exitCode: 0,
           stdout: [
@@ -194,6 +195,7 @@ async function run() {
     const base = await app.getUrl();
     browser = await chromium.launch({
       channel: process.env.BROWSER_CHANNEL || 'chrome',
+      executablePath: process.env.BROWSER_EXECUTABLE_PATH,
       headless: true,
     });
     const ctx = await browser.newContext({ baseURL: base });
@@ -393,7 +395,9 @@ async function run() {
       'PASS 390px project card, three long URLs, keyboard copy, expandable text and new-tab navigation',
     );
     await page.setViewportSize({ width: 1280, height: 850 });
-    await page.getByLabel('仅看异常').check();
+    await page.getByRole('checkbox', { name: '仅看异常' }).click();
+    await page.waitForURL(/#\/projects\?abnormal=true/);
+    await page.getByRole('checkbox', { name: '仅看异常', checked: true }).waitFor();
     await page.getByRole('link', { name: /Host B.*故障/ }).click();
     await page.locator('.monitor-events').getByRole('link', { name: 'Host B' }).click();
     await page.getByText('原实例已消失', { exact: false }).waitFor();

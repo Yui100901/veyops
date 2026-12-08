@@ -198,6 +198,13 @@ for (const postgres of [false, true]) {
       const visible = (await monitorNotices(db, 'a', {})).find((n) => n.id === notices[0]!.id);
       assert.equal(visible?.hostIncident?.affectedLocations.length, 10);
       assert.notEqual(visible?.projectId, first);
+      const item = visible!.monitorEvent;
+      assert.equal((await a.eventContext(item.id)).locationId, item.locationId);
+      for (const member of visible!.hostIncident!.affectedLocations) {
+        const context = await a.eventContext(member.eventId);
+        assert.equal(context.locationId, member.locationId);
+        assert.equal(context.monitorId, member.monitorId);
+      }
     },
   );
 
@@ -274,7 +281,18 @@ for (const postgres of [false, true]) {
       await a.refresh('unhealthy');
       const recovery = await monitorNotices(db, 'a', { level: 'NORMAL' });
       assert.equal(recovery.length, 1);
-      assert.equal(recovery[0]?.monitorEvent.kind, 'RECOVERED');
+      assert.equal(recovery[0]?.hostIncident?.status, 'RECOVERED');
+      const raw = recovery[0]!.monitorEvent;
+      const [original] = (await a.events(raw.monitorId, 1, raw.locationId, undefined, raw.id))
+        .items;
+      assert.equal(original?.kind, 'UNREACHABLE');
+      const hostOnly = await db
+        .selectFrom('service_monitor_events')
+        .select(['id', 'instances_json'])
+        .where('kind', '=', 'HOST_RECOVERED')
+        .executeTakeFirstOrThrow();
+      assert.deepEqual(JSON.parse(hostOnly.instances_json), []);
+      await assert.rejects(() => a.eventContext(hostOnly.id));
       assert.equal(recovery[0]?.hostIncident?.affectedLocations.length, 2);
       const problem = await monitorNotices(db, 'a', { level: 'FAILURE' });
       assert.equal(

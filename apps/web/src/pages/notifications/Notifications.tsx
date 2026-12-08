@@ -15,7 +15,7 @@ import {
 import type { Project, User } from '../../models';
 import { ResourceCreateLink } from '../../ResourceCreateLink';
 import { projectCreationPath } from '../projects/project-workspace-route';
-import { monitorEventPath, serviceMonitorPath } from '../service-monitor/service-monitor-route';
+import { monitorEventPath } from '../service-monitor/service-monitor-route';
 import { monitorEventNames, type MonitorEvent } from '../service-monitor/monitor-activity';
 import {
   CredentialSelectField,
@@ -66,12 +66,13 @@ interface DeliveryNotice extends NoticeBase {
 }
 
 interface HostIncident {
+  status: 'UNREACHABLE' | 'RECOVERED';
   serverId: string;
   serverName: string;
-  affectedLocations: Pick<
+  affectedLocations: (Pick<
     MonitorEvent,
     'locationId' | 'monitorId' | 'monitorName' | 'projectName' | 'type'
-  >[];
+  > & { eventId: string })[];
 }
 
 type Notice =
@@ -267,7 +268,7 @@ export function NotificationPage() {
                       <h3>
                         {notice.stage === 'SERVICE_MONITOR'
                           ? hostIncident
-                            ? monitor?.kind === 'RECOVERED'
+                            ? hostIncident.status === 'RECOVERED'
                               ? '主机采集连接恢复'
                               : '主机采集连接中断'
                             : monitorEventNames[notice.monitorEvent.kind]
@@ -302,7 +303,7 @@ export function NotificationPage() {
                         <div key={item.locationId}>
                           <a
                             className="text-link"
-                            href={'#' + serviceMonitorPath(item.monitorId, item.locationId)}
+                            href={'#' + monitorEventPath({ ...item, id: item.eventId })}
                           >
                             {[
                               item.projectName,
