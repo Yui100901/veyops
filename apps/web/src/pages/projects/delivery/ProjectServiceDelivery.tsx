@@ -1,9 +1,11 @@
+import { useId, useState } from 'react';
 import { formatTime, useResource } from '../../../api';
 import { ErrorBanner, Loading, Section, Status } from '../../../components';
 import { deliveryPath, deliveryTaskPath } from '../../delivery/delivery-route';
 import { graphWorkbenchPath } from '../../execution-graph/graph-workbench-context';
 import { serverResourceHref } from '../../infrastructure/server-resource-route';
 import { projectResourcePath } from '../project-workspace-route';
+import { ServiceVersionChecks } from './ServiceVersionChecks';
 import './project-service-delivery.css';
 
 interface Release {
@@ -243,10 +245,16 @@ function ReleaseEvidence({
 export function ProjectServiceDelivery({
   projectId,
   serviceId,
+  canCheck,
+  preferredEnvironmentId,
 }: {
   projectId: string;
   serviceId: string;
+  canCheck?: boolean;
+  preferredEnvironmentId?: string;
 }) {
+  const [checksOpen, setChecksOpen] = useState<boolean | undefined>();
+  const checksId = useId();
   const resource = useResource<Target[]>(
     `/projects/${projectId}/services/${serviceId}/delivery-status`,
     5000,
@@ -255,11 +263,37 @@ export function ProjectServiceDelivery({
     <Section
       title="服务发布状态"
       action={
-        <a className="text-link" href={'#' + deliveryPath(projectId, 'deployments', { serviceId })}>
-          查看部署历史 →
-        </a>
+        <div className="workbench-actions">
+          {canCheck !== undefined && (
+            <button
+              type="button"
+              className="button secondary small"
+              aria-controls={checksId}
+              aria-expanded={!!checksOpen}
+              onClick={() => setChecksOpen(!checksOpen)}
+            >
+              {canCheck ? '核对实机版本' : '查看实机核对记录'}
+            </button>
+          )}
+          <a
+            className="text-link"
+            href={'#' + deliveryPath(projectId, 'deployments', { serviceId })}
+          >
+            查看部署历史 →
+          </a>
+        </div>
       }
     >
+      <div id={checksId} hidden={!checksOpen}>
+        {canCheck !== undefined && checksOpen !== undefined && (
+          <ServiceVersionChecks
+            projectId={projectId}
+            serviceId={serviceId}
+            canCheck={canCheck}
+            preferredEnvironmentId={preferredEnvironmentId}
+          />
+        )}
+      </div>
       <ErrorBanner error={resource.error} retry={resource.reload} />
       {resource.loading ? (
         <Loading />

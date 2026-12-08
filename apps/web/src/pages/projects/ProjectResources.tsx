@@ -303,6 +303,7 @@ export function ProjectResources({
               originQuery={originQuery}
               panel={panel}
               graphBack={graphBack}
+              preferredEnvironmentId={environment?.id}
               actions={itemActions('services', service)}
               editArtifactAssociations={
                 canEdit
@@ -421,6 +422,7 @@ function ServiceDetails({
   panel,
   actions,
   editArtifactAssociations,
+  preferredEnvironmentId,
   graphBack,
 }: Props & {
   service: Service;
@@ -429,6 +431,7 @@ function ServiceDetails({
   panel?: string;
   actions: React.ReactNode;
   editArtifactAssociations?: () => void;
+  preferredEnvironmentId?: string;
   graphBack: GraphResourceReturn;
 }) {
   const { id } = project;
@@ -591,7 +594,13 @@ function ServiceDetails({
           <p className="mini-empty">这个服务还没有执行流运行记录。</p>
         ) : null}
       </Section>
-      <ProjectServiceDelivery projectId={id} serviceId={serviceId} />
+      <ProjectServiceDelivery
+        key={serviceId}
+        projectId={id}
+        serviceId={serviceId}
+        preferredEnvironmentId={preferredEnvironmentId}
+        canCheck={project.archived ? undefined : user.role !== 'VIEWER'}
+      />
     </>
   );
 }

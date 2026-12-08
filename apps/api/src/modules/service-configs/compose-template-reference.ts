@@ -74,6 +74,7 @@ export interface ComposeReleaseEvidence {
   imageReference: string;
   imageId: string;
   images?: { artifactId: string; imageReference: string; imageId: string }[];
+  runtimeImages?: { service: string; imageId: string; platform: string | null }[];
   composeProject?: string;
   dockerEngineId?: string;
 }

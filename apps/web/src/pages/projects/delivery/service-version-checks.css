@@ -1,0 +1,123 @@
+.version-checks,
+.version-results,
+.version-host,
+.version-location {
+  display: grid;
+  gap: 0.65rem;
+  min-width: 0;
+}
+
+.version-checks {
+  margin-bottom: 1rem;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 1rem;
+}
+
+.version-toolbar,
+.version-filter,
+.version-location-result {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.version-toolbar {
+  align-items: end;
+}
+
+.version-checks .field {
+  width: fit-content;
+  max-width: 100%;
+}
+
+.version-targets summary,
+.version-replicas summary {
+  cursor: pointer;
+  color: var(--accent-dark);
+}
+
+.version-targets > .row-actions,
+.version-target-list {
+  margin-top: 0.5rem;
+}
+
+.version-target-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr));
+  gap: 0.25rem 0.65rem;
+}
+
+.version-filter button[aria-pressed='true'] {
+  background: #e0f1ed;
+  color: var(--accent-dark);
+  border-color: var(--accent);
+}
+
+.version-host {
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  padding: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.version-host .heading-actions {
+  justify-content: flex-start;
+}
+
+.version-status {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.version-status.MATCH {
+  color: var(--accent-dark);
+}
+.version-status.DRIFT {
+  color: #a4332c;
+}
+
+.version-location + .version-location,
+.version-replicas li + li {
+  border-top: 1px solid var(--border);
+  padding-top: 0.55rem;
+}
+
+.version-evidence {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.5rem 1rem;
+  margin: 0;
+}
+
+.version-evidence dt,
+.version-evidence small,
+.version-location-address,
+.version-replicas small {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.version-evidence dd {
+  display: grid;
+  justify-items: start;
+  margin: 0;
+}
+
+.version-location-result,
+.version-replicas ul {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.version-replicas ul {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.5rem 0 0;
+  list-style: none;
+}
+
+.version-replicas :is(strong, .version-status) {
+  margin-inline-end: 0.5rem;
+}
