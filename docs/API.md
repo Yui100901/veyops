@@ -236,6 +236,10 @@
 
 在 `inputs.serverIds` 提交运行时选择的服务器。`POST /flows/:flowId/preview-targets` 返回逐服务器预览和批次 `configurationHash`。使用该摘要及 `idempotencyKey` 调用 `POST /flows/:flowId/run-targets` 后返回 `{runs:[{serverId,runId}]}`。固定多台时提交全部已固定的服务器，或省略以使用开始节点配置。每台服务器分别运行整条链。
 
+需要逐台进度时，用相同请求体调用 `POST /flows/:flowId/preview-targets/stream`。响应类型为 `application/x-ndjson`，每一行是一个 JSON 对象。开始及每台核验结束时返回 `type: "progress"`、`completed`、`total`。逐台记录带 `serverId`，失败时附 `failure`。最终成功记录为 `{type:"result",data}`，其中 `data` 与普通批量预览相同。开始传输后若核验失败，以 `type: "error"` 结束。只有整体预览成功后才可提交。
+
+每次批量准备最多同时核验 4 台，按已确定的服务器顺序返回结果。预览与确认分别固定本轮的源码和产物选择。确认时可将各目标预览的 `preview.configurationHash` 按服务器 ID 组成 `expectedTargetHashes`，连同批次摘要和幂等键提交。批次摘要决定能否运行，逐台摘要用于指出发生变化的服务器。
+
 项目答疑和执行图草稿通过 `POST /ai/chat` 的会话工具 `advise_project` 和 `draft_execution_graph` 生成。项目草稿结果包含目标项目、画布、建议新增的产物定义及可选的服务。
 
 `POST /projects/:id/execution-graph/ai-draft/apply` 接收 `{expectedRevision,canvas,proposedService?,proposedArtifacts?}`。在一个事务内创建资源、替换画布中引用的临时 ID 并追加执行链，返回 `{revision,startId}`。

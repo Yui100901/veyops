@@ -9,6 +9,8 @@ import {
   OnModuleInit,
   Optional,
 } from '@nestjs/common';
+import { TargetBatchError, targetFailure } from '../../core/target-batch-error';
+import { prepareTargets, type TargetPreviewProgress } from './target-batch-preview';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import type { Kysely, Selectable, Transaction } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
@@ -160,6 +162,7 @@ import {
   flowImageTagVariable,
   publicFlowArtifacts,
   publicWorkspaceSource,
+  SimplifiedBatchInputs,
   SimplifiedFlowRunService,
   type SimplifiedRunPlan,
   type SimplifiedSnapshotRequest,
@@ -492,6 +495,7 @@ interface PlanContext {
   definitionOverride?: { graphId: string; definition: GraphDefinition };
   pendingArtifactParameters?: ReadonlySet<string>;
   batchServerId?: string;
+  batchInputs?: SimplifiedBatchInputs;
 }
 
 export interface OperationBatchInput {
@@ -586,7 +590,11 @@ export class GraphRunnerService implements OnModuleInit {
       .executeTakeFirst();
     if (!row) throw new NotFoundException('项目执行图发布版本不存在');
     if (runnable && row.retired_at !== null) throw new ConflictException('该执行图版本已停用');
-    return { graphId: row.graphId, definition: JSON.parse(row.definition_json) as GraphDefinition };
+    return {
+      graphId: row.graphId,
+      definition: JSON.parse(row.definition_json) as GraphDefinition,
+      retiredAt: row.retired_at,
+    };
   }
 
   private async runDefinition(graphId: string, version: number, db = this.database.db) {
@@ -1581,6 +1589,7 @@ export class GraphRunnerService implements OnModuleInit {
     authorizePlan?: GraphPlanAuthorizer,
     batchServerId?: string,
     operationPlan = false,
+    batchInputs?: SimplifiedBatchInputs,
   ) {
     if (!this.simplifiedRuns) throw new ConflictException('运行工作区服务不可用');
     if (automation) assertAutomaticGraphFlow(definition, flow.id, automation.kind);
@@ -1593,6 +1602,7 @@ export class GraphRunnerService implements OnModuleInit {
       automation,
       batchServerId,
       operationPlan,
+      batchInputs,
     );
     const target = plan.placement.location === 'TARGET' ? plan.placement.target : undefined;
     const release = plan.release;
@@ -1877,9 +1887,11 @@ export class GraphRunnerService implements OnModuleInit {
       definitionOverride,
       pendingArtifactParameters,
       batchServerId,
+      batchInputs,
     }: PlanContext = {},
   ) {
-    await requireProject(this.database.db, projectId, Boolean(operationPlanVersionId));
+    if (!batchInputs)
+      await requireProject(this.database.db, projectId, Boolean(operationPlanVersionId));
     const { graphId, definition } =
       definitionOverride ??
       (await this.published(
@@ -1889,7 +1901,11 @@ export class GraphRunnerService implements OnModuleInit {
         !allowRetired,
         operationPlanVersionId,
       ));
-    const flow = rootId ? this.flow(definition, flowId) : this.currentFlow(definition, flowId);
+    const flow = batchInputs
+      ? (batchInputs.flow ??= this.currentFlow(definition, flowId))
+      : rootId
+        ? this.flow(definition, flowId)
+        : this.currentFlow(definition, flowId);
     if (flow.model === 'FLOW_V2')
       return this.prepareSimplified(
         projectId,
@@ -1902,6 +1918,7 @@ export class GraphRunnerService implements OnModuleInit {
         authorizePlan,
         batchServerId,
         Boolean(operationPlanVersionId),
+        batchInputs,
       );
     if (!rootId && !automation) {
       assertRuntimeParameterOverrides(flow, request.inputs?.parameters);
@@ -2807,10 +2824,10 @@ export class GraphRunnerService implements OnModuleInit {
     return (await this.prepare(projectId, flowId, request, context)).preview;
   }
 
-  private async targetBatchIds(projectId: string, flowId: string, request: GraphPreviewDto) {
+  private async targetBatchSelection(projectId: string, flowId: string, request: GraphPreviewDto) {
     await requireProject(this.database.db, projectId);
-    const { definition } = await this.published(projectId, request.version);
-    const flow = this.currentFlow(definition, flowId);
+    const publication = await this.published(projectId, request.version);
+    const flow = this.currentFlow(publication.definition, flowId);
     const start = flow.nodes.find(({ type }) => type === 'START');
     const fixed = fixedFlowServerIds(start?.start?.execution);
     const selected = request.inputs?.serverIds;
@@ -2824,7 +2841,7 @@ export class GraphRunnerService implements OnModuleInit {
       });
     if (fixed.length && selected && !sameIds(selected, fixed))
       throw new BadRequestException('本次运行需要使用执行流中配置的全部服务器');
-    return [...(fixed.length ? fixed : selected!)].sort();
+    return { serverIds: [...(fixed.length ? fixed : selected!)].sort(), publication };
   }
 
   private async prepareTargetBatch(
@@ -2832,46 +2849,46 @@ export class GraphRunnerService implements OnModuleInit {
     flowId: string,
     request: GraphPreviewDto,
     serverIds: string[],
-    context: PlanContext = {},
+    context: PlanContext,
+    onProgress?: (progress: TargetPreviewProgress) => void,
+    signal?: AbortSignal,
   ) {
-    const prepared = [];
-    for (const serverId of serverIds) {
-      prepared.push({
-        serverId,
-        plan: await this.prepare(
+    const batchInputs = new SimplifiedBatchInputs();
+    const prepared = await prepareTargets(
+      serverIds,
+      (serverId) =>
+        this.prepare(
           projectId,
           flowId,
           { version: request.version, inputs: { ...request.inputs, serverIds: undefined } },
-          { ...context, batchServerId: serverId },
+          { ...context, batchInputs, batchServerId: serverId },
         ),
-      });
-    }
-    const sourceRevisions = new Set(
-      prepared.map(({ plan }) =>
-        digest(
-          plan.simplified?.sources.map(({ id, source }) => [
-            id,
-            source.repositoryId,
-            source.commitSha,
-          ]),
-        ),
-      ),
+      onProgress,
+      signal,
     );
-    if (sourceRevisions.size > 1)
-      throw new ConflictException('预览期间源码提交已变化，请重新预览全部服务器');
     const configurationHash = digest(
       prepared.map(({ serverId, plan }) => [serverId, plan.preview.configurationHash]),
     );
     return { prepared, configurationHash };
   }
 
-  async previewTargets(projectId: string, flowId: string, request: GraphPreviewDto) {
-    const serverIds = await this.targetBatchIds(projectId, flowId, request);
+  async previewTargets(
+    projectId: string,
+    flowId: string,
+    request: GraphPreviewDto,
+    onProgress?: (progress: TargetPreviewProgress) => void,
+    signal?: AbortSignal,
+  ) {
+    const { serverIds, publication } = await this.targetBatchSelection(projectId, flowId, request);
+    if (publication.retiredAt !== null) throw new ConflictException('该执行图版本已停用');
     const { prepared, configurationHash } = await this.prepareTargetBatch(
       projectId,
       flowId,
       request,
       serverIds,
+      { definitionOverride: publication },
+      onProgress,
+      signal,
     );
     return {
       configurationHash,
@@ -3037,6 +3054,7 @@ export class GraphRunnerService implements OnModuleInit {
     batch: Awaited<ReturnType<GraphRunnerService['prepareOperationBatch']>>,
     userId: string,
     idempotencyKey: string,
+    beforeCreate?: (tx: Transaction<Database>) => Promise<void>,
   ): Promise<OperationBatchResult> {
     const {
       projectId,
@@ -3073,6 +3091,7 @@ export class GraphRunnerService implements OnModuleInit {
         })),
       };
     }
+    await beforeCreate?.(tx);
     const operationPlanName = await this.assertOperationVersion(tx, operationPlanVersionId, true);
     const projection = await this.operationProjection(tx, graphId, operationPlanVersionId);
     if (
@@ -3096,6 +3115,7 @@ export class GraphRunnerService implements OnModuleInit {
           created_by: userId,
         })
         .execute();
+    const confirmed = await this.published(projectId, version, tx, true, operationPlanVersionId);
     const runs = [];
     for (const [index, { serverId, plan }] of batch.prepared.entries()) {
       const row = await this.insertConfirmedRun(
@@ -3108,7 +3128,11 @@ export class GraphRunnerService implements OnModuleInit {
         plan,
         undefined,
         { operationPlanVersionId, operationPlanName },
-      );
+        confirmed.definition,
+      ).catch((err: unknown) => {
+        if (!(err instanceof HttpException)) throw err;
+        throw new TargetBatchError([targetFailure(serverId, err)], err.getStatus());
+      });
       if (!row) throw new ConflictException('批量运行标识已被使用');
       runs.push({ serverId, runId: row.id });
     }
@@ -3141,12 +3165,16 @@ export class GraphRunnerService implements OnModuleInit {
   private async runTargetBatch(
     projectId: string,
     flowId: string,
-    request: GraphPreviewDto & { expectedConfigurationHash?: string; idempotencyKey: string },
+    request: GraphPreviewDto & {
+      expectedConfigurationHash?: string;
+      expectedTargetHashes?: Record<string, string>;
+      idempotencyKey: string;
+    },
     userId: string,
     origin?: UpstreamBatchOrigin,
   ) {
     const db = this.database.db;
-    const serverIds = await this.targetBatchIds(projectId, flowId, request);
+    const { serverIds, publication } = await this.targetBatchSelection(projectId, flowId, request);
     if (
       origin &&
       (origin.authorization.kind !== 'UPSTREAM' ||
@@ -3220,15 +3248,35 @@ export class GraphRunnerService implements OnModuleInit {
     };
     let runIds = await stored(db);
     if (!runIds) {
+      if (publication.retiredAt !== null) throw new ConflictException('该执行图版本已停用');
       const { prepared, configurationHash } = await this.prepareTargetBatch(
         projectId,
         flowId,
         request,
         serverIds,
-        { trigger: origin?.metadata, automation: origin?.authorization },
+        {
+          trigger: origin?.metadata,
+          automation: origin?.authorization,
+          definitionOverride: publication,
+        },
       );
-      if (!origin && request.expectedConfigurationHash !== configurationHash)
+      if (!origin && request.expectedConfigurationHash !== configurationHash) {
+        const changed =
+          request.expectedTargetHashes &&
+          prepared.filter(
+            ({ serverId, plan }) =>
+              request.expectedTargetHashes![serverId] !== plan.preview.configurationHash,
+          );
+        if (changed?.length)
+          throw new TargetBatchError(
+            changed.map(({ serverId }) => ({
+              serverId,
+              message: '此服务器的实际执行配置已变化，请重新预览',
+            })),
+            409,
+          );
         throw new ConflictException('有服务器的实际执行配置已变化，请重新预览');
+      }
       const artifactId = origin?.metadata?.upstreamArtifactId;
       if (
         artifactId &&
@@ -3241,6 +3289,7 @@ export class GraphRunnerService implements OnModuleInit {
         const existing = await stored(tx);
         if (existing) return existing;
         await origin?.beforeInsert?.(tx);
+        const confirmed = await this.published(projectId, request.version, tx, true);
         const inserted: string[] = [];
         for (const [index, { plan }] of prepared.entries()) {
           const row = await this.insertConfirmedRun(
@@ -3252,7 +3301,12 @@ export class GraphRunnerService implements OnModuleInit {
             requestHash,
             plan,
             runOrigin,
-          );
+            undefined,
+            confirmed.definition,
+          ).catch((err: unknown) => {
+            if (!(err instanceof HttpException)) throw err;
+            throw new TargetBatchError([targetFailure(serverIds[index]!, err)], err.getStatus());
+          });
           if (!row) throw new ConflictException('批量运行标识已被使用');
           inserted.push(row.id);
         }
@@ -3739,6 +3793,7 @@ export class GraphRunnerService implements OnModuleInit {
     prepared: Awaited<ReturnType<GraphRunnerService['prepare']>>,
     origin?: AutomaticRunOrigin,
     control?: GraphRunControl,
+    batchDefinition?: GraphDefinition,
   ) {
     const {
       preview,
@@ -3754,13 +3809,10 @@ export class GraphRunnerService implements OnModuleInit {
       credentials,
       simplified,
     } = prepared;
-    const confirmed = await this.published(
-      projectId,
-      request.version,
-      tx,
-      true,
-      control?.operationPlanVersionId,
-    );
+    const definition =
+      batchDefinition ??
+      (await this.published(projectId, request.version, tx, true, control?.operationPlanVersionId))
+        .definition;
     if (simplified) {
       const referenced = [
         simplified.release?.artifactId,
@@ -3803,14 +3855,14 @@ export class GraphRunnerService implements OnModuleInit {
     }
     if (
       simplified ||
-      confirmed.definition.flows.some(({ nodes }) =>
+      definition.flows.some(({ nodes }) =>
         nodes.some((node) => isDelivery(node) || graphArtifactDeclarations(node)?.length),
       )
     )
       await ensureGraphDeliveryEnvironment(tx, projectId);
     if (
       simplified ||
-      confirmed.definition.flows.some(({ nodes }) =>
+      definition.flows.some(({ nodes }) =>
         nodes.some((node) => node.type === 'BUILD' || graphArtifactDeclarations(node)?.length),
       )
     ) {
@@ -3838,7 +3890,7 @@ export class GraphRunnerService implements OnModuleInit {
     for (const plan of Object.values(plans)) await validateTargets(plan);
     for (const child of Object.values(children)) await validateChildTargets(child);
     const references = runResourceReferences(
-      confirmed.definition,
+      definition,
       {
         sourceId: preview.graphId,
         version: request.version,
