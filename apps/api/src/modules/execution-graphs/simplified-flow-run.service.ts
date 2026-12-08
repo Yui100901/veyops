@@ -55,7 +55,7 @@ import {
   type FrozenEnvironmentSet,
 } from '../projects/environment-sets.service';
 import { RepositoryMetadataService } from '../projects/repository-metadata.service';
-import { sshExecutionTargets } from '../servers/ssh-execution-targets';
+import { ServersService } from '../servers/servers.service';
 import { SystemSettingsService } from '../system/system-settings.service';
 import { redactTaskLog } from '../tasks/task-log.service';
 import type { CreateTaskInput, TaskExecutionContext, TaskRecord } from '../tasks/tasks.types';
@@ -337,6 +337,7 @@ export class SimplifiedFlowRunService {
     private readonly metadata: RepositoryMetadataService,
     private readonly settings: SystemSettingsService,
     private readonly credentials: CredentialsService,
+    private readonly servers: ServersService,
     private readonly builds: BuildsService,
     private readonly artifacts: ArtifactsService,
     private readonly physical: ArtifactPhysicalService,
@@ -664,7 +665,7 @@ export class SimplifiedFlowRunService {
     let placement: FlowWorkspacePlacement;
     try {
       const ids = await selectedServerIds(this.database.db, buildSelection);
-      const [target] = await sshExecutionTargets(this.database.db, ids);
+      const [target] = await this.servers.snapshot(ids, this.database.db, 'SSH');
       if (!target) throw new BadRequestException('请选择可用的执行服务器');
       placement = { location: 'TARGET', target, root: defaults.targetWorkspaceRoot, projectSlug };
       if (automation && (hasWorkspaceActions || releaseNode))
@@ -1687,7 +1688,7 @@ export class SimplifiedFlowRunService {
   }
 
   private async confirmSshTarget(tx: Transaction<Database>, target: SshTarget) {
-    const [current] = await sshExecutionTargets(tx, [target.id]).catch((error: unknown) => {
+    const [current] = await this.servers.snapshot([target.id], tx, 'SSH').catch((error: unknown) => {
       if (!(error instanceof BadRequestException)) throw error;
       throw new ConflictException('执行服务器或 SSH 凭据已不可用，请重新预览');
     });
