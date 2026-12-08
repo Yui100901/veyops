@@ -44,6 +44,7 @@ import {
   requireProject,
 } from '../projects/project-guards';
 import { runResourceReferences } from '../projects/project-resource-references';
+import { queueShellDiscovery } from '../service-logs/project-service-deployment';
 import { unavailableReference } from '../projects/project-resource-protection';
 import { defaultServerConcurrency, SystemSettingsService } from '../system/system-settings.service';
 import { canAdmitServerWork, nextServerWorkOrder } from '../tasks/server-execution-queue';
@@ -4132,6 +4133,8 @@ export class GraphRunnerService implements OnModuleInit {
                 ? await this.recordDeclaredOutputs(tx, row, flow, node, output)
                 : undefined;
             if (invalidOutput) status = 'FAILED';
+            if (status === 'SUCCESS' && node.type === 'SHELL')
+              await queueShellDiscovery(tx, run.project_id, task.id);
             await this.terminalNode(
               tx,
               row,

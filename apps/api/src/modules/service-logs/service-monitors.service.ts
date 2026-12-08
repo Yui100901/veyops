@@ -16,6 +16,7 @@ import {
   replaceMonitorLocations,
 } from './service-log-config';
 import { ServiceMonitorObservations } from './service-monitor-observations.service';
+import { suppressServiceDiscovery } from './project-service-deployment';
 import { emptyObservation } from './runtime-observation';
 import type { MonitorSelector } from './monitor-selector';
 
@@ -215,7 +216,10 @@ export class ServiceMonitorsService {
       await lockProjectGraph(tx);
       const row = await this.active(tx).where('m.id', '=', id).executeTakeFirst();
       if (!row) throw new NotFoundException('监控资源不存在或已归档');
-      if (row.serviceId) await this.projectConfig(tx, row.serviceId, []);
+      if (row.serviceId) {
+        await suppressServiceDiscovery(tx, row.serviceId);
+        await this.projectConfig(tx, row.serviceId, []);
+      }
       await tx.deleteFrom('service_monitors').where('id', '=', id).execute();
       await this.audit.record(userId, 'service_monitor.delete', 'service_monitor', id, {}, tx);
     });

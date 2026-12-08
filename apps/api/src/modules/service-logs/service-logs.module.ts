@@ -44,6 +44,7 @@ import { ServiceMonitorsService } from './service-monitors.service';
 import { MonitorLocationInput } from './service-log-config';
 import { RuntimeServicesController } from './runtime-services.controller';
 import { RuntimeServices } from './runtime-services.service';
+import { ServiceRuntimeDiscovery } from './service-runtime-discovery.service';
 
 class LogWindow implements ServiceLogQuery {
   @IsOptional() @IsUUID() serverId?: string;
@@ -179,6 +180,7 @@ class ServiceMonitorsController {
     ServiceMonitorsService,
     ServiceLogStreamScopeGuard,
     RuntimeServices,
+    ServiceRuntimeDiscovery,
   ],
 })
 export class ServiceLogsModule {}

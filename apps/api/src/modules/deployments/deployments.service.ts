@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { Kysely, Selectable } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
 import type { Database, DeploymentRecordsTable } from '../../core/database/schema';
+import { queueServiceDiscovery } from '../service-logs/project-service-deployment';
 import type { PipelineSnapshot, PipelineTarget } from '../pipelines/pipeline.types';
 import { isProjectReleasePath } from '../pipelines/pipeline.validation';
 import type { TaskPayload } from '../tasks/tasks.types';
@@ -456,7 +457,21 @@ export class DeploymentsService {
           tx.selectFrom('task_targets').select('id').where('task_id', '=', lease.taskId),
         );
       }
-      return Boolean(await update.returning('id').executeTakeFirst());
+      const completed = await update
+        .returning(['pipeline_run_id', 'service_id', 'server_id'])
+        .executeTakeFirst();
+      if (status === 'SUCCESS' && completed?.server_id) {
+        const run = await tx
+          .selectFrom('pipeline_runs')
+          .select('project_id')
+          .where('id', '=', completed.pipeline_run_id)
+          .executeTakeFirstOrThrow();
+        await queueServiceDiscovery(tx, run.project_id, {
+          serviceId: completed.service_id,
+          serverId: completed.server_id,
+        });
+      }
+      return Boolean(completed);
     });
   }
   async list(projectId?: string, filters: DeliveryRecordFilters = {}) {

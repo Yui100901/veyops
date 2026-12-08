@@ -51,6 +51,39 @@ type Monitor = Database['service_monitors'];
 const locationKey = (host: string, type: string, selector: string) =>
   JSON.stringify([host, type, selector]);
 
+export async function insertMonitorLocation(
+  tx: Transaction<Database>,
+  monitor: Monitor,
+  id: string,
+  location: MonitorLocationInput,
+  selectorJson: string,
+  now: number,
+) {
+  await tx
+    .insertInto('service_log_sources')
+    .values({
+      id,
+      monitor_id: monitor.id,
+      project_id: monitor.project_id,
+      service_id: monitor.service_id,
+      server_id: location.serverId,
+      type: location.type,
+      selector_json: selectorJson,
+      enabled: Number(location.logsEnabled),
+      monitor_enabled: Number(location.monitorEnabled),
+      alerts_enabled: Number(location.alertsEnabled),
+      read_from: now - 300_000,
+      next_at: now,
+      lease: null,
+      lease_until: 0,
+      attempted_at: null,
+      succeeded_at: null,
+      error: null,
+      removed_at: null,
+    })
+    .execute();
+}
+
 export async function replaceMonitorLocations(
   tx: Transaction<Database>,
   monitor: Monitor,
@@ -115,27 +148,7 @@ export async function replaceMonitorLocations(
         await tx.deleteFrom('service_monitor_observations').where('location_id', '=', id).execute();
       if (reset) await tx.deleteFrom('service_log_streams').where('source_id', '=', id).execute();
     } else {
-      await tx
-        .insertInto('service_log_sources')
-        .values({
-          id,
-          monitor_id: monitor.id,
-          project_id: monitor.project_id,
-          service_id: monitor.service_id,
-          server_id: serverId,
-          type,
-          selector_json: selectorJson,
-          ...flags,
-          read_from: now - 300_000,
-          next_at: now,
-          lease: null,
-          lease_until: 0,
-          attempted_at: null,
-          succeeded_at: null,
-          error: null,
-          removed_at: null,
-        })
-        .execute();
+      await insertMonitorLocation(tx, monitor, id, location, selectorJson, now);
     }
     normalized.push({ id, serverId, type, selector, logsEnabled, monitorEnabled, alertsEnabled });
   }
@@ -169,6 +182,16 @@ export async function replaceMonitorLocations(
       )
       .execute();
   }
+  // Recreating a previously deleted project monitor explicitly opts these hosts back in.
+  const optedIn = [...new Set(normalized.filter((l) => l.monitorEnabled).map((l) => l.serverId))];
+  if (monitor.service_id && optedIn.length)
+    await tx
+      .updateTable('service_runtime_discovery')
+      .set({ suppressed: 0 })
+      .where('service_id', '=', monitor.service_id)
+      .where('server_id', 'in', optedIn)
+      .where('suppressed', '=', 1)
+      .execute();
   return normalized;
 }
 

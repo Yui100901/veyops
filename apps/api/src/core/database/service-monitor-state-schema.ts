@@ -5,6 +5,14 @@ import type {
 import type { NotificationLevel } from '../../modules/notifications/notification.types';
 
 export interface ServiceMonitorStateSchema {
+  service_runtime_discovery: {
+    service_id: string;
+    server_id: string;
+    revision: number;
+    attempts: number;
+    next_at: number | null;
+    suppressed: number;
+  };
   service_monitor_observations: {
     location_id: string;
     status: MonitorStatus;
