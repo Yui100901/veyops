@@ -1,14 +1,12 @@
 import { useState } from 'react';
-import { Activity, ArrowLeft, Pencil, Plus, RefreshCw, ScrollText } from 'lucide-react';
+import { Activity, ArrowLeft, Pencil, RefreshCw, ScrollText } from 'lucide-react';
 import { formatTime, message, navigate, post, remove, useResource } from '../../api';
 import {
   Confirm,
   DeleteIconButton,
   ErrorBanner,
-  Field,
   Loading,
   PageHeader,
-  RefreshButton,
   Section,
 } from '../../components';
 import type { User } from '../../models';
@@ -20,6 +18,7 @@ import {
   type MonitorEvent,
   type MonitorStatus,
 } from './monitor-activity';
+import { ServiceManagementList } from './ServiceManagementList';
 import { MonitorEditor } from './MonitorEditor';
 import { MonitorLogs } from './MonitorLogs';
 import {
@@ -29,7 +28,11 @@ import {
   type MonitorLocation,
   type ServiceMonitorRecord,
 } from './monitor-types';
-import { serviceMonitorLogPath, serviceMonitorPath } from './service-monitor-route';
+import {
+  serviceMonitorLogPath,
+  serviceMonitorPath,
+  serverServiceManagementPath,
+} from './service-monitor-route';
 import './service-monitor.css';
 
 function State({ status, count }: { status: MonitorStatus; count?: number }) {
@@ -38,114 +41,6 @@ function State({ status, count }: { status: MonitorStatus; count?: number }) {
       {monitorStatusNames[status]}
       {count !== undefined && ' ' + count}
     </span>
-  );
-}
-function MonitorList({ canEdit }: { canEdit: boolean }) {
-  const list = useResource<{ items: ServiceMonitorRecord[] }>('/service-monitors', 15000);
-  const [query, setQuery] = useState(''),
-    [scope, setScope] = useState('');
-  const needle = query.trim().toLowerCase();
-  const rows = (list.data?.items ?? []).filter(
-    (s) =>
-      (!scope || (scope === 'project') === Boolean(s.projectId)) &&
-      [
-        s.name,
-        s.serviceName,
-        s.projectName,
-        s.runtimeName,
-        ...s.locations.map((loc) => loc.serverName),
-      ].some((v) => v?.toLowerCase().includes(needle)),
-  );
-  return (
-    <div className="workbench-stack monitor-workspace">
-      <PageHeader
-        title="服务监控"
-        description=""
-        action={
-          <>
-            <RefreshButton onClick={list.reload} />
-            {canEdit && (
-              <a className="button primary" href={'#' + serviceMonitorPath() + '/new'}>
-                <Plus size={16} />
-                添加监控服务
-              </a>
-            )}
-          </>
-        }
-      />
-      <div className="monitor-filters">
-        <Field label="关键词">
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索服务、项目或服务器"
-          />
-        </Field>
-        <Field label="服务归属">
-          <select value={scope} onChange={(e) => setScope(e.target.value)}>
-            <option value="">全部</option>
-            <option value="project">项目服务</option>
-            <option value="system">系统服务</option>
-          </select>
-        </Field>
-      </div>
-      <ErrorBanner error={list.error} retry={list.reload} />
-      {list.loading ? (
-        <Loading />
-      ) : (
-        <Section title="监控服务" subtitle={'共 ' + rows.length + ' 个服务'}>
-          {!rows.length ? (
-            <p className="mini-empty">
-              {query || scope ? '没有符合筛选条件的服务' : '尚未添加监控服务'}
-            </p>
-          ) : (
-            <ul className="monitor-list">
-              {rows.map((s) => {
-                const counts = new Map<MonitorStatus, number>();
-                for (const loc of s.locations.filter((l) => l.monitorEnabled)) {
-                  const status = loc.observation?.status ?? 'PENDING';
-                  counts.set(status, (counts.get(status) ?? 0) + 1);
-                }
-                const targets = [...new Set(s.locations.map((l) => l.serverName))];
-                return (
-                  <li key={s.id}>
-                    <div className="monitor-list-title">
-                      <a className="text-link" href={'#' + serviceMonitorPath(s.id)}>
-                        {s.name}
-                      </a>
-                      <small>
-                        {s.projectName ?? '系统服务'}
-                        {s.serviceName && s.serviceName !== s.name && ' / ' + s.serviceName}
-                      </small>
-                    </div>
-                    <div className="monitor-target-summary">
-                      <span>{s.locations.length} 个部署位置</span>
-                      {targets.length > 0 && (
-                        <small title={targets.join('、')}>{targets.join('、')}</small>
-                      )}
-                    </div>
-                    <div className="monitor-statuses">
-                      {counts.size ? (
-                        [...counts].map(([status, count]) => (
-                          <State key={status} status={status} count={count} />
-                        ))
-                      ) : (
-                        <small>未启用状态监控</small>
-                      )}
-                    </div>
-                    <a className="button secondary small" href={'#' + serviceMonitorLogPath(s.id)}>
-                      <ScrollText size={15} />
-                      查看日志
-                    </a>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </Section>
-      )}
-    </div>
   );
 }
 function LocationState({
@@ -159,7 +54,11 @@ function LocationState({
   return (
     <li className="monitor-deployment">
       <div className="monitor-deployment-header">
-        <h3>{loc.serverName}</h3>
+        <h3>
+          <a className="text-link" href={'#' + serverServiceManagementPath(loc.serverId, loc.type)}>
+            {loc.serverName}
+          </a>
+        </h3>
         <span className="tag">{runtimeLabels[loc.type]}</span>
         {loc.monitorEnabled ? (
           <State status={observation?.status ?? 'PENDING'} />
@@ -261,7 +160,7 @@ function MonitorDetail({
     <div className="workbench-stack monitor-workspace">
       <a className="back-link" href={'#' + serviceMonitorPath()}>
         <ArrowLeft size={15} />
-        返回服务监控
+        返回服务管理
       </a>
       <PageHeader
         title={monitor.name}
@@ -303,16 +202,14 @@ function MonitorDetail({
           >
             {monitor.projectName} / {monitor.serviceName}
           </a>
-        ) : (
-          <span>系统服务</span>
-        )}
+        ) : null}
         {monitor.runtimeName && (
           <span>
             运行名 · <code>{monitor.runtimeName}</code>
           </span>
         )}
       </div>
-      <nav className="record-tabs workbench-tabs monitor-tabs" aria-label="服务监控详情">
+      <nav className="record-tabs workbench-tabs monitor-tabs" aria-label="服务详情">
         <a
           href={'#' + serviceMonitorPath(id, selected)}
           aria-current={!logs ? 'page' : undefined}
@@ -445,7 +342,7 @@ function MonitorRecordPage({
     <>
       <ErrorBanner error={detail.error} retry={detail.reload} />
       {edit && canEdit ? (
-        <MonitorEditor record={detail.data} />
+        <MonitorEditor record={detail.data} query={query} />
       ) : (
         <MonitorDetail
           monitor={detail.data}
@@ -467,10 +364,14 @@ export default function ServiceMonitor({
   user: User;
 }) {
   const [, , id, action] = path.split('/');
-  const canEdit = user.role !== 'VIEWER';
-  if (!id) return <MonitorList canEdit={canEdit} />;
+  const canEdit = user.role === 'ADMIN' || user.role === 'OPERATOR';
+  if (!id) return <ServiceManagementList canEdit={canEdit} params={query} />;
   if (id === 'new')
-    return canEdit ? <MonitorEditor /> : <ErrorBanner error="当前账号没有添加监控服务的权限。" />;
+    return canEdit ? (
+      <MonitorEditor query={query} />
+    ) : (
+      <ErrorBanner error="当前账号没有添加服务的权限。" />
+    );
   return (
     <MonitorRecordPage key={id} id={id} edit={action === 'edit'} query={query} canEdit={canEdit} />
   );

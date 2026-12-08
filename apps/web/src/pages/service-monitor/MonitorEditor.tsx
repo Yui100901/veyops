@@ -5,25 +5,50 @@ import { ErrorBanner, Field, Form, PageHeader, Section } from '../../components'
 import type { Project, ProjectDetail } from '../../models';
 import { LocationFields } from './LocationFields';
 import {
+  instanceLocation,
   locationError,
   locationInput,
   type LocationInput,
   type ServiceMonitorRecord,
 } from './monitor-types';
-import { serviceMonitorPath } from './service-monitor-route';
+import { serverServiceManagementPath, serviceMonitorPath } from './service-monitor-route';
 
-export function MonitorEditor({ record }: { record?: ServiceMonitorRecord }) {
-  const [kind, setKind] = useState(record?.projectId ? 'project' : 'system');
+export function MonitorEditor({
+  record,
+  query,
+}: {
+  record?: ServiceMonitorRecord;
+  query: URLSearchParams;
+}) {
+  const serverId = query.get('serverId');
+  const type = query.get('type');
+  const instance = query.get('instance');
   const [projectId, setProjectId] = useState(record?.projectId ?? '');
   const [serviceId, setServiceId] = useState(record?.serviceId ?? '');
-  const [name, setName] = useState(record?.name ?? '');
-  const [locations, setLocations] = useState<LocationInput[]>(
-    () => record?.locations.map(locationInput) ?? [],
-  );
+  const [name, setName] = useState(record?.name ?? instance?.slice(0, 100) ?? '');
+  const [locations, setLocations] = useState<LocationInput[]>(() => {
+    const existing = record?.locations.map(locationInput) ?? [];
+    if (!serverId || (record && !instance)) return existing;
+    const location = instanceLocation(
+      serverId,
+      type === 'SYSTEMD' ? 'SYSTEMD' : 'DOCKER',
+      instance || '',
+    );
+    if (
+      existing.some(
+        (loc) =>
+          loc.serverId === serverId &&
+          loc.type === location.type &&
+          JSON.stringify(loc.selector) === JSON.stringify(location.selector),
+      )
+    )
+      return existing;
+    return [...existing, location];
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const pickProject = !record && kind === 'project';
-  const projects = useResource<Project[]>(pickProject ? '/projects' : null);
+  const pickProject = !record && !!projectId;
+  const projects = useResource<Project[]>(!record ? '/projects' : null);
   const project = useResource<ProjectDetail>(
     pickProject && projectId ? '/projects/' + encodeURIComponent(projectId) : null,
   );
@@ -31,13 +56,18 @@ export function MonitorEditor({ record }: { record?: ServiceMonitorRecord }) {
     project.data?.id === projectId
       ? project.data.services.find((s) => s.id === serviceId)
       : undefined;
-  const back = serviceMonitorPath(record?.id);
+  const back = serverId
+    ? serverServiceManagementPath(
+        serverId,
+        type === 'DOCKER' || type === 'SYSTEMD' ? type : undefined,
+      )
+    : serviceMonitorPath(record?.id);
   async function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
     if (pickProject) {
       if (!selectedService) return;
-      navigate(serviceMonitorPath(selectedService.id) + '/edit');
+      navigate(serviceMonitorPath(selectedService.id) + '/edit' + (query.size ? '?' + query : ''));
       return;
     }
     const invalid = !name.trim()
@@ -63,7 +93,7 @@ export function MonitorEditor({ record }: { record?: ServiceMonitorRecord }) {
         '/service-monitors',
         ...(record?.projectId ? ['/projects/' + record.projectId] : []),
       );
-      navigate(serviceMonitorPath(saved.id));
+      navigate(serverId ? back : serviceMonitorPath(saved.id));
     } catch (cause) {
       setError(message(cause));
     } finally {
@@ -73,7 +103,7 @@ export function MonitorEditor({ record }: { record?: ServiceMonitorRecord }) {
   return (
     <div className="workbench-stack monitor-workspace">
       <PageHeader
-        title={record ? '编辑监控服务' : '添加监控服务'}
+        title={record ? '编辑服务监控' : '接入服务'}
         description=""
         action={
           <a className="button secondary small" href={'#' + back}>
@@ -93,48 +123,41 @@ export function MonitorEditor({ record }: { record?: ServiceMonitorRecord }) {
         >
           <fieldset className="monitor-editor-form" disabled={busy}>
             <div className="monitor-location-grid">
-              <Field label="服务归属">
-                <select value={kind} disabled={!!record} onChange={(e) => setKind(e.target.value)}>
-                  <option value="system">系统服务</option>
-                  <option value="project">项目服务</option>
-                </select>
-              </Field>
+              {!record && (
+                <Field label="关联项目（可选）">
+                  <select
+                    value={projectId}
+                    onChange={(e) => {
+                      setProjectId(e.target.value);
+                      setServiceId('');
+                    }}
+                  >
+                    <option value="">无关联项目</option>
+                    {projects.data?.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              )}
               {pickProject ? (
-                <>
-                  <Field label="项目" required>
-                    <select
-                      value={projectId}
-                      required
-                      onChange={(e) => {
-                        setProjectId(e.target.value);
-                        setServiceId('');
-                      }}
-                    >
-                      <option value="">选择项目</option>
-                      {projects.data?.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
+                <Field label="项目服务" required>
+                  <select
+                    value={serviceId}
+                    required
+                    disabled={!projectId || project.loading}
+                    onChange={(e) => setServiceId(e.target.value)}
+                  >
+                    <option value="">选择项目服务</option>
+                    {project.data?.id === projectId &&
+                      project.data.services.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
                         </option>
                       ))}
-                    </select>
-                  </Field>
-                  <Field label="项目服务" required>
-                    <select
-                      value={serviceId}
-                      required
-                      disabled={!projectId || project.loading}
-                      onChange={(e) => setServiceId(e.target.value)}
-                    >
-                      <option value="">选择项目服务</option>
-                      {project.data?.id === projectId &&
-                        project.data.services.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.name}
-                          </option>
-                        ))}
-                    </select>
-                  </Field>
-                </>
+                  </select>
+                </Field>
               ) : (
                 <Field label="服务名称" required>
                   <input
@@ -166,7 +189,7 @@ export function MonitorEditor({ record }: { record?: ServiceMonitorRecord }) {
                 <LocationFields
                   locations={locations}
                   onChange={setLocations}
-                  projectService={kind === 'project'}
+                  projectService={!!record?.projectId}
                   runtimeName={record?.runtimeName}
                   disabled={busy}
                 />

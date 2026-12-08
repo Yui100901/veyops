@@ -44,7 +44,11 @@
   align-items: start;
 }
 .monitor-filters {
-  grid-template-columns: minmax(8rem, 23rem) minmax(7rem, 12rem);
+  grid-template-columns: minmax(12rem, 1.5fr) repeat(4, minmax(7rem, 1fr)) minmax(12rem, 1.5fr);
+  padding: var(--surface-inset);
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius);
+  background: white;
 }
 .monitor-location-grid input,
 .monitor-location-grid select,
@@ -180,6 +184,97 @@
   padding: 0.55rem 0;
   grid-template-columns: max-content max-content minmax(5rem, 0.5fr) minmax(10rem, 2fr);
 }
+.runtime-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.runtime-list > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.8fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  padding: 0.8rem var(--surface-inset);
+}
+.runtime-list > li + li,
+.runtime-pagination {
+  border-top: 1px solid var(--border);
+}
+.runtime-identity,
+.runtime-state,
+.runtime-relations,
+.runtime-association {
+  display: grid;
+  min-width: 0;
+  justify-items: start;
+  gap: 0.2rem;
+  overflow-wrap: anywhere;
+}
+.runtime-relations {
+  gap: 0.6rem;
+}
+.runtime-list small,
+.runtime-log-tools small,
+.runtime-pagination span {
+  color: var(--muted);
+}
+.runtime-actions,
+.runtime-monitor-options,
+.runtime-switch,
+.runtime-log-tools,
+.runtime-follow,
+.runtime-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+.runtime-monitor-options {
+  gap: 0.7rem;
+  font-size: 0.88rem;
+}
+.runtime-switch input,
+.runtime-follow input {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.runtime-pagination {
+  justify-content: flex-end;
+  gap: 0.8rem;
+  padding: 0.65rem var(--surface-inset);
+}
+.runtime-log-body {
+  display: grid;
+  gap: 0.7rem;
+  min-width: 0;
+}
+.runtime-log-tools {
+  align-items: end;
+  gap: 0.6rem 1rem;
+}
+.runtime-log-tools .field {
+  min-width: 6rem;
+}
+.runtime-follow {
+  align-self: center;
+}
+.runtime-notice {
+  margin: 0.7rem var(--surface-inset);
+  color: var(--accent-dark);
+}
+@media (max-width: 1280px) {
+  .monitor-filters {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .runtime-list > li {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.8fr) minmax(0, 1fr);
+  }
+  .runtime-actions {
+    grid-column: 1 / -1;
+  }
+}
 @media (max-width: 650px) {
   .monitor-list > li,
   .monitor-events > li {
@@ -195,7 +290,13 @@
     padding-inline-start: 0.35rem;
   }
   .monitor-filters {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 0.7fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .runtime-list > li {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.75fr);
+  }
+  .runtime-relations {
+    grid-column: 1 / -1;
   }
   .monitor-list-title *,
   .monitor-target-summary small {
