@@ -15,7 +15,7 @@ import {
 import type { Project, User } from '../../models';
 import { ResourceCreateLink } from '../../ResourceCreateLink';
 import { projectCreationPath } from '../projects/project-workspace-route';
-import { monitorEventPath } from '../service-monitor/service-monitor-route';
+import { monitorEventPath, serviceMonitorPath } from '../service-monitor/service-monitor-route';
 import { monitorEventNames, type MonitorEvent } from '../service-monitor/monitor-activity';
 import {
   CredentialSelectField,
@@ -65,8 +65,22 @@ interface DeliveryNotice extends NoticeBase {
   };
 }
 
+interface HostIncident {
+  serverId: string;
+  serverName: string;
+  affectedLocations: Pick<
+    MonitorEvent,
+    'locationId' | 'monitorId' | 'monitorName' | 'projectName' | 'type'
+  >[];
+}
+
 type Notice =
-  DeliveryNotice | (NoticeBase & { stage: 'SERVICE_MONITOR'; monitorEvent: MonitorEvent });
+  | DeliveryNotice
+  | (NoticeBase & {
+      stage: 'SERVICE_MONITOR';
+      monitorEvent: MonitorEvent;
+      hostIncident?: HostIncident;
+    });
 
 interface Preferences {
   email: string | null;
@@ -239,6 +253,8 @@ export function NotificationPage() {
           <ul className="delivery-notices">
             {notifications.data.items.map((notice) => {
               const monitor = notice.stage === 'SERVICE_MONITOR' ? notice.monitorEvent : undefined;
+              const hostIncident =
+                notice.stage === 'SERVICE_MONITOR' ? notice.hostIncident : undefined;
               const summary = notice.stage === 'SERVICE_MONITOR' ? undefined : notice.summary;
               const mail = notice.mailStatus ? mailLabels[notice.mailStatus] : undefined;
               return (
@@ -250,7 +266,11 @@ export function NotificationPage() {
                       )}
                       <h3>
                         {notice.stage === 'SERVICE_MONITOR'
-                          ? monitorEventNames[notice.monitorEvent.kind]
+                          ? hostIncident
+                            ? monitor?.kind === 'RECOVERED'
+                              ? '主机采集连接恢复'
+                              : '主机采集连接中断'
+                            : monitorEventNames[notice.monitorEvent.kind]
                           : stageNames[notice.stage]}
                       </h3>
                       <LevelBadge level={notice.level} />
@@ -261,19 +281,43 @@ export function NotificationPage() {
                     </time>
                   </div>
                   <p>
-                    {(monitor
-                      ? [
-                          notice.projectName,
-                          monitor.monitorName,
-                          monitor.serverName,
-                          monitor.type === 'DOCKER' ? 'Docker' : 'systemd',
-                        ]
-                      : [notice.projectName, notice.serviceName, notice.environmentName]
+                    {(hostIncident
+                      ? [hostIncident.serverName]
+                      : monitor
+                        ? [
+                            notice.projectName,
+                            monitor.monitorName,
+                            monitor.serverName,
+                            monitor.type === 'DOCKER' ? 'Docker' : 'systemd',
+                          ]
+                        : [notice.projectName, notice.serviceName, notice.environmentName]
                     )
                       .filter(Boolean)
                       .join(' · ') || '—'}
                   </p>
-                  {monitor && <p>{monitor.message}</p>}
+                  {hostIncident ? (
+                    <details className="notice-affected-locations">
+                      <summary>受影响的监控位置（{hostIncident.affectedLocations.length}）</summary>
+                      {hostIncident.affectedLocations.map((item) => (
+                        <div key={item.locationId}>
+                          <a
+                            className="text-link"
+                            href={'#' + serviceMonitorPath(item.monitorId, item.locationId)}
+                          >
+                            {[
+                              item.projectName,
+                              item.monitorName,
+                              item.type === 'DOCKER' ? 'Docker' : 'systemd',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </a>
+                        </div>
+                      ))}
+                    </details>
+                  ) : (
+                    monitor && <p>{monitor.message}</p>
+                  )}
                   {summary && (
                     <p>
                       成功 {summary.success} · 失败 {summary.failed} · 跳过 {summary.skipped} ·
@@ -294,7 +338,7 @@ export function NotificationPage() {
                     </p>
                   )}
                   <div className="schedule-actions">
-                    {monitor && (
+                    {monitor && !hostIncident && (
                       <a className="text-link" href={'#' + monitorEventPath(monitor)}>
                         查看服务
                       </a>

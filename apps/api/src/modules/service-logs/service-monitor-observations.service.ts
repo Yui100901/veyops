@@ -6,7 +6,7 @@ import {
   type OnModuleDestroy,
 } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
-import type { Selectable, Transaction } from 'kysely';
+import type { Selectable } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
 import type { Database } from '../../core/database/schema';
 import { SshService } from '../../infrastructure/ssh/ssh.service';
@@ -17,6 +17,7 @@ import {
   monitorEvents,
   monitorLocations,
 } from './monitor-activity';
+import { deliverMonitorSample } from './monitor-alert-delivery';
 import { parseMonitorSelector } from './monitor-selector';
 import {
   emptyObservation,
@@ -24,6 +25,7 @@ import {
   observationChanges,
   sampleLocation,
   type MonitorObservation,
+  type MonitorEventKind,
 } from './runtime-observation';
 import { ServiceSampleQueue, type SampleTarget } from './service-sample-queue';
 import type { NotificationLevel } from '../notifications/notification.types';
@@ -326,6 +328,7 @@ export class ServiceMonitorObservations implements OnApplicationBootstrap, OnMod
         .returning('location_id')
         .executeTakeFirst();
       if (!saved) return;
+      const changes: { id: string; kind: MonitorEventKind }[] = [];
       for (const event of observationChanges(previous, sample)) {
         const eventId = randomUUID();
         const level: NotificationLevel =
@@ -349,25 +352,20 @@ export class ServiceMonitorObservations implements OnApplicationBootstrap, OnMod
             created_at: sample.checkedAt!,
           })
           .execute();
-        if (location.alerts_enabled && event.kind !== 'RUNNING') await this.notify(tx, eventId);
+        changes.push({ id: eventId, kind: event.kind });
       }
+      await deliverMonitorSample(
+        tx,
+        {
+          locationId: id,
+          serverId: row.server_id,
+          previous: previous.status,
+          status: sample.status,
+          checkedAt: sample.checkedAt!,
+          enabled: Boolean(location.alerts_enabled),
+        },
+        changes,
+      );
     });
-  }
-  private async notify(tx: Transaction<Database>, eventId: string) {
-    const users = await tx
-      .selectFrom('users')
-      .select('id')
-      .where('status', '=', 'ACTIVE')
-      .where('role', 'in', ['ADMIN', 'OPERATOR', 'VIEWER'])
-      .execute();
-    for (let i = 0; i < users.length; i += 100)
-      await tx
-        .insertInto('service_monitor_notices')
-        .values(
-          users
-            .slice(i, i + 100)
-            .map((u) => ({ id: randomUUID(), user_id: u.id, event_id: eventId, read_at: null })),
-        )
-        .execute();
   }
 }

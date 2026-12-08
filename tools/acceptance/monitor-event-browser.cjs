@@ -139,11 +139,18 @@ async function run() {
   const ssh = {
     async execute(target, command, options) {
       commands.push({ host: target.id, command });
+      const containerId = target.id === hostA ? containerA : containerB;
+      if (command.includes('docker container inspect')) {
+        if (command.includes(containerId))
+          return { exitCode: 0, stdout: [containerId, '/orders', '""', '""', '""'].join('\t') };
+        options.onData?.('Error: No such container', 'stderr');
+        return { exitCode: 1, stdout: '' };
+      }
       if (command.includes('docker ps'))
         return {
           exitCode: 0,
           stdout: [
-            target.id === hostA ? containerA : containerB,
+            containerId,
             'orders',
             'fixture:v1',
             'running',
@@ -254,11 +261,10 @@ async function run() {
     const locB = monitor.locations.find((l) => l.serverId === hostB).id;
     const now = Date.now(),
       eventId = randomUUID();
-    for (const l of monitor.locations)
-      await db
-        .insertInto('service_monitor_observations')
-        .values({
-          location_id: l.id,
+    for (const l of monitor.locations) {
+      const seeded = await db
+        .updateTable('service_monitor_observations')
+        .set({
           status: l.id === locB ? 'FAILED' : 'RUNNING',
           message: 'fixture',
           instances_json: '[]',
@@ -268,7 +274,10 @@ async function run() {
           lease_until: 0,
           checked_at: now,
         })
-        .execute();
+        .where('location_id', '=', l.id)
+        .executeTakeFirst();
+      assert.equal(seeded.numUpdatedRows, 1n);
+    }
     const event = (location_id, id, created_at, failed) => ({
       id,
       location_id,

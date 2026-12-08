@@ -558,8 +558,10 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 | 服务器实例接口 | 用途 |
 | --- | --- |
 | `GET /servers/:id/runtime-services` | 获取该机的容器和 systemd 服务，按 `type=DOCKER` 或 `SYSTEMD` 查询单一运行时。结果包含实例、项目关联、采样时间及运行时错误。 |
-| `GET /servers/:id/runtime-services/logs` | 传入实例的 `type` 和 `id` 查看实时日志片段，`limit` 默认 50，最大 200。 |
+| `GET /servers/:id/runtime-services/logs` | 传入实例的 `type` 和 `id` 查看日志尾部，`limit` 默认 50，最大 200。跟随时可带上次响应的 `cursor`。 |
 | `POST /servers/:id/runtime-services/actions` | 管理员或运维人员传入实例的 `type`、`id` 和 `action`，操作为 `START`、`STOP` 或 `RESTART`。 |
+
+实例日志返回 `{lines, observedAt, cursor, unchanged}`。首次读取或内容变化时，`lines` 是本次完整尾部，客户端用它替换上一份。尾部相同时返回 `unchanged: true` 和空数组，客户端保留已有行。`observedAt` 为本次使用的采样时间。切换服务器、实例或行数时应清除游标。相同实例、参数、角色和脱敏范围的并发读取可在同一 API 进程共享。Docker 使用完整容器 ID。systemd 活跃单元有 InvocationID 时只读本次启动的日志，停止的单元仍可查看历史尾部。读取期间单元身份变化会返回 409，客户端应清除原日志和游标后重新获取。
 
 `GET /service-monitors` 返回 `{items}`。每个监控包含所属项目、服务及部署位置 `locations`。项目服务沿用服务 ID。独立系统服务的 `projectId` 和 `serviceId` 为空。
 
@@ -603,6 +605,19 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 | `GET /stream` | 以 SSE 推送已采集的日志，支持按位置和实例筛选。 |
 
 监控事件的站内通知使用 `stage: "SERVICE_MONITOR"`，详情位于 `monitorEvent`。读取通知和更新已读状态沿用 `/notifications` 接口。
+
+管理员和运维员可按服务器或分组管理维护窗口。时间字段使用 Unix 毫秒。
+
+| 接口 | 行为 |
+| --- | --- |
+| `GET /maintenance-windows` | 列出已安排、生效中的窗口，以及最近结束的 100 个窗口。每项含起止时间、提前结束时间、原因、状态和已确认的服务器。 |
+| `POST /maintenance-windows/preview` | 提交 `{scopeType, scopeId}`，其中 `scopeType` 为 `SERVER` 或 `GROUP`。响应中的 `servers` 和 `locations` 用于确认覆盖范围，`revision` 用于创建窗口。 |
+| `POST /maintenance-windows` | 提交预览用的范围、`revision`、`startsAt`、`endsAt`、`reason`。覆盖范围已变化时返回 409，客户端应重新预览。服务器名单在确认时固定。 |
+| `POST /maintenance-windows/:id/end` | 提前结束当前窗口，也可取消尚未开始的窗口。重复调用返回窗口当前状态。 |
+
+窗口从 `startsAt` 开始生效，到 `endsAt` 或提前结束时刻为止。同一台服务器只要还有一个有效窗口，就继续采样并保留原始事件，同时抑制服务监控通知。窗口内发生并恢复的故障可在监控事件中回看。窗口结束后首次采样确认故障持续时，补发一次通知。
+
+同一台主机的多个监控位置因 SSH 不可达时，共享一条站内故障通知。通知附带 `hostIncident.affectedLocations`，其中的 `monitorId` 和 `locationId` 可定位各位置。主机连接恢复时，仍异常的服务可继续单独处理。其他主机与单个服务自身的故障独立通知。`GET /service-monitors/:id/events` 仍按位置返回原始事件。
 
 ## AI 会话管理
 

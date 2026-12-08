@@ -32,6 +32,7 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
 import { MonitoringModule } from './modules/monitoring/monitoring.module';
 import { SourceReviewModule } from './modules/deployments/source-review.service';
 import { ServiceLogsModule } from './modules/service-logs/service-logs.module';
+import { MaintenanceWindowsModule } from './modules/service-logs/maintenance-windows';
 import { ServiceMonitorObservationsModule } from './modules/service-logs/service-monitor-observations.module';
 
 @Module({
@@ -68,6 +69,7 @@ import { ServiceMonitorObservationsModule } from './modules/service-logs/service
     SourceReviewModule,
     ServiceLogsModule,
     ServiceMonitorObservationsModule,
+    MaintenanceWindowsModule,
   ],
   providers: [{ provide: APP_GUARD, useClass: AuthGuard }],
 })

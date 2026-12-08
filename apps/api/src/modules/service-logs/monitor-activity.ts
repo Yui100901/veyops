@@ -3,15 +3,16 @@ import type { Kysely } from 'kysely';
 import type { Database } from '../../core/database/schema';
 import type { NotificationsQuery } from '../notifications/notification.types';
 
-export function monitorLocations(db: Kysely<Database>) {
+function allLocations(db: Kysely<Database>) {
   return db
     .selectFrom('service_log_sources as l')
     .innerJoin('service_monitors as m', 'm.id', 'l.monitor_id')
     .innerJoin('servers as h', 'h.id', 'l.server_id')
     .leftJoin('projects as p', 'p.id', 'm.project_id')
-    .leftJoin('services as s', 's.id', 'm.service_id')
-    .where('p.deleted_at', 'is', null)
-    .where('s.archived_at', 'is', null);
+    .leftJoin('services as s', 's.id', 'm.service_id');
+}
+export function monitorLocations(db: Kysely<Database>) {
+  return allLocations(db).where('p.deleted_at', 'is', null).where('s.archived_at', 'is', null);
 }
 const locationFields = [
   'm.id as monitorId',
@@ -25,7 +26,9 @@ const locationFields = [
   'm.service_id as serviceId',
 ] as const;
 export function monitorEventQuery(db: Kysely<Database>) {
-  return monitorLocations(db).innerJoin('service_monitor_events as e', 'e.location_id', 'l.id');
+  return monitorLocations(db)
+    .innerJoin('service_monitor_events as e', 'e.location_id', 'l.id')
+    .where('e.kind', '!=', 'HOST_RECOVERED');
 }
 const eventFields = [
   ...locationFields,
@@ -104,46 +107,147 @@ export async function monitorActivity(db: Kysely<Database>, limit: number) {
   ]);
   return { items, issues, issueCount: Number(total.n), monitoredLocations: Number(monitored.n) };
 }
+function incidentMembers(db: Kysely<Database>) {
+  return monitorLocations(db)
+    .innerJoin('service_monitor_events as member', 'member.location_id', 'l.id')
+    .where('member.kind', '=', 'UNREACHABLE');
+}
+
 export function monitorInbox(db: Kysely<Database>, userId: string) {
-  return monitorEventQuery(db)
+  return allLocations(db)
+    .innerJoin('service_monitor_events as e', 'e.location_id', 'l.id')
     .innerJoin('service_monitor_notices as n', 'n.event_id', 'e.id')
-    .where('n.user_id', '=', userId);
+    .where('n.user_id', '=', userId)
+    .where((eb) =>
+      eb.or([
+        eb.and([eb('p.deleted_at', 'is', null), eb('s.archived_at', 'is', null)]),
+        eb.exists(
+          incidentMembers(db)
+            .select('member.id')
+            .where('member.host_event_id', '=', eb.ref('e.host_event_id')),
+        ),
+      ]),
+    );
 }
 export async function monitorNotices(
   db: Kysely<Database>,
   userId: string,
   filters: NotificationsQuery,
 ) {
-  let query = monitorInbox(db, userId).select([
-    ...eventFields,
-    's.name as serviceName',
-    'n.id as noticeId',
-    'n.read_at as readAt',
-  ]);
-  if (filters.projectId) query = query.where('m.project_id', '=', filters.projectId);
+  let query = monitorInbox(db, userId)
+    .select([
+      ...eventFields,
+      'e.host_event_id as root',
+      's.name as serviceName',
+      'n.id as noticeId',
+      'n.read_at as readAt',
+    ])
+    .select((eb) => eb.fn.coalesce('n.delivered_at', 'e.created_at').as('deliveredAt'));
+  if (filters.projectId) {
+    const projectId = filters.projectId;
+    query = query.where((eb) =>
+      eb.or([
+        eb.and([
+          eb('m.project_id', '=', projectId),
+          eb('p.deleted_at', 'is', null),
+          eb('s.archived_at', 'is', null),
+        ]),
+        eb.exists(
+          incidentMembers(db)
+            .select('member.id')
+            .where('m.project_id', '=', projectId)
+            .where('member.host_event_id', '=', eb.ref('e.host_event_id')),
+        ),
+      ]),
+    );
+  }
   if (filters.level) query = query.where('e.level', '=', filters.level);
   if (filters.unread !== undefined)
     query = query.where('n.read_at', filters.unread === 'true' ? 'is' : 'is not', null);
   const rows = await query
-    .orderBy('e.created_at', 'desc')
+    .orderBy('deliveredAt', 'desc')
     .orderBy('n.id', 'desc')
     .limit(200)
     .execute();
-  return rows.map(({ noticeId, readAt, serviceName, ...event }) => ({
-    id: noticeId,
-    readAt,
-    createdAt: event.createdAt,
-    stage: 'SERVICE_MONITOR' as const,
-    level: event.level,
-    status: event.status,
-    taskId: null,
-    projectId: event.projectId,
-    projectName: event.projectName,
-    serviceId: event.serviceId,
-    serviceName,
-    environmentId: null,
-    environmentName: null,
-    mailStatus: null,
-    monitorEvent: event,
-  }));
+  const roots = [...new Set(rows.flatMap((row) => (row.root ? [row.root] : [])))];
+  const members = roots.length
+    ? await incidentMembers(db)
+        .select([...locationFields, 'member.host_event_id as root', 's.name as serviceName'])
+        .where('member.host_event_id', 'in', roots)
+        .$if(!!filters.projectId, (q) => q.where('m.project_id', '=', filters.projectId!))
+        .distinct()
+        .orderBy('m.name')
+        .orderBy('l.id')
+        .execute()
+    : [];
+  const byRoot = new Map<string, typeof members>();
+  for (const member of members) {
+    const group = byRoot.get(member.root!);
+    if (group) group.push(member);
+    else byRoot.set(member.root!, [member]);
+  }
+  return rows.map(({ noticeId, readAt, deliveredAt, root, serviceName, ...event }) => {
+    const affected = root ? byRoot.get(root) : undefined;
+    const representative =
+      affected?.find((row) => row.locationId === event.locationId) ?? affected?.[0];
+    // Keep historical receipts usable when their original project has been archived.
+    const monitorEvent = representative
+      ? {
+          ...event,
+          kind: event.kind === 'HOST_RECOVERED' ? ('RECOVERED' as const) : event.kind,
+          message: event.level === 'NORMAL' ? '服务器 SSH 连接已恢复' : '无法通过 SSH 连接服务器',
+          locationId: representative.locationId,
+          monitorId: representative.monitorId,
+          monitorName: representative.monitorName,
+          type: representative.type,
+          serviceId: representative.serviceId,
+          projectId: representative.projectId,
+          projectName: representative.projectName,
+        }
+      : event;
+    return {
+      id: noticeId,
+      readAt,
+      createdAt: Number(deliveredAt),
+      stage: 'SERVICE_MONITOR' as const,
+      level: event.level,
+      status: event.status,
+      taskId: null,
+      projectId: monitorEvent.projectId,
+      projectName: monitorEvent.projectName,
+      serviceId: monitorEvent.serviceId,
+      serviceName: representative ? representative.serviceName : serviceName,
+      environmentId: null,
+      environmentName: null,
+      mailStatus: null,
+      monitorEvent,
+      ...(affected?.length
+        ? {
+            hostIncident: {
+              serverId: event.serverId,
+              serverName: event.serverName,
+              affectedLocations: affected.map(
+                ({
+                  locationId,
+                  monitorId,
+                  monitorName,
+                  projectId,
+                  projectName,
+                  serviceId,
+                  type,
+                }) => ({
+                  locationId,
+                  monitorId,
+                  monitorName,
+                  projectId,
+                  projectName,
+                  serviceId,
+                  type,
+                }),
+              ),
+            },
+          }
+        : {}),
+    };
+  });
 }

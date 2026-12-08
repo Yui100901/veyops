@@ -87,3 +87,12 @@
 .server-project-references ul {
   margin-block: 0.35rem;
 }
+
+.maintenance-preview {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.maintenance-preview .field-note {
+  margin: 0;
+}

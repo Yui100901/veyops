@@ -124,8 +124,64 @@ export function parseRuntimeInventory(type: ServiceLogType, output: string) {
     a.name.localeCompare(b.name),
   );
 }
+export type RuntimeIdentity = Pick<
+  HostRuntime,
+  'id' | 'name' | 'type' | 'runtimeLabel' | 'composeProject' | 'composeService'
+> & { invocation?: string; journalState?: string };
+
+export function runtimeIdentityCommand(type: ServiceLogType, id: string) {
+  validateRuntimeId(type, id);
+  if (type === 'SYSTEMD')
+    return (
+      'systemctl show --property=Id,LoadState,ActiveState,InvocationID,StateChangeTimestampMonotonic -- ' +
+      shellQuote(id)
+    );
+  const labels = ['io.veyops.service', 'com.docker.compose.project', 'com.docker.compose.service'];
+  const format = [
+    '{{.Id}}',
+    '{{.Name}}',
+    ...labels.map(
+      (label) =>
+        '{{with .Config.Labels}}{{json (or (index . "' + label + '") "")}}{{else}}""{{end}}',
+    ),
+  ].join('\t');
+  return 'docker container inspect --format ' + shellQuote(format) + ' -- ' + shellQuote(id);
+}
+
+export function parseRuntimeIdentity(
+  type: ServiceLogType,
+  id: string,
+  output: string,
+): RuntimeIdentity | null {
+  if (type === 'SYSTEMD') {
+    const lines = output.trim().split(/\r?\n/);
+    const field = (key: string) =>
+      lines.find((s) => s.startsWith(key + '='))?.slice(key.length + 1);
+    if (!field('LoadState')) throw new Error('无效单元信息');
+    if (field('LoadState') === 'not-found' || field('Id') !== id) return null;
+    const reported = field('InvocationID');
+    if (reported && !/^[0-9a-f]{32}$/.test(reported)) throw new Error('无效 systemd 调用标识');
+    if (output.length > 2048) throw new Error('无效单元信息');
+    // Inactive units retain their historical tail even if systemd still reports an old ID.
+    const invocation =
+      field('ActiveState') !== 'inactive' && reported && !/^0+$/.test(reported)
+        ? reported
+        : undefined;
+    return { type, id, name: id, invocation, journalState: output.trimEnd() };
+  }
+  const fields = output.trimEnd().split('\t');
+  if (fields.length !== 5 || !fields[1]?.startsWith('/')) throw new Error('无效容器信息');
+  if (fields[0] !== id) return null;
+  const [runtimeLabel, composeProject, composeService] = fields.slice(2).map((field) => {
+    const value: unknown = JSON.parse(field);
+    if (typeof value !== 'string') throw new Error('无效容器标签');
+    return value;
+  });
+  return { type, id, name: fields[1].slice(1), runtimeLabel, composeProject, composeService };
+}
+
 export function matchesRuntimeSelector(
-  item: HostRuntime,
+  item: RuntimeIdentity,
   selector: MonitorSelector,
   runtimeName: string | null,
 ) {
@@ -164,4 +220,24 @@ export function serviceLogsCommand(type: ServiceLogType, id: string, limit: numb
         limit +
         ' --unit=' +
         shellQuote(id);
+}
+
+export const changedJournalState = 'VEYOPS_RUNTIME_UNIT_CHANGED';
+
+export function bindJournalInvocation(command: string, item: RuntimeIdentity) {
+  if (!item.journalState) return command;
+  const read = item.invocation
+    ? command + ' _SYSTEMD_INVOCATION_ID=' + shellQuote(item.invocation)
+    : command;
+  // A stopped unit can start while journalctl is running. Only return the captured stdout
+  // if its observed identity and state still match, even when there was no invocation ID.
+  return [
+    read + ' || exit $?',
+    'current="$(' + runtimeIdentityCommand('SYSTEMD', item.id) + ')" || exit $?',
+    '[ "$current" = ' +
+      shellQuote(item.journalState) +
+      ' ] || { echo ' +
+      changedJournalState +
+      ' >&2; exit 1; }',
+  ].join('\n');
 }

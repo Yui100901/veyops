@@ -17,6 +17,7 @@ import {
 } from './service-log-config';
 import { ServiceMonitorObservations } from './service-monitor-observations.service';
 import { suppressServiceDiscovery } from './project-service-deployment';
+import { preserveHostIncidents } from './monitor-incident-removal';
 import { emptyObservation } from './runtime-observation';
 import type { MonitorSelector } from './monitor-selector';
 
@@ -220,6 +221,7 @@ export class ServiceMonitorsService {
         await suppressServiceDiscovery(tx, row.serviceId);
         await this.projectConfig(tx, row.serviceId, []);
       }
+      await preserveHostIncidents(tx, id, this.store.client === 'postgres');
       await tx.deleteFrom('service_monitors').where('id', '=', id).execute();
       await this.audit.record(userId, 'service_monitor.delete', 'service_monitor', id, {}, tx);
     });

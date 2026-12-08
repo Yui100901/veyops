@@ -1,6 +1,16 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, Req } from '@nestjs/common';
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
+import {
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
 import { Roles } from '../auth/auth.decorators';
 import type { AuthRequest } from '../auth/auth.guard';
 import type { ServiceLogType } from './service-log-config';
@@ -15,6 +25,7 @@ class RuntimeInstance {
   @IsString() @MaxLength(255) id!: string;
 }
 class RuntimeLogQuery extends RuntimeInstance {
+  @IsOptional() @Matches(/^[a-f0-9]{64}$/) cursor?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(200) limit?: number;
 }
 class RuntimeOperation extends RuntimeInstance {
@@ -30,8 +41,16 @@ export class RuntimeServicesController {
   @Get('logs') logs(
     @Param('serverId', ParseUUIDPipe) serverId: string,
     @Query() query: RuntimeLogQuery,
+    @Req() req: AuthRequest,
   ) {
-    return this.services.tail(serverId, query.type, query.id, query.limit ?? 50);
+    return this.services.tail(
+      serverId,
+      query.type,
+      query.id,
+      query.limit ?? 50,
+      req.user.role,
+      query.cursor,
+    );
   }
   @Post('actions')
   @Roles('ADMIN', 'OPERATOR')
