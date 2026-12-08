@@ -42,6 +42,8 @@ import type { AuthRequest } from '../auth/auth.guard';
 import { AuthService } from '../auth/auth.service';
 import { ServiceMonitorsService } from './service-monitors.service';
 import { MonitorLocationInput } from './service-log-config';
+import { RuntimeServicesController } from './runtime-services.controller';
+import { RuntimeServices } from './runtime-services.service';
 
 class LogWindow implements ServiceLogQuery {
   @IsOptional() @IsUUID() serverId?: string;
@@ -171,7 +173,12 @@ class ServiceMonitorsController {
   }
 }
 @Module({
-  controllers: [ServiceLogsController, ServiceMonitorsController],
-  providers: [ServiceLogsService, ServiceMonitorsService, ServiceLogStreamScopeGuard],
+  controllers: [ServiceLogsController, ServiceMonitorsController, RuntimeServicesController],
+  providers: [
+    ServiceLogsService,
+    ServiceMonitorsService,
+    ServiceLogStreamScopeGuard,
+    RuntimeServices,
+  ],
 })
 export class ServiceLogsModule {}

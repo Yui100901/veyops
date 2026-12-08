@@ -1,0 +1,44 @@
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, Req } from '@nestjs/common';
+import { Type } from 'class-transformer';
+import { IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { Roles } from '../auth/auth.decorators';
+import type { AuthRequest } from '../auth/auth.guard';
+import type { ServiceLogType } from './service-log-config';
+import type { RuntimeAction } from './host-runtime-inventory';
+import { RuntimeServices } from './runtime-services.service';
+
+class RuntimeFilter {
+  @IsOptional() @IsIn(['DOCKER', 'SYSTEMD']) type?: ServiceLogType;
+}
+class RuntimeInstance {
+  @IsIn(['DOCKER', 'SYSTEMD']) type!: ServiceLogType;
+  @IsString() @MaxLength(255) id!: string;
+}
+class RuntimeLogQuery extends RuntimeInstance {
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(200) limit?: number;
+}
+class RuntimeOperation extends RuntimeInstance {
+  @IsIn(['START', 'STOP', 'RESTART']) action!: RuntimeAction;
+}
+@Controller('servers/:serverId/runtime-services')
+export class RuntimeServicesController {
+  constructor(private readonly services: RuntimeServices) {}
+  @Get() list(@Param('serverId', ParseUUIDPipe) serverId: string, @Query() query: RuntimeFilter) {
+    return this.services.list(serverId, query.type);
+  }
+  @Get('logs') logs(
+    @Param('serverId', ParseUUIDPipe) serverId: string,
+    @Query() query: RuntimeLogQuery,
+  ) {
+    return this.services.tail(serverId, query.type, query.id, query.limit ?? 50);
+  }
+  @Post('actions')
+  @Roles('ADMIN', 'OPERATOR')
+  control(
+    @Param('serverId', ParseUUIDPipe) serverId: string,
+    @Body() input: RuntimeOperation,
+    @Req() req: AuthRequest,
+  ) {
+    return this.services.control(serverId, input.type, input.id, input.action, req.user.id);
+  }
+}

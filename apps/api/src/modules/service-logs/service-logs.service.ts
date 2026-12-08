@@ -328,7 +328,11 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
     this.pending.set(id, work);
     return work;
   }
-  private async values(projectId: string | null, serviceId: string | null, hostId?: string | null) {
+  async redactionValues(
+    projectId: string | null,
+    serviceId: string | null,
+    hostId?: string | null,
+  ) {
     if (!projectId || !serviceId)
       return hostId ? Object.values(await this.credentials.decrypt(hostId)) : [];
     const db = this.store.db;
@@ -407,7 +411,11 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
     try {
       const { runtimeName } = await this.requireService(source.project_id, source.monitor_id);
       const target = await this.servers.get(source.server_id);
-      const values = await this.values(source.project_id, source.service_id, target.credentialId);
+      const values = await this.redactionValues(
+        source.project_id,
+        source.service_id,
+        target.credentialId,
+      );
       const reader = new HostLogReader(
         this.ssh,
         target,

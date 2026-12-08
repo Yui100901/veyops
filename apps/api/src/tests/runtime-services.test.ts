@@ -1,0 +1,292 @@
+import 'reflect-metadata';
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { test } from 'node:test';
+import { Test } from '@nestjs/testing';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import request from 'supertest';
+import type { SshOptions, SshTarget } from '../infrastructure/ssh/ssh.service';
+import {
+  matchesRuntimeSelector,
+  parseRuntimeInventory,
+  serviceActionCommand,
+  serviceLogsCommand,
+} from '../modules/service-logs/host-runtime-inventory';
+
+const containerId = 'a'.repeat(64);
+const unit = 'billing.api.service';
+const dockerRow = [
+  containerId,
+  'billing-1',
+  'billing:v1',
+  'running',
+  'Up 2 days (unhealthy)',
+  '"billing.api"',
+  '"billing"',
+  '"api"',
+].join('\t');
+const units = [
+  unit + ' loaded active running Billing',
+  'retry.service loaded activating auto-restart Retrying',
+  'missing.service not-found inactive dead Missing',
+  'VEYOPS_UNIT_FILES',
+  unit + ' enabled enabled',
+  'backup.service disabled disabled',
+  'backup@.service disabled disabled',
+  'alias.service alias -',
+].join('\n');
+
+test('inventory preserves container identity and distinguishes active services from unloaded unit files', () => {
+  const [docker] = parseRuntimeInventory('DOCKER', dockerRow);
+  assert.equal(docker!.status, 'FAILED');
+  assert.equal(docker!.active, true);
+  assert.ok(matchesRuntimeSelector(docker!, { kind: 'RUNTIME_NAME' }, 'billing.api'));
+  assert.ok(!matchesRuntimeSelector(docker!, { kind: 'RUNTIME_NAME' }, 'billing-1'));
+  assert.ok(
+    matchesRuntimeSelector(
+      docker!,
+      { kind: 'COMPOSE_SERVICE', project: 'billing', service: 'api' },
+      null,
+    ),
+  );
+  assert.deepEqual(
+    parseRuntimeInventory('SYSTEMD', units).map((i) => [i.name, i.status, i.active]),
+    [
+      ['backup.service', 'STOPPED', false],
+      [unit, 'RUNNING', true],
+      ['retry.service', 'RESTARTING', true],
+    ],
+  );
+  assert.throws(() => serviceActionCommand('SYSTEMD', 'backup@.service', 'START'));
+  assert.throws(() => serviceActionCommand('SYSTEMD', '--invalid.service', 'START'));
+  assert.throws(() => serviceLogsCommand('DOCKER', 'billing-1', 20));
+});
+
+test('runtime HTTP endpoints link instances, bound and redact logs, and restrict and audit host actions', async () => {
+  Object.assign(process.env, {
+    DATABASE_CLIENT: 'sqlite',
+    DATABASE_PATH: ':memory:',
+    WORKER_ENABLED: 'false',
+    ENCRYPTION_KEY: randomBytes(32).toString('hex'),
+    COOKIE_SECURE: 'false',
+    ADMIN_PASSWORD: 'runtime-fixture-password',
+  });
+  const { AppModule } = await import('../app.module.js');
+  const { DatabaseService } = await import('../core/database/database.service.js');
+  const { configureApp } = await import('../bootstrap.js');
+  const { SshService } = await import('../infrastructure/ssh/ssh.service.js');
+  const { CredentialsService } = await import('../modules/credentials/credentials.service.js');
+  const host = randomUUID(),
+    project = randomUUID(),
+    service = randomUUID();
+  let dockerAvailable = true,
+    denyJournal = false;
+  const commands: string[] = [];
+  const fakeSsh = {
+    async execute(target: SshTarget, script: string, options: SshOptions) {
+      assert.equal(target.id, host);
+      const command = script.replaceAll("'\"'\"'", "'");
+      commands.push(command);
+      if (command.includes('docker ps'))
+        return { exitCode: dockerAvailable ? 0 : 1, stdout: dockerRow };
+      if (command.includes('systemctl list-units')) return { exitCode: 0, stdout: units };
+      if (command.includes('journalctl')) {
+        if (denyJournal)
+          options.onData?.(
+            'No journal files were opened due to insufficient permissions.',
+            'stderr',
+          );
+        return { exitCode: 0, stdout: '' };
+      }
+      if (command.includes('docker logs')) {
+        assert.match(command, /--tail 50/);
+        return {
+          exitCode: 0,
+          stdout: '2026-12-01T00:00:00Z Cookie: session=test-cookie\nbare-sensitive\n',
+        };
+      }
+      if (command.includes('docker container restart')) return { exitCode: 0, stdout: containerId };
+      if (command.includes('systemctl --no-ask-password stop'))
+        return { exitCode: 1, stdout: 'sensitive error' };
+      throw new Error('unexpected command');
+    },
+  };
+  const module = await Test.createTestingModule({ imports: [AppModule] })
+    .overrideProvider(SshService)
+    .useValue(fakeSsh)
+    .compile();
+  const app = module.createNestApplication<NestExpressApplication>({ logger: false });
+  configureApp(app);
+  try {
+    await app.init();
+    const db = app.get(DatabaseService).db,
+      credentials = app.get(CredentialsService);
+    const base = '/api/v1/servers/' + host + '/runtime-services';
+    const viewer = request.agent(app.getHttpServer()),
+      operator = request.agent(app.getHttpServer());
+    await viewer.get(base).expect(401);
+    const owner = await db
+      .selectFrom('users')
+      .select(['id', 'password_hash'])
+      .where('username', '=', 'root')
+      .executeTakeFirstOrThrow();
+    const time = { created_at: Date.now(), updated_at: Date.now() };
+    for (const role of ['VIEWER', 'OPERATOR'] as const) {
+      await db
+        .insertInto('users')
+        .values({
+          id: randomUUID(),
+          username: role,
+          role,
+          password_hash: owner.password_hash,
+          ...time,
+        })
+        .execute();
+      await (role === 'VIEWER' ? viewer : operator)
+        .post('/api/v1/auth/login')
+        .send({ username: role, password: process.env.ADMIN_PASSWORD })
+        .expect(201);
+    }
+    await db
+      .insertInto('servers')
+      .values({ id: host, name: 'fixture', host: '192.0.2.1', username: 'test', ...time })
+      .execute();
+    await db
+      .insertInto('projects')
+      .values({ id: project, name: 'Billing', slug: 'billing', created_by: owner.id, ...time })
+      .execute();
+    await db
+      .insertInto('services')
+      .values({
+        id: service,
+        name: 'API',
+        slug: 'api',
+        runtime_name: 'billing.api',
+        project_id: project,
+        ...time,
+      })
+      .execute();
+    await db.transaction().execute(async (tx) => {
+      const credential = await credentials.storeVariableValue(
+        tx,
+        owner.id,
+        'ACCESS',
+        'bare-sensitive',
+      );
+      await tx
+        .insertInto('project_variables')
+        .values({
+          id: randomUUID(),
+          project_id: project,
+          key: 'ACCESS',
+          credential_id: credential,
+          is_secret: 1,
+        })
+        .execute();
+    });
+    const inventory = await viewer.get(base).query({ type: 'DOCKER' }).expect(200);
+    const [item] = inventory.body.data.items;
+    assert.equal(item.id, containerId);
+    assert.deepEqual(item.associations, [
+      {
+        projectId: project,
+        projectName: 'Billing',
+        serviceId: service,
+        serviceName: 'API',
+        monitorId: null,
+        monitorName: null,
+        locationId: null,
+        monitorEnabled: false,
+      },
+    ]);
+    assert.equal(commands.length, 1);
+    await operator
+      .patch('/api/v1/service-monitors/' + service)
+      .send({
+        expectedRevision: 0,
+        locations: [
+          {
+            serverId: host,
+            type: 'DOCKER',
+            selector: { kind: 'COMPOSE_SERVICE', project: 'billing', service: 'api' },
+            logsEnabled: false,
+            monitorEnabled: true,
+            alertsEnabled: false,
+          },
+        ],
+      })
+      .expect(200);
+    const configured = (await viewer.get(base).query({ type: 'DOCKER' }).expect(200)).body.data
+      .items[0].associations;
+    assert.equal(configured.length, 1);
+    assert.equal(configured[0].monitorId, service);
+    assert.equal(configured[0].monitorEnabled, true);
+    assert.ok(configured[0].locationId);
+
+    const docker = { id: containerId, type: 'DOCKER' },
+      systemd = { id: unit, type: 'SYSTEMD' };
+    const calls = commands.length;
+    await viewer
+      .post(base + '/actions')
+      .send({ ...docker, action: 'START' })
+      .expect(403);
+    await operator
+      .post(base + '/actions')
+      .send({ ...docker, action: 'DELETE' })
+      .expect(400);
+    await viewer
+      .get(base + '/logs')
+      .query({ ...docker, limit: 201 })
+      .expect(400);
+    assert.equal(commands.length, calls);
+    const logs = await viewer
+      .get(base + '/logs')
+      .query(docker)
+      .expect(200);
+    assert.deepEqual(logs.body.data.lines, [
+      '2026-12-01T00:00:00Z Cookie: [REDACTED]',
+      '[REDACTED]',
+    ]);
+    await operator
+      .post(base + '/actions')
+      .send({ ...docker, id: 'f'.repeat(64), action: 'RESTART' })
+      .expect(404);
+    await operator
+      .post(base + '/actions')
+      .send({ ...docker, action: 'RESTART' })
+      .expect(201);
+    assert.equal(commands.filter((c) => c.includes('docker container restart')).length, 1);
+    const failed = await operator
+      .post(base + '/actions')
+      .send({ ...systemd, action: 'STOP' })
+      .expect(502);
+    assert.doesNotMatch(failed.text, /sensitive error/);
+    const audit = await db
+      .selectFrom('audit_logs')
+      .select(['action', 'details_json'])
+      .where('resource_id', '=', host)
+      .execute();
+    assert.equal(audit.filter((r) => r.action === 'runtime_service.request').length, 2);
+    assert.equal(
+      JSON.parse(audit.find((r) => r.action === 'runtime_service.restart')!.details_json).success,
+      true,
+    );
+    assert.equal(
+      JSON.parse(audit.find((r) => r.action === 'runtime_service.stop')!.details_json).success,
+      false,
+    );
+    denyJournal = true;
+    await viewer
+      .get(base + '/logs')
+      .query(systemd)
+      .expect(502);
+    dockerAvailable = false;
+    const partial = (await viewer.get(base).expect(200)).body.data;
+    assert.equal(partial.items.length, 3);
+    assert.equal(partial.errors.length, 1);
+    assert.equal(partial.errors[0].type, 'DOCKER');
+    assert.ok(partial.observedAt);
+  } finally {
+    await app.close();
+  }
+});

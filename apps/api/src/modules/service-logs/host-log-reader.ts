@@ -30,14 +30,20 @@ const dockerTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|
 export class LogSourceUnavailable extends Error {}
 class JournalCursorExpired extends LogSourceUnavailable {}
 
-function redactLogMessage(message: string, secrets: string[]) {
+export function journalUnavailable(diagnostic: string) {
+  return /permission denied|not seeing messages|no journal files were (?:opened|found)/i.test(
+    diagnostic,
+  );
+}
+
+export function redactLogMessage(message: string, secrets: string[]) {
   const known = redactText(message, secrets)
     .replace(
       /("(?:authorization|password|api[_-]?key|access[_-]?token|refresh[_-]?token|secret|cookie|set-cookie)"\s*:\s*)"(?:\\.|[^"\\])*"/gi,
       '$1"[REDACTED]"',
     )
     .replace(/(\bauthorization\s*[:=]\s*(?:Bearer|Basic)\s+)\S+/gi, '$1[REDACTED]')
-    .replace(/^(\s*(?:set-cookie|cookie):\s*).*$/gim, '$1[REDACTED]')
+    .replace(/(\b(?:set-cookie|cookie):[ \t]*).*$/gim, '$1[REDACTED]')
     .replace(
       /((?:https?|postgres(?:ql)?|mysql|rediss?):\/\/[^\s/@:]+:)[^\s/@]+@/gi,
       '$1[REDACTED]@',
@@ -71,11 +77,7 @@ export class HostLogReader {
     );
     if (/failed to seek.*cursor|cursor.*not found/i.test(diagnostic))
       throw new JournalCursorExpired('journal 游标已失效');
-    if (
-      /permission denied|not seeing messages|no journal files were (?:opened|found)/i.test(
-        diagnostic,
-      )
-    )
+    if (journalUnavailable(diagnostic))
       throw new LogSourceUnavailable('无法访问系统日志，请核对 journal 存储和读取权限');
     if (result.exitCode !== 0 || result.stdout === undefined)
       throw new LogSourceUnavailable(failure);
