@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { flowCatalogIndexes } from './flow-catalog-indexes';
 import { executionGraphsMigration } from './execution-graphs-migration';
 import { serviceLogsMigration } from './service-log-migration';
 import { serviceMonitorsMigration } from './service-monitors-migration';
@@ -2673,6 +2674,7 @@ export const migrationProvider: MigrationProvider = {
       '067_release_batches': releaseBatchMigration,
       '068_alarm_handling': monitorEventContextMigration,
       '069_monitor_maintenance': monitorMaintenanceMigration,
+      '072_delivery_flow_catalog': flowCatalogIndexes,
     };
   },
 };
