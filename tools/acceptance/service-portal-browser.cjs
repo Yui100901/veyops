@@ -131,13 +131,46 @@ async function main() {
     await card(catalog, 'B 支付', '后台').waitFor();
     assert.equal(await catalog.getByText('A 商城', { exact: true }).count(), 0);
     await catalog.getByRole('button', { name: '清除筛选' }).click();
+    // Keep the real filtered request pending. Old cards must disappear at the same
+    // time the new filter is selected, even when the previous page included the same service.
+    const tagRequest = (url) =>
+      url.pathname === '/api/v1/service-portal' && url.searchParams.get('tag') === '业务';
+    let sendFilteredRequest;
+    const gate = new Promise((resolve) => {
+      sendFilteredRequest = resolve;
+    });
+    await page.route(tagRequest, async (route) => {
+      await gate;
+      await route.continue();
+    });
+    const tagResponse = page.waitForResponse((res) => tagRequest(new URL(res.url())) && res.ok());
     await catalog.getByRole('button', { name: /筛选标签/ }).click();
-    await page.getByRole('dialog').getByRole('button', { name: '业务', exact: true }).click();
+    try {
+      const started = page.waitForRequest((req) => tagRequest(new URL(req.url())));
+      await page.getByRole('dialog').getByRole('button', { name: '业务', exact: true }).click();
+      await started;
+      await catalog.getByRole('status').filter({ hasText: '正在加载服务' }).waitFor();
+      assert.equal(await catalog.getByRole('article').count(), 0);
+    } finally {
+      sendFilteredRequest();
+    }
+    await tagResponse;
+    await catalog.getByRole('article', { name: '无地址服务' }).waitFor();
     await first.waitFor();
     assert.equal(await catalog.getByRole('article').count(), 2);
+    await page.unroute(tagRequest);
     await catalog.getByRole('button', { name: '清除筛选' }).click();
     await catalog.getByRole('searchbox', { name: '服务搜索' }).fill('API 文档');
+    const searchResponse = page.waitForResponse((res) => {
+      const url = new URL(res.url());
+      return (
+        url.pathname === '/api/v1/service-portal' &&
+        url.searchParams.get('q') === 'API 文档' &&
+        res.ok()
+      );
+    });
     await catalog.getByRole('button', { name: '搜索', exact: true }).click();
+    await searchResponse;
     await first.waitFor();
     await catalog.getByText('无地址服务', { exact: true }).waitFor({ state: 'detached' });
     assert.equal(await catalog.getByRole('article').count(), 1);

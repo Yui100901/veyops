@@ -316,6 +316,7 @@ export function ServicePortal() {
       <ErrorBanner error={error} />
       <Section title="常用服务" body="compact">
         <ServiceList
+          key={favoritePage}
           favorites
           filters={new URLSearchParams()}
           page={favoritePage}
@@ -377,7 +378,14 @@ export function ServicePortal() {
             </button>
           )}
         </form>
-        <ServiceList filters={params} page={page} onPage={setPage} busy={busy} toggle={toggle} />
+        <ServiceList
+          key={page + '?' + params.toString()}
+          filters={params}
+          page={page}
+          onPage={setPage}
+          busy={busy}
+          toggle={toggle}
+        />
       </Section>
       {picker && (
         <FilterDialog
