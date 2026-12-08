@@ -1,3 +1,4 @@
+import type { Generated } from 'kysely';
 import type {
   MonitorStatus,
   MonitorEventKind,
@@ -6,6 +7,7 @@ import type { NotificationLevel } from '../../modules/notifications/notification
 
 export interface ServiceMonitorStateSchema {
   service_runtime_discovery: {
+    last_error: string | null;
     service_id: string;
     server_id: string;
     revision: number;
@@ -25,6 +27,7 @@ export interface ServiceMonitorStateSchema {
     lease_until: number;
   };
   service_monitor_events: {
+    instances_json: Generated<string>;
     id: string;
     location_id: string;
     kind: MonitorEventKind;
@@ -38,5 +41,13 @@ export interface ServiceMonitorStateSchema {
     event_id: string;
     user_id: string;
     read_at: number | null;
+  };
+  service_monitor_responses: {
+    id: string;
+    event_id: string;
+    plan_id: string;
+    task_id: string | null;
+    run_id: string | null;
+    created_at: number;
   };
 }

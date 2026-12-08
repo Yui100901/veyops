@@ -15,7 +15,7 @@ import {
 import type { Project, User } from '../../models';
 import { ResourceCreateLink } from '../../ResourceCreateLink';
 import { projectCreationPath } from '../projects/project-workspace-route';
-import { serviceMonitorPath } from '../service-monitor/service-monitor-route';
+import { monitorEventPath } from '../service-monitor/service-monitor-route';
 import { monitorEventNames, type MonitorEvent } from '../service-monitor/monitor-activity';
 import {
   CredentialSelectField,
@@ -295,10 +295,7 @@ export function NotificationPage() {
                   )}
                   <div className="schedule-actions">
                     {monitor && (
-                      <a
-                        className="text-link"
-                        href={'#' + serviceMonitorPath(monitor.monitorId, monitor.locationId)}
-                      >
+                      <a className="text-link" href={'#' + monitorEventPath(monitor)}>
                         查看服务
                       </a>
                     )}

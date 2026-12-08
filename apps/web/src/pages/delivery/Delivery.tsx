@@ -111,6 +111,8 @@ export type Artifact = {
   verifiedAt?: number | null;
   lifecycleState?: ArtifactLifecycle;
   temporary?: boolean;
+  namedInputAvailable?: boolean;
+  workspaceReusable?: boolean;
   environmentSet?: { id: string; name: string; revision: number } | null;
 };
 export type ArtifactRef = { artifactId: string; instanceId?: string };

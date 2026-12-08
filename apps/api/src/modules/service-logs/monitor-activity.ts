@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import type { Kysely } from 'kysely';
 import type { Database } from '../../core/database/schema';
 import type { NotificationsQuery } from '../notifications/notification.types';
@@ -23,7 +24,7 @@ const locationFields = [
   'p.name as projectName',
   'm.service_id as serviceId',
 ] as const;
-function events(db: Kysely<Database>) {
+export function monitorEventQuery(db: Kysely<Database>) {
   return monitorLocations(db).innerJoin('service_monitor_events as e', 'e.location_id', 'l.id');
 }
 const eventFields = [
@@ -36,14 +37,40 @@ const eventFields = [
   'e.created_at as createdAt',
 ] as const;
 
-export async function monitorEvents(db: Kysely<Database>, limit: number, monitorId?: string) {
-  return events(db)
-    .select(eventFields)
+type EventInstance = { id: string; name: string };
+export async function monitorEvents(
+  db: Kysely<Database>,
+  limit: number,
+  monitorId?: string,
+  locationId?: string,
+  cursor?: string,
+  eventId?: string,
+) {
+  const position =
+    typeof cursor === 'string' ? cursor.match(/^(\d{1,16})\.([\da-f-]{36})$/i) : null;
+  if (cursor && (!position || !Number.isSafeInteger(Number(position[1]))))
+    throw new BadRequestException('事件游标无效');
+  const rows = await monitorEventQuery(db)
+    .select([...eventFields, 'e.instances_json'])
     .$if(!!monitorId, (q) => q.where('m.id', '=', monitorId!))
+    .$if(!!locationId, (q) => q.where('l.id', '=', locationId!))
+    .$if(!!eventId, (q) => q.where('e.id', '=', eventId!))
+    .$if(!!position, (q) =>
+      q.where((eb) =>
+        eb.or([
+          eb('e.created_at', '<', Number(position![1])),
+          eb.and([eb('e.created_at', '=', Number(position![1])), eb('e.id', '<', position![2]!)]),
+        ]),
+      ),
+    )
     .orderBy('e.created_at', 'desc')
     .orderBy('e.id', 'desc')
     .limit(limit)
     .execute();
+  return rows.map(({ instances_json, ...event }) => ({
+    ...event,
+    instances: JSON.parse(instances_json) as EventInstance[],
+  }));
 }
 export async function monitorActivity(db: Kysely<Database>, limit: number) {
   const active = monitorLocations(db)
@@ -57,6 +84,17 @@ export async function monitorActivity(db: Kysely<Database>, limit: number) {
     monitorEvents(db, limit),
     problems
       .select([...locationFields, 'o.status', 'o.message', 'o.checked_at as checkedAt'])
+      .select((eb) =>
+        eb
+          .selectFrom('service_monitor_events as e')
+          .select('e.id')
+          .whereRef('e.location_id', '=', 'l.id')
+          .whereRef('e.status', '=', 'o.status')
+          .orderBy('e.created_at', 'desc')
+          .orderBy('e.id', 'desc')
+          .limit(1)
+          .as('latestEventId'),
+      )
       .orderBy('o.checked_at', 'desc')
       .orderBy('l.id')
       .limit(8)
@@ -67,7 +105,7 @@ export async function monitorActivity(db: Kysely<Database>, limit: number) {
   return { items, issues, issueCount: Number(total.n), monitoredLocations: Number(monitored.n) };
 }
 export function monitorInbox(db: Kysely<Database>, userId: string) {
-  return events(db)
+  return monitorEventQuery(db)
     .innerJoin('service_monitor_notices as n', 'n.event_id', 'e.id')
     .where('n.user_id', '=', userId);
 }

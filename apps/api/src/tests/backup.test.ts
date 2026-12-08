@@ -16,6 +16,7 @@ import { ArtifactPhysicalService } from '../modules/artifacts/artifact-physical.
 import { ArtifactsService } from '../modules/artifacts/artifacts.service';
 import { BuildsService } from '../modules/builds/builds.service';
 import { ExecutionGraphsService } from '../modules/execution-graphs/execution-graphs.service';
+import { ArtifactDefinitionsService } from '../modules/artifacts/artifact-definitions.service';
 import { FlowWorkspaceService } from '../modules/execution-graphs/flow-workspace.service';
 import { GraphRunnerService } from '../modules/execution-graphs/graph-runner.service';
 import { GraphTriggersService } from '../modules/execution-graphs/graph-triggers.service';
@@ -95,6 +96,7 @@ async function withGraphServices(
   const module = await Test.createTestingModule({
     providers: [
       ExecutionGraphsService,
+      ArtifactDefinitionsService,
       GraphRunnerService,
       GraphTriggersService,
       SimplifiedFlowRunService,

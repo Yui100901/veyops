@@ -1,5 +1,6 @@
 import {
   Injectable,
+  NotFoundException,
   Logger,
   type OnApplicationBootstrap,
   type OnModuleDestroy,
@@ -69,6 +70,44 @@ export class ServiceRuntimeDiscovery implements OnApplicationBootstrap, OnModule
   onApplicationBootstrap() {
     if (process.env.WORKER_ENABLED !== 'false') this.start();
   }
+  listIssues(serviceId: string) {
+    return this.store.db
+      .selectFrom('service_runtime_discovery as d')
+      .innerJoin('services as s', 's.id', 'd.service_id')
+      .innerJoin('projects as p', 'p.id', 's.project_id')
+      .innerJoin('servers as h', 'h.id', 'd.server_id')
+      .where('p.deleted_at', 'is', null)
+      .where('s.archived_at', 'is', null)
+      .where('d.service_id', '=', serviceId)
+      .where('d.suppressed', '=', 0)
+      .where('d.last_error', 'is not', null)
+      .select([
+        'd.server_id as serverId',
+        'h.name as serverName',
+        'd.last_error as message',
+        'd.next_at as nextAt',
+      ])
+      .orderBy('h.name')
+      .execute();
+  }
+  async retry(serviceId: string, serverId: string) {
+    if (!(await this.listIssues(serviceId)).some((i) => i.serverId === serverId))
+      throw new NotFoundException('未找到待重试的接入记录');
+    const result = await this.store.db
+      .updateTable('service_runtime_discovery')
+      .where('service_id', '=', serviceId)
+      .where('server_id', '=', serverId)
+      .where('suppressed', '=', 0)
+      .where('last_error', 'is not', null)
+      .set((eb) => ({
+        revision: eb('revision', '+', 1),
+        next_at: Date.now(),
+        attempts: 0,
+        last_error: null,
+      }))
+      .executeTakeFirst();
+    return { queued: Number(result.numUpdatedRows) > 0 };
+  }
   start() {
     if (this.timer || this.stop.signal.aborted) return;
     this.timer = setInterval(
@@ -131,7 +170,7 @@ export class ServiceRuntimeDiscovery implements OnApplicationBootstrap, OnModule
     if (!host) {
       await key()
         .where('revision', '=', claimed.revision)
-        .set({ attempts: attempt, next_at: next })
+        .set({ attempts: attempt, next_at: next, last_error: '服务器不可用，无法读取服务清单' })
         .execute();
       return;
     }
@@ -147,7 +186,13 @@ export class ServiceRuntimeDiscovery implements OnApplicationBootstrap, OnModule
       await lockProjectGraph(tx);
       const current = await key(tx)
         .where('revision', '=', claimed.revision)
-        .set({ attempts: attempt, next_at: next })
+        .set({
+          attempts: attempt,
+          next_at: next,
+          last_error: inventory.some((r) => r.status === 'rejected')
+            ? '未能读取全部运行清单，请核对服务器连接和运行时权限'
+            : '未在实际部署服务器找到匹配的容器或 systemd 单元',
+        })
         .returning('service_id')
         .executeTakeFirst();
       if (!current) return;
@@ -200,10 +245,37 @@ export class ServiceRuntimeDiscovery implements OnApplicationBootstrap, OnModule
         }),
       );
       const candidates = discoveredSelectors(items, service.runtime_name, projects);
-      if (!candidates.length) return;
+      if (!candidates.length) {
+        const configured = await tx
+          .selectFrom('service_log_sources')
+          .select(['type', 'selector_json'])
+          .where('monitor_id', '=', service.id)
+          .where('server_id', '=', job.server_id)
+          .where('removed_at', 'is', null)
+          .execute();
+        if (
+          !configured.some((l) =>
+            items.some(
+              (i) =>
+                i.type === l.type &&
+                matchesRuntimeSelector(
+                  i,
+                  parseMonitorSelector(JSON.parse(l.selector_json), l.type, service.runtime_name),
+                  service.runtime_name,
+                ),
+            ),
+          )
+        )
+          return;
+      }
       await this.bind(tx, service, job.server_id, items, candidates);
-      if (inventory.every((result) => result.status === 'fulfilled'))
-        await key(tx).where('revision', '=', claimed.revision).set({ next_at: null }).execute();
+      await key(tx)
+        .where('revision', '=', claimed.revision)
+        .set({
+          next_at: inventory.every((r) => r.status === 'fulfilled') ? null : next,
+          last_error: null,
+        })
+        .execute();
     });
   }
   private async bind(

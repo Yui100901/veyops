@@ -1,4 +1,5 @@
 import { useResource } from '../../api';
+import { EventReturnLink } from '../service-monitor/MonitorEventDetail';
 import { ErrorBanner, Loading } from '../../components';
 import type { ProjectDetail, User } from '../../models';
 import { ExecutionGraphRunDetails } from '../execution-graph/run/ExecutionGraphHistory';
@@ -22,15 +23,18 @@ export default function ExecutionFlowTask({
 
   const canOperate = !project.data.archived && user.role !== 'VIEWER';
   return (
-    <ExecutionGraphRunDetails
-      key={runId}
-      path={path + '/execution-graph/runs/' + encodeURIComponent(runId)}
-      project={project.data}
-      selectedNodeId={nodeId}
-      canCancel={canOperate}
-      canApprove={canOperate && user.role === 'ADMIN'}
-      userId={user.id}
-      taskCenter
-    />
+    <>
+      <EventReturnLink executionId={runId} />
+      <ExecutionGraphRunDetails
+        key={runId}
+        path={path + '/execution-graph/runs/' + encodeURIComponent(runId)}
+        project={project.data}
+        selectedNodeId={nodeId}
+        canCancel={canOperate}
+        canApprove={canOperate && user.role === 'ADMIN'}
+        userId={user.id}
+        taskCenter
+      />
+    </>
   );
 }

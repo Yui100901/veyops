@@ -97,6 +97,101 @@ async function checkTemplates(databaseUrl?: string) {
       return body.data[0];
     }
     const draft = (await api.get(path).expect(200)).body.data;
+    assert.equal(draft.firstReleaseAvailable, true);
+    const setupProject = (await createProject('first-release-fixture').expect(201)).body.data;
+    const setupBase = root + '/projects/' + setupProject.id;
+    const setupGraph = setupBase + '/execution-graph';
+    const setupRepo = (
+      await api
+        .post(setupBase + '/repositories')
+        .send({ name: 'App', cloneUrl: 'https://git.example.test/app.git' })
+        .expect(201)
+    ).body.data;
+    const setupService = (
+      await api
+        .post(setupBase + '/services')
+        .send({ name: 'App', slug: 'app' })
+        .expect(201)
+    ).body.data;
+    const requestSetup = {
+      expectedRevision: 1,
+      repositoryId: setupRepo.id,
+      ref: { kind: 'BRANCH', value: 'main' },
+      serviceId: setupService.id,
+      wholeWorkspace: true,
+      buildCommand: 'make build',
+      deployCommand: 'make deploy',
+    };
+    await api
+      .post(setupGraph + '/draft/first-release')
+      .send({ ...requestSetup, dockerfilePath: 'Dockerfile' })
+      .expect(400);
+    assert.deepEqual(
+      (await api.get(setupBase + '/artifact-definitions').expect(200)).body.data,
+      [],
+    );
+    const firstDraft = (
+      await api
+        .post(setupGraph + '/draft/first-release')
+        .send(requestSetup)
+        .expect(201)
+    ).body.data;
+    assert.deepEqual((await api.get(setupGraph).expect(200)).body.data, firstDraft);
+    assert.equal(firstDraft.firstReleaseAvailable, undefined);
+    assert.equal(firstDraft.publishedVersion, null);
+    await api
+      .post(setupGraph + '/draft/first-release')
+      .send(requestSetup)
+      .expect(409);
+    const [whole] = (await api.get(setupBase + '/artifact-definitions').expect(200)).body.data;
+    assert.equal(whole.relativePath, '.');
+    const configuredCanvas = firstDraft.draft.canvas as GraphCanvas;
+    const { flows: setupFlows } = compileCanvas(configuredCanvas, true);
+    const { simplifiedWorkspaceInput, simplifiedTriggerArtifactInputs } =
+      await import('../modules/execution-graphs/simplified-flow-definition.js');
+    for (const [index, flow] of setupFlows.entries()) {
+      const start = flow.nodes.find((n) => n.type === 'START')!.start!;
+      const finish = flow.nodes.find((n) => n.type === 'END')!.finish!;
+      assert.equal(start.sources?.[0]?.repositoryId, index === 2 ? undefined : setupRepo.id);
+      assert.equal(start.release?.serviceId, index === 1 ? undefined : setupService.id);
+      assert.equal(finish.artifacts?.[0]?.artifactDefinitionId, index === 2 ? undefined : whole.id);
+      assert.equal(start.artifacts?.[0]?.source, ['CURRENT', undefined, 'RUN_PARAMETER'][index]);
+      assert.equal(start.artifacts?.[0]?.artifactDefinitionId, index === 1 ? undefined : whole.id);
+      assert.equal(Boolean(simplifiedWorkspaceInput(flow)), index === 1);
+      assert.equal(
+        simplifiedTriggerArtifactInputs(flow).some((f) => f.id === 'workspaceArtifactId'),
+        index === 1,
+      );
+    }
+    const buildStart = configuredCanvas.nodes.find((n) => n.id === setupFlows[1]!.id)!;
+    buildStart.start!.sources = [];
+    await api
+      .put(setupGraph + '/draft')
+      .send({ expectedRevision: firstDraft.revision, definition: { canvas: configuredCanvas } })
+      .expect(200);
+    const reread = (await api.get(setupGraph).expect(200)).body.data;
+    const rereadCanvas = reread.draft.canvas as GraphCanvas;
+    assert.deepEqual(rereadCanvas.nodes.find((n) => n.id === buildStart.id)?.start?.sources, []);
+    assert.equal(
+      rereadCanvas.nodes.find((n) => n.id === setupFlows[0]!.id)?.start?.sources?.[0]?.repositoryId,
+      setupRepo.id,
+    );
+    assert.equal(
+      rereadCanvas.nodes.find((n) => n.operation === 'BUILD')?.build?.buildCommand,
+      'make build',
+    );
+    const setupIssues = (
+      await api
+        .post(setupGraph + '/validate')
+        .send({ definition: { canvas: rereadCanvas } })
+        .expect(201)
+    ).body.data.issues;
+    assert.ok(
+      setupIssues.some(
+        (issue: { flowId: string; fieldId: string }) =>
+          issue.flowId === buildStart.id && issue.fieldId === 'start.sources',
+      ),
+    );
     assert.equal(draft.revision, 1);
     assert.equal(draft.publishedVersion, null);
     const seed: GraphCanvas = draft.draft.canvas;
@@ -375,7 +470,7 @@ async function checkTemplates(databaseUrl?: string) {
       ({ id }: { id: string }) => id === buildOnlyId,
     );
     assert.equal(buildEntry.needsWorkspaceInput, false);
-    assert.equal(buildEntry.supportsWorkspaceInput, false);
+    assert.equal(buildEntry.supportsWorkspaceInput, true);
 
     const disconnected = structuredClone(ready);
     disconnected.nodes = disconnected.nodes.filter(({ id }) => id !== buildOnlyId);
@@ -550,13 +645,16 @@ async function checkTemplates(databaseUrl?: string) {
       undefined,
     );
     const graphs = await db.selectFrom('execution_graphs').select('project_id').execute();
-    assert.deepEqual(graphs, [{ project_id: project.id }]);
+    assert.deepEqual(
+      new Set(graphs.map((graph) => graph.project_id)),
+      new Set([project.id, setupProject.id]),
+    );
     const other = (await createProject('other-template-project').expect(201)).body.data;
     const catalogUrl = `${root}/delivery-flows`;
     const global = (await api.get(catalogUrl).expect(200)).body.data;
     assert.deepEqual(
       new Set(global.map((row: { projectId: string }) => row.projectId)),
-      new Set([project.id, other.id]),
+      new Set([project.id, setupProject.id, other.id]),
     );
     assert.deepEqual(
       await projectCatalog(),

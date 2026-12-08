@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Play, RefreshCw, RotateCw, ScrollText, Square } from 'lucide-react';
-import { formatTime, message, post, useResource } from '../../api';
+import { ApiError, formatTime, message, post, refreshResourceLists, useResource } from '../../api';
 import {
   Confirm,
   ErrorBanner,
@@ -17,6 +17,132 @@ import type { ServiceFilters } from './ServiceManagementList';
 
 type RuntimeAction = 'START' | 'STOP' | 'RESTART';
 const actionNames = { START: '启动', STOP: '停止', RESTART: '重启' };
+const operationLabels = {
+  PROCESSING: '处理中',
+  SUCCEEDED: '命令成功',
+  FAILED: '命令失败',
+  UNCERTAIN: '结果待核对',
+};
+interface OperationRecord {
+  id: string;
+  name: string;
+  action: RuntimeAction;
+  status: keyof typeof operationLabels;
+  observed: string | null;
+  created_at: number;
+}
+function newRequestId() {
+  // getRandomValues is available on HTTP LAN deployments as well.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6]! & 15) | 64;
+  bytes[8] = (bytes[8]! & 63) | 128;
+  return Array.from(
+    bytes,
+    (b, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') + b.toString(16).padStart(2, '0'),
+  ).join('');
+}
+interface ConfirmedOperation {
+  requestId: string;
+  id: string;
+  type: RuntimeType;
+  action: RuntimeAction;
+}
+function readConfirmation(base: string): ConfirmedOperation | undefined {
+  try {
+    return JSON.parse(sessionStorage.getItem(base + '/confirmation') ?? 'null') ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+function RecentOperations({
+  base,
+  canEdit,
+  tracked,
+}: {
+  base: string;
+  canEdit: boolean;
+  tracked?: ConfirmedOperation;
+}) {
+  const path = base + '/actions';
+  const records = useResource<OperationRecord[]>(path, 3000, (rows) =>
+    rows.every((row) => row.status !== 'PROCESSING'),
+  );
+  const savedPath = tracked ? path + '/' + tracked.requestId : null;
+  const saved = useResource<OperationRecord>(savedPath, 3000, (row) => row.status !== 'PROCESSING');
+  const [error, setError] = useState(''),
+    [busy, setBusy] = useState(false);
+  const recent = records.data ?? [];
+  const rows =
+    saved.data && !recent.some((r) => r.id === saved.data?.id) ? [saved.data, ...recent] : recent;
+  async function update(id?: string) {
+    setBusy(true);
+    setError('');
+    try {
+      if (id) await post(path + '/' + id + '/check', {});
+      else if (tracked) await post(path, tracked);
+      await Promise.all([records.reload(), saved.reload()]);
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <details className="runtime-history" open={tracked ? true : undefined}>
+      <summary>最近启停操作</summary>
+      <RefreshButton onClick={() => void Promise.all([records.reload(), saved.reload()])} />
+      <ErrorBanner error={records.error || error} />
+      {tracked && saved.error && !rows.some((r) => r.id === tracked.requestId) && (
+        <div role="status">
+          上次确认的请求尚未取得回执。<code>{tracked.requestId}</code>
+          {canEdit && (
+            <button
+              className="button secondary small"
+              type="button"
+              disabled={busy}
+              onClick={() => void update()}
+            >
+              重试原请求
+            </button>
+          )}
+        </div>
+      )}
+      {records.data?.length === 0 && !saved.data && <p className="mini-empty">暂无操作记录</p>}
+      <ul>
+        {rows.map((row) => (
+          <li key={row.id}>
+            {row.id === tracked?.requestId && (
+              <span className="tag" title={'操作编号 ' + row.id}>
+                上次确认
+              </span>
+            )}{' '}
+            {formatTime(row.created_at)} · {row.name} · {actionNames[row.action]} ·{' '}
+            {operationLabels[row.status]}
+            {row.observed && (
+              <span>
+                {' '}
+                · 当前状态{' '}
+                {monitorStatusNames[row.observed as keyof typeof monitorStatusNames] ??
+                  { MISSING: '实例已消失', UNAVAILABLE: '无法读取' }[row.observed] ??
+                  row.observed}
+              </span>
+            )}
+            {canEdit && (
+              <button
+                type="button"
+                disabled={busy}
+                className="button secondary small"
+                onClick={() => void update(row.id)}
+              >
+                核对实例状态
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
 interface RuntimeService {
   id: string;
   name: string;
@@ -34,9 +160,10 @@ interface Inventory {
 }
 
 function runtimeMatches(item: RuntimeService, filters: ServiceFilters) {
+  if (filters.instanceId && item.id !== filters.instanceId) return false;
   if (filters.status && item.status !== filters.status) return false;
   const associations = filters.projectId
-    ? item.associations.filter((a) => a.projectId === filters.projectId)
+    ? item.associations.filter((a) => !a.candidate && a.projectId === filters.projectId)
     : item.associations;
   if (filters.projectId && !associations.length) return false;
   if (
@@ -136,6 +263,7 @@ function RuntimeRows({
   serverName,
   canEdit,
   reload,
+  track,
 }: {
   items: RuntimeService[];
   base: string;
@@ -143,10 +271,16 @@ function RuntimeRows({
   serverName: string;
   canEdit: boolean;
   reload: () => Promise<void>;
+  track: (request: ConfirmedOperation) => void;
 }) {
   const [page, setPage] = useState(0);
   const [logs, setLogs] = useState<RuntimeService>();
-  const [pending, setPending] = useState<{ item: RuntimeService; action: RuntimeAction }>();
+  const [pending, setPending] = useState<{
+    item: RuntimeService;
+    action: RuntimeAction;
+    requestId: string;
+    missingReceipt?: boolean;
+  }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -158,20 +292,29 @@ function RuntimeRows({
     setError('');
     setNotice('');
     try {
-      const { item, action } = pending;
-      await post(base + '/actions', { id: item.id, type: item.type, action });
-      setNotice(item.name + ' 已执行' + actionNames[action] + '操作');
+      const { item, action, requestId } = pending;
+      const payload = { id: item.id, type: item.type, action, requestId };
+      track(payload);
+      const record = await post<OperationRecord>(base + '/actions', payload);
+      setNotice(item.name + ' · ' + actionNames[action] + ' · ' + operationLabels[record.status]);
       setPending(undefined);
-      await reload();
+      refreshResourceLists(base + '/actions', base + '/actions/' + requestId);
+      if (record.status === 'SUCCEEDED') await reload();
     } catch (cause) {
-      setError(message(cause));
+      if (cause instanceof ApiError && cause.status < 500) {
+        setError(message(cause));
+      } else {
+        setPending({ ...pending, missingReceipt: true });
+        setError('未收到执行回执。可重试原请求，或在「最近启停操作」中核对上次确认的结果。');
+        refreshResourceLists(base + '/actions', base + '/actions/' + pending.requestId);
+      }
     } finally {
       setBusy(false);
     }
   }
   function confirm(item: RuntimeService, action: RuntimeAction) {
     setError('');
-    setPending({ item, action });
+    setPending({ item, action, requestId: newRequestId() });
   }
   return (
     <>
@@ -303,7 +446,7 @@ function RuntimeRows({
             pending.item.name +
             '」？'
           }
-          label={actionNames[pending.action]}
+          label={pending.missingReceipt ? '重试原请求' : actionNames[pending.action]}
           destructive={pending.action === 'STOP'}
           onClose={() => setPending(undefined)}
           onConfirm={() => void execute()}
@@ -327,6 +470,15 @@ export function RuntimeServiceList({
   canEdit: boolean;
 }) {
   const base = '/servers/' + encodeURIComponent(serverId) + '/runtime-services';
+  const [tracked, setTracked] = useState(() => readConfirmation(base));
+  function track(request: ConfirmedOperation) {
+    try {
+      sessionStorage.setItem(base + '/confirmation', JSON.stringify(request));
+    } catch {
+      /* The open tab still retains this confirmation. */
+    }
+    setTracked(request);
+  }
   const list = useResource<Inventory>(base + (filters.type ? '?type=' + filters.type : ''));
   const items = (list.data?.items ?? []).filter((item) => runtimeMatches(item, filters));
   return (
@@ -348,6 +500,7 @@ export function RuntimeServiceList({
       }
     >
       <ErrorBanner error={list.error} retry={list.reload} />
+      <RecentOperations base={base} canEdit={canEdit} tracked={tracked} />
       {list.data?.errors.map((e) => (
         <ErrorBanner
           key={e.type}
@@ -367,6 +520,7 @@ export function RuntimeServiceList({
             serverName={serverName}
             canEdit={canEdit}
             reload={list.reload}
+            track={track}
           />
         )
       )}

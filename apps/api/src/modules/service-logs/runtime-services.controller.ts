@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, Req } from '@nestjs/common';
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { IsIn, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
 import { Roles } from '../auth/auth.decorators';
 import type { AuthRequest } from '../auth/auth.guard';
 import type { ServiceLogType } from './service-log-config';
@@ -18,6 +18,7 @@ class RuntimeLogQuery extends RuntimeInstance {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(200) limit?: number;
 }
 class RuntimeOperation extends RuntimeInstance {
+  @IsUUID() requestId!: string;
   @IsIn(['START', 'STOP', 'RESTART']) action!: RuntimeAction;
 }
 @Controller('servers/:serverId/runtime-services')
@@ -39,6 +40,32 @@ export class RuntimeServicesController {
     @Body() input: RuntimeOperation,
     @Req() req: AuthRequest,
   ) {
-    return this.services.control(serverId, input.type, input.id, input.action, req.user.id);
+    return this.services.control(
+      serverId,
+      input.type,
+      input.id,
+      input.action,
+      req.user.id,
+      input.requestId,
+    );
+  }
+  @Get('actions')
+  history(@Param('serverId', ParseUUIDPipe) serverId: string) {
+    return this.services.operations(serverId);
+  }
+  @Get('actions/:id')
+  operation(
+    @Param('serverId', ParseUUIDPipe) serverId: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.services.operation(serverId, id);
+  }
+  @Post('actions/:id/check')
+  @Roles('ADMIN', 'OPERATOR')
+  check(
+    @Param('serverId', ParseUUIDPipe) serverId: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.services.inspectOperation(serverId, id);
   }
 }

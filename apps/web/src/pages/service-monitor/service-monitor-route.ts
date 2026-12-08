@@ -14,6 +14,14 @@ export function serverServiceManagementPath(serverId: string, type?: RuntimeType
   return serviceMonitorPath() + '?' + params;
 }
 
+export function monitorEventPath(event: { monitorId: string; locationId: string; id: string }) {
+  return (
+    serviceMonitorPath(event.monitorId, event.locationId) +
+    '&' +
+    new URLSearchParams({ eventId: event.id })
+  );
+}
+
 export function serviceMonitorLogPath(serviceId: string, locationId?: string) {
   const query = new URLSearchParams({ panel: 'logs' });
   if (locationId) query.set('locationId', locationId);

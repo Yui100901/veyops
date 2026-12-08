@@ -21,6 +21,7 @@ import {
 import { ServiceManagementList } from './ServiceManagementList';
 import { MonitorEditor } from './MonitorEditor';
 import { MonitorLogs } from './MonitorLogs';
+import { DiscoveryIssues, MonitorEventDetail } from './MonitorEventDetail';
 import {
   runtimeLabels,
   selectorLabels,
@@ -30,6 +31,7 @@ import {
 } from './monitor-types';
 import {
   serviceMonitorLogPath,
+  monitorEventPath,
   serviceMonitorPath,
   serverServiceManagementPath,
 } from './service-monitor-route';
@@ -119,9 +121,16 @@ function MonitorDetail({
   const logs = query.get('panel') === 'logs';
   const id = monitor.id,
     selected = query.get('locationId') ?? '';
-  const events = useResource<{ items: MonitorEvent[] }>(
-    !logs ? '/service-monitors/' + encodeURIComponent(id) + '/events' : null,
-    15000,
+  const eventId = query.get('eventId') ?? '';
+  const [cursors, setCursors] = useState<string[]>([]);
+  const eventQuery = new URLSearchParams();
+  if (selected) eventQuery.set('locationId', selected);
+  if (eventId) eventQuery.set('eventId', eventId);
+  const cursor = cursors.at(-1);
+  if (cursor) eventQuery.set('cursor', cursor);
+  const events = useResource<{ items: MonitorEvent[]; nextCursor: string | null }>(
+    !logs ? '/service-monitors/' + encodeURIComponent(id) + '/events?' + eventQuery : null,
+    cursor ? 0 : 15000,
   );
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
@@ -132,7 +141,12 @@ function MonitorDetail({
     setBusy(true);
     setError('');
     try {
-      await post('/service-monitors/' + encodeURIComponent(id) + '/refresh');
+      await post(
+        '/service-monitors/' +
+          encodeURIComponent(id) +
+          '/refresh' +
+          (selected ? '?' + new URLSearchParams({ locationId: selected }) : ''),
+      );
       await Promise.all([reload(), events.reload()]);
     } catch (cause) {
       setError(message(cause));
@@ -153,9 +167,7 @@ function MonitorDetail({
       setBusy(false);
     }
   }
-  const filteredEvents = (events.data?.items ?? []).filter(
-    (e) => !selected || e.locationId === selected,
-  );
+  const filteredEvents = events.data?.items ?? [];
   return (
     <div className="workbench-stack monitor-workspace">
       <a className="back-link" href={'#' + serviceMonitorPath()}>
@@ -228,6 +240,10 @@ function MonitorDetail({
         </a>
       </nav>
       <ErrorBanner error={!deleting ? error : undefined} />
+      {monitor.serviceId && !logs && !selected && <DiscoveryIssues id={id} canEdit={canEdit} />}
+      {eventId && filteredEvents[0] && (
+        <MonitorEventDetail event={filteredEvents[0]} canEdit={canEdit} />
+      )}
       {logs ? (
         <MonitorLogs key={id} monitor={monitor} canEdit={canEdit} sourceId={selected} />
       ) : (
@@ -287,7 +303,7 @@ function MonitorDetail({
                   <li key={e.id}>
                     <time>{formatTime(e.createdAt)}</time>
                     <strong>{monitorEventNames[e.kind]}</strong>
-                    <a className="text-link" href={'#' + serviceMonitorPath(id, e.locationId)}>
+                    <a className="text-link" href={'#' + monitorEventPath(e)}>
                       {e.serverName}
                     </a>
                     <span>{e.message}</span>
@@ -296,6 +312,27 @@ function MonitorDetail({
               </ul>
             ) : (
               !events.error && <p className="mini-empty">暂无监控事件</p>
+            )}
+            {!!(events.data?.nextCursor || cursors.length || eventId) && (
+              <div className="workbench-actions">
+                {eventId && <a href={'#' + serviceMonitorPath(id, selected)}>此位置的全部事件</a>}
+                {!!cursors.length && (
+                  <button
+                    className="button secondary small"
+                    onClick={() => setCursors((c) => c.slice(0, -1))}
+                  >
+                    上一页
+                  </button>
+                )}
+                {events.data?.nextCursor && (
+                  <button
+                    className="button secondary small"
+                    onClick={() => setCursors((c) => [...c, events.data!.nextCursor!])}
+                  >
+                    下一页
+                  </button>
+                )}
+              </div>
             )}
           </Section>
         </>
@@ -345,6 +382,7 @@ function MonitorRecordPage({
         <MonitorEditor record={detail.data} query={query} />
       ) : (
         <MonitorDetail
+          key={query.toString()}
           monitor={detail.data}
           query={query}
           canEdit={canEdit}

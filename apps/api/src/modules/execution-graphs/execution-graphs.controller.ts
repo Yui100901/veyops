@@ -20,6 +20,7 @@ import { ExecutionGraphsService } from './execution-graphs.service';
 import { GraphCompileError, graphCatalog } from './graph-fields';
 import { ExecutionPlanIssueError } from '../../core/execution-plan-issue';
 import { ExpandGraphTemplateDto, simplifiedFlowTemplates } from './graph-flow-templates';
+import { FirstReleaseDto } from './graph-first-release';
 
 @Controller('projects/:projectId/execution-graph')
 export class ExecutionGraphsController {
@@ -43,6 +44,15 @@ export class ExecutionGraphsController {
   async catalog(@Param('projectId', ParseUUIDPipe) projectId: string) {
     await this.graphs.get(projectId);
     return { ...graphCatalog, flowTemplates: simplifiedFlowTemplates };
+  }
+  @Post('draft/first-release')
+  @Roles('ADMIN', 'OPERATOR')
+  firstRelease(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Body() input: FirstReleaseDto,
+    @Req() req: AuthRequest,
+  ) {
+    return this.graphs.firstRelease(projectId, input, req.user.id);
   }
   @Post('draft/templates/expand')
   @Roles('ADMIN', 'OPERATOR')

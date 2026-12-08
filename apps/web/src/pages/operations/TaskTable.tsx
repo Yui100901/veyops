@@ -1,3 +1,4 @@
+import { batchHref } from '../execution-graph/run/ReleaseBatch';
 import { Fragment, useState } from 'react';
 import { ChevronDown, ChevronUp, Terminal, Workflow } from 'lucide-react';
 import { formatTime } from '../../api';
@@ -74,6 +75,11 @@ export function TaskTable({ tasks, compact = false }: { tasks: Task[]; compact?:
                       )}
                       <span className="task-title-text">{task.name}</span>
                     </a>
+                    {task.batchId && task.projectId && (
+                      <a className="text-link" href={batchHref(task.projectId, task.batchId)}>
+                        发布批次
+                      </a>
+                    )}
                   </td>
                   {!compact && <td className="task-type-col">{type}</td>}
                   <td>

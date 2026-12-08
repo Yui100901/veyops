@@ -10,6 +10,7 @@ import {
 import { timeZoneOptions } from '../../../time-zone-options';
 import type { GraphField } from '../execution-graph-definition';
 import { GraphFieldValue } from './ExecutionGraphFields';
+import { WorkspaceHistoryInput } from '../run/WorkspaceHistoryInput';
 import { GraphCreateResourceLink } from '../GraphCreateResourceLink';
 import {
   eventFields,
@@ -145,7 +146,9 @@ export function ExecutionGraphTriggerEditor({
         ((action === 'save' || action === 'check') && Boolean(rule?.enabled));
       if (
         (enabled || action === 'check') &&
-        requiredArtifacts.some(({ field }) => !triggerArtifactId(field.id))
+        requiredArtifacts.some(
+          ({ field }) => field.required !== false && !triggerArtifactId(field.id),
+        )
       ) {
         setError('请为自动触发选择每项引用产物的版本。');
         return;
@@ -461,25 +464,60 @@ export function ExecutionGraphTriggerEditor({
         {start?.useUpstreamArtifact && (
           <p className="field-note">此执行流使用上游产物，触发条件选择“上游成功”。</p>
         )}
-        {requiredArtifacts.map(({ field, ...scope }) => (
-          <div className="graph-fields" key={field.id}>
-            {field.id !== 'artifactId' && <strong>{field.name}</strong>}
-            <GraphFieldValue
-              project={project}
-              field={field}
-              scope={scope}
-              value={triggerArtifactId(field.id)}
-              artifactInstancesOnly
-              change={(value) => {
-                const parameterMappings = { ...form.parameterMappings };
-                if (typeof value === 'string')
-                  parameterMappings[field.id] = { source: 'VALUE', value };
-                else delete parameterMappings[field.id];
-                patch({ parameterMappings });
-              }}
-            />
-          </div>
-        ))}
+        {requiredArtifacts.map(({ field, ...scope }) =>
+          field.id === 'workspaceArtifactId' ? (
+            <details
+              key={field.id}
+              className="graph-field-card"
+              open={triggerArtifactId(field.id) ? true : undefined}
+            >
+              <summary>从固定历史工作区重建（可选）</summary>
+              <WorkspaceHistoryInput
+                required={false}
+                projectId={project.id}
+                projectName={project.name}
+                value={triggerArtifactId(field.id)}
+                change={(value) => {
+                  const parameterMappings = { ...form.parameterMappings };
+                  if (value) parameterMappings[field.id] = { source: 'VALUE', value };
+                  else delete parameterMappings[field.id];
+                  patch({ parameterMappings });
+                }}
+              />
+              {triggerArtifactId(field.id) && (
+                <button
+                  type="button"
+                  className="button secondary small"
+                  onClick={() => {
+                    const parameterMappings = { ...form.parameterMappings };
+                    delete parameterMappings[field.id];
+                    patch({ parameterMappings });
+                  }}
+                >
+                  改用源码检出
+                </button>
+              )}
+            </details>
+          ) : (
+            <div className="graph-fields" key={field.id}>
+              {field.id !== 'artifactId' && <strong>{field.name}</strong>}
+              <GraphFieldValue
+                project={project}
+                field={field}
+                scope={scope}
+                value={triggerArtifactId(field.id)}
+                artifactInstancesOnly
+                change={(value) => {
+                  const parameterMappings = { ...form.parameterMappings };
+                  if (typeof value === 'string')
+                    parameterMappings[field.id] = { source: 'VALUE', value };
+                  else delete parameterMappings[field.id];
+                  patch({ parameterMappings });
+                }}
+              />
+            </div>
+          ),
+        )}
         {start?.sources === undefined && Boolean(fields.length) && (
           <details className="graph-field-card" open={form.kind === 'UPSTREAM' || undefined}>
             <summary>高级参数映射</summary>

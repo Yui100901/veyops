@@ -3185,6 +3185,39 @@ export class GraphRunnerService implements OnModuleInit {
       if (rows.length !== keys.length) throw new ConflictException('批量运行记录不完整');
       return keys.map((key) => rows.find((row) => row.idempotency_key === key)!.id);
     };
+    const saveMembership = async (tx: Transaction<Database>, ids: string[]) => {
+      const batchId = ids[0]!;
+      const first = await tx
+        .selectFrom('execution_flow_runs')
+        .select('created_at')
+        .where('id', '=', batchId)
+        .executeTakeFirstOrThrow();
+      const inserted = await tx
+        .insertInto('release_batches')
+        .values({
+          id: batchId,
+          project_id: projectId,
+          inputs_json: JSON.stringify(request.inputs ?? {}),
+          created_at: first.created_at,
+        })
+        .onConflict((c) => c.column('id').doNothing())
+        .returning('id')
+        .executeTakeFirst();
+      if (inserted)
+        await tx
+          .insertInto('release_batch_members')
+          .values(
+            results(ids).map(({ runId, serverId }) => ({
+              batch_id: batchId,
+              run_id: runId,
+              server_id: serverId,
+              attempt: 1,
+              previous_id: null,
+            })),
+          )
+          .execute();
+      return batchId;
+    };
     let runIds = await stored(db);
     if (!runIds) {
       const { prepared, configurationHash } = await this.prepareTargetBatch(
@@ -3223,6 +3256,7 @@ export class GraphRunnerService implements OnModuleInit {
           if (!row) throw new ConflictException('批量运行标识已被使用');
           inserted.push(row.id);
         }
+        await saveMembership(tx, inserted);
         await origin?.afterBatchInsert(tx, results(inserted), prepared[0]!.plan.preview.parameters);
         return inserted;
       });
@@ -3234,7 +3268,199 @@ export class GraphRunnerService implements OnModuleInit {
         ),
       );
     }
-    return { runs: results(runIds) };
+    const batch = await db
+      .selectFrom('release_batch_members')
+      .select('batch_id')
+      .where('run_id', '=', runIds[0]!)
+      .executeTakeFirst();
+    // A replay of a pre-upgrade submission supplies all original target keys and the request hash.
+    const batchId =
+      batch?.batch_id ?? (await db.transaction().execute((tx) => saveMembership(tx, runIds)));
+    return { runs: results(runIds), batchId };
+  }
+
+  async releaseBatch(projectId: string, batchId: string) {
+    const db = this.database.db;
+    const batch = await db
+      .selectFrom('release_batches')
+      .select(['id', 'created_at as createdAt'])
+      .where('project_id', '=', projectId)
+      .where('id', '=', batchId)
+      .executeTakeFirst();
+    if (!batch) throw new NotFoundException('发布批次不存在');
+    const rows = await this.runs(projectId)
+      .leftJoin('servers as s', 's.id', 'member.server_id')
+      .select([
+        'member.server_id as serverId',
+        's.name as serverName',
+        'member.attempt',
+        'member.previous_id as previousId',
+        'r.inputs_json',
+      ])
+      .where('member.batch_id', '=', batchId)
+      .orderBy('member.server_id')
+      .orderBy('member.attempt')
+      .execute();
+    const outputs = rows.length
+      ? await db
+          .selectFrom('artifacts')
+          .select(['id', 'artifact_name as name', 'graph_run_id as runId'])
+          .where(
+            'graph_run_id',
+            'in',
+            rows.map((row) => row.id),
+          )
+          .execute()
+      : [];
+    return {
+      ...batch,
+      members: rows.map(({ inputs_json, ...row }) => {
+        const { simplified } = JSON.parse(inputs_json) as RunSnapshot;
+        const commits =
+          simplified?.workspaceSource?.sources ?? simplified?.sources.map((s) => s.source) ?? [];
+        const workspace = simplified?.workspaceSource;
+        return {
+          ...row,
+          commits: commits.map((s) => s.commitSha),
+          inputs: [
+            ...(workspace
+              ? [{ id: workspace.artifactId, name: '历史工作区', sourceRunId: workspace.runId }]
+              : []),
+            ...(simplified?.artifactInputs
+              ?.filter((a) => a.artifactId)
+              .map((a) => ({ id: a.artifactId, name: a.name, sourceRunId: a.sourceRunId })) ?? []),
+          ],
+          outputs: outputs.filter((a) => a.runId === row.id),
+        };
+      }),
+    };
+  }
+
+  async retryBatchMember(
+    projectId: string,
+    batchId: string,
+    runId: string,
+    userId: string,
+    expectedHash?: string,
+  ) {
+    const db = this.database.db;
+    const prior = await db
+      .selectFrom('release_batch_members as m')
+      .innerJoin('release_batches as b', 'b.id', 'm.batch_id')
+      .innerJoin('execution_flow_runs as r', 'r.id', 'm.run_id')
+      .select([
+        'm.attempt',
+        'm.server_id',
+        'b.inputs_json as request',
+        'r.inputs_json as snapshot',
+        'r.version',
+        'r.flow_id',
+        'r.status',
+        'r.created_by',
+        'r.trigger_type',
+      ])
+      .where('b.id', '=', batchId)
+      .where('b.project_id', '=', projectId)
+      .where('r.id', '=', runId)
+      .where('r.deleted_at', 'is', null)
+      .executeTakeFirst();
+    if (!prior) throw new NotFoundException('原运行不在该批次中');
+    const child = (connection: Kysely<Database>) =>
+      connection
+        .selectFrom('release_batch_members')
+        .select('run_id')
+        .where('batch_id', '=', batchId)
+        .where('previous_id', '=', runId)
+        .executeTakeFirst();
+    const existing = await child(db);
+    if (existing && expectedHash) return { runId: existing.run_id, batchId };
+    if (existing || !['FAILED', 'PARTIAL_FAILED'].includes(prior.status))
+      throw new ConflictException('仅可重试该机最近一次已确认失败的运行');
+    const snapshot = JSON.parse(prior.snapshot) as RunSnapshot;
+    const inputs = JSON.parse(prior.request) as GraphInputsDto | null;
+    if (!inputs)
+      throw new ConflictException('历史批次未保存完整的原始输入，请重新预览并创建新批次');
+    delete inputs.serverIds;
+    let origin: AutomaticRunOrigin | undefined;
+    if (prior.trigger_type === 'UPSTREAM') {
+      if (snapshot.automation?.kind !== 'UPSTREAM' || !snapshot.trigger?.upstreamRunId)
+        throw new ConflictException('该次运行缺少上游事件快照，请重新预览并创建新批次');
+      const authorization = {
+        ...snapshot.automation,
+        ruleOwnerId: snapshot.automation.ruleOwnerId ?? prior.created_by,
+      };
+      const checkOrigin = async (connection: Kysely<Database>) => {
+        await assertGraphAutomation(connection, projectId, userId, authorization, false);
+        await assertAutomaticTargets(connection, [prior.server_id]);
+      };
+      await checkOrigin(db);
+      origin = {
+        triggerType: 'UPSTREAM',
+        metadata: snapshot.trigger,
+        authorization,
+        beforeInsert: checkOrigin,
+      };
+    }
+    const plan = await this.prepare(
+      projectId,
+      prior.flow_id,
+      { version: prior.version, inputs },
+      {
+        batchServerId: prior.server_id,
+        trigger: origin?.metadata,
+        automation: origin?.authorization,
+      },
+    );
+    const identities = (p?: SimplifiedRunPlan) => [
+      p?.sources.map((s) => [s.id, s.source.repositoryId, s.source.commitSha]),
+      p?.workspaceSource?.artifactId,
+      p?.artifactInputs?.map((a) => [a.key, a.artifactId, a.fingerprint]),
+      p?.release?.artifactId,
+    ];
+    if (digest(identities(plan.simplified)) !== digest(identities(snapshot.simplified)))
+      throw new ConflictException('源码或产物已变化，请重新预览并创建新批次');
+    const configurationHash = plan.preview.configurationHash;
+    if (!expectedHash) return { serverId: prior.server_id, configurationHash };
+    if (expectedHash !== configurationHash)
+      throw new ConflictException('该目标配置已变化，请重新预览');
+    const newId = await db.transaction().execute(async (tx) => {
+      await lockProjectGraph(tx);
+      await this.lockProject(tx, projectId);
+      const duplicate = await child(tx);
+      if (duplicate) return duplicate.run_id;
+      const source = await tx
+        .selectFrom('execution_flow_runs')
+        .select('status')
+        .where('id', '=', runId)
+        .where('deleted_at', 'is', null)
+        .executeTakeFirst();
+      if (!source || source.status !== prior.status)
+        throw new ConflictException('原运行状态已变化');
+      const row = await this.insertConfirmedRun(
+        tx,
+        projectId,
+        prior.flow_id,
+        { version: prior.version, idempotencyKey: 'retry-batch-' + runId },
+        userId,
+        configurationHash,
+        plan,
+        origin,
+      );
+      if (!row) throw new ConflictException('该目标已有重试');
+      await tx
+        .insertInto('release_batch_members')
+        .values({
+          batch_id: batchId,
+          run_id: row.id,
+          server_id: prior.server_id,
+          attempt: prior.attempt + 1,
+          previous_id: runId,
+        })
+        .execute();
+      return row.id;
+    });
+    await this.advance(newId);
+    return { runId: newId, batchId };
   }
 
   private async lockProject(tx: Transaction<Database>, projectId: string) {
@@ -4133,8 +4359,6 @@ export class GraphRunnerService implements OnModuleInit {
                 ? await this.recordDeclaredOutputs(tx, row, flow, node, output)
                 : undefined;
             if (invalidOutput) status = 'FAILED';
-            if (status === 'SUCCESS' && node.type === 'SHELL')
-              await queueShellDiscovery(tx, run.project_id, task.id);
             await this.terminalNode(
               tx,
               row,
@@ -4706,6 +4930,12 @@ export class GraphRunnerService implements OnModuleInit {
         })
         .where('id', '=', run.id)
         .execute();
+      if (status === 'SUCCESS' && run.status !== 'SUCCESS') {
+        const tasks = rows.flatMap((row) =>
+          row.node_type === 'SHELL' && row.status === 'SUCCESS' && row.task_id ? [row.task_id] : [],
+        );
+        await queueShellDiscovery(tx, run.project_id, tasks);
+      }
       return { run, flow, definition, snapshot, ready, cancel, status, workspacePath };
     });
   }
@@ -5729,7 +5959,9 @@ export class GraphRunnerService implements OnModuleInit {
   private runs(projectId: string) {
     return this.database.db
       .selectFrom('execution_flow_runs as r')
+      .leftJoin('release_batch_members as member', 'member.run_id', 'r.id')
       .select([
+        'member.batch_id as batchId',
         'r.id',
         'r.graph_id as graphId',
         'r.project_id as projectId',
@@ -5999,6 +6231,7 @@ export class GraphRunnerService implements OnModuleInit {
       projectId,
       graphId: row.graphId,
       version: row.version,
+      batchId: row.batchId,
       ...(row.operationPlanId &&
         row.operationPlanVersion !== null && {
           operationPlan: { id: row.operationPlanId, version: row.operationPlanVersion },

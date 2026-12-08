@@ -9,6 +9,7 @@ import {
   Query,
 } from '@nestjs/common';
 import { IsIn, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
+import { sql } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
 import {
   serviceDeliveryAbnormal,
@@ -17,6 +18,7 @@ import {
 } from '../deployments/service-delivery-status';
 import { projectAddressDto, projectAddressLinks } from '../projects/project-card-data';
 import { operationProjectId } from '../projects/project-guards';
+import { monitorLocations } from '../service-logs/monitor-activity';
 
 class PortalQuery {
   @IsOptional() @IsString() @MaxLength(160) q?: string;
@@ -88,13 +90,99 @@ export class PortalService {
         ? [{ id, name, slug, tags: labels, services }]
         : [];
     });
-    const heads = await serviceDeliveryHeads(
-      db,
-      projects.flatMap(({ services }) => services.map(({ id }) => id)),
-    );
+    const flowService =
+      this.database.client === 'postgres'
+        ? sql<string>`cast(r.inputs_json as jsonb) #>> '{simplified,serviceId}'`
+        : sql<string>`json_extract(r.inputs_json,'$.simplified.serviceId')`;
+    // A release flow may fail before its shell task is dispatched. The immutable run snapshot
+    // records its selected service and server as soon as the run is submitted.
+    const releaseRuns = db
+      .selectFrom('execution_flow_runs as r')
+      .innerJoin('services as s', (j) =>
+        j.onRef('s.project_id', '=', 'r.project_id').on('s.id', '=', flowService),
+      )
+      .where('s.archived_at', 'is', null)
+      .where('r.project_id', 'in', inScope)
+      .where('r.deleted_at', 'is', null)
+      .$if(!!filters.serviceId, (q) => q.where('s.id', '=', filters.serviceId!))
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('execution_node_runs as n')
+            .select('n.id')
+            .whereRef('n.run_id', '=', 'r.id')
+            .where('n.node_type', '=', 'SHELL'),
+        ),
+      )
+      .select([
+        'r.id',
+        's.id as serviceId',
+        'r.execution_server_id as serverId',
+        'r.flow_name as name',
+        'r.status',
+        'r.created_at as startedAt',
+        'r.finished_at as finishedAt',
+      ])
+      .select(({ fn }) =>
+        fn
+          .agg<number>('row_number', [])
+          .over((w) =>
+            w
+              .partitionBy(['s.id', 'r.execution_server_id'])
+              .orderBy('r.created_at', 'desc')
+              .orderBy('r.id', 'desc'),
+          )
+          .as('priority'),
+      );
+    const [heads, observations, attempts] = await Promise.all([
+      serviceDeliveryHeads(
+        db,
+        projects.flatMap(({ services }) => services.map(({ id }) => id)),
+      ),
+      monitorLocations(db)
+        .leftJoin('service_monitor_observations as o', 'o.location_id', 'l.id')
+        .where('m.project_id', 'in', inScope)
+        .where('l.removed_at', 'is', null)
+        .where('h.is_active', '=', 1)
+        .where('l.monitor_enabled', '=', 1)
+        .$if(!!filters.serviceId, (q) => q.where('m.service_id', '=', filters.serviceId!))
+        .select([
+          'm.service_id as serviceId',
+          'm.id as monitorId',
+          'l.id as locationId',
+          'h.name as serverName',
+          'l.type',
+          'o.status',
+          'o.message',
+          'o.checked_at as checkedAt',
+        ])
+        .orderBy('h.name')
+        .orderBy('l.id')
+        .execute(),
+      db
+        .selectFrom(releaseRuns.as('history'))
+        .selectAll()
+        .where('priority', '=', 1)
+        .orderBy('startedAt', 'desc')
+        .execute(),
+    ]);
+    const byFlow = new Map<string, typeof attempts>();
+    for (const row of attempts) {
+      const entries = byFlow.get(row.serviceId) ?? [];
+      entries.push(row);
+      byFlow.set(row.serviceId, entries);
+    }
+    const runtime = new Map<string, typeof observations>();
+    for (const row of observations) {
+      if (!row.serviceId) continue;
+      const entries = runtime.get(row.serviceId) ?? [];
+      entries.push(row);
+      runtime.set(row.serviceId, entries);
+    }
     const byDelivery = new Map<
       string,
       {
+        serverId: string;
         current: string | null;
         health: string | null;
         healthObservedAt: number | null;
@@ -102,8 +190,9 @@ export class PortalService {
         at: number | null;
       }[]
     >();
-    for (const { serviceId, current, latestAttempt } of heads) {
+    for (const { serviceId, serverId, current, latestAttempt } of heads) {
       const summary = {
+        serverId,
         current: current?.status ?? null,
         health: current?.healthStatus ?? null,
         healthObservedAt: current?.healthObservedAt ?? null,
@@ -118,10 +207,54 @@ export class PortalService {
       projects: projects.flatMap((project) => {
         const services = project.services.flatMap((service) => {
           const targets = byDelivery.get(service.id) ?? [];
-          const abnormal = targets.some(serviceDeliveryAbnormal);
+          const flowAttempts = (byFlow.get(service.id) ?? []).filter(
+            (r) =>
+              !targets.some(
+                (t) => t.serverId === r.serverId && (t.at ?? 0) >= (r.finishedAt ?? r.startedAt),
+              ),
+          );
+          const locations = (runtime.get(service.id) ?? []).map((row) => ({
+            ...row,
+            status: row.status ?? 'PENDING',
+            stale: row.checkedAt !== null && Number(row.checkedAt) < Date.now() - 120_000,
+          }));
+          const abnormal =
+            targets.some((t) =>
+              serviceDeliveryAbnormal(
+                flowAttempts.some((r) => r.serverId === t.serverId)
+                  ? { ...t, lastAttempt: 'SUCCESS' }
+                  : t,
+              ),
+            ) ||
+            flowAttempts.some((r) =>
+              serviceDeliveryAbnormal({ current: null, health: null, lastAttempt: r.status }),
+            ) ||
+            locations.some((l) => !['PENDING', 'RUNNING'].includes(l.status));
           return filters.abnormal === 'true' && !abnormal
             ? []
-            : [{ ...service, targets, abnormal }];
+            : [
+                {
+                  ...service,
+                  targets: targets.map(
+                    ({ current, health, healthObservedAt, lastAttempt, at }) => ({
+                      current,
+                      health,
+                      healthObservedAt,
+                      lastAttempt,
+                      at,
+                    }),
+                  ),
+                  locations,
+                  flowAttempts: flowAttempts.map(({ id, name, status, startedAt, finishedAt }) => ({
+                    id,
+                    name,
+                    status,
+                    startedAt,
+                    finishedAt,
+                  })),
+                  abnormal,
+                },
+              ];
         });
         return filters.abnormal === 'true' && !services.length ? [] : [{ ...project, services }];
       }),

@@ -356,12 +356,14 @@ export function graphCanvasNodeModel(
   return canvas.model ?? node?.model;
 }
 export interface GraphDocument {
+  firstReleaseAvailable?: boolean;
   revision: number;
   publishedVersion: number | null;
   draftReviewRequired?: boolean;
   draft: { flows: GraphFlow[]; canvas?: GraphCanvas };
 }
 export interface GraphRun {
+  batchId?: string | null;
   id: string;
   flowId: string;
   flowName: string;

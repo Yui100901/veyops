@@ -74,6 +74,7 @@ export type SimplifiedEnvironmentEntry =
   | ({ kind: 'VARIABLE' } & SimplifiedVariable);
 
 export interface SimplifiedStart {
+  workspaceRebuild?: boolean;
   sources?: SimplifiedSource[];
   execution?: SimplifiedExecution;
   release?: SimplifiedRelease;
@@ -244,16 +245,25 @@ export function producesWorkspace(node: GraphNode) {
 }
 
 export function simplifiedWorkspaceInput(flow: GraphFlow): GraphField | undefined {
+  const start = flow.nodes.find(({ type }) => type === 'START');
+  const end = flow.nodes.find(({ type }) => type === 'END');
+  const builds = new Set(
+    flow.nodes.filter((n) => effectiveNodeType(n) === 'BUILD').map((n) => n.id),
+  );
+  const buildEntry =
+    builds.size > 0 &&
+    (start?.start?.workspaceRebuild ||
+      flow.edges.some((edge) => edge.to === end?.id && builds.has(edge.from)));
   if (
     flow.model !== simplifiedModel ||
-    flow.nodes.some(
+    (flow.nodes.some(
       ({ start, finish }) => start?.artifacts !== undefined || finish?.artifacts !== undefined,
-    ) ||
+    ) &&
+      !buildEntry) ||
     flow.nodes.some((node) => isReleaseNode(node) || effectiveNodeType(node) === 'SOURCE_REVIEW') ||
     !flow.nodes.some((node) => ['BUILD', 'SHELL', 'CHECK'].includes(effectiveNodeType(node)))
   )
     return;
-  const start = flow.nodes.find(({ type }) => type === 'START');
   return {
     id: simplifiedWorkspaceArtifactField,
     name: '历史目录',
@@ -325,6 +335,8 @@ export interface SimplifiedPublicPlan {
     artifactDefinitionId: string;
     source: SimplifiedArtifactSource;
     artifactId?: string;
+    sourceRunId?: string;
+    sourceCommit?: string;
     kind: string;
     name: string;
   }[];

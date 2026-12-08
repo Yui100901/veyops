@@ -7,13 +7,22 @@ import {
   type MonitorActivity,
   type MonitorIssue,
 } from '../service-monitor/monitor-activity';
-import { serviceMonitorPath } from '../service-monitor/service-monitor-route';
+import { serviceMonitorPath, monitorEventPath } from '../service-monitor/service-monitor-route';
 import './monitor-activity.css';
 
-function LocationLink({ item }: { item: MonitorIssue }) {
+function LocationLink({ item }: { item: MonitorIssue & { id?: string } }) {
+  const eventId = item.id ?? item.latestEventId;
   return (
     <div className="activity-location">
-      <a className="text-link" href={'#' + serviceMonitorPath(item.monitorId, item.locationId)}>
+      <a
+        className="text-link"
+        href={
+          '#' +
+          (eventId
+            ? monitorEventPath({ ...item, id: eventId })
+            : serviceMonitorPath(item.monitorId, item.locationId))
+        }
+      >
         {item.monitorName}
       </a>
       <small>

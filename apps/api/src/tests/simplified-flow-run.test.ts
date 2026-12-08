@@ -307,6 +307,8 @@ test('SQLite FLOW_V2 pins the server and plans five named artifacts for command 
     failed.mock.restore();
 
     const started = await post(endpoint + '/run-targets', startBatch);
+    // Pre-upgrade manual fanout can be reconstructed on an exact replay, without dispatching again.
+    await db.deleteFrom('release_batches').where('id', '=', started.batchId).execute();
     assert.deepEqual(await post(endpoint + '/run-targets', startBatch), started);
     assert.deepEqual(
       (await queued()).map((row) => [row.execution_server_id, row.id]).sort(),
@@ -321,6 +323,84 @@ test('SQLite FLOW_V2 pins the server and plans five named artifacts for command 
       .expect(409);
 
     canvas.nodes[0]!.start!.execution = { serverIds: [a, b] };
+    const c = await flowTarget(api, false, '127.0.0.3');
+    const three = { version: runtimeVersion, inputs: { serverIds: [a, b, c] } };
+    const checked = await post(endpoint + '/preview-targets', three);
+    const group = await post(endpoint + '/run-targets', {
+      ...three,
+      expectedConfigurationHash: checked.configurationHash,
+      idempotencyKey: randomUUID(),
+    });
+    const batchPath = graph + '/batches/' + group.batchId;
+    const members = (await api.get(root + batchPath).expect(200)).body.data.members as {
+      id: string;
+      serverId: string;
+    }[];
+    assert.equal(members.length, 3);
+    const failedMember = members.find((m) => m.serverId === b)!;
+    for (const m of members)
+      await db
+        .updateTable('execution_flow_runs')
+        .set({ status: m === failedMember ? 'FAILED' : 'SUCCESS' })
+        .where('id', '=', m.id)
+        .execute();
+    await api
+      .post(
+        root +
+          batchPath +
+          '/members/' +
+          members.find((m) => m.serverId === a)!.id +
+          '/preview-retry',
+      )
+      .send({})
+      .expect(409);
+    const retryPath = batchPath + '/members/' + failedMember.id;
+    const retryPreview = await post(retryPath + '/preview-retry', {});
+    const retryRequest = { expectedConfigurationHash: retryPreview.configurationHash };
+    const next = await post(retryPath + '/retry', retryRequest);
+    assert.deepEqual(await post(retryPath + '/retry', retryRequest), next);
+    const savedGroup = (await api.get(root + batchPath).expect(200)).body.data.members as {
+      id: string;
+      previousId: string | null;
+      serverId: string;
+      attempt: number;
+    }[];
+    assert.deepEqual(
+      savedGroup.filter((m) => m.attempt > 1).map((m) => [m.serverId, m.previousId, m.id]),
+      [[b, failedMember.id, next.runId]],
+    );
+    await t.test(
+      'batch history exposes the archived workspace ID and producing run from the member snapshot',
+      async () => {
+        const archived = { artifactId: randomUUID(), runId: randomUUID(), sources: [] };
+        const row = await db
+          .selectFrom('execution_flow_runs')
+          .select('inputs_json')
+          .where('id', '=', next.runId)
+          .executeTakeFirstOrThrow();
+        const snapshot = JSON.parse(row.inputs_json);
+        snapshot.simplified.workspaceSource = archived;
+        await db
+          .updateTable('execution_flow_runs')
+          .set({ inputs_json: JSON.stringify(snapshot) })
+          .where('id', '=', next.runId)
+          .execute();
+        try {
+          const detail = (await api.get(root + batchPath).expect(200)).body.data;
+          const actual = detail.members.find((m: { id: string }) => m.id === next.runId);
+          assert.deepEqual(
+            actual.inputs.find((i: { id: string }) => i.id === archived.artifactId),
+            { id: archived.artifactId, name: '历史工作区', sourceRunId: archived.runId },
+          );
+        } finally {
+          await db
+            .updateTable('execution_flow_runs')
+            .set({ inputs_json: row.inputs_json })
+            .where('id', '=', next.runId)
+            .execute();
+        }
+      },
+    );
     const fixedDraft = await api
       .put(root + graph + '/draft')
       .send({

@@ -430,6 +430,7 @@ export class FlowWorkspaceService {
     fingerprint: string,
     context: TaskExecutionContext,
     stage: (archive: string) => Promise<RestoreArchive>,
+    stageOnTarget?: (archive: string, target: SshTarget) => Promise<RestoreArchive>,
   ) {
     const { placement, path, runId } = workspace;
     if (!/^[a-f0-9]{64}$/.test(fingerprint)) throw new ConflictException('历史目录确认信息无效');
@@ -456,6 +457,17 @@ export class FlowWorkspaceService {
       );
       if (probe.trim() === 'yes') return;
       if (probe.trim() !== 'no') throw new ConflictException('无法确认本次历史目录还原状态');
+      if (stageOnTarget) {
+        const target = placement.target;
+        return this.restoreRemote(
+          workspace,
+          target,
+          control,
+          fingerprint,
+          context.signal,
+          (archive) => stageOnTarget(archive, target),
+        );
+      }
     }
     const staging = await mkdtemp(join(await realpath(dataDirectory), '.flow-restore-'));
     try {
@@ -468,10 +480,15 @@ export class FlowWorkspaceService {
           workspace,
           placement.target,
           control,
-          archive,
           fingerprint,
-          receipt,
           context.signal,
+          async (remote) => {
+            await this.ssh.upload(placement.target, archive, remote, {
+              timeout: 300,
+              signal: context.signal,
+            });
+            return receipt;
+          },
         );
     } finally {
       await rm(staging, { recursive: true, force: true });
@@ -548,10 +565,9 @@ export class FlowWorkspaceService {
     workspace: FlowWorkspace,
     target: SshTarget,
     control: string,
-    archive: string,
     fingerprint: string,
-    receipt: RestoreArchive,
     signal: AbortSignal,
+    stage: (archive: string) => Promise<RestoreArchive>,
   ) {
     const staging = control + '/restore-' + randomUUID();
     const input = staging + '/workspace.tar.gz';
@@ -560,7 +576,7 @@ export class FlowWorkspaceService {
       signal,
     });
     try {
-      await this.ssh.upload(target, archive, input, { timeout: 300, signal });
+      const receipt = await stage(input);
       const command = [
         'set -euo pipefail',
         'umask 077',

@@ -293,6 +293,7 @@ export interface DeliveryStepNode {
   type: DeliveryStepType;
 }
 export interface Task {
+  batchId?: string | null;
   imageOperation?: {
     operation: 'PULL' | 'DELETE' | 'MIGRATE' | 'EXPORT' | 'IMPORT';
     archive?: import('./pages/images/image-types').ImageArchive;

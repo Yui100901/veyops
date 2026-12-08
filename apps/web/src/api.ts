@@ -184,7 +184,7 @@ export function refreshResourceLists(...paths: string[]) {
   window.dispatchEvent(new CustomEvent(refreshListsEvent, { detail: paths }));
 }
 
-export function useResource<T>(path: string | null, interval = 0) {
+export function useResource<T>(path: string | null, interval = 0, stopWhen?: (data: T) => boolean) {
   const [data, setData] = useState<T>();
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -217,17 +217,23 @@ export function useResource<T>(path: string | null, interval = 0) {
         void reload();
     };
     if (path) window.addEventListener(refreshListsEvent, refreshList);
-    const timer = interval
-      ? window.setInterval(() => {
-          if (!document.hidden) void reload();
-        }, interval)
-      : undefined;
     return () => {
       ++version.current;
-      window.clearInterval(timer);
       window.removeEventListener(refreshListsEvent, refreshList);
     };
-  }, [path, reload, interval]);
+  }, [path, reload]);
+  const stopped = data !== undefined && !!stopWhen?.(data);
+  useEffect(() => {
+    if (!path || !interval) return;
+    if (stopped) {
+      void reload();
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void reload();
+    }, interval);
+    return () => window.clearInterval(timer);
+  }, [path, reload, interval, stopped]);
   return { data, error, loading, reload, setData };
 }
 
@@ -403,4 +409,15 @@ export function formatTime(value?: number | null) {
 }
 export function activeTask(status: string) {
   return ['PENDING', 'RUNNING', 'CANCEL_REQUESTED'].includes(status);
+}
+export function terminalExecution(value: { status: string }) {
+  return [
+    'SUCCESS',
+    'FAILED',
+    'CANCELLED',
+    'PARTIAL_FAILED',
+    'TIMED_OUT',
+    'NEEDS_ATTENTION',
+    'SKIPPED',
+  ].includes(value.status);
 }

@@ -11,6 +11,7 @@ import type { Kysely, Selectable, Transaction } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
 import type { Database } from '../../core/database/schema';
 import {
+  ArtifactDefinitionsService,
   assertArtifactDefinitionService,
   requireArtifactDefinition,
 } from '../artifacts/artifact-definitions.service';
@@ -33,6 +34,7 @@ import {
 import { GraphCompileError, type GraphDiagnostic } from './graph-fields';
 import { expandGraphTemplate, type ExpandGraphTemplateDto } from './graph-flow-templates';
 import { GraphTriggersService } from './graph-triggers.service';
+import { applyFirstRelease, firstReleaseRoles, type FirstReleaseDto } from './graph-first-release';
 import {
   fixedFlowServerIds,
   type HistoricalSimplifiedExecution,
@@ -140,6 +142,7 @@ function graphResponse(row: Selectable<Database['execution_graphs']>) {
     projectId: row.project_id,
     revision: row.revision,
     publishedVersion: row.published_version,
+    ...(!row.published_version && firstReleaseRoles(definition) && { firstReleaseAvailable: true }),
     draft: withDraftCanvas(definition),
     ...(review && { draftReviewRequired: true }),
   };
@@ -151,6 +154,7 @@ export class ExecutionGraphsService {
     private readonly database: DatabaseService,
     private readonly audit: AuditService,
     private readonly triggers: GraphTriggersService,
+    private readonly artifactDefinitions: ArtifactDefinitionsService,
   ) {}
 
   private async graph(projectId: string, db = this.database.db) {
@@ -426,6 +430,80 @@ export class ExecutionGraphsService {
         tx,
       );
       return { ...graphResponse(row), ...layoutUpdate };
+    });
+  }
+
+  async firstRelease(projectId: string, input: FirstReleaseDto, userId: string) {
+    return this.database.db.transaction().execute(async (tx) => {
+      const graph = await this.lockDraft(tx, projectId, input.expectedRevision);
+      const { definition } = readStoredDraft(graph.draft_json);
+      const roles = firstReleaseRoles(definition);
+      if (graph.published_version || !roles)
+        throw new ConflictException('当前草稿已经配置，请在各节点继续编辑');
+      if (input.ref && !input.repositoryId) throw new BadRequestException('请先选择 Git 仓库');
+      if (
+        input.repositoryId &&
+        !(await tx
+          .selectFrom('repositories')
+          .select('id')
+          .where('project_id', '=', projectId)
+          .where('id', '=', input.repositoryId)
+          .executeTakeFirst())
+      )
+        throw new BadRequestException('项目仓库不存在');
+      if (
+        input.serviceId &&
+        !(await tx
+          .selectFrom('services')
+          .select('id')
+          .where('project_id', '=', projectId)
+          .where('id', '=', input.serviceId)
+          .where('archived_at', 'is', null)
+          .executeTakeFirst())
+      )
+        throw new BadRequestException('项目服务不存在');
+      if (input.wholeWorkspace && input.artifactDefinitionId)
+        throw new BadRequestException('请选择已有主产物或创建整工作区产物');
+      let artifact: { id: string; kind: string } | undefined;
+      if (input.artifactDefinitionId) {
+        artifact = input.serviceId
+          ? await assertArtifactDefinitionService(
+              tx,
+              projectId,
+              input.artifactDefinitionId,
+              input.serviceId,
+            )
+          : await requireArtifactDefinition(tx, projectId, input.artifactDefinitionId);
+      } else if (input.wholeWorkspace) {
+        const existing = await tx
+          .selectFrom('project_artifact_definitions')
+          .select('slug')
+          .where('project_id', '=', projectId)
+          .execute();
+        const used = new Set(existing.map((r) => r.slug));
+        let slug = 'workspace';
+        for (let suffix = 2; used.has(slug); suffix++) slug = 'workspace-' + suffix;
+        artifact = await this.artifactDefinitions.create(
+          projectId,
+          { name: '整个工作区', slug, kind: 'DIRECTORY', relativePath: '.' },
+          userId,
+          tx,
+        );
+      }
+      if (input.dockerfilePath && artifact?.kind !== 'DOCKER_IMAGE')
+        throw new BadRequestException('Dockerfile 构建需要 Docker 镜像产物');
+      const canvas = applyFirstRelease(writableCanvas(definition), roles, input, artifact);
+      const draft = compileCanvas(canvas, false);
+      const row = await this.updateDraft(tx, graph, JSON.stringify(draft));
+      await this.audit.record(
+        userId,
+        'execution_graph.first_release',
+        'execution_graph',
+        graph.id,
+        { projectId, revision: row.revision },
+        tx,
+      );
+      return graphResponse(row);
     });
   }
 

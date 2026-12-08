@@ -49,11 +49,13 @@ async function copyUrl(url: string) {
   }
 }
 
-function AccessLinkList({ links }: { links: AccessLink[] }) {
+function AccessLinkList({ links, compact }: { links: AccessLink[]; compact: boolean }) {
+  const [showUrls, setShowUrls] = useState(false);
   const [feedback, setFeedback] = useState('');
 
   async function copyAddress(link: AccessLink) {
     const copied = await copyUrl(link.url);
+    if (!copied) setShowUrls(true);
     setFeedback(copied ? `已复制「${link.name}」的地址` : '复制失败，可手动选择完整地址并复制。');
   }
 
@@ -81,10 +83,20 @@ function AccessLinkList({ links }: { links: AccessLink[] }) {
               <Copy size={15} aria-hidden="true" />
               复制
             </button>
-            <code className="project-access-url">{link.url}</code>
+            {(!compact || showUrls) && <code className="project-access-url">{link.url}</code>}
           </li>
         ))}
       </ul>
+      {compact && (
+        <button
+          type="button"
+          className="text-link"
+          aria-expanded={showUrls}
+          onClick={() => setShowUrls((v) => !v)}
+        >
+          {showUrls ? '收起地址' : '显示地址'}
+        </button>
+      )}
       {feedback && (
         <p className="project-access-feedback" role="status">
           {feedback}
@@ -120,7 +132,7 @@ export function ProjectAccessLinks({
       {!links.length ? (
         <div className="project-access-empty">暂无访问地址</div>
       ) : (
-        <AccessLinkList links={links} />
+        <AccessLinkList links={links} compact={density === 'compact'} />
       )}
     </div>
   );

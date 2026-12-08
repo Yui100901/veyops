@@ -4,6 +4,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { Test } from '@nestjs/testing';
@@ -25,6 +27,7 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
     WORKER_ENABLED: 'false',
   });
   const { AppModule } = await import('../app.module.js');
+  const { workspaceRoot } = await import('../core/config.js');
   const { configureApp } = await import('../bootstrap.js');
   const { DatabaseService } = await import('../core/database/database.service.js');
   const { GraphRunnerService } =
@@ -39,6 +42,8 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
   ).createNestApplication<NestExpressApplication>({ logger: false });
   try {
     configureApp(app);
+    if (process.env.VEYOPS_ARTIFACT_BROWSER)
+      app.useStaticAssets(join(workspaceRoot, 'apps/web/dist'));
     await app.init();
     const api = request.agent(app.getHttpServer());
     const root = '/api/v1';
@@ -396,6 +401,117 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
         .send(replayRequest)
         .expect(201)
     ).body.data;
+    assert.equal(firstPreview.simplified.artifactInputs[0].sourceRunId, original.graph_run_id);
+    // 201 versions of a single definition, newest first, with the original still selectable.
+    const newer = Array.from({ length: 200 }, (_, i) => ({
+      ...original,
+      id: randomUUID(),
+      logical_artifact_id: null,
+      physical_key: null,
+      created_at: original.created_at + i + 1,
+      storage_key: original.storage_key + '-page-' + i,
+    }));
+    const choices = root + '/artifacts/choices';
+    const scope = {
+      projectId,
+      artifactDefinitionId: selectedArtifact.id,
+      graphRunId: original.graph_run_id!,
+      purpose: 'NAMED',
+    };
+    async function browserCheck(
+      mode: 'version' | 'build' | 'complete' | 'partial',
+      overrides: Record<string, unknown> = {},
+    ) {
+      if (!process.env.VEYOPS_ARTIFACT_BROWSER) return;
+      if (!app.getHttpServer().listening) await app.listen(0, '127.0.0.1');
+      await promisify(execFile)(
+        process.execPath,
+        [join(workspaceRoot, 'tools/acceptance/artifact-picker-browser.cjs')],
+        {
+          env: {
+            ...process.env,
+            VEYOPS_PICKER_FIXTURE: JSON.stringify({
+              origin: await app.getUrl(),
+              password,
+              projectId,
+              version: String(replay),
+              field: parameterId,
+              instanceId: versionId,
+              runId: original.graph_run_id,
+              mode,
+              ...overrides,
+            }),
+          },
+          timeout: 90000,
+        },
+      );
+    }
+    for (let i = 0; i < newer.length; i += 20)
+      await db
+        .insertInto('artifacts')
+        .values(newer.slice(i, i + 20))
+        .execute();
+    try {
+      const page = async (extra: Record<string, unknown>) =>
+        (
+          await api
+            .get(choices)
+            .query({ ...scope, ...extra })
+            .expect(200)
+        ).body.data;
+      const first = await page({ limit: 200 });
+      assert.equal(first.items.length, 200);
+      const second = await page({ limit: 200, cursor: first.nextCursor });
+      assert.deepEqual(
+        second.items.map((r: { id: string }) => r.id),
+        [versionId],
+      );
+      assert.equal(second.nextCursor, null);
+      assert.equal((await page({ q: versionId })).items[0].id, versionId);
+      await browserCheck('version');
+      assert.equal(
+        (
+          await api
+            .get(root + '/artifacts')
+            .query({ projectId, recordId: versionId })
+            .expect(200)
+        ).body.data[0].id,
+        versionId,
+      );
+      const grouped = (
+        await api
+          .get(root + '/artifacts/builds')
+          .query({ projectId, definitions: selectedArtifact.id, q: original.graph_run_id })
+          .expect(200)
+      ).body.data;
+      assert.deepEqual(
+        grouped.items.map((b: { id: string }) => b.id),
+        [original.graph_run_id],
+      );
+      await db
+        .updateTable('artifacts')
+        .set({ verification_status: 'MISSING' })
+        .where(
+          'id',
+          'in',
+          newer.map((r) => r.id),
+        )
+        .execute();
+      assert.deepEqual(
+        (await page({ limit: 1 })).items.map((r: { id: string }) => r.id),
+        [versionId],
+      );
+      await browserCheck('build');
+    } finally {
+      await db
+        .deleteFrom('artifacts')
+        .where(
+          'id',
+          'in',
+          newer.map((r) => r.id),
+        )
+        .execute();
+    }
     const runCount = () =>
       db
         .selectFrom('execution_flow_runs')
@@ -404,6 +520,15 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
         .then((rows) => rows.length);
     const before = await runCount();
     missing.add(origin.path);
+    const selectionCheck = async (target: string) =>
+      (
+        await api
+          .post(root + '/artifacts/' + versionId + '/check-selection')
+          .send({ projectId, serverIds: [target] })
+          .expect(201)
+      ).body.data;
+    assert.equal((await selectionCheck(serverId)).status, 'MISSING');
+    assert.match((await selectionCheck(randomUUID())).reason, /执行目标不可用/);
     const unavailable = await api.post(flow + '/preview').send(replayRequest);
     assert.equal(unavailable.status, 409);
     assert.match(JSON.stringify(unavailable.body), /测试实物已删除/);
@@ -468,6 +593,90 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
       .where('id', '=', copyId)
       .execute();
     assert.equal((await api.post(flow + '/preview').send(replayRequest)).status, 409);
+
+    const groupDefinitions: string[] = [];
+    const versionsByRun = [new Map<string, string>(), new Map<string, string>()];
+    for (const [i, slug] of ['compose-file', 'browser-frontend', 'browser-backend'].entries()) {
+      const kind = i === 0 ? 'FILE' : 'DOCKER_IMAGE';
+      const definition = (
+        await api
+          .post(root + '/projects/' + projectId + '/artifact-definitions')
+          .send({ name: slug, slug, kind, ...(!i && { relativePath: 'compose.yaml' }) })
+          .expect(201)
+      ).body.data;
+      groupDefinitions.push(definition.id);
+      for (const [which, run] of [original.graph_run_id!, restored.id].entries()) {
+        if (which === 1 && i === 2) continue;
+        const id = randomUUID();
+        const imageId = 'sha256:' + (which ? 'b' : 'a').repeat(64);
+        const imageReference = slug + ':latest';
+        const physical = i
+          ? {
+              kind,
+              location: 'DOCKER_ENGINE',
+              serverId,
+              imageId,
+              imageReference,
+              platform: 'linux/amd64',
+            }
+          : { ...origin, path: '/fixture/compose.yaml', kind, fileName: 'compose.yaml' };
+        await db
+          .insertInto('artifacts')
+          .values({
+            ...original,
+            id,
+            logical_artifact_id: null,
+            physical_key: null,
+            artifact_definition_id: definition.id,
+            artifact_kind: kind,
+            artifact_type: kind,
+            graph_run_id: run,
+            graph_node_run_id: null,
+            physical_json: JSON.stringify(physical),
+            storage_type: i ? 'REMOTE_IMAGE' : 'REMOTE_FILE',
+            storage_key: i ? imageReference : '/fixture/compose.yaml',
+            image_digest: i ? imageId : null,
+            verification_status: 'AVAILABLE',
+            created_at: original.created_at + which + 1,
+          })
+          .execute();
+        versionsByRun[which]!.set(definition.id, id);
+      }
+    }
+    const groupVersion = await publishPolicy(
+      'ALWAYS_CLEAN',
+      [],
+      groupDefinitions.map((artifactDefinitionId) => ({
+        artifactDefinitionId,
+        source: 'RUN_PARAMETER',
+      })),
+    );
+    for (const [i, run] of [original.graph_run_id!, restored.id].entries()) {
+      const data = (
+        await api
+          .get(root + '/artifacts/builds/' + run + '/versions')
+          .query({ projectId, serviceId, definitions: groupDefinitions.join(',') })
+          .expect(200)
+      ).body.data;
+      assert.deepEqual(
+        data,
+        groupDefinitions.map((definitionId) =>
+          versionsByRun[i]!.has(definitionId)
+            ? { definitionId, instanceId: versionsByRun[i]!.get(definitionId) }
+            : { definitionId, reason: 'MISSING' },
+        ),
+      );
+      const selectedIds = groupDefinitions.map(
+        (def) => versionsByRun[i]!.get(def) ?? versionsByRun[0]!.get(def)!,
+      );
+      await browserCheck(i ? 'partial' : 'complete', {
+        version: String(groupVersion),
+        field: 'artifact:' + groupDefinitions[0],
+        runId: run,
+        completeRun: original.graph_run_id,
+        selectedIds,
+      });
+    }
 
     const { revision, draft: current } = (await api.get(graphPath).expect(200)).body.data;
     current.canvas.nodes[0].start.release.serviceId = foreignServiceId;

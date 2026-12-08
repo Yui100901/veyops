@@ -155,6 +155,7 @@ export interface TriggerFlow {
 function requiredArtifacts(
   start: GraphNode | undefined,
   path: GraphNode[],
+  workspace?: GraphField,
 ): NonNullable<TriggerFlow['requiredArtifacts']> {
   const bindings = new Map(
     start?.start?.artifacts?.map((artifact) => [
@@ -166,6 +167,8 @@ function requiredArtifacts(
     field,
     artifactDefinitionId: bindings.get(field.id),
   }));
+  if (workspace && !workspace.required && start?.start?.artifacts !== undefined)
+    modern.push({ field: workspace, artifactDefinitionId: undefined });
   const release = start?.start?.release;
   if (release?.artifactSource !== 'RUN_PARAMETER') return modern;
   const deliveryMethod = path.find(isReleaseNode)?.deploy?.method;
@@ -201,8 +204,9 @@ export function triggerChoice(rule: TriggerConfig): TriggerChoice {
 export function triggerFlows(definition: GraphDocument['draft']): TriggerFlow[] {
   const { canvas } = definition;
   if (!canvas)
-    return definition.flows.map(({ id, name, model, nodes }) => {
+    return definition.flows.map(({ id, name, model, nodes, edges }) => {
       const start = nodes.find(({ type }) => type === 'START');
+      const workspace = simplifiedWorkspaceInput({ id, name, model, nodes, edges });
       return {
         id,
         name,
@@ -212,9 +216,8 @@ export function triggerFlows(definition: GraphDocument['draft']): TriggerFlow[] 
           sources: start?.start?.sources ?? [],
           useUpstreamArtifact: usesUpstreamArtifact(start),
           fixedExecutionServerCount: simplifiedTarget(start?.start)?.serverIds.length ?? 0,
-          requiredArtifacts: requiredArtifacts(start, nodes),
-          requiresHistoryDirectory: simplifiedWorkspaceInput({ id, name, model, nodes, edges: [] })
-            ?.required,
+          requiredArtifacts: requiredArtifacts(start, nodes, workspace),
+          requiresHistoryDirectory: workspace?.required,
         }),
       };
     });
@@ -226,6 +229,13 @@ export function triggerFlows(definition: GraphDocument['draft']): TriggerFlow[] 
     const path = pathHighlight(canvas, start.id)?.nodes;
     const flowNodes = path ? canvas.nodes.filter(({ id }) => path.has(id)) : [];
     const model = graphCanvasNodeModel(canvas, start);
+    const workspace = simplifiedWorkspaceInput({
+      id: start.id,
+      name: start.name,
+      model,
+      nodes: flowNodes,
+      edges: canvas.edges,
+    });
     return [
       {
         id: start.id,
@@ -236,14 +246,8 @@ export function triggerFlows(definition: GraphDocument['draft']): TriggerFlow[] 
           sources: start.start?.sources ?? [],
           useUpstreamArtifact: usesUpstreamArtifact(start),
           fixedExecutionServerCount: simplifiedTarget(start.start)?.serverIds.length ?? 0,
-          requiredArtifacts: requiredArtifacts(start, flowNodes),
-          requiresHistoryDirectory: simplifiedWorkspaceInput({
-            id: start.id,
-            name: start.name,
-            model,
-            nodes: flowNodes,
-            edges: [],
-          })?.required,
+          requiredArtifacts: requiredArtifacts(start, flowNodes, workspace),
+          requiresHistoryDirectory: workspace?.required,
         }),
       },
     ];

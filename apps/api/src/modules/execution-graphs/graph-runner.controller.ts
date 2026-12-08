@@ -60,6 +60,9 @@ export class GraphRunDefaultsDto {
   @IsInt() @Min(1) version!: number;
   @Matches(/^[a-zA-Z0-9_-]{1,120}$/) idempotencyKey!: string;
 }
+class BatchRetryDto {
+  @Matches(/^[a-f0-9]{64}$/) expectedConfigurationHash!: string;
+}
 
 export class GraphApprovalDecisionDto {
   @IsIn(['APPROVE', 'REJECT']) decision!: 'APPROVE' | 'REJECT';
@@ -132,6 +135,40 @@ export class GraphRunnerController {
     @Query('before', new ParseUUIDPipe({ optional: true })) before?: string,
   ) {
     return this.runner.list(projectId, before);
+  }
+  @Get('batches/:batch')
+  batch(
+    @Param('id', ParseUUIDPipe) projectId: string,
+    @Param('batch', ParseUUIDPipe) batch: string,
+  ) {
+    return this.runner.releaseBatch(projectId, batch);
+  }
+  @Post('batches/:batch/members/:run/preview-retry')
+  @Roles('ADMIN', 'OPERATOR')
+  previewRetry(
+    @Param('id', ParseUUIDPipe) projectId: string,
+    @Param('batch', ParseUUIDPipe) batch: string,
+    @Param('run', ParseUUIDPipe) run: string,
+    @Req() req: AuthRequest,
+  ) {
+    return this.runner.retryBatchMember(projectId, batch, run, req.user.id);
+  }
+  @Post('batches/:batch/members/:run/retry')
+  @Roles('ADMIN', 'OPERATOR')
+  retry(
+    @Param('id', ParseUUIDPipe) projectId: string,
+    @Param('batch', ParseUUIDPipe) batch: string,
+    @Param('run', ParseUUIDPipe) run: string,
+    @Body() dto: BatchRetryDto,
+    @Req() req: AuthRequest,
+  ) {
+    return this.runner.retryBatchMember(
+      projectId,
+      batch,
+      run,
+      req.user.id,
+      dto.expectedConfigurationHash,
+    );
   }
 
   @Get('runs/:runId')

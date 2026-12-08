@@ -4,11 +4,14 @@ import { serviceLogsMigration } from './service-log-migration';
 import { serviceMonitorsMigration } from './service-monitors-migration';
 import { serviceMonitorStateMigration } from './service-monitor-state-migration';
 import { serviceDiscoveryMigration } from './service-discovery-migration';
+import { monitorEventContextMigration } from './monitor-event-context-migration';
 import { serviceRuntimeMigration } from './service-runtime-migration';
 import { executionGraphTriggersMigration } from './execution-graph-triggers-migration';
 import { executionGraphSourceTriggersMigration } from './execution-graph-source-triggers-migration';
 import { recordedDeploymentLocation } from '../../modules/deployments/deployment-scope';
 import type { Database } from './schema';
+import { runtimeOperationMigration } from './runtime-operation-migration';
+import { releaseBatchMigration } from './release-batch-migration';
 import {
   sql,
   type Kysely,
@@ -2665,6 +2668,9 @@ export const migrationProvider: MigrationProvider = {
         },
       } satisfies Migration,
       '065_service_runtime_discovery': serviceDiscoveryMigration,
+      '066_runtime_operations': runtimeOperationMigration,
+      '067_release_batches': releaseBatchMigration,
+      '068_alarm_handling': monitorEventContextMigration,
     };
   },
 };
