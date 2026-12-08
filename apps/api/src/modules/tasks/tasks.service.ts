@@ -463,9 +463,15 @@ export class TasksService {
       : [];
     const byId = new Map(details.map((task) => [task.id, taskDto(task)]));
     const items = page
-      .map(({ kind, ...row }) =>
+      .map(({ kind, batchId, ...row }) =>
         kind === 1
-          ? { ...row, type: 'EXECUTION_FLOW' as const, flowRunId: row.id, result: null }
+          ? {
+              ...row,
+              type: 'EXECUTION_FLOW' as const,
+              flowRunId: row.id,
+              result: null,
+              ...(batchId && { batchId }),
+            }
           : byId.get(row.id),
       )
       .filter((item) => item !== undefined);

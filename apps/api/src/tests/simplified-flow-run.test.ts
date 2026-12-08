@@ -369,6 +369,14 @@ test('SQLite FLOW_V2 pins the server and plans five named artifacts for command 
       savedGroup.filter((m) => m.attempt > 1).map((m) => [m.serverId, m.previousId, m.id]),
       [[b, failedMember.id, next.runId]],
     );
+    const center = (await api.get(root + '/tasks/center?limit=100').expect(200)).body.data.items;
+    assert.deepEqual(
+      center
+        .filter((entry: { batchId?: string }) => entry.batchId === group.batchId)
+        .map((entry: { id: string }) => entry.id)
+        .sort(),
+      savedGroup.map((member) => member.id).sort(),
+    );
     await t.test(
       'batch history exposes the archived workspace ID and producing run from the member snapshot',
       async () => {
