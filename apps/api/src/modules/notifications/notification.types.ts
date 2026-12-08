@@ -16,7 +16,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 
-export const notificationStages = ['BUILD', 'DEPLOY', 'ROLLBACK'] as const;
+export const notificationStages = ['BUILD', 'DEPLOY', 'ROLLBACK', 'SERVICE_PROTECTION'] as const;
 export const notificationLevels = ['NORMAL', 'WARNING', 'FAILURE'] as const;
 const smtpSecurity = ['TLS', 'STARTTLS', 'NONE'] as const;
 
@@ -32,6 +32,7 @@ export interface NotificationSummary {
   failed: number;
   skipped: number;
   needsAttention: number;
+  protectionAction?: 'BACKUP' | 'VERIFY' | 'CLEANUP';
   deploymentSkipped: boolean;
   releases: string[];
 }

@@ -183,6 +183,7 @@ async function verifyNotifications(databaseUrl?: string) {
 
     const record = async (
       input: {
+        protection?: 'BACKUP' | 'VERIFY' | 'CLEANUP';
         mode?: string;
         status?: string;
         targets?: string[];
@@ -195,7 +196,7 @@ async function verifyNotifications(databaseUrl?: string) {
       const now = Date.now();
       const task = {
         id,
-        task_type: 'PIPELINE',
+        task_type: input.protection ? 'SERVICE_PROTECTION' : 'PIPELINE',
         status: input.status ?? 'SUCCESS',
         name: 'Sensitive runner detail',
         error_summary: 'secret fixture text',
@@ -206,14 +207,24 @@ async function verifyNotifications(databaseUrl?: string) {
         updated_at: now,
         finished_at: now,
         created_by: user.id,
-        payload_json: JSON.stringify({
-          pipeline: {
-            mode: input.mode ?? 'BUILD_ONLY',
-            triggerType: input.automated ? 'WEBHOOK' : 'MANUAL',
-            rollbackOfDeploymentId: input.rollback ? randomUUID() : undefined,
-            deployAfterBuild: input.deployAfterBuild,
-          },
-        }),
+        payload_json: JSON.stringify(
+          input.protection
+            ? {
+                serviceProtection: {
+                  action: input.protection,
+                  trigger: input.automated ? 'SCHEDULED' : 'MANUAL',
+                  copyId: null,
+                },
+              }
+            : {
+                pipeline: {
+                  mode: input.mode ?? 'BUILD_ONLY',
+                  triggerType: input.automated ? 'WEBHOOK' : 'MANUAL',
+                  rollbackOfDeploymentId: input.rollback ? randomUUID() : undefined,
+                  deployAfterBuild: input.deployAfterBuild,
+                },
+              },
+        ),
       };
       await db.transaction().execute(async (tx) => {
         await tx.insertInto('tasks').values(task).execute();
@@ -362,6 +373,30 @@ async function verifyNotifications(databaseUrl?: string) {
     assert.equal(recovered.body.data.items[0].taskId, taskId);
     assert.equal(recovered.body.data.items[0].status, 'NEEDS_ATTENTION');
     assert.equal(recovered.body.data.items[0].summary.needsAttention, 1);
+
+    await notifications.saveSubscriptions(otherUserId, [
+      { projectId: project.id, stage: 'SERVICE_PROTECTION' },
+    ]);
+    const backupTask = await record({ automated: true, protection: 'BACKUP' });
+    const manualVerify = await record({ protection: 'VERIFY', status: 'FAILED' });
+    const ownerNotices = (await get('/notifications').expect(200)).body.data.items;
+    const verification = ownerNotices.find(
+      (entry: { taskId: string }) => entry.taskId === manualVerify,
+    );
+    assert.equal(verification.stage, 'SERVICE_PROTECTION');
+    assert.equal(verification.summary.protectionAction, 'VERIFY');
+    assert.equal(verification.level, 'FAILURE');
+    assert.ok(!ownerNotices.some((entry: { taskId: string }) => entry.taskId === backupTask));
+    const beforeUnsubscribing = (await notifications.list(otherUserId, {})).items;
+    assert.equal(beforeUnsubscribing.filter((entry) => entry.taskId === backupTask).length, 1);
+    assert.ok(!beforeUnsubscribing.some((entry) => entry.taskId === manualVerify));
+    await notifications.saveSubscriptions(otherUserId, []);
+    await mail.tick();
+    assert.equal(
+      (await notifications.list(otherUserId, {})).items.find((entry) => entry.taskId === backupTask)
+        ?.mailStatus,
+      'SKIPPED',
+    );
 
     const changed = await put('/notifications/preferences', {
       ...prefs,

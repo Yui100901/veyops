@@ -98,6 +98,11 @@ export class NotificationsService implements OnApplicationBootstrap {
       .where('task_id', '=', taskId)
       .execute();
     const statuses = targets.map((row) => row.status);
+    if (payload.serviceProtection) {
+      const summary = summarize(statuses.length ? statuses : [status], false);
+      summary.protectionAction = payload.serviceProtection.action;
+      return [{ stage: 'SERVICE_PROTECTION', status, summary }];
+    }
     if (payload.pipeline?.mode === 'BUILD_ONLY') {
       return [
         {
@@ -145,7 +150,7 @@ export class NotificationsService implements OnApplicationBootstrap {
       .selectFrom('tasks')
       .innerJoin('projects', 'projects.id', 'tasks.project_id')
       .where('tasks.id', '=', taskId)
-      .where('tasks.task_type', '=', 'PIPELINE')
+      .where('tasks.task_type', 'in', ['PIPELINE', 'SERVICE_PROTECTION'])
       .where('tasks.status', 'in', resultStatuses)
       .where('projects.deleted_at', 'is', null)
       .select([
@@ -160,8 +165,10 @@ export class NotificationsService implements OnApplicationBootstrap {
       .executeTakeFirst();
     if (!task?.project_id) return;
     const payload = JSON.parse(task.payload_json) as TaskPayload;
-    if (!payload.pipeline) return;
-    const automated = isAutomaticTrigger(payload.pipeline.triggerType);
+    if (!payload.pipeline && !payload.serviceProtection) return;
+    const automated = isAutomaticTrigger(
+      payload.serviceProtection?.trigger ?? payload.pipeline?.triggerType,
+    );
     const result = JSON.parse(task.result_json ?? '{}') as { deploymentTaskId?: string };
     for (const event of await this.stageEvents(tx, taskId, task.status, payload, result)) {
       const level = severity(event.stage, event.status);

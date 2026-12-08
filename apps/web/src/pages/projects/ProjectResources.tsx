@@ -10,6 +10,7 @@ import { ProjectEnvironment } from './environments/ProjectEnvironment';
 import { ProjectEnvironmentSets } from './environments/ProjectEnvironmentSets';
 import { ProjectAccessLinks } from './ProjectAccessLinks';
 import { ProjectRepositoryEditor } from './repositories/ProjectRepositoryEditor';
+import { ServiceDataProtection } from './protection/ServiceDataProtection';
 import { ProjectServiceEditor } from './ProjectServiceEditor';
 import { serviceMonitorLogPath } from '../service-monitor/service-monitor-route';
 import { ProjectServiceCard } from './ProjectServiceCard';
@@ -444,19 +445,31 @@ function ServiceDetails({
       serviceId,
       panel: subpanel,
     });
-  const graph = useResource<GraphDocument>(`/projects/${id}/execution-graph`);
+  const protecting = panel === 'data-protection';
+  const graph = useResource<GraphDocument>(protecting ? null : `/projects/${id}/execution-graph`);
   const version = graph.data?.publishedVersion;
   const published = useResource<{ version: number; definition: GraphDocument['draft'] }>(
-    version ? `/projects/${id}/execution-graph/versions/${version}` : null,
+    !protecting && version ? `/projects/${id}/execution-graph/versions/${version}` : null,
   );
   const activePublished = published.data?.version === version ? published.data : undefined;
   const repos = useResource<{ repositoryId: string; repoPath: string; isPrimary: boolean }[]>(
-    `/services/${serviceId}/repositories`,
+    protecting ? null : `/services/${serviceId}/repositories`,
   );
   const recentRuns = useResource<GraphRun[]>(
-    `/projects/${id}/services/${serviceId}/recent-graph-runs`,
+    protecting ? null : `/projects/${id}/services/${serviceId}/recent-graph-runs`,
   );
   const graphError = graph.error || published.error;
+  if (protecting)
+    return (
+      <ServiceDataProtection
+        key={serviceId}
+        projectId={id}
+        service={service}
+        user={user}
+        archived={project.archived}
+        returnHref={'#' + path()}
+      />
+    );
   return (
     <>
       <Section
@@ -464,6 +477,9 @@ function ServiceDetails({
         subtitle={service.description || service.slug}
         action={
           <div className="workbench-actions">
+            <a className="button secondary small" href={'#' + path('data-protection')}>
+              数据保护
+            </a>
             <a className="button secondary small" href={'#' + serviceMonitorLogPath(serviceId)}>
               <ScrollText size={15} /> 查看日志
             </a>

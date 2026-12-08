@@ -1,3 +1,4 @@
+import { ServiceProtectionModule } from './modules/service-protection/service-protection.module';
 import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { DatabaseModule } from './core/database/database.service';
@@ -62,6 +63,7 @@ import { ServiceMonitorObservationsModule } from './modules/service-logs/service
     InitialConfigurationModule,
     SystemModule,
     BackupModule,
+    ServiceProtectionModule,
     ArtifactRetentionModule,
     OperationSchedulesModule,
     NotificationsModule,

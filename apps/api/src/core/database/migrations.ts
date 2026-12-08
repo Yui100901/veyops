@@ -12,6 +12,7 @@ import { executionGraphSourceTriggersMigration } from './execution-graph-source-
 import { recordedDeploymentLocation } from '../../modules/deployments/deployment-scope';
 import type { Database } from './schema';
 import { runtimeOperationMigration } from './runtime-operation-migration';
+import { serviceProtectionMigration } from './service-protection-migration';
 import { releaseBatchMigration } from './release-batch-migration';
 import {
   sql,
@@ -2673,6 +2674,7 @@ export const migrationProvider: MigrationProvider = {
       '067_release_batches': releaseBatchMigration,
       '068_alarm_handling': monitorEventContextMigration,
       '069_monitor_maintenance': monitorMaintenanceMigration,
+      '078_service_postgres_protection': serviceProtectionMigration,
     };
   },
 };
