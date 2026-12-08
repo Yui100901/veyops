@@ -255,11 +255,13 @@ export function ServerMonitoring({
   canEdit,
   onChange,
   summary,
+  onOpenCapacity,
 }: {
   id: string;
   canEdit: boolean;
   onChange: () => void;
   summary?: MonitorRow;
+  onOpenCapacity: (mount: string) => void;
 }) {
   const [hours, setHours] = useState(1);
   const [metric, setMetric] = useState<MetricKey>('cpu');
@@ -409,6 +411,9 @@ export function ServerMonitoring({
                     ? `使用率 ${metricText(selectedDisk.usedPercent, 'disk')} · 可用 ${bytes(selectedDisk.availableBytes)} / 总量 ${bytes(selectedDisk.totalBytes)}`
                     : '最近采样中无此挂载点'}
                 </span>
+                <button className="text-button" type="button" onClick={() => onOpenCapacity(mount)}>
+                  查看挂载点容量
+                </button>
               </div>
             )}
             {interfaces.size > 0 && (

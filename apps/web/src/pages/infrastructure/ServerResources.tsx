@@ -26,6 +26,7 @@ import type {
 import { workspaceOrigin, type EntryOrigin } from '../../workspace-navigation';
 import { ServerPicker } from '../operations/BatchTargets';
 import { serverServiceManagementPath } from '../service-monitor/service-monitor-route';
+import { MountCapacity } from './MountCapacity';
 import { ServerMonitoring } from './ServerMonitoring';
 import type { MonitorRow } from './monitoring-data';
 import { graphWorkbenchPath } from '../execution-graph/graph-workbench-context';
@@ -488,7 +489,10 @@ export function ServerGroupOverview({
 export function ServerOverview({
   server,
   onClose,
-  initialMetrics,
+  panel,
+  mount,
+  onPanelChange,
+  canManageCapacity,
   monitorRow,
   canEdit,
   onMonitorChange,
@@ -496,7 +500,10 @@ export function ServerOverview({
 }: {
   server: ServerDetail;
   onClose: () => void;
-  initialMetrics: boolean;
+  panel?: 'metrics' | 'capacity';
+  mount?: string;
+  onPanelChange: (panel?: 'metrics' | 'capacity', mount?: string) => void;
+  canManageCapacity: boolean;
   monitorRow?: MonitorRow;
   canEdit: boolean;
   onMonitorChange: () => void;
@@ -504,7 +511,6 @@ export function ServerOverview({
 }) {
   const entry = server;
   const origin = workspaceOrigin('servers', new URLSearchParams({ serverId: entry.id }).toString());
-  const [metrics, setMetrics] = useState(initialMetrics);
   const [authorizationBusy, setAuthorizationBusy] = useState(false);
   const [authorizationError, setAuthorizationError] = useState('');
   async function changeAuthorization() {
@@ -531,11 +537,22 @@ export function ServerOverview({
     >
       <div className="form-body">
         <nav className="resource-section-switcher" aria-label="服务器详情">
-          <button type="button" aria-pressed={!metrics} onClick={() => setMetrics(false)}>
+          <button type="button" aria-pressed={!panel} onClick={() => onPanelChange()}>
             概览
           </button>
-          <button type="button" aria-pressed={metrics} onClick={() => setMetrics(true)}>
+          <button
+            type="button"
+            aria-pressed={panel === 'metrics'}
+            onClick={() => onPanelChange('metrics')}
+          >
             资源监控
+          </button>
+          <button
+            type="button"
+            aria-pressed={panel === 'capacity'}
+            onClick={() => onPanelChange('capacity')}
+          >
+            磁盘空间
           </button>
           {entry.active !== false && (
             <a
@@ -547,12 +564,20 @@ export function ServerOverview({
           )}
         </nav>
         {entry.active === false && <p className="field-note">此服务器已停用，历史引用仍可查看。</p>}
-        {metrics ? (
+        {panel === 'capacity' ? (
+          <MountCapacity
+            serverId={server.id}
+            canManage={canManageCapacity}
+            mount={mount}
+            showAll={() => onPanelChange('capacity')}
+          />
+        ) : panel === 'metrics' ? (
           <ServerMonitoring
             id={server.id}
             canEdit={canEdit}
             onChange={onMonitorChange}
             summary={monitorRow}
+            onOpenCapacity={(path) => onPanelChange('capacity', path)}
           />
         ) : (
           <>

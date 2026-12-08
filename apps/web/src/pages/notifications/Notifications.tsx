@@ -15,6 +15,8 @@ import {
 import type { Project, User } from '../../models';
 import { ResourceCreateLink } from '../../ResourceCreateLink';
 import { projectCreationPath } from '../projects/project-workspace-route';
+import { serverResourceHref } from '../infrastructure/server-resource-route';
+import { bytes, metricText } from '../infrastructure/monitoring-data';
 import { monitorEventPath } from '../service-monitor/service-monitor-route';
 import { monitorEventNames, type MonitorEvent } from '../service-monitor/monitor-activity';
 import {
@@ -77,6 +79,17 @@ interface HostIncident {
 
 type Notice =
   | DeliveryNotice
+  | (NoticeBase & {
+      stage: 'MOUNT_CAPACITY';
+      capacity: {
+        serverId: string;
+        serverName: string;
+        mount: string;
+        kind: 'LOW' | 'RECOVERED';
+        usedPercent: number;
+        availableBytes: number;
+      };
+    })
   | (NoticeBase & {
       stage: 'SERVICE_MONITOR';
       monitorEvent: MonitorEvent;
@@ -256,7 +269,8 @@ export function NotificationPage() {
               const monitor = notice.stage === 'SERVICE_MONITOR' ? notice.monitorEvent : undefined;
               const hostIncident =
                 notice.stage === 'SERVICE_MONITOR' ? notice.hostIncident : undefined;
-              const summary = notice.stage === 'SERVICE_MONITOR' ? undefined : notice.summary;
+              const capacity = notice.stage === 'MOUNT_CAPACITY' ? notice.capacity : undefined;
+              const summary = 'summary' in notice ? notice.summary : undefined;
               const mail = notice.mailStatus ? mailLabels[notice.mailStatus] : undefined;
               return (
                 <li key={notice.id} className={notice.readAt ? '' : 'is-unread'}>
@@ -272,26 +286,32 @@ export function NotificationPage() {
                               ? '主机采集连接恢复'
                               : '主机采集连接中断'
                             : monitorEventNames[notice.monitorEvent.kind]
-                          : stageNames[notice.stage]}
+                          : notice.stage === 'MOUNT_CAPACITY'
+                            ? notice.capacity.kind === 'LOW'
+                              ? '挂载点空间不足'
+                              : '挂载点空间已恢复'
+                            : stageNames[notice.stage]}
                       </h3>
                       <LevelBadge level={notice.level} />
-                      {!monitor && <Status value={notice.status} />}
+                      {!monitor && !capacity && <Status value={notice.status} />}
                     </div>
                     <time dateTime={new Date(notice.createdAt).toISOString()}>
                       {formatTime(notice.createdAt)}
                     </time>
                   </div>
                   <p>
-                    {(hostIncident
-                      ? [hostIncident.serverName]
-                      : monitor
-                        ? [
-                            notice.projectName,
-                            monitor.monitorName,
-                            monitor.serverName,
-                            monitor.type === 'DOCKER' ? 'Docker' : 'systemd',
-                          ]
-                        : [notice.projectName, notice.serviceName, notice.environmentName]
+                    {(capacity
+                      ? [capacity.serverName, capacity.mount]
+                      : hostIncident
+                        ? [hostIncident.serverName]
+                        : monitor
+                          ? [
+                              notice.projectName,
+                              monitor.monitorName,
+                              monitor.serverName,
+                              monitor.type === 'DOCKER' ? 'Docker' : 'systemd',
+                            ]
+                          : [notice.projectName, notice.serviceName, notice.environmentName]
                     )
                       .filter(Boolean)
                       .join(' · ') || '—'}
@@ -319,6 +339,12 @@ export function NotificationPage() {
                   ) : (
                     monitor && <p>{monitor.message}</p>
                   )}
+                  {capacity && (
+                    <p>
+                      使用率 {metricText(capacity.usedPercent, 'disk')} · 可用{' '}
+                      {bytes(capacity.availableBytes)}
+                    </p>
+                  )}
                   {summary && (
                     <p>
                       成功 {summary.success} · 失败 {summary.failed} · 跳过 {summary.skipped} ·
@@ -339,6 +365,18 @@ export function NotificationPage() {
                     </p>
                   )}
                   <div className="schedule-actions">
+                    {capacity && (
+                      <a
+                        className="text-link"
+                        href={serverResourceHref({
+                          serverId: capacity.serverId,
+                          panel: 'capacity',
+                          mount: capacity.mount,
+                        })}
+                      >
+                        查看挂载点
+                      </a>
+                    )}
                     {monitor && !hostIncident && (
                       <a className="text-link" href={'#' + monitorEventPath(monitor)}>
                         查看服务

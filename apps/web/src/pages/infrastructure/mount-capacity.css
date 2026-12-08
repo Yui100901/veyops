@@ -1,0 +1,42 @@
+.mount-capacity,
+.mount-report {
+  display: grid;
+  gap: 0.85rem;
+  min-width: 0;
+}
+.mount-capacity-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+.mount-capacity p,
+.mount-report p,
+.mount-capacity .field-title {
+  margin: 0;
+}
+.mount-path,
+.mount-cell-detail {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.mount-cell-detail {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.mount-capacity td,
+.mount-report td {
+  vertical-align: top;
+}
+.mount-capacity td .status {
+  margin-top: 0.35rem;
+}
+.mount-report-notes {
+  margin: 0;
+  padding-inline-start: 1.4rem;
+  overflow-wrap: anywhere;
+}
+.mount-report details > * + * {
+  margin-top: 0.5rem;
+}
