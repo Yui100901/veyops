@@ -10,6 +10,8 @@ import {
   Query,
 } from '@nestjs/common';
 import { Roles } from '../auth/auth.decorators';
+import { DatabaseService } from '../../core/database/database.service';
+import { samplingQueueMetrics } from './sampling-queue-metrics';
 import { ServiceMonitorObservations } from './service-monitor-observations.service';
 function limit(input: string | undefined) {
   if (input === undefined) return 20;
@@ -19,7 +21,13 @@ function limit(input: string | undefined) {
 }
 @Controller()
 class ServiceMonitorObservationController {
-  constructor(private readonly state: ServiceMonitorObservations) {}
+  constructor(
+    private readonly state: ServiceMonitorObservations,
+    private readonly database: DatabaseService,
+  ) {}
+  @Get('service-monitor-queues') @Roles('ADMIN', 'OPERATOR') queues() {
+    return samplingQueueMetrics(this.database.db);
+  }
   @Get('service-monitor-activity') activity(@Query('limit') count?: string) {
     return this.state.activity(limit(count));
   }

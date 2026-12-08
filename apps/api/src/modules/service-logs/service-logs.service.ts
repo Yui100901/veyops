@@ -35,6 +35,7 @@ import {
   retentionDays,
   maxEntriesPerSource,
 } from './host-log-reader';
+import { ServiceSampleQueue, type SampleTarget } from './service-sample-queue';
 
 type Source = Selectable<Database['service_log_sources']>;
 export interface ServiceLogQuery {
@@ -75,10 +76,14 @@ function present(row: Source & { serverName: string }) {
 export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger('ServiceLogs');
   private readonly shutdown = new AbortController();
-  private readonly pending = new Map<string, Promise<void>>();
+  private readonly queue = new ServiceSampleQueue(
+    2,
+    (cutoff, busyHosts, limit) => this.due(cutoff, busyHosts, limit),
+    (target, manual) => this.sample(target, manual),
+  );
   private readonly changed = new Subject<string>();
   private timer?: NodeJS.Timeout;
-  private polling?: Promise<void>;
+  private pruning?: Promise<void>;
   private pruneAt = 0;
   constructor(
     private readonly store: DatabaseService,
@@ -92,18 +97,20 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
   }
   start() {
     if (this.timer || this.shutdown.signal.aborted) return;
-    this.timer = setInterval(
-      () => void this.tick().catch(() => this.logger.warn('服务日志采集调度失败，下轮将重试')),
-      5000,
-    );
+    const warn = () => this.logger.warn('服务日志采集调度失败，下轮将重试');
+    const schedule = async () => {
+      if (this.pruning) return;
+      await this.pruneIfDue();
+      this.queue.schedule(warn);
+    };
+    this.timer = setInterval(() => void schedule().catch(warn), 5000);
     this.timer.unref();
   }
   async onModuleDestroy() {
     clearInterval(this.timer);
     this.shutdown.abort();
     this.changed.complete();
-    await this.polling?.catch(() => undefined);
-    await Promise.allSettled(this.pending.values());
+    await Promise.allSettled([this.pruning, this.queue.close()]);
   }
   private scope(projectId: string, serviceId: string) {
     return this.store.db
@@ -279,35 +286,41 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
         sourceIds: enabled.map((s) => s.id),
       },
     );
-    for (let i = 0; i < enabled.length; i += 2)
-      await Promise.all(enabled.slice(i, i + 2).map((row) => this.collect(row.id)));
+    await this.queue.refresh(enabled.map((row) => ({ id: row.id, serverId: row.server_id })));
     return this.list(projectId, serviceId);
   }
-  tick() {
-    return (this.polling ??= this.poll().finally(() => {
-      this.polling = undefined;
+  async tick() {
+    if (this.shutdown.signal.aborted) return;
+    await this.pruneIfDue();
+    await this.queue.tick();
+  }
+  private pruneIfDue() {
+    const now = Date.now();
+    if (now < this.pruneAt) return;
+    return (this.pruning ??= this.prune(now).finally(() => {
+      this.pruning = undefined;
     }));
   }
-  private async poll() {
-    if (this.shutdown.signal.aborted) return;
-    const now = Date.now();
-    if (now >= this.pruneAt) {
-      await this.store.db
-        .deleteFrom('service_log_entries')
-        .where('at', '<', now - retentionDays * 86400000)
-        .execute();
-      await this.store.db
-        .deleteFrom('service_log_streams')
-        .where('updated_at', '<', now - retentionDays * 86400000)
-        .execute();
-      this.pruneAt = now + 60000;
-    }
-    const due = await this.store.db
+  private async prune(now: number) {
+    await this.store.db
+      .deleteFrom('service_log_entries')
+      .where('at', '<', now - retentionDays * 86400000)
+      .execute();
+    await this.store.db
+      .deleteFrom('service_log_streams')
+      .where('updated_at', '<', now - retentionDays * 86400000)
+      .execute();
+    this.pruneAt = now + 60000;
+  }
+  private due(now: number, busyHosts: readonly string[], limit: number) {
+    return this.store.db
       .selectFrom('service_log_sources as src')
       .innerJoin('servers as h', 'h.id', 'src.server_id')
       .leftJoin('services as s', 's.id', 'src.service_id')
       .leftJoin('projects as p', 'p.id', 'src.project_id')
-      .select('src.id')
+      .select(['src.id', 'src.server_id as serverId'])
+      .$if(busyHosts.length > 0, (q) => q.where('src.server_id', 'not in', busyHosts))
+      .where('src.removed_at', 'is', null)
       .where('src.enabled', '=', 1)
       .where('h.is_active', '=', 1)
       .where('s.archived_at', 'is', null)
@@ -316,17 +329,8 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
       .where('src.lease_until', '<=', now)
       .orderBy('src.next_at')
       .orderBy('src.id')
-      .limit(2)
+      .limit(limit)
       .execute();
-    await Promise.all(due.map((s) => this.collect(s.id)));
-  }
-  private collect(id: string): Promise<void> {
-    const current = this.pending.get(id);
-    if (current) return current;
-    if (this.shutdown.signal.aborted || this.pending.size >= 4) return Promise.resolve();
-    const work = this.sample(id).finally(() => this.pending.delete(id));
-    this.pending.set(id, work);
-    return work;
   }
   async redactionValues(
     projectId: string | null,
@@ -392,7 +396,7 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
       .returning('id')
       .executeTakeFirst();
   }
-  private async sample(id: string) {
+  private async sample({ id, serverId }: SampleTarget, manual: boolean) {
     const now = Date.now(),
       lease = randomUUID(),
       db = this.store.db;
@@ -401,7 +405,10 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
       .set({ lease, lease_until: now + 60000, attempted_at: now })
       .where('id', '=', id)
       .where('enabled', '=', 1)
+      .where('server_id', '=', serverId)
+      .where('removed_at', 'is', null)
       .where('lease_until', '<=', now)
+      .$if(!manual, (q) => q.where('next_at', '<=', now))
       .returningAll()
       .executeTakeFirst();
     if (!source) return;
@@ -485,9 +492,11 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
           .set({
             lease: null,
             lease_until: 0,
-            error: failure || null,
-            next_at: Date.now() + (failure ? 60000 : more ? 1000 : 30000),
-            ...(!failure && { succeeded_at: Date.now() }),
+            ...(!this.shutdown.signal.aborted && {
+              error: failure || null,
+              next_at: Date.now() + (failure ? 60000 : more ? 1000 : 30000),
+              ...(!failure && { succeeded_at: Date.now() }),
+            }),
           })
           .where('id', '=', id)
           .where('lease', '=', lease)

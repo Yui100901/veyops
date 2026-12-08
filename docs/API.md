@@ -572,6 +572,17 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 | `POST /service-monitors/:id/refresh` | 立即采样启用状态监控的位置。 |
 | `GET /service-monitors/:id/events` | 列出该服务的状态变化。 |
 | `GET /service-monitor-activity` | 返回最近动态 `items`、当前异常位置 `issues`、异常位置总数 `issueCount` 和监控位置数 `monitoredLocations`。 |
+| `GET /service-monitor-queues` | 管理员或运维员按需读取全平台的状态检查和历史日志采集队列快照，无需连接目标机。 |
+
+队列快照包含查询时刻 `asOf`、状态检查队列 `state` 和历史日志队列 `logs`。时间戳为 Unix 毫秒。每个队列只统计已启用且所属服务器有效的位置。
+
+| 字段 | 含义 |
+| --- | --- |
+| `sources`、`unsampledCount` | 启用位置数，以及尚无状态检查结果或成功日志采集记录的位置数。 |
+| `dueCount` | 已到期且没有有效采集租约的位置数。 |
+| `oldestDueAgeMs`、`dueWithoutTimestamp` | 已知到期时间的位置中最长等待毫秒数，无已知到期记录时为 null。早期尚未首次采样的位置可能缺少到期时间，这部分计入 `dueCount` 并单列数量。 |
+| `latestSampleAt` | 队列中最近一次实际状态检查或成功日志采集的时间。尚无记录时为 null。 |
+| `ageP50Ms`、`ageP95Ms` | 各位置最后一次状态检查或成功日志采集距 `asOf` 的毫秒数，按最近秩计算 P50、P95。未曾采样的位置不参与统计，全为空时返回 null。 |
 
 每个位置指定 `serverId`、`type`（`DOCKER` 或 `SYSTEMD`）、`selector` 和三个开关 `logsEnabled`、`monitorEnabled`、`alertsEnabled`。启用告警需要同时启用状态监控。匹配方式如下。
 

@@ -137,6 +137,10 @@ npm run start:worker
 
 两个进程使用同一数据库、`DATA_DIR` 和 `ENCRYPTION_KEY`。SQLite 只启动一个 Worker。PostgreSQL 的多进程任务领取依赖数据库租约。Worker 需要能够访问部署或构建所需的 SSH 目标及运行环境。
 
+排查任务排队时，可查看 Worker 日志中的 `worker.scheduling`。Worker 每分钟报告执行图触发器上次扫描用时、当前扫描已运行时间、最老到期任务的等待时间，以及按来源统计的领取等待 P95。Git 仓库轮询进行期间，Worker 仍可领取其他服务器上已入队的任务。
+
+排查服务监控更新缓慢时，管理员和运维员可查询 `GET /api/v1/service-monitor-queues`，查看状态和历史日志分别有多少位置已到期、多久没有采到新数据。每个采集进程分别为状态和日志安排并发，同一队列在一台服务器上同时只采一个位置。跨进程通过数据库租约避免重复采集同一位置，多 Worker 的总并发会随进程数增加。[服务管理与运行日志](docs/API.md#服务管理与运行日志)
+
 使用 Docker Compose 时同样在 `.env` 中设置 `WORKER_ENABLED=false`，再运行 `docker compose --profile split-worker up -d --build`。独立 Worker 共用数据卷，并在 API 就绪后启动。
 
 管理员可在「系统设置 → 备份管理」创建、校验和下载备份。备份包含数据库、任务日志、托管产物和数据目录中的配置。将主密钥与备份分开保存。恢复使用维护 CLI，先设置 `WORKER_ENABLED=false`，核对历史和待执行任务后再启动 Worker。步骤见 [备份与恢复](docs/BACKUP.md)。
