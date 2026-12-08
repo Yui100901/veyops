@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { portalFavoritesMigration } from './portal-favorites-migration';
+import { addressProbesMigration } from './address-probes-migration';
 import { executionGraphsMigration } from './execution-graphs-migration';
 import { serviceLogsMigration } from './service-log-migration';
 import { serviceMonitorsMigration } from './service-monitors-migration';
@@ -2673,6 +2675,8 @@ export const migrationProvider: MigrationProvider = {
       '067_release_batches': releaseBatchMigration,
       '068_alarm_handling': monitorEventContextMigration,
       '069_monitor_maintenance': monitorMaintenanceMigration,
+      '073_portal_favorites': portalFavoritesMigration,
+      '074_address_probes': addressProbesMigration,
     };
   },
 };

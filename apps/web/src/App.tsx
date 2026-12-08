@@ -593,7 +593,7 @@ export function App() {
     : operationsTab
       ? '/operations'
       : routePath === '/'
-        ? '/projects'
+        ? '/overview'
         : routePath === '/targets'
           ? '/servers'
           : routePath;
@@ -639,7 +639,9 @@ export function App() {
         { label: pageTitle },
       ];
   let page;
-  if (routePath === '/' || routePath === '/portal' || routePath === '/builds')
+  if ((routePath === '/' || routePath === '/portal') && !routeSearch)
+    page = <Redirect path="/overview" />;
+  else if (routePath === '/' || routePath === '/portal' || routePath === '/builds')
     page = <Redirect path={'/projects' + (routeSearch ? '?' + routeSearch : '')} />;
   else if (routePath === '/platform') page = <Redirect path={platformPages[0].path} />;
   else if (routePath === '/overview') page = <DashboardPage />;

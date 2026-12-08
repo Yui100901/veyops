@@ -1,8 +1,11 @@
 import { useState } from 'react';
 import { ArrowUpRight, Copy } from 'lucide-react';
 import './project-access-links.css';
+import { AddressProbeBadge } from './AddressProbe';
+import type { AddressProbeSummary } from './address-probe-data';
 
 export interface ProjectAccessLink {
+  probe?: AddressProbeSummary | null;
   id: string;
   name: string;
   url: string;
@@ -23,7 +26,7 @@ export function projectAccessUrl(value: string) {
 
 type AccessLink = ProjectAccessLink & { href: string };
 
-async function copyUrl(url: string) {
+export async function copyProjectAccessUrl(url: string) {
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(url);
@@ -49,12 +52,20 @@ async function copyUrl(url: string) {
   }
 }
 
-function AccessLinkList({ links, compact }: { links: AccessLink[]; compact: boolean }) {
+type ProbeOptions = { projectId?: string; canEditProbes?: boolean; showProbeSettings?: boolean };
+
+function AccessLinkList({
+  links,
+  compact,
+  projectId,
+  canEditProbes,
+  showProbeSettings,
+}: { links: AccessLink[]; compact: boolean } & ProbeOptions) {
   const [showUrls, setShowUrls] = useState(false);
   const [feedback, setFeedback] = useState('');
 
   async function copyAddress(link: AccessLink) {
-    const copied = await copyUrl(link.url);
+    const copied = await copyProjectAccessUrl(link.url);
     if (!copied) setShowUrls(true);
     setFeedback(copied ? `已复制「${link.name}」的地址` : '复制失败，可手动选择完整地址并复制。');
   }
@@ -83,6 +94,14 @@ function AccessLinkList({ links, compact }: { links: AccessLink[]; compact: bool
               <Copy size={15} aria-hidden="true" />
               复制
             </button>
+            <AddressProbeBadge
+              addressId={link.id}
+              name={link.name}
+              probe={link.probe}
+              canEdit={canEditProbes}
+              showDisabled={showProbeSettings && canEditProbes}
+              projectId={projectId}
+            />
             {(!compact || showUrls) && <code className="project-access-url">{link.url}</code>}
           </li>
         ))}
@@ -111,12 +130,13 @@ export function ProjectAccessLinks({
   density,
   showEmpty = false,
   title = '访问地址',
+  ...probeOptions
 }: {
   addresses: ProjectAccessLink[];
   density?: 'compact';
   showEmpty?: boolean;
   title?: string;
-}) {
+} & ProbeOptions) {
   const links = addresses.flatMap((address) => {
     const href = projectAccessUrl(address.url);
     return href ? [{ ...address, href }] : [];
@@ -132,7 +152,7 @@ export function ProjectAccessLinks({
       {!links.length ? (
         <div className="project-access-empty">暂无访问地址</div>
       ) : (
-        <AccessLinkList links={links} compact={density === 'compact'} />
+        <AccessLinkList links={links} compact={density === 'compact'} {...probeOptions} />
       )}
     </div>
   );

@@ -1,4 +1,7 @@
 import type { Generated } from 'kysely';
+import type { PortalFavoritesSchema } from './portal-favorites-migration';
+import type { AddressProbeTables } from './address-probes-migration';
+import type { AddressProbeAlertsSchema } from './address-probe-alerts-migration';
 import type { ServiceLogSchema } from './service-log-schema';
 import type { ServiceMonitorStateSchema } from './service-monitor-state-schema';
 
@@ -773,7 +776,7 @@ export interface PipelineTriggerHistoryTable {
   created_at: number;
 }
 
-export interface Database extends ServiceLogSchema, ServiceMonitorStateSchema {
+export interface Database extends ServiceLogSchema, ServiceMonitorStateSchema, PortalFavoritesSchema, AddressProbeTables, AddressProbeAlertsSchema {
   runtime_operations: import('./runtime-operation-migration').RuntimeOperationRow;
   release_batches: import('./release-batch-migration').ReleaseBatch;
   release_batch_members: import('./release-batch-migration').BatchMember;

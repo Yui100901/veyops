@@ -14,6 +14,7 @@ import type { Database } from '../../core/database/schema';
 import type { TaskPayload } from '../tasks/tasks.types';
 import { meetsMinimum, NotificationMailService } from './notification-mail.service';
 import { isAutomaticTrigger } from './notification.types';
+import { addressProbeInbox, addressProbeNotices } from './address-probe-alerts';
 import { monitorInbox, monitorNotices } from '../service-logs/monitor-activity';
 import type {
   NotificationLevel,
@@ -252,7 +253,11 @@ export class NotificationsService implements OnApplicationBootstrap {
       .select((eb) => eb.fn.countAll().as('count'))
       .where('n.read_at', 'is', null)
       .executeTakeFirstOrThrow();
-    return { unreadCount: Number(count) + Number(monitor.count) };
+    const address = await addressProbeInbox(this.database.db, userId)
+      .select((eb) => eb.fn.countAll().as('count'))
+      .where('n.read_at', 'is', null)
+      .executeTakeFirstOrThrow();
+    return { unreadCount: Number(count) + Number(monitor.count) + Number(address.count) };
   }
 
   async list(userId: string, filters: NotificationsQuery) {
@@ -291,8 +296,11 @@ export class NotificationsService implements OnApplicationBootstrap {
       ...row,
       summary: JSON.parse(summary_json) as NotificationSummary,
     }));
-    const monitorItems = await monitorNotices(this.database.db, userId, filters);
-    const items = [...taskItems, ...monitorItems]
+    const [monitorItems, addressItems] = await Promise.all([
+      monitorNotices(this.database.db, userId, filters),
+      addressProbeNotices(this.database.db, userId, filters),
+    ]);
+    const items = [...taskItems, ...monitorItems, ...addressItems]
       .sort((a, b) => Number(b.createdAt) - Number(a.createdAt) || b.id.localeCompare(a.id))
       .slice(0, 200);
     return { unreadCount, items };
@@ -301,10 +309,12 @@ export class NotificationsService implements OnApplicationBootstrap {
   async markRead(userId: string, id?: string) {
     const visible = this.inbox(userId).select('n.id');
     const monitor = monitorInbox(this.database.db, userId).select('n.id');
+    const address = addressProbeInbox(this.database.db, userId).select('n.id');
     if (
       id &&
       !(await visible.where('n.id', '=', id).executeTakeFirst()) &&
-      !(await monitor.where('n.id', '=', id).executeTakeFirst())
+      !(await monitor.where('n.id', '=', id).executeTakeFirst()) &&
+      !(await address.where('n.id', '=', id).executeTakeFirst())
     )
       throw new NotFoundException('通知不存在');
     let update = this.database.db
@@ -319,7 +329,14 @@ export class NotificationsService implements OnApplicationBootstrap {
       .where('read_at', 'is', null)
       .where('id', 'in', monitor);
     if (id) monitorUpdate = monitorUpdate.where('id', '=', id);
+    let addressUpdate = this.database.db
+      .updateTable('address_probe_alert_receipts')
+      .set({ read_at: Date.now() })
+      .where('read_at', 'is', null)
+      .where('id', 'in', address);
+    if (id) addressUpdate = addressUpdate.where('id', '=', id);
     await this.database.db.transaction().execute(async (tx) => {
+      await tx.executeQuery(addressUpdate.compile());
       await tx.executeQuery(update.compile());
       await tx.executeQuery(monitorUpdate.compile());
     });

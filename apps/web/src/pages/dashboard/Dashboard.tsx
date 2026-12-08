@@ -1,6 +1,6 @@
 import { TaskTable } from '../operations/TaskTable';
 import { ArrowRight, Box, FolderGit2, ListTodo, Server } from 'lucide-react';
-import { formatTime, useResource } from '../../api';
+import { formatTime, refreshResourceLists, useResource } from '../../api';
 import {
   CardLink,
   ErrorBanner,
@@ -13,6 +13,7 @@ import {
 import type { Dashboard, DashboardDeployment } from '../../models';
 import type { MonitorActivity } from '../service-monitor/monitor-activity';
 import { MonitorActivityPanels } from './MonitorActivityPanels';
+import { ServicePortal } from './ServicePortal';
 
 const healthNames: Record<string, string> = {
   HEALTHY: '健康检查通过',
@@ -179,10 +180,14 @@ export function DashboardPage() {
         description=""
         action={
           <RefreshButton
-            onClick={() => Promise.all([reload(), activity.reload()]).then(() => undefined)}
+            onClick={() => {
+              refreshResourceLists('/service-portal');
+              void Promise.all([reload(), activity.reload()]);
+            }}
           />
         }
       />
+      <ServicePortal />
       <ErrorBanner error={error} retry={reload} />
       <ErrorBanner error={activity.error} retry={activity.reload} />
       {loading && <Loading />}

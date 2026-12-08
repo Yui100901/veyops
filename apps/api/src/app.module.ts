@@ -24,6 +24,7 @@ import { ComposeTemplatesModule } from './modules/service-configs/compose-templa
 import { PipelinesModule } from './modules/pipelines/pipelines.module';
 import { AiModule } from './modules/ai/ai.module';
 import { InitialConfigurationModule } from './core/initial-configuration';
+import { AddressProbesModule } from './modules/address-probes/address-probes.module';
 import { PortalModule } from './modules/portal/portal.module';
 import { ResourceSearchModule } from './modules/search/resource-search.module';
 import { ImagesModule } from './modules/images/images.module';
@@ -47,6 +48,7 @@ import { ServiceMonitorObservationsModule } from './modules/service-logs/service
     ProjectsModule,
     EnvironmentSetsModule,
     PortalModule,
+    AddressProbesModule,
     ResourceSearchModule,
     ImagesModule,
     DeploymentTargetsModule,

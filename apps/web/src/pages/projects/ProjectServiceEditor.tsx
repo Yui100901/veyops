@@ -6,6 +6,7 @@ import { InlineEditor } from '../../InlineEditor';
 import { serviceTypeNames, type Service, type ServiceAddressBinding } from '../../models';
 import { BatchTargetPicker, useBatchTargetResources } from '../operations/CompactTargetPicker';
 import { ProjectAccessLinks, projectAccessUrl } from './ProjectAccessLinks';
+import { AddressProbeBadge } from './AddressProbe';
 import { artifactKindLabel } from '../delivery/Delivery';
 import { deliveryPath } from '../delivery/delivery-route';
 import { ResourceCreateLink } from '../../ResourceCreateLink';
@@ -501,8 +502,10 @@ export function ProjectServiceEditor({
           )}
           {addressesFull && <p className="field-note">最多可保存 {maxAddresses} 条访问地址。</p>}
           {!rows.length && <p className="muted">暂无访问地址</p>}
+          {rows.some(row => !row.id) && <p className="field-note">新地址保存后可设置周期探测。</p>}
           {rows.map((row, index) => {
             const urlError = errors[row.key]?.url || errors[row.key]?.binding;
+            const savedAddress = row.id && service?.addresses.find((address) => address.id === row.id);
             return (
               <div
                 key={row.key}
@@ -541,6 +544,17 @@ export function ProjectServiceEditor({
                       </small>
                     )}
                   </Field>
+                  {savedAddress && (
+                    <AddressProbeBadge
+                      addressId={savedAddress.id}
+                      name={savedAddress.name}
+                      disabled={savedAddress.url !== row.url || Boolean(savedAddress.binding) !== Boolean(row.binding)}
+                      probe={savedAddress.probe}
+                      projectId={projectId}
+                      canEdit
+                      showDisabled
+                    />
+                  )}
                   {errors[row.key]?.id && (
                     <small className="error-text" role="alert">
                       {errors[row.key].id}

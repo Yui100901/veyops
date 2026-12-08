@@ -37,6 +37,7 @@ import { Roles } from '../auth/auth.decorators';
 import type { AuthRequest } from '../auth/auth.guard';
 import { SshHostKeyMismatchError, SshService } from '../../infrastructure/ssh/ssh.service';
 import { summarizeProbe } from '../../infrastructure/ssh/server-probe';
+import { invalidateServerProbes } from '../address-probes/address-probe-invalidations';
 import { compareServerConfigurations } from './configuration-comparison';
 import { recentDeployments } from '../deployments/deployment-history';
 import { deployedServicesForServers } from '../deployments/service-delivery-status';
@@ -410,6 +411,7 @@ export class ServersService {
         .returning('id')
         .executeTakeFirst();
       if (!saved) throw new ConflictException('服务器配置已变化，请刷新后重试');
+      if (connectionChanged || fingerprint) await invalidateServerProbes(tx, id, host !== previous.host);
       const detail = fingerprint
         ? {
             previous: {
@@ -452,6 +454,7 @@ export class ServersService {
         .returning('id')
         .executeTakeFirst();
       if (!saved) throw new ConflictException('服务器配置已变化，请重新探测并确认');
+      await invalidateServerProbes(tx, id, false);
       await this.audit.record(
         userId,
         'server.host_key.accept',

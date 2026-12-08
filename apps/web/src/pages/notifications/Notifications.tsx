@@ -14,7 +14,8 @@ import {
 } from '../../components';
 import type { Project, User } from '../../models';
 import { ResourceCreateLink } from '../../ResourceCreateLink';
-import { projectCreationPath } from '../projects/project-workspace-route';
+import { projectCreationPath, projectResourcePath } from '../projects/project-workspace-route';
+import { probeCategories, type AddressProbeCategory } from '../projects/address-probe-data';
 import { monitorEventPath } from '../service-monitor/service-monitor-route';
 import { monitorEventNames, type MonitorEvent } from '../service-monitor/monitor-activity';
 import {
@@ -75,8 +76,26 @@ interface HostIncident {
   > & { eventId: string })[];
 }
 
+const probeLabels = {
+  FAILURE: '服务地址持续异常',
+  RECOVERY: '服务地址已恢复',
+  CERTIFICATE_EXPIRING: 'HTTPS 证书即将到期',
+} as const;
+interface AddressProbeNotice {
+  kind: keyof typeof probeLabels;
+  failureKind: AddressProbeCategory | null;
+  addressId: string;
+  addressName: string;
+  locationName: string;
+  revision: number;
+  firstFailureAt: number | null;
+  certificateExpiresAt: number | null;
+  httpStatus: number | null;
+}
+
 type Notice =
   | DeliveryNotice
+  | (NoticeBase & { stage: 'ADDRESS_PROBE'; addressProbe: AddressProbeNotice })
   | (NoticeBase & {
       stage: 'SERVICE_MONITOR';
       monitorEvent: MonitorEvent;
@@ -256,7 +275,8 @@ export function NotificationPage() {
               const monitor = notice.stage === 'SERVICE_MONITOR' ? notice.monitorEvent : undefined;
               const hostIncident =
                 notice.stage === 'SERVICE_MONITOR' ? notice.hostIncident : undefined;
-              const summary = notice.stage === 'SERVICE_MONITOR' ? undefined : notice.summary;
+              const address = notice.stage === 'ADDRESS_PROBE' ? notice.addressProbe : undefined;
+              const summary = 'summary' in notice ? notice.summary : undefined;
               const mail = notice.mailStatus ? mailLabels[notice.mailStatus] : undefined;
               return (
                 <li key={notice.id} className={notice.readAt ? '' : 'is-unread'}>
@@ -272,10 +292,12 @@ export function NotificationPage() {
                               ? '主机采集连接恢复'
                               : '主机采集连接中断'
                             : monitorEventNames[notice.monitorEvent.kind]
-                          : stageNames[notice.stage]}
+                          : notice.stage === 'ADDRESS_PROBE'
+                            ? probeLabels[notice.addressProbe.kind]
+                            : stageNames[notice.stage]}
                       </h3>
                       <LevelBadge level={notice.level} />
-                      {!monitor && <Status value={notice.status} />}
+                      {!monitor && !address && <Status value={notice.status} />}
                     </div>
                     <time dateTime={new Date(notice.createdAt).toISOString()}>
                       {formatTime(notice.createdAt)}
@@ -319,6 +341,21 @@ export function NotificationPage() {
                   ) : (
                     monitor && <p>{monitor.message}</p>
                   )}
+                  {address && (
+                    <p>
+                      {address.addressName} · {address.locationName} · 配置 v{address.revision}
+                      {address.httpStatus !== null && ' · HTTP ' + address.httpStatus}
+                      {address.kind === 'FAILURE' &&
+                        address.httpStatus === null &&
+                        address.failureKind &&
+                        ' · ' + probeCategories[address.failureKind]}
+                      {address.firstFailureAt !== null &&
+                        ' · 异常起始 ' + formatTime(address.firstFailureAt)}
+                      {address.kind === 'CERTIFICATE_EXPIRING' &&
+                        address.certificateExpiresAt !== null &&
+                        ' · 到期时间 ' + formatTime(address.certificateExpiresAt)}
+                    </p>
+                  )}
                   {summary && (
                     <p>
                       成功 {summary.success} · 失败 {summary.failed} · 跳过 {summary.skipped} ·
@@ -339,6 +376,21 @@ export function NotificationPage() {
                     </p>
                   )}
                   <div className="schedule-actions">
+                    {address && notice.projectId && notice.serviceId && (
+                      <a
+                        className="text-link"
+                        href={
+                          '#' +
+                          projectResourcePath(notice.projectId, {
+                            resource: 'services',
+                            serviceId: notice.serviceId,
+                            probe: address.addressId,
+                          })
+                        }
+                      >
+                        查看地址检测记录
+                      </a>
+                    )}
                     {monitor && !hostIncident && (
                       <a className="text-link" href={'#' + monitorEventPath(monitor)}>
                         查看服务

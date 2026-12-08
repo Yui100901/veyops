@@ -16,6 +16,8 @@ import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import type { Kysely, Selectable, Transaction } from 'kysely';
 import type { Database } from '../../core/database/schema';
+import { displayedProbe, type AddressProbeSummary } from '../address-probes/address-probe.types';
+import { resetAddressProbes } from '../address-probes/address-probe-invalidations';
 import { configuredLocations, type ServiceLogConfig } from '../service-logs/service-log-config';
 
 type ServiceRow = Selectable<Database['services']>;
@@ -27,7 +29,13 @@ type AddressBinding = {
   externalPort?: number;
   path?: string;
 };
-type Address = { id: string; name: string; url: string; binding?: AddressBinding };
+type Address = {
+  id: string;
+  name: string;
+  url: string;
+  binding?: AddressBinding;
+  probe?: AddressProbeSummary;
+};
 type StoredAddress = {
   url: string;
   bindingServerId: string | null;
@@ -151,11 +159,19 @@ function serviceDetails(db: Kysely<Database>, projectId: string, serviceId?: str
     .selectFrom('services as service')
     .leftJoin('service_addresses as address', 'address.service_id', 'service.id')
     .leftJoin('servers as addressServer', 'addressServer.id', 'address.binding_server_id')
+    .leftJoin('address_probes as probe', 'probe.address_id', 'address.id')
+    .leftJoin('servers as probeServer', 'probeServer.id', 'probe.server_id')
     .selectAll('service')
     .select([
       'address.id as addressId',
       'address.name as addressName',
       'address.url as addressUrl',
+      'probe.enabled as probeEnabled',
+      'probe.revision as probeRevision',
+      'probe.server_id as probeServerId',
+      'probe.current_json as probeCurrent',
+      'probe.certificate_days as probeDays',
+      'probeServer.name as probeServerName',
       'address.binding_server_id as bindingServerId',
       'address.binding_json as bindingJson',
       'addressServer.host as serverHost',
@@ -191,10 +207,23 @@ export async function projectServices(db: Kysely<Database>, projectId: string, s
   for (const row of rows) {
     const service = services.get(row.id) ?? serviceDto(row, []);
     if (row.addressId !== null && row.addressName !== null && row.addressUrl !== null) {
+      const resolved = resolvedAddress({ ...row, url: row.addressUrl });
       service.addresses.push({
         id: row.addressId,
         name: row.addressName,
-        ...resolvedAddress({ ...row, url: row.addressUrl }),
+        ...resolved,
+        ...(row.probeEnabled && row.probeRevision !== null && row.probeDays !== null
+          ? {
+              probe: displayedProbe(
+                resolved.url,
+                row.probeRevision,
+                row.probeServerId,
+                row.probeServerName,
+                row.probeDays,
+                row.probeCurrent,
+              ),
+            }
+          : {}),
       });
     }
     services.set(row.id, service);
@@ -338,7 +367,15 @@ export async function saveServiceAddresses(
       binding_server_id: binding?.serverId ?? null,
       binding_json: binding ? JSON.stringify(binding) : null,
     };
-    if (owned.has(id)) {
+    const previous = owned.get(id);
+    if (previous) {
+      if (
+        previous.bindingServerId !== fields.binding_server_id ||
+        previous.bindingJson !== fields.binding_json ||
+        resolvedAddress(previous).url !== url
+      ) {
+        await resetAddressProbes(tx).where('address_id', '=', id).execute();
+      }
       await tx
         .updateTable('service_addresses')
         .set({ ...fields, position })

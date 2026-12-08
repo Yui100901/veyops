@@ -234,6 +234,7 @@ export interface ServiceAddressBinding {
   path?: string;
 }
 export interface ServiceAddress {
+  probe?: import('./pages/projects/address-probe-data').AddressProbeSummary | null;
   id: string;
   name: string;
   url: string;

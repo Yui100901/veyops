@@ -7,6 +7,7 @@ import { NotificationsService } from './modules/notifications/notifications.serv
 import { MonitoringService } from './modules/monitoring/monitoring.service';
 import { ServiceLogsService } from './modules/service-logs/service-logs.service';
 import { ServiceMonitorObservations } from './modules/service-logs/service-monitor-observations.service';
+import { AddressProbeScheduler } from './modules/address-probes/address-probe-scheduler.service';
 import { ServiceRuntimeDiscovery } from './modules/service-logs/service-runtime-discovery.service';
 
 async function main() {
@@ -18,6 +19,7 @@ async function main() {
   app.get(ServiceLogsService).start();
   app.get(ServiceMonitorObservations).start();
   app.get(ServiceRuntimeDiscovery).start();
+  app.get(AddressProbeScheduler).start();
   console.log('veyops Worker ready');
 }
 
