@@ -1,0 +1,67 @@
+.server-tag-filters {
+  position: relative;
+}
+.server-tag-filters > summary {
+  cursor: pointer;
+  padding: 7px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: white;
+}
+.server-tag-menu {
+  position: absolute;
+  z-index: 2;
+  min-width: 160px;
+  max-width: min(320px, 85vw);
+  max-height: 18rem;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: white;
+}
+.saved-target-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+.saved-target-fields {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+}
+.saved-target-fields legend {
+  font-weight: 600;
+}
+.saved-target-servers {
+  max-height: 15rem;
+  overflow: auto;
+}
+.saved-target-servers > label,
+.saved-target-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+}
+.saved-target-servers > label + label,
+.saved-target-row + .saved-target-row {
+  border-top: 1px solid var(--border);
+}
+.saved-target-servers span,
+.saved-target-row > div:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.saved-target-servers small {
+  display: block;
+  color: var(--muted);
+}
+.saved-target-servers select {
+  width: auto;
+  flex-shrink: 0;
+}

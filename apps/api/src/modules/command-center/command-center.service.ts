@@ -44,6 +44,7 @@ export class CommandCenterService implements OnModuleInit {
         timeout: input.timeout ?? settings.defaultOperationTimeoutSeconds,
         commandSelection: {
           targets: {
+            savedTargetId: input.savedTargetId,
             serverIds: input.serverIds,
             groupIds: input.groupIds,
             deploymentTargetIds: input.deploymentTargetIds,
@@ -57,7 +58,13 @@ export class CommandCenterService implements OnModuleInit {
     };
   }
   async execute(input: ExecuteCommandDto, userId: string) {
-    const task = await this.tasks.create(await this.prepareExecution(input), userId);
+    const task = await this.tasks.create(
+      await this.prepareExecution(input),
+      userId,
+      input.savedTargetId
+        ? (tx) => this.targets.confirmSavedSelection(tx, input, input.expectedTargetHash)
+        : undefined,
+    );
     await this.audit.record(userId, 'command.execute', 'task', task.id, {
       targetCount: (await this.tasks.targets(task.id)).length,
     });

@@ -9,9 +9,11 @@ import { Field, Status } from '../../components';
 import { refreshResourceLists } from '../../api';
 import { ResourceCreateLink } from '../../ResourceCreateLink';
 import type { Server } from '../../models';
+import type { SavedTargetDelta } from './SavedTargetPicker';
 export { BatchTargetPicker, useBatchTargetResources } from './CompactTargetPicker';
 
 export interface TargetSelection {
+  savedTargetId?: string;
   serverIds?: string[];
   groupIds?: string[];
   deploymentTargetIds?: string[];
@@ -21,10 +23,14 @@ export interface TargetSelection {
 }
 
 export function useBatchSelection(initial: TargetSelection = {}) {
-  const [selection, setSelection] = useState<TargetSelection>(() => ({
-    serverIds: initial.serverIds ?? [],
-    groupIds: initial.groupIds ?? [],
-  }));
+  const [selection, setSelection] = useState<TargetSelection>(() =>
+    initial.savedTargetId
+      ? { savedTargetId: initial.savedTargetId }
+      : {
+          serverIds: initial.serverIds ?? [],
+          groupIds: initial.groupIds ?? [],
+        },
+  );
   return { selection, setSelection };
 }
 
@@ -32,6 +38,7 @@ export interface TargetPreview {
   count: number;
   targets: { id: string; name: string; host: string }[];
   targetHash: string;
+  savedTarget?: SavedTargetDelta;
 }
 
 export interface ExecutionOptions {

@@ -292,6 +292,7 @@ export class ServersService {
     const now = Date.now();
     const id = randomUUID();
     await this.database.db.transaction().execute(async (tx) => {
+      await lockProjectGraph(tx);
       const fingerprint = dto.hostKeyAcceptanceToken
         ? await acceptHostKey(tx, dto.hostKeyAcceptanceToken, { host, port: dto.port, userId })
         : dto.hostKeyFingerprint!;
@@ -375,6 +376,7 @@ export class ServersService {
       previous.username !== dto.username ||
       previous.credentialId !== dto.credentialId;
     await this.database.db.transaction().execute(async (tx) => {
+      await lockProjectGraph(tx);
       const fingerprint = dto.hostKeyAcceptanceToken
         ? await acceptHostKey(
             tx,
@@ -429,6 +431,7 @@ export class ServersService {
     const previous = await this.get(id);
     const host = normalizeSshHost(previous.host);
     await this.database.db.transaction().execute(async (tx) => {
+      await lockProjectGraph(tx);
       const accepted = await acceptHostKey(
         tx,
         dto.hostKeyAcceptanceToken,

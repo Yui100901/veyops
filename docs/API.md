@@ -301,6 +301,15 @@
 
 `POST /commands/preview` 返回 `{count,targets,targetHash}`。目标可通过 `serverIds`、`groupIds`、`tags`、`projectIds`、`environmentIds` 和 `deploymentTargetIds` 选择。项目和环境通过已配置的服务环境部署目标关联服务器。同一标签选择内要求匹配所有标签，各选择的结果合并去重。
 
+也可以单独传 `{savedTargetId}`。常用目标先选中满足全部标签的服务器，加上手动包含的服务器，再移除手动排除的服务器。同一主机计一次。至少要有一个标签或手动包含项。预览返回 `savedTarget`，含 `id`、`name`、`confirmedAt`、`added` 和 `removed`。差异项有 `id`、`name`、`host`。首次确认前 `confirmedAt` 为空。已无匹配成员时可以查看差异，提交执行需要 1 至 100 台有效目标。
+
+| 方法与路径 | 行为 |
+| --- | --- |
+| `GET /saved-targets` | 管理员和运维员读取共享的常用目标。 |
+| `POST /saved-targets` | 提交 `name`、`tags`、`includeServerIds`、`excludeServerIds` 保存规则。 |
+| `PATCH /saved-targets/:id` | 创建者或管理员更新规则，并提交当前 `expectedRevision`。 |
+| `DELETE /saved-targets/:id` | 创建者或管理员删除规则。已提交任务保留原始目标快照。 |
+
 `POST /commands/execute` 示例：
 
 ```json
@@ -312,7 +321,7 @@
 }
 ```
 
-提交分组、标签、项目、环境或部署目标时，将预览返回的 `targetHash` 作为 `expectedTargetHash` 一并提交。目标或 SSH 配置发生变化时重新预览。执行返回排队的 Task，支持 `PARALLEL`、`SEQUENTIAL`、`STOP` 和 `CONTINUE`，超时单位为秒。`GET /commands/executions` 返回命令历史。
+提交常用目标、分组、标签、项目、环境或部署目标时，将预览返回的 `targetHash` 作为 `expectedTargetHash` 一并提交。目标或 SSH 配置发生变化时重新预览。执行返回排队的 Task，支持 `PARALLEL`、`SEQUENTIAL`、`STOP` 和 `CONTINUE`，超时单位为秒。`GET /commands/executions` 返回命令历史。
 
 `POST /commands/:taskId/input` 可向运行中的 SSH 会话发送多行输入。每行上限为 4095 字节，`targetIds` 使用任务内目标 ID。
 
@@ -349,7 +358,7 @@
 | GET           | `/operation-schedules/:id/runs`                                  | 执行历史及关联任务，可查看跳过、待确认和暂停原因                         |
 | POST          | `/operation-schedules/:id/runs/:runId/approve`                   | 提交 `{confirmed:true}` 后复核权限、版本和目标，再入队                   |
 
-预览参数包含 `name`、`kind`（`OPERATION_PLAN`）、`sourceId`、`sourceVersion`、`timing`、`target`。`timing` 使用 `ONCE` 与 `runAt`（Unix 毫秒）、`INTERVAL` 与 `intervalSeconds`，或 `CRON` 与五字段 `cron`。可选 `timeZone` 使用 IANA 名称。`target` 至少选一台 `serverIds` 或一个 `groupIds`。可配置 `parameters`、`strategy`、`maxParallel`、`failurePolicy`、`timeoutSeconds` 和 `requireConfirmation`。逐次确认默认开启。使用旧命令模板的计划已停用，可编辑为运维方案，原运行记录仍可查。
+预览参数包含 `name`、`kind`（`OPERATION_PLAN`）、`sourceId`、`sourceVersion`、`timing`、`target`。`timing` 使用 `ONCE` 与 `runAt`（Unix 毫秒）、`INTERVAL` 与 `intervalSeconds`，或 `CRON` 与五字段 `cron`。可选 `timeZone` 使用 IANA 名称。`target` 至少选一台 `serverIds` 或一个 `groupIds`，也可单独使用 `target.savedTargetId`。可配置 `parameters`、`strategy`、`maxParallel`、`failurePolicy`、`timeoutSeconds` 和 `requireConfirmation`。逐次确认默认开启。已有计划通过 `POST /operation-schedules/:id/preview` 取得与该计划上次确认名单的差异和新摘要。常用目标成员或 SSH 身份变化时，自动触发和逐次审批都会暂停派发，须重新预览并确认。使用旧命令模板的计划已停用，可编辑为运维方案，原运行记录仍可查。
 
 Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑保存，周期计划继续等待下一个有效时刻。
 

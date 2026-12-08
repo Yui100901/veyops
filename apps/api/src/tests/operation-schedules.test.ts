@@ -131,6 +131,7 @@ async function verifySchedules(databaseUrl?: string) {
     });
     const serverA = await create('/servers', {
       name: 'Fixture A',
+      tags: ['nightly', 'web'],
       host: 'fixture-a.test',
       username: 'ops',
       credentialId: credential.id,
@@ -138,6 +139,7 @@ async function verifySchedules(databaseUrl?: string) {
     });
     const serverB = await create('/servers', {
       name: 'Fixture B',
+      tags: ['web'],
       host: 'fixture-b.test',
       username: 'ops',
       credentialId: credential.id,
@@ -243,6 +245,86 @@ async function verifySchedules(databaseUrl?: string) {
     assert.equal(all.find((item: { id: string }) => item.id === interval.id).status, 'PAUSED');
     assert.match((await history(interval.id))[0].reason, /目标/);
     await disable(interval.id);
+
+    const rule = await create('/saved-targets', { name: 'Nightly web', tags: ['nightly', 'web'] });
+    const savedBody = { ...body, name: 'Saved scope', target: { savedTargetId: rule.id } };
+    const scheduled = await save(savedBody, operator);
+    const existingPreviewPath = root + '/' + scheduled.id + '/preview';
+    const existingPreview = () => create(existingPreviewPath, savedBody, operator);
+    await schedule.tick(scheduled.nextRunAt);
+    const [original] = await history(scheduled.id);
+    assert.deepEqual(original.targetIds, [serverA.id]);
+    const tag = async (
+      server: { id: string; name: string; host: string; hostKeyFingerprint: string },
+      tags: string[],
+    ) =>
+      api
+        .patch(base + '/servers/' + server.id)
+        .send({
+          name: server.name,
+          host: server.host,
+          username: 'ops',
+          credentialId: credential.id,
+          hostKeyFingerprint: server.hostKeyFingerprint,
+          tags,
+        })
+        .expect(200);
+    const oldReview = await existingPreview();
+    await tag(serverB, ['nightly', 'web']);
+    await tag(serverA, ['web']);
+    await operator
+      .post(base + root + '/' + scheduled.id + '/enable')
+      .send({ expectedConfigurationHash: oldReview.configurationHash })
+      .expect(409);
+    await Promise.all([
+      schedule.tick(scheduled.nextRunAt + 10_000),
+      schedule.tick(scheduled.nextRunAt + 10_000),
+    ]);
+    const attempts = await history(scheduled.id);
+    assert.equal(attempts.length, 2);
+    assert.deepEqual([attempts[0].status, attempts[0].taskId], ['FAILED', null]);
+    const paused = (await operator.get(base + root).expect(200)).body.data.find(
+      (s: { id: string }) => s.id === scheduled.id,
+    );
+    assert.equal(paused.status, 'PAUSED');
+    assert.deepEqual(
+      JSON.parse(
+        (
+          await db
+            .selectFrom('tasks')
+            .select('payload_json')
+            .where('id', '=', original.taskId)
+            .executeTakeFirstOrThrow()
+        ).payload_json,
+      ).targets.map((t: { id: string }) => t.id),
+      [serverA.id],
+    );
+    // A different plan can confirm the same reusable rule without changing this schedule's baseline.
+    const other = await save({ ...savedBody, name: 'Other schedule' }, operator);
+    await disable(other.id);
+    const review = await existingPreview();
+    assert.deepEqual(review.savedTarget.added, [
+      { id: serverB.id, name: serverB.name, host: serverB.host },
+    ]);
+    assert.deepEqual(review.savedTarget.removed, [
+      { id: serverA.id, name: serverA.name, host: serverA.host },
+    ]);
+    const enabled = await create(
+      root + '/' + scheduled.id + '/enable',
+      { expectedConfigurationHash: review.configurationHash },
+      operator,
+    );
+    assert.deepEqual(enabled.approvedTargetIds, [serverB.id]);
+    assert.deepEqual((await existingPreview()).savedTarget.added, []);
+    await tag(serverB, []);
+    const empty = await existingPreview();
+    assert.deepEqual(empty.targets, []);
+    assert.equal(empty.savedTarget.removed[0].id, serverB.id);
+    await operator
+      .post(base + root + '/' + scheduled.id + '/enable')
+      .send({ expectedConfigurationHash: empty.configurationHash })
+      .expect(400);
+    await disable(scheduled.id);
 
     const graphPlan = await create('/operation-plans', {
       name: 'Fixture shared execution graph',

@@ -1,3 +1,4 @@
+import { savedTargetMigration } from './saved-target-migration';
 import { randomUUID } from 'node:crypto';
 import { executionGraphsMigration } from './execution-graphs-migration';
 import { serviceLogsMigration } from './service-log-migration';
@@ -2671,6 +2672,7 @@ export const migrationProvider: MigrationProvider = {
       '066_runtime_operations': runtimeOperationMigration,
       '067_release_batches': releaseBatchMigration,
       '068_alarm_handling': monitorEventContextMigration,
+      '070_saved_targets': savedTargetMigration,
     };
   },
 };

@@ -242,6 +242,7 @@ export class CredentialsService {
     if (!row) throw new NotFoundException('凭据不存在');
     if (dto.secret) this.validateSecret(row.type, dto.secret);
     await this.database.db.transaction().execute(async (tx) => {
+      await lockProjectGraph(tx);
       await tx
         .updateTable('credentials')
         .set({
