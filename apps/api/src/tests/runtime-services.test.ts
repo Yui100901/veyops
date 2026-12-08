@@ -87,6 +87,17 @@ test('runtime HTTP endpoints link instances, bound and redact logs, and restrict
       assert.equal(target.id, host);
       const command = script.replaceAll("'\"'\"'", "'");
       commands.push(command);
+      if (command.includes('docker container inspect')) {
+        if (command.includes(containerId))
+          return {
+            exitCode: 0,
+            stdout: [containerId, '/billing-1', '"billing.api"', '"billing"', '"api"'].join('\t'),
+          };
+        options.onData?.('Error: No such container', 'stderr');
+        return { exitCode: 1, stdout: '' };
+      }
+      if (command.includes('systemctl show --property=Id,') && !command.includes('journalctl'))
+        return { exitCode: 0, stdout: 'Id=' + unit + '\nLoadState=loaded\nActiveState=inactive' };
       if (command.includes('docker ps'))
         return { exitCode: dockerAvailable ? 0 : 1, stdout: dockerRow };
       if (command.includes('systemctl list-units')) return { exitCode: 0, stdout: units };
@@ -223,6 +234,7 @@ test('runtime HTTP endpoints link instances, bound and redact logs, and restrict
     assert.equal(configured[0].monitorEnabled, true);
     assert.ok(configured[0].locationId);
 
+    const inventoryReads = commands.filter((c) => c.includes('docker ps')).length;
     const docker = { id: containerId, type: 'DOCKER' },
       systemd = { id: unit, type: 'SYSTEMD' };
     const calls = commands.length;
@@ -239,14 +251,51 @@ test('runtime HTTP endpoints link instances, bound and redact logs, and restrict
       .query({ ...docker, limit: 201 })
       .expect(400);
     assert.equal(commands.length, calls);
-    const logs = await viewer
+    const viewers = [viewer];
+    for (let n = 1; n < 10; n++) {
+      const username = 'log-viewer-' + n;
+      await db
+        .insertInto('users')
+        .values({
+          id: randomUUID(),
+          username,
+          role: 'VIEWER',
+          password_hash: owner.password_hash,
+          ...time,
+        })
+        .execute();
+      const session = request.agent(app.getHttpServer());
+      await session
+        .post('/api/v1/auth/login')
+        .send({ username, password: process.env.ADMIN_PASSWORD })
+        .expect(201);
+      viewers.push(session);
+    }
+    const responses = await Promise.all(
+      viewers.map((session) =>
+        session
+          .get(base + '/logs')
+          .query(docker)
+          .expect(200),
+      ),
+    );
+    const logs = responses[0]!;
+    for (const response of responses) {
+      assert.deepEqual(response.body.data, logs.body.data);
+      assert.deepEqual(response.body.data.lines, [
+        '2026-12-01T00:00:00Z Cookie: [REDACTED]',
+        '[REDACTED]',
+      ]);
+    }
+    const unchanged = await viewer
       .get(base + '/logs')
-      .query(docker)
+      .query({ ...docker, cursor: logs.body.data.cursor })
       .expect(200);
-    assert.deepEqual(logs.body.data.lines, [
-      '2026-12-01T00:00:00Z Cookie: [REDACTED]',
-      '[REDACTED]',
-    ]);
+    assert.deepEqual(unchanged.body.data.lines, []);
+    assert.equal(unchanged.body.data.unchanged, true);
+    assert.equal(unchanged.body.data.observedAt, logs.body.data.observedAt);
+    assert.equal(commands.filter((c) => c.includes('docker ps')).length, inventoryReads);
+    assert.equal(commands.filter((c) => c.includes('docker logs')).length, 1);
     await operator
       .post(base + '/actions')
       .send({ ...docker, id: 'f'.repeat(64), action: 'RESTART' })

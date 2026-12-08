@@ -558,8 +558,10 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 | 服务器实例接口 | 用途 |
 | --- | --- |
 | `GET /servers/:id/runtime-services` | 获取该机的容器和 systemd 服务，按 `type=DOCKER` 或 `SYSTEMD` 查询单一运行时。结果包含实例、项目关联、采样时间及运行时错误。 |
-| `GET /servers/:id/runtime-services/logs` | 传入实例的 `type` 和 `id` 查看实时日志片段，`limit` 默认 50，最大 200。 |
+| `GET /servers/:id/runtime-services/logs` | 传入实例的 `type` 和 `id` 查看日志尾部，`limit` 默认 50，最大 200。跟随时可带上次响应的 `cursor`。 |
 | `POST /servers/:id/runtime-services/actions` | 管理员或运维人员传入实例的 `type`、`id` 和 `action`，操作为 `START`、`STOP` 或 `RESTART`。 |
+
+实例日志返回 `{lines, observedAt, cursor, unchanged}`。首次读取或内容变化时，`lines` 是本次完整尾部，客户端用它替换上一份。尾部相同时返回 `unchanged: true` 和空数组，客户端保留已有行。`observedAt` 为本次使用的采样时间。切换服务器、实例或行数时应清除游标。相同实例、参数、角色和脱敏范围的并发读取可在同一 API 进程共享。Docker 使用完整容器 ID。systemd 活跃单元有 InvocationID 时只读本次启动的日志，停止的单元仍可查看历史尾部。读取期间单元身份变化会返回 409，客户端应清除原日志和游标后重新获取。
 
 `GET /service-monitors` 返回 `{items}`。每个监控包含所属项目、服务及部署位置 `locations`。项目服务沿用服务 ID。独立系统服务的 `projectId` 和 `serviceId` 为空。
 

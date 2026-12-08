@@ -1,4 +1,9 @@
-import { BadGatewayException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadGatewayException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../../core/database/database.service';
 import { SshService, type SshTarget, type SshOptions } from '../../infrastructure/ssh/ssh.service';
@@ -7,15 +12,21 @@ import { ServersService } from '../servers/servers.service';
 import { shellQuote } from '../pipelines/pipeline.validation';
 import { journalUnavailable, redactLogMessage } from './host-log-reader';
 import {
+  bindJournalInvocation,
+  changedJournalState,
   inventoryCommand,
   matchesRuntimeSelector,
   parseRuntimeInventory,
+  parseRuntimeIdentity,
+  runtimeIdentityCommand,
+  type RuntimeIdentity,
   serviceActionCommand,
   serviceLogsCommand,
-  validateRuntimeId,
   type HostRuntime,
   type RuntimeAction,
 } from './host-runtime-inventory';
+import type { Role } from '../auth/auth.decorators';
+import { RuntimeLogSamples, sharePending } from './runtime-log-samples';
 import { monitorLocations } from './monitor-activity';
 import { parseMonitorSelector } from './monitor-selector';
 import { ServiceLogsService } from './service-logs.service';
@@ -34,6 +45,9 @@ interface Association {
 const runtimeTypes: ServiceLogType[] = ['DOCKER', 'SYSTEMD'];
 @Injectable()
 export class RuntimeServices {
+  private readonly identities = new Map<string, Promise<RuntimeIdentity>>();
+  private readonly samples = new RuntimeLogSamples();
+
   constructor(
     private readonly store: DatabaseService,
     private readonly ssh: SshService,
@@ -48,22 +62,31 @@ export class RuntimeServices {
     failure: string,
     timeout = 15,
     options: Pick<SshOptions, 'signal' | 'onData'> = {},
+    missing?: RegExp,
   ) {
+    let result;
+    let diagnostic = '';
     try {
-      const result = await this.ssh.execute(
+      result = await this.ssh.execute(
         target,
         'sh -c ' + shellQuote('export LC_ALL=C SYSTEMD_COLORS=0\n' + script),
         {
           timeout,
           captureStdout: true,
           ...options,
+          onData: missing
+            ? (chunk, stream) => {
+                if (stream === 'stderr') diagnostic = (diagnostic + chunk).slice(-2000);
+              }
+            : options.onData,
         },
       );
-      if (result.exitCode === 0 && !result.signal && result.stdout !== undefined)
-        return result.stdout;
     } catch {
       throw new BadGatewayException(failure + '，请检查 SSH 连接、主机指纹和账号权限');
     }
+    if (result.exitCode === 0 && !result.signal && result.stdout !== undefined)
+      return result.stdout;
+    if (missing?.test(diagnostic)) throw new NotFoundException('服务器上未找到该实例，请刷新清单');
     throw new BadGatewayException(failure + '，请确认服务可用且 SSH 账号有操作权限');
   }
   async inventory(target: SshTarget, type: ServiceLogType, signal?: AbortSignal) {
@@ -80,9 +103,13 @@ export class RuntimeServices {
       throw new BadGatewayException('服务器返回的服务清单格式无效');
     }
   }
-  private async withAssociations(serverId: string, items: HostRuntime[]) {
+  private async associations(serverId: string, items: RuntimeIdentity[]) {
     if (!items.length) return [];
     const db = this.store.db;
+    const runtimeNameOf = (item: RuntimeIdentity) =>
+      item.type === 'DOCKER'
+        ? item.runtimeLabel || item.name
+        : item.name.slice(0, -'.service'.length);
     const [locations, definitions] = await Promise.all([
       monitorLocations(db)
         .where('l.server_id', '=', serverId)
@@ -109,6 +136,7 @@ export class RuntimeServices {
         .leftJoin('service_monitors as m', 'm.service_id', 's.id')
         .where('s.archived_at', 'is', null)
         .where('p.deleted_at', 'is', null)
+        .$if(items.length === 1, (q) => q.where('s.runtime_name', '=', runtimeNameOf(items[0]!)))
         .select([
           's.id as serviceId',
           's.name as serviceName',
@@ -139,16 +167,11 @@ export class RuntimeServices {
             matchesRuntimeSelector(item, location.selector, location.runtimeName),
         )
         .map((r) => r.association);
-      const runtimeName =
-        item.type === 'DOCKER'
-          ? item.runtimeLabel || item.name
-          : item.name.slice(0, -'.service'.length);
-      const definition = byRuntime.get(runtimeName);
+      const definition = byRuntime.get(runtimeNameOf(item));
       if (definition && !associations.some((a) => a.serviceId === definition.serviceId)) {
         associations.push({ ...definition, locationId: null, monitorEnabled: false });
       }
-      const { id, name, type, image, status, active, detail } = item;
-      return { id, name, type, image, status, active, detail, associations };
+      return associations;
     });
   }
   async list(serverId: string, type?: ServiceLogType) {
@@ -168,21 +191,70 @@ export class RuntimeServices {
               : '无法获取服务清单',
         });
     });
-    return { items: await this.withAssociations(serverId, items), errors, observedAt: Date.now() };
+    const links = await this.associations(serverId, items);
+    return {
+      items: items.map(({ id, name, type, image, status, active, detail }, i) => ({
+        id,
+        name,
+        type,
+        image,
+        status,
+        active,
+        detail,
+        associations: links[i]!,
+      })),
+      errors,
+      observedAt: Date.now(),
+    };
   }
   private async find(target: SshTarget, type: ServiceLogType, id: string) {
-    validateRuntimeId(type, id);
-    const item = (await this.inventory(target, type)).find((r) => r.id === id);
+    const output = await this.execute(
+      target,
+      runtimeIdentityCommand(type, id),
+      '无法核验实例',
+      15,
+      {},
+      type === 'DOCKER'
+        ? /no such (?:object|container)/i
+        : /(?:unit .+ (?:could not be found|not found)|no such unit)/i,
+    );
+    let item: RuntimeIdentity | null;
+    try {
+      item = parseRuntimeIdentity(type, id, output);
+    } catch {
+      throw new BadGatewayException('服务器返回的实例信息无效');
+    }
     if (!item) throw new NotFoundException('服务器上未找到该实例，请刷新清单');
     return item;
   }
-  async tail(serverId: string, type: ServiceLogType, id: string, limit: number) {
+  async tail(
+    serverId: string,
+    type: ServiceLogType,
+    id: string,
+    limit: number,
+    role: Role,
+    cursor?: string,
+  ) {
     const command = serviceLogsCommand(type, id, limit);
     const target = await this.servers.get(serverId);
-    const item = await this.find(target, type, id);
-    const [linked] = await this.withAssociations(serverId, [item]);
+    const identityScope = this.samples.digest([
+      role,
+      type,
+      id,
+      target.id,
+      target.host,
+      target.port,
+      target.username,
+      target.hostKeyFingerprint,
+      target.credentialId,
+      target.updatedAt,
+    ]);
+    const item = await sharePending(this.identities, identityScope, () =>
+      this.find(target, type, id),
+    );
+    const [associations] = await this.associations(serverId, [item]);
     const services = new Map(
-      linked!.associations.filter((a) => a.serviceId).map((a) => [a.serviceId, a.projectId]),
+      associations!.filter((a) => a.serviceId).map((a) => [a.serviceId, a.projectId]),
     );
     const values = await Promise.all([
       this.logs.redactionValues(null, null, target.credentialId),
@@ -190,22 +262,39 @@ export class RuntimeServices {
         this.logs.redactionValues(projectId, serviceId),
       ),
     ]);
+    const secrets = [...new Set(values.flat())].sort();
+    const scope = this.samples.digest([identityScope, item, limit, [...services], secrets]);
+    return this.samples.get(scope, cursor, () =>
+      this.readLines(target, type, bindJournalInvocation(command, item), limit, secrets),
+    );
+  }
+  private async readLines(
+    target: SshTarget,
+    type: ServiceLogType,
+    command: string,
+    limit: number,
+    secrets: string[],
+  ) {
     let diagnostic = '';
-    const output = await this.execute(target, command, '无法读取实例日志', 15, {
-      onData: (text, stream) => {
-        if (stream === 'stderr') diagnostic = (diagnostic + text).slice(-2000);
-      },
-    });
+    let output: string;
+    try {
+      output = await this.execute(target, command, '无法读取实例日志', 15, {
+        onData: (text, stream) => {
+          if (stream === 'stderr') diagnostic = (diagnostic + text).slice(-2000);
+        },
+      });
+    } catch (error) {
+      if (type === 'SYSTEMD' && diagnostic.split(/\r?\n/).includes(changedJournalState))
+        throw new ConflictException('读取期间服务实例已改变，请刷新后重试');
+      throw error;
+    }
     if (type === 'SYSTEMD' && journalUnavailable(diagnostic))
       throw new BadGatewayException('无法访问系统日志，请核对 journal 存储和读取权限');
-    const clean = redactLogMessage(output, [...new Set(values.flat())]);
+    const clean = redactLogMessage(output, secrets);
     const lines = clean.split(/\r?\n/);
     if (lines.at(-1) === '') lines.pop();
     if (type === 'SYSTEMD' && lines.length === 1 && lines[0] === '-- No entries --') lines.pop();
-    return {
-      lines: lines.slice(-limit).map((s) => (s.length > 8192 ? s.slice(0, 8192) + '…' : s)),
-      observedAt: Date.now(),
-    };
+    return lines.slice(-limit).map((s) => (s.length > 8192 ? s.slice(0, 8192) + '…' : s));
   }
   async control(
     serverId: string,

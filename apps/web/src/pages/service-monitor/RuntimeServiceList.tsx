@@ -13,6 +13,7 @@ import {
 import { monitorStatusNames, monitorStatusTone } from './monitor-activity';
 import { runtimeLabels, type RuntimeType } from './monitor-types';
 import { RuntimeMonitorControls, type RuntimeAssociation } from './RuntimeMonitorControls';
+import { useRuntimeLogTail } from './useRuntimeLogTail';
 import type { ServiceFilters } from './ServiceManagementList';
 
 type RuntimeAction = 'START' | 'STOP' | 'RESTART';
@@ -73,14 +74,11 @@ function RuntimeLogs({
   const terminal = useRef<HTMLPreElement>(null);
   const atBottom = useRef(true);
   const params = new URLSearchParams({ type: item.type, id: item.id, limit });
-  const logs = useResource<{ lines: string[]; observedAt: number }>(
-    base + '/logs?' + params,
-    follow ? 5000 : 0,
-  );
+  const logs = useRuntimeLogTail(base + '/logs?' + params, follow);
   useEffect(() => {
     const el = terminal.current;
     if (el && atBottom.current) el.scrollTop = el.scrollHeight;
-  }, [logs.data]);
+  }, [logs.data?.lines]);
   return (
     <Modal
       wide
@@ -360,7 +358,7 @@ export function RuntimeServiceList({
       ) : (
         list.data && (
           <RuntimeRows
-            key={JSON.stringify(filters)}
+            key={JSON.stringify([serverId, filters])}
             items={items}
             base={base}
             serverId={serverId}
