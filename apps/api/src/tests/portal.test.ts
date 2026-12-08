@@ -376,19 +376,15 @@ async function checkPortal(api: Api, viewer: Api, db: Kysely<Database>, userId: 
   ).body.data.locations as { id: string; serverId: string }[];
   for (const l of locs)
     await db
-      .insertInto('service_monitor_observations')
-      .values({
-        location_id: l.id,
+      .updateTable('service_monitor_observations')
+      .set({
         status: l.serverId === secondServer ? 'FAILED' : 'RUNNING',
         checked_at: now,
         message: 'fixture',
-        instances_json: '[]',
-        config_key: 'fixture',
-        next_at: now,
-        lease: null,
-        lease_until: 0,
       })
-      .execute();
+      .where('location_id', '=', l.id)
+      .returning('location_id')
+      .executeTakeFirstOrThrow();
   const matching = await get<{
     projects: {
       services: { targets: unknown[]; locations: { status: string; locationId: string }[] }[];
