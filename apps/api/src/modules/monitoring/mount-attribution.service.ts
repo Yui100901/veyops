@@ -216,7 +216,7 @@ export class MountAttributionService {
       links: Link[],
       artifact?: Artifact,
     ) {
-      path = path === '/' ? path : path.replace(/\/+$/, '');
+      if (typeof path === 'string' && path !== '/') path = path.replace(/\/+$/, '');
       if (!safePath(path)) {
         notes.add('部分登记路径不能核实');
         return;
