@@ -7,6 +7,7 @@ import { AuthModule } from './modules/auth/auth.module';
 import { AuthGuard } from './modules/auth/auth.guard';
 import { CredentialsModule } from './modules/credentials/credentials.service';
 import { ServersModule } from './modules/servers/servers.service';
+import { ConfigFilesModule } from './modules/config-files/config-files.module';
 import { ConfigurationInspectionsModule } from './modules/servers/configuration-inspections.module';
 import { ServerGroupsModule } from './modules/servers/server-groups';
 import { ProjectsModule } from './modules/projects/projects.service';
@@ -46,6 +47,7 @@ import { ServiceMonitorObservationsModule } from './modules/service-logs/service
     ServersModule,
     ServerGroupsModule,
     ConfigurationInspectionsModule,
+    ConfigFilesModule,
     ProjectsModule,
     EnvironmentSetsModule,
     PortalModule,

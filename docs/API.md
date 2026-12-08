@@ -541,6 +541,18 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 | `GET /configuration-inspections` | 分页查阅历史报告，可按 `groupId` 筛选。 |
 | `GET /configuration-inspections/:id`、`GET /configuration-inspections/:id/export` | 登录用户查看报告或下载 JSON。返回采样来源、当时的成员和基线版本，以及各主机逐字段的本次、参考与前次成功值。 |
 
+### 指定配置文件的差异与分发
+
+| 请求 | 输入与结果 |
+| --- | --- |
+| `POST /config-files/previews` | 提交绝对 `path`、`groupId` 或 `serverIds`、`referenceServerId` 或 UTF-8 `content`、`sensitive` 和 `validation`（`NONE`、`JSON`、`INI`）。参考机须在本次范围内，单文件最多 256 KiB。返回 15 分钟有效的预览 ID、参考摘要和每台机器的状态、旧摘要。普通文件的差异行包含新旧行号；敏感文件只展示摘要。 |
+| `POST /config-files/previews/:id/confirm` | 提交 `{serverIds, createServerIds}`。后一项逐台确认此前不存在、要新建文件的机器。相同预览与相同名单重复确认会返回同一 `taskId`；名单改变需新预览。 |
+| `GET /config-files/tasks/:id` | 查看任务类型、各台机器的结果和可用的重试或恢复操作。 |
+| `POST /config-files/tasks/:id/retry-preview` | 指定失败主机的 `serverIds`，重新读取目标、生成新预览。任务结束后的 7 天内可复用加密保存的参考内容。 |
+| `POST /config-files/tasks/:id/restore` | 提交 `{serverId}`，为该台创建恢复任务，使用它自己的备份；从缺失状态创建的文件可恢复到缺失状态。 |
+
+预览及写操作限管理员、运维员。写入前再次校验目标文件身份与摘要，校验失败保留原件。成功、冲突、校验失败和结果未知逐机记录。目标 Linux 需有 Python 3 并支持同文件系统原子改名；目标目录下的 `.veyops-config-state` 按任务保存该机恢复所需的数据。7 天期限适用于平台加密保存的重试参考内容，服务器上的恢复备份会保留，需纳入目标磁盘的空间规划。平台日志、审计和通用任务详情均不写入配置正文。
+
 ## 项目服务与发布状态
 
 | 接口                                                    | 权限与用途                                                                                                                                                                                                     |

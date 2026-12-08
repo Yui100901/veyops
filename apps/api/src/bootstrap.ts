@@ -38,6 +38,11 @@ export function configureApp(app: NestExpressApplication) {
   app.use('/api/v1/graph-webhooks', (request: Request, response: Response, next: NextFunction) =>
     graphWebhookJson(request, response, next),
   );
+  // UTF-8 reference text can expand up to sixfold when JSON escaped. Limit this explicit upload only.
+  const configFileJson = json({ limit: '1600kb', inflate: false });
+  app.use('/api/v1/config-files/previews', (req: Request, res: Response, next: NextFunction) =>
+    configFileJson(req, res, next),
+  );
   app.setGlobalPrefix('api/v1');
   app.useGlobalPipes(
     new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }),

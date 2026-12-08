@@ -4,6 +4,7 @@ import { executionGraphsMigration } from './execution-graphs-migration';
 import { serviceLogsMigration } from './service-log-migration';
 import { serviceMonitorsMigration } from './service-monitors-migration';
 import { serviceMonitorStateMigration } from './service-monitor-state-migration';
+import { configFileMigration } from './config-file-migration';
 import { configurationInspectionsMigration } from './configuration-inspections-migration';
 import { monitorMaintenanceMigration } from './monitor-maintenance-migration';
 import { serviceDiscoveryMigration } from './service-discovery-migration';
@@ -2677,6 +2678,7 @@ export const migrationProvider: MigrationProvider = {
       '069_monitor_maintenance': monitorMaintenanceMigration,
       '071_configuration_inspections': configurationInspectionsMigration,
       '072_delivery_flow_catalog': flowCatalogIndexes,
+      '076_config_file_distribution': configFileMigration,
     };
   },
 };

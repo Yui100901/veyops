@@ -25,6 +25,8 @@ export interface SshOptions {
   onData?: (text: string, stream: 'stdout' | 'stderr') => void;
   /** Internal protocol data only. The stream passed to onData is always redacted. */
   captureStdout?: boolean;
+  /** Private non-interactive protocol input, never included in the command or task output. */
+  stdin?: string | Buffer;
   interactiveInput?: (write: (line: string) => Promise<void>, signal: AbortSignal) => Promise<void>;
   secrets?: string[];
   variables?: ExecutionVariables;
@@ -137,6 +139,8 @@ export class SshService {
     // Send variable values on the SSH channel so remote process arguments stay free of secrets.
     if (exports !== undefined && options.interactiveInput)
       throw new SshExecutionError('交互命令不能写入运行变量');
+    if (options.stdin !== undefined && (options.interactiveInput || exports !== undefined))
+      throw new SshExecutionError('标准输入不能同时用于交互或运行变量');
     const script = options.interactiveInput
       ? `stty -echo 2>/dev/null || true\n${command}`
       : exports === undefined ? command : `. /dev/stdin || exit $?\n${command}`;
@@ -271,6 +275,7 @@ export class SshService {
               );
           });
           if (exports !== undefined) stream.end(exports);
+          else if (options.stdin !== undefined) stream.end(options.stdin);
           if (options.interactiveInput)
             void options.interactiveInput(
               (line) => new Promise<void>((resolve, reject) => {

@@ -5,6 +5,7 @@ import { message, navigate, post, useResource } from '../../api';
 import { Empty, ErrorBanner, Field, Loading } from '../../components';
 import type { Server, ServerGroup } from '../../models';
 import { GroupedTargetPicker } from '../operations/CompactTargetPicker';
+import { ConfigFileWorkspace } from './ConfigFileWorkspace';
 import { InspectionSchedule } from './BaselineApproval';
 import { InspectionHistory, InspectionReportView } from './InspectionReportView';
 import {
@@ -289,12 +290,14 @@ export function ServerComparison({
   initialGroupId?: string;
   onClose: () => void;
 }) {
-  const baselines = useResource<ConfigurationBaseline[]>(inspectionsPath + '/baselines');
+  const baselines = useResource<ConfigurationBaseline[]>(
+    view === 'files' ? null : inspectionsPath + '/baselines',
+  );
   const [completed, setCompleted] = useState<InspectionReport>();
   const mode =
-    view === 'new'
+    view === 'new' || view === 'files'
       ? canCollect
-        ? 'new'
+        ? view
         : 'history'
       : view === 'history' || view === 'baselines'
         ? view
@@ -305,7 +308,12 @@ export function ServerComparison({
   );
   const report = cached ?? (detail.data?.id === view ? detail.data : undefined);
   const tabs = [
-    ...(canCollect ? [['new', '发起对比']] : []),
+    ...(canCollect
+      ? [
+          ['new', '发起对比'],
+          ['files', '配置文件'],
+        ]
+      : []),
     ['history', '盘点记录'],
     ['baselines', '分组基线'],
   ];
@@ -323,7 +331,10 @@ export function ServerComparison({
             </a>
           ))}
         </nav>
-        <ErrorBanner error={baselines.error} retry={baselines.reload} />
+        {mode !== 'files' && <ErrorBanner error={baselines.error} retry={baselines.reload} />}
+        {mode === 'files' && (
+          <ConfigFileWorkspace servers={servers} groups={groups} initialGroupId={initialGroupId} />
+        )}
         {mode === 'new' && (
           <InspectionForm
             servers={servers}

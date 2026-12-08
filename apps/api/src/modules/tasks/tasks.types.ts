@@ -112,7 +112,7 @@ export interface TaskHandler {
 }
 
 export interface CreateTaskInput {
-  type: 'COMMAND' | 'OPERATION_PLAN' | 'PIPELINE' | 'GRAPH_MODULE' | 'IMAGE_OPERATION';
+  type: 'COMMAND' | 'OPERATION_PLAN' | 'PIPELINE' | 'GRAPH_MODULE' | 'IMAGE_OPERATION' | 'CONFIG_FILE';
   name: string;
   payload: TaskPayload;
   operationPlanVersionId?: string;

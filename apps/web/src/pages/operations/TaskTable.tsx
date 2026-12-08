@@ -10,6 +10,7 @@ import './task-center.css';
 
 const taskTypeNames: Record<string, string> = {
   COMMAND: '命令任务',
+  CONFIG_FILE: '配置文件',
   OPERATION_PLAN: '运维方案',
   PIPELINE: '构建与部署',
   GRAPH_CHECKOUT: '执行图源码拉取',
