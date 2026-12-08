@@ -188,13 +188,19 @@ export async function sampleLocation(
 }
 
 export function observationChanges(previous: MonitorObservation, current: MonitorObservation) {
-  const changes: { kind: MonitorEventKind; message: string }[] = [];
+  const changes: { kind: MonitorEventKind; message: string; instances?: RuntimeInstance[] }[] = [];
   const kind = (s: MonitorStatus): MonitorEventKind =>
     s === 'RESTARTING' ? 'RESTARTED' : s === 'PENDING' ? 'UNKNOWN' : s;
   if (previous.status !== current.status) {
     const recovered = current.status === 'RUNNING' && previous.status !== 'PENDING';
     changes.push({
       kind: recovered ? 'RECOVERED' : kind(current.status),
+      instances:
+        current.status === 'UNKNOWN' ||
+        current.status === 'UNREACHABLE' ||
+        !current.instances.length
+          ? previous.instances
+          : current.instances.filter((i) => i.state === current.status),
       message: recovered ? '运行恢复，' + current.message : current.message,
     });
   }
@@ -205,6 +211,7 @@ export function observationChanges(previous: MonitorObservation, current: Monito
       if (previous.status === current.status && instance.state !== 'RUNNING')
         changes.push({
           kind: kind(instance.state),
+          instances: [instance],
           message: instance.name + ' ' + words[instance.state],
         });
       continue;
@@ -231,7 +238,7 @@ export function observationChanges(previous: MonitorObservation, current: Monito
         (counterIncreased ? '，自动重启计数 ' + prior.restarts + ' → ' + instance.restarts : '');
       const recovery = changes.find((c) => c.kind === 'RECOVERED');
       if (recovery) recovery.message += '。' + message;
-      else changes.push({ kind: 'RESTARTED', message });
+      else changes.push({ kind: 'RESTARTED', message, instances: [instance] });
     }
     if (
       previous.status === current.status &&
@@ -241,6 +248,7 @@ export function observationChanges(previous: MonitorObservation, current: Monito
     )
       changes.push({
         kind: instance.state === 'RUNNING' ? 'RECOVERED' : kind(instance.state),
+        instances: [instance],
         message: instance.name + ' ' + words[instance.state],
       });
   }
@@ -252,7 +260,11 @@ export function observationChanges(previous: MonitorObservation, current: Monito
     const observed = new Set(current.instances.map((i) => i.name));
     for (const prior of previous.instances) {
       if (!observed.has(prior.name))
-        changes.push({ kind: 'MISSING', message: prior.name + ' 已从部署位置移除' });
+        changes.push({
+          kind: 'MISSING',
+          message: prior.name + ' 已从部署位置移除',
+          instances: [prior],
+        });
     }
   }
   return changes;

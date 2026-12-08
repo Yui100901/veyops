@@ -10,7 +10,11 @@ import { graphWorkbenchPath } from '../execution-graph/graph-workbench-context';
 import { simplifiedWorkspaceArtifactField } from '../execution-graph/simplified-flow';
 import { ProjectAccessLinks, type ProjectAccessLink } from './ProjectAccessLinks';
 import { DeliveryStatus, type DeliveryTarget } from './ProjectDeliveryStatus';
-import { serviceMonitorLogPath } from '../service-monitor/service-monitor-route';
+import {
+  serviceMonitorLogPath,
+  serviceMonitorPath,
+} from '../service-monitor/service-monitor-route';
+import { monitorStatusNames, type MonitorStatus } from '../service-monitor/monitor-activity';
 import { projectCreationPath, projectResourcePath } from './project-workspace-route';
 import './project-cards.css';
 
@@ -24,6 +28,23 @@ type ListedProject = {
     name: string;
     addresses: ProjectAccessLink[];
     targets: DeliveryTarget[];
+    flowAttempts?: {
+      id: string;
+      name: string;
+      status: string;
+      startedAt: number;
+      finishedAt: number | null;
+    }[];
+    locations?: {
+      monitorId: string;
+      locationId: string;
+      serverName: string;
+      type: string;
+      status: MonitorStatus;
+      message: string | null;
+      checkedAt: number | null;
+      stale: boolean;
+    }[];
   }[];
 };
 type Flow = {
@@ -261,7 +282,44 @@ function ProjectCard({
                 >
                   <ScrollText size={15} aria-hidden="true" /> 查看日志
                 </a>
-                <DeliveryStatus targets={service.targets} />
+                <h4>最近发布</h4>
+                {service.flowAttempts?.map((r) => (
+                  <a
+                    key={r.id}
+                    className="text-link"
+                    href={
+                      '#' +
+                      graphWorkbenchPath(project.id, { ...origin, pane: 'history', run: r.id })
+                    }
+                  >
+                    {r.name} · <Status value={r.status} /> ·{' '}
+                    {formatTime(r.finishedAt ?? r.startedAt)}
+                  </a>
+                ))}
+                {service.targets.length ? (
+                  <DeliveryStatus targets={service.targets} />
+                ) : (
+                  !service.flowAttempts?.length && <small>暂无发布记录</small>
+                )}
+                <h4>当前运行</h4>
+                {service.locations?.length ? (
+                  service.locations.map((loc) => (
+                    <a
+                      key={loc.locationId}
+                      className="text-link"
+                      href={'#' + serviceMonitorPath(loc.monitorId, loc.locationId)}
+                      title={[loc.message, loc.checkedAt && formatTime(loc.checkedAt)]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    >
+                      {loc.serverName} · {loc.type === 'DOCKER' ? 'Docker' : 'systemd'} ·{' '}
+                      {monitorStatusNames[loc.status]}
+                      {loc.stale && '（观测已过期）'}
+                    </a>
+                  ))
+                ) : (
+                  <small>未启用监控</small>
+                )}
               </div>
               <ProjectAccessLinks addresses={service.addresses} density="compact" showEmpty />
               <div className="project-card-flows">
@@ -290,6 +348,7 @@ export function ProjectsPage({ user, search }: { user: User; search?: string }) 
   const filterKey = filters.toString();
   const projects = useResource<{ projects: ListedProject[]; tags: string[] }>(
     '/project-catalog' + (filterKey ? '?' + filterKey : ''),
+    15000,
   );
   const catalog = useResource<ProjectFlows[]>('/delivery-flows', 15000);
   const byProject = new Map((catalog.data ?? []).map((entry) => [entry.projectId, entry]));

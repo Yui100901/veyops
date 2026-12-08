@@ -1,14 +1,6 @@
 import './project-workspace.css';
-import { lazy, Suspense, useEffect, useRef } from 'react';
-import {
-  ArrowLeft,
-  Box,
-  Boxes,
-  Braces,
-  FolderGit2,
-  GitFork,
-  Settings2,
-} from 'lucide-react';
+import { lazy, Suspense, useEffect, useMemo } from 'react';
+import { ArrowLeft, Box, Boxes, Braces, FolderGit2, GitFork, Settings2 } from 'lucide-react';
 import { formatTime, useResource } from '../../api';
 import { ErrorBanner, Loading, PageHeader, Status } from '../../components';
 import type { ProjectDetail, User } from '../../models';
@@ -47,7 +39,13 @@ export function ProjectWorkspace({
   const { id, entry, location, search, tab } = route;
   const query = new URLSearchParams(search);
   const runId = query.get('run') ?? undefined;
-  const graphRunDrafts = useRef<GraphRunDrafts>(new Map());
+  const graphRunDrafts = useMemo<GraphRunDrafts>(
+    () =>
+      Object.assign(new Map(), {
+        artifactStorageKey: 'veyops:artifact-choice:' + user.id + ':' + id,
+      }),
+    [user.id, id],
+  );
   const projectResource = useResource<ProjectDetail>(
     `/projects/${id}${entry === 'artifacts' || entry === 'graph' ? '/delivery-context' : ''}`,
   );
@@ -111,7 +109,7 @@ export function ProjectWorkspace({
               embedded
               project={project}
               reloadProject={projectResource.reload}
-              runDrafts={graphRunDrafts.current}
+              runDrafts={graphRunDrafts}
               runId={runId}
               search={search}
             />

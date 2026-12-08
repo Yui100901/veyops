@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, Play } from 'lucide-react';
+import { batchHref } from './ReleaseBatch';
 import { ApiError, message, post, type ExecutionPlanIssue } from '../../../api';
 import { ErrorBanner, Field } from '../../../components';
 import type { ProjectDetail } from '../../../models';
@@ -16,6 +17,7 @@ import { ExecutionGraphRepairLinks, runParameterFields } from './ExecutionGraphR
 import { GraphRunResults, planIssueLabels, repairKind } from './ExecutionGraphRunEvidence';
 import { ExecutionGraphStartStatus } from './ExecutionGraphStartStatus';
 import { WorkspaceHistoryInput } from './WorkspaceHistoryInput';
+import { ArtifactBuildPicker } from './ArtifactBuildPicker';
 import {
   branchLabel,
   graphKey,
@@ -43,7 +45,7 @@ type TargetBatchPreview = {
 };
 type TargetBatchRun = { runId: string; serverId: string };
 type ParameterEdits = Record<string, { schema: string; value: unknown }>;
-export type GraphRunDrafts = Map<string, ParameterEdits>;
+export type GraphRunDrafts = Map<string, ParameterEdits> & { artifactStorageKey?: string };
 
 function parameterSchema(field: GraphField) {
   return JSON.stringify([
@@ -171,7 +173,17 @@ export function ExecutionGraphStart({
     workbenchScope.serviceId,
     workbenchScope.environmentId,
   ]);
-  const [edits, setEdits] = useState<ParameterEdits>(() => drafts?.get(draftKey) ?? {});
+  const artifactStorageKey =
+    drafts?.artifactStorageKey && drafts.artifactStorageKey + ':' + version + ':' + draftKey;
+  const [edits, setEdits] = useState<ParameterEdits>(() => {
+    const memory = drafts?.get(draftKey);
+    if (memory || !artifactStorageKey) return memory ?? {};
+    try {
+      return JSON.parse(sessionStorage.getItem(artifactStorageKey) ?? '{}') ?? {};
+    } catch {
+      return {};
+    }
+  });
   const parameters: Record<string, unknown> = {
     ...Object.fromEntries(
       fields.map((field) => {
@@ -296,14 +308,18 @@ export function ExecutionGraphStart({
         }
         key.current = graphKey('run');
       } else if (batchPreview) {
-        const { runs } = await post<{ runs: TargetBatchRun[] }>(base + '/run-targets', {
-          version,
-          inputs: runtimeInputs(),
-          expectedConfigurationHash: batchPreview.configurationHash,
-          idempotencyKey: key.current,
-        });
-        drafts?.delete(draftKey);
-        setBatchRuns(runs);
+        const { runs, batchId } = await post<{ runs: TargetBatchRun[]; batchId?: string }>(
+          base + '/run-targets',
+          {
+            version,
+            inputs: runtimeInputs(),
+            expectedConfigurationHash: batchPreview.configurationHash,
+            idempotencyKey: key.current,
+          },
+        );
+        clearDraft();
+        if (batchId) window.location.hash = batchHref(project.id, batchId);
+        else setBatchRuns(runs);
         setBatchPreview(undefined);
       } else {
         const run = await post<GraphRun>(base + '/run', {
@@ -313,7 +329,7 @@ export function ExecutionGraphStart({
           expectedPlanSections: preview.planSections,
           idempotencyKey: key.current,
         });
-        drafts?.delete(draftKey);
+        clearDraft();
         onRun(run.id);
       }
     } catch (err) {
@@ -353,11 +369,44 @@ export function ExecutionGraphStart({
       ),
     };
   }
+  function clearDraft() {
+    drafts?.delete(draftKey);
+    if (artifactStorageKey) {
+      try {
+        sessionStorage.removeItem(artifactStorageKey);
+      } catch {
+        /* Browser storage may be disabled. */
+      }
+    }
+  }
   function updateParameter(field: GraphField, value: unknown) {
+    updateParameters({ [field.id]: value });
+  }
+  function updateParameters(changes: Record<string, unknown>) {
     const next = { ...(drafts?.get(draftKey) ?? edits) };
-    if (value === undefined) delete next[field.id];
-    else next[field.id] = { schema: parameterSchema(field), value };
+    for (const field of fields) {
+      if (!Object.hasOwn(changes, field.id)) continue;
+      const value = changes[field.id];
+      if (value === undefined) delete next[field.id];
+      else next[field.id] = { schema: parameterSchema(field), value };
+    }
     drafts?.set(draftKey, next);
+    if (artifactStorageKey) {
+      const persisted = Object.fromEntries(
+        Object.entries(next).filter(
+          ([id, edit]) =>
+            (artifactDefinitions.has(id) || id === simplifiedWorkspaceArtifactField) &&
+            typeof edit.value === 'string',
+        ),
+      );
+      try {
+        if (Object.keys(persisted).length)
+          sessionStorage.setItem(artifactStorageKey, JSON.stringify(persisted));
+        else sessionStorage.removeItem(artifactStorageKey);
+      } catch {
+        /* In-memory edits are still available. */
+      }
+    }
     setEdits(next);
     if (planIssue) {
       setPlanIssue(undefined);
@@ -453,8 +502,10 @@ export function ExecutionGraphStart({
                     if (mode === 'NEW') updateParameter(workspaceField, undefined);
                   }}
                 >
-                  <option value="NEW">使用新工作区</option>
-                  <option value="HISTORICAL">使用历史目录</option>
+                  <option value="NEW">
+                    {flow.nodes.some((n) => n.type === 'CHECKOUT') ? '按源码检出' : '使用新工作区'}
+                  </option>
+                  <option value="HISTORICAL">从历史工作区重建</option>
                 </select>
               </Field>
             )}
@@ -469,12 +520,28 @@ export function ExecutionGraphStart({
               >
                 <WorkspaceHistoryInput
                   projectId={project.id}
+                  projectName={project.name}
+                  serverIds={targetIds}
                   value={parameters[workspaceField.id]}
                   change={(id) => updateParameter(workspaceField, id)}
                 />
+                <p className="field-note">校验整工作区归档后，在本次新目录中恢复并跳过源码检出。</p>
               </div>
             )}
           </div>
+        )}
+        {editableEntryFields.some((field) => artifactDefinitions.has(field.id)) && (
+          <ArtifactBuildPicker
+            key={draftKey}
+            projectId={project.id}
+            serviceId={start?.release?.serviceId}
+            bindings={editableEntryFields.flatMap((field) => {
+              const definitionId = artifactDefinitions.get(field.id);
+              return definitionId ? [{ fieldId: field.id, definitionId }] : [];
+            })}
+            values={parameters}
+            fill={updateParameters}
+          />
         )}
         {orderedEntryFields.map((field) => {
           const artifactDefinitionId = artifactDefinitions.get(field.id);
@@ -492,7 +559,11 @@ export function ExecutionGraphStart({
               <GraphFieldValue
                 field={field}
                 project={project}
-                scope={artifactDefinitionId ? { artifactDefinitionId } : scope}
+                scope={
+                  artifactDefinitionId
+                    ? { artifactDefinitionId, serviceId: scope.serviceId, targets: scope.targets }
+                    : scope
+                }
                 disabled={hasRuntimePreset(field)}
                 checkRequired
                 canManageProjectResources={!shared.has(field.type)}

@@ -1,4 +1,7 @@
 import {
+  ArrayMaxSize,
+  ArrayNotEmpty,
+  IsArray,
   IsIn,
   IsInt,
   IsOptional,
@@ -9,7 +12,7 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 
 export class DeliveryFilters {
   @IsOptional() @IsUUID() serviceId?: string;
@@ -26,6 +29,8 @@ export class DeliveryRecordFilters extends DeliveryFilters {
 }
 
 export class ArtifactFilters extends DeliveryRecordFilters {
+  @IsOptional() @IsString() @MaxLength(200) q?: string;
+  @IsOptional() @IsUUID() graphRunId?: string;
   @IsOptional() @IsUUID() artifactDefinitionId?: string;
   @IsOptional() @IsIn(['true']) unclassified?: 'true';
   @IsOptional() @IsUUID() environmentSetId?: string;
@@ -38,4 +43,20 @@ export class ArtifactFilters extends DeliveryRecordFilters {
   @IsOptional()
   @IsIn(['NOT_CHECKED', 'AVAILABLE', 'MISSING', 'CHANGED', 'UNVERIFIABLE'])
   verificationStatus?: string;
+}
+
+export class ArtifactChoiceFilters extends ArtifactFilters {
+  @IsUUID() declare projectId: string;
+  @IsIn(['DEPLOY', 'NAMED', 'WORKSPACE']) purpose!: 'DEPLOY' | 'NAMED' | 'WORKSPACE';
+}
+
+export class ArtifactBuildFilters extends ArtifactFilters {
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.split(',') : value,
+  )
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(100)
+  @IsUUID(undefined, { each: true })
+  definitions!: string[];
 }

@@ -114,7 +114,7 @@ test('Docker exits, unhealthy containers, automatic restart counters and manual 
   const before = measure('running', 'healthy', 0, 'first-start', 0);
   const after = measure('running', 'healthy', 0, 'second-start', 0);
   assert.deepEqual(observationChanges(before, after), [
-    { kind: 'RESTARTED', message: 'web 发生重启' },
+    { kind: 'RESTARTED', message: 'web 发生重启', instances: after.instances },
   ]);
   const resumed = observationChanges({ ...before, status: 'UNREACHABLE' }, after);
   assert.deepEqual(
@@ -153,8 +153,10 @@ async function checkState(url?: string) {
   let output =
     'LoadState=loaded\nActiveState=active\nSubState=running\nNRestarts=0\nInvocationID=first';
   let offline = false;
+  const probes: string[] = [];
   const ssh = {
-    execute: async (_: unknown, command: string) => {
+    execute: async (target: { id: string }, command: string) => {
+      probes.push(target.id);
       assert.match(command, /systemctl show/);
       assert.match(command, /orders\.service/);
       if (offline) throw new Error('socket unavailable');
@@ -274,6 +276,52 @@ async function checkState(url?: string) {
     output = 'LoadState=not-found\nActiveState=inactive';
     await state.refresh(monitor);
     assert.equal((await state.activity(1)).issues[0]?.status, 'MISSING');
+    const originalLocation = await db
+      .selectFrom('service_log_sources')
+      .where('id', '=', location)
+      .selectAll()
+      .executeTakeFirstOrThrow();
+    const hostA = randomUUID(),
+      locA = randomUUID();
+    await db
+      .insertInto('servers')
+      .values({
+        id: hostA,
+        name: 'Host A',
+        host: 'host-a',
+        username: 'ops',
+        created_at: 1,
+        updated_at: 1,
+      })
+      .execute();
+    await db
+      .insertInto('service_log_sources')
+      .values({ ...originalLocation, id: locA, server_id: hostA })
+      .execute();
+    const newer = Date.now() + 10000;
+    await db
+      .insertInto('service_monitor_events')
+      .values(
+        Array.from({ length: 21 }, () => ({
+          id: randomUUID(),
+          location_id: locA,
+          kind: 'RUNNING' as const,
+          status: 'RUNNING' as const,
+          level: 'NORMAL' as const,
+          message: 'A',
+          created_at: newer,
+        })),
+      )
+      .execute();
+    const page = await state.events(monitor, 1, location);
+    assert.equal(page.items[0]?.kind, 'MISSING');
+    assert.deepEqual(page.items[0]?.instances, [{ id: 'orders.service', name: 'orders.service' }]);
+    const next = await state.events(monitor, 1, location, page.nextCursor!);
+    assert.notEqual(next.items[0]?.id, page.items[0]?.id);
+    assert.equal(next.items[0]?.locationId, location);
+    const before = probes.length;
+    await state.refresh(monitor, location);
+    assert.deepEqual(probes.slice(before), [host]);
     assert.equal((await notifications.unreadCount(b)).unreadCount, 0);
   } finally {
     await state.onModuleDestroy();

@@ -774,6 +774,9 @@ export interface PipelineTriggerHistoryTable {
 }
 
 export interface Database extends ServiceLogSchema, ServiceMonitorStateSchema {
+  runtime_operations: import('./runtime-operation-migration').RuntimeOperationRow;
+  release_batches: import('./release-batch-migration').ReleaseBatch;
+  release_batch_members: import('./release-batch-migration').BatchMember;
   server_image_inventories: {
     server_id: string;
     endpoint: string;

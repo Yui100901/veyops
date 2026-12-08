@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import type { Kysely } from 'kysely';
 import type { Database } from '../../core/database/schema';
 import type { NotificationsQuery } from '../notifications/notification.types';
@@ -24,7 +25,7 @@ const locationFields = [
   'p.name as projectName',
   'm.service_id as serviceId',
 ] as const;
-function events(db: Kysely<Database>) {
+export function monitorEventQuery(db: Kysely<Database>) {
   return monitorLocations(db)
     .innerJoin('service_monitor_events as e', 'e.location_id', 'l.id')
     .where('e.kind', '!=', 'HOST_RECOVERED');
@@ -39,14 +40,40 @@ const eventFields = [
   'e.created_at as createdAt',
 ] as const;
 
-export async function monitorEvents(db: Kysely<Database>, limit: number, monitorId?: string) {
-  return events(db)
-    .select(eventFields)
+type EventInstance = { id: string; name: string };
+export async function monitorEvents(
+  db: Kysely<Database>,
+  limit: number,
+  monitorId?: string,
+  locationId?: string,
+  cursor?: string,
+  eventId?: string,
+) {
+  const position =
+    typeof cursor === 'string' ? cursor.match(/^(\d{1,16})\.([\da-f-]{36})$/i) : null;
+  if (cursor && (!position || !Number.isSafeInteger(Number(position[1]))))
+    throw new BadRequestException('事件游标无效');
+  const rows = await monitorEventQuery(db)
+    .select([...eventFields, 'e.instances_json'])
     .$if(!!monitorId, (q) => q.where('m.id', '=', monitorId!))
+    .$if(!!locationId, (q) => q.where('l.id', '=', locationId!))
+    .$if(!!eventId, (q) => q.where('e.id', '=', eventId!))
+    .$if(!!position, (q) =>
+      q.where((eb) =>
+        eb.or([
+          eb('e.created_at', '<', Number(position![1])),
+          eb.and([eb('e.created_at', '=', Number(position![1])), eb('e.id', '<', position![2]!)]),
+        ]),
+      ),
+    )
     .orderBy('e.created_at', 'desc')
     .orderBy('e.id', 'desc')
     .limit(limit)
     .execute();
+  return rows.map(({ instances_json, ...event }) => ({
+    ...event,
+    instances: JSON.parse(instances_json) as EventInstance[],
+  }));
 }
 export async function monitorActivity(db: Kysely<Database>, limit: number) {
   const active = monitorLocations(db)
@@ -60,6 +87,17 @@ export async function monitorActivity(db: Kysely<Database>, limit: number) {
     monitorEvents(db, limit),
     problems
       .select([...locationFields, 'o.status', 'o.message', 'o.checked_at as checkedAt'])
+      .select((eb) =>
+        eb
+          .selectFrom('service_monitor_events as e')
+          .select('e.id')
+          .whereRef('e.location_id', '=', 'l.id')
+          .whereRef('e.status', '=', 'o.status')
+          .orderBy('e.created_at', 'desc')
+          .orderBy('e.id', 'desc')
+          .limit(1)
+          .as('latestEventId'),
+      )
       .orderBy('o.checked_at', 'desc')
       .orderBy('l.id')
       .limit(8)
@@ -134,10 +172,34 @@ export async function monitorNotices(
   const roots = [...new Set(rows.flatMap((row) => (row.root ? [row.root] : [])))];
   const members = roots.length
     ? await incidentMembers(db)
-        .select([...locationFields, 'member.host_event_id as root', 's.name as serviceName'])
+        .select([
+          ...locationFields,
+          'member.host_event_id as root',
+          's.name as serviceName',
+          'member.id as eventId',
+          'member.message',
+          'member.kind',
+          'member.status',
+          'member.level',
+          'member.created_at as createdAt',
+        ])
+        .where((eb) =>
+          eb(
+            'member.id',
+            '=',
+            eb
+              .selectFrom('service_monitor_events as first')
+              .select('first.id')
+              .whereRef('first.host_event_id', '=', 'member.host_event_id')
+              .whereRef('first.location_id', '=', 'member.location_id')
+              .where('first.kind', '=', 'UNREACHABLE')
+              .orderBy('first.created_at')
+              .orderBy('first.id')
+              .limit(1),
+          ),
+        )
         .where('member.host_event_id', 'in', roots)
         .$if(!!filters.projectId, (q) => q.where('m.project_id', '=', filters.projectId!))
-        .distinct()
         .orderBy('m.name')
         .orderBy('l.id')
         .execute()
@@ -153,20 +215,27 @@ export async function monitorNotices(
     const representative =
       affected?.find((row) => row.locationId === event.locationId) ?? affected?.[0];
     // Keep historical receipts usable when their original project has been archived.
-    const monitorEvent = representative
-      ? {
-          ...event,
-          kind: event.kind === 'HOST_RECOVERED' ? ('RECOVERED' as const) : event.kind,
-          message: event.level === 'NORMAL' ? '服务器 SSH 连接已恢复' : '无法通过 SSH 连接服务器',
-          locationId: representative.locationId,
-          monitorId: representative.monitorId,
-          monitorName: representative.monitorName,
-          type: representative.type,
-          serviceId: representative.serviceId,
-          projectId: representative.projectId,
-          projectName: representative.projectName,
-        }
-      : event;
+    const monitorEvent =
+      representative &&
+      (event.kind === 'HOST_RECOVERED' || event.locationId !== representative.locationId)
+        ? {
+            id: representative.eventId,
+            kind: representative.kind,
+            status: representative.status,
+            level: representative.level,
+            message: representative.message,
+            createdAt: representative.createdAt,
+            serverId: representative.serverId,
+            serverName: representative.serverName,
+            locationId: representative.locationId,
+            monitorId: representative.monitorId,
+            monitorName: representative.monitorName,
+            type: representative.type,
+            serviceId: representative.serviceId,
+            projectId: representative.projectId,
+            projectName: representative.projectName,
+          }
+        : event;
     return {
       id: noticeId,
       readAt,
@@ -186,10 +255,12 @@ export async function monitorNotices(
       ...(affected?.length
         ? {
             hostIncident: {
+              status: event.level === 'NORMAL' ? ('RECOVERED' as const) : ('UNREACHABLE' as const),
               serverId: event.serverId,
               serverName: event.serverName,
               affectedLocations: affected.map(
                 ({
+                  eventId,
                   locationId,
                   monitorId,
                   monitorName,
@@ -198,6 +269,7 @@ export async function monitorNotices(
                   serviceId,
                   type,
                 }) => ({
+                  eventId,
                   locationId,
                   monitorId,
                   monitorName,

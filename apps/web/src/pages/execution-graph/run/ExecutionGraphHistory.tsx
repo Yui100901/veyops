@@ -1,3 +1,4 @@
+import { batchHref } from './ReleaseBatch';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowLeft } from 'lucide-react';
 import {
@@ -7,6 +8,7 @@ import {
   navigate,
   post,
   useResource,
+  terminalExecution,
   type ExecutionPlanIssue,
 } from '../../../api';
 import {
@@ -386,7 +388,14 @@ export function ExecutionGraphHistory({
             <tbody>
               {list.data.map((run) => (
                 <tr key={run.id}>
-                  <td>{run.flowName}</td>
+                  <td>
+                    {run.flowName}{' '}
+                    {run.batchId && (
+                      <a className="text-link" href={batchHref(project.id, run.batchId)}>
+                        发布批次
+                      </a>
+                    )}
+                  </td>
                   <td>v{run.version}</td>
                   <td>
                     <Status value={run.status} />
@@ -462,7 +471,7 @@ export function ExecutionGraphRunDetails({
   taskCenter?: boolean;
 }) {
   const projectId = project.id;
-  const run = useResource<RunDetail>(path, 3000);
+  const run = useResource<RunDetail>(path, 3000, terminalExecution);
   const [deleteDialog, setDeleteDialog] = useState(false);
   const [cancelDialog, setCancelDialog] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -628,6 +637,7 @@ export function ExecutionGraphRunDetails({
               在项目中查看
             </a>
           )}
+          <RefreshButton onClick={run.reload} />
           {canCancel && active && (
             <button
               type="button"
@@ -659,6 +669,11 @@ export function ExecutionGraphRunDetails({
               <div className="graph-history-overview" ref={overview}>
                 <div className="heading-actions">
                   <h3>{item.flowName}</h3>
+                  {item.batchId && (
+                    <a className="text-link" href={batchHref(project.id, item.batchId)}>
+                      查看发布批次
+                    </a>
+                  )}
                   <Status value={item.status} />
                 </div>
                 <small>

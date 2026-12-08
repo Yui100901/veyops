@@ -82,6 +82,8 @@ test('runtime HTTP endpoints link instances, bound and redact logs, and restrict
   let dockerAvailable = true,
     denyJournal = false;
   const commands: string[] = [];
+  let restartGate: Promise<void> | undefined;
+  let dispatched: (() => void) | undefined;
   const fakeSsh = {
     async execute(target: SshTarget, script: string, options: SshOptions) {
       assert.equal(target.id, host);
@@ -116,7 +118,14 @@ test('runtime HTTP endpoints link instances, bound and redact logs, and restrict
           stdout: '2026-12-01T00:00:00Z Cookie: session=test-cookie\nbare-sensitive\n',
         };
       }
-      if (command.includes('docker container restart')) return { exitCode: 0, stdout: containerId };
+      if (command.includes('docker container restart')) {
+        if (restartGate) {
+          dispatched?.();
+          await restartGate;
+          throw new Error('transport closed');
+        }
+        return { exitCode: 0, stdout: containerId };
+      }
       if (command.includes('systemctl --no-ask-password stop'))
         return { exitCode: 1, stdout: 'sensitive error' };
       throw new Error('unexpected command');
@@ -298,17 +307,34 @@ test('runtime HTTP endpoints link instances, bound and redact logs, and restrict
     assert.equal(commands.filter((c) => c.includes('docker logs')).length, 1);
     await operator
       .post(base + '/actions')
-      .send({ ...docker, id: 'f'.repeat(64), action: 'RESTART' })
+      .send({ ...docker, id: 'f'.repeat(64), action: 'RESTART', requestId: randomUUID() })
       .expect(404);
+    const requestId = randomUUID();
+    const restart = () =>
+      operator
+        .post(base + '/actions')
+        .send({ ...docker, action: 'RESTART', requestId })
+        .expect(201);
+    const repeated = await Promise.all([restart(), restart()]);
+    assert.deepEqual(
+      repeated.map((r) => r.body.data.id),
+      [requestId, requestId],
+    );
+    assert.equal((await restart()).body.data.status, 'SUCCEEDED');
+    assert.equal(
+      (await viewer.get(base + '/actions/' + requestId).expect(200)).body.data.observed,
+      'FAILED',
+    );
     await operator
       .post(base + '/actions')
-      .send({ ...docker, action: 'RESTART' })
-      .expect(201);
+      .send({ ...docker, action: 'STOP', requestId })
+      .expect(409);
     assert.equal(commands.filter((c) => c.includes('docker container restart')).length, 1);
     const failed = await operator
       .post(base + '/actions')
-      .send({ ...systemd, action: 'STOP' })
-      .expect(502);
+      .send({ ...systemd, action: 'STOP', requestId: randomUUID() })
+      .expect(201);
+    assert.ok(['UNCERTAIN', 'FAILED'].includes(failed.body.data.status));
     assert.doesNotMatch(failed.text, /sensitive error/);
     const audit = await db
       .selectFrom('audit_logs')
@@ -324,6 +350,50 @@ test('runtime HTTP endpoints link instances, bound and redact logs, and restrict
       JSON.parse(audit.find((r) => r.action === 'runtime_service.stop')!.details_json).success,
       false,
     );
+    let finish!: () => void;
+    const sent = new Promise<void>((resolve) => {
+      dispatched = resolve;
+    });
+    restartGate = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const lostKey = randomUUID();
+    const lost = { ...docker, action: 'RESTART', requestId: lostKey };
+    const original = operator
+      .post(base + '/actions')
+      .send(lost)
+      .expect(201)
+      .then((r) => r.body.data);
+    await sent;
+    try {
+      assert.equal(
+        (
+          await operator
+            .post(base + '/actions')
+            .send(lost)
+            .expect(201)
+        ).body.data.status,
+        'PROCESSING',
+      );
+      await operator
+        .post(base + '/actions')
+        .send({ ...docker, action: 'STOP', requestId: randomUUID() })
+        .expect(409);
+    } finally {
+      finish();
+    }
+    assert.equal((await original).status, 'UNCERTAIN');
+    assert.equal(
+      (
+        await operator
+          .post(base + '/actions')
+          .send(lost)
+          .expect(201)
+      ).body.data.status,
+      'UNCERTAIN',
+    );
+    await operator.post(base + '/actions/' + lostKey + '/check').expect(201);
+    assert.equal(commands.filter((c) => c.includes('docker container restart')).length, 2);
     denyJournal = true;
     await viewer
       .get(base + '/logs')

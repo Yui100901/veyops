@@ -166,6 +166,7 @@ export type SimplifiedEnvironmentEntry =
   | SimplifiedEnvironmentVariableEntry;
 
 export class SimplifiedStart {
+  @ValidateIf((_o, value) => value !== undefined) @IsBoolean() workspaceRebuild?: boolean;
   @ValidateIf((_o, v) => v !== undefined)
   @IsArray()
   @ArrayMaxSize(20)
@@ -525,16 +526,22 @@ function usesSimplifiedArtifactDeclarations(nodes: readonly GraphNode[]) {
 }
 
 export function simplifiedWorkspaceInput(flow: GraphFlow): GraphField | undefined {
+  const start = flow.nodes.find(({ type }) => type === 'START');
+  const end = flow.nodes.find(({ type }) => type === 'END');
+  const builds = new Set(flow.nodes.filter((n) => n.type === 'BUILD').map((n) => n.id));
+  const buildEntry =
+    builds.size > 0 &&
+    (start?.start?.workspaceRebuild ||
+      flow.edges.some((edge) => edge.to === end?.id && builds.has(edge.from)));
   if (
     flow.model !== 'FLOW_V2' ||
-    usesSimplifiedArtifactDeclarations(flow.nodes) ||
+    (usesSimplifiedArtifactDeclarations(flow.nodes) && !buildEntry) ||
     flow.nodes.some(({ type }) =>
       ['DEPLOY_ARTIFACT', 'ROLLBACK_ARTIFACT', 'SOURCE_REVIEW'].includes(type),
     ) ||
     !flow.nodes.some(({ type }) => ['BUILD', 'SHELL', 'CHECK'].includes(type))
   )
     return undefined;
-  const start = flow.nodes.find(({ type }) => type === 'START');
   return {
     id: 'workspaceArtifactId',
     name: '历史目录',
@@ -578,8 +585,12 @@ export function simplifiedTriggerArtifactInput(flow?: GraphFlow): GraphField | u
 export function simplifiedTriggerArtifactInputs(flow?: GraphFlow): GraphField[] {
   if (flow?.model !== 'FLOW_V2') return [];
   const legacy = simplifiedTriggerArtifactInput(flow);
+  const workspace = simplifiedWorkspaceInput(flow);
   return [
     ...(legacy ? [legacy] : []),
+    ...(workspace && !workspace.required && usesSimplifiedArtifactDeclarations(flow.nodes)
+      ? [workspace]
+      : []),
     ...simplifiedArtifactBindings(flow).flatMap((input) =>
       input.source === 'RUN_PARAMETER'
         ? [

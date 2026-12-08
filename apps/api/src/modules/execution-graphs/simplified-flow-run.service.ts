@@ -28,6 +28,7 @@ import {
 import {
   ArtifactsService,
   deploymentFingerprint,
+  replicaContent,
   type HistoricalWorkspace,
 } from '../artifacts/artifacts.service';
 import { BuildsService, type BuildSession } from '../builds/builds.service';
@@ -173,28 +174,13 @@ type FixedArtifactInput = {
   relativePath?: string;
   artifactId?: string;
   fingerprint?: string;
+  sourceRunId?: string;
+  sourceCommit?: string;
   sourceServerId?: string;
   replicas?: { id: string; fingerprint: string; sourceServerId?: string }[];
   buildNodeId?: string;
   imageName?: string;
 };
-
-function replicaContent(row: Selectable<ArtifactsTable>) {
-  const physical = row.physical_json && (JSON.parse(row.physical_json) as ArtifactPhysical);
-  if (!physical || physical.kind !== row.artifact_kind) return undefined;
-  if (physical.kind === 'DOCKER_IMAGE')
-    return physical.imageId && physical.platform && physical.imageReference
-      ? JSON.stringify([
-          physical.kind,
-          physical.imageId,
-          physical.platform,
-          physical.imageReference,
-        ])
-      : undefined;
-  return physical.sha256 && physical.sizeBytes !== undefined
-    ? JSON.stringify([physical.kind, physical.sha256, physical.sizeBytes, physical.fileName])
-    : undefined;
-}
 
 type FlowImageOutput = NonNullable<SimplifiedFinish['images']>[number] & {
   push?: { registryId: string; registryUrl: string; repository?: string };
@@ -233,6 +219,8 @@ export function publicFlowArtifacts(plan: SimplifiedRunPlan) {
       name,
       source,
       artifactId,
+      sourceRunId,
+      sourceCommit,
       environmentVariable,
       legacyEnvironmentVariable,
       parameterId,
@@ -243,6 +231,8 @@ export function publicFlowArtifacts(plan: SimplifiedRunPlan) {
       name,
       source,
       artifactId,
+      sourceRunId,
+      sourceCommit,
       environmentVariable: environmentVariable ?? legacyArtifactEnvironmentVariable(key),
       legacyEnvironmentVariable,
       parameterId: parameterId ?? simplifiedArtifactParameterKey({ key, artifactDefinitionId }),
@@ -440,7 +430,7 @@ export class SimplifiedFlowRunService {
             .map(({ key }) => 'var:' + key)
         : []),
       ...(requiresArtifact || release?.allowArtifactOverride ? ['artifactId'] : []),
-      ...(workspaceInput && !automation ? ['workspaceArtifactId'] : []),
+      ...(workspaceInput ? ['workspaceArtifactId'] : []),
     ]);
     const overrides = input.parameters ?? {};
     if (Object.keys(overrides).some((key) => key.startsWith('git:')))
@@ -449,8 +439,8 @@ export class SimplifiedFlowRunService {
         'sources',
         'Git 版本由已发布的开始节点配置，请调整草稿后重新发布',
       );
-    if (overrides.workspaceArtifactId !== undefined && (!workspaceInput || automation))
-      throw issue('ARTIFACT', 'workspaceArtifactId', '此入口仅支持手动从历史目录构建');
+    if (overrides.workspaceArtifactId !== undefined && !workspaceInput)
+      throw issue('ARTIFACT', 'workspaceArtifactId', '此入口不支持从历史工作区重建');
     if (
       Object.keys(overrides).some((key) => !allowed.has(key)) ||
       Object.entries(input).some(
@@ -927,8 +917,10 @@ export class SimplifiedFlowRunService {
               )
               .execute();
       const row = rows.find(({ id }) => id === versionId) ?? rows[0];
+      if (!row && source !== 'UPSTREAM')
+        throw issue(`所选产物「${definition.name}」版本已移除、已清理或不属于当前定义，请重新选择`);
       if (!row?.physical_json || new Set(rows.map((r) => r.logical_artifact_id ?? r.id)).size !== 1)
-        throw issue('未找到唯一可验证的产物版本');
+        throw issue(`未找到「${definition.name}」唯一可验证的产物版本`);
       if (source !== 'UPSTREAM' && row.logical_artifact_id && row.id === versionId)
         rows = await candidates
           .where('logical_artifact_id', '=', row.logical_artifact_id)
@@ -942,6 +934,8 @@ export class SimplifiedFlowRunService {
       bindings.push({
         ...base,
         artifactId: row.id,
+        sourceRunId: row.graph_run_id ?? undefined,
+        sourceCommit: row.source_commit ?? undefined,
         fingerprint: deploymentFingerprint(row),
         sourceServerId: row.server_id ?? undefined,
         ...(copies.length > 0 && {
@@ -1728,9 +1722,15 @@ export class SimplifiedFlowRunService {
     if (plan.workspaceSource && stage === 'ACTION') {
       const historical = plan.workspaceSource;
       try {
-        await this.workspaces.restore(workspace, historical.fingerprint, context, (archive) =>
-          this.artifacts.stageHistoricalWorkspace(projectId, historical, archive, context.signal),
-        );
+        const stage = (archive: string, target?: SshTarget) =>
+          this.artifacts.stageHistoricalWorkspace(
+            projectId,
+            historical,
+            archive,
+            context.signal,
+            target,
+          );
+        await this.workspaces.restore(workspace, historical.fingerprint, context, stage, stage);
       } catch (error) {
         if (context.signal.aborted || error instanceof SshExecutionError) throw error;
         throw new ExecutionPlanIssueError({

@@ -106,6 +106,22 @@ const artifactFields = {
   DOCKER_IMAGE: { name: '构建镜像', referenceName: 'DOCKER_IMAGE' },
 } satisfies Record<GraphArtifactType, { name: string; referenceName: string }>;
 
+export function templateArtifactBindings(
+  artifactId: string | undefined,
+  image: boolean,
+  buildNodeId: string,
+) {
+  const input = (source: 'CURRENT' | 'RUN_PARAMETER') =>
+    artifactId ? [{ artifactDefinitionId: artifactId, source }] : [];
+  return {
+    current: input('CURRENT'),
+    historical: input('RUN_PARAMETER'),
+    registered: artifactId
+      ? [{ artifactDefinitionId: artifactId, ...(image && { buildNodeId }) }]
+      : [],
+  };
+}
+
 const input = (fieldId: string): GraphBinding => ({ kind: 'INPUT', fieldId });
 const output = (node: GraphNode, fieldId: string): GraphBinding => ({
   kind: 'OUTPUT',
@@ -322,21 +338,26 @@ function expandSimplifiedTemplate(
   const operations = [...template.build, ...template.release].map(action);
   const firstRelease = template.build.length;
   const buildNode = operations[firstRelease - 1]!;
-  const registered = artifact
-    ? [{ artifactDefinitionId: artifact.id, ...(image && { buildNodeId: buildNode.id }) }]
-    : [];
-  const artifactInputs = (source: 'CURRENT' | 'RUN_PARAMETER') =>
-    artifact ? [{ artifactDefinitionId: artifact.id, source }] : [];
+  const { registered, current, historical } = templateArtifactBindings(
+    artifact?.id,
+    image,
+    buildNode.id,
+  );
   const deliveryStart = start(
     entryNames.delivery,
-    { ...buildInput(), artifacts: artifactInputs('CURRENT') },
+    { ...buildInput(), artifacts: current },
     column(0),
     148,
   );
-  const buildStart = start(entryNames.build, buildInput(), column(0), 292);
+  const buildStart = start(
+    entryNames.build,
+    { ...buildInput(), workspaceRebuild: true },
+    column(0),
+    292,
+  );
   const releaseStart = start(
     entryNames.release,
-    { artifacts: artifactInputs('RUN_PARAMETER') },
+    { artifacts: historical },
     column(firstRelease),
     12,
   );

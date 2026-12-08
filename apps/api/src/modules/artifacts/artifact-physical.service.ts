@@ -1638,7 +1638,7 @@ printf '%s:%s\n' "$(checksum "$archive")" "$(stat -c '%s' -- "$archive")"
     );
   }
 
-  private async relayArchive(
+  async relayArchive(
     target: SshTarget,
     archive: string,
     signal: AbortSignal,

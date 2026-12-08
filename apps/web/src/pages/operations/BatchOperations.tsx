@@ -39,6 +39,7 @@ import {
 } from '../execution-graph/simplified-flow';
 import { OperationSchedulesPage } from './OperationSchedules';
 import { TerminalCommands } from './TerminalCommands';
+import { monitorEventPath } from '../service-monitor/service-monitor-route';
 import { operationsTabs, type OperationsTab } from './operation-routes';
 import './operation-workspace.css';
 
@@ -49,6 +50,14 @@ interface CommandReuse {
   previousTargetHash?: string;
   previousTargets: TargetPreview['targets'];
 }
+type EventContext = {
+  id: string;
+  monitorId: string;
+  locationId: string;
+  serverId: string;
+  serverName: string;
+  message: string;
+};
 
 interface PlanVersion {
   id: string;
@@ -174,10 +183,11 @@ export function OperationsCenterPage({ tab, user }: { tab: OperationsTab; user: 
         <TerminalCommands user={user} />
       ) : activeTab === 'tasks' ? (
         <CommandWorkspace
-          key={`${reuseId ?? ''}:${planId}:${reviewVersion ?? ''}`}
+          key={query.toString()}
           user={user}
           reuseId={reuseId}
           planId={planId}
+          eventId={query.get('eventId')}
           reviewVersion={reviewVersion}
         />
       ) : activeTab === 'schedules' ? (
@@ -190,11 +200,13 @@ export function OperationsCenterPage({ tab, user }: { tab: OperationsTab; user: 
 }
 
 function CommandWorkspace({
+  eventId,
   user,
   reuseId,
   planId,
   reviewVersion,
 }: {
+  eventId: string | null;
   user: User;
   reuseId: string | null;
   planId: string;
@@ -205,11 +217,21 @@ function CommandWorkspace({
       ? `/tasks/${encodeURIComponent(reuseId)}/command-reuse`
       : null,
   );
+  const event = useResource<EventContext>(
+    eventId ? '/service-monitor-events/' + encodeURIComponent(eventId) + '/context' : null,
+  );
+  if (eventId && !event.data)
+    return event.loading ? (
+      <Loading />
+    ) : (
+      <ErrorBanner error={event.error || '告警不可用'} retry={event.reload} />
+    );
   if (reuseId && reusable.loading) return <Loading />;
   return (
     <>
       <ErrorBanner error={reusable.error} retry={reusable.reload} />
       <CommandTaskPage
+        eventContext={event.data ?? undefined}
         user={user}
         reuse={reusable.data ?? undefined}
         initialPlanId={planId}
@@ -220,17 +242,19 @@ function CommandWorkspace({
 }
 
 function CommandTaskPage({
+  eventContext,
   user,
   reuse,
   initialPlanId,
   initialVersion,
 }: {
+  eventContext?: EventContext;
   user: User;
   reuse?: CommandReuse;
   initialPlanId: string;
   initialVersion?: number;
 }) {
-  const source = reuse?.selection;
+  const source = eventContext ? { serverIds: [eventContext.serverId] } : reuse?.selection;
   const previousSelector = Boolean(
     source?.deploymentTargetIds?.length ||
     source?.tags?.length ||
@@ -264,6 +288,10 @@ function CommandTaskPage({
     execution?.execution?.serverIds ??
     (execution?.execution?.serverId ? [execution.execution.serverId] : []);
   const targetsSelection = fixedServerIds.length ? { serverIds: fixedServerIds } : selection;
+  const conflict =
+    !!eventContext &&
+    fixedServerIds.length > 0 &&
+    (fixedServerIds.length !== 1 || fixedServerIds[0] !== eventContext.serverId);
   const project = useResource<ProjectDetail>(
     version?.projectId ? `/projects/${version.projectId}/delivery-context` : null,
   );
@@ -296,6 +324,7 @@ function CommandTaskPage({
   const preview = review?.targets;
   const editing = canEdit && !busy && !review;
   const ready =
+    (!eventContext || (!!plan && !conflict)) &&
     editing &&
     hasTargets(targetsSelection) &&
     (planId
@@ -363,6 +392,7 @@ function CommandTaskPage({
       if (executionPlan && version?.sharedExecution) {
         const proposal = await post<{ graph: OperationGraphPreview }>(`${planEndpoint}/preview`, {
           ...targetsSelection,
+          ...(eventContext && { monitorEventId: eventContext.id }),
           confirmed: true,
           expectedTargetHash: targets.targetHash,
           version: executionPlan.version,
@@ -392,6 +422,7 @@ function CommandTaskPage({
         ? await post<Task | OperationGraphRun>(
             `/operation-plans/${encodeURIComponent(review.plan.id)}/run`,
             {
+              ...(eventContext && { monitorEventId: eventContext.id }),
               ...confirmed,
               version: review.plan.version,
               parameters: review.plan.parameters,
@@ -410,7 +441,11 @@ function CommandTaskPage({
         setLastPreview(review.targets);
         setStarted(task);
         setReview(undefined);
-      } else if ('id' in task) navigate(`/tasks/${task.id}`);
+      } else if ('id' in task)
+        navigate(
+          `/tasks/${task.id}` +
+            (eventContext ? '?' + new URLSearchParams({ eventId: eventContext.id }) : ''),
+        );
     } catch (err) {
       if (err instanceof ApiError && [400, 409].includes(err.status)) {
         setLastPreview(review.targets);
@@ -424,6 +459,19 @@ function CommandTaskPage({
 
   return (
     <div className="workbench-stack">
+      {eventContext && (
+        <div className="workbench-actions">
+          <a className="back-link" href={'#' + monitorEventPath(eventContext)}>
+            返回告警位置
+          </a>
+          <span>
+            {eventContext.serverName} · {eventContext.message}
+          </span>
+        </div>
+      )}
+      {conflict && (
+        <ErrorBanner error="此方案的固定服务器与告警位置冲突，请选择适用于该服务器的方案。" />
+      )}
       <ErrorBanner error={plans.error} retry={plans.reload} />
       {started && (
         <Section title="执行流已入队" body="compact">
@@ -432,7 +480,11 @@ function CommandTaskPage({
               <a
                 className="button secondary small"
                 key={runId}
-                href={'#' + executionFlowTaskPath(started.projectId, runId)}
+                href={
+                  '#' +
+                  executionFlowTaskPath(started.projectId, runId) +
+                  (eventContext ? '?' + new URLSearchParams({ eventId: eventContext.id }) : '')
+                }
               >
                 {lastPreview?.targets.find(({ id }) => id === serverId)?.name ??
                   `查看 ${serverId.slice(0, 8)} 的运行`}
@@ -450,7 +502,7 @@ function CommandTaskPage({
                 <BatchTargetPicker
                   selection={targetsSelection}
                   onChange={setSelection}
-                  disabled={!editing || fixedServerIds.length > 0}
+                  disabled={!editing || !!eventContext || fixedServerIds.length > 0}
                 />
                 {fixedServerIds.length > 0 && (
                   <p className="field-note">该版本使用开始节点配置的固定目标。</p>
@@ -468,7 +520,9 @@ function CommandTaskPage({
                         setError('');
                       }}
                     >
-                      <option value="">编写 Shell 命令</option>
+                      <option value="">
+                        {eventContext ? '选择已发布运维方案' : '编写 Shell 命令'}
+                      </option>
                       {planId && !plan && <option value={planId}>运维方案不可用</option>}
                       {availablePlans.map(({ id, name: label }) => (
                         <option key={id} value={id}>
@@ -505,7 +559,7 @@ function CommandTaskPage({
                 </Field>
               )}
             </div>
-            {planId ? (
+            {eventContext && !planId ? null : planId ? (
               <fieldset disabled={!editing} className="task-plan-fields">
                 <ErrorBanner error={versions.error} retry={versions.reload} />
                 {versions.loading && <Loading />}
@@ -579,6 +633,7 @@ function CommandTaskPage({
                     {useHistory && (
                       <WorkspaceHistoryInput
                         projectId={project.data.id}
+                        projectName={project.data.name}
                         value={selectedWorkspace}
                         change={(value) => setHistory({ versionId: version.id, value })}
                       />

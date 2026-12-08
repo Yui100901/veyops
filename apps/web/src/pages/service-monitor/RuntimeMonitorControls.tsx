@@ -11,6 +11,7 @@ import {
 import { serviceMonitorPath } from './service-monitor-route';
 
 export interface RuntimeAssociation {
+  candidate?: boolean;
   monitorId: string | null;
   monitorName: string | null;
   locationId: string | null;
@@ -77,7 +78,11 @@ export function RuntimeMonitorControls({
   }
   return (
     <div className="runtime-association">
-      {association?.projectId && association.serviceId ? (
+      {association?.candidate ? (
+        <small>
+          候选归属 · {association.projectName} / {association.serviceName}
+        </small>
+      ) : association?.projectId && association.serviceId ? (
         <a
           className="text-link"
           href={
@@ -120,7 +125,7 @@ export function RuntimeMonitorControls({
                   .join(' · ')}
                 onChange={() => void toggle()}
               />
-              状态监控
+              {association?.candidate ? '确认归属并监控' : '状态监控'}
             </label>
           )}
           <a href={settings} className="text-link">

@@ -146,7 +146,19 @@ class UpdateMonitor {
 }
 @Controller('service-monitors')
 class ServiceMonitorsController {
-  constructor(private readonly monitors: ServiceMonitorsService) {}
+  constructor(
+    private readonly monitors: ServiceMonitorsService,
+    private readonly discovery: ServiceRuntimeDiscovery,
+  ) {}
+  @Get(':id/discovery') discoveryIssues(@Param('id', ParseUUIDPipe) id: string) {
+    return this.discovery.listIssues(id);
+  }
+  @Post(':id/discovery/:serverId/retry') @Roles('ADMIN', 'OPERATOR') retryDiscovery(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('serverId', ParseUUIDPipe) serverId: string,
+  ) {
+    return this.discovery.retry(id, serverId);
+  }
   @Get() list() {
     return this.monitors.list();
   }

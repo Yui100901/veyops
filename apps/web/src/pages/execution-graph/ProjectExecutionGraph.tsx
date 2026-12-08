@@ -26,6 +26,7 @@ import {
   ExecutionGraphStart,
   type GraphRunDrafts,
 } from './run/ExecutionGraphRun';
+import { ReleaseBatch } from './run/ReleaseBatch';
 import {
   ExecutionGraphStartList,
   ExecutionGraphStartStatus,
@@ -35,6 +36,8 @@ import {
   scrollBelowGraphCanvas,
 } from './run/ExecutionGraphStickyCanvas';
 import { ExecutionGraphTemplateDialog } from './editor/ExecutionGraphTemplateDialog';
+import { FirstReleaseSettings, type FirstReleaseInput } from './editor/FirstReleaseSettings';
+import { notifyProjectArtifactDefinitionsChanged } from '../projects/delivery/ArtifactDefinitionPicker';
 import {
   SimplifiedActionSettings,
   SimplifiedEndSettings,
@@ -307,6 +310,36 @@ function Workspace({
         returnField,
       }),
     });
+  }
+
+  async function saveFirstRelease(input: FirstReleaseInput) {
+    if (saving.current || dirty || conflict || !canEditDraft) return;
+    saving.current = true;
+    setPendingAction('save');
+    try {
+      const saved = await post<GraphDocument>(path + '/draft/first-release', {
+        ...input,
+        expectedRevision: graph.revision,
+      });
+      setGraph(saved);
+      setCanvas(draftCanvas(saved.draft.canvas));
+      setUndo([]);
+      setRedo([]);
+      setIssues([]);
+      setPublication(undefined);
+      setError('');
+      setNotice('首发配置已保存，可分别编辑三个入口和共享命令。');
+      if (input.wholeWorkspace) notifyProjectArtifactDefinitionsChanged(project.id);
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 409) {
+        setConflict(true);
+        setError(message(cause));
+      }
+      throw cause;
+    } finally {
+      saving.current = false;
+      setPendingAction(undefined);
+    }
   }
 
   async function persist(
@@ -856,6 +889,13 @@ function Workspace({
               close={() => setTemplateOpen(false)}
             />
           )}
+          {canEditDraft && graph.firstReleaseAvailable && !dirty && (
+            <FirstReleaseSettings
+              project={project}
+              disabled={busy || conflict}
+              save={saveFirstRelease}
+            />
+          )}
           {canEditDraft && returnStart && (
             <div className="graph-fields graph-setup-return">
               <div className="heading-actions">
@@ -946,7 +986,15 @@ function Workspace({
           onConflict={() => setConflict(true)}
         />
       )}
-      {pane === 'history' && (
+      {pane === 'history' && params.get('batch') && !selectedRun && (
+        <ReleaseBatch
+          key={params.get('batch')}
+          projectId={project.id}
+          id={params.get('batch')!}
+          canRun={canEdit}
+        />
+      )}
+      {pane === 'history' && (!params.get('batch') || selectedRun) && (
         <ExecutionGraphHistory
           path={path}
           project={project}

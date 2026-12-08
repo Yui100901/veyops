@@ -12,6 +12,8 @@ export interface GraphAutomation {
   ruleId: string;
   revision: string;
   invokedBy?: string;
+  // A manual retry keeps its own actor and the original trigger owner's authorization.
+  ruleOwnerId?: string;
 }
 
 export function isGraphTriggerKind(value: unknown): value is GraphTriggerKind {
@@ -150,7 +152,7 @@ export async function assertGraphAutomation(
     .where('rule.id', '=', origin.ruleId)
     .where('rule.project_id', '=', projectId)
     .where('rule.kind', '=', origin.kind)
-    .where('rule.created_by', '=', ownerId)
+    .where('rule.created_by', '=', origin.ruleOwnerId ?? ownerId)
     .where('rule.enabled', '=', 1)
     .where('project.deleted_at', 'is', null)
     .where('owner.status', '=', 'ACTIVE')

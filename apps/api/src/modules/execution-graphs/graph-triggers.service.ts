@@ -510,7 +510,7 @@ export class GraphTriggersService implements OnModuleInit {
       if (!field || !mapping || !['VALUE', 'EVENT', 'UPSTREAM_OUTPUT'].includes(mapping.source))
         throw new BadRequestException('触发参数映射未引用有效的开始参数');
       if (
-        id.startsWith('artifact:') &&
+        (id.startsWith('artifact:') || id === 'workspaceArtifactId') &&
         (mapping.source !== 'VALUE' || typeof mapping.value !== 'string')
       )
         throw this.triggerPlanIssue(

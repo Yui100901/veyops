@@ -3,14 +3,22 @@ import type { Database } from '../../core/database/schema';
 
 type Target = { serviceId?: string; serverId?: string };
 // Both graph schedulers persist the resolved service scope and actual remote targets on the task.
-export async function queueShellDiscovery(db: Kysely<Database>, projectId: string, taskId: string) {
+export async function queueShellDiscovery(
+  db: Kysely<Database>,
+  projectId: string,
+  taskIds: string | string[],
+) {
+  const ids = typeof taskIds === 'string' ? [taskIds] : taskIds;
+  if (!ids.length) return;
   const targets = await db
     .selectFrom('tasks as t')
     .innerJoin('task_targets as h', 'h.task_id', 't.id')
     .select(['t.service_id', 'h.server_id'])
-    .where('t.id', '=', taskId)
+    .distinct()
+    .where('t.id', 'in', ids)
     .where('t.project_id', '=', projectId)
     .where('t.status', '=', 'SUCCESS')
+    .where('h.status', '=', 'SUCCESS')
     .execute();
   for (const target of targets) {
     if (target.service_id && target.server_id)
@@ -58,6 +66,7 @@ export async function queueServiceDiscovery(
           revision: eb('service_runtime_discovery.revision', '+', 1),
           attempts: 0,
           next_at: Date.now(),
+          last_error: null,
         }))
         .where('service_runtime_discovery.suppressed', '=', 0),
     )

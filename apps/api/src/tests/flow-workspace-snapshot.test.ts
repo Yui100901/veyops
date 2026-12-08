@@ -149,7 +149,7 @@ test(
       startStep: async () => randomUUID(),
       finishStep: async () => undefined,
     };
-    await workspaces.restore(restored, snapshot.sha256!, context, async (destination) => {
+    const stageSnapshot = async (destination: string) => {
       await copyFile(archive, destination);
       return {
         ...receipt,
@@ -157,9 +157,40 @@ test(
         treeSize: snapshot.sizeBytes!,
         treeAllowsLinks: true,
       };
-    });
+    };
+    await workspaces.restore(restored, snapshot.sha256!, context, stageSnapshot);
     assert.equal(await readlink(join(restored.path, 'command')), 'bin/build');
     assert.equal(await readFile(join(restored.path, 'command'), 'utf8'), 'v1');
+    const sibling = await workspaces.open(randomUUID(), placement);
+    await workspaces.restore(
+      sibling,
+      snapshot.sha256!,
+      context,
+      async () => {
+        throw new Error('A server snapshot should be staged on the target');
+      },
+      async (path, destination) => {
+        const transferred = await artifacts.stageRemotePathArchive(
+          snapshot,
+          destination,
+          path,
+          '.',
+          context.signal,
+        );
+        assert.equal(transferred.mode, 'LOCAL');
+        return {
+          ...transferred,
+          treeChecksum: snapshot.sha256!,
+          treeSize: snapshot.sizeBytes!,
+          treeAllowsLinks: true,
+        };
+      },
+    );
+    assert.notEqual(sibling.path, restored.path);
+    await writeFile(join(sibling.path, 'bin', 'build'), 'rebuilt');
+    assert.equal(await readFile(join(restored.path, 'command'), 'utf8'), 'v1');
+    assert.equal(await readFile(join(snapshot.path, 'bin', 'build'), 'utf8'), 'v1');
+    await workspaces.cleanup(sibling);
     await t.test(
       'stages named artifacts outside the active checkout and reuses the pinned receipt',
       async () => {

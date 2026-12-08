@@ -1,3 +1,4 @@
+import { recordMonitorResponse, verifyEventTargets } from '../service-logs/monitor-response';
 import {
   BadRequestException,
   ConflictException,
@@ -346,6 +347,12 @@ export class OperationPlansService implements OnModuleInit {
     if (!version) throw new NotFoundException('方案版本不存在');
     const definition = readPlanDefinition(version.definition_json);
     const targets = await this.targets.resolveForExecution(input);
+    if (input.monitorEventId)
+      await verifyEventTargets(
+        this.database.db,
+        input.monitorEventId,
+        targets.map((t) => t.id),
+      );
     const supplied = input.parameters ?? {};
     const shared = Boolean(definition.canvas);
     const environment = shared ? '' : parameterEnvironment(definition.parameters, supplied);
@@ -408,6 +415,12 @@ export class OperationPlansService implements OnModuleInit {
       version: version.version,
       graph,
       beforeInsert: async (tx: Transaction<Database>) => {
+        if (input.monitorEventId)
+          await verifyEventTargets(
+            tx,
+            input.monitorEventId,
+            targets.map((t) => t.id),
+          );
         const active = await tx
           .updateTable('operation_plans')
           .set((eb) => ({ enabled: eb.ref('enabled') }))
@@ -454,6 +467,15 @@ export class OperationPlansService implements OnModuleInit {
       const graph = execution.graph;
       const result = await this.database.db.transaction().execute(async (tx) => {
         const result = await this.enqueueGraphWithin(tx, graph, userId, input.idempotencyKey!);
+        if (input.monitorEventId) {
+          await verifyEventTargets(
+            tx,
+            input.monitorEventId,
+            result.runs.map((r) => r.serverId),
+          );
+          for (const run of result.runs)
+            await recordMonitorResponse(tx, input.monitorEventId, id, { runId: run.runId });
+        }
         await this.audit.record(
           userId,
           'operation_plan.run',
@@ -467,7 +489,7 @@ export class OperationPlansService implements OnModuleInit {
       await this.graphs.advanceOperationBatch(result);
       return { kind: 'EXECUTION_GRAPH' as const, ...result };
     }
-    return this.runTask(id, execution, userId, repair);
+    return this.runTask(id, execution, userId, repair, input.monitorEventId);
   }
 
   async runProtected(
@@ -486,6 +508,7 @@ export class OperationPlansService implements OnModuleInit {
     execution: Awaited<ReturnType<OperationPlansService['prepareRun']>>,
     userId: string,
     repair?: import('../tasks/tasks.types').AiRepairOrigin,
+    eventId?: string,
   ) {
     if (repair) {
       const source = await this.database.db
@@ -527,7 +550,9 @@ export class OperationPlansService implements OnModuleInit {
               tx,
             );
           }
-        : undefined,
+        : eventId
+          ? (tx, taskId) => recordMonitorResponse(tx, eventId, id, { taskId })
+          : undefined,
     );
     await this.audit.record(userId, 'operation_plan.run', 'task', task.id, {
       planId: id,

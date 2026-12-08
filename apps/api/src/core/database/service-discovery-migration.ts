@@ -31,6 +31,7 @@ export const serviceDiscoveryMigration: Migration = {
         join tasks t on t.id=n.task_id and t.project_id=r.project_id
         join task_targets h on h.task_id=t.id
         where n.node_type='SHELL' and n.status='SUCCESS' and t.status='SUCCESS'
+          and r.status='SUCCESS' and h.status='SUCCESS'
       ) matched
       join services s on s.id=matched.service_id and s.project_id=matched.project_id
       join projects p on p.id=s.project_id join servers h on h.id=matched.server_id

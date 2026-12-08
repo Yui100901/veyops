@@ -606,7 +606,7 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 
 窗口从 `startsAt` 开始生效，到 `endsAt` 或提前结束时刻为止。同一台服务器只要还有一个有效窗口，就继续采样并保留原始事件，同时抑制服务监控通知。窗口内发生并恢复的故障可在监控事件中回看。窗口结束后首次采样确认故障持续时，补发一次通知。
 
-同一台主机的多个监控位置因 SSH 不可达时，共享一条站内故障通知。通知附带 `hostIncident.affectedLocations`，其中的 `monitorId` 和 `locationId` 可定位各位置。主机连接恢复时，仍异常的服务可继续单独处理。其他主机与单个服务自身的故障独立通知。`GET /service-monitors/:id/events` 仍按位置返回原始事件。
+同一台主机的多个监控位置因 SSH 不可达时，共享一条站内故障通知。通知附带 `hostIncident.affectedLocations`，每个成员的 `monitorId`、`locationId` 和 `eventId` 共同定位该位置的原始故障事件。主机连接恢复时，仍异常的服务可继续单独处理。其他主机与单个服务自身的故障独立通知。`GET /service-monitors/:id/events` 仍按位置返回原始事件。
 
 ## AI 会话管理
 

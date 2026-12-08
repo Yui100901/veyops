@@ -4,7 +4,6 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../../core/database/database.service';
 import { SshService, type SshTarget, type SshOptions } from '../../infrastructure/ssh/ssh.service';
 import { AuditService } from '../audit/audit.service';
@@ -33,6 +32,7 @@ import { ServiceLogsService } from './service-logs.service';
 import type { ServiceLogType } from './service-log-config';
 
 interface Association {
+  candidate?: boolean;
   monitorId: string | null;
   monitorName: string | null;
   locationId: string | null;
@@ -168,8 +168,13 @@ export class RuntimeServices {
         )
         .map((r) => r.association);
       const definition = byRuntime.get(runtimeNameOf(item));
-      if (definition && !associations.some((a) => a.serviceId === definition.serviceId)) {
-        associations.push({ ...definition, locationId: null, monitorEnabled: false });
+      if (definition && !associations.length) {
+        associations.push({
+          ...definition,
+          locationId: null,
+          monitorEnabled: false,
+          ...(!item.runtimeLabel && { candidate: true }),
+        });
       }
       return associations;
     });
@@ -296,26 +301,141 @@ export class RuntimeServices {
     if (type === 'SYSTEMD' && lines.length === 1 && lines[0] === '-- No entries --') lines.pop();
     return lines.slice(-limit).map((s) => (s.length > 8192 ? s.slice(0, 8192) + '…' : s));
   }
+  private async expireOperations(serverId: string) {
+    // A worker may exit after SSH accepted the command. Never re-dispatch an abandoned claim.
+    await this.store.db
+      .updateTable('runtime_operations')
+      .set({ status: 'UNCERTAIN' })
+      .where('server_id', '=', serverId)
+      .where('status', '=', 'PROCESSING')
+      .where('created_at', '<', Date.now() - 150_000)
+      .execute();
+  }
+  async operations(serverId: string) {
+    await this.expireOperations(serverId);
+    return this.store.db
+      .selectFrom('runtime_operations')
+      .selectAll()
+      .where('server_id', '=', serverId)
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(20)
+      .execute();
+  }
+  async operation(serverId: string, id: string) {
+    await this.expireOperations(serverId);
+    const row = await this.store.db
+      .selectFrom('runtime_operations')
+      .selectAll()
+      .where('id', '=', id)
+      .where('server_id', '=', serverId)
+      .executeTakeFirst();
+    if (!row) throw new NotFoundException('找不到该服务操作');
+    return row;
+  }
+  async inspectOperation(serverId: string, id: string) {
+    const row = await this.operation(serverId, id);
+    const target = await this.servers.get(serverId);
+    const observed = await this.inventory(target, row.type)
+      .then((items) => items.find((i) => i.id === row.instance_id)?.status ?? 'MISSING')
+      .catch(() => 'UNAVAILABLE');
+    await this.store.db
+      .updateTable('runtime_operations')
+      .set({ observed, observed_at: Date.now() })
+      .where('id', '=', id)
+      .execute();
+    return this.operation(serverId, id);
+  }
   async control(
     serverId: string,
     type: ServiceLogType,
     id: string,
     action: RuntimeAction,
     userId: string,
+    requestId: string,
   ) {
     const command = serviceActionCommand(type, id, action);
+    const db = this.store.db;
+    const previous = () =>
+      db
+        .selectFrom('runtime_operations')
+        .selectAll()
+        .where('id', '=', requestId)
+        .executeTakeFirst();
+    const replay = async () => {
+      const row = await previous();
+      if (!row) return;
+      if (
+        row.actor_id !== userId ||
+        row.server_id !== serverId ||
+        row.type !== type ||
+        row.instance_id !== id ||
+        row.action !== action
+      )
+        throw new ConflictException('该请求标识已用于另一项操作');
+      const current = await this.operation(serverId, requestId);
+      return current.status === 'UNCERTAIN' ? this.inspectOperation(serverId, requestId) : current;
+    };
+    const saved = await replay();
+    if (saved) return saved;
     const target = await this.servers.get(serverId);
     const item = await this.find(target, type, id);
-    const detail = { operationId: randomUUID(), type, instance: id, name: item.name, action };
-    await this.audit.record(userId, 'runtime_service.request', 'server', serverId, detail);
-    const operation = 'runtime_service.' + action.toLowerCase();
-    try {
-      await this.execute(target, command, '服务操作未确认成功，请刷新运行状态', 90);
-    } catch (error) {
-      await this.audit.record(userId, operation, 'server', serverId, { ...detail, success: false });
-      throw error;
+    const detail = { operationId: requestId, type, instance: id, name: item.name, action };
+    await this.expireOperations(serverId);
+    const acquired = await db.transaction().execute(async (tx) => {
+      const claim = await tx
+        .insertInto('runtime_operations')
+        .values({
+          id: requestId,
+          actor_id: userId,
+          server_id: serverId,
+          instance_id: id,
+          name: item.name,
+          type,
+          action,
+          status: 'PROCESSING',
+          observed: null,
+          observed_at: null,
+          created_at: Date.now(),
+        })
+        .onConflict((c) => c.doNothing())
+        .returning('id')
+        .executeTakeFirst();
+      if (claim)
+        await this.audit.record(userId, 'runtime_service.request', 'server', serverId, detail, tx);
+      return Boolean(claim);
+    });
+    if (!acquired) {
+      const recorded = await replay();
+      if (recorded) return recorded;
+      throw new ConflictException('此实例有另一项操作正在处理，可在最近操作中核对状态');
     }
-    await this.audit.record(userId, operation, 'server', serverId, { ...detail, success: true });
-    return { type, id, action };
+    let status: 'SUCCEEDED' | 'FAILED' | 'UNCERTAIN' = 'UNCERTAIN';
+    try {
+      const result = await this.ssh.execute(target, 'sh -c ' + shellQuote(command), {
+        timeout: 90,
+        captureStdout: true,
+      });
+      if (!result.signal && typeof result.exitCode === 'number')
+        status = result.exitCode === 0 ? 'SUCCEEDED' : 'FAILED';
+    } catch {
+      /* Transport failure cannot establish whether the remote command ran. */
+    }
+    await db.transaction().execute(async (tx) => {
+      await tx
+        .updateTable('runtime_operations')
+        .set({ status })
+        .where('id', '=', requestId)
+        .execute();
+      await this.audit.record(
+        userId,
+        'runtime_service.' + action.toLowerCase(),
+        'server',
+        serverId,
+        { ...detail, status, success: status === 'SUCCEEDED' },
+        tx,
+      );
+    });
+    return this.inspectOperation(serverId, requestId);
   }
 }

@@ -20,19 +20,31 @@ function limit(input: string | undefined) {
 @Controller()
 class ServiceMonitorObservationController {
   constructor(private readonly state: ServiceMonitorObservations) {}
+  @Get('service-monitor-events/:id/context') context(@Param('id', ParseUUIDPipe) id: string) {
+    return this.state.eventContext(id);
+  }
+  @Get('service-monitor-responses/:id/context') responseContext(
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.state.responseContext(id);
+  }
   @Get('service-monitor-activity') activity(@Query('limit') count?: string) {
     return this.state.activity(limit(count));
   }
   @Get('service-monitors/:id/events') events(
     @Param('id', ParseUUIDPipe) id: string,
     @Query('limit') count?: string,
+    @Query('locationId', new ParseUUIDPipe({ optional: true })) locationId?: string,
+    @Query('cursor') cursor?: string,
+    @Query('eventId', new ParseUUIDPipe({ optional: true })) eventId?: string,
   ) {
-    return this.state.events(id, limit(count));
+    return this.state.events(id, limit(count), locationId, cursor, eventId);
   }
   @Post('service-monitors/:id/refresh') @Roles('ADMIN', 'OPERATOR') refresh(
     @Param('id', ParseUUIDPipe) id: string,
+    @Query('locationId', new ParseUUIDPipe({ optional: true })) locationId?: string,
   ) {
-    return this.state.refresh(id);
+    return this.state.refresh(id, locationId);
   }
 }
 @Global()

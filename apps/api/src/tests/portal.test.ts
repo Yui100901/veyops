@@ -355,6 +355,58 @@ async function checkPortal(api: Api, viewer: Api, db: Kysely<Database>, userId: 
   assert.equal(runningTarget?.lastAttempt, 'RUNNING');
   assert.equal(cancelledTarget?.lastAttempt, 'CANCELLED');
   await viewer.get(apiBase + '/portal?abnormal=yes').expect(400);
+  const monitoredProject = await project(api, 'Runtime only', 'runtime-only');
+  const monitoredService = await service(monitoredProject.id, 'orders');
+  const monitorPath = '/service-monitors/' + monitoredService.id;
+  const locs = (
+    await api
+      .patch(apiBase + monitorPath)
+      .send({
+        expectedRevision: 0,
+        locations: [firstServer, secondServer].map((serverId) => ({
+          serverId,
+          type: 'SYSTEMD',
+          selector: { kind: 'SYSTEMD_UNIT', unit: 'orders.service' },
+          monitorEnabled: true,
+          alertsEnabled: true,
+          logsEnabled: false,
+        })),
+      })
+      .expect(200)
+  ).body.data.locations as { id: string; serverId: string }[];
+  for (const l of locs)
+    await db
+      .insertInto('service_monitor_observations')
+      .values({
+        location_id: l.id,
+        status: l.serverId === secondServer ? 'FAILED' : 'RUNNING',
+        checked_at: now,
+        message: 'fixture',
+        instances_json: '[]',
+        config_key: 'fixture',
+        next_at: now,
+        lease: null,
+        lease_until: 0,
+      })
+      .execute();
+  const matching = await get<{
+    projects: {
+      services: { targets: unknown[]; locations: { status: string; locationId: string }[] }[];
+    }[];
+  }>(viewer, '/project-catalog?projectId=' + monitoredProject.id + '&abnormal=true');
+  assert.equal(matching.projects.length, 1);
+  const projected = matching.projects[0]!.services[0]!;
+  assert.deepEqual(projected.targets, []);
+  assert.equal(
+    projected.locations.find((l) => l.status === 'FAILED')?.locationId,
+    locs.find((l) => l.serverId === secondServer)?.id,
+  );
+  await db
+    .updateTable('service_monitor_observations')
+    .set({ status: 'RUNNING' })
+    .where('location_id', '=', locs.find((l) => l.serverId === secondServer)!.id)
+    .execute();
+  assert.deepEqual((await abnormal('projectId=' + monitoredProject.id)).projects, []);
   const retiredProject = await project(api, 'Archived project', 'archived-project', [
     'Archived tag',
   ]);

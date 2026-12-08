@@ -132,6 +132,7 @@ async function finishHostOutage(tx: Tx, sample: Sample, notify: boolean, recover
           location_id: sample.locationId,
           host_event_id: outage.event_id,
           kind: 'HOST_RECOVERED',
+          instances_json: '[]',
           status: 'RUNNING',
           level: 'NORMAL',
           message: '服务器 SSH 连接已恢复',

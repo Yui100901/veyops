@@ -1,4 +1,5 @@
 import { ImageInventoryService } from '../images/image-inventory.service';
+import { ServersService } from '../servers/servers.service';
 import {
   BadRequestException,
   Body,
@@ -27,6 +28,7 @@ import { dataDirectory } from '../../core/config';
 import { DatabaseService } from '../../core/database/database.service';
 import type { ArtifactsTable, Database } from '../../core/database/schema';
 import type { Kysely, Selectable } from 'kysely';
+import { sql, type SqlBool } from 'kysely';
 import type { PipelineSnapshot, PipelineArtifact } from '../pipelines/pipeline.types';
 import type { TaskPayload } from '../tasks/tasks.types';
 import type { EnvironmentSetSummary } from '../projects/environment-sets.service';
@@ -34,7 +36,11 @@ import { storedDeploymentSelection } from '../deployment-targets/deployment-sele
 import { archiveKey, isLocalImage } from './artifact-availability';
 import { requireArtifactDefinition } from './artifact-definitions.service';
 import { artifactServiceScope } from './artifact-service-scope';
-import { ArtifactFilters } from '../projects/delivery-filters';
+import {
+  ArtifactBuildFilters,
+  ArtifactChoiceFilters,
+  ArtifactFilters,
+} from '../projects/delivery-filters';
 import { lockProjectGraph } from '../projects/project-guards';
 import { AuditService } from '../audit/audit.service';
 import { Roles } from '../auth/auth.decorators';
@@ -61,6 +67,14 @@ export { maxComposeBytes } from '../service-configs/compose-template-reference';
 
 const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
 const sha256 = /^[a-f0-9]{64}$/;
+
+function matchesArtifactText(columns: string[], q: string) {
+  const needle = '%' + q.trim().toLowerCase().replace(/[!%_]/g, '!$&') + '%';
+  return sql<SqlBool>`(${sql.join(
+    columns.map((column) => sql`lower(cast(${sql.ref(column)} as text)) like ${needle} escape '!'`),
+    sql` or `,
+  )})`;
+}
 
 function sourceEvent(value: string | null) {
   if (!value) return undefined;
@@ -315,6 +329,23 @@ function checksumOf(text: string) {
   return createHash('sha256').update(text).digest('hex');
 }
 
+export function replicaContent(row: Pick<Instance, 'physical_json' | 'artifact_kind'>) {
+  const physical = row.physical_json && (JSON.parse(row.physical_json) as ArtifactPhysical);
+  if (!physical || physical.kind !== row.artifact_kind) return undefined;
+  if (physical.kind === 'DOCKER_IMAGE')
+    return physical.imageId && physical.platform && physical.imageReference
+      ? JSON.stringify([
+          physical.kind,
+          physical.imageId,
+          physical.platform,
+          physical.imageReference,
+        ])
+      : undefined;
+  return physical.sha256 && physical.sizeBytes !== undefined
+    ? JSON.stringify([physical.kind, physical.sha256, physical.sizeBytes, physical.fileName])
+    : undefined;
+}
+
 export function deploymentFingerprint(row: Selectable<ArtifactsTable>) {
   return checksumOf(
     JSON.stringify([
@@ -350,6 +381,7 @@ export class ArtifactsService {
     @Optional() private readonly physical?: ArtifactPhysicalService,
     @Optional() private readonly audit?: AuditService,
     @Optional() private readonly images?: ImageInventoryService,
+    @Optional() private readonly servers?: ServersService,
   ) {}
 
   async assertArchivedComposeScope(
@@ -609,6 +641,7 @@ export class ArtifactsService {
     pipelineRunId?: string,
     filters: ArtifactFilters = {},
     includeTemporary = false,
+    purpose?: ArtifactChoiceFilters['purpose'],
   ) {
     let query = this.database.db
       .selectFrom('artifacts')
@@ -662,7 +695,46 @@ export class ArtifactsService {
       );
     if (projectId) query = query.where('artifacts.project_id', '=', projectId);
     if (!includeTemporary) query = query.where('artifacts.temporary_root_id', 'is', null);
+    if (purpose) {
+      query = query
+        .where('artifacts.lifecycle_state', '=', 'ACTIVE')
+        .where('artifacts.pruned_at', 'is', null)
+        .where((eb) =>
+          eb.or([
+            eb('artifacts.verification_status', 'is', null),
+            eb('artifacts.verification_status', 'in', ['NOT_CHECKED', 'AVAILABLE']),
+          ]),
+        );
+      if (purpose === 'NAMED')
+        query = query
+          .where('artifacts.artifact_definition_id', 'is not', null)
+          .where('artifacts.physical_json', 'is not', null)
+          .where('artifacts.archive_deleted_at', 'is', null);
+      if (purpose === 'WORKSPACE')
+        query = query
+          .where('flow.status', '=', 'SUCCESS')
+          .where('artifacts.artifact_kind', '=', 'DIRECTORY');
+      if (purpose === 'DEPLOY')
+        query = query.where('tasks.status', 'in', ['SUCCESS', 'PARTIAL_FAILED']);
+    }
     if (pipelineRunId) query = query.where('artifacts.pipeline_run_id', '=', pipelineRunId);
+    if (filters.graphRunId) query = query.where('artifacts.graph_run_id', '=', filters.graphRunId);
+    if (filters.q?.trim())
+      query = query.where(
+        matchesArtifactText(
+          [
+            'artifacts.id',
+            'artifacts.logical_artifact_id',
+            'artifacts.graph_run_id',
+            'artifacts.pipeline_run_id',
+            'flow.flow_name',
+            'artifacts.source_commit',
+            'artifacts.image_tag',
+            'artifacts.image_digest',
+          ],
+          filters.q,
+        ),
+      );
     if (filters.taskId) query = query.where('pipeline_runs.task_id', '=', filters.taskId);
     if (filters.recordId)
       query = query.where((eb) =>
@@ -758,6 +830,15 @@ export class ArtifactsService {
       workspaceReusable:
         !['MISSING', 'CHANGED', 'UNVERIFIABLE'].includes(r.verification_status ?? '') &&
         Boolean(reusableWorkspace(r, r.workspaceRunStatus)),
+      namedInputAvailable: Boolean(
+        r.artifact_definition_id &&
+        r.physical_json &&
+        r.lifecycle_state === 'ACTIVE' &&
+        r.pruned_at === null &&
+        r.archive_deleted_at === null &&
+        r.temporary_root_id === null &&
+        ['NOT_CHECKED', 'AVAILABLE'].includes(r.verification_status ?? 'NOT_CHECKED'),
+      ),
       projectId: r.project_id,
       serviceId:
         r.service_id === graphUnscopedArtifactService(r.project_id).id ? null : r.service_id,
@@ -829,6 +910,94 @@ export class ArtifactsService {
     }));
   }
 
+  async choices(filters: ArtifactChoiceFilters) {
+    if (!filters.projectId) throw new BadRequestException('请选择项目');
+    const limit = filters.limit ?? 30;
+    const items: Awaited<ReturnType<typeof this.list>> = [];
+    let cursor = filters.cursor;
+    // Some legacy physical identities require parsing before deciding eligibility.
+    // Scan past rejected records so a page with no valid rows cannot hide older versions.
+    for (;;) {
+      const rows = await this.list(
+        filters.projectId,
+        filters.pipelineRunId,
+        {
+          ...filters,
+          cursor,
+          limit: 200,
+        },
+        false,
+        filters.purpose,
+      );
+      for (const item of rows) {
+        const usable =
+          filters.purpose === 'WORKSPACE'
+            ? item.workspaceReusable
+            : filters.purpose === 'NAMED'
+              ? item.namedInputAvailable
+              : item.deployable &&
+                item.prunedAt === null &&
+                ['AVAILABLE', 'NOT_CHECKED'].includes(item.verificationStatus);
+        if (!usable) continue;
+        if (items.length === limit) return { items, nextCursor: items[limit - 1]!.id };
+        items.push(item);
+      }
+      if (rows.length < 200) return { items, nextCursor: null };
+      cursor = rows[rows.length - 1]!.id;
+    }
+  }
+
+  async builds(filters: ArtifactFilters, definitionIds: string[]) {
+    if (!filters.projectId || !definitionIds.length)
+      throw new BadRequestException('请选择项目和产物定义');
+    const limit = filters.limit ?? 30;
+    let query = this.database.db
+      .selectFrom('execution_flow_runs as flow')
+      .select(['flow.id', 'flow.flow_name as name', 'flow.created_at as createdAt'])
+      .where('flow.project_id', '=', filters.projectId)
+      .where('flow.deleted_at', 'is', null)
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('artifacts')
+            .select('artifacts.id')
+            .whereRef('artifacts.graph_run_id', '=', 'flow.id')
+            .whereRef('artifacts.project_id', '=', 'flow.project_id')
+            .where('artifacts.temporary_root_id', 'is', null)
+            .where('artifacts.artifact_definition_id', 'in', definitionIds)
+            .$if(Boolean(filters.serviceId), (q) =>
+              q.where(artifactServiceScope('artifacts', filters.serviceId!)),
+            ),
+        ),
+      );
+    if (filters.q?.trim())
+      query = query.where(matchesArtifactText(['flow.id', 'flow.flow_name'], filters.q));
+    if (filters.cursor) {
+      const last = await this.database.db
+        .selectFrom('execution_flow_runs')
+        .select(['id', 'created_at'])
+        .where('project_id', '=', filters.projectId)
+        .where('id', '=', filters.cursor)
+        .executeTakeFirst();
+      if (!last) throw new BadRequestException('构建分页位置已失效');
+      query = query.where((eb) =>
+        eb.or([
+          eb('flow.created_at', '<', last.created_at),
+          eb.and([eb('flow.created_at', '=', last.created_at), eb('flow.id', '<', last.id)]),
+        ]),
+      );
+    }
+    const found = await query
+      .orderBy('flow.created_at', 'desc')
+      .orderBy('flow.id', 'desc')
+      .limit(limit + 1)
+      .execute();
+    return {
+      items: found.slice(0, limit),
+      nextCursor: found.length > limit ? found[limit - 1]!.id : null,
+    };
+  }
+
   async detail(id: string) {
     const row = await this.database.db
       .selectFrom('artifacts')
@@ -841,6 +1010,96 @@ export class ArtifactsService {
       artifactId,
       instances: await this.list(row.project_id, undefined, { recordId: artifactId }, true),
     };
+  }
+  async buildVersions(filters: ArtifactBuildFilters, runId: string) {
+    if (!filters.projectId) throw new BadRequestException('请选择项目');
+    const run = await this.database.db
+      .selectFrom('execution_flow_runs')
+      .select('id')
+      .where('project_id', '=', filters.projectId)
+      .where('id', '=', runId)
+      .where('deleted_at', 'is', null)
+      .executeTakeFirst();
+    if (!run) throw new NotFoundException('来源构建不存在');
+    const rows = await this.database.db
+      .selectFrom('artifacts')
+      .select([
+        'id',
+        'artifact_definition_id',
+        'logical_artifact_id',
+        'physical_json',
+        'artifact_kind',
+      ])
+      .where('project_id', '=', filters.projectId)
+      .where('graph_run_id', '=', runId)
+      .where('artifact_definition_id', 'in', filters.definitions)
+      .where('temporary_root_id', 'is', null)
+      .where('pruned_at', 'is', null)
+      .where('archive_deleted_at', 'is', null)
+      .where('lifecycle_state', '=', 'ACTIVE')
+      .where('physical_json', 'is not', null)
+      .where((eb) =>
+        eb.or([
+          eb('verification_status', 'is', null),
+          eb('verification_status', 'in', ['AVAILABLE', 'NOT_CHECKED']),
+        ]),
+      )
+      .$if(Boolean(filters.serviceId), (q) =>
+        q.where(artifactServiceScope('artifacts', filters.serviceId!)),
+      )
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .execute();
+    return filters.definitions.map((definitionId) => {
+      const items = rows.filter((r) => r.artifact_definition_id === definitionId);
+      const first = items[0];
+      if (!first) return { definitionId, reason: 'MISSING' };
+      if (items.length > 1) {
+        const identity = replicaContent(first);
+        if (
+          !identity ||
+          items.some(
+            (r) =>
+              !first.logical_artifact_id ||
+              r.logical_artifact_id !== first.logical_artifact_id ||
+              replicaContent(r) !== identity,
+          )
+        )
+          return { definitionId, reason: 'AMBIGUOUS' };
+      }
+      return { definitionId, instanceId: first.id };
+    });
+  }
+
+  async checkSelection(projectId: string, instanceId: string, targetIds: string[]) {
+    const row = await this.database.db
+      .selectFrom('artifacts')
+      .selectAll()
+      .where('project_id', '=', projectId)
+      .where('id', '=', instanceId)
+      .where('temporary_root_id', 'is', null)
+      .where('lifecycle_state', '=', 'ACTIVE')
+      .executeTakeFirst();
+    if (!row || row.pruned_at !== null || row.archive_deleted_at !== null)
+      return { status: 'MISSING', reason: '该版本已清理或已移除' };
+    const targets: SshTarget[] = [];
+    for (const id of targetIds) {
+      const target = await this.servers?.get(id).catch((err: unknown) => {
+        if (!(err instanceof NotFoundException)) throw err;
+        return undefined;
+      });
+      if (!target?.hostKeyFingerprint || !target.credentialId)
+        return { status: 'UNVERIFIABLE', reason: '执行目标不可用 · ' + (target?.name ?? id) };
+      targets.push(target);
+    }
+    const source = await this.check(row);
+    const physical = physicalOf(row);
+    if (source.status === 'AVAILABLE' || physical?.kind !== 'DOCKER_IMAGE' || !targets.length)
+      return source;
+    for (const target of targets) {
+      if (!(await this.physical?.verifyCachedFlowImage(physical, target))) return source;
+    }
+    return { status: 'AVAILABLE' };
   }
 
   async checkInstances(id: string, instanceIds: string[] | undefined, userId: string) {
@@ -977,6 +1236,7 @@ export class ArtifactsService {
     source: HistoricalWorkspace & { fingerprint: string },
     destination: string,
     signal: AbortSignal,
+    target?: SshTarget,
   ) {
     const { row, physical } = await this.confirmHistoricalWorkspace(
       this.database.db,
@@ -991,7 +1251,12 @@ export class ArtifactsService {
       signal.throwIfAborted();
       // A whole workspace uses the original archive, even after backup recovery. The
       // receiver hashes this private copy and compares the extracted directory manifest.
-      await copyFile(archive.localArchive, destination, constants.COPYFILE_EXCL);
+      const copy = async (local: string) => {
+        await copyFile(archive.localArchive, local, constants.COPYFILE_EXCL);
+        return { checksum: archive.checksum, sizeBytes: archive.sizeBytes };
+      };
+      if (target) await this.physical.relayArchive(target, destination, signal, copy);
+      else await copy(destination);
       return {
         checksum: archive.checksum,
         sizeBytes: archive.sizeBytes,
@@ -1000,7 +1265,9 @@ export class ArtifactsService {
         ...(treeAllowsLinks && { treeAllowsLinks }),
       };
     }
-    const receipt = await this.physical.stageLocalPathArchive(physical, destination, '.', signal);
+    const receipt = target
+      ? await this.physical.stageRemotePathArchive(physical, target, destination, '.', signal)
+      : await this.physical.stageLocalPathArchive(physical, destination, '.', signal);
     return {
       ...receipt,
       treeChecksum: physical.sha256!,
@@ -1366,15 +1633,41 @@ class VerifyArtifactsDto {
   instanceIds?: string[];
 }
 
+class CheckSelectionDto {
+  @IsUUID() projectId!: string;
+  @IsArray()
+  @ArrayMaxSize(100)
+  @ArrayUnique()
+  @IsUUID(undefined, { each: true })
+  serverIds!: string[];
+}
+
 @Controller('artifacts')
 export class ArtifactsController {
   constructor(private readonly service: ArtifactsService) {}
   @Get() list(@Query() filters: ArtifactFilters) {
     return this.service.list(filters.projectId, filters.pipelineRunId, filters);
   }
+  @Get('choices')
+  choices(@Query() filters: ArtifactChoiceFilters) {
+    return this.service.choices(filters);
+  }
+  @Get('builds')
+  builds(@Query() filters: ArtifactBuildFilters) {
+    return this.service.builds(filters, filters.definitions);
+  }
+  @Get('builds/:runId/versions')
+  buildVersions(@Param('runId', ParseUUIDPipe) id: string, @Query() filters: ArtifactBuildFilters) {
+    return this.service.buildVersions(filters, id);
+  }
   @Get(':id')
   detail(@Param('id', ParseUUIDPipe) id: string) {
     return this.service.detail(id);
+  }
+  @Post(':id/check-selection')
+  @Roles('ADMIN', 'OPERATOR')
+  checkSelection(@Param('id', ParseUUIDPipe) id: string, @Body() body: CheckSelectionDto) {
+    return this.service.checkSelection(body.projectId, id, body.serverIds);
   }
   @Post(':id/verify')
   @Roles('ADMIN', 'OPERATOR')

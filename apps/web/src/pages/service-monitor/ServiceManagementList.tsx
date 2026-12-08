@@ -11,10 +11,15 @@ import {
   type RuntimeType,
   type ServiceMonitorRecord,
 } from './monitor-types';
-import { serviceMonitorPath, serviceMonitorLogPath } from './service-monitor-route';
+import {
+  serviceMonitorPath,
+  serviceMonitorLogPath,
+  monitorEventPath,
+} from './service-monitor-route';
 import { RuntimeServiceList } from './RuntimeServiceList';
 
 export interface ServiceFilters {
+  instanceId?: string;
   q: string;
   type: RuntimeType | '';
   status: string;
@@ -141,11 +146,16 @@ export function ServiceManagementList({
   const { servers, groups } = useBatchTargetResources();
   const projects = useResource<Project[]>('/projects');
   const serverId = params.get('serverId') || '';
+  const sourceEvent = params.get('eventId');
+  const origin = useResource<{ id: string; monitorId: string; locationId: string }>(
+    sourceEvent ? '/service-monitor-events/' + encodeURIComponent(sourceEvent) + '/context' : null,
+  );
   const type = params.get('type');
   const initialQuery = params.get('q') || '';
   const [q, setQ] = useState(initialQuery);
   useEffect(() => setQ(initialQuery), [initialQuery]);
   const filters: ServiceFilters = {
+    instanceId: params.get('instanceId') || undefined,
     q,
     type: type === 'DOCKER' || type === 'SYSTEMD' ? type : '',
     status: params.get('status') || '',
@@ -154,6 +164,7 @@ export function ServiceManagementList({
   };
   function select(key: string, value: string) {
     const next = new URLSearchParams(params);
+    next.delete('instanceId');
     if (q) next.set('q', q);
     else next.delete('q');
     if (value) next.set(key, value);
@@ -168,6 +179,11 @@ export function ServiceManagementList({
   }
   return (
     <div className="workbench-stack monitor-workspace">
+      {origin.data && (
+        <a className="back-link" href={'#' + monitorEventPath(origin.data)}>
+          返回告警位置
+        </a>
+      )}
       <PageHeader
         title="服务管理"
         description=""

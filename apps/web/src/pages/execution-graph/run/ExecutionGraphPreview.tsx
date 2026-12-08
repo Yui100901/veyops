@@ -833,6 +833,18 @@ export function SimplifiedPlanDetails({
                     {name}
                   </a>
                   {' · ' + artifactKindLabel(kind) + ' · ' + simplifiedArtifactSourceLabels[source]}
+                  {input.sourceRunId && (
+                    <>
+                      {' · '}
+                      <a
+                        className="text-link"
+                        href={'#' + graphWorkbenchPath(project.id, { run: input.sourceRunId })}
+                      >
+                        来源运行 {input.sourceRunId.slice(0, 8)}
+                      </a>
+                      {input.sourceCommit && ' · ' + input.sourceCommit.slice(0, 12)}
+                    </>
+                  )}
                 </li>
               );
             })}

@@ -12,7 +12,12 @@ import type { Database } from '../../core/database/schema';
 import { SshService } from '../../infrastructure/ssh/ssh.service';
 import { ServersService } from '../servers/servers.service';
 import { deliverMonitorSample } from './monitor-alert-delivery';
-import { monitorActivity, monitorEvents, monitorLocations } from './monitor-activity';
+import {
+  monitorActivity,
+  monitorEventQuery,
+  monitorEvents,
+  monitorLocations,
+} from './monitor-activity';
 import { parseMonitorSelector } from './monitor-selector';
 import {
   emptyObservation,
@@ -106,13 +111,66 @@ export class ServiceMonitorObservations implements OnApplicationBootstrap, OnMod
   activity(limit: number) {
     return monitorActivity(this.database.db, limit);
   }
-  async events(id: string, limit: number) {
-    await this.requireMonitor(id);
-    return { items: await monitorEvents(this.database.db, limit, id) };
+  async eventContext(eventId: string) {
+    const row = await monitorEventQuery(this.database.db)
+      .where('e.id', '=', eventId)
+      .select([
+        'e.id',
+        'm.id as monitorId',
+        'l.id as locationId',
+        'l.server_id as serverId',
+        'h.name as serverName',
+        'e.message',
+      ])
+      .executeTakeFirst();
+    if (!row) throw new NotFoundException('监控事件不存在或已归档');
+    return row;
   }
-  async refresh(id: string) {
+  async responseContext(executionId: string) {
+    return (
+      (await monitorEventQuery(this.database.db)
+        .innerJoin('service_monitor_responses as r', 'r.event_id', 'e.id')
+        .where('r.id', '=', executionId)
+        .select(['e.id', 'm.id as monitorId', 'l.id as locationId'])
+        .executeTakeFirst()) ?? null
+    );
+  }
+  async events(id: string, limit: number, locationId?: string, cursor?: string, eventId?: string) {
     await this.requireMonitor(id);
-    const rows = await this.active().where('m.id', '=', id).select('l.id').execute();
+    const rows = await monitorEvents(this.database.db, limit + 1, id, locationId, cursor, eventId);
+    const items = rows.slice(0, limit);
+    const last = items.at(-1);
+    const ids = items.map((e) => e.id);
+    const responses = ids.length
+      ? await this.database.db
+          .selectFrom('service_monitor_responses as r')
+          .innerJoin('operation_plans as p', 'p.id', 'r.plan_id')
+          .leftJoin('execution_flow_runs as f', 'f.id', 'r.run_id')
+          .select([
+            'r.event_id as eventId',
+            'r.plan_id as planId',
+            'p.name as planName',
+            'r.run_id as runId',
+            'f.project_id as projectId',
+            'r.task_id as taskId',
+          ])
+          .where('r.event_id', 'in', ids)
+          .orderBy('r.created_at')
+          .execute()
+      : [];
+    return {
+      items: items.map((e) => ({ ...e, responses: responses.filter((r) => r.eventId === e.id) })),
+      nextCursor: rows.length > limit && last ? last.createdAt + '.' + last.id : null,
+    };
+  }
+  async refresh(id: string, locationId?: string) {
+    await this.requireMonitor(id);
+    const rows = await this.active()
+      .where('m.id', '=', id)
+      .$if(!!locationId, (q) => q.where('l.id', '=', locationId!))
+      .select('l.id')
+      .execute();
+    if (locationId && !rows.length) throw new NotFoundException('该监控位置不存在或已停用');
     for (let i = 0; i < rows.length; i += concurrency)
       await Promise.all(rows.slice(i, i + concurrency).map((r) => this.enqueue(r.id, true)));
     return { items: rows.map((r) => r.id) };
@@ -296,6 +354,9 @@ export class ServiceMonitorObservations implements OnApplicationBootstrap, OnMod
             status: sample.status,
             level,
             message: event.message,
+            instances_json: JSON.stringify(
+              (event.instances ?? []).map(({ id, name }) => ({ id, name })),
+            ),
             created_at: sample.checkedAt!,
           })
           .execute();

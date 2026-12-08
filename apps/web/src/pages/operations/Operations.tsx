@@ -1,4 +1,5 @@
 import { lazy, Suspense, useDeferredValue, useEffect, useRef, useState, type Ref } from 'react';
+import { EventReturnLink } from '../service-monitor/MonitorEventDetail';
 import {
   ArrowLeft,
   Clock3,
@@ -18,6 +19,7 @@ import {
   navigate,
   post,
   useResource,
+  terminalExecution,
   useTaskLogs,
 } from '../../api';
 import {
@@ -187,10 +189,20 @@ export function TasksPage() {
 }
 
 export function TaskPage({ id, user, search }: { id: string; user: User; search?: string }) {
-  const task = useResource<Task>(`/tasks/${id}`, 2000);
-  const targets = useResource<TaskTarget[]>(`/tasks/${id}/targets`, 2000);
-  const logs = useTaskLogs(id);
-  const steps = useResource<DeliveryTaskStep[]>(`/tasks/${id}/steps`, 2000);
+  const task = useResource<Task>(`/tasks/${id}`, 2000, terminalExecution);
+  const done = task.data ? terminalExecution(task.data) : false;
+  const interval = done ? 0 : 2000;
+  const targets = useResource<TaskTarget[]>(`/tasks/${id}/targets`, interval);
+  const logs = useTaskLogs(id, { interval });
+  const steps = useResource<DeliveryTaskStep[]>(`/tasks/${id}/steps`, interval);
+  const { reload: reloadTargets } = targets,
+    { reload: reloadSteps } = steps;
+  useEffect(() => {
+    if (done) {
+      void reloadTargets();
+      void reloadSteps();
+    }
+  }, [done, reloadTargets, reloadSteps]);
   const logPanel = useRef<HTMLPreElement>(null);
   const logMarker = useRef<HTMLElement>(null);
   const [logSelection, setLogSelection] = useState<DeliveryLogSelection>();
@@ -292,6 +304,7 @@ export function TaskPage({ id, user, search }: { id: string; user: User; search?
     );
   return (
     <>
+      <EventReturnLink executionId={id} />
       <a
         href={
           returnToDelivery
@@ -344,6 +357,11 @@ export function TaskPage({ id, user, search }: { id: string; user: User; search?
                 查看运维方案
               </a>
             )}
+            <RefreshButton
+              onClick={() =>
+                void Promise.all([task.reload(), targets.reload(), steps.reload(), logs.reload()])
+              }
+            />
             {activeTask(value.status) && user.role !== 'VIEWER' && (
               <button
                 className="button secondary"

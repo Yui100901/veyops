@@ -30,6 +30,7 @@ export function monitorStatusTone(status: MonitorStatus) {
 }
 
 export interface MonitorIssue {
+  latestEventId?: string | null;
   monitorId: string;
   monitorName: string;
   projectId: string | null;
@@ -42,6 +43,13 @@ export interface MonitorIssue {
 }
 
 export interface MonitorEvent extends MonitorIssue {
+  instances?: { id: string; name: string }[];
+  responses?: {
+    planName: string;
+    runId: string | null;
+    projectId: string | null;
+    taskId: string | null;
+  }[];
   id: string;
   serverId: string;
   serviceId: string | null;

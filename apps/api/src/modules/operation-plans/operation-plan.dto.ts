@@ -114,6 +114,7 @@ export class CreatePlanDto {
   parameters?: CommandParameterDto[];
 }
 export class RunPlanDto extends ExecutionOptionsDto {
+  @IsOptional() @IsUUID() monitorEventId?: string;
   @IsOptional() @IsInt() @Min(1) version?: number;
   @IsOptional() @IsObject() parameters?: Record<string, unknown>;
   @IsOptional() @Matches(/^[a-zA-Z0-9_-]{1,96}$/) idempotencyKey?: string;

@@ -31,6 +31,13 @@ import {
   useProjectArtifactDefinitions,
 } from '../../projects/delivery/ArtifactDefinitionPicker';
 import { GraphResourceDialog } from '../GraphResourceDialog';
+import {
+  ArtifactSelectionIssue,
+  ChoicePageControls,
+  SelectedArtifactCheck,
+  useChoicePage,
+  usePinnedArtifacts,
+} from '../run/ArtifactChoicePage';
 import { GraphResourceContext } from '../graph-resource-context';
 import { GraphCreateResourceLink } from '../GraphCreateResourceLink';
 import { GraphFieldCreateActions, repeatedResourceTypes } from './GraphFieldCreateActions';
@@ -399,9 +406,14 @@ function ArtifactValue({
   const awaitingName = selectName && !selectedDefinition && !selected.length;
   const awaitingCatalog =
     artifactInstancesOnly && !definitionId && definitions.loading && !selected.length;
-  const versions = useResource<Artifact[]>(
-    project.id && !awaitingName && !awaitingCatalog ? '/artifacts?' + query : null,
+  const named = Boolean(artifactInstancesOnly && definitionId && !scope?.deliveryMethod);
+  const choiceQuery = new URLSearchParams(query);
+  choiceQuery.set('purpose', named ? 'NAMED' : 'DEPLOY');
+  const versions = useChoicePage<Artifact>(
+    '/artifacts/choices',
+    project.id && !awaitingName && !awaitingCatalog ? choiceQuery : null,
   );
+  const pinned = usePinnedArtifacts(query, selected, JSON.stringify(scope?.targets ?? null));
   const inventory = useDeploymentInventory();
   const servers = new Set([
     ...(scope?.targets?.serverIds ?? []),
@@ -416,11 +428,14 @@ function ArtifactValue({
     artifact.physical?.location === 'REGISTRY' || artifact.storageType === 'REGISTRY_IMAGE';
   const targetOf = (artifact: Artifact) =>
     isRegistry(artifact) ? undefined : (artifact.serverId ?? artifact.physical?.serverId);
-  for (const artifact of versions.data ?? []) {
+  const candidates = new Map(
+    [...(versions.data?.items ?? []), ...pinned.data].map((item) => [item.id, item]),
+  );
+  for (const artifact of candidates.values()) {
     const server = targetOf(artifact);
     const kind = artifact.kind ?? artifact.artifactType;
     if (
-      !isDeployableArtifact(artifact) ||
+      !(named ? artifact.namedInputAvailable : isDeployableArtifact(artifact)) ||
       (requestedKind && requestedKind !== kind) ||
       (field.acceptedArtifactTypes && !field.acceptedArtifactTypes.some((type) => type === kind)) ||
       (scope?.deliveryMethod === 'FILE' && kind === 'DOCKER_IMAGE') ||
@@ -432,7 +447,7 @@ function ArtifactValue({
       (server &&
         servers.size > 0 &&
         !servers.has(server) &&
-        (!artifactInstancesOnly || kind === 'DOCKER_IMAGE'))
+        (!artifactInstancesOnly || (!named && kind === 'DOCKER_IMAGE')))
     )
       continue;
     const id = artifactLogicalId(artifact);
@@ -455,7 +470,9 @@ function ArtifactValue({
           artifact.displayName ??
           artifact.name),
       artifactKindLabel(artifact.kind ?? artifact.artifactType),
-      artifact.graphFlowName ?? (artifact.graphRunId ? artifact.graphRunId.slice(0, 8) : undefined),
+      artifact.graphFlowName,
+      (artifact.graphRunId ?? artifact.pipelineRunId)?.slice(0, 8),
+      artifact.id.slice(0, 8),
       artifact.sourceCommit?.slice(0, 12),
       formatTime(artifact.createdAt),
     ]
@@ -492,7 +509,7 @@ function ArtifactValue({
           server &&
           servers.size > 0 &&
           (servers.size > 1 || !servers.has(server)) &&
-          ['FILE', 'DIRECTORY'].includes(instance.kind ?? instance.artifactType);
+          (named || ['FILE', 'DIRECTORY'].includes(instance.kind ?? instance.artifactType));
         selectable.set(artifactInstancesOnly ? instanceId : artifactId + ':' + instanceId, {
           name: title + ' · ' + location + (crossesServers ? ' → 跨服务器分发' : ''),
           ref: { artifactId, instanceId },
@@ -538,6 +555,7 @@ function ArtifactValue({
         />
       ) : null}
       <ErrorBanner error={definitions.error} retry={definitions.reload} />
+      {!disabled && !awaitingName && !awaitingCatalog && <ChoicePageControls page={versions} />}
       {field.multiple ? (
         <Field
           label={versionLabel}
@@ -599,12 +617,31 @@ function ArtifactValue({
       )}
       {!versionDisabled && !rows.length && (
         <p className="field-note">
-          {artifactInstancesOnly && field.required
-            ? '没有匹配的可用产物。请先运行构建生成产物版本。'
-            : '没有匹配的可用产物。'}
+          {versions.text.trim()
+            ? '没有找到匹配的版本或来源运行。'
+            : artifactInstancesOnly && field.required
+              ? '没有匹配的可用产物。请先运行构建生成产物版本。'
+              : '没有匹配的可用产物。'}
         </p>
       )}
+      <ArtifactSelectionIssue
+        error={pinned.error}
+        item={pinned.data.find((item) =>
+          stale.some((id) =>
+            [item.id, artifactLogicalId(item), artifactLogicalId(item) + ':' + item.id].includes(
+              id,
+            ),
+          ),
+        )}
+      />
       <ErrorBanner error={versions.error} retry={versions.reload} />
+      {checkRequired && named && selected.length === 1 && (
+        <SelectedArtifactCheck
+          projectId={project.id}
+          instanceId={selected[0]!}
+          serverIds={[...servers]}
+        />
+      )}
     </>
   );
 }

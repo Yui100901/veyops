@@ -360,6 +360,7 @@ export class TasksService {
         sql<string | null>`null`.as('flowId'),
         sql<number | null>`null`.as('version'),
         sql<0 | 1>`0`.as('kind'),
+        sql<string | null>`null`.as('batchId'),
       ])
       .where('task.deleted_at', 'is', null)
       .where(
@@ -396,6 +397,7 @@ export class TasksService {
       );
     const runs = db
       .selectFrom('execution_flow_runs as run')
+      .leftJoin('release_batch_members as batch', 'batch.run_id', 'run.id')
       .innerJoin('projects as project', 'project.id', 'run.project_id')
       .select((eb) => [
         'run.id',
@@ -414,6 +416,7 @@ export class TasksService {
         'run.flow_id as flowId',
         'run.version',
         sql<1>`1`.as('kind'),
+        'batch.batch_id as batchId',
       ])
       .where('run.deleted_at', 'is', null)
       .where('run.parent_run_id', 'is', null);
@@ -460,9 +463,15 @@ export class TasksService {
       : [];
     const byId = new Map(details.map((task) => [task.id, taskDto(task)]));
     const items = page
-      .map(({ kind, ...row }) =>
+      .map(({ kind, batchId, ...row }) =>
         kind === 1
-          ? { ...row, type: 'EXECUTION_FLOW' as const, flowRunId: row.id, result: null }
+          ? {
+              ...row,
+              type: 'EXECUTION_FLOW' as const,
+              flowRunId: row.id,
+              result: null,
+              ...(batchId && { batchId }),
+            }
           : byId.get(row.id),
       )
       .filter((item) => item !== undefined);

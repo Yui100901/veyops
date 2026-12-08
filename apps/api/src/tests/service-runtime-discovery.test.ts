@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { DatabaseService } from '../core/database/database.service';
 import { serviceDiscoveryMigration } from '../core/database/service-discovery-migration';
+import { monitorEventContextMigration } from '../core/database/monitor-event-context-migration';
 import { AuditService } from '../modules/audit/audit.service';
 import { DeploymentsService } from '../modules/deployments/deployments.service';
 import type { ServersService } from '../modules/servers/servers.service';
@@ -238,13 +239,16 @@ async function checkDiscovery(url?: string) {
     assert.equal(await new DeploymentsService(store).finish(recordId, 'SUCCESS'), true);
     assert.equal((await job()).revision, 2);
     // Upgrading a database with historical deployments schedules discovery on their real hosts.
+    await monitorEventContextMigration.down!(db);
     await serviceDiscoveryMigration.down!(db);
     await serviceDiscoveryMigration.up(db);
+    await monitorEventContextMigration.up(db);
     assert.equal((await job()).next_at, 0);
     await worker.tick();
     assert.equal((await job()).attempts, 1);
+    assert.match((await worker.listIssues(serviceId))[0]!.message!, /服务器/);
     hostAvailable = true;
-    await due();
+    assert.equal((await worker.retry(serviceId, serverId)).queued, true);
     await worker.tick();
     assert.equal((await monitors.get(serviceId)).revision, 0);
     items = [...items, { ...items[1]!, id: 'c'.repeat(64), composeProject: 'delivery-shop' }];
@@ -298,8 +302,10 @@ async function checkDiscovery(url?: string) {
     await worker.tick();
     assert.equal((await job()).suppressed, 1);
     assert.equal((await monitors.get(serviceId)).revision, 0);
+    await monitorEventContextMigration.down!(db);
     await serviceDiscoveryMigration.down!(db);
     await serviceDiscoveryMigration.up(db);
+    await monitorEventContextMigration.up(db);
     assert.equal((await job()).suppressed, 1);
     await monitors.save({ expectedRevision: 0, locations: [loc] }, userId, serviceId);
     assert.equal((await job()).suppressed, 0);

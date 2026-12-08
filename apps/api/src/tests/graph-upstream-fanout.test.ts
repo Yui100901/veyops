@@ -336,6 +336,92 @@ test('upstream fanout pins one receipt, checks each server, and queues all targe
       assert.equal(run.simplified.artifactInputs[0].artifactId, upstream.artifactId);
       assert.equal(run.simplified.serverId, serverId);
     }
+    await t.test(
+      'historical event membership and upstream authority survive targeted retries',
+      async () => {
+        const { restoreUpstreamReleaseBatches } =
+          await import('../core/database/release-batch-migration.js');
+        const path = graphPath + '/batches/' + event.runId;
+        await database.deleteFrom('release_batches').where('id', '=', event.runId).execute();
+        await database.transaction().execute(restoreUpstreamReleaseBatches);
+        await database.transaction().execute(restoreUpstreamReleaseBatches);
+        const restored = (await api.get(root + path).expect(200)).body.data;
+        assert.deepEqual(
+          restored.members.map((m: { id: string }) => m.id).sort(),
+          event.runs.map((r: { runId: string }) => r.runId).sort(),
+        );
+        const failed = event.runs.find((m: { serverId: string }) => m.serverId === c)
+          .runId as string;
+        await database
+          .updateTable('execution_flow_runs')
+          .set({ status: 'FAILED' })
+          .where('id', '=', failed)
+          .execute();
+        const op = request.agent(app.getHttpServer());
+        const temporary = randomBytes(20).toString('hex');
+        const login = { username: 'fanout-operator', password: temporary };
+        const operator = await post('/users', { ...login, role: 'OPERATOR' });
+        const updated = randomBytes(20).toString('hex');
+        await op
+          .post(root + '/auth/login')
+          .send(login)
+          .expect(201);
+        await op
+          .post(root + '/auth/change-password')
+          .send({ currentPassword: temporary, newPassword: updated })
+          .expect(200);
+        await op
+          .post(root + '/auth/login')
+          .send({ ...login, password: updated })
+          .expect(201);
+        const retryPath = root + path + '/members/' + failed;
+        const preflight = async () =>
+          (
+            await op
+              .post(retryPath + '/preview-retry')
+              .send({})
+              .expect(201)
+          ).body.data.configurationHash;
+        const expectedConfigurationHash = await preflight();
+        await authorizeC(false);
+        const deniedRetry = await op.post(retryPath + '/retry').send({ expectedConfigurationHash });
+        assert.ok([403, 409].includes(deniedRetry.status));
+        await authorizeC(true);
+        const accepted = (
+          await op
+            .post(retryPath + '/retry')
+            .send({ expectedConfigurationHash: await preflight() })
+            .expect(201)
+        ).body.data;
+        const attempt = await database
+          .selectFrom('execution_flow_runs')
+          .select(['created_by', 'trigger_type', 'inputs_json'])
+          .where('id', '=', accepted.runId)
+          .executeTakeFirstOrThrow();
+        assert.equal(attempt.created_by, operator.id);
+        assert.equal(attempt.trigger_type, 'UPSTREAM');
+        const snapshot = JSON.parse(attempt.inputs_json);
+        assert.equal(snapshot.trigger.upstreamRunId, upstream.runId);
+        assert.equal(snapshot.automation.ruleId, triggerId);
+        assert.notEqual(snapshot.automation.ruleOwnerId, operator.id);
+        assert.equal(snapshot.simplified.artifactInputs[0].artifactId, upstream.artifactId);
+        await database
+          .updateTable('execution_flow_runs')
+          .set({ status: 'FAILED' })
+          .where('id', '=', accepted.runId)
+          .execute();
+        await op
+          .post(root + path + '/members/' + accepted.runId + '/preview-retry')
+          .send({})
+          .expect(201);
+        const current = (await api.get(root + path).expect(200)).body.data;
+        assert.equal(current.members.length, 3);
+        assert.equal(
+          current.members.filter((m: { serverId: string }) => m.serverId === b).length,
+          1,
+        );
+      },
+    );
     await t.test('Compose archives pin exact file bytes from the same run', async () => {
       const { ArtifactsService } = await import('../modules/artifacts/artifacts.service.js');
       const artifacts = app.get(ArtifactsService);
