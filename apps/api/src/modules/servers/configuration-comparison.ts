@@ -1,6 +1,6 @@
 import type { SshService, SshTarget } from '../../infrastructure/ssh/ssh.service';
 
-const fields = {
+export const configurationFields = {
   distribution: 'Linux 发行版',
   kernel: '内核版本',
   architecture: '处理器架构',
@@ -29,58 +29,88 @@ else
   printf 'docker=CLI unavailable\\ncompose=CLI unavailable\\n'
 fi`;
 
-type Facts = Partial<Record<keyof typeof fields, string>>;
+export type ConfigurationField = keyof typeof configurationFields;
+export type ConfigurationFacts = Partial<Record<ConfigurationField, string>>;
+export type ConfigurationSample = {
+  serverId: string;
+  serverName: string;
+  sampledAt: number;
+  status: 'OK' | 'PARTIAL' | 'UNAVAILABLE';
+  facts: ConfigurationFacts;
+};
 
-async function collect(ssh: SshService, target: SshTarget) {
+export async function sampleConfiguration(
+  ssh: SshService,
+  target: SshTarget,
+  signal?: AbortSignal,
+): Promise<ConfigurationSample> {
   let stdout = '';
-  const facts: Facts = {};
+  let overflow = false;
+  let complete = false;
   try {
     const result = await ssh.execute(target, configurationProbe, {
       timeout: 15,
+      signal,
       onData(text, stream) {
-        if (stream === 'stdout') {
-          if (stdout.length + text.length > 8192) throw new Error('配置输出超过限制');
-          stdout += text;
+        if (stream !== 'stdout') return;
+        if (stdout.length + text.length > 8192) {
+          overflow = true;
+          throw new Error('配置输出超过限制');
         }
+        stdout += text;
       },
     });
-    if (result.exitCode !== 0) throw new Error('读取 Linux 配置失败');
-    for (const line of stdout.split(/\r?\n/)) {
-      const match = /^([a-z]+)=([^\p{C}]{1,200})$/u.exec(line);
-      if (match && Object.hasOwn(fields, match[1]!)) facts[match[1] as keyof Facts] = match[2];
-    }
-    if (!facts.kernel || !facts.architecture) throw new Error('Linux 配置信息不完整');
-    return {
-      host: { id: target.id, name: target.name, status: 'OK' as const, collectedAt: Date.now() },
-      facts,
-    };
+    complete = result.exitCode === 0;
   } catch {
-    return {
-      host: { id: target.id, name: target.name, status: 'UNAVAILABLE' as const, collectedAt: null },
-      facts: {} as Facts,
-    };
+    // A disconnected host can still have returned complete fields before losing the channel.
   }
+  const facts: ConfigurationFacts = {};
+  if (!overflow) {
+    const lines = stdout.split(/\r?\n/);
+    if (!complete) lines.pop(); // Do not persist a value cut off by a disconnect.
+    for (const line of lines) {
+      const match = /^([a-z]+)=([^\p{C}]{1,200})$/u.exec(line);
+      if (match && Object.hasOwn(configurationFields, match[1]!))
+        facts[match[1] as ConfigurationField] = match[2];
+    }
+  }
+  const count = Object.keys(facts).length;
+  return {
+    serverId: target.id,
+    serverName: target.name,
+    sampledAt: Date.now(),
+    status: !count
+      ? 'UNAVAILABLE'
+      : complete && count === Object.keys(configurationFields).length
+        ? 'OK'
+        : 'PARTIAL',
+    facts,
+  };
 }
 
-export async function compareServerConfigurations(
-  ssh: SshService,
-  baselineTarget: SshTarget,
-  comparisonTarget: SshTarget,
-) {
-  const [left, right] = await Promise.all([
-    collect(ssh, baselineTarget),
-    collect(ssh, comparisonTarget),
-  ]);
-  const rows = (Object.keys(fields) as (keyof Facts)[]).map((key) => {
-    const baseline = left.facts[key] ?? null;
-    const comparison = right.facts[key] ?? null;
+export function compareConfigurationSamples(left: ConfigurationSample, right: ConfigurationSample) {
+  // Preserve the original two-host API, which treats optional fields individually.
+  const legacyHost = (sample: ConfigurationSample) => {
+    const available = !!(sample.facts.kernel && sample.facts.architecture);
+    return {
+      id: sample.serverId,
+      name: sample.serverName,
+      status: available ? ('OK' as const) : ('UNAVAILABLE' as const),
+      collectedAt: available ? sample.sampledAt : null,
+    };
+  };
+  const baselineHost = legacyHost(left);
+  const comparisonHost = legacyHost(right);
+  const rows = (Object.keys(configurationFields) as ConfigurationField[]).map((key) => {
+    const baseline = baselineHost.status === 'OK' ? (left.facts[key] ?? null) : null;
+    const comparison = comparisonHost.status === 'OK' ? (right.facts[key] ?? null) : null;
     const status =
       baseline === null || comparison === null
         ? 'UNKNOWN'
         : baseline === comparison
           ? 'EQUAL'
           : 'DIFFERENT';
-    return { key, label: fields[key], baseline, comparison, status };
+    return { key, label: configurationFields[key], baseline, comparison, status };
   });
-  return { baseline: left.host, comparison: right.host, rows };
+  return { baseline: baselineHost, comparison: comparisonHost, rows };
 }

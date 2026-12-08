@@ -37,7 +37,8 @@ import { Roles } from '../auth/auth.decorators';
 import type { AuthRequest } from '../auth/auth.guard';
 import { SshHostKeyMismatchError, SshService } from '../../infrastructure/ssh/ssh.service';
 import { summarizeProbe } from '../../infrastructure/ssh/server-probe';
-import { compareServerConfigurations } from './configuration-comparison';
+import { compareConfigurationSamples } from './configuration-comparison';
+import { ConfigurationCollectorService } from './configuration-collector.service';
 import { recentDeployments } from '../deployments/deployment-history';
 import { deployedServicesForServers } from '../deployments/service-delivery-status';
 import { lockProjectGraph } from '../projects/project-guards';
@@ -199,15 +200,24 @@ export class ServersService {
       throw new BadRequestException('必须明确选择 1–100 台服务器');
     return Promise.all(unique.map((id) => this.get(id, false, db)));
   }
-  async compareConfiguration(dto: CompareConfigurationDto, userId: string) {
+  async compareConfiguration(
+    dto: CompareConfigurationDto, userId: string, collector: ConfigurationCollectorService,
+  ) {
     const baselineId = dto.baselineId.toLowerCase();
     const comparisonId = dto.comparisonId.toLowerCase();
     if (baselineId === comparisonId) throw new BadRequestException('请选择两台不同的服务器');
-    const [baseline, comparison] = await Promise.all([
-      this.get(baselineId),
-      this.get(comparisonId),
-    ]);
-    const result = await compareServerConfigurations(this.ssh, baseline, comparison);
+    const servers = await this.withAuthorization()
+      .where('servers.id', 'in', [baselineId, comparisonId])
+      .where('servers.is_active', '=', 1)
+      .execute();
+    if (servers.length !== 2) throw new NotFoundException('服务器不存在');
+    const targets = servers.map((row) => ({
+      ...present(row), credentialNonce: row.active_ssh_nonce ?? undefined,
+    }));
+    const samples = await collector.collect(targets);
+    const left = samples.find((host) => host.serverId === baselineId)!;
+    const right = samples.find((host) => host.serverId === comparisonId)!;
+    const result = compareConfigurationSamples(left, right);
     await this.audit.record(userId, 'server.configuration.compare', 'server', baselineId, {
       comparisonId,
       baselineStatus: result.baseline.status,
@@ -532,9 +542,9 @@ class ServersController {
     @Body() dto: CompareConfigurationDto,
     @Req() req: AuthRequest,
   ) {
-    return this.service.compareConfiguration(dto, req.user.id);
+    return this.service.compareConfiguration(dto, req.user.id, this.collector);
   }
-  constructor(private readonly service: ServersService) {}
+  constructor(private readonly service: ServersService, private readonly collector: ConfigurationCollectorService) {}
   @Get() list() {
     return this.service.list();
   }
@@ -587,7 +597,7 @@ class ServersController {
 @Global()
 @Module({
   controllers: [ServersController],
-  providers: [ServersService],
-  exports: [ServersService],
+  providers: [ServersService, ConfigurationCollectorService],
+  exports: [ServersService, ConfigurationCollectorService],
 })
 export class ServersModule {}

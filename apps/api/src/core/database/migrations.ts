@@ -4,6 +4,7 @@ import { executionGraphsMigration } from './execution-graphs-migration';
 import { serviceLogsMigration } from './service-log-migration';
 import { serviceMonitorsMigration } from './service-monitors-migration';
 import { serviceMonitorStateMigration } from './service-monitor-state-migration';
+import { configurationInspectionsMigration } from './configuration-inspections-migration';
 import { monitorMaintenanceMigration } from './monitor-maintenance-migration';
 import { serviceDiscoveryMigration } from './service-discovery-migration';
 import { monitorEventContextMigration } from './monitor-event-context-migration';
@@ -2674,6 +2675,7 @@ export const migrationProvider: MigrationProvider = {
       '067_release_batches': releaseBatchMigration,
       '068_alarm_handling': monitorEventContextMigration,
       '069_monitor_maintenance': monitorMaintenanceMigration,
+      '071_configuration_inspections': configurationInspectionsMigration,
       '072_delivery_flow_catalog': flowCatalogIndexes,
     };
   },

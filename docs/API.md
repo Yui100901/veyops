@@ -534,6 +534,12 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 | `PATCH /monitoring/servers/:id`                   | 管理员或运维员可更新单机 `enabled` 和首选 `interfaceName`，传 null 清除首选网卡。                                                                                           |
 | `POST /monitoring/servers/:id/refresh`            | 管理员或运维员刷新单机采样，同一台主机复用进行中的采集。关闭监控或采集并发已满时返回 409。                                                                                  |
 | `POST /servers/configuration/compare`             | 管理员或运维员传入不同服务器的 `baselineId` 和 `comparisonId`。每行 `EQUAL` 表示一致，`DIFFERENT` 表示有差异，`UNKNOWN` 表示至少一侧缺少事实。单侧 SSH 失败保留另一侧结果。 |
+| `POST /configuration-inspections` | 管理员或运维员盘点。整组传 `groupId`，手动选择传 `serverIds`。可传跟踪字段 `fields` 和参考机 `referenceServerId`。返回本次报告。 |
+| `GET /configuration-inspections/baselines` | 返回各组当前已确认的基线、参考值、版本及采集间隔。 |
+| `POST /configuration-inspections/baselines/:groupId` | 从该组已完成的报告确认基线。提交 `reportId`、`referenceServerId`、`fields`、`expectedVersion`（首次为 0）、`confirmed: true` 和 `intervalMinutes`（手动采集传 null）。版本冲突返回 409。 |
+| `PATCH /configuration-inspections/baselines/:groupId/schedule` | 提交 `expectedVersion`、`expectedIntervalMinutes` 和新的 `intervalMinutes`（暂停传 null）。调整间隔或暂停时保留基线值，主机离线也可操作。 |
+| `GET /configuration-inspections` | 分页查阅历史报告，可按 `groupId` 筛选。 |
+| `GET /configuration-inspections/:id`、`GET /configuration-inspections/:id/export` | 登录用户查看报告或下载 JSON。返回采样来源、当时的成员和基线版本，以及各主机逐字段的本次、参考与前次成功值。 |
 
 ## 项目服务与发布状态
 

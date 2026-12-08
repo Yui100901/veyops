@@ -9,6 +9,8 @@ import { ServiceLogsService } from './modules/service-logs/service-logs.service'
 import { ServiceMonitorObservations } from './modules/service-logs/service-monitor-observations.service';
 import { ServiceRuntimeDiscovery } from './modules/service-logs/service-runtime-discovery.service';
 
+import { ConfigurationSchedulerService } from './modules/servers/configuration-scheduler.service';
+
 async function main() {
   const app = await NestFactory.createApplicationContext(AppModule, { abortOnError: false });
   app.enableShutdownHooks();
@@ -18,6 +20,7 @@ async function main() {
   app.get(ServiceLogsService).start();
   app.get(ServiceMonitorObservations).start();
   app.get(ServiceRuntimeDiscovery).start();
+  app.get(ConfigurationSchedulerService).start();
   console.log('veyops Worker ready');
 }
 
