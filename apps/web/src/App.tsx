@@ -11,7 +11,6 @@ import {
   FolderGit2,
   KeyRound,
   LayoutDashboard,
-  LayoutGrid,
   ListTodo,
   LoaderCircle,
   LogOut,
@@ -81,15 +80,9 @@ const OperationsCenterPage = lazy(() =>
   })),
 );
 const ExecutionFlowTask = lazy(() => import('./pages/operations/ExecutionFlowTask'));
-const ServicePortal = lazy(() =>
-  import('./pages/projects/ServicePortal').then(({ ServicePortal }) => ({
-    default: ServicePortal,
-  })),
-);
 const navigation = [
   { path: '/overview', name: '平台概览', icon: LayoutDashboard },
-  { path: '/portal', name: '服务门户', icon: LayoutGrid },
-  { path: '/service-monitor', name: '服务监控', icon: Activity },
+  { path: '/service-management', name: '服务管理', icon: Activity },
   { path: '/projects', name: '项目发布', icon: FolderGit2 },
   { path: '/operations', name: '运维命令', icon: Terminal },
   { path: '/tasks', name: '任务中心', icon: ListTodo },
@@ -516,7 +509,7 @@ export function App() {
       window.dispatchEvent(new Event('veyops:open-agent'));
       const destination =
         routePath === '/ai'
-          ? '/portal'
+          ? '/projects'
           : routePath === '/operations/ai'
             ? '/operations/commands'
             : routePath.replace(/\/ai$/, '/execution-graph');
@@ -600,7 +593,7 @@ export function App() {
     : operationsTab
       ? '/operations'
       : routePath === '/'
-        ? '/portal'
+        ? '/projects'
         : routePath === '/targets'
           ? '/servers'
           : routePath;
@@ -609,12 +602,12 @@ export function App() {
   );
   const pageTitle =
     routeTitles[routePath] ??
-    (routeRoot === 'service-monitor' && routeId
+    (routeRoot === 'service-management' && routeId
       ? routeId === 'new'
-        ? '接入系统服务'
+        ? '接入服务'
         : routeSection === 'edit'
           ? '编辑监控'
-          : '监控详情'
+          : '服务详情'
       : undefined) ??
     (operationsTab ? operationsTabs[operationsTab] : undefined) ??
     platformPage?.name ??
@@ -646,13 +639,20 @@ export function App() {
         { label: pageTitle },
       ];
   let page;
-  if (routePath === '/' || routePath === '/portal')
-    page = <ServicePortal key={route} search={routeSearch} />;
-  else if (routePath === '/builds')
+  if (routePath === '/' || routePath === '/portal' || routePath === '/builds')
     page = <Redirect path={'/projects' + (routeSearch ? '?' + routeSearch : '')} />;
   else if (routePath === '/platform') page = <Redirect path={platformPages[0].path} />;
   else if (routePath === '/overview') page = <DashboardPage />;
   else if (routeRoot === 'service-monitor')
+    page = (
+      <Redirect
+        path={
+          routePath.replace('/service-monitor', '/service-management') +
+          (routeSearch ? '?' + routeSearch : '')
+        }
+      />
+    );
+  else if (routeRoot === 'service-management')
     page = <ServiceMonitor key={routePath} path={routePath} query={params} user={user} />;
   else if (routePath === '/servers' || routePath === '/targets')
     page = <ServersPage user={user} search={routeSearch} />;
@@ -683,7 +683,7 @@ export function App() {
     );
   else if (routePath === '/views' || routePath.startsWith('/views/'))
     page = (
-      <Redirect path={routePath === '/views/abnormal' ? '/portal?abnormal=true' : '/portal'} />
+      <Redirect path={routePath === '/views/abnormal' ? '/projects?abnormal=true' : '/projects'} />
     );
   else if (
     (routeRoot === 'artifacts' || routeRoot === 'deployments') &&

@@ -17,8 +17,8 @@ function LocationLink({ item }: { item: MonitorIssue }) {
         {item.monitorName}
       </a>
       <small>
-        {item.projectName ?? '系统服务'} · {item.serverName} ·{' '}
-        {item.type === 'SYSTEMD' ? 'systemd' : 'Docker'}
+        {item.projectName && item.projectName + ' · '}
+        {item.serverName} · {item.type === 'SYSTEMD' ? 'systemd' : 'Docker'}
       </small>
     </div>
   );
@@ -30,7 +30,7 @@ export function MonitorActivityPanels({ data }: { data: MonitorActivity }) {
       <Section
         title="当前异常"
         subtitle={`已监控 ${data.monitoredLocations} 个部署位置 · ${data.issueCount} 个异常`}
-        action={<CardLink href="/service-monitor">服务监控</CardLink>}
+        action={<CardLink href="/service-management">服务管理</CardLink>}
       >
         {data.issues.length ? (
           <ul className="dashboard-activity">

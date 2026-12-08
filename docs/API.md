@@ -269,9 +269,9 @@
 
 自动执行有外部影响的节点时，入口类型须在 API 和执行器进程的 `VEYOPS_AUTO_DELIVERY_TRIGGERS` 中放行。通过 `PATCH /servers/:id/automatic-execution` 提交 `{enabled:true}` 为已验证 SSH 身份的目标授权。运行使用已确认的资源和私有工作目录。
 
-## 服务门户、项目发布和服务器
+## 项目发布和服务器
 
-`GET /portal` 接受 `q`、`tag`、`projectId`、`serviceId` 和 `abnormal=true`。异常按服务过滤。当前版本和最近一次发布尝试分别返回，例如当前健康与最近发布失败可以同时存在。健康检查失败、待核查和首次发布失败均计入异常。未检测、未发布、执行中或取消独立展示。
+`GET /project-catalog` 接受 `q`、`tag`、`projectId`、`serviceId` 和 `abnormal=true`。异常按服务过滤。当前版本和最近一次发布尝试分别返回，例如当前健康与最近发布失败可以同时存在。健康检查失败、待核查和首次发布失败均计入异常。未检测、未发布、执行中或取消独立展示。
 
 `GET /projects?include=addresses` 在每个活动项目中返回服务清单 `services` 和有序访问地址 `addresses`。地址通过 `serviceId` 归属服务，尚未配置地址的服务也包含在清单中。`GET /delivery-flows` 返回按项目分组的草稿及当前已发布执行流，带草稿存在、未发布修改和最近运行信息。项目卡片的快捷运行提交所显示的版本及幂等键。
 
@@ -535,11 +535,11 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 | `POST /monitoring/servers/:id/refresh`            | 管理员或运维员刷新单机采样，同一台主机复用进行中的采集。关闭监控或采集并发已满时返回 409。                                                                                  |
 | `POST /servers/configuration/compare`             | 管理员或运维员传入不同服务器的 `baselineId` 和 `comparisonId`。每行 `EQUAL` 表示一致，`DIFFERENT` 表示有差异，`UNKNOWN` 表示至少一侧缺少事实。单侧 SSH 失败保留另一侧结果。 |
 
-## 服务门户与服务发布状态
+## 项目服务与发布状态
 
 | 接口                                                    | 权限与用途                                                                                                                                                                                                     |
 | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /portal`                                           | 登录用户可查看活动项目、服务、按配置排序的完整访问地址及发布状态摘要。可传 `q` 搜索项目、服务、地址名称和标签，或传 `tag`、`projectId`、`serviceId` 筛选。摘要包含最近尝试与当前版本的健康状态及已知观察时间。 |
+| `GET /project-catalog`                                           | 登录用户可查看活动项目、服务、按配置排序的完整访问地址及发布状态摘要。可传 `q` 搜索项目、服务、地址名称和标签，或传 `tag`、`projectId`、`serviceId` 筛选。摘要包含最近尝试与当前版本的健康状态及已知观察时间。 |
 | `GET /projects/:id/services/:serviceId/delivery-status` | 登录用户可查询历史受管发布的逐目标记录，包括已确认激活的版本和待核查结果。命令部署的结果见服务关联的执行流运行。                                                                                               |
 
 ## 镜像管理
@@ -553,7 +553,13 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 | `POST /images/servers/:serverId/imports/preview` | 管理员或运维员以 `application/octet-stream` 上传 Docker 镜像归档。响应包含临时上传 ID、归档 SHA-256、镜像 ID、标签、平台、目标平台和校验结果。 |
 | `POST /images/servers/:serverId/imports/:uploadId/confirm` | 在同一账号、同一目标下复核归档并提交导入任务。重复确认同一次上传返回已有任务。可在任务中心查看结果。 |
 
-## 服务监控与运行日志
+## 服务管理与运行日志
+
+| 服务器实例接口 | 用途 |
+| --- | --- |
+| `GET /servers/:id/runtime-services` | 获取该机的容器和 systemd 服务，按 `type=DOCKER` 或 `SYSTEMD` 查询单一运行时。结果包含实例、项目关联、采样时间及运行时错误。 |
+| `GET /servers/:id/runtime-services/logs` | 传入实例的 `type` 和 `id` 查看实时日志片段，`limit` 默认 50，最大 200。 |
+| `POST /servers/:id/runtime-services/actions` | 管理员或运维人员传入实例的 `type`、`id` 和 `action`，操作为 `START`、`STOP` 或 `RESTART`。 |
 
 `GET /service-monitors` 返回 `{items}`。每个监控包含所属项目、服务及部署位置 `locations`。项目服务沿用服务 ID。独立系统服务的 `projectId` 和 `serviceId` 为空。
 

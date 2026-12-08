@@ -39,7 +39,7 @@ export class PortalService {
       .$if(Boolean(filters.projectId), (query) => query.where('id', '=', filters.projectId!));
     const inScope = active.select('id');
     const [projectRows, serviceRows, addresses] = await Promise.all([
-      active.select(['id', 'name', 'tags_json']).orderBy('name').orderBy('id').execute(),
+      active.select(['id', 'name', 'slug', 'tags_json']).orderBy('name').orderBy('id').execute(),
       db
         .selectFrom('services')
         .select(['id', 'name', 'project_id'])
@@ -72,19 +72,20 @@ export class PortalService {
     const matches = (...values: string[]) =>
       values.some((value) => value.toLocaleLowerCase().includes(q));
     const tags = new Set<string>();
-    const projects = projectRows.flatMap(({ id, name, tags_json }) => {
+    const projects = projectRows.flatMap(({ id, name, slug, tags_json }) => {
       const labels = JSON.parse(tags_json) as string[];
       for (const label of labels) tags.add(label);
       if (filters.tag && !labels.includes(filters.tag)) return [];
-      const projectMatches = matches(name, ...labels);
+      const projectMatches = matches(name, slug, ...labels);
       const services = (byProject.get(id) ?? []).flatMap(({ id: serviceId, name: serviceName }) => {
         const links = byService.get(serviceId) ?? [];
-        return projectMatches || matches(serviceName, ...links.map(({ name }) => name))
+        return projectMatches ||
+          matches(serviceName, ...links.flatMap(({ name, url }) => [name, url]))
           ? [{ id: serviceId, name: serviceName, addresses: links }]
           : [];
       });
       return services.length || (projectMatches && !filters.serviceId)
-        ? [{ id, name, tags: labels, services }]
+        ? [{ id, name, slug, tags: labels, services }]
         : [];
     });
     const heads = await serviceDeliveryHeads(
@@ -144,7 +145,7 @@ export class PortalService {
   }
 }
 
-@Controller('portal')
+@Controller(['project-catalog', 'portal'])
 class PortalController {
   constructor(private readonly service: PortalService) {}
 

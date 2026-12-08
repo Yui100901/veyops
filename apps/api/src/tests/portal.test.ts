@@ -34,7 +34,7 @@ const project = (api: Api, name: string, slug: string, tags?: string[]) =>
 async function checkPortal(api: Api, viewer: Api, db: Kysely<Database>, userId: string) {
   const [mixed, unchecked, running, empty, inactive, cancelled, firstFailure, uncertain] =
     await Promise.all([
-      project(api, 'Mixed targets', 'mixed', ['Customer apps']),
+      project(api, 'Mixed targets', 'catalog-mixed', ['Customer apps']),
       project(api, 'Unchecked', 'unchecked'),
       project(api, 'Running', 'running'),
       project(api, 'Empty', 'empty'),
@@ -265,6 +265,18 @@ async function checkPortal(api: Api, viewer: Api, db: Kysely<Database>, userId: 
   assert.deepEqual(
     portal.projects.map(({ id }) => id),
     [mixed.id],
+  );
+  const bySlug = await get<{ projects: { id: string; slug: string }[] }>(
+    viewer,
+    '/project-catalog?q=catalog-mixed',
+  );
+  assert.deepEqual(
+    bySlug.projects.map(({ id, slug }) => [id, slug]),
+    [[mixed.id, 'catalog-mixed']],
+  );
+  assert.deepEqual(
+    await get(viewer, '/project-catalog?q=https%3A%2F%2Fexample.invalid%2Fdocs'),
+    portal,
   );
   const [portalService] = portal.projects[0]!.services;
   assert.ok(portalService);

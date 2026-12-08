@@ -59,7 +59,10 @@ export function projectBreadcrumbs(
               ? '变量集合详情'
               : undefined;
     if (item && resource === 'services' && location.panel === 'logs') {
-      crumbs.push({ label: item, href: projectResourcePath(id, { ...workspace, resource, serviceId }) });
+      crumbs.push({
+        label: item,
+        href: projectResourcePath(id, { ...workspace, resource, serviceId }),
+      });
       crumbs.push({ label: '服务日志' });
     } else if (item) crumbs.push({ label: item });
   }
@@ -91,7 +94,7 @@ export function WorkspaceBreadcrumb({ items }: { items: Crumb[] }) {
     <nav className="workspace-breadcrumb" aria-label="当前位置">
       <ol>
         <li>
-          <a href="#/portal">工作空间</a>
+          <a href="#/projects">工作空间</a>
         </li>
         {items.map(({ label, href }, index) => (
           <li key={index}>

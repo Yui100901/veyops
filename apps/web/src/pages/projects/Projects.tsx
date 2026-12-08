@@ -1,27 +1,37 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ChevronDown, ChevronUp, FolderGit2, Play, Plus } from 'lucide-react';
+import { ChevronDown, ChevronUp, FolderGit2, Pencil, ScrollText, Play, Plus } from 'lucide-react';
 import { ActionMenu } from '../../ActionMenu';
 import { ApiError, formatTime, message, navigate, post, useResource } from '../../api';
 import { Empty, ErrorBanner, Loading, PageHeader, Status } from '../../components';
-import type { Project, User } from '../../models';
-import { workspaceOrigin, type EntryOrigin } from '../../workspace-navigation';
+import type { User } from '../../models';
+import { projectFilterParams, workspaceOrigin, type EntryOrigin } from '../../workspace-navigation';
 import { graphKey } from '../execution-graph/execution-graph-definition';
 import { graphWorkbenchPath } from '../execution-graph/graph-workbench-context';
 import { simplifiedWorkspaceArtifactField } from '../execution-graph/simplified-flow';
-import type { ProjectAccessLink } from './ProjectAccessLinks';
-import { ProjectCardServices } from './ProjectCardServices';
+import { ProjectAccessLinks, type ProjectAccessLink } from './ProjectAccessLinks';
+import { DeliveryStatus, type DeliveryTarget } from './ProjectDeliveryStatus';
+import { serviceMonitorLogPath } from '../service-monitor/service-monitor-route';
 import { projectCreationPath, projectResourcePath } from './project-workspace-route';
 import './project-cards.css';
 
-type ListedProject = Project & {
-  services: { id: string; name: string }[];
-  addresses: ProjectAccessLink[];
+type ListedProject = {
+  id: string;
+  name: string;
+  slug: string;
+  tags: string[];
+  services: {
+    id: string;
+    name: string;
+    addresses: ProjectAccessLink[];
+    targets: DeliveryTarget[];
+  }[];
 };
 type Flow = {
   id: string;
   name: string;
   version?: number;
   inDraft: boolean;
+  serviceIds: string[];
   hasRuntimeInputs?: boolean;
   needsArtifactInput?: boolean;
   needsWorkspaceInput?: boolean;
@@ -29,15 +39,7 @@ type Flow = {
   latestRun?: { id: string; status: string; createdAt: number };
 };
 type ProjectFlows = { projectId: string; hasDraftChanges: boolean; flows: Flow[] };
-const flowPreviewLimit = 5;
-
-function projectListPath(query: string) {
-  return '/projects' + (query ? '?' + new URLSearchParams({ q: query }) : '');
-}
-
-function matchesProject(project: Pick<Project, 'name' | 'slug'>, query: string) {
-  return [project.name, project.slug].some((value) => value.toLowerCase().includes(query));
-}
+const servicePreviewLimit = 2;
 
 function ProjectFlowRow({
   projectId,
@@ -69,7 +71,6 @@ function ProjectFlowRow({
     secondary.push({ label: '从历史目录构建', href: workspaceHref });
   if (version && flow.hasRuntimeInputs && !flow.needsArtifactInput && !flow.needsWorkspaceInput)
     secondary.push({ label: '带参数运行', href: href({ pane: 'run', start: id, version }) });
-  if (version && inDraft) secondary.push({ label: '配置画布', href: draftHref });
 
   return (
     <li>
@@ -119,11 +120,16 @@ function ProjectFlowRow({
               <Play size={15} aria-hidden="true" />
               {busy === [projectId, id, version].join('/') ? '正在启动' : '运行'}
             </button>
-          ) : inDraft ? (
-            <a className="button primary small" href={draftHref}>
-              配置画布
-            </a>
           ) : null}
+          {inDraft && (
+            <a
+              className="button secondary small"
+              href={draftHref}
+              aria-label={`编辑执行流「${name}」`}
+            >
+              <Pencil size={15} aria-hidden="true" /> 编辑
+            </a>
+          )}
           <ActionMenu label={`${name}的更多操作`} links={secondary} />
         </div>
       )}
@@ -153,11 +159,27 @@ function ProjectCard({
   runError?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const flowSection = useRef<HTMLElement>(null);
-  const [servicesOverflow, setServicesOverflow] = useState(false);
   const detailsId = 'project-details-' + project.id;
   const flows = entry?.flows ?? [];
-  const visibleFlows = expanded ? flows : flows.slice(0, flowPreviewLimit);
+  const visibleServices = expanded
+    ? project.services
+    : project.services.slice(0, servicePreviewLimit);
+  const standalone = flows.filter((flow) => !flow.serviceIds.length);
+  const renderFlows = (items: Flow[]) => (
+    <ul className="project-flow-list">
+      {items.map((flow) => (
+        <ProjectFlowRow
+          key={flow.id}
+          projectId={project.id}
+          flow={flow}
+          origin={origin}
+          canEdit={canEdit}
+          busy={busy}
+          start={start}
+        />
+      ))}
+    </ul>
+  );
   return (
     <article className="panel project-card">
       <div className="project-card-top">
@@ -179,7 +201,7 @@ function ProjectCard({
             {entry?.hasDraftChanges && <span className="tag">有未发布修改</span>}
           </div>
         </div>
-        {(expanded || flows.length > flowPreviewLimit || servicesOverflow) && (
+        {project.services.length > servicePreviewLimit && (
           <button
             type="button"
             className="button secondary small project-details-toggle"
@@ -206,94 +228,94 @@ function ProjectCard({
         </div>
       )}
       <div id={detailsId} className="project-card-body">
-        <section
-          ref={flowSection}
-          className="project-card-flows"
-          aria-label={project.name + '的执行流'}
-        >
-          <h3>执行流</h3>
-          {loading && (
-            <div className="project-flow-empty" role="status">
-              正在加载执行流…
-            </div>
-          )}
-          {error && <div className="project-flow-empty">执行流暂不可用</div>}
-          <ErrorBanner error={runError} />
-          {!loading && !error && flows.length === 0 && (
-            <div className="project-flow-empty">
-              <span>暂无执行流</span>
-              {canEdit && (
+        <ErrorBanner error={runError} />
+        {loading && (
+          <p className="mini-empty" role="status">
+            正在加载执行流…
+          </p>
+        )}
+        {error && <p className="mini-empty">执行流暂不可用</p>}
+        {visibleServices.map((service) => {
+          const related = flows.filter((flow) => flow.serviceIds.includes(service.id));
+          return (
+            <section key={service.id} className="project-service-entry" aria-label={service.name}>
+              <div className="project-service-identity">
+                <h3>
+                  <a
+                    className="text-link"
+                    href={
+                      '#' +
+                      projectResourcePath(project.id, {
+                        ...origin,
+                        resource: 'services',
+                        serviceId: service.id,
+                      })
+                    }
+                  >
+                    {service.name}
+                  </a>
+                </h3>
                 <a
-                  className="button secondary small"
-                  href={'#' + graphWorkbenchPath(project.id, { ...origin, pane: 'draft' })}
+                  className="text-link service-log-link"
+                  href={'#' + serviceMonitorLogPath(service.id)}
                 >
-                  配置画布
+                  <ScrollText size={15} aria-hidden="true" /> 查看日志
                 </a>
-              )}
-            </div>
-          )}
-          {flows.length > 0 && (
-            <ul className="project-flow-list">
-              {visibleFlows.map((flow) => (
-                <ProjectFlowRow
-                  key={flow.id}
-                  projectId={project.id}
-                  flow={flow}
-                  origin={origin}
-                  canEdit={canEdit}
-                  busy={busy}
-                  start={start}
-                />
-              ))}
-            </ul>
-          )}
-        </section>
-        <ProjectCardServices
-          project={project}
-          origin={origin}
-          flowSection={flowSection}
-          hasFlows={flows.length > 0}
-          expanded={expanded}
-          onOverflowChange={setServicesOverflow}
-        />
+                <DeliveryStatus targets={service.targets} />
+              </div>
+              <ProjectAccessLinks addresses={service.addresses} density="compact" showEmpty />
+              <div className="project-card-flows">
+                <h4>关联执行流</h4>
+                {related.length
+                  ? renderFlows(related)
+                  : !loading && !error && <span className="mini-empty">暂无关联执行流</span>}
+              </div>
+            </section>
+          );
+        })}
+        {!visibleServices.length && <p className="mini-empty">暂无服务</p>}
+        {standalone.length > 0 && (
+          <details className="project-unbound-flows">
+            <summary>未关联服务的执行流（{standalone.length}）</summary>
+            {renderFlows(standalone)}
+          </details>
+        )}
       </div>
     </article>
   );
 }
 
 export function ProjectsPage({ user, search }: { user: User; search?: string }) {
-  const projects = useResource<ListedProject[]>('/projects?include=addresses');
+  const filters = projectFilterParams(search);
+  const filterKey = filters.toString();
+  const projects = useResource<{ projects: ListedProject[]; tags: string[] }>(
+    '/project-catalog' + (filterKey ? '?' + filterKey : ''),
+  );
   const catalog = useResource<ProjectFlows[]>('/delivery-flows', 15000);
   const byProject = new Map((catalog.data ?? []).map((entry) => [entry.projectId, entry]));
-  const routeQuery = (new URLSearchParams(search).get('q') ?? '').slice(0, 160);
-  const [searchDraft, setSearchDraft] = useState<string>();
-  const query = searchDraft ?? routeQuery;
-  const effectiveQuery = query.trim();
-  const origin = workspaceOrigin('projects', new URLSearchParams({ q: effectiveQuery }).toString());
-  const keyword = effectiveQuery.toLowerCase();
+  const [query, setQuery] = useState(filters.get('q') ?? '');
+  const origin = workspaceOrigin('projects', filterKey);
   const canEdit = user.role !== 'VIEWER';
   const [busy, setBusy] = useState('');
   const [runError, setRunError] = useState<{ projectId: string; message: string }>();
   const active = useRef(false);
   const requestKeys = useRef(new Map<string, string>());
-  const list = (projects.data ?? [])
-    .filter((project) => matchesProject(project, keyword))
-    .sort(
-      (left, right) =>
-        left.name.localeCompare(right.name, 'zh-CN') || left.id.localeCompare(right.id),
-    );
+  const list = projects.data?.projects ?? [];
+  useEffect(() => setQuery(new URLSearchParams(filterKey).get('q') ?? ''), [filterKey]);
 
-  useEffect(() => setSearchDraft(undefined), [routeQuery]);
-
-  function clearSearch() {
-    setSearchDraft(undefined);
-    if (routeQuery) navigate('/projects');
+  function updateFilters(key?: string, value?: string) {
+    filters.set('q', query.trim());
+    if (key) filters.set(key, value ?? '');
+    const next = projectFilterParams(filters.toString()).toString();
+    navigate('/projects' + (next ? '?' + next : ''));
   }
-
+  function clearSearch() {
+    setQuery('');
+    navigate('/projects');
+  }
   function submitSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setSearchDraft(undefined);
-    if (routeQuery !== effectiveQuery) navigate(projectListPath(effectiveQuery));
+    updateFilters();
   }
 
   async function start(projectId: string, flow: Flow) {
@@ -369,14 +391,32 @@ export function ProjectsPage({ user, search }: { user: User; search?: string }) 
           aria-label="搜索项目"
           maxLength={160}
           value={query}
-          onChange={(event) => setSearchDraft(event.target.value)}
-          placeholder="项目名称或标识"
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="项目、服务、访问地址或标签"
         />
+        <select
+          aria-label="项目标签"
+          value={filters.get('tag') ?? ''}
+          onChange={(event) => updateFilters('tag', event.target.value)}
+        >
+          <option value="">全部标签</option>
+          {projects.data?.tags.map((tag) => (
+            <option key={tag}>{tag}</option>
+          ))}
+        </select>
+        <label className="checkbox-row">
+          <input
+            type="checkbox"
+            checked={filters.has('abnormal')}
+            onChange={(event) => updateFilters('abnormal', String(event.target.checked))}
+          />
+          仅看异常
+        </label>
         <div className="workbench-actions">
           <button type="submit" className="button secondary">
             应用筛选
           </button>
-          {(keyword || routeQuery) && (
+          {(filterKey || query) && (
             <button type="button" className="button secondary" onClick={clearSearch}>
               清除
             </button>
@@ -394,10 +434,12 @@ export function ProjectsPage({ user, search }: { user: User; search?: string }) 
         (list.length === 0 ? (
           <Empty
             icon={<FolderGit2 size={25} />}
-            title={keyword ? '没有匹配的项目' : '暂无项目'}
-            description={keyword ? '可以更换项目名称或标识。' : '创建项目后可配置执行流和服务。'}
+            title={filterKey ? '没有匹配的项目' : '暂无项目'}
+            description={
+              filterKey ? '可以更换关键词或清除筛选。' : '创建项目后可配置执行流和服务。'
+            }
             action={
-              keyword && (
+              filterKey && (
                 <button type="button" className="button secondary" onClick={clearSearch}>
                   清除搜索
                 </button>

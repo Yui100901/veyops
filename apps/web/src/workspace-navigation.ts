@@ -1,6 +1,5 @@
 const originFilters = {
-  portal: ['q', 'tag', 'abnormal', 'projectId', 'serviceId'],
-  projects: ['q'],
+  projects: ['q', 'tag', 'abnormal', 'projectId', 'serviceId'],
   servers: ['serverId', 'groupId'],
 } as const;
 
@@ -26,11 +25,12 @@ function originParams(section: Origin, search?: string) {
   return target;
 }
 
-export function portalFilterParams(search?: string) {
-  return originParams('portal', search);
+export function projectFilterParams(search?: string) {
+  return originParams('projects', search);
 }
 
 export function workspaceOrigin(origin: string | null | undefined, search?: string): EntryOrigin {
+  if (origin === 'portal') origin = 'projects';
   if (!origin || !Object.hasOwn(originFilters, origin)) return {};
   const section = origin as Origin;
   const target = originParams(section, search);
@@ -49,6 +49,6 @@ export function workspaceBackLink(location: {
     location.origin,
     location.originQuery ?? undefined,
   );
-  const labels = { portal: '服务门户', projects: '项目发布', servers: '服务器' };
+  const labels = { projects: '项目发布', servers: '服务器' };
   return { path: '/' + origin + (originQuery ? '?' + originQuery : ''), label: labels[origin] };
 }

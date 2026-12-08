@@ -92,8 +92,8 @@ function DashboardSummary({ data, activity }: { data: Dashboard; activity?: Moni
       label: '项目服务',
       value: data.services.total,
       icon: Box,
-      detail: '查看服务门户',
-      link: '/portal',
+      detail: '查看项目服务',
+      link: '/projects',
       color: 'teal',
     },
     {

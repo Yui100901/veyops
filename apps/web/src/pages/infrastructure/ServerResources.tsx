@@ -25,6 +25,7 @@ import type {
 } from '../../models';
 import { workspaceOrigin, type EntryOrigin } from '../../workspace-navigation';
 import { ServerPicker } from '../operations/BatchTargets';
+import { serverServiceManagementPath } from '../service-monitor/service-monitor-route';
 import { ServerMonitoring } from './ServerMonitoring';
 import type { MonitorRow } from './monitoring-data';
 import { graphWorkbenchPath } from '../execution-graph/graph-workbench-context';
@@ -536,6 +537,14 @@ export function ServerOverview({
           <button type="button" aria-pressed={metrics} onClick={() => setMetrics(true)}>
             资源监控
           </button>
+          {entry.active !== false && (
+            <a
+              className="button secondary small"
+              href={'#' + serverServiceManagementPath(server.id)}
+            >
+              服务管理
+            </a>
+          )}
         </nav>
         {entry.active === false && <p className="field-note">此服务器已停用，历史引用仍可查看。</p>}
         {metrics ? (

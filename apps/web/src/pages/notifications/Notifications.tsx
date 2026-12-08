@@ -263,7 +263,7 @@ export function NotificationPage() {
                   <p>
                     {(monitor
                       ? [
-                          notice.projectName ?? '系统服务',
+                          notice.projectName,
                           monitor.monitorName,
                           monitor.serverName,
                           monitor.type === 'DOCKER' ? 'Docker' : 'systemd',
@@ -299,7 +299,7 @@ export function NotificationPage() {
                         className="text-link"
                         href={'#' + serviceMonitorPath(monitor.monitorId, monitor.locationId)}
                       >
-                        查看服务监控
+                        查看服务
                       </a>
                     )}
                     {notice.taskId && (
