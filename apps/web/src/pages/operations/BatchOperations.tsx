@@ -633,6 +633,7 @@ function CommandTaskPage({
                     {useHistory && (
                       <WorkspaceHistoryInput
                         projectId={project.data.id}
+                        projectName={project.data.name}
                         value={selectedWorkspace}
                         change={(value) => setHistory({ versionId: version.id, value })}
                       />
