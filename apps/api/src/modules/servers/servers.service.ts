@@ -152,6 +152,7 @@ export class ServersService {
   }
   async setAutomaticExecution(id: string, enabled: boolean, userId: string) {
     await this.database.db.transaction().execute(async (tx) => {
+      await lockProjectGraph(tx);
       const server = await tx
         .selectFrom('servers')
         .select(['id', 'credential_id', 'host_key_fingerprint', 'updated_at'])

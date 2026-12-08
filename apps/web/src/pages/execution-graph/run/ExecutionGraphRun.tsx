@@ -400,7 +400,8 @@ export function ExecutionGraphStart({
       if (apiError?.planIssue) {
         showPlanIssue(apiError.planIssue);
       } else {
-        setError(message(err));
+        const summary = message(err);
+        setError(issues.some((issue) => issue.message === summary) ? '' : summary);
         if (preview && !batchPreview && apiError && [400, 409].includes(apiError.status)) {
           setRevision({ previous: preview, sections: apiError.changes });
           setPreview(undefined);

@@ -55,7 +55,7 @@ import {
   type FrozenEnvironmentSet,
 } from '../projects/environment-sets.service';
 import { RepositoryMetadataService } from '../projects/repository-metadata.service';
-import { ServersService } from '../servers/servers.service';
+import { sshExecutionTargets } from '../servers/ssh-execution-targets';
 import { SystemSettingsService } from '../system/system-settings.service';
 import { redactTaskLog } from '../tasks/task-log.service';
 import type { CreateTaskInput, TaskExecutionContext, TaskRecord } from '../tasks/tasks.types';
@@ -337,7 +337,6 @@ export class SimplifiedFlowRunService {
     private readonly metadata: RepositoryMetadataService,
     private readonly settings: SystemSettingsService,
     private readonly credentials: CredentialsService,
-    private readonly servers: ServersService,
     private readonly builds: BuildsService,
     private readonly artifacts: ArtifactsService,
     private readonly physical: ArtifactPhysicalService,
@@ -665,9 +664,8 @@ export class SimplifiedFlowRunService {
     let placement: FlowWorkspacePlacement;
     try {
       const ids = await selectedServerIds(this.database.db, buildSelection);
-      const [target] = await this.servers.snapshot(ids);
-      if (!target?.hostKeyFingerprint || !target.credentialId)
-        throw new BadRequestException('执行服务器需要 SSH 凭据及已确认的指纹');
+      const [target] = await sshExecutionTargets(this.database.db, ids);
+      if (!target) throw new BadRequestException('请选择可用的执行服务器');
       placement = { location: 'TARGET', target, root: defaults.targetWorkspaceRoot, projectSlug };
       if (automation && (hasWorkspaceActions || releaseNode))
         await assertAutomaticTargets(this.database.db, [target]);
@@ -1506,8 +1504,11 @@ export class SimplifiedFlowRunService {
 
   async confirm(tx: Transaction<Database>, plan: SimplifiedRunPlan, projectId: string) {
     assertSingleReleaseServer(plan);
-    if (plan.placement.location === 'TARGET' && plan.buildSelection)
-      await confirmDeploymentMembers(tx, plan.buildSelection, [plan.placement.target.id]);
+    if (plan.placement.location === 'TARGET') {
+      await this.confirmSshTarget(tx, plan.placement.target);
+      if (plan.buildSelection)
+        await confirmDeploymentMembers(tx, plan.buildSelection, [plan.placement.target.id]);
+    }
     if (plan.release)
       await confirmDeploymentMembers(tx, plan.release.targets, plan.release.serverIds);
     if (plan.release?.profile.artifactDefinitionId)
@@ -1685,12 +1686,28 @@ export class SimplifiedFlowRunService {
     };
   }
 
+  private async confirmSshTarget(tx: Transaction<Database>, target: SshTarget) {
+    const [current] = await sshExecutionTargets(tx, [target.id]).catch((error: unknown) => {
+      if (!(error instanceof BadRequestException)) throw error;
+      throw new ConflictException('执行服务器或 SSH 凭据已不可用，请重新预览');
+    });
+    if (
+      !current ||
+      current.host !== target.host ||
+      current.port !== target.port ||
+      current.username !== target.username ||
+      current.name !== target.name ||
+      current.credentialId !== target.credentialId ||
+      current.hostKeyFingerprint !== target.hostKeyFingerprint ||
+      (target.credentialNonce !== undefined && current.credentialNonce !== target.credentialNonce)
+    )
+      throw new ConflictException('构建服务器的 SSH 配置发生变化，请重新预览');
+  }
+
   async verifyTask(run: FlowRunIdentity, plan: SimplifiedRunPlan, tx: Transaction<Database>) {
     if (plan.placement.location === 'TARGET') {
       const target = plan.placement.target;
-      const [current] = await this.servers.snapshot([target.id], tx);
-      if (JSON.stringify(current) !== JSON.stringify(target))
-        throw new ConflictException('构建服务器的 SSH 配置发生变化，请重新预览');
+      await this.confirmSshTarget(tx, target);
       if (plan.automation) await assertAutomaticTargets(tx, [target]);
     }
     if (plan.automation)

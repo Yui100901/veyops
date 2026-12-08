@@ -38,6 +38,8 @@ async function checkBatch(t: TestContext, postgres?: string) {
   const { DatabaseService } = await import('../core/database/database.service.js');
   const { RepositoryMetadataService } =
     await import('../modules/projects/repository-metadata.service.js');
+  const { SimplifiedFlowRunService } =
+    await import('../modules/execution-graphs/simplified-flow-run.service.js');
   const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
   const app = module.createNestApplication<NestExpressApplication>({ logger: false });
   try {
@@ -181,6 +183,50 @@ async function checkBatch(t: TestContext, postgres?: string) {
     assert.equal(failedEvents.at(-1)?.type, 'error');
     assert.deepEqual(failedEvents.at(-1)?.failures, [failedTarget]);
     await db.updateTable('servers').set(original).where('id', '=', b).execute();
+    assert.ok(original.credential_id);
+    await db
+      .updateTable('credentials')
+      .set({ status: 'DISABLED' })
+      .where('id', '=', original.credential_id)
+      .execute();
+    await affected([b]);
+    await db
+      .updateTable('credentials')
+      .set({ status: 'ACTIVE' })
+      .where('id', '=', original.credential_id)
+      .execute();
+    // A configuration writer can finish after this target was checked but before the batch commits.
+    const planner = app.get(SimplifiedFlowRunService);
+    const verify = planner.verifyPlannedInputs.bind(planner);
+    for (const change of [
+      () =>
+        db
+          .updateTable('servers')
+          .set({ host_key_fingerprint: 'c'.repeat(64) })
+          .where('id', '=', b)
+          .execute(),
+      () =>
+        api
+          .patch(root + '/credentials/' + original.credential_id)
+          .send({ secret: { password: randomUUID() } })
+          .expect(200),
+    ]) {
+      const raced = t.mock.method(
+        planner,
+        'verifyPlannedInputs',
+        async (...args: Parameters<typeof verify>) => {
+          await verify(...args);
+          if (args[1].placement.location === 'TARGET' && args[1].placement.target.id === b)
+            await change();
+        },
+      );
+      try {
+        await affected([b]);
+      } finally {
+        raced.mock.restore();
+        await db.updateTable('servers').set(original).where('id', '=', b).execute();
+      }
+    }
     revision = 'e'.repeat(40);
     await affected(sorted);
     const fresh = await preview();
