@@ -35,6 +35,20 @@ export const emptyObservation = (): MonitorObservation => ({
   message: '等待首次采样',
   instances: [],
 });
+export function pendingObservationRow(locationId: string, dueAt: number) {
+  const pending = emptyObservation();
+  return {
+    location_id: locationId,
+    status: pending.status,
+    checked_at: null,
+    message: pending.message,
+    instances_json: '[]',
+    config_key: '',
+    next_at: dueAt,
+    lease: null,
+    lease_until: 0,
+  };
+}
 const words: Record<MonitorStatus, string> = {
   PENDING: '等待采样',
   RUNNING: '运行中',

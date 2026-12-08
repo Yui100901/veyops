@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { randomUUID, createHash } from 'node:crypto';
 import { Test } from '@nestjs/testing';
+import { Logger } from '@nestjs/common';
 import { DatabaseService } from '../core/database/database.service';
 import { TaskHandlerRegistry } from '../modules/tasks/task-handler.registry';
 import { TaskLogService } from '../modules/tasks/task-log.service';
@@ -518,6 +519,85 @@ test('registered handlers execute through the queue and persist target and paren
   } finally {
     await worker?.onModuleDestroy();
     await fixture.database.onApplicationShutdown();
+  }
+});
+test('worker reports due queue age and claim latency separately for flow and trigger work', async (t) => {
+  const { database, tasks, userId, logs } = await databaseFixture();
+  const registry = new TaskHandlerRegistry();
+  registry.register({ type: 'GRAPH_MODULE', execute: async () => undefined });
+  registry.registerGraphTriggerPump(async () => {});
+  const worker = new TaskWorkerService(database, tasks, registry, logs);
+  const reported = t.mock.method(Logger.prototype, 'log', () => {});
+  try {
+    const input = { type: 'GRAPH_MODULE', name: 'metric sample', payload: payload([]) } as const;
+    const manual = await tasks.create(
+      { ...input, idempotencyKey: 'execution-flow:manual' },
+      userId,
+    );
+    const fromTrigger = await tasks.create(
+      {
+        ...input,
+        idempotencyKey: 'execution-flow:triggered',
+        payload: {
+          ...input.payload,
+          graphModule: {
+            type: 'CHECKOUT',
+            projectId: 'project',
+            automation: { kind: 'CRON', ruleId: 'rule', revision: 'version' },
+          },
+        },
+      },
+      userId,
+    );
+    await database.db
+      .updateTable('tasks')
+      .set({ available_at: Date.now() - 2000 })
+      .execute();
+    await worker.tick();
+    await waitFor(
+      async () =>
+        (await tasks.get(manual.id)).status === 'SUCCESS' &&
+        (await tasks.get(fromTrigger.id)).status === 'SUCCESS',
+    );
+    const reportAt = Date.now() + 65_000;
+    const queue = [
+      { created_at: reportAt - 23_000, available_at: 0 },
+      { created_at: reportAt - 40_000, available_at: reportAt - 31_000 },
+      { created_at: reportAt - 70_000, available_at: reportAt + 120_000 },
+    ];
+    await database.db
+      .insertInto('tasks')
+      .values(
+        queue.map((times) => ({
+          ...times,
+          id: randomUUID(),
+          task_type: 'GRAPH_MODULE',
+          created_by: userId,
+          payload_json: JSON.stringify(payload([])),
+          updated_at: Date.now(),
+        })),
+      )
+      .execute();
+    t.mock.method(Date, 'now', () => reportAt);
+    await worker.tick();
+    await worker.shutdown();
+    const report = reported.mock.calls
+      .map((call) => call.arguments[0])
+      .find((entry) => entry?.event === 'worker.scheduling');
+    assert.equal(report?.oldestDueTaskAgeMs, 31_000);
+    assert.equal(typeof report.lastGraphScanMs, 'number');
+    assert.deepEqual(
+      report.queueWaitBySource.map(({ source }: { source: string }) => source).sort(),
+      ['CRON', 'EXECUTION_FLOW'],
+    );
+    for (const sample of report.queueWaitBySource) {
+      assert.equal(sample.count, 1);
+      // Integer precision of the latency histogram depends on the observed value.
+      assert.ok(sample.p95Ms >= 1900);
+    }
+  } finally {
+    await worker.shutdown();
+    await database.onApplicationShutdown();
   }
 });
 async function verifySharedSlots(provided?: DatabaseService) {

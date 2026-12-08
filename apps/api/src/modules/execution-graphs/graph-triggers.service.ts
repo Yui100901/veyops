@@ -272,7 +272,7 @@ export class GraphTriggersService implements OnModuleInit {
   ) {}
 
   onModuleInit() {
-    this.registry.registerGraphTriggerPump(() => this.tick());
+    this.registry.registerGraphTriggerPump((signal) => this.tick(undefined, signal));
   }
 
   private async requireAdmin(tx: Transaction<Database>, userId: string) {
@@ -366,7 +366,11 @@ export class GraphTriggersService implements OnModuleInit {
     return row;
   }
 
-  private async observeHead(projectId: string, scope: { repositoryId: string; ref: string }) {
+  private async observeHead(
+    projectId: string,
+    scope: { repositoryId: string; ref: string },
+    signal?: AbortSignal,
+  ) {
     const access = await this.sourceRepository(projectId, scope.repositoryId);
     const branch = scope.ref.slice(branchPrefix.length);
     const heads = await this.repositories.branchHeads(
@@ -374,6 +378,7 @@ export class GraphTriggersService implements OnModuleInit {
       scope.repositoryId,
       [branch],
       access,
+      signal,
     );
     const sha = heads.get(branch);
     if (!sha || !validCommit(sha))
@@ -1692,7 +1697,7 @@ export class GraphTriggersService implements OnModuleInit {
     throw new ConflictException('分支观察状态已变化，请重新投递');
   }
 
-  private async pollRepository(rule: Rule, now: number, nextAt: number) {
+  private async pollRepository(rule: Rule, now: number, nextAt: number, signal?: AbortSignal) {
     const settings = config(rule);
     const eventId = 'poll:' + rule.next_at;
     const fields: TriggerEventInput = {
@@ -1753,8 +1758,10 @@ export class GraphTriggersService implements OnModuleInit {
       const prior = await sourceObservation(this.database.db, key);
       let sha;
       try {
-        sha = await this.observeHead(rule.project_id, scope);
+        sha = await this.observeHead(rule.project_id, scope, signal);
+        if (signal?.aborted) return;
       } catch (error) {
+        if (signal?.aborted) return;
         if (!(error instanceof HttpException)) throw error;
         await fail(error);
         return;
@@ -1806,14 +1813,14 @@ export class GraphTriggersService implements OnModuleInit {
     }
   }
 
-  tick(now = Date.now()) {
-    this.activeTick ??= this.pump(now).finally(() => {
+  tick(now = Date.now(), signal?: AbortSignal) {
+    this.activeTick ??= this.pump(now, signal).finally(() => {
       this.activeTick = undefined;
     });
     return this.activeTick;
   }
 
-  private async enqueueCron(now: number) {
+  private async enqueueCron(now: number, signal?: AbortSignal) {
     const due = await this.database.db
       .selectFrom('execution_graph_triggers')
       .selectAll()
@@ -1824,10 +1831,11 @@ export class GraphTriggersService implements OnModuleInit {
       .limit(batchSize)
       .execute();
     for (const rule of due) {
+      if (signal?.aborted) return;
       const settings = config(rule);
       const nextAt = this.nextTimes(settings, now, 1)[0]!;
       if (settings.cronMode === 'POLL') {
-        await this.pollRepository(rule, now, nextAt);
+        await this.pollRepository(rule, now, nextAt, signal);
         continue;
       }
       let unsupported: string | undefined;
@@ -1867,7 +1875,7 @@ export class GraphTriggersService implements OnModuleInit {
     }
   }
 
-  private async enqueueUpstream() {
+  private async enqueueUpstream(signal?: AbortSignal) {
     const available = await this.database.db
       .selectFrom('execution_graph_triggers')
       .selectAll()
@@ -1875,6 +1883,7 @@ export class GraphTriggersService implements OnModuleInit {
       .where('enabled', '=', 1)
       .execute();
     for (const rule of available) {
+      if (signal?.aborted) return;
       const settings = config(rule);
       const statuses =
         settings.upstreamStatus === 'SUCCESS'
@@ -2258,9 +2267,11 @@ export class GraphTriggersService implements OnModuleInit {
     return JSON.parse(output.output_json ?? '{}') as Values;
   }
 
-  private async pump(now: number) {
-    await this.enqueueCron(now);
-    await this.enqueueUpstream();
+  private async pump(now: number, signal?: AbortSignal) {
+    await this.enqueueCron(now, signal);
+    if (signal?.aborted) return;
+    await this.enqueueUpstream(signal);
+    if (signal?.aborted) return;
     const pending = await this.database.db
       .selectFrom('execution_graph_trigger_events')
       .selectAll()
@@ -2269,6 +2280,9 @@ export class GraphTriggersService implements OnModuleInit {
       .orderBy('id')
       .limit(batchSize)
       .execute();
-    for (const event of pending) await this.dispatch(event);
+    for (const event of pending) {
+      if (signal?.aborted) return;
+      await this.dispatch(event);
+    }
   }
 }

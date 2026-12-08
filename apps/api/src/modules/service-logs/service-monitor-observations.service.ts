@@ -20,16 +20,17 @@ import {
 import { parseMonitorSelector } from './monitor-selector';
 import {
   emptyObservation,
+  pendingObservationRow,
   observationChanges,
   sampleLocation,
   type MonitorObservation,
 } from './runtime-observation';
+import { ServiceSampleQueue, type SampleTarget } from './service-sample-queue';
 import type { NotificationLevel } from '../notifications/notification.types';
 
 type Stored = Selectable<Database['service_monitor_observations']>;
 const interval = 30_000,
-  leaseTime = 60_000,
-  concurrency = 4;
+  leaseTime = 60_000;
 function readObservation(state: Stored): MonitorObservation {
   return {
     status: state.status,
@@ -43,9 +44,12 @@ function readObservation(state: Stored): MonitorObservation {
 export class ServiceMonitorObservations implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(ServiceMonitorObservations.name);
   private readonly stop = new AbortController();
-  private readonly running = new Map<string, Promise<void>>();
+  private readonly queue = new ServiceSampleQueue(
+    3,
+    (cutoff, busyHosts, limit) => this.due(cutoff, busyHosts, limit),
+    (target, manual) => this.collect(target, manual),
+  );
   private timer?: NodeJS.Timeout;
-  private polling?: Promise<void>;
   constructor(
     private readonly database: DatabaseService,
     private readonly ssh: SshService,
@@ -56,16 +60,14 @@ export class ServiceMonitorObservations implements OnApplicationBootstrap, OnMod
   }
   start() {
     if (this.timer || this.stop.signal.aborted) return;
-    this.timer = setInterval(
-      () => void this.tick().catch(() => this.logger.warn('服务状态调度失败，下轮将重试')),
-      5000,
-    );
+    const warn = () => this.logger.warn('服务状态调度失败，下轮将重试');
+    this.timer = setInterval(() => this.queue.schedule(warn), 5000);
     this.timer.unref();
   }
   async onModuleDestroy() {
     clearInterval(this.timer);
     this.stop.abort();
-    await Promise.allSettled([this.polling, ...this.running.values()]);
+    await this.queue.close();
   }
   private active() {
     return monitorLocations(this.database.db)
@@ -166,25 +168,20 @@ export class ServiceMonitorObservations implements OnApplicationBootstrap, OnMod
     const rows = await this.active()
       .where('m.id', '=', id)
       .$if(!!locationId, (q) => q.where('l.id', '=', locationId!))
-      .select('l.id')
+      .select(['l.id', 'l.server_id as serverId'])
       .execute();
     if (locationId && !rows.length) throw new NotFoundException('该监控位置不存在或已停用');
-    for (let i = 0; i < rows.length; i += concurrency)
-      await Promise.all(rows.slice(i, i + concurrency).map((r) => this.enqueue(r.id, true)));
+    await this.queue.refresh(rows);
     return { items: rows.map((r) => r.id) };
   }
-  async tick() {
-    if (this.polling) return this.polling;
-    this.polling = this.poll().finally(() => {
-      this.polling = undefined;
-    });
-    return this.polling;
+  tick() {
+    return this.queue.tick();
   }
-  private async poll() {
-    const now = Date.now();
-    const rows = await this.active()
+  private due(now: number, busyHosts: readonly string[], limit: number) {
+    return this.active()
       .leftJoin('service_monitor_observations as o', 'o.location_id', 'l.id')
-      .select('l.id')
+      .select(['l.id', 'l.server_id as serverId'])
+      .$if(busyHosts.length > 0, (q) => q.where('l.server_id', 'not in', busyHosts))
       .where((eb) =>
         eb.or([
           eb('o.location_id', 'is', null),
@@ -193,20 +190,13 @@ export class ServiceMonitorObservations implements OnApplicationBootstrap, OnMod
       )
       .orderBy((eb) => eb.fn.coalesce('o.next_at', eb.val(0)))
       .orderBy('l.id')
-      .limit(concurrency)
+      .limit(limit)
       .execute();
-    await Promise.all(rows.map((r) => this.enqueue(r.id, false)));
   }
-  private enqueue(id: string, force: boolean) {
-    const pending = this.running.get(id);
-    if (pending) return pending;
-    const promise = this.collect(id, force).finally(() => this.running.delete(id));
-    this.running.set(id, promise);
-    return promise;
-  }
-  private async collect(id: string, force: boolean) {
+  private async collect({ id, serverId }: SampleTarget, force: boolean) {
     const row = await this.active()
       .where('l.id', '=', id)
+      .where('l.server_id', '=', serverId)
       .select([
         'l.id',
         'l.monitor_id',
@@ -226,17 +216,7 @@ export class ServiceMonitorObservations implements OnApplicationBootstrap, OnMod
     const configKey = createHash('sha256').update(JSON.stringify(row)).digest('hex');
     await db
       .insertInto('service_monitor_observations')
-      .values({
-        location_id: id,
-        status: 'PENDING',
-        checked_at: null,
-        message: '等待首次采样',
-        instances_json: '[]',
-        config_key: configKey,
-        next_at: 0,
-        lease: null,
-        lease_until: 0,
-      })
+      .values(pendingObservationRow(id, now))
       .onConflict((c) => c.column('location_id').doNothing())
       .execute();
     const prior = await db
@@ -283,7 +263,15 @@ export class ServiceMonitorObservations implements OnApplicationBootstrap, OnMod
         checkedAt: Date.now(),
       };
     }
-    if (this.stop.signal.aborted) return;
+    if (this.stop.signal.aborted) {
+      await db
+        .updateTable('service_monitor_observations')
+        .set({ lease: null, lease_until: 0 })
+        .where('location_id', '=', id)
+        .where('lease', '=', lease)
+        .execute();
+      return;
+    }
     // Preserve the last observed instance identities across a transport failure.
     // This lets the next successful sample detect restarts during that interval.
     if (sample.status === 'UNREACHABLE' || sample.status === 'UNKNOWN')
@@ -327,7 +315,11 @@ export class ServiceMonitorObservations implements OnApplicationBootstrap, OnMod
           config_key: configKey,
           lease: null,
           lease_until: 0,
-          next_at: Date.now() + interval,
+          next_at:
+            Date.now() +
+            (sample.status === 'UNREACHABLE' || sample.status === 'UNKNOWN'
+              ? 2 * interval
+              : interval),
         })
         .where('location_id', '=', id)
         .where('lease', '=', lease)

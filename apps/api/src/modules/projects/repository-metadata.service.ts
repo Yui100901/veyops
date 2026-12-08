@@ -279,6 +279,7 @@ export class RepositoryMetadataService {
     repositoryId: string,
     names: string[],
     expected: RepositoryAccess,
+    signal?: AbortSignal,
   ) {
     return this.withRepository(
       projectId,
@@ -306,6 +307,8 @@ export class RepositoryMetadataService {
         return heads;
       },
       expected,
+      undefined,
+      signal,
     );
   }
 

@@ -8,7 +8,8 @@ import {
   Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import type { Selectable, Transaction } from 'kysely';
+import { createHistogram, type RecordableHistogram } from 'node:perf_hooks';
+import { sql, type Selectable, type Transaction } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
 import type { Database, TasksTable } from '../../core/database/schema';
 import { ExecutionPlanIssueError } from '../../core/execution-plan-issue';
@@ -40,6 +41,21 @@ const CANCELLED = '任务已取消';
 const LOG_CLEANUP_INTERVAL_MS = 60_000;
 const ARTIFACT_PRUNE_INTERVAL_MS = 60 * 60_000;
 const CLAIM_BATCH_SIZE = 50;
+const SCHEDULING_REPORT_MS = 60_000;
+
+function taskQueueSource(task: Selectable<TasksTable>, payload: TaskPayload) {
+  if (payload.aiRepair) return 'AI_REPAIR';
+  const trigger =
+    payload.simplifiedAction?.plan?.automation?.kind ??
+    payload.graphModule?.automation?.kind ??
+    payload.pipeline?.graphAutomation?.kind ??
+    payload.pipeline?.triggerType;
+  if (trigger && ['CRON', 'UPSTREAM', 'WEBHOOK', 'API', 'SCHEDULE', 'POLL'].includes(trigger))
+    return trigger;
+  if (task.idempotency_key?.startsWith(graphTaskKeyPrefix)) return 'EXECUTION_FLOW';
+  if (task.idempotency_key?.startsWith('operation-schedule:')) return 'OPERATION_SCHEDULE';
+  return task.task_type;
+}
 
 @Injectable()
 export class TaskWorkerService implements OnApplicationBootstrap, OnModuleDestroy {
@@ -48,6 +64,11 @@ export class TaskWorkerService implements OnApplicationBootstrap, OnModuleDestro
   private readonly shutdownController = new AbortController();
   private timer?: NodeJS.Timeout;
   private evaluatingTriggers?: Promise<void>;
+  private graphScan?: { controller: AbortController; done: Promise<void>; startedAt: number };
+  private lastGraphScanMs: number | null = null;
+  private queueWaitBySource = new Map<string, RecordableHistogram>();
+  private nextSchedulingReportAt = Date.now() + SCHEDULING_REPORT_MS;
+  private reporting?: Promise<void>;
   private diagnosing?: Promise<void>;
   private cleaningArtifacts?: Promise<void>;
   private cleanupController?: AbortController;
@@ -99,9 +120,12 @@ export class TaskWorkerService implements OnApplicationBootstrap, OnModuleDestro
     this.stopping = true;
     if (this.timer) clearInterval(this.timer);
     this.shutdownController.abort();
+    this.graphScan?.controller.abort();
     for (const job of this.activeJobs.values()) job.controller.abort();
     await this.polling?.catch(() => undefined);
     await this.evaluatingTriggers;
+    await this.graphScan?.done;
+    await this.reporting;
     await this.diagnosing;
     await this.cleaningArtifacts;
     await Promise.all([...this.activeJobs.values()].map((job) => job.running));
@@ -144,6 +168,7 @@ export class TaskWorkerService implements OnApplicationBootstrap, OnModuleDestro
   private async poll() {
     if (!(await this.ownSqliteLease())) {
       this.cleanupController?.abort();
+      this.graphScan?.controller.abort();
       if (this.activeJobs.size) {
         this.sqliteLeaseLost = true;
         for (const job of this.activeJobs.values()) job.controller.abort();
@@ -160,9 +185,8 @@ export class TaskWorkerService implements OnApplicationBootstrap, OnModuleDestro
     }
     await this.recoverExpired();
     if (!this.stopping) {
-      await this.registry
-        .tickGraphTriggers()
-        ?.catch(() => this.logger.warn('执行图触发器检查失败，将在下一轮重试'));
+      this.startGraphScan();
+      this.reportSchedulingMetrics();
     }
     if (!this.stopping) await this.advanceGraphRuns();
     if (this.failures && !this.stopping) {
@@ -209,6 +233,70 @@ export class TaskWorkerService implements OnApplicationBootstrap, OnModuleDestro
       });
     }
   }
+  private startGraphScan() {
+    if (this.graphScan) return;
+    const controller = new AbortController();
+    const startedAt = Date.now();
+    const scan = this.registry.tickGraphTriggers(controller.signal);
+    if (!scan) return;
+    const done = scan
+      .catch(() => {
+        if (!controller.signal.aborted) this.logger.warn('执行图触发器检查失败，将在下一轮重试');
+      })
+      .finally(() => {
+        this.lastGraphScanMs = Math.max(0, Date.now() - startedAt);
+        this.graphScan = undefined;
+      });
+    this.graphScan = { controller, startedAt, done };
+  }
+
+  private recordQueueWait(task: Selectable<TasksTable>, payload: TaskPayload) {
+    if (task.started_at == null) return;
+    const wait = Math.max(0, task.started_at - (task.available_at || task.created_at));
+    // Histograms require positive integers; offset milliseconds so immediate claims remain zero.
+    if (!Number.isSafeInteger(wait + 1)) return;
+    try {
+      const source = taskQueueSource(task, payload);
+      const histogram = this.queueWaitBySource.get(source) ?? createHistogram({ figures: 2 });
+      histogram.record(wait + 1);
+      this.queueWaitBySource.set(source, histogram);
+    } catch {
+      this.logger.warn('任务排队样本未记录');
+    }
+  }
+
+  private reportSchedulingMetrics() {
+    const now = Date.now();
+    if (this.reporting || now < this.nextSchedulingReportAt) return;
+    this.nextSchedulingReportAt = now + SCHEDULING_REPORT_MS;
+    const queueWaitBySource = [...this.queueWaitBySource].map(([source, wait]) => ({
+      source,
+      count: wait.count,
+      p95Ms: wait.percentile(95) - 1,
+    }));
+    this.queueWaitBySource.clear();
+    this.reporting = this.database.db
+      .selectFrom('tasks')
+      .select(sql<number | null>`min(coalesce(nullif(available_at, 0), created_at))`.as('since'))
+      .where('status', '=', 'PENDING')
+      .where('available_at', '<=', now)
+      .executeTakeFirst()
+      .then((oldest) => {
+        this.logger.log({
+          event: 'worker.scheduling',
+          workerId: this.owner,
+          lastGraphScanMs: this.lastGraphScanMs,
+          activeGraphScanMs: this.graphScan ? Math.max(0, now - this.graphScan.startedAt) : null,
+          oldestDueTaskAgeMs: oldest?.since == null ? null : Math.max(0, now - oldest.since),
+          queueWaitBySource,
+        });
+      })
+      .catch(() => this.logger.warn('任务调度指标暂不可用'))
+      .finally(() => {
+        this.reporting = undefined;
+      });
+  }
+
   private async pruneArtifacts() {
     if (
       !this.artifactRetention ||
@@ -396,6 +484,7 @@ export class TaskWorkerService implements OnApplicationBootstrap, OnModuleDestro
           name: task.name,
           payload: JSON.parse(task.payload_json) as TaskPayload,
         };
+        this.recordQueueWait(task, record.payload);
         handler = this.registry.get(task.task_type);
         const origin = record.payload.aiRepair;
         if (origin) {

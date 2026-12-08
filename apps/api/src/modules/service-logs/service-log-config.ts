@@ -4,6 +4,7 @@ import type { Transaction } from 'kysely';
 import { IsBoolean, IsIn, IsObject, IsOptional, IsUUID } from 'class-validator';
 import type { Database } from '../../core/database/schema';
 import { parseMonitorSelector, type MonitorSelector } from './monitor-selector';
+import { pendingObservationRow } from './runtime-observation';
 
 export type ServiceLogType = 'DOCKER' | 'SYSTEMD';
 export class MonitorLocationInput {
@@ -82,6 +83,11 @@ export async function insertMonitorLocation(
       removed_at: null,
     })
     .execute();
+  if (location.monitorEnabled)
+    await tx
+      .insertInto('service_monitor_observations')
+      .values(pendingObservationRow(id, now))
+      .execute();
 }
 
 export async function replaceMonitorLocations(
@@ -144,8 +150,14 @@ export async function replaceMonitorLocations(
         })
         .where('id', '=', id)
         .execute();
-      if (Boolean(old.monitor_enabled) !== monitorEnabled)
+      if (Boolean(old.monitor_enabled) !== monitorEnabled) {
         await tx.deleteFrom('service_monitor_observations').where('location_id', '=', id).execute();
+        if (monitorEnabled)
+          await tx
+            .insertInto('service_monitor_observations')
+            .values(pendingObservationRow(id, now))
+            .execute();
+      }
       if (reset) await tx.deleteFrom('service_log_streams').where('source_id', '=', id).execute();
     } else {
       await insertMonitorLocation(tx, monitor, id, location, selectorJson, now);
