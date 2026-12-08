@@ -14,6 +14,7 @@ import {
 import { api, ApiError, formatTime, message, navigate, post, remove, useResource } from '../../api';
 import { GroupEditor, ServerGroupOverview, ServerGroups, ServerOverview } from './ServerResources';
 import { ServerComparison } from './ServerComparison';
+import { MaintenanceWindows } from './MaintenanceWindows';
 import { MonitorSummary } from './ServerMonitoring';
 import { metricNames, metricValue } from './monitoring-data';
 import type { MetricKey, MonitorRow } from './monitoring-data';
@@ -65,7 +66,7 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
   const [groupId, setGroupId] = useState('');
   const [tag, setTag] = useState('');
   const [sortBy, setSortBy] = useState<MetricKey | ''>('');
-  const [section, setSection] = useState<'servers' | 'groups'>('servers');
+  const [section, setSection] = useState<'servers' | 'groups' | 'maintenance'>('servers');
   const [search, setSearch] = useState('');
   const [editor, setEditor] = useInlineEditor<Server | 'new'>();
   const [checkingKey, setCheckingKey] = useState<Server>();
@@ -228,6 +229,15 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
           >
             服务器分组
           </button>
+          {canTest && (
+            <button
+              type="button"
+              aria-pressed={section === 'maintenance'}
+              onClick={() => setSection('maintenance')}
+            >
+              维护窗口
+            </button>
+          )}
         </nav>
         <ErrorBanner
           error={resource.error || (!editor && !deleting && !checkingKey ? error : '')}
@@ -430,13 +440,20 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
               </div>
             )}
           </Section>
-        ) : (
+        ) : section === 'groups' ? (
           <ServerGroups
             servers={resource.data ?? []}
             canEdit={canEdit}
             serversLoading={resource.loading}
           />
-        )}
+        ) : canTest ? (
+          <MaintenanceWindows
+            servers={resource.data ?? []}
+            groups={groups.data ?? []}
+            groupsError={groups.error}
+            reloadGroups={groups.reload}
+          />
+        ) : null}
       </div>
       {(createServer || editor) && (
         <ServerEditor

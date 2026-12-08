@@ -3,6 +3,7 @@ import { executionGraphsMigration } from './execution-graphs-migration';
 import { serviceLogsMigration } from './service-log-migration';
 import { serviceMonitorsMigration } from './service-monitors-migration';
 import { serviceMonitorStateMigration } from './service-monitor-state-migration';
+import { monitorMaintenanceMigration } from './monitor-maintenance-migration';
 import { serviceDiscoveryMigration } from './service-discovery-migration';
 import { serviceRuntimeMigration } from './service-runtime-migration';
 import { executionGraphTriggersMigration } from './execution-graph-triggers-migration';
@@ -2665,6 +2666,7 @@ export const migrationProvider: MigrationProvider = {
         },
       } satisfies Migration,
       '065_service_runtime_discovery': serviceDiscoveryMigration,
+      '066_monitor_maintenance': monitorMaintenanceMigration,
     };
   },
 };

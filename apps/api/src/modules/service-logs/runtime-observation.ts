@@ -13,7 +13,7 @@ export type MonitorStatus =
   | 'UNREACHABLE'
   | 'UNKNOWN';
 export type MonitorEventKind =
-  Exclude<MonitorStatus, 'PENDING' | 'RESTARTING'> | 'RESTARTED' | 'RECOVERED';
+  Exclude<MonitorStatus, 'PENDING' | 'RESTARTING'> | 'RESTARTED' | 'RECOVERED' | 'HOST_RECOVERED';
 export interface RuntimeInstance {
   id: string;
   name: string;

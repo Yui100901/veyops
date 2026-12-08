@@ -1,3 +1,4 @@
+import type { ColumnType } from 'kysely';
 import type {
   MonitorStatus,
   MonitorEventKind,
@@ -5,6 +6,30 @@ import type {
 import type { NotificationLevel } from '../../modules/notifications/notification.types';
 
 export interface ServiceMonitorStateSchema {
+  maintenance_windows: {
+    id: string;
+    scope_type: 'SERVER' | 'GROUP';
+    scope_id: string;
+    scope_name: string;
+    reason: string;
+    starts_at: number;
+    ends_at: number;
+    ended_at: number | null;
+    created_at: number;
+  };
+  maintenance_window_servers: {
+    window_id: string;
+    server_id: string;
+    server_name: string;
+  };
+  service_monitor_host_outages: {
+    server_id: string;
+    event_id: string;
+  };
+  service_monitor_deferred: {
+    location_id: string;
+    event_id: string;
+  };
   service_runtime_discovery: {
     service_id: string;
     server_id: string;
@@ -27,6 +52,8 @@ export interface ServiceMonitorStateSchema {
   service_monitor_events: {
     id: string;
     location_id: string;
+    host_recovered_at: ColumnType<number | null, number | null | undefined, number | null>;
+    host_event_id: ColumnType<string | null, string | null | undefined, string | null>;
     kind: MonitorEventKind;
     status: MonitorStatus;
     level: NotificationLevel;
@@ -34,6 +61,7 @@ export interface ServiceMonitorStateSchema {
     created_at: number;
   };
   service_monitor_notices: {
+    delivered_at: ColumnType<number | null, number | null | undefined, number | null>;
     id: string;
     event_id: string;
     user_id: string;

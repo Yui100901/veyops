@@ -595,6 +595,19 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 
 监控事件的站内通知使用 `stage: "SERVICE_MONITOR"`，详情位于 `monitorEvent`。读取通知和更新已读状态沿用 `/notifications` 接口。
 
+管理员和运维员可按服务器或分组管理维护窗口。时间字段使用 Unix 毫秒。
+
+| 接口 | 行为 |
+| --- | --- |
+| `GET /maintenance-windows` | 列出已安排、生效中的窗口，以及最近结束的 100 个窗口。每项含起止时间、提前结束时间、原因、状态和已确认的服务器。 |
+| `POST /maintenance-windows/preview` | 提交 `{scopeType, scopeId}`，其中 `scopeType` 为 `SERVER` 或 `GROUP`。响应中的 `servers` 和 `locations` 用于确认覆盖范围，`revision` 用于创建窗口。 |
+| `POST /maintenance-windows` | 提交预览用的范围、`revision`、`startsAt`、`endsAt`、`reason`。覆盖范围已变化时返回 409，客户端应重新预览。服务器名单在确认时固定。 |
+| `POST /maintenance-windows/:id/end` | 提前结束当前窗口，也可取消尚未开始的窗口。重复调用返回窗口当前状态。 |
+
+窗口从 `startsAt` 开始生效，到 `endsAt` 或提前结束时刻为止。同一台服务器只要还有一个有效窗口，就继续采样并保留原始事件，同时抑制服务监控通知。窗口内发生并恢复的故障可在监控事件中回看。窗口结束后首次采样确认故障持续时，补发一次通知。
+
+同一台主机的多个监控位置因 SSH 不可达时，共享一条站内故障通知。通知附带 `hostIncident.affectedLocations`，其中的 `monitorId` 和 `locationId` 可定位各位置。主机连接恢复时，仍异常的服务可继续单独处理。其他主机与单个服务自身的故障独立通知。`GET /service-monitors/:id/events` 仍按位置返回原始事件。
+
 ## AI 会话管理
 
 使用 `GET /ai/conversations` 查看自己的会话，`POST /ai/conversations` 创建，`PATCH /ai/conversations/:id` 修改名称、权限或关注资源。使用 `DELETE /ai/conversations/:id` 删除，成功返回 204。其他账号访问该会话返回 404。删除会清除消息并撤销待审批提案，任务执行记录和操作审计独立保存。

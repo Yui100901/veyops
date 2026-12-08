@@ -900,6 +900,12 @@ pre {
 .schedule-history .schedule-actions {
   margin-top: 8px;
 }
+.notice-affected-locations summary {
+  cursor: pointer;
+}
+.notice-affected-locations[open] > div {
+  margin: 0.4rem 1rem;
+}
 .notice-unread-dot {
   width: 7px;
   height: 7px;
