@@ -11,6 +11,8 @@ import request from 'supertest';
 import type { GraphCheckoutEvent } from '../modules/projects/repository-metadata.service';
 import { withIsolatedPostgres } from './helpers/isolated-postgres';
 import { flowTarget } from './helpers/flow-target';
+import { TaskWorkerService } from '../modules/tasks/task-worker.service';
+import { SshService } from '../infrastructure/ssh/ssh.service';
 
 const a = 'a'.repeat(40);
 const b = 'b'.repeat(40);
@@ -243,6 +245,109 @@ async function verify(t: TestContext, databaseUrl?: string) {
     };
     const events = async (id: string) =>
       (await api.get(rules + '/' + id + '/events').expect(200)).body.data;
+    await t.test(
+      'a blocked Git poll allows an unrelated host to claim work and cancels on shutdown',
+      async (subtest) => {
+        const worker = app.get(TaskWorkerService);
+        const secondHost = await flowTarget(api, false, '127.0.0.2');
+        const due = Date.now() - 1;
+        await database.db
+          .updateTable('execution_graph_triggers')
+          .set({ next_at: due })
+          .where('id', '=', poll.id)
+          .execute();
+        let openGate!: () => void;
+        const gate = new Promise<void>((resolve) => {
+          openGate = resolve;
+        });
+        let gitSignal: AbortSignal | undefined;
+        let gitStartedAt: number | undefined;
+        const probe = subtest.mock.method(
+          metadata,
+          'branchHeads',
+          async (
+            _project: string,
+            _repo: string,
+            _branches: string[],
+            _access: unknown,
+            signal?: AbortSignal,
+          ) => {
+            gitSignal = signal;
+            gitStartedAt = performance.now();
+            await gate;
+            return new Map([['review-alt', head]]);
+          },
+        );
+        subtest.mock.method(app.get(SshService), 'execute', async (target: { id: string }) => {
+          assert.equal(target.id, secondHost);
+          return { exitCode: 0 };
+        });
+        // The gate is released even on regression, so a failing test can shut down cleanly.
+        const firstTick = worker.tick();
+        try {
+          const deadline = Date.now() + 5_000;
+          while (gitStartedAt === undefined && Date.now() < deadline)
+            await new Promise((resolve) => setTimeout(resolve, 5));
+          assert.ok(gitStartedAt !== undefined, 'the due repository must enter its read');
+          const ids: string[] = [];
+          for (let index = 0; index < 8; index++) {
+            const task = await make(prefix + '/commands/execute', {
+              confirmed: true,
+              serverIds: [secondHost],
+              command: 'hostname',
+            });
+            ids.push(task.id);
+          }
+          const rows = () =>
+            database.db
+              .selectFrom('tasks')
+              .select(['available_at', 'started_at', 'status', 'attempt_count'])
+              .where('id', 'in', ids)
+              .execute();
+          let completed = await rows();
+          const claimDeadline = Date.now() + 5_000;
+          while (
+            completed.some((task) => task.status !== 'SUCCESS') &&
+            Date.now() < claimDeadline
+          ) {
+            void worker.tick();
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            completed = await rows();
+          }
+          assert.equal(
+            probe.mock.callCount(),
+            1,
+            'successive ticks must share the one in-flight scan',
+          );
+          assert.ok(
+            completed.every((task) => task.status === 'SUCCESS' && task.attempt_count === 1),
+            'manual commands must complete before the unrelated Git read is released',
+          );
+          const waits = completed
+            .map((task) => task.started_at! - task.available_at)
+            .sort((x, y) => x - y);
+          subtest.diagnostic(
+            `manual claim p95=${waits[Math.ceil(waits.length * 0.95) - 1]}ms over ${waits.length} tasks; Git poll held for ${Math.round(performance.now() - gitStartedAt)}ms`,
+          );
+          const stopping = worker.shutdown();
+          assert.equal(gitSignal?.aborted, true);
+          openGate();
+          await stopping;
+          const rule = await database.db
+            .selectFrom('execution_graph_triggers')
+            .select(['next_at', 'source_checked_at'])
+            .where('id', '=', poll.id)
+            .executeTakeFirstOrThrow();
+          assert.equal(rule.next_at, due);
+          assert.equal(rule.source_checked_at, null);
+          assert.deepEqual(await events(poll.id), []);
+        } finally {
+          openGate();
+          await firstTick;
+          await worker.shutdown();
+        }
+      },
+    );
     await pollNow();
     await pollNow();
     assert.deepEqual(await events(poll.id), []);
