@@ -187,6 +187,7 @@ class ServiceMonitorsController {
   }
 }
 @Module({
+  exports:[RuntimeServices],
   controllers: [
     ServiceLogsController,
     ServiceMonitorsController,

@@ -12,6 +12,7 @@ on:
       - 'apps/web/src/pages/images/**'
       - 'apps/web/src/pages/service-monitor/ContainerConfigDialog.tsx'
       - 'apps/web/src/pages/service-monitor/RuntimeServiceList.tsx'
+      - 'apps/api/src/modules/docker-fleet/**'
       - 'apps/api/src/modules/app-transfers/**'
       - 'apps/api/src/modules/container-recreations/**'
       - 'apps/api/src/core/database/container-recreations.ts'
@@ -93,6 +94,7 @@ jobs:
           docker --host unix:///var/run/docker.sock pull "$TEST_DOCKER_IMAGE"
           node --test --test-name-pattern='two-daemon restoration' apps/api/dist/tests/docker-engine.test.js
           node --test --test-name-pattern='two-daemon restoration' apps/api/dist/tests/docker-engine-app-transfer.test.js
+          node --test --test-name-pattern='two-daemon restoration' apps/api/dist/tests/docker-engine-fleet.test.js
       - name: Verify pull and push against a disposable private registry
         env:
           TEST_DOCKER_IMAGE: busybox:1.36.1
@@ -102,7 +104,7 @@ jobs:
           umask 077
           authdir=$(mktemp -d)
           name="veyops-registry-$GITHUB_RUN_ID"
-          trap 'docker rm -fv "$name" >/dev/null 2>&1 || true; rm -rf "$authdir"' EXIT
+          trap 'docker rm -fv "$name" "$name-tls" >/dev/null 2>&1 || true; rm -rf "$authdir"' EXIT
           if ! command -v htpasswd >/dev/null; then sudo apt-get install -y apache2-utils; fi
           export TEST_DOCKER_REGISTRY_PASSWORD=$(openssl rand -hex 24)
           echo "::add-mask::$TEST_DOCKER_REGISTRY_PASSWORD"
@@ -116,3 +118,15 @@ jobs:
           done
           test "$code" = '401'
           node --test --test-name-pattern='live private registry' apps/api/dist/tests/docker-engine.test.js
+
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' -keyout "$authdir/server.key" -out "$authdir/server.crt" 2>/dev/null
+          docker run -d --name "$name-tls" -p 127.0.0.1::5000 -v "$authdir:/auth:ro" -e REGISTRY_HTTP_TLS_CERTIFICATE=/auth/server.crt -e REGISTRY_HTTP_TLS_KEY=/auth/server.key -e REGISTRY_AUTH=htpasswd -e REGISTRY_AUTH_HTPASSWD_REALM=veyops -e REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd registry:2
+          export TEST_FLEET_TLS_REGISTRY=$(docker port "$name-tls" 5000/tcp)
+          export NODE_EXTRA_CA_CERTS="$authdir/server.crt"
+          for i in {1..30}; do
+            code=$(curl --cacert "$authdir/server.crt" -s -o /dev/null -w '%{http_code}' "https://$TEST_FLEET_TLS_REGISTRY/v2/" || true)
+            if [ "$code" = '401' ]; then break; fi
+            sleep 1
+          done
+          test "$code" = '401'
+          node --test --test-name-pattern='live private registry batch' apps/api/dist/tests/docker-engine-fleet.test.js

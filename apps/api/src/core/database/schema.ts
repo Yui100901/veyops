@@ -785,8 +785,10 @@ export interface PipelineTriggerHistoryTable {
   created_at: number;
 }
 
+import type {FleetSchema} from './docker-fleet';
 export interface Database
   extends
+    FleetSchema,
     ConfigurationProbeTables,
     ConfigurationInspectionsSchema,
     ServiceLogSchema,

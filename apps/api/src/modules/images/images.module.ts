@@ -68,6 +68,6 @@ class ImageInventoryController {
     ImageImportService,
     ImageOperationsService,
   ],
-  exports: [ImageInventoryService, ImageOperationsService],
+  exports: [DockerResourceReports,ImageInventoryService, ImageOperationsService],
 })
 export class ImagesModule {}

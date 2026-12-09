@@ -10,7 +10,12 @@ export class DockerSessionLimits {
     private readonly perHost = 4,
   ) {}
 
-  async run<T>(host: string, signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+  async run<T>(
+    host: string | readonly string[],
+    signal: AbortSignal,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    const keys = [...new Set(typeof host === 'string' ? [host] : host)];
     signal.throwIfAborted();
     await new Promise<void>((resolve, reject) => {
       const cancel = () => {
@@ -18,11 +23,14 @@ export class DockerSessionLimits {
         reject(signal.reason);
       };
       const enter = () => {
-        const count = this.hosts.get(host) ?? 0;
-        if (this.active >= this.total || count >= this.perHost) return;
+        if (
+          this.active >= this.total ||
+          keys.some((key) => (this.hosts.get(key) ?? 0) >= this.perHost)
+        )
+          return;
         this.pending.delete(enter);
         signal.removeEventListener('abort', cancel);
-        this.hosts.set(host, count + 1);
+        for (const key of keys) this.hosts.set(key, (this.hosts.get(key) ?? 0) + 1);
         this.active++;
         resolve();
       };
@@ -31,13 +39,16 @@ export class DockerSessionLimits {
       enter();
     });
     try {
+      const keys = [...new Set(typeof host === 'string' ? [host] : host)];
       signal.throwIfAborted();
       return await work();
     } finally {
       this.active--;
-      const remaining = this.hosts.get(host)! - 1;
-      if (remaining) this.hosts.set(host, remaining);
-      else this.hosts.delete(host);
+      for (const key of keys) {
+        const remaining = this.hosts.get(key)! - 1;
+        if (remaining) this.hosts.set(key, remaining);
+        else this.hosts.delete(key);
+      }
       for (const enter of this.pending) {
         if (this.active >= this.total) break;
         enter();

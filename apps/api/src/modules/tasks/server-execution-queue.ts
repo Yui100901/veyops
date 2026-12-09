@@ -3,6 +3,7 @@ import type { Database } from '../../core/database/schema';
 import { activeFlowStatuses, graphTaskKeyPrefix } from '../execution-graphs/graph-run-lifecycle';
 
 export const operationTaskTypes = [
+  'DOCKER_FLEET',
   'APP_TRANSFER',
   'COMMAND',
   'OPERATION_PLAN',

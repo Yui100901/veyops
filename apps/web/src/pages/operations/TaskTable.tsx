@@ -9,6 +9,7 @@ import { executionFlowTaskPath } from '../execution-graph/graph-workbench-contex
 import './task-center.css';
 
 const taskTypeNames: Record<string, string> = {
+  DOCKER_FLEET: 'Docker 批量作业',
   APP_TRANSFER: '应用迁移',
   COMMAND: '命令任务',
   CONFIG_FILE: '配置文件',

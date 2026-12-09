@@ -1,3 +1,4 @@
+import {FleetModule} from './modules/docker-fleet/fleet.module';
 import { AppTransfersModule } from './modules/app-transfers/transfers.module';
 import { ContainerRecreationsModule } from './modules/container-recreations/recreations.module';
 import { ServiceProtectionModule } from './modules/service-protection/service-protection.module';
@@ -86,6 +87,7 @@ import { ServiceMonitorObservationsModule } from './modules/service-logs/service
     ServiceLogsModule,
     ContainerRecreationsModule,
     AppTransfersModule,
+    FleetModule,
     ServiceMonitorObservationsModule,
     MaintenanceWindowsModule,
   ],

@@ -282,18 +282,18 @@ export async function registryImagePage(
   }
 }
 
-async function registryManifestDigest(
+export async function readRegistryManifest(
   address: string,
   repository: string,
   reference: string,
   credentials?: RegistryCredentials,
   cancellation?: AbortSignal,
-): Promise<`sha256:${string}` | 'MISSING' | 'UNVERIFIABLE'> {
+): Promise<{digest:`sha256:${string}`;bytes:Buffer} | 'MISSING'> {
   if (
     !/^[a-z0-9]+(?:[._-]+[a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-]+[a-z0-9]+)*)*$/.test(repository) ||
     !/^(?:sha256:[a-f0-9]{64}|[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})$/.test(reference)
   )
-    return 'UNVERIFIABLE';
+    throw new Error('Registry 清单不可验证');
   const host = hubAliases.has(address) ? 'registry-1.docker.io' : registryAddress(address);
   const endpoint = new URL('https://' + host + '/v2/' + repository + '/manifests/' + reference);
   const timeout = AbortSignal.timeout(15_000);
@@ -326,47 +326,49 @@ async function registryManifestDigest(
       let authorization: string | undefined;
       if (challenge) {
         const tokenUrl = tokenEndpoint(endpoint, challenge);
-        if (!tokenUrl) return 'UNVERIFIABLE';
+        if (!tokenUrl) throw new Error('Registry 清单不可验证');
         tokenUrl.searchParams.set('scope', 'repository:' + repository + ':pull');
         const tokenResponse = await request(tokenUrl, basic);
         if (!tokenResponse.ok) {
           await tokenResponse.body?.cancel().catch(() => undefined);
-          return 'UNVERIFIABLE';
+          throw new Error('Registry 鉴权失败');
         }
         const token = await readToken(tokenResponse);
         if (token) authorization = 'Bearer ' + token;
       } else if (/(?:^|,)\s*Basic(?:\s|,|$)/i.test(header)) {
         authorization = basic;
       }
-      if (!authorization) return 'UNVERIFIABLE';
+      if (!authorization) throw new Error('Registry 清单不可验证');
       response = await request(endpoint, authorization, true);
     }
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
-      return response.status === 404 &&
-        response.headers.get('docker-distribution-api-version') === registryVersion
-        ? 'MISSING'
-        : 'UNVERIFIABLE';
+      if(response.status===404&&response.headers.get('docker-distribution-api-version')===registryVersion)return 'MISSING';
+      throw new Error(response.status===429?'Registry 限流 (429)':response.status===401||response.status===403?'Registry 鉴权失败':'Registry 清单请求失败 ('+response.status+')');
     }
     const reader = response.body?.getReader();
-    if (!reader) return 'UNVERIFIABLE';
+    if (!reader) throw new Error('Registry 清单不可验证');
     try {
       const hash = createHash('sha256');
-      let size = 0;
+      const chunks:Buffer[]=[];let size = 0;
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
         size += value.byteLength;
-        if (size > 4 * 1024 * 1024) return 'UNVERIFIABLE';
-        hash.update(value);
+        if (size > 4 * 1024 * 1024) throw new Error('Registry 清单不可验证');
+        hash.update(value);chunks.push(Buffer.from(value));
       }
-      return `sha256:${hash.digest('hex')}`;
+      return {digest:`sha256:${hash.digest('hex')}`,bytes:Buffer.concat(chunks)};
     } finally {
       await reader.cancel().catch(() => undefined);
     }
-  } catch {
-    return 'UNVERIFIABLE';
+  } catch (e) {
+    if(e instanceof Error&&e.message.startsWith('Registry '))throw e;
+    throw new Error('Registry 网络或证书不可用');
   }
+}
+async function registryManifestDigest(...args:Parameters<typeof readRegistryManifest>):Promise<`sha256:${string}`|'MISSING'|'UNVERIFIABLE'>{
+ try{const r=await readRegistryManifest(...args);return r==='MISSING'?r:r.digest;}catch{return 'UNVERIFIABLE';}
 }
 
 export async function checkRegistryManifest(

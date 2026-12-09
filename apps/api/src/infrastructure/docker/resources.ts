@@ -45,6 +45,23 @@ export class DockerResources {
   volume<T>(name: string) {
     return this.engine.json<T>('/volumes/' + encodeURIComponent(name));
   }
+  async distribution(reference: string, auth: string) {
+    const res = await this.engine.stream(
+      '/distribution/' + encodeURIComponent(reference) + '/json',
+      'GET',
+      undefined,
+      { 'X-Registry-Auth': auth },
+    );
+    return JSON.parse((await readBytes(res)).toString()) as {
+      Descriptor?: { digest: string };
+      Platforms?: { os: string; architecture: string; variant?: string }[];
+    };
+  }
+  archiveImages(references: string[]) {
+    return this.engine.stream(
+      '/images/get?' + new URLSearchParams(references.map((ref) => ['names', ref])),
+    );
+  }
   images<T>() {
     return this.engine.json<T>('/images/json?all=1');
   }
