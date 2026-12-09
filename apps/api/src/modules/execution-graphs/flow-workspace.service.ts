@@ -1,3 +1,4 @@
+import { withRemoteLock } from '../../infrastructure/ssh/operation-lock';
 import { ConflictException, Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import {
@@ -704,6 +705,49 @@ export class FlowWorkspaceService {
         timeout: 30,
       }).catch(() => undefined);
     }
+  }
+
+  async buildImage(
+    workspace: FlowWorkspace,
+    session: Parameters<BuildsService['buildWorkspaceImage']>[0],
+    directory: string,
+    dockerfile: string,
+    reference: string,
+    timeout: number,
+  ) {
+    const { signal } = session.context;
+    await this.open(workspace.runId, workspace.placement, signal, workspace.path);
+    const target =
+      workspace.placement.location === 'TARGET' ? workspace.placement.target : undefined;
+    const run = (active: AbortSignal) =>
+      this.builds.buildWorkspaceImage(
+        { ...session, context: { ...session.context, signal: active } },
+        posix.join(workspace.path, normalizeRelativePath(directory)),
+        dockerfile,
+        reference,
+        timeout,
+        target,
+      );
+    if (!target) return run(signal);
+    const marker = 'VEYOPS_WORKSPACE_LOCKED';
+    return withRemoteLock(
+      signal,
+      marker,
+      (io) =>
+        this.requireRemote(
+          workspace,
+          target,
+          [
+            enterSourceDirectory(workspace.path, directory),
+            'echo ' + marker,
+            'read -r answer',
+            'test "$answer" = release',
+          ].join('\n'),
+          { timeout, signal, ...io },
+          true,
+        ),
+      run,
+    );
   }
 
   async command(workspace: FlowWorkspace, options: FlowCommand, context: TaskExecutionContext) {

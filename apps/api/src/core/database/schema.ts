@@ -436,6 +436,8 @@ export interface ArtifactsTable {
   pruned_at: Generated<number | null>;
   archive_deleted_at: Generated<number | null>;
   archive_image_id: Generated<string | null>;
+  built_image_id: Generated<string | null>;
+  built_image_platform: Generated<string | null>;
   archive_image_platform: Generated<string | null>;
   compose_yaml: Generated<string | null>;
   compose_checksum: Generated<string | null>;

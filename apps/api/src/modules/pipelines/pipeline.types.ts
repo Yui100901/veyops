@@ -172,6 +172,8 @@ export interface PipelineArtifact {
   storageKey: string;
   archiveKey?: string;
   archiveImageId?: string;
+  builtImageId?: string;
+  builtImagePlatform?: string;
   archiveImagePlatform?: string;
   storageType?: 'LOCAL_FILE' | 'REMOTE_FILE' | 'LOCAL_IMAGE' | 'REMOTE_IMAGE' | 'REGISTRY_IMAGE';
   composeArtifactId?: string;
@@ -193,6 +195,8 @@ export interface BuildOutput {
   localArchive?: string;
   archiveKey?: string;
   archiveImageId?: string;
+  builtImageId?: string;
+  builtImagePlatform?: string;
   archiveImagePlatform?: string;
   localCompose?: string;
   composeYaml?: string;

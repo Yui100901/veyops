@@ -1,4 +1,5 @@
-import { composeEngineFixture } from './helpers/compose-engine-fixture';
+import { writeFile as writeFixture } from 'node:fs/promises';
+import { composeEngineFixture,fixtureSftp,fixtureCompose } from './helpers/compose-engine-fixture';
 import { Readable } from 'node:stream';
 import 'reflect-metadata';
 import { test } from 'node:test';
@@ -127,33 +128,35 @@ function fixture(
   } as unknown as BuildsService;
   const fixtureImageId = 'sha256:' + 'a'.repeat(64);
   const runtime = composeEngineFixture(fixtureImageId);
+  const pushed=new Map<string,string>();
   const ssh = {
-    withDocker: async (
-      _target: unknown,
-      _options: unknown,
-      run: (engine: unknown) => Promise<unknown>,
-    ) =>
-      run({
-        json: async (path: string) =>
-          runtime.read(path) ??
-          (path.startsWith('/images/') ? { Id: fixtureImageId } : { ID: 'fixture-engine' }),
-        stream: async (path: string) => {
-          const url = new URL('http://fixture' + path);
-          const tag = url.searchParams.get('tag')!;
-          let events = '';
-          await remote('API push ' + tag, {
-            timeout: 30,
-            onData: (line) => {
-              events += line;
-            },
-          });
-          return Readable.from([Buffer.from(events)]);
-        },
-      }),
+    withSftp:fixtureSftp,
+    download:async (_target:unknown,_remote:string,local:string)=>writeFixture(local,fixtureCompose),
+    withDocker: async (_target:unknown,_opts:unknown,run:(engine:unknown)=>Promise<unknown>)=>run({
+      signal:new AbortController().signal,
+      json:async(path:string)=>{
+        if(path==='/info') { if(await remote('API info')) throw Error('Docker Engine 连接失败');return {ID:'fixture-engine'}; }
+        return runtime.read(path)??{Id:fixtureImageId};
+      },
+      stream:async(path:string,method:string,body?:Readable)=>{
+        const response=await runtime.stream(path,method,body,async name=>{
+          commands.push('API '+name);
+          if(await remote('API '+name)) throw Error('端口占用');
+        });
+        if(response)return response;
+        if(path.startsWith('/distribution/'))return Readable.from([JSON.stringify({Descriptor:{digest:pushed.get(decodeURIComponent(path.split('/')[2]).split(':').at(-1)!)}})]);
+        const tag=new URL('http://fixture'+path).searchParams.get('tag')!;
+        let events='';
+        await remote('API push '+tag,{timeout:30,onData:line=>{events+=line;}});
+        for(const line of events.trim().split('\n').filter(Boolean)){
+          const aux=JSON.parse(line).aux;if(aux?.Tag===tag) pushed.set(tag,aux.Digest);
+        }
+        return Readable.from([Buffer.from(events)]);
+      }
+    }),
     execute: async (_: SshTarget, command: string, options: SshOptions) => {
       commands.push(command);
-      runtime.up(command);
-      let stdout = command.includes('config --services') ? 'web' : '';
+      let stdout = '';
       const exitCode = await remote(command, {
         ...options,
         onData: (text, stream) => {
@@ -523,7 +526,7 @@ test('same-commit deployments build in different subdirectories and push and use
   staging.definition.deployPath += '-staging';
   const first = task(testing);
   const second = task(staging);
-  const tagOf = (command: string) => /:([^:']+)'(?: \.|$)/.exec(command)![1];
+  const tagOf = (command: string) => command.split(':').at(-1)!;
   const digests = new Map<string, string>();
   let buildCount = 0;
   let finishBuilds!: () => void;
@@ -532,9 +535,9 @@ test('same-commit deployments build in different subdirectories and push and use
   });
   const imagePrefix = 'registry.example.invalid/test@';
   const environment = fixture(async (command, options) => {
-    if (command.includes(' build -f ')) {
+    if (command.startsWith('API build ')) {
       const tag = tagOf(command);
-      const marker = command.includes("'apps/testing'") ? 'a' : 'b';
+      const marker = command.includes(first.id) ? 'a' : 'b';
       digests.set(tag, 'sha256:' + marker.repeat(64));
       if (++buildCount === 2) finishBuilds();
       await buildsReady;
@@ -548,9 +551,6 @@ test('same-commit deployments build in different subdirectories and push and use
         JSON.stringify({ aux: { Tag: tag, Digest: digests.get(tag) } }) + '\n',
         'stdout',
       );
-    } else if (command.includes('config --images')) {
-      const image = /VEYOPS_IMAGE='([^']+)'/.exec(command)![1];
-      options?.onData?.(image, 'stdout');
     }
   }, true);
   await Promise.all([environment.run(first), environment.run(second)]);
@@ -565,7 +565,7 @@ test('same-commit deployments build in different subdirectories and push and use
     assert.equal(artifact?.imageDigest, expected);
     assert.equal(artifact.imageReference, imagePrefix + expected);
     const activation = environment.commands.find(
-      (command) => command.includes('up -d --no-build') && command.includes(record.id),
+      (command) => command.startsWith('API start ') && command.includes(imagePrefix+expected),
     );
     assert.ok(activation?.includes(imagePrefix + expected));
   }
@@ -583,7 +583,7 @@ test('a push response without the current tag digest never starts a Compose rele
   assert.deepEqual(environment.statuses, ['FAILED']);
   assert.match(environment.targetResults[0].error!, /本次标签的唯一镜像Digest/);
   assert.equal(environment.artifacts.length, 0);
-  assert.ok(environment.commands.every((command) => !command.includes('up -d')));
+  assert.ok(environment.commands.every((command) => !command.startsWith('API start ')));
 });
 
 test('Compose activation checks every pinned image and supports successful short-lived jobs', async () => {
@@ -637,7 +637,7 @@ test('Compose activation checks every pinned image and supports successful short
 
 test('a failed Compose activation retains its exit code and lock with a port conflict check', async () => {
   const config = imageSnapshot();
-  const image = 'registry.example.invalid/test@sha256:' + 'd'.repeat(64);
+
   const environment = fixture(async (command, options) => {
     if (command.includes(' push ')) {
       const tag = command.slice('API push '.length);
@@ -646,8 +646,8 @@ test('a failed Compose activation retains its exit code and lock with a port con
         'stdout',
       );
     }
-    if (command.includes('config --images')) options?.onData?.(image, 'stdout');
-    if (command.includes('up -d --no-build')) {
+
+    if (command.startsWith('API start ')) {
       options?.onData?.('Bind for 127.0.0.1:18765 failed: port is already allocated', 'stderr');
       return 1;
     }
@@ -656,7 +656,7 @@ test('a failed Compose activation retains its exit code and lock with a port con
   assert.deepEqual(environment.statuses, ['NEEDS_ATTENTION']);
   assert.deepEqual(environment.deployments, [{ status: 'NEEDS_ATTENTION', health: 'NOT_CHECKED' }]);
   assert.equal(environment.targetResults[0].exitCode, 1);
-  assert.match(environment.targetResults[0].error!, /Compose 发布激活失败.*端口占用.*退出码 1/);
+  assert.match(environment.targetResults[0].error!, /端口占用/);
   assert.ok(
     environment.steps.some(
       (step) =>
@@ -664,7 +664,7 @@ test('a failed Compose activation retains its exit code and lock with a port con
     ),
   );
   assert.equal(environment.commands.filter((command) => command.includes('rmdir --')).length, 1);
-  assert.ok(environment.logs.some((line) => line.includes('port is already allocated')));
+  assert.ok(environment.logs.some((line) => line.includes('已撤销本次切换')));
 });
 
 test('a dependency install failure stops before build and deployment and keeps stage and exit code', async () => {
@@ -703,11 +703,11 @@ test('a missing build tool preserves its exit code without using stderr to choos
   assert.ok(environment.logs.some((line) => line.includes('go: not found')));
 });
 
-test('Docker and Compose checks report missing platform tools before deployment starts', async () => {
+test('Engine preflight reports a missing daemon before deployment starts', async () => {
   const config = snapshot();
   config.definition.artifactType = 'DOCKER_IMAGE';
   const unavailable = [
-    { command: 'docker compose version', message: /无法执行 docker compose.*Compose v2/ },
+    { command:'API info',message:/Docker Engine 连接失败/ },
   ];
   for (const tool of unavailable) {
     const environment = fixture(

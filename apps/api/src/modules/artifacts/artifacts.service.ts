@@ -576,6 +576,13 @@ export class ArtifactsService {
           storage_type: storageType,
           storage_key: artifact.storageKey,
           archive_key: artifact.archiveKey ?? null,
+          built_image_id:
+            artifact.builtImageId ?? artifact.imageId ?? artifact.physical?.imageId ?? null,
+          built_image_platform:
+            artifact.builtImagePlatform ??
+            artifact.physical?.platform ??
+            artifact.archiveImagePlatform ??
+            null,
           archive_image_id: artifact.archiveImageId ?? null,
           archive_image_platform: artifact.archiveImagePlatform ?? null,
           server_id: artifact.serverId ?? null,
@@ -880,7 +887,8 @@ export class ArtifactsService {
       imageRepository: r.image_repository,
       imageTag: r.image_tag,
       imageDigest: isLocalImage(r.storage_type) ? null : r.image_digest,
-      imageId: isLocalImage(r.storage_type) ? r.image_digest : null,
+      imageId: r.built_image_id ?? (isLocalImage(r.storage_type) ? r.image_digest : null),
+      imagePlatform: r.built_image_platform ?? r.archive_image_platform ?? physicalOf(r)?.platform,
       checksum: r.checksum,
       sizeBytes: r.size_bytes,
       sourceCommit: r.source_commit,

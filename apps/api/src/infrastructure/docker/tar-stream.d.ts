@@ -3,6 +3,8 @@ declare module 'tar-stream' {
   interface Header {
     name: string;
     size: number;
+    mode?: number;
+    linkname?: string;
     type?: string;
   }
   interface TarPack extends Readable {

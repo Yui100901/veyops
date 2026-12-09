@@ -1,0 +1,265 @@
+import { SshService } from '../infrastructure/ssh/ssh.service';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdtemp, mkdir, rm, symlink, writeFile, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { extract } from 'tar-stream';
+import { withLocalEngine, readBytes, type DockerEngine } from '../infrastructure/docker/engine';
+import {
+  buildContext,
+  localContextFiles,
+  remoteContextFiles,
+} from '../infrastructure/docker/build-context';
+import { buildDockerImage } from '../infrastructure/docker/build-image';
+import { composePlan } from '../infrastructure/docker/compose-plan';
+import { applyCompose, pinComposeImages } from '../infrastructure/docker/compose-release';
+import { DockerResources } from '../infrastructure/docker/resources';
+import { inspectImage, removeImage } from '../infrastructure/docker/images';
+import { fixtureSftp } from './helpers/compose-engine-fixture';
+import type { SFTPWrapper } from 'ssh2';
+
+test('Docker context honors Dockerfile-specific ignores and ordered exceptions without reading excluded files', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'veyops-tar-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'private'));
+  for (const [name, text] of Object.entries({
+    Dockerfile: 'FROM scratch',
+    '.dockerignore': '*',
+    'Dockerfile.dockerignore': 'private/**\n!private/ok\n.env\n',
+    '.env': 'excluded',
+    'private/credential': 'excluded',
+    'private/ok': 'included',
+  }))
+    await writeFile(join(root, name), text);
+  const opened: string[] = [];
+  const fs = {
+    ...localContextFiles,
+    open: (path: string) => {
+      opened.push(path);
+      return localContextFiles.open(path);
+    },
+  };
+  const { start } = await buildContext(fs, root, 'Dockerfile', new AbortController().signal);
+  const names: string[] = [];
+  const unpack = extract();
+  unpack.on('entry', (header, stream, next) => {
+    names.push(header.name);
+    stream.resume();
+    stream.once('end', next);
+  });
+  await pipeline(start(), unpack);
+  assert.ok(names.includes('Dockerfile'));
+  assert.ok(names.includes('private/ok'));
+  for (const name of ['private/credential', '.env']) {
+    assert.ok(!names.includes(name));
+    assert.ok(!opened.includes(join(root, name)));
+  }
+  await symlink('/etc/passwd', join(root, 'Badfile'));
+  await assert.rejects(buildContext(fs, root, 'Badfile', new AbortController().signal), /控制文件/);
+});
+test('local and SFTP build adapters stop on stream failure, reject stale tags and respect cancellation', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'veyops-build-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, 'Dockerfile'), 'FROM scratch\n');
+  const id = 'sha256:' + 'b'.repeat(64);
+  for (const input of ['local', 'sftp']) {
+    const files =
+      input === 'local'
+        ? localContextFiles
+        : ((await fixtureSftp(null, null, async (fs) =>
+            remoteContextFiles(fs as SFTPWrapper),
+          )) as typeof localContextFiles);
+    const cancel = new AbortController();
+    let reads = 0;
+    const opts = {
+      directory: root,
+      dockerfile: 'Dockerfile',
+      reference: 'fixture:run',
+      secrets: ['private-value'],
+      log: () => {},
+    };
+    const run = (lines: string[], during?: () => void) =>
+      buildDockerImage(
+        {
+          signal: cancel.signal,
+          stream: async (_path: string, _method: string, body: Readable) => {
+            await readBytes(body);
+            during?.();
+            cancel.signal.throwIfAborted();
+            return Readable.from(lines.map((l) => Buffer.from(l + '\n')));
+          },
+          json: async () => {
+            reads++;
+            return { Id: id };
+          },
+        } as unknown as DockerEngine,
+        files,
+        opts,
+      );
+    await assert.rejects(run(['{"errorDetail":{"message":"private-value"}}']), /REDACTED/);
+    assert.equal(reads, 0);
+    await assert.rejects(run(['{"stream":"EOF"}']), /镜像 ID/);
+    assert.equal((await run([JSON.stringify({ aux: { ID: id } })])).Id, id);
+    await assert.rejects(
+      run([], () => cancel.abort()),
+      /abort/i,
+    );
+  }
+});
+test('Compose preflight reports unsupported fields and dependency cycles before Engine writes', () => {
+  assert.throws(
+    () => composePlan('services: {web: {image: busybox, privileged: true}}', 'project', {}),
+    /services.web.privileged/,
+  );
+  assert.throws(
+    () =>
+      composePlan(
+        'services: {a: {image: a, depends_on: [b]}, b: {image: b, depends_on: [a]}}',
+        'project',
+        {},
+      ),
+    /depends_on/,
+  );
+  assert.throws(
+    () => composePlan('services: {a: {image: a, networks: [unknown]}}', 'project', {}),
+    /networks.unknown/,
+  );
+  const p = composePlan(
+    'services:\n  a:\n    image: "${IMAGE:?missing}"\n    command: \'echo "two words"\'\n    environment: {LITERAL: "$$HOME"}',
+    'p',
+    { IMAGE: 'demo:run' },
+  );
+  assert.equal(p.services[0].image, 'demo:run');
+  assert.deepEqual(p.services[0].spec.Cmd, ['echo', 'two words']);
+  assert.deepEqual(p.services[0].spec.Env, ['LITERAL=$HOME']);
+});
+
+test(
+  'live Engine builds an image, deploys dependencies and restores original containers and volume after an unhealthy update',
+  { skip: !process.env.TEST_DOCKER_SOCKET || !process.env.TEST_DOCKER_IMAGE },
+  async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'veyops-engine-flow-'));
+    const project = 'veyops-' + randomUUID().slice(0, 12),
+      ref = project + ':run',
+      base = process.env.TEST_DOCKER_IMAGE!;
+    t.after(() => rm(root, { recursive: true, force: true }));
+    await writeFile(join(root, 'Dockerfile'), 'FROM ' + base + '\nCOPY payload /payload\n');
+    await writeFile(join(root, 'payload'), 'fixture');
+    const signal = AbortSignal.timeout(200000);
+    const keyFile = process.env.TEST_ENGINE_SSH_KEY;
+    const ssh = keyFile
+      ? new SshService({
+          decrypt: async () => ({ privateKey: await readFile(keyFile, 'utf8') }),
+        } as never)
+      : undefined;
+    const target = {
+      id: 'fixture',
+      name: 'fixture',
+      credentialId: 'fixture',
+      host: '127.0.0.1',
+      username: process.env.USER!,
+      port: Number(process.env.TEST_ENGINE_SSH_PORT),
+      hostKeyFingerprint: process.env.TEST_ENGINE_SSH_FINGERPRINT!,
+      dockerSocketPath: process.env.TEST_DOCKER_SOCKET!,
+    };
+    const connect = <T>(fn: (engine: DockerEngine) => Promise<T>) =>
+      ssh
+        ? ssh.withDocker(target, { timeout: 200, signal }, fn)
+        : withLocalEngine(target.dockerSocketPath, signal, fn);
+    let builtId: string | undefined;
+    t.after(() =>
+      withLocalEngine(
+        process.env.TEST_DOCKER_SOCKET!,
+        AbortSignal.timeout(30000),
+        async (engine) => {
+          const api = new DockerResources(engine);
+          const rows = await api.containers<{ Id: string }[]>(
+            new URLSearchParams({
+              all: '1',
+              filters: JSON.stringify({ label: ['com.docker.compose.project=' + project] }),
+            }),
+          );
+          for (const c of rows)
+            await readBytes(await engine.stream('/containers/' + c.Id + '?force=1&v=0', 'DELETE'));
+          for (const path of ['/networks/' + project + '_default', '/volumes/' + project + '_data'])
+            await readBytes(await engine.stream(path, 'DELETE')).catch(() => undefined);
+          if (builtId) await removeImage(engine, builtId);
+        },
+      ),
+    );
+    const settings = {
+      directory: root,
+      dockerfile: 'Dockerfile',
+      reference: ref,
+      log: () => {},
+      secrets: [],
+    };
+    await connect(async (e) => {
+      if (!(await inspectImage(e, base))) await new DockerResources(e).pull(base, 'e30');
+      const build = () =>
+        ssh
+          ? ssh.withSftp(target, { timeout: 200, signal }, (fs) =>
+              buildDockerImage(e, remoteContextFiles(fs), settings),
+            )
+          : buildDockerImage(e, localContextFiles, settings);
+      builtId = (await build()).Id;
+      await writeFile(join(root, 'Dockerfile'), 'NOT_AN_INSTRUCTION fail\n');
+      await assert.rejects(build());
+    });
+    const text =
+      'volumes: {data: {}}\nservices:\n  db:\n    image: ${IMAGE}\n    volumes: [data:/state]\n    command: [sh, -c, "echo persisted > /state/marker && sleep 300"]\n    healthcheck: {test: [CMD, test, -s, /state/marker], interval: 1s, timeout: 1s, retries: 2}\n  web:\n    image: ${IMAGE}\n    command: [sleep, "300"]\n    depends_on: {db: {condition: service_healthy}}';
+    const plan = composePlan(text, project, { IMAGE: ref });
+    const [host, pins] = await connect(
+      async (e) =>
+        [
+          (await new DockerResources(e).info()).ID,
+          await pinComposeImages(e, plan, { [ref]: builtId }),
+        ] as const,
+    );
+    const apply = (p: typeof plan) => applyCompose(p, pins, host, connect, () => {});
+    const ids = () =>
+      connect(async (e) =>
+        Promise.all(
+          ['db', 'web'].map(
+            async (s) =>
+              (await new DockerResources(e).byName<{ Id: string }>(project + '-' + s + '-1'))!.Id,
+          ),
+        ),
+      );
+    await apply(plan);
+    const original = await ids();
+    await apply(plan);
+    assert.deepEqual(await ids(), original);
+    const broken = composePlan(
+      text.replace(
+        'command: [sleep, "300"]',
+        'command: [sh, -c, "exit 23"]\n    healthcheck: {test: [CMD, "false"], interval: 1s, retries: 1}',
+      ),
+      project,
+      { IMAGE: ref },
+    );
+    await assert.rejects(apply(broken));
+    assert.deepEqual(await ids(), original);
+    await connect(async (e) => {
+      for (const id of original)
+        assert.equal((await new DockerResources(e).container(id)).State.Status, 'running');
+      const unpack = extract();
+      let marker = '';
+      unpack.on('entry', (header, stream, next) => {
+        stream.on('data', (chunk) => {
+          if (header.name === 'marker') marker += chunk.toString();
+        });
+        stream.once('end', next);
+      });
+      await pipeline(
+        await e.stream('/containers/' + original[0] + '/archive?path=/state/marker'),
+        unpack,
+      );
+      assert.equal(marker.trim(), 'persisted');
+    });
+  },
+);

@@ -521,6 +521,17 @@ export class SshService {
     );
   }
 
+  async withSftp<T>(target: SshTarget, options: SshOptions, operation: (sftp: SFTPWrapper) => Promise<T>): Promise<T> {
+    let result!: T;
+    let failure: { error: unknown } | undefined;
+    await this.transfer(target, options, async channel => {
+      try { result = await operation(channel); }
+      catch (error) { failure = { error }; }
+    });
+    if (failure) throw failure.error;
+    return result;
+  }
+
   private async transfer(
     target: SshTarget,
     options: SshOptions,

@@ -1,11 +1,14 @@
+import { buildDockerImage, type ImageBuild } from '../../infrastructure/docker/build-image';
+import { localContextFiles, remoteContextFiles } from '../../infrastructure/docker/build-context';
 import { DockerResources } from '../../infrastructure/docker/resources';
 import {
   inspectImage,
+  inspectedPlatform,
   saveImageArchive,
   tagImage,
   pushImage,
   registryAuthHeader,
-  registryClientConfig,
+  verifyPushedTag,
 } from '../../infrastructure/docker/images';
 import type { DockerEngine } from '../../infrastructure/docker/engine';
 import { withLocalEngine } from '../../infrastructure/docker/engine';
@@ -73,12 +76,6 @@ import {
   resolveVariableCredential,
 } from '../../infrastructure/execution-variables';
 
-// Used by the remaining Dockerfile and Compose command paths during migration.
-// The CLI must never select a different daemon via the SSH user's default context.
-export function remoteDockerCommand(target: SshTarget) {
-  return 'docker --host ' + q('unix://' + (target.dockerSocketPath ?? '/var/run/docker.sock'));
-}
-
 export interface GitSecret {
   response: string;
   values: string[];
@@ -97,7 +94,7 @@ export interface BuildSession {
   context: TaskExecutionContext;
   variables: Record<string, string>;
   secrets: string[];
-  webhookDocker?: { socket: string; config: string };
+  webhookDocker?: { socket: string };
 }
 type DockerSession = Pick<BuildSession, 'taskId' | 'context' | 'secrets' | 'webhookDocker'>;
 type ContainerSession = DockerSession & { snapshot: { definition: { buildImage: string } } };
@@ -314,7 +311,7 @@ function inspectedImageId(output: string): string {
   return id;
 }
 
-async function readComposeSnapshot(path: string) {
+export async function readComposeSnapshot(path: string) {
   const stats = await lstat(path).catch(() => null);
   if (!stats?.isFile() || stats.size < 1 || stats.size > maxComposeBytes)
     throw new Error('Compose 配置不是可归档的普通文件，或超过 256 KiB 限制');
@@ -780,18 +777,49 @@ export class BuildsService {
         .catch(() => undefined);
     }
   }
-  async checkTargetDocker(target: SshTarget, session: BuildSession, needsCompose: boolean) {
+  async checkTargetDocker(target: SshTarget, session: BuildSession) {
     await this.ssh.withDocker(target, { signal: session.context.signal, timeout: 15 }, (engine) =>
       new DockerResources(engine).info(),
     );
-    if (needsCompose)
-      await this.remote(
-        target,
-        'docker compose version >/dev/null',
-        session,
-        15,
-        '目标主机无法执行 docker compose。请安装或修复 Docker Compose v2 插件',
-      );
+  }
+
+  async buildWorkspaceImage(
+    session: DockerSession,
+    directory: string,
+    dockerfile: string,
+    reference: string,
+    timeout: number,
+    target?: SshTarget,
+    registry?: ImageBuild['registry'],
+  ) {
+    const options = {
+      directory,
+      dockerfile: normalizeRelativePath(dockerfile),
+      reference,
+      registry,
+      secrets: session.secrets,
+      log: (text: string) => session.context.log(text, target?.id),
+    };
+    return this.withBuildEngine(session, target, timeout, (engine) =>
+      target
+        ? this.ssh.withSftp(target, { timeout, signal: engine.signal }, (fs) =>
+            buildDockerImage(engine, remoteContextFiles(fs), options),
+          )
+        : buildDockerImage(engine, localContextFiles, options),
+    );
+  }
+
+  async buildRegistry(session: BuildSession) {
+    const { registry, secret } = await this.registrySecret(
+      session.snapshot.definition.registryId!,
+      session,
+    );
+    return {
+      address: registry.registryUrl,
+      auth: secret
+        ? { address: registry.registryUrl, username: secret.username!, password: secret.password! }
+        : undefined,
+    };
   }
 
   async remoteBuildOnlyImage(
@@ -803,16 +831,28 @@ export class BuildsService {
     const definition = session.snapshot.definition;
     const imageReference = localImageTag(session, target.id);
     const source = declaration?.imageReference && checkedImageReference(declaration.imageReference);
-    const docker = remoteDockerCommand(target);
-    if (!source)
-      await this.remote(
-        target,
-        `set -eu; ${enterRepositoryDirectory(work, definition.repoPath)}; ${declaration?.required === false ? `if ! test -e ${q('./' + definition.dockerfilePath)} && ! test -L ${q('./' + definition.dockerfilePath)}; then exit 44; fi;` : ''} ${resolveRepositoryFile(definition.dockerfilePath)}; DOCKER_BUILDKIT=1 ${docker} build -f "$veyops_file" -t ${q(imageReference)} .`,
-        session,
-        1200,
-        'Docker 镜像构建失败。请检查 Dockerfile、基础镜像及依赖源的网络和权限',
-      );
-    const imageId = await this.buildImageId(session, imageReference, target, source);
+    let builtId: string | undefined;
+    if (!source) {
+      const directory = posix.join(work, 'repo', relativePath(definition.repoPath || '.'));
+      if (declaration?.required === false)
+        await this.remote(
+          target,
+          `set -eu; ${enterRepositoryDirectory(work, definition.repoPath)}; test -e ${q('./' + definition.dockerfilePath)} || exit 44`,
+          session,
+          30,
+        );
+      builtId = (
+        await this.buildWorkspaceImage(
+          session,
+          directory,
+          definition.dockerfilePath,
+          imageReference,
+          1200,
+          target,
+        )
+      ).Id;
+    }
+    const imageId = builtId ?? (await this.buildImageId(session, imageReference, target, source));
     if (session.snapshot.graph && this.physical) {
       return {
         imageReference,
@@ -832,20 +872,33 @@ export class BuildsService {
     };
   }
 
-  async archivePushedTargetImage(target: SshTarget, session: BuildSession, imageReference: string) {
-    return this.buildImageArchive(session, imageReference, target);
+  async archivePushedTargetImage(
+    target: SshTarget,
+    session: BuildSession,
+    imageReference: string,
+    imageId: string,
+  ) {
+    return this.buildImageArchive(session, imageReference, target, imageId);
   }
 
-  private withBuildEngine<T>(
-    session: BuildSession,
+  private async withBuildEngine<T>(
+    session: DockerSession,
     target: SshTarget | undefined,
     timeout: number,
     run: (engine: DockerEngine) => Promise<T>,
   ) {
-    const signal = AbortSignal.any([session.context.signal, AbortSignal.timeout(timeout * 1000)]);
-    return target
-      ? this.ssh.withDocker(target, { timeout, signal }, run)
-      : this.runner.withDocker(session.webhookDocker?.socket, signal, run);
+    const deadline = AbortSignal.timeout(timeout * 1000);
+    const signal = AbortSignal.any([session.context.signal, deadline]);
+    try {
+      return target
+        ? await this.ssh.withDocker(target, { timeout, signal }, run)
+        : await this.runner.withDocker(session.webhookDocker?.socket, signal, run);
+    } catch (error) {
+      if (session.context.signal.aborted)
+        throw new ProcessExecutionError('Docker 操作已取消', 'CANCELLED');
+      if (deadline.aborted) throw new ProcessExecutionError('Docker 操作超时', 'TIMED_OUT');
+      throw error;
+    }
   }
 
   private buildImageId(
@@ -1096,7 +1149,7 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
     const boundWorkspace = session.snapshot.graph?.workspace;
     try {
       if (session.snapshot.triggerType && session.snapshot.triggerType !== 'MANUAL')
-        await this.configureWebhookDocker(session, root);
+        await this.configureWebhookDocker(session);
       else
         await this.withBuildEngine(session, undefined, 15, (engine) =>
           new DockerResources(engine).info(),
@@ -1186,7 +1239,7 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
     await mkdir(root, { recursive: true, mode: 0o700 });
     const cleanup = () => rm(root, { recursive: true, force: true });
     try {
-      if (session.snapshot.graphAutomation) await this.configureWebhookDocker(session, root);
+      if (session.snapshot.graphAutomation) await this.configureWebhookDocker(session);
       return await this.managerNamedArtifacts(
         session,
         root,
@@ -1221,7 +1274,7 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
         });
         if (result.exitCode !== 0) throw new ConflictException('无法解包已选脚本产物');
       }
-      if (session.snapshot.graphAutomation) await this.configureWebhookDocker(session, secrets);
+      if (session.snapshot.graphAutomation) await this.configureWebhookDocker(session);
       await writeFile(join(secrets, 'shell.env'), exportedVariables(session.variables), {
         mode: 0o600,
       });
@@ -1258,7 +1311,7 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
     const secrets = await mkdtemp(join(builds, 'flow-command-'));
     try {
       const container = { ...session, snapshot: { definition: { buildImage: image } } };
-      if (automation) await this.configureWebhookDocker(container, secrets);
+      if (automation) await this.configureWebhookDocker(container);
       await writeFile(join(secrets, 'shell.env'), exportedVariables(variables), { mode: 0o600 });
       return await this.container(
         container,
@@ -1289,7 +1342,7 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
     const root = await mkdtemp(join(builds, 'flow-image-'));
     const capture = { ...session, taskId: instanceId };
     try {
-      if (capture.snapshot.graphAutomation) await this.configureWebhookDocker(capture, root);
+      if (capture.snapshot.graphAutomation) await this.configureWebhookDocker(capture);
       const archive = await this.buildImageArchive(capture, reference, undefined, imageId, (path) =>
         this.verifyFlowImageArchive(path, imageId, session.context.signal),
       );
@@ -1337,8 +1390,8 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
     await mkdir(builds, { recursive: true, mode: 0o700 });
     const root = await mkdtemp(join(builds, 'flow-docker-'));
     try {
-      if (automation) await this.configureWebhookDocker(session, root);
-      await this.local(session, ['build', '--tag', reference, '--file', path, context], timeout);
+      if (automation) await this.configureWebhookDocker(session);
+      await this.buildWorkspaceImage(session, context, relative(context, path), reference, timeout);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -1529,15 +1582,17 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
       const imageReference = localImageTag(session);
       const source =
         declaration?.imageReference && checkedImageReference(declaration.imageReference);
-      if (!source) {
-        await this.local(
-          session,
-          ['build', '--tag', imageReference, '--file', dockerfile, buildContext],
-          1200,
-          'Docker 镜像构建失败。请检查 Dockerfile、基础镜像及依赖源的网络和权限',
-        );
-      }
-      const imageId = await this.buildImageId(session, imageReference, undefined, source);
+      const imageId = source
+        ? await this.buildImageId(session, imageReference, undefined, source)
+        : (
+            await this.buildWorkspaceImage(
+              session,
+              buildContext,
+              d.dockerfilePath,
+              imageReference,
+              1200,
+            )
+          ).Id;
       return {
         imageReference,
         imageId,
@@ -1559,27 +1614,25 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
     const repository = `${registry.registryUrl}/${d.imageRepository}`;
     const imageTag = registryImageTag(session);
     const image = `${repository}:${imageTag}`;
-    const dockerConfig = session.webhookDocker?.config ?? join(root, 'docker-config');
-    if (!session.webhookDocker) await mkdir(dockerConfig, { mode: 0o700 });
-    await this.localRegistryLogin(
-      registry.credentialId,
-      registry.registryUrl,
-      dockerConfig,
+    const { auth } = await this.buildRegistry(session);
+    const built = await this.buildWorkspaceImage(
       session,
-    );
-    await this.local(
-      session,
-      ['--config', dockerConfig, 'build', '--tag', image, '--file', dockerfile, buildContext],
+      buildContext,
+      d.dockerfilePath,
+      image,
       1200,
-      'Docker 镜像构建失败。请检查 Dockerfile、基础镜像及依赖源的网络和权限',
+      undefined,
+      auth,
     );
-    const imageDigest = await this.pushBuildImage(session, repository, imageTag);
+    const imageDigest = await this.pushBuildImage(session, repository, imageTag, built.Id);
     const offline = session.snapshot.releasePolicy?.archivePushedImage
-      ? await this.buildImageArchive(session, image)
+      ? await this.buildImageArchive(session, image, undefined, built.Id)
       : undefined;
     if (buildOnly) {
       return {
         ...offline,
+        builtImageId: built.Id,
+        builtImagePlatform: inspectedPlatform(built),
         imageReference: `${repository}@${imageDigest}`,
         physical:
           session.snapshot.graph && d.registryId
@@ -1602,6 +1655,8 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
     if (session.snapshot.managedCompose)
       return {
         ...offline,
+        builtImageId: built.Id,
+        builtImagePlatform: inspectedPlatform(built),
         imageReference: `${repository}@${imageDigest}`,
         imageTag,
         imageDigest,
@@ -1622,6 +1677,8 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
       imageTag,
       imageDigest,
       localCompose,
+      builtImageId: built.Id,
+      builtImagePlatform: inspectedPlatform(built),
       cleanup,
     };
   }
@@ -1639,11 +1696,8 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
     await rename(archive, path);
     return { path, checksum, sizeBytes: details.size };
   }
-  private async configureWebhookDocker(session: DockerSession, root: string) {
-    const socket = await BuildsService.automaticManagerSocket();
-    const config = join(root, 'docker-config');
-    await mkdir(config, { mode: 0o700 });
-    session.webhookDocker = { socket, config };
+  private async configureWebhookDocker(session: DockerSession) {
+    session.webhookDocker = { socket: await BuildsService.automaticManagerSocket() };
   }
   private async container(
     session: ContainerSession,
@@ -1681,93 +1735,13 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
       );
     return result;
   }
-  private runDocker(
-    session: DockerSession,
-    args: string[],
-    timeout: number,
-    options: {
-      signal?: AbortSignal;
-      log?: boolean;
-      onData?: ProcessOptions['onData'];
-      stdin?: string;
-    } = {},
-  ) {
-    const isolated = session.webhookDocker;
-    const command = isolated
-      ? ['--host', `unix://${isolated.socket}`, '--config', isolated.config, ...args]
-      : args;
-    return this.runner.run('docker', command, {
-      timeout,
-      signal: options.signal,
-      isolatedDocker: Boolean(isolated),
-      secrets: session.secrets,
-      stdin: options.stdin,
-      onData: options.onData ?? (options.log ? (text) => session.context.log(text) : undefined),
-    });
-  }
-  private async local(
-    session: DockerSession,
-    args: string[],
-    timeout: number,
-    failureMessage = '管理端 Docker 步骤失败',
-    stdin?: string,
-  ) {
-    const result = await this.runDocker(session, args, timeout, {
-      signal: session.context.signal,
-      log: true,
-      stdin,
-    });
-    if (result.exitCode !== 0)
-      throw new BuildCommandError(
-        result.exitCode,
-        `${failureMessage}（退出码 ${result.exitCode}）`,
-      );
-    return result;
-  }
-  async localRegistryLogin(
-    credentialId: string | null,
-    url: string,
-    config: string,
+  async pushBuildImage(
     session: BuildSession,
+    repository: string,
+    tag: string,
+    expectedId: string,
+    target?: SshTarget,
   ) {
-    if (!credentialId) return;
-    const secret = await this.credentials.decrypt(credentialId);
-    if (!secret.username || !secret.password)
-      throw new Error('Registry凭据须包含username/password');
-    session.secrets.push(...credentialSecrets(secret));
-    const data = await this.registryConfig(
-      session,
-      undefined,
-      url,
-      secret.username,
-      secret.password,
-    );
-    const temp = join(config, 'auth-' + randomUUID());
-    try {
-      await writeFile(temp, data, { flag: 'wx', mode: 0o600 });
-      await rename(temp, join(config, 'config.json'));
-    } finally {
-      await rm(temp, { force: true });
-    }
-  }
-  private async registryConfig(
-    session: BuildSession,
-    target: SshTarget | undefined,
-    address: string,
-    username: string,
-    password: string,
-  ) {
-    try {
-      return await this.withBuildEngine(session, target, 60, (engine) =>
-        registryClientConfig(engine, address, { username, password }),
-      );
-    } catch (error) {
-      session.context.signal.throwIfAborted();
-      if (error instanceof SshExecutionError || error instanceof ProcessExecutionError) throw error;
-      throw new BuildCommandError(1, 'Registry 登录失败。请检查地址、网络及凭据');
-    }
-  }
-  async pushBuildImage(session: BuildSession, repository: string, tag: string, target?: SshTarget) {
     const { registry, secret } = await this.registrySecret(
       session.snapshot.definition.registryId!,
       session,
@@ -1775,9 +1749,18 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
     if (!repository.startsWith(registry.registryUrl + '/'))
       throw Error('镜像仓库与本次 Registry 不一致');
     const auth = registryAuthHeader(registry.registryUrl, secret);
-    return this.withBuildEngine(session, target, 1200, (engine) =>
-      pushImage(engine, repository, tag, auth),
-    );
+    return this.withBuildEngine(session, target, 1200, async (engine) => {
+      const reference = repository + ':' + tag;
+      const verifyId = async () => {
+        if ((await inspectImage(engine, reference))?.Id !== expectedId)
+          throw Error('推送镜像与本次构建 ID 不一致');
+      };
+      await verifyId();
+      const digest = await pushImage(engine, repository, tag, auth);
+      await verifyId();
+      await verifyPushedTag(engine, repository + ':' + tag, digest, auth);
+      return digest;
+    });
   }
 
   async registrySecret(id: string, session: BuildSession) {
@@ -1791,42 +1774,6 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
       session.secrets.push(...credentialSecrets(secret));
     }
     return { registry, secret };
-  }
-  async remoteRegistryLogin(target: SshTarget, work: string, session: BuildSession) {
-    const { registry, secret } = await this.registrySecret(
-      session.snapshot.definition.registryId!,
-      session,
-    );
-    const config = work + '/docker-config';
-    await this.remote(target, `umask 077; mkdir -p ${q(config)}`, session, 30);
-    if (secret) {
-      const path = config + '/auth-' + randomUUID();
-      const data = await this.registryConfig(
-        session,
-        target,
-        registry.registryUrl,
-        secret.username!,
-        secret.password!,
-      );
-      try {
-        await this.ssh.uploadContent(target, data, path, {
-          timeout: 30,
-          signal: session.context.signal,
-          mode: 0o600,
-        });
-        await this.remote(
-          target,
-          `mv -Tf -- ${q(path)} ${q(config + '/config.json')}`,
-          session,
-          30,
-        );
-      } finally {
-        await this.ssh
-          .execute(target, `rm -f -- ${q(path)}`, { timeout: 30 })
-          .catch(() => undefined);
-      }
-    }
-    return { registry, config };
   }
   private async checksum(path: string) {
     const hash = createHash('sha256');

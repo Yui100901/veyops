@@ -16,7 +16,6 @@ export interface ProcessOptions {
   onData?: (text: string, stream: 'stdout' | 'stderr') => void;
   secrets?: string[];
   stdin?: string | Buffer;
-  isolatedDocker?: boolean;
   gzipOutput?: { path: string; maxBytes: number };
 }
 export class ProcessExecutionError extends Error {
@@ -73,19 +72,12 @@ export class ProcessRunnerService {
       'TMP',
       'HOME',
       'USERPROFILE',
-      'DOCKER_HOST',
-      'DOCKER_CONTEXT',
-      'DOCKER_CONFIG',
-      'DOCKER_TLS_VERIFY',
-      'DOCKER_CERT_PATH',
       'HTTP_PROXY',
       'HTTPS_PROXY',
       'NO_PROXY',
     ]) {
-      if (options.isolatedDocker && name.startsWith('DOCKER_')) continue;
       if (process.env[name]) env[name] = process.env[name];
     }
-    if (options.isolatedDocker) env.DOCKER_BUILDKIT = '1';
     return new Promise((resolve, reject) => {
       const child = spawn(command, args, {
         cwd: options.cwd,
@@ -175,15 +167,7 @@ export class ProcessRunnerService {
               finish(new ProcessExecutionError('构建日志写入失败'));
             }
           });
-      child.on('error', (error: NodeJS.ErrnoException) =>
-        finish(
-          new ProcessExecutionError(
-            command === 'docker' && error.code === 'ENOENT'
-              ? '构建运行器启动失败。管理端找不到 Docker CLI，请检查安装及平台进程的 PATH'
-              : '构建运行器启动失败，请检查 Docker CLI 和隔离构建环境',
-          ),
-        ),
-      );
+      child.on('error', () => finish(new ProcessExecutionError('构建运行器启动失败，请检查可执行文件和平台进程的 PATH')));
       child.on('close', (code) => {
         if (output) void output.then(() => finish(undefined, code));
         else finish(undefined, code);

@@ -2720,6 +2720,16 @@ export const migrationProvider: MigrationProvider = {
       '078_service_postgres_protection': serviceProtectionMigration,
       '080_credential_usage_checks': credentialUsageMigration,
       '087_container_recreations': containerRecreations,
+      '088_built_image_identity': {
+        async up(db) {
+          await db.schema.alterTable('artifacts').addColumn('built_image_id','text').execute();
+          await db.schema.alterTable('artifacts').addColumn('built_image_platform','text').execute();
+        },
+        async down(db) {
+          await db.schema.alterTable('artifacts').dropColumn('built_image_platform').execute();
+          await db.schema.alterTable('artifacts').dropColumn('built_image_id').execute();
+        },
+      } satisfies Migration,
     };
   },
 };
