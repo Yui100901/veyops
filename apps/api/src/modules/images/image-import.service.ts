@@ -1,3 +1,4 @@
+import { DockerResources } from '../../infrastructure/docker/resources';
 import { enginePlatform } from '../../infrastructure/docker/images';
 import {
   ConflictException,
@@ -50,8 +51,10 @@ export class ImageImportService implements OnApplicationBootstrap {
   }
 
   async assess(target: SshTarget, images: ImageImportPreview['images'], signal?: AbortSignal) {
-    const targetPlatform = await this.ssh
-      .withDocker(target, { timeout: 25, signal }, enginePlatform)
+    const [targetPlatform, engineId] = await this.ssh
+      .withDocker(target, { timeout: 25, signal }, (engine) =>
+        Promise.all([enginePlatform(engine), new DockerResources(engine).identity()]),
+      )
       .catch(() => {
         throw new ServiceUnavailableException(
           '无法读取目标服务器的 Docker 平台，请检查连接与 Docker 服务。',
@@ -61,24 +64,24 @@ export class ImageImportService implements OnApplicationBootstrap {
       .map((image) => importPlatformIssue(image, targetPlatform))
       .filter((message): message is string => Boolean(message));
     issues.push(...(await this.inventory.importTagConflicts(target.id, images)));
-    return { targetPlatform, issues, canImport: issues.length === 0 };
+    return { engineId, targetPlatform, issues, canImport: issues.length === 0 };
   }
 
   async preview(input: Readable, serverId: string, userId: string) {
     const { targetHash } = await this.targets.preview({ serverIds: [serverId] });
-    const staged = await stageImageImport(input, { userId, serverId, targetHash });
-    const { uploadId, checksum, sizeBytes, images, expiresAt } = staged;
-    try {
-      const [target] = await this.targets.resolveForExecution({
-        serverIds: [serverId],
-        expectedTargetHash: targetHash,
-      });
-      const assessment = await this.assess(target!, images);
-      return { uploadId, checksum, sizeBytes, images, expiresAt, ...assessment };
-    } catch (error) {
-      await this.releasePreview(uploadId, userId, serverId);
-      throw error;
-    }
+    const staged = await stageImageImport(
+      input,
+      { userId, serverId, targetHash },
+      async (images) => {
+        const [target] = await this.targets.resolveForExecution({
+          serverIds: [serverId],
+          expectedTargetHash: targetHash,
+        });
+        return this.assess(target!, images);
+      },
+    );
+    const { uploadId, checksum, sizeBytes, images, expiresAt, assessment } = staged;
+    return { uploadId, checksum, sizeBytes, images, expiresAt, ...assessment };
   }
 
   private releasePreview(uploadId: string, userId: string, serverId: string) {
@@ -116,12 +119,15 @@ export class ImageImportService implements OnApplicationBootstrap {
     const selection = { serverIds: [serverId], expectedTargetHash: staged.targetHash };
     const [target] = await this.targets.resolveForExecution(selection);
     const assessment = await this.assess(target!, staged.images);
+    if (!staged.engineId || staged.engineId !== assessment.engineId)
+      throw new ConflictException('预览时的 Docker 引擎已变化，请重新上传归档');
     if (!assessment.canImport) throw new ConflictException(assessment.issues.join('\n'));
     const settings = await this.settings.get();
     const { checksum, sizeBytes, images } = staged;
     const first = images[0]!;
     const image: ImageOperationSnapshot = {
       operation: 'IMPORT',
+      engineIds: { [serverId]: staged.engineId },
       reference: first.tags[0] ?? first.imageId,
       imageId: first.imageId,
       archive: { checksum, sizeBytes, images },

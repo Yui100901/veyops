@@ -181,13 +181,21 @@ export class ImageInventoryService {
 
   private async inspect(serverId: string) {
     const scan = await this.scan(serverId);
+    const { items, protectedIds, reservedTags } = await this.linkArtifacts(serverId, scan.items);
+    return { inventory: { ...scan, items }, protectedIds, reservedTags };
+  }
+
+  private async linkArtifacts<T extends Pick<InventoryImage, 'imageId' | 'tags' | 'digests'>>(
+    serverId: string,
+    items: T[],
+  ) {
     const refs = await this.activeArtifacts()
       .where('a.server_id', '=', serverId)
       .where('a.storage_type', '=', 'REMOTE_IMAGE')
       .execute();
     // One repository digest can be advertised by multiple local platform images.
-    const byReference = new Map<string, { image: InventoryImage; reference: string }[]>();
-    for (const image of scan.items) {
+    const byReference = new Map<string, { image: T; reference: string }[]>();
+    for (const image of items) {
       for (const reference of [...image.tags, ...image.digests]) {
         const key = canonicalTag(reference);
         const hits = byReference.get(key) ?? [];
@@ -197,10 +205,7 @@ export class ImageInventoryService {
     }
     const identities = [
       ...new Set(
-        scan.items.flatMap((image) => [
-          image.imageId,
-          ...image.digests.map((d) => d.split('@')[1]!),
-        ]),
+        items.flatMap((image) => [image.imageId, ...image.digests.map((d) => d.split('@')[1]!)]),
       ),
     ];
     for (let index = 0; index < identities.length; index += 200) {
@@ -216,9 +221,7 @@ export class ImageInventoryService {
     }
     const protectedIds = new Set<string>();
     const reservedTags = new Set<string>();
-    const links = new Map(
-      scan.items.map((image) => [image.imageId, new Map<string, ArtifactLink>()]),
-    );
+    const links = new Map(items.map((image) => [image.imageId, new Map<string, ArtifactLink>()]));
     for (const row of new Map(refs.map((r) => [r.id, r])).values()) {
       const local = row.server_id === serverId && row.storage_type === 'REMOTE_IMAGE';
       const original = canonicalTag(row.storage_key);
@@ -266,21 +269,42 @@ export class ImageInventoryService {
         }
       }
     }
-    const inventory = {
-      ...scan,
-      items: scan.items.map((image) => ({
+    return {
+      items: items.map((image) => ({
         ...image,
         artifacts: [...links.get(image.imageId)!.values()],
       })),
+      protectedIds,
+      reservedTags,
     };
-    return { inventory, protectedIds, reservedTags };
   }
 
   async refresh(serverId: string) {
     return (await this.inspect(serverId)).inventory;
   }
 
-  async protectedIds(serverId:string){const {inventory,protectedIds}=await this.inspect(serverId);if(inventory.stale)throw new ServiceUnavailableException(inventory.error);return protectedIds;}
+  async artifactProtection(
+    serverId: string,
+    images: Pick<InventoryImage, 'imageId' | 'tags' | 'digests'>[],
+  ) {
+    const { items, protectedIds } = await this.linkArtifacts(serverId, images);
+    return new Map(
+      items
+        .filter((i) => protectedIds.has(i.imageId))
+        .map((i) => [
+          i.imageId,
+          i.artifacts.length
+            ? i.artifacts.map((a) => a.projectName + ' / ' + a.name)
+            : ['历史产物或保留策略'],
+        ]),
+    );
+  }
+
+  async protectedIds(serverId: string) {
+    const { inventory, protectedIds } = await this.inspect(serverId);
+    if (inventory.stale) throw new ServiceUnavailableException(inventory.error);
+    return protectedIds;
+  }
   async assertRemovable(serverId: string, imageId: string) {
     const { inventory, protectedIds } = await this.inspect(serverId);
     if (inventory.stale) throw new ServiceUnavailableException(inventory.error);

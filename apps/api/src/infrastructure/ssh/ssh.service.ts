@@ -39,6 +39,7 @@ export interface SshOptions {
   secrets?: string[];
   variables?: ExecutionVariables;
 }
+type DockerOptions = SshOptions & { singleConnection?: boolean };
 export type SshFailurePhase = 'CONNECTION' | 'AUTHENTICATION' | 'DISPATCHED';
 export class SshExecutionError extends Error {
   constructor(
@@ -86,7 +87,7 @@ export class SshService {
 
   async withDocker<T>(
     target: SshTarget,
-    options: SshOptions,
+    options: DockerOptions,
     run: (engine: DockerEngine) => Promise<T>,
   ): Promise<T> {
     const deadline = AbortSignal.timeout(options.timeout * 1000);
@@ -98,7 +99,7 @@ export class SshService {
 
   private async openDocker<T>(
     target: SshTarget,
-    options: SshOptions,
+    options: DockerOptions,
     signal: AbortSignal,
     run: (engine: DockerEngine) => Promise<T>,
   ): Promise<T> {
@@ -109,8 +110,22 @@ export class SshService {
     signal.throwIfAborted();
     const socketPath = target.dockerSocketPath ?? '/var/run/docker.sock';
     const client = new Client();
-    const agent = new Agent({ keepAlive: false, maxSockets: 4 });
+    const single = options.singleConnection === true;
+    const agent = new Agent({ keepAlive: single, maxSockets: single ? 1 : 4 });
+    let opened = false;
+    if (single) {
+      // SSH channels are Duplex streams without TCP ref/unref or setKeepAlive.
+      agent.keepSocketAlive = (channel) => !channel.destroyed;
+      agent.reuseSocket = (_channel, request) => {
+        request.reusedSocket = true;
+      };
+    }
     agent.createConnection = (_options, callback) => {
+      if (single && opened) {
+        callback!(new SshExecutionError('已核验的 Docker 连接中断，请重新确认目标'), undefined!);
+        return;
+      }
+      opened = true;
       client.openssh_forwardOutStreamLocal(socketPath, (error, channel) => {
         if (error)
           callback!(

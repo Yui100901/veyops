@@ -370,3 +370,80 @@ test('a cancelled registry pull does not start an archive transfer', async () =>
   });
   assert.deepEqual(steps, ['pull:target']);
 });
+
+test('queued image export rejects a replacement source daemon even when its tag and image ID match', async () => {
+  const { steps, app } = client();
+  await assert.rejects(
+    app.withDockerImageArchive(
+      source,
+      reference,
+      imageId,
+      new AbortController().signal,
+      async () => assert.fail('unexpected archive'),
+      'original-daemon',
+    ),
+    /来源 Docker 引擎已变化/,
+  );
+  assert.ok(!steps.some((step) => step.startsWith('save:')));
+});
+
+test('retention rechecks the recorded daemon, shared tags and stopped containers under the image operation lock', async () => {
+  const uuid = 'a'.repeat(36);
+  const tag = 'veyops-build/' + uuid + ':' + 'b'.repeat(40) + '-' + uuid;
+  for (const change of ['daemon', 'tag', 'container', 'none']) {
+    let locked = false,
+      removed = false;
+    const ssh = {
+      async execute(_server: SshTarget, _command: string, options: SshOptions) {
+        assert.equal(options.handshake!.line, 'VEYOPS_IMAGE_LOCKED');
+        locked = true;
+        options.handshake!.onReady();
+        await options.interactiveInput!(async () => {}, new AbortController().signal);
+        locked = false;
+        return { exitCode: 0 };
+      },
+      async withDocker(
+        _server: SshTarget,
+        opts: SshOptions & { singleConnection?: boolean },
+        run: (engine: unknown) => Promise<unknown>,
+      ) {
+        if (locked) assert.equal(opts.singleConnection, true);
+        return run({
+          async json(path: string) {
+            if (path === '/info')
+              return { ID: locked && change === 'daemon' ? 'other' : physical.engineId };
+            if (path.startsWith('/containers/'))
+              return locked && change === 'container' ? [{ Id: 'stopped-container' }] : [];
+            return {
+              Id: imageId,
+              Os: 'linux',
+              Architecture: 'amd64',
+              RepoTags: locked && change === 'tag' ? [tag, 'new:tag'] : [tag],
+            };
+          },
+          async stream(path: string, method: string) {
+            assert.ok(locked);
+            assert.equal(method, 'DELETE');
+            assert.equal(path, '/images/' + encodeURIComponent(imageId) + '?force=0&noprune=1');
+            removed = true;
+            return Readable.from([]);
+          },
+        });
+      },
+    };
+    const app = new ArtifactPhysicalService(
+      ssh as unknown as SshService,
+      null!,
+      null!,
+      null!,
+      null!,
+    );
+    const result = await app.remove({ ...physical, owner: 'MANAGED', imageReference: tag }, source);
+    assert.equal(
+      result.status,
+      change === 'daemon' ? 'RETRY' : change === 'none' ? 'DELETED' : 'RETAINED',
+      result.reason,
+    );
+    assert.equal(removed, change === 'none');
+  }
+});

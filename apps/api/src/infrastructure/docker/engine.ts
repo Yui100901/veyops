@@ -62,7 +62,9 @@ export class DockerEngine {
       else req.end();
     });
     if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
-      res.destroy();
+      // Consume small Engine error envelopes so a normal inspect 404 can reuse the verified channel.
+      if (res.statusCode === 404) await readBytes(res, 64 * 1024).catch(() => res.destroy());
+      else res.destroy();
       throw new EngineError(res.statusCode ?? 0);
     }
     return res;

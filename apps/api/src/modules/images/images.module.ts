@@ -1,3 +1,5 @@
+import { FleetProtection } from '../docker-fleet/protection';
+import { ImageTargetReview } from './image-target-review';
 import { ArrayMaxSize, ArrayNotEmpty, ArrayUnique, IsArray, IsUUID } from 'class-validator';
 import { DockerResourceReports } from './docker-resource-report';
 import {
@@ -63,11 +65,13 @@ class ImageInventoryController {
   imports: [CommandCenterModule],
   controllers: [ImageInventoryController, ImageOperationsController],
   providers: [
+    FleetProtection,
+    ImageTargetReview,
     DockerResourceReports,
     ImageInventoryService,
     ImageImportService,
     ImageOperationsService,
   ],
-  exports: [DockerResourceReports,ImageInventoryService, ImageOperationsService],
+  exports: [FleetProtection, DockerResourceReports, ImageInventoryService, ImageOperationsService],
 })
 export class ImagesModule {}

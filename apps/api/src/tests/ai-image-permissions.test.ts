@@ -52,6 +52,10 @@ test('image assistant conversations enforce read, approval, scope and deletion r
       ) =>
         run({
           json: async (path: string) => {
+            if (path === '/info') return { ID: server.id };
+            if (path === '/containers/json?all=1') return [];
+            if (path === '/images/' + encodeURIComponent('fixture/app:v1') + '/json')
+              return { Id: imageId };
             assert.equal(path, '/images/json?all=1');
             reads.push(server.id);
             return [
@@ -156,6 +160,7 @@ test('image assistant conversations enforce read, approval, scope and deletion r
         assert.equal(payload.imageOperation.source.id, src);
         assert.deepEqual(payload.imageOperation.destinationServerIds, [dest]);
         assert.equal(payload.imageOperation.imageId, imageId);
+        assert.deepEqual(payload.imageOperation.engineIds, { [src]: src, [dest]: dest });
       },
     );
     await t.test(

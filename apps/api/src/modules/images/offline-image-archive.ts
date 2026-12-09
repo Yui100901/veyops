@@ -46,6 +46,7 @@ interface Context {
   targetHash: string;
 }
 export interface ImageImportPreview {
+  engineId?: string;
   uploadId: string;
   targetHash: string;
   checksum: string;
@@ -175,10 +176,11 @@ async function expandGzip(path: string, output: string) {
   }
 }
 
-export async function stageImageImport(
+export async function stageImageImport<T extends { engineId: string }>(
   input: Readable,
   context: Context,
-): Promise<ImageImportPreview> {
+  assess?: (images: ArchivedImage[]) => Promise<T>,
+) {
   if (active.size >= 2) throw new ServiceUnavailableException('已有镜像正在校验，请稍后重试');
   const uploadId = randomUUID();
   active.add(uploadId);
@@ -197,11 +199,13 @@ export async function stageImageImport(
     if (gzip) await expandGzip(archive, expanded);
     const images = await inspectDockerSave(gzip ? expanded : archive);
     if (gzip) await unlink(expanded);
+    const assessment = await assess?.(images);
     const preview = {
       uploadId,
       checksum,
       sizeBytes,
       images,
+      engineId: assessment?.engineId,
       expiresAt: Date.now() + previewLifetime,
       targetHash: context.targetHash,
     };
@@ -210,7 +214,7 @@ export async function stageImageImport(
       mode: 0o600,
     });
     scheduleSweep();
-    return preview;
+    return { ...preview, assessment };
   } catch (error) {
     if (dir) await removePreview(dir);
     throw error;

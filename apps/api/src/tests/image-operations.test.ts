@@ -62,6 +62,8 @@ async function imageOperations(url?: string) {
   const id = 'sha256:' + 'a'.repeat(64),
     protectedId = 'sha256:' + 'b'.repeat(64);
   let remoteDigest = id;
+  const daemon = new Map<string, string>();
+  let occupied = false;
   const servers = [randomUUID(), randomUUID(), randomUUID()];
   const armImage = {
     imageId: id,
@@ -102,6 +104,22 @@ async function imageOperations(url?: string) {
     ) =>
       run({
         json: async (path: string) => {
+          if (path === '/info') return { ID: daemon.get(target.id) ?? target.id };
+          if (path === '/images/json?all=1') {
+            const entries = [...available].filter(([k]) => k.startsWith(target.id));
+            return [...new Set(entries.map(([, v]) => v))].map((Id) => ({
+              Id,
+              Size: 1,
+              Created: 1,
+              RepoTags: entries
+                .filter(([k, v]) => v === Id && !k.slice(target.id.length).startsWith('sha256:'))
+                .map(([k]) => k.slice(target.id.length)),
+            }));
+          }
+          if (path === '/containers/json?all=1')
+            return occupied
+              ? [{ Id: 'c', ImageID: id, State: 'exited', Names: ['/old-worker'], Mounts: [] }]
+              : [];
           if (path === '/version')
             return {
               Os: 'linux',
@@ -163,9 +181,7 @@ async function imageOperations(url?: string) {
     .overrideProvider(ImageInventoryService)
     .useValue({
       refresh: async () => ({ stale: false }),
-      assertRemovable: async (_: string, imageId: string) => {
-        if (imageId === protectedId) throw new Error('镜像与已登记产物关联');
-      },
+      artifactProtection: async () => new Map([[protectedId, ['Project A / released image']]]),
       assertTagWritable: async (_: string, ref: string) => tagChecks.push(ref),
       importTagConflicts: async () => importConflicts,
     })
@@ -335,16 +351,94 @@ async function imageOperations(url?: string) {
     assert.equal(pulls.length, 2);
     for (const task of pulls) await finish(task.id, 'PARTIAL_FAILED');
     assert.equal(tagChecks.filter((ref) => ref === 'sample/app:v2').length, 2);
-    const remove = await start({
+    const deletion = { operation: 'DELETE', images: [selected] };
+    const previewDelete = () =>
+      api
+        .post(endpoint + '/delete-preview')
+        .send(deletion)
+        .expect(201);
+    available.set(servers[0] + protectedId, protectedId);
+    const registered = {
       operation: 'DELETE',
-      images: [{ ...selected, imageId: protectedId }],
+      images: [{ serverId: servers[0], imageId: protectedId }],
+    };
+    await api.post(endpoint).send(registered).expect(409);
+    const blocked = (
+      await api
+        .post(endpoint + '/delete-preview')
+        .send(registered)
+        .expect(201)
+    ).body.data;
+    assert.deepEqual(blocked.items[0].reasons, ['Project A / released image']);
+    await viewer
+      .post(endpoint + '/delete-preview')
+      .send(deletion)
+      .expect(403);
+    available.set(servers[0] + selected.reference, id);
+    available.set(servers[0] + id, id);
+    occupied = true;
+    const used = (await previewDelete()).body.data;
+    assert.equal(used.canDelete, false);
+    assert.match(used.items[0].reasons.join(), /old-worker.*exited/);
+    occupied = false;
+    const reviewed = (await previewDelete()).body.data;
+    assert.equal(reviewed.canDelete, true);
+    const approved = { ...deletion, deleteReview: reviewed.review };
+    available.set(servers[0] + 'other:v1', id);
+    await api.post(endpoint).send(approved).expect(409);
+    available.delete(servers[0] + 'other:v1');
+    daemon.set(servers[0]!, 'replacement');
+    await api.post(endpoint).send(approved).expect(409);
+    daemon.delete(servers[0]!);
+    const [switched] = await start(approved);
+    daemon.set(servers[0]!, 'replacement');
+    await finish(switched!.id, 'FAILED');
+    daemon.delete(servers[0]!);
+    const [repinned] = await start(approved);
+    await db
+      .insertInto('docker_fleet_pins')
+      .values({
+        engine_id: servers[0]!,
+        kind: 'image',
+        name: id,
+        actor: root.id,
+        created_at: Date.now(),
+      })
+      .execute();
+    await finish(repinned!.id, 'FAILED');
+    assert.match((await previewDelete()).body.data.items[0].reasons.join(), /人工保护/);
+    await db.deleteFrom('docker_fleet_pins').where('engine_id', '=', servers[0]!).execute();
+    const [inUse] = await start(approved);
+    occupied = true;
+    await finish(inUse!.id, 'FAILED');
+    occupied = false;
+    const [socketChanged] = await start({
+      operation: 'TAG',
+      images: [selected],
+      newReference: 'never:write',
     });
-    await finish(remove[0]!.id, 'FAILED');
+    await db
+      .updateTable('servers')
+      .set({ docker_socket_path: '/run/user/1000/docker.sock' })
+      .where('id', '=', servers[0]!)
+      .execute();
+    await finish(socketChanged!.id, 'FAILED');
+    await db
+      .updateTable('servers')
+      .set({ docker_socket_path: '/var/run/docker.sock' })
+      .where('id', '=', servers[0]!)
+      .execute();
     assert.equal(
-      actions.some((a) => a.script.startsWith('DELETE /images/')),
+      actions.some((a) => a.script.startsWith('DELETE /images/') || a.script.includes('never')),
       false,
     );
-    available.set(servers[0] + selected.reference, id);
+    const [removed] = await start(approved);
+    await finish(removed!.id, 'SUCCESS');
+    assert.ok(
+      actions.some(
+        (a) => a.script === 'DELETE /images/' + encodeURIComponent(id) + '?force=0&noprune=1',
+      ),
+    );
     available.set(servers[0] + id, id);
     const label = 'registry.test/team/api:tested';
     const [tag] = await start({ operation: 'TAG', images: [selected], newReference: label });
@@ -518,6 +612,9 @@ async function imageOperations(url?: string) {
     assert.deepEqual(ready.images[0].tags, ['example/app:v1']);
     assert.equal(ready.sizeBytes, archive.length);
     const confirmation = endpointA + '/' + ready.uploadId + '/confirm';
+    daemon.set(servers[0]!, 'replacement');
+    await api.post(confirmation).expect(409);
+    daemon.delete(servers[0]!);
     await other.post(confirmation).expect(404);
     await api.post(imports(servers[1]!) + '/' + ready.uploadId + '/confirm').expect(404);
     await db

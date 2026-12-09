@@ -15,6 +15,11 @@ export class DockerResources {
       DockerRootDir: string;
     }>('/info');
   }
+  async identity() {
+    const { ID } = await this.info();
+    if (typeof ID !== 'string' || !ID.trim()) throw Error('无法读取 Docker 引擎身份');
+    return ID;
+  }
   version() {
     return this.engine.json<{ Version: string }>('/version');
   }

@@ -43,6 +43,9 @@ export class ImageOperationsController {
   ) {
     return this.imports.confirm(uploadId, serverId, request.user.id);
   }
+  @Post('operations/delete-preview') previewDeletion(@Body() dto: ImageOperationDto) {
+    return this.operations.previewDeletion(dto);
+  }
   @Post('operations') create(@Body() dto: ImageOperationDto, @Req() request: AuthRequest) {
     return this.operations.create(dto, request.user.id);
   }
