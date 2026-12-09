@@ -1,3 +1,4 @@
+import { ImpactButton } from './MaintenanceImpact';
 import { InlineEditor, useInlineEditor } from '../../InlineEditor';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
@@ -537,6 +538,7 @@ export function ServerOverview({
     >
       <div className="form-body">
         <nav className="resource-section-switcher" aria-label="服务器详情">
+          {canManageCapacity && <ImpactButton servers={[server]} initial={server.id} />}
           <button type="button" aria-pressed={!panel} onClick={() => onPanelChange()}>
             概览
           </button>
