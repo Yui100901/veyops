@@ -1,3 +1,4 @@
+import { gitSourcesMigration } from './git-sources';
 import {dockerFleet} from './docker-fleet';
 import { appTransfers } from './app-transfers';
 import { containerRecreations } from './container-recreations';
@@ -2724,6 +2725,7 @@ export const migrationProvider: MigrationProvider = {
       '090_docker_app_transfers': appTransfers,
       '091_docker_fleet': dockerFleet,
       '092_runtime_engine_identity': runtimeEngineIdentity,
+      '093_git_sources': gitSourcesMigration,
       '087_container_recreations': containerRecreations,
       '088_built_image_identity': {
         async up(db) {

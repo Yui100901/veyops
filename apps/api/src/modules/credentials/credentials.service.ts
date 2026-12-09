@@ -265,6 +265,13 @@ export class CredentialsService {
         })
         .where('id', '=', id)
         .execute();
+      if (row.type === 'GIT_TOKEN' && (dto.secret || dto.status !== undefined)) {
+        await tx
+          .updateTable('git_sources')
+          .set({ state: 'NEW', sync_id: null, cache_nonce: null })
+          .where('credential_id', '=', id)
+          .execute();
+      }
       if (
         (dto.secret || dto.status !== undefined) &&
         ['DOCKER_REGISTRY', 'USERNAME_PASSWORD'].includes(row.type)

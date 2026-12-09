@@ -56,6 +56,9 @@ export function SystemPage({ user }: { user: User }) {
         action={
           user.role === 'ADMIN' && (
             <>
+              <a className="button secondary" href="#/settings/git-sources">
+                Git 来源
+              </a>
               <a className="button secondary" href="#/settings/users">
                 <Users size={16} /> 用户管理
               </a>

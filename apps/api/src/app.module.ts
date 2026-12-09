@@ -45,12 +45,15 @@ import { ServiceLogsModule } from './modules/service-logs/service-logs.module';
 import { MaintenanceWindowsModule } from './modules/service-logs/maintenance-windows';
 import { ServiceMonitorObservationsModule } from './modules/service-logs/service-monitor-observations.module';
 
+import { GitSourcesModule } from './modules/git-sources/git-sources.service';
+
 @Module({
   imports: [
     DatabaseModule,
     AuditModule,
     AuthModule,
     CredentialsModule,
+    GitSourcesModule,
     SshModule,
     ServersModule,
     ServerGroupsModule,

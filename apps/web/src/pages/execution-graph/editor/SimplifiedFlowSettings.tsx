@@ -126,7 +126,7 @@ export function SimplifiedStartSettings({
   const start = node.start ?? {};
   const executionModeId = useId();
   const resourceContext = useContext(GraphResourceContext);
-  const [creatingRepository, setCreatingRepository] = useState(false);
+  const [picker, setPicker] = useState<{ nodeId: string; line: string | null } | null>(null);
   const canCreateRepository =
     canEdit &&
     project.id &&
@@ -168,6 +168,11 @@ export function SimplifiedStartSettings({
   }
   function sourceChange(id: string, config: Partial<SimplifiedSource>) {
     updateSources(sources.map((source) => (source.id === id ? { ...source, ...config } : source)));
+  }
+  function selectSourceRepository(lineId: string, repositoryId?: string) {
+    const source = sources.find((row) => row.id === lineId);
+    if (source && source.repositoryId !== repositoryId)
+      sourceChange(lineId, { repositoryId, ref: undefined });
   }
   function control(
     id: string,
@@ -283,11 +288,16 @@ export function SimplifiedStartSettings({
                       '项目仓库',
                       'REPOSITORY',
                       source.repositoryId,
-                      (value) =>
-                        sourceChange(source.id, {
-                          repositoryId: value as string | undefined,
-                          ref: undefined,
-                        }),
+                      (value) => selectSourceRepository(source.id, value as string | undefined),
+                    )}
+                    {canCreateRepository && (
+                      <button
+                        type="button"
+                        className="button secondary small"
+                        onClick={() => setPicker({ nodeId: node.id, line: source.id })}
+                      >
+                        从其他仓库添加
+                      </button>
                     )}
                     <div data-graph-node-field={sourcePath + 'ref'}>
                       <GraphFieldValue
@@ -350,28 +360,32 @@ export function SimplifiedStartSettings({
                   <Plus size={14} aria-hidden="true" /> 添加源码
                 </button>
               )}
-              {canCreateRepository && (
+              {canCreateRepository && sources.length < 12 && (
                 <button
                   type="button"
                   className="button secondary small add-action"
-                  onClick={() => setCreatingRepository(true)}
+                  onClick={() => setPicker({ nodeId: node.id, line: null })}
                 >
-                  <Plus size={14} aria-hidden="true" /> 添加项目仓库
+                  <Plus size={14} aria-hidden="true" /> 从其他仓库添加并新增源码
                 </button>
               )}
             </div>
           )}
-          {canCreateRepository && creatingRepository && (
+          {canCreateRepository && picker?.nodeId === node.id && (
             <GraphResourceDialog
               kind="repository"
+              selectForFlow
               project={project}
               role={resourceContext.role}
-              onClose={() => setCreatingRepository(false)}
+              onClose={() => setPicker(null)}
               onSaved={(repository) => {
-                const emptySources = sources.filter((source) => !source.repositoryId);
-                if (emptySources.length === 1)
-                  sourceChange(emptySources[0].id, { repositoryId: repository.id, ref: undefined });
-                setCreatingRepository(false);
+                if (picker.line) selectSourceRepository(picker.line, repository.id);
+                else if (sources.length < 12)
+                  updateSources([
+                    ...sources,
+                    { id: graphKey('source'), repositoryId: repository.id },
+                  ]);
+                setPicker(null);
                 void resourceContext.reload();
               }}
             />

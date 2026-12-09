@@ -63,6 +63,7 @@ const ProjectWorkspace = lazy(() =>
     default: ProjectWorkspace,
   })),
 );
+const GitSourcesPage = lazy(() => import('./pages/settings/GitSources'));
 const SystemPage = lazy(() =>
   import('./pages/settings/System').then(({ SystemPage }) => ({ default: SystemPage })),
 );
@@ -105,6 +106,7 @@ const routeTitles: Record<string, string> = {
   '/artifacts': '构建产物',
   '/deployments': '交付记录',
   '/images/registries': '仓库配置',
+  '/settings/git-sources': 'Git 来源',
   '/settings/users': '用户管理',
   '/settings/backups': '数据备份',
   '/settings/smtp': 'SMTP 发件设置',
@@ -733,6 +735,7 @@ export function App() {
     page = <TaskPage key={route} id={routePath.slice(7)} user={user} search={routeSearch} />;
   else if (routePath === '/audit') page = <AuditPage />;
   else if (routePath === '/settings') page = <SystemPage user={user} />;
+  else if (routePath === '/settings/git-sources') page = <GitSourcesPage user={user} />;
   else if (routePath === '/settings/backups') page = <BackupsPage user={user} />;
   else if (routePath === '/settings/users') page = <UsersPage user={user} />;
   else if (routePath === '/settings/smtp') page = <NotificationSmtpPage user={user} />;

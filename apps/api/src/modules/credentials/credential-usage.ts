@@ -141,6 +141,26 @@ export class CredentialUsage {
           'Git 认证',
         );
       }
+      if (role === 'ADMIN') {
+        const sources = await db
+          .selectFrom('git_sources')
+          .select(['id', 'name', 'credential_id', 'enabled'])
+          .where('credential_id', 'is not', null)
+          .execute();
+        for (const source of sources)
+          add(
+            source.credential_id,
+            {
+              key: 'git-source/' + source.id,
+              group: 'Git 来源',
+              name: source.name,
+              state: 'CONFIGURED',
+              impact: source.enabled ? '轮换后须刷新仓库摘要' : '来源已停用，仍绑定凭据',
+              href: '#/settings/git-sources',
+            },
+            '发现仓库摘要',
+          );
+      }
       for (const r of registries) {
         edge('REGISTRY', r.id, r.credential_id, r.name);
         add(
