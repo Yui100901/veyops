@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { inspectImage, loadImage } from '../../infrastructure/docker/images';
+import { restorePinnedImage } from '../../infrastructure/docker/restore-image';
 import { engineRuntimeEvidence } from '../deployments/engine-runtime-evidence';
 import {
   ConflictException,
@@ -1749,21 +1749,12 @@ fi
         verified.update(chunk);
       if (verified.digest('hex') !== checksum) throw Error('镜像归档未通过校验');
       await this.ssh.withDocker(target, { timeout: 600, signal }, async (engine) => {
-        const prior = await inspectImage(engine, imageReference);
-        if (prior && prior.Id !== imageId)
-          throw new ConflictException('镜像归档目标标签已指向其他镜像');
         const input = file.createReadStream({ start: 0, autoClose: false, signal: engine.signal });
         try {
-          await loadImage(engine, input);
+          await restorePinnedImage(engine, input, imageReference, imageId, platform);
         } finally {
           input.destroy();
         }
-        const actual = await inspectImage(engine, imageReference);
-        if (
-          actual?.Id !== imageId ||
-          (platform && actual.Os + '/' + actual.Architecture !== platform)
-        )
-          throw Error('从归档加载的镜像身份或平台不一致');
       });
     } finally {
       await file.close();

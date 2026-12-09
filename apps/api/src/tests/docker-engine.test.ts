@@ -382,7 +382,7 @@ test(
 );
 
 test(
-  'a tagged build archive crosses two different daemons with the same image ID',
+  'two-daemon restoration assigns the destination tag only after checking the original immutable ID',
   {
     skip:
       !process.env.TEST_DOCKER_SOURCE_SOCKET ||
@@ -395,7 +395,8 @@ test(
     const { join } = await import('node:path');
     const { createReadStream, createWriteStream } = await import('node:fs');
     const { randomUUID } = await import('node:crypto');
-    const { saveImageArchive, loadImage, tagImage, removeImage } =
+    const { restorePinnedImage } = await import('../infrastructure/docker/restore-image.js');
+    const { saveImageArchive, tagImage, removeImage } =
       await import('../infrastructure/docker/images.js');
     const source = process.env.TEST_DOCKER_SOURCE_SOCKET!,
       target = process.env.TEST_DOCKER_SOCKET!,
@@ -420,7 +421,7 @@ test(
           id: image.Id,
           receipt: await saveImageArchive(
             engine,
-            tag,
+            image.Id,
             () => createWriteStream(file, { flags: 'wx', mode: 0o600 }),
             32 * 1024 ** 2,
           ),
@@ -431,8 +432,20 @@ test(
       assert.equal(createHash('sha256').update(bytes).digest('hex'), receipt.checksum);
       await withLocalEngine(target, signal, async (engine) => {
         assert.equal(await inspectImage(engine, tag), undefined);
-        await loadImage(engine, createReadStream(file));
-        assert.equal((await inspectImage(engine, tag))?.Id, id);
+        if (process.env.TEST_DOCKER_CLASSIC_PAIR) {
+          assert.equal(await inspectImage(engine, id), undefined);
+          await restorePinnedImage(engine, createReadStream(file), tag, id);
+          assert.equal((await inspectImage(engine, tag))?.Id, id);
+        } else {
+          try {
+            await restorePinnedImage(engine, createReadStream(file), tag, id);
+            assert.equal((await inspectImage(engine, tag))?.Id, id);
+          } catch (error) {
+            assert.match(String(error), /目标 Docker 无法确认原始镜像 ID 或平台/);
+            assert.equal(await inspectImage(engine, id), undefined);
+            assert.equal(await inspectImage(engine, tag), undefined);
+          }
+        }
       });
       assert.equal(
         (await withLocalEngine(source, signal, (engine) => inspectImage(engine, tag)))?.Id,

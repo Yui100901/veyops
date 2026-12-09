@@ -1,3 +1,4 @@
+import { loadWithoutTags } from '../../infrastructure/docker/restore-image';
 import {
   DockerEngine,
   withLocalEngine,
@@ -1137,19 +1138,13 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
         '[[ "$(stat -c %s -- "$archive")" == ' + q(String(receipt.sizeBytes)) + ' ]]',
         'actual=$(sha256sum -- "$archive"); actual=${actual%% *}',
         '[[ "$actual" == ' + q(receipt.checksum) + ' ]]',
-        ...(untagged
-          ? [
-              `manifest=$(tar -xOzf "$archive" manifest.json)`,
-              `if grep -Eq '"RepoTags"[[:space:]]*:[[:space:]]*\\[[[:space:]]*"' <<<"$manifest"; then exit 1; fi`,
-            ]
-          : []),
       ].join('\n'),
       signal,
       300,
     );
     if (result.exitCode !== 0) throw new ConflictException('镜像归档校验失败');
     await this.ssh.readFileStream(target, path, { timeout: 300, signal }, (stream) =>
-      loadImage(engine, stream),
+      untagged ? loadWithoutTags(engine, stream) : loadImage(engine, stream),
     );
   }
 

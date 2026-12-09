@@ -1,3 +1,4 @@
+import { dockerSaveFixture } from './helpers/docker-save-fixture';
 import { gzipSync } from 'node:zlib';
 import { Writable, Readable } from 'node:stream';
 import { EngineError } from '../infrastructure/docker/engine';
@@ -21,12 +22,11 @@ const registry = {
   credentialId: 'credential',
 };
 const digest = 'sha256:' + 'f'.repeat(64);
-const imageId = 'sha256:' + 'a'.repeat(64);
+const { imageId, archive: tar } = dockerSaveFixture();
 const platform = 'linux/amd64';
 const reference = 'web:run-example';
 const mirrorReference = `${registry.registryUrl}/example/web@${digest}`;
 const expected = `${imageId} ${platform}`;
-const tar = Buffer.from('docker image archive fixture');
 const archive = gzipSync(tar, { level: 1 });
 const archiveHash = createHash('sha256').update(archive).digest('hex');
 
@@ -87,6 +87,7 @@ function client(
       run: (engine: unknown) => Promise<unknown>,
     ) {
       return run({
+        signal: opts.signal ?? new AbortController().signal,
         json: async (path: string) => {
           if (path === '/version') return { Os: 'linux', Arch: 'amd64' };
           if (path === '/info') return { ID: server.id + '-engine' };
@@ -114,6 +115,10 @@ function client(
             return Readable.from([tar]);
           }
           if (url.pathname === '/images/load') {
+            const { readBytes } = await import('../infrastructure/docker/engine.js');
+            const uploaded = await readBytes(_body as Readable);
+            assert.ok(uploaded.includes(Buffer.from('"RepoTags":[]')));
+            assert.ok(!uploaded.includes(Buffer.from('example/app:v1')));
             steps.push('load:' + server.id);
             refs.set(server.id + imageId, imageId);
             return Readable.from([]);

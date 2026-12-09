@@ -906,10 +906,10 @@ export class BuildsService {
         (expectedId && inspected.Id !== expectedId)
       )
         throw Error('无法确认待归档的构建镜像');
-      // Release archives preserve the named tag. Migration archives use a bare image ID.
+      // Export the inspected identity even if a concurrent build changes the source tag.
       const receipt = await saveImageArchive(
         engine,
-        reference,
+        inspected.Id,
         () => createWriteStream(archive, { flags: 'wx', mode: 0o600 }),
         maxArchiveBytes,
       );

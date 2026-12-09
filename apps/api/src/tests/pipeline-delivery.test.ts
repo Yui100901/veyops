@@ -1,3 +1,4 @@
+import { dockerSaveFixture } from './helpers/docker-save-fixture';
 import { gzipSync } from 'node:zlib';
 import { Readable } from 'node:stream';
 import { readBytes } from '../infrastructure/docker/engine';
@@ -65,7 +66,7 @@ async function checkDelivery(databaseUrl?: string) {
   const { RepositoryMetadataService } =
     await import('../modules/projects/repository-metadata.service.js');
 
-  const dockerTar = Buffer.from('fixture file artifact\n');
+  const { archive: dockerTar, imageId } = dockerSaveFixture(['source-only:latest']);
   const archive = gzipSync(dockerTar, { level: 1 });
   const checksum = createHash('sha256').update(archive).digest('hex');
   const compose = 'services:\n  web:\n    image: ${VEYOPS_IMAGE}\n';
@@ -75,7 +76,6 @@ async function checkDelivery(databaseUrl?: string) {
   const repositoryCompose = compose + '# Pinned repository Compose file\n';
   const composeUploads: string[] = [];
   const imageDigest = `sha256:${'1'.repeat(64)}`;
-  const imageId = `sha256:${'2'.repeat(64)}`;
   const successfulCommit = 'a'.repeat(40);
   const failingCommit = 'b'.repeat(40);
   const managerCheckouts: string[] = [];
@@ -173,7 +173,10 @@ async function checkDelivery(databaseUrl?: string) {
               return archiveEngine.stream(path);
             assert.equal(method, 'POST');
             assert.equal(path, '/images/load?quiet=1');
-            assert.deepEqual(await readBytes(body), archive);
+            const uploaded = await readBytes(body);
+            assert.ok(uploaded.includes(Buffer.from('manifest.json')));
+            assert.ok(uploaded.includes(Buffer.from('"RepoTags":[]')));
+            assert.ok(!uploaded.includes(Buffer.from('source-only:latest')));
             remoteCommands.push({ serverId: target.id, command: 'API ' + path });
             return Readable.from([Buffer.from('{"status":"loaded"}\n')]);
           },
