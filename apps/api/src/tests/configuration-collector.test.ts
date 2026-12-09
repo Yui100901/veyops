@@ -54,7 +54,9 @@ async function exercise(first: DatabaseService, second: DatabaseService) {
   );
   await sql`CREATE TABLE servers (
     id text PRIMARY KEY, name text, host text, port integer, username text, host_key_fingerprint text,
-    credential_id text, automatic_execution_credential_nonce text, is_active integer)`.execute(db);
+    credential_id text, automatic_execution_credential_nonce text, is_active integer, docker_socket_path text)`.execute(
+    db,
+  );
   await migrateConfigurationProbeLeases(db);
   const [a, b, c] = ['a', 'b', 'c'].map((id) => target(id));
   for (const host of [a, b, c]) {
@@ -63,7 +65,7 @@ async function exercise(first: DatabaseService, second: DatabaseService) {
     );
     await sql`INSERT INTO servers VALUES (
       ${host.id}, ${host.name}, ${host.host}, ${host.port}, ${host.username},
-      ${host.hostKeyFingerprint}, ${host.id}, 'one', 1)`.execute(db);
+      ${host.hostKeyFingerprint}, ${host.id}, 'one', 1, '/var/run/docker.sock')`.execute(db);
   }
 
   const started = latch(),
@@ -75,6 +77,9 @@ async function exercise(first: DatabaseService, second: DatabaseService) {
   let peak = 0;
   let beforeRead: ((host: SshTarget, signal: AbortSignal) => Promise<void>) | undefined;
   const ssh = {
+    async withDocker(host: SshTarget) {
+      return { Version: host.credentialNonce };
+    },
     async execute(host: SshTarget, _command: string, options: SshOptions) {
       assert.ok(!activeHosts.has(host.id), 'only one SSH probe may run on a host');
       activeHosts.add(host.id);
@@ -88,10 +93,7 @@ async function exercise(first: DatabaseService, second: DatabaseService) {
       } else {
         await delay(20);
       }
-      options.onData?.(
-        'kernel=6.1\narchitecture=x64\ndocker=' + host.credentialNonce + '\n',
-        'stdout',
-      );
+      options.onData?.('kernel=6.1\narchitecture=x64\n', 'stdout');
       activeHosts.delete(host.id);
       return { exitCode: 0 };
     },
@@ -121,6 +123,21 @@ async function exercise(first: DatabaseService, second: DatabaseService) {
       overlap.map((s) => s.serverId),
       [a.id, b.id, c.id],
     );
+    await db
+      .updateTable('servers')
+      .set({ docker_socket_path: '/run/user/1000/docker.sock' })
+      .where('id', '=', a.id)
+      .execute();
+    assert.equal(
+      (await worker.collect([a], cycle))[0].status,
+      'UNAVAILABLE',
+      'socket rotation invalidates the old sample',
+    );
+    await db
+      .updateTable('servers')
+      .set({ docker_socket_path: '/var/run/docker.sock' })
+      .where('id', '=', a.id)
+      .execute();
     await db.updateTable('credentials').set({ nonce: 'two' }).where('id', '=', a.id).execute();
     assert.equal(
       (await worker.collect([a], cycle))[0].status,

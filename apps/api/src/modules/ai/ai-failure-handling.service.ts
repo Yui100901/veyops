@@ -473,7 +473,8 @@ export class AiFailureHandlingService {
     const missingExecutable =
       component === 'node' ? (match?.[1] ?? match?.[2])?.toLowerCase() : component;
     if (
-      report?.status !== 'OK' ||
+      !report ||
+      report.status === 'UNAVAILABLE' ||
       !report.facts.os ||
       report.facts.probeComplete !== '1' ||
       !missingExecutable ||

@@ -44,6 +44,9 @@ export class DockerResources {
   network<T>(id: string) {
     return this.engine.json<T>('/networks/' + encodeURIComponent(id));
   }
+  volumeUsage<T>() {
+    return this.engine.json<{ Volumes?: T[] | null }>('/system/df?type=volume');
+  }
   volumes<T>() {
     return this.engine.json<T>('/volumes');
   }

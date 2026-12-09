@@ -263,7 +263,7 @@ for (const postgres of [false, true]) {
       } as unknown as ArtifactPhysicalService;
       const inventory = new MountAttributionService(
         store,
-        { get: async () => appliance } as unknown as ServersService,
+        { sshTarget: async () => appliance } as unknown as ServersService,
         {
           withDocker: async (
             _target: unknown,

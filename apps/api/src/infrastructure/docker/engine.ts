@@ -1,10 +1,14 @@
+import { DockerAccessError } from './diagnostics';
 import { Agent, request, type IncomingMessage, type RequestOptions } from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 export class EngineError extends Error {
-  constructor(readonly status: number) {
-    super('Docker Engine 请求失败（HTTP ' + status + '）');
+  constructor(
+    readonly status: number,
+    readonly diagnostic?: DockerAccessError,
+  ) {
+    super(diagnostic?.message ?? 'Docker Engine 请求失败（HTTP ' + status + '）');
   }
 }
 
@@ -32,6 +36,8 @@ export class DockerEngine {
   }
 
   async negotiate() {
+    const pong = await readBytes(await this.stream('/_ping'), 32);
+    if (pong.toString('ascii').trim() !== 'OK') throw new DockerAccessError('ENGINE_PROTOCOL');
     const info = await this.json<{ ApiVersion: string; MinAPIVersion?: string }>('/version');
     const minor = (v: string) => (/^1\.\d+$/.test(v) ? Number(v.slice(2)) : NaN);
     const selected = Math.min(47, minor(info.ApiVersion));
@@ -41,7 +47,7 @@ export class DockerEngine {
       !Number.isInteger(minimum) ||
       selected < Math.max(41, minimum)
     )
-      throw Error('不支持的 Docker Engine API 版本');
+      throw new DockerAccessError('ENGINE_VERSION');
     this.prefix = '/v1.' + selected;
   }
 
@@ -62,16 +68,40 @@ export class DockerEngine {
       else req.end();
     });
     if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
-      // Consume small Engine error envelopes so a normal inspect 404 can reuse the verified channel.
-      if (res.statusCode === 404) await readBytes(res, 64 * 1024).catch(() => res.destroy());
-      else res.destroy();
+      // A refused optional read must not discard the verified channel used by other sections.
+      // Error envelopes can contain host paths, Registry credentials or arbitrary driver data.
+      const info = await readBytes(res, 8192).catch(() => {
+        res.destroy();
+        return Buffer.alloc(0);
+      });
+      if (res.statusCode === 401 || res.statusCode === 403)
+        throw new EngineError(res.statusCode, new DockerAccessError('ENGINE_PERMISSION'));
+      if (
+        path.includes('/logs?') &&
+        [400, 500, 501].includes(res.statusCode ?? 0) &&
+        /logging driver does not support.*read/i.test(info.toString())
+      )
+        throw new EngineError(res.statusCode!, new DockerAccessError('LOG_DRIVER'));
       throw new EngineError(res.statusCode ?? 0);
     }
     return res;
   }
 
   async json<T>(path: string): Promise<T> {
-    return JSON.parse((await readBytes(await this.stream(path))).toString('utf8'));
+    const read = async () =>
+      JSON.parse((await readBytes(await this.stream(path))).toString('utf8')) as T;
+    try {
+      return await read();
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (
+        this.signal.aborted ||
+        !['ECONNRESET', 'EPIPE', 'ERR_STREAM_PREMATURE_CLOSE'].includes(code ?? '')
+      )
+        throw error;
+      // No bytes have been exposed to the caller. Never replay mutations or streaming consumers.
+      return read();
+    }
   }
 }
 
@@ -98,7 +128,15 @@ export async function withLocalEngine<T>(
   const agent = new Agent({ keepAlive: true, maxSockets: 4 });
   try {
     const engine = new DockerEngine({ socketPath, agent }, signal);
-    await engine.negotiate();
+    try {
+      await engine.negotiate();
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'EACCES' || code === 'EPERM') throw new DockerAccessError('SOCKET_PERMISSION');
+      if (code === 'ENOENT' || code === 'ECONNREFUSED')
+        throw new DockerAccessError('SOCKET_UNAVAILABLE');
+      throw error;
+    }
     return await run(engine);
   } finally {
     agent.destroy();

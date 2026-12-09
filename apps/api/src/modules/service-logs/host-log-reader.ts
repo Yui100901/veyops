@@ -1,6 +1,7 @@
 import { DockerResources } from '../../infrastructure/docker/resources';
 import { selectedContainers } from './engine-runtime';
-import { dockerLogs, type ContainerInspect } from '../../infrastructure/docker/containers';
+import { dockerDiagnostic } from '../../infrastructure/docker/diagnostics';
+import { dockerLogEntries, type ContainerInspect } from '../../infrastructure/docker/containers';
 import { systemdUnit, type MonitorSelector } from './monitor-selector';
 import { createHash } from 'node:crypto';
 import type { Selectable } from 'kysely';
@@ -139,40 +140,48 @@ export class HostLogReader {
       this.command(
         pipe +
           '\nrc=("${PIPESTATUS[@]}")\n[[ "${rc[1]}" == 0 && ( "${rc[0]}" == 0 || "${rc[0]}" == 141 ) ]]',
-        isDocker
-          ? '无法读取 Docker 日志，请核对日志驱动和读取权限'
-          : '无法读取 journal 或已有游标已失效，请核对单元与读取权限',
+        '无法读取 journal 或已有游标已失效，请核对单元与读取权限',
       );
-    let result: string, notice: string | undefined;
-    try {
-      result = isDocker
-        ? await this.ssh.withDocker(
-            this.target,
-            { timeout: 15, signal: this.signal },
-            async (engine) => {
-              const obj = await new DockerResources(engine).container<ContainerInspect>(
-                instance.id,
-              );
-              const rows = await dockerLogs(engine, instance.id, obj.Config.Tty, {
-                since: readDocker?.stamp ?? new Date(startMs).toISOString(),
-                skip: readDocker?.count,
-                limit,
-              });
-              return rows.join('\n');
-            },
-          )
-        : await limited(command);
-    } catch (error) {
-      if (!fallback || !(error instanceof JournalCursorExpired)) throw error;
-      result = await limited(fallback);
-      notice = 'journal 已轮转，已从上次读取时间继续采集';
+    let lines: { text: string; source: 'journal' | 'combined' | 'stdout' | 'stderr' }[];
+    let notice: string | undefined;
+    if (isDocker) {
+      try {
+        lines = await this.ssh.withDocker(
+          this.target,
+          { timeout: 15, signal: this.signal, singleConnection: true },
+          async (engine) => {
+            const obj = await new DockerResources(engine).container<ContainerInspect>(instance.id);
+            return dockerLogEntries(engine, instance.id, obj.Config.Tty, {
+              since: readDocker?.stamp ?? new Date(startMs).toISOString(),
+              skip: readDocker?.count,
+              limit,
+              driver: obj.HostConfig?.LogConfig?.Type,
+            });
+          },
+        );
+      } catch (error) {
+        if (this.signal.aborted) throw error;
+        throw new LogSourceUnavailable(
+          dockerDiagnostic(error, '无法读取 Docker 日志，请核对容器、日志格式和权限'),
+        );
+      }
+    } else {
+      let result: string;
+      try {
+        result = await limited(command);
+      } catch (error) {
+        if (!fallback || !(error instanceof JournalCursorExpired)) throw error;
+        result = await limited(fallback);
+        notice = 'journal 已轮转，已从上次读取时间继续采集';
+      }
+      const rows = result.split('\n');
+      if (rows.at(-1) === '') rows.pop();
+      lines = rows.map((text) => ({ text, source: 'journal' }));
     }
-    const lines = result.split('\n');
-    if (lines.at(-1) === '') lines.pop();
     const entries: ServiceLogSchema['service_log_entries'][] = [];
     let cursor: Cursor | undefined =
       readDocker ?? (notice && readJournal ? { journal: '', at: readJournal.at } : readJournal);
-    for (const line of lines.slice(0, batchSize)) {
+    for (const { text: line, source: stream } of lines.slice(0, batchSize)) {
       let msg: string,
         identity: string,
         at: number,
@@ -217,7 +226,7 @@ export class HostLogReader {
         instance_id: instance.id,
         instance_name: instance.name,
         at,
-        stream: isDocker ? 'combined' : 'journal',
+        stream,
         message: clean.length > 8192 ? clean.slice(0, 8192) + '…' : clean,
       });
     }

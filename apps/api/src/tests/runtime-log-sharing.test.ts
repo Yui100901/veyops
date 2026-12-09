@@ -38,6 +38,7 @@ test('runtime tail shares slow reads and isolates endpoint, full identity, role,
     withDocker: async (target: SshTarget, _opts: unknown, run: (e: unknown) => Promise<unknown>) =>
       run({
         json: async (path: string) => {
+          if (path === '/info') return { ID: target.id };
           if (!path.includes(live)) throw new EngineError(404);
           return { Id: live, Name: '/same-name', Config: { Tty: true } };
         },
@@ -80,7 +81,8 @@ test('runtime tail shares slow reads and isolates endpoint, full identity, role,
       throw Error('unexpected SSH command');
     },
   };
-  const servers = { get: async (serverId: string) => ({ id: serverId, host: serverId }) };
+  const get = async (serverId: string) => ({ id: serverId, host: serverId });
+  const servers = { get, sshTarget: get };
   const logs = { redactionValues: async () => [masked] };
   const service = new RuntimeServices(
     db,

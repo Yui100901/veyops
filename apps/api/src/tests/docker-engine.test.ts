@@ -2,17 +2,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createServer } from 'node:http';
 import { createConnection } from 'node:net';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Server, utils } from 'ssh2';
 import { SshService } from '../infrastructure/ssh/ssh.service';
 import { Readable } from 'node:stream';
 import { imageProgress, inspectImage } from '../infrastructure/docker/images';
 import { EngineError, withLocalEngine, readBytes } from '../infrastructure/docker/engine';
-import { dockerLogs, containerPath } from '../infrastructure/docker/containers';
+import { dockerLogs, dockerLogEntries, containerPath } from '../infrastructure/docker/containers';
 
 test('Engine HTTP negotiates a supported version over SSH streamlocal, validates the host and decodes framed logs', async (t) => {
   const id = 'f'.repeat(64);
   const daemon = createServer((req, res) => {
+    if (req.url === '/_ping') return res.end('OK');
     if (req.url === '/version')
       return res.end(JSON.stringify({ ApiVersion: '1.48', MinAPIVersion: '1.41' }));
     if (req.url === '/v1.47/close-fixture') {
@@ -120,6 +121,14 @@ test('Engine HTTP negotiates a supported version over SSH streamlocal, validates
     const throughSsh = await service.withDocker(liveTarget, { timeout: 10 }, (engine) =>
       engine.json<{ ID: string }>('/info'),
     );
+    await service.withDocker(liveTarget, { timeout: 30 }, async (e) => {
+      // The fixture SSH server refuses shell commands other than the lock handshake.
+      const { resourceReport } = await import('../modules/images/docker-resource-report.js');
+      const report = await resourceReport(e);
+      assert.equal(report.engineId, throughSsh.ID);
+      assert.ok(Array.isArray(report.containers));
+      assert.ok(Array.isArray(await e.json('/images/json?all=1')));
+    });
     const local = await withLocalEngine(
       liveTarget.dockerSocketPath,
       AbortSignal.timeout(10_000),
@@ -202,13 +211,20 @@ test(
       );
       const pinned = await inspectImage(engine, image);
       assert.ok(pinned?.Id);
-      for (const tty of [false, true]) {
+      const name = 'veyops-logs-' + randomUUID();
+      let previous = '';
+      for (const [tty, driver] of [
+        [false, 'json-file'],
+        [true, 'json-file'],
+        [false, 'none'],
+      ] as const) {
         const config = {
           Image: pinned.Id,
           Tty: tty,
           Cmd: ['sh', '-c', 'echo stdout; echo stderr >&2'],
           Labels: { 'io.veyops.test': 'engine-smoke' },
           HostConfig: {
+            LogConfig: { Type: driver },
             NetworkMode: 'none',
             ReadonlyRootfs: true,
             CapDrop: ['ALL'],
@@ -216,21 +232,54 @@ test(
           },
         };
         const response = await engine.stream(
-          '/containers/create',
+          '/containers/create?name=' + name,
           'POST',
           Readable.from([JSON.stringify(config)]),
           { 'Content-Type': 'application/json' },
         );
         const path = containerPath(JSON.parse((await readBytes(response)).toString('utf8')).Id);
         try {
+          if (previous) {
+            assert.notEqual(path, previous);
+            await assert.rejects(
+              engine.stream(previous + '/restart', 'POST'),
+              (e) => e instanceof EngineError && e.status === 404,
+            );
+          }
+          previous = path;
           await readBytes(await engine.stream(path + '/start', 'POST'));
           const wait = await engine.stream(path + '/wait?condition=not-running', 'POST');
           assert.equal(JSON.parse((await readBytes(wait)).toString('utf8')).StatusCode, 0);
-          const logs = await dockerLogs(engine, path.slice('/containers/'.length), tty, {
+          if (driver === 'none') {
+            const inspect = await engine.json<{ HostConfig: { LogConfig: { Type: string } } }>(
+              path + '/json',
+            );
+            await assert.rejects(
+              dockerLogEntries(engine, path.slice('/containers/'.length), tty, {
+                limit: 8,
+                driver: inspect.HostConfig.LogConfig.Type,
+              }),
+              /日志驱动不支持读取/,
+            );
+            continue;
+          }
+          const logs = await dockerLogEntries(engine, path.slice('/containers/'.length), tty, {
             limit: 8,
           });
-          const lines = logs.map((line) => line.slice(line.indexOf(' ') + 1).trim());
-          assert.ok(lines.includes('stdout') && lines.includes('stderr'));
+          const lines = logs.map(({ text, source }) => [
+            text.slice(text.indexOf(' ') + 1).trim(),
+            source,
+          ]);
+          assert.ok(
+            lines.some(
+              ([text, source]) => text === 'stdout' && source === (tty ? 'combined' : 'stdout'),
+            ),
+          );
+          assert.ok(
+            lines.some(
+              ([text, source]) => text === 'stderr' && source === (tty ? 'combined' : 'stderr'),
+            ),
+          );
         } finally {
           await withLocalEngine(
             process.env.TEST_DOCKER_SOCKET!,

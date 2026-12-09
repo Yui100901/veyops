@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ServiceUnavailableException } from '@nestjs/common';
 import type { Kysely } from 'kysely';
@@ -8,21 +8,7 @@ import type { ConfigurationSample } from './configuration-comparison';
 
 type Claim = { lease: string } | { waitFor: string | null } | { sample: ConfigurationSample };
 
-export function configurationIdentity(target: SshTarget) {
-  return createHash('sha256')
-    .update(
-      JSON.stringify([
-        target.id,
-        target.host,
-        target.port,
-        target.username,
-        target.hostKeyFingerprint,
-        target.credentialId,
-        target.credentialNonce,
-      ]),
-    )
-    .digest('hex');
-}
+export { dockerEndpointKey as configurationIdentity } from '../../infrastructure/docker/endpoint';
 
 // Serialize only admission. Probing and waiting hold no transaction or database connection.
 async function claim(
@@ -99,6 +85,7 @@ export async function sampleAllowed(db: Kysely<Database>, target: SshTarget, aut
     .where('s.host', '=', target.host)
     .where('s.port', '=', target.port)
     .where('s.username', '=', target.username)
+    .where('s.docker_socket_path', '=', target.dockerSocketPath ?? '/var/run/docker.sock')
     .where('s.host_key_fingerprint', '=', target.hostKeyFingerprint)
     .where('c.id', '=', target.credentialId)
     .where('c.nonce', '=', target.credentialNonce)
@@ -139,6 +126,7 @@ export async function sampleWithBudget(
       if (stop.aborted) break;
       const value = await sample(AbortSignal.any([stop, AbortSignal.timeout(20_000)]));
       if (stop.aborted) break;
+      if (!(await sampleAllowed(db, target, automatic))) return unavailableSample(target);
       const completedAt = Date.now();
       const write = await db
         .updateTable('configuration_probe_hosts')

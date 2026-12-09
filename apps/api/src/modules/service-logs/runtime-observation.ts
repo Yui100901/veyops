@@ -1,3 +1,4 @@
+import { EngineError } from '../../infrastructure/docker/engine';
 import { DockerResources } from '../../infrastructure/docker/resources';
 import { selectedContainers } from './engine-runtime';
 import { type ContainerInspect } from '../../infrastructure/docker/containers';
@@ -181,24 +182,30 @@ export async function sampleLocation(
     const output = await command('systemctl show --property=' + props + ' -- ' + q(unit));
     return systemdObservation(unit, output.text, output.code);
   }
-  return ssh.withDocker(target, { timeout: 12, signal }, async (engine) => {
-    const instances = await selectedContainers(engine, selector, runtimeName);
-    if (!instances.length) return result('MISSING', words.MISSING);
-    const states = await Promise.all(
-      instances.map(async (item) => {
-        const c = await new DockerResources(engine).container<ContainerInspect>(item.id);
-        return [
-          c.Id,
-          c.State.Status,
-          c.State.Health?.Status ?? '',
-          c.RestartCount,
-          c.State.StartedAt,
-          c.State.ExitCode,
-        ].join('\t');
-      }),
-    );
-    return dockerObservation(instances, states.join('\n'));
-  });
+  return ssh
+    .withDocker(target, { timeout: 12, signal, singleConnection: true }, async (engine) => {
+      const instances = await selectedContainers(engine, selector, runtimeName);
+      if (!instances.length) return result('MISSING', words.MISSING);
+      const states = await Promise.all(
+        instances.map(async (item) => {
+          const c = await new DockerResources(engine).container<ContainerInspect>(item.id);
+          return [
+            c.Id,
+            c.State.Status,
+            c.State.Health?.Status ?? '',
+            c.RestartCount,
+            c.State.StartedAt,
+            c.State.ExitCode,
+          ].join('\t');
+        }),
+      );
+      return dockerObservation(instances, states.join('\n'));
+    })
+    .catch((error) => {
+      if (error instanceof EngineError && error.status === 404)
+        return result('UNKNOWN', '容器在采样期间发生变化');
+      throw error;
+    });
 }
 
 export function observationChanges(previous: MonitorObservation, current: MonitorObservation) {

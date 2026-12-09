@@ -1,3 +1,4 @@
+import { DockerAccessError, forwardError } from '../docker/diagnostics';
 import { DockerSessionLimits } from '../docker/session-limits';
 import type { Readable, Writable } from 'node:stream';
 import { Injectable } from '@nestjs/common';
@@ -52,6 +53,7 @@ export class SshExecutionError extends Error {
 }
 
 export class SshHostKeyMismatchError extends SshExecutionError {
+  readonly diagnostic = new DockerAccessError('HOST_KEY');
   constructor(kind: 'FAILED' | 'NEEDS_ATTENTION' = 'FAILED') {
     super(
       'SSH 主机指纹与已确认值不一致，连接已中止',
@@ -83,6 +85,10 @@ export function fingerprintMatches(rawKey: Buffer, expected: string): boolean {
 @Injectable()
 export class SshService {
   private readonly dockerSessions = new DockerSessionLimits();
+  private readonly dockerShutdown = new AbortController();
+  onApplicationShutdown() {
+    this.dockerShutdown.abort();
+  }
   constructor(private readonly credentials: CredentialsService) {}
 
   async withDocker<T>(
@@ -91,7 +97,11 @@ export class SshService {
     run: (engine: DockerEngine) => Promise<T>,
   ): Promise<T> {
     const deadline = AbortSignal.timeout(options.timeout * 1000);
-    const signal = options.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
+    const signal = AbortSignal.any([
+      this.dockerShutdown.signal,
+      deadline,
+      ...(options.signal ? [options.signal] : []),
+    ]);
     return this.dockerSessions.run(target.id, signal, () =>
       this.openDocker(target, options, signal, run),
     );
@@ -127,11 +137,7 @@ export class SshService {
       }
       opened = true;
       client.openssh_forwardOutStreamLocal(socketPath, (error, channel) => {
-        if (error)
-          callback!(
-            new Error('无法转发 Docker Socket，请检查路径、权限和 SSH 转发设置'),
-            channel as unknown as Socket,
-          );
+        if (error) callback!(forwardError(error), channel as unknown as Socket);
         else callback!(null, channel as unknown as Socket);
       });
       return undefined;
@@ -142,9 +148,13 @@ export class SshService {
       signal.throwIfAborted();
       abort = () => reject(signal.reason);
       signal.addEventListener('abort', abort, { once: true });
-      client.on('error', () =>
+      client.on('error', (error) =>
         reject(
-          mismatch ? new SshHostKeyMismatchError() : new SshExecutionError('Docker SSH 连接失败'),
+          mismatch
+            ? new SshHostKeyMismatchError()
+            : new DockerAccessError(
+                error.level === 'client-authentication' ? 'SSH_AUTH' : 'SSH_UNAVAILABLE',
+              ),
         ),
       );
       client.once('close', () => reject(new SshExecutionError('Docker SSH 连接中断')));

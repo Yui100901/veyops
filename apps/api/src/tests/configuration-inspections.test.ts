@@ -54,12 +54,15 @@ async function checkInspections(url?: string) {
   const offline = new Set<string>();
   const calls: string[] = [];
   const ssh = {
+    async withDocker(target: SshTarget) {
+      if (offline.has(target.id)) throw Error('offline');
+      return { Version: changedHost.has(target.id) ? '28.1' : '27.0' };
+    },
     async execute(target: SshTarget, command: string, options: SshOptions) {
       assert.equal(command, configurationProbe);
       calls.push(target.id);
       if (offline.has(target.id)) throw new Error('private SSH diagnostic');
-      const docker = changedHost.has(target.id) ? '28.1' : '27.0';
-      options.onData?.('kernel=6.1\narchitecture=x86_64\ndocker=' + docker + '\n', 'stdout');
+      options.onData?.('kernel=6.1\narchitecture=x86_64\n', 'stdout');
       return { exitCode: 0 };
     },
   };

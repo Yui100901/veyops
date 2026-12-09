@@ -1,3 +1,4 @@
+import { dockerAccessFailure, dockerDiagnostic } from '../../infrastructure/docker/diagnostics';
 import {
   Injectable,
   Logger,
@@ -209,6 +210,7 @@ export class ServiceMonitorObservations implements OnApplicationBootstrap, OnMod
         'h.host',
         'h.port',
         'h.host_key_fingerprint',
+        'h.docker_socket_path',
       ])
       .executeTakeFirst();
     if (!row) return;
@@ -249,10 +251,15 @@ export class ServiceMonitorObservations implements OnApplicationBootstrap, OnMod
           row.runtime_name,
           signal,
         );
-      } catch {
+      } catch (error) {
+        const fallback = '无法通过 SSH 读取服务器，请检查连接与认证';
+        const message = dockerDiagnostic(error, fallback);
         sample = {
-          status: 'UNREACHABLE',
-          message: '无法通过 SSH 读取服务器，请检查连接与认证',
+          status:
+            message !== fallback && dockerAccessFailure(error)?.code !== 'SSH_UNAVAILABLE'
+              ? 'UNKNOWN'
+              : 'UNREACHABLE',
+          message,
           instances: [],
           checkedAt: Date.now(),
         };
@@ -296,6 +303,7 @@ export class ServiceMonitorObservations implements OnApplicationBootstrap, OnMod
               .where('h.is_active', '=', 1)
               .where('h.host', '=', row.host)
               .where('h.port', '=', row.port)
+              .where('h.docker_socket_path', '=', row.docker_socket_path)
               .where(
                 'h.host_key_fingerprint',
                 row.host_key_fingerprint === null ? 'is' : '=',

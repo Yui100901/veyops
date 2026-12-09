@@ -11,6 +11,7 @@ export interface RuntimeOperationRow {
   name: string;
   action: RuntimeAction;
   status: 'PROCESSING' | 'SUCCEEDED' | 'FAILED' | 'UNCERTAIN';
+  engine_id: string | null;
   observed: string | null;
   observed_at: number | null;
   created_at: number;
@@ -45,5 +46,14 @@ export const runtimeOperationMigration: Migration = {
   },
   async down(db) {
     await db.schema.dropTable('runtime_operations').execute();
+  },
+};
+
+export const runtimeEngineIdentity: Migration = {
+  async up(db) {
+    await db.schema.alterTable('runtime_operations').addColumn('engine_id', 'text').execute();
+  },
+  async down(db) {
+    await db.schema.alterTable('runtime_operations').dropColumn('engine_id').execute();
   },
 };

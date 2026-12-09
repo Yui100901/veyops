@@ -41,7 +41,7 @@ export interface ServiceLogSchema {
     instance_id: string;
     instance_name: string;
     at: number;
-    stream: 'combined' | 'journal';
+    stream: 'combined' | 'journal' | 'stdout' | 'stderr';
     message: string;
   };
 }

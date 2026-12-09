@@ -1,6 +1,12 @@
+import { dockerEndpointKey } from '../../infrastructure/docker/endpoint';
 import { DockerResources } from '../../infrastructure/docker/resources';
 import { readContainerConfig, exportConfigs, type ContainerConfig } from './container-config';
-import { dockerLogs, labels, type ContainerInspect } from '../../infrastructure/docker/containers';
+import { dockerDiagnostic } from '../../infrastructure/docker/diagnostics';
+import {
+  dockerLogEntries,
+  labels,
+  type ContainerInspect,
+} from '../../infrastructure/docker/containers';
 import { EngineError } from '../../infrastructure/docker/engine';
 import { engineInventory } from './engine-runtime';
 import {
@@ -98,9 +104,13 @@ export class RuntimeServices {
   }
   async inventory(target: SshTarget, type: ServiceLogType, signal?: AbortSignal) {
     if (type === 'DOCKER')
-      return this.ssh.withDocker(target, { timeout: 15, signal }, engineInventory).catch(() => {
-        throw new BadGatewayException('无法读取 Docker 清单，请检查 Socket、转发和权限');
-      });
+      return this.ssh
+        .withDocker(target, { timeout: 15, signal }, engineInventory)
+        .catch((error) => {
+          throw new BadGatewayException(
+            dockerDiagnostic(error, '无法读取 Docker 清单，请检查 Socket、转发和权限'),
+          );
+        });
     const output = await this.execute(target, inventoryCommand(), '无法读取 systemd 清单', 15, {
       signal,
     });
@@ -257,21 +267,27 @@ export class RuntimeServices {
   private async find(target: SshTarget, type: ServiceLogType, id: string) {
     if (type === 'DOCKER') {
       validateRuntimeId(type, id);
-      const value = await this.ssh
-        .withDocker(target, { timeout: 15 }, (e) =>
-          new DockerResources(e).container<ContainerInspect>(id),
-        )
+      const { value, engineId } = await this.ssh
+        .withDocker(target, { timeout: 15, singleConnection: true }, async (e) => {
+          const api = new DockerResources(e);
+          return {
+            engineId: await api.identity(),
+            value: await api.container<ContainerInspect>(id),
+          };
+        })
         .catch((error) => {
           if (error instanceof EngineError && error.status === 404)
             throw new NotFoundException('服务器上未找到该实例，请刷新清单');
-          throw new BadGatewayException('无法核验 Docker 实例');
+          throw new BadGatewayException(dockerDiagnostic(error, '无法核验 Docker 实例'));
         });
       if (value.Id !== id) throw new NotFoundException('容器身份已改变');
       return {
         type,
         id,
         name: value.Name.replace(/^\//, ''),
+        engineId,
         tty: value.Config.Tty,
+        logDriver: value.HostConfig?.LogConfig?.Type,
         ...labels(value.Config.Labels),
       };
     }
@@ -304,7 +320,8 @@ export class RuntimeServices {
     if (!Number.isInteger(limit) || limit < 1 || limit > 200)
       throw new BadRequestException('日志行数须为 1 至 200');
     const command = type === 'SYSTEMD' ? serviceLogsCommand(type, id, limit) : '';
-    const target = await this.servers.get(serverId);
+    const target =
+      type === 'DOCKER' ? await this.servers.sshTarget(serverId) : await this.servers.get(serverId);
     const identityScope = this.samples.digest([
       role,
       type,
@@ -316,6 +333,8 @@ export class RuntimeServices {
       target.hostKeyFingerprint,
       target.credentialId,
       target.updatedAt,
+      target.dockerSocketPath,
+      'credentialNonce' in target ? target.credentialNonce : null,
     ]);
     const item = await sharePending(this.identities, identityScope, () =>
       this.find(target, type, id),
@@ -335,13 +354,28 @@ export class RuntimeServices {
     return this.samples.get(scope, cursor, () =>
       type === 'DOCKER'
         ? this.ssh
-            .withDocker(target, { timeout: 15 }, async (e) =>
-              (await dockerLogs(e, id, item.tty === true, { tail: limit, limit }))
-                .map((line) => redactLogMessage(line, secrets))
-                .map((s) => (s.length > 8192 ? s.slice(0, 8192) + '…' : s)),
-            )
-            .catch(() => {
-              throw new BadGatewayException('无法读取 Docker 日志，请核对日志驱动和权限');
+            .withDocker(target, { timeout: 15, singleConnection: true }, async (e) => {
+              if ((await new DockerResources(e).identity()) !== item.engineId)
+                throw new ConflictException('Docker 引擎已变化，请刷新实例清单');
+              return (
+                await dockerLogEntries(e, id, item.tty === true, {
+                  tail: limit,
+                  limit,
+                  driver: item.logDriver,
+                })
+              )
+                .map(
+                  ({ source, text }) =>
+                    (source === 'combined' ? '' : '[' + source + '] ') +
+                    redactLogMessage(text, secrets),
+                )
+                .map((s) => (s.length > 8192 ? s.slice(0, 8192) + '…' : s));
+            })
+            .catch((error) => {
+              if (error instanceof ConflictException) throw error;
+              throw new BadGatewayException(
+                dockerDiagnostic(error, '无法读取 Docker 日志，请核对日志驱动和权限'),
+              );
             })
         : this.readLines(target, type, bindJournalInvocation(command, item), limit, secrets),
     );
@@ -408,10 +442,26 @@ export class RuntimeServices {
   }
   async inspectOperation(serverId: string, id: string) {
     const row = await this.operation(serverId, id);
-    const target = await this.servers.get(serverId);
-    const observed = await this.inventory(target, row.type)
-      .then((items) => items.find((i) => i.id === row.instance_id)?.status ?? 'MISSING')
-      .catch(() => 'UNAVAILABLE');
+    const observed = await (async () => {
+      if (row.type === 'DOCKER') {
+        if (!row.engine_id) return 'UNAVAILABLE';
+        const target = await this.servers.sshTarget(serverId);
+        return this.ssh.withDocker(
+          target,
+          { timeout: 15, singleConnection: true },
+          async (engine) => {
+            if ((await new DockerResources(engine).identity()) !== row.engine_id)
+              return 'UNAVAILABLE';
+            return (
+              (await engineInventory(engine)).find((i) => i.id === row.instance_id)?.status ??
+              'MISSING'
+            );
+          },
+        );
+      }
+      const items = await this.inventory(await this.servers.get(serverId), row.type);
+      return items.find((i) => i.id === row.instance_id)?.status ?? 'MISSING';
+    })().catch(() => 'UNAVAILABLE');
     await this.store.db
       .updateTable('runtime_operations')
       .set({ observed, observed_at: Date.now() })
@@ -463,7 +513,8 @@ export class RuntimeServices {
     };
     const saved = await replay();
     if (saved) return saved;
-    const target = await this.servers.get(serverId);
+    const target =
+      type === 'DOCKER' ? await this.servers.sshTarget(serverId) : await this.servers.get(serverId);
     const item = await this.find(target, type, id);
     if (editing && item.composeProject)
       throw new ConflictException(
@@ -490,6 +541,7 @@ export class RuntimeServices {
           name: newName ?? item.name,
           type,
           action,
+          engine_id: item.engineId ?? null,
           status: 'PROCESSING',
           observed: null,
           observed_at: null,
@@ -522,19 +574,30 @@ export class RuntimeServices {
       throw new ConflictException('此实例有另一项操作正在处理，可在最近操作中核对状态');
     }
     let status: 'SUCCEEDED' | 'FAILED' | 'UNCERTAIN' = 'UNCERTAIN';
+    let dispatched = false;
     try {
       if (type === 'DOCKER') {
-        await this.ssh.withDocker(target, { timeout: 90 }, async (e) => {
+        await this.ssh.withDocker(target, { timeout: 90, singleConnection: true }, async (e) => {
           const resources = new DockerResources(e);
+          if (
+            dockerEndpointKey(await this.servers.sshTarget(serverId)) !==
+              dockerEndpointKey(target) ||
+            (await resources.identity()) !== item.engineId
+          )
+            throw new ConflictException('Docker 引擎已变化');
           if (editing) {
             const c = await resources.container(id);
             if (c.Id !== id || c.Config.Labels?.['com.docker.compose.project'])
               throw new ConflictException('实例身份或项目归属已变化');
             if (action === 'REMOVE' && !['created', 'exited', 'dead'].includes(c.State.Status))
               throw new ConflictException('请先停止容器');
+            dispatched = true;
             if (action === 'REMOVE') await resources.removeStopped(id);
             else await resources.rename(id, newName!);
-          } else await resources.control(id, action as 'START' | 'STOP' | 'RESTART');
+          } else {
+            dispatched = true;
+            await resources.control(id, action as 'START' | 'STOP' | 'RESTART');
+          }
         });
         status = 'SUCCEEDED';
       } else {
@@ -546,7 +609,8 @@ export class RuntimeServices {
           status = result.exitCode === 0 ? 'SUCCEEDED' : 'FAILED';
       }
     } catch (error) {
-      if (error instanceof ConflictException) status = 'FAILED';
+      if ((type === 'DOCKER' && !dispatched) || error instanceof ConflictException)
+        status = 'FAILED';
       if (error instanceof EngineError && error.status >= 400 && error.status < 500)
         status = 'FAILED';
       if (error instanceof EngineError && error.status === 304 && action !== 'RESTART')
