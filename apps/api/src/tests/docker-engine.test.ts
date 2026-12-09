@@ -491,3 +491,56 @@ test('registry login scopes the client configuration to the authenticated regist
     auths: { 'https://index.docker.io/v1/': { identitytoken: token } },
   });
 });
+
+test(
+  'a live private registry rejects invalid auth and returns a pullable digest for an authenticated push',
+  {
+    skip:
+      !process.env.TEST_DOCKER_REGISTRY ||
+      !process.env.TEST_DOCKER_SOCKET ||
+      !process.env.TEST_DOCKER_IMAGE,
+  },
+  async () => {
+    const { tagImage, removeImage, registryAuthHeader, pushImage, registryClientConfig } =
+      await import('../infrastructure/docker/images.js');
+    const address = process.env.TEST_DOCKER_REGISTRY!;
+    assert.match(address, /^127\.0\.0\.1:\d{1,5}$/);
+    const repository = address + '/veyops/fixture';
+    const ref = repository + ':smoke';
+    const credentials = {
+      username: 'runner',
+      password: process.env.TEST_DOCKER_REGISTRY_PASSWORD!,
+    };
+    assert.ok(credentials.password);
+    await withLocalEngine(
+      process.env.TEST_DOCKER_SOCKET!,
+      AbortSignal.timeout(90000),
+      async (engine) => {
+        const source = await inspectImage(engine, process.env.TEST_DOCKER_IMAGE!);
+        assert.ok(source?.Id);
+        assert.equal(await inspectImage(engine, ref), undefined);
+        const auth = registryAuthHeader(address, credentials);
+        await registryClientConfig(engine, address, credentials);
+        await tagImage(engine, source.Id, ref);
+        try {
+          const wrong = registryAuthHeader(address, {
+            username: credentials.username,
+            password: 'wrong-password',
+          });
+          await assert.rejects(pushImage(engine, repository, 'smoke', wrong));
+          const digest = await pushImage(engine, repository, 'smoke', auth);
+          await removeImage(engine, ref);
+          const immutable = repository + '@' + digest;
+          await imageProgress(
+            engine,
+            '/images/create?' + new URLSearchParams({ fromImage: immutable }),
+            auth,
+          );
+          assert.equal((await inspectImage(engine, immutable))?.Id, source.Id);
+        } finally {
+          if (await inspectImage(engine, ref)) await removeImage(engine, ref);
+        }
+      },
+    );
+  },
+);
