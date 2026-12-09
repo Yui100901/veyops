@@ -126,6 +126,23 @@ type Notice =
       hostIncident?: HostIncident;
     });
 
+function noticeTitle(notice: Notice) {
+  switch (notice.stage) {
+    case 'SERVICE_MONITOR':
+      if (notice.hostIncident)
+        return notice.hostIncident.status === 'RECOVERED' ? '主机采集连接恢复' : '主机采集连接中断';
+      return monitorEventNames[notice.monitorEvent.kind];
+    case 'ADDRESS_PROBE':
+      return probeLabels[notice.addressProbe.kind];
+    case 'MOUNT_CAPACITY':
+      return notice.capacity.kind === 'LOW' ? '挂载点空间不足' : '挂载点空间已恢复';
+    default:
+      return notice.summary?.protectionAction
+        ? protectionActions[notice.summary.protectionAction]
+        : stageNames[notice.stage];
+  }
+}
+
 interface Preferences {
   email: string | null;
   emailEnabled: boolean;
@@ -310,23 +327,7 @@ export function NotificationPage() {
                       {!notice.readAt && (
                         <span className="notice-unread-dot" title="未读" aria-label="未读" />
                       )}
-                      <h3>
-                        {notice.stage === 'SERVICE_MONITOR'
-                          ? hostIncident
-                            ? hostIncident.status === 'RECOVERED'
-                              ? '主机采集连接恢复'
-                              : '主机采集连接中断'
-                            : monitorEventNames[notice.monitorEvent.kind]
-                          : notice.stage === 'ADDRESS_PROBE'
-                            ? probeLabels[notice.addressProbe.kind]
-                          : notice.stage === 'MOUNT_CAPACITY'
-                            ? notice.capacity.kind === 'LOW'
-                              ? '挂载点空间不足'
-                              : '挂载点空间已恢复'
-                          : summary?.protectionAction
-                            ? protectionActions[summary.protectionAction]
-                            : stageNames[notice.stage]}
-                      </h3>
+                      <h3>{noticeTitle(notice)}</h3>
                       <LevelBadge level={notice.level} />
                       {!monitor && !address && !capacity && <Status value={notice.status} />}
                     </div>
