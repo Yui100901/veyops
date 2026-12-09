@@ -10,6 +10,7 @@ import {
   inspectedPlatform,
   tagImage,
   pushImage,
+  verifyPushedTag,
 } from '../../infrastructure/docker/images';
 import {
   BadRequestException,
@@ -410,12 +411,9 @@ export class ImageOperationsService implements OnModuleInit {
         )
           throw new ConflictException('Registry 配置已变化，请重新确认');
         const repository = parsed.canonical.slice(0, parsed.canonical.lastIndexOf(':'));
-        const digest = await pushImage(
-          engine,
-          repository,
-          parsed.tag!,
-          await this.physical.registryAuth(current),
-        );
+        const auth = await this.physical.registryAuth(current);
+        const digest = await pushImage(engine, repository, parsed.tag!, auth);
+        await verifyPushedTag(engine, parsed.canonical, digest, auth);
         if ((await inspectImage(engine, reference))?.Id !== src.Id)
           throw new ConflictException('推送期间本地标签已变化，请核对仓库摘要 ' + digest);
         log('已推送 ' + repository + '@' + digest + '\n');

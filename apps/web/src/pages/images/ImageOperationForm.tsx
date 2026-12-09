@@ -212,15 +212,7 @@ export function ImageOperationForm({
         )}
         {(operation === 'PULL' || operation === 'PUSH') && !registryId && (
           <div className="image-source-controls">
-            <Field
-              label={
-                operation === 'UNTAG'
-                  ? '确认移除'
-                  : operation === 'PUSH'
-                    ? '目标仓库'
-                    : '认证仓库（可选）'
-              }
-            >
+            <Field label={operation === 'PUSH' ? '目标仓库' : '认证仓库（可选）'}>
               <select value={registry} onChange={(e) => setRegistry(e.target.value)}>
                 <option value="">
                   {operation === 'PUSH' ? '选择与本地标签匹配的 Registry' : '默认认证'}

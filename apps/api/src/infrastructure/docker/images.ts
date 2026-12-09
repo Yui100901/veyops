@@ -82,6 +82,29 @@ export async function pushImage(
   return digest;
 }
 
+export async function verifyPushedTag(
+  engine: DockerEngine,
+  reference: string,
+  digest: string,
+  auth: string,
+) {
+  let reported: string | undefined;
+  try {
+    const stream = await engine.stream(
+      '/distribution/' + encodeURIComponent(reference) + '/json',
+      'GET',
+      undefined,
+      { 'X-Registry-Auth': auth },
+    );
+    const manifest = JSON.parse((await readBytes(stream)).toString('utf8'));
+    reported = manifest?.Descriptor?.digest;
+  } catch {
+    throw Error('镜像已推送，无法从仓库复核标签。请核对 ' + reference + ' 与 ' + digest);
+  }
+  if (reported !== digest)
+    throw Error('镜像已推送，远端标签未指向本次摘要。请核对 ' + reference + ' 与 ' + digest);
+}
+
 export function registryAuthHeader(
   serveraddress: string,
   secret?: { username?: string; password?: string } | null,

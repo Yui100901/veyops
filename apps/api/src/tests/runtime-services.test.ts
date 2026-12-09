@@ -425,6 +425,23 @@ test('runtime HTTP endpoints link instances, bound and redact logs, and restrict
     );
     await operator.post(base + '/actions/' + lostKey + '/check').expect(201);
     assert.equal(commands.filter((c) => c.endsWith('/restart')).length, 2);
+    await operator
+      .post(base + '/actions')
+      .send({ ...docker, action: 'RENAME', newName: 'renamed', requestId: randomUUID() })
+      .expect(409);
+    await operator
+      .post(base + '/actions')
+      .send({ ...docker, action: 'REMOVE', requestId: randomUUID() })
+      .expect(409);
+    await viewer
+      .post(base + '/actions')
+      .send({ ...docker, action: 'REMOVE', requestId: randomUUID() })
+      .expect(403);
+    await viewer.get(base + '/container-config?ids=invalid').expect(400);
+    const missing = (await viewer.get(base + '/container-config?ids=' + 'b'.repeat(64)).expect(200))
+      .body.data;
+    assert.equal(missing.errors.length, 1);
+    assert.deepEqual(missing.configs, []);
     denyJournal = true;
     await viewer
       .get(base + '/logs')

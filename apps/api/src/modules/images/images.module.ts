@@ -1,4 +1,16 @@
-import { BadRequestException, Controller, Get, Global, Module, Param, Query } from '@nestjs/common';
+import { ArrayMaxSize, ArrayNotEmpty, ArrayUnique, IsArray, IsUUID } from 'class-validator';
+import { DockerResourceReports } from './docker-resource-report';
+import {
+  Body,
+  Post,
+  BadRequestException,
+  Controller,
+  Get,
+  Global,
+  Module,
+  Param,
+  Query,
+} from '@nestjs/common';
 import { CommandCenterModule } from '../command-center/command-center.module';
 import { RegistriesService } from '../registries/registries.service';
 import { ImageInventoryService } from './image-inventory.service';
@@ -6,12 +18,24 @@ import { ImageOperationsService } from './image-operations.service';
 import { ImageOperationsController } from './image-operations.controller';
 import { ImageImportService } from './image-import.service';
 
+class ReportTargets {
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(20)
+  @ArrayUnique()
+  @IsUUID('all', { each: true })
+  serverIds!: string[];
+}
 @Controller('images')
 class ImageInventoryController {
   constructor(
     private readonly inventory: ImageInventoryService,
     private readonly registries: RegistriesService,
+    private readonly reports: DockerResourceReports,
   ) {}
+  @Post('diagnostics') diagnostic(@Body() input: ReportTargets) {
+    return this.reports.collect(input.serverIds);
+  }
   @Get('servers/:id') list(@Param('id') id: string) {
     return this.inventory.refresh(id);
   }
@@ -38,7 +62,12 @@ class ImageInventoryController {
 @Module({
   imports: [CommandCenterModule],
   controllers: [ImageInventoryController, ImageOperationsController],
-  providers: [ImageInventoryService, ImageImportService, ImageOperationsService],
+  providers: [
+    DockerResourceReports,
+    ImageInventoryService,
+    ImageImportService,
+    ImageOperationsService,
+  ],
   exports: [ImageInventoryService, ImageOperationsService],
 })
 export class ImagesModule {}

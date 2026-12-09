@@ -1,3 +1,4 @@
+import { resourceReport, DockerResourceReports } from '../modules/images/docker-resource-report';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import test from 'node:test';
@@ -136,3 +137,67 @@ test(
     );
   },
 );
+
+test('resource report preserves partial inventory, references and uncertainty without leaking inspect values', async () => {
+  const replies: Record<string, unknown> = {
+    '/info': { ID: 'fixture', ServerVersion: 'fixture-version' },
+    '/containers/json?all=1&limit=501': [
+      {
+        Id: 'app',
+        Names: ['/app'],
+        Status: 'Up (healthy)',
+        State: 'running',
+        ImageID: 'image',
+        Labels: { private: 'do-not-disclose' },
+        Mounts: [
+          { Type: 'bind', Source: '/do-not-disclose', Destination: '/app', RW: false },
+          { Type: 'volume', Name: 'db', Destination: '/db', RW: true },
+        ],
+        Ports: [{ PrivatePort: 80, Type: 'tcp', IP: '127.0.0.1', PublicPort: 8080 }],
+        NetworkSettings: { Networks: { front: { NetworkID: 'net', IPAddress: '192.0.2.1' } } },
+      },
+    ],
+    '/volumes': { Volumes: [{ Name: 'db', Driver: 'local', Scope: 'local' }] },
+    '/networks': [{ Id: 'net', Name: 'front', IPAM: { Config: [{ Subnet: '192.0.2.0/24' }] } }],
+  };
+  const engine = {
+    json: async (path: string) => {
+      if (!(path in replies)) throw Error('unavailable');
+      return replies[path];
+    },
+  } as Parameters<typeof resourceReport>[0];
+  const complete = await resourceReport(engine);
+  assert.deepEqual(complete.errors, []);
+  assert.deepEqual(complete.volumes[0]?.containers, ['app']);
+  assert.equal(complete.volumes[0]?.bytes, null);
+  assert.deepEqual(complete.networks[0]?.containers, ['app']);
+  assert.equal(complete.containers[0]?.ports[0]?.host, 8080);
+  assert.doesNotMatch(JSON.stringify(complete), /do-not-disclose/);
+  delete replies['/containers/json?all=1&limit=501'];
+  const partial = await resourceReport(engine);
+  assert.equal(partial.completeContainerList, false);
+  assert.deepEqual(partial.errors, ['容器清单不可读']);
+  assert.equal(partial.volumes[0]?.name, 'db');
+});
+
+test('resource diagnostics isolates unavailable hosts and shares a concurrent read on the same connection', async () => {
+  let reads = 0;
+  const service = new DockerResourceReports(
+    { get: async (id: string) => ({ id, name: id }) } as never,
+    {
+      withDocker: async (target: { id: string }) => {
+        reads++;
+        if (target.id === 'gone') throw Error('offline');
+        return { engineId: target.id };
+      },
+    } as never,
+  );
+  const [both, again] = await Promise.all([
+    service.collect(['up', 'gone']),
+    service.collect(['up']),
+  ]);
+  assert.equal(reads, 2);
+  assert.equal(both.servers.length, 2);
+  assert.ok('error' in both.servers[1]!);
+  assert.deepEqual(both.servers[0], again.servers[0]);
+});

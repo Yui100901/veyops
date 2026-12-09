@@ -419,7 +419,9 @@ function RuntimeRows({
                             <button
                               type="button"
                               className="button danger small"
-                              disabled={busy || !['STOPPED', 'FAILED'].includes(item.status)}
+                              disabled={
+                                busy || item.active || !['STOPPED', 'FAILED'].includes(item.status)
+                              }
                               onClick={() => confirm(item, 'REMOVE')}
                             >
                               删除已停止容器
