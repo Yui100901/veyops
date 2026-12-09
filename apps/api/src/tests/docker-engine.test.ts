@@ -15,6 +15,10 @@ test('Engine HTTP negotiates a supported version over SSH streamlocal, validates
   const daemon = createServer((req, res) => {
     if (req.url === '/version')
       return res.end(JSON.stringify({ ApiVersion: '1.48', MinAPIVersion: '1.41' }));
+    if (req.url === '/v1.47/close-fixture') {
+      res.setHeader('Connection', 'close');
+      return res.end('{}');
+    }
     if (req.url === '/v1.47/info') return res.end(JSON.stringify({ ID: 'fixture' }));
     if (req.url?.startsWith('/v1.47/containers/' + id + '/logs?')) {
       for (const [index, line] of ['stdout\n', 'stderr\n'].entries()) {
@@ -87,6 +91,13 @@ test('Engine HTTP negotiates a supported version over SSH streamlocal, validates
     await service.withDocker(target, { timeout: 5 }, (e) => dockerLogs(e, id, false, { limit: 2 })),
     ['stdout', 'stderr'],
   );
+  await service.withDocker(target, { timeout: 5, singleConnection: true }, async (engine) => {
+    assert.deepEqual(await engine.json('/info'), { ID: 'fixture' });
+    assert.equal(await inspectImage(engine, 'missing:tag'), undefined);
+    assert.deepEqual(await engine.json('/info'), { ID: 'fixture' });
+    await engine.json('/close-fixture');
+    await assert.rejects(engine.json('/info'), /Docker 连接中断/);
+  });
   const observed: string[] = [];
   let acquired!: () => void;
   const ready = new Promise<void>((r) => {

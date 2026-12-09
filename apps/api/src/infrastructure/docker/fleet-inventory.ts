@@ -32,19 +32,22 @@ export interface FleetResource {
   bytes: number | null;
   releasable: number | null;
   tags: string[];
+  digests?: string[];
   observedAt: number;
 }
 const number = (n: unknown) =>
   typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : null;
-export async function fleetInventory(e: DockerEngine) {
+export async function fleetInventory(e: DockerEngine, imagesOnly = false) {
   const api = new DockerResources(e),
     before = await e.json<{ ID: string; SystemTime?: string }>('/info');
   if (!before.ID) throw Error('无法读取引擎身份');
   const [containers, images, volumes, usage] = await Promise.all([
     listContainers(e) as Promise<(Container & { ImageID: string })[]>,
     api.images<Image[]>(),
-    api.volumes<{ Volumes: Volume[] | null }>(),
-    e.json<Usage>('/system/df?type=image&type=volume').catch(() => ({}) as Usage),
+    imagesOnly ? { Volumes: [] } : api.volumes<{ Volumes: Volume[] | null }>(),
+    imagesOnly
+      ? ({} as Usage)
+      : e.json<Usage>('/system/df?type=image&type=volume').catch(() => ({}) as Usage),
   ]);
   if (containers.length > 3000 || images.length > 2000 || (volumes.Volumes?.length ?? 0) > 2000)
     throw Error('清单超过单机读取预算，无法确认完整引用');
@@ -102,6 +105,7 @@ export async function fleetInventory(e: DockerEngine) {
       identity: hash([before.ID, img.Id, tags, ds, img.Created]),
       refs: reasons,
       tags,
+      digests: ds,
       bytes,
       releasable:
         shared === null || bytes === null || reasons.length ? null : Math.max(0, bytes - shared),

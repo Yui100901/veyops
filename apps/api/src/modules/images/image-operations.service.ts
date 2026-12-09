@@ -1,3 +1,5 @@
+import type { DockerEngine } from '../../infrastructure/docker/engine';
+import { imageEndpoint, ImageTargetReview } from './image-target-review';
 import { DockerResources } from '../../infrastructure/docker/resources';
 import { createContainer, createSpec } from './container-create';
 import { withImageLock } from './locked-engine';
@@ -73,6 +75,7 @@ export class ImageOperationsService implements OnModuleInit {
     private readonly inventory: ImageInventoryService,
     private readonly audit: AuditService,
     private readonly imports: ImageImportService,
+    private readonly review: ImageTargetReview,
   ) {}
 
   onModuleInit() {
@@ -80,6 +83,16 @@ export class ImageOperationsService implements OnModuleInit {
       type: 'IMAGE_OPERATION',
       execute: (task, context) => this.run(task, context),
     });
+  }
+
+  async previewDeletion(dto: ImageOperationDto) {
+    if (dto.operation !== 'DELETE') throw new BadRequestException('请选择删除镜像');
+    const selected = operationSelections(dto);
+    const targets = await this.targets.resolve({
+      serverIds: [...new Set(selected.map((i) => i.serverId!))],
+    });
+    const { items, canDelete, review } = await this.review.capture(dto, selected, targets);
+    return { items, canDelete, review };
   }
 
   async create(input: ImageOperationDto, userId: string) {
@@ -104,10 +117,20 @@ export class ImageOperationsService implements OnModuleInit {
         ...(dto.targetServerIds ?? []),
       ]),
     ];
+    const endpoints = await this.targets.resolve({ serverIds: ids });
+    const checked = await this.review.capture(dto, selected, endpoints);
+    if (dto.operation === 'DELETE') {
+      if (dto.deleteReview && dto.deleteReview !== checked.review)
+        throw new ConflictException('删除范围已变化，请重新预览');
+      const blocked = checked.items.find((i) => i.reasons.length);
+      if (blocked)
+        throw new ConflictException(blocked.reference + '：' + blocked.reasons.join('、'));
+    }
     return this.database.db.transaction().execute(async (tx) => {
       const targets = new Map(
         (await this.targets.resolve({ serverIds: ids }, tx)).map((t) => [t.id, t]),
       );
+      for (const original of endpoints) this.assertEndpoint(original, targets.get(original.id));
       // Order all locks in the batch, including sources shared by multiple transfers.
       for (const id of [...targets.keys()].sort()) await lockServerQueue(tx, id);
       const tasks = [];
@@ -137,6 +160,15 @@ export class ImageOperationsService implements OnModuleInit {
           source && destinations.some((t) => t.id !== source.id)
             ? [source, ...destinations.filter((t) => t.id !== source.id)]
             : destinations;
+        image.engineIds = Object.fromEntries(
+          participants
+            .filter((t) => checked.engineIds[t.id])
+            .map((t) => [t.id, checked.engineIds[t.id]!]),
+        );
+        if (dto.operation === 'DELETE')
+          image.deletionIdentity = checked.items.find(
+            (i) => i.serverId === item.serverId && i.imageId === item.imageId,
+          )!.identity;
         if (participants !== destinations)
           image.destinationServerIds = destinations.map((t) => t.id);
         const label = imageOperationLabels[image.operation];
@@ -270,18 +302,16 @@ export class ImageOperationsService implements OnModuleInit {
   private async recheckTargets(target: SshTarget, source?: SshTarget) {
     const snapshots = source && source.id !== target.id ? [target, source] : [target];
     const current = await this.targets.resolve({ serverIds: snapshots.map((t) => t.id) });
-    for (const [i, old] of snapshots.entries()) {
-      const fresh = current[i]!;
-      if (
-        old.host !== fresh.host ||
-        old.port !== fresh.port ||
-        old.username !== fresh.username ||
-        old.hostKeyFingerprint !== fresh.hostKeyFingerprint ||
-        old.credentialId !== fresh.credentialId ||
-        old.credentialNonce !== fresh.credentialNonce
-      )
-        throw new ConflictException('服务器 SSH 配置已变化，请重新提交操作');
-    }
+    for (const old of snapshots)
+      this.assertEndpoint(
+        old,
+        current.find((t) => t.id === old.id),
+      );
+  }
+
+  private assertEndpoint(old: SshTarget, fresh?: SshTarget) {
+    if (!fresh || imageEndpoint(old) !== imageEndpoint(fresh))
+      throw new ConflictException('服务器 SSH 配置或 Docker 套接字已变化，请重新提交');
   }
 
   private async command(
@@ -317,6 +347,23 @@ export class ImageOperationsService implements OnModuleInit {
     log: (text: string) => void,
   ) {
     const { operation, reference, source, imageId, destination, registry } = image;
+    const expected = (id: string) => {
+      const identity = image.engineIds?.[id];
+      if (!identity) throw new ConflictException('任务缺少 Docker 引擎身份，请重新提交');
+      return identity;
+    };
+    const withTarget = (work: (engine: DockerEngine) => Promise<void>) =>
+      withImageLock(
+        this.ssh,
+        target,
+        signal,
+        async (engine) => {
+          if ((await new DockerResources(engine).identity()) !== expected(target.id))
+            throw new ConflictException('Docker 引擎已变化，请重新提交');
+          await work(engine);
+        },
+        true,
+      );
     if (operation === 'IMPORT') {
       const archive = image.archive!;
       const { log_file_key: key } = await this.database.db
@@ -330,7 +377,7 @@ export class ImageOperationsService implements OnModuleInit {
         await this.ssh.upload(target, local, remote, { timeout: 3600, signal });
         const checked = await this.imports.assess(target, archive.images, signal);
         if (!checked.canImport) throw new ConflictException(checked.issues.join('\n'));
-        await withImageLock(this.ssh, target, signal, async (engine) => {
+        await withTarget(async (engine) => {
           if ((await enginePlatform(engine)) !== checked.targetPlatform)
             throw new ConflictException('目标平台已变化');
           const verify = async () => {
@@ -361,11 +408,11 @@ export class ImageOperationsService implements OnModuleInit {
       });
     }
     if (operation === 'CREATE_CONTAINER')
-      return withImageLock(this.ssh, target, signal, (engine) =>
+      return withTarget((engine) =>
         createContainer(engine, image.container!, target.id, imageId!, reference, taskId, log),
       );
     if (operation === 'TAG' || operation === 'PUSH' || operation === 'UNTAG') {
-      return withImageLock(this.ssh, target, signal, async (engine) => {
+      return withTarget(async (engine) => {
         const src = await inspectImage(engine, reference);
         if (!src || src.Id !== imageId)
           throw new ConflictException('所选镜像或标签已变化，请刷新清单');
@@ -420,12 +467,16 @@ export class ImageOperationsService implements OnModuleInit {
       });
     }
     if (operation === 'DELETE') {
-      return withImageLock(this.ssh, target, signal, async (engine) => {
-        await this.inventory.assertRemovable(target.id, imageId!);
-        const current = await inspectImage(engine, reference);
-        if (current?.Id !== imageId) throw new ConflictException('所选镜像已变化');
-        if ((await imageUsers(engine, imageId!)).length)
-          throw new ConflictException('有容器引用此镜像');
+      return withTarget(async (engine) => {
+        const [now] = await this.review.deletions(engine, target, [
+          { reference, imageId: imageId!, serverId: target.id },
+        ]);
+        if (!now || now.reasons.length || now.identity !== image.deletionIdentity)
+          throw new ConflictException(
+            now?.reasons.join('、') || '镜像身份或引用已变化，请重新预览',
+          );
+        if ((await new DockerResources(engine).identity()) !== expected(target.id))
+          throw new ConflictException('删除前 Docker 引擎已变化');
         await removeImage(engine, imageId!);
       });
     }
@@ -441,7 +492,7 @@ export class ImageOperationsService implements OnModuleInit {
       )
         throw new ConflictException('Registry 配置已变化，请重新提交拉取');
       const auth = await this.physical.registryAuth(checked);
-      return withImageLock(this.ssh, target, signal, async (engine) => {
+      return withTarget(async (engine) => {
         if (!parsed.digest) {
           await this.inventory.assertTagWritable(target.id, reference);
           const old = await inspectImage(engine, reference);
@@ -490,7 +541,7 @@ export class ImageOperationsService implements OnModuleInit {
               signal,
               log,
             );
-          return withImageLock(this.ssh, target, signal, async (engine) => {
+          return withTarget(async (engine) => {
             if (!supportsPlatform(await enginePlatform(engine), platform))
               throw new ConflictException('源与目标平台不一致');
             if (tagged) {
@@ -523,6 +574,7 @@ export class ImageOperationsService implements OnModuleInit {
           await finish(path);
         });
       },
+      expected(source!.id),
     );
   }
 

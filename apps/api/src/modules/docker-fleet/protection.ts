@@ -8,12 +8,12 @@ export class FleetProtection {
     private readonly db: DatabaseService,
     private readonly images: ImageInventoryService,
   ) {}
-  async annotate(server: string, rows: FleetResource[]) {
+  async annotate(server: string, rows: FleetResource[], artifacts?: Map<string, string[]>) {
     if (!rows.length) return rows;
     const engine = rows[0].engine,
       store = this.db.db;
     const [ids, pins, packages, transfers, recreations] = await Promise.all([
-      this.images.protectedIds(server),
+      artifacts ? artifacts.keys() : this.images.protectedIds(server),
       store
         .selectFrom('docker_fleet_pins')
         .select(['kind', 'name'])
@@ -47,7 +47,9 @@ export class FleetProtection {
       r.add(why);
       reasons.set(k, r);
     };
-    for (const id of ids) add('image', id, '历史产物或保留策略');
+    for (const id of ids) {
+      for (const reason of artifacts?.get(id) ?? ['历史产物或保留策略']) add('image', id, reason);
+    }
     for (const p of pins) add(p.kind, p.name, '人工保护');
     for (const p of packages) {
       const m = JSON.parse(p.summary_json);

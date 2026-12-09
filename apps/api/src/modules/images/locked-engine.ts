@@ -25,11 +25,12 @@ export async function withImageLock<T>(
   target: SshTarget,
   signal: AbortSignal,
   work: (engine: DockerEngine) => Promise<T>,
+  singleConnection = false,
 ) {
   return withRemoteLock(
     signal,
     'VEYOPS_IMAGE_LOCKED',
     (io) => ssh.execute(target, lockCommand, { signal, timeout: 3600, ...io }),
-    (active) => ssh.withDocker(target, { timeout: 3600, signal: active }, work),
+    (active) => ssh.withDocker(target, { timeout: 3600, signal: active, singleConnection }, work),
   );
 }

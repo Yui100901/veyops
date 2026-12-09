@@ -1,3 +1,4 @@
+import { withImageLock } from '../images/locked-engine';
 import { DockerResources } from '../../infrastructure/docker/resources';
 import { loadWithoutTags } from '../../infrastructure/docker/restore-image';
 import {
@@ -1150,6 +1151,7 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
     expectedId: string,
     signal: AbortSignal,
     use: (archive: string, receipt: ArchiveReceipt, platform: string) => Promise<T>,
+    expectedEngineId: string,
   ) {
     const physical = await this.describeImage({
       target: source,
@@ -1157,6 +1159,8 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
       owner: 'EXTERNAL',
       signal,
     });
+    if (physical.engineId !== expectedEngineId)
+      throw new ConflictException('来源 Docker 引擎已变化，请重新提交');
     if (!isRegisteredFlowImage(physical) || physical.imageId !== expectedId)
       throw new ConflictException('来源镜像身份已变化，请刷新清单');
     return this.withImageStage(source, signal, async (directory) => {
@@ -1172,27 +1176,36 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
     archive: string,
     signal: AbortSignal,
   ): Promise<ArchiveReceipt> {
-    return this.ssh.withDocker(source, { timeout: 300, signal }, async (engine) => {
-      const info = await new DockerResources(engine).info();
-      const current = await inspectImage(engine, physical.imageReference);
-      if (
-        info.ID !== physical.engineId ||
-        current?.Id !== physical.imageId ||
-        inspectedPlatform(current) !== physical.platform
-      )
-        throw new ConflictException('来源镜像身份已变化');
-      let saved: ArchiveReceipt | undefined;
-      await this.ssh.writeFileStream(source, archive, { timeout: 300, signal }, async (output) => {
-        saved = await saveImageArchive(
-          engine,
-          physical.imageId,
-          () => output,
-          maxImageArchiveBytes,
+    return this.ssh.withDocker(
+      source,
+      { timeout: 300, signal, singleConnection: true },
+      async (engine) => {
+        const info = await new DockerResources(engine).info();
+        const current = await inspectImage(engine, physical.imageReference);
+        if (
+          info.ID !== physical.engineId ||
+          current?.Id !== physical.imageId ||
+          inspectedPlatform(current) !== physical.platform
+        )
+          throw new ConflictException('来源镜像身份已变化');
+        let saved: ArchiveReceipt | undefined;
+        await this.ssh.writeFileStream(
+          source,
+          archive,
+          { timeout: 300, signal },
+          async (output) => {
+            saved = await saveImageArchive(
+              engine,
+              physical.imageId,
+              () => output,
+              maxImageArchiveBytes,
+            );
+          },
         );
-      });
-      if (!saved) throw Error('镜像归档未生成');
-      return saved;
-    });
+        if (!saved) throw Error('镜像归档未生成');
+        return saved;
+      },
+    );
   }
 
   async withImageStage<T>(
@@ -1827,9 +1840,7 @@ printf '%s:%s\n' "$(checksum "$archive")" "$(stat -c '%s' -- "$archive")"
       if (physical.location === 'DOCKER_ENGINE') {
         if (target && target.hostKeyFingerprint !== physical.hostKeyFingerprint)
           return { status: 'RETRY', reason: fingerprintChanged };
-        if ((await this.dockerId(target, physical.builderId, signal)) !== physical.engineId)
-          return { status: 'RETRY', reason: 'Docker 引擎与登记时不同' };
-        return await this.engine(target, physical.builderId, signal, async (engine) => {
+        const removeRegistered = async (engine: DockerEngine): Promise<ArtifactRemoval> => {
           if ((await new DockerResources(engine).info()).ID !== physical.engineId)
             return { status: 'RETRY' as const, reason: 'Docker 引擎与登记时不同' };
           const imageId = physical.imageId!;
@@ -1849,7 +1860,16 @@ printf '%s:%s\n' "$(checksum "$archive")" "$(stat -c '%s' -- "$archive")"
             return { status: 'RETAINED' as const, reason: '容器正在引用该镜像' };
           await removeImage(engine, imageId);
           return { status: 'DELETED' as const };
-        });
+        };
+        return target
+          ? await withImageLock(
+              this.ssh,
+              target,
+              signal ?? AbortSignal.timeout(60000),
+              removeRegistered,
+              true,
+            )
+          : await this.engine(undefined, physical.builderId, signal, removeRegistered);
       }
       if (physical.location === 'SERVER_PATH' && target) {
         const candidate = await this.server(

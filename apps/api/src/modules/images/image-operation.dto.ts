@@ -26,6 +26,7 @@ class SelectedImage {
   @IsOptional() @IsString() @MaxLength(512) reference?: string;
 }
 export class ImageOperationDto {
+  @IsOptional() @Matches(/^[a-f0-9]{64}$/) deleteReview?: string;
   @IsIn(operations) operation!: ImageOperation;
   @IsOptional()
   @IsArray()
@@ -116,6 +117,8 @@ export function validateExportDirectory(path: string) {
 export function operationSelections(input: ImageOperationDto) {
   const { operation, images, references, registryId, targetServerIds, directory, destination } =
     input;
+  if (input.deleteReview !== undefined && operation !== 'DELETE')
+    throw new BadRequestException('只有删除镜像需要确认预览');
   if (
     !operations.includes(operation) ||
     (operation === 'PULL'

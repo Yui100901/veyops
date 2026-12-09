@@ -20,6 +20,8 @@ export interface ImageOperationSnapshot {
   newReference?: string;
   container?: ReturnType<typeof import('./container-create').createSpec>;
   archive?: Pick<ImageImportPreview, 'checksum' | 'sizeBytes' | 'images'>;
+  engineIds?: Record<string, string>;
+  deletionIdentity?: string;
   source?: SshTarget;
   destinationServerIds?: string[];
   destination?: ExportDestination;

@@ -12,6 +12,19 @@ import type {
   SubmittedImageTask,
 } from './image-types';
 
+interface DeletionReview {
+  review: string;
+  canDelete: boolean;
+  items: {
+    serverId: string;
+    imageId: string;
+    reference: string;
+    tags: string[];
+    digests: string[];
+    reasons: string[];
+  }[];
+}
+
 const actionNames: Record<ImageAction, string> = {
   UNTAG: '移除本地标签',
   CREATE_CONTAINER: '创建容器',
@@ -58,6 +71,10 @@ export function ImageOperationForm({
     serverIds: operation === 'PULL' && sourceServerId ? [sourceServerId] : [],
   });
   const [confirm, setConfirm] = useState(false);
+  const selectionKey = JSON.stringify(images);
+  const [preview, setPreview] = useState<{ key: string; data: DeletionReview }>();
+  const deletion =
+    operation === 'DELETE' && preview?.key === selectionKey ? preview.data : undefined;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const sending = useRef(false);
@@ -92,8 +109,27 @@ export function ImageOperationForm({
     (!serverExport || !!directory.trim());
   const summary =
     operation === 'PULL' ? refs : images.map((image) => image.reference ?? image.imageId);
-  async function send() {
+  async function previewDeletion() {
     if (!enabled || sending.current) return;
+    sending.current = true;
+    setBusy(true);
+    setPreview(undefined);
+    setError('');
+    try {
+      const data = await post<DeletionReview>('/images/operations/delete-preview', {
+        operation,
+        images,
+      });
+      setPreview({ key: selectionKey, data });
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
+  }
+  async function send() {
+    if (!enabled || sending.current || (operation === 'DELETE' && !deletion?.canDelete)) return;
     sending.current = true;
     setBusy(true);
     setError('');
@@ -109,6 +145,7 @@ export function ImageOperationForm({
           : {
               operation,
               images,
+              ...(deletion && { deleteReview: deletion.review }),
               ...(operation === 'CREATE_CONTAINER' && {
                 container: {
                   name: containerName,
@@ -132,6 +169,7 @@ export function ImageOperationForm({
       const result = await post<{ tasks: SubmittedImageTask[] }>('/images/operations', body);
       onDone(result.tasks);
     } catch (err) {
+      setPreview(undefined);
       setError(message(err));
     } finally {
       sending.current = false;
@@ -140,7 +178,8 @@ export function ImageOperationForm({
   }
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (operation === 'DELETE' || operation === 'PUSH' || operation === 'UNTAG') setConfirm(true);
+    if (operation === 'DELETE' && !deletion?.canDelete) void previewDeletion();
+    else if (operation === 'PUSH' || operation === 'UNTAG') setConfirm(true);
     else void send();
   }
   return (
@@ -273,10 +312,33 @@ export function ImageOperationForm({
             />
           </Field>
         )}
-        {operation === 'DELETE' && (
-          <p className="field-note">
-            删除来源服务器上的所选镜像。系统会检查容器使用情况和产物保护。
-          </p>
+        {deletion && (
+          <section aria-label="删除影响" aria-live="polite">
+            <h4>删除影响</h4>
+            {deletion.items.map((item) => (
+              <div key={item.serverId + item.imageId} className="form-field">
+                <strong>
+                  {servers.find((s) => s.id === item.serverId)?.name ?? item.serverId} ·{' '}
+                  {item.reference}
+                </strong>
+                <code>{item.imageId}</code>
+                {!!item.tags.length && <p>本地标签：{item.tags.join('、')}</p>}
+                {!!item.digests.length && <p>仓库摘要：{item.digests.join('、')}</p>}
+                {item.reasons.length ? (
+                  <ul aria-label="阻止删除的引用">
+                    {item.reasons.map((r) => (
+                      <li key={r}>{r}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p>未发现占用或保护。确认后将删除此本地镜像及其本地标签。</p>
+                )}
+              </div>
+            ))}
+            {!deletion.canDelete && (
+              <p>本批存在无法删除的镜像。可以调整选择，或处理引用后重新检查。</p>
+            )}
+          </section>
         )}
         {operation === 'EXPORT' && !serverExport && (
           <p className="field-note">任务成功后，可在任务详情中下载压缩包。</p>
@@ -288,7 +350,15 @@ export function ImageOperationForm({
             className={operation === 'DELETE' ? 'button danger' : 'button primary'}
             disabled={!enabled || busy}
           >
-            {busy ? '提交中…' : actionNames[operation]}
+            {busy
+              ? '处理中…'
+              : operation === 'DELETE'
+                ? deletion?.canDelete
+                  ? '确认删除'
+                  : deletion
+                    ? '重新检查引用'
+                    : '预览删除影响'
+                : actionNames[operation]}
           </button>
           <button type="button" className="button secondary" onClick={onClose}>
             取消
@@ -298,27 +368,13 @@ export function ImageOperationForm({
       {confirm && (
         <Confirm
           destructive
-          title={
-            operation === 'UNTAG'
-              ? '确认移除本地标签'
-              : operation === 'PUSH'
-                ? '确认推送镜像'
-                : '确认删除镜像'
-          }
+          title={operation === 'UNTAG' ? '确认移除本地标签' : '确认推送镜像'}
           description={
             operation === 'UNTAG'
               ? '从来源服务器移除 ' + summary.join('、') + '。镜像必须保留其他标签。'
-              : operation === 'PUSH'
-                ? '将 ' + summary.join('、') + ' 推送到所选仓库，已有远端标签可能被更新。'
-                : '从 ' +
-                  (servers.find((s) => s.id === sourceServerId)?.name ?? sourceServerId) +
-                  ' 删除 ' +
-                  summary.join('、') +
-                  '。'
+              : '将 ' + summary.join('、') + ' 推送到所选仓库，已有远端标签可能被更新。'
           }
-          label={
-            operation === 'UNTAG' ? '确认移除' : operation === 'PUSH' ? '确认推送' : '确认删除'
-          }
+          label={operation === 'UNTAG' ? '确认移除' : '确认推送'}
           busy={busy}
           error={error}
           onConfirm={() => void send()}

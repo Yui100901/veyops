@@ -20,7 +20,6 @@ import {
 import type { AuthRequest } from '../auth/auth.guard';
 import { Roles } from '../auth/auth.decorators';
 import { DockerFleet, type FleetInput } from './fleet.service';
-import { FleetProtection } from './protection';
 class Preview implements FleetInput {
   @IsIn(['SYNC', 'CLEAN', 'EXPORT']) kind!: FleetInput['kind'];
   @IsArray()
@@ -98,7 +97,7 @@ class FleetController {
 }
 @Module({
   imports: [ServiceLogsModule],
-  providers: [DockerFleet, FleetProtection, FleetEvidence],
+  providers: [DockerFleet, FleetEvidence],
   controllers: [FleetController, EvidenceController],
 })
 export class FleetModule {}
