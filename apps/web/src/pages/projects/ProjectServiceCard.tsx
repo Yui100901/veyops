@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import {JobSummary,type ExternalJob} from './ExternalJobs';
 import { Box, ScrollText } from 'lucide-react';
 import { formatTime } from '../../api';
 import { serviceMonitorLogPath } from '../service-monitor/service-monitor-route';
@@ -28,7 +29,7 @@ export function ProjectServiceCard({
   artifactError,
   catalog,
   flowError,
-  latest,
+  jobs,latest,
 }: {
   projectId: string;
   service: Service;
@@ -40,7 +41,7 @@ export function ProjectServiceCard({
   artifactError?: string;
   catalog?: ServiceFlowCatalog[];
   flowError?: string;
-  latest?: GraphRun;
+  jobs?:ExternalJob[];latest?: GraphRun;
 }) {
   const location = { ...graphBack, ...scope, resource: 'services' as const, serviceId: service.id };
   const logs = collectionLocations(service.logCollection).filter(loc => loc.logsEnabled);
@@ -87,6 +88,7 @@ export function ProjectServiceCard({
           )}
         </div>
       </div>
+      {jobs&&jobs.length>0&&<section><a className="text-link" href={'#'+projectResourcePath(projectId,{...location,panel:'external-jobs'})}>外部定时作业</a>{jobs.map(j=><JobSummary key={j.id} j={j}/>)}</section>}
       <footer className="project-service-card-footer">
         <span className="tag">{serviceTypeNames[service.serviceType] ?? service.serviceType}</span>
         <span>
