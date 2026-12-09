@@ -138,6 +138,20 @@ test('Compose preflight reports unsupported fields and dependency cycles before 
   assert.deepEqual(p.services[0].spec.Env, ['LITERAL=$HOME']);
 });
 
+test('Compose preserves anonymous volume declarations and identifies restricted graph fields', async () => {
+  const { assertGraphCompose } = await import('../modules/pipelines/graph-compose.js');
+  const template = 'services: { db: { image: "$VEYOPS_IMAGE", volumes: ["/state"] } }';
+  assert.doesNotThrow(() => assertGraphCompose(template));
+  const { services } = composePlan(template, 'demo', { VEYOPS_IMAGE: 'busybox' });
+  assert.deepEqual((services[0].spec.HostConfig as { Mounts: unknown[] }).Mounts, [
+    { Type: 'volume', Target: '/state', ReadOnly: false },
+  ]);
+  assert.throws(
+    () => assertGraphCompose('services: { db: { image: "$VEYOPS_IMAGE", privileged: true } }'),
+    /services.db.privileged/,
+  );
+});
+
 test(
   'live Engine builds an image, deploys dependencies and restores original containers and volume after an unhealthy update',
   { skip: !process.env.TEST_DOCKER_SOCKET || !process.env.TEST_DOCKER_IMAGE },
@@ -235,10 +249,15 @@ test(
     await apply(plan);
     assert.deepEqual(await ids(), original);
     const broken = composePlan(
-      text.replace(
-        'command: [sleep, "300"]',
-        'command: [sh, -c, "exit 23"]\n    healthcheck: {test: [CMD, "false"], interval: 1s, retries: 1}',
-      ),
+      text
+        .replace(
+          'echo persisted > /state/marker && sleep 300',
+          'test -s /state/marker && sleep 300',
+        )
+        .replace(
+          'command: [sleep, "300"]',
+          'command: [sh, -c, "exit 23"]\n    healthcheck: {test: [CMD, "false"], interval: 1s, retries: 1}',
+        ),
       project,
       { IMAGE: ref },
     );

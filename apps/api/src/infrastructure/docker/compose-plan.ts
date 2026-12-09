@@ -293,6 +293,8 @@ function compileService(
   host.Mounts = mounts.map((raw, i) => {
     const p = path + '.volumes.' + i;
     const parts = typeof raw === 'string' ? raw.split(':') : undefined;
+    if (parts?.length === 1 && parts[0].startsWith('/'))
+      return { Type: 'volume', Target: parts[0], ReadOnly: false };
     if (
       parts &&
       (parts.length < 2 || parts.length > 3 || (parts[2] && !['rw', 'ro'].includes(parts[2])))

@@ -26,11 +26,14 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 UsePAM yes
 StrictModes no
-AllowTcpForwarding no
+AllowTcpForwarding local
 AllowStreamLocalForwarding local
 ForceCommand internal-sftp
 Subsystem sftp internal-sftp
 EOF
 sudo install -d -m 0755 /run/sshd
-sudo /usr/sbin/sshd -f "$fixture/sshd.conf"
-node --test --test-name-pattern='live Engine builds' apps/api/dist/tests/docker-engine-delivery.test.js
+sudo /usr/sbin/sshd -E "$fixture/sshd.log" -f "$fixture/sshd.conf"
+if ! node --test --test-name-pattern='live Engine builds' apps/api/dist/tests/docker-engine-delivery.test.js; then
+  sudo awk '/denied|refused|connect failed|Permission denied|subsystem request/' "$fixture/sshd.log"
+  exit 1
+fi

@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | 镜像构建 | Docker Engine 经典构建器、单平台 Dockerfile、相对上下文、多阶段构建、Dockerfile 内的 ARG 默认值。普通工作区和 SFTP 工作区流式打包，支持有序的 .dockerignore 排除和重新纳入，以及 Dockerfile 专用 ignore 文件 | 平台暂未开放额外 build args、Buildx 多平台、远程缓存和会话 secret/SSH。检测到专用 frontend、mount 等语法时报告限制。daemon 必须支持所选 builder |
 | 镜像标识 | 本次构建的完成事件、标签 inspect、真实 ID、平台和 Registry digest。只有日志流正常完成且身份一致才算成功 | 中断、流内错误、缺失完成事件、标签漂移均使步骤失败 |
-| Compose 模型 | services、服务环境和标签、command、entrypoint、端口短格式、expose、healthcheck、restart、工作目录、用户、hostname、只读根目录、init、tty 和 stdin_open。支持变量替换、命名卷、tmpfs、网络别名、已有外部卷和网络 | 执行图入口继续采用更严格的现有模板规则。构建、特权、宿主机 bind、扩缩容及未实现的字段在变更容器前报告位置。每服务一个实例 |
+| Compose 模型 | services、服务环境和标签、command、entrypoint、端口短格式、expose、healthcheck、restart、工作目录、用户、hostname、只读根目录、init、tty 和 stdin_open。支持变量替换、命名卷、匿名卷、tmpfs、网络别名、已有外部卷和网络 | 执行图入口继续采用更严格的现有模板规则。构建、特权、宿主机 bind、扩缩容及未实现的字段在变更容器前报告位置。每服务一个实例，多网络创建要求 API 1.44 或以上 |
 | 部署顺序 | depends_on 支持启动、健康和成功结束。先检查 daemon、镜像和资源归属，准备候选容器，再逐服务切换并核验健康 | 同名的第三方容器、未登记的 Compose 项目、上次中断遗留的备份或待删除的服务需要人工核查。可通过现有容器监控只读盘点 |
 | 恢复 | 保留旧容器及启动状态，失败时逆序撤销候选容器并恢复旧名称、旧实例和挂载。重复发布同一组合可复用原实例 | 外部资源和数据卷独立于容器生命周期。恢复使用独立的原 daemon 连接。恢复不完整时任务标记为需处理，记录待核查的实例。数据库等业务数据由应用自行处理回退 |
 
@@ -27,4 +27,4 @@
 | docker-engine-delivery.test | 本地/SFTP 上下文、排除文件、流内错误和取消。真实 daemon 构建、多服务依赖、幂等发布、失败恢复和挂载文件内容 |
 | pipelines.test、pipeline-delivery.test、deployment-protection.test、flow-image-artifact.test | 内置流水线与图产物身份、镜像推送、批准与发布锁、离线发布、回滚及版本证据 |
 
-GitHub Actions 的 Docker Engine smoke 工作流覆盖管理员态、rootless 和受限 SSH 三种运行环境。受限 SSH 账户只开放 SFTP 与 Unix socket 转发，用于验证构建与发布的 Docker 专项操作。
+GitHub Actions 的 Docker Engine smoke 工作流覆盖管理员态、rootless 和受限 SSH 三种运行环境。受限 SSH 测试账户强制 internal-sftp 并启用本地转发，验证时通过 Unix socket 访问 daemon，构建和发布均无法调用远程命令。

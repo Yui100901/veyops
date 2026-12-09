@@ -143,6 +143,7 @@ export async function applyCompose(
   log: (message: string) => void,
 ) {
   const steps: Switch[] = [];
+  let operationStage: string | undefined;
   const token = randomUUID();
   const running = (c: Instance) => c.State.Status === 'running';
   const assertEngine = async (api: DockerResources) => {
@@ -170,6 +171,10 @@ export async function applyCompose(
           throw Error('发布项目含外部实例、待核查的恢复副本或已移除的服务：' + c.Name);
       }
       for (const [i, service] of plan.services.entries()) {
+        const endpoints = (service.spec.NetworkingConfig as { EndpointsConfig: object })
+          .EndpointsConfig;
+        if (engine.apiMinorVersion < 44 && Object.keys(endpoints).length > 1)
+          throw Error('services.' + service.name + '.networks 多网络需要 Engine API 1.44 或以上');
         const name = plan.project + '-' + service.name + '-1';
         const old = await api.byName<Instance>(name);
         if (
@@ -190,6 +195,7 @@ export async function applyCompose(
       await ensureResources(engine, plan);
       for (const step of steps) {
         const { service, old } = step;
+        operationStage = service.name + ' 准备候选容器';
         const signature = createHash('sha256')
           .update(JSON.stringify([service.image, service.spec, pins[service.image]]))
           .digest('hex');
@@ -198,7 +204,18 @@ export async function applyCompose(
           step.reused = true;
           continue;
         }
-        const host = service.spec.HostConfig as { Mounts: { Target: string }[] };
+        const host = service.spec.HostConfig as {
+          Mounts: { Target: string; Type: string; Source?: string }[];
+        };
+        const mounts = host.Mounts.map((mount) => {
+          if (mount.Type !== 'volume' || mount.Source) return mount;
+          const retained = old?.Mounts?.find(
+            (m) => m.Type === 'volume' && m.Name && m.Destination === mount.Target,
+          );
+          return retained
+            ? { ...mount, Source: retained.Name, VolumeOptions: { NoCopy: true } }
+            : mount;
+        });
         const preserve = (old?.Mounts ?? [])
           .filter(
             (m) =>
@@ -219,7 +236,7 @@ export async function applyCompose(
         step.id = await api.create(step.next, {
           ...service.spec,
           Image: service.image,
-          HostConfig: { ...host, Mounts: [...host.Mounts, ...preserve] },
+          HostConfig: { ...host, Mounts: [...mounts, ...preserve] },
           Labels: {
             ...(service.spec.Labels as Record<string, string>),
             [operation]: token,
@@ -232,6 +249,7 @@ export async function applyCompose(
       const byService = new Map(steps.map((step) => [step.service.name, step]));
       for (const step of steps) {
         const { old, service, id } = step;
+        operationStage = service.name + ' 切换及健康核验';
         for (const [dep, condition] of Object.entries(service.depends))
           await waitState(api, byService.get(dep)!.id!, condition, engine.signal);
         if (step.reused) {
@@ -261,6 +279,7 @@ export async function applyCompose(
       }
     });
   } catch (error) {
+    if (operationStage) log(operationStage + ' 失败\n');
     const failures: string[] = [];
     if (!steps.some((s) => s.changed || s.touched)) throw error;
     try {
@@ -284,13 +303,31 @@ export async function applyCompose(
               const old = await api.container<Instance>(step.old.Id);
               if (old.Name === '/' + step.backup) await api.rename(old.Id, step.name);
               else if (old.Name !== '/' + step.name) throw Error('旧实例名称变化');
+            }
+          } catch {
+            failures.push(step.name);
+          }
+        }
+        // Reclaim names in reverse order, then bring dependencies back before their consumers.
+        for (const step of steps) {
+          if (failures.includes(step.name) || !(step.changed || step.touched)) continue;
+          try {
+            if (step.touched && step.old) {
+              const old = await api.container<Instance>(step.old.Id);
+              if (old.Name !== '/' + step.name) throw Error('旧实例名称变化');
               if (running(step.old) && !running(old)) await api.control(old.Id, 'START');
               if (!running(step.old) && running(old)) await api.control(old.Id, 'STOP');
+              if (step.old.State.Health?.Status === 'healthy' && running(step.old))
+                await waitState(api, old.Id, 'service_healthy', engine.signal);
               const restored = await api.container<Instance>(old.Id);
-              if (restored.Name !== '/' + step.name || running(restored) !== running(step.old))
+              if (
+                restored.Name !== '/' + step.name ||
+                restored.Image !== step.old.Image ||
+                running(restored) !== running(step.old)
+              )
                 throw Error('旧实例恢复核验失败');
             }
-            if (step.changed || step.touched) log(step.service.name + ' 已撤销本次切换\n');
+            log(step.service.name + ' 已撤销本次切换\n');
           } catch {
             failures.push(step.name);
           }
@@ -305,18 +342,26 @@ export async function applyCompose(
       });
     throw error;
   }
-  await connect(async (engine) => {
-    const api = new DockerResources(engine);
-    await assertEngine(api);
-    for (const step of steps)
-      if (step.old && !step.reused) {
+  const retained = steps.filter((step) => step.old && !step.reused);
+  if (!retained.length) return;
+  const pending: string[] = [];
+  try {
+    await connect(async (engine) => {
+      const api = new DockerResources(engine);
+      await assertEngine(api);
+      for (const step of retained) {
         try {
-          const old = await api.container(step.old.Id);
-          if (old.Name !== '/' + step.backup) throw Error();
+          const old = await api.container(step.old!.Id);
+          if (old.Name !== '/' + step.backup) throw Error('旧实例名称变化');
           await api.removeStopped(old.Id);
         } catch {
-          log(step.service.name + ' 已切换，旧实例待核查：' + step.old.Id + '\n');
+          pending.push(step.name);
         }
       }
-  }, true);
+    }, true);
+  } catch {
+    pending.push('无法连接原引擎');
+  }
+  if (pending.length)
+    throw new ComposeRecoveryError('发布已切换，旧实例清理待核查：' + pending.join('、'));
 }

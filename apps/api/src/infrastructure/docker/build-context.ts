@@ -96,13 +96,16 @@ export async function buildContext(
     }
     if (!info.isFile() || (await fs.real(path)) !== path)
       throw Error('Docker 构建控制文件须为工作区中的普通文件');
-    return (await readBytes(fs.open(path), 2 * 1024 * 1024)).toString('utf8');
+    return await readBytes(fs.open(path), 2 * 1024 * 1024);
   }
   const dockerfile = (await control(file))!;
   const specific = file + '.dockerignore';
   const specificRules = await control(specific, true);
   const ignoreName = specificRules === undefined ? '.dockerignore' : specific;
-  const patterns = rules(specificRules ?? (await control('.dockerignore', true)) ?? '');
+  const ignore = specificRules ?? (await control('.dockerignore', true));
+  const controls = new Map<string, Buffer>([[file, dockerfile]]);
+  if (ignore) controls.set(ignoreName, ignore);
+  const patterns = rules(ignore?.toString('utf8') ?? '');
   const output = pack();
   const produce = async (directory: string) => {
     signal.throwIfAborted();
@@ -123,7 +126,11 @@ export async function buildContext(
       const directoryEntry = stat.isDirectory();
       if (include || name === file || name === ignoreName) {
         const hdr = { name, mode: stat.mode & 0o7777, size: stat.size };
-        if (stat.isFile()) {
+        const checkedControl = controls.get(name);
+        if (checkedControl) {
+          if (!stat.isFile()) throw Error('构建控制文件在读取期间发生变化');
+          output.entry({ ...hdr, size: checkedControl.length }, checkedControl);
+        } else if (stat.isFile()) {
           if ((await fs.real(path)) !== path) throw Error('构建文件在读取期间发生变化');
           await pipeline(fs.open(path), output.entry(hdr), { signal });
         } else if (directoryEntry || stat.isSymbolicLink()) {
@@ -152,5 +159,5 @@ export async function buildContext(
     );
     return output;
   };
-  return { dockerfile, start };
+  return { dockerfile: dockerfile.toString('utf8'), start };
 }
