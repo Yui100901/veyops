@@ -1,6 +1,15 @@
 import type { SshTarget } from '../../infrastructure/ssh/ssh.service';
 import type { ImageImportPreview } from './offline-image-archive';
-export const operations = ['PULL', 'DELETE', 'MIGRATE', 'EXPORT'] as const;
+export const operations = [
+  'PULL',
+  'DELETE',
+  'MIGRATE',
+  'EXPORT',
+  'TAG',
+  'UNTAG',
+  'PUSH',
+  'CREATE_CONTAINER',
+] as const;
 export type ImageOperation = (typeof operations)[number];
 export type ExportDestination = 'DOWNLOAD' | 'SERVER_DIRECTORY';
 
@@ -8,6 +17,8 @@ export interface ImageOperationSnapshot {
   operation: ImageOperation | 'IMPORT';
   reference: string;
   imageId?: string;
+  newReference?: string;
+  container?: ReturnType<typeof import('./container-create').createSpec>;
   archive?: Pick<ImageImportPreview, 'checksum' | 'sizeBytes' | 'images'>;
   source?: SshTarget;
   destinationServerIds?: string[];
@@ -16,6 +27,10 @@ export interface ImageOperationSnapshot {
   registry?: { id: string; registryUrl: string; credentialId: string | null };
 }
 export const imageOperationLabels: Record<ImageOperationSnapshot['operation'], string> = {
+  CREATE_CONTAINER: '创建容器',
+  UNTAG: '移除本地标签',
+  TAG: '添加本地标签',
+  PUSH: '推送仓库标签',
   IMPORT: '导入镜像',
   PULL: '拉取镜像',
   DELETE: '删除镜像',
@@ -49,6 +64,8 @@ export function imageOperationSummary(taskId: string, image: ImageOperationSnaps
     operation: image.operation,
     reference: image.reference,
     imageId: image.imageId,
+    ...(image.container && { containerName: image.container.name }),
+    ...(image.newReference && { newReference: image.newReference }),
     ...(image.archive && { archive: image.archive }),
     sourceServerName: image.source?.name,
     sourceServerId: image.source?.id,

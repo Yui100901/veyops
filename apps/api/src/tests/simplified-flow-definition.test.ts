@@ -435,3 +435,13 @@ test('V2 command flows can have independent steps in parallel paths', () => {
   canvas.edges.at(-1)!.to = 'deploy';
   assert.deepEqual(canvasIssues(canvas), []);
 });
+
+test('user-authored Docker commands survive graph compilation verbatim', () => {
+  const canvas = deployment();
+  const source = 'docker compose -f "$PWD/compose.yaml" config\ndocker image ls --no-trunc';
+  canvas.nodes[3]!.shell!.command = source;
+  assert.equal(
+    compileCanvas(canvas, true).flows[0]!.nodes.find((n) => n.id === 'deploy')?.shell?.command,
+    source,
+  );
+});

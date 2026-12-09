@@ -19,6 +19,8 @@ const kinds: Record<string, string> = {
   START: '启动实例',
   STOP: '停止实例',
   RESTART: '重启实例',
+  RENAME: '重命名容器',
+  REMOVE: '删除已停止容器',
   DEPLOY: '部署',
   ROLLBACK: '回滚',
   COMMAND: '命令执行',

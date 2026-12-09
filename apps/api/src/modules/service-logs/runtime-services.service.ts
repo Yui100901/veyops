@@ -1,3 +1,4 @@
+import { readContainerConfig, exportConfigs, type ContainerConfig } from './container-config';
 import {
   containerPath,
   dockerLogs,
@@ -113,6 +114,40 @@ export class RuntimeServices {
       throw new BadGatewayException('服务器返回的服务清单格式无效');
     }
   }
+  async containerConfigs(serverId: string, input: string) {
+    const ids = typeof input === 'string' ? input.split(',') : [];
+    if (
+      !ids.length ||
+      ids.length > 16 ||
+      new Set(ids).size !== ids.length ||
+      ids.some((id) => !/^[a-f0-9]{64}$/.test(id))
+    )
+      throw new BadRequestException('请选择 1 至 16 个不同的容器实例');
+    const target = await this.servers.get(serverId);
+    return this.ssh.withDocker(target, { timeout: 30 }, async (engine) => {
+      const configs: { id: string; config: ContainerConfig }[] = [];
+      const errors: { id: string; message: string }[] = [];
+      for (const id of ids) {
+        try {
+          configs.push({ id, config: await readContainerConfig(engine, id) });
+        } catch (err) {
+          errors.push({
+            id,
+            message:
+              err instanceof EngineError && err.status === 404
+                ? '容器或镜像已删除'
+                : '无法读取配置，请刷新实例清单',
+          });
+        }
+      }
+      return {
+        configs,
+        errors,
+        ...exportConfigs(configs.map((r) => r.config)),
+        observedAt: Date.now(),
+      };
+    });
+  }
   async associations(serverId: string, items: RuntimeIdentity[]) {
     if (!items.length) return [];
     const db = this.store.db;
@@ -208,7 +243,7 @@ export class RuntimeServices {
     });
     const links = await this.associations(serverId, items);
     return {
-      items: items.map(({ id, name, type, image, status, active, detail }, i) => ({
+      items: items.map(({ id, name, type, image, status, active, detail, composeProject }, i) => ({
         id,
         name,
         type,
@@ -217,6 +252,7 @@ export class RuntimeServices {
         active,
         detail,
         associations: links[i]!,
+        ...(composeProject && { composeProject }),
       })),
       errors,
       observedAt: Date.now(),
@@ -394,9 +430,17 @@ export class RuntimeServices {
     action: RuntimeAction,
     userId: string,
     requestId: string,
+    newName?: string,
   ) {
     validateRuntimeId(type, id);
-    if (!['START', 'STOP', 'RESTART'].includes(action))
+    const editing = action === 'RENAME' || action === 'REMOVE';
+    if (
+      action === 'RENAME'
+        ? typeof newName !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(newName)
+        : newName !== undefined
+    )
+      throw new BadRequestException('重命名需要有效的新名称');
+    if (editing ? type !== 'DOCKER' : !['START', 'STOP', 'RESTART'].includes(action))
       throw new BadRequestException('服务操作无效');
     const command = type === 'SYSTEMD' ? serviceActionCommand(type, id, action) : '';
     const db = this.store.db;
@@ -414,7 +458,8 @@ export class RuntimeServices {
         row.server_id !== serverId ||
         row.type !== type ||
         row.instance_id !== id ||
-        row.action !== action
+        row.action !== action ||
+        (action === 'RENAME' && row.name !== newName)
       )
         throw new ConflictException('该请求标识已用于另一项操作');
       const current = await this.operation(serverId, requestId);
@@ -424,8 +469,19 @@ export class RuntimeServices {
     if (saved) return saved;
     const target = await this.servers.get(serverId);
     const item = await this.find(target, type, id);
+    if (editing && item.composeProject)
+      throw new ConflictException(
+        '该容器由 Compose 项目 ' + item.composeProject + ' 管理，请在项目发布中修改',
+      );
     const [associations] = await this.associations(serverId, [item]);
-    const detail = { operationId: requestId, type, instance: id, name: item.name, action };
+    const detail = {
+      operationId: requestId,
+      type,
+      instance: id,
+      name: item.name,
+      action,
+      ...(newName && { newName }),
+    };
     await this.expireOperations(serverId);
     const acquired = await db.transaction().execute(async (tx) => {
       const claim = await tx
@@ -435,7 +491,7 @@ export class RuntimeServices {
           actor_id: userId,
           server_id: serverId,
           instance_id: id,
-          name: item.name,
+          name: newName ?? item.name,
           type,
           action,
           status: 'PROCESSING',
@@ -473,8 +529,20 @@ export class RuntimeServices {
     try {
       if (type === 'DOCKER') {
         await this.ssh.withDocker(target, { timeout: 90 }, async (e) => {
-          const res = await e.stream(containerPath(id) + '/' + action.toLowerCase(), 'POST');
-          await readBytes(res);
+          const path = containerPath(id);
+          if (editing) {
+            const c = await e.json<ContainerInspect>(path + '/json');
+            if (c.Id !== id || c.Config.Labels?.['com.docker.compose.project'])
+              throw new ConflictException('实例身份或项目归属已变化');
+            if (action === 'REMOVE' && !['created', 'exited', 'dead'].includes(c.State.Status))
+              throw new ConflictException('请先停止容器');
+            if (action === 'REMOVE')
+              await readBytes(await e.stream(path + '?force=0&v=0', 'DELETE'));
+            else
+              await readBytes(
+                await e.stream(path + '/rename?' + new URLSearchParams({ name: newName! }), 'POST'),
+              );
+          } else await readBytes(await e.stream(path + '/' + action.toLowerCase(), 'POST'));
         });
         status = 'SUCCEEDED';
       } else {
@@ -486,6 +554,7 @@ export class RuntimeServices {
           status = result.exitCode === 0 ? 'SUCCEEDED' : 'FAILED';
       }
     } catch (error) {
+      if (error instanceof ConflictException) status = 'FAILED';
       if (error instanceof EngineError && error.status >= 400 && error.status < 500)
         status = 'FAILED';
       if (error instanceof EngineError && error.status === 304 && action !== 'RESTART')

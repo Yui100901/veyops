@@ -15,6 +15,12 @@ class ImageInventoryController {
   @Get('servers/:id') list(@Param('id') id: string) {
     return this.inventory.refresh(id);
   }
+  @Get('servers/:id/images/:imageId') detail(
+    @Param('id') id: string,
+    @Param('imageId') imageId: string,
+  ) {
+    return this.inventory.detail(id, imageId);
+  }
   @Get('registries/:id') repositories(@Param('id') id: string, @Query('after') cursor?: string) {
     return this.registries.imagePage(id, undefined, cursor);
   }

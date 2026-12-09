@@ -30,13 +30,20 @@ class RuntimeLogQuery extends RuntimeInstance {
 }
 class RuntimeOperation extends RuntimeInstance {
   @IsUUID() requestId!: string;
-  @IsIn(['START', 'STOP', 'RESTART']) action!: RuntimeAction;
+  @IsOptional() @Matches(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/) newName?: string;
+  @IsIn(['START', 'STOP', 'RESTART', 'RENAME', 'REMOVE']) action!: RuntimeAction;
 }
 @Controller('servers/:serverId/runtime-services')
 export class RuntimeServicesController {
   constructor(private readonly services: RuntimeServices) {}
   @Get() list(@Param('serverId', ParseUUIDPipe) serverId: string, @Query() query: RuntimeFilter) {
     return this.services.list(serverId, query.type);
+  }
+  @Get('container-config') config(
+    @Param('serverId', ParseUUIDPipe) serverId: string,
+    @Query('ids') ids: string,
+  ) {
+    return this.services.containerConfigs(serverId, ids);
   }
   @Get('logs') logs(
     @Param('serverId', ParseUUIDPipe) serverId: string,
@@ -66,6 +73,7 @@ export class RuntimeServicesController {
       input.action,
       req.user.id,
       input.requestId,
+      input.newName,
     );
   }
   @Get('actions')

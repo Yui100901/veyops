@@ -116,6 +116,38 @@ export function ServerImages({
           >
             导出所选
           </button>
+          <button
+            type="button"
+            className="button secondary small"
+            disabled={!live || sourceImages.length !== 1}
+            onClick={() => setAction('TAG')}
+          >
+            添加标签
+          </button>
+          <button
+            type="button"
+            className="button secondary small"
+            disabled={!live || sourceImages.length !== 1}
+            onClick={() => setAction('UNTAG')}
+          >
+            移除标签
+          </button>
+          <button
+            type="button"
+            className="button secondary small"
+            disabled={!live || !sourceImages.length}
+            onClick={() => setAction('PUSH')}
+          >
+            推送到仓库
+          </button>
+          <button
+            type="button"
+            className="button secondary small"
+            disabled={!live || sourceImages.length !== 1}
+            onClick={() => setAction('CREATE_CONTAINER')}
+          >
+            创建容器
+          </button>
           <DeleteIconButton
             label="删除所选镜像"
             disabled={!live || !sourceImages.length}
@@ -196,6 +228,7 @@ export function ServerImages({
               {images.map((image) => (
                 <ServerImageRow
                   key={image.imageId}
+                  serverId={serverId}
                   image={image}
                   located={locating}
                   canOperate={canOperate}

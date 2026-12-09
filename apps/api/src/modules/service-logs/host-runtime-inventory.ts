@@ -3,7 +3,7 @@ import { shellQuote } from '../pipelines/pipeline.validation';
 import { parseMonitorSelector, type MonitorSelector } from './monitor-selector';
 import type { ServiceLogType } from './service-log-config';
 
-export type RuntimeAction = 'START' | 'STOP' | 'RESTART';
+export type RuntimeAction = 'START' | 'STOP' | 'RESTART' | 'RENAME' | 'REMOVE';
 export interface HostRuntime {
   id: string;
   name: string;

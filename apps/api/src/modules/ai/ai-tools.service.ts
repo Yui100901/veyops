@@ -403,6 +403,8 @@ export class AiToolsService {
       const input = plainToInstance(ImageOperationDto, data);
       if ((await validate(input, { whitelist: true, forbidNonWhitelisted: true })).length)
         throw new BadRequestException('镜像管理参数无效');
+      if (!['PULL', 'DELETE', 'MIGRATE', 'EXPORT'].includes(input.operation))
+        throw new BadRequestException('此操作需在镜像页确认');
       const items = operationSelections(input);
       if (items.length !== 1) throw new BadRequestException('每个镜像单独提交提案');
       const item = items[0]!;
@@ -680,16 +682,14 @@ export class AiToolsService {
         );
         return {
           ...inventory,
-          items: hits
-            .slice(offset, offset + 25)
-            .map((i) => ({
-              ...i,
-              artifacts: i.artifacts.filter(
-                (a) =>
-                  (!projectId || a.projectId === projectId) &&
-                  this.policy.allowedProject(a.projectId, snapshot),
-              ),
-            })),
+          items: hits.slice(offset, offset + 25).map((i) => ({
+            ...i,
+            artifacts: i.artifacts.filter(
+              (a) =>
+                (!projectId || a.projectId === projectId) &&
+                this.policy.allowedProject(a.projectId, snapshot),
+            ),
+          })),
           total: hits.length,
           next: offset + 25 < hits.length ? offset + 25 : undefined,
         };

@@ -297,7 +297,16 @@ export interface DeliveryStepNode {
 export interface Task {
   batchId?: string | null;
   imageOperation?: {
-    operation: 'PULL' | 'DELETE' | 'MIGRATE' | 'EXPORT' | 'IMPORT';
+    operation:
+      | 'PULL'
+      | 'DELETE'
+      | 'MIGRATE'
+      | 'EXPORT'
+      | 'IMPORT'
+      | 'TAG'
+      | 'UNTAG'
+      | 'PUSH'
+      | 'CREATE_CONTAINER';
     archive?: import('./pages/images/image-types').ImageArchive;
     reference: string;
     imageId?: string;

@@ -1,3 +1,4 @@
+import { createContainer, createSpec } from './container-create';
 import { withImageLock } from './locked-engine';
 import {
   inspectImage,
@@ -8,6 +9,7 @@ import {
   supportsPlatform,
   inspectedPlatform,
   tagImage,
+  pushImage,
 } from '../../infrastructure/docker/images';
 import {
   BadRequestException,
@@ -114,6 +116,10 @@ export class ImageOperationsService implements OnModuleInit {
           operation: dto.operation,
           reference: item.reference,
           imageId: item.imageId,
+          ...(dto.newReference && { newReference: dto.newReference }),
+          ...(dto.container && {
+            container: createSpec(dto.container, item.serverId!, item.imageId!),
+          }),
           source,
           destination: dto.destination,
           directory: dto.directory,
@@ -159,6 +165,8 @@ export class ImageOperationsService implements OnModuleInit {
           {
             reference: item.reference,
             sourceServerId: item.serverId,
+            ...(dto.newReference && { newReference: dto.newReference }),
+            ...(registry && { registryId: registry.id }),
             targetServerIds: destinations.map((t) => t.id),
           },
           tx,
@@ -349,6 +357,68 @@ export class ImageOperationsService implements OnModuleInit {
             if (!(await verify())) throw new ConflictException('导入后未找到预期镜像或标签');
           }
         });
+      });
+    }
+    if (operation === 'CREATE_CONTAINER')
+      return withImageLock(this.ssh, target, signal, (engine) =>
+        createContainer(engine, image.container!, target.id, imageId!, reference, taskId, log),
+      );
+    if (operation === 'TAG' || operation === 'PUSH' || operation === 'UNTAG') {
+      return withImageLock(this.ssh, target, signal, async (engine) => {
+        const src = await inspectImage(engine, reference);
+        if (!src || src.Id !== imageId)
+          throw new ConflictException('所选镜像或标签已变化，请刷新清单');
+        if (operation === 'UNTAG') {
+          const canonical = imageReference(reference).canonical;
+          const tags = (src.RepoTags ?? [])
+            .filter((t) => t !== '<none>:<none>')
+            .map((t) => imageReference(t).canonical);
+          if (!tags.includes(canonical) || !tags.some((t) => t !== canonical))
+            throw new ConflictException('这是镜像最后一个本地标签。请使用删除镜像核对影响');
+          await this.inventory.assertTagWritable(target.id, reference);
+          await removeImage(engine, reference);
+          if (
+            (await inspectImage(engine, reference)) ||
+            (await inspectImage(engine, src.Id))?.Id !== src.Id
+          )
+            throw new ConflictException('移除标签后镜像状态已变化，请刷新清单');
+          log('已移除本地标签 ' + reference + '，保留镜像 ' + src.Id + '\n');
+          return;
+        }
+        if (operation === 'TAG') {
+          const name = image.newReference!;
+          const prior = await inspectImage(engine, name);
+          if (prior && prior.Id !== imageId)
+            throw new ConflictException('目的标签已经指向其他镜像');
+          if (!prior) {
+            await this.inventory.assertTagWritable(target.id, name);
+            await tagImage(engine, src.Id, name);
+          }
+          if ((await inspectImage(engine, name))?.Id !== src.Id)
+            throw new ConflictException('新标签身份核验失败');
+          log('已核对本地标签 ' + name + ' → ' + src.Id + '\n');
+          return;
+        }
+        const parsed = imageReference(reference);
+        const current = registry && (await this.registries.get(registry.id));
+        if (
+          !current ||
+          !registry ||
+          current.registryUrl !== registry.registryUrl ||
+          current.credentialId !== registry.credentialId ||
+          dockerRegistryHost(current.registryUrl) !== parsed.host
+        )
+          throw new ConflictException('Registry 配置已变化，请重新确认');
+        const repository = parsed.canonical.slice(0, parsed.canonical.lastIndexOf(':'));
+        const digest = await pushImage(
+          engine,
+          repository,
+          parsed.tag!,
+          await this.physical.registryAuth(current),
+        );
+        if ((await inspectImage(engine, reference))?.Id !== src.Id)
+          throw new ConflictException('推送期间本地标签已变化，请核对仓库摘要 ' + digest);
+        log('已推送 ' + repository + '@' + digest + '\n');
       });
     }
     if (operation === 'DELETE') {
