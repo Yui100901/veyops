@@ -1,3 +1,4 @@
+import { ImpactButton, ImpactReport, type Impact } from './MaintenanceImpact';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { Plus } from 'lucide-react';
@@ -16,6 +17,7 @@ import { serviceMonitorPath } from '../service-monitor/service-monitor-route';
 type Target = { id: string; name: string };
 type Scope = 'SERVER' | 'GROUP';
 type Preview = {
+  impact?: Impact;
   scopeType: Scope;
   scopeId: string;
   scopeName: string;
@@ -117,7 +119,15 @@ function WindowEditor({
           scopeType: scope,
           scopeId,
         });
-        setPreview({ ...coverage, startsAt, endsAt });
+        const impact =
+          coverage.servers.length && coverage.servers.length <= 250
+            ? await post<Impact>(windowsPath + '/impact', {
+                serverIds: coverage.servers.map((s) => s.id),
+                startsAt,
+                endsAt,
+              })
+            : undefined;
+        setPreview({ ...coverage, impact, startsAt, endsAt });
       }
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 409) setPreview(undefined);
@@ -196,6 +206,12 @@ function WindowEditor({
           </Field>
           {preview && (
             <div className="maintenance-preview" role="region" aria-label="覆盖预览">
+              {preview.impact && <ImpactReport value={preview.impact} />}
+              {preview.servers.length > 250 && (
+                <p className="field-note">
+                  本组超过 250 台。可从「维护前影响预览」分批查看业务影响。
+                </p>
+              )}
               <strong>
                 将覆盖 {preview.servers.length} 台服务器、当前 {preview.locations.length} 个监控位置
               </strong>
@@ -303,6 +319,7 @@ export function MaintenanceWindows({
       title="维护窗口"
       action={
         <div className="row-actions">
+          <ImpactButton servers={servers} groups={groups} />
           <RefreshButton onClick={windows.reload} />
           <button type="button" className="button primary" onClick={() => setCreating(true)}>
             <Plus size={16} />

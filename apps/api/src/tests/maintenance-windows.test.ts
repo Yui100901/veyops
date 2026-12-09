@@ -100,6 +100,219 @@ async function checkWindows(url?: string) {
         error: null,
       })
       .execute();
+    const peer = randomUUID();
+    const stored = await db
+      .selectFrom('service_log_sources')
+      .selectAll()
+      .where('id', '=', location)
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto('service_log_sources')
+      .values({ ...stored, id: peer, server_id: two, monitor_enabled: 0 })
+      .execute();
+    await db
+      .insertInto('service_monitor_observations')
+      .values(
+        [location, peer].map((id, i) => ({
+          location_id: id,
+          status: 'RUNNING',
+          checked_at: now - (i ? 120000 : 0),
+          message: '',
+          instances_json: '[]',
+          config_key: '',
+          next_at: now,
+          lease: null,
+          lease_until: 0,
+        })),
+      )
+      .execute();
+    const user = (
+      await db
+        .selectFrom('users')
+        .select('id')
+        .where('username', '=', 'root')
+        .executeTakeFirstOrThrow()
+    ).id;
+    const task = randomUUID();
+    await db
+      .insertInto('tasks')
+      .values({
+        id: task,
+        task_type: 'COMMAND',
+        status: 'PENDING',
+        name: 'wait',
+        payload_json: '{}',
+        created_by: user,
+        ...time,
+      })
+      .execute();
+    await db
+      .insertInto('task_targets')
+      .values({
+        id: randomUUID(),
+        task_id: task,
+        server_id: one,
+        host_snapshot: 'host',
+        server_name_snapshot: 'first',
+      })
+      .execute();
+    const project = randomUUID(),
+      service = randomUUID();
+    await db
+      .insertInto('projects')
+      .values({ id: project, name: 'orders', slug: 'orders', created_by: user, ...time })
+      .execute();
+    await db
+      .insertInto('services')
+      .values({ id: service, project_id: project, name: 'db', slug: 'db', ...time })
+      .execute();
+    const endpoint = (id: string) => ({ target: { id } });
+    await db
+      .insertInto('service_protection_configs')
+      .values({
+        service_id: service,
+        project_id: project,
+        owner_id: user,
+        config_json: JSON.stringify({
+          source: endpoint(two),
+          storage: endpoint(one),
+          validation: null,
+          cron: '* * * * *',
+          timeZone: 'UTC',
+        }),
+        revision: 1,
+        next_at: now + 10000,
+        cleanup_at: now,
+        updated_at: now,
+      })
+      .execute();
+    await db
+      .insertInto('operation_schedules')
+      .values(
+        ['ENABLED', 'DISABLED'].map((status) => ({
+          id: randomUUID(),
+          name: 'schedule-' + status,
+          owner_id: user,
+          kind: 'COMMAND_TEMPLATE',
+          source_id: randomUUID(),
+          source_version: 1,
+          config_json: JSON.stringify({
+            anchorAt: now - 120000,
+            timing: { type: 'CRON', cron: '* * * * *', timeZone: 'UTC' },
+          }),
+          approved_targets_json: JSON.stringify({ ids: [one] }),
+          status,
+          next_run_at: now - 60000,
+          ...time,
+        })),
+      )
+      .execute();
+    const graphId = randomUUID();
+    const definition = JSON.stringify({
+      flows: [
+        {
+          id: 'deploy',
+          name: '部署',
+          edges: [
+            { from: 'deploy', to: 'check' },
+            { from: 'check', to: 'end' },
+          ],
+          nodes: [
+            { id: 'deploy', name: '部署', type: 'START' },
+            { id: 'check', name: '检查', type: 'CHECK', shell: { serverId: one } },
+            { id: 'end', name: '结束', type: 'END' },
+          ],
+        },
+      ],
+    });
+    await db
+      .insertInto('execution_graphs')
+      .values({
+        id: graphId,
+        project_id: project,
+        revision: 1,
+        published_version: 1,
+        draft_json: definition,
+        ...time,
+      })
+      .execute();
+    await db
+      .insertInto('execution_graph_versions')
+      .values({
+        id: randomUUID(),
+        graph_id: graphId,
+        version: 1,
+        source_revision: 1,
+        definition_json: definition,
+        created_by: user,
+        created_at: now,
+      })
+      .execute();
+    await db
+      .insertInto('execution_graph_triggers')
+      .values(
+        ['CRON', 'WEBHOOK'].map((kind) => ({
+          id: randomUUID(),
+          name: kind,
+          kind,
+          project_id: project,
+          flow_id: 'deploy',
+          version: 1,
+          enabled: 1,
+          next_at: kind === 'CRON' ? now + 30000 : null,
+          created_by: user,
+          config_json: JSON.stringify(
+            kind === 'CRON' ? { cron: '* * * * *', timeZone: 'UTC' } : {},
+          ),
+          ...time,
+        })),
+      )
+      .execute();
+    const scope = { serverIds: [one], startsAt: now, endsAt: now + 3600000 };
+    await viewer
+      .post(base + '/impact')
+      .send(scope)
+      .expect(403);
+    await operator
+      .post(base + '/impact')
+      .send({ ...scope, serverIds: [randomUUID()] })
+      .expect(400);
+    const impact = (
+      await operator
+        .post(base + '/impact')
+        .send(scope)
+        .expect(201)
+    ).body.data;
+    const rules = impact.evidence.filter((r: { source: string }) => r.source === '执行流触发器');
+    assert.equal(rules.length, 2);
+    assert.equal(rules.find((r: { name: string }) => r.name.endsWith('CRON')).at, now + 30000);
+    assert.equal(rules.find((r: { name: string }) => r.name.endsWith('WEBHOOK')).at, undefined);
+    const scheduledJobs = impact.evidence.filter(
+      (r: { source: string }) => r.source === '定时作业',
+    );
+    assert.deepEqual(
+      scheduledJobs.map((r: { name: string }) => r.name),
+      ['schedule-ENABLED'],
+    );
+    assert.ok(scheduledJobs[0].at >= scope.startsAt && scheduledJobs[0].at < scope.endsAt);
+    assert.equal(impact.services[0].positions.length, 2);
+    assert.deepEqual(
+      impact.services[0].positions
+        .map((r: { affected: boolean; health: string }) => [r.affected, r.health])
+        .sort(),
+      [
+        [false, '未知'],
+        [true, '健康'],
+      ],
+    );
+    assert.ok(impact.evidence.some((r: { href: string }) => r.href === '#/tasks/' + task));
+    assert.ok(
+      impact.evidence.some(
+        (r: { detail: string; at: number }) =>
+          r.detail.includes('备份存储机') && r.at === now + 10000,
+      ),
+    );
+    assert.equal((await db.selectFrom('maintenance_windows').select('id').execute()).length, 0);
     const target = { scopeType: 'GROUP', scopeId: group };
     const fields = { reason: 'scheduled upgrade', startsAt: now - 5000, endsAt: now + 3600000 };
     await request(app.getHttpServer()).get(base).expect(401);

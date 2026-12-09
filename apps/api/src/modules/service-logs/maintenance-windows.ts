@@ -12,7 +12,21 @@ import {
   Post,
   Req,
 } from '@nestjs/common';
-import { IsIn, IsInt, IsString, IsUUID, Length, Matches, Max, Min } from 'class-validator';
+import { maintenanceImpact } from './maintenance-impact';
+import {
+  IsArray,
+  ArrayMinSize,
+  ArrayMaxSize,
+  ArrayUnique,
+  IsIn,
+  IsInt,
+  IsString,
+  IsUUID,
+  Length,
+  Matches,
+  Max,
+  Min,
+} from 'class-validator';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Kysely } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
@@ -26,6 +40,16 @@ import { monitorLocations } from './monitor-activity';
 class WindowScope {
   @IsIn(['SERVER', 'GROUP']) scopeType!: 'SERVER' | 'GROUP';
   @IsUUID() scopeId!: string;
+}
+class ImpactScope {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(250)
+  @ArrayUnique()
+  @IsUUID('all', { each: true })
+  serverIds!: string[];
+  @IsInt() @Min(0) @Max(8640000000000000) startsAt!: number;
+  @IsInt() @Min(0) @Max(8640000000000000) endsAt!: number;
 }
 class CreateWindow extends WindowScope {
   @IsInt() @Min(0) @Max(8_640_000_000_000_000) startsAt!: number;
@@ -129,6 +153,9 @@ export class MaintenanceWindows {
     private readonly database: DatabaseService,
     private readonly audit: AuditService,
   ) {}
+  impact(input: ImpactScope) {
+    return maintenanceImpact(this.database.db, input.serverIds, input);
+  }
   preview(input: WindowScope) {
     return coverage(this.database.db, input);
   }
@@ -279,6 +306,9 @@ export class MaintenanceWindows {
 @Roles('ADMIN', 'OPERATOR')
 class MaintenanceWindowController {
   constructor(private readonly windows: MaintenanceWindows) {}
+  @Post('impact') impact(@Body() input: ImpactScope) {
+    return this.windows.impact(input);
+  }
   @Get() list() {
     return this.windows.list();
   }
