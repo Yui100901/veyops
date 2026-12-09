@@ -183,7 +183,17 @@ test('diagnostic evidence reports shared diff IDs and leaves unknown sizes and i
   for (const id of [b, config])
     db['/images/' + encodeURIComponent(id) + '/json'] = { Id: id, RootFS: { Layers: [layer] } };
   db['/containers/' + container + '/json'] = { Id: container, RestartCount: 3 };
+  db['/system/df?type=image&type=volume'] = {
+    Volumes: [
+      { Name: 'data', UsageData: { Size: 123 } },
+      { Name: 'offline', UsageData: { Size: -1 } },
+    ],
+  };
   const r = await layerEvidence(e, undefined, [container]);
+  assert.deepEqual(r.volumes, [
+    { name: 'data', bytes: 123 },
+    { name: 'offline', bytes: null },
+  ]);
   assert.deepEqual(r.sharedLayers, [{ layer, images: [config, b] }]);
   assert.equal(r.restarts[container], 3);
   assert.equal(r.images[0].sharedBytes, null);

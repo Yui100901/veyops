@@ -199,6 +199,7 @@ test('resource report preserves partial inventory, references and uncertainty wi
   assert.deepEqual(complete.errors, []);
   assert.deepEqual(complete.volumes[0]?.containers, ['app']);
   assert.equal(complete.volumes[0]?.bytes, null);
+  assert.deepEqual(complete.volumes[0]?.consumers, [{ name: 'app', writable: true }]);
   assert.deepEqual(complete.networks[0]?.containers, ['app']);
   assert.equal(complete.containers[0]?.ports[0]?.host, 8080);
   assert.doesNotMatch(JSON.stringify(complete), /do-not-disclose/);

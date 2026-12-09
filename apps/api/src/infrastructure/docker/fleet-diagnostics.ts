@@ -10,9 +10,21 @@ export async function layerEvidence(e: DockerEngine, focus?: string, containerId
     .slice()
     .sort((a, b) => Number(b.Id === focus) - Number(a.Id === focus))
     .slice(0, budget);
-  const usages = await e
-    .json<{ Images?: { Id: string; SharedSize: number }[] }>('/system/df?type=image')
-    .catch(() => ({ Images: [] }));
+  type Usage = {
+    Images?: { Id: string; SharedSize: number }[];
+    Volumes?: { Name: string; UsageData?: { Size: number } }[];
+  };
+  const usages: Usage = await e.json<Usage>('/system/df?type=image&type=volume').catch(() => ({}));
+  const volumes = (usages.Volumes ?? []).slice(0, 500).map((v) => ({
+    name: v.Name,
+    bytes:
+      typeof v.UsageData?.Size === 'number' &&
+      Number.isSafeInteger(v.UsageData.Size) &&
+      v.UsageData.Size >= 0
+        ? v.UsageData.Size
+        : null,
+  }));
+
   const layers: {
     id: string;
     tags: string[];
@@ -64,6 +76,7 @@ export async function layerEvidence(e: DockerEngine, focus?: string, containerId
     engine: id,
     observedAt: Date.now(),
     images: layers,
+    volumes,
     sharedLayers: [...refs]
       .filter(([, ids]) => ids.length > 1)
       .map(([layer, images]) => ({ layer, images })),

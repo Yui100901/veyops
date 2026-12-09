@@ -9,6 +9,7 @@ type Resource = {
   driver: string;
   containers: string[];
   bytes?: number | null;
+  consumers?: { name: string; writable: boolean }[];
   subnets?: { subnet?: string; gateway?: string }[];
 };
 type Report = {
@@ -291,7 +292,11 @@ export function DockerResourceReport({
                       {r.report![key].map((resource) => (
                         <li key={resource.name}>
                           {resource.name} · {resource.driver} ·{' '}
-                          {resource.containers.join('、') ||
+                          {(
+                            resource.consumers?.map(
+                              (c) => c.name + (c.writable ? '（读写）' : '（只读）'),
+                            ) ?? resource.containers
+                          ).join('、') ||
                             (r.report!.completeContainerList ? '未观察到引用' : '引用未知')}
                           {resource.subnets
                             ?.map((s) => [s.subnet, s.gateway].filter(Boolean).join(' / '))

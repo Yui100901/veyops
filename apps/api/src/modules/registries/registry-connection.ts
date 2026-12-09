@@ -288,7 +288,7 @@ export async function readRegistryManifest(
   reference: string,
   credentials?: RegistryCredentials,
   cancellation?: AbortSignal,
-): Promise<{digest:`sha256:${string}`;bytes:Buffer} | 'MISSING'> {
+): Promise<{ digest: `sha256:${string}`; bytes: Buffer } | 'MISSING'> {
   if (
     !/^[a-z0-9]+(?:[._-]+[a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-]+[a-z0-9]+)*)*$/.test(repository) ||
     !/^(?:sha256:[a-f0-9]{64}|[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})$/.test(reference)
@@ -343,32 +343,51 @@ export async function readRegistryManifest(
     }
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
-      if(response.status===404&&response.headers.get('docker-distribution-api-version')===registryVersion)return 'MISSING';
-      throw new Error(response.status===429?'Registry 限流 (429)':response.status===401||response.status===403?'Registry 鉴权失败':'Registry 清单请求失败 ('+response.status+')');
+      if (
+        response.status === 404 &&
+        response.headers.get('docker-distribution-api-version') === registryVersion
+      )
+        return 'MISSING';
+      throw new Error(
+        response.status === 429
+          ? 'Registry 限流 (429)'
+          : response.status === 401 || response.status === 403
+            ? 'Registry 鉴权失败'
+            : 'Registry 清单请求失败 (' + response.status + ')',
+      );
     }
     const reader = response.body?.getReader();
     if (!reader) throw new Error('Registry 清单不可验证');
     try {
       const hash = createHash('sha256');
-      const chunks:Buffer[]=[];let size = 0;
+      const chunks: Buffer[] = [];
+      let size = 0;
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
         size += value.byteLength;
         if (size > 4 * 1024 * 1024) throw new Error('Registry 清单不可验证');
-        hash.update(value);chunks.push(Buffer.from(value));
+        hash.update(value);
+        chunks.push(Buffer.from(value));
       }
-      return {digest:`sha256:${hash.digest('hex')}`,bytes:Buffer.concat(chunks)};
+      return { digest: `sha256:${hash.digest('hex')}`, bytes: Buffer.concat(chunks) };
     } finally {
       await reader.cancel().catch(() => undefined);
     }
   } catch (e) {
-    if(e instanceof Error&&e.message.startsWith('Registry '))throw e;
+    if (e instanceof Error && e.message.startsWith('Registry ')) throw e;
     throw new Error('Registry 网络或证书不可用');
   }
 }
-async function registryManifestDigest(...args:Parameters<typeof readRegistryManifest>):Promise<`sha256:${string}`|'MISSING'|'UNVERIFIABLE'>{
- try{const r=await readRegistryManifest(...args);return r==='MISSING'?r:r.digest;}catch{return 'UNVERIFIABLE';}
+async function registryManifestDigest(
+  ...args: Parameters<typeof readRegistryManifest>
+): Promise<`sha256:${string}` | 'MISSING' | 'UNVERIFIABLE'> {
+  try {
+    const r = await readRegistryManifest(...args);
+    return r === 'MISSING' ? r : r.digest;
+  } catch {
+    return 'UNVERIFIABLE';
+  }
 }
 
 export async function checkRegistryManifest(

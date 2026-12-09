@@ -174,10 +174,19 @@ export class FleetEvidence {
                   });
                 }
               }
+            const matching = layer?.engine === rep.engineId ? layer : null;
+            const sizes = new Map(matching?.volumes.map((v) => [v.name, v.bytes]));
             return {
               ...row,
+              report: {
+                ...rep,
+                volumes: rep.volumes.map((v) => ({
+                  ...v,
+                  bytes: v.bytes ?? sizes.get(v.name) ?? null,
+                })),
+              },
               hostObservation,
-              layer: layer?.engine === rep.engineId ? layer : null,
+              layer: matching,
               logs,
             };
           })

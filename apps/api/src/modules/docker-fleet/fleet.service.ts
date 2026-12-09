@@ -197,17 +197,20 @@ export class DockerFleet {
                 for (const source of refs) {
                   const name = source.repository + ':' + source.tag;
                   try {
-                    const p = await this.registriesLimit.run(from!.address, signal, () =>
-                      syncPreview(
-                        e,
-                        from!,
-                        to,
-                        source,
-                        destination(source, input.prefix),
-                        input.platform,
-                        input.replace,
-                        signal,
-                      ),
+                    const p = await this.registriesLimit.run(
+                      [from!.address, ...(to ? [to.address] : [])],
+                      signal,
+                      () =>
+                        syncPreview(
+                          e,
+                          from!,
+                          to,
+                          source,
+                          destination(source, input.prefix),
+                          input.platform,
+                          input.replace,
+                          signal,
+                        ),
                     );
                     row(
                       name,

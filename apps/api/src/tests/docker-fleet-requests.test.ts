@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { randomUUID, randomBytes } from 'node:crypto';
+import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -79,16 +79,21 @@ async function verify(url?: string) {
       return { exitCode: 0 };
     },
   };
-  const mod = await Test.createTestingModule({ imports: [AppModule] })
-    .overrideProvider(SshService)
-    .useValue(ssh)
-    .overrideProvider(ImageInventoryService)
-    .useValue({ protectedIds: async () => new Set([image]) })
-    .compile();
-  const app = mod.createNestApplication<NestExpressApplication>({ logger: false });
-  configureApp(app);
-  try {
+  async function boot() {
+    const mod = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(SshService)
+      .useValue(ssh)
+      .overrideProvider(ImageInventoryService)
+      .useValue({ protectedIds: async () => new Set([image]) })
+      .compile();
+    const app = mod.createNestApplication<NestExpressApplication>({ logger: false });
+    configureApp(app);
     await app.init();
+    return app;
+  }
+  let app = await boot();
+  const fetchOriginal = global.fetch;
+  try {
     const store = app.get(DatabaseService).db,
       worker = app.get(TaskWorkerService),
       root = await store
@@ -238,15 +243,83 @@ async function verify(url?: string) {
     const detail = (await admin.get(api + '/' + p.id).expect(200)).body.data;
     assert.equal(detail.items.find((i: { name: string }) => i.name === 'spare').status, 'SKIPPED');
     assert.deepEqual(deletes, ['/volumes/unselected?force=0']);
+    const registry = randomUUID(),
+      asset = JSON.stringify({ schemaVersion: 2, config: { digest: image }, layers: [] }),
+      manifest = 'sha256:' + createHash('sha256').update(asset).digest('hex');
+    let revision = 1;
+    global.fetch = async (input) =>
+      new Response(
+        String(input).endsWith('/v1')
+          ? JSON.stringify({
+              schemaVersion: 2,
+              revision,
+              manifests: [{ digest: manifest, platform: { os: 'linux', architecture: 'amd64' } }],
+            })
+          : asset,
+      );
+    await store
+      .insertInto('registries')
+      .values({ id: registry, name: 'test', registry_url: 'registry.test', created_at: Date.now() })
+      .execute();
+    dbs['/version'] = { Os: 'linux', Arch: 'amd64' };
+    dbs['/images/' + encodeURIComponent('registry.test/team/app:v1') + '/json'] = {
+      Id: image,
+      Os: 'linux',
+      Architecture: 'amd64',
+    };
+    const job = (
+      await admin
+        .post(api + '/preview')
+        .send({
+          kind: 'SYNC',
+          sourceRegistry: registry,
+          servers: [hostA],
+          refs: ['team/app:v1', 'team/app:v1'],
+          platform: 'linux/amd64',
+          prefix: '',
+          replace: false,
+          separate: false,
+        })
+        .expect(201)
+    ).body.data;
+    assert.equal(job.items.length, 1);
+    assert.equal(job.items[0].status, 'READY');
+    const confirmBatch = async (client: typeof admin, attempt: number, expected: string) => {
+      const itemId = job.items[0].id;
+      await client
+        .post(api + '/' + job.id + '/confirm')
+        .send({ items: [itemId], attempt, volumes: false })
+        .expect(201);
+      for (let i = 0; i < 180; i++) {
+        await app.get(TaskWorkerService).tick();
+        const result = (await client.get(api + '/' + job.id).expect(200)).body.data.items[0];
+        if (['SUCCESS', 'FAILED'].includes(result.taskStatus)) {
+          assert.equal(result.status, expected, result.message);
+          return result;
+        }
+        await delay(20);
+      }
+      throw Error('sync worker timeout');
+    };
+    assert.equal((await confirmBatch(admin, 0, 'DONE')).digest, manifest);
+    await app.close();
+    app = await boot();
+    const resumed = request.agent(app.getHttpServer());
+    await resumed.post('/api/v1/auth/login').send({ username: 'root', password }).expect(201);
+    assert.match((await confirmBatch(resumed, 1, 'DONE')).message, /无需重复传输/);
+    revision++;
+    assert.match((await confirmBatch(resumed, 2, 'FAILED')).message, /源标签已变化/);
+    assert.deepEqual(deletes, ['/volumes/unselected?force=0']);
   } finally {
+    global.fetch = fetchOriginal;
     await app.close();
     await rm(dir, { recursive: true, force: true });
   }
 }
-test('SQLite fleet HTTP approvals, backup protections, offline targets and live per-resource checks', () =>
+test('SQLite fleet approvals, live deletion guards and digest-verified sync resume after restart', () =>
   verify());
 test(
-  'PostgreSQL fleet HTTP approvals, backup protections, offline targets and live per-resource checks',
+  'PostgreSQL fleet approvals, live deletion guards and digest-verified sync resume after restart',
   { skip: !postgresTestUrl },
   () => withIsolatedPostgres(postgresTestUrl!, verify),
 );

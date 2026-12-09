@@ -17,6 +17,7 @@ type Item = {
   digest?: string;
   resource?: {
     identity?: string;
+    observedAt?: number;
     refs?: string[];
     tags?: string[];
     bytes?: number | null;
@@ -309,6 +310,9 @@ export default function DockerFleet({ user, initial }: { user: User; initial: st
                           {i.resource.tags?.length ? <p>{i.resource.tags.join('、')}</p> : null}
                           {i.resource.identity && (
                             <p>
+                              {i.resource.observedAt && (
+                                <>预检时间 {formatTime(i.resource.observedAt)} · </>
+                              )}
                               观测用量 {i.resource.bytes ?? '未知'} B · 预计可释放{' '}
                               {i.resource.releasable ?? '未知'} B
                             </p>
