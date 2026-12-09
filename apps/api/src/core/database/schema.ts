@@ -813,6 +813,9 @@ export interface Database
     task_id: Generated<string | null>;
   };
   runtime_change_links: import('./runtime-change-links').RuntimeChangeLink;
+  docker_app_packages: import('./app-transfers').PackageRow;
+  docker_app_transfers: import('./app-transfers').TransferRow;
+  docker_app_transfer_items: import('./app-transfers').TransferItem;
   container_recreations: import('./container-recreations').RecreationRow;
   runtime_operations: import('./runtime-operation-migration').RuntimeOperationRow;
   release_batches: import('./release-batch-migration').ReleaseBatch;

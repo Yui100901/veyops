@@ -1,3 +1,4 @@
+import { appTransfers } from './app-transfers';
 import { containerRecreations } from './container-recreations';
 import { savedTargetMigration } from './saved-target-migration';
 import { randomUUID } from 'node:crypto';
@@ -2719,6 +2720,7 @@ export const migrationProvider: MigrationProvider = {
       } satisfies Migration,
       '078_service_postgres_protection': serviceProtectionMigration,
       '080_credential_usage_checks': credentialUsageMigration,
+      '090_docker_app_transfers': appTransfers,
       '087_container_recreations': containerRecreations,
       '088_built_image_identity': {
         async up(db) {

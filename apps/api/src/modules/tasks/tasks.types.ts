@@ -72,6 +72,7 @@ export interface TaskPayload {
     confirmedTargetHash?: string;
     confirmationHash?: string;
   };
+  appTransferId?: string;
   sourceTaskId?: string;
   retryOf?: { taskId: string; targetId: string };
 }
@@ -134,6 +135,7 @@ export interface TaskHandler {
 
 export interface CreateTaskInput {
   type:
+    | 'APP_TRANSFER'
     | 'COMMAND'
     | 'OPERATION_PLAN'
     | 'PIPELINE'
