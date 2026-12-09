@@ -787,6 +787,7 @@ export interface Database extends ConfigurationProbeTables, ConfigurationInspect
   runtime_operations: import('./runtime-operation-migration').RuntimeOperationRow;
   release_batches: import('./release-batch-migration').ReleaseBatch;
   release_batch_members: import('./release-batch-migration').BatchMember;
+  docker_mount_reports: import('./docker-mount-reports').MountReportRow;
   server_image_inventories: {
     server_id: string;
     endpoint: string;

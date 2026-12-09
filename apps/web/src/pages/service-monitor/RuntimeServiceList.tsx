@@ -1,3 +1,4 @@
+import { MountReportDialog } from './DockerMountInventory';
 import { useEffect, useRef, useState } from 'react';
 import { Play, RefreshCw, RotateCw, ScrollText, Square } from 'lucide-react';
 import { ApiError, formatTime, message, post, refreshResourceLists, useResource } from '../../api';
@@ -272,6 +273,7 @@ function RuntimeRows({
   track: (request: ConfirmedOperation) => void;
 }) {
   const [page, setPage] = useState(0);
+  const [mountId, setMountId] = useState<string>();
   const [logs, setLogs] = useState<RuntimeService>();
   const [pending, setPending] = useState<{
     item: RuntimeService;
@@ -361,6 +363,15 @@ function RuntimeRows({
                   )}
                 </div>
                 <div className="runtime-actions">
+                  {item.type === 'DOCKER' && (
+                    <button
+                      type="button"
+                      className="button secondary small"
+                      onClick={() => setMountId(item.id)}
+                    >
+                      挂载
+                    </button>
+                  )}
                   <button
                     className="button secondary small"
                     type="button"
@@ -422,6 +433,14 @@ function RuntimeRows({
           </button>
         </div>
       )}
+      {mountId && (
+        <MountReportDialog
+          host={serverId}
+          instance={mountId}
+          canEdit={canEdit}
+          close={() => setMountId(undefined)}
+        />
+      )}
       {logs && (
         <RuntimeLogs
           base={base}
@@ -468,6 +487,7 @@ export function RuntimeServiceList({
   canEdit: boolean;
 }) {
   const base = '/servers/' + encodeURIComponent(serverId) + '/runtime-services';
+  const [mounts, setMounts] = useState(false);
   const [tracked, setTracked] = useState(() => readConfirmation(base));
   function track(request: ConfirmedOperation) {
     try {
@@ -498,6 +518,19 @@ export function RuntimeServiceList({
       }
     >
       <ErrorBanner error={list.error} retry={list.reload} />
+      {filters.type !== 'SYSTEMD' && (
+        <button type="button" className="button secondary small" onClick={() => setMounts(true)}>
+          Docker 挂载盘点
+        </button>
+      )}
+      {mounts && (
+        <MountReportDialog
+          key={serverId}
+          host={serverId}
+          canEdit={canEdit}
+          close={() => setMounts(false)}
+        />
+      )}
       <RecentOperations base={base} canEdit={canEdit} tracked={tracked} />
       {list.data?.errors.map((e) => (
         <ErrorBanner

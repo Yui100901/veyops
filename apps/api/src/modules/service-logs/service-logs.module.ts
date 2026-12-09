@@ -42,6 +42,7 @@ import type { AuthRequest } from '../auth/auth.guard';
 import { AuthService } from '../auth/auth.service';
 import { ServiceMonitorsService } from './service-monitors.service';
 import { MonitorLocationInput } from './service-log-config';
+import { MountInventoryController, MountInventories } from './mount-inventory.service';
 import { RuntimeServicesController } from './runtime-services.controller';
 import { RuntimeServices } from './runtime-services.service';
 import { ServiceRuntimeDiscovery } from './service-runtime-discovery.service';
@@ -186,12 +187,18 @@ class ServiceMonitorsController {
   }
 }
 @Module({
-  controllers: [ServiceLogsController, ServiceMonitorsController, RuntimeServicesController],
+  controllers: [
+    ServiceLogsController,
+    ServiceMonitorsController,
+    RuntimeServicesController,
+    MountInventoryController,
+  ],
   providers: [
     ServiceLogsService,
     ServiceMonitorsService,
     ServiceLogStreamScopeGuard,
     RuntimeServices,
+    MountInventories,
     ServiceRuntimeDiscovery,
   ],
 })
