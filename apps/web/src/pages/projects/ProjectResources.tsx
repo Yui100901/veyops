@@ -208,8 +208,8 @@ export function ProjectResources({
             role={user.role}
             repository={editor.item as Repository | undefined}
             onAddedMany={async () => {
-              await reload();
               closeEditor();
+              await reload();
             }}
             onClose={closeEditor}
             onSaved={async (item) => {

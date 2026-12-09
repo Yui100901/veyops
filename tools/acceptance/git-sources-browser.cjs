@@ -70,7 +70,8 @@ async function main() {
     const disambiguate = page.getByRole('combobox', { name: /team\/app 有多个相同地址/ });
     await disambiguate.selectOption(chosen.id);
     await submit.click();
-    await submit.waitFor({ state: 'detached' });
+    await page.waitForURL((url) => url.hash === '#' + projectPath + '/repositories');
+    await page.locator('.project-resources .resource-list').waitFor();
     const bound = (await api('GET', catalog)).items;
     assert.equal(
       bound.find((row) => row.remoteId === team.remoteId).projectRepositoryId,
@@ -81,13 +82,14 @@ async function main() {
     await page.goto('/#' + path + '?pane=draft&node=' + start.id);
     const button = (name) => page.getByRole('button', { name, exact: true });
     async function panel() {
-      if (!(await button('从其他仓库添加').count()))
-        await page
-          .locator('button.graph-node[data-node-type="START"]')
-          .filter({ hasText: start.name })
-          .first()
-          .click();
-      await button('从其他仓库添加').first().waitFor();
+      const add = button('从其他仓库添加').first();
+      const node = page
+        .locator('button.graph-node[data-node-type="START"]')
+        .filter({ hasText: start.name })
+        .first();
+      await add.or(node).first().waitFor();
+      if (!(await add.isVisible())) await node.click();
+      await add.waitFor();
     }
     await panel();
     await button('从其他仓库添加').nth(1).click();
