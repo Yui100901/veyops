@@ -501,8 +501,14 @@ test(
       !process.env.TEST_DOCKER_IMAGE,
   },
   async () => {
-    const { tagImage, removeImage, registryAuthHeader, pushImage, registryClientConfig } =
-      await import('../infrastructure/docker/images.js');
+    const {
+      tagImage,
+      removeImage,
+      registryAuthHeader,
+      pushImage,
+      verifyPushedTag,
+      registryClientConfig,
+    } = await import('../infrastructure/docker/images.js');
     const address = process.env.TEST_DOCKER_REGISTRY!;
     assert.match(address, /^127\.0\.0\.1:\d{1,5}$/);
     const repository = address + '/veyops/fixture';
@@ -529,6 +535,7 @@ test(
           });
           await assert.rejects(pushImage(engine, repository, 'smoke', wrong));
           const digest = await pushImage(engine, repository, 'smoke', auth);
+          await verifyPushedTag(engine, ref, digest, auth);
           await removeImage(engine, ref);
           const immutable = repository + '@' + digest;
           await imageProgress(

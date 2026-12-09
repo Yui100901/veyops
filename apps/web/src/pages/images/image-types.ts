@@ -1,5 +1,6 @@
 export type RegistryConnection = { id: string; name: string; registryUrl: string };
-export type ImageAction = 'PULL' | 'MIGRATE' | 'DELETE' | 'EXPORT';
+export type ImageAction =
+  'PULL' | 'MIGRATE' | 'DELETE' | 'EXPORT' | 'TAG' | 'UNTAG' | 'PUSH' | 'CREATE_CONTAINER';
 export type SourceImage = { serverId: string; imageId: string; reference?: string };
 export type SubmittedImageTask = {
   id: string;

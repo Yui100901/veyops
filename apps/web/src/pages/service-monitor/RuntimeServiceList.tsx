@@ -1,3 +1,4 @@
+import { ContainerConfigDialog } from './ContainerConfigDialog';
 import { MountReportDialog } from './DockerMountInventory';
 import { useEffect, useRef, useState } from 'react';
 import { Play, RefreshCw, RotateCw, ScrollText, Square } from 'lucide-react';
@@ -17,8 +18,14 @@ import { RuntimeMonitorControls, type RuntimeAssociation } from './RuntimeMonito
 import { useRuntimeLogTail } from './useRuntimeLogTail';
 import type { ServiceFilters } from './ServiceManagementList';
 
-type RuntimeAction = 'START' | 'STOP' | 'RESTART';
-const actionNames = { START: '启动', STOP: '停止', RESTART: '重启' };
+type RuntimeAction = 'START' | 'STOP' | 'RESTART' | 'REMOVE' | 'RENAME';
+const actionNames = {
+  START: '启动',
+  STOP: '停止',
+  RESTART: '重启',
+  RENAME: '重命名',
+  REMOVE: '删除容器',
+};
 const operationLabels = {
   PROCESSING: '处理中',
   SUCCEEDED: '命令成功',
@@ -44,6 +51,7 @@ function newRequestId() {
   ).join('');
 }
 interface ConfirmedOperation {
+  newName?: string;
   requestId: string;
   id: string;
   type: RuntimeType;
@@ -149,6 +157,7 @@ function RecentOperations({
   );
 }
 interface RuntimeService {
+  composeProject?: string;
   id: string;
   name: string;
   type: RuntimeType;
@@ -276,6 +285,7 @@ function RuntimeRows({
   track: (request: ConfirmedOperation) => void;
 }) {
   const [page, setPage] = useState(0);
+  const [rename, setRename] = useState<{ item: RuntimeService; value: string }>();
   const [mountId, setMountId] = useState<string>();
   const [logs, setLogs] = useState<RuntimeService>();
   const [pending, setPending] = useState<{
@@ -283,6 +293,7 @@ function RuntimeRows({
     action: RuntimeAction;
     requestId: string;
     missingReceipt?: boolean;
+    newName?: string;
   }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -296,7 +307,13 @@ function RuntimeRows({
     setNotice('');
     try {
       const { item, action, requestId } = pending;
-      const payload = { id: item.id, type: item.type, action, requestId };
+      const payload = {
+        id: item.id,
+        type: item.type,
+        action,
+        requestId,
+        ...(pending.newName && { newName: pending.newName }),
+      };
       track(payload);
       const record = await post<OperationRecord>(base + '/actions', payload);
       setNotice(item.name + ' · ' + actionNames[action] + ' · ' + operationLabels[record.status]);
@@ -385,6 +402,36 @@ function RuntimeRows({
                   </button>
                   {canEdit && (
                     <>
+                      {item.type === 'DOCKER' &&
+                        (item.composeProject ? (
+                          <small>
+                            Compose 项目 · {item.composeProject}
+                            {' · '}
+                            <a href="#/projects">项目发布</a>
+                          </small>
+                        ) : (
+                          <details>
+                            <summary>更多操作</summary>
+                            <button
+                              type="button"
+                              className="button secondary small"
+                              disabled={busy}
+                              onClick={() => setRename({ item, value: item.name })}
+                            >
+                              重命名
+                            </button>
+                            <button
+                              type="button"
+                              className="button danger small"
+                              disabled={
+                                busy || item.active || !['STOPPED', 'FAILED'].includes(item.status)
+                              }
+                              onClick={() => confirm(item, 'REMOVE')}
+                            >
+                              删除已停止容器
+                            </button>
+                          </details>
+                        ))}
                       <button
                         className="button secondary small"
                         type="button"
@@ -452,6 +499,43 @@ function RuntimeRows({
           onClose={() => setLogs(undefined)}
         />
       )}
+      {rename && (
+        <Modal
+          title="重命名容器"
+          description={rename.item.name}
+          onClose={() => setRename(undefined)}
+        >
+          <form
+            className="form-body"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setPending({
+                item: rename.item,
+                action: 'RENAME',
+                newName: rename.value,
+                requestId: newRequestId(),
+              });
+              setRename(undefined);
+            }}
+          >
+            <Field label="新名称">
+              <input
+                required
+                pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,127}"
+                value={rename.value}
+                onChange={(e) => setRename({ ...rename, value: e.target.value })}
+              />
+            </Field>
+            <button
+              type="submit"
+              className="button primary"
+              disabled={rename.item.name === rename.value}
+            >
+              继续
+            </button>
+          </form>
+        </Modal>
+      )}
       {pending && (
         <Confirm
           title={actionNames[pending.action] + '服务'}
@@ -464,10 +548,15 @@ function RuntimeRows({
             runtimeLabels[pending.item.type] +
             ' 服务「' +
             pending.item.name +
-            '」？'
+            '」' +
+            (pending.action === 'RENAME'
+              ? '为「' + pending.newName + '」？'
+              : pending.action === 'REMOVE'
+                ? '？删除后保留卷，容器可写层会丢失。'
+                : '？')
           }
           label={pending.missingReceipt ? '重试原请求' : actionNames[pending.action]}
-          destructive={pending.action === 'STOP'}
+          destructive={pending.action === 'STOP' || pending.action === 'REMOVE'}
           onClose={() => setPending(undefined)}
           onConfirm={() => void execute()}
           error={error}
@@ -490,6 +579,7 @@ export function RuntimeServiceList({
   canEdit: boolean;
 }) {
   const base = '/servers/' + encodeURIComponent(serverId) + '/runtime-services';
+  const [configs, setConfigs] = useState(false);
   const [mounts, setMounts] = useState(false);
   const [tracked, setTracked] = useState(() => readConfirmation(base));
   function track(request: ConfirmedOperation) {
@@ -525,6 +615,23 @@ export function RuntimeServiceList({
         <button type="button" className="button secondary small" onClick={() => setMounts(true)}>
           Docker 挂载盘点
         </button>
+      )}
+      {filters.type !== 'SYSTEMD' && (
+        <button
+          type="button"
+          className="button secondary small"
+          disabled={!list.data?.items.some((i) => i.type === 'DOCKER')}
+          onClick={() => setConfigs(true)}
+        >
+          导出与对比容器配置
+        </button>
+      )}
+      {configs && (
+        <ContainerConfigDialog
+          serverId={serverId}
+          instances={(list.data?.items ?? []).filter((i) => i.type === 'DOCKER')}
+          close={() => setConfigs(false)}
+        />
       )}
       {mounts && (
         <MountReportDialog

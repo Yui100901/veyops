@@ -1,3 +1,5 @@
+import { useResource } from '../../api';
+import { ErrorBanner, Loading } from '../../components';
 import { deliveryPath } from '../delivery/delivery-route';
 import { ImageArtifactLinks } from './ImageArtifactLinks';
 import { ImageInventoryRow } from './ImageInventoryList';
@@ -29,6 +31,7 @@ function artifactLink(version: Artifact) {
 }
 
 export function ServerImageRow({
+  serverId,
   image,
   located,
   canOperate,
@@ -38,6 +41,7 @@ export function ServerImageRow({
   onSelect,
   onReference,
 }: {
+  serverId: string;
   image: ServerImage;
   located: boolean;
   canOperate: boolean;
@@ -115,6 +119,7 @@ export function ServerImageRow({
           </div>
         )}
       </dl>
+      <ImageUsage serverId={serverId} id={image.imageId} />
       {canOperate && selected && refs.length > 1 && (
         <label className="image-ref-choice">
           操作引用
@@ -155,5 +160,43 @@ export function ServerImageRow({
         {drift.length > 0 && <span className="image-drift">标签指向已变化</span>}
       </td>
     </ImageInventoryRow>
+  );
+}
+
+function ImageUsage({ serverId, id }: { serverId: string; id: string }) {
+  const result = useResource<{
+    platform: string;
+    containers: { id: string; name: string; state: string }[];
+    history: { id: string | null; size: number | null; created: number | null }[];
+  }>('/images/servers/' + serverId + '/images/' + encodeURIComponent(id));
+  if (result.error) return <ErrorBanner error={result.error} retry={result.reload} />;
+  if (!result.data) return <Loading />;
+  const { platform, containers, history } = result.data;
+  return (
+    <div>
+      <p>
+        平台 {platform} · 引用容器 {containers.length} 个
+      </p>
+      {!!containers.length && (
+        <ul>
+          {containers.map((c) => (
+            <li key={c.id}>
+              {c.name} · {c.state}
+            </li>
+          ))}
+        </ul>
+      )}
+      <details>
+        <summary>镜像构建历史（{history.length} 条）</summary>
+        <ol>
+          {history.map((layer, i) => (
+            <li key={i}>
+              <code>{layer.id ?? '无历史镜像 ID'}</code> ·{' '}
+              {layer.size === null ? '大小未知' : layer.size.toLocaleString() + ' B'}
+            </li>
+          ))}
+        </ol>
+      </details>
+    </div>
   );
 }

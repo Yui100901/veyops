@@ -61,6 +61,7 @@ async function imageOperations(url?: string) {
   const { importPlatformIssue } = await import('../modules/images/image-operation-commands.js');
   const id = 'sha256:' + 'a'.repeat(64),
     protectedId = 'sha256:' + 'b'.repeat(64);
+  let remoteDigest = id;
   const servers = [randomUUID(), randomUUID(), randomUUID()];
   const armImage = {
     imageId: id,
@@ -110,11 +111,31 @@ async function imageOperations(url?: string) {
           const ref = decodeURIComponent(path.slice(8, -5));
           const found = available.get(target.id + ref);
           if (!found) throw new EngineError(404);
-          return { Id: found, Os: 'linux', Architecture: 'amd64' };
+          return {
+            Id: found,
+            Os: 'linux',
+            Architecture: 'amd64',
+            RepoTags: [...available.entries()]
+              .filter(
+                ([k, v]) =>
+                  k.startsWith(target.id) &&
+                  v === found &&
+                  !k.slice(target.id.length).startsWith('sha256:'),
+              )
+              .map(([k]) => k.slice(target.id.length)),
+          };
         },
         stream: async (path: string, method: string) => {
           const url = new URL('http://fixture' + path);
           actions.push({ server: target.id, script: method + ' ' + path });
+          if (url.pathname.startsWith('/distribution/'))
+            return Readable.from([
+              Buffer.from(JSON.stringify({ Descriptor: { digest: remoteDigest } })),
+            ]);
+          if (url.pathname.endsWith('/push'))
+            return Readable.from([Buffer.from(JSON.stringify({ aux: { Digest: id } }))]);
+          if (method === 'DELETE')
+            available.delete(target.id + decodeURIComponent(url.pathname.slice('/images/'.length)));
           if (url.pathname === '/images/create') {
             if (target.id === servers[2]) throw new EngineError(503);
             available.set(target.id + url.searchParams.get('fromImage'), id);
@@ -323,6 +344,44 @@ async function imageOperations(url?: string) {
       actions.some((a) => a.script.startsWith('DELETE /images/')),
       false,
     );
+    available.set(servers[0] + selected.reference, id);
+    available.set(servers[0] + id, id);
+    const label = 'registry.test/team/api:tested';
+    const [tag] = await start({ operation: 'TAG', images: [selected], newReference: label });
+    await finish(tag!.id, 'SUCCESS');
+    assert.equal(available.get(servers[0] + label), id);
+    const registry = (
+      await api
+        .post('/api/v1/registries')
+        .send({ name: 'Phase 2', registryUrl: 'registry.test' })
+        .expect(201)
+    ).body.data;
+    const tagged = { ...selected, reference: label };
+    const [push] = await start({ operation: 'PUSH', images: [tagged], registryId: registry.id });
+    await finish(push!.id, 'SUCCESS');
+    assert.ok(actions.some((a) => a.script.includes('/push?tag=tested')));
+    remoteDigest = protectedId;
+    const [changedRemote] = await start({
+      operation: 'PUSH',
+      images: [tagged],
+      registryId: registry.id,
+    });
+    await finish(changedRemote!.id, 'FAILED');
+    available.set(servers[0] + label, protectedId);
+    const [stale] = await start({ operation: 'TAG', images: [selected], newReference: label });
+    await finish(stale!.id, 'FAILED');
+    assert.equal(available.get(servers[0] + label), protectedId);
+    available.set(servers[0] + label, id);
+    const [untag] = await start({ operation: 'UNTAG', images: [tagged] });
+    await finish(untag!.id, 'SUCCESS');
+    assert.equal(available.get(servers[0] + label), undefined);
+    assert.equal(available.get(servers[0] + id), id);
+    const [last] = await start({ operation: 'UNTAG', images: [selected] });
+    await finish(last!.id, 'FAILED');
+    await viewer
+      .post(endpoint)
+      .send({ operation: 'CREATE_CONTAINER', images: [selected] })
+      .expect(403);
     const migrated = await start({
       operation: 'MIGRATE',
       images: [selected],

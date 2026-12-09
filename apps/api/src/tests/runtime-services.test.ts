@@ -97,6 +97,7 @@ test('runtime HTTP endpoints link instances, bound and redact logs, and restrict
     'com.docker.compose.service': 'api',
     'io.veyops.service': 'billing.api',
   };
+  let standalone: { name: string; state: string; removed: boolean } | undefined;
   const fakeSsh = {
     async withDocker(
       target: SshTarget,
@@ -109,11 +110,13 @@ test('runtime HTTP endpoints link instances, bound and redact logs, and restrict
           commands.push(path);
           if (path === '/containers/json?all=1') {
             if (!dockerAvailable) throw Error('offline');
+            if (standalone?.removed) return [];
+
             return [
               {
                 Id: containerId,
-                Names: ['/billing-1'],
-                State: 'running',
+                Names: ['/' + (standalone?.name ?? 'billing-1')],
+                State: standalone?.state ?? 'running',
                 Status: 'Up 2 days (unhealthy)',
                 Image: 'billing:v1',
                 Labels: labels,
@@ -121,7 +124,13 @@ test('runtime HTTP endpoints link instances, bound and redact logs, and restrict
             ];
           }
           if (path !== '/containers/' + containerId + '/json') throw new EngineError(404);
-          return { Id: containerId, Name: '/billing-1', Config: { Tty: true, Labels: labels } };
+          if (standalone?.removed) throw new EngineError(404);
+          return {
+            Id: containerId,
+            Name: '/' + (standalone?.name ?? 'billing-1'),
+            Config: { Tty: true, Labels: standalone ? {} : labels },
+            State: { Status: standalone?.state ?? 'running' },
+          };
         },
         stream: async (path: string, method: string) => {
           commands.push(path);
@@ -130,6 +139,17 @@ test('runtime HTTP endpoints link instances, bound and redact logs, and restrict
             return Readable.from([
               Buffer.from('2026-12-01T00:00:00Z Cookie: session=test-cookie\nbare-sensitive\n'),
             ]);
+          }
+          if (standalone && path.startsWith('/containers/' + containerId + '/rename?')) {
+            assert.equal(method, 'POST');
+            standalone.name = new URL(path, 'http://fixture').searchParams.get('name')!;
+            return Readable.from([]);
+          }
+          if (standalone && path === '/containers/' + containerId + '?force=0&v=0') {
+            assert.equal(method, 'DELETE');
+            assert.equal(standalone.state, 'exited');
+            standalone.removed = true;
+            return Readable.from([]);
           }
           assert.equal(path, '/containers/' + containerId + '/restart');
           assert.equal(method, 'POST');
@@ -425,6 +445,61 @@ test('runtime HTTP endpoints link instances, bound and redact logs, and restrict
     );
     await operator.post(base + '/actions/' + lostKey + '/check').expect(201);
     assert.equal(commands.filter((c) => c.endsWith('/restart')).length, 2);
+    await operator
+      .post(base + '/actions')
+      .send({ ...docker, action: 'RENAME', newName: 'renamed', requestId: randomUUID() })
+      .expect(409);
+    await operator
+      .post(base + '/actions')
+      .send({ ...docker, action: 'REMOVE', requestId: randomUUID() })
+      .expect(409);
+    await viewer
+      .post(base + '/actions')
+      .send({ ...docker, action: 'REMOVE', requestId: randomUUID() })
+      .expect(403);
+    await viewer.get(base + '/container-config?ids=invalid').expect(400);
+    const missing = (await viewer.get(base + '/container-config?ids=' + 'b'.repeat(64)).expect(200))
+      .body.data;
+    assert.equal(missing.errors.length, 1);
+    assert.deepEqual(missing.configs, []);
+    standalone = { name: 'independent', state: 'running', removed: false };
+    const remove = { ...docker, action: 'REMOVE', requestId: randomUUID() };
+    assert.equal(
+      (
+        await operator
+          .post(base + '/actions')
+          .send(remove)
+          .expect(201)
+      ).body.data.status,
+      'FAILED',
+    );
+    const rename = { ...docker, action: 'RENAME', newName: 'renamed', requestId: randomUUID() };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.equal(
+        (
+          await operator
+            .post(base + '/actions')
+            .send(rename)
+            .expect(201)
+        ).body.data.status,
+        'SUCCEEDED',
+      );
+    }
+    assert.equal(commands.filter((c) => c.includes('/rename?')).length, 1);
+    assert.equal(standalone.name, 'renamed');
+    standalone.state = 'exited';
+    const stoppedRemove = { ...remove, requestId: randomUUID() };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const receipt = (
+        await operator
+          .post(base + '/actions')
+          .send(stoppedRemove)
+          .expect(201)
+      ).body.data;
+      assert.equal(receipt.status, 'SUCCEEDED');
+      assert.equal(receipt.observed, 'MISSING');
+    }
+    assert.equal(commands.filter((c) => c.endsWith('?force=0&v=0')).length, 1);
     denyJournal = true;
     await viewer
       .get(base + '/logs')

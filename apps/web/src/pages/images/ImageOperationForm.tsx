@@ -13,6 +13,10 @@ import type {
 } from './image-types';
 
 const actionNames: Record<ImageAction, string> = {
+  UNTAG: '移除本地标签',
+  CREATE_CONTAINER: '创建容器',
+  TAG: '添加本地标签',
+  PUSH: '推送到仓库',
   PULL: '拉取镜像',
   MIGRATE: '迁移镜像',
   EXPORT: '导出镜像',
@@ -40,10 +44,13 @@ export function ImageOperationForm({
   onDone: (tasks: SubmittedImageTask[]) => void;
   onClose: () => void;
 }) {
+  const [containerName, setContainerName] = useState('');
+  const [options, setOptions] = useState({ ports: '', volumes: '', env: '' });
+  const [start, setStart] = useState(false);
   const [manual, setManual] = useState('');
   const [registry, setRegistry] = useState(registryId ?? '');
   const registries = useResource<RegistryConnection[]>(
-    operation === 'PULL' && !registryId ? '/registries' : null,
+    (operation === 'PULL' || operation === 'PUSH') && !registryId ? '/registries' : null,
   );
   const [destination, setDestination] = useState<'DOWNLOAD' | 'SERVER_DIRECTORY'>('DOWNLOAD');
   const [directory, setDirectory] = useState('');
@@ -75,7 +82,14 @@ export function ImageOperationForm({
         ? '镜像与目标的组合超过 100 项，请分批提交。'
         : '';
   const enabled =
-    count > 0 && !limitError && !invalidTargets && (!serverExport || !!directory.trim());
+    (operation !== 'CREATE_CONTAINER' ||
+      (count === 1 && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(containerName))) &&
+    (operation !== 'TAG' || (count === 1 && !!manual.trim())) &&
+    (operation !== 'PUSH' || !!registry) &&
+    count > 0 &&
+    !limitError &&
+    !invalidTargets &&
+    (!serverExport || !!directory.trim());
   const summary =
     operation === 'PULL' ? refs : images.map((image) => image.reference ?? image.imageId);
   async function send() {
@@ -95,6 +109,17 @@ export function ImageOperationForm({
           : {
               operation,
               images,
+              ...(operation === 'CREATE_CONTAINER' && {
+                container: {
+                  name: containerName,
+                  start,
+                  ...Object.fromEntries(
+                    Object.entries(options).map(([k, v]) => [k, v.split(/\r?\n/).filter(Boolean)]),
+                  ),
+                },
+              }),
+              ...(operation === 'TAG' && { newReference: manual.trim() }),
+              ...(operation === 'PUSH' && { registryId: registry }),
               ...(operation === 'MIGRATE' && { targetServerIds: targetIds }),
               ...(operation === 'EXPORT' && {
                 destination,
@@ -115,7 +140,7 @@ export function ImageOperationForm({
   }
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (operation === 'DELETE') setConfirm(true);
+    if (operation === 'DELETE' || operation === 'PUSH' || operation === 'UNTAG') setConfirm(true);
     else void send();
   }
   return (
@@ -142,11 +167,56 @@ export function ImageOperationForm({
             ))}
           </ul>
         )}
-        {operation === 'PULL' && !registryId && (
+        {operation === 'CREATE_CONTAINER' && (
+          <>
+            <Field label="容器名称">
+              <input
+                required
+                value={containerName}
+                onChange={(e) => setContainerName(e.target.value)}
+              />
+            </Field>
+            <label>
+              <input type="checkbox" checked={start} onChange={(e) => setStart(e.target.checked)} />
+              创建后启动
+            </label>
+            <details>
+              <summary>端口、卷与环境变量</summary>
+              {(
+                [
+                  ['ports', '端口（默认监听 127.0.0.1）', '8080:80/tcp 或 0.0.0.0:8080:80/tcp'],
+                  ['volumes', '现有命名卷', 'app-data:/data:rw'],
+                  ['env', '环境变量', 'NODE_ENV=production'],
+                ] as const
+              ).map(([key, label, placeholder]) => (
+                <Field key={key} label={label} hint="每行一项">
+                  <textarea
+                    value={options[key]}
+                    placeholder={placeholder}
+                    onChange={(e) => setOptions({ ...options, [key]: e.target.value })}
+                  />
+                </Field>
+              ))}
+            </details>
+          </>
+        )}
+        {operation === 'TAG' && (
+          <Field label="新镜像标签">
+            <input
+              required
+              value={manual}
+              onChange={(e) => setManual(e.target.value)}
+              placeholder="registry.example.com/team/app:v2"
+            />
+          </Field>
+        )}
+        {(operation === 'PULL' || operation === 'PUSH') && !registryId && (
           <div className="image-source-controls">
-            <Field label="认证仓库（可选）">
+            <Field label={operation === 'PUSH' ? '目标仓库' : '认证仓库（可选）'}>
               <select value={registry} onChange={(e) => setRegistry(e.target.value)}>
-                <option value="">默认认证</option>
+                <option value="">
+                  {operation === 'PUSH' ? '选择与本地标签匹配的 Registry' : '默认认证'}
+                </option>
                 {registries.data?.map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.name} · {r.registryUrl}
@@ -228,15 +298,27 @@ export function ImageOperationForm({
       {confirm && (
         <Confirm
           destructive
-          title="确认删除镜像"
-          description={
-            '从 ' +
-            (servers.find((s) => s.id === sourceServerId)?.name ?? sourceServerId) +
-            ' 删除 ' +
-            summary.join('、') +
-            '。'
+          title={
+            operation === 'UNTAG'
+              ? '确认移除本地标签'
+              : operation === 'PUSH'
+                ? '确认推送镜像'
+                : '确认删除镜像'
           }
-          label="确认删除"
+          description={
+            operation === 'UNTAG'
+              ? '从来源服务器移除 ' + summary.join('、') + '。镜像必须保留其他标签。'
+              : operation === 'PUSH'
+                ? '将 ' + summary.join('、') + ' 推送到所选仓库，已有远端标签可能被更新。'
+                : '从 ' +
+                  (servers.find((s) => s.id === sourceServerId)?.name ?? sourceServerId) +
+                  ' 删除 ' +
+                  summary.join('、') +
+                  '。'
+          }
+          label={
+            operation === 'UNTAG' ? '确认移除' : operation === 'PUSH' ? '确认推送' : '确认删除'
+          }
           busy={busy}
           error={error}
           onConfirm={() => void send()}

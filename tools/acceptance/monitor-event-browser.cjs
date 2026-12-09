@@ -153,8 +153,17 @@ async function run() {
                 Status: 'Up 2 hours',
               },
             ];
+          const imageId = 'sha256:' + 'd'.repeat(64);
+          if (path === '/images/' + encodeURIComponent(imageId) + '/json')
+            return { Id: imageId, Config: {} };
           if (path !== '/containers/' + id + '/json') throw new EngineError(404);
-          return { Id: id, Name: '/orders', Config: { Tty: true } };
+          return {
+            Id: id,
+            Name: '/orders',
+            Image: imageId,
+            HostConfig: {},
+            Config: { Image: 'fixture:v1', Tty: true, Env: ['PRIVATE=browser-fixture-secret'] },
+          };
         },
         stream: async (path) => {
           commands.push({ host: target.id, command: path });
@@ -399,6 +408,21 @@ async function run() {
     assert((await replacement.getAttribute('href')).includes(containerB));
     await replacement.click();
     await page.locator('.runtime-list > li').filter({ hasText: 'orders' }).waitFor();
+    await page.getByRole('button', { name: '导出与对比容器配置' }).click();
+    const configDialog = page.getByRole('dialog', { name: '导出与对比容器配置' });
+    const configText = configDialog.getByRole('textbox', { name: '配置文本' });
+    await configText.waitFor();
+    assert.match(await configText.inputValue(), /services:/);
+    assert.doesNotMatch(await configText.inputValue(), /browser-fixture-secret/);
+    await configDialog.getByLabel('查看方式').selectOption('run');
+    assert.match(await configText.inputValue(), /^'docker' 'run'/);
+    assert.doesNotMatch(await configText.inputValue(), /browser-fixture-secret/);
+    await page.keyboard.press('Escape');
+    await configDialog.waitFor({ state: 'hidden' });
+    console.log(
+      'PASS container reverse opens in the monitoring page and masks secrets in Compose and run exports',
+    );
+
     await page.getByRole('link', { name: '返回告警位置' }).click();
     await page.getByRole('link', { name: '使用运维方案处置' }).click();
     await page.getByLabel('任务内容').selectOption(fixedPlan.id);

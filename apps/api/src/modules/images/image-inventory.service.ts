@@ -1,3 +1,4 @@
+import { imageDetail } from './image-detail';
 import { ConflictException, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { DatabaseService } from '../../core/database/database.service';
 import { SshService, type SshTarget } from '../../infrastructure/ssh/ssh.service';
@@ -66,6 +67,12 @@ export class ImageInventoryService {
     private readonly servers: ServersService,
     private readonly ssh: SshService,
   ) {}
+
+  async detail(serverId: string, id: string) {
+    if (!digestPattern.test(id)) throw new ConflictException('请选择完整的镜像 ID');
+    const target = await this.servers.get(serverId);
+    return this.ssh.withDocker(target, { timeout: 20 }, (engine) => imageDetail(engine, id));
+  }
 
   private async observe(server: SshTarget, endpoint: string) {
     const observedAt = Date.now();

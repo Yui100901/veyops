@@ -1,0 +1,181 @@
+import { Injectable } from '@nestjs/common';
+import type { DockerEngine } from '../../infrastructure/docker/engine';
+import { SshService } from '../../infrastructure/ssh/ssh.service';
+import { ServersService } from '../servers/servers.service';
+interface Member {
+  Id: string;
+  Names: string[];
+  ImageID: string;
+  State: string;
+  Status: string;
+  Labels?: Record<string, string>;
+  Mounts: { Type: string; Name?: string; Destination: string; RW: boolean }[];
+  Ports: { IP?: string; PrivatePort: number; PublicPort?: number; Type: string }[];
+  NetworkSettings?: {
+    Networks?: Record<string, { NetworkID: string; IPAddress: string; GlobalIPv6Address?: string }>;
+  };
+}
+interface Volume {
+  Name: string;
+  Driver: string;
+  Scope: string;
+  UsageData?: { Size: number };
+}
+interface Network {
+  Id: string;
+  Name: string;
+  Driver: string;
+  Scope: string;
+  IPAM?: { Config?: { Subnet?: string; Gateway?: string }[] };
+}
+const budget = 500;
+export async function resourceReport(engine: DockerEngine) {
+  const { ID, ServerVersion } = await engine.json<{ ID: string; ServerVersion: string }>('/info');
+  // A failed optional section must never turn an unreadable mount into an unused volume.
+  const [containers, networks, volumes] = await Promise.allSettled([
+    engine.json<Member[]>('/containers/json?all=1&limit=' + String(budget + 1)),
+    engine.json<Network[]>('/networks'),
+    engine.json<{ Volumes: Volume[] | null }>('/volumes'),
+  ]);
+  const errors: string[] = [];
+  if (containers.status === 'rejected') errors.push('容器清单不可读');
+  if (networks.status === 'rejected') errors.push('网络清单不可读');
+  if (volumes.status === 'rejected') errors.push('卷清单不可读');
+  const members = containers.status === 'fulfilled' ? containers.value : [];
+  const nets = networks.status === 'fulfilled' ? networks.value : [];
+  const vols = volumes.status === 'fulfilled' ? (volumes.value.Volumes ?? []) : [];
+  const complete = containers.status === 'fulfilled' && members.length <= budget;
+  if ([members, nets, vols].some((a) => a.length > budget))
+    errors.push('单类最多展示 500 项，当前报告不完整');
+  const rows = members
+    .slice(0, budget)
+    .map((c) => ({
+      id: c.Id,
+      name: c.Names[0]?.replace(/^\//, '') ?? c.Id,
+      imageId: c.ImageID,
+      state: c.State,
+      health: /\((healthy|unhealthy|health: starting)\)/.exec(c.Status)?.[1] ?? null,
+      project: c.Labels?.['com.docker.compose.project'] ?? null,
+      ports: (c.Ports ?? []).map((p) => ({
+        ip: p.IP,
+        host: p.PublicPort,
+        container: p.PrivatePort,
+        protocol: p.Type,
+      })),
+      networks: Object.entries(c.NetworkSettings?.Networks ?? {}).map(([name, n]) => ({
+        id: n.NetworkID,
+        name,
+        ipv4: n.IPAddress,
+        ipv6: n.GlobalIPv6Address,
+      })),
+      mounts: (c.Mounts ?? []).map((m) => ({
+        type: m.Type,
+        name: m.Name ?? null,
+        target: m.Destination,
+        writable: m.RW,
+      })),
+    }));
+  const netUsers = new Map<string, string[]>(),
+    volUsers = new Map<string, Set<string>>();
+  for (const c of rows) {
+    for (const n of c.networks) {
+      const users = netUsers.get(n.id) ?? [];
+      users.push(c.name);
+      netUsers.set(n.id, users);
+    }
+    for (const m of c.mounts)
+      if (m.type === 'volume' && m.name) {
+        const users = volUsers.get(m.name) ?? new Set();
+        users.add(c.name);
+        volUsers.set(m.name, users);
+      }
+  }
+  if ((await engine.json<{ ID: string }>('/info')).ID !== ID)
+    throw Error('读取期间 Docker 引擎已变化');
+  return {
+    engineId: ID,
+    version: ServerVersion,
+    observedAt: Date.now(),
+    errors,
+    completeContainerList: complete,
+    containers: rows,
+    networks: nets
+      .slice(0, budget)
+      .map((n) => ({
+        id: n.Id,
+        name: n.Name,
+        driver: n.Driver,
+        scope: n.Scope,
+        subnets: (n.IPAM?.Config ?? []).map((p) => ({ subnet: p.Subnet, gateway: p.Gateway })),
+        containers: netUsers.get(n.Id) ?? [],
+      })),
+    volumes: vols
+      .slice(0, budget)
+      .map((v) => ({
+        name: v.Name,
+        driver: v.Driver,
+        scope: v.Scope,
+        bytes:
+          v.UsageData && Number.isSafeInteger(v.UsageData.Size) && v.UsageData.Size >= 0
+            ? v.UsageData.Size
+            : null,
+        containers: [...(volUsers.get(v.Name) ?? [])],
+      })),
+  };
+}
+@Injectable()
+export class DockerResourceReports {
+  private readonly shared = new Map<
+    string,
+    { until: number; result: ReturnType<typeof resourceReport> }
+  >();
+  constructor(
+    private readonly servers: ServersService,
+    private readonly ssh: SshService,
+  ) {}
+  private async forServer(serverId: string) {
+    const target = await this.servers.get(serverId);
+    const key = JSON.stringify([
+      target.id,
+      target.host,
+      target.port,
+      target.username,
+      target.credentialId,
+      target.hostKeyFingerprint,
+      target.dockerSocketPath,
+    ]);
+    const now = Date.now();
+    for (const [k, v] of this.shared) if (v.until <= now) this.shared.delete(k);
+    let entry = this.shared.get(key);
+    if (!entry) {
+      const result = this.ssh.withDocker(target, { timeout: 20 }, resourceReport);
+      entry = { until: now + 25000, result };
+      this.shared.set(key, entry);
+      const current = entry;
+      void result.then(
+        () => {
+          current.until = Date.now() + 5000;
+        },
+        () => {
+          if (this.shared.get(key) === current) this.shared.delete(key);
+        },
+      );
+      if (this.shared.size > 96) this.shared.delete(this.shared.keys().next().value!);
+    }
+    return { serverId, name: target.name, report: await entry.result };
+  }
+  async collect(ids: string[]) {
+    const rows = [];
+    for (let i = 0; i < ids.length; i += 4) {
+      const batch = ids.slice(i, i + 4);
+      const results = await Promise.allSettled(batch.map((id) => this.forServer(id)));
+      for (const [j, r] of results.entries())
+        rows.push(
+          r.status === 'fulfilled'
+            ? r.value
+            : { serverId: batch[j], error: '服务器不存在、不可达或当前账号无法读取 Docker。' },
+        );
+    }
+    return { servers: rows };
+  }
+}

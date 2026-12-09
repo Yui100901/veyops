@@ -1,3 +1,4 @@
+import { DockerResourceReport } from './DockerResourceReport';
 import { useEffect, useState } from 'react';
 import { activeTask, formatTime, useResource } from '../../api';
 import { DeleteIconButton, ErrorBanner, Loading, RefreshButton, Section } from '../../components';
@@ -26,6 +27,7 @@ export function ServerImages({
   const [selected, setSelected] = useState<string[]>([]);
   const [references, setReferences] = useState<Record<string, string>>({});
   const [action, setAction] = useState<ImageAction | 'IMPORT'>();
+  const [diagnose, setDiagnose] = useState(false);
   const [tasks, setTasks] = useState<SubmittedImageTask[]>([]);
   const [pendingImport, setPendingImport] = useState('');
   const importTask = useResource<Task>(
@@ -76,13 +78,32 @@ export function ServerImages({
     <Section
       title="镜像清单"
       body="compact"
-      action={<RefreshButton onClick={refresh} />}
+      action={
+        <div className="workbench-actions">
+          <button
+            type="button"
+            className="button secondary small"
+            onClick={() => setDiagnose(true)}
+          >
+            资源诊断
+          </button>
+          <RefreshButton onClick={refresh} />
+        </div>
+      }
       subtitle={
         data?.observedAt
           ? (data.stale ? '最近成功盘点' : '盘点时间') + ' · ' + formatTime(data.observedAt)
           : undefined
       }
     >
+      {diagnose && (
+        <DockerResourceReport
+          servers={servers}
+          groups={groups}
+          host={serverId}
+          close={() => setDiagnose(false)}
+        />
+      )}
       <ErrorBanner error={inventory.error || data?.error} retry={refresh} />
       {canOperate && (
         <div className="workbench-actions image-action-bar">
@@ -115,6 +136,38 @@ export function ServerImages({
             onClick={() => setAction('EXPORT')}
           >
             导出所选
+          </button>
+          <button
+            type="button"
+            className="button secondary small"
+            disabled={!live || sourceImages.length !== 1}
+            onClick={() => setAction('TAG')}
+          >
+            添加标签
+          </button>
+          <button
+            type="button"
+            className="button secondary small"
+            disabled={!live || sourceImages.length !== 1}
+            onClick={() => setAction('UNTAG')}
+          >
+            移除标签
+          </button>
+          <button
+            type="button"
+            className="button secondary small"
+            disabled={!live || !sourceImages.length}
+            onClick={() => setAction('PUSH')}
+          >
+            推送到仓库
+          </button>
+          <button
+            type="button"
+            className="button secondary small"
+            disabled={!live || sourceImages.length !== 1}
+            onClick={() => setAction('CREATE_CONTAINER')}
+          >
+            创建容器
           </button>
           <DeleteIconButton
             label="删除所选镜像"
@@ -196,6 +249,7 @@ export function ServerImages({
               {images.map((image) => (
                 <ServerImageRow
                   key={image.imageId}
+                  serverId={serverId}
                   image={image}
                   located={locating}
                   canOperate={canOperate}

@@ -16,6 +16,8 @@ test('migrated Docker services do not dispatch Docker command lines', async () =
     'images/image-operations.service',
     'images/image-operation-commands',
     'images/image-inventory.service',
+    'images/image-detail',
+    'images/container-create',
     'artifacts/artifact-physical.service',
     'deployments/release-version-observation',
     'deployments/engine-runtime-evidence',

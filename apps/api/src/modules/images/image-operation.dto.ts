@@ -1,3 +1,4 @@
+import { CreateContainerInput } from './container-create';
 import { BadRequestException } from '@nestjs/common';
 import { Type } from 'class-transformer';
 import {
@@ -12,6 +13,7 @@ import {
   Matches,
   MaxLength,
   ValidateNested,
+  IsObject,
 } from 'class-validator';
 import { operations, type ImageOperation, type ExportDestination } from './image-operation.types';
 import { isDockerRegistryRepository } from '../artifacts/artifact-physical.service';
@@ -47,6 +49,12 @@ export class ImageOperationDto {
   @ArrayUnique()
   @IsUUID('all', { each: true })
   targetServerIds?: string[];
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => CreateContainerInput)
+  container?: CreateContainerInput;
+  @IsOptional() @IsString() @MaxLength(512) newReference?: string;
   @IsOptional() @IsUUID() registryId?: string;
   @IsOptional() @IsIn(['DOWNLOAD', 'SERVER_DIRECTORY']) destination?: ExportDestination;
   @IsOptional() @IsString() @MaxLength(1024) directory?: string;
@@ -112,9 +120,44 @@ export function operationSelections(input: ImageOperationDto) {
     !operations.includes(operation) ||
     (operation === 'PULL'
       ? !references?.length || images !== undefined
-      : !images?.length || references !== undefined || registryId !== undefined)
+      : !images?.length ||
+        references !== undefined ||
+        (operation !== 'PUSH' && registryId !== undefined))
   )
     throw new BadRequestException('请选择此操作对应的镜像');
+  if (
+    operation === 'CREATE_CONTAINER'
+      ? !input.container || images?.length !== 1 || targetServerIds !== undefined
+      : input.container !== undefined
+  )
+    throw new BadRequestException('创建容器需要一份镜像和容器配置');
+  if (operation === 'TAG') {
+    if (
+      images?.length !== 1 ||
+      !input.newReference ||
+      !imageReference(input.newReference).tag ||
+      imageReference(input.newReference).digest
+    )
+      throw new BadRequestException('请选择一个镜像并填写带标签的目的引用');
+  } else if (input.newReference !== undefined) throw new BadRequestException('此操作无需新标签');
+  if (
+    operation === 'PUSH' &&
+    (!registryId ||
+      images?.some(
+        (i) =>
+          !i.reference || !imageReference(i.reference).tag || imageReference(i.reference).digest,
+      ))
+  )
+    throw new BadRequestException('推送需要已配置的 Registry 和本地的明确标签');
+  if (
+    operation === 'UNTAG' &&
+    images?.some(
+      (i) => !i.reference || !imageReference(i.reference).tag || imageReference(i.reference).digest,
+    )
+  )
+    throw new BadRequestException('请选择要移除的明确标签');
+  if ((operation === 'TAG' || operation === 'PUSH' || operation === 'UNTAG') && targetServerIds)
+    throw new BadRequestException('此操作只针对来源服务器');
   if ((operation === 'PULL' || operation === 'MIGRATE') && !targetServerIds?.length)
     throw new BadRequestException('请选择目标服务器');
   if (
