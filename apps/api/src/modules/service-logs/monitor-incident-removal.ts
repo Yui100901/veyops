@@ -57,6 +57,31 @@ export async function preserveHostIncidents(
       .orderBy('member.id')
       .executeTakeFirst();
     if (!successor) continue;
+    const migrated = await tx
+      .updateTable('incident_cases')
+      .set({ anchor_id: successor.id })
+      .where('anchor_id', '=', root.id)
+      .returning('id')
+      .executeTakeFirst();
+    if (migrated) {
+      const survivor = await tx
+        .selectFrom('service_log_sources')
+        .select(['monitor_id', 'project_id'])
+        .where('id', '=', successor.location_id)
+        .executeTakeFirstOrThrow();
+      await tx
+        .updateTable('operations_notices')
+        .set({
+          project_id: survivor.project_id,
+          href:
+            '#/service-management/' +
+            survivor.monitor_id +
+            '?' +
+            new URLSearchParams({ locationId: successor.location_id, eventId: successor.id }),
+        })
+        .where('event_key', 'like', migrated.id + '/%')
+        .execute();
+    }
     await tx
       .updateTable('service_monitor_notices')
       .set((eb) => ({

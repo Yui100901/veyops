@@ -5,7 +5,8 @@ import type {
 } from '../../modules/service-logs/runtime-observation';
 import type { NotificationLevel } from '../../modules/notifications/notification.types';
 
-export interface ServiceMonitorStateSchema {
+import type { IncidentTables } from './incident-collaboration';
+export interface ServiceMonitorStateSchema extends IncidentTables {
   maintenance_windows: {
     id: string;
     scope_type: 'SERVER' | 'GROUP';

@@ -80,6 +80,11 @@ interface DeliveryNotice extends NoticeBase {
 }
 
 interface HostIncident {
+  handler: string | null;
+  note: string | null;
+  task: string | null;
+  reviewed: number | null;
+  active: boolean;
   status: 'UNREACHABLE' | 'RECOVERED';
   serverId: string;
   serverName: string;
@@ -108,6 +113,7 @@ interface AddressProbeNotice {
 
 type Notice =
   | DeliveryNotice
+  | (NoticeBase & { stage: 'OPERATIONS'; title: string; message: string; href: string })
   | (NoticeBase & { stage: 'ADDRESS_PROBE'; addressProbe: AddressProbeNotice })
   | (NoticeBase & {
       stage: 'MOUNT_CAPACITY';
@@ -128,6 +134,8 @@ type Notice =
 
 function noticeTitle(notice: Notice) {
   switch (notice.stage) {
+    case 'OPERATIONS':
+      return notice.title;
     case 'SERVICE_MONITOR':
       if (notice.hostIncident)
         return notice.hostIncident.status === 'RECOVERED' ? '主机采集连接恢复' : '主机采集连接中断';
@@ -329,7 +337,9 @@ export function NotificationPage() {
                       )}
                       <h3>{noticeTitle(notice)}</h3>
                       <LevelBadge level={notice.level} />
-                      {!monitor && !address && !capacity && <Status value={notice.status} />}
+                      {notice.stage !== 'OPERATIONS' && !monitor && !address && !capacity && (
+                        <Status value={notice.status} />
+                      )}
                     </div>
                     <time dateTime={new Date(notice.createdAt).toISOString()}>
                       {formatTime(notice.createdAt)}
@@ -352,9 +362,31 @@ export function NotificationPage() {
                       .filter(Boolean)
                       .join(' · ') || '—'}
                   </p>
+                  {notice.stage === 'OPERATIONS' && (
+                    <p>
+                      {notice.message} ·{' '}
+                      <a className="text-link" href={notice.href}>
+                        查看详情
+                      </a>
+                    </p>
+                  )}
                   {hostIncident ? (
                     <details className="notice-affected-locations">
-                      <summary>受影响的监控位置（{hostIncident.affectedLocations.length}）</summary>
+                      <summary>
+                        {hostIncident.reviewed
+                          ? '已复核'
+                          : hostIncident.active
+                            ? hostIncident.handler
+                              ? '处理中'
+                              : '待认领'
+                            : '已恢复、待复核'}{' '}
+                        · {hostIncident.handler ?? '待认领'} · 受影响的监控位置（
+                        {hostIncident.affectedLocations.length}）
+                      </summary>
+                      {hostIncident.note && <p>{hostIncident.note}</p>}
+                      {hostIncident.task && (
+                        <a href={'#/tasks/' + hostIncident.task}>查看关联任务</a>
+                      )}
                       {hostIncident.affectedLocations.map((item) => (
                         <div key={item.locationId}>
                           <a
