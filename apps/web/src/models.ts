@@ -308,6 +308,7 @@ export interface Task {
   interactive?: boolean;
   id: string;
   canReuseCommand?: boolean;
+  sourceTaskId?: string;
   canDelete?: boolean;
   flowRunId?: string;
   flowNodeId?: string;
@@ -340,6 +341,8 @@ export interface Task {
   errorMessage?: string;
 }
 export interface TaskTarget {
+  startedAt?: number | null;
+  sshFailure?: 'CONNECTION' | 'AUTHENTICATION' | null;
   id: string;
   serverId: string;
   serverName: string;

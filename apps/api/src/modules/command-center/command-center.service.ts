@@ -1,6 +1,15 @@
-import { Injectable, OnModuleInit } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  OnModuleInit,
+} from '@nestjs/common';
 import { TasksService } from '../tasks/tasks.service';
-import { ExecuteCommandDto, TargetSelectionDto } from './command.dto';
+import { ExecuteCommandDto, CommandPreviewDto } from './command.dto';
+import type { CurrentUser, Role } from '../auth/auth.decorators';
+import type { SshTarget } from '../../infrastructure/ssh/ssh.service';
+import type { TaskPayload } from '../tasks/tasks.types';
 import { TargetResolver } from './target-resolver.service';
 import { TaskHandlerRegistry } from '../tasks/task-handler.registry';
 import { MultiTargetExecutor } from '../../infrastructure/ssh/multi-target.executor';
@@ -24,19 +33,80 @@ export class CommandCenterService implements OnModuleInit {
       execute: (task, context) => this.executor.execute(task, context),
     });
   }
-  preview(input: TargetSelectionDto) {
-    return this.targets.preview(input);
+  async preview(input: CommandPreviewDto, user: CurrentUser) {
+    if (!input.sourceTaskId) return this.targets.preview(input);
+    const targets = await this.targets.resolve(input);
+    await this.checkSource(input, user.id, user.role, targets);
+    return this.targets.previewResolved(targets);
   }
-  private async prepareExecution(input: ExecuteCommandDto): Promise<CreateTaskInput> {
+
+  private async checkSource(
+    input: CommandPreviewDto,
+    userId: string,
+    role: Role | undefined,
+    targets: SshTarget[],
+  ) {
+    if (!input.sourceTaskId) return;
+    const source = await this.tasks.row(input.sourceTaskId);
+    if (role !== 'ADMIN' && (role !== 'OPERATOR' || source.created_by !== userId))
+      throw new ForbiddenException('只能从自己提交的任务选择目标');
+    if (
+      !['COMMAND', 'OPERATION_PLAN'].includes(source.task_type) ||
+      input.groupIds?.length ||
+      input.tags?.length ||
+      input.deploymentTargetIds?.length ||
+      input.projectIds?.length ||
+      input.environmentIds?.length ||
+      !input.serverIds?.length
+    )
+      throw new BadRequestException('请选择原命令或运维方案中的具体服务器');
+    const snapshots = new Map(
+      (JSON.parse(source.payload_json) as TaskPayload).targets.map((t) => [t.id, t]),
+    );
+    const rows = await this.tasks.targets(source.id);
+    const eligible = new Set(
+      rows
+        .filter((r) => ['FAILED', 'NEEDS_ATTENTION', 'TIMED_OUT', 'CANCELLED'].includes(r.status))
+        .map((r) => r.serverId),
+    );
+    for (const t of targets) {
+      const old = snapshots.get(t.id);
+      if (!old || !eligible.has(t.id))
+        throw new BadRequestException('所选服务器不在原任务的异常目标中');
+      if (
+        !old.credentialNonce ||
+        old.host !== t.host ||
+        old.port !== t.port ||
+        old.username !== t.username ||
+        old.credentialId !== t.credentialId ||
+        old.credentialNonce !== t.credentialNonce ||
+        old.hostKeyFingerprint !== t.hostKeyFingerprint
+      )
+        throw new ConflictException(
+          t.name + ' 的 SSH 配置与原任务不一致，请先核对服务器，再从运维命令重新选择',
+        );
+    }
+  }
+
+  private async prepareExecution(
+    input: ExecuteCommandDto,
+    userId: string,
+    role?: Role,
+  ): Promise<CreateTaskInput> {
     const scope = await this.targets.executionScope(input);
     const settings = await this.settings.get(scope?.projectId);
+    if (input.sourceTaskId && !input.expectedTargetHash)
+      throw new BadRequestException('请先预览所选目标');
+    const targets = await this.targets.resolveForExecution(input);
+    await this.checkSource(input, userId, role, targets);
     return {
       type: 'COMMAND',
       name: input.name ?? '临时命令',
       scope,
       payload: {
         ...(input.interactive && { interactive: true }),
-        targets: await this.targets.resolveForExecution(input),
+        targets,
+        ...(input.sourceTaskId && { sourceTaskId: input.sourceTaskId }),
         steps: [{ name: '执行命令', command: input.command }],
         strategy: input.strategy,
         maxParallel: input.maxParallel ?? settings.defaultMaxParallelTargets,
@@ -56,10 +126,20 @@ export class CommandCenterService implements OnModuleInit {
       },
     };
   }
-  async execute(input: ExecuteCommandDto, userId: string) {
-    const task = await this.tasks.create(await this.prepareExecution(input), userId);
+  async execute(input: ExecuteCommandDto, userId: string, role?: Role) {
+    const command = await this.prepareExecution(input, userId, role);
+    const task = await this.tasks.create(
+      command,
+      userId,
+      input.sourceTaskId
+        ? async (tx) => {
+            await this.targets.resolveForExecution(input, tx);
+          }
+        : undefined,
+    );
     await this.audit.record(userId, 'command.execute', 'task', task.id, {
-      targetCount: (await this.tasks.targets(task.id)).length,
+      targetCount: command.payload.targets.length,
+      ...(input.sourceTaskId && { sourceTaskId: input.sourceTaskId }),
     });
     return task;
   }

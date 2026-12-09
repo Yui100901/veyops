@@ -152,7 +152,8 @@ function ParameterField({ parameter }: { parameter: OperationParameter }) {
 
 export function OperationsCenterPage({ tab, user }: { tab: OperationsTab; user: User }) {
   const query = new URLSearchParams(useRoute().split('?')[1]);
-  const reuseId = query.get('reuse');
+  const sourceTask = query.get('sourceTask');
+  const reuseId = sourceTask ? null : query.get('reuse');
   const planId = query.get('planId') ?? '';
   const reviewVersion = Number(query.get('version')) || undefined;
   const activeTab = tab === 'commands' && reuseId ? 'tasks' : tab;
@@ -185,9 +186,11 @@ export function OperationsCenterPage({ tab, user }: { tab: OperationsTab; user: 
         <CommandWorkspace
           key={query.toString()}
           user={user}
+          sourceTask={sourceTask}
+          serverIds={query.getAll('server')}
           reuseId={reuseId}
-          planId={planId}
-          eventId={query.get('eventId')}
+          planId={sourceTask ? '' : planId}
+          eventId={sourceTask ? null : query.get('eventId')}
           reviewVersion={reviewVersion}
         />
       ) : activeTab === 'schedules' ? (
@@ -200,12 +203,16 @@ export function OperationsCenterPage({ tab, user }: { tab: OperationsTab; user: 
 }
 
 function CommandWorkspace({
+  sourceTask,
+  serverIds,
   eventId,
   user,
   reuseId,
   planId,
   reviewVersion,
 }: {
+  sourceTask: string | null;
+  serverIds: string[];
   eventId: string | null;
   user: User;
   reuseId: string | null;
@@ -231,6 +238,8 @@ function CommandWorkspace({
     <>
       <ErrorBanner error={reusable.error} retry={reusable.reload} />
       <CommandTaskPage
+        sourceTask={sourceTask}
+        serverIds={serverIds}
         eventContext={event.data ?? undefined}
         user={user}
         reuse={reusable.data ?? undefined}
@@ -242,19 +251,27 @@ function CommandWorkspace({
 }
 
 function CommandTaskPage({
+  sourceTask,
+  serverIds,
   eventContext,
   user,
   reuse,
   initialPlanId,
   initialVersion,
 }: {
+  sourceTask: string | null;
+  serverIds: string[];
   eventContext?: EventContext;
   user: User;
   reuse?: CommandReuse;
   initialPlanId: string;
   initialVersion?: number;
 }) {
-  const source = eventContext ? { serverIds: [eventContext.serverId] } : reuse?.selection;
+  const source = sourceTask
+    ? { serverIds }
+    : eventContext
+      ? { serverIds: [eventContext.serverId] }
+      : reuse?.selection;
   const previousSelector = Boolean(
     source?.deploymentTargetIds?.length ||
     source?.tags?.length ||
@@ -388,7 +405,10 @@ function CommandTaskPage({
     setError('');
     setStarted(undefined);
     try {
-      const targets = await post<TargetPreview>('/commands/preview', targetsSelection);
+      const targets = await post<TargetPreview>('/commands/preview', {
+        ...targetsSelection,
+        ...(sourceTask && { sourceTaskId: sourceTask }),
+      });
       if (executionPlan && version?.sharedExecution) {
         const proposal = await post<{ graph: OperationGraphPreview }>(`${planEndpoint}/preview`, {
           ...targetsSelection,
@@ -434,6 +454,7 @@ function CommandTaskPage({
           )
         : await post<Task>('/commands/execute', {
             ...confirmed,
+            ...(sourceTask && { sourceTaskId: sourceTask }),
             name: name.trim() || '执行命令任务',
             command,
           });
@@ -459,6 +480,11 @@ function CommandTaskPage({
 
   return (
     <div className="workbench-stack">
+      {sourceTask && (
+        <a className="back-link" href={'#/tasks/' + encodeURIComponent(sourceTask)}>
+          返回来源任务
+        </a>
+      )}
       {eventContext && (
         <div className="workbench-actions">
           <a className="back-link" href={'#' + monitorEventPath(eventContext)}>
@@ -502,7 +528,7 @@ function CommandTaskPage({
                 <BatchTargetPicker
                   selection={targetsSelection}
                   onChange={setSelection}
-                  disabled={!editing || !!eventContext || fixedServerIds.length > 0}
+                  disabled={!editing || !!sourceTask || !!eventContext || fixedServerIds.length > 0}
                 />
                 {fixedServerIds.length > 0 && (
                   <p className="field-note">该版本使用开始节点配置的固定目标。</p>
@@ -513,7 +539,7 @@ function CommandTaskPage({
                   <Field label="任务内容">
                     <select
                       value={planId}
-                      disabled={!editing}
+                      disabled={!editing || !!sourceTask}
                       onChange={(event) => {
                         setPlanId(event.target.value);
                         setVersionNumber(undefined);

@@ -29,10 +29,12 @@ export interface SshOptions {
   secrets?: string[];
   variables?: ExecutionVariables;
 }
+export type SshFailurePhase = 'CONNECTION' | 'AUTHENTICATION';
 export class SshExecutionError extends Error {
   constructor(
     message: string,
     public readonly kind: 'FAILED' | 'TIMED_OUT' | 'CANCELLED' | 'NEEDS_ATTENTION' = 'FAILED',
+    public readonly phase?: SshFailurePhase,
   ) {
     super(message);
   }
@@ -40,7 +42,11 @@ export class SshExecutionError extends Error {
 
 export class SshHostKeyMismatchError extends SshExecutionError {
   constructor(kind: 'FAILED' | 'NEEDS_ATTENTION' = 'FAILED') {
-    super('SSH 主机指纹与已确认值不一致，连接已中止', kind);
+    super(
+      'SSH 主机指纹与已确认值不一致，连接已中止',
+      kind,
+      kind === 'FAILED' ? 'CONNECTION' : undefined,
+    );
   }
 }
 
@@ -143,6 +149,7 @@ export class SshService {
     return new Promise((resolve, reject) => {
       const client = new Client();
       let channel: ClientChannel | undefined;
+      let execRequested = false;
       let settled = false;
       let hostKeyRejected = false;
       const inputChannel = new AbortController();
@@ -244,9 +251,10 @@ export class SshService {
           client.end();
           return;
         }
+        execRequested = true;
         client.exec(script, options.interactiveInput ? { pty: { term: 'dumb' } } : {}, (error, stream) => {
           if (error) {
-            finish(new SshExecutionError(redactText(error.message, secretValues)));
+            finish(new SshExecutionError(redactText(error.message, secretValues), 'NEEDS_ATTENTION'));
             return;
           }
           if (settled) {
@@ -287,10 +295,15 @@ export class SshService {
       client.on('error', (error: Error) =>
         finish(
           hostKeyRejected
-            ? new SshHostKeyMismatchError(channel ? 'NEEDS_ATTENTION' : 'FAILED')
+            ? new SshHostKeyMismatchError(execRequested ? 'NEEDS_ATTENTION' : 'FAILED')
             : new SshExecutionError(
                 redactText(error.message, secretValues),
-                channel ? 'NEEDS_ATTENTION' : 'FAILED',
+                execRequested ? 'NEEDS_ATTENTION' : 'FAILED',
+                execRequested
+                  ? undefined
+                  : (error as Error & { level?: string }).level === 'client-authentication'
+                    ? 'AUTHENTICATION'
+                    : 'CONNECTION',
               ),
         ),
       );
@@ -298,10 +311,11 @@ export class SshService {
         if (!settled)
           finish(
             hostKeyRejected
-              ? new SshHostKeyMismatchError(channel ? 'NEEDS_ATTENTION' : 'FAILED')
+              ? new SshHostKeyMismatchError(execRequested ? 'NEEDS_ATTENTION' : 'FAILED')
               : new SshExecutionError(
-                  'SSH 连接意外断开，远程执行结果未知',
-                  channel ? 'NEEDS_ATTENTION' : 'FAILED',
+                  execRequested ? 'SSH 连接意外断开，远程执行结果未知' : 'SSH 连接在命令下发前断开',
+                  execRequested ? 'NEEDS_ATTENTION' : 'FAILED',
+                  execRequested ? undefined : 'CONNECTION',
                 ),
           );
       });

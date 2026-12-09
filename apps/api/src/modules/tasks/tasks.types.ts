@@ -62,6 +62,7 @@ export interface TaskPayload {
   pipeline?: PipelineSnapshot;
   commandTemplate?: { id: string; version: number };
   commandSelection?: { targets: TargetSelectionDto; confirmedTargetHash?: string };
+  sourceTaskId?: string;
   retryOf?: { taskId: string; targetId: string };
 }
 export interface TaskRecord {
@@ -82,6 +83,7 @@ export interface TaskExecutionContext {
     status: TaskStatus,
     exitCode: number | null,
     error?: string,
+    sshFailure?: import('../../infrastructure/ssh/ssh.service').SshFailurePhase,
   ): Promise<void>;
   startStep(
     targetId: string,
