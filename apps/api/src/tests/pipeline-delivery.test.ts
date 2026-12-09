@@ -1,3 +1,4 @@
+import { composeEngineFixture } from './helpers/compose-engine-fixture';
 import { dockerSaveFixture } from './helpers/docker-save-fixture';
 import { gzipSync } from 'node:zlib';
 import { Readable } from 'node:stream';
@@ -89,6 +90,11 @@ async function checkDelivery(databaseUrl?: string) {
   let archivePlatformMismatch = false;
   let auxiliaryCommit = 'c'.repeat(40);
   const processRunner = new ProcessRunnerService();
+  const runtimeByTarget = new Map<string, ReturnType<typeof composeEngineFixture>>();
+  function runtime(server: string) {
+    if (!runtimeByTarget.has(server)) runtimeByTarget.set(server, composeEngineFixture(imageId));
+    return runtimeByTarget.get(server)!;
+  }
   const archiveEngine = {
     signal: new AbortController().signal,
     json: async () => ({ Id: imageId, Os: 'linux', Architecture: 'amd64' }),
@@ -169,7 +175,7 @@ async function checkDelivery(databaseUrl?: string) {
             if (path === '/version')
               return { Os: 'linux', Arch: archivePlatformMismatch ? 'arm64' : 'amd64' };
             if (path === '/info') return { ID: 'fixture-engine-' + target.id };
-            if (path.startsWith('/containers/json?')) return [];
+            if (path.startsWith('/containers/')) return runtime(target.id).read(path);
             throw Error('Unexpected Docker API request ' + path);
           },
           stream: async (path: string, method: string, body: Readable) => {
@@ -189,6 +195,7 @@ async function checkDelivery(databaseUrl?: string) {
         }),
       execute: async (target: { id: string }, command: string, options?: SshOptions) => {
         remoteCommands.push({ serverId: target.id, command });
+        runtime(target.id).up(command);
         let stdout = '';
         const emit = (chunk: string) => {
           stdout += chunk;
@@ -231,6 +238,7 @@ async function checkDelivery(databaseUrl?: string) {
           const tag = /:([^:']+)'$/.exec(command)?.[1];
           emit(`${tag}: digest: ${imageDigest} size: 321\n`);
         }
+        if (command.includes('config --services')) emit('web\n');
         if (command.includes('config --images'))
           emit(`${/^VEYOPS_IMAGE='([^']+)'/.exec(command)?.[1]}\n`);
         if (command.includes('{{.ID}}')) emit(`fixture-engine-${target.id}\n`);

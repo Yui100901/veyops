@@ -1,6 +1,7 @@
 import type { DockerEngine } from '../../infrastructure/docker/engine';
 import { containerPath, type ContainerInspect } from '../../infrastructure/docker/containers';
-import { replicaLimit } from '../deployments/compose-version-evidence';
+import { inspectImage } from '../../infrastructure/docker/images';
+import { dockerImageId, replicaLimit } from '../deployments/compose-version-evidence';
 import { setTimeout as delay } from 'node:timers/promises';
 import { SshExecutionError } from '../../infrastructure/ssh/ssh.service';
 import { BuildCommandError } from '../builds/builds.service';
@@ -12,11 +13,12 @@ status=$(curl --disable --fail --silent --show-error --output /dev/null --write-
 case "$status" in 2[0-9][0-9]) ;; *) echo "非成功 HTTP 状态：$status" >&2; exit 1 ;; esac`;
 }
 
-export async function composeHealthCheck(
+async function visitComposeMembers(
   engine: DockerEngine,
   project: string,
   services: string[],
-  expectedEngine?: string,
+  expectedEngine: string | undefined,
+  visit: (container: ContainerInspect) => void,
 ) {
   if (expectedEngine && (await engine.json<{ ID: string }>('/info')).ID !== expectedEngine)
     throw Error('发布目标 Docker 引擎已变化');
@@ -33,7 +35,6 @@ export async function composeHealthCheck(
     return rows.map((r) => containerPath(r.Id)).sort();
   };
   const initial = await members();
-  let running = false;
   for (const path of initial) {
     const c = await engine.json<ContainerInspect>(path + '/json');
     const labels = c.Config.Labels;
@@ -44,6 +45,51 @@ export async function composeHealthCheck(
       labels['com.docker.compose.oneoff']?.toLowerCase() === 'true'
     )
       continue;
+    visit(c);
+  }
+  if (JSON.stringify(await members()) !== JSON.stringify(initial))
+    throw new BuildCommandError(1, '核验期间 Compose 实例发生变化');
+}
+
+export async function verifyComposeImages(
+  engine: DockerEngine,
+  project: string,
+  services: string[],
+  pins: { imageReference: string; imageId?: string }[],
+  expectedEngine?: string,
+) {
+  const expected = new Map<string, string>();
+  for (const pin of pins) {
+    const id = (await inspectImage(engine, pin.imageReference))?.Id;
+    if (!id || !dockerImageId.test(id) || (pin.imageId && pin.imageId !== id))
+      throw new BuildCommandError(1, 'Compose 发布镜像的引用已变化');
+    expected.set(pin.imageReference, id);
+  }
+  const matched = new Set<string>();
+  await visitComposeMembers(engine, project, services, expectedEngine, (c) => {
+    const reference = c.Config.Image;
+    const id = expected.get(reference);
+    if (!id) return;
+    if (
+      id !== c.Image ||
+      !(c.State.Status === 'running' || (c.State.Status === 'exited' && c.State.ExitCode === 0))
+    )
+      throw new BuildCommandError(1, 'Compose 容器未成功启动或实际镜像与发布产物不一致');
+    matched.add(reference);
+  });
+  if (!expected.size || matched.size !== expected.size)
+    throw new BuildCommandError(1, 'Compose 没有启动使用本次发布产物的容器');
+  return expected;
+}
+
+export async function composeHealthCheck(
+  engine: DockerEngine,
+  project: string,
+  services: string[],
+  expectedEngine?: string,
+) {
+  let running = false;
+  await visitComposeMembers(engine, project, services, expectedEngine, (c) => {
     const state = c.State;
     if (
       state.Status === 'running' &&
@@ -53,10 +99,8 @@ export async function composeHealthCheck(
       running = true;
     else if (!(state.Status === 'exited' && state.ExitCode === 0 && !state.Health))
       throw new BuildCommandError(1, 'Compose 容器尚未就绪或健康检查失败');
-  }
+  });
   if (!running) throw new BuildCommandError(1, '没有找到运行中的 Compose 服务容器');
-  if (JSON.stringify(await members()) !== JSON.stringify(initial))
-    throw new BuildCommandError(1, '健康检查期间实例发生变化');
 }
 
 export async function waitForReleaseHealth(

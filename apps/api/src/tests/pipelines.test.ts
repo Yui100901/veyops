@@ -1,3 +1,4 @@
+import { composeEngineFixture } from './helpers/compose-engine-fixture';
 import { gzipSync } from 'node:zlib';
 import { Readable } from 'node:stream';
 import {
@@ -768,9 +769,11 @@ for (const location of ['TARGET', 'MANAGER'] as const)
         const archiveContents = 'test archive';
         const archiveChecksum = createHash('sha256').update(archiveContents).digest('hex');
         const zippedImage = gzipSync(archiveContents, { level: 1 });
+        const runtime = composeEngineFixture(digest);
         const imageEngine = {
           signal: new AbortController().signal,
-          json: async () => ({ Id: digest, Os: 'linux', Architecture: 'amd64' }),
+          json: async (path: string) =>
+            runtime.read(path) ?? { Id: digest, Os: 'linux', Architecture: 'amd64' },
           stream: async (path: string) =>
             Readable.from([
               path === '/auth'
@@ -791,7 +794,8 @@ for (const location of ['TARGET', 'MANAGER'] as const)
           withDocker,
           execute: async (_target: SshTarget, command: string, options: SshOptions) => {
             calls.push({ command });
-            let stdout = '';
+            runtime.up(command);
+            let stdout = command.includes('config --services') ? 'web' : '';
             if (command.includes("printf 'VEYOPS_ARTIFACT"))
               stdout = `VEYOPS_ARTIFACT:${archiveChecksum}:${archiveContents.length}\n`;
             else if (command.includes('image inspect') && buildOnly) stdout = digest + '\n';
@@ -996,9 +1000,8 @@ for (const location of ['TARGET', 'MANAGER'] as const)
           );
           assert.equal(uploads.filter((u) => u.content?.includes(image)).length, 2);
           assert.equal(
-            calls.filter(
-              (c) => c.command.includes('container inspect') && c.command.includes(image),
-            ).length,
+            calls.filter((c) => c.command.includes('up -d --no-build') && c.command.includes(image))
+              .length,
             2,
           );
         }

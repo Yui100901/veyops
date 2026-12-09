@@ -22,7 +22,8 @@ export interface ContainerInspect {
   Id: string;
   Name: string;
   RestartCount: number;
-  Config: { Tty: boolean; Labels?: Record<string, string> };
+  Image: string;
+  Config: { Image: string; Tty: boolean; Labels?: Record<string, string> };
   State: { Status: string; Health?: { Status: string }; StartedAt: string; ExitCode: number };
 }
 

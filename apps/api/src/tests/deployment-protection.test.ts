@@ -1,3 +1,4 @@
+import { composeEngineFixture } from './helpers/compose-engine-fixture';
 import { Readable } from 'node:stream';
 import 'reflect-metadata';
 import { test } from 'node:test';
@@ -124,6 +125,8 @@ function fixture(
     retainRemoteArchive: async () => '/test-artifacts/fixture.tar.gz',
     errorKind: (error: unknown) => (error instanceof SshExecutionError ? error.kind : 'FAILED'),
   } as unknown as BuildsService;
+  const fixtureImageId = 'sha256:' + 'a'.repeat(64);
+  const runtime = composeEngineFixture(fixtureImageId);
   const ssh = {
     withDocker: async (
       _target: unknown,
@@ -131,7 +134,9 @@ function fixture(
       run: (engine: unknown) => Promise<unknown>,
     ) =>
       run({
-        json: async () => ({ ID: 'fixture-engine' }),
+        json: async (path: string) =>
+          runtime.read(path) ??
+          (path.startsWith('/images/') ? { Id: fixtureImageId } : { ID: 'fixture-engine' }),
         stream: async (path: string) => {
           const url = new URL('http://fixture' + path);
           const tag = url.searchParams.get('tag')!;
@@ -147,7 +152,8 @@ function fixture(
       }),
     execute: async (_: SshTarget, command: string, options: SshOptions) => {
       commands.push(command);
-      let stdout = '';
+      runtime.up(command);
+      let stdout = command.includes('config --services') ? 'web' : '';
       const exitCode = await remote(command, {
         ...options,
         onData: (text, stream) => {
@@ -580,59 +586,53 @@ test('a push response without the current tag digest never starts a Compose rele
   assert.ok(environment.commands.every((command) => !command.includes('up -d')));
 });
 
-test('Compose activation checks the actual image and supports successful short-lived services', async (t) => {
-  const shell = fixtureShell();
-  if (!shell) {
-    t.skip('requires Linux sh or Git Bash');
-    return;
-  }
-  const digest = 'sha256:' + 'd'.repeat(64);
-  const image = 'registry.example.invalid/test@' + digest;
-  const expectedId = 'sha256:' + 'a'.repeat(64);
-  const incorrectId = 'sha256:' + 'b'.repeat(64);
-  const environment = fixture(async (command, options) => {
-    if (command.includes(' push ')) {
-      const tag = command.slice('API push '.length);
-      options?.onData?.(JSON.stringify({ aux: { Tag: tag, Digest: digest } }) + '\n', 'stdout');
-    }
-    if (command.includes('config --images')) options?.onData?.(image, 'stdout');
-  }, true);
-  await environment.run(task(imageSnapshot()));
-  assert.deepEqual(environment.statuses, ['SUCCESS']);
-  const activation = environment.commands.find((command) => command.includes('up -d --no-build'))!;
-  const script = `
-    docker() {
-      case "$*" in
-        *' compose '*' up '*) : ;;
-        *' compose '*' ps '*) printf '%s\\n' fixture-container ;;
-        *' image inspect '*) printf '%s\\n' '$EXPECTED_ID' ;;
-        *' container inspect '*) printf '%s\\n' "$ACTUAL_CONTAINER" ;;
-        *) exit 99 ;;
-      esac
-    }
-    ln() { :; }
-    mv() { printf '%s\\n' switched; }
-    ${activation}
-  `.replace('$EXPECTED_ID', expectedId);
-  const run = (actual: string) =>
-    spawnSync(shell, ['-c', script], {
-      encoding: 'utf8',
-      env: { ...process.env, ACTUAL_CONTAINER: actual },
-    });
-  for (const status of ['running:0', 'exited:0']) {
-    const result = run(`${image} ${expectedId} ${status} False`);
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout.trim(), 'switched');
-  }
-  for (const actual of [
-    `${image} ${expectedId} exited:1 False`,
-    `${image} ${incorrectId} running:0 False`,
-    `${image} ${expectedId} exited:0 True`,
-  ]) {
-    const result = run(actual);
-    assert.equal(result.status, 1, result.stderr);
-    assert.doesNotMatch(result.stdout, /switched/);
-  }
+test('Compose activation checks every pinned image and supports successful short-lived jobs', async () => {
+  const { verifyComposeImages } = await import('../modules/pipelines/release-health.js');
+  const id = 'a'.repeat(64);
+  const imageId = 'sha256:' + 'b'.repeat(64);
+  let actual = imageId,
+    oneoff = 'False',
+    status = 'running',
+    code = 0;
+  const engine = {
+    json: async (path: string) => {
+      if (path === '/info') return { ID: 'engine' };
+      if (path.startsWith('/images/')) return { Id: imageId };
+      if (path.startsWith('/containers/json?')) return [{ Id: id }];
+      return {
+        Id: id,
+        Image: actual,
+        Config: {
+          Image: 'repo:run',
+          Labels: {
+            'com.docker.compose.project': 'demo',
+            'com.docker.compose.service': 'app',
+            'com.docker.compose.oneoff': oneoff,
+          },
+        },
+        State: { Status: status, ExitCode: code },
+      };
+    },
+  } as unknown as import('../infrastructure/docker/engine').DockerEngine;
+  const verify = () =>
+    verifyComposeImages(
+      engine,
+      'demo',
+      ['app'],
+      [{ imageReference: 'repo:run', imageId }],
+      'engine',
+    );
+  assert.equal((await verify()).get('repo:run'), imageId);
+  status = 'exited';
+  await verify();
+  code = 1;
+  await assert.rejects(verify, /未成功启动/);
+  code = 0;
+  actual = 'sha256:' + 'c'.repeat(64);
+  await assert.rejects(verify, /实际镜像/);
+  actual = imageId;
+  oneoff = 'True';
+  await assert.rejects(verify, /没有启动/);
 });
 
 test('a failed Compose activation retains its exit code and lock with a port conflict check', async () => {

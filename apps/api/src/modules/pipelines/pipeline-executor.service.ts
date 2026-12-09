@@ -58,7 +58,12 @@ import {
 } from './pipeline.validation';
 import { serializeComposeEnvironment } from './environment.serialization';
 import { createTargetWorkspace, targetWorkspacePath } from './target-workspace';
-import { composeHealthCheck, httpHealthCheck, waitForReleaseHealth } from './release-health';
+import {
+  composeHealthCheck,
+  httpHealthCheck,
+  verifyComposeImages,
+  waitForReleaseHealth,
+} from './release-health';
 import type {
   ComposeReleaseEvidence,
   ComposeTemplateReference,
@@ -92,7 +97,6 @@ type ComposeRelease = {
   project: string;
   services: string[];
   compose: string;
-  docker: string;
   image: string;
   imageId?: string;
   images?: NonNullable<ComposeReleaseEvidence['images']>;
@@ -121,23 +125,6 @@ function commandExitCode(error: unknown) {
   return error instanceof BuildCommandError || error instanceof DeploymentActivationError
     ? error.exitCode
     : null;
-}
-
-function verifyComposeImage(compose: string, docker: string, image: string, imageId?: string) {
-  return `expected_image=${imageId ? q(imageId) : `$(${docker} image inspect --format '{{.Id}}' ${q(image)})`}
-container_ids=$(${compose} ps --all --orphans=false --quiet)
-matched_image=
-for container_id in $container_ids; do
-  actual_image=$(${docker} container inspect --format '{{.Config.Image}} {{.Image}} {{.State.Status}}:{{.State.ExitCode}} {{index .Config.Labels "com.docker.compose.oneoff"}}' "$container_id")
-  case "$actual_image" in
-    *' True'|*' true') continue ;;
-    ${q(image + ' ')}"$expected_image "running:*|${q(image + ' ')}"$expected_image "'exited:0 '*)
-      matched_image=yes ;;
-    ${q(image)}' '*)
-      echo 'Compose容器未成功启动或实际镜像与本次发布产物不一致' >&2; exit 1 ;;
-  esac
-done
-test -n "$matched_image" || { echo 'Compose没有成功启动使用本次发布产物的容器' >&2; exit 1; }`;
 }
 
 @Injectable()
@@ -1378,7 +1365,8 @@ fi
     session: BuildSession,
     {
       compose,
-      docker,
+      project,
+      services,
       image,
       imageId,
       images,
@@ -1387,32 +1375,38 @@ fi
       dockerEngineId,
     }: ComposeRelease,
   ) {
-    const engineGuard = dockerEngineId
-      ? `test "$(${docker} info --format '{{.ID}}')" = ${q(dockerEngineId)}\n`
-      : '';
-    const verify = images
-      ? [...images]
-          .reverse()
-          .map((entry) => verifyComposeImage(compose, docker, entry.imageReference, entry.imageId))
-          .join('\n')
-      : verifyComposeImage(compose, docker, image, imageId);
-    const action = `set -eu\n${engineGuard}${compose} up -d --no-build${imageId ? ' --pull never' : ''}\n${verify}\n${this.switchRelease(session)}`;
-    const failure = 'Compose 发布激活失败。请检查宿主机端口占用、Compose 容器状态和当前版本链接';
-    if (!template) {
-      await this.builds.remote(target, action, session, 600, failure);
-      return;
-    }
-    // A monitoring snapshot is optional. Never change the activation outcome if
-    // the engine cannot provide additional replica metadata.
-    const output = await this.builds.remoteCapture(
+    const options = { timeout: 60, signal: session.context.signal };
+    if (dockerEngineId)
+      await this.ssh.withDocker(target, options, async (engine) => {
+        if ((await engine.json<{ ID: string }>('/info')).ID !== dockerEngineId)
+          throw new ConflictException('发布目标 Docker 引擎已变化');
+      });
+    await this.builds.remote(
       target,
-      `${action}\nprintf 'VEYOPS_COMPOSE_IMAGE_ID=%s\\n' "$expected_image"`,
+      `set -eu\n${compose} up -d --no-build${imageId ? ' --pull never' : ''}`,
       session,
       600,
-      failure,
+      'Compose 发布激活失败。请检查宿主机端口占用、Compose 容器状态和当前版本链接',
     );
-    const verified = /^VEYOPS_COMPOSE_IMAGE_ID=(sha256:[a-f0-9]{64})\s*$/m.exec(output)?.[1];
-    if (!verified) throw new Error('Compose 激活未返回已验证的镜像 ID');
+    const identities = await this.ssh.withDocker(target, options, (engine) =>
+      verifyComposeImages(
+        engine,
+        project,
+        services,
+        images ?? [{ imageReference: image, imageId }],
+        dockerEngineId,
+      ),
+    );
+    const verified = identities.get(image);
+    if (!verified) throw new BuildCommandError(1, 'Compose 激活未返回主镜像的已验证 ID');
+    await this.builds.remote(
+      target,
+      'set -eu\n' + this.switchRelease(session),
+      session,
+      30,
+      '切换当前发布链接失败',
+    );
+    if (!template) return;
     const pins = images ?? [{ imageReference: image, imageId: verified }];
     const runtime = composeProject
       ? await this.ssh
@@ -1591,11 +1585,11 @@ fi
           throw new ConflictException('Compose 须使用已确认镜像组中的全部镜像');
       } else if (!images.includes(reference))
         throw new Error('Compose必须通过 ${VEYOPS_IMAGE} 使用本次固定镜像');
-      const services = s.releasePolicy?.healthCheck.compose
-        ? (await this.builds.remoteCapture(target, compose + ' config --services', session, 30))
-            .trim()
-            .split(/\s+/)
-        : [];
+      const services = (
+        await this.builds.remoteCapture(target, compose + ' config --services', session, 30)
+      )
+        .trim()
+        .split(/\s+/);
       if (services.some((service) => !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(service)))
         throw Error('无法读取 Compose 服务名称');
       return { compose, images, services };
@@ -1625,7 +1619,6 @@ fi
         compose,
         project,
         services,
-        docker,
         image,
         imageId: artifact.imageId,
         template,
@@ -1682,7 +1675,6 @@ fi
         compose,
         project,
         services,
-        docker,
         image: reference,
         imageId,
         template,
@@ -1731,7 +1723,6 @@ fi
       compose,
       project,
       services,
-      docker,
       image,
       imageId: artifact?.imageId,
       template,
