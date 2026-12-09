@@ -63,9 +63,10 @@ export default function ImageWorkspace({
         title="镜像管理"
         description=""
         action={
+          <div className="row-actions">{canOperate && <a className="button secondary" href={'#/images/app-transfers'+(serverId?'?serverId='+serverId:'')}>应用备份与迁移</a>}
           <a className="button secondary" href={'#/images/registries' + selectionQuery}>
             <Settings2 size={16} /> 仓库配置
-          </a>
+          </a></div>
         }
       />
       <div className="panel image-source-controls">

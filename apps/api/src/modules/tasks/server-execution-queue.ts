@@ -6,6 +6,7 @@ export const operationTaskTypes = [
   'COMMAND',
   'OPERATION_PLAN',
   'IMAGE_OPERATION',
+  'APP_TRANSFER',
   'CONFIG_FILE',
   'SERVICE_PROTECTION',
 ] as const;

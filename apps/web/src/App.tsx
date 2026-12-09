@@ -66,6 +66,7 @@ const ProjectWorkspace = lazy(() =>
 const SystemPage = lazy(() =>
   import('./pages/settings/System').then(({ SystemPage }) => ({ default: SystemPage })),
 );
+const AppTransfers = lazy(() => import('./pages/images/AppTransfers'));
 const ImageWorkspace = lazy(() => import('./pages/images/ImageWorkspace'));
 const ServiceMonitor = lazy(() => import('./pages/service-monitor/ServiceMonitor'));
 const BackupsPage = lazy(() =>
@@ -703,6 +704,8 @@ export function App() {
   else if (routePath === '/registries') page = <Redirect path="/images/registries" />;
   else if (routePath === '/images/registry')
     page = <Redirect path={'/images' + (routeSearch ? '?' + routeSearch : '')} />;
+  else if (routePath === '/images/app-transfers' && user.role !== 'VIEWER')
+    page = <AppTransfers key={route} user={user} initial={params.get('serverId') || ''} taskId={params.get('taskId') || ''} />;
   else if (['/images', '/images/registries'].includes(routePath))
     page = <ImageWorkspace key={route} path={routePath} query={params} user={user} />;
   else if (operationsTab) page = <OperationsCenterPage tab={operationsTab} user={user} />;

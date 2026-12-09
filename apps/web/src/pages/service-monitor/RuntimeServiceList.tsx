@@ -652,6 +652,7 @@ export function RuntimeServiceList({
           容器重建记录
         </button>
       )}
+      {canEdit && filters.type !== 'SYSTEMD' && <a className="button secondary small" href={'#/images/app-transfers?serverId='+serverId}>备份与迁移容器</a>}
       {history && (
         <RecreationHistory
           host={serverId}
