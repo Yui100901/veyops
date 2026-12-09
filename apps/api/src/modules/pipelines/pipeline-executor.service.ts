@@ -1,3 +1,4 @@
+import { DockerResources } from '../../infrastructure/docker/resources';
 import { enginePlatform, inspectImage } from '../../infrastructure/docker/images';
 import { constants } from 'node:fs';
 import { restorePinnedImage } from '../../infrastructure/docker/restore-image';
@@ -1378,7 +1379,7 @@ fi
     const options = { timeout: 60, signal: session.context.signal };
     if (dockerEngineId)
       await this.ssh.withDocker(target, options, async (engine) => {
-        if ((await engine.json<{ ID: string }>('/info')).ID !== dockerEngineId)
+        if ((await new DockerResources(engine).info()).ID !== dockerEngineId)
           throw new ConflictException('发布目标 Docker 引擎已变化');
       });
     await this.builds.remote(
@@ -1411,10 +1412,7 @@ fi
     const runtime = composeProject
       ? await this.ssh
           .withDocker(target, { timeout: 8, signal: session.context.signal }, async (engine) => {
-            if (
-              dockerEngineId &&
-              (await engine.json<{ ID: string }>('/info')).ID !== dockerEngineId
-            )
+            if (dockerEngineId && (await new DockerResources(engine).info()).ID !== dockerEngineId)
               return;
             return engineRuntimeEvidence(
               engine,
@@ -1536,7 +1534,7 @@ fi
       dockerEngineId = await this.ssh.withDocker(
         target,
         { timeout: 30, signal: session.context.signal },
-        async (engine) => (await engine.json<{ ID: string }>('/info')).ID,
+        async (engine) => (await new DockerResources(engine).info()).ID,
       );
       const physicalEngine =
         artifact?.physical?.location === 'DOCKER_ENGINE' && artifact.physical.serverId === target.id

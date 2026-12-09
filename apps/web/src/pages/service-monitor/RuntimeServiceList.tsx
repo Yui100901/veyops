@@ -1,3 +1,4 @@
+import { RecreationDialog, RecreationHistory } from './ContainerRecreation';
 import { ContainerConfigDialog } from './ContainerConfigDialog';
 import { MountReportDialog } from './DockerMountInventory';
 import { useEffect, useRef, useState } from 'react';
@@ -285,6 +286,7 @@ function RuntimeRows({
   track: (request: ConfirmedOperation) => void;
 }) {
   const [page, setPage] = useState(0);
+  const [recreate, setRecreate] = useState<RuntimeService>();
   const [rename, setRename] = useState<{ item: RuntimeService; value: string }>();
   const [mountId, setMountId] = useState<string>();
   const [logs, setLogs] = useState<RuntimeService>();
@@ -416,6 +418,14 @@ function RuntimeRows({
                               type="button"
                               className="button secondary small"
                               disabled={busy}
+                              onClick={() => setRecreate(item)}
+                            >
+                              重建容器
+                            </button>
+                            <button
+                              type="button"
+                              className="button secondary small"
+                              disabled={busy}
                               onClick={() => setRename({ item, value: item.name })}
                             >
                               重命名
@@ -482,6 +492,16 @@ function RuntimeRows({
             下一页
           </button>
         </div>
+      )}
+      {recreate && (
+        <RecreationDialog
+          host={serverId}
+          item={recreate}
+          close={() => {
+            setRecreate(undefined);
+            void reload();
+          }}
+        />
       )}
       {mountId && (
         <MountReportDialog
@@ -579,6 +599,7 @@ export function RuntimeServiceList({
   canEdit: boolean;
 }) {
   const base = '/servers/' + encodeURIComponent(serverId) + '/runtime-services';
+  const [history, setHistory] = useState(false);
   const [configs, setConfigs] = useState(false);
   const [mounts, setMounts] = useState(false);
   const [tracked, setTracked] = useState(() => readConfirmation(base));
@@ -625,6 +646,20 @@ export function RuntimeServiceList({
         >
           导出与对比容器配置
         </button>
+      )}
+      {canEdit && filters.type !== 'SYSTEMD' && (
+        <button type="button" className="button secondary small" onClick={() => setHistory(true)}>
+          容器重建记录
+        </button>
+      )}
+      {history && (
+        <RecreationHistory
+          host={serverId}
+          close={() => {
+            setHistory(false);
+            void list.reload();
+          }}
+        />
       )}
       {configs && (
         <ContainerConfigDialog

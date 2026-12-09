@@ -1,5 +1,6 @@
+import { DockerResources } from '../../infrastructure/docker/resources';
 import type { DockerEngine } from '../../infrastructure/docker/engine';
-import { containerPath, type ContainerInspect } from '../../infrastructure/docker/containers';
+import { type ContainerInspect } from '../../infrastructure/docker/containers';
 import { inspectImage } from '../../infrastructure/docker/images';
 import { dockerImageId, replicaLimit } from '../deployments/compose-version-evidence';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -20,25 +21,23 @@ async function visitComposeMembers(
   expectedEngine: string | undefined,
   visit: (container: ContainerInspect) => void,
 ) {
-  if (expectedEngine && (await engine.json<{ ID: string }>('/info')).ID !== expectedEngine)
+  if (expectedEngine && (await new DockerResources(engine).info()).ID !== expectedEngine)
     throw Error('发布目标 Docker 引擎已变化');
-  const url =
-    '/containers/json?' +
-    new URLSearchParams({
-      all: '1',
-      limit: String(replicaLimit + 1),
-      filters: JSON.stringify({ label: ['com.docker.compose.project=' + project] }),
-    });
+  const url = new URLSearchParams({
+    all: '1',
+    limit: String(replicaLimit + 1),
+    filters: JSON.stringify({ label: ['com.docker.compose.project=' + project] }),
+  });
   const members = async () => {
-    const rows = await engine.json<{ Id: string }[]>(url);
+    const rows = await new DockerResources(engine).containers<{ Id: string }[]>(url);
     if (rows.length > replicaLimit) throw Error('Compose 实例超过采样上限');
-    return rows.map((r) => containerPath(r.Id)).sort();
+    return rows.map((r) => r.Id).sort();
   };
   const initial = await members();
-  for (const path of initial) {
-    const c = await engine.json<ContainerInspect>(path + '/json');
+  for (const id of initial) {
+    const c = await new DockerResources(engine).container<ContainerInspect>(id);
     const labels = c.Config.Labels;
-    if (containerPath(c.Id) !== path || labels?.['com.docker.compose.project'] !== project)
+    if (c.Id !== id || labels?.['com.docker.compose.project'] !== project)
       throw Error('Compose 容器身份已变化');
     if (
       !services.includes(labels['com.docker.compose.service'] ?? '') ||

@@ -1,11 +1,7 @@
+import { DockerResources } from '../../infrastructure/docker/resources';
 import { readContainerConfig, exportConfigs, type ContainerConfig } from './container-config';
-import {
-  containerPath,
-  dockerLogs,
-  labels,
-  type ContainerInspect,
-} from '../../infrastructure/docker/containers';
-import { EngineError, readBytes } from '../../infrastructure/docker/engine';
+import { dockerLogs, labels, type ContainerInspect } from '../../infrastructure/docker/containers';
+import { EngineError } from '../../infrastructure/docker/engine';
 import { engineInventory } from './engine-runtime';
 import {
   BadGatewayException,
@@ -263,7 +259,7 @@ export class RuntimeServices {
       validateRuntimeId(type, id);
       const value = await this.ssh
         .withDocker(target, { timeout: 15 }, (e) =>
-          e.json<ContainerInspect>(containerPath(id) + '/json'),
+          new DockerResources(e).container<ContainerInspect>(id),
         )
         .catch((error) => {
           if (error instanceof EngineError && error.status === 404)
@@ -529,20 +525,16 @@ export class RuntimeServices {
     try {
       if (type === 'DOCKER') {
         await this.ssh.withDocker(target, { timeout: 90 }, async (e) => {
-          const path = containerPath(id);
+          const resources = new DockerResources(e);
           if (editing) {
-            const c = await e.json<ContainerInspect>(path + '/json');
+            const c = await resources.container(id);
             if (c.Id !== id || c.Config.Labels?.['com.docker.compose.project'])
               throw new ConflictException('实例身份或项目归属已变化');
             if (action === 'REMOVE' && !['created', 'exited', 'dead'].includes(c.State.Status))
               throw new ConflictException('请先停止容器');
-            if (action === 'REMOVE')
-              await readBytes(await e.stream(path + '?force=0&v=0', 'DELETE'));
-            else
-              await readBytes(
-                await e.stream(path + '/rename?' + new URLSearchParams({ name: newName! }), 'POST'),
-              );
-          } else await readBytes(await e.stream(path + '/' + action.toLowerCase(), 'POST'));
+            if (action === 'REMOVE') await resources.removeStopped(id);
+            else await resources.rename(id, newName!);
+          } else await resources.control(id, action as 'START' | 'STOP' | 'RESTART');
         });
         status = 'SUCCEEDED';
       } else {

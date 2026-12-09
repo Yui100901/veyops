@@ -1,7 +1,7 @@
+import { DockerResources } from '../../infrastructure/docker/resources';
 import { dump } from 'js-yaml';
 import { shellQuote } from '../pipelines/pipeline.validation';
 import type { DockerEngine } from '../../infrastructure/docker/engine';
-import { containerPath } from '../../infrastructure/docker/containers';
 
 interface Config {
   Image: string;
@@ -220,11 +220,9 @@ export function containerConfig(c: Inspect, defaults: Partial<Config> = {}) {
 }
 export type ContainerConfig = ReturnType<typeof containerConfig>;
 export async function readContainerConfig(engine: DockerEngine, id: string) {
-  const c = await engine.json<Inspect>(containerPath(id) + '/json');
+  const c = await new DockerResources(engine).container<Inspect>(id);
   if (c.Id !== id || !/^sha256:[a-f0-9]{64}$/.test(c.Image)) throw Error('容器或镜像身份已变化');
-  const img = await engine.json<{ Id: string; Config?: Config }>(
-    '/images/' + encodeURIComponent(c.Image) + '/json',
-  );
+  const img = await new DockerResources(engine).image<{ Id: string; Config?: Config }>(c.Image);
   if (img.Id !== c.Image) throw Error('镜像身份已变化');
   return containerConfig(c, img.Config);
 }

@@ -1,10 +1,10 @@
+import { DockerResources } from '../../infrastructure/docker/resources';
 import { createContainer, createSpec } from './container-create';
 import { withImageLock } from './locked-engine';
 import {
   inspectImage,
   imageUsers,
   removeImage,
-  imageProgress,
   enginePlatform,
   supportsPlatform,
   inspectedPlatform,
@@ -448,11 +448,7 @@ export class ImageOperationsService implements OnModuleInit {
           if (old && (await imageUsers(engine, old.Id)).length)
             throw new ConflictException('目标标签对应镜像有容器使用，请按 Digest 拉取独立版本');
         }
-        await imageProgress(
-          engine,
-          '/images/create?' + new URLSearchParams({ fromImage: parsed.canonical }),
-          auth,
-        );
+        await new DockerResources(engine).pull(parsed.canonical, auth);
         if (!(await inspectImage(engine, parsed.canonical))) throw Error('拉取后无法验证镜像');
       });
     }

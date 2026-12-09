@@ -1,5 +1,6 @@
+import { DockerResources } from '../../infrastructure/docker/resources';
 import { selectedContainers } from './engine-runtime';
-import { containerPath, type ContainerInspect } from '../../infrastructure/docker/containers';
+import { type ContainerInspect } from '../../infrastructure/docker/containers';
 import type { SshService, SshTarget } from '../../infrastructure/ssh/ssh.service';
 import { shellQuote as q } from '../pipelines/pipeline.validation';
 import type { ServiceLogType } from './service-log-config';
@@ -185,7 +186,7 @@ export async function sampleLocation(
     if (!instances.length) return result('MISSING', words.MISSING);
     const states = await Promise.all(
       instances.map(async (item) => {
-        const c = await engine.json<ContainerInspect>(containerPath(item.id) + '/json');
+        const c = await new DockerResources(engine).container<ContainerInspect>(item.id);
         return [
           c.Id,
           c.State.Status,

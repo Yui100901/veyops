@@ -1,3 +1,4 @@
+import { DockerResources } from '../../infrastructure/docker/resources';
 import { engineRuntimeEvidence } from './engine-runtime-evidence';
 import { isUUID } from 'class-validator';
 import type { SshService, SshTarget } from '../../infrastructure/ssh/ssh.service';
@@ -246,7 +247,7 @@ export async function observeReleaseVersion(
     if (e.kind !== 'FILE') {
       if (!ssh.withDocker) return unknown('Docker API 不可用');
       return await ssh.withDocker(target, { timeout: 20, signal }, async (engine) => {
-        if ((await engine.json<{ ID: string }>('/info')).ID !== e.engine)
+        if ((await new DockerResources(engine).info()).ID !== e.engine)
           return unknown('Docker 引擎与发布时不同或不可访问');
         const runtime = await engineRuntimeEvidence(
           engine,

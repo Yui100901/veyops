@@ -1,3 +1,4 @@
+import { DockerResources } from '../../infrastructure/docker/resources';
 import { Injectable } from '@nestjs/common';
 import type { DockerEngine } from '../../infrastructure/docker/engine';
 import { SshService } from '../../infrastructure/ssh/ssh.service';
@@ -30,12 +31,14 @@ interface Network {
 }
 const budget = 500;
 export async function resourceReport(engine: DockerEngine) {
-  const { ID, ServerVersion } = await engine.json<{ ID: string; ServerVersion: string }>('/info');
+  const { ID, ServerVersion } = await new DockerResources(engine).info();
   // A failed optional section must never turn an unreadable mount into an unused volume.
   const [containers, networks, volumes] = await Promise.allSettled([
-    engine.json<Member[]>('/containers/json?all=1&limit=' + String(budget + 1)),
-    engine.json<Network[]>('/networks'),
-    engine.json<{ Volumes: Volume[] | null }>('/volumes'),
+    new DockerResources(engine).containers<Member[]>(
+      new URLSearchParams({ all: '1', limit: String(budget + 1) }),
+    ),
+    new DockerResources(engine).networks<Network[]>(),
+    new DockerResources(engine).volumes<{ Volumes: Volume[] | null }>(),
   ]);
   const errors: string[] = [];
   if (containers.status === 'rejected') errors.push('容器清单不可读');
@@ -47,34 +50,32 @@ export async function resourceReport(engine: DockerEngine) {
   const complete = containers.status === 'fulfilled' && members.length <= budget;
   if ([members, nets, vols].some((a) => a.length > budget))
     errors.push('单类最多展示 500 项，当前报告不完整');
-  const rows = members
-    .slice(0, budget)
-    .map((c) => ({
-      id: c.Id,
-      name: c.Names[0]?.replace(/^\//, '') ?? c.Id,
-      imageId: c.ImageID,
-      state: c.State,
-      health: /\((healthy|unhealthy|health: starting)\)/.exec(c.Status)?.[1] ?? null,
-      project: c.Labels?.['com.docker.compose.project'] ?? null,
-      ports: (c.Ports ?? []).map((p) => ({
-        ip: p.IP,
-        host: p.PublicPort,
-        container: p.PrivatePort,
-        protocol: p.Type,
-      })),
-      networks: Object.entries(c.NetworkSettings?.Networks ?? {}).map(([name, n]) => ({
-        id: n.NetworkID,
-        name,
-        ipv4: n.IPAddress,
-        ipv6: n.GlobalIPv6Address,
-      })),
-      mounts: (c.Mounts ?? []).map((m) => ({
-        type: m.Type,
-        name: m.Name ?? null,
-        target: m.Destination,
-        writable: m.RW,
-      })),
-    }));
+  const rows = members.slice(0, budget).map((c) => ({
+    id: c.Id,
+    name: c.Names[0]?.replace(/^\//, '') ?? c.Id,
+    imageId: c.ImageID,
+    state: c.State,
+    health: /\((healthy|unhealthy|health: starting)\)/.exec(c.Status)?.[1] ?? null,
+    project: c.Labels?.['com.docker.compose.project'] ?? null,
+    ports: (c.Ports ?? []).map((p) => ({
+      ip: p.IP,
+      host: p.PublicPort,
+      container: p.PrivatePort,
+      protocol: p.Type,
+    })),
+    networks: Object.entries(c.NetworkSettings?.Networks ?? {}).map(([name, n]) => ({
+      id: n.NetworkID,
+      name,
+      ipv4: n.IPAddress,
+      ipv6: n.GlobalIPv6Address,
+    })),
+    mounts: (c.Mounts ?? []).map((m) => ({
+      type: m.Type,
+      name: m.Name ?? null,
+      target: m.Destination,
+      writable: m.RW,
+    })),
+  }));
   const netUsers = new Map<string, string[]>(),
     volUsers = new Map<string, Set<string>>();
   for (const c of rows) {
@@ -90,7 +91,7 @@ export async function resourceReport(engine: DockerEngine) {
         volUsers.set(m.name, users);
       }
   }
-  if ((await engine.json<{ ID: string }>('/info')).ID !== ID)
+  if ((await new DockerResources(engine).info()).ID !== ID)
     throw Error('读取期间 Docker 引擎已变化');
   return {
     engineId: ID,
@@ -99,28 +100,24 @@ export async function resourceReport(engine: DockerEngine) {
     errors,
     completeContainerList: complete,
     containers: rows,
-    networks: nets
-      .slice(0, budget)
-      .map((n) => ({
-        id: n.Id,
-        name: n.Name,
-        driver: n.Driver,
-        scope: n.Scope,
-        subnets: (n.IPAM?.Config ?? []).map((p) => ({ subnet: p.Subnet, gateway: p.Gateway })),
-        containers: netUsers.get(n.Id) ?? [],
-      })),
-    volumes: vols
-      .slice(0, budget)
-      .map((v) => ({
-        name: v.Name,
-        driver: v.Driver,
-        scope: v.Scope,
-        bytes:
-          v.UsageData && Number.isSafeInteger(v.UsageData.Size) && v.UsageData.Size >= 0
-            ? v.UsageData.Size
-            : null,
-        containers: [...(volUsers.get(v.Name) ?? [])],
-      })),
+    networks: nets.slice(0, budget).map((n) => ({
+      id: n.Id,
+      name: n.Name,
+      driver: n.Driver,
+      scope: n.Scope,
+      subnets: (n.IPAM?.Config ?? []).map((p) => ({ subnet: p.Subnet, gateway: p.Gateway })),
+      containers: netUsers.get(n.Id) ?? [],
+    })),
+    volumes: vols.slice(0, budget).map((v) => ({
+      name: v.Name,
+      driver: v.Driver,
+      scope: v.Scope,
+      bytes:
+        v.UsageData && Number.isSafeInteger(v.UsageData.Size) && v.UsageData.Size >= 0
+          ? v.UsageData.Size
+          : null,
+      containers: [...(volUsers.get(v.Name) ?? [])],
+    })),
   };
 }
 @Injectable()

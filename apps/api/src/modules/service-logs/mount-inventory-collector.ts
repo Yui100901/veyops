@@ -1,17 +1,18 @@
+import { DockerResources } from '../../infrastructure/docker/resources';
 import type { DockerEngine } from '../../infrastructure/docker/engine';
 import { listContainers, labels } from '../../infrastructure/docker/containers';
 import { parseMountInventory } from './mount-inventory-data';
 
 export async function collectMounts(engine: DockerEngine) {
-  const { ID } = await engine.json<{ ID: string }>('/info');
+  const { ID } = await new DockerResources(engine).info();
   const notes = new Set<string>();
   const items = await listContainers(engine).catch(() => {
     notes.add('CONTAINER_LIST');
     return [];
   });
   type Volume = { Name: string; Scope: string; Driver: string; Mountpoint: string };
-  const response = await engine
-    .json<{ Volumes: Volume[] | null; Warnings?: string[] }>('/volumes')
+  const response = await new DockerResources(engine)
+    .volumes<{ Volumes: Volume[] | null; Warnings?: string[] }>()
     .catch(() => {
       notes.add('VOLUME_LIST');
       return { Volumes: [], Warnings: [] };

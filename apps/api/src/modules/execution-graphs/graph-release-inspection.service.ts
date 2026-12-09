@@ -1,3 +1,4 @@
+import { DockerResources } from '../../infrastructure/docker/resources';
 import {
   ConflictException,
   ForbiddenException,
@@ -6,7 +7,6 @@ import {
 } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 import type { Kysely } from 'kysely';
-import { containerPath } from '../../infrastructure/docker/containers';
 import type { DockerEngine } from '../../infrastructure/docker/engine';
 import { dockerImageId, replicaLimit } from '../deployments/compose-version-evidence';
 import { posix } from 'node:path';
@@ -95,29 +95,26 @@ export async function verifyComposeRelease(
     !evidence.dockerEngineId
   )
     return false;
-  if ((await engine.json<{ ID: string }>('/info')).ID !== evidence.dockerEngineId) return false;
+  if ((await new DockerResources(engine).info()).ID !== evidence.dockerEngineId) return false;
   const query = new URLSearchParams({
     all: '1',
     limit: String(replicaLimit + 1),
     filters: JSON.stringify({ label: ['com.docker.compose.project=' + project] }),
   });
   const members = async () =>
-    (await engine.json<{ Id: string }[]>('/containers/json?' + query))
-      .map((c) => containerPath(c.Id))
-      .sort();
+    (await new DockerResources(engine).containers<{ Id: string }[]>(query)).map((c) => c.Id).sort();
   const initial = await members();
   if (!initial.length || initial.length > replicaLimit) return false;
   let matched = false;
-  for (const path of initial) {
-    const c = await engine.json<{
+  for (const id of initial) {
+    const c = await new DockerResources(engine).container<{
       Id: string;
       Config: { Labels?: Record<string, string> };
       Image: string;
       State: { Status: string; ExitCode: number };
-    }>(path + '/json');
+    }>(id);
     const labels = c.Config.Labels;
-    if (containerPath(c.Id) !== path || labels?.['com.docker.compose.project'] !== project)
-      return false;
+    if (c.Id !== id || labels?.['com.docker.compose.project'] !== project) return false;
     const oneoff = labels['com.docker.compose.oneoff']?.toLowerCase();
     if (oneoff === 'true') continue;
     if (oneoff !== 'false' || labels['com.docker.compose.project.working_dir'] !== directory)

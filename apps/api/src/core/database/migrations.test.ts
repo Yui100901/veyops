@@ -483,7 +483,21 @@ async function verifyUpgrade(db: Kysely<Database>, migrator: Migrator, schema?: 
       created_at: now,
     })
     .execute();
-  const cleanup = await migrator.migrateToLatest();
+  // Reproduce the migration history of a deployed 086 installation before updating its code.
+  const previousRelease = new Migrator({
+    db,
+    migrationTableSchema: schema,
+    provider: {
+      getMigrations: async () =>
+        Object.fromEntries(
+          Object.entries(await migrationProvider.getMigrations()).filter(
+            ([name]) =>
+              name <= '086_server_docker_socket' && !name.endsWith('_container_recreations'),
+          ),
+        ),
+    },
+  });
+  const cleanup = await previousRelease.migrateToLatest();
   assert.ifError(cleanup.error);
   assert.deepEqual(
     await db
@@ -555,9 +569,38 @@ async function verifyUpgrade(db: Kysely<Database>, migrator: Migrator, schema?: 
     [{ id: 'nested-run' }, { id: 'run-published' }],
   );
 
+  assert.equal(cleanup.results?.at(-1)?.migrationName, '086_server_docker_socket');
+  assert.equal(
+    (await tables()).some(({ name }) => name === 'container_recreations'),
+    false,
+  );
+  const externalJob = {
+    id: 'existing-job',
+    service_id: 'service',
+    name: 'Nightly backup',
+    cron: '0 1 * * *',
+    zone: 'UTC',
+    grace: 300,
+    digest: null,
+    enabled: 1,
+    next_due: now,
+    wake_at: now,
+    last_received: null,
+    last_success: null,
+  };
+  await db.insertInto('external_jobs').values(externalJob).execute();
+  const recreationUpgrade = await migrator.migrateToLatest();
+  assert.ifError(recreationUpgrade.error);
+  assert.deepEqual(recreationUpgrade.results?.[0], {
+    migrationName: '087_container_recreations',
+    direction: 'Up',
+    status: 'Success',
+  });
   const repeat = await migrator.migrateToLatest();
   assert.ifError(repeat.error);
   assert.deepEqual(repeat.results, []);
+  assert.deepEqual(await db.selectFrom('external_jobs').selectAll().execute(), [externalJob]);
+  assert.deepEqual(await db.selectFrom('container_recreations').select('id').execute(), []);
   assert.deepEqual(await db.selectFrom('execution_graphs').selectAll().execute(), [graph]);
   await db
     .insertInto('tasks')

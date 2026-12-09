@@ -785,8 +785,21 @@ export interface PipelineTriggerHistoryTable {
   created_at: number;
 }
 
-export interface Database extends ConfigurationProbeTables, ConfigurationInspectionsSchema, ServiceLogSchema, ServiceMonitorStateSchema, PortalFavoritesSchema, AddressProbeTables, AddressProbeAlertsSchema, VersionChecksSchema, ConfigFileSchema, MountCapacitySchema, ProtectionSchema {
+export interface Database
+  extends
+    ConfigurationProbeTables,
+    ConfigurationInspectionsSchema,
+    ServiceLogSchema,
+    ServiceMonitorStateSchema,
+    PortalFavoritesSchema,
+    AddressProbeTables,
+    AddressProbeAlertsSchema,
+    VersionChecksSchema,
+    ConfigFileSchema,
+    MountCapacitySchema,
+    ProtectionSchema {
   runtime_change_links: import('./runtime-change-links').RuntimeChangeLink;
+  container_recreations: import('./container-recreations').RecreationRow;
   runtime_operations: import('./runtime-operation-migration').RuntimeOperationRow;
   release_batches: import('./release-batch-migration').ReleaseBatch;
   release_batch_members: import('./release-batch-migration').BatchMember;

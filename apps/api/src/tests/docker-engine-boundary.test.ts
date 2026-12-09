@@ -33,3 +33,13 @@ test('migrated Docker services do not dispatch Docker command lines', async () =
     );
   }
 });
+
+test('application modules use resource operations instead of dispatching raw Engine requests', async () => {
+  const { readdir } = await import('node:fs/promises');
+  const root = resolve(__dirname, '../../src/modules');
+  for (const file of await readdir(root, { recursive: true })) {
+    if (!file.endsWith('.ts')) continue;
+    const source = await readFile(resolve(root, file), 'utf8');
+    assert.doesNotMatch(source, /\b(?:engine|docker|e)\s*\.\s*(?:json|stream)\s*[<(]/, file);
+  }
+});
