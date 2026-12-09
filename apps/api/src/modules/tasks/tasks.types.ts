@@ -72,6 +72,7 @@ export interface TaskPayload {
     confirmedTargetHash?: string;
     confirmationHash?: string;
   };
+  fleetItemId?:string;
   appTransferId?: string;
   sourceTaskId?: string;
   retryOf?: { taskId: string; targetId: string };
@@ -135,6 +136,7 @@ export interface TaskHandler {
 
 export interface CreateTaskInput {
   type:
+    | 'DOCKER_FLEET'
     | 'APP_TRANSFER'
     | 'COMMAND'
     | 'OPERATION_PLAN'

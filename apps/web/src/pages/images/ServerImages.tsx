@@ -12,12 +12,16 @@ import { ImageImportForm } from './ImageImportForm';
 export function ServerImages({
   serverId,
   imageId,
+  diagnoseOnOpen = false,
+  containerId,
   canOperate,
   servers,
   groups,
 }: {
   serverId: string;
   imageId: string;
+  diagnoseOnOpen?: boolean;
+  containerId?: string;
   canOperate: boolean;
   servers: Server[];
   groups: ServerGroup[];
@@ -27,7 +31,7 @@ export function ServerImages({
   const [selected, setSelected] = useState<string[]>([]);
   const [references, setReferences] = useState<Record<string, string>>({});
   const [action, setAction] = useState<ImageAction | 'IMPORT'>();
-  const [diagnose, setDiagnose] = useState(false);
+  const [diagnose, setDiagnose] = useState(diagnoseOnOpen);
   const [tasks, setTasks] = useState<SubmittedImageTask[]>([]);
   const [pendingImport, setPendingImport] = useState('');
   const importTask = useResource<Task>(
@@ -101,6 +105,8 @@ export function ServerImages({
           servers={servers}
           groups={groups}
           host={serverId}
+          imageId={imageId}
+          containerId={containerId}
           close={() => setDiagnose(false)}
         />
       )}

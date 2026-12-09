@@ -66,6 +66,7 @@ const ProjectWorkspace = lazy(() =>
 const SystemPage = lazy(() =>
   import('./pages/settings/System').then(({ SystemPage }) => ({ default: SystemPage })),
 );
+const DockerFleet = lazy(() => import('./pages/images/DockerFleet'));
 const AppTransfers = lazy(() => import('./pages/images/AppTransfers'));
 const ImageWorkspace = lazy(() => import('./pages/images/ImageWorkspace'));
 const ServiceMonitor = lazy(() => import('./pages/service-monitor/ServiceMonitor'));
@@ -704,6 +705,7 @@ export function App() {
   else if (routePath === '/registries') page = <Redirect path="/images/registries" />;
   else if (routePath === '/images/registry')
     page = <Redirect path={'/images' + (routeSearch ? '?' + routeSearch : '')} />;
+  else if(routePath === '/images/fleet' && user.role!=='VIEWER')page=<DockerFleet user={user} initial={params.get('serverId')||''}/>;
   else if (routePath === '/images/app-transfers' && user.role !== 'VIEWER')
     page = (
       <AppTransfers

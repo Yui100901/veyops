@@ -1,3 +1,4 @@
+import type { FleetSchema } from './docker-fleet';
 import type { IncidentSnapshotTable } from './incident-snapshot-migration';
 import type { SavedTargetsTable } from './saved-target-migration';
 import type { VersionChecksSchema } from './version-checks-migration';
@@ -793,6 +794,7 @@ export interface PipelineTriggerHistoryTable {
 
 export interface Database
   extends
+    FleetSchema,
     ConfigurationProbeTables,
     ConfigurationInspectionsSchema,
     ServiceLogSchema,

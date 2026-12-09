@@ -1,3 +1,4 @@
+import {dockerFleet} from './docker-fleet';
 import { appTransfers } from './app-transfers';
 import { containerRecreations } from './container-recreations';
 import { savedTargetMigration } from './saved-target-migration';
@@ -2721,6 +2722,7 @@ export const migrationProvider: MigrationProvider = {
       '078_service_postgres_protection': serviceProtectionMigration,
       '080_credential_usage_checks': credentialUsageMigration,
       '090_docker_app_transfers': appTransfers,
+      '091_docker_fleet': dockerFleet,
       '087_container_recreations': containerRecreations,
       '088_built_image_identity': {
         async up(db) {

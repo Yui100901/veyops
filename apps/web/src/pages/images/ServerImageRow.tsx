@@ -59,6 +59,14 @@ export function ServerImageRow({
   const drift = image.artifacts.filter((a) => a.match === 'TAG_CHANGED');
   const renderDetails = () => (
     <>
+      <a
+        className="button secondary small"
+        href={
+          '#/images?' + new URLSearchParams({ serverId, imageId: image.imageId, diagnose: '1' })
+        }
+      >
+        关联诊断
+      </a>
       <dl className="image-properties">
         <div>
           <dt>完整镜像 ID</dt>

@@ -386,6 +386,17 @@ function RuntimeRows({
                 </div>
                 <div className="runtime-actions">
                   {item.type === 'DOCKER' && (
+                    <a
+                      className="button secondary small"
+                      href={
+                        '#/images?' +
+                        new URLSearchParams({ serverId, containerId: item.id, diagnose: '1' })
+                      }
+                    >
+                      关联诊断
+                    </a>
+                  )}
+                  {item.type === 'DOCKER' && (
                     <button
                       type="button"
                       className="button secondary small"

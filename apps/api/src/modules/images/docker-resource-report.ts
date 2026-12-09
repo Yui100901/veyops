@@ -77,7 +77,7 @@ export async function resourceReport(engine: DockerEngine) {
     })),
   }));
   const netUsers = new Map<string, string[]>(),
-    volUsers = new Map<string, Set<string>>();
+    volUsers = new Map<string, Map<string, boolean>>();
   for (const c of rows) {
     for (const n of c.networks) {
       const users = netUsers.get(n.id) ?? [];
@@ -86,8 +86,8 @@ export async function resourceReport(engine: DockerEngine) {
     }
     for (const m of c.mounts)
       if (m.type === 'volume' && m.name) {
-        const users = volUsers.get(m.name) ?? new Set();
-        users.add(c.name);
+        const users = volUsers.get(m.name) ?? new Map<string, boolean>();
+        users.set(c.name, m.writable || users.get(c.name) === true);
         volUsers.set(m.name, users);
       }
   }
@@ -116,7 +116,8 @@ export async function resourceReport(engine: DockerEngine) {
         v.UsageData && Number.isSafeInteger(v.UsageData.Size) && v.UsageData.Size >= 0
           ? v.UsageData.Size
           : null,
-      containers: [...(volUsers.get(v.Name) ?? [])],
+      containers: [...(volUsers.get(v.Name)?.keys() ?? [])],
+      consumers: [...(volUsers.get(v.Name) ?? [])].map(([name, writable]) => ({ name, writable })),
     })),
   };
 }

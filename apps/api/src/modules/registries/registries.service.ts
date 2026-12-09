@@ -239,6 +239,10 @@ export class RegistriesService {
     }
     return login;
   }
+  async connection(id: string) {
+    const registry = await this.get(id);
+    return { address: registry.registryUrl, login: await this.registryLogin(registry) };
+  }
   async imagePage(id: string, repository?: string, after?: string) {
     const row = await this.row(id);
     const registry = present(row);

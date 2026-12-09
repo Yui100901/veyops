@@ -280,6 +280,7 @@ export class ImageInventoryService {
     return (await this.inspect(serverId)).inventory;
   }
 
+  async protectedIds(serverId:string){const {inventory,protectedIds}=await this.inspect(serverId);if(inventory.stale)throw new ServiceUnavailableException(inventory.error);return protectedIds;}
   async assertRemovable(serverId: string, imageId: string) {
     const { inventory, protectedIds } = await this.inspect(serverId);
     if (inventory.stale) throw new ServiceUnavailableException(inventory.error);

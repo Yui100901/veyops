@@ -65,6 +65,11 @@ export default function ImageWorkspace({
         action={
           <div className="row-actions">
             {canOperate && (
+              <a className="button secondary" href={'#/images/fleet' + selectionQuery}>
+                批量作业与回收
+              </a>
+            )}
+            {canOperate && (
               <a
                 className="button secondary"
                 href={'#/images/app-transfers' + (serverId ? '?serverId=' + serverId : '')}
@@ -156,7 +161,9 @@ export default function ImageWorkspace({
       )}
       {serverId && byId.has(serverId) && (
         <ServerImages
-          key={JSON.stringify([serverId, imageId])}
+          key={JSON.stringify([serverId, imageId, query.get('diagnose'), query.get('containerId')])}
+          diagnoseOnOpen={query.get('diagnose') === '1'}
+          containerId={query.get('containerId') || undefined}
           serverId={serverId}
           imageId={imageId}
           canOperate={canOperate}
