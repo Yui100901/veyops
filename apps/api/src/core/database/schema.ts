@@ -1,3 +1,4 @@
+import type { GitSourcesSchema } from './git-sources';
 import type { FleetSchema } from './docker-fleet';
 import type { IncidentSnapshotTable } from './incident-snapshot-migration';
 import type { SavedTargetsTable } from './saved-target-migration';
@@ -106,6 +107,9 @@ export interface ProjectsTable {
 }
 
 export interface RepositoriesTable {
+  git_source_id: Generated<string | null>;
+  git_instance: Generated<string | null>;
+  git_remote_id: Generated<string | null>;
   archived_at: Generated<number | null>;
   id: string;
   project_id: string;
@@ -794,6 +798,7 @@ export interface PipelineTriggerHistoryTable {
 
 export interface Database
   extends
+    GitSourcesSchema,
     FleetSchema,
     ConfigurationProbeTables,
     ConfigurationInspectionsSchema,

@@ -207,6 +207,10 @@ export function ProjectResources({
             projectId={id}
             role={user.role}
             repository={editor.item as Repository | undefined}
+            onAddedMany={async () => {
+              setEditor(undefined);
+              await reload();
+            }}
             onClose={closeEditor}
             onSaved={async (item) => {
               setEditor(undefined);
@@ -287,6 +291,7 @@ export function ProjectResources({
                             {item.name}
                           </a>
                           <small>{item.cloneUrl}</small>
+                          {item.sourceNotice && <small>{item.sourceNotice}</small>}
                         </div>
                         {itemActions(kind, item)}
                         <RepositoryCardRefs projectId={id} repository={item} canSync={canEdit} reload={reload} />

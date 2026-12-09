@@ -1,3 +1,13 @@
+import { readableSource, visibleRepos } from '../git-sources/catalog-access';
+import {
+  activeRepos,
+  catalogPage,
+  ImportSelection,
+  matches,
+  resolveSelection,
+  sourceNotices,
+} from '../git-sources/project-catalog';
+import { cloneKey } from '../git-sources/provider';
 import {
   BadRequestException,
   Body,
@@ -398,7 +408,7 @@ export class ProjectsService {
     if (!includeArchived) query = query.where('deleted_at', 'is', null);
     const project = await query.executeTakeFirst();
     if (!project) throw new NotFoundException('项目不存在');
-    const [repositories, services, environments, environmentSets] = await Promise.all([
+    const [repositories, services, environments, environmentSets, notices] = await Promise.all([
       db
         .selectFrom('repositories')
         .selectAll()
@@ -421,6 +431,7 @@ export class ProjectsService {
         .where('project_id', '=', id)
         .where('archived_at', 'is', null)
         .executeTakeFirstOrThrow(),
+      sourceNotices(db, id),
     ]);
     return {
       id: project.id,
@@ -434,7 +445,10 @@ export class ProjectsService {
       serviceCount: services.length,
       environmentCount: environments.length,
       environmentSetCount: Number(environmentSets.count),
-      repositories: repositories.map((row) => repositoryDto(row)),
+      repositories: repositories.map((row) => ({
+        ...repositoryDto(row),
+        sourceNotice: notices.get(row.id),
+      })),
       services,
       environments: environments.map(environmentDto),
     };
@@ -751,7 +765,36 @@ export class ProjectsService {
     user: CurrentUser,
     repositoryId?: string,
   ) {
-    const row = await this.writeRepository(projectId, dto, user, repositoryId);
+    const row = await this.database.db.transaction().execute(async (tx) => {
+      await lockProjectGraph(tx);
+      if (!repositoryId && /^https?:\/\//i.test(dto.cloneUrl)) {
+        if (dto.credentialId && user.role !== 'ADMIN')
+          throw new ForbiddenException('仅管理员可绑定仓库凭据');
+        await requireProject(tx, projectId);
+        const key = cloneKey(dto.cloneUrl);
+        const sameUrl = (
+          await activeRepos(tx, projectId)
+            .select(['id', 'credential_id', 'clone_url', 'git_remote_id'])
+            .execute()
+        ).filter((r) => cloneKey(r.clone_url) === key);
+        const bound = sameUrl.filter((r) => r.git_remote_id);
+        // Explicit manual bindings may intentionally use different checkout identities.
+        const rows = bound.length
+          ? bound
+          : sameUrl.filter((r) => r.credential_id === (dto.credentialId ?? null));
+        if (rows.length > 1)
+          throw new ConflictException('存在多个匹配的项目仓库，请在项目仓库列表中选择');
+        if (rows[0]) {
+          if (dto.credentialId && dto.credentialId !== rows[0].credential_id)
+            throw new ConflictException('项目已有该仓库，请在仓库编辑中修改检出凭据');
+          return activeRepos(tx, projectId)
+            .selectAll()
+            .where('id', '=', rows[0].id)
+            .executeTakeFirstOrThrow();
+        }
+      }
+      return this.writeRepository(projectId, dto, user, repositoryId, tx);
+    });
     const cache = branchCache(row);
     return repositoryDto(
       row,
@@ -761,6 +804,103 @@ export class ProjectsService {
     );
   }
 
+  sourcePage(
+    project: string,
+    source: string,
+    role: CurrentUser['role'],
+    q: string,
+    offset: number,
+  ) {
+    return catalogPage(this.database.db, project, source, role, q, offset);
+  }
+  async importSources(project: string, sourceId: string, dto: ImportSelection, user: CurrentUser) {
+    if (dto.credentialId && user.role !== 'ADMIN')
+      throw new ForbiddenException('仅管理员可绑定检出凭据');
+    if (new Set(dto.selections.map((x) => x.remoteId)).size !== dto.selections.length)
+      throw new BadRequestException('仓库选择重复');
+    const result = await this.database.db.transaction().execute(async (tx) => {
+      await lockProjectGraph(tx);
+      await requireProject(tx, project);
+      const source = await readableSource(tx, sourceId);
+      const summaries = await visibleRepos(tx, sourceId, user.role)
+        .where(
+          'r.remote_id',
+          'in',
+          dto.selections.map((x) => x.remoteId),
+        )
+        .execute();
+      if (summaries.length !== dto.selections.length)
+        throw new ConflictException('部分仓库已不可见，请刷新并重新选择');
+      const existing = await activeRepos(tx, project).selectAll().execute(),
+        result = [];
+      for (const selected of dto.selections) {
+        const remote = summaries.find((r) => r.remote_id === selected.remoteId)!;
+        const found = resolveSelection(
+          matches(existing, source.instance, remote),
+          selected.existingRepositoryId,
+        );
+        const row =
+          found ??
+          (await this.writeRepository(
+            project,
+            {
+              name: remote.name.slice(0, 100),
+              cloneUrl: remote.clone_url,
+              description: remote.description,
+              provider: source.provider,
+              credentialId: dto.credentialId,
+            },
+            user,
+            undefined,
+            tx,
+          ));
+        if (!found || row.git_source_id !== sourceId) {
+          await tx
+            .updateTable('repositories')
+            .set({
+              git_source_id: sourceId,
+              git_instance: source.instance,
+              git_remote_id: remote.remote_id,
+            })
+            .where('id', '=', row.id)
+            .execute();
+          Object.assign(row, {
+            git_source_id: sourceId,
+            git_instance: source.instance,
+            git_remote_id: remote.remote_id,
+          });
+          if (!found) existing.push(row);
+        }
+        result.push({ row, created: !found });
+      }
+      await this.audit.record(
+        user.id,
+        'project.git-source.import',
+        'project',
+        project,
+        { sourceId, repositoryIds: result.map((x) => x.row.id) },
+        tx,
+      );
+      return result;
+    });
+    const repositories = [];
+    for (let i = 0; i < result.length; i += 4)
+      repositories.push(
+        ...(await Promise.all(
+          result
+            .slice(i, i + 4)
+            .map(async ({ row, created }) =>
+              repositoryDto(
+                row,
+                created
+                  ? await this.metadata.refreshBranches(project, row.id, 5000)
+                  : branchCache(row),
+              ),
+            ),
+        )),
+      );
+    return repositories;
+  }
   private async writeRepository(
     projectId: string,
     dto: RepositoryDto,
@@ -812,8 +952,24 @@ export class ProjectsService {
     const id = repositoryId ?? randomUUID();
     const accessChanged =
       !current || cloneUrl !== current.clone_url || credentialId !== current.credential_id;
+    const bound =
+      current?.git_source_id && cloneUrl !== current.clone_url
+        ? await db
+            .selectFrom('git_source_repos')
+            .select('clone_url')
+            .where('source_id', '=', current.git_source_id)
+            .where('remote_id', '=', current.git_remote_id!)
+            .executeTakeFirst()
+        : undefined;
     const values = {
       name: dto.name,
+      ...(current?.git_source_id &&
+        cloneKey(cloneUrl) !== cloneKey(current.clone_url) &&
+        (!bound || cloneKey(bound.clone_url) !== cloneKey(cloneUrl)) && {
+          git_source_id: null,
+          git_instance: null,
+          git_remote_id: null,
+        }),
       clone_url: cloneUrl,
       credential_id: credentialId,
       ...(accessChanged && {
@@ -1220,6 +1376,23 @@ class ProjectsController {
     @Req() req: AuthRequest,
   ) {
     return this.service.remove(id, req.user.id);
+  }
+  @Roles('ADMIN', 'OPERATOR') @Get(':id/git-sources/:source/repositories') catalog(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('source', ParseUUIDPipe) source: string,
+    @Req() req: AuthRequest,
+    @Query('q') q = '',
+    @Query('offset') offset = '0',
+  ) {
+    return this.service.sourcePage(id, source, req.user.role, q, Number(offset));
+  }
+  @Roles('ADMIN', 'OPERATOR') @Post(':id/git-sources/:source/repositories') importCatalog(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('source', ParseUUIDPipe) source: string,
+    @Body() dto: ImportSelection,
+    @Req() req: AuthRequest,
+  ) {
+    return this.service.importSources(id, source, dto, req.user);
   }
   @Roles('ADMIN', 'OPERATOR') @Post(':id/repositories') repository(
     @Param('id') id: string,

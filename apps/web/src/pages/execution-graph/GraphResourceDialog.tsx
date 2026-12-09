@@ -11,6 +11,7 @@ type GraphResourceDialogProps = {
   | {
       kind: 'repository';
       initialUrl?: string;
+      selectForFlow?: boolean;
       onSaved: (repository: Repository) => void | Promise<void>;
     }
   | { kind: 'service'; onSaved: (service: Service) => void | Promise<void> }
@@ -25,6 +26,7 @@ export function GraphResourceDialog(props: GraphResourceDialogProps) {
         projectId={project.id}
         role={role}
         initialUrl={props.initialUrl}
+        selectForFlow={props.selectForFlow}
         modal
         onClose={onClose}
         onSaved={props.onSaved}

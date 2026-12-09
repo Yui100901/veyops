@@ -213,6 +213,7 @@ export interface Project {
   environmentSetCount?: number;
 }
 export interface Repository {
+  sourceNotice?: string;
   id: string;
   name: string;
   cloneUrl: string;

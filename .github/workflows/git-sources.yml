@@ -1,0 +1,49 @@
+name: Git repository sources
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/git-sources.yml'
+      - 'apps/api/src/modules/git-sources/**'
+      - 'apps/api/src/core/database/git-sources.ts'
+      - 'apps/api/src/modules/projects/projects.service.ts'
+      - 'apps/api/src/modules/credentials/**'
+      - 'apps/api/src/tests/git-sources.test.ts'
+      - 'apps/web/src/pages/projects/repositories/**'
+      - 'apps/web/src/pages/settings/GitSources.tsx'
+      - 'apps/web/src/pages/execution-graph/editor/SimplifiedFlowSettings.tsx'
+      - 'tools/acceptance/git-sources-browser.cjs'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  catalog:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run lint
+      - name: Run the API regression suite and Git source browser acceptance
+        env:
+          VEYOPS_TEST_POSTGRES_URL: postgres://postgres:fixture@127.0.0.1:5432/postgres
+          VEYOPS_GIT_SOURCE_BROWSER: '1'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/git-source-browser" --no-save playwright-core@1.62.1
+          export VEYOPS_PLAYWRIGHT_MODULE="$RUNNER_TEMP/git-source-browser/node_modules/playwright-core"
+          export VEYOPS_CHROMIUM_EXECUTABLE="$(command -v google-chrome)"
+          cd apps/api
+          node --test --test-concurrency=1 'dist/**/*.test.js'
