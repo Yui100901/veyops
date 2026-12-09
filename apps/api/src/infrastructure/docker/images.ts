@@ -1,3 +1,4 @@
+import type { Readable } from 'node:stream';
 import { DockerEngine, EngineError, readBytes } from './engine';
 export interface ImageInspect {
   Id: string;
@@ -38,6 +39,18 @@ export async function removeImage(engine: DockerEngine, id: string) {
 
 export async function imageProgress(engine: DockerEngine, path: string, auth: string) {
   const stream = await engine.stream(path, 'POST', undefined, { 'X-Registry-Auth': auth });
+  return consumeImageProgress(stream);
+}
+
+export async function loadImage(engine: DockerEngine, body: Readable) {
+  await consumeImageProgress(
+    await engine.stream('/images/load?quiet=1', 'POST', body, {
+      'Content-Type': 'application/x-tar',
+    }),
+  );
+}
+
+export async function consumeImageProgress(stream: Readable) {
   const decoder = new TextDecoder();
   let pending = '',
     digest: string | undefined;
@@ -58,4 +71,15 @@ export async function imageProgress(engine: DockerEngine, path: string, auth: st
   }
   event(pending + decoder.decode());
   return digest;
+}
+
+export async function enginePlatform(engine: DockerEngine) {
+  const { Os, Arch } = await engine.json<{ Os: string; Arch: string }>('/version');
+  if (!/^[a-z0-9_]+$/.test(Os) || !/^[a-z0-9_]+$/.test(Arch)) throw Error('Docker 平台信息无效');
+  if (Arch === 'arm') {
+    const { Architecture } = await engine.json<{ Architecture: string }>('/info');
+    const variant = /^armv([5-8])/.exec(Architecture)?.[1];
+    if (variant) return Os + '/' + Arch + '/v' + variant;
+  }
+  return Os + '/' + Arch;
 }

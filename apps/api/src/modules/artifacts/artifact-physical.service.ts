@@ -1,3 +1,6 @@
+import {createGzip} from 'node:zlib';
+import {pipeline} from 'node:stream/promises';
+import {Transform} from 'node:stream';
 import { DockerEngine, withLocalEngine } from '../../infrastructure/docker/engine';
 import {
   inspectImage,
@@ -5,6 +8,7 @@ import {
   imageUsers,
   removeImage,
   imageProgress,
+  loadImage,
 } from '../../infrastructure/docker/images';
 import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import { createHash, createHmac } from 'node:crypto';
@@ -134,7 +138,6 @@ const imageReference = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,511}$/;
 const repositoryPath =
   /^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$/;
 const maxImageArchiveBytes = 1024 * 1024 * 1024;
-const dockerImageFormat = '{{.Id}} {{.Os}}/{{.Architecture}}';
 export function isDockerImageReference(value: string) {
   return imageReference.test(value);
 }
@@ -1031,23 +1034,11 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
           receipt,
           signal,
         );
-        const loaded = await this.server(
-          target,
-          [
-            `[[ "$(docker info --format ${q('{{.ID}}')})" == ${q(engineId)} ]]`,
-            `archive=${q(archive)}`,
-            '[[ -f "$archive" && ! -L "$archive" ]]',
-            `[[ "$(stat -c %s -- "$archive")" == ${receipt.sizeBytes} ]]`,
-            'actual=$(sha256sum -- "$archive"); actual=${actual%% *}',
-            `[[ "$actual" == ${q(receipt.checksum)} ]]`,
-            'docker image load --input "$archive" >/dev/null',
-            this.safeImageTag('docker', physical, reference),
-          ].join('\n'),
-          signal,
-          300,
-        );
-        if (loaded.exitCode !== 0)
-          throw new ConflictException('目标端镜像归档校验、导入或标签绑定失败');
+        await this.ssh.withDocker(target,{timeout:300,signal},async engine=>{
+          if((await engine.json<{ID:string}>('/info')).ID!==engineId)throw new ConflictException('Docker 引擎已变化');
+          await this.loadVerifiedArchive(target,archive,receipt,engine,signal,true);
+          await this.ensureImageTag(engine,physical,reference);
+        });
         return mode;
       });
     });
@@ -1179,16 +1170,16 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
     );
   }
 
-  private safeImageTag(docker: string, physical: RegisteredFlowImage, reference: string) {
-    const inspect = `${docker} image inspect --format ${q(dockerImageFormat)} --`;
-    const expected = q(physical.imageId + ' ' + physical.platform);
-    return [
-      `[[ "$(${inspect} ${q(physical.imageId)})" == ${expected} ]]`,
-      `existing=$(${inspect} ${q(reference)} 2>/dev/null || true)`,
-      `[[ -z "$existing" || "$existing" == ${expected} ]]`,
-      `${docker} image tag ${q(physical.imageId)} ${q(reference)}`,
-      `[[ "$(${inspect} ${q(reference)})" == ${expected} ]]`,
-    ].join('\n');
+  async loadVerifiedArchive(target:SshTarget,path:string,receipt:ArchiveReceipt,engine:DockerEngine,signal:AbortSignal,untagged=false){
+    const result=await this.server(target,[
+      'archive='+q(path),'[[ -f "$archive" && ! -L "$archive" ]]',
+      '[[ "$(stat -c %s -- "$archive")" == '+q(String(receipt.sizeBytes))+' ]]',
+      'actual=$(sha256sum -- "$archive"); actual=${actual%% *}',
+      '[[ "$actual" == '+q(receipt.checksum)+' ]]',
+      ...(untagged ? [`manifest=$(tar -xOzf "$archive" manifest.json)`,`if grep -Eq '"RepoTags"[[:space:]]*:[[:space:]]*\\[[[:space:]]*"' <<<"$manifest"; then exit 1; fi`] : []),
+    ].join('\n'),signal,300);
+    if(result.exitCode!==0)throw new ConflictException('镜像归档校验失败');
+    await this.ssh.readFileStream(target,path,{timeout:300,signal},stream=>loadImage(engine,stream));
   }
 
   async withDockerImageArchive<T>(
@@ -1219,27 +1210,24 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
     archive: string,
     signal: AbortSignal,
   ): Promise<ArchiveReceipt> {
-    const result = await this.server(
-      source,
-      [
-        `[[ "$(docker info --format ${q('{{.ID}}')})" == ${q(physical.engineId)} ]]`,
-        `[[ "$(docker image inspect --format ${q(dockerImageFormat)} -- ${q(physical.imageReference)})" == ${q(physical.imageId + ' ' + physical.platform)} ]]`,
-        `ulimit -f ${maxImageArchiveBytes / 1024}`,
-        `archive=${q(archive)}`,
-        'umask 077',
-        `docker image save ${q(physical.imageId)} | gzip -1 > "$archive"`,
-        'hash=$(sha256sum -- "$archive"); hash=${hash%% *}',
-        'printf "%s:%s\\n" "$hash" "$(stat -c %s -- "$archive")"',
-      ].join('\n'),
-      signal,
-      300,
-    );
-    if (result.exitCode !== 0)
-      throw new ConflictException('构建服务器无法导出镜像，或镜像归档超过 1 GiB');
-    const { sha256: checksum, sizeBytes } = parseDigest(result.stdout);
-    if (sizeBytes < 1 || sizeBytes > maxImageArchiveBytes)
-      throw new ConflictException('导出的镜像归档大小无效');
-    return { checksum, sizeBytes };
+    const hash=createHash('sha256');
+    let sizeBytes=0;
+    await this.ssh.withDocker(source,{timeout:300,signal},async engine=>{
+      const info=await engine.json<{ID:string}>('/info');
+      const current=await inspectImage(engine,physical.imageReference);
+      if(info.ID!==physical.engineId || current?.Id!==physical.imageId || current.Os+'/'+current.Architecture!==physical.platform)throw new ConflictException('来源镜像身份已变化');
+      await this.ssh.writeFileStream(source,archive,{timeout:300,signal},async output=>{
+        const counter=new Transform({transform(chunk:Buffer,_encoding,cb){
+          sizeBytes+=chunk.length;
+          if(sizeBytes>maxImageArchiveBytes){cb(Error('镜像归档超过 1 GiB'));return;}
+          hash.update(chunk);cb(null,chunk);
+        }});
+        const tar=await engine.stream('/images/'+encodeURIComponent(physical.imageId)+'/get');
+        await pipeline(tar,createGzip({level:1}),counter,output,{signal});
+      });
+    });
+    if(sizeBytes===0)throw Error('导出的镜像归档为空');
+    return {checksum:hash.digest('hex'),sizeBytes};
   }
 
   async withImageStage<T>(

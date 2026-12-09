@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 import type { SshService, SshTarget } from '../infrastructure/ssh/ssh.service';
 import {
   captureComposeServices,
+  parseComposeRuntime,
   readComposeRuntime,
 } from '../modules/deployments/compose-version-evidence';
 import { graphComposeProject } from '../modules/deployments/deployment-scope';
@@ -138,8 +139,42 @@ const runtime = (rows: string[], platforms: Record<string, string>) =>
     ...Object.entries(platforms).map(([k, v]) => 'VEYOPS_PLATFORM=' + k + '|' + v),
     'VEYOPS_MEMBERS_STABLE',
   ].join('\n') + '\n';
-function staticSsh(stdout: string, exitCode = 0): Pick<SshService, 'execute'> {
-  return { execute: async () => ({ stdout, exitCode }) };
+function staticSsh(stdout: string, exitCode = 0, requests: string[] = []) {
+  const snapshot = parseComposeRuntime(stdout);
+  return {
+    execute: async () => ({ stdout, exitCode }),
+    withDocker: async (_target: unknown, _opts: unknown, run: (e: never) => Promise<unknown>) =>
+      run({
+        json: async (path: string) => {
+          requests.push(path);
+          if (path === '/info') return { ID: exitCode === 43 ? 'different' : 'engine-a' };
+          if (!snapshot) throw Error('invalid sample');
+          const ids = snapshot.replicas.map((_, i) => (i + 1).toString(16).padStart(64, '0'));
+          if (path.startsWith('/containers/json')) return ids.map((Id) => ({ Id }));
+          if (path.startsWith('/containers/')) {
+            const Id = path.split('/')[2]!,
+              r = snapshot.replicas[ids.indexOf(Id)]!;
+            return {
+              Id,
+              Image: r.imageId,
+              Name: '/' + r.name,
+              Config: {
+                Image: r.reference,
+                Labels: {
+                  'com.docker.compose.project': project,
+                  'com.docker.compose.service': r.service,
+                },
+              },
+              State: { Running: true },
+            };
+          }
+          const id = decodeURIComponent(path.slice(8, -5));
+          const platform = snapshot.platforms.get(id);
+          const [Os, Architecture, Variant] = (platform ?? '').split('/');
+          return { Id: id, Os, Architecture, Variant };
+        },
+      } as never),
+  } as unknown as Pick<SshService, 'execute' | 'withDocker'>;
 }
 
 test('compares each running replica by service, immutable configuration ID and platform, including a retagged image', async () => {
@@ -229,7 +264,11 @@ test('a project-scoped Docker collection uses read-only operations and validates
       IMAGE: pin.imageId,
       ROW: replica(2, pin.imageId),
     });
-    const observation = await observeReleaseVersion(ssh, target, imageInput({ runtimeImages }));
+    const observation = await observeReleaseVersion(
+      staticSsh(runtime([replica(2, pin.imageId)], { [pin.imageId]: 'linux/amd64' })),
+      target,
+      imageInput({ runtimeImages }),
+    );
     assert.equal(observation.status, 'MATCH');
     assert.equal(observation.replicas?.[0]?.platform, 'linux/amd64');
     const collected = await ssh.execute(target, readComposeRuntime(project), { timeout: 5 });
@@ -281,20 +320,15 @@ test('a manually bound standalone container uses its exact registered name and o
   const stdout = runtime(['/checkout.api|checkout.api|' + moved + '|example:latest|False|true'], {
     [moved]: 'linux/amd64',
   });
-  let script = '';
-  const result = await observeReleaseVersion(
-    {
-      execute: async (_target, cmd) => {
-        script = cmd;
-        return { exitCode: 0, stdout };
-      },
-    },
-    target,
-    input,
-  );
+  const requests: string[] = [];
+  const result = await observeReleaseVersion(staticSsh(stdout, 0, requests), target, input);
   assert.equal(result.status, 'DRIFT');
   assert.equal(result.replicas?.[0]?.imageId, moved);
-  assert.ok(script.includes('name=^/checkout\\.api$'));
+  const list = requests.find((p) => p.startsWith('/containers/json'))!;
+  assert.deepEqual(JSON.parse(new URL('http://fixture' + list).searchParams.get('filters')!), {
+    status: ['running'],
+    name: ['^/checkout\\.api$'],
+  });
   const foreign = await observeReleaseVersion(
     staticSsh(stdout.replace('/checkout.api', '/other')),
     target,

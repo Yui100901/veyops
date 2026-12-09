@@ -193,3 +193,16 @@ data/                   本地运行数据和验证文件（Git 忽略）
 API 与独立 Worker 使用同一套任务处理器。
 
 要测试多语言构建、前后端打包或镜像交付，可从 [测试项目示例](examples/README.md) 选择独立仓库素材。
+
+### Docker Engine 连接与验收
+
+在服务器编辑页选择 Docker Socket 路径。系统引擎通常使用 `/var/run/docker.sock`，rootless 引擎通常使用 `/run/user/<UID>/docker.sock`。远端使用已登记的 SSH 账号和主机指纹，账号需能访问该 socket，SSH 服务需支持本地 Unix socket 转发。API 客户端支持 Engine API 1.41 至 1.47，并与 daemon 协商共同版本。连接错误时可以从服务器的 SSH 权限、转发设置和 socket 所属用户入手排查。
+
+容器操作、日志、镜像管理及部分发布能力已接入该客户端。构建和 Compose 编排尚在迁移，使用这些功能时需保证目标账号的 Docker CLI context 与所选 socket 指向同一引擎。自动构建的管理端隔离配置仍使用 `WEBHOOK_BUILD_DOCKER_SOCKET`。
+
+在已授权的 Linux 测试引擎上，可以运行只读连接验收。该用例读取 daemon 身份和镜像清单。
+
+```sh
+npm run build -w @veyops/api
+TEST_DOCKER_SOCKET=/var/run/docker.sock node --test apps/api/dist/tests/docker-engine.test.js
+```

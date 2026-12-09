@@ -1,3 +1,4 @@
+import type { Readable,Writable } from 'node:stream';
 import { Injectable } from '@nestjs/common';
 import { Agent } from 'node:http';
 import type { Socket } from 'node:net';
@@ -403,6 +404,19 @@ export class SshService {
       } catch (error) {
         finish(new SshExecutionError(redactText((error as Error).message, secretValues)));
       }
+    });
+  }
+
+  async writeFileStream(target:SshTarget,path:string,options:SshOptions,write:(stream:Writable)=>Promise<void>){
+    await this.transfer(target,options,async sftp=>{
+      const stream=sftp.createWriteStream(path,{flags:'wx',mode:0o600});
+      try{await write(stream);}finally{stream.destroy();}
+    });
+  }
+  async readFileStream(target:SshTarget,path:string,options:SshOptions,read:(stream:Readable)=>Promise<void>){
+    await this.transfer(target,options,async sftp=>{
+      const stream=sftp.createReadStream(path);
+      try{await read(stream);}finally{stream.destroy();}
     });
   }
 

@@ -37,6 +37,23 @@ async function run() {
   let fileOnline = true,
     mixed = false;
   const ssh = {
+    async withDocker(target,_opts,run){
+      assert.equal(target.id,composeHost);calls.push(target.id);
+      const ids=['a'.repeat(64),'b'.repeat(64)];
+      let project;
+      return run({json:async path=>{
+        if(path==='/info')return {ID:'engine'};
+        if(path.startsWith('/containers/json')){
+          project=JSON.parse(new URL('http://fixture'+path).searchParams.get('filters')).label[0].split('=')[1];
+          return ids.map(Id=>({Id}));
+        }
+        if(path.startsWith('/containers/')){
+          const id=path.split('/')[2],index=ids.indexOf(id);
+          assert.ok(index>=0);return {Id:id,Name:'/orders-'+(index+1),Image:index===1&&mixed?changed:expected,Config:{Image:'orders:latest',Labels:{'com.docker.compose.project':project,'com.docker.compose.service':'web'}},State:{Running:true}};
+        }
+        const Id=decodeURIComponent(path.slice(8,-5));return {Id,Os:'linux',Architecture:'amd64'};
+      }});
+    },
     async execute(target, cmd) {
       calls.push(target.id);
       if (target.id === fileHost) {
@@ -45,17 +62,7 @@ async function run() {
         const { stdout } = await promisify(execFile)('sh', ['-c', cmd], { timeout: 2000 });
         return { exitCode: 0, stdout };
       }
-      assert.equal(target.id, composeHost);
-      assert(cmd.includes('docker container inspect'));
-      const rows = [
-        'VEYOPS_MEMBERS_BEGIN',
-        '/orders-1|web|' + expected + '|orders:latest|false|true',
-        '/orders-2|web|' + (mixed ? changed : expected) + '|orders:latest|false|true',
-        'VEYOPS_MEMBERS_END',
-        ...[expected, changed].map((id) => 'VEYOPS_PLATFORM=' + id + '|linux/amd64'),
-        'VEYOPS_MEMBERS_STABLE',
-      ];
-      return { exitCode: 0, stdout: rows.join('\n') };
+      throw Error('unexpected shell operation');
     },
   };
   let app, browser;

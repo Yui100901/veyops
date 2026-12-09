@@ -11,7 +11,7 @@ async function verifyLostRestart({ page, db, request, serverId, instanceId, comm
   const base = '/servers/' + serverId + '/runtime-services/actions';
   const path = '**/api/v1' + base;
   const restarts = () =>
-    commands.filter((entry) => entry.command.includes('docker container restart'));
+    commands.filter((entry) => entry.command.endsWith('/restart'));
   const restart = page.locator('.runtime-list').getByRole('button', { name: '重启', exact: true });
   const dialog = page.getByRole('dialog', { name: '重启服务' });
   const requests = [];
@@ -137,44 +137,28 @@ async function run() {
     original = 'c'.repeat(64);
   const commands = [];
   const ssh = {
+    async withDocker(target,opts,run){
+      const {Readable}=require('node:stream');
+      const {EngineError}=require('../../apps/api/dist/infrastructure/docker/engine');
+      const id=target.id===hostA?containerA:containerB;
+      return run({
+        json:async path=>{
+          commands.push({host:target.id,command:path});
+          if(path==='/containers/json?all=1')return [{Id:id,Names:['/orders'],Image:'fixture:v1',State:'running',Status:'Up 2 hours'}];
+          if(path!=='/containers/'+id+'/json')throw new EngineError(404);
+          return {Id:id,Name:'/orders',Config:{Tty:true}};
+        },
+        stream:async path=>{
+          commands.push({host:target.id,command:path});
+          if(path.startsWith('/containers/'+containerB+'/logs?'))return Readable.from([Buffer.from('orders on Host B is ready\n')]);
+          assert.equal(path,'/containers/'+containerB+'/restart');
+          if(commands.filter(x=>x.command.endsWith('/restart')).length===1)throw Error('SSH disconnected after dispatch');
+          return Readable.from([]);
+        }
+      });
+    },
     async execute(target, command, options) {
       commands.push({ host: target.id, command });
-      const containerId =
-        target.id === hostA ? containerA : target.id === hostB ? containerB : null;
-      if (command.includes('docker container inspect')) {
-        if (containerId && command.includes(containerId))
-          return { exitCode: 0, stdout: [containerId, '/orders', '""', '""', '""'].join('\t') };
-        options.onData?.('Error: No such container', 'stderr');
-        return { exitCode: 1, stdout: '' };
-      }
-      if (containerId && command.includes('docker ps'))
-        return {
-          exitCode: 0,
-          stdout: [
-            containerId,
-            'orders',
-            'fixture:v1',
-            'running',
-            'Up 2 hours',
-            '""',
-            '""',
-            '""',
-          ].join('\t'),
-        };
-      if (target.id === hostB && command.includes('docker logs') && command.includes(containerB))
-        return { exitCode: 0, stdout: 'orders on Host B is ready\n' };
-      if (
-        target.id === hostB &&
-        command.includes('docker container restart') &&
-        command.includes(containerB)
-      ) {
-        if (
-          commands.filter((entry) => entry.command.includes('docker container restart')).length ===
-          1
-        )
-          throw Error('SSH disconnected after dispatch');
-        return { exitCode: 0, stdout: containerB };
-      }
       if (command.includes('event-acceptance')) {
         options.onData?.('event-acceptance\n', 'stdout');
         return { exitCode: 0, stdout: 'event-acceptance\n' };
