@@ -63,7 +63,9 @@ class ShortCache<T> {
 @Injectable()
 export class FleetEvidence {
   private layers = new ShortCache<Awaited<ReturnType<typeof layerEvidence>>>();
-  private registries = new ShortCache<Awaited<ReturnType<typeof checkRegistryConnection>>>();
+  private registries = new ShortCache<
+    Awaited<ReturnType<typeof checkRegistryConnection>> & { at: number }
+  >();
   constructor(
     private readonly db: DatabaseService,
     private readonly ssh: SshService,
@@ -87,9 +89,12 @@ export class FleetEvidence {
               .executeTakeFirstOrThrow();
             const evidence = await this.registries.get(
               JSON.stringify([v.registryId, conn.address, registry.cache_revision, registry.nonce]),
-              () => checkRegistryConnection(conn.address, conn.login),
+              async () => ({
+                ...(await checkRegistryConnection(conn.address, conn.login)),
+                at: Date.now(),
+              }),
             );
-            return { source: '管理端 → Registry', at, ...evidence };
+            return { source: '管理端 → Registry', ...evidence };
           } catch {
             return {
               source: '管理端 → Registry',

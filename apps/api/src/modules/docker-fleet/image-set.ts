@@ -16,7 +16,8 @@ export async function setPlan(e: DockerEngine, refs: string[]) {
   if (!engine) throw Error('引擎身份未知');
   const images = [];
   for (const ref of [...new Set(refs)]) {
-    imageReference(ref);
+    const reference = imageReference(ref);
+    if (!reference.tag || reference.digest) throw Error('镜像集需要带明确标签的镜像名称');
     const i = await inspectImage(e, ref);
     if (!i) throw Error('找不到镜像 ' + ref);
     images.push({
@@ -44,7 +45,9 @@ export async function exportSet(
       e.signal,
     );
     const actual = await inspectDockerSave(raw);
+    const selectedTags = new Set(refs.map((ref) => imageReference(ref).canonical));
     if (
+      actual.some((a) => a.tags.some((tag) => !selectedTags.has(imageReference(tag).canonical))) ||
       actual.length !== new Set(p.images.map((i) => i.id)).size ||
       p.images.some(
         (w) =>

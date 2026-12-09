@@ -14,6 +14,7 @@ import type { DockerEngine } from '../../infrastructure/docker/engine';
 import { hash } from '../../infrastructure/docker/app-transfer/types';
 import {
   fleetInventory,
+  checkReclamation,
   reclaim,
   type FleetResource,
 } from '../../infrastructure/docker/fleet-inventory';
@@ -495,12 +496,27 @@ export class DockerFleet {
         });
       } else {
         const p = snapshot.value as FleetResource;
-        const result = await withImageLock(this.ssh, t, s, async (e) => {
-          const candidates = await this.scan(e, t.id);
-          const live = candidates.find((r) => r.kind === p.kind && r.name === p.name);
-          s.throwIfAborted();
-          return reclaim(e, p, live);
-        });
+        let dispatched = false;
+        const readback = () =>
+          this.ssh
+            .withDocker(t, { timeout: 20, signal: AbortSignal.timeout(20000) }, (e) =>
+              checkReclamation(e, p),
+            )
+            .catch(() => ({ status: 'UNKNOWN', message: '连接中断，无法确认，本项仅可重新预检' }));
+        let result;
+        try {
+          result = await withImageLock(this.ssh, t, s, async (e) => {
+            const candidates = await this.scan(e, t.id);
+            const current = candidates.find((r) => r.kind === p.kind && r.name === p.name);
+            s.throwIfAborted();
+            dispatched = true;
+            return reclaim(e, p, current);
+          });
+          if (result.status === 'UNKNOWN') result = await readback();
+        } catch (error) {
+          if (!dispatched) throw error;
+          result = await readback();
+        }
         status = result.status;
         msg = result.message;
       }

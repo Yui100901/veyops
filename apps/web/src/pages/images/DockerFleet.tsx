@@ -58,7 +58,8 @@ export default function DockerFleet({ user, initial }: { user: User; initial: st
     [chosen, setChosen] = useState<string[]>([]),
     [volumes, setVolumes] = useState(false),
     [busy, setBusy] = useState(false),
-    [error, setError] = useState('');
+    [error, setError] = useState(''),
+    [notice, setNotice] = useState('');
   const { servers, groups } = useBatchTargetResources(true),
     registries = useResource<{ id: string; name: string }[]>('/registries'),
     history =
@@ -68,6 +69,7 @@ export default function DockerFleet({ user, initial }: { user: User; initial: st
     result = useResource<Batch>(batch ? '/docker-fleet/' + batch : null, 4000);
   const b = result.data?.id === batch ? result.data : null;
   function reset() {
+    setNotice('');
     setBatch('');
     setChosen([]);
     setVolumes(false);
@@ -236,6 +238,7 @@ export default function DockerFleet({ user, initial }: { user: User; initial: st
           </button>
         </form>
       </Section>
+      {notice && <p role="status">{notice}</p>}
       <ErrorBanner error={error || result.error || history.error || registries.error} />
       <Section title="最近批次">
         <select
@@ -344,7 +347,7 @@ export default function DockerFleet({ user, initial }: { user: User; initial: st
                                 pin: !i.resource?.refs?.includes('人工保护'),
                               });
                               reset();
-                              await preview();
+                              setNotice('人工保护已更新。请为要操作的服务器重新生成预览。');
                             } catch (e) {
                               setError(message(e));
                             } finally {

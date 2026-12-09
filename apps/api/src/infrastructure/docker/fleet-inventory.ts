@@ -50,17 +50,42 @@ export async function fleetInventory(e: DockerEngine) {
     throw Error('清单超过单机读取预算，无法确认完整引用');
   const result: FleetResource[] = [],
     observedAt = Date.now();
-  const refs = (matches: Container[]) =>
-    matches.map((c) => (c.Names[0] || c.Id) + ' (' + c.State + ')');
+  const imageUsers = new Map<string, string[]>(),
+    volumeUsers = new Map<string, string[]>();
+  const addUser = (users: Map<string, string[]>, key: string, name: string) => {
+    const existing = users.get(key);
+    if (existing) existing.push(name);
+    else users.set(key, [name]);
+  };
+  let unknownImage = false,
+    unknownMounts = false;
+  for (const c of containers) {
+    const label = (c.Names[0] || c.Id) + ' (' + c.State + ')';
+    if (imageId.test(c.ImageID)) addUser(imageUsers, c.ImageID, label);
+    else unknownImage = true;
+    if (!Array.isArray(c.Mounts)) {
+      unknownMounts = true;
+      continue;
+    }
+    const names = new Set(
+      c.Mounts.filter((m) => m.Type === 'volume' && m.Name).map((m) => m.Name!),
+    );
+    for (const name of names) addUser(volumeUsers, name, label);
+  }
+  const parents = new Set(images.map((i) => i.ParentId)),
+    imageUsage = new Map(usage.Images?.map((i) => [i.Id, i])),
+    volumeUsage = new Map(usage.Volumes?.map((v) => [v.Name, v.UsageData]));
+
   for (const img of images) {
     if (!imageId.test(img.Id)) throw Error('镜像身份不可读');
     const tags = (img.RepoTags ?? []).filter((t) => t !== '<none>:<none>').sort(),
       ds = (img.RepoDigests ?? []).slice().sort(),
-      u = usage.Images?.find((i) => i.Id === img.Id);
-    const reasons = refs(containers.filter((c) => c.ImageID === img.Id));
-    if (containers.some((c) => !imageId.test(c.ImageID))) reasons.push('部分容器镜像身份未知');
-    if (images.some((i) => i.ParentId === img.Id)) reasons.push('其他镜像依赖此父镜像');
+      u = imageUsage.get(img.Id);
+    const reasons = (imageUsers.get(img.Id) ?? []).slice();
+    if (unknownImage) reasons.push('部分容器镜像身份未知');
+    if (parents.has(img.Id)) reasons.push('其他镜像依赖此父镜像');
     if ((u?.Containers ?? 0) > 0 && !reasons.length) reasons.push('引擎报告容器引用');
+    if (ds.length > 1) reasons.push('多个仓库摘要共享镜像');
     if (tags.length > 1) reasons.push('多个标签共享镜像');
     if (
       Object.keys(img.Labels ?? {}).some(
@@ -85,14 +110,9 @@ export async function fleetInventory(e: DockerEngine) {
   }
   for (const v of volumes.Volumes ?? []) {
     if (!objectName.test(v.Name)) continue;
-    const reasons = refs(
-      containers.filter((c) => c.Mounts?.some((m) => m.Type === 'volume' && m.Name === v.Name)),
-    );
-    if (containers.some((c) => !Array.isArray(c.Mounts))) reasons.push('部分容器挂载未知');
-    if (
-      (usage.Volumes?.find((x) => x.Name === v.Name)?.UsageData?.RefCount ?? 0) > 0 &&
-      !reasons.length
-    )
+    const reasons = (volumeUsers.get(v.Name) ?? []).slice();
+    if (unknownMounts) reasons.push('部分容器挂载未知');
+    if ((volumeUsage.get(v.Name)?.RefCount ?? 0) > 0 && !reasons.length)
       reasons.push('引擎报告卷仍有引用');
     const age = Date.parse(before.SystemTime ?? '') - Date.parse(v.CreatedAt ?? '');
     if (
@@ -104,7 +124,7 @@ export async function fleetInventory(e: DockerEngine) {
     )
       reasons.push('卷身份、年龄或驱动不能确认');
     if (Object.keys(v.Labels ?? {}).length) reasons.push('卷标签或所有者保护');
-    const bytes = number(usage.Volumes?.find((x) => x.Name === v.Name)?.UsageData?.Size);
+    const bytes = number(volumeUsage.get(v.Name)?.Size);
     result.push({
       kind: 'volume',
       name: v.Name,
@@ -159,5 +179,19 @@ export async function reclaim(
         return { status: 'ABSENT', message: '复查资源已不存在，删除应答未确认' };
       return { status: 'UNKNOWN', message: '连接中断，资源状态未知' };
     }
+  }
+}
+
+export async function checkReclamation(e: DockerEngine, p: FleetResource) {
+  if ((await new DockerResources(e).info()).ID !== p.engine)
+    return { status: 'UNKNOWN', message: '引擎身份发生变化，无法复查' };
+  try {
+    if (p.kind === 'image') await new DockerResources(e).image(p.name);
+    else await new DockerResources(e).volume(p.name);
+    return { status: 'FAILED', message: '连接恢复，目标仍存在；需重新预检' };
+  } catch (err) {
+    return err instanceof EngineError && err.status === 404
+      ? { status: 'ABSENT', message: '连接恢复后确认已不存在，删除应答未知' }
+      : { status: 'UNKNOWN', message: '本项状态仍未确认' };
   }
 }

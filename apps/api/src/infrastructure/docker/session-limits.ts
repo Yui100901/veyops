@@ -39,7 +39,6 @@ export class DockerSessionLimits {
       enter();
     });
     try {
-      const keys = [...new Set(typeof host === 'string' ? [host] : host)];
       signal.throwIfAborted();
       return await work();
     } finally {
