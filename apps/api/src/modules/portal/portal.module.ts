@@ -21,6 +21,7 @@ import {
 import { projectAddressDto, projectAddressLinks } from '../projects/project-card-data';
 import { operationProjectId } from '../projects/project-guards';
 import { monitorLocations } from '../service-logs/monitor-activity';
+import { ServicePortalController } from './service-portal.controller';
 
 class PortalQuery {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(2147483647) page?: number;
@@ -193,11 +194,12 @@ export class PortalService {
         .$if(!!filters.serviceId, (q) => q.where('service.id', '=', filters.serviceId!))
         .execute(),
     ]);
-    const byService = new Map<string, { id: string; name: string; url: string }[]>();
-    for (const { serviceId, id, name, url } of addresses.map(projectAddressDto)) {
+    const byService = new Map<string, Pick<ReturnType<typeof projectAddressDto>, 'id' | 'name' | 'url' | 'probe'>[]>();
+    for (const { serviceId, id, name, url, probe } of addresses.map(projectAddressDto)) {
       const links = byService.get(serviceId);
-      if (links) links.push({ id, name, url });
-      else byService.set(serviceId, [{ id, name, url }]);
+      const item = { id, name, url, ...(probe && { probe }) };
+      if (links) links.push(item);
+      else byService.set(serviceId, [item]);
     }
     const byProject = new Map<string, typeof serviceRows>();
     for (const service of serviceRows) {
@@ -426,7 +428,7 @@ class ServiceDeliveryStatusController {
 }
 
 @Module({
-  controllers: [PortalController, ServiceDeliveryStatusController],
+  controllers: [PortalController, ServiceDeliveryStatusController, ServicePortalController],
   providers: [PortalService],
 })
 export class PortalModule {}

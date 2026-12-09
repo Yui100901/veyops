@@ -89,6 +89,26 @@
 
 项目详情在 `services` 中返回服务及地址，并包含仓库、环境、`deploymentTargets` 和 `recentDeployments`。管理员可以通过 `DELETE /projects/:id` 软删除项目。项目、服务、产物的标识格式和脚本变量见 [标识符与环境变量](标识符与环境变量.md)。
 
+### 首页服务门户
+
+| 接口 | 用途 |
+| --- | --- |
+| `GET /service-portal` | 登录用户分页读取可见服务。支持 `page`、`pageSize`（最多 50）、`projectId`、`tag`、`q` 和 `favorites=true`。响应为 `{items,page,pageSize,total}`。每项含项目信息、收藏状态和按配置排序的地址，已启用探测的地址附带最近的 `probe` 摘要。 |
+| `GET /service-portal/options` | 传入 `kind=projects` 或 `kind=tags`，可用 `q` 和 `page` 查找筛选项，每页最多 30 项。 |
+| `PUT /service-portal/favorites/:serviceId`、`DELETE /service-portal/favorites/:serviceId` | 为当前登录用户收藏或取消收藏，支持重复操作。收藏使用服务 ID，与地址的 URL 和排序独立。 |
+
+### 地址可用性探测
+
+| 接口 | 用途 |
+| --- | --- |
+| `GET /service-addresses/:id/probe` | 查看已登记地址的当前配置及探测摘要。未配置时修订为 0，默认为关闭。 |
+| `PATCH /service-addresses/:id/probe` | 管理员或运维员提交 `expectedRevision`、`enabled`、`serverId`（管理端传 null）、`intervalSeconds`（30–86400）、`failureThreshold`（1–20）和 `certificateWarningDays`（1–365）。并发修改时返回 409。 |
+| `GET /service-addresses/:id/probe/history?page=1` | 分页查看最近 30 天的后台探测记录，历史保留采样当时的地址、修订和位置。 |
+
+摘要包含 `status`（PENDING / UP / DOWN / UNKNOWN）、`category`、`httpStatus`、`latencyMs`、`checkedAt`、`lastSuccessAt`、`failureSince` 和 `certExpiresAt`。探测器读取登记地址的原始响应头，200–399 计为入口可用（含登录重定向），4xx、5xx 计为 HTTP 异常；不会跟随跳转。HTTP 地址的证书字段为 null。探测端无法连接、授权失效与入口自身的网络或 TLS 错误分别记录。
+
+管理端和可选的 SSH 探测位置共享 Worker 额度。维护窗口按探测位置匹配；持续故障、恢复和证书临期事件写入站内通知。服务卡片、首页和历史接口只读已保存结果。
+
 ### 服务与访问地址
 
 创建服务提交 `{name,slug,serviceType?,description?,addresses?}`。`serviceType` 默认为 `WEB`，也可选 `API`、`WORKER`、`SCHEDULED_JOB`、`STATIC_SITE`、`DOCKER_SERVICE` 或 `CUSTOM`。服务响应包含 `projectId`、`revision` 与有序的 `addresses:[{id,name,url}]`。创建后 `revision` 为 1。所有登录角色可读取，管理员和操作员可保存及归档。

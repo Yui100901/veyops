@@ -49,6 +49,7 @@ export type ResourceLocation = ProjectScope &
     repositoryId?: string;
     environmentSetId?: string;
     panel?: string;
+    probe?: string;
   };
 
 export function projectResourcePath(id: string, location: ResourceLocation = {}) {
@@ -148,6 +149,7 @@ export function readProjectWorkspace(path: string, search?: string) {
     ...scope,
     resource,
     repositoryId: params.get('repositoryId') || undefined,
+    probe: params.get('probe') || undefined,
     environmentSetId: params.get('environmentSetId') || undefined,
     panel: params.get('panel') || (legacyConfig && scope.environmentId ? 'settings' : undefined),
     graphPane:

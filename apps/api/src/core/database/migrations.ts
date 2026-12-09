@@ -1,6 +1,8 @@
 import { savedTargetMigration } from './saved-target-migration';
 import { randomUUID } from 'node:crypto';
 import { flowCatalogIndexes } from './flow-catalog-indexes';
+import { portalFavoritesMigration } from './portal-favorites-migration';
+import { addressProbesMigration } from './address-probes-migration';
 import { executionGraphsMigration } from './execution-graphs-migration';
 import { serviceLogsMigration } from './service-log-migration';
 import { serviceMonitorsMigration } from './service-monitors-migration';
@@ -2679,6 +2681,8 @@ export const migrationProvider: MigrationProvider = {
       '070_saved_targets': savedTargetMigration,
       '071_configuration_inspections': configurationInspectionsMigration,
       '072_delivery_flow_catalog': flowCatalogIndexes,
+      '073_portal_favorites': portalFavoritesMigration,
+      '074_address_probes': addressProbesMigration,
     };
   },
 };

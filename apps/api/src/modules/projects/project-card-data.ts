@@ -1,5 +1,6 @@
 import type { Kysely } from 'kysely';
 import type { Database } from '../../core/database/schema';
+import { displayedProbe } from '../address-probes/address-probe.types';
 import { resolvedAddress } from './service-addresses';
 
 export function projectAddressLinks(db: Kysely<Database>) {
@@ -7,6 +8,8 @@ export function projectAddressLinks(db: Kysely<Database>) {
     .selectFrom('service_addresses as address')
     .innerJoin('services as service', 'service.id', 'address.service_id')
     .leftJoin('servers as addressServer', 'addressServer.id', 'address.binding_server_id')
+    .leftJoin('address_probes as probe', 'probe.address_id', 'address.id')
+    .leftJoin('servers as probeServer', 'probeServer.id', 'probe.server_id')
     .where('service.archived_at', 'is', null)
     .select([
       'service.project_id as projectId',
@@ -18,6 +21,12 @@ export function projectAddressLinks(db: Kysely<Database>) {
       'addressServer.host as serverHost',
       'service.id as serviceId',
       'service.name as serviceName',
+      'probe.enabled as probeEnabled',
+      'probe.revision as probeRevision',
+      'probe.server_id as probeServerId',
+      'probe.current_json as probeCurrent',
+      'probe.certificate_days as probeDays',
+      'probeServer.name as probeServerName',
     ])
     .select((eb) => eb.val(null).as('environmentName'))
     .orderBy('service.name')
@@ -30,9 +39,31 @@ export function projectAddressDto({
   bindingServerId,
   bindingJson,
   serverHost,
+  probeEnabled,
+  probeRevision,
+  probeServerId,
+  probeCurrent,
+  probeDays,
+  probeServerName,
   ...row
 }: Awaited<ReturnType<ReturnType<typeof projectAddressLinks>['execute']>>[number]) {
-  return { ...row, url: resolvedAddress({ url, bindingServerId, bindingJson, serverHost }).url };
+  const resolved = resolvedAddress({ url, bindingServerId, bindingJson, serverHost }).url;
+  return {
+    ...row,
+    url: resolved,
+    ...(probeEnabled && probeRevision !== null && probeDays !== null
+      ? {
+          probe: displayedProbe(
+            resolved,
+            probeRevision,
+            probeServerId,
+            probeServerName,
+            probeDays,
+            probeCurrent,
+          ),
+        }
+      : {}),
+  };
 }
 
 export function byProject<Row extends { projectId: string }>(rows: Row[]) {

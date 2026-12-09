@@ -9,6 +9,7 @@ import { simplifiedModel } from '../execution-graph/simplified-flow';
 import { ProjectEnvironment } from './environments/ProjectEnvironment';
 import { ProjectEnvironmentSets } from './environments/ProjectEnvironmentSets';
 import { ProjectAccessLinks } from './ProjectAccessLinks';
+import { AddressProbeDialog } from './AddressProbe';
 import { ProjectRepositoryEditor } from './repositories/ProjectRepositoryEditor';
 import { ProjectServiceEditor } from './ProjectServiceEditor';
 import { serviceMonitorLogPath } from '../service-monitor/service-monitor-route';
@@ -254,7 +255,7 @@ export function ProjectResources({
                           scope={{ origin, originQuery }}
                           graphBack={graphBack}
                           actions={itemActions('services', item)}
-                          showDrafts={canEdit}
+                          canEdit={canEdit}
                           definitions={cardArtifacts.data}
                           artifactError={cardArtifacts.error}
                           catalog={cardFlows.data}
@@ -302,6 +303,7 @@ export function ProjectResources({
               origin={origin}
               originQuery={originQuery}
               panel={panel}
+              probe={location.probe}
               graphBack={graphBack}
               actions={itemActions('services', service)}
               editArtifactAssociations={
@@ -419,6 +421,7 @@ function ServiceDetails({
   origin,
   originQuery,
   panel,
+  probe,
   actions,
   editArtifactAssociations,
   graphBack,
@@ -427,6 +430,7 @@ function ServiceDetails({
   origin?: string;
   originQuery?: string;
   panel?: string;
+  probe?: string;
   actions: React.ReactNode;
   editArtifactAssociations?: () => void;
   graphBack: GraphResourceReturn;
@@ -457,6 +461,8 @@ function ServiceDetails({
     `/projects/${id}/services/${serviceId}/recent-graph-runs`,
   );
   const graphError = graph.error || published.error;
+  const canEditProbes = user.role !== 'VIEWER' && !project.archived;
+  const linkedAddress = probe && service.addresses.find((address) => address.id === probe);
   return (
     <>
       <Section
@@ -473,7 +479,25 @@ function ServiceDetails({
         className="project-service-detail"
         body="compact"
       >
-        <ProjectAccessLinks addresses={service.addresses ?? []} showEmpty />
+        <ProjectAccessLinks
+          addresses={service.addresses ?? []}
+          showEmpty
+          projectId={id}
+          canEditProbes={canEditProbes}
+          showProbeSettings
+        />
+        {linkedAddress ? (
+          <AddressProbeDialog
+            key={linkedAddress.id}
+            addressId={linkedAddress.id}
+            name={linkedAddress.name}
+            projectId={id}
+            canEdit={canEditProbes}
+            onClose={() => navigate(path(panel))}
+          />
+        ) : probe ? (
+          <p className="field-note">此服务已不包含通知中的访问地址。</p>
+        ) : null}
       </Section>
       <ProjectServiceArtifactDefinitions
         projectId={id}

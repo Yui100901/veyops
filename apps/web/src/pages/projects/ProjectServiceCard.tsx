@@ -23,7 +23,7 @@ export function ProjectServiceCard({
   scope,
   graphBack,
   actions,
-  showDrafts,
+  canEdit,
   definitions,
   artifactError,
   catalog,
@@ -35,7 +35,7 @@ export function ProjectServiceCard({
   scope: ProjectScope;
   graphBack: GraphResourceReturn;
   actions: ReactNode;
-  showDrafts: boolean;
+  canEdit: boolean;
   definitions?: ArtifactDefinition[];
   artifactError?: string;
   catalog?: ServiceFlowCatalog[];
@@ -69,14 +69,14 @@ export function ProjectServiceCard({
         </div>
       </header>
       <div className="project-service-card-columns">
-        <ProjectAccessLinks addresses={service.addresses ?? []} showEmpty />
+        <ProjectAccessLinks addresses={service.addresses ?? []} showEmpty projectId={projectId} canEditProbes={canEdit} />
         <ServiceCardFlows
           projectId={projectId}
           serviceId={service.id}
           scope={scope}
           catalog={catalog}
           error={flowError}
-          showDrafts={showDrafts}
+          showDrafts={canEdit}
         />
         <div className="project-service-card-artifacts">
           <h4>关联产物</h4>

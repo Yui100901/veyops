@@ -329,7 +329,7 @@ function ProjectCard({
                   <small>未启用监控</small>
                 )}
               </div>
-              <ProjectAccessLinks addresses={service.addresses} density="compact" showEmpty />
+              <ProjectAccessLinks addresses={service.addresses} density="compact" showEmpty projectId={project.id} canEditProbes={canEdit} />
               <div className="project-card-flows">
                 <h4>关联执行流</h4>
                 {related.length
