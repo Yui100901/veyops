@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Param, Post, Req } from '@nestjs/common';
 import { Roles, type CurrentUser } from '../auth/auth.decorators';
 import { CommandCenterService } from './command-center.service';
-import { ExecuteCommandDto, InteractiveCommandInputDto, TargetSelectionDto } from './command.dto';
+import { ExecuteCommandDto, InteractiveCommandInputDto, CommandPreviewDto } from './command.dto';
 import { InteractiveCommandInputs } from '../../infrastructure/ssh/interactive-command-inputs';
 
 @Controller('commands')
@@ -10,14 +10,17 @@ export class CommandCenterController {
     private readonly commands: CommandCenterService,
     private readonly interactive: InteractiveCommandInputs,
   ) {}
-  @Post('preview') @Roles('ADMIN', 'OPERATOR') preview(@Body() input: TargetSelectionDto) {
-    return this.commands.preview(input);
+  @Post('preview') @Roles('ADMIN', 'OPERATOR') preview(
+    @Body() input: CommandPreviewDto,
+    @Req() req: { user: CurrentUser },
+  ) {
+    return this.commands.preview(input, req.user);
   }
   @Post('execute') @Roles('ADMIN', 'OPERATOR') execute(
     @Body() input: ExecuteCommandDto,
-    @Req() req: { user: { id: string } },
+    @Req() req: { user: CurrentUser },
   ) {
-    return this.commands.execute(input, req.user.id);
+    return this.commands.execute(input, req.user.id, req.user.role);
   }
   @Get('executions') history() {
     return this.commands.history();

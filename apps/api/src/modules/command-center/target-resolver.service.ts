@@ -187,6 +187,10 @@ export class TargetResolver {
 
   async preview(input: TargetSelectionDto, db: Kysely<Database> = this.database.db) {
     const { rule, targets } = await this.resolved(input, db, true);
+    return this.previewResolved(targets, rule);
+  }
+
+  previewResolved(targets: SshTarget[], rule?: SavedTargetsTable) {
     const members = targets.map(({ id, name, host }) => ({ id, name, host }));
     return {
       count: targets.length,

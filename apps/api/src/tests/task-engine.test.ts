@@ -215,7 +215,7 @@ test('executor limits target concurrency and preserves per-server failures', asy
       id: 'task',
       type: 'COMMAND',
       name: 'batch',
-      payload: payload(['1', '2', '3', '4', '5'].map(target)),
+      payload: { ...payload(['1', '2', '3', '4', '5'].map(target)), failurePolicy: 'STOP' },
     },
     ctx,
   );

@@ -250,7 +250,7 @@ test('real SSH rejects a changed host key and a wrong password', async () => {
   assert.equal(authenticationRequests, requestsBefore);
   await assert.rejects(
     service('incorrect').execute(target, 'inspect', { timeout: 5 }),
-    /authentication/i,
+    (error: unknown) => error instanceof SshExecutionError && error.phase === 'AUTHENTICATION',
   );
 });
 test('real SSH exposes independent command exit codes', async () => {
@@ -287,7 +287,10 @@ test('real SSH authenticates with a private key and rejects an unreachable endpo
     }),
   );
   await new Promise<void>((resolve) => unused.close(() => resolve()));
-  await assert.rejects(ssh.execute({ ...target, port }, 'inspect', { timeout: 3 }), /ECONNREFUSED/);
+  await assert.rejects(
+    ssh.execute({ ...target, port }, 'inspect', { timeout: 3 }),
+    (error: unknown) => error instanceof SshExecutionError && error.phase === 'CONNECTION',
+  );
 });
 
 test('five SSH targets run concurrently or in order and respect both failure policies', async () => {

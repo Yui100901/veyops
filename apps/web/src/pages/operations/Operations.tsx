@@ -35,6 +35,7 @@ import {
 } from '../../components';
 import type { Task, TaskTarget, User } from '../../models';
 import { workspaceOrigin } from '../../workspace-navigation';
+import { BatchOutcomes } from './BatchOutcomes';
 import { TaskTable, taskTypeLabel } from './TaskTable';
 import { ImageArchivePreview } from '../images/ImageArchivePreview';
 import { deliveryPath, deliveryTaskReturn, readDeliveryScope } from '../delivery/delivery-route';
@@ -339,6 +340,11 @@ export function TaskPage({ id, user, search }: { id: string; user: User; search?
                 查看执行流运行
               </a>
             )}
+            {value.sourceTaskId && (
+              <a className="button secondary" href={'#/tasks/' + value.sourceTaskId}>
+                查看来源任务
+              </a>
+            )}
             {value.type === 'COMMAND' && !flowHref && (
               <a
                 className="button secondary"
@@ -552,6 +558,17 @@ export function TaskPage({ id, user, search }: { id: string; user: User; search?
         activeTask(value.status) &&
         (user.role === 'ADMIN' || (user.role === 'OPERATOR' && value.createdBy === user.id)) && (
           <InteractiveCommandInput key={id} taskId={id} targets={targets.data ?? []} />
+        )}
+      {(value.type === 'COMMAND' || value.type === 'OPERATION_PLAN') &&
+        targets.data &&
+        targets.data.length > 1 && (
+          <BatchOutcomes
+            key={id}
+            user={user}
+            task={value}
+            targets={targets.data}
+            steps={steps.data ?? []}
+          />
         )}
       <div className="task-layout">
         {value.type === 'CONFIG_FILE' ? (

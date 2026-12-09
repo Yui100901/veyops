@@ -71,6 +71,7 @@ function presentTask(task: Selectable<TasksTable>, payload: TaskPayload) {
   const result = task.result_json ? JSON.parse(task.result_json) : null;
   return {
     id: task.id,
+    ...(payload.sourceTaskId && { sourceTaskId: payload.sourceTaskId }),
     type: task.task_type,
     name: payload.imageOperation ? imageTaskName(payload.imageOperation) : task.name,
     status: task.status,
@@ -480,8 +481,8 @@ export class TasksService {
       nextBefore: rows.length > limit ? encodeTaskCenterCursor(page.at(-1)!) : null,
     };
   }
-  async row(id: string) {
-    const task = await this.database.db
+  async row(id: string, db: Kysely<Database> = this.database.db) {
+    const task = await db
       .selectFrom('tasks')
       .selectAll()
       .where('id', '=', id)
@@ -563,13 +564,13 @@ export class TasksService {
       previousTargets: payload.targets.map(({ id, name, host }) => ({ id, name, host })),
     };
   }
-  async targets(id: string, user?: CurrentUser) {
-    const task = await this.row(id);
+  async targets(id: string, user?: CurrentUser, db: Kysely<Database> = this.database.db) {
+    const task = await this.row(id, db);
     const snapshot = JSON.parse(task.payload_json) as TaskPayload;
     const versionedTargets = new Set(
       snapshot.targets?.filter((target) => target.credentialNonce).map((target) => target.id),
     );
-    const rows = await this.database.db
+    const rows = await db
       .selectFrom('task_targets')
       .selectAll()
       .where('task_id', '=', id)
@@ -585,6 +586,7 @@ export class TasksService {
       startedAt: row.started_at,
       finishedAt: row.finished_at,
       errorSummary: row.error_summary,
+      sshFailure: row.result_json && JSON.parse(row.result_json)?.sshFailure,
       canRetry:
         !!user &&
         (user.role === 'ADMIN' || (user.role === 'OPERATOR' && task.created_by === user.id)) &&
@@ -803,8 +805,7 @@ export class TasksService {
   context(task: Selectable<TasksTable>, signal: AbortSignal): TaskExecutionContext {
     const owner = task.lease_owner!;
     const queued = isQueuedOperation(task.task_type, task.idempotency_key);
-    const interactive =
-      task.task_type === 'COMMAND' && (JSON.parse(task.payload_json) as TaskPayload).interactive;
+    const perTargetLog = task.task_type === 'COMMAND' || task.task_type === 'OPERATION_PLAN';
     const tryStartTargets = (serverIds: readonly string[]) =>
       this.database.db.transaction().execute(async (tx) => {
         if (signal.aborted || !(await lockTaskLease(tx, task.id, owner)))
@@ -854,7 +855,8 @@ export class TasksService {
       leaseOwner: owner,
       ...(queued && { tryStartTarget, startTargetsTogether }),
       log: (text, serverId) => {
-        if (interactive && serverId) this.logStore.appendTarget(task.log_file_key!, serverId, text);
+        if (perTargetLog && serverId)
+          this.logStore.appendTarget(task.log_file_key!, serverId, text);
         this.logStore.append(
           task.id,
           task.log_file_key!,
@@ -862,7 +864,7 @@ export class TasksService {
         );
       },
       startTarget: async (serverId) => (await startTargetsTogether([serverId])).get(serverId)!,
-      finishTarget: (targetId, status, exitCode, error) =>
+      finishTarget: (targetId, status, exitCode, error, sshFailure) =>
         this.database.db.transaction().execute(async (tx) => {
           if (!(await lockTaskLease(tx, task.id, owner, true))) return;
           await tx
@@ -870,6 +872,7 @@ export class TasksService {
             .set({
               status,
               exit_code: exitCode,
+              ...(sshFailure && { result_json: JSON.stringify({ sshFailure }) }),
               error_summary: error ?? null,
               finished_at: Date.now(),
             })

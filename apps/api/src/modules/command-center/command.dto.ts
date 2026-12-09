@@ -7,6 +7,7 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  IsUUID,
   Length,
   Matches,
   Max,
@@ -41,7 +42,11 @@ export class ExecutionOptionsDto extends TargetSelectionDto {
   @IsOptional() @IsIn(['STOP', 'CONTINUE']) failurePolicy?: 'STOP' | 'CONTINUE';
   @IsOptional() @IsInt() @Min(1) @Max(3600) timeout?: number;
 }
+export class CommandPreviewDto extends TargetSelectionDto {
+  @IsOptional() @IsUUID() sourceTaskId?: string;
+}
 export class ExecuteCommandDto extends ExecutionOptionsDto {
+  @IsOptional() @IsUUID() sourceTaskId?: string;
   @IsOptional() @IsString() @Length(1, 120) name?: string;
   @IsString() @Length(1, 65536) command!: string;
   @IsOptional() @IsBoolean() interactive?: boolean;

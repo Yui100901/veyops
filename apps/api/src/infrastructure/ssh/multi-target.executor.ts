@@ -1,6 +1,6 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { setTimeout as pause } from 'node:timers/promises';
-import { SshExecutionError, SshService, type SshTarget } from './ssh.service';
+import { SshExecutionError, SshService, type SshTarget, type SshFailurePhase } from './ssh.service';
 import { TaskExecutionContext, TaskRecord, TaskStatus } from '../../modules/tasks/tasks.types';
 import { InteractiveCommandInputs } from './interactive-command-inputs';
 import {
@@ -29,6 +29,7 @@ export class MultiTargetExecutor {
         let targetStatus: TaskStatus = 'SUCCESS';
         let targetExitCode: number | null = 0;
         let targetError: string | undefined;
+        let sshFailure: SshFailurePhase | undefined;
         context.log(`\n── ${target.name} (${target.host}) ──\n`, target.id);
         let steps = task.payload.steps;
         if (operationChain) {
@@ -47,7 +48,13 @@ export class MultiTargetExecutor {
                 ? caught.kind
                 : 'FAILED';
             const error = caught instanceof Error ? caught.message : '无法解析执行链';
-            await context.finishTarget(targetId, status, null, error);
+            await context.finishTarget(
+              targetId,
+              status,
+              null,
+              error,
+              caught instanceof SshExecutionError ? caught.phase : undefined,
+            );
             context.log(`执行链结束：${status} ${error}\n`, target.id);
             failed = true;
             return;
@@ -57,6 +64,7 @@ export class MultiTargetExecutor {
           if (signal.aborted) {
             targetStatus = 'CANCELLED';
             targetExitCode = null;
+            sshFailure = undefined;
             targetError = '任务已取消';
             break;
           }
@@ -65,6 +73,7 @@ export class MultiTargetExecutor {
           let stepStatus: TaskStatus = 'SUCCESS';
           let exitCode: number | null = null;
           let error: string | undefined;
+          let phase: SshFailurePhase | undefined;
           try {
             if (interactive && (!this.inputs || !context.leaseOwner))
               throw new SshExecutionError('交互输入服务或 Worker 租约不可用');
@@ -92,11 +101,13 @@ export class MultiTargetExecutor {
               error = `命令退出码 ${result.exitCode}`;
             }
           } catch (caught) {
+            phase = caught instanceof SshExecutionError ? caught.phase : undefined;
             stepStatus = caught instanceof SshExecutionError ? caught.kind : 'FAILED';
             error = caught instanceof Error ? caught.message : 'SSH 执行失败';
           }
           await context.finishStep(stepId, stepStatus, exitCode, error);
           if (stepStatus !== 'SUCCESS') {
+            sshFailure = phase;
             targetStatus = stepStatus;
             targetExitCode = exitCode;
             targetError = error;
@@ -110,7 +121,7 @@ export class MultiTargetExecutor {
               break;
           }
         }
-        await context.finishTarget(targetId, targetStatus, targetExitCode, targetError);
+        await context.finishTarget(targetId, targetStatus, targetExitCode, targetError, sshFailure);
         if (targetStatus !== 'SUCCESS') failed = true;
       } finally {
         if (interactive) await this.inputs?.clear(targetId);
@@ -125,7 +136,9 @@ export class MultiTargetExecutor {
       firstFailure ??= { error };
       abortSiblings.abort();
     };
-    const blocked = () => signal.aborted || (failed && failurePolicy === 'STOP');
+    const independent =
+      strategy === 'PARALLEL' && (task.type === 'COMMAND' || task.type === 'OPERATION_PLAN');
+    const blocked = () => signal.aborted || (!independent && failed && failurePolicy === 'STOP');
     try {
       while (pending.length && !blocked()) {
         let started = false;
