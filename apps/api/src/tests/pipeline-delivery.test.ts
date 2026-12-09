@@ -1,4 +1,4 @@
-import { composeEngineFixture } from './helpers/compose-engine-fixture';
+import { composeEngineFixture, fixtureSftp } from './helpers/compose-engine-fixture';
 import { dockerSaveFixture } from './helpers/docker-save-fixture';
 import { gzipSync } from 'node:zlib';
 import { Readable } from 'node:stream';
@@ -95,12 +95,13 @@ async function checkDelivery(databaseUrl?: string) {
     if (!runtimeByTarget.has(server)) runtimeByTarget.set(server, composeEngineFixture(imageId));
     return runtimeByTarget.get(server)!;
   }
+  const managerRuntime=composeEngineFixture(imageId);
   const archiveEngine = {
     signal: new AbortController().signal,
     json: async () => ({ Id: imageId, Os: 'linux', Architecture: 'amd64' }),
-    stream: async (path: string) =>
-      Readable.from([
-        path === '/auth'
+    stream: async (path: string, method='GET',body?:Readable) =>
+      await managerRuntime.stream(path,method,body) ?? Readable.from([
+        path.startsWith('/distribution/') ? Buffer.from(JSON.stringify({Descriptor:{digest:imageDigest}})) : path === '/auth'
           ? Buffer.from(JSON.stringify({ Status: 'Login Succeeded' }))
           : path.includes('/push?')
             ? Buffer.from(JSON.stringify({ aux: { Digest: imageDigest } }))
@@ -162,6 +163,7 @@ async function checkDelivery(databaseUrl?: string) {
     })
     .overrideProvider(SshService)
     .useValue({
+      withSftp:fixtureSftp,
       withDocker: async (
         target: { id: string },
         _options: unknown,
@@ -175,10 +177,16 @@ async function checkDelivery(databaseUrl?: string) {
             if (path === '/version')
               return { Os: 'linux', Arch: archivePlatformMismatch ? 'arm64' : 'amd64' };
             if (path === '/info') return { ID: 'fixture-engine-' + target.id };
-            if (path.startsWith('/containers/')) return runtime(target.id).read(path);
+            const result=runtime(target.id).read(path); if(result!==undefined) return result;
             throw Error('Unexpected Docker API request ' + path);
           },
           stream: async (path: string, method: string, body: Readable) => {
+            const response=await runtime(target.id).stream(path,method,body,name=>{
+              remoteCommands.push({serverId:target.id,command:'API '+name});
+              if(registryPullFails && name.startsWith('pull ') && name.includes(imageDigest)) throw Error('Registry unavailable');
+            });
+            if(response) return response;
+            if(path.startsWith('/distribution/')) return archiveEngine.stream(path);
             if (path === '/auth')
               return Readable.from([Buffer.from(JSON.stringify({ Status: 'Login Succeeded' }))]);
             if (path.startsWith('/images/') && (path.endsWith('/get') || path.includes('/push?')))
@@ -195,7 +203,6 @@ async function checkDelivery(databaseUrl?: string) {
         }),
       execute: async (target: { id: string }, command: string, options?: SshOptions) => {
         remoteCommands.push({ serverId: target.id, command });
-        runtime(target.id).up(command);
         let stdout = '';
         const emit = (chunk: string) => {
           stdout += chunk;
@@ -234,27 +241,6 @@ async function checkDelivery(databaseUrl?: string) {
             `/home/fixture/.veyops/artifacts/${instance}/payload\n${checksum}:${archive.length}\n`,
           );
         }
-        if (command.includes(' push ')) {
-          const tag = /:([^:']+)'$/.exec(command)?.[1];
-          emit(`${tag}: digest: ${imageDigest} size: 321\n`);
-        }
-        if (command.includes('config --services')) emit('web\n');
-        if (command.includes('config --images'))
-          emit(`${/^VEYOPS_IMAGE='([^']+)'/.exec(command)?.[1]}\n`);
-        if (command.includes('{{.ID}}')) emit(`fixture-engine-${target.id}\n`);
-        if (
-          command.includes('image inspect --format') ||
-          (command.includes('image') && command.includes('inspect') && command.includes('{{.Id}}'))
-        ) {
-          const platform = command.includes('{{.Architecture}}') ? ' linux/amd64' : '';
-          emit(`${imageId}${platform}\n`);
-        }
-        if (command.includes("printf 'VEYOPS_COMPOSE_IMAGE_ID="))
-          emit(`VEYOPS_COMPOSE_IMAGE_ID=${imageId}\n`);
-        if (registryPullFails && command.includes(' pull') && command.includes(imageDigest))
-          return { exitCode: 1 };
-        if (archivePlatformMismatch && command.includes('{{.Server.Os}}/{{.Server.Arch}}'))
-          return { exitCode: 1 };
         return { exitCode: 0, ...(options?.captureStdout && { stdout }) };
       },
       upload: async (target: { id: string }, source: string) => {
@@ -596,7 +582,7 @@ async function checkDelivery(databaseUrl?: string) {
         ),
       );
       assert.equal(
-        releaseCommands.filter((command) => command.includes('up -d --no-build')).length,
+        releaseCommands.filter((command) => command.startsWith('API start ')).length,
         2,
       );
 
@@ -635,13 +621,14 @@ async function checkDelivery(databaseUrl?: string) {
         expectedConfigurationHash: offlinePreview.configurationHash,
       });
       const restoreStart: number = remoteCommands.length;
-      assert.equal((await runTask(restore.id)).status, 'SUCCESS');
+      const restoredTask = await runTask(restore.id);
+      assert.equal(restoredTask.status, 'SUCCESS', restoredTask.errorSummary);
       const restoreCommands: string[] = remoteCommands
         .slice(restoreStart)
         .map(({ command }) => command);
       assert.equal(restoreCommands.filter((cmd) => cmd === 'API /images/load?quiet=1').length, 2);
       assert.equal(
-        restoreCommands.filter((cmd) => cmd.includes('up -d --no-build --pull never')).length,
+        restoreCommands.filter((cmd) => cmd.startsWith('API start ')).length,
         2,
       );
       assert.ok(restoreCommands.every((cmd) => !cmd.includes('checkout --detach')));
@@ -701,7 +688,7 @@ async function checkDelivery(databaseUrl?: string) {
       );
       assert.equal(fallbackCommands.filter((cmd) => cmd === 'API /images/load?quiet=1').length, 2);
       assert.equal(
-        fallbackCommands.filter((cmd) => cmd.includes('up -d --no-build --pull never')).length,
+        fallbackCommands.filter((cmd) => cmd.startsWith('API start ')).length,
         2,
       );
       assert.ok(fallbackCommands.every((cmd) => !cmd.includes('checkout --detach')));
@@ -725,7 +712,7 @@ async function checkDelivery(databaseUrl?: string) {
           .slice(beforeMismatch)
           .every(
             ({ command }) =>
-              command !== 'API /images/load?quiet=1' && !command.includes('up -d --no-build'),
+              command !== 'API /images/load?quiet=1' && !command.startsWith('API start '),
           ),
       );
       archivePlatformMismatch = false;

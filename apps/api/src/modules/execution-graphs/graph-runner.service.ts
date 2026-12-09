@@ -4652,6 +4652,12 @@ export class GraphRunnerService implements OnModuleInit {
                 imageIds,
                 expectedImageId,
                 expectedImageIds,
+                buildInputs: Object.fromEntries(
+                  dockerBuilds.flatMap(({ id }) => {
+                    const inputs = outputs.get(id)?.buildInputs;
+                    return inputs ? [[id, inputs]] : [];
+                  }),
+                ) as import('./simplified-flow-run.service').SimplifiedSnapshotRequest['buildInputs'],
                 checkoutCompleted,
               }
             : undefined;

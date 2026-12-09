@@ -42,6 +42,7 @@ import {
   type ArtifactDefinition,
 } from './ArtifactDefinitionPicker';
 import { ProjectArtifactDefinitionPage } from './ProjectArtifactDefinitionPage';
+import { ImageRebuildButton } from '../../images/ImageRebuild';
 import './project-artifacts.css';
 
 interface ArtifactDetail {
@@ -1065,6 +1066,13 @@ function Details({
                       <td>
                         <div className="row-actions artifact-instance-actions">
                           <ArtifactDownload artifact={item} />
+                          {(item.kind ?? item.artifactType) === 'DOCKER_IMAGE' && (
+                            <ImageRebuildButton
+                              projectId={project.id}
+                              artifactId={instanceId}
+                              canOperate={canVerify}
+                            />
+                          )}
                           {canVerify && physical && active.includes(item) && (
                             <button
                               className="button secondary small"

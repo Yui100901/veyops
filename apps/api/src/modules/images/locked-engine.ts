@@ -1,3 +1,4 @@
+import { withRemoteLock } from '../../infrastructure/ssh/operation-lock';
 import { SshService, type SshTarget } from '../../infrastructure/ssh/ssh.service';
 import type { DockerEngine } from '../../infrastructure/docker/engine';
 import { shellQuote } from '../pipelines/pipeline.validation';
@@ -25,46 +26,10 @@ export async function withImageLock<T>(
   signal: AbortSignal,
   work: (engine: DockerEngine) => Promise<T>,
 ) {
-  signal.throwIfAborted();
-  const lost = new AbortController();
-  let entered!: () => void, release!: () => void;
-  const acquired = new Promise<void>((r) => {
-    entered = r;
-  });
-  const finished = new Promise<void>((r) => {
-    release = r;
-  });
-  const holding = ssh
-    .execute(target, lockCommand, {
-      signal,
-      timeout: 3600,
-      handshake: { line: 'VEYOPS_IMAGE_LOCKED', onReady: entered },
-      interactiveInput: async (write) => {
-        await finished;
-        await write('release\n');
-      },
-    })
-    .then((result) => {
-      if (result.exitCode !== 0 || result.signal) throw Error('镜像操作锁已中断');
-    })
-    .finally(() => lost.abort());
-  try {
-    await Promise.race([
-      acquired,
-      holding.then(() => {
-        throw Error('未取得镜像操作锁');
-      }),
-    ]);
-    const result = await ssh.withDocker(
-      target,
-      { timeout: 3600, signal: AbortSignal.any([lost.signal, signal]) },
-      work,
-    );
-    release();
-    await holding;
-    return result;
-  } finally {
-    release();
-    await holding.catch(() => undefined);
-  }
+  return withRemoteLock(
+    signal,
+    'VEYOPS_IMAGE_LOCKED',
+    (io) => ssh.execute(target, lockCommand, { signal, timeout: 3600, ...io }),
+    (active) => ssh.withDocker(target, { timeout: 3600, signal: active }, work),
+  );
 }

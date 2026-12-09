@@ -88,6 +88,11 @@ function presentTask(task: Selectable<TasksTable>, payload: TaskPayload) {
     operationPlanVersionId: task.operation_plan_version_id,
     ...(payload.interactive && { interactive: true as const }),
     commandTemplate: payload.commandTemplate ?? null,
+    ...(payload.imageRebuild && {
+      pipelineRunId: payload.imageRebuild.runId,
+      executionMode: 'BUILD_ONLY',
+      deliveryStage: 'BUILD',
+    }),
     ...(payload.imageOperation && {
       imageOperation: imageOperationSummary(task.id, payload.imageOperation),
     }),
@@ -194,6 +199,7 @@ export class TasksService {
     if (
       (!targets.length &&
         input.type !== 'GRAPH_MODULE' &&
+        input.type !== 'IMAGE_REBUILD' &&
         !isStandaloneGraphBuild(input.payload.pipeline)) ||
       new Set(targets.map((target) => target.id)).size !== targets.length
     )

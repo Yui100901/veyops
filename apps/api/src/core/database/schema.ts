@@ -436,6 +436,12 @@ export interface ArtifactsTable {
   pruned_at: Generated<number | null>;
   archive_deleted_at: Generated<number | null>;
   archive_image_id: Generated<string | null>;
+  image_build_recipe: Generated<string | null>;
+  rebuilt_from_artifact_id: Generated<string | null>;
+  rebuilt_from_image_id: Generated<string | null>;
+  rebuilt_from_server_id: Generated<string | null>;
+  built_image_id: Generated<string | null>;
+  built_image_platform: Generated<string | null>;
   archive_image_platform: Generated<string | null>;
   compose_yaml: Generated<string | null>;
   compose_checksum: Generated<string | null>;
@@ -798,6 +804,14 @@ export interface Database
     ConfigFileSchema,
     MountCapacitySchema,
     ProtectionSchema {
+  image_rebuild_previews: {
+    id: string;
+    project_id: string;
+    user_id: string;
+    plan_json: string;
+    expires_at: number;
+    task_id: Generated<string | null>;
+  };
   runtime_change_links: import('./runtime-change-links').RuntimeChangeLink;
   docker_app_packages: import('./app-transfers').PackageRow;
   docker_app_transfers: import('./app-transfers').TransferRow;

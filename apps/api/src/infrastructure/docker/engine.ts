@@ -27,6 +27,10 @@ export class DockerEngine {
     readonly signal: AbortSignal,
   ) {}
 
+  get apiMinorVersion() {
+    return Number(this.prefix.slice('/v1.'.length));
+  }
+
   async negotiate() {
     const info = await this.json<{ ApiVersion: string; MinAPIVersion?: string }>('/version');
     const minor = (v: string) => (/^1\.\d+$/.test(v) ? Number(v.slice(2)) : NaN);
