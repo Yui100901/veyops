@@ -1,159 +1,372 @@
+import { useEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
 import { InlineEditor } from '../../InlineEditor';
-import { useState } from 'react';
-import { post, formatTime, message } from '../../api';
-import { Empty, ErrorBanner, Field } from '../../components';
+import { message, navigate, post, useResource } from '../../api';
+import { Empty, ErrorBanner, Field, Loading } from '../../components';
 import type { Server, ServerGroup } from '../../models';
-import { ServerSelect } from '../operations/CompactTargetPicker';
+import { GroupedTargetPicker } from '../operations/CompactTargetPicker';
+import { InspectionSchedule } from './BaselineApproval';
+import { InspectionHistory, InspectionReportView } from './InspectionReportView';
+import {
+  comparisonPath,
+  fieldNames,
+  inspectionTime,
+  inspectionsPath,
+} from './configuration-inspections';
+import type { ConfigurationBaseline, InspectionReport } from './configuration-inspections';
+import './configuration-inspections.css';
 
-interface Source {
-  id: string;
-  name: string;
-  collectedAt: number | null;
-  status: 'OK' | 'UNAVAILABLE';
-}
-interface Comparison {
-  baseline: Source;
-  comparison: Source;
-  rows: {
-    key: string;
-    label: string;
-    baseline: string | null;
-    comparison: string | null;
-    status: 'EQUAL' | 'DIFFERENT' | 'UNKNOWN';
-  }[];
-}
-export function ServerComparison({
+function InspectionForm({
   servers,
   groups,
-  onClose,
+  baselines,
+  initialGroupId,
+  onComplete,
 }: {
   servers: Server[];
   groups: ServerGroup[];
-  onClose: () => void;
+  baselines?: ConfigurationBaseline[];
+  initialGroupId?: string;
+  onComplete: (report: InspectionReport) => void;
 }) {
-  const [baseline, setBaseline] = useState(servers[0]?.id ?? '');
-  const [comparison, setComparison] = useState(servers[1]?.id ?? '');
-  const [result, setResult] = useState<Comparison>();
-  const [different, setDifferent] = useState(false);
+  const [scope, setScope] = useState<'group' | 'servers'>(
+    initialGroupId || groups.length ? 'group' : 'servers',
+  );
+  const [groupId, setGroupId] = useState(
+    initialGroupId || (groups.length === 1 ? groups[0].id : ''),
+  );
+  const [serverIds, setServerIds] = useState<string[]>([]);
+  const [reference, setReference] = useState('');
+  const [fields, setFields] = useState(Object.keys(fieldNames));
   const [busy, setBusy] = useState(false);
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
   const [error, setError] = useState('');
-  async function compare() {
+  const group = groups.find((item) => item.id === groupId);
+  const ids = new Set(scope === 'group' ? group?.serverIds : serverIds);
+  const choices = servers.filter((server) => ids.has(server.id));
+  const baseline = scope === 'group' && baselines?.find((item) => item.groupId === groupId);
+  const activeReference =
+    reference && choices.some((item) => item.id === reference)
+      ? reference
+      : baseline
+        ? ''
+        : (choices[0]?.id ?? '');
+  const usingBaseline = Boolean(baseline && !activeReference);
+  const valid =
+    ids.size >= (scope === 'group' ? 1 : 2) &&
+    ids.size <= 100 &&
+    (scope !== 'group' || baselines !== undefined) &&
+    (usingBaseline || Boolean(activeReference && fields.length));
+
+  async function inspect(event: FormEvent) {
+    event.preventDefault();
+    if (!valid || busy) return;
     setBusy(true);
-    setResult(undefined);
     setError('');
     try {
-      setResult(
-        await post<Comparison>('/servers/configuration/compare', {
-          baselineId: baseline,
-          comparisonId: comparison,
-        }),
-      );
-    } catch (err) {
-      setError(message(err));
+      const report = await post<InspectionReport>(inspectionsPath, {
+        ...(scope === 'group' ? { groupId } : { serverIds }),
+        ...(usingBaseline ? {} : { referenceServerId: activeReference, fields }),
+      });
+      if (active.current) onComplete(report);
+    } catch (cause) {
+      setError(message(cause));
     } finally {
       setBusy(false);
     }
   }
-  const visible = result?.rows.filter((row) => !different || row.status !== 'EQUAL');
+
   return (
-    <InlineEditor
-      title="服务器配置对比"
-      description="通过 SSH 读取两台服务器当前的配置。"
-      onClose={onClose}
-      wide
-    >
-      <div className="form-body">
-        <div className="form-grid">
-          <Field label="基准服务器">
-            <ServerSelect
+    <form className="inspection-section" onSubmit={inspect}>
+      <div className="form-grid">
+        <Field label="对比范围">
+          <select
+            aria-label="对比范围"
+            value={scope}
+            disabled={busy}
+            onChange={(event) => {
+              setScope(event.target.value as typeof scope);
+              setReference('');
+              setError('');
+            }}
+          >
+            <option value="group">整组服务器</option>
+            <option value="servers">自选多台服务器</option>
+          </select>
+        </Field>
+        {scope === 'group' ? (
+          <Field label="服务器分组">
+            <select
+              aria-label="服务器分组"
+              value={groupId}
+              disabled={busy}
+              onChange={(event) => {
+                setGroupId(event.target.value);
+                setReference('');
+                setError('');
+              }}
+            >
+              <option value="">选择分组</option>
+              {groups.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}（{item.serverIds.length} 台）
+                </option>
+              ))}
+            </select>
+          </Field>
+        ) : (
+          <div className="field">
+            <span>对比服务器</span>
+            <GroupedTargetPicker
               servers={servers}
               groups={groups}
-              value={baseline}
+              selection={{ serverIds }}
+              fixedServers
+              maxServers={100}
+              label="选择服务器"
+              showCreateActions={false}
               disabled={busy}
-              onChange={(e) => {
-                setBaseline(e.target.value);
-                if (e.target.value === comparison) setComparison(baseline);
-                setResult(undefined);
+              onChange={(selection) => {
+                setServerIds(selection.serverIds ?? []);
                 setError('');
               }}
             />
+            <small>可跨组选择 2 至 100 台。</small>
+          </div>
+        )}
+        {choices.length > 0 && (
+          <Field label="对比依据">
+            <select
+              aria-label="对比依据"
+              value={activeReference}
+              disabled={busy || (scope === 'group' && !baselines)}
+              onChange={(event) => setReference(event.target.value)}
+            >
+              {baseline && <option value="">已确认基线 v{baseline.version}</option>}
+              {choices.map((server) => (
+                <option key={server.id} value={server.id}>
+                  参考机 · {server.name}
+                </option>
+              ))}
+            </select>
           </Field>
-          <Field label="对比服务器">
-            <ServerSelect
-              servers={servers.filter(({ id }) => id !== baseline)}
-              groups={groups}
-              value={comparison}
-              disabled={busy}
-              onChange={(e) => {
-                setComparison(e.target.value);
-                setResult(undefined);
-                setError('');
-              }}
-            />
-          </Field>
-        </div>
-        <div className="monitor-toolbar">
-          <button
-            type="button"
-            className="button primary small"
-            disabled={busy || !comparison || !baseline || baseline === comparison}
-            onClick={compare}
-          >
-            {busy ? '正在读取配置…' : '对比当前配置'}
-          </button>
-          {result && (
-            <label className="checkbox-row">
+        )}
+      </div>
+      {usingBaseline && baseline ? (
+        <p className="monitor-note">
+          跟踪 {baseline.fields.map((key) => fieldNames[key] ?? key).join('、')}。
+          {baseline.intervalMinutes
+            ? `每 ${baseline.intervalMinutes} 分钟自动盘点。`
+            : '仅手动盘点。'}
+        </p>
+      ) : (
+        <fieldset className="inspection-fields">
+          <legend>对比字段</legend>
+          {Object.entries(fieldNames).map(([key, label]) => (
+            <label className="checkbox-row inspection-field" key={key}>
               <input
                 type="checkbox"
-                checked={different}
-                onChange={(e) => setDifferent(e.target.checked)}
+                checked={fields.includes(key)}
+                disabled={busy}
+                onChange={(event) =>
+                  setFields(
+                    event.target.checked ? [...fields, key] : fields.filter((item) => item !== key),
+                  )
+                }
               />
-              仅显示差异和未知项
+              {label}
             </label>
-          )}
-        </div>
-        <ErrorBanner error={error} />
-        {result && (
-          <>
-            <div className="task-meta">
-              {[result.baseline, result.comparison].map((source) => (
-                <span key={source.id}>
-                  {source.name} ·{' '}
-                  {source.status === 'OK' ? formatTime(source.collectedAt) : '采集失败，配置未知'}
-                </span>
-              ))}
+          ))}
+        </fieldset>
+      )}
+      {scope === 'group' && group && !ids.size && (
+        <p className="monitor-note">此分组暂无可盘点的服务器。</p>
+      )}
+      {scope === 'group' && ids.size > 100 && (
+        <p className="monitor-note">单次最多盘点 100 台，请使用自选范围。</p>
+      )}
+      <ErrorBanner error={error} />
+      <div className="monitor-toolbar">
+        <button type="submit" className="button primary" disabled={!valid || busy}>
+          {busy ? '正在采集配置…' : ids.size ? `盘点并对比 ${ids.size} 台` : '盘点并对比'}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function CurrentBaselines({
+  baselines,
+  canEdit,
+  reload,
+}: {
+  baselines: ConfigurationBaseline[];
+  canEdit: boolean;
+  reload: () => void;
+}) {
+  const [editing, setEditing] = useState<ConfigurationBaseline>();
+  if (!baselines.length)
+    return <Empty title="暂无分组基线" description="完成整组盘点后，可以选择实测值建立基线。" />;
+  return (
+    <section className="inspection-host-list" aria-label="已确认基线">
+      {baselines.map((baseline) => (
+        <details key={baseline.groupId} className="inspection-host">
+          <summary>
+            <strong>{baseline.groupName}</strong>
+            <span>v{baseline.version}</span>
+            <small>
+              {baseline.intervalMinutes ? `每 ${baseline.intervalMinutes} 分钟盘点` : '手动盘点'}
+            </small>
+          </summary>
+          <div className="inspection-host-meta">
+            <span>确认时间 {inspectionTime(baseline.confirmedAt)}</span>
+            <span>取值服务器 {baseline.referenceServerName}</span>
+          </div>
+          {canEdit && (
+            <div className="inspection-host-meta">
+              <button
+                type="button"
+                className="button secondary small"
+                onClick={() => setEditing(baseline)}
+              >
+                设置盘点计划
+              </button>
             </div>
-            {visible?.length ? (
-              <div className="table-scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>配置项</th>
-                      <th>{result.baseline.name}</th>
-                      <th>{result.comparison.name}</th>
-                      <th>结果</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {visible.map((row) => (
-                      <tr key={row.key}>
-                        <th scope="row">{row.label}</th>
-                        <td className="monitor-config-value">{row.baseline ?? '未知'}</td>
-                        <td className="monitor-config-value">{row.comparison ?? '未知'}</td>
-                        <td>
-                          <span
-                            className={row.status === 'DIFFERENT' ? 'monitor-different' : 'muted'}
-                          >
-                            {{ DIFFERENT: '不同', EQUAL: '相同', UNKNOWN: '未知' }[row.status]}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <Empty title="没有配置差异" description="两台服务器的已对比配置相同。" />
+          )}
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>跟踪字段</th>
+                  <th>基准值</th>
+                </tr>
+              </thead>
+              <tbody>
+                {baseline.fields.map((key) => (
+                  <tr key={key}>
+                    <th scope="row">{fieldNames[key] ?? key}</th>
+                    <td className="monitor-config-value">{baseline.values[key]}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      ))}
+      {editing && (
+        <InspectionSchedule
+          baseline={editing}
+          onClose={() => setEditing(undefined)}
+          onConflict={reload}
+          onSaved={() => {
+            setEditing(undefined);
+            reload();
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
+export function ServerComparison({
+  servers,
+  groups,
+  view,
+  canCollect,
+  initialGroupId,
+  onClose,
+}: {
+  servers: Server[];
+  groups: ServerGroup[];
+  view: string;
+  canCollect: boolean;
+  initialGroupId?: string;
+  onClose: () => void;
+}) {
+  const baselines = useResource<ConfigurationBaseline[]>(inspectionsPath + '/baselines');
+  const [completed, setCompleted] = useState<InspectionReport>();
+  const mode =
+    view === 'new'
+      ? canCollect
+        ? 'new'
+        : 'history'
+      : view === 'history' || view === 'baselines'
+        ? view
+        : 'report';
+  const cached = mode === 'report' && completed?.id === view ? completed : undefined;
+  const detail = useResource<InspectionReport>(
+    mode === 'report' && !cached ? inspectionsPath + '/' + encodeURIComponent(view) : null,
+  );
+  const report = cached ?? (detail.data?.id === view ? detail.data : undefined);
+  const tabs = [
+    ...(canCollect ? [['new', '发起对比']] : []),
+    ['history', '盘点记录'],
+    ['baselines', '分组基线'],
+  ];
+  return (
+    <InlineEditor title="服务器配置对比" onClose={onClose} wide>
+      <div className="form-body">
+        <nav className="resource-section-switcher" aria-label="配置对比">
+          {tabs.map(([key, label]) => (
+            <a
+              key={key}
+              href={'#' + comparisonPath(key)}
+              aria-current={mode === key ? 'page' : undefined}
+            >
+              {label}
+            </a>
+          ))}
+        </nav>
+        <ErrorBanner error={baselines.error} retry={baselines.reload} />
+        {mode === 'new' && (
+          <InspectionForm
+            servers={servers}
+            groups={groups}
+            baselines={baselines.data}
+            initialGroupId={initialGroupId}
+            onComplete={(result) => {
+              setCompleted(result);
+              navigate(comparisonPath(result.id));
+            }}
+          />
+        )}
+        {mode === 'history' && (
+          <InspectionHistory groups={groups} initialGroupId={initialGroupId} />
+        )}
+        {mode === 'baselines' &&
+          (baselines.data ? (
+            <CurrentBaselines
+              baselines={baselines.data}
+              canEdit={canCollect}
+              reload={() => void baselines.reload()}
+            />
+          ) : (
+            baselines.loading && <Loading />
+          ))}
+        {mode === 'report' && (
+          <>
+            <ErrorBanner error={detail.error} retry={detail.reload} />
+            {!report && detail.loading && <Loading />}
+            {report && (
+              <InspectionReportView
+                key={report.id}
+                report={report}
+                baseline={baselines.data?.find((item) => item.groupId === report.groupId)}
+                canApprove={
+                  canCollect &&
+                  !!baselines.data &&
+                  !baselines.error &&
+                  groups.some((group) => group.id === report.groupId)
+                }
+                refreshBaselines={() => void baselines.reload()}
+                onSaved={() => void baselines.reload()}
+              />
             )}
           </>
         )}

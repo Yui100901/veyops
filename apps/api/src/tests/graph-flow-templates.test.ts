@@ -558,6 +558,44 @@ async function checkTemplates(databaseUrl?: string) {
       .select('id')
       .where('username', '=', 'root')
       .executeTakeFirstOrThrow();
+    // Two open tabs share the parsed graph, but run heads must always reflect live history.
+    const bulkRead = () =>
+      api
+        .get(root + '/delivery-flows')
+        .query({ projectIds: [project.id, setupProject.id].join(',') })
+        .expect(200);
+    const latestFromTab = async () =>
+      (await bulkRead()).body.data
+        .find((entry: { projectId: string }) => entry.projectId === project.id)
+        .flows.find((entry: { id: string }) => entry.id === ciStartId).latestRun;
+    const historyAt = Date.now();
+    const runIds = [randomUUID(), randomUUID()].sort();
+    const historyRows = runIds.map((id, i) => ({
+      id,
+      project_id: project.id,
+      graph_id: graph.id,
+      version: ciPublished.publishedVersion,
+      flow_id: ciStartId,
+      flow_name: 'catalog fixture',
+      created_by: author.id,
+      idempotency_key: id,
+      request_hash: 'a'.repeat(64),
+      configuration_hash: 'b'.repeat(64),
+      inputs_json: '{}',
+      created_at: historyAt,
+      status: i ? 'FAILED' : 'SUCCESS',
+    }));
+    await db.insertInto('execution_flow_runs').values(historyRows[0]!).execute();
+    assert.equal((await latestFromTab()).id, runIds[0]);
+    await db.insertInto('execution_flow_runs').values(historyRows[1]!).execute();
+    for (const result of await Promise.all([latestFromTab(), latestFromTab()])) {
+      assert.equal(result.id, runIds[1]);
+      assert.equal(result.status, 'FAILED');
+    }
+    await api.delete(path + '/runs/' + runIds[1]).expect(200);
+    assert.equal((await latestFromTab()).id, runIds[0]);
+    await api.delete(path + '/runs/' + runIds[0]).expect(200);
+    assert.equal(await latestFromTab(), undefined);
     const oldVersion = ciPublished.publishedVersion + 1;
     const oldDefinition = JSON.stringify(compileCanvas(mixed, true));
     await db
@@ -661,6 +699,23 @@ async function checkTemplates(databaseUrl?: string) {
       global.find((row: { projectId: string }) => row.projectId === project.id),
     );
     await api.get(catalogUrl).query({ projectId: 'invalid' }).expect(400);
+    const bulk = (
+      await api
+        .get(catalogUrl)
+        .query({ projectIds: [project.id, other.id, other.id].join(',') })
+        .expect(200)
+    ).body.data;
+    assert.deepEqual(
+      bulk,
+      global.filter((row: { projectId: string }) => [project.id, other.id].includes(row.projectId)),
+    );
+    for (const query of [
+      { projectIds: '' },
+      { projectIds: other.id + ',bad' },
+      { projectIds: Array(51).fill(other.id).join(',') },
+      { projectIds: other.id, projectId: project.id },
+    ])
+      await api.get(catalogUrl).query(query).expect(400);
     await api.delete(`${root}/projects/${project.id}`).expect(200);
     assert.deepEqual(
       (await api.get(catalogUrl).query({ projectId: project.id }).expect(200)).body.data,

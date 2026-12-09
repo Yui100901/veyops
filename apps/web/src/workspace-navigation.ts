@@ -1,5 +1,5 @@
 const originFilters = {
-  projects: ['q', 'tag', 'abnormal', 'projectId', 'serviceId'],
+  projects: ['q', 'tag', 'abnormal', 'projectId', 'serviceId', 'page'],
   servers: ['serverId', 'groupId'],
 } as const;
 
@@ -18,6 +18,12 @@ function originParams(section: Origin, search?: string) {
     const value = source.get(key)?.trim();
     if (!value) continue;
     if (key === 'abnormal' && value !== 'true') continue;
+    // The first page has the same link as the unpaginated project entry.
+    if (
+      key === 'page' &&
+      (!/^[1-9]\d*$/.test(value) || value === '1' || Number(value) > 2147483647)
+    )
+      continue;
     if ((key === 'projectId' || key === 'serviceId') && !portalScopeId.test(value)) continue;
     if ((key === 'serverId' || key === 'groupId') && !/^[\w-]{1,64}$/.test(value)) continue;
     target.set(key, value.slice(0, key === 'tag' ? 64 : 160));

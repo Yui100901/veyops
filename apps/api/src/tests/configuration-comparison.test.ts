@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { SshOptions, SshService, SshTarget } from '../infrastructure/ssh/ssh.service';
 import {
-  compareServerConfigurations,
+  sampleConfiguration,
+  compareConfigurationSamples,
   configurationProbe,
 } from '../modules/servers/configuration-comparison';
 
@@ -22,7 +23,11 @@ test('comparison distinguishes a partial read, a real difference and an unreacha
       return { exitCode: 0 };
     },
   } as unknown as SshService;
-  const both = await compareServerConfigurations(ssh, left, right);
+  const compare = async () => {
+    const [a, b] = await Promise.all([left, right].map((host) => sampleConfiguration(ssh, host)));
+    return compareConfigurationSamples(a, b);
+  };
+  const both = await compare();
   assert.equal(both.baseline.status, 'OK');
   assert.deepEqual(
     ['kernel', 'processors', 'memory'].map(
@@ -32,7 +37,7 @@ test('comparison distinguishes a partial read, a real difference and an unreacha
   );
   assert.doesNotMatch(JSON.stringify(both), /hidden/);
   unreachable = true;
-  const partial = await compareServerConfigurations(ssh, left, right);
+  const partial = await compare();
   assert.equal(partial.comparison.status, 'UNAVAILABLE');
   assert.equal(partial.comparison.collectedAt, null);
   assert.ok(partial.rows.every((row) => row.status === 'UNKNOWN' && row.comparison === null));

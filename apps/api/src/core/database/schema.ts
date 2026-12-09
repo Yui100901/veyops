@@ -1,5 +1,7 @@
 import type { SavedTargetsTable } from './saved-target-migration';
 import type { Generated } from 'kysely';
+import type { ConfigurationProbeTables } from './configuration-probe-leases';
+import type { ConfigurationInspectionsSchema } from './configuration-inspections-migration';
 import type { ServiceLogSchema } from './service-log-schema';
 import type { ServiceMonitorStateSchema } from './service-monitor-state-schema';
 
@@ -774,7 +776,7 @@ export interface PipelineTriggerHistoryTable {
   created_at: number;
 }
 
-export interface Database extends ServiceLogSchema, ServiceMonitorStateSchema {
+export interface Database extends ConfigurationProbeTables, ConfigurationInspectionsSchema, ServiceLogSchema, ServiceMonitorStateSchema {
   runtime_operations: import('./runtime-operation-migration').RuntimeOperationRow;
   release_batches: import('./release-batch-migration').ReleaseBatch;
   release_batch_members: import('./release-batch-migration').BatchMember;

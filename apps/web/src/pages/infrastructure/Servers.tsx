@@ -14,6 +14,7 @@ import {
 import { api, ApiError, formatTime, message, navigate, post, remove, useResource } from '../../api';
 import { GroupEditor, ServerGroupOverview, ServerGroups, ServerOverview } from './ServerResources';
 import { ServerComparison } from './ServerComparison';
+import { comparisonPath } from './configuration-inspections';
 import { MaintenanceWindows } from './MaintenanceWindows';
 import { MonitorSummary } from './ServerMonitoring';
 import { metricNames, metricValue } from './monitoring-data';
@@ -63,7 +64,8 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
   const createServer = requestedEditor === 'server';
   const createGroup = requestedEditor === 'group';
   const canTest = user.role !== 'VIEWER';
-  const [compare, setCompare] = useInlineEditor<true>();
+  const compare =
+    !serverId && !detailGroupId ? new URLSearchParams(routeSearch).get('comparison') : null;
   const [groupId, setGroupId] = useState('');
   const [filterTags, setFilterTags] = useState<string[]>([]);
   const [sortBy, setSortBy] = useState<MetricKey | ''>('');
@@ -185,12 +187,11 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
           <div hidden={panelOpen}>
             <div className="row-actions">
               {section === 'servers' && <RefreshButton onClick={reloadServers} />}
-              {section === 'servers' && canTest && (
+              {(section === 'servers' || section === 'groups') && (
                 <button
                   type="button"
                   className="button secondary"
-                  disabled={(resource.data?.length ?? 0) < 2}
-                  onClick={() => setCompare(true)}
+                  onClick={() => navigate(comparisonPath(canTest ? 'new' : 'history'))}
                 >
                   配置对比
                 </button>
@@ -540,7 +541,10 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
         <ServerComparison
           servers={resource.data ?? []}
           groups={groups.data ?? []}
-          onClose={() => setCompare(undefined)}
+          initialGroupId={groupId || undefined}
+          canCollect={canTest}
+          view={compare}
+          onClose={() => navigate('/servers')}
         />
       )}
     </>

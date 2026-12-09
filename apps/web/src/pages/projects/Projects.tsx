@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ChevronDown, ChevronUp, FolderGit2, Pencil, ScrollText, Play, Plus } from 'lucide-react';
 import { ActionMenu } from '../../ActionMenu';
-import { ApiError, formatTime, message, navigate, post, useResource } from '../../api';
+import {
+  ApiError,
+  formatTime,
+  message,
+  navigate,
+  post,
+  refreshResourceLists,
+  useResource,
+} from '../../api';
 import { Empty, ErrorBanner, Loading, PageHeader, Status } from '../../components';
 import type { User } from '../../models';
 import { projectFilterParams, workspaceOrigin, type EntryOrigin } from '../../workspace-navigation';
@@ -343,43 +351,29 @@ function ProjectCard({
   );
 }
 
+const projectPageSize = 10;
+type ProjectPage = { projects: ListedProject[]; tags: string[]; page: number; total: number };
+
+function projectsPath(params: URLSearchParams, page: number) {
+  const next = new URLSearchParams(params);
+  if (page > 1) next.set('page', String(page));
+  else next.delete('page');
+  return '/projects' + (next.size ? '?' + next : '');
+}
+
 export function ProjectsPage({ user, search }: { user: User; search?: string }) {
-  const filters = projectFilterParams(search);
-  const filterKey = filters.toString();
-  const projects = useResource<{ projects: ListedProject[]; tags: string[] }>(
-    '/project-catalog' + (filterKey ? '?' + filterKey : ''),
-    15000,
-  );
-  const catalog = useResource<ProjectFlows[]>('/delivery-flows', 15000);
-  const byProject = new Map((catalog.data ?? []).map((entry) => [entry.projectId, entry]));
-  const [query, setQuery] = useState(filters.get('q') ?? '');
+  const filterKey = projectFilterParams(search).toString();
   const origin = workspaceOrigin('projects', filterKey);
   const canEdit = user.role !== 'VIEWER';
   const [busy, setBusy] = useState('');
   const [runError, setRunError] = useState<{ projectId: string; message: string }>();
   const active = useRef(false);
   const requestKeys = useRef(new Map<string, string>());
-  const list = projects.data?.projects ?? [];
-  useEffect(() => setQuery(new URLSearchParams(filterKey).get('q') ?? ''), [filterKey]);
-
-  function updateFilters(key?: string, value?: string) {
-    filters.set('q', query.trim());
-    if (key) filters.set(key, value ?? '');
-    const next = projectFilterParams(filters.toString()).toString();
-    navigate('/projects' + (next ? '?' + next : ''));
-  }
-  function clearSearch() {
-    setQuery('');
-    navigate('/projects');
-  }
-  function submitSearch(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    updateFilters();
-  }
 
   async function start(projectId: string, flow: Flow) {
     if (!canEdit || !flow.version || active.current) return;
     active.current = true;
+    const sourceRoute = window.location.hash;
     const key = [projectId, flow.id, flow.version].join('/');
     setBusy(key);
     setRunError(undefined);
@@ -401,12 +395,14 @@ export function ProjectsPage({ user, search }: { user: User; search?: string }) 
         { version: flow.version, idempotencyKey },
       );
       requestKeys.current.delete(key);
+      if (window.location.hash !== sourceRoute) return;
       navigate(
         result.outcome === 'STARTED'
           ? graphWorkbenchPath(projectId, { ...origin, pane: 'history', run: result.runId })
           : runPath(),
       );
     } catch (err) {
+      if (window.location.hash !== sourceRoute) return;
       const issue = err instanceof ApiError ? err.planIssue : undefined;
       if (
         issue?.code === 'INPUT' ||
@@ -418,12 +414,78 @@ export function ProjectsPage({ user, search }: { user: User; search?: string }) 
         navigate(runPath(field));
       } else {
         setRunError({ projectId, message: message(err) });
-        if (err instanceof ApiError && err.status === 409) await catalog.reload();
+        if (err instanceof ApiError && err.status === 409) refreshResourceLists('/delivery-flows');
       }
     } finally {
       active.current = false;
       setBusy('');
     }
+  }
+
+  return (
+    <ProjectCatalogPage
+      key={filterKey}
+      filterKey={filterKey}
+      origin={origin}
+      canEdit={canEdit}
+      busy={busy}
+      start={start}
+      runError={runError}
+    />
+  );
+}
+
+function ProjectCatalogPage({
+  filterKey,
+  origin,
+  canEdit,
+  busy,
+  start,
+  runError,
+}: {
+  filterKey: string;
+  origin: EntryOrigin;
+  canEdit: boolean;
+  busy: string;
+  start: (projectId: string, flow: Flow) => Promise<void>;
+  runError?: { projectId: string; message: string };
+}) {
+  const filters = new URLSearchParams(filterKey);
+  const requestedPage = Number(filters.get('page') ?? 1);
+  filters.delete('page');
+  const hasFilters = filters.size > 0;
+  const request = new URLSearchParams(filters);
+  request.set('page', String(requestedPage));
+  request.set('pageSize', String(projectPageSize));
+  const projects = useResource<ProjectPage>('/project-catalog?' + request, 15000);
+  const list = projects.data?.projects ?? [];
+  const page = projects.data?.page ?? requestedPage;
+  const visibleIds = page === requestedPage ? list.map(({ id }) => id).join(',') : '';
+  const catalog = useResource<ProjectFlows[]>(
+    visibleIds ? '/delivery-flows?' + new URLSearchParams({ projectIds: visibleIds }) : null,
+    15000,
+  );
+  const byProject = new Map((catalog.data ?? []).map((entry) => [entry.projectId, entry]));
+  const [query, setQuery] = useState(filters.get('q') ?? '');
+  const total = projects.data?.total ?? 0;
+  const pages = Math.ceil(total / projectPageSize);
+  const canonicalPageLink = projectsPath(filters, page);
+  useEffect(() => {
+    if (page !== requestedPage) window.location.replace('#' + canonicalPageLink);
+  }, [page, requestedPage, canonicalPageLink]);
+
+  function updateFilters(key?: string, value?: string) {
+    filters.set('q', query.trim());
+    if (key) filters.set(key, value ?? '');
+    navigate(projectsPath(projectFilterParams(filters.toString()), 1));
+  }
+  function clearSearch() {
+    setQuery('');
+    navigate('/projects');
+  }
+  function submitSearch(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    updateFilters();
   }
 
   return (
@@ -475,7 +537,7 @@ export function ProjectsPage({ user, search }: { user: User; search?: string }) 
           <button type="submit" className="button secondary">
             应用筛选
           </button>
-          {(filterKey || query) && (
+          {(hasFilters || query) && (
             <button type="button" className="button secondary" onClick={clearSearch}>
               清除
             </button>
@@ -487,18 +549,41 @@ export function ProjectsPage({ user, search }: { user: User; search?: string }) 
         error={catalog.error && '执行流目录加载失败。' + catalog.error}
         retry={catalog.reload}
       />
+      {pages > 1 && (
+        <nav className="workbench-actions" aria-label="项目分页">
+          <span className="muted" aria-live="polite">
+            共 {total} 个项目 · 第 {page} / {pages} 页
+          </span>
+          <button
+            type="button"
+            className="button secondary small"
+            disabled={page <= 1}
+            onClick={() => navigate(projectsPath(filters, page - 1))}
+          >
+            上一页
+          </button>
+          <button
+            type="button"
+            className="button secondary small"
+            disabled={page >= pages}
+            onClick={() => navigate(projectsPath(filters, page + 1))}
+          >
+            下一页
+          </button>
+        </nav>
+      )}
       {projects.loading && <Loading />}
       {!projects.loading &&
         projects.data &&
         (list.length === 0 ? (
           <Empty
             icon={<FolderGit2 size={25} />}
-            title={filterKey ? '没有匹配的项目' : '暂无项目'}
+            title={hasFilters ? '没有匹配的项目' : '暂无项目'}
             description={
-              filterKey ? '可以更换关键词或清除筛选。' : '创建项目后可配置执行流和服务。'
+              hasFilters ? '可以更换关键词或清除筛选。' : '创建项目后可配置执行流和服务。'
             }
             action={
-              filterKey && (
+              hasFilters && (
                 <button type="button" className="button secondary" onClick={clearSearch}>
                   清除搜索
                 </button>

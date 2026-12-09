@@ -6,7 +6,8 @@ type ServerResourceLocation = {
   returnPath?: string;
 };
 
-function projectReturn(projectId?: string, path?: string) {
+function resourceReturn(projectId?: string, path?: string) {
+  if (path && /^\/servers\?comparison=[a-f0-9-]{36}$/i.test(path)) return path;
   if (!projectId || !path) return undefined;
   const match =
     /^\/projects\/([\w-]+)(?:\/(?:execution-graph|artifacts|delivery|configuration))?(?:\?[^#]*)?$/.exec(
@@ -24,7 +25,7 @@ export function readServerResourceLocation(search?: string): ServerResourceLocat
     groupId: params.get('groupId') || undefined,
     panel: params.get('panel') === 'metrics' ? 'metrics' : undefined,
     projectId,
-    returnPath: projectReturn(projectId, params.get('returnPath') || undefined),
+    returnPath: resourceReturn(projectId, params.get('returnPath') || undefined),
   };
 }
 
@@ -32,7 +33,7 @@ export function serverResourceHref(location: ServerResourceLocation) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries({
     ...location,
-    returnPath: projectReturn(location.projectId, location.returnPath),
+    returnPath: resourceReturn(location.projectId, location.returnPath),
   })) {
     if (value) params.set(key, value);
   }

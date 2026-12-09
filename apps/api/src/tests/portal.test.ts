@@ -412,6 +412,30 @@ async function checkPortal(api: Api, viewer: Api, db: Kysely<Database>, userId: 
   assert.deepEqual(archived.projects, []);
   assert.ok(!archived.tags.includes('Archived tag'));
 
+  // Paginate the matched projects, including service/address-only and abnormal matches.
+  type Page = typeof portal & { page: number; pageSize: number; total: number };
+  for (const query of ['', '&q=DoCs', '&abnormal=true', '&tag=Customer%20apps', '&q=%25']) {
+    const all = await get<typeof portal>(viewer, '/portal?' + query.slice(1));
+    const pages = await Promise.all(
+      [1, 2, 100].map((page) =>
+        get<Page>(viewer, '/project-catalog?pageSize=2&page=' + page + query),
+      ),
+    );
+    for (const [i, page] of pages.entries()) {
+      const expectedPage = Math.min(
+        [1, 2, 100][i]!,
+        Math.max(1, Math.ceil(all.projects.length / 2)),
+      );
+      assert.equal(page.total, all.projects.length);
+      assert.equal(page.page, expectedPage);
+      assert.equal(page.pageSize, 2);
+      assert.deepEqual(page.projects, all.projects.slice((expectedPage - 1) * 2, expectedPage * 2));
+      assert.deepEqual(page.tags, all.tags);
+    }
+  }
+  for (const invalid of ['pageSize=51', 'pageSize=0', 'page=1.5', 'page=-1'])
+    await viewer.get(apiBase + '/project-catalog?' + invalid).expect(400);
+
   const recent = `/projects/${mixed.id}/services/${tested.serviceId}/recent-deployments`;
   const rows = await get<{ id: string; serviceId: string }[]>(api, recent);
   assert.equal(rows.length, 5);

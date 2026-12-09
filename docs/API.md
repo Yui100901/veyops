@@ -248,7 +248,7 @@
 
 已有发布定义及运行日志可供追溯。新发布使用 `FLOW_V2`。旧受管发布节点及开始、结束的旧发布字段会在发布检查中报错。可在草稿中清除旧配置，改用产物引用、登记与命令节点。
 
-构建发布工作台通过 `GET /delivery-flows` 读取简化执行图的草稿、发布状态、关联服务、触发类型及最近运行。
+项目发布工作台通过 `GET /delivery-flows?projectIds=<当前页项目 ID，以逗号分隔>` 批量读取简化执行图的草稿、发布状态、关联服务、触发类型及最近运行。
 
 ### 执行图触发器
 
@@ -275,9 +275,9 @@
 
 ## 项目发布和服务器
 
-`GET /project-catalog` 接受 `q`、`tag`、`projectId`、`serviceId` 和 `abnormal=true`。异常按服务过滤。当前版本和最近一次发布尝试分别返回，例如当前健康与最近发布失败可以同时存在。健康检查失败、待核查和首次发布失败均计入异常。未检测、未发布、执行中或取消独立展示。
+`GET /project-catalog` 接受 `q`、`tag`、`projectId`、`serviceId` 和 `abnormal=true`。传入 `page` 和 `pageSize` 可对筛选结果分页，响应中的 `projects` 为本页项目，`total` 为匹配项目数。异常按服务过滤。当前版本和最近一次发布尝试分别返回，例如当前健康与最近发布失败可以同时存在。健康检查失败、待核查和首次发布失败均计入异常。未检测、未发布、执行中或取消独立展示。
 
-`GET /projects?include=addresses` 在每个活动项目中返回服务清单 `services` 和有序访问地址 `addresses`。地址通过 `serviceId` 归属服务，尚未配置地址的服务也包含在清单中。`GET /delivery-flows` 返回按项目分组的草稿及当前已发布执行流，带草稿存在、未发布修改和最近运行信息。项目卡片的快捷运行提交所显示的版本及幂等键。
+`GET /projects?include=addresses` 在每个活动项目中返回服务清单 `services` 和有序访问地址 `addresses`。地址通过 `serviceId` 归属服务，尚未配置地址的服务也包含在清单中。`GET /delivery-flows` 返回按项目分组的草稿及当前已发布执行流，带草稿存在、未发布修改和最近运行信息。项目卡片的快捷运行提交所显示的版本及幂等键。 项目详情可使用 `projectId` 获取单个项目的执行流。项目列表一次传入当前页的 `projectIds`，最多 50 个；空页无需请求执行流。
 
 项目服务的 `addresses` 使用 `{name,url}`，更新已有地址时可传入 `id`。详情、项目卡片和门户均返回完整 `url`，历史服务器绑定仍按保存时的规则解析。
 
@@ -547,6 +547,12 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 | `PATCH /monitoring/servers/:id`                   | 管理员或运维员可更新单机 `enabled` 和首选 `interfaceName`，传 null 清除首选网卡。                                                                                           |
 | `POST /monitoring/servers/:id/refresh`            | 管理员或运维员刷新单机采样，同一台主机复用进行中的采集。关闭监控或采集并发已满时返回 409。                                                                                  |
 | `POST /servers/configuration/compare`             | 管理员或运维员传入不同服务器的 `baselineId` 和 `comparisonId`。每行 `EQUAL` 表示一致，`DIFFERENT` 表示有差异，`UNKNOWN` 表示至少一侧缺少事实。单侧 SSH 失败保留另一侧结果。 |
+| `POST /configuration-inspections` | 管理员或运维员盘点。整组传 `groupId`，手动选择传 `serverIds`。可传跟踪字段 `fields` 和参考机 `referenceServerId`。返回本次报告。 |
+| `GET /configuration-inspections/baselines` | 返回各组当前已确认的基线、参考值、版本及采集间隔。 |
+| `POST /configuration-inspections/baselines/:groupId` | 从该组已完成的报告确认基线。提交 `reportId`、`referenceServerId`、`fields`、`expectedVersion`（首次为 0）、`confirmed: true` 和 `intervalMinutes`（手动采集传 null）。版本冲突返回 409。 |
+| `PATCH /configuration-inspections/baselines/:groupId/schedule` | 提交 `expectedVersion`、`expectedIntervalMinutes` 和新的 `intervalMinutes`（暂停传 null）。调整间隔或暂停时保留基线值，主机离线也可操作。 |
+| `GET /configuration-inspections` | 分页查阅历史报告，可按 `groupId` 筛选。 |
+| `GET /configuration-inspections/:id`、`GET /configuration-inspections/:id/export` | 登录用户查看报告或下载 JSON。返回采样来源、当时的成员和基线版本，以及各主机逐字段的本次、参考与前次成功值。 |
 
 ## 项目服务与发布状态
 
