@@ -32,7 +32,13 @@ export interface RecreationInspect {
     VolumesFrom?: string[];
     Links?: string[];
     Binds?: string[];
-    Mounts?: { Type: string; Source?: string; Target: string }[];
+    Mounts?: {
+      Type: string;
+      Source?: string;
+      Target: string;
+      ReadOnly?: boolean;
+      VolumeOptions?: Settings;
+    }[];
     PortBindings?: Record<string, Binding[]>;
     RestartPolicy?: { Name: string; MaximumRetryCount: number };
     PublishAllPorts?: boolean;
@@ -155,7 +161,7 @@ export async function prepareRecreation(api: DockerResources, id: string, refere
       Target: m.Destination,
       ReadOnly: !m.RW,
       VolumeOptions: { NoCopy: true },
-    } as (typeof mounts)[number]);
+    });
   }
   const endpoints: Record<string, unknown> = {};
   for (const [network, ep] of Object.entries(c.NetworkSettings.Networks ?? {})) {

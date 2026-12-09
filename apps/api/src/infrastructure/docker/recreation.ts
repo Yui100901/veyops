@@ -20,7 +20,7 @@ export interface RecreationReceipt {
   updatedAt?: number;
 }
 export const previousName = (id: string) => 'veyops-previous-' + id;
-const candidateName = (id: string) => 'veyops-next-' + id;
+export const candidateName = (id: string) => 'veyops-next-' + id;
 function requireState(ok: unknown, msg: string): asserts ok {
   if (!ok) throw new RecreationError(msg);
 }
@@ -79,9 +79,13 @@ export async function replaceContainer(
   );
   if (s.restartPolicy.Name !== 'no')
     await api.restartPolicy(s.originalId, { Name: 'no', MaximumRetryCount: 0 });
+  await save({ step: 'RENAMING_ORIGINAL' });
   await api.rename(s.originalId, backup);
   await api.rename(id, s.name);
-  if (s.wasRunning) await api.control(id, 'START');
+  if (s.wasRunning) {
+    await save({ step: 'STARTING' });
+    await api.control(id, 'START');
+  }
   await save({ step: 'VERIFYING' });
   const retained = await api.container<RecreationInspect>(s.originalId);
   requireState(
@@ -115,7 +119,11 @@ export async function replaceContainer(
   } while (true);
   throw new RecreationError('候选健康检查超时');
 }
-export async function recoverContainer(api: DockerResources, r: RecreationReceipt) {
+export async function recoverContainer(
+  api: DockerResources,
+  r: RecreationReceipt,
+  discovered?: (id: string) => Promise<void>,
+) {
   const s = r.summary;
   requireState((await api.info()).ID === s.engineId, '引擎身份不同，请重新连接原引擎');
   const old = await api.container<RecreationInspect>(s.originalId);
@@ -147,6 +155,7 @@ export async function recoverContainer(api: DockerResources, r: RecreationReceip
     requireState(!known, '候选仍存在但名称已变化，请人工核对');
   }
   if (candidate) {
+    if (!r.candidateId) await discovered?.(candidate.Id);
     if (candidate.State.Running) await api.control(candidate.Id, 'STOP');
     await api.removeStopped(candidate.Id);
   }

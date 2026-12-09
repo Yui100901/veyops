@@ -62,7 +62,7 @@ for (const postgres of [false, true]) {
       let unreadableImage: string | undefined;
       const socket = join(dir, 'docker.sock');
       const docker = createServer((req, res) => {
-        const path = req.url!;
+        const path = decodeURIComponent(req.url!);
         requests.push(req.method + ' ' + path);
         let body: unknown;
         if (blocked || path === '/images/' + unreadableImage + '/json') res.statusCode = 403;

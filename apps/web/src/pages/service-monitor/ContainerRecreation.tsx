@@ -7,6 +7,7 @@ type Receipt = {
   step: string;
   candidateId: string | null;
   backupName: string;
+  candidateName: string;
   message: string;
   canRecover: boolean;
   summary: {
@@ -54,11 +55,11 @@ function Result({ r }: { r: Receipt }) {
             <code>{r.summary.originalId}</code>
           </dd>
         </div>
-        {r.candidateId && (
+        {(r.candidateId || r.status === 'NEEDS_RECOVERY') && (
           <div>
             <dt>候选容器</dt>
             <dd>
-              <code>{r.candidateId}</code>
+              <code>{r.candidateId ?? r.candidateName}</code>
             </dd>
           </div>
         )}

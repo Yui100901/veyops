@@ -3,6 +3,7 @@ import {
   immutableRef,
   RecreationError,
   previousName,
+  candidateName,
   type RecreationSummary,
   type RecreationReceipt,
 } from '../../infrastructure/docker/docker-management.module';
@@ -43,6 +44,7 @@ function present(row: RecreationRow) {
     step: row.step,
     candidateId: row.candidate_id,
     backupName: previousName(row.id),
+    candidateName: candidateName(row.id),
     message: row.message,
     canRecover:
       row.status === 'NEEDS_RECOVERY' ||
@@ -199,7 +201,12 @@ export class ContainerRecreations {
     } catch (e) {
       const latest = await this.row(server, id);
       if (latest.lease !== lease) return present(latest);
-      const failure = reason(e, 'Docker 未确认本次操作，请检查引擎连接与资源状态');
+      const failure = reason(
+        e,
+        latest.step === 'STARTING'
+          ? '候选未能确认启动，请核对端口占用、挂载和引擎状态'
+          : 'Docker 未确认本次操作，请检查引擎连接与资源状态',
+      );
       if (['VALIDATING', 'REJECTED'].includes(latest.step))
         return this.finish(latest, lease, 'FAILED', failure, user);
       return this.restore(latest, lease, user, failure);
@@ -264,6 +271,17 @@ export class ContainerRecreations {
         await this.servers.get(row.server_id),
         receipt(row),
         signal,
+        async (candidateId) => {
+          const saved = await this.store.db
+            .updateTable('container_recreations')
+            .set({ candidate_id: candidateId })
+            .where('id', '=', row.id)
+            .where('lease', '=', lease)
+            .returning('id')
+            .executeTakeFirst();
+          if (!saved) throw new ConflictException('操作归属已变化');
+          row = { ...row, candidate_id: candidateId };
+        },
       );
     } catch (e) {
       return this.finish(

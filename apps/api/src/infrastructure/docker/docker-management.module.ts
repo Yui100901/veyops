@@ -28,9 +28,14 @@ export class DockerManagement {
       replaceContainer(new DockerResources(e), r, save, e.signal),
     );
   }
-  restore(target: SshTarget, r: RecreationReceipt, signal: AbortSignal) {
+  restore(
+    target: SshTarget,
+    r: RecreationReceipt,
+    signal: AbortSignal,
+    discovered?: (id: string) => Promise<void>,
+  ) {
     return this.ssh.withDocker(target, { timeout: 90, signal }, (e) =>
-      recoverContainer(new DockerResources(e), r),
+      recoverContainer(new DockerResources(e), r, discovered),
     );
   }
 }
@@ -38,4 +43,4 @@ export class DockerManagement {
 export class DockerManagementModule {}
 
 export { immutableRef, RecreationError, type RecreationSummary } from './recreation-plan';
-export { previousName, type RecreationReceipt } from './recreation';
+export { candidateName, previousName, type RecreationReceipt } from './recreation';

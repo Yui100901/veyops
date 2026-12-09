@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { DockerResources } from '../infrastructure/docker/resources';
-import { withLocalEngine } from '../infrastructure/docker/engine';
+import { Readable } from 'node:stream';
+import { readBytes, withLocalEngine } from '../infrastructure/docker/engine';
 import {
   prepareRecreation,
   type RecreationInspect,
@@ -65,6 +66,9 @@ function fixture(running = true) {
         State: { ...original.State, Status: 'created', Running: false },
       });
       return created;
+    },
+    restartPolicy: async (key: string, p: { Name: string; MaximumRetryCount: number }) => {
+      rows.get(key)!.HostConfig.RestartPolicy = p;
     },
     rename: async (key: string, name: string) => {
       if ([...rows.values()].some((c) => c.Name === '/' + name)) throw Error('name in use');
@@ -173,6 +177,25 @@ test('recovery refuses an unrelated namesake or externally renamed candidate', a
   assert.ok(rows.has('other') && rows.has(created) && rows.has(id));
 });
 
+test('recovery waits for missing create acknowledgement and restores the original restart policy', async () => {
+  const { api, original, state } = fixture();
+  original.HostConfig.RestartPolicy = { Name: 'on-failure', MaximumRetryCount: 3 };
+  const { r, save } = await plan(api);
+  await assert.rejects(
+    recoverContainer(api, { ...r, step: 'CREATING', updatedAt: Date.now() }),
+    /回执丢失/,
+  );
+  assert.equal(
+    await recoverContainer(api, { ...r, step: 'CREATING', updatedAt: Date.now() - 240000 }),
+    'UNCHANGED',
+  );
+  state.failStart = true;
+  await assert.rejects(replaceContainer(api, r, save, AbortSignal.timeout(1000)));
+  assert.equal(original.HostConfig.RestartPolicy.Name, 'no');
+  assert.equal(await recoverContainer(api, r), 'RESTORED_RUNNING');
+  assert.deepEqual(original.HostConfig.RestartPolicy, { Name: 'on-failure', MaximumRetryCount: 3 });
+});
+
 test(
   'live Docker rebuild preserves a stopped or running instance and restores the old ID after a failed health check',
   { skip: !process.env.TEST_DOCKER_SOCKET || !process.env.TEST_DOCKER_IMAGE },
@@ -236,6 +259,96 @@ test(
               }
             }
           }
+        }
+      },
+    );
+  },
+);
+
+test(
+  'live Docker replaces the image ID while sharing an existing volume and external network',
+  { skip: !process.env.TEST_DOCKER_SOCKET || !process.env.TEST_DOCKER_IMAGE },
+  async () => {
+    await withLocalEngine(
+      process.env.TEST_DOCKER_SOCKET!,
+      AbortSignal.timeout(90000),
+      async (e) => {
+        const api = new DockerResources(e),
+          ref = process.env.TEST_DOCKER_IMAGE!;
+        if (!(await inspectImage(e, ref))) await api.pull(ref, 'e30');
+        const name = 'recreate-' + randomUUID(),
+          ids: string[] = [];
+        const post = async (path: string, body: object) =>
+          JSON.parse(
+            (
+              await readBytes(
+                await e.stream(path, 'POST', Readable.from([JSON.stringify(body)]), {
+                  'Content-Type': 'application/json',
+                }),
+              )
+            ).toString(),
+          );
+        let network = '',
+          volume = '',
+          replacement = '';
+        try {
+          volume = (await post('/volumes/create', { Name: name })).Name;
+          network = (await post('/networks/create', { Name: name, Driver: 'bridge' })).Id;
+          const original = await api.create(name, {
+            Image: ref,
+            Cmd: ['sleep', '90'],
+            HostConfig: {
+              NetworkMode: name,
+              Mounts: [{ Type: 'volume', Source: volume, Target: '/data' }],
+            },
+            NetworkingConfig: { EndpointsConfig: { [name]: { Aliases: ['app-alias'] } } },
+          });
+          ids.push(original);
+          await api.control(original, 'START');
+          replacement = (
+            await post('/commit?' + new URLSearchParams({ container: original, comment: name }), {})
+          ).Id;
+          const { summary, fingerprint } = await prepareRecreation(api, original, replacement);
+          assert.notEqual(summary.originalImage, summary.targetImage);
+          const r: RecreationReceipt = {
+            id: randomUUID(),
+            summary,
+            fingerprint,
+            cutover: false,
+            candidateId: null,
+          };
+          assert.equal(
+            await replaceContainer(
+              api,
+              r,
+              async (p) => {
+                if (p.cutover) r.cutover = true;
+                if (p.candidateId) {
+                  r.candidateId = p.candidateId;
+                  ids.push(p.candidateId);
+                }
+              },
+              e.signal,
+            ),
+            'RUNNING',
+          );
+          const current = await api.container<RecreationInspect>(r.candidateId!);
+          assert.equal(current.Image, replacement);
+          assert.equal(current.Mounts.find((m) => m.Destination === '/data')?.Name, volume);
+          assert.equal(current.NetworkSettings.Networks[name]?.NetworkID, network);
+          assert.ok(current.NetworkSettings.Networks[name]?.Aliases?.includes('app-alias'));
+        } finally {
+          for (const id of ids) {
+            const c = await api.byName<RecreationInspect>(id);
+            if (c) {
+              if (c.State.Running) await api.control(id, 'STOP');
+              await api.removeStopped(id);
+            }
+          }
+          if (replacement)
+            await readBytes(await e.stream('/images/' + encodeURIComponent(replacement), 'DELETE'));
+          if (network) await readBytes(await e.stream('/networks/' + network, 'DELETE'));
+          if (volume) await readBytes(await e.stream('/volumes/' + volume, 'DELETE'));
         }
       },
     );
