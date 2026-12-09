@@ -173,12 +173,12 @@ function OriginDetails(
             </dd>
           </div>
         ))}
-        {h?.parent?.imageId && (
+        {(h?.parent?.imageId || h?.parent?.artifactId) && (
           <div>
             <dt>重建自</dt>
             <dd>
               {h.parent.artifactId ? (
-                <a href={link(h.parent.artifactId)}>{h.parent.imageId}</a>
+                <a href={link(h.parent.artifactId)}>{h.parent.imageId || h.parent.artifactId}</a>
               ) : (
                 <code>{h.parent.imageId}</code>
               )}

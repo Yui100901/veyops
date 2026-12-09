@@ -171,11 +171,15 @@ export class ImageRebuilds implements OnModuleInit {
             (target && original.physical.hostKeyFingerprint !== target.hostKeyFingerprint)))
       )
         throw new ConflictException('原构建服务器或 Docker 引擎身份已变更');
-      const wanted = original?.row.built_image_platform ?? original?.physical?.platform;
+      const external = dto.imageId ? await inspectImage(engine, dto.imageId) : undefined;
+      if (dto.imageId && external?.Id !== dto.imageId)
+        throw new ConflictException('外部镜像 ID 在所选服务器上不存在');
+      const wanted =
+        original?.row.built_image_platform ??
+        original?.physical?.platform ??
+        (external && inspectedPlatform(external));
       if (wanted && !supportsPlatform(platform, wanted))
         throw new ConflictException('构建服务器与历史镜像的平台不匹配');
-      if (dto.imageId && (await inspectImage(engine, dto.imageId))?.Id !== dto.imageId)
-        throw new ConflictException('外部镜像 ID 在所选服务器上不存在');
       if (auth)
         await registryClientConfig(engine, auth.address, auth).catch(() => {
           throw new ConflictException('构建 Registry 凭据验证失败');
@@ -490,6 +494,8 @@ export class ImageRebuilds implements OnModuleInit {
           });
         });
       });
+      if (!supportsPlatform(p.platform, inspectedPlatform(built)))
+        throw new ConflictException('本次构建返回的镜像与确认的平台不匹配，登记中止');
       const physical = await this.physical.describeImage({
         target,
         reference: p.reference,

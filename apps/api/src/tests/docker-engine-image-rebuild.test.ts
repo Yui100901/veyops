@@ -71,6 +71,7 @@ test('project rebuild pins commits, validates missing inputs, submits once and r
   ]);
   const receipts: string[] = [],
     writes: string[] = [];
+  let externalArchitecture = 'amd64';
   const engine = {
     signal: new AbortController().signal,
     json: async (path: string) => {
@@ -78,7 +79,12 @@ test('project rebuild pins commits, validates missing inputs, submits once and r
       if (path === '/info') return { ID: 'rebuild-daemon' };
       const ref = decodeURIComponent(path.replace(/^\/images\//, '').replace(/\/json$/, ''));
       if (!ids.has(ref)) throw new EngineError(404);
-      return { Id: ids.get(ref), Os: 'linux', Architecture: 'amd64', RepoDigests: [repoDigest] };
+      return {
+        Id: ids.get(ref),
+        Os: 'linux',
+        Architecture: ref === old ? externalArchitecture : 'amd64',
+        RepoDigests: [repoDigest],
+      };
     },
     stream: async (path: string, method: string, body: Readable) => {
       assert.equal(method, 'POST');
@@ -197,6 +203,12 @@ test('project rebuild pins commits, validates missing inputs, submits once and r
     .execute();
   const external = { serverId, imageId: old, definitionId };
   await assert.rejects(service.preview(project, external, user), /缺少构建来源/);
+  externalArchitecture = 'arm64';
+  await assert.rejects(
+    service.preview(project, { ...external, repositoryId, revision: first }, user),
+    /平台不匹配/,
+  );
+  externalArchitecture = 'amd64';
   const manual = await service.preview(
     project,
     { ...external, repositoryId, revision: 'main', revisionType: 'BRANCH' },
