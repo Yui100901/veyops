@@ -40,6 +40,7 @@ import { ImageArchivePreview } from '../images/ImageArchivePreview';
 import { deliveryPath, deliveryTaskReturn, readDeliveryScope } from '../delivery/delivery-route';
 import { graphWorkbenchPath } from '../execution-graph/graph-workbench-context';
 import { RunArtifacts } from '../delivery/Delivery';
+import { ConfigFileTask } from '../infrastructure/ConfigFileTask';
 import { InteractiveCommandInput } from './InteractiveCommandInput';
 import type { DeliveryLogSelection, DeliveryTaskStep } from '../delivery/DeliveryTaskStages';
 
@@ -553,65 +554,76 @@ export function TaskPage({ id, user, search }: { id: string; user: User; search?
           <InteractiveCommandInput key={id} taskId={id} targets={targets.data ?? []} />
         )}
       <div className="task-layout">
-        <Section
-          title="目标执行结果"
-          subtitle={targets.data ? `共 ${targets.data.length} 台服务器` : undefined}
-          action={
-            <button
-              type="button"
-              className="button small secondary"
-              aria-controls="task-target-results"
-              aria-expanded={resultsOpen}
-              onClick={() => setResultsOpen(!resultsOpen)}
-            >
-              {resultsOpen ? '收起结果' : '展开结果'}
-            </button>
-          }
-        >
-          <div id="task-target-results" hidden={!resultsOpen}>
-            <ErrorBanner error={targets.error} />
-            {targets.loading ? (
-              <Loading />
-            ) : !targets.data?.length ? (
-              <p className="mini-empty">当前任务没有远程目标。</p>
-            ) : (
-              <div className="target-results">
-                {targets.data?.map((target) => (
-                  <div key={target.id} className="target-result">
-                    <div className="target-result-main">
-                      <span className="resource-avatar">
-                        <ServerIcon size={18} />
-                      </span>
-                      <div>
-                        <strong>{target.serverName}</strong>
-                        <small>{target.host}</small>
+        {value.type === 'CONFIG_FILE' ? (
+          <ConfigFileTask
+            key={id + ':' + done}
+            taskId={id}
+            done={done}
+            canOperate={
+              user.role === 'ADMIN' || (user.role === 'OPERATOR' && value.createdBy === user.id)
+            }
+          />
+        ) : (
+          <Section
+            title="目标执行结果"
+            subtitle={targets.data ? `共 ${targets.data.length} 台服务器` : undefined}
+            action={
+              <button
+                type="button"
+                className="button small secondary"
+                aria-controls="task-target-results"
+                aria-expanded={resultsOpen}
+                onClick={() => setResultsOpen(!resultsOpen)}
+              >
+                {resultsOpen ? '收起结果' : '展开结果'}
+              </button>
+            }
+          >
+            <div id="task-target-results" hidden={!resultsOpen}>
+              <ErrorBanner error={targets.error} />
+              {targets.loading ? (
+                <Loading />
+              ) : !targets.data?.length ? (
+                <p className="mini-empty">当前任务没有远程目标。</p>
+              ) : (
+                <div className="target-results">
+                  {targets.data?.map((target) => (
+                    <div key={target.id} className="target-result">
+                      <div className="target-result-main">
+                        <span className="resource-avatar">
+                          <ServerIcon size={18} />
+                        </span>
+                        <div>
+                          <strong>{target.serverName}</strong>
+                          <small>{target.host}</small>
+                        </div>
+                        <Status value={target.status} />
                       </div>
-                      <Status value={target.status} />
+                      {target.exitCode != null && (
+                        <p>
+                          退出码 <code>{target.exitCode}</code>
+                        </p>
+                      )}
+                      {target.errorSummary && <p className="error-text">{target.errorSummary}</p>}
+                      {user.role !== 'VIEWER' && target.canRetry && (
+                        <button
+                          className="text-button"
+                          onClick={() => {
+                            setError('');
+                            setRetryTarget(target);
+                          }}
+                        >
+                          <RotateCcw size={14} />
+                          重试此目标
+                        </button>
+                      )}
                     </div>
-                    {target.exitCode != null && (
-                      <p>
-                        退出码 <code>{target.exitCode}</code>
-                      </p>
-                    )}
-                    {target.errorSummary && <p className="error-text">{target.errorSummary}</p>}
-                    {user.role !== 'VIEWER' && target.canRetry && (
-                      <button
-                        className="text-button"
-                        onClick={() => {
-                          setError('');
-                          setRetryTarget(target);
-                        }}
-                      >
-                        <RotateCcw size={14} />
-                        重试此目标
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </Section>
+                  ))}
+                </div>
+              )}
+            </div>
+          </Section>
+        )}
         <Section
           title="执行日志"
           subtitle={activeTask(value.status) ? '每 2 秒同步任务日志' : '查看保存的任务执行日志'}

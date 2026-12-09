@@ -72,6 +72,16 @@ const server = new Server({ hostKeys: [hostKey] }, (connection) => {
           });
           return;
         }
+        if (info.command === 'private-stdin-fixture') {
+          const checksum = createHash('sha256');
+          stream.on('data', (chunk: Buffer) => checksum.update(chunk));
+          stream.on('end', () => {
+            stream.write(checksum.digest('hex'));
+            stream.exit(0);
+            stream.end();
+          });
+          return;
+        }
         if (info.command === 'missing-exit-status') {
           stream.close();
           return;
@@ -173,6 +183,17 @@ test('SSH injects scoped variables and redacts multiline environment secrets on 
     stdout: 'stdout [REDACTED]\n',
     stderr: "trace $'[REDACTED]'\nstderr [REDACTED]\n",
   });
+});
+
+test('verified SSH delivers private binary stdin, including EOF, over a noninteractive channel', async () => {
+  const input = Buffer.from('多字节配置、换行和引号"\n'.repeat(6000));
+  const result = await service().execute(target, 'private-stdin-fixture', {
+    timeout: 5,
+    stdin: input,
+    captureStdout: true,
+  });
+  assert.equal(result.stdout, createHash('sha256').update(input).digest('hex'));
+  assert.equal(result.exitCode, 0);
 });
 
 test('real SSH host-key probe stops before authentication and never loads a credential', async () => {

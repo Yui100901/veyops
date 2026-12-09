@@ -1,0 +1,58 @@
+.file-config-fields,
+.file-config-meta {
+  display: grid;
+  gap: 0.65rem;
+  margin: 0;
+  min-width: 0;
+}
+.file-config-fields {
+  border: 0;
+  padding: 0;
+}
+.file-config-meta {
+  font-size: 0.86rem;
+  color: var(--muted);
+}
+.file-config-digest,
+.file-config-path {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.file-config-digest {
+  font-size: 0.78rem;
+}
+.file-config-diff {
+  margin-top: 0.35rem;
+}
+.file-config-diff summary {
+  cursor: pointer;
+  color: var(--accent-dark);
+}
+.file-config-diff-lines {
+  max-height: 18rem;
+  max-width: 38rem;
+  overflow: auto;
+  margin: 0.4rem 0;
+}
+.file-config-diff-lines > div {
+  display: grid;
+  grid-template-columns: 3.5em 3.5em minmax(max-content, 1fr);
+  font-family: monospace;
+  font-size: 0.82rem;
+}
+.file-config-diff-lines span {
+  color: var(--muted);
+  text-align: right;
+  padding-right: 0.6rem;
+}
+.file-config-diff-lines code {
+  white-space: pre;
+}
+.file-config-remove {
+  background: #fdecea;
+  color: #7d2925;
+}
+.file-config-add {
+  background: #e4f5e9;
+  color: #235935;
+}

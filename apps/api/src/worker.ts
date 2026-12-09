@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import './core/config';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
+import { ConfigFilesService } from './modules/config-files/config-files.service';
 import { TaskWorkerService } from './modules/tasks/task-worker.service';
 import { NotificationsService } from './modules/notifications/notifications.service';
 import { MonitoringService } from './modules/monitoring/monitoring.service';
@@ -16,6 +17,7 @@ async function main() {
   const app = await NestFactory.createApplicationContext(AppModule, { abortOnError: false });
   app.enableShutdownHooks();
   app.get(TaskWorkerService).start(true);
+  app.get(ConfigFilesService).startCleanup();
   app.get(NotificationsService).start();
   app.get(MonitoringService).start();
   app.get(ServiceLogsService).start();

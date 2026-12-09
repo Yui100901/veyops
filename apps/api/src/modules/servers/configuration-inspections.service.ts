@@ -1,3 +1,4 @@
+import { configurationTargets } from './configuration-targets';
 import { recordConfigurationSamples } from './configuration-inspection-history';
 import {
   BadRequestException,
@@ -237,66 +238,6 @@ export class ConfigurationInspectionsService {
     });
   }
 
-  private async resolve(input: InspectionInput) {
-    if (Boolean(input.groupId) === Boolean(input.serverIds))
-      throw new BadRequestException('请选择一个分组或手动选择服务器');
-    const group = input.groupId
-      ? await this.database.db
-          .selectFrom('server_groups')
-          .select(['id', 'name'])
-          .where('id', '=', input.groupId)
-          .executeTakeFirst()
-      : null;
-    if (input.groupId && !group) throw new NotFoundException('服务器分组不存在');
-    const requested = input.serverIds?.map((id) => id.toLowerCase());
-    if (
-      requested &&
-      (requested.length < 2 ||
-        requested.length > 100 ||
-        new Set(requested).size !== requested.length)
-    )
-      throw new BadRequestException('请明确选择 2–100 台不同的服务器');
-    const query = this.database.db
-      .selectFrom('servers as s')
-      .leftJoin('credentials as c', (join) =>
-        join
-          .onRef('c.id', '=', 's.credential_id')
-          .on('c.status', '=', 'ACTIVE')
-          .on('c.type', 'in', ['SSH_KEY', 'SSH_PASSWORD']),
-      )
-      .select([
-        's.id',
-        's.name',
-        's.host',
-        's.port',
-        's.username',
-        'c.id as credentialId',
-        'c.nonce as credentialNonce',
-        's.host_key_fingerprint as hostKeyFingerprint',
-        's.automatic_execution_credential_nonce as allowedNonce',
-      ])
-      .where('s.is_active', '=', 1);
-    const rows = group
-      ? await query
-          .innerJoin('server_group_members as m', 'm.server_id', 's.id')
-          .where('m.group_id', '=', group.id)
-          .orderBy('m.sort_order')
-          .orderBy('m.created_at')
-          .orderBy('s.id')
-          .limit(101)
-          .execute()
-      : await query.where('s.id', 'in', requested!).execute();
-    if (rows.length > 100) throw new BadRequestException('单次最多盘点 100 台服务器');
-    if (requested && rows.length !== requested.length)
-      throw new BadRequestException('部分服务器不存在或已停用，请重新选择');
-    const byId = new Map(rows.map((r) => [r.id, r]));
-    return {
-      group: group ?? null,
-      rows: requested ? requested.map((id) => byId.get(id)!) : rows,
-      baseline: group ? await this.baseline(group.id, this.database.db) : null,
-    };
-  }
-
   async inspect(input: InspectionInput, userId: string): Promise<ConfigurationReport> {
     const report = await this.collect(input, userId, this.collector.cycle());
     if (!report) throw new ConflictException('盘点已失效，请重试');
@@ -309,7 +250,8 @@ export class ConfigurationInspectionsService {
     cycle: ConfigurationCycle,
     due?: Due,
   ) {
-    const { group, rows, baseline } = await this.resolve(input);
+    const { group, rows } = await configurationTargets(this.database.db, input, 2);
+    const baseline = group ? await this.baseline(group.id, this.database.db) : null;
     if (due && baseline?.version !== due.version) return null;
     if (!rows.length && !due) throw new BadRequestException('该分组没有启用的服务器');
     const approved = !input.referenceServerId && baseline ? baseline : null;
