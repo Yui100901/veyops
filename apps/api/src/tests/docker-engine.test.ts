@@ -380,3 +380,73 @@ test(
     }
   },
 );
+
+test(
+  'a tagged build archive crosses two different daemons with the same image ID',
+  {
+    skip:
+      !process.env.TEST_DOCKER_SOURCE_SOCKET ||
+      !process.env.TEST_DOCKER_SOCKET ||
+      !process.env.TEST_DOCKER_IMAGE,
+  },
+  async () => {
+    const { mkdtemp, rm, readFile } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { createReadStream, createWriteStream } = await import('node:fs');
+    const { randomUUID } = await import('node:crypto');
+    const { saveImageArchive, loadImage, tagImage, removeImage } =
+      await import('../infrastructure/docker/images.js');
+    const source = process.env.TEST_DOCKER_SOURCE_SOCKET!,
+      target = process.env.TEST_DOCKER_SOCKET!,
+      original = process.env.TEST_DOCKER_IMAGE!;
+    const signal = AbortSignal.timeout(90000);
+    const tag = 'veyops-ci-' + randomUUID() + ':transfer';
+    const stage = await mkdtemp(join(tmpdir(), 'veyops-engine-transfer-'));
+    const file = join(stage, 'image.tar.gz');
+    try {
+      const src = await withLocalEngine(source, signal, (engine) =>
+        engine.json<{ ID: string }>('/info'),
+      );
+      const dest = await withLocalEngine(target, signal, (engine) =>
+        engine.json<{ ID: string }>('/info'),
+      );
+      assert.ok(src.ID && dest.ID && src.ID !== dest.ID);
+      const { id, receipt } = await withLocalEngine(source, signal, async (engine) => {
+        const image = await inspectImage(engine, original);
+        assert.ok(image?.Id);
+        await tagImage(engine, image.Id, tag);
+        return {
+          id: image.Id,
+          receipt: await saveImageArchive(
+            engine,
+            tag,
+            () => createWriteStream(file, { flags: 'wx', mode: 0o600 }),
+            32 * 1024 ** 2,
+          ),
+        };
+      });
+      const bytes = await readFile(file);
+      assert.equal(bytes.length, receipt.sizeBytes);
+      assert.equal(createHash('sha256').update(bytes).digest('hex'), receipt.checksum);
+      await withLocalEngine(target, signal, async (engine) => {
+        assert.equal(await inspectImage(engine, tag), undefined);
+        await loadImage(engine, createReadStream(file));
+        assert.equal((await inspectImage(engine, tag))?.Id, id);
+      });
+      assert.equal(
+        (await withLocalEngine(source, signal, (engine) => inspectImage(engine, tag)))?.Id,
+        id,
+      );
+    } finally {
+      await rm(stage, { recursive: true, force: true });
+      await Promise.all(
+        [source, target].map((socket) =>
+          withLocalEngine(socket, AbortSignal.timeout(10000), async (engine) => {
+            if (await inspectImage(engine, tag)) await removeImage(engine, tag);
+          }),
+        ),
+      );
+    }
+  },
+);
