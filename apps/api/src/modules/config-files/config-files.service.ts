@@ -82,6 +82,13 @@ function frozenHosts(row: Preview): Frozen[] {
 function sameSet(a: string[], b: string[]) {
   return a.length === b.length && new Set(a).size === a.length && a.every((id) => b.includes(id));
 }
+function mayHaveApplied(change: Change & { taskStatus: string; startedAt: number | null }) {
+  return (
+    change.result === 'APPLIED' ||
+    change.result === 'UNKNOWN' ||
+    (change.result === null && change.taskStatus === 'NEEDS_ATTENTION' && change.startedAt !== null)
+  );
+}
 
 @Injectable()
 export class ConfigFilesService implements OnModuleInit, OnModuleDestroy {
@@ -428,6 +435,7 @@ export class ConfigFilesService implements OnModuleInit, OnModuleDestroy {
       .selectAll('c')
       .select([
         't.status as taskStatus',
+        't.started_at as startedAt',
         't.server_name_snapshot as name',
         'r.status as restoreStatus',
       ])
@@ -452,7 +460,7 @@ export class ConfigFilesService implements OnModuleInit, OnModuleDestroy {
       const canRestore =
         permitted &&
         mode === 'APPLY' &&
-        c.result === 'APPLIED' &&
+        mayHaveApplied(c) &&
         terminal.has(parent.status) &&
         (!c.restore_task_id || (terminal.has(c.restoreStatus ?? '') && !restored));
       return {
@@ -467,6 +475,8 @@ export class ConfigFilesService implements OnModuleInit, OnModuleDestroy {
           mode === 'APPLY' &&
           terminal.has(parent.status) &&
           c.result !== 'APPLIED' &&
+          !restored &&
+          (!c.restore_task_id || terminal.has(c.restoreStatus ?? '')) &&
           retryable,
       };
     });
@@ -511,10 +521,10 @@ export class ConfigFilesService implements OnModuleInit, OnModuleDestroy {
       !original ||
       !host ||
       original.restore_of ||
-      original.result !== 'APPLIED' ||
+      !mayHaveApplied(original) ||
       !terminal.has(parent.status)
     )
-      throw new ConflictException('只能恢复已完成分发任务中成功修改的目标');
+      throw new ConflictException('请选择已结束分发任务中已写入或写入结果待核实的目标');
     if (
       original.restore_task_id &&
       (!terminal.has(original.restoreStatus ?? '') || original.restoreStatus === 'SUCCESS')

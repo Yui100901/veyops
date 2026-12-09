@@ -46,6 +46,7 @@ async function run() {
   });
   const fingerprint = createHash('sha256').update(utils.parseKey(key).getPublicSSH()).digest('hex');
   const clients = new Set();
+  let loseNextReplyFor;
   const secret = randomUUID(),
     writes = [];
   const ssh = new Server({ hostKeys: [key] }, (client) => {
@@ -82,7 +83,11 @@ async function run() {
             const process = spawn('python3', ['-I', '-S', '-c', configFileAgent], {
               stdio: ['pipe', 'pipe', 'pipe'],
             });
-            process.stdout.on('data', (bytes) => stream.write(bytes));
+            const loseReply = request.action === 'apply' && host === loseNextReplyFor;
+            if (loseReply) loseNextReplyFor = undefined;
+            process.stdout.on('data', (bytes) => {
+              if (!loseReply) stream.write(bytes);
+            });
             process.stderr.resume();
             process.on('close', (code) => {
               stream.exit(code ?? 1);
@@ -202,8 +207,11 @@ async function run() {
     await report.getByLabel('web-b', { exact: true }).check();
     assert.equal(await report.getByRole('checkbox').count(), 1);
     await report.getByRole('button', { name: /核对分发名单/ }).click();
+    loseNextReplyFor = 'web-b';
     await dialog.getByRole('button', { name: '确认分发' }).click();
+    await page.getByText('执行结果未知', { exact: true }).waitFor();
     await page.getByRole('button', { name: '恢复 web-b 的上一版' }).click();
+    await page.getByText(/仅在确认本次写入后恢复/).waitFor();
     assert.equal(await readFile(name('web-b'), 'utf8'), current);
     assert.equal((await stat(name('web-b'))).mode & 0o777, 0o640);
     await page.getByRole('button', { name: '确认单机恢复' }).click();

@@ -197,7 +197,10 @@ export function ConfigFileTask({
           description={
             '恢复 ' +
             task.path +
-            ' 到该主机本次分发前的状态。若分发前文件不存在，恢复会移除本次创建的文件。'
+            ' 到该主机本次分发前的状态。若分发前文件不存在，恢复会移除本次创建的文件。' +
+            (restore.status === 'UNKNOWN' || restore.status === 'NEEDS_ATTENTION'
+              ? '系统将核对该主机的分发记录，仅在确认本次写入后恢复。'
+              : '')
           }
           busy={busy}
           error={error}

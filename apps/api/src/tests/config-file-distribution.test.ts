@@ -33,6 +33,7 @@ async function verify(url?: string) {
   const entries = new Map<string, string>(),
     backups = new Map<string, string | undefined>();
   const hits: string[] = [];
+  let loseApplyReply = false;
   const reading = (target: SshTarget, includeContent: boolean): FileReading => {
     const content = entries.get(target.id);
     return content === undefined
@@ -61,6 +62,7 @@ async function verify(url?: string) {
         }
       backups.set(input.operationId, entries.get(t.id));
       entries.set(t.id, input.content);
+      if (loseApplyReply) return { status: 'UNKNOWN', digest: null };
       return { status: 'APPLIED', digest: sourceDigest(input.content) };
     },
     async restore(
@@ -267,6 +269,51 @@ async function verify(url?: string) {
     assert.equal(await finish(restored), 'SUCCESS');
     assert.equal(entries.has(c), false);
     assert.equal((await operator.get(taskPath).expect(200)).body.data.targets[1].restored, true);
+    // The write and backup exist even if the SSH reply is lost. Recovery must
+    // address the original operation, including after the reference text expires.
+    const lostPreview = (
+      await operator
+        .post(base + '/previews')
+        .send({ ...input, serverIds: [a, b], groupId: undefined })
+        .expect(201)
+    ).body.data;
+    const lostId = (
+      await operator
+        .post(base + '/previews/' + lostPreview.id + '/confirm')
+        .send({ serverIds: [b], createServerIds: [] })
+        .expect(201)
+    ).body.data.taskId;
+    loseApplyReply = true;
+    assert.equal(await finish(lostId), 'NEEDS_ATTENTION');
+    loseApplyReply = false;
+    assert.equal(entries.get(b), source);
+    const lostPath = base + '/tasks/' + lostId;
+    await db
+      .updateTable('config_file_previews')
+      .set({ encrypted_source: null })
+      .where('id', '=', lostPreview.id)
+      .execute();
+    const lostTarget = (await operator.get(lostPath).expect(200)).body.data.targets[0];
+    assert.equal(lostTarget.status, 'UNKNOWN');
+    assert.equal(lostTarget.canRestore, true);
+    assert.equal(lostTarget.canRetry, false);
+    // A worker can also lose its lease before persisting the transport outcome.
+    await db
+      .updateTable('config_file_changes')
+      .set({ result: null })
+      .where('task_id', '=', lostId)
+      .execute();
+    const interrupted = (await operator.get(lostPath).expect(200)).body.data.targets[0];
+    assert.equal(interrupted.status, 'NEEDS_ATTENTION');
+    assert.equal(interrupted.canRestore, true);
+    const recovery = (
+      await operator
+        .post(lostPath + '/restore')
+        .send({ serverId: b })
+        .expect(201)
+    ).body.data;
+    assert.equal(await finish(recovery.taskId), 'SUCCESS');
+    assert.equal(entries.get(b), 'administrator changed this file');
     const wrong = await operator
       .post(base + '/previews')
       .send({

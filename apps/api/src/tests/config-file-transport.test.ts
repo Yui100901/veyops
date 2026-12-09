@@ -263,7 +263,13 @@ test(
       // Preserve Linux's 64-bit nanosecond timestamps while simulating a lost receipt.
       await writeFile(receipt, saved.replace('"phase": "APPLIED"', '"phase": "PREPARED"'));
       assert.equal((await transport.apply(target, winner)).status, 'APPLIED');
+      await writeFile(receipt, saved.replace('"phase": "APPLIED"', '"phase": "PREPARED"'));
       assert.equal((await transport.restore(target, winner)).status, 'RESTORED');
+      assert.equal(await readFile(path, 'utf8'), 'previous');
+      // With the original back at the target and staged bytes still private,
+      // a PREPARED receipt cannot authorize publishing anything during restore.
+      await writeFile(receipt, saved.replace('"phase": "APPLIED"', '"phase": "PREPARED"'));
+      assert.equal((await transport.restore(target, winner)).status, 'CONFLICT');
       assert.equal(await readFile(path, 'utf8'), 'previous');
     } finally {
       await rm(dir, { recursive: true, force: true });

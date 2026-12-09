@@ -248,15 +248,22 @@ def operate(q, parent, parts, op):
     r = receipt(op)
     restoring = q["action"] == "restore"
     if restoring:
-        if not r or r["path"] != q["path"] or r["phase"] == "PREPARED":
+        if not r or r["path"] != q["path"]:
             stop("CONFLICT")
         if r["phase"] == "RESTORED":
             current = snapshot(parent, name)
             if current["token"] != r["restoredToken"]:
                 stop("CONFLICT")
             return {"status": "RESTORED", "digest": current["digest"]}
-        if r["phase"] == "APPLIED":
-            if snapshot(parent, name)["token"] != r["installedToken"]:
+        if r["phase"] in ("PREPARED", "APPLIED"):
+            current = snapshot(parent, name)
+            if r["phase"] == "PREPARED":
+                # Only accept a rename that demonstrably committed. A restore must
+                # never publish a staged write that was interrupted before the rename.
+                if current["identity"] != r["after"] or not identity_matches(op, "stage", r["before"]):
+                    stop("CONFLICT")
+                r["installedToken"] = current["token"]
+            elif current["token"] != r["installedToken"]:
                 stop("CONFLICT")
             r["phase"] = "RESTORING"
             record(op, r)
