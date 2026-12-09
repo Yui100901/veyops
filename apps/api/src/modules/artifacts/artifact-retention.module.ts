@@ -195,6 +195,6 @@ class ArtifactRetentionController {
 @Module({
   providers: [ArtifactRetentionService, ArtifactCleanupService],
   controllers: [ArtifactRetentionController],
-  exports: [ArtifactRetentionService],
+  exports: [ArtifactRetentionService, ArtifactCleanupService],
 })
 export class ArtifactRetentionModule {}

@@ -32,6 +32,7 @@ import { ResourceSearchModule } from './modules/search/resource-search.module';
 import { ImagesModule } from './modules/images/images.module';
 import { OperationSchedulesModule } from './modules/operation-schedules/operation-schedules.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
+import { MountAttributionModule } from './modules/monitoring/mount-attribution.service';
 import { MonitoringModule } from './modules/monitoring/monitoring.module';
 import { VersionChecksModule } from './modules/deployments/version-checks.service';
 import { SourceReviewModule } from './modules/deployments/source-review.service';
@@ -73,6 +74,7 @@ import { ServiceMonitorObservationsModule } from './modules/service-logs/service
     OperationSchedulesModule,
     NotificationsModule,
     MonitoringModule,
+    MountAttributionModule,
     SourceReviewModule,
     VersionChecksModule,
     ServiceLogsModule,

@@ -9,6 +9,7 @@ import { serviceMonitorsMigration } from './service-monitors-migration';
 import { serviceMonitorStateMigration } from './service-monitor-state-migration';
 import { configFileMigration } from './config-file-migration';
 import { configurationInspectionsMigration } from './configuration-inspections-migration';
+import { mountCapacityMigration } from './mount-capacity-migration';
 import { monitorMaintenanceMigration } from './monitor-maintenance-migration';
 import { serviceDiscoveryMigration } from './service-discovery-migration';
 import { monitorEventContextMigration } from './monitor-event-context-migration';
@@ -2687,6 +2688,7 @@ export const migrationProvider: MigrationProvider = {
       '074_address_probes': addressProbesMigration,
       '075_service_version_checks': versionChecksMigration,
       '076_config_file_distribution': configFileMigration,
+      '077_mount_capacity': mountCapacityMigration,
     };
   },
 };

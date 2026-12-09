@@ -1,7 +1,8 @@
 type ServerResourceLocation = {
   serverId?: string;
   groupId?: string;
-  panel?: 'metrics';
+  panel?: 'metrics' | 'capacity';
+  mount?: string;
   projectId?: string;
   returnPath?: string;
 };
@@ -20,10 +21,12 @@ function resourceReturn(projectId?: string, path?: string) {
 export function readServerResourceLocation(search?: string): ServerResourceLocation {
   const params = new URLSearchParams(search);
   const projectId = params.get('projectId') || undefined;
+  const panel = params.get('panel');
   return {
     serverId: params.get('serverId') || undefined,
     groupId: params.get('groupId') || undefined,
-    panel: params.get('panel') === 'metrics' ? 'metrics' : undefined,
+    panel: panel === 'metrics' || panel === 'capacity' ? panel : undefined,
+    mount: panel === 'capacity' ? params.get('mount') || undefined : undefined,
     projectId,
     returnPath: resourceReturn(projectId, params.get('returnPath') || undefined),
   };

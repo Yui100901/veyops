@@ -12,6 +12,7 @@ import { DatabaseService } from '../../core/database/database.service';
 import type { Database } from '../../core/database/schema';
 import { AuditService } from '../audit/audit.service';
 import { ServersService } from '../servers/servers.service';
+import { readMountCapacity, recordMountCapacity, saveMountPolicy } from './mount-capacity';
 import { readMonitorTrend, type TrendMetric } from './monitor-trend';
 import {
   SshService,
@@ -290,6 +291,23 @@ export class MonitoringService implements OnApplicationBootstrap, OnApplicationS
       return row;
     });
   }
+  async capacity(id: string) {
+    await this.servers.get(id);
+    return readMountCapacity(this.database.db, await this.row(id));
+  }
+  async updateCapacity(
+    id: string,
+    policy: { usedPercent: number; consecutiveSamples: number },
+    userId: string,
+  ) {
+    await this.servers.get(id);
+    await this.database.db.transaction().execute(async (tx) => {
+      await lock(tx);
+      await saveMountPolicy(tx, id, policy);
+      await this.audit.record(userId, 'monitoring.capacity.update', 'server', id, policy, tx);
+    });
+    return this.capacity(id);
+  }
   async trend(id: string, hours: number, metric: TrendMetric, mount = '/', interfaceName?: string) {
     await this.servers.get(id);
     const server = await this.row(id);
@@ -522,7 +540,7 @@ export class MonitoringService implements OnApplicationBootstrap, OnApplicationS
           .where('server_id', '=', id)
           .where('lease', '=', 'cancelled:' + lease)
           .execute();
-      } else
+      } else {
         await tx
           .insertInto('monitor_samples')
           .values({
@@ -533,6 +551,8 @@ export class MonitoringService implements OnApplicationBootstrap, OnApplicationS
             metrics_json: metricsJson,
           })
           .execute();
+        if (raw) await recordMountCapacity(tx, id, raw, at, !!host.raw_json, s.intervalSeconds);
+      }
     });
   }
 }

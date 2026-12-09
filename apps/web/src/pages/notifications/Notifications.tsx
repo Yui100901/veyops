@@ -16,6 +16,8 @@ import type { Project, User } from '../../models';
 import { ResourceCreateLink } from '../../ResourceCreateLink';
 import { projectCreationPath, projectResourcePath } from '../projects/project-workspace-route';
 import { probeCategories, type AddressProbeCategory } from '../projects/address-probe-data';
+import { serverResourceHref } from '../infrastructure/server-resource-route';
+import { bytes, metricText } from '../infrastructure/monitoring-data';
 import { monitorEventPath } from '../service-monitor/service-monitor-route';
 import { monitorEventNames, type MonitorEvent } from '../service-monitor/monitor-activity';
 import {
@@ -96,6 +98,17 @@ interface AddressProbeNotice {
 type Notice =
   | DeliveryNotice
   | (NoticeBase & { stage: 'ADDRESS_PROBE'; addressProbe: AddressProbeNotice })
+  | (NoticeBase & {
+      stage: 'MOUNT_CAPACITY';
+      capacity: {
+        serverId: string;
+        serverName: string;
+        mount: string;
+        kind: 'LOW' | 'RECOVERED';
+        usedPercent: number;
+        availableBytes: number;
+      };
+    })
   | (NoticeBase & {
       stage: 'SERVICE_MONITOR';
       monitorEvent: MonitorEvent;
@@ -276,6 +289,7 @@ export function NotificationPage() {
               const hostIncident =
                 notice.stage === 'SERVICE_MONITOR' ? notice.hostIncident : undefined;
               const address = notice.stage === 'ADDRESS_PROBE' ? notice.addressProbe : undefined;
+              const capacity = notice.stage === 'MOUNT_CAPACITY' ? notice.capacity : undefined;
               const summary = 'summary' in notice ? notice.summary : undefined;
               const mail = notice.mailStatus ? mailLabels[notice.mailStatus] : undefined;
               return (
@@ -294,26 +308,32 @@ export function NotificationPage() {
                             : monitorEventNames[notice.monitorEvent.kind]
                           : notice.stage === 'ADDRESS_PROBE'
                             ? probeLabels[notice.addressProbe.kind]
+                          : notice.stage === 'MOUNT_CAPACITY'
+                            ? notice.capacity.kind === 'LOW'
+                              ? '挂载点空间不足'
+                              : '挂载点空间已恢复'
                             : stageNames[notice.stage]}
                       </h3>
                       <LevelBadge level={notice.level} />
-                      {!monitor && !address && <Status value={notice.status} />}
+                      {!monitor && !address && !capacity && <Status value={notice.status} />}
                     </div>
                     <time dateTime={new Date(notice.createdAt).toISOString()}>
                       {formatTime(notice.createdAt)}
                     </time>
                   </div>
                   <p>
-                    {(hostIncident
-                      ? [hostIncident.serverName]
-                      : monitor
-                        ? [
-                            notice.projectName,
-                            monitor.monitorName,
-                            monitor.serverName,
-                            monitor.type === 'DOCKER' ? 'Docker' : 'systemd',
-                          ]
-                        : [notice.projectName, notice.serviceName, notice.environmentName]
+                    {(capacity
+                      ? [capacity.serverName, capacity.mount]
+                      : hostIncident
+                        ? [hostIncident.serverName]
+                        : monitor
+                          ? [
+                              notice.projectName,
+                              monitor.monitorName,
+                              monitor.serverName,
+                              monitor.type === 'DOCKER' ? 'Docker' : 'systemd',
+                            ]
+                          : [notice.projectName, notice.serviceName, notice.environmentName]
                     )
                       .filter(Boolean)
                       .join(' · ') || '—'}
@@ -356,6 +376,12 @@ export function NotificationPage() {
                         ' · 到期时间 ' + formatTime(address.certificateExpiresAt)}
                     </p>
                   )}
+                  {capacity && (
+                    <p>
+                      使用率 {metricText(capacity.usedPercent, 'disk')} · 可用{' '}
+                      {bytes(capacity.availableBytes)}
+                    </p>
+                  )}
                   {summary && (
                     <p>
                       成功 {summary.success} · 失败 {summary.failed} · 跳过 {summary.skipped} ·
@@ -389,6 +415,18 @@ export function NotificationPage() {
                         }
                       >
                         查看地址检测记录
+                      </a>
+                    )}
+                    {capacity && (
+                      <a
+                        className="text-link"
+                        href={serverResourceHref({
+                          serverId: capacity.serverId,
+                          panel: 'capacity',
+                          mount: capacity.mount,
+                        })}
+                      >
+                        查看挂载点
                       </a>
                     )}
                     {monitor && !hostIncident && (

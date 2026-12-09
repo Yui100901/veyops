@@ -1,5 +1,6 @@
 import type { SavedTargetsTable } from './saved-target-migration';
 import type { VersionChecksSchema } from './version-checks-migration';
+import type { MountCapacitySchema } from './mount-capacity-migration';
 import type { Generated } from 'kysely';
 import type { ConfigFileSchema } from './config-file-migration';
 import type { ConfigurationProbeTables } from './configuration-probe-leases';
@@ -781,7 +782,7 @@ export interface PipelineTriggerHistoryTable {
   created_at: number;
 }
 
-export interface Database extends ConfigurationProbeTables, ConfigurationInspectionsSchema, ServiceLogSchema, ServiceMonitorStateSchema, PortalFavoritesSchema, AddressProbeTables, AddressProbeAlertsSchema, VersionChecksSchema, ConfigFileSchema {
+export interface Database extends ConfigurationProbeTables, ConfigurationInspectionsSchema, ServiceLogSchema, ServiceMonitorStateSchema, PortalFavoritesSchema, AddressProbeTables, AddressProbeAlertsSchema, VersionChecksSchema, ConfigFileSchema, MountCapacitySchema {
   runtime_operations: import('./runtime-operation-migration').RuntimeOperationRow;
   release_batches: import('./release-batch-migration').ReleaseBatch;
   release_batch_members: import('./release-batch-migration').BatchMember;

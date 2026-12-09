@@ -14,6 +14,8 @@ echo @memory
 cat /proc/meminfo
 echo @disk
 df -Pk
+echo @mounts
+awk '{print $1, $3, $5, ($6 ~ /(^|,)ro(,|$)/ ? "ro" : "rw")}' /proc/self/mountinfo || true
 echo @net
 cat /proc/net/dev
 echo @index
@@ -37,7 +39,7 @@ export function parseLinuxSample(output: string) {
   const sections = new Map<string, string[]>();
   let section: string[] = [];
   for (const line of output.split(/\r?\n/)) {
-    if (/^@(boot|uptime|cpu|load|memory|disk|net|index)$/.test(line)) {
+    if (/^@(boot|uptime|cpu|load|memory|disk|mounts|net|index)$/.test(line)) {
       section = [];
       sections.set(line, section);
     } else if (line.trim()) section.push(line.trim());
@@ -73,18 +75,39 @@ export function parseLinuxSample(output: string) {
     swapTotalBytes: kibibytes(values.get('SwapTotal')),
     swapFreeBytes: kibibytes(values.get('SwapFree')),
   };
+  const mounts = new Map<string, { mountId: string; deviceId: string; readOnly: boolean } | null>();
+  for (const line of lines('mounts')) {
+    const parts = /^(\d+) (\d+:\d+) (\/\S*) (ro|rw)$/.exec(line);
+    if (!parts) continue;
+    const mount = parts[3]!.replace(/\\(040|011|012|134)/g, (_, octal: string) =>
+      String.fromCharCode(parseInt(octal, 8)),
+    );
+    // A stacked mount point cannot be identified safely from a df row alone.
+    mounts.set(
+      mount,
+      mounts.has(mount)
+        ? null
+        : { mountId: parts[1]!, deviceId: parts[2]!, readOnly: parts[4] === 'ro' },
+    );
+  }
   const disks = lines('disk').flatMap((line) => {
-    const match = /^.+?\s+(\d+)\s+\d+\s+(\d+)\s+(\d+)%\s+(.+)$/.exec(line);
-    return match
-      ? [
-          {
-            mount: match[4]!,
-            totalBytes: kibibytes(match[1]),
-            availableBytes: kibibytes(match[2]),
-            usedPercent: Number(match[3]),
-          },
-        ]
-      : [];
+    const match = /^(.+?)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+(\d+)%\s+(\/.+|\/)$/.exec(line);
+    if (!match) return [];
+    const mount = match[6]!;
+    const identity = mounts.get(mount);
+    return [
+      {
+        mount,
+        source: match[1]!,
+        mountId: identity?.mountId ?? null,
+        deviceId: identity?.deviceId ?? null,
+        readOnly: identity?.readOnly ?? false,
+        totalBytes: kibibytes(match[2]),
+        usedBytes: kibibytes(match[3]),
+        availableBytes: match[4]!.startsWith('-') ? 0 : kibibytes(match[4]),
+        usedPercent: Number(match[5]),
+      },
+    ];
   });
   const indices = new Map(
     lines('index')

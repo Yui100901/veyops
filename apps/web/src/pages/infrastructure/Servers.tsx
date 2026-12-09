@@ -511,10 +511,15 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
           {(serverId ? detail.loading : detailGroup.loading) && <Loading />}
           {serverId && detail.data?.id === serverId && (
             <ServerOverview
-              key={`${serverId}:${view.panel ?? ''}`}
+              key={serverId}
               monitorRow={byServer.get(serverId)}
               server={detail.data}
-              initialMetrics={view.panel === 'metrics'}
+              panel={view.panel}
+              mount={view.mount}
+              onPanelChange={(panel, mount) =>
+                navigate(serverResourceHref({ ...view, panel, mount }).slice(1))
+              }
+              canManageCapacity={canTest && detail.data.active !== false}
               canEdit={canEdit && detail.data.active !== false}
               onMonitorChange={metrics.reload}
               onAuthorizationChange={() => {

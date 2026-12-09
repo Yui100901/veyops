@@ -27,6 +27,10 @@ class HostMonitoringDto {
   @IsOptional() @IsBoolean() enabled?: boolean;
   @IsOptional() @IsString() @MaxLength(64) interfaceName?: string | null;
 }
+class MountPolicyDto {
+  @IsInt() @Min(1) @Max(100) usedPercent!: number;
+  @IsInt() @Min(1) @Max(20) consecutiveSamples!: number;
+}
 @Controller('monitoring')
 class MonitoringController {
   constructor(private readonly service: MonitoringService) {}
@@ -57,6 +61,16 @@ class MonitoringController {
     return selected
       ? this.service.trend(id, Number(hours ?? '1'), selected, mount, interfaceName)
       : this.service.detail(id, Number(hours ?? '1'));
+  }
+  @Get('servers/:id/capacity') capacity(@Param('id', ParseUUIDPipe) id: string) {
+    return this.service.capacity(id);
+  }
+  @Patch('servers/:id/capacity') @Roles('ADMIN', 'OPERATOR') updateCapacity(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() input: MountPolicyDto,
+    @Req() req: AuthRequest,
+  ) {
+    return this.service.updateCapacity(id, input, req.user.id);
   }
   @Roles('ADMIN', 'OPERATOR') @Patch('servers/:id') updateHost(
     @Param('id', ParseUUIDPipe) id: string,
