@@ -40,6 +40,7 @@ const server = new Server({ hostKeys: [hostKey] }, (connection) => {
   connection.on('error', () => undefined);
   connection.on('authentication', (ctx) => {
     authenticationRequests++;
+    if (ctx.username === 'wait-auth') return;
     if (ctx.method === 'password' && ctx.username === 'ops' && ctx.password === password)
       ctx.accept();
     else if (
@@ -348,8 +349,14 @@ test('five SSH targets run concurrently or in order and respect both failure pol
 });
 test('real SSH timeout and user cancellation close the command channel', async () => {
   await assert.rejects(
-    service().execute(target, 'wait', { timeout: 0.2 }),
-    (error: unknown) => error instanceof SshExecutionError && error.kind === 'TIMED_OUT',
+    service().execute({ ...target, username: 'wait-auth' }, 'wait', { timeout: 0.5 }),
+    (error: unknown) =>
+      error instanceof SshExecutionError && error.kind === 'TIMED_OUT' && error.phase === 'CONNECTION',
+  );
+  await assert.rejects(
+    service().execute(target, 'wait', { timeout: 2.5 }),
+    (error: unknown) =>
+      error instanceof SshExecutionError && error.kind === 'TIMED_OUT' && error.phase === 'DISPATCHED',
   );
   const controller = new AbortController();
   const promise = service().execute(target, 'wait', { timeout: 5, signal: controller.signal });

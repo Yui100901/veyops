@@ -140,7 +140,7 @@ test('versioned batch operations validate parameters, preserve snapshots and sto
     const commandPayload = JSON.parse(stored.payload_json) as TaskPayload;
     assert.equal(commandPayload.timeout, 42);
     assert.equal(commandPayload.maxParallel, 4);
-    assert.equal(commandPayload.failurePolicy, 'STOP');
+    assert.equal(commandPayload.failurePolicy, 'CONTINUE');
     assert.equal(commandPayload.steps[0].command, 'hostname');
     await api.post(`/api/v1/tasks/${commandTask.body.data.id}/cancel`).expect(201);
 
@@ -192,6 +192,7 @@ test('versioned batch operations validate parameters, preserve snapshots and sto
     const preview = await operator.post('/api/v1/commands/preview').send(selection).expect(201);
     const confirmedPlan = {
       ...selection,
+      strategy: 'SEQUENTIAL',
       confirmed: true,
       parameters: { MESSAGE: literal },
       version: 1,

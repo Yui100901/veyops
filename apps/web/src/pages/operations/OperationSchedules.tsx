@@ -542,7 +542,12 @@ function ScheduleEditor({
               成员或 SSH 身份变化时计划会自动暂停。重新预览并确认后才能继续执行。
             </p>
           )}
-          <BatchStrategy options={options} onChange={setOptions} disabled={busy} />
+          <BatchStrategy
+            options={options}
+            onChange={setOptions}
+            disabled={busy}
+            independentParallelTargets
+          />
           <div className="workbench-actions schedule-switches">
             <label className="checkbox-row">
               <input

@@ -66,7 +66,11 @@ export interface TaskPayload {
   timeout: number;
   pipeline?: PipelineSnapshot;
   commandTemplate?: { id: string; version: number };
-  commandSelection?: { targets: TargetSelectionDto; confirmedTargetHash?: string };
+  commandSelection?: {
+    targets: TargetSelectionDto;
+    confirmedTargetHash?: string;
+    confirmationHash?: string;
+  };
   sourceTaskId?: string;
   retryOf?: { taskId: string; targetId: string };
 }
@@ -75,6 +79,15 @@ export interface TaskRecord {
   type: string;
   name: string;
   payload: TaskPayload;
+}
+export function effectiveTargetFailurePolicy(
+  type: string,
+  strategy: TaskPayload['strategy'],
+  policy: TaskPayload['failurePolicy'],
+): TaskPayload['failurePolicy'] {
+  return strategy === 'PARALLEL' && (type === 'COMMAND' || type === 'OPERATION_PLAN')
+    ? 'CONTINUE'
+    : policy;
 }
 export interface TaskExecutionContext {
   readonly leaseOwner?: string;

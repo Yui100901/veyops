@@ -3,26 +3,7 @@ import { activeTask, useTaskLogs } from '../../api';
 import { ErrorBanner, Section, Status } from '../../components';
 import type { Task, TaskTarget, User } from '../../models';
 import type { DeliveryTaskStep } from '../delivery/DeliveryTaskStages';
-
-function outcome(t: TaskTarget) {
-  switch (t.status) {
-    case 'PENDING':
-      return '待开始';
-    case 'RUNNING':
-      return '执行中';
-    case 'SUCCESS':
-      return '成功';
-    case 'CANCELLED':
-      return t.startedAt ? '取消后待核查' : '未开始即取消';
-    case 'TIMED_OUT':
-      return '执行超时';
-    case 'FAILED':
-      if (t.sshFailure === 'CONNECTION') return 'SSH 连接失败';
-      if (t.sshFailure === 'AUTHENTICATION') return 'SSH 认证失败';
-      if (t.exitCode != null && t.exitCode !== 0) return '退出码 ' + t.exitCode;
-  }
-  return '结果未知';
-}
+import { batchOutcome } from './batch-outcome';
 
 function TargetEvidence({
   task,
@@ -70,30 +51,14 @@ export function BatchOutcomes({
   const [copyMessage, setCopyMessage] = useState('');
   const [manualCopy, setManualCopy] = useState('');
   const groups = new Map<string, TaskTarget[]>();
-  let succeeded = 0,
-    running = 0,
-    pending = 0,
-    cancelled = 0,
-    unknown = 0;
+  const counts = { SUCCESS: 0, RUNNING: 0, PENDING: 0, NOT_STARTED: 0, UNKNOWN: 0, FAILED: 0 };
   for (const target of targets) {
-    const kind = outcome(target);
-    if (kind === '成功') {
-      succeeded++;
-      continue;
-    }
-    if (kind === '待开始') {
-      pending++;
-      continue;
-    }
-    if (kind === '执行中') {
-      running++;
-      continue;
-    }
-    if (kind === '未开始即取消') cancelled++;
-    if (kind === '结果未知' || kind === '取消后待核查') unknown++;
-    const group = groups.get(kind) ?? [];
+    const { result, label } = batchOutcome(target);
+    counts[result]++;
+    if (result === 'SUCCESS' || result === 'PENDING' || result === 'RUNNING') continue;
+    const group = groups.get(label) ?? [];
     group.push(target);
-    groups.set(kind, group);
+    groups.set(label, group);
   }
   const canSelect =
     user.role === 'ADMIN' || (user.role === 'OPERATOR' && user.id === task.createdBy);
@@ -115,17 +80,17 @@ export function BatchOutcomes({
       <p className="batch-counts">
         {[
           '已选 ' + targets.length,
-          '成功 ' + succeeded,
-          '执行中 ' + running,
-          '待开始 ' + pending,
-          '已知失败 ' + (targets.length - succeeded - running - pending - cancelled - unknown),
-          '未开始即取消 ' + cancelled,
-          '待核查 ' + unknown,
+          '成功 ' + counts.SUCCESS,
+          '执行中 ' + counts.RUNNING,
+          '待开始 ' + counts.PENDING,
+          '已知失败 ' + counts.FAILED,
+          '未开始即结束 ' + counts.NOT_STARTED,
+          '待核查 ' + counts.UNKNOWN,
         ].map((item) => (
           <span key={item}>{item}</span>
         ))}
       </p>
-      {unknown > 0 && <p className="field-note">部分远端操作可能已生效，请先核查对应服务器。</p>}
+      {counts.UNKNOWN > 0 && <p className="field-note">部分远端操作可能已生效，请先核查对应服务器。</p>}
       {Array.from(groups, ([kind, rows]) => (
         <div className="batch-outcome-group" key={kind}>
           <div className="workbench-actions">

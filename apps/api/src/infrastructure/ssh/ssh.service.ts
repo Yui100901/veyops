@@ -31,7 +31,7 @@ export interface SshOptions {
   secrets?: string[];
   variables?: ExecutionVariables;
 }
-export type SshFailurePhase = 'CONNECTION' | 'AUTHENTICATION';
+export type SshFailurePhase = 'CONNECTION' | 'AUTHENTICATION' | 'DISPATCHED';
 export class SshExecutionError extends Error {
   constructor(
     message: string,
@@ -226,7 +226,14 @@ export class SshService {
       const cancel = () =>
         finish(new SshExecutionError('任务取消；远程进程可能需要人工确认已停止', 'CANCELLED'));
       const timer = setTimeout(
-        () => finish(new SshExecutionError('SSH 命令执行超时；请检查远程进程状态', 'TIMED_OUT')),
+        () =>
+          finish(
+            new SshExecutionError(
+              execRequested ? 'SSH 命令执行超时，请核查远程进程状态' : 'SSH 建立连接超时，命令未下发',
+              'TIMED_OUT',
+              execRequested ? 'DISPATCHED' : 'CONNECTION',
+            ),
+          ),
         options.timeout * 1000,
       );
       options.signal?.addEventListener('abort', cancel, { once: true });

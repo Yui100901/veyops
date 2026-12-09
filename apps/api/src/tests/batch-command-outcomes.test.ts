@@ -120,6 +120,12 @@ test('eight SSH outcomes persist and only selected exceptions enter a separately
       .expect(201)
   ).body.data.id;
   const path = '/api/v1/tasks/' + original;
+  const saved = await db
+    .selectFrom('tasks')
+    .select('payload_json')
+    .where('id', '=', original)
+    .executeTakeFirstOrThrow();
+  assert.equal(JSON.parse(saved.payload_json).failurePolicy, 'CONTINUE');
   await app.get(TaskWorkerService).tick();
   for (let i = 0; i < 250; i++) {
     const status = (await api.get(path).expect(200)).body.data.status;
@@ -151,6 +157,7 @@ test('eight SSH outcomes persist and only selected exceptions enter a separately
   const follow = {
     ...selected,
     confirmed: true,
+    confirmationId: randomUUID(),
     command: 'fresh command',
     expectedTargetHash: fresh.targetHash,
   };
@@ -182,7 +189,12 @@ test('eight SSH outcomes persist and only selected exceptions enter a separately
   await api.post(execute).send(follow).expect(409);
   await host().set({ host_key_fingerprint: fingerprint }).execute();
   assert.equal((await db.selectFrom('tasks').select('id').execute()).length, 1);
-  const next = (await api.post(execute).send(follow).expect(201)).body.data;
+  const [firstConfirmation, concurrentRetry] = await Promise.all([
+    api.post(execute).send(follow).expect(201),
+    api.post(execute).send(follow).expect(201),
+  ]);
+  const next = firstConfirmation.body.data;
+  assert.equal(concurrentRetry.body.data.id, next.id);
   assert.notEqual(next.id, original);
   assert.equal(next.sourceTaskId, original);
   assert.deepEqual(
@@ -192,5 +204,45 @@ test('eight SSH outcomes persist and only selected exceptions enter a separately
     selected.serverIds,
   );
   assert.deepEqual((await api.get(path + '/targets').expect(200)).body.data, rows);
+  // A lost response can be recovered even after target eligibility changes.
+  await host().set({ is_active: 0 }).execute();
+  assert.equal((await api.post(execute).send(follow).expect(201)).body.data.id, next.id);
+  await api
+    .post(execute)
+    .send({ ...follow, command: 'different command' })
+    .expect(409);
+  await api
+    .post(execute)
+    .send({ ...follow, serverIds: [selected.serverIds[0]] })
+    .expect(409);
+  await api
+    .post(execute)
+    .send({ ...follow, sourceTaskId: next.id })
+    .expect(409);
+  await other.post(execute).send(follow).expect(403);
+  await api
+    .post(execute)
+    .send({ ...follow, confirmationId: randomUUID() })
+    .expect(400);
+  assert.equal((await db.selectFrom('tasks').select('id').execute()).length, 2);
+  assert.equal(
+    (
+      await db
+        .selectFrom('audit_logs')
+        .select('id')
+        .where('action', '=', 'command.execute')
+        .where('resource_id', '=', next.id)
+        .execute()
+    ).length,
+    1,
+  );
+  await host().set({ is_active: 1 }).execute();
+  const separate = (
+    await api
+      .post(execute)
+      .send({ ...follow, confirmationId: randomUUID() })
+      .expect(201)
+  ).body.data;
+  assert.notEqual(separate.id, next.id);
   assert.deepEqual(calls.sort(), ['host-0', 'host-1', 'host-2', 'host-3', 'host-6', 'host-7']);
 });

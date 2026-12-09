@@ -20,6 +20,7 @@ import {
   TaskPayload,
   failedTaskStatuses,
   terminalTaskStatuses,
+  effectiveTargetFailurePolicy,
 } from './tasks.types';
 import { TaskLogService, redactTaskLog } from './task-log.service';
 import { lockTaskLease, TaskLeaseUnavailableError } from './task-lease';
@@ -208,6 +209,12 @@ export class TasksService {
         pipeline.deploymentArtifacts.map((artifact) => artifact.id),
       );
     let payload = input.payload;
+    const policy = effectiveTargetFailurePolicy(
+      input.type,
+      payload.strategy,
+      payload.failurePolicy,
+    );
+    if (policy !== payload.failurePolicy) payload = { ...payload, failurePolicy: policy };
     if (pipeline && targets.some((target) => target.credentialId && !target.credentialNonce)) {
       const ids = [
         ...new Set(targets.flatMap((target) => (target.credentialId ? [target.credentialId] : []))),

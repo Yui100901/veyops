@@ -137,7 +137,7 @@ export function SystemPage({ user }: { user: User }) {
               <strong>{value?.maxConcurrentFlowsPerServer ?? '—'}</strong>
             </div>
             <div className="setting-row">
-              <span>运维任务失败策略</span>
+              <span>顺序运维任务失败策略</span>
               <strong>
                 {value?.defaultOperationFailurePolicy === 'STOP'
                   ? '停止启动剩余目标'
@@ -289,7 +289,7 @@ function RuntimeDefaultsEditor({
               defaultValue={settings.maxConcurrentFlowsPerServer ?? 10}
             />
           </Field>
-          <Field label="运维任务失败策略">
+          <Field label="顺序运维任务失败策略">
             <select
               name="defaultOperationFailurePolicy"
               defaultValue={settings.defaultOperationFailurePolicy ?? 'CONTINUE'}

@@ -1,7 +1,12 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { setTimeout as pause } from 'node:timers/promises';
 import { SshExecutionError, SshService, type SshTarget, type SshFailurePhase } from './ssh.service';
-import { TaskExecutionContext, TaskRecord, TaskStatus } from '../../modules/tasks/tasks.types';
+import {
+  effectiveTargetFailurePolicy,
+  type TaskExecutionContext,
+  type TaskRecord,
+  type TaskStatus,
+} from '../../modules/tasks/tasks.types';
 import { InteractiveCommandInputs } from './interactive-command-inputs';
 import {
   readOperationFacts,
@@ -136,9 +141,9 @@ export class MultiTargetExecutor {
       firstFailure ??= { error };
       abortSiblings.abort();
     };
-    const independent =
-      strategy === 'PARALLEL' && (task.type === 'COMMAND' || task.type === 'OPERATION_PLAN');
-    const blocked = () => signal.aborted || (!independent && failed && failurePolicy === 'STOP');
+    const stopAfterFailure =
+      effectiveTargetFailurePolicy(task.type, strategy, failurePolicy) === 'STOP';
+    const blocked = () => signal.aborted || (failed && stopAfterFailure);
     try {
       while (pending.length && !blocked()) {
         let started = false;

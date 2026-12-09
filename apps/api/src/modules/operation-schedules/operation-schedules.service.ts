@@ -19,7 +19,7 @@ import { OperationPlansService } from '../operation-plans/operation-plans.servic
 import { SystemSettingsService } from '../system/system-settings.service';
 import { lockProjectGraph } from '../projects/project-guards';
 import { TasksService } from '../tasks/tasks.service';
-import type { TaskPayload } from '../tasks/tasks.types';
+import { effectiveTargetFailurePolicy, type TaskPayload } from '../tasks/tasks.types';
 import type {
   PreviewOperationScheduleDto,
   SaveOperationScheduleDto,
@@ -87,6 +87,9 @@ function configOf(row: ScheduleRow) {
     anchorAt,
     config: {
       ...config,
+      failurePolicy:
+        config.failurePolicy &&
+        effectiveTargetFailurePolicy(row.kind, config.strategy ?? 'PARALLEL', config.failurePolicy),
       name: row.name,
       kind: row.kind as ScheduleConfig['kind'],
       sourceId: row.source_id,
@@ -170,7 +173,11 @@ export class OperationSchedulesService {
       ),
       strategy: input.strategy ?? 'PARALLEL',
       maxParallel: input.maxParallel ?? settings.defaultMaxParallelTargets,
-      failurePolicy: input.failurePolicy ?? settings.defaultOperationFailurePolicy,
+      failurePolicy: effectiveTargetFailurePolicy(
+        input.kind,
+        input.strategy ?? 'PARALLEL',
+        input.failurePolicy ?? settings.defaultOperationFailurePolicy,
+      ),
       timeoutSeconds: input.timeoutSeconds ?? settings.defaultOperationTimeoutSeconds,
       requireConfirmation: input.requireConfirmation !== false,
     };

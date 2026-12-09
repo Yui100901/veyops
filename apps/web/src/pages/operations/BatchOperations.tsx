@@ -98,6 +98,7 @@ function selectedFlow(version?: PlanVersion): GraphFlow | undefined {
 
 interface TaskReview {
   targets: TargetPreview;
+  confirmationId?: string;
   plan?: {
     id: string;
     name: string;
@@ -425,7 +426,11 @@ function CommandTaskPage({
         });
         executionPlan.graph = proposal.graph;
       }
-      setReview({ targets, plan: executionPlan });
+      setReview({
+        targets,
+        plan: executionPlan,
+        ...(sourceTask && targets.count > 0 && { confirmationId: graphKey('command') }),
+      });
     } catch (err) {
       setError(message(err));
     } finally {
@@ -459,7 +464,7 @@ function CommandTaskPage({
           )
         : await post<Task>('/commands/execute', {
             ...confirmed,
-            ...(sourceTask && { sourceTaskId: sourceTask }),
+            ...(sourceTask && { sourceTaskId: sourceTask, confirmationId: review.confirmationId }),
             name: name.trim() || '执行命令任务',
             command,
           });

@@ -343,7 +343,7 @@ export interface Task {
 }
 export interface TaskTarget {
   startedAt?: number | null;
-  sshFailure?: 'CONNECTION' | 'AUTHENTICATION' | null;
+  sshFailure?: 'CONNECTION' | 'AUTHENTICATION' | 'DISPATCHED' | null;
   id: string;
   serverId: string;
   serverName: string;

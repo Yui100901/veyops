@@ -546,7 +546,7 @@ async function checkApi(databaseUrl?: string) {
       .executeTakeFirstOrThrow();
     const commandDefaults = JSON.parse(queuedCommand.payload_json);
     assert.equal(commandDefaults.maxParallel, 100);
-    assert.equal(commandDefaults.failurePolicy, 'STOP');
+    assert.equal(commandDefaults.failurePolicy, 'CONTINUE');
     assert.equal(commandDefaults.timeout, 73);
 
     const pipeline = {

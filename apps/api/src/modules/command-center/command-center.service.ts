@@ -6,6 +6,8 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import type { Kysely } from 'kysely';
+import { createHash } from 'node:crypto';
+import { DatabaseService } from '../../core/database/database.service';
 import type { Database } from '../../core/database/schema';
 import { lockProjectGraph } from '../projects/project-guards';
 import { TasksService } from '../tasks/tasks.service';
@@ -29,6 +31,7 @@ export class CommandCenterService implements OnModuleInit {
     private readonly executor: MultiTargetExecutor,
     private readonly audit: AuditService,
     private readonly settings: SystemSettingsService,
+    private readonly database: DatabaseService,
   ) {}
   onModuleInit() {
     this.registry.register({
@@ -38,20 +41,20 @@ export class CommandCenterService implements OnModuleInit {
   }
   async preview(input: CommandPreviewDto, user: CurrentUser) {
     if (!input.sourceTaskId) return this.targets.preview(input);
+    const source = await this.sourceTask(input, input.sourceTaskId, user.id, user.role);
     const targets = await this.targets.resolve(input);
-    await this.checkSource(input, user.id, user.role, targets);
+    await this.checkSourceTargets(source, targets);
     return this.targets.previewResolved(targets);
   }
 
-  private async checkSource(
+  private async sourceTask(
     input: CommandPreviewDto,
+    sourceId: string,
     userId: string,
     role: Role | undefined,
-    targets: SshTarget[],
     db?: Kysely<Database>,
   ) {
-    if (!input.sourceTaskId) return;
-    const source = await this.tasks.row(input.sourceTaskId, db);
+    const source = await this.tasks.row(sourceId, db);
     if (role !== 'ADMIN' && (role !== 'OPERATOR' || source.created_by !== userId))
       throw new ForbiddenException('只能从自己提交的任务选择目标');
     if (
@@ -65,6 +68,14 @@ export class CommandCenterService implements OnModuleInit {
       !input.serverIds?.length
     )
       throw new BadRequestException('请选择原命令或运维方案中的具体服务器');
+    return source;
+  }
+
+  private async checkSourceTargets(
+    source: { id: string; payload_json: string },
+    targets: SshTarget[],
+    db?: Kysely<Database>,
+  ) {
     const snapshots = new Map(
       (JSON.parse(source.payload_json) as TaskPayload).targets.map((t) => [t.id, t]),
     );
@@ -95,15 +106,11 @@ export class CommandCenterService implements OnModuleInit {
 
   private async prepareExecution(
     input: ExecuteCommandDto,
-    userId: string,
-    role?: Role,
+    db?: Kysely<Database>,
   ): Promise<CreateTaskInput> {
     const scope = await this.targets.executionScope(input);
-    const settings = await this.settings.get(scope?.projectId);
-    if (input.sourceTaskId && !input.expectedTargetHash)
-      throw new BadRequestException('请先预览所选目标');
-    const targets = await this.targets.resolveForExecution(input);
-    await this.checkSource(input, userId, role, targets);
+    const settings = await this.settings.get(scope?.projectId, db);
+    const targets = await this.targets.resolveForExecution(input, db);
     return {
       type: 'COMMAND',
       name: input.name ?? '临时命令',
@@ -132,26 +139,89 @@ export class CommandCenterService implements OnModuleInit {
       },
     };
   }
+
+  private async executeFromSource(
+    input: ExecuteCommandDto,
+    sourceId: string,
+    userId: string,
+    role?: Role,
+  ) {
+    if (!input.expectedTargetHash) throw new BadRequestException('请先预览所选目标');
+    const id = await this.database.db.transaction().execute(async (tx) => {
+      await lockProjectGraph(tx);
+      const source = await this.sourceTask(input, sourceId, userId, role, tx);
+      const key = input.confirmationId && `source-command:${userId}:${input.confirmationId}`;
+      // Bind the submitted choices, including omitted defaults. A retry may arrive after settings or hosts change.
+      const hash =
+        key &&
+        createHash('sha256')
+          .update(
+            JSON.stringify([
+              source.id,
+              input.serverIds,
+              input.expectedTargetHash,
+              input.command,
+              input.name,
+              input.strategy,
+              input.maxParallel,
+              input.failurePolicy,
+              input.timeout,
+              input.interactive,
+            ]),
+          )
+          .digest('hex');
+      if (key) {
+        const prior = await tx
+          .selectFrom('tasks')
+          .select(['id', 'payload_json', 'deleted_at'])
+          .where('idempotency_key', '=', key)
+          .executeTakeFirst();
+        if (prior) {
+          if (prior.deleted_at !== null) throw new ConflictException('本次确认创建的任务已删除');
+          if (
+            (JSON.parse(prior.payload_json) as TaskPayload).commandSelection?.confirmationHash !==
+            hash
+          )
+            throw new ConflictException('本次确认已用于其他命令或目标，请重新预览');
+          return prior.id;
+        }
+      }
+      const command = await this.prepareExecution(input, tx);
+      await this.checkSourceTargets(source, command.payload.targets, tx);
+      if (key && hash) {
+        command.idempotencyKey = key;
+        command.payload.commandSelection!.confirmationHash = hash;
+      }
+      const taskId = await this.tasks.createInTransaction(tx, command, userId);
+      await this.audit.record(
+        userId,
+        'command.execute',
+        'task',
+        taskId,
+        {
+          targetCount: command.payload.targets.length,
+          sourceTaskId: source.id,
+        },
+        tx,
+      );
+      return taskId;
+    });
+    return this.tasks.get(id);
+  }
+
   async execute(input: ExecuteCommandDto, userId: string, role?: Role) {
-    const command = await this.prepareExecution(input, userId, role);
+    if (input.sourceTaskId) return this.executeFromSource(input, input.sourceTaskId, userId, role);
+    if (input.confirmationId) throw new BadRequestException('确认编号需要关联来源任务');
+    const command = await this.prepareExecution(input);
     const task = await this.tasks.create(
       command,
       userId,
-      input.savedTargetId || input.sourceTaskId
-        ? async (tx) => {
-            if (input.savedTargetId) {
-              await this.targets.confirmSavedSelection(tx, input, input.expectedTargetHash);
-            } else {
-              await lockProjectGraph(tx);
-              const targets = await this.targets.resolveForExecution(input, tx);
-              await this.checkSource(input, userId, role, targets, tx);
-            }
-          }
+      input.savedTargetId
+        ? (tx) => this.targets.confirmSavedSelection(tx, input, input.expectedTargetHash)
         : undefined,
     );
     await this.audit.record(userId, 'command.execute', 'task', task.id, {
       targetCount: command.payload.targets.length,
-      ...(input.sourceTaskId && { sourceTaskId: input.sourceTaskId }),
     });
     return task;
   }

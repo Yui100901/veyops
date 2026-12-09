@@ -126,13 +126,16 @@ export function BatchStrategy({
   options,
   onChange,
   disabled,
+  independentParallelTargets = false,
 }: {
   projectId?: string;
   options: ExecutionOptions;
   onChange: (options: ExecutionOptions) => void;
   disabled?: boolean;
+  independentParallelTargets?: boolean;
 }) {
   const defaults = useExecutionDefaults(projectId);
+  const parallelBatch = independentParallelTargets && options.strategy === 'PARALLEL';
   return (
     <div className="form-grid">
       <Field label="执行方式">
@@ -140,7 +143,12 @@ export function BatchStrategy({
           value={options.strategy}
           disabled={disabled}
           onChange={(event) =>
-            onChange({ ...options, strategy: event.target.value as ExecutionOptions['strategy'] })
+            onChange({
+              ...options,
+              strategy: event.target.value as ExecutionOptions['strategy'],
+              ...(independentParallelTargets &&
+                event.target.value === 'PARALLEL' && { failurePolicy: 'CONTINUE' }),
+            })
           }
         >
           <option value="PARALLEL">并行执行</option>
@@ -170,8 +178,8 @@ export function BatchStrategy({
       </Field>
       <Field label="目标失败后">
         <select
-          value={options.failurePolicy}
-          disabled={disabled}
+          value={parallelBatch ? 'CONTINUE' : options.failurePolicy}
+          disabled={disabled || parallelBatch}
           onChange={(event) =>
             onChange({
               ...options,
@@ -180,7 +188,7 @@ export function BatchStrategy({
           }
         >
           <option value="CONTINUE">继续其他目标</option>
-          <option value="STOP">停止剩余目标</option>
+          {!parallelBatch && <option value="STOP">停止剩余目标</option>}
         </select>
       </Field>
     </div>

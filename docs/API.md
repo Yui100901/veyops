@@ -330,6 +330,8 @@
 | `PATCH /saved-targets/:id` | 创建者或管理员更新规则，并提交当前 `expectedRevision`。 |
 | `DELETE /saved-targets/:id` | 创建者或管理员删除规则。已提交任务保留原始目标快照。 |
 
+从已有任务的异常主机发起新命令时，向 `POST /commands/preview` 传入 `sourceTaskId` 和明确选中的 `serverIds`。确认时将同一来源、主机和返回的 `targetHash`（作为 `expectedTargetHash`）传给 `POST /commands/execute`。网页每次预览成功后生成一个 `confirmationId`，提交超时后使用同一编号和参数重试可取回已创建的任务。复用编号时更改命令或目标会返回 HTTP 409。API 调用方可提供 16 至 100 位的确认编号，由英文字母、数字、下划线或短横线组成。
+
 `POST /commands/execute` 示例：
 
 ```json
@@ -341,7 +343,9 @@
 }
 ```
 
-提交常用目标、分组、标签、项目、环境或部署目标时，将预览返回的 `targetHash` 作为 `expectedTargetHash` 一并提交。目标或 SSH 配置发生变化时重新预览。执行返回排队的 Task，支持 `PARALLEL`、`SEQUENTIAL`、`STOP` 和 `CONTINUE`，超时单位为秒。`GET /commands/executions` 返回命令历史。
+提交常用目标、分组、标签、项目、环境或部署目标时，将预览返回的 `targetHash` 作为 `expectedTargetHash` 一并提交。目标或 SSH 配置发生变化时重新预览。执行返回排队的 Task，超时单位为秒。`GET /commands/executions` 返回命令历史。
+
+批量命令和普通运维方案默认按 `PARALLEL` 独立执行各台服务器。此时任务的目标失败策略固定为 `CONTINUE`，即使请求传入 `STOP` 或并发上限为 1。要在首台失败后停止派发后续目标，提交 `strategy: "SEQUENTIAL"` 和 `failurePolicy: "STOP"`。顺序执行时省略失败策略会采用生效的运维默认值。方案内各步骤仍使用各自的失败策略。
 
 `POST /commands/:taskId/input` 可向运行中的 SSH 会话发送多行输入。每行上限为 4095 字节，`targetIds` 使用任务内目标 ID。
 

@@ -7,7 +7,6 @@ import {
   IsInt,
   IsOptional,
   IsString,
-  IsUUID,
   Length,
   Matches,
   Max,
@@ -47,6 +46,7 @@ export class CommandPreviewDto extends TargetSelectionDto {
 }
 export class ExecuteCommandDto extends ExecutionOptionsDto {
   @IsOptional() @IsUUID() sourceTaskId?: string;
+  @IsOptional() @IsString() @Matches(/^[a-zA-Z0-9_-]{16,100}$/) confirmationId?: string;
   @IsOptional() @IsString() @Length(1, 120) name?: string;
   @IsString() @Length(1, 65536) command!: string;
   @IsOptional() @IsBoolean() interactive?: boolean;
