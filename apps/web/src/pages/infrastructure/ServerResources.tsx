@@ -573,6 +573,7 @@ export function ServerOverview({
           />
         ) : panel === 'metrics' ? (
           <ServerMonitoring
+            canCapture={canManageCapacity}
             id={server.id}
             canEdit={canEdit}
             onChange={onMonitorChange}

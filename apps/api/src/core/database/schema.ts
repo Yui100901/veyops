@@ -1,3 +1,4 @@
+import type { IncidentSnapshotTable } from './incident-snapshot-migration';
 import type { SavedTargetsTable } from './saved-target-migration';
 import type { VersionChecksSchema } from './version-checks-migration';
 import type { MountCapacitySchema } from './mount-capacity-migration';
@@ -910,6 +911,7 @@ export interface Database extends ConfigurationProbeTables, ConfigurationInspect
     retention_days: number;
     concurrency: number;
   };
+  incident_snapshots: IncidentSnapshotTable;
   monitor_hosts: {
     server_id: string;
     enabled: number;
