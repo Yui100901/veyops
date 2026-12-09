@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
@@ -19,6 +20,8 @@ import {
 } from '../modules/deployments/release-version-observation';
 
 const exec = promisify(execFile);
+const gitBash = join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Git', 'bin', 'bash.exe');
+const shell = process.platform === 'win32' && existsSync(gitBash) ? gitBash : 'sh';
 const target: SshTarget = {
   id: randomUUID(),
   host: 'fixture',
@@ -41,11 +44,12 @@ const paths = (path: string) => ({
     definition: { artifactType: 'FILE', deployPath: path },
   }),
 });
-function localSsh(env: Record<string, string> = {}): Pick<SshService, 'execute'> {
+function localSsh(cwd: string, env: Record<string, string> = {}): Pick<SshService, 'execute'> {
   return {
     execute: async (_t, script, options) => {
       try {
-        const { stdout } = await exec('sh', ['-c', script], {
+        const { stdout } = await exec(shell, ['-c', 'export PATH="$PWD:$PATH"\n' + script], {
+          cwd,
           env: { ...process.env, ...env },
           timeout: 5000,
         });
@@ -59,7 +63,12 @@ function localSsh(env: Record<string, string> = {}): Pick<SshService, 'execute'>
 }
 
 test('observes the current managed file release and rejects missing, symlinked or unowned evidence', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'veyops-check-version-'));
+  // Node and the target shell must see the same directory under the allowed deployment root.
+  const nativeTmp =
+    process.platform === 'win32'
+      ? (await exec(shell, ['-c', 'cygpath -aw /tmp'])).stdout.trim()
+      : '/tmp';
+  const root = await mkdtemp(join(nativeTmp, 'veyops-check-version-'));
   try {
     const other = randomUUID(),
       marker = join(root, '.veyops-managed'),
@@ -67,29 +76,29 @@ test('observes the current managed file release and rejects missing, symlinked o
     for (const version of [fileVersion, other])
       await mkdir(join(root, 'releases', version), { recursive: true });
     await writeFile(marker, Object.values(base).join(':'));
-    await symlink('releases/' + fileVersion, link);
-    const input = paths(root);
-    const observe = () => observeReleaseVersion(localSsh(), target, input);
+    await symlink('releases/' + fileVersion, link, 'dir');
+    const input = paths('/tmp/' + basename(root));
+    const observe = () => observeReleaseVersion(localSsh(root), target, input);
     assert.equal((await observe()).status, 'MATCH');
     await unlink(link);
-    await symlink('releases/' + other, link);
+    await symlink('releases/' + other, link, 'dir');
     const drift = await observe();
     assert.equal(drift.status, 'DRIFT');
     assert.equal(drift.actual, 'releases/' + other);
     await unlink(link);
-    await symlink('releases/' + randomUUID(), link);
+    await symlink('releases/' + randomUUID(), link, 'dir');
     assert.equal((await observe()).status, 'UNKNOWN');
     await unlink(link);
-    await symlink('releases/' + other, link);
+    await symlink('releases/' + other, link, 'dir');
     await unlink(marker);
     assert.equal((await observe()).status, 'UNKNOWN');
     await writeFile(join(root, 'injected-marker'), Object.values(base).join(':'));
-    await symlink('injected-marker', marker);
+    await symlink('injected-marker', marker, 'file');
     assert.equal((await observe()).status, 'UNKNOWN');
     await unlink(marker);
     await writeFile(marker, Object.values(base).join(':'));
     await rename(join(root, 'releases'), join(root, 'alternate'));
-    await symlink('alternate', join(root, 'releases'));
+    await symlink('alternate', join(root, 'releases'), 'dir');
     assert.equal((await observe()).status, 'UNKNOWN');
     assert.equal(expectedReleaseVersion({ ...input, serviceId: randomUUID() }), null);
     assert.equal(expectedReleaseVersion({ ...input, snapshotJson: null }), null);
@@ -214,8 +223,7 @@ test('a project-scoped Docker collection uses read-only operations and validates
       'esac',
     ].join('\n');
     await writeFile(join(root, 'docker'), script, { mode: 0o700 });
-    const ssh = localSsh({
-      PATH: root + ':' + process.env.PATH,
+    const ssh = localSsh(root, {
       PROJECT: project,
       CONTAINER: id,
       IMAGE: pin.imageId,
