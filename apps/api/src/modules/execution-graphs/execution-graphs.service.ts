@@ -1,3 +1,4 @@
+import { retiredCredentialPaths } from '../credentials/retired-credential-paths';
 import {
   BadRequestException,
   ConflictException,
@@ -747,10 +748,11 @@ export class ExecutionGraphsService {
         .where('event.status', '=', 'PENDING')
         .executeTakeFirst();
       if (pending) throw new ConflictException('该版本仍有已接收的触发事件，请等待派发完成');
+      const paths = await retiredCredentialPaths(tx, projectId, published.id);
       const retiredAt = Date.now();
       await tx
         .updateTable('execution_graph_versions')
-        .set({ retired_at: retiredAt })
+        .set({ retired_at: retiredAt, credential_paths_json: JSON.stringify(paths) })
         .where('id', '=', published.id)
         .execute();
       await this.audit.record(
