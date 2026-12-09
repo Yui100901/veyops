@@ -31,7 +31,7 @@ import {
   replicaContent,
   type HistoricalWorkspace,
 } from '../artifacts/artifacts.service';
-import { BuildsService, type BuildSession } from '../builds/builds.service';
+import { BuildsService, remoteDockerCommand, type BuildSession } from '../builds/builds.service';
 import { CredentialsService } from '../credentials/credentials.service';
 import {
   confirmDeploymentMembers,
@@ -1699,7 +1699,8 @@ export class SimplifiedFlowRunService {
       current.username !== target.username ||
       current.name !== target.name ||
       current.credentialId !== target.credentialId ||
-      (current.dockerSocketPath ?? '/var/run/docker.sock') !== (target.dockerSocketPath ?? '/var/run/docker.sock') ||
+      (current.dockerSocketPath ?? '/var/run/docker.sock') !==
+        (target.dockerSocketPath ?? '/var/run/docker.sock') ||
       current.hostKeyFingerprint !== target.hostKeyFingerprint ||
       (target.credentialNonce !== undefined && current.credentialNonce !== target.credentialNonce)
     )
@@ -1891,7 +1892,7 @@ export class SimplifiedFlowRunService {
           taskId: task.id,
           directory,
           timeout: task.payload.timeout,
-          command: `set -eu\nfile=$(realpath -e -- ${file})\ncase "$file" in "$PWD"/*) ;; *) exit 1 ;; esac\ntest -f "$file"\ndocker build --tag ${shellQuote(reference)} --file "$file" .`,
+          command: `set -eu\nfile=$(realpath -e -- ${file})\ncase "$file" in "$PWD"/*) ;; *) exit 1 ;; esac\ntest -f "$file"\n${remoteDockerCommand(target)} build --tag ${shellQuote(reference)} --file "$file" .`,
         },
         context,
       );

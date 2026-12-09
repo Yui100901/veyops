@@ -89,7 +89,10 @@ test(
       process.env.TEST_DOCKER_SOCKET!,
       AbortSignal.timeout(10000),
       async (engine) => {
-        assert.ok((await engine.json<{ ID: string }>('/info')).ID);
+        const info = await engine.json<{ ID: string; SecurityOptions?: string[] }>('/info');
+        assert.ok(info.ID);
+        if (process.env.TEST_DOCKER_ROOTLESS)
+          assert.ok(info.SecurityOptions?.includes('name=rootless'));
         assert.ok(Array.isArray(await engine.json('/images/json?all=1')));
       },
     );
@@ -257,3 +260,73 @@ test('isolated runner preserves resource limits, redacts fragmented output, and 
   await assert.rejects(runBuildContainer(job, options, connect), /start failure/);
   assert.equal(requests.at(-1), 'DELETE /containers/' + full + '?force=1&v=1');
 });
+
+test('Compose health accepts successful jobs and ignores orphans, but rejects an unhealthy service and a changed daemon', async () => {
+  const { composeHealthCheck } = await import('../modules/pipelines/release-health.js');
+  const names = ['web', 'init', 'retired', 'web'];
+  let unhealthy = false;
+  const engine = {
+    json: async (path: string) => {
+      if (path === '/info') return { ID: 'one' };
+      if (path.startsWith('/containers/json?'))
+        return names.map((_, i) => ({ Id: String(i + 1).repeat(64) }));
+      const id = path.split('/')[2]!;
+      const i = Number(id[0]) - 1;
+      return {
+        Id: id,
+        Config: {
+          Labels: {
+            'com.docker.compose.project': 'demo',
+            'com.docker.compose.service': names[i],
+            'com.docker.compose.oneoff': i === 3 ? 'True' : 'False',
+          },
+        },
+        State:
+          i === 0
+            ? {
+                Status: 'running',
+                ExitCode: 0,
+                Health: { Status: unhealthy ? 'unhealthy' : 'healthy' },
+              }
+            : { Status: 'exited', ExitCode: i === 1 ? 0 : 1 },
+      };
+    },
+  } as unknown as import('../infrastructure/docker/engine').DockerEngine;
+  await composeHealthCheck(engine, 'demo', ['web', 'init'], 'one');
+  await assert.rejects(composeHealthCheck(engine, 'demo', ['web'], 'two'), /引擎已变化/);
+  unhealthy = true;
+  await assert.rejects(composeHealthCheck(engine, 'demo', ['web'], 'one'), /健康检查失败/);
+});
+
+test(
+  'live manager runner delivers separated output and cleans up a finished build',
+  { skip: !process.env.TEST_DOCKER_SOCKET || !process.env.TEST_DOCKER_IMAGE },
+  async () => {
+    const { runBuildContainer } = await import('../infrastructure/docker/build-container.js');
+    const { mkdtemp, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const workspace = await mkdtemp(join(tmpdir(), 'veyops-engine-smoke-'));
+    try {
+      const result = await runBuildContainer(
+        {
+          taskId: 'smoke',
+          workspace,
+          image: process.env.TEST_DOCKER_IMAGE!,
+          env: [],
+          script: 'echo clean; echo secret >&2',
+        },
+        {
+          signal: new AbortController().signal,
+          timeout: 60,
+          secrets: ['secret'],
+          onData: () => {},
+        },
+        (_socket, signal, run) => withLocalEngine(process.env.TEST_DOCKER_SOCKET!, signal, run),
+      );
+      assert.deepEqual(result, { exitCode: 0, stdout: 'clean\n', stderr: '[REDACTED]\n' });
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  },
+);

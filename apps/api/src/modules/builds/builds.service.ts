@@ -1,7 +1,9 @@
+import { inspectImage, saveImageArchive, tagImage, imageProgress } from '../../infrastructure/docker/images';
+import type { DockerEngine } from '../../infrastructure/docker/engine';
 import { withLocalEngine } from '../../infrastructure/docker/engine';
 import { ConflictException, Injectable, Optional } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, createWriteStream } from 'node:fs';
 import {
   chmod,
   lstat,
@@ -63,6 +65,12 @@ import {
   resolveExecutionVariables,
   resolveVariableCredential,
 } from '../../infrastructure/execution-variables';
+
+// Used by the remaining Dockerfile and Compose command paths during migration.
+// The CLI must never select a different daemon via the SSH user's default context.
+export function remoteDockerCommand(target: SshTarget) {
+  return 'docker --host ' + q('unix://' + (target.dockerSocketPath ?? '/var/run/docker.sock'));
+}
 
 export interface GitSecret {
   response: string;
@@ -297,14 +305,6 @@ function inspectedImageId(output: string): string {
   const id = output.trim();
   if (!/^sha256:[a-f0-9]{64}$/.test(id)) throw new Error('未读取到已构建的Docker镜像ID');
   return id;
-}
-
-const imageArchiveInspect = '{{.Id}} {{.Os}}/{{.Architecture}}';
-
-function inspectedArchiveImage(output: string) {
-  const match = /^(sha256:[a-f0-9]{64}) ([a-z0-9]+\/[a-z0-9]+)$/.exec(output.trim());
-  if (!match) throw new Error('未读取到归档镜像的内容 ID 和平台');
-  return { archiveImageId: match[1]!, archiveImagePlatform: match[2]! };
 }
 
 async function readComposeSnapshot(path: string) {
@@ -781,12 +781,8 @@ export class BuildsService {
       15,
       '目标主机找不到 Docker CLI。请在目标主机安装 Docker 并检查 SSH 用户的 PATH',
     );
-    await this.remote(
-      target,
-      'docker info --format "{{.ServerVersion}}" >/dev/null',
-      session,
-      15,
-      '目标主机 Docker 守护进程不可用。请检查 Docker 服务和 SSH 用户访问权限',
+    await this.ssh.withDocker(target, { signal: session.context.signal, timeout: 15 }, (engine) =>
+      engine.json('/info'),
     );
     if (needsCompose)
       await this.remote(
@@ -807,22 +803,10 @@ export class BuildsService {
     const definition = session.snapshot.definition;
     const imageReference = localImageTag(session, target.id);
     const source = declaration?.imageReference && checkedImageReference(declaration.imageReference);
-    await this.remote(
-      target,
-      source
-        ? `set -eu; ${source.includes('@sha256:') ? `docker image inspect ${q(source)} >/dev/null 2>&1 || docker pull ${q(source)};` : ''} docker image tag ${q(source)} ${q(imageReference)}`
-        : `set -eu; ${enterRepositoryDirectory(work, definition.repoPath)}; ${declaration?.required === false ? `if ! test -e ${q('./' + definition.dockerfilePath)} && ! test -L ${q('./' + definition.dockerfilePath)}; then exit 44; fi;` : ''} ${resolveRepositoryFile(definition.dockerfilePath)}; DOCKER_BUILDKIT=1 docker build -f "$veyops_file" -t ${q(imageReference)} .`,
-      session,
-      1200,
-      'Docker 镜像构建失败。请检查 Dockerfile、基础镜像及依赖源的网络和权限',
-    );
-    const output = await this.remoteCapture(
-      target,
-      `docker image inspect --format '{{.Id}}' ${q(imageReference)}`,
-      session,
-      30,
-    );
-    const imageId = inspectedImageId(output);
+    const docker = remoteDockerCommand(target);
+    if(!source) await this.remote(target,`set -eu; ${enterRepositoryDirectory(work, definition.repoPath)}; ${declaration?.required === false ? `if ! test -e ${q('./' + definition.dockerfilePath)} && ! test -L ${q('./' + definition.dockerfilePath)}; then exit 44; fi;` : ''} ${resolveRepositoryFile(definition.dockerfilePath)}; DOCKER_BUILDKIT=1 ${docker} build -f "$veyops_file" -t ${q(imageReference)} .`,
+      session,1200,'Docker 镜像构建失败。请检查 Dockerfile、基础镜像及依赖源的网络和权限');
+    const imageId=await this.buildImageId(session,imageReference,target,source);
     if (session.snapshot.graph && this.physical) {
       return {
         imageReference,
@@ -838,63 +822,85 @@ export class BuildsService {
     return {
       imageReference,
       imageId,
-      ...(await this.retainRemoteImageArchive(
-        target,
-        work,
-        session,
-        'docker',
-        imageReference,
-        Boolean(declaration),
-      )),
+      ...(await this.buildImageArchive(session, imageReference, target, imageId)),
     };
   }
 
-  async archivePushedTargetImage(
-    target: SshTarget,
-    work: string,
-    session: BuildSession,
-    dockerConfig: string,
-    imageReference: string,
-  ) {
-    const docker = `docker --config ${q(dockerConfig)}`;
-    const inspection = await this.remoteCapture(
-      target,
-      `${docker} image inspect --format ${q(imageArchiveInspect)} ${q(imageReference)}`,
-      session,
-      30,
-    );
-    return {
-      ...inspectedArchiveImage(inspection),
-      ...(await this.retainRemoteImageArchive(target, work, session, docker, imageReference)),
-    };
+  async archivePushedTargetImage(target: SshTarget, session: BuildSession, imageReference: string) {
+    return this.buildImageArchive(session, imageReference, target);
   }
 
-  private async retainRemoteImageArchive(
-    target: SshTarget,
-    work: string,
+  private withBuildEngine<T>(session:BuildSession,target:SshTarget|undefined,timeout:number,run:(engine:DockerEngine)=>Promise<T>){
+    const signal=AbortSignal.any([session.context.signal,AbortSignal.timeout(timeout*1000)]);
+    return target?this.ssh.withDocker(target,{timeout,signal},run):this.runner.withDocker(session.webhookDocker?.socket,signal,run);
+  }
+
+  private buildImageId(session:BuildSession,reference:string,target?:SshTarget,source?:string){
+    return this.withBuildEngine(session,target,source?600:30,async engine=>{
+      if(source){
+        let original=await inspectImage(engine,source);
+        if(!original && source.includes('@sha256:')){
+          await imageProgress(engine,'/images/create?'+new URLSearchParams({fromImage:source}),Buffer.from('{}').toString('base64url'));
+          original=await inspectImage(engine,source);
+        }
+        if(!original)throw Error('未找到待登记的源镜像');
+        const existing=await inspectImage(engine,reference);
+        if(existing && existing.Id!==original.Id)throw Error('构建标签已指向其他镜像');
+        if(!existing)await tagImage(engine,original.Id,reference);
+        if((await inspectImage(engine,reference))?.Id!==original.Id)throw Error('登记镜像标签后未通过身份核验');
+        return inspectedImageId(original.Id);
+      }
+      return inspectedImageId((await inspectImage(engine,reference))?.Id??'');
+    });
+  }
+
+  private async buildImageArchive(
     session: BuildSession,
-    docker: string,
-    imageReference: string,
-    named = false,
+    reference: string,
+    target?: SshTarget,
+    expectedId?: string,
+    verify?: (path: string) => Promise<void>,
   ) {
-    const archive = work + (named ? `/image-${session.taskId}.tar.gz` : '/image.tar.gz');
-    const save = `ulimit -f ${maxArchiveBytes / 1024}; ${docker} image save ${q(imageReference)} | gzip -1 > ${q(archive)}`;
-    const metadata = archiveMetadata(
-      await this.remoteCapture(
-        target,
-        `set -eu; umask 077; test ! -e ${q(archive)}; test ! -L ${q(archive)}; bash -e -o pipefail -c ${q(save)}; printf 'VEYOPS_ARTIFACT:%s:%s\\n' "$(sha256sum ${q(archive)} | cut -d' ' -f1)" "$(wc -c < ${q(archive)})"`,
-        session,
-        600,
-      ),
-    );
-    const storagePath = await this.retainRemoteArchive(
-      target,
-      archive,
-      metadata.checksum,
-      metadata.sizeBytes,
-      session,
-    );
-    return { archiveKey: basename(storagePath), ...metadata };
+    const directory = join(dataDirectory, 'artifacts');
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const archiveKey = session.taskId + (target ? '-' + target.id : '') + '.tar.gz';
+    const stage = await mkdtemp(join(directory, '.build-image-'));
+    const archive = join(stage, 'image.tar.gz');
+    const signal = AbortSignal.any([session.context.signal, AbortSignal.timeout(600000)]);
+    const save = async (engine: DockerEngine) => {
+      const inspected = await inspectImage(engine, reference);
+      if (
+        !inspected ||
+        !/^sha256:[a-f0-9]{64}$/.test(inspected.Id) ||
+        !/^[a-z0-9_]+$/.test(inspected.Os) ||
+        !/^[a-z0-9_]+$/.test(inspected.Architecture) ||
+        (expectedId && inspected.Id !== expectedId)
+      )
+        throw Error('无法确认待归档的构建镜像');
+      // Release archives preserve the named tag. Migration archives use a bare image ID.
+      const receipt = await saveImageArchive(
+        engine,
+        reference,
+        () => createWriteStream(archive, { flags: 'wx', mode: 0o600 }),
+        maxArchiveBytes,
+      );
+      if ((await inspectImage(engine, reference))?.Id !== inspected.Id)
+        throw Error('导出过程中镜像标签已变化');
+      return {
+        ...receipt,
+        archiveImageId: inspected.Id,
+        archiveImagePlatform: inspected.Os + '/' + inspected.Architecture,
+      };
+    };
+    try {
+      const result = await this.withBuildEngine(session,target,600,save);
+      await verify?.(archive);
+      signal.throwIfAborted();
+      await rename(archive, join(directory, archiveKey));
+      return { archiveKey, ...result };
+    } finally {
+      await rm(stage, { recursive: true, force: true });
+    }
   }
   async remoteComposeSnapshot(
     target: SshTarget,
@@ -1268,12 +1274,8 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
     const capture = { ...session, taskId: instanceId };
     try {
       if (capture.snapshot.graphAutomation) await this.configureWebhookDocker(capture, root);
-      const archive = await this.retainManagerImageArchive(
-        capture,
-        root,
-        reference,
-        undefined,
-        async (path) => this.verifyFlowImageArchive(path, imageId, session.context.signal),
+      const archive = await this.buildImageArchive(capture, reference, undefined, imageId, (path) =>
+        this.verifyFlowImageArchive(path, imageId, session.context.signal),
       );
       return { imageReference: reference, ...archive };
     } finally {
@@ -1509,24 +1511,8 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
       )
     ) {
       const imageReference = localImageTag(session);
-      if (declaration?.imageReference) {
-        const source = checkedImageReference(declaration.imageReference);
-        if (
-          source.includes('@sha256:') &&
-          (
-            await this.runDocker(session, ['image', 'inspect', source], 30, {
-              signal: session.context.signal,
-            })
-          ).exitCode !== 0
-        )
-          await this.local(session, ['pull', source], 600, '无法拉取固定 Digest 的镜像');
-        await this.local(
-          session,
-          ['image', 'tag', source, imageReference],
-          30,
-          '本地镜像不存在或无法登记',
-        );
-      } else {
+      const source=declaration?.imageReference && checkedImageReference(declaration.imageReference);
+      if(!source){
         await this.local(
           session,
           ['build', '--tag', imageReference, '--file', dockerfile, buildContext],
@@ -1534,12 +1520,7 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
           'Docker 镜像构建失败。请检查 Dockerfile、基础镜像及依赖源的网络和权限',
         );
       }
-      const inspected = await this.local(
-        session,
-        ['image', 'inspect', '--format', '{{.Id}}', imageReference],
-        30,
-      );
-      const imageId = inspectedImageId(inspected.stdout);
+      const imageId=await this.buildImageId(session,imageReference,undefined,source);
       return {
         imageReference,
         imageId,
@@ -1552,7 +1533,7 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
                 signal: session.context.signal,
               })
             : undefined,
-        ...(await this.retainManagerImageArchive(session, root, imageReference)),
+        ...(await this.buildImageArchive(session, imageReference, undefined, imageId)),
         composeYaml,
         cleanup,
       };
@@ -1583,7 +1564,7 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
     );
     const imageDigest = pushedImageDigest(pushed.stdout, imageTag);
     const offline = session.snapshot.releasePolicy?.archivePushedImage
-      ? await this.archivePushedManagerImage(session, root, dockerConfig, image)
+      ? await this.buildImageArchive(session, image)
       : undefined;
     if (buildOnly) {
       return {
@@ -1633,45 +1614,6 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
       cleanup,
     };
   }
-  private async archivePushedManagerImage(
-    session: BuildSession,
-    root: string,
-    dockerConfig: string,
-    image: string,
-  ) {
-    const inspection = await this.local(
-      session,
-      ['--config', dockerConfig, 'image', 'inspect', '--format', imageArchiveInspect, image],
-      30,
-    );
-    return {
-      ...inspectedArchiveImage(inspection.stdout),
-      ...(await this.retainManagerImageArchive(session, root, image, dockerConfig)),
-    };
-  }
-
-  private async retainManagerImageArchive(
-    session: BuildSession,
-    root: string,
-    image: string,
-    dockerConfig?: string,
-    verifyBeforePublish?: (path: string) => Promise<void>,
-  ) {
-    const archive = join(root, 'image.tar.gz');
-    const options = dockerConfig ? ['--config', dockerConfig] : [];
-    const exported = await this.runDocker(session, [...options, 'image', 'save', image], 600, {
-      signal: session.context.signal,
-      log: true,
-      gzipOutput: { path: archive, maxBytes: maxArchiveBytes },
-    });
-    if (exported.exitCode !== 0)
-      throw new BuildCommandError(exported.exitCode, 'Docker镜像导出失败');
-    await verifyBeforePublish?.(archive);
-    const archiveKey = `${session.taskId}.tar.gz`;
-    const { checksum, sizeBytes } = await this.retainManagerArchive(archive, archiveKey, session);
-    return { archiveKey, checksum, sizeBytes };
-  }
-
   private async retainManagerArchive(archive: string, key: string, session: BuildSession) {
     const details = await lstat(archive);
     if (!details.isFile() || !details.size || details.size > maxArchiveBytes)
@@ -1703,14 +1645,29 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
     failureMessage = '管理端容器步骤失败。请检查镜像和步骤日志',
     scriptOutput?: ProcessOptions['onData'],
   ) {
-    const env=envFile ? (await readFile(envFile,'utf8')).split('\n').filter(Boolean) : [];
-    const result=await this.runner.container({
-      taskId:session.taskId,workspace,script,secretDirectory:secretDir,env,
-      image:image ?? session.snapshot.definition.buildImage,isolatedSocket:session.webhookDocker?.socket
-    },{
-      signal:session.context.signal,timeout,secrets:session.secrets,onData:scriptOutput??(text=>session.context.log(text))
-    });
-    if(!scriptOutput && result.exitCode!==0)throw new BuildCommandError(result.exitCode,failureMessage+'（退出码 '+result.exitCode+'）');
+    const env = envFile ? (await readFile(envFile, 'utf8')).split('\n').filter(Boolean) : [];
+    const result = await this.runner.container(
+      {
+        taskId: session.taskId,
+        workspace,
+        script,
+        secretDirectory: secretDir,
+        env,
+        image: image ?? session.snapshot.definition.buildImage,
+        isolatedSocket: session.webhookDocker?.socket,
+      },
+      {
+        signal: session.context.signal,
+        timeout,
+        secrets: session.secrets,
+        onData: scriptOutput ?? ((text) => session.context.log(text)),
+      },
+    );
+    if (!scriptOutput && result.exitCode !== 0)
+      throw new BuildCommandError(
+        result.exitCode,
+        failureMessage + '（退出码 ' + result.exitCode + '）',
+      );
     return result;
   }
   private runDocker(
@@ -1722,7 +1679,6 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
       log?: boolean;
       onData?: ProcessOptions['onData'];
       stdin?: string;
-      gzipOutput?: ProcessOptions['gzipOutput'];
     } = {},
   ) {
     const isolated = session.webhookDocker;
@@ -1735,7 +1691,6 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
       isolatedDocker: Boolean(isolated),
       secrets: session.secrets,
       stdin: options.stdin,
-      gzipOutput: options.gzipOutput,
       onData: options.onData ?? (options.log ? (text) => session.context.log(text) : undefined),
     });
   }

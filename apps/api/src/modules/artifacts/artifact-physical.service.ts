@@ -1,14 +1,19 @@
-import {createGzip} from 'node:zlib';
-import {pipeline} from 'node:stream/promises';
-import {Transform} from 'node:stream';
-import { DockerEngine, withLocalEngine, managerEngineSocket } from '../../infrastructure/docker/engine';
+import {
+  DockerEngine,
+  withLocalEngine,
+  managerEngineSocket,
+} from '../../infrastructure/docker/engine';
 import {
   inspectImage,
+  inspectedPlatform,
+  supportsPlatform,
+  enginePlatform,
   tagImage,
   imageUsers,
   removeImage,
   imageProgress,
   loadImage,
+  saveImageArchive,
 } from '../../infrastructure/docker/images';
 import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import { createHash, createHmac } from 'node:crypto';
@@ -132,7 +137,7 @@ interface CollectPathInput {
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const sha256 = /^[a-f0-9]{64}$/;
 const imageDigest = /^sha256:[a-f0-9]{64}$/;
-const imagePlatform = /^[a-z0-9]+\/[a-z0-9]+$/;
+const imagePlatform = /^[a-z0-9_]+\/[a-z0-9_]+(?:\/[a-z0-9_.-]+)?$/;
 const engineIdentity = /^[A-Za-z0-9:_-]{1,180}$/;
 const imageReference = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,511}$/;
 const repositoryPath =
@@ -814,9 +819,9 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
   ) {
     if (target) return this.ssh.withDocker(target, { timeout: 60, signal }, run);
     const isolated = builderId === 'manager-webhook';
-    const isolatedSocket=isolated ? process.env.WEBHOOK_BUILD_DOCKER_SOCKET : undefined;
-    if(isolated && !isolatedSocket)throw Error('自动执行专用 Docker Socket 未配置');
-    const address=managerEngineSocket(isolatedSocket);
+    const isolatedSocket = isolated ? process.env.WEBHOOK_BUILD_DOCKER_SOCKET : undefined;
+    if (isolated && !isolatedSocket) throw Error('自动执行专用 Docker Socket 未配置');
+    const address = managerEngineSocket(isolatedSocket);
     const timeout = AbortSignal.timeout(60000);
     return withLocalEngine(address, signal ? AbortSignal.any([signal, timeout]) : timeout, run);
   }
@@ -840,7 +845,7 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
     );
     if (!inspected) return undefined;
     const imageId = inspected.Id,
-      platform = inspected.Os + '/' + inspected.Architecture;
+      platform = inspectedPlatform(inspected);
     if (!imageId || !platform || !imageDigest.test(imageId) || !imagePlatform.test(platform))
       throw new Error('Docker 未返回完整镜像标识和平台信息');
     return { imageId, platform };
@@ -993,10 +998,8 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
     const engineId = await this.dockerId(target, undefined, signal);
     if (sameServer && engineId !== physical.engineId)
       throw new ConflictException('Docker 引擎与登记时不同');
-    const version = await this.engine(target, undefined, signal, (e) =>
-      e.json<{ Os: string; Arch: string }>('/version'),
-    );
-    if (version.Os + '/' + version.Arch !== physical.platform)
+    const platform = await this.engine(target, undefined, signal, enginePlatform);
+    if (!supportsPlatform(platform, physical.platform))
       throw new ConflictException('目标端 Docker 引擎平台与产物镜像不一致');
     const current = await this.image(reference, target, undefined, signal);
     if (current) {
@@ -1027,10 +1030,11 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
           receipt,
           signal,
         );
-        await this.ssh.withDocker(target,{timeout:300,signal},async engine=>{
-          if((await engine.json<{ID:string}>('/info')).ID!==engineId)throw new ConflictException('Docker 引擎已变化');
-          await this.loadVerifiedArchive(target,archive,receipt,engine,signal,true);
-          await this.ensureImageTag(engine,physical,reference);
+        await this.ssh.withDocker(target, { timeout: 300, signal }, async (engine) => {
+          if ((await engine.json<{ ID: string }>('/info')).ID !== engineId)
+            throw new ConflictException('Docker 引擎已变化');
+          await this.loadVerifiedArchive(target, archive, receipt, engine, signal, true);
+          await this.ensureImageTag(engine, physical, reference);
         });
         return mode;
       });
@@ -1092,10 +1096,7 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
           auth,
         );
         const image = await inspectImage(engine, published.reference);
-        if (
-          image?.Id !== physical.imageId ||
-          image.Os + '/' + image.Architecture !== physical.platform
-        )
+        if (image?.Id !== physical.imageId || inspectedPlatform(image) !== physical.platform)
           return false;
         await this.ensureImageTag(engine, physical, physical.imageReference);
         return true;
@@ -1112,7 +1113,7 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
     reference: string,
   ) {
     const src = await inspectImage(engine, physical.imageId);
-    if (src?.Id !== physical.imageId || src.Os + '/' + src.Architecture !== physical.platform)
+    if (src?.Id !== physical.imageId || inspectedPlatform(src) !== physical.platform)
       throw Error('镜像身份或平台已变化');
     const dest = await inspectImage(engine, reference);
     if (dest && dest.Id !== src.Id) throw Error('目标标签已指向其他镜像');
@@ -1135,44 +1136,36 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
     ).toString('base64url');
   }
 
-  async writeRegistryConfig(
+  async loadVerifiedArchive(
     target: SshTarget,
-    stage: string,
-    registry: Awaited<ReturnType<RegistriesService['get']>>,
-    signal?: AbortSignal,
+    path: string,
+    receipt: ArchiveReceipt,
+    engine: DockerEngine,
+    signal: AbortSignal,
+    untagged = false,
   ) {
-    if (!registry.credentialId) return;
-    const { username, password } = await this.credentials.decrypt(registry.credentialId);
-    if (
-      !username ||
-      !password ||
-      username.includes(':') ||
-      username.length + password.length > 4096
-    )
-      throw new ConflictException('镜像仓库凭据缺少有效的用户名和密码');
-    const auth = Buffer.from(`${username}:${password}`).toString('base64');
-    const host = registry.registryUrl;
-    const authKey = ['docker.io', 'index.docker.io', 'registry-1.docker.io'].includes(host)
-      ? 'https://index.docker.io/v1/'
-      : host;
-    await this.ssh.uploadContent(
+    const result = await this.server(
       target,
-      JSON.stringify({ auths: { [authKey]: { auth } } }),
-      stage + '/config.json',
-      { timeout: 30, mode: 0o600, signal },
+      [
+        'archive=' + q(path),
+        '[[ -f "$archive" && ! -L "$archive" ]]',
+        '[[ "$(stat -c %s -- "$archive")" == ' + q(String(receipt.sizeBytes)) + ' ]]',
+        'actual=$(sha256sum -- "$archive"); actual=${actual%% *}',
+        '[[ "$actual" == ' + q(receipt.checksum) + ' ]]',
+        ...(untagged
+          ? [
+              `manifest=$(tar -xOzf "$archive" manifest.json)`,
+              `if grep -Eq '"RepoTags"[[:space:]]*:[[:space:]]*\\[[[:space:]]*"' <<<"$manifest"; then exit 1; fi`,
+            ]
+          : []),
+      ].join('\n'),
+      signal,
+      300,
     );
-  }
-
-  async loadVerifiedArchive(target:SshTarget,path:string,receipt:ArchiveReceipt,engine:DockerEngine,signal:AbortSignal,untagged=false){
-    const result=await this.server(target,[
-      'archive='+q(path),'[[ -f "$archive" && ! -L "$archive" ]]',
-      '[[ "$(stat -c %s -- "$archive")" == '+q(String(receipt.sizeBytes))+' ]]',
-      'actual=$(sha256sum -- "$archive"); actual=${actual%% *}',
-      '[[ "$actual" == '+q(receipt.checksum)+' ]]',
-      ...(untagged ? [`manifest=$(tar -xOzf "$archive" manifest.json)`,`if grep -Eq '"RepoTags"[[:space:]]*:[[:space:]]*\\[[[:space:]]*"' <<<"$manifest"; then exit 1; fi`] : []),
-    ].join('\n'),signal,300);
-    if(result.exitCode!==0)throw new ConflictException('镜像归档校验失败');
-    await this.ssh.readFileStream(target,path,{timeout:300,signal},stream=>loadImage(engine,stream));
+    if (result.exitCode !== 0) throw new ConflictException('镜像归档校验失败');
+    await this.ssh.readFileStream(target, path, { timeout: 300, signal }, (stream) =>
+      loadImage(engine, stream),
+    );
   }
 
   async withDockerImageArchive<T>(
@@ -1203,24 +1196,27 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
     archive: string,
     signal: AbortSignal,
   ): Promise<ArchiveReceipt> {
-    const hash=createHash('sha256');
-    let sizeBytes=0;
-    await this.ssh.withDocker(source,{timeout:300,signal},async engine=>{
-      const info=await engine.json<{ID:string}>('/info');
-      const current=await inspectImage(engine,physical.imageReference);
-      if(info.ID!==physical.engineId || current?.Id!==physical.imageId || current.Os+'/'+current.Architecture!==physical.platform)throw new ConflictException('来源镜像身份已变化');
-      await this.ssh.writeFileStream(source,archive,{timeout:300,signal},async output=>{
-        const counter=new Transform({transform(chunk:Buffer,_encoding,cb){
-          sizeBytes+=chunk.length;
-          if(sizeBytes>maxImageArchiveBytes){cb(Error('镜像归档超过 1 GiB'));return;}
-          hash.update(chunk);cb(null,chunk);
-        }});
-        const tar=await engine.stream('/images/'+encodeURIComponent(physical.imageId)+'/get');
-        await pipeline(tar,createGzip({level:1}),counter,output,{signal});
+    return this.ssh.withDocker(source, { timeout: 300, signal }, async (engine) => {
+      const info = await engine.json<{ ID: string }>('/info');
+      const current = await inspectImage(engine, physical.imageReference);
+      if (
+        info.ID !== physical.engineId ||
+        current?.Id !== physical.imageId ||
+        inspectedPlatform(current) !== physical.platform
+      )
+        throw new ConflictException('来源镜像身份已变化');
+      let saved: ArchiveReceipt | undefined;
+      await this.ssh.writeFileStream(source, archive, { timeout: 300, signal }, async (output) => {
+        saved = await saveImageArchive(
+          engine,
+          physical.imageId,
+          () => output,
+          maxImageArchiveBytes,
+        );
       });
+      if (!saved) throw Error('镜像归档未生成');
+      return saved;
     });
-    if(sizeBytes===0)throw Error('导出的镜像归档为空');
-    return {checksum:hash.digest('hex'),sizeBytes};
   }
 
   async withImageStage<T>(

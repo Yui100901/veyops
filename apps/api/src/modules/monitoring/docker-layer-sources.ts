@@ -8,13 +8,11 @@ export async function dockerLayerSources(engine: DockerEngine) {
     await engine.json<Array<{ Id: string; Size: number; RepoTags?: string[] }>>(
       '/images/json?all=1',
     );
-  const records = images
-    .slice(0, 65)
-    .map(({ Id, Size, RepoTags }) => ({
-      Id,
-      Size,
-      RepoTags: RepoTags?.slice(0, 12).map((t) => t.slice(0, 256)),
-    }));
+  const records = images.slice(0, 65).map(({ Id, Size, RepoTags }) => ({
+    Id,
+    Size,
+    RepoTags: RepoTags?.slice(0, 12).map((t) => t.slice(0, 256)),
+  }));
   const details: Record<string, unknown> = {};
   let bytes = 0;
   if (Driver === 'overlay2') {

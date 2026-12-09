@@ -1,4 +1,4 @@
-import {engineRuntimeEvidence} from './engine-runtime-evidence';
+import { engineRuntimeEvidence } from './engine-runtime-evidence';
 import { isUUID } from 'class-validator';
 import type { SshService, SshTarget } from '../../infrastructure/ssh/ssh.service';
 import type { PipelineSnapshot } from '../pipelines/pipeline.types';
@@ -6,11 +6,7 @@ import { shellQuote as q, shellWorkspacePath } from '../pipelines/pipeline.valid
 import type { ComposeReleaseEvidence } from '../service-configs/compose-template-reference';
 import type { StandaloneEvidence } from './standalone-version-evidence';
 import { graphComposeProject, normalizeReleasePath } from './deployment-scope';
-import {
-  dockerImageId,
-  replicaLimit,
-  type ComposeRuntime,
-} from './compose-version-evidence';
+import { dockerImageId, replicaLimit, type ComposeRuntime } from './compose-version-evidence';
 
 export interface ReleaseVersionInput {
   projectId: string;
@@ -228,7 +224,7 @@ function compareRuntime(e: ImageEvidence, current: ComposeRuntime): ReleaseVersi
 }
 
 export async function observeReleaseVersion(
-  ssh: Pick<SshService, 'execute'> & Partial<Pick<SshService,'withDocker'>>,
+  ssh: Pick<SshService, 'execute'> & Partial<Pick<SshService, 'withDocker'>>,
   target: SshTarget,
   input: ReleaseVersionInput,
   signal?: AbortSignal,
@@ -247,15 +243,21 @@ export async function observeReleaseVersion(
   )
     return unknown('单容器的发布宿主身份与登记证据不一致');
   try {
-    if(e.kind!=='FILE'){
-      if(!ssh.withDocker)return unknown('Docker API 不可用');
-      return await ssh.withDocker(target,{timeout:20,signal},async engine=>{
-        if((await engine.json<{ID:string}>('/info')).ID!==e.engine)return unknown('Docker 引擎与发布时不同或不可访问');
-        const runtime=await engineRuntimeEvidence(engine,e.project,e.kind==='CONTAINER',e.pins.map(p=>p.imageId));
-        return compareRuntime(e,runtime);
+    if (e.kind !== 'FILE') {
+      if (!ssh.withDocker) return unknown('Docker API 不可用');
+      return await ssh.withDocker(target, { timeout: 20, signal }, async (engine) => {
+        if ((await engine.json<{ ID: string }>('/info')).ID !== e.engine)
+          return unknown('Docker 引擎与发布时不同或不可访问');
+        const runtime = await engineRuntimeEvidence(
+          engine,
+          e.project,
+          e.kind === 'CONTAINER',
+          e.pins.map((p) => p.imageId),
+        );
+        return compareRuntime(e, runtime);
       });
     }
-    const command=fileCommand(e);
+    const command = fileCommand(e);
     let bytes = 0;
     const answer = await ssh.execute(target, command, {
       timeout: 20,
@@ -266,17 +268,18 @@ export async function observeReleaseVersion(
         if (bytes > 128 * 1024) throw new Error('观测结果超出限制');
       },
     });
-    if(answer.signal||answer.exitCode!==0)return unknown('缺少可验证的归属标记、当前链接或版本目录');
-    const output=answer.stdout??'';
-      const actual = /^VEYOPS_VERSION_FILE=([a-f0-9-]{36})$/i.exec(output.trim())?.[1];
-      if (!actual || !isUUID(actual)) return unknown('无法确认当前版本目录');
-      const matched = actual === e.version;
-      return {
-        status: matched ? 'MATCH' : 'DRIFT',
-        expected: expectedId(e),
-        actual: 'releases/' + actual,
-        reason: matched ? '当前链接指向此目标已激活的版本目录' : '当前链接指向其他版本目录',
-      };
+    if (answer.signal || answer.exitCode !== 0)
+      return unknown('缺少可验证的归属标记、当前链接或版本目录');
+    const output = answer.stdout ?? '';
+    const actual = /^VEYOPS_VERSION_FILE=([a-f0-9-]{36})$/i.exec(output.trim())?.[1];
+    if (!actual || !isUUID(actual)) return unknown('无法确认当前版本目录');
+    const matched = actual === e.version;
+    return {
+      status: matched ? 'MATCH' : 'DRIFT',
+      expected: expectedId(e),
+      actual: 'releases/' + actual,
+      reason: matched ? '当前链接指向此目标已激活的版本目录' : '当前链接指向其他版本目录',
+    };
   } catch {
     return unknown('无法连接服务器或未在限定时间内完成核对');
   }

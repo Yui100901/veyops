@@ -1,3 +1,4 @@
+import { supportsPlatform } from '../../infrastructure/docker/images';
 import { shellQuote as q } from '../pipelines/pipeline.validation';
 import { validateExportDirectory } from './image-operation.dto';
 import type { ImageImportPreview } from './offline-image-archive';
@@ -14,9 +15,7 @@ export function importPlatformIssue(image: ImageImportPreview['images'][number],
   const label = image.tags[0] ?? image.imageId;
   if (image.os !== os || image.architecture !== architecture)
     return `${label} 的平台为 ${image.platform}，目标平台为 ${target}。`;
-  if (!image.variant || image.variant === variant) return;
-  if (architecture === 'arm64' && ['v8', 'v8.0'].includes(image.variant)) return;
-  if (architecture === 'amd64' && image.variant === 'v1') return;
+  if (supportsPlatform(target, image.platform)) return;
   if (!variant)
     return `${label} 需要 ${image.platform}，目标仅能确认 ${target}，无法核对架构变体。`;
   return `${label} 需要 ${image.platform}，目标报告的架构变体为 ${target}。`;

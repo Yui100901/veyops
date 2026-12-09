@@ -1,5 +1,5 @@
 import { DockerSessionLimits } from '../docker/session-limits';
-import type { Readable,Writable } from 'node:stream';
+import type { Readable, Writable } from 'node:stream';
 import { Injectable } from '@nestjs/common';
 import { Agent } from 'node:http';
 import type { Socket } from 'node:net';
@@ -79,7 +79,7 @@ export function fingerprintMatches(rawKey: Buffer, expected: string): boolean {
 
 @Injectable()
 export class SshService {
-  private readonly dockerSessions=new DockerSessionLimits();
+  private readonly dockerSessions = new DockerSessionLimits();
   constructor(private readonly credentials: CredentialsService) {}
 
   async withDocker<T>(
@@ -89,10 +89,17 @@ export class SshService {
   ): Promise<T> {
     const deadline = AbortSignal.timeout(options.timeout * 1000);
     const signal = options.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
-    return this.dockerSessions.run(target.id,signal,()=>this.openDocker(target,options,signal,run));
+    return this.dockerSessions.run(target.id, signal, () =>
+      this.openDocker(target, options, signal, run),
+    );
   }
 
-  private async openDocker<T>(target:SshTarget, options:SshOptions, signal:AbortSignal, run:(engine:DockerEngine)=>Promise<T>):Promise<T> {
+  private async openDocker<T>(
+    target: SshTarget,
+    options: SshOptions,
+    signal: AbortSignal,
+    run: (engine: DockerEngine) => Promise<T>,
+  ): Promise<T> {
     if (!target.credentialId || !target.hostKeyFingerprint)
       throw new SshExecutionError('Docker 连接需要 SSH 凭据和已确认的主机指纹');
     signal.throwIfAborted();
@@ -413,16 +420,34 @@ export class SshService {
     });
   }
 
-  async writeFileStream(target:SshTarget,path:string,options:SshOptions,write:(stream:Writable)=>Promise<void>){
-    await this.transfer(target,options,async sftp=>{
-      const stream=sftp.createWriteStream(path,{flags:'wx',mode:0o600});
-      try{await write(stream);}finally{stream.destroy();}
+  async writeFileStream(
+    target: SshTarget,
+    path: string,
+    options: SshOptions,
+    write: (stream: Writable) => Promise<void>,
+  ) {
+    await this.transfer(target, options, async (sftp) => {
+      const stream = sftp.createWriteStream(path, { flags: 'wx', mode: 0o600 });
+      try {
+        await write(stream);
+      } finally {
+        stream.destroy();
+      }
     });
   }
-  async readFileStream(target:SshTarget,path:string,options:SshOptions,read:(stream:Readable)=>Promise<void>){
-    await this.transfer(target,options,async sftp=>{
-      const stream=sftp.createReadStream(path);
-      try{await read(stream);}finally{stream.destroy();}
+  async readFileStream(
+    target: SshTarget,
+    path: string,
+    options: SshOptions,
+    read: (stream: Readable) => Promise<void>,
+  ) {
+    await this.transfer(target, options, async (sftp) => {
+      const stream = sftp.createReadStream(path);
+      try {
+        await read(stream);
+      } finally {
+        stream.destroy();
+      }
     });
   }
 

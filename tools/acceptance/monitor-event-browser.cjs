@@ -10,8 +10,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core')
 async function verifyLostRestart({ page, db, request, serverId, instanceId, commands }) {
   const base = '/servers/' + serverId + '/runtime-services/actions';
   const path = '**/api/v1' + base;
-  const restarts = () =>
-    commands.filter((entry) => entry.command.endsWith('/restart'));
+  const restarts = () => commands.filter((entry) => entry.command.endsWith('/restart'));
   const restart = page.locator('.runtime-list').getByRole('button', { name: '重启', exact: true });
   const dialog = page.getByRole('dialog', { name: '重启服务' });
   const requests = [];
@@ -137,24 +136,35 @@ async function run() {
     original = 'c'.repeat(64);
   const commands = [];
   const ssh = {
-    async withDocker(target,opts,run){
-      const {Readable}=require('node:stream');
-      const {EngineError}=require('../../apps/api/dist/infrastructure/docker/engine');
-      const id=target.id===hostA?containerA:containerB;
+    async withDocker(target, opts, run) {
+      const { Readable } = require('node:stream');
+      const { EngineError } = require('../../apps/api/dist/infrastructure/docker/engine');
+      const id = target.id === hostA ? containerA : containerB;
       return run({
-        json:async path=>{
-          commands.push({host:target.id,command:path});
-          if(path==='/containers/json?all=1')return [{Id:id,Names:['/orders'],Image:'fixture:v1',State:'running',Status:'Up 2 hours'}];
-          if(path!=='/containers/'+id+'/json')throw new EngineError(404);
-          return {Id:id,Name:'/orders',Config:{Tty:true}};
+        json: async (path) => {
+          commands.push({ host: target.id, command: path });
+          if (path === '/containers/json?all=1')
+            return [
+              {
+                Id: id,
+                Names: ['/orders'],
+                Image: 'fixture:v1',
+                State: 'running',
+                Status: 'Up 2 hours',
+              },
+            ];
+          if (path !== '/containers/' + id + '/json') throw new EngineError(404);
+          return { Id: id, Name: '/orders', Config: { Tty: true } };
         },
-        stream:async path=>{
-          commands.push({host:target.id,command:path});
-          if(path.startsWith('/containers/'+containerB+'/logs?'))return Readable.from([Buffer.from('orders on Host B is ready\n')]);
-          assert.equal(path,'/containers/'+containerB+'/restart');
-          if(commands.filter(x=>x.command.endsWith('/restart')).length===1)throw Error('SSH disconnected after dispatch');
+        stream: async (path) => {
+          commands.push({ host: target.id, command: path });
+          if (path.startsWith('/containers/' + containerB + '/logs?'))
+            return Readable.from([Buffer.from('orders on Host B is ready\n')]);
+          assert.equal(path, '/containers/' + containerB + '/restart');
+          if (commands.filter((x) => x.command.endsWith('/restart')).length === 1)
+            throw Error('SSH disconnected after dispatch');
           return Readable.from([]);
-        }
+        },
       });
     },
     async execute(target, command, options) {

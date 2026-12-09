@@ -1,3 +1,4 @@
+import { DockerEngine, managerEngineSocket, withLocalEngine } from '../docker/engine';
 import { runBuildContainer, type BuildContainer } from '../docker/build-container';
 import { Global, Injectable, Module } from '@nestjs/common';
 import { spawn } from 'node:child_process';
@@ -30,6 +31,14 @@ export class ProcessExecutionError extends Error {
 /** Trusted host executables only. Repository scripts must run inside an isolated build container. */
 @Injectable()
 export class ProcessRunnerService {
+  withDocker<T>(
+    isolatedSocket: string | undefined,
+    signal: AbortSignal,
+    run: (engine: DockerEngine) => Promise<T>,
+  ) {
+    return withLocalEngine(managerEngineSocket(isolatedSocket), signal, run);
+  }
+
   async container(job: BuildContainer, options: Parameters<typeof runBuildContainer>[1]) {
     if (!Number.isFinite(options.timeout) || options.timeout < 1 || options.timeout > 7200)
       throw new ProcessExecutionError('无效构建超时时间');

@@ -124,6 +124,11 @@ function fixture(
     errorKind: (error: unknown) => (error instanceof SshExecutionError ? error.kind : 'FAILED'),
   } as unknown as BuildsService;
   const ssh = {
+    withDocker: async (
+      _target: unknown,
+      _options: unknown,
+      run: (engine: unknown) => Promise<unknown>,
+    ) => run({ json: async () => ({ ID: 'fixture-engine' }) }),
     execute: async (_: SshTarget, command: string, options: SshOptions) => {
       commands.push(command);
       let stdout = '';

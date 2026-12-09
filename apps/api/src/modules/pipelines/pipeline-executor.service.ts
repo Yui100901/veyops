@@ -1,3 +1,5 @@
+import { constants } from 'node:fs';
+import { inspectImage, loadImage } from '../../infrastructure/docker/images';
 import { engineRuntimeEvidence } from '../deployments/engine-runtime-evidence';
 import {
   ConflictException,
@@ -7,14 +9,15 @@ import {
   Optional,
 } from '@nestjs/common';
 import { captureComposeServices } from '../deployments/compose-version-evidence';
-import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { randomUUID, createHash } from 'node:crypto';
+import { mkdtemp, rm, open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import { redactText } from '../../infrastructure/ssh/secret-redactor';
 import { SshExecutionError, SshService, SshTarget } from '../../infrastructure/ssh/ssh.service';
 import {
   BuildCommandError,
+  remoteDockerCommand,
   BuildsService,
   BuildSession,
   type RunPipelineNode,
@@ -86,6 +89,8 @@ type PipelinePhase =
 type ReportPhase = <T>(phase: PipelinePhase, name: string, action: () => Promise<T>) => Promise<T>;
 
 type ComposeRelease = {
+  project: string;
+  services: string[];
   compose: string;
   docker: string;
   image: string;
@@ -1166,9 +1171,10 @@ export class PipelineExecutor {
       );
     }
     if (policy?.compose && compose) {
-      const command = composeHealthCheck(compose.compose, compose.docker);
       checks.push(() =>
-        this.builds.remote(target, command, session, timeout, 'Compose 健康检查未通过'),
+        this.ssh.withDocker(target, { signal: session.context.signal, timeout }, (engine) =>
+          composeHealthCheck(engine, compose.project, compose.services, compose.dockerEngineId),
+        ),
       );
     }
     await waitForReleaseHealth(checks, policy, session.context.signal, (message) =>
@@ -1408,15 +1414,28 @@ fi
     const verified = /^VEYOPS_COMPOSE_IMAGE_ID=(sha256:[a-f0-9]{64})\s*$/m.exec(output)?.[1];
     if (!verified) throw new Error('Compose 激活未返回已验证的镜像 ID');
     const pins = images ?? [{ imageReference: image, imageId: verified }];
-    const runtime = composeProject ? await this.ssh.withDocker(target, { timeout: 8, signal: session.context.signal }, async engine => {
-      if(dockerEngineId && (await engine.json<{ID:string}>('/info')).ID !== dockerEngineId) return;
-      return engineRuntimeEvidence(engine, composeProject, false, pins.map(pin=>pin.imageId));
-    }).catch(()=>undefined) : undefined;
+    const runtime = composeProject
+      ? await this.ssh
+          .withDocker(target, { timeout: 8, signal: session.context.signal }, async (engine) => {
+            if (
+              dockerEngineId &&
+              (await engine.json<{ ID: string }>('/info')).ID !== dockerEngineId
+            )
+              return;
+            return engineRuntimeEvidence(
+              engine,
+              composeProject,
+              false,
+              pins.map((pin) => pin.imageId),
+            );
+          })
+          .catch(() => undefined)
+      : undefined;
     return {
       template,
       imageReference: image,
       imageId: verified,
-      runtimeImages: captureComposeServices(runtime,pins),
+      runtimeImages: captureComposeServices(runtime, pins),
       images,
       composeProject,
       dockerEngineId,
@@ -1430,21 +1449,21 @@ fi
     const image = `${repository}:${tag}`;
     await this.builds.remote(
       target,
-      `set -eu; ${enterRepositoryDirectory(work, d.repoPath)}; ${resolveRepositoryFile(d.dockerfilePath)}; DOCKER_BUILDKIT=1 docker --config ${q(config)} build -f "$veyops_file" -t ${q(image)} .`,
+      `set -eu; ${enterRepositoryDirectory(work, d.repoPath)}; ${resolveRepositoryFile(d.dockerfilePath)}; DOCKER_BUILDKIT=1 ${remoteDockerCommand(target)} --config ${q(config)} build -f "$veyops_file" -t ${q(image)} .`,
       session,
       1200,
       'Docker 镜像构建失败。请检查 Dockerfile、基础镜像及依赖源的网络和权限',
     );
     const output = await this.builds.remoteCapture(
       target,
-      `docker --config ${q(config)} push ${q(image)}`,
+      `${remoteDockerCommand(target)} --config ${q(config)} push ${q(image)}`,
       session,
       1200,
       '镜像推送失败。请检查 Registry 的网络、认证和仓库写入权限',
     );
     const digest = pushedImageDigest(output, tag);
     const archive = session.snapshot.releasePolicy?.archivePushedImage
-      ? await this.builds.archivePushedTargetImage(target, work, session, config, image)
+      ? await this.builds.archivePushedTargetImage(target, session, image)
       : undefined;
     return { reference: `${repository}@${digest}`, digest, tag, archive };
   }
@@ -1524,7 +1543,7 @@ fi
       throw new ConflictException('Compose 项目名与已确认发布位置不一致');
     const project =
       composeProject ?? `veyops-${s.serviceId.slice(0, 8)}-${s.environmentId.slice(0, 8)}`;
-    const docker = `docker --config ${q(config)}`;
+    const docker = `${remoteDockerCommand(target)} --config ${q(config)}`;
     let dockerEngineId: string | undefined;
     if (s.graphDeployment) {
       dockerEngineId = (
@@ -1577,7 +1596,14 @@ fi
           throw new ConflictException('Compose 须使用已确认镜像组中的全部镜像');
       } else if (!images.includes(reference))
         throw new Error('Compose必须通过 ${VEYOPS_IMAGE} 使用本次固定镜像');
-      return { compose, images };
+      const services = s.releasePolicy?.healthCheck.compose
+        ? (await this.builds.remoteCapture(target, compose + ' config --services', session, 30))
+            .trim()
+            .split(/\s+/)
+        : [];
+      if (services.some((service) => !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(service)))
+        throw Error('无法读取 Compose 服务名称');
+      return { compose, images, services };
     };
 
     if (artifact?.pins) {
@@ -1599,9 +1625,11 @@ fi
         30,
         'Compose 镜像组的引用已变化，请重新预览',
       );
-      const { compose } = await configure(image);
+      const { compose, services } = await configure(image);
       return {
         compose,
+        project,
+        services,
         docker,
         image,
         imageId: artifact.imageId,
@@ -1633,11 +1661,9 @@ fi
         '离线归档的镜像平台与目标 Docker 主机不匹配',
       );
       const archive = await readArchive();
-      const { compose, images } = await configure(reference);
+      const { compose, images, services } = await configure(reference);
       await this.loadArchivedImage(
         target,
-        work,
-        docker,
         { id: artifact.id, ...archive, imageReference: reference, imageId },
         session,
         platform,
@@ -1652,6 +1678,8 @@ fi
       session.context.log(`离线归档镜像已校验，使用 ${reference} (${imageId}) 激活\n`);
       return {
         compose,
+        project,
+        services,
         docker,
         image: reference,
         imageId,
@@ -1668,7 +1696,7 @@ fi
         return offline(error);
       }
     } else await this.builds.remote(target, `umask 077; mkdir -- ${q(config)}`, session, 30);
-    const { compose } = await configure(image);
+    const { compose, services } = await configure(image);
     if (
       artifact?.imageId &&
       artifact.physical?.location === 'DOCKER_ENGINE' &&
@@ -1685,8 +1713,7 @@ fi
         30,
         '登记镜像的引用已变化，请重新选择产物',
       );
-    } else if (artifact?.imageId)
-      await this.loadArchivedImage(target, work, docker, artifact, session);
+    } else if (artifact?.imageId) await this.loadArchivedImage(target, artifact, session);
     try {
       await this.builds.remote(
         target,
@@ -1700,6 +1727,8 @@ fi
     }
     return {
       compose,
+      project,
+      services,
       docker,
       image,
       imageId: artifact?.imageId,
@@ -1710,8 +1739,6 @@ fi
   }
   private async loadArchivedImage(
     target: SshTarget,
-    work: string,
-    docker: string,
     artifact: DeploymentArtifact,
     session: BuildSession,
     platform?: string,
@@ -1719,22 +1746,36 @@ fi
     const { localArchive, checksum, imageId, imageReference } = artifact;
     if (!localArchive || !checksum || !imageId || !imageReference)
       throw new Error('缺少已校验的 Docker 镜像归档');
-    const archive = work + '/image.tar.gz';
-    await this.ssh.upload(target, localArchive, archive, {
-      timeout: 300,
-      signal: session.context.signal,
-    });
-    const inspect = platform ? '{{.Id}} {{.Os}}/{{.Architecture}}' : '{{.Id}}';
-    await this.builds.remote(
-      target,
-      `set -eu
-printf '%s  %s\\n' ${q(checksum)} ${q(archive)} | sha256sum -c -
-${docker} image load --input ${q(archive)}
-test "$(${docker} image inspect --format ${q(inspect)} ${q(imageReference)})" = ${q(platform ? `${imageId} ${platform}` : imageId)}`,
-      session,
-      600,
-      '从归档加载镜像失败或镜像 ID 不一致',
-    );
+    const file = await open(localArchive, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || stat.size === 0 || stat.size > 1024 ** 3)
+        throw Error('镜像归档不是有效的普通文件');
+      const signal = session.context.signal;
+      const verified = createHash('sha256');
+      for await (const chunk of file.createReadStream({ autoClose: false, start: 0, signal }))
+        verified.update(chunk);
+      if (verified.digest('hex') !== checksum) throw Error('镜像归档未通过校验');
+      await this.ssh.withDocker(target, { timeout: 600, signal }, async (engine) => {
+        const prior = await inspectImage(engine, imageReference);
+        if (prior && prior.Id !== imageId)
+          throw new ConflictException('镜像归档目标标签已指向其他镜像');
+        const input = file.createReadStream({ start: 0, autoClose: false, signal: engine.signal });
+        try {
+          await loadImage(engine, input);
+        } finally {
+          input.destroy();
+        }
+        const actual = await inspectImage(engine, imageReference);
+        if (
+          actual?.Id !== imageId ||
+          (platform && actual.Os + '/' + actual.Architecture !== platform)
+        )
+          throw Error('从归档加载的镜像身份或平台不一致');
+      });
+    } finally {
+      await file.close();
+    }
   }
   private async transferGraphFileArtifact(
     artifact: DeploymentArtifact,

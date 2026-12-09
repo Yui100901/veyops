@@ -1,5 +1,5 @@
-import {gzipSync} from 'node:zlib';
-import { Writable,Readable } from 'node:stream';
+import { gzipSync } from 'node:zlib';
+import { Writable, Readable } from 'node:stream';
 import { EngineError } from '../infrastructure/docker/engine';
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
@@ -27,7 +27,7 @@ const reference = 'web:run-example';
 const mirrorReference = `${registry.registryUrl}/example/web@${digest}`;
 const expected = `${imageId} ${platform}`;
 const tar = Buffer.from('docker image archive fixture');
-const archive=gzipSync(tar,{level:1});
+const archive = gzipSync(tar, { level: 1 });
 const archiveHash = createHash('sha256').update(archive).digest('hex');
 
 function sshTarget(id: string): SshTarget {
@@ -108,8 +108,16 @@ function client(
           headers: Record<string, string>,
         ) => {
           const url = new URL('http://fixture' + path);
-          if(url.pathname.endsWith('/get')){assert.equal(decodeURIComponent(url.pathname),'/images/'+imageId+'/get');steps.push('save:'+server.id);return Readable.from([tar]);}
-          if(url.pathname==='/images/load'){steps.push('load:'+server.id);refs.set(server.id+imageId,imageId);return Readable.from([]);}
+          if (url.pathname.endsWith('/get')) {
+            assert.equal(decodeURIComponent(url.pathname), '/images/' + imageId + '/get');
+            steps.push('save:' + server.id);
+            return Readable.from([tar]);
+          }
+          if (url.pathname === '/images/load') {
+            steps.push('load:' + server.id);
+            refs.set(server.id + imageId, imageId);
+            return Readable.from([]);
+          }
           if (url.pathname.endsWith('/tag')) {
             refs.set(
               server.id + url.searchParams.get('repo') + ':' + url.searchParams.get('tag'),
@@ -137,12 +145,31 @@ function client(
         },
       });
     },
-    async writeFileStream(_:unknown,_path:string,_options:unknown,write:(dest:Writable)=>Promise<void>){
-      const chunks:Buffer[]=[];
-      await write(new Writable({write(chunk,_encoding,cb){chunks.push(Buffer.from(chunk));cb();}}));
-      assert.deepEqual(Buffer.concat(chunks),archive);
+    async writeFileStream(
+      _: unknown,
+      _path: string,
+      _options: unknown,
+      write: (dest: Writable) => Promise<void>,
+    ) {
+      const chunks: Buffer[] = [];
+      await write(
+        new Writable({
+          write(chunk, _encoding, cb) {
+            chunks.push(Buffer.from(chunk));
+            cb();
+          },
+        }),
+      );
+      assert.deepEqual(Buffer.concat(chunks), archive);
     },
-    async readFileStream(_:unknown,_path:string,_options:unknown,read:(src:Readable)=>Promise<void>){await read(Readable.from([archive]));},
+    async readFileStream(
+      _: unknown,
+      _path: string,
+      _options: unknown,
+      read: (src: Readable) => Promise<void>,
+    ) {
+      await read(Readable.from([archive]));
+    },
     async execute(server: SshTarget, command: string, opts: SshOptions) {
       const respond = (stdout = '', stderr = '', exitCode = 0) => {
         opts.onData?.(stdout, 'stdout');
@@ -185,7 +212,10 @@ function client(
         return respond();
       }
       if (command.includes('rm -f --')) return respond();
-      if(command.includes('sha256sum')){assert.ok(command.includes(archiveHash));return respond();}
+      if (command.includes('sha256sum')) {
+        assert.ok(command.includes(archiveHash));
+        return respond();
+      }
       assert(
         command.includes('目标') || command.includes('realpath'),
         'unexpected command: ' + command,

@@ -5,6 +5,8 @@ import {
   removeImage,
   imageProgress,
   enginePlatform,
+  supportsPlatform,
+  inspectedPlatform,
   tagImage,
 } from '../../infrastructure/docker/images';
 import {
@@ -334,7 +336,8 @@ export class ImageOperationsService implements OnModuleInit {
                 if (
                   current.Id !== image.imageId ||
                   current.Os !== image.os ||
-                  current.Architecture !== image.architecture
+                  current.Architecture !== image.architecture ||
+                  (image.variant && !supportsPlatform(inspectedPlatform(current), image.platform))
                 )
                   throw new ConflictException('目标镜像身份或平台冲突');
               }
@@ -424,8 +427,7 @@ export class ImageOperationsService implements OnModuleInit {
               log,
             );
           return withImageLock(this.ssh, target, signal, async (engine) => {
-            const version = await engine.json<{ Os: string; Arch: string }>('/version');
-            if (version.Os + '/' + version.Arch !== platform)
+            if (!supportsPlatform(await enginePlatform(engine), platform))
               throw new ConflictException('源与目标平台不一致');
             if (tagged) {
               const prior = await inspectImage(engine, tagged);

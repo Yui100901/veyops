@@ -26,15 +26,13 @@ export async function collectMounts(engine: DockerEngine) {
     if (!Array.isArray(entries)) notes.add('CONTAINER_INSPECT');
     if (entries && entries.length > remaining) notes.add('MOUNT_LIMIT');
     const mounts =
-      entries
-        ?.slice(0, remaining)
-        .map((m) => ({
-          type: m.Type,
-          name: m.Name ?? null,
-          source: m.Source || null,
-          target: m.Destination,
-          rw: m.RW ?? null,
-        })) ?? null;
+      entries?.slice(0, remaining).map((m) => ({
+        type: m.Type,
+        name: m.Name ?? null,
+        source: m.Source || null,
+        target: m.Destination,
+        rw: m.RW ?? null,
+      })) ?? null;
     remaining -= mounts?.length ?? 0;
     return {
       id: row.Id,

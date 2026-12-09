@@ -1,4 +1,7 @@
-import type { Readable } from 'node:stream';
+import { Transform, type Readable, type Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { createGzip } from 'node:zlib';
+import { createHash } from 'node:crypto';
 import { DockerEngine, EngineError, readBytes } from './engine';
 export interface ImageInspect {
   Id: string;
@@ -8,6 +11,22 @@ export interface ImageInspect {
   RepoTags?: string[] | null;
   RepoDigests?: string[] | null;
 }
+export function inspectedPlatform(image: ImageInspect) {
+  return [image.Os, image.Architecture, image.Variant].filter(Boolean).join('/');
+}
+
+export function supportsPlatform(host: string, wanted: string) {
+  const [os, arch, variant] = wanted.split('/');
+  const [hostOs, hostArch, hostVariant] = host.split('/');
+  if (os !== hostOs || arch !== hostArch) return false;
+  if (!variant || variant === hostVariant) return true;
+  if (arch === 'arm64')
+    return (
+      ['v8', 'v8.0'].includes(variant) && (!hostVariant || ['v8', 'v8.0'].includes(hostVariant))
+    );
+  return arch === 'amd64' && variant === 'v1' && !hostVariant;
+}
+
 export async function inspectImage(engine: DockerEngine, reference: string) {
   try {
     return await engine.json<ImageInspect>('/images/' + encodeURIComponent(reference) + '/json');
@@ -82,4 +101,28 @@ export async function enginePlatform(engine: DockerEngine) {
     if (variant) return Os + '/' + Arch + '/v' + variant;
   }
   return Os + '/' + Arch;
+}
+
+export async function saveImageArchive(
+  engine: DockerEngine,
+  reference: string,
+  output: () => Writable,
+  limit: number,
+) {
+  const data = await engine.stream('/images/' + encodeURIComponent(reference) + '/get');
+  const hash = createHash('sha256');
+  let sizeBytes = 0;
+  const meter = new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      sizeBytes += chunk.length;
+      if (sizeBytes > limit) {
+        done(Error('压缩镜像归档超过大小限制'));
+        return;
+      }
+      hash.update(chunk);
+      done(null, chunk);
+    },
+  });
+  await pipeline(data, createGzip({ level: 1 }), meter, output(), { signal: engine.signal });
+  return { checksum: hash.digest('hex'), sizeBytes };
 }

@@ -148,17 +148,15 @@ export class IncidentSnapshots {
         try {
           const items = await this.ssh.withDocker(target, { timeout: 5 }, listContainers);
           const running = items.filter((c) => c.State === 'running');
-          const mappings = running
-            .slice(0, 64)
-            .flatMap((c) =>
-              (c.Ports ?? []).map((p) => ({
-                id: c.Id,
-                name: c.Names[0]?.replace(/^\//, '').slice(0, 100),
-                spec: p.PrivatePort + '/' + p.Type,
-                address: p.IP ?? null,
-                port: p.PublicPort ?? null,
-              })),
-            );
+          const mappings = running.slice(0, 64).flatMap((c) =>
+            (c.Ports ?? []).map((p) => ({
+              id: c.Id,
+              name: c.Names[0]?.replace(/^\//, '').slice(0, 100),
+              spec: p.PrivatePort + '/' + p.Type,
+              address: p.IP ?? null,
+              port: p.PublicPort ?? null,
+            })),
+          );
           if (running.length > 64 || mappings.length > 256) coverage = ['DOCKER_LIMIT'];
           hostSample.docker = mappings.slice(0, 256);
           parseIncident(JSON.stringify(hostSample));
