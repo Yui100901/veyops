@@ -1355,6 +1355,7 @@ const aiFailureTables: TableDefinition[] = [
 ];
 
 import {incidentCollaboration} from './incident-collaboration';
+import {externalJobs} from './external-jobs';
 export const migrationProvider: MigrationProvider = {
   async getMigrations() {
     return {
@@ -2701,6 +2702,7 @@ export const migrationProvider: MigrationProvider = {
       '081_incident_snapshots': incidentSnapshotMigration,
       '077_mount_capacity': mountCapacityMigration,
       '084_incident_collaboration': incidentCollaboration,
+      '085_external_jobs': externalJobs,
       '078_service_postgres_protection': serviceProtectionMigration,
       '080_credential_usage_checks': credentialUsageMigration,
     };
