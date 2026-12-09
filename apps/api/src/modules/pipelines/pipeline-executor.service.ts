@@ -1,3 +1,4 @@
+import { enginePlatform, inspectImage } from '../../infrastructure/docker/images';
 import { constants } from 'node:fs';
 import { restorePinnedImage } from '../../infrastructure/docker/restore-image';
 import { engineRuntimeEvidence } from '../deployments/engine-runtime-evidence';
@@ -1538,9 +1539,11 @@ fi
     const docker = `${remoteDockerCommand(target)} --config ${q(config)}`;
     let dockerEngineId: string | undefined;
     if (s.graphDeployment) {
-      dockerEngineId = (
-        await this.builds.remoteCapture(target, `${docker} info --format '{{.ID}}'`, session, 30)
-      ).trim();
+      dockerEngineId = await this.ssh.withDocker(
+        target,
+        { timeout: 30, signal: session.context.signal },
+        async (engine) => (await engine.json<{ ID: string }>('/info')).ID,
+      );
       const physicalEngine =
         artifact?.physical?.location === 'DOCKER_ENGINE' && artifact.physical.serverId === target.id
           ? artifact.physical.engineId
@@ -1602,21 +1605,21 @@ fi
       const pins = Object.values(artifact.pins);
       if (pins.some(({ physical }) => physical?.engineId !== dockerEngineId))
         throw new ConflictException('Docker 引擎与 Compose 镜像组不一致');
-      await this.builds.remote(
+      await this.ssh.withDocker(
         target,
-        [
-          'set -eu',
-          'umask 077',
-          `mkdir -- ${q(config)}`,
-          ...pins.map(
-            ({ imageReference, imageId }) =>
-              `test "$(${docker} image inspect --format '{{.Id}}' -- ${q(imageReference!)})" = ${q(imageId!)}`,
-          ),
-        ].join('\n'),
-        session,
-        30,
-        'Compose 镜像组的引用已变化，请重新预览',
+        { timeout: 30, signal: session.context.signal },
+        async (engine) => {
+          for (const pin of pins) {
+            if (
+              !pin.imageReference ||
+              !pin.imageId ||
+              (await inspectImage(engine, pin.imageReference))?.Id !== pin.imageId
+            )
+              throw new ConflictException('Compose 镜像组的引用已变化，请重新预览');
+          }
+        },
       );
+      await this.builds.remote(target, `umask 077; mkdir -- ${q(config)}`, session, 30);
       const { compose, services } = await configure(image);
       return {
         compose,
@@ -1645,13 +1648,18 @@ fi
         throw error;
       const { reference, imageId, platform, readArchive } = artifact.offlineImage;
       session.context.log(`Registry 不可用，校验离线镜像归档 ${image} (${platform})\n`);
-      await this.builds.remote(
+      const targetPlatform = await this.ssh.withDocker(
         target,
-        `set -eu; umask 077; mkdir -p -- ${q(config)}; test "$(${docker} version --format '{{.Server.Os}}/{{.Server.Arch}}')" = ${q(platform)}`,
-        session,
-        30,
-        '离线归档的镜像平台与目标 Docker 主机不匹配',
+        { timeout: 30, signal: session.context.signal },
+        enginePlatform,
       );
+      if (
+        platform.split('/').length === 2
+          ? targetPlatform.split('/').slice(0, 2).join('/') !== platform
+          : targetPlatform !== platform
+      )
+        throw new ConflictException('离线归档的镜像平台与目标 Docker 主机不匹配');
+      await this.builds.remote(target, `umask 077; mkdir -p -- ${q(config)}`, session, 30);
       const archive = await readArchive();
       const { compose, images, services } = await configure(reference);
       await this.loadArchivedImage(
@@ -1660,12 +1668,14 @@ fi
         session,
         platform,
       );
-      await this.builds.remote(
+      await this.ssh.withDocker(
         target,
-        `${docker} image inspect -- ${[...new Set(images)].map(q).join(' ')} >/dev/null`,
-        session,
-        30,
-        '离线 Compose 还需要目标预先缓存其余镜像',
+        { timeout: 30, signal: session.context.signal },
+        async (engine) => {
+          for (const ref of new Set(images))
+            if (!(await inspectImage(engine, ref)))
+              throw new ConflictException('离线 Compose 缺少已缓存的镜像：' + ref);
+        },
       );
       session.context.log(`离线归档镜像已校验，使用 ${reference} (${imageId}) 激活\n`);
       return {
@@ -1698,13 +1708,13 @@ fi
       const verified = await this.physical?.verify(physical, target, session.context.signal);
       if (verified?.status !== 'AVAILABLE')
         throw new ConflictException(verified?.reason ?? '目标端登记镜像无法验证');
-      await this.builds.remote(
+      const current = await this.ssh.withDocker(
         target,
-        `test "$(${docker} image inspect --format '{{.Id}}' -- ${q(image)})" = ${q(artifact.imageId)}`,
-        session,
-        30,
-        '登记镜像的引用已变化，请重新选择产物',
+        { timeout: 30, signal: session.context.signal },
+        (engine) => inspectImage(engine, image),
       );
+      if (current?.Id !== artifact.imageId)
+        throw new ConflictException('登记镜像的引用已变化，请重新选择产物');
     } else if (artifact?.imageId) await this.loadArchivedImage(target, artifact, session);
     try {
       await this.builds.remote(

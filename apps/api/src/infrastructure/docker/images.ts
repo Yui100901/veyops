@@ -1,4 +1,4 @@
-import { Transform, type Readable, type Writable } from 'node:stream';
+import { Transform, Readable, type Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createGzip } from 'node:zlib';
 import { createHash } from 'node:crypto';
@@ -91,6 +91,40 @@ export function registryAuthHeader(
   if (!username || !password || username.includes(':') || username.length + password.length > 4096)
     throw Error('镜像仓库凭据无效');
   return Buffer.from(JSON.stringify({ username, password, serveraddress })).toString('base64url');
+}
+
+export async function registryClientConfig(
+  engine: DockerEngine,
+  address: string,
+  secret: { username: string; password: string },
+) {
+  registryAuthHeader(address, secret);
+  const response = await engine.stream(
+    '/auth',
+    'POST',
+    Readable.from([
+      Buffer.from(
+        JSON.stringify({
+          username: secret.username,
+          password: secret.password,
+          serveraddress: address,
+        }),
+      ),
+    ]),
+    { 'Content-Type': 'application/json' },
+  );
+  const { Status, IdentityToken } = JSON.parse(
+    (await readBytes(response, 1024 * 1024)).toString('utf8'),
+  );
+  if (!Status || (IdentityToken && typeof IdentityToken !== 'string'))
+    throw Error('Registry 凭据未通过验证');
+  const key = ['docker.io', 'index.docker.io', 'registry-1.docker.io'].includes(address)
+    ? 'https://index.docker.io/v1/'
+    : address;
+  const entry = IdentityToken
+    ? { identitytoken: IdentityToken }
+    : { auth: Buffer.from(secret.username + ':' + secret.password).toString('base64') };
+  return JSON.stringify({ auths: { [key]: entry } });
 }
 
 export async function loadImage(engine: DockerEngine, body: Readable) {

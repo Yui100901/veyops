@@ -463,3 +463,31 @@ test(
     }
   },
 );
+
+test('registry login scopes the client configuration to the authenticated registry and supports identity tokens', async () => {
+  const { registryClientConfig } = await import('../infrastructure/docker/images.js');
+  const { DockerEngine } = await import('../infrastructure/docker/engine.js');
+  const engine = new DockerEngine({}, AbortSignal.timeout(1000));
+  const credentials = { username: 'user', password: 'private-test-value' };
+  let token = '';
+  let address = 'registry.internal:5000';
+  engine.stream = async (path, method, body) => {
+    assert.equal(path, '/auth');
+    assert.equal(method, 'POST');
+    assert.deepEqual(JSON.parse((await readBytes(body!)).toString()), {
+      ...credentials,
+      serveraddress: address,
+    });
+    return Readable.from([
+      JSON.stringify({ Status: 'Login Succeeded', IdentityToken: token }),
+    ]) as import('node:http').IncomingMessage;
+  };
+  assert.deepEqual(JSON.parse(await registryClientConfig(engine, address, credentials)), {
+    auths: { [address]: { auth: Buffer.from('user:private-test-value').toString('base64') } },
+  });
+  address = 'docker.io';
+  token = 'test-identity-token';
+  assert.deepEqual(JSON.parse(await registryClientConfig(engine, address, credentials)), {
+    auths: { 'https://index.docker.io/v1/': { identitytoken: token } },
+  });
+});

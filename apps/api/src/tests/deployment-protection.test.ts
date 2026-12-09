@@ -707,7 +707,6 @@ test('Docker and Compose checks report missing platform tools before deployment 
   const config = snapshot();
   config.definition.artifactType = 'DOCKER_IMAGE';
   const unavailable = [
-    { command: 'command -v docker', message: /找不到 Docker CLI.*PATH/ },
     { command: 'docker compose version', message: /无法执行 docker compose.*Compose v2/ },
   ];
   for (const tool of unavailable) {

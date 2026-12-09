@@ -5,6 +5,7 @@ import {
   imageProgress,
   pushImage,
   registryAuthHeader,
+  registryClientConfig,
 } from '../../infrastructure/docker/images';
 import type { DockerEngine } from '../../infrastructure/docker/engine';
 import { withLocalEngine } from '../../infrastructure/docker/engine';
@@ -780,13 +781,6 @@ export class BuildsService {
     }
   }
   async checkTargetDocker(target: SshTarget, session: BuildSession, needsCompose: boolean) {
-    await this.remote(
-      target,
-      'command -v docker >/dev/null 2>&1',
-      session,
-      15,
-      '目标主机找不到 Docker CLI。请在目标主机安装 Docker 并检查 SSH 用户的 PATH',
-    );
     await this.ssh.withDocker(target, { signal: session.context.signal, timeout: 15 }, (engine) =>
       engine.json('/info'),
     );
@@ -1748,13 +1742,37 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
     if (!secret.username || !secret.password)
       throw new Error('Registry凭据须包含username/password');
     session.secrets.push(...credentialSecrets(secret));
-    await this.local(
+    const data = await this.registryConfig(
       session,
-      ['--config', config, 'login', url, '--username', secret.username, '--password-stdin'],
-      60,
-      'Registry 登录失败。请检查地址、网络及凭据',
-      secret.password + '\n',
+      undefined,
+      url,
+      secret.username,
+      secret.password,
     );
+    const temp = join(config, 'auth-' + randomUUID());
+    try {
+      await writeFile(temp, data, { flag: 'wx', mode: 0o600 });
+      await rename(temp, join(config, 'config.json'));
+    } finally {
+      await rm(temp, { force: true });
+    }
+  }
+  private async registryConfig(
+    session: BuildSession,
+    target: SshTarget | undefined,
+    address: string,
+    username: string,
+    password: string,
+  ) {
+    try {
+      return await this.withBuildEngine(session, target, 60, (engine) =>
+        registryClientConfig(engine, address, { username, password }),
+      );
+    } catch (error) {
+      session.context.signal.throwIfAborted();
+      if (error instanceof SshExecutionError || error instanceof ProcessExecutionError) throw error;
+      throw new BuildCommandError(1, 'Registry 登录失败。请检查地址、网络及凭据');
+    }
   }
   async pushBuildImage(session: BuildSession, repository: string, tag: string, target?: SshTarget) {
     const { registry, secret } = await this.registrySecret(
@@ -1789,19 +1807,25 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
     const config = work + '/docker-config';
     await this.remote(target, `umask 077; mkdir -p ${q(config)}`, session, 30);
     if (secret) {
-      const path = work + '/registry-password';
-      await this.ssh.uploadContent(target, secret.password + '\n', path, {
-        timeout: 30,
-        signal: session.context.signal,
-        mode: 0o600,
-      });
+      const path = config + '/auth-' + randomUUID();
+      const data = await this.registryConfig(
+        session,
+        target,
+        registry.registryUrl,
+        secret.username!,
+        secret.password!,
+      );
       try {
+        await this.ssh.uploadContent(target, data, path, {
+          timeout: 30,
+          signal: session.context.signal,
+          mode: 0o600,
+        });
         await this.remote(
           target,
-          `docker --config ${q(config)} login ${q(registry.registryUrl)} --username ${q(secret.username)} --password-stdin < ${q(path)}`,
+          `mv -Tf -- ${q(path)} ${q(config + '/config.json')}`,
           session,
-          60,
-          'Registry 登录失败。请检查地址、网络及凭据',
+          30,
         );
       } finally {
         await this.ssh

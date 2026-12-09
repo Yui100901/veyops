@@ -94,9 +94,11 @@ async function checkDelivery(databaseUrl?: string) {
     json: async () => ({ Id: imageId, Os: 'linux', Architecture: 'amd64' }),
     stream: async (path: string) =>
       Readable.from([
-        path.includes('/push?')
-          ? Buffer.from(JSON.stringify({ aux: { Digest: imageDigest } }))
-          : dockerTar,
+        path === '/auth'
+          ? Buffer.from(JSON.stringify({ Status: 'Login Succeeded' }))
+          : path.includes('/push?')
+            ? Buffer.from(JSON.stringify({ aux: { Digest: imageDigest } }))
+            : dockerTar,
       ]),
   };
   const moduleRef = await Test.createTestingModule({
@@ -164,11 +166,15 @@ async function checkDelivery(databaseUrl?: string) {
           json: async (path: string) => {
             if (path.startsWith('/images/') && path.endsWith('/json'))
               return { Id: imageId, Os: 'linux', Architecture: 'amd64' };
+            if (path === '/version')
+              return { Os: 'linux', Arch: archivePlatformMismatch ? 'arm64' : 'amd64' };
             if (path === '/info') return { ID: 'fixture-engine-' + target.id };
             if (path.startsWith('/containers/json?')) return [];
             throw Error('Unexpected Docker API request ' + path);
           },
           stream: async (path: string, method: string, body: Readable) => {
+            if (path === '/auth')
+              return Readable.from([Buffer.from(JSON.stringify({ Status: 'Login Succeeded' }))]);
             if (path.startsWith('/images/') && (path.endsWith('/get') || path.includes('/push?')))
               return archiveEngine.stream(path);
             assert.equal(method, 'POST');
