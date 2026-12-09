@@ -5,8 +5,10 @@ import { createConnection } from 'node:net';
 import { createHash } from 'node:crypto';
 import { Server, utils } from 'ssh2';
 import { SshService } from '../infrastructure/ssh/ssh.service';
-import { EngineError, withLocalEngine } from '../infrastructure/docker/engine';
-import { dockerLogs } from '../infrastructure/docker/containers';
+import { Readable } from 'node:stream';
+import { imageProgress, inspectImage } from '../infrastructure/docker/images';
+import { EngineError, withLocalEngine, readBytes } from '../infrastructure/docker/engine';
+import { dockerLogs, containerPath } from '../infrastructure/docker/containers';
 
 test('Engine HTTP negotiates a supported version over SSH streamlocal, validates the host and decodes framed logs', async (t) => {
   const id = 'f'.repeat(64);
@@ -91,5 +93,93 @@ test(
         assert.ok(Array.isArray(await engine.json('/images/json?all=1')));
       },
     );
+  },
+);
+
+test('Docker session limits isolate hosts and release cancelled waiters', async () => {
+  const { DockerSessionLimits } = await import('../infrastructure/docker/session-limits.js');
+  const slots = new DockerSessionLimits(2, 1);
+  const signal = new AbortController().signal;
+  const abort = new AbortController();
+  const calls: string[] = [];
+  let release!: () => void;
+  const block = new Promise<void>((r) => {
+    release = r;
+  });
+  const first = slots.run('a', signal, async () => {
+    calls.push('a1');
+    await block;
+  });
+  const pending = slots.run('a', abort.signal, async () => {
+    calls.push('cancelled');
+  });
+  const second = slots.run('a', signal, async () => {
+    calls.push('a2');
+  });
+  await slots.run('b', signal, async () => {
+    calls.push('b');
+  });
+  abort.abort();
+  await assert.rejects(pending);
+  assert.deepEqual(calls, ['a1', 'b']);
+  release();
+  await Promise.all([first, second]);
+  assert.deepEqual(calls, ['a1', 'b', 'a2']);
+});
+
+test(
+  'live isolated Engine runs a fixture and reads raw and multiplexed logs',
+  { skip: !process.env.TEST_DOCKER_SOCKET || !process.env.TEST_DOCKER_IMAGE },
+  async () => {
+    const image = process.env.TEST_DOCKER_IMAGE!;
+    const signal = AbortSignal.timeout(120_000);
+    await withLocalEngine(process.env.TEST_DOCKER_SOCKET!, signal, async (engine) => {
+      await imageProgress(
+        engine,
+        '/images/create?' + new URLSearchParams({ fromImage: image }),
+        Buffer.from('{}').toString('base64url'),
+      );
+      const pinned = await inspectImage(engine, image);
+      assert.ok(pinned?.Id);
+      for (const tty of [false, true]) {
+        const config = {
+          Image: pinned.Id,
+          Tty: tty,
+          Cmd: ['sh', '-c', 'echo stdout; echo stderr >&2'],
+          Labels: { 'io.veyops.test': 'engine-smoke' },
+          HostConfig: {
+            NetworkMode: 'none',
+            ReadonlyRootfs: true,
+            CapDrop: ['ALL'],
+            SecurityOpt: ['no-new-privileges'],
+          },
+        };
+        const response = await engine.stream(
+          '/containers/create',
+          'POST',
+          Readable.from([JSON.stringify(config)]),
+          { 'Content-Type': 'application/json' },
+        );
+        const path = containerPath(JSON.parse((await readBytes(response)).toString('utf8')).Id);
+        try {
+          await readBytes(await engine.stream(path + '/start', 'POST'));
+          const wait = await engine.stream(path + '/wait?condition=not-running', 'POST');
+          assert.equal(JSON.parse((await readBytes(wait)).toString('utf8')).StatusCode, 0);
+          const logs = await dockerLogs(engine, path.slice('/containers/'.length), tty, {
+            limit: 8,
+          });
+          const lines = logs.map((line) => line.slice(line.indexOf(' ') + 1).trim());
+          assert.ok(lines.includes('stdout') && lines.includes('stderr'));
+        } finally {
+          await withLocalEngine(
+            process.env.TEST_DOCKER_SOCKET!,
+            AbortSignal.timeout(15000),
+            async (cleanup) => {
+              await readBytes(await cleanup.stream(path + '?force=1&v=1', 'DELETE'));
+            },
+          );
+        }
+      }
+    });
   },
 );

@@ -4,14 +4,12 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import type { SshService, SshTarget } from '../infrastructure/ssh/ssh.service';
 import {
   captureComposeServices,
-  parseComposeRuntime,
-  readComposeRuntime,
+  type ComposeRuntime,
 } from '../modules/deployments/compose-version-evidence';
 import { graphComposeProject } from '../modules/deployments/deployment-scope';
 import {
@@ -131,18 +129,21 @@ const imageInput = (extra = {}): ReleaseVersionInput => ({
 const runtimeImages = [{ service: 'app', imageId: pin.imageId, platform: 'linux/amd64' }];
 const replica = (i: number, imageId: string, service = 'app', reference = 'example:latest') =>
   '/' + service + '-' + i + '|' + service + '|' + imageId + '|' + reference + '|False|true';
-const runtime = (rows: string[], platforms: Record<string, string>) =>
-  [
-    'VEYOPS_MEMBERS_BEGIN',
-    ...rows,
-    'VEYOPS_MEMBERS_END',
-    ...Object.entries(platforms).map(([k, v]) => 'VEYOPS_PLATFORM=' + k + '|' + v),
-    'VEYOPS_MEMBERS_STABLE',
-  ].join('\n') + '\n';
-function staticSsh(stdout: string, exitCode = 0, requests: string[] = []) {
-  const snapshot = parseComposeRuntime(stdout);
+const runtime = (rows: string[], platforms: Record<string, string>): ComposeRuntime => ({
+  replicas: rows.map((row) => {
+    const [name, service, imageId, reference] = row.split('|');
+    return { name: name!.slice(1), service: service!, imageId: imageId!, reference: reference! };
+  }),
+  platforms: new Map(Object.entries(platforms)),
+});
+function staticSsh(
+  snapshot: ComposeRuntime,
+  exitCode = 0,
+  requests: string[] = [],
+  changed = false,
+) {
+  let scans = 0;
   return {
-    execute: async () => ({ stdout, exitCode }),
     withDocker: async (_target: unknown, _opts: unknown, run: (e: never) => Promise<unknown>) =>
       run({
         json: async (path: string) => {
@@ -150,7 +151,8 @@ function staticSsh(stdout: string, exitCode = 0, requests: string[] = []) {
           if (path === '/info') return { ID: exitCode === 43 ? 'different' : 'engine-a' };
           if (!snapshot) throw Error('invalid sample');
           const ids = snapshot.replicas.map((_, i) => (i + 1).toString(16).padStart(64, '0'));
-          if (path.startsWith('/containers/json')) return ids.map((Id) => ({ Id }));
+          if (path.startsWith('/containers/json'))
+            return changed && ++scans > 1 ? [] : ids.map((Id) => ({ Id }));
           if (path.startsWith('/containers/')) {
             const Id = path.split('/')[2]!,
               r = snapshot.replicas[ids.indexOf(Id)]!;
@@ -163,6 +165,7 @@ function staticSsh(stdout: string, exitCode = 0, requests: string[] = []) {
                 Labels: {
                   'com.docker.compose.project': project,
                   'com.docker.compose.service': r.service,
+                  'com.docker.compose.oneoff': 'False',
                 },
               },
               State: { Running: true },
@@ -235,7 +238,11 @@ test('compares each running replica by service, immutable configuration ID and p
       .status,
     'UNKNOWN',
   );
-  const noEngine = await observeReleaseVersion(staticSsh('', 43), target, imageInput());
+  const noEngine = await observeReleaseVersion(
+    staticSsh(runtime([], {}), 43),
+    target,
+    imageInput(),
+  );
   assert.equal(noEngine.status, 'UNKNOWN');
   assert.equal(noEngine.actual, null);
   assert.deepEqual(captureComposeServices(runtime([rows[0]!], platforms), [pin]), runtimeImages);
@@ -243,47 +250,26 @@ test('compares each running replica by service, immutable configuration ID and p
 });
 
 test('a project-scoped Docker collection uses read-only operations and validates stable instance membership', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'veyops-docker-version-'));
-  try {
-    const id = 'c'.repeat(64);
-    const script = [
-      '#!/bin/sh',
-      'set -eu',
-      'case "$1 $2" in',
-      '"info --format") echo engine-a ;;',
-      '"ps --filter") test "$3" = "label=com.docker.compose.project=$PROJECT"; echo "$CONTAINER" ;;',
-      '"container inspect") test "$6" = "$CONTAINER"; printf "%s\\n" "$ROW" ;;',
-      '"image inspect") test "$6" = "$IMAGE"; case "$4" in *Variant*) exit 1 ;; esac; printf "VEYOPS_PLATFORM=%s|linux/amd64\\n" "$IMAGE" ;;',
-      '*) exit 1 ;;',
-      'esac',
-    ].join('\n');
-    await writeFile(join(root, 'docker'), script, { mode: 0o700 });
-    const ssh = localSsh(root, {
-      PROJECT: project,
-      CONTAINER: id,
-      IMAGE: pin.imageId,
-      ROW: replica(2, pin.imageId),
-    });
-    const observation = await observeReleaseVersion(
-      staticSsh(runtime([replica(2, pin.imageId)], { [pin.imageId]: 'linux/amd64' })),
-      target,
-      imageInput({ runtimeImages }),
-    );
-    assert.equal(observation.status, 'MATCH');
-    assert.equal(observation.replicas?.[0]?.platform, 'linux/amd64');
-    const collected = await ssh.execute(target, readComposeRuntime(project), { timeout: 5 });
-    assert.deepEqual(captureComposeServices(collected.stdout!, [pin]), runtimeImages);
-    const partial = collected.stdout!.replace('VEYOPS_MEMBERS_STABLE', 'incomplete');
-    const unknown = await observeReleaseVersion(
-      staticSsh(partial),
-      target,
-      imageInput({ runtimeImages }),
-    );
-    assert.equal(unknown.status, 'UNKNOWN');
-    assert.equal(unknown.actual, null);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
+  const paths: string[] = [];
+  const sample = runtime([replica(1, pin.imageId)], { [pin.imageId]: 'linux/amd64' });
+  const result = await observeReleaseVersion(
+    staticSsh(sample, 0, paths),
+    target,
+    imageInput({ runtimeImages }),
+  );
+  assert.equal(result.status, 'MATCH');
+  const scans = paths.filter((p) => p.startsWith('/containers/json'));
+  assert.equal(scans.length, 2);
+  assert.deepEqual(JSON.parse(new URL('http://fixture' + scans[0]).searchParams.get('filters')!), {
+    status: ['running'],
+    label: ['com.docker.compose.project=' + project],
+  });
+  const changed = await observeReleaseVersion(
+    staticSsh(sample, 0, [], true),
+    target,
+    imageInput({ runtimeImages }),
+  );
+  assert.equal(changed.status, 'UNKNOWN');
 });
 
 test('a manually bound standalone container uses its exact registered name and observed configuration ID', async () => {
@@ -330,7 +316,7 @@ test('a manually bound standalone container uses its exact registered name and o
     name: ['^/checkout\\.api$'],
   });
   const foreign = await observeReleaseVersion(
-    staticSsh(stdout.replace('/checkout.api', '/other')),
+    staticSsh({ ...stdout, replicas: stdout.replicas.map((r) => ({ ...r, name: 'other' })) }),
     target,
     input,
   );

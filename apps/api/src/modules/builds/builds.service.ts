@@ -1687,15 +1687,10 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
     return { path, checksum, sizeBytes: details.size };
   }
   private async configureWebhookDocker(session: DockerSession, root: string) {
-    const socket = await BuildsService.automaticManagerSocket(false);
+    const socket = await BuildsService.automaticManagerSocket();
     const config = join(root, 'docker-config');
     await mkdir(config, { mode: 0o700 });
     session.webhookDocker = { socket, config };
-    const result = await this.runDocker(session, ['info', '--format', '{{json .}}'], 15, {
-      signal: session.context.signal,
-    });
-    if (result.exitCode !== 0) throw new ConflictException('自动执行专用 Docker 无法连接');
-    BuildsService.assertAutomaticDockerInfo(result.stdout);
   }
   private async container(
     session: ContainerSession,

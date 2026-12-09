@@ -49,7 +49,7 @@ async function run() {
         }
         if(path.startsWith('/containers/')){
           const id=path.split('/')[2],index=ids.indexOf(id);
-          assert.ok(index>=0);return {Id:id,Name:'/orders-'+(index+1),Image:index===1&&mixed?changed:expected,Config:{Image:'orders:latest',Labels:{'com.docker.compose.project':project,'com.docker.compose.service':'web'}},State:{Running:true}};
+          assert.ok(index>=0);return {Id:id,Name:'/orders-'+(index+1),Image:index===1&&mixed?changed:expected,Config:{Image:'orders:latest',Labels:{'com.docker.compose.project':project,'com.docker.compose.service':'web','com.docker.compose.oneoff':'False'}},State:{Running:true}};
         }
         const Id=decodeURIComponent(path.slice(8,-5));return {Id,Os:'linux',Architecture:'amd64'};
       }});

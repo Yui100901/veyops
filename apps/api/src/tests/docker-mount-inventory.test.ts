@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
-import { SshService, type SshOptions } from '../infrastructure/ssh/ssh.service';
+import { SshService } from '../infrastructure/ssh/ssh.service';
 import { collectMounts } from '../modules/service-logs/mount-inventory-collector';
 import { parseMountInventory } from '../modules/service-logs/mount-inventory-data';
 import { postgresTestUrl, withIsolatedPostgres } from './helpers/isolated-postgres';

@@ -1,7 +1,13 @@
 import { containerPath } from '../../infrastructure/docker/containers';
 import { inspectImage } from '../../infrastructure/docker/images';
 import type { DockerEngine } from '../../infrastructure/docker/engine';
-import { dockerImageId, replicaLimit, type ComposeRuntime } from './compose-version-evidence';
+import {
+  dockerImageId,
+  dockerName,
+  dockerPlatform,
+  replicaLimit,
+  type ComposeRuntime,
+} from './compose-version-evidence';
 
 export async function engineRuntimeEvidence(
   engine: DockerEngine,
@@ -30,6 +36,7 @@ export async function engineRuntimeEvidence(
   };
   const initial = await members(),
     runtime: ComposeRuntime = { replicas: [], platforms: new Map() };
+  const names = new Set<string>();
   const required = new Set(expected);
   for (let start = 0; start < initial.length; start += 4) {
     const batch = await Promise.all(
@@ -46,6 +53,8 @@ export async function engineRuntimeEvidence(
         if (!standalone && labels?.['com.docker.compose.oneoff']?.toLowerCase() === 'true') return;
         if (
           c.Id !== id ||
+          !dockerName.test(name) ||
+          (!standalone && labels?.['com.docker.compose.oneoff']?.toLowerCase() !== 'false') ||
           !c.State.Running ||
           !dockerImageId.test(c.Image) ||
           !/^[a-zA-Z0-9._:@/-]{1,512}$/.test(c.Config.Image)
@@ -54,13 +63,14 @@ export async function engineRuntimeEvidence(
         if (standalone ? name !== project : labels?.['com.docker.compose.project'] !== project)
           throw Error('实例不属于当前发布');
         const service = standalone ? name : labels?.['com.docker.compose.service'];
-        if (!service || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(service))
-          throw Error('缺少服务标识');
+        if (!service || !dockerName.test(service)) throw Error('缺少服务标识');
         return { name, service, imageId: c.Image, reference: c.Config.Image };
       }),
     );
     for (const r of batch)
       if (r) {
+        if (names.has(r.name)) throw Error('运行实例名称重复');
+        names.add(r.name);
         runtime.replicas.push(r);
         required.add(r.imageId);
       }
@@ -68,11 +78,11 @@ export async function engineRuntimeEvidence(
   for (const id of required) {
     if (!dockerImageId.test(id)) throw Error('无效镜像 ID');
     const image = await inspectImage(engine, id);
-    if (image?.Id === id && image.Os && image.Architecture)
-      runtime.platforms.set(
-        id,
-        [image.Os, image.Architecture, image.Variant].filter(Boolean).join('/'),
-      );
+    if (image?.Id === id && image.Os && image.Architecture) {
+      const platform = [image.Os, image.Architecture, image.Variant].filter(Boolean).join('/');
+      if (!dockerPlatform.test(platform)) throw Error('无效镜像平台');
+      runtime.platforms.set(id, platform);
+    }
   }
   if (JSON.stringify(await members()) !== JSON.stringify(initial))
     throw Error('采样期间容器发生变化');

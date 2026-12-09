@@ -18,6 +18,9 @@ test('migrated Docker services do not dispatch Docker command lines', async () =
     'images/image-inventory.service',
     'artifacts/artifact-physical.service',
     'deployments/release-version-observation',
+    'deployments/engine-runtime-evidence',
+    'deployments/compose-version-evidence',
+    'execution-graphs/graph-release-inspection.service',
   ];
   for (const path of paths) {
     const text = await readFile(resolve(modules, path + '.ts'), 'utf8');

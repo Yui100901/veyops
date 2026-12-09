@@ -133,6 +133,13 @@ async function checkDelivery(databaseUrl?: string) {
     })
     .overrideProvider(SshService)
     .useValue({
+      withDocker:async (target:{id:string}, _options:unknown, run:(engine:unknown)=>Promise<unknown>)=>run({
+        json:async (path:string)=> {
+          if(path==='/info')return {ID:'fixture-engine-'+target.id};
+          if(path.startsWith('/containers/json?'))return [];
+          throw Error('Unexpected Docker API request '+path);
+        }
+      }),
       execute: async (
         target: { id: string },
         command: string,

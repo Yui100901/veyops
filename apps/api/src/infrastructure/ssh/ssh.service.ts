@@ -1,3 +1,4 @@
+import { DockerSessionLimits } from '../docker/session-limits';
 import type { Readable,Writable } from 'node:stream';
 import { Injectable } from '@nestjs/common';
 import { Agent } from 'node:http';
@@ -78,6 +79,7 @@ export function fingerprintMatches(rawKey: Buffer, expected: string): boolean {
 
 @Injectable()
 export class SshService {
+  private readonly dockerSessions=new DockerSessionLimits();
   constructor(private readonly credentials: CredentialsService) {}
 
   async withDocker<T>(
@@ -85,10 +87,14 @@ export class SshService {
     options: SshOptions,
     run: (engine: DockerEngine) => Promise<T>,
   ): Promise<T> {
-    if (!target.credentialId || !target.hostKeyFingerprint)
-      throw new SshExecutionError('Docker 连接需要 SSH 凭据和已确认的主机指纹');
     const deadline = AbortSignal.timeout(options.timeout * 1000);
     const signal = options.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
+    return this.dockerSessions.run(target.id,signal,()=>this.openDocker(target,options,signal,run));
+  }
+
+  private async openDocker<T>(target:SshTarget, options:SshOptions, signal:AbortSignal, run:(engine:DockerEngine)=>Promise<T>):Promise<T> {
+    if (!target.credentialId || !target.hostKeyFingerprint)
+      throw new SshExecutionError('Docker 连接需要 SSH 凭据和已确认的主机指纹');
     signal.throwIfAborted();
     const secret = await this.credentials.decrypt(target.credentialId, target.credentialNonce);
     signal.throwIfAborted();

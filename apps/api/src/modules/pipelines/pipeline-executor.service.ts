@@ -1,3 +1,4 @@
+import { engineRuntimeEvidence } from '../deployments/engine-runtime-evidence';
 import {
   ConflictException,
   HttpException,
@@ -5,7 +6,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import { captureComposeServices, readComposeRuntime } from '../deployments/compose-version-evidence';
+import { captureComposeServices } from '../deployments/compose-version-evidence';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -1397,26 +1398,25 @@ fi
     }
     // A monitoring snapshot is optional. Never change the activation outcome if
     // the engine cannot provide additional replica metadata.
-    const sample = composeProject
-      ? `\ntimeout 8s sh -c ${q(readComposeRuntime(composeProject))} || :`
-      : '';
     const output = await this.builds.remoteCapture(
       target,
-      `${action}\nprintf 'VEYOPS_COMPOSE_IMAGE_ID=%s\\n' "$expected_image"${sample}`,
+      `${action}\nprintf 'VEYOPS_COMPOSE_IMAGE_ID=%s\\n' "$expected_image"`,
       session,
       600,
       failure,
     );
     const verified = /^VEYOPS_COMPOSE_IMAGE_ID=(sha256:[a-f0-9]{64})\s*$/m.exec(output)?.[1];
     if (!verified) throw new Error('Compose 激活未返回已验证的镜像 ID');
+    const pins = images ?? [{ imageReference: image, imageId: verified }];
+    const runtime = composeProject ? await this.ssh.withDocker(target, { timeout: 8, signal: session.context.signal }, async engine => {
+      if(dockerEngineId && (await engine.json<{ID:string}>('/info')).ID !== dockerEngineId) return;
+      return engineRuntimeEvidence(engine, composeProject, false, pins.map(pin=>pin.imageId));
+    }).catch(()=>undefined) : undefined;
     return {
       template,
       imageReference: image,
       imageId: verified,
-      runtimeImages: captureComposeServices(
-        output,
-        images ?? [{ imageReference: image, imageId: verified }],
-      ),
+      runtimeImages: captureComposeServices(runtime,pins),
       images,
       composeProject,
       dockerEngineId,
