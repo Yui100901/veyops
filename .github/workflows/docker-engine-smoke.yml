@@ -38,6 +38,19 @@ jobs:
         run: node --test apps/api/dist/tests/docker-engine*.test.js apps/api/dist/tests/deployment-protection.test.js
       - name: Start an isolated rootless daemon for the runner account
         run: |
+          if ! command -v dockerd-rootless-setuptool.sh >/dev/null; then
+            sudo apt-get update -qq
+            if ! apt-cache show docker-ce-rootless-extras >/dev/null 2>&1; then
+              sudo install -d -m 0755 /etc/apt/keyrings
+              curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo tee /etc/apt/keyrings/veyops-docker.asc >/dev/null
+              echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/veyops-docker.asc] https://download.docker.com/linux/ubuntu noble stable" | sudo tee /etc/apt/sources.list.d/veyops-docker.list >/dev/null
+              sudo apt-get update -qq
+            fi
+            sudo apt-get install -y uidmap dbus-user-session slirp4netns docker-ce-rootless-extras
+          fi
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           dockerd-rootless-setuptool.sh install --force
           test -S "/run/user/$(id -u)/docker.sock"
       - name: Exercise the rootless endpoint and verify its identity
