@@ -1,5 +1,4 @@
-import { useEffect, useState } from 'react';
-import { api, useResource } from '../../../api';
+import { useResource } from '../../../api';
 import { ErrorBanner } from '../../../components';
 import type { ProjectDetail } from '../../../models';
 import { useProjectArtifactDefinitions } from '../../projects/delivery/ArtifactDefinitionPicker';
@@ -20,39 +19,7 @@ import {
   simplifiedEnvironmentEntries,
 } from '../simplified-flow';
 
-type EnvironmentSet = VariableSnapshot<number> & { name: string };
-
-function useEnvironmentSetVariables(projectPath: string, setKey: string) {
-  const [result, setResult] = useState<{
-    key: string;
-    sets: Map<string, EnvironmentSet | undefined>;
-  }>();
-  const key = `${projectPath}:${setKey}`;
-  useEffect(() => {
-    if (!setKey) return;
-    const controller = new AbortController();
-    const ids = setKey.split(',');
-    void Promise.all(
-      ids.map(async (id) => {
-        try {
-          const data = await api<EnvironmentSet>(
-            `${projectPath}/environment-sets/${encodeURIComponent(id)}`,
-            {
-              signal: controller.signal,
-            },
-          );
-          return [id, data] as const;
-        } catch {
-          return [id, undefined] as const;
-        }
-      }),
-    ).then((entries) => {
-      if (!controller.signal.aborted) setResult({ key, sets: new Map(entries) });
-    });
-    return () => controller.abort();
-  }, [key, projectPath, setKey]);
-  return result?.key === key ? result.sets : undefined;
-}
+import { useEnvironmentSetVariables } from '../../projects/environments/useEnvironmentSetVariables';
 
 export function ExecutionGraphVariableReference({
   project,

@@ -1,8 +1,11 @@
 import type { BuildRecipe } from './build-source';
 import type { GraphCheckoutSnapshot } from '../projects/repository-metadata.service';
 import type { HistoricalWorkspace } from '../artifacts/artifacts.service';
+import type { BuildArgChange, BuildArgRef } from './build-args';
 
 export interface RebuildPlan {
+  buildArgChanges?: BuildArgChange[];
+  buildArgsRecorded?: boolean;
   runId: string;
   projectId: string;
   projectSlug: string;
@@ -26,6 +29,7 @@ export interface RebuildPlan {
   reference: string;
 }
 export type RebuildRequest = {
+  buildArgs?: BuildArgRef[];
   artifactId?: string;
   serverId?: string;
   imageId?: string;

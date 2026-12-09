@@ -1602,6 +1602,7 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
         imageReference,
         imageId,
         buildInputs: built && {
+          buildArgs: [],
           contextPath: d.repoPath || '.',
           dockerfile: d.dockerfilePath,
           digest: built.contextDigest,
@@ -1642,6 +1643,7 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
       return {
         ...offline,
         buildInputs: {
+          buildArgs: [],
           contextPath: d.repoPath || '.',
           dockerfile: d.dockerfilePath,
           digest: built.contextDigest,
@@ -1671,6 +1673,7 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
       return {
         ...offline,
         buildInputs: {
+          buildArgs: [],
           contextPath: d.repoPath || '.',
           dockerfile: d.dockerfilePath,
           digest: built.contextDigest,
@@ -1698,6 +1701,7 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
       imageDigest,
       localCompose,
       buildInputs: {
+        buildArgs: [],
         contextPath: d.repoPath || '.',
         dockerfile: d.dockerfilePath,
         digest: built.contextDigest,

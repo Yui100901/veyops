@@ -25,6 +25,7 @@ export interface ImageBuild {
   registry?: { address: string; username: string; password: string };
   log: (line: string) => void;
   secrets: string[];
+  buildArgs?: Record<string, string>;
 }
 export async function buildDockerImage(
   engine: DockerEngine,
@@ -60,6 +61,8 @@ export async function buildPreparedImage(
     rm: '1',
     forcerm: '1',
   });
+  if (build.buildArgs && Object.keys(build.buildArgs).length)
+    query.set('buildargs', JSON.stringify(build.buildArgs));
   const redactor = new SecretRedactor(build.secrets);
   const body = context.start();
   try {

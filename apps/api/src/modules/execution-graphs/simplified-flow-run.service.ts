@@ -1912,7 +1912,7 @@ export class SimplifiedFlowRunService {
         directory,
         exitCode: 0,
         imageId: image.imageId,
-        buildInputs: { contextPath: directory, dockerfile: path, digest: built.contextDigest },
+        buildInputs: { buildArgs: [], contextPath: directory, dockerfile: path, digest: built.contextDigest },
       };
     }
     return { ...facts, directory, exitCode: 0 };
