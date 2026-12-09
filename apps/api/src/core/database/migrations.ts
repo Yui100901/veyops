@@ -25,7 +25,7 @@ import { executionGraphSourceTriggersMigration } from './execution-graph-source-
 import { recordedDeploymentLocation } from '../../modules/deployments/deployment-scope';
 import type { Database } from './schema';
 import { runtimeChangeLinks } from './runtime-change-links';
-import { runtimeOperationMigration } from './runtime-operation-migration';
+import { runtimeEngineIdentity, runtimeOperationMigration } from './runtime-operation-migration';
 import { versionChecksMigration } from './version-checks-migration';
 import { serviceProtectionMigration } from './service-protection-migration';
 import { credentialUsageMigration } from './credential-usage-migration';
@@ -2723,6 +2723,7 @@ export const migrationProvider: MigrationProvider = {
       '080_credential_usage_checks': credentialUsageMigration,
       '090_docker_app_transfers': appTransfers,
       '091_docker_fleet': dockerFleet,
+      '092_runtime_engine_identity': runtimeEngineIdentity,
       '087_container_recreations': containerRecreations,
       '088_built_image_identity': {
         async up(db) {

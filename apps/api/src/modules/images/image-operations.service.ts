@@ -1,5 +1,6 @@
 import type { DockerEngine } from '../../infrastructure/docker/engine';
-import { imageEndpoint, ImageTargetReview } from './image-target-review';
+import { dockerEndpointKey } from '../../infrastructure/docker/endpoint';
+import { ImageTargetReview } from './image-target-review';
 import { DockerResources } from '../../infrastructure/docker/resources';
 import { createContainer, createSpec } from './container-create';
 import { withImageLock } from './locked-engine';
@@ -310,7 +311,7 @@ export class ImageOperationsService implements OnModuleInit {
   }
 
   private assertEndpoint(old: SshTarget, fresh?: SshTarget) {
-    if (!fresh || imageEndpoint(old) !== imageEndpoint(fresh))
+    if (!fresh || dockerEndpointKey(old) !== dockerEndpointKey(fresh))
       throw new ConflictException('服务器 SSH 配置或 Docker 套接字已变化，请重新提交');
   }
 

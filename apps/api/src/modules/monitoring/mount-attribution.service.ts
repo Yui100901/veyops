@@ -1,3 +1,4 @@
+import { dockerEndpointKey } from '../../infrastructure/docker/endpoint';
 import { dockerLayerSources } from './docker-layer-sources';
 import {
   BadRequestException,
@@ -135,7 +136,7 @@ export class MountAttributionService {
 
   async inspect(serverId: string, mount: string) {
     if (!safePath(mount)) throw new BadRequestException('请从当前服务器选择挂载点');
-    const target = await this.servers.get(serverId);
+    const target = await this.servers.sshTarget(serverId);
     const host = await this.database.db
       .selectFrom('monitor_hosts')
       .select(['metrics_json', 'sampled_at', 'raw_json'])
@@ -151,11 +152,7 @@ export class MountAttributionService {
       disk.mountId,
       disk.deviceId,
       host.sampled_at,
-      target.host,
-      target.port,
-      target.username,
-      target.credentialId,
-      target.hostKeyFingerprint,
+      dockerEndpointKey(target),
     ]);
     const active = this.pending.get(serverId);
     if (active?.key === key) return active.result;
@@ -340,7 +337,11 @@ export class MountAttributionService {
     try {
       let metadata = null;
       try {
-        metadata = await this.ssh.withDocker(target, { timeout: 4, signal }, dockerLayerSources);
+        metadata = await this.ssh.withDocker(
+          target,
+          { timeout: 4, signal, singleConnection: true },
+          dockerLayerSources,
+        );
       } catch {
         notes.add('本次无法读取 Docker 镜像层信息');
       }
@@ -446,14 +447,8 @@ export class MountAttributionService {
         notes.add('部分产物无法核实回收条件');
       }
     }
-    const current = await this.servers.get(target.id);
-    if (
-      current.host !== target.host ||
-      current.port !== target.port ||
-      current.username !== target.username ||
-      current.hostKeyFingerprint !== target.hostKeyFingerprint ||
-      current.credentialId !== target.credentialId
-    )
+    const current = await this.servers.sshTarget(target.id);
+    if (dockerEndpointKey(current) !== dockerEndpointKey(target))
       throw new BadRequestException('核对期间服务器身份已变化，请重新采样');
     if (scan.possibleReflinks && report.attributedBytes)
       notes.add('文件系统可能在不同文件之间共享数据块，无法从逐项分配量推算剩余物理占用');

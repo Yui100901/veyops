@@ -1,3 +1,4 @@
+import { dockerDiagnostic } from '../../infrastructure/docker/diagnostics';
 import {
   BadRequestException,
   Injectable,
@@ -484,7 +485,7 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
           ? error.message
           : signal.aborted
             ? '采集已中断或超时'
-            : '服务日志采集失败，请核对服务器 SSH、服务标识与读取权限';
+            : dockerDiagnostic(error, '服务日志采集失败，请核对服务器 SSH、服务标识与读取权限');
     } finally {
       await db.transaction().execute(async (tx) => {
         const own = await tx

@@ -1,3 +1,5 @@
+import { dockerAccessFailure, dockerDiagnostic } from '../../infrastructure/docker/diagnostics';
+import { dockerEndpointKey } from '../../infrastructure/docker/endpoint';
 import { DockerResources } from '../../infrastructure/docker/resources';
 import { Injectable } from '@nestjs/common';
 import type { DockerEngine } from '../../infrastructure/docker/engine';
@@ -32,6 +34,7 @@ interface Network {
 const budget = 500;
 export async function resourceReport(engine: DockerEngine) {
   const { ID, ServerVersion } = await new DockerResources(engine).info();
+  if (!ID) throw Error('无法读取引擎身份');
   // A failed optional section must never turn an unreadable mount into an unused volume.
   const [containers, networks, volumes] = await Promise.allSettled([
     new DockerResources(engine).containers<Member[]>(
@@ -47,7 +50,28 @@ export async function resourceReport(engine: DockerEngine) {
   const members = containers.status === 'fulfilled' ? containers.value : [];
   const nets = networks.status === 'fulfilled' ? networks.value : [];
   const vols = volumes.status === 'fulfilled' ? (volumes.value.Volumes ?? []) : [];
-  const complete = containers.status === 'fulfilled' && members.length <= budget;
+  const complete =
+    containers.status === 'fulfilled' &&
+    members.length <= budget &&
+    members.every((c) => Array.isArray(c.Mounts) && c.NetworkSettings?.Networks != null);
+  if (
+    containers.status === 'fulfilled' &&
+    members.some((c) => !Array.isArray(c.Mounts) || c.NetworkSettings?.Networks == null)
+  )
+    errors.push('部分容器的挂载或网络信息不可读，引用清单不完整');
+  const volumeBytes = new Map<string, number>();
+  if (vols.some((v) => v.UsageData?.Size == null || v.UsageData.Size < 0)) {
+    try {
+      const usage = await new DockerResources(engine).volumeUsage<Volume>();
+      for (const v of usage.Volumes ?? []) {
+        const size = v.UsageData?.Size;
+        if (size !== undefined && Number.isSafeInteger(size) && size >= 0)
+          volumeBytes.set(v.Name, size);
+      }
+    } catch {
+      errors.push('卷用量不可读');
+    }
+  }
   if ([members, nets, vols].some((a) => a.length > budget))
     errors.push('单类最多展示 500 项，当前报告不完整');
   const rows = members.slice(0, budget).map((c) => ({
@@ -115,7 +139,7 @@ export async function resourceReport(engine: DockerEngine) {
       bytes:
         v.UsageData && Number.isSafeInteger(v.UsageData.Size) && v.UsageData.Size >= 0
           ? v.UsageData.Size
-          : null,
+          : (volumeBytes.get(v.Name) ?? null),
       containers: [...(volUsers.get(v.Name)?.keys() ?? [])],
       consumers: [...(volUsers.get(v.Name) ?? [])].map(([name, writable]) => ({ name, writable })),
     })),
@@ -132,21 +156,17 @@ export class DockerResourceReports {
     private readonly ssh: SshService,
   ) {}
   private async forServer(serverId: string) {
-    const target = await this.servers.get(serverId);
-    const key = JSON.stringify([
-      target.id,
-      target.host,
-      target.port,
-      target.username,
-      target.credentialId,
-      target.hostKeyFingerprint,
-      target.dockerSocketPath,
-    ]);
+    const target = await this.servers.sshTarget(serverId);
+    const key = dockerEndpointKey(target);
     const now = Date.now();
     for (const [k, v] of this.shared) if (v.until <= now) this.shared.delete(k);
     let entry = this.shared.get(key);
     if (!entry) {
-      const result = this.ssh.withDocker(target, { timeout: 20 }, resourceReport);
+      const result = this.ssh.withDocker(
+        target,
+        { timeout: 20, singleConnection: true },
+        resourceReport,
+      );
       entry = { until: now + 25000, result };
       this.shared.set(key, entry);
       const current = entry;
@@ -160,7 +180,10 @@ export class DockerResourceReports {
       );
       if (this.shared.size > 96) this.shared.delete(this.shared.keys().next().value!);
     }
-    return { serverId, name: target.name, report: await entry.result };
+    const report = await entry.result;
+    if (dockerEndpointKey(await this.servers.sshTarget(serverId)) !== key)
+      throw Error('读取期间服务器连接已变化');
+    return { serverId, name: target.name, status: report.errors.length ? 'PARTIAL' : 'OK', report };
   }
   async collect(ids: string[]) {
     const rows = [];
@@ -171,7 +194,15 @@ export class DockerResourceReports {
         rows.push(
           r.status === 'fulfilled'
             ? r.value
-            : { serverId: batch[j], error: '服务器不存在、不可达或当前账号无法读取 Docker。' },
+            : {
+                serverId: batch[j],
+                status: 'UNAVAILABLE',
+                errorCode: dockerAccessFailure(r.reason)?.code ?? 'UNAVAILABLE',
+                error: dockerDiagnostic(
+                  r.reason,
+                  '服务器不存在、不可达或当前账号无法读取 Docker。',
+                ),
+              },
         );
     }
     return { servers: rows };

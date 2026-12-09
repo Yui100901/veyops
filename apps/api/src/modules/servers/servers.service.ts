@@ -162,6 +162,14 @@ export class ServersService {
     if (!row) throw new NotFoundException('服务器不存在');
     return present(row);
   }
+  async sshTarget(id: string) {
+    const row = await this.withAuthorization()
+      .where('servers.id', '=', id)
+      .where('servers.is_active', '=', 1)
+      .executeTakeFirst();
+    if (!row) throw new NotFoundException('服务器不存在');
+    return { ...present(row), credentialNonce: row.active_ssh_nonce ?? undefined };
+  }
   async setAutomaticExecution(id: string, enabled: boolean, userId: string) {
     await this.database.db.transaction().execute(async (tx) => {
       await lockProjectGraph(tx);

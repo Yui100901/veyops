@@ -170,6 +170,7 @@ test(
 test('resource report preserves partial inventory, references and uncertainty without leaking inspect values', async () => {
   const replies: Record<string, unknown> = {
     '/info': { ID: 'fixture', ServerVersion: 'fixture-version' },
+    '/system/df?type=volume': { Volumes: [] },
     '/containers/json?all=1&limit=501': [
       {
         Id: 'app',
@@ -203,6 +204,8 @@ test('resource report preserves partial inventory, references and uncertainty wi
   assert.deepEqual(complete.networks[0]?.containers, ['app']);
   assert.equal(complete.containers[0]?.ports[0]?.host, 8080);
   assert.doesNotMatch(JSON.stringify(complete), /do-not-disclose/);
+  replies['/system/df?type=volume'] = { Volumes: [{ Name: 'db', UsageData: { Size: 0 } }] };
+  assert.equal((await resourceReport(engine)).volumes[0]?.bytes, 0);
   delete replies['/containers/json?all=1&limit=501'];
   const partial = await resourceReport(engine);
   assert.equal(partial.completeContainerList, false);
@@ -212,13 +215,17 @@ test('resource report preserves partial inventory, references and uncertainty wi
 
 test('resource diagnostics isolates unavailable hosts and shares a concurrent read on the same connection', async () => {
   let reads = 0;
+  let credentialNonce = 'first',
+    dockerSocketPath = '/var/run/docker.sock';
   const service = new DockerResourceReports(
-    { get: async (id: string) => ({ id, name: id }) } as never,
+    {
+      sshTarget: async (id: string) => ({ id, name: id, credentialNonce, dockerSocketPath }),
+    } as never,
     {
       withDocker: async (target: { id: string }) => {
         reads++;
         if (target.id === 'gone') throw Error('offline');
-        return { engineId: target.id };
+        return { engineId: target.id, errors: [] };
       },
     } as never,
   );
@@ -230,4 +237,9 @@ test('resource diagnostics isolates unavailable hosts and shares a concurrent re
   assert.equal(both.servers.length, 2);
   assert.ok('error' in both.servers[1]!);
   assert.deepEqual(both.servers[0], again.servers[0]);
+  credentialNonce = 'rotated';
+  await service.collect(['up']);
+  dockerSocketPath = '/run/user/1000/docker.sock';
+  await service.collect(['up']);
+  assert.equal(reads, 4);
 });

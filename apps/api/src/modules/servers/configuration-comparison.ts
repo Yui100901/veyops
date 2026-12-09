@@ -71,11 +71,11 @@ export async function sampleConfiguration(
     if (!complete) lines.pop(); // Do not persist a value cut off by a disconnect.
     for (const line of lines) {
       const match = /^([a-z]+)=([^\p{C}]{1,200})$/u.exec(line);
-      if (match && Object.hasOwn(configurationFields, match[1]!))
+      if (match && match[1] !== 'docker' && Object.hasOwn(configurationFields, match[1]!))
         facts[match[1] as ConfigurationField] = match[2];
     }
   }
-  if (complete) {
+  if (!signal?.aborted) {
     try {
       const version = await ssh.withDocker(target, { timeout: 5, signal }, (engine) =>
         new DockerResources(engine).version(),

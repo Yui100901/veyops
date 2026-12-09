@@ -79,7 +79,13 @@ export function parseRuntimeInventory(output: string) {
 export type RuntimeIdentity = Pick<
   HostRuntime,
   'id' | 'name' | 'type' | 'runtimeLabel' | 'composeProject' | 'composeService'
-> & { tty?: boolean; invocation?: string; journalState?: string };
+> & {
+  engineId?: string;
+  logDriver?: string;
+  tty?: boolean;
+  invocation?: string;
+  journalState?: string;
+};
 
 export function runtimeIdentityCommand(type: 'SYSTEMD', id: string) {
   validateRuntimeId(type, id);

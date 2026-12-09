@@ -112,7 +112,11 @@ export class MountInventories {
     let status = 'FAILED',
       data: string | null = null;
     try {
-      const sample = await this.ssh.withDocker(target, { timeout: 19 }, collectMounts);
+      const sample = await this.ssh.withDocker(
+        target,
+        { timeout: 19, singleConnection: true },
+        collectMounts,
+      );
       const links = await this.runtime.associations(
         host,
         sample.containers.map((c) => ({ ...c, type: 'DOCKER' as const })),

@@ -90,6 +90,8 @@ test('runtime HTTP endpoints link instances, bound and redact logs, and restrict
   let dockerAvailable = true,
     denyJournal = false;
   const commands: string[] = [];
+  let daemon = 'engine-A',
+    switchAfterInspect = false;
   let restartGate: Promise<void> | undefined;
   let dispatched: (() => void) | undefined;
   const labels = {
@@ -108,6 +110,7 @@ test('runtime HTTP endpoints link instances, bound and redact logs, and restrict
       return run({
         json: async (path: string) => {
           commands.push(path);
+          if (path === '/info') return { ID: daemon };
           if (path === '/containers/json?all=1') {
             if (!dockerAvailable) throw Error('offline');
             if (standalone?.removed) return [];
@@ -125,6 +128,10 @@ test('runtime HTTP endpoints link instances, bound and redact logs, and restrict
           }
           if (path !== '/containers/' + containerId + '/json') throw new EngineError(404);
           if (standalone?.removed) throw new EngineError(404);
+          if (switchAfterInspect) {
+            daemon = 'engine-B';
+            switchAfterInspect = false;
+          }
           return {
             Id: containerId,
             Name: '/' + (standalone?.name ?? 'billing-1'),
@@ -443,7 +450,20 @@ test('runtime HTTP endpoints link instances, bound and redact logs, and restrict
       ).body.data.status,
       'UNCERTAIN',
     );
-    await operator.post(base + '/actions/' + lostKey + '/check').expect(201);
+    switchAfterInspect = true;
+    const blocked = (
+      await operator
+        .post(base + '/actions')
+        .send({ ...docker, action: 'RESTART', requestId: randomUUID() })
+        .expect(201)
+    ).body.data;
+    assert.equal(blocked.status, 'FAILED');
+    daemon = 'replacement-on-same-socket';
+    const observation = (await operator.post(base + '/actions/' + lostKey + '/check').expect(201))
+      .body.data;
+    assert.equal(observation.observed, 'UNAVAILABLE');
+    assert.equal(observation.status, 'UNCERTAIN');
+    daemon = 'engine-A';
     assert.equal(commands.filter((c) => c.endsWith('/restart')).length, 2);
     await operator
       .post(base + '/actions')

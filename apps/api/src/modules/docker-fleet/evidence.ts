@@ -16,6 +16,7 @@ import { RegistriesService } from '../registries/registries.service';
 import { checkRegistryConnection } from '../registries/registry-connection';
 import { DockerResourceReports } from '../images/docker-resource-report';
 import { RuntimeServices } from '../service-logs/runtime-services.service';
+import { dockerEndpointKey } from '../../infrastructure/docker/endpoint';
 import { layerEvidence } from '../../infrastructure/docker/fleet-diagnostics';
 import type { AuthRequest } from '../auth/auth.guard';
 import type { Role } from '../auth/auth.decorators';
@@ -133,19 +134,12 @@ export class FleetEvidence {
             const targets = rep.containers
               .slice()
               .sort((a, b) => Number(b.id === v.containerId) - Number(a.id === v.containerId));
-            const t = await this.servers.get(row.serverId);
+            const t = await this.servers.sshTarget(row.serverId);
             const layer = await this.layers
               .get(
-                JSON.stringify([
-                  t.id,
-                  t.updatedAt,
-                  t.dockerSocketPath,
-                  rep.engineId,
-                  v.imageId,
-                  v.containerId,
-                ]),
+                JSON.stringify([dockerEndpointKey(t), rep.engineId, v.imageId, v.containerId]),
                 () =>
-                  this.ssh.withDocker(t, { timeout: 20 }, (e) =>
+                  this.ssh.withDocker(t, { timeout: 20, singleConnection: true }, (e) =>
                     layerEvidence(
                       e,
                       v.imageId,
@@ -175,18 +169,13 @@ export class FleetEvidence {
                 }
               }
             const matching = layer?.engine === rep.engineId ? layer : null;
-            const sizes = new Map(matching?.volumes.map((v) => [v.name, v.bytes]));
             return {
               ...row,
-              report: {
-                ...rep,
-                volumes: rep.volumes.map((v) => ({
-                  ...v,
-                  bytes: v.bytes ?? sizes.get(v.name) ?? null,
-                })),
-              },
               hostObservation,
-              layer: matching,
+              layer: matching && {
+                ...matching,
+                volumes: rep.volumes.map(({ name, bytes }) => ({ name, bytes })),
+              },
               logs,
             };
           })

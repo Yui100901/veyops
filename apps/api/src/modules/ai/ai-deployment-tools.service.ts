@@ -1,3 +1,4 @@
+import { dockerAccessFailure, dockerDiagnostic } from '../../infrastructure/docker/diagnostics';
 import { DockerResources } from '../../infrastructure/docker/resources';
 import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import { isDeepStrictEqual } from 'node:util';
@@ -70,8 +71,6 @@ const probeKeys = new Set([
   'packageActivity',
   'nodeVersion',
   'npmVersion',
-  'dockerVersion',
-  'dockerDaemon',
   'compose',
   'nginxActive',
 ]);
@@ -92,6 +91,13 @@ const logFindings = [
       /pull access denied|manifest unknown|no matching manifest|failed to (?:resolve|pull)\b|toomanyrequests|image pull|镜像拉取/i,
     suggestion:
       '核对镜像名称、平台架构、标签或 Digest、Registry 鉴权和目标的 DNS、TLS 与代理，再选择重试。',
+  },
+  {
+    code: 'DOCKER_ENGINE',
+    match:
+      /Docker (?:Engine (?:拒绝访问|请求失败|API 版本)|引擎已变化|socket|连接的 SSH 凭据)|SSH 服务(?:拒绝|不支持) Unix socket 转发|无法连接 Docker socket/i,
+    suggestion:
+      '核对目标服务器的 SSH 身份、转发策略、Docker socket 路径、访问权限和 Engine API 版本。',
   },
   {
     code: 'PACKAGE_BUSY',
@@ -167,49 +173,54 @@ export class AiDeploymentToolsService {
     {
       serverId: string;
       name: string;
-      status: 'OK' | 'UNAVAILABLE';
+      status: 'OK' | 'PARTIAL' | 'UNAVAILABLE';
       facts: Record<string, string>;
     }[]
   > {
-    return Promise.all(
-      targets.map(async (target) => {
-        let output = '';
-        try {
-          const result = await this.ssh.execute(target, deploymentProbe, {
-            timeout: 12,
-            onData: (text, stream) => {
-              if (stream === 'stdout' && output.length < 8192)
-                output += text.slice(0, 8192 - output.length);
-            },
-          });
-          if (result.exitCode !== 0) throw new Error('无法采集服务器运行环境');
-          const facts = parseDeploymentProbe(output);
-          try {
-            const info = await this.ssh.withDocker(target, { timeout: 5 }, (engine) =>
-              new DockerResources(engine).info(),
-            );
-            facts.dockerDaemon = 'available';
-            if (/^[a-zA-Z0-9+_.-]{1,128}$/.test(info.ServerVersion))
-              facts.dockerVersion = info.ServerVersion;
-          } catch {
-            /* Other host capabilities are still useful. */
-          }
-          return {
-            serverId: target.id,
-            name: target.name,
-            status: 'OK' as const,
-            facts,
-          };
-        } catch {
-          return {
-            serverId: target.id,
-            name: target.name,
-            status: 'UNAVAILABLE' as const,
-            facts: {},
-          };
-        }
-      }),
-    );
+    const inspectHost = async (target: SshTarget) => {
+      let output = '',
+        hostOK = false;
+      try {
+        const result = await this.ssh.execute(target, deploymentProbe, {
+          timeout: 12,
+          onData: (text, stream) => {
+            if (stream === 'stdout' && output.length < 8192)
+              output += text.slice(0, 8192 - output.length);
+          },
+        });
+        hostOK = result.exitCode === 0;
+      } catch {
+        /* The Engine may still be reachable over socket forwarding. */
+      }
+      const facts = hostOK ? parseDeploymentProbe(output) : {};
+      let engineOK = false;
+      try {
+        const info = await this.ssh.withDocker(target, { timeout: 5 }, (e) =>
+          new DockerResources(e).info(),
+        );
+        if (!info.ID) throw Error('Docker Engine 身份不可读');
+        engineOK = true;
+        facts.dockerDaemon = 'available';
+        if (/^[a-zA-Z0-9+_.-]{1,128}$/.test(info.ServerVersion))
+          facts.dockerVersion = info.ServerVersion;
+      } catch (error) {
+        facts.dockerDaemon = 'unknown';
+        facts.dockerErrorCode = dockerAccessFailure(error)?.code ?? 'UNAVAILABLE';
+        facts.dockerDiagnostic = dockerDiagnostic(error, '未能核实 Docker 引擎状态');
+      }
+      const status =
+        hostOK && engineOK
+          ? ('OK' as const)
+          : hostOK || engineOK
+            ? ('PARTIAL' as const)
+            : ('UNAVAILABLE' as const);
+      return { serverId: target.id, name: target.name, status, facts };
+    };
+    const reports = [];
+    for (let i = 0; i < targets.length; i += 4) {
+      reports.push(...(await Promise.all(targets.slice(i, i + 4).map(inspectHost))));
+    }
+    return reports;
   }
 
   async initialization(component: unknown, serverIds: string[]) {
@@ -258,7 +269,7 @@ export class AiDeploymentToolsService {
     for (const report of reports) {
       const facts = report.facts;
       if (
-        report.status !== 'OK' ||
+        report.status === 'UNAVAILABLE' ||
         (repair && facts.probeComplete !== '1') ||
         facts.uid !== '0' ||
         !['debian', 'ubuntu'].includes(facts.os ?? '') ||

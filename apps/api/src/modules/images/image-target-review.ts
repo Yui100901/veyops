@@ -1,3 +1,5 @@
+import { dockerDiagnostic } from '../../infrastructure/docker/diagnostics';
+import { dockerEndpointKey } from '../../infrastructure/docker/endpoint';
 import { ConflictException, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import type { DockerEngine } from '../../infrastructure/docker/engine';
@@ -10,19 +12,6 @@ import { ImageInventoryService } from './image-inventory.service';
 import { type ImageOperationDto, type operationSelections } from './image-operation.dto';
 
 const digest = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
-export function imageEndpoint(t: SshTarget) {
-  return digest([
-    t.id,
-    t.host,
-    t.port,
-    t.username,
-    t.hostKeyFingerprint,
-    t.credentialId,
-    t.credentialNonce,
-    t.dockerSocketPath ?? '/var/run/docker.sock',
-  ]);
-}
-
 type Selection = ReturnType<typeof operationSelections>[number];
 interface DeleteItem {
   serverId: string;
@@ -101,7 +90,7 @@ export class ImageTargetReview {
           } catch (error) {
             if (error instanceof ConflictException) throw error;
             throw new ServiceUnavailableException(
-              '无法核对 ' + t.name + ' 的 Docker 状态，请检查连接和权限',
+              t.name + '：' + dockerDiagnostic(error, '无法核对 Docker 状态，请检查连接和权限'),
             );
           }
         }),
@@ -110,7 +99,7 @@ export class ImageTargetReview {
     }
     const review = digest(
       targets.map((t) => [
-        imageEndpoint(t),
+        dockerEndpointKey(t),
         engineIds[t.id],
         items
           .filter((i) => i.serverId === t.id)
