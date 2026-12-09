@@ -10,7 +10,10 @@ import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import { postgresTestUrl, withIsolatedPostgres } from './helpers/isolated-postgres';
-import type { PhysicalCopy } from '../modules/service-protection/postgres-protection-engine';
+import type {
+  BackupVault,
+  PhysicalCopy,
+} from '../modules/service-protection/postgres-protection-engine';
 
 async function exercise(databaseUrl?: string) {
   const dir = await mkdtemp(join(tmpdir(), 'veyops-service-protection-'));
@@ -54,7 +57,8 @@ async function exercise(databaseUrl?: string) {
         sourceSystemId: '981234',
       };
     },
-    async verify() {
+    async verify(copy: PhysicalCopy, vault: BackupVault) {
+      assert.equal(copy.path, vault.directory + '/.veyops-postgres/' + copy.id + '.dump');
       if (verifyFailure) throw new ProtectionEngineError('INTEGRITY_FAILED');
       return { database: 'veyops_verify_' + 'a'.repeat(32) };
     },
@@ -298,12 +302,79 @@ async function exercise(databaseUrl?: string) {
       .send({ pinned: true })
       .expect(409);
     failRemove = false;
+    // A historical, superseded host fingerprint shares the enrolled server ID
+    // with a healthy copy. Authorize each actual deletion independently.
+    const oldVault = await db
+      .selectFrom('service_protection_copies')
+      .select('vault_json')
+      .where('id', '=', c)
+      .executeTakeFirstOrThrow();
+    const retired = JSON.parse(oldVault.vault_json) as BackupVault;
+    retired.target.hostKeyFingerprint = 'f'.repeat(64);
+    await db
+      .updateTable('service_protection_copies')
+      .set({ vault_json: JSON.stringify(retired), created_at: time.created_at - 4 * 86_400_000 })
+      .where('id', '=', c)
+      .execute();
+    const mixedCleanup = await submit('/cleanup');
+    assert.equal(await settle(mixedCleanup), 'FAILED');
+    assert.ok(removable.includes(d));
+    assert.ok(!removable.includes(c));
+    assert.equal(
+      (await detail()).copies.find((i: { id: string }) => i.id === c).status,
+      'AVAILABLE',
+    );
+    assert.equal(
+      (await detail()).jobs.find((i: { taskId: string }) => i.taskId === mixedCleanup).errorCode,
+      'AUTHORIZATION_CHANGED',
+    );
+    // An older, denied copy must follow a newly eligible one on the next
+    // bounded scan, regardless of their relative creation times.
+    await operator
+      .patch(path + '/copies/' + b + '/pin')
+      .send({ pinned: false })
+      .expect(200);
+    const { removable: retentionCandidates } =
+      await import('../modules/service-protection/service-protection-data.js');
+    assert.deepEqual(
+      (await retentionCandidates(db, svc, 1, Date.now())).map((row) => row.id),
+      [b, c],
+    );
+    await operator
+      .patch(path + '/copies/' + b + '/pin')
+      .send({ pinned: true })
+      .expect(200);
+    await db.updateTable('service_protection_copies').set(oldVault).where('id', '=', c).execute();
     assert.equal(await settle(await submit('/cleanup')), 'SUCCESS');
     assert.ok(removable.includes(d));
     assert.ok(!removable.includes(a) && !removable.includes(b) && !removable.includes(e));
     await viewer.get(path + '/copies?page=2').expect(200);
     await viewer.get(path + '/jobs?page=0').expect(400);
     await operator.post(path.replace(p, randomUUID()) + '/copies/' + e + '/verify').expect(404);
+    // Old copies retain their directory after changing the default backup path
+    // and authorizing a replacement SSH login on the same storage server.
+    const rotated = (
+      await api
+        .post(base + '/credentials')
+        .send({ name: 'rotated vault login', type: 'SSH_PASSWORD', secret: { password } })
+        .expect(201)
+    ).body.data.id;
+    await db
+      .updateTable('servers')
+      .set({ credential_id: rotated })
+      .where('id', '=', servers[1])
+      .execute();
+    await api
+      .put(path)
+      .send({
+        ...config,
+        expectedRevision: 1,
+        cron: null,
+        storage: { ...config.storage, directory: '/new-vault' },
+      })
+      .expect(200);
+    verifyFailure = false;
+    assert.equal(await settle(await submit('/copies/' + a + '/verify')), 'SUCCESS');
     failBackup = true;
     assert.equal(await settle(await submit('/backups')), 'FAILED');
     assert.equal((await detail()).latestBackup.id, e);

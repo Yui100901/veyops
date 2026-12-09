@@ -229,11 +229,11 @@ export async function copyRow(db: Kysely<Database>, serviceId: string, id: strin
 }
 export function originalVault(copy: Copy, current: BackupVault): BackupVault {
   const saved = JSON.parse(copy.vault_json) as BackupVault;
-  // An administrator may rotate the SSH credential for the same enrolled vault.
+  // Use the approved login for this enrolled host, even when future dumps moved
+  // to another directory. Existing copies retain their recorded storage path.
   return saved.target.id === current.target.id &&
-    saved.directory === current.directory &&
     saved.target.hostKeyFingerprint === current.target.hostKeyFingerprint
-    ? current
+    ? { target: current.target, directory: saved.directory }
     : saved;
 }
 export function latestSuccessfulCopy(db: Kysely<Database>, serviceId: string) {
@@ -268,31 +268,36 @@ export async function removable(
     .limit(1)
     .executeTakeFirst();
   const protect = [latest?.id, verified?.id].filter((id): id is string => !!id);
-  return db
-    .selectFrom('service_protection_copies as c')
-    .selectAll('c')
-    .where('c.service_id', '=', serviceId)
-    .where('c.status', 'in', ['AVAILABLE', 'DELETING'])
-    .where('c.pinned', '=', 0)
-    .where('c.created_at', '<=', now - retentionDays * day)
-    .$if(!!ids, (q) => q.where('c.id', 'in', ids!))
-    .$if(!!protect.length, (q) => q.where('c.id', 'not in', protect))
-    .where((eb) =>
-      eb.not(
-        eb.exists(
-          eb
-            .selectFrom('service_protection_jobs as v')
-            .innerJoin('tasks as t', 't.id', 'v.task_id')
-            .select('v.task_id')
-            .whereRef('v.copy_id', '=', 'c.id')
-            .where('v.kind', '=', 'VERIFY')
-            .where('t.status', 'in', runningStatuses),
+  return (
+    db
+      .selectFrom('service_protection_copies as c')
+      .leftJoin('service_protection_jobs as attempt', 'attempt.task_id', 'c.delete_task_id')
+      .selectAll('c')
+      .where('c.service_id', '=', serviceId)
+      .where('c.status', 'in', ['AVAILABLE', 'DELETING'])
+      .where('c.pinned', '=', 0)
+      .where('c.created_at', '<=', now - retentionDays * day)
+      .$if(!!ids, (q) => q.where('c.id', 'in', ids!))
+      .$if(!!protect.length, (q) => q.where('c.id', 'not in', protect))
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom('service_protection_jobs as v')
+              .innerJoin('tasks as t', 't.id', 'v.task_id')
+              .select('v.task_id')
+              .whereRef('v.copy_id', '=', 'c.id')
+              .where('v.kind', '=', 'VERIFY')
+              .where('t.status', 'in', runningStatuses),
+          ),
         ),
-      ),
-    )
-    .orderBy('c.status')
-    .orderBy('c.created_at')
-    .orderBy('c.id')
-    .limit(cleanupBatchSize)
-    .execute();
+      )
+      // First give unattempted copies a turn, then retry the oldest failures.
+      .orderBy((eb) => eb.fn.coalesce('attempt.created_at', eb.val(0)))
+      .orderBy('c.status')
+      .orderBy('c.created_at')
+      .orderBy('c.id')
+      .limit(cleanupBatchSize)
+      .execute()
+  );
 }

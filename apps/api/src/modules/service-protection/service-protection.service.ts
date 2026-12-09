@@ -452,11 +452,14 @@ export class ServiceProtectionService implements OnModuleInit {
         .executeTakeFirst();
       if (!actor) throw new Error();
       await assertScope(db, scope);
-      for (const target of targets)
-        if (
-          !identityMatches(target, await hostIdentity(db, target.id, snapshot.trigger !== 'MANUAL'))
-        )
-          throw new Error();
+      // A cleanup can span several historical vault identities. Check the exact
+      // target for each copy before claiming it below.
+      const automatic = snapshot.trigger !== 'MANUAL';
+      if (job.kind !== 'CLEANUP' || !snapshot.cleanupIds.length) {
+        for (const target of targets)
+          if (!identityMatches(target, await hostIdentity(db, target.id, automatic)))
+            throw new Error();
+      }
       const endpoints =
         job.kind === 'BACKUP'
           ? [config.source]
@@ -530,18 +533,25 @@ export class ServiceProtectionService implements OnModuleInit {
               id,
             ]);
             if (!item) return;
+            const vault = originalVault(item, config.storage);
+            const enrolled = await hostIdentity(tx, vault.target.id, automatic).catch((error) => {
+              if (error instanceof ConflictException) return null;
+              throw error;
+            });
+            const authorized = !!enrolled && identityMatches(vault.target, enrolled);
             await tx
               .updateTable('service_protection_copies')
-              .set({ status: 'DELETING', delete_task_id: task.id })
+              .set({ ...(authorized && { status: 'DELETING' }), delete_task_id: task.id })
               .where('id', '=', id)
               .execute();
-            return item;
+            return { item, vault, authorized };
           });
           if (!victim) continue;
           try {
+            if (!victim.authorized) throw new ProtectionEngineError('AUTHORIZATION_CHANGED');
             await this.engine.remove(
-              JSON.parse(victim.physical_json),
-              originalVault(victim, config.storage),
+              JSON.parse(victim.item.physical_json),
+              victim.vault,
               ctx.signal,
             );
           } catch (error) {

@@ -37,6 +37,7 @@ export interface PhysicalCopy {
 }
 
 const messages = {
+  AUTHORIZATION_CHANGED: '服务器或凭据授权已变更',
   BACKUP_FAILED: '数据库一致性导出失败，请检查数据库、客户端版本和读取权限',
   STORAGE_FAILED: '异机副本写入或读取失败，请检查存储连接、目录权限和可用空间',
   INTEGRITY_FAILED: '副本大小或 SHA-256 不一致，或已无法确认副本实物',
