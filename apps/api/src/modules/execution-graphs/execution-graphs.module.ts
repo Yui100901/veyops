@@ -1,3 +1,7 @@
+import { ImageRebuilds } from '../image-rebuilds/rebuilds.service';
+import { RebuildOrigins } from '../image-rebuilds/rebuild-origin.service';
+import { RebuildContext } from '../image-rebuilds/rebuild-context.service';
+import { RebuildController } from '../image-rebuilds/rebuilds.controller';
 import { Module } from '@nestjs/common';
 import { PipelinesModule } from '../pipelines/pipelines.module';
 import { ExecutionGraphsController } from './execution-graphs.controller';
@@ -17,6 +21,7 @@ import { GraphAiProposalController } from './graph-ai-proposal.controller';
 @Module({
   imports: [PipelinesModule, CommandCenterModule],
   controllers: [
+    RebuildController,
     ExecutionGraphsController,
     GraphAiProposalController,
     GraphRunnerController,
@@ -25,6 +30,9 @@ import { GraphAiProposalController } from './graph-ai-proposal.controller';
     GraphFlowCatalogController,
   ],
   providers: [
+    ImageRebuilds,
+    RebuildOrigins,
+    RebuildContext,
     ExecutionGraphsService,
     GraphRunnerService,
     GraphTriggersService,

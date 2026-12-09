@@ -1,3 +1,4 @@
+import { recipeFromBuild } from '../image-rebuilds/build-source';
 import { ImageInventoryService } from '../images/image-inventory.service';
 import { ServersService } from '../servers/servers.service';
 import {
@@ -421,6 +422,7 @@ export class ArtifactsService {
     snapshot: PipelineSnapshot,
     artifact: Omit<PipelineArtifact, 'id'>,
     flowItemId?: string,
+    guard?: (tx: import('kysely').Transaction<Database>) => Promise<void>,
   ) {
     const grouped = snapshot.graph
       ? artifactIdentity(snapshot, artifact.name, artifact.serverId, flowItemId)
@@ -450,10 +452,14 @@ export class ArtifactsService {
       artifactType === 'DOCKER_IMAGE' && declared?.imageReference
         ? []
         : (artifact.sources ?? snapshot.artifactSources);
+    const recipe =
+      artifact.rebuildRecipe ??
+      (artifact.buildInputs ? recipeFromBuild(snapshot, artifact.buildInputs) : undefined);
     const physicalJson = artifact.physical ? JSON.stringify(artifact.physical) : null;
     const locationKey = artifact.physical ? physicalKey(artifact.physical) : null;
     const composeChecksum = artifact.composeYaml ? checksumOf(artifact.composeYaml) : null;
     await this.database.db.transaction().execute(async (tx) => {
+      if (guard) await guard(tx);
       if (grouped || locationKey || artifact.artifactDefinitionId || artifact.composeArtifactId)
         await lockProjectGraph(tx);
       if (artifact.artifactDefinitionId) {
@@ -576,6 +582,10 @@ export class ArtifactsService {
           storage_type: storageType,
           storage_key: artifact.storageKey,
           archive_key: artifact.archiveKey ?? null,
+          image_build_recipe: recipe ? JSON.stringify(recipe) : null,
+          rebuilt_from_artifact_id: artifact.rebuildParent?.artifactId ?? null,
+          rebuilt_from_image_id: artifact.rebuildParent?.imageId ?? null,
+          rebuilt_from_server_id: artifact.rebuildParent?.serverId ?? null,
           built_image_id:
             artifact.builtImageId ?? artifact.imageId ?? artifact.physical?.imageId ?? null,
           built_image_platform:
@@ -888,6 +898,8 @@ export class ArtifactsService {
       imageTag: r.image_tag,
       imageDigest: isLocalImage(r.storage_type) ? null : r.image_digest,
       imageId: r.built_image_id ?? (isLocalImage(r.storage_type) ? r.image_digest : null),
+      rebuiltFromArtifactId: r.rebuilt_from_artifact_id,
+      rebuiltFromImageId: r.rebuilt_from_image_id,
       imagePlatform: r.built_image_platform ?? r.archive_image_platform ?? physicalOf(r)?.platform,
       checksum: r.checksum,
       sizeBytes: r.size_bytes,

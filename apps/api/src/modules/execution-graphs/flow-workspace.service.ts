@@ -429,7 +429,7 @@ export class FlowWorkspaceService {
   async restore(
     workspace: FlowWorkspace,
     fingerprint: string,
-    context: TaskExecutionContext,
+    context: Pick<TaskExecutionContext, 'signal'>,
     stage: (archive: string) => Promise<RestoreArchive>,
     stageOnTarget?: (archive: string, target: SshTarget) => Promise<RestoreArchive>,
   ) {

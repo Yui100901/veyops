@@ -32,13 +32,26 @@ export async function buildDockerImage(
   build: ImageBuild,
 ) {
   const context = await buildContext(files, build.directory, build.dockerfile, engine.signal);
+  const image = await buildPreparedImage(engine, context, build);
+  return { ...image, contextDigest: context.digest() };
+}
+
+export function checkBuildDockerfile(dockerfile: string) {
   // Engine's classic builder accepts a tar context and scoped registry config without a client session.
   if (
     /^\s*#\s*syntax\s*=|^\s*(?:RUN|ADD|COPY|FROM)\s+(?:[^\n]*\s)?--(?:mount|secret|ssh|link|platform|exclude|parents|checksum)(?:=|\s)|^\s*(?:RUN|COPY)\s+<</im.test(
-      context.dockerfile,
+      dockerfile,
     )
   )
     throw Error('Dockerfile 需要 BuildKit 专用功能，当前内置构建支持 Engine 经典构建器');
+}
+
+export async function buildPreparedImage(
+  engine: DockerEngine,
+  context: { dockerfile: string; start: () => Readable },
+  build: ImageBuild,
+) {
+  checkBuildDockerfile(context.dockerfile);
   const auth = build.registry;
   const query = new URLSearchParams({
     dockerfile: build.dockerfile,

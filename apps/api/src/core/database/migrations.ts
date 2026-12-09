@@ -2730,6 +2730,57 @@ export const migrationProvider: MigrationProvider = {
           await db.schema.alterTable('artifacts').dropColumn('built_image_id').execute();
         },
       } satisfies Migration,
+      '089_image_rebuild_provenance': {
+        async up(db) {
+          for (const name of [
+            'image_build_recipe',
+            'rebuilt_from_artifact_id',
+            'rebuilt_from_image_id',
+            'rebuilt_from_server_id',
+          ])
+            await db.schema.alterTable('artifacts').addColumn(name, 'text').execute();
+          await db.schema
+            .createIndex('artifacts_rebuild_image')
+            .on('artifacts')
+            .columns(['project_id', 'rebuilt_from_server_id', 'rebuilt_from_image_id'])
+            .execute();
+          await db.schema
+            .createIndex('artifacts_rebuild_parent')
+            .on('artifacts')
+            .column('rebuilt_from_artifact_id')
+            .execute();
+          await db.schema
+            .createTable('image_rebuild_previews')
+            .addColumn('id', 'text', (c) => c.primaryKey())
+            .addColumn('project_id', 'text', (c) =>
+              c.notNull().references('projects.id').onDelete('cascade'),
+            )
+            .addColumn('user_id', 'text', (c) =>
+              c.notNull().references('users.id').onDelete('cascade'),
+            )
+            .addColumn('plan_json', 'text', (c) => c.notNull())
+            .addColumn('expires_at', 'bigint', (c) => c.notNull())
+            .addColumn('task_id', 'text')
+            .execute();
+          await db.schema
+            .createIndex('image_rebuild_preview_expiry')
+            .on('image_rebuild_previews')
+            .column('expires_at')
+            .execute();
+        },
+        async down(db) {
+          await db.schema.dropTable('image_rebuild_previews').execute();
+          await db.schema.dropIndex('artifacts_rebuild_image').execute();
+          await db.schema.dropIndex('artifacts_rebuild_parent').execute();
+          for (const name of [
+            'image_build_recipe',
+            'rebuilt_from_artifact_id',
+            'rebuilt_from_image_id',
+            'rebuilt_from_server_id',
+          ])
+            await db.schema.alterTable('artifacts').dropColumn(name).execute();
+        },
+      } satisfies Migration,
     };
   },
 };

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { Transform } from 'node:stream';
 import { createReadStream, constants } from 'node:fs';
 import { lstat, readdir, readlink, realpath } from 'node:fs/promises';
 import { posix } from 'node:path';
@@ -75,6 +77,8 @@ export async function buildContext(
   root: string,
   file: string,
   signal: AbortSignal,
+  stableTime = false,
+  visit?: (path: string) => void,
 ) {
   if (
     !posix.isAbsolute(root) ||
@@ -107,11 +111,19 @@ export async function buildContext(
   if (ignore) controls.set(ignoreName, ignore);
   const patterns = rules(ignore?.toString('utf8') ?? '');
   const output = pack();
+  const manifest = createHash('sha256');
+  let fingerprint: string | undefined;
+  const record = (path: string, mode: number, kind: string, value: string) => {
+    // Git metadata changes even between two checkouts of one commit. The source fingerprint
+    // describes the application tree. A prepared rebuild also verifies the exact tar bytes.
+    if (!path.split('/').includes('.git'))
+      manifest.update(JSON.stringify([path, mode & 0o777, kind, value]) + '\n');
+  };
   const produce = async (directory: string) => {
     signal.throwIfAborted();
     const base = posix.join(root, directory);
     if ((await fs.real(base)) !== base) throw Error('Docker 构建目录在读取期间发生变化');
-    for (const leaf of await fs.list(base)) {
+    for (const leaf of (await fs.list(base)).sort()) {
       signal.throwIfAborted();
       if (!leaf || leaf === '.' || leaf === '..' || leaf.includes('/') || leaf.includes('\0'))
         throw Error('无效的构建文件名');
@@ -125,21 +137,43 @@ export async function buildContext(
         if (parents.some((parent) => rule.matches(parent))) include = rule.include;
       const directoryEntry = stat.isDirectory();
       if (include || name === file || name === ignoreName) {
-        const hdr = { name, mode: stat.mode & 0o7777, size: stat.size };
+        visit?.(name);
+        const hdr = {
+          name,
+          ...(stableTime && { mtime: new Date(0) }),
+          mode: stat.mode & 0o7777,
+          size: stat.size,
+        };
         const checkedControl = controls.get(name);
         if (checkedControl) {
           if (!stat.isFile()) throw Error('构建控制文件在读取期间发生变化');
+          record(
+            name,
+            stat.mode,
+            'file',
+            createHash('sha256').update(checkedControl).digest('hex'),
+          );
           output.entry({ ...hdr, size: checkedControl.length }, checkedControl);
         } else if (stat.isFile()) {
           if ((await fs.real(path)) !== path) throw Error('构建文件在读取期间发生变化');
-          await pipeline(fs.open(path), output.entry(hdr), { signal });
+          const hash = createHash('sha256');
+          const observe = new Transform({
+            transform(chunk, _encoding, done) {
+              hash.update(chunk);
+              done(null, chunk);
+            },
+          });
+          await pipeline(fs.open(path), observe, output.entry(hdr), { signal });
+          record(name, stat.mode, 'file', hash.digest('hex'));
         } else if (directoryEntry || stat.isSymbolicLink()) {
+          const linkname = directoryEntry ? '' : await fs.link(path);
+          record(name, stat.mode, directoryEntry ? 'directory' : 'symlink', linkname);
           output.entry(
             {
               ...hdr,
               size: 0,
               type: directoryEntry ? 'directory' : 'symlink',
-              ...(!directoryEntry && { linkname: await fs.link(path) }),
+              ...(!directoryEntry && { linkname }),
             },
             Buffer.alloc(0),
           );
@@ -154,10 +188,20 @@ export async function buildContext(
   };
   const start = () => {
     void produce('').then(
-      () => output.finalize(),
+      () => {
+        fingerprint = manifest.digest('hex');
+        output.finalize();
+      },
       (error) => output.destroy(error),
     );
     return output;
   };
-  return { dockerfile: dockerfile.toString('utf8'), start };
+  return {
+    dockerfile: dockerfile.toString('utf8'),
+    start,
+    digest: () => {
+      if (!fingerprint) throw Error('Docker 上下文传输未完成');
+      return fingerprint;
+    },
+  };
 }

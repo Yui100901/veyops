@@ -4,6 +4,7 @@ declare module 'tar-stream' {
     name: string;
     size: number;
     mode?: number;
+    mtime?: Date;
     linkname?: string;
     type?: string;
   }
