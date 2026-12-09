@@ -169,6 +169,11 @@ export function SimplifiedStartSettings({
   function sourceChange(id: string, config: Partial<SimplifiedSource>) {
     updateSources(sources.map((source) => (source.id === id ? { ...source, ...config } : source)));
   }
+  function selectSourceRepository(lineId: string, repositoryId?: string) {
+    const source = sources.find((row) => row.id === lineId);
+    if (source && source.repositoryId !== repositoryId)
+      sourceChange(lineId, { repositoryId, ref: undefined });
+  }
   function control(
     id: string,
     name: string,
@@ -283,11 +288,7 @@ export function SimplifiedStartSettings({
                       '项目仓库',
                       'REPOSITORY',
                       source.repositoryId,
-                      (value) =>
-                        sourceChange(source.id, {
-                          repositoryId: value as string | undefined,
-                          ref: undefined,
-                        }),
+                      (value) => selectSourceRepository(source.id, value as string | undefined),
                     )}
                     {canCreateRepository && (
                       <button
@@ -378,8 +379,7 @@ export function SimplifiedStartSettings({
               role={resourceContext.role}
               onClose={() => setPicker(null)}
               onSaved={(repository) => {
-                if (picker.line)
-                  sourceChange(picker.line, { repositoryId: repository.id, ref: undefined });
+                if (picker.line) selectSourceRepository(picker.line, repository.id);
                 else if (sources.length < 12)
                   updateSources([
                     ...sources,

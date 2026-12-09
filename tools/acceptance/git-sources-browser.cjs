@@ -137,9 +137,37 @@ async function main() {
       ).items.filter((r) => r.projectRepositoryId).length,
       2,
     );
+    const pinned = await api('GET', path);
+    const pinnedRows = pinned.draft.canvas.nodes.find((n) => n.id === start.id).start.sources;
+    const pin = { kind: 'TAG', value: 'v1.2.3' };
+    pinnedRows[1].ref = pin;
+    pinnedRows[2].ref = { kind: 'BRANCH', value: 'release/test' };
+    await api('PUT', path + '/draft', {
+      expectedRevision: pinned.revision,
+      definition: pinned.draft,
+    });
+    await page.reload();
+    await panel();
+    await button('从其他仓库添加').nth(1).click();
+    dialog = page.getByRole('dialog');
+    await dialog.getByRole('radio').first().check();
+    await dialog.getByRole('button', { name: '加入项目并选用', exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    await selectors.nth(2).selectOption('');
+    const savedPins = page.waitForResponse(
+      (r) => r.request().method() === 'PUT' && r.url().endsWith('/execution-graph/draft'),
+    );
+    await button('保存草稿').click();
+    assert.ok((await savedPins).ok());
+    const after = (await api('GET', path)).draft.canvas;
+    const afterRows = after.nodes.find((n) => n.id === start.id).start.sources;
+    assert.deepEqual(afterRows[1], { ...rows[1], ref: pin });
+    assert.ok(!afterRows[2].ref && !afterRows[2].repositoryId);
+    assert.deepEqual(afterRows[0], rows[0]);
+    assert.deepEqual(otherStarts(after), otherStarts(draft));
     assert.deepEqual(failures, []);
     console.log(
-      'Git source picker: cancel, exact source row, append, save, reopen and preserve other starts passed',
+      'Git source picker: multi-select, conflict recovery, row assignment, cancellation, append and version pin preservation passed',
     );
   } finally {
     await browser.close();
