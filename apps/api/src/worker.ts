@@ -5,6 +5,7 @@ import { AppModule } from './app.module';
 import { ConfigFilesService } from './modules/config-files/config-files.service';
 import { ServiceProtectionScheduler } from './modules/service-protection/service-protection-scheduler';
 import { TaskWorkerService } from './modules/tasks/task-worker.service';
+import { ExternalJobs } from './modules/external-jobs/external-jobs.service';
 import { NotificationsService } from './modules/notifications/notifications.service';
 import { MonitoringService } from './modules/monitoring/monitoring.service';
 import { ServiceLogsService } from './modules/service-logs/service-logs.service';
@@ -21,6 +22,7 @@ async function main() {
   app.get(ConfigFilesService).startCleanup();
   app.get(ServiceProtectionScheduler).start();
   app.get(NotificationsService).start();
+  app.get(ExternalJobs).start();
   app.get(MonitoringService).start();
   app.get(ServiceLogsService).start();
   app.get(ServiceMonitorObservations).start();
