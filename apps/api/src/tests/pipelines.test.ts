@@ -773,9 +773,11 @@ for (const location of ['TARGET', 'MANAGER'] as const)
           json: async () => ({ Id: digest, Os: 'linux', Architecture: 'amd64' }),
           stream: async (path: string) =>
             Readable.from([
-              path.includes('/push?')
-                ? Buffer.from(JSON.stringify({ aux: { Digest: digest } }))
-                : Buffer.from(archiveContents),
+              path === '/auth'
+                ? Buffer.from(JSON.stringify({ Status: 'Login Succeeded' }))
+                : path.includes('/push?')
+                  ? Buffer.from(JSON.stringify({ aux: { Digest: digest } }))
+                  : Buffer.from(archiveContents),
             ]),
         };
         const withDocker = async (
@@ -792,8 +794,7 @@ for (const location of ['TARGET', 'MANAGER'] as const)
             let stdout = '';
             if (command.includes("printf 'VEYOPS_ARTIFACT"))
               stdout = `VEYOPS_ARTIFACT:${archiveChecksum}:${archiveContents.length}\n`;
-            else if (command.includes('image inspect') && buildOnly)
-              stdout = digest + '\n';
+            else if (command.includes('image inspect') && buildOnly) stdout = digest + '\n';
             else if (command.includes(' push ')) {
               const tag = /:([^:']+)'$/.exec(command)?.[1];
               stdout = `${tag}: digest: ${digest} size: 456\n`;

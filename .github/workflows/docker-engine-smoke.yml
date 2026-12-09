@@ -35,7 +35,7 @@ jobs:
         env:
           TEST_DOCKER_SOCKET: /var/run/docker.sock
           TEST_DOCKER_IMAGE: busybox:1.36.1
-        run: node --test apps/api/dist/tests/docker-engine*.test.js apps/api/dist/tests/deployment-protection.test.js
+        run: node --test --test-concurrency=1 apps/api/dist/tests/docker-engine*.test.js apps/api/dist/tests/deployment-protection.test.js apps/api/dist/tests/pipelines.test.js apps/api/dist/tests/pipeline-delivery.test.js apps/api/dist/tests/flow-image-artifact.test.js
       - name: Start an isolated rootless daemon for the runner account
         run: |
           if ! command -v dockerd-rootless-setuptool.sh >/dev/null; then
