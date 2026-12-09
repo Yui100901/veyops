@@ -55,10 +55,11 @@ class ServiceMonitorObservationController {
     return this.state.refresh(id, locationId);
   }
 }
+import { IncidentCases, IncidentController } from './incident-cases';
 @Global()
 @Module({
-  providers: [ServiceMonitorObservations],
+  providers: [ServiceMonitorObservations, IncidentCases],
   exports: [ServiceMonitorObservations],
-  controllers: [ServiceMonitorObservationController],
+  controllers: [ServiceMonitorObservationController, IncidentController],
 })
 export class ServiceMonitorObservationsModule {}

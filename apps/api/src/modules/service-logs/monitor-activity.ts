@@ -135,9 +135,17 @@ export async function monitorNotices(
   filters: NotificationsQuery,
 ) {
   let query = monitorInbox(db, userId)
+    .leftJoin('service_monitor_host_outages as open', 'open.event_id', 'e.host_event_id')
+    .leftJoin('incident_cases as ic', 'ic.anchor_id', 'e.host_event_id')
+    .leftJoin('users as owner', 'owner.id', 'ic.owner_id')
     .select([
       ...eventFields,
       'e.host_event_id as root',
+      'owner.username as handler',
+      'ic.latest_note as note',
+      'ic.latest_task as task',
+      'ic.reviewed_at as reviewed',
+      'open.event_id as activeRoot',
       's.name as serviceName',
       'n.id as noticeId',
       'n.read_at as readAt',
@@ -210,78 +218,98 @@ export async function monitorNotices(
     if (group) group.push(member);
     else byRoot.set(member.root!, [member]);
   }
-  return rows.map(({ noticeId, readAt, deliveredAt, root, serviceName, ...event }) => {
-    const affected = root ? byRoot.get(root) : undefined;
-    const representative =
-      affected?.find((row) => row.locationId === event.locationId) ?? affected?.[0];
-    // Keep historical receipts usable when their original project has been archived.
-    const monitorEvent =
-      representative &&
-      (event.kind === 'HOST_RECOVERED' || event.locationId !== representative.locationId)
-        ? {
-            id: representative.eventId,
-            kind: representative.kind,
-            status: representative.status,
-            level: representative.level,
-            message: representative.message,
-            createdAt: representative.createdAt,
-            serverId: representative.serverId,
-            serverName: representative.serverName,
-            locationId: representative.locationId,
-            monitorId: representative.monitorId,
-            monitorName: representative.monitorName,
-            type: representative.type,
-            serviceId: representative.serviceId,
-            projectId: representative.projectId,
-            projectName: representative.projectName,
-          }
-        : event;
-    return {
-      id: noticeId,
+  return rows.map(
+    ({
+      noticeId,
       readAt,
-      createdAt: Number(deliveredAt),
-      stage: 'SERVICE_MONITOR' as const,
-      level: event.level,
-      status: event.status,
-      taskId: null,
-      projectId: monitorEvent.projectId,
-      projectName: monitorEvent.projectName,
-      serviceId: monitorEvent.serviceId,
-      serviceName: representative ? representative.serviceName : serviceName,
-      environmentId: null,
-      environmentName: null,
-      mailStatus: null,
-      monitorEvent,
-      ...(affected?.length
-        ? {
-            hostIncident: {
-              status: event.level === 'NORMAL' ? ('RECOVERED' as const) : ('UNREACHABLE' as const),
-              serverId: event.serverId,
-              serverName: event.serverName,
-              affectedLocations: affected.map(
-                ({
-                  eventId,
-                  locationId,
-                  monitorId,
-                  monitorName,
-                  projectId,
-                  projectName,
-                  serviceId,
-                  type,
-                }) => ({
-                  eventId,
-                  locationId,
-                  monitorId,
-                  monitorName,
-                  projectId,
-                  projectName,
-                  serviceId,
-                  type,
-                }),
-              ),
-            },
-          }
-        : {}),
-    };
-  });
+      deliveredAt,
+      root,
+      handler,
+      note,
+      task,
+      reviewed,
+      activeRoot,
+      serviceName,
+      ...event
+    }) => {
+      const affected = root ? byRoot.get(root) : undefined;
+      const representative =
+        affected?.find((row) => row.locationId === event.locationId) ?? affected?.[0];
+      // Keep historical receipts usable when their original project has been archived.
+      const monitorEvent =
+        representative &&
+        (event.kind === 'HOST_RECOVERED' || event.locationId !== representative.locationId)
+          ? {
+              id: representative.eventId,
+              kind: representative.kind,
+              status: representative.status,
+              level: representative.level,
+              message: representative.message,
+              createdAt: representative.createdAt,
+              serverId: representative.serverId,
+              serverName: representative.serverName,
+              locationId: representative.locationId,
+              monitorId: representative.monitorId,
+              monitorName: representative.monitorName,
+              type: representative.type,
+              serviceId: representative.serviceId,
+              projectId: representative.projectId,
+              projectName: representative.projectName,
+            }
+          : event;
+      return {
+        id: noticeId,
+        readAt,
+        createdAt: Number(deliveredAt),
+        stage: 'SERVICE_MONITOR' as const,
+        level: event.level,
+        status: event.status,
+        taskId: null,
+        projectId: monitorEvent.projectId,
+        projectName: monitorEvent.projectName,
+        serviceId: monitorEvent.serviceId,
+        serviceName: representative ? representative.serviceName : serviceName,
+        environmentId: null,
+        environmentName: null,
+        mailStatus: null,
+        monitorEvent,
+        ...(affected?.length
+          ? {
+              hostIncident: {
+                status:
+                  event.level === 'NORMAL' ? ('RECOVERED' as const) : ('UNREACHABLE' as const),
+                serverId: event.serverId,
+                serverName: event.serverName,
+                handler,
+                note,
+                task,
+                reviewed,
+                active: !!activeRoot,
+                affectedLocations: affected.map(
+                  ({
+                    eventId,
+                    locationId,
+                    monitorId,
+                    monitorName,
+                    projectId,
+                    projectName,
+                    serviceId,
+                    type,
+                  }) => ({
+                    eventId,
+                    locationId,
+                    monitorId,
+                    monitorName,
+                    projectId,
+                    projectName,
+                    serviceId,
+                    type,
+                  }),
+                ),
+              },
+            }
+          : {}),
+      };
+    },
+  );
 }

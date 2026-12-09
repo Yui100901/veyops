@@ -14,6 +14,7 @@ import type { Database } from '../../core/database/schema';
 import type { TaskPayload } from '../tasks/tasks.types';
 import { meetsMinimum, NotificationMailService } from './notification-mail.service';
 import { isAutomaticTrigger } from './notification.types';
+import { operationsInbox, operationsNotices } from './operations-notices';
 import { addressProbeInbox, addressProbeNotices } from './address-probe-alerts';
 import { capacityInbox, capacityNotices } from '../monitoring/mount-capacity';
 import { monitorInbox, monitorNotices } from '../service-logs/monitor-activity';
@@ -269,7 +270,18 @@ export class NotificationsService implements OnApplicationBootstrap {
       .select((eb) => eb.fn.countAll().as('count'))
       .where('n.read_at', 'is', null)
       .executeTakeFirstOrThrow();
-    return { unreadCount: Number(count) + Number(monitor.count) + Number(address.count) + Number(capacity.count) };
+    const ops = await operationsInbox(this.database.db, userId)
+      .where('n.read_at', 'is', null)
+      .select((eb) => eb.fn.countAll().as('count'))
+      .executeTakeFirstOrThrow();
+    return {
+      unreadCount:
+        Number(ops.count) +
+        Number(count) +
+        Number(monitor.count) +
+        Number(address.count) +
+        Number(capacity.count),
+    };
   }
 
   async list(userId: string, filters: NotificationsQuery) {
@@ -308,18 +320,20 @@ export class NotificationsService implements OnApplicationBootstrap {
       ...row,
       summary: JSON.parse(summary_json) as NotificationSummary,
     }));
-    const [monitorItems, addressItems, capacityItems] = await Promise.all([
+    const [monitorItems, addressItems, capacityItems, operations] = await Promise.all([
       monitorNotices(this.database.db, userId, filters),
       addressProbeNotices(this.database.db, userId, filters),
       capacityNotices(this.database.db, userId, filters),
+      operationsNotices(this.database.db, userId, filters),
     ]);
-    const items = [...taskItems, ...monitorItems, ...addressItems, ...capacityItems]
+    const items = [...taskItems, ...monitorItems, ...addressItems, ...capacityItems, ...operations]
       .sort((a, b) => Number(b.createdAt) - Number(a.createdAt) || b.id.localeCompare(a.id))
       .slice(0, 200);
     return { unreadCount, items };
   }
 
   async markRead(userId: string, id?: string) {
+    const operations = operationsInbox(this.database.db, userId).select('n.id');
     const visible = this.inbox(userId).select('n.id');
     const monitor = monitorInbox(this.database.db, userId).select('n.id');
     const address = addressProbeInbox(this.database.db, userId).select('n.id');
@@ -329,6 +343,7 @@ export class NotificationsService implements OnApplicationBootstrap {
       !(await visible.where('n.id', '=', id).executeTakeFirst()) &&
       !(await monitor.where('n.id', '=', id).executeTakeFirst()) &&
       !(await address.where('n.id', '=', id).executeTakeFirst()) &&
+      !(await operations.where('n.id', '=', id).executeTakeFirst()) &&
       !(await capacity.where('n.id', '=', id).executeTakeFirst())
     )
       throw new NotFoundException('通知不存在');
@@ -351,6 +366,13 @@ export class NotificationsService implements OnApplicationBootstrap {
       .where('id', 'in', address);
     if (id) addressUpdate = addressUpdate.where('id', '=', id);
     await this.database.db.transaction().execute(async (tx) => {
+      await tx
+        .updateTable('operations_notices')
+        .set({ read_at: Date.now() })
+        .where('read_at', 'is', null)
+        .where('id', 'in', operations)
+        .$if(!!id, (q) => q.where('id', '=', id!))
+        .execute();
       await tx.executeQuery(addressUpdate.compile());
       await tx.executeQuery(update.compile());
       await tx.executeQuery(monitorUpdate.compile());

@@ -5,6 +5,7 @@ import { executionFlowTaskPath } from '../execution-graph/graph-workbench-contex
 import { monitorEventPath, serverServiceManagementPath } from './service-monitor-route';
 import { monitorEventNames, type MonitorEvent } from './monitor-activity';
 
+import { IncidentCollaboration } from './IncidentCollaboration';
 interface Instance {
   id: string;
   name: string;
@@ -71,6 +72,7 @@ export function MonitorEventDetail({ event, canEdit }: { event: MonitorEvent; ca
           </>
         )
       )}
+      <IncidentCollaboration key={event.id} id={event.id} canEdit={canEdit} />
       {canEdit && (
         <a
           className="button secondary small"
@@ -112,12 +114,24 @@ export function EventReturnLink({ executionId }: { executionId: string }) {
   const event = useResource<{ id: string; monitorId: string; locationId: string }>(
     '/service-monitor-responses/' + encodeURIComponent(executionId) + '/context',
   );
+  const cases = useResource<{ id: string; monitorId: string; locationId: string }[]>(
+    '/tasks/' + encodeURIComponent(executionId) + '/incidents',
+  );
   return (
-    event.data && (
-      <a className="back-link" href={'#' + monitorEventPath(event.data)}>
-        返回告警位置
-      </a>
-    )
+    <>
+      {event.data && (
+        <a className="back-link" href={'#' + monitorEventPath(event.data)}>
+          返回告警位置
+        </a>
+      )}
+      {cases.data
+        ?.filter((c) => c.id !== event.data?.id)
+        .map((c) => (
+          <a key={c.id} href={'#' + monitorEventPath(c)}>
+            返回关联故障
+          </a>
+        ))}{' '}
+    </>
   );
 }
 
