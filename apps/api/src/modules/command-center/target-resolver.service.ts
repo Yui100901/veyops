@@ -1,9 +1,13 @@
 import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import { createHash } from 'node:crypto';
-import type { Kysely } from 'kysely';
+import type { Kysely, Transaction } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
 import type { Database } from '../../core/database/schema';
+import type { SavedTargetsTable } from '../../core/database/saved-target-migration';
+import { lockProjectGraph } from '../projects/project-guards';
+import { requireSavedTarget, savedTargetChanges, type SavedMember } from './saved-targets';
 import { ExecutionOptionsDto, TargetSelectionDto } from './command.dto';
+import { sshExecutionTargets } from '../servers/ssh-execution-targets';
 import type { SshTarget } from '../../infrastructure/ssh/ssh.service';
 import type { CreateTaskInput } from '../tasks/tasks.types';
 import {
@@ -64,7 +68,58 @@ export class TargetResolver {
     return { legacyIds, serverIds };
   }
 
-  async resolve(input: TargetSelectionDto, db: Kysely<Database> = this.database.db) {
+  private async taggedServers(db: Kysely<Database>, tags: string[]) {
+    const candidates = await db
+      .selectFrom('servers')
+      .select(['id', 'tags_json'])
+      .where('is_active', '=', 1)
+      .orderBy('id')
+      .execute();
+    return candidates
+      .filter((server) => {
+        const labels: string[] = JSON.parse(server.tags_json);
+        return tags.every((tag) => labels.includes(tag));
+      })
+      .map((server) => server.id);
+  }
+
+  private async expandSaved(db: Kysely<Database>, rule: SavedTargetsTable) {
+    const tags: string[] = JSON.parse(rule.tags_json);
+    const includes: string[] = JSON.parse(rule.include_json);
+    const excludes = new Set<string>(JSON.parse(rule.exclude_json));
+    const explicit = includes.length
+      ? await db
+          .selectFrom('servers')
+          .select('id')
+          .where('id', 'in', includes)
+          .where('is_active', '=', 1)
+          .execute()
+      : [];
+    const ids = new Set(explicit.map((s) => s.id));
+    if (tags.length) for (const id of await this.taggedServers(db, tags)) ids.add(id);
+    return [...ids].filter((id) => !excludes.has(id)).sort();
+  }
+
+  private async selection(input: TargetSelectionDto, db: Kysely<Database>) {
+    if (input.savedTargetId) {
+      if (
+        [
+          input.serverIds,
+          input.groupIds,
+          input.tags,
+          input.projectIds,
+          input.environmentIds,
+          input.deploymentTargetIds,
+        ].some((s) => s?.length)
+      )
+        throw new BadRequestException('常用目标不能与其他目标选择条件混用');
+      const rule = await requireSavedTarget(db, input.savedTargetId);
+      return { rule, ids: await this.expandSaved(db, rule) };
+    }
+    return { rule: undefined, ids: await this.manualIds(input, db) };
+  }
+
+  private async manualIds(input: TargetSelectionDto, db: Kysely<Database>) {
     const ids = [...(input.serverIds ?? [])];
     for (const groupId of input.groupIds ?? []) {
       const group = await db
@@ -100,89 +155,78 @@ export class TargetResolver {
         .execute();
       ids.push(...members.map((member) => member.server_id));
     }
-    if (input.tags?.length) {
-      const candidates = await db
-        .selectFrom('servers')
-        .select(['id', 'tags_json'])
-        .where('is_active', '=', 1)
-        .orderBy('id')
-        .execute();
-      ids.push(
-        ...candidates
-          .filter((server) =>
-            input.tags!.every((tag) => (JSON.parse(server.tags_json) as string[]).includes(tag)),
-          )
-          .map((server) => server.id),
-      );
-    }
-    const distinct = [...new Set(ids)];
-    if (!distinct.length)
-      throw new BadRequestException('请明确选择至少一台目标服务器；不会默认选择全部服务器');
-    if (distinct.length > 100) throw new BadRequestException('单次最多操作100台服务器');
-    const targets = await db
-      .selectFrom('servers as s')
-      .leftJoin('credentials as c', 'c.id', 's.credential_id')
-      .select([
-        's.id',
-        's.name',
-        's.host',
-        's.port',
-        's.username',
-        's.credential_id',
-        's.host_key_fingerprint',
-        'c.nonce',
-        'c.status as credential_status',
-        'c.type as credential_type',
-      ])
-      .where('s.is_active', '=', 1)
-      .where('s.id', 'in', distinct)
-      .execute();
-    if (targets.length !== distinct.length)
-      throw new BadRequestException('部分目标不可用，已拒绝整个批量操作');
-    for (const target of targets) {
-      if (
-        !target.credential_id ||
-        !target.host_key_fingerprint ||
-        !target.nonce ||
-        target.credential_status !== 'ACTIVE' ||
-        !['SSH_PASSWORD', 'SSH_KEY'].includes(target.credential_type ?? '')
-      )
-        throw new BadRequestException(
-          `请先为服务器 ${target.name} 配置 SSH 凭据和已确认的主机指纹`,
-        );
-    }
-    // Keep the selection order instead of relying on an IN query's unspecified ordering.
-    const byId = new Map(targets.map((target) => [target.id, target]));
-    return distinct.map((id): SshTarget => {
-      const target = byId.get(id)!;
-      return {
-        id,
-        name: target.name,
-        host: target.host,
-        port: target.port,
-        username: target.username,
-        credentialId: target.credential_id,
-        hostKeyFingerprint: target.host_key_fingerprint,
-        credentialNonce: target.nonce!,
-      };
-    });
+    if (input.tags?.length) ids.push(...(await this.taggedServers(db, input.tags)));
+    return [...new Set(ids)];
   }
 
-  private hash(targets: SshTarget[]) {
-    return createHash('sha256').update(JSON.stringify(targets)).digest('hex');
+  private async resolved(input: TargetSelectionDto, db: Kysely<Database>, allowEmptySaved = false) {
+    const { ids, rule } = await this.selection(input, db);
+    if (!ids.length && (!allowEmptySaved || !rule))
+      throw new BadRequestException(
+        rule
+          ? '常用目标当前未匹配到启用的服务器，无法执行'
+          : '请明确选择至少一台目标服务器；不会默认选择全部服务器',
+      );
+    const targets = await sshExecutionTargets(db, ids);
+    return { rule, targets };
+  }
+
+  async resolve(input: TargetSelectionDto, db: Kysely<Database> = this.database.db) {
+    return (await this.resolved(input, db)).targets;
+  }
+
+  private hash(targets: SshTarget[], rule?: SavedTargetsTable) {
+    return createHash('sha256')
+      .update(
+        JSON.stringify(
+          rule ? [rule.id, rule.tags_json, rule.include_json, rule.exclude_json, targets] : targets,
+        ),
+      )
+      .digest('hex');
   }
 
   async preview(input: TargetSelectionDto, db: Kysely<Database> = this.database.db) {
-    const targets = await this.resolve(input, db);
+    const { rule, targets } = await this.resolved(input, db, true);
+    const members = targets.map(({ id, name, host }) => ({ id, name, host }));
     return {
       count: targets.length,
-      targets: targets.map(({ id, name, host }) => ({ id, name, host })),
-      targetHash: this.hash(targets),
+      targets: members,
+      targetHash: this.hash(targets, rule),
+      ...(rule && {
+        savedTarget: {
+          id: rule.id,
+          name: rule.name,
+          confirmedAt: rule.confirmed_at,
+          ...savedTargetChanges(
+            rule.confirmed_json ? (JSON.parse(rule.confirmed_json) as SavedMember[]) : null,
+            members,
+          ),
+        },
+      }),
     };
+  }
+
+  async confirmSavedSelection(
+    tx: Transaction<Database>,
+    input: TargetSelectionDto,
+    expectedTargetHash: string | undefined,
+  ) {
+    if (!input.savedTargetId) return;
+    await lockProjectGraph(tx);
+    const targets = await this.resolveForExecution({ ...input, expectedTargetHash }, tx);
+    await tx
+      .updateTable('saved_targets')
+      .set({
+        confirmed_at: Date.now(),
+        confirmed_json: JSON.stringify(targets.map(({ id, name, host }) => ({ id, name, host }))),
+      })
+      .where('id', '=', input.savedTargetId)
+      .executeTakeFirstOrThrow();
   }
 
   async executionScope(input: TargetSelectionDto): Promise<CreateTaskInput['scope']> {
     if (
+      input.savedTargetId ||
       input.serverIds?.length ||
       input.groupIds?.length ||
       input.tags?.length ||
@@ -210,15 +254,16 @@ export class TargetResolver {
   ) {
     if (
       !input.expectedTargetHash &&
-      (input.groupIds?.length ||
+      (input.savedTargetId ||
+        input.groupIds?.length ||
         input.tags?.length ||
         input.deploymentTargetIds?.length ||
         input.projectIds?.length ||
         input.environmentIds?.length)
     )
       throw new BadRequestException('请先预览并确认批量目标');
-    const targets = await this.resolve(input, db);
-    if (input.expectedTargetHash && this.hash(targets) !== input.expectedTargetHash)
+    const { targets, rule } = await this.resolved(input, db);
+    if (input.expectedTargetHash && this.hash(targets, rule) !== input.expectedTargetHash)
       throw new ConflictException('目标或 SSH 配置已变化，请重新预览确认');
     return targets;
   }

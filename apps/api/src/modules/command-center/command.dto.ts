@@ -1,6 +1,7 @@
 import {
   ArrayMaxSize,
   IsArray,
+  IsUUID,
   IsBoolean,
   IsIn,
   IsInt,
@@ -16,6 +17,7 @@ import {
 import { maxOperationParallelTargets } from '../system/system-settings.service';
 
 export class TargetSelectionDto {
+  @IsOptional() @IsUUID() savedTargetId?: string;
   @IsOptional() @IsArray() @ArrayMaxSize(100) @IsString({ each: true }) serverIds?: string[];
   @IsOptional() @IsArray() @ArrayMaxSize(100) @IsString({ each: true }) groupIds?: string[];
   @IsOptional()

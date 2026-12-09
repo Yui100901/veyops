@@ -25,6 +25,7 @@ import type { GraphDefinition } from '../modules/execution-graphs/execution-grap
 import { PipelinesService } from '../modules/pipelines/pipelines.service';
 import { RepositoryMetadataService } from '../modules/projects/repository-metadata.service';
 import { ServersService } from '../modules/servers/servers.service';
+import { SshService } from '../infrastructure/ssh/ssh.service';
 import { SystemSettingsService } from '../modules/system/system-settings.service';
 import { TaskHandlerRegistry } from '../modules/tasks/task-handler.registry';
 import {
@@ -116,29 +117,8 @@ async function withGraphServices(
       },
       { provide: FlowWorkspaceService, useValue: {} },
       { provide: BuildsService, useValue: {} },
-      {
-        provide: ServersService,
-        useValue: {
-          snapshot: async () => {
-            const { credential_id } = await database.db
-              .selectFrom('servers')
-              .select('credential_id')
-              .where('id', '=', graphServer)
-              .executeTakeFirstOrThrow();
-            return [
-              {
-                id: graphServer,
-                name: 'Backup execution host',
-                host: '127.0.0.1',
-                port: 22,
-                username: 'backup',
-                hostKeyFingerprint: 'b'.repeat(64),
-                credentialId: credential_id,
-              },
-            ];
-          },
-        },
-      },
+      ServersService,
+      { provide: SshService, useValue: {} },
       { provide: ArtifactsService, useValue: {} },
       { provide: ArtifactPhysicalService, useValue: {} },
       // This fixture uses only local log nodes; a delivery task must never be submitted.

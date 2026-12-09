@@ -16,6 +16,12 @@ import { ExecutionPlan, ExecutionPlanChanges, type Preview } from './ExecutionGr
 import { ExecutionGraphRepairLinks, runParameterFields } from './ExecutionGraphRepairLinks';
 import { GraphRunResults, planIssueLabels, repairKind } from './ExecutionGraphRunEvidence';
 import { ExecutionGraphStartStatus } from './ExecutionGraphStartStatus';
+import {
+  previewTargets,
+  targetFailures,
+  type TargetBatchPreview,
+  type TargetCheckFailure,
+} from './target-batch-preview';
 import { WorkspaceHistoryInput } from './WorkspaceHistoryInput';
 import { ArtifactBuildPicker } from './ArtifactBuildPicker';
 import {
@@ -39,10 +45,6 @@ import {
 export { ExecutionGraphHistory } from './ExecutionGraphHistory';
 
 type Inputs = { parameters: Record<string, unknown>; value?: string; serverIds?: string[] };
-type TargetBatchPreview = {
-  configurationHash: string;
-  targets: { serverId: string; preview: Preview }[];
-};
 type TargetBatchRun = { runId: string; serverId: string };
 type ParameterEdits = Record<string, { schema: string; value: unknown }>;
 export type GraphRunDrafts = Map<string, ParameterEdits> & { artifactStorageKey?: string };
@@ -225,7 +227,16 @@ export function ExecutionGraphStart({
   const [revision, setRevision] = useState<{ previous: Preview; sections: string[] }>();
   const key = useRef('');
   const defaultsKey = useRef<{ version: number; value: string } | undefined>(undefined);
-  const active = useRef(false);
+  const active = useRef<AbortController | null>(null);
+  const [progress, setProgress] = useState<{ completed: number; total: number }>();
+  const [failures, setFailures] = useState<TargetCheckFailure[]>([]);
+  const [batchNeedsPreview, setBatchNeedsPreview] = useState(false);
+  function clearBatchFeedback() {
+    setProgress(undefined);
+    setFailures([]);
+    setBatchNeedsPreview(false);
+  }
+  useEffect(() => () => active.current?.abort(), []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [planIssue, setPlanIssue] = useState<ExecutionPlanIssue>();
@@ -257,7 +268,8 @@ export function ExecutionGraphStart({
     !Object.keys(initialInputs ?? {}).length;
   async function runDefaults() {
     if (active.current) return;
-    active.current = true;
+    const request = new AbortController();
+    active.current = request;
     setBusy(true);
     setError('');
     setPlanIssue(undefined);
@@ -266,45 +278,70 @@ export function ExecutionGraphStart({
     try {
       const result = await post<
         { outcome: 'STARTED'; runId: string } | { outcome: 'NEEDS_CONFIRMATION'; reason: string }
-      >(base + '/run-defaults', { version, idempotencyKey: defaultsKey.current.value });
+      >(
+        base + '/run-defaults',
+        { version, idempotencyKey: defaultsKey.current.value },
+        request.signal,
+      );
+      if (request.signal.aborted) return;
       if (result.outcome === 'STARTED') {
         onRun(result.runId);
       } else {
-        const checked = await post<Preview>(base + '/preview', {
-          version,
-          inputs: runtimeInputs(),
-        });
+        const checked = await post<Preview>(
+          base + '/preview',
+          {
+            version,
+            inputs: runtimeInputs(),
+          },
+          request.signal,
+        );
+        if (request.signal.aborted) return;
         key.current = graphKey('run');
         setPreview(checked);
       }
     } catch (err) {
+      if (request.signal.aborted) return;
       if (err instanceof ApiError && err.planIssue) {
         showPlanIssue(err.planIssue);
       } else {
         setError(message(err));
       }
     } finally {
-      active.current = false;
-      setBusy(false);
+      if (!request.signal.aborted) {
+        active.current = null;
+        setBusy(false);
+      }
     }
   }
   async function submit() {
     if (active.current) return;
-    active.current = true;
+    const request = new AbortController();
+    active.current = request;
     setBusy(true);
     setError('');
     setPlanIssue(undefined);
+    clearBatchFeedback();
     try {
       if (!preview) {
+        const body = { version, inputs: runtimeInputs() };
         if (targetIds.length > 1) {
-          const checked = await post<TargetBatchPreview>(base + '/preview-targets', {
-            version,
-            inputs: runtimeInputs(),
+          setProgress({ completed: 0, total: targetIds.length });
+          const checked = await previewTargets(base, body, request.signal, (update) => {
+            if (request.signal.aborted) return;
+            setProgress({ completed: update.completed, total: update.total });
+            if (update.failure) {
+              const failure = update.failure;
+              setFailures((previous) => [...previous, failure]);
+            }
           });
+          if (request.signal.aborted) return;
+          setProgress(undefined);
           setPreviewServer(checked.targets[0]!.serverId);
           setBatchPreview(checked);
         } else {
-          setPreview(await post<Preview>(base + '/preview', { version, inputs: runtimeInputs() }));
+          const checked = await post<Preview>(base + '/preview', body, request.signal);
+          if (request.signal.aborted) return;
+          setPreview(checked);
         }
         key.current = graphKey('run');
       } else if (batchPreview) {
@@ -314,39 +351,68 @@ export function ExecutionGraphStart({
             version,
             inputs: runtimeInputs(),
             expectedConfigurationHash: batchPreview.configurationHash,
+            expectedTargetHashes: Object.fromEntries(
+              batchPreview.targets.map((target) => [
+                target.serverId,
+                target.preview.configurationHash,
+              ]),
+            ),
             idempotencyKey: key.current,
           },
+          request.signal,
         );
+        if (request.signal.aborted) return;
         clearDraft();
         if (batchId) window.location.hash = batchHref(project.id, batchId);
         else setBatchRuns(runs);
         setBatchPreview(undefined);
       } else {
-        const run = await post<GraphRun>(base + '/run', {
-          version,
-          inputs: runtimeInputs(),
-          expectedConfigurationHash: preview.configurationHash,
-          expectedPlanSections: preview.planSections,
-          idempotencyKey: key.current,
-        });
+        const run = await post<GraphRun>(
+          base + '/run',
+          {
+            version,
+            inputs: runtimeInputs(),
+            expectedConfigurationHash: preview.configurationHash,
+            expectedPlanSections: preview.planSections,
+            idempotencyKey: key.current,
+          },
+          request.signal,
+        );
+        if (request.signal.aborted) return;
         clearDraft();
         onRun(run.id);
       }
     } catch (err) {
+      if (request.signal.aborted) return;
       const apiError = err instanceof ApiError ? err : undefined;
+      const issues = targetFailures(apiError);
+      if (issues.length) setFailures(issues);
+      if (
+        batchPreview &&
+        apiError &&
+        ([400, 403, 404, 409, 422].includes(apiError.status) || issues.length)
+      ) {
+        setBatchPreview(undefined);
+        setBatchNeedsPreview(true);
+      } else if (!preview && targetIds.length > 1) {
+        setBatchNeedsPreview(true);
+      }
       if (apiError?.planIssue) {
         showPlanIssue(apiError.planIssue);
       } else {
-        setError(message(err));
-        if (preview && apiError && [400, 409].includes(apiError.status)) {
+        const summary = message(err);
+        setError(issues.some((issue) => issue.message === summary) ? '' : summary);
+        if (preview && !batchPreview && apiError && [400, 409].includes(apiError.status)) {
           setRevision({ previous: preview, sections: apiError.changes });
           setPreview(undefined);
           setBatchPreview(undefined);
         }
       }
     } finally {
-      active.current = false;
-      setBusy(false);
+      if (!request.signal.aborted) {
+        active.current = null;
+        setBusy(false);
+      }
     }
   }
   function runtimeInputs(): Inputs {
@@ -408,9 +474,10 @@ export function ExecutionGraphStart({
       }
     }
     setEdits(next);
+    clearBatchFeedback();
+    setError('');
     if (planIssue) {
       setPlanIssue(undefined);
-      setError('');
     }
   }
   function parameterForIssue(issue: ExecutionPlanIssue) {
@@ -483,6 +550,7 @@ export function ExecutionGraphStart({
               maxServers={100}
               onChange={({ serverIds }) => {
                 setRunServerIds(serverIds ?? []);
+                clearBatchFeedback();
                 setPlanIssue(undefined);
                 setError('');
               }}
@@ -499,6 +567,8 @@ export function ExecutionGraphStart({
                   onChange={(event) => {
                     const mode = event.target.value === 'NEW' ? 'NEW' : 'HISTORICAL';
                     setWorkspaceMode(mode);
+                    clearBatchFeedback();
+                    setError('');
                     if (mode === 'NEW') updateParameter(workspaceField, undefined);
                   }}
                 >
@@ -640,7 +710,7 @@ export function ExecutionGraphStart({
             {flow.name} · v{preview.version}
           </strong>
           {batchPreview && (
-            <Field label="核对各服务器的执行计划">
+            <Field label={`已核验 ${batchPreview.targets.length} 台服务器 · 查看执行计划`}>
               <select
                 value={previewServer}
                 onChange={(event) => setPreviewServer(event.target.value)}
@@ -717,6 +787,23 @@ export function ExecutionGraphStart({
           />
         </div>
       )}
+      {progress && (
+        <p className="field-note" role="status">
+          已核验 {progress.completed} / {progress.total} 台服务器
+        </p>
+      )}
+      {failures.length > 0 && (
+        <div className="graph-fields" aria-label="核验失败的服务器">
+          <strong>{failures.length} 台服务器核验失败</strong>
+          <ul className="graph-edge-list">
+            {failures.map((failure) => (
+              <li key={failure.serverId}>
+                <strong>{targetName(failure.serverId)}</strong> · {failure.message}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {planIssue ? (
         <PlanIssueBanner issue={planIssue} flow={flow} project={project} />
       ) : (
@@ -747,6 +834,7 @@ export function ExecutionGraphStart({
               setPreview(undefined);
               setBatchPreview(undefined);
               setRevision(undefined);
+              clearBatchFeedback();
               setError('');
               setPlanIssue(undefined);
             }}
@@ -776,12 +864,16 @@ export function ExecutionGraphStart({
         >
           <Play size={15} />
           {busy
-            ? '处理中…'
+            ? batchPreview
+              ? '正在重新核验并提交…'
+              : progress
+                ? '正在核验…'
+                : '处理中…'
             : batchPreview
               ? `确认启动 ${batchPreview.targets.length} 台服务器`
               : preview
                 ? '确认启动'
-                : revision
+                : revision || batchNeedsPreview
                   ? '重新预览'
                   : '预览运行'}
         </button>

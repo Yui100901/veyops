@@ -26,7 +26,8 @@ import type {
   User,
 } from '../../models';
 import { timeZoneOptions } from '../../time-zone-options';
-import { BatchStrategy, BatchTargetPicker, defaultExecutionOptions } from './BatchTargets';
+import { BatchStrategy, defaultExecutionOptions } from './BatchTargets';
+import { SavedTargetChanges, SavedTargetPicker, type SavedTargetDelta } from './SavedTargetPicker';
 import type { ExecutionOptions, TargetSelection } from './BatchTargets';
 import { executionFlowTaskPath } from '../execution-graph/graph-workbench-context';
 import { defaultBatchParallelTargets } from '../projects/settings/useExecutionDefaults';
@@ -46,7 +47,7 @@ interface ScheduleConfig {
   sourceId: string;
   sourceVersion: number;
   timing: Timing;
-  target: Pick<TargetSelection, 'serverIds' | 'groupIds'>;
+  target: Pick<TargetSelection, 'savedTargetId' | 'serverIds' | 'groupIds'>;
   parameters: Record<string, ParameterValue>;
   strategy: 'PARALLEL' | 'SEQUENTIAL';
   maxParallel: number;
@@ -81,6 +82,7 @@ interface OperationSchedule extends ScheduleConfig {
   approvedTargetIds: string[];
 }
 interface SchedulePreview {
+  savedTarget?: SavedTargetDelta;
   nextRunAt: number | null;
   upcoming: number[];
   targets: { id: string; name: string; host: string }[];
@@ -170,6 +172,10 @@ function SchedulePreviewBody({
         {kinds[config.kind]} v{config.sourceVersion} · {config.timing.timeZone} ·
         {preview.requireConfirmation ? ' 每次执行前确认' : ' 按计划执行'}
       </p>
+      <SavedTargetChanges savedTarget={preview.savedTarget} />
+      {!preview.targets.length && (
+        <p className="field-note">当前没有符合条件的服务器，请调整目标后重新预览。</p>
+      )}
       <div className="confirmation-targets">
         {preview.targets.map((target) => (
           <span key={target.id}>
@@ -303,7 +309,10 @@ function ScheduleEditor({
         timeoutSeconds: Number(data.get('timeoutSeconds')),
         requireConfirmation: data.has('requireConfirmation'),
       };
-      const result = await post<SchedulePreview>(endpoint + '/preview', config);
+      const result = await post<SchedulePreview>(
+        initial ? endpoint + '/' + initial.id + '/preview' : endpoint + '/preview',
+        config,
+      );
       setPreview({ config, preview: result, enabled: data.has('enabled') });
     } catch (err) {
       setError(message(err));
@@ -527,11 +536,12 @@ function ScheduleEditor({
             )}
           </div>
           <h3 className="operation-form-section-title">执行目标</h3>
-          <BatchTargetPicker
-            selection={target}
-            onChange={({ serverIds, groupIds }) => setTarget({ serverIds, groupIds })}
-            disabled={busy}
-          />
+          <SavedTargetPicker selection={target} onChange={setTarget} disabled={busy} />
+          {target.savedTargetId && (
+            <p className="field-note">
+              成员或 SSH 身份变化时计划会自动暂停。重新预览并确认后才能继续执行。
+            </p>
+          )}
           <BatchStrategy options={options} onChange={setOptions} disabled={busy} />
           <div className="workbench-actions schedule-switches">
             <label className="checkbox-row">
@@ -574,7 +584,7 @@ function ScheduleEditor({
             <button
               type="button"
               className="button primary"
-              disabled={busy}
+              disabled={busy || !preview.preview.targets.length}
               onClick={() => void save()}
             >
               {preview.enabled ? '确认并启用' : '确认并保存'}
@@ -788,7 +798,7 @@ export function OperationSchedulesPage({ user }: { user: User }) {
       requireConfirmation,
     } = schedule;
     void change(async () => {
-      const preview = await post<SchedulePreview>(endpoint + '/preview', {
+      const preview = await post<SchedulePreview>(endpoint + '/' + schedule.id + '/preview', {
         name,
         kind,
         sourceId,
@@ -1009,9 +1019,14 @@ export function OperationSchedulesPage({ user }: { user: User }) {
           onClose={() => setEnabling(undefined)}
           error={error}
           busy={busy}
-          label="确认启用"
+          label={enabling.preview.targets.length ? '确认启用' : '编辑目标'}
           onConfirm={() =>
             void change(async () => {
+              if (!enabling.preview.targets.length) {
+                setEditing(enabling.schedule);
+                setEnabling(undefined);
+                return;
+              }
               await post(endpoint + '/' + enabling.schedule.id + '/enable', {
                 expectedConfigurationHash: enabling.preview.configurationHash,
               });

@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { map } from 'rxjs/operators';
+import { TargetBatchError } from './target-batch-error';
 import { ExecutionPlanIssueError } from './execution-plan-issue';
 
 @Injectable()
@@ -68,6 +69,10 @@ export class ApiExceptionFilter implements ExceptionFilter {
         ...(fieldErrors?.length && { details: { fieldErrors } }),
         ...(currentRevision !== undefined && { details: { currentRevision } }),
         ...(error instanceof ExecutionPlanIssueError && { planIssue: error.issue }),
+        ...(error instanceof TargetBatchError && {
+          details: { targetFailures: error.failures },
+          planIssue: error.failures[0]?.planIssue,
+        }),
         ...(status === 409 &&
           body &&
           typeof body === 'object' &&

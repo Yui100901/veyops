@@ -35,6 +35,7 @@ import {
 import type { Server, ServerDetail, ServerGroup, User } from '../../models';
 import { CredentialSelectField, useCredentialChoices } from './CredentialCreateForm';
 import './server-access.css';
+import { SavedTargets, ServerTagFilters } from './SavedTargets';
 import { submittedForm, trimmedFormValue } from '../../form-data';
 
 function tags(value: string) {
@@ -64,7 +65,7 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
   const canTest = user.role !== 'VIEWER';
   const [compare, setCompare] = useInlineEditor<true>();
   const [groupId, setGroupId] = useState('');
-  const [tag, setTag] = useState('');
+  const [filterTags, setFilterTags] = useState<string[]>([]);
   const [sortBy, setSortBy] = useState<MetricKey | ''>('');
   const [section, setSection] = useState<'servers' | 'groups' | 'maintenance'>('servers');
   const [search, setSearch] = useState('');
@@ -81,7 +82,7 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
   const list = (resource.data ?? []).filter(
     (server) =>
       (!groupId || memberIds.has(server.id)) &&
-      (!tag || server.tags.includes(tag)) &&
+      filterTags.every((tag) => server.tags.includes(tag)) &&
       `${server.name} ${server.host} ${server.tags.join(' ')}`
         .toLowerCase()
         .includes(search.toLowerCase()),
@@ -276,7 +277,7 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
               </div>
             }
           >
-            {Boolean(resource.data?.length) && (
+            {(canTest || Boolean(resource.data?.length)) && (
               <div className="monitor-list-filters monitor-toolbar">
                 <select
                   aria-label="筛选服务器分组"
@@ -290,16 +291,11 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
                     </option>
                   ))}
                 </select>
-                <select
-                  aria-label="筛选服务器标签"
-                  value={tag}
-                  onChange={(e) => setTag(e.target.value)}
-                >
-                  <option value="">全部标签</option>
-                  {[...new Set(resource.data?.flatMap((s) => s.tags))].sort().map((t) => (
-                    <option key={t}>{t}</option>
-                  ))}
-                </select>
+                <ServerTagFilters
+                  tags={filterTags}
+                  choices={resource.data?.flatMap((server) => server.tags) ?? []}
+                  onChange={setFilterTags}
+                />
                 <select
                   aria-label="按资源占用排序"
                   value={sortBy}
@@ -312,6 +308,16 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
                     </option>
                   ))}
                 </select>
+                {canTest && (
+                  <SavedTargets
+                    user={user}
+                    servers={resource.data ?? []}
+                    tags={filterTags}
+                    visible={list}
+                    filtered={Boolean(groupId || search.trim())}
+                    loading={resource.loading || groups.loading}
+                  />
+                )}
               </div>
             )}
             <ErrorBanner error={groups.error || metrics.error} retry={reloadServers} />

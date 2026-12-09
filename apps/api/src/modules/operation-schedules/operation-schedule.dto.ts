@@ -30,6 +30,7 @@ export class OperationScheduleTimingDto {
 }
 
 export class OperationScheduleTargetDto {
+  @IsOptional() @IsUUID() savedTargetId?: string;
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(100)

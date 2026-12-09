@@ -1197,7 +1197,15 @@ function PublishedRun({
             ref={runCard}
             className="graph-properties graph-manual-start"
             aria-labelledby={runCardTitle}
-            key={flow.id}
+            key={JSON.stringify([
+              project.id,
+              published.version,
+              flow.id,
+              scope.serviceId,
+              scope.environmentId,
+              initialInputs,
+              focusFieldId,
+            ])}
           >
             <header>
               <h3 id={runCardTitle} ref={heading} tabIndex={-1}>

@@ -1,3 +1,4 @@
+import { SavedTargetPicker, SavedTargetChanges } from './SavedTargetPicker';
 import { useState, type FormEvent } from 'react';
 import { Play } from 'lucide-react';
 import { ApiError, formatTime, message, navigate, post, useResource, useRoute } from '../../api';
@@ -109,7 +110,9 @@ interface TaskReview {
 }
 
 function hasTargets(selection: TargetSelection) {
-  return Boolean(selection.serverIds?.length || selection.groupIds?.length);
+  return Boolean(
+    selection.savedTargetId || selection.serverIds?.length || selection.groupIds?.length,
+  );
 }
 
 function operationParameters(form: FormData, definitions: OperationParameter[]) {
@@ -323,6 +326,8 @@ function CommandTaskPage({
   const selectedWorkspace = history?.versionId === version?.id ? history?.value : undefined;
   const preview = review?.targets;
   const editing = canEdit && !busy && !review;
+  const TargetPicker =
+    canEdit && !eventContext && !fixedServerIds.length ? SavedTargetPicker : BatchTargetPicker;
   const ready =
     (!eventContext || (!!plan && !conflict)) &&
     editing &&
@@ -389,7 +394,7 @@ function CommandTaskPage({
     setStarted(undefined);
     try {
       const targets = await post<TargetPreview>('/commands/preview', targetsSelection);
-      if (executionPlan && version?.sharedExecution) {
+      if (targets.count > 0 && executionPlan && version?.sharedExecution) {
         const proposal = await post<{ graph: OperationGraphPreview }>(`${planEndpoint}/preview`, {
           ...targetsSelection,
           ...(eventContext && { monitorEventId: eventContext.id }),
@@ -409,7 +414,7 @@ function CommandTaskPage({
   }
 
   async function execute() {
-    if (!review || !canEdit || busy) return;
+    if (!review || !review.targets.count || !canEdit || busy) return;
     setBusy(true);
     setError('');
     try {
@@ -499,7 +504,7 @@ function CommandTaskPage({
             <div className="operation-form-grid">
               <div className="operation-task-targets" role="group" aria-label="执行目标">
                 <span className="operation-task-field-label">执行目标</span>
-                <BatchTargetPicker
+                <TargetPicker
                   selection={targetsSelection}
                   onChange={setSelection}
                   disabled={!editing || !!eventContext || fixedServerIds.length > 0}
@@ -689,6 +694,8 @@ function CommandTaskPage({
           }
         >
           <div className="form-stack">
+            <SavedTargetChanges savedTarget={preview.savedTarget} />
+            {!preview.count && <p role="status">当前条件没有可执行的服务器。</p>}
             <ResolvedTargets preview={preview} />
             {review.plan?.graph?.targets.map(({ serverId, preview: graph }) => (
               <details className="version-entry" key={serverId}>
@@ -717,7 +724,9 @@ function CommandTaskPage({
               changed.length > 0 ||
               (comparison?.targetHash && comparison.targetHash !== preview.targetHash)) && (
               <div role="status" className="command-target-changes">
-                <strong>执行目标与上次确认的范围有变化</strong>
+                <strong>
+                  {lastPreview ? '执行目标与上次预览有变化' : '执行目标与来源任务有变化'}
+                </strong>
                 {!!added.length && <p>新增 {added.map(({ name: label }) => label).join('、')}</p>}
                 {!!removed.length && (
                   <p>移除 {removed.map(({ name: label }) => label).join('、')}</p>
@@ -746,7 +755,7 @@ function CommandTaskPage({
               <button
                 type="button"
                 className="button primary"
-                disabled={busy}
+                disabled={busy || !preview.count}
                 onClick={() => void execute()}
               >
                 确认执行

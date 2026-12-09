@@ -414,6 +414,8 @@ export class OperationPlansService implements OnModuleInit {
       input: execution,
       version: version.version,
       graph,
+      confirmSavedSelection: (tx: Transaction<Database>) =>
+        this.targets.confirmSavedSelection(tx, input, input.expectedTargetHash),
       beforeInsert: async (tx: Transaction<Database>) => {
         if (input.monitorEventId)
           await verifyEventTargets(
@@ -466,7 +468,13 @@ export class OperationPlansService implements OnModuleInit {
         throw new ConflictException('请重新预览并确认运维执行图');
       const graph = execution.graph;
       const result = await this.database.db.transaction().execute(async (tx) => {
-        const result = await this.enqueueGraphWithin(tx, graph, userId, input.idempotencyKey!);
+        const result = await this.graphs.enqueueOperationBatchWithin(
+          tx,
+          graph,
+          userId,
+          input.idempotencyKey!,
+          execution.confirmSavedSelection,
+        );
         if (input.monitorEventId) {
           await verifyEventTargets(
             tx,
@@ -529,7 +537,10 @@ export class OperationPlansService implements OnModuleInit {
     const task = await this.tasks.create(
       execution.input,
       userId,
-      execution.beforeInsert,
+      async (tx) => {
+        await execution.confirmSavedSelection(tx);
+        await execution.beforeInsert(tx);
+      },
       repair
         ? async (tx, taskId) => {
             const incident = await tx

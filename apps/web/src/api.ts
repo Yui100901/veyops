@@ -57,7 +57,7 @@ export interface ExecutionPlanIssue extends GraphIssueLocation {
     'RUN_INPUT' | 'NODE' | 'SERVICE_ENVIRONMENT' | 'PROJECT_ENVIRONMENT' | 'LEGACY_TARGET';
 }
 
-function readPlanIssue(value: unknown): ExecutionPlanIssue | undefined {
+export function readPlanIssue(value: unknown): ExecutionPlanIssue | undefined {
   if (!value || typeof value !== 'object') return;
   const row = value as Record<string, unknown>;
   const code = planIssueCodes.find((candidate) => candidate === row.code);
@@ -131,24 +131,25 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
+async function responseJson(response: Response) {
+  try {
+    return await response.json();
+  } catch {
+    throw new ApiError('服务返回了无法识别的响应，请检查后端是否正常运行。', response.status);
+  }
+}
+
+export async function apiResponse(path: string, options: RequestInit = {}): Promise<Response> {
   const response = await fetch(`/api/v1${path}`, {
     ...options,
     credentials: 'include',
     headers: { 'Content-Type': 'application/json', ...options.headers },
   });
-  if (response.status === 204) return undefined as T;
-  let body: {
-    data?: T;
-    error?: { message?: string; changes?: unknown; planIssue?: unknown; details?: unknown };
-    message?: string;
-  };
-  try {
-    body = await response.json();
-  } catch {
-    throw new ApiError('服务返回了无法识别的响应，请检查后端是否正常运行。', response.status);
-  }
   if (!response.ok) {
+    const body: {
+      error?: { message?: string; changes?: unknown; planIssue?: unknown; details?: unknown };
+      message?: string;
+    } = await responseJson(response);
     if (response.status === 401 && !path.startsWith('/auth/'))
       window.dispatchEvent(new Event('veyops:session-expired'));
     throw new ApiError(
@@ -165,11 +166,17 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
         : undefined,
     );
   }
-  return body.data as T;
+  return response;
 }
 
-export function post<T>(path: string, body: unknown = {}) {
-  return api<T>(path, { method: 'POST', body: JSON.stringify(body) });
+export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const response = await apiResponse(path, options);
+  if (response.status === 204) return undefined as T;
+  return (await responseJson(response)).data as T;
+}
+
+export function post<T>(path: string, body: unknown = {}, signal?: AbortSignal) {
+  return api<T>(path, { method: 'POST', body: JSON.stringify(body), signal });
 }
 export function remove(path: string) {
   return api<unknown>(path, { method: 'DELETE' });

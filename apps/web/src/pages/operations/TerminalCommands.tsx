@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowRight, Eye, EyeOff, Square, Terminal } from 'lucide-react';
-import { activeTask, ApiError, message, post, useResource, useTaskLogs } from '../../api';
+import { activeTask, api, ApiError, message, post, useResource, useTaskLogs } from '../../api';
 import { ErrorBanner, Status } from '../../components';
 import type { Server, Task, TaskTarget, User } from '../../models';
 import { BatchTargetPicker, useBatchTargetResources } from './BatchTargets';
 import type { TargetPreview, TargetSelection } from './BatchTargets';
 import { resolveSelectedServerIds } from './CompactTargetPicker';
+import { SavedTargetChanges, SavedTargetPicker } from './SavedTargetPicker';
 import { useExecutionDefaults } from '../projects/settings/useExecutionDefaults';
 import './terminal-commands.css';
 
@@ -201,8 +202,34 @@ export function TerminalCommands({ user }: { user: User }) {
     session ? `/tasks/${session.taskId}/targets` : null,
     active ? 1000 : 0,
   );
+  const [savedPreview, setSavedPreview] = useState<TargetPreview>();
+  const [previewError, setPreviewError] = useState('');
+  const [previewVersion, setPreviewVersion] = useState(0);
+  const savedId = selection.savedTargetId;
+  useEffect(() => {
+    setSavedPreview(undefined);
+    setPreviewError('');
+    if (!savedId || active) return;
+    const request = new AbortController();
+    void api<TargetPreview>('/commands/preview', {
+      method: 'POST',
+      body: JSON.stringify({ savedTargetId: savedId }),
+      signal: request.signal,
+    })
+      .then((preview) => {
+        if (!request.signal.aborted) setSavedPreview(preview);
+      })
+      .catch((cause) => {
+        if (!request.signal.aborted) setPreviewError(message(cause));
+      });
+    return () => request.abort();
+  }, [savedId, active, previewVersion]);
+  const currentPreview =
+    savedId && savedPreview?.savedTarget?.id === savedId ? savedPreview : undefined;
   const selectedIds = resolveSelectedServerIds(selection, resources.groups.data ?? []);
-  const selected = (resources.servers.data ?? []).filter(({ id }) => selectedIds.has(id));
+  const selected = savedId
+    ? (currentPreview?.targets ?? [])
+    : (resources.servers.data ?? []).filter(({ id }) => selectedIds.has(id));
   const displayed = active && session ? session.targets : selected;
   const ready = (targets.data ?? []).filter(
     ({ status, serverId }) => status === 'RUNNING' && !initial?.serverIds.includes(serverId),
@@ -284,6 +311,7 @@ export function TerminalCommands({ user }: { user: User }) {
       }
       const preview = await post<TargetPreview>('/commands/preview', selection);
       if (
+        (savedId && preview.targetHash !== currentPreview?.targetHash) ||
         preview.targets.length !== selected.length ||
         preview.targets.some(
           ({ id, host, name }) =>
@@ -292,8 +320,9 @@ export function TerminalCommands({ user }: { user: User }) {
             ),
         )
       ) {
-        await Promise.all([resources.servers.reload(), resources.groups.reload()]);
-        setError('服务器或分组成员已变化，请核对执行目标后再运行。');
+        if (savedId) setSavedPreview(preview);
+        else await Promise.all([resources.servers.reload(), resources.groups.reload()]);
+        setError('执行目标已变化，请核对最新名单后再运行。');
         return false;
       }
       const next = await post<Task>('/commands/execute', {
@@ -319,6 +348,8 @@ export function TerminalCommands({ user }: { user: User }) {
     } catch (cause) {
       setError(message(cause));
       if (session) void targets.reload();
+      if (savedId && cause instanceof ApiError && [403, 404, 409].includes(cause.status))
+        setPreviewVersion((value) => value + 1);
       return false;
     } finally {
       submitting.current = false;
@@ -342,15 +373,28 @@ export function TerminalCommands({ user }: { user: User }) {
   }
 
   const locked = busy || closing || !canRun;
+  const TargetPicker = canRun ? SavedTargetPicker : BatchTargetPicker;
   return (
     <div className="terminal-workspace">
       <section className="panel terminal-targets" aria-label="执行目标">
-        <BatchTargetPicker
+        <TargetPicker
           selection={selection}
           onChange={setSelection}
           disabled={locked || active}
           resources={resources}
         />
+        {savedId && !active && (
+          <>
+            <SavedTargetChanges savedTarget={currentPreview?.savedTarget} />
+            {currentPreview?.count === 0 && (
+              <p className="field-note">当前条件没有可执行的服务器。</p>
+            )}
+            <ErrorBanner
+              error={previewError}
+              retry={() => setPreviewVersion((value) => value + 1)}
+            />
+          </>
+        )}
       </section>
       <ErrorBanner error={error || task.error || targets.error} />
       {displayed.length > 0 && (

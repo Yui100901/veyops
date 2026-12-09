@@ -13,6 +13,7 @@ import { DatabaseService } from '../../core/database/database.service';
 import type { Database } from '../../core/database/schema';
 import { AuditService } from '../audit/audit.service';
 import type { CurrentUser } from '../auth/auth.decorators';
+import { savedTargetChanges, type SavedMember } from '../command-center/saved-targets';
 import { TargetResolver } from '../command-center/target-resolver.service';
 import { OperationPlansService } from '../operation-plans/operation-plans.service';
 import { SystemSettingsService } from '../system/system-settings.service';
@@ -40,7 +41,12 @@ type ScheduleConfig = Omit<PreviewOperationScheduleDto, 'timing' | 'kind'> & {
   timing: ScheduleTiming;
   kind: 'OPERATION_PLAN' | 'COMMAND_TEMPLATE';
 };
-type ApprovedTargets = { hash: string; ids: string[] };
+type ApprovedTargets = {
+  hash: string;
+  ids: string[];
+  members?: SavedMember[];
+  confirmedAt?: number;
+};
 type RunSnapshot = {
   name: string;
   ownerId: string;
@@ -139,7 +145,12 @@ export class OperationSchedulesService {
     return this.plans.prepareRun(config.sourceId, options, ownerId);
   }
 
-  private async previewConfig(input: PreviewOperationScheduleDto, now: number, ownerId: string) {
+  private async previewConfig(
+    input: PreviewOperationScheduleDto,
+    now: number,
+    ownerId: string,
+    existing?: ScheduleRow,
+  ) {
     const name = input.name.trim();
     if (!name) throw new BadRequestException('计划名称不能为空');
     const settings = await this.settings.get();
@@ -149,7 +160,11 @@ export class OperationSchedulesService {
       sourceId: input.sourceId,
       sourceVersion: input.sourceVersion,
       timing: normalizeScheduleTiming(input.timing),
-      target: { serverIds: input.target.serverIds ?? [], groupIds: input.target.groupIds ?? [] },
+      target: {
+        serverIds: input.target.serverIds ?? [],
+        groupIds: input.target.groupIds ?? [],
+        ...(input.target.savedTargetId && { savedTargetId: input.target.savedTargetId }),
+      },
       parameters: Object.fromEntries(
         Object.entries(input.parameters ?? {}).sort(([a], [b]) => a.localeCompare(b)),
       ),
@@ -161,19 +176,23 @@ export class OperationSchedulesService {
     };
     const upcoming = upcomingTimes(config.timing, now, now, 5);
     const targetPreview = await this.targets.preview(config.target);
-    const prepared = await this.prepare(config, targetPreview.targetHash, ownerId);
+    const prepared = targetPreview.targets.length
+      ? await this.prepare(config, targetPreview.targetHash, ownerId)
+      : undefined;
     const approved = {
       hash: targetPreview.targetHash,
       ids: targetPreview.targets.map(({ id }) => id),
+      members: targetPreview.targets,
     };
     const configurationHash = createHash('sha256')
       .update(
         JSON.stringify([
           config,
           approved.hash,
-          prepared.graph?.configurationHash ??
-            prepared.input.payload.operationChain ??
-            prepared.input.payload.steps,
+          ...(existing && config.target.savedTargetId ? [[existing.id, existing.revision]] : []),
+          prepared?.graph?.configurationHash ??
+            prepared?.input.payload.operationChain ??
+            prepared?.input.payload.steps,
         ]),
       )
       .digest('hex');
@@ -184,18 +203,44 @@ export class OperationSchedulesService {
       upcoming,
       configurationHash,
       targets: targetPreview.targets,
+      savedTarget: targetPreview.savedTarget,
     };
   }
 
-  async preview(input: PreviewOperationScheduleDto, actor: Actor) {
-    const result = await this.previewConfig(input, Date.now(), actor.id);
+  async preview(input: PreviewOperationScheduleDto, actor: Actor, id?: string) {
+    const existing = id ? await this.row(id, actor) : undefined;
+    const result = await this.previewConfig(
+      input,
+      Date.now(),
+      existing?.owner_id ?? actor.id,
+      existing,
+    );
+    let savedTarget = result.savedTarget;
+    if (savedTarget && existing) {
+      const approved = targetsOf(existing);
+      // Schedules created before saved targets only recorded IDs.
+      const members =
+        approved.members ??
+        (await this.database.db
+          .selectFrom('servers')
+          .select(['id', 'name', 'host'])
+          .where('id', 'in', approved.ids)
+          .orderBy('id')
+          .execute());
+      savedTarget = {
+        ...savedTarget,
+        confirmedAt: approved.confirmedAt ?? existing.updated_at,
+        ...savedTargetChanges(members, result.targets),
+      };
+    }
     return {
       nextRunAt: result.upcoming[0] ?? null,
       upcoming: result.upcoming,
       targets: result.targets,
+      ...(savedTarget && { savedTarget }),
       configurationHash: result.configurationHash,
       requireConfirmation: result.config.requireConfirmation,
-      steps: reviewSteps(result.prepared.input.payload),
+      steps: result.prepared ? reviewSteps(result.prepared.input.payload) : [],
     };
   }
 
@@ -346,8 +391,9 @@ export class OperationSchedulesService {
     config: ScheduleConfig,
     approved: ApprovedTargets,
     prepared: PreparedAction,
+    confirmingSavedTarget = false,
   ) {
-    if (prepared.graph) await lockProjectGraph(tx);
+    if (prepared.graph || config.target.savedTargetId) await lockProjectGraph(tx);
     for (const id of [...(config.target.groupIds ?? [])].sort()) {
       const group = await tx
         .updateTable('server_groups')
@@ -378,9 +424,13 @@ export class OperationSchedulesService {
         .where('id', '=', id)
         .execute();
     }
-    const current = await this.targets.preview(config.target, tx);
-    if (current.targetHash !== approved.hash)
-      throw new ConflictException('目标或 SSH 配置已变化，请重新预览确认');
+    if (confirmingSavedTarget && config.target.savedTargetId) {
+      await this.targets.confirmSavedSelection(tx, config.target, approved.hash);
+    } else {
+      const current = await this.targets.preview(config.target, tx);
+      if (current.targetHash !== approved.hash)
+        throw new ConflictException('目标或 SSH 配置已变化，请重新预览确认');
+    }
     await prepared.beforeInsert(tx);
   }
 
@@ -415,16 +465,18 @@ export class OperationSchedulesService {
       input,
       Date.now(),
       owner,
+      existing,
     );
     if (configurationHash !== expectedHash)
       throw new ConflictException('计划内容、执行版本或目标已变化，请重新预览确认');
+    if (!prepared) throw new BadRequestException('当前没有符合条件的服务器，无法保存或启用计划');
     const id = existing?.id ?? randomUUID();
     const { name, kind, sourceId, sourceVersion, ...save } = config;
     const row = await this.database.db.transaction().execute(async (tx) => {
       if (existing) await this.lockSchedule(tx, existing);
       await this.verifyActor(tx, actor.id, owner !== actor.id);
       if (owner !== actor.id) await this.verifyActor(tx, owner);
-      await this.verifyTargets(tx, config, approved, prepared);
+      await this.verifyTargets(tx, config, approved, prepared, true);
       const now = Date.now();
       const nextRunAt = enabled ? (upcomingTimes(config.timing, now, now, 1)[0] ?? null) : null;
       if (enabled && nextRunAt === null)
@@ -435,7 +487,7 @@ export class OperationSchedulesService {
         source_id: sourceId,
         source_version: sourceVersion,
         config_json: JSON.stringify({ ...save, anchorAt: now }),
-        approved_targets_json: JSON.stringify(approved),
+        approved_targets_json: JSON.stringify({ ...approved, confirmedAt: now }),
         status: enabled ? 'ENABLED' : 'DISABLED',
         status_reason: null,
         next_run_at: nextRunAt,

@@ -9,8 +9,13 @@ import {
   Post,
   Query,
   Req,
+  Res,
+  HttpException,
 } from '@nestjs/common';
 import { Type } from 'class-transformer';
+import type { Response } from 'express';
+import { TargetBatchError } from '../../core/target-batch-error';
+import { ExecutionPlanIssueError } from '../../core/execution-plan-issue';
 import {
   ArrayMaxSize,
   ArrayMinSize,
@@ -26,6 +31,8 @@ import {
   MaxLength,
   Min,
   ValidateNested,
+  ValidateBy,
+  isUUID,
 } from 'class-validator';
 import { Roles } from '../auth/auth.decorators';
 import type { AuthRequest } from '../auth/auth.guard';
@@ -54,6 +61,27 @@ export class GraphRunDto extends GraphPreviewDto {
   @Matches(/^[a-f0-9]{64}$/) expectedConfigurationHash!: string;
   @IsOptional() @IsObject() expectedPlanSections?: Record<string, string>;
   @Matches(/^[a-zA-Z0-9_-]{1,120}$/) idempotencyKey!: string;
+}
+
+class TargetBatchRunDto extends GraphRunDto {
+  @IsOptional()
+  @ValidateBy({
+    name: 'targetHashes',
+    validator: {
+      validate(value: unknown) {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+        const entries = Object.entries(value);
+        return (
+          entries.length <= 100 &&
+          entries.every(
+            ([id, hash]) => isUUID(id) && typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash),
+          )
+        );
+      },
+      defaultMessage: () => '逐台预览摘要无效，请重新预览',
+    },
+  })
+  expectedTargetHashes?: Record<string, string>;
 }
 
 export class GraphRunDefaultsDto {
@@ -96,6 +124,59 @@ export class GraphRunnerController {
     return this.runner.previewTargets(projectId, flowId, body);
   }
 
+  @Post('flows/:flowId/preview-targets/stream')
+  @Roles('ADMIN', 'OPERATOR')
+  async streamTargetPreview(
+    @Param('id', ParseUUIDPipe) projectId: string,
+    @Param('flowId') flowId: string,
+    @Body() body: GraphPreviewDto,
+    @Res() res: Response,
+  ) {
+    const abort = new AbortController();
+    const stop = () => abort.abort();
+    res.once('close', stop);
+    const send = (event: unknown) => {
+      if (res.destroyed || res.writableEnded) return;
+      if (!res.headersSent) {
+        res
+          .status(200)
+          .set({
+            'Content-Type': 'application/x-ndjson; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'X-Accel-Buffering': 'no',
+          })
+          .flushHeaders();
+      }
+      res.write(JSON.stringify(event) + '\n');
+    };
+    try {
+      const data = await this.runner.previewTargets(
+        projectId,
+        flowId,
+        body,
+        (progress) => send({ type: 'progress', ...progress }),
+        abort.signal,
+      );
+      send({ type: 'result', data });
+    } catch (err) {
+      if (abort.signal.aborted) return;
+      if (!res.headersSent) throw err;
+      send({
+        type: 'error',
+        status: err instanceof HttpException ? err.getStatus() : 500,
+        message: err instanceof HttpException ? err.message : '服务器核验失败，请检查服务日志',
+        ...(err instanceof TargetBatchError && {
+          failures: err.failures,
+          planIssue: err.failures[0]?.planIssue,
+        }),
+        ...(err instanceof ExecutionPlanIssueError && { planIssue: err.issue }),
+      });
+    } finally {
+      res.off('close', stop);
+      if (res.headersSent && !res.destroyed && !res.writableEnded) res.end();
+    }
+  }
+
   @Post('flows/:flowId/run')
   @Roles('ADMIN', 'OPERATOR')
   run(
@@ -112,7 +193,7 @@ export class GraphRunnerController {
   runTargets(
     @Param('id', ParseUUIDPipe) projectId: string,
     @Param('flowId') flowId: string,
-    @Body() body: GraphRunDto,
+    @Body() body: TargetBatchRunDto,
     @Req() req: AuthRequest,
   ) {
     return this.runner.runTargets(projectId, flowId, body, req.user.id);

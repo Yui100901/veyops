@@ -39,6 +39,13 @@ export class OperationSchedulesController {
   ) {
     return this.schedules.preview(input, request.user);
   }
+  @Post(':id/preview') @Roles('ADMIN', 'OPERATOR') previewExisting(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() input: PreviewOperationScheduleDto,
+    @Req() request: AuthRequest,
+  ) {
+    return this.schedules.preview(input, request.user, id);
+  }
   @Post() @Roles('ADMIN', 'OPERATOR') create(
     @Body() input: SaveOperationScheduleDto,
     @Req() request: AuthRequest,

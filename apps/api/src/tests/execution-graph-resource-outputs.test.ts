@@ -519,7 +519,22 @@ test('FLOW_V2 exposes node and task logs and validates artifact ownership', asyn
         .execute()
         .then((rows) => rows.length);
     const before = await runCount();
+    const batchPreview = (await api.post(flow + '/preview-targets').send(replayRequest).expect(201))
+      .body.data;
     missing.add(origin.path);
+    const rejectedBatch = await api.post(flow + '/run-targets').send({
+      ...replayRequest,
+      expectedConfigurationHash: batchPreview.configurationHash,
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(rejectedBatch.status, 409);
+    assert.deepEqual(
+      rejectedBatch.body.error.details.targetFailures.map(
+        (failure: { serverId: string }) => failure.serverId,
+      ),
+      [serverId],
+    );
+    assert.equal(await runCount(), before);
     const selectionCheck = async (target: string) =>
       (
         await api

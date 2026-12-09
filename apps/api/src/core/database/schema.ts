@@ -1,3 +1,4 @@
+import type { SavedTargetsTable } from './saved-target-migration';
 import type { Generated } from 'kysely';
 import type { ServiceLogSchema } from './service-log-schema';
 import type { ServiceMonitorStateSchema } from './service-monitor-state-schema';
@@ -955,6 +956,7 @@ export interface Database extends ServiceLogSchema, ServiceMonitorStateSchema {
   system_settings: SystemSettingsTable;
   credentials: CredentialsTable;
   servers: ServersTable;
+  saved_targets: SavedTargetsTable;
   server_groups: ServerGroupsTable;
   server_group_members: ServerGroupMembersTable;
   projects: ProjectsTable;

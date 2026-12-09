@@ -236,6 +236,10 @@
 
 在 `inputs.serverIds` 提交运行时选择的服务器。`POST /flows/:flowId/preview-targets` 返回逐服务器预览和批次 `configurationHash`。使用该摘要及 `idempotencyKey` 调用 `POST /flows/:flowId/run-targets` 后返回 `{runs:[{serverId,runId}]}`。固定多台时提交全部已固定的服务器，或省略以使用开始节点配置。每台服务器分别运行整条链。
 
+需要逐台进度时，用相同请求体调用 `POST /flows/:flowId/preview-targets/stream`。响应类型为 `application/x-ndjson`，每一行是一个 JSON 对象。开始及每台核验结束时返回 `type: "progress"`、`completed`、`total`。逐台记录带 `serverId`，失败时附 `failure`。最终成功记录为 `{type:"result",data}`，其中 `data` 与普通批量预览相同。开始传输后若核验失败，以 `type: "error"` 结束。只有整体预览成功后才可提交。
+
+每次批量准备最多同时核验 4 台，按已确定的服务器顺序返回结果。预览与确认分别固定本轮的源码和产物选择。确认时可将各目标预览的 `preview.configurationHash` 按服务器 ID 组成 `expectedTargetHashes`，连同批次摘要和幂等键提交。批次摘要决定能否运行，逐台摘要用于指出发生变化的服务器。
+
 项目答疑和执行图草稿通过 `POST /ai/chat` 的会话工具 `advise_project` 和 `draft_execution_graph` 生成。项目草稿结果包含目标项目、画布、建议新增的产物定义及可选的服务。
 
 `POST /projects/:id/execution-graph/ai-draft/apply` 接收 `{expectedRevision,canvas,proposedService?,proposedArtifacts?}`。在一个事务内创建资源、替换画布中引用的临时 ID 并追加执行链，返回 `{revision,startId}`。
@@ -297,6 +301,15 @@
 
 `POST /commands/preview` 返回 `{count,targets,targetHash}`。目标可通过 `serverIds`、`groupIds`、`tags`、`projectIds`、`environmentIds` 和 `deploymentTargetIds` 选择。项目和环境通过已配置的服务环境部署目标关联服务器。同一标签选择内要求匹配所有标签，各选择的结果合并去重。
 
+也可以单独传 `{savedTargetId}`。常用目标先选中满足全部标签的服务器，加上手动包含的服务器，再移除手动排除的服务器。同一主机计一次。至少要有一个标签或手动包含项。预览返回 `savedTarget`，含 `id`、`name`、`confirmedAt`、`added` 和 `removed`。差异项有 `id`、`name`、`host`。首次确认前 `confirmedAt` 为空。已无匹配成员时可以查看差异，提交执行需要 1 至 100 台有效目标。
+
+| 方法与路径 | 行为 |
+| --- | --- |
+| `GET /saved-targets` | 管理员和运维员读取共享的常用目标。 |
+| `POST /saved-targets` | 提交 `name`、`tags`、`includeServerIds`、`excludeServerIds` 保存规则。 |
+| `PATCH /saved-targets/:id` | 创建者或管理员更新规则，并提交当前 `expectedRevision`。 |
+| `DELETE /saved-targets/:id` | 创建者或管理员删除规则。已提交任务保留原始目标快照。 |
+
 `POST /commands/execute` 示例：
 
 ```json
@@ -308,7 +321,7 @@
 }
 ```
 
-提交分组、标签、项目、环境或部署目标时，将预览返回的 `targetHash` 作为 `expectedTargetHash` 一并提交。目标或 SSH 配置发生变化时重新预览。执行返回排队的 Task，支持 `PARALLEL`、`SEQUENTIAL`、`STOP` 和 `CONTINUE`，超时单位为秒。`GET /commands/executions` 返回命令历史。
+提交常用目标、分组、标签、项目、环境或部署目标时，将预览返回的 `targetHash` 作为 `expectedTargetHash` 一并提交。目标或 SSH 配置发生变化时重新预览。执行返回排队的 Task，支持 `PARALLEL`、`SEQUENTIAL`、`STOP` 和 `CONTINUE`，超时单位为秒。`GET /commands/executions` 返回命令历史。
 
 `POST /commands/:taskId/input` 可向运行中的 SSH 会话发送多行输入。每行上限为 4095 字节，`targetIds` 使用任务内目标 ID。
 
@@ -345,7 +358,7 @@
 | GET           | `/operation-schedules/:id/runs`                                  | 执行历史及关联任务，可查看跳过、待确认和暂停原因                         |
 | POST          | `/operation-schedules/:id/runs/:runId/approve`                   | 提交 `{confirmed:true}` 后复核权限、版本和目标，再入队                   |
 
-预览参数包含 `name`、`kind`（`OPERATION_PLAN`）、`sourceId`、`sourceVersion`、`timing`、`target`。`timing` 使用 `ONCE` 与 `runAt`（Unix 毫秒）、`INTERVAL` 与 `intervalSeconds`，或 `CRON` 与五字段 `cron`。可选 `timeZone` 使用 IANA 名称。`target` 至少选一台 `serverIds` 或一个 `groupIds`。可配置 `parameters`、`strategy`、`maxParallel`、`failurePolicy`、`timeoutSeconds` 和 `requireConfirmation`。逐次确认默认开启。使用旧命令模板的计划已停用，可编辑为运维方案，原运行记录仍可查。
+预览参数包含 `name`、`kind`（`OPERATION_PLAN`）、`sourceId`、`sourceVersion`、`timing`、`target`。`timing` 使用 `ONCE` 与 `runAt`（Unix 毫秒）、`INTERVAL` 与 `intervalSeconds`，或 `CRON` 与五字段 `cron`。可选 `timeZone` 使用 IANA 名称。`target` 至少选一台 `serverIds` 或一个 `groupIds`，也可单独使用 `target.savedTargetId`。可配置 `parameters`、`strategy`、`maxParallel`、`failurePolicy`、`timeoutSeconds` 和 `requireConfirmation`。逐次确认默认开启。已有计划通过 `POST /operation-schedules/:id/preview` 取得与该计划上次确认名单的差异和新摘要。常用目标成员或 SSH 身份变化时，自动触发和逐次审批都会暂停派发，须重新预览并确认。使用旧命令模板的计划已停用，可编辑为运维方案，原运行记录仍可查。
 
 Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑保存，周期计划继续等待下一个有效时刻。
 

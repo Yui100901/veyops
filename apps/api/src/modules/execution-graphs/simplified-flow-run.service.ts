@@ -186,6 +186,22 @@ type FlowImageOutput = NonNullable<SimplifiedFinish['images']>[number] & {
   push?: { registryId: string; registryUrl: string; repository?: string };
 };
 
+// One immutable input selection per preview or confirmation. Target-specific checks stay in plan().
+export class SimplifiedBatchInputs {
+  flow?: GraphFlow;
+  readonly checkouts = new Map<
+    string,
+    ReturnType<RepositoryMetadataService['planGraphCheckout']>
+  >();
+  readonly environmentFiles = new Map<
+    string,
+    ReturnType<RepositoryMetadataService['inspectGraphEnvironmentFile']>
+  >();
+  workspace?: ReturnType<ArtifactsService['planHistoricalWorkspace']>;
+  releaseArtifact?: ReturnType<PipelinesService['deliveryArtifactBuild']>;
+  artifacts?: Promise<FixedArtifactInput[]>;
+}
+
 export type SimplifiedRunPlan = {
   placement: FlowWorkspacePlacement;
   targetFacts?: Partial<Record<GraphTargetFact, string>>;
@@ -341,6 +357,7 @@ export class SimplifiedFlowRunService {
     automation?: GraphAutomation,
     batchServerId?: string,
     operationPlan = false,
+    batch?: SimplifiedBatchInputs,
   ) {
     const start = flow.nodes.find(({ type }) => type === 'START')!;
     const {
@@ -458,18 +475,19 @@ export class SimplifiedFlowRunService {
     const historical = overrides.workspaceArtifactId;
     if (historical !== undefined && (typeof historical !== 'string' || !isUUID(historical)))
       throw issue('ARTIFACT', 'workspaceArtifactId', '请选择有效的历史目录实例');
+    const loadWorkspace = (id: string) => this.artifacts.planHistoricalWorkspace(projectId, id);
     const workspaceSource =
       historical === undefined
         ? undefined
-        : await this.artifacts
-            .planHistoricalWorkspace(projectId, historical)
-            .catch((error: unknown) => {
-              throw issue(
-                'ARTIFACT',
-                'workspaceArtifactId',
-                error instanceof Error ? error.message : '无法核对历史目录',
-              );
-            });
+        : await (
+            batch ? (batch.workspace ??= loadWorkspace(historical)) : loadWorkspace(historical)
+          ).catch((error: unknown) => {
+            throw issue(
+              'ARTIFACT',
+              'workspaceArtifactId',
+              error instanceof Error ? error.message : '无法核对历史目录',
+            );
+          });
     const useUpstreamArtifact =
       releaseNode && automation?.kind === 'UPSTREAM' && release?.useUpstreamArtifact;
     const upstreamArtifact = useUpstreamArtifact ? trigger?.upstreamArtifactId : undefined;
@@ -592,14 +610,21 @@ export class SimplifiedFlowRunService {
             ? event
             : undefined;
         try {
-          const source = await this.metadata.planGraphCheckout(projectId, {
+          const checkout: Parameters<RepositoryMetadataService['planGraphCheckout']>[1] = {
             repositoryId: entry.repositoryId,
             mode: ref?.kind ?? 'BRANCH',
             branch: ref?.kind === 'BRANCH' ? ref.value : undefined,
             tag: ref?.kind === 'TAG' ? ref.value : undefined,
             commitSha: ref?.kind === 'COMMIT' ? ref.value : undefined,
             event: matchingEvent,
-          });
+          };
+          const key = JSON.stringify(checkout);
+          let pinned = batch?.checkouts.get(key);
+          if (!pinned) {
+            pinned = this.metadata.planGraphCheckout(projectId, checkout);
+            batch?.checkouts.set(key, pinned);
+          }
+          const source = await pinned;
           return {
             id: entry.id,
             source,
@@ -640,9 +665,8 @@ export class SimplifiedFlowRunService {
     let placement: FlowWorkspacePlacement;
     try {
       const ids = await selectedServerIds(this.database.db, buildSelection);
-      const [target] = await this.servers.snapshot(ids);
-      if (!target?.hostKeyFingerprint || !target.credentialId)
-        throw new BadRequestException('执行服务器需要 SSH 凭据及已确认的指纹');
+      const [target] = await this.servers.snapshot(ids, this.database.db, 'SSH');
+      if (!target) throw new BadRequestException('请选择可用的执行服务器');
       placement = { location: 'TARGET', target, root: defaults.targetWorkspaceRoot, projectSlug };
       if (automation && (hasWorkspaceActions || releaseNode))
         await assertAutomaticTargets(this.database.db, [target]);
@@ -653,16 +677,20 @@ export class SimplifiedFlowRunService {
         error instanceof Error ? error.message : '无法解析执行服务器',
       );
     }
-    const artifactInputs =
-      start.start?.artifacts &&
-      (await this.planArtifactInputs(
-        projectId,
-        release?.serviceId,
-        start.start.artifacts,
-        imageOutputs,
-        overrides,
-        trigger,
-      ));
+    const inputDefinitions = start.start?.artifacts;
+    let artifactInputs: FixedArtifactInput[] | undefined;
+    if (inputDefinitions) {
+      const resolve = () =>
+        this.planArtifactInputs(
+          projectId,
+          release?.serviceId,
+          inputDefinitions,
+          imageOutputs,
+          overrides,
+          trigger,
+        );
+      artifactInputs = await (batch ? (batch.artifacts ??= resolve()) : resolve());
+    }
     const inspectFile = async (sourceId: string, rawPath: string, field: string) => {
       let source: Pick<FlowCheckout['source'], 'repositoryId' | 'commitSha'> | undefined =
         fixedSources.find(({ id }) => id === sourceId)?.source;
@@ -684,8 +712,16 @@ export class SimplifiedFlowRunService {
         commitSha: source.commitSha,
         path: environmentFilePath(rawPath),
       };
-      const file =
-        pin && (await this.metadata.inspectGraphEnvironmentFile(projectId, pin, [pin.path]));
+      const readFile = (fixed: NonNullable<typeof pin>) => {
+        const key = JSON.stringify(fixed);
+        let inspected = batch?.environmentFiles.get(key);
+        if (!inspected) {
+          inspected = this.metadata.inspectGraphEnvironmentFile(projectId, fixed, [fixed.path]);
+          batch?.environmentFiles.set(key, inspected);
+        }
+        return inspected;
+      };
+      const file = pin && (await readFile(pin));
       if (!pin || !file)
         throw workspaceSource
           ? issue('ARTIFACT', 'workspaceArtifactId', '所选历史目录的固定源码缺少指定的变量文件')
@@ -754,6 +790,7 @@ export class SimplifiedFlowRunService {
         environment,
         environmentFiles: resolved?.files,
         targets: buildSelection,
+        batch,
         sources: fixedSources,
         artifactId: artifact,
         automation,
@@ -1248,6 +1285,7 @@ export class SimplifiedFlowRunService {
     environment: GraphVariableSnapshot;
     environmentFiles?: OrderedGraphEnvironmentFile[];
     targets: DeploymentSelection;
+    batch?: SimplifiedBatchInputs;
     sources: SimplifiedRunPlan['sources'];
     artifactId?: string;
     automation?: GraphAutomation;
@@ -1263,6 +1301,7 @@ export class SimplifiedFlowRunService {
       environment,
       environmentFiles,
       targets,
+      batch,
       sources,
       artifactId,
       automation,
@@ -1271,15 +1310,19 @@ export class SimplifiedFlowRunService {
     const serviceId = release.serviceId!;
     const deployPath = `${projectWorkspace}/.deployments/${serviceId}`;
     const environmentId = graphDeliveryEnvironment(projectId).id;
+    const resolveArtifact = (id: string) =>
+      this.pipelines.deliveryArtifactBuild(
+        projectId,
+        serviceId,
+        environmentId,
+        [id],
+        undefined,
+        release.artifactDefinitionId,
+      );
     const historical = artifactId
-      ? await this.pipelines.deliveryArtifactBuild(
-          projectId,
-          serviceId,
-          environmentId,
-          [artifactId],
-          undefined,
-          release.artifactDefinitionId,
-        )
+      ? await (batch
+          ? (batch.releaseArtifact ??= resolveArtifact(artifactId))
+          : resolveArtifact(artifactId))
       : undefined;
     const method = node.deploy?.method ?? 'FILE';
     const usesHistoricalArtifact =
@@ -1462,8 +1505,11 @@ export class SimplifiedFlowRunService {
 
   async confirm(tx: Transaction<Database>, plan: SimplifiedRunPlan, projectId: string) {
     assertSingleReleaseServer(plan);
-    if (plan.placement.location === 'TARGET' && plan.buildSelection)
-      await confirmDeploymentMembers(tx, plan.buildSelection, [plan.placement.target.id]);
+    if (plan.placement.location === 'TARGET') {
+      await this.confirmSshTarget(tx, plan.placement.target);
+      if (plan.buildSelection)
+        await confirmDeploymentMembers(tx, plan.buildSelection, [plan.placement.target.id]);
+    }
     if (plan.release)
       await confirmDeploymentMembers(tx, plan.release.targets, plan.release.serverIds);
     if (plan.release?.profile.artifactDefinitionId)
@@ -1641,12 +1687,28 @@ export class SimplifiedFlowRunService {
     };
   }
 
+  private async confirmSshTarget(tx: Transaction<Database>, target: SshTarget) {
+    const [current] = await this.servers.snapshot([target.id], tx, 'SSH').catch((error: unknown) => {
+      if (!(error instanceof BadRequestException)) throw error;
+      throw new ConflictException('执行服务器或 SSH 凭据已不可用，请重新预览');
+    });
+    if (
+      !current ||
+      current.host !== target.host ||
+      current.port !== target.port ||
+      current.username !== target.username ||
+      current.name !== target.name ||
+      current.credentialId !== target.credentialId ||
+      current.hostKeyFingerprint !== target.hostKeyFingerprint ||
+      (target.credentialNonce !== undefined && current.credentialNonce !== target.credentialNonce)
+    )
+      throw new ConflictException('构建服务器的 SSH 配置发生变化，请重新预览');
+  }
+
   async verifyTask(run: FlowRunIdentity, plan: SimplifiedRunPlan, tx: Transaction<Database>) {
     if (plan.placement.location === 'TARGET') {
       const target = plan.placement.target;
-      const [current] = await this.servers.snapshot([target.id], tx);
-      if (JSON.stringify(current) !== JSON.stringify(target))
-        throw new ConflictException('构建服务器的 SSH 配置发生变化，请重新预览');
+      await this.confirmSshTarget(tx, target);
       if (plan.automation) await assertAutomaticTargets(tx, [target]);
     }
     if (plan.automation)

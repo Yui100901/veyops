@@ -35,7 +35,7 @@ import { CredentialsService } from '../credentials/credentials.service';
 import { AuditService } from '../audit/audit.service';
 import { Roles } from '../auth/auth.decorators';
 import type { AuthRequest } from '../auth/auth.guard';
-import { SshHostKeyMismatchError, SshService } from '../../infrastructure/ssh/ssh.service';
+import { SshHostKeyMismatchError, SshService, type SshTarget } from '../../infrastructure/ssh/ssh.service';
 import { summarizeProbe } from '../../infrastructure/ssh/server-probe';
 import { compareServerConfigurations } from './configuration-comparison';
 import { recentDeployments } from '../deployments/deployment-history';
@@ -43,7 +43,8 @@ import { deployedServicesForServers } from '../deployments/service-delivery-stat
 import { lockProjectGraph } from '../projects/project-guards';
 import { assertProjectResourceRemovable } from '../projects/project-resource-protection';
 import { targetProjectReferences } from '../projects/project-resource-references';
-import type { Selectable } from 'kysely';
+import type { Selectable, Kysely } from 'kysely';
+import { sshExecutionTargets } from './ssh-execution-targets';
 import type { Database } from '../../core/database/schema';
 import {
   acceptHostKey,
@@ -152,6 +153,7 @@ export class ServersService {
   }
   async setAutomaticExecution(id: string, enabled: boolean, userId: string) {
     await this.database.db.transaction().execute(async (tx) => {
+      await lockProjectGraph(tx);
       const server = await tx
         .selectFrom('servers')
         .select(['id', 'credential_id', 'host_key_fingerprint', 'updated_at'])
@@ -193,10 +195,13 @@ export class ServersService {
     });
     return this.get(id);
   }
-  async snapshot(ids: string[], db = this.database.db) {
+  snapshot(ids: string[], db?: Kysely<Database>): Promise<ReturnType<typeof present>[]>;
+  snapshot(ids: string[], db: Kysely<Database>, mode: 'SSH'): Promise<SshTarget[]>;
+  async snapshot(ids: string[], db = this.database.db, mode?: 'SSH') {
     const unique = [...new Set(ids)];
     if (!unique.length || unique.length > 100)
       throw new BadRequestException('必须明确选择 1–100 台服务器');
+    if (mode === 'SSH') return sshExecutionTargets(db, unique);
     return Promise.all(unique.map((id) => this.get(id, false, db)));
   }
   async compareConfiguration(dto: CompareConfigurationDto, userId: string) {
@@ -292,6 +297,7 @@ export class ServersService {
     const now = Date.now();
     const id = randomUUID();
     await this.database.db.transaction().execute(async (tx) => {
+      await lockProjectGraph(tx);
       const fingerprint = dto.hostKeyAcceptanceToken
         ? await acceptHostKey(tx, dto.hostKeyAcceptanceToken, { host, port: dto.port, userId })
         : dto.hostKeyFingerprint!;
@@ -375,6 +381,7 @@ export class ServersService {
       previous.username !== dto.username ||
       previous.credentialId !== dto.credentialId;
     await this.database.db.transaction().execute(async (tx) => {
+      await lockProjectGraph(tx);
       const fingerprint = dto.hostKeyAcceptanceToken
         ? await acceptHostKey(
             tx,
@@ -429,6 +436,7 @@ export class ServersService {
     const previous = await this.get(id);
     const host = normalizeSshHost(previous.host);
     await this.database.db.transaction().execute(async (tx) => {
+      await lockProjectGraph(tx);
       const accepted = await acceptHostKey(
         tx,
         dto.hostKeyAcceptanceToken,
