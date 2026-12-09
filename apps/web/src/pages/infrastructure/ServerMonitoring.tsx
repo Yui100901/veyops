@@ -1,3 +1,4 @@
+import { IncidentButton } from './IncidentSnapshots';
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Activity, Pencil, RefreshCw } from 'lucide-react';
@@ -253,12 +254,14 @@ function MetricTrend({
 export function ServerMonitoring({
   id,
   canEdit,
+  canCapture,
   onChange,
   summary,
   onOpenCapacity,
 }: {
   id: string;
   canEdit: boolean;
+  canCapture: boolean;
   onChange: () => void;
   summary?: MonitorRow;
   onOpenCapacity: (mount: string) => void;
@@ -320,6 +323,7 @@ export function ServerMonitoring({
   }
   return (
     <div className="monitor-detail">
+      <IncidentButton key={id} host={id} canCapture={canCapture} />
       <ErrorBanner
         error={resource.error || settings.error || error}
         retry={() => {

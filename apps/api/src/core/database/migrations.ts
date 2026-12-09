@@ -10,6 +10,7 @@ import { serviceMonitorsMigration } from './service-monitors-migration';
 import { serviceMonitorStateMigration } from './service-monitor-state-migration';
 import { configFileMigration } from './config-file-migration';
 import { configurationInspectionsMigration } from './configuration-inspections-migration';
+import { incidentSnapshotMigration } from './incident-snapshot-migration';
 import { mountCapacityMigration } from './mount-capacity-migration';
 import { monitorMaintenanceMigration } from './monitor-maintenance-migration';
 import { serviceDiscoveryMigration } from './service-discovery-migration';
@@ -2692,6 +2693,7 @@ export const migrationProvider: MigrationProvider = {
       '079_address_diagnostics': addressDiagnosticsMigration,
       '075_service_version_checks': versionChecksMigration,
       '076_config_file_distribution': configFileMigration,
+      '081_incident_snapshots': incidentSnapshotMigration,
       '077_mount_capacity': mountCapacityMigration,
       '078_service_postgres_protection': serviceProtectionMigration,
       '080_credential_usage_checks': credentialUsageMigration,

@@ -1,3 +1,4 @@
+import { IncidentSnapshots, IncidentController } from './incident-snapshots';
 import {
   BadRequestException,
   Body,
@@ -86,8 +87,8 @@ class MonitoringController {
   }
 }
 @Module({
-  controllers: [MonitoringController],
-  providers: [MonitoringService],
+  controllers: [MonitoringController, IncidentController],
+  providers: [MonitoringService, IncidentSnapshots],
   exports: [MonitoringService],
 })
 export class MonitoringModule {}
