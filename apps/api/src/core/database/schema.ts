@@ -1080,6 +1080,10 @@ export interface Database
   audit_logs: AuditLogsTable;
   operation_schedules: OperationSchedulesTable;
   operation_schedule_runs: OperationScheduleRunsTable;
+  external_jobs: import('./external-jobs').ExternalJobTables['external_jobs'];
+  external_cycles: import('./external-jobs').ExternalJobTables['external_cycles'];
+  external_receipts: import('./external-jobs').ExternalJobTables['external_receipts'];
+  external_subscriptions: import('./external-jobs').ExternalJobTables['external_subscriptions'];
   notification_events: NotificationEventsTable;
   user_notifications: UserNotificationsTable;
   notification_preferences: NotificationPreferencesTable;

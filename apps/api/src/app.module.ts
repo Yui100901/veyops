@@ -32,6 +32,7 @@ import { AddressProbesModule } from './modules/address-probes/address-probes.mod
 import { PortalModule } from './modules/portal/portal.module';
 import { ResourceSearchModule } from './modules/search/resource-search.module';
 import { ImagesModule } from './modules/images/images.module';
+import { ExternalJobsModule } from './modules/external-jobs/external-jobs.module';
 import { OperationSchedulesModule } from './modules/operation-schedules/operation-schedules.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { MountAttributionModule } from './modules/monitoring/mount-attribution.service';
@@ -75,6 +76,7 @@ import { ServiceMonitorObservationsModule } from './modules/service-logs/service
     ServiceProtectionModule,
     ArtifactRetentionModule,
     OperationSchedulesModule,
+    ExternalJobsModule,
     NotificationsModule,
     MonitoringModule,
     MountAttributionModule,

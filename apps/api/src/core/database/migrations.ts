@@ -1356,6 +1356,7 @@ const aiFailureTables: TableDefinition[] = [
 ];
 
 import { incidentCollaboration } from './incident-collaboration';
+import { externalJobs } from './external-jobs';
 export const migrationProvider: MigrationProvider = {
   async getMigrations() {
     return {
@@ -2702,7 +2703,8 @@ export const migrationProvider: MigrationProvider = {
       '081_incident_snapshots': incidentSnapshotMigration,
       '077_mount_capacity': mountCapacityMigration,
       '084_incident_collaboration': incidentCollaboration,
-      '085_server_docker_socket': {
+      '085_external_jobs': externalJobs,
+      '086_server_docker_socket': {
         async up(db) {
           await db.schema
             .alterTable('servers')
@@ -2717,7 +2719,7 @@ export const migrationProvider: MigrationProvider = {
       } satisfies Migration,
       '078_service_postgres_protection': serviceProtectionMigration,
       '080_credential_usage_checks': credentialUsageMigration,
-      '082_container_recreations': containerRecreations,
+      '087_container_recreations': containerRecreations,
     };
   },
 };
