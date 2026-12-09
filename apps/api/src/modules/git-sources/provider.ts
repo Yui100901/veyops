@@ -115,8 +115,19 @@ export async function discover(
           response.headers.has('retry-after');
         throw new SourceSyncError(!rateLimited && [401, 403, 404].includes(response.status));
       }
+      // Providers may use a numeric next page or Web Link relations (quoted or bare).
+      // Only inspect navigation metadata. Each request stays on the configured instance.
+      const nextPage = response.headers.get('x-next-page');
+      const link = (response.headers.get('link') ?? '').replace(/<[^>]*>/g, '');
+      const relations = [...link.matchAll(/;\s*rel\s*=\s*(?:"([^"]*)"|([^;,\s]+))/gi)].flatMap(
+        (match) => (match[1] ?? match[2]!).toLowerCase().split(/\s+/),
+      );
+      const more = Boolean(nextPage?.trim()) || relations.includes('next');
       const items = await readPage(response);
-      if (!items.length) break;
+      if (!items.length) {
+        if (more) throw new SourceSyncError();
+        break;
+      }
       let advanced = false;
       for (const raw of items) {
         const row = summary(raw, lab, instance);
@@ -131,10 +142,7 @@ export async function discover(
         result.set(row.remote_id, row);
       }
       if (!advanced || seen.size > 50000 || result.size > 50000) throw new SourceSyncError();
-      if (
-        response.headers.get('x-next-page') === '' ||
-        (response.headers.has('link') && !/rel="next"/i.test(response.headers.get('link')!))
-      )
+      if (!more && (nextPage === '' || relations.includes('prev') || relations.includes('first')))
         break;
     }
   }

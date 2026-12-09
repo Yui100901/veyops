@@ -89,6 +89,37 @@ test('GitHub combines visible private repositories with named public repositorie
   );
 });
 
+test('pagination does not publish a truncated or contradictory repository listing', async () => {
+  const source = { provider: 'GITEA' as const, instance: 'https://git.example', account: 'team' };
+  const responses = [
+    Response.json([gitRow(source.instance, 1, 'team/a')], {
+      headers: { link: '<next>; rel = next' },
+    }),
+    Response.json([gitRow(source.instance, 2, 'team/b')], {
+      headers: { link: '<schema>; rel="describedby"' },
+    }),
+    Response.json([gitRow(source.instance, 3, 'team/c')], {
+      headers: { link: '<first>; rel="first", <prev>; rel=prev' },
+    }),
+  ];
+  const rows = await discover(source, undefined, async (url) => {
+    assert.equal(new URL(String(url)).pathname, '/api/v1/users/team/repos');
+    return responses.shift()!;
+  });
+  assert.deepEqual(
+    rows.map((row) => row.remote_id),
+    ['1', '2', '3'],
+  );
+  for (const headers of [
+    new Headers({ link: '<next>; rel="next"' }),
+    new Headers({ 'x-next-page': '2' }),
+  ])
+    await assert.rejects(
+      discover(source, undefined, async () => Response.json([], { headers })),
+      SourceSyncError,
+    );
+});
+
 async function integration(url?: string) {
   const password = randomBytes(20).toString('hex'),
     token = randomBytes(20).toString('hex');
