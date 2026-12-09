@@ -16,6 +16,7 @@ const taskTypeNames: Record<string, string> = {
   GRAPH_CHECKOUT: '执行图源码拉取',
   EXECUTION_FLOW: '执行流',
   IMAGE_OPERATION: '镜像操作',
+  SERVICE_PROTECTION: '服务数据保护',
 };
 
 export function taskTypeLabel(task: Task) {

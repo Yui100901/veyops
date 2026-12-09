@@ -46,6 +46,11 @@ export interface AiRepairOrigin {
   automatic: boolean;
 }
 export interface TaskPayload {
+  serviceProtection?: {
+    action: 'BACKUP' | 'VERIFY' | 'CLEANUP';
+    trigger: 'MANUAL' | 'SCHEDULED' | 'RETENTION';
+    copyId: string | null;
+  };
   imageOperation?: import('../images/image-operation.types').ImageOperationSnapshot;
   operationChain?: import('../operation-plans/operation-chain').OperationChain;
   interactive?: boolean;
@@ -112,7 +117,14 @@ export interface TaskHandler {
 }
 
 export interface CreateTaskInput {
-  type: 'COMMAND' | 'OPERATION_PLAN' | 'PIPELINE' | 'GRAPH_MODULE' | 'IMAGE_OPERATION' | 'CONFIG_FILE';
+  type:
+    | 'COMMAND'
+    | 'OPERATION_PLAN'
+    | 'PIPELINE'
+    | 'GRAPH_MODULE'
+    | 'IMAGE_OPERATION'
+    | 'CONFIG_FILE'
+    | 'SERVICE_PROTECTION';
   name: string;
   payload: TaskPayload;
   operationPlanVersionId?: string;

@@ -28,7 +28,17 @@ import {
 const notificationsPath = '/notifications';
 const unreadChanged = 'veyops:notifications-read';
 const levelNames = { NORMAL: '普通', WARNING: '告警', FAILURE: '失败' } as const;
-const stageNames = { BUILD: '构建', DEPLOY: '部署', ROLLBACK: '回滚' } as const;
+const stageNames = {
+  BUILD: '构建',
+  DEPLOY: '部署',
+  ROLLBACK: '回滚',
+  SERVICE_PROTECTION: '数据保护',
+} as const;
+const protectionActions = {
+  BACKUP: '数据库备份',
+  VERIFY: '恢复演练',
+  CLEANUP: '副本清理',
+} as const;
 const mailLabels: Record<string, { label: string; tone: string }> = {
   PENDING: { label: '待投递', tone: 'amber' },
   SENDING: { label: '投递中', tone: 'amber' },
@@ -63,6 +73,7 @@ interface DeliveryNotice extends NoticeBase {
     failed: number;
     skipped: number;
     needsAttention: number;
+    protectionAction?: keyof typeof protectionActions;
     deploymentSkipped: boolean;
     releases: string[];
   };
@@ -312,6 +323,8 @@ export function NotificationPage() {
                             ? notice.capacity.kind === 'LOW'
                               ? '挂载点空间不足'
                               : '挂载点空间已恢复'
+                          : summary?.protectionAction
+                            ? protectionActions[summary.protectionAction]
                             : stageNames[notice.stage]}
                       </h3>
                       <LevelBadge level={notice.level} />
@@ -434,6 +447,22 @@ export function NotificationPage() {
                         查看服务
                       </a>
                     )}
+                    {notice.stage === 'SERVICE_PROTECTION' &&
+                      notice.projectId &&
+                      notice.serviceId && (
+                        <a
+                          className="text-link"
+                          href={
+                            '#/projects/' +
+                            notice.projectId +
+                            '/services?serviceId=' +
+                            notice.serviceId +
+                            '&panel=data-protection'
+                          }
+                        >
+                          查看数据保护
+                        </a>
+                      )}
                     {notice.taskId && (
                       <a className="text-link" href={'#/tasks/' + notice.taskId}>
                         查看任务

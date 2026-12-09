@@ -3,6 +3,7 @@ import './core/config';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { ConfigFilesService } from './modules/config-files/config-files.service';
+import { ServiceProtectionScheduler } from './modules/service-protection/service-protection-scheduler';
 import { TaskWorkerService } from './modules/tasks/task-worker.service';
 import { NotificationsService } from './modules/notifications/notifications.service';
 import { MonitoringService } from './modules/monitoring/monitoring.service';
@@ -18,6 +19,7 @@ async function main() {
   app.enableShutdownHooks();
   app.get(TaskWorkerService).start(true);
   app.get(ConfigFilesService).startCleanup();
+  app.get(ServiceProtectionScheduler).start();
   app.get(NotificationsService).start();
   app.get(MonitoringService).start();
   app.get(ServiceLogsService).start();

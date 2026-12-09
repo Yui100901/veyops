@@ -20,6 +20,7 @@ import { recordedDeploymentLocation } from '../../modules/deployments/deployment
 import type { Database } from './schema';
 import { runtimeOperationMigration } from './runtime-operation-migration';
 import { versionChecksMigration } from './version-checks-migration';
+import { serviceProtectionMigration } from './service-protection-migration';
 import { releaseBatchMigration } from './release-batch-migration';
 import {
   sql,
@@ -2689,6 +2690,7 @@ export const migrationProvider: MigrationProvider = {
       '075_service_version_checks': versionChecksMigration,
       '076_config_file_distribution': configFileMigration,
       '077_mount_capacity': mountCapacityMigration,
+      '078_service_postgres_protection': serviceProtectionMigration,
     };
   },
 };

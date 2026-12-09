@@ -2,7 +2,13 @@ import { sql, type Kysely, type Transaction } from 'kysely';
 import type { Database } from '../../core/database/schema';
 import { activeFlowStatuses, graphTaskKeyPrefix } from '../execution-graphs/graph-run-lifecycle';
 
-export const operationTaskTypes = ['COMMAND', 'OPERATION_PLAN', 'IMAGE_OPERATION', 'CONFIG_FILE'] as const;
+export const operationTaskTypes = [
+  'COMMAND',
+  'OPERATION_PLAN',
+  'IMAGE_OPERATION',
+  'CONFIG_FILE',
+  'SERVICE_PROTECTION',
+] as const;
 
 export function isQueuedOperation(type: string, idempotencyKey: string | null | undefined) {
   return (

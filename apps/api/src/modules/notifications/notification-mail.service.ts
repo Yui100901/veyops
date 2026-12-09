@@ -31,6 +31,7 @@ export const stageNames: Record<NotificationStage, string> = {
   BUILD: '构建',
   DEPLOY: '部署',
   ROLLBACK: '回滚',
+  SERVICE_PROTECTION: '数据保护',
 };
 const deliveryNames: Record<string, string> = {
   SUCCESS: '成功',
@@ -330,7 +331,7 @@ export class NotificationMailService implements OnModuleDestroy {
       return;
     }
     const payload = JSON.parse(row.payload_json) as TaskPayload;
-    if (isAutomaticTrigger(payload.pipeline?.triggerType)) {
+    if (isAutomaticTrigger(payload.serviceProtection?.trigger ?? payload.pipeline?.triggerType)) {
       const subscription = await db
         .selectFrom('notification_subscriptions')
         .select('stage')
@@ -348,10 +349,12 @@ export class NotificationMailService implements OnModuleDestroy {
       await complete('FAILED', 'SMTP 尚未配置');
       return;
     }
-    const stage = stageNames[row.stage as NotificationStage];
+    const summary = JSON.parse(row.summary_json) as NotificationSummary;
+    const stage = summary.protectionAction
+      ? { BACKUP: '数据库备份', VERIFY: '恢复演练', CLEANUP: '副本清理' }[summary.protectionAction]
+      : stageNames[row.stage as NotificationStage];
     const level = levelNames[row.level as NotificationLevel];
     const subject = `[VeyOps] ${level} · ${stage}${deliveryNames[row.status] ?? ''}`;
-    const summary = JSON.parse(row.summary_json) as NotificationSummary;
     const result = [
       subject,
       [row.projectName, row.serviceName, row.environmentName].filter(Boolean).join(' / '),
