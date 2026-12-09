@@ -34,16 +34,11 @@ export async function withImageLock<T>(
   const finished = new Promise<void>((r) => {
     release = r;
   });
-  let buffer = '';
   const holding = ssh
     .execute(target, lockCommand, {
       signal,
       timeout: 3600,
-      onData(text, stream) {
-        if (stream !== 'stdout') return;
-        buffer = (buffer + text).slice(-1024);
-        if (/(?:^|\n)VEYOPS_IMAGE_LOCKED\r?\n/.test(buffer)) entered();
-      },
+      handshake: { line: 'VEYOPS_IMAGE_LOCKED', onReady: entered },
       interactiveInput: async (write) => {
         await finished;
         await write('release\n');

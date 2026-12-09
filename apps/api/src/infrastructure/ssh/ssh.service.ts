@@ -33,6 +33,8 @@ export interface SshOptions {
   captureStdout?: boolean;
   /** Private non-interactive protocol input, never included in the command or task output. */
   stdin?: string | Buffer;
+  /** Internal line handshake for a platform-owned duplex command, without a terminal. */
+  handshake?:{line:string;onReady:()=>void};
   interactiveInput?: (write: (line: string) => Promise<void>, signal: AbortSignal) => Promise<void>;
   secrets?: string[];
   variables?: ExecutionVariables;
@@ -228,7 +230,7 @@ export class SshService {
       throw new SshExecutionError('交互命令不能写入运行变量');
     if (options.stdin !== undefined && (options.interactiveInput || exports !== undefined))
       throw new SshExecutionError('标准输入不能同时用于交互或运行变量');
-    const script = options.interactiveInput
+    const script = options.interactiveInput && !options.handshake
       ? `stty -echo 2>/dev/null || true\n${command}`
       : exports === undefined ? command : `. /dev/stdin || exit $?\n${command}`;
     return new Promise((resolve, reject) => {
@@ -246,6 +248,8 @@ export class SshService {
         stdout: new SecretRedactor(secretValues),
         stderr: new SecretRedactor(secretValues),
       };
+      let handshake=options.handshake;
+      let line='';
       const emit = (data: Buffer, stream: 'stdout' | 'stderr') => {
         outputBytes += data.length;
         if (outputBytes > outputLimit) {
@@ -258,6 +262,20 @@ export class SshService {
           return;
         }
         const decoded = decoders[stream].write(data);
+        if(handshake && stream==='stdout'){
+          line+=decoded;
+          const end=line.indexOf('\n');
+          if(end>=0){
+            if(line.slice(0,end).replace(/\r$/,'')!==handshake.line){
+              finish(new SshExecutionError('远端命令握手响应无效'));
+              return;
+            }
+            handshake.onReady();handshake=undefined;line='';
+          }else if(line.length>handshake.line.length+1){
+            finish(new SshExecutionError('远端命令握手响应过长'));
+            return;
+          }
+        }
         if (stream === 'stdout' && stdout !== undefined) stdout += decoded;
         const text = redactors[stream].write(decoded);
         try {
@@ -344,7 +362,7 @@ export class SshService {
           return;
         }
         execRequested = true;
-        client.exec(script, options.interactiveInput ? { pty: { term: 'dumb' } } : {}, (error, stream) => {
+        client.exec(script, options.interactiveInput && !options.handshake ? { pty: { term: 'dumb' } } : {}, (error, stream) => {
           if (error) {
             finish(new SshExecutionError(redactText(error.message, secretValues), 'NEEDS_ATTENTION'));
             return;

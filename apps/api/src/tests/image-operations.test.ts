@@ -129,7 +129,8 @@ async function imageOperations(url?: string) {
     execute: async (target: SshTarget, script: string, options: SshOptions) => {
       actions.push({ server: target.id, script });
       if (options.interactiveInput) {
-        options.onData?.('VEYOPS_IMAGE_LOCKED\n', 'stdout');
+        assert.equal(options.handshake?.line, 'VEYOPS_IMAGE_LOCKED');
+        options.handshake.onReady();
         await options.interactiveInput(async () => {}, new AbortController().signal);
       }
       return { exitCode: 0 };

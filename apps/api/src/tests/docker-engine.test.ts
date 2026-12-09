@@ -39,6 +39,19 @@ test('Engine HTTP negotiates a supported version over SSH streamlocal, validates
     client.on('authentication', (ctx) =>
       ctx.method === 'password' && ctx.password === 'fixture' ? ctx.accept() : ctx.reject(),
     );
+    client.on('session', (acceptSession) => {
+      const session = acceptSession();
+      session.on('exec', (accept, reject, request) => {
+        if (request.command !== 'lock-fixture') return reject();
+        const stream = accept();
+        stream.write('fixt');
+        stream.write('ure-ready\n');
+        stream.once('data', (data: Buffer) => {
+          stream.exit(data.toString() === 'release\n' ? 0 : 1);
+          stream.end();
+        });
+      });
+    });
     client.on('openssh.streamlocal', (accept, reject, info) => {
       const live =
         process.env.TEST_DOCKER_SOCKET && info.socketPath === process.env.TEST_DOCKER_SOCKET;
@@ -74,6 +87,23 @@ test('Engine HTTP negotiates a supported version over SSH streamlocal, validates
     await service.withDocker(target, { timeout: 5 }, (e) => dockerLogs(e, id, false, { limit: 2 })),
     ['stdout', 'stderr'],
   );
+  const observed: string[] = [];
+  let acquired!: () => void;
+  const ready = new Promise<void>((r) => {
+    acquired = r;
+  });
+  const held = await service.execute(target, 'lock-fixture', {
+    timeout: 5,
+    secrets: ['fixture'],
+    handshake: { line: 'fixture-ready', onReady: acquired },
+    onData: (text) => observed.push(text),
+    interactiveInput: async (write) => {
+      await ready;
+      await write('release\n');
+    },
+  });
+  assert.equal(held.exitCode, 0);
+  assert.doesNotMatch(observed.join(''), /fixture/);
   if (process.env.TEST_DOCKER_SOCKET) {
     const liveTarget = { ...target, dockerSocketPath: process.env.TEST_DOCKER_SOCKET };
     const throughSsh = await service.withDocker(liveTarget, { timeout: 10 }, (engine) =>
