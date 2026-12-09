@@ -17,6 +17,7 @@ import {
   probeUrl,
   readEndpoint,
 } from '../modules/address-probes/address-probe-http';
+import { newTrace } from '../modules/address-probes/diagnostic-trace';
 import { AddressProbeTransport } from '../modules/address-probes/address-probe-transport.service';
 import type { ProbeJob } from '../modules/address-probes/address-probe.types';
 
@@ -270,20 +271,31 @@ test(
     } as SshService);
     const signal = new AbortController().signal;
     for (const ssh of [false, true]) {
+      const trace = newTrace();
       const r = await transport.check(
         job('http://' + localLan + ':' + httpPort + '/api', ssh),
         signal,
+        trace,
       );
+      assert.equal(trace.connectedIp, localLan);
+      assert.equal(trace.durations.DNS, undefined);
+      assert.ok(typeof trace.durations.HTTP === 'number');
       assert.deepEqual([r.status, r.httpStatus, r.certExpiresAt], ['DOWN', 503, null]);
     }
     const url = 'https://' + localLan + ':' + tlsPort;
-    const verified = await transport.check(job(url, true), signal);
+    const trace = newTrace();
+    const verified = await transport.check(job(url, true), signal, trace);
+    assert.ok(typeof trace.durations.TLS === 'number');
+    assert.equal(trace.stage, null);
     assert.deepEqual(
       [verified.status, verified.httpStatus, verified.certExpiresAt],
       ['UP', 200, cert.expires],
     );
     trust = false;
-    const invalid = await transport.check(job(url, true), signal);
+    const failed = newTrace();
+    const invalid = await transport.check(job(url, true), signal, failed);
+    assert.equal(failed.stage, 'TLS');
+    assert.equal(failed.durations.HTTP, undefined);
     assert.deepEqual(
       [invalid.status, invalid.category, invalid.certExpiresAt],
       ['DOWN', 'TLS', null],

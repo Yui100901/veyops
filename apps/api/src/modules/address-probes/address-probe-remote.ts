@@ -12,8 +12,18 @@ from urllib.parse import urlsplit
 
 started = time.monotonic()
 expiry = None
+diagnose = len(sys.argv) > 2
+trace = {"addresses": [], "connectedIp": None, "stage": None, "durations": {}}
+stage_start = started
+def advance(stage):
+    global stage_start
+    now = time.monotonic()
+    if trace["stage"]: trace["durations"][trace["stage"]] = round((now-stage_start)*1000)
+    trace["stage"] = stage
+    stage_start = now
 def result(status, category, code=None):
-    print(json.dumps({"status":status, "category":category, "httpStatus":code,
+    advance(None if code is not None else trace["stage"])
+    print(json.dumps({**({"trace":trace} if diagnose else {}), "status":status, "category":category, "httpStatus":code,
           "latencyMs":round((time.monotonic()-started)*1000), "certExpiresAt":expiry}))
 def timeout(signum, frame):
     raise TimeoutError()
@@ -35,9 +45,15 @@ def probe():
     port = url.port or (443 if secure else 80)
     if not url.hostname or url.scheme not in ("http","https") or url.username or url.password:
         return result("UNKNOWN", "POLICY")
+    try: ipaddress.ip_address(url.hostname); literal = True
+    except ValueError: literal = False
+    advance("TCP" if literal else "DNS")
     records = socket.getaddrinfo(url.hostname, port, type=socket.SOCK_STREAM)
     if any(not allowed(r[4][0]) for r in records):
         return result("UNKNOWN", "POLICY")
+    if not literal:
+        trace["addresses"] = list(dict.fromkeys(r[4][0] for r in records[:16]))
+        advance("TCP")
     connection = None
     only_timeouts = bool(records)
     for family, socktype, proto, _, addr in records[:16]:
@@ -45,6 +61,7 @@ def probe():
         try:
             candidate.settimeout(2)
             candidate.connect(addr)
+            trace["connectedIp"] = candidate.getpeername()[0]
             connection = candidate
             break
         except OSError as error:
@@ -55,9 +72,11 @@ def probe():
         return result("DOWN", "TIMEOUT" if only_timeouts else "NETWORK")
     with connection:
         connection.settimeout(5)
+        advance("TLS" if secure else "HTTP")
         stream = ssl.create_default_context().wrap_socket(connection, server_hostname=url.hostname) if secure else connection
         with stream:
             if secure:
+                advance("HTTP")
                 expiry = 1000 * ssl.cert_time_to_seconds(stream.getpeercert()["notAfter"])
             path = url.path or "/"
             if url.query: path += "?" + url.query
@@ -92,9 +111,15 @@ except TimeoutError: result("DOWN", "TIMEOUT")
 except (OSError, ValueError): result("DOWN", "NETWORK")
 finally: signal.alarm(0)`;
 
-export function remoteProbeCommand(url: URL) {
+export function remoteProbeCommand(url: URL, diagnostic = false) {
   const encoded = Buffer.from(url.href, 'ascii').toString('base64');
-  return 'python3 -I -c ' + shellQuote(remoteProbe) + ' ' + shellQuote(encoded);
+  return (
+    'python3 -I -c ' +
+    shellQuote(remoteProbe) +
+    ' ' +
+    shellQuote(encoded) +
+    (diagnostic ? ' trace' : '')
+  );
 }
 
 export function parseRemoteProbe(

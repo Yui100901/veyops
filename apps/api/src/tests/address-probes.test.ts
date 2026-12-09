@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
@@ -173,6 +173,66 @@ async function checkProbes(url?: string) {
         ...dates,
       })
       .execute();
+    const { AddressProbeTransport } =
+      await import('../modules/address-probes/address-probe-transport.service.js');
+    const { setTimeout: pause } = await import('node:timers/promises');
+    const transport = app.get(AddressProbeTransport);
+    let release!: () => void;
+    const hold = new Promise<void>((done) => {
+      release = done;
+    });
+    const check = mock.method(transport, 'check', async (job: { serverId: string | null }) => {
+      if (job.serverId) await hold;
+      return job.serverId
+        ? { ...good, status: 'UNKNOWN', category: 'LOCATION', httpStatus: null }
+        : good;
+    });
+    const select = {
+      url: revised.url,
+      revision: revised.revision,
+      manager: true,
+      serverIds: [ssh],
+    };
+    const diagnostics = path + '/diagnostics';
+    try {
+      await viewer.post(diagnostics).send(select).expect(403);
+      await logged
+        .post(diagnostics)
+        .send({ ...select, revision: 9999 })
+        .expect(409);
+      await logged
+        .post(diagnostics)
+        .send({ ...select, serverIds: [randomUUID()] })
+        .expect(400);
+      const run = (await logged.post(diagnostics).send(select).expect(201)).body.data;
+      for (let i = 0; i < 100 && check.mock.callCount() < 2; i++) await pause(10);
+      const read = async () => (await viewer.get(diagnostics).expect(200)).body.data[0];
+      const partial = await read();
+      assert.equal(partial.id, run.reportId);
+      assert.equal(
+        partial.locations.find((l: { id: string }) => l.id === 'manager').result.httpStatus,
+        200,
+      );
+      assert.equal(partial.locations.find((l: { id: string }) => l.id === ssh).result, null);
+      release();
+      for (
+        let i = 0;
+        i < 100 && !(await read()).locations.every((l: { result: unknown }) => l.result);
+        i++
+      )
+        await pause(10);
+      const final = await read();
+      assert.equal(
+        final.locations.find((l: { id: string }) => l.id === ssh).result.category,
+        'LOCATION',
+      );
+      assert.deepEqual((await viewer.get(path)).body.data, revised);
+      assert.deepEqual(await read(), final);
+      assert.equal(check.mock.callCount(), 2);
+    } finally {
+      release();
+      check.mock.restore();
+    }
     await store.configure(
       a!.id,
       { ...config, serverId: ssh, expectedRevision: revised.revision },

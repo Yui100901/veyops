@@ -3,6 +3,7 @@ import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { BlockList, isIP, type LookupFunction } from 'node:net';
 import { performance } from 'node:perf_hooks';
+import type { DiagnosticTrace, Phase } from './diagnostic-trace';
 import { TLSSocket } from 'node:tls';
 import type { ProbeObservation } from './address-probe.types';
 
@@ -107,14 +108,35 @@ export function readEndpoint(
   signal: AbortSignal,
   lookup: LookupFunction = checkedLookup,
   ca?: string,
+  trace?: DiagnosticTrace,
 ): Promise<ProbeObservation> {
   if (!probeUrl(url.href)) return Promise.resolve(observation('UNKNOWN', 'POLICY'));
   const started = performance.now();
   const elapsed = () => Math.max(0, Math.round(performance.now() - started));
+  let stageStart = started;
+  const advance = (next: Phase | null) => {
+    if (!trace) return;
+    const now = performance.now();
+    if (trace.stage) trace.durations[trace.stage] = Math.round(now - stageStart);
+    trace.stage = next;
+    stageStart = now;
+  };
+  advance(isIP(url.hostname.replace(/^\[|\]$/g, '')) ? 'TCP' : 'DNS');
+  const tracedLookup: LookupFunction = (host, options, callback) =>
+    lookup(host, options, (err, address, family) => {
+      if (!err && trace) {
+        trace.addresses = Array.isArray(address)
+          ? address.map((record) => record.address)
+          : [address];
+        advance('TCP');
+      }
+      callback(err, address, family);
+    });
   return new Promise((resolve) => {
     const tls = url.protocol === 'https:';
     let certExpiresAt: number | null = null;
     const received = (response: IncomingMessage) => {
+      advance(null);
       const code = response.statusCode ?? 0;
       response.destroy(); // Do not download response bodies or follow Location.
       const up = code >= 200 && code < 400;
@@ -124,7 +146,7 @@ export function readEndpoint(
       method: 'GET',
       agent: false as const,
       signal,
-      lookup,
+      lookup: trace ? tracedLookup : lookup,
       autoSelectFamily: true,
       maxHeaderSize: headerBudget,
       headers: { Connection: 'close', 'User-Agent': 'VeyOps-Address-Probe/1' },
@@ -133,14 +155,20 @@ export function readEndpoint(
       ? httpsRequest(url, { ...options, rejectUnauthorized: true, ca }, received)
       : httpRequest(url, options, received);
     request.on('socket', (socket) => {
+      socket.once('connect', () => {
+        if (trace) trace.connectedIp = socket.remoteAddress ?? null;
+        advance(tls ? 'TLS' : 'HTTP');
+      });
       if (socket instanceof TLSSocket) {
         socket.once('secureConnect', () => {
+          advance('HTTP');
           const expiry = Date.parse(socket.getPeerCertificate().valid_to);
           if (socket.authorized && Number.isFinite(expiry)) certExpiresAt = expiry;
         });
       }
     });
     request.on('error', (error: NodeJS.ErrnoException) => {
+      if (trace?.stage) advance(trace.stage);
       if (error.code === 'EPROBEPOLICY') return resolve(observation('UNKNOWN', 'POLICY'));
       const category =
         signal.aborted || error.code === 'ETIMEDOUT'
@@ -161,6 +189,7 @@ export function readEndpoint(
         request.destroy(new Error('HTTP headers exceeded budget'));
     });
     request.on('upgrade', (_response, socket) => {
+      advance(null);
       socket.destroy();
       resolve(observation('DOWN', 'HTTP', elapsed(), 101, certExpiresAt));
     });

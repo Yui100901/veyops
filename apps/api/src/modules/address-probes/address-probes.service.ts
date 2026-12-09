@@ -95,7 +95,10 @@ function configuration(row: Address) {
   };
 }
 
-async function authorizedTarget(db: Kysely<Database>, id: string): Promise<SshTarget | null> {
+export async function authorizedTarget(
+  db: Kysely<Database>,
+  id: string,
+): Promise<SshTarget | null> {
   const target = await db
     .selectFrom('servers as s')
     .innerJoin('credentials as c', 'c.id', 's.credential_id')
@@ -119,7 +122,7 @@ async function authorizedTarget(db: Kysely<Database>, id: string): Promise<SshTa
   return target?.hostKeyFingerprint && target.credentialNonce ? target : null;
 }
 
-function sameTarget(target: SshTarget | null, current: SshTarget | null) {
+export function sameTarget(target: SshTarget | null, current: SshTarget | null) {
   return (
     target !== null &&
     current !== null &&
