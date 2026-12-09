@@ -1,3 +1,5 @@
+import { CredentialUsage } from './credential-usage';
+import { CredentialChecks, type CheckKind } from './credential-checks';
 import {
   BadRequestException,
   ConflictException,
@@ -13,9 +15,19 @@ import {
   Patch,
   Body,
   Req,
+  Query,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
-import { IsIn, IsObject, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import {
+  IsUUID,
+  IsIn,
+  IsObject,
+  IsOptional,
+  IsString,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
 import type { Transaction } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
 import type { Database } from '../../core/database/schema';
@@ -313,9 +325,48 @@ export class CredentialsService {
     return { success: true };
   }
 }
+class CheckInput {
+  @IsIn(['server', 'repo', 'registry']) kind!: CheckKind;
+  @IsUUID() target!: string;
+}
 @Controller('credentials')
 class CredentialsController {
-  constructor(private readonly service: CredentialsService) {}
+  constructor(
+    private readonly service: CredentialsService,
+    private readonly usage: CredentialUsage,
+    private readonly checks: CredentialChecks,
+  ) {}
+  @Get('usage-summary') async counts(@Req() req: AuthRequest) {
+    return (await this.usage.read(req.user.role)).summary;
+  }
+  @Get(':id/usage') async references(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() req: AuthRequest,
+    @Query('page') page?: string,
+    @Query('history') history?: string,
+  ) {
+    const { items, total } = await this.usage.read(
+      req.user.role,
+      id,
+      history === 'true',
+      Number(page ?? 1),
+    );
+    const checks =
+      req.user.role === 'ADMIN'
+        ? await this.checks.recent(
+            id,
+            items.filter((row) => row.canVerify).map((row) => row.key),
+          )
+        : {};
+    return { items, total, checks };
+  }
+  @Post(':id/usage/check') @Roles('ADMIN') check(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() input: CheckInput,
+    @Req() req: AuthRequest,
+  ) {
+    return this.checks.verify(id, input.kind, input.target, req.user.id);
+  }
   @Get() list() {
     return this.service.list();
   }
@@ -336,7 +387,7 @@ class CredentialsController {
 @Global()
 @Module({
   controllers: [CredentialsController],
-  providers: [CredentialsService],
+  providers: [CredentialsService, CredentialUsage, CredentialChecks],
   exports: [CredentialsService],
 })
 export class CredentialsModule {}

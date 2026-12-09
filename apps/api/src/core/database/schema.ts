@@ -851,6 +851,7 @@ export interface Database extends ConfigurationProbeTables, ConfigurationInspect
   };
   execution_graph_versions: {
     retired_at: Generated<number | null>;
+    credential_paths_json: Generated<string | null>;
     operation_plan_version_id: Generated<string | null>;
     id: string;
     graph_id: string;
@@ -963,6 +964,13 @@ export interface Database extends ConfigurationProbeTables, ConfigurationInspect
   users: UsersTable;
   auth_sessions: AuthSessionsTable;
   system_settings: SystemSettingsTable;
+  credential_usage_checks: {
+    credential_id: string;
+    consumer: string;
+    stamp: string;
+    status: string;
+    checked_at: number;
+  };
   credentials: CredentialsTable;
   servers: ServersTable;
   saved_targets: SavedTargetsTable;

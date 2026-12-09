@@ -1,3 +1,4 @@
+import { CredentialUsage } from './CredentialUsage';
 import { InlineEditor, useInlineEditor } from '../../InlineEditor';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
@@ -28,6 +29,8 @@ import {
 
 export function CredentialsPage({ user }: { user: User }) {
   const resource = useResource<Credential[]>('/credentials');
+  const [inspecting, setInspecting] = useState<Credential>();
+  const counts = useResource<Record<string, number>>('/credentials/usage-summary');
   const [creating, setCreating] = useInlineEditor<true>();
   const [managing, setManaging] = useInlineEditor<Credential>();
   const [deleting, setDeleting] = useState<Credential>();
@@ -82,7 +85,8 @@ export function CredentialsPage({ user }: { user: User }) {
       if (replacement) payload.secret = readCredentialSecret(managing.type, form);
       await api(`/credentials/${managing.id}`, { method: 'PATCH', body: JSON.stringify(payload) });
       setManaging(undefined);
-      await resource.reload();
+      if (replacement) setInspecting(managing);
+      await Promise.all([resource.reload(), counts.reload()]);
     } catch (err) {
       setError(message(err));
     } finally {
@@ -91,7 +95,7 @@ export function CredentialsPage({ user }: { user: User }) {
   }
   return (
     <>
-      <div className="editor-origin" hidden={Boolean(creating || managing)}>
+      <div className="editor-origin" hidden={Boolean(creating || managing || inspecting)}>
         <PageHeader
           eyebrow="SECURITY"
           title="凭据中心"
@@ -182,6 +186,7 @@ export function CredentialsPage({ user }: { user: User }) {
                     <th>凭据名称</th>
                     <th>类型</th>
                     <th>状态</th>
+                    <th>可见使用方</th>
                     <th>创建时间</th>
                     <th />
                   </tr>
@@ -200,6 +205,16 @@ export function CredentialsPage({ user }: { user: User }) {
                       <td>{typeLabel(item)}</td>
                       <td>
                         <Status value={item.status} />
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="text-button"
+                          onClick={() => setInspecting(item)}
+                        >
+                          查看使用位置
+                          {counts.data?.[item.id] !== undefined ? ' · ' + counts.data[item.id] : ''}
+                        </button>
                       </td>
                       <td className="muted">{formatTime(item.createdAt)}</td>
                       <td>
@@ -233,6 +248,11 @@ export function CredentialsPage({ user }: { user: User }) {
           )}
         </Section>
       </div>
+      {inspecting && (
+        <InlineEditor title={inspecting.name} onClose={() => setInspecting(undefined)}>
+          <CredentialUsage key={inspecting.id} id={inspecting.id} user={user} />
+        </InlineEditor>
+      )}
       {creating && (
         <CredentialCreateForm
           onClose={() => setCreating(undefined)}
@@ -246,6 +266,7 @@ export function CredentialsPage({ user }: { user: User }) {
           description="可以重命名、禁用或替换敏感内容，原有明文不会显示。"
           onClose={() => setManaging(undefined)}
         >
+          <CredentialUsage key={managing.id} id={managing.id} user={user} />
           <Form
             onSubmit={updateCredential}
             busy={busy}
