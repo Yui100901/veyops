@@ -41,13 +41,14 @@ export function listContainers(engine: DockerEngine) {
   return engine.json<Container[]>('/containers/json?all=1');
 }
 
-async function* payloads(stream: Readable, tty: boolean) {
+export async function* containerFrames(stream: Readable, tty: boolean) {
   let pending: Buffer = Buffer.alloc(0);
   let remaining = 0;
+  let source: 'stdout' | 'stderr' = 'stdout';
   for await (const chunk of stream) {
     let bytes = Buffer.from(chunk);
     if (tty) {
-      yield bytes;
+      yield { bytes, source: 'stdout' as const };
       continue;
     }
     if (pending.length) {
@@ -62,12 +63,13 @@ async function* payloads(stream: Readable, tty: boolean) {
         }
         if (![1, 2].includes(bytes[0]!) || bytes.readUIntBE(1, 3) !== 0)
           throw Error('无效 Docker 日志帧');
+        source = bytes[0] === 2 ? 'stderr' : 'stdout';
         remaining = bytes.readUInt32BE(4);
         bytes = bytes.subarray(8);
         if (!remaining) continue;
       }
       const n = Math.min(remaining, bytes.length);
-      if (n) yield bytes.subarray(0, n);
+      if (n) yield { source, bytes: bytes.subarray(0, n) };
       remaining -= n;
       bytes = bytes.subarray(n);
     }
@@ -105,7 +107,7 @@ export async function dockerLogs(
     lines.push(line);
   };
   try {
-    for await (const bytes of payloads(response, tty)) {
+    for await (const { bytes } of containerFrames(response, tty)) {
       const parts = (pending + decoder.write(bytes)).split('\n');
       pending = parts.pop()!;
       for (const line of parts) {

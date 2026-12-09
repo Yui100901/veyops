@@ -1,3 +1,4 @@
+import {buildContainerConfig,type BuildContainer} from '../infrastructure/docker/build-container';
 import 'reflect-metadata';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -793,16 +794,12 @@ for (const location of ['TARGET', 'MANAGER'] as const)
           },
         } as unknown as SshService;
         const runner = {
-          run: async (
-            command: string,
-            args: string[],
-            opts: { stdin?: string; gzipOutput?: { path: string } },
-          ) => {
-            calls.push({ command, args, stdin: opts.stdin });
-            if (args[0] === 'run') {
-              const mount = args.find((a) => a.endsWith(',dst=/workspace'))!;
-              const workspace = mount.slice('type=bind,src='.length, -',dst=/workspace'.length);
-              const script = args.at(-1)!;
+          container:async (job:BuildContainer)=>{
+            const {script,workspace}=job;
+            const config=buildContainerConfig(job,digest,'test');
+            assert.deepEqual(config.HostConfig.CapDrop,['ALL']);
+            assert.equal(config.HostConfig.Memory,1024**3);
+            assert.ok(config.HostConfig.Mounts.every(m=>!m.Source.endsWith('docker.sock')));
               if (script.includes('fetch --no-recurse-submodules --no-tags --depth=1')) {
                 managers++;
                 await mkdir(join(workspace, 'repo'), { recursive: true });
@@ -813,7 +810,14 @@ for (const location of ['TARGET', 'MANAGER'] as const)
                 await writeFile(join(workspace, 'artifact.tar.gz'), 'test archive');
               if (script.includes('/workspace/compose.yaml'))
                 await writeFile(join(workspace, 'compose.yaml'), 'services: {}');
-            }
+            return {exitCode:0,stdout:'',stderr:''};
+          },
+          run: async (
+            command: string,
+            args: string[],
+            opts: { stdin?: string; gzipOutput?: { path: string } },
+          ) => {
+            calls.push({ command, args, stdin: opts.stdin });
             if (args[0] === 'image' && args[1] === 'save')
               await writeFile(opts.gzipOutput!.path, archiveContents);
             const tag = args.at(-1)?.split(':').at(-1);
@@ -955,16 +959,6 @@ for (const location of ['TARGET', 'MANAGER'] as const)
         }
         if (location === 'MANAGER') {
           assert.equal(managers, 1);
-          assert.ok(
-            calls
-              .filter((c) => c.command === 'docker' && c.args?.[0] === 'run')
-              .every(
-                (c) =>
-                  c.args?.includes('--cap-drop=ALL') &&
-                  c.args.includes('--memory=1g') &&
-                  !c.args.join(' ').includes('docker.sock'),
-              ),
-          );
           assert.equal(
             uploads.some(
               (u) => u.path.includes('artifact.tar.gz') || u.path.includes('compose.yaml'),

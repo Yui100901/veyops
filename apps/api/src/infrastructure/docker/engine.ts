@@ -69,6 +69,21 @@ export class DockerEngine {
   }
 }
 
+export function managerEngineSocket(isolatedSocket?: string) {
+  if (isolatedSocket) return isolatedSocket;
+  const address = (process.env.DOCKER_HOST ?? 'unix:///var/run/docker.sock').replace(
+    /^unix:\/\//,
+    '',
+  );
+  if (
+    !address.startsWith('/') ||
+    address.includes('..') ||
+    (process.env.DOCKER_CONTEXT && process.env.DOCKER_CONTEXT !== 'default')
+  )
+    throw Error('请配置明确的本机 Docker Unix Socket');
+  return address;
+}
+
 export async function withLocalEngine<T>(
   socketPath: string,
   signal: AbortSignal,

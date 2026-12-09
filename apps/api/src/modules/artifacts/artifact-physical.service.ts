@@ -1,7 +1,7 @@
 import {createGzip} from 'node:zlib';
 import {pipeline} from 'node:stream/promises';
 import {Transform} from 'node:stream';
-import { DockerEngine, withLocalEngine } from '../../infrastructure/docker/engine';
+import { DockerEngine, withLocalEngine, managerEngineSocket } from '../../infrastructure/docker/engine';
 import {
   inspectImage,
   tagImage,
@@ -814,16 +814,9 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
   ) {
     if (target) return this.ssh.withDocker(target, { timeout: 60, signal }, run);
     const isolated = builderId === 'manager-webhook';
-    const address = isolated
-      ? process.env.WEBHOOK_BUILD_DOCKER_SOCKET
-      : (process.env.DOCKER_HOST ?? 'unix:///var/run/docker.sock').replace(/^unix:\/\//, '');
-    if (
-      !address ||
-      !address.startsWith('/') ||
-      address.includes('..') ||
-      (!isolated && process.env.DOCKER_CONTEXT && process.env.DOCKER_CONTEXT !== 'default')
-    )
-      throw Error('请配置明确的本机 Docker Unix Socket');
+    const isolatedSocket=isolated ? process.env.WEBHOOK_BUILD_DOCKER_SOCKET : undefined;
+    if(isolated && !isolatedSocket)throw Error('自动执行专用 Docker Socket 未配置');
+    const address=managerEngineSocket(isolatedSocket);
     const timeout = AbortSignal.timeout(60000);
     return withLocalEngine(address, signal ? AbortSignal.any([signal, timeout]) : timeout, run);
   }

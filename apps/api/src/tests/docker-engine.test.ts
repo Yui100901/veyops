@@ -183,3 +183,77 @@ test(
     });
   },
 );
+
+test('isolated runner preserves resource limits, redacts fragmented output, and removes its own container', async () => {
+  const { runBuildContainer } = await import('../infrastructure/docker/build-container.js');
+  const requests: string[] = [];
+  const full = 'c'.repeat(64),
+    image = 'sha256:' + 'f'.repeat(64);
+  const frame = (source: number, message: string) => {
+    const header = Buffer.alloc(8);
+    header[0] = source;
+    header.writeUInt32BE(Buffer.byteLength(message), 4);
+    return Buffer.concat([header, Buffer.from(message)]);
+  };
+  let fail = false;
+  const connect: typeof withLocalEngine = async (socket, _signal, work) => {
+    assert.equal(socket, '/run/user/1001/docker.sock');
+    return work({
+      json: async () => ({ Id: image }),
+      stream: async (path: string, method: string, body?: Readable) => {
+        requests.push(method + ' ' + path);
+        if (path.startsWith('/containers/create?')) {
+          const config = JSON.parse((await readBytes(body!)).toString());
+          assert.equal(config.User, '0:0');
+          assert.equal(config.Image, image);
+          assert.deepEqual(config.HostConfig.CapDrop, ['ALL']);
+          assert.deepEqual(config.HostConfig.SecurityOpt, ['no-new-privileges']);
+          assert.equal(config.HostConfig.Memory, 1024 ** 3);
+          assert.equal(config.HostConfig.NanoCpus, 2e9);
+          assert.equal(config.HostConfig.PidsLimit, 128);
+          assert.equal(config.HostConfig.ReadonlyRootfs, true);
+          assert.deepEqual(
+            config.HostConfig.Mounts.map((m: { Source: string; ReadOnly: boolean }) => [
+              m.Source,
+              m.ReadOnly,
+            ]),
+            [
+              ['/tmp/work', false],
+              ['/tmp/secret', true],
+            ],
+          );
+          return Readable.from([JSON.stringify({ Id: full })]);
+        }
+        if (path.includes('/logs?'))
+          return Readable.from([frame(1, 'hello secret'), frame(2, 'warn'), frame(1, 'value!')]);
+        if (path.includes('/wait?')) return Readable.from(['{"StatusCode":13}']);
+        if (fail && path.endsWith('/start')) throw Error('start failure');
+        return Readable.from([]);
+      },
+    } as unknown as import('../infrastructure/docker/engine').DockerEngine);
+  };
+  const job = {
+    taskId: 'fixture',
+    image: 'example:latest',
+    script: 'echo ok',
+    workspace: '/tmp/work',
+    env: ['A=1'],
+    secretDirectory: '/tmp/secret',
+    isolatedSocket: '/run/user/1001/docker.sock',
+  };
+  const options = {
+    signal: new AbortController().signal,
+    timeout: 10,
+    secrets: ['secretvalue'],
+    onData: () => {},
+  };
+  assert.deepEqual(await runBuildContainer(job, options, connect), {
+    exitCode: 13,
+    stdout: 'hello [REDACTED]!',
+    stderr: 'warn',
+  });
+  assert.equal(requests.at(-1), 'DELETE /containers/' + full + '?force=1&v=1');
+  fail = true;
+  await assert.rejects(runBuildContainer(job, options, connect), /start failure/);
+  assert.equal(requests.at(-1), 'DELETE /containers/' + full + '?force=1&v=1');
+});

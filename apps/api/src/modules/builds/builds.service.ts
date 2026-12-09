@@ -1703,46 +1703,15 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
     failureMessage = '管理端容器步骤失败。请检查镜像和步骤日志',
     scriptOutput?: ProcessOptions['onData'],
   ) {
-    const name = `veyops-${session.taskId}-${Math.random().toString(16).slice(2, 10)}`;
-    const args = [
-      'run',
-      '--rm',
-      '--name',
-      name,
-      '--user',
-      session.webhookDocker ? '0:0' : `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`,
-      '--cap-drop=ALL',
-      '--security-opt=no-new-privileges',
-      '--pids-limit=128',
-      '--memory=1g',
-      '--cpus=2',
-      '--read-only',
-      '--tmpfs',
-      '/tmp:rw,noexec,nosuid,size=256m',
-      '--env',
-      'HOME=/tmp',
-      '--env',
-      'npm_config_cache=/tmp/npm',
-      '--env',
-      'XDG_CACHE_HOME=/tmp/cache',
-      '--mount',
-      `type=bind,src=${workspace},dst=/workspace`,
-      '--workdir',
-      '/workspace',
-    ];
-    if (secretDir) args.push('--mount', `type=bind,src=${secretDir},dst=/run/veyops,readonly`);
-    if (envFile) args.push('--env-file', envFile);
-    args.push(image ?? session.snapshot.definition.buildImage, 'sh', '-eu', '-c', script);
-    try {
-      if (scriptOutput)
-        return await this.runDocker(session, args, timeout, {
-          signal: session.context.signal,
-          onData: scriptOutput,
-        });
-      return await this.local(session, args, timeout, failureMessage);
-    } finally {
-      await this.runDocker(session, ['rm', '-f', name], 30).catch(() => undefined);
-    }
+    const env=envFile ? (await readFile(envFile,'utf8')).split('\n').filter(Boolean) : [];
+    const result=await this.runner.container({
+      taskId:session.taskId,workspace,script,secretDirectory:secretDir,env,
+      image:image ?? session.snapshot.definition.buildImage,isolatedSocket:session.webhookDocker?.socket
+    },{
+      signal:session.context.signal,timeout,secrets:session.secrets,onData:scriptOutput??(text=>session.context.log(text))
+    });
+    if(!scriptOutput && result.exitCode!==0)throw new BuildCommandError(result.exitCode,failureMessage+'（退出码 '+result.exitCode+'）');
+    return result;
   }
   private runDocker(
     session: DockerSession,

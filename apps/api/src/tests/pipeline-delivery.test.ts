@@ -1,3 +1,4 @@
+import type {BuildContainer} from '../infrastructure/docker/build-container';
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
@@ -89,13 +90,9 @@ async function checkDelivery(databaseUrl?: string) {
   })
     .overrideProvider(ProcessRunnerService)
     .useValue({
-      run: async (command: string, args: string[], options: ProcessOptions) => {
-        if (command === 'tar') return processRunner.run(command, args, options);
-        const script = args.at(-1) ?? '';
+      container:async ({workspace,script}:BuildContainer)=>{
         const checkout = script.includes('fetch --no-recurse-submodules --no-tags --depth=1');
         if (checkout || script.includes("printf 'VEYOPS_ARTIFACT")) {
-          const mount = args.find((arg) => arg.endsWith(',dst=/workspace'))!;
-          const workspace = mount.slice('type=bind,src='.length, -',dst=/workspace'.length);
           if (checkout) {
             managerCheckouts.push(script);
             if (script.includes(failingCommit)) return { exitCode: 77, stdout: '', stderr: '' };
@@ -111,6 +108,11 @@ async function checkDelivery(databaseUrl?: string) {
             await writeFile(join(workspace, filename), archive);
           }
         }
+        return {exitCode:0,stdout:'',stderr:''};
+      },
+      run: async (command: string, args: string[], options: ProcessOptions) => {
+        if (command === 'tar') return processRunner.run(command, args, options);
+        const script = args.at(-1) ?? '';
         if (args.includes('push'))
           return {
             exitCode: 0,
