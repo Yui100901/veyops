@@ -1101,13 +1101,7 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
     try {
       if (session.snapshot.triggerType && session.snapshot.triggerType !== 'MANUAL')
         await this.configureWebhookDocker(session, root);
-      else
-        await this.local(
-          session,
-          ['info', '--format', '{{.ServerVersion}}'],
-          15,
-          '管理端 Docker 守护进程不可用。请检查 Docker 服务和平台进程的访问权限',
-        );
+      else await this.withBuildEngine(session, undefined, 15, (engine) => engine.json('/info'));
       if (boundWorkspace) await copyGraphRepository(boundWorkspace, join(workspace, 'repo'));
       const dependencies = session.snapshot.graph?.dependencies;
       if (dependencies) await copyGraphDependencies(dependencies, join(workspace, 'dependencies'));
