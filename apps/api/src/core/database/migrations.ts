@@ -1,5 +1,6 @@
 import { savedTargetMigration } from './saved-target-migration';
 import { randomUUID } from 'node:crypto';
+import { dockerMountReports } from './docker-mount-reports';
 import { flowCatalogIndexes } from './flow-catalog-indexes';
 import { portalFavoritesMigration } from './portal-favorites-migration';
 import { addressProbesMigration } from './address-probes-migration';
@@ -2688,6 +2689,7 @@ export const migrationProvider: MigrationProvider = {
       '070_saved_targets': savedTargetMigration,
       '071_configuration_inspections': configurationInspectionsMigration,
       '072_delivery_flow_catalog': flowCatalogIndexes,
+      '082_docker_mount_reports': dockerMountReports,
       '073_portal_favorites': portalFavoritesMigration,
       '074_address_probes': addressProbesMigration,
       '079_address_diagnostics': addressDiagnosticsMigration,

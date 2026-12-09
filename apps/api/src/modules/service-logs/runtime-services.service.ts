@@ -103,7 +103,7 @@ export class RuntimeServices {
       throw new BadGatewayException('服务器返回的服务清单格式无效');
     }
   }
-  private async associations(serverId: string, items: RuntimeIdentity[]) {
+  async associations(serverId: string, items: RuntimeIdentity[]) {
     if (!items.length) return [];
     const db = this.store.db;
     const runtimeNameOf = (item: RuntimeIdentity) =>
