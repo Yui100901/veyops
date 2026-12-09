@@ -5,13 +5,23 @@ import { mkdtemp, mkdir, rm, writeFile, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Readable } from 'node:stream';
-import test from 'node:test';
+import test, { before, after, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Test } from '@nestjs/testing';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import request from 'supertest';
 import { prepareBuild } from '../infrastructure/docker/prepare-build';
 import { buildPreparedImage } from '../infrastructure/docker/build-image';
 import { EngineError, readBytes, withLocalEngine } from '../infrastructure/docker/engine';
 import { inspectImage, tagImage, removeImage } from '../infrastructure/docker/images';
+
+const postgresTestUrl = process.env.VEYOPS_TEST_POSTGRES_URL;
+let dataDir: string;
+before(async () => {
+  dataDir = await mkdtemp(join(tmpdir(), 'veyops-rebuild-suite-'));
+  process.env.DATA_DIR = dataDir;
+});
+after(() => rm(dataDir, { recursive: true, force: true }));
 
 test('preview checks literal Dockerfile inputs after ignores and binds stable tar bytes', async (t) => {
   const temp = await mkdtemp(join(tmpdir(), 'rebuild-input-'));
@@ -37,17 +47,19 @@ test('preview checks literal Dockerfile inputs after ignores and binds stable ta
   await assert.rejects(prepare('d'), /缺少.*out\/result/);
 });
 
-test('project rebuild pins commits, validates missing inputs, submits once and records both generations without deploying', async (t) => {
+async function checkRebuild(t: TestContext, databaseUrl?: string) {
   const directory = await mkdtemp(join(tmpdir(), 'rebuild-api-'));
   Object.assign(process.env, {
-    DATA_DIR: directory,
-    DATABASE_CLIENT: 'sqlite',
+    DATABASE_CLIENT: databaseUrl ? 'postgres' : 'sqlite',
+    ...(databaseUrl && { DATABASE_URL: databaseUrl }),
     DATABASE_PATH: join(directory, 'test.db'),
     ENCRYPTION_KEY: randomBytes(32).toString('hex'),
     ADMIN_PASSWORD: 'rebuild-test-fixture',
+    COOKIE_SECURE: 'false',
     WORKER_ENABLED: 'false',
   });
   const { AppModule } = await import('../app.module.js');
+  const { configureApp } = await import('../bootstrap.js');
   const { DatabaseService } = await import('../core/database/database.service.js');
   const { ImageRebuilds } = await import('../modules/image-rebuilds/rebuilds.service.js');
   const { RebuildOrigins } = await import('../modules/image-rebuilds/rebuild-origin.service.js');
@@ -135,7 +147,8 @@ test('project rebuild pins commits, validates missing inputs, submits once and r
     .overrideProvider(RepositoryMetadataService)
     .useValue(git)
     .compile();
-  const app = module.createNestApplication({ logger: false });
+  const app = module.createNestApplication<NestExpressApplication>({ logger: false });
+  configureApp(app);
   t.after(async () => {
     await app.close();
     await rm(directory, { recursive: true, force: true });
@@ -291,10 +304,213 @@ test('project rebuild pins commits, validates missing inputs, submits once and r
   await finish(stale.taskId, 'FAILED');
   assert.equal(writes.length, 2);
   assert.equal((await db.selectFrom('deployment_records').select('id').execute()).length, 0);
-});
+
+  await t.test(
+    'HTTP rebuild records argument references, confirms drift and rejects unavailable inputs before Engine writes',
+    async () => {
+      contents = 'fixture';
+      const api = request.agent(app.getHttpServer());
+      await api
+        .post('/api/v1/auth/login')
+        .send({ username: 'root', password: 'rebuild-test-fixture' })
+        .expect(201);
+      const projectUrl = '/api/v1/projects/' + project;
+      const setsUrl = projectUrl + '/environment-sets';
+      const rebuildUrl = projectUrl + '/image-rebuilds';
+      const preview = (body: Record<string, unknown>) =>
+        api.post(rebuildUrl + '/preview').send(body);
+      const owner = await db
+        .selectFrom('users')
+        .select('password_hash')
+        .where('id', '=', user)
+        .executeTakeFirstOrThrow();
+      await db
+        .insertInto('users')
+        .values({
+          id: randomUUID(),
+          username: 'rebuild-reader',
+          password_hash: owner.password_hash,
+          role: 'VIEWER',
+          ...dates,
+        })
+        .execute();
+      const readOnly = request.agent(app.getHttpServer());
+      await readOnly
+        .post('/api/v1/auth/login')
+        .send({ username: 'rebuild-reader', password: 'rebuild-test-fixture' })
+        .expect(201);
+      await readOnly
+        .post(rebuildUrl + '/preview')
+        .send({ artifactId: result.id })
+        .expect(403);
+      const execute = (id: string, body: Record<string, unknown> = {}) =>
+        api.post(rebuildUrl + '/' + id + '/execute').send(body);
+      const initial = 'stable 1 & target=amd64';
+      const updated = 'stable 2 + target=amd64';
+      const secret = 'private-fixture-' + randomUUID();
+      const key = 'RELEASE_CHANNEL';
+      const variables = (value: string) => [
+        { key, value },
+        { key: 'HIDDEN_CHANNEL', isSecret: true, value: secret },
+      ];
+      const envSet = (
+        await api
+          .post(setsUrl)
+          .send({ name: 'Release configuration', variables: variables(initial) })
+          .expect(201)
+      ).body.data;
+      const input = { name: 'APP_CHANNEL', environmentSetId: envSet.id, key };
+      const pin = { ...input, revision: envSet.revision };
+      const origin = { artifactId: result.id };
+      // Pre-feature artifacts can contain a recipe but no record of the original arguments.
+      const oldRecipe = JSON.parse(result.image_build_recipe!);
+      delete oldRecipe.buildArgs;
+      await db
+        .updateTable('artifacts')
+        .set({ image_build_recipe: JSON.stringify(oldRecipe) })
+        .where('id', '=', result.id)
+        .execute();
+      const legacy = (await preview(origin).expect(201)).body.data;
+      assert.equal(legacy.buildArgsRecorded, false);
+      assert.deepEqual(legacy.buildArgs, []);
+      assert.deepEqual(legacy.buildArgChanges, []);
+      assert.equal(new URLSearchParams(writes[0].split('?')[1]).has('buildargs'), false);
+
+      const failCount = writes.length;
+      for (const [candidate, status] of [
+        [{ ...input, key: 'HIDDEN_CHANNEL' }, 409],
+        [{ ...input, key: 'REMOVED_VARIABLE' }, 409],
+        [{ ...input, environmentSetId: randomUUID() }, 409],
+        [{ ...input, value: secret }, 400],
+      ] as const) {
+        const denied = await preview({ ...origin, buildArgs: [candidate] }).expect(status);
+        assert.ok(!denied.text.includes(secret));
+      }
+      await preview({ ...origin, buildArgs: [input, input] }).expect(400);
+      const foreign = (
+        await api.post('/api/v1/projects').send({ name: 'Other', slug: 'other-args' }).expect(201)
+      ).body.data;
+      const otherSet = (
+        await api
+          .post('/api/v1/projects/' + foreign.id + '/environment-sets')
+          .send({
+            name: 'Other project only',
+            variables: [{ key, value: 'another-project' }],
+          })
+          .expect(201)
+      ).body.data;
+      await preview({ ...origin, buildArgs: [{ ...input, environmentSetId: otherSet.id }] }).expect(
+        409,
+      );
+
+      const firstPreview = (await preview({ ...origin, buildArgs: [input] }).expect(201)).body.data;
+      assert.deepEqual(firstPreview.buildArgs, [pin]);
+      assert.deepEqual(firstPreview.buildArgChanges, [{ name: input.name, kind: 'ADDED' }]);
+      await execute(firstPreview.id).expect(409);
+      assert.equal(writes.length, failCount);
+      const firstJob = (await execute(firstPreview.id, { acceptBuildArgChanges: true }).expect(201))
+        .body.data;
+      await finish(firstJob.taskId, 'SUCCESS');
+      const wireArgs = () =>
+        JSON.parse(new URLSearchParams(writes.at(-1)!.split('?')[1]).get('buildargs')!);
+      assert.deepEqual(wireArgs(), { APP_CHANNEL: initial });
+      assert.equal(writes.length, failCount + 1);
+      const instance = await db
+        .selectFrom('artifacts')
+        .selectAll()
+        .where('pipeline_run_id', '=', firstPreview.runId)
+        .executeTakeFirstOrThrow();
+      assert.equal(instance.rebuilt_from_artifact_id, result.id);
+      const recorded = (await api.get(rebuildUrl + '/artifacts/' + instance.id).expect(200)).body
+        .data;
+      assert.deepEqual(recorded.recipe.buildArgs, [pin]);
+      const source = { artifactId: instance.id };
+      const replay = (await preview(source).expect(201)).body.data;
+      assert.equal(replay.buildArgsRecorded, true);
+      assert.deepEqual(replay.buildArgChanges, []);
+      const replayTask = (await execute(replay.id).expect(201)).body.data;
+      await finish(replayTask.taskId, 'SUCCESS');
+      assert.deepEqual(wireArgs(), { APP_CHANNEL: initial });
+
+      const beforeChange = (await preview(source).expect(201)).body.data;
+      const afterQueue = (await preview(source).expect(201)).body.data;
+      const queued = (await execute(afterQueue.id).expect(201)).body.data;
+      const revision = (
+        await api
+          .patch(setsUrl + '/' + envSet.id)
+          .send({
+            expectedRevision: envSet.revision,
+            variables: variables(updated),
+          })
+          .expect(200)
+      ).body.data.revision;
+      const beforeStaleWorker = writes.length;
+      await execute(beforeChange.id, { acceptBuildArgChanges: true }).expect(409);
+      await finish(queued.taskId, 'FAILED');
+      assert.equal(writes.length, beforeStaleWorker);
+
+      const changed = (await preview(source).expect(201)).body.data;
+      assert.deepEqual(changed.buildArgs, [{ ...input, revision }]);
+      assert.deepEqual(changed.buildArgChanges, [{ name: input.name, kind: 'CHANGED' }]);
+      await execute(changed.id).expect(409);
+      const accepted = (await execute(changed.id, { acceptBuildArgChanges: true }).expect(201)).body
+        .data;
+      await finish(accepted.taskId, 'SUCCESS');
+      assert.deepEqual(wireArgs(), { APP_CHANNEL: updated });
+      const removed = (await preview({ ...source, buildArgs: [] }).expect(201)).body.data;
+      assert.deepEqual(removed.buildArgChanges, [{ name: input.name, kind: 'REMOVED' }]);
+      await execute(removed.id).expect(409);
+      const defaults = (await execute(removed.id, { acceptBuildArgChanges: true }).expect(201)).body
+        .data;
+      await finish(defaults.taskId, 'SUCCESS');
+      assert.equal(new URLSearchParams(writes.at(-1)!.split('?')[1]).has('buildargs'), false);
+
+      await api
+        .patch(setsUrl + '/' + envSet.id)
+        .send({ expectedRevision: revision, variables: [] })
+        .expect(200);
+      const missing = await preview(source).expect(409);
+      assert.match(missing.body.error.message, /APP_CHANNEL/);
+      const saved = JSON.stringify([
+        firstPreview,
+        replay,
+        changed,
+        recorded,
+        await db.selectFrom('image_rebuild_previews').select('plan_json').execute(),
+        await db
+          .selectFrom('tasks')
+          .select('payload_json')
+          .where('task_type', '=', 'IMAGE_REBUILD')
+          .execute(),
+        await db.selectFrom('audit_logs').select('details_json').execute(),
+      ]);
+      for (const value of [initial, updated, secret]) assert.ok(!saved.includes(value));
+      for (const id of [firstJob.taskId, queued.taskId, accepted.taskId]) {
+        const logs = (await api.get('/api/v1/tasks/' + id + '/logs').expect(200)).body.data.content;
+        assert.ok(logs.length > 0);
+        assert.ok(!logs.includes(secret));
+      }
+      assert.ok(!writes.some((path) => decodeURIComponent(path).includes(secret)));
+      assert.equal((await db.selectFrom('deployment_records').select('id').execute()).length, 0);
+    },
+  );
+}
+
+test('SQLite project rebuild pins commits, checks inputs and records both generations without deploying', (t) =>
+  checkRebuild(t));
+test(
+  'PostgreSQL project rebuild preserves pinned inputs and validates argument changes',
+  { skip: !postgresTestUrl },
+  async (t) => {
+    const { withIsolatedPostgres } = await import('./helpers/isolated-postgres.js');
+    await withIsolatedPostgres(postgresTestUrl!, (url) =>
+      t.test('project, artifact, HTTP and worker lifecycle', (scoped) => checkRebuild(scoped, url)),
+    );
+  },
+);
 
 test(
-  'live Engine rebuild retains the moved business tag and the original container image',
+  'live Engine uses Dockerfile defaults and supplied arguments while preserving the old tag and running container',
   { skip: !process.env.TEST_DOCKER_SOCKET || !process.env.TEST_DOCKER_IMAGE },
   async (t) => {
     const temp = await mkdtemp(join(tmpdir(), 'rebuild-live-'));
@@ -302,8 +518,16 @@ test(
     const root = join(temp, 'src');
     await mkdir(root);
     const base = process.env.TEST_DOCKER_IMAGE!;
-    await writeFile(join(root, 'Dockerfile'), 'FROM ' + base + '\nCOPY payload /payload\n');
-    await writeFile(join(root, 'payload'), 'old');
+    await writeFile(
+      join(root, 'Dockerfile'),
+      [
+        'FROM ' + base,
+        'ARG CHANNEL=default',
+        'LABEL org.veyops.test.channel="${CHANNEL}"',
+        'COPY payload /payload',
+      ].join('\n') + '\n',
+    );
+    await writeFile(join(root, 'payload'), randomUUID());
     const signal = AbortSignal.timeout(120000),
       recipe = await prepareBuild(root, 'Dockerfile', join(temp, 'old.tar'), signal);
     const prefix = 'veyops-test-' + randomUUID(),
@@ -318,8 +542,15 @@ test(
         secrets: [],
       };
       const old = await buildPreparedImage(e, recipe, opts);
+      const label = async (id: string) => {
+        const image = await e.json<{ Config: { Labels: Record<string, string> } }>(
+          '/images/' + encodeURIComponent(id) + '/json',
+        );
+        return image.Config.Labels['org.veyops.test.channel'];
+      };
       let container: string | undefined;
       try {
+        assert.equal(await label(old.Id), 'default');
         const { DockerResources } = await import('../infrastructure/docker/resources.js');
         const resources = new DockerResources(e);
         container = await resources.create(prefix, { Image: old.Id, Cmd: ['sleep', '120'] });
@@ -327,7 +558,14 @@ test(
         const baseImage = await inspectImage(e, base);
         assert.ok(baseImage);
         await tagImage(e, baseImage.Id, oldRef);
-        const rebuilt = await buildPreparedImage(e, recipe, { ...opts, reference: fresh });
+        const rebuilt = await buildPreparedImage(e, recipe, {
+          ...opts,
+          reference: fresh,
+          buildArgs: { CHANNEL: 'release-canary' },
+        });
+        assert.equal(await label(rebuilt.Id), 'release-canary');
+        assert.notEqual(rebuilt.Id, old.Id);
+        assert.equal(await label(old.Id), 'default');
         assert.equal((await inspectImage(e, fresh))?.Id, rebuilt.Id);
         assert.equal((await inspectImage(e, oldRef))?.Id, baseImage.Id);
         const state = await resources.container<{ Image: string; State: { Running: boolean } }>(
@@ -340,6 +578,7 @@ test(
           await readBytes(await e.stream('/containers/' + container + '?force=1', 'DELETE'));
         for (const ref of [fresh, oldRef])
           if (await inspectImage(e, ref)) await removeImage(e, ref);
+        if (await inspectImage(e, old.Id)) await removeImage(e, old.Id);
       }
     });
   },

@@ -1,10 +1,20 @@
 import { useState } from 'react';
-import { message, post, useResource } from '../../api';
+import { ApiError, message, post, useResource } from '../../api';
 import { ErrorBanner, Field, Loading, Modal } from '../../components';
 import type { Project, ProjectDetail } from '../../models';
 import { deliveryPath } from '../delivery/delivery-route';
 import { WorkspaceHistoryInput } from '../execution-graph/run/WorkspaceHistoryInput';
 import { useProjectArtifactDefinitions } from '../projects/delivery/ArtifactDefinitionPicker';
+
+import type { EnvironmentSetSummary } from '../projects/environments/ProjectEnvironmentSets';
+import {
+  BuildArgEditor,
+  BuildArgList,
+  type BuildArg,
+  type BuildArgChange,
+  type RecordedBuildArg,
+} from './ImageBuildArgs';
+import './image-workspace.css';
 
 type Origin = {
   projectId?: string;
@@ -33,6 +43,7 @@ interface History {
     registryId?: string;
     workspaceArtifactId?: string;
     credentialRefs?: string[];
+    buildArgs?: RecordedBuildArg[];
   };
   parent: { artifactId?: string; imageId?: string };
   results: { id: string; reference: string; imageId?: string }[];
@@ -50,6 +61,9 @@ interface Preview {
   contextSha: string;
   bytes: number;
   expiresAt: number;
+  buildArgs: RecordedBuildArg[];
+  buildArgChanges: BuildArgChange[];
+  buildArgsRecorded: boolean;
 }
 
 export function ImageRebuildButton(props: Origin) {
@@ -111,6 +125,10 @@ function OriginDetails(
           encodeURIComponent(props.imageId)
       : null,
   );
+  const sets = useResource<EnvironmentSetSummary[]>(
+    props.canOperate || history.data?.recipe?.buildArgs?.length ? base + '/environment-sets' : null,
+  );
+  const activeSets = (sets.data ?? []).filter((s) => s.archivedAt == null);
   if (history.error || project.error || external.error)
     return (
       <ErrorBanner
@@ -162,6 +180,18 @@ function OriginDetails(
             </dd>
           </div>
         )}
+        <div>
+          <dt>历史外部参数</dt>
+          <dd>
+            {h?.recipe?.buildArgs === undefined ? (
+              '没有历史参数清单'
+            ) : h.recipe.buildArgs.length ? (
+              <BuildArgList args={h.recipe.buildArgs} sets={activeSets} />
+            ) : (
+              '已登记，仅使用 Dockerfile 默认值'
+            )}
+          </dd>
+        </div>
         {h?.recipe?.sources.map((s) => (
           <div key={s.repositoryId + ':' + s.path}>
             <dt>
@@ -199,7 +229,13 @@ function OriginDetails(
         )}
       </dl>
       {props.canOperate && !project.data.archived && (
-        <RebuildForm {...props} history={h} project={project.data} />
+        <RebuildForm
+          {...props}
+          history={h}
+          project={project.data}
+          sets={activeSets}
+          setsError={sets.error}
+        />
       )}
     </>
   );
@@ -211,11 +247,15 @@ function RebuildForm({
   serverId,
   imageId,
   history,
+  sets,
+  setsError,
   busy,
   setBusy,
 }: Origin & {
   project: ProjectDetail;
   history?: History;
+  sets: EnvironmentSetSummary[];
+  setsError: string;
   busy: boolean;
   setBusy: (busy: boolean) => void;
 }) {
@@ -232,6 +272,9 @@ function RebuildForm({
   const [file, setFile] = useState(recipe?.dockerfile || 'Dockerfile');
   const [definition, setDefinition] = useState('');
   const [preview, setPreview] = useState<Preview>();
+  const [argDraft, setArgDraft] = useState<BuildArg[]>();
+  const [acceptedChanges, setAcceptedChanges] = useState(false);
+  const args = argDraft ?? recipe?.buildArgs ?? [];
   const [task, setTask] = useState('');
   const [error, setError] = useState('');
   const definitions = useProjectArtifactDefinitions(project.id, !artifactId);
@@ -240,14 +283,19 @@ function RebuildForm({
   const base = '/projects/' + project.id + '/image-rebuilds';
   function reset() {
     setPreview(undefined);
+    setAcceptedChanges(false);
     setError('');
   }
   async function submit(confirm: boolean) {
     setBusy(true);
     setError('');
+    if (!confirm) reset();
     try {
       if (confirm && preview) {
-        const result = await post<{ taskId: string }>(base + '/' + preview.id + '/execute');
+        const result = await post<{ taskId: string }>(
+          base + '/' + preview.id + '/execute',
+          preview.buildArgChanges.length ? { acceptBuildArgChanges: acceptedChanges } : {},
+        );
         setTask(result.taskId);
       } else
         setPreview(
@@ -263,9 +311,15 @@ function RebuildForm({
             revisionType: changeRef ? kind : undefined,
             contextPath: context,
             dockerfile: file,
+            buildArgs: argDraft?.map(({ name, environmentSetId, key }) => ({
+              name,
+              environmentSetId,
+              key,
+            })),
           }),
         );
     } catch (e) {
+      if (confirm && e instanceof ApiError && e.status === 409) reset();
       setError(message(e));
     } finally {
       setBusy(false);
@@ -293,9 +347,8 @@ function RebuildForm({
         e.preventDefault();
         void submit(false);
       }}
-      onChange={reset}
     >
-      <fieldset disabled={busy} className="form-grid">
+      <fieldset onChange={reset} disabled={busy} className="form-grid">
         {!artifactId && (
           <Field label="登记到镜像产物">
             <select required value={definition} onChange={(e) => setDefinition(e.target.value)}>
@@ -380,6 +433,16 @@ function RebuildForm({
         <Field label="上下文内的 Dockerfile">
           <input required value={file} onChange={(e) => setFile(e.target.value)} />
         </Field>
+        <BuildArgEditor
+          projectId={project.id}
+          args={args}
+          sets={sets}
+          setsError={setsError}
+          change={(next) => {
+            reset();
+            setArgDraft(next);
+          }}
+        />
       </fieldset>
       <ErrorBanner error={error || definitions.error} />
       {preview && (
@@ -405,6 +468,16 @@ function RebuildForm({
             </dd>
           </div>
           <div>
+            <dt>本次外部参数</dt>
+            <dd>
+              {preview.buildArgs.length ? (
+                <BuildArgList args={preview.buildArgs} sets={sets} />
+              ) : (
+                '使用 Dockerfile 默认值'
+              )}
+            </dd>
+          </div>
+          <div>
             <dt>已核验上下文</dt>
             <dd>
               {preview.context} · {preview.dockerfile} · {preview.bytes.toLocaleString()} 字节{' '}
@@ -412,6 +485,25 @@ function RebuildForm({
             </dd>
           </div>
         </dl>
+      )}
+      {!!preview?.buildArgChanges.length && (
+        <label className="checkbox-row">
+          <input
+            type="checkbox"
+            checked={acceptedChanges}
+            disabled={busy}
+            onChange={(event) => setAcceptedChanges(event.target.checked)}
+          />
+          <span>
+            确认本次构建参数变更 ·{' '}
+            {preview.buildArgChanges
+              .map(
+                (arg) =>
+                  ({ ADDED: '新增', CHANGED: '更新', REMOVED: '移除' })[arg.kind] + ' ' + arg.name,
+              )
+              .join('、')}
+          </span>
+        </label>
       )}
       <p className="field-note">
         浮动基础镜像和构建时下载的依赖可能变化。重建生成独立标签；部署需在新产物上单独发起。
@@ -423,7 +515,7 @@ function RebuildForm({
         {preview && (
           <button
             className="button primary"
-            disabled={busy}
+            disabled={busy || (preview.buildArgChanges.length > 0 && !acceptedChanges)}
             type="button"
             onClick={() => void submit(true)}
           >

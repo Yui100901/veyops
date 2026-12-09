@@ -1497,6 +1497,7 @@ fi
       tag,
       archive,
       buildInputs: {
+        buildArgs: [],
         contextPath: d.repoPath || '.',
         dockerfile: d.dockerfilePath,
         digest: built.contextDigest,

@@ -1,7 +1,9 @@
 import type { ArtifactSource } from '../artifacts/artifact-sources';
 import type { PipelineSnapshot } from '../pipelines/pipeline.types';
+import type { BuildArgPin } from './build-args';
 
 export interface BuildInputs {
+  buildArgs?: BuildArgPin[];
   contextPath: string;
   dockerfile: string;
   digest?: string;

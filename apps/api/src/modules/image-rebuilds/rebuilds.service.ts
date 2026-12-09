@@ -52,6 +52,7 @@ import { RebuildOrigins } from './rebuild-origin.service';
 import { RebuildContext } from './rebuild-context.service';
 import type { BuildRecipe } from './build-source';
 import type { RebuildPlan, RebuildRequest } from './image-rebuild.types';
+import { buildArgChanges, confirmedBuildArgValues, resolveBuildArgs } from './build-args';
 
 const ttl = 10 * 60_000;
 function summary(p: RebuildPlan) {
@@ -67,6 +68,9 @@ function summary(p: RebuildPlan) {
     mode: p.mode,
     reference: p.reference,
     sources: p.recipe.sources,
+    buildArgs: p.recipe.buildArgs ?? [],
+    buildArgChanges: p.buildArgChanges ?? [],
+    buildArgsRecorded: p.buildArgsRecorded ?? false,
     context: p.recipe.contextPath,
     dockerfile: p.recipe.dockerfile,
     contextSha: p.contextSha,
@@ -146,6 +150,12 @@ export class ImageRebuilds implements OnModuleInit {
     if (original ? dto.serverId || dto.imageId : !dto.serverId || !dto.imageId)
       throw new BadRequestException('请选择历史产物实例，或服务器上的一个完整镜像 ID');
     const stored = original?.recipe;
+    const { pins } = await resolveBuildArgs(
+      this.db.db,
+      projectId,
+      dto.buildArgs ?? stored?.buildArgs ?? [],
+    );
+    const changes = buildArgChanges(stored?.buildArgs ?? [], pins);
     const serverId = original?.row.server_id ?? dto.serverId;
     const target = await this.target(serverId);
     const mode = dto.mode ?? (dto.workspaceId || stored?.workspaceArtifactId ? 'WORKSPACE' : 'GIT');
@@ -250,6 +260,7 @@ export class ImageRebuilds implements OnModuleInit {
       }));
     }
     const recipe: BuildRecipe = {
+      buildArgs: pins,
       contextPath,
       dockerfile,
       isolated,
@@ -268,6 +279,8 @@ export class ImageRebuilds implements OnModuleInit {
     };
     const commit = sources[0]?.commitSha ?? '0'.repeat(40);
     const plan: RebuildPlan = {
+      buildArgChanges: changes,
+      buildArgsRecorded: stored?.buildArgs !== undefined,
       runId,
       projectId,
       projectSlug: project.slug,
@@ -343,7 +356,7 @@ export class ImageRebuilds implements OnModuleInit {
       .execute();
     return { id: runId, expiresAt, ...summary(plan) };
   }
-  async submit(project: string, id: string, user: string) {
+  async submit(project: string, id: string, user: string, acceptBuildArgChanges = false) {
     return this.db.db.transaction().execute(async (tx) => {
       await lockProjectGraph(tx);
       await requireProject(tx, project);
@@ -358,6 +371,11 @@ export class ImageRebuilds implements OnModuleInit {
       if (row.task_id) return { taskId: row.task_id };
       if (Number(row.expires_at) <= Date.now()) throw new ConflictException('重建预览已过期');
       const p: RebuildPlan = JSON.parse(row.plan_json);
+      if (p.buildArgChanges?.length && !acceptBuildArgChanges)
+        throw new ConflictException(
+          '请确认本次构建参数变更：' + p.buildArgChanges.map((change) => change.name).join('、'),
+        );
+      await confirmedBuildArgValues(tx, project, p.recipe.buildArgs ?? []);
       const targets = p.serverId ? await this.servers.snapshot([p.serverId], tx, 'SSH') : [];
       const env = graphDeliveryEnvironment(project);
       await ensureGraphDeliveryEnvironment(tx, project);
@@ -484,7 +502,14 @@ export class ImageRebuilds implements OnModuleInit {
             throw new ConflictException('本次独立标签已存在，请核查已有运行');
           if (auth) await registryClientConfig(engine, auth.address, auth);
           ctx.log('构建 ' + p.reference + '，上下文 ' + p.contextSha + '\n', target?.id);
+          // Resolve just before handing bytes to the engine. Persist only versioned references.
+          const buildArgs = await confirmedBuildArgValues(
+            this.db.db,
+            p.projectId,
+            p.recipe.buildArgs ?? [],
+          );
           return buildPreparedImage(engine, prepared, {
+            buildArgs,
             directory: '.',
             dockerfile: p.recipe.dockerfile,
             reference: p.reference,
