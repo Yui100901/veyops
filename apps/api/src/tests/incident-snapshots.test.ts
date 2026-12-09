@@ -43,23 +43,6 @@ new={(1,44):('new',160,5),(2,22):('live',55,6)}
 cpu,rss=rank(old,new,0.5,100)
 assert [(p['pid'],p['value']) for p in cpu]==[(2,50)]
 assert [p['pid'] for p in rss]==[2,1]
-from unittest.mock import patch, MagicMock
-from io import BytesIO
-cid='f'*64
-def reply(args,**opts):
-    assert '--host' in args and args[args.index('--host')+1].startswith('unix://')
-    if 'inspect' in args:
-        assert args[-1]==cid
-        line=cid+' /app '+json.dumps({'80/tcp':[{'HostIp':'::','HostPort':'8080'}]})+' '+json.dumps({'80/tcp':{},'5000/udp':{}})
-    else:line=cid
-    response=MagicMock()
-    response.__enter__.return_value=response
-    response.stdout=BytesIO(line.encode())
-    response.wait.return_value=0
-    return response
-with patch('subprocess.Popen',reply):
-    bindings=docker()
-    assert {(r['spec'],r['port']) for r in bindings}=={('80/tcp',8080),('5000/udp',None)}
 
 `;
     assert.equal(spawnSync('python3', ['-I', '-S', '-c', head + checks]).status, 0);
@@ -95,6 +78,14 @@ async function verify(url?: string) {
   const m = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(SshService)
     .useValue({
+      withDocker: async () => [
+        {
+          Id: 'a'.repeat(64),
+          Names: ['/service'],
+          State: 'running',
+          Ports: [{ PrivatePort: 9090, Type: 'tcp' }],
+        },
+      ],
       execute: async (_: unknown, _cmd: string, opts: SshOptions) => {
         calls++;
         started();

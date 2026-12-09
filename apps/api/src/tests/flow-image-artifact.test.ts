@@ -1,3 +1,7 @@
+import { dockerSaveFixture } from './helpers/docker-save-fixture';
+import { gzipSync } from 'node:zlib';
+import { Writable, Readable } from 'node:stream';
+import { EngineError } from '../infrastructure/docker/engine';
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -18,12 +22,12 @@ const registry = {
   credentialId: 'credential',
 };
 const digest = 'sha256:' + 'f'.repeat(64);
-const imageId = 'sha256:' + 'a'.repeat(64);
+const { imageId, archive: tar } = dockerSaveFixture();
 const platform = 'linux/amd64';
 const reference = 'web:run-example';
 const mirrorReference = `${registry.registryUrl}/example/web@${digest}`;
 const expected = `${imageId} ${platform}`;
-const archive = Buffer.from('docker image archive fixture');
+const archive = gzipSync(tar, { level: 1 });
 const archiveHash = createHash('sha256').update(archive).digest('hex');
 
 function sshTarget(id: string): SshTarget {
@@ -75,7 +79,102 @@ function client(
   const steps: string[] = [];
   let stage = 0;
   let finishReceiving: (() => void) | undefined;
+  const refs = new Map<string, string>();
   const ssh = {
+    async withDocker(
+      server: SshTarget,
+      opts: SshOptions,
+      run: (engine: unknown) => Promise<unknown>,
+    ) {
+      return run({
+        signal: opts.signal ?? new AbortController().signal,
+        json: async (path: string) => {
+          if (path === '/version') return { Os: 'linux', Arch: 'amd64' };
+          if (path === '/info') return { ID: server.id + '-engine' };
+          const ref = decodeURIComponent(path.slice('/images/'.length, -'/json'.length));
+          const id =
+            refs.get(server.id + ref) ??
+            (server.id === source.id && !options.missingSource && [imageId, reference].includes(ref)
+              ? imageId
+              : server.id === target.id && ref === reference
+                ? options.cachedTarget?.split(' ')[0]
+                : undefined);
+          if (!id) throw new EngineError(404);
+          return { Id: id, Os: 'linux', Architecture: 'amd64' };
+        },
+        stream: async (
+          path: string,
+          _method: string,
+          _body: unknown,
+          headers: Record<string, string>,
+        ) => {
+          const url = new URL('http://fixture' + path);
+          if (url.pathname.endsWith('/get')) {
+            assert.equal(decodeURIComponent(url.pathname), '/images/' + imageId + '/get');
+            steps.push('save:' + server.id);
+            return Readable.from([tar]);
+          }
+          if (url.pathname === '/images/load') {
+            const { readBytes } = await import('../infrastructure/docker/engine.js');
+            const uploaded = await readBytes(_body as Readable);
+            assert.ok(uploaded.includes(Buffer.from('"RepoTags":[]')));
+            assert.ok(!uploaded.includes(Buffer.from('example/app:v1')));
+            steps.push('load:' + server.id);
+            refs.set(server.id + imageId, imageId);
+            return Readable.from([]);
+          }
+          if (url.pathname.endsWith('/tag')) {
+            refs.set(
+              server.id + url.searchParams.get('repo') + ':' + url.searchParams.get('tag'),
+              imageId,
+            );
+            return Readable.from([]);
+          }
+          assert.deepEqual(
+            JSON.parse(Buffer.from(headers['X-Registry-Auth']!, 'base64url').toString()),
+            { username: 'build-user', password: 'secr3t', serveraddress: registry.registryUrl },
+          );
+          if (url.pathname.endsWith('/push')) {
+            assert.match(url.searchParams.get('tag') ?? '', /^run-example-[0-9a-f]{12}$/);
+            steps.push('push:' + server.id);
+            return Readable.from([Buffer.from(JSON.stringify({ aux: { Digest: digest } }))]);
+          }
+          assert.equal(url.searchParams.get('fromImage'), mirrorReference);
+          steps.push('pull:' + server.id);
+          options.onPull?.();
+          opts.signal?.throwIfAborted();
+          if (options.blockedRegistry) throw Error('registry unavailable');
+          refs.set(server.id + imageId, imageId);
+          refs.set(server.id + mirrorReference, imageId);
+          return Readable.from([]);
+        },
+      });
+    },
+    async writeFileStream(
+      _: unknown,
+      _path: string,
+      _options: unknown,
+      write: (dest: Writable) => Promise<void>,
+    ) {
+      const chunks: Buffer[] = [];
+      await write(
+        new Writable({
+          write(chunk, _encoding, cb) {
+            chunks.push(Buffer.from(chunk));
+            cb();
+          },
+        }),
+      );
+      assert.deepEqual(Buffer.concat(chunks), archive);
+    },
+    async readFileStream(
+      _: unknown,
+      _path: string,
+      _options: unknown,
+      read: (src: Readable) => Promise<void>,
+    ) {
+      await read(Readable.from([archive]));
+    },
     async execute(server: SshTarget, command: string, opts: SshOptions) {
       const respond = (stdout = '', stderr = '', exitCode = 0) => {
         opts.onData?.(stdout, 'stdout');
@@ -118,41 +217,9 @@ function client(
         return respond();
       }
       if (command.includes('rm -f --')) return respond();
-      if (command.includes(' image pull ')) {
-        steps.push('pull:' + server.id);
-        assert(command.includes(mirrorReference));
-        assert(command.includes(expected));
-        options.onPull?.();
-        return options.blockedRegistry ? respond('', 'registry unavailable', 1) : respond();
-      }
-      if (command.includes(' image push ')) {
-        steps.push('push:' + server.id);
-        const tag = /5000\/example\/web:(run-example-[0-9a-f]{12})/.exec(command)?.[1];
-        assert(tag);
-        return respond(`${tag}: digest: ${digest} size: 500\n`);
-      }
-      if (command.includes('docker image save')) {
-        steps.push('save:' + server.id);
-        assert(command.includes(imageId));
-        return respond(`${archiveHash}:${archive.length}\n`);
-      }
-      if (command.includes('docker image load')) {
-        steps.push('load:' + server.id);
-        assert(command.indexOf(archiveHash) < command.indexOf('docker image load'));
-        assert(command.includes(expected));
+      if (command.includes('sha256sum')) {
+        assert.ok(command.includes(archiveHash));
         return respond();
-      }
-      if (command.includes('docker ') && command.includes('{{.ID}}'))
-        return respond(server.id + '-engine\n');
-      if (command.includes('{{.Server.Os}}/{{.Server.Arch}}')) return respond(platform + '\n');
-      if (command.includes('{{.Id}} {{.Os}}/{{.Architecture}}')) {
-        const result =
-          server.id === source.id
-            ? options.missingSource
-              ? undefined
-              : expected
-            : options.cachedTarget;
-        return result ? respond(result + '\n') : respond('', 'No such image', 1);
       }
       assert(
         command.includes('目标') || command.includes('realpath'),
@@ -216,7 +283,7 @@ test('registration pushes a run-specific tag and retains both the build engine a
     tag: 'run-example',
   });
   assert.deepEqual(result, published);
-  assert.deepEqual(steps, ['config:source', 'push:source', 'cleanup:source']);
+  assert.deepEqual(steps, ['push:source']);
 });
 
 test('another server pulls the fixed registry digest without needing the original build server', async () => {
@@ -225,16 +292,14 @@ test('another server pulls the fixed registry digest without needing the origina
     reference,
     mode: 'REGISTRY',
   });
-  assert.deepEqual(steps, ['config:target', 'pull:target', 'cleanup:target']);
+  assert.deepEqual(steps, ['pull:target']);
 });
 
 test('a registry or direct network failure falls back to a checksummed SSH relay archive', async () => {
   const { app, steps } = client({ blockedRegistry: true });
   assert.deepEqual(await app.materializeFlowImage(published, target), { reference, mode: 'RELAY' });
   assert.deepEqual(steps, [
-    'config:target',
     'pull:target',
-    'cleanup:target',
     'lookup:source',
     'save:source',
     'direct-probe',
@@ -297,11 +362,11 @@ test('source deletion can use a matching target cache, but a different image und
   await assert.rejects(changed.materializeFlowImage(physical, target), /指向不同的镜像/);
 });
 
-test('a cancelled registry pull cleans its temporary configuration and does not start an archive transfer', async () => {
+test('a cancelled registry pull does not start an archive transfer', async () => {
   const controller = new AbortController();
   const { app, steps } = client({ blockedRegistry: true, onPull: () => controller.abort() });
   await assert.rejects(app.materializeFlowImage(published, target, controller.signal), {
     name: 'AbortError',
   });
-  assert.deepEqual(steps, ['config:target', 'pull:target', 'cleanup:target']);
+  assert.deepEqual(steps, ['pull:target']);
 });

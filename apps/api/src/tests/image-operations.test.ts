@@ -1,3 +1,5 @@
+import { Readable } from 'node:stream';
+import { EngineError } from '../infrastructure/docker/engine';
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { randomUUID, randomBytes } from 'node:crypto';
@@ -56,8 +58,7 @@ async function imageOperations(url?: string) {
     await import('../modules/artifacts/artifact-physical.service.js');
   const { imageReference, validateExportDirectory } =
     await import('../modules/images/image-operation.dto.js');
-  const { dockerPlatformCommand, importPlatformIssue } =
-    await import('../modules/images/image-operation-commands.js');
+  const { importPlatformIssue } = await import('../modules/images/image-operation-commands.js');
   const id = 'sha256:' + 'a'.repeat(64),
     protectedId = 'sha256:' + 'b'.repeat(64);
   const servers = [randomUUID(), randomUUID(), randomUUID()];
@@ -85,25 +86,52 @@ async function imageOperations(url?: string) {
   let waitingForCancellation = false;
   let failDownload = false;
   const imported: Buffer[] = [];
-  const importScripts: string[] = [];
+  const checkedImports: string[] = [];
+  const available = new Map<string, string>();
+  let importedId = '';
   let importConflicts: string[] = [];
   const ssh = {
     upload: async (_target: SshTarget, file: string) => {
       imported.push(await readFile(file));
     },
-    uploadContent: async (_target: SshTarget, script: string) => {
-      importScripts.push(script);
-    },
+    withDocker: async (
+      target: SshTarget,
+      _options: unknown,
+      run: (engine: unknown) => Promise<unknown>,
+    ) =>
+      run({
+        json: async (path: string) => {
+          if (path === '/version')
+            return {
+              Os: 'linux',
+              Arch: target.id === servers[2] && importedId ? 'arm64' : 'amd64',
+            };
+          if (path.startsWith('/containers/')) return [];
+          const ref = decodeURIComponent(path.slice(8, -5));
+          const found = available.get(target.id + ref);
+          if (!found) throw new EngineError(404);
+          return { Id: found, Os: 'linux', Architecture: 'amd64' };
+        },
+        stream: async (path: string, method: string) => {
+          const url = new URL('http://fixture' + path);
+          actions.push({ server: target.id, script: method + ' ' + path });
+          if (url.pathname === '/images/create') {
+            if (target.id === servers[2]) throw new EngineError(503);
+            available.set(target.id + url.searchParams.get('fromImage'), id);
+          } else if (url.pathname.endsWith('/tag'))
+            available.set(
+              target.id + url.searchParams.get('repo') + ':' + url.searchParams.get('tag'),
+              id,
+            );
+          return Readable.from([]);
+        },
+      }),
     execute: async (target: SshTarget, script: string, options: SshOptions) => {
       actions.push({ server: target.id, script });
-      if (script === dockerPlatformCommand)
-        return {
-          exitCode: 0,
-          stdout: target.id === servers[2] ? 'linux/arm64\n' : 'linux/amd64\n',
-        };
-      if (script.includes(' image pull ') && target.id === servers[2]) {
-        options.onData?.('registry not reachable', 'stderr');
-        return { exitCode: 1 };
+      if (options.interactiveInput) {
+        assert.equal(options.handshake?.line, 'VEYOPS_IMAGE_LOCKED');
+        options.handshake.onReady();
+        await options.interactiveInput(async () => {}, new AbortController().signal);
       }
       return { exitCode: 0 };
     },
@@ -122,6 +150,20 @@ async function imageOperations(url?: string) {
     })
     .overrideProvider(ArtifactPhysicalService)
     .useValue({
+      registryAuth: async () => 'e30',
+      loadVerifiedArchive: async (
+        target: SshTarget,
+        path: string,
+        receipt: { checksum: string },
+      ) => {
+        const isImport = path.endsWith('import.tar');
+        if (isImport) {
+          checkedImports.push(receipt.checksum);
+          available.set(target.id + 'example/app:v1', importedId);
+        }
+        available.set(target.id + (isImport ? importedId : id), isImport ? importedId : id);
+        actions.push({ server: target.id, script: 'POST /images/load' });
+      },
       withImageStage: async (
         _: SshTarget,
         _signal: AbortSignal,
@@ -278,7 +320,7 @@ async function imageOperations(url?: string) {
     });
     await finish(remove[0]!.id, 'FAILED');
     assert.equal(
-      actions.some((a) => a.script.includes('image rm')),
+      actions.some((a) => a.script.startsWith('DELETE /images/')),
       false,
     );
     const migrated = await start({
@@ -287,7 +329,7 @@ async function imageOperations(url?: string) {
       targetServerIds: servers.slice(1),
     });
     await finish(migrated[0]!.id, 'SUCCESS');
-    assert.equal(actions.filter((a) => a.script.includes('image load')).length, 2);
+    assert.equal(actions.filter((a) => a.script.includes('POST /images/load')).length, 2);
     assert.deepEqual(transfers.map((t) => t[1]).sort(), servers.slice(1).sort());
     await app.get(SystemSettingsService).update({ maxConcurrentFlowsPerServer: 1 }, root.id);
     const [holding] = await start({
@@ -339,7 +381,7 @@ async function imageOperations(url?: string) {
     });
     await finish(directories[0]!.id, 'SUCCESS');
     assert.equal(actions.filter((a) => a.script.includes('ln -T --')).length, 2);
-    assert.equal(actions.filter((a) => a.script.includes('image load')).length, 3);
+    assert.equal(actions.filter((a) => a.script.includes('POST /images/load')).length, 2);
     const [download] = await start({
       operation: 'EXPORT',
       images: [selected],
@@ -404,6 +446,7 @@ async function imageOperations(url?: string) {
       .post(endpoint)
       .send({ operation: 'IMPORT', targetServerIds: [servers[0]] })
       .expect(400);
+    importedId = imageId;
     const wrongArch = (await preview(servers[2]!)).body.data;
     assert.equal(wrongArch.targetPlatform, 'linux/arm64');
     assert.equal(wrongArch.canImport, false);
@@ -443,15 +486,13 @@ async function imageOperations(url?: string) {
     assert.equal(completed.imageOperation.operation, 'IMPORT');
     assert.equal(completed.imageOperation.archive.checksum, ready.checksum);
     assert.deepEqual(imported, [archive]);
-    assert.ok(importScripts[0]?.includes(ready.checksum));
-    assert.ok(importScripts[0]?.includes(imageId));
-    assert.ok(importScripts[0]?.includes('docker image load --input'));
+    assert.deepEqual(checkedImports, [ready.checksum]);
     const changed = (await preview(servers[0]!)).body.data;
     const changedId = (await api.post(endpointA + '/' + changed.uploadId + '/confirm').expect(201))
       .body.data.tasks[0].id;
     importConflicts = ['目标标签已用于其他镜像'];
     await finish(changedId, 'FAILED');
-    assert.equal(importScripts.length, 1, 'worker must recheck live tags before calling Docker');
+    assert.equal(checkedImports.length, 1, 'worker must recheck live tags before calling Docker');
     const importTask = await db
       .selectFrom('tasks')
       .select('log_file_key')

@@ -1,3 +1,4 @@
+import { enginePlatform } from '../../infrastructure/docker/images';
 import {
   ConflictException,
   GoneException,
@@ -17,7 +18,7 @@ import { SystemSettingsService } from '../system/system-settings.service';
 import { lockServerQueue } from '../tasks/server-execution-queue';
 import { TasksService } from '../tasks/tasks.service';
 import { ImageInventoryService } from './image-inventory.service';
-import { dockerPlatformCommand, importPlatformIssue } from './image-operation-commands';
+import { importPlatformIssue } from './image-operation-commands';
 import { imageTaskName, type ImageOperationSnapshot } from './image-operation.types';
 import {
   cleanupImageImportPreviews,
@@ -49,20 +50,13 @@ export class ImageImportService implements OnApplicationBootstrap {
   }
 
   async assess(target: SshTarget, images: ImageImportPreview['images'], signal?: AbortSignal) {
-    const engine = await this.ssh.execute(target, dockerPlatformCommand, {
-      timeout: 25,
-      captureStdout: true,
-      signal,
-    });
-    const targetPlatform = engine.stdout?.trim();
-    if (
-      engine.exitCode !== 0 ||
-      !targetPlatform ||
-      !/^[a-z0-9_]+\/[a-z0-9_]+(?:\/v\d+)?$/.test(targetPlatform)
-    )
-      throw new ServiceUnavailableException(
-        '无法读取目标服务器的 Docker 平台，请检查连接与 Docker 服务。',
-      );
+    const targetPlatform = await this.ssh
+      .withDocker(target, { timeout: 25, signal }, enginePlatform)
+      .catch(() => {
+        throw new ServiceUnavailableException(
+          '无法读取目标服务器的 Docker 平台，请检查连接与 Docker 服务。',
+        );
+      });
     const issues = images
       .map((image) => importPlatformIssue(image, targetPlatform))
       .filter((message): message is string => Boolean(message));

@@ -275,6 +275,7 @@ export class ConfigurationInspectionsService {
         credentialId: row.credentialId,
         credentialNonce: row.credentialNonce,
         hostKeyFingerprint: row.hostKeyFingerprint,
+        dockerSocketPath: row.dockerSocketPath,
       });
     }
     const results = await this.collector.collect(targets, cycle, { automatic: Boolean(due) });

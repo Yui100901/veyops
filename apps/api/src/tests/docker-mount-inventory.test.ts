@@ -1,13 +1,13 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { randomUUID, randomBytes } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+
 import { test } from 'node:test';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
-import { SshService, type SshOptions } from '../infrastructure/ssh/ssh.service';
-import { inventoryScript } from '../modules/service-logs/mount-inventory-collector';
+import { SshService } from '../infrastructure/ssh/ssh.service';
+import { collectMounts } from '../modules/service-logs/mount-inventory-collector';
 import { parseMountInventory } from '../modules/service-logs/mount-inventory-data';
 import { postgresTestUrl, withIsolatedPostgres } from './helpers/isolated-postgres';
 
@@ -28,82 +28,35 @@ const fixture = {
   ],
   volumes: [],
 };
-test(
-  'Docker collector retains stopped containers, exact paths and partial inspect evidence',
-  { skip: process.platform !== 'linux' || spawnSync('python3', ['--version']).status !== 0 },
-  () => {
-    const fake = String.raw`
-from unittest.mock import patch,MagicMock
-from io import BytesIO
-import json
-def cli(argv,**kw):
-    off=argv.index('docker')
-    if argv[off+1]=='context':
-        args=argv[off+1:]
-    else:
-        assert argv[off+1]=='--host' and argv[off+2]=='unix:///fixture/docker.sock'
-        args=argv[off+3:]
-    ids=[c*64 for c in 'abc']
-    status=0
-    def tsv(row):return '\t'.join(json.dumps(x) for x in row)
-    if args[:2]==['context','inspect']:data='unix:///fixture/docker.sock'
-    elif args[0]=='info': data='local-engine'
-    elif args[0]=='ps':
-        assert '-a' in args and '--no-trunc' in args
-        data='\n'.join(tsv([cid,'app-'+cid[0],state,'shared','','','']) for cid,state in zip(ids,['running','exited','created']))
-    elif args[:2]==['volume','ls']:data='"shared"\n"unattached"'
-    elif args[:2]==['volume','inspect']:
-        data='\n'.join(tsv([name,'local','local','/vol/'+name]) for name in args[args.index('--')+1:])
-    elif args[:2]==['container','inspect']:
-        selected=args[args.index('--')+1:]
-        if ids[2] in selected:data='';status=1
-        else:
-            def mounts(cid):
-                second=cid==ids[1]
-                return [{'Type':'volume','Name':'shared','Source':'/vol/shared','Destination':'/backup' if second else '/data','RW':not second},{'Type':'bind','Source':'/host/data','Destination':'/archive' if second else '/data2','RW':False},{'Type':'bind','Source':'/host/data/child','Destination':'/sub','RW':True},{'Type':'tmpfs','Destination':'/tmp','RW':True}]
-            data='\n'.join(tsv([cid,mounts(cid)]) for cid in selected)
-    else: raise AssertionError(args)
-    proc=MagicMock();proc.__enter__.return_value=proc;proc.stdout=BytesIO(data.encode());proc.wait.return_value=status
-    return proc
-with patch('subprocess.Popen',cli):
-`;
-    const command =
-      fake +
-      inventoryScript
-        .split('\n')
-        .map((line) => '    ' + line)
-        .join('\n');
-    const r = spawnSync('python3', ['-I', '-S', '-c', command], {
-      env: { ...process.env, DOCKER_CONTEXT: 'fixture' },
-      encoding: 'utf8',
-      timeout: 10000,
-    });
-    assert.equal(r.status, 0, r.stderr);
-    const parsed = parseMountInventory(r.stdout);
-    assert.deepEqual(parsed.notes, ['CONTAINER_INSPECT']);
-    assert.deepEqual(
-      parsed.containers.map((c) => c.state),
-      ['running', 'exited', 'created'],
-    );
-    assert.deepEqual(
-      parsed.containers
-        .slice(0, 2)
-        .map((c) => c.mounts?.map((m) => [m.type, m.name, m.source, m.target, m.rw])),
-      [false, true].map((second) => [
-        ['volume', 'shared', '/vol/shared', second ? '/backup' : '/data', !second],
-        ['bind', null, '/host/data', second ? '/archive' : '/data2', false],
-        ['bind', null, '/host/data/child', '/sub', true],
-        ['tmpfs', null, null, '/tmp', true],
-      ]),
-    );
-    assert.equal(parsed.containers[2].mounts, null);
-    assert.equal(parsed.containers[2].hints, 'shared');
-    assert.deepEqual(
-      parsed.volumes.map((v) => v.name),
-      ['shared', 'unattached'],
-    );
-  },
-);
+test('Engine mount inventory includes stopped containers and unattached volumes', async () => {
+  const sample = await collectMounts({
+    json: async (path: string) =>
+      path === '/info'
+        ? { ID: 'fixture' }
+        : path === '/volumes'
+          ? {
+              Volumes: [
+                { Name: 'unused', Driver: 'local', Scope: 'local', Mountpoint: '/vol/unused' },
+              ],
+            }
+          : [
+              {
+                Id: 'a'.repeat(64),
+                Names: ['/stopped'],
+                State: 'exited',
+                Mounts: [{ Type: 'bind', Source: '/old', Destination: '/new', RW: false }],
+              },
+            ],
+  } as never);
+  assert.equal(sample.volumes[0]?.name, 'unused');
+  assert.deepEqual(sample.containers[0]?.mounts?.[0], {
+    type: 'bind',
+    name: null,
+    source: '/old',
+    target: '/new',
+    rw: false,
+  });
+});
 async function verify(url?: string) {
   const password = randomBytes(24).toString('hex');
   Object.assign(process.env, {
@@ -126,13 +79,12 @@ async function verify(url?: string) {
   const m = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(SshService)
     .useValue({
-      execute: async (_: unknown, _cmd: string, opts: SshOptions) => {
+      withDocker: async () => {
         calls++;
         started();
         await gate;
         if (offline) throw new Error('private error detail');
-        opts.onData!(JSON.stringify(fixture), 'stdout');
-        return { exitCode: 0 };
+        return parseMountInventory(JSON.stringify(fixture));
       },
     })
     .compile();

@@ -39,6 +39,7 @@ export interface Credential {
   createdAt: number;
 }
 export interface Server {
+  dockerSocketPath?: string;
   id: string;
   name: string;
   host: string;

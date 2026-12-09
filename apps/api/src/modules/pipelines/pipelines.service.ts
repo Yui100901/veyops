@@ -1012,6 +1012,7 @@ export class PipelinesService implements OnModuleInit {
               username: s.username,
               credentialId: s.credentialId,
               hostKeyFingerprint: s.hostKeyFingerprint,
+              dockerSocketPath: s.dockerSocketPath,
             })),
             strategy: p.target.strategy,
             maxParallel: p.target.max_parallel,

@@ -204,6 +204,7 @@ export class ServiceRuntimeDiscovery implements OnApplicationBootstrap, OnModule
         .where('host', '=', host.host)
         .where('port', '=', host.port)
         .where('username', '=', host.username)
+        .where('docker_socket_path', '=', host.dockerSocketPath)
         .where(
           'host_key_fingerprint',
           host.hostKeyFingerprint ? '=' : 'is',

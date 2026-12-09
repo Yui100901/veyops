@@ -1,3 +1,9 @@
+import { composeEngineFixture } from './helpers/compose-engine-fixture';
+import { dockerSaveFixture } from './helpers/docker-save-fixture';
+import { gzipSync } from 'node:zlib';
+import { Readable } from 'node:stream';
+import { readBytes } from '../infrastructure/docker/engine';
+import type { BuildContainer } from '../infrastructure/docker/build-container';
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
@@ -61,7 +67,8 @@ async function checkDelivery(databaseUrl?: string) {
   const { RepositoryMetadataService } =
     await import('../modules/projects/repository-metadata.service.js');
 
-  const archive = Buffer.from('fixture file artifact\n');
+  const { archive: dockerTar, imageId } = dockerSaveFixture(['source-only:latest']);
+  const archive = gzipSync(dockerTar, { level: 1 });
   const checksum = createHash('sha256').update(archive).digest('hex');
   const compose = 'services:\n  web:\n    image: ${VEYOPS_IMAGE}\n';
   const managedV1 = compose + '# Service environment revision 1\n';
@@ -70,7 +77,6 @@ async function checkDelivery(databaseUrl?: string) {
   const repositoryCompose = compose + '# Pinned repository Compose file\n';
   const composeUploads: string[] = [];
   const imageDigest = `sha256:${'1'.repeat(64)}`;
-  const imageId = `sha256:${'2'.repeat(64)}`;
   const successfulCommit = 'a'.repeat(40);
   const failingCommit = 'b'.repeat(40);
   const managerCheckouts: string[] = [];
@@ -84,18 +90,36 @@ async function checkDelivery(databaseUrl?: string) {
   let archivePlatformMismatch = false;
   let auxiliaryCommit = 'c'.repeat(40);
   const processRunner = new ProcessRunnerService();
+  const runtimeByTarget = new Map<string, ReturnType<typeof composeEngineFixture>>();
+  function runtime(server: string) {
+    if (!runtimeByTarget.has(server)) runtimeByTarget.set(server, composeEngineFixture(imageId));
+    return runtimeByTarget.get(server)!;
+  }
+  const archiveEngine = {
+    signal: new AbortController().signal,
+    json: async () => ({ Id: imageId, Os: 'linux', Architecture: 'amd64' }),
+    stream: async (path: string) =>
+      Readable.from([
+        path === '/auth'
+          ? Buffer.from(JSON.stringify({ Status: 'Login Succeeded' }))
+          : path.includes('/push?')
+            ? Buffer.from(JSON.stringify({ aux: { Digest: imageDigest } }))
+            : dockerTar,
+      ]),
+  };
   const moduleRef = await Test.createTestingModule({
     imports: [AppModule, LegacyDeliveryFixtureModule],
   })
     .overrideProvider(ProcessRunnerService)
     .useValue({
-      run: async (command: string, args: string[], options: ProcessOptions) => {
-        if (command === 'tar') return processRunner.run(command, args, options);
-        const script = args.at(-1) ?? '';
+      withDocker: async (
+        _socket: unknown,
+        _signal: unknown,
+        run: (engine: unknown) => Promise<unknown>,
+      ) => run(archiveEngine),
+      container: async ({ workspace, script }: BuildContainer) => {
         const checkout = script.includes('fetch --no-recurse-submodules --no-tags --depth=1');
         if (checkout || script.includes("printf 'VEYOPS_ARTIFACT")) {
-          const mount = args.find((arg) => arg.endsWith(',dst=/workspace'))!;
-          const workspace = mount.slice('type=bind,src='.length, -',dst=/workspace'.length);
           if (checkout) {
             managerCheckouts.push(script);
             if (script.includes(failingCommit)) return { exitCode: 77, stdout: '', stderr: '' };
@@ -111,6 +135,11 @@ async function checkDelivery(databaseUrl?: string) {
             await writeFile(join(workspace, filename), archive);
           }
         }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      run: async (command: string, args: string[], options: ProcessOptions) => {
+        if (command === 'tar') return processRunner.run(command, args, options);
+        const script = args.at(-1) ?? '';
         if (args.includes('push'))
           return {
             exitCode: 0,
@@ -133,12 +162,40 @@ async function checkDelivery(databaseUrl?: string) {
     })
     .overrideProvider(SshService)
     .useValue({
-      execute: async (
+      withDocker: async (
         target: { id: string },
-        command: string,
-        options?: SshOptions,
-      ) => {
+        _options: unknown,
+        run: (engine: unknown) => Promise<unknown>,
+      ) =>
+        run({
+          signal: new AbortController().signal,
+          json: async (path: string) => {
+            if (path.startsWith('/images/') && path.endsWith('/json'))
+              return { Id: imageId, Os: 'linux', Architecture: 'amd64' };
+            if (path === '/version')
+              return { Os: 'linux', Arch: archivePlatformMismatch ? 'arm64' : 'amd64' };
+            if (path === '/info') return { ID: 'fixture-engine-' + target.id };
+            if (path.startsWith('/containers/')) return runtime(target.id).read(path);
+            throw Error('Unexpected Docker API request ' + path);
+          },
+          stream: async (path: string, method: string, body: Readable) => {
+            if (path === '/auth')
+              return Readable.from([Buffer.from(JSON.stringify({ Status: 'Login Succeeded' }))]);
+            if (path.startsWith('/images/') && (path.endsWith('/get') || path.includes('/push?')))
+              return archiveEngine.stream(path);
+            assert.equal(method, 'POST');
+            assert.equal(path, '/images/load?quiet=1');
+            const uploaded = await readBytes(body);
+            assert.ok(uploaded.includes(Buffer.from('manifest.json')));
+            assert.ok(uploaded.includes(Buffer.from('"RepoTags":[]')));
+            assert.ok(!uploaded.includes(Buffer.from('source-only:latest')));
+            remoteCommands.push({ serverId: target.id, command: 'API ' + path });
+            return Readable.from([Buffer.from('{"status":"loaded"}\n')]);
+          },
+        }),
+      execute: async (target: { id: string }, command: string, options?: SshOptions) => {
         remoteCommands.push({ serverId: target.id, command });
+        runtime(target.id).up(command);
         let stdout = '';
         const emit = (chunk: string) => {
           stdout += chunk;
@@ -181,10 +238,10 @@ async function checkDelivery(databaseUrl?: string) {
           const tag = /:([^:']+)'$/.exec(command)?.[1];
           emit(`${tag}: digest: ${imageDigest} size: 321\n`);
         }
+        if (command.includes('config --services')) emit('web\n');
         if (command.includes('config --images'))
           emit(`${/^VEYOPS_IMAGE='([^']+)'/.exec(command)?.[1]}\n`);
-        if (command.includes('{{.ID}}'))
-          emit(`fixture-engine-${target.id}\n`);
+        if (command.includes('{{.ID}}')) emit(`fixture-engine-${target.id}\n`);
         if (
           command.includes('image inspect --format') ||
           (command.includes('image') && command.includes('inspect') && command.includes('{{.Id}}'))
@@ -582,7 +639,7 @@ async function checkDelivery(databaseUrl?: string) {
       const restoreCommands: string[] = remoteCommands
         .slice(restoreStart)
         .map(({ command }) => command);
-      assert.equal(restoreCommands.filter((cmd) => cmd.includes('image load')).length, 2);
+      assert.equal(restoreCommands.filter((cmd) => cmd === 'API /images/load?quiet=1').length, 2);
       assert.equal(
         restoreCommands.filter((cmd) => cmd.includes('up -d --no-build --pull never')).length,
         2,
@@ -642,11 +699,7 @@ async function checkDelivery(databaseUrl?: string) {
         fallbackCommands.filter((cmd) => cmd.includes(imageDigest) && cmd.includes(' pull')).length,
         2,
       );
-      assert.equal(
-        fallbackCommands.filter((cmd) => cmd.includes('image load') && cmd.includes(imageId))
-          .length,
-        2,
-      );
+      assert.equal(fallbackCommands.filter((cmd) => cmd === 'API /images/load?quiet=1').length, 2);
       assert.equal(
         fallbackCommands.filter((cmd) => cmd.includes('up -d --no-build --pull never')).length,
         2,
@@ -672,7 +725,7 @@ async function checkDelivery(databaseUrl?: string) {
           .slice(beforeMismatch)
           .every(
             ({ command }) =>
-              !command.includes('image load') && !command.includes('up -d --no-build'),
+              command !== 'API /images/load?quiet=1' && !command.includes('up -d --no-build'),
           ),
       );
       archivePlatformMismatch = false;

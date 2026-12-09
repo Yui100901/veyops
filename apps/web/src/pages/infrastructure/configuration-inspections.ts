@@ -8,7 +8,7 @@ export const fieldNames: Record<string, string> = {
   memory: '物理内存总量（KiB）',
   swap: '交换空间总量（KiB）',
   cgroup: 'cgroup 文件系统',
-  docker: 'Docker CLI 版本',
+  docker: 'Docker Engine 版本',
   compose: 'Docker Compose 版本',
 };
 export const inspectionStatuses = { DRIFT: '偏离', UNKNOWN: '未知', MATCH: '符合' };

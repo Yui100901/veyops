@@ -35,7 +35,11 @@ import { CredentialsService } from '../credentials/credentials.service';
 import { AuditService } from '../audit/audit.service';
 import { Roles } from '../auth/auth.decorators';
 import type { AuthRequest } from '../auth/auth.guard';
-import { SshHostKeyMismatchError, SshService, type SshTarget } from '../../infrastructure/ssh/ssh.service';
+import {
+  SshHostKeyMismatchError,
+  SshService,
+  type SshTarget,
+} from '../../infrastructure/ssh/ssh.service';
 import { summarizeProbe } from '../../infrastructure/ssh/server-probe';
 import { compareConfigurationSamples } from './configuration-comparison';
 import { ConfigurationCollectorService } from './configuration-collector.service';
@@ -82,6 +86,10 @@ class CompareConfigurationDto {
 class ServerDto extends SshEndpointDto {
   @IsString() @MinLength(1) @MaxLength(100) name!: string;
   @IsString() @Matches(/^[a-zA-Z0-9_.-]{1,64}$/) username!: string;
+  @IsOptional()
+  @IsString()
+  @Matches(/^\/(?:var\/run|run(?:\/user\/[0-9]+)?)\/docker\.sock$/)
+  dockerSocketPath?: string;
   @IsUUID() credentialId!: string;
   @IsOptional() @IsString() @Matches(hostKeyFingerprint) hostKeyFingerprint?: string;
   @IsOptional() @IsString() @Matches(hostKeyAcceptanceToken) hostKeyAcceptanceToken?: string;
@@ -100,6 +108,7 @@ function present(row: Selectable<Database['servers']> & { active_ssh_nonce: stri
     host: row.host,
     port: row.port,
     username: row.username,
+    dockerSocketPath: row.docker_socket_path,
     credentialId: row.credential_id,
     hostKeyFingerprint: row.host_key_fingerprint || '',
     automaticExecutionEnabled: Boolean(
@@ -207,7 +216,9 @@ export class ServersService {
     return Promise.all(unique.map((id) => this.get(id, false, db)));
   }
   async compareConfiguration(
-    dto: CompareConfigurationDto, userId: string, collector: ConfigurationCollectorService,
+    dto: CompareConfigurationDto,
+    userId: string,
+    collector: ConfigurationCollectorService,
   ) {
     const baselineId = dto.baselineId.toLowerCase();
     const comparisonId = dto.comparisonId.toLowerCase();
@@ -218,7 +229,8 @@ export class ServersService {
       .execute();
     if (servers.length !== 2) throw new NotFoundException('服务器不存在');
     const targets = servers.map((row) => ({
-      ...present(row), credentialNonce: row.active_ssh_nonce ?? undefined,
+      ...present(row),
+      credentialNonce: row.active_ssh_nonce ?? undefined,
     }));
     const samples = await collector.collect(targets);
     const left = samples.find((host) => host.serverId === baselineId)!;
@@ -320,6 +332,7 @@ export class ServersService {
           host,
           port: dto.port,
           username: dto.username,
+          ...(dto.dockerSocketPath && { docker_socket_path: dto.dockerSocketPath }),
           credential_id: dto.credentialId,
           host_key_fingerprint: fingerprint,
           tags_json: JSON.stringify(dto.tags || []),
@@ -389,6 +402,7 @@ export class ServersService {
     await this.credentials.assertSsh(dto.credentialId);
     const connectionChanged =
       endpointChanged ||
+      (dto.dockerSocketPath !== undefined && dto.dockerSocketPath !== previous.dockerSocketPath) ||
       previous.username !== dto.username ||
       previous.credentialId !== dto.credentialId;
     await this.database.db.transaction().execute(async (tx) => {
@@ -408,6 +422,7 @@ export class ServersService {
           host: endpointChanged ? host : previous.host,
           port: dto.port,
           username: dto.username,
+          ...(dto.dockerSocketPath && { docker_socket_path: dto.dockerSocketPath }),
           credential_id: dto.credentialId,
           ...(fingerprint && { host_key_fingerprint: fingerprint }),
           tags_json: JSON.stringify(dto.tags || []),
@@ -428,7 +443,8 @@ export class ServersService {
         .returning('id')
         .executeTakeFirst();
       if (!saved) throw new ConflictException('服务器配置已变化，请刷新后重试');
-      if (connectionChanged || fingerprint) await invalidateServerProbes(tx, id, host !== previous.host);
+      if (connectionChanged || fingerprint)
+        await invalidateServerProbes(tx, id, host !== previous.host);
       const detail = fingerprint
         ? {
             previous: {
@@ -555,7 +571,10 @@ class ServersController {
   ) {
     return this.service.compareConfiguration(dto, req.user.id, this.collector);
   }
-  constructor(private readonly service: ServersService, private readonly collector: ConfigurationCollectorService) {}
+  constructor(
+    private readonly service: ServersService,
+    private readonly collector: ConfigurationCollectorService,
+  ) {}
   @Get() list() {
     return this.service.list();
   }

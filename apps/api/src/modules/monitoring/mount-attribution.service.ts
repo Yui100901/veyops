@@ -1,3 +1,4 @@
+import { dockerLayerSources } from './docker-layer-sources';
 import {
   BadRequestException,
   Body,
@@ -337,10 +338,16 @@ export class MountAttributionService {
     });
     let scan: Scan | null;
     try {
+      let metadata = null;
+      try {
+        metadata = await this.ssh.withDocker(target, { timeout: 4, signal }, dockerLayerSources);
+      } catch {
+        notes.add('本次无法读取 Docker 镜像层信息');
+      }
       const response = await this.ssh.execute(
         target,
         'exec python3 -I -S -c ' + shellQuote(mountDiskScan) + ' ' + shellQuote(args),
-        { timeout: 16, signal, captureStdout: true },
+        { timeout: 16, signal, captureStdout: true, stdin: JSON.stringify(metadata) },
       );
       if (response.exitCode !== 0 || response.signal) throw new Error('scan unavailable');
       scan = parseScan(response.stdout ?? '', paths.length);

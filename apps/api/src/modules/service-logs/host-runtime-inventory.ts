@@ -18,19 +18,8 @@ export interface HostRuntime {
 }
 
 const dockerId = /^[a-f0-9]{64}$/;
-const inventoryFormat = [
-  '{{.ID}}',
-  '{{.Names}}',
-  '{{.Image}}',
-  '{{.State}}',
-  '{{.Status}}',
-  '{{json (.Label "io.veyops.service")}}',
-  '{{json (.Label "com.docker.compose.project")}}',
-  '{{json (.Label "com.docker.compose.service")}}',
-].join('\t');
 const filesMarker = 'VEYOPS_UNIT_FILES';
-export function inventoryCommand(type: ServiceLogType) {
-  if (type === 'DOCKER') return 'docker ps -a --no-trunc --format ' + shellQuote(inventoryFormat);
+export function inventoryCommand() {
   const flags = ' --type=service --full --no-legend --no-pager';
   // A stopped unit may have been unloaded by systemd. Include installed unit files as well.
   return [
@@ -46,41 +35,6 @@ export function validateRuntimeId(type: ServiceLogType, id: string) {
     if (!id.startsWith('-') && !id.endsWith('@.service')) return;
   } else if (type === 'DOCKER' && dockerId.test(id)) return;
   throw new BadRequestException('服务实例标识无效');
-}
-
-function dockerInventory(output: string): HostRuntime[] {
-  return output
-    .split(/\r?\n/)
-    .filter(Boolean)
-    .map((line) => {
-      const fields = line.split('\t');
-      const [id, name, image, state, detail] = fields;
-      if (!id || !dockerId.test(id) || !name || !image || !state || !detail || fields.length !== 8)
-        throw new Error('Docker 容器清单格式无效');
-      const [runtimeLabel, composeProject, composeService] = fields.slice(5).map((f) => {
-        const value: unknown = JSON.parse(f);
-        if (typeof value !== 'string') throw new Error('Docker 容器标签无效');
-        return value;
-      });
-      let status: HostRuntime['status'] = 'UNKNOWN';
-      if (state === 'restarting') status = 'RESTARTING';
-      else if (state === 'dead' || /\(unhealthy\)|^Exited \([1-9]\d*\)/i.test(detail))
-        status = 'FAILED';
-      else if (state === 'running') status = 'RUNNING';
-      else if (['exited', 'created', 'paused', 'removing'].includes(state)) status = 'STOPPED';
-      return {
-        type: 'DOCKER',
-        id,
-        name,
-        image,
-        status,
-        active: ['running', 'paused', 'restarting'].includes(state),
-        detail,
-        runtimeLabel,
-        composeProject,
-        composeService,
-      };
-    });
 }
 
 function systemdInventory(output: string) {
@@ -119,41 +73,28 @@ function systemdInventory(output: string) {
   if (!files) throw new Error('systemd 单元清单格式无效');
   return [...units.values()];
 }
-export function parseRuntimeInventory(type: ServiceLogType, output: string) {
-  return (type === 'DOCKER' ? dockerInventory(output) : systemdInventory(output)).sort((a, b) =>
-    a.name.localeCompare(b.name),
-  );
+export function parseRuntimeInventory(output: string) {
+  return systemdInventory(output).sort((a, b) => a.name.localeCompare(b.name));
 }
 export type RuntimeIdentity = Pick<
   HostRuntime,
   'id' | 'name' | 'type' | 'runtimeLabel' | 'composeProject' | 'composeService'
-> & { invocation?: string; journalState?: string };
+> & { tty?: boolean; invocation?: string; journalState?: string };
 
-export function runtimeIdentityCommand(type: ServiceLogType, id: string) {
+export function runtimeIdentityCommand(type: 'SYSTEMD', id: string) {
   validateRuntimeId(type, id);
-  if (type === 'SYSTEMD')
-    return (
-      'systemctl show --property=Id,LoadState,ActiveState,InvocationID,StateChangeTimestampMonotonic -- ' +
-      shellQuote(id)
-    );
-  const labels = ['io.veyops.service', 'com.docker.compose.project', 'com.docker.compose.service'];
-  const format = [
-    '{{.Id}}',
-    '{{.Name}}',
-    ...labels.map(
-      (label) =>
-        '{{with .Config.Labels}}{{json (or (index . "' + label + '") "")}}{{else}}""{{end}}',
-    ),
-  ].join('\t');
-  return 'docker container inspect --format ' + shellQuote(format) + ' -- ' + shellQuote(id);
+  return (
+    'systemctl show --property=Id,LoadState,ActiveState,InvocationID,StateChangeTimestampMonotonic -- ' +
+    shellQuote(id)
+  );
 }
 
 export function parseRuntimeIdentity(
-  type: ServiceLogType,
+  type: 'SYSTEMD',
   id: string,
   output: string,
 ): RuntimeIdentity | null {
-  if (type === 'SYSTEMD') {
+  {
     const lines = output.trim().split(/\r?\n/);
     const field = (key: string) =>
       lines.find((s) => s.startsWith(key + '='))?.slice(key.length + 1);
@@ -169,15 +110,6 @@ export function parseRuntimeIdentity(
         : undefined;
     return { type, id, name: id, invocation, journalState: output.trimEnd() };
   }
-  const fields = output.trimEnd().split('\t');
-  if (fields.length !== 5 || !fields[1]?.startsWith('/')) throw new Error('无效容器信息');
-  if (fields[0] !== id) return null;
-  const [runtimeLabel, composeProject, composeService] = fields.slice(2).map((field) => {
-    const value: unknown = JSON.parse(field);
-    if (typeof value !== 'string') throw new Error('无效容器标签');
-    return value;
-  });
-  return { type, id, name: fields[1].slice(1), runtimeLabel, composeProject, composeService };
 }
 
 export function matchesRuntimeSelector(
@@ -204,22 +136,22 @@ export function matchesRuntimeSelector(
   }
 }
 
-export function serviceActionCommand(type: ServiceLogType, id: string, action: RuntimeAction) {
+export function serviceActionCommand(type: 'SYSTEMD', id: string, action: RuntimeAction) {
   validateRuntimeId(type, id);
   if (!['START', 'STOP', 'RESTART'].includes(action)) throw new BadRequestException('服务操作无效');
-  const executable = type === 'DOCKER' ? 'docker container ' : 'systemctl --no-ask-password ';
+  const executable = 'systemctl --no-ask-password ';
   return executable + action.toLowerCase() + ' -- ' + shellQuote(id);
 }
-export function serviceLogsCommand(type: ServiceLogType, id: string, limit: number) {
+export function serviceLogsCommand(type: 'SYSTEMD', id: string, limit: number) {
   validateRuntimeId(type, id);
   if (!Number.isInteger(limit) || limit < 1 || limit > 200)
     throw new BadRequestException('日志行数须为 1 至 200');
-  return type === 'DOCKER'
-    ? 'docker logs --timestamps --tail ' + limit + ' -- ' + shellQuote(id) + ' 2>&1'
-    : 'journalctl --system --no-pager --output=short-iso --lines=' +
-        limit +
-        ' --unit=' +
-        shellQuote(id);
+  return (
+    'journalctl --system --no-pager --output=short-iso --lines=' +
+    limit +
+    ' --unit=' +
+    shellQuote(id)
+  );
 }
 
 export const changedJournalState = 'VEYOPS_RUNTIME_UNIT_CHANGED';

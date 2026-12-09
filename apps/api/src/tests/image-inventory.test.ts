@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../core/database/database.service';
-import { ImageInventoryService, parseImageList } from '../modules/images/image-inventory.service';
+import { ImageInventoryService, inventoryImages } from '../modules/images/image-inventory.service';
 import { registryImagePage } from '../modules/registries/registry-connection';
 import type { ServersService } from '../modules/servers/servers.service';
 import type { SshService } from '../infrastructure/ssh/ssh.service';
@@ -13,23 +13,18 @@ const imageId = 'sha256:' + 'a'.repeat(64),
   otherId = 'sha256:' + 'b'.repeat(64),
   digest = 'sha256:' + 'c'.repeat(64);
 function row(ID = imageId, Tag = 'v1', Digest = digest) {
-  return JSON.stringify({
-    ID,
-    Repository: 'test/site',
-    Tag,
-    Digest,
-    CreatedAt: '2026-12-03 00:00:00 +0000 UTC',
-    Size: '2MB',
-  });
+  return {
+    Id: ID,
+    RepoTags: Tag === '<none>' ? null : ['test/site:' + Tag],
+    RepoDigests: Digest === '<none>' ? null : ['test/site@' + Digest],
+    Created: 1780000000,
+    Size: 2000000,
+  };
 }
-test('Docker listing groups all tags and manifest digests under the immutable local image ID', () => {
-  const [image] = parseImageList(
-    [row(), row(imageId, 'v2'), row(imageId, '<none>', '<none>')].join('\n'),
-  );
-  assert.deepEqual(image?.tags, ['test/site:v1', 'test/site:v2']);
-  assert.deepEqual(image?.digests, ['test/site@' + digest]);
-  assert.deepEqual(parseImageList(''), []);
-  assert.throws(() => parseImageList(row() + '\n{'));
+test('Engine inventory retains tags and digests under immutable IDs', () => {
+  assert.deepEqual(inventoryImages([row()])[0]?.tags, ['test/site:v1']);
+  assert.deepEqual(inventoryImages([row(imageId, '<none>', '<none>')])[0]?.digests, []);
+  assert.throws(() => inventoryImages([row('invalid')]));
 });
 
 async function checkInventory(pg?: string) {
@@ -84,7 +79,7 @@ async function checkInventory(pg?: string) {
         image_digest: imageId,
       })
       .execute();
-    let output = row(),
+    let output = [row()],
       online = true,
       host = '192.0.2.1',
       calls = 0;
@@ -100,9 +95,19 @@ async function checkInventory(pg?: string) {
         }),
       } as unknown as ServersService,
       {
-        execute: async () => {
+        withDocker: async (
+          _server: unknown,
+          _opts: unknown,
+          run: (engine: unknown) => Promise<unknown>,
+        ) => {
           calls++;
-          return { exitCode: online ? 0 : 1, stdout: output };
+          if (!online) throw Error('offline');
+          return run({
+            json: async () =>
+              output.length
+                ? [{ ...output[0], RepoTags: output.flatMap((r) => r.RepoTags ?? []) }]
+                : [],
+          });
         },
       } as unknown as SshService,
     );
@@ -114,7 +119,7 @@ async function checkInventory(pg?: string) {
       (await inventory.importTagConflicts(serverId, [{ imageId, tags: ['test/site:v1'] }]))[0]!,
       /产物/,
     );
-    output = row(otherId, 'unrelated', '<none>');
+    output = [row(otherId, 'unrelated', '<none>')];
     assert.match(
       (
         await inventory.importTagConflicts(serverId, [{ imageId, tags: ['test/site:unrelated'] }])
@@ -127,7 +132,7 @@ async function checkInventory(pg?: string) {
       ]),
       [],
     );
-    output = row(otherId, 'v1', '<none>');
+    output = [row(otherId, 'v1', '<none>')];
     await inventory.afterRegistration(serverId);
     const drift = await inventory.refresh(serverId);
     assert.equal(drift.items[0]?.artifacts[0]?.match, 'TAG_CHANGED');
@@ -141,7 +146,7 @@ async function checkInventory(pg?: string) {
     host = '192.0.2.2';
     assert.equal((await inventory.refresh(serverId)).observedAt, null);
     online = true;
-    output = '';
+    output = [];
     assert.deepEqual((await inventory.refresh(serverId)).items, []);
     await assert.rejects(inventory.assertTagWritable(serverId, 'test/site:v1'), /已登记/);
     assert.ok(calls >= 8);
@@ -215,7 +220,7 @@ async function checkInventory(pg?: string) {
         },
       ])
       .execute();
-    output = ['v1', 'v2', 'retired', 'temporary'].map((tag) => row(imageId, tag)).join('\n');
+    output = ['v1', 'v2', 'retired', 'temporary'].map((tag) => row(imageId, tag));
     const linked = (await inventory.refresh(serverId)).items[0]!.artifacts;
     assert.deepEqual(
       new Set(linked.map((v) => v.artifactId)),
@@ -241,14 +246,14 @@ async function checkInventory(pg?: string) {
     assert.ok(copies.every((v) => v.relation === 'MATCHING_REFERENCE'));
     await assert.rejects(inventory.assertRemovable(replica, imageId), /产物详情/);
     // Unrelated aliases, or the same manifest digest under another repository, cannot prove a replica.
-    output = row(imageId, 'unrelated');
+    output = [row(imageId, 'unrelated')];
     assert.deepEqual((await inventory.refresh(replica)).items[0]!.artifacts, []);
     await inventory.assertRemovable(replica, imageId);
     // The local registration is still protected, even when its original tag disappeared.
     assert.deepEqual((await inventory.refresh(serverId)).items[0]!.artifacts, []);
     await assert.rejects(inventory.assertRemovable(serverId, imageId), /实物记录保护/);
     await assert.rejects(inventory.assertTagWritable(serverId, 'test/site:v2'), /已登记/);
-    output = row(otherId, 'retired');
+    output = [row(otherId, 'retired')];
     assert.deepEqual((await inventory.refresh(serverId)).items[0]!.artifacts, []);
     await assert.rejects(inventory.assertRemovable(serverId, otherId), /实物记录保护/);
   } finally {

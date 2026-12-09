@@ -39,6 +39,7 @@ export async function configurationTargets(
       's.host',
       's.port',
       's.username',
+      's.docker_socket_path as dockerSocketPath',
       'c.id as credentialId',
       'c.nonce as credentialNonce',
       's.host_key_fingerprint as hostKeyFingerprint',

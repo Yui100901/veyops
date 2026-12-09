@@ -56,7 +56,7 @@ export const planTemplates: PlanTemplate[] = [
     postChecks: [
       {
         name: '启动并验证',
-        command: 'systemctl enable --now docker && docker --version && systemctl is-active docker',
+        command: 'systemctl enable --now docker && systemctl is-active docker',
         timeout: 120,
       },
     ],
@@ -131,7 +131,7 @@ export const planTemplates: PlanTemplate[] = [
         name: '安装支持的 Compose v2 软件包',
         command: `set -eu
 export LC_ALL=C
-if docker compose version >/dev/null 2>&1; then exit 0; fi
+if dpkg-query -W -f='\${db:Status-Abbrev}\\n' docker-compose-v2 docker-compose-plugin 2>/dev/null | grep -q '^ii'; then exit 0; fi
 apt-get update
 for package in docker-compose-v2 docker-compose; do
   candidate=$(apt-cache policy "$package" | awk '/Candidate:/ { print $2; exit }' | sed 's/^[0-9][0-9]*://')
@@ -145,7 +145,13 @@ exit 1`,
         timeout: 900,
       },
     ],
-    postChecks: [{ name: '验证 Compose v2', command: 'docker compose version', timeout: 30 }],
+    postChecks: [
+      {
+        name: '验证 Compose v2',
+        command: `for p in docker-compose-plugin docker-compose-v2 docker-compose; do v=$(dpkg-query -W -f='\${Version}' "$p" 2>/dev/null) && dpkg --compare-versions "$v" ge 2.0 && exit 0; done; exit 1`,
+        timeout: 30,
+      },
+    ],
   },
   {
     id: '41000000-0000-4000-8000-000000000006',

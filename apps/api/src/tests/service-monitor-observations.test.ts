@@ -1,3 +1,4 @@
+import { selectedContainers } from '../modules/service-logs/engine-runtime';
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -5,7 +6,7 @@ import { test } from 'node:test';
 import type { SshService } from '../infrastructure/ssh/ssh.service';
 import type { ServersService } from '../modules/servers/servers.service';
 import type { NotificationMailService } from '../modules/notifications/notification-mail.service';
-import { dockerInstanceSelection, systemdUnit } from '../modules/service-logs/monitor-selector';
+import { systemdUnit } from '../modules/service-logs/monitor-selector';
 import {
   dockerObservation,
   emptyObservation,
@@ -15,43 +16,54 @@ import {
 } from '../modules/service-logs/runtime-observation';
 import { postgresTestUrl, withIsolatedPostgres } from './helpers/isolated-postgres';
 
-test('deployment selectors precisely distinguish container names, runtime labels, compose pairs and existing units', () => {
+test('deployment selectors precisely distinguish container names, runtime labels, compose pairs and existing units', async () => {
   const a = 'a'.repeat(64),
-    b = 'b'.repeat(64),
-    c = 'c'.repeat(64);
-  const row = (id: string, name: string, ...labels: string[]) =>
-    [id, name, ...labels.map((label) => JSON.stringify(label))].join('\t');
-  const compose = dockerInstanceSelection(
-    { kind: 'COMPOSE_SERVICE', project: 'orders', service: 'api' },
-    null,
-  );
-  assert.match(compose.script, /com.docker.compose.project=orders/);
-  assert.match(compose.script, /com.docker.compose.service=api/);
-  assert.ok(compose.script.includes('{{json (.Label "com.docker.compose.project")}}'));
+    b = 'b'.repeat(64);
+  const engine = {
+    json: async () => [
+      {
+        Id: a,
+        Names: ['/orders.api'],
+        Image: 'a',
+        State: 'running',
+        Status: 'Up',
+        Labels: {
+          'com.docker.compose.project': 'orders',
+          'com.docker.compose.service': 'api',
+          'io.veyops.service': 'project.api',
+        },
+      },
+      {
+        Id: b,
+        Names: ['/project.api'],
+        Image: 'b',
+        State: 'running',
+        Status: 'Up',
+        Labels: {
+          'com.docker.compose.project': 'orders',
+          'com.docker.compose.service': 'other',
+          'io.veyops.service': 'another',
+        },
+      },
+    ],
+  } as never;
+  const expected = [{ id: a, name: 'orders.api' }];
   assert.deepEqual(
-    compose.parse(
-      [
-        row(a, 'orders-api-1', 'orders', 'api'),
-        row(b, 'sandbox-api-1', 'sandbox', 'api'),
-        row(c, 'orders-worker-1', 'orders', 'worker\nmaintenance\twindow'),
-      ].join('\n'),
+    await selectedContainers(
+      engine,
+      { kind: 'COMPOSE_SERVICE', project: 'orders', service: 'api' },
+      null,
     ),
-    [{ id: a, name: 'orders-api-1' }],
+    expected,
   );
   assert.deepEqual(
-    dockerInstanceSelection({ kind: 'CONTAINER_NAME', name: 'orders.api' }, null).parse(
-      [row(a, 'orders.api', 'other'), row(b, 'orders_api', '')].join('\n'),
-    ),
-    [{ id: a, name: 'orders.api' }],
+    await selectedContainers(engine, { kind: 'CONTAINER_NAME', name: 'orders.api' }, null),
+    expected,
   );
   assert.deepEqual(
-    dockerInstanceSelection({ kind: 'RUNTIME_NAME' }, 'project.api').parse(
-      [row(a, 'alias', 'project.api'), row(b, 'project.api', 'wrong\r\nlabel')].join('\n'),
-    ),
-    [{ id: a, name: 'alias' }],
+    await selectedContainers(engine, { kind: 'RUNTIME_NAME' }, 'project.api'),
+    expected,
   );
-  assert.throws(() => compose.parse(row(a, 'orders-api-1', 'orders', 'api', 'extra')));
-  assert.throws(() => compose.parse([a, 'orders-api-1', 'null', '"api"'].join('\t')));
   assert.equal(
     systemdUnit({ kind: 'SYSTEMD_UNIT', unit: 'orders@west.service' }, null),
     'orders@west.service',
@@ -71,14 +83,29 @@ test('sampling a running Docker container without a HEALTHCHECK preserves its st
     hostKeyFingerprint: null,
   };
   const ssh = {
-    execute: async (_: unknown, command: string) => {
-      if (command.includes('docker ps'))
-        return { exitCode: 0, stdout: [id, 'orders-1', '"shop"', '"orders"'].join('\t') };
-      assert.match(command, /docker container inspect/);
-      // Docker inspect uses missingkey=error; looking up an absent Health with index is safe.
-      assert.ok(command.includes('{{with index .State "Health"}}{{.Status}}{{end}}'));
-      return { exitCode: 0, stdout: [id, 'running', '', 0, '2026-12-07T00:00:00Z', 0].join('\t') };
-    },
+    withDocker: async (_: unknown, _opts: unknown, run: (engine: unknown) => Promise<unknown>) =>
+      run({
+        json: async (path: string) =>
+          path === '/containers/json?all=1'
+            ? [
+                {
+                  Id: id,
+                  Names: ['/orders-1'],
+                  Image: 'orders',
+                  State: 'running',
+                  Status: 'Up',
+                  Labels: {
+                    'com.docker.compose.project': 'shop',
+                    'com.docker.compose.service': 'orders',
+                  },
+                },
+              ]
+            : {
+                Id: id,
+                RestartCount: 0,
+                State: { Status: 'running', StartedAt: '2026-12-07T00:00:00Z', ExitCode: 0 },
+              },
+      }),
   } as unknown as SshService;
   const sample = await sampleLocation(
     ssh,

@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -84,57 +85,64 @@ async function checkServiceLogs(url?: string) {
     started = () => {};
   const calls: string[] = [];
   const fakeSsh = {
+    async withDocker(
+      target: SshTarget,
+      _opts: unknown,
+      run: (engine: unknown) => Promise<unknown>,
+    ) {
+      if (!online || target.id === missingHost) throw Error('unavailable');
+      const live = recreated ? 'c'.repeat(64) : container;
+      return run({
+        json: async (path: string) => {
+          calls.push(path);
+          if (path === '/containers/json?all=1')
+            return [
+              [live, 'app-replica-1', runtimeName],
+              [forbiddenContainer, runtimeName, 'some.other'],
+            ].map(([Id, name, label]) => ({
+              Id,
+              Names: ['/' + name],
+              Image: 'test',
+              State: 'running',
+              Status: 'Up',
+              Labels: { 'io.veyops.service': label },
+            }));
+          assert.equal(path, '/containers/' + live + '/json');
+          return { Config: { Tty: true } };
+        },
+        stream: async (path: string) => {
+          assert.ok(path.startsWith('/containers/' + live + '/logs?'));
+          calls.push(path);
+          dockerReads++;
+          if (hold) {
+            started();
+            await new Promise<void>((r) => {
+              release = r;
+            });
+            return Readable.from([Buffer.from(new Date().toISOString() + ' after-disable\n')]);
+          }
+          if (recreated) return Readable.from([Buffer.from(stamp + ' new container\n')]);
+          const lines = Array.from(
+            { length: 152 },
+            (_, i) =>
+              stamp +
+              ' ' +
+              (i < 2
+                ? 'repeated line'
+                : 'ENTRY ' +
+                  i +
+                  (i === 2 ? ' LIMIT_70%!' : i === 3 ? ' LIMITX70a!' : '') +
+                  ' bare-sensitive password=demo-secret {"api_key":"json-secret"} Authorization: Bearer header-secret'),
+          );
+          return Readable.from([Buffer.from(lines.join('\n') + '\n')]);
+        },
+      });
+    },
     execute: async (target: SshTarget, wrapped: string, options: SshOptions) => {
       const command = wrapped.replaceAll("'\"'\"'", "'");
       calls.push(command);
       if (!online || target.id === missingHost)
         return { exitCode: 1, stdout: 'SSH password=should-not-be-stored' };
-      if (command.includes('docker ps'))
-        return {
-          exitCode: 0,
-          stdout:
-            [
-              [recreated ? 'c'.repeat(64) : container, 'app-replica-1', runtimeName],
-              [recreated ? 'c'.repeat(64) : container, 'app-replica-1', runtimeName],
-              [forbiddenContainer, runtimeName, 'some.other'],
-              [forbiddenContainer, 'another-container', ''],
-            ]
-              .map(([id, name, label]) => [id, name, JSON.stringify(label)].join('\t'))
-              .join('\n') + '\n',
-        };
-      if (command.includes('docker logs')) {
-        assert.ok(command.includes(recreated ? 'c'.repeat(64) : container));
-        assert.ok(!command.includes(forbiddenContainer));
-        dockerReads++;
-        if (hold) {
-          started();
-          await new Promise<void>((r) => {
-            release = r;
-          });
-          return { exitCode: 0, stdout: new Date().toISOString() + ' after-disable\n' };
-        }
-        const skip = Number(/-v skip=(\d+)/.exec(command)?.[1]);
-        if (recreated) return { exitCode: 0, stdout: skip ? '' : stamp + ' new container\n' };
-        const lines = Array.from(
-          { length: 152 },
-          (_, i) =>
-            stamp +
-            ' ' +
-            (i < 2
-              ? 'repeated line'
-              : 'ENTRY ' +
-                i +
-                (i === 2 ? ' LIMIT_70%!' : i === 3 ? ' LIMITX70a!' : '') +
-                ' bare-sensitive password=demo-secret {"api_key":"json-secret"} Authorization: Bearer header-secret'),
-        );
-        return {
-          exitCode: 0,
-          stdout: lines
-            .slice(skip, skip + 151)
-            .map((s) => s + '\n')
-            .join(''),
-        };
-      }
       if (command.includes('systemctl show')) return { exitCode: 0, stdout: 'loaded\n' };
       if (command.includes('journalctl')) {
         const external = ['nginx.service', 'orders.service'].find((unit) =>

@@ -1,3 +1,14 @@
+import { withImageLock } from './locked-engine';
+import {
+  inspectImage,
+  imageUsers,
+  removeImage,
+  imageProgress,
+  enginePlatform,
+  supportsPlatform,
+  inspectedPlatform,
+  tagImage,
+} from '../../infrastructure/docker/images';
 import {
   BadRequestException,
   ConflictException,
@@ -42,14 +53,7 @@ import {
   type ImageOperationSnapshot,
 } from './image-operation.types';
 import { readImageExport, saveImageExport } from './image-export-file';
-import {
-  deleteImageCommand,
-  imageArchiveName,
-  importImageCommand,
-  loadImageCommand,
-  pullImageCommand,
-  writeArchiveCommand,
-} from './image-operation-commands';
+import { imageArchiveName, writeArchiveCommand } from './image-operation-commands';
 
 @Injectable()
 export class ImageOperationsService implements OnModuleInit {
@@ -317,39 +321,71 @@ export class ImageOperationsService implements OnModuleInit {
         await this.ssh.upload(target, local, remote, { timeout: 3600, signal });
         const checked = await this.imports.assess(target, archive.images, signal);
         if (!checked.canImport) throw new ConflictException(checked.issues.join('\n'));
-        const script = stage + '/verify-and-load.sh';
-        await this.ssh.uploadContent(
-          target,
-          importImageCommand(remote, archive, checked.targetPlatform),
-          script,
-          { timeout: 30, signal },
-        );
-        await this.command(target, 'bash -eu -o pipefail -- ' + shellQuote(script), signal, log);
+        await withImageLock(this.ssh, target, signal, async (engine) => {
+          if ((await enginePlatform(engine)) !== checked.targetPlatform)
+            throw new ConflictException('目标平台已变化');
+          const verify = async () => {
+            let complete = true;
+            for (const image of archive.images) {
+              for (const ref of [image.imageId, ...image.tags]) {
+                const current = await inspectImage(engine, ref);
+                if (!current) {
+                  complete = false;
+                  continue;
+                }
+                if (
+                  current.Id !== image.imageId ||
+                  current.Os !== image.os ||
+                  current.Architecture !== image.architecture ||
+                  (image.variant && !supportsPlatform(inspectedPlatform(current), image.platform))
+                )
+                  throw new ConflictException('目标镜像身份或平台冲突');
+              }
+            }
+            return complete;
+          };
+          if (!(await verify())) {
+            await this.physical.loadVerifiedArchive(target, remote, archive, engine, signal);
+            if (!(await verify())) throw new ConflictException('导入后未找到预期镜像或标签');
+          }
+        });
       });
     }
     if (operation === 'DELETE') {
-      await this.inventory.assertRemovable(target.id, imageId!);
-      return this.command(target, deleteImageCommand(reference, imageId!), signal, log);
+      return withImageLock(this.ssh, target, signal, async (engine) => {
+        await this.inventory.assertRemovable(target.id, imageId!);
+        const current = await inspectImage(engine, reference);
+        if (current?.Id !== imageId) throw new ConflictException('所选镜像已变化');
+        if ((await imageUsers(engine, imageId!)).length)
+          throw new ConflictException('有容器引用此镜像');
+        await removeImage(engine, imageId!);
+      });
     }
     if (operation === 'PULL') {
       const parsed = imageReference(reference);
-      if (!parsed.digest) await this.inventory.assertTagWritable(target.id, reference);
-      return this.physical.withImageStage(target, signal, async (stage) => {
-        if (registry) {
-          const checked = await this.registries.get(registry.id);
-          if (
-            checked.registryUrl !== registry.registryUrl ||
-            checked.credentialId !== registry.credentialId
-          )
-            throw new ConflictException('Registry 配置已更改，请重新提交拉取');
-          await this.physical.writeRegistryConfig(target, stage, checked, signal);
+      const checked = registry ? await this.registries.get(registry.id) : undefined;
+      if (
+        registry &&
+        (!checked ||
+          checked.registryUrl !== registry.registryUrl ||
+          checked.credentialId !== registry.credentialId ||
+          dockerRegistryHost(checked.registryUrl) !== parsed.host)
+      )
+        throw new ConflictException('Registry 配置已变化，请重新提交拉取');
+      const auth = await this.physical.registryAuth(checked);
+      return withImageLock(this.ssh, target, signal, async (engine) => {
+        if (!parsed.digest) {
+          await this.inventory.assertTagWritable(target.id, reference);
+          const old = await inspectImage(engine, reference);
+          if (old && (await imageUsers(engine, old.Id)).length)
+            throw new ConflictException('目标标签对应镜像有容器使用，请按 Digest 拉取独立版本');
         }
-        await this.command(
-          target,
-          pullImageCommand(parsed.digest ? parsed.canonical : reference, stage),
-          signal,
-          log,
+        await imageProgress(
+          engine,
+          '/images/create?' + new URLSearchParams({ fromImage: parsed.canonical }),
+          auth,
         );
+        if (!(await inspectImage(engine, parsed.canonical))) throw Error('拉取后无法验证镜像');
       });
     }
     const id = imageId!;
@@ -377,20 +413,37 @@ export class ImageOperationsService implements OnModuleInit {
           log('镜像归档已校验，可在任务详情下载。\n');
           return;
         }
-        const finish = (path: string) =>
-          this.command(
-            target,
-            operation === 'MIGRATE'
-              ? loadImageCommand(path, receipt.checksum, platform, id, tagged)
-              : writeArchiveCommand(
-                  image.directory!,
-                  imageArchiveName(id, reference),
-                  path,
-                  receipt.checksum,
-                ),
-            signal,
-            log,
-          );
+        const finish = async (path: string) => {
+          if (operation !== 'MIGRATE')
+            return this.command(
+              target,
+              writeArchiveCommand(
+                image.directory!,
+                imageArchiveName(id, reference),
+                path,
+                receipt.checksum,
+              ),
+              signal,
+              log,
+            );
+          return withImageLock(this.ssh, target, signal, async (engine) => {
+            if (!supportsPlatform(await enginePlatform(engine), platform))
+              throw new ConflictException('源与目标平台不一致');
+            if (tagged) {
+              const prior = await inspectImage(engine, tagged);
+              if (prior && prior.Id !== id) throw new ConflictException('目标标签已用于其他镜像');
+            }
+            if (!(await inspectImage(engine, id))) {
+              await this.physical.loadVerifiedArchive(target, path, receipt, engine, signal, true);
+              if ((await inspectImage(engine, id))?.Id !== id)
+                throw Error('镜像导入后身份核验失败');
+            }
+            if (tagged) {
+              await tagImage(engine, id, tagged);
+              if ((await inspectImage(engine, tagged))?.Id !== id) throw Error('镜像标签核验失败');
+            }
+          });
+        };
         if (source!.id === target.id) return finish(archive);
         await this.physical.withImageStage(target, signal, async (stage) => {
           const path = stage + '/image.tar.gz';

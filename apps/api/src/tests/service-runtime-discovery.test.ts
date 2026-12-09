@@ -70,7 +70,14 @@ async function checkDiscovery(url?: string) {
   const servers = {
     get: async () => {
       if (!hostAvailable) throw new Error('offline');
-      return { id: serverId, host: 'test-a', port: 22, username: 'ops', hostKeyFingerprint: '' };
+      return {
+        id: serverId,
+        host: 'test-a',
+        port: 22,
+        username: 'ops',
+        dockerSocketPath: '/var/run/docker.sock',
+        hostKeyFingerprint: '',
+      };
     },
   } as unknown as ServersService;
   const runtimes = {

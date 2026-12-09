@@ -6,6 +6,9 @@ import {
 } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 import type { Kysely } from 'kysely';
+import { containerPath } from '../../infrastructure/docker/containers';
+import type { DockerEngine } from '../../infrastructure/docker/engine';
+import { dockerImageId, replicaLimit } from '../deployments/compose-version-evidence';
 import { posix } from 'node:path';
 import { DatabaseService } from '../../core/database/database.service';
 import type { Database } from '../../core/database/schema';
@@ -79,38 +82,51 @@ export async function latestReleaseInspections(db: Kysely<Database>, targetIds: 
   return result;
 }
 
-function verifyComposeRelease(scope: PipelineSnapshot, evidence?: ComposeReleaseEvidence) {
-  const project = scope.graphDeployment?.composeProject;
+export async function verifyComposeRelease(
+  engine: DockerEngine,
+  project: string,
+  directory: string,
+  evidence?: ComposeReleaseEvidence,
+) {
   if (
-    !project ||
-    evidence?.composeProject !== project ||
-    !/^sha256:[a-f0-9]{64}$/.test(evidence.imageId) ||
-    !evidence.dockerEngineId ||
-    !/^[A-Za-z0-9:_-]{1,180}$/.test(evidence.dockerEngineId)
+    !evidence ||
+    evidence.composeProject !== project ||
+    !dockerImageId.test(evidence.imageId) ||
+    !evidence.dockerEngineId
   )
-    return 'exit 42';
-  const inspect =
-    '{{index .Config.Labels "com.docker.compose.oneoff"}} {{index .Config.Labels "com.docker.compose.project.working_dir"}} {{.Image}} {{.State.Status}}:{{.State.ExitCode}}';
-  return `test "$(docker info --format '{{.ID}}')" = ${q(evidence.dockerEngineId)}
-containers=$(docker ps --all --filter ${q('label=com.docker.compose.project=' + project)} --format '{{.ID}}')
-matched=no
-for id in $containers; do
-  case "$id" in ''|*[!a-fA-F0-9]*) exit 42 ;; esac
-  fingerprint=$(docker container inspect --format ${q(inspect)} "$id")
-  case "$fingerprint" in
-    'True '*|'true '*) continue ;;
-    "False $release_dir "*|"false $release_dir "*) ;;
-    *) exit 42 ;;
-  esac
-  case "$fingerprint" in
-    *' running:'*|*' exited:0') ;;
-    *) exit 42 ;;
-  esac
-  case "$fingerprint" in
-    *${q(' ' + evidence.imageId + ' ')}*) matched=yes ;;
-  esac
-done
-test "$matched" = yes`;
+    return false;
+  if ((await engine.json<{ ID: string }>('/info')).ID !== evidence.dockerEngineId) return false;
+  const query = new URLSearchParams({
+    all: '1',
+    limit: String(replicaLimit + 1),
+    filters: JSON.stringify({ label: ['com.docker.compose.project=' + project] }),
+  });
+  const members = async () =>
+    (await engine.json<{ Id: string }[]>('/containers/json?' + query))
+      .map((c) => containerPath(c.Id))
+      .sort();
+  const initial = await members();
+  if (!initial.length || initial.length > replicaLimit) return false;
+  let matched = false;
+  for (const path of initial) {
+    const c = await engine.json<{
+      Id: string;
+      Config: { Labels?: Record<string, string> };
+      Image: string;
+      State: { Status: string; ExitCode: number };
+    }>(path + '/json');
+    const labels = c.Config.Labels;
+    if (containerPath(c.Id) !== path || labels?.['com.docker.compose.project'] !== project)
+      return false;
+    const oneoff = labels['com.docker.compose.oneoff']?.toLowerCase();
+    if (oneoff === 'true') continue;
+    if (oneoff !== 'false' || labels['com.docker.compose.project.working_dir'] !== directory)
+      return false;
+    if (c.State.Status !== 'running' && !(c.State.Status === 'exited' && c.State.ExitCode === 0))
+      return false;
+    if (c.Image === evidence.imageId) matched = true;
+  }
+  return matched && JSON.stringify(await members()) === JSON.stringify(initial);
 }
 
 function inspectCommand(
@@ -132,7 +148,7 @@ function inspectCommand(
     result=${status}
     release_dir="$root/releases/${entry.releaseKey}"
     test ! -L "$release_dir" && test -d "$release_dir" && test "$(realpath -e -- "$release_dir")" = "$release_dir" || exit 42
-    ${compose ? verifyComposeRelease(scope, entry.compose) : ':'}
+    ${compose ? 'printf "VEYOPS_RELEASE_DIRECTORY=%s\\n" "$release_dir"' : ':'}
     ;;`;
   };
   const noActive = compose ? 'exit 42' : 'result=NO_ACTIVE_RELEASE';
@@ -255,6 +271,7 @@ export class GraphReleaseInspectionService {
         'server.port',
         'server.username',
         'server.host_key_fingerprint',
+        'server.docker_socket_path',
         'server.credential_id',
         'credential.nonce',
       ])
@@ -271,6 +288,7 @@ export class GraphReleaseInspectionService {
       server.username !== pinned.username ||
       server.host_key_fingerprint !== pinned.hostKeyFingerprint ||
       server.credential_id !== pinned.credentialId ||
+      server.docker_socket_path !== (pinned.dockerSocketPath ?? '/var/run/docker.sock') ||
       server.nonce !== pinned.credentialNonce
     )
       return;
@@ -437,27 +455,46 @@ export class GraphReleaseInspectionService {
     attempt?: ReleaseEvidence,
     previous?: ReleaseEvidence,
   ) {
-    let output = '';
-    try {
-      const observation = await this.ssh.execute(target, inspectCommand(scope, attempt, previous), {
+    const readFilesystem = async () => {
+      const response = await this.ssh.execute(target, inspectCommand(scope, attempt, previous), {
         timeout: 20,
-        onData: (text, stream) => {
-          if (stream === 'stdout' && output.length < 1024)
-            output += text.slice(0, 1024 - output.length);
-        },
+        captureStdout: true,
       });
-      if (observation.signal || observation.exitCode !== 0) return;
+      if (
+        response.signal ||
+        response.exitCode !== 0 ||
+        !response.stdout ||
+        response.stdout.length > 8192
+      )
+        return;
+      return response.stdout.trim();
+    };
+    try {
+      const first = await readFilesystem();
+      if (!first) return;
+      const value =
+        /^(?:VEYOPS_RELEASE_DIRECTORY=(\/[^\r\n]+)\n)?VEYOPS_RELEASE_OBSERVATION=(CURRENT|PREVIOUS|NO_ACTIVE_RELEASE):(CLEAR|HELD)$/.exec(
+          first,
+        );
+      if (!value) return;
+      if (scope.graphDeployment?.method === 'COMPOSE') {
+        const evidence = value[2] === 'CURRENT' ? attempt?.compose : previous?.compose;
+        const project = scope.graphDeployment.composeProject;
+        if (!value[1] || !project || !evidence) return;
+        if (
+          !(await this.ssh.withDocker(target, { timeout: 20 }, (engine) =>
+            verifyComposeRelease(engine, project, value[1]!, evidence),
+          ))
+        )
+          return;
+        if ((await readFilesystem()) !== first) return;
+      }
+      return {
+        status: value[2] as Exclude<InspectionStatus, 'UNKNOWN'>,
+        locksPresent: value[3] === 'HELD',
+      };
     } catch {
       return;
     }
-    const value =
-      /^VEYOPS_RELEASE_OBSERVATION=(CURRENT|PREVIOUS|NO_ACTIVE_RELEASE):(CLEAR|HELD)$/.exec(
-        output.trim(),
-      );
-    if (value)
-      return {
-        status: value[1] as Exclude<InspectionStatus, 'UNKNOWN'>,
-        locksPresent: value[2] === 'HELD',
-      };
   }
 }

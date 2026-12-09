@@ -1,3 +1,4 @@
+import { listContainers } from '../../infrastructure/docker/containers';
 import {
   ConflictException,
   Controller,
@@ -142,7 +143,29 @@ export class IncidentSnapshots {
         },
       });
       if (result.exitCode === 0 && !result.signal) {
-        const parsed = parseIncident(output);
+        const hostSample = JSON.parse(output);
+        let coverage: string[] = [];
+        try {
+          const items = await this.ssh.withDocker(target, { timeout: 5 }, listContainers);
+          const running = items.filter((c) => c.State === 'running');
+          const mappings = running.slice(0, 64).flatMap((c) =>
+            (c.Ports ?? []).map((p) => ({
+              id: c.Id,
+              name: c.Names[0]?.replace(/^\//, '').slice(0, 100),
+              spec: p.PrivatePort + '/' + p.Type,
+              address: p.IP ?? null,
+              port: p.PublicPort ?? null,
+            })),
+          );
+          if (running.length > 64 || mappings.length > 256) coverage = ['DOCKER_LIMIT'];
+          hostSample.docker = mappings.slice(0, 256);
+          parseIncident(JSON.stringify(hostSample));
+        } catch {
+          hostSample.docker = [];
+          coverage = ['DOCKER_PARTIAL'];
+        }
+        hostSample.notes.push(...coverage);
+        const parsed = parseIncident(JSON.stringify(hostSample));
         data = JSON.stringify(parsed);
         status = parsed.notes.length ? 'PARTIAL' : 'SUCCESS';
       }

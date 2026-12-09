@@ -1,5 +1,14 @@
 import {
+  containerPath,
+  dockerLogs,
+  labels,
+  type ContainerInspect,
+} from '../../infrastructure/docker/containers';
+import { EngineError, readBytes } from '../../infrastructure/docker/engine';
+import { engineInventory } from './engine-runtime';
+import {
   BadGatewayException,
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -19,6 +28,7 @@ import {
   parseRuntimeIdentity,
   runtimeIdentityCommand,
   type RuntimeIdentity,
+  validateRuntimeId,
   serviceActionCommand,
   serviceLogsCommand,
   type HostRuntime,
@@ -90,15 +100,15 @@ export class RuntimeServices {
     throw new BadGatewayException(failure + '，请确认服务可用且 SSH 账号有操作权限');
   }
   async inventory(target: SshTarget, type: ServiceLogType, signal?: AbortSignal) {
-    const output = await this.execute(
-      target,
-      inventoryCommand(type),
-      '无法读取 ' + (type === 'DOCKER' ? 'Docker' : 'systemd') + ' 清单',
-      15,
-      { signal },
-    );
+    if (type === 'DOCKER')
+      return this.ssh.withDocker(target, { timeout: 15, signal }, engineInventory).catch(() => {
+        throw new BadGatewayException('无法读取 Docker 清单，请检查 Socket、转发和权限');
+      });
+    const output = await this.execute(target, inventoryCommand(), '无法读取 systemd 清单', 15, {
+      signal,
+    });
     try {
-      return parseRuntimeInventory(type, output);
+      return parseRuntimeInventory(output);
     } catch {
       throw new BadGatewayException('服务器返回的服务清单格式无效');
     }
@@ -213,15 +223,33 @@ export class RuntimeServices {
     };
   }
   private async find(target: SshTarget, type: ServiceLogType, id: string) {
+    if (type === 'DOCKER') {
+      validateRuntimeId(type, id);
+      const value = await this.ssh
+        .withDocker(target, { timeout: 15 }, (e) =>
+          e.json<ContainerInspect>(containerPath(id) + '/json'),
+        )
+        .catch((error) => {
+          if (error instanceof EngineError && error.status === 404)
+            throw new NotFoundException('服务器上未找到该实例，请刷新清单');
+          throw new BadGatewayException('无法核验 Docker 实例');
+        });
+      if (value.Id !== id) throw new NotFoundException('容器身份已改变');
+      return {
+        type,
+        id,
+        name: value.Name.replace(/^\//, ''),
+        tty: value.Config.Tty,
+        ...labels(value.Config.Labels),
+      };
+    }
     const output = await this.execute(
       target,
       runtimeIdentityCommand(type, id),
       '无法核验实例',
       15,
       {},
-      type === 'DOCKER'
-        ? /no such (?:object|container)/i
-        : /(?:unit .+ (?:could not be found|not found)|no such unit)/i,
+      /(?:unit .+ (?:could not be found|not found)|no such unit)/i,
     );
     let item: RuntimeIdentity | null;
     try {
@@ -240,7 +268,10 @@ export class RuntimeServices {
     role: Role,
     cursor?: string,
   ) {
-    const command = serviceLogsCommand(type, id, limit);
+    validateRuntimeId(type, id);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200)
+      throw new BadRequestException('日志行数须为 1 至 200');
+    const command = type === 'SYSTEMD' ? serviceLogsCommand(type, id, limit) : '';
     const target = await this.servers.get(serverId);
     const identityScope = this.samples.digest([
       role,
@@ -270,7 +301,17 @@ export class RuntimeServices {
     const secrets = [...new Set(values.flat())].sort();
     const scope = this.samples.digest([identityScope, item, limit, [...services], secrets]);
     return this.samples.get(scope, cursor, () =>
-      this.readLines(target, type, bindJournalInvocation(command, item), limit, secrets),
+      type === 'DOCKER'
+        ? this.ssh
+            .withDocker(target, { timeout: 15 }, async (e) =>
+              (await dockerLogs(e, id, item.tty === true, { tail: limit, limit }))
+                .map((line) => redactLogMessage(line, secrets))
+                .map((s) => (s.length > 8192 ? s.slice(0, 8192) + '…' : s)),
+            )
+            .catch(() => {
+              throw new BadGatewayException('无法读取 Docker 日志，请核对日志驱动和权限');
+            })
+        : this.readLines(target, type, bindJournalInvocation(command, item), limit, secrets),
     );
   }
   private async readLines(
@@ -354,7 +395,10 @@ export class RuntimeServices {
     userId: string,
     requestId: string,
   ) {
-    const command = serviceActionCommand(type, id, action);
+    validateRuntimeId(type, id);
+    if (!['START', 'STOP', 'RESTART'].includes(action))
+      throw new BadRequestException('服务操作无效');
+    const command = type === 'SYSTEMD' ? serviceActionCommand(type, id, action) : '';
     const db = this.store.db;
     const previous = () =>
       db
@@ -427,14 +471,25 @@ export class RuntimeServices {
     }
     let status: 'SUCCEEDED' | 'FAILED' | 'UNCERTAIN' = 'UNCERTAIN';
     try {
-      const result = await this.ssh.execute(target, 'sh -c ' + shellQuote(command), {
-        timeout: 90,
-        captureStdout: true,
-      });
-      if (!result.signal && typeof result.exitCode === 'number')
-        status = result.exitCode === 0 ? 'SUCCEEDED' : 'FAILED';
-    } catch {
-      /* Transport failure cannot establish whether the remote command ran. */
+      if (type === 'DOCKER') {
+        await this.ssh.withDocker(target, { timeout: 90 }, async (e) => {
+          const res = await e.stream(containerPath(id) + '/' + action.toLowerCase(), 'POST');
+          await readBytes(res);
+        });
+        status = 'SUCCEEDED';
+      } else {
+        const result = await this.ssh.execute(target, 'sh -c ' + shellQuote(command), {
+          timeout: 90,
+          captureStdout: true,
+        });
+        if (!result.signal && typeof result.exitCode === 'number')
+          status = result.exitCode === 0 ? 'SUCCEEDED' : 'FAILED';
+      }
+    } catch (error) {
+      if (error instanceof EngineError && error.status >= 400 && error.status < 500)
+        status = 'FAILED';
+      if (error instanceof EngineError && error.status === 304 && action !== 'RESTART')
+        status = 'SUCCEEDED';
     }
     await db.transaction().execute(async (tx) => {
       await tx

@@ -1,4 +1,9 @@
+import { DockerSessionLimits } from '../docker/session-limits';
+import type { Readable, Writable } from 'node:stream';
 import { Injectable } from '@nestjs/common';
+import { Agent } from 'node:http';
+import type { Socket } from 'node:net';
+import { DockerEngine } from '../docker/engine';
 import { Client, ClientChannel, ConnectConfig } from 'ssh2';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
@@ -17,6 +22,7 @@ export interface SshTarget {
   username: string;
   credentialId: string | null;
   hostKeyFingerprint: string | null;
+  dockerSocketPath?: string;
   credentialNonce?: string;
 }
 export interface SshOptions {
@@ -27,6 +33,8 @@ export interface SshOptions {
   captureStdout?: boolean;
   /** Private non-interactive protocol input, never included in the command or task output. */
   stdin?: string | Buffer;
+  /** Internal line handshake for a platform-owned duplex command, without a terminal. */
+  handshake?:{line:string;onReady:()=>void};
   interactiveInput?: (write: (line: string) => Promise<void>, signal: AbortSignal) => Promise<void>;
   secrets?: string[];
   variables?: ExecutionVariables;
@@ -73,7 +81,82 @@ export function fingerprintMatches(rawKey: Buffer, expected: string): boolean {
 
 @Injectable()
 export class SshService {
+  private readonly dockerSessions = new DockerSessionLimits();
   constructor(private readonly credentials: CredentialsService) {}
+
+  async withDocker<T>(
+    target: SshTarget,
+    options: SshOptions,
+    run: (engine: DockerEngine) => Promise<T>,
+  ): Promise<T> {
+    const deadline = AbortSignal.timeout(options.timeout * 1000);
+    const signal = options.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
+    return this.dockerSessions.run(target.id, signal, () =>
+      this.openDocker(target, options, signal, run),
+    );
+  }
+
+  private async openDocker<T>(
+    target: SshTarget,
+    options: SshOptions,
+    signal: AbortSignal,
+    run: (engine: DockerEngine) => Promise<T>,
+  ): Promise<T> {
+    if (!target.credentialId || !target.hostKeyFingerprint)
+      throw new SshExecutionError('Docker 连接需要 SSH 凭据和已确认的主机指纹');
+    signal.throwIfAborted();
+    const secret = await this.credentials.decrypt(target.credentialId, target.credentialNonce);
+    signal.throwIfAborted();
+    const socketPath = target.dockerSocketPath ?? '/var/run/docker.sock';
+    const client = new Client();
+    const agent = new Agent({ keepAlive: false, maxSockets: 4 });
+    agent.createConnection = (_options, callback) => {
+      client.openssh_forwardOutStreamLocal(socketPath, (error, channel) => {
+        if (error)
+          callback!(
+            new Error('无法转发 Docker Socket，请检查路径、权限和 SSH 转发设置'),
+            channel as unknown as Socket,
+          );
+        else callback!(null, channel as unknown as Socket);
+      });
+      return undefined;
+    };
+    let mismatch = false;
+    let abort: (() => void) | undefined;
+    return new Promise<T>((resolve, reject) => {
+      signal.throwIfAborted();
+      abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+      client.on('error', () =>
+        reject(
+          mismatch ? new SshHostKeyMismatchError() : new SshExecutionError('Docker SSH 连接失败'),
+        ),
+      );
+      client.once('close', () => reject(new SshExecutionError('Docker SSH 连接中断')));
+      client.once('ready', () => {
+        const engine = new DockerEngine({ agent }, signal);
+        void engine
+          .negotiate()
+          .then(() => run(engine))
+          .then(resolve, reject);
+      });
+      client.connect({
+        host: target.host,
+        port: target.port,
+        username: target.username,
+        readyTimeout: Math.min(15000, options.timeout * 1000),
+        hostVerifier: (key: Buffer) =>
+          !(mismatch = !fingerprintMatches(key, target.hostKeyFingerprint!)),
+        ...(secret.privateKey
+          ? { privateKey: secret.privateKey, passphrase: secret.passphrase }
+          : { password: secret.password }),
+      });
+    }).finally(async () => {
+      if (abort) signal.removeEventListener('abort', abort);
+      agent.destroy();
+      client.end();
+    });
+  }
 
   async inspectHostKey(endpoint: Pick<SshTarget, 'host' | 'port'>): Promise<SshHostKey> {
     return new Promise((resolve, reject) => {
@@ -147,7 +230,7 @@ export class SshService {
       throw new SshExecutionError('交互命令不能写入运行变量');
     if (options.stdin !== undefined && (options.interactiveInput || exports !== undefined))
       throw new SshExecutionError('标准输入不能同时用于交互或运行变量');
-    const script = options.interactiveInput
+    const script = options.interactiveInput && !options.handshake
       ? `stty -echo 2>/dev/null || true\n${command}`
       : exports === undefined ? command : `. /dev/stdin || exit $?\n${command}`;
     return new Promise((resolve, reject) => {
@@ -165,6 +248,8 @@ export class SshService {
         stdout: new SecretRedactor(secretValues),
         stderr: new SecretRedactor(secretValues),
       };
+      let handshake=options.handshake;
+      let line='';
       const emit = (data: Buffer, stream: 'stdout' | 'stderr') => {
         outputBytes += data.length;
         if (outputBytes > outputLimit) {
@@ -177,6 +262,20 @@ export class SshService {
           return;
         }
         const decoded = decoders[stream].write(data);
+        if(handshake && stream==='stdout'){
+          line+=decoded;
+          const end=line.indexOf('\n');
+          if(end>=0){
+            if(line.slice(0,end).replace(/\r$/,'')!==handshake.line){
+              finish(new SshExecutionError('远端命令握手响应无效'));
+              return;
+            }
+            handshake.onReady();handshake=undefined;line='';
+          }else if(line.length>handshake.line.length+1){
+            finish(new SshExecutionError('远端命令握手响应过长'));
+            return;
+          }
+        }
         if (stream === 'stdout' && stdout !== undefined) stdout += decoded;
         const text = redactors[stream].write(decoded);
         try {
@@ -263,7 +362,7 @@ export class SshService {
           return;
         }
         execRequested = true;
-        client.exec(script, options.interactiveInput ? { pty: { term: 'dumb' } } : {}, (error, stream) => {
+        client.exec(script, options.interactiveInput && !options.handshake ? { pty: { term: 'dumb' } } : {}, (error, stream) => {
           if (error) {
             finish(new SshExecutionError(redactText(error.message, secretValues), 'NEEDS_ATTENTION'));
             return;
@@ -335,6 +434,37 @@ export class SshService {
         client.connect(config);
       } catch (error) {
         finish(new SshExecutionError(redactText((error as Error).message, secretValues)));
+      }
+    });
+  }
+
+  async writeFileStream(
+    target: SshTarget,
+    path: string,
+    options: SshOptions,
+    write: (stream: Writable) => Promise<void>,
+  ) {
+    await this.transfer(target, options, async (sftp) => {
+      const stream = sftp.createWriteStream(path, { flags: 'wx', mode: 0o600 });
+      try {
+        await write(stream);
+      } finally {
+        stream.destroy();
+      }
+    });
+  }
+  async readFileStream(
+    target: SshTarget,
+    path: string,
+    options: SshOptions,
+    read: (stream: Readable) => Promise<void>,
+  ) {
+    await this.transfer(target, options, async (sftp) => {
+      const stream = sftp.createReadStream(path);
+      try {
+        await read(stream);
+      } finally {
+        stream.destroy();
       }
     });
   }

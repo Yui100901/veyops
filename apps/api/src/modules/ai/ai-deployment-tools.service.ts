@@ -37,12 +37,9 @@ if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet nginx; th
 fi
 if command -v timeout >/dev/null 2>&1; then
   if command -v node >/dev/null 2>&1; then printf 'nodeVersion=%s\\n' "$(timeout 3 node --version 2>/dev/null | head -1)"; fi
+  if command -v dpkg-query >/dev/null && dpkg-query -W -f='\${db:Status-Abbrev}\\n' docker-compose-plugin docker-compose-v2 2>/dev/null | grep -q '^ii'; then printf 'compose=available\\n'; fi
   if command -v npm >/dev/null 2>&1; then printf 'npmVersion=%s\\n' "$(timeout 3 npm --version 2>/dev/null | head -1)"; fi
-  if command -v docker >/dev/null 2>&1; then
-    printf 'dockerVersion=%s\\n' "$(timeout 3 docker --version 2>/dev/null | awk 'NR==1 { gsub(/,/, "", $3); print $3 }')"
-    if timeout 3 docker --host unix:///var/run/docker.sock version --format '{{.Server.Version}}' >/dev/null 2>&1; then printf 'dockerDaemon=available\\n'; fi
-    if timeout 3 docker compose version >/dev/null 2>&1; then printf 'compose=available\\n'; fi
-  fi
+
 fi
 printf 'probeComplete=1\\n'
 exit 0`;
@@ -185,11 +182,22 @@ export class AiDeploymentToolsService {
             },
           });
           if (result.exitCode !== 0) throw new Error('无法采集服务器运行环境');
+          const facts = parseDeploymentProbe(output);
+          try {
+            const info = await this.ssh.withDocker(target, { timeout: 5 }, (engine) =>
+              engine.json<{ ServerVersion: string }>('/info'),
+            );
+            facts.dockerDaemon = 'available';
+            if (/^[a-zA-Z0-9+_.-]{1,128}$/.test(info.ServerVersion))
+              facts.dockerVersion = info.ServerVersion;
+          } catch {
+            /* Other host capabilities are still useful. */
+          }
           return {
             serverId: target.id,
             name: target.name,
             status: 'OK' as const,
-            facts: parseDeploymentProbe(output),
+            facts,
           };
         } catch {
           return {
@@ -226,9 +234,11 @@ export class AiDeploymentToolsService {
       planVersionId: version.id,
       targetHash: preview.targetHash,
       summary: template.description,
-      steps: [...(version.preChecks ?? []), ...(version.steps ?? []), ...(version.postChecks ?? [])].map(
-        ({ name, command, timeout }) => ({ name, command, timeout }),
-      ),
+      steps: [
+        ...(version.preChecks ?? []),
+        ...(version.steps ?? []),
+        ...(version.postChecks ?? []),
+      ].map(({ name, command, timeout }) => ({ name, command, timeout })),
     };
   }
 
