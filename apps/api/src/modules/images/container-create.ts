@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException } from '@nestjs/common';
 import { IsArray, ArrayMaxSize, IsBoolean, IsString, Matches, MaxLength } from 'class-validator';
 import { Readable } from 'node:stream';
 import { posix } from 'node:path';
+import { isIP } from 'node:net';
 import { DockerEngine, readBytes } from '../../infrastructure/docker/engine';
 import { containerPath } from '../../infrastructure/docker/containers';
 import { inspectImage } from '../../infrastructure/docker/images';
@@ -31,15 +32,24 @@ export function createSpec(input: CreateContainerInput, serverId: string, imageI
   const bindings: Record<string, { HostIp: string; HostPort: string }[]> = {};
   const usedPorts = new Set<string>();
   for (const port of input.ports) {
-    const pair = /^(\d{1,5}):(\d{1,5})(?:\/(tcp|udp))?$/.exec(port);
-    if (!pair || ![pair[1], pair[2]].every((x) => Number(x) > 0 && Number(x) <= 65535))
-      throw new BadRequestException('端口格式为 宿主端口:容器端口[/tcp 或 /udp]');
-    const protocol = pair[3] ?? 'tcp',
-      key = Number(pair[2]) + '/' + protocol,
-      host = String(Number(pair[1]));
-    if (usedPorts.has(host + '/' + protocol)) throw new BadRequestException('宿主端口重复');
-    usedPorts.add(host + '/' + protocol);
-    (bindings[key] ??= []).push({ HostIp: '127.0.0.1', HostPort: host });
+    const pair =
+      /^(?:(?:([0-9.]+)|\[([0-9a-fA-F:]+)\]):)?(\d{1,5}):(\d{1,5})(?:\/(tcp|udp))?$/.exec(port);
+    if (!pair)
+      throw new BadRequestException('端口格式为 [监听地址:]宿主端口:容器端口[/tcp 或 /udp]');
+    const [, ipv4, ipv6, hostPort, containerPort, protocol = 'tcp'] = pair;
+    const address = ipv4 ?? ipv6 ?? '127.0.0.1';
+    if (
+      (ipv4 && isIP(ipv4) !== 4) ||
+      (ipv6 && isIP(ipv6) !== 6) ||
+      ![hostPort, containerPort].every((p) => Number(p) > 0 && Number(p) <= 65535)
+    )
+      throw new BadRequestException('监听地址或端口无效');
+    const key = Number(containerPort) + '/' + protocol;
+    const host = String(Number(hostPort));
+    const portKey = address + '/' + host + '/' + protocol;
+    if (usedPorts.has(portKey)) throw new BadRequestException('监听地址和端口重复');
+    usedPorts.add(portKey);
+    (bindings[key] ??= []).push({ HostIp: address, HostPort: host });
   }
   const destinations = new Set<string>();
   const mounts = input.volumes.map((line) => {

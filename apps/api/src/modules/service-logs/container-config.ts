@@ -88,7 +88,7 @@ export function containerConfig(c: Inspect, defaults: Partial<Config> = {}) {
       .map(([k, v]) => [k, v === '' ? '' : hidden]),
   );
   const entrypoint = argv(cfg.Entrypoint, defaults.Entrypoint),
-    command = argv(cfg.Cmd, defaults.Cmd);
+    command = argv(cfg.Cmd, entrypoint !== undefined ? undefined : defaults.Cmd);
   const health = cfg.Healthcheck;
   const test =
     health?.Test && JSON.stringify(health.Test) !== JSON.stringify(defaults.Healthcheck?.Test)
@@ -337,7 +337,11 @@ export function exportConfigs(items: ContainerConfig[]) {
     }
     if (mounts.length) svc.volumes = mounts;
     const mode = c.networkMode;
-    if (['host', 'none', 'bridge'].includes(mode) || mode.startsWith('container:')) {
+    if (
+      ['host', 'none'].includes(mode) ||
+      mode.startsWith('container:') ||
+      (mode === 'bridge' && Object.keys(c.networks).every((n) => n === 'bridge'))
+    ) {
       svc.network_mode = mode;
       args.push('--network', mode);
     } else if (Object.keys(c.networks).length) {

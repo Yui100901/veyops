@@ -70,6 +70,25 @@ test('reverse output masks freeform secrets, preserves port bindings and shares 
   );
   assert.match(output.run, /\[::1\]:8080:80\/tcp/);
 });
+test('reverse keeps the effective command after an entrypoint override and preserves a second network on bridge', () => {
+  const config = containerConfig(
+    {
+      Id: 'a'.repeat(64),
+      Name: '/web',
+      Image: 'sha256:' + 'b'.repeat(64),
+      Config: { Image: 'demo', Entrypoint: ['sh', '-c'], Cmd: ['server'] },
+      HostConfig: { NetworkMode: 'bridge' },
+      NetworkSettings: { Networks: { bridge: {}, front: { Aliases: ['web-alias'] } } },
+    },
+    { Entrypoint: ['node'], Cmd: ['server'] },
+  );
+  const exported = load(exportConfigs([config]).compose) as {
+    services: { web: { command: string[]; networks: Record<string, unknown> } };
+  };
+  assert.deepEqual(exported.services.web.command, ['server']);
+  assert.equal(Object.keys(exported.services.web.networks).length, 2);
+});
+
 test('container creation validates named mounts, local ports and secrets before creating a task', () => {
   process.env.ENCRYPTION_KEY = randomBytes(32).toString('hex');
   const input = {
@@ -82,7 +101,17 @@ test('container creation validates named mounts, local ports and secrets before 
   const spec = createSpec(input, 'host', 'id');
   assert.ok(!JSON.stringify(spec).includes('never-persist-this'));
   assert.equal(spec.bindings['80/tcp']![0]!.HostIp, '127.0.0.1');
+  const exposed = createSpec(
+    { ...input, ports: ['192.0.2.1:8080:80/tcp', '[::1]:8080:80/tcp'] },
+    'host',
+    'id',
+  );
+  assert.deepEqual(
+    exposed.bindings['80/tcp']!.map((p) => p.HostIp),
+    ['192.0.2.1', '::1'],
+  );
   for (const options of [
+    { ports: ['192.300.0.1:8080:80'] },
     { ports: ['0:123'] },
     { ports: ['8080:80', '8080:8000/tcp'] },
     { volumes: ['/host:/data'] },

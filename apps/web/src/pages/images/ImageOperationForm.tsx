@@ -184,7 +184,7 @@ export function ImageOperationForm({
               <summary>端口、卷与环境变量</summary>
               {(
                 [
-                  ['ports', '端口（监听在 127.0.0.1）', '8080:80/tcp'],
+                  ['ports', '端口（默认监听 127.0.0.1）', '8080:80/tcp 或 0.0.0.0:8080:80/tcp'],
                   ['volumes', '现有命名卷', 'app-data:/data:rw'],
                   ['env', '环境变量', 'NODE_ENV=production'],
                 ] as const

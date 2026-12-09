@@ -404,7 +404,11 @@ function RuntimeRows({
                     <>
                       {item.type === 'DOCKER' &&
                         (item.composeProject ? (
-                          <small>Compose 项目 · {item.composeProject}</small>
+                          <small>
+                            Compose 项目 · {item.composeProject}
+                            {' · '}
+                            <a href="#/projects">项目发布</a>
+                          </small>
                         ) : (
                           <details>
                             <summary>更多操作</summary>
