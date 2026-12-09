@@ -1,0 +1,38 @@
+name: Docker Engine smoke
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/docker-engine-smoke.yml'
+      - 'apps/api/src/infrastructure/docker/**'
+      - 'apps/api/src/infrastructure/ssh/**'
+      - 'apps/api/src/tests/docker-engine*.test.ts'
+      - 'apps/api/src/modules/images/**'
+      - 'apps/api/src/modules/service-logs/**'
+      - 'apps/api/src/modules/artifacts/**'
+      - 'apps/api/src/modules/builds/**'
+      - 'apps/api/src/modules/deployments/**'
+      - 'apps/api/src/modules/pipelines/**'
+      - 'apps/api/src/modules/execution-graphs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build -w @veyops/api
+      - name: Exercise SSH transport and a live daemon
+        env:
+          TEST_DOCKER_SOCKET: /var/run/docker.sock
+          TEST_DOCKER_IMAGE: busybox:1.36.1
+        run: node --test apps/api/dist/tests/docker-engine*.test.js
