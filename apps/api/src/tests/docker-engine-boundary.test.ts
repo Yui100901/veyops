@@ -25,11 +25,11 @@ function inspectLiterals(file: string, text: string) {
           '归档缺少 manifest.json，请使用 docker image save 导出镜像',
         ].includes(value);
       // APT package names describe software installation. No Docker command is executed.
-      const shell = value.replace(/docker-compose(?:-v2|-plugin)?(?=[\s;]|$)/g, (match) =>
-        file.endsWith('/plan-templates.ts') || file.endsWith('/configuration-comparison.ts')
-          ? 'apt-package'
-          : match,
-      );
+      const shell = value
+        .replace(/\bdocker-compose-(?:v2|plugin)\b/g, 'apt-package')
+        .replace(/docker-compose; do/g, (match) =>
+          file.endsWith('/plan-templates.ts') ? 'apt-package; do' : match,
+        );
       if (!hint && command.test(shell))
         errors.push(
           tree.getLineAndCharacterOfPosition(n.getStart()).line + 1 + ': ' + value.slice(0, 80),
@@ -42,6 +42,7 @@ function inspectLiterals(file: string, text: string) {
           /(?:run|spawn|exec|execute|execFile|remote)(?:Sync)?$/.test(p.expression.getText(tree));
         const args =
           ts.isArrayLiteralExpression(p) &&
+          !(ts.isPropertyAssignment(p.parent) && p.parent.name.getText(tree) === 'enum') &&
           p.elements[0] === n &&
           p.elements[1] &&
           ts.isStringLiteralLike(p.elements[1]) &&
