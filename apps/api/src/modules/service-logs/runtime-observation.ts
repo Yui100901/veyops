@@ -1,7 +1,9 @@
+import { selectedContainers } from './engine-runtime';
+import { containerPath, type ContainerInspect } from '../../infrastructure/docker/containers';
 import type { SshService, SshTarget } from '../../infrastructure/ssh/ssh.service';
 import { shellQuote as q } from '../pipelines/pipeline.validation';
 import type { ServiceLogType } from './service-log-config';
-import { dockerInstanceSelection, systemdUnit, type MonitorSelector } from './monitor-selector';
+import { systemdUnit, type MonitorSelector } from './monitor-selector';
 
 export type MonitorStatus =
   | 'PENDING'
@@ -178,27 +180,24 @@ export async function sampleLocation(
     const output = await command('systemctl show --property=' + props + ' -- ' + q(unit));
     return systemdObservation(unit, output.text, output.code);
   }
-  const select = dockerInstanceSelection(selector, runtimeName);
-  const listed = await command(select.script);
-  if (listed.code !== 0) return result('UNKNOWN', '服务器可达，无法读取 Docker 清单');
-  let instances: { id: string; name: string }[];
-  try {
-    instances = select.parse(listed.text);
-  } catch {
-    return result('UNKNOWN', 'Docker 返回的容器清单无效或超出上限');
-  }
-  if (!instances.length) return result('MISSING', words.MISSING);
-  const format =
-    '{{.Id}}\t{{.State.Status}}\t{{with index .State "Health"}}{{.Status}}{{end}}\t{{.RestartCount}}\t{{.State.StartedAt}}\t{{.State.ExitCode}}';
-  const output = await command(
-    'docker container inspect --format ' +
-      q(format) +
-      ' -- ' +
-      instances.map((i) => q(i.id)).join(' '),
-  );
-  return output.code === 0
-    ? dockerObservation(instances, output.text)
-    : result('UNKNOWN', '无法读取容器状态，可能已重新创建');
+  return ssh.withDocker(target, { timeout: 12, signal }, async (engine) => {
+    const instances = await selectedContainers(engine, selector, runtimeName);
+    if (!instances.length) return result('MISSING', words.MISSING);
+    const states = await Promise.all(
+      instances.map(async (item) => {
+        const c = await engine.json<ContainerInspect>(containerPath(item.id) + '/json');
+        return [
+          c.Id,
+          c.State.Status,
+          c.State.Health?.Status ?? '',
+          c.RestartCount,
+          c.State.StartedAt,
+          c.State.ExitCode,
+        ].join('\t');
+      }),
+    );
+    return dockerObservation(instances, states.join('\n'));
+  });
 }
 
 export function observationChanges(previous: MonitorObservation, current: MonitorObservation) {

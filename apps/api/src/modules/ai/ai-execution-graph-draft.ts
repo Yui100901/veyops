@@ -70,7 +70,7 @@ DRAFT 模式返回 JSON 对象 {name, builds?, steps?, artifacts?, artifactDefin
 directory 相对仓库根，缺省为“.”。dockerfile 相对该构建目录，必须是证据中的文件。无 Dockerfile 时，必须给出安装或构建命令。
 check 为 {directory?, command}，在构建完成后、发布前运行。有确切测试或检查证据才填写。命令只用于项目构建、测试或应用发布，不安装系统组件，不访问机密，不写入工作区和应用范围以外的文件。
 artifacts 是 {slug, buildIndex?} 列表，用于登记本流实际生成的产物。slug 优先使用已有定义。缺少定义时，可在 artifactDefinitions 中建议 {name,slug,kind,relativePath?,description?}。kind 为 DIRECTORY、FILE 或 DOCKER_IMAGE。目录和文件的相对路径应以执行工作区为基准，包含源码目录前缀，且能由本流明确产出或在仓库中核对。使用 Dockerfile 内置构建镜像时填写对应 buildIndex（从 1 开始）。命令自行构建镜像需使用产物标识和 $VEYOPS_IMAGE_TAG 作为标签，再省略 buildIndex。检查和发布命令引用产物时使用对应变量，例如 frontend-dist 对应 "$VEYOPS_ARTIFACT_FRONTEND_DIST"。仅建议本流会登记或使用的定义。
-有明确发布说明且 projectService 或 suggestService 存在时才建议 release {directory?, command, healthCommand?}。directory 相对仓库根，发布和健康检查命令均在该目录运行。若文档要求 Docker Compose，由 command 提供依据仓库内容的完整命令。没有明确的发布命令就只返回构建、检查和登记项。
+有明确发布说明且 projectService 或 suggestService 存在时才建议 release {directory?, command, healthCommand?}。directory 相对仓库根，发布和健康检查命令均在该目录运行。若发布依赖 Docker Compose，只提示使用项目发布配置，并省略此命令发布节点。没有明确的发布命令就只返回构建、检查和登记项。
 仅当 suggestService 为真，返回服务建议 service {name,slug,serviceType,ports?}，serviceType 为 WEB、API、WORKER、SCHEDULED_JOB、STATIC_SITE、DOCKER_SERVICE 或 CUSTOM。ports 是 {port,protocol,file} 列表，仅列证据文件中可核对的 HTTP(S) 监听端口，protocol 为 http 或 https，file 是读取的仓库文件。容器明确配置主机映射时用主机端口。没有明确证据就留空。
 按文件证据选择命令、包管理器和路径。构建节点使用单台服务器。禁止虚构凭据、环境变量值、发布位置或服务器。未知配置写入 notes。`;
 

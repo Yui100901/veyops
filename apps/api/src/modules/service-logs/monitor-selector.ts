@@ -1,5 +1,4 @@
 import { BadRequestException } from '@nestjs/common';
-import { shellQuote as q } from '../pipelines/pipeline.validation';
 import type { ServiceLogType } from './service-log-config';
 
 export type MonitorSelector =
@@ -45,58 +44,4 @@ export function parseMonitorSelector(
 export function systemdUnit(selector: MonitorSelector, runtimeName: string | null) {
   const valid = parseMonitorSelector(selector, 'SYSTEMD', runtimeName);
   return valid.kind === 'SYSTEMD_UNIT' ? valid.unit : runtimeName + '.service';
-}
-
-export function dockerInstanceSelection(selector: MonitorSelector, runtimeName: string | null) {
-  const valid = parseMonitorSelector(selector, 'DOCKER', runtimeName);
-  const compose = valid.kind === 'COMPOSE_SERVICE';
-  const format = compose
-    ? '{{.ID}}\t{{.Names}}\t{{json (.Label "com.docker.compose.project")}}\t{{json (.Label "com.docker.compose.service")}}'
-    : '{{.ID}}\t{{.Names}}\t{{json (.Label "io.veyops.service")}}';
-  const command = (filters: string[]) =>
-    'docker ps -a --no-trunc --format ' +
-    q(format) +
-    filters.map((f) => ' --filter ' + q(f)).join('');
-  const name = valid.kind === 'CONTAINER_NAME' ? valid.name : runtimeName;
-  const nameFilter = 'name=^/' + name?.replace(/\./g, '\\.') + '$';
-  const script = compose
-    ? command([
-        'label=com.docker.compose.project=' + valid.project,
-        'label=com.docker.compose.service=' + valid.service,
-      ])
-    : valid.kind === 'RUNTIME_NAME'
-      ? command(['label=io.veyops.service=' + name]) + '\n' + command([nameFilter])
-      : command([nameFilter]);
-  return {
-    script,
-    parse(output: string) {
-      const found = new Map<string, { id: string; name: string }>();
-      for (const line of output.split(/\r?\n/).filter(Boolean)) {
-        const fields = line.split('\t');
-        const [id, instance] = fields;
-        if (
-          fields.length !== (compose ? 4 : 3) ||
-          !/^[a-f0-9]{64}$/.test(id ?? '') ||
-          !instance ||
-          !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$/.test(instance)
-        )
-          throw new Error('Docker 容器清单格式无效');
-        const [label, service] = fields.slice(2).map((field) => {
-          const value: unknown = JSON.parse(field);
-          if (typeof value !== 'string') throw new Error('Docker 容器标签格式无效');
-          return value;
-        });
-        if (
-          compose
-            ? label === valid.project && service === valid.service
-            : valid.kind === 'CONTAINER_NAME'
-              ? instance === name
-              : label === name || (!label && instance === name)
-        )
-          found.set(id!, { id: id!, name: instance });
-      }
-      if (found.size > 16) throw new Error('单个部署位置最多匹配 16 个容器');
-      return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
-    },
-  };
 }

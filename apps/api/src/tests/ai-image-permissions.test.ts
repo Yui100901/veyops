@@ -45,21 +45,26 @@ test('image assistant conversations enforce read, approval, scope and deletion r
     })
     .overrideProvider(SshService)
     .useValue({
-      execute: async (server: SshTarget, command: string) => {
-        assert.match(command, /^docker image ls /);
-        reads.push(server.id);
-        return {
-          exitCode: 0,
-          stdout: JSON.stringify({
-            ID: imageId,
-            Repository: 'fixture/app',
-            Tag: 'v1',
-            Digest: '<none>',
-            Size: '1KB',
-            CreatedAt: '2026-01-10',
-          }),
-        };
-      },
+      withDocker: async (
+        server: SshTarget,
+        _opts: unknown,
+        run: (engine: unknown) => Promise<unknown>,
+      ) =>
+        run({
+          json: async (path: string) => {
+            assert.equal(path, '/images/json?all=1');
+            reads.push(server.id);
+            return [
+              {
+                Id: imageId,
+                RepoTags: ['fixture/app:v1'],
+                RepoDigests: [],
+                Size: 1000,
+                Created: 1768003200,
+              },
+            ];
+          },
+        }),
     })
     .compile();
   const app = module.createNestApplication<NestExpressApplication>({ logger: false });

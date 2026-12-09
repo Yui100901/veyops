@@ -2701,6 +2701,19 @@ export const migrationProvider: MigrationProvider = {
       '081_incident_snapshots': incidentSnapshotMigration,
       '077_mount_capacity': mountCapacityMigration,
       '084_incident_collaboration': incidentCollaboration,
+      '085_server_docker_socket': {
+        async up(db) {
+          await db.schema
+            .alterTable('servers')
+            .addColumn('docker_socket_path', 'text', (c) =>
+              c.notNull().defaultTo('/var/run/docker.sock'),
+            )
+            .execute();
+        },
+        async down(db) {
+          await db.schema.alterTable('servers').dropColumn('docker_socket_path').execute();
+        },
+      } satisfies Migration,
       '078_service_postgres_protection': serviceProtectionMigration,
       '080_credential_usage_checks': credentialUsageMigration,
     };

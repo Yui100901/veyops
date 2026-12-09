@@ -74,42 +74,6 @@ def identify(pid):
         return unit[-1][:180] if unit else None
     except OSError:return None
 
-def docker():
-    # Bound stdout at the pipe; a large Docker installation cannot grow the report indefinitely.
-    sock='/run/user/%d/docker.sock'%os.getuid()
-    if not os.path.exists(sock):sock='/var/run/docker.sock'
-    # Pin the daemon to a local Unix socket even if the login account has a remote Docker context.
-    def read_docker(args, limit):
-        cmd=['timeout','-k','1','2','docker','--host','unix://'+sock]+args
-        with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL) as proc:
-            data=proc.stdout.read(limit+1)
-            if len(data)>limit:
-                issues.add('DOCKER_LIMIT')
-                proc.stdout.close()
-                data=data[:limit].rsplit(b'\n',1)[0]
-            if proc.wait()!=0:issues.add('DOCKER_PARTIAL')
-        return data.decode().splitlines()
-    try:
-        ids=[cid for cid in read_docker(['ps','--no-trunc','--format','{{.ID}}'],65*65) if re.fullmatch('[a-f0-9]{64}',cid)]
-        if not ids:return []
-        if len(ids)>64:issues.add('DOCKER_LIMIT')
-        fmt='{{.Id}} {{.Name}} {{json .NetworkSettings.Ports}} {{json .Config.ExposedPorts}}'
-        lines=read_docker(['inspect','--format',fmt]+ids[:64],65536)
-        rows=[]
-        for line in lines:
-            cid,name,tail=line.split(' ',2)
-            if not re.fullmatch('[a-f0-9]{64}',cid):continue
-            published,end=json.JSONDecoder().raw_decode(tail)
-            exposed=json.loads(tail[end:])
-            for spec in sorted(set(exposed or {})|set(published or {})):
-                if not re.fullmatch(r'[0-9]{1,5}/(tcp|udp|sctp)',spec):continue
-                mappings=(published or {}).get(spec) or [None]
-                for item in mappings:
-                    if len(rows)>=256:issues.add('DOCKER_LIMIT');return rows
-                    rows.append({'id':cid,'name':name.lstrip('/')[:100],'spec':spec,'address':item['HostIp'] if item else None,'port':int(item['HostPort']) if item else None})
-        return rows
-    except (OSError,ValueError,KeyError):issues.add('DOCKER_PARTIAL');return []
-
 page_size=os.sysconf('SC_PAGE_SIZE')
 first=time.monotonic();before=processes();time.sleep(0.45);second=time.monotonic();after=processes()
 cpu,rss=rank(before,after,second-first,os.sysconf('SC_CLK_TCK'))
@@ -135,6 +99,6 @@ for r in ports:
 for r in cpu+rss:
     runtime=identify(r['pid'])
     r['runtime']=runtime if same_process(r['pid'],r['startTicks']) else None
-print(json.dumps({'intervalMs':round((second-first)*1000),'cpu':cpu,'rss':rss,'ports':ports,'docker':docker(),'notes':sorted(issues)}))
+print(json.dumps({'intervalMs':round((second-first)*1000),'cpu':cpu,'rss':rss,'ports':ports,'docker':[],'notes':sorted(issues)}))
 `;
 export const incidentCommand = 'exec python3 -I -S -c ' + shellQuote(incidentSampler);

@@ -1,3 +1,6 @@
+import { engineInventory } from '../modules/service-logs/engine-runtime';
+import { Readable } from 'node:stream';
+import { EngineError } from '../infrastructure/docker/engine';
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -15,16 +18,6 @@ import {
 
 const containerId = 'a'.repeat(64);
 const unit = 'billing.api.service';
-const dockerRow = [
-  containerId,
-  'billing-1',
-  'billing:v1',
-  'running',
-  'Up 2 days (unhealthy)',
-  '"billing.api"',
-  '"billing"',
-  '"api"',
-].join('\t');
 const units = [
   unit + ' loaded active running Billing',
   'retry.service loaded activating auto-restart Retrying',
@@ -36,8 +29,23 @@ const units = [
   'alias.service alias -',
 ].join('\n');
 
-test('inventory preserves container identity and distinguishes active services from unloaded unit files', () => {
-  const [docker] = parseRuntimeInventory('DOCKER', dockerRow);
+test('inventory preserves container identity and distinguishes active services from unloaded unit files', async () => {
+  const [docker] = await engineInventory({
+    json: async () => [
+      {
+        Id: containerId,
+        Names: ['/billing-1'],
+        Image: 'billing:v1',
+        State: 'running',
+        Status: 'Up (unhealthy)',
+        Labels: {
+          'io.veyops.service': 'billing.api',
+          'com.docker.compose.project': 'billing',
+          'com.docker.compose.service': 'api',
+        },
+      },
+    ],
+  } as never);
   assert.equal(docker!.status, 'FAILED');
   assert.equal(docker!.active, true);
   assert.ok(matchesRuntimeSelector(docker!, { kind: 'RUNTIME_NAME' }, 'billing.api'));
@@ -50,7 +58,7 @@ test('inventory preserves container identity and distinguishes active services f
     ),
   );
   assert.deepEqual(
-    parseRuntimeInventory('SYSTEMD', units).map((i) => [i.name, i.status, i.active]),
+    parseRuntimeInventory(units).map((i) => [i.name, i.status, i.active]),
     [
       ['backup.service', 'STOPPED', false],
       [unit, 'RUNNING', true],
@@ -59,7 +67,7 @@ test('inventory preserves container identity and distinguishes active services f
   );
   assert.throws(() => serviceActionCommand('SYSTEMD', 'backup@.service', 'START'));
   assert.throws(() => serviceActionCommand('SYSTEMD', '--invalid.service', 'START'));
-  assert.throws(() => serviceLogsCommand('DOCKER', 'billing-1', 20));
+  assert.throws(() => serviceLogsCommand('SYSTEMD', 'billing-1', 20));
 });
 
 test('runtime HTTP endpoints link instances, bound and redact logs, and restrict and audit host actions', async () => {
@@ -84,24 +92,62 @@ test('runtime HTTP endpoints link instances, bound and redact logs, and restrict
   const commands: string[] = [];
   let restartGate: Promise<void> | undefined;
   let dispatched: (() => void) | undefined;
+  const labels = {
+    'com.docker.compose.project': 'billing',
+    'com.docker.compose.service': 'api',
+    'io.veyops.service': 'billing.api',
+  };
   const fakeSsh = {
+    async withDocker(
+      target: SshTarget,
+      _opts: unknown,
+      run: (engine: unknown) => Promise<unknown>,
+    ) {
+      assert.equal(target.id, host);
+      return run({
+        json: async (path: string) => {
+          commands.push(path);
+          if (path === '/containers/json?all=1') {
+            if (!dockerAvailable) throw Error('offline');
+            return [
+              {
+                Id: containerId,
+                Names: ['/billing-1'],
+                State: 'running',
+                Status: 'Up 2 days (unhealthy)',
+                Image: 'billing:v1',
+                Labels: labels,
+              },
+            ];
+          }
+          if (path !== '/containers/' + containerId + '/json') throw new EngineError(404);
+          return { Id: containerId, Name: '/billing-1', Config: { Tty: true, Labels: labels } };
+        },
+        stream: async (path: string, method: string) => {
+          commands.push(path);
+          if (path.includes('/logs?')) {
+            assert.ok(path.includes('tail=50'));
+            return Readable.from([
+              Buffer.from('2026-12-01T00:00:00Z Cookie: session=test-cookie\nbare-sensitive\n'),
+            ]);
+          }
+          assert.equal(path, '/containers/' + containerId + '/restart');
+          assert.equal(method, 'POST');
+          if (restartGate) {
+            dispatched?.();
+            await restartGate;
+            throw Error('transport closed');
+          }
+          return Readable.from([]);
+        },
+      });
+    },
     async execute(target: SshTarget, script: string, options: SshOptions) {
       assert.equal(target.id, host);
       const command = script.replaceAll("'\"'\"'", "'");
       commands.push(command);
-      if (command.includes('docker container inspect')) {
-        if (command.includes(containerId))
-          return {
-            exitCode: 0,
-            stdout: [containerId, '/billing-1', '"billing.api"', '"billing"', '"api"'].join('\t'),
-          };
-        options.onData?.('Error: No such container', 'stderr');
-        return { exitCode: 1, stdout: '' };
-      }
       if (command.includes('systemctl show --property=Id,') && !command.includes('journalctl'))
         return { exitCode: 0, stdout: 'Id=' + unit + '\nLoadState=loaded\nActiveState=inactive' };
-      if (command.includes('docker ps'))
-        return { exitCode: dockerAvailable ? 0 : 1, stdout: dockerRow };
       if (command.includes('systemctl list-units')) return { exitCode: 0, stdout: units };
       if (command.includes('journalctl')) {
         if (denyJournal)
@@ -110,21 +156,6 @@ test('runtime HTTP endpoints link instances, bound and redact logs, and restrict
             'stderr',
           );
         return { exitCode: 0, stdout: '' };
-      }
-      if (command.includes('docker logs')) {
-        assert.match(command, /--tail 50/);
-        return {
-          exitCode: 0,
-          stdout: '2026-12-01T00:00:00Z Cookie: session=test-cookie\nbare-sensitive\n',
-        };
-      }
-      if (command.includes('docker container restart')) {
-        if (restartGate) {
-          dispatched?.();
-          await restartGate;
-          throw new Error('transport closed');
-        }
-        return { exitCode: 0, stdout: containerId };
       }
       if (command.includes('systemctl --no-ask-password stop'))
         return { exitCode: 1, stdout: 'sensitive error' };
@@ -243,7 +274,7 @@ test('runtime HTTP endpoints link instances, bound and redact logs, and restrict
     assert.equal(configured[0].monitorEnabled, true);
     assert.ok(configured[0].locationId);
 
-    const inventoryReads = commands.filter((c) => c.includes('docker ps')).length;
+    const inventoryReads = commands.filter((c) => c.includes('/containers/json?')).length;
     const docker = { id: containerId, type: 'DOCKER' },
       systemd = { id: unit, type: 'SYSTEMD' };
     const calls = commands.length;
@@ -303,8 +334,8 @@ test('runtime HTTP endpoints link instances, bound and redact logs, and restrict
     assert.deepEqual(unchanged.body.data.lines, []);
     assert.equal(unchanged.body.data.unchanged, true);
     assert.equal(unchanged.body.data.observedAt, logs.body.data.observedAt);
-    assert.equal(commands.filter((c) => c.includes('docker ps')).length, inventoryReads);
-    assert.equal(commands.filter((c) => c.includes('docker logs')).length, 1);
+    assert.equal(commands.filter((c) => c.includes('/containers/json?')).length, inventoryReads);
+    assert.equal(commands.filter((c) => c.includes('/logs?')).length, 1);
     await operator
       .post(base + '/actions')
       .send({ ...docker, id: 'f'.repeat(64), action: 'RESTART', requestId: randomUUID() })
@@ -329,7 +360,7 @@ test('runtime HTTP endpoints link instances, bound and redact logs, and restrict
       .post(base + '/actions')
       .send({ ...docker, action: 'STOP', requestId })
       .expect(409);
-    assert.equal(commands.filter((c) => c.includes('docker container restart')).length, 1);
+    assert.equal(commands.filter((c) => c.endsWith('/restart')).length, 1);
     const failed = await operator
       .post(base + '/actions')
       .send({ ...systemd, action: 'STOP', requestId: randomUUID() })
@@ -393,7 +424,7 @@ test('runtime HTTP endpoints link instances, bound and redact logs, and restrict
       'UNCERTAIN',
     );
     await operator.post(base + '/actions/' + lostKey + '/check').expect(201);
-    assert.equal(commands.filter((c) => c.includes('docker container restart')).length, 2);
+    assert.equal(commands.filter((c) => c.endsWith('/restart')).length, 2);
     denyJournal = true;
     await viewer
       .get(base + '/logs')

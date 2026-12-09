@@ -725,6 +725,7 @@ function ServerEditor({
       host: host.trim(),
       port: Number(port),
       username,
+      dockerSocketPath: trimmedFormValue(form, 'dockerSocketPath'),
       credentialId,
       tags: tags(trimmedFormValue(form, 'tags')),
       description: trimmedFormValue(form, 'description'),
@@ -821,6 +822,14 @@ function ServerEditor({
             </div>
           )}
           <div className="form-grid">
+            <Field label="Docker Socket 路径">
+              <input
+                name="dockerSocketPath"
+                required
+                defaultValue={editing?.dockerSocketPath ?? '/var/run/docker.sock'}
+                placeholder="/run/user/1000/docker.sock"
+              />
+            </Field>
             <Field label="登录用户名" required>
               <input name="username" defaultValue={editing?.username ?? 'deploy'} required />
             </Field>

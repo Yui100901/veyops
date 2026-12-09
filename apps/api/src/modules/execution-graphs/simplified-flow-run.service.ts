@@ -1699,6 +1699,7 @@ export class SimplifiedFlowRunService {
       current.username !== target.username ||
       current.name !== target.name ||
       current.credentialId !== target.credentialId ||
+      (current.dockerSocketPath ?? '/var/run/docker.sock') !== (target.dockerSocketPath ?? '/var/run/docker.sock') ||
       current.hostKeyFingerprint !== target.hostKeyFingerprint ||
       (target.credentialNonce !== undefined && current.credentialNonce !== target.credentialNonce)
     )

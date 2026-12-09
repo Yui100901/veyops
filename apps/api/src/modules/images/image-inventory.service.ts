@@ -24,35 +24,30 @@ interface ArtifactLink {
 }
 
 const digestPattern = /^sha256:[a-f0-9]{64}$/;
-const listCommand = "docker image ls --all --no-trunc --digests --format '{{json .}}'";
-
-export function parseImageList(output: string): InventoryImage[] {
-  const images = new Map<string, InventoryImage>();
-  for (const line of output.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const { ID, Repository, Tag, Digest, Size, CreatedAt } = JSON.parse(line);
-    if (
-      ![ID, Repository, Tag, Digest, Size, CreatedAt].every((v) => typeof v === 'string') ||
-      !digestPattern.test(ID) ||
-      (Digest !== '<none>' && !digestPattern.test(Digest))
-    )
-      throw new Error('镜像清单格式无效');
-    const image: InventoryImage = images.get(ID) ?? {
-      imageId: ID,
-      tags: [],
-      digests: [],
-      size: Size,
-      createdAt: CreatedAt,
+export interface EngineImage {
+  Id: string;
+  RepoTags: string[] | null;
+  RepoDigests: string[] | null;
+  Size: number;
+  Created: number;
+}
+export function inventoryImages(rows: EngineImage[]): InventoryImage[] {
+  return rows.map((row) => {
+    if (!digestPattern.test(row.Id) || !Number.isSafeInteger(row.Size) || row.Size < 0)
+      throw Error('镜像清单格式无效');
+    const tags = (row.RepoTags ?? []).filter((t) => t !== '<none>:<none>');
+    const digests = (row.RepoDigests ?? []).filter((d) => d !== '<none>@<none>');
+    return {
+      imageId: row.Id,
+      tags,
+      digests,
+      size:
+        Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 2 }).format(
+          row.Size,
+        ) + 'B',
+      createdAt: new Date(row.Created * 1000).toISOString(),
     };
-    if (Repository !== '<none>') {
-      const tag = Repository + ':' + Tag;
-      const digest = Repository + '@' + Digest;
-      if (Tag !== '<none>' && !image.tags.includes(tag)) image.tags.push(tag);
-      if (Digest !== '<none>' && !image.digests.includes(digest)) image.digests.push(digest);
-    }
-    images.set(ID, image);
-  }
-  return [...images.values()];
+  });
 }
 
 function canonicalTag(value: string) {
@@ -76,12 +71,9 @@ export class ImageInventoryService {
     const observedAt = Date.now();
     let items: InventoryImage[];
     try {
-      const result = await this.ssh.execute(server, listCommand, {
-        timeout: 25,
-        captureStdout: true,
-      });
-      if (result.exitCode !== 0 || result.stdout === undefined) throw new Error();
-      items = parseImageList(result.stdout);
+      items = await this.ssh.withDocker(server, { timeout: 25 }, async (engine) =>
+        inventoryImages(await engine.json<EngineImage[]>('/images/json?all=1')),
+      );
     } catch {
       const previous = await this.database.db
         .selectFrom('server_image_inventories')
@@ -124,6 +116,8 @@ export class ImageInventoryService {
       server.port,
       server.username,
       server.hostKeyFingerprint,
+      server.credentialId,
+      server.dockerSocketPath,
     ]);
     let request = this.pending.get(endpoint);
     if (!request) {
@@ -170,6 +164,8 @@ export class ImageInventoryService {
       server.port,
       server.username,
       server.hostKeyFingerprint,
+      server.credentialId,
+      server.dockerSocketPath,
     ]);
     await this.pending.get(endpoint);
     await this.scan(serverId);

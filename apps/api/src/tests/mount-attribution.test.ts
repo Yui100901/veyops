@@ -1,3 +1,5 @@
+import { get as httpGet } from 'node:http';
+import { readBytes } from '../infrastructure/docker/engine';
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -263,21 +265,38 @@ for (const postgres of [false, true]) {
         store,
         { get: async () => appliance } as unknown as ServersService,
         {
-          execute: async (_target: SshTarget, cmd: string) => {
+          withDocker: async (
+            _target: unknown,
+            _options: unknown,
+            run: (engine: unknown) => Promise<unknown>,
+          ) =>
+            run({
+              json: (path: string) =>
+                new Promise((resolve, reject) => {
+                  const req = httpGet(
+                    tcpPort
+                      ? { host: '127.0.0.1', port: tcpPort, path }
+                      : { socketPath: socket, path },
+                    (res) => {
+                      if (res.statusCode !== 200) {
+                        res.resume();
+                        reject(Error('unavailable'));
+                        return;
+                      }
+                      void readBytes(res)
+                        .then((bytes) => resolve(JSON.parse(bytes.toString())))
+                        .catch(reject);
+                    },
+                  );
+                  req.on('error', reject);
+                }),
+            }),
+          execute: async (_target: SshTarget, cmd: string, options: { stdin: string }) => {
             calls++;
             if (offline) throw new Error('offline');
-            // Redirect the read-only Docker client to this test's private Engine protocol fixture.
-            const script =
-              tcpPort === undefined
-                ? cmd.replaceAll('/var/run/docker.sock', socket)
-                : cmd
-                    .replace('socket.AF_UNIX', 'socket.AF_INET')
-                    .replace(
-                      'connect("/var/run/docker.sock")',
-                      'connect(("127.0.0.1",' + tcpPort + '))',
-                    )
-                    .replace('os.path.exists("/var/run/docker.sock")', 'True');
-            const { stdout } = await run('/bin/sh', ['-c', script], { timeout: 18_000 });
+            const proc = run('/bin/sh', ['-c', cmd], { timeout: 18000 });
+            proc.child.stdin!.end(options.stdin);
+            const { stdout } = await proc;
             if (possibleReflinks)
               return {
                 exitCode: 0,

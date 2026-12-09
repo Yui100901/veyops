@@ -1,4 +1,10 @@
-import { dockerInstanceSelection, systemdUnit, type MonitorSelector } from './monitor-selector';
+import { selectedContainers } from './engine-runtime';
+import {
+  dockerLogs,
+  containerPath,
+  type ContainerInspect,
+} from '../../infrastructure/docker/containers';
+import { systemdUnit, type MonitorSelector } from './monitor-selector';
 import { createHash } from 'node:crypto';
 import type { Selectable } from 'kysely';
 import type { ServiceLogSchema } from '../../core/database/service-log-schema';
@@ -95,9 +101,10 @@ export class HostLogReader {
       if (result.trim() !== 'loaded') throw new LogSourceUnavailable('未找到约定的 systemd 单元');
       return [{ id: unit, name: unit }];
     }
-    const selection = dockerInstanceSelection(this.selector, this.runtimeName);
-    const matches = selection.parse(
-      await this.command(selection.script, '无法读取 Docker 容器清单'),
+    const matches = await this.ssh.withDocker(
+      this.target,
+      { timeout: 15, signal: this.signal },
+      (e) => selectedContainers(e, this.selector, this.runtimeName),
     );
     if (!matches.length) throw new LogSourceUnavailable('未找到匹配的 Docker 容器');
     return matches;
@@ -116,23 +123,9 @@ export class HostLogReader {
         : undefined;
     const readJournal = prior && 'journal' in prior && prior.at >= startMs ? prior : undefined;
     const limit = batchSize + 1;
-    let command: string, fallback: string | undefined;
-    if (isDocker) {
-      const stamp = readDocker?.stamp ?? new Date(startMs).toISOString();
-      const skip = readDocker?.count ?? 0;
-      command =
-        'docker logs --timestamps --since ' +
-        q(stamp) +
-        ' -- ' +
-        q(instance.id) +
-        ' 2>&1 | awk -v stamp=' +
-        q(stamp) +
-        ' -v skip=' +
-        skip +
-        " '$1==stamp && skipped++ < skip {next} {print; if(++shown>=" +
-        limit +
-        ") exit}'";
-    } else {
+    let command = '',
+      fallback: string | undefined;
+    if (!isDocker) {
       const args =
         'journalctl --system --no-pager --output=json --output-fields=MESSAGE --unit=' +
         q(instance.id);
@@ -155,7 +148,21 @@ export class HostLogReader {
       );
     let result: string, notice: string | undefined;
     try {
-      result = await limited(command);
+      result = isDocker
+        ? await this.ssh.withDocker(
+            this.target,
+            { timeout: 15, signal: this.signal },
+            async (engine) => {
+              const obj = await engine.json<ContainerInspect>(containerPath(instance.id) + '/json');
+              const rows = await dockerLogs(engine, instance.id, obj.Config.Tty, {
+                since: readDocker?.stamp ?? new Date(startMs).toISOString(),
+                skip: readDocker?.count,
+                limit,
+              });
+              return rows.join('\n');
+            },
+          )
+        : await limited(command);
     } catch (error) {
       if (!fallback || !(error instanceof JournalCursorExpired)) throw error;
       result = await limited(fallback);

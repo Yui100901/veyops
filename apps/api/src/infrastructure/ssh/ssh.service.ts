@@ -1,4 +1,7 @@
 import { Injectable } from '@nestjs/common';
+import { Agent } from 'node:http';
+import type { Socket } from 'node:net';
+import { DockerEngine } from '../docker/engine';
 import { Client, ClientChannel, ConnectConfig } from 'ssh2';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
@@ -17,6 +20,7 @@ export interface SshTarget {
   username: string;
   credentialId: string | null;
   hostKeyFingerprint: string | null;
+  dockerSocketPath?: string;
   credentialNonce?: string;
 }
 export interface SshOptions {
@@ -74,6 +78,69 @@ export function fingerprintMatches(rawKey: Buffer, expected: string): boolean {
 @Injectable()
 export class SshService {
   constructor(private readonly credentials: CredentialsService) {}
+
+  async withDocker<T>(
+    target: SshTarget,
+    options: SshOptions,
+    run: (engine: DockerEngine) => Promise<T>,
+  ): Promise<T> {
+    if (!target.credentialId || !target.hostKeyFingerprint)
+      throw new SshExecutionError('Docker 连接需要 SSH 凭据和已确认的主机指纹');
+    const deadline = AbortSignal.timeout(options.timeout * 1000);
+    const signal = options.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
+    signal.throwIfAborted();
+    const secret = await this.credentials.decrypt(target.credentialId, target.credentialNonce);
+    signal.throwIfAborted();
+    const socketPath = target.dockerSocketPath ?? '/var/run/docker.sock';
+    const client = new Client();
+    const agent = new Agent({ keepAlive: false, maxSockets: 4 });
+    agent.createConnection = (_options, callback) => {
+      client.openssh_forwardOutStreamLocal(socketPath, (error, channel) => {
+        if (error)
+          callback!(
+            new Error('无法转发 Docker Socket，请检查路径、权限和 SSH 转发设置'),
+            channel as unknown as Socket,
+          );
+        else callback!(null, channel as unknown as Socket);
+      });
+      return undefined;
+    };
+    let mismatch = false;
+    let abort: (() => void) | undefined;
+    return new Promise<T>((resolve, reject) => {
+      signal.throwIfAborted();
+      abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+      client.on('error', () =>
+        reject(
+          mismatch ? new SshHostKeyMismatchError() : new SshExecutionError('Docker SSH 连接失败'),
+        ),
+      );
+      client.once('close', () => reject(new SshExecutionError('Docker SSH 连接中断')));
+      client.once('ready', () => {
+        const engine = new DockerEngine({ agent }, signal);
+        void engine
+          .negotiate()
+          .then(() => run(engine))
+          .then(resolve, reject);
+      });
+      client.connect({
+        host: target.host,
+        port: target.port,
+        username: target.username,
+        readyTimeout: Math.min(15000, options.timeout * 1000),
+        hostVerifier: (key: Buffer) =>
+          !(mismatch = !fingerprintMatches(key, target.hostKeyFingerprint!)),
+        ...(secret.privateKey
+          ? { privateKey: secret.privateKey, passphrase: secret.passphrase }
+          : { password: secret.password }),
+      });
+    }).finally(async () => {
+      if (abort) signal.removeEventListener('abort', abort);
+      agent.destroy();
+      client.end();
+    });
+  }
 
   async inspectHostKey(endpoint: Pick<SshTarget, 'host' | 'port'>): Promise<SshHostKey> {
     return new Promise((resolve, reject) => {

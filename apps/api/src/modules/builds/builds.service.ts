@@ -1,3 +1,4 @@
+import { withLocalEngine } from '../../infrastructure/docker/engine';
 import { ConflictException, Injectable, Optional } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -327,14 +328,12 @@ export class BuildsService {
     if (!owner?.isSocket() || process.getuid?.() !== owner.uid || owner.uid === 0)
       throw new ConflictException('自动执行 Docker Socket 必须是构建用户拥有的非 root Unix Socket');
     if (probe) {
-      const result = await new ProcessRunnerService()
-        .run('docker', ['--host', `unix://${socket}`, 'info', '--format', '{{json .}}'], {
-          timeout: 10,
-          isolatedDocker: true,
-        })
-        .catch(() => undefined);
-      if (result?.exitCode !== 0) throw new ConflictException('自动执行专用 Docker 无法连接');
-      BuildsService.assertAutomaticDockerInfo(result.stdout);
+      const info = await withLocalEngine(socket, AbortSignal.timeout(10000), (engine) =>
+        engine.json('/info'),
+      ).catch(() => {
+        throw new ConflictException('自动执行专用 Docker 无法连接');
+      });
+      BuildsService.assertAutomaticDockerInfo(JSON.stringify(info));
     }
     return socket;
   }

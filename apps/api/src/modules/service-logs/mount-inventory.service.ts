@@ -17,8 +17,7 @@ import { Roles } from '../auth/auth.decorators';
 import type { AuthRequest } from '../auth/auth.guard';
 import { ServersService } from '../servers/servers.service';
 import { RuntimeServices } from './runtime-services.service';
-import { parseMountInventory } from './mount-inventory-data';
-import { mountInventoryCommand } from './mount-inventory-collector';
+import { collectMounts } from './mount-inventory-collector';
 
 const fields = [
   'id',
@@ -113,42 +112,29 @@ export class MountInventories {
     let status = 'FAILED',
       data: string | null = null;
     try {
-      let bytes = 0,
-        stdout = '';
-      const result = await this.ssh.execute(target, mountInventoryCommand, {
-        signal: AbortSignal.timeout(22000),
-        timeout: 19,
-        onData(chunk, stream) {
-          bytes += Buffer.byteLength(chunk);
-          if (bytes > 800 * 1024) throw Error('output limit');
-          if (stream === 'stdout') stdout += chunk;
-        },
-      });
-      if (result.exitCode === 0 && !result.signal) {
-        const sample = parseMountInventory(stdout);
-        const links = await this.runtime.associations(
-          host,
-          sample.containers.map((c) => ({ ...c, type: 'DOCKER' as const })),
-        );
-        const containers = sample.containers.map((c, i) => ({
-          id: c.id,
-          name: c.name,
-          state: c.state,
-          hints: c.mounts === null ? c.hints : null,
-          mounts: c.mounts,
-          services: links[i]
-            .filter((a) => a.serviceId)
-            .map((a) => ({
-              id: a.serviceId,
-              name: a.serviceName,
-              projectId: a.projectId,
-              projectName: a.projectName,
-              candidate: !!a.candidate,
-            })),
-        }));
-        data = JSON.stringify({ ...sample, containers });
-        status = sample.notes.length ? 'PARTIAL' : 'SUCCESS';
-      }
+      const sample = await this.ssh.withDocker(target, { timeout: 19 }, collectMounts);
+      const links = await this.runtime.associations(
+        host,
+        sample.containers.map((c) => ({ ...c, type: 'DOCKER' as const })),
+      );
+      const containers = sample.containers.map((c, i) => ({
+        id: c.id,
+        name: c.name,
+        state: c.state,
+        hints: c.mounts === null ? c.hints : null,
+        mounts: c.mounts,
+        services: links[i]
+          .filter((a) => a.serviceId)
+          .map((a) => ({
+            id: a.serviceId,
+            name: a.serviceName,
+            projectId: a.projectId,
+            projectName: a.projectName,
+            candidate: !!a.candidate,
+          })),
+      }));
+      data = JSON.stringify({ ...sample, containers });
+      status = sample.notes.length ? 'PARTIAL' : 'SUCCESS';
     } catch {
       /* Store a failed attempt without remote stderr, command arguments or mount contents. */
     }

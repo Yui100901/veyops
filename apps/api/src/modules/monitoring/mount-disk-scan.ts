@@ -1,6 +1,6 @@
 // The helper accepts only server-side catalog paths. No file contents or Docker credentials are returned.
 export const mountDiskScan = String.raw`
-import http.client, json, os, re, signal, socket, stat, sys, time
+import json, os, re, signal, stat, sys, time
 
 def mounts():
     result = {}
@@ -11,25 +11,6 @@ def mounts():
             mount = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1),8)), fields[4])
             result[mount] = (fields[0], fields[2], right.split()[0])
     return result
-
-class DockerConnection(http.client.HTTPConnection):
-    def connect(self):
-        self.sock = socket.socket(socket.AF_UNIX)
-        self.sock.settimeout(min(1.5, max(.1, deadline-time.monotonic())))
-        self.sock.connect("/var/run/docker.sock")
-
-def docker_get(path):
-    if time.monotonic() >= deadline: raise TimeoutError()
-    conn = DockerConnection("localhost")
-    try:
-        conn.request("GET",path)
-        resp=conn.getresponse()
-        if resp.status!=200: raise ValueError()
-        data=resp.read(2097153)
-        if len(data)>2097152: raise ValueError()
-        return json.loads(data)
-    finally:
-        conn.close()
 
 def on_mount(path):
     # Include bind mounts on the same device as distinct mount points.
@@ -43,17 +24,17 @@ def parents(path):
         yield path
 
 def layer_sources():
-    if not os.path.exists("/var/run/docker.sock"):
+    if not metadata:
         if q["registeredImages"]:
             notes.add("已登记 Docker 镜像，当前无法读取本机 Docker 引擎")
         return
     try:
-        info=docker_get("/info")
+        info=metadata["info"]
         root=info["DockerRootDir"]
         if not valid_path(root) or os.path.realpath(root)!=root:
             raise ValueError()
         driver=info.get("Driver")
-        records=docker_get("/images/json?all=1")
+        records=metadata["records"]
         if not isinstance(records,list): raise ValueError()
         if not records: return
         # Other storage backends (especially containerd) may store images outside DockerRootDir.
@@ -78,7 +59,7 @@ def layer_sources():
             summary={"id":image,"tags":[t[:256] for t in tags[:12] if isinstance(t,str)],"logical":logical if isinstance(logical,int) and logical>=0 else None}
             candidates[image]=summary
             try:
-                detail=docker_get("/images/"+image+"/json")
+                detail=metadata["details"][image]
                 if detail.get("Id")!=image or detail["GraphDriver"]["Name"]!="overlay2": raise ValueError()
                 data=detail["GraphDriver"]["Data"]
                 paths=([data["UpperDir"]] if data.get("UpperDir") else [])+(data["LowerDir"].split(":") if data.get("LowerDir") else [])
@@ -92,13 +73,13 @@ def layer_sources():
                         local_layers.add(path)
                 if local_layers: images.append(summary)
                 for path in local_layers: layer_owners.setdefault(path,set()).add(image)
-            except (OSError,ValueError,KeyError,TypeError,http.client.HTTPException):
+            except (OSError,ValueError,KeyError,TypeError):
                 complete=False
                 if store_here:
                     images.append(summary)
                 notes.add("部分镜像层的位置或大小无法核实")
         return complete
-    except (OSError,ValueError,KeyError,TypeError,http.client.HTTPException):
+    except (OSError,ValueError,KeyError,TypeError):
         notes.add("Docker 引擎不可读或检查超时")
 
 def valid_path(path):
@@ -149,6 +130,7 @@ def walk(fd, name, path, counter, depth=0):
     except (OSError,ValueError):
         counter["ok"]=False
 
+metadata=json.load(sys.stdin)
 q=json.loads(sys.argv[1]); mount=q["mount"]; deadline=time.monotonic()+10
 notes=set(); table=mounts(); images=[]; layer_owners={}; visited=set(); entries=0
 if (not mount in table or table[mount][:2]!=(q["id"],q["device"]) or

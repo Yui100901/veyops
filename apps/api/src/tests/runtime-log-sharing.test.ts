@@ -1,3 +1,5 @@
+import { Readable } from 'node:stream';
+import { EngineError } from '../infrastructure/docker/engine';
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -33,23 +35,23 @@ test('runtime tail shares slow reads and isolates endpoint, full identity, role,
   let invocation = 'c'.repeat(32),
     replaceDuringRead = false;
   const ssh = {
+    withDocker: async (target: SshTarget, _opts: unknown, run: (e: unknown) => Promise<unknown>) =>
+      run({
+        json: async (path: string) => {
+          if (!path.includes(live)) throw new EngineError(404);
+          return { Id: live, Name: '/same-name', Config: { Tty: true } };
+        },
+        stream: async (path: string) => {
+          assert.ok(path.includes(live));
+          logReads++;
+          started();
+          await gate;
+          return Readable.from([Buffer.from(target.id + ' ' + live[0] + ' secret-a secret-b')]);
+        },
+      }),
     async execute(target: SshTarget, raw: string, opts: SshOptions) {
       const cmd = raw.replaceAll("'\"'\"'", "'");
       if (cmd.includes('docker ps') || cmd.includes('list-units')) inventoryReads++;
-      if (cmd.includes('docker container inspect')) {
-        if (!cmd.includes(live)) {
-          opts.onData?.('No such container', 'stderr');
-          return { exitCode: 1, stdout: '' };
-        }
-        return { exitCode: 0, stdout: [live, '/same-name', '""', '""', '""'].join('\t') };
-      }
-      if (cmd.includes('docker logs')) {
-        assert.ok(cmd.includes(live));
-        logReads++;
-        started();
-        await gate;
-        return { exitCode: 0, stdout: target.id + ' ' + live[0] + ' secret-a secret-b' };
-      }
       if (cmd.includes('systemctl show --property=Id,') && !cmd.includes('journalctl'))
         return {
           exitCode: 0,

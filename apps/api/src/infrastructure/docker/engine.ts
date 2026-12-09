@@ -1,0 +1,85 @@
+import { Agent, request, type IncomingMessage, type RequestOptions } from 'node:http';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+
+export class EngineError extends Error {
+  constructor(readonly status: number) {
+    super('Docker Engine 请求失败（HTTP ' + status + '）');
+  }
+}
+
+export async function readBytes(stream: Readable, limit = 5 * 1024 * 1024) {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  for await (const chunk of stream) {
+    const buf = Buffer.from(chunk);
+    bytes += buf.length;
+    if (bytes > limit) throw Error('Docker Engine 响应超过大小限制');
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks, bytes);
+}
+
+export class DockerEngine {
+  private prefix = '';
+  constructor(
+    private readonly options: Pick<RequestOptions, 'agent' | 'socketPath'>,
+    readonly signal: AbortSignal,
+  ) {}
+
+  async negotiate() {
+    const info = await this.json<{ ApiVersion: string; MinAPIVersion?: string }>('/version');
+    const minor = (v: string) => (/^1\.\d+$/.test(v) ? Number(v.slice(2)) : NaN);
+    const selected = Math.min(47, minor(info.ApiVersion));
+    const minimum = minor(info.MinAPIVersion ?? '1.0');
+    if (
+      !Number.isInteger(selected) ||
+      !Number.isInteger(minimum) ||
+      selected < Math.max(41, minimum)
+    )
+      throw Error('不支持的 Docker Engine API 版本');
+    this.prefix = '/v1.' + selected;
+  }
+
+  async stream(
+    path: string,
+    method = 'GET',
+    body?: Readable,
+    headers?: Record<string, string>,
+  ): Promise<IncomingMessage> {
+    this.signal.throwIfAborted();
+    const res = await new Promise<IncomingMessage>((resolve, reject) => {
+      const req = request(
+        { ...this.options, method, path: this.prefix + path, signal: this.signal, headers },
+        resolve,
+      );
+      req.on('error', reject);
+      if (body) void pipeline(body, req).catch(reject);
+      else req.end();
+    });
+    if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
+      res.destroy();
+      throw new EngineError(res.statusCode ?? 0);
+    }
+    return res;
+  }
+
+  async json<T>(path: string): Promise<T> {
+    return JSON.parse((await readBytes(await this.stream(path))).toString('utf8'));
+  }
+}
+
+export async function withLocalEngine<T>(
+  socketPath: string,
+  signal: AbortSignal,
+  run: (engine: DockerEngine) => Promise<T>,
+) {
+  const agent = new Agent({ keepAlive: true, maxSockets: 4 });
+  try {
+    const engine = new DockerEngine({ socketPath, agent }, signal);
+    await engine.negotiate();
+    return await run(engine);
+  } finally {
+    agent.destroy();
+  }
+}

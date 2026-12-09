@@ -8,7 +8,7 @@ export const configurationFields = {
   memory: '物理内存总量（KiB）',
   swap: '交换空间总量（KiB）',
   cgroup: 'cgroup 文件系统',
-  docker: 'Docker CLI 版本',
+  docker: 'Docker Engine 版本',
   compose: 'Docker Compose 版本',
 };
 
@@ -22,11 +22,11 @@ sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | head -n1 | sed 's/^"//
 getconf _NPROCESSORS_ONLN 2>/dev/null | sed 's/^/processors=/'
 awk '/^MemTotal:/ {print "memory=" $2} /^SwapTotal:/ {print "swap=" $2}' /proc/meminfo
 stat -f -c %T /sys/fs/cgroup 2>/dev/null | sed 's/^/cgroup=/'
-if command -v docker >/dev/null 2>&1; then
-  docker --version 2>/dev/null | head -n1 | sed 's/^/docker=/'
-  docker compose version --short 2>/dev/null | head -n1 | sed 's/^/compose=/'
-else
-  printf 'docker=CLI unavailable\\ncompose=CLI unavailable\\n'
+if command -v dpkg-query >/dev/null 2>&1; then
+  for pkg in docker-compose-plugin docker-compose-v2; do
+    v=$(dpkg-query -W -f='\${db:Status-Abbrev} \${Version}' "$pkg" 2>/dev/null) || continue
+    case "$v" in 'ii '*) printf 'compose=%s\\n' "\${v##* }"; break;; esac
+  done
 fi`;
 
 export type ConfigurationField = keyof typeof configurationFields;
@@ -72,6 +72,17 @@ export async function sampleConfiguration(
       const match = /^([a-z]+)=([^\p{C}]{1,200})$/u.exec(line);
       if (match && Object.hasOwn(configurationFields, match[1]!))
         facts[match[1] as ConfigurationField] = match[2];
+    }
+  }
+  if (complete) {
+    try {
+      const version = await ssh.withDocker(target, { timeout: 5, signal }, (engine) =>
+        engine.json<{ Version: string }>('/version'),
+      );
+      if (typeof version.Version === 'string' && /^[a-zA-Z0-9+_.-]{1,128}$/.test(version.Version))
+        facts.docker = version.Version;
+    } catch {
+      /* The host facts remain available. */
     }
   }
   const count = Object.keys(facts).length;

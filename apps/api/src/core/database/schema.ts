@@ -64,6 +64,7 @@ export interface ServersTable {
   username: string;
   credential_id: Generated<string | null>;
   os_type: Generated<string | null>;
+  docker_socket_path: Generated<string>;
   host_key_fingerprint: Generated<string | null>;
   automatic_execution_credential_nonce: Generated<string | null>;
   status: Generated<string>;
