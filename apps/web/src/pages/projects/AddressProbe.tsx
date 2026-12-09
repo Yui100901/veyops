@@ -13,6 +13,7 @@ import {
   type AddressProbeConfig,
   type AddressProbeSummary,
 } from './address-probe-data';
+import { AddressDiagnostics } from './AddressDiagnostics';
 import './address-probe.css';
 
 const configPath = (id: string) => '/service-addresses/' + encodeURIComponent(id) + '/probe';
@@ -278,7 +279,7 @@ function ProbeSettings({
   );
 }
 
-type ProbePane = 'overview' | 'history' | 'settings';
+type ProbePane = 'diagnostics' | 'overview' | 'history' | 'settings';
 
 export function AddressProbeDialog({
   addressId,
@@ -306,6 +307,7 @@ export function AddressProbeDialog({
   const tabs = [
     ['overview', '当前状态'],
     ['history', '历史记录'],
+    ['diagnostics', '多位置诊断'],
     ...(canEdit ? [['settings', '探测设置']] : []),
   ] as [ProbePane, string][];
   const save = (next: AddressProbeConfig) => {
@@ -361,6 +363,9 @@ export function AddressProbeDialog({
               </p>
             </>
           ))}
+        {pane === 'diagnostics' && config && (
+          <AddressDiagnostics config={config} canEdit={canEdit} />
+        )}
         {pane === 'history' && config && <ProbeHistory addressId={addressId} />}
         {pane === 'settings' && canEdit && config && (
           <ProbeSettings
@@ -397,13 +402,13 @@ export function AddressProbeBadge({
   projectId?: string;
   disabled?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [openedPane, setOpenedPane] = useState<ProbePane | null>(null);
   const days = probe ? certificateDays(probe) : null;
   const tone =
     probe?.status === 'UP' && days !== null && days <= probe.certificateWarningDays
       ? 'warning'
       : (probe?.status ?? 'off').toLowerCase();
-  if (!probe && !showDisabled && !open) return null;
+  if (!probe && !showDisabled && !canEdit && !openedPane) return null;
   return (
     <>
       <button
@@ -420,19 +425,29 @@ export function AddressProbeBadge({
               ? probe.locationName + ' · ' + formatTime(probe.checkedAt)
               : undefined
         }
-        onClick={() => setOpen(true)}
+        onClick={() => setOpenedPane(!probe && canEdit ? 'settings' : 'overview')}
       >
         <Activity size={13} aria-hidden="true" />
         {probe ? probeCaption(probe) : '设置探测'}
       </button>
-      {open && (
+      {canEdit && (
+        <button
+          type="button"
+          className="probe-badge"
+          disabled={disabled}
+          onClick={() => setOpenedPane('diagnostics')}
+        >
+          从不同位置诊断
+        </button>
+      )}
+      {openedPane && (
         <AddressProbeDialog
           addressId={addressId}
           name={name}
           canEdit={canEdit}
-          initialPane={!probe && canEdit ? 'settings' : 'overview'}
+          initialPane={openedPane}
           projectId={projectId}
-          onClose={() => setOpen(false)}
+          onClose={() => setOpenedPane(null)}
         />
       )}
     </>

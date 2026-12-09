@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { flowCatalogIndexes } from './flow-catalog-indexes';
 import { portalFavoritesMigration } from './portal-favorites-migration';
 import { addressProbesMigration } from './address-probes-migration';
+import { addressDiagnosticsMigration } from './address-diagnostics-migration';
 import { executionGraphsMigration } from './execution-graphs-migration';
 import { serviceLogsMigration } from './service-log-migration';
 import { serviceMonitorsMigration } from './service-monitors-migration';
@@ -2687,6 +2688,7 @@ export const migrationProvider: MigrationProvider = {
       '072_delivery_flow_catalog': flowCatalogIndexes,
       '073_portal_favorites': portalFavoritesMigration,
       '074_address_probes': addressProbesMigration,
+      '079_address_diagnostics': addressDiagnosticsMigration,
       '075_service_version_checks': versionChecksMigration,
       '076_config_file_distribution': configFileMigration,
       '077_mount_capacity': mountCapacityMigration,

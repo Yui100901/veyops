@@ -5,6 +5,17 @@ import {
 } from './address-probe-alerts-migration';
 
 export interface AddressProbeTables {
+  address_diagnostic_rows: {
+    report_id: string;
+    address_id: string;
+    location: string;
+    name: string;
+    url: string;
+    revision: number;
+    created_at: number;
+    checked_at: number | null;
+    result_json: string | null;
+  };
   address_probe_guard: { id: number; next_prune_at: number };
   address_probe_slots: {
     slot: number;

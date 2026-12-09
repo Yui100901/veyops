@@ -1,3 +1,4 @@
+import { remoteTrace, type DiagnosticTrace } from './diagnostic-trace';
 import { Injectable } from '@nestjs/common';
 import { SshService } from '../../infrastructure/ssh/ssh.service';
 import { observation, probeDeadlineMs, probeUrl, readEndpoint } from './address-probe-http';
@@ -8,15 +9,19 @@ import type { ProbeJob, ProbeObservation } from './address-probe.types';
 export class AddressProbeTransport {
   constructor(private readonly ssh: SshService) {}
 
-  async check(job: ProbeJob, stop: AbortSignal): Promise<ProbeObservation> {
+  async check(
+    job: ProbeJob,
+    stop: AbortSignal,
+    trace?: DiagnosticTrace,
+  ): Promise<ProbeObservation> {
     const url = probeUrl(job.url);
     if (!url) return observation('UNKNOWN', 'POLICY');
     const signal = AbortSignal.any([stop, AbortSignal.timeout(probeDeadlineMs)]);
-    if (job.serverId === null) return readEndpoint(url, signal);
+    if (job.serverId === null) return readEndpoint(url, signal, undefined, undefined, trace);
     if (!job.target || job.target.id !== job.serverId) return observation('UNKNOWN', 'LOCATION');
     try {
       let bytes = 0;
-      const reply = await this.ssh.execute(job.target, remoteProbeCommand(url), {
+      const reply = await this.ssh.execute(job.target, remoteProbeCommand(url, !!trace), {
         timeout: probeDeadlineMs / 1000,
         signal,
         captureStdout: true,
@@ -26,8 +31,21 @@ export class AddressProbeTransport {
         },
       });
       if (reply.exitCode === 0) {
-        const parsed = parseRemoteProbe(reply.stdout, url.protocol === 'https:');
-        if (parsed) return parsed;
+        let stdout = reply.stdout;
+        let diagnostic: ReturnType<typeof remoteTrace>;
+        if (trace) {
+          const raw = JSON.parse(stdout ?? '');
+          const checked = remoteTrace(raw.trace);
+          if (!checked) return observation('UNKNOWN', 'LOCATION');
+          diagnostic = checked;
+          delete raw.trace;
+          stdout = JSON.stringify(raw);
+        }
+        const parsed = parseRemoteProbe(stdout, url.protocol === 'https:');
+        if (parsed) {
+          if (trace && diagnostic) Object.assign(trace, diagnostic);
+          return parsed;
+        }
       }
     } catch {
       // SSH, its identity check or the remote interpreter failed. The endpoint
