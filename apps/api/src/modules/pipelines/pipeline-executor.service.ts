@@ -5,6 +5,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import { captureComposeServices, readComposeRuntime } from '../deployments/compose-version-evidence';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -1394,9 +1395,14 @@ fi
       await this.builds.remote(target, action, session, 600, failure);
       return;
     }
+    // A monitoring snapshot is optional. Never change the activation outcome if
+    // the engine cannot provide additional replica metadata.
+    const sample = composeProject
+      ? `\ntimeout 8s sh -c ${q(readComposeRuntime(composeProject))} || :`
+      : '';
     const output = await this.builds.remoteCapture(
       target,
-      `${action}\nprintf 'VEYOPS_COMPOSE_IMAGE_ID=%s\\n' "$expected_image"`,
+      `${action}\nprintf 'VEYOPS_COMPOSE_IMAGE_ID=%s\\n' "$expected_image"${sample}`,
       session,
       600,
       failure,
@@ -1407,6 +1413,10 @@ fi
       template,
       imageReference: image,
       imageId: verified,
+      runtimeImages: captureComposeServices(
+        output,
+        images ?? [{ imageReference: image, imageId: verified }],
+      ),
       images,
       composeProject,
       dockerEngineId,

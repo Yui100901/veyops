@@ -32,6 +32,7 @@ import { ImagesModule } from './modules/images/images.module';
 import { OperationSchedulesModule } from './modules/operation-schedules/operation-schedules.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { MonitoringModule } from './modules/monitoring/monitoring.module';
+import { VersionChecksModule } from './modules/deployments/version-checks.service';
 import { SourceReviewModule } from './modules/deployments/source-review.service';
 import { ServiceLogsModule } from './modules/service-logs/service-logs.module';
 import { MaintenanceWindowsModule } from './modules/service-logs/maintenance-windows';
@@ -71,6 +72,7 @@ import { ServiceMonitorObservationsModule } from './modules/service-logs/service
     NotificationsModule,
     MonitoringModule,
     SourceReviewModule,
+    VersionChecksModule,
     ServiceLogsModule,
     ServiceMonitorObservationsModule,
     MaintenanceWindowsModule,

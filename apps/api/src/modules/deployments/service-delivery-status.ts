@@ -6,6 +6,7 @@ export async function serviceDeliveryHeads(
   database: Kysely<Database>,
   serviceIds: readonly string[] | undefined,
   serverIds?: readonly string[],
+  environmentId?: string,
 ) {
   if (serviceIds?.length === 0 || serverIds?.length === 0 || (!serviceIds && !serverIds)) return [];
   const records = database
@@ -37,6 +38,7 @@ export async function serviceDeliveryHeads(
       'target.error_summary as errorSummary',
     ])
     .where('record.server_id', 'is not', null)
+    .$if(!!environmentId, (query) => query.where('record.environment_id', '=', environmentId!))
     .$if(Boolean(serviceIds), (query) => query.where('record.service_id', 'in', serviceIds!))
     .$if(Boolean(serverIds), (query) => query.where('record.server_id', 'in', serverIds!));
 
@@ -118,6 +120,7 @@ export async function serviceDeliveryHeads(
         ])
         .$if(Boolean(serviceIds), (query) => query.where('run.service_id', 'in', serviceIds!))
         .$if(Boolean(serverIds), (query) => query.where('target.server_id', 'in', serverIds!))
+        .$if(!!environmentId, (query) => query.where('run.environment_id', '=', environmentId!))
         .where('target.server_id', 'is not', null)
         .where('target.release_scope_key', 'is not', null)
         .where('target.started_at', 'is not', null)
@@ -365,7 +368,7 @@ async function deliveryDetails(
   }));
 }
 
-function releaseLocation(scopeKey: string) {
+export function releaseLocation(scopeKey: string) {
   if (!scopeKey.startsWith('[')) return {};
   try {
     const scope: unknown = JSON.parse(scopeKey);

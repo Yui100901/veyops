@@ -592,6 +592,18 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 | `POST /images/servers/:serverId/imports/preview` | 管理员或运维员以 `application/octet-stream` 上传 Docker 镜像归档。响应包含临时上传 ID、归档 SHA-256、镜像 ID、标签、平台、目标平台和校验结果。 |
 | `POST /images/servers/:serverId/imports/:uploadId/confirm` | 在同一账号、同一目标下复核归档并提交导入任务。重复确认同一次上传返回已有任务。可在任务中心查看结果。 |
 
+### 按环境核对实机版本
+
+基础路径为 `/projects/:projectId/services/:serviceId/version-checks`。
+
+| 请求 | 行为 |
+| --- | --- |
+| `GET` 基础路径 | 返回可选环境、当前环境的候选服务器和最近的核对报告。可传 `environmentId`。读取页面和历史均不发起 SSH。 |
+| `POST` 基础路径 | 管理员或运维员提交 `{environmentId, serverIds?}`。省略名单时核对该环境中的部署目标，手选时仅核对所选服务器，每次最多 100 台。响应含 `id`、起止时间、按主机统计的 `counts` 和逐位置的 `targets`。 |
+| `GET` 基础路径下的 `/:reportId` | 读取当次报告，包括各主机的来源发布、预期值、实测值、时间、原因，以及可用的容器副本证据。 |
+
+`MATCH` 表示证据一致，`DRIFT` 表示观察到偏离，`NO_EXPECTED` 表示该处没有已激活的发布，`UNKNOWN` 表示实机或证据无法核实。各部署位置独立取预期记录。SSH 离线时，本次实测为空，先前的有效值与时间单列于 `previous`。核对只产生独立报告。
+
 ## 服务管理与运行日志
 
 | 服务器实例接口 | 用途 |

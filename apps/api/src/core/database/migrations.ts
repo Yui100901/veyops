@@ -17,6 +17,7 @@ import { executionGraphSourceTriggersMigration } from './execution-graph-source-
 import { recordedDeploymentLocation } from '../../modules/deployments/deployment-scope';
 import type { Database } from './schema';
 import { runtimeOperationMigration } from './runtime-operation-migration';
+import { versionChecksMigration } from './version-checks-migration';
 import { releaseBatchMigration } from './release-batch-migration';
 import {
   sql,
@@ -2683,6 +2684,7 @@ export const migrationProvider: MigrationProvider = {
       '072_delivery_flow_catalog': flowCatalogIndexes,
       '073_portal_favorites': portalFavoritesMigration,
       '074_address_probes': addressProbesMigration,
+      '075_service_version_checks': versionChecksMigration,
     };
   },
 };
