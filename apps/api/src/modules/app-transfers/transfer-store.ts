@@ -161,7 +161,8 @@ export class AppPackages {
     });
   }
   async compose(id: string) {
-    return this.use(id, AbortSignal.timeout(1800000), async (m) => ({ text: compose(m) }));
+    const row = await this.row(id);
+    return { text: compose(JSON.parse(row.summary_json)) };
   }
   async details(id: string) {
     const r = await this.row(id);

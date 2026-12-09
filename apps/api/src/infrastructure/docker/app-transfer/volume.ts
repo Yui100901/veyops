@@ -102,7 +102,7 @@ export async function treeReceipt(input: Readable, signal: AbortSignal): Promise
       if (h.type === 'file') {
         files++;
         bytes += n;
-      } else directories++;
+      } else if (name !== '.') directories++;
       entries.set(name, [h.type, mode & 0o777, uid, gid, n, content.digest('hex')]);
     })().then(next, (e) => tar.destroy(e));
   });

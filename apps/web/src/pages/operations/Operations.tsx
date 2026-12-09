@@ -360,7 +360,9 @@ export function TaskPage({ id, user, search }: { id: string; user: User; search?
               </a>
             )}
             {value.type === 'APP_TRANSFER' && user.role !== 'VIEWER' && (
-              <a className="button secondary" href={'#/images/app-transfers?taskId=' + id}>查看逐卷迁移结果</a>
+              <a className="button secondary" href={'#/images/app-transfers?taskId=' + id}>
+                查看逐卷迁移结果
+              </a>
             )}
             {value.type === 'OPERATION_PLAN' && (
               <a className="button secondary" href="#/operations/plans">

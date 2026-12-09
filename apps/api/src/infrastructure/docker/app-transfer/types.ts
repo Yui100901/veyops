@@ -53,6 +53,7 @@ export interface AppVolume {
   driver: string;
   copyable: boolean;
   writers: string[];
+  consumers?: { name: string; state: string; writable: boolean }[];
   estimatedBytes?: number;
   archive?: FileReceipt;
   tree?: TreeReceipt;
@@ -84,11 +85,13 @@ export interface Action {
   name: string;
   action: string;
 }
-export interface Preview {
-  fingerprint: string;
-  actions: Action[];
-  warnings: string[];
-  blocks: string[];
+export function failureStatus(error: unknown) {
+  return error instanceof Error &&
+    (('code' in error &&
+      ['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'ABORT_ERR'].includes(String(error.code))) ||
+      ['AbortError', 'TimeoutError'].includes(error.name))
+    ? 'UNKNOWN'
+    : 'UNVERIFIED';
 }
 export type Journal = (
   kind: string,

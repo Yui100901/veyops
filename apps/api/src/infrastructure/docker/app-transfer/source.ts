@@ -183,6 +183,7 @@ function project(c: RecreationInspect): AppContainer {
     return { kind, source, target: m.Destination, rw: m.RW !== false } as const;
   });
   for (const [path, flags] of Object.entries((h.Tmpfs ?? {}) as Record<string, string>)) {
+    check(safePath(path), 'tmpfs 目标路径无效');
     check(!flags, 'tmpfs 自定义选项需要单独处理');
     if (!mounts.some((m) => m.target === path))
       mounts.push({ kind: 'tmpfs', target: path, source: '', rw: true });
@@ -289,6 +290,14 @@ export async function capturePlan(e: DockerEngine, input: CaptureInput, estimate
           driver: v.Driver,
           copyable,
           writers,
+          consumers: all
+            .filter((c) => c.Mounts?.some((m) => m.Type === 'volume' && m.Name === v.Name))
+            .map((c) => ({
+              name: c.Names[0]?.replace(/^\//, '') || c.Id,
+              state: c.State,
+              writable: !!c.Mounts?.some((m) => m.Type === 'volume' && m.Name === v.Name && m.RW),
+            }))
+            .sort((a, b) => a.name.localeCompare(b.name)),
           estimatedBytes: v.UsageData && v.UsageData.Size >= 0 ? v.UsageData.Size : undefined,
         });
         if (requested.has(m.source)) {

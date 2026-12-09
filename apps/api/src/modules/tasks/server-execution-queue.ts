@@ -3,10 +3,10 @@ import type { Database } from '../../core/database/schema';
 import { activeFlowStatuses, graphTaskKeyPrefix } from '../execution-graphs/graph-run-lifecycle';
 
 export const operationTaskTypes = [
+  'APP_TRANSFER',
   'COMMAND',
   'OPERATION_PLAN',
   'IMAGE_OPERATION',
-  'APP_TRANSFER',
   'CONFIG_FILE',
   'SERVICE_PROTECTION',
 ] as const;

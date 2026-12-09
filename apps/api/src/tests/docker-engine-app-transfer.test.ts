@@ -97,6 +97,15 @@ test('volume receipt verifies relative paths, content, numeric ownership and per
       r.digest,
     );
   assert.equal((await treeReceipt(archive([]), signal())).files, 0);
+  assert.equal(
+    (await treeReceipt(archive([{ name: './', type: 'directory' }]), signal())).directories,
+    0,
+  );
+  assert.equal(
+    (await treeReceipt(archive([{ name: 'empty-subdir', type: 'directory' }]), signal()))
+      .directories,
+    1,
+  );
   for (const invalid of [
     [{ name: '../escape' }],
     [b, b],
@@ -230,6 +239,101 @@ test('restore preflight blocks missing data, incompatible platforms and conflict
   );
   delete db['/images/' + encodeURIComponent(img) + '/json'];
   assert.match((await preview()).blocks.join(), /缺少镜像/);
+});
+test('failed volume restores distinguish disk full, disconnect, verification and existing data; cleanup leaves other volumes intact', async () => {
+  for (const fault of ['FULL', 'DISCONNECT', 'PREEXISTING', 'CORRUPT'] as const) {
+    const { e, db } = target(),
+      m = manifest(),
+      owner = randomUUID(),
+      candidate = 'veyops-move-' + owner + '-0',
+      helper = 'b'.repeat(64),
+      dir = await mkdtemp(join(tmpdir(), 'vey-app-fault-'));
+    try {
+      const bytes = await readBytes(archive([{ name: 'value', text: 'nonempty' }]));
+      await writeFile(join(dir, 'volume-0.tar'), bytes);
+      m.volumes = [
+        {
+          name: 'data',
+          driver: 'local',
+          copyable: true,
+          writers: [],
+          tree: await treeReceipt(Readable.from([bytes]), signal()),
+          archive: {
+            file: 'volume-0.tar',
+            bytes: bytes.length,
+            sha256: createHash('sha256').update(bytes).digest('hex'),
+          },
+        },
+      ];
+      m.containers[0].mounts = [{ kind: 'named', target: '/data', source: 'data', rw: true }];
+      const sentinel = {
+        Name: 'data',
+        Driver: 'local',
+        Labels: {},
+        CreatedAt: 'old',
+        Scope: 'local',
+      };
+      const staged = {
+        Name: candidate,
+        Driver: 'local',
+        CreatedAt: 'new',
+        Scope: 'local',
+        Labels: { 'io.veyops.app-transfer': owner },
+      };
+      db['/volumes'] = { Volumes: [sentinel] };
+      db['/volumes/data'] = sentinel;
+      const visited: string[] = [],
+        events: string[] = [];
+      let writes = 0;
+      const route: typeof e.stream = async (path, method = 'GET', body) => {
+        visited.push(method + ' ' + path);
+        let response: Buffer | Readable = Buffer.alloc(0);
+        if (path === '/volumes/create') {
+          db['/volumes'] = { Volumes: [sentinel, staged] };
+          db['/volumes/' + candidate] = staged;
+          response = Buffer.from(JSON.stringify(staged));
+        } else if (path.startsWith('/containers/create?')) {
+          const spec = JSON.parse((await readBytes(body!)).toString());
+          assert.equal(spec.HostConfig.Mounts[0].Source, candidate);
+          response = Buffer.from(JSON.stringify({ Id: helper }));
+        } else if (path.startsWith('/containers/' + helper + '/archive?')) {
+          if (method === 'GET')
+            response =
+              fault === 'PREEXISTING' || writes > 0
+                ? archive([{ name: 'unknown-file', text: 'sentinel' }])
+                : archive([]);
+          else {
+            writes++;
+            await readBytes(body!);
+            if (fault === 'FULL' || fault === 'DISCONNECT')
+              throw Object.assign(new Error('injected error'), {
+                code: fault === 'FULL' ? 'ENOSPC' : 'ECONNRESET',
+              });
+          }
+        } else if (path === '/volumes/' + candidate + '?force=0' && method === 'DELETE') {
+          db['/volumes'] = { Volumes: [sentinel] };
+        } else assert.equal(path, '/containers/' + helper + '?force=0&v=1');
+        return (Buffer.isBuffer(response) ? Readable.from([response]) : response) as Awaited<
+          ReturnType<typeof e.stream>
+        >;
+      };
+      e.stream = route;
+      const plan = await restorePlan(e, m, options, owner);
+      assert.deepEqual(plan.blocks, []);
+      await assert.rejects(
+        restoreApp(e, m, options, owner, dir, plan.fingerprint, async (_k, _n, status) => {
+          events.push(status);
+        }),
+      );
+      assert.equal(writes, fault === 'PREEXISTING' ? 0 : 1);
+      assert.equal(events.at(-1), fault === 'DISCONNECT' ? 'UNKNOWN' : 'UNVERIFIED');
+      await cleanupOwned(e, owner, journal);
+      assert.deepEqual(db['/volumes'], { Volumes: [sentinel] });
+      assert.ok(!visited.some((v) => v.includes('/volumes/data?')));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
 });
 test(
   'two-daemon restoration of an encrypted app independently verifies a named volume and preserves its source',

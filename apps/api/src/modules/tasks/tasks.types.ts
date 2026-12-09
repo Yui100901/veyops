@@ -46,7 +46,6 @@ export interface AiRepairOrigin {
   automatic: boolean;
 }
 export interface TaskPayload {
-  appTransferId?:string;
   serviceProtection?: {
     action: 'BACKUP' | 'VERIFY' | 'CLEANUP';
     trigger: 'MANUAL' | 'SCHEDULED' | 'RETENTION';
@@ -72,6 +71,7 @@ export interface TaskPayload {
     confirmedTargetHash?: string;
     confirmationHash?: string;
   };
+  appTransferId?: string;
   sourceTaskId?: string;
   retryOf?: { taskId: string; targetId: string };
 }
@@ -134,12 +134,12 @@ export interface TaskHandler {
 
 export interface CreateTaskInput {
   type:
+    | 'APP_TRANSFER'
     | 'COMMAND'
     | 'OPERATION_PLAN'
     | 'PIPELINE'
     | 'GRAPH_MODULE'
     | 'IMAGE_OPERATION'
-    | 'APP_TRANSFER'
     | 'CONFIG_FILE'
     | 'SERVICE_PROTECTION';
   name: string;

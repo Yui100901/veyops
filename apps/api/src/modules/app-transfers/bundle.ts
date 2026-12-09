@@ -90,7 +90,11 @@ export async function rewrap(path: string, from: Buffer, to: Buffer) {
 function receipts(m: Manifest) {
   return [...m.images, ...m.volumes].flatMap((x) => (x.archive ? [x.archive] : []));
 }
-export function compose(m: Manifest) {
+type ComposeSource = {
+  containers: Pick<Manifest['containers'][number], 'name' | 'image' | 'ports' | 'mounts'>[];
+  volumes: Pick<Manifest['volumes'][number], 'name'>[];
+};
+export function compose(m: ComposeSource) {
   return JSON.stringify(
     {
       services: Object.fromEntries(
@@ -98,7 +102,12 @@ export function compose(m: Manifest) {
           c.name,
           {
             image: c.image,
-            ports: c.ports.map((p) => p.host + ':' + p.port),
+            ports: c.ports.map((p) => ({
+              target: Number(p.port.split('/')[0]),
+              published: p.host,
+              protocol: p.port.split('/')[1],
+              ...(p.ip && { host_ip: p.ip }),
+            })),
             volumes: c.mounts.map((v) => ({
               type: v.kind === 'tmpfs' ? 'tmpfs' : v.kind === 'bind' ? 'bind' : 'volume',
               target: v.target,
@@ -110,6 +119,7 @@ export function compose(m: Manifest) {
           },
         ]),
       ),
+      volumes: Object.fromEntries(m.volumes.map((v) => [v.name, { external: true }])),
     },
     null,
     2,

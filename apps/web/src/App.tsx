@@ -705,7 +705,14 @@ export function App() {
   else if (routePath === '/images/registry')
     page = <Redirect path={'/images' + (routeSearch ? '?' + routeSearch : '')} />;
   else if (routePath === '/images/app-transfers' && user.role !== 'VIEWER')
-    page = <AppTransfers key={route} user={user} initial={params.get('serverId') || ''} taskId={params.get('taskId') || ''} />;
+    page = (
+      <AppTransfers
+        key={route}
+        user={user}
+        initial={params.get('serverId') || ''}
+        taskId={params.get('taskId') || ''}
+      />
+    );
   else if (['/images', '/images/registries'].includes(routePath))
     page = <ImageWorkspace key={route} path={routePath} query={params} user={user} />;
   else if (operationsTab) page = <OperationsCenterPage tab={operationsTab} user={user} />;

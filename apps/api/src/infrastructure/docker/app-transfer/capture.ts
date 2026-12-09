@@ -6,7 +6,15 @@ import { capturePlan, volumeUse } from './source';
 import { DockerResources } from '../resources';
 import type { RecreationInspect } from '../recreation-plan';
 import { listContainers } from '../containers';
-import { check, hash, maxFile, maxPackage, type CaptureInput, type Journal } from './types';
+import {
+  check,
+  hash,
+  maxFile,
+  maxPackage,
+  failureStatus,
+  type CaptureInput,
+  type Journal,
+} from './types';
 import { volumeAccess, getVolume, treeReceipt, saveStream } from './volume';
 
 export async function captureApp(
@@ -86,13 +94,13 @@ export async function captureApp(
         },
       );
     } catch (err) {
-      await log('volume', v.name, 'UNVERIFIED');
+      await log('volume', v.name, failureStatus(err));
       throw err;
     }
     await log(
       'volume',
       v.name,
-      v.tree!.files || v.tree!.directories > 1 ? 'VERIFIED' : 'EMPTY',
+      v.tree!.files || v.tree!.directories > 0 ? 'VERIFIED' : 'EMPTY',
       v.tree!.files + ' 文件 · ' + v.tree!.bytes + ' 字节 · ' + v.tree!.digest,
     );
   }

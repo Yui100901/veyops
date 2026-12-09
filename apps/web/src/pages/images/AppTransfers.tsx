@@ -9,6 +9,7 @@ type Volume = {
   driver: string;
   copyable: boolean;
   writers: string[];
+  consumers?: { name: string; state: string; writable: boolean }[];
   estimatedBytes?: number;
   archive?: { bytes: number };
   tree?: { files: number; bytes: number; digest: string };
@@ -133,7 +134,10 @@ function review(p: Preview) {
             <p key={v.name}>
               {v.name} · {v.driver} · {v.copyable ? '支持文件复制' : '仅支持映射'} ·{' '}
               {v.estimatedBytes == null ? '大小未知' : v.estimatedBytes + ' 字节'} ·{' '}
-              {v.writers.length ? '写入方 ' + v.writers.join('、') : '当前无运行中写入方'}
+              {v.writers.length ? '写入方 ' + v.writers.join('、') : '当前无运行中写入方'}{' '}
+              {v.consumers
+                ?.map((c) => c.name + ' (' + (c.writable ? '可写' : '只读') + ' · ' + c.state + ')')
+                .join('、')}
             </p>
           ))}
         </>

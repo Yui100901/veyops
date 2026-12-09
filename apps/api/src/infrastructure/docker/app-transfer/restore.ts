@@ -13,6 +13,7 @@ import {
   objectName,
   safeBind,
   transferOwner,
+  failureStatus,
   type Action,
   type AppContainer,
   type Manifest,
@@ -75,7 +76,22 @@ export async function restorePlan(
   const networkSnapshot: Record<string, string> = Object.create(null),
     volumeSnapshot: Record<string, string> = Object.create(null);
   const ports: { host: string; ip: string; protocol: string; name: string }[] = [];
+  const hasPorts = m.containers.some((c) => c.ports.length);
   for (const c of containers) {
+    if (hasPorts && ['exited', 'created', 'dead'].includes(c.State)) {
+      const live = await api.container<{
+        HostConfig: { PortBindings?: Record<string, { HostIp: string; HostPort: string }[]> };
+      }>(c.Id);
+      for (const [key, bindings] of Object.entries(live.HostConfig.PortBindings ?? {}))
+        for (const b of bindings ?? [])
+          if (b.HostPort && b.HostPort !== '0')
+            ports.push({
+              host: b.HostPort,
+              ip: b.HostIp || '',
+              protocol: key.split('/')[1],
+              name: c.Names?.[0] || c.Id,
+            });
+    }
     for (const p of c.Ports ?? [])
       if (p.PublicPort)
         ports.push({
@@ -325,20 +341,25 @@ export async function restoreApp(
           ),
           '候选卷已被其他容器引用',
         );
+        // Docker pins a volume while the helper holds its mount. Verify the pinned instance before uploading any bytes.
+        check(
+          volumeIdentity(await api.volume<Volume>(name)) === plan.volumeSnapshot[name],
+          '恢复写入前目标卷已变化',
+        );
         const empty = await treeReceipt(await getVolume(e, id, path), e.signal);
-        check(!empty.files && empty.directories <= 1, '目标卷非空，已停止写入');
+        check(!empty.files && !empty.directories, '目标卷非空，已停止写入');
         await putVolume(e, id, path, join(dir, v.archive!.file));
         const tree = await treeReceipt(await getVolume(e, id, path), e.signal);
         check(hash(tree) === hash(v.tree), '目标卷的文件内容、目录、属主或权限校验失败');
       });
     } catch (error) {
-      await log('volume', v.name, 'UNVERIFIED', name);
+      await log('volume', v.name, failureStatus(error), name);
       throw error;
     }
     await log(
       'volume',
       v.name,
-      v.tree!.files || v.tree!.directories > 1 ? 'VERIFIED' : 'EMPTY',
+      v.tree!.files || v.tree!.directories > 0 ? 'VERIFIED' : 'EMPTY',
       name + ' · ' + v.tree!.files + ' 文件 · ' + v.tree!.bytes + ' 字节 · ' + v.tree!.digest,
     );
   }

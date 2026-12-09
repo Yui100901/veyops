@@ -9,13 +9,13 @@ import { executionFlowTaskPath } from '../execution-graph/graph-workbench-contex
 import './task-center.css';
 
 const taskTypeNames: Record<string, string> = {
+  APP_TRANSFER: '应用迁移',
   COMMAND: '命令任务',
   CONFIG_FILE: '配置文件',
   OPERATION_PLAN: '运维方案',
   PIPELINE: '构建与部署',
   GRAPH_CHECKOUT: '执行图源码拉取',
   EXECUTION_FLOW: '执行流',
-  APP_TRANSFER:'应用迁移',
   IMAGE_OPERATION: '镜像操作',
   SERVICE_PROTECTION: '服务数据保护',
 };
