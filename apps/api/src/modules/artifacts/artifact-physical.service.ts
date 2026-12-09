@@ -79,6 +79,7 @@ export interface ArtifactPhysical {
   imageReference?: string;
   registryId?: string;
   digest?: string;
+  repoDigests?: string[];
   publishedImage?: {
     registryId: string;
     registryUrl: string;

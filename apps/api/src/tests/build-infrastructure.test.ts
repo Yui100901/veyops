@@ -53,7 +53,7 @@ test('build processes do not inherit platform secrets and accept secret input on
     else process.env.ENCRYPTION_KEY = old;
   }
 });
-test('isolated Docker subprocess ignores a preconfigured production daemon and context', async () => {
+test('auxiliary subprocess does not inherit daemon endpoints or registry configuration', async () => {
   const saved = [process.env.DOCKER_HOST, process.env.DOCKER_CONTEXT, process.env.DOCKER_CONFIG];
   process.env.DOCKER_HOST = 'tcp://production.example.test:2376';
   process.env.DOCKER_CONTEXT = 'production';
@@ -65,9 +65,9 @@ test('isolated Docker subprocess ignores a preconfigured production daemon and c
         '-e',
         'console.log(JSON.stringify(Object.keys(process.env).filter(key => key.startsWith("DOCKER_"))))',
       ],
-      { timeout: 5, isolatedDocker: true },
+      { timeout: 5 },
     );
-    assert.deepEqual(JSON.parse(result.stdout), ['DOCKER_BUILDKIT']);
+    assert.deepEqual(JSON.parse(result.stdout), []);
   } finally {
     for (const [index, key] of ['DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG'].entries()) {
       const value = saved[index];

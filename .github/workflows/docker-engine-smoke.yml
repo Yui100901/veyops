@@ -17,6 +17,7 @@ on:
       - 'apps/api/src/modules/container-recreations/**'
       - 'apps/api/src/core/database/container-recreations.ts'
       - 'apps/web/src/pages/service-monitor/ContainerRecreation.tsx'
+      - 'apps/api/src/modules/image-rebuilds/**'
       - 'apps/api/src/modules/images/**'
       - 'apps/api/src/modules/service-logs/**'
       - 'apps/api/src/modules/artifacts/**'
@@ -32,7 +33,7 @@ permissions:
 jobs:
   engine:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -50,6 +51,11 @@ jobs:
           TEST_DOCKER_SOCKET: /var/run/docker.sock
           TEST_DOCKER_IMAGE: busybox:1.36.1
         run: node --test --test-concurrency=1 apps/api/dist/tests/docker-engine*.test.js apps/api/dist/tests/deployment-protection.test.js apps/api/dist/tests/pipelines.test.js apps/api/dist/tests/pipeline-delivery.test.js apps/api/dist/tests/flow-image-artifact.test.js
+      - name: Build and roll back through SFTP and socket forwarding with remote commands disabled
+        env:
+          TEST_DOCKER_SOCKET: /var/run/docker.sock
+          TEST_DOCKER_IMAGE: busybox:1.36.1
+        run: bash tools/acceptance/engine-delivery-ssh.sh
       - name: Start an isolated rootless daemon for the runner account
         run: |
           if ! command -v dockerd-rootless-setuptool.sh >/dev/null; then
@@ -74,7 +80,7 @@ jobs:
           TEST_DOCKER_IMAGE: busybox:1.36.1
           TEST_DOCKER_ROOTLESS: '1'
           TEST_DOCKER_SOURCE_SOCKET: /var/run/docker.sock
-        run: TEST_DOCKER_SOCKET="/run/user/$(id -u)/docker.sock" node --test --test-concurrency=1 apps/api/dist/tests/docker-engine.test.js apps/api/dist/tests/docker-engine-tools.test.js apps/api/dist/tests/docker-engine-recreation.test.js
+        run: TEST_DOCKER_SOCKET="/run/user/$(id -u)/docker.sock" node --test --test-concurrency=1 apps/api/dist/tests/docker-engine.test.js apps/api/dist/tests/docker-engine-tools.test.js apps/api/dist/tests/docker-engine-recreation.test.js apps/api/dist/tests/docker-engine-delivery.test.js
       - name: Require a successful restore between two empty classic image stores
         env:
           TEST_DOCKER_IMAGE: busybox:1.36.1

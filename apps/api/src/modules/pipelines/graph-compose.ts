@@ -23,40 +23,57 @@ export function assertGraphCompose(text: string, imageBindings?: Record<string, 
     })
   )
     throw new BadRequestException('多镜像 Compose 中每个服务都须引用本次确认的镜像变量');
-  if (compose.include || compose.configs || compose.secrets)
-    throw new BadRequestException('图内 Compose 模板须自包含，请使用执行图变量和项目内资源');
+  for (const key of ['include', 'configs', 'secrets']) {
+    if (compose[key]) throw new BadRequestException('图内 Compose 模板须自包含，请检查 ' + key);
+  }
   const volumes = new Set(Object.keys(compose.volumes ? record(compose.volumes) : {}));
-  for (const group of [compose.volumes, compose.networks]) {
-    if (!group) continue;
-    for (const value of Object.values(record(group))) {
+  for (const group of ['volumes', 'networks']) {
+    for (const [name, value] of Object.entries(record(compose[group] ?? {}))) {
       if (value == null) continue;
       const resource = record(value);
-      if (resource.external || resource.name || resource.driver_opts)
-        throw new BadRequestException('图内 Compose 模板资源须使用发布项目自己的命名空间');
+      const key = ['external', 'name', 'driver_opts'].find((field) => resource[field]);
+      if (key)
+        throw new BadRequestException(
+          '图内 Compose 模板资源须使用发布项目自己的命名空间：' + group + '.' + name + '.' + key,
+        );
     }
   }
-  for (const service of services) {
-    if (
-      service.container_name ||
-      service.extends ||
-      service.env_file ||
-      service.build ||
-      (service.privileged !== undefined && service.privileged !== false) ||
-      (service.use_api_socket !== undefined && service.use_api_socket !== false) ||
-      service.devices ||
-      service.volumes_from ||
-      service.network_mode ||
-      service.pid ||
-      service.ipc
-    )
-      throw new BadRequestException('Compose 模板包含发布命名空间外的资源或依赖文件');
+  for (const [name, entry] of Object.entries(record(compose.services))) {
+    const service = record(entry),
+      path = 'services.' + name;
+    const blocked = [
+      'container_name',
+      'extends',
+      'env_file',
+      'build',
+      'privileged',
+      'use_api_socket',
+      'devices',
+      'volumes_from',
+      'network_mode',
+      'pid',
+      'ipc',
+    ].find((key) =>
+      ['privileged', 'use_api_socket'].includes(key)
+        ? service[key] !== undefined && service[key] !== false
+        : Boolean(service[key]),
+    );
+    if (blocked)
+      throw new BadRequestException(
+        'Compose 模板包含发布命名空间外的资源或依赖文件：' + path + '.' + blocked,
+      );
     if (service.volumes !== undefined && !Array.isArray(service.volumes))
-      throw new BadRequestException('Compose 卷须使用本发布声明的命名卷');
-    for (const mount of Array.isArray(service.volumes) ? service.volumes : []) {
+      throw new BadRequestException('Compose 卷须使用本发布声明的命名卷：' + path + '.volumes');
+    for (const [index, mount] of (Array.isArray(service.volumes)
+      ? service.volumes
+      : []
+    ).entries()) {
       if (typeof mount === 'string') {
         const [source, target] = mount.split(':');
         if (target && (!source || !volumes.has(source)))
-          throw new BadRequestException('Compose 仅可挂载本发布声明的命名卷');
+          throw new BadRequestException(
+            'Compose 仅可挂载本发布声明的命名卷：' + path + '.volumes.' + index,
+          );
         continue;
       }
       const config = record(mount);
@@ -66,7 +83,9 @@ export function assertGraphCompose(text: string, imageBindings?: Record<string, 
           typeof config.source !== 'string' ||
           !volumes.has(config.source))
       )
-        throw new BadRequestException('Compose 仅可挂载本发布声明的命名卷');
+        throw new BadRequestException(
+          'Compose 仅可挂载本发布声明的命名卷：' + path + '.volumes.' + index,
+        );
     }
   }
 }

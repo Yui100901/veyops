@@ -31,7 +31,7 @@ import {
   replicaContent,
   type HistoricalWorkspace,
 } from '../artifacts/artifacts.service';
-import { BuildsService, remoteDockerCommand, type BuildSession } from '../builds/builds.service';
+import { BuildsService, type BuildSession } from '../builds/builds.service';
 import { CredentialsService } from '../credentials/credentials.service';
 import {
   confirmDeploymentMembers,
@@ -49,7 +49,7 @@ import { PipelineDefinitionDto } from '../pipelines/pipeline.dto';
 import { assertGraphCompose } from '../pipelines/graph-compose';
 import type { PipelineSnapshot } from '../pipelines/pipeline.types';
 import { PipelinesService } from '../pipelines/pipelines.service';
-import { normalizeRelativePath, shellQuote } from '../pipelines/pipeline.validation';
+import { normalizeRelativePath } from '../pipelines/pipeline.validation';
 import {
   resolveEnvironmentSet,
   type FrozenEnvironmentSet,
@@ -281,6 +281,7 @@ export type SimplifiedSnapshotRequest = {
   imageIds: string[];
   expectedImageId?: string;
   expectedImageIds?: Record<string, string>;
+  buildInputs?: Record<string, import('../image-rebuilds/build-source').BuildInputs>;
   checkoutCompleted: boolean;
 };
 
@@ -1688,10 +1689,12 @@ export class SimplifiedFlowRunService {
   }
 
   private async confirmSshTarget(tx: Transaction<Database>, target: SshTarget) {
-    const [current] = await this.servers.snapshot([target.id], tx, 'SSH').catch((error: unknown) => {
-      if (!(error instanceof BadRequestException)) throw error;
-      throw new ConflictException('执行服务器或 SSH 凭据已不可用，请重新预览');
-    });
+    const [current] = await this.servers
+      .snapshot([target.id], tx, 'SSH')
+      .catch((error: unknown) => {
+        if (!(error instanceof BadRequestException)) throw error;
+        throw new ConflictException('执行服务器或 SSH 凭据已不可用，请重新预览');
+      });
     if (
       !current ||
       current.host !== target.host ||
@@ -1885,16 +1888,15 @@ export class SimplifiedFlowRunService {
       const reference = this.nativeImageReference(runId, node.id);
       const path = normalizeRelativePath(dockerfile);
       const target = plan.placement.target;
-      const file = shellQuote(path);
-      await this.workspaces.command(
+      const session = this.captureSession(task, context, plan);
+      session.secrets.push(...environment.secrets);
+      const built = await this.workspaces.buildImage(
         workspace,
-        {
-          taskId: task.id,
-          directory,
-          timeout: task.payload.timeout,
-          command: `set -eu\nfile=$(realpath -e -- ${file})\ncase "$file" in "$PWD"/*) ;; *) exit 1 ;; esac\ntest -f "$file"\n${remoteDockerCommand(target)} build --tag ${shellQuote(reference)} --file "$file" .`,
-        },
-        context,
+        session,
+        directory,
+        path,
+        reference,
+        task.payload.timeout,
       );
       const image = await this.physical.describeImage({
         target,
@@ -1903,8 +1905,15 @@ export class SimplifiedFlowRunService {
         builderId: plan.automation ? 'manager-webhook' : 'manager',
         signal: context.signal,
       });
-      if (!image.imageId) throw new ConflictException('Docker 构建未返回可验证的镜像 ID');
-      return { ...facts, directory, exitCode: 0, imageId: image.imageId };
+      if (image.imageId !== built.Id)
+        throw new ConflictException('Docker 构建未返回可验证的镜像 ID');
+      return {
+        ...facts,
+        directory,
+        exitCode: 0,
+        imageId: image.imageId,
+        buildInputs: { contextPath: directory, dockerfile: path, digest: built.contextDigest },
+      };
     }
     return { ...facts, directory, exitCode: 0 };
   }
@@ -2100,6 +2109,11 @@ export class SimplifiedFlowRunService {
           image.buildNodeId && capture.expectedImageIds
             ? capture.expectedImageIds[image.buildNodeId]
             : capture.expectedImageId,
+          image.buildNodeId
+            ? capture.buildInputs?.[image.buildNodeId]
+            : capture.expectedImageId
+              ? Object.values(capture.buildInputs ?? {})[0]
+              : undefined,
         );
       } catch (error) {
         if (ctx.signal.aborted) throw error;
@@ -2121,6 +2135,7 @@ export class SimplifiedFlowRunService {
     entry: NonNullable<SimplifiedFinish['images']>[number],
     workspace: string | undefined,
     expectedImageId?: string,
+    buildInputs?: import('../image-rebuilds/build-source').BuildInputs,
   ) {
     const { snapshot, context: ctx } = session;
     if (plan.placement.location !== 'TARGET')
@@ -2250,6 +2265,7 @@ export class SimplifiedFlowRunService {
         name: entry.name,
         artifactDefinitionId: entry.artifactDefinitionId,
         kind: 'DOCKER_IMAGE',
+        buildInputs: entry.source === 'BUILT_IN' ? buildInputs : undefined,
         storageType: 'REMOTE_IMAGE',
         storageKey: image.imageReference!,
         imageReference: image.imageReference,

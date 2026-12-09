@@ -1,4 +1,4 @@
-import { composeEngineFixture } from './helpers/compose-engine-fixture';
+import { composeEngineFixture, fixtureSftp, fixtureCompose } from './helpers/compose-engine-fixture';
 import { gzipSync } from 'node:zlib';
 import { Readable } from 'node:stream';
 import {
@@ -769,40 +769,28 @@ for (const location of ['TARGET', 'MANAGER'] as const)
         const archiveContents = 'test archive';
         const archiveChecksum = createHash('sha256').update(archiveContents).digest('hex');
         const zippedImage = gzipSync(archiveContents, { level: 1 });
-        const runtime = composeEngineFixture(digest);
-        const imageEngine = {
-          signal: new AbortController().signal,
-          json: async (path: string) =>
-            runtime.read(path) ?? { Id: digest, Os: 'linux', Architecture: 'amd64' },
-          stream: async (path: string) =>
-            Readable.from([
-              path === '/auth'
-                ? Buffer.from(JSON.stringify({ Status: 'Login Succeeded' }))
-                : path.includes('/push?')
-                  ? Buffer.from(JSON.stringify({ aux: { Digest: digest } }))
-                  : Buffer.from(archiveContents),
-            ]),
+        const engines=new Map<string,ReturnType<typeof composeEngineFixture>>();
+        const withDocker=async (scope:SshTarget|undefined,_options:unknown,run:(engine:unknown)=>Promise<unknown>)=>{
+          const key=scope?.id??'manager';
+          if(!engines.has(key)) engines.set(key,composeEngineFixture(digest));
+          const runtime=engines.get(key)!;
+          return run({
+            signal:new AbortController().signal,
+            json:async(path:string)=>runtime.read(path)??(path==='/info'?{ID:key}:{Id:digest,Os:'linux',Architecture:'amd64'}),
+            stream:async(path:string,method:string,body?:Readable)=>
+              await runtime.stream(path,method,body,command=>{calls.push({command:'API '+command});}) ??
+                Readable.from([path.startsWith('/distribution/')?Buffer.from(JSON.stringify({Descriptor:{digest}})):path.includes('/push?')?Buffer.from(JSON.stringify({aux:{Digest:digest}})):Buffer.from(archiveContents)])
+          });
         };
-        const withDocker = async (
-          _scope: unknown,
-          _options: unknown,
-          run: (engine: unknown) => Promise<unknown>,
-        ) => run(imageEngine);
         let managers = 0;
         const uploads: { path: string; content?: string }[] = [];
         const ssh = {
-          withDocker,
+          withDocker, withSftp:fixtureSftp,
           execute: async (_target: SshTarget, command: string, options: SshOptions) => {
             calls.push({ command });
-            runtime.up(command);
-            let stdout = command.includes('config --services') ? 'web' : '';
+            let stdout = '';
             if (command.includes("printf 'VEYOPS_ARTIFACT"))
               stdout = `VEYOPS_ARTIFACT:${archiveChecksum}:${archiveContents.length}\n`;
-            else if (command.includes('image inspect') && buildOnly) stdout = digest + '\n';
-            else if (command.includes(' push ')) {
-              const tag = /:([^:']+)'$/.exec(command)?.[1];
-              stdout = `${tag}: digest: ${digest} size: 456\n`;
-            } else if (command.includes('config --images')) stdout = image + '\n';
             if (stdout) options.onData?.(stdout, 'stdout');
             return { exitCode: 0, ...(options.captureStdout && { stdout }) };
           },
@@ -812,8 +800,8 @@ for (const location of ['TARGET', 'MANAGER'] as const)
           upload: async (_t: SshTarget, _local: string, path: string) => {
             uploads.push({ path });
           },
-          download: async (_t: SshTarget, _remote: string, path: string) => {
-            await writeFile(path, archiveContents);
+          download: async (_t: SshTarget, remote: string, path: string) => {
+            await writeFile(path,remote.endsWith('.snapshot.yaml')?fixtureCompose:archiveContents);
           },
         } as unknown as SshService;
         const runner = {
@@ -828,12 +816,12 @@ for (const location of ['TARGET', 'MANAGER'] as const)
               managers++;
               await mkdir(join(workspace, 'repo'), { recursive: true });
               await writeFile(join(workspace, 'repo', 'Dockerfile'), 'FROM scratch');
-              await writeFile(join(workspace, 'repo', 'compose.yaml'), 'services: {}');
+              await writeFile(join(workspace, 'repo', 'compose.yaml'), fixtureCompose);
             }
             if (script.includes("printf 'VEYOPS_ARTIFACT"))
               await writeFile(join(workspace, 'artifact.tar.gz'), 'test archive');
             if (script.includes('/workspace/compose.yaml'))
-              await writeFile(join(workspace, 'compose.yaml'), 'services: {}');
+              await writeFile(join(workspace, 'compose.yaml'), fixtureCompose);
             return { exitCode: 0, stdout: '', stderr: '' };
           },
           run: async (
@@ -953,7 +941,7 @@ for (const location of ['TARGET', 'MANAGER'] as const)
           assert.ok(
             calls.every((c) => !c.args?.some((arg) => ['push', 'login', 'compose'].includes(arg))),
           );
-          if (location === 'MANAGER') assert.ok(calls.every((c) => c.command === 'docker'));
+          if (location === 'MANAGER') assert.ok(calls.every((c) => c.command.startsWith('API ')));
           if (artifactType === 'DOCKER_IMAGE') {
             assert.ok(
               records.every(
@@ -1000,7 +988,7 @@ for (const location of ['TARGET', 'MANAGER'] as const)
           );
           assert.equal(uploads.filter((u) => u.content?.includes(image)).length, 2);
           assert.equal(
-            calls.filter((c) => c.command.includes('up -d --no-build') && c.command.includes(image))
+            calls.filter((c) => c.command.startsWith('API start ') && c.command.includes(image))
               .length,
             2,
           );
