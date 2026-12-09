@@ -103,7 +103,10 @@ export async function prepareRecreation(api: DockerResources, id: string, refere
     requested,
   );
   check(image.Os === 'linux' && /^sha256:[a-f0-9]{64}$/.test(image.Id), '无法解析本机 Linux 镜像');
-  const actualMounts = c.Mounts ?? [];
+  const actualMounts = [...(c.Mounts ?? [])].sort((a, b) =>
+    a.Destination.localeCompare(b.Destination),
+  );
+  check(!requested.startsWith('sha256:') || requested === image.Id, '镜像 ID 与预览请求不符');
   const mounted = new Set(actualMounts.map((m) => m.Destination));
   check(
     Object.keys(image.Config?.Volumes ?? {}).every((p) => mounted.has(p)),
@@ -165,7 +168,7 @@ export async function prepareRecreation(api: DockerResources, id: string, refere
       !!n.Id && (!ep.NetworkID || n.Id === ep.NetworkID) && n.Name === network,
       '网络身份已变化',
     );
-    const aliases = (ep.Aliases ?? []).filter((a) => a !== id && a !== id.slice(0, 12));
+    const aliases = (ep.Aliases ?? []).filter((a) => a !== id && a !== id.slice(0, 12)).sort();
     endpoints[network] = {
       NetworkID: n.Id,
       ...(aliases.length && { Aliases: aliases }),

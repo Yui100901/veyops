@@ -143,6 +143,7 @@ async function run() {
       return run({
         json: async (path) => {
           commands.push({ host: target.id, command: path });
+          if (path === '/info') return { ID: target.id, ServerVersion: 'fixture' };
           if (path === '/containers/json?all=1')
             return [
               {
@@ -155,13 +156,16 @@ async function run() {
             ];
           const imageId = 'sha256:' + 'd'.repeat(64);
           if (path === '/images/' + encodeURIComponent(imageId) + '/json')
-            return { Id: imageId, Config: {} };
+            return { Id: imageId, Os: 'linux', Config: {} };
           if (path !== '/containers/' + id + '/json') throw new EngineError(404);
           return {
             Id: id,
             Name: '/orders',
             Image: imageId,
             HostConfig: {},
+            State: { Status: 'running', Running: true },
+            Mounts: [],
+            NetworkSettings: { Networks: {}, Ports: {} },
             Config: { Image: 'fixture:v1', Tty: true, Env: ['PRIVATE=browser-fixture-secret'] },
           };
         },
@@ -423,6 +427,18 @@ async function run() {
       'PASS container reverse opens in the monitoring page and masks secrets in Compose and run exports',
     );
 
+    await page.locator('.runtime-list summary').filter({ hasText: '更多操作' }).click();
+    await page.getByRole('button', { name: '重建容器', exact: true }).click();
+    const recreation = page.getByRole('dialog', { name: '重建容器 · orders' });
+    await recreation.getByRole('button', { name: '预览重建' }).click();
+    await recreation.getByRole('button', { name: '确认重建' }).waitFor();
+    assert.doesNotMatch(await recreation.innerText(), /browser-fixture-secret/);
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: '容器重建记录' }).click();
+    const receipts = page.getByRole('dialog', { name: '容器重建记录' });
+    await receipts.getByText('暂无重建记录。').waitFor();
+    await page.keyboard.press('Escape');
+    console.log('PASS read-only recreation preview and history without confirming a cutover');
     await page.getByRole('link', { name: '返回告警位置' }).click();
     await page.getByRole('link', { name: '使用运维方案处置' }).click();
     await page.getByLabel('任务内容').selectOption(fixedPlan.id);

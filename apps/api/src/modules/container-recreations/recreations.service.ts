@@ -31,6 +31,8 @@ function receipt(row: RecreationRow): RecreationReceipt {
     fingerprint: row.fingerprint,
     candidateId: row.candidate_id,
     cutover: !!row.cutover,
+    step: row.step,
+    updatedAt: row.updated_at,
   };
 }
 function present(row: RecreationRow) {
@@ -198,7 +200,8 @@ export class ContainerRecreations {
       const latest = await this.row(server, id);
       if (latest.lease !== lease) return present(latest);
       const failure = reason(e, 'Docker 未确认本次操作，请检查引擎连接与资源状态');
-      if (latest.step === 'VALIDATING') return this.finish(latest, lease, 'FAILED', failure, user);
+      if (['VALIDATING', 'REJECTED'].includes(latest.step))
+        return this.finish(latest, lease, 'FAILED', failure, user);
       return this.restore(latest, lease, user, failure);
     }
     return this.finish(await this.row(server, id), lease, 'SUCCEEDED', evidence, user);

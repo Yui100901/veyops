@@ -11,6 +11,14 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { withIsolatedPostgres, postgresTestUrl } from './helpers/isolated-postgres';
 import type { DockerManagement } from '../infrastructure/docker/docker-management.module';
 
+function latch() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { resolve, promise };
+}
+
 async function verify(url?: string) {
   const dir = await mkdtemp(join(tmpdir(), 'veyops-rerun-'));
   const password = randomBytes(20).toString('hex');
@@ -47,8 +55,8 @@ async function verify(url?: string) {
     networks: [],
     healthcheck: false,
   };
-  const entered = Promise.withResolvers<void>(),
-    resume = Promise.withResolvers<void>();
+  const entered = latch(),
+    resume = latch();
   let executions = 0,
     restores = 0;
   const docker: Pick<DockerManagement, 'preview' | 'replace' | 'restore'> = {
@@ -117,7 +125,12 @@ async function verify(url?: string) {
     const started = run(a)
       .expect(201)
       .then((r) => r.body.data);
-    await entered.promise;
+    await Promise.race([
+      entered.promise,
+      started.then(() => {
+        throw Error('Execution returned before entering the adapter');
+      }),
+    ]);
     try {
       assert.equal((await run(a).expect(201)).body.data.status, 'RUNNING');
       await run(b).expect(409);

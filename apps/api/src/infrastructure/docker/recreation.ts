@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { EngineError } from './engine';
 import { DockerResources } from './resources';
 import {
   prepareRecreation,
@@ -15,6 +16,8 @@ export interface RecreationReceipt {
   fingerprint: string;
   candidateId: string | null;
   cutover: boolean;
+  step?: string;
+  updatedAt?: number;
 }
 export const previousName = (id: string) => 'veyops-previous-' + id;
 const candidateName = (id: string) => 'veyops-next-' + id;
@@ -54,14 +57,21 @@ export async function replaceContainer(
     '本次操作使用的临时名称已被占用',
   );
   await save({ step: 'CREATING' });
-  const id = await api.create(next, {
-    ...body,
-    Labels: { ...body.Labels, [recreationOwner]: r.id },
-  });
+  let id: string;
+  try {
+    id = await api.create(next, { ...body, Labels: { ...body.Labels, [recreationOwner]: r.id } });
+  } catch (error) {
+    if (error instanceof EngineError && [400, 404, 409].includes(error.status))
+      await save({ step: 'REJECTED' });
+    throw error;
+  }
   await save({ step: 'CANDIDATE', candidateId: id });
   await prepare();
-  await save({ step: 'CUTOVER', cutover: true });
-  if (s.wasRunning) await api.control(s.originalId, 'STOP');
+  await save({ step: s.wasRunning ? 'STOPPING' : 'CUTOVER', cutover: true });
+  if (s.wasRunning) {
+    await api.control(s.originalId, 'STOP');
+    await save({ step: 'CUTOVER' });
+  }
   const stopped = await api.container<RecreationInspect>(s.originalId);
   requireState(
     stopped.Id === s.originalId && stopped.Name === '/' + s.name && !stopped.State.Running,
@@ -119,6 +129,18 @@ export async function recoverContainer(api: DockerResources, r: RecreationReceip
   const current = await api.byName<RecreationInspect>(s.name);
   const staged = await api.byName<RecreationInspect>(candidateName(r.id));
   const candidate = [current, staged].find((c) => c && owns(c, r));
+  // A closed socket is not a negative acknowledgement. Give the daemon time to
+  // finish a dispatched create or stop before treating an unchanged observation as final.
+  if (r.updatedAt !== undefined && Date.now() - r.updatedAt < 180_000) {
+    requireState(
+      !(r.step === 'CREATING' && !candidate && !r.candidateId),
+      '创建请求回执丢失，暂未观察到候选，请三分钟后核对并恢复',
+    );
+    requireState(
+      !(r.step === 'STOPPING' && old.State.Running),
+      '停止请求回执丢失，旧容器可能仍在退出，请三分钟后核对并恢复',
+    );
+  }
   if (r.candidateId && !candidate) {
     // If an administrator renamed our candidate, it might still be serving the application.
     const known = await api.byName<RecreationInspect>(r.candidateId);
