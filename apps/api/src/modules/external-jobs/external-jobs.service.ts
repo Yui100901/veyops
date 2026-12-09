@@ -213,13 +213,15 @@ export class ExternalJobs implements OnApplicationBootstrap, OnApplicationShutdo
   private running = false;
   constructor(private readonly store: DatabaseService) {}
   onApplicationBootstrap() {
-    if (process.env.WORKER_ENABLED !== 'false') {
-      this.timer = setInterval(
-        () => void this.tick().catch(() => Logger.error('外部作业周期检查失败', 'ExternalJobs')),
-        15000,
-      );
-      this.timer.unref();
-    }
+    if (process.env.WORKER_ENABLED !== 'false') this.start();
+  }
+  start() {
+    if (this.timer) return;
+    this.timer = setInterval(
+      () => void this.tick().catch(() => Logger.error('外部作业周期检查失败', 'ExternalJobs')),
+      15_000,
+    );
+    this.timer.unref();
   }
   onApplicationShutdown() {
     clearInterval(this.timer);
