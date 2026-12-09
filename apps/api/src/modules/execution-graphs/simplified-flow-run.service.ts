@@ -281,6 +281,7 @@ export type SimplifiedSnapshotRequest = {
   imageIds: string[];
   expectedImageId?: string;
   expectedImageIds?: Record<string, string>;
+  buildInputs?: Record<string, import('../image-rebuilds/build-source').BuildInputs>;
   checkoutCompleted: boolean;
 };
 
@@ -1906,7 +1907,13 @@ export class SimplifiedFlowRunService {
       });
       if (image.imageId !== built.Id)
         throw new ConflictException('Docker 构建未返回可验证的镜像 ID');
-      return { ...facts, directory, exitCode: 0, imageId: image.imageId };
+      return {
+        ...facts,
+        directory,
+        exitCode: 0,
+        imageId: image.imageId,
+        buildInputs: { contextPath: directory, dockerfile: path, digest: built.contextDigest },
+      };
     }
     return { ...facts, directory, exitCode: 0 };
   }
@@ -2102,6 +2109,11 @@ export class SimplifiedFlowRunService {
           image.buildNodeId && capture.expectedImageIds
             ? capture.expectedImageIds[image.buildNodeId]
             : capture.expectedImageId,
+          image.buildNodeId
+            ? capture.buildInputs?.[image.buildNodeId]
+            : capture.expectedImageId
+              ? Object.values(capture.buildInputs ?? {})[0]
+              : undefined,
         );
       } catch (error) {
         if (ctx.signal.aborted) throw error;
@@ -2123,6 +2135,7 @@ export class SimplifiedFlowRunService {
     entry: NonNullable<SimplifiedFinish['images']>[number],
     workspace: string | undefined,
     expectedImageId?: string,
+    buildInputs?: import('../image-rebuilds/build-source').BuildInputs,
   ) {
     const { snapshot, context: ctx } = session;
     if (plan.placement.location !== 'TARGET')
@@ -2252,6 +2265,7 @@ export class SimplifiedFlowRunService {
         name: entry.name,
         artifactDefinitionId: entry.artifactDefinitionId,
         kind: 'DOCKER_IMAGE',
+        buildInputs: entry.source === 'BUILT_IN' ? buildInputs : undefined,
         storageType: 'REMOTE_IMAGE',
         storageKey: image.imageReference!,
         imageReference: image.imageReference,

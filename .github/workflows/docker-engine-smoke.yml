@@ -15,6 +15,7 @@ on:
       - 'apps/api/src/modules/container-recreations/**'
       - 'apps/api/src/core/database/container-recreations.ts'
       - 'apps/web/src/pages/service-monitor/ContainerRecreation.tsx'
+      - 'apps/api/src/modules/image-rebuilds/**'
       - 'apps/api/src/modules/images/**'
       - 'apps/api/src/modules/service-logs/**'
       - 'apps/api/src/modules/artifacts/**'

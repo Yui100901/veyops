@@ -166,12 +166,15 @@ export interface PipelineSnapshot {
   secretCredentialNonces?: Record<string, string>;
 }
 export interface PipelineArtifact {
+  rebuildParent?: { artifactId?: string; imageId?: string; serverId?: string };
+  rebuildRecipe?: import('../image-rebuilds/build-source').BuildRecipe;
   artifactDefinitionId?: string;
   sources?: import('../artifacts/artifact-sources').ArtifactSource[];
   id: string;
   storageKey: string;
   archiveKey?: string;
   archiveImageId?: string;
+  buildInputs?: import('../image-rebuilds/build-source').BuildInputs;
   builtImageId?: string;
   builtImagePlatform?: string;
   archiveImagePlatform?: string;
@@ -195,6 +198,7 @@ export interface BuildOutput {
   localArchive?: string;
   archiveKey?: string;
   archiveImageId?: string;
+  buildInputs?: import('../image-rebuilds/build-source').BuildInputs;
   builtImageId?: string;
   builtImagePlatform?: string;
   archiveImagePlatform?: string;

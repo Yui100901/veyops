@@ -598,6 +598,7 @@ export class TaskWorkerService implements OnApplicationBootstrap, OnModuleDestro
       const executionFailed = Boolean(
         failure && !(cancelled && failure.cause instanceof TaskLeaseUnavailableError),
       );
+      const imageRebuild = task.task_type === 'IMAGE_REBUILD';
       const graphModule =
         task.task_type === 'GRAPH_MODULE' ||
         (task.task_type === 'PIPELINE' &&
@@ -617,14 +618,15 @@ export class TaskWorkerService implements OnApplicationBootstrap, OnModuleDestro
       const workerInterrupted = interrupted || this.stopping || this.sqliteLeaseLost;
       const sshError =
         graphModule && failure?.cause instanceof SshExecutionError ? failure.cause : undefined;
+      const handlerDeterminesOutcome = graphModule || imageRebuild;
       let uncertain =
         workerInterrupted ||
-        (executionFailed && !graphModule) ||
+        (executionFailed && !handlerDeterminesOutcome) ||
         abandoned ||
         sshError?.kind === 'NEEDS_ATTENTION';
       let status = uncertain
         ? 'NEEDS_ATTENTION'
-        : graphModule
+        : handlerDeterminesOutcome
           ? cancelled
             ? 'CANCELLED'
             : executionFailed
@@ -643,6 +645,7 @@ export class TaskWorkerService implements OnApplicationBootstrap, OnModuleDestro
       if (workerInterrupted) error = EXECUTION_INTERRUPTED;
       else if (uncertain) error = EXECUTION_FAILED;
       else if (status === 'CANCELLED') error = targetError ?? CANCELLED;
+      else if (imageRebuild && executionFailed) error = '镜像重建失败，请查看任务日志';
       else if (graphModule && executionFailed) error = '执行图功能节点失败，请查看任务日志';
       else if (status !== 'SUCCESS') {
         error =

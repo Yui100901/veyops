@@ -831,7 +831,7 @@ export class BuildsService {
     const definition = session.snapshot.definition;
     const imageReference = localImageTag(session, target.id);
     const source = declaration?.imageReference && checkedImageReference(declaration.imageReference);
-    let builtId: string | undefined;
+    let built: Awaited<ReturnType<BuildsService['buildWorkspaceImage']>> | undefined;
     if (!source) {
       const directory = posix.join(work, 'repo', relativePath(definition.repoPath || '.'));
       if (declaration?.required === false)
@@ -841,20 +841,24 @@ export class BuildsService {
           session,
           30,
         );
-      builtId = (
-        await this.buildWorkspaceImage(
-          session,
-          directory,
-          definition.dockerfilePath,
-          imageReference,
-          1200,
-          target,
-        )
-      ).Id;
+      built = await this.buildWorkspaceImage(
+        session,
+        directory,
+        definition.dockerfilePath,
+        imageReference,
+        1200,
+        target,
+      );
     }
-    const imageId = builtId ?? (await this.buildImageId(session, imageReference, target, source));
+    const buildInputs = built && {
+      contextPath: definition.repoPath || '.',
+      dockerfile: definition.dockerfilePath,
+      digest: built.contextDigest,
+    };
+    const imageId = built?.Id ?? (await this.buildImageId(session, imageReference, target, source));
     if (session.snapshot.graph && this.physical) {
       return {
+        buildInputs,
         imageReference,
         imageId,
         physical: await this.physical.describeImage({
@@ -866,6 +870,7 @@ export class BuildsService {
       };
     }
     return {
+      buildInputs,
       imageReference,
       imageId,
       ...(await this.buildImageArchive(session, imageReference, target, imageId)),
@@ -1582,20 +1587,25 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
       const imageReference = localImageTag(session);
       const source =
         declaration?.imageReference && checkedImageReference(declaration.imageReference);
-      const imageId = source
-        ? await this.buildImageId(session, imageReference, undefined, source)
-        : (
-            await this.buildWorkspaceImage(
-              session,
-              buildContext,
-              d.dockerfilePath,
-              imageReference,
-              1200,
-            )
-          ).Id;
+      const built = source
+        ? undefined
+        : await this.buildWorkspaceImage(
+            session,
+            buildContext,
+            d.dockerfilePath,
+            imageReference,
+            1200,
+          );
+      const imageId =
+        built?.Id ?? (await this.buildImageId(session, imageReference, undefined, source));
       return {
         imageReference,
         imageId,
+        buildInputs: built && {
+          contextPath: d.repoPath || '.',
+          dockerfile: d.dockerfilePath,
+          digest: built.contextDigest,
+        },
         physical:
           session.snapshot.graph && this.physical
             ? await this.physical.describeImage({
@@ -1631,6 +1641,11 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
     if (buildOnly) {
       return {
         ...offline,
+        buildInputs: {
+          contextPath: d.repoPath || '.',
+          dockerfile: d.dockerfilePath,
+          digest: built.contextDigest,
+        },
         builtImageId: built.Id,
         builtImagePlatform: inspectedPlatform(built),
         imageReference: `${repository}@${imageDigest}`,
@@ -1655,6 +1670,11 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
     if (session.snapshot.managedCompose)
       return {
         ...offline,
+        buildInputs: {
+          contextPath: d.repoPath || '.',
+          dockerfile: d.dockerfilePath,
+          digest: built.contextDigest,
+        },
         builtImageId: built.Id,
         builtImagePlatform: inspectedPlatform(built),
         imageReference: `${repository}@${imageDigest}`,
@@ -1677,6 +1697,11 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
       imageTag,
       imageDigest,
       localCompose,
+      buildInputs: {
+        contextPath: d.repoPath || '.',
+        dockerfile: d.dockerfilePath,
+        digest: built.contextDigest,
+      },
       builtImageId: built.Id,
       builtImagePlatform: inspectedPlatform(built),
       cleanup,

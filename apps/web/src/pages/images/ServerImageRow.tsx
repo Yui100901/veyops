@@ -1,6 +1,7 @@
 import { useResource } from '../../api';
 import { ErrorBanner, Loading } from '../../components';
 import { deliveryPath } from '../delivery/delivery-route';
+import { ImageRebuildButton } from './ImageRebuild';
 import { ImageArtifactLinks } from './ImageArtifactLinks';
 import { ImageInventoryRow } from './ImageInventoryList';
 import type { ServerImage } from './image-types';
@@ -119,6 +120,9 @@ export function ServerImageRow({
           </div>
         )}
       </dl>
+      {canOperate && !linked.length && (
+        <ImageRebuildButton serverId={serverId} imageId={image.imageId} canOperate />
+      )}
       <ImageUsage serverId={serverId} id={image.imageId} />
       {canOperate && selected && refs.length > 1 && (
         <label className="image-ref-choice">
