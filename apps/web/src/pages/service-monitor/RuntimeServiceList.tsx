@@ -68,7 +68,9 @@ function RecentOperations({
   const records = useResource<OperationRecord[]>(path, 3000, (rows) =>
     rows.every((row) => row.status !== 'PROCESSING'),
   );
-  const savedPath = tracked ? path + '/' + tracked.requestId : null;
+  const linkedId = new URLSearchParams(window.location.hash.split('?')[1]).get('operationId');
+  const detailId = linkedId || tracked?.requestId;
+  const savedPath = detailId ? path + '/' + encodeURIComponent(detailId) : null;
   const saved = useResource<OperationRecord>(savedPath, 3000, (row) => row.status !== 'PROCESSING');
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
@@ -89,11 +91,11 @@ function RecentOperations({
     }
   }
   return (
-    <details className="runtime-history" open={tracked ? true : undefined}>
+    <details className="runtime-history" open={detailId ? true : undefined}>
       <summary>最近启停操作</summary>
       <RefreshButton onClick={() => void Promise.all([records.reload(), saved.reload()])} />
-      <ErrorBanner error={records.error || error} />
-      {tracked && saved.error && !rows.some((r) => r.id === tracked.requestId) && (
+      <ErrorBanner error={records.error || (linkedId ? saved.error : undefined) || error} />
+      {!linkedId && tracked && saved.error && !rows.some((r) => r.id === tracked.requestId) && (
         <div role="status">
           上次确认的请求尚未取得回执。<code>{tracked.requestId}</code>
           {canEdit && (
@@ -112,6 +114,7 @@ function RecentOperations({
       <ul>
         {rows.map((row) => (
           <li key={row.id}>
+            {linkedId === row.id && <span className="tag">关联变更</span>}
             {row.id === tracked?.requestId && (
               <span className="tag" title={'操作编号 ' + row.id}>
                 上次确认

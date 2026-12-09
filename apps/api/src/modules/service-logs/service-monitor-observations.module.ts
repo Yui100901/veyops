@@ -1,3 +1,5 @@
+import { eventChanges } from './event-changes';
+import type { AuthRequest } from '../auth/auth.guard';
 import {
   BadRequestException,
   Controller,
@@ -8,6 +10,7 @@ import {
   ParseUUIDPipe,
   Post,
   Query,
+  Req,
 } from '@nestjs/common';
 import { Roles } from '../auth/auth.decorators';
 import { DatabaseService } from '../../core/database/database.service';
@@ -25,6 +28,22 @@ class ServiceMonitorObservationController {
     private readonly state: ServiceMonitorObservations,
     private readonly database: DatabaseService,
   ) {}
+  @Get('service-monitor-events/:id/changes') changes(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() req: AuthRequest,
+    @Query('minutes') minutes?: string,
+    @Query('scope') scope?: string,
+    @Query('cursor') cursor?: string,
+  ) {
+    return eventChanges(
+      this.database,
+      id,
+      req.user.role,
+      Number(minutes ?? 30),
+      scope ?? 'service',
+      cursor,
+    );
+  }
   @Get('service-monitor-events/:id/context') context(@Param('id', ParseUUIDPipe) id: string) {
     return this.state.eventContext(id);
   }

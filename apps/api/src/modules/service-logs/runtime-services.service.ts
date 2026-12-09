@@ -380,6 +380,7 @@ export class RuntimeServices {
     if (saved) return saved;
     const target = await this.servers.get(serverId);
     const item = await this.find(target, type, id);
+    const [associations] = await this.associations(serverId, [item]);
     const detail = { operationId: requestId, type, instance: id, name: item.name, action };
     await this.expireOperations(serverId);
     const acquired = await db.transaction().execute(async (tx) => {
@@ -401,8 +402,22 @@ export class RuntimeServices {
         .onConflict((c) => c.doNothing())
         .returning('id')
         .executeTakeFirst();
-      if (claim)
+      if (claim) {
+        const links = associations.flatMap((a) =>
+          a.locationId && !a.candidate
+            ? [
+                {
+                  operation_id: requestId,
+                  location_id: a.locationId,
+                  project_id: a.projectId,
+                  service_id: a.serviceId,
+                },
+              ]
+            : [],
+        );
+        if (links.length) await tx.insertInto('runtime_change_links').values(links).execute();
         await this.audit.record(userId, 'runtime_service.request', 'server', serverId, detail, tx);
+      }
       return Boolean(claim);
     });
     if (!acquired) {
