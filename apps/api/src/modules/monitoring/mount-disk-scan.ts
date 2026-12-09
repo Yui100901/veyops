@@ -64,10 +64,12 @@ def layer_sources():
         store=os.path.join(root,"overlay2")
         store_here=on_mount(store)
         candidates={}
-        if len(records)>64: notes.add("镜像清单超过本次核对上限，共享层按已核实镜像统计")
+        complete=len(records)<=64
+        if not complete: notes.add("镜像清单超过本次核对上限")
         for entry in records[:64]:
             image=entry.get("Id","")
             if not re.fullmatch(r"sha256:[a-f0-9]{64}",image):
+                complete=False
                 notes.add("镜像清单含无法辨认的实例")
                 continue
             if image in candidates: continue
@@ -91,9 +93,11 @@ def layer_sources():
                 if local_layers: images.append(summary)
                 for path in local_layers: layer_owners.setdefault(path,set()).add(image)
             except (OSError,ValueError,KeyError,TypeError,http.client.HTTPException):
+                complete=False
                 if store_here:
                     images.append(summary)
                 notes.add("部分镜像层的位置或大小无法核实")
+        return complete
     except (OSError,ValueError,KeyError,TypeError,http.client.HTTPException):
         notes.add("Docker 引擎不可读或检查超时")
 
@@ -162,8 +166,9 @@ def expired(signum, frame):
     raise DockerBudgetExpired()
 signal.signal(signal.SIGALRM,expired)
 signal.setitimer(signal.ITIMER_REAL,3)
+inventory_complete=False
 try:
-    layer_sources()
+    inventory_complete=layer_sources()
 except DockerBudgetExpired:
     notes.add("Docker 引擎检查达到时限")
 finally:
@@ -173,10 +178,15 @@ for p, owners in layer_owners.items():
         notes.add("镜像层占用整个挂载点，已跳过遍历"); continue
     if p in roots:
         notes.add("登记路径与 Docker 层重复，已归入登记路径"); continue
-    roots[p]={"image":next(iter(owners)) if len(owners)==1 else "*"}
+    if len(owners)==1 and not inventory_complete:
+        notes.add("镜像清单不完整，无法确认独占的镜像层已计入未归因部分")
+        roots[p]=None
+    else:
+        roots[p]={"image":next(iter(owners)) if len(owners)==1 else "*"}
 rows=[]
 exhausted=False
 for p,desc in sorted(roots.items(),key=lambda item: (-len(item[0]),item[0])):
+    if desc is None: continue
     counter={"bytes":0,"ok":True,"single":False,"size":0}
     try:
         if exhausted or time.monotonic()>=deadline: raise Exhausted()

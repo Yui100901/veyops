@@ -57,12 +57,13 @@ for (const postgres of [false, true]) {
 
       const requests: string[] = [];
       let blocked = false;
+      let unreadableImage: string | undefined;
       const socket = join(dir, 'docker.sock');
       const docker = createServer((req, res) => {
         const path = req.url!;
         requests.push(req.method + ' ' + path);
         let body: unknown;
-        if (blocked) res.statusCode = 403;
+        if (blocked || path === '/images/' + unreadableImage + '/json') res.statusCode = 403;
         else if (path === '/info') body = { DockerRootDir: dockerRoot, Driver: 'overlay2' };
         else if (path === '/images/json?all=1')
           body = imageIds.map((Id, i) => ({ Id, RepoTags: ['demo:' + i], Size: 100_000_000 }));
@@ -342,6 +343,15 @@ for (const postgres of [false, true]) {
       assert.equal(reflink.verifiedReclaimableBytes, null);
       assert.equal(reflink.unattributedBytes, null);
       possibleReflinks = false;
+      // The second image still owns the common layer when its inspect request fails.
+      unreadableImage = imageIds[1];
+      const incomplete = await inventory.inspect(server, disk.mount);
+      assert.equal(incomplete.status, 'PARTIAL');
+      assert.equal(incomplete.items.filter((item) => item.kind === 'IMAGE').length, 0);
+      assert.equal(incomplete.docker.sharedBytes, null);
+      assert.equal(incomplete.attributedBytes, sum - first - second - shared);
+      assert.ok(incomplete.notes.some((note) => note.includes('镜像清单不完整')));
+      unreadableImage = undefined;
       await db
         .updateTable('artifacts')
         .set({ pinned_at: now })

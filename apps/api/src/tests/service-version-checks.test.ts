@@ -194,12 +194,12 @@ async function verify(databaseUrl?: string) {
       environment: string,
       version: string,
       time: number,
+      deployPath = '/srv/version-check-service',
     ) => {
       const task = randomUUID(),
         run = randomUUID(),
         target = randomUUID(),
-        id = randomUUID(),
-        deployPath = '/srv/version-check-service';
+        id = randomUUID();
       const scopeKey = JSON.stringify([projectId, serviceId, serverId, 'FILE', deployPath]);
       await db
         .insertInto('tasks')
@@ -402,6 +402,21 @@ async function verify(databaseUrl?: string) {
     assert.equal(invalidated.status, 'UNKNOWN');
     assert.equal(invalidated.actual, null);
     assert.equal(invalidated.previous?.actual, 'releases/' + expected[0]);
+    // A first activation or an additional path can appear while another target is being read.
+    await assign(JSON.stringify(selection));
+    let activate: Promise<void> | undefined;
+    sshFixture.duringRead = () =>
+      (activate ??= (async () => {
+        await fixtureRelease(servers[5]!, environmentId, randomUUID(), now + 200);
+        await fixtureRelease(servers[2]!, environmentId, randomUUID(), now + 200, '/srv/second');
+      })());
+    const newLocations = await run([servers[0]!, servers[2]!, servers[5]!]);
+    assert.equal(location(newLocations, 0).status, 'MATCH');
+    assert.equal(location(newLocations, 2).status, 'UNKNOWN');
+    assert.equal(location(newLocations, 5).status, 'UNKNOWN');
+    assert.equal(location(newLocations, 2).actual, null);
+    assert.equal(location(newLocations, 5).expectedRecordId, null);
+    delete sshFixture.duringRead;
     await checkStandaloneVersion(db, {
       projectId,
       serviceId,

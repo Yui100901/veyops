@@ -404,6 +404,12 @@ export class VersionChecksService {
     const current = new Map(
       currentHeads.map((h) => [key(h.serverId, h.scopeKey), h.current?.deploymentRecordId ?? null]),
     );
+    const initialScopes = new Set(heads.map((h) => key(h.serverId, h.scopeKey)));
+    const hostsWithNewLocations = new Set(
+      currentHeads
+        .filter((h) => h.current && !initialScopes.has(key(h.serverId, h.scopeKey)))
+        .map((h) => h.serverId),
+    );
     const counts = emptyCounts();
     const byServer = new Map(results.map((t) => [t.serverId, t]));
     const ordered = ids.map((serverId) => byServer.get(serverId)!);
@@ -411,6 +417,7 @@ export class VersionChecksService {
       const before = identities.get(target.serverId);
       for (const l of target.locations) {
         if (
+          hostsWithNewLocations.has(target.serverId) ||
           (l.expectedRecordId && before && !sameIdentity(before, ending.get(target.serverId))) ||
           (current.get(key(target.serverId, l.scopeKey)) ?? null) !== l.expectedRecordId
         ) {
