@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import 'reflect-metadata';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -128,7 +129,22 @@ function fixture(
       _target: unknown,
       _options: unknown,
       run: (engine: unknown) => Promise<unknown>,
-    ) => run({ json: async () => ({ ID: 'fixture-engine' }) }),
+    ) =>
+      run({
+        json: async () => ({ ID: 'fixture-engine' }),
+        stream: async (path: string) => {
+          const url = new URL('http://fixture' + path);
+          const tag = url.searchParams.get('tag')!;
+          let events = '';
+          await remote('API push ' + tag, {
+            timeout: 30,
+            onData: (line) => {
+              events += line;
+            },
+          });
+          return Readable.from([Buffer.from(events)]);
+        },
+      }),
     execute: async (_: SshTarget, command: string, options: SshOptions) => {
       commands.push(command);
       let stdout = '';
@@ -517,9 +533,15 @@ test('same-commit deployments build in different subdirectories and push and use
       if (++buildCount === 2) finishBuilds();
       await buildsReady;
     } else if (command.includes(' push ')) {
-      const tag = tagOf(command);
-      options?.onData?.(`another-tag: digest: sha256:${'c'.repeat(64)} size: 123\n`, 'stdout');
-      options?.onData?.(`${tag}: digest: ${digests.get(tag)} size: 123\n`, 'stdout');
+      const tag = command.slice('API push '.length);
+      options?.onData?.(
+        JSON.stringify({ aux: { Tag: 'another-tag', Digest: 'sha256:' + 'c'.repeat(64) } }) + '\n',
+        'stdout',
+      );
+      options?.onData?.(
+        JSON.stringify({ aux: { Tag: tag, Digest: digests.get(tag) } }) + '\n',
+        'stdout',
+      );
     } else if (command.includes('config --images')) {
       const image = /VEYOPS_IMAGE='([^']+)'/.exec(command)![1];
       options?.onData?.(image, 'stdout');
@@ -546,7 +568,10 @@ test('same-commit deployments build in different subdirectories and push and use
 test('a push response without the current tag digest never starts a Compose release', async () => {
   const environment = fixture(async (command, options) => {
     if (command.includes(' push '))
-      options?.onData?.(`another-tag: digest: sha256:${'c'.repeat(64)} size: 123\n`, 'stdout');
+      options?.onData?.(
+        JSON.stringify({ aux: { Tag: 'another-tag', Digest: 'sha256:' + 'c'.repeat(64) } }) + '\n',
+        'stdout',
+      );
   }, true);
   await environment.run(task(imageSnapshot()));
   assert.deepEqual(environment.statuses, ['FAILED']);
@@ -567,8 +592,8 @@ test('Compose activation checks the actual image and supports successful short-l
   const incorrectId = 'sha256:' + 'b'.repeat(64);
   const environment = fixture(async (command, options) => {
     if (command.includes(' push ')) {
-      const tag = /:([^:']+)'$/.exec(command)?.[1];
-      options?.onData?.(`${tag}: digest: ${digest} size: 123\n`, 'stdout');
+      const tag = command.slice('API push '.length);
+      options?.onData?.(JSON.stringify({ aux: { Tag: tag, Digest: digest } }) + '\n', 'stdout');
     }
     if (command.includes('config --images')) options?.onData?.(image, 'stdout');
   }, true);
@@ -615,8 +640,11 @@ test('a failed Compose activation retains its exit code and lock with a port con
   const image = 'registry.example.invalid/test@sha256:' + 'd'.repeat(64);
   const environment = fixture(async (command, options) => {
     if (command.includes(' push ')) {
-      const tag = /:([^:']+)'$/.exec(command)?.[1];
-      options?.onData?.(`${tag}: digest: sha256:${'d'.repeat(64)} size: 123\n`, 'stdout');
+      const tag = command.slice('API push '.length);
+      options?.onData?.(
+        JSON.stringify({ aux: { Tag: tag, Digest: 'sha256:' + 'd'.repeat(64) } }) + '\n',
+        'stdout',
+      );
     }
     if (command.includes('config --images')) options?.onData?.(image, 'stdout');
     if (command.includes('up -d --no-build')) {

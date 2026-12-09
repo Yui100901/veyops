@@ -771,7 +771,12 @@ for (const location of ['TARGET', 'MANAGER'] as const)
         const imageEngine = {
           signal: new AbortController().signal,
           json: async () => ({ Id: digest, Os: 'linux', Architecture: 'amd64' }),
-          stream: async () => Readable.from([Buffer.from(archiveContents)]),
+          stream: async (path: string) =>
+            Readable.from([
+              path.includes('/push?')
+                ? Buffer.from(JSON.stringify({ aux: { Digest: digest } }))
+                : Buffer.from(archiveContents),
+            ]),
         };
         const withDocker = async (
           _scope: unknown,

@@ -40,9 +40,13 @@ test('Engine HTTP negotiates a supported version over SSH streamlocal, validates
       ctx.method === 'password' && ctx.password === 'fixture' ? ctx.accept() : ctx.reject(),
     );
     client.on('openssh.streamlocal', (accept, reject, info) => {
-      if (info.socketPath !== '/run/user/1000/docker.sock') return reject();
+      const live =
+        process.env.TEST_DOCKER_SOCKET && info.socketPath === process.env.TEST_DOCKER_SOCKET;
+      if (!live && info.socketPath !== '/run/user/98765/docker.sock') return reject();
       const stream = accept();
-      const peer = createConnection({ host: '127.0.0.1', port });
+      const peer = live
+        ? createConnection({ path: info.socketPath })
+        : createConnection({ host: '127.0.0.1', port });
       peer.on('error', () => stream.destroy());
       stream.on('error', () => peer.destroy());
       stream.on('close', () => peer.destroy());
@@ -64,12 +68,25 @@ test('Engine HTTP negotiates a supported version over SSH streamlocal, validates
     username: 'user',
     credentialId: 'test',
     hostKeyFingerprint: createHash('sha256').update(hostKey).digest('hex'),
-    dockerSocketPath: '/run/user/1000/docker.sock',
+    dockerSocketPath: '/run/user/98765/docker.sock',
   };
   assert.deepEqual(
     await service.withDocker(target, { timeout: 5 }, (e) => dockerLogs(e, id, false, { limit: 2 })),
     ['stdout', 'stderr'],
   );
+  if (process.env.TEST_DOCKER_SOCKET) {
+    const liveTarget = { ...target, dockerSocketPath: process.env.TEST_DOCKER_SOCKET };
+    const throughSsh = await service.withDocker(liveTarget, { timeout: 10 }, (engine) =>
+      engine.json<{ ID: string }>('/info'),
+    );
+    const local = await withLocalEngine(
+      liveTarget.dockerSocketPath,
+      AbortSignal.timeout(10_000),
+      (engine) => engine.json<{ ID: string }>('/info'),
+    );
+    assert.ok(throughSsh.ID);
+    assert.equal(throughSsh.ID, local.ID);
+  }
   await assert.rejects(
     service.withDocker({ ...target, hostKeyFingerprint: 'wrong' }, { timeout: 2 }, (e) =>
       e.json('/info'),
@@ -311,6 +328,9 @@ test(
       const result = await runBuildContainer(
         {
           taskId: 'smoke',
+          isolatedSocket: process.env.TEST_DOCKER_ROOTLESS
+            ? process.env.TEST_DOCKER_SOCKET
+            : undefined,
           workspace,
           image: process.env.TEST_DOCKER_IMAGE!,
           env: [],

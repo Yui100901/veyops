@@ -25,7 +25,6 @@ import {
   namedArtifactSession,
   enterRepositoryDirectory,
   packScript,
-  pushedImageDigest,
   registryImageTag,
   resolveRepositoryFile,
 } from '../builds/builds.service';
@@ -1454,14 +1453,7 @@ fi
       1200,
       'Docker 镜像构建失败。请检查 Dockerfile、基础镜像及依赖源的网络和权限',
     );
-    const output = await this.builds.remoteCapture(
-      target,
-      `${remoteDockerCommand(target)} --config ${q(config)} push ${q(image)}`,
-      session,
-      1200,
-      '镜像推送失败。请检查 Registry 的网络、认证和仓库写入权限',
-    );
-    const digest = pushedImageDigest(output, tag);
+    const digest = await this.builds.pushBuildImage(session, repository, tag, target);
     const archive = session.snapshot.releasePolicy?.archivePushedImage
       ? await this.builds.archivePushedTargetImage(target, session, image)
       : undefined;

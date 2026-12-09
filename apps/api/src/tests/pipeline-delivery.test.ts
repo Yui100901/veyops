@@ -92,7 +92,12 @@ async function checkDelivery(databaseUrl?: string) {
   const archiveEngine = {
     signal: new AbortController().signal,
     json: async () => ({ Id: imageId, Os: 'linux', Architecture: 'amd64' }),
-    stream: async () => Readable.from([dockerTar]),
+    stream: async (path: string) =>
+      Readable.from([
+        path.includes('/push?')
+          ? Buffer.from(JSON.stringify({ aux: { Digest: imageDigest } }))
+          : dockerTar,
+      ]),
   };
   const moduleRef = await Test.createTestingModule({
     imports: [AppModule, LegacyDeliveryFixtureModule],
@@ -164,7 +169,8 @@ async function checkDelivery(databaseUrl?: string) {
             throw Error('Unexpected Docker API request ' + path);
           },
           stream: async (path: string, method: string, body: Readable) => {
-            if (path.startsWith('/images/') && path.endsWith('/get')) return archiveEngine.stream();
+            if (path.startsWith('/images/') && (path.endsWith('/get') || path.includes('/push?')))
+              return archiveEngine.stream(path);
             assert.equal(method, 'POST');
             assert.equal(path, '/images/load?quiet=1');
             assert.deepEqual(await readBytes(body), archive);

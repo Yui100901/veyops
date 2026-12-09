@@ -14,6 +14,8 @@ import {
   imageProgress,
   loadImage,
   saveImageArchive,
+  pushImage,
+  registryAuthHeader,
 } from '../../infrastructure/docker/images';
 import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import { createHash, createHmac } from 'node:crypto';
@@ -961,16 +963,7 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
       if ((await engine.json<{ ID: string }>('/info')).ID !== physical.engineId)
         throw new ConflictException('Docker 引擎与登记时不同');
       await this.ensureImageTag(engine, physical, reference);
-      const result = await imageProgress(
-        engine,
-        '/images/' +
-          encodeURIComponent(host + '/' + repository) +
-          '/push?' +
-          new URLSearchParams({ tag }),
-        auth,
-      );
-      if (!result) throw new ConflictException('镜像推送未返回可验证的 Digest');
-      return result;
+      return pushImage(engine, host + '/' + repository, tag, auth);
     });
     return {
       ...physical,
@@ -1122,18 +1115,10 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
   }
 
   async registryAuth(registry?: Awaited<ReturnType<RegistriesService['get']>>) {
-    if (!registry?.credentialId) return Buffer.from('{}').toString('base64url');
-    const { username, password } = await this.credentials.decrypt(registry.credentialId);
-    if (
-      !username ||
-      !password ||
-      username.includes(':') ||
-      username.length + password.length > 4096
-    )
-      throw new ConflictException('镜像仓库凭据无效');
-    return Buffer.from(
-      JSON.stringify({ username, password, serveraddress: registry.registryUrl }),
-    ).toString('base64url');
+    const secret = registry?.credentialId
+      ? await this.credentials.decrypt(registry.credentialId)
+      : undefined;
+    return registryAuthHeader(registry?.registryUrl ?? '', secret);
   }
 
   async loadVerifiedArchive(

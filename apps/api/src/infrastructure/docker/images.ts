@@ -56,9 +56,41 @@ export async function removeImage(engine: DockerEngine, id: string) {
   );
 }
 
-export async function imageProgress(engine: DockerEngine, path: string, auth: string) {
+export async function imageProgress(
+  engine: DockerEngine,
+  path: string,
+  auth: string,
+  tag?: string,
+) {
   const stream = await engine.stream(path, 'POST', undefined, { 'X-Registry-Auth': auth });
-  return consumeImageProgress(stream);
+  return consumeImageProgress(stream, tag);
+}
+
+export async function pushImage(
+  engine: DockerEngine,
+  repository: string,
+  tag: string,
+  auth: string,
+) {
+  const digest = await imageProgress(
+    engine,
+    '/images/' + encodeURIComponent(repository) + '/push?' + new URLSearchParams({ tag }),
+    auth,
+    tag,
+  );
+  if (!digest) throw Error('Registry推送未返回本次标签的唯一镜像Digest');
+  return digest;
+}
+
+export function registryAuthHeader(
+  serveraddress: string,
+  secret?: { username?: string; password?: string } | null,
+) {
+  if (!secret) return Buffer.from('{}').toString('base64url');
+  const { username, password } = secret;
+  if (!username || !password || username.includes(':') || username.length + password.length > 4096)
+    throw Error('镜像仓库凭据无效');
+  return Buffer.from(JSON.stringify({ username, password, serveraddress })).toString('base64url');
 }
 
 export async function loadImage(engine: DockerEngine, body: Readable) {
@@ -69,7 +101,7 @@ export async function loadImage(engine: DockerEngine, body: Readable) {
   );
 }
 
-export async function consumeImageProgress(stream: Readable) {
+export async function consumeImageProgress(stream: Readable, tag?: string) {
   const decoder = new TextDecoder();
   let pending = '',
     digest: string | undefined;
@@ -79,8 +111,14 @@ export async function consumeImageProgress(stream: Readable) {
     const row = JSON.parse(line);
     if (row.error || row.errorDetail?.message)
       throw Error('Docker 镜像操作失败，请核对仓库权限与镜像引用');
-    if (typeof row.aux?.Digest === 'string' && /^sha256:[a-f0-9]{64}$/.test(row.aux.Digest))
+    if (
+      typeof row.aux?.Digest === 'string' &&
+      /^sha256:[a-f0-9]{64}$/.test(row.aux.Digest) &&
+      (!tag || !row.aux.Tag || tag === row.aux.Tag)
+    ) {
+      if (digest && digest !== row.aux.Digest) throw Error('Registry 返回多个镜像 Digest');
       digest = row.aux.Digest;
+    }
   }
   for await (const chunk of stream) {
     const lines = (pending + decoder.decode(chunk, { stream: true })).split('\n');

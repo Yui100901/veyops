@@ -1,4 +1,11 @@
-import { inspectImage, saveImageArchive, tagImage, imageProgress } from '../../infrastructure/docker/images';
+import {
+  inspectImage,
+  saveImageArchive,
+  tagImage,
+  imageProgress,
+  pushImage,
+  registryAuthHeader,
+} from '../../infrastructure/docker/images';
 import type { DockerEngine } from '../../infrastructure/docker/engine';
 import { withLocalEngine } from '../../infrastructure/docker/engine';
 import { ConflictException, Injectable, Optional } from '@nestjs/common';
@@ -17,7 +24,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, isAbsolute, join, posix, resolve, relative, sep } from 'node:path';
+import { isAbsolute, join, posix, resolve, relative, sep } from 'node:path';
 import { parseEnv } from 'node:util';
 import { dataDirectory } from '../../core/config';
 import { SshExecutionError, SshService, SshTarget } from '../../infrastructure/ssh/ssh.service';
@@ -32,7 +39,6 @@ import { ArtifactPhysicalService } from '../artifacts/artifact-physical.service'
 import { artifactIdentity } from '../artifacts/artifact-identities';
 import { graphUnscopedArtifactService } from '../pipelines/delivery-execution-profile';
 import { RegistriesService } from '../registries/registries.service';
-import { pushedImageDigest } from '../registries/pushed-image-digest';
 import { gitCredentialHelper } from '../projects/git-credential';
 import {
   RepositoryMetadataService,
@@ -804,9 +810,15 @@ export class BuildsService {
     const imageReference = localImageTag(session, target.id);
     const source = declaration?.imageReference && checkedImageReference(declaration.imageReference);
     const docker = remoteDockerCommand(target);
-    if(!source) await this.remote(target,`set -eu; ${enterRepositoryDirectory(work, definition.repoPath)}; ${declaration?.required === false ? `if ! test -e ${q('./' + definition.dockerfilePath)} && ! test -L ${q('./' + definition.dockerfilePath)}; then exit 44; fi;` : ''} ${resolveRepositoryFile(definition.dockerfilePath)}; DOCKER_BUILDKIT=1 ${docker} build -f "$veyops_file" -t ${q(imageReference)} .`,
-      session,1200,'Docker 镜像构建失败。请检查 Dockerfile、基础镜像及依赖源的网络和权限');
-    const imageId=await this.buildImageId(session,imageReference,target,source);
+    if (!source)
+      await this.remote(
+        target,
+        `set -eu; ${enterRepositoryDirectory(work, definition.repoPath)}; ${declaration?.required === false ? `if ! test -e ${q('./' + definition.dockerfilePath)} && ! test -L ${q('./' + definition.dockerfilePath)}; then exit 44; fi;` : ''} ${resolveRepositoryFile(definition.dockerfilePath)}; DOCKER_BUILDKIT=1 ${docker} build -f "$veyops_file" -t ${q(imageReference)} .`,
+        session,
+        1200,
+        'Docker 镜像构建失败。请检查 Dockerfile、基础镜像及依赖源的网络和权限',
+      );
+    const imageId = await this.buildImageId(session, imageReference, target, source);
     if (session.snapshot.graph && this.physical) {
       return {
         imageReference,
@@ -830,27 +842,44 @@ export class BuildsService {
     return this.buildImageArchive(session, imageReference, target);
   }
 
-  private withBuildEngine<T>(session:BuildSession,target:SshTarget|undefined,timeout:number,run:(engine:DockerEngine)=>Promise<T>){
-    const signal=AbortSignal.any([session.context.signal,AbortSignal.timeout(timeout*1000)]);
-    return target?this.ssh.withDocker(target,{timeout,signal},run):this.runner.withDocker(session.webhookDocker?.socket,signal,run);
+  private withBuildEngine<T>(
+    session: BuildSession,
+    target: SshTarget | undefined,
+    timeout: number,
+    run: (engine: DockerEngine) => Promise<T>,
+  ) {
+    const signal = AbortSignal.any([session.context.signal, AbortSignal.timeout(timeout * 1000)]);
+    return target
+      ? this.ssh.withDocker(target, { timeout, signal }, run)
+      : this.runner.withDocker(session.webhookDocker?.socket, signal, run);
   }
 
-  private buildImageId(session:BuildSession,reference:string,target?:SshTarget,source?:string){
-    return this.withBuildEngine(session,target,source?600:30,async engine=>{
-      if(source){
-        let original=await inspectImage(engine,source);
-        if(!original && source.includes('@sha256:')){
-          await imageProgress(engine,'/images/create?'+new URLSearchParams({fromImage:source}),Buffer.from('{}').toString('base64url'));
-          original=await inspectImage(engine,source);
+  private buildImageId(
+    session: BuildSession,
+    reference: string,
+    target?: SshTarget,
+    source?: string,
+  ) {
+    return this.withBuildEngine(session, target, source ? 600 : 30, async (engine) => {
+      if (source) {
+        let original = await inspectImage(engine, source);
+        if (!original && source.includes('@sha256:')) {
+          await imageProgress(
+            engine,
+            '/images/create?' + new URLSearchParams({ fromImage: source }),
+            Buffer.from('{}').toString('base64url'),
+          );
+          original = await inspectImage(engine, source);
         }
-        if(!original)throw Error('未找到待登记的源镜像');
-        const existing=await inspectImage(engine,reference);
-        if(existing && existing.Id!==original.Id)throw Error('构建标签已指向其他镜像');
-        if(!existing)await tagImage(engine,original.Id,reference);
-        if((await inspectImage(engine,reference))?.Id!==original.Id)throw Error('登记镜像标签后未通过身份核验');
+        if (!original) throw Error('未找到待登记的源镜像');
+        const existing = await inspectImage(engine, reference);
+        if (existing && existing.Id !== original.Id) throw Error('构建标签已指向其他镜像');
+        if (!existing) await tagImage(engine, original.Id, reference);
+        if ((await inspectImage(engine, reference))?.Id !== original.Id)
+          throw Error('登记镜像标签后未通过身份核验');
         return inspectedImageId(original.Id);
       }
-      return inspectedImageId((await inspectImage(engine,reference))?.Id??'');
+      return inspectedImageId((await inspectImage(engine, reference))?.Id ?? '');
     });
   }
 
@@ -893,7 +922,7 @@ export class BuildsService {
       };
     };
     try {
-      const result = await this.withBuildEngine(session,target,600,save);
+      const result = await this.withBuildEngine(session, target, 600, save);
       await verify?.(archive);
       signal.throwIfAborted();
       await rename(archive, join(directory, archiveKey));
@@ -1511,8 +1540,9 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
       )
     ) {
       const imageReference = localImageTag(session);
-      const source=declaration?.imageReference && checkedImageReference(declaration.imageReference);
-      if(!source){
+      const source =
+        declaration?.imageReference && checkedImageReference(declaration.imageReference);
+      if (!source) {
         await this.local(
           session,
           ['build', '--tag', imageReference, '--file', dockerfile, buildContext],
@@ -1520,7 +1550,7 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
           'Docker 镜像构建失败。请检查 Dockerfile、基础镜像及依赖源的网络和权限',
         );
       }
-      const imageId=await this.buildImageId(session,imageReference,undefined,source);
+      const imageId = await this.buildImageId(session, imageReference, undefined, source);
       return {
         imageReference,
         imageId,
@@ -1556,13 +1586,7 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
       1200,
       'Docker 镜像构建失败。请检查 Dockerfile、基础镜像及依赖源的网络和权限',
     );
-    const pushed = await this.local(
-      session,
-      ['--config', dockerConfig, 'push', image],
-      1200,
-      '镜像推送失败。请检查 Registry 的网络、认证和仓库写入权限',
-    );
-    const imageDigest = pushedImageDigest(pushed.stdout, imageTag);
+    const imageDigest = await this.pushBuildImage(session, repository, imageTag);
     const offline = session.snapshot.releasePolicy?.archivePushedImage
       ? await this.buildImageArchive(session, image)
       : undefined;
@@ -1732,6 +1756,19 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
       secret.password + '\n',
     );
   }
+  async pushBuildImage(session: BuildSession, repository: string, tag: string, target?: SshTarget) {
+    const { registry, secret } = await this.registrySecret(
+      session.snapshot.definition.registryId!,
+      session,
+    );
+    if (!repository.startsWith(registry.registryUrl + '/'))
+      throw Error('镜像仓库与本次 Registry 不一致');
+    const auth = registryAuthHeader(registry.registryUrl, secret);
+    return this.withBuildEngine(session, target, 1200, (engine) =>
+      pushImage(engine, repository, tag, auth),
+    );
+  }
+
   async registrySecret(id: string, session: BuildSession) {
     const registry = session.snapshot.registry ?? (await this.registries.get(id));
     const secret = registry.credentialId
