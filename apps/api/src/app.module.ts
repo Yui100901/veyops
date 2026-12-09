@@ -1,3 +1,4 @@
+import { AppTransfersModule } from './modules/app-transfers/transfers.module';
 import { ContainerRecreationsModule } from './modules/container-recreations/recreations.module';
 import { ServiceProtectionModule } from './modules/service-protection/service-protection.module';
 import { Module } from '@nestjs/common';
@@ -84,6 +85,7 @@ import { ServiceMonitorObservationsModule } from './modules/service-logs/service
     VersionChecksModule,
     ServiceLogsModule,
     ContainerRecreationsModule,
+    AppTransfersModule,
     ServiceMonitorObservationsModule,
     MaintenanceWindowsModule,
   ],

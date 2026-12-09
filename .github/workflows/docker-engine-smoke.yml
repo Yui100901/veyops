@@ -12,6 +12,7 @@ on:
       - 'apps/web/src/pages/images/**'
       - 'apps/web/src/pages/service-monitor/ContainerConfigDialog.tsx'
       - 'apps/web/src/pages/service-monitor/RuntimeServiceList.tsx'
+      - 'apps/api/src/modules/app-transfers/**'
       - 'apps/api/src/modules/container-recreations/**'
       - 'apps/api/src/core/database/container-recreations.ts'
       - 'apps/web/src/pages/service-monitor/ContainerRecreation.tsx'
@@ -91,6 +92,7 @@ jobs:
           systemctl --user restart docker
           docker --host unix:///var/run/docker.sock pull "$TEST_DOCKER_IMAGE"
           node --test --test-name-pattern='two-daemon restoration' apps/api/dist/tests/docker-engine.test.js
+          node --test --test-name-pattern='two-daemon restoration' apps/api/dist/tests/docker-engine-app-transfer.test.js
       - name: Verify pull and push against a disposable private registry
         env:
           TEST_DOCKER_IMAGE: busybox:1.36.1
