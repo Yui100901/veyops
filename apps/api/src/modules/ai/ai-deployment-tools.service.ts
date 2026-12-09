@@ -1,3 +1,4 @@
+import { DockerResources } from '../../infrastructure/docker/resources';
 import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import { isDeepStrictEqual } from 'node:util';
 import { SshService, SshTarget } from '../../infrastructure/ssh/ssh.service';
@@ -185,7 +186,7 @@ export class AiDeploymentToolsService {
           const facts = parseDeploymentProbe(output);
           try {
             const info = await this.ssh.withDocker(target, { timeout: 5 }, (engine) =>
-              engine.json<{ ServerVersion: string }>('/info'),
+              new DockerResources(engine).info(),
             );
             facts.dockerDaemon = 'available';
             if (/^[a-zA-Z0-9+_.-]{1,128}$/.test(info.ServerVersion))

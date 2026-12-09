@@ -1,3 +1,4 @@
+import { DockerResources } from '../../infrastructure/docker/resources';
 import { containerPath } from '../../infrastructure/docker/containers';
 import { inspectImage } from '../../infrastructure/docker/images';
 import type { DockerEngine } from '../../infrastructure/docker/engine';
@@ -18,14 +19,12 @@ export async function engineRuntimeEvidence(
   const filters = standalone
     ? { name: ['^/' + project.replace(/\./g, '\\.') + '$'] }
     : { label: ['com.docker.compose.project=' + project] };
-  const url =
-    '/containers/json?' +
-    new URLSearchParams({
-      filters: JSON.stringify({ status: ['running'], ...filters }),
-      limit: String(replicaLimit + 1),
-    });
+  const url = new URLSearchParams({
+    filters: JSON.stringify({ status: ['running'], ...filters }),
+    limit: String(replicaLimit + 1),
+  });
   const members = async () => {
-    const rows = await engine.json<{ Id: string }[]>(url);
+    const rows = await new DockerResources(engine).containers<{ Id: string }[]>(url);
     if (rows.length > replicaLimit) throw Error('实例超出上限');
     return rows
       .map((r) => {
@@ -41,13 +40,13 @@ export async function engineRuntimeEvidence(
   for (let start = 0; start < initial.length; start += 4) {
     const batch = await Promise.all(
       initial.slice(start, start + 4).map(async (id) => {
-        const c = await engine.json<{
+        const c = await new DockerResources(engine).container<{
           Id: string;
           Name: string;
           Image: string;
           Config: { Image: string; Labels?: Record<string, string> };
           State: { Running: boolean };
-        }>(containerPath(id) + '/json');
+        }>(id);
         const labels = c.Config.Labels,
           name = c.Name.replace(/^\//, '');
         if (!standalone && labels?.['com.docker.compose.oneoff']?.toLowerCase() === 'true') return;

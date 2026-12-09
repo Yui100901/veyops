@@ -1,3 +1,4 @@
+import { ContainerRecreationsModule } from './modules/container-recreations/recreations.module';
 import { ServiceProtectionModule } from './modules/service-protection/service-protection.module';
 import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
@@ -80,6 +81,7 @@ import { ServiceMonitorObservationsModule } from './modules/service-logs/service
     SourceReviewModule,
     VersionChecksModule,
     ServiceLogsModule,
+    ContainerRecreationsModule,
     ServiceMonitorObservationsModule,
     MaintenanceWindowsModule,
   ],

@@ -1,3 +1,4 @@
+import { DockerResources } from '../../infrastructure/docker/resources';
 import { imageDetail } from './image-detail';
 import { ConflictException, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { DatabaseService } from '../../core/database/database.service';
@@ -79,7 +80,7 @@ export class ImageInventoryService {
     let items: InventoryImage[];
     try {
       items = await this.ssh.withDocker(server, { timeout: 25 }, async (engine) =>
-        inventoryImages(await engine.json<EngineImage[]>('/images/json?all=1')),
+        inventoryImages(await new DockerResources(engine).images<EngineImage[]>()),
       );
     } catch {
       const previous = await this.database.db

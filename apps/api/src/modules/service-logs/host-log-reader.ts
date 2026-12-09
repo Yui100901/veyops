@@ -1,9 +1,6 @@
+import { DockerResources } from '../../infrastructure/docker/resources';
 import { selectedContainers } from './engine-runtime';
-import {
-  dockerLogs,
-  containerPath,
-  type ContainerInspect,
-} from '../../infrastructure/docker/containers';
+import { dockerLogs, type ContainerInspect } from '../../infrastructure/docker/containers';
 import { systemdUnit, type MonitorSelector } from './monitor-selector';
 import { createHash } from 'node:crypto';
 import type { Selectable } from 'kysely';
@@ -153,7 +150,9 @@ export class HostLogReader {
             this.target,
             { timeout: 15, signal: this.signal },
             async (engine) => {
-              const obj = await engine.json<ContainerInspect>(containerPath(instance.id) + '/json');
+              const obj = await new DockerResources(engine).container<ContainerInspect>(
+                instance.id,
+              );
               const rows = await dockerLogs(engine, instance.id, obj.Config.Tty, {
                 since: readDocker?.stamp ?? new Date(startMs).toISOString(),
                 skip: readDocker?.count,

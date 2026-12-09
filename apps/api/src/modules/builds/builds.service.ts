@@ -1,8 +1,8 @@
+import { DockerResources } from '../../infrastructure/docker/resources';
 import {
   inspectImage,
   saveImageArchive,
   tagImage,
-  imageProgress,
   pushImage,
   registryAuthHeader,
   registryClientConfig,
@@ -336,7 +336,7 @@ export class BuildsService {
       throw new ConflictException('自动执行 Docker Socket 必须是构建用户拥有的非 root Unix Socket');
     if (probe) {
       const info = await withLocalEngine(socket, AbortSignal.timeout(10000), (engine) =>
-        engine.json('/info'),
+        new DockerResources(engine).info(),
       ).catch(() => {
         throw new ConflictException('自动执行专用 Docker 无法连接');
       });
@@ -782,7 +782,7 @@ export class BuildsService {
   }
   async checkTargetDocker(target: SshTarget, session: BuildSession, needsCompose: boolean) {
     await this.ssh.withDocker(target, { signal: session.context.signal, timeout: 15 }, (engine) =>
-      engine.json('/info'),
+      new DockerResources(engine).info(),
     );
     if (needsCompose)
       await this.remote(
@@ -858,11 +858,7 @@ export class BuildsService {
       if (source) {
         let original = await inspectImage(engine, source);
         if (!original && source.includes('@sha256:')) {
-          await imageProgress(
-            engine,
-            '/images/create?' + new URLSearchParams({ fromImage: source }),
-            Buffer.from('{}').toString('base64url'),
-          );
+          await new DockerResources(engine).pull(source, Buffer.from('{}').toString('base64url'));
           original = await inspectImage(engine, source);
         }
         if (!original) throw Error('未找到待登记的源镜像');
@@ -1101,7 +1097,10 @@ test -s ${q(path)} && test "$(wc -c < ${q(path)})" -le ${maxComposeBytes} || exi
     try {
       if (session.snapshot.triggerType && session.snapshot.triggerType !== 'MANUAL')
         await this.configureWebhookDocker(session, root);
-      else await this.withBuildEngine(session, undefined, 15, (engine) => engine.json('/info'));
+      else
+        await this.withBuildEngine(session, undefined, 15, (engine) =>
+          new DockerResources(engine).info(),
+        );
       if (boundWorkspace) await copyGraphRepository(boundWorkspace, join(workspace, 'repo'));
       const dependencies = session.snapshot.graph?.dependencies;
       if (dependencies) await copyGraphDependencies(dependencies, join(workspace, 'dependencies'));

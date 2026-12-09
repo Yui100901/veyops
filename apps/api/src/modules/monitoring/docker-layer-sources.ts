@@ -1,13 +1,11 @@
+import { DockerResources } from '../../infrastructure/docker/resources';
 import type { DockerEngine } from '../../infrastructure/docker/engine';
 
 export async function dockerLayerSources(engine: DockerEngine) {
-  const { DockerRootDir, Driver } = await engine.json<{ DockerRootDir: string; Driver: string }>(
-    '/info',
-  );
-  const images =
-    await engine.json<Array<{ Id: string; Size: number; RepoTags?: string[] }>>(
-      '/images/json?all=1',
-    );
+  const { DockerRootDir, Driver } = await new DockerResources(engine).info();
+  const images = await new DockerResources(engine).images<
+    Array<{ Id: string; Size: number; RepoTags?: string[] }>
+  >();
   const records = images.slice(0, 65).map(({ Id, Size, RepoTags }) => ({
     Id,
     Size,
@@ -21,10 +19,10 @@ export async function dockerLayerSources(engine: DockerEngine) {
         records.slice(i, Math.min(i + 4, 64)).map(async ({ Id }) => {
           if (!/^sha256:[a-f0-9]{64}$/.test(Id)) return;
           try {
-            const info = await engine.json<{
+            const info = await new DockerResources(engine).image<{
               Id: string;
               GraphDriver?: { Name: string; Data?: { UpperDir?: string; LowerDir?: string } };
-            }>('/images/' + Id + '/json');
+            }>(Id);
             const driver = info.GraphDriver;
             const detail = {
               Id: info.Id,

@@ -1,3 +1,4 @@
+import { containerRecreations } from './container-recreations';
 import { savedTargetMigration } from './saved-target-migration';
 import { randomUUID } from 'node:crypto';
 import { dockerMountReports } from './docker-mount-reports';
@@ -1354,7 +1355,7 @@ const aiFailureTables: TableDefinition[] = [
   },
 ];
 
-import {incidentCollaboration} from './incident-collaboration';
+import { incidentCollaboration } from './incident-collaboration';
 export const migrationProvider: MigrationProvider = {
   async getMigrations() {
     return {
@@ -2716,6 +2717,7 @@ export const migrationProvider: MigrationProvider = {
       } satisfies Migration,
       '078_service_postgres_protection': serviceProtectionMigration,
       '080_credential_usage_checks': credentialUsageMigration,
+      '082_container_recreations': containerRecreations,
     };
   },
 };

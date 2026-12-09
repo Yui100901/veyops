@@ -1,3 +1,4 @@
+import { DockerResources } from '../../infrastructure/docker/resources';
 import { ConflictException } from '@nestjs/common';
 import { DockerEngine } from '../../infrastructure/docker/engine';
 import { inspectedPlatform, inspectImage } from '../../infrastructure/docker/images';
@@ -19,8 +20,8 @@ export async function imageDetail(engine: DockerEngine, id: string) {
     throw new ConflictException('镜像已删除或身份已变化，请刷新清单');
   const filters = new URLSearchParams({ all: '1', filters: JSON.stringify({ ancestor: [id] }) });
   const [layers, containers] = await Promise.all([
-    engine.json<Layer[]>('/images/' + encodeURIComponent(id) + '/history'),
-    engine.json<ImageUser[]>('/containers/json?' + filters),
+    new DockerResources(engine).history<Layer[]>(id),
+    new DockerResources(engine).containers<ImageUser[]>(filters),
   ]);
   return {
     platform: inspectedPlatform(inspected),

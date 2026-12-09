@@ -1,3 +1,4 @@
+import { DockerResources } from '../../infrastructure/docker/resources';
 import { loadWithoutTags } from '../../infrastructure/docker/restore-image';
 import {
   DockerEngine,
@@ -12,7 +13,6 @@ import {
   tagImage,
   imageUsers,
   removeImage,
-  imageProgress,
   loadImage,
   saveImageArchive,
   pushImage,
@@ -831,7 +831,7 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
 
   private async dockerId(target?: SshTarget, builderId?: string, signal?: AbortSignal) {
     const { ID: id } = await this.engine(target, builderId, signal, (e) =>
-      e.json<{ ID: string }>('/info'),
+      new DockerResources(e).info(),
     );
     if (!id || !engineIdentity.test(id)) throw Error('无法读取 Docker 引擎标识');
     return id;
@@ -961,7 +961,7 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
       throw new ConflictException('镜像仓库路径或版本标签无效');
     const auth = await this.registryAuth(registry);
     const digest = await this.ssh.withDocker(target, { timeout: 300, signal }, async (engine) => {
-      if ((await engine.json<{ ID: string }>('/info')).ID !== physical.engineId)
+      if ((await new DockerResources(engine).info()).ID !== physical.engineId)
         throw new ConflictException('Docker 引擎与登记时不同');
       await this.ensureImageTag(engine, physical, reference);
       return pushImage(engine, host + '/' + repository, tag, auth);
@@ -1025,7 +1025,7 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
           signal,
         );
         await this.ssh.withDocker(target, { timeout: 300, signal }, async (engine) => {
-          if ((await engine.json<{ ID: string }>('/info')).ID !== engineId)
+          if ((await new DockerResources(engine).info()).ID !== engineId)
             throw new ConflictException('Docker 引擎已变化');
           await this.loadVerifiedArchive(target, archive, receipt, engine, signal, true);
           await this.ensureImageTag(engine, physical, reference);
@@ -1082,13 +1082,8 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
       if (registry.registryUrl !== published.registryUrl) return false;
       const auth = await this.registryAuth(registry);
       return await this.ssh.withDocker(target, { timeout: 120, signal }, async (engine) => {
-        if ((await engine.json<{ ID: string }>('/info')).ID !== engineId) return false;
-        await imageProgress(
-          engine,
-          '/images/create?' +
-            new URLSearchParams({ fromImage: published.reference, platform: physical.platform }),
-          auth,
-        );
+        if ((await new DockerResources(engine).info()).ID !== engineId) return false;
+        await new DockerResources(engine).pull(published.reference, auth, physical.platform);
         const image = await inspectImage(engine, published.reference);
         if (image?.Id !== physical.imageId || inspectedPlatform(image) !== physical.platform)
           return false;
@@ -1177,7 +1172,7 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
     signal: AbortSignal,
   ): Promise<ArchiveReceipt> {
     return this.ssh.withDocker(source, { timeout: 300, signal }, async (engine) => {
-      const info = await engine.json<{ ID: string }>('/info');
+      const info = await new DockerResources(engine).info();
       const current = await inspectImage(engine, physical.imageReference);
       if (
         info.ID !== physical.engineId ||
@@ -1834,7 +1829,7 @@ printf '%s:%s\n' "$(checksum "$archive")" "$(stat -c '%s' -- "$archive")"
         if ((await this.dockerId(target, physical.builderId, signal)) !== physical.engineId)
           return { status: 'RETRY', reason: 'Docker 引擎与登记时不同' };
         return await this.engine(target, physical.builderId, signal, async (engine) => {
-          if ((await engine.json<{ ID: string }>('/info')).ID !== physical.engineId)
+          if ((await new DockerResources(engine).info()).ID !== physical.engineId)
             return { status: 'RETRY' as const, reason: 'Docker 引擎与登记时不同' };
           const imageId = physical.imageId!;
           const refs = await inspectImage(engine, imageId);

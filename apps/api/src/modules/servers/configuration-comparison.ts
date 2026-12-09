@@ -1,3 +1,4 @@
+import { DockerResources } from '../../infrastructure/docker/resources';
 import type { SshService, SshTarget } from '../../infrastructure/ssh/ssh.service';
 
 export const configurationFields = {
@@ -77,7 +78,7 @@ export async function sampleConfiguration(
   if (complete) {
     try {
       const version = await ssh.withDocker(target, { timeout: 5, signal }, (engine) =>
-        engine.json<{ Version: string }>('/version'),
+        new DockerResources(engine).version(),
       );
       if (typeof version.Version === 'string' && /^[a-zA-Z0-9+_.-]{1,128}$/.test(version.Version))
         facts.docker = version.Version;

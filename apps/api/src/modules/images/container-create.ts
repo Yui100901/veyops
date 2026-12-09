@@ -1,10 +1,9 @@
+import { DockerResources } from '../../infrastructure/docker/resources';
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { IsArray, ArrayMaxSize, IsBoolean, IsString, Matches, MaxLength } from 'class-validator';
-import { Readable } from 'node:stream';
 import { posix } from 'node:path';
 import { isIP } from 'node:net';
-import { DockerEngine, readBytes } from '../../infrastructure/docker/engine';
-import { containerPath } from '../../infrastructure/docker/containers';
+import { DockerEngine } from '../../infrastructure/docker/engine';
 import { inspectImage } from '../../infrastructure/docker/images';
 import { openSource, protectSource } from '../config-files/config-file-source';
 
@@ -101,11 +100,11 @@ export async function createContainer(
   if ((await inspectImage(engine, reference))?.Id !== id)
     throw new ConflictException('源镜像已变化');
   for (const m of spec.mounts) {
-    const vol = await engine.json<{
+    const vol = await new DockerResources(engine).volume<{
       Name: string;
       Driver: string;
       Options?: Record<string, string>;
-    }>('/volumes/' + encodeURIComponent(m.Source));
+    }>(m.Source);
     if (vol.Name !== m.Source || vol.Driver !== 'local' || Object.keys(vol.Options ?? {}).length)
       throw new ConflictException('请选择已存在的普通本地命名卷：' + m.Source);
   }
@@ -119,13 +118,8 @@ export async function createContainer(
     ExposedPorts: Object.fromEntries(Object.keys(spec.bindings).map((k) => [k, {}])),
     HostConfig: { PortBindings: spec.bindings, Mounts: spec.mounts },
   };
-  const response = await engine.stream(
-    '/containers/create?' + new URLSearchParams({ name: spec.name }),
-    'POST',
-    Readable.from([JSON.stringify(body)]),
-    { 'Content-Type': 'application/json' },
-  );
-  const path = containerPath(JSON.parse((await readBytes(response)).toString('utf8')).Id);
-  log('已创建 ' + spec.name + ' · ' + path.slice('/containers/'.length) + '\n');
-  if (spec.start) await readBytes(await engine.stream(path + '/start', 'POST'));
+  const resources = new DockerResources(engine);
+  const created = await resources.create(spec.name, body);
+  log('已创建 ' + spec.name + ' · ' + created + '\n');
+  if (spec.start) await resources.control(created, 'START');
 }
