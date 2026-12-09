@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { formatTime, message, post, useResource } from '../../../api';
+import { api, ApiError, formatTime, message, post, useResource } from '../../../api';
 import { ErrorBanner, Field } from '../../../components';
 import type { Repository, User } from '../../../models';
 
@@ -137,8 +137,31 @@ function PickerResults({
       });
       await onSaved(rows);
     } catch (e) {
-      setError(message(e));
-      void page.reload();
+      if (e instanceof ApiError && e.status === 409) {
+        try {
+          const ids = picked.map(({ row }) => row.remoteId).join(',');
+          const latest = await api<{ items: Entry[] }>(base + '?' + new URLSearchParams({ ids }));
+          const byId = new Map(latest.items.map((row) => [row.remoteId, row]));
+          setPicked(
+            picked.flatMap((selection) => {
+              const row = byId.get(selection.row.remoteId);
+              if (!row) return [];
+              const choice = row.candidates.find((c) => c.id === selection.existingRepositoryId);
+              return [{ row, existingRepositoryId: choice?.id }];
+            }),
+          );
+          const removed = picked.length - latest.items.length;
+          setError(
+            removed ? '已移除 ' + removed + ' 个不可见的仓库，请核对剩余选择。' : message(e),
+          );
+        } catch (refreshError) {
+          setPicked([]);
+          setError(message(refreshError));
+        }
+      } else {
+        setError(message(e));
+      }
+      await page.reload();
     } finally {
       setBusy(false);
     }
@@ -150,6 +173,7 @@ function PickerResults({
         <input
           type="search"
           value={q}
+          disabled={busy}
           maxLength={256}
           onChange={(e) => {
             setQ(e.target.value);
@@ -201,32 +225,38 @@ function PickerResults({
           </button>
         </div>
       )}
-      {ambiguous.map(({ row, existingRepositoryId }) => (
-        <Field key={row.remoteId} label={row.fullPath + ' 有多个相同地址，请确认项目仓库'}>
-          <select
-            value={existingRepositoryId ?? ''}
-            onChange={(e) =>
-              setPicked((values) =>
-                values.map((p) =>
-                  p.row.remoteId === row.remoteId
-                    ? { ...p, existingRepositoryId: e.target.value }
-                    : p,
-                ),
-              )
-            }
-          >
-            <option value="">请选择</option>
-            {row.candidates.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name} · {c.id.slice(0, 8)}
-              </option>
-            ))}
-          </select>
-        </Field>
-      ))}
+      {!page.error &&
+        ambiguous.map(({ row, existingRepositoryId }) => (
+          <Field key={row.remoteId} label={row.fullPath + ' 有多个相同地址，请确认项目仓库'}>
+            <select
+              disabled={busy}
+              value={existingRepositoryId ?? ''}
+              onChange={(e) =>
+                setPicked((values) =>
+                  values.map((p) =>
+                    p.row.remoteId === row.remoteId
+                      ? { ...p, existingRepositoryId: e.target.value }
+                      : p,
+                  ),
+                )
+              }
+            >
+              <option value="">请选择</option>
+              {row.candidates.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} · {c.id.slice(0, 8)}
+                </option>
+              ))}
+            </select>
+          </Field>
+        ))}
       {role === 'ADMIN' && (
         <Field label="新加入仓库的检出凭据" hint="已有项目仓库保留原凭据。">
-          <select value={credentialId} onChange={(e) => setCredentialId(e.target.value)}>
+          <select
+            disabled={busy}
+            value={credentialId}
+            onChange={(e) => setCredentialId(e.target.value)}
+          >
             <option value="">不绑定</option>
             {credentials.data
               ?.filter(
@@ -251,6 +281,16 @@ function PickerResults({
         >
           {busy ? '正在加入…' : single ? '加入项目并选用' : '加入项目（' + picked.length + '）'}
         </button>
+        {!single && picked.length > 0 && (
+          <button
+            type="button"
+            className="button secondary"
+            disabled={busy}
+            onClick={() => setPicked([])}
+          >
+            清空选择
+          </button>
+        )}
         <button type="button" className="button secondary" disabled={busy} onClick={onClose}>
           取消
         </button>

@@ -68,7 +68,11 @@ export async function catalogPage(
   role: Role,
   search: string,
   offset: number,
+  ids?: string,
 ) {
+  if (ids !== undefined && (typeof ids !== 'string' || !/^\d{1,24}(,\d{1,24}){0,24}$/.test(ids)))
+    throw new BadRequestException('最多可核对 25 个仓库编号');
+  const remoteIds = ids?.split(',') ?? [];
   if (
     !Number.isSafeInteger(offset) ||
     offset < 0 ||
@@ -82,6 +86,7 @@ export async function catalogPage(
   const pattern = '%' + search.trim().toLowerCase().replace(/[!%_]/g, '!$&') + '%';
   const [rows, repos] = await Promise.all([
     visibleRepos(db, sourceId, role)
+      .$if(remoteIds.length > 0, (query) => query.where('r.remote_id', 'in', remoteIds))
       .$if(!!search.trim(), (q) =>
         q.where(
           sql<boolean>`(lower(r.full_path) like ${pattern} escape '!' or lower(r.name) like ${pattern} escape '!')`,

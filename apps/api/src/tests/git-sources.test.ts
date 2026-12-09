@@ -266,6 +266,17 @@ async function integration(url?: string) {
     assert.equal((await api.get(path)).body.data.items.length, 2);
     assert.equal((await operator.get(path)).body.data.items.length, 1);
     assert.equal((await api.get(path).query({ q: 'other/' })).body.data.items[0].remoteId, '2');
+    assert.deepEqual(
+      (await operator.get(path).query({ ids: '2,1' }).expect(200)).body.data.items.map(
+        (row: { remoteId: string }) => row.remoteId,
+      ),
+      ['1'],
+    );
+    await api.get(path).query({ ids: '1,x' }).expect(400);
+    await api
+      .get(path)
+      .query({ ids: Array(26).fill('1').join(',') })
+      .expect(400);
     assert.equal(pages, 3);
     const join = (remoteId: string) => ({ selections: [{ remoteId }] });
     await viewer.get(path).expect(403);
@@ -318,6 +329,7 @@ async function integration(url?: string) {
               password,
               origin: await app.getUrl(),
               source: id,
+              checkout,
             }),
           },
         },
@@ -367,15 +379,31 @@ async function integration(url?: string) {
       (item: { remoteId: string }) => item.remoteId === '1',
     );
     assert.equal(entry.candidates.length, 2);
-    await api.post(ambiguous).send(join('1')).expect(409);
+    const batch = [{ remoteId: '2' }, { remoteId: '1' }];
+    await api.post(ambiguous).send({ selections: batch }).expect(409);
+    const afterConflict = (await api.get(ambiguous).query({ ids: '2,1' }).expect(200)).body.data
+      .items;
     assert.equal(
-      (
-        await api
-          .post(ambiguous)
-          .send({ selections: [{ remoteId: '1', existingRepositoryId: choices[1] }] })
-          .expect(201)
-      ).body.data[0].id,
-      choices[1],
+      afterConflict.find((r: { remoteId: string }) => r.remoteId === '2').projectRepositoryId,
+      null,
+    );
+    assert.deepEqual(
+      afterConflict
+        .find((r: { remoteId: string }) => r.remoteId === '1')
+        .candidates.map((c: { id: string }) => c.id)
+        .sort(),
+      [...choices].sort(),
+    );
+    const confirmed = { selections: [batch[0], { ...batch[1], existingRepositoryId: choices[1] }] };
+    const imported = (await api.post(ambiguous).send(confirmed).expect(201)).body.data;
+    assert.equal(imported[1].id, choices[1]);
+    assert.equal(imported[1].credentialId, checkout);
+    assert.notEqual(imported[0].id, imported[1].id);
+    assert.deepEqual(
+      (await api.post(ambiguous).send(confirmed).expect(201)).body.data.map(
+        (r: { id: string }) => r.id,
+      ),
+      imported.map((r: { id: string }) => r.id),
     );
     mode = 'partial';
     await api.post(refresh).expect(409);

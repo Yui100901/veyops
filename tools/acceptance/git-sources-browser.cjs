@@ -1,7 +1,9 @@
 const assert = require('node:assert/strict');
 const { chromium } = require(process.env.VEYOPS_PLAYWRIGHT_MODULE || 'playwright-core');
 async function main() {
-  const { origin, password, project, source } = JSON.parse(process.env.VEYOPS_GIT_SOURCE_FIXTURE);
+  const { origin, password, project, source, checkout } = JSON.parse(
+    process.env.VEYOPS_GIT_SOURCE_FIXTURE,
+  );
   const browser = await chromium.launch(
     process.env.VEYOPS_CHROMIUM_EXECUTABLE
       ? { executablePath: process.env.VEYOPS_CHROMIUM_EXECUTABLE, args: ['--no-sandbox'] }
@@ -38,6 +40,44 @@ async function main() {
       if (r.status() >= 500)
         failures.push(r.request().method() + ' ' + new URL(r.url()).pathname + ' ' + r.status());
     });
+    const multi = await api('POST', '/projects', { name: 'Browser multi', slug: 'browser-multi' });
+    const projectPath = '/projects/' + multi.id;
+    const catalog = projectPath + '/git-sources/' + source + '/repositories';
+    const { items } = await api('GET', catalog);
+    const team = items.find((entry) => entry.fullPath === 'team/app');
+    await page.goto('/#' + projectPath + '/repositories?panel=new');
+    const search = page.getByRole('searchbox');
+    await search.fill('team/');
+    await page.getByRole('checkbox', { name: /team\/app/ }).check();
+    await search.fill('other/');
+    await page.getByRole('checkbox', { name: /other\/app/ }).check();
+    // Introduce a second checkout identity after selection, while the first row is off screen.
+    await api('POST', projectPath + '/repositories', {
+      name: 'anonymous checkout',
+      cloneUrl: team.cloneUrl,
+    });
+    const chosen = await api('POST', projectPath + '/repositories', {
+      name: 'deploy checkout',
+      cloneUrl: team.cloneUrl,
+      credentialId: checkout,
+    });
+    const submit = page.getByRole('button', { name: '加入项目（2）', exact: true });
+    const conflict = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && r.url().endsWith(catalog),
+    );
+    await submit.click();
+    assert.equal((await conflict).status(), 409);
+    const disambiguate = page.getByRole('combobox', { name: /team\/app 有多个相同地址/ });
+    await disambiguate.selectOption(chosen.id);
+    await submit.click();
+    await submit.waitFor({ state: 'detached' });
+    const bound = (await api('GET', catalog)).items;
+    assert.equal(
+      bound.find((row) => row.remoteId === team.remoteId).projectRepositoryId,
+      chosen.id,
+    );
+    assert.equal(bound.filter((row) => row.projectRepositoryId).length, 2);
+    assert.equal((await api('GET', projectPath)).repositories.length, 3);
     await page.goto('/#' + path + '?pane=draft&node=' + start.id);
     const button = (name) => page.getByRole('button', { name, exact: true });
     async function panel() {

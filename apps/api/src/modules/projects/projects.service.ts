@@ -810,8 +810,9 @@ export class ProjectsService {
     role: CurrentUser['role'],
     q: string,
     offset: number,
+    ids?: string,
   ) {
-    return catalogPage(this.database.db, project, source, role, q, offset);
+    return catalogPage(this.database.db, project, source, role, q, offset, ids);
   }
   async importSources(project: string, sourceId: string, dto: ImportSelection, user: CurrentUser) {
     if (dto.credentialId && user.role !== 'ADMIN')
@@ -1383,8 +1384,9 @@ class ProjectsController {
     @Req() req: AuthRequest,
     @Query('q') q = '',
     @Query('offset') offset = '0',
+    @Query('ids') ids?: string,
   ) {
-    return this.service.sourcePage(id, source, req.user.role, q, Number(offset));
+    return this.service.sourcePage(id, source, req.user.role, q, Number(offset), ids);
   }
   @Roles('ADMIN', 'OPERATOR') @Post(':id/git-sources/:source/repositories') importCatalog(
     @Param('id', ParseUUIDPipe) id: string,
