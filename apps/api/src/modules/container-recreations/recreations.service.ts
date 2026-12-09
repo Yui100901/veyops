@@ -47,7 +47,8 @@ function present(row: RecreationRow) {
     candidateName: candidateName(row.id),
     message: row.message,
     canRecover:
-      row.status === 'NEEDS_RECOVERY' ||
+      (row.status === 'NEEDS_RECOVERY' &&
+        (!['CREATING', 'STOPPING'].includes(row.step) || row.updated_at <= Date.now() - 180_000)) ||
       (['RUNNING', 'RESTORING'].includes(row.status) && row.updated_at < Date.now() - staleAfter),
     updatedAt: row.updated_at,
   };
@@ -250,7 +251,12 @@ export class ContainerRecreations {
   async recover(server: string, id: string, user: string) {
     const row = await this.row(server, id);
     if (!present(row).canRecover) return present(row);
-    return this.restore(row, row.lease, user, row.message || '上次执行中断');
+    return this.restore(
+      row,
+      row.lease,
+      user,
+      row.message.split(' · 恢复未完成：')[0] || '上次执行中断',
+    );
   }
   private async restore(row: RecreationRow, prior: string | null, user: string, failure: string) {
     const lease = randomUUID(),
@@ -288,7 +294,9 @@ export class ContainerRecreations {
         row,
         lease,
         'NEEDS_RECOVERY',
-        reason(e, '原引擎不可达或操作未确认。核对原实例、保留名和候选实例，再次执行恢复。'),
+        failure +
+          ' · 恢复未完成：' +
+          reason(e, '原引擎不可达或操作未确认。核对原实例、保留名和候选实例，再次执行恢复。'),
         user,
       );
     }

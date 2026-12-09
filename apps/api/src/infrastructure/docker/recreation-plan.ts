@@ -89,6 +89,13 @@ export async function prepareRecreation(api: DockerResources, id: string, refere
   );
   check(!host.AutoRemove, '自动删除的容器无法作为恢复点');
   check(!host.ContainerIDFile && !config.MacAddress, '固定 MAC 地址或容器 ID 文件需要人工迁移');
+  const stopTimeout = config.StopTimeout;
+  check(
+    c.State.Status !== 'running' ||
+      typeof stopTimeout !== 'number' ||
+      (stopTimeout >= 0 && stopTimeout <= 90),
+    '该实例的停止超时超出可恢复执行窗口，请先停止容器后再重建',
+  );
   const modes = [host.NetworkMode, host.PidMode, host.IpcMode];
   check(
     !modes.some((m) => typeof m === 'string' && m.startsWith('container:')) &&
@@ -138,21 +145,28 @@ export async function prepareRecreation(api: DockerResources, id: string, refere
     if (spec) {
       check(spec.Type === 'volume' && (!spec.Source || spec.Source === m.Name), '卷挂载已变化');
       spec.Source = m.Name;
+      spec.VolumeOptions = { ...spec.VolumeOptions, NoCopy: true };
       continue;
     }
-    if (
-      binds.some(
-        (b) =>
-          b === m.Name + ':' + m.Destination || b.startsWith(m.Name + ':' + m.Destination + ':'),
-      )
-    )
+    const binding = m.Name + ':' + m.Destination;
+    const named = binds.findIndex((b) => b === binding || b.startsWith(binding + ':'));
+    if (named !== -1) {
+      const flags = binds[named]!.slice(binding.length + 1)
+        .split(',')
+        .filter(Boolean);
+      if (!flags.includes('nocopy')) flags.push('nocopy');
+      binds[named] = binding + ':' + flags.join(',');
       continue;
+    }
     // -v /path, image VOLUME, and --mount without a source allocate anonymous volumes.
     const anonymous = binds.findIndex(
       (b) =>
         b === m.Destination ||
         (b.startsWith(m.Destination + ':') &&
-          /^(?:ro|rw)(?:,.*)?$/.test(b.slice(m.Destination.length + 1))),
+          b
+            .slice(m.Destination.length + 1)
+            .split(',')
+            .every((flag) => ['ro', 'rw', 'nocopy'].includes(flag))),
     );
     if (anonymous !== -1) binds.splice(anonymous, 1);
     mounts.push({
@@ -163,7 +177,7 @@ export async function prepareRecreation(api: DockerResources, id: string, refere
       VolumeOptions: { NoCopy: true },
     });
   }
-  const endpoints: Record<string, unknown> = {};
+  const endpoints: Record<string, unknown> = Object.create(null);
   for (const [network, ep] of Object.entries(c.NetworkSettings.Networks ?? {})) {
     check(
       !ep.Links?.length && !Object.values(ep.IPAMConfig ?? {}).some(Boolean),

@@ -177,6 +177,24 @@ test('recovery refuses an unrelated namesake or externally renamed candidate', a
   assert.ok(rows.has('other') && rows.has(created) && rows.has(id));
 });
 
+test('reused empty volumes suppress Docker image copy-up for both volume syntax forms', async () => {
+  const { original, api } = fixture();
+  original.HostConfig.Binds = ['vol:/data:ro'];
+  assert.deepEqual((await prepareRecreation(api, id)).body.HostConfig.Binds, [
+    'vol:/data:ro,nocopy',
+  ]);
+  original.HostConfig.Binds = [];
+  original.HostConfig.Mounts = [
+    { Type: 'volume', Source: 'vol', Target: '/data', VolumeOptions: { Subpath: 'app' } },
+  ];
+  assert.deepEqual((await prepareRecreation(api, id)).body.HostConfig.Mounts[0]!.VolumeOptions, {
+    NoCopy: true,
+    Subpath: 'app',
+  });
+  original.Config.StopTimeout = -1;
+  await assert.rejects(plan(api), /停止超时/);
+});
+
 test('recovery waits for missing create acknowledgement and restores the original restart policy', async () => {
   const { api, original, state } = fixture();
   original.HostConfig.RestartPolicy = { Name: 'on-failure', MaximumRetryCount: 3 };
