@@ -13,6 +13,9 @@ import (
 )
 
 func run(ctx context.Context, args []string) error {
+	if len(args) > 0 && args[0] == "checkout" {
+		return checkout(ctx, args[1:])
+	}
 	if len(args) == 3 && args[0] == "backup" {
 		c, e := backup.Environment()
 		if e != nil {
