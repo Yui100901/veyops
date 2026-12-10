@@ -118,6 +118,7 @@ func (q *request) oneWindow(id string, at int64) (any, error) {
 	return rows[0], nil
 }
 func (a *API) maintenanceWindows(r chi.Router) {
+	a.direct(r, "POST", "maintenance-windows/impact", 201, operator, (*request).maintenanceImpact)
 	a.route(r, "GET", "maintenance-windows", 200, operator, func(q *request) (any, error) { return q.windows("", now()) })
 	a.route(r, "POST", "maintenance-windows/preview", 201, operator, func(q *request) (any, error) {
 		o, e := q.body("scopeType", "scopeId")
