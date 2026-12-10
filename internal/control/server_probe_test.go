@@ -68,12 +68,14 @@ func authenticatedProbe(t *testing.T, q *request, call func(string, string, obje
 					}
 					for req := range reqs {
 						var payload struct{ Command string }
-						if req.Type != "exec" || ssh.Unmarshal(req.Payload, &payload) != nil || (payload.Command != serverProbe && payload.Command != configfile.Command && payload.Command != snapshotCommand) {
+						if req.Type != "exec" || ssh.Unmarshal(req.Payload, &payload) != nil || (payload.Command != serverProbe && payload.Command != configfile.Command && payload.Command != snapshotCommand && payload.Command != linuxMetricCommand) {
 							req.Reply(false, nil)
 							continue
 						}
 						req.Reply(true, nil)
-						if payload.Command == snapshotCommand {
+						if payload.Command == linuxMetricCommand {
+							io.WriteString(session, hostSampleFixture)
+						} else if payload.Command == snapshotCommand {
 							in, err := io.ReadAll(session)
 							if err != nil || string(in) != hostsnapshot.Probe {
 								t.Error("unexpected snapshot input")
@@ -112,6 +114,7 @@ func authenticatedProbe(t *testing.T, q *request, call func(string, string, obje
 	previous := data(call("GET", "monitoring/settings", nil, 200))["enabled"]
 	call("PATCH", "monitoring/settings", object{"enabled": true}, 200)
 	defer call("PATCH", "monitoring/settings", object{"enabled": previous}, 200)
+	testHostSampling(t, q, id)
 	snap := data(call("POST", snapshotPath, nil, 201))
 	if snap["status"] != "PARTIAL" || !strings.Contains(encode(snap["data"]), "DOCKER_PARTIAL") {
 		t.Fatal("snapshot lost host data when the Docker socket was unavailable", snap)

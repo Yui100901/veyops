@@ -12,7 +12,7 @@ func Modules(config string) (map[string]bool, error) {
 	m := map[string]bool{}
 	for _, v := range strings.Split(config, ",") {
 		v = strings.TrimSpace(v)
-		if v == "container-recovery" || v == "container-recreation" {
+		if v == "monitor-sampling" || v == "container-recovery" || v == "container-recreation" {
 			m[v] = true
 			continue
 		}

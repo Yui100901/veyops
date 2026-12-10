@@ -139,7 +139,7 @@ export class MonitoringService implements OnApplicationBootstrap, OnApplicationS
     if (process.env.WORKER_ENABLED !== 'false') this.start();
   }
   start() {
-    if (!this.timer) {
+    if (!this.timer && !goOwnsWorkerModule('monitor-sampling')) {
       this.timer = setInterval(
         () => void this.tick().catch(() => this.logger.warn('资源采集调度失败，下轮重试')),
         2000,
