@@ -7,7 +7,7 @@ on:
       - 'internal/control/registr*.go'
       - 'internal/registryapi/**'
       - 'internal/imagearchive/**'
-      - 'internal/control/image_download.go'
+      - 'internal/control/image_*.go'
       - 'internal/dockerinventory/**'
       - 'internal/control/docker_*.go'
       - 'apps/api/src/infrastructure/docker/**'
@@ -170,4 +170,5 @@ jobs:
           done
           test "$code" = '401'
           node --test --test-name-pattern='live private registry batch' apps/api/dist/tests/docker-engine-fleet.test.js
+          VEYOPS_GO_IMAGE_REGISTRY="$TEST_DOCKER_REGISTRY" VEYOPS_REGISTRY_LOAD_SOCKET="/run/user/$(id -u)/docker.sock" go test -count=1 -run TestLiveEngineImageOperations ./internal/control
           VEYOPS_REGISTRY_LOAD_SOCKET="/run/user/$(id -u)/docker.sock" go test -count=1 -run TestLivePrivateRegistryArchive ./internal/registryapi

@@ -89,7 +89,7 @@ func (h *Host) cleanLogs(ctx context.Context) error {
 		return e
 	}
 	// Advance past malformed rows to allow the rest of the backlog to be collected.
-	sel := q.sql("select id,log_file_key,created_at from tasks where (task_type in ('COMMAND','OPERATION_PLAN','CONFIG_FILE') or " + q.imageDownloadTask() + ") and deleted_at is not null and lease_owner is null and status in ('SUCCESS','FAILED','PARTIAL_FAILED','TIMED_OUT','CANCELLED','NEEDS_ATTENTION') and log_file_key is not null and id>$1 order by id limit 100")
+	sel := q.sql("select id,log_file_key,created_at from tasks where (task_type in ('COMMAND','OPERATION_PLAN','CONFIG_FILE','IMAGE_OPERATION')) and deleted_at is not null and lease_owner is null and status in ('SUCCESS','FAILED','PARTIAL_FAILED','TIMED_OUT','CANCELLED','NEEDS_ATTENTION') and log_file_key is not null and id>$1 order by id limit 100")
 	if q.db.Dialect == "postgres" {
 		sel += " for update skip locked"
 	}

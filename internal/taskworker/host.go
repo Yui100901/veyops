@@ -21,6 +21,7 @@ import (
 
 // A Host owns one polling loop. Request cancellation never reaches its jobs.
 type Host struct {
+	ImageTransfer func(context.Context, *Job, []Binding, func(context.Context) error, func(Binding, Result) error) error
 	ImageDownload func(context.Context, *Job, Binding, func(context.Context) error) Result
 	// ClaimRecovery is polled under the same process lease and job budget as task execution.
 	ClaimRecovery func(context.Context) (func(context.Context), error)
@@ -235,12 +236,22 @@ func (h *Host) runJob(parent context.Context, j *Job) {
 	forced := ""
 	if e := json.Unmarshal(j.Raw, &p); e != nil || p.MaxParallel < 1 || p.Timeout < 1 || (p.Strategy != "SEQUENTIAL" && p.Strategy != "PARALLEL") || (p.OperationChain == nil && len(p.Steps) == 0) {
 		forced = "FAILED"
-	} else if j.Kind == "IMAGE_OPERATION" && (h.ImageDownload == nil || len(p.Targets) != 1 || len(p.Steps) != 1 || p.Steps[0].Command != "" || p.Interactive || p.OperationChain != nil) {
+	} else if j.Kind == "IMAGE_OPERATION" && (h.ImageDownload == nil || len(p.Targets) == 0 || (!h.queue.ImageOperations && len(p.Targets) != 1) || len(p.Steps) != 1 || p.Steps[0].Command != "" || p.Interactive || p.OperationChain != nil) {
 		forced = "FAILED"
 	} else {
 		pending, e := h.queue.members(ctx, j, p)
 		if e != nil {
 			forced = "NEEDS_ATTENTION"
+		} else if j.Kind == "IMAGE_OPERATION" && groupedImage(j) {
+			e = h.runImageTransfer(ctx, j, p, pending)
+			if errors.Is(e, errImageDeferred) {
+				close(stopped)
+				<-done
+				return
+			}
+			if e != nil {
+				forced = "NEEDS_ATTENTION"
+			}
 		} else if e = h.dispatch(ctx, j, p, pending); e != nil && !errors.Is(e, context.Canceled) {
 			forced = "NEEDS_ATTENTION"
 		}
