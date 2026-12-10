@@ -8,16 +8,17 @@
 
 | 部分 | 最终交付物 | 进程与数据责任 |
 |---|---|---|
-| 核心 API | 一个 `veyops` Go 可执行文件，`serve` 启动 HTTP；`worker` 独立运行后台任务；`migrate` 执行数据库升级；`backup`/`restore` 处理备份 | 默认单机可内嵌一个 Worker；较重部署继续可将 API 与 Worker 分开。写入使用同一组应用服务与权限规则。兼容已有安装的环境变量、数据目录、反代和 Compose 入口。 |
+| 核心 API | 首版以 `veyops serve` 启动 HTTP 和一个内嵌 Worker，`migrate` 管理数据库升级，`backup`/`restore` 处理备份 | 一个 Go 进程同时提供前台和后台能力，SQLite 和 PostgreSQL 均采用此部署方式。沿用数据目录、会话和反代。既有 TS split-worker 安装按照第 8.1 节切换；独立 Go Worker 的交付条件见第 6 节。 |
 | 前端 | 保留 `apps/web`、React、TypeScript、Vite 和现有路径 | 对外继续使用同源 `/api/v1` 和会话 Cookie。用真实页面走登录、项目配置、草稿、任务流、日志重连和错误提示。 |
 | AI Agent | 从 `apps/api/src/modules/ai` 和 `infrastructure/ai-provider` 抽出独立 TS 包和可选进程 | 模型适配、上下文构造、工具循环、流式输出在 TS；Go 持有身份、授权、凭据、提案审批和业务副作用。关闭 Agent 后核心运维独立可用。 |
+| 独立 Docker CLI | 继续从 docker-manager 发布 `dm`，两个项目共同依赖版本化 Docker SDK | CLI 独立连接 Docker/Registry。平台按服务器与凭据选择端点，耗时操作由内嵌 Worker 处理。开发和验收见第 7 节。 |
 | 存储和远端 | 默认 SQLite，可选 PostgreSQL；Docker Engine、SSH/SFTP、Git 使用 Go 适配器 | 业务引用继续保存平台 UUID、项目仓库 ID、服务器 ID、镜像 ID/digest 和工作区引用。宿主机和用户编写的 Shell 继续按现有行为运行。 |
 
 ## 2. 现有后端审视
 
 | 核查对象 | 可保留的契约 | 迁移时优先拆分的边界 |
 |---|---|---|
-| [应用装配](../apps/api/src/app.module.ts)、[启动中间件](../apps/api/src/bootstrap.ts)、[独立 Worker](../apps/api/src/worker.ts) | 当前是 NestJS/Express 模块化应用。启动统一挂载守卫、DTO 校验、响应封装、错误过滤和静态资源；Webhook 验签使用原始字节，配置分发有专门请求体上限。 | 按真实注册的 Controller、Task Handler 和注入关系建清单。记录路径、角色、读写、事务所属模块及实际启用的后台定时器。独立 Worker 只装配任务、调度和依赖，防止启动第二套监听器。 |
+| [应用装配](../apps/api/src/app.module.ts)、[启动中间件](../apps/api/src/bootstrap.ts)、[独立 Worker](../apps/api/src/worker.ts) | 当前是 NestJS/Express 模块化应用。启动统一挂载守卫、DTO 校验、响应封装、错误过滤和静态资源；Webhook 验签使用原始字节，配置分发有专门请求体上限。 | 按真实注册的 Controller、Task Handler 和注入关系建清单。记录路径、角色、读写、事务所属模块及实际启用的后台定时器。将 TS 的 API 内嵌启动钩子和独立 Worker 入口分开取证。Go 由 serve 统一注册后台作业并启动一次，后台包与 HTTP 路由分开构造。 |
 | [项目资源](../apps/api/src/modules/projects/projects.service.ts)、[执行图](../apps/api/src/modules/execution-graphs)、[任务](../apps/api/src/modules/tasks) | 项目与服务、开始节点、发布版本与运行实例有独立身份；配置编辑与已执行历史分开。任务表、日志和租约已能跨进程协作。 | 分离路由、应用命令、读投影、数据库适配和远程执行。将图的校验与编译做成确定性的纯函数；Runner 通过 Work Port 申请任务，结果通过持久记录推进图。 |
 | [Docker](../apps/api/src/infrastructure/docker)、[SSH](../apps/api/src/infrastructure/ssh)、[构建执行](../apps/api/src/infrastructure/build-runner) | 已集中部分协议原语、端点身份、限流和恢复逻辑。平台管理动作和用户脚本有清楚的责任边界。 | 协议包只管连接、类型转换、取消和错误映射。建任务、预览、审批、审计、重试判定属于应用层；重建、迁移和回滚保留持久状态机。 |
 | [数据库](../apps/api/src/core/database/database.service.ts)、[迁移链](../apps/api/src/core/database/migrations.ts)、[备份](../apps/api/src/core/database/backup.ts) | Kysely 当前在启动时迁移。SQLite 启用 WAL、外键、5 秒 busy timeout；PostgreSQL 按 search_path 选择迁移表，显式处理 JS 安全整数。备份包含清单和校验。 | 先接管读取和事务契约，再接管迁移入口。校验迁移账本、所有索引/约束、文件布局和恢复完整性。持久层禁止把 JSON 数值无条件解码为 float64。 |
@@ -29,14 +30,14 @@
 
 ## 3. 目标架构与技术选型
 
-优先以一个 Go module 组织模块化单体，二进制按运行模式组合模块。API 与 Worker 共享应用层；跨进程任务状态由数据库传递。单团队部署只需核心进程、一个数据库和按需启用的 Agent。先保持现有端口、会话和应用路由，阶段切换由同源入口按能力选择所有者。
+优先以一个 Go module 组织模块化单体，首版由一个 serve 宿主装配 HTTP、应用服务和内嵌 Worker。API 在事务中登记任务，Worker 通过持久化接口领取、续租和提交回执。单团队部署只需核心进程、一个数据库和按需启用的 Agent。先保持现有端口、会话和应用路由，阶段切换由同源入口按能力选择所有者。
 
 ```mermaid
 flowchart TD
     Web["React 工作台"] --> API["Go HTTP API"]
     API --> Use["业务用例与权限"]
     Use --> DB[("SQLite 或 PostgreSQL")]
-    DB --> Worker["Go Worker"]
+    DB --> Worker["Go serve 内嵌 Worker"]
     Worker --> Ops["Docker、SSH、Git 适配器"]
     Ops --> Targets["管理侧与目标服务器"]
     API --> Agent["TS Agent"]
@@ -44,7 +45,7 @@ flowchart TD
     Tools --> Use
 ```
 
-读请求可直接走授权读模型。写请求先登记意图；Worker 从数据库领取任务，远端回执写回同一任务。API 与 Worker 可以在同一进程内运行，图中的分工同时适用于分进程安装。
+读请求可直接走授权读模型。写请求先登记意图；Worker 从数据库领取任务，远端回执写回同一任务。首版 API 与 Worker 运行在同一进程。图中二者通过数据库交接作业，这个接口也为将来迁出 Worker 保留边界。
 
 | 位置（规划） | 责任 | 依赖规则 |
 |---|---|---|
@@ -81,7 +82,7 @@ flowchart TD
 | 当前入口 | 去向与交付 | 迁移时的核查方法 |
 |---|---|---|
 | `main.ts`、`bootstrap.ts`、`app.module.ts` | 分离 HTTP 装配、后台作业装配和生命周期管理。保留 `/api/v1`、Cookie、角色校验、分页、状态码、未知字段拒绝、嵌套错误详情、SSE、下载和 React 静态资产入口。 | 使用 React 的实际请求录制契约。图 Webhook 对原始字节验签，当前单独限制 1 MB 且禁止自动解压；配置文件预览有单独的 1600 KB 限制。分别验证边界、流式响应头、401、403 和 409。 |
-| `worker.ts`、各服务的启动钩子 | 支持内嵌模式和独立 worker 模式。集中登记每个周期任务的 owner、触发条件、抢占方式、停机期限和可重入性。任务、保留清理、图推进、触发扫描、日志/运行时发现、地址探测、配置检查、通知和备份都需入册。 | 独立 worker 启动时 API 保持只接收请求。进程异常退出后，从 DB 恢复到期作业；引入 Go 执行器前关闭对应 TS 领取入口。单进程部署仍可从一个命令启动。 |
+| `worker.ts`、各服务的启动钩子 | 首版将调度器与 handler 装配在 Go 宿主内。集中登记各周期任务的 owner、触发条件、抢占方式、停机期限和可重入性。任务、保留清理、图推进、触发扫描、日志/运行时发现、地址探测、配置检查、通知和备份都需入册。 | 从一个 serve 命令启动，对每种启用的调度器验证只注册一次。异常退出后从数据库继续处理到期作业；切换前关闭旧侧相应的领取、过期回收与后台调度。 |
 | `core/database` 及迁移、备份 CLI | 设置专门的迁移、备份、恢复子命令。保存 Kysely 已执行版本、表和索引、历史 JSON、外键、主键及时间戳含义。复用历史备份所需的原主密钥。Go 新迁移从已验证的基线继续编号。 | 对同一份脱敏已有数据分别验证 SQLite、PostgreSQL 的升级、空库初始化、索引、回滚及恢复；验证 PostgreSQL 非默认 schema、毫秒 BIGINT 与前端安全整数边界，SQLite 的 WAL、外键、busy timeout 和写锁。 |
 | `core/config.ts`、`initial-configuration.ts`、`version.ts`、`http.ts`、结构化异常 | 统一读取数据根、时区、密钥和版本；由单个启动所有者导入一次性加密配置。将 `ExecutionPlanIssue`、字段错误、目标失败列表和当前草稿修订号作为 API 契约。 | 旧配置密文与真实历史凭据可解密；并发启动只创建一个默认配置；导入失败可重试，端口冲突及迁移失败清理已建资源，错误输出不含请求体或密钥。 |
 | `infrastructure/ssh`、`build-runner`、`execution-variables.ts` | 用 SSH、SFTP 及受控本地子进程适配器承接主机身份、传输、用户脚本、工作目录、超时、双向取消和脱敏。保留经授权的用户自定义 Shell；为需要在远端运行的 Git 操作明确执行位置。 | 用真实 OpenSSH 验证 host key 变化、非零退出、连接中断、取消、传输截断、相对目录与分片密钥脱敏。本地 Go Git 库无法直接在远端服务器的目录运行，需要在目标执行协议中保留可用路径。 |
@@ -110,7 +111,7 @@ flowchart TD
 
 | 源模块 | 目标包与能力 | 主要数据、依赖及实施顺序 | 可验收的结果 |
 |---|---|---|---|
-| `tasks` | `tasks`、`scheduler`、`tasklog`。持久任务/目标/步骤、领取与续租、按服务器准入、日志偏移、取消、部分失败及人工核查状态。 | 执行基础阶段。核心写入为 `tasks`、`task_targets`、`task_steps`；任务完成还会通知图、部署和通知系统。执行图和普通操作共享主机容量，领取方式需与存储方言匹配。 | 两 worker 抢同一任务只能有一个有效 owner；超时/断连后旧 owner 不能覆盖新结果；取消不会误报已执行目标；UTF-8 日志按字节偏移续读，超限清理可恢复。 |
+| `tasks` | `tasks`、`scheduler`、`tasklog`。持久任务/目标/步骤、领取与续租、按服务器准入、日志偏移、取消、部分失败及人工核查状态。 | 执行基础阶段。核心写入为 `tasks`、`task_targets`、`task_steps`；任务完成还会通知图、部署和通知系统。执行图和普通操作共享主机容量，领取方式需与存储方言匹配。 | 双库测试用两个所有者竞争同一任务，只产生一个有效租约；超时/断连后旧 owner 不能覆盖新结果；取消不会误报已执行目标；UTF-8 日志按字节偏移续读，超限清理可恢复。 |
 | `command-center` | `commands`。命令模板、用户输入和目标解析、保存常用目标、批量异常与目标重试。 | 执行基础之后。读主机/组、写任务；保留 `saved_targets` 和命令模板的版本。 | 多机同时入队，在已有容量约束下独立运行；慢主机不阻挡其他主机启动；成功、失败、超时和未知按目标显示，定向重试只创建对应工作。 |
 | `operation-plans` | `operationplan`。日常运维命令链、条件、计划版本和预览。 | 运维执行阶段。`operation_plans`、`operation_plan_versions`，依赖命令、任务、主机事实。保留该类图的单开始节点规则，与项目 CI/CD 图分开。 | 版本变化后旧预览不能提交；按 OS/包管理器选分支，运行中编辑不改变已冻结版本；同目标步骤顺序和失败策略一致。 |
 | `operation-schedules` | `operationschedule`。一次性、间隔和 Cron 计划、目标批准、确认窗口、漏跑记录。 | 调度阶段。`operation_schedules`、`operation_schedule_runs`，绑定源版本、时间带、目标快照和执行权限。 | 同一计划时隙只生成一条记录；覆盖时区、跨日和夏令时、worker 重启、批准后目标改变的暂停/确认路径。 |
@@ -160,6 +161,19 @@ flowchart TD
 | `modules/execution-graphs/target-batch-preview.ts`、`graph-triggers.service.ts`、`modules/service-logs/service-sample-queue.ts` | 多目标预览现为 4 路并发，按输入顺序返回逐台错误；触发器保存事件键；采样队列合并重复需求并管理活动主机。 | 预览保留进度与全部错误。重启、重复 webhook、同一时间槽的调度竞争各只生成一次逻辑运行。手动刷新能和同目标已在途的读取合并。 |
 | `modules/tasks/tasks.controller.ts`、`task-log.service.ts`、`modules/service-logs/service-logs.service.ts` | 任务日志以 UTF-8 安全的字节偏移续读，SSE 使用 `Last-Event-ID`。服务日志从已采集记录读窗口，数据变化通知加 15 秒轮询能看见其他进程写入，订阅更新时复核权限。 | 保持两种流各自的 HTTP 事件、ID、分页和终止条件。增加观察者只增加分发成本，用户刷新页面不会让每个连接重新 SSH 扫描。 |
 
+### 首版内嵌 Worker 的宿主边界
+
+以“对 10 台服务器执行命令”为例，HTTP 在一个短事务内创建任务和目标快照，提交后返回任务 ID。内嵌执行器从数据库领取该任务，为可用主机并发打开有界 SSH 会话，按目标保存状态、日志与回执，最后汇总部分成功或失败。浏览器关闭后的状态可从任务页重新读取。内嵌只决定进程部署，目标并发度和每主机容量分别配置。
+
+| 实现界面 | 首个开发切片的交付和验收 |
+|---|---|
+| 宿主与执行器 | `internal/worker` 的执行器暴露 `Run(ctx context.Context) error`，由 `serve` 在进程根生命周期中运行。配置、时钟、存储和任务 handler 通过构造函数注入。handler 接受带截止时间的作业 context、不可变的任务输入及可记录进度的接口。验收时用测试宿主直接运行同一执行器，业务包不读取 HTTP 请求、监听端口或自行开启定时器。 |
+| 任务交接 | API 写入任务、目标和幂等键，事务提交成功才返回。进程内唤醒信号可以缩短起跑延迟；即使丢掉该信号，后续数据库扫描仍可领取任务。持久化接口至少覆盖带任务类型范围的 `Claim`、`Renew`、`Complete` 与过期任务核查；所有运行中写入带任务 ID、owner 和 attempt。两侧使用同一数据库、日志存储布局与凭据访问规则。 |
+| 启动与可用性 | 启动时验证 schema、配置、存储及 handler，完成 HTTP 端口绑定并取得相应的后台所有权后，启动一次领取循环和各调度器，随后报告就绪。初始化失败收回已创建的监听器、连接与租约。仅用于只读比对的迁移实例显式关闭后台领取、回收和所有定时副作用。 |
+| 停机与故障可见性 | 宿主进入排空时先关闭就绪状态、停止新领取和新调度，同步结束 HTTP 写入的受理。在限定时长内给存量工作续租并等待处理；到期后中断可取消的操作，记录未确认的远端结果，最后关闭 SSH、Engine 和 DB。在健康状态中暴露最后一次成功扫描时间及最老待办时长；Worker 主循环不可恢复地退出时，宿主退出就绪并执行受控关闭，以免长期受理无人处理的任务。 |
+
+**将来拆分的判据。** 在调整连接额度、查询索引和执行并发后，仍反复出现发布时排空耗时超过维护窗口、重任务挤压 HTTP 的 p95，或 API 与执行器确需独立资源和升级周期，再实施独立进程。先增加一个调用同一 `Run` 的 `veyops worker` 入口和显式关闭 serve 内嵌执行器的部署配置，交接调度所有权，验证共享日志和回执、单独重启与优雅排空。SQLite 继续保持一个有效执行器；PostgreSQL 多 Worker 扩容单独验收队列公平、租约接管、主机槽位与调度去重。首版交付物为内嵌运行、独立包和下述契约测试。
+
 ### 生命周期、并发额度和调度队列
 
 1. **区分请求、作业和主机连接的生命周期。** API 的只读预览继承 `r.Context()`，取消即停止申请新目标、关闭 SSH 会话或 Docker 响应流。写请求验证后将业务意图、幂等记录和可领取工作在短事务提交，再返回现有协议要求的资源 ID。持久任务的根 context 由 Worker 创建，绑定进程关闭、用户取消、失租和作业总时限。关闭浏览器不应取消已入队的构建。每次拨号、握手、请求、流复制分别有期限和资源释放路径。
@@ -173,7 +187,7 @@ flowchart TD
 | 时点 | 数据库及远端约束 | 崩溃、竞争、重试时的处理 |
 |---|---|---|
 | 接收 | 在业务作用域内为幂等键建唯一索引，并保存规范化请求摘要和原资源 ID。执行计划固定图版本、项目仓库、Git SHA、镜像 ID、凭据引用及获准的资源范围。 | 同键同请求返回原资源；同键异内容返回冲突。暂时没有持久任务的写接口逐一决定是否需要意图/回执，避免只在 HTTP 层去重。 |
-| 认领与续租 | 将 owner、租约到期、attempt 写入一次条件更新。Go 端将每次认领的 attempt/fence 纳入心跳、运行状态、目标/步骤、回执与最终结果的条件。服务端或数据库主时钟决定到期，同一比较使用同一时间源。 | 心跳更新 0 行后立即停止发起新的远端动作，回收本地执行。旧 attempt 的迟到完成不得覆盖新状态。SQLite 保留单 Worker 租约，PostgreSQL 可由多个 Worker 分任务。 |
+| 认领与续租 | 将 owner、租约到期、attempt 写入一次条件更新。Go 端将每次认领的 attempt/fence 纳入心跳、运行状态、目标/步骤、回执与最终结果的条件。服务端或数据库主时钟决定到期，同一比较使用同一时间源。 | 心跳更新 0 行后立即停止发起新的远端动作，回收本地执行。旧 attempt 的迟到完成不得覆盖新状态。SQLite 保留单 Worker 所有权租约。PostgreSQL 首版同样只运行一个内嵌执行器，存储契约保留未来拆分所需的原子领取与回写保护。 |
 | 执行与核对 | 事务中记录操作 ID、资源身份、期望的原状态、准备执行的阶段，提交后完成远端 I/O，另一短事务写回证据。Docker 替换按旧容器 ID、候选 ID、镜像 ID、卷/网络和已完成阶段核实；跨主机传输按操作 ID、目标位置、校验和及阶段核实。 | DB fencing 只能拒绝过期写库，不能阻止已发送的 SSH 命令。协议支持时用远端所有者令牌、阶段标记或受管容器身份核验。已发命令但连接断开，任意 Shell 默认转 `NEEDS_ATTENTION`；可凭远端证据恢复的专用流程才继续。禁止根据名称猜测同名容器、重跑未知脚本或清除他人锁。 |
 | 完结、补偿 | 核验 owner + attempt、目标和阶段，将任务/目标/节点的最终元数据、审计、通知或后继任务的持久化意图在事务内写齐。用唯一事件键去重下游。 | 区分远端明确失败、取消已确认、结果未知及补偿失败。日志落盘失败要标示证据不完整；补偿保留原对象、失败原因与人工处理入口。新尝试引用此前回执。 |
 
@@ -203,19 +217,19 @@ flowchart TD
 | 数据兼容 | 检查整数毫秒时间、实际保存的布尔值、UUID 文本、JSON、空值、索引、触发器、外键及 SQLite 特有表重建。在线备份使用数据库快照能力并校验 manifest、文件哈希、任务日志恢复；运行中单独复制主数据库文件可能缺失 WAL 内事务。 | 保留已有 search_path 行为、版本化唯一约束、部分索引及 `BIGINT` 语义；对外 JSON 遵守现有 TS/浏览器整数精度，超范围处理显式约定。备份/恢复保留与源 PostgreSQL 兼容的 pg_dump/pg_restore，包括现有 manifest 对数据库类型和 schema 的校验。 |
 | 历史迁移与回退 | 先固定切换基线，读取 `kysely_migration` 的精确迁移集合并比对 schema，然后在独立 Go 账本登记已验证基线。新空库走同一经验证的基线建库脚本。旧库存在未执行的历史迁移时，先由固定版本迁移器升至基线再接管。 | 同样最先确认当前 schema 与账本，备份测试使用单独 schema/数据库恢复。两种数据库都需跑“旧备份 → 原版本启动 → 扩表 → Go 主动写入 → 回退受支持版本”演练，不可把新账本划掉当成回滚。 |
 
-当前 `core/database/database.service.ts` 在 SQLite 启动阶段锁迁移，在 PostgreSQL 按 `current_schema()` 放迁移表；`core/database/backup*.ts` 是已有备份格式、校验、恢复要求的契约。Go 切换采用扩表 → 可共读 → 回填/核对 → 指定唯一写入方 → 观察 → 删除旧结构。兼容窗口只允许一个迁移程序执行 DDL；不同任务种类逐个切换领取所有者。SQL 字段兼容不等于运行时兼容，回退前先处理尚未结束的远端动作。[SQLite WAL](https://www.sqlite.org/wal.html) · [PostgreSQL 行锁](https://www.postgresql.org/docs/current/sql-select.html#SQL-FOR-UPDATE-SHARE) · [Go 连接池](https://go.dev/doc/database/manage-connections)
+当前 `core/database/database.service.ts` 在 SQLite 启动阶段锁迁移，在 PostgreSQL 按 `current_schema()` 放迁移表；`core/database/backup*.ts` 是已有备份格式、校验、恢复要求的契约。Go 切换采用扩表 → 可共读 → 回填/核对 → 指定唯一写入方 → 观察 → 删除旧结构。兼容窗口只允许一个迁移程序执行 DDL；SQLite 与 PostgreSQL 按第 8.1 节分别移交领取、回收与调度权。SQL 字段兼容不等于运行时兼容，回退前先处理尚未结束的远端动作。[SQLite WAL](https://www.sqlite.org/wal.html) · [PostgreSQL 行锁](https://www.postgresql.org/docs/current/sql-select.html#SQL-FOR-UPDATE-SHARE) · [Go 连接池](https://go.dev/doc/database/manage-connections)
 
 ### 并发验收、性能指标和回退门槛
 
 | 测试族 | 可复现的测试输入 | 必须满足的结果 |
 |---|---|---|
-| 多实例认领与失租 | 两个进程同时认领同一行，在领取后、远端确认前、落终态前注入暂停或退出，延迟旧进程最后一次写入；SQLite 和 PostgreSQL 各跑。 | 每个逻辑命令只受理一次。过期 attempt 的状态更新为 0 行。可能已产生副作用的命令进入核查或按证据恢复，无自动重复执行；子步骤没有孤立的 RUNNING。 |
+| 竞争认领与失租 | 双库分别建立两个独立数据库连接，模拟不同 owner 竞争同一行和旧 attempt 迟到写入。另在真实 serve 进程领取后、远端确认前、落终态前注入暂停或进程退出。 | 每个逻辑命令只受理一次。过期 attempt 的状态更新为 0 行。可能已产生副作用的命令进入核查或按证据恢复，无自动重复执行；子步骤没有孤立的 RUNNING。 |
 | 批量与图 | 同主机多种任务竞争、不同主机高速/慢速混合，分叉汇合、未命中条件、同目录与独立目录、等待审批、多个入口、取消与最终产物登记。 | 验证主机上限、FIFO、跨主机无队头阻塞、预览错误集合及顺序、合法独立分支并发、冲突写互斥；两条入边同时完成只派发一次。恢复后工作区和镜像登记可追溯。 |
 | 调度与权限 | 重放签名 webhook，重复触发相同时间槽，轮询时凭据轮换，关联上游重复完成，Agent 提交超时后再查同键，预览后目标被移除。 | 入站事件、下游运行、提案、审计可以关联；凭据和授权变化阻止原计划执行，失效缓存不会再向无权用户返回私有数据。 |
-| 慢流与退出 | 快慢 SSE 读者并存、半个 UTF-8 字符/敏感词跨段、断线续读、长传输中断、盘满、连接被收回、Worker 收到 SIGTERM。 | 多人观看不重复扫描；快读者独立，慢读者能恢复。内存、goroutine、SSH 会话和数据库连接在重复运行后回到稳定范围，租约和文件回收符合时限。 |
-| 真实服务与负载 | 可控 SSH 服务和真实 Docker Engine 验证重建、健康失败后恢复与跨主机传输。CI 双库加 `go test -race`，fake clock 控制时钟边界；跨进程竞争用独立进程和真实数据库。 | 断言业务不变量及恢复证据。race detector 只能发现实际执行路径上的内存竞态，测试仍要覆盖数据库隔离、迟到回包和远端重复执行。[Go race detector](https://go.dev/doc/articles/race_detector) |
+| 慢流与退出 | 快慢 SSE 读者并存、半个 UTF-8 字符/敏感词跨段、断线续读、长传输中断、盘满、连接被收回、内嵌 Worker 所在的 serve 收到 SIGTERM。 | 多人观看不重复扫描；快读者独立，慢读者能恢复。内存、goroutine、SSH 会话和数据库连接在重复运行后回到稳定范围，租约和文件回收符合时限。 |
+| 真实服务与负载 | 可控 SSH 服务和真实 Docker Engine 验证重建、健康失败后恢复与跨主机传输。CI 双库加 `go test -race`，fake clock 控制时钟边界；首版用真实数据库的两个独立客户端验证抢占边界，启动真实 serve 测崩溃恢复。未来开放独立或多 Worker 部署时再增加多进程集成矩阵。 | 断言业务不变量及恢复证据。race detector 只能发现实际执行路径上的内存竞态，测试仍要覆盖数据库隔离、迟到回包和远端重复执行。[Go race detector](https://go.dev/doc/articles/race_detector) |
 
-上线前以固定数据集分别记录 TS 基线和 Go 结果，至少区分单机 SQLite 和双 Worker PostgreSQL。建议覆盖 1/10/50 台主机、同一服务 1/20/100 个日志读者、混合短命令与长镜像任务，所有数字作为验收测试参数。测 API p50/p95/p99、可领取到开工的 p95、最老待办年龄、每小时主机采样次数、SQL 池等待/锁等待、租约续期失败、重复抑制、核查态、活跃 SSH/Docker 会话、内存峰值、goroutine 和日志续传量。采用有限枚举的指标标签，任务/服务器 ID 放追踪和审计。建议切流门槛为重复远端写入及失租后错误回写均为 0、既有测试契约全部通过、相同负载 p95 相比 TS 基线回退不超过 10%，资源曲线在稳态负载期间无持续增长；记录三次独立采样的离散度，对超阈值查明原因。已有参考用例包括 `tests/task-engine.test.ts`、`graph-source-triggers.test.ts`、`graph-upstream-fanout.test.ts`、`target-batch-preview.test.ts`、`service-logs.test.ts`、`service-configs-concurrency.test.ts` 和 `docker-recreation-requests.test.ts`。
+上线前以固定数据集分别记录 TS 基线和 Go 结果，分别运行 SQLite、PostgreSQL 两种单个内嵌 Worker 配置。若未来启用多 Worker，再单独对比横向扩容结果。建议覆盖 1/10/50 台主机、同一服务 1/20/100 个日志读者、混合短命令与长镜像任务，所有数字作为验收测试参数。测 API p50/p95/p99、可领取到开工的 p95、最老待办年龄、每小时主机采样次数、SQL 池等待/锁等待、租约续期失败、重复抑制、核查态、活跃 SSH/Docker 会话、内存峰值、goroutine 和日志续传量。采用有限枚举的指标标签，任务/服务器 ID 放追踪和审计。建议切流门槛为重复远端写入及失租后错误回写均为 0、既有测试契约全部通过、相同负载 p95 相比 TS 基线回退不超过 10%，资源曲线在稳态负载期间无持续增长；记录三次独立采样的离散度，对超阈值查明原因。已有参考用例包括 `tests/task-engine.test.ts`、`graph-source-triggers.test.ts`、`graph-upstream-fanout.test.ts`、`target-batch-preview.test.ts`、`service-logs.test.ts`、`service-configs-concurrency.test.ts` 和 `docker-recreation-requests.test.ts`。
 
 ## 7. Docker 引擎与 docker-manager 的 Go 代码复用
 
@@ -223,11 +237,55 @@ flowchart TD
 
 本次核查看的是 `Yui100901/docker-manager` 的 `main@0eab55e3dfd3c168d3c79c78f260f7af1c3c94d4`。该提交的 `go.mod` 声明 `module docker-manager` 和 Go 1.27.0，锁定 `github.com/moby/moby/client v0.5.1`、`github.com/moby/moby/api v1.55.0`、`github.com/distribution/reference v0.6.0`。这些版本适合作为首个移植分支的可复现起点。先在同一版本组合下运行回归，升级 SDK 单独提 PR。SDK 的模块版本、客户端支持的协议区间和远端 daemon 实际支持的协议区间要分别记录。[上游 go.mod](https://github.com/Yui100901/docker-manager/blob/0eab55e3dfd3c168d3c79c78f260f7af1c3c94d4/go.mod) · [Docker 官方 Go SDK](https://docs.docker.com/reference/api/engine/sdk/) · [Engine API 版本表](https://docs.docker.com/reference/api/engine/)
 
-业务逻辑集中在上游的 `internal`，独立的维序 Go 模块不能直接 import。首批执行**按文件移植**，将选中的函数、依赖闭包和相应用例放入维序的 Docker 适配层，并在同一 PR 记录上游提交、原始路径、保留或修改的行为、测试路径。上游是 MIT，保留 `Copyright (c) 2025 Yui100901` 和完整许可文本，随包含移植代码的源码、发行包一并提供。第三方依赖按实际移入的依赖图分别登记。两项目都需要维护的解析和转换逻辑，在接口稳定后可从 docker-manager 提取具备公共导入路径和版本号的库，由 CLI 和维序共同依赖。[上游许可证](https://github.com/Yui100901/docker-manager/blob/0eab55e3dfd3c168d3c79c78f260f7af1c3c94d4/LICENSE) · [Go internal 包规则](https://go.dev/doc/go1.4#internalpackages)
+现有公共能力主要位于上游的 `internal`。本次把复用路线定为**先在 docker-manager 抽取可导入的共享库，再由 CLI 和维序共同消费**。抽取时连同依赖闭包、相应用例及 MIT 许可一并迁移，在同一 PR 记下源文件、上游提交和行为差异。第三方依赖按实际依赖图登记。[上游许可证](https://github.com/Yui100901/docker-manager/blob/0eab55e3dfd3c168d3c79c78f260f7af1c3c94d4/LICENSE) · [Go internal 包规则](https://go.dev/doc/go1.4#internalpackages)
 
-### 文件级复用清单
+### 7.1 共享 Go 库与两个产品入口
 
-下表中，上游路径相对 docker-manager，维序模块路径相对 `apps/api/src`。每一行的验收都应入口到结果贯通。相同 JSON 结构要同时检查副作用、错误分类和清理行为。
+建议继续维护两个仓库、两个可单独安装的产品。在 docker-manager 仓库内发布公共子模块 `github.com/Yui100901/docker-manager/sdk`（拟定路径）。现有 `dm` 二进制继续由 docker-manager 发布。维序在自己的 Go 后端里按版本导入 SDK，管理端内嵌 Worker 用它执行任务。用户只装 `dm` 就能按本地 profile 连接 Docker 或 Registry，只装维序也可以通过页面管理多台服务器。两边都直接调用 Go 库。后续拆出的独立 Worker 会沿用同一个平台适配器。
+
+```mermaid
+flowchart TD
+    U["终端用户"] --> C["dm CLI"]
+    W["React 工作台"] --> A["维序 API"]
+    A --> Q["任务与审计数据库"]
+    Q --> E["内嵌 Worker"]
+    A --> R["授权只读查询"]
+    C --> S["docker-manager/sdk"]
+    E --> S
+    R --> S
+    S --> D["Docker Engine"]
+    S --> G["Registry"]
+```
+
+| 归属 | 负责的代码和状态 | 接口约束 |
+|---|---|---|
+| 公共 SDK | inspect 归一化、结构化差异、reverse、诊断 findings、镜像和归档流、资源身份与指纹、重建/恢复的单步操作 | 显式传入 context、端点 client、所需凭据提供器和读写流。返回结构化结果、错误类别、已知/未知的资源 ID、进度或阶段证据。SDK 不读终端、不退出进程、不打开平台数据库，终端输出、日志策略和凭据归调用方。 |
+| 独立 CLI | Cobra 命令与快捷名、本地 profile/凭据来源、输出文件、文本/JSON/SARIF、确认参数、退出码及本地审计 | 沿用已有命令与脚本契约。用户在终端确认后执行；本机测试只提供 daemon 或 registry 及所需凭据，平台服务关闭时仍能完成相同操作。 |
+| 维序 | 用户身份、服务器选择、主机指纹、项目凭据、资源保护、权限、预览审批、任务租约、逐主机日志与回执、结果归档 | UI 传平台资源 ID。API 校验授权并生成计划；耗时或有副作用的操作入队。Worker 复核端点、资源身份和计划版本后调用 SDK。浏览列表走受限只读查询。平台任务持续时间与网页请求相互独立。 |
+
+先发布一个可消费的小切片。将 inspect → reverse/diff 用到的实现和样例一起移入 `sdk/`；SDK 自有私有实现放在 `sdk/internal/`。CLI 切到 SDK 并跑原黄金用例，随后在维序交付容器详情中的“导出配置”和“比较配置”。两端用同一份 inspect 比对结构化结果。CLI 可以按自己的选项渲染；平台始终按当前用户权限脱敏。首版就用两个不同端点并发读取同名容器验证隔离，替换上游进程全局 client 的依赖。
+
+SDK 按子模块标签发布，例如 `sdk/v0.1.0`；CLI 二进制与维序分别发布、分别固定依赖。跨仓开发可使用本地 `go.work`。发布验收在干净目录以 `GOWORK=off` 构建，校验两个消费方均能从发布标签取得 SDK；涉及破坏性语义变化时先发布新版本和变更说明，保留上一版本的回归样例。SDK 内保留上游 MIT 许可和来源记录。[Go 子模块版本规则](https://go.dev/ref/mod#vcs-version)
+
+### 7.2 CLI 能力如何落到平台
+
+以下是目标能力与开发顺序。按主要用户动作映射页面，快捷命令共用同一能力。阶段 A 为只读垂直切片及资源盘点，B 为诊断和镜像流转，C 为对运行资源有影响的操作及离线迁移。[上游命令注册](https://github.com/Yui100901/docker-manager/blob/0eab55e3dfd3c168d3c79c78f260f7af1c3c94d4/internal/cli/root.go#L573) · [上游使用手册](https://github.com/Yui100901/docker-manager/blob/0eab55e3dfd3c168d3c79c78f260f7af1c3c94d4/docs/USER_GUIDE.md)
+
+| CLI 能力 | 平台位置与可操作结果 | 阶段与验收重点 |
+|---|---|---|
+| `reverse`、`diff`、`image tree` | 容器详情导出 docker run/Compose 参考稿、比较两台主机的容器配置；镜像详情查看层历史、大小和本机引用 | A。多网络、同名资源、默认命令、环境变量脱敏和缺失字段都显示正确；导出和比较不改变容器。 |
+| `health`、`network`、`logs`、`volumes` | 在服务器或容器详情查看健康、重启、端口/IPAM、日志关键字、卷与挂载引用 | A/B。复用采集和日志游标；一次请求能看到部分失败。卷大小需要临时辅助容器时，单独发起测量任务。 |
+| `report all`、`registry`、`doctor` | 批量生成诊断报告，展示每台服务器的 findings、阈值结果、未检查原因，提供报告导出；标明 registry 连通性/认证是在哪个端点验证 | B。结构化结果可用于现有任务和告警；正常、部分失败、超过阈值分别测试。CLI 本机工具链、代理和配置文件检查留在 `dm doctor`，平台展示自己实际检查到的管理端/目标端信息。 |
+| `image pull`、`save`、`load`（含顶级快捷名） | 镜像页选择 registry、平台架构和服务器，发起拉取、归档、加载、批量同步或重新推送 | B。覆盖 registry → 文件的无 daemon 路径与 registry → Engine 的导入路径，比较 digest、压缩、断点和逐目标回执。推送沿用现有接入点，平台审核目的仓库和凭据范围。 |
+| `rerun`、`prune` | 容器页预览和确认重建；资源清理页展示候选及引用，按选择清理 | C。两端复用候选身份和健康复核。平台对受管工作区/镜像保留保护，执行前复查；遇到同名替换、共享卷、非原子删除或恢复失败，给出逐项证据和处置入口。 |
+| `backup`、`restore` | 迁移任务选择来源和目标，预检端口、名称、网络和卷，查看包清单与恢复计划后再确认 | C。分别验证合并包、校验、加密、签名、分卷及旧格式。当前 dm 包保存卷元数据；平台将“创建卷”与“恢复卷内容”分列，内容需有实际数据备份并通过完整性验证。两种现有包先标明格式与支持范围，只有通过互操作测试的组合才开放导入。 |
+| `config validate/profiles/show`、`completion`、`version`、`help` | CLI 保留本地配置、Shell 补全、帮助、版本和退出码。平台用已有的服务器、凭据和版本信息入口表达相应配置 | CLI 每次 SDK 升级继续跑命令名、flag、退出码、输出和独立安装回归。平台不读取操作者本机的配置文件。 |
+
+签收以一个完整操作为单位。例如重建容器时，SDK 根据旧 ID 准备候选，记录旧名和运行状态，提供就绪核对与按身份回滚；CLI 按 `dm rerun --confirm` 的现有行为调用。平台先保存计划和旧 ID，用户确认才入队，Worker 每个外部动作前登记意图、动作后保存证据。模拟在“旧容器已改名、候选已创建、回执尚未写回”时终止管理进程，重启后用操作标记和 Engine 实际 ID 核对。成功时旧标签和卷符合预期，失败时原容器可恢复；身份无法确认时留给用户核查。双端共用底层步骤，各自验收 CLI 退出码和平台恢复记录。
+
+### 7.3 共享库的源码抽取清单
+
+下表中，上游路径相对 docker-manager，维序模块路径相对 `apps/api/src`。下列“移植”“拆出”均指将共用实现移入上游 SDK，平台专属能力则实现于维序。每一行的验收都应入口到结果贯通。相同 JSON 结构要同时检查副作用、错误分类和清理行为。
 
 | 能力与维序入口 | docker-manager 中的来源 | Go 迁移动作和验收重点 |
 |---|---|---|
@@ -235,25 +293,26 @@ flowchart TD
 | 镜像导入、导出、拉取和推送；`modules/images`、`registries`、`docker-fleet` | `internal/docker/image.go` 的复制、身份编码和推送流解析，`internal/commands/pull` 的策略与测试 | 移植流式处理和流内错误检查，把本地文件参数改为 `io.Reader`/`io.Writer`。归档大小预算、Docker-save 元数据和 digest 校验沿用维序。Registry 的目录、manifest、认证挑战通过 Registry HTTP 接口处理；daemon 的 pull/push 通过 Engine SDK。凭据由平台按目标仓库提供。 |
 | reverse、Compose 参考稿及配置差异；`modules/service-logs/container-config.ts` | `internal/runconfig/{parser,compose,sensitive}.go`、`internal/commands/reverse/result_compose.go`、`internal/commands/diagnostics/inspect_diff.go` | 优先移植纯解析和格式化函数及其测试，再抽出差异算法。对多容器网络与共享卷、端口、entrypoint 与默认命令组合做黄金样例比对；导出时运行维序脱敏，无法还原的字段返回原因，命令文本只供用户审阅。 |
 | 诊断、多机日志、卷与挂载盘点；`infrastructure/docker/fleet-*.ts`、`modules/{service-logs,monitoring,docker-fleet}` | `internal/commands/diagnostics/{volume_service,network_service,logs_scan,health_service}.go` | 拆出盘点和归一化，挂载容量区分已知、未知和无法读取；单主机部分失败应保留其他资源的结果。维序共享采集、日志游标、限流与授权继续由应用层执行。上游卷测量会创建辅助容器，常规浏览只读盘点，任何额外测量走现有显式操作与归属清理流程。 |
-| 重建容器与失败恢复；`modules/container-recreations`、`infrastructure/docker/recreation*.ts` | `internal/docker/container.go` 的 Inspect/Create/Start/Rename/WaitReady 等原语，`internal/commands/backup/restore_plan_compare.go` 的资源匹配思路 | 上游便捷方法 `RecreateContainerContext` 会在创建替代者前尝试删除原容器；网络缺失有些路径仅告警。维序要保住旧 ID、状态、外部网络及卷，完整移植其候选创建、旧实例留存、切换、健康确认、失败补偿与收据持久化。网络或身份不匹配在首次破坏性操作前阻断。 |
+| 重建容器与失败恢复（`modules/container-recreations`） | [CLI 实际调用的 safelyRerunContainer](https://github.com/Yui100901/docker-manager/blob/0eab55e3dfd3c168d3c79c78f260f7af1c3c94d4/internal/commands/reverse/rerun.go#L225)、`rerun_p1_test.go`、`internal/docker/container.go` | 抽取实际 rerun 的暂存旧容器、候选所有权、就绪核验与回滚步骤。底层另一个同名用途的便捷方法 `RecreateContainerContext` 会先删除旧容器，应排除在这一路径外。平台在这些步骤上增加跨进程阶段回执、卷/网络复核和异常后恢复；CLI 保留原有确认与输出。 |
 | Dockerfile 构建、按历史来源重建和 Compose 发布；`infrastructure/docker/{prepare-build,build-context,build-image,compose-plan,compose-release}.ts`、`modules/image-rebuilds` | 上游镜像管理封装可复用，所查提交的生产源码没有对应的 Dockerfile `ImageBuild` 工作流 | 用 SDK 发送经 `.dockerignore` 筛选的本地/SFTP 流式 tar。迁移上下文指纹、固定 SHA、#53 参数来源核对与重放、日志流内错误、独立标签及 inspect 完成证据。Compose 保留已支持字段和健康依赖的发布顺序，失败时逆序恢复。构建结果核对不可变 ID，推送结果核对 Registry digest。 |
 | 迁移、应用包、离线恢复；`infrastructure/docker/app-transfer/`、`modules/app-transfers` | `internal/commands/backup/{backup_resources,restore_preflight,restore_plan_compare,checksum}.go` 及资源指纹/失败测试 | 复用网络与卷比较、校验、恢复前检查算法。保留维序加密包格式、密钥归属、命名卷停写核对、重新检查源/目标身份、任务拥有者标记、逐资源收据、失败清理与手动映射。用当前版本生成的包在 Go 上恢复验证，再验证源数据及人工建立的同名资源保持原状。 |
 | 闲置资源回收；`modules/docker-fleet/{fleet.service,protection,evidence}.ts` | `internal/commands/diagnostics/{prune_scope,prune_values,prune_nonatomic_test}.go` | 移植筛选与反例，维序自身查询产物、迁移、容器重建、人工保护及停止容器的引用。执行前再检查归属，只操作用户选中的精确身份。断线后先查询实际资源，再记录成功、失败或待核对；禁止后台整机 prune 代替逐项确认。 |
 
 上游的 `cli`、`commandflags`、终端格式、进程级 `Configure`、本地配置文件、凭据 helper 和 JSONL 审计属于 CLI 运行环境；平台分别使用 HTTP DTO、数据库凭据、结构化日志和审计表。共用文件如引用这些包，先将其依赖收窄为参数、接口或流。同类型转换辅助 `internal/docker/compat.go` 会做 JSON 序列化往返，高频 list/inspect 优先使用显式字段映射并测量分配量。[上游 Docker 客户端实现](https://github.com/Yui100901/docker-manager/tree/0eab55e3dfd3c168d3c79c78f260f7af1c3c94d4/internal/docker) · [上游业务代码](https://github.com/Yui100901/docker-manager/tree/0eab55e3dfd3c168d3c79c78f260f7af1c3c94d4/internal/commands)
 
-### 引擎边界、连接与并发
+### 7.4 引擎边界、连接与并发
 
 1. 在 Go 二进制的组合入口装配 Docker 客户端工厂和 SSH 提供方。容器、镜像、构建和迁移用例只依赖消费方定义的小接口。建议从 `Inventory.ListContainers(ctx,target,filter)`、`ImageStore.Save(ctx,target,refs,writer)`、`Builder.Build(ctx,target,request,progress)` 和 `ContainerRuntime.Inspect/Create/Rename/Start` 起步，签名均携带取消上下文。DTO 使用领域自有类型；原始 inspect 与 Registry 授权头停留在适配层。预览/执行、RBAC、数据库锁和动作审计归用例层。
 2. 上游 `internal/docker/client.go` 的 `Configure` 会关闭进程共享的 client，支持 unix/npipe/tcp。维序应保留本机 Unix socket、rootless 独立 socket，以及已核验主机指纹的 SSH streamlocal 转发。给 Moby 提供显式的拨号函数。服务器、地址、端口、登录用户、指纹、凭据 ID 与轮换版本、远端 socket 均进入连接池键；轮换后，新请求进入新池，旧连接按限时策略退役。操作取消只关闭所属通道/流，释放会话预算。[固定版本 Moby WithDialContext](https://pkg.go.dev/github.com/moby/moby/client@v0.5.1#WithDialContext) · [Go SSH Client](https://pkg.go.dev/golang.org/x/crypto/ssh#Client.DialContext)
 3. 首先按现有 `engine.ts` 协议范围 1.41–1.47 和 daemon 公布的最低版本测兼容性。Moby 自动协商后的版本、所用字段和方法均须由端点能力检查确认。集成原型必须测试两端边界、低于支持下限、daemon 最低版本高于已验收上限。若 SDK 某项能力无法覆盖既有端点，该能力继续由旧适配器承接，记录支持矩阵后再切换。Compose 多网络等有独立最低协议要求。
 4. 复现当前 `session-limits.ts` 的每进程全局 24、每主机 4 作为首轮基准；跨机迁移一次性预留源端和目标端名额，排队时响应取消。下载、推送和打包按字节向前传递，读取方或任务停止时关闭整个流。只读请求可在尚未向调用者交付任何字节时按明确条件重试一次。create、push、rename、delete 发出后若丢失响应，以请求收据、预期资源标记及 inspect 结果恢复；无法区分时进入待核对状态。
-5. 自定义 Shell 节点仍然可以执行用户命令。平台内置 Docker 操作统一经过上述 API；Registry 分发协议、SSH 文件访问、Docker Engine API 分别提供自己的适配器和错误模型。用 Go 架构测试检查只有引擎适配层导入 Moby，禁止业务包重新引入 Docker CLI/Python 的调用路径。[维序现有引擎交付约束](./docker-engine-delivery.md)
+5. 自定义 Shell 节点仍然可以执行用户命令。平台内置 Docker 操作统一经过上述 API；Registry 分发协议、SSH 文件访问、Docker Engine API 分别提供自己的适配器和错误模型。用 Go 依赖测试检查 Moby 只被共享 SDK 的引擎适配和维序确有需要的引擎扩展导入，禁止业务包重新引入 Docker CLI/Python 的调用路径。[维序现有引擎交付约束](./docker-engine-delivery.md)
 
-### Docker 分阶段验收
+### 7.5 Docker 分阶段验收
 
 | 切换点 | 必跑用例和通过条件 |
 |---|---|
+| D0 公共库首次发布 | 在 docker-manager 提交 SDK 与 `dm reverse` 适配，验证原 CLI 命令、参数、输出、退出码及独立二进制；发布 SDK 标签。维序消费该标签，在不安装 `dm` 的环境中，经本地和 SSH Engine 生成同一例的脱敏配置。两仓分别在干净环境构建；保留标签、fixture 和验收结果的对应关系。 |
 | D1 只读能力 | 用模拟 Engine HTTP 记录请求方法、路径、版本和次数；两主机同名资源、权限拒绝、认证轮换、半途断流、未知字段与脱敏逐一对照。允许 TS/Go 对相同请求做只读对照，公开 DTO 差异须逐项解释或修复。 |
 | D2 单资源写入 | 在隔离 daemon 运行 create/tag/pull/push/重建；覆盖 HTTP 成功但流内失败、取消、网络中断后的未知结果、停机实例和健康检查失败。真实验收核对旧容器 ID/卷数据、旧标签、运行状态及资源归属。单次请求只由一种后端执行。 |
 | D3 构建、发布和迁移 | 跑当前 `docker-engine-delivery`、`docker-engine-image-rebuild`、`docker-engine-app-transfer`、`docker-engine-fleet` 的等价套件。rootful/rootless、仅有 SFTP 和 socket 转发的 SSH 用户、双 daemon、可用/拒绝访问的 Registry 分组验证。加入上传半程中断、重建参数变更、Compose 多服务健康失败、加密历史包和卷内容核对。 |
@@ -270,13 +329,17 @@ flowchart TD
 | 0　冻结和取证 | 从迁移前标签建立验收分支；导出启用路由/任务/调度器清单，列出消费者、凭据和审计边界。为 SQLite、PostgreSQL 保存脱敏基线样例及 REST/SSE/备份回放。记录 API、Worker、DB、SSH 与 Engine 各自耗时。 | 两种数据库能从备份启动基线版本；按项目发布、命令、日志、凭据、Git、Docker、Agent 场景建立有实际断言的参考运行。关停新代码即可回到原有行为。 |
 | 1　骨架和只读切片 | 接入单一 Go module、配置、chi、OpenAPI、双库查询、日志、健康、优雅退出和 CI。首选项目门户的投影查询，只对已认证请求做旁路对照。静态文件和原路由保持同源。 | 导航、资源排序、访问地址、空项目和权限过滤在 React 上一致。比对规范化 JSON、游标与查询数。以单一只读路由开关切换，失败可立即转 TS。 |
 | 2　身份、凭据和资源目录 | 先完成 TS/Go 同密钥解密、密码/会话与撤销向量，切换认证和资源访问。再接服务器/分组、项目与环境变量、仓库目录与发现、配置基线。建立数据库迁移唯一所有者。 | 身份/凭据轮换、越权拒绝、已归档资源、#62 全过程在双数据库通过。转移一个写域前先停止该域旧入口和后台写。回退保留当前数据库，校验旧侧可读所有新数据。 |
-| 3　可靠任务内核和多机命令 | 完成任务/目标状态、租约、回执、主机 FIFO 槽和日志游标；实现 SSH 连接、取消、超时、交互输入和审计；先接只读诊断，再将明确的一类手动批量命令完整路由给 Go。 | 同一命令立即入多目标队列，慢机不阻塞其他目标。拔网线、重启 Worker、重复提交、SSE 断线均有可验证终态。旧 Worker 与新 Worker 按 handler 类型或队列分区；切回前排空在途任务或人工核对不确定任务。 |
+| 3　可靠任务内核和多机命令 | 完成任务/目标状态、租约、回执、主机 FIFO 槽和日志游标；实现 SSH 连接、取消、超时、交互输入和审计；先接只读诊断，再将明确的一类手动批量命令完整路由给 Go。 | 同一命令立即入多目标队列，慢机不阻塞其他目标。拔网线、重启 serve、重复提交、SSE 断线均有可验证终态。隔离实例先验证一个 handler，生产移交遵循第 8.1 节的双库约束；切回前排空在途任务或核对不确定任务。 |
 | 4　观测、告警与运维调度 | 依赖任务内核，迁移监控/容量/挂载、服务日志、探测、通知、维护窗口/归并、告警交接、外部作业和定时计划。先镜像已采集数据再移交采集与通知发送权。 | 同一服务器多订阅者共享采集；对故障、慢消费者、告警认领、维护截止和通知重放做演练。生产人工作业或通知不参与双执行对照。 |
-| 5　Docker 与传输 | 第一组 PR 为端点发现/inspect/镜像和容器列表、脱敏 reverse；第二组为带回执的容器操作、卷/网络、容器重建失败恢复；第三组为迁移包、跨机资源和 PostgreSQL 服务保护。逐组执行第 7 节真实 daemon 验收。 | 目标 Engine 版本和本地/SSH 模式都达标。旧容器、卷、网络、原标签、镜像 ID 和恢复记录可定位。中断恢复经真实资源核对后转移处理权。 |
+| 5　Docker 与传输 | 先在 docker-manager 发布共享 SDK 的 inspect/reverse 切片，再由维序接入容器详情；随后交付第 7.2 节 A/B 阶段的盘点、诊断与镜像流转，再做 C 阶段的重建恢复、显式清理和迁移包，最后接跨机资源与 PostgreSQL 服务保护。逐组执行第 7 节真实 daemon 验收。 | 目标 Engine 版本和本地/SSH 模式都达标。旧容器、卷、网络、原标签、镜像 ID 和恢复记录可定位。中断恢复经真实资源核对后转移处理权。 |
 | 6　项目发布、图与历史 | 先迁移草稿/模板/发布和图编译，后迁移 checkout/环境、构建与工作区登记，再迁移部署、运行状态/服务关联与三类触发器。参数引用、固定 commit、多仓/多开始和分支回归使用冻结样例。 | 影子编译比较节点、边、工作目录、目标、产物与计划摘要；手工开始的小范围项目先启用 Go Runner。之后按触发器槽切换生产者。版本错位、重复 Webhook、历史仅部署、重建及失败恢复全链通过。 |
 | 7　Agent 分离与最终接管 | Agent RPC 和工具契约从第 1 批就定义；业务能力就绪后搬迁实际对话、审批、执行和回调。终止 TS 核心路由和定时器，保留 TS Agent。将管理备份、CLI 和安装包切换到新产品布局。 | 无 Agent 可启动运维、Agent 宕机可恢复、模型中断不重复执行工具；旧会话、草稿、日志/备份和已排队任务有迁移记录。双库切换演练、恢复演练和性能对比通过后单独打 Go 首版标签。 |
 
 ### 8.1 所有权切换手册
+
+**SQLite 默认按实例交接。** 历史 TS 执行器先取得全库 `worker:sqlite-owner` 租约。Go 在备份还原的隔离副本上完成分域开发和回放，并使副本中的远程动作仅指向测试目标。生产交接时，冻结新任务、停止现有 TS API 中的后台循环及已部署的 split-worker，排空或核查在途任务并交还租约，随后让 Go serve 的内嵌 Worker 启动。交接前要么全部启用的任务/调度种类已有 Go handler，要么未移交种类已暂停受理且各项待办已妥善处置。
+
+**PostgreSQL 首选同一套实例级切换手册。** 如果确需在同一生产库按任务种类渐进切流，先让 TS 和 Go 两端的领取、失租回收、图推进、触发、通知及周期扫描均遵守同一份所有权边界。基线 TS 的 `recoverExpired` 会扫描所有逾期运行任务并联动通知和图推进；单在新侧筛选领取类型仍会冲突。双边改造和故障演练通过后才按域开放写入。
 
 1. 为每个能力登记 active backend、可影子读的路由、所属表/读模型、任务类型、触发源和最旧可回退版本。迁移期间在入口/调度端共用能力配置和 generation。集成测试从状态表断言任何时刻同一资源只有一个执行者。
 2. 先部署只读程序，关闭新侧启动 seed、自动迁移、cron、轮询、清理和通知发送。旁路采样去除纯时间字段，比较剩余结构、权限结果、排序、返回数量和错误码。带副作用的样本只对隔离环境或已录制应答执行。
@@ -290,15 +353,15 @@ flowchart TD
 |---|---|---|
 | 契约和数据 | TS 生成脱敏请求/响应/数据库 fixture，Go 读取并回放；Go 写入后 TS 读取；SQLite 文件和受限 search_path 的 PostgreSQL 各跑一遍。 | 管理员、运维、只读三角色，unknown fields、历史 JSON 字段缺失、null 与空、毫秒时间、错误细节均符合契约。旧 schema/新 schema 的升级、备份、失败恢复必须实际运行。 |
 | 外部协议 | 一台 SSH 真机或容器化 sshd、两个独立 Docker daemon、私有 registry、带子路径的 Gitea/GitLab 与 GitHub 契约夹具。 | 列表分页不漏、私有不可见、并发重复添加幂等；Docker 镜像/容器身份、SSH 指纹、pin 的 Git SHA 可复核；控制面日志无测试密钥。核心场景须能从设施缺失 skip 的常规 CI 与强制验收 job 结果中区分。 |
-| 恢复与浏览器 | 定点终止 API、Worker、Agent、连接或数据库，重启后在 React 重连。覆盖预览后参数/凭据漂移、图分支、历史工作区、重新部署、实际容器重建和恢复。 | 对每个目标产生唯一可解释的回执；不可确认的 SSH 命令有“待核查”入口，后续无静默重放。保留任务日志游标、草稿版本、服务链接和原资源证据。 |
+| 恢复与浏览器 | 分别对 serve 整进程、独立 TS Agent、连接和数据库注入中断，重启后在 React 重连。覆盖预览后参数/凭据漂移、图分支、历史工作区、重新部署、实际容器重建和恢复。 | 对每个目标产生唯一可解释的回执；不可确认的 SSH 命令有“待核查”入口，后续无静默重放。保留任务日志游标、草稿版本、服务链接和原资源证据。 |
 | 性能和资源 | 对同一数据快照、主机数、DB 缓存状态和网络条件，分别测试 1/10/50 台及逐步增大的并发；对日志同时开 1/20/100 个读者；注入慢 SSH、限速/限流 registry 和慢浏览器。 | 分别公布吞吐、成功率、排队/执行 p50/p95/p99、峰值 RSS、协程/FD/连接数、SQLite busy 重试或 PG 锁等待。初始门槛见并发专章；测试时间窗、负载和归一化方法写入仓库。若优化集中在远端，报告控制面与远端耗时的各自变化。 |
-| 发布 | 从同一 Git SHA 构建 Go 核心、TS Agent 和静态前端；验证单机默认 SQLite、外部 PG、API/Worker 分离和禁用 AI。 | 安装/升级/恢复脚本报告实际组件版本，镜像包含需要的工具和证书；记录发布物校验值及数据库备份版本。连续两轮重启后运行、触发器、凭据与终端访问仍可用。 |
+| 发布 | 从同一 Git SHA 构建 Go 核心、TS Agent 和静态前端；验证同一 serve 内嵌 Worker 在默认 SQLite、外部 PostgreSQL 和禁用 AI 时的安装与运行。独立 Worker 发布矩阵留给拆分阶段。 | 安装/升级/恢复脚本报告实际组件版本，镜像包含需要的工具和证书；记录发布物校验值及数据库备份版本。连续两轮重启后运行、触发器、凭据与终端访问仍可用。 |
 
 ### 8.3 第一个开发周期的 PR
 
 1. **契约与样例 PR。** 从迁移前标签提取接口、任务表、兼容样例和 TS 回放脚本，记录 baseline 机器与负载，生成阶段 0 结果。验收看的是可重跑的命令和两种数据库的结果。
 2. **Go 宿主与只读门户 PR。** 增加 `cmd/veyops`、编译/测试、`/health`、认证态只读适配器、两份查询和 TS/Go JSON 差异报告。先给开发者显式开关，再使用同源代理灰度。
-3. **数据兼容与 Worker 核心 PR。** 完成 Kysely 基线识别、双库事务与任务 claim、heartbeat、fence、shutdown。用两个 Worker 和中断注入证明互斥与回收，再接一项有真实 SSH 的低风险诊断。
-4. **并发批量命令 PR。** 接入运维命令入口、服务器公平槽、分目标日志/游标和失败汇总，用真实浏览器做取消、断线恢复与慢目标测试。此后才并行推进 Docker 只读、监控和 Git 目录等独立切片。
+3. **数据兼容与 Worker 核心 PR。** 完成 Kysely 基线识别、双库事务与任务 claim、heartbeat、fence、shutdown。用双库两个竞争者证明原子领取，用真实 serve 进程中断、重启和迟到回执证明旧执行者无法写回，再接一项真实 SSH 低风险诊断。
+4. **并发批量命令 PR。** 接入运维命令入口、服务器公平槽、分目标日志/游标和失败汇总，用真实浏览器做取消、断线恢复与慢目标测试。此后可并行推进 Docker 只读、监控和 Git 目录。Docker 先在上游提交 SDK 和 CLI 的配套 PR，再在维序发起使用已发布版本的适配 PR。
 
 迁移计划的最终签收以模块映射表逐行打勾。已移交的业务须同时具备生产入口、双库结果、并发/恢复证据与回退路径；TS 侧只保留 React、AI Agent、契约工具和明确标注的历史迁移工具。
