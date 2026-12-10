@@ -25,6 +25,7 @@ func checkObservations(t *testing.T, q *request, host, project, service string, 
 	}
 	call("GET", "monitoring/servers/"+uuid.NewString()+"/snapshots/"+snap, nil, 404)
 	call("GET", "monitoring/settings", nil, 200)
+	checkMonitorPolicies(t, q, host, call, data)
 	call("GET", "monitoring/servers?summary=true", nil, 200)
 	sample := object{"cpuPercent": nil, "network": []object{}, "disks": []object{}, "memory": object{"usedBytes": 1, "totalBytes": 4}}
 	put("insert into monitor_samples(id,server_id,at,metrics_json) values(?,?,?,?)", uuid.NewString(), host, at, encode(sample))
