@@ -1,7 +1,9 @@
 package control
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
@@ -79,5 +81,29 @@ func TestRejectMediaPathEscape(t *testing.T) {
 	w.Close()
 	if _, _, err = stageMedia(multipart.NewReader(&buf, w.Boundary()), t.TempDir()); err == nil {
 		t.Fatal("escaped staging boundary")
+	}
+}
+
+func TestRejectTraversalInsideMedia(t *testing.T) {
+	f, err := os.Create(filepath.Join(t.TempDir(), "invalid.tgz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	if err = tw.WriteHeader(&tar.Header{Name: "../escape", Typeflag: tar.TypeReg, Mode: 0600, Size: 0}); err != nil {
+		t.Fatal(err)
+	}
+	if err = tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = previewMedia(t.Context(), f.Name(), nil); err == nil {
+		t.Fatal("accepted path outside extraction root")
 	}
 }
