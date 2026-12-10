@@ -45,6 +45,9 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	if m["external-jobs"] {
 		a.externalJobs(r)
 	}
+	if m["operation-schedules"] {
+		a.scheduleHistory(r)
+	}
 	if m["operation-plans"] {
 		a.operationPlans(r)
 	}

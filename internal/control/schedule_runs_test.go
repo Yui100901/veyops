@@ -1,6 +1,7 @@
 package control
 
 import (
+	"encoding/json"
 	"fmt"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -61,6 +62,31 @@ func checkScheduling(t *testing.T, q *request, plan, project, host string, previ
 	}
 	if e := q.row("select count(*) from operation_schedule_runs where schedule_id=? and status='SKIPPED' and task_id is null", pending).Scan(&n); e != nil || n != 1 {
 		t.Fatal("expired approval", n, e)
+	}
+	list := func(path string) []object {
+		t.Helper()
+		var response struct{ Data []object }
+		if e := json.Unmarshal(call("GET", path, nil, 200).Body.Bytes(), &response); e != nil {
+			t.Fatal(e)
+		}
+		return response.Data
+	}
+	if schedules := list("operation-schedules"); len(schedules) < 4 {
+		t.Fatal("missing schedule cards", schedules)
+	}
+	path := "operation-schedules/" + pending
+	if shown := data(call("POST", path+"/disable", nil, 201)); shown["status"] != "DISABLED" || obj(shown["lastRun"])["status"] != "SKIPPED" {
+		t.Fatal(shown)
+	}
+	call("DELETE", path, nil, 200)
+	history := list(path + "/runs")
+	if len(history) != 1 || history[0]["scheduleId"] != pending || history[0]["reason"] != "等待人工确认超时" {
+		t.Fatal(history)
+	}
+	for _, s := range list("operation-schedules") {
+		if s["id"] == pending {
+			t.Fatal("deleted schedule visible")
+		}
 	}
 	job := data(call("POST", "services/"+service+"/external-jobs", object{"name": "db check", "cron": "* * * * *", "timeZone": "UTC", "graceMinutes": 0, "subscribe": true}, 201))
 	jid := field(job, "id")
