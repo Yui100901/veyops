@@ -128,6 +128,11 @@ func Serve(ctx context.Context) error {
 				fmt.Fprintf(os.Stderr, "veyops generated initial password for root: %s\n", password)
 			}
 		}
+		if modules["settings"] {
+			if err := api.ImportInitialProvider(ctx, env("DATA_DIR", "data")); err != nil {
+				fmt.Fprintln(os.Stderr, "可选 AI 初始配置尚未导入，请检查配置和本地主密钥")
+			}
+		}
 		if runWorker {
 			slots, err := strconv.Atoi(env("GO_WORKER_MAX_JOBS", env("WORKER_CONCURRENCY", "4")))
 			if err != nil || slots < 1 || slots > 100 {

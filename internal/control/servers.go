@@ -167,6 +167,7 @@ func (a *API) serverRoutes(r chi.Router) {
 	a.direct(r, "POST", "servers/host-key/probe", 201, admin, a.probe)
 	a.route(r, "POST", "servers/{id}/host-key/accept", 201, admin, a.confirmHost)
 	a.route(r, "PATCH", "servers/{id}/automatic-execution", 200, admin, a.automatic)
+	a.route(r, "POST", "commands/preview", 201, operator, previewCommandTargets)
 	a.groupRoutes(r)
 	a.savedTargets(r)
 }

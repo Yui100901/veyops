@@ -258,7 +258,13 @@ func cacheDto(row object) object {
 	return object{"defaultBranch": s.Default, "branches": s.Branches, "tags": s.Tags, "syncedAt": synced, "checkedAt": row["branch_checked_at"], "error": row["branch_error"], "status": repoDto(row)["branchSyncStatus"]}
 }
 func (a *API) branchRoutes(r chi.Router) {
-	const base = "projects/{project}/repositories/{repo}/branch-cache"
+	const repos = "projects/{project}/repositories"
+	a.direct(r, "POST", repos, 201, operator, a.manualRepository)
+	a.direct(r, "PATCH", repos+"/{repo}", 200, operator, a.manualRepository)
+	for _, name := range []string{"branches", "connection", "commits", "environment-files"} {
+		a.route(r, "GET", repos+"/{repo}/"+name, 200, operator, a.liveRepository)
+	}
+	const base = repos + "/{repo}/branch-cache"
 	a.route(r, "GET", base, 200, operator, func(q *request) (any, error) {
 		row, e := q.repoState(chi.URLParam(q.Request, "project"), chi.URLParam(q.Request, "repo"))
 		if e != nil {

@@ -59,29 +59,37 @@ func (v *Vault) Seal(o map[string]string) (Envelope, error) {
 	return Envelope{enc(ct[:n]), enc(nonce), enc(ct[n:])}, nil
 }
 func (v *Vault) Open(en Envelope) (map[string]string, error) {
+	var o map[string]string
+	if err := v.Decode(en, &o); err != nil || o == nil {
+		return nil, errors.New("invalid encrypted credential")
+	}
+	return o, nil
+}
+
+// Decode opens a TS-compatible AES-GCM envelope into its protocol-specific JSON payload.
+func (v *Vault) Decode(en Envelope, dst any) error {
 	bad := errors.New("invalid encrypted credential")
 	dec := base64.StdEncoding.DecodeString
 	n, e := dec(en.Nonce)
 	if e != nil || len(n) != v.aead.NonceSize() {
-		return nil, bad
+		return bad
 	}
 	tag, e := dec(en.Tag)
 	if e != nil || len(tag) != v.aead.Overhead() {
-		return nil, bad
+		return bad
 	}
 	ct, e := dec(en.Ciphertext)
 	if e != nil {
-		return nil, bad
+		return bad
 	}
 	plain, e := v.aead.Open(nil, n, append(ct, tag...), nil)
 	if e != nil {
-		return nil, bad
+		return bad
 	}
-	var o map[string]string
-	if json.Unmarshal(plain, &o) != nil || o == nil {
-		return nil, bad
+	if json.Unmarshal(plain, dst) != nil {
+		return bad
 	}
-	return o, nil
+	return nil
 }
 
 // OpenConfigSource accepts the TypeScript preview envelope and binds its AES-GCM

@@ -155,6 +155,50 @@ async function check(driver, dsn) {
       const bytes = Buffer.from(await archive.arrayBuffer());
       assert.equal(bytes.readUInt16BE(), 0x1f8b);
     }
+    if (process.env.GO_CONTROL_MODULES?.split(',').includes('auth')) {
+      for (const [issuer, revoker] of [
+        [old, origin],
+        [origin, old],
+      ]) {
+        const user = 'session-' + randomBytes(4).toString('hex');
+        const password = randomBytes(18).toString('hex');
+        const created = await request(issuer, '/users', admin, 'POST', {
+          username: user,
+          role: 'OPERATOR',
+          password,
+        });
+        assert.equal(created.status, 201);
+        const userId = (await created.json()).data.id;
+        const signIn = async (host, pwd) => {
+          const response = await request(host, '/auth/login', '', 'POST', {
+            username: user,
+            password: pwd,
+          });
+          assert.equal(response.status, 201);
+          return response.headers.getSetCookie()[0].split(';')[0];
+        };
+        const original = await signIn(issuer, password);
+        assert.equal(
+          (
+            await request(revoker, '/auth/change-password', original, 'POST', {
+              currentPassword: password,
+              newPassword: password + '2',
+            })
+          ).status,
+          200,
+        );
+        for (const host of [old, origin])
+          assert.equal((await request(host, '/auth/me', original)).status, 401);
+        const current = await signIn(revoker, password + '2');
+        assert.equal(
+          (await request(issuer, '/users/' + userId, admin, 'PATCH', { status: 'DISABLED' }))
+            .status,
+          200,
+        );
+        for (const host of [old, origin])
+          assert.equal((await request(host, '/auth/me', current)).status, 401);
+      }
+    }
     await compare('/health');
     await compare('/portal', '', 401);
     await compare('/search?q=Phase', 'veyops_session=' + '0'.repeat(64), 401);

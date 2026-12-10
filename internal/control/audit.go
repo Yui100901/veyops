@@ -23,7 +23,7 @@ func (a *API) auditRoutes(r chi.Router) {
 				return nil, e
 			}
 			delete(v, "details_json")
-			v["detail"] = detail
+			v["detail"] = auditDetail(detail)
 		}
 		return rs, nil
 	})

@@ -239,7 +239,7 @@ func (q *request) audit(action, kind string, id any, fields object) error {
 	if fields == nil {
 		fields = object{}
 	}
-	b, err := json.Marshal(fields)
+	b, err := json.Marshal(auditDetail(fields))
 	if err != nil {
 		return err
 	}
