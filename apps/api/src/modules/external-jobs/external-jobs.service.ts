@@ -213,7 +213,10 @@ export class ExternalJobs implements OnApplicationBootstrap, OnApplicationShutdo
   private running = false;
   constructor(private readonly store: DatabaseService) {}
   onApplicationBootstrap() {
-    if (process.env.WORKER_ENABLED !== 'false') this.start();
+    const goOwnsJobs =
+      process.env.TASK_EXECUTOR === 'go' &&
+      process.env.GO_CONTROL_MODULES?.split(',').some((entry) => entry.trim() === 'external-jobs');
+    if (process.env.WORKER_ENABLED !== 'false' && !goOwnsJobs) this.start();
   }
   start() {
     if (this.timer) return;

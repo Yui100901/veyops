@@ -51,7 +51,7 @@ func sqliteSnapshot(ctx context.Context, source, out string) error {
 		return e
 	}
 	defer conn.Close()
-	u := url.URL{Scheme: "file", Path: out}
+	u := store.SQLiteFileURL(out)
 	e = conn.Raw(func(c any) (err error) {
 		b, e := c.(interface {
 			NewBackup(string) (*sqlite.Backup, error)

@@ -7,7 +7,7 @@ import (
 	"syscall"
 )
 
-func singleLink(info os.FileInfo) bool {
+func singleLink(_ *os.Root, _ string, info os.FileInfo) bool {
 	s, ok := info.Sys().(*syscall.Stat_t)
 	return ok && s.Nlink == 1
 }

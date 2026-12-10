@@ -148,6 +148,13 @@ func Serve(ctx context.Context) error {
 			worker = taskworker.NewHost(queue, taskworker.SSH(queue, api.Vault), env("DATA_DIR", "data"), slots)
 			worker.Connections = api.Connections
 			worker.ConfigureFiles(api.Vault)
+			if modules["external-jobs"] {
+				worker.Maintenance = append(worker.Maintenance, periodicScan(15*time.Second, api.AdvanceExternalJobs))
+			}
+			if modules["operation-schedules"] {
+				queue.Schedules = true
+				worker.Maintenance = append(worker.Maintenance, periodicScan(time.Second, api.AdvanceOperationSchedules))
+			}
 		}
 		mount = func(r chi.Router) {
 			api.Register(r, modules, Version)

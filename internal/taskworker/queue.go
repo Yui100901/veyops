@@ -22,10 +22,11 @@ const ownerKey = "worker:sqlite-owner"
 const prefix = "go-worker/"
 
 type Queue struct {
-	files bool
-	db    *store.Store
-	owner string
-	clock func() time.Time
+	Schedules bool
+	files     bool
+	db        *store.Store
+	owner     string
+	clock     func() time.Time
 }
 
 func NewQueue(db *store.Store) *Queue {
@@ -119,6 +120,9 @@ func (q *Queue) eligible() string {
 	common := `task_type in ('COMMAND','OPERATION_PLAN') and origin='USER' and deleted_at is null and (idempotency_key is null or idempotency_key not like 'execution-flow:%' and idempotency_key not like 'ai-repair:%' and idempotency_key not like 'operation-schedule:%')`
 	if q.files {
 		common = strings.Replace(common, "'COMMAND','OPERATION_PLAN'", "'COMMAND','OPERATION_PLAN','CONFIG_FILE'", 1)
+	}
+	if q.Schedules {
+		common = strings.Replace(common, " and idempotency_key not like 'operation-schedule:%'", "", 1)
 	}
 
 	if q.db.Dialect == "postgres" {

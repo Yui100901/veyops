@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -137,6 +138,9 @@ func TestWorkspaceCommand(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	cmd := Command(ctx, "pwd")
+	if runtime.GOOS == "windows" {
+		cmd = Command(ctx, "cmd.exe", "/d", "/c", "cd")
+	}
 	release, e := InWorkspace(cmd, dir, "src")
 	if e != nil {
 		t.Fatal(e)
@@ -151,6 +155,9 @@ func TestWorkspaceCommand(t *testing.T) {
 	short, stop := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer stop()
 	command := Command(short, "sh", "-c", "sleep 30 & wait")
+	if runtime.GOOS == "windows" {
+		command = Command(short, "ping.exe", "-n", "30", "127.0.0.1")
+	}
 	start := time.Now()
 	if e := command.Run(); e == nil || time.Since(start) > 3*time.Second {
 		t.Fatal("child group not stopped", e)
