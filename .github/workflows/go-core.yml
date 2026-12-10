@@ -63,6 +63,16 @@ jobs:
         run: |
           go test -race ./...
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/veyops" ./cmd/veyops
+      - name: Test scheduler and observation contracts on both databases
+        run: >-
+          node --test --test-concurrency=1
+          apps/api/dist/tests/operation-schedules.test.js
+          apps/api/dist/tests/external-jobs.test.js
+          apps/api/dist/tests/configuration-inspections.test.js
+          apps/api/dist/tests/linux-monitoring.test.js
+          apps/api/dist/tests/service-logs.test.js
+          apps/api/dist/tests/incident-collaboration.test.js
+          apps/api/dist/tests/notifications.test.js
       - name: Build the original fixture producer
         run: |
           git worktree add --detach "$RUNNER_TEMP/frozen" 4757176a9e33888eb86dceee6f0e86a2789b6f1f
