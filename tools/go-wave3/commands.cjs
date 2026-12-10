@@ -1,0 +1,279 @@
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const { mkdtemp, rm } = require('node:fs/promises');
+const { join } = require('node:path');
+const { tmpdir } = require('node:os');
+const { generateKeyPairSync, createHash, randomBytes, randomUUID } = require('node:crypto');
+const { execFileSync } = require('node:child_process');
+const { setTimeout: delay } = require('node:timers/promises');
+const { Server, utils } = require('ssh2');
+const { workerGateway } = require('./gateway.cjs');
+
+async function eventually(fn) {
+  for (let i = 0; i < 150; i++) {
+    const result = await fn();
+    if (result) return result;
+    await delay(100);
+  }
+  assert.fail('Timed out awaiting task receipt');
+}
+async function run(driver, url) {
+  const data = await mkdtemp(join(tmpdir(), 'veyops-worker-'));
+  const secret = randomBytes(24).toString('hex');
+  Object.assign(process.env, {
+    DATABASE_CLIENT: driver,
+    DATABASE_URL: url || '',
+    DATA_DIR: data,
+    DATABASE_PATH: join(data, 'app.db'),
+    ADMIN_PASSWORD: randomUUID(),
+    ENCRYPTION_KEY: randomBytes(32).toString('hex'),
+    COOKIE_SECURE: 'false',
+    WORKER_ENABLED: 'false',
+  });
+  const { Logger } = require('@nestjs/common');
+  Logger.overrideLogger(false);
+  const { createApp } = require('../../apps/api/dist/bootstrap');
+  const { DatabaseService } = require('../../apps/api/dist/core/database/database.service');
+  const key = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
+    type: 'pkcs1',
+    format: 'pem',
+  });
+  const fingerprint = createHash('sha256').update(utils.parseKey(key).getPublicSSH()).digest('hex');
+  const clients = new Set(),
+    dispatched = [];
+  const ssh = new Server({ hostKeys: [key] }, (client) => {
+    clients.add(client);
+    client.on('error', () => {}).on('close', () => clients.delete(client));
+    let host;
+    client
+      .on('authentication', (auth) => {
+        if (auth.method !== 'password' || auth.password !== secret || auth.username === 'revoked')
+          return auth.reject(['password']);
+        host = auth.username;
+        auth.accept();
+      })
+      .on('ready', () =>
+        client.on('session', (accept) =>
+          accept()
+            .on('pty', (ok) => ok())
+            .on('exec', (acceptExec, reject, { command }) => {
+              if (
+                ![
+                  'fixture-output',
+                  'fixture-pending',
+                  'stty -echo 2>/dev/null || true\nfixture-input',
+                ].includes(command)
+              )
+                return reject();
+              const channel = acceptExec();
+              dispatched.push([host, command]);
+              channel.on('error', () => {});
+              if (command.endsWith('fixture-input')) {
+                channel.on('data', (data) => {
+                  channel.write('收到 ' + data.toString());
+                  channel.exit(0);
+                  channel.end();
+                });
+                return;
+              }
+              if (command === 'fixture-pending') {
+                channel.write('执行中\n');
+                return;
+              }
+              channel.write('中文 ' + secret.slice(0, 8));
+              channel.write(secret.slice(8) + '\n');
+              channel.stderr.write('access_token=sensitive-fixture\n');
+              channel.exit(host === 'failed' ? 7 : 0);
+              channel.end();
+            }),
+        ),
+      );
+  });
+  let app,
+    gateway,
+    cookie = '';
+  try {
+    ssh.listen(0, '127.0.0.1');
+    await once(ssh, 'listening');
+    app = await createApp();
+    await app.listen(0, '127.0.0.1');
+    const db = app.get(DatabaseService).db;
+    gateway = await workerGateway(process.env.VEYOPS_BINARY, await app.getUrl());
+    const request = (path, body, headers = {}) =>
+      fetch(gateway.origin + '/api/v1' + path, {
+        method: body ? 'POST' : 'GET',
+        headers: { cookie, 'content-type': 'application/json', ...headers },
+        body: body && JSON.stringify(body),
+      });
+    async function json(path, body) {
+      const r = await request(path, body);
+      const value = await r.json();
+      assert.ok(r.ok, path + ' ' + JSON.stringify(value));
+      return value.data;
+    }
+    let login = await request('/auth/login', {
+      username: 'root',
+      password: process.env.ADMIN_PASSWORD,
+    });
+    assert.equal(login.status, 201);
+    cookie = login.headers.getSetCookie()[0].split(';')[0];
+    const password = randomUUID();
+    await json('/auth/change-password', {
+      currentPassword: process.env.ADMIN_PASSWORD,
+      newPassword: password,
+    });
+    login = await request('/auth/login', { username: 'root', password });
+    cookie = login.headers.getSetCookie()[0].split(';')[0];
+    const cred = await json('/credentials', {
+      name: 'fixture',
+      type: 'SSH_PASSWORD',
+      secret: { password: secret },
+    });
+    const servers = ['pass', 'failed', 'revoked'].map((username) => ({
+      id: randomUUID(),
+      name: username,
+      username,
+      host: '127.0.0.1',
+      port: ssh.address().port,
+      credential_id: cred.id,
+      host_key_fingerprint: fingerprint,
+      created_at: Date.now(),
+      updated_at: Date.now(),
+    }));
+    await db.insertInto('servers').values(servers).execute();
+    const ids = servers.map((s) => s.id);
+    const preview = await json('/commands/preview', { serverIds: ids });
+    const confirmed = {
+      command: 'fixture-output',
+      serverIds: ids,
+      confirmed: true,
+      expectedTargetHash: preview.targetHash,
+      maxParallel: 3,
+      confirmationId: randomUUID(),
+    };
+    const [submitted, repeated] = await Promise.all([
+      json('/commands/execute', confirmed),
+      json('/commands/execute', confirmed),
+    ]);
+    assert.equal(submitted.id, repeated.id);
+    assert.equal(
+      (await request('/commands/execute', { ...confirmed, command: 'different' })).status,
+      409,
+    );
+    const status = async (id) =>
+      (await db.selectFrom('tasks').select('status').where('id', '=', id).executeTakeFirstOrThrow())
+        .status;
+    await eventually(async () => {
+      const state = await status(submitted.id);
+      if (!['PENDING', 'RUNNING', 'PARTIAL_FAILED'].includes(state)) {
+        const targets = await db
+          .selectFrom('task_targets')
+          .select(['status', 'error_summary'])
+          .where('task_id', '=', submitted.id)
+          .execute();
+        assert.fail(JSON.stringify({ state, targets }));
+      }
+      return state === 'PARTIAL_FAILED';
+    });
+    const rows = await db
+      .selectFrom('task_targets')
+      .selectAll()
+      .where('task_id', '=', submitted.id)
+      .execute();
+    assert.equal(rows.find((x) => x.server_id === ids[1]).exit_code, 7);
+    assert.equal(
+      JSON.parse(rows.find((x) => x.server_id === ids[2]).result_json).sshFailure,
+      'AUTHENTICATION',
+    );
+    const path = '/tasks/' + submitted.id;
+    const logs = await json(path + '/logs');
+    assert.equal(Buffer.byteLength(logs.content), logs.nextOffset);
+    assert.ok(logs.content.includes('中文 [REDACTED]'));
+    assert.ok(!logs.content.includes(secret) && !logs.content.includes('sensitive-fixture'));
+    const pos = Buffer.byteLength(logs.content.split('中文')[0]);
+    const sse = await request(path + '/logs/stream?offset=0', undefined, {
+      'Last-Event-ID': String(pos),
+    });
+    assert.equal(sse.status, 200);
+    const messages = (await sse.text())
+      .split('\n')
+      .filter((x) => x.startsWith('data: '))
+      .map((x) => JSON.parse(x.slice(6)));
+    assert.equal(messages[0].content, Buffer.from(logs.content).subarray(pos).toString());
+    assert.equal(messages.at(-1).complete, true);
+    const targetLog = await json(
+      path + '/targets/' + rows.find((x) => x.server_id === ids[0]).id + '/logs',
+    );
+    assert.match(targetLog.content, /中文/);
+    assert.equal((await request(path + '/logs', undefined, { cookie: '' })).status, 401);
+    const interactive = await json('/commands/execute', {
+      command: 'fixture-input',
+      serverIds: [ids[0]],
+      confirmed: true,
+      interactive: true,
+    });
+    await eventually(() => dispatched.some(([, cmd]) => cmd.endsWith('fixture-input')));
+    const inputSecret = 'terminal-' + randomUUID();
+    const sent = await json('/commands/' + interactive.id + '/input', { input: inputSecret });
+    assert.equal(sent.targetIds.length, 1);
+    await eventually(async () => (await status(interactive.id)) === 'SUCCESS');
+    const output = await json('/tasks/' + interactive.id + '/logs');
+    assert.match(output.content, /收到 \[REDACTED\]/);
+    assert.ok(!output.content.includes(inputSecret));
+    const pending = await json('/commands/execute', {
+      command: 'fixture-pending',
+      serverIds: [ids[0]],
+      confirmed: true,
+    });
+    await eventually(() => dispatched.some(([, c]) => c === 'fixture-pending'));
+    await gateway.stop('SIGKILL');
+    // Advance expiry explicitly so the crash exercise need not sleep one lease interval.
+    await db
+      .updateTable('tasks')
+      .set({ lease_expires_at: 0 })
+      .where('id', '=', pending.id)
+      .execute();
+    await db
+      .updateTable('system_settings')
+      .set({ updated_at: 0 })
+      .where('key', '=', 'worker:sqlite-owner')
+      .execute();
+    await gateway.start();
+    await eventually(async () => (await status(pending.id)) === 'NEEDS_ATTENTION');
+    assert.equal(dispatched.filter(([, c]) => c === 'fixture-pending').length, 1);
+    const steps = await db
+      .selectFrom('task_steps')
+      .select('status')
+      .where('task_id', '=', pending.id)
+      .execute();
+    assert.deepEqual(steps, [{ status: 'NEEDS_ATTENTION' }]);
+    console.log(
+      driver,
+      'HTTP confirmation, pinned SSH, failure summary, byte-offset SSE and SIGKILL recovery passed',
+    );
+  } finally {
+    await gateway?.stop();
+    await app?.close();
+    for (const c of clients) c.end();
+    await new Promise((resolve) => ssh.close(resolve));
+    await rm(data, { recursive: true, force: true });
+  }
+}
+async function main() {
+  const d = process.argv[2];
+  if (d === 'sqlite') return run('sqlite');
+  if (d === 'postgres-isolated') return run('postgres', process.env.VEYOPS_ISOLATED_URL);
+  assert.equal(d, 'postgres');
+  assert.ok(process.env.VEYOPS_TEST_POSTGRES_URL);
+  const { withIsolatedPostgres } = require('../../apps/api/dist/tests/helpers/isolated-postgres');
+  await withIsolatedPostgres(process.env.VEYOPS_TEST_POSTGRES_URL, async (url) =>
+    execFileSync(process.execPath, [__filename, 'postgres-isolated'], {
+      stdio: 'inherit',
+      env: { ...process.env, VEYOPS_ISOLATED_URL: url },
+    }),
+  );
+}
+main().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

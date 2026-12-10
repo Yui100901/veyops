@@ -1,0 +1,50 @@
+package tasklog
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestOffsetAndCleanup(t *testing.T) {
+	dir := t.TempDir()
+	id := "00000000-0000-4000-8000-000000000001"
+	key := "logs/1970/01/" + id + ".log"
+	text := strings.Repeat("a", Window-1) + "中文\n"
+	for _, server := range []string{"", id} {
+		if _, e := Append(dir, key, server, []byte(text)); e != nil {
+			t.Fatal(e)
+		}
+	}
+	a, e := Read(dir, key, "", 0)
+	if e != nil || a.Next != Window-1 {
+		t.Fatal(a.Next, e)
+	}
+	b, e := Read(dir, key, "", a.Next)
+	if e != nil || a.Content+b.Content != text {
+		t.Fatal(b, e)
+	}
+	unrelated := filepath.Join(dir, key+".targets", "notes")
+	if e = os.WriteFile(unrelated, []byte("keep"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e = Remove(dir, id, key, 0); e == nil {
+		t.Fatal("accepted foreign directory contents")
+	}
+	if e = os.Remove(unrelated); e != nil {
+		t.Fatal(e)
+	}
+	if e = Remove(dir, id, key, 0); e != nil {
+		t.Fatal(e)
+	}
+	if e = Remove(dir, id, key, 0); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.Symlink(filepath.Join(dir, "other"), filepath.Join(dir, key)); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = Read(dir, key, "", 0); e == nil {
+		t.Fatal("followed symlink")
+	}
+}

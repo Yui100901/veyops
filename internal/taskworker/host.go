@@ -1,0 +1,367 @@
+package taskworker
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/Yui100901/veyops/internal/secrets"
+	"github.com/Yui100901/veyops/internal/tasklog"
+)
+
+// A Host owns one polling loop. Request cancellation never reaches its jobs.
+type Host struct {
+	slots                  budget
+	cleanupCursor          string
+	vault                  *secrets.Vault
+	queue                  *Queue
+	execute                Execute
+	dir                    string
+	maxJobs                int
+	tick, drain, heartbeat time.Duration
+	started                atomic.Bool
+	mu                     sync.Mutex
+	state                  State
+}
+type State struct {
+	Ready     bool  `json:"ready"`
+	Draining  bool  `json:"draining"`
+	Active    int   `json:"active"`
+	Pending   int   `json:"pending"`
+	LastClaim int64 `json:"lastClaimAt"`
+}
+
+func NewHost(q *Queue, exec Execute, dir string, maxJobs int) *Host {
+	return &Host{queue: q, execute: exec, dir: dir, maxJobs: maxJobs, tick: time.Second, heartbeat: 2 * time.Second, drain: 15 * time.Second}
+}
+func (h *Host) State() State          { h.mu.Lock(); defer h.mu.Unlock(); return h.state }
+func (h *Host) update(f func(*State)) { h.mu.Lock(); defer h.mu.Unlock(); f(&h.state) }
+func (h *Host) backlog(ctx context.Context) error {
+	var n int
+	e := h.queue.db.QueryRowContext(ctx, "select count(*) from tasks where status='PENDING' and "+h.queue.eligible()).Scan(&n)
+	if e == nil {
+		h.update(func(s *State) { s.Pending = n })
+	}
+	return e
+}
+func (h *Host) Run(ctx context.Context) error {
+	if !h.started.CompareAndSwap(false, true) {
+		return errors.New("worker already started")
+	}
+	if h.maxJobs < 1 || h.maxJobs > 100 {
+		return errors.New("invalid worker concurrency")
+	}
+	if e := os.MkdirAll(h.dir, 0700); e != nil {
+		return e
+	}
+	if e := h.queue.own(ctx); e != nil {
+		return e
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = h.queue.release(cleanup)
+	}()
+	// Verify both ledger and recovery before reporting readiness.
+	if e := h.backlog(ctx); e != nil {
+		return e
+	}
+	if e := h.queue.recover(ctx); e != nil {
+		return e
+	}
+	h.update(func(s *State) { s.Ready = true })
+	jobs, abort := context.WithCancel(context.Background())
+	defer abort()
+	var wg sync.WaitGroup
+	defer func() {
+		h.update(func(s *State) { s.Draining = true; s.Ready = false })
+		done := make(chan struct{})
+		go func() { wg.Wait(); close(done) }()
+		timer := time.NewTimer(h.drain)
+		defer timer.Stop()
+		renew := time.NewTicker(5 * time.Second)
+		defer renew.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-timer.C:
+				abort()
+			case <-renew.C:
+				lease, stop := context.WithTimeout(context.Background(), 3*time.Second)
+				e := h.queue.own(lease)
+				stop()
+				if e != nil {
+					abort()
+				}
+			}
+		}
+	}()
+	tick := time.NewTicker(h.tick)
+	defer tick.Stop()
+	lastRecovery := time.Now()
+	var lastMaintenance time.Time
+	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if e := h.queue.own(ctx); e != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			abort()
+			return e
+		}
+		if h.queue.files && time.Since(lastMaintenance) >= 5*time.Minute {
+			if e := h.queue.cleanPreviews(ctx); e != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return e
+			}
+			if e := h.cleanLogs(ctx); e != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return e
+			}
+			lastMaintenance = time.Now()
+		}
+		if time.Since(lastRecovery) >= 5*time.Second {
+			if e := h.queue.recover(ctx); e != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return e
+			}
+			if e := h.backlog(ctx); e != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return e
+			}
+			lastRecovery = time.Now()
+		}
+		for ctx.Err() == nil && h.State().Active < h.maxJobs {
+			j, e := h.queue.claim(ctx)
+			if e != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return e
+			}
+			if j == nil {
+				break
+			}
+			h.update(func(s *State) { s.Active++; s.Pending = max(0, s.Pending-1); s.LastClaim = h.queue.now() })
+			wg.Add(1)
+			go func() { defer wg.Done(); defer h.update(func(s *State) { s.Active-- }); h.runJob(jobs, j) }()
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-tick.C:
+		}
+	}
+}
+func (h *Host) runJob(parent context.Context, j *Job) {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	stopped := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(h.heartbeat)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopped:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				requested, e := h.queue.renew(ctx, j)
+				if e != nil || requested {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	var p Plan
+	forced := ""
+	if e := json.Unmarshal(j.Raw, &p); e != nil || p.MaxParallel < 1 || p.Timeout < 1 || (p.Strategy != "SEQUENTIAL" && p.Strategy != "PARALLEL") || (p.OperationChain == nil && len(p.Steps) == 0) {
+		forced = "FAILED"
+	} else {
+		pending, e := h.queue.members(ctx, j, p)
+		if e != nil {
+			forced = "NEEDS_ATTENTION"
+		} else if e = h.dispatch(ctx, j, p, pending); e != nil && !errors.Is(e, context.Canceled) {
+			forced = "NEEDS_ATTENTION"
+		}
+	}
+	close(stopped)
+	<-done
+	if parent.Err() != nil {
+		forced = "NEEDS_ATTENTION"
+	}
+	cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	// On a stale lease the recovery owner alone settles the unfinished receipts.
+	_ = h.queue.finish(cleanup, j, forced)
+}
+
+type outcome struct {
+	result Result
+	err    error
+}
+
+func (h *Host) dispatch(ctx context.Context, j *Job, p Plan, pending []Binding) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	limit := min(p.MaxParallel, len(pending))
+	if p.Strategy == "SEQUENTIAL" {
+		limit = 1
+	}
+	active := 0
+	finished := make(chan outcome, limit)
+	defer func() {
+		cancel()
+		for active > 0 {
+			<-finished
+			active--
+		}
+	}()
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for len(pending) > 0 || active > 0 {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		for i := 0; i < len(pending) && active < limit; {
+			b := pending[i]
+			release, ok := h.slots.reserve(b.Target.ID, j.Kind == "CONFIG_FILE")
+			if !ok {
+				if p.Strategy == "SEQUENTIAL" {
+					break
+				}
+				i++
+				continue
+			}
+			ok, e := h.queue.admit(ctx, j, b)
+			if e != nil {
+				release()
+				return e
+			}
+			if !ok {
+				release()
+				if p.Strategy == "SEQUENTIAL" {
+					break
+				}
+				i++
+				continue
+			}
+			pending = append(pending[:i], pending[i+1:]...)
+			active++
+			go func() { defer release(); r, e := h.runTarget(ctx, j, b, p); finished <- outcome{r, e} }()
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		case o := <-finished:
+			active--
+			if o.err != nil {
+				return o.err
+			}
+			if o.result.Status != "SUCCESS" && p.Strategy == "SEQUENTIAL" && p.FailurePolicy == "STOP" {
+				return nil
+			}
+		}
+	}
+	return nil
+}
+func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result, error) {
+	emit := func(data []byte) error { return h.append(ctx, j, b, data) }
+	check := func(ctx context.Context) error {
+		return h.queue.change(ctx, j, false, func(*sql.Tx, string) error { return nil })
+	}
+	probe := h.execute
+	if h.vault != nil && p.OperationChain != nil {
+		// Routing facts are an internal stdout-only protocol. Credential redaction
+		// must not change an OS identifier or select a different release branch.
+		probe = func(ctx context.Context, t Target, command string, emit func([]byte) error, guard func(context.Context) error) Result {
+			return sshRun(ctx, h.queue, h.vault, t, command, []byte{}, emit, guard, nil)
+		}
+	}
+	steps, result := p.route(ctx, b.Target, probe, check)
+	for i, s := range steps {
+		if ctx.Err() != nil {
+			return result, ctx.Err()
+		}
+		id, e := h.queue.beginStep(ctx, j, b, s, i)
+		if e != nil {
+			return result, e
+		}
+		if e = emit([]byte(fmt.Sprintf("\n[%s] 步骤 %d/%d\n", b.Target.ID, i+1, len(steps)))); e != nil {
+			return result, e
+		}
+		seconds := s.Timeout
+		if seconds <= 0 {
+			seconds = p.Timeout
+		}
+		step, stop := context.WithTimeout(ctx, time.Duration(seconds)*time.Second)
+		var r Result
+		if j.Kind == "CONFIG_FILE" {
+			r = h.configChange(step, j, b)
+		} else if p.Interactive {
+			if h.vault == nil || j.Kind != "COMMAND" {
+				r = failed("", "交互服务不可用")
+			} else {
+				r = sshRun(step, h.queue, h.vault, b.Target, s.Command, nil, emit, check, h.inputs(j, b))
+			}
+		} else {
+			r = h.execute(step, b.Target, s.Command, emit, check)
+		}
+		stop()
+		if ctx.Err() != nil {
+			return r, ctx.Err()
+		}
+		if e = h.queue.receipt(ctx, j, id, true, r); e != nil {
+			return r, e
+		}
+		if r.Status != "SUCCESS" {
+			result = r
+			if r.Status != "FAILED" || s.FailurePolicy != "CONTINUE" {
+				break
+			}
+		}
+	}
+	if e := h.queue.receipt(ctx, j, b.RowID, false, result); e != nil {
+		return result, e
+	}
+	return result, nil
+}
+func (h *Host) append(ctx context.Context, j *Job, b Binding, data []byte) error {
+	if path.Base(j.LogKey) != j.ID+".log" {
+		return errors.New("invalid task log identity")
+	}
+	return h.queue.change(ctx, j, false, func(tx *sql.Tx, _ string) error {
+		if _, e := tasklog.Append(h.dir, j.LogKey, b.Target.ID, data); e != nil {
+			return e
+		}
+		size, e := tasklog.Append(h.dir, j.LogKey, "", data)
+		if e != nil {
+			return e
+		}
+		_, e = tx.ExecContext(ctx, h.queue.sql("update tasks set log_size_bytes=$1 where id=$2"), size, j.ID)
+		return e
+	})
+}

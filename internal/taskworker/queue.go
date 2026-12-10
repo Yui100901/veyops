@@ -1,0 +1,368 @@
+// Package taskworker runs the embedded executor against the existing task ledger.
+package taskworker
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/Yui100901/veyops/internal/store"
+	"github.com/google/uuid"
+)
+
+var ErrLease = errors.New("task lease is no longer current")
+var ErrOwner = errors.New("another SQLite worker owns the database")
+
+const leaseTime = 60 * time.Second
+const sqliteTime = 45 * time.Second
+const ownerKey = "worker:sqlite-owner"
+const prefix = "go-worker/"
+
+type Queue struct {
+	files bool
+	db    *store.Store
+	owner string
+	clock func() time.Time
+}
+
+func NewQueue(db *store.Store) *Queue {
+	return &Queue{db: db, owner: prefix + uuid.NewString(), clock: time.Now}
+}
+func (q *Queue) now() int64 { return q.clock().UnixMilli() }
+func (q *Queue) sql(s string) string {
+	if q.db.Dialect == "sqlite" {
+		return strings.ReplaceAll(s, "$", "?")
+	}
+	return s
+}
+
+type Job struct {
+	ID, Kind, Owner, LogKey string
+	Attempt                 int
+	Raw                     []byte
+}
+type Target struct {
+	ID, Name, Host, Username, CredentialID, CredentialNonce, HostKeyFingerprint, DockerSocketPath string
+	Port                                                                                          int
+}
+type Step struct {
+	Key, Name, Command, FailurePolicy string
+	Timeout                           int
+}
+type Plan struct {
+	Interactive             bool
+	Targets                 []Target
+	Steps                   []Step
+	Strategy, FailurePolicy string
+	MaxParallel, Timeout    int
+	OperationChain          *Chain
+}
+type Binding struct {
+	Target Target
+	RowID  string
+}
+
+func one(r sql.Result, e error) error {
+	if e != nil {
+		return e
+	}
+	n, e := r.RowsAffected()
+	if e != nil {
+		return e
+	}
+	if n != 1 {
+		return ErrLease
+	}
+	return nil
+}
+
+// TS and Go contend for the same SQLite singleton. Taking over a live owner
+// is forbidden even when there are no active tasks at the instant of startup.
+func (q *Queue) own(ctx context.Context) error {
+	if q.db.Dialect != "sqlite" {
+		return nil
+	}
+	t := q.now()
+	owner, _ := json.Marshal(q.owner)
+	r, e := q.db.ExecContext(ctx, `insert into system_settings(key,value_json,updated_at) values(?,?,?) on conflict(key) do update set value_json=excluded.value_json,updated_at=excluded.updated_at where system_settings.value_json=excluded.value_json or system_settings.updated_at<?`, ownerKey, string(owner), t, t-sqliteTime.Milliseconds())
+	if e = one(r, e); errors.Is(e, ErrLease) {
+		return ErrOwner
+	}
+	return e
+}
+func (q *Queue) ownerOK(ctx context.Context, tx *sql.Tx) error {
+	if q.db.Dialect != "sqlite" {
+		return nil
+	}
+	owner, _ := json.Marshal(q.owner)
+	var ok bool
+	e := tx.QueryRowContext(ctx, "select exists(select 1 from system_settings where key=? and value_json=? and updated_at>=?)", ownerKey, string(owner), q.now()-sqliteTime.Milliseconds()).Scan(&ok)
+	if e == nil && !ok {
+		return ErrOwner
+	}
+	return e
+}
+func (q *Queue) release(ctx context.Context) error {
+	if q.db.Dialect != "sqlite" {
+		return nil
+	}
+	owner, _ := json.Marshal(q.owner)
+	_, e := q.db.ExecContext(ctx, "delete from system_settings where key=? and value_json=?", ownerKey, string(owner))
+	return e
+}
+func (q *Queue) eligible() string {
+	// Only unambiguous user-submitted snapshots are handed over. Scheduled and
+	// graph tasks have additional authorization/finalization hooks in TypeScript.
+	common := `task_type in ('COMMAND','OPERATION_PLAN') and origin='USER' and deleted_at is null and (idempotency_key is null or idempotency_key not like 'execution-flow:%' and idempotency_key not like 'ai-repair:%' and idempotency_key not like 'operation-schedule:%')`
+	if q.files {
+		common = strings.Replace(common, "'COMMAND','OPERATION_PLAN'", "'COMMAND','OPERATION_PLAN','CONFIG_FILE'", 1)
+	}
+
+	if q.db.Dialect == "postgres" {
+		return common + ` and not (payload_json::jsonb ?| array['aiRepair','graphModule','pipeline','simplifiedAction','environment'])`
+	}
+	return common + ` and json_type(payload_json,'$.aiRepair') is null and json_type(payload_json,'$.graphModule') is null and json_type(payload_json,'$.pipeline') is null and json_type(payload_json,'$.simplifiedAction') is null and json_type(payload_json,'$.environment') is null`
+}
+func (q *Queue) claim(ctx context.Context) (*Job, error) {
+	tx, e := q.db.BeginTx(ctx, nil)
+	if e != nil {
+		return nil, e
+	}
+	defer tx.Rollback()
+	if e = q.ownerOK(ctx, tx); e != nil {
+		return nil, e
+	}
+	t := q.now()
+	order := " order by priority desc,created_at,id limit 1"
+	if q.db.Dialect == "postgres" {
+		order += " for update skip locked"
+	}
+	// Bind only the fixed fragment. SQLite JSON paths in eligible contain literal dollar signs.
+	limit, e := hostLimit(ctx, tx)
+	if e != nil {
+		return nil, e
+	}
+	ready := q.sql(" and exists(select 1 from task_targets candidate where candidate.task_id=tasks.id and candidate.status='PENDING' and not exists(select 1 from (" + waiting + ") earlier where earlier.server_id=candidate.server_id and (earlier.queued_at<coalesce(candidate.execution_queued_at,tasks.created_at) or (earlier.queued_at=coalesce(candidate.execution_queued_at,tasks.created_at) and earlier.id<candidate.id))) and (select count(*) from (" + occupying + ") busy where busy.server_id=candidate.server_id)<$2)")
+	sel := "select id from tasks where status='PENDING' and available_at<=" + q.sql("$1") + " and " + q.eligible() + ready + order
+	var id string
+	if e = tx.QueryRowContext(ctx, sel, t, limit).Scan(&id); errors.Is(e, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if e != nil {
+		return nil, e
+	}
+	j := Job{ID: id, Owner: q.owner}
+	e = tx.QueryRowContext(ctx, q.sql(`update tasks set status='RUNNING',lease_owner=$1,lease_expires_at=$2,heartbeat_at=$3,started_at=$3,updated_at=$3,attempt_count=attempt_count+1 where id=$4 and status='PENDING' returning task_type,attempt_count,payload_json,coalesce(log_file_key,'')`), q.owner, t+leaseTime.Milliseconds(), t, id).Scan(&j.Kind, &j.Attempt, &j.Raw, &j.LogKey)
+	if errors.Is(e, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if e != nil {
+		return nil, e
+	}
+	return &j, tx.Commit()
+}
+
+// Every record of a side effect is fenced by its parent attempt in the same transaction.
+func (q *Queue) change(ctx context.Context, j *Job, allowCancel bool, f func(*sql.Tx, string) error) error {
+	tx, e := q.db.BeginTx(ctx, nil)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	if e = q.ownerOK(ctx, tx); e != nil {
+		return e
+	}
+	var status string
+	e = tx.QueryRowContext(ctx, q.sql(`update tasks set updated_at=updated_at where id=$1 and attempt_count=$2 and lease_owner=$3 and status in ('RUNNING','CANCEL_REQUESTED') and lease_expires_at>$4 returning status`), j.ID, j.Attempt, j.Owner, q.now()).Scan(&status)
+	if errors.Is(e, sql.ErrNoRows) {
+		return ErrLease
+	}
+	if e != nil {
+		return e
+	}
+	if !allowCancel && status != "RUNNING" {
+		return context.Canceled
+	}
+	if e = f(tx, status); e != nil {
+		return e
+	}
+	return tx.Commit()
+}
+func (q *Queue) renew(ctx context.Context, j *Job) (bool, error) {
+	cancel := false
+	e := q.change(ctx, j, true, func(tx *sql.Tx, status string) error {
+		t := q.now()
+		cancel = status == "CANCEL_REQUESTED"
+		_, e := tx.ExecContext(ctx, q.sql("update tasks set heartbeat_at=$1,lease_expires_at=$2 where id=$3"), t, t+leaseTime.Milliseconds(), j.ID)
+		return e
+	})
+	return cancel, e
+}
+func (q *Queue) beginStep(ctx context.Context, j *Job, b Binding, s Step, index int) (string, error) {
+	id := uuid.NewString()
+	key := s.Key
+	if key == "" {
+		key = stepKey(index, s.Name)
+	}
+	input, _ := json.Marshal(map[string]any{"name": s.Name, "timeout": s.Timeout})
+	e := q.change(ctx, j, false, func(tx *sql.Tx, _ string) error {
+		_, e := tx.ExecContext(ctx, q.sql(`insert into task_steps(id,task_id,task_target_id,execution_target_key,step_key,step_order,step_type,status,input_json,started_at) values($1,$2,$3,$4,$5,$6,'SSH_COMMAND','RUNNING',$7,$8)`), id, j.ID, b.RowID, b.Target.ID, key, index, string(input), q.now())
+		return e
+	})
+	return id, e
+}
+
+type Result struct {
+	Status, Phase, Message string
+	Exit                   *int
+}
+
+func success() Result { v := 0; return Result{Status: "SUCCESS", Exit: &v} }
+func (q *Queue) receipt(ctx context.Context, j *Job, id string, step bool, r Result) error {
+	return q.change(ctx, j, true, func(tx *sql.Tx, _ string) error {
+		table := "task_targets"
+		var body any
+		summary := ""
+		if step {
+			table = "task_steps"
+			if r.Message != "" {
+				b, _ := json.Marshal(map[string]string{"error": r.Message})
+				body = string(b)
+			}
+		} else {
+			if r.Phase != "" {
+				b, _ := json.Marshal(map[string]string{"sshFailure": r.Phase})
+				body = string(b)
+			}
+			summary = ",error_summary=nullif($7,'')"
+		}
+		args := []any{r.Status, r.Exit, body, q.now(), id, j.ID}
+		if !step {
+			args = append(args, r.Message)
+		}
+		return one(tx.ExecContext(ctx, q.sql("update "+table+" set status=$1,exit_code=$2,result_json=$3,finished_at=$4"+summary+" where id=$5 and task_id=$6 and status='RUNNING'"), args...))
+	})
+}
+func (q *Queue) settle(ctx context.Context, tx *sql.Tx, id, forced string, cancelled bool) error {
+	t := q.now()
+	if _, e := tx.ExecContext(ctx, q.sql("delete from interactive_command_inputs where task_target_id in (select id from task_targets where task_id=$1)"), id); e != nil {
+		return e
+	}
+	// Prior completed targets survive recovery. Intent without a receipt is ambiguous.
+	_, e := tx.ExecContext(ctx, q.sql(`update task_steps set status='NEEDS_ATTENTION',finished_at=$1,result_json='{"error":"执行结果需核查"}' where task_id=$2 and status='RUNNING'`), t, id)
+	if e != nil {
+		return e
+	}
+	_, e = tx.ExecContext(ctx, q.sql(`update task_targets set status=case when status='RUNNING' then 'NEEDS_ATTENTION' else 'CANCELLED' end,finished_at=$1,error_summary=case when status='RUNNING' then '执行结果需核查' else '未执行' end where task_id=$2 and status in ('PENDING','RUNNING')`), t, id)
+	if e != nil {
+		return e
+	}
+	rows, e := tx.QueryContext(ctx, q.sql("select status,count(*) from task_targets where task_id=$1 group by status"), id)
+	if e != nil {
+		return e
+	}
+	counts := map[string]int{}
+	total := 0
+	for rows.Next() {
+		var s string
+		var n int
+		if e = rows.Scan(&s, &n); e != nil {
+			rows.Close()
+			return e
+		}
+		counts[s] = n
+		total += n
+	}
+	e = rows.Err()
+	rows.Close()
+	if e != nil {
+		return e
+	}
+	status := "FAILED"
+	switch {
+	case forced != "":
+		status = forced
+	case counts["NEEDS_ATTENTION"] > 0:
+		status = "NEEDS_ATTENTION"
+	case cancelled:
+		status = "CANCELLED"
+	case total > 0 && counts["SUCCESS"] == total:
+		status = "SUCCESS"
+	case counts["SUCCESS"] > 0:
+		status = "PARTIAL_FAILED"
+	case counts["TIMED_OUT"] > 0:
+		status = "TIMED_OUT"
+	}
+	var msg any
+	if status != "SUCCESS" {
+		msg = "部分目标未成功执行"
+		if status == "NEEDS_ATTENTION" {
+			msg = "执行进程中断或远端结果不确定，请核查"
+		}
+	}
+	result, _ := json.Marshal(map[string]int{"total": total, "success": counts["SUCCESS"]})
+	_, e = tx.ExecContext(ctx, q.sql("update tasks set status=$1,finished_at=$2,updated_at=$2,lease_owner=null,lease_expires_at=null,error_summary=$3,result_json=$4 where id=$5"), status, t, msg, string(result), id)
+	return e
+}
+func (q *Queue) finish(ctx context.Context, j *Job, forced string) error {
+	return q.change(ctx, j, true, func(tx *sql.Tx, status string) error {
+		return q.settle(ctx, tx, j.ID, forced, status == "CANCEL_REQUESTED")
+	})
+}
+func (q *Queue) recover(ctx context.Context) error {
+	tx, e := q.db.BeginTx(ctx, nil)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	if e = q.ownerOK(ctx, tx); e != nil {
+		return e
+	}
+	query := q.sql(`select id,status,task_type from tasks where task_type in ('COMMAND','OPERATION_PLAN') and lease_owner like 'go-worker/%' and status in ('RUNNING','CANCEL_REQUESTED') and lease_expires_at<=$1 order by lease_expires_at,id limit 50`)
+	if q.files {
+		query = strings.Replace(query, "'COMMAND','OPERATION_PLAN'", "'COMMAND','OPERATION_PLAN','CONFIG_FILE'", 1)
+	}
+	if q.db.Dialect == "postgres" {
+		query += " for update skip locked"
+	}
+	rows, e := tx.QueryContext(ctx, query, q.now())
+	if e != nil {
+		return e
+	}
+	var list [][3]string
+	for rows.Next() {
+		var v [3]string
+		if e = rows.Scan(&v[0], &v[1], &v[2]); e != nil {
+			rows.Close()
+			return e
+		}
+		list = append(list, v)
+	}
+	e = rows.Err()
+	rows.Close()
+	if e != nil {
+		return e
+	}
+	for _, v := range list {
+		if v[2] == "CONFIG_FILE" {
+			if e = q.recoverFileReceipts(ctx, tx, v[0]); e != nil {
+				return e
+			}
+		}
+		var unfinished int
+		if e = tx.QueryRowContext(ctx, q.sql("select count(*) from task_targets where task_id=$1 and status in ('PENDING','RUNNING')"), v[0]).Scan(&unfinished); e != nil {
+			return e
+		}
+		forced := ""
+		if unfinished > 0 {
+			forced = "NEEDS_ATTENTION"
+		}
+		if e = q.settle(ctx, tx, v[0], forced, v[1] == "CANCEL_REQUESTED"); e != nil {
+			return e
+		}
+	}
+	return tx.Commit()
+}

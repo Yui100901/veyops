@@ -8,7 +8,8 @@
     "start": "node dist/main.js",
     "start:worker": "node dist/worker.js",
     "test": "npm run build && node --test --test-concurrency=1 \"dist/**/*.test.js\"",
-    "db:migrate": "npm run build && node dist/core/database/migrate.js"
+    "db:migrate": "npm run build && node dist/core/database/migrate.js",
+    "postbuild": "node -e \"require('node:fs').copyFileSync('../../internal/configfile/agent.py','dist/modules/servers/config-file-agent.py')\""
   },
   "dependencies": {
     "@nestjs/common": "^11.1.0",

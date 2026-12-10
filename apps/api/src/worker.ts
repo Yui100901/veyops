@@ -16,6 +16,8 @@ import { ServiceRuntimeDiscovery } from './modules/service-logs/service-runtime-
 import { ConfigurationSchedulerService } from './modules/servers/configuration-scheduler.service';
 
 async function main() {
+  if (process.env.TASK_EXECUTOR === 'go')
+    throw new Error('TASK_EXECUTOR=go requires veyops serve');
   const app = await NestFactory.createApplicationContext(AppModule, { abortOnError: false });
   app.enableShutdownHooks();
   app.get(TaskWorkerService).start(true);

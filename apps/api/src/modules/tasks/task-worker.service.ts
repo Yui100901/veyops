@@ -102,7 +102,7 @@ export class TaskWorkerService implements OnApplicationBootstrap, OnModuleDestro
     if (process.env.WORKER_ENABLED !== 'false') this.start();
   }
   start(keepAlive = false) {
-    if (this.stopping) return;
+    if (this.stopping || process.env.TASK_EXECUTOR === 'go') return;
     this.timer ??= setInterval(() => {
       void this.tick().catch((error: Error) => this.logger.error(error.message));
     }, 1000);
