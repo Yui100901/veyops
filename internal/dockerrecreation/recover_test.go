@@ -16,6 +16,15 @@ type fixture struct {
 	engine string
 }
 
+func (f *fixture) OwnedIDs(_ context.Context, op string) ([]string, error) {
+	var ids []string
+	for id, c := range f.items {
+		if c.Config.Labels["io.veyops.recreation"] == op {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
 func (f *fixture) DaemonID(context.Context) (string, error) { return f.engine, nil }
 func (f *fixture) InspectContext(_ context.Context, ref string) (container.InspectResponse, error) {
 	for _, c := range f.items {
@@ -97,5 +106,13 @@ func TestRecoveryRequiresMatchingIdentity(t *testing.T) {
 		if e == nil || len(f.events) != 0 {
 			t.Fatal("changed identity triggered a mutation", f.events)
 		}
+	}
+}
+
+func TestLostCandidateIDAndExternalRename(t *testing.T) {
+	f, r := sample(true)
+	f.items["new"].Name = "/changed-after-create"
+	if _, e := Recover(t.Context(), f, r, func(string, string) error { return nil }); e == nil || len(f.events) != 0 {
+		t.Fatal("renamed candidate accepted after lost create acknowledgement", e)
 	}
 }

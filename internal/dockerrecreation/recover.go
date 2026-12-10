@@ -33,6 +33,7 @@ type Receipt struct {
 }
 type Engine interface {
 	DaemonID(context.Context) (string, error)
+	OwnedIDs(context.Context, string) ([]string, error)
 	InspectContext(context.Context, string) (container.InspectResponse, error)
 	StopContext(context.Context, string) error
 	RemoveContext(context.Context, string, bool, bool) error
@@ -46,6 +47,17 @@ type Moby struct {
 }
 
 func New(c *client.Client) *Moby { return &Moby{rerun.NewEngine(c), c} }
+func (m *Moby) OwnedIDs(ctx context.Context, op string) ([]string, error) {
+	rows, e := m.client.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: make(client.Filters).Add("label", "io.veyops.recreation="+op)})
+	if e != nil {
+		return nil, e
+	}
+	ids := []string{}
+	for _, row := range rows.Items {
+		ids = append(ids, row.ID)
+	}
+	return ids, nil
+}
 func (m *Moby) SetRestartPolicy(ctx context.Context, id string, p container.RestartPolicy) error {
 	_, e := m.client.ContainerUpdate(ctx, id, client.ContainerUpdateOptions{RestartPolicy: &p})
 	return e
@@ -113,6 +125,20 @@ func Recover(ctx context.Context, d Engine, r Receipt, before func(step, candida
 	candidate := next
 	if owned(current, r) {
 		candidate = current
+	}
+	// A create can commit before its ID is saved. An operator may then rename that
+	// instance. A missing temporary name alone cannot establish that it is gone.
+	owners, e := d.OwnedIDs(ctx, r.ID)
+	if e != nil {
+		return "", e
+	}
+	if candidate != nil && len(owners) != 1 {
+		return "", conflict("候选容器身份在核查期间发生变化，请重新核对")
+	}
+	for _, id := range owners {
+		if candidate == nil || id != candidate.ID {
+			return "", conflict("操作标签关联的候选已改名或不唯一，请人工核对")
+		}
 	}
 	if candidate == nil && r.CandidateID != "" {
 		known, e := inspect(ctx, d, r.CandidateID)
