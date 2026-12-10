@@ -96,6 +96,7 @@ func (q *request) verifyDocker(t sshTarget) error {
 	return nil
 }
 func (a *API) dockerInventory(r chi.Router) {
+	a.direct(r, "POST", "docker-evidence", 201, signed, (*request).fleetDoctor)
 	a.direct(r, "GET", "images/servers/{id}", 200, signed, func(q *request) (any, error) { return q.imageInventory() })
 	a.direct(r, "GET", "images/servers/{id}/images/{imageId}", 200, signed, func(q *request) (any, error) {
 		id := chi.URLParam(q.Request, "imageId")

@@ -50,6 +50,9 @@ export class AddressDiagnostics implements OnModuleDestroy {
     if (!locations.length) throw new BadRequestException('请选择至少一个位置');
     await db.transaction().execute(async (tx) => {
       await tx.updateTable('address_probe_guard').set({ id: 1 }).where('id', '=', 1).execute();
+      const current = await this.probes.diagnosticAddress(tx, id, true);
+      if (current?.url !== input.url || current.revision !== input.revision)
+        throw new ConflictException('地址已更新，请刷新后重新诊断');
       const active = await tx
         .selectFrom('address_diagnostic_rows')
         .select('report_id')
@@ -107,12 +110,28 @@ export class AddressDiagnostics implements OnModuleDestroy {
         } catch {
           result = observation('UNKNOWN', 'LOCATION');
         }
-        await db
-          .updateTable('address_diagnostic_rows')
-          .set({ checked_at: Date.now(), result_json: JSON.stringify({ ...result, ...trace }) })
-          .where('report_id', '=', reportId)
-          .where('location', '=', target?.id ?? 'manager')
-          .execute();
+        await db.transaction().execute(async (tx) => {
+          const current = await this.probes.diagnosticAddress(tx, id);
+          if (!current) return;
+          const stale = current.url !== config.url || current.revision !== config.revision;
+          const changedHost =
+            !stale && target && !sameTarget(target, await authorizedTarget(tx, target.id));
+          const receipt = stale
+            ? { discarded: true }
+            : changedHost
+              ? { ...observation('UNKNOWN', 'LOCATION'), ...newTrace() }
+              : { ...result, ...trace };
+          await tx
+            .updateTable('address_diagnostic_rows')
+            .set({ checked_at: Date.now(), result_json: JSON.stringify(receipt) })
+            .where('report_id', '=', reportId)
+            .where('address_id', '=', id)
+            .where('revision', '=', config.revision)
+            .where('url', '=', config.url)
+            .where('location', '=', target?.id ?? 'manager')
+            .where('result_json', 'is', null)
+            .execute();
+        });
       }
     };
     const work = Promise.allSettled(Array.from({ length: Math.min(4, queue.length) }, worker)).then(
@@ -154,13 +173,17 @@ export class AddressDiagnostics implements OnModuleDestroy {
         createdAt: r.created_at,
         url: members[0].url,
         revision: members[0].revision,
-        locations: members.map((x) => ({
-          id: x.location,
-          name: x.name,
-          checkedAt: x.checked_at,
-          interrupted: !x.result_json && Date.now() - x.created_at >= deadline,
-          result: x.result_json ? JSON.parse(x.result_json) : null,
-        })),
+        locations: members.map((x) => {
+          const receipt = x.result_json ? JSON.parse(x.result_json) : null;
+          return {
+            id: x.location,
+            name: x.name,
+            checkedAt: x.checked_at,
+            interrupted: !x.result_json && Date.now() - x.created_at >= deadline,
+            result: receipt?.discarded ? null : receipt,
+            discarded: receipt?.discarded === true,
+          };
+        }),
       };
     });
   }

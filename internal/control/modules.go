@@ -12,14 +12,18 @@ func Modules(config string) (map[string]bool, error) {
 	m := map[string]bool{}
 	for _, v := range strings.Split(config, ",") {
 		v = strings.TrimSpace(v)
-		if v == "mount-directories" || v == "container-recovery" || v == "container-recreation" {
+		if v == "monitor-sampling" || v == "container-recovery" || v == "container-recreation" || v == "application-packages" {
+			m[v] = true
+			continue
+		}
+		if v == "service-protection" || v == "mount-directories" {
 			m[v] = true
 			continue
 		}
 		if v == "" {
 			continue
 		}
-		if !slices.Contains([]string{"image-downloads", "image-operations", "execution-graphs", "docker-inventory", "inspection-history", "monitor-snapshots", "monitor-capture", "service-log-views", "maintenance-windows", "notification-inbox", "notification-mail", "operation-schedules", "external-jobs", "operation-plans", "command-input", "config-file-results", "task-logs", "auth", "credentials", "settings", "servers", "favorites", "git-catalog", "registries", "backups", "environment-sets", "deployment-config"}, v) {
+		if !slices.Contains([]string{"image-downloads", "image-operations", "execution-graphs", "docker-inventory", "inspection-history", "monitor-snapshots", "monitor-capture", "service-log-views", "service-log-collector", "maintenance-windows", "notification-inbox", "notification-mail", "operation-schedules", "external-jobs", "operation-plans", "command-input", "config-file-results", "task-logs", "auth", "credentials", "settings", "servers", "favorites", "git-catalog", "registries", "backups", "environment-sets", "deployment-config"}, v) {
 			return nil, fmt.Errorf("unknown GO_CONTROL_MODULES entry %q", v)
 		}
 		m[v] = true
@@ -29,6 +33,9 @@ func Modules(config string) (map[string]bool, error) {
 func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	if m["mount-directories"] {
 		a.direct(r, "POST", "monitoring/servers/{id}/capacity/directories", 201, operator, (*request).directoryAttribution)
+	}
+	if m["application-packages"] {
+		a.direct(r, "POST", packagePreviewPath, 200, admin, (*request).previewPackage)
 	}
 	if m["docker-inventory"] {
 		a.dockerInventory(r)
@@ -45,7 +52,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 		a.hostMetrics(r)
 		a.monitorPolicies(r)
 	}
-	if m["service-log-views"] {
+	if m["service-log-views"] || m["service-log-collector"] {
 		a.logViews(r)
 	}
 	if m["maintenance-windows"] {
@@ -74,6 +81,9 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	}
 	if m["task-logs"] {
 		a.taskLogs(r)
+	}
+	if m["service-protection"] {
+		a.protectionRoutes(r)
 	}
 	if m["deployment-config"] {
 		a.projectWrites(r)

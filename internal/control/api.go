@@ -34,6 +34,7 @@ type API struct {
 	creatingBackup    atomic.Bool
 	gate              loginGate
 	logWindows        logSubscriptions
+	doctors           doctorGroup
 	hashSlots         chan struct{}
 	refSlots          chan struct{}
 	probeSlots        chan struct{}
@@ -148,6 +149,13 @@ func (a *API) handle(q *request, w http.ResponseWriter, method, path string, per
 		if err := q.authorize(permission, false); err != nil {
 			return nil, err
 		}
+	}
+	if write && path == packagePreviewPath {
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Now().Add(10 * time.Minute))
+		defer rc.SetReadDeadline(time.Time{})
+		q.Body = http.MaxBytesReader(w, q.Body, packageLimit+(2<<20))
+		return f(q)
 	}
 	if write {
 		rc := http.NewResponseController(w)
