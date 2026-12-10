@@ -220,8 +220,13 @@ func (q *request) refreshRefs(project, id string, timeout time.Duration) (object
 		if e != nil {
 			return nil, e
 		}
-		if r["branch_request_id"] != ticket || r["updated_at"] != before["updated_at"] || r["credential_id"] != before["credential_id"] || r["clone_url"] != before["clone_url"] {
+		if r["updated_at"] != before["updated_at"] || r["credential_id"] != before["credential_id"] || r["clone_url"] != before["clone_url"] {
 			return nil, reject(409, "仓库配置已变化，请刷新")
+		}
+		if r["branch_request_id"] != ticket {
+			// A concurrent import or refresh already owns the same binding. Its
+			// result wins, while both callers keep the committed repository ID.
+			return r, nil
 		}
 		t := now()
 		if fetchErr != nil || r["current_nonce"] != before["current_nonce"] || r["credential_status"] != before["credential_status"] {
@@ -258,7 +263,13 @@ func cacheDto(row object) object {
 	return object{"defaultBranch": s.Default, "branches": s.Branches, "tags": s.Tags, "syncedAt": synced, "checkedAt": row["branch_checked_at"], "error": row["branch_error"], "status": repoDto(row)["branchSyncStatus"]}
 }
 func (a *API) branchRoutes(r chi.Router) {
-	const base = "projects/{project}/repositories/{repo}/branch-cache"
+	const repos = "projects/{project}/repositories"
+	a.direct(r, "POST", repos, 201, operator, a.manualRepository)
+	a.direct(r, "PATCH", repos+"/{repo}", 200, operator, a.manualRepository)
+	for _, name := range []string{"branches", "connection", "commits", "environment-files"} {
+		a.route(r, "GET", repos+"/{repo}/"+name, 200, operator, a.liveRepository)
+	}
+	const base = repos + "/{repo}/branch-cache"
 	a.route(r, "GET", base, 200, operator, func(q *request) (any, error) {
 		row, e := q.repoState(chi.URLParam(q.Request, "project"), chi.URLParam(q.Request, "repo"))
 		if e != nil {

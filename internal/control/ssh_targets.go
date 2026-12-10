@@ -7,8 +7,15 @@ import (
 // sshTarget is an internal execution snapshot. The nonce and fingerprint bind
 // a later connection to the administrator-approved credential and host identity.
 type sshTarget struct {
-	ID, Name, Host, Username, Socket, CredentialID, Fingerprint, Nonce string
-	Port                                                               int
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Host         string `json:"host"`
+	Port         int    `json:"port"`
+	Username     string `json:"username"`
+	Socket       string `json:"dockerSocketPath"`
+	CredentialID string `json:"credentialId"`
+	Fingerprint  string `json:"hostKeyFingerprint"`
+	Nonce        string `json:"credentialNonce"`
 }
 
 func (q *request) sshTargets(ids []string) ([]sshTarget, error) {

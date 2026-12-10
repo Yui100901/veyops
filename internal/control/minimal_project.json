@@ -1,0 +1,401 @@
+{
+  "canvas": {
+    "model": "FLOW_V2",
+    "nodes": [
+      {
+        "id": "start-@uuid3:36@",
+        "name": "构建并部署",
+        "type": "START",
+        "start": {
+          "sources": [
+            {
+              "id": "source"
+            }
+          ],
+          "artifacts": []
+        },
+        "position": {
+          "x": 48,
+          "y": 148
+        },
+        "referenceName": "start-start-@uuid3:14@"
+      },
+      {
+        "id": "node-@uuid0:36@",
+        "name": "代码拉取",
+        "type": "FUNCTION",
+        "operation": "CHECKOUT",
+        "position": {
+          "x": 268,
+          "y": 148
+        },
+        "referenceName": "function-node-@uuid0:15@"
+      },
+      {
+        "id": "node-@uuid1:36@",
+        "name": "构建",
+        "type": "FUNCTION",
+        "operation": "BUILD",
+        "position": {
+          "x": 488,
+          "y": 148
+        },
+        "referenceName": "function-node-@uuid1:15@"
+      },
+      {
+        "id": "node-@uuid2:36@",
+        "name": "部署命令",
+        "type": "FUNCTION",
+        "operation": "SHELL",
+        "position": {
+          "x": 708,
+          "y": 148
+        },
+        "shell": {},
+        "referenceName": "function-node-@uuid2:15@"
+      },
+      {
+        "id": "end-@uuid6:36@",
+        "name": "发布结束",
+        "type": "END",
+        "position": {
+          "x": 928,
+          "y": 148
+        },
+        "finish": {
+          "workspaceRetention": "KEEP_ON_FAILURE",
+          "artifacts": []
+        },
+        "referenceName": "end-end-@uuid6:16@"
+      },
+      {
+        "id": "start-@uuid4:36@",
+        "name": "仅构建",
+        "type": "START",
+        "start": {
+          "sources": [
+            {
+              "id": "source"
+            }
+          ],
+          "artifacts": [],
+          "workspaceRebuild": true
+        },
+        "position": {
+          "x": 48,
+          "y": 292
+        },
+        "referenceName": "start-start-@uuid4:14@"
+      },
+      {
+        "id": "end-@uuid7:36@",
+        "name": "构建结束",
+        "type": "END",
+        "position": {
+          "x": 708,
+          "y": 292
+        },
+        "finish": {
+          "workspaceRetention": "KEEP_ON_FAILURE",
+          "artifacts": []
+        },
+        "referenceName": "end-end-@uuid7:16@"
+      },
+      {
+        "id": "start-@uuid5:36@",
+        "name": "仅部署",
+        "type": "START",
+        "start": {
+          "artifacts": []
+        },
+        "position": {
+          "x": 488,
+          "y": 12
+        },
+        "referenceName": "start-start-@uuid5:14@"
+      },
+      {
+        "id": "end-@uuid8:36@",
+        "name": "部署结束",
+        "type": "END",
+        "position": {
+          "x": 928,
+          "y": 12
+        },
+        "finish": {
+          "workspaceRetention": "KEEP_ON_FAILURE",
+          "artifacts": []
+        },
+        "referenceName": "end-end-@uuid8:16@"
+      }
+    ],
+    "edges": [
+      {
+        "from": "start-@uuid3:36@",
+        "to": "node-@uuid0:36@"
+      },
+      {
+        "from": "node-@uuid0:36@",
+        "to": "node-@uuid1:36@"
+      },
+      {
+        "from": "node-@uuid1:36@",
+        "to": "node-@uuid2:36@"
+      },
+      {
+        "from": "node-@uuid2:36@",
+        "to": "end-@uuid6:36@"
+      },
+      {
+        "from": "start-@uuid4:36@",
+        "to": "node-@uuid0:36@"
+      },
+      {
+        "from": "node-@uuid1:36@",
+        "to": "end-@uuid7:36@"
+      },
+      {
+        "from": "start-@uuid5:36@",
+        "to": "node-@uuid2:36@"
+      },
+      {
+        "from": "node-@uuid2:36@",
+        "to": "end-@uuid8:36@"
+      }
+    ],
+    "endpoints": [
+      {
+        "startId": "start-@uuid3:36@",
+        "endId": "end-@uuid6:36@"
+      },
+      {
+        "startId": "start-@uuid4:36@",
+        "endId": "end-@uuid7:36@"
+      },
+      {
+        "startId": "start-@uuid5:36@",
+        "endId": "end-@uuid8:36@"
+      }
+    ],
+    "templates": []
+  },
+  "flows": [
+    {
+      "id": "start-@uuid3:36@",
+      "name": "构建并部署",
+      "nodes": [
+        {
+          "id": "start-@uuid3:36@",
+          "name": "构建并部署",
+          "type": "START",
+          "start": {
+            "sources": [
+              {
+                "id": "source"
+              }
+            ],
+            "artifacts": []
+          },
+          "position": {
+            "x": 48,
+            "y": 148
+          },
+          "referenceName": "start-start-@uuid3:14@"
+        },
+        {
+          "id": "node-@uuid0:36@",
+          "name": "代码拉取",
+          "type": "CHECKOUT",
+          "position": {
+            "x": 268,
+            "y": 148
+          },
+          "referenceName": "function-node-@uuid0:15@"
+        },
+        {
+          "id": "node-@uuid1:36@",
+          "name": "构建",
+          "type": "BUILD",
+          "position": {
+            "x": 488,
+            "y": 148
+          },
+          "referenceName": "function-node-@uuid1:15@"
+        },
+        {
+          "id": "node-@uuid2:36@",
+          "name": "部署命令",
+          "type": "SHELL",
+          "position": {
+            "x": 708,
+            "y": 148
+          },
+          "shell": {},
+          "referenceName": "function-node-@uuid2:15@"
+        },
+        {
+          "id": "end-@uuid6:36@",
+          "name": "发布结束",
+          "type": "END",
+          "position": {
+            "x": 928,
+            "y": 148
+          },
+          "finish": {
+            "workspaceRetention": "KEEP_ON_FAILURE",
+            "artifacts": []
+          },
+          "referenceName": "end-end-@uuid6:16@"
+        }
+      ],
+      "edges": [
+        {
+          "from": "start-@uuid3:36@",
+          "to": "node-@uuid0:36@"
+        },
+        {
+          "from": "node-@uuid0:36@",
+          "to": "node-@uuid1:36@"
+        },
+        {
+          "from": "node-@uuid1:36@",
+          "to": "node-@uuid2:36@"
+        },
+        {
+          "from": "node-@uuid2:36@",
+          "to": "end-@uuid6:36@"
+        }
+      ],
+      "model": "FLOW_V2"
+    },
+    {
+      "id": "start-@uuid4:36@",
+      "name": "仅构建",
+      "nodes": [
+        {
+          "id": "start-@uuid4:36@",
+          "name": "仅构建",
+          "type": "START",
+          "start": {
+            "sources": [
+              {
+                "id": "source"
+              }
+            ],
+            "artifacts": [],
+            "workspaceRebuild": true
+          },
+          "position": {
+            "x": 48,
+            "y": 292
+          },
+          "referenceName": "start-start-@uuid4:14@"
+        },
+        {
+          "id": "node-@uuid0:36@",
+          "name": "代码拉取",
+          "type": "CHECKOUT",
+          "position": {
+            "x": 268,
+            "y": 148
+          },
+          "referenceName": "function-node-@uuid0:15@"
+        },
+        {
+          "id": "node-@uuid1:36@",
+          "name": "构建",
+          "type": "BUILD",
+          "position": {
+            "x": 488,
+            "y": 148
+          },
+          "referenceName": "function-node-@uuid1:15@"
+        },
+        {
+          "id": "end-@uuid7:36@",
+          "name": "构建结束",
+          "type": "END",
+          "position": {
+            "x": 708,
+            "y": 292
+          },
+          "finish": {
+            "workspaceRetention": "KEEP_ON_FAILURE",
+            "artifacts": []
+          },
+          "referenceName": "end-end-@uuid7:16@"
+        }
+      ],
+      "edges": [
+        {
+          "from": "start-@uuid4:36@",
+          "to": "node-@uuid0:36@"
+        },
+        {
+          "from": "node-@uuid0:36@",
+          "to": "node-@uuid1:36@"
+        },
+        {
+          "from": "node-@uuid1:36@",
+          "to": "end-@uuid7:36@"
+        }
+      ],
+      "model": "FLOW_V2"
+    },
+    {
+      "id": "start-@uuid5:36@",
+      "name": "仅部署",
+      "nodes": [
+        {
+          "id": "start-@uuid5:36@",
+          "name": "仅部署",
+          "type": "START",
+          "start": {
+            "artifacts": []
+          },
+          "position": {
+            "x": 488,
+            "y": 12
+          },
+          "referenceName": "start-start-@uuid5:14@"
+        },
+        {
+          "id": "node-@uuid2:36@",
+          "name": "部署命令",
+          "type": "SHELL",
+          "position": {
+            "x": 708,
+            "y": 148
+          },
+          "shell": {},
+          "referenceName": "function-node-@uuid2:15@"
+        },
+        {
+          "id": "end-@uuid8:36@",
+          "name": "部署结束",
+          "type": "END",
+          "position": {
+            "x": 928,
+            "y": 12
+          },
+          "finish": {
+            "workspaceRetention": "KEEP_ON_FAILURE",
+            "artifacts": []
+          },
+          "referenceName": "end-end-@uuid8:16@"
+        }
+      ],
+      "edges": [
+        {
+          "from": "start-@uuid5:36@",
+          "to": "node-@uuid2:36@"
+        },
+        {
+          "from": "node-@uuid2:36@",
+          "to": "end-@uuid8:36@"
+        }
+      ],
+      "model": "FLOW_V2"
+    }
+  ]
+}

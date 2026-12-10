@@ -3,7 +3,7 @@ import { ModuleRef } from '@nestjs/core';
 import { createHash } from 'node:crypto';
 import { DatabaseService } from '../../core/database/database.service';
 import { AuditService } from '../audit/audit.service';
-import { operationProjectId } from '../projects/project-guards';
+import { lockProjectGraph, operationProjectId } from '../projects/project-guards';
 
 export type CheckKind = 'server' | 'repo' | 'registry';
 @Injectable()
@@ -13,8 +13,7 @@ export class CredentialChecks {
     private readonly modules: ModuleRef,
     private readonly audit: AuditService,
   ) {}
-  private async binding(id: string, kind: CheckKind, target: string) {
-    const db = this.database.db;
+  private async binding(id: string, kind: CheckKind, target: string, db = this.database.db) {
     const cred = await db
       .selectFrom('credentials')
       .select('nonce')
@@ -83,11 +82,12 @@ export class CredentialChecks {
     } catch {
       status = 'FAILED';
     }
-    if ((await this.binding(id, kind, target))?.stamp !== before.stamp)
-      throw new ConflictException('验证期间配置已变化，请重新核对');
     const checkedAt = Date.now(),
       key = kind + '/' + target;
     await this.database.db.transaction().execute(async (tx) => {
+      await lockProjectGraph(tx);
+      if ((await this.binding(id, kind, target, tx))?.stamp !== before.stamp)
+        throw new ConflictException('验证期间配置已变化，请重新核对');
       await tx
         .insertInto('credential_usage_checks')
         .values({

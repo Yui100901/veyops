@@ -3,7 +3,9 @@ package secrets
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -13,7 +15,10 @@ import (
 	"strings"
 )
 
-type Vault struct{ aead cipher.AEAD }
+type Vault struct {
+	aead cipher.AEAD
+	key  [32]byte
+}
 type Envelope struct{ Ciphertext, Nonce, Tag string }
 
 func New(key []byte) (*Vault, error) {
@@ -25,7 +30,7 @@ func New(key []byte) (*Vault, error) {
 		return nil, e
 	}
 	a, e := cipher.NewGCM(b)
-	return &Vault{a}, e
+	return &Vault{a, [32]byte(key)}, e
 }
 func Key() ([]byte, error) {
 	s := os.Getenv("ENCRYPTION_KEY")
@@ -59,29 +64,37 @@ func (v *Vault) Seal(o map[string]string) (Envelope, error) {
 	return Envelope{enc(ct[:n]), enc(nonce), enc(ct[n:])}, nil
 }
 func (v *Vault) Open(en Envelope) (map[string]string, error) {
+	var o map[string]string
+	if err := v.Decode(en, &o); err != nil || o == nil {
+		return nil, errors.New("invalid encrypted credential")
+	}
+	return o, nil
+}
+
+// Decode opens a TS-compatible AES-GCM envelope into its protocol-specific JSON payload.
+func (v *Vault) Decode(en Envelope, dst any) error {
 	bad := errors.New("invalid encrypted credential")
 	dec := base64.StdEncoding.DecodeString
 	n, e := dec(en.Nonce)
 	if e != nil || len(n) != v.aead.NonceSize() {
-		return nil, bad
+		return bad
 	}
 	tag, e := dec(en.Tag)
 	if e != nil || len(tag) != v.aead.Overhead() {
-		return nil, bad
+		return bad
 	}
 	ct, e := dec(en.Ciphertext)
 	if e != nil {
-		return nil, bad
+		return bad
 	}
 	plain, e := v.aead.Open(nil, n, append(ct, tag...), nil)
 	if e != nil {
-		return nil, bad
+		return bad
 	}
-	var o map[string]string
-	if json.Unmarshal(plain, &o) != nil || o == nil {
-		return nil, bad
+	if json.Unmarshal(plain, dst) != nil {
+		return bad
 	}
-	return o, nil
+	return nil
 }
 
 // OpenConfigSource accepts the TypeScript preview envelope and binds its AES-GCM
@@ -120,4 +133,12 @@ func (v *Vault) SealBound(aad, text string) (string, error) {
 	frame := append(nonce, encrypted[n:]...)
 	frame = append(frame, encrypted[:n]...)
 	return base64.StdEncoding.EncodeToString(frame), nil
+}
+
+// VariableRevision matches the shared revision protocol used by the project editor.
+func (v *Vault) VariableRevision(entries string) string {
+	mac := hmac.New(sha256.New, v.key[:])
+	mac.Write([]byte("variable-scope\x00"))
+	mac.Write([]byte(entries))
+	return hex.EncodeToString(mac.Sum(nil))
 }

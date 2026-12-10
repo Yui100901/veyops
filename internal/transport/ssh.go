@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+var ErrChangedHostKey = errors.New("SSH 主机指纹已变化")
+
 type Endpoint struct{ Address, User, Fingerprint string }
 type SSHClient struct {
 	*ssh.Client
@@ -53,10 +55,11 @@ func Dial(ctx context.Context, t Endpoint, cred map[string]string) (*SSHClient, 
 		deadline = until
 	}
 	conn.SetDeadline(deadline)
-	matched := false
+	matched, changed := false, false
 	cfg := ssh.ClientConfig{User: t.User, Auth: []ssh.AuthMethod{method}, HostKeyCallback: func(_ string, _ net.Addr, k ssh.PublicKey) error {
 		if !hostkey.Equal(t.Fingerprint, ssh.FingerprintSHA256(k)) {
-			return errors.New("主机指纹已变化")
+			changed = true
+			return ErrChangedHostKey
 		}
 		matched = true
 		return nil
@@ -65,6 +68,9 @@ func Dial(ctx context.Context, t Endpoint, cred map[string]string) (*SSHClient, 
 	if e != nil {
 		stop()
 		conn.Close()
+		if changed {
+			return nil, "CONNECTION", ErrChangedHostKey
+		}
 		if matched {
 			return fail("AUTHENTICATION", "SSH 认证失败")
 		}

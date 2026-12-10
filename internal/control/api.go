@@ -29,16 +29,18 @@ type API struct {
 	gate           loginGate
 	hashSlots      chan struct{}
 	refSlots       chan struct{}
+	probeSlots     chan struct{}
 }
 
 func New(db *store.Store, secure bool) *API {
-	return &API{Database: db, Secure: secure, hashSlots: make(chan struct{}, 4), refSlots: make(chan struct{}, 4)}
+	return &API{Database: db, Secure: secure, hashSlots: make(chan struct{}, 4), refSlots: make(chan struct{}, 4), probeSlots: make(chan struct{}, 4)}
 }
 
 type problem struct {
-	status  int
-	message string
-	details object
+	status     int
+	message    string
+	details    object
+	references []object
 }
 
 func (e *problem) Error() string        { return e.message }
@@ -90,6 +92,9 @@ func (a *API) register(r chi.Router, method, path string, status int, permission
 			}
 			w.WriteHeader(p.status)
 			body := object{"code": "HTTP_" + strconv.Itoa(p.status), "message": p.message}
+			if len(p.references) > 0 {
+				body["references"] = p.references
+			}
 			if p.details != nil {
 				body["details"] = p.details
 			}
@@ -239,7 +244,7 @@ func (q *request) audit(action, kind string, id any, fields object) error {
 	if fields == nil {
 		fields = object{}
 	}
-	b, err := json.Marshal(fields)
+	b, err := json.Marshal(auditDetail(fields))
 	if err != nil {
 		return err
 	}

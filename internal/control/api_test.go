@@ -155,6 +155,40 @@ func controlScenario(t *testing.T, driver, loc string) {
 	if _, e := qq.exec("insert into projects(id,name,slug,created_by,created_at,updated_at) values(?,'test','test',?,0,0)", project, uid); e != nil {
 		t.Fatal(e)
 	}
+	testInitialProvider(t, a, other, qq)
+	newProject := object{"name": "full", "slug": "created", "services": []object{{"name": "svc", "slug": "app", "addresses": []object{{"name": "home", "url": "https://site.test"}}}}, "artifactDefinitions": []object{{"name": "build", "slug": "bundle", "kind": "DIRECTORY", "serviceSlugs": []string{"app"}}}, "environmentSets": []object{{"name": "prod"}}}
+	row := data(call("POST", "projects", newProject, 201))
+	pid := field(row, "id")
+	if pid == "" || row["environmentSetCount"] != float64(1) || row["serviceCount"] != float64(1) {
+		t.Fatalf("project resources %v", row)
+	}
+	var graph string
+	if err := qq.row("select draft_json from execution_graphs where project_id=?", pid).Scan(&graph); err != nil || !json.Valid([]byte(graph)) || strings.Contains(graph, "@uuid") {
+		t.Fatal("invalid initial graph", err)
+	}
+	svc := row["services"].([]any)[0].(object)
+	svcPath := "projects/" + pid + "/services/" + field(svc, "id")
+	link := svc["addresses"].([]any)[0].(object)
+	if link["url"] != "https://site.test/" {
+		t.Fatal(link)
+	}
+	call("PATCH", svcPath, object{"name": "renamed", "expectedRevision": 1, "addresses": []object{{"id": link["id"], "url": "https://site.test/app", "name": "open"}}}, 200)
+	call("PATCH", svcPath, object{"name": "stale", "expectedRevision": 1}, 409)
+	call("PATCH", svcPath, object{"expectedRevision": 2, "addresses": []object{{"id": uuid.NewString(), "name": "invalid", "url": "https://site.test"}}}, 400)
+	projectDTO := data(call("PATCH", "projects/"+pid, object{"slug": "created", "name": "updated"}, 200))
+	latest := projectDTO["services"].([]any)[0].(object)
+	if latest["revision"] != float64(2) || latest["name"] != "renamed" {
+		t.Fatal(latest)
+	}
+	newProject["slug"] = "rollback"
+	newProject["artifactDefinitions"] = []object{{"name": "oops", "kind": "FILE", "slug": "item", "relativePath": "../outside"}}
+	call("POST", "projects", newProject, 400)
+	var none bool
+	if err := qq.row("select exists(select 1 from projects where slug='rollback')").Scan(&none); err != nil || none {
+		t.Fatal("partial project survived", err)
+	}
+	call("DELETE", "projects/"+pid, nil, 200)
+	call("PATCH", "projects/"+pid, object{"name": "no", "slug": "no"}, 404)
 	env := "projects/" + project + "/environment-sets"
 	set := data(call("POST", env, object{"name": "build", "variables": []object{{"key": "PUBLIC", "value": "hello"}, {"key": "TOKEN", "value": "fixture-secret", "isSecret": true}}}, 201))
 	id := field(set, "id")
@@ -216,7 +250,17 @@ func controlScenario(t *testing.T, driver, loc string) {
 	call("POST", "servers/"+sid+"/host-key/accept", confirm, 201)
 	call("POST", "servers/"+sid+"/host-key/accept", confirm, 409)
 	call("PATCH", "servers/"+sid+"/automatic-execution", object{"enabled": true}, 200)
+	preview := func() object {
+		return data(call("POST", "commands/preview", object{"serverIds": []string{sid, sid}}, 201))
+	}
+	beforeRotation := preview()
+	if beforeRotation["count"] != float64(1) {
+		t.Fatal(beforeRotation)
+	}
 	call("PATCH", "credentials/"+field(cred, "id"), object{"secret": object{"password": "rotated"}}, 200)
+	if beforeRotation["targetHash"] == preview()["targetHash"] {
+		t.Fatal("stale command preview accepted after rotation")
+	}
 	var can bool
 	if e := db.QueryRow("select exists(select 1 from servers s join credentials c on c.id=s.credential_id and c.nonce=s.automatic_execution_credential_nonce)").Scan(&can); e != nil || can {
 		t.Fatal("authorization survived credential rotation", e)
@@ -285,6 +329,9 @@ func controlScenario(t *testing.T, driver, loc string) {
 	call("POST", refresh, nil, 409)
 	call("GET", repos, nil, 409)
 
+	checkRotation(t, qq, project, call, data)
+	authenticatedProbe(t, call, data)
+	archiveScenario(t, qq, uid, call, data)
 	if _, e := db.Exec("alter table audit_logs rename to unavailable_audits"); e != nil {
 		t.Fatal(e)
 	}

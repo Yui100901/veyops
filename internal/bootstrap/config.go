@@ -109,7 +109,7 @@ func Serve(ctx context.Context) error {
 		}
 		defer writer.Close()
 		api := control.New(writer, os.Getenv("COOKIE_SECURE") == "true")
-		if runWorker || modules["command-input"] || modules["credentials"] || modules["git-catalog"] || modules["environment-sets"] {
+		if runWorker || modules["command-input"] || modules["credentials"] || modules["git-catalog"] || modules["environment-sets"] || modules["deployment-config"] {
 			key, e := secrets.Key()
 			if e != nil {
 				return e
@@ -126,6 +126,11 @@ func Serve(ctx context.Context) error {
 			}
 			if password != "" {
 				fmt.Fprintf(os.Stderr, "veyops generated initial password for root: %s\n", password)
+			}
+		}
+		if modules["settings"] {
+			if err := api.ImportInitialProvider(ctx, env("DATA_DIR", "data")); err != nil {
+				fmt.Fprintln(os.Stderr, "可选 AI 初始配置尚未导入，请检查配置和本地主密钥")
 			}
 		}
 		if runWorker {

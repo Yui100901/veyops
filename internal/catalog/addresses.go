@@ -15,8 +15,12 @@ import (
 var hostPattern = regexp.MustCompile(`^[\pL\pN.-]+$`)
 
 func resolved(r Row) string {
-	saved := str(r["url"])
-	if _, err := uuid.Parse(str(r["bindingId"])); err != nil {
+	return ResolveServiceAddress(str(r["url"]), str(r["bindingId"]), str(r["binding"]), str(r["host"]))
+}
+
+// ResolveServiceAddress applies a service link binding using the current server host.
+func ResolveServiceAddress(saved, bindingID, binding, serverHost string) string {
+	if _, err := uuid.Parse(bindingID); err != nil {
 		return saved
 	}
 	var b struct {
@@ -24,7 +28,7 @@ func resolved(r Row) string {
 		Port                 int
 		ExternalPort         *int
 	}
-	if json.Unmarshal([]byte(str(r["binding"])), &b) != nil || b.Port < 1 || b.Port > 65535 || (b.Protocol != "http" && b.Protocol != "https") {
+	if json.Unmarshal([]byte(binding), &b) != nil || b.Port < 1 || b.Port > 65535 || (b.Protocol != "http" && b.Protocol != "https") {
 		return saved
 	}
 	if len(b.Host) > 253 || len(b.Path) > 1024 {
@@ -32,7 +36,7 @@ func resolved(r Row) string {
 	}
 	host := strings.TrimSpace(b.Host)
 	if host == "" {
-		host = str(r["host"])
+		host = serverHost
 	}
 	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	if net.ParseIP(host) == nil {
@@ -89,20 +93,7 @@ func (s Reader) links(ctx context.Context, services []Row) (map[string][]Row, er
 	}
 	for _, r := range rows {
 		link := Row{"id": r["id"], "name": r["name"], "url": resolved(r)}
-		if number(r["enabled"]) == 1 && r["revision"] != nil && r["days"] != nil {
-			p := Row{"status": "PENDING", "category": nil, "httpStatus": nil, "latencyMs": nil, "certExpiresAt": nil, "checkedAt": nil, "lastSuccessAt": nil, "failureSince": nil}
-			var prev Row
-			if json.Unmarshal([]byte(str(r["observation"])), &prev) == nil && number(prev["revision"]) == number(r["revision"]) && prev["url"] == link["url"] && prev["serverId"] == r["serverId"] {
-				p = prev
-			}
-			p["url"] = link["url"]
-			p["revision"] = r["revision"]
-			p["serverId"] = r["serverId"]
-			p["certificateWarningDays"] = r["days"]
-			p["locationName"] = "管理端"
-			if r["serverId"] != nil {
-				p["locationName"] = first(r["location"], "已停用的探测位置")
-			}
+		if p := AddressProbe(r, link["url"]); p != nil {
 			link["probe"] = p
 		}
 		id := str(r["sid"])
@@ -115,4 +106,25 @@ func list(m map[string][]Row, key any) []Row {
 		return r
 	}
 	return []Row{}
+}
+
+// AddressProbe formats the last observation against the currently resolved address.
+func AddressProbe(r Row, href any) Row {
+	if number(r["enabled"]) == 1 && r["revision"] != nil && r["days"] != nil {
+		p := Row{"status": "PENDING", "category": nil, "httpStatus": nil, "latencyMs": nil, "certExpiresAt": nil, "checkedAt": nil, "lastSuccessAt": nil, "failureSince": nil}
+		var prev Row
+		if json.Unmarshal([]byte(str(r["observation"])), &prev) == nil && number(prev["revision"]) == number(r["revision"]) && prev["url"] == href && prev["serverId"] == r["serverId"] {
+			p = prev
+		}
+		p["url"] = href
+		p["revision"] = r["revision"]
+		p["serverId"] = r["serverId"]
+		p["certificateWarningDays"] = r["days"]
+		p["locationName"] = "管理端"
+		if r["serverId"] != nil {
+			p["locationName"] = first(r["location"], "已停用的探测位置")
+		}
+		return p
+	}
+	return nil
 }
