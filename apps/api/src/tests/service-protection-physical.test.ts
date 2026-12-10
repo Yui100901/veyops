@@ -2,6 +2,8 @@ import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -119,13 +121,26 @@ test(
           ).stdout,
         }),
         upload: async (host: SshTarget, local: string, remote: string) => {
-          await docker(['cp', local, host.id + ':' + remote]);
+          // Match SFTP fastPut(mode: 0600) and create the file as the remote user.
+          const upload = docker([
+            'exec',
+            '-i',
+            host.id,
+            'sh',
+            '-c',
+            'umask 077; cat > "$1"',
+            'sh',
+            remote,
+          ]);
+          await Promise.all([upload, pipeline(createReadStream(local), upload.child.stdin!)]);
         },
         download: async (host: SshTarget, remote: string, local: string) => {
           await docker(['cp', host.id + ':' + remote, local]);
         },
       } as unknown as SshService,
-      { decrypt: async (id: string) => ({ username: id, password }) } as unknown as CredentialsService,
+      {
+        decrypt: async (id: string) => ({ username: id, password }),
+      } as unknown as CredentialsService,
     );
     const endpoint = (id: string, user: string) => ({
       target: target(id),
