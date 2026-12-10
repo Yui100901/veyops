@@ -63,6 +63,9 @@ jobs:
         run: |
           go test -race ./...
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/veyops" ./cmd/veyops
+      - name: Exercise editor saves, publications and target previews through Go on both databases
+        run: |
+          VEYOPS_TEST_GRAPH_GATEWAY="$RUNNER_TEMP/veyops" node --test --test-concurrency=1 apps/api/dist/tests/graph-execution-plan.test.js apps/api/dist/tests/target-batch-preview.test.js
       - name: Test scheduler and observation contracts on both databases
         run: >-
           node --test --test-concurrency=1

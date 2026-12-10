@@ -128,7 +128,7 @@ func Serve(ctx context.Context) error {
 				fmt.Fprintf(os.Stderr, "veyops generated initial password for root: %s\n", password)
 			}
 		}
-		if modules["docker-inventory"] || modules["operation-plans"] {
+		if modules["docker-inventory"] || modules["operation-plans"] || modules["execution-graphs"] {
 			api.SharedGraph = &control.SharedPlanGraph{Origin: target, Proxy: proxy(target)}
 		}
 		if modules["operation-plans"] {

@@ -229,11 +229,13 @@ export function ExecutionGraphStart({
   const defaultsKey = useRef<{ version: number; value: string } | undefined>(undefined);
   const active = useRef<AbortController | null>(null);
   const [progress, setProgress] = useState<{ completed: number; total: number }>();
+  const [verifiedTargets, setVerifiedTargets] = useState<string[]>([]);
   const [failures, setFailures] = useState<TargetCheckFailure[]>([]);
   const [batchNeedsPreview, setBatchNeedsPreview] = useState(false);
   function clearBatchFeedback() {
     setProgress(undefined);
     setFailures([]);
+    setVerifiedTargets([]);
     setBatchNeedsPreview(false);
   }
   useEffect(() => () => active.current?.abort(), []);
@@ -386,7 +388,12 @@ export function ExecutionGraphStart({
       if (request.signal.aborted) return;
       const apiError = err instanceof ApiError ? err : undefined;
       const issues = targetFailures(apiError);
-      if (issues.length) setFailures(issues);
+      if (issues.length) {
+        setFailures(issues);
+        const partial = apiError?.details?.targets;
+        if (Array.isArray(partial))
+          setVerifiedTargets(partial.flatMap((entry) => typeof entry?.serverId === 'string' ? [entry.serverId] : []));
+      }
       if (
         batchPreview &&
         apiError &&
@@ -791,6 +798,9 @@ export function ExecutionGraphStart({
         <p className="field-note" role="status">
           已核验 {progress.completed} / {progress.total} 台服务器
         </p>
+      )}
+      {verifiedTargets.length > 0 && (
+        <p className="field-note">已通过核验：{verifiedTargets.map(targetName).join('、')}</p>
       )}
       {failures.length > 0 && (
         <div className="graph-fields" aria-label="核验失败的服务器">
