@@ -76,7 +76,7 @@ func testRegistryRoutes(t *testing.T, q *request, router http.Handler, cookie *h
 	if e != nil || entry.Name != "manifest.json" {
 		t.Fatal("incomplete archive", entry, e)
 	}
-	archive("linux/arm64", 502)
+	archive("linux/arm64", 422)
 	stale = true
 	call("GET", path+"/tags?repository=org%2Fapp", nil, 409)
 	deny = true

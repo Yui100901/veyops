@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Yui100901/docker-manager/sdk/images"
@@ -120,10 +121,7 @@ func (q *request) exportRegistryArchive() (any, error) {
 	ref := address + "/" + repo + ":" + tag
 	result, e := c.Export(ctx, repo, tag, ref, &cappedArchive{f, archiveLimit}, images.ExportOptions{Platform: target, MaxExpanded: archiveLimit, MaxDownload: archiveLimit})
 	if e != nil {
-		if errors.Is(e, errArchiveLimit) {
-			return nil, reject(413, e.Error())
-		}
-		return nil, reject(502, "导出失败，请检查仓库权限、目标架构、可用空间、镜像大小和层完整性")
+		return nil, archiveFailure(e)
 	}
 	size, e := f.Seek(0, io.SeekCurrent)
 	if e != nil {
@@ -148,4 +146,30 @@ func (q *request) exportRegistryArchive() (any, error) {
 	// Keep the slot until delivery completes so slow clients cannot accumulate archives.
 	handedOff = true
 	return &imageArchive{f, "image-" + tag + ".tar", size, result, release}, nil
+}
+
+// SDK errors may include a private storage URL. Map them to public failure categories.
+func archiveFailure(e error) error {
+	msg := e.Error()
+	var status *images.StatusError
+	switch {
+	case errors.Is(e, context.DeadlineExceeded):
+		return reject(504, "镜像导出超时")
+	case errors.Is(e, syscall.ENOSPC):
+		return reject(507, "临时目录空间不足")
+	case errors.Is(e, errArchiveLimit) || strings.Contains(msg, "compressed download limit") || strings.Contains(msg, "expanded layer limit"):
+		return reject(413, errArchiveLimit.Error())
+	case errors.Is(e, io.ErrUnexpectedEOF) || strings.Contains(msg, "invalid resume range"):
+		return reject(502, "仓库返回了截断的镜像数据或无效的续传范围")
+	case strings.Contains(msg, "digest mismatch") || strings.Contains(msg, "校验失败"):
+		return reject(502, "镜像内容与清单记录的大小或摘要不一致")
+	case strings.Contains(msg, "platform") || strings.Contains(msg, "匹配的平台"):
+		return reject(422, "镜像缺少所选平台，或配置与所选架构不一致")
+	case errors.As(e, &status) && status.Status == 404:
+		return reject(404, "镜像引用或镜像层已不存在")
+	case strings.Contains(msg, "authentication failed") || (status != nil && (status.Status == 401 || status.Status == 403)):
+		return reject(502, "Registry 拒绝读取镜像，请核对凭据与仓库权限")
+	default:
+		return reject(502, "无法完成归档，请核对 Registry 连接、证书和镜像格式")
+	}
 }
