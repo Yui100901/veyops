@@ -181,4 +181,5 @@ func checkScheduling(t *testing.T, q *request, plan, project, host string, previ
 	call("POST", "external-jobs/"+jid+"/control", object{"action": "pause"}, 201)
 	report(field(fresh, "token"), object{"result": "SUCCESS", "runId": "new"}, 409)
 	checkObservations(t, q, host, project, service, call, data)
+	checkProtectionSchedule(t, q, project, service, host, owner)
 }

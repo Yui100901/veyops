@@ -98,11 +98,13 @@ func Serve(ctx context.Context) error {
 	}
 	var mount func(chi.Router)
 	var worker *taskworker.Host
+	var protectionScheduler func(context.Context)
 	executor := env("TASK_EXECUTOR", "ts")
 	if executor != "go" && executor != "ts" {
 		return errors.New("invalid TASK_EXECUTOR")
 	}
 	runWorker := executor == "go" && os.Getenv("WORKER_ENABLED") != "false"
+
 	if (modules["image-downloads"] || modules["image-operations"]) && !runWorker {
 		return errors.New("image-downloads requires the embedded Go task worker")
 	}
@@ -153,6 +155,9 @@ func Serve(ctx context.Context) error {
 			if err := api.ImportInitialProvider(ctx, env("DATA_DIR", "data")); err != nil {
 				fmt.Fprintln(os.Stderr, "可选 AI 初始配置尚未导入，请检查配置和本地主密钥")
 			}
+		}
+		if modules["service-protection-scheduler"] && os.Getenv("WORKER_ENABLED") != "false" {
+			protectionScheduler = periodicScan(15*time.Second, api.AdvanceProtection)
 		}
 		if runWorker {
 			slots, err := strconv.Atoi(env("GO_WORKER_MAX_JOBS", env("WORKER_CONCURRENCY", "4")))
@@ -223,6 +228,11 @@ func Serve(ctx context.Context) error {
 	}
 	server := &http.Server{Handler: newRouter(db, target, enabled, web, mount), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	workerCtx, stopWorker := context.WithCancel(ctx)
+	var protectionDone chan struct{}
+	if protectionScheduler != nil {
+		protectionDone = make(chan struct{})
+		go func() { defer close(protectionDone); protectionScheduler(workerCtx) }()
+	}
 	var workerDone chan error
 	if worker != nil {
 		workerDone = make(chan error, 1)
@@ -230,6 +240,9 @@ func Serve(ctx context.Context) error {
 	}
 	defer func() {
 		stopWorker()
+		if protectionDone != nil {
+			<-protectionDone
+		}
 		if workerDone != nil {
 			<-workerDone
 		}
