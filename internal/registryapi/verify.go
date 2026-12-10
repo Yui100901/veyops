@@ -51,7 +51,7 @@ func authEndpoint(registry *url.URL, header string) (*url.URL, bool) {
 
 func Verify(ctx context.Context, address, user, password string, trans http.RoundTripper) (reachable, authenticated bool) {
 	address = strings.ToLower(strings.TrimSpace(address))
-	if !addressPattern.MatchString(address) || user == "" || strings.Contains(user, ":") || password == "" || len(user)+len(password) > 4096 {
+	if !addressPattern.MatchString(address) || (user == "") != (password == "") || strings.Contains(user, ":") || len(user)+len(password) > 4096 {
 		return false, false
 	}
 	if address == "docker.io" || address == "index.docker.io" {
@@ -98,7 +98,10 @@ func Verify(ctx context.Context, address, user, password string, trans http.Roun
 	if status != 401 {
 		return false, false
 	}
-	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+password))
+	auth := ""
+	if user != "" {
+		auth = "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+password))
+	}
 	if bearer.MatchString(header) {
 		target, ok := authEndpoint(endpoint, header)
 		if !ok {
@@ -131,10 +134,10 @@ func Verify(ctx context.Context, address, user, password string, trans http.Roun
 			return false, false
 		}
 		auth = "Bearer " + token
-	} else if !basic.MatchString(header) {
+	} else if !basic.MatchString(header) || auth == "" {
 		return false, false
 	}
 	status, _, version = ping(auth)
 	ok := status == 200 && version
-	return ok, ok
+	return ok, ok && user != ""
 }

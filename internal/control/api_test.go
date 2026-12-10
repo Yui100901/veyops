@@ -94,7 +94,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 		t.Fatal(n, e)
 	}
 	r := chi.NewRouter()
-	m, e := Modules("docker-inventory,auth,credentials,settings,servers,favorites,git-catalog,environment-sets,backups,deployment-config,config-file-results,operation-plans")
+	m, e := Modules("registries,docker-inventory,auth,credentials,settings,servers,favorites,git-catalog,environment-sets,backups,deployment-config,config-file-results,operation-plans")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -143,6 +143,8 @@ func controlScenario(t *testing.T, driver, loc string) {
 	call("GET", "auth/me", nil, 401)
 	cookie = login("read-only", pw+"2")
 	readerCookie := cookie
+	call("POST", "registries", object{"name": "bad", "registryUrl": "reg"}, 403)
+	call("POST", "images/registries/any/archive", nil, 403)
 	call("GET", "users", nil, 403)
 	call("POST", "backups", nil, 403)
 	cookie = adminCookie
@@ -155,6 +157,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	if _, e := qq.exec("insert into projects(id,name,slug,created_by,created_at,updated_at) values(?,'test','test',?,0,0)", project, uid); e != nil {
 		t.Fatal(e)
 	}
+	testRegistryRoutes(t, qq, r, adminCookie, call, data)
 	testInitialProvider(t, a, other, qq)
 	newProject := object{"name": "full", "slug": "created", "services": []object{{"name": "svc", "slug": "app", "addresses": []object{{"name": "home", "url": "https://site.test"}}}}, "artifactDefinitions": []object{{"name": "build", "slug": "bundle", "kind": "DIRECTORY", "serviceSlugs": []string{"app"}}}, "environmentSets": []object{{"name": "prod"}}}
 	row := data(call("POST", "projects", newProject, 201))
