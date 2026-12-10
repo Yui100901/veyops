@@ -117,6 +117,11 @@ func (a *API) saveCredential(q *request) (any, error) {
 		}
 		_, changed := o["status"]
 		if e == nil && (rotated || changed) {
+			if kind == "GIT_TOKEN" || kind == "GIT_PASSWORD" || kind == "USERNAME_PASSWORD" {
+				if _, e = q.exec("update repositories set branch_cache_json=null,branch_checked_at=null,branch_error=null,branch_request_id=null where credential_id=?", id); e != nil {
+					return nil, e
+				}
+			}
 			switch kind {
 			case "SSH_PASSWORD", "SSH_KEY":
 				if rotated || status == "DISABLED" {

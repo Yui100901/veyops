@@ -250,6 +250,11 @@ func controlScenario(t *testing.T, driver, loc string) {
 	call("GET", compose+"/"+version, nil, 409)
 	call("GET", "deployment-targets", nil, 200)
 	call("GET", "deployment-targets/"+uuid.NewString(), nil, 404)
+	group := object{"name": "same-name", "serverIds": []string{sid}}
+	call("POST", "server-groups", group, 201)
+	call("PATCH", "credentials/"+field(cred, "id"), object{"status": "DISABLED"}, 200)
+	call("POST", "server-groups", group, 400)
+	call("PATCH", "credentials/"+field(cred, "id"), object{"status": "ACTIVE"}, 200)
 	var denied atomic.Bool
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if denied.Load() {

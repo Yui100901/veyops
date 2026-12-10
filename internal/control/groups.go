@@ -70,12 +70,8 @@ func saveGroup(q *request) (any, error) {
 	if e = q.graphLock(); e != nil {
 		return nil, e
 	}
-	var count int
-	if e = q.row("select count(*) from servers where is_active=1 and id in("+q.listParam()+")", encode(ids)).Scan(&count); e != nil {
+	if _, e = q.sshTargets(ids); e != nil {
 		return nil, e
-	}
-	if count != len(ids) {
-		return nil, reject(400, "部分服务器已停用或不存在")
 	}
 	id := chi.URLParam(q.Request, "id")
 	action := "server-group.create"
