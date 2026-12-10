@@ -86,6 +86,8 @@ jobs:
           apps/api/dist/tests/service-logs.test.js
           apps/api/dist/tests/incident-collaboration.test.js
           apps/api/dist/tests/notifications.test.js
+      - name: Check address diagnostic receipts and per-host stages
+        run: VEYOPS_ADDRESS_PROBE_GO_BINARY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/address-probes.test.js
       - name: Build the original fixture producer
         run: |
           git worktree add --detach "$RUNNER_TEMP/frozen" 4757176a9e33888eb86dceee6f0e86a2789b6f1f
