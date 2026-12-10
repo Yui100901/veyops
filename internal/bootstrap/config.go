@@ -145,11 +145,17 @@ func Serve(ctx context.Context) error {
 				return errors.New("invalid GO_WORKER_MAX_JOBS")
 			}
 			queue := taskworker.NewQueue(writer)
+			if e := api.CheckBackgroundModules(ctx, modules); e != nil {
+				return e
+			}
 			worker = taskworker.NewHost(queue, taskworker.SSH(queue, api.Vault), env("DATA_DIR", "data"), slots)
 			worker.Connections = api.Connections
 			worker.ConfigureFiles(api.Vault)
 			if modules["external-jobs"] {
 				worker.Maintenance = append(worker.Maintenance, periodicScan(15*time.Second, api.AdvanceExternalJobs))
+			}
+			if modules["notification-mail"] {
+				worker.Maintenance = append(worker.Maintenance, periodicScan(5*time.Second, api.AdvanceNotificationMail))
 			}
 			if modules["operation-schedules"] {
 				queue.Schedules = true

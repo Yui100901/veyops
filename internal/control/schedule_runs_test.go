@@ -20,17 +20,19 @@ func checkScheduling(t *testing.T, q *request, plan, project, host string, previ
 	if e := q.row("select id from services where project_id=?", project).Scan(&service); e != nil {
 		t.Fatal(e)
 	}
-	fixture := func(hash any) string {
+	fixture := func(hash any, confirm bool, due int64) string {
 		id := uuid.NewString()
-		config := object{"anchorAt": current - 1000, "requireConfirmation": false, "timing": object{"type": "ONCE", "runAt": current}, "target": object{"serverIds": []string{host}}}
-		_, e := q.exec("insert into operation_schedules(id,name,owner_id,kind,source_id,source_version,config_json,approved_targets_json,status,next_run_at,created_at,updated_at) values(?,'op',?,'OPERATION_PLAN',?,1,?,?,'ENABLED',?,0,0)", id, owner, plan, encode(config), encode(object{"hash": hash, "ids": []string{host}}), current)
+		config := object{"anchorAt": due - 1000, "requireConfirmation": confirm, "timing": object{"type": "ONCE", "runAt": due}, "target": object{"serverIds": []string{host}}}
+		_, e := q.exec("insert into operation_schedules(id,name,owner_id,kind,source_id,source_version,config_json,approved_targets_json,status,next_run_at,created_at,updated_at) values(?,'op',?,'OPERATION_PLAN',?,1,?,?,'ENABLED',?,0,0)", id, owner, plan, encode(config), encode(object{"hash": hash, "ids": []string{host}}), due)
 		if e != nil {
 			t.Fatal(e)
 		}
 		return id
 	}
-	id := fixture(preview["targetHash"])
-	stale := fixture("stale")
+	id := fixture(preview["targetHash"], false, current)
+	stale := fixture("stale", false, current)
+	pending := fixture(preview["targetHash"], true, current)
+	missed := fixture(preview["targetHash"], false, current-60000)
 	var wg sync.WaitGroup
 	for range 2 {
 		wg.Go(func() {
@@ -46,6 +48,19 @@ func checkScheduling(t *testing.T, q *request, plan, project, host string, previ
 	}
 	if e := q.row("select count(*) from operation_schedules where id=? and status='PAUSED' and next_run_at is null", stale).Scan(&n); e != nil || n != 1 {
 		t.Fatal("stale target", n, e)
+	}
+	if e := q.row("select count(*) from operation_schedule_runs where schedule_id=? and status='SKIPPED' and missed_until=? and task_id is null", missed, current).Scan(&n); e != nil || n != 1 {
+		t.Fatal("missed run", n, e)
+	}
+	const expires = current + 15*60000
+	if e := q.row("select count(*) from operation_schedule_runs where schedule_id=? and status='AWAITING_CONFIRMATION' and confirmation_expires_at=? and task_id is null", pending, expires).Scan(&n); e != nil || n != 1 {
+		t.Fatal("approval required", n, e)
+	}
+	if e := q.api.AdvanceOperationSchedules(t.Context(), expires); e != nil {
+		t.Fatal(e)
+	}
+	if e := q.row("select count(*) from operation_schedule_runs where schedule_id=? and status='SKIPPED' and task_id is null", pending).Scan(&n); e != nil || n != 1 {
+		t.Fatal("expired approval", n, e)
 	}
 	job := data(call("POST", "services/"+service+"/external-jobs", object{"name": "db check", "cron": "* * * * *", "timeZone": "UTC", "graceMinutes": 0, "subscribe": true}, 201))
 	jid := field(job, "id")

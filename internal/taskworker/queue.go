@@ -115,15 +115,17 @@ func (q *Queue) release(ctx context.Context) error {
 	return e
 }
 func (q *Queue) eligible() string {
-	// Only unambiguous user-submitted snapshots are handed over. Scheduled and
-	// graph tasks have additional authorization/finalization hooks in TypeScript.
-	common := `task_type in ('COMMAND','OPERATION_PLAN') and origin='USER' and deleted_at is null and (idempotency_key is null or idempotency_key not like 'execution-flow:%' and idempotency_key not like 'ai-repair:%' and idempotency_key not like 'operation-schedule:%')`
+	// Graph and AI tasks retain their domain-specific finalization. Ordinary
+	// scheduled snapshots join this queue when their scheduler is enabled.
+	kinds := "'COMMAND','OPERATION_PLAN'"
 	if q.files {
-		common = strings.Replace(common, "'COMMAND','OPERATION_PLAN'", "'COMMAND','OPERATION_PLAN','CONFIG_FILE'", 1)
+		kinds += ",'CONFIG_FILE'"
 	}
-	if q.Schedules {
-		common = strings.Replace(common, " and idempotency_key not like 'operation-schedule:%'", "", 1)
+	exclusions := "idempotency_key not like 'execution-flow:%' and idempotency_key not like 'ai-repair:%'"
+	if !q.Schedules {
+		exclusions += " and idempotency_key not like 'operation-schedule:%'"
 	}
+	common := "task_type in (" + kinds + ") and origin='USER' and deleted_at is null and (idempotency_key is null or " + exclusions + ")"
 
 	if q.db.Dialect == "postgres" {
 		return common + ` and not (payload_json::jsonb ?| array['aiRepair','graphModule','pipeline','simplifiedAction','environment'])`

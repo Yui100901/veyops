@@ -129,6 +129,53 @@ func TestOpenSSH(t *testing.T) {
 	if e != nil || len(entries) != 1 {
 		t.Fatal("partial upload retained", entries, e)
 	}
+	// Drop a busy connection while another authenticated client remains live.
+	for range 3 {
+		interrupted, stop := context.WithCancel(ctx)
+		separate, _, err := Dial(interrupted, endpoint, credential)
+		if err != nil {
+			stop()
+			t.Fatal(err)
+		}
+		active, err := separate.NewSession()
+		if err != nil {
+			stop()
+			separate.Close()
+			t.Fatal(err)
+		}
+		_, err = active.StdinPipe()
+		if err == nil {
+			err = active.Start("exec cat")
+		}
+		if err != nil {
+			stop()
+			separate.Close()
+			t.Fatal(err)
+		}
+		ended := make(chan error, 1)
+		go func() { ended <- active.Wait() }()
+		stop()
+		stop()
+		select {
+		case err = <-ended:
+			if err == nil {
+				t.Fatal("connection loss reported as success")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("SSH wait remained blocked")
+		}
+		active.Close()
+		separate.Close()
+		sibling, err := client.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = sibling.Run("true")
+		sibling.Close()
+		if err != nil {
+			t.Fatal("sibling SSH session lost", err)
+		}
+	}
 }
 func TestWorkspaceCommand(t *testing.T) {
 	dir := t.TempDir()

@@ -1,3 +1,4 @@
+import { goOwnsWorkerModule } from '../../core/config';
 import {
   BadRequestException,
   ConflictException,
@@ -123,13 +124,7 @@ export class OperationSchedulesService {
   // Published graph submission still belongs to the graph engine. In a Go-worker
   // installation its timer only scans schedules pinned to canvas versions.
   onApplicationBootstrap() {
-    if (
-      process.env.WORKER_ENABLED === 'false' ||
-      process.env.TASK_EXECUTOR !== 'go' ||
-      !process.env.GO_CONTROL_MODULES?.split(',').some(
-        (entry) => entry.trim() === 'operation-schedules',
-      )
-    )
+    if (process.env.WORKER_ENABLED === 'false' || !goOwnsWorkerModule('operation-schedules'))
       return;
     this.graphTimer = setInterval(() => {
       if (this.graphTick) return;

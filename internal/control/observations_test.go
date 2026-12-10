@@ -94,7 +94,7 @@ func checkObservations(t *testing.T, q *request, host, project, service string, 
 		t.Fatal("receipt notices missing", n)
 	}
 	var notice string
-	if e := q.row("select id from operations_notices where read_at is null order by id limit 1").Scan(&notice); e != nil {
+	if e := q.row("select id from operations_notices where read_at is null and user_id=(select created_by from projects where id=?) order by id limit 1", project).Scan(&notice); e != nil {
 		t.Fatal(e)
 	}
 	read := "notifications/" + notice + "/read"
@@ -108,4 +108,9 @@ func checkObservations(t *testing.T, q *request, host, project, service string, 
 	if count() != 0 {
 		t.Fatal("unread notices remain")
 	}
+	var other int
+	if e := q.row("select count(*) from operations_notices where title='告警已转交给你' and read_at is null").Scan(&other); e != nil || other != 1 {
+		t.Fatal("another user's read state changed", other, e)
+	}
+	checkMailRecovery(t, q, project)
 }
