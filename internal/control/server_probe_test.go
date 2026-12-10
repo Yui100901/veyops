@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Yui100901/veyops/internal/configfile"
@@ -35,6 +36,7 @@ func authenticatedProbe(t *testing.T, q *request, call func(string, string, obje
 	if err != nil {
 		t.Fatal(err)
 	}
+	var logReads atomic.Int32
 	cfg.AddHostKey(signer)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -67,6 +69,9 @@ func authenticatedProbe(t *testing.T, q *request, call func(string, string, obje
 						return
 					}
 					for req := range reqs {
+						if serveJournalFixture(req, session, &logReads) {
+							break
+						}
 						var payload struct{ Command string }
 						if req.Type != "exec" || ssh.Unmarshal(req.Payload, &payload) != nil || (payload.Command != serverProbe && payload.Command != configfile.Command && payload.Command != snapshotCommand && payload.Command != linuxMetricCommand) {
 							req.Reply(false, nil)
@@ -178,6 +183,7 @@ func authenticatedProbe(t *testing.T, q *request, call func(string, string, obje
 	if s["status"] != "ONLINE" || s["osType"] != "Linux Fixture" {
 		t.Fatal("missing server observation", s)
 	}
+	testCollectorReaders(t, q, id, &logReads)
 	route := "credentials/" + cid + "/usage/check"
 	input := object{"kind": "server", "target": id}
 	if data(call("POST", route, input, 201))["status"] != "VERIFIED" {

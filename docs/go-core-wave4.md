@@ -11,6 +11,7 @@
 | `monitor-sampling` | 配合 `TASK_EXECUTOR=go`，内嵌 Worker 定期通过 SSH 采集 Linux 指标，按主机租约写入历史、挂载状态和容量通知，并执行保留清理。手动刷新与 Go 共用采样额度和租约。 | 高成本目录扫描仍独立运行 |
 | `monitor-capture` | 按需采集现场快照。Go 在短事务中占用采集名额，再通过已核对指纹的 SSH 连接运行固定 Linux 探针，通过同一连接查询 Docker Engine 端口。超龄、监控停用或主机身份变化会丢弃迟到的结果。需要配置现有凭据主密钥。 | 关闭此开关即回切原快照采集入口 |
 | `service-log-views` | 项目和独立服务的日志查询、分页及 SSE，同一筛选窗口的多个读者共享一次数据库读取 | SSH 采集、运行服务发现和下线影响预览 |
+| `service-log-collector` | 按来源租约通过 SSH 读取 journal 或 Docker 日志，脱敏后原子保存条目和断点。SSE 从持久窗口读取。 | 手工刷新、运行时发现与来源配置 |
 | `maintenance-windows` | 按服务位置、已生效部署、在途任务与计划预览下线影响，预览和冻结维护范围、管理维护窗口，按故障归并认领、交接、关联任务、恢复复核、处理历史和附近变更时间线 | 采集产生的原始事件 |
 | `notification-inbox` | 五类站内通知的未读数、逐条和全部已读，按用户与资源可见性过滤 | 通知列表，原业务事务写入事件和收件人 |
 | `notification-mail` | 消费待发队列，复核权限、订阅和邮箱；临时拒绝退避，丢失最终回执或发送中断标记待核查 | SMTP 设置、连通性验证和邮箱验证 |
@@ -18,3 +19,7 @@
 后台任务需在承载 Worker 的进程配置 `TASK_EXECUTOR=go` 和对应开关。Go 宿主与 Nest 侧车使用相同环境配置。普通计划由 Go 领取时，侧车只扫描画布计划。SQLite 使用现有 Worker 所有权，数据库事务按计划、修订及到期时隙复核，任务和时隙记录一起提交。回切时先停止旧 Worker，再用目标配置启动并沿用原库；已入队任务及历史继续保留。
 
 `go test ./internal/control ./internal/schedule ./internal/taskworker ./internal/tasklog` 覆盖同一时隙并发领取、夏令时、目标变化、外部回执重送、日志翻页和维护范围确认。Worker 子进程在领取后、记录步骤后和收到目标回执后分别被强制结束，接替进程从持久记录恢复。设置 `VEYOPS_TEST_POSTGRES_URL` 后同一组数据库测试也会在 PostgreSQL 独立 schema 上运行。
+
+### 多位置地址诊断（#88）
+
+将 `VEYOPS_ADDRESS_PROBE_GO_BINARY` 指向管理端 veyops 可执行文件的绝对路径，可为手工诊断和定时探测启用 Go 管理端网络检查。SSH 位置复用已授权服务器、主机指纹、凭据修订和固定探测程序。服务访问地址的诊断表按位置显示 DNS、TCP、TLS、HTTP 阶段。修改地址后，历史报告保留原 URL 和版本；在途旧回执标记为已忽略。
