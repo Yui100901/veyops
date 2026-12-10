@@ -13,7 +13,7 @@ import (
 
 func checkScheduling(t *testing.T, q *request, plan, project, host string, preview object, call func(string, string, object, int) *httptest.ResponseRecorder, data func(*httptest.ResponseRecorder) object) {
 	t.Helper()
-	const current int64 = 1800000000000
+	current := now()
 	var owner, service string
 	if e := q.row("select created_by from projects where id=?", project).Scan(&owner); e != nil {
 		t.Fatal(e)
@@ -33,6 +33,12 @@ func checkScheduling(t *testing.T, q *request, plan, project, host string, previ
 	id := fixture(preview["targetHash"], false, current)
 	stale := fixture("stale", false, current)
 	pending := fixture(preview["targetHash"], true, current)
+	approve := fixture(preview["targetHash"], true, current)
+	drift := fixture(preview["targetHash"], true, current)
+	otherOwner := data(call("POST", "users", object{"username": "scheduled-operator", "role": "OPERATOR", "password": "schedule-fixture-1234"}, 201))
+	if _, e := q.exec("update operation_schedules set owner_id=? where id=?", otherOwner["id"], approve); e != nil {
+		t.Fatal(e)
+	}
 	missed := fixture(preview["targetHash"], false, current-60000)
 	var wg sync.WaitGroup
 	for range 2 {
@@ -53,9 +59,36 @@ func checkScheduling(t *testing.T, q *request, plan, project, host string, previ
 	if e := q.row("select count(*) from operation_schedule_runs where schedule_id=? and status='SKIPPED' and missed_until=? and task_id is null", missed, current).Scan(&n); e != nil || n != 1 {
 		t.Fatal("missed run", n, e)
 	}
-	const expires = current + 15*60000
+	expires := current + 15*60000
 	if e := q.row("select count(*) from operation_schedule_runs where schedule_id=? and status='AWAITING_CONFIRMATION' and confirmation_expires_at=? and task_id is null", pending, expires).Scan(&n); e != nil || n != 1 {
 		t.Fatal("approval required", n, e)
+	}
+	approvePath := func(id string) string {
+		var run string
+		if e := q.row("select id from operation_schedule_runs where schedule_id=?", id).Scan(&run); e != nil {
+			t.Fatal(e)
+		}
+		return "operation-schedules/" + id + "/runs/" + run + "/approve"
+	}
+	target := approvePath(approve)
+	call("POST", target, object{"confirmed": false}, 400)
+	answers := make(chan int, 2)
+	for range 2 {
+		go func() { answers <- call("POST", target, object{"confirmed": true}, 0).Code }()
+	}
+	firstCode, secondCode := <-answers, <-answers
+	if !(firstCode == 201 && secondCode == 409 || firstCode == 409 && secondCode == 201) {
+		t.Fatal("duplicate approval", firstCode, secondCode)
+	}
+	if e := q.row("select count(*) from operation_schedule_runs r join tasks t on t.id=r.task_id join audit_logs a on a.resource_id=r.schedule_id where r.schedule_id=? and r.status='QUEUED' and a.action='schedule.approve' and a.user_id=? and t.created_by=?", approve, owner, otherOwner["id"]).Scan(&n); e != nil || n != 1 {
+		t.Fatal("task owner or approver audit", n, e)
+	}
+	if _, e := q.exec("update operation_schedules set approved_targets_json=? where id=?", encode(object{"hash": "changed", "ids": []string{host}}), drift); e != nil {
+		t.Fatal(e)
+	}
+	call("POST", approvePath(drift), object{"confirmed": true}, 409)
+	if e := q.row("select count(*) from operation_schedules s join operation_schedule_runs r on r.schedule_id=s.id join audit_logs a on a.resource_id=s.id where s.id=? and s.status='PAUSED' and s.next_run_at is null and r.status='FAILED' and r.task_id is null and r.reason=s.status_reason and a.action='schedule.approval-paused'", drift).Scan(&n); e != nil || n != 1 {
+		t.Fatal("approval failure must commit pause and audit", n, e)
 	}
 	if e := q.api.AdvanceOperationSchedules(t.Context(), expires); e != nil {
 		t.Fatal(e)
@@ -63,6 +96,7 @@ func checkScheduling(t *testing.T, q *request, plan, project, host string, previ
 	if e := q.row("select count(*) from operation_schedule_runs where schedule_id=? and status='SKIPPED' and task_id is null", pending).Scan(&n); e != nil || n != 1 {
 		t.Fatal("expired approval", n, e)
 	}
+	call("POST", approvePath(pending), object{"confirmed": true}, 409)
 	list := func(path string) []object {
 		t.Helper()
 		var response struct{ Data []object }

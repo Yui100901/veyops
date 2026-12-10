@@ -127,10 +127,7 @@ func (q *request) triggerSchedule(candidate object, at int64) error {
 			case config["requireConfirmation"] != false:
 				status, expires = "AWAITING_CONFIRMATION", at+15*60000
 			default:
-				op.confirmation = fmt.Sprintf("operation-schedule:%s:%d", id, due)
-				actorQ := *q
-				actorQ.user.ID = field(r, "owner_id")
-				task, e = actorQ.enqueueOperation(op)
+				task, e = q.enqueueScheduled(r, due, op)
 				if e != nil {
 					return e
 				}
@@ -151,6 +148,14 @@ func (q *request) triggerSchedule(candidate object, at int64) error {
 	}
 	return q.audit("schedule.trigger", "operation-schedule", id, object{"runId": run, "scheduledAt": due, "taskId": task, "status": status})
 }
+
+func (q *request) enqueueScheduled(r object, due int64, op operationSubmission) (string, error) {
+	op.confirmation = fmt.Sprintf("operation-schedule:%s:%d", field(r, "id"), due)
+	owner := *q
+	owner.user.ID = field(r, "owner_id")
+	return owner.enqueueOperation(op)
+}
+
 func (q *request) prepareScheduled(r, config, approved object) (operationSubmission, error) {
 	var op operationSubmission
 	var user string
