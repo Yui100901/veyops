@@ -68,7 +68,11 @@ export class ServiceRuntimeDiscovery implements OnApplicationBootstrap, OnModule
     private readonly runtimes: RuntimeServices,
   ) {}
   onApplicationBootstrap() {
-    if (process.env.WORKER_ENABLED !== 'false') this.start();
+    if (
+      process.env.WORKER_ENABLED !== 'false' &&
+      !process.env.GO_CONTROL_MODULES?.split(',').some((m) => m.trim() === 'runtime-discovery')
+    )
+      this.start();
   }
   listIssues(serviceId: string) {
     return this.store.db
