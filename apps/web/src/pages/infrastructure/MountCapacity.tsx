@@ -111,14 +111,14 @@ export function MountCapacity({
   const [showReport, setShowReport] = useState(false);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
-  async function inspect(mountPath: string) {
+  async function inspect(mountPath: string, scope: 'directories' | 'attribution' = 'attribution') {
     if (request.current) return;
     const controller = new AbortController();
     request.current = controller;
     setReading({ mount: mountPath });
     setShowReport(true);
     try {
-      const report = await api<AttributionReport>(path + '/attribution', {
+      const report = await api<AttributionReport>(path + '/' + scope, {
         method: 'POST',
         body: JSON.stringify({ mount: mountPath }),
         signal: controller.signal,
@@ -224,14 +224,18 @@ export function MountCapacity({
                           <button
                             className="text-button"
                             type="button"
-                            disabled={!!request.current && reading?.mount !== row.mount}
-                            onClick={() =>
-                              reading?.mount === row.mount
-                                ? setShowReport(true)
-                                : void inspect(row.mount)
-                            }
+                            disabled={!!request.current}
+                            onClick={() => void inspect(row.mount)}
                           >
-                            {reading?.mount === row.mount ? '查看分析' : '分析占用'}
+                            完整归因
+                          </button>
+                          <button
+                            type="button"
+                            className="text-button"
+                            disabled={!!request.current}
+                            onClick={() => void inspect(row.mount, 'directories')}
+                          >
+                            分析登记目录
                           </button>
                         </td>
                       )}

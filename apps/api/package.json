@@ -9,7 +9,7 @@
     "start:worker": "node dist/worker.js",
     "test": "npm run build && node --test --test-concurrency=1 \"dist/**/*.test.js\"",
     "db:migrate": "npm run build && node dist/core/database/migrate.js",
-    "postbuild": "node -e \"require('node:fs').copyFileSync('../../internal/configfile/agent.py','dist/modules/servers/config-file-agent.py');require('node:fs').copyFileSync('../../internal/hostsnapshot/proc.py','dist/modules/monitoring/incident-sampler.py')\""
+    "postbuild": "node -e \"require('node:fs').copyFileSync('../../internal/configfile/agent.py','dist/modules/servers/config-file-agent.py');require('node:fs').copyFileSync('../../internal/hostsnapshot/proc.py','dist/modules/monitoring/incident-sampler.py');require('node:fs').copyFileSync('../../internal/mountscan/scan.py','dist/modules/monitoring/mount-disk-scan.py')\""
   },
   "dependencies": {
     "@nestjs/common": "^11.1.0",
