@@ -176,6 +176,12 @@ export class MonitoringService implements OnApplicationBootstrap, OnApplicationS
         })
         .where('id', '=', 1)
         .execute();
+      if (!current.enabled && old.enabled)
+        await tx
+          .updateTable('incident_snapshots')
+          .set({ status: 'INTERRUPTED' })
+          .where('status', '=', 'RUNNING')
+          .execute();
       if (current.enabled !== old.enabled || current.intervalSeconds !== old.intervalSeconds) {
         const hosts = await tx.selectFrom('monitor_hosts').select(['server_id', 'lease']).execute();
         for (const host of hosts)
@@ -224,6 +230,13 @@ export class MonitoringService implements OnApplicationBootstrap, OnApplicationS
         .where('server_id', '=', id)
         .executeTakeFirstOrThrow();
       const enabled = Number(input.enabled ?? !!host.enabled);
+      if (!enabled && host.enabled)
+        await tx
+          .updateTable('incident_snapshots')
+          .set({ status: 'INTERRUPTED' })
+          .where('server_id', '=', id)
+          .where('status', '=', 'RUNNING')
+          .execute();
       await tx
         .updateTable('monitor_hosts')
         .set({
