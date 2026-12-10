@@ -102,6 +102,9 @@ func Serve(ctx context.Context) error {
 		return errors.New("invalid TASK_EXECUTOR")
 	}
 	runWorker := executor == "go" && os.Getenv("WORKER_ENABLED") != "false"
+	if modules["container-recovery"] && !runWorker {
+		return errors.New("container-recovery requires the embedded Go task worker")
+	}
 	if len(modules) > 0 || runWorker {
 		writer, e := database(ctx, false)
 		if e != nil {
@@ -153,6 +156,9 @@ func Serve(ctx context.Context) error {
 			worker = taskworker.NewHost(queue, taskworker.SSH(queue, api.Vault), env("DATA_DIR", "data"), slots)
 			worker.Connections = api.Connections
 			worker.ConfigureFiles(api.Vault)
+			if modules["container-recovery"] {
+				worker.ClaimRecovery = api.ClaimRecovery
+			}
 			if modules["monitor-snapshots"] {
 				worker.Maintenance = append(worker.Maintenance, periodicScan(time.Minute, api.PruneMonitorSamples))
 			}

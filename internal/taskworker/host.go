@@ -19,6 +19,8 @@ import (
 
 // A Host owns one polling loop. Request cancellation never reaches its jobs.
 type Host struct {
+	// ClaimRecovery is polled under the same process lease and job budget as task execution.
+	ClaimRecovery func(context.Context) (func(context.Context), error)
 	// Maintenance loops stop and join before the worker releases its ownership.
 	Maintenance            []func(context.Context)
 	Connections            *transport.Limits
@@ -165,6 +167,20 @@ func (h *Host) Run(ctx context.Context) error {
 				return e
 			}
 			lastRecovery = time.Now()
+		}
+		if h.ClaimRecovery != nil && ctx.Err() == nil && h.State().Active < h.maxJobs {
+			work, e := h.ClaimRecovery(ctx)
+			if e != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return e
+			}
+			if work != nil {
+				h.update(func(s *State) { s.Active++; s.LastClaim = h.queue.now() })
+				wg.Add(1)
+				go func() { defer wg.Done(); defer h.update(func(s *State) { s.Active-- }); work(jobs) }()
+			}
 		}
 		for ctx.Err() == nil && h.State().Active < h.maxJobs {
 			j, e := h.queue.claim(ctx)

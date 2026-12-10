@@ -98,6 +98,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	m["container-recovery"] = true
 	a.Register(r, m, "test")
 	var cookie *http.Cookie
 	call := func(method, path string, payload object, status int) *httptest.ResponseRecorder {
@@ -145,6 +146,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	readerCookie := cookie
 	call("GET", "users", nil, 403)
 	call("POST", "backups", nil, 403)
+	call("GET", "servers/"+uuid.NewString()+"/container-recreations", nil, 403)
 	cookie = adminCookie
 	call("PATCH", "users/"+field(reader, "id"), object{"status": "DISABLED"}, 200)
 	cookie = readerCookie
@@ -240,6 +242,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	probe := data(call("POST", "servers/host-key/probe", host, 201))
 	server := data(call("POST", "servers", object{"name": "ssh", "host": host["host"], "port": host["port"], "credentialId": cred["id"], "username": "ops", "hostKeyAcceptanceToken": probe["acceptanceToken"]}, 201))
 	sid := field(server, "id")
+	testRecoveryQueue(t, qq, sid, uid, call)
 	host["serverId"] = sid
 	serve()
 	testMixedDockerSection(t, a, call, sid)

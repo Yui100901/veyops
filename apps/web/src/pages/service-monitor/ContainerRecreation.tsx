@@ -204,7 +204,9 @@ export function RecreationDialog({
 }
 export function RecreationHistory({ host, close }: { host: string; close: () => void }) {
   const base = '/servers/' + host + '/container-recreations',
-    rows = useResource<Receipt[]>(base);
+    rows = useResource<Receipt[]>(base, 3_000, (items) =>
+      items.every((r) => r.status !== 'RESTORING' && r.status !== 'RUNNING'),
+    );
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('');
   async function recover(id: string) {

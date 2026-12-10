@@ -4,8 +4,7 @@ package dockerinventory
 import (
 	"context"
 	"errors"
-	"net"
-	"path"
+	"github.com/Yui100901/veyops/internal/dockerendpoint"
 	"regexp"
 	"slices"
 	"strconv"
@@ -21,17 +20,14 @@ type Reader struct {
 	client *moby.Client
 	reader engine.Reader
 }
-type Dial func(context.Context, string, string) (net.Conn, error)
+type Dial = dockerendpoint.Dial
 
 func Open(socket string, dial Dial) (*Reader, error) {
-	if !path.IsAbs(socket) || path.Clean(socket) != socket || strings.ContainsAny(socket, "?#\x00") {
-		return nil, errors.New("invalid Docker socket")
+	c, e := dockerendpoint.Open(socket, dial)
+	if e != nil {
+		return nil, e
 	}
-	client, err := engine.New(engine.Options{Host: "unix://" + socket, DialContext: dial, Timeout: 15 * time.Second})
-	if err != nil {
-		return nil, err
-	}
-	return &Reader{client, engine.Reader{Client: client}}, nil
+	return &Reader{c, engine.Reader{Client: c}}, nil
 }
 func (r *Reader) Close() error { return r.client.Close() }
 
