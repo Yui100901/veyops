@@ -233,6 +233,84 @@ async function checkProbes(url?: string) {
       release();
       check.mock.restore();
     }
+    // Both remote locations go through the regular SSH transport and receipt parser.
+    const second = randomUUID();
+    await db
+      .insertInto('servers')
+      .values({
+        id: second,
+        name: 'DNS observer',
+        host: 'dns.test',
+        username: 'ops',
+        credential_id: cred.id,
+        automatic_execution_credential_nonce: nonce,
+        host_key_fingerprint: 'b'.repeat(64),
+        ...dates,
+      })
+      .execute();
+    const { SshService } = await import('../infrastructure/ssh/ssh.service.js');
+    const third = (await save([a!, b!, { name: 'Orders', url: 'https://orders.invalid/health' }]))
+      .addresses[2]!;
+    let unblock!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      unblock = resolve;
+    });
+    let held = false;
+    const sshCheck = mock.method(app.get(SshService), 'execute', async (host: { id: string }) => {
+      if (held) await barrier;
+      const ok = host.id === ssh;
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          status: ok ? 'UP' : 'DOWN',
+          category: ok ? 'OK' : 'NETWORK',
+          httpStatus: ok ? 200 : null,
+          latencyMs: 4,
+          certExpiresAt: null,
+          trace: {
+            addresses: ok ? ['10.0.0.1'] : [],
+            connectedIp: ok ? '10.0.0.1' : null,
+            stage: ok ? null : 'DNS',
+            durations: ok ? { DNS: 1, TCP: 1, TLS: 1, HTTP: 1 } : { DNS: 4 },
+          },
+        }),
+      };
+    });
+    try {
+      const endpoint = '/api/v1/service-addresses/' + third.id + '/probe/diagnostics';
+      const payload = { manager: false, serverIds: [ssh, second], url: third.url, revision: 0 };
+      const waitFor = async (id: string) => {
+        for (let i = 0; i < 100; i++) {
+          const rows = (await viewer.get(endpoint).expect(200)).body.data;
+          const report = rows.find((r: { id: string }) => r.id === id);
+          if (report?.locations.every((l: { checkedAt: number | null }) => l.checkedAt !== null))
+            return report;
+          await pause(10);
+        }
+        assert.fail('diagnostics did not complete');
+      };
+      const first = (await logged.post(endpoint).send(payload).expect(201)).body.data;
+      const done = await waitFor(first.reportId);
+      assert.equal(done.locations.find((l: { id: string }) => l.id === ssh).result.httpStatus, 200);
+      assert.equal(done.locations.find((l: { id: string }) => l.id === second).result.stage, 'DNS');
+      held = true;
+      const next = (await logged.post(endpoint).send(payload).expect(201)).body.data;
+      for (let i = 0; i < 100 && sshCheck.mock.callCount() < 4; i++) await pause(10);
+      assert.equal(sshCheck.mock.callCount(), 4);
+      await save([a!, b!, { ...third, url: 'https://orders.invalid/updated' }]);
+      await save([a!, b!, third]);
+      unblock();
+      const old = await waitFor(next.reportId);
+      assert.ok(
+        old.locations.every(
+          (l: { discarded: boolean; result: unknown }) => l.discarded && l.result === null,
+        ),
+      );
+      await logged.post(endpoint).send(payload).expect(409);
+    } finally {
+      unblock();
+      sshCheck.mock.restore();
+    }
     await store.configure(
       a!.id,
       { ...config, serverId: ssh, expectedRevision: revised.revision },

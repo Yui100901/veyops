@@ -170,6 +170,30 @@ export class AddressProbesService {
     return configuration(await address(this.database.db, id));
   }
 
+  async diagnosticAddress(tx: Transaction<Database>, id: string, initialize = false) {
+    const row = await byAddress(tx, id, this.database.client === 'postgres');
+    if (!row) return null;
+    if (initialize && row.revision === null) {
+      await tx
+        .insertInto('address_probes')
+        .values({
+          address_id: id,
+          revision: 0,
+          enabled: 0,
+          server_id: null,
+          interval_seconds: 300,
+          failure_threshold: 3,
+          certificate_days: 30,
+          next_at: 0,
+          lease: null,
+          lease_until: 0,
+          current_json: null,
+        })
+        .execute();
+    }
+    return configuration(row);
+  }
+
   async configure(id: string, input: ProbeSettings, userId: string) {
     return this.database.db.transaction().execute(async (tx) => {
       await admission(tx);

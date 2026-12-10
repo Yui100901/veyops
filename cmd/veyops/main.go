@@ -46,6 +46,8 @@ func run(ctx context.Context, args []string) error {
 			return bootstrap.Serve(ctx)
 		case "migrate":
 			return bootstrap.Migrate(ctx)
+		case "address-probe":
+			return probeAddress(ctx)
 		case "version":
 			fmt.Println(bootstrap.Version)
 			return nil
