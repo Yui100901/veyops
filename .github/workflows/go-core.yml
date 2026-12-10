@@ -64,6 +64,8 @@ jobs:
           python3 -B internal/hostsnapshot/proc_test.py
           go test -race ./...
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/veyops" ./cmd/veyops
+      - name: Verify fleet submissions and protected cleanup on both databases
+        run: VEYOPS_TEST_FLEET_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/docker-fleet-requests.test.js
       - name: Verify offline maintenance impact on both databases
         run: VEYOPS_TEST_MAINTENANCE_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/maintenance-windows.test.js
       - name: Exercise editor saves, publications and target previews through Go on both databases

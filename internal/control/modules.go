@@ -12,7 +12,7 @@ func Modules(config string) (map[string]bool, error) {
 	m := map[string]bool{}
 	for _, v := range strings.Split(config, ",") {
 		v = strings.TrimSpace(v)
-		if v == "container-recovery" || v == "container-recreation" {
+		if v == "fleet-submissions" || v == "container-recovery" || v == "container-recreation" {
 			m[v] = true
 			continue
 		}
@@ -29,6 +29,9 @@ func Modules(config string) (map[string]bool, error) {
 func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	if m["docker-inventory"] {
 		a.dockerInventory(r)
+	}
+	if m["fleet-submissions"] {
+		a.route(r, "POST", "docker-fleet/{id}/confirm", 201, operator, (*request).confirmFleet)
 	}
 	if m["inspection-history"] {
 		a.inspectionViews(r)
