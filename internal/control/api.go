@@ -23,6 +23,7 @@ import (
 )
 
 type API struct {
+	directoryScans    mountGate
 	RegistryTransport http.RoundTripper
 	archiveSlots      chan struct{}
 	SharedGraph       *SharedPlanGraph
