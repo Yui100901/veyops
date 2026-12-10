@@ -25,15 +25,18 @@ func Modules(config string) (map[string]bool, error) {
 func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	if m["inspection-history"] {
 		a.inspectionViews(r)
+		a.baselineWrites(r)
 	}
 	if m["monitor-snapshots"] {
 		a.snapshotViews(r)
+		a.hostMetrics(r)
 	}
 	if m["service-log-views"] {
 		a.logViews(r)
 	}
 	if m["maintenance-windows"] {
 		a.maintenanceWindows(r)
+		a.incidentCases(r)
 	}
 	if m["notification-inbox"] {
 		a.notificationInbox(r)

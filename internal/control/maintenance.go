@@ -69,7 +69,7 @@ func (q *request) windowCoverage(o object) (windowCoverage, error) {
 	}
 	return c, nil
 }
-func windowMillis(v any) (int64, bool) {
+func epochMillis(v any) (int64, bool) {
 	n, ok := v.(float64)
 	return int64(n), ok && n >= 0 && n <= 8640000000000000 && math.Trunc(n) == n
 }
@@ -138,8 +138,8 @@ func (a *API) maintenanceWindows(r chi.Router) {
 		if e != nil {
 			return nil, e
 		}
-		start, ok := windowMillis(o["startsAt"])
-		end, okEnd := windowMillis(o["endsAt"])
+		start, ok := epochMillis(o["startsAt"])
+		end, okEnd := epochMillis(o["endsAt"])
 		reason := strings.TrimSpace(field(o, "reason"))
 		if !validText(reason, 1, 300) || !ok || !okEnd || end <= start {
 			return nil, reject(400, "维护原因或时间范围无效")

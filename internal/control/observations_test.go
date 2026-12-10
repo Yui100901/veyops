@@ -23,7 +23,28 @@ func checkObservations(t *testing.T, q *request, host, project, service string, 
 		t.Fatal(d)
 	}
 	call("GET", "monitoring/servers/"+uuid.NewString()+"/snapshots/"+snap, nil, 404)
-	put("insert into configuration_inspections(id,created_at,summary_json,report_json) values(?,0,?,?)", report, encode(object{"id": report}), encode(object{"id": report}))
+	call("GET", "monitoring/settings", nil, 200)
+	call("GET", "monitoring/servers?summary=true", nil, 200)
+	sample := object{"cpuPercent": nil, "network": []object{}, "disks": []object{}, "memory": object{"usedBytes": 1, "totalBytes": 4}}
+	put("insert into monitor_samples(id,server_id,at,metrics_json) values(?,?,?,?)", uuid.NewString(), host, at, encode(sample))
+	trend := data(call("GET", "monitoring/servers/"+host+"?hours=1&metric=memory", nil, 200))
+	if points := items(trend["series"]); len(points) != 1 || obj(points[0])["breakBefore"] != true || obj(points[0])["value"] != float64(25) {
+		t.Fatal(trend)
+	}
+	group := uuid.NewString()
+	put("insert into server_groups(id,name,created_at) values(?,'baseline group',0)", group)
+	put("insert into server_group_members(group_id,server_id,created_at) values(?,?,0)", group, host)
+	facts := object{"id": report, "groupId": group, "groupVersionAtSampling": 0, "hosts": []object{{"serverId": host, "name": "ref", "fields": []object{{"key": "kernel", "actual": "6.8"}}}}}
+	put("insert into configuration_inspections(id,group_id,created_at,summary_json,report_json) values(?,?,0,?,?)", report, group, encode(object{"id": report}), encode(facts))
+	path := "configuration-inspections/baselines/" + group
+	confirm := object{"reportId": report, "referenceServerId": host, "expectedVersion": 0, "confirmed": true, "fields": []string{"kernel"}}
+	if v := data(call("POST", path, confirm, 201)); obj(v["values"])["kernel"] != "6.8" {
+		t.Fatal(v)
+	}
+	call("POST", path, confirm, 409)
+	cadence := object{"expectedVersion": 1, "expectedIntervalMinutes": nil, "intervalMinutes": 15}
+	call("PATCH", path+"/schedule", cadence, 200)
+	call("PATCH", path+"/schedule", cadence, 409)
 	if data(call("GET", "configuration-inspections?page=1", nil, 200))["total"] != float64(1) {
 		t.Fatal("inspection missing")
 	}
@@ -32,6 +53,7 @@ func checkObservations(t *testing.T, q *request, host, project, service string, 
 	source := uuid.NewString()
 	put("insert into service_monitors(id,name,revision,project_id,service_id) values(?,'test',1,?,?) on conflict(id) do nothing", service, project, service)
 	put("insert into service_log_sources(id,monitor_id,project_id,service_id,server_id,type,selector_json,enabled,monitor_enabled,alerts_enabled,read_from,next_at,lease_until) values(?,?,?,?,?,'SYSTEMD','{}',1,1,1,0,0,0)", source, service, project, service, host)
+	checkIncidentClaims(t, q, source, call, data)
 	for i := range 3 {
 		put("insert into service_log_entries(id,source_id,instance_id,instance_name,at,stream,message) values(?,?,'nginx.service','Nginx',?,'journal','100%_ok')", fmt.Sprintf("%064x", i), source, at)
 	}

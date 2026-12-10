@@ -244,10 +244,11 @@ func receiveExternal(q *request) (any, error) {
 	}
 	var planned any
 	if o["plannedAt"] != nil {
-		if !inRange(o["plannedAt"], 0, 8640000000000000, true) {
+		slot, ok := epochMillis(o["plannedAt"])
+		if !ok {
 			return nil, reject(400, "计划时间无效")
 		}
-		planned = int64(o["plannedAt"].(float64))
+		planned = slot
 	}
 	return q.jobTransaction(func() (any, error) {
 		j, e := q.externalJob(id, true)
@@ -300,10 +301,10 @@ func assignExternal(q *request) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	if !inRange(o["plannedAt"], 0, 8640000000000000, true) {
+	due, okTime := epochMillis(o["plannedAt"])
+	if !okTime {
 		return nil, reject(400, "计划时间无效")
 	}
-	due := int64(o["plannedAt"].(float64))
 	id, rid := chi.URLParam(q.Request, "id"), chi.URLParam(q.Request, "receipt")
 	j, e := q.externalJob(id, true)
 	if e != nil {

@@ -58,6 +58,11 @@ func (q *request) logWindow(stream bool) (object, error) {
 	if e != nil {
 		return nil, e
 	}
+	return q.logEntries(service, project, stream)
+}
+
+func (q *request) logEntries(service, project string, stream bool) (object, error) {
+	var e error
 	query := `select log.id,source.project_id as "projectId",source.service_id as "serviceId",source.id as "sourceId",source.monitor_id as "monitorId",h.id as "serverId",h.name as "serverName",source.type,log.instance_id as instance,log.instance_name as "instanceName",log.at,log.stream,log.message from service_log_entries log join service_log_sources source on source.id=log.source_id join servers h on h.id=source.server_id where source.monitor_id=?`
 	args := []any{service}
 	if project != "" {
@@ -108,7 +113,7 @@ func (q *request) logWindow(stream bool) (object, error) {
 	}
 	if raw := params.Get("before"); raw != "" {
 		pos := serviceLogCursor.FindStringSubmatch(raw)
-		if stream || len(pos) == 0 {
+		if len(pos) == 0 {
 			return nil, reject(400, "日志翻页游标无效")
 		}
 		at, e := logNumber(pos[1], 0, 9007199254740991)
@@ -152,15 +157,25 @@ func (a *API) serviceLogStream(w http.ResponseWriter, h *http.Request) {
 		q.token = c.Value
 	}
 	rc := http.NewResponseController(w)
-	tick := time.NewTicker(2 * time.Second)
+	const interval = 2 * time.Second
+	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	previous := ""
 	first := true
+	var window *liveLogWindow
 	for {
 		e := q.authorize(signed, false)
-		var window object
+		var data, service, project string
 		if e == nil {
-			window, e = q.logWindow(true)
+			service, project, e = q.logScope()
+		}
+		if e == nil {
+			if window == nil {
+				var unsubscribe func()
+				window, unsubscribe = a.logWindows.subscribe(h.URL.Path + "?" + h.URL.Query().Encode())
+				defer unsubscribe()
+			}
+			data, e = window.read(time.Now(), interval, func() (object, error) { return q.logEntries(service, project, true) })
 		}
 		if e != nil {
 			if first {
@@ -180,7 +195,6 @@ func (a *API) serviceLogStream(w http.ResponseWriter, h *http.Request) {
 			w.Header().Set("X-Accel-Buffering", "no")
 			first = false
 		}
-		data := encode(window)
 		frame := "data: " + data + "\n\n"
 		if data == previous {
 			frame = "event: heartbeat\ndata: {}\n\n"
