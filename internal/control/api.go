@@ -32,6 +32,7 @@ type API struct {
 	Secure            bool
 	creatingBackup    atomic.Bool
 	gate              loginGate
+	logWindows        logSubscriptions
 	hashSlots         chan struct{}
 	refSlots          chan struct{}
 	probeSlots        chan struct{}

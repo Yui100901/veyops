@@ -136,24 +136,7 @@ func (q *request) runPlan(id, action string) (any, error) {
 		if e != nil {
 			return nil, e
 		}
-		steps := planSteps(d)
-		for _, v := range steps {
-			s := obj(v)
-			s["command"] = env + field(s, "command")
-		}
-		policy := firstValue(o["failurePolicy"], settings["defaultOperationFailurePolicy"])
-		if strategy == "PARALLEL" {
-			policy = "CONTINUE"
-		}
-		payload := object{"strategy": strategy, "steps": steps, "failurePolicy": policy, "maxParallel": firstValue(o["maxParallel"], settings["defaultMaxParallelTargets"]), "timeout": firstValue(o["timeout"], settings["defaultOperationTimeoutSeconds"])}
-		if c := obj(d["chain"]); c != nil {
-			for _, v := range items(c["nodes"]) {
-				if n := obj(v); n["type"] == "COMMAND" {
-					n["command"] = env + field(n, "command")
-				}
-			}
-			payload["operationChain"] = c
-		}
+		payload := planPayload(d, o, settings, env, strategy)
 		name := fmt.Sprintf("%s · v%v", firstValue(d["name"], locked["name"]), locked["version"])
 		task, e := q.enqueueOperation(operationSubmission{kind: "OPERATION_PLAN", name: name, version: locked["id"], payload: payload, targets: hosts, project: project, environment: environment})
 		if e != nil {
@@ -169,4 +152,26 @@ func (q *request) runPlan(id, action string) (any, error) {
 		}
 		return q.operationResult(task)
 	})
+}
+
+func planPayload(d, o, settings object, env string, strategy any) object {
+	steps := planSteps(d)
+	for _, v := range steps {
+		s := obj(v)
+		s["command"] = env + field(s, "command")
+	}
+	policy := firstValue(o["failurePolicy"], settings["defaultOperationFailurePolicy"])
+	if strategy == "PARALLEL" {
+		policy = "CONTINUE"
+	}
+	payload := object{"strategy": strategy, "steps": steps, "failurePolicy": policy, "maxParallel": firstValue(o["maxParallel"], settings["defaultMaxParallelTargets"]), "timeout": firstValue(o["timeout"], settings["defaultOperationTimeoutSeconds"])}
+	if c := obj(d["chain"]); c != nil {
+		for _, v := range items(c["nodes"]) {
+			if n := obj(v); n["type"] == "COMMAND" {
+				n["command"] = env + field(n, "command")
+			}
+		}
+		payload["operationChain"] = c
+	}
+	return payload
 }

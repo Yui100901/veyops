@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -128,6 +129,53 @@ func TestOpenSSH(t *testing.T) {
 	if e != nil || len(entries) != 1 {
 		t.Fatal("partial upload retained", entries, e)
 	}
+	// Drop a busy connection while another authenticated client remains live.
+	for range 3 {
+		interrupted, stop := context.WithCancel(ctx)
+		separate, _, err := Dial(interrupted, endpoint, credential)
+		if err != nil {
+			stop()
+			t.Fatal(err)
+		}
+		active, err := separate.NewSession()
+		if err != nil {
+			stop()
+			separate.Close()
+			t.Fatal(err)
+		}
+		_, err = active.StdinPipe()
+		if err == nil {
+			err = active.Start("exec cat")
+		}
+		if err != nil {
+			stop()
+			separate.Close()
+			t.Fatal(err)
+		}
+		ended := make(chan error, 1)
+		go func() { ended <- active.Wait() }()
+		stop()
+		stop()
+		select {
+		case err = <-ended:
+			if err == nil {
+				t.Fatal("connection loss reported as success")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("SSH wait remained blocked")
+		}
+		active.Close()
+		separate.Close()
+		sibling, err := client.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = sibling.Run("true")
+		sibling.Close()
+		if err != nil {
+			t.Fatal("sibling SSH session lost", err)
+		}
+	}
 }
 func TestWorkspaceCommand(t *testing.T) {
 	dir := t.TempDir()
@@ -137,6 +185,9 @@ func TestWorkspaceCommand(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	cmd := Command(ctx, "pwd")
+	if runtime.GOOS == "windows" {
+		cmd = Command(ctx, "cmd.exe", "/d", "/c", "cd")
+	}
 	release, e := InWorkspace(cmd, dir, "src")
 	if e != nil {
 		t.Fatal(e)
@@ -151,6 +202,9 @@ func TestWorkspaceCommand(t *testing.T) {
 	short, stop := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer stop()
 	command := Command(short, "sh", "-c", "sleep 30 & wait")
+	if runtime.GOOS == "windows" {
+		command = Command(short, "ping.exe", "-n", "30", "127.0.0.1")
+	}
 	start := time.Now()
 	if e := command.Run(); e == nil || time.Since(start) > 3*time.Second {
 		t.Fatal("child group not stopped", e)

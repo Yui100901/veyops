@@ -56,12 +56,15 @@ func (a *API) ImportInitialProvider(ctx context.Context, dir string) error {
 	if err != nil {
 		return err
 	}
-	defer file.Close()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 65536 {
+		file.Close()
 		return invalidBootstrap
 	}
 	b, err := io.ReadAll(io.LimitReader(file, 65537))
+	if closeErr := file.Close(); closeErr != nil {
+		return closeErr
+	}
 	if err != nil || len(b) > 65536 {
 		return invalidBootstrap
 	}
