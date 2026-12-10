@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { DatabaseService } from '../core/database/database.service';
 import type { AiProvidersService } from '../modules/ai/ai-providers.service';
-import type { CreateAiProviderDto } from '../modules/ai/ai.dto';
+import { sql } from 'kysely';
 
 // This process owns an isolated DATA_DIR before any application module is imported.
 // These tests never open the workspace's real encrypted bootstrap envelope.
@@ -104,35 +104,26 @@ async function fixture(withAdmin = true) {
       updated_at: Date.now(),
     })
     .execute();
-  let created = 0;
-  let failCreate = false;
-  const providers: {
-    id: string;
-    name: string;
-    baseUrl: string;
-    model: string;
-    enabled: boolean;
-  }[] = [];
-  const received: CreateAiProviderDto[] = [];
-  const fake = {
-    list: async () => providers,
-    create: async (config: CreateAiProviderDto, userId: string) => {
-      assert.equal(typeof userId, 'string');
-      if (failCreate) throw new Error(`simulated upstream failure ${fakeKey}`);
-      created++;
-      received.push(config);
-      const row = {
-        id: randomUUID(),
-        name: config.name,
-        baseUrl: config.baseUrl.replace(/\/+$/, ''),
-        model: config.model,
-        enabled: config.enabled ?? !providers.length,
-      };
-      providers.push(row);
-      return row;
-    },
-  } as unknown as AiProvidersService;
-  const initial = new Initial(database, fake);
+  const [
+    { AiProvidersService },
+    { CredentialsService },
+    { AiRepository },
+    { OpenAiCompatibleService },
+  ] = await Promise.all([
+    import('../modules/ai/ai-providers.service.js'),
+    import('../modules/credentials/credentials.service.js'),
+    import('../modules/ai/ai.repository.js'),
+    import('../infrastructure/ai-provider/openai-compatible.service.js'),
+  ]);
+  const audit = new Audit(database);
+  const credentials = new CredentialsService(database, audit);
+  const providers = new AiProvidersService(
+    new AiRepository(database),
+    credentials,
+    new OpenAiCompatibleService(),
+    audit,
+  );
+  const initial = new Initial(database, providers);
   const diagnostics: string[] = [];
   const logger = (
     initial as unknown as {
@@ -156,14 +147,11 @@ async function fixture(withAdmin = true) {
     adminId,
     viewerId,
     config,
-    received,
+    credentials,
     providers,
     diagnostics,
-    get created() {
-      return created;
-    },
-    fail() {
-      failCreate = true;
+    async providerCount() {
+      return (await providers.list()).length;
     },
     async write(value: unknown = envelope(config, process.env.ENCRYPTION_KEY!)) {
       await writeFile(file, JSON.stringify(value), { mode: 0o600 });
@@ -182,13 +170,21 @@ test('encrypted bootstrap decrypts a fake AES-GCM envelope once and removes the 
   try {
     await f.write();
     assert.equal((await readFile(f.file, 'utf8')).includes(fakeKey), false);
-    await Promise.all([f.initial.apply(f.adminId), f.initial.apply(f.adminId)]);
-    assert.equal(f.created, 1);
-    assert.equal(f.received[0]!.apiKey, fakeKey);
-    assert.equal(f.received[0]!.baseUrl, 'https://example.com/v1');
+    const { Initial } = await classes();
+    const second = new Initial(f.database, f.providers);
+    await Promise.all([
+      f.initial.apply(f.adminId),
+      f.initial.apply(f.adminId),
+      second.apply(f.adminId),
+    ]);
+    assert.equal(await f.providerCount(), 1);
+    assert.equal((await f.credentials.list()).length, 1);
+    const [provider] = await f.providers.list();
+    assert.equal(provider!.baseUrl, 'https://example.com/v1');
+    assert.equal((await f.credentials.decrypt(provider!.credentialId!)).apiKey, fakeKey);
     await assert.rejects(access(f.file));
     await f.initial.apply(f.adminId);
-    assert.equal(f.created, 1);
+    assert.equal(await f.providerCount(), 1);
     assert.equal(
       f.diagnostics.some((m) => m.includes(fakeKey)),
       false,
@@ -202,11 +198,11 @@ test('bootstrap idempotence matches normalized URLs and preserves a deliberately
   try {
     await f.write(envelope({ ...f.config, enabled: false }, process.env.ENCRYPTION_KEY!));
     await f.initial.apply(f.adminId);
-    assert.equal(f.providers[0]!.enabled, false);
+    assert.equal((await f.providers.list())[0]!.enabled, false);
     await f.write();
     await f.initial.apply(f.adminId);
-    assert.equal(f.created, 1);
-    assert.equal(f.providers[0]!.enabled, false);
+    assert.equal(await f.providerCount(), 1);
+    assert.equal((await f.providers.list())[0]!.enabled, false);
     await assert.rejects(access(f.file));
   } finally {
     await f.close();
@@ -217,10 +213,10 @@ test('startup waits for an active administrator and never imports as VIEWER or d
   try {
     await f.write();
     await f.initial.onApplicationBootstrap();
-    assert.equal(f.created, 0);
+    assert.equal(await f.providerCount(), 0);
     await access(f.file);
     await f.initial.apply(f.viewerId);
-    assert.equal(f.created, 0);
+    assert.equal(await f.providerCount(), 0);
     await access(f.file);
     await f.database.db
       .insertInto('users')
@@ -235,14 +231,14 @@ test('startup waits for an active administrator and never imports as VIEWER or d
       })
       .execute();
     await f.initial.onApplicationBootstrap();
-    assert.equal(f.created, 0);
+    assert.equal(await f.providerCount(), 0);
     await f.database.db
       .updateTable('users')
       .set({ status: 'ACTIVE' })
       .where('id', '=', f.adminId)
       .execute();
     await f.initial.onApplicationBootstrap();
-    assert.equal(f.created, 1);
+    assert.equal(await f.providerCount(), 1);
   } finally {
     await f.close();
   }
@@ -255,19 +251,19 @@ test('tampered authentication tags, wrong master keys, malformed envelopes and m
     await f.write(tampered);
     await f.initial.apply(f.adminId);
     await access(f.file);
-    assert.equal(f.created, 0);
+    assert.equal(await f.providerCount(), 0);
     await f.write(envelope(f.config, randomBytes(32).toString('hex')));
     await f.initial.apply(f.adminId);
-    assert.equal(f.created, 0);
+    assert.equal(await f.providerCount(), 0);
     await f.write({ version: 2, nonce: '', authTag: '', ciphertext: '' });
     await f.initial.apply(f.adminId);
-    assert.equal(f.created, 0);
+    assert.equal(await f.providerCount(), 0);
     const withoutKey: Record<string, unknown> = { ...f.config };
     delete withoutKey.apiKey;
     await f.write(envelope(withoutKey, process.env.ENCRYPTION_KEY!));
     await f.initial.apply(f.adminId);
     await access(f.file);
-    assert.equal(f.created, 0);
+    assert.equal(await f.providerCount(), 0);
     assert.equal(
       f.diagnostics.some((m) => m.includes(fakeKey)),
       false,
@@ -282,7 +278,13 @@ test('failed optional provider creation does not block initial administrator log
     // Remove the synthetic VIEWER so startup can initialize a fresh database.
     await f.database.db.deleteFrom('users').where('id', '=', f.viewerId).execute();
     await f.write();
-    f.fail();
+    // Fail after credential insertion so this also exercises the provider transaction rollback.
+    await sql
+      .raw(
+        `create trigger fail_provider before insert on ai_providers
+      begin select raise(abort, '${fakeKey}'); end`,
+      )
+      .execute(f.database.db);
     process.env.ADMIN_PASSWORD = 'bootstrap-login-test-1234';
     const auth = f.auth();
     await auth.onApplicationBootstrap();
@@ -291,7 +293,8 @@ test('failed optional provider creation does not block initial administrator log
     assert.equal(session.user.mustChangePassword, false);
     assert.equal(session.user.passwordChangeRecommended, true);
     assert.equal(session.token.length, 64);
-    assert.equal(f.created, 0);
+    assert.equal(await f.providerCount(), 0);
+    assert.deepEqual(await f.credentials.list(), []);
     await access(f.file);
     assert.equal(
       f.diagnostics.some((m) => m.includes(fakeKey)),
