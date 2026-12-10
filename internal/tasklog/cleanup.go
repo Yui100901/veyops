@@ -81,7 +81,7 @@ func ownedFile(root *os.Root, p string) error {
 	if e != nil {
 		return e
 	}
-	if !singleLink(info) {
+	if !singleLink(root, p, info) {
 		return errors.New("unsafe log link count")
 	}
 	return nil

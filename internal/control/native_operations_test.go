@@ -78,6 +78,7 @@ func nativeOperations(t *testing.T, q *request, call func(string, string, object
 	review := object{"confirmed": true, "serverIds": []string{host}, "version": 1, "expectedTargetHash": preview["targetHash"]}
 	pre := data(call("POST", url+"/preview", review, 201))
 	review["expectedPlanRevision"] = pre["planRevision"]
+	checkScheduling(t, q, strings.TrimPrefix(url, "operation-plans/"), pid, host, preview, call, data)
 	run := data(call("POST", url+"/run", review, 201))
 	taskID := field(run, "id")
 	plan["steps"] = []object{{"name": "changed", "command": "hostname"}}

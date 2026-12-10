@@ -1,3 +1,4 @@
+import { goOwnsWorkerModule } from '../../core/config';
 import {
   BadRequestException,
   ConflictException,
@@ -8,7 +9,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
-import type { Kysely, Selectable, Transaction } from 'kysely';
+import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
 import type { Database } from '../../core/database/schema';
 import { AuditService } from '../audit/audit.service';
@@ -117,6 +118,29 @@ function reviewSteps(payload: TaskPayload) {
 @Injectable()
 export class OperationSchedulesService {
   private readonly logger = new Logger(OperationSchedulesService.name);
+  private graphTimer?: NodeJS.Timeout;
+  private graphTick?: Promise<void>;
+
+  // Published graph submission still belongs to the graph engine. In a Go-worker
+  // installation its timer only scans schedules pinned to canvas versions.
+  onApplicationBootstrap() {
+    if (process.env.WORKER_ENABLED === 'false' || !goOwnsWorkerModule('operation-schedules'))
+      return;
+    this.graphTimer = setInterval(() => {
+      if (this.graphTick) return;
+      this.graphTick = this.tick(Date.now(), true)
+        .catch(() => this.logger.warn('画布计划扫描失败，将于下轮重试'))
+        .finally(() => {
+          this.graphTick = undefined;
+        });
+    }, 1000);
+    this.graphTimer.unref();
+  }
+
+  async onApplicationShutdown() {
+    clearInterval(this.graphTimer);
+    await this.graphTick;
+  }
 
   constructor(
     private readonly database: DatabaseService,
@@ -590,20 +614,37 @@ export class OperationSchedulesService {
     return remove ? { success: true } : this.present(row);
   }
 
-  async tick(now = Date.now()) {
+  async tick(now = Date.now(), canvasOnly = false) {
     const db = this.database.db;
-    await db
-      .updateTable('operation_schedule_runs')
-      .set({ status: 'SKIPPED', reason: '等待人工确认超时' })
-      .where('status', '=', 'AWAITING_CONFIRMATION')
-      .where('confirmation_expires_at', '<=', now)
-      .execute();
+    if (!canvasOnly)
+      await db
+        .updateTable('operation_schedule_runs')
+        .set({ status: 'SKIPPED', reason: '等待人工确认超时' })
+        .where('status', '=', 'AWAITING_CONFIRMATION')
+        .where('confirmation_expires_at', '<=', now)
+        .execute();
     const due = await db
       .selectFrom('operation_schedules')
       .selectAll()
       .where('status', '=', 'ENABLED')
       .where('kind', '=', 'OPERATION_PLAN')
       .where('next_run_at', '<=', now)
+      .$if(canvasOnly, (q) =>
+        q.where((eb) =>
+          eb.exists(
+            eb
+              .selectFrom('operation_plan_versions as v')
+              .select('v.id')
+              .whereRef('v.plan_id', '=', 'operation_schedules.source_id')
+              .whereRef('v.version', '=', 'operation_schedules.source_version')
+              .where(
+                this.database.client === 'postgres'
+                  ? sql<boolean>`jsonb_typeof(v.definition_json::jsonb -> 'canvas')='object'`
+                  : sql<boolean>`json_type(v.definition_json,'$.canvas')='object'`,
+              ),
+          ),
+        ),
+      )
       .orderBy('next_run_at')
       .orderBy('id')
       .limit(scheduledBatchSize)

@@ -109,6 +109,16 @@ func TestIndependentNegotiatedEndpoints(t *testing.T) {
 		t.Fatal("accepted unsupported Engine version")
 	}
 }
+func TestImageSizeUnits(t *testing.T) {
+	for _, tc := range []struct {
+		bytes int64
+		want  string
+	}{{0, "0B"}, {999, "999B"}, {1000, "1KB"}, {1_230_000, "1.23MB"}, {4_420_000_000, "4.42GB"}, {1_000_000_000_000, "1TB"}} {
+		if got := size(tc.bytes); got != tc.want {
+			t.Errorf("size(%d) = %s, want %s", tc.bytes, got, tc.want)
+		}
+	}
+}
 func TestSharedReverseFixture(t *testing.T) {
 	b, e := os.ReadFile("testdata/inspect.json")
 	if e != nil {

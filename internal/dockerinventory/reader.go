@@ -55,7 +55,7 @@ func names(values []string, ignore string) []string {
 func size(n int64) string {
 	v := float64(n)
 	unit := ""
-	for _, u := range []string{"K", "M", "B", "T"} {
+	for _, u := range []string{"K", "M", "G", "T", "P", "E"} {
 		if v < 1000 {
 			break
 		}
