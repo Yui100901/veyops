@@ -68,6 +68,13 @@ export class DatabaseService implements OnModuleInit, OnApplicationShutdown {
     } else throw new Error('DATABASE_CLIENT must be sqlite or postgres');
   }
   async onModuleInit() {
+    if (process.env.DATABASE_MIGRATION_OWNER === 'go') {
+      const { rows } = await sql<{ version_id: number }>`select version_id from goose_db_version
+        where is_applied order by id desc limit 1`.execute(this.db);
+      if (rows[0]?.version_id !== 1)
+        throw new Error('Run veyops migrate before starting the TS host');
+      return;
+    }
     if (this.client === 'sqlite') return migrateSqlite(this.db, migrationProvider);
     const { rows } = await sql<{ name: string | null }>`select current_schema() as name`.execute(
       this.db,
