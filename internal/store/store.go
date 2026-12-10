@@ -19,6 +19,15 @@ type Store struct {
 	Dialect string
 }
 
+// SQLiteFileURL preserves drive letters and escapes reserved URI characters.
+func SQLiteFileURL(path string) url.URL {
+	path = filepath.ToSlash(path)
+	if len(path) >= 2 && path[1] == ':' {
+		path = "/" + path
+	}
+	return url.URL{Scheme: "file", Path: path}
+}
+
 func Open(ctx context.Context, dialect, location string, readOnly bool) (*Store, error) {
 	var db *sql.DB
 	switch dialect {
@@ -27,7 +36,7 @@ func Open(ctx context.Context, dialect, location string, readOnly bool) (*Store,
 		if err != nil {
 			return nil, err
 		}
-		dsn := url.URL{Scheme: "file", Path: p}
+		dsn := SQLiteFileURL(p)
 		q := url.Values{"_pragma": {"foreign_keys(1)", "busy_timeout(5000)"}}
 		if readOnly {
 			q.Set("mode", "ro")

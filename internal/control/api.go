@@ -30,6 +30,7 @@ type API struct {
 	Secure         bool
 	creatingBackup atomic.Bool
 	gate           loginGate
+	logWindows     logSubscriptions
 	hashSlots      chan struct{}
 	refSlots       chan struct{}
 	probeSlots     chan struct{}
@@ -108,7 +109,7 @@ func (a *API) register(r chi.Router, method, path string, status int, permission
 			graph.serve(w, q)
 			return
 		}
-		if file, ok := data.(*download); ok {
+		if file, ok := data.(interface{ send(http.ResponseWriter) }); ok {
 			file.send(w)
 			return
 		}

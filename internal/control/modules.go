@@ -15,7 +15,7 @@ func Modules(config string) (map[string]bool, error) {
 		if v == "" {
 			continue
 		}
-		if !slices.Contains([]string{"operation-plans", "command-input", "config-file-results", "task-logs", "auth", "credentials", "settings", "servers", "favorites", "git-catalog", "backups", "environment-sets", "deployment-config"}, v) {
+		if !slices.Contains([]string{"inspection-history", "monitor-snapshots", "service-log-views", "maintenance-windows", "notification-inbox", "notification-mail", "operation-schedules", "external-jobs", "operation-plans", "command-input", "config-file-results", "task-logs", "auth", "credentials", "settings", "servers", "favorites", "git-catalog", "backups", "environment-sets", "deployment-config"}, v) {
 			return nil, fmt.Errorf("unknown GO_CONTROL_MODULES entry %q", v)
 		}
 		m[v] = true
@@ -23,6 +23,31 @@ func Modules(config string) (map[string]bool, error) {
 	return m, nil
 }
 func (a *API) Register(r chi.Router, m map[string]bool, version string) {
+	if m["inspection-history"] {
+		a.inspectionViews(r)
+		a.baselineWrites(r)
+	}
+	if m["monitor-snapshots"] {
+		a.snapshotViews(r)
+		a.hostMetrics(r)
+	}
+	if m["service-log-views"] {
+		a.logViews(r)
+	}
+	if m["maintenance-windows"] {
+		a.maintenanceWindows(r)
+		a.incidentCases(r)
+		a.incidentChanges(r)
+	}
+	if m["notification-inbox"] {
+		a.notificationInbox(r)
+	}
+	if m["external-jobs"] {
+		a.externalJobs(r)
+	}
+	if m["operation-schedules"] {
+		a.scheduleHistory(r)
+	}
 	if m["operation-plans"] {
 		a.operationPlans(r)
 	}

@@ -1,0 +1,67 @@
+package control
+
+import (
+	"github.com/go-chi/chi/v5"
+	"strings"
+)
+
+// Each branch enforces the same resource visibility for counting and marking read.
+var inboxes = []struct{ table, visibility string }{
+	{"user_notifications", `join notification_events e on e.id=n.event_id join projects p on p.id=e.project_id where n.user_id=? and p.deleted_at is null`},
+	{"service_monitor_notices", `join service_monitor_events e on e.id=n.event_id join service_log_sources l on l.id=e.location_id join service_monitors m on m.id=l.monitor_id join servers h on h.id=l.server_id left join projects p on p.id=m.project_id left join services s on s.id=m.service_id where n.user_id=? and ((p.deleted_at is null and s.archived_at is null) or exists(select 1 from service_monitor_events member join service_log_sources ml on ml.id=member.location_id join service_monitors mm on mm.id=ml.monitor_id join servers mh on mh.id=ml.server_id left join projects mp on mp.id=mm.project_id left join services ms on ms.id=mm.service_id where member.kind='UNREACHABLE' and member.host_event_id=e.host_event_id and mp.deleted_at is null and ms.archived_at is null))`},
+	{"address_probe_alert_receipts", `join address_probe_alert_events e on e.id=n.event_id join service_addresses a on a.id=e.address_id join services s on s.id=a.service_id join projects p on p.id=s.project_id where n.user_id=? and p.deleted_at is null and s.archived_at is null`},
+	{"mount_capacity_notices", `join mount_capacity_events e on e.id=n.event_id join servers s on s.id=e.server_id where n.user_id=?`},
+	{"operations_notices", `left join projects p on p.id=n.project_id where n.user_id=? and p.deleted_at is null`},
+}
+
+func (a *API) notificationInbox(r chi.Router) {
+	a.route(r, "GET", "notifications/unread-count", 200, signed, func(q *request) (any, error) {
+		var counts []string
+		var args []any
+		for _, src := range inboxes {
+			counts = append(counts, "select count(*) as total from "+src.table+" n "+src.visibility+" and n.read_at is null")
+			args = append(args, q.user.ID)
+		}
+		var total int
+		if e := q.row("select sum(total) from ("+strings.Join(counts, " union all ")+") inbox", args...).Scan(&total); e != nil {
+			return nil, e
+		}
+		return object{"unreadCount": total}, nil
+	})
+	for _, path := range []string{"notifications/read-all", "notifications/{id}/read"} {
+		a.route(r, "PATCH", path, 200, signed, func(q *request) (any, error) {
+			id := chi.URLParam(q.Request, "id")
+			if id != "" {
+				if _, e := resourceParam(q, "id"); e != nil {
+					return nil, e
+				}
+			}
+			at := now()
+			for _, src := range inboxes {
+				selectIDs := "select n.id from " + src.table + " n " + src.visibility
+				args := []any{q.user.ID}
+				if id != "" {
+					selectIDs += " and n.id=?"
+					args = append(args, id)
+					var exists bool
+					if e := q.row("select exists("+selectIDs+")", args...).Scan(&exists); e != nil {
+						return nil, e
+					}
+					if !exists {
+						continue
+					}
+				}
+				if _, e := q.exec("update "+src.table+" set read_at=? where read_at is null and id in ("+selectIDs+")", append([]any{at}, args...)...); e != nil {
+					return nil, e
+				}
+				if id != "" {
+					return success(), nil
+				}
+			}
+			if id != "" {
+				return nil, reject(404, "通知不存在")
+			}
+			return success(), nil
+		})
+	}
+}
