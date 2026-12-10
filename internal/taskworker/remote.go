@@ -7,9 +7,7 @@ import (
 	"io"
 	"net"
 	"regexp"
-	"sort"
 	"strconv"
-	"strings"
 	"sync"
 
 	"github.com/Yui100901/veyops/internal/secrets"
@@ -131,23 +129,7 @@ func (r *redactor) close() error {
 	}
 	return r.flushLine()
 }
-func patterns(values map[string]string) [][]byte {
-	set := map[string]bool{}
-	escape := strings.NewReplacer("\\", "\\\\", "'", "\\'", "\n", "\\n", "\r", "\\r", "\t", "\\t", "\b", "\\b", "\f", "\\f", "\v", "\\v", "\x1b", "\\E")
-	for _, s := range values {
-		if s != "" {
-			for _, x := range []string{s, strings.ReplaceAll(s, "'", "'\\''"), strings.ReplaceAll(s, "'", "'\"'\"'"), escape.Replace(s)} {
-				set[x] = true
-			}
-		}
-	}
-	var out [][]byte
-	for s := range set {
-		out = append(out, []byte(s))
-	}
-	sort.Slice(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
-	return out
-}
+
 func failed(phase, msg string) Result { return Result{Status: "FAILED", Phase: phase, Message: msg} }
 func uncertain(msg string) Result {
 	return Result{Status: "NEEDS_ATTENTION", Phase: "DISPATCHED", Message: msg}
@@ -200,7 +182,7 @@ func sshRun(ctx context.Context, q *Queue, v *secrets.Vault, t Target, command s
 		finishOutput = func() error { return nil }
 	} else {
 		output := &sink{emit: emit}
-		pats := patterns(cred)
+		pats := secrets.RedactionPatterns(cred)
 		out, errout := &redactor{out: output, patterns: pats, interactive: interactive != nil}, &redactor{out: output, patterns: pats, interactive: interactive != nil}
 		streams = []*redactor{out, errout}
 		s.Stdout = abortWriter{out, client}
