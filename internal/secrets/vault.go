@@ -142,3 +142,10 @@ func (v *Vault) VariableRevision(entries string) string {
 	mac.Write([]byte(entries))
 	return hex.EncodeToString(mac.Sum(nil))
 }
+
+// ScheduleSlot authenticates only this pinned occurrence to the shared graph executor.
+func (v *Vault) ScheduleSlot(slot string) string {
+	mac := hmac.New(sha256.New, v.key[:])
+	mac.Write([]byte("veyops/canvas-slot/v1/" + slot))
+	return hex.EncodeToString(mac.Sum(nil))
+}

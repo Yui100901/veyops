@@ -32,13 +32,17 @@ func (a *API) AdvanceOperationSchedules(ctx context.Context, at int64) error {
 	if _, e = q.exec("update operation_schedule_runs set status='SKIPPED',reason='等待人工确认超时' where status='AWAITING_CONFIRMATION' and confirmation_expires_at<=?", at); e != nil {
 		return e
 	}
-	rows, e := q.rows("select id,revision,next_run_at from operation_schedules where kind='OPERATION_PLAN' and status='ENABLED' and next_run_at<=? and "+q.ordinarySchedules()+" order by next_run_at,id limit 50", at)
+	rows, e := q.rows("select id,revision,next_run_at,case when "+q.ordinarySchedules()+" then 0 else 1 end as canvas from operation_schedules where kind='OPERATION_PLAN' and status='ENABLED' and next_run_at<=? order by next_run_at,id limit 50", at)
 	if e != nil {
 		return e
 	}
 	var failures []error
 	for _, r := range rows {
-		_, e = q.jobTransaction(func() (any, error) { return nil, q.triggerSchedule(r, at) })
+		if r["canvas"] == int64(1) && at-r["next_run_at"].(int64) <= 5000 {
+			e = a.dispatchCanvasSlot(ctx, r)
+		} else {
+			_, e = q.jobTransaction(func() (any, error) { return nil, q.triggerSchedule(r, at) })
+		}
 		if e != nil {
 			failures = append(failures, fmt.Errorf("schedule %v: %w", r["id"], e))
 		}
