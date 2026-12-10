@@ -113,7 +113,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 		}
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, h)
-		if w.Code != status {
+		if status != 0 && w.Code != status {
 			t.Fatalf("%s %s: got %d, want %d: %s", method, path, w.Code, status, w.Body.String())
 		}
 		return w
