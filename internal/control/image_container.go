@@ -3,13 +3,14 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"regexp"
+	"strings"
+
 	"github.com/Yui100901/veyops/internal/dockerinventory"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
-	"regexp"
-	"strings"
 )
 
 type createImageContainer struct {
@@ -21,6 +22,8 @@ type createImageContainer struct {
 
 var newContainerName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 
+var imageVolumeName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,511}$`)
+
 func (q *request) newImageContainer(ctx context.Context, c *client.Client, m imageAction, job, server string, evidence map[string]string) error {
 	s := m.Container
 	if !newContainerName.MatchString(s.Name) || !dockerinventory.ImageID.MatchString(m.ImageID) {
@@ -31,7 +34,7 @@ func (q *request) newImageContainer(ctx context.Context, c *client.Client, m ima
 		return imageConflict("源镜像已变化")
 	}
 	for _, v := range s.Mounts {
-		if v.Type != mount.TypeVolume || !newContainerName.MatchString(v.Source) || v.Target == "/" || !strings.HasPrefix(v.Target, "/") || v.VolumeOptions == nil || !v.VolumeOptions.NoCopy {
+		if v.Type != mount.TypeVolume || !imageVolumeName.MatchString(v.Source) || v.Target == "/" || !strings.HasPrefix(v.Target, "/") || v.VolumeOptions == nil || !v.VolumeOptions.NoCopy {
 			return imageConflict("卷快照无效")
 		}
 		vol, err := c.VolumeInspect(ctx, v.Source, client.VolumeInspectOptions{})

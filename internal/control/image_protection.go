@@ -107,6 +107,15 @@ func (q *request) deleteReviewedImage(parent context.Context, c *client.Client, 
 			return imageConflict("仍有容器引用镜像或容器镜像身份未知")
 		}
 	}
+	usage, err := c.DiskUsage(ctx, client.DiskUsageOptions{Images: true, Verbose: true})
+	if err != nil {
+		return err
+	}
+	for _, im := range usage.Images.Items {
+		if im.ID == m.ImageID && im.Containers > 0 {
+			return imageConflict("引擎报告仍有容器引用镜像")
+		}
+	}
 	found := false
 	for _, im := range images.Items {
 		if im.ParentID == m.ImageID {

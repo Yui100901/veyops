@@ -146,7 +146,13 @@ func (m imageAction) exportDirectory(ctx context.Context, c *client.Client, ssh 
 	name := m.archiveName()
 	return publishImageArchive(ctx, ssh, dest, name, r, f, verify, evidence)
 }
+
 func publishImageArchive(ctx context.Context, ssh *transport.SSHClient, dest, name string, r imagearchive.Evidence, f *os.File, verify func(context.Context) error, evidence map[string]string) error {
+	// Match the path normalization performed by the upload/preview API.
+	dest = strings.TrimRight(dest, "/")
+	if dest == "" {
+		dest = "/"
+	}
 	session, err := ssh.NewSession()
 	if err != nil {
 		return err
@@ -187,7 +193,13 @@ ln -T -- "$tmp" "$2" || exit 73`
 }
 
 func validExportDir(dest string) bool {
-	return !(len(dest) > 1024 || !(strings.HasPrefix(dest, "/") || strings.HasPrefix(dest, "~/") || dest == "~") || strings.ContainsAny(dest, "\\\x00\n\r") || slices.Contains(strings.Split(dest, "/"), "..") || slices.Contains(strings.Split(dest, "/"), "."))
+	if len(dest) > 1024 || !(strings.HasPrefix(dest, "/") || strings.HasPrefix(dest, "~/")) {
+		return false
+	}
+	parts := strings.Split(dest, "/")
+	return !strings.ContainsRune(dest, '\\') &&
+		strings.IndexFunc(dest, func(r rune) bool { return r < 32 || r == 127 }) < 0 &&
+		!slices.Contains(parts, ".") && !slices.Contains(parts, "..")
 }
 func (m imageAction) archiveName() string {
 	name := archiveFilename.ReplaceAllString(m.Reference, "-")
