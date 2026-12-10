@@ -214,7 +214,12 @@ export class OperationSchedulesService {
     };
   }
 
-  async preview(input: PreviewOperationScheduleDto, actor: Actor, id?: string) {
+  async preview(
+    input: PreviewOperationScheduleDto,
+    actor: Actor,
+    id?: string,
+    includeTargetHash = false,
+  ) {
     const existing = id ? await this.row(id, actor) : undefined;
     const result = await this.previewConfig(
       input,
@@ -241,6 +246,7 @@ export class OperationSchedulesService {
       };
     }
     return {
+      ...(includeTargetHash && { targetHash: result.approved.hash }),
       nextRunAt: result.upcoming[0] ?? null,
       upcoming: result.upcoming,
       targets: result.targets,

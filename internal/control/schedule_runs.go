@@ -161,6 +161,10 @@ func (q *request) enqueueScheduled(r object, due int64, op operationSubmission) 
 }
 
 func (q *request) prepareScheduled(r, config, approved object) (operationSubmission, error) {
+	return q.prepareSchedulePreview(r, config, approved, false)
+}
+
+func (q *request) prepareSchedulePreview(r, config, approved object, canvas bool) (operationSubmission, error) {
 	var op operationSubmission
 	var user string
 	e := q.row("update users set status=status where id=? and status='ACTIVE' and role in ('ADMIN','OPERATOR') returning id", r["owner_id"]).Scan(&user)
@@ -229,6 +233,12 @@ func (q *request) prepareScheduled(r, config, approved object) (operationSubmiss
 	slices.Sort(matched)
 	if len(targets) == 0 || !slices.Equal(matched, ids) || approved["hash"] != preview["targetHash"] {
 		return op, reject(409, "目标或 SSH 配置已变化，请重新预览确认")
+	}
+	if d["canvas"] != nil {
+		if !canvas {
+			return op, reject(409, "画布计划需要图执行器")
+		}
+		return op, nil
 	}
 	env, e := parameterExports(items(d["parameters"]), obj(config["parameters"]))
 	if e != nil {

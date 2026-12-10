@@ -4,7 +4,11 @@ const { once } = require('node:events');
 const { createServer } = require('node:net');
 const { setTimeout: delay } = require('node:timers/promises');
 
-async function workerGateway(binary, upstream) {
+async function workerGateway(
+  binary,
+  upstream,
+  modules = 'servers,operation-plans,task-logs,config-file-results,command-input',
+) {
   const socket = createServer().listen(0, '127.0.0.1');
   await once(socket, 'listening');
   const port = socket.address().port;
@@ -20,7 +24,7 @@ async function workerGateway(binary, upstream) {
         TS_UPSTREAM: upstream,
         TASK_EXECUTOR: 'go',
         WORKER_ENABLED: 'true',
-        GO_CONTROL_MODULES: 'servers,operation-plans,task-logs,config-file-results,command-input',
+        GO_CONTROL_MODULES: modules,
       },
       stdio: ['ignore', 'ignore', 'inherit'],
     });

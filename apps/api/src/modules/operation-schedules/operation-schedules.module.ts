@@ -49,14 +49,24 @@ export class OperationSchedulesController {
     @Body() input: PreviewOperationScheduleDto,
     @Req() request: AuthRequest,
   ) {
-    return this.schedules.preview(input, request.user);
+    return this.schedules.preview(
+      input,
+      request.user,
+      undefined,
+      request.headers['x-veyops-compile'] === 'targets',
+    );
   }
   @Post(':id/preview') @Roles('ADMIN', 'OPERATOR') previewExisting(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() input: PreviewOperationScheduleDto,
     @Req() request: AuthRequest,
   ) {
-    return this.schedules.preview(input, request.user, id);
+    return this.schedules.preview(
+      input,
+      request.user,
+      id,
+      request.headers['x-veyops-compile'] === 'targets',
+    );
   }
   @Post() @Roles('ADMIN', 'OPERATOR') create(
     @Body() input: SaveOperationScheduleDto,

@@ -1,7 +1,9 @@
 package control
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -51,7 +53,7 @@ func (a *API) scheduleEditRoutes(r chi.Router) {
 	}{
 		{"POST", "/preview", "preview", 201}, {"POST", "/{id}/preview", "preview", 201}, {"POST", "", "save", 201}, {"PATCH", "/{id}", "save", 200}, {"POST", "/{id}/enable", "enable", 201},
 	} {
-		a.route(r, route.method, "operation-schedules"+route.path, route.status, operator, func(q *request) (any, error) { return q.editSchedule(route.action) })
+		a.direct(r, route.method, "operation-schedules"+route.path, route.status, operator, func(q *request) (any, error) { return q.editSchedule(route.action) })
 	}
 }
 
@@ -79,7 +81,7 @@ func (q *request) editSchedule(action string) (any, error) {
 		if _, err = resourceParam(q, "id"); err != nil {
 			return nil, err
 		}
-		rows, e := q.rows("update operation_schedules set revision=revision where id=? and status<>'DELETED' and (owner_id=? or ?='ADMIN') returning *", id, owner, q.user.Role)
+		rows, e := q.rows("select * from operation_schedules where id=? and status<>'DELETED' and (owner_id=? or ?='ADMIN')", id, owner, q.user.Role)
 		if e != nil {
 			return nil, e
 		}
@@ -103,182 +105,211 @@ func (q *request) editSchedule(action string) (any, error) {
 	if _, e := uuid.Parse(source); e != nil || input["kind"] != "OPERATION_PLAN" || !validText(name, 1, 120) || !inRange(version, 1, 2147483647, true) {
 		return nil, reject(400, "计划名称或来源版本无效")
 	}
-	if err = q.graphLock(); err != nil {
-		return nil, err
-	}
 	v, err := q.planVersion(source, version)
 	if err != nil {
 		return nil, err
 	}
+	var compiled object
 	if at(v["definition"], "canvas") != nil {
-		if q.api.SharedGraph == nil || q.api.SharedGraph.Proxy == nil {
-			return nil, reject(503, "画布方案服务不可用")
-		}
-		return graphInvocation{q.raw}, nil
-	}
-	t, clock, err := scheduleTiming(obj(input["timing"]))
-	if err != nil {
-		return nil, err
-	}
-	at := now()
-	cursor := at
-	upcoming := []int64{}
-	for range 5 {
-		next, e := t.Next(at, cursor)
-		if e != nil {
-			return nil, reject(400, e.Error())
-		}
-		if next == 0 {
-			break
-		}
-		upcoming = append(upcoming, next)
-		cursor = next
-	}
-	var next any
-	if len(upcoming) > 0 {
-		next = upcoming[0]
-	}
-	target := obj(input["target"])
-	if !known(target, "serverIds", "groupIds", "savedTargetId") {
-		return nil, reject(400, "计划目标选择无效")
-	}
-	for _, k := range []string{"serverIds", "groupIds"} {
-		if target[k] == nil {
-			target[k] = []any{}
-		}
-		ids, e := targetStrings(target[k], false)
-		if e != nil {
-			return nil, e
-		}
-		if len(ids) != len(items(target[k])) {
-			return nil, reject(400, "计划目标重复")
-		}
-	}
-	sel, err := parseTargetSelection(target)
-	if err != nil {
-		return nil, err
-	}
-	targets, rule, err := q.resolveSelection(sel)
-	if err != nil {
-		return nil, err
-	}
-	view, err := targetPreview(targets, rule)
-	if err != nil {
-		return nil, err
-	}
-	if existing != nil && rule != nil {
-		old, e := parseObject(existing["approved_targets_json"])
-		if e != nil {
-			return nil, e
-		}
-		members := old["members"]
-		if members == nil {
-			members, e = q.rows("select id,name,host from servers where id in("+q.listParam()+") order by id", encode(old["ids"]))
-			if e != nil {
-				return nil, e
-			}
-		}
-		rule["confirmed_json"] = encode(members)
-		rule["confirmed_at"] = firstValue(old["confirmedAt"], existing["updated_at"])
-		view, err = targetPreview(targets, rule)
+		compiled, err = q.compileCanvasSchedule(id, input)
 		if err != nil {
 			return nil, err
 		}
 	}
-	settings, _, _, err := q.operationDefaults(sel)
-	if err != nil {
-		return nil, err
-	}
-	strategy := firstValue(input["strategy"], "PARALLEL")
-	policy := firstValue(input["failurePolicy"], settings["defaultOperationFailurePolicy"])
-	if !slices.Contains([]string{"PARALLEL", "SEQUENTIAL"}, valueText(strategy)) || !slices.Contains([]string{"CONTINUE", "STOP"}, valueText(policy)) || input["maxParallel"] != nil && !inRange(input["maxParallel"], 1, 100, true) || input["timeoutSeconds"] != nil && !inRange(input["timeoutSeconds"], 1, 3600, true) {
-		return nil, reject(400, "执行策略无效")
-	}
-	if strategy == "PARALLEL" {
-		policy = "CONTINUE"
-	}
-	confirm, ok := firstValue(input["requireConfirmation"], true).(bool)
-	if !ok {
-		return nil, reject(400, "确认选项无效")
-	}
-	params := firstValue(input["parameters"], object{})
-	if obj(params) == nil {
-		return nil, reject(400, "方案参数无效")
-	}
-	config := object{"timing": clock, "target": target, "parameters": params, "strategy": strategy, "maxParallel": firstValue(input["maxParallel"], settings["defaultMaxParallelTargets"]), "timeoutSeconds": firstValue(input["timeoutSeconds"], settings["defaultOperationTimeoutSeconds"]), "failurePolicy": policy, "requireConfirmation": confirm}
-	ids := make([]any, 0, len(targets))
-	for _, h := range targets {
-		ids = append(ids, h.ID)
-	}
-	approved := object{"hash": view["targetHash"], "ids": ids, "members": view["targets"]}
-	steps := []object{}
-	if len(ids) > 0 {
-		op, e := q.prepareScheduled(object{"owner_id": owner, "source_id": source, "source_version": version}, config, approved)
-		if e != nil {
-			return nil, e
-		}
-		nodes := items(op.payload["steps"])
-		chain := obj(op.payload["operationChain"])
-		if chain != nil {
-			nodes = items(chain["nodes"])
-		}
-		for _, item := range nodes {
-			s := obj(item)
-			if chain == nil || s["type"] == "COMMAND" {
-				steps = append(steps, object{"name": s["name"], "command": s["command"]})
+	return q.write(operator, false, func(q *request) (any, error) {
+		if existing != nil {
+			var current string
+			err := q.row("update operation_schedules set revision=revision where id=? and revision=? and status<>'DELETED' and (owner_id=? or ?='ADMIN') returning id", id, existing["revision"], q.user.ID, q.user.Role).Scan(&current)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, reject(409, "计划已变化，请重新预览")
+			}
+			if err != nil {
+				return nil, err
 			}
 		}
-	}
-	hash := selectionHash([]any{name, source, version, v["definition_json"], config, approved["hash"], existing["id"], existing["revision"]})
-	if action == "preview" {
-		result := object{"configurationHash": hash, "targets": view["targets"], "steps": steps, "requireConfirmation": confirm, "upcoming": upcoming, "nextRunAt": next}
-		if rule != nil {
-			result["savedTarget"] = view["savedTarget"]
-		}
-		return result, nil
-	}
-	if hash != expected {
-		return nil, reject(409, "计划内容、执行版本或目标已变化，请重新预览确认")
-	}
-	if len(ids) == 0 {
-		return nil, reject(400, "当前没有符合条件的服务器，无法保存或启用计划")
-	}
-	if enabled && next == nil {
-		return nil, reject(400, "单次执行时间必须晚于当前时间")
-	}
-	status := "ENABLED"
-	if !enabled {
-		status = "DISABLED"
-		next = nil
-	}
-	config["anchorAt"] = at
-	approved["confirmedAt"] = at
-	if rule != nil {
-		if _, err = q.exec("update saved_targets set confirmed_at=?,confirmed_json=? where id=?", at, encode(view["targets"]), sel.Saved); err != nil {
+		if err := q.graphLock(); err != nil {
 			return nil, err
 		}
-	}
-	var rows []object
-	audit := "schedule.update"
-	if existing == nil {
-		id = uuid.NewString()
-		audit = "schedule.create"
-		rows, err = q.rows("insert into operation_schedules(id,name,owner_id,kind,source_id,source_version,config_json,approved_targets_json,status,next_run_at,created_at,updated_at) values(?,?,?,'OPERATION_PLAN',?,?,?,?,?,?,?,?) returning *", id, name, owner, source, version, encode(config), encode(approved), status, next, at, at)
-	} else {
-		rows, err = q.rows("update operation_schedules set name=?,kind='OPERATION_PLAN',source_id=?,source_version=?,config_json=?,approved_targets_json=?,status=?,status_reason=null,next_run_at=?,revision=revision+1,updated_at=? where id=? returning *", name, source, version, encode(config), encode(approved), status, next, at, id)
-		if err == nil {
-			_, err = q.exec("update operation_schedule_runs set status='SKIPPED',reason='计划已修改，等待中的执行已跳过' where schedule_id=? and status='AWAITING_CONFIRMATION'", id)
+		locked, err := q.planVersion(source, version)
+		if err != nil {
+			return nil, err
 		}
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err = q.audit(audit, "operation-schedule", id, object{"enabled": enabled, "sourceId": source, "sourceVersion": version, "targetIds": ids}); err != nil {
-		return nil, err
-	}
-	out, err := q.presentSchedules(rows)
-	if err != nil {
-		return nil, err
-	}
-	return out[0], nil
+		if locked["id"] != v["id"] || locked["definition_json"] != v["definition_json"] {
+			return nil, reject(409, "方案版本已变化")
+		}
+		t, clock, err := scheduleTiming(obj(input["timing"]))
+		if err != nil {
+			return nil, err
+		}
+		at := now()
+		cursor := at
+		upcoming := []int64{}
+		for range 5 {
+			next, e := t.Next(at, cursor)
+			if e != nil {
+				return nil, reject(400, e.Error())
+			}
+			if next == 0 {
+				break
+			}
+			upcoming = append(upcoming, next)
+			cursor = next
+		}
+		var next any
+		if len(upcoming) > 0 {
+			next = upcoming[0]
+		}
+		target := obj(input["target"])
+		if !known(target, "serverIds", "groupIds", "savedTargetId") {
+			return nil, reject(400, "计划目标选择无效")
+		}
+		for _, k := range []string{"serverIds", "groupIds"} {
+			if target[k] == nil {
+				target[k] = []any{}
+			}
+			ids, e := targetStrings(target[k], false)
+			if e != nil {
+				return nil, e
+			}
+			if len(ids) != len(items(target[k])) {
+				return nil, reject(400, "计划目标重复")
+			}
+		}
+		sel, err := parseTargetSelection(target)
+		if err != nil {
+			return nil, err
+		}
+		targets, rule, err := q.resolveSelection(sel)
+		if err != nil {
+			return nil, err
+		}
+		view, err := targetPreview(targets, rule)
+		if err != nil {
+			return nil, err
+		}
+		if existing != nil && rule != nil {
+			old, e := parseObject(existing["approved_targets_json"])
+			if e != nil {
+				return nil, e
+			}
+			members := old["members"]
+			if members == nil {
+				members, e = q.rows("select id,name,host from servers where id in("+q.listParam()+") order by id", encode(old["ids"]))
+				if e != nil {
+					return nil, e
+				}
+			}
+			rule["confirmed_json"] = encode(members)
+			rule["confirmed_at"] = firstValue(old["confirmedAt"], existing["updated_at"])
+			view, err = targetPreview(targets, rule)
+			if err != nil {
+				return nil, err
+			}
+		}
+		settings, _, _, err := q.operationDefaults(sel)
+		if err != nil {
+			return nil, err
+		}
+		strategy := firstValue(input["strategy"], "PARALLEL")
+		policy := firstValue(input["failurePolicy"], settings["defaultOperationFailurePolicy"])
+		if !slices.Contains([]string{"PARALLEL", "SEQUENTIAL"}, valueText(strategy)) || !slices.Contains([]string{"CONTINUE", "STOP"}, valueText(policy)) || input["maxParallel"] != nil && !inRange(input["maxParallel"], 1, 100, true) || input["timeoutSeconds"] != nil && !inRange(input["timeoutSeconds"], 1, 3600, true) {
+			return nil, reject(400, "执行策略无效")
+		}
+		if strategy == "PARALLEL" {
+			policy = "CONTINUE"
+		}
+		confirm, ok := firstValue(input["requireConfirmation"], true).(bool)
+		if !ok {
+			return nil, reject(400, "确认选项无效")
+		}
+		params := firstValue(input["parameters"], object{})
+		if obj(params) == nil {
+			return nil, reject(400, "方案参数无效")
+		}
+		config := object{"timing": clock, "target": target, "parameters": params, "strategy": strategy, "maxParallel": firstValue(input["maxParallel"], settings["defaultMaxParallelTargets"]), "timeoutSeconds": firstValue(input["timeoutSeconds"], settings["defaultOperationTimeoutSeconds"]), "failurePolicy": policy, "requireConfirmation": confirm}
+		ids := make([]any, 0, len(targets))
+		for _, h := range targets {
+			ids = append(ids, h.ID)
+		}
+		approved := object{"hash": view["targetHash"], "ids": ids, "members": view["targets"]}
+		steps := []object{}
+		if len(ids) > 0 {
+			op, e := q.prepareSchedulePreview(object{"owner_id": owner, "source_id": source, "source_version": version}, config, approved, compiled != nil)
+			if e != nil {
+				return nil, e
+			}
+			nodes := items(op.payload["steps"])
+			chain := obj(op.payload["operationChain"])
+			if chain != nil {
+				nodes = items(chain["nodes"])
+			}
+			for _, item := range nodes {
+				s := obj(item)
+				if chain == nil || s["type"] == "COMMAND" {
+					steps = append(steps, object{"name": s["name"], "command": s["command"]})
+				}
+			}
+		}
+		hash := selectionHash([]any{name, source, version, v["definition_json"], config, approved["hash"], existing["id"], existing["revision"]})
+		if compiled != nil {
+			if compiled["targetHash"] != approved["hash"] {
+				return nil, reject(409, "画布目标或 SSH 配置已变化，请重新预览")
+			}
+			hash = selectionHash([]any{hash, compiled["configurationHash"]})
+			for _, v := range items(compiled["steps"]) {
+				steps = append(steps, obj(v))
+			}
+		}
+		if action == "preview" {
+			result := object{"configurationHash": hash, "targets": view["targets"], "steps": steps, "requireConfirmation": confirm, "upcoming": upcoming, "nextRunAt": next}
+			if rule != nil {
+				result["savedTarget"] = view["savedTarget"]
+			}
+			return result, nil
+		}
+		if hash != expected {
+			return nil, reject(409, "计划内容、执行版本或目标已变化，请重新预览确认")
+		}
+		if len(ids) == 0 {
+			return nil, reject(400, "当前没有符合条件的服务器，无法保存或启用计划")
+		}
+		if enabled && next == nil {
+			return nil, reject(400, "单次执行时间必须晚于当前时间")
+		}
+		status := "ENABLED"
+		if !enabled {
+			status = "DISABLED"
+			next = nil
+		}
+		config["anchorAt"] = at
+		approved["confirmedAt"] = at
+		if rule != nil {
+			if _, err = q.exec("update saved_targets set confirmed_at=?,confirmed_json=? where id=?", at, encode(view["targets"]), sel.Saved); err != nil {
+				return nil, err
+			}
+		}
+		var rows []object
+		audit := "schedule.update"
+		if existing == nil {
+			id = uuid.NewString()
+			audit = "schedule.create"
+			rows, err = q.rows("insert into operation_schedules(id,name,owner_id,kind,source_id,source_version,config_json,approved_targets_json,status,next_run_at,created_at,updated_at) values(?,?,?,'OPERATION_PLAN',?,?,?,?,?,?,?,?) returning *", id, name, owner, source, version, encode(config), encode(approved), status, next, at, at)
+		} else {
+			rows, err = q.rows("update operation_schedules set name=?,kind='OPERATION_PLAN',source_id=?,source_version=?,config_json=?,approved_targets_json=?,status=?,status_reason=null,next_run_at=?,revision=revision+1,updated_at=? where id=? returning *", name, source, version, encode(config), encode(approved), status, next, at, id)
+			if err == nil {
+				_, err = q.exec("update operation_schedule_runs set status='SKIPPED',reason='计划已修改，等待中的执行已跳过' where schedule_id=? and status='AWAITING_CONFIRMATION'", id)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err = q.audit(audit, "operation-schedule", id, object{"enabled": enabled, "sourceId": source, "sourceVersion": version, "targetIds": ids}); err != nil {
+			return nil, err
+		}
+		out, err := q.presentSchedules(rows)
+		if err != nil {
+			return nil, err
+		}
+		return out[0], nil
+	})
 }

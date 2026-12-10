@@ -99,7 +99,11 @@ async function run(driver, url) {
     app = await createApp();
     await app.listen(0, '127.0.0.1');
     const db = app.get(DatabaseService).db;
-    gateway = await workerGateway(process.env.VEYOPS_BINARY, await app.getUrl());
+    gateway = await workerGateway(
+      process.env.VEYOPS_BINARY,
+      await app.getUrl(),
+      'servers,operation-plans,task-logs,config-file-results,command-input,operation-schedules',
+    );
     const request = (path, body, headers = {}) =>
       fetch(gateway.origin + '/api/v1' + path, {
         method: body ? 'POST' : 'GET',
@@ -166,6 +170,35 @@ async function run(driver, url) {
     const proposal = await json('/operation-plans/' + shared.id + '/preview', graphInput);
     assert.ok(proposal.graph.configurationHash);
     assert.equal(proposal.planRevision, shared.version);
+
+    const schedule = {
+      name: 'Scheduled shared graph',
+      kind: 'OPERATION_PLAN',
+      sourceId: shared.id,
+      sourceVersion: shared.version,
+      timing: { type: 'INTERVAL', intervalSeconds: 3600, timeZone: 'UTC' },
+      target: { serverIds: [ids[0]] },
+    };
+    const initial = await json('/operation-schedules/preview', schedule);
+    const legacy = await fetch((await app.getUrl()) + '/api/v1/operation-schedules/preview', {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify(schedule),
+    }).then((r) => r.json());
+    assert.notEqual(initial.configurationHash, legacy.data.configurationHash);
+    assert.deepEqual(initial.steps, legacy.data.steps);
+    const card = await json('/operation-schedules', {
+      ...schedule,
+      enabled: false,
+      expectedConfigurationHash: initial.configurationHash,
+    });
+    assert.equal(card.status, 'DISABLED');
+    const recheck = await json('/operation-schedules/' + card.id + '/preview', schedule);
+    const enabled = await json('/operation-schedules/' + card.id + '/enable', {
+      expectedConfigurationHash: recheck.configurationHash,
+    });
+    assert.equal(enabled.status, 'ENABLED');
+    assert.deepEqual(enabled.approvedTargetIds, [ids[0]]);
 
     const confirmed = {
       command: 'fixture-output',
