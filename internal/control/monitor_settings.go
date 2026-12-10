@@ -66,6 +66,11 @@ func updateMonitorSettings(q *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if current["enabled"] == false && oldEnabled == true {
+		if _, err = q.exec("update incident_snapshots set status='INTERRUPTED' where status='RUNNING'"); err != nil {
+			return nil, err
+		}
+	}
 	if current["enabled"] != oldEnabled || current["intervalSeconds"] != oldInterval {
 		hosts, err := q.rows("select server_id from monitor_hosts order by server_id")
 		if err != nil {
@@ -137,6 +142,11 @@ func updateMonitorHost(q *request) (any, error) {
 		return nil, err
 	}
 	query := "update monitor_hosts set enabled=?,interface_name=?"
+	if !enabled && enabled != host["enabled"] {
+		if _, err = q.exec("update incident_snapshots set status='INTERRUPTED' where status='RUNNING' and server_id=?", id); err != nil {
+			return nil, err
+		}
+	}
 	if enabled != host["enabled"] {
 		query += ",raw_json=null,failures=0,error=null,next_at=0,lease=" + invalidateMonitorLease
 	}

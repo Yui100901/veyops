@@ -86,7 +86,7 @@ export class IncidentSnapshots {
       const running = await tx
         .selectFrom('incident_snapshots')
         .select('server_id')
-        .where('status', '=', 'RUNNING')
+        .where('finished_at', 'is', null)
         .where('started_at', '>', started - leaseMs)
         .execute();
       if (
@@ -172,11 +172,21 @@ export class IncidentSnapshots {
     } catch {
       /* Persist only the outcome; SSH and interpreter error text can include host data. */
     }
-    await db
+    const finished = Date.now();
+    const saved = await db
       .updateTable('incident_snapshots')
-      .set({ finished_at: Date.now(), data_json: data, status })
+      .set({ finished_at: finished, data_json: data, status })
       .where('id', '=', id)
-      .execute();
+      .where('status', '=', 'RUNNING')
+      .where('started_at', '>', finished - leaseMs)
+      .executeTakeFirst();
+    if (saved.numUpdatedRows === 0n)
+      await db
+        .updateTable('incident_snapshots')
+        .set({ finished_at: finished, status: 'INTERRUPTED', data_json: null })
+        .where('id', '=', id)
+        .where('finished_at', 'is', null)
+        .execute();
     return this.detail(host, id);
   }
 }

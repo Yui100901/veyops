@@ -94,7 +94,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 		t.Fatal(n, e)
 	}
 	r := chi.NewRouter()
-	m, e := Modules("registries,docker-inventory,auth,credentials,settings,servers,favorites,git-catalog,environment-sets,backups,deployment-config,config-file-results,operation-plans,external-jobs,operation-schedules,inspection-history,monitor-snapshots,service-log-views,maintenance-windows,notification-inbox")
+	m, e := Modules("registries,docker-inventory,auth,credentials,settings,servers,favorites,git-catalog,environment-sets,backups,deployment-config,config-file-results,operation-plans,external-jobs,operation-schedules,inspection-history,monitor-snapshots,monitor-capture,service-log-views,maintenance-windows,notification-inbox")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -144,6 +144,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	call("GET", "auth/me", nil, 401)
 	cookie = login("read-only", pw+"2")
 	readerCookie := cookie
+	call("POST", "monitoring/servers/"+uuid.NewString()+"/snapshots", nil, 403)
 	call("POST", "registries", object{"name": "bad", "registryUrl": "reg"}, 403)
 	call("POST", "images/registries/any/archive", nil, 403)
 	call("GET", "users", nil, 403)
@@ -342,7 +343,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	call("GET", repos, nil, 409)
 
 	checkRotation(t, qq, project, call, data)
-	authenticatedProbe(t, call, data)
+	authenticatedProbe(t, &request{api: a, Request: httptest.NewRequest("POST", "/", nil), token: cookie.Value}, call, data)
 	archiveScenario(t, qq, uid, call, data)
 	if _, e := db.Exec("alter table audit_logs rename to unavailable_audits"); e != nil {
 		t.Fatal(e)
