@@ -32,13 +32,17 @@ func (a *API) AdvanceOperationSchedules(ctx context.Context, at int64) error {
 	if _, e = q.exec("update operation_schedule_runs set status='SKIPPED',reason='等待人工确认超时' where status='AWAITING_CONFIRMATION' and confirmation_expires_at<=?", at); e != nil {
 		return e
 	}
-	rows, e := q.rows("select id,revision,next_run_at from operation_schedules where kind='OPERATION_PLAN' and status='ENABLED' and next_run_at<=? and "+q.ordinarySchedules()+" order by next_run_at,id limit 50", at)
+	rows, e := q.rows("select id,revision,next_run_at,case when "+q.ordinarySchedules()+" then 0 else 1 end as canvas from operation_schedules where kind='OPERATION_PLAN' and status='ENABLED' and next_run_at<=? order by next_run_at,id limit 50", at)
 	if e != nil {
 		return e
 	}
 	var failures []error
 	for _, r := range rows {
-		_, e = q.jobTransaction(func() (any, error) { return nil, q.triggerSchedule(r, at) })
+		if r["canvas"] == int64(1) && at-r["next_run_at"].(int64) <= 5000 {
+			e = a.dispatchCanvasSlot(ctx, r)
+		} else {
+			_, e = q.jobTransaction(func() (any, error) { return nil, q.triggerSchedule(r, at) })
+		}
 		if e != nil {
 			failures = append(failures, fmt.Errorf("schedule %v: %w", r["id"], e))
 		}
@@ -157,6 +161,10 @@ func (q *request) enqueueScheduled(r object, due int64, op operationSubmission) 
 }
 
 func (q *request) prepareScheduled(r, config, approved object) (operationSubmission, error) {
+	return q.prepareSchedulePreview(r, config, approved, false)
+}
+
+func (q *request) prepareSchedulePreview(r, config, approved object, canvas bool) (operationSubmission, error) {
 	var op operationSubmission
 	var user string
 	e := q.row("update users set status=status where id=? and status='ACTIVE' and role in ('ADMIN','OPERATOR') returning id", r["owner_id"]).Scan(&user)
@@ -225,6 +233,12 @@ func (q *request) prepareScheduled(r, config, approved object) (operationSubmiss
 	slices.Sort(matched)
 	if len(targets) == 0 || !slices.Equal(matched, ids) || approved["hash"] != preview["targetHash"] {
 		return op, reject(409, "目标或 SSH 配置已变化，请重新预览确认")
+	}
+	if d["canvas"] != nil {
+		if !canvas {
+			return op, reject(409, "画布计划需要图执行器")
+		}
+		return op, nil
 	}
 	env, e := parameterExports(items(d["parameters"]), obj(config["parameters"]))
 	if e != nil {

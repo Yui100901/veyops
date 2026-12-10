@@ -1,17 +1,23 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { testGateway } from './helpers/graph-gateway';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import { postgresTestUrl, withIsolatedPostgres } from './helpers/isolated-postgres';
 import { activeMaintenance } from '../modules/service-logs/maintenance-windows';
 
-async function checkWindows(url?: string) {
+async function checkWindows(t: TestContext, url?: string) {
+  const binary = process.env.VEYOPS_TEST_MAINTENANCE_GATEWAY;
+  const dir = binary && !url ? await mkdtemp(join(tmpdir(), 'veyops-impact-')) : undefined;
   Object.assign(process.env, {
     DATABASE_CLIENT: url ? 'postgres' : 'sqlite',
-    DATABASE_PATH: ':memory:',
+    DATABASE_PATH: dir ? join(dir, 'test.db') : ':memory:',
     WORKER_ENABLED: 'false',
     ENCRYPTION_KEY: randomBytes(32).toString('hex'),
     COOKIE_SECURE: 'false',
@@ -28,8 +34,9 @@ async function checkWindows(url?: string) {
     await app.init();
     const db = app.get(DatabaseService).db;
     const base = '/api/v1/maintenance-windows';
-    const operator = request.agent(app.getHttpServer());
-    const viewer = request.agent(app.getHttpServer());
+    const gateway = await testGateway(t, app, 'maintenance-windows', binary);
+    const operator = request.agent(gateway);
+    const viewer = request.agent(gateway);
     const owner = await db
       .selectFrom('users')
       .select('password_hash')
@@ -404,13 +411,14 @@ async function checkWindows(url?: string) {
       .send({ scopeType: 'SERVER', scopeId: randomUUID() })
       .expect(404);
   } finally {
+    if (dir) t.after(() => rm(dir, { recursive: true, force: true }));
     await app.close();
   }
 }
-test('SQLite maintenance API authorizes operators, freezes previewed hosts and respects overlapping windows', () =>
-  checkWindows());
+test('SQLite maintenance API authorizes operators, freezes previewed hosts and respects overlapping windows', (t) =>
+  checkWindows(t));
 test(
   'PostgreSQL maintenance API authorizes operators, freezes previewed hosts and respects overlapping windows',
   { skip: !postgresTestUrl },
-  () => withIsolatedPostgres(postgresTestUrl!, checkWindows),
+  (t) => withIsolatedPostgres(postgresTestUrl!, (url) => checkWindows(t, url)),
 );

@@ -23,12 +23,13 @@ const ownerKey = "worker:sqlite-owner"
 const prefix = "go-worker/"
 
 type Queue struct {
-	Schedules      bool
-	ImageDownloads bool
-	files          bool
-	db             *store.Store
-	owner          string
-	clock          func() time.Time
+	Schedules       bool
+	ImageDownloads  bool
+	ImageOperations bool
+	files           bool
+	db              *store.Store
+	owner           string
+	clock           func() time.Time
 }
 
 func NewQueue(db *store.Store) *Queue {
@@ -136,7 +137,13 @@ func (q *Queue) eligible() string {
 		exclusions += " and idempotency_key not like 'operation-schedule:%'"
 	}
 	types := "task_type in (" + kinds + ")"
-	if q.ImageDownloads {
+	if q.ImageOperations {
+		expr := "json_extract(payload_json,'$.imageOperation.operation')"
+		if q.db.Dialect == "postgres" {
+			expr = "payload_json::jsonb #>> '{imageOperation,operation}'"
+		}
+		types = "(" + types + " or (task_type='IMAGE_OPERATION' and " + expr + " in ('PULL','PUSH','TAG','UNTAG','DELETE','IMPORT','EXPORT','MIGRATE','CREATE_CONTAINER')))"
+	} else if q.ImageDownloads {
 		types = "(" + types + " or " + q.imageDownloadTask() + ")"
 	}
 	common := types + " and origin='USER' and deleted_at is null and (idempotency_key is null or " + exclusions + ")"
@@ -238,6 +245,7 @@ func (q *Queue) beginStep(ctx context.Context, j *Job, b Binding, s Step, index 
 type Result struct {
 	Status, Phase, Message string
 	ImageArchive           *imagearchive.Evidence
+	ImageOperation         map[string]string
 	Exit                   *int
 }
 
@@ -259,6 +267,13 @@ func (q *Queue) receipt(ctx context.Context, j *Job, id string, step bool, r Res
 				body = string(b)
 			}
 			summary = ",error_summary=nullif($7,'')"
+		}
+		if r.ImageOperation != nil {
+			raw, err := json.Marshal(map[string]any{"imageOperation": r.ImageOperation, "message": r.Message})
+			if err != nil {
+				return err
+			}
+			body = string(raw)
 		}
 		if r.ImageArchive != nil {
 			b, e := json.Marshal(map[string]any{"imageArchive": r.ImageArchive})

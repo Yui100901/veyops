@@ -64,9 +64,13 @@ jobs:
           python3 -B internal/hostsnapshot/proc_test.py
           go test -race ./...
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/veyops" ./cmd/veyops
+      - name: Verify offline maintenance impact on both databases
+        run: VEYOPS_TEST_MAINTENANCE_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/maintenance-windows.test.js
       - name: Exercise editor saves, publications and target previews through Go on both databases
         run: |
           VEYOPS_TEST_GRAPH_GATEWAY="$RUNNER_TEMP/veyops" node --test --test-concurrency=1 apps/api/dist/tests/graph-execution-plan.test.js apps/api/dist/tests/target-batch-preview.test.js
+      - name: Exercise pinned Go checkout through the workspace service
+        run: VEYOPS_WORKSPACE_GO_BINARY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/repository-metadata.test.js apps/api/dist/tests/flow-workspace.test.js
       - name: Test scheduler and observation contracts on both databases
         run: >-
           node --test --test-concurrency=1

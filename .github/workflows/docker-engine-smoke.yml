@@ -7,7 +7,7 @@ on:
       - 'internal/control/registr*.go'
       - 'internal/registryapi/**'
       - 'internal/imagearchive/**'
-      - 'internal/control/image_download.go'
+      - 'internal/control/image_*.go'
       - 'internal/dockerinventory/**'
       - 'internal/control/docker_*.go'
       - 'apps/api/src/infrastructure/docker/**'
@@ -20,6 +20,7 @@ on:
       - 'apps/web/src/pages/service-monitor/RuntimeServiceList.tsx'
       - 'apps/api/src/modules/docker-fleet/**'
       - 'apps/api/src/modules/app-transfers/**'
+      - 'tools/acceptance/recreation-crash.cjs'
       - 'internal/dockerrecreation/**'
       - 'internal/dockerendpoint/**'
       - 'internal/control/container_recovery*.go'
@@ -107,6 +108,13 @@ jobs:
           for socket in /var/run/docker.sock "/run/user/$(id -u)/docker.sock"; do
             VEYOPS_TEST_RECOVERY_SOCKET="$socket" TEST_DOCKER_IMAGE=busybox:1.36.1 go test -count=1 -run "TestLiveRecoverAfterRename|TestLiveReplacement" ./internal/dockerrecreation
           done
+      - name: Kill and restart serve after Engine create and rename
+        env:
+          TEST_DOCKER_SOCKET: /var/run/docker.sock
+          VEYOPS_BINARY: ${{ runner.temp }}/veyops
+        run: |
+          go build -o "$VEYOPS_BINARY" ./cmd/veyops
+          node tools/acceptance/recreation-crash.cjs
       - name: Require a successful restore between two empty classic image stores
         env:
           TEST_DOCKER_IMAGE: busybox:1.36.1
@@ -162,4 +170,5 @@ jobs:
           done
           test "$code" = '401'
           node --test --test-name-pattern='live private registry batch' apps/api/dist/tests/docker-engine-fleet.test.js
+          VEYOPS_GO_IMAGE_REGISTRY="$TEST_DOCKER_REGISTRY" VEYOPS_REGISTRY_LOAD_SOCKET="/run/user/$(id -u)/docker.sock" go test -count=1 -run TestLiveEngineImageOperations ./internal/control
           VEYOPS_REGISTRY_LOAD_SOCKET="/run/user/$(id -u)/docker.sock" go test -count=1 -run TestLivePrivateRegistryArchive ./internal/registryapi

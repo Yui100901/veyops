@@ -56,32 +56,37 @@ func (q *Queue) members(ctx context.Context, j *Job, p Plan) ([]Binding, error) 
 func (q *Queue) admit(ctx context.Context, j *Job, b Binding) (bool, error) {
 	admitted := false
 	e := q.change(ctx, j, false, func(tx *sql.Tx, _ string) error {
-		// A deleted host may still have task history. Admit its record so it can
-		// report a failed identity check without blocking independent targets.
-		if _, e := tx.ExecContext(ctx, q.sql("update servers set id=id where id=$1"), b.Target.ID); e != nil {
-			return e
-		}
-		limit, e := hostLimit(ctx, tx)
-		if e != nil {
-			return e
-		}
-		var next string
-		e = tx.QueryRowContext(ctx, q.sql("select id from ("+waiting+") w where server_id=$2 order by queued_at,id limit 1"), q.now(), b.Target.ID).Scan(&next)
-		if errors.Is(e, sql.ErrNoRows) {
-			return nil
-		}
-		if e != nil || next != b.RowID {
-			return e
-		}
-		var count int
-		if e = tx.QueryRowContext(ctx, q.sql("select count(*) from ("+occupying+") a where server_id=$1"), b.Target.ID).Scan(&count); e != nil || count >= limit {
-			return e
-		}
-		e = one(tx.ExecContext(ctx, q.sql("update task_targets set status='RUNNING',started_at=$1 where id=$2 and task_id=$3 and status='PENDING'"), q.now(), b.RowID, j.ID))
-		admitted = e == nil
-		return e
+		var err error
+		admitted, err = q.admitTarget(ctx, tx, j, b)
+		return err
 	})
 	return admitted, e
+}
+
+func (q *Queue) admitTarget(ctx context.Context, tx *sql.Tx, j *Job, b Binding) (bool, error) {
+	// A deleted host may still have task history. Admit its record so it can
+	// report a failed identity check without blocking independent targets.
+	if _, e := tx.ExecContext(ctx, q.sql("update servers set id=id where id=$1"), b.Target.ID); e != nil {
+		return false, e
+	}
+	limit, e := hostLimit(ctx, tx)
+	if e != nil {
+		return false, e
+	}
+	var next string
+	e = tx.QueryRowContext(ctx, q.sql("select id from ("+waiting+") w where server_id=$2 order by queued_at,id limit 1"), q.now(), b.Target.ID).Scan(&next)
+	if errors.Is(e, sql.ErrNoRows) {
+		return false, nil
+	}
+	if e != nil || next != b.RowID {
+		return false, e
+	}
+	var count int
+	if e = tx.QueryRowContext(ctx, q.sql("select count(*) from ("+occupying+") a where server_id=$1"), b.Target.ID).Scan(&count); e != nil || count >= limit {
+		return false, e
+	}
+	e = one(tx.ExecContext(ctx, q.sql("update task_targets set status='RUNNING',started_at=$1 where id=$2 and task_id=$3 and status='PENDING'"), q.now(), b.RowID, j.ID))
+	return e == nil, e
 }
 
 // Compare the entire endpoint and credential revision before each remote step.

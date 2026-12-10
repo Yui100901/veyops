@@ -21,6 +21,8 @@ func (s referenceScope) want(state string) bool {
 		return false
 	}
 	switch s.mode {
+	case "runnable":
+		return state == "RUNNABLE"
 	case "history":
 		return state == "HISTORY"
 	case "current":

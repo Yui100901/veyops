@@ -61,7 +61,7 @@ func Remove(dir, id, key string, created int64) error {
 		}
 		owned = append(owned, sub)
 	}
-	for _, suffix := range []string{".image.tar.gz.part", ".image.tar.gz"} {
+	for _, suffix := range []string{".image.tar.gz.part", ".image.tar.gz", ".image-import.tar"} {
 		archive := p + suffix
 		// A crash during publication can leave both names pointing to the same file.
 		if e = regularPath(root, archive); e != nil {
