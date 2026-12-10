@@ -8,8 +8,18 @@ import request from 'supertest';
 
 // Run the very same editor and runner contract suite against either owner.
 export async function graphAgent(t: TestContext, app: NestExpressApplication) {
-  const bin = process.env.VEYOPS_TEST_GRAPH_GATEWAY;
-  if (!bin) return request.agent(app.getHttpServer());
+  return request.agent(
+    await testGateway(t, app, 'execution-graphs', process.env.VEYOPS_TEST_GRAPH_GATEWAY),
+  );
+}
+
+export async function testGateway(
+  t: TestContext,
+  app: NestExpressApplication,
+  modules: string,
+  bin?: string,
+) {
+  if (!bin) return app.getHttpServer();
   await app.listen(0, '127.0.0.1');
   const reserve = createServer();
   reserve.listen(0, '127.0.0.1');
@@ -23,7 +33,7 @@ export async function graphAgent(t: TestContext, app: NestExpressApplication) {
       HOST: '127.0.0.1',
       PORT: String(port),
       TS_UPSTREAM: await app.getUrl(),
-      GO_CONTROL_MODULES: 'execution-graphs',
+      GO_CONTROL_MODULES: modules,
     },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
@@ -40,7 +50,7 @@ export async function graphAgent(t: TestContext, app: NestExpressApplication) {
     if (gateway.exitCode !== null) throw new Error('Go gateway exited: ' + diagnostic);
     try {
       const response = await fetch(origin + '/api/v1/auth/me');
-      if (response.status === 401) return request.agent(origin);
+      if (response.status === 401) return origin;
     } catch {
       /* listener is starting */
     }

@@ -66,6 +66,8 @@ jobs:
       - name: Exercise editor saves, publications and target previews through Go on both databases
         run: |
           VEYOPS_TEST_GRAPH_GATEWAY="$RUNNER_TEMP/veyops" node --test --test-concurrency=1 apps/api/dist/tests/graph-execution-plan.test.js apps/api/dist/tests/target-batch-preview.test.js
+      - name: Verify offline maintenance impact on both databases
+        run: VEYOPS_TEST_MAINTENANCE_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/maintenance-windows.test.js
       - name: Test scheduler and observation contracts on both databases
         run: >-
           node --test --test-concurrency=1
