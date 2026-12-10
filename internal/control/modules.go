@@ -19,7 +19,7 @@ func Modules(config string) (map[string]bool, error) {
 		if v == "" {
 			continue
 		}
-		if !slices.Contains([]string{"image-downloads", "image-operations", "execution-graphs", "docker-inventory", "inspection-history", "monitor-snapshots", "service-log-views", "maintenance-windows", "notification-inbox", "notification-mail", "operation-schedules", "external-jobs", "operation-plans", "command-input", "config-file-results", "task-logs", "auth", "credentials", "settings", "servers", "favorites", "git-catalog", "registries", "backups", "environment-sets", "deployment-config"}, v) {
+		if !slices.Contains([]string{"image-downloads", "image-operations", "execution-graphs", "docker-inventory", "inspection-history", "monitor-snapshots", "monitor-capture", "service-log-views", "maintenance-windows", "notification-inbox", "notification-mail", "operation-schedules", "external-jobs", "operation-plans", "command-input", "config-file-results", "task-logs", "auth", "credentials", "settings", "servers", "favorites", "git-catalog", "registries", "backups", "environment-sets", "deployment-config"}, v) {
 			return nil, fmt.Errorf("unknown GO_CONTROL_MODULES entry %q", v)
 		}
 		m[v] = true
@@ -33,6 +33,9 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	if m["inspection-history"] {
 		a.inspectionViews(r)
 		a.baselineWrites(r)
+	}
+	if m["monitor-capture"] {
+		a.direct(r, "POST", "monitoring/servers/{host}/snapshots", 201, operator, (*request).captureSnapshot)
 	}
 	if m["monitor-snapshots"] {
 		a.snapshotViews(r)

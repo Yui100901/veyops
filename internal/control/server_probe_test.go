@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Yui100901/veyops/internal/hostsnapshot"
+	"io"
 	"net"
 	"net/http/httptest"
 	"strings"
@@ -16,7 +18,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-func authenticatedProbe(t *testing.T, call func(string, string, object, int) *httptest.ResponseRecorder, data func(*httptest.ResponseRecorder) object) {
+func authenticatedProbe(t *testing.T, q *request, call func(string, string, object, int) *httptest.ResponseRecorder, data func(*httptest.ResponseRecorder) object) {
 	t.Helper()
 	const pw = "probe-password-fixture"
 	cfg := &ssh.ServerConfig{PasswordCallback: func(meta ssh.ConnMetadata, value []byte) (*ssh.Permissions, error) {
@@ -66,12 +68,19 @@ func authenticatedProbe(t *testing.T, call func(string, string, object, int) *ht
 					}
 					for req := range reqs {
 						var payload struct{ Command string }
-						if req.Type != "exec" || ssh.Unmarshal(req.Payload, &payload) != nil || (payload.Command != serverProbe && payload.Command != configfile.Command) {
+						if req.Type != "exec" || ssh.Unmarshal(req.Payload, &payload) != nil || (payload.Command != serverProbe && payload.Command != configfile.Command && payload.Command != snapshotCommand) {
 							req.Reply(false, nil)
 							continue
 						}
 						req.Reply(true, nil)
-						if payload.Command == configfile.Command {
+						if payload.Command == snapshotCommand {
+							in, err := io.ReadAll(session)
+							if err != nil || string(in) != hostsnapshot.Probe {
+								t.Error("unexpected snapshot input")
+								return
+							}
+							io.WriteString(session, `{"intervalMs":450,"cpu":[],"rss":[],"ports":[{"protocol":"tcp","address":"127.0.0.1","port":8080,"owner":null}],"notes":[]}`)
+						} else if payload.Command == configfile.Command {
 							var read struct {
 								Action         string
 								IncludeContent bool
@@ -99,6 +108,54 @@ func authenticatedProbe(t *testing.T, call func(string, string, object, int) *ht
 	offer := data(call("POST", "servers/host-key/probe", host, 201))
 	server := data(call("POST", "servers", object{"name": "local-probe", "host": host["host"], "port": host["port"], "username": "ops", "credentialId": cid, "hostKeyAcceptanceToken": offer["acceptanceToken"]}, 201))
 	id := field(server, "id")
+	snapshotPath := "monitoring/servers/" + id + "/snapshots"
+	previous := data(call("GET", "monitoring/settings", nil, 200))["enabled"]
+	call("PATCH", "monitoring/settings", object{"enabled": true}, 200)
+	defer call("PATCH", "monitoring/settings", object{"enabled": previous}, 200)
+	snap := data(call("POST", snapshotPath, nil, 201))
+	if snap["status"] != "PARTIAL" || !strings.Contains(encode(snap["data"]), "DOCKER_PARTIAL") {
+		t.Fatal("snapshot lost host data when the Docker socket was unavailable", snap)
+	}
+	since := data(call("GET", snapshotPath+"/"+field(snap, "id"), nil, 200))
+	if encode(since) != encode(snap) {
+		t.Fatal("stored snapshot differs from capture", since, snap)
+	}
+
+	// Reserve without touching a remote host so each race can be replayed deterministically.
+	for _, scenario := range []string{"expires", "disabled", "rebound"} {
+		claim, e := q.reserveSnapshot(id)
+		if e != nil {
+			t.Fatal(e)
+		}
+		call("POST", snapshotPath, nil, 409)
+		switch scenario {
+		case "expires":
+			claim.Started -= snapshotLeaseMs
+			if _, e = q.exec("update incident_snapshots set started_at=? where id=?", claim.Started, claim.ID); e != nil {
+				t.Fatal(e)
+			}
+		case "disabled":
+			call("PATCH", "monitoring/servers/"+id, object{"enabled": false}, 200)
+			call("PATCH", "monitoring/servers/"+id, object{"enabled": true}, 200)
+			call("POST", snapshotPath, nil, 409)
+		case "rebound":
+			if _, e = q.exec("update servers set username='changed' where id=?", id); e != nil {
+				t.Fatal(e)
+			}
+		}
+		if _, e = q.finishSnapshot(claim, &hostsnapshot.Sample{Interval: 450}); e != nil {
+			t.Fatal(e)
+		}
+		stored := data(call("GET", snapshotPath+"/"+claim.ID, nil, 200))
+		if stored["status"] != "INTERRUPTED" || stored["data"] != nil {
+			t.Fatal(scenario, stored)
+		}
+		if scenario == "rebound" {
+			if _, e = q.exec("update servers set username='ops' where id=?", id); e != nil {
+				t.Fatal(e)
+			}
+		}
+	}
 	file := data(call("POST", "config-files/previews", object{"serverIds": []string{id}, "sensitive": true, "path": "/tmp/config.ini", "validation": "NONE", "content": "fixture-value"}, 201))
 	if at(file["targets"].([]any)[0], "state") != "MISSING" || strings.Contains(encode(file), "fixture-value") {
 		t.Fatal("unsafe or failed SSH file preview", file)
