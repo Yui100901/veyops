@@ -358,8 +358,9 @@ async function checkPlan(t: TestContext, url?: string) {
     const started = await run(flow('fresh'), refreshed).expect(201);
     assert.match(started.body.data.status, /QUEUED|RUNNING/);
   } finally {
+    // The gateway releases its SQLite handle in the preceding teardown hook.
+    t.after(() => rm(data, { recursive: true, force: true }));
     await app.close();
-    await rm(data, { recursive: true, force: true });
   }
 }
 

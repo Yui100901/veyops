@@ -21,7 +21,6 @@ interface BatchPreview {
 
 async function checkBatch(t: TestContext, postgres?: string) {
   const directory = await mkdtemp(join(tmpdir(), 'veyops-preview-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
   const password = randomBytes(16).toString('hex');
   Object.assign(process.env, {
     DATABASE_CLIENT: postgres ? 'postgres' : 'sqlite',
@@ -245,6 +244,8 @@ async function checkBatch(t: TestContext, postgres?: string) {
     assert.equal(checkout.mock.callCount(), committedCalls);
     assert.equal((await runs()).length, sorted.length);
   } finally {
+    // The gateway releases its SQLite handle in the preceding teardown hook.
+    t.after(() => rm(directory, { recursive: true, force: true }));
     await app.close();
   }
 }
