@@ -103,6 +103,9 @@ func Serve(ctx context.Context) error {
 		return errors.New("invalid TASK_EXECUTOR")
 	}
 	runWorker := executor == "go" && os.Getenv("WORKER_ENABLED") != "false"
+	if modules["image-downloads"] && !runWorker {
+		return errors.New("image-downloads requires the embedded Go task worker")
+	}
 	if (modules["container-recovery"] || modules["container-recreation"]) && !runWorker {
 		return errors.New("container-recovery requires the embedded Go task worker")
 	}
@@ -162,6 +165,10 @@ func Serve(ctx context.Context) error {
 			}
 			worker = taskworker.NewHost(queue, taskworker.SSH(queue, api.Vault), env("DATA_DIR", "data"), slots)
 			worker.Connections = api.Connections
+			if modules["image-downloads"] {
+				queue.ImageDownloads = true
+				worker.ImageDownload = api.ImageDownload(env("DATA_DIR", "data"))
+			}
 			worker.ConfigureFiles(api.Vault)
 			if modules["container-recreation"] {
 				worker.ClaimRecovery = api.ClaimReplacement

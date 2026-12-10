@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Yui100901/veyops/internal/imagearchive"
 	"github.com/Yui100901/veyops/internal/store"
 	"github.com/google/uuid"
 )
@@ -22,11 +23,12 @@ const ownerKey = "worker:sqlite-owner"
 const prefix = "go-worker/"
 
 type Queue struct {
-	Schedules bool
-	files     bool
-	db        *store.Store
-	owner     string
-	clock     func() time.Time
+	Schedules      bool
+	ImageDownloads bool
+	files          bool
+	db             *store.Store
+	owner          string
+	clock          func() time.Time
 }
 
 func NewQueue(db *store.Store) *Queue {
@@ -114,6 +116,14 @@ func (q *Queue) release(ctx context.Context) error {
 	_, e := q.db.ExecContext(ctx, "delete from system_settings where key=? and value_json=?", ownerKey, string(owner))
 	return e
 }
+func (q *Queue) imageDownloadTask() string {
+	match := "json_extract(payload_json,'$.imageOperation.operation')='EXPORT' and json_extract(payload_json,'$.imageOperation.destination')='DOWNLOAD'"
+	if q.db.Dialect == "postgres" {
+		match = "payload_json::jsonb #>> '{imageOperation,operation}'='EXPORT' and payload_json::jsonb #>> '{imageOperation,destination}'='DOWNLOAD'"
+	}
+	return "(task_type='IMAGE_OPERATION' and " + match + ")"
+}
+
 func (q *Queue) eligible() string {
 	// Graph and AI tasks retain their domain-specific finalization. Ordinary
 	// scheduled snapshots join this queue when their scheduler is enabled.
@@ -125,7 +135,11 @@ func (q *Queue) eligible() string {
 	if !q.Schedules {
 		exclusions += " and idempotency_key not like 'operation-schedule:%'"
 	}
-	common := "task_type in (" + kinds + ") and origin='USER' and deleted_at is null and (idempotency_key is null or " + exclusions + ")"
+	types := "task_type in (" + kinds + ")"
+	if q.ImageDownloads {
+		types = "(" + types + " or " + q.imageDownloadTask() + ")"
+	}
+	common := types + " and origin='USER' and deleted_at is null and (idempotency_key is null or " + exclusions + ")"
 
 	if q.db.Dialect == "postgres" {
 		return common + ` and not (payload_json::jsonb ?| array['aiRepair','graphModule','pipeline','simplifiedAction','environment'])`
@@ -223,6 +237,7 @@ func (q *Queue) beginStep(ctx context.Context, j *Job, b Binding, s Step, index 
 
 type Result struct {
 	Status, Phase, Message string
+	ImageArchive           *imagearchive.Evidence
 	Exit                   *int
 }
 
@@ -244,6 +259,13 @@ func (q *Queue) receipt(ctx context.Context, j *Job, id string, step bool, r Res
 				body = string(b)
 			}
 			summary = ",error_summary=nullif($7,'')"
+		}
+		if r.ImageArchive != nil {
+			b, e := json.Marshal(map[string]any{"imageArchive": r.ImageArchive})
+			if e != nil {
+				return e
+			}
+			body = string(b)
 		}
 		args := []any{r.Status, r.Exit, body, q.now(), id, j.ID}
 		if !step {
@@ -327,7 +349,7 @@ func (q *Queue) recover(ctx context.Context) error {
 	if e = q.ownerOK(ctx, tx); e != nil {
 		return e
 	}
-	query := q.sql(`select id,status,task_type from tasks where task_type in ('COMMAND','OPERATION_PLAN') and lease_owner like 'go-worker/%' and status in ('RUNNING','CANCEL_REQUESTED') and lease_expires_at<=$1 order by lease_expires_at,id limit 50`)
+	query := q.sql(`select id,status,task_type from tasks where task_type in ('COMMAND','OPERATION_PLAN','IMAGE_OPERATION') and lease_owner like 'go-worker/%' and status in ('RUNNING','CANCEL_REQUESTED') and lease_expires_at<=$1 order by lease_expires_at,id limit 50`)
 	if q.files {
 		query = strings.Replace(query, "'COMMAND','OPERATION_PLAN'", "'COMMAND','OPERATION_PLAN','CONFIG_FILE'", 1)
 	}

@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// Remove only generated command/plan/config logs, after the parent tombstone
+// Remove only generated task logs and image downloads, after the parent tombstone
 // has been locked. An unrecognised entry preserves the directory for review.
 func Remove(dir, id, key string, created int64) error {
 	date := time.UnixMilli(created).UTC()
@@ -60,6 +60,14 @@ func Remove(dir, id, key string, created int64) error {
 			owned = append(owned, entry)
 		}
 		owned = append(owned, sub)
+	}
+	for _, suffix := range []string{".image.tar.gz.part", ".image.tar.gz"} {
+		archive := p + suffix
+		// A crash during publication can leave both names pointing to the same file.
+		if e = regularPath(root, archive); e != nil {
+			return e
+		}
+		owned = append(owned, archive)
 	}
 	owned = append(owned, p)
 	for _, f := range owned {

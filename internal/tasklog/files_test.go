@@ -35,11 +35,23 @@ func TestOffsetAndCleanup(t *testing.T) {
 	if e = os.Remove(unrelated); e != nil {
 		t.Fatal(e)
 	}
+	archive := filepath.Join(dir, key+".image.tar.gz")
+	if e = os.WriteFile(archive+".part", []byte("archive"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.Link(archive+".part", archive); e != nil {
+		t.Fatal(e)
+	}
 	if e = Remove(dir, id, key, 0); e != nil {
 		t.Fatal(e)
 	}
 	if e = Remove(dir, id, key, 0); e != nil {
 		t.Fatal(e)
+	}
+	for _, name := range []string{archive, archive + ".part"} {
+		if _, e = os.Lstat(name); !os.IsNotExist(e) {
+			t.Fatal("archive retained", e)
+		}
 	}
 	if e = os.Symlink(filepath.Join(dir, "other"), filepath.Join(dir, key)); e != nil {
 		t.Fatal(e)

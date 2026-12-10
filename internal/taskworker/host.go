@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,6 +21,7 @@ import (
 
 // A Host owns one polling loop. Request cancellation never reaches its jobs.
 type Host struct {
+	ImageDownload func(context.Context, *Job, Binding, func(context.Context) error) Result
 	// ClaimRecovery is polled under the same process lease and job budget as task execution.
 	ClaimRecovery func(context.Context) (func(context.Context), error)
 	// Maintenance loops stop and join before the worker releases its ownership.
@@ -232,6 +235,8 @@ func (h *Host) runJob(parent context.Context, j *Job) {
 	forced := ""
 	if e := json.Unmarshal(j.Raw, &p); e != nil || p.MaxParallel < 1 || p.Timeout < 1 || (p.Strategy != "SEQUENTIAL" && p.Strategy != "PARALLEL") || (p.OperationChain == nil && len(p.Steps) == 0) {
 		forced = "FAILED"
+	} else if j.Kind == "IMAGE_OPERATION" && (h.ImageDownload == nil || len(p.Targets) != 1 || len(p.Steps) != 1 || p.Steps[0].Command != "" || p.Interactive || p.OperationChain != nil) {
+		forced = "FAILED"
 	} else {
 		pending, e := h.queue.members(ctx, j, p)
 		if e != nil {
@@ -280,7 +285,11 @@ func (h *Host) dispatch(ctx context.Context, j *Job, p Plan, pending []Binding) 
 		}
 		for i := 0; i < len(pending) && active < limit; {
 			b := pending[i]
-			release, ok := h.Connections.TryAcquire(b.Target.ID, j.Kind == "CONFIG_FILE")
+			host := b.Target.ID
+			if j.Kind == "IMAGE_OPERATION" {
+				host = net.JoinHostPort(b.Target.Host, strconv.Itoa(b.Target.Port))
+			}
+			release, ok := h.Connections.TryAcquire(host, j.Kind == "CONFIG_FILE" || j.Kind == "IMAGE_OPERATION")
 			if !ok {
 				if p.Strategy == "SEQUENTIAL" {
 					break
@@ -352,7 +361,10 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 		}
 		step, stop := context.WithTimeout(ctx, time.Duration(seconds)*time.Second)
 		var r Result
-		if j.Kind == "CONFIG_FILE" {
+		if j.Kind == "IMAGE_OPERATION" {
+			r = h.ImageDownload(step, j, b, check)
+			result = r
+		} else if j.Kind == "CONFIG_FILE" {
 			r = h.configChange(step, j, b)
 		} else if p.Interactive {
 			if h.vault == nil || j.Kind != "COMMAND" {
