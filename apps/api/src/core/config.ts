@@ -30,3 +30,9 @@ export function encryptionKey(): Buffer {
   if (!/^[a-f\d]{64}$/i.test(hex)) throw new Error('Invalid development encryption key');
   return Buffer.from(hex, 'hex');
 }
+export function goOwnsWorkerModule(name: string): boolean {
+  return (
+    process.env.TASK_EXECUTOR === 'go' &&
+    !!process.env.GO_CONTROL_MODULES?.split(',').some((entry) => entry.trim() === name)
+  );
+}

@@ -212,6 +212,38 @@ for (const dialect of ['sqlite', 'postgres'])
       await service.updateSettings({ enabled: true }, userId);
       assert.equal((await service.refresh(a)).metrics?.cpuPercent, null);
       assert.deepEqual((await service.list()).map((row) => row.serverId).sort(), [a, b].sort());
+      // A collector can return after its lease expired, before or after a new owner claimed it.
+      for (const replaced of [false, true]) {
+        await due();
+        const before = await count();
+        const sampling = new Promise<void>((r) => {
+          started = r;
+        });
+        block = new Promise<void>((r) => {
+          release = r;
+        });
+        const pending = service.refresh(a);
+        await sampling;
+        await db
+          .updateTable('monitor_hosts')
+          .set(
+            replaced
+              ? { lease: 'next-owner', lease_until: Date.now() + 30000 }
+              : { lease_until: 1 },
+          )
+          .where('server_id', '=', a)
+          .execute();
+        release!();
+        await pending;
+        block = undefined;
+        assert.equal(await count(), before);
+        const row = await db
+          .selectFrom('monitor_hosts')
+          .select('lease')
+          .where('server_id', '=', a)
+          .executeTakeFirstOrThrow();
+        assert.equal(row.lease, replaced ? 'next-owner' : null);
+      }
       assert.ok(
         (await db.selectFrom('servers').select('status').execute()).every(
           (row) => row.status === 'UNKNOWN',

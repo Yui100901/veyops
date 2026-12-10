@@ -20,7 +20,7 @@ func script(name string) string {
 	if err != nil {
 		panic(err)
 	}
-	return string(b)
+	return strings.ReplaceAll(string(b), "\r\n", "\n")
 }
 
 var legacyTimeDefault = regexp.MustCompile(`(?m)(^col:(?:service_)?environment_variables:(?:created_at|updated_at):bigint:true:'|"(?:created_at|updated_at)" bigint default )\d{13}`)

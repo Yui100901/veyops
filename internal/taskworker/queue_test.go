@@ -19,6 +19,10 @@ import (
 
 func databases(t *testing.T, run func(*testing.T, *Queue, *Queue)) {
 	t.Helper()
+	databasesAt(t, func(t *testing.T, a, b *Queue, _ string) { run(t, a, b) })
+}
+func databasesAt(t *testing.T, run func(*testing.T, *Queue, *Queue, string)) {
+	t.Helper()
 	for _, driver := range []string{"sqlite", "postgres"} {
 		t.Run(driver, func(t *testing.T) {
 			ctx := t.Context()
@@ -63,7 +67,7 @@ func databases(t *testing.T, run func(*testing.T, *Queue, *Queue)) {
 			qa, qb := NewQueue(a), NewQueue(b)
 			statement(t, qa, "insert into users(id,username,password_hash,created_at,updated_at) values('operator','operator','x',0,0)")
 			statement(t, qa, "insert into credentials(id,name,type,ciphertext,nonce,auth_tag,created_by,created_at,updated_at) values('cred','fixture','SSH_PASSWORD','x','rev','x','operator',0,0)")
-			run(t, qa, qb)
+			run(t, qa, qb, loc)
 		})
 	}
 }
