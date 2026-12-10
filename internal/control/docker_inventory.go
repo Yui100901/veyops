@@ -130,35 +130,7 @@ func (a *API) dockerInventory(r chi.Router) {
 		}
 		return report, q.verifyDocker(t)
 	})
-	a.direct(r, http.MethodGet, "servers/{id}/runtime-services", 200, signed, func(q *request) (any, error) {
-		if q.URL.Query().Get("type") != "DOCKER" {
-			if q.api.SharedGraph == nil {
-				return nil, reject(503, "服务清单暂不可用")
-			}
-			return graphInvocation{}, nil
-		}
-		t, e := q.dockerTarget()
-		if e != nil {
-			return nil, e
-		}
-		var rows []dockerinventory.Instance
-		problems := []object{}
-		e = q.readDocker(t, func(ctx context.Context, d *dockerReader) error {
-			var err error
-			rows, err = d.Containers(ctx)
-			return err
-		})
-		if err := q.verifyDocker(t); err != nil {
-			return nil, err
-		}
-		if e != nil {
-			rows = []dockerinventory.Instance{}
-			problems = append(problems, object{"type": "DOCKER", "message": "无法读取 Docker 清单，请检查 Socket、转发和权限"})
-		} else if e = q.linkContainers(t.ID, rows); e != nil {
-			return nil, e
-		}
-		return object{"items": rows, "observedAt": now(), "errors": problems}, nil
-	})
+	a.direct(r, http.MethodGet, "servers/{id}/runtime-services", 200, signed, (*request).runtimeInventory)
 }
 func (q *request) imageInventory() (any, error) {
 	t, e := q.dockerTarget()

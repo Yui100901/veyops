@@ -94,7 +94,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 		t.Fatal(n, e)
 	}
 	r := chi.NewRouter()
-	m, e := Modules("auth,credentials,settings,servers,favorites,git-catalog,environment-sets,backups,deployment-config,config-file-results,operation-plans")
+	m, e := Modules("docker-inventory,auth,credentials,settings,servers,favorites,git-catalog,environment-sets,backups,deployment-config,config-file-results,operation-plans")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -241,6 +241,8 @@ func controlScenario(t *testing.T, driver, loc string) {
 	server := data(call("POST", "servers", object{"name": "ssh", "host": host["host"], "port": host["port"], "credentialId": cred["id"], "username": "ops", "hostKeyAcceptanceToken": probe["acceptanceToken"]}, 201))
 	sid := field(server, "id")
 	host["serverId"] = sid
+	serve()
+	testMixedDockerSection(t, a, call, sid)
 	serve()
 	changed := data(call("POST", "servers/host-key/probe", host, 201))
 	if changed["matchesPrevious"] != false {
