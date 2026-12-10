@@ -132,7 +132,7 @@ func (q *request) hostEvidence(hosts string) ([]impactEvidence, error) {
 		`select x.server_id,'任务目标快照' as source,t.name, case when x.status='RUNNING' then '正在运行' else '目标已确定，等待执行' end as detail,'#/tasks/'||t.id as href
  from task_targets x join tasks t on t.id=x.task_id where t.deleted_at is null and t.status in ('PENDING','RUNNING','CANCEL_REQUESTED') and x.status in ('PENDING','RUNNING') and x.server_id in (` + q.listParam() + `) order by x.server_id,t.id`,
 		`select a.server_id,'周期地址探测' as source,s.name||' / '||l.name as name,'该主机是探测来源，下线期间可能缺少观测' as detail,
- '#/projects/'||p.id||'/services?serviceId='||s.id||'&probe='||l.id as href
+ p.id as project_id,s.id as service_id,l.id as probe_id
  from address_probes a join service_addresses l on l.id=a.address_id join services s on s.id=l.service_id join projects p on p.id=s.project_id
  where a.enabled=1 and s.archived_at is null and p.deleted_at is null and a.server_id in (` + q.listParam() + `) order by a.server_id,l.id`,
 		`with active as (select d.server_id,p.name as project,s.name as service,r.task_id,
@@ -151,7 +151,11 @@ func (q *request) hostEvidence(hosts string) ([]impactEvidence, error) {
 			return nil, err
 		}
 		for _, r := range rows {
-			out = append(out, impactEvidence{field(r, "server_id"), field(r, "source"), field(r, "name"), field(r, "detail"), field(r, "href"), 0})
+			href := field(r, "href")
+			if probe := field(r, "probe_id"); probe != "" {
+				href = "#/projects/" + field(r, "project_id") + "/services?serviceId=" + url.QueryEscape(field(r, "service_id")) + "&probe=" + url.QueryEscape(probe)
+			}
+			out = append(out, impactEvidence{field(r, "server_id"), field(r, "source"), field(r, "name"), field(r, "detail"), href, 0})
 		}
 	}
 	return out, nil
