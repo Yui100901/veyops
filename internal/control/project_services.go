@@ -149,24 +149,9 @@ func (q *request) saveProjectService(project, id string, o object) (object, erro
 	}
 	details := object{"serviceId": id, "revision": revision, "removedAddressIds": removed}
 	if raw, has := o["artifactDefinitionIds"]; has {
-		var ids []string
-		if json.Unmarshal([]byte(encode(raw)), &ids) != nil || ids == nil || len(ids) > 100 || len(ids) != len(distinct(ids)) {
-			return nil, reject(400, "请选择当前项目的产物定义")
-		}
-		var n int
-		if e = q.row("select count(*) from project_artifact_definitions where project_id=? and id in("+q.listParam()+")", project, encode(ids)).Scan(&n); e != nil {
+		ids, e := q.replaceServiceDefinitions(project, id, raw)
+		if e != nil {
 			return nil, e
-		}
-		if n != len(ids) {
-			return nil, reject(400, "请选择当前项目的产物定义")
-		}
-		if _, e = q.exec("delete from project_artifact_definition_services where service_id=?", id); e != nil {
-			return nil, e
-		}
-		for _, aid := range ids {
-			if _, e = q.exec("insert into project_artifact_definition_services(artifact_definition_id,service_id) values(?,?)", aid, id); e != nil {
-				return nil, e
-			}
 		}
 		details["artifactDefinitionIds"] = ids
 	}
@@ -178,4 +163,28 @@ func (q *request) saveProjectService(project, id string, o object) (object, erro
 		action = "service.create"
 	}
 	return object{"id": id, "projectId": project, "name": name, "slug": slug, "serviceType": kind, "runtimeName": runtime, "description": desc, "revision": revision, "logCollection": logs, "addresses": links}, q.audit(action, "project", project, details)
+}
+
+func (q *request) replaceServiceDefinitions(project, id string, raw any) ([]string, error) {
+	var e error
+	var ids []string
+	if json.Unmarshal([]byte(encode(raw)), &ids) != nil || ids == nil || len(ids) > 100 || len(ids) != len(distinct(ids)) {
+		return nil, reject(400, "请选择当前项目的产物定义")
+	}
+	var n int
+	if e = q.row("select count(*) from project_artifact_definitions where project_id=? and id in("+q.listParam()+")", project, encode(ids)).Scan(&n); e != nil {
+		return nil, e
+	}
+	if n != len(ids) {
+		return nil, reject(400, "请选择当前项目的产物定义")
+	}
+	if _, e = q.exec("delete from project_artifact_definition_services where service_id=?", id); e != nil {
+		return nil, e
+	}
+	for _, aid := range ids {
+		if _, e = q.exec("insert into project_artifact_definition_services(artifact_definition_id,service_id) values(?,?)", aid, id); e != nil {
+			return nil, e
+		}
+	}
+	return ids, nil
 }

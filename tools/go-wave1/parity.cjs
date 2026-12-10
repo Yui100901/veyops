@@ -156,6 +156,7 @@ async function check(driver, dsn) {
       assert.equal(bytes.readUInt16BE(), 0x1f8b);
     }
     if (process.env.GO_CONTROL_MODULES?.split(',').includes('deployment-config')) {
+      await require('../go-wave2/project-resources.cjs')({ db, old, origin, request, admin });
       const route = '/projects/' + project + '/variables';
       const initial = await compare(route, admin);
       const rows = [

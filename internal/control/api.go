@@ -37,9 +37,10 @@ func New(db *store.Store, secure bool) *API {
 }
 
 type problem struct {
-	status  int
-	message string
-	details object
+	status     int
+	message    string
+	details    object
+	references []object
 }
 
 func (e *problem) Error() string        { return e.message }
@@ -91,6 +92,9 @@ func (a *API) register(r chi.Router, method, path string, status int, permission
 			}
 			w.WriteHeader(p.status)
 			body := object{"code": "HTTP_" + strconv.Itoa(p.status), "message": p.message}
+			if len(p.references) > 0 {
+				body["references"] = p.references
+			}
 			if p.details != nil {
 				body["details"] = p.details
 			}
