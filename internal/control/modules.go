@@ -33,6 +33,8 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	}
 	if m["deployment-config"] {
 		a.projectWrites(r)
+		a.projectVariables(r)
+		a.serviceRepositories(r)
 		a.serviceWrites(r)
 		a.deploymentConfig(r)
 	}

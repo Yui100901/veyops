@@ -3,7 +3,9 @@ package secrets
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -13,7 +15,10 @@ import (
 	"strings"
 )
 
-type Vault struct{ aead cipher.AEAD }
+type Vault struct {
+	aead cipher.AEAD
+	key  [32]byte
+}
 type Envelope struct{ Ciphertext, Nonce, Tag string }
 
 func New(key []byte) (*Vault, error) {
@@ -25,7 +30,7 @@ func New(key []byte) (*Vault, error) {
 		return nil, e
 	}
 	a, e := cipher.NewGCM(b)
-	return &Vault{a}, e
+	return &Vault{a, [32]byte(key)}, e
 }
 func Key() ([]byte, error) {
 	s := os.Getenv("ENCRYPTION_KEY")
@@ -128,4 +133,12 @@ func (v *Vault) SealBound(aad, text string) (string, error) {
 	frame := append(nonce, encrypted[n:]...)
 	frame = append(frame, encrypted[:n]...)
 	return base64.StdEncoding.EncodeToString(frame), nil
+}
+
+// VariableRevision matches the shared revision protocol used by the project editor.
+func (v *Vault) VariableRevision(entries string) string {
+	mac := hmac.New(sha256.New, v.key[:])
+	mac.Write([]byte("variable-scope\x00"))
+	mac.Write([]byte(entries))
+	return hex.EncodeToString(mac.Sum(nil))
 }

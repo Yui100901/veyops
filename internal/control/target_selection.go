@@ -194,7 +194,7 @@ func (q *request) resolveSelection(s selectedHosts) ([]sshTarget, object, error)
 // Preserve JSON.stringify ordering/escaping so a Go preview can be confirmed by Nest.
 var jsSeparators = regexp.MustCompile(`(\\+)u202([89])`)
 
-func selectionHash(input any) string {
+func jsJSON(input any) string {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
@@ -210,7 +210,10 @@ func selectionHash(input any) string {
 		}
 		return m[:n-1] + sep
 	})
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(s)))
+	return s
+}
+func selectionHash(input any) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(jsJSON(input))))
 }
 func previewCommandTargets(q *request) (any, error) {
 	o, e := q.body("serverIds", "groupIds", "projectIds", "environmentIds", "deploymentTargetIds", "savedTargetId", "tags", "sourceTaskId")

@@ -38,7 +38,12 @@ func (limitedTransport) RoundTrip(q *http.Request) (*http.Response, error) {
 	if e != nil {
 		return nil, e
 	}
-	r.Body = limitedBody{io.LimitReader(r.Body, (64<<20)+1), r.Body}
+	const maxResponse = 64 << 20
+	if r.ContentLength > maxResponse {
+		r.Body.Close()
+		return nil, errors.New("Git metadata response exceeds byte limit")
+	}
+	r.Body = limitedBody{io.LimitReader(r.Body, maxResponse), r.Body}
 	return r, nil
 }
 func (remote Repository) read(ctx context.Context, sha, ref string, depth int, filter packp.Filter, visit func(*git.Repository) error) error {
@@ -81,6 +86,9 @@ func (remote Repository) History(ctx context.Context, branch, sha string, limit 
 		head, e := r.Reference("refs/heads/metadata", true)
 		if e != nil {
 			return e
+		}
+		if head.Hash().String() != sha {
+			return errors.New("Git branch changed during metadata read")
 		}
 		it, e := r.Log(&git.LogOptions{From: head.Hash(), Order: git.LogOrderCommitterTime})
 		if e != nil {

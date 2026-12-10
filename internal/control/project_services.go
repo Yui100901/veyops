@@ -14,6 +14,26 @@ var resourceSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 func (a *API) serviceWrites(r chi.Router) {
 	const base = "projects/{project}/services"
+	a.direct(r, "POST", base+"/generate-addresses", 200, operator, generateLinks)
+	for _, path := range []string{base, base + "/{service}"} {
+		a.route(r, "GET", path, 200, signed, func(q *request) (any, error) {
+			project, id := chi.URLParam(q.Request, "project"), chi.URLParam(q.Request, "service")
+			if e := q.project(project); e != nil {
+				return nil, e
+			}
+			rows, e := q.projectServices(project, id)
+			if e != nil {
+				return nil, e
+			}
+			if id != "" {
+				if len(rows) == 0 {
+					return nil, reject(404, "服务不存在")
+				}
+				return rows[0], nil
+			}
+			return rows, nil
+		})
+	}
 	save := func(q *request) (any, error) {
 		if e := q.graphLock(); e != nil {
 			return nil, e

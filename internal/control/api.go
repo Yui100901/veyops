@@ -29,10 +29,11 @@ type API struct {
 	gate           loginGate
 	hashSlots      chan struct{}
 	refSlots       chan struct{}
+	probeSlots     chan struct{}
 }
 
 func New(db *store.Store, secure bool) *API {
-	return &API{Database: db, Secure: secure, hashSlots: make(chan struct{}, 4), refSlots: make(chan struct{}, 4)}
+	return &API{Database: db, Secure: secure, hashSlots: make(chan struct{}, 4), refSlots: make(chan struct{}, 4), probeSlots: make(chan struct{}, 4)}
 }
 
 type problem struct {

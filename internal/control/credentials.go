@@ -17,6 +17,7 @@ var secretMeta = regexp.MustCompile(`(?i)password|secret|token|key`)
 var types = []string{"SSH_PASSWORD", "SSH_KEY", "GIT_TOKEN", "GIT_PASSWORD", "API_KEY", "API_SECRET", "DOCKER_REGISTRY", "USERNAME_PASSWORD", "CUSTOM_SECRET"}
 
 func (a *API) credentialRoutes(r chi.Router) {
+	a.direct(r, "POST", "credentials/{id}/usage/check", 201, admin, a.verifyUsage)
 	a.route(r, "GET", "credentials", 200, signed, func(q *request) (any, error) {
 		return q.rows("select " + credFields + " from credentials where type<>'ENVIRONMENT_VARIABLE' order by created_at desc")
 	})

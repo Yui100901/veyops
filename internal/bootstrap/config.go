@@ -109,7 +109,7 @@ func Serve(ctx context.Context) error {
 		}
 		defer writer.Close()
 		api := control.New(writer, os.Getenv("COOKIE_SECURE") == "true")
-		if runWorker || modules["command-input"] || modules["credentials"] || modules["git-catalog"] || modules["environment-sets"] {
+		if runWorker || modules["command-input"] || modules["credentials"] || modules["git-catalog"] || modules["environment-sets"] || modules["deployment-config"] {
 			key, e := secrets.Key()
 			if e != nil {
 				return e

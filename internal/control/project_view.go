@@ -60,7 +60,7 @@ func (q *request) projectView(id string) (object, error) {
 	}
 	p["environments"] = rows
 	p["environmentCount"] = len(rows)
-	services, e := q.projectServices(id)
+	services, e := q.projectServices(id, "")
 	if e != nil {
 		return nil, e
 	}
@@ -68,8 +68,14 @@ func (q *request) projectView(id string) (object, error) {
 	p["serviceCount"] = len(services)
 	return p, nil
 }
-func (q *request) projectServices(project string) ([]object, error) {
-	services, e := q.rows(`select id,name,slug,description,service_type as "serviceType",runtime_name as "runtimeName",project_id as "projectId",revision,log_settings_json from services where project_id=? and archived_at is null order by created_at,id`, project)
+func (q *request) projectServices(project, id string) ([]object, error) {
+	filter := ""
+	args := []any{project}
+	if id != "" {
+		filter = " and s.id=?"
+		args = append(args, id)
+	}
+	services, e := q.rows(`select id,name,slug,description,service_type as "serviceType",runtime_name as "runtimeName",project_id as "projectId",revision,log_settings_json from services s where project_id=? and archived_at is null`+filter+" order by created_at,id", args...)
 	if e != nil {
 		return nil, e
 	}
@@ -85,7 +91,7 @@ func (q *request) projectServices(project string) ([]object, error) {
 		s["addresses"] = []object{}
 		by[field(s, "id")] = s
 	}
-	links, e := q.rows(`select a.*,h.host,p.enabled,p.revision,p.server_id as "serverId",p.current_json as observation,p.certificate_days as days,l.name as location from service_addresses a join services s on s.id=a.service_id left join servers h on h.id=a.binding_server_id left join address_probes p on p.address_id=a.id left join servers l on l.id=p.server_id where s.project_id=? and s.archived_at is null order by a.service_id,a.position,a.id`, project)
+	links, e := q.rows(`select a.*,h.host,p.enabled,p.revision,p.server_id as "serverId",p.current_json as observation,p.certificate_days as days,l.name as location from service_addresses a join services s on s.id=a.service_id left join servers h on h.id=a.binding_server_id left join address_probes p on p.address_id=a.id left join servers l on l.id=p.server_id where s.project_id=? and s.archived_at is null`+filter+" order by a.service_id,a.position,a.id", args...)
 	if e != nil {
 		return nil, e
 	}

@@ -155,6 +155,65 @@ async function check(driver, dsn) {
       const bytes = Buffer.from(await archive.arrayBuffer());
       assert.equal(bytes.readUInt16BE(), 0x1f8b);
     }
+    if (process.env.GO_CONTROL_MODULES?.split(',').includes('deployment-config')) {
+      const route = '/projects/' + project + '/variables';
+      const initial = await compare(route, admin);
+      const rows = [
+        { key: 'a', value: 'mixed' },
+        { key: 'A', isSecret: true, value: 'fixture-sensitive' },
+        { key: 'A_B', value: '<a>&' },
+        { key: 'aa', value: 'line\u2028next' },
+      ];
+      const put = await request(old, route, admin, 'PUT', {
+        expectedRevision: initial.revision,
+        variables: rows,
+      });
+      assert.equal(put.status, 200);
+      const next = await compare(route, admin);
+      const change = await request(origin, route, admin, 'PUT', {
+        expectedRevision: next.revision,
+        variables: [
+          { key: 'A', isSecret: true, keepSecret: true },
+          { key: 'a', value: 'changed' },
+        ],
+      });
+      assert.equal(change.status, 200, await change.clone().text());
+      await compare(route, admin);
+      assert.equal(
+        (
+          await request(origin, route, admin, 'PUT', {
+            expectedRevision: next.revision,
+            variables: [],
+          })
+        ).status,
+        409,
+      );
+      await compare('/projects/' + project + '/services', admin);
+      await compare('/projects/' + project + '/services/' + serviceId, admin);
+    }
+    if (process.env.GO_CONTROL_MODULES?.split(',').includes('servers')) {
+      const serverId = '10000000-0000-4000-8000-000000000001';
+      await db
+        .updateTable('servers')
+        .set({ host_key_fingerprint: 'SHA256:' + 'z'.repeat(43) })
+        .where('id', '=', serverId)
+        .execute();
+      const saved = await request(origin, '/saved-targets', admin, 'POST', {
+        name: 'host preview',
+        includeServerIds: [serverId],
+      });
+      assert.equal(saved.status, 201);
+      const rule = (await saved.json()).data.id;
+      for (const selection of [{ serverIds: [serverId, serverId] }, { savedTargetId: rule }]) {
+        const outputs = [];
+        for (const host of [old, origin]) {
+          const response = await request(host, '/commands/preview', admin, 'POST', selection);
+          assert.equal(response.status, 201, await response.clone().text());
+          outputs.push((await response.json()).data);
+        }
+        assert.deepEqual(outputs[1], outputs[0]);
+      }
+    }
     if (process.env.GO_CONTROL_MODULES?.split(',').includes('auth')) {
       for (const [issuer, revoker] of [
         [old, origin],
@@ -190,11 +249,38 @@ async function check(driver, dsn) {
         for (const host of [old, origin])
           assert.equal((await request(host, '/auth/me', original)).status, 401);
         const current = await signIn(revoker, password + '2');
+        let stream;
+        if (process.env.GO_CONTROL_MODULES.split(',').includes('task-logs')) {
+          const taskId = '10000000-0000-4000-8000-000000000003';
+          await db
+            .updateTable('tasks')
+            .set({ status: 'RUNNING' })
+            .where('id', '=', taskId)
+            .execute();
+          const response = await fetch(
+            origin + '/api/v1/tasks/' + taskId + '/logs/stream?offset=100000',
+            {
+              headers: { cookie: current },
+              signal: AbortSignal.timeout(8000),
+            },
+          );
+          assert.equal(response.status, 200);
+          stream = response.body.getReader();
+          assert.equal((await stream.read()).done, false);
+        }
         assert.equal(
           (await request(issuer, '/users/' + userId, admin, 'PATCH', { status: 'DISABLED' }))
             .status,
           200,
         );
+        if (stream) {
+          while (!(await stream.read()).done) {}
+          await db
+            .updateTable('tasks')
+            .set({ status: 'SUCCESS' })
+            .where('id', '=', '10000000-0000-4000-8000-000000000003')
+            .execute();
+        }
         for (const host of [old, origin])
           assert.equal((await request(host, '/auth/me', current)).status, 401);
       }

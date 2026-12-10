@@ -35,6 +35,25 @@ func (a *API) liveRepository(q *request) (any, error) {
 	remote := gitmetadata.Repository{URL: addr, User: user, Password: secret}
 	action := q.URL.Path[strings.LastIndex(q.URL.Path, "/")+1:]
 	query := q.URL.Query()
+	limit := 20
+	branch := query.Get("branch")
+	if action == "commits" {
+		for key, v := range query {
+			if len(v) != 1 || key != "limit" && key != "branch" {
+				return nil, reject(400, "提交查询参数无效")
+			}
+		}
+		if query.Has("limit") {
+			limit, e = strconv.Atoi(query.Get("limit"))
+			if e != nil || limit < 1 || limit > 50 || strconv.Itoa(limit) != query.Get("limit") {
+				return nil, reject(400, "提交查询数量必须在 1 到 50 之间")
+			}
+		}
+
+		if query.Has("branch") && !validRef(branch) {
+			return nil, reject(400, "请选择有效分支")
+		}
+	}
 	var result any
 	if action == "environment-files" {
 		sha := strings.ToLower(query.Get("commitSha"))
@@ -57,19 +76,7 @@ func (a *API) liveRepository(q *request) (any, error) {
 		case "branches":
 			result = object{"branches": refs.Branches, "defaultBranch": refs.Default}
 		case "commits":
-			limit := 20
-			for key, v := range query {
-				if len(v) != 1 || key != "limit" && key != "branch" {
-					return nil, reject(400, "提交查询参数无效")
-				}
-			}
-			if query.Has("limit") {
-				limit, e = strconv.Atoi(query.Get("limit"))
-				if e != nil || limit < 1 || limit > 50 || strconv.Itoa(limit) != query.Get("limit") {
-					return nil, reject(400, "提交查询数量必须在 1 到 50 之间")
-				}
-			}
-			branch := query.Get("branch")
+
 			if !query.Has("branch") && refs.Default != nil {
 				branch = *refs.Default
 			}
