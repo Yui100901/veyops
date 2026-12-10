@@ -120,4 +120,5 @@ func checkObservations(t *testing.T, q *request, host, project, service string, 
 		t.Fatal("another user's read state changed", other, e)
 	}
 	checkMailRecovery(t, q, project)
+	checkDiscoveredBindings(t, q, host, project, service)
 }

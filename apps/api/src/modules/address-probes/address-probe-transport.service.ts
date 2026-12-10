@@ -1,9 +1,14 @@
+import { execFile } from 'node:child_process';
+import { isAbsolute } from 'node:path';
+import { promisify } from 'node:util';
 import { remoteTrace, type DiagnosticTrace } from './diagnostic-trace';
 import { Injectable } from '@nestjs/common';
 import { SshService } from '../../infrastructure/ssh/ssh.service';
 import { observation, probeDeadlineMs, probeUrl, readEndpoint } from './address-probe-http';
 import { parseRemoteProbe, remoteProbeCommand } from './address-probe-remote';
 import type { ProbeJob, ProbeObservation } from './address-probe.types';
+
+const executeProbe = promisify(execFile);
 
 @Injectable()
 export class AddressProbeTransport {
@@ -17,7 +22,31 @@ export class AddressProbeTransport {
     const url = probeUrl(job.url);
     if (!url) return observation('UNKNOWN', 'POLICY');
     const signal = AbortSignal.any([stop, AbortSignal.timeout(probeDeadlineMs)]);
-    if (job.serverId === null) return readEndpoint(url, signal, undefined, undefined, trace);
+    if (job.serverId === null) {
+      const binary = process.env.VEYOPS_ADDRESS_PROBE_GO_BINARY;
+      if (!binary) return readEndpoint(url, signal, undefined, undefined, trace);
+      if (!isAbsolute(binary)) return observation('UNKNOWN', 'LOCATION');
+      try {
+        const pending = executeProbe(binary, ['address-probe'], {
+          signal,
+          windowsHide: true,
+          maxBuffer: 8192,
+        });
+        pending.child.stdin?.on('error', () => {}); // A cancelled child can close stdin before the write.
+        pending.child.stdin?.end(url.href);
+        const raw = JSON.parse((await pending).stdout);
+        const stages = remoteTrace(raw.trace);
+        delete raw.trace;
+        const result = parseRemoteProbe(JSON.stringify(raw), url.protocol === 'https:');
+        if (stages && result) {
+          if (trace) Object.assign(trace, stages);
+          return result;
+        }
+      } catch {
+        /* A failed probe process has no endpoint observation. */
+      }
+      return observation('UNKNOWN', 'LOCATION');
+    }
     if (!job.target || job.target.id !== job.serverId) return observation('UNKNOWN', 'LOCATION');
     try {
       let bytes = 0;

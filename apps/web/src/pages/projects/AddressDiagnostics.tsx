@@ -15,6 +15,7 @@ interface Report {
     name: string;
     checkedAt: number | null;
     interrupted: boolean;
+    discarded?: boolean;
     result: null | {
       category: keyof typeof probeCategories;
       addresses: string[];
@@ -41,7 +42,9 @@ export function AddressDiagnostics({
   const servers = useResource<Server[]>(canEdit ? '/servers' : null);
   const path = '/service-addresses/' + config.addressId + '/probe/diagnostics';
   const reports = useResource<Report[]>(path + '?page=' + page, poll ? 1500 : 0);
-  const pending = reports.data?.some((r) => r.locations.some((l) => !l.result && !l.interrupted));
+  const pending = reports.data?.some((r) =>
+    r.locations.some((l) => !l.result && !l.interrupted && !l.discarded),
+  );
   useEffect(() => {
     if (reports.data) setPoll(!!pending);
   }, [reports.data, pending]);
@@ -148,11 +151,13 @@ export function AddressDiagnostics({
                       );
                     })}
                     <td>
-                      {l.result
-                        ? probeCategories[l.result.category]
-                        : l.interrupted
-                          ? '诊断中断'
-                          : '等待结果'}
+                      {l.discarded
+                        ? '地址已更新，已忽略旧回执'
+                        : l.result
+                          ? probeCategories[l.result.category]
+                          : l.interrupted
+                            ? '诊断中断'
+                            : '等待结果'}
                     </td>
                     <td>{formatTime(l.checkedAt)}</td>
                   </tr>

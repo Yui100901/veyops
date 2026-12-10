@@ -487,3 +487,7 @@ SDK 按子模块标签发布，例如 `sdk/v0.1.0`；CLI 二进制与维序分�
 #### Engine 镜像下载任务（#94）
 
 启用 `TASK_EXECUTOR=go` 与 `GO_CONTROL_MODULES=image-downloads` 后，现有镜像页创建的“导出 → 下载”任务由内嵌 Worker 认领。Worker 核对服务器、SSH 凭据版本、daemon ID 和镜像 ID，在选定平台按不可变 ID 调用 Engine SDK。归档通过 SSH socket 流式写入平台任务目录，核对配置摘要、镜像层和归档边界，压缩文件上限 1 GiB。发布前再次验证任务租约与来源身份，步骤及目标回执均记录 SHA-256、字节数、平台和镜像身份。已有任务下载地址与授权规则继续使用。导出到目标服务器、导入、迁移和远端镜像修改动作需要相应的执行器。
+
+### 应用离线包预检（#97）
+
+在 Go 网关的 `GO_CONTROL_MODULES` 加入 `application-packages`。管理员在容器应用迁移的「离线包」页选择 dm 单包，或同时选择首卷、后续分卷及 .parts.json。支持历史单容器清单和多容器清单，均要求完整校验和。信任策略复用 VEYOPS_APP_TRUSTED_KEY 和 VEYOPS_APP_REQUIRE_SIGNATURE。分卷、解密、签名、校验和和清单由 SDK 验证。目标映射供离线核对，实际目标端冲突仍需在线预检。dm v1 仅含卷元数据。原 .veyapp 包继续使用恢复密钥导入，可独立识别包含实际卷备份的条目。

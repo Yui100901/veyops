@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/Yui100901/veyops/internal/backup"
+	"github.com/Yui100901/veyops/internal/workspace"
 	"os"
 	"os/signal"
 	"syscall"
@@ -13,6 +14,13 @@ import (
 )
 
 func run(ctx context.Context, args []string) error {
+	if len(args) >= 3 && args[0] == "directory-digest" && (args[1] == "strict" || args[1] == "export") {
+		result, e := workspace.Directory(ctx, args[2], args[1] == "export", args[3:])
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(os.Stdout).Encode(result)
+	}
 	if len(args) > 0 && args[0] == "checkout" {
 		return checkout(ctx, args[1:])
 	}
@@ -46,6 +54,8 @@ func run(ctx context.Context, args []string) error {
 			return bootstrap.Serve(ctx)
 		case "migrate":
 			return bootstrap.Migrate(ctx)
+		case "address-probe":
+			return probeAddress(ctx)
 		case "version":
 			fmt.Println(bootstrap.Version)
 			return nil

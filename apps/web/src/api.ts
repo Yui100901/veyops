@@ -143,7 +143,10 @@ export async function apiResponse(path: string, options: RequestInit = {}): Prom
   const response = await fetch(`/api/v1${path}`, {
     ...options,
     credentials: 'include',
-    headers: { 'Content-Type': 'application/json', ...options.headers },
+    headers:
+      options.body instanceof FormData
+        ? options.headers
+        : { 'Content-Type': 'application/json', ...options.headers },
   });
   if (!response.ok) {
     const body: {
