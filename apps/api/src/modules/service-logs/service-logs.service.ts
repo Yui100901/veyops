@@ -1,3 +1,4 @@
+import { goOwnsWorkerModule } from '../../core/config';
 import { dockerDiagnostic } from '../../infrastructure/docker/diagnostics';
 import {
   BadRequestException,
@@ -97,7 +98,8 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
     if (process.env.WORKER_ENABLED !== 'false') this.start();
   }
   start() {
-    if (this.timer || this.shutdown.signal.aborted) return;
+    if (this.timer || this.shutdown.signal.aborted || goOwnsWorkerModule('service-log-collector'))
+      return;
     const warn = () => this.logger.warn('服务日志采集调度失败，下轮将重试');
     const schedule = async () => {
       if (this.pruning) return;
@@ -379,6 +381,7 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
       .set({ lease })
       .where('id', '=', source.id)
       .where('lease', '=', lease)
+      .where('lease_until', '>', Date.now())
       .where('enabled', '=', 1)
       .where((eb) =>
         eb.exists(
@@ -501,6 +504,7 @@ export class ServiceLogsService implements OnApplicationBootstrap, OnModuleDestr
           })
           .where('id', '=', id)
           .where('lease', '=', lease)
+          .where('lease_until', '>', Date.now())
           .where('enabled', '=', 1)
           .returning('id')
           .executeTakeFirst();
