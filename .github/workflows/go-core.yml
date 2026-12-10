@@ -29,6 +29,13 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - name: Select compatible PostgreSQL backup tools
+        run: |
+          if [ ! -x /usr/lib/postgresql/17/bin/pg_dump ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y postgresql-client-17
+          fi
+          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
       - name: Build TypeScript application
         run: |
           npm ci
@@ -64,3 +71,10 @@ jobs:
           export VEYOPS_CHROMIUM_EXECUTABLE="$(command -v google-chrome)"
           node tools/go-wave1/parity.cjs sqlite
           node tools/go-wave1/parity.cjs postgres
+          export GO_CONTROL_MODULES=auth,credentials,settings,backups,servers,favorites,environment-sets,git-catalog,deployment-config
+          for driver in sqlite postgres; do
+            node tools/go-wave1/parity.cjs "$driver"
+            node tools/go-wave2/backup.cjs "$driver"
+          done
+          export VEYOPS_GIT_SOURCE_GO_BINARY="$VEYOPS_BINARY" VEYOPS_GIT_SOURCE_BROWSER=1
+          node --test apps/api/dist/tests/git-sources.test.js apps/api/dist/tests/task-engine.test.js

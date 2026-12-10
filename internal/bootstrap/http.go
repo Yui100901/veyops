@@ -50,6 +50,9 @@ func proxy(target *url.URL) http.Handler {
 	}, ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) { fail(w, 502, "原服务暂时不可用") }}
 }
 func New(db *store.Store, target *url.URL, enabled map[string]bool, web fs.FS) http.Handler {
+	return newRouter(db, target, enabled, web, nil)
+}
+func newRouter(db *store.Store, target *url.URL, enabled map[string]bool, web fs.FS, mount func(chi.Router)) http.Handler {
 	router := chi.NewRouter()
 	router.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +62,9 @@ func New(db *store.Store, target *url.URL, enabled map[string]bool, web fs.FS) h
 			next.ServeHTTP(w, r)
 		})
 	})
+	if mount != nil {
+		mount(router)
+	}
 	upstream := proxy(target)
 	router.Get(prefix+"health", func(w http.ResponseWriter, r *http.Request) {
 		send(w, 200, contract.HealthEnvelope{Data: contract.Health{Status: "ok", Version: Version}})

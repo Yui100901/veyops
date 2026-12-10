@@ -1,0 +1,272 @@
+package control
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/Yui100901/veyops/internal/secrets"
+	"github.com/Yui100901/veyops/internal/store"
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+)
+
+type API struct {
+	Vault          *secrets.Vault
+	Database       *store.Store
+	Secure         bool
+	creatingBackup atomic.Bool
+	gate           loginGate
+	hashSlots      chan struct{}
+	refSlots       chan struct{}
+}
+
+func New(db *store.Store, secure bool) *API {
+	return &API{Database: db, Secure: secure, hashSlots: make(chan struct{}, 4), refSlots: make(chan struct{}, 4)}
+}
+
+type problem struct {
+	status  int
+	message string
+	details object
+}
+
+func (e *problem) Error() string        { return e.message }
+func reject(code int, msg string) error { return &problem{status: code, message: msg} }
+
+type object = map[string]any
+
+const prefix = "/api/v1/"
+
+type request struct {
+	*http.Request
+	api    *API
+	user   User
+	token  string
+	tx     *sql.Tx
+	cookie *http.Cookie
+	raw    []byte
+}
+type action func(*request) (any, error)
+type policy int
+
+const (
+	public policy = iota
+	signed
+	unrestrictedPassword
+	operator
+	admin
+)
+
+func (a *API) route(r chi.Router, method, path string, status int, permission policy, f action) {
+	a.register(r, method, path, status, permission, true, f)
+}
+func (a *API) direct(r chi.Router, method, path string, status int, permission policy, f action) {
+	a.register(r, method, path, status, permission, false, f)
+}
+func (a *API) register(r chi.Router, method, path string, status int, permission policy, transactional bool, f action) {
+	r.MethodFunc(method, prefix+path, func(w http.ResponseWriter, h *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		q := &request{Request: h, api: a}
+		if c, e := h.Cookie("veyops_session"); e == nil {
+			q.token = c.Value
+		}
+		data, err := a.handle(q, w, method, path, permission, transactional, f)
+		if err != nil {
+			var p *problem
+			if !errors.As(err, &p) {
+				p = &problem{status: 500, message: "服务器内部错误，请检查服务日志"}
+			}
+			w.WriteHeader(p.status)
+			body := object{"code": "HTTP_" + strconv.Itoa(p.status), "message": p.message}
+			if p.details != nil {
+				body["details"] = p.details
+			}
+			_ = json.NewEncoder(w).Encode(object{"error": body})
+			return
+		}
+		if file, ok := data.(*download); ok {
+			file.send(w)
+			return
+		}
+		if q.cookie != nil {
+			http.SetCookie(w, q.cookie)
+		}
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(object{"data": data})
+	})
+}
+func (a *API) handle(q *request, w http.ResponseWriter, method, path string, permission policy, transactional bool, f action) (any, error) {
+	write := method != "GET"
+	if write {
+		if q.Header.Get("Sec-Fetch-Site") == "cross-site" {
+			return nil, reject(403, "不允许跨站请求")
+		}
+		if origin := q.Header.Get("Origin"); origin != "" {
+			u, e := url.Parse(origin)
+			if e != nil || u.Host == "" || u.User != nil || u.Host != q.Host {
+				return nil, reject(403, "不允许跨站请求")
+			}
+		}
+	}
+	if permission != public {
+		if err := q.authorize(permission, false); err != nil {
+			return nil, err
+		}
+	}
+	if write {
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Now().Add(15 * time.Second))
+		b, e := io.ReadAll(http.MaxBytesReader(w, q.Body, 100<<10))
+		_ = rc.SetReadDeadline(time.Time{})
+		if e != nil {
+			var large *http.MaxBytesError
+			if errors.As(e, &large) {
+				return nil, reject(413, "请求正文过大")
+			}
+			return nil, reject(400, "无效正文")
+		}
+		q.raw = b
+	}
+	if !write || permission == public || !transactional {
+		return f(q)
+	}
+	return q.write(permission, strings.HasPrefix(path, "users/"), f)
+}
+func (q *request) write(p policy, adminLock bool, f action) (any, error) {
+	tx, err := q.api.Database.BeginTx(q.Context(), nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	q.tx = tx
+	defer func() { q.tx = nil }()
+	if adminLock {
+		if err = q.lock("auth:user-management-lock"); err != nil {
+			return nil, err
+		}
+	}
+	if err = q.authorize(p, true); err != nil {
+		return nil, err
+	}
+	data, err := f(q)
+	if err != nil {
+		return nil, err
+	}
+	return data, tx.Commit()
+}
+func (q *request) bind(query string) string {
+	if q.api.Database.Dialect != "postgres" {
+		return query
+	}
+	parts := strings.Split(query, "?")
+	var b strings.Builder
+	b.WriteString(parts[0])
+	for i, part := range parts[1:] {
+		fmt.Fprintf(&b, "$%d", i+1)
+		b.WriteString(part)
+	}
+	return b.String()
+}
+
+type connection interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func (q *request) db() connection {
+	if q.tx != nil {
+		return q.tx
+	}
+	return q.api.Database.DB
+}
+func (q *request) exec(s string, args ...any) (sql.Result, error) {
+	return q.db().ExecContext(q.Context(), q.bind(s), args...)
+}
+func (q *request) row(s string, args ...any) *sql.Row {
+	return q.db().QueryRowContext(q.Context(), q.bind(s), args...)
+}
+func (q *request) rows(s string, args ...any) ([]object, error) {
+	rows, err := q.db().QueryContext(q.Context(), q.bind(s), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	items := []object{}
+	for rows.Next() {
+		values := make([]any, len(cols))
+		refs := make([]any, len(cols))
+		for i := range cols {
+			refs[i] = &values[i]
+		}
+		if err = rows.Scan(refs...); err != nil {
+			return nil, err
+		}
+		item := object{}
+		for i, k := range cols {
+			v := values[i]
+			if b, ok := v.([]byte); ok {
+				v = string(b)
+			}
+			item[k] = v
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+func (q *request) lock(key string) error {
+	_, e := q.exec("insert into system_settings(key,value_json,updated_at) values(?,'{}',?) on conflict(key) do update set updated_at=excluded.updated_at", key, now())
+	return e
+}
+func now() int64 { return time.Now().UnixMilli() }
+func (q *request) audit(action, kind string, id any, fields object) error {
+	if fields == nil {
+		fields = object{}
+	}
+	b, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	var actor any
+	typ := "SYSTEM"
+	if q.user.ID != "" {
+		actor = q.user.ID
+		typ = "USER"
+	}
+	_, err = q.exec("insert into audit_logs(id,actor_type,user_id,action,resource_type,resource_id,details_json,created_at) values(?,?,?,?,?,?,?,?)", uuid.NewString(), typ, actor, action, kind, id, string(b), now())
+	return err
+}
+func (q *request) body(allowed ...string) (object, error) {
+	b := q.raw
+	if len(b) == 0 {
+		return object{}, nil
+	}
+	var o object
+	if json.Unmarshal(b, &o) != nil || o == nil {
+		return nil, reject(400, "无效 JSON 对象")
+	}
+	for k := range o {
+		if !slices.Contains(allowed, k) {
+			return nil, reject(400, "property "+k+" should not exist")
+		}
+	}
+	return o, nil
+}
+func field(o object, k string) string { v, _ := o[k].(string); return v }
+func success() object                 { return object{"success": true} }

@@ -1,0 +1,53 @@
+package control
+
+import (
+	"fmt"
+	"github.com/go-chi/chi/v5"
+	"slices"
+	"strings"
+)
+
+func Modules(config string) (map[string]bool, error) {
+	m := map[string]bool{}
+	for _, v := range strings.Split(config, ",") {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		if !slices.Contains([]string{"auth", "credentials", "settings", "servers", "favorites", "git-catalog", "backups", "environment-sets", "deployment-config"}, v) {
+			return nil, fmt.Errorf("unknown GO_CONTROL_MODULES entry %q", v)
+		}
+		m[v] = true
+	}
+	return m, nil
+}
+func (a *API) Register(r chi.Router, m map[string]bool, version string) {
+	if m["deployment-config"] {
+		a.deploymentConfig(r)
+	}
+	if m["environment-sets"] {
+		a.environmentRoutes(r)
+	}
+	if m["backups"] {
+		a.backupRoutes(r)
+	}
+	if m["auth"] {
+		a.authRoutes(r)
+		a.auditRoutes(r)
+	}
+	if m["credentials"] {
+		a.credentialRoutes(r)
+	}
+	if m["settings"] {
+		a.settingsRoutes(r, version)
+	}
+	if m["favorites"] {
+		a.favorites(r)
+	}
+	if m["servers"] {
+		a.serverRoutes(r)
+	}
+	if m["git-catalog"] {
+		a.gitRoutes(r)
+	}
+}

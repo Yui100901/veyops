@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"github.com/Yui100901/veyops/internal/backup"
 	"os"
 	"os/signal"
 	"syscall"
@@ -11,6 +13,27 @@ import (
 )
 
 func run(ctx context.Context, args []string) error {
+	if len(args) == 3 && args[0] == "backup" {
+		c, e := backup.Environment()
+		if e != nil {
+			return e
+		}
+		var m backup.Manifest
+		switch args[1] {
+		case "create":
+			m, e = backup.Create(ctx, c, args[2])
+		case "verify":
+			m, e = backup.Verify(ctx, args[2], c.Key)
+		case "restore":
+			m, e = backup.Restore(ctx, c, args[2])
+		default:
+			return fmt.Errorf("usage: veyops backup create|verify|restore DIRECTORY")
+		}
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(os.Stdout).Encode(m)
+	}
 	if len(args) == 0 {
 		args = []string{"serve"}
 	}
@@ -25,7 +48,7 @@ func run(ctx context.Context, args []string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("usage: veyops [serve|migrate|version]")
+	return fmt.Errorf("usage: veyops [serve|migrate|version|backup create|verify|restore DIRECTORY]")
 }
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

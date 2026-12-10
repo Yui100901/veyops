@@ -1,0 +1,146 @@
+package control
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"github.com/Yui100901/veyops/internal/secrets"
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"regexp"
+	"slices"
+)
+
+const credFields = `id,name,type,status,created_at as "createdAt",updated_at as "updatedAt"`
+
+var secretMeta = regexp.MustCompile(`(?i)password|secret|token|key`)
+var types = []string{"SSH_PASSWORD", "SSH_KEY", "GIT_TOKEN", "GIT_PASSWORD", "API_KEY", "API_SECRET", "DOCKER_REGISTRY", "USERNAME_PASSWORD", "CUSTOM_SECRET"}
+
+func (a *API) credentialRoutes(r chi.Router) {
+	a.route(r, "GET", "credentials", 200, signed, func(q *request) (any, error) {
+		return q.rows("select " + credFields + " from credentials where type<>'ENVIRONMENT_VARIABLE' order by created_at desc")
+	})
+	a.route(r, "POST", "credentials", 201, admin, a.saveCredential)
+	a.route(r, "PATCH", "credentials/{id}", 200, admin, a.saveCredential)
+}
+func (q *request) graphLock() error { return q.lock("projects:dependency-graph-lock") }
+func (a *API) saveCredential(q *request) (any, error) {
+	id := chi.URLParam(q.Request, "id")
+	keys := []string{"name", "type", "secret", "metadata"}
+	edit := id != ""
+	if edit {
+		keys = []string{"name", "secret", "status"}
+	}
+	o, e := q.body(keys...)
+	if e != nil {
+		return nil, e
+	}
+	if e = q.graphLock(); e != nil {
+		return nil, e
+	}
+	name := field(o, "name")
+	kind := field(o, "type")
+	status := "ACTIVE"
+	if edit {
+		var previous string
+		e = q.row("select type,name,status from credentials where id=? and type<>'ENVIRONMENT_VARIABLE'", id).Scan(&kind, &previous, &status)
+		if errors.Is(e, sql.ErrNoRows) {
+			return nil, reject(404, "凭据不存在")
+		}
+		if e != nil {
+			return nil, e
+		}
+		if _, ok := o["name"]; !ok {
+			name = previous
+		}
+		if v, ok := o["status"]; ok {
+			if v != "ACTIVE" && v != "DISABLED" {
+				return nil, reject(400, "无效凭据状态")
+			}
+			status = v.(string)
+		}
+	} else {
+		id = uuid.NewString()
+	}
+	if !validText(name, 1, 100) || !slices.Contains(types, kind) {
+		return nil, reject(400, "无效凭据名称或类型")
+	}
+	_, rotated := o["secret"]
+	var ct secrets.Envelope
+	if rotated || !edit {
+		raw, ok := o["secret"].(map[string]any)
+		if !ok || len(raw) == 0 || len(raw) > 10 {
+			return nil, reject(400, "凭据内容无效")
+		}
+		values := map[string]string{}
+		for k, v := range raw {
+			s, ok := v.(string)
+			if !ok || !validText(s, 0, 100000) {
+				return nil, reject(400, "凭据内容无效")
+			}
+			values[k] = s
+		}
+		key := map[string]string{"SSH_PASSWORD": "password", "SSH_KEY": "privateKey", "GIT_TOKEN": "token", "API_KEY": "apiKey"}[kind]
+		if key != "" && values[key] == "" {
+			return nil, reject(400, "凭据缺少 "+key)
+		}
+		ct, e = a.Vault.Seal(values)
+		if e != nil {
+			return nil, e
+		}
+	}
+	action := "credential.create"
+	if !edit {
+		description := ""
+		if o["metadata"] != nil {
+			m, ok := o["metadata"].(map[string]any)
+			if !ok {
+				return nil, reject(400, "元数据无效")
+			}
+			for k, v := range m {
+				s, ok := v.(string)
+				if !ok || secretMeta.MatchString(k) {
+					return nil, reject(400, "元数据不能保存敏感值")
+				}
+				if k == "description" {
+					description = s
+				}
+			}
+		}
+		meta, _ := json.Marshal(object{"description": description})
+		_, e = q.exec("insert into credentials(id,name,type,ciphertext,nonce,auth_tag,key_version,metadata_json,status,created_by,created_at,updated_at) values(?,?,?,?,?,?,'v1',?,'ACTIVE',?,?,?)", id, name, kind, ct.Ciphertext, ct.Nonce, ct.Tag, string(meta), q.user.ID, now(), now())
+	} else {
+		action = "credential.update"
+		_, e = q.exec("update credentials set name=?,status=?,updated_at=? where id=?", name, status, now(), id)
+		if e == nil && rotated {
+			_, e = q.exec("update credentials set ciphertext=?,nonce=?,auth_tag=?,key_version='v1' where id=?", ct.Ciphertext, ct.Nonce, ct.Tag, id)
+		}
+		_, changed := o["status"]
+		if e == nil && (rotated || changed) {
+			switch kind {
+			case "SSH_PASSWORD", "SSH_KEY":
+				if rotated || status == "DISABLED" {
+					_, e = q.exec("update servers set automatic_execution_credential_nonce=null where credential_id=? and automatic_execution_credential_nonce is not null", id)
+				}
+			case "GIT_TOKEN":
+				_, e = q.exec("update git_sources set state='NEW',sync_id=null,cache_nonce=null where credential_id=?", id)
+			case "USERNAME_PASSWORD", "DOCKER_REGISTRY":
+				_, e = q.exec("update registries set cache_revision=cache_revision+1 where credential_id=?", id)
+				if e == nil {
+					_, e = q.exec("delete from registry_repositories where registry_id in(select id from registries where credential_id=?)", id)
+				}
+			}
+		}
+	}
+	if e != nil {
+		return nil, e
+	}
+	if e = q.audit(action, "credential", id, nil); e != nil {
+		return nil, e
+	}
+	rows, e := q.rows("select "+credFields+" from credentials where id=?", id)
+	if e != nil {
+		return nil, e
+	}
+	return rows[0], nil
+}
