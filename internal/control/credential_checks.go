@@ -4,11 +4,10 @@ import (
 	"context"
 	"github.com/Yui100901/veyops/internal/registryapi"
 	"github.com/Yui100901/veyops/internal/secrets"
-	"github.com/Yui100901/veyops/internal/transport"
+
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"net"
-	"strconv"
+
 	"strings"
 	"time"
 )
@@ -85,13 +84,6 @@ func (b usageBinding) verify(ctx context.Context, kind string, vault *secrets.Va
 		return "FAILED"
 	}
 	switch kind {
-	case "server":
-		endpoint := transport.Endpoint{Address: net.JoinHostPort(field(r, "host"), strconv.FormatInt(r["port"].(int64), 10)), User: field(r, "username"), Fingerprint: field(r, "host_key_fingerprint")}
-		c, _, e := transport.Dial(ctx, endpoint, values)
-		if e == nil {
-			defer c.Close()
-			return "VERIFIED"
-		}
 	case "registry":
 		switch r["type"] {
 		case "DOCKER_REGISTRY", "USERNAME_PASSWORD":
@@ -150,7 +142,16 @@ func (a *API) verifyUsage(q *request) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	status := before.verify(ctx, kind, a.Vault)
+	status := "FAILED"
+	var sample serverSample
+	if kind == "server" {
+		sample = probeBoundServer(ctx, before, a.Vault)
+		if sample.err == nil {
+			status = "VERIFIED"
+		}
+	} else {
+		status = before.verify(ctx, kind, a.Vault)
+	}
 	return q.write(admin, false, func(q *request) (any, error) {
 		if err := q.graphLock(); err != nil {
 			return nil, err
@@ -163,6 +164,16 @@ func (a *API) verifyUsage(q *request) (any, error) {
 			return nil, reject(409, "验证期间配置已变化，请重新核对")
 		}
 		t := now()
+		if kind == "server" {
+			if e = q.recordSample(target, t, sample); e != nil {
+				return nil, e
+			}
+		}
+		if kind == "registry" {
+			if e = q.audit("registry.test", "registry", target, object{"success": status != "FAILED", "authenticated": status == "VERIFIED"}); e != nil {
+				return nil, e
+			}
+		}
 		if _, e = q.exec("insert into credential_usage_checks(credential_id,consumer,stamp,status,checked_at) values(?,?,?,?,?) on conflict(credential_id,consumer) do update set stamp=excluded.stamp,status=excluded.status,checked_at=excluded.checked_at", id, kind+"/"+target, before.stamp, status, t); e != nil {
 			return nil, e
 		}

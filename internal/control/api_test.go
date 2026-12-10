@@ -330,6 +330,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	call("GET", repos, nil, 409)
 
 	checkRotation(t, qq, project, call, data)
+	authenticatedProbe(t, call, data)
 	if _, e := db.Exec("alter table audit_logs rename to unavailable_audits"); e != nil {
 		t.Fatal(e)
 	}

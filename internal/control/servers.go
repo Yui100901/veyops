@@ -164,6 +164,7 @@ func (a *API) serverRoutes(r chi.Router) {
 	a.route(r, "GET", "servers", 200, signed, func(q *request) (any, error) { return q.servers("") })
 	a.route(r, "POST", "servers", 201, admin, a.saveServer)
 	a.route(r, "PATCH", "servers/{id}", 200, admin, a.saveServer)
+	a.direct(r, "POST", "servers/{id}/test", 201, operator, a.serverTest)
 	a.direct(r, "POST", "servers/host-key/probe", 201, admin, a.probe)
 	a.route(r, "POST", "servers/{id}/host-key/accept", 201, admin, a.confirmHost)
 	a.route(r, "PATCH", "servers/{id}/automatic-execution", 200, admin, a.automatic)

@@ -38,3 +38,11 @@ try {
 } finally {
   crypto.randomUUID = original;
 }
+
+const probeFile = path.resolve(__dirname, '../../internal/control/server_probe.sh');
+const { serverProbeCommand } = require('../../apps/api/dist/infrastructure/ssh/server-probe');
+assert.equal(
+  fs.readFileSync(probeFile, 'utf8'),
+  serverProbeCommand + '\n',
+  'Server probe commands differ',
+);
