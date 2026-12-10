@@ -30,6 +30,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	if m["monitor-snapshots"] {
 		a.snapshotViews(r)
 		a.hostMetrics(r)
+		a.monitorPolicies(r)
 	}
 	if m["service-log-views"] {
 		a.logViews(r)

@@ -69,6 +69,7 @@ jobs:
           apps/api/dist/tests/operation-schedules.test.js
           apps/api/dist/tests/external-jobs.test.js
           apps/api/dist/tests/configuration-inspections.test.js
+          apps/api/dist/tests/linux-monitoring.test.js
           apps/api/dist/tests/service-logs.test.js
           apps/api/dist/tests/incident-collaboration.test.js
           apps/api/dist/tests/notifications.test.js

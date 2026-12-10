@@ -151,6 +151,9 @@ func Serve(ctx context.Context) error {
 			worker = taskworker.NewHost(queue, taskworker.SSH(queue, api.Vault), env("DATA_DIR", "data"), slots)
 			worker.Connections = api.Connections
 			worker.ConfigureFiles(api.Vault)
+			if modules["monitor-snapshots"] {
+				worker.Maintenance = append(worker.Maintenance, periodicScan(time.Minute, api.PruneMonitorSamples))
+			}
 			if modules["external-jobs"] {
 				worker.Maintenance = append(worker.Maintenance, periodicScan(15*time.Second, api.AdvanceExternalJobs))
 			}
