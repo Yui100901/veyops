@@ -21,6 +21,23 @@ func checkScheduling(t *testing.T, q *request, plan, project, host string, previ
 	if e := q.row("select id from services where project_id=?", project).Scan(&service); e != nil {
 		t.Fatal(e)
 	}
+	base := "operation-schedules"
+	input := object{"name": "lifecycle", "kind": "OPERATION_PLAN", "sourceId": plan, "sourceVersion": 1, "timing": object{"type": "INTERVAL", "timeZone": "Asia/Shanghai", "intervalSeconds": 120}, "target": object{"serverIds": []string{host}}}
+	proposal := data(call("POST", base+"/preview", input, 201))
+	input["enabled"] = false
+	input["expectedConfigurationHash"] = proposal["configurationHash"]
+	card := data(call("POST", base, input, 201))
+	pathToCard := base + "/" + field(card, "id")
+	delete(input, "enabled")
+	delete(input, "expectedConfigurationHash")
+	hash := data(call("POST", pathToCard+"/preview", input, 201))["configurationHash"]
+	check := object{"expectedConfigurationHash": hash}
+	enabled := data(call("POST", pathToCard+"/enable", check, 201))
+	if enabled["status"] != "ENABLED" || enabled["nextRunAt"] == nil {
+		t.Fatal(enabled)
+	}
+	call("POST", pathToCard+"/enable", check, 409)
+	call("DELETE", pathToCard, nil, 200)
 	fixture := func(hash any, confirm bool, due int64) string {
 		id := uuid.NewString()
 		config := object{"anchorAt": due - 1000, "requireConfirmation": confirm, "timing": object{"type": "ONCE", "runAt": due}, "target": object{"serverIds": []string{host}}}

@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -367,7 +367,45 @@ async function verifySchedules(databaseUrl?: string) {
       },
       operator,
     );
-    await schedule.tick(scheduledGraph.nextRunAt);
+    const dispatchAt = Date.now();
+    await db
+      .updateTable('operation_schedules')
+      .set({ next_run_at: dispatchAt })
+      .where('id', '=', scheduledGraph.id)
+      .execute();
+    const revision = await db
+      .selectFrom('operation_schedules')
+      .select('revision')
+      .where('id', '=', scheduledGraph.id)
+      .executeTakeFirstOrThrow();
+    const slot = scheduledGraph.id + '/' + revision.revision + '/' + dispatchAt;
+    const url =
+      base +
+      root +
+      '/' +
+      scheduledGraph.id +
+      '/canvas-slots/' +
+      revision.revision +
+      '/' +
+      dispatchAt;
+    const signature = createHmac('sha256', Buffer.from(configuration.ENCRYPTION_KEY, 'hex'))
+      .update('veyops/canvas-slot/v1/' + slot)
+      .digest('hex');
+    const previousModules = process.env.GO_CONTROL_MODULES;
+    const previousExecutor = process.env.TASK_EXECUTOR;
+    try {
+      process.env.TASK_EXECUTOR = 'go';
+      process.env.GO_CONTROL_MODULES = 'operation-schedules';
+      await api.post(url).set('X-Veyops-Slot', 'invalid').expect(403);
+      for (let replay = 0; replay < 2; replay++)
+        await api.post(url).set('X-Veyops-Slot', signature).expect(201);
+    } finally {
+      if (previousModules === undefined) delete process.env.GO_CONTROL_MODULES;
+      else process.env.GO_CONTROL_MODULES = previousModules;
+      if (previousExecutor === undefined) delete process.env.TASK_EXECUTOR;
+      else process.env.TASK_EXECUTOR = previousExecutor;
+    }
+    assert.equal((await history(scheduledGraph.id)).length, 1);
     const [pendingGraph] = await history(scheduledGraph.id);
     assert.equal(pendingGraph.status, 'AWAITING_CONFIRMATION');
     assert.deepEqual(pendingGraph.graphRuns, []);

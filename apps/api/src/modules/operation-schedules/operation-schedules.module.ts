@@ -3,6 +3,8 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
+  ParseIntPipe,
   Global,
   Module,
   Param,
@@ -11,7 +13,7 @@ import {
   Post,
   Req,
 } from '@nestjs/common';
-import { Roles } from '../auth/auth.decorators';
+import { Public, Roles } from '../auth/auth.decorators';
 import type { AuthRequest } from '../auth/auth.guard';
 import { CommandCenterModule } from '../command-center/command-center.module';
 import { OperationPlansModule } from '../operation-plans/operation-plans.module';
@@ -27,6 +29,16 @@ import { OperationSchedulesService } from './operation-schedules.service';
 export class OperationSchedulesController {
   constructor(private readonly schedules: OperationSchedulesService) {}
 
+  @Public('webhook')
+  @Post(':id/canvas-slots/:revision/:due')
+  dispatchCanvasSlot(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('revision', ParseIntPipe) revision: number,
+    @Param('due', ParseIntPipe) due: number,
+    @Headers('x-veyops-slot') signature = '',
+  ) {
+    return this.schedules.dispatchCanvasSlot(id, revision, due, signature);
+  }
   @Get() list(@Req() request: AuthRequest) {
     return this.schedules.list(request.user);
   }
@@ -37,14 +49,24 @@ export class OperationSchedulesController {
     @Body() input: PreviewOperationScheduleDto,
     @Req() request: AuthRequest,
   ) {
-    return this.schedules.preview(input, request.user);
+    return this.schedules.preview(
+      input,
+      request.user,
+      undefined,
+      request.headers['x-veyops-compile'] === 'targets',
+    );
   }
   @Post(':id/preview') @Roles('ADMIN', 'OPERATOR') previewExisting(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() input: PreviewOperationScheduleDto,
     @Req() request: AuthRequest,
   ) {
-    return this.schedules.preview(input, request.user, id);
+    return this.schedules.preview(
+      input,
+      request.user,
+      id,
+      request.headers['x-veyops-compile'] === 'targets',
+    );
   }
   @Post() @Roles('ADMIN', 'OPERATOR') create(
     @Body() input: SaveOperationScheduleDto,
