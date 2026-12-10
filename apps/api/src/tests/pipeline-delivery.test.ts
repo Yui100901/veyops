@@ -7,7 +7,7 @@ import type { BuildContainer } from '../infrastructure/docker/build-container';
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, mock, test } from 'node:test';
@@ -457,6 +457,12 @@ async function checkDelivery(databaseUrl?: string) {
       artifactIds: [stored.id],
     };
     await post(`${managerPath}/artifact-deploy`, { ...archiveInput, confirmed: true }).expect(400);
+    await rename(stored.storage_key, stored.storage_key + '.offline');
+    try {
+      await post(`${managerPath}/artifact-deploy/preview`, archiveInput).expect(409);
+    } finally {
+      await rename(stored.storage_key + '.offline', stored.storage_key);
+    }
     const preview = await create(`${managerPath}/artifact-deploy/preview`, archiveInput);
     assert.equal(preview.commitSha, successfulCommit);
     await post(`${managerPath}/artifact-deploy`, {

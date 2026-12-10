@@ -1560,7 +1560,7 @@ export class PipelinesService implements OnModuleInit {
     const candidates = await this.artifacts.deployableIn(
       db,
       source.run_id,
-      Boolean(profile),
+      true,
       Boolean(p.managedCompose || p.graphDeployment?.template),
       profile?.artifactRootRunId,
       artifactIds,

@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { lstat, readdir, readlink, realpath } from 'node:fs/promises';
@@ -43,6 +45,32 @@ async function verifyWorkspaceLink(root: string, path: string, bytes: Buffer) {
   });
 }
 
+const exec = promisify(execFile);
+
+export async function goDirectoryDigest(
+  path: string,
+  mode: 'strict' | 'export',
+  excludes: readonly string[],
+  signal?: AbortSignal,
+): Promise<ArtifactDigest | undefined> {
+  const binary = process.env.VEYOPS_WORKSPACE_GO_BINARY;
+  if (!binary) return undefined;
+  if (!isAbsolute(binary)) throw new Error('Go 工作区程序需要绝对路径');
+  const { stdout } = await exec(binary, ['directory-digest', mode, path, ...excludes], {
+    signal,
+    windowsHide: true,
+    maxBuffer: 16384,
+  });
+  const value = JSON.parse(stdout);
+  if (
+    !/^[a-f0-9]{64}$/.test(value.sha256) ||
+    !Number.isSafeInteger(value.sizeBytes) ||
+    value.sizeBytes < 0
+  )
+    throw new Error('工作区校验回执无效');
+  return { sha256: value.sha256, sizeBytes: value.sizeBytes };
+}
+
 /** v1 manifest. Only full workspace snapshots accept validated relative symlinks. */
 export async function artifactPathDigest(
   path: string,
@@ -54,6 +82,10 @@ export async function artifactPathDigest(
   const root = await lstat(path);
   if (kind === 'FILE' && root.isFile()) return fileDigest(path, signal);
   if (kind !== 'DIRECTORY' || !root.isDirectory()) throw new InvalidArtifactObject();
+  if (!filter && !allowInternalSymlinks) {
+    const result = await goDirectoryDigest(path, 'strict', [], signal);
+    if (result) return result;
+  }
   const canonicalRoot = allowInternalSymlinks ? await realpath(path) : undefined;
   const names: { relative: string; nameBytes: Buffer; kind: PathArtifactKind | 'LINK' }[] = [];
   const walk = async (directory: string, relativeDirectory: string) => {
