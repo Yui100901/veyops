@@ -37,6 +37,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	if m["maintenance-windows"] {
 		a.maintenanceWindows(r)
 		a.incidentCases(r)
+		a.incidentChanges(r)
 	}
 	if m["notification-inbox"] {
 		a.notificationInbox(r)

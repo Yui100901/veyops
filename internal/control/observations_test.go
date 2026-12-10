@@ -1,6 +1,7 @@
 package control
 
 import (
+	"encoding/json"
 	"fmt"
 	"github.com/google/uuid"
 	"net/http/httptest"
@@ -50,6 +51,11 @@ func checkObservations(t *testing.T, q *request, host, project, service string, 
 	}
 	call("GET", "configuration-inspections/baselines", nil, 200)
 	call("GET", "configuration-inspections/"+report, nil, 200)
+	file := call("GET", "configuration-inspections/"+report+"/export", nil, 200)
+	if file.Header().Get("Content-Disposition") != `attachment; filename="configuration-`+report+`.json"` || !json.Valid(file.Body.Bytes()) {
+		t.Fatal("invalid inspection download")
+	}
+	call("GET", "configuration-inspections/"+uuid.NewString()+"/export", nil, 404)
 	source := uuid.NewString()
 	put("insert into service_monitors(id,name,revision,project_id,service_id) values(?,'test',1,?,?) on conflict(id) do nothing", service, project, service)
 	put("insert into service_log_sources(id,monitor_id,project_id,service_id,server_id,type,selector_json,enabled,monitor_enabled,alerts_enabled,read_from,next_at,lease_until) values(?,?,?,?,?,'SYSTEMD','{}',1,1,1,0,0,0)", source, service, project, service, host)

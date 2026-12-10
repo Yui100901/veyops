@@ -1,11 +1,28 @@
 package control
 
 import (
+	"bytes"
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"strconv"
 )
+
+type inspectionFile struct {
+	id   string
+	body []byte
+}
+
+func (f inspectionFile) send(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="configuration-`+f.id+`.json"`)
+	w.Header().Set("Content-Length", strconv.Itoa(len(f.body)))
+	_, _ = w.Write(f.body)
+}
 
 func resourceParam(q *request, key string) (string, error) {
 	s := chi.URLParam(q.Request, key)
@@ -69,20 +86,34 @@ func (a *API) inspectionViews(r chi.Router) {
 		}
 		return object{"page": page, "pageSize": 20, "total": total, "items": summaries}, nil
 	})
-	a.route(r, "GET", "configuration-inspections/{id}", 200, signed, func(q *request) (any, error) {
-		id, e := resourceParam(q, "id")
-		if e != nil {
-			return nil, e
+	for _, export := range []bool{false, true} {
+		path := "configuration-inspections/{id}"
+		if export {
+			path += "/export"
 		}
-		rows, e := q.rows("select report_json from configuration_inspections where id=?", id)
-		if e != nil {
-			return nil, e
-		}
-		if len(rows) == 0 {
-			return nil, reject(404, "配置盘点不存在")
-		}
-		return parseObject(rows[0]["report_json"])
-	})
+		a.route(r, "GET", path, 200, signed, func(q *request) (any, error) {
+			id, e := resourceParam(q, "id")
+			if e != nil {
+				return nil, e
+			}
+			var raw string
+			e = q.row("select report_json from configuration_inspections where id=?", id).Scan(&raw)
+			if errors.Is(e, sql.ErrNoRows) {
+				return nil, reject(404, "配置盘点不存在")
+			}
+			if e != nil {
+				return nil, e
+			}
+			if export {
+				var buf bytes.Buffer
+				if e = json.Indent(&buf, []byte(raw), "", "  "); e != nil {
+					return nil, e
+				}
+				return inspectionFile{id, buf.Bytes()}, nil
+			}
+			return parseObject(raw)
+		})
+	}
 }
 func (a *API) snapshotViews(r chi.Router) {
 	const fields = `id,server_name as "serverName",started_at as "startedAt",finished_at as "finishedAt",status`

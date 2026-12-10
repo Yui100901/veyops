@@ -21,6 +21,7 @@ func checkIncidentClaims(t *testing.T, q *request, loc string, call func(string,
 		}
 	}
 	add(id, "EXITED", "EXITED", at)
+	checkChangeTimeline(t, q, id, loc, at, call, data)
 	path := "service-monitor-events/" + id + "/collaboration"
 	router := chi.NewRouter()
 	q.api.incidentCases(router)
