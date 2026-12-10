@@ -69,6 +69,7 @@ async function run(driver, url) {
               dispatched.push([host, command]);
               channel.on('error', () => {});
               if (command.endsWith('fixture-input')) {
+                channel.write('请输入: ');
                 channel.on('data', (data) => {
                   channel.write('收到 ' + data.toString());
                   channel.exit(0);
@@ -206,6 +207,30 @@ async function run(driver, url) {
     );
     assert.match(targetLog.content, /中文/);
     assert.equal((await request(path + '/logs', undefined, { cookie: '' })).status, 401);
+    if (process.env.PLAYWRIGHT_MODULE) {
+      const { browserLog } = require('./browser-log.cjs');
+      await browserLog(gateway.origin, cookie, path, pos, messages[0].content);
+    }
+    const selected = { sourceTaskId: submitted.id, serverIds: ids.slice(1) };
+    const retryPreview = await json('/commands/preview', selected);
+    const retry = await json('/commands/execute', {
+      ...selected,
+      command: 'fixture-output',
+      expectedTargetHash: retryPreview.targetHash,
+      confirmationId: randomUUID(),
+      confirmed: true,
+    });
+    await eventually(async () => (await status(retry.id)) === 'FAILED');
+    const retried = await db
+      .selectFrom('task_targets')
+      .select('server_id')
+      .where('task_id', '=', retry.id)
+      .execute();
+    assert.deepEqual(retried.map((t) => t.server_id).sort(), ids.slice(1).sort());
+    assert.equal(
+      dispatched.filter(([host, c]) => host === 'pass' && c === 'fixture-output').length,
+      1,
+    );
     const interactive = await json('/commands/execute', {
       command: 'fixture-input',
       serverIds: [ids[0]],
@@ -213,6 +238,9 @@ async function run(driver, url) {
       interactive: true,
     });
     await eventually(() => dispatched.some(([, cmd]) => cmd.endsWith('fixture-input')));
+    await eventually(async () =>
+      (await json('/tasks/' + interactive.id + '/logs')).content.includes('请输入: '),
+    );
     const inputSecret = 'terminal-' + randomUUID();
     const sent = await json('/commands/' + interactive.id + '/input', { input: inputSecret });
     assert.equal(sent.targetIds.length, 1);

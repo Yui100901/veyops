@@ -42,7 +42,7 @@ TASK_EXECUTOR=go WORKER_ENABLED=true GO_WORKER_MAX_JOBS=4 \
 | --- | --- | --- |
 | #83 | 双库、两个独立连接争领唯一任务；错误 attempt 和过期回写被拒绝。覆盖意图之前、收到目标回执、已发出 SSH 命令后被杀三种持久化状态。HTTP 测试真实杀掉 serve 并重启。 | 每种后续专用任务增加自己的恢复判断；完整平台调度切换随相应业务迁移。 |
 | #84 | OpenSSH 握手、错误指纹、退出码、SFTP 新文件和越界拒绝；受控子进程的工作区与取消；10 个混合快慢/失败目标的独立放行。 | 发布、诊断等现有调用方随模块接入。 |
-| #85 | Nest/Go 共库提交和确认防重、逐目标认证或命令失败、交互输入跨分片脱敏、单目标日志、中文游标、SSE 续读。 | 目标规则解析、模板和全部提交/重试 HTTP 路由向 Go 收口。 |
+| #85 | Nest/Go 共库提交和确认防重、逐目标认证或命令失败、交互输入回显脱敏、无换行的终端提示、选择两台失败目标重试、单目标日志、中文游标、Chromium EventSource 断开续读。 | 目标规则解析、模板和全部提交/重试 HTTP 路由向 Go 收口。 |
 | #86 | Chromium 操作真实 React 页面，预览后人工改动、并行分发、缺失文件显式创建、单机丢回执、仅失败机重试、保留权限恢复，以及 Viewer 权限。 | 方案版本编辑、配置预览、确认、重试和恢复申请的 HTTP 实现仍在 Nest。 |
 
 自动化入口为 `.github/workflows/go-core.yml`、`tools/go-wave3/commands.cjs` 和 `tools/acceptance/config-file-distribution-browser.cjs`。本地运行 Go 竞态测试时，可通过 `VEYOPS_TEST_POSTGRES_URL` 提供临时 PostgreSQL 数据库，通过 `VEYOPS_TEST_SSHD` 指定 OpenSSH 服务端程序。

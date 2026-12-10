@@ -93,6 +93,7 @@ jobs:
           VEYOPS_CONFIG_WORKER_BINARY: ${{ runner.temp }}/veyops
           PLAYWRIGHT_MODULE: ${{ runner.temp }}/browser/node_modules/playwright-core
         run: |
+          export BROWSER_EXECUTABLE_PATH="$(command -v google-chrome)"
           node tools/go-wave3/commands.cjs sqlite
           node tools/go-wave3/commands.cjs postgres
-          BROWSER_EXECUTABLE_PATH="$(command -v google-chrome)" node tools/acceptance/config-file-distribution-browser.cjs
+          node tools/acceptance/config-file-distribution-browser.cjs

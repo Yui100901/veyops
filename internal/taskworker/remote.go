@@ -43,7 +43,11 @@ func (s *sink) output(p []byte) error {
 
 // Buffer the suffix of a potential secret across SSH packets. Each stream has
 // independent state; the shared sink bounds total output across both streams.
+var terminalPrompt = regexp.MustCompile(`^[\p{L}\p{N} _./()-]{1,120}[:?] ?$`)
+
 type redactor struct {
+	interactive   bool
+	shown         int
 	mu            sync.Mutex
 	patterns      [][]byte
 	pending, line []byte
@@ -56,17 +60,31 @@ func (r *redactor) flushLine() error {
 	}
 	p := assignments.ReplaceAll(r.line, []byte("\u0024{1}[REDACTED]"))
 	r.line = nil
-	return r.out.output(p)
+	return r.remainder(p)
+}
+func (r *redactor) remainder(p []byte) error {
+	start := min(r.shown, len(p))
+	r.shown = 0
+	return r.out.output(p[start:])
 }
 func (r *redactor) consume(b []byte) error {
 	r.line = append(r.line, b...)
-	end := bytes.LastIndexByte(r.line, '\n')
-	if end < 0 {
-		return nil
+	if end := bytes.LastIndexByte(r.line, '\n'); end >= 0 {
+		clean := assignments.ReplaceAll(r.line[:end+1], []byte("${1}[REDACTED]"))
+		if e := r.remainder(clean); e != nil {
+			return e
+		}
+		r.line = bytes.Clone(r.line[end+1:])
 	}
-	clean := assignments.ReplaceAll(r.line[:end+1], []byte("${1}[REDACTED]"))
-	r.line = bytes.Clone(r.line[end+1:])
-	return r.out.output(clean)
+	// A PTY commonly prints its input prompt without a newline. Retain the
+	// prefix for assignment redaction when the answer/next packet arrives.
+	if r.interactive && len(r.line) > r.shown && terminalPrompt.Match(r.line) {
+		if e := r.out.output(r.line[r.shown:]); e != nil {
+			return e
+		}
+		r.shown = len(r.line)
+	}
+	return nil
 }
 func (r *redactor) Write(p []byte) (int, error) {
 	r.mu.Lock()
@@ -183,7 +201,7 @@ func sshRun(ctx context.Context, q *Queue, v *secrets.Vault, t Target, command s
 	} else {
 		output := &sink{emit: emit}
 		pats := patterns(cred)
-		out, errout := &redactor{out: output, patterns: pats}, &redactor{out: output, patterns: pats}
+		out, errout := &redactor{out: output, patterns: pats, interactive: interactive != nil}, &redactor{out: output, patterns: pats, interactive: interactive != nil}
 		streams = []*redactor{out, errout}
 		s.Stdout = abortWriter{out, client}
 		s.Stderr = abortWriter{errout, client}
