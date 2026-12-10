@@ -16,6 +16,10 @@ func Modules(config string) (map[string]bool, error) {
 			m[v] = true
 			continue
 		}
+		if v == "service-protection" {
+			m[v] = true
+			continue
+		}
 		if v == "" {
 			continue
 		}
@@ -71,6 +75,9 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	}
 	if m["task-logs"] {
 		a.taskLogs(r)
+	}
+	if m["service-protection"] {
+		a.protectionRoutes(r)
 	}
 	if m["deployment-config"] {
 		a.projectWrites(r)
