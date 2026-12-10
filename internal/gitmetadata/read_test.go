@@ -42,7 +42,11 @@ func TestSmartHTTPMetadata(t *testing.T) {
 			backend := &cgi.Handler{Path: git, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + dir, "GIT_HTTP_EXPORT_ALL=1"}}
 			h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				u, p, _ := r.BasicAuth()
-				if u != "account" || p != "fixture-token" {
+				want := "fixture-token"
+				if strings.HasPrefix(r.URL.Path, "/second.git/") {
+					want = "backend-token"
+				}
+				if u != "account" || p != want {
 					w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
 					w.WriteHeader(401)
 					return
@@ -59,6 +63,46 @@ func TestSmartHTTPMetadata(t *testing.T) {
 			if e != nil || len(files) != 1 || files[0].Path != ".env" || strings.Join(files[0].Keys, ",") != "FIRST,MULTI,SECOND" {
 				t.Fatalf("files: %+v %v", files, e)
 			}
+			// Move the advertised branch after preview. Both workspace placements
+			// must still refer to the old bytes, even with different history depth.
+			fixture("-C", "repo", "commit", "--allow-empty", "-m", "next")
+			fixture("-C", "repo", "push", "../test.git", "main")
+			fixture("--git-dir=test.git", "config", "uploadpack.allowReachableSHA1InWant", "true")
+			fixture("clone", "--bare", "repo", "second.git")
+			secondSHA := fixture("-C", "repo", "rev-parse", "HEAD")
+			second := Repository{URL: h.URL + "/second.git", User: "account", Password: "backend-token"}
+			fixture("-C", "repo", "commit", "--allow-empty", "-m", "advanced again")
+			fixture("-C", "repo", "push", "../second.git", "main")
+			fixture("--git-dir=second.git", "config", "uploadpack.allowReachableSHA1InWant", "true")
+			for _, tc := range []struct {
+				source       Repository
+				sha, subject string
+				name         string
+				full         bool
+			}{{remote, sha, "changed [REDACTED]", "frontend", false}, {second, secondSHA, "next", "backend", true}} {
+				dst := filepath.Join(dir, tc.name)
+				result, e := tc.source.Checkout(t.Context(), dst, tc.sha, tc.full)
+				if e != nil || result.CommitSHA != tc.sha || result.Shallow == tc.full || result.Subject != tc.subject {
+					t.Fatalf("checkout: %+v %v", result, e)
+				}
+				if fixture("-C", dst, "rev-parse", "HEAD") != tc.sha {
+					t.Fatal("ref drift")
+				}
+				if _, e := os.Stat(filepath.Join(dst, ".env")); e != nil {
+					t.Fatal(e)
+				}
+				if _, e := tc.source.Checkout(t.Context(), dst, tc.sha, tc.full); e == nil {
+					t.Fatal("adopted an existing worktree")
+				}
+			}
+			bad := filepath.Join(dir, "bad")
+			if _, e := remote.Checkout(t.Context(), bad, strings.Repeat("a", len(sha)), false); e == nil {
+				t.Fatal("unknown commit succeeded")
+			}
+			if _, e := os.Lstat(bad); !os.IsNotExist(e) {
+				t.Fatal("left a partial checkout")
+			}
+
 		})
 	}
 }

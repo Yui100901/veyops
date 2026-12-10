@@ -19,7 +19,7 @@ import type { Selectable } from 'kysely';
 import type { RepositoriesTable } from '../../core/database/schema';
 import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { parseEnv, promisify } from 'node:util';
 import { DatabaseService } from '../../core/database/database.service';
 import { Roles } from '../auth/auth.decorators';
@@ -190,8 +190,47 @@ interface GitRepository {
   url: string;
   run(args: string[]): Promise<string>;
   runBytes(args: string[], maxBuffer?: number): Promise<Buffer>;
+  checkoutWithGo?: (
+    snapshot: GraphCheckoutSnapshot,
+  ) => Promise<{ commitSha: string; subject: string; shallow: boolean }>;
   redact(value: string): string;
   workspace: string;
+}
+
+async function checkoutWithGit(
+  git: GitRepository,
+  snapshot: GraphCheckoutSnapshot,
+  worktree: string,
+) {
+  await git.run([
+    'init',
+    '--template=',
+    ...(snapshot.commitSha.length === 64 ? ['--object-format=sha256'] : []),
+    '--',
+    worktree,
+  ]);
+  const repo = ['-C', worktree];
+  await git.run([
+    ...repo,
+    'fetch',
+    '--no-tags',
+    '--no-recurse-submodules',
+    ...(snapshot.fullClone ? [] : ['--depth=1']),
+    '--',
+    git.url,
+    snapshot.commitSha,
+  ]);
+  await git.run([...repo, 'checkout', '--detach', 'FETCH_HEAD']);
+  const actual = (await git.run([...repo, 'rev-parse', 'HEAD'])).trim();
+  if (actual !== snapshot.commitSha) throw new ConflictException('实际检出提交与预览不一致');
+  const subject = redactTaskLog(
+    git.redact((await git.run([...repo, 'show', '-s', '--format=%s', 'HEAD', '--'])).trim()),
+  ).slice(0, 500);
+  return {
+    commitSha: actual,
+    subject,
+    shallow: (await git.run([...repo, 'rev-parse', '--is-shallow-repository'])).trim() === 'true',
+  };
 }
 
 @Injectable()
@@ -424,30 +463,11 @@ export class RepositoryMetadataService {
       snapshot.repositoryId,
       async (git) => {
         const worktree = join(git.workspace, 'src');
-        await git.run([
-          'init',
-          '--template=',
-          ...(snapshot.commitSha.length === 64 ? ['--object-format=sha256'] : []),
-          '--',
-          worktree,
-        ]);
-        const repo = ['-C', worktree];
-        await git.run([
-          ...repo,
-          'fetch',
-          '--no-tags',
-          '--no-recurse-submodules',
-          ...(snapshot.fullClone ? [] : ['--depth=1']),
-          '--',
-          git.url,
-          snapshot.commitSha,
-        ]);
-        await git.run([...repo, 'checkout', '--detach', 'FETCH_HEAD']);
-        const actual = (await git.run([...repo, 'rev-parse', 'HEAD'])).trim();
-        if (actual !== snapshot.commitSha) throw new ConflictException('实际检出提交与预览不一致');
-        const subject = redactTaskLog(
-          git.redact((await git.run([...repo, 'show', '-s', '--format=%s', 'HEAD', '--'])).trim()),
-        ).slice(0, 500);
+        const receipt = git.checkoutWithGo
+          ? await git.checkoutWithGo(snapshot)
+          : await checkoutWithGit(git, snapshot, worktree);
+        if (receipt.commitSha !== snapshot.commitSha)
+          throw new ConflictException('实际检出提交与预览不一致');
         if (destination)
           await cp(worktree, destination, {
             recursive: true,
@@ -455,12 +475,7 @@ export class RepositoryMetadataService {
             force: false,
             errorOnExist: true,
           });
-        return {
-          commitSha: actual,
-          subject,
-          shallow:
-            (await git.run([...repo, 'rev-parse', '--is-shallow-repository'])).trim() === 'true',
-        };
+        return receipt;
       },
       snapshot.access,
       180_000,
@@ -1025,7 +1040,45 @@ export class RepositoryMetadataService {
           );
         }
       };
+      const binary = process.env.VEYOPS_WORKSPACE_GO_BINARY;
       return await callback({
+        checkoutWithGo: binary
+          ? async (snapshot) => {
+              if (!isAbsolute(binary))
+                throw new ServiceUnavailableException('Go 检出程序需要绝对路径');
+              try {
+                const { stdout } = await exec(
+                  binary,
+                  [
+                    'checkout',
+                    url,
+                    snapshot.commitSha,
+                    snapshot.fullClone ? 'full' : 'shallow',
+                    ...(secret ? ['--credential-file'] : []),
+                  ],
+                  { cwd: workspace, env, signal, windowsHide: true, maxBuffer: 16 * 1024 },
+                );
+                const receipt = JSON.parse(stdout);
+                if (
+                  typeof receipt.commitSha !== 'string' ||
+                  typeof receipt.subject !== 'string' ||
+                  typeof receipt.shallow !== 'boolean'
+                )
+                  throw new Error('Invalid checkout receipt');
+                return {
+                  commitSha: receipt.commitSha as string,
+                  subject: redactTaskLog(receipt.subject).slice(0, 500),
+                  shallow: receipt.shallow as boolean,
+                };
+              } catch {
+                throw new BadGatewayException(
+                  signal.aborted
+                    ? '源码检出已超时或取消'
+                    : '无法检出预览锁定的提交，请检查仓库与凭据',
+                );
+              }
+            }
+          : undefined,
         url,
         workspace,
         redact: (value) => (secret ? value.replaceAll(secret, '[REDACTED]') : value),
