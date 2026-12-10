@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Yui100901/veyops/internal/dockerendpoint"
 	"github.com/Yui100901/veyops/internal/dockerinventory"
 	"github.com/Yui100901/veyops/internal/secrets"
 	"github.com/Yui100901/veyops/internal/transport"
@@ -42,6 +43,16 @@ func (q *request) dockerTarget() (sshTarget, error) {
 func (q *request) readDocker(t sshTarget, f func(context.Context, *dockerReader) error) error {
 	ctx, cancel := context.WithTimeout(q.Context(), 30*time.Second)
 	defer cancel()
+	return q.withDockerSocket(ctx, t, func(dial dockerendpoint.Dial) error {
+		reader, e := dockerinventory.Open(t.Socket, dial)
+		if e != nil {
+			return e
+		}
+		defer reader.Close()
+		return f(ctx, reader)
+	})
+}
+func (q *request) withDockerSocket(ctx context.Context, t sshTarget, f func(dockerendpoint.Dial) error) error {
 	release, e := q.api.Connections.Acquire(ctx, net.JoinHostPort(t.Host, strconv.Itoa(t.Port)), false)
 	if e != nil {
 		return e
@@ -64,12 +75,7 @@ func (q *request) readDocker(t sshTarget, f func(context.Context, *dockerReader)
 		return e
 	}
 	defer ssh.Close()
-	reader, e := dockerinventory.Open(t.Socket, ssh.DialContext)
-	if e != nil {
-		return e
-	}
-	defer reader.Close()
-	return f(ctx, reader)
+	return f(ssh.DialContext)
 }
 func (q *request) verifyDocker(t sshTarget) error {
 	current, e := q.dockerTarget()
