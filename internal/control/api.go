@@ -46,6 +46,7 @@ type problem struct {
 	status     int
 	message    string
 	details    object
+	planIssue  object
 	references []object
 }
 
@@ -101,10 +102,17 @@ func (a *API) register(r chi.Router, method, path string, status int, permission
 			if len(p.references) > 0 {
 				body["references"] = p.references
 			}
+			if p.planIssue != nil {
+				body["planIssue"] = p.planIssue
+			}
 			if p.details != nil {
 				body["details"] = p.details
 			}
 			_ = json.NewEncoder(w).Encode(object{"error": body})
+			return
+		}
+		if preview, ok := data.(previewJob); ok {
+			preview.serve(w)
 			return
 		}
 		if graph, ok := data.(graphInvocation); ok {

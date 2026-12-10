@@ -553,6 +553,11 @@ export class GraphRunnerService implements OnModuleInit {
   private readonly logger = new Logger(GraphRunnerService.name);
   private cursor?: { id: string; created_at: number };
   private pumping?: Promise<void>;
+  private readonly previewBatches = new Map<string, {
+    projectId: string; flowId: string; userId: string; request: GraphPreviewDto;
+    publication: NonNullable<PlanContext['definitionOverride']>;
+    inputs: SimplifiedBatchInputs; remaining: Set<string>; expires: number;
+  }>();
   constructor(
     private readonly database: DatabaseService,
     private readonly pipelines: PipelinesService,
@@ -2870,6 +2875,39 @@ export class GraphRunnerService implements OnModuleInit {
       prepared.map(({ serverId, plan }) => [serverId, plan.preview.configurationHash]),
     );
     return { prepared, configurationHash };
+  }
+
+  async resolvePreviewTargets(projectId: string, flowId: string, request: GraphPreviewDto, userId: string) {
+    const now = Date.now();
+    for (const [id, batch] of this.previewBatches) {
+      if (batch.expires <= now) this.previewBatches.delete(id);
+    }
+    if (this.previewBatches.size >= 64) throw new HttpException('并发预览已满，请稍后重试', 429);
+    const { serverIds, publication } = await this.targetBatchSelection(projectId, flowId, request);
+    if (publication.retiredAt !== null) throw new ConflictException('该执行图版本已停用');
+    const batchId = randomUUID();
+    // Keep one immutable publication and one input cache for the whole batch.
+    if (this.previewBatches.size >= 64) throw new HttpException('并发预览已满，请稍后重试', 429);
+    this.previewBatches.set(batchId, {
+      projectId, flowId, userId, request, publication, inputs: new SimplifiedBatchInputs(),
+      remaining: new Set(serverIds), expires: now + 10 * 60_000,
+    });
+    return { batchId, serverIds };
+  }
+
+  async resolveTargetPreview(projectId: string, flowId: string, batchId: string, serverId: string, userId: string) {
+    const batch = this.previewBatches.get(batchId);
+    if (!batch || batch.expires <= Date.now() || batch.projectId !== projectId ||
+        batch.flowId !== flowId || batch.userId !== userId || !batch.remaining.delete(serverId))
+      throw new ConflictException('预览或目标已变化，请重新预览');
+    if (!batch.remaining.size) this.previewBatches.delete(batchId);
+    const { request } = batch;
+    const plan = await this.prepare(
+      projectId, flowId,
+      { version: request.version, inputs: { ...request.inputs, serverIds: undefined } },
+      { definitionOverride: batch.publication, batchServerId: serverId, batchInputs: batch.inputs },
+    );
+    return plan.preview;
   }
 
   async previewTargets(

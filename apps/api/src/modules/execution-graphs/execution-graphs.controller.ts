@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -20,6 +21,7 @@ import { ExecutionGraphsService } from './execution-graphs.service';
 import { GraphCompileError, graphCatalog } from './graph-fields';
 import { ExecutionPlanIssueError } from '../../core/execution-plan-issue';
 import { ExpandGraphTemplateDto, simplifiedFlowTemplates } from './graph-flow-templates';
+import { prepareDraftCanvas } from './execution-graph-canvas';
 import { FirstReleaseDto } from './graph-first-release';
 
 @Controller('projects/:projectId/execution-graph')
@@ -62,6 +64,18 @@ export class ExecutionGraphsController {
   ) {
     return this.graphs.expandTemplate(projectId, input);
   }
+  @Post('_draft-fields')
+  @Roles('ADMIN', 'OPERATOR')
+  async draftFields(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Body() input: ValidateGraphDraftDto,
+  ) {
+    await this.graphs.get(projectId);
+    if (input.definition.canvas?.model !== 'FLOW_V2')
+      throw new BadRequestException('执行图仅支持 FLOW_V2 画布');
+    return prepareDraftCanvas(input.definition.canvas);
+  }
+
   @Post('validate')
   @Roles('ADMIN', 'OPERATOR')
   validate(
@@ -92,6 +106,25 @@ export class ExecutionGraphsController {
       if (!(error instanceof GraphCompileError)) throw error;
       throw new ExecutionPlanIssueError({ code: 'CONFIGURATION', ...error.issue });
     }
+  }
+
+  @Post('_publication-fields')
+  @Roles('ADMIN', 'OPERATOR')
+  candidate(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Body() input: ExpectedGraphRevisionDto,
+  ) {
+    return this.graphs.publicationCandidate(projectId, input.expectedRevision);
+  }
+
+  @Post('versions/:version/_restore-fields')
+  @Roles('ADMIN', 'OPERATOR')
+  restoreCandidate(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Param('version', ParseIntPipe) version: number,
+    @Body() input: ExpectedGraphRevisionDto,
+  ) {
+    return this.graphs.publicationCandidate(projectId, input.expectedRevision, version);
   }
 
   @Post('publication-impact')

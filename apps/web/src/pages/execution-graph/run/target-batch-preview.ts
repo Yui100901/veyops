@@ -19,6 +19,7 @@ type Event =
       status: number;
       message: string;
       failures?: TargetCheckFailure[];
+      targets?: TargetBatchPreview['targets'];
       planIssue?: unknown;
     };
 
@@ -62,6 +63,7 @@ export async function previewTargets(
         else if (event.type === 'error')
           throw new ApiError(event.message, event.status, [], readPlanIssue(event.planIssue), {
             targetFailures: event.failures,
+            targets: event.targets,
           });
         else throw new Error('服务器返回了无效的核验结果，请重新预览。');
       }
