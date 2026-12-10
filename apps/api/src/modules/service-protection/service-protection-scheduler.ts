@@ -16,17 +16,18 @@ export class ServiceProtectionScheduler implements OnApplicationBootstrap, OnMod
   constructor(private readonly protection: ServiceProtectionService) {}
 
   onApplicationBootstrap() {
-    if (
-      process.env.WORKER_ENABLED !== 'false' &&
-      !process.env.GO_CONTROL_MODULES?.split(',').some(
-        (m) => m.trim() === 'service-protection-scheduler',
-      )
-    )
-      this.start();
+    if (process.env.WORKER_ENABLED !== 'false') this.start();
   }
 
   start() {
-    if (this.timer || this.stopped) return;
+    if (
+      this.timer ||
+      this.stopped ||
+      process.env.GO_CONTROL_MODULES?.split(',').some(
+        (m) => m.trim() === 'service-protection-scheduler',
+      )
+    )
+      return;
     const poll = () => {
       if (this.running) return;
       this.running = this.protection
