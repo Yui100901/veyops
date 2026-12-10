@@ -24,7 +24,7 @@ func recoverable(row object, stamp int64) bool {
 	case "NEEDS_RECOVERY":
 		return (row["step"] != "CREATING" && row["step"] != "STOPPING") || age >= 180000
 	case "RUNNING", "RESTORING":
-		return !strings.HasPrefix(field(row, "lease"), "go-recovery-") && age > recoveryLeaseAge.Milliseconds()
+		return !strings.HasPrefix(field(row, "lease"), "go-recovery-") && !strings.HasPrefix(field(row, "lease"), "go-replace-") && age > recoveryLeaseAge.Milliseconds()
 	}
 	return false
 }
@@ -107,9 +107,9 @@ func (a *API) ClaimRecovery(ctx context.Context) (func(context.Context), error) 
 	q := a.recoveryRequest(ctx)
 	cutoff := now() - recoveryLeaseAge.Milliseconds()
 	lease := "go-recovery-run-" + uuid.NewString()
-	cond := "status='RESTORING' and (lease like 'go-recovery-queue-%' or (lease like 'go-recovery-run-%' and updated_at<?))"
+	cond := "status='RESTORING' and (lease like 'go-recovery-queue-%' or (lease like 'go-recovery-delay-%' and updated_at<?) or (lease like 'go-recovery-run-%' and updated_at<?))"
 	var id, previous string
-	e := q.row("select id,lease from container_recreations where "+cond+" order by updated_at,id limit 1", cutoff).Scan(&id, &previous)
+	e := q.row("select id,lease from container_recreations where "+cond+" order by updated_at,id limit 1", now()-180000, cutoff).Scan(&id, &previous)
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -117,7 +117,7 @@ func (a *API) ClaimRecovery(ctx context.Context) (func(context.Context), error) 
 		return nil, e
 	}
 	var claimed string
-	e = q.row("update container_recreations set lease=?,updated_at=? where id=? and lease=? and "+cond+" returning id", lease, now(), id, previous, cutoff).Scan(&claimed)
+	e = q.row("update container_recreations set lease=?,updated_at=? where id=? and lease=? and "+cond+" returning id", lease, now(), id, previous, now()-180000, cutoff).Scan(&claimed)
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil, nil
 	}

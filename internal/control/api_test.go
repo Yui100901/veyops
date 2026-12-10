@@ -98,7 +98,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	m["container-recovery"] = true
+	m["container-recreation"] = true
 	a.Register(r, m, "test")
 	var cookie *http.Cookie
 	call := func(method, path string, payload object, status int) *httptest.ResponseRecorder {
@@ -245,6 +245,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	probe := data(call("POST", "servers/host-key/probe", host, 201))
 	server := data(call("POST", "servers", object{"name": "ssh", "host": host["host"], "port": host["port"], "credentialId": cred["id"], "username": "ops", "hostKeyAcceptanceToken": probe["acceptanceToken"]}, 201))
 	sid := field(server, "id")
+	testReplacementClaim(t, qq, sid, uid, call, data)
 	testRecoveryQueue(t, qq, sid, uid, call)
 	host["serverId"] = sid
 	serve()
