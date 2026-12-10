@@ -452,3 +452,5 @@ SDK 按子模块标签发布，例如 `sdk/v0.1.0`；CLI 二进制与维序分�
 - SDK 工单验收要同时给出独立 CLI 的回归和外部 Go 模块的消费记录。平台工单由真实接入、权限/脱敏、数据库回执及中断恢复来验收。上游能力发布后，平台端仍单独签收。
 - 备份有三种不同恢复目标。[#79](https://github.com/Yui100901/veyops/issues/79) 恢复维序自己的数据库和数据目录；[#98](https://github.com/Yui100901/veyops/issues/98) 验证被管业务 PostgreSQL 的异机备份；[docker-manager#6](https://github.com/Yui100901/docker-manager/issues/6) 与 [#97](https://github.com/Yui100901/veyops/issues/97) 负责容器应用包及跨主机恢复。每类都有独立演练结果。
 - [#106](https://github.com/Yui100901/veyops/issues/106) 收齐首版各域的双库、远端和负载证据，[#107](https://github.com/Yui100901/veyops/issues/107) 负责可安装版本和所有权交接演练。两项均通过后再评审主线合并和 Go 首版标签。[#108](https://github.com/Yui100901/veyops/issues/108) 在首版后的测量记录充分时启动。
+
+第一批的启动参数、数据库接管步骤、逐路回退和双库对照测试见[第一批 Go 核心迁移](go-core-wave1.md)。

@@ -1,0 +1,66 @@
+name: Go core migration
+on:
+  pull_request:
+    branches: [migration/go-core]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gateway:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      VEYOPS_TEST_POSTGRES_URL: postgres://postgres:fixture@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - name: Build TypeScript application
+        run: |
+          npm ci
+          npm run build
+      - name: Check generated SQL and HTTP contracts
+        run: |
+          curl -fsSL https://downloads.sqlc.dev/sqlc_1.30.0_linux_amd64.tar.gz -o "$RUNNER_TEMP/sqlc.tar.gz"
+          echo "468aecee071bfe55e97fcbcac52ea0208eeca444f67736f3b8f0f3d6a106132e  $RUNNER_TEMP/sqlc.tar.gz" | sha256sum --check
+          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/sqlc.tar.gz" sqlc
+          "$RUNNER_TEMP/sqlc" generate
+          go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.4.1 -config api/openapi/generate.yaml api/openapi/wave1.json
+          npx --yes openapi-typescript@7.10.1 api/openapi/wave1.json -o apps/web/src/generated/wave1.ts
+          git diff --exit-code
+          node tools/go-wave1/agent-contract.cjs
+      - name: Test stores, transports and build portable gateway
+        run: |
+          go test -race ./...
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/veyops" ./cmd/veyops
+      - name: Build the original fixture producer
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/frozen" 4757176a9e33888eb86dceee6f0e86a2789b6f1f
+          mkdir -p "$RUNNER_TEMP/frozen/tools"
+          cp -R tools/migration-baseline "$RUNNER_TEMP/frozen/tools/"
+          cd "$RUNNER_TEMP/frozen"
+          npm ci
+          npm run build -w apps/api
+      - name: Compare role-visible data and React navigation on both databases
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save playwright-core@1.62.1
+          export VEYOPS_BINARY="$RUNNER_TEMP/veyops"
+          export VEYOPS_FROZEN_ROOT="$RUNNER_TEMP/frozen"
+          export VEYOPS_PLAYWRIGHT_MODULE="$RUNNER_TEMP/browser/node_modules/playwright-core"
+          export VEYOPS_CHROMIUM_EXECUTABLE="$(command -v google-chrome)"
+          node tools/go-wave1/parity.cjs sqlite
+          node tools/go-wave1/parity.cjs postgres

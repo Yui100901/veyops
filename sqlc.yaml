@@ -1,0 +1,16 @@
+version: "2"
+sql:
+  - engine: "sqlite"
+    schema: "internal/store/queries/session-schema.sql"
+    queries: "internal/store/queries/sqlite.sql"
+    gen:
+      go:
+        package: "litequery"
+        out: "internal/store/litequery"
+  - engine: "postgresql"
+    schema: "internal/store/queries/session-schema.sql"
+    queries: "internal/store/queries/postgres.sql"
+    gen:
+      go:
+        package: "pgquery"
+        out: "internal/store/pgquery"
