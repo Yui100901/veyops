@@ -1,3 +1,4 @@
+import { MediaPreview } from './MediaPreview';
 import { useState, type FormEvent } from 'react';
 import { api, formatTime, message, post, useResource, apiResponse } from '../../api';
 import { ErrorBanner, Field, PageHeader, Section, RefreshButton } from '../../components';
@@ -385,7 +386,7 @@ function TransferForm({
                     {v.name} · {v.tree?.files} 个文件 / {v.tree?.bytes} 字节，将恢复到独立新卷。
                   </p>
                 ) : (
-                  <Field label={'外部数据卷 · ' + v.name}>
+                  <Field label={'仅卷元数据，无可恢复的数据 · ' + v.name}>
                     <select
                       value={vmap[v.name] || ''}
                       onChange={(e) => setVmap(mapping(vmap, v.name, e.target.value))}
@@ -478,6 +479,7 @@ function Portable({ items, updated }: { items: Package[]; updated: () => void })
   }
   return (
     <Section title="离线导入与导出">
+      <MediaPreview />
       <p>备份包包含原始应用配置和所选数据。请单独保管恢复密钥；导入时需要同一密钥。</p>
       <Field label="恢复密钥">
         <input
