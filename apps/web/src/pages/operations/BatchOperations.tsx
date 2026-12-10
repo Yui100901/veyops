@@ -100,6 +100,7 @@ interface TaskReview {
   targets: TargetPreview;
   confirmationId?: string;
   plan?: {
+    planRevision?: number;
     id: string;
     name: string;
     version: number;
@@ -415,16 +416,20 @@ function CommandTaskPage({
         ...targetsSelection,
         ...(sourceTask && { sourceTaskId: sourceTask }),
       });
-      if (targets.count > 0 && executionPlan && version?.sharedExecution) {
-        const proposal = await post<{ graph: OperationGraphPreview }>(`${planEndpoint}/preview`, {
-          ...targetsSelection,
-          ...(eventContext && { monitorEventId: eventContext.id }),
-          confirmed: true,
-          expectedTargetHash: targets.targetHash,
-          version: executionPlan.version,
-          parameters: executionPlan.parameters,
-        });
+      if (targets.count > 0 && executionPlan) {
+        const proposal = await post<{ graph?: OperationGraphPreview; planRevision?: number }>(
+          `${planEndpoint}/preview`,
+          {
+            ...targetsSelection,
+            ...(eventContext && { monitorEventId: eventContext.id }),
+            confirmed: true,
+            expectedTargetHash: targets.targetHash,
+            version: executionPlan.version,
+            parameters: executionPlan.parameters,
+          },
+        );
         executionPlan.graph = proposal.graph;
+        executionPlan.planRevision = proposal.planRevision;
       }
       setReview({
         targets,
@@ -455,6 +460,7 @@ function CommandTaskPage({
               ...(eventContext && { monitorEventId: eventContext.id }),
               ...confirmed,
               version: review.plan.version,
+              expectedPlanRevision: review.plan.planRevision,
               parameters: review.plan.parameters,
               ...(review.plan.graph && {
                 expectedConfigurationHash: review.plan.graph.configurationHash,

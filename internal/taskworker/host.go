@@ -14,11 +14,12 @@ import (
 
 	"github.com/Yui100901/veyops/internal/secrets"
 	"github.com/Yui100901/veyops/internal/tasklog"
+	"github.com/Yui100901/veyops/internal/transport"
 )
 
 // A Host owns one polling loop. Request cancellation never reaches its jobs.
 type Host struct {
-	slots                  budget
+	Connections            *transport.Limits
 	cleanupCursor          string
 	vault                  *secrets.Vault
 	queue                  *Queue
@@ -39,7 +40,7 @@ type State struct {
 }
 
 func NewHost(q *Queue, exec Execute, dir string, maxJobs int) *Host {
-	return &Host{queue: q, execute: exec, dir: dir, maxJobs: maxJobs, tick: time.Second, heartbeat: 2 * time.Second, drain: 15 * time.Second}
+	return &Host{Connections: &transport.Limits{}, queue: q, execute: exec, dir: dir, maxJobs: maxJobs, tick: time.Second, heartbeat: 2 * time.Second, drain: 15 * time.Second}
 }
 func (h *Host) State() State          { h.mu.Lock(); defer h.mu.Unlock(); return h.state }
 func (h *Host) update(f func(*State)) { h.mu.Lock(); defer h.mu.Unlock(); f(&h.state) }
@@ -70,10 +71,18 @@ func (h *Host) Run(ctx context.Context) error {
 		_ = h.queue.release(cleanup)
 	}()
 	// Verify both ledger and recovery before reporting readiness.
-	if e := h.backlog(ctx); e != nil {
+	if e := h.queue.recover(ctx); e != nil {
 		return e
 	}
-	if e := h.queue.recover(ctx); e != nil {
+	if h.queue.files {
+		if e := h.queue.cleanPreviews(ctx); e != nil {
+			return e
+		}
+		if e := h.cleanLogs(ctx); e != nil {
+			return e
+		}
+	}
+	if e := h.backlog(ctx); e != nil {
 		return e
 	}
 	h.update(func(s *State) { s.Ready = true })
@@ -107,7 +116,7 @@ func (h *Host) Run(ctx context.Context) error {
 	tick := time.NewTicker(h.tick)
 	defer tick.Stop()
 	lastRecovery := time.Now()
-	var lastMaintenance time.Time
+	lastMaintenance := time.Now()
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -247,7 +256,7 @@ func (h *Host) dispatch(ctx context.Context, j *Job, p Plan, pending []Binding) 
 		}
 		for i := 0; i < len(pending) && active < limit; {
 			b := pending[i]
-			release, ok := h.slots.reserve(b.Target.ID, j.Kind == "CONFIG_FILE")
+			release, ok := h.Connections.TryAcquire(b.Target.ID, j.Kind == "CONFIG_FILE")
 			if !ok {
 				if p.Strategy == "SEQUENTIAL" {
 					break

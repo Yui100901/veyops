@@ -114,6 +114,7 @@ export class CreatePlanDto {
   parameters?: CommandParameterDto[];
 }
 export class RunPlanDto extends ExecutionOptionsDto {
+  @IsOptional() @IsInt() @Min(1) expectedPlanRevision?: number;
   @IsOptional() @IsUUID() monitorEventId?: string;
   @IsOptional() @IsInt() @Min(1) version?: number;
   @IsOptional() @IsObject() parameters?: Record<string, unknown>;

@@ -1,24 +1,33 @@
 package control
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"github.com/Yui100901/veyops/internal/hostkey"
-	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 	"net"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/Yui100901/veyops/internal/hostkey"
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
-const hostSelect = `select s.id,s.name,s.host,s.port,s.username,s.docker_socket_path as "dockerSocketPath",s.credential_id as "credentialId",coalesce(s.host_key_fingerprint,'') as "hostKeyFingerprint",case when s.automatic_execution_credential_nonce=c.nonce then 1 else 0 end as authorized,s.os_type as "osType",s.status,s.is_active,s.last_checked_at as "lastCheckedAt",s.tags_json,s.description,s.created_at as "createdAt",s.updated_at as "updatedAt" from servers s left join credentials c on c.id=s.credential_id and c.status='ACTIVE' and c.type in ('SSH_PASSWORD','SSH_KEY') where s.is_active=1`
+const hostSelect = `select s.id,s.name,s.host,s.port,s.username,s.docker_socket_path as "dockerSocketPath",s.credential_id as "credentialId",coalesce(s.host_key_fingerprint,'') as "hostKeyFingerprint",case when s.automatic_execution_credential_nonce=c.nonce then 1 else 0 end as authorized,s.os_type as "osType",s.status,s.is_active,s.last_checked_at as "lastCheckedAt",s.tags_json,s.description,s.created_at as "createdAt",s.updated_at as "updatedAt" from servers s left join credentials c on c.id=s.credential_id and c.status='ACTIVE' and c.type in ('SSH_PASSWORD','SSH_KEY') `
 
 func (q *request) servers(id string) ([]object, error) {
-	s := hostSelect
+	return q.filteredServers(id, true)
+}
+func (q *request) filteredServers(id string, active bool) ([]object, error) {
+	s := hostSelect + " where 1=1"
+	if active {
+		s += " and s.is_active=1"
+	}
 	args := []any{}
 	if id != "" {
 		s += " and s.id=?"
@@ -132,7 +141,19 @@ func (a *API) probe(q *request) (any, error) {
 		}
 		previous = oldKey(s)
 	}
-	fp, alg, e := hostkey.Observe(q.Context(), net.JoinHostPort(h, strconv.Itoa(p)))
+	addr := net.JoinHostPort(h, strconv.Itoa(p))
+	hostID := field(o, "serverId")
+	if hostID == "" {
+		hostID = addr
+	}
+	ctx, cancel := context.WithTimeout(q.Context(), 20*time.Second)
+	defer cancel()
+	release, e := a.Connections.Acquire(ctx, hostID, false)
+	if e != nil {
+		return nil, reject(503, "连接检查繁忙")
+	}
+	fp, alg, e := hostkey.Observe(ctx, addr)
+	release()
 	if e != nil {
 		return nil, reject(400, "未能读取 SSH 主机指纹，请检查连接地址、端口和网络")
 	}

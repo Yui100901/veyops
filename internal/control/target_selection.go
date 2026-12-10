@@ -5,10 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"github.com/google/uuid"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 type selectedHosts struct {
@@ -215,58 +216,76 @@ func jsJSON(input any) string {
 func selectionHash(input any) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(jsJSON(input))))
 }
+
+var targetKeys = []string{"serverIds", "groupIds", "projectIds", "environmentIds", "deploymentTargetIds", "savedTargetId", "tags", "sourceTaskId"}
+
 func previewCommandTargets(q *request) (any, error) {
-	o, e := q.body("serverIds", "groupIds", "projectIds", "environmentIds", "deploymentTargetIds", "savedTargetId", "tags", "sourceTaskId")
+	o, e := q.body(targetKeys...)
 	if e != nil {
 		return nil, e
 	}
+	s, e := parseTargetSelection(o)
+	if e != nil {
+		return nil, e
+	}
+	if e := q.graphLock(); e != nil {
+		return nil, e
+	}
+	targets, rule, e := q.resolveCommandSelection(s)
+	if e != nil {
+		return nil, e
+	}
+	return targetPreview(targets, rule)
+}
+func parseTargetSelection(o object) (selectedHosts, error) {
 	var s selectedHosts
 	if json.Unmarshal([]byte(encode(o)), &s) != nil {
-		return nil, reject(400, "目标参数无效")
+		return s, reject(400, "目标参数无效")
 	}
 	for _, v := range [][]string{s.ServerIDs, s.GroupIDs, s.ProjectIDs, s.EnvironmentIDs, s.DeploymentIDs} {
 		if len(v) > 100 {
-			return nil, reject(400, "选择超过单次上限")
+			return s, reject(400, "选择超过单次上限")
 		}
 	}
 	if len(s.Tags) > 30 {
-		return nil, reject(400, "标签过多")
+		return s, reject(400, "标签过多")
 	}
 	for _, id := range []string{s.Source, s.Saved} {
 		if id != "" {
 			if _, err := uuid.Parse(id); err != nil {
-				return nil, reject(400, "目标编号无效")
+				return s, reject(400, "目标编号无效")
 			}
 		}
 	}
-	if e = q.graphLock(); e != nil {
-		return nil, e
-	}
+	return s, nil
+}
+func (q *request) resolveCommandSelection(s selectedHosts) ([]sshTarget, object, error) {
+
 	var src object
 	if s.Source != "" {
 		rs, e := q.rows("select created_by,task_type,payload_json from tasks where id=? and deleted_at is null", s.Source)
 		if e != nil {
-			return nil, e
+			return nil, nil, e
 		}
 		if len(rs) == 0 {
-			return nil, reject(404, "任务不存在")
+			return nil, nil, reject(404, "任务不存在")
 		}
 		src = rs[0]
 		if q.user.Role != "ADMIN" && q.user.ID != src["created_by"] {
-			return nil, reject(403, "只能从自己提交的任务选择目标")
+			return nil, nil, reject(403, "只能从自己提交的任务选择目标")
 		}
 		if !slices.Contains([]string{"COMMAND", "OPERATION_PLAN"}, field(src, "task_type")) || len(s.ServerIDs) == 0 || len(s.GroupIDs)+len(s.Tags)+len(s.ProjectIDs)+len(s.EnvironmentIDs)+len(s.DeploymentIDs) > 0 || s.Saved != "" {
-			return nil, reject(400, "请选择原任务中的具体服务器")
+			return nil, nil, reject(400, "请选择原任务中的具体服务器")
 		}
 	}
 	targets, rule, e := q.resolveSelection(s)
 	if e != nil {
-		return nil, e
+		return nil, nil, e
 	}
 	if src != nil {
 		rows, e := q.rows("select server_id from task_targets where task_id=? and status in ('FAILED','NEEDS_ATTENTION','TIMED_OUT','CANCELLED')", s.Source)
 		if e != nil {
-			return nil, e
+			return nil, nil, e
 		}
 		eligible := map[string]bool{}
 		for _, r := range rows {
@@ -274,7 +293,7 @@ func previewCommandTargets(q *request) (any, error) {
 		}
 		var original struct{ Targets []sshTarget }
 		if e = json.Unmarshal([]byte(field(src, "payload_json")), &original); e != nil {
-			return nil, e
+			return nil, nil, e
 		}
 		old := map[string]sshTarget{}
 		for _, t := range original.Targets {
@@ -283,13 +302,16 @@ func previewCommandTargets(q *request) (any, error) {
 		for _, t := range targets {
 			prev, ok := old[t.ID]
 			if !eligible[t.ID] || !ok {
-				return nil, reject(400, "所选服务器不在原任务异常目标中")
+				return nil, nil, reject(400, "所选服务器不在原任务异常目标中")
 			}
 			if prev.Host != t.Host || prev.Port != t.Port || prev.Username != t.Username || prev.Fingerprint != t.Fingerprint || prev.CredentialID != t.CredentialID || prev.Nonce != t.Nonce {
-				return nil, reject(409, "原任务 SSH 配置已变化")
+				return nil, nil, reject(409, "原任务 SSH 配置已变化")
 			}
 		}
 	}
+	return targets, rule, nil
+}
+func targetPreview(targets []sshTarget, rule object) (object, error) {
 	members := make([]member, 0, len(targets))
 	for _, t := range targets {
 		members = append(members, member{t.ID, t.Name, t.Host})
@@ -301,7 +323,7 @@ func previewCommandTargets(q *request) (any, error) {
 		var prev []member
 		added, removed := []member{}, []member{}
 		if raw := field(rule, "confirmed_json"); raw != "" {
-			if e = json.Unmarshal([]byte(raw), &prev); e != nil {
+			if e := json.Unmarshal([]byte(raw), &prev); e != nil {
 				return nil, e
 			}
 			before, after := map[string]bool{}, map[string]bool{}
