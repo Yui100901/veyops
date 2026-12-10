@@ -26,6 +26,8 @@
 
 ### 2.1 基线清单如何产生
 
+第 0 批的可执行基线以 `pre-go-20261209` 为源版本。运行命令、逐模块测试映射、路由与写表清单、双库备份回放及实测口径见[第 0 批验收说明](../tools/migration-baseline/README.md)。
+
 从 [入口装配](../apps/api/src/app.module.ts) 开始递归展开 imports、providers、controllers，另列 [Worker](../apps/api/src/worker.ts) 的生命周期注册、健康探针、HTTP 下载、静态文件和 SSE。对照 React 的 API 调用和现有真实 API 测试，补全动态注册、原始请求体以及省略字段和 null 的差异。阶段 0 输出 `route / method / role / owner / side effect / test` 和 `taskType / handler / lease / recovery` 两张可机器比较的清单。发现只有源码而无运行入口的类型，记录“历史数据解码”“共享执行逻辑”或“停用”，由测试验证可达性。迁移完成条件是启用入口、持久任务种类和后台作业逐项有归属。
 
 ## 3. 目标架构与技术选型
