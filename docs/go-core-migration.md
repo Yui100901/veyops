@@ -454,3 +454,5 @@ SDK 按子模块标签发布，例如 `sdk/v0.1.0`；CLI 二进制与维序分�
 - [#106](https://github.com/Yui100901/veyops/issues/106) 收齐首版各域的双库、远端和负载证据，[#107](https://github.com/Yui100901/veyops/issues/107) 负责可安装版本和所有权交接演练。两项均通过后再评审主线合并和 Go 首版标签。[#108](https://github.com/Yui100901/veyops/issues/108) 在首版后的测量记录充分时启动。
 
 第一批的启动参数、数据库接管步骤、逐路回退和双库对照测试见[第一批 Go 核心迁移](go-core-wave1.md)。
+
+第二批的原生入口、双库验收记录和备份恢复步骤见[第二批控制面迁移](go-core-wave2.md)。

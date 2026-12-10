@@ -135,6 +135,26 @@ async function check(driver, dsn) {
       return data.data;
     }
     const admin = await login('root', process.env.ADMIN_PASSWORD);
+    if (process.env.GO_CONTROL_MODULES?.split(',').includes('backups')) {
+      await compare('/users', admin);
+      await compare('/servers', admin);
+      await compare('/credentials', admin);
+      const created = await request(origin, '/backups', admin, 'POST');
+      assert.equal(created.status, 201, await created.clone().text());
+      const {
+        data: { id },
+      } = await created.json();
+      await compare('/backups', admin);
+      assert.equal(
+        (await request(origin, '/backups/' + id + '/verify', admin, 'POST')).status,
+        200,
+      );
+      const archive = await request(origin, '/backups/' + id + '/download', admin);
+      assert.equal(archive.status, 200);
+      assert.equal(archive.headers.get('content-type'), 'application/gzip');
+      const bytes = Buffer.from(await archive.arrayBuffer());
+      assert.equal(bytes.readUInt16BE(), 0x1f8b);
+    }
     await compare('/health');
     await compare('/portal', '', 401);
     await compare('/search?q=Phase', 'veyops_session=' + '0'.repeat(64), 401);
@@ -244,10 +264,17 @@ async function check(driver, dsn) {
 async function main() {
   const dialect = process.argv[2];
   if (dialect === 'sqlite') return check('sqlite');
+  if (dialect === 'postgres-isolated') return check('postgres', process.env.VEYOPS_ISOLATED_URL);
   if (dialect !== 'postgres' || !process.env.VEYOPS_TEST_POSTGRES_URL)
     throw Error('pass sqlite or postgres with VEYOPS_TEST_POSTGRES_URL');
   const { withIsolatedPostgres } = require('../../apps/api/dist/tests/helpers/isolated-postgres');
-  await withIsolatedPostgres(process.env.VEYOPS_TEST_POSTGRES_URL, (url) => check('postgres', url));
+  // The fixture producer and both runtimes must read DATA_DIR before importing the TS application.
+  await withIsolatedPostgres(process.env.VEYOPS_TEST_POSTGRES_URL, async (url) => {
+    execFileSync(process.execPath, [__filename, 'postgres-isolated'], {
+      env: { ...process.env, VEYOPS_ISOLATED_URL: url },
+      stdio: 'inherit',
+    });
+  });
 }
 main().catch((e) => {
   console.error(e);

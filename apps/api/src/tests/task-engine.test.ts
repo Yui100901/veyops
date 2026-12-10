@@ -1,3 +1,5 @@
+import type { AuthRequest } from '../modules/auth/auth.guard';
+import type { AuthService } from '../modules/auth/auth.service';
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -381,6 +383,8 @@ test('pending cancellation atomically cancels all targets without running', asyn
 
 test('SSE resumes from Last-Event-ID and completes its polling stream for finished tasks', async () => {
   let receivedOffset = 0;
+  let revoked = false;
+  const request = { cookies: { veyops_session: 'fixture' } } as unknown as AuthRequest;
   const controller = new TasksController(
     {
       get: async () => ({ status: 'SUCCESS' }),
@@ -390,13 +394,22 @@ test('SSE resumes from Last-Event-ID and completes its polling stream for finish
       },
     } as unknown as TasksService,
     {} as AuditService,
+    {
+      resolve: async (token: string) => {
+        assert.equal(token, 'fixture');
+        if (revoked) throw new Error('session revoked');
+        return { mustChangePassword: false };
+      },
+    } as unknown as AuthService,
   );
-  const events = await lastValueFrom(controller.stream('task', '5', '89').pipe(toArray()));
+  const events = await lastValueFrom(controller.stream('task', request, '5', '89').pipe(toArray()));
   assert.equal(receivedOffset, 89);
   assert.equal(events.length, 1);
   assert.equal(events[0]?.id, '89');
-  assert.throws(() => controller.stream('task', 'NaN'), /offset/);
-  assert.throws(() => controller.stream('task', '-1'), /offset/);
+  revoked = true;
+  await assert.rejects(lastValueFrom(controller.stream('task', request)), /session revoked/);
+  assert.throws(() => controller.stream('task', request, 'NaN'), /offset/);
+  assert.throws(() => controller.stream('task', request, '-1'), /offset/);
 });
 
 test('file logs reject traversal and preserve UTF-8 characters across read boundaries', () => {

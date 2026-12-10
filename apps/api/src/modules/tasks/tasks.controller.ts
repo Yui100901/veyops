@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  ForbiddenException,
   Headers,
   MessageEvent,
   Param,
@@ -14,6 +15,8 @@ import {
 } from '@nestjs/common';
 import { interval, Observable, startWith, concatMap, takeWhile } from 'rxjs';
 import { Equals } from 'class-validator';
+import { AuthService } from '../auth/auth.service';
+import type { AuthRequest } from '../auth/auth.guard';
 import { Roles, type CurrentUser } from '../auth/auth.decorators';
 import { TasksService, isTerminalStatus } from './tasks.service';
 import { AuditService } from '../audit/audit.service';
@@ -28,6 +31,7 @@ export class TasksController {
   constructor(
     private readonly tasks: TasksService,
     private readonly audit: AuditService,
+    private readonly auth: AuthService,
   ) {}
   @Get() list() {
     return this.tasks.list();
@@ -90,6 +94,7 @@ export class TasksController {
   }
   @Sse(':id/logs/stream') stream(
     @Param('id') id: string,
+    @Req() req: AuthRequest,
     @Query('offset') offset?: string,
     @Headers('last-event-id') lastEventId?: string,
   ): Observable<MessageEvent> {
@@ -97,6 +102,8 @@ export class TasksController {
     return interval(1000).pipe(
       startWith(0),
       concatMap(async () => {
+        const user = await this.auth.resolve(req.cookies?.veyops_session);
+        if (user.mustChangePassword) throw new ForbiddenException('请先修改密码');
         const task = await this.tasks.get(id);
         const result = await this.tasks.logs(id, cursor);
         cursor = result.nextOffset;

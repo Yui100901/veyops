@@ -15,7 +15,10 @@ import (
 	"time"
 	_ "time/tzdata"
 
+	"github.com/Yui100901/veyops/internal/control"
+	"github.com/Yui100901/veyops/internal/secrets"
 	"github.com/Yui100901/veyops/internal/store"
+	"github.com/go-chi/chi/v5"
 )
 
 func env(k, d string) string {
@@ -86,6 +89,39 @@ func Serve(ctx context.Context) error {
 		}
 		defer db.Close()
 	}
+	modules, e := control.Modules(os.Getenv("GO_CONTROL_MODULES"))
+	if e != nil {
+		return e
+	}
+	var mount func(chi.Router)
+	if len(modules) > 0 {
+		writer, e := database(ctx, false)
+		if e != nil {
+			return e
+		}
+		defer writer.Close()
+		api := control.New(writer, os.Getenv("COOKIE_SECURE") == "true")
+		if modules["credentials"] || modules["git-catalog"] || modules["environment-sets"] {
+			key, e := secrets.Key()
+			if e != nil {
+				return e
+			}
+			api.Vault, e = secrets.New(key)
+			if e != nil {
+				return e
+			}
+		}
+		if modules["auth"] {
+			password, e := api.Initialize(ctx, os.Getenv("ADMIN_PASSWORD"))
+			if e != nil {
+				return e
+			}
+			if password != "" {
+				fmt.Fprintf(os.Stderr, "veyops generated initial password for root: %s\n", password)
+			}
+		}
+		mount = func(r chi.Router) { api.Register(r, modules, Version) }
+	}
 	var web fs.FS
 	root, e := os.OpenRoot(env("WEB_DIST", "apps/web/dist"))
 	if e == nil {
@@ -98,7 +134,7 @@ func Serve(ctx context.Context) error {
 	if e != nil {
 		return e
 	}
-	server := &http.Server{Handler: New(db, target, enabled, web), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Handler: newRouter(db, target, enabled, web, mount), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
 	select {
