@@ -17,11 +17,14 @@ import (
 
 	"github.com/Yui100901/veyops/internal/secrets"
 	"github.com/Yui100901/veyops/internal/store"
+	"github.com/Yui100901/veyops/internal/transport"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
 
 type API struct {
+	SharedGraph    *SharedPlanGraph
+	Connections    *transport.Limits
 	Vault          *secrets.Vault
 	Database       *store.Store
 	Secure         bool
@@ -33,7 +36,7 @@ type API struct {
 }
 
 func New(db *store.Store, secure bool) *API {
-	return &API{Database: db, Secure: secure, hashSlots: make(chan struct{}, 4), refSlots: make(chan struct{}, 4), probeSlots: make(chan struct{}, 4)}
+	return &API{Connections: &transport.Limits{}, Database: db, Secure: secure, hashSlots: make(chan struct{}, 4), refSlots: make(chan struct{}, 4), probeSlots: make(chan struct{}, 4)}
 }
 
 type problem struct {
@@ -101,6 +104,10 @@ func (a *API) register(r chi.Router, method, path string, status int, permission
 			_ = json.NewEncoder(w).Encode(object{"error": body})
 			return
 		}
+		if graph, ok := data.(graphInvocation); ok {
+			graph.serve(w, q)
+			return
+		}
 		if file, ok := data.(*download); ok {
 			file.send(w)
 			return
@@ -133,7 +140,11 @@ func (a *API) handle(q *request, w http.ResponseWriter, method, path string, per
 	if write {
 		rc := http.NewResponseController(w)
 		_ = rc.SetReadDeadline(time.Now().Add(15 * time.Second))
-		b, e := io.ReadAll(http.MaxBytesReader(w, q.Body, 100<<10))
+		limit := int64(100 << 10)
+		if path == "config-files/previews" || path == "commands/execute" {
+			limit = 2 << 20
+		}
+		b, e := io.ReadAll(http.MaxBytesReader(w, q.Body, limit))
 		_ = rc.SetReadDeadline(time.Time{})
 		if e != nil {
 			var large *http.MaxBytesError

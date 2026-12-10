@@ -20,7 +20,7 @@ async function workerGateway(binary, upstream) {
         TS_UPSTREAM: upstream,
         TASK_EXECUTOR: 'go',
         WORKER_ENABLED: 'true',
-        GO_CONTROL_MODULES: 'task-logs,config-file-results,command-input',
+        GO_CONTROL_MODULES: 'servers,operation-plans,task-logs,config-file-results,command-input',
       },
       stdio: ['ignore', 'ignore', 'inherit'],
     });

@@ -4,15 +4,16 @@ import (
 	"context"
 	_ "embed"
 	"errors"
-	"github.com/Yui100901/veyops/internal/secrets"
-	"github.com/Yui100901/veyops/internal/transport"
-	"github.com/go-chi/chi/v5"
 	"net"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Yui100901/veyops/internal/secrets"
+	"github.com/Yui100901/veyops/internal/transport"
+	"github.com/go-chi/chi/v5"
 )
 
 //go:embed server_probe.sh
@@ -142,6 +143,11 @@ func (a *API) serverTest(q *request) (any, error) {
 	id := chi.URLParam(q.Request, "id")
 	ctx, cancel := context.WithTimeout(q.Context(), 20*time.Second)
 	defer cancel()
+	release, err := a.Connections.Acquire(ctx, id, false)
+	if err != nil {
+		return nil, reject(503, "连接检查繁忙")
+	}
+	defer release()
 	select {
 	case a.probeSlots <- struct{}{}:
 		defer func() { <-a.probeSlots }()

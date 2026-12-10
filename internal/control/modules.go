@@ -2,9 +2,10 @@ package control
 
 import (
 	"fmt"
-	"github.com/go-chi/chi/v5"
 	"slices"
 	"strings"
+
+	"github.com/go-chi/chi/v5"
 )
 
 func Modules(config string) (map[string]bool, error) {
@@ -14,7 +15,7 @@ func Modules(config string) (map[string]bool, error) {
 		if v == "" {
 			continue
 		}
-		if !slices.Contains([]string{"command-input", "config-file-results", "task-logs", "auth", "credentials", "settings", "servers", "favorites", "git-catalog", "backups", "environment-sets", "deployment-config"}, v) {
+		if !slices.Contains([]string{"operation-plans", "command-input", "config-file-results", "task-logs", "auth", "credentials", "settings", "servers", "favorites", "git-catalog", "backups", "environment-sets", "deployment-config"}, v) {
 			return nil, fmt.Errorf("unknown GO_CONTROL_MODULES entry %q", v)
 		}
 		m[v] = true
@@ -22,11 +23,15 @@ func Modules(config string) (map[string]bool, error) {
 	return m, nil
 }
 func (a *API) Register(r chi.Router, m map[string]bool, version string) {
+	if m["operation-plans"] {
+		a.operationPlans(r)
+	}
 	if m["command-input"] {
 		a.commandInput(r)
 	}
 	if m["config-file-results"] {
 		a.configFileResults(r)
+		a.fileSubmissions(r)
 	}
 	if m["task-logs"] {
 		a.taskLogs(r)
@@ -52,6 +57,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	}
 	if m["credentials"] {
 		a.credentialRoutes(r)
+		a.credentialConsumers(r)
 	}
 	if m["settings"] {
 		a.settingsRoutes(r, version)
@@ -61,6 +67,9 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	}
 	if m["servers"] {
 		a.serverRoutes(r)
+		a.commandSubmissions(r)
+		a.taskTargetRoutes(r)
+		a.targetResourceRoutes(r)
 	}
 	if m["git-catalog"] {
 		a.gitRoutes(r)

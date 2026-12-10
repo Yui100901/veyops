@@ -7,12 +7,13 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
-	"github.com/google/uuid"
 	"path"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/google/uuid"
 )
 
 //go:embed agent.py
@@ -39,7 +40,7 @@ type Reply struct {
 }
 type Exchange func(context.Context, []byte) ([]byte, error)
 
-func validPath(s string) bool {
+func ValidPath(s string) bool {
 	if len(s) < 2 || len(s) > 4096 || s[0] != '/' || path.Clean(s) != s || strings.IndexFunc(s, unicode.IsControl) >= 0 {
 		return false
 	}
@@ -54,7 +55,7 @@ func digest(s string) bool {
 	return e == nil
 }
 func ExchangeFile(ctx context.Context, in Request, exchange Exchange) Reply {
-	if _, e := uuid.Parse(in.Operation); e != nil || !validPath(in.Path) {
+	if _, e := uuid.Parse(in.Operation); e != nil || !ValidPath(in.Path) {
 		return Reply{Status: "CONFLICT"}
 	}
 	success := "RESTORED"

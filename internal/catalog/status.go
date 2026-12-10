@@ -33,7 +33,7 @@ func (s Reader) status(ctx context.Context, projects []Row, onlyAbnormal bool) (
 	read := func(name, key, packed string) ([]Row, error) {
 		return s.query(ctx, s.Bind(s.fragment(name), key), packed)
 	}
-	heads, err := read("heads", "services", ids)
+	heads, err := s.query(ctx, s.headsSQL(false), ids)
 	if err != nil {
 		return nil, err
 	}

@@ -94,7 +94,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 		t.Fatal(n, e)
 	}
 	r := chi.NewRouter()
-	m, e := Modules("auth,credentials,settings,servers,favorites,git-catalog,environment-sets,backups,deployment-config")
+	m, e := Modules("auth,credentials,settings,servers,favorites,git-catalog,environment-sets,backups,deployment-config,config-file-results,operation-plans")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -254,10 +254,13 @@ func controlScenario(t *testing.T, driver, loc string) {
 		return data(call("POST", "commands/preview", object{"serverIds": []string{sid, sid}}, 201))
 	}
 	beforeRotation := preview()
+	nativeOperations(t, qq, call, data, sid, field(cred, "id"), beforeRotation)
+
 	if beforeRotation["count"] != float64(1) {
 		t.Fatal(beforeRotation)
 	}
 	call("PATCH", "credentials/"+field(cred, "id"), object{"secret": object{"password": "rotated"}}, 200)
+	call("POST", "commands/execute", object{"serverIds": []string{sid}, "confirmed": true, "command": "pwd", "expectedTargetHash": beforeRotation["targetHash"]}, 409)
 	if beforeRotation["targetHash"] == preview()["targetHash"] {
 		t.Fatal("stale command preview accepted after rotation")
 	}

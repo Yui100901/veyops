@@ -144,6 +144,29 @@ async function run(driver, url) {
     await db.insertInto('servers').values(servers).execute();
     const ids = servers.map((s) => s.id);
     const preview = await json('/commands/preview', { serverIds: ids });
+    assert.deepEqual(
+      require('../../internal/control/operation_presets.json'),
+      require('../../apps/api/dist/modules/operation-plans/plan-templates').planTemplates,
+    );
+    const catalog = await json('/operation-plans');
+    const upstreamPlans = await fetch((await app.getUrl()) + '/api/v1/operation-plans', {
+      headers: { cookie },
+    }).then((result) => result.json());
+    for (const plan of catalog) {
+      assert.deepEqual(
+        plan,
+        upstreamPlans.data.find(({ id }) => id === plan.id),
+      );
+    }
+    const preset = catalog.find((plan) => plan.sharedExecution === false);
+    assert.ok(preset);
+    const shared = await json('/operation-plans', { name: 'Shared graph', canvas: preset.canvas });
+    assert.equal(shared.sharedExecution, true);
+    const graphInput = { confirmed: true, serverIds: [ids[0]], version: shared.version };
+    const proposal = await json('/operation-plans/' + shared.id + '/preview', graphInput);
+    assert.ok(proposal.graph.configurationHash);
+    assert.equal(proposal.planRevision, shared.version);
+
     const confirmed = {
       command: 'fixture-output',
       serverIds: ids,
@@ -187,6 +210,18 @@ async function run(driver, url) {
       'AUTHENTICATION',
     );
     const path = '/tasks/' + submitted.id;
+    const presented = await json(path + '/targets');
+    const failed = presented.find((target) => target.serverId === ids[1]);
+    assert.equal(failed.canRetry, true);
+    assert.equal(
+      presented.find((target) => target.serverId === ids[2]).sshFailure,
+      'AUTHENTICATION',
+    );
+    assert.ok((await json(path + '/steps')).length);
+    const retryPath = path + '/targets/' + failed.id + '/retry';
+    const single = await json(retryPath, { confirmed: true });
+    assert.equal(single.id, (await json(retryPath, { confirmed: true })).id);
+
     const logs = await json(path + '/logs');
     assert.equal(Buffer.byteLength(logs.content), logs.nextOffset);
     assert.ok(logs.content.includes('中文 [REDACTED]'));

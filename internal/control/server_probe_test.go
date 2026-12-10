@@ -3,14 +3,17 @@ package control
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"golang.org/x/crypto/ssh"
 	"net"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/Yui100901/veyops/internal/configfile"
+	"golang.org/x/crypto/ssh"
 )
 
 func authenticatedProbe(t *testing.T, call func(string, string, object, int) *httptest.ResponseRecorder, data func(*httptest.ResponseRecorder) object) {
@@ -63,12 +66,24 @@ func authenticatedProbe(t *testing.T, call func(string, string, object, int) *ht
 					}
 					for req := range reqs {
 						var payload struct{ Command string }
-						if req.Type != "exec" || ssh.Unmarshal(req.Payload, &payload) != nil || payload.Command != serverProbe {
+						if req.Type != "exec" || ssh.Unmarshal(req.Payload, &payload) != nil || (payload.Command != serverProbe && payload.Command != configfile.Command) {
 							req.Reply(false, nil)
 							continue
 						}
 						req.Reply(true, nil)
-						fmt.Fprintf(session, "Linux\nVEYOPS_OS=\"Linux Fixture\"\nVEYOPS_LOAD=1 2 3\nVEYOPS_MEM=100 42\nVEYOPS_DISK=200 10\n%s", pw)
+						if payload.Command == configfile.Command {
+							var read struct {
+								Action         string
+								IncludeContent bool
+							}
+							if err := json.NewDecoder(session).Decode(&read); err != nil || read.Action != "read" {
+								t.Error("invalid read request", err)
+								return
+							}
+							json.NewEncoder(session).Encode(object{"state": "MISSING", "token": fileSum("fixture missing")})
+						} else {
+							fmt.Fprintf(session, "Linux\nVEYOPS_OS=\"Linux Fixture\"\nVEYOPS_LOAD=1 2 3\nVEYOPS_MEM=100 42\nVEYOPS_DISK=200 10\n%s", pw)
+						}
 						session.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
 						session.Close()
 						break
@@ -84,6 +99,17 @@ func authenticatedProbe(t *testing.T, call func(string, string, object, int) *ht
 	offer := data(call("POST", "servers/host-key/probe", host, 201))
 	server := data(call("POST", "servers", object{"name": "local-probe", "host": host["host"], "port": host["port"], "username": "ops", "credentialId": cid, "hostKeyAcceptanceToken": offer["acceptanceToken"]}, 201))
 	id := field(server, "id")
+	file := data(call("POST", "config-files/previews", object{"serverIds": []string{id}, "sensitive": true, "path": "/tmp/config.ini", "validation": "NONE", "content": "fixture-value"}, 201))
+	if at(file["targets"].([]any)[0], "state") != "MISSING" || strings.Contains(encode(file), "fixture-value") {
+		t.Fatal("unsafe or failed SSH file preview", file)
+	}
+	confirmPath := "config-files/previews/" + field(file, "id") + "/confirm"
+	call("POST", confirmPath, object{"serverIds": []string{id}, "createServerIds": []string{}}, 400)
+	chosen := object{"serverIds": []string{id}, "createServerIds": []string{id}}
+	task := data(call("POST", confirmPath, chosen, 201))
+	if task["taskId"] == nil || data(call("POST", confirmPath, chosen, 201))["taskId"] != task["taskId"] {
+		t.Fatal("duplicate file confirmation", task)
+	}
 	result := call("POST", "servers/"+id+"/test", nil, 201)
 	if strings.Contains(result.Body.String(), pw) {
 		t.Fatal("secret returned from probe")

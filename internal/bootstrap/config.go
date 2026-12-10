@@ -109,7 +109,7 @@ func Serve(ctx context.Context) error {
 		}
 		defer writer.Close()
 		api := control.New(writer, os.Getenv("COOKIE_SECURE") == "true")
-		if runWorker || modules["command-input"] || modules["credentials"] || modules["git-catalog"] || modules["environment-sets"] || modules["deployment-config"] {
+		if runWorker || modules["config-file-results"] || modules["servers"] || modules["command-input"] || modules["credentials"] || modules["git-catalog"] || modules["environment-sets"] || modules["deployment-config"] {
 			key, e := secrets.Key()
 			if e != nil {
 				return e
@@ -128,6 +128,12 @@ func Serve(ctx context.Context) error {
 				fmt.Fprintf(os.Stderr, "veyops generated initial password for root: %s\n", password)
 			}
 		}
+		if modules["operation-plans"] {
+			api.SharedGraph = &control.SharedPlanGraph{Origin: target, Proxy: proxy(target)}
+			if e := api.SeedPlans(ctx); e != nil {
+				return e
+			}
+		}
 		if modules["settings"] {
 			if err := api.ImportInitialProvider(ctx, env("DATA_DIR", "data")); err != nil {
 				fmt.Fprintln(os.Stderr, "可选 AI 初始配置尚未导入，请检查配置和本地主密钥")
@@ -140,6 +146,7 @@ func Serve(ctx context.Context) error {
 			}
 			queue := taskworker.NewQueue(writer)
 			worker = taskworker.NewHost(queue, taskworker.SSH(queue, api.Vault), env("DATA_DIR", "data"), slots)
+			worker.Connections = api.Connections
 			worker.ConfigureFiles(api.Vault)
 		}
 		mount = func(r chi.Router) {

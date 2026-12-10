@@ -2,14 +2,13 @@ package control
 
 import (
 	"context"
-	"github.com/Yui100901/veyops/internal/registryapi"
-	"github.com/Yui100901/veyops/internal/secrets"
-
-	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
-
 	"strings"
 	"time"
+
+	"github.com/Yui100901/veyops/internal/registryapi"
+	"github.com/Yui100901/veyops/internal/secrets"
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
 type usageBinding struct {
@@ -132,6 +131,13 @@ func (a *API) verifyUsage(q *request) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(q.Context(), 20*time.Second)
 	defer cancel()
+	if kind == "server" {
+		release, err := a.Connections.Acquire(ctx, target, false)
+		if err != nil {
+			return nil, reject(503, "连接检查繁忙")
+		}
+		defer release()
+	}
 	select {
 	case a.probeSlots <- struct{}{}:
 		defer func() { <-a.probeSlots }()
