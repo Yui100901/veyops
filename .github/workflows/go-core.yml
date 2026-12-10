@@ -70,6 +70,8 @@ jobs:
           VEYOPS_TEST_GRAPH_GATEWAY="$RUNNER_TEMP/veyops" node --test --test-concurrency=1 apps/api/dist/tests/graph-execution-plan.test.js apps/api/dist/tests/target-batch-preview.test.js
       - name: Exercise pinned Go checkout through the workspace service
         run: VEYOPS_WORKSPACE_GO_BINARY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/repository-metadata.test.js apps/api/dist/tests/flow-workspace.test.js apps/api/dist/tests/workspace-directory-availability.test.js apps/api/dist/tests/graph-work-directory-artifacts.test.js
+      - name: Verify artifact deployment preflight on Linux
+        run: node --test apps/api/dist/tests/pipeline-delivery.test.js
       - name: Test scheduler and observation contracts on both databases
         run: >-
           node --test --test-concurrency=1
