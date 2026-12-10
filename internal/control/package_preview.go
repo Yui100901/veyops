@@ -140,9 +140,13 @@ func previewMedia(ctx context.Context, source string, password []byte) (object, 
 		}
 		containers = append(containers, object{"name": name, "image": inspect.Config.Image, "binds": binds, "volumes": vols, "networks": nets, "ports": restore.PortBindings(inspect)})
 	}
-	signature := "签名未验证"
+	signature := "未签名"
 	if opts.TrustedKey != nil {
 		signature = a.Signature
+	} else if _, err := os.Stat(filepath.Join(a.Dir, "checksums.txt.sig")); err == nil {
+		signature = "已签名，未配置信任公钥"
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
 	}
 	return object{"platform": a.Manifest.SourcePlatform, "containers": containers, "volumePayloads": []string{}, "signature": signature}, nil
 }

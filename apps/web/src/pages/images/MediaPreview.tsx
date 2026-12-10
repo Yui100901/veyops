@@ -113,6 +113,18 @@ export function MediaPreview() {
               {entries.flatMap(([kind, names]) =>
                 names.map((name) => {
                   const key = kind + '/' + name;
+                  const destination = targets[key] ?? name;
+                  const invalid =
+                    kind === '挂载目录'
+                      ? !destination.startsWith('/') ||
+                        destination.split('/').some((part) => part === '.' || part === '..')
+                      : !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(destination);
+                  const duplicate =
+                    kind === '容器' &&
+                    names.some(
+                      (other) =>
+                        other !== name && (targets[kind + '/' + other] ?? other) === destination,
+                    );
                   return (
                     <tr key={key}>
                       <td>{kind}</td>
@@ -120,9 +132,16 @@ export function MediaPreview() {
                       <td>
                         <input
                           aria-label={key + ' 的目标名称'}
-                          value={targets[key] ?? name}
+                          value={destination}
+                          aria-invalid={invalid || duplicate}
                           onChange={(e) => setTargets({ ...targets, [key]: e.target.value })}
                         />
+                        {invalid && (
+                          <small role="alert">
+                            {kind === '挂载目录' ? '请输入规范的绝对目录' : '请输入有效资源名称'}
+                          </small>
+                        )}
+                        {duplicate && <small role="alert">目标容器名称重复</small>}
                       </td>
                     </tr>
                   );
