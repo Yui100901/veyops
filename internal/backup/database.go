@@ -6,11 +6,11 @@ import (
 	"context"
 	"errors"
 	"github.com/Yui100901/veyops/internal/store"
+	"github.com/Yui100901/veyops/internal/transport"
 	"github.com/jackc/pgx/v5"
 	"modernc.org/sqlite"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -115,7 +115,7 @@ func tool(ctx context.Context, name, dsn string, args ...string) ([]byte, error)
 		u.RawQuery = strings.ReplaceAll(v.Encode(), "+", "%20")
 		args = append([]string{"--no-password", "--dbname", u.String()}, args...)
 	}
-	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd := transport.Command(ctx, binary, args...)
 	cmd.Env = env
 	b, e := cmd.Output()
 	if e != nil {

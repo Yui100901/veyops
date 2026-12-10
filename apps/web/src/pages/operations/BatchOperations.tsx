@@ -429,7 +429,7 @@ function CommandTaskPage({
       setReview({
         targets,
         plan: executionPlan,
-        ...(sourceTask && targets.count > 0 && { confirmationId: graphKey('command') }),
+        ...(targets.count > 0 && { confirmationId: graphKey('command') }),
       });
     } catch (err) {
       setError(message(err));
@@ -464,7 +464,8 @@ function CommandTaskPage({
           )
         : await post<Task>('/commands/execute', {
             ...confirmed,
-            ...(sourceTask && { sourceTaskId: sourceTask, confirmationId: review.confirmationId }),
+            ...(sourceTask && { sourceTaskId: sourceTask }),
+            confirmationId: review.confirmationId,
             name: name.trim() || '执行命令任务',
             command,
           });

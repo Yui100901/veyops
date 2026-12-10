@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -18,6 +19,7 @@ import (
 	"github.com/Yui100901/veyops/internal/control"
 	"github.com/Yui100901/veyops/internal/secrets"
 	"github.com/Yui100901/veyops/internal/store"
+	"github.com/Yui100901/veyops/internal/taskworker"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -94,14 +96,20 @@ func Serve(ctx context.Context) error {
 		return e
 	}
 	var mount func(chi.Router)
-	if len(modules) > 0 {
+	var worker *taskworker.Host
+	executor := env("TASK_EXECUTOR", "ts")
+	if executor != "go" && executor != "ts" {
+		return errors.New("invalid TASK_EXECUTOR")
+	}
+	runWorker := executor == "go" && os.Getenv("WORKER_ENABLED") != "false"
+	if len(modules) > 0 || runWorker {
 		writer, e := database(ctx, false)
 		if e != nil {
 			return e
 		}
 		defer writer.Close()
 		api := control.New(writer, os.Getenv("COOKIE_SECURE") == "true")
-		if modules["credentials"] || modules["git-catalog"] || modules["environment-sets"] {
+		if runWorker || modules["command-input"] || modules["credentials"] || modules["git-catalog"] || modules["environment-sets"] {
 			key, e := secrets.Key()
 			if e != nil {
 				return e
@@ -120,7 +128,29 @@ func Serve(ctx context.Context) error {
 				fmt.Fprintf(os.Stderr, "veyops generated initial password for root: %s\n", password)
 			}
 		}
-		mount = func(r chi.Router) { api.Register(r, modules, Version) }
+		if runWorker {
+			slots, err := strconv.Atoi(env("GO_WORKER_MAX_JOBS", env("WORKER_CONCURRENCY", "4")))
+			if err != nil || slots < 1 || slots > 100 {
+				return errors.New("invalid GO_WORKER_MAX_JOBS")
+			}
+			queue := taskworker.NewQueue(writer)
+			worker = taskworker.NewHost(queue, taskworker.SSH(queue, api.Vault), env("DATA_DIR", "data"), slots)
+			worker.ConfigureFiles(api.Vault)
+		}
+		mount = func(r chi.Router) {
+			api.Register(r, modules, Version)
+			if worker != nil {
+				r.Get("/readyz/worker", func(w http.ResponseWriter, _ *http.Request) {
+					s := worker.State()
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Cache-Control", "no-store")
+					if !s.Ready {
+						w.WriteHeader(503)
+					}
+					_ = json.NewEncoder(w).Encode(s)
+				})
+			}
+		}
 	}
 	var web fs.FS
 	root, e := os.OpenRoot(env("WEB_DIST", "apps/web/dist"))
@@ -135,10 +165,27 @@ func Serve(ctx context.Context) error {
 		return e
 	}
 	server := &http.Server{Handler: newRouter(db, target, enabled, web, mount), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
+	workerCtx, stopWorker := context.WithCancel(ctx)
+	var workerDone chan error
+	if worker != nil {
+		workerDone = make(chan error, 1)
+		go func() { workerDone <- worker.Run(workerCtx) }()
+	}
+	defer func() {
+		stopWorker()
+		if workerDone != nil {
+			<-workerDone
+		}
+	}()
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
 	select {
 	case e := <-done:
+		return e
+	case e := <-workerDone:
+		workerDone = nil
+		_ = server.Close()
+		<-done
 		return e
 	case <-ctx.Done():
 	}

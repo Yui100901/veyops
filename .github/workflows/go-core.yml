@@ -50,7 +50,16 @@ jobs:
           npx --yes openapi-typescript@7.10.1 api/openapi/wave1.json -o apps/web/src/generated/wave1.ts
           git diff --exit-code
           node tools/go-wave1/agent-contract.cjs
+      - name: Prepare local OpenSSH transport fixture
+        run: |
+          if [ ! -x /usr/sbin/sshd ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y openssh-server
+          fi
+          sudo install -d -m 0755 /run/sshd
       - name: Test stores, transports and build portable gateway
+        env:
+          VEYOPS_TEST_SSHD: /usr/sbin/sshd
         run: |
           go test -race ./...
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/veyops" ./cmd/veyops
@@ -78,3 +87,13 @@ jobs:
           done
           export VEYOPS_GIT_SOURCE_GO_BINARY="$VEYOPS_BINARY" VEYOPS_GIT_SOURCE_BROWSER=1
           node --test apps/api/dist/tests/git-sources.test.js apps/api/dist/tests/task-engine.test.js
+      - name: Exercise embedded worker across the HTTP and SSH boundaries
+        env:
+          VEYOPS_BINARY: ${{ runner.temp }}/veyops
+          VEYOPS_CONFIG_WORKER_BINARY: ${{ runner.temp }}/veyops
+          PLAYWRIGHT_MODULE: ${{ runner.temp }}/browser/node_modules/playwright-core
+        run: |
+          export BROWSER_EXECUTABLE_PATH="$(command -v google-chrome)"
+          node tools/go-wave3/commands.cjs sqlite
+          node tools/go-wave3/commands.cjs postgres
+          node tools/acceptance/config-file-distribution-browser.cjs

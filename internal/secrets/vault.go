@@ -83,3 +83,41 @@ func (v *Vault) Open(en Envelope) (map[string]string, error) {
 	}
 	return o, nil
 }
+
+// OpenConfigSource accepts the TypeScript preview envelope and binds its AES-GCM
+// authentication data to the preview ID. The decoded file never enters a log.
+func (v *Vault) OpenConfigSource(id, encoded string) (string, error) {
+	return v.OpenBound("config-file:"+id, encoded, 256<<10)
+}
+
+// OpenBound checks the protocol-specific associated data before releasing plaintext.
+func (v *Vault) OpenBound(aad, encoded string, limit int) (string, error) {
+	if len(encoded) > base64.StdEncoding.EncodedLen(limit+28) {
+		return "", errors.New("invalid config source")
+	}
+	raw, e := base64.StdEncoding.DecodeString(encoded)
+	if e != nil || len(raw) < 28 {
+		return "", errors.New("invalid config source")
+	}
+	ct := make([]byte, 0, len(raw)-12)
+	ct = append(ct, raw[28:]...)
+	ct = append(ct, raw[12:28]...)
+	data, e := v.aead.Open(nil, raw[:12], ct, []byte(aad))
+	if e != nil {
+		return "", errors.New("invalid config source")
+	}
+	return string(data), nil
+}
+
+// SealBound encodes nonce, authentication tag and ciphertext in Node's layout.
+func (v *Vault) SealBound(aad, text string) (string, error) {
+	nonce := make([]byte, v.aead.NonceSize())
+	if _, e := rand.Read(nonce); e != nil {
+		return "", e
+	}
+	encrypted := v.aead.Seal(nil, nonce, []byte(text), []byte(aad))
+	n := len(encrypted) - v.aead.Overhead()
+	frame := append(nonce, encrypted[n:]...)
+	frame = append(frame, encrypted[:n]...)
+	return base64.StdEncoding.EncodeToString(frame), nil
+}
