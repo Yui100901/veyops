@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
+import { testGateway } from './helpers/graph-gateway';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -13,7 +14,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { withIsolatedPostgres, postgresTestUrl } from './helpers/isolated-postgres';
 import { DockerEngine, EngineError } from '../infrastructure/docker/engine';
 const image = 'sha256:' + 'c'.repeat(64);
-async function verify(url?: string) {
+async function verify(t: TestContext, url?: string) {
   const dir = await mkdtemp(join(tmpdir(), 'vey-fleet-http-')),
     password = randomBytes(24).toString('hex');
   Object.assign(process.env, {
@@ -146,8 +147,11 @@ async function verify(url?: string) {
         actor_id: root.id,
       })
       .execute();
-    const admin = request.agent(app.getHttpServer()),
-      op = request.agent(app.getHttpServer());
+    const gateway = () =>
+      testGateway(t, app, 'fleet-submissions', process.env.VEYOPS_TEST_FLEET_GATEWAY);
+    const server = await gateway();
+    const admin = request.agent(server),
+      op = request.agent(server);
     await store
       .insertInto('users')
       .values({
@@ -304,7 +308,10 @@ async function verify(url?: string) {
     assert.equal((await confirmBatch(admin, 0, 'DONE')).digest, manifest);
     await app.close();
     app = await boot();
-    const resumed = request.agent(app.getHttpServer());
+    const fixtureFetch = global.fetch;
+    global.fetch = fetchOriginal;
+    const resumed = request.agent(await gateway());
+    global.fetch = fixtureFetch;
     await resumed.post('/api/v1/auth/login').send({ username: 'root', password }).expect(201);
     assert.match((await confirmBatch(resumed, 1, 'DONE')).message, /无需重复传输/);
     revision++;
@@ -313,13 +320,13 @@ async function verify(url?: string) {
   } finally {
     global.fetch = fetchOriginal;
     await app.close();
-    await rm(dir, { recursive: true, force: true });
+    t.after(() => rm(dir, { recursive: true, force: true }));
   }
 }
-test('SQLite fleet approvals, live deletion guards and digest-verified sync resume after restart', () =>
-  verify());
+test('SQLite fleet approvals, live deletion guards and digest-verified sync resume after restart', (t) =>
+  verify(t));
 test(
   'PostgreSQL fleet approvals, live deletion guards and digest-verified sync resume after restart',
   { skip: !postgresTestUrl },
-  () => withIsolatedPostgres(postgresTestUrl!, verify),
+  (t) => withIsolatedPostgres(postgresTestUrl!, (url) => verify(t, url)),
 );
