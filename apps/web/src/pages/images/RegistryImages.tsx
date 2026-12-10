@@ -15,6 +15,7 @@ type RepositoryPage = {
   next?: string;
 };
 type TagPage = {
+  canExportArchive?: boolean;
   tags: string[];
   tagDigests: Record<string, string | null>;
   next?: string;
@@ -182,6 +183,32 @@ function RepositoryTags({
               );
             })}
           </ImageInventoryList>
+          {data.canExportArchive && data.tags.length > 0 && (
+            <form
+              className="workbench-actions"
+              method="post"
+              action={'/api/v1/images/registries/' + encodeURIComponent(registry.id) + '/archive'}
+              target="_blank"
+              rel="noopener"
+            >
+              <input type="hidden" name="repository" value={repository} />
+              <select
+                name="tag"
+                aria-label="导出标签"
+                defaultValue={data.tags.includes(tag ?? '') ? tag : data.tags[0]}
+              >
+                {data.tags.map((name) => (
+                  <option key={name}>{name}</option>
+                ))}
+              </select>
+              <select name="platform" aria-label="目标平台">
+                <option>linux/amd64</option>
+                <option>linux/arm64</option>
+                <option>linux/arm/v7</option>
+              </select>
+              <button className="button secondary small">导出镜像归档</button>
+            </form>
+          )}
           <PageActions cursor={cursor} next={data.next} />
           {Boolean(data.artifacts?.length) && (
             <div className="image-registry-artifacts">

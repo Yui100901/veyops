@@ -17,6 +17,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/Yui100901/veyops/internal/control"
+	"github.com/Yui100901/veyops/internal/registryapi"
 	"github.com/Yui100901/veyops/internal/secrets"
 	"github.com/Yui100901/veyops/internal/store"
 	"github.com/Yui100901/veyops/internal/taskworker"
@@ -112,12 +113,18 @@ func Serve(ctx context.Context) error {
 		}
 		defer writer.Close()
 		api := control.New(writer, os.Getenv("COOKIE_SECURE") == "true")
-		if runWorker || modules["docker-inventory"] || modules["config-file-results"] || modules["servers"] || modules["command-input"] || modules["credentials"] || modules["git-catalog"] || modules["environment-sets"] || modules["deployment-config"] {
+		if runWorker || modules["registries"] || modules["docker-inventory"] || modules["config-file-results"] || modules["servers"] || modules["command-input"] || modules["credentials"] || modules["git-catalog"] || modules["environment-sets"] || modules["deployment-config"] {
 			key, e := secrets.Key()
 			if e != nil {
 				return e
 			}
 			api.Vault, e = secrets.New(key)
+			if e != nil {
+				return e
+			}
+		}
+		if modules["registries"] {
+			api.RegistryTransport, e = registryapi.ExtraCA(os.Getenv("NODE_EXTRA_CA_CERTS"))
 			if e != nil {
 				return e
 			}

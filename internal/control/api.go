@@ -23,21 +23,23 @@ import (
 )
 
 type API struct {
-	SharedGraph    *SharedPlanGraph
-	Connections    *transport.Limits
-	Vault          *secrets.Vault
-	Database       *store.Store
-	Secure         bool
-	creatingBackup atomic.Bool
-	gate           loginGate
-	logWindows     logSubscriptions
-	hashSlots      chan struct{}
-	refSlots       chan struct{}
-	probeSlots     chan struct{}
+	RegistryTransport http.RoundTripper
+	archiveSlots      chan struct{}
+	SharedGraph       *SharedPlanGraph
+	Connections       *transport.Limits
+	Vault             *secrets.Vault
+	Database          *store.Store
+	Secure            bool
+	creatingBackup    atomic.Bool
+	gate              loginGate
+	logWindows        logSubscriptions
+	hashSlots         chan struct{}
+	refSlots          chan struct{}
+	probeSlots        chan struct{}
 }
 
 func New(db *store.Store, secure bool) *API {
-	return &API{Connections: &transport.Limits{}, Database: db, Secure: secure, hashSlots: make(chan struct{}, 4), refSlots: make(chan struct{}, 4), probeSlots: make(chan struct{}, 4)}
+	return &API{archiveSlots: make(chan struct{}, 2), Connections: &transport.Limits{}, Database: db, Secure: secure, hashSlots: make(chan struct{}, 4), refSlots: make(chan struct{}, 4), probeSlots: make(chan struct{}, 4)}
 }
 
 type problem struct {

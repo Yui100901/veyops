@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - '.github/workflows/docker-engine-smoke.yml'
+      - 'internal/control/registr*.go'
+      - 'internal/registryapi/**'
       - 'internal/dockerinventory/**'
       - 'internal/control/docker_*.go'
       - 'apps/api/src/infrastructure/docker/**'
@@ -153,3 +155,4 @@ jobs:
           done
           test "$code" = '401'
           node --test --test-name-pattern='live private registry batch' apps/api/dist/tests/docker-engine-fleet.test.js
+          VEYOPS_REGISTRY_LOAD_SOCKET="/run/user/$(id -u)/docker.sock" go test -count=1 -run TestLivePrivateRegistryArchive ./internal/registryapi
