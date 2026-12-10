@@ -180,8 +180,14 @@ func Serve(ctx context.Context) error {
 			} else if modules["container-recovery"] {
 				worker.ClaimRecovery = api.ClaimRecovery
 			}
-			if modules["monitor-snapshots"] {
+			if modules["monitor-sampling"] {
+				worker.Maintenance = append(worker.Maintenance, periodicScan(2*time.Second, api.SampleDueHosts))
+			}
+			if modules["monitor-snapshots"] || modules["monitor-sampling"] {
 				worker.Maintenance = append(worker.Maintenance, periodicScan(time.Minute, api.PruneMonitorSamples))
+			}
+			if modules["service-log-collector"] {
+				worker.Maintenance = append(worker.Maintenance, periodicScan(5*time.Second, api.CollectDueServiceLogs), periodicScan(time.Minute, api.PruneServiceLogs))
 			}
 			if modules["external-jobs"] {
 				worker.Maintenance = append(worker.Maintenance, periodicScan(15*time.Second, api.AdvanceExternalJobs))

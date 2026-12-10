@@ -13,7 +13,11 @@ import {
 } from '../execution-graphs/flow-workspace-paths';
 import { normalizeRelativePath, shellQuote as q } from '../pipelines/pipeline.validation';
 import { validateWorkspaceRoot } from '../system/system-settings.service';
-import { artifactPathDigest, InvalidArtifactObject } from './artifact-physical-paths';
+import {
+  goDirectoryDigest,
+  artifactPathDigest,
+  InvalidArtifactObject,
+} from './artifact-physical-paths';
 
 export type WorkspaceArtifactLocation = {
   runId: string;
@@ -120,6 +124,8 @@ export async function workspaceArtifactDigest(
   signal?: AbortSignal,
 ) {
   const excluded = excludedPaths(location);
+  const measured = await goDirectoryDigest(workspace, 'export', excluded, signal);
+  if (measured) return measured;
   return artifactPathDigest(workspace, 'DIRECTORY', signal, (path, name) =>
     exportableEntry(path, name, excluded),
   );

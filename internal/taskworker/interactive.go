@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/Yui100901/veyops/internal/secrets"
 	"io"
 	"sort"
 	"strings"
@@ -93,7 +94,7 @@ func submitLine(input io.Writer, streams []*redactor, line string) error {
 			parts[s] = s
 		}
 	}
-	extra := patterns(parts)
+	extra := secrets.RedactionPatterns(parts)
 	for _, stream := range streams {
 		stream.mu.Lock()
 		if len(stream.patterns)+len(extra) > 1024 {
