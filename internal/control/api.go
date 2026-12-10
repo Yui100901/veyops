@@ -33,6 +33,7 @@ type API struct {
 	creatingBackup    atomic.Bool
 	gate              loginGate
 	logWindows        logSubscriptions
+	doctors           doctorGroup
 	hashSlots         chan struct{}
 	refSlots          chan struct{}
 	probeSlots        chan struct{}
