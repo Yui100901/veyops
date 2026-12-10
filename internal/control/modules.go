@@ -16,7 +16,7 @@ func Modules(config string) (map[string]bool, error) {
 			m[v] = true
 			continue
 		}
-		if v == "service-protection" || v == "mount-directories" {
+		if v == "service-protection" || v == "mount-directories" || v == "runtime-discovery" {
 			m[v] = true
 			continue
 		}

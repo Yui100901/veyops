@@ -103,6 +103,9 @@ func Serve(ctx context.Context) error {
 		return errors.New("invalid TASK_EXECUTOR")
 	}
 	runWorker := executor == "go" && os.Getenv("WORKER_ENABLED") != "false"
+	if modules["runtime-discovery"] && !runWorker {
+		return errors.New("runtime-discovery requires the embedded Go worker")
+	}
 	if (modules["image-downloads"] || modules["image-operations"]) && !runWorker {
 		return errors.New("image-downloads requires the embedded Go task worker")
 	}
@@ -179,6 +182,9 @@ func Serve(ctx context.Context) error {
 				worker.ClaimRecovery = api.ClaimReplacement
 			} else if modules["container-recovery"] {
 				worker.ClaimRecovery = api.ClaimRecovery
+			}
+			if modules["runtime-discovery"] {
+				worker.Maintenance = append(worker.Maintenance, periodicScan(5*time.Second, api.DiscoverRuntimes))
 			}
 			if modules["monitor-sampling"] {
 				worker.Maintenance = append(worker.Maintenance, periodicScan(2*time.Second, api.SampleDueHosts))
