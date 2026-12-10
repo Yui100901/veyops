@@ -114,6 +114,29 @@ export class GraphRunnerController {
     return this.runner.preview(projectId, flowId, body);
   }
 
+  @Post('flows/:flowId/_preview-targets')
+  @Roles('ADMIN', 'OPERATOR')
+  resolvePreviewTargets(
+    @Param('id', ParseUUIDPipe) projectId: string,
+    @Param('flowId') flowId: string,
+    @Body() body: GraphPreviewDto,
+    @Req() req: AuthRequest,
+  ) {
+    return this.runner.resolvePreviewTargets(projectId, flowId, body, req.user.id);
+  }
+
+  @Post('flows/:flowId/_preview-targets/:batchId/:serverId')
+  @Roles('ADMIN', 'OPERATOR')
+  resolveTargetPreview(
+    @Param('id', ParseUUIDPipe) projectId: string,
+    @Param('flowId') flowId: string,
+    @Param('serverId', ParseUUIDPipe) serverId: string,
+    @Param('batchId', ParseUUIDPipe) batchId: string,
+    @Req() req: AuthRequest,
+  ) {
+    return this.runner.resolveTargetPreview(projectId, flowId, batchId, serverId, req.user.id);
+  }
+
   @Post('flows/:flowId/preview-targets')
   @Roles('ADMIN', 'OPERATOR')
   previewTargets(

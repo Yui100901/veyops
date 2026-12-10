@@ -134,6 +134,9 @@ func Serve(ctx context.Context) error {
 				return e
 			}
 		}
+		if modules["execution-graphs"] {
+			api.SharedGraph = &control.SharedPlanGraph{Origin: target, Proxy: proxy(target)}
+		}
 		if modules["settings"] {
 			if err := api.ImportInitialProvider(ctx, env("DATA_DIR", "data")); err != nil {
 				fmt.Fprintln(os.Stderr, "可选 AI 初始配置尚未导入，请检查配置和本地主密钥")

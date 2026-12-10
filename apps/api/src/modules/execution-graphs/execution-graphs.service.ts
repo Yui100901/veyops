@@ -1,3 +1,4 @@
+import { ExecutionPlanIssueError } from '../../core/execution-plan-issue';
 import { retiredCredentialPaths } from '../credentials/retired-credential-paths';
 import {
   BadRequestException,
@@ -206,7 +207,7 @@ export class ExecutionGraphsService {
 
   private checkRevision(revision: number, expectedRevision: number) {
     if (revision !== expectedRevision)
-      throw new ConflictException('草稿已被其他操作更新，请刷新后核对修改');
+      throw new ConflictException({ message: '草稿已被其他操作更新，请刷新后核对修改', details: { currentRevision: revision } });
   }
 
   private async validateReferences(
@@ -569,6 +570,22 @@ export class ExecutionGraphsService {
     });
   }
 
+  // Read-only validation while the Go writer holds the project resource lock.
+  async publicationCandidate(projectId: string, revision: number, version?: number) {
+    const graph = await this.graph(projectId);
+    this.checkRevision(graph.revision, revision);
+    const json = version === undefined ? graph.draft_json :
+      (await this.publishedVersion(this.database.db, graph.id, version)).definition_json;
+    try {
+      const definition = compileCanvas(savedPublicationCanvas(json), true);
+      await this.validateReferences(this.database.db, projectId, definition);
+      return { canvas: definition.canvas };
+    } catch (error) {
+      if (!(error instanceof GraphCompileError)) throw error;
+      throw new ExecutionPlanIssueError({ code: 'CONFIGURATION', ...error.issue });
+    }
+  }
+
   async publicationImpact(projectId: string, expectedRevision: number) {
     await requireProject(this.database.db, projectId);
     const graph = await this.graph(projectId);
@@ -592,7 +609,7 @@ export class ExecutionGraphsService {
     const changed = [...new Set([...next.keys(), ...previous.keys()])].flatMap((id) => {
       const before = previous.get(id);
       const after = next.get(id);
-      if (JSON.stringify(before) === JSON.stringify(after)) return [];
+      if (isDeepStrictEqual(before, after)) return [];
       return [
         {
           id,

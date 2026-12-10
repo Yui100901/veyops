@@ -12,6 +12,10 @@ func Modules(config string) (map[string]bool, error) {
 	m := map[string]bool{}
 	for _, v := range strings.Split(config, ",") {
 		v = strings.TrimSpace(v)
+		if v == "execution-graphs" {
+			m[v] = true
+			continue
+		}
 		if v == "" {
 			continue
 		}
@@ -70,6 +74,9 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 		a.commandSubmissions(r)
 		a.taskTargetRoutes(r)
 		a.targetResourceRoutes(r)
+	}
+	if m["execution-graphs"] {
+		a.graphDraftRoutes(r)
 	}
 	if m["git-catalog"] {
 		a.gitRoutes(r)

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import request from 'supertest';
+import { graphAgent } from './helpers/graph-gateway';
 import { flowTarget } from './helpers/flow-target';
 import { postgresTestUrl, withIsolatedPostgres } from './helpers/isolated-postgres';
 
@@ -45,7 +45,7 @@ async function checkBatch(t: TestContext, postgres?: string) {
   try {
     configureApp(app);
     await app.init();
-    const api = request.agent(app.getHttpServer());
+    const api = await graphAgent(t, app);
     const post = async (path: string, body: object) =>
       (await api.post(path).send(body).expect(201)).body.data;
     const root = '/api/v1';
@@ -182,6 +182,8 @@ async function checkBatch(t: TestContext, postgres?: string) {
     assert.ok(failedTarget?.message);
     assert.equal(failedEvents.at(-1)?.type, 'error');
     assert.deepEqual(failedEvents.at(-1)?.failures, [failedTarget]);
+    if (process.env.VEYOPS_TEST_GRAPH_GATEWAY)
+      assert.deepEqual(failedEvents.at(-1)?.targets?.map((entry: { serverId: string }) => entry.serverId), [a]);
     await db.updateTable('servers').set(original).where('id', '=', b).execute();
     assert.ok(original.credential_id);
     await db

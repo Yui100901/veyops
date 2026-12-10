@@ -63,6 +63,9 @@ jobs:
         run: |
           go test -race ./...
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/veyops" ./cmd/veyops
+      - name: Exercise editor saves, publications and target previews through Go on both databases
+        run: |
+          VEYOPS_TEST_GRAPH_GATEWAY="$RUNNER_TEMP/veyops" node --test --test-concurrency=1 apps/api/dist/tests/graph-execution-plan.test.js apps/api/dist/tests/target-batch-preview.test.js
       - name: Build the original fixture producer
         run: |
           git worktree add --detach "$RUNNER_TEMP/frozen" 4757176a9e33888eb86dceee6f0e86a2789b6f1f
