@@ -77,7 +77,7 @@ async function exercise(t: TestContext, databaseUrl?: string) {
     configureApp(app);
     await app.init();
     const db = app.get(DatabaseService).db;
-    const server = await testGateway(t, app, 'service-protection', process.env.VEYOPS_TEST_PROTECTION_GATEWAY);
+    const server = await testGateway(t, app, 'service-protection,service-protection-jobs', process.env.VEYOPS_TEST_PROTECTION_GATEWAY);
     const api = request.agent(server);
     const viewer = request.agent(server);
     const operator = request.agent(server);
@@ -417,7 +417,7 @@ async function exercise(t: TestContext, databaseUrl?: string) {
       if (value === undefined) delete process.env[k];
       else process.env[k] = value;
     }
-    await rm(dir, { recursive: true, force: true });
+    t.after(() => rm(dir, { recursive: true, force: true }));
   }
 }
 test('SQLite service protection enforces scope, scheduling, revocation and retention locks', (t) =>

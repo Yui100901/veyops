@@ -66,6 +66,13 @@ jobs:
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/veyops" ./cmd/veyops
       - name: Exercise service protection configuration through Go on both databases
         run: VEYOPS_TEST_PROTECTION_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/service-protection.test.js
+      - name: Exercise an off-host backup and isolated recovery with two PostgreSQL clusters
+        run: |
+          docker build -t veyops-pg-physical - <<'DOCKERFILE'
+          FROM postgres:16-bookworm
+          RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
+          DOCKERFILE
+          VEYOPS_TEST_PG_MACHINE_IMAGE=veyops-pg-physical node --test apps/api/dist/tests/service-protection-physical.test.js
       - name: Verify fleet submissions and protected cleanup on both databases
         run: VEYOPS_TEST_FLEET_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/docker-fleet-requests.test.js
       - name: Verify offline maintenance impact on both databases

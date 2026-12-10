@@ -16,7 +16,7 @@ func Modules(config string) (map[string]bool, error) {
 			m[v] = true
 			continue
 		}
-		if v == "service-protection" || v == "mount-directories" || v == "runtime-discovery" {
+		if v == "service-protection" || v == "service-protection-jobs" || v == "service-protection-scheduler" || v == "mount-directories" || v == "runtime-discovery" {
 			m[v] = true
 			continue
 		}
@@ -31,6 +31,9 @@ func Modules(config string) (map[string]bool, error) {
 	return m, nil
 }
 func (a *API) Register(r chi.Router, m map[string]bool, version string) {
+	if m["service-protection-jobs"] {
+		a.protectionJobRoutes(r)
+	}
 	if m["mount-directories"] {
 		a.direct(r, "POST", "monitoring/servers/{id}/capacity/directories", 201, operator, (*request).directoryAttribution)
 	}
