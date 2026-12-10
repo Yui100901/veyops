@@ -1,3 +1,4 @@
+import { goOwnsWorkerModule } from '../../core/config';
 import {
   Injectable,
   NotFoundException,
@@ -68,11 +69,7 @@ export class ServiceRuntimeDiscovery implements OnApplicationBootstrap, OnModule
     private readonly runtimes: RuntimeServices,
   ) {}
   onApplicationBootstrap() {
-    if (
-      process.env.WORKER_ENABLED !== 'false' &&
-      !process.env.GO_CONTROL_MODULES?.split(',').some((m) => m.trim() === 'runtime-discovery')
-    )
-      this.start();
+    if (process.env.WORKER_ENABLED !== 'false') this.start();
   }
   listIssues(serviceId: string) {
     return this.store.db
@@ -113,7 +110,7 @@ export class ServiceRuntimeDiscovery implements OnApplicationBootstrap, OnModule
     return { queued: Number(result.numUpdatedRows) > 0 };
   }
   start() {
-    if (this.timer || this.stop.signal.aborted) return;
+    if (this.timer || this.stop.signal.aborted || goOwnsWorkerModule('runtime-discovery')) return;
     this.timer = setInterval(
       () => void this.tick().catch(() => this.logger.warn('服务发现调度失败，将重试')),
       5000,

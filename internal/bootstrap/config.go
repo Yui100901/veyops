@@ -119,7 +119,7 @@ func Serve(ctx context.Context) error {
 		}
 		defer writer.Close()
 		api := control.New(writer, os.Getenv("COOKIE_SECURE") == "true")
-		if runWorker || modules["monitor-capture"] || modules["registries"] || modules["docker-inventory"] || modules["config-file-results"] || modules["servers"] || modules["command-input"] || modules["credentials"] || modules["git-catalog"] || modules["environment-sets"] || modules["deployment-config"] {
+		if runWorker || modules["mount-directories"] || modules["monitor-capture"] || modules["registries"] || modules["docker-inventory"] || modules["config-file-results"] || modules["servers"] || modules["command-input"] || modules["credentials"] || modules["git-catalog"] || modules["environment-sets"] || modules["deployment-config"] {
 			key, e := secrets.Key()
 			if e != nil {
 				return e
@@ -186,8 +186,14 @@ func Serve(ctx context.Context) error {
 			if modules["runtime-discovery"] {
 				worker.Maintenance = append(worker.Maintenance, periodicScan(5*time.Second, api.DiscoverRuntimes))
 			}
-			if modules["monitor-snapshots"] {
+			if modules["monitor-sampling"] {
+				worker.Maintenance = append(worker.Maintenance, periodicScan(2*time.Second, api.SampleDueHosts))
+			}
+			if modules["monitor-snapshots"] || modules["monitor-sampling"] {
 				worker.Maintenance = append(worker.Maintenance, periodicScan(time.Minute, api.PruneMonitorSamples))
+			}
+			if modules["service-log-collector"] {
+				worker.Maintenance = append(worker.Maintenance, periodicScan(5*time.Second, api.CollectDueServiceLogs), periodicScan(time.Minute, api.PruneServiceLogs))
 			}
 			if modules["external-jobs"] {
 				worker.Maintenance = append(worker.Maintenance, periodicScan(15*time.Second, api.AdvanceExternalJobs))

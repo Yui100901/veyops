@@ -4,7 +4,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { testGateway } from './helpers/graph-gateway';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
@@ -15,12 +16,12 @@ import type {
   PhysicalCopy,
 } from '../modules/service-protection/postgres-protection-engine';
 
-async function exercise(databaseUrl?: string) {
+async function exercise(t: TestContext, databaseUrl?: string) {
   const dir = await mkdtemp(join(tmpdir(), 'veyops-service-protection-'));
   const password = randomBytes(24).toString('hex');
   const environment = {
     DATA_DIR: dir,
-    DATABASE_PATH: ':memory:',
+    DATABASE_PATH: join(dir, 'state.sqlite'),
     DATABASE_CLIENT: databaseUrl ? 'postgres' : 'sqlite',
     DATABASE_URL: databaseUrl ?? '',
     WORKER_ENABLED: 'false',
@@ -76,9 +77,10 @@ async function exercise(databaseUrl?: string) {
     configureApp(app);
     await app.init();
     const db = app.get(DatabaseService).db;
-    const api = request.agent(app.getHttpServer());
-    const viewer = request.agent(app.getHttpServer());
-    const operator = request.agent(app.getHttpServer());
+    const server = await testGateway(t, app, 'service-protection', process.env.VEYOPS_TEST_PROTECTION_GATEWAY);
+    const api = request.agent(server);
+    const viewer = request.agent(server);
+    const operator = request.agent(server);
     const base = '/api/v1';
     const p = randomUUID(),
       svc = randomUUID();
@@ -418,10 +420,10 @@ async function exercise(databaseUrl?: string) {
     await rm(dir, { recursive: true, force: true });
   }
 }
-test('SQLite service protection enforces scope, scheduling, revocation and retention locks', () =>
-  exercise());
+test('SQLite service protection enforces scope, scheduling, revocation and retention locks', (t) =>
+  exercise(t));
 test(
   'PostgreSQL service protection enforces scope, scheduling, revocation and retention locks',
   { skip: !postgresTestUrl },
-  () => withIsolatedPostgres(postgresTestUrl!, (url) => exercise(url)),
+  (t) => withIsolatedPostgres(postgresTestUrl!, (url) => exercise(t, url)),
 );

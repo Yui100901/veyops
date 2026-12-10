@@ -134,7 +134,7 @@ export class MountAttributionService {
     private readonly physical: ArtifactPhysicalService,
   ) {}
 
-  async inspect(serverId: string, mount: string) {
+  async inspect(serverId: string, mount: string, directoriesOnly = false) {
     if (!safePath(mount)) throw new BadRequestException('请从当前服务器选择挂载点');
     const target = await this.servers.sshTarget(serverId);
     const host = await this.database.db
@@ -149,6 +149,7 @@ export class MountAttributionService {
       throw new BadRequestException('未找到挂载点采样，请刷新服务器监控');
     const key = JSON.stringify([
       mount,
+      directoriesOnly,
       disk.mountId,
       disk.deviceId,
       host.sampled_at,
@@ -163,6 +164,7 @@ export class MountAttributionService {
       disk,
       host.sampled_at,
       JSON.parse(host.raw_json ?? 'null')?.boot ?? null,
+      directoriesOnly,
     ).finally(() => this.pending.delete(serverId));
     this.pending.set(serverId, { key, result });
     return result;
@@ -289,6 +291,7 @@ export class MountAttributionService {
     disk: Mount,
     sampledAt: number,
     boot: string | null,
+    directoriesOnly: boolean,
   ): Promise<Report> {
     const notes = new Set<string>();
     const report: Report = {
@@ -331,17 +334,18 @@ export class MountAttributionService {
       device: disk.deviceId,
       boot,
       paths,
-      registeredImages: imageLinks.size > 0,
+      registeredImages: !directoriesOnly && imageLinks.size > 0,
     });
     let scan: Scan | null;
     try {
       let metadata = null;
       try {
-        metadata = await this.ssh.withDocker(
-          target,
-          { timeout: 4, signal, singleConnection: true },
-          dockerLayerSources,
-        );
+        if (!directoriesOnly)
+          metadata = await this.ssh.withDocker(
+            target,
+            { timeout: 4, signal, singleConnection: true },
+            dockerLayerSources,
+          );
       } catch {
         notes.add('本次无法读取 Docker 镜像层信息');
       }
@@ -468,6 +472,11 @@ class AttributionInput {
 @Controller('monitoring/servers/:id/capacity')
 class MountAttributionController {
   constructor(private readonly service: MountAttributionService) {}
+  @Roles('ADMIN', 'OPERATOR')
+  @Post('directories')
+  directories(@Param('id', ParseUUIDPipe) id: string, @Body() dto: AttributionInput) {
+    return this.service.inspect(id, dto.mount, true);
+  }
   @Roles('ADMIN', 'OPERATOR')
   @Post('attribution')
   inspect(@Param('id', ParseUUIDPipe) id: string, @Body() dto: AttributionInput) {
