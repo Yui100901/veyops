@@ -1,5 +1,5 @@
 import { Global, Injectable, Logger, Module, OnApplicationBootstrap } from '@nestjs/common';
-import { readFile, unlink } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createDecipheriv } from 'node:crypto';
 import { DatabaseService } from './database/database.service';
@@ -95,11 +95,8 @@ export class InitialConfigurationService implements OnApplicationBootstrap {
     )
       throw new Error('Invalid initial provider configuration');
     config.baseUrl = config.baseUrl.replace(/\/+$/, '');
-    const existing = (await this.providers.list()).find(
-      (p) => p.name === config.name && p.baseUrl === config.baseUrl && p.model === config.model,
-    );
-    if (!existing) await this.providers.create(config, userId);
-    await unlink(file);
+    await this.providers.create(config, userId, true);
+    await rm(file, { force: true });
     this.logger.log('已导入可选 AI 配置，API Key 已存入加密凭据中心');
   }
 }

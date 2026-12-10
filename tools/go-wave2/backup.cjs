@@ -53,6 +53,15 @@ async function check(url, schema) {
       [join(frozen, 'tools/migration-baseline/capture.cjs'), 'seed', dir],
       { cwd: frozen, env: source },
     );
+    const recovery = require('./backup-recovery.cjs');
+    await fs.mkdir(join(source.DATA_DIR, 'logs'), { recursive: true });
+    const payload = await fs.open(join(source.DATA_DIR, 'logs', 'recovery-fixture'), 'w');
+    try {
+      await payload.truncate(32 * 1024 * 1024);
+    } finally {
+      await payload.close();
+    }
+    await recovery.fullDisk(binary, source, dbClient);
     ts('create', old, source);
     go('verify', old, source);
     go('create', current, source);
@@ -65,7 +74,12 @@ async function check(url, schema) {
     ]) {
       await resetSchema();
       const env = configuration(label);
+      if (label === 'from-ts' && process.platform !== 'win32') {
+        await recovery.interruptedRestore(binary, artifact, configuration('interrupted'));
+        await resetSchema();
+      }
       restore('restore', artifact, env);
+      await recovery.recoveredAccount(binary, env);
       assert.equal(
         await fs.readFile(join(env.DATA_DIR, 'artifacts/fixture.txt'), 'utf8'),
         'synthetic workspace artifact\n',

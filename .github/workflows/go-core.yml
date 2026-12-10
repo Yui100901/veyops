@@ -78,9 +78,14 @@ jobs:
           export VEYOPS_FROZEN_ROOT="$RUNNER_TEMP/frozen"
           export VEYOPS_PLAYWRIGHT_MODULE="$RUNNER_TEMP/browser/node_modules/playwright-core"
           export VEYOPS_CHROMIUM_EXECUTABLE="$(command -v google-chrome)"
+          node tools/go-wave2/project-template.cjs
           node tools/go-wave1/parity.cjs sqlite
           node tools/go-wave1/parity.cjs postgres
           export GO_CONTROL_MODULES=auth,credentials,settings,backups,servers,favorites,environment-sets,git-catalog,deployment-config
+          export VEYOPS_SMALL_BACKUP_FS="$RUNNER_TEMP/wave2-limited-backup"
+          mkdir -p "$VEYOPS_SMALL_BACKUP_FS"
+          sudo mount -t tmpfs -o size=4m,mode=0777 tmpfs "$VEYOPS_SMALL_BACKUP_FS"
+          trap 'sudo umount "$VEYOPS_SMALL_BACKUP_FS"' EXIT
           for driver in sqlite postgres; do
             node tools/go-wave1/parity.cjs "$driver"
             node tools/go-wave2/backup.cjs "$driver"

@@ -112,6 +112,10 @@ func saveEnvironment(q *request) (any, error) {
 	if e = q.project(project); e != nil {
 		return nil, e
 	}
+	return q.saveSet(project, id, o)
+}
+func (q *request) saveSet(project, id string, o object) (any, error) {
+	var e error
 	action := "create"
 	name, desc := "", ""
 	t := now()

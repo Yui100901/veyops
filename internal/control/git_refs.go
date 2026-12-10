@@ -220,8 +220,13 @@ func (q *request) refreshRefs(project, id string, timeout time.Duration) (object
 		if e != nil {
 			return nil, e
 		}
-		if r["branch_request_id"] != ticket || r["updated_at"] != before["updated_at"] || r["credential_id"] != before["credential_id"] || r["clone_url"] != before["clone_url"] {
+		if r["updated_at"] != before["updated_at"] || r["credential_id"] != before["credential_id"] || r["clone_url"] != before["clone_url"] {
 			return nil, reject(409, "仓库配置已变化，请刷新")
+		}
+		if r["branch_request_id"] != ticket {
+			// A concurrent import or refresh already owns the same binding. Its
+			// result wins, while both callers keep the committed repository ID.
+			return r, nil
 		}
 		t := now()
 		if fetchErr != nil || r["current_nonce"] != before["current_nonce"] || r["credential_status"] != before["credential_status"] {

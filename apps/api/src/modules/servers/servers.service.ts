@@ -515,7 +515,7 @@ export class ServersService {
   }
 
   async test(id: string, userId: string) {
-    const server = await this.get(id);
+    const server = await this.sshTarget(id);
     let result: Awaited<ReturnType<SshService['probe']>> | null = null;
     let hostKeyMismatch: SshHostKeyMismatchError | undefined;
     try {
@@ -527,20 +527,36 @@ export class ServersService {
     const checkedAt = Date.now();
     const status = result ? 'ONLINE' : 'OFFLINE';
     const summary = result ? summarizeProbe(result.output) : { osType: null };
-    const updated = await this.database.db
-      .updateTable('servers')
-      .set({ status, last_checked_at: checkedAt, ...(result ? { os_type: summary.osType } : {}) })
-      .where('id', '=', id)
-      .where('is_active', '=', 1)
-      .where('updated_at', '=', server.updatedAt)
-      .returning('id')
-      .executeTakeFirst();
-    if (!updated) throw new ConflictException('服务器配置已变化，请重新检测');
-    await this.audit.record(userId, 'server.test', 'server', id, {
-      status,
-      checkedAt,
-      ...summary,
-      ...(hostKeyMismatch && { reason: 'HOST_KEY_MISMATCH' }),
+    await this.database.db.transaction().execute(async (tx) => {
+      await lockProjectGraph(tx);
+      const current = await this.withAuthorization(tx)
+        .where('servers.id', '=', id)
+        .where('servers.is_active', '=', 1)
+        .executeTakeFirst();
+      if (
+        !current ||
+        current.updated_at !== server.updatedAt ||
+        (current.active_ssh_nonce ?? undefined) !== server.credentialNonce
+      )
+        throw new ConflictException('服务器配置或凭据已变化，请重新检测');
+      await tx
+        .updateTable('servers')
+        .set({ status, last_checked_at: checkedAt, ...(result ? { os_type: summary.osType } : {}) })
+        .where('id', '=', id)
+        .execute();
+      await this.audit.record(
+        userId,
+        'server.test',
+        'server',
+        id,
+        {
+          status,
+          checkedAt,
+          ...summary,
+          ...(hostKeyMismatch && { reason: 'HOST_KEY_MISMATCH' }),
+        },
+        tx,
+      );
     });
     if (hostKeyMismatch)
       throw new ConflictException(
