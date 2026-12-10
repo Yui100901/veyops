@@ -58,6 +58,11 @@ func (q *request) withDockerSocket(ctx context.Context, t sshTarget, f func(dock
 		return e
 	}
 	defer release()
+	return q.dialDockerSocket(ctx, t, f)
+}
+
+// The caller holds the connection slot until f has finished with the socket.
+func (q *request) dialDockerSocket(ctx context.Context, t sshTarget, f func(dockerendpoint.Dial) error) error {
 	binding, e := q.checkBinding(t.CredentialID, "server", t.ID)
 	if e != nil {
 		return e
