@@ -8,6 +8,7 @@ import (
 	"github.com/Yui100901/veyops/internal/backup"
 	"github.com/Yui100901/veyops/internal/control"
 	"github.com/Yui100901/veyops/internal/flowjoin"
+	"github.com/Yui100901/veyops/internal/graphwebhook"
 	"github.com/Yui100901/veyops/internal/imagebuild"
 	"github.com/Yui100901/veyops/internal/pgarchive"
 	"github.com/Yui100901/veyops/internal/targetgit"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/Yui100901/veyops/internal/bootstrap"
 )
@@ -34,6 +36,9 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		return control.ImportMedia(ctx, dir, args[1], os.Stdin)
+	}
+	if len(args) == 1 && args[0] == "verify-graph-webhook" {
+		return graphwebhook.Verify(os.Stdin, os.Stdout, time.Now())
 	}
 	if len(args) == 2 && args[0] == "release-worker" {
 		return runReleaseWorker(ctx, args[1], os.Stdin, os.Stdout)
