@@ -4,10 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"io"
 	"os"
 	"path"
+
+	"github.com/Yui100901/veyops/internal/tasklog"
 )
 
 // VerifiedUpload returns a private copy of the bytes authorized by the upload
@@ -51,15 +52,5 @@ func VerifiedUpload(ctx context.Context, dir, id, key, sum string, size int64) (
 }
 
 func OpenDownload(dir, id, key string) (*os.File, error) {
-	root, err := taskFolder(dir, id, key)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	name := path.Base(key) + ".image.tar.gz"
-	stat, err := root.Lstat(name)
-	if err != nil || !stat.Mode().IsRegular() {
-		return nil, errors.New("export unavailable")
-	}
-	return root.Open(name)
+	return tasklog.OpenImageExport(dir, id, key)
 }
