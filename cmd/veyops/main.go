@@ -8,6 +8,7 @@ import (
 	"github.com/Yui100901/veyops/internal/backup"
 	"github.com/Yui100901/veyops/internal/control"
 	"github.com/Yui100901/veyops/internal/flowjoin"
+	"github.com/Yui100901/veyops/internal/flowruntime"
 	"github.com/Yui100901/veyops/internal/graphwebhook"
 	"github.com/Yui100901/veyops/internal/imagebuild"
 	"github.com/Yui100901/veyops/internal/pgarchive"
@@ -88,6 +89,8 @@ func run(ctx context.Context, args []string) error {
 			return imagebuild.Run(ctx, os.Stdin, os.Stdout)
 		case "serve":
 			return bootstrap.Serve(ctx)
+		case "graph-runtime":
+			return flowruntime.Serve(os.Stdin, os.Stdout)
 		case "graph-join":
 			return flowjoin.Serve(os.Stdin, os.Stdout)
 		case "migrate":
