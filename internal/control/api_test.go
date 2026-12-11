@@ -154,6 +154,9 @@ func controlScenario(t *testing.T, driver, loc string) {
 	cookie = login("read-only", pw+"2")
 	readerCookie := cookie
 	call("GET", "artifact-retention/policy", nil, 403)
+	call("PUT", "artifact-retention/policy", object{"maxBuilds": 1, "maxDays": 1}, 403)
+	call("DELETE", "artifact-retention/policy", nil, 403)
+	call("PUT", "artifact-retention/artifacts/"+uuid.NewString()+"/pin", object{"pinned": true}, 403)
 	call("GET", "deployments/approvals", nil, 403)
 	call("POST", "app-transfers/servers/"+uuid.NewString()+"/media-target-check", nil, 403)
 	call("POST", "monitoring/servers/"+uuid.NewString()+"/snapshots", nil, 403)

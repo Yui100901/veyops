@@ -64,6 +64,9 @@ func validSetting(k string, v any) bool {
 }
 func (a *API) settingsRoutes(r chi.Router, version string) {
 	a.route(r, "GET", "artifact-retention/policy", 200, admin, (*request).retentionPolicy)
+	a.route(r, "PUT", "artifact-retention/policy", 200, admin, (*request).configureRetentionPolicy)
+	a.route(r, "DELETE", "artifact-retention/policy", 200, admin, (*request).configureRetentionPolicy)
+	a.route(r, "PUT", "artifact-retention/artifacts/{id}/pin", 200, admin, (*request).pinArtifact)
 	for _, path := range []string{"system", "projects/{id}/execution-settings"} {
 		a.route(r, "GET", path, 200, signed, func(q *request) (any, error) { return q.executionSettings(version, false) })
 		a.route(r, "PATCH", path, 200, admin, func(q *request) (any, error) { return q.executionSettings(version, true) })
