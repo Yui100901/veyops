@@ -278,6 +278,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 		return data(call("POST", "commands/preview", object{"serverIds": []string{sid, sid}}, 201))
 	}
 	beforeRotation := preview()
+	appTransferAdmission(t, qq, call, data, sid, uid, field(reader, "id"))
 	t.Run("offline package target check without installation key", func(t *testing.T) {
 		t.Setenv("NODE_ENV", "production")
 		t.Setenv("ENCRYPTION_KEY", "")
