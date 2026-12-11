@@ -151,7 +151,7 @@ func TestFencingAndRecovery(t *testing.T) {
 			if e != nil || !ok {
 				t.Fatal(ok, e)
 			}
-			step, e := winner.beginStep(ctx, job, v, p.Steps[0], 0)
+			step, e := winner.beginStep(ctx, job, v, p.Steps[0], 0, nil)
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -335,7 +335,7 @@ func TestRecoveryBeforeDispatchAndAfterTargetReceipt(t *testing.T) {
 				if !ok || e != nil {
 					t.Fatal(e)
 				}
-				step, e := q.beginStep(ctx, j, b, p.Steps[0], 0)
+				step, e := q.beginStep(ctx, j, b, p.Steps[0], 0, nil)
 				if e != nil {
 					t.Fatal(e)
 				}

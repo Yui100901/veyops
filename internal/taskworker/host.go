@@ -369,25 +369,26 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 	defer closeLogs()
 	// Remote stream output is serialized by sink. Fence the entire append and size update
 	// even when the validated handles are reused between packets.
-	emit := func(data []byte) error {
-		return h.queue.change(ctx, j, false, func(tx *sql.Tx, _ string) error {
-			if logs == nil {
-				if path.Base(j.LogKey) != j.ID+".log" {
-					return errors.New("invalid task log identity")
-				}
-				var err error
-				logs, err = tasklog.OpenTargetWriter(h.dir, j.LogKey, b.Target.ID)
-				if err != nil {
-					return err
-				}
+	appendLog := func(tx *sql.Tx, data []byte) error {
+		if logs == nil {
+			if path.Base(j.LogKey) != j.ID+".log" {
+				return errors.New("invalid task log identity")
 			}
-			size, err := logs.Append(data)
+			var err error
+			logs, err = tasklog.OpenTargetWriter(h.dir, j.LogKey, b.Target.ID)
 			if err != nil {
 				return err
 			}
-			_, err = tx.ExecContext(ctx, h.queue.sql("update tasks set log_size_bytes=$1 where id=$2"), size, j.ID)
+		}
+		size, err := logs.Append(data)
+		if err != nil {
 			return err
-		})
+		}
+		_, err = tx.ExecContext(ctx, h.queue.sql("update tasks set log_size_bytes=$1 where id=$2"), size, j.ID)
+		return err
+	}
+	emit := func(data []byte) error {
+		return h.queue.change(ctx, j, false, func(tx *sql.Tx, _ string) error { return appendLog(tx, data) })
 	}
 	check := func(ctx context.Context) error {
 		return h.queue.change(ctx, j, false, func(*sql.Tx, string) error { return nil })
@@ -405,11 +406,10 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
-		id, e := h.queue.beginStep(ctx, j, b, s, i)
+		id, e := h.queue.beginStep(ctx, j, b, s, i, func(tx *sql.Tx) error {
+			return appendLog(tx, []byte(fmt.Sprintf("\n[%s] 步骤 %d/%d\n", b.Target.ID, i+1, len(steps))))
+		})
 		if e != nil {
-			return result, e
-		}
-		if e = emit([]byte(fmt.Sprintf("\n[%s] 步骤 %d/%d\n", b.Target.ID, i+1, len(steps)))); e != nil {
 			return result, e
 		}
 		seconds := s.Timeout

@@ -204,8 +204,14 @@ func (q *Queue) change(ctx context.Context, j *Job, allowCancel bool, f func(*sq
 	if e = q.ownerOK(ctx, tx); e != nil {
 		return e
 	}
+	// SQLite writers already hold BEGIN IMMEDIATE. PostgreSQL needs the row
+	// lock until commit, but does not need a new row version for every packet.
+	lock := "select status from tasks where id=$1 and attempt_count=$2 and lease_owner=$3 and status in ('RUNNING','CANCEL_REQUESTED') and lease_expires_at>$4"
+	if q.db.Dialect == "postgres" {
+		lock += " for no key update"
+	}
 	var status string
-	e = tx.QueryRowContext(ctx, q.sql(`update tasks set updated_at=updated_at where id=$1 and attempt_count=$2 and lease_owner=$3 and status in ('RUNNING','CANCEL_REQUESTED') and lease_expires_at>$4 returning status`), j.ID, j.Attempt, j.Owner, q.now()).Scan(&status)
+	e = tx.QueryRowContext(ctx, q.sql(lock), j.ID, j.Attempt, j.Owner, q.now()).Scan(&status)
 	if errors.Is(e, sql.ErrNoRows) {
 		return ErrLease
 	}
@@ -230,7 +236,7 @@ func (q *Queue) renew(ctx context.Context, j *Job) (bool, error) {
 	})
 	return cancel, e
 }
-func (q *Queue) beginStep(ctx context.Context, j *Job, b Binding, s Step, index int) (string, error) {
+func (q *Queue) beginStep(ctx context.Context, j *Job, b Binding, s Step, index int, logHeader func(*sql.Tx) error) (string, error) {
 	id := uuid.NewString()
 	key := s.Key
 	if key == "" {
@@ -239,7 +245,10 @@ func (q *Queue) beginStep(ctx context.Context, j *Job, b Binding, s Step, index 
 	input, _ := json.Marshal(map[string]any{"name": s.Name, "timeout": s.Timeout})
 	e := q.change(ctx, j, false, func(tx *sql.Tx, _ string) error {
 		_, e := tx.ExecContext(ctx, q.sql(`insert into task_steps(id,task_id,task_target_id,execution_target_key,step_key,step_order,step_type,status,input_json,started_at) values($1,$2,$3,$4,$5,$6,'SSH_COMMAND','RUNNING',$7,$8)`), id, j.ID, b.RowID, b.Target.ID, key, index, string(input), q.now())
-		return e
+		if e != nil || logHeader == nil {
+			return e
+		}
+		return logHeader(tx)
 	})
 	return id, e
 }
