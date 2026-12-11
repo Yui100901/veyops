@@ -194,6 +194,12 @@ func controlScenario(t *testing.T, driver, loc string) {
 	if latest["revision"] != float64(2) || latest["name"] != "renamed" {
 		t.Fatal(latest)
 	}
+	call("POST", "users", object{"username": "project-editor", "role": "OPERATOR", "password": pw}, 201)
+	cookie = login("project-editor", pw)
+	call("POST", "auth/change-password", object{"currentPassword": pw, "newPassword": pw + "3"}, 200)
+	editorCookie := login("project-editor", pw+"3")
+	cookie = adminCookie
+	testConcurrentProjectEdits(t, r, svcPath, 2, adminCookie, editorCookie)
 	newProject["slug"] = "rollback"
 	newProject["artifactDefinitions"] = []object{{"name": "oops", "kind": "FILE", "slug": "item", "relativePath": "../outside"}}
 	call("POST", "projects", newProject, 400)
@@ -217,7 +223,8 @@ func controlScenario(t *testing.T, driver, loc string) {
 	if got := field(data(call("POST", path+"/variables/TOKEN/reveal", nil, 201)), "value"); got != "fixture-secret" {
 		t.Fatal("secret roundtrip")
 	}
-	call("DELETE", path, object{"expectedRevision": 2}, 200)
+	testConcurrentProjectEdits(t, r, path, 2, adminCookie, editorCookie)
+	call("DELETE", path, object{"expectedRevision": 3}, 200)
 	call("POST", path+"/variables/TOKEN/reveal", nil, 404)
 
 	cred := data(call("POST", "credentials", object{"name": "ssh", "type": "SSH_PASSWORD", "secret": object{"password": "fixture"}}, 201))
@@ -324,6 +331,24 @@ func controlScenario(t *testing.T, driver, loc string) {
 		t.Fatal(e)
 	}
 	call("GET", compose+"/"+version, nil, 409)
+	// Archived hosts stay addressable by ID in stored targets even when a new host has the same name.
+	inactive, legacy, emptyTarget := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	if _, e := qq.exec("insert into servers(id,name,host,username,is_active,created_at,updated_at) values(?,'ssh','archived.test','ops',0,0,0)", inactive); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := qq.exec("insert into deployment_targets(id,name,created_at,updated_at) values(?,'older',0,0),(?,'empty',0,0)", legacy, emptyTarget); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := qq.exec("insert into deployment_target_servers(target_id,server_id,sort_order) values(?,?,1),(?,?,0)", legacy, sid, legacy, inactive); e != nil {
+		t.Fatal(e)
+	}
+	if got := data(call("GET", "deployment-targets/"+legacy, nil, 200))["serverIds"]; encode(got) != encode([]string{inactive, sid}) {
+		t.Fatal("historical target lost member identity or order", got)
+	}
+	if got := data(call("GET", "deployment-targets/"+emptyTarget, nil, 200))["serverIds"]; encode(got) != "[]" {
+		t.Fatal("empty target returned invalid member list", got)
+	}
+	call("POST", "commands/preview", object{"deploymentTargetIds": []string{legacy}}, 400)
 	call("GET", "deployment-targets", nil, 200)
 	call("GET", "deployment-targets/"+uuid.NewString(), nil, 404)
 	group := object{"name": "same-name", "serverIds": []string{sid}}
@@ -370,5 +395,30 @@ func controlScenario(t *testing.T, driver, loc string) {
 	call("POST", "credentials", object{"name": "must-roll-back", "type": "SSH_PASSWORD", "secret": object{"password": "fixture"}}, 500)
 	if e := db.QueryRow("select count(*) from credentials where name='must-roll-back'").Scan(&n); e != nil || n != 0 {
 		t.Fatal("write committed without audit", n, e)
+	}
+}
+
+func testConcurrentProjectEdits(t *testing.T, handler http.Handler, path string, revision int, users ...*http.Cookie) {
+	t.Helper()
+	start := make(chan struct{})
+	results := make(chan int, len(users))
+	for i, cookie := range users {
+		go func() {
+			body, _ := json.Marshal(object{"name": fmt.Sprintf("review-%d", i), "expectedRevision": revision})
+			req := httptest.NewRequest("PATCH", prefix+path, bytes.NewReader(body))
+			req.AddCookie(cookie)
+			w := httptest.NewRecorder()
+			<-start
+			handler.ServeHTTP(w, req)
+			results <- w.Code
+		}()
+	}
+	close(start)
+	counts := map[int]int{}
+	for range users {
+		counts[<-results]++
+	}
+	if counts[200] != 1 || counts[409] != 1 {
+		t.Fatalf("concurrent %s revision %d responses: %v", path, revision, counts)
 	}
 }
