@@ -74,6 +74,7 @@ func checkObservations(t *testing.T, q *request, host, project, service string, 
 	source := uuid.NewString()
 	put("insert into service_monitors(id,name,revision,project_id,service_id) values(?,'test',1,?,?) on conflict(id) do nothing", service, project, service)
 	put("insert into service_log_sources(id,monitor_id,project_id,service_id,server_id,type,selector_json,enabled,monitor_enabled,alerts_enabled,read_from,next_at,lease_until) values(?,?,?,?,?,'SYSTEMD','{}',1,1,1,0,0,0)", source, service, project, service, host)
+	checkMonitorCatalog(t, q, service, source, project, call, data)
 	metrics := func() object { return data(call("GET", "service-monitor-queues", nil, 200)) }
 	before := metrics()
 	put("update service_log_sources set lease_until=?,succeeded_at=? where id=?", at+60000, at-1000, source)
