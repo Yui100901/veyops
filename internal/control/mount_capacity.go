@@ -12,6 +12,7 @@ import (
 type capacityDisk struct {
 	Mount    string  `json:"mount"`
 	Source   string  `json:"source"`
+	MountKey string  `json:"mountKey,omitempty"`
 	MountID  *string `json:"mountId"`
 	DeviceID *string `json:"deviceId"`
 	ReadOnly bool    `json:"readOnly"`

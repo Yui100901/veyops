@@ -7,6 +7,7 @@ const { generateKeyPairSync, createHash, randomBytes, randomUUID } = require('no
 const { execFileSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const { Server, utils } = require('ssh2');
+const { monitorFixture } = require('./monitor-concurrency.cjs');
 const { workerGateway } = require('./gateway.cjs');
 
 async function eventually(fn) {
@@ -39,6 +40,7 @@ async function run(driver, url) {
     format: 'pem',
   });
   const fingerprint = createHash('sha256').update(utils.parseKey(key).getPublicSSH()).digest('hex');
+  const monitor = monitorFixture(data);
   const clients = new Set(),
     dispatched = [];
   const ssh = new Server({ hostKeys: [key] }, (client) => {
@@ -57,6 +59,7 @@ async function run(driver, url) {
           accept()
             .on('pty', (ok) => ok())
             .on('exec', (acceptExec, reject, { command }) => {
+              if (monitor.serve(command, acceptExec)) return;
               if (
                 ![
                   'fixture-output',
@@ -102,7 +105,7 @@ async function run(driver, url) {
     gateway = await workerGateway(
       process.env.VEYOPS_BINARY,
       await app.getUrl(),
-      'servers,operation-plans,task-logs,config-file-results,command-input,operation-schedules',
+      'servers,operation-plans,task-logs,config-file-results,command-input,operation-schedules,monitor-sampling,monitor-snapshots,mount-directories',
     );
     const request = (path, body, headers = {}) =>
       fetch(gateway.origin + '/api/v1' + path, {
@@ -322,6 +325,7 @@ async function run(driver, url) {
       confirmed: true,
     });
     await eventually(() => dispatched.some(([, c]) => c === 'fixture-pending'));
+    await monitor.verify({ db, server: servers[0], taskId: pending.id, request, eventually });
     await gateway.stop('SIGKILL');
     // Advance expiry explicitly so the crash exercise need not sleep one lease interval.
     await db

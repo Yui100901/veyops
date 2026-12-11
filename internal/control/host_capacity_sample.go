@@ -46,7 +46,7 @@ func (q *request) recordCapacity(c hostClaim, r *hostReading, at int64) error {
 		prev, existed := old[d.Mount]
 		identified := d.DeviceID != nil && d.MountID != nil
 		sameSource := existed && prev.Boot == r.Boot && prev.Source == d.Source
-		same := sameSource && prev.ReadOnly == d.ReadOnly && idEqual(prev.MountID, d.MountID) && idEqual(prev.DeviceID, d.DeviceID)
+		same := sameSource && prev.ReadOnly == d.ReadOnly && prev.MountKey == d.MountKey && idEqual(prev.MountID, d.MountID) && idEqual(prev.DeviceID, d.DeviceID)
 		d.At = at
 		s := measuredMount{capacityDisk: d, Boot: r.Boot, Interrupted: existed}
 		if same || sameSource && (!identified || prev.MountID == nil || prev.DeviceID == nil) {

@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"github.com/Yui100901/veyops/internal/mountscan"
 	"github.com/google/uuid"
 	"math"
 	"regexp"
@@ -12,7 +13,9 @@ import (
 )
 
 //go:embed linux_metrics.sh
-var linuxMetricCommand string
+var linuxMetricTemplate string
+
+var linuxMetricCommand = mountscan.WithIdentity(linuxMetricTemplate)
 
 type netCounter struct {
 	Name  string  `json:"name"`
@@ -109,6 +112,13 @@ func linuxReading(output string) (*hostReading, error) {
 		return nil, errHostReading
 	}
 	r.Memory["usedBytes"] = r.Memory["totalBytes"] - r.Memory["availableBytes"]
+	keys := map[string]string{}
+	for _, line := range sec["@mountKeys"] {
+		f := strings.Fields(line)
+		if len(f) == 2 {
+			keys[f[0]] = f[1]
+		}
+	}
 	mounts := map[string][]string{}
 	for _, line := range sec["@mounts"] {
 		f := strings.Fields(line)
@@ -146,6 +156,7 @@ func linuxReading(output string) (*hostReading, error) {
 		}
 		if f := mounts[d.Mount]; f != nil {
 			d.MountID = &f[0]
+			d.MountKey = keys[f[0]]
 			d.DeviceID = &f[1]
 			d.ReadOnly = f[3] == "ro"
 		}
@@ -235,7 +246,11 @@ func (r *hostReading) metrics(prior string, interval int64) object {
 	}
 	disks := []object{}
 	for _, d := range r.Disks {
-		disks = append(disks, object{"mount": d.Mount, "source": d.Source, "mountId": d.MountID, "deviceId": d.DeviceID, "readOnly": d.ReadOnly, "totalBytes": d.Total, "usedBytes": d.Used, "availableBytes": d.Free, "usedPercent": d.Percent})
+		row := object{"mount": d.Mount, "source": d.Source, "mountId": d.MountID, "deviceId": d.DeviceID, "readOnly": d.ReadOnly, "totalBytes": d.Total, "usedBytes": d.Used, "availableBytes": d.Free, "usedPercent": d.Percent}
+		if d.MountKey != "" {
+			row["mountKey"] = d.MountKey
+		}
+		disks = append(disks, row)
 	}
 	return object{"cpuPercent": cpu, "load": r.Load, "memory": r.Memory, "disks": disks, "network": network}
 }
