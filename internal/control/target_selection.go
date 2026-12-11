@@ -49,7 +49,7 @@ func (q *request) groupedIDs(ids []string, deployment, scoped bool) ([]string, e
 		order = "m.sort_order,m.created_at,m.server_id"
 	}
 	if deployment {
-		table, members, gid, order = "deployment_targets", "deployment_target_servers", "target_id", "m.sort_order"
+		table, members, gid, order = "deployment_targets", "deployment_target_servers", "target_id", "m.sort_order,m.server_id"
 	}
 	host := "s.id"
 	join := " left join servers s on s.id=m.server_id and s.is_active=1"

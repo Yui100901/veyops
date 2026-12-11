@@ -15,6 +15,7 @@ import { DatabaseService } from '../../core/database/database.service';
 import type { Database } from '../../core/database/schema';
 import { executionIssue, type ExecutionPlanIssue } from '../../core/execution-plan-issue';
 import { ServersService } from '../servers/servers.service';
+import { confirmSshTargetIdentities } from '../servers/ssh-execution-targets';
 import { TasksService } from '../tasks/tasks.service';
 import { TaskHandlerRegistry } from '../tasks/task-handler.registry';
 import { AuditService } from '../audit/audit.service';
@@ -30,6 +31,7 @@ import { SystemSettingsService } from '../system/system-settings.service';
 import { RepositoryMetadataService } from '../projects/repository-metadata.service';
 import {
   confirmDeploymentMembers,
+  confirmLegacyDeploymentTarget,
   directDeploymentSelection,
   selectedServerIds,
   storedDeploymentSelection,
@@ -660,11 +662,17 @@ export class PipelinesService implements OnModuleInit {
               .select('server_id')
               .where('target_id', '=', legacy.id)
               .orderBy('sort_order')
+              .orderBy('server_id')
               .execute()
           ).map((member) => member.server_id);
+    const needsSsh = mode === 'DEPLOY' || definition.buildLocation === 'TARGET';
     const servers = targetless
       ? []
-      : await this.servers.snapshot(members).catch((error) => {
+      : await (
+          needsSsh
+            ? this.servers.snapshot(members, this.database.db, 'SSH')
+            : this.servers.snapshot(members)
+        ).catch((error) => {
           throw targetIssue(error, graphTargets?.source);
         });
     const target = selection
@@ -682,14 +690,6 @@ export class PipelinesService implements OnModuleInit {
           max_parallel: legacy?.max_parallel ?? 1,
           failure_policy: legacy?.failure_policy ?? 'STOP',
         };
-    if (
-      (mode === 'DEPLOY' || definition.buildLocation === 'TARGET') &&
-      servers.some((s) => !s.credentialId || !s.hostKeyFingerprint)
-    )
-      throw targetIssue(
-        new BadRequestException('执行目标必须配置SSH凭据和已确认指纹'),
-        graphTargets?.source,
-      );
     if (graphDeployment && isProjectReleasePath(definition.deployPath)) {
       const assigned = await assignedReleasePaths(
         this.database.db,
@@ -1011,6 +1011,7 @@ export class PipelinesService implements OnModuleInit {
               port: s.port,
               username: s.username,
               credentialId: s.credentialId,
+              ...('credentialNonce' in s && { credentialNonce: s.credentialNonce }),
               hostKeyFingerprint: s.hostKeyFingerprint,
               dockerSocketPath: s.dockerSocketPath,
             })),
@@ -1120,8 +1121,8 @@ export class PipelinesService implements OnModuleInit {
             defaultParallel: p.settings!.effective.defaultMaxParallelTargets,
           },
         }),
-      ...(p.target.selection && {
-        targetSelection: p.target.selection,
+      ...(p.target.selection && { targetSelection: p.target.selection }),
+      ...((p.target.id || p.target.selection) && {
         targetMemberIds: p.servers.map((server) => server.id),
       }),
       commitSha,
@@ -1175,6 +1176,15 @@ export class PipelinesService implements OnModuleInit {
     };
   }
 
+  private async confirmTargets(
+    tx: Transaction<Database>,
+    p: Awaited<ReturnType<PipelinesService['prepare']>>,
+  ) {
+    const members = p.servers.map((server) => server.id);
+    if (p.target.selection) await confirmDeploymentMembers(tx, p.target.selection, members);
+    else if (p.target.id) await confirmLegacyDeploymentTarget(tx, p.target.id, members, p.target);
+    await confirmSshTargetIdentities(tx, p.servers);
+  }
   private executionTargets(
     p: Awaited<ReturnType<PipelinesService['prepare']>>,
   ): Omit<TaskPayload, 'pipeline'> {
@@ -1916,7 +1926,11 @@ export class PipelinesService implements OnModuleInit {
           const active = managedComposeReference(
             await activeComposeRevision(tx, snapshot.serviceId, snapshot.environmentId),
           );
-          if (active?.id !== snapshot.managedCompose?.id)
+          if (
+            active?.id !== snapshot.managedCompose?.id ||
+            active?.version !== snapshot.managedCompose?.version ||
+            active?.checksum !== snapshot.managedCompose?.checksum
+          )
             throw new ConflictException('Compose 模板版本已变化，请重新预览发布产物');
         }
         if (graphRollback)
@@ -1927,8 +1941,7 @@ export class PipelinesService implements OnModuleInit {
         }
         if (options.profile) await storeDeliveryProfile(tx, options.profile, userId);
         if (snapshot.graphReleaseTargets) await assertCurrentTargets(tx, snapshot, p.servers);
-        if (snapshot.targetSelection)
-          await confirmDeploymentMembers(tx, snapshot.targetSelection, targets);
+        await this.confirmTargets(tx, p);
         if (this.sourceReviews && !snapshot.graphDeployment) {
           const current = await this.sourceReviews.requireReleaseReviewed(snapshot, tx);
           if (JSON.stringify(current ?? undefined) !== JSON.stringify(sourceReviews))
@@ -2111,8 +2124,7 @@ export class PipelinesService implements OnModuleInit {
           if (p.definition.buildLocation === 'TARGET') await assertAutomaticTargets(tx, p.servers);
         }
         await options.beforeInsert?.(tx);
-        if (snapshot.targetSelection)
-          await confirmDeploymentMembers(tx, snapshot.targetSelection, snapshot.targetMemberIds!);
+        await this.confirmTargets(tx, p);
         if (
           (options.triggerType === 'WEBHOOK' || options.triggerType === 'POLL') &&
           !snapshot.deployAfterBuild

@@ -99,13 +99,14 @@ export async function assertCurrentTargets(
             .select('server_id')
             .where('target_id', '=', legacyId)
             .orderBy('sort_order')
+            .orderBy('server_id')
             .execute()
         ).map((row) => row.server_id)
       : (snapshotIds ??
         (pipeline.targetSelection ? await selectedServerIds(db, pipeline.targetSelection) : []));
   if (
     !currentIds.length ||
-    (canonical &&
+    ((canonical || (pipeline.targetId && pipeline.targetMemberIds)) &&
       !pipeline.rollbackOfDeploymentId &&
       !isDeepStrictEqual(currentIds, pipeline.targetMemberIds ?? targets.map((item) => item.id)))
   )
@@ -122,7 +123,9 @@ export async function assertCurrentTargets(
       'server.port',
       'server.username',
       'server.host_key_fingerprint',
+      'server.docker_socket_path',
       'server.credential_id',
+      'credential.nonce',
     ])
     .execute();
   if (
@@ -135,6 +138,8 @@ export async function assertCurrentTargets(
             server.port === target.port &&
             server.username === target.username &&
             server.credential_id === target.credentialId &&
+            (!target.credentialNonce || server.nonce === target.credentialNonce) &&
+            (!target.dockerSocketPath || server.docker_socket_path === target.dockerSocketPath) &&
             server.host_key_fingerprint === target.hostKeyFingerprint,
         ),
     )
