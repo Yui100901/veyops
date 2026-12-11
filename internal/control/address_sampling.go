@@ -116,12 +116,15 @@ func (q *request) currentProbe(c addressClaim, at int64, lock bool) (object, err
 	return rows[0], nil
 }
 func (q *request) readProbe(c addressClaim) (addressprobe.Result, error) {
+	return q.readAddressAt(c, func() (bool, error) { r, e := q.currentProbe(c, now(), false); return r != nil, e })
+}
+func (q *request) readAddressAt(c addressClaim, valid func() (bool, error)) (addressprobe.Result, error) {
 	unknown := addressprobe.Result{Status: "UNKNOWN", Category: "LOCATION"}
 	ctx, cancel := context.WithTimeout(q.Context(), 12*time.Second)
 	defer cancel()
 	if c.host == "" {
-		row, e := q.currentProbe(c, now(), false)
-		if e != nil || row == nil {
+		ok, e := valid()
+		if e != nil || !ok {
 			return unknown, e
 		}
 		return addressprobe.Check(ctx, c.url), nil
@@ -134,8 +137,8 @@ func (q *request) readProbe(c addressClaim) (addressprobe.Result, error) {
 		return unknown, nil
 	}
 	defer release()
-	row, e := q.currentProbe(c, now(), false)
-	if e != nil || row == nil {
+	ok, e := valid()
+	if e != nil || !ok {
 		return unknown, e
 	}
 	allowed, e := q.inspectionHostAllowed(c.target, true)
