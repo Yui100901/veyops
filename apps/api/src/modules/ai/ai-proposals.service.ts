@@ -1,3 +1,4 @@
+import { applyGoDecision } from '../../core/go-decision';
 import {
   BadRequestException,
   ConflictException,
@@ -340,12 +341,15 @@ export class AiProposalsService {
     };
   }
   async reject(id: string, user: CurrentUser) {
-    await this.repository.proposal(id, user.id);
-    if (!(await this.repository.reject(id, user.id))) {
-      await this.repository.expire(id);
-      throw new ConflictException('操作提案已处理或过期');
+    const decision = await applyGoDecision({ operation: 'reject-proposal', id, actor: user.id });
+    if (decision === undefined) {
+      await this.repository.proposal(id, user.id);
+      if (!(await this.repository.reject(id, user.id))) {
+        await this.repository.expire(id);
+        throw new ConflictException('操作提案已处理或过期');
+      }
+      await this.audit.record(user.id, 'ai.proposal.reject', 'ai_proposal', id);
     }
-    await this.audit.record(user.id, 'ai.proposal.reject', 'ai_proposal', id);
     return {
       proposal: await this.scopedPreview(
         await this.repository.proposal(id, user.id),

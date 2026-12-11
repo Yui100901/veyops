@@ -65,6 +65,8 @@ func run(ctx context.Context, args []string) error {
 			return bootstrap.Serve(ctx)
 		case "migrate":
 			return bootstrap.Migrate(ctx)
+		case "apply-decision":
+			return bootstrap.ApplyDecision(ctx, os.Stdin, os.Stdout)
 		case "pg-archive-transfer":
 			return pgarchive.Run(ctx, os.Stdin)
 		case "address-probe":
