@@ -13,7 +13,12 @@ import (
 const diagnosticTTL int64 = 120000
 
 func (q *request) diagnosticAddress(id string, lock bool) (object, error) {
-	query := `select a.url,a.binding_json,a.binding_server_id,h.host,coalesce(b.revision,0) as revision from service_addresses a join services s on s.id=a.service_id join projects p on p.id=s.project_id left join servers h on h.id=a.binding_server_id left join address_probes b on b.address_id=a.id where a.id=? and p.id<>? and p.deleted_at is null and s.archived_at is null and s.slug<>'_veyops_artifacts'`
+	query := `select a.id,a.url,a.binding_json,a.binding_server_id,h.host,coalesce(b.revision,0) as revision,coalesce(b.enabled,0) as enabled,
+		b.server_id as "serverId",observer.name as location,b.current_json as observation,coalesce(b.certificate_days,30) as days,
+		coalesce(b.interval_seconds,300) as "intervalSeconds",coalesce(b.failure_threshold,3) as "failureThreshold"
+		from service_addresses a join services s on s.id=a.service_id join projects p on p.id=s.project_id
+		left join servers h on h.id=a.binding_server_id left join address_probes b on b.address_id=a.id left join servers observer on observer.id=b.server_id
+		where a.id=? and p.id<>? and p.deleted_at is null and s.archived_at is null and s.slug<>'_veyops_artifacts'`
 	if lock && q.api.Database.Dialect == "postgres" {
 		query += " for update of a"
 	}
