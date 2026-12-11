@@ -1,4 +1,5 @@
-import { withGraphJoin, type GraphJoin } from './graph-join';
+import { localJoin } from './graph-join';
+import { graphWriter, runtimeSelection, withGraphRuntime, type NativeGraph } from './graph-runtime';
 import { releaseWorker } from '../pipelines/go-release-worker';
 import {
   BadRequestException,
@@ -52,7 +53,11 @@ import { runResourceReferences } from '../projects/project-resource-references';
 import { queueShellDiscovery } from '../service-logs/project-service-deployment';
 import { unavailableReference } from '../projects/project-resource-protection';
 import { defaultServerConcurrency, SystemSettingsService } from '../system/system-settings.service';
-import { canAdmitServerWork, nextServerWorkOrder } from '../tasks/server-execution-queue';
+import {
+  canAdmitServerWork,
+  lockServerQueue,
+  nextServerWorkOrder,
+} from '../tasks/server-execution-queue';
 import {
   confirmDeploymentMembers,
   directDeploymentSelection,
@@ -322,6 +327,19 @@ function separateBuildDirectories(first?: string, second?: string) {
     !first.startsWith(second + '/') &&
     !second.startsWith(first + '/'),
   );
+}
+
+function localOutcome(statuses: string[], runStatus: string, ready: number, endSucceeded: boolean) {
+  const finished = statuses.every(isNodeTerminal);
+  const status = finished
+    ? (failureStatus(statuses) ??
+      (runStatus === 'CANCEL_REQUESTED' ? 'CANCELLED' : endSucceeded ? 'SUCCESS' : 'FAILED'))
+    : runStatus === 'CANCEL_REQUESTED'
+      ? runStatus
+      : ready || statuses.some((s) => s === 'RUNNING' || s === 'QUEUED')
+        ? 'RUNNING'
+        : 'WAITING';
+  return { status, finished };
 }
 
 interface CheckoutProvenance {
@@ -3584,17 +3602,6 @@ export class GraphRunnerService implements OnModuleInit {
     const serverId =
       placement?.location === 'TARGET' && !values.parent_run_id ? placement.target.id : null;
     const queuedAt = serverId ? await nextServerWorkOrder(tx, serverId) : Date.now();
-    const row = await tx
-      .insertInto('execution_flow_runs')
-      .values({
-        ...this.runValues(values),
-        execution_server_id: serverId,
-        created_at: queuedAt,
-      })
-      .onConflict((c) => c.columns(['project_id', 'created_by', 'idempotency_key']).doNothing())
-      .returningAll()
-      .executeTakeFirst();
-    if (!row) return undefined;
     const initialContext = snapshot.simplified
       ? undefined
       : {
@@ -3602,28 +3609,52 @@ export class GraphRunnerService implements OnModuleInit {
           environmentSet: snapshot.frozenEnvironment,
           parameterSources: snapshot.parameterSources,
         };
-    const { ordered, selected } = flowSelection(flow, inputs, initialContext);
-    await tx
-      .insertInto('execution_node_runs')
-      .values(
-        ordered.map((node, position) => ({
-          id: randomUUID(),
-          run_id: row.id,
-          node_id: node.id,
-          node_type: node.type,
-          name: node.name,
-          position,
-          status: selected.has(node.id) ? 'PENDING' : 'SKIPPED',
-          finished_at: selected.has(node.id) ? null : row.created_at,
-          dispatch_json: Object.hasOwn(deliveries, planKey(flow.id, node.id))
-            ? JSON.stringify(deliveries[planKey(flow.id, node.id)])
-            : Object.hasOwn(deliveries, node.id)
-              ? JSON.stringify(deliveries[node.id])
-              : null,
-          log: selected.has(node.id) ? '' : '条件分支未被选中。',
-        })),
-      )
-      .execute();
+    const record = {
+      ...this.runValues(values),
+      execution_server_id: serverId,
+      created_at: queuedAt,
+    };
+    const row = await withGraphRuntime(async (native) => {
+      const { ordered, selected } = await runtimeSelection(native, flow, inputs, initialContext);
+      const nodes = ordered.map((node, position) => ({
+        id: randomUUID(),
+        run_id: values.id,
+        node_id: node.id,
+        node_type: node.type,
+        name: node.name,
+        position,
+        status: selected.has(node.id) ? 'PENDING' : 'SKIPPED',
+        finished_at: selected.has(node.id) ? null : queuedAt,
+        dispatch_json: Object.hasOwn(deliveries, planKey(flow.id, node.id))
+          ? JSON.stringify(deliveries[planKey(flow.id, node.id)])
+          : Object.hasOwn(deliveries, node.id)
+            ? JSON.stringify(deliveries[node.id])
+            : null,
+        log: selected.has(node.id) ? '' : '条件分支未被选中。',
+      }));
+      if (native) {
+        const inserted = await native<boolean>(
+          { op: 'enqueue', dialect: this.database.client, count: nodes.length },
+          graphWriter(tx, { run: JSON.stringify(record), nodes: JSON.stringify(nodes) }),
+        );
+        return inserted
+          ? tx
+              .selectFrom('execution_flow_runs')
+              .selectAll()
+              .where('id', '=', values.id)
+              .executeTakeFirstOrThrow()
+          : undefined;
+      }
+      const inserted = await tx
+        .insertInto('execution_flow_runs')
+        .values(record)
+        .onConflict((c) => c.columns(['project_id', 'created_by', 'idempotency_key']).doNothing())
+        .returningAll()
+        .executeTakeFirst();
+      if (inserted) await tx.insertInto('execution_node_runs').values(nodes).execute();
+      return inserted;
+    });
+    if (!row) return undefined;
     await this.audit.record(
       row.created_by,
       'execution-flow.run',
@@ -4274,13 +4305,18 @@ export class GraphRunnerService implements OnModuleInit {
     );
   }
 
-  private async admitTargetRun(tx: Transaction<Database>, run: Run) {
+  private async admitTargetRun(tx: Transaction<Database>, run: Run, native?: NativeGraph) {
     const serverId = run.execution_server_id;
     if (!serverId || run.execution_admitted_at !== null || run.status === 'CANCEL_REQUESTED')
       return true;
     const limit =
       (await this.settings?.get(undefined, tx))?.maxConcurrentFlowsPerServer ??
       defaultServerConcurrency;
+    if (native)
+      return native<boolean>(
+        { op: 'admit', dialect: this.database.client },
+        graphWriter(tx, { id: run.id, host: serverId, limit, at: Date.now() }),
+      );
     if (!(await canAdmitServerWork(tx, serverId, 'FLOW', run.id, limit))) return false;
     await tx
       .updateTable('execution_flow_runs')
@@ -4291,14 +4327,24 @@ export class GraphRunnerService implements OnModuleInit {
   }
 
   private settle(runId: string) {
-    return withGraphJoin((join) => this.settleGraph(runId, join));
+    return withGraphRuntime((native) => this.settleGraph(runId, native));
   }
 
-  private async settleGraph(runId: string, join: GraphJoin) {
+  private async settleGraph(runId: string, native?: NativeGraph) {
     return this.database.db.transaction().execute(async (tx) => {
+      // Submitters lock the host FIFO before inserting a run. Use the same
+      // order on recovery; PostgreSQL also locks the conflicting idempotency row.
+      const queued = await tx
+        .selectFrom('execution_flow_runs')
+        .select('execution_server_id')
+        .where('id', '=', runId)
+        .where('execution_admitted_at', 'is', null)
+        .where('status', '=', 'QUEUED')
+        .executeTakeFirst();
+      if (queued?.execution_server_id) await lockServerQueue(tx, queued.execution_server_id);
       const run = await this.lockRun(tx, runId);
       if (!run) return undefined;
-      if (!(await this.admitTargetRun(tx, run))) return undefined;
+      if (!(await this.admitTargetRun(tx, run, native))) return undefined;
       const definition = await this.runDefinition(run.graph_id, run.version, tx);
       const flow = this.flow(definition, run.flow_id);
       const snapshot = JSON.parse(run.inputs_json) as RunSnapshot;
@@ -4333,7 +4379,7 @@ export class GraphRunnerService implements OnModuleInit {
             credentialNonces: snapshot.credentials,
             producerStatus: (id: string) => byId.get(id)?.status,
           };
-      let selection = flowSelection(flow, snapshot.inputs, bindings);
+      let selection = await runtimeSelection(native, flow, snapshot.inputs, bindings);
       const continuesAfterFailure = new Set(
         plan
           ? flow.nodes.flatMap((node) =>
@@ -4505,7 +4551,7 @@ export class GraphRunnerService implements OnModuleInit {
                 .where('id', '=', row.id)
                 .execute();
             }
-            selection = flowSelection(flow, snapshot.inputs, bindings);
+            selection = await runtimeSelection(native, flow, snapshot.inputs, bindings);
           } else {
             row.status = status;
             if (run.status === 'CANCEL_REQUESTED' && status !== 'CANCEL_REQUESTED')
@@ -4545,7 +4591,7 @@ export class GraphRunnerService implements OnModuleInit {
               child.finished_at ?? now,
             );
             if (child.status === 'SUCCESS' && !invalidOutput) outputs.set(node.id, result);
-            selection = flowSelection(flow, snapshot.inputs, bindings);
+            selection = await runtimeSelection(native, flow, snapshot.inputs, bindings);
           } else row.status = child.status;
           continue;
         }
@@ -4563,6 +4609,9 @@ export class GraphRunnerService implements OnModuleInit {
           continue;
         }
         const parents = selection.incoming.get(node.id) ?? [];
+        const join: typeof localJoin = native
+          ? (parents) => native({ op: 'join', parents })
+          : localJoin;
         const gate = await join(
           parents.map(({ from, when }) => ({
             id: from,
@@ -4793,40 +4842,63 @@ export class GraphRunnerService implements OnModuleInit {
                 const result = graphReleaseResult(release);
                 const scope =
                   expected && (await this.simplifiedRuns.releaseScope(tx, run.id, expected));
-                if (
-                  !expected ||
-                  !scope ||
-                  result.status !== 'SUCCESS' ||
-                  result.serviceId !== expected.serviceId ||
-                  !sameIds(
-                    expected.serverIds,
-                    result.targets.map(({ serverId }) => serverId),
-                  ) ||
-                  result.targets.some(
-                    (target) =>
-                      target.status !== 'SUCCESS' ||
-                      !target.artifactInstanceId ||
-                      !scope.artifactIds.includes(target.artifactInstanceId) ||
-                      !sameIds(
-                        scope.artifactIds,
-                        target.consumedArtifacts?.map(({ artifactId }) => artifactId) ?? [
-                          target.artifactInstanceId,
-                        ],
-                      ),
-                  )
-                )
-                  throw new ConflictException('结束节点缺少计划内全部目标的激活及产物证据');
-                if (plan.finish.requireRelease === 'HEALTHY') {
-                  const checked = graphReleaseResult(health);
+                if (native) {
+                  const checked =
+                    plan.finish.requireRelease === 'HEALTHY'
+                      ? graphReleaseResult(health)
+                      : undefined;
+                  const outcome = await native<string>({
+                    op: 'finish',
+                    finish: {
+                      serviceId: expected?.serviceId,
+                      serverIds: expected?.serverIds,
+                      artifactIds: scope?.artifactIds,
+                      result,
+                      health: checked,
+                    },
+                  });
+                  if (outcome !== 'OK')
+                    throw new ConflictException(
+                      outcome === 'HEALTH'
+                        ? '结束节点缺少本次激活版本的健康证据'
+                        : '结束节点缺少计划内全部目标的激活及产物证据',
+                    );
+                } else {
                   if (
-                    checked.healthStatus !== 'HEALTHY' ||
-                    checked.serviceId !== result.serviceId ||
+                    !expected ||
+                    !scope ||
+                    result.status !== 'SUCCESS' ||
+                    result.serviceId !== expected.serviceId ||
                     !sameIds(
-                      checked.targets.map(({ deploymentId }) => deploymentId!),
-                      result.targets.map(({ deploymentId }) => deploymentId!),
+                      expected.serverIds,
+                      result.targets.map(({ serverId }) => serverId),
+                    ) ||
+                    result.targets.some(
+                      (target) =>
+                        target.status !== 'SUCCESS' ||
+                        !target.artifactInstanceId ||
+                        !scope.artifactIds.includes(target.artifactInstanceId) ||
+                        !sameIds(
+                          scope.artifactIds,
+                          target.consumedArtifacts?.map(({ artifactId }) => artifactId) ?? [
+                            target.artifactInstanceId,
+                          ],
+                        ),
                     )
                   )
-                    throw new ConflictException('结束节点缺少本次激活版本的健康证据');
+                    throw new ConflictException('结束节点缺少计划内全部目标的激活及产物证据');
+                  if (plan.finish.requireRelease === 'HEALTHY') {
+                    const checked = graphReleaseResult(health);
+                    if (
+                      checked.healthStatus !== 'HEALTHY' ||
+                      checked.serviceId !== result.serviceId ||
+                      !sameIds(
+                        checked.targets.map(({ deploymentId }) => deploymentId!),
+                        result.targets.map(({ deploymentId }) => deploymentId!),
+                      )
+                    )
+                      throw new ConflictException('结束节点缺少本次激活版本的健康证据');
+                  }
                 }
               }
               await this.terminalNode(
@@ -5005,21 +5077,21 @@ export class GraphRunnerService implements OnModuleInit {
           await this.terminalNode(tx, row, 'SUCCESS', graphNodeOutput(node, match), result, now);
           if (result) {
             outputs.set(node.id, result);
-            selection = flowSelection(flow, snapshot.inputs, bindings);
+            selection = await runtimeSelection(native, flow, snapshot.inputs, bindings);
           }
         }
       }
       const statuses = rows.map(({ status }) => status);
-      const finished = statuses.every(isNodeTerminal);
       const endSucceeded = byId.get(flowEnd(flow).id)?.status === 'SUCCESS';
-      const status = finished
-        ? (failureStatus(statuses) ??
-          (run.status === 'CANCEL_REQUESTED' ? 'CANCELLED' : endSucceeded ? 'SUCCESS' : 'FAILED'))
-        : run.status === 'CANCEL_REQUESTED'
-          ? run.status
-          : ready.length || statuses.some((s) => s === 'RUNNING' || s === 'QUEUED')
-            ? 'RUNNING'
-            : 'WAITING';
+      const { status, finished } = native
+        ? await native<{ status: string; finished: boolean }>({
+            op: 'outcome',
+            statuses,
+            endSucceeded,
+            ready: ready.length > 0,
+            cancelling: run.status === 'CANCEL_REQUESTED',
+          })
+        : localOutcome(statuses, run.status, ready.length, endSucceeded);
       await tx
         .updateTable('execution_flow_runs')
         .set({
@@ -5237,14 +5309,19 @@ export class GraphRunnerService implements OnModuleInit {
         .where('t.status', 'not in', terminalTaskStatuses)
         .execute();
       // Recheck under the run lock because another scheduler may have linked work since settle.
-      const conflicts = outstanding.some(({ payload_json }) => {
-        if (!workspace.buildDirectory) return true;
+      const occupied = outstanding.map(({ payload_json }) => {
         const action = (JSON.parse(payload_json) as TaskPayload).simplifiedAction;
-        return (
-          action?.stage !== 'ACTION' ||
-          !separateBuildDirectories(workspace.buildDirectory, parallelBuildDirectory(action.node))
-        );
+        return action?.stage === 'ACTION' ? (parallelBuildDirectory(action.node) ?? '') : '';
       });
+      const conflicts = await withGraphRuntime(async (native) =>
+        native
+          ? !(await native<boolean>({
+              op: 'workspace',
+              directory: workspace.buildDirectory,
+              occupied,
+            }))
+          : occupied.some((other) => !separateBuildDirectories(workspace.buildDirectory, other)),
+      );
       if (conflicts) throw new FlowWorkspaceBusy();
     }
     await tx
