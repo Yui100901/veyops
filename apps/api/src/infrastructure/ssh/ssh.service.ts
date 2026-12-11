@@ -562,6 +562,19 @@ export class SshService {
     options: SshOptions,
     operation: (sftp: SFTPWrapper) => Promise<void>,
   ): Promise<void> {
+    return this.withFileChannel<SFTPWrapper>(target, options, (client, ready) => client.sftp(ready), operation);
+  }
+
+  async withSftpStream(target: SshTarget, options: SshOptions, operation: (channel: ClientChannel) => Promise<void>) {
+    return this.withFileChannel<ClientChannel>(target, options, (client, ready) => client.subsys('sftp', ready), operation);
+  }
+
+  private async withFileChannel<T extends { end(): unknown }>(
+    target: SshTarget,
+    options: SshOptions,
+    open: (client: Client, ready: (error: Error | undefined, channel: T) => void) => void,
+    operation: (channel: T) => Promise<void>,
+  ): Promise<void> {
     if (!target.credentialId || !target.hostKeyFingerprint)
       throw new SshExecutionError('SFTP 需要 SSH 凭据和已确认的主机指纹');
     if (options.signal?.aborted) throw new SshExecutionError('传输已取消', 'CANCELLED');
@@ -569,7 +582,7 @@ export class SshService {
     if (options.signal?.aborted) throw new SshExecutionError('传输已取消', 'CANCELLED');
     return new Promise<void>((resolve, reject) => {
       const client = new Client();
-      let sftp: SFTPWrapper | undefined;
+      let sftp: T | undefined;
       let settled = false;
       let hostKeyRejected = false;
       const finish = (error?: Error) => {
@@ -589,7 +602,7 @@ export class SshService {
       );
       options.signal?.addEventListener('abort', abort, { once: true });
       client.on('ready', () =>
-        client.sftp((error, channel) => {
+        open(client, (error, channel) => {
           if (settled) {
             channel?.end();
             return;
@@ -601,7 +614,7 @@ export class SshService {
           sftp = channel;
           void operation(channel).then(
             () => finish(),
-            () => finish(new SshExecutionError('SFTP 文件传输失败，请检查路径和权限')),
+            (error) => finish(error instanceof SshExecutionError ? error : new SshExecutionError('SFTP 文件传输失败，请检查路径和权限')),
           );
         }),
       );

@@ -14,6 +14,13 @@ import (
 )
 
 func run(ctx context.Context, args []string) error {
+	if (len(args) == 4 || len(args) == 5) && (args[0] == "activate-release" || args[0] == "verify-release") {
+		var expected *string
+		if len(args) == 5 {
+			expected = &args[4]
+		}
+		return switchRelease(ctx, args[0], args[1], args[2], args[3], expected)
+	}
 	if len(args) >= 3 && args[0] == "directory-digest" && (args[1] == "strict" || args[1] == "export") {
 		result, e := workspace.Directory(ctx, args[2], args[1] == "export", args[3:])
 		if e != nil {
