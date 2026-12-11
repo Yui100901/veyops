@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -30,6 +31,8 @@ func TestSocketForwardOnly(t *testing.T) {
 				fmt.Fprint(w, "OK")
 			} else if r.URL.Path == "/v1.48/images/json" {
 				fmt.Fprint(w, "[]")
+			} else if r.Method == "GET" && r.URL.Path == "/v1.48/containers/json" && r.URL.Query().Get("all") == "1" {
+				fmt.Fprint(w, `[{"Id":"fixture","Names":["/backup"],"State":"exited","Command":"private","Mounts":[{"Type":"bind","Source":"/private","Destination":"/input","RW":false},{"Type":"volume","Name":"data","Destination":"/data","RW":true}]},{"Id":"unnamed","Names":[],"State":"created","Mounts":[]}]`)
 			} else {
 				http.NotFound(w, r)
 			}
@@ -109,6 +112,22 @@ func TestSocketForwardOnly(t *testing.T) {
 		t.Fatal(e)
 	}
 	_, e = r.Images(ctx)
+	if e == nil {
+		var containers []map[string]any
+		containers, e = r.TransferContainers(ctx)
+		if e == nil && network == "tcp" {
+			want := []map[string]any{
+				{"id": "fixture", "name": "backup", "state": "exited", "mounts": []map[string]any{
+					{"type": "bind", "destination": "/input", "writable": false},
+					{"type": "volume", "name": "data", "destination": "/data", "writable": true},
+				}},
+				{"id": "unnamed", "name": "unnamed", "state": "created", "mounts": []map[string]any{}},
+			}
+			if !reflect.DeepEqual(containers, want) {
+				t.Errorf("unexpected backup candidates: %#v", containers)
+			}
+		}
+	}
 	r.Close()
 	cl.Close()
 	if e != nil {
