@@ -185,6 +185,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	svc := row["services"].([]any)[0].(object)
 	svcPath := "projects/" + pid + "/services/" + field(svc, "id")
 	link := svc["addresses"].([]any)[0].(object)
+	testAddressProbeAPI(t, qq, field(link, "id"), call, data)
 	if link["url"] != "https://site.test/" {
 		t.Fatal(link)
 	}
