@@ -57,3 +57,12 @@ HOST=127.0.0.1 PORT=3000 TS_UPSTREAM=http://127.0.0.1:3001 \
 在已构建 API、前端与 Go 可执行文件的同一检出目录运行 `bash tools/go-wave7/package.sh OUT`。CI 使用无 CGO 的 Linux amd64 二进制，并提供 tar.gz、SHA-256 和源码提交。解压后以 `veyops/` 为工作目录，配置数据库、密钥及所需的 `GO_CONTROL_MODULES`，运行 `./veyops migrate`、`./veyops serve`。静态前端由 Go 提供。仍由 Nest 提供的生产接口需要配置 `TS_UPSTREAM`；包中可选的模型子进程由匹配版本的 API 使用 Node 启动。
 
 `node tools/go-wave3/commands.cjs DRIVER --worker-handoff` 在 SQLite 或 PostgreSQL 上演练 Go → TS → Go 交接。丢失远端回执时等待真实租约过期，核对人工待查状态、原确认标识和 SSH 下发次数，再检查回退期间提交的新任务。
+
+
+## 隔离验收已迁入 Go 的功能
+
+解开第七批 Linux 安装包，在解压目录中配置 `DATA_DIR`、`DATABASE_PATH` 和 `ENCRYPTION_KEY`，运行 `./veyops migrate`，然后运行 `./veyops serve --standalone`。使用 PostgreSQL 时设置 `DATABASE_CLIENT=postgres` 和 `DATABASE_URL`。已有数据应在切换演练的隔离副本上运行。
+
+此模式启用全部已注册的 Go 模块、目录查询、定时工作和一个内嵌 Go Worker。可以通过 `/readyz/worker` 查看就绪状态。移除旧配置中的 `TASK_EXECUTOR=ts` 和 `WORKER_ENABLED=false`，并先停止此前拥有该数据库的执行器。需要停用可选模型进程时设置 `VEYOPS_AI_AGENT_ENABLED=false`。
+
+未注册的 API 返回 404，仍需外部编译器或执行器的业务操作会报告功能不可用。第七批跟踪这些入口，完整交付以 #105–#107 签收为准。

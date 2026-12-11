@@ -78,6 +78,9 @@ func run(ctx context.Context, args []string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(m)
 	}
+	if len(args) == 2 && args[0] == "serve" && args[1] == "--standalone" {
+		return bootstrap.ServeStandalone(ctx)
+	}
 	if len(args) == 0 {
 		args = []string{"serve"}
 	}
@@ -118,7 +121,7 @@ func run(ctx context.Context, args []string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("usage: veyops [serve|migrate|version|backup create|verify|restore DIRECTORY]")
+	return fmt.Errorf("usage: veyops [serve [--standalone]|migrate|version|backup create|verify|restore DIRECTORY]")
 }
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
