@@ -145,8 +145,39 @@ func (q *request) logEntries(service, project string, stream bool) (object, erro
 	}
 	return object{"items": rows, "nextCursor": cursor}, nil
 }
+func (q *request) serviceLogSources() (any, error) {
+	service, project, err := q.logScope()
+	if err != nil {
+		return nil, err
+	}
+	query := `select l.id,l.server_id as "serverId",h.name as "serverName",l.type,l.selector_json,
+ l.removed_at,l.enabled,l.attempted_at as "lastAttemptAt",l.succeeded_at as "lastSuccessAt",l.error,
+ case when l.enabled=0 then 'DISABLED' when l.lease_until>? then 'COLLECTING'
+ when coalesce(l.error,'')<>'' then 'ERROR' when coalesce(l.succeeded_at,0)<>0 then 'OK' else 'PENDING' end as status
+ from service_log_sources l join servers h on h.id=l.server_id where l.monitor_id=?`
+	args := []any{now(), service}
+	if project != "" {
+		query += " and l.project_id=?"
+		args = append(args, project)
+	}
+	rows, err := q.rows(query+" order by h.name,l.type,l.id", args...)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		selector, err := parseObject(row["selector_json"])
+		if err != nil {
+			return nil, err
+		}
+		row["selector"], row["removed"], row["enabled"] = selector, row["removed_at"] != nil, row["status"] != "DISABLED"
+		delete(row, "removed_at")
+		delete(row, "selector_json")
+	}
+	return object{"items": rows, "retentionDays": logRetentionDays, "maxEntriesPerSource": maxEntriesPerLogSource}, nil
+}
 func (a *API) logViews(r chi.Router) {
 	for _, path := range []string{"projects/{project}/services/{service}/logs", "service-monitors/{service}/logs"} {
+		a.route(r, "GET", path+"/sources", 200, signed, (*request).serviceLogSources)
 		a.route(r, "GET", path+"/entries", 200, signed, func(q *request) (any, error) { return q.logWindow(false) })
 		r.Get(prefix+path+"/stream", a.serviceLogStream)
 	}

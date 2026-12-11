@@ -71,6 +71,32 @@ func checkObservations(t *testing.T, q *request, host, project, service string, 
 	source := uuid.NewString()
 	put("insert into service_monitors(id,name,revision,project_id,service_id) values(?,'test',1,?,?) on conflict(id) do nothing", service, project, service)
 	put("insert into service_log_sources(id,monitor_id,project_id,service_id,server_id,type,selector_json,enabled,monitor_enabled,alerts_enabled,read_from,next_at,lease_until) values(?,?,?,?,?,'SYSTEMD','{}',1,1,1,0,0,0)", source, service, project, service, host)
+	metrics := func() object { return data(call("GET", "service-monitor-queues", nil, 200)) }
+	before := metrics()
+	put("update service_log_sources set lease_until=?,succeeded_at=? where id=?", at+60000, at-1000, source)
+	sourcePath := "projects/" + project + "/services/" + service + "/logs/sources"
+	projectSources := data(call("GET", sourcePath, nil, 200))
+	monitorSources := data(call("GET", "service-monitors/"+service+"/logs/sources", nil, 200))
+	if encode(projectSources) != encode(monitorSources) || projectSources["maxEntriesPerSource"] != float64(5000) {
+		t.Fatal(projectSources, monitorSources)
+	}
+	foundSource := false
+	for _, v := range items(projectSources["items"]) {
+		item := obj(v)
+		if item["id"] == source {
+			foundSource = item["status"] == "COLLECTING" && item["enabled"] == true && item["removed"] == false && item["lastSuccessAt"] == float64(at-1000)
+		}
+	}
+	if !foundSource {
+		t.Fatal(projectSources)
+	}
+	call("GET", "projects/"+uuid.NewString()+"/services/"+service+"/logs/sources", nil, 404)
+	after := metrics()
+	if obj(before["logs"])["dueCount"].(float64)-obj(after["logs"])["dueCount"].(float64) != 1 || obj(after["logs"])["ageP95Ms"] == nil ||
+		obj(before["state"])["sources"] != obj(after["state"])["sources"] {
+		t.Fatal(before, after)
+	}
+	put("update service_log_sources set lease_until=0,succeeded_at=null where id=?", source)
 	checkIncidentClaims(t, q, source, call, data)
 	checkServiceOutage(t, q, host, project, service, call, data)
 	for i := range 3 {
