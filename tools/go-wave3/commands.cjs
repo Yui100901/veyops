@@ -448,6 +448,8 @@ async function run(driver, url) {
       .where('task_id', '=', pending.id)
       .execute();
     assert.deepEqual(steps, [{ status: 'NEEDS_ATTENTION' }]);
+    const { crashBoundaries } = require('./crash-boundaries.cjs');
+    await crashBoundaries({ db, driver, gateway, json, host: ids[0], dispatched, eventually });
     console.log(
       driver,
       'HTTP confirmation, pinned SSH, failure summary, byte-offset SSE and SIGKILL recovery passed',
