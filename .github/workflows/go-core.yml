@@ -130,6 +130,8 @@ jobs:
         run: VEYOPS_TEST_DELIVERY_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/portal.test.js
       - name: Verify artifact deployment preflight on Linux
         run: node --test apps/api/dist/tests/pipeline-delivery.test.js
+      - name: Authenticate raw graph deliveries and replay source events on both databases
+        run: VEYOPS_GRAPH_WEBHOOK_GO_BINARY="$RUNNER_TEMP/veyops" node --test --test-concurrency=1 apps/api/dist/tests/graph-source-triggers.test.js apps/api/dist/tests/graph-triggers.test.js
       - name: Test scheduler and observation contracts on both databases
         run: >-
           node --test --test-concurrency=1

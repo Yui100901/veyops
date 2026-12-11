@@ -1588,7 +1588,7 @@ export class GraphTriggersService implements OnModuleInit {
       throw new UnauthorizedException('Webhook 认证失败');
     });
     if (nonce !== settings.credentialNonce) throw new UnauthorizedException('Webhook 认证失败');
-    const delivery = decodeTriggerWebhook(input, protocol, secret);
+    const delivery = await decodeTriggerWebhook(input, protocol, secret);
     const eventId = test ? 'test:' + delivery.eventId : delivery.eventId;
     const fields: TriggerEventInput = {
       value: plainValue(delivery.inputValue ?? settings.inputValue),
