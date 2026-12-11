@@ -16,7 +16,14 @@ type Session = {
   effectiveMode: AIMode;
   resources: AgentResource[];
 };
-type ChatMessage = { id: string; role: string; content: string; createdAt: number };
+type ChatMessage = {
+  id: string;
+  role: string;
+  content: string;
+  createdAt: number;
+  turnState?: 'RECEIVED' | 'COMPLETED' | 'RETRYABLE' | 'INTERRUPTED';
+  retryRunId?: string;
+};
 type Changes = Partial<Pick<Session, 'title' | 'mode' | 'resources'>>;
 
 function AgentTranscript({
@@ -25,15 +32,34 @@ function AgentTranscript({
   canEdit,
   close,
   pending,
+  retry,
 }: {
   id: string;
   refresh: number;
   canEdit: boolean;
   close: () => void;
   pending: string;
+  retry?: (prompt: string, runId: string) => void;
 }) {
-  const history = useResource<ChatMessage[]>(id ? '/ai/conversations/' + id + '/messages' : null);
+  const history = useResource<ChatMessage[]>(
+    id ? '/ai/conversations/' + id + '/messages' : null,
+    2000,
+    (rows) =>
+      !pending &&
+      !rows.some((row) => row.turnState === 'RECEIVED' && Date.now() - row.createdAt < 10 * 60_000),
+  );
   const { reload } = history;
+  useEffect(() => {
+    const refreshVisible = () => {
+      if (!document.hidden) void reload();
+    };
+    window.addEventListener('online', refreshVisible);
+    document.addEventListener('visibilitychange', refreshVisible);
+    return () => {
+      window.removeEventListener('online', refreshVisible);
+      document.removeEventListener('visibilitychange', refreshVisible);
+    };
+  }, [reload]);
   useEffect(() => {
     if (refresh) void reload();
   }, [refresh, reload]);
@@ -57,6 +83,31 @@ function AgentTranscript({
             />
           ) : (
             <div className="agent-text">{item.content}</div>
+          )}
+          {item.turnState === 'RECEIVED' && !pending && (
+            <div className="field-note">
+              尚未收到本轮结束回执。{' '}
+              <button
+                type="button"
+                className="button small secondary"
+                onClick={() => void reload()}
+              >
+                刷新回执
+              </button>
+            </div>
+          )}
+          {item.turnState === 'INTERRUPTED' && (
+            <p className="field-note">本轮已中断，已登记的工具结果可在此查看。</p>
+          )}
+          {item.turnState === 'RETRYABLE' && item.retryRunId && (
+            <button
+              type="button"
+              className="button small secondary"
+              disabled={!retry}
+              onClick={() => retry?.(item.content, item.retryRunId!)}
+            >
+              重试本轮消息
+            </button>
           )}
         </article>
       ))}
@@ -314,8 +365,8 @@ export default function AgentPanel({
       setSaving(false);
     }
   }
-  async function send() {
-    const prompt = input.trim();
+  async function send(retryPrompt?: string, retryRunId?: string) {
+    const prompt = retryPrompt ?? input.trim();
     if (!prompt || disabled || !available) return;
     setError('');
     setSending(prompt);
@@ -325,11 +376,13 @@ export default function AgentPanel({
         current ??
         (await post<Session>('/ai/conversations', { title: prompt.slice(0, 60), mode, resources }));
       if (!current) {
+        sessionStorage.setItem(storageKey, session.id);
         setSaved(session);
         setId(session.id);
         setDrafts((all) => ({ ...all, '': '', [session.id]: prompt }));
       }
       started = true;
+      if (retryRunId) pendingTurn.current = { session: session.id, prompt, id: retryRunId };
       if (pendingTurn.current?.session !== session.id || pendingTurn.current.prompt !== prompt)
         pendingTurn.current = { session: session.id, prompt, id: graphKey('turn') };
       await post('/ai/chat', {
@@ -338,7 +391,7 @@ export default function AgentPanel({
         runId: pendingTurn.current.id,
       });
       pendingTurn.current = null;
-      setDrafts((all) => ({ ...all, [session.id]: '' }));
+      setDrafts((all) => (all[session.id]?.trim() === prompt ? { ...all, [session.id]: '' } : all));
     } catch (cause) {
       setError(message(cause));
     } finally {
@@ -497,6 +550,7 @@ export default function AgentPanel({
               canEdit={!viewer}
               close={close}
               pending={sending}
+              retry={!disabled && available ? send : undefined}
             />
             <AgentApprovals
               onDecided={() => setRefresh((n) => n + 1)}

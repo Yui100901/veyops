@@ -1,0 +1,145 @@
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const { createServer } = require('node:http');
+const { randomBytes, randomUUID } = require('node:crypto');
+const { mkdtemp, rm } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { chromium } = require(process.env.VEYOPS_PLAYWRIGHT_MODULE || 'playwright-core');
+
+async function main() {
+  assert.ok(process.env.VEYOPS_AGENT_GO_BINARY, 'Build the Go receipt helper first');
+  const data = await mkdtemp(join(tmpdir(), 'veyops-turn-browser-'));
+  const password = randomUUID();
+  Object.assign(process.env, {
+    DATABASE_CLIENT: 'sqlite',
+    DATABASE_PATH: join(data, 'app.db'),
+    DATA_DIR: data,
+    ENCRYPTION_KEY: randomBytes(32).toString('hex'),
+    ADMIN_PASSWORD: password,
+    COOKIE_SECURE: 'false',
+    WORKER_ENABLED: 'false',
+  });
+  const release = Promise.withResolvers();
+  let calls = 0;
+  const provider = createServer(async (req, res) => {
+    for await (const _chunk of req) {
+      /* drain request */
+    }
+    const n = ++calls;
+    if (n === 2) await release.promise;
+    if (n === 3 || n === 6) {
+      res.writeHead(503);
+      res.end();
+      return;
+    }
+    const message =
+      n === 1 || n === 5
+        ? {
+            content: null,
+            tool_calls: [
+              {
+                id: 'read-once',
+                type: 'function',
+                function: { name: 'list_projects', arguments: '{}' },
+              },
+            ],
+          }
+        : { content: n === 2 ? '会话恢复验收通过' : '原请求重试已完成' };
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message }] }));
+  });
+  const { Logger } = require('@nestjs/common');
+  Logger.overrideLogger(false);
+  const { createApp } = require('../../apps/api/dist/bootstrap');
+  let app, browser;
+  try {
+    provider.listen(0, '127.0.0.1');
+    await once(provider, 'listening');
+    app = await createApp();
+    await app.listen(0, '127.0.0.1');
+    browser = await chromium.launch({
+      headless: true,
+      executablePath: process.env.VEYOPS_CHROMIUM_EXECUTABLE,
+    });
+    const context = await browser.newContext({ baseURL: await app.getUrl() });
+    async function api(method, path, data) {
+      const r = await context.request.fetch('/api/v1' + path, { method, data });
+      assert.ok(r.ok(), path + ' ' + r.status());
+      return (await r.json()).data;
+    }
+    await api('POST', '/auth/login', { username: 'root', password });
+    const nextPassword = randomUUID();
+    await api('POST', '/auth/change-password', {
+      currentPassword: password,
+      newPassword: nextPassword,
+    });
+    await api('POST', '/auth/login', { username: 'root', password: nextPassword });
+    await api('POST', '/ai/providers', {
+      name: 'Browser fixture',
+      baseUrl: 'http://127.0.0.1:' + provider.address().port + '/v1',
+      model: 'fixture',
+      apiKey: 'fixture-only',
+      enabled: true,
+      timeoutSeconds: 30,
+    });
+    const page = await context.newPage();
+    const submitted = [];
+    page.on('request', (r) => {
+      if (r.method() === 'POST' && r.url().endsWith('/ai/chat')) submitted.push(r.postDataJSON());
+    });
+    const open = () => page.getByRole('button', { name: '展开 AI 助手' }).click();
+    const send = async (text) => {
+      await page.getByLabel('发送给 AI 助手的消息').fill(text);
+      await page.getByRole('button', { name: '发送', exact: true }).click();
+    };
+    await page.goto('/');
+    await open();
+    await send('读取项目清单');
+    await page.locator('.agent-message-tool').waitFor();
+    await page.reload();
+    await open();
+    await page.getByRole('button', { name: '刷新回执' }).waitFor();
+    await page.locator('.agent-message-tool').waitFor();
+    release.resolve();
+    await page.getByText('会话恢复验收通过', { exact: true }).waitFor();
+    assert.equal(submitted.length, 1);
+    assert.equal(calls, 2);
+    await send('可重试的请求');
+    const retry = page.getByRole('button', { name: '重试本轮消息' });
+    await retry.waitFor();
+    await page.reload();
+    await open();
+    await retry.click();
+    await page.getByText('原请求重试已完成', { exact: true }).waitFor();
+    assert.equal(submitted[1].runId, submitted[2].runId);
+    assert.equal(calls, 4);
+    await send('有工具回执后中断');
+    await page.getByText('本轮已中断，已登记的工具结果可在此查看。', { exact: true }).waitFor();
+    assert.equal(await retry.count(), 0);
+    const messages = await api(
+      'GET',
+      '/ai/conversations/' + submitted[0].conversationId + '/messages',
+    );
+    assert.deepEqual(
+      messages.filter((m) => m.role === 'USER').map((m) => m.turnState),
+      ['COMPLETED', 'COMPLETED', 'INTERRUPTED'],
+    );
+    assert.equal(messages.filter((m) => m.role === 'TOOL').length, 2);
+    assert.equal(calls, 6);
+    console.log(
+      'Browser recovered pending and completed receipts, safely retried the same request and preserved interrupted tool results.',
+    );
+  } finally {
+    release.resolve();
+    await browser?.close();
+    await app?.close();
+    provider.closeAllConnections();
+    await new Promise((resolve) => provider.close(resolve));
+    await rm(data, { recursive: true, force: true });
+  }
+}
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

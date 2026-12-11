@@ -7,7 +7,7 @@ import {
   Injectable,
 } from '@nestjs/common';
 import type { AiChatDto, AiContextDto, AiConversationDto, AiResourceRef } from './ai.dto';
-import { AiRepository } from './ai.repository';
+import { AiRepository, turnReceipt } from './ai.repository';
 import { AiProvidersService } from './ai-providers.service';
 import { AiPolicyService, type AiPolicySnapshot } from './ai-policy.service';
 import { AiProposalsService } from './ai-proposals.service';
@@ -195,6 +195,7 @@ export class AiService {
         : Object.hasOwn(JSON.parse(m.content_json), 'accessKey')
           ? '账号角色或资源授权已更改，当前权限无法核实此条历史消息的访问范围。'
           : '这条旧消息缺少权限记录，当前权限无法核实它涉及的全部资源。',
+      ...turnReceipt(m),
       createdAt: m.created_at,
     }));
   }
@@ -290,6 +291,8 @@ export class AiService {
       ));
     if (this.busy.has(conversation.id)) throw new ConflictException('该对话正在处理上一条消息');
     this.busy.add(conversation.id);
+    let startedRun: string | undefined;
+    let canRetry = true;
     try {
       const history = [
         ...readableHistory(
@@ -371,7 +374,9 @@ export class AiService {
             content: (JSON.parse(m.content_json) as { text: string }).text,
           })),
       ];
-      if (!(await this.repository.startToolTurn(conversation.id, user.id, runId, text))) {
+      if (
+        !(await this.repository.startToolTurn(conversation.id, user.id, runId, text, input.runId))
+      ) {
         return {
           conversationId: conversation.id,
           runId,
@@ -385,6 +390,7 @@ export class AiService {
           sourceChanges: [],
         };
       }
+      startedRun = runId;
       if (attachments.length)
         messages.push({
           role: 'user',
@@ -412,14 +418,11 @@ export class AiService {
       const offeredTools = commandScope ? [...definitions, commandReplyTool] : definitions;
       for (let round = 0; round < 6; round++) {
         await assertTurnAccess();
-        const response = await this.wire
-          .complete(connection, messages, offeredTools, { requireTool: commandScope })
-          .catch(async (error: unknown) => {
-            // No tool can have been dispatched before the first model response.
-            if (round === 0 && input.runId)
-              await this.repository.allowToolTurnRetry(conversation.id, runId);
-            throw error;
-          });
+        const response = await this.wire.complete(connection, messages, offeredTools, {
+          requireTool: commandScope,
+        });
+        // Once a model reply could lead to dispatch, only read back the receipts on reconnect.
+        canRetry = false;
         await assertTurnAccess();
         answer = response.content || '';
         if (!response.tool_calls?.length) break;
@@ -633,9 +636,10 @@ export class AiService {
         answer += '\n存在待确认提案，尚未执行，请在界面核对后确认。';
       await assertTurnAccess();
       answer = sanitizeAiText(answer, [connection.apiKey]);
-      await this.repository.addMessage(
+      await this.repository.finishToolTurn(
         conversation.id,
-        'ASSISTANT',
+        user.id,
+        runId,
         { text: answer, accessKey },
         process.env.VEYOPS_AGENT_GO_BINARY
           ? {
@@ -661,6 +665,10 @@ export class AiService {
         drafts,
         sourceChanges,
       };
+    } catch (error) {
+      if (startedRun)
+        await this.repository.markToolTurnFailed(conversation.id, startedRun, canRetry);
+      throw error;
     } finally {
       this.busy.delete(conversation.id);
     }
