@@ -12,6 +12,7 @@ import (
 	"github.com/Yui100901/veyops/internal/pgarchive"
 	"github.com/Yui100901/veyops/internal/targetgit"
 	"github.com/Yui100901/veyops/internal/workspace"
+	"github.com/Yui100901/veyops/internal/workspaceexec"
 	"os"
 	"os/signal"
 	"syscall"
@@ -73,6 +74,8 @@ func run(ctx context.Context, args []string) error {
 	}
 	if len(args) == 1 {
 		switch args[0] {
+		case "workspace-command":
+			return workspaceexec.Run(ctx, os.Stdin, os.Stdout)
 		case "build-image":
 			return imagebuild.Run(ctx, os.Stdin, os.Stdout)
 		case "serve":
