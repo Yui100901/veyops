@@ -287,6 +287,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	sid := field(server, "id")
 	testRuntimeOperations(t, qq, sid, uid, call, data)
 	testFleetReceiptRoutes(t, qq, sid, uid, call, data, serve)
+	t.Run("fleet list and export", func(t *testing.T) { testFleetReads(t, qq, sid, uid, call) })
 	testReplacementClaim(t, qq, sid, uid, call, data)
 	testRecoveryQueue(t, qq, sid, uid, call)
 	host["serverId"] = sid
