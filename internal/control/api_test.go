@@ -103,6 +103,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	m["agent-policies"] = true
 	m["service-sampling"] = true
 	m["container-recreation"] = true
 	m["fleet-submissions"] = true
@@ -174,6 +175,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	testRegistryRoutes(t, qq, r, adminCookie, call, data)
 	testInitialProvider(t, a, other, qq)
 	testProviderRoutes(t, call, data)
+	testConversationAPI(t, qq, project, uid, call, data)
 	newProject := object{"name": "full", "slug": "created", "services": []object{{"name": "svc", "slug": "app", "addresses": []object{{"name": "home", "url": "https://site.test"}}}}, "artifactDefinitions": []object{{"name": "build", "slug": "bundle", "kind": "DIRECTORY", "serviceSlugs": []string{"app"}}}, "environmentSets": []object{{"name": "prod"}}}
 	row := data(call("POST", "projects", newProject, 201))
 	pid := field(row, "id")
