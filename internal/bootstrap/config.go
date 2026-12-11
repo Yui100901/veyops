@@ -121,16 +121,26 @@ func Serve(ctx context.Context) error {
 		}
 		defer writer.Close()
 		api := control.New(writer, os.Getenv("COOKIE_SECURE") == "true")
-		protectionEnabled := modules["service-protection-scheduler"] && os.Getenv("WORKER_ENABLED") != "false"
+		backgroundEnabled := os.Getenv("WORKER_ENABLED") != "false"
+		protectionEnabled := modules["service-protection-scheduler"] && backgroundEnabled
+		standalone := map[string]bool{}
+		registerScan := func(module string, interval time.Duration, scan func(context.Context, int64) error) {
+			if backgroundEnabled && modules[module] {
+				standalone[module] = true
+				schedulers = append(schedulers, periodicScan(interval, scan))
+			}
+		}
+		if !runWorker {
+			registerScan("service-protection-scheduler", 15*time.Second, api.AdvanceProtection)
+		}
+		registerScan("address-sampling", 5*time.Second, api.SampleDueAddresses)
+		registerScan("inspection-history", 15*time.Second, api.SampleDueConfigurations)
+		checks := standalone
 		if runWorker {
-			if e := api.CheckBackgroundModules(ctx, modules); e != nil {
-				return e
-			}
-		} else if protectionEnabled {
-			// The protection scheduler can enqueue jobs for the TS executor too.
-			if e := api.CheckBackgroundModules(ctx, map[string]bool{"service-protection-scheduler": true}); e != nil {
-				return e
-			}
+			checks = modules
+		}
+		if e := api.CheckBackgroundModules(ctx, checks); e != nil {
+			return e
 		}
 		if runWorker || modules["notification-inbox"] || modules["mount-directories"] || modules["monitor-capture"] || modules["registries"] || modules["docker-inventory"] || modules["config-file-results"] || modules["servers"] || modules["command-input"] || modules["credentials"] || modules["git-catalog"] || modules["environment-sets"] || modules["deployment-config"] {
 			key, e := secrets.Key()
@@ -172,15 +182,6 @@ func Serve(ctx context.Context) error {
 			if err := api.ImportInitialProvider(ctx, env("DATA_DIR", "data")); err != nil {
 				fmt.Fprintln(os.Stderr, "可选 AI 初始配置尚未导入，请检查配置和本地主密钥")
 			}
-		}
-		if protectionEnabled && !runWorker {
-			schedulers = append(schedulers, periodicScan(15*time.Second, api.AdvanceProtection))
-		}
-		if modules["address-sampling"] && os.Getenv("WORKER_ENABLED") != "false" {
-			schedulers = append(schedulers, periodicScan(5*time.Second, api.SampleDueAddresses))
-		}
-		if modules["inspection-history"] && os.Getenv("WORKER_ENABLED") != "false" {
-			schedulers = append(schedulers, periodicScan(15*time.Second, api.SampleDueConfigurations))
 		}
 		if runWorker {
 			slots, err := strconv.Atoi(env("GO_WORKER_MAX_JOBS", env("WORKER_CONCURRENCY", "4")))

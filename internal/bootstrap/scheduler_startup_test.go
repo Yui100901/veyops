@@ -38,6 +38,10 @@ func TestSchedulerStartupAndShadow(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ module, table, executor string }{
+		{"address-sampling", "address_probes", "go"},
+		{"address-sampling", "address_probe_slots", "ts"},
+		{"inspection-history", "configuration_baselines", "go"},
+		{"inspection-history", "configuration_schedule_guard", "ts"},
 		{"monitor-sampling", "monitor_hosts", "go"},
 		{"runtime-discovery", "service_runtime_discovery", "go"},
 		{"service-log-collector", "service_log_streams", "go"},
@@ -61,12 +65,14 @@ func TestSchedulerStartupAndShadow(t *testing.T) {
 		})
 	}
 	// In a read-only shadow neither the embedded consumer nor the independent
-	// protection scheduler may touch their ledgers, even when both are configured.
+	// schedulers may touch their ledgers, even when configured.
 	t.Setenv("TASK_EXECUTOR", "go")
 	t.Setenv("WORKER_ENABLED", "false")
-	t.Setenv("GO_CONTROL_MODULES", "operation-schedules,service-protection-scheduler")
-	if _, err := db.ExecContext(ctx, "alter table service_protection_configs rename to offline_configs"); err != nil {
-		t.Fatal(err)
+	t.Setenv("GO_CONTROL_MODULES", "operation-schedules,service-protection-scheduler,address-sampling,inspection-history")
+	for _, table := range []string{"service_protection_configs", "address_probes", "configuration_baselines"} {
+		if _, err := db.ExecContext(ctx, "alter table "+table+" rename to offline_"+table); err != nil {
+			t.Fatal(err)
+		}
 	}
 	shadow, stop := context.WithCancel(ctx)
 	defer stop()

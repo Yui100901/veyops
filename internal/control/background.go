@@ -9,6 +9,13 @@ import (
 // worker. Empty queues are valid. This check does not claim a slot or send mail.
 func (a *API) CheckBackgroundModules(ctx context.Context, modules map[string]bool) error {
 	checks := []struct{ name, query string }{
+		{"address-sampling", `select p.next_at,g.next_prune_at,s.lease_until,h.checked_at,a.failures,e.revision,r.event_id
+			from address_probes p cross join address_probe_guard g cross join address_probe_slots s cross join address_probe_samples h
+			cross join address_probe_alert_state a cross join address_probe_alert_events e cross join address_probe_alert_receipts r where 1=0`},
+		{"inspection-history", `select b.next_at,b.current_version,b.interval_minutes,g.owner,g.expires_at,p.id,h.identity_key,i.report_json,r.sampled_at,f.matches
+			from configuration_baselines b cross join configuration_schedule_guard g cross join configuration_probe_guard p
+			cross join configuration_probe_hosts h cross join configuration_inspections i cross join configuration_host_readings r
+			cross join configuration_field_comparisons f where 1=0`},
 		{"monitor-snapshots", `select settings.retention_days,s.at,h.raw_json from monitor_settings settings cross join monitor_samples s join monitor_hosts h on h.server_id=s.server_id where 1=0`},
 		{"monitor-sampling", `select settings.retention_days,h.next_at,h.lease_until,s.raw_json from monitor_settings settings cross join monitor_hosts h join monitor_samples s on s.server_id=h.server_id where 1=0`},
 		{"runtime-discovery", `select d.revision,d.next_at,d.suppressed,s.archived_at,h.is_active from service_runtime_discovery d join services s on s.id=d.service_id join servers h on h.id=d.server_id where 1=0`},
