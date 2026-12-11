@@ -15,7 +15,8 @@ func (a *API) conversationRoutes(r chi.Router) {
 	a.route(r, "GET", "ai/proposals", 200, signed, (*request).listAgentProposals)
 	a.route(r, "GET", "ai/conversations/{id}/proposals", 200, signed, (*request).listAgentProposals)
 	a.route(r, "GET", "ai/conversations", 200, signed, (*request).listConversations)
-	a.route(r, "POST", "ai/conversations", 201, signed, (*request).createConversation)
+	a.route(r, "POST", "ai/conversations", 201, signed, (*request).saveConversation)
+	a.route(r, "PATCH", "ai/conversations/{id}", 200, signed, (*request).saveConversation)
 }
 
 type conversationScope struct {
@@ -31,14 +32,14 @@ func permitsID(scope []string, id string) bool {
 
 var conversationModes = []string{"READ_ONLY", "CONFIRM", "FULL_CONTROL"}
 
-func (q *request) conversations(id string) ([]object, error) {
+func (q *request) conversations(id, contextProject string) ([]object, error) {
 	sql := `select c.id,c.title,c.project_id as "projectId",c.created_at as "createdAt",c.updated_at as "updatedAt",
 		c.permission_mode as mode,c.resources_json,m.content_json,s.mode as system_mode,s.scope_json as system_scope,
 		p.mode as project_mode,p.scope_json as project_scope,u.role from ai_conversations c join users u on u.id=c.user_id
-		left join ai_permission_policies s on s.scope_key='system' left join ai_permission_policies p on p.project_id=c.project_id
+		left join ai_permission_policies s on s.scope_key='system' left join ai_permission_policies p on p.project_id=coalesce(c.project_id,nullif(?,''))
 		left join ai_messages m on m.id=(select m2.id from ai_messages m2 where m2.conversation_id=c.id and m2.role='PAGE_CONTEXT' order by m2.created_at,m2.id limit 1)
 		where c.user_id=? and u.status='ACTIVE'`
-	args := []any{q.user.ID}
+	args := []any{contextProject, q.user.ID}
 	if id != "" {
 		sql += " and c.id=?"
 		args = append(args, id)
@@ -92,9 +93,9 @@ func (q *request) conversations(id string) ([]object, error) {
 	return out, nil
 }
 
-func (q *request) listConversations() (any, error) { return q.conversations("") }
+func (q *request) listConversations() (any, error) { return q.conversations("", "") }
 
-func (q *request) createConversation() (any, error) {
+func (q *request) saveConversation() (any, error) {
 	b, err := q.body("title", "mode", "resources")
 	if err != nil {
 		return nil, err
@@ -102,7 +103,7 @@ func (q *request) createConversation() (any, error) {
 	title := "新会话"
 	if _, ok := b["title"]; ok {
 		title = strings.TrimSpace(field(b, "title"))
-		if !validText(title, 1, 100) {
+		if !validText(field(b, "title"), 1, 100) || title == "" {
 			return nil, reject(400, "会话标题无效")
 		}
 		title = redactModelText(title, "")
@@ -120,6 +121,27 @@ func (q *request) createConversation() (any, error) {
 	resources := []object{}
 	if err = q.graphLock(); err != nil {
 		return nil, err
+	}
+	var id, contextProject string
+	if q.Method == "PATCH" {
+		id, err = resourceParam(q, "id")
+		if err != nil {
+			return nil, err
+		}
+		rows, err := q.rows(`select c.project_id,(select content_json from ai_messages m where m.conversation_id=c.id and m.role='PAGE_CONTEXT' order by created_at,id limit 1) as page from ai_conversations c where c.id=? and c.user_id=?`, id, q.user.ID)
+		if err != nil {
+			return nil, err
+		}
+		if len(rows) == 0 {
+			return nil, reject(404, "对话不存在")
+		}
+		page, err := parseObject(rows[0]["page"])
+		if err != nil {
+			return nil, err
+		}
+		if contextProject, err = q.conversationPageAccess(page, field(rows[0], "project_id")); err != nil {
+			return nil, err
+		}
 	}
 	if raw, ok := b["resources"]; ok {
 		refs, ok := raw.([]any)
@@ -150,18 +172,38 @@ func (q *request) createConversation() (any, error) {
 			resources = append(resources, ref)
 		}
 	}
-	id := uuid.NewString()
 	at := now()
-	_, err = q.exec("insert into ai_conversations(id,user_id,title,permission_mode,resources_json,created_at,updated_at) values(?,?,?,?,?,?,?)", id, q.user.ID, title, mode, encode(resources), at, at)
+	if id != "" {
+		set := []string{"updated_at=?"}
+		args := []any{at}
+		if _, ok := b["title"]; ok {
+			set = append(set, "title=?")
+			args = append(args, title)
+		}
+		if _, ok := b["mode"]; ok {
+			set = append(set, "permission_mode=?")
+			args = append(args, mode)
+		}
+		if _, ok := b["resources"]; ok {
+			set = append(set, "resources_json=?")
+			args = append(args, encode(resources))
+		}
+		if _, err = q.exec("update ai_conversations set "+strings.Join(set, ",")+" where id=? and user_id=?", append(args, id, q.user.ID)...); err != nil {
+			return nil, err
+		}
+	} else {
+		id = uuid.NewString()
+		_, err = q.exec("insert into ai_conversations(id,user_id,title,permission_mode,resources_json,created_at,updated_at) values(?,?,?,?,?,?,?)", id, q.user.ID, title, mode, encode(resources), at, at)
+	}
 	if err != nil {
 		return nil, err
 	}
-	result, err := q.conversations(id)
+	result, err := q.conversations(id, contextProject)
 	if err != nil {
 		return nil, err
 	}
 	if len(result) != 1 {
-		return nil, errors.New("new conversation is unavailable")
+		return nil, errors.New("saved conversation is unavailable")
 	}
 	return result[0], nil
 }

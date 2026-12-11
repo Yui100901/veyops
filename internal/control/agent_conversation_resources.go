@@ -98,6 +98,10 @@ func (q *request) checkConversationResource(ref object) error {
 			return err
 		}
 	}
+	return q.conversationReadAccess(action, project, hosts, repos)
+}
+
+func (q *request) conversationReadAccess(action, project string, hosts, repos []string) error {
 	rows, err := q.rows("select scope_json from ai_permission_policies where scope_key='system' or project_id=?", project)
 	if err != nil {
 		return err
