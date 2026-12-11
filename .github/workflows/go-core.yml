@@ -99,6 +99,8 @@ jobs:
         run: VEYOPS_TEST_FLEET_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/docker-fleet-requests.test.js
       - name: Verify offline maintenance impact on both databases
         run: VEYOPS_TEST_MAINTENANCE_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/maintenance-windows.test.js
+      - name: Verify release exclusion and ownership using the Go lock plan
+        run: VEYOPS_RELEASE_GO_BINARY="$RUNNER_TEMP/veyops" node --test --test-name-pattern="the shell acquires both locks" apps/api/dist/tests/deployment-protection.test.js
       - name: Exercise editor saves, publications and target previews through Go on both databases
         run: |
           VEYOPS_TEST_GRAPH_GATEWAY="$RUNNER_TEMP/veyops" node --test --test-concurrency=1 apps/api/dist/tests/graph-execution-plan.test.js apps/api/dist/tests/target-batch-preview.test.js

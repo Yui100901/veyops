@@ -26,7 +26,7 @@ import {
   DeploymentsService,
   type DeploymentHealth,
 } from '../modules/deployments/deployments.service';
-import { deploymentLock } from '../modules/deployments/deployment-lock';
+import { deploymentLock, planDeploymentLock } from '../modules/deployments/deployment-lock';
 import { PipelineExecutor } from '../modules/pipelines/pipeline-executor.service';
 import { PipelineDefinitionDto } from '../modules/pipelines/pipeline.dto';
 import type { PipelineArtifact, PipelineSnapshot } from '../modules/pipelines/pipeline.types';
@@ -256,9 +256,10 @@ test('the shell acquires both locks atomically and rejects release by a differen
   try {
     await mkdir(privateNamespace, { mode: 0o700 });
     const definition = snapshot();
-    const first = deploymentLock(definition);
-    const second = deploymentLock(definition);
-    const otherScope = deploymentLock({ ...definition, serviceId: randomUUID() });
+    const first = await planDeploymentLock(definition);
+    const second = await planDeploymentLock(definition);
+    const otherScope = await planDeploymentLock({ ...definition, serviceId: randomUUID() });
+    assert.deepEqual(first.paths, deploymentLock(definition).paths);
     // Redirect lock writes to the fixture. Git Bash emulates Windows mode bits, so supply
     // Linux stat results while exercising the actual mkdir, ownership token, and rmdir logic.
     const shellPath = privateNamespace.replace(/\\/g, '/');

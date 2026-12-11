@@ -21,6 +21,7 @@ type Message<T> = Partial<Step> & {
 };
 type Operation =
   | 'file-version'
+  | 'lock-plan'
   | 'gate'
   | 'scope'
   | 'http-health'
