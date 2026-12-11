@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
+import { testGateway } from './helpers/graph-gateway';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -11,7 +12,7 @@ import request from 'supertest';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { withIsolatedPostgres, postgresTestUrl } from './helpers/isolated-postgres';
 import { DockerEngine } from '../infrastructure/docker/engine';
-async function verify(url?: string) {
+async function verify(t: TestContext, url?: string) {
   const dir = await mkdtemp(join(tmpdir(), 'vey-app-http-')),
     password = randomBytes(24).toString('hex');
   Object.assign(process.env, {
@@ -67,9 +68,15 @@ async function verify(url?: string) {
     .compile();
   const app = mod.createNestApplication<NestExpressApplication>({ logger: false });
   configureApp(app);
-  const http = request.agent(app.getHttpServer());
   try {
     await app.init();
+    const endpoint = await testGateway(
+      t,
+      app,
+      'application-packages',
+      process.env.VEYOPS_TEST_TRANSFER_GATEWAY,
+    );
+    const http = request.agent(endpoint);
     const db = app.get(DatabaseService).db,
       worker = app.get(TaskWorkerService);
     const root = await db
@@ -106,7 +113,7 @@ async function verify(url?: string) {
       .execute();
     const base = '/api/v1/app-transfers';
     await http.post('/api/v1/auth/login').send({ username: 'root', password }).expect(201);
-    const operator = request.agent(app.getHttpServer());
+    const operator = request.agent(endpoint);
     await db
       .insertInto('users')
       .values({
@@ -190,13 +197,13 @@ async function verify(url?: string) {
     assert.equal((await http.get(base + '/packages').expect(200)).body.data.length, 2);
   } finally {
     await app.close();
-    await rm(dir, { recursive: true, force: true });
+    t.after(() => rm(dir, { recursive: true, force: true }));
   }
 }
-test('SQLite API confirms a portable backup once and authorizes one-use encrypted export/import', () =>
-  verify());
+test('SQLite API confirms a portable backup once and authorizes one-use encrypted export/import', (t) =>
+  verify(t));
 test(
   'PostgreSQL API confirms a portable backup once and authorizes one-use encrypted export/import',
   { skip: !postgresTestUrl },
-  () => withIsolatedPostgres(postgresTestUrl!, verify),
+  (t) => withIsolatedPostgres(postgresTestUrl!, (url) => verify(t, url)),
 );
