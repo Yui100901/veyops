@@ -1272,11 +1272,9 @@ test('global chat hides and does not replay prior resource results after grants 
     };
     await f.ai.chat({ conversationId: session.id, message: '查询项目' }, f.actor);
     await f.ai.saveConversation(session.id, { resources: [] }, f.actor);
-    assert.ok(
-      (await f.ai.messages(session.id, f.actor)).some(
-        (m) => m.role === 'ASSISTANT' && m.content.includes(protectedName),
-      ),
-    );
+    const history = await f.ai.messages(session.id, f.actor);
+    assert.ok(history.some((m) => m.role === 'ASSISTANT' && m.content.includes(protectedName)));
+    assert.ok(history.some((m) => m.role === 'TOOL' && m.content.includes(protectedName)));
     await f.repository.addMessage(session.id, 'TOOL', {
       text: JSON.stringify({ kind: 'SOURCE_BRANCH', branch: 'secret-legacy-branch' }),
     });

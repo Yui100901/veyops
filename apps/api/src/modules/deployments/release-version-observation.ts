@@ -1,3 +1,4 @@
+import { releaseWorker } from '../pipelines/go-release-worker';
 import { DockerResources } from '../../infrastructure/docker/resources';
 import { engineRuntimeEvidence } from './engine-runtime-evidence';
 import { isUUID } from 'class-validator';
@@ -225,7 +226,7 @@ function compareRuntime(e: ImageEvidence, current: ComposeRuntime): ReleaseVersi
 }
 
 export async function observeReleaseVersion(
-  ssh: Pick<SshService, 'execute'> & Partial<Pick<SshService, 'withDocker'>>,
+  ssh: Pick<SshService, 'execute'> & Partial<Pick<SshService, 'withDocker' | 'withReleaseTarget'>>,
   target: SshTarget,
   input: ReleaseVersionInput,
   signal?: AbortSignal,
@@ -258,21 +259,33 @@ export async function observeReleaseVersion(
         return compareRuntime(e, runtime);
       });
     }
-    const command = fileCommand(e);
-    let bytes = 0;
-    const answer = await ssh.execute(target, command, {
-      timeout: 20,
-      signal,
-      captureStdout: true,
-      onData(chunk) {
-        bytes += Buffer.byteLength(chunk);
-        if (bytes > 128 * 1024) throw new Error('观测结果超出限制');
-      },
-    });
-    if (answer.signal || answer.exitCode !== 0)
-      return unknown('缺少可验证的归属标记、当前链接或版本目录');
-    const output = answer.stdout ?? '';
-    const actual = /^VEYOPS_VERSION_FILE=([a-f0-9-]{36})$/i.exec(output.trim())?.[1];
+    let actual: string | undefined;
+    if (process.env.VEYOPS_RELEASE_GO_BINARY) {
+      if (!ssh.withReleaseTarget) return unknown('缺少目标服务器连接');
+      actual = await ssh.withReleaseTarget(target, { timeout: 20, signal }, (access, deadline) =>
+        releaseWorker<string>(
+          'file-version',
+          { ...access, file: { root: e.root, owner: e.owner } },
+          deadline,
+        ),
+      );
+    } else {
+      const command = fileCommand(e);
+      let bytes = 0;
+      const answer = await ssh.execute(target, command, {
+        timeout: 20,
+        signal,
+        captureStdout: true,
+        onData(chunk) {
+          bytes += Buffer.byteLength(chunk);
+          if (bytes > 128 * 1024) throw new Error('观测结果超出限制');
+        },
+      });
+      if (answer.signal || answer.exitCode !== 0)
+        return unknown('缺少可验证的归属标记、当前链接或版本目录');
+      const output = answer.stdout ?? '';
+      actual = /^VEYOPS_VERSION_FILE=([a-f0-9-]{36})$/i.exec(output.trim())?.[1];
+    }
     if (!actual || !isUUID(actual)) return unknown('无法确认当前版本目录');
     const matched = actual === e.version;
     return {

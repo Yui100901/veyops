@@ -81,6 +81,13 @@ async function verifyTargetGit(binary, machine, keyFile) {
       '/fixture/git/' + name + '.git',
       'main',
     );
+    const file = { action: 'file', mode: 'COMMIT', selected: receipt.commitSha };
+    const config = execute(name, { ...file, file: 'settings/release.env' });
+    assert.equal(Buffer.from(config.content, 'base64').toString(), 'CHANNEL=' + name + '\n');
+    assert.equal(execute(name, { ...file, file: 'absent.env' }).content, undefined);
+    assert.equal(execute(name, { ...file, file: 'empty.env' }).content, '');
+    for (const path of ['alias/release.env', 'alias', '../settings/release.env', 'oversize.env'])
+      execute(name, { ...file, file: path }, false);
     const staging = dir + '/checkout-' + randomUUID();
     inside('mkdir', '-m', '700', staging);
     const checkout = execute(name, {

@@ -180,7 +180,7 @@ export class AiService {
       conversation.project_id ?? undefined,
       user,
     );
-    const messages = await this.repository.messages(id, user.id);
+    const messages = await this.repository.messages(id, user.id, 'user');
     const readable = readableHistory(
       messages,
       await this.policy.historyAccess(user),

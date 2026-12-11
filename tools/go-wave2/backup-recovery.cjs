@@ -6,7 +6,7 @@ const net = require('node:net');
 const { join } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 
-async function recoveredAccount(binary, env) {
+async function recoveredAccount(binary, env, project) {
   const listener = net.createServer().listen(0, '127.0.0.1');
   await once(listener, 'listening');
   const port = listener.address().port;
@@ -14,7 +14,7 @@ async function recoveredAccount(binary, env) {
   const child = spawn(binary, ['serve'], {
     env: {
       ...env,
-      GO_CONTROL_MODULES: 'auth',
+      GO_CONTROL_MODULES: 'auth,execution-graphs',
       GO_READ_ROUTES: '',
       TASK_EXECUTOR: 'ts',
       HOST: '127.0.0.1',
@@ -46,6 +46,7 @@ async function recoveredAccount(binary, env) {
     const session = login.headers.getSetCookie()[0].split(';')[0];
     const me = await fetch(api + '/me', { headers: { cookie: session } });
     assert.equal((await me.json()).data.username, 'root');
+    await require('./trigger-archive.cjs').checkTriggerArchive(api, session, project);
   } finally {
     child.kill();
     await exited;

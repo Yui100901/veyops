@@ -40,6 +40,9 @@ jobs:
         run: |
           npm ci
           npm run build
+      - name: Exercise model process cancellation and manual operation with AI disabled
+        run: |
+          node --test apps/api/dist/tests/agent-disabled.test.js apps/api/dist/tests/ai-pipeline-analyzer.test.js
       - name: Check generated SQL and HTTP contracts
         run: |
           curl -fsSL https://downloads.sqlc.dev/sqlc_1.30.0_linux_amd64.tar.gz -o "$RUNNER_TEMP/sqlc.tar.gz"
