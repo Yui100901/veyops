@@ -1,3 +1,6 @@
+import { activateGoRelease } from '../modules/pipelines/go-release-activation';
+import { releaseWorker } from '../modules/pipelines/go-release-worker';
+import { targetRuntimeEvidence } from '../modules/deployments/engine-runtime-evidence';
 import { SshService } from '../infrastructure/ssh/ssh.service';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -174,6 +177,7 @@ test(
       id: 'fixture',
       name: 'fixture',
       credentialId: 'fixture',
+      credentialNonce: 'fixture-revision',
       host: '127.0.0.1',
       username: process.env.USER!,
       port: Number(process.env.TEST_ENGINE_SSH_PORT),
@@ -234,7 +238,17 @@ test(
           await pinComposeImages(e, plan, { [ref]: builtId }),
         ] as const,
     );
-    const apply = (p: typeof plan) => applyCompose(p, pins, host, connect, () => {});
+    const binary = process.env.VEYOPS_RELEASE_GO_BINARY;
+    const apply = (p: typeof plan) =>
+      ssh && binary
+        ? ssh.withReleaseTarget(target, { timeout: 120, signal }, (access, deadline) =>
+            releaseWorker(
+              'compose',
+              { ...access, binding: { plan: p, pins, engineID: host } },
+              deadline,
+            ),
+          )
+        : applyCompose(p, pins, host, connect, () => {});
     const ids = () =>
       connect(async (e) =>
         Promise.all(
@@ -263,6 +277,44 @@ test(
     );
     await assert.rejects(apply(broken));
     assert.deepEqual(await ids(), original);
+    if (ssh && binary) {
+      const observed = await targetRuntimeEvidence(
+        ssh,
+        target,
+        20,
+        signal,
+        project,
+        false,
+        [builtId!],
+        host,
+      );
+      assert.ok(observed);
+      assert.deepEqual(observed.replicas.map((r) => r.service).sort(), ['db', 'web']);
+      assert.ok(observed.replicas.every((r) => r.imageId === builtId));
+      const dir = join(root, 'file-release'),
+        owner = [randomUUID(), randomUUID(), randomUUID()].join(':');
+      const v1 = randomUUID(),
+        v2 = randomUUID();
+      for (const v of [v1, v2]) await mkdir(join(dir, 'releases', v), { recursive: true });
+      await writeFile(join(dir, '.veyops-managed'), owner);
+      const activate = (version: string, previous: string | null) =>
+        activateGoRelease(binary, ssh, target, dir, owner, version, previous, signal);
+      const observedFile = () =>
+        ssh.withReleaseTarget(target, { timeout: 20, signal }, (access, deadline) =>
+          releaseWorker<string>(
+            'file-version',
+            { ...access, file: { root: dir, owner } },
+            deadline,
+          ),
+        );
+      await activate(v1, null);
+      await activate(v2, v1);
+      assert.equal(await observedFile(), v2);
+      await assert.rejects(activate(v1, v1));
+      assert.equal(await observedFile(), v2);
+      await activate(v1, v2);
+      assert.equal(await observedFile(), v1);
+    }
     await connect(async (e) => {
       for (const id of original)
         assert.equal((await new DockerResources(e).container(id)).State.Status, 'running');
