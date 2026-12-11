@@ -38,6 +38,10 @@ func TestSchedulerStartupAndShadow(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ module, table, executor string }{
+		{"address-sampling", "address_probes", "go"},
+		{"address-sampling", "address_probes", "ts"},
+		{"inspection-history", "configuration_baselines", "go"},
+		{"inspection-history", "configuration_baselines", "ts"},
 		{"monitor-sampling", "monitor_hosts", "go"},
 		{"runtime-discovery", "service_runtime_discovery", "go"},
 		{"service-log-collector", "service_log_streams", "go"},
@@ -64,7 +68,7 @@ func TestSchedulerStartupAndShadow(t *testing.T) {
 	// protection scheduler may touch their ledgers, even when both are configured.
 	t.Setenv("TASK_EXECUTOR", "go")
 	t.Setenv("WORKER_ENABLED", "false")
-	t.Setenv("GO_CONTROL_MODULES", "operation-schedules,service-protection-scheduler")
+	t.Setenv("GO_CONTROL_MODULES", "address-sampling,inspection-history,operation-schedules,service-protection-scheduler")
 	if _, err := db.ExecContext(ctx, "alter table service_protection_configs rename to offline_configs"); err != nil {
 		t.Fatal(err)
 	}

@@ -9,6 +9,8 @@ import (
 // worker. Empty queues are valid. This check does not claim a slot or send mail.
 func (a *API) CheckBackgroundModules(ctx context.Context, modules map[string]bool) error {
 	checks := []struct{ name, query string }{
+		{"address-sampling", `select b.revision,b.next_at,s.lease_until,g.next_prune_at,p.checked_at,a.notified_failure_at from address_probes b cross join address_probe_guard g cross join address_probe_slots s join address_probe_samples p on p.address_id=b.address_id join address_probe_alert_state a on a.address_id=b.address_id where 1=0`},
+		{"inspection-history", `select b.group_id,b.next_at,b.version,g.expires_at,i.report_json from configuration_baselines b cross join configuration_schedule_guard g join configuration_inspections i on i.group_id=b.group_id where 1=0`},
 		{"monitor-snapshots", `select settings.retention_days,s.at,h.raw_json from monitor_settings settings cross join monitor_samples s join monitor_hosts h on h.server_id=s.server_id where 1=0`},
 		{"monitor-sampling", `select settings.retention_days,h.next_at,h.lease_until,s.raw_json from monitor_settings settings cross join monitor_hosts h join monitor_samples s on s.server_id=h.server_id where 1=0`},
 		{"runtime-discovery", `select d.revision,d.next_at,d.suppressed,s.archived_at,h.is_active from service_runtime_discovery d join services s on s.id=d.service_id join servers h on h.id=d.server_id where 1=0`},

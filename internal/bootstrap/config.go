@@ -122,13 +122,16 @@ func Serve(ctx context.Context) error {
 		defer writer.Close()
 		api := control.New(writer, os.Getenv("COOKIE_SECURE") == "true")
 		protectionEnabled := modules["service-protection-scheduler"] && os.Getenv("WORKER_ENABLED") != "false"
-		if runWorker {
-			if e := api.CheckBackgroundModules(ctx, modules); e != nil {
-				return e
+		if os.Getenv("WORKER_ENABLED") != "false" {
+			active := modules
+			if !runWorker {
+				// These control schedulers also run alongside the TS task executor.
+				active = map[string]bool{}
+				for _, name := range []string{"address-sampling", "inspection-history", "service-protection-scheduler"} {
+					active[name] = modules[name]
+				}
 			}
-		} else if protectionEnabled {
-			// The protection scheduler can enqueue jobs for the TS executor too.
-			if e := api.CheckBackgroundModules(ctx, map[string]bool{"service-protection-scheduler": true}); e != nil {
+			if e := api.CheckBackgroundModules(ctx, active); e != nil {
 				return e
 			}
 		}
