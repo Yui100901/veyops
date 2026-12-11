@@ -1,3 +1,4 @@
+import { releaseWorker } from '../pipelines/go-release-worker';
 import {
   BadRequestException,
   ConflictException,
@@ -5917,43 +5918,88 @@ export class GraphRunnerService implements OnModuleInit {
       const node = this.flow(definition, run.flow_id).nodes.find(({ id }) => id === nodeId)!;
       const now = Date.now();
       const expiresAt = approvalDeadline(node, row.started_at);
-      if (now >= expiresAt) {
-        await this.expireApproval(tx, row, expiresAt, now);
-        return true;
-      }
       const waiting: GraphGateDecision = JSON.parse(row.output_json ?? '{}');
-      if (
-        waiting.scopeHash !== expectedScopeHash ||
-        (waiting.scope &&
-          graphGateHash(runId, nodeId, run.configuration_hash, waiting.scope) !== expectedScopeHash)
-      )
-        throw new ConflictException('审批范围已变化，请刷新并核对当前范围');
-      if (node.type === 'SOURCE_REVIEW' && waiting.scope?.kind !== 'SOURCE_REVIEW')
-        throw new ConflictException('源码审核缺少有效的固定来源');
-      const approved = decision === 'APPROVE';
-      await this.terminalNode(
-        tx,
-        row,
-        approved ? 'SUCCESS' : 'FAILED',
-        approved
-          ? node.type === 'SOURCE_REVIEW'
-            ? '管理员已审核通过。'
-            : '管理员已批准。'
-          : '管理员已拒绝。',
-        {
-          ...waiting,
-          decision,
+      if (process.env.VEYOPS_RELEASE_GO_BINARY) {
+        const actor = await tx
+          .selectFrom('users')
+          .select('id')
+          .where('id', '=', userId)
+          .where('role', '=', 'ADMIN')
+          .where('status', '=', 'ACTIVE')
+          .where('must_change_password', '=', 0)
+          .executeTakeFirst();
+        if (!actor) throw new ConflictException('管理员审批权限已失效');
+        const native = await releaseWorker<{
+          expired?: boolean;
+          status: 'SUCCESS' | 'FAILED';
+          summary: string;
+          output: Record<string, unknown>;
+        }>('gate', {
+          runId,
+          nodeId,
+          configurationHash: run.configuration_hash,
+          nodeType: node.type,
           actorId: userId,
-          decidedAt: now,
+          decision,
+          expected: expectedScopeHash,
+          waiting,
+          now,
           expiresAt,
-          ...(approved &&
-            node.type === 'SOURCE_REVIEW' && {
-              review: { runId, nodeId, actorId: userId, hash: waiting.scopeHash },
-            }),
-        },
-        row.started_at,
-        now,
-      );
+        }).catch((err: Error) => {
+          throw new ConflictException(err.message);
+        });
+        if (native.expired) {
+          await this.expireApproval(tx, row, expiresAt, now);
+          return true;
+        }
+        await this.terminalNode(
+          tx,
+          row,
+          native.status,
+          native.summary,
+          native.output,
+          row.started_at,
+          now,
+        );
+      } else {
+        if (now >= expiresAt) {
+          await this.expireApproval(tx, row, expiresAt, now);
+          return true;
+        }
+        if (
+          waiting.scopeHash !== expectedScopeHash ||
+          (waiting.scope &&
+            graphGateHash(runId, nodeId, run.configuration_hash, waiting.scope) !==
+              expectedScopeHash)
+        )
+          throw new ConflictException('审批范围已变化，请刷新并核对当前范围');
+        if (node.type === 'SOURCE_REVIEW' && waiting.scope?.kind !== 'SOURCE_REVIEW')
+          throw new ConflictException('源码审核缺少有效的固定来源');
+        const approved = decision === 'APPROVE';
+        await this.terminalNode(
+          tx,
+          row,
+          approved ? 'SUCCESS' : 'FAILED',
+          approved
+            ? node.type === 'SOURCE_REVIEW'
+              ? '管理员已审核通过。'
+              : '管理员已批准。'
+            : '管理员已拒绝。',
+          {
+            ...waiting,
+            decision,
+            actorId: userId,
+            decidedAt: now,
+            expiresAt,
+            ...(approved &&
+              node.type === 'SOURCE_REVIEW' && {
+                review: { runId, nodeId, actorId: userId, hash: waiting.scopeHash },
+              }),
+          },
+          row.started_at,
+          now,
+        );
+      }
       await this.audit.record(
         userId,
         node.type === 'SOURCE_REVIEW'
