@@ -333,10 +333,6 @@ async function run(driver, url) {
     );
     assert.match(targetLog.content, /中文/);
     assert.equal((await request(path + '/logs', undefined, { cookie: '' })).status, 401);
-    if (process.env.PLAYWRIGHT_MODULE) {
-      const { browserLog } = require('./browser-log.cjs');
-      await browserLog(gateway.origin, cookie, path, pos, messages[0].content);
-    }
     const selected = { sourceTaskId: submitted.id, serverIds: ids.slice(1) };
     const retryPreview = await json('/commands/preview', selected);
     const retry = await json('/commands/execute', {
@@ -364,6 +360,19 @@ async function run(driver, url) {
       .select('log_file_key')
       .where('id', '=', submitted.id)
       .executeTakeFirstOrThrow();
+    let logSize = logs.nextOffset;
+    if (process.env.PLAYWRIGHT_MODULE) {
+      const { browserLog } = require('./browser-log.cjs');
+      // Put the real redacted SSH output across the Go reader's 256 KiB UTF-8 boundary.
+      const boundary = (256 << 10) - 1;
+      const size = boundary - logSize;
+      const line = '.'.repeat(127) + '\n';
+      const padding = line.repeat(Math.ceil(size / line.length)).slice(0, size);
+      const tail = logs.content.slice(logs.content.indexOf('中文 [REDACTED]'));
+      await appendFile(join(data, storedKey), padding + tail);
+      await browserLog(gateway.origin, cookie, path, logs.content + padding, tail);
+      logSize = boundary + Buffer.byteLength(tail);
+    }
     const filler = Buffer.alloc(12 << 20, 65);
     await appendFile(join(data, storedKey), Buffer.concat([filler, Buffer.from('中文尾部')]));
     slowStream = http.get(gateway.origin + '/api/v1' + path + '/logs/stream', {
@@ -373,7 +382,7 @@ async function run(driver, url) {
     assert.equal(paused.statusCode, 200);
     paused.pause();
     const resumedLog = await request(path + '/logs/stream', undefined, {
-      'Last-Event-ID': String(logs.nextOffset + filler.length),
+      'Last-Event-ID': String(logSize + filler.length),
     });
     const resumedText = await resumedLog.text();
     assert.match(resumedText, /中文尾部/);
