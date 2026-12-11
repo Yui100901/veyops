@@ -156,6 +156,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	call("GET", "auth/me", nil, 401)
 	cookie = login("read-only", pw+"2")
 	readerCookie := cookie
+	call("POST", "tasks/"+uuid.NewString()+"/cancel", nil, 403)
 	call("POST", "monitoring/servers/"+uuid.NewString()+"/refresh", nil, 403)
 	missingIDs := []string{uuid.NewString(), uuid.NewString()}
 	call("POST", "images/diagnostics", object{"serverIds": []string{missingIDs[0], missingIDs[0]}}, 400)
@@ -199,6 +200,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	}
 	testAppPackageExports(t, qq, uid, call, data)
 	testFirstGraphRelease(t, qq, uid, call, data)
+	testTaskCancel(t, qq, uid, call, data)
 	testRunArchive(t, qq, uid, call, data)
 	testCleanupJob(t, qq, project, uid, call, data)
 	testProjectReads(t, qq, uid, call, data)
