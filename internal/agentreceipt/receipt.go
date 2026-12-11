@@ -16,11 +16,14 @@ import (
 
 type Call struct {
 	Op, Actor, Role, Conversation, Run, CallID, Tool, Digest, Access, Mode, Resources, Token, Text string
+	PolicyOrder                                                                                    []string
 }
 type result struct {
-	State    string `json:"state"`
-	Text     string `json:"text,omitempty"`
-	Proposal string `json:"proposal,omitempty"`
+	State     string `json:"state"`
+	Token     string `json:"token,omitempty"`
+	ExpiresAt int64  `json:"expiresAt,omitempty"`
+	Text      string `json:"text,omitempty"`
+	Proposal  string `json:"proposal,omitempty"`
 }
 type record struct {
 	Run, CallID, Tool, Digest, Access, Holder, State string
@@ -39,32 +42,54 @@ func identifiers(p Call) (string, string) {
 }
 
 func Apply(ctx context.Context, db *store.Store, p Call) (result, error) {
-	if p.Op != "claim" && p.Op != "finish" || p.Tool == "" || len(p.Tool) > 256 || p.CallID == "" || len(p.CallID) > 512 || len(p.Text) > 250000 || p.Access == "" || uuid.Validate(p.Token) != nil {
-		return result{}, errors.New("invalid tool receipt")
-	}
-	if sum, e := hex.DecodeString(p.Digest); e != nil || len(sum) != sha256.Size {
-		return result{}, errors.New("invalid request digest")
+	modelGrant := p.Op == "model-grant"
+	if !modelGrant {
+		if p.Op != "claim" && p.Op != "finish" || p.Tool == "" || len(p.Tool) > 256 || p.CallID == "" || len(p.CallID) > 512 || len(p.Text) > 250000 || p.Access == "" || uuid.Validate(p.Token) != nil {
+			return result{}, errors.New("invalid tool receipt")
+		}
+		if sum, e := hex.DecodeString(p.Digest); e != nil || len(sum) != sha256.Size {
+			return result{}, errors.New("invalid request digest")
+		}
 	}
 	tx, e := db.BeginTx(ctx, nil)
 	if e != nil {
 		return result{}, e
 	}
 	defer tx.Rollback()
+	// Take the same lock as Go and Nest policy updates before locking a conversation.
+	if _, e = tx.ExecContext(ctx, "insert into system_settings(key,value_json,updated_at) values($1,'{}',$2) on conflict(key) do update set updated_at=excluded.updated_at", "projects:dependency-graph-lock", time.Now().UnixMilli()); e != nil {
+		return result{}, e
+	}
 	var mode, resources string
+	var project sql.NullString
+	var activeTurn bool
 	// Serialize duplicate deliveries and session edits. Verify the persisted USER turn,
 	// current owner and current account before reading a cached result.
 	e = tx.QueryRowContext(ctx, `update ai_conversations set updated_at=updated_at where id=$1 and user_id=$2
  and exists(select 1 from users where id=$2 and role=$3 and status='ACTIVE' and must_change_password=0)
  and exists(select 1 from ai_messages where conversation_id=$1 and id=$4 and role='USER')
- returning permission_mode,resources_json`, p.Conversation, p.Actor, p.Role, p.Run).Scan(&mode, &resources)
+ returning permission_mode,resources_json,project_id,
+ exists(select 1 from ai_messages where conversation_id=$1 and id=$4 and role='USER' and tool_call_json is null)`, p.Conversation, p.Actor, p.Role, p.Run).Scan(&mode, &resources, &project, &activeTurn)
 	if errors.Is(e, sql.ErrNoRows) {
 		return result{State: "denied"}, nil
 	}
 	if e != nil {
 		return result{}, e
 	}
-	if mode != p.Mode || resources != p.Resources {
+	if mode != p.Mode || resources != p.Resources || modelGrant && !activeTurn {
 		return result{State: "denied"}, nil
+	}
+	allowed, e := currentGrants(ctx, tx, p, project.String)
+	if e != nil {
+		return result{}, e
+	}
+	if !allowed {
+		return result{State: "denied"}, nil
+	}
+	if modelGrant {
+		// The API keeps this grant on one child pipe and consumes it before opening HTTP.
+		// A grant cannot confirm a proposal, enqueue a task or authorize another turn.
+		return result{State: "authorized", Token: uuid.NewString(), ExpiresAt: time.Now().Add(15 * time.Second).UnixMilli()}, tx.Commit()
 	}
 	sum := sha256.Sum256([]byte(resources))
 	resourcesHash := hex.EncodeToString(sum[:])
@@ -76,6 +101,9 @@ func Apply(ctx context.Context, db *store.Store, p Call) (result, error) {
 	now := time.Now().UnixMilli()
 	var meta record
 	if errors.Is(e, sql.ErrNoRows) {
+		if !activeTurn {
+			return result{State: "denied"}, nil
+		}
 		if p.Op != "claim" {
 			return result{State: "conflict"}, nil
 		}

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { toolDigest, toolReceipt, type ToolInvocation } from './ai-tool-receipt';
+import { modelGrant, toolDigest, toolReceipt, type ToolInvocation } from './ai-tool-receipt';
 import {
   BadRequestException,
   ConflictException,
@@ -416,10 +416,22 @@ export class AiService {
             : !['draft_pipeline', 'draft_operation_plan'].includes(name)),
       );
       const offeredTools = commandScope ? [...definitions, commandReplyTool] : definitions;
+      const scope = {
+        actor: user.id,
+        role: user.role,
+        conversation: conversation.id,
+        run: runId,
+        access: accessKey,
+        mode: conversation.permission_mode,
+        resources: conversation.resources_json,
+        policyOrder: access.policyOrder,
+      };
+      const agentBinary = process.env.VEYOPS_AGENT_GO_BINARY;
       for (let round = 0; round < 6; round++) {
         await assertTurnAccess();
         const response = await this.wire.complete(connection, messages, offeredTools, {
           requireTool: commandScope,
+          authorize: agentBinary ? () => modelGrant(agentBinary, scope) : undefined,
         });
         // Once a model reply could lead to dispatch, only read back the receipts on reconnect.
         canRetry = false;
@@ -565,16 +577,10 @@ export class AiService {
                 recorded = true;
                 await assertTurnAccess();
                 const invocation: ToolInvocation = {
-                  actor: user.id,
-                  role: user.role,
-                  conversation: conversation.id,
-                  run: runId,
+                  ...scope,
                   callID: call.id,
                   tool: call.function.name,
                   digest: toolDigest(call.function.name, args),
-                  access: accessKey,
-                  mode: conversation.permission_mode,
-                  resources: conversation.resources_json,
                   token: randomUUID(),
                 };
                 const claim = await toolReceipt('claim', invocation);

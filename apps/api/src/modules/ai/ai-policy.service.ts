@@ -83,7 +83,10 @@ export class AiPolicyService {
   async historyAccessKey(user: CurrentUser, db?: Kysely<Database>) {
     return (await this.historyAccess(user, db)).key;
   }
-  async historyAccess(user: CurrentUser, db?: Kysely<Database>): Promise<AiHistoryAccess> {
+  async historyAccess(
+    user: CurrentUser,
+    db?: Kysely<Database>,
+  ): Promise<AiHistoryAccess & { policyOrder: string[] }> {
     const [rows] = await Promise.all([
       this.repository.policies(db),
       this.repository.assertCurrentActor(user, db),
@@ -97,6 +100,7 @@ export class AiPolicyService {
       .digest('hex');
     return {
       key,
+      policyOrder: policies.map(([scope]) => scope),
       role: user.role,
       policies: rows.map(this.policyFromRow),
     };

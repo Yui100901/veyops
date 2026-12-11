@@ -105,9 +105,28 @@ VIEWER 可以查询授权元数据与状态。读取仓库内容、审批和执�
 
 ## 本机模型进程
 
-聊天、仓库分析、流水线诊断与 Provider 连接测试通过同一个模型适配器调用 `apps/agent`。每次调用启动一个 TypeScript 编译出的 Node 子进程，模型请求结束、超时、被取消或父进程退出时释放。API 通过父子进程私有 IPC v1 传入本次提示词、可见工具 schema、已校验的模型地址和该 Provider 的密钥。子进程返回文本或工具调用建议。工具调度、权限复核、提案和数据库访问继续由平台负责。
+聊天、仓库分析、诊断和 Provider 连接测试共用模型适配器。API 为一次调用启动一个 `apps/agent` 子进程。配置 `VEYOPS_AGENT_GO_BINARY` 时，每轮聊天中的每次模型调用均向 Go 申请一次性标识。Go 在事务中核对操作者、对话、资源选择、仍在执行的用户消息和当前策略。该标识仅在当前子进程的私有 IPC 上生效，须在 15 秒内发起一次上游请求。连接测试等无聊天轮次的入口使用 API 创建的本地标识。Agent 根据工具选项生成模型请求参数。API 将这些参数与本次选定的模型、提示词和可见工具一起发送到已校验的 Provider，独立设置字节上限和截止时间。只有 API 持有长期密钥并添加认证头。上游回显在进入子进程前经过检查，工具参数带有 Provider 密钥时整次调用失败。取消、子进程失联或超时会中止上游请求并释放子进程。
 
-在 API 环境设置 `VEYOPS_AI_AGENT_ENABLED=false` 并重启可停用模型进程。人工命令和监控仍由各自入口提供。构建 API 时会一并编译模型进程，部署时保持 `apps/api/dist` 与 `apps/agent/dist` 的相对位置。两端使用同一提交的 IPC v1；取消会终止对应调用的子进程。
+在 API 环境设置 `VEYOPS_AI_AGENT_ENABLED=false` 并重启可停用模型进程。构建 API 时会一并编译 Agent，部署时保持 `apps/api/dist` 与 `apps/agent/dist` 的相对位置。
+
+| API 与 Agent 组合 | 模型调用行为 |
+| --- | --- |
+| 同版 IPC v2 | 一次调用对应一次 Provider 请求。调用标识、消息方向和阶段均需匹配。 |
+| IPC v2 API 搭配 v1 Agent | 拒绝模型调用。部署时一起替换或回退两份构建产物。 |
+| 停用 Agent | 模型入口返回不可用，项目、监控和人工命令使用原有入口。 |
+
+### AI 数据写入归属
+
+| 表 | 写入入口与范围 |
+| --- | --- |
+| `ai_permission_policies` | 启用 `GO_CONTROL_MODULES=agent-policies` 时由 Go 策略路由写入，否则由 API 策略仓库写入。两条路径使用同一策略锁。 |
+| `ai_policy_rules` | 目前没有运行时写入入口。生效的条件规则保存在 `ai_permission_policies.scope_json`。 |
+| `ai_conversations`、`ai_messages` | API 管理会话、用户消息、助手回复和轮次状态。启用 `VEYOPS_AGENT_GO_BINARY` 时，Go 写工具回执行并更新会话时间。 |
+| `ai_action_proposals` | API 创建提案并处理确认。启用 Go 决策程序时，拒绝与该操作发现的过期状态由 Go 写入。 |
+| `ai_failure_settings`、`ai_failure_incidents` | API 的失败处理服务管理设置、事件登记与处理状态。 |
+| `ai_providers` | 初始化时可由 Go 引导入口登记首个 Provider，后续配置由 API 的 Provider 服务管理。密钥材料归凭据服务管理。 |
+
+Go 在登记、完成和重读工具回执时，在策略锁内核对当前操作者、所属对话、用户轮次、资源选择和整套实时策略。授权变化后，旧请求无法领取新工具调用、提交结果或读取缓存。对写工具还核对会话、系统与所属项目的只读设置，以及动作的允许和拒绝清单。具体提案的审批和资源版本由执行入口复核。
 
 ### 刷新后找回对话
 
