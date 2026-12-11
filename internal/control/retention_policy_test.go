@@ -19,6 +19,7 @@ func testRetentionPolicy(t *testing.T, q *request, project string, call func(str
 	}
 	exec("insert into services(id,project_id,name,slug,created_at,updated_at) values(?,?,'retention','retention',0,0)", service, project)
 	exec("insert into environments(id,project_id,name,slug,created_at,updated_at) values(?,?,'retention','retention',0,0)", env, project)
+	t.Run("artifact archive download", func(t *testing.T) { testArtifactDownload(t, q, project, service, call) })
 	check := func(query string, builds int, inherited bool) {
 		t.Helper()
 		p := data(call("GET", path+query, nil, 200))
