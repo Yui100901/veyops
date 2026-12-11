@@ -109,6 +109,9 @@ export class NotificationsService implements OnApplicationBootstrap {
         'e.level',
         'e.summary_json',
         'mail.status as mailStatus',
+        'mail.attempts as mailAttempts',
+        'mail.error as mailReason',
+        'mail.available_at as mailAvailableAt',
       ]);
     if (filters.projectId) query = query.where('e.project_id', '=', filters.projectId);
     if (filters.level) query = query.where('e.level', '=', filters.level);
@@ -119,8 +122,11 @@ export class NotificationsService implements OnApplicationBootstrap {
       .orderBy('n.id', 'desc')
       .limit(200)
       .execute();
-    const taskItems = rows.map(({ summary_json, ...row }) => ({
+    const taskItems = rows.map(({ summary_json, mailAttempts, mailReason, mailAvailableAt, ...row }) => ({
       ...row,
+      ...(row.mailStatus && {
+        mailAttempts, mailReason, mailNextAt: row.mailStatus === 'PENDING' ? mailAvailableAt : null,
+      }),
       summary: JSON.parse(summary_json) as NotificationSummary,
     }));
     const [monitorItems, addressItems, capacityItems, operations] = await Promise.all([
