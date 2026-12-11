@@ -177,6 +177,7 @@ func (q *request) serviceLogSources() (any, error) {
 }
 func (a *API) logViews(r chi.Router) {
 	for _, path := range []string{"projects/{project}/services/{service}/logs", "service-monitors/{service}/logs"} {
+		a.direct(r, "POST", path+"/refresh", 201, operator, (*request).refreshServiceLogs)
 		a.route(r, "GET", path+"/sources", 200, signed, (*request).serviceLogSources)
 		a.route(r, "GET", path+"/entries", 200, signed, func(q *request) (any, error) { return q.logWindow(false) })
 		r.Get(prefix+path+"/stream", a.serviceLogStream)

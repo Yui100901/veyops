@@ -79,6 +79,10 @@ func checkObservations(t *testing.T, q *request, host, project, service string, 
 	before := metrics()
 	put("update service_log_sources set lease_until=?,succeeded_at=? where id=?", at+60000, at-1000, source)
 	sourcePath := "projects/" + project + "/services/" + service + "/logs/sources"
+	refresh := "projects/" + project + "/services/" + service + "/logs/refresh"
+	call("POST", refresh, object{"sourceIds": []string{source, source}}, 400)
+	call("POST", refresh, object{"sourceIds": []string{source, uuid.NewString()}}, 400)
+	call("POST", "projects/"+uuid.NewString()+"/services/"+service+"/logs/refresh", nil, 404)
 	projectSources := data(call("GET", sourcePath, nil, 200))
 	monitorSources := data(call("GET", "service-monitors/"+service+"/logs/sources", nil, 200))
 	if encode(projectSources) != encode(monitorSources) || projectSources["maxEntriesPerSource"] != float64(5000) {
