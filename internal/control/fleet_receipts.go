@@ -23,6 +23,30 @@ func fleetItemStatus(status, task string) string {
 	return status
 }
 
+func (q *request) listFleetBatches() (any, error) {
+	return q.rows("select id,kind,created_at,attempt from docker_fleet_batches order by created_at desc,id desc limit 60")
+}
+
+func (q *request) downloadFleetItem() (any, error) {
+	id, err := resourceParam(q, "id")
+	if err != nil {
+		return nil, err
+	}
+	var task, key, owner string
+	err = q.row(`select t.id,coalesce(t.log_file_key,''),t.created_by from docker_fleet_items i
+		join tasks t on t.id=i.task_id where i.id=? and i.item_kind='set' and i.status='DONE' and t.status='SUCCESS'`, id).Scan(&task, &key, &owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, reject(404, "该条目没有可下载的镜像归档")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if q.user.Role != "ADMIN" && q.user.ID != owner {
+		return nil, reject(403, "只能下载自己任务的镜像归档")
+	}
+	return openImageExport(task, key, "images-"+id+".tar.gz")
+}
+
 func (q *request) fleetDetail() (any, error) {
 	id, err := resourceParam(q, "id")
 	if err != nil {

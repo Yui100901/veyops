@@ -40,17 +40,21 @@ func (q *request) imageExportDownload() (any, error) {
 	if q.user.Role != "ADMIN" && q.user.ID != owner {
 		return nil, reject(403, "只能下载自己任务的镜像归档")
 	}
-	f, err := imagearchive.OpenDownload(taskLogDir(), id, key)
+	return openImageExport(id, key, image.archiveName())
+}
+
+func openImageExport(task, key, name string) (artifactDownload, error) {
+	f, err := imagearchive.OpenDownload(taskLogDir(), task, key)
 	if errors.Is(err, tasklog.ErrExportDirectory) || errors.Is(err, os.ErrInvalid) {
-		return nil, reject(409, "镜像导出目录或文件无效")
+		return artifactDownload{}, reject(409, "镜像导出目录或文件无效")
 	}
 	if err != nil {
-		return nil, reject(404, "镜像导出文件不存在")
+		return artifactDownload{}, reject(404, "镜像导出文件不存在")
 	}
 	info, err := f.Stat()
 	if err != nil {
 		f.Close()
-		return nil, err
+		return artifactDownload{}, err
 	}
-	return artifactDownload{file: f, name: image.archiveName(), contentType: "application/gzip", size: info.Size()}, nil
+	return artifactDownload{file: f, name: name, contentType: "application/gzip", size: info.Size()}, nil
 }
