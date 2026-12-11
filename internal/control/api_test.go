@@ -170,6 +170,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	if _, e := qq.exec("insert into projects(id,name,slug,created_by,created_at,updated_at) values(?,'test','test',?,0,0)", project, uid); e != nil {
 		t.Fatal(e)
 	}
+	testProjectReads(t, qq, uid, call, data)
 	testRegistryRoutes(t, qq, r, adminCookie, call, data)
 	testInitialProvider(t, a, other, qq)
 	testProviderRoutes(t, call, data)
