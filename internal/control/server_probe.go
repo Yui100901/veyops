@@ -35,6 +35,10 @@ type serverSample struct {
 	err     error
 }
 
+func (b usageBinding) sshAddress() string {
+	return net.JoinHostPort(field(b.row, "host"), strconv.FormatInt(b.row["port"].(int64), 10))
+}
+
 func probeBoundServer(ctx context.Context, b usageBinding, v *secrets.Vault) serverSample {
 	r := b.row
 	failure := func(err error) serverSample { return serverSample{err: err} }
@@ -47,7 +51,7 @@ func probeBoundServer(ctx context.Context, b usageBinding, v *secrets.Vault) ser
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	endpoint := transport.Endpoint{Address: net.JoinHostPort(field(r, "host"), strconv.FormatInt(r["port"].(int64), 10)), User: field(r, "username"), Fingerprint: field(r, "host_key_fingerprint")}
+	endpoint := transport.Endpoint{Address: b.sshAddress(), User: field(r, "username"), Fingerprint: field(r, "host_key_fingerprint")}
 	client, _, err := transport.Dial(ctx, endpoint, values)
 	if err != nil {
 		return failure(err)
@@ -143,8 +147,13 @@ func (a *API) serverTest(q *request) (any, error) {
 	id := chi.URLParam(q.Request, "id")
 	ctx, cancel := context.WithTimeout(q.Context(), 20*time.Second)
 	defer cancel()
-	release, err := a.Connections.Acquire(ctx, id, false)
-	if err != nil {
+	server, e := q.server(id)
+	if e != nil {
+		return nil, e
+	}
+	addr := net.JoinHostPort(field(server, "host"), strconv.FormatInt(server["port"].(int64), 10))
+	release, e := a.Connections.Acquire(ctx, addr, false)
+	if e != nil {
 		return nil, reject(503, "连接检查繁忙")
 	}
 	defer release()
@@ -154,14 +163,13 @@ func (a *API) serverTest(q *request) (any, error) {
 	case <-ctx.Done():
 		return nil, reject(503, "连接检查繁忙")
 	}
-	server, e := q.server(id)
-	if e != nil {
-		return nil, e
-	}
 	cid := field(server, "credentialId")
 	before, e := q.checkBinding(cid, "server", id)
 	if e != nil {
 		return nil, e
+	}
+	if before.sshAddress() != addr {
+		return nil, reject(409, "服务器配置已变化，请重新检测")
 	}
 	sample := probeBoundServer(ctx, before, a.Vault)
 	saved, e := q.write(operator, false, func(q *request) (any, error) {

@@ -8,12 +8,13 @@ import type { TargetPreview, TargetSelection } from './BatchTargets';
 import { resolveSelectedServerIds } from './CompactTargetPicker';
 import { SavedTargetChanges, SavedTargetPicker } from './SavedTargetPicker';
 import { useExecutionDefaults } from '../projects/settings/useExecutionDefaults';
+import { graphKey } from '../execution-graph/execution-graph-definition';
 import './terminal-commands.css';
 
 const shellTimeout = 3600;
 
 type Target = Pick<Server, 'id' | 'name' | 'host'>;
-type Prompt = { input: string; masked: boolean };
+type Prompt = { input: string; masked: boolean; requestId: string };
 type Session = { taskId: string; targets: Target[] };
 type InitialInput = Prompt & { taskId: string; serverIds: string[] };
 
@@ -31,14 +32,21 @@ function TerminalInput({
   const [input, setInput] = useState('');
   const [masked, setMasked] = useState(false);
   const [busy, setBusy] = useState(false);
+  const requestId = useRef('');
+
+  function edit(value: string) {
+    requestId.current = '';
+    setInput(value);
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (disabled || busy || !input.trim()) return;
     setBusy(true);
     try {
-      if (await onRun({ input, masked })) {
-        setInput('');
+      requestId.current ||= graphKey('input');
+      if (await onRun({ input, masked, requestId: requestId.current })) {
+        edit('');
         setMasked(false);
       }
     } finally {
@@ -57,7 +65,7 @@ function TerminalInput({
           aria-label={label}
           placeholder="输入命令，回车发送，Shift+Enter 换行"
           value={input}
-          onChange={(event) => setInput(event.target.value)}
+          onChange={(event) => edit(event.target.value)}
           onKeyDown={(event) => {
             if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
             event.preventDefault();
@@ -76,7 +84,7 @@ function TerminalInput({
           aria-label={label}
           placeholder={masked ? '输入隐藏内容，回车发送' : '输入命令，回车执行'}
           value={input}
-          onChange={(event) => setInput(event.target.value)}
+          onChange={(event) => edit(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault();
           }}
@@ -255,6 +263,7 @@ export function TerminalCommands({ user }: { user: User }) {
     initialSending.current = true;
     void post<{ targetIds: string[] }>(`/commands/${initial.taskId}/input`, {
       input: initial.input,
+      requestId: graphKey('input'),
       targetIds: runnable.map(({ id }) => id),
     })
       .then(({ targetIds }) => {
@@ -296,6 +305,7 @@ export function TerminalCommands({ user }: { user: User }) {
           `/commands/${session.taskId}/input`,
           {
             input: prompt.input,
+            requestId: prompt.requestId,
             targetIds: destination.map(({ id }) => id),
           },
         );

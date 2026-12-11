@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -11,11 +13,17 @@ import (
 	"github.com/google/uuid"
 )
 
+var inputKey = regexp.MustCompile(`^[A-Za-z0-9_-]{8,96}$`)
+
 func (a *API) commandInput(r chi.Router) {
 	a.route(r, "POST", "commands/{taskId}/input", 201, operator, func(q *request) (any, error) {
-		body, e := q.body("input", "targetIds")
+		body, e := q.body("input", "targetIds", "requestId")
 		if e != nil {
 			return nil, e
+		}
+		key := field(body, "requestId")
+		if !inputKey.MatchString(key) {
+			return nil, reject(400, "无效的交互输入请求编号")
 		}
 		line, ok := body["input"].(string)
 		if !ok || utf8.RuneCountInString(line) > 4096 {
@@ -70,6 +78,24 @@ func (a *API) commandInput(r chi.Router) {
 		if kind != "COMMAND" || !p.Interactive {
 			return nil, reject(400, "该任务不接收交互输入")
 		}
+		slices.Sort(requested)
+		// The audit receipt survives dequeue and contains only target identifiers.
+		receiptID := selectionHash([]string{"command.input", id, q.user.ID, key})
+		var stored string
+		e = q.row("select details_json from audit_logs where id=?", receiptID).Scan(&stored)
+		if e == nil {
+			var receipt struct{ Requested, TargetIDs []string }
+			if e := json.Unmarshal([]byte(stored), &receipt); e != nil {
+				return nil, e
+			}
+			if !slices.Equal(requested, receipt.Requested) {
+				return nil, reject(409, "交互输入请求编号已用于其他目标")
+			}
+			return object{"targetIds": receipt.TargetIDs}, nil
+		}
+		if !errors.Is(e, sql.ErrNoRows) {
+			return nil, e
+		}
 		if status != "RUNNING" {
 			return nil, reject(409, "交互任务尚未启动或已结束")
 		}
@@ -110,6 +136,8 @@ func (a *API) commandInput(r chi.Router) {
 				return nil, e
 			}
 		}
-		return object{"targetIds": ids}, nil
+		details := encode(object{"requested": requested, "targetIds": ids})
+		_, e = q.exec("insert into audit_logs(id,actor_type,user_id,action,resource_type,resource_id,details_json,created_at) values(?,'USER',?,'command.input','task',?,?,?)", receiptID, q.user.ID, id, details, current)
+		return object{"targetIds": ids}, e
 	})
 }

@@ -53,6 +53,7 @@ export class ExecuteCommandDto extends ExecutionOptionsDto {
 }
 
 export class InteractiveCommandInputDto {
+  @Matches(/^[A-Za-z0-9_-]{8,96}$/) requestId!: string;
   @IsString() @Length(1, 4096) input!: string;
   @IsOptional() @IsArray() @ArrayMaxSize(100) @IsString({ each: true }) targetIds?: string[];
 }

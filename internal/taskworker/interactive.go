@@ -70,6 +70,11 @@ func (h *Host) inputs(j *Job, b Binding) interaction {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
+				// An established terminal may outlive its frozen host or credential.
+				// Retire that session before forwarding any more input.
+				if _, e := q.credential(ctx, b.Target, h.vault); e != nil {
+					return e
+				}
 				line, e := h.vault.OpenBound(b.RowID, encrypted, 16384)
 				if e != nil {
 					return e
