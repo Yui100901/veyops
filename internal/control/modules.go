@@ -39,6 +39,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	}
 	if m["application-packages"] {
 		a.direct(r, "POST", packagePreviewPath, 200, admin, (*request).previewPackage)
+		a.direct(r, "POST", "app-transfers/servers/{id}/media-target-check", 200, admin, (*request).checkPackageTargets)
 	}
 	if m["docker-inventory"] {
 		a.dockerInventory(r)
