@@ -20,6 +20,23 @@ import { taskSourceRepositoryIds } from './ai-task-repositories';
 
 const contextRole = 'PAGE_CONTEXT';
 const retryableTurn = JSON.stringify({ kind: 'model-request-failed' });
+const completedTurn = JSON.stringify({ kind: 'model-request-complete' });
+const interruptedTurn = JSON.stringify({ kind: 'model-request-interrupted' });
+
+export function turnReceipt(message: {
+  role: string;
+  content_json: string;
+  tool_call_json: string | null;
+}) {
+  if (message.role !== 'USER') return {};
+  const { requestId } = JSON.parse(message.content_json);
+  if (!requestId) return {};
+  if (message.tool_call_json === retryableTurn)
+    return { turnState: 'RETRYABLE', retryRunId: requestId };
+  if (message.tool_call_json === completedTurn) return { turnState: 'COMPLETED' };
+  if (message.tool_call_json === interruptedTurn) return { turnState: 'INTERRUPTED' };
+  return { turnState: 'RECEIVED' };
+}
 
 @Injectable()
 export class AiRepository {
@@ -563,7 +580,13 @@ export class AiRepository {
       .execute();
     return id;
   }
-  async startToolTurn(conversation: string, actor: string, id: string, text: string) {
+  async startToolTurn(
+    conversation: string,
+    actor: string,
+    id: string,
+    text: string,
+    requestId?: string,
+  ) {
     return this.database.db.transaction().execute(async (tx) => {
       if (!(await this.lockConversation(tx, conversation, actor)))
         throw new NotFoundException('对话不存在');
@@ -587,14 +610,34 @@ export class AiRepository {
           .execute();
         return true;
       }
-      await this.addMessage(conversation, 'USER', { text }, undefined, tx, id);
+      await this.addMessage(conversation, 'USER', { text, requestId }, undefined, tx, id);
       return true;
     });
   }
-  async allowToolTurnRetry(conversation: string, id: string) {
+  async finishToolTurn(
+    conversation: string,
+    actor: string,
+    run: string,
+    content: unknown,
+    scope: unknown,
+  ) {
+    return this.database.db.transaction().execute(async (tx) => {
+      if (!(await this.lockConversation(tx, conversation, actor)))
+        throw new NotFoundException('对话不存在');
+      await this.addMessage(conversation, 'ASSISTANT', content, scope, tx);
+      await tx
+        .updateTable('ai_messages')
+        .set({ tool_call_json: completedTurn })
+        .where('conversation_id', '=', conversation)
+        .where('role', '=', 'USER')
+        .where('id', '=', run)
+        .execute();
+    });
+  }
+  async markToolTurnFailed(conversation: string, id: string, retryable: boolean) {
     await this.database.db
       .updateTable('ai_messages')
-      .set({ tool_call_json: retryableTurn })
+      .set({ tool_call_json: retryable ? retryableTurn : interruptedTurn })
       .where('id', '=', id)
       .where('conversation_id', '=', conversation)
       .where('role', '=', 'USER')

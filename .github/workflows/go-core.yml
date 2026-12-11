@@ -167,6 +167,7 @@ jobs:
           export VEYOPS_FROZEN_ROOT="$RUNNER_TEMP/frozen"
           export VEYOPS_PLAYWRIGHT_MODULE="$RUNNER_TEMP/browser/node_modules/playwright-core"
           export VEYOPS_CHROMIUM_EXECUTABLE="$(command -v google-chrome)"
+          VEYOPS_AGENT_GO_BINARY="$VEYOPS_BINARY" node tools/go-wave7/agent-turn-browser.cjs
           node tools/go-wave2/project-template.cjs
           node tools/go-wave1/parity.cjs sqlite
           node tools/go-wave1/parity.cjs postgres
