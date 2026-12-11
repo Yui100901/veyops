@@ -1,32 +1,25 @@
-import { BadGatewayException, BadRequestException, Injectable } from '@nestjs/common';
-
-export interface AiWireMessage {
-  role: 'system' | 'user' | 'assistant' | 'tool';
-  content: string | null;
-  tool_calls?: AiToolCall[];
-  tool_call_id?: string;
-}
-export interface AiToolCall {
-  id: string;
-  type: 'function';
-  function: { name: string; arguments: string };
-}
-export interface AiWireResponse {
-  content: string | null;
-  tool_calls?: AiToolCall[];
-}
-export interface AiConnection {
-  baseUrl: string;
-  model: string;
-  apiKey: string;
-  timeoutSeconds: number;
-}
-interface AiCompletionOptions {
-  signal?: AbortSignal;
-  maxTokens?: number;
-  maxResponseBytes?: number;
-  requireTool?: boolean;
-}
+import {
+  BadGatewayException,
+  BadRequestException,
+  Injectable,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { fork } from 'node:child_process';
+import { join } from 'node:path';
+import type {
+  AiCompletionOptions,
+  AiConnection,
+  AiWireMessage,
+  AiWireResponse,
+  ModelInvocation,
+  ModelReply,
+} from '../../../../agent/protocol';
+export type {
+  AiConnection,
+  AiToolCall,
+  AiWireMessage,
+  AiWireResponse,
+} from '../../../../agent/protocol';
 
 export function completionUrl(base: string): string {
   let url: URL;
@@ -64,6 +57,52 @@ export function sanitizeAiText(text: string, secrets: string[] = []): string {
     )
     .replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi, '$1[REDACTED]@');
 }
+
+const workerEntry = join(__dirname, '../../../../agent/dist/worker.js');
+const unavailable = () => new BadGatewayException('AI 服务连接失败或超时，请检查配置后重试');
+
+function requestModel(input: ModelInvocation, signal: AbortSignal): Promise<AiWireResponse> {
+  if (signal.aborted) return Promise.reject(unavailable());
+  return new Promise((resolve, reject) => {
+    // Carry trust-store configuration only. In particular, do not inherit database
+    // credentials, the platform encryption key or Node preload/debug options.
+    const env: NodeJS.ProcessEnv = {};
+    for (const key of ['SystemRoot', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR']) {
+      if (process.env[key]) env[key] = process.env[key];
+    }
+    const child = fork(workerEntry, [], {
+      cwd: join(__dirname, '../../../../agent/dist'),
+      env,
+      execArgv: [],
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      windowsHide: true,
+    });
+    const abort = () => {
+      child.kill();
+      reject(unavailable());
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    child.once('exit', () => {
+      signal.removeEventListener('abort', abort);
+      reject(unavailable());
+    });
+    child.once('error', () => {
+      signal.removeEventListener('abort', abort);
+      abort();
+    });
+    child.once('message', (reply: ModelReply) => {
+      if (reply?.version !== 1) reject(unavailable());
+      else if ('error' in reply) reject(new BadGatewayException(reply.error));
+      else if (reply.message) resolve(reply.message);
+      else reject(unavailable());
+      child.kill();
+    });
+    child.send(input, (error) => {
+      if (error) abort();
+    });
+  });
+}
+
 @Injectable()
 export class OpenAiCompatibleService {
   async complete(
@@ -72,95 +111,33 @@ export class OpenAiCompatibleService {
     tools: unknown[] = [],
     options: AiCompletionOptions = {},
   ): Promise<AiWireResponse> {
-    const endpoint = completionUrl(connection.baseUrl);
-    const maxBytes = options.maxResponseBytes ?? 2 * 1024 * 1024;
-    try {
-      const timeout = AbortSignal.timeout(Math.ceil(connection.timeoutSeconds * 1000));
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        redirect: 'error',
-        signal: options.signal ? AbortSignal.any([timeout, options.signal]) : timeout,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${connection.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: connection.model,
-          messages,
-          stream: false,
-          max_tokens: options.maxTokens ?? 4096,
-          ...(new URL(connection.baseUrl).hostname === 'api.deepseek.com'
-            ? { thinking: { type: 'disabled' } }
-            : {}),
-          ...(tools.length
-            ? {
-                tools,
-                tool_choice: options.requireTool ? 'required' : 'auto',
-                ...(options.requireTool && { parallel_tool_calls: false }),
-              }
-            : {}),
-        }),
-      });
-      if (!response.ok) {
-        await response.body?.cancel();
-        throw new BadGatewayException(
-          `AI 服务请求失败（HTTP ${response.status}），请检查模型、额度及配置`,
-        );
-      }
-      if (Number(response.headers.get('content-length') || 0) > maxBytes) {
-        await response.body?.cancel();
-        throw new BadGatewayException('AI 响应超过大小限制');
-      }
-      const reader = response.body?.getReader();
-      if (!reader) throw new BadGatewayException('AI 服务返回空响应');
-      const parts: Uint8Array[] = [];
-      let count = 0;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        count += value.length;
-        if (count > maxBytes) {
-          await reader.cancel();
-          throw new BadGatewayException('AI 响应超过大小限制');
-        }
-        parts.push(value);
-      }
-      const json = JSON.parse(Buffer.concat(parts).toString('utf8')) as {
-        choices?: { message?: AiWireResponse }[];
-      };
-      const message = json.choices?.[0]?.message;
-      if (
-        !message ||
-        (typeof message.content !== 'string' &&
-          message.content !== null &&
-          !Array.isArray(message.tool_calls))
-      )
-        throw new BadGatewayException('AI 响应不符合 OpenAI 兼容格式');
-      if (
-        message.tool_calls &&
-        (!Array.isArray(message.tool_calls) ||
-          message.tool_calls.length > 8 ||
-          message.tool_calls.some(
-            (tool) =>
-              !tool?.id ||
-              tool.type !== 'function' ||
-              typeof tool.function?.name !== 'string' ||
-              typeof tool.function.arguments !== 'string' ||
-              tool.function.arguments.length > 65536,
-          ))
-      )
-        throw new BadGatewayException('AI 工具调用格式无效或超过限制');
-      // Do not expose or persist provider-specific reasoning fields.
-      return {
-        content:
-          typeof message.content === 'string'
-            ? sanitizeAiText(message.content, [connection.apiKey])
-            : null,
-        ...(message.tool_calls ? { tool_calls: message.tool_calls } : {}),
-      };
-    } catch (error) {
-      if (error instanceof BadGatewayException || error instanceof BadRequestException) throw error;
-      throw new BadGatewayException('AI 服务连接失败或超时，请检查配置后重试');
+    if (process.env.VEYOPS_AI_AGENT_ENABLED === 'false') {
+      throw new ServiceUnavailableException('AI 助手已停用');
     }
+    const endpoint = completionUrl(connection.baseUrl);
+    const { signal, ...limits } = options;
+    const timeout = AbortSignal.timeout(Math.ceil(connection.timeoutSeconds * 1000));
+    const message = await requestModel(
+      {
+        version: 1,
+        endpoint,
+        connection: {
+          model: connection.model,
+          apiKey: connection.apiKey,
+          timeoutSeconds: connection.timeoutSeconds,
+        },
+        messages,
+        tools,
+        options: limits,
+      },
+      signal ? AbortSignal.any([signal, timeout]) : timeout,
+    );
+    return {
+      ...message,
+      content:
+        typeof message.content === 'string'
+          ? sanitizeAiText(message.content, [connection.apiKey])
+          : null,
+    };
   }
 }

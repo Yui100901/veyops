@@ -3,8 +3,8 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "dev": "tsc-watch -p tsconfig.json --onSuccess \"node dist/main.js\"",
-    "build": "tsc -p tsconfig.json",
+    "dev": "tsc-watch -b tsconfig.json --onSuccess \"node dist/main.js\"",
+    "build": "tsc -b tsconfig.json",
     "start": "node dist/main.js",
     "start:worker": "node dist/worker.js",
     "test": "npm run build && node --test --test-concurrency=1 \"dist/**/*.test.js\"",

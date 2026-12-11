@@ -13,5 +13,6 @@
     "sourceMap": true,
     "forceConsistentCasingInFileNames": true
   },
+  "references": [{ "path": "../agent" }],
   "include": ["src/**/*.ts"]
 }
