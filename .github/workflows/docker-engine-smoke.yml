@@ -10,6 +10,7 @@ on:
       - 'internal/control/image_*.go'
       - 'internal/dockerinventory/**'
       - 'internal/control/docker_*.go'
+      - 'internal/control/fleet_*.go'
       - 'apps/api/src/infrastructure/docker/**'
       - 'apps/api/src/infrastructure/ssh/**'
       - 'apps/api/src/tests/docker-engine*.test.ts'
