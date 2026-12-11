@@ -414,15 +414,17 @@ async function check(driver, dsn) {
       await browser.close();
     }
     child.kill('SIGTERM');
-    const [code] = await exit;
-    assert.equal(code, 0);
+    const [code, signal] = await exit;
+    // Node terminates the process directly on Windows. Unix delivers SIGTERM to the Go handler.
+    if (process.platform === 'win32') assert.equal(signal, 'SIGTERM');
+    else assert.equal(code, 0);
     child = null;
     const probe = createServer().listen(n, '127.0.0.1');
     await once(probe, 'listening');
     await new Promise((r) => probe.close(r));
     console.log(
       driver +
-        ': TS/Go responses, three roles, favorites, React navigation and graceful shutdown passed',
+        ': TS/Go responses, three roles, favorites, React navigation and port release passed',
     );
   } finally {
     if (child && child.exitCode === null) {
