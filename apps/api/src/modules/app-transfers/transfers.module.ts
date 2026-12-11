@@ -152,6 +152,14 @@ class TransferController {
   ) {
     return explain(this.packages.redeem(id, ticket, r.user.id));
   }
+  @Post('packages/media-import') @Roles('ADMIN') importDM(@Req() r: AuthRequest) {
+    if (
+      !r.is('multipart/form-data') ||
+      (r.headers['content-encoding'] ?? 'identity') !== 'identity'
+    )
+      throw new BadRequestException('请上传 dm 归档或全部分卷');
+    return explain(this.packages.importDM(r, String(r.headers['content-type']), r.user.id));
+  }
   @Post('packages/import') @Roles('ADMIN') upload(@Req() r: AuthRequest) {
     if (
       !r.is('application/octet-stream') ||

@@ -129,21 +129,29 @@ func stageMedia(reader *multipart.Reader, dir string, budget int64) (stagedMedia
 	return staged, nil
 }
 
-func previewMedia(ctx context.Context, source string, password []byte, expandedLimit int64) (object, error) {
+func mediaOpenOptions(password []byte, expandedLimit int64) (bundle.OpenOptions, error) {
 	opts := bundle.OpenOptions{MaxArchiveBytes: packageLimit, MaxExpandedBytes: expandedLimit, MaxParts: 256, Passphrase: password}
 	if trust := os.Getenv("VEYOPS_APP_TRUSTED_KEY"); trust != "" {
 		block, _ := pem.Decode([]byte(strings.ReplaceAll(trust, "\\n", "\n")))
 		if block == nil {
-			return nil, errors.New("信任公钥无效")
+			return opts, errors.New("信任公钥无效")
 		}
 		key, err := x509.ParsePKIXPublicKey(block.Bytes)
 		pub, ok := key.(ed25519.PublicKey)
 		if err != nil || !ok {
-			return nil, errors.New("需要 Ed25519 信任公钥")
+			return opts, errors.New("需要 Ed25519 信任公钥")
 		}
 		opts.TrustedKey = pub
 	} else if os.Getenv("VEYOPS_APP_REQUIRE_SIGNATURE") == "1" {
-		return nil, errors.New("平台要求可信签名，请配置信任公钥")
+		return opts, errors.New("平台要求可信签名，请配置信任公钥")
+	}
+	return opts, nil
+}
+
+func previewMedia(ctx context.Context, source string, password []byte, expandedLimit int64) (object, error) {
+	opts, err := mediaOpenOptions(password, expandedLimit)
+	if err != nil {
+		return nil, err
 	}
 	a, err := bundle.Open(ctx, source, opts)
 	if err != nil {
@@ -182,7 +190,7 @@ func previewMedia(ctx context.Context, source string, password []byte, expandedL
 		for _, n := range entry.Networks {
 			nets = append(nets, n.Name)
 		}
-		containers = append(containers, object{"name": name, "image": inspect.Config.Image, "binds": binds, "volumes": vols, "networks": nets, "ports": restore.PortBindings(inspect), "publishedPorts": packagePublishedPorts(inspect)})
+		containers = append(containers, object{"name": name, "image": inspect.Config.Image, "embeddedImage": entry.ImageArchive != "", "binds": binds, "volumes": vols, "networks": nets, "ports": restore.PortBindings(inspect), "publishedPorts": packagePublishedPorts(inspect)})
 	}
 	signature := "未签名"
 	if opts.TrustedKey != nil {

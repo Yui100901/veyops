@@ -130,6 +130,23 @@ func TestLiveDMMediaTransfer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if file := os.Getenv("TEST_DM_PLATFORM_MEDIA"); file != "" {
+		data, err := os.ReadFile(media)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = f.Write(data); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+		if err = f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	report, err := previewMedia(ctx, media, nil, 64<<20)
 	if err != nil {
 		t.Fatal(err)

@@ -551,7 +551,7 @@ function Portable({
   }
   return (
     <Section title="离线导入与导出">
-      <MediaPreview servers={servers} />
+      <MediaPreview servers={servers} updated={updated} />
       <p>备份包包含原始应用配置和所选数据。请单独保管恢复密钥；导入时需要同一密钥。</p>
       <Field label="恢复密钥">
         <input
