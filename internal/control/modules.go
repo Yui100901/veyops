@@ -116,6 +116,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 		a.protectionRoutes(r)
 	}
 	if m["deployment-config"] {
+		a.route(r, "GET", "deployments/approvals", 200, admin, (*request).pendingReleaseApprovals)
 		a.projectWrites(r)
 		a.archiveProjectResources(r)
 		a.projectVariables(r)
