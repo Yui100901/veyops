@@ -55,7 +55,7 @@ func Apply(ctx context.Context, db *store.Store, req Request) (Result, error) {
 		}
 		result, err = cancelFlow(ctx, tx, req)
 	} else {
-		result, err = rejectProposal(ctx, tx, req)
+		result, err = RejectProposal(ctx, tx, req.Actor, req.ID)
 	}
 	if err != nil {
 		return Result{}, err
@@ -139,7 +139,10 @@ func cancelFlow(ctx context.Context, tx *sql.Tx, req Request) (Result, error) {
 	return Result{Code: 200, Runs: active}, nil
 }
 
-func rejectProposal(ctx context.Context, tx *sql.Tx, req Request) (Result, error) {
+// RejectProposal applies the decision in the caller's authenticated transaction.
+// Commit a non-error result even when its code reports a persisted expiry.
+func RejectProposal(ctx context.Context, tx *sql.Tx, actor, id string) (Result, error) {
+	req := Request{Actor: actor, ID: id}
 	var status string
 	var expires int64
 	// Serialize with confirmation and re-read the deadline after acquiring the lock.

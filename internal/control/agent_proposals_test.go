@@ -71,5 +71,24 @@ func checkAgentProposalViews(t *testing.T, q *request, owner, other, project, co
 	put("update ai_conversations set permission_mode='FULL_CONTROL' where id=?", conversation)
 	put("update ai_action_proposals set conversation_id=null where id=?", proposal)
 	checkHidden()
+	rejectPath := "ai/proposals/" + proposal + "/reject"
+	call("POST", "ai/proposals/"+foreign+"/reject", nil, 404)
+	call("POST", rejectPath, nil, 409)
+	put("update ai_action_proposals set status='PENDING' where id=?", proposal)
+	call("POST", rejectPath, nil, 409)
+	if err := q.row("select status from ai_action_proposals where id=?", proposal).Scan(&status); err != nil || status != "EXPIRED" {
+		t.Fatal(status, err)
+	}
+	put("update ai_action_proposals set status='PENDING',expires_at=? where id=?", now()+60000, proposal)
+	for range 2 {
+		var v struct{ Data struct{ Proposal object } }
+		if err := json.Unmarshal(call("POST", rejectPath, nil, 201).Body.Bytes(), &v); err != nil || v.Data.Proposal["status"] != "REJECTED" || v.Data.Proposal["scopeRevoked"] != true {
+			t.Fatal(v, err)
+		}
+	}
+	var count int
+	if err := q.row("select count(*) from audit_logs where action='ai.proposal.reject' and resource_id=?", proposal).Scan(&count); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
 	put("delete from ai_action_proposals where id in (?,?)", proposal, foreign)
 }

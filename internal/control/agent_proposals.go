@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/Yui100901/veyops/internal/rundecision"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -23,6 +24,11 @@ type preparedProposal struct {
 	ServerIDs, SourceRepositoryIDs                                 []string
 	Payload                                                        json.RawMessage
 }
+
+const proposalViewQuery = `select p.id,p.action_type as "actionType",p.risk_level as "riskLevel",p.status,p.expires_at as "expiresAt",
+			p.task_id as "taskId",p.created_at as "createdAt",p.conversation_id as "conversationId",p.payload_json,p.preview_json,c.permission_mode
+			from ai_action_proposals p left join ai_conversations c on c.id=p.conversation_id and c.user_id=p.created_by
+			where `
 
 func (q *request) listAgentProposals() (any, error) {
 	id := chi.URLParam(q.Request, "id")
@@ -56,10 +62,7 @@ func (q *request) listAgentProposals() (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		query := `select p.id,p.action_type as "actionType",p.risk_level as "riskLevel",p.status,p.expires_at as "expiresAt",
-			p.task_id as "taskId",p.created_at as "createdAt",p.conversation_id as "conversationId",p.payload_json,p.preview_json,c.permission_mode
-			from ai_action_proposals p left join ai_conversations c on c.id=p.conversation_id and c.user_id=p.created_by
-			where ` + filter + " order by p.created_at desc,p.id"
+		query := proposalViewQuery + filter + " order by p.created_at desc,p.id"
 		if id == "" {
 			query += " limit 100"
 		}
@@ -203,4 +206,40 @@ func proposalVisible(action preparedProposal, scopes map[string]proposalScope, r
 		}
 	}
 	return true, nil
+}
+
+func (q *request) rejectAgentProposal() (any, error) {
+	id := chi.URLParam(q.Request, "id")
+	result, err := q.write(signed, false, func(q *request) (any, error) {
+		return rundecision.RejectProposal(q.Context(), q.tx, q.user.ID, id)
+	})
+	if err != nil {
+		return nil, err
+	}
+	decision := result.(rundecision.Result)
+	if decision.Code != 200 {
+		return nil, reject(decision.Code, decision.Message)
+	}
+	// Commit the operator's rejection independently of rendering the current preview.
+	return q.write(signed, false, func(q *request) (any, error) {
+		if err := q.graphLock(); err != nil {
+			return nil, err
+		}
+		rows, err := q.rows(proposalViewQuery+"p.id=? and p.created_by=?", id, q.user.ID)
+		if err != nil {
+			return nil, err
+		}
+		if len(rows) != 1 {
+			return nil, errors.New("missing rejected proposal")
+		}
+		scopes, err := q.proposalScopes()
+		if err != nil {
+			return nil, err
+		}
+		if err := presentAgentProposal(rows[0], scopes, q.user.Role, false); err != nil {
+			return nil, err
+		}
+		return object{"proposal": rows[0]}, nil
+	})
+
 }

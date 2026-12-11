@@ -227,6 +227,10 @@ test('image assistant conversations enforce read, approval, scope and deletion r
           .post(root + '/ai/proposals/' + pending.result.proposalId + '/confirm')
           .send({})
           .expect(403);
+        const rejection = await post('/ai/proposals/' + visible.id + '/reject', {});
+        assert.equal(rejection.proposal.status, 'REJECTED');
+        assert.equal(rejection.proposal.scopeRevoked, true);
+        assert.deepEqual(rejection.proposal.preview, {});
         assert.deepEqual(await records(), before);
       },
     );
