@@ -490,4 +490,4 @@ SDK 按子模块标签发布，例如 `sdk/v0.1.0`；CLI 二进制与维序分�
 
 ### 应用离线包预检（#97）
 
-在 Go 网关的 `GO_CONTROL_MODULES` 加入 `application-packages`。管理员在容器应用迁移的「离线包」页选择 dm 单包，或同时选择首卷、后续分卷及 .parts.json。支持历史单容器清单和多容器清单，均要求完整校验和。信任策略复用 VEYOPS_APP_TRUSTED_KEY 和 VEYOPS_APP_REQUIRE_SIGNATURE。分卷、解密、签名、校验和和清单由 SDK 验证。目标映射供离线核对，实际目标端冲突仍需在线预检。dm v1 仅含卷元数据。原 .veyapp 包继续使用恢复密钥导入，可独立识别包含实际卷备份的条目。
+在 Go 网关的 `GO_CONTROL_MODULES` 加入 `application-packages`。管理员在容器应用迁移的「离线包」页选择 dm 单包，或同时选择首卷、后续分卷及 .parts.json。支持历史单容器清单和多容器清单，均要求完整校验和。信任策略复用 VEYOPS_APP_TRUSTED_KEY 和 VEYOPS_APP_REQUIRE_SIGNATURE。分卷、解密、签名、校验和和清单由 SDK 验证。离线预检在临时文件系统保留 64 MiB，按两个并发槽平分剩余空间。上传文件、分卷拼接、解密副本和展开内容共用本次预算。单包与展开内容各自上限为 4 GiB。目标映射供离线核对，实际目标端冲突仍需在线预检。dm v1 仅含卷元数据。原 .veyapp 包继续使用恢复密钥导入，可独立识别包含实际卷备份的条目。
