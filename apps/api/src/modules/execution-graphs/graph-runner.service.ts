@@ -1,4 +1,3 @@
-import { applyGoDecision } from '../../core/go-decision';
 import {
   BadRequestException,
   ConflictException,
@@ -10,6 +9,7 @@ import {
   OnModuleInit,
   Optional,
 } from '@nestjs/common';
+import { applyGoDecision } from '../../core/go-decision';
 import { TargetBatchError, targetFailure } from '../../core/target-batch-error';
 import { prepareTargets, type TargetPreviewProgress } from './target-batch-preview';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
