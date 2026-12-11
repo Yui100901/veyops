@@ -35,6 +35,11 @@ func TestNodePassword(t *testing.T) {
 }
 
 func TestControl(t *testing.T) {
+	controlDatabases(t, controlScenario)
+}
+
+func controlDatabases(t *testing.T, scenario func(*testing.T, string, string)) {
+	t.Helper()
 	ctx := t.Context()
 	locations := map[string]string{"sqlite": filepath.Join(t.TempDir(), "app.db")}
 	if dsn := os.Getenv("VEYOPS_TEST_POSTGRES_URL"); dsn != "" {
@@ -58,7 +63,7 @@ func TestControl(t *testing.T) {
 		locations["postgres"] = u.String()
 	}
 	for driver, loc := range locations {
-		t.Run(driver, func(t *testing.T) { controlScenario(t, driver, loc) })
+		t.Run(driver, func(t *testing.T) { scenario(t, driver, loc) })
 	}
 }
 

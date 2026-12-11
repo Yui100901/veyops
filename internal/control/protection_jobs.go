@@ -26,7 +26,7 @@ func (a *API) protectionJobRoutes(r chi.Router) {
 					return nil, e
 				}
 			}
-			task, e := q.queueProtection(p, s, kind, copyID, "MANUAL")
+			task, e := q.queueProtection(p, s, kind, copyID, "MANUAL", now())
 			return object{"taskId": task}, e
 		})
 	}
@@ -84,7 +84,7 @@ func savedVaultTarget(raw any, current object) (object, error) {
 	}
 	return saved, nil
 }
-func (q *request) queueProtection(project, service, kind, selected, trigger string) (string, error) {
+func (q *request) queueProtection(project, service, kind, selected, trigger string, scanAt int64) (string, error) {
 	var raw string
 	e := q.row("select config_json from service_protection_configs where service_id=? and project_id=?", service, project).Scan(&raw)
 	if errors.Is(e, sql.ErrNoRows) {
@@ -151,7 +151,7 @@ func (q *request) queueProtection(project, service, kind, selected, trigger stri
 			return "", reject(409, "保留策略无效")
 		}
 		days := int64(config["retentionDays"].(float64))
-		rows, e := q.rows(removableProtection, service, now()-days*86400000)
+		rows, e := q.rows(removableProtection, service, scanAt-days*86400000)
 		if e != nil {
 			return "", e
 		}
@@ -260,7 +260,7 @@ func (a *API) AdvanceProtection(ctx context.Context, at int64) error {
 					}
 				}
 				q.user = User{ID: owner}
-				if _, e = q.queueProtection(p, s, kind, "", trigger); e != nil {
+				if _, e = q.queueProtection(p, s, kind, "", trigger, at); e != nil {
 					return nil, e
 				}
 				_, e = q.exec("update service_protection_configs set "+fieldName+"=? where service_id=? and revision=? and "+fieldName+"=?", next, s, r["revision"], r["due"])
