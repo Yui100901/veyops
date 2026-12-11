@@ -279,6 +279,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	probe := data(call("POST", "servers/host-key/probe", host, 201))
 	server := data(call("POST", "servers", object{"name": "ssh", "host": host["host"], "port": host["port"], "credentialId": cred["id"], "username": "ops", "hostKeyAcceptanceToken": probe["acceptanceToken"]}, 201))
 	sid := field(server, "id")
+	testRuntimeOperations(t, qq, sid, uid, call, data)
 	testFleetReceiptRoutes(t, qq, sid, uid, call, data, serve)
 	testReplacementClaim(t, qq, sid, uid, call, data)
 	testRecoveryQueue(t, qq, sid, uid, call)
