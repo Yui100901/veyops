@@ -10,6 +10,7 @@ import (
 
 func checkObservations(t *testing.T, q *request, host, project, service string, call func(string, string, object, int) *httptest.ResponseRecorder, data func(*httptest.ResponseRecorder) object) {
 	t.Helper()
+	checkDiscoveryRoutes(t, q, host, project, service, call)
 	checkAddressSampling(t, q, service)
 	checkManualAddressReport(t, q, service, call, data)
 	put := func(sql string, args ...any) {
