@@ -55,7 +55,16 @@ func TestLivePackageTargetNames(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	names := []packageTargetName{{"container", name}, {"volume", name}}
+	network, err := a.NetworkCreate(ctx, name, client.NetworkCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := a.NetworkRemove(ctx, network.ID, client.NetworkRemoveOptions{}); err != nil {
+			t.Error(err)
+		}
+	}()
+	names := []packageTargetName{{"container", name}, {"volume", name}, {"network", name}}
 	for _, endpoint := range []struct {
 		c       *client.Client
 		present bool
@@ -95,7 +104,9 @@ func TestPackageTargetChecks(t *testing.T) {
 					if r.URL.Query().Get("all") != "1" {
 						t.Error("stopped containers omitted")
 					}
-					fmt.Fprint(w, `[{"Id":"abc123","Names":["/orders"],"State":"exited"}]`)
+					fmt.Fprint(w, `[{"Id":"abc123","Names":["/orders"],"State":"exited"},{"Names":["/web"],"Ports":[{"IP":"0.0.0.0","PublicPort":8080,"PrivatePort":80,"Type":"tcp"},{"IP":"::1","PublicPort":5353,"PrivatePort":53,"Type":"udp"}]}]`)
+				case "/networks":
+					fmt.Fprint(w, `[{"Name":"private"}]`)
 				case "/volumes":
 					if mode == "denied" {
 						http.Error(w, `{"message":"denied"}`, 403)
@@ -115,7 +126,7 @@ func TestPackageTargetChecks(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer c.Close()
-			names := []packageTargetName{{"container", "orders"}, {"container", "abc123"}, {"volume", "orders"}, {"volume", "absent"}}
+			names := []packageTargetName{{"container", "orders"}, {"container", "abc123"}, {"volume", "orders"}, {"volume", "absent"}, {"network", "private"}, {"network", "priva"}, {"port", "127.0.0.1:8079-8081/tcp"}, {"port", "[::1]:8080/tcp"}, {"port", "*:5353/udp"}, {"port", "*:5353/tcp"}}
 			report, err := inspectPackageNames(t.Context(), c, names)
 			if mode != "stable" {
 				if err == nil || report != nil {
@@ -127,7 +138,7 @@ func TestPackageTargetChecks(t *testing.T) {
 				t.Fatal(report, err)
 			}
 			checks := report["resources"].([]packageNameCheck)
-			for i, want := range []bool{true, false, true, false} {
+			for i, want := range []bool{true, false, true, false, true, false, true, false, true, false} {
 				if checks[i].packageTargetName != names[i] || checks[i].Present != want {
 					t.Fatalf("unexpected check: %#v", checks[i])
 				}
@@ -143,6 +154,9 @@ func TestPackageTargetNames(t *testing.T) {
 		{map[string]any{"kind": "container", "name": "../invalid"}},
 		{map[string]any{"kind": "volume", "name": "a"}},
 		{map[string]any{"kind": "bind", "name": "data"}},
+		{map[string]any{"kind": "port", "name": "*:65536/tcp"}},
+		{map[string]any{"kind": "port", "name": "*:43-42/udp"}},
+		{map[string]any{"kind": "port", "name": "localhost:80/tcp"}},
 	} {
 		if _, err := packageTargetNames(object{"resources": rows}); err == nil {
 			t.Fatal("accepted invalid target list")
