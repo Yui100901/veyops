@@ -42,6 +42,8 @@ const volumeIdentity = (v: Volume) =>
   hash([v.Name, v.Driver, v.Scope, v.CreatedAt, v.Options, v.Labels]);
 const lookup = (map: Record<string, string>, key: string) =>
   Object.hasOwn(map, key) ? map[key] : undefined;
+const networkName = (input: RestoreInput, source: string) =>
+  lookup(input.networkMap ?? {}, source) ?? source;
 const volumeName = (owner: string, i: number) => 'veyops-move-' + owner + '-' + i;
 const containerName = (prefix: string, name: string) => (prefix ? prefix + '-' + name : name);
 function bindChoices(containers: Container[]) {
@@ -110,10 +112,25 @@ export async function restorePlan(
     facts.push([i.id, existing?.Id]);
     actions.push({ kind: 'image', name: i.id, action: existing ? '复用固定 ID' : '导入离线镜像' });
   }
+  const destinations = new Set<string>();
+  for (const source of Object.keys(input.networkMap ?? {})) {
+    if (!m.networks.some((n) => n.name === source)) blocks.push('清单中没有源网络：' + source);
+  }
   for (const n of m.networks) {
-    const present = networks.find((i) => i.Name === n.name);
-    if (present) networkSnapshot[n.name] = present.Id;
-    facts.push([n.name, present?.Id, present?.Driver, present?.Internal, present?.Options]);
+    const dest = networkName(input, n.name);
+    if (
+      !objectName.test(dest) ||
+      (dest !== n.name &&
+        [n.name, dest].some((name) => ['bridge', 'host', 'none', 'default'].includes(name)))
+    )
+      blocks.push('内置网络或无效名称无法映射：' + n.name + ' → ' + dest);
+    if (destinations.has(dest)) blocks.push('多个源网络指向同一目标网络：' + dest);
+    destinations.add(dest);
+    const matches = networks.filter((i) => i.Name === dest);
+    if (matches.length > 1) blocks.push('目标网络名称不唯一：' + dest);
+    const present = matches[0];
+    if (present) networkSnapshot[dest] = present.Id;
+    facts.push([dest, present?.Id, present?.Driver, present?.Internal, present?.Options]);
     if (
       present &&
       (present.Driver !== n.driver ||
@@ -121,12 +138,12 @@ export async function restorePlan(
         present.Scope !== 'local' ||
         (!['bridge', 'none'].includes(n.name) && Object.keys(present.Options ?? {}).length))
     )
-      blocks.push('目标同名网络不兼容：' + n.name);
+      blocks.push('目标网络不兼容：' + dest);
     if (!present && ['bridge', 'none'].includes(n.name)) blocks.push('缺少默认网络 ' + n.name);
     actions.push({
       kind: 'network',
       name: n.name,
-      action: present ? '复用网络' : '创建独立 bridge 网络',
+      action: (present ? '复用网络 ' : '创建独立 bridge 网络 ') + dest,
     });
   }
   for (const [i, v] of m.volumes.entries()) {
@@ -232,7 +249,7 @@ function body(
     Image: c.image,
     Labels: { ...(c.config.Labels as object), [transferOwner]: owner },
     HostConfig: {
-      NetworkMode: c.networks[0].name,
+      NetworkMode: networkName(input, c.networks[0].name),
       RestartPolicy: { Name: c.restart.Name, MaximumRetryCount: c.restart.MaximumRetryCount },
       ReadonlyRootfs: c.readonlyRoot,
       PortBindings: bindings,
@@ -241,7 +258,7 @@ function body(
     NetworkingConfig: {
       EndpointsConfig: Object.fromEntries(
         c.networks.map((n) => [
-          n.name,
+          networkName(input, n.name),
           {
             NetworkID: networkIds.get(n.name),
             ...(!['bridge', 'none'].includes(n.name) && { Aliases: n.aliases }),
@@ -281,13 +298,18 @@ export async function restoreApp(
     await log('image', img.id, 'VERIFIED');
   }
   for (const n of m.networks) {
-    let live = (await api.networks<Network[]>()).find((x) => x.Name === n.name);
-    check(live?.Id === lookup(plan.networkSnapshot, n.name), '预检网络已变化：' + n.name);
+    const dest = networkName(input, n.name);
+    const matches = (await api.networks<Network[]>()).filter((x) => x.Name === dest);
+    let live = matches[0];
+    check(
+      matches.length <= 1 && live?.Id === lookup(plan.networkSnapshot, dest),
+      '预检网络已变化：' + dest,
+    );
     if (!live) {
       const res = JSON.parse(
         (
           await write(e, '/networks/create', {
-            Name: n.name,
+            Name: dest,
             Driver: 'bridge',
             Internal: n.internal,
             CheckDuplicate: true,
@@ -298,9 +320,12 @@ export async function restoreApp(
       live = await api.network<Network>(res.Id);
       check(live.Labels?.[transferOwner] === owner, '目标网络归属已变化');
     }
-    check(live.Driver === n.driver && live.Internal === n.internal, '目标网络配置不匹配');
+    check(
+      live.Name === dest && live.Driver === n.driver && live.Internal === n.internal,
+      '目标网络配置不匹配',
+    );
     networkIds.set(n.name, live.Id);
-    await log('network', n.name, 'READY', live.Id);
+    await log('network', n.name, 'READY', dest + ' · ' + live.Id);
   }
   for (const [i, v] of m.volumes.entries()) {
     const mapped = lookup(input.volumeMap, v.name);
@@ -372,6 +397,15 @@ export async function restoreApp(
       check(path && binds.has(path) && (!v.rw || binds.get(path)), '目标 bind 已变化');
     }
     const name = containerName(input.prefix, c.name);
+    const currentNetworks = await api.networks<Network[]>();
+    for (const n of c.networks) {
+      const dest = networkName(input, n.name);
+      const matches = currentNetworks.filter((x) => x.Name === dest);
+      check(
+        matches.length === 1 && matches[0].Id === networkIds.get(n.name),
+        '容器创建前目标网络已变化：' + dest,
+      );
+    }
     const id = await api.create(name, body(c, m, input, owner, networkIds));
     created.push({ id, name, start: input.start && c.running });
     await log('container', name, 'CREATED', id);
