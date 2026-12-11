@@ -29,6 +29,7 @@ type previewJob struct {
 	ids           []string
 	path          string
 	targetTimeout time.Duration
+	version       int64
 }
 
 func (q *request) preparePreview() (previewJob, error) {
@@ -70,7 +71,7 @@ func (q *request) preparePreview() (previewJob, error) {
 	if _, err := uuid.Parse(batch); err != nil {
 		return j, reject(502, "无效的预览批次")
 	}
-	return previewJob{q: q, ids: ids, path: path + "/" + batch, targetTimeout: 20 * time.Second}, nil
+	return previewJob{q: q, ids: ids, path: path + "/" + batch, targetTimeout: 20 * time.Second, version: int64(body["version"].(float64))}, nil
 }
 
 // Emit only on the collector goroutine. The result and its digest always follow
@@ -162,16 +163,39 @@ func (j previewJob) run(progress func(object)) (object, error) {
 	return object{"configurationHash": hex.EncodeToString(s[:]), "targets": targets}, nil
 }
 func (j previewJob) serve(w http.ResponseWriter) {
+	ctx, cancel := context.WithCancel(j.q.Context())
+	defer cancel()
+	q := *j.q
+	q.Request = q.Request.WithContext(ctx)
+	j.q = &q
 	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
 	w.Header().Set("X-Accel-Buffering", "no")
 	enc := json.NewEncoder(w)
+	rc := http.NewResponseController(w)
 	send := func(o object) {
-		if j.q.Context().Err() != nil {
+		if ctx.Err() != nil {
 			return
 		}
-		if enc.Encode(o) == nil {
-			_ = http.NewResponseController(w).Flush()
+		// Target calls can finish after a session is revoked or a publication
+		// retired. Recheck before sending progress, diagnostics or results.
+		var visible bool
+		if q.authorize(operator, false) != nil {
+			cancel()
+			return
 		}
+		err := q.row(`select exists(select 1 from execution_graph_versions v
+			join execution_graphs g on g.id=v.graph_id join projects p on p.id=g.project_id
+			where p.id=? and p.id<>? and p.deleted_at is null and v.version=?
+			and v.retired_at is null and v.operation_plan_version_id is null)`, q.graphProject(), systemProject, j.version).Scan(&visible)
+		if err != nil || !visible {
+			cancel()
+			return
+		}
+		_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if enc.Encode(o) != nil || rc.Flush() != nil {
+			cancel()
+		}
+		_ = rc.SetWriteDeadline(time.Time{})
 	}
 	data, e := j.run(send)
 	if e != nil {
