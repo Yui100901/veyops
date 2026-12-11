@@ -12,7 +12,7 @@ func Modules(config string) (map[string]bool, error) {
 	m := map[string]bool{}
 	for _, v := range strings.Split(config, ",") {
 		v = strings.TrimSpace(v)
-		if v == "monitor-sampling" || v == "container-recovery" || v == "container-recreation" || v == "application-packages" {
+		if v == "agent-policies" || v == "monitor-sampling" || v == "container-recovery" || v == "container-recreation" || v == "application-packages" {
 			m[v] = true
 			continue
 		}
@@ -31,6 +31,9 @@ func Modules(config string) (map[string]bool, error) {
 	return m, nil
 }
 func (a *API) Register(r chi.Router, m map[string]bool, version string) {
+	if m["agent-policies"] {
+		a.agentPolicyRoutes(r)
+	}
 	if m["service-protection-jobs"] {
 		a.protectionJobRoutes(r)
 	}
