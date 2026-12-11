@@ -316,6 +316,9 @@ async function verify(databaseUrl?: string) {
     const shadow = newPump();
     const worker = app.get(TaskWorkerService);
     await Promise.all([worker.tick(), shadow.tick()]);
+    // The worker starts the provider scan in the background so host claims stay responsive.
+    // Its event transaction may commit before the owning runner finishes advancing the graph.
+    await worker['graphScan']?.done;
     async function events(id: string) {
       return (await admin.get(triggers + '/' + id + '/events').expect(200)).body.data;
     }
