@@ -47,3 +47,9 @@ HOST=127.0.0.1 PORT=3000 TS_UPSTREAM=http://127.0.0.1:3001 \
 | `tools/go-wave1` | 实际浏览器、双库同源对照、会话和契约测试 |
 
 `go test ./...` 默认覆盖 SQLite 和 HTTP。设置 `VEYOPS_TEST_POSTGRES_URL` 后额外在 PostgreSQL 临时 schema 上运行同一套存储测试。`tools/go-wave1/parity.cjs` 需要已编译的 API、React 和 `VEYOPS_BINARY`，支持 `sqlite` 或 `postgres`。通过 `VEYOPS_FROZEN_ROOT` 可指定已编译的冻结版本生成历史样本。CI 固定 Go/TS 契约生成器和 sqlc 版本，检查生成文件，然后执行无 CGO 构建以及 Chromium 对照。Agent 在此批仅交付协议，实际工具调用和取消执行随 Agent 进程迁移交付。
+
+### SQLite 安装与基线升级重启演练
+
+构建当前 Go 二进制后设置 `VEYOPS_BINARY`。将 `VEYOPS_FROZEN_ROOT` 指向冻结基线 `4757176` 的检出目录，按 `.github/workflows/go-core.yml` 的方式加入测试数据生成器并编译其 API。运行 `node tools/go-wave7/restart-sqlite.cjs`。
+
+脚本先在临时目录准备一份已停机的旧版实例，再将整份目录复制到新位置，在副本执行迁移。旧版签发的会话、已有凭据引用、历史任务日志和工作目录文件需在 Go 进程连续重启两次后仍可读取。另一组从空库安装，检查首次启动写入的会话和凭据。夹具关闭作业领取，正式切换仍需在完整负载下另行验证排空、回退和远端结果。
