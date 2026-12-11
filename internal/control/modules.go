@@ -87,6 +87,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	}
 	if m["task-logs"] {
 		a.taskLogs(r)
+		a.route(r, "GET", "tasks/center", 200, signed, taskCenter)
 	}
 	if m["service-protection"] {
 		a.protectionRoutes(r)

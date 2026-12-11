@@ -16,6 +16,8 @@
 
 ## 从演练库启动
 
+启用 `task-logs` 后，任务中心列表 `GET /api/v1/tasks/center` 直接读取 Go 控制面的任务和执行流记录。列表支持名称搜索、状态筛选、向前翻页和发布批次跳转。执行流内部的子运行、节点任务和已被替换的节点快照只出现在所属执行流详情。
+
 1. 在 SQLite 副本或独立 PostgreSQL schema 上启动迁移版 Nest API，设置 `WORKER_ENABLED=false`、`TASK_EXECUTOR=go`。API 仍负责未迁移路由。停掉该数据库原有的独立 TS Worker。演练期间，定时触发、执行图及其他未接管类型会等待。
 2. 使用同一 `DATABASE_CLIENT`、`DATABASE_PATH` 或 `DATABASE_URL`、`DATA_DIR`、`ENCRYPTION_KEY`，执行 `veyops migrate`。Nest 与 Go 必须看到同一份任务日志目录。生产模式需要配置原安装密钥。
 3. 启动 Go 网关。`GO_WORKER_MAX_JOBS` 是此进程能同时处理的任务数，缺省读取 `WORKER_CONCURRENCY`，两者都未设置时取 4。每项任务设计的目标并发度继续生效。
