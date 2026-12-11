@@ -188,6 +188,25 @@ async function verify(driver, url) {
         '/fixture/work',
       );
     }
+    // Observe remote dispatch before cancelling through the Go HTTP entry point.
+    const commandTask = await request('commands/execute', {
+      serverIds: [a.serverId],
+      confirmed: true,
+      command: 'echo started >> /fixture/cancel-dispatch; sleep 60',
+    });
+    const taskPath = 'tasks/' + commandTask.id;
+    const dispatched = () =>
+      spawnSync('docker', ['exec', a.id, 'test', '-s', '/fixture/cancel-dispatch']).status === 0;
+    for (let i = 0; i < 80 && !dispatched(); i++) await delay(250);
+    assert.ok(dispatched(), 'worker must reach the real SSH target');
+    assert.equal((await request(taskPath + '/cancel', {})).status, 'CANCEL_REQUESTED');
+    let final = await request(taskPath);
+    for (let i = 0; i < 80 && final.status === 'CANCEL_REQUESTED'; i++) {
+      await delay(250);
+      final = await request(taskPath);
+    }
+    assert.ok(['CANCELLED', 'NEEDS_ATTENTION'].includes(final.status), final.status);
+    assert.equal(docker('exec', a.id, 'cat', '/fixture/cancel-dispatch'), 'started');
     const b = await machine('B');
     const aOriginal = a.inode();
     const ids = [a.serverId, b.serverId];

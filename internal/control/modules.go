@@ -144,6 +144,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	if m["task-logs"] {
 		a.taskLogs(r)
 		a.route(r, "GET", "tasks", 200, signed, (*request).taskList)
+		a.route(r, "POST", "tasks/{id}/cancel", 201, operator, (*request).cancelTask)
 		a.direct(r, "DELETE", "tasks/{id}", 200, operator, (*request).archiveTask)
 		a.route(r, "GET", "tasks/{id}", 200, signed, (*request).taskDetail)
 		a.route(r, "GET", "tasks/center", 200, signed, taskCenter)
