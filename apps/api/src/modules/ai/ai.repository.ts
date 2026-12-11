@@ -19,6 +19,7 @@ import { lockProjectGraph } from '../projects/project-guards';
 import { taskSourceRepositoryIds } from './ai-task-repositories';
 
 const contextRole = 'PAGE_CONTEXT';
+const retryableTurn = JSON.stringify({ kind: 'model-request-failed' });
 
 @Injectable()
 export class AiRepository {
@@ -564,7 +565,7 @@ export class AiRepository {
         throw new NotFoundException('对话不存在');
       const previous = await tx
         .selectFrom('ai_messages')
-        .select(['conversation_id', 'role', 'content_json'])
+        .select(['conversation_id', 'role', 'content_json', 'tool_call_json'])
         .where('id', '=', id)
         .executeTakeFirst();
       if (previous) {
@@ -579,6 +580,16 @@ export class AiRepository {
       await this.addMessage(conversation, 'USER', { text }, undefined, tx, id);
       return true;
     });
+  }
+  async allowToolTurnRetry(conversation: string, id: string) {
+    await this.database.db
+      .updateTable('ai_messages')
+      .set({ tool_call_json: retryableTurn })
+      .where('id', '=', id)
+      .where('conversation_id', '=', conversation)
+      .where('role', '=', 'USER')
+      .where('tool_call_json', 'is', null)
+      .execute();
   }
   async createProposal(row: Insertable<AiActionProposalsTable>, conversationId?: string) {
     return this.database.db.transaction().execute(async (tx) => {

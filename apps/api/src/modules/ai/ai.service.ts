@@ -352,25 +352,25 @@ export class AiService {
         return this.policy.forConversation(snapshot, current.permission_mode, user.role);
       };
       const commandScope = context?.input.kind === 'COMMAND_TARGETS';
-      const messages: AiWireMessage[] = [
-        {
-          role: 'system',
-          content: `${systemPrompt}\n当前权限模式：${mode}。当前项目：${projectId || '未指定'}。${context ? `页面已绑定资源：${JSON.stringify({ ...context.input, projectId, serviceId: context.serviceId })}。` : ''}${context?.commandTargets ? `所选服务器：${JSON.stringify(context.commandTargets)}。用户要求实际查询时立即调用 inspect_servers 获取数据。用户要求创建 Docker 等组件安装提案时使用 initialize_component。写操作必须等待批准。单次巡检和初始化至多选 10 台，目标较多时分批工具调用。获得实际工具结果后，使用 respond_to_operator 汇报，避免只回复将要查询或执行。对普通问题或需要澄清时可直接使用 respond_to_operator。` : ''}最近提交的任务：${JSON.stringify(operations)}。本对话已提交的评审分支：${JSON.stringify(branches)}`,
-        },
-        ...history
-          .filter((m) => m.role === 'USER' || m.role === 'ASSISTANT')
-          .slice(-20)
-          .map((m) => ({
-            role: m.role === 'USER' ? ('user' as const) : ('assistant' as const),
-            content: (JSON.parse(m.content_json) as { text: string }).text,
-          })),
-      ];
       const runId = input.runId
         ? 'turn-' +
           createHash('sha256')
             .update(JSON.stringify([conversation.id, input.runId]))
             .digest('hex')
         : randomUUID();
+      const messages: AiWireMessage[] = [
+        {
+          role: 'system',
+          content: `${systemPrompt}\n当前权限模式：${mode}。当前项目：${projectId || '未指定'}。${context ? `页面已绑定资源：${JSON.stringify({ ...context.input, projectId, serviceId: context.serviceId })}。` : ''}${context?.commandTargets ? `所选服务器：${JSON.stringify(context.commandTargets)}。用户要求实际查询时立即调用 inspect_servers 获取数据。用户要求创建 Docker 等组件安装提案时使用 initialize_component。写操作必须等待批准。单次巡检和初始化至多选 10 台，目标较多时分批工具调用。获得实际工具结果后，使用 respond_to_operator 汇报，避免只回复将要查询或执行。对普通问题或需要澄清时可直接使用 respond_to_operator。` : ''}最近提交的任务：${JSON.stringify(operations)}。本对话已提交的评审分支：${JSON.stringify(branches)}`,
+        },
+        ...history
+          .filter((m) => m.id !== runId && (m.role === 'USER' || m.role === 'ASSISTANT'))
+          .slice(-20)
+          .map((m) => ({
+            role: m.role === 'USER' ? ('user' as const) : ('assistant' as const),
+            content: (JSON.parse(m.content_json) as { text: string }).text,
+          })),
+      ];
       if (!(await this.repository.startToolTurn(conversation.id, user.id, runId, text))) {
         return {
           conversationId: conversation.id,
@@ -412,9 +412,14 @@ export class AiService {
       const offeredTools = commandScope ? [...definitions, commandReplyTool] : definitions;
       for (let round = 0; round < 6; round++) {
         await assertTurnAccess();
-        const response = await this.wire.complete(connection, messages, offeredTools, {
-          requireTool: commandScope,
-        });
+        const response = await this.wire
+          .complete(connection, messages, offeredTools, { requireTool: commandScope })
+          .catch(async (error: unknown) => {
+            // No tool can have been dispatched before the first model response.
+            if (round === 0 && input.runId)
+              await this.repository.allowToolTurnRetry(conversation.id, runId);
+            throw error;
+          });
         await assertTurnAccess();
         answer = response.content || '';
         if (!response.tool_calls?.length) break;

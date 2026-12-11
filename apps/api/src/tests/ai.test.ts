@@ -975,6 +975,11 @@ test(
         f.actor.id,
       );
       const session = await f.ai.saveConversation(undefined, { mode: 'CONFIRM' }, f.actor);
+      const input = { conversationId: session.id, runId: 'retry-turn', message: '准备检查目标' };
+      f.wire.complete = async () => {
+        throw new Error('model unavailable');
+      };
+      await assert.rejects(f.ai.chat(input, f.actor), /model unavailable/);
       let rounds = 0;
       const call = (command: string, reverse = false) => ({
         id: 'same-call',
@@ -988,6 +993,10 @@ test(
       });
       f.wire.complete = async (_connection, messages) => {
         rounds++;
+        assert.equal(
+          messages.filter((m) => m.role === 'user' && m.content === input.message).length,
+          1,
+        );
         if (rounds === 1)
           return {
             content: null,
@@ -1000,7 +1009,6 @@ test(
         assert.match(JSON.parse(tools[2]!.content!).error, /不同/);
         return { content: '请核对提案' };
       };
-      const input = { conversationId: session.id, runId: 'retry-turn', message: '准备检查目标' };
       const result = await f.ai.chat(input, f.actor);
       assert.equal(result.proposals.length, 1);
       assert.equal(f.executeCount(), 0);
