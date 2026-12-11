@@ -158,7 +158,12 @@ async function run(driver, url) {
       type: 'SSH_PASSWORD',
       secret: { password: secret },
     });
-    const servers = ['pass', 'failed', 'revoked'].map((username) => ({
+    const hostLoad = process.argv.indexOf('--host-load-report');
+    const usernames =
+      hostLoad === -1
+        ? ['pass', 'failed', 'revoked']
+        : Array.from({ length: 50 }, (_, i) => 'host-' + (i + 1));
+    const servers = usernames.map((username) => ({
       id: randomUUID(),
       name: username,
       username,
@@ -170,6 +175,20 @@ async function run(driver, url) {
       updated_at: Date.now(),
     }));
     await db.insertInto('servers').values(servers).execute();
+    if (hostLoad !== -1) {
+      const { measureHostLoad } = require('../go-wave7/host-load.cjs');
+      await measureHostLoad({
+        db,
+        app,
+        gateway,
+        cookie,
+        servers,
+        dispatched,
+        driver,
+        output: process.argv[hostLoad + 1],
+      });
+      return;
+    }
     const ids = servers.map((s) => s.id);
     // Edit the plan through the API while its first SSH step is still running.
     const definition = {

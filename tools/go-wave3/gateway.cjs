@@ -46,6 +46,13 @@ async function workerGateway(
     child = undefined;
   }
   await start();
-  return { origin, start, stop };
+  return {
+    origin,
+    start,
+    stop,
+    get pid() {
+      return child?.pid;
+    },
+  };
 }
 module.exports = { workerGateway };
