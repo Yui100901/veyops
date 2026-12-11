@@ -30,6 +30,7 @@ type workerInput struct {
 	File       struct{ Root, Owner string }
 	Credential map[string]string
 	Binding    deliveryexec.Binding
+	Runtime    deliveryexec.RuntimeRequest
 }
 type workerResult struct {
 	Value     any    `json:"value,omitempty"`
@@ -72,7 +73,7 @@ func runReleaseWorker(ctx context.Context, mode string, in io.Reader, out io.Wri
 			return errors.New("健康检查计划无效")
 		}
 		return deliveryexec.Health(ctx, p, dec, out)
-	case "compose", "compose-health", "http-health", "file-version":
+	case "compose", "compose-health", "http-health", "file-version", "runtime-version":
 		var p workerInput
 		if e := dec.Decode(&p); e != nil {
 			return errors.New("发布请求无效")
@@ -152,6 +153,20 @@ func runReleaseWorker(ctx context.Context, mode string, in io.Reader, out io.Wri
 			}
 			defer c.Close()
 			return f(c)
+		}
+		if mode == "runtime-version" {
+			check, stop := context.WithTimeout(ctx, 20*time.Second)
+			defer stop()
+			var evidence *deliveryexec.RuntimeEvidence
+			err := connect(check, func(c *moby.Client) error {
+				var err error
+				evidence, err = deliveryexec.ReadRuntime(check, c, p.Runtime)
+				return err
+			})
+			if err != nil {
+				return enc.Encode(workerResult{Error: "无法核对 Docker 引擎身份或运行实例"})
+			}
+			return enc.Encode(workerResult{Value: evidence})
 		}
 		if mode == "compose-health" {
 			var healthy bool

@@ -1,6 +1,5 @@
 import { releaseWorker } from '../pipelines/go-release-worker';
-import { DockerResources } from '../../infrastructure/docker/resources';
-import { engineRuntimeEvidence } from './engine-runtime-evidence';
+import { targetRuntimeEvidence } from './engine-runtime-evidence';
 import { isUUID } from 'class-validator';
 import type { SshService, SshTarget } from '../../infrastructure/ssh/ssh.service';
 import type { PipelineSnapshot } from '../pipelines/pipeline.types';
@@ -246,18 +245,17 @@ export async function observeReleaseVersion(
     return unknown('单容器的发布宿主身份与登记证据不一致');
   try {
     if (e.kind !== 'FILE') {
-      if (!ssh.withDocker) return unknown('Docker API 不可用');
-      return await ssh.withDocker(target, { timeout: 20, signal }, async (engine) => {
-        if ((await new DockerResources(engine).info()).ID !== e.engine)
-          return unknown('Docker 引擎与发布时不同或不可访问');
-        const runtime = await engineRuntimeEvidence(
-          engine,
-          e.project,
-          e.kind === 'CONTAINER',
-          e.pins.map((p) => p.imageId),
-        );
-        return compareRuntime(e, runtime);
-      });
+      const runtime = await targetRuntimeEvidence(
+        ssh,
+        target,
+        20,
+        signal,
+        e.project,
+        e.kind === 'CONTAINER',
+        e.pins.map((p) => p.imageId),
+        e.engine,
+      );
+      return runtime ? compareRuntime(e, runtime) : unknown('Docker 引擎与发布时不同或不可访问');
     }
     let actual: string | undefined;
     if (process.env.VEYOPS_RELEASE_GO_BINARY) {

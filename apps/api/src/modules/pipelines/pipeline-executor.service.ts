@@ -15,7 +15,7 @@ import {
 } from '../../infrastructure/docker/images';
 import { constants } from 'node:fs';
 import { restorePinnedImage } from '../../infrastructure/docker/restore-image';
-import { engineRuntimeEvidence } from '../deployments/engine-runtime-evidence';
+import { targetRuntimeEvidence } from '../deployments/engine-runtime-evidence';
 import {
   ConflictException,
   HttpException,
@@ -1593,18 +1593,16 @@ fi
     if (!template) return;
     const pins = images ?? [{ imageReference: image, imageId: verified }];
     const runtime = composeProject
-      ? await this.ssh
-          .withDocker(target, { timeout: 8, signal: session.context.signal }, async (engine) => {
-            if (dockerEngineId && (await new DockerResources(engine).info()).ID !== dockerEngineId)
-              return;
-            return engineRuntimeEvidence(
-              engine,
-              composeProject,
-              false,
-              pins.map((pin) => pin.imageId),
-            );
-          })
-          .catch(() => undefined)
+      ? await targetRuntimeEvidence(
+          this.ssh,
+          target,
+          8,
+          session.context.signal,
+          composeProject,
+          false,
+          pins.map((pin) => pin.imageId),
+          dockerEngineId,
+        ).catch(() => undefined)
       : undefined;
     return {
       template,
