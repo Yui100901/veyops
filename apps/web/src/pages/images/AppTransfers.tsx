@@ -451,7 +451,15 @@ function TransferForm({
     </form>
   );
 }
-function Portable({ items, updated }: { items: Package[]; updated: () => void }) {
+function Portable({
+  items,
+  servers,
+  updated,
+}: {
+  items: Package[];
+  servers: Server[];
+  updated: () => void;
+}) {
   const [id, setId] = useState(''),
     [key, setKey] = useState(''),
     [file, setFile] = useState<File>(),
@@ -479,7 +487,7 @@ function Portable({ items, updated }: { items: Package[]; updated: () => void })
   }
   return (
     <Section title="离线导入与导出">
-      <MediaPreview />
+      <MediaPreview servers={servers} />
       <p>备份包包含原始应用配置和所选数据。请单独保管恢复密钥；导入时需要同一密钥。</p>
       <Field label="恢复密钥">
         <input
@@ -656,7 +664,7 @@ export default function AppTransfers({
       </div>
       <ErrorBanner error={servers.error || packages.error || tasks.error} />
       {tab === 'PORTABLE' ? (
-        <Portable items={packages.data ?? []} updated={refresh} />
+        <Portable items={packages.data ?? []} servers={servers.data ?? []} updated={refresh} />
       ) : (
         <Section title={tab === 'BACKUP' ? '备份来源' : '恢复目标'}>
           <TransferForm

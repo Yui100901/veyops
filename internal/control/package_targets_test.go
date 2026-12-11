@@ -1,0 +1,154 @@
+package control
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Yui100901/docker-manager/sdk/engine"
+	"github.com/google/uuid"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
+)
+
+func TestLivePackageTargetNames(t *testing.T) {
+	if os.Getenv("TEST_DOCKER_CLASSIC_PAIR") == "" {
+		t.Skip("requires two isolated Docker Engines")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	open := func(key string) *client.Client {
+		path := os.Getenv(key)
+		if path == "" {
+			t.Fatalf("%s must name a test socket", key)
+		}
+		c, err := engine.New(engine.Options{Host: "unix://" + path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		return c
+	}
+	a, b := open("TEST_DOCKER_SOURCE_SOCKET"), open("TEST_DOCKER_SOCKET")
+	name := "veyops-media-" + uuid.NewString()
+	_, err := a.VolumeCreate(ctx, client.VolumeCreateOptions{Name: name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := a.VolumeRemove(ctx, name, client.VolumeRemoveOptions{}); err != nil {
+			t.Error(err)
+		}
+	}()
+	stopped, err := a.ContainerCreate(ctx, client.ContainerCreateOptions{Name: name, Config: &container.Config{Image: os.Getenv("TEST_DOCKER_IMAGE")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := a.ContainerRemove(ctx, stopped.ID, client.ContainerRemoveOptions{}); err != nil {
+			t.Error(err)
+		}
+	}()
+	names := []packageTargetName{{"container", name}, {"volume", name}}
+	for _, endpoint := range []struct {
+		c       *client.Client
+		present bool
+	}{{a, true}, {b, false}} {
+		report, err := inspectPackageNames(ctx, endpoint.c, names)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checks := report["resources"].([]packageNameCheck)
+		for i, check := range checks {
+			if check.packageTargetName != names[i] || check.Present != endpoint.present {
+				t.Fatalf("unexpected result on %s: %#v", report["engineId"], check)
+			}
+		}
+	}
+}
+
+func TestPackageTargetChecks(t *testing.T) {
+	for _, mode := range []string{"stable", "denied", "partial", "changed engine"} {
+		t.Run(mode, func(t *testing.T) {
+			infoCalls := 0
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet && r.Method != http.MethodHead {
+					t.Errorf("unexpected write %s", r.Method)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch strings.TrimPrefix(r.URL.Path, "/v1.49") {
+				case "/_ping":
+					w.Header().Set("API-Version", "1.49")
+				case "/info":
+					infoCalls++
+					if infoCalls == 2 && mode == "changed engine" {
+						fmt.Fprint(w, `{"ID":"other"}`)
+					} else {
+						fmt.Fprint(w, `{"ID":"first"}`)
+					}
+				case "/containers/json":
+					if r.URL.Query().Get("all") != "1" {
+						t.Error("stopped containers omitted")
+					}
+					fmt.Fprint(w, `[{"Id":"abc123","Names":["/orders"],"State":"exited"}]`)
+				case "/volumes":
+					if mode == "denied" {
+						http.Error(w, `{"message":"denied"}`, 403)
+					} else if mode == "partial" {
+						fmt.Fprint(w, `{"Volumes":[],"Warnings":["driver unavailable"]}`)
+					} else {
+						fmt.Fprint(w, `{"Volumes":[{"Name":"orders"}]}`)
+					}
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer s.Close()
+			c, err := client.New(client.WithHost("tcp://"+strings.TrimPrefix(s.URL, "http://")), client.WithAPIVersion("1.49"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			names := []packageTargetName{{"container", "orders"}, {"container", "abc123"}, {"volume", "orders"}, {"volume", "absent"}}
+			report, err := inspectPackageNames(t.Context(), c, names)
+			if mode != "stable" {
+				if err == nil || report != nil {
+					t.Fatalf("expected an inconclusive check, got %v (%v)", report, err)
+				}
+				return
+			}
+			if err != nil || report["engineId"] != "first" {
+				t.Fatal(report, err)
+			}
+			checks := report["resources"].([]packageNameCheck)
+			for i, want := range []bool{true, false, true, false} {
+				if checks[i].packageTargetName != names[i] || checks[i].Present != want {
+					t.Fatalf("unexpected check: %#v", checks[i])
+				}
+			}
+		})
+	}
+}
+
+func TestPackageTargetNames(t *testing.T) {
+	volume := map[string]any{"kind": "volume", "name": "data"}
+	for _, rows := range [][]any{
+		nil, {volume, volume}, make([]any, 257),
+		{map[string]any{"kind": "container", "name": "../invalid"}},
+		{map[string]any{"kind": "volume", "name": "a"}},
+		{map[string]any{"kind": "bind", "name": "data"}},
+	} {
+		if _, err := packageTargetNames(object{"resources": rows}); err == nil {
+			t.Fatal("accepted invalid target list")
+		}
+	}
+	if _, err := packageTargetNames(object{"resources": []any{volume, map[string]any{"kind": "container", "name": "data"}}}); err != nil {
+		t.Fatal(err)
+	}
+}
