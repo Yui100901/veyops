@@ -104,6 +104,31 @@ func checkObservations(t *testing.T, q *request, host, project, service string, 
 	if e := q.row("select id from operations_notices where read_at is null and user_id=(select created_by from projects where id=?) order by id limit 1", project).Scan(&notice); e != nil {
 		t.Fatal(e)
 	}
+	pref := object{"email": "Ops@example.test", "emailEnabled": true, "minimumLevel": "WARNING"}
+	if got := data(call("PUT", "notifications/preferences", pref, 200)); got["email"] != "ops@example.test" {
+		t.Fatal(got)
+	}
+	sub := object{"projectId": project, "stage": "DEPLOY"}
+	call("PUT", "notifications/subscriptions", object{"subscriptions": []object{sub, sub}}, 200)
+	call("PUT", "notifications/subscriptions", object{"subscriptions": []object{{"projectId": uuid.NewString(), "stage": "DEPLOY"}}}, 400)
+	if got := data(call("GET", "notifications/subscriptions", nil, 200)); len(items(got["subscriptions"])) != 1 {
+		t.Fatal("subscription replacement did not roll back", got)
+	}
+	list := func(filter string) object { return data(call("GET", "notifications?"+filter, nil, 200)) }
+	pageNotices := list("unread=true")
+	found := false
+	for _, item := range items(pageNotices["items"]) {
+		if obj(item)["id"] == notice && obj(item)["stage"] == "OPERATIONS" {
+			found = true
+		}
+	}
+	if !found || pageNotices["unreadCount"] != n {
+		t.Fatal("missing unread operations receipt", pageNotices)
+	}
+	call("GET", "notifications?level=invalid", nil, 400)
+	if len(items(list("projectId=" + uuid.NewString())["items"])) != 0 {
+		t.Fatal("returned another project's notifications")
+	}
 	read := "notifications/" + notice + "/read"
 	call("PATCH", read, nil, 200)
 	call("PATCH", read, nil, 200)
