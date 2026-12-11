@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -172,6 +173,9 @@ func TestPackageTargetNames(t *testing.T) {
 }
 
 func TestPackageDirectoryProbe(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the remote directory probe requires Linux O_PATH")
+	}
 	root := t.TempDir()
 	dir := filepath.Join(root, "empty")
 	file := filepath.Join(root, "marker")
