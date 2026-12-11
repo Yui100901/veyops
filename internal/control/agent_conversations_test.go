@@ -91,6 +91,7 @@ func testConversationAPI(t *testing.T, q *request, project, owner string, call f
 		t.Fatal(v)
 	}
 	exec("update users set role='ADMIN' where id=?", owner)
+	t.Run("stored message history", func(t *testing.T) { testConversationHistory(t, q, owner, private, call) })
 	checkAgentProposalViews(t, q, owner, other, project, field(stored, "id"), call)
 }
 
