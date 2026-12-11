@@ -11,6 +11,7 @@ import request from 'supertest';
 import type { AiWireMessage } from '../infrastructure/ai-provider/openai-compatible.service';
 import type { SshTarget } from '../infrastructure/ssh/ssh.service';
 import { agentToolTurn } from './helpers/agent-tool-model';
+import { testGateway } from './helpers/graph-gateway';
 import { flowTarget } from './helpers/flow-target';
 
 test('image assistant conversations enforce read, approval, scope and deletion rules through the task API', async (t) => {
@@ -75,7 +76,9 @@ test('image assistant conversations enforce read, approval, scope and deletion r
   try {
     configureApp(app);
     await app.init();
-    const api = request.agent(app.getHttpServer());
+    const api = request.agent(
+      await testGateway(t, app, 'agent-policies', process.env.VEYOPS_TEST_PROPOSAL_GATEWAY),
+    );
     const root = '/api/v1';
     const post = async (path: string, body: object) =>
       (
@@ -199,17 +202,35 @@ test('image assistant conversations enforce read, approval, scope and deletion r
     await t.test(
       'approval rechecks a narrower server policy after the proposal is displayed',
       async () => {
-        const pending = await ask(await session('CONFIRM'), 'manage_image', migrate(src, dest));
+        const id = await session('CONFIRM');
+        const pending = await ask(id, 'manage_image', migrate(src, dest));
         assert.equal(pending.result.status, 'PENDING_CONFIRMATION');
+        const path = root + '/ai/conversations/' + id + '/proposals';
+        const [visible] = (await api.get(path).expect(200)).body.data;
+        assert.equal(visible.id, pending.result.proposalId);
+        assert.ok(Object.keys(visible.preview).length > 0);
+        assert.ok(Object.keys(visible.payload).length > 0);
         const before = await records();
         await api
           .patch(root + '/ai/policies')
           .send({ mode: 'FULL_CONTROL', serverIds: [src] })
           .expect(200);
+        for (const url of [path, root + '/ai/proposals']) {
+          const rows = (await api.get(url).expect(200)).body.data as (typeof visible)[];
+          const withdrawn = rows.find((row) => row.id === visible.id);
+          assert.equal(withdrawn.scopeRevoked, true);
+          assert.deepEqual(withdrawn.payload, {});
+          assert.deepEqual(withdrawn.preview, {});
+          assert.equal(withdrawn.taskId, null);
+        }
         await api
           .post(root + '/ai/proposals/' + pending.result.proposalId + '/confirm')
           .send({})
           .expect(403);
+        const rejection = await post('/ai/proposals/' + visible.id + '/reject', {});
+        assert.equal(rejection.proposal.status, 'REJECTED');
+        assert.equal(rejection.proposal.scopeRevoked, true);
+        assert.deepEqual(rejection.proposal.preview, {});
         assert.deepEqual(await records(), before);
       },
     );

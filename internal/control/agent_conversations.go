@@ -11,6 +11,9 @@ import (
 )
 
 func (a *API) conversationRoutes(r chi.Router) {
+	a.direct(r, "POST", "ai/proposals/{id}/reject", 201, signed, (*request).rejectAgentProposal)
+	a.route(r, "GET", "ai/proposals", 200, signed, (*request).listAgentProposals)
+	a.route(r, "GET", "ai/conversations/{id}/proposals", 200, signed, (*request).listAgentProposals)
 	a.route(r, "GET", "ai/conversations", 200, signed, (*request).listConversations)
 	a.route(r, "POST", "ai/conversations", 201, signed, (*request).createConversation)
 }

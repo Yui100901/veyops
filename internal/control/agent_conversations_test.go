@@ -53,6 +53,7 @@ func testConversationAPI(t *testing.T, q *request, project, owner string, call f
 		t.Fatal(v)
 	}
 	exec("update users set role='ADMIN' where id=?", owner)
+	checkAgentProposalViews(t, q, owner, other, project, field(stored, "id"), call)
 }
 
 func TestConversationTaskRepositoryScope(t *testing.T) {
