@@ -44,33 +44,44 @@ func (q *request) claimLogSources(at int64) ([]logSource, error) {
 			return nil, e
 		}
 		for _, r := range rows {
-			s := sourceFrom(r)
-			s.Lease = uuid.NewString()
-			result, e := q.exec("update service_log_sources set lease=?,lease_until=?,attempted_at=? where id=? and lease_until<=? and enabled=1 and removed_at is null", s.Lease, at+60000, at, s.ID, at)
-			if e != nil {
-				return nil, e
+			claim, err := q.leaseLogSource(r, at)
+			if err != nil {
+				return nil, err
 			}
-			n, e := result.RowsAffected()
-			if e != nil {
-				return nil, e
+			if claim != nil {
+				batch = append(batch, *claim)
 			}
-			if n == 0 {
-				continue
-			}
-			ts, e := q.sshTargets([]string{s.Host})
-			if e == nil {
-				s.Target = ts[0]
-			} else {
-				var p *problem
-				if !errors.As(e, &p) {
-					return nil, e
-				}
-			}
-			batch = append(batch, s)
 		}
 		return nil, nil
 	})
 	return batch, e
+}
+
+// The caller holds the shared log claim lock and has checked host and global capacity.
+func (q *request) leaseLogSource(r object, at int64) (*logSource, error) {
+	s := sourceFrom(r)
+	s.Lease = uuid.NewString()
+	result, e := q.exec("update service_log_sources set lease=?,lease_until=?,attempted_at=? where id=? and lease_until<=? and enabled=1 and removed_at is null", s.Lease, at+60000, at, s.ID, at)
+	if e != nil {
+		return nil, e
+	}
+	n, e := result.RowsAffected()
+	if e != nil {
+		return nil, e
+	}
+	if n == 0 {
+		return nil, nil
+	}
+	ts, e := q.sshTargets([]string{s.Host})
+	if e == nil {
+		s.Target = ts[0]
+	} else {
+		var p *problem
+		if !errors.As(e, &p) {
+			return nil, e
+		}
+	}
+	return &s, nil
 }
 func (q *request) ownsLogSource(s logSource, at int64) (bool, error) {
 	r, e := q.exec("update service_log_sources set lease=lease where id=? and lease=? and lease_until>? and removed_at is null and enabled=1", s.ID, s.Lease, at)
@@ -264,13 +275,16 @@ func (a *API) CollectDueServiceLogs(ctx context.Context, at int64) error {
 	var jobs errgroup.Group
 	for _, s := range claims {
 		jobs.Go(func() error {
-			c, cancel := context.WithTimeout(ctx, 45*time.Second)
-			defer cancel()
-			more, notice := a.recoveryRequest(c).collectLogSource(c, s)
-			return a.recoveryRequest(ctx).finishLogSource(s, more, notice)
+			return a.collectClaimedLog(ctx, s)
 		})
 	}
 	return jobs.Wait()
+}
+func (a *API) collectClaimedLog(ctx context.Context, s logSource) error {
+	c, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	more, notice := a.recoveryRequest(c).collectLogSource(c, s)
+	return a.recoveryRequest(ctx).finishLogSource(s, more, notice)
 }
 func (q *request) finishLogSource(s logSource, more bool, notice string) error {
 	_, e := q.jobTransaction(func() (any, error) {

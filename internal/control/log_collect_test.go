@@ -141,6 +141,15 @@ func testCollectorReaders(t *testing.T, q *request, host string, reads *atomic.I
 				t.Fatalf("%d readers: %d reads %d entries, message %q cursor %q", n, reads.Load(), count, msg, cursor)
 			}
 			if n == 50 {
+				// A manual refresh must read the selected source even while its next background run is in the future.
+				req := httptest.NewRequest("POST", prefix+"service-monitors/"+monitor+"/logs/refresh", strings.NewReader(encode(object{"sourceIds": []string{source}})))
+				req.AddCookie(&http.Cookie{Name: "veyops_session", Value: token})
+				response := httptest.NewRecorder()
+				r.ServeHTTP(response, req)
+				var output struct{ Data struct{ Items []object } }
+				if response.Code != 201 || json.Unmarshal(response.Body.Bytes(), &output) != nil || len(output.Data.Items) != 1 || output.Data.Items[0]["status"] != "OK" || reads.Load() != 4 {
+					t.Fatal(response.Code, response.Body.String(), reads.Load())
+				}
 				for _, b := range bodies[1:] {
 					b.Close()
 				}
@@ -163,7 +172,7 @@ func testCollectorReaders(t *testing.T, q *request, host string, reads *atomic.I
 		t.Fatal("late result accepted", ok, e)
 	}
 	var cursor string
-	if e = q.row("select cursor from service_log_streams where source_id=?", source).Scan(&cursor); e != nil || !strings.Contains(cursor, "entry-3") {
+	if e = q.row("select cursor from service_log_streams where source_id=?", source).Scan(&cursor); e != nil || !strings.Contains(cursor, "entry-4") {
 		t.Fatal(cursor, e)
 	}
 	exec("delete from service_log_sources where id=?", source)
