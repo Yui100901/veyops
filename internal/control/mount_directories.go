@@ -5,11 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/Yui100901/veyops/internal/dockerinventory"
 	"io"
 	"net/url"
 	"path"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -41,15 +41,18 @@ func validMountPath(p string) bool {
 }
 
 type measuredPath struct {
-	Kind        string   `json:"kind"`
-	Label       string   `json:"label"`
-	Path        string   `json:"path"`
-	Bytes       *int64   `json:"bytes"`
-	Reclaimable *int64   `json:"reclaimableBytes"`
+	Kind        string `json:"kind"`
+	Label       string `json:"label"`
+	Path        string `json:"path"`
+	Bytes       *int64 `json:"bytes"`
+	Reclaimable *int64 `json:"reclaimableBytes"`
+	instance    string
+	size        int64
+	single      bool
 	Links       []object `json:"links"`
 }
 
-func (q *request) registeredPaths(t sshTarget, mount string) ([]measuredPath, []string, error) {
+func (q *request) registeredPaths(t sshTarget, mount string, images map[string][]object) ([]measuredPath, []string, error) {
 	const limit = 160
 	work, e := q.rows("select id,project_id,task_id,flow_name,workspace_path,inputs_json from execution_flow_runs where execution_server_id=? and workspace_path is not null and workspace_cleaned_at is null and deleted_at is null order by created_at desc,id limit 161", t.ID)
 	if e != nil {
@@ -113,19 +116,34 @@ func (q *request) registeredPaths(t sshTarget, mount string) ([]measuredPath, []
 		add(field(row, "workspace_path"), input.Simplified.Placement.Target.HostKeyFingerprint, "WORKSPACE", field(row, "flow_name"), href)
 	}
 	for _, row := range arts[:min(len(arts), limit)] {
-		var p struct{ ServerID, HostKeyFingerprint, Location, Path string }
+		var p struct {
+			ServerID, HostKeyFingerprint, Location, Path, ImageID, Owner, Kind string
+			SizeBytes                                                          int64
+		}
 		if json.Unmarshal([]byte(field(row, "physical_json")), &p) != nil {
 			note("部分产物实物登记无法读取")
 			continue
 		}
-		if p.ServerID != t.ID || p.Location != "SERVER_PATH" {
+		if p.ServerID != t.ID {
 			continue
 		}
 		id := field(row, "logical_artifact_id")
 		if id == "" {
 			id = field(row, "id")
 		}
-		add(p.Path, p.HostKeyFingerprint, "ARTIFACT", field(row, "artifact_name"), "#/projects/"+url.PathEscape(field(row, "project_id"))+"/artifacts?artifactId="+url.QueryEscape(id))
+		href := "#/projects/" + url.PathEscape(field(row, "project_id")) + "/artifacts?artifactId=" + url.QueryEscape(id)
+		if p.Location == "DOCKER_ENGINE" && p.HostKeyFingerprint == t.Fingerprint && dockerinventory.ImageID.MatchString(p.ImageID) {
+			images[p.ImageID] = append(images[p.ImageID], object{"label": field(row, "artifact_name"), "href": href})
+			continue
+		}
+		if p.Location != "SERVER_PATH" {
+			continue
+		}
+		add(p.Path, p.HostKeyFingerprint, "ARTIFACT", field(row, "artifact_name"), href)
+		if i, ok := index[p.Path]; ok && paths[i].Kind == "ARTIFACT" && len(paths[i].Links) == 1 && p.HostKeyFingerprint == t.Fingerprint && p.Owner == "MANAGED" && p.Kind == "FILE" {
+			paths[i].instance = field(row, "id")
+			paths[i].size = p.SizeBytes
+		}
 	}
 	return paths, notes, nil
 }
@@ -134,10 +152,14 @@ type directoryScan struct {
 	Changed          bool
 	Used             *int64
 	PossibleReflinks bool
+	Images           []layerImage
 	Rows             []struct {
-		Key   *int
-		Bytes int64
-		OK    bool
+		Image  string
+		Single bool
+		Size   int64
+		Key    *int
+		Bytes  int64
+		OK     bool
 	}
 	Notes []string
 }
@@ -150,17 +172,25 @@ func measuredDirectories(raw []byte, paths []measuredPath) (directoryScan, int64
 	if s.Changed {
 		return s, 0, reject(409, "挂载身份已变化，请刷新监控")
 	}
-	if s.Used == nil || *s.Used < 0 || s.Rows == nil || len(s.Rows) > len(paths) {
+	if s.Used == nil || *s.Used < 0 || s.Rows == nil || len(s.Rows) > 10000 || len(s.Images) > 64 {
 		return s, 0, errors.New("invalid directory scan")
 	}
 	var total int64
 	seen := map[int]bool{}
 	for _, r := range s.Rows {
+		if r.Image != "" {
+			if r.Key != nil || (r.Image != "*" && !dockerinventory.ImageID.MatchString(r.Image)) || r.Bytes < 0 || r.Bytes > (1<<53)-total {
+				return s, 0, errors.New("invalid layer measurement")
+			}
+			total += r.Bytes
+			continue
+		}
 		if r.Key == nil || *r.Key < 0 || *r.Key >= len(paths) || seen[*r.Key] || r.Bytes < 0 || r.Bytes > 1<<53 || total > (1<<53)-r.Bytes {
 			return s, 0, errors.New("invalid directory measurement")
 		}
 		seen[*r.Key] = true
 		if r.OK || r.Bytes > 0 {
+			paths[*r.Key].single = r.OK && r.Single && r.Size == paths[*r.Key].size && r.Size >= 0 && r.Size <= 2<<20
 			b := r.Bytes
 			paths[*r.Key].Bytes = &b
 		}
@@ -211,7 +241,9 @@ func (q *request) directoryAttribution() (any, error) {
 	if disk == nil || disk.MountID == nil || disk.DeviceID == nil {
 		return nil, reject(409, "挂载身份不可用，请刷新采样")
 	}
-	paths, notes, e := q.registeredPaths(t, mount)
+	combined := strings.HasSuffix(q.URL.Path, "/attribution")
+	imageLinks := map[string][]object{}
+	paths, notes, e := q.registeredPaths(t, mount, imageLinks)
 	if e != nil {
 		return nil, e
 	}
@@ -219,18 +251,29 @@ func (q *request) directoryAttribution() (any, error) {
 	for _, p := range paths {
 		names = append(names, p.Path)
 	}
-	input := encode(object{"mount": mount, "id": disk.MountID, "mountKey": disk.MountKey, "device": disk.DeviceID, "boot": host.Boot, "paths": names, "registeredImages": false})
+	input := encode(object{"mount": mount, "id": disk.MountID, "mountKey": disk.MountKey, "device": disk.DeviceID, "boot": host.Boot, "paths": names, "registeredImages": combined && len(imageLinks) > 0})
 	quote := func(v string) string { return "'" + strings.ReplaceAll(v, "'", "'\"'\"'") + "'" }
-	ctx, cancel := context.WithTimeout(q.Context(), 18*time.Second)
+	ctx, cancel := context.WithTimeout(q.Context(), 22*time.Second)
 	defer cancel()
 	var output snapshotBuffer
 	e = q.withDockerSSH(ctx, t, func(c *transport.SSHClient) error {
+		metadata := "null"
+		if combined {
+			cctx, stop := context.WithTimeout(ctx, 4*time.Second)
+			data, err := mountLayerMetadata(cctx, t.Socket, c)
+			stop()
+			if err != nil {
+				notes = append(notes, "本次无法读取 Docker 镜像层信息")
+			} else {
+				metadata = encode(data)
+			}
+		}
 		s, e := c.NewSession()
 		if e != nil {
 			return e
 		}
 		defer s.Close()
-		s.Stdin = strings.NewReader("null")
+		s.Stdin = strings.NewReader(metadata)
 		s.Stdout = &output
 		s.Stderr = io.Discard
 		return s.Run("exec python3 -I -S -c " + quote(mountscan.Probe) + " " + quote(input))
@@ -253,12 +296,22 @@ func (q *request) directoryAttribution() (any, error) {
 		v := *scan.Used - total
 		other = &v
 	}
-	sort.SliceStable(paths, func(i, j int) bool {
-		return paths[i].Bytes != nil && (paths[j].Bytes == nil || *paths[i].Bytes > *paths[j].Bytes)
-	})
+	var reclaim *int64
+	if combined && !scan.PossibleReflinks {
+		var checkNotes []string
+		reclaim, checkNotes = q.checkMeasuredFiles(ctx, t, mount, paths)
+		notes = append(notes, checkNotes...)
+	}
+	if e = q.verifyDocker(t); e != nil {
+		return nil, e
+	}
+	items, docker, e := mountLayerReport(t.ID, paths, scan, imageLinks)
+	if e != nil {
+		return nil, e
+	}
 	status := "COMPLETE"
 	if len(notes) > 0 {
 		status = "PARTIAL"
 	}
-	return object{"serverId": t.ID, "mount": mount, "sampledAt": at.Int64, "observedAt": now(), "status": status, "usedBytes": scan.Used, "attributedBytes": total, "unattributedBytes": other, "verifiedReclaimableBytes": nil, "items": paths, "notes": notes, "docker": object{"images": []object{}, "sharedBytes": nil}}, nil
+	return object{"serverId": t.ID, "mount": mount, "sampledAt": at.Int64, "observedAt": now(), "status": status, "usedBytes": scan.Used, "attributedBytes": total, "unattributedBytes": other, "verifiedReclaimableBytes": reclaim, "items": items, "notes": notes, "docker": docker}, nil
 }
