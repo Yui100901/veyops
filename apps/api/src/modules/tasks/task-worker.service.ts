@@ -21,6 +21,7 @@ import { lockTaskLease, TaskLeaseUnavailableError } from './task-lease';
 import { graphTaskKeyPrefix } from '../execution-graphs/graph-run-lifecycle';
 import { defaultServerConcurrency, SystemSettingsService } from '../system/system-settings.service';
 import {
+  inheritsServerSlot,
   isQueuedOperation,
   operationTaskTypes,
   readyOperationTasks,
@@ -229,7 +230,7 @@ export class TaskWorkerService implements OnApplicationBootstrap, OnModuleDestro
         running,
         shared:
           task.idempotency_key?.startsWith(graphTaskKeyPrefix) === true ||
-          isQueuedOperation(task.task_type, task.idempotency_key),
+          isQueuedOperation(task.task_type),
       });
     }
   }
@@ -352,7 +353,19 @@ export class TaskWorkerService implements OnApplicationBootstrap, OnModuleDestro
       .where((eb) =>
         eb.or([
           eb('task_type', 'not in', operationTaskTypes),
-          eb('idempotency_key', 'like', graphTaskKeyPrefix + '%'),
+          eb.exists(
+            eb
+              .selectFrom('task_targets as target')
+              .select('target.id')
+              .whereRef('target.task_id', '=', 'tasks.id')
+              .where('target.status', '=', 'PENDING')
+              .where(inheritsServerSlot(sql.ref('tasks.id'), sql.ref('target.server_id'))),
+          ),
+          eb.not(
+            eb.exists(
+              eb.selectFrom('task_targets').select('id').whereRef('task_id', '=', 'tasks.id'),
+            ),
+          ),
           eb('id', 'in', readyOperationTasks(db, limit, now)),
         ]),
       )

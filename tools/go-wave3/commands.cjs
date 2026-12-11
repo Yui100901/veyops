@@ -69,6 +69,8 @@ async function run(driver, url) {
                   'fixture-plan-hold',
                   'fixture-plan-output',
                   'fixture-pending',
+                  'fixture-delivery-hold',
+                  'fixture-delivery-output',
                   'stty -echo 2>/dev/null || true\nfixture-input',
                 ].includes(command)
               )
@@ -89,7 +91,7 @@ async function run(driver, url) {
                 });
                 return;
               }
-              if (command === 'fixture-pending') {
+              if (command === 'fixture-pending' || command === 'fixture-delivery-hold') {
                 channel.write('执行中\n');
                 return;
               }
@@ -228,6 +230,10 @@ async function run(driver, url) {
     const proposal = await json('/operation-plans/' + shared.id + '/preview', graphInput);
     assert.ok(proposal.graph.configurationHash);
     assert.equal(proposal.planRevision, shared.version);
+    await require('./delivery-slots.cjs').verifyDeliverySlots({
+      app, db, cookie, json, eventually, shared, ids,
+    });
+    if (process.argv.includes('--delivery-slots')) return;
 
     const schedule = {
       name: 'Scheduled shared graph',
@@ -533,7 +539,7 @@ async function main() {
   assert.ok(process.env.VEYOPS_TEST_POSTGRES_URL);
   const { withIsolatedPostgres } = require('../../apps/api/dist/tests/helpers/isolated-postgres');
   await withIsolatedPostgres(process.env.VEYOPS_TEST_POSTGRES_URL, async (url) =>
-    execFileSync(process.execPath, [__filename, 'postgres-isolated'], {
+    execFileSync(process.execPath, [__filename, 'postgres-isolated', ...process.argv.slice(3)], {
       stdio: 'inherit',
       env: { ...process.env, VEYOPS_ISOLATED_URL: url },
     }),

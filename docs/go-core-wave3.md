@@ -16,6 +16,10 @@
 
 ## 从演练库启动
 
+每台主机按系统设置 `maxConcurrentFlowsPerServer` 共享容量。项目执行流、发布流水线、执行图远程节点和普通命令在同一主机队列中按提交顺序排队。节点引用的执行流或祖先已占用同一台主机时，节点沿用该槽。节点在其他主机运行时按目标重新排队。仅在管理端运行且没有远端目标的节点可直接执行。
+
+迁移期间，Nest API 可以提交执行图，Go Worker 可以同时消费普通命令。未启用 Nest Worker 时，执行图的定期推进和节点执行需等切回对应执行器。可用 `node tools/go-wave3/commands.cjs sqlite --delivery-slots` 或 `postgres --delivery-slots` 单独复验两端的排队、取消和放行，测试使用 `VEYOPS_BINARY` 指向本次构建的 Go 程序。
+
 启用 `task-logs` 后，任务中心列表 `GET /api/v1/tasks/center` 直接读取 Go 控制面的任务和执行流记录。列表支持名称搜索、状态筛选、向前翻页和发布批次跳转。执行流内部的子运行、节点任务和已被替换的节点快照只出现在所属执行流详情。
 
 1. 在 SQLite 副本或独立 PostgreSQL schema 上启动迁移版 Nest API，设置 `WORKER_ENABLED=false`、`TASK_EXECUTOR=go`。API 仍负责未迁移路由。停掉该数据库原有的独立 TS Worker。演练期间，定时触发、执行图及其他未接管类型会等待。
