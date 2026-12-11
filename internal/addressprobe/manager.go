@@ -82,14 +82,11 @@ func (n network) check(ctx context.Context, raw string) (r Result) {
 			r.Trace.Durations[*r.Trace.Stage] = time.Since(stageStart).Milliseconds()
 		}
 	}()
-	u, err := url.Parse(raw)
-	if err != nil || len(raw) > 2048 || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
+	u, host := destination(raw)
+	if u == nil {
 		return
 	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || host == "metadata.google.internal" || host == "instance-data.ec2.internal" || u.Port() == "0" {
-		return
-	}
+	var err error
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	fail := func(err error, category string) {
@@ -202,4 +199,16 @@ func (n network) check(ctx context.Context, raw string) (r Result) {
 	}
 	fail(nil, "NETWORK")
 	return
+}
+
+func destination(raw string) (*url.URL, string) {
+	u, err := url.Parse(raw)
+	if err != nil || len(raw) > 2048 || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, ""
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || host == "metadata.google.internal" || host == "instance-data.ec2.internal" || u.Port() == "0" {
+		return nil, ""
+	}
+	return u, host
 }
