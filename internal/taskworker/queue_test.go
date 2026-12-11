@@ -191,6 +191,50 @@ func TestFencingAndRecovery(t *testing.T) {
 	})
 }
 
+func TestRecoveryFollowsEnabledTaskTypes(t *testing.T) {
+	databases(t, func(t *testing.T, q, _ *Queue) {
+		ctx := t.Context()
+		if err := q.own(ctx); err != nil {
+			t.Fatal(err)
+		}
+		expired := func(kind, payload, key, owner string) string {
+			id, _ := seedJob(t, q, 1)
+			statement(t, q, `update tasks set status='RUNNING',lease_expires_at=0,lease_owner=$1,
+				task_type=$2,payload_json=$3,idempotency_key=$4 where id=$5`, owner, kind, payload, key, id)
+			return id
+		}
+		const owner = "go-worker/restarted"
+		command := expired("COMMAND", "{}", "user-command", owner)
+		scheduled := expired("COMMAND", "{}", "operation-schedule:hourly", owner)
+		graph := expired("COMMAND", `{"graphModule":true}`, "graph-command", owner)
+		nest := expired("COMMAND", "{}", "nest-command", "nest-worker/other")
+		download := expired("IMAGE_OPERATION", `{"imageOperation":{"operation":"EXPORT","destination":"DOWNLOAD"}}`, "download", owner)
+		pull := expired("IMAGE_OPERATION", `{"imageOperation":{"operation":"PULL"}}`, "pull", owner)
+		file := expired("CONFIG_FILE", "{}", "file", owner)
+		check := func(recovered, untouched []string) {
+			t.Helper()
+			if err := q.recover(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range recovered {
+				if got := status(t, q, id); got != "NEEDS_ATTENTION" {
+					t.Errorf("expired task %s: got %s", id, got)
+				}
+			}
+			for _, id := range untouched {
+				if got := status(t, q, id); got != "RUNNING" {
+					t.Errorf("foreign task %s: got %s", id, got)
+				}
+			}
+		}
+		check([]string{command}, []string{scheduled, graph, nest, download, pull, file})
+		q.Schedules, q.ImageDownloads = true, true
+		check([]string{scheduled, download}, []string{graph, nest, pull, file})
+		q.files, q.ImageOperations = true, true
+		check([]string{pull, file}, []string{graph, nest})
+	})
+}
+
 func TestBatchTargetsIndependent(t *testing.T) {
 	databases(t, func(t *testing.T, q, _ *Queue) {
 		id, _ := seedJob(t, q, 10)
@@ -245,7 +289,7 @@ func TestBatchTargetsIndependent(t *testing.T) {
 		if e := q.db.QueryRow(q.sql("select count(*) from task_targets where task_id=$1 and status='SUCCESS'"), id).Scan(&count); e != nil || count != 9 {
 			t.Fatal(count, e)
 		}
-		log, e := tasklog.Read(dir, "logs/2026/12/"+id+".log", "", 0)
+		log, e := tasklog.Read(dir, "logs/2026/12/"+id+".log", "", 0, true)
 		if e != nil || strings.Count(log.Content, "完成") != 9 {
 			t.Fatal(log, e)
 		}

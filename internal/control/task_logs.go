@@ -44,7 +44,7 @@ func readTaskLog(q *request, offset int64) (tasklog.Chunk, string, error) {
 	if dir == "" {
 		dir = "data"
 	}
-	chunk, e := tasklog.Read(dir, key, server, offset)
+	chunk, e := tasklog.Read(dir, key, server, offset, terminalTask(status))
 	return chunk, status, e
 }
 func (a *API) taskLogs(r chi.Router) {

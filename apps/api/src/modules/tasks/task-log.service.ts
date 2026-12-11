@@ -79,8 +79,8 @@ export class TaskLogService {
   appendTarget(key: string, serverId: string, text: string) {
     this.write(this.targetKey(key, serverId), text);
   }
-  readTarget(key: string | null, serverId: string | null, offset = 0) {
-    return this.read(key && serverId ? this.targetKey(key, serverId) : null, offset);
+  readTarget(key: string | null, serverId: string | null, offset = 0, complete = true) {
+    return this.read(key && serverId ? this.targetKey(key, serverId) : null, offset, complete);
   }
   private targetKey(key: string, serverId: string) {
     if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(serverId))
@@ -94,10 +94,10 @@ export class TaskLogService {
     appendFileSync(file, redactTaskLog(text), { encoding: 'utf8', mode: 0o600 });
     return file;
   }
-  read(key: string | null, offset = 0): { content: string; nextOffset: number } {
-    return this.readChunk(key, () => offset) ?? { content: '', nextOffset: offset };
+  read(key: string | null, offset = 0, complete = true): { content: string; nextOffset: number } {
+    return this.readChunk(key, () => offset, complete) ?? { content: '', nextOffset: offset };
   }
-  private readChunk(key: string | null, position: (size: number) => number) {
+  private readChunk(key: string | null, position: (size: number) => number, complete = true) {
     if (!key) return undefined;
     let fd: number;
     try {
@@ -113,12 +113,14 @@ export class TaskLogService {
       const bytes = readSync(fd, buffer, 0, buffer.length, start);
       let end = bytes;
       // End chunks at a UTF-8 boundary so offset based continuation is lossless.
-      if (start + bytes < size && end > 0) {
+      if ((!complete || start + bytes < size) && end > 0) {
         let lead = end - 1;
         while (lead > 0 && (buffer[lead]! & 0xc0) === 0x80) lead--;
         const first = buffer[lead]!;
-        const expected =
-          first < 0x80 ? 1 : (first & 0xe0) === 0xc0 ? 2 : (first & 0xf0) === 0xe0 ? 3 : 4;
+        let expected = 1;
+        if (first >= 0xc2 && first <= 0xdf) expected = 2;
+        else if (first >= 0xe0 && first <= 0xef) expected = 3;
+        else if (first >= 0xf0 && first <= 0xf4) expected = 4;
         if (end - lead < expected) end = lead;
       }
       return { content: buffer.subarray(0, end).toString('utf8'), nextOffset: start + end };

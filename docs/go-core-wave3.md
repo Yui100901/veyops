@@ -57,3 +57,7 @@ TASK_EXECUTOR=go WORKER_ENABLED=true GO_WORKER_MAX_JOBS=4 \
 | #86 | 原生方案版本编辑、步骤/条件链执行、文件差异预览、确认、失败重试与恢复申请。React 确认时提交预览所见的方案修订，编辑后要求重新预览；已入队任务保留原版本。 | FLOW_V2 画布语义编译和批量运行共用 Nest 项目执行图引擎，由 #99 接替。 |
 
 自动化入口为 `.github/workflows/go-core.yml`、`tools/go-wave3/commands.cjs` 和 `tools/acceptance/config-file-distribution-browser.cjs`。本地运行 Go 竞态测试时，可通过 `VEYOPS_TEST_POSTGRES_URL` 提供临时 PostgreSQL 数据库，通过 `VEYOPS_TEST_SSHD` 指定 OpenSSH 服务端程序。
+
+回收过期租约与领取任务使用相同的开关和归属条件。停用调度、文件或镜像任务的 Worker 会把这些任务留给启用了相应能力的 Worker。Nest 与 Go 清理过期配置预览时，都先检查是否还有任务引用这份内容并等待完成。
+
+任务日志的字节游标会保留运行中日志末尾尚未写完整的 UTF-8 字符。重连后从同一个游标读取即可继续显示。交互终端按不同的遮盖内容计数，同一输入重复提交时复用现有规则，标准输出和标准错误都应用该规则。

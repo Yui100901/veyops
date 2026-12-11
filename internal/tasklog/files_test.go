@@ -17,11 +17,11 @@ func TestOffsetAndCleanup(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	a, e := Read(dir, key, "", 0)
+	a, e := Read(dir, key, "", 0, true)
 	if e != nil || a.Next != Window-1 {
 		t.Fatal(a.Next, e)
 	}
-	b, e := Read(dir, key, "", a.Next)
+	b, e := Read(dir, key, "", a.Next, true)
 	if e != nil || a.Content+b.Content != text {
 		t.Fatal(b, e)
 	}
@@ -56,7 +56,35 @@ func TestOffsetAndCleanup(t *testing.T) {
 	if e = os.Symlink(filepath.Join(dir, "other"), filepath.Join(dir, key)); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = Read(dir, key, "", 0); e == nil {
+	if _, e = Read(dir, key, "", 0, true); e == nil {
 		t.Fatal("followed symlink")
+	}
+}
+
+func TestLiveOffsetWaitsForCompleteCharacter(t *testing.T) {
+	dir := t.TempDir()
+	key := "logs/live.log"
+	for _, server := range []string{"", "00000000-0000-4000-8000-000000000001"} {
+		appendBytes := func(b []byte) {
+			t.Helper()
+			if _, err := Append(dir, key, server, b); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check := func(offset int64, complete bool, text string, next int64) {
+			t.Helper()
+			chunk, err := Read(dir, key, server, offset, complete)
+			if err != nil || chunk != (Chunk{Content: text, Next: next}) {
+				t.Fatalf("offset %d: got %+v, %v", offset, chunk, err)
+			}
+		}
+		word := []byte("行")
+		appendBytes(append([]byte("ok "), word[:1]...))
+		check(0, false, "ok ", 3)
+		check(3, false, "", 3)
+		appendBytes(word[1:])
+		check(3, false, "行", 6)
+		appendBytes(word[:1])
+		check(6, true, "�", 7)
 	}
 }
