@@ -21,6 +21,7 @@ import {
   PostgresProtectionEngine,
   ProtectionEngineError,
   type PhysicalCopy,
+  type ProtectionStage,
 } from './postgres-protection-engine';
 import {
   assertScope,
@@ -69,6 +70,7 @@ const names: Record<Kind, string> = {
 const safeErrors = new Set([
   'BACKUP_FAILED',
   'STORAGE_FAILED',
+  'TOOL_VERSION_MISMATCH',
   'INTEGRITY_FAILED',
   'ISOLATION_FAILED',
   'RESTORE_FAILED',
@@ -453,6 +455,19 @@ export class ServiceProtectionService implements OnModuleInit {
         await lockScope(tx, scope);
         return fn(tx);
       });
+    const enter = async (stage: ProtectionStage) => {
+      await persist((tx) =>
+        this.audit.record(
+          job.created_by,
+          'service-protection.stage',
+          'service',
+          scope.serviceId,
+          { taskId: task.id, copyId: job.copy_id, stage },
+          tx,
+        ),
+      );
+      ctx.log(stage + '\n');
+    };
     let errorCode: string | null = 'AUTHORIZATION_CHANGED';
     try {
       const actor = await db
@@ -492,6 +507,7 @@ export class ServiceProtectionService implements OnModuleInit {
           config.source,
           config.storage,
           ctx.signal,
+          enter,
         );
         await persist(async (tx) => {
           await tx
@@ -531,6 +547,7 @@ export class ServiceProtectionService implements OnModuleInit {
           config.check,
           config.source,
           ctx.signal,
+          enter,
         );
         const now = Date.now();
         await persist(async (tx) => {

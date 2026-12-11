@@ -29,6 +29,7 @@ export interface MarkerCheck {
   value?: string;
 }
 export interface PhysicalCopy {
+  dumpMajor?: number;
   id: string;
   path: string;
   size: number;
@@ -38,7 +39,16 @@ export interface PhysicalCopy {
   storageHostId: string;
 }
 
+export type ProtectionStage =
+  | 'DUMP'
+  | 'TRANSFER_TO_VAULT'
+  | 'PUBLISH'
+  | 'INSPECT_COPY'
+  | 'TRANSFER_TO_DRILL'
+  | 'RESTORE_AND_CHECK';
+type StageReceipt = (stage: ProtectionStage) => Promise<void>;
 const messages = {
+  TOOL_VERSION_MISMATCH: 'PostgreSQL 工具与连接的数据库主版本不匹配，或验证库版本早于归档',
   AUTHORIZATION_CHANGED: '服务器或凭据授权已变更',
   BACKUP_FAILED: '数据库一致性导出失败，请检查数据库、客户端版本和读取权限',
   STORAGE_FAILED: '异机副本写入或读取失败，请检查存储连接、目录权限和可用空间',
@@ -89,6 +99,7 @@ function matchesCopy(copy: PhysicalCopy, vault: BackupVault) {
     !systemId.test(copy.sourceSystemId) ||
     copy.sourceHostId === copy.storageHostId ||
     !Number.isSafeInteger(copy.size) ||
+    (copy.dumpMajor !== undefined && (!Number.isInteger(copy.dumpMajor) || copy.dumpMajor < 10)) ||
     copy.size <= 0
   ) {
     throw new ProtectionEngineError('INTEGRITY_FAILED');
@@ -277,6 +288,7 @@ export class PostgresProtectionEngine {
     source: PgLocation,
     vault: BackupVault,
     signal?: AbortSignal,
+    enter?: StageReceipt,
   ): Promise<PhysicalCopy> {
     const path = storedPath(id, vault);
     if (source.target.id === vault.target.id) throw new ProtectionEngineError('ISOLATION_FAILED');
@@ -293,6 +305,7 @@ export class PostgresProtectionEngine {
       'BACKUP_FAILED',
       signal,
       async (args, sourceFile) => {
+        await enter?.('DUMP');
         const dump = await this.remote(
           source.target,
           'dump',
@@ -301,6 +314,9 @@ export class PostgresProtectionEngine {
           signal,
         );
         if (
+          typeof dump.dumpMajor !== 'number' ||
+          !Number.isInteger(dump.dumpMajor) ||
+          dump.dumpMajor < 10 ||
           typeof dump.sha256 !== 'string' ||
           !sha256.test(dump.sha256) ||
           typeof dump.size !== 'number' ||
@@ -314,6 +330,7 @@ export class PostgresProtectionEngine {
           id,
           path,
           size: dump.size,
+          dumpMajor: dump.dumpMajor,
           sha256: dump.sha256,
           sourceSystemId: dump.sourceSystemId,
           sourceHostId,
@@ -327,6 +344,7 @@ export class PostgresProtectionEngine {
             'STORAGE_FAILED',
             signal,
             async (store, destination) => {
+              await enter?.('TRANSFER_TO_VAULT');
               await this.transfer(
                 source.target,
                 sourceFile,
@@ -335,6 +353,7 @@ export class PostgresProtectionEngine {
                 copy,
                 signal,
               );
+              await enter?.('PUBLISH');
               await this.remote(
                 vault.target,
                 'publish',
@@ -356,6 +375,7 @@ export class PostgresProtectionEngine {
     check: MarkerCheck | null,
     currentSource: PgLocation,
     signal?: AbortSignal,
+    enter?: StageReceipt,
   ) {
     matchesCopy(copy, vault);
     const vaultArgs = {
@@ -365,6 +385,7 @@ export class PostgresProtectionEngine {
       sha256: copy.sha256,
       size: copy.size,
     };
+    await enter?.('INSPECT_COPY');
     await this.remote(vault.target, 'inspect', vaultArgs, 'STORAGE_FAILED', signal);
     const [targetHost, productionHost] = await Promise.all([
       this.host(validation.target, 'RESTORE_FAILED', signal),
@@ -393,9 +414,11 @@ export class PostgresProtectionEngine {
       'RESTORE_FAILED',
       signal,
       async (args, destination) => {
+        await enter?.('TRANSFER_TO_DRILL');
         await guarded('STORAGE_FAILED', () =>
           this.transfer(vault.target, copy.path, validation.target, destination, copy, signal),
         );
+        await enter?.('RESTORE_AND_CHECK');
         const report = await this.remote(
           validation.target,
           'restore',
@@ -404,6 +427,7 @@ export class PostgresProtectionEngine {
             ...login,
             sourceSystemId: copy.sourceSystemId,
             currentSourceSystemId: current.systemId,
+            dumpMajor: copy.dumpMajor,
             size: copy.size,
             sha256: copy.sha256,
             check,
@@ -419,7 +443,11 @@ export class PostgresProtectionEngine {
           report.systemId === copy.sourceSystemId
         )
           throw new ProtectionEngineError('RESTORE_FAILED');
-        return { database: report.database, systemId: report.systemId };
+        return {
+          database: report.database,
+          systemId: report.systemId,
+          restoreMajor: report.restoreMajor,
+        };
       },
     );
   }
