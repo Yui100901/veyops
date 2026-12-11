@@ -139,6 +139,7 @@ export class AiContextDto {
 }
 
 export class AiChatDto {
+  @IsOptional() @Matches(/^[a-zA-Z0-9_-]{1,100}$/) runId?: string;
   @IsString() @MinLength(1) @MaxLength(16000) message!: string;
   @IsOptional() @IsUUID() conversationId?: string;
   @IsOptional() @IsUUID() projectId?: string;

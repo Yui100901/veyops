@@ -146,7 +146,7 @@ async function verify(driver, url) {
         credentialId: credential.id,
         hostKeyFingerprint: fingerprint,
       });
-      return { id, serverId: server.id, read, write, inode, start };
+      return { id, serverId: server.id, port, fingerprint, read, write, inode, start };
     }
     async function finish(taskId, expected) {
       const end = Date.now() + 60_000;
@@ -162,6 +162,7 @@ async function verify(driver, url) {
       assert.fail('Timed out waiting for configuration task ' + taskId);
     }
     const a = await machine('A');
+    if (driver === 'sqlite') await require('../go-wave6/target-git.cjs').verifyTargetGit(binary, a, clientKey);
     const b = await machine('B');
     const aOriginal = a.inode();
     const ids = [a.serverId, b.serverId];

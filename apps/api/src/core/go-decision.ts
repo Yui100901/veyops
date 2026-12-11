@@ -14,10 +14,11 @@ type Request =
   | { operation: 'cancel-flow'; actor: string; id: string; project: string };
 type Receipt = { code: number; message?: string; runs?: string[] };
 
-// A configured worker owns the write. A lost reply must never repeat the mutation in TypeScript.
-export async function applyGoDecision(request: Request): Promise<string[] | undefined> {
-  const binary = process.env.VEYOPS_DECISION_GO_BINARY;
-  if (!binary) return undefined;
+export async function goDatabaseCommand<T>(
+  binary: string,
+  command: 'apply-decision' | 'tool-receipt',
+  request: unknown,
+): Promise<T> {
   if (!isAbsolute(binary)) throw new ServiceUnavailableException('Go 决策程序需要使用绝对路径');
   const env = { ...process.env };
   if ((env.DATABASE_CLIENT || 'sqlite') === 'sqlite') {
@@ -25,23 +26,16 @@ export async function applyGoDecision(request: Request): Promise<string[] | unde
       throw new ServiceUnavailableException('Go 决策程序需要共享的数据库文件');
     env.DATABASE_PATH = resolve(workspaceRoot, env.DATABASE_PATH || 'data/database/app.db');
   }
-  const receipt = await new Promise<Receipt>((done, fail) => {
+  return new Promise<T>((done, fail) => {
     const unavailable = () => fail(new ServiceUnavailableException('无法确认操作结果，请重试'));
     const child = execFile(
       binary,
-      ['apply-decision'],
+      [command],
       { env, windowsHide: true, timeout: 30_000, maxBuffer: 4 << 20 },
       (error, stdout) => {
         if (error) return unavailable();
         try {
-          const parsed = JSON.parse(stdout) as Receipt;
-          if (
-            typeof parsed?.code !== 'number' ||
-            (parsed.runs !== undefined &&
-              (!Array.isArray(parsed.runs) || parsed.runs.some((id) => typeof id !== 'string')))
-          )
-            return unavailable();
-          done(parsed);
+          done(JSON.parse(stdout));
         } catch {
           unavailable();
         }
@@ -50,6 +44,19 @@ export async function applyGoDecision(request: Request): Promise<string[] | unde
     child.stdin?.on('error', unavailable);
     child.stdin?.end(JSON.stringify(request));
   });
+}
+
+// A configured worker owns the write. A lost reply must never repeat the mutation in TypeScript.
+export async function applyGoDecision(request: Request): Promise<string[] | undefined> {
+  const binary = process.env.VEYOPS_DECISION_GO_BINARY;
+  if (!binary) return undefined;
+  const receipt = await goDatabaseCommand<Receipt>(binary, 'apply-decision', request);
+  if (
+    typeof receipt?.code !== 'number' ||
+    (receipt.runs !== undefined &&
+      (!Array.isArray(receipt.runs) || receipt.runs.some((id) => typeof id !== 'string')))
+  )
+    throw new ServiceUnavailableException('Go 决策程序返回了未知状态');
   switch (receipt.code) {
     case 200:
       return receipt.runs ?? [];
