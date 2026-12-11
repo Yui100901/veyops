@@ -53,3 +53,5 @@ HTTP 探针从目标服务器访问服务，沿用目标的 DNS 和信任证书�
 ### Go 镜像构建
 
 将 Worker 的 `VEYOPS_BUILD_GO_BINARY` 设置为同版本 `veyops` 的绝对路径后，内置 Dockerfile 构建和历史镜像重建将已核验的 tar 字节流交给 Go Docker 客户端。管理端使用所选 Unix socket，目标端使用原 SSH 指纹和凭据；两端均在构建前复核 Engine ID，构建后按独立标签核对不可变镜像 ID。自定义构建命令继续由所选解释器执行。
+
+历史镜像重建可将 `VEYOPS_REBUILD_ARGS_GO_BINARY` 指向已编译的 `veyops` 绝对路径。预览显示构建参数引用和修订差异。Worker 在调用 Engine 前重新读取同项目的非敏感变量；集合归档、参数修订变化或引用失效会中止构建。
