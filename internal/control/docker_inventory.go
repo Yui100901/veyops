@@ -109,6 +109,7 @@ func (q *request) verifyDocker(t sshTarget) error {
 	return nil
 }
 func (a *API) dockerInventory(r chi.Router) {
+	a.mountReportRoutes(r)
 	const rebuilds = "projects/{project}/image-rebuilds"
 	a.route(r, "GET", rebuilds+"/artifacts/{artifact}", 200, signed, (*request).imageRebuildOrigin)
 	a.route(r, "GET", rebuilds+"/servers/{server}/images/{image}", 200, signed, (*request).serverImageRebuilds)
