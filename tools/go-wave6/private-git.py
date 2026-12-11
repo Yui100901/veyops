@@ -13,10 +13,15 @@ for name in ('frontend', 'api'):
     work = root / name
     subprocess.run(['git', 'init', '-q', '-b', 'main', str(work)], check=True)
     (work / 'version').write_text(name)
+    (work / 'settings').mkdir()
+    (work / 'settings' / 'release.env').write_text('CHANNEL=' + name + '\n')
+    (work / 'empty.env').write_bytes(b'')
+    (work / 'oversize.env').write_bytes(b'x' * 65537)
+    (work / 'alias').symlink_to('settings')
     def git(*args):
         return subprocess.check_output(['git', '-C', str(work), '-c', 'user.name=fixture',
                                         '-c', 'user.email=ops@example.invalid', *args]).strip()
-    git('add', 'version')
+    git('add', '.')
     git('commit', '-qm', 'first')
     git('tag', '-a', 'v1', '-m', 'first')
     git('clone', '--bare', str(work), str(root / (name + '.git')))

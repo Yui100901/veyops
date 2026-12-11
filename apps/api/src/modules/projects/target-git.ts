@@ -8,12 +8,13 @@ export type TargetGitSession = {
   signal: AbortSignal;
 };
 export type TargetGitRequest = {
-  action: 'resolve' | 'checkout';
+  action: 'resolve' | 'checkout' | 'file';
   mode: 'BRANCH' | 'TAG' | 'COMMIT';
   selected: string;
   eventRef?: string;
   eventSHA?: string;
   staging?: string;
+  file?: string;
   full?: boolean;
 };
 export type TargetGitReceipt = {
@@ -22,6 +23,7 @@ export type TargetGitReceipt = {
   tag?: string;
   eventPinned?: true;
   shallow: boolean;
+  content?: string;
 };
 
 export async function targetGit(
@@ -44,13 +46,14 @@ export async function targetGit(
   child.stdin.on('error', () => {});
   const { target, credential } = session;
   child.stdin.end(JSON.stringify({ ...request, ...repo, target, credential }));
+  const limit = request.action === 'file' ? 90 * 1024 : 16384;
   let output = '';
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', (chunk: string) => {
-    if (output.length <= 16384) output += chunk;
-    if (output.length > 16384) child.kill();
+    if (output.length <= limit) output += chunk;
+    if (output.length > limit) child.kill();
   });
-  if ((await done) !== 0 || output.length > 16384)
+  if ((await done) !== 0 || output.length > limit)
     throw Error('目标服务器无法核实仓库、凭据或固定提交');
   const receipt = JSON.parse(output) as TargetGitReceipt;
   if (

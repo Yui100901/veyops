@@ -9,7 +9,7 @@ git_safe() {
     -c http.followRedirects=false -c credential.helper= \
     -c 'credential.helper=!f() { test "$1" = get || exit 0; printf "username=%s\npassword=%s\n" "$VEYOPS_GIT_USER" "$VEYOPS_GIT_PASS"; }; f' "$@"
 }
-action=$1 url=$2 mode=$3 selected=$4 event_ref=$5 event_sha=$6 staging=$7 depth=$8
+action=$1 url=$2 mode=$3 selected=$4 event_ref=$5 event_sha=$6 staging=$7 depth=$8 file=$9
 branch='' tag='' sha='' pinned=false shallow=false
 case "$mode" in
   BRANCH)
@@ -75,3 +75,27 @@ if test "$action" = checkout || test "$mode" = COMMIT || test "$pinned" = true; 
   fi
 fi
 printf '%s\n' "$sha" "$branch" "$tag" "$pinned" "$shallow"
+
+if test "$action" = file; then
+  tree=$sha remaining=$file
+  while :; do
+    part=${remaining%%/*}
+    entry=$(git_safe --literal-pathspecs ls-tree "$tree" -- "$part")
+    if test -z "$entry"; then printf 'missing\n'; exit 0; fi
+    header=$(printf '%s\n' "$entry" | cut -f1)
+    mode=${header%% *} object=${header##* }
+    if test "$part" = "$remaining"; then
+      case "$mode" in 100644|100755) ;; *) exit 1;; esac
+      size=$(git_safe cat-file -s "$object")
+      test "$size" -le 65536
+      git_safe cat-file blob "$object" > "$tmp/content"
+      test "$(wc -c < "$tmp/content")" -eq "$size"
+      printf 'blob:'
+      base64 -w0 "$tmp/content"
+      printf '\n'
+      break
+    fi
+    test "$mode" = 040000
+    tree=$object remaining=${remaining#*/}
+  done
+fi

@@ -719,10 +719,22 @@ export class SimplifiedFlowRunService {
         path: environmentFilePath(rawPath),
       };
       const readFile = (fixed: NonNullable<typeof pin>) => {
-        const key = JSON.stringify(fixed);
+        const target =
+          process.env.VEYOPS_TARGET_GIT_GO_BINARY && placement.location === 'TARGET'
+            ? placement.target
+            : undefined;
+        const access = fixedSources.find(
+          ({ source }) =>
+            source.repositoryId === fixed.repositoryId && source.commitSha === fixed.commitSha,
+        )?.source.access;
+        const key = JSON.stringify([target?.id, fixed, access]);
         let inspected = batch?.environmentFiles.get(key);
         if (!inspected) {
-          inspected = this.metadata.inspectGraphEnvironmentFile(projectId, fixed, [fixed.path]);
+          inspected = target
+            ? this.workspaces
+                .targetEnvironmentFile(projectId, fixed, access, target)
+                .then((values) => values && { path: fixed.path, keys: Object.keys(values) })
+            : this.metadata.inspectGraphEnvironmentFile(projectId, fixed, [fixed.path]);
           batch?.environmentFiles.set(key, inspected);
         }
         return inspected;
@@ -1837,9 +1849,24 @@ export class SimplifiedFlowRunService {
       return { ...facts, sources: actual };
     }
     const { values, secrets } = await resolveExecutionVariables(this.credentials, plan.environment);
-    const file = plan.dotenv
-      ? await this.metadata.readGraphEnvironmentFile(projectId, plan.dotenv)
-      : {};
+    const readFile = async (id: string, pin: GraphEnvironmentFilePin) => {
+      if (!process.env.VEYOPS_TARGET_GIT_GO_BINARY || plan.placement.location !== 'TARGET')
+        return this.metadata.readGraphEnvironmentFile(id, pin);
+      const access = plan.sources.find(
+        ({ source }) =>
+          source.repositoryId === pin.repositoryId && source.commitSha === pin.commitSha,
+      )?.source.access;
+      const values = await this.workspaces.targetEnvironmentFile(
+        id,
+        pin,
+        access,
+        plan.placement.target,
+        context.signal,
+      );
+      if (!values) throw new ConflictException('已确认的仓库环境文件无法取得，请重新预览');
+      return values;
+    };
+    const file = plan.dotenv ? await readFile(projectId, plan.dotenv) : {};
     const sourceCommit =
       plan.sources[0]?.source.commitSha ?? plan.workspaceSource?.sources[0]?.commitSha;
     const environment = {
@@ -1860,7 +1887,7 @@ export class SimplifiedFlowRunService {
         projectId,
         plan.environmentFiles,
         environment,
-        (id, pin) => this.metadata.readGraphEnvironmentFile(id, pin),
+        readFile,
       );
     Object.assign(
       environment.values,

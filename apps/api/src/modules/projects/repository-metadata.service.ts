@@ -501,7 +501,7 @@ export class RepositoryMetadataService {
   async readTargetGit(
     projectId: string,
     repositoryId: string,
-    access: RepositoryAccess,
+    access: RepositoryAccess | undefined,
     session: TargetGitSession,
     request: TargetGitRequest,
   ) {
@@ -519,7 +519,7 @@ export class RepositoryMetadataService {
       if (
         !c ||
         !isGitCredentialType(c.type) ||
-        (access.credentialNonce !== undefined && access.credentialNonce !== c.nonce)
+        (access?.credentialNonce !== undefined && access.credentialNonce !== c.nonce)
       )
         throw new ConflictException('Git 凭据已变化，请重新预览');
       const secret = await this.credentials.decrypt(repository.credential_id, c.nonce);
