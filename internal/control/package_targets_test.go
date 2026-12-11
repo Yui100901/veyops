@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -75,7 +76,7 @@ func TestLivePackageTargetNames(t *testing.T) {
 func TestPackageTargetChecks(t *testing.T) {
 	for _, mode := range []string{"stable", "denied", "partial", "changed engine"} {
 		t.Run(mode, func(t *testing.T) {
-			infoCalls := 0
+			var infoCalls atomic.Int32
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet && r.Method != http.MethodHead {
 					t.Errorf("unexpected write %s", r.Method)
@@ -85,8 +86,7 @@ func TestPackageTargetChecks(t *testing.T) {
 				case "/_ping":
 					w.Header().Set("API-Version", "1.49")
 				case "/info":
-					infoCalls++
-					if infoCalls == 2 && mode == "changed engine" {
+					if infoCalls.Add(1) == 2 && mode == "changed engine" {
 						fmt.Fprint(w, `{"ID":"other"}`)
 					} else {
 						fmt.Fprint(w, `{"ID":"first"}`)
