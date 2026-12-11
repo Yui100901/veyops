@@ -187,7 +187,9 @@ func (j journal) advance(r Request) (bool, error) {
 	where := " WHERE id=@id AND status='RUNNING' AND (CAST(@task AS TEXT) IS NULL OR task_target_id IN (SELECT id FROM task_targets WHERE task_id=@task))"
 	now := time.Now().UnixMilli()
 	if r.Op == "activate" {
-		return j.update("UPDATE deployment_records SET activated_at=@now, compose_release_json=COALESCE(@compose,compose_release_json)"+where, []string{"now", "compose", "id", "task"}, now, jsonText(r.Compose), r.ID, task)
+		// A retried acknowledgement refers to the original activation. Preserve its time and evidence.
+		return j.update(`UPDATE deployment_records SET activated_at=COALESCE(activated_at,@now),
+compose_release_json=CASE WHEN activated_at IS NULL THEN COALESCE(@compose,compose_release_json) ELSE compose_release_json END`+where, []string{"now", "compose", "id", "task"}, now, jsonText(r.Compose), r.ID, task)
 	}
 	var observed *int64
 	if r.Health != "NOT_CHECKED" {
