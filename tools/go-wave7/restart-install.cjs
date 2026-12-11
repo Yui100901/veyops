@@ -253,19 +253,46 @@ async function main(driver, urls) {
             );
           }
         });
-      if (mode === 'fresh') {
-        await withHost(binary, ['serve', '--standalone'], {
-          ...env, TASK_EXECUTOR: 'go', WORKER_ENABLED: 'true', VEYOPS_AI_AGENT_ENABLED: 'false',
-        }, async (origin) => {
+      const standalone = {
+        ...env,
+        TASK_EXECUTOR: 'go',
+        WORKER_ENABLED: 'true',
+        VEYOPS_AI_AGENT_ENABLED: 'false',
+      };
+      let graphPath, saved;
+      for (let boot = 0; boot < 3; boot++) {
+        await withHost(binary, ['serve', '--standalone'], standalone, async (origin) => {
           const deadline = Date.now() + 10000;
           for (;;) {
-            const response = await fetch(origin + '/readyz/worker', {signal: AbortSignal.timeout(1000)});
+            const response = await fetch(origin + '/readyz/worker', {
+              signal: AbortSignal.timeout(1000),
+            });
             if (response.ok && (await response.json()).ready) break;
             assert.ok(Date.now() < deadline, 'Embedded worker failed to become ready');
             await delay(50);
           }
-          assert.ok((await (await request(origin, '/ai/policies', cookie)).json()).data.system);
-          assert.equal((await (await request(origin, '/auth/me', cookie)).json()).data.username, 'root');
+          const api = async (path, body) =>
+            (await (await request(origin, path, cookie, body)).json()).data;
+          assert.ok((await api('/ai/policies')).system);
+          assert.equal((await api('/auth/me')).username, 'root');
+          if (boot === 0) {
+            const project = await api('/projects', { name: 'Standalone release', slug: 'standalone-release' });
+            graphPath = '/projects/' + project.id + '/execution-graph';
+            const draft = await api(graphPath);
+            assert.equal(draft.firstReleaseAvailable, true);
+            saved = await api(graphPath + '/draft/first-release', {
+              expectedRevision: draft.revision,
+              wholeWorkspace: true,
+              buildCommand: 'make',
+              deployCommand: 'make install',
+            });
+            assert.equal(saved.revision, draft.revision + 1);
+          }
+          assert.deepEqual(await api(graphPath), saved);
+          assert.deepEqual(await api(graphPath + '/triggers'), []);
+          if (mode === 'upgrade') {
+            assert.equal((await api('/tasks/10000000-0000-4000-8000-000000000003/logs')).content, '历史任务完成\n');
+          }
           const missing = await fetch(origin + '/api/v1/missing-standalone-route');
           assert.equal(missing.status, 404);
           assert.equal((await missing.json()).error.code, 'HTTP_404');

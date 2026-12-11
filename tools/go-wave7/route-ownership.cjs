@@ -8,6 +8,64 @@ const { join } = require('node:path');
 const key = (method, path) =>
   method + ' ' + path.replace(/\{[^}]+\}|:[\w]+/g, ':param').replace(/\/$/, '');
 
+async function baselineOwnership(inventory, routes) {
+  const owners = (await fs.readFile('tools/migration-baseline/write-owners.tsv', 'utf8'))
+    .trimEnd()
+    .split('\n')
+    .slice(1)
+    .map((line) => {
+      const [owner, names, transition] = line.split('\t');
+      return { owner, tables: names.split(' '), transition };
+    });
+  const byTable = new Map();
+  for (const { owner, tables } of owners) {
+    for (const table of tables) {
+      assert.ok(!byTable.has(table), 'Multiple baseline owners for ' + table);
+      byTable.set(table, owner);
+    }
+  }
+  const domain = (source) => {
+    const name = source.match(/\/modules\/([^/]+)\//)?.[1];
+    assert.ok(name, 'Missing baseline module for ' + source);
+    return name;
+  };
+  const modules = new Map();
+  const get = (source) => {
+    const name = domain(source);
+    if (!modules.has(name))
+      modules.set(name, { routes: [], writes: [], timers: [], taskHandlers: [] });
+    return modules.get(name);
+  };
+  for (const r of routes) {
+    if (r.baselineController)
+      get(r.baselineController).routes.push({ method: r.method, path: r.path, entry: r.entry });
+  }
+  for (const [kind, first, second, operations] of inventory) {
+    if (kind === 'table-write') {
+      const owner = byTable.get(first);
+      assert.ok(owner, 'Missing migration owner for table ' + first);
+      get(second).writes.push({
+        table: first,
+        owner,
+        source: second,
+        operations: operations.split(','),
+      });
+    } else if (kind === 'timer') {
+      get(first).timers.push({ source: first, method: second });
+    } else if (kind === 'handler') {
+      get(second).taskHandlers.push({ type: first, source: second });
+    }
+  }
+  return {
+    rollbackRevision: '4757176a9e33888eb86dceee6f0e86a2789b6f1f',
+    tableOwners: owners,
+    modules: Object.fromEntries([...modules].sort(([a], [b]) => a.localeCompare(b))),
+    routesAddedAfterBaseline: routes
+      .filter((r) => !r.baselineController)
+      .map(({ method, path, entry }) => ({ method, path, entry })),
+  };
+}
+
 async function main() {
   const output = process.argv[2];
   assert.ok(output && process.env.VEYOPS_BINARY, 'Pass an output path and set VEYOPS_BINARY');
@@ -92,6 +150,7 @@ async function main() {
     const report = {
       revision: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
       counts,
+      baselineOwnership: await baselineOwnership(inventory, routes),
       routes,
       nestTaskHandlers: [...registry.handlers.keys()].sort(),
       moduleFixtures: require('../migration-baseline/modules.json'),

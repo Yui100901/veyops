@@ -13,9 +13,9 @@ import (
 // release without erasing the failure that triggered it.
 const deliveryColumns = "id,record_id,target_id,task_id,env_id,server_id,status,health,observed,activated,started,finished,queued,server_name,scope_key,summary"
 
-const deliveryStatusQuery = `
+const deliveryHeads = `
 with svc as (
-  select s.id,s.project_id from services s join projects p on p.id=s.project_id
+  select s.id,s.project_id,cast(? as text) as environment_filter from services s join projects p on p.id=s.project_id
   where p.id=? and s.id=? and p.deleted_at is null and s.archived_at is null
 ), records as (
   select d.id, d.id record_id,d.task_target_id target_id,r.task_id,d.environment_id env_id,d.server_id,
@@ -26,7 +26,7 @@ with svc as (
   from svc join deployment_records d on d.service_id=svc.id
     join pipeline_runs r on r.id=d.pipeline_run_id and r.project_id=svc.project_id
     left join servers s on s.id=d.server_id left join task_targets t on t.id=d.task_target_id
-  where d.server_id is not null
+  where d.server_id is not null and (svc.environment_filter='' or d.environment_id=svc.environment_filter)
 ), primary_records as (
   select record_id,target_id,scope_key,health,observed,activated,
     row_number() over(partition by target_id,scope_key order by coalesce(started,queued),id) seq
@@ -39,7 +39,7 @@ with svc as (
     join tasks task on task.id=r.task_id join task_targets t on t.task_id=task.id
     left join servers s on s.id=t.server_id
     left join primary_records p on p.target_id=t.id and p.scope_key=t.release_scope_key and p.seq=1
-  where t.server_id is not null and t.release_scope_key is not null and t.started_at is not null
+  where (svc.environment_filter='' or r.environment_id=svc.environment_filter) and t.server_id is not null and t.release_scope_key is not null and t.started_at is not null
   union all select ` + deliveryColumns + ` from records
     where target_scope is null or target_started is null or target_scope<>scope_key
 ), ranked as (
@@ -48,7 +48,9 @@ with svc as (
   union all select ` + deliveryColumns + `,'current' kind,
     row_number() over(partition by server_id,scope_key order by coalesce(activated,started,queued) desc,queued desc,id desc) seq from records
     where activated is not null or (target_scope is null and status='SUCCESS')
-)
+)`
+
+const deliveryStatusQuery = deliveryHeads + `
 select h.id,h.kind,h.record_id as "deploymentRecordId",h.target_id as "taskTargetId",h.task_id as "releaseTaskId",
   h.env_id as "environmentId",env.name as "environmentName",h.server_id as "serverId",h.server_name as "serverName",
   h.status,h.health as "healthStatus",h.observed as "healthObservedAt",h.activated as "activatedAt",
@@ -101,7 +103,7 @@ func (q *request) serviceDeliveryStatus() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.rows(deliveryStatusQuery, project, service)
+	rows, err := q.rows(deliveryStatusQuery, "", project, service)
 	if err != nil {
 		return nil, err
 	}

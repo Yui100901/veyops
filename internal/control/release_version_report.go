@@ -15,9 +15,13 @@ func (q *request) releaseVersionReport() (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return q.readVersionReport(service, id)
+}
+
+func (q *request) readVersionReport(service, id string) (object, error) {
 	var environment, counts, targets string
 	var created, finished int64
-	err = q.row("select environment_id, created_at, finished_at, counts_json, targets_json from service_version_reports where id=? and service_id=?", id, service).Scan(&environment, &created, &finished, &counts, &targets)
+	err := q.row("select environment_id, created_at, finished_at, counts_json, targets_json from service_version_reports where id=? and service_id=?", id, service).Scan(&environment, &created, &finished, &counts, &targets)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, reject(404, "找不到这次实机版本核对")
 	}

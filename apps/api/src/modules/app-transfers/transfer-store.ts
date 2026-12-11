@@ -1,12 +1,12 @@
 import { ForbiddenException, HttpException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { mkdir, mkdtemp, rm, link, stat } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { StreamableFile } from '@nestjs/common';
 import type { Readable } from 'node:stream';
-import { dataDirectory, encryptionKey } from '../../core/config';
+import { workspaceRoot, encryptionKey } from '../../core/config';
 import { DatabaseService } from '../../core/database/database.service';
 import { AuditService } from '../audit/audit.service';
 import { summary, maxPackage, type Manifest } from '../../infrastructure/docker/app-transfer/types';
@@ -21,7 +21,7 @@ export class AppPackages {
     readonly store: DatabaseService,
     readonly audit: AuditService,
   ) {}
-  private root = join(dataDirectory, 'app-transfers');
+  private root = resolve(workspaceRoot, process.env.DATA_DIR || 'data', 'app-transfers');
   async temp<T>(fn: (dir: string) => Promise<T>) {
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     const dir = await mkdtemp(join(this.root, 'work-'));

@@ -21,8 +21,10 @@ import (
 
 // A Host owns one polling loop. Request cancellation never reaches its jobs.
 type Host struct {
-	ImageTransfer func(context.Context, *Job, []Binding, func(context.Context) error, func(Binding, Result) error) error
-	ImageDownload func(context.Context, *Job, Binding, func(context.Context) error) Result
+	// The standalone installation owns log reclamation for every task domain.
+	CleanAllArchivedLogs bool
+	ImageTransfer        func(context.Context, *Job, []Binding, func(context.Context) error, func(Binding, Result) error) error
+	ImageDownload        func(context.Context, *Job, Binding, func(context.Context) error) Result
 	// ClaimRecovery is polled under the same process lease and job budget as task execution.
 	ClaimRecovery func(context.Context) (func(context.Context), error)
 	// Maintenance loops stop and join before the worker releases its ownership.

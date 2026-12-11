@@ -24,6 +24,7 @@ import (
 )
 
 type API struct {
+	packageTickets    packageTickets
 	WakeWorker        func()
 	probeAddress      func(context.Context, string) addressprobe.Result
 	directoryScans    mountGate

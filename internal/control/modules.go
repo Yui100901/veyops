@@ -64,6 +64,11 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 		a.direct(r, "POST", "monitoring/servers/{id}/capacity/directories", 201, operator, (*request).directoryAttribution)
 	}
 	if m["application-packages"] {
+		a.route(r, "GET", "app-transfers/packages", 200, operator, (*request).packageList)
+		a.route(r, "GET", "app-transfers/packages/{id}", 200, operator, (*request).packageDetail)
+		a.route(r, "GET", "app-transfers/packages/{id}/compose", 200, operator, (*request).packageCompose)
+		a.direct(r, "POST", "app-transfers/packages/{id}/export", 201, admin, (*request).packageTicket)
+		a.direct(r, "GET", "app-transfers/packages/{id}/download/{ticket}", 200, admin, (*request).redeemPackage)
 		a.route(r, "POST", "app-transfers/plans/{id}/confirm", 201, operator, (*request).confirmAppTransfer)
 		a.route(r, "GET", "app-transfers/tasks", 200, operator, (*request).appTransfers)
 		a.route(r, "GET", "app-transfers/tasks/{id}/items", 200, operator, (*request).appTransferItems)
@@ -128,6 +133,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	if m["task-logs"] {
 		a.taskLogs(r)
 		a.route(r, "GET", "tasks", 200, signed, (*request).taskList)
+		a.direct(r, "DELETE", "tasks/{id}", 200, operator, (*request).archiveTask)
 		a.route(r, "GET", "tasks/{id}", 200, signed, (*request).taskDetail)
 		a.route(r, "GET", "tasks/center", 200, signed, taskCenter)
 	}
@@ -135,6 +141,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 		a.protectionRoutes(r)
 	}
 	if m["deployment-config"] {
+		a.route(r, "GET", "deployments", 200, signed, (*request).deploymentRecords)
 		a.route(r, "GET", "deployments/approvals", 200, admin, (*request).pendingReleaseApprovals)
 		a.route(r, "GET", "projects/{project}/services/{service}/environments/{environment}/source-reviews", 200, signed, (*request).sourceReviewHistory)
 		a.projectReads(r)
@@ -146,6 +153,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 		a.serviceWrites(r)
 		a.deploymentConfig(r)
 		a.route(r, "GET", "projects/{project}/services/{service}/delivery-status", 200, signed, (*request).serviceDeliveryStatus)
+		a.route(r, "GET", "projects/{project}/services/{service}/version-checks", 200, signed, (*request).releaseVersionIndex)
 		a.route(r, "GET", "projects/{project}/services/{service}/version-checks/{report}", 200, signed, (*request).releaseVersionReport)
 	}
 	if m["environment-sets"] {

@@ -10,52 +10,65 @@ import (
 //go:embed catalog.json
 var Catalog json.RawMessage
 
+type FirstReleaseNodes struct {
+	Delivery, BuildOnly, DeployOnly      string
+	Build, Deploy, BuildEnd, DeliveryEnd string
+}
+
 func FirstRelease(def Object) bool {
+	_, ok := FirstReleaseRoles(def)
+	return ok
+}
+
+func FirstReleaseRoles(def Object) (FirstReleaseNodes, bool) {
+	var roles FirstReleaseNodes
 	flows := list(def, "flows")
-	if len(flows) != 3 {
-		return false
+	canvas, _ := def["canvas"].(Object)
+	if str(canvas, "model") != "FLOW_V2" || len(flows) != 3 {
+		return roles, false
 	}
-	var buildID, deployID string
 	var main Object
 	for _, raw := range flows {
-		f, _ := raw.(Object)
-		var build, shell string
-		for _, raw := range list(f, "nodes") {
+		flow, _ := raw.(Object)
+		first := map[string]string{}
+		types := map[string]string{}
+		for _, raw := range list(flow, "nodes") {
 			n, _ := raw.(Object)
-			switch str(n, "type") {
-			case "BUILD":
-				if build == "" {
-					build = str(n, "id")
-				}
-			case "SHELL":
-				if shell == "" {
-					shell = str(n, "id")
+			id, kind := str(n, "id"), str(n, "type")
+			if first[kind] == "" {
+				first[kind] = id
+			}
+			types[id] = kind
+		}
+		switch {
+		case first["BUILD"] != "" && first["SHELL"] != "":
+			main = flow
+			roles.Delivery, roles.DeliveryEnd = str(flow, "id"), first["END"]
+		case first["BUILD"] != "":
+			roles.BuildOnly, roles.Build, roles.BuildEnd = str(flow, "id"), first["BUILD"], first["END"]
+		case first["SHELL"] != "":
+			roles.DeployOnly = str(flow, "id")
+			for _, v := range list(flow, "edges") {
+				e, _ := v.(Object)
+				if str(e, "from") == first["START"] && types[str(e, "to")] == "SHELL" {
+					roles.Deploy = str(e, "to")
+					break
 				}
 			}
 		}
-		if build != "" && shell != "" {
-			main = f
-		} else if build != "" {
-			buildID = build
-		} else if shell != "" {
-			for _, e := range list(f, "edges") {
-				edge, _ := e.(Object)
-				if str(edge, "from") == str(f, "id") && str(edge, "to") == shell {
-					deployID = shell
-				}
-			}
-		}
+	}
+	if roles.BuildEnd == "" || roles.DeliveryEnd == "" || roles.Deploy == "" || roles.Build == "" {
+		return roles, false
 	}
 	foundBuild, foundDeploy := false, false
-	for _, raw := range list(main, "nodes") {
-		n, _ := raw.(Object)
-		foundBuild = foundBuild || str(n, "id") == buildID
-		foundDeploy = foundDeploy || str(n, "id") == deployID
+	for _, v := range list(main, "nodes") {
+		n, _ := v.(Object)
+		foundBuild = foundBuild || str(n, "id") == roles.Build
+		foundDeploy = foundDeploy || str(n, "id") == roles.Deploy
 	}
 	if !foundBuild || !foundDeploy {
-		return false
+		return roles, false
 	}
-	canvas, _ := def["canvas"].(Object)
 	for _, raw := range list(canvas, "nodes") {
 		n, _ := raw.(Object)
 		s, _ := n["start"].(Object)
@@ -63,16 +76,16 @@ func FirstRelease(def Object) bool {
 		build, _ := n["build"].(Object)
 		shell, _ := n["shell"].(Object)
 		if s["execution"] != nil || s["release"] != nil || len(list(s, "artifacts"))+len(list(end, "artifacts")) > 0 || str(build, "buildCommand") != "" || str(build, "installCommand") != "" || str(shell, "command") != "" {
-			return false
+			return roles, false
 		}
 		for _, raw := range list(s, "sources") {
 			src, _ := raw.(Object)
 			if src["repositoryId"] != nil || src["ref"] != nil {
-				return false
+				return roles, false
 			}
 		}
 	}
-	return true
+	return roles, true
 }
 
 // ApplyPositions updates only layout when the entire remaining canvas is identical.

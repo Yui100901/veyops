@@ -43,6 +43,9 @@ func presentDraft(row object) (object, error) {
 	if e != nil {
 		return nil, e
 	}
+	if graphdraft.PresentStored(def) {
+		row["draftReviewRequired"] = true
+	}
 	delete(row, "draft_json")
 	row["draft"] = def
 	if row["publishedVersion"] == nil && graphdraft.FirstRelease(def) {
@@ -261,25 +264,18 @@ func (q *request) expandGraph() (any, error) {
 }
 func (a *API) graphDraftRoutes(r chi.Router) {
 	a.route(r, "GET", "delivery-flows", 200, signed, (*request).deliveryFlowCatalog)
+	a.route(r, "GET", graphPrefix+"/triggers", 200, signed, (*request).graphTriggers)
+	a.route(r, "POST", graphPrefix+"/triggers/{trigger}/rotate-secret", 201, admin, (*request).rotateGraphSecret)
 	a.route(r, "GET", graphPrefix+"/triggers/{trigger}/events", 200, signed, (*request).graphTriggerHistory)
 	a.route(r, "GET", graphPrefix+"/legacy-pipelines/{pipeline}/trigger-history", 200, signed, (*request).pipelineTriggerArchive)
+	a.direct(r, "DELETE", graphPrefix+"/runs/{run}", 200, operator, (*request).archiveGraphRun)
+	a.route(r, "GET", graphPrefix+"/runs/{run}/nodes/{node}/logs", 200, signed, (*request).graphNodeLogs)
 	a.route(r, "GET", graphPrefix+"/runs", 200, signed, (*request).graphRunHistory)
 	a.route(r, "GET", graphPrefix+"/batches/{batch}", 200, signed, (*request).graphReleaseBatch)
 	a.direct(r, "GET", graphPrefix, 200, signed, func(q *request) (any, error) {
 		row, e := q.graphRow()
 		if e != nil {
 			return nil, e
-		}
-		s := field(row, "draft_json")
-		def, e := unmarshalGraph(s)
-		if e != nil {
-			return nil, e
-		}
-		if at(def, "canvas", "model") != "FLOW_V2" || legacyDraft(def) {
-			if q.api.SharedGraph == nil {
-				return nil, reject(503, "旧版草稿转换服务不可用")
-			}
-			return graphInvocation{}, nil
 		}
 		return presentDraft(row)
 	})
@@ -298,6 +294,7 @@ func (a *API) graphDraftRoutes(r chi.Router) {
 		})
 	}
 	a.direct(r, "PUT", graphPrefix+"/draft", 200, operator, func(q *request) (any, error) { return q.saveGraph() })
+	a.route(r, "POST", graphPrefix+"/draft/first-release", 201, operator, (*request).firstGraphRelease)
 	a.direct(r, "POST", graphPrefix+"/draft/templates/expand", 201, operator, func(q *request) (any, error) { return q.expandGraph() })
 	a.direct(r, "POST", graphPrefix+"/publication-impact", 201, operator, func(q *request) (any, error) {
 		row, e := q.graphRow()
@@ -317,29 +314,8 @@ func (a *API) graphDraftRoutes(r chi.Router) {
 		return graphInvocation{q.raw}, nil
 	})
 	a.direct(r, "POST", graphPrefix+"/publish", 201, operator, func(q *request) (any, error) { return q.commitGraph(false) })
+	a.route(r, "POST", graphPrefix+"/versions/{version}/retire", 201, operator, (*request).retireGraphVersion)
 	a.direct(r, "POST", graphPrefix+"/versions/{version}/restore", 201, operator, func(q *request) (any, error) { return q.commitGraph(true) })
 	a.graphValidationRoutes(r)
 	a.graphPreviewRoutes(r)
-}
-func legacyDraft(def object) bool {
-	canvas := obj(def["canvas"])
-	for _, k := range []string{"nodes", "templates"} {
-		for _, raw := range items(canvas[k]) {
-			n := obj(raw)
-			if field(n, "referenceName") == "" {
-				return true
-			}
-			for _, pair := range [][]string{{"start", "execution", "location"}, {"start", "execution", "groupId"}, {"start", "release", "targets"}, {"start", "release", "contentPath"}, {"start", "release", "reuseExecutionServer"}, {"start", "release", "deployPath"}, {"finish", "excludePaths"}, {"finish", "retention"}, {"build", "buildImage"}} {
-				if at(n, pair...) != nil {
-					return true
-				}
-			}
-			for _, src := range items(at(n, "start", "sources")) {
-				if at(src, "parentDirectory") != nil || at(src, "allowRefOverride") != nil {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }

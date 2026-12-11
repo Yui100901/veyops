@@ -25,11 +25,14 @@ func logOffset(s string) (int64, error) {
 	return int64(v), nil
 }
 func readTaskLog(q *request, offset int64) (tasklog.Chunk, string, error) {
-	id := chi.URLParam(q.Request, "id")
+	return taskLogFor(q, chi.URLParam(q.Request, "id"), chi.URLParam(q.Request, "targetId"), offset)
+}
+
+func taskLogFor(q *request, id, target string, offset int64) (tasklog.Chunk, string, error) {
 	var key, server, status string
 	query := "select coalesce(log_file_key,''),status,'' from tasks where id=? and deleted_at is null"
 	args := []any{id}
-	if target := chi.URLParam(q.Request, "targetId"); target != "" {
+	if target != "" {
 		query = `select case when x.server_id is null then '' else coalesce(t.log_file_key,'') end,t.status,coalesce(x.server_id,'') from tasks t join task_targets x on x.task_id=t.id where t.id=? and t.deleted_at is null and x.id=?`
 		args = append(args, target)
 	}
@@ -40,12 +43,16 @@ func readTaskLog(q *request, offset int64) (tasklog.Chunk, string, error) {
 	if e != nil {
 		return tasklog.Chunk{}, "", e
 	}
+	chunk, e := tasklog.Read(taskLogDir(), key, server, offset, terminalTask(status))
+	return chunk, status, e
+}
+
+func taskLogDir() string {
 	dir := os.Getenv("DATA_DIR")
 	if dir == "" {
 		dir = "data"
 	}
-	chunk, e := tasklog.Read(dir, key, server, offset, terminalTask(status))
-	return chunk, status, e
+	return dir
 }
 func (a *API) taskLogs(r chi.Router) {
 	get := func(q *request) (any, error) {
