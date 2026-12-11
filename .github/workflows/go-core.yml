@@ -160,6 +160,11 @@ jobs:
           cd "$RUNNER_TEMP/frozen"
           npm ci
           npm run build -w apps/api
+      - name: Reopen fresh and upgraded SQLite installations after two Go restarts
+        env:
+          VEYOPS_BINARY: ${{ runner.temp }}/veyops
+          VEYOPS_FROZEN_ROOT: ${{ runner.temp }}/frozen
+        run: node tools/go-wave7/restart-sqlite.cjs
       - name: Compare role-visible data and React navigation on both databases
         run: |
           npm install --prefix "$RUNNER_TEMP/browser" --no-save playwright-core@1.62.1
