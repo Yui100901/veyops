@@ -26,6 +26,8 @@ type Operation =
   | 'gate'
   | 'profile'
   | 'scope'
+  | 'policy'
+  | 'target-check'
   | 'http-health'
   | 'observe'
   | 'health'

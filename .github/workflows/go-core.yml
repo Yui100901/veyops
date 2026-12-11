@@ -130,6 +130,8 @@ jobs:
           node --test apps/api/dist/tests/flow-image-artifact.test.js
       - name: Read service delivery history and restored releases through Go on both databases
         run: VEYOPS_TEST_DELIVERY_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/portal.test.js
+      - name: Recheck release bindings and policy with Go before task insertion
+        run: VEYOPS_RELEASE_GO_BINARY="$RUNNER_TEMP/veyops" node --test --test-name-pattern="pipeline confirmation fences" apps/api/dist/tests/pipeline-delivery.test.js
       - name: Verify artifact deployment preflight on Linux
         run: node --test apps/api/dist/tests/pipeline-delivery.test.js
       - name: Authenticate raw graph deliveries and replay source events on both databases
