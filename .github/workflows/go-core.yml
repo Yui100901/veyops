@@ -164,11 +164,29 @@ jobs:
           cd "$RUNNER_TEMP/frozen"
           npm ci
           npm run build -w apps/api
-      - name: Reopen fresh and upgraded SQLite installations after two Go restarts
+      - name: Package the tested Go binary, React bundle and optional model worker
+        run: |
+          VEYOPS_BINARY="$RUNNER_TEMP/veyops" bash tools/go-wave7/package.sh "$RUNNER_TEMP/install"
+          cd "$RUNNER_TEMP/install"
+          sha256sum -c *.sha256
+          tar -xzf *.tar.gz
+          ./veyops/veyops version
+          test -s veyops/apps/agent/dist/worker.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: veyops-migration-linux-amd64
+          path: |
+            ${{ runner.temp }}/install/*.tar.gz
+            ${{ runner.temp }}/install/*.sha256
+          if-no-files-found: error
+      - name: Reopen fresh and upgraded installations on both databases, then check rollback reads
         env:
-          VEYOPS_BINARY: ${{ runner.temp }}/veyops
+          VEYOPS_BINARY: ${{ runner.temp }}/install/veyops/veyops
+          WEB_DIST: ${{ runner.temp }}/install/veyops/apps/web/dist
           VEYOPS_FROZEN_ROOT: ${{ runner.temp }}/frozen
-        run: node tools/go-wave7/restart-sqlite.cjs
+        run: |
+          node tools/go-wave7/restart-install.cjs sqlite
+          node tools/go-wave7/restart-install.cjs postgres
       - name: Compare role-visible data and React navigation on both databases
         run: |
           npm install --prefix "$RUNNER_TEMP/browser" --no-save playwright-core@1.62.1
@@ -198,6 +216,12 @@ jobs:
           PLAYWRIGHT_MODULE: ${{ runner.temp }}/browser/node_modules/playwright-core
         run: |
           export BROWSER_EXECUTABLE_PATH="$(command -v google-chrome)"
+          node tools/go-wave3/commands.cjs sqlite --worker-handoff &
+          sqlite_handoff=$!
+          node tools/go-wave3/commands.cjs postgres --worker-handoff &
+          postgres_handoff=$!
+          wait "$sqlite_handoff"
+          wait "$postgres_handoff"
           node tools/go-wave3/commands.cjs sqlite
           node tools/go-wave3/commands.cjs postgres
           node --test apps/api/dist/tests/config-file-distribution.test.js apps/api/dist/tests/task-log-retention.test.js

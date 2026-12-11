@@ -24,13 +24,13 @@ async function login(origin, password) {
   assert.ok(cookie?.startsWith('veyops_session='));
   return cookie;
 }
-async function withHost(binary, env, verify) {
+async function withHost(command, args, env, verify) {
   const socket = net.createServer().listen(0, '127.0.0.1');
   await once(socket, 'listening');
   const port = socket.address().port;
   await new Promise((resolve) => socket.close(resolve));
   const origin = 'http://127.0.0.1:' + port;
-  const child = spawn(binary, ['serve'], {
+  const child = spawn(command, args, {
     env: {
       ...env,
       HOST: '127.0.0.1',
@@ -45,7 +45,7 @@ async function withHost(binary, env, verify) {
   try {
     const deadline = Date.now() + 10000;
     for (;;) {
-      assert.ok(child.exitCode === null && !child.signalCode, 'Go host exited early');
+      assert.ok(child.exitCode === null && !child.signalCode, 'Host exited before readiness');
       const ready = await fetch(origin + '/api/v1/auth/me', {
         signal: AbortSignal.timeout(500),
       }).catch(() => undefined);
@@ -53,7 +53,7 @@ async function withHost(binary, env, verify) {
         await ready.body?.cancel();
         if (ready.status === 401) break;
       }
-      assert.ok(Date.now() < deadline, 'Go native authentication route did not become ready');
+      assert.ok(Date.now() < deadline, 'Authentication route did not become ready');
       await delay(50);
     }
     await verify(origin);
@@ -66,10 +66,11 @@ async function withHost(binary, env, verify) {
     try {
       if (child.exitCode === null && !child.signalCode) child.kill('SIGTERM');
       const [code, signal] = await exit;
-      assert.ok(!expired, 'Go host failed to stop');
+      assert.ok(!expired, 'Host failed to stop');
       assert.ok(
-        code === 0 || (process.platform === 'win32' && signal === 'SIGTERM'),
-        'Unexpected Go host exit: ' + (signal ?? code),
+        code === 0 ||
+          ((command === process.execPath || process.platform === 'win32') && signal === 'SIGTERM'),
+        'Unexpected host exit: ' + (signal ?? code),
       );
     } finally {
       clearTimeout(timeout);
@@ -80,7 +81,51 @@ const digest = async (path) =>
   createHash('sha256')
     .update(await fs.readFile(path))
     .digest('hex');
-async function main() {
+function pgEnv(connection) {
+  const u = new URL(connection);
+  return {
+    ...process.env,
+    PGHOST: u.hostname,
+    PGPORT: u.port || '5432',
+    PGUSER: decodeURIComponent(u.username),
+    PGPASSWORD: decodeURIComponent(u.password),
+    PGSSLMODE: u.searchParams.get('sslmode') || process.env.PGSSLMODE,
+  };
+}
+
+// Generate every database name here. The supplied test database is only used
+// for administrative connections and never receives application data or DDL.
+async function withDatabases(driver, work) {
+  if (driver === 'sqlite') return work({});
+  assert.equal(driver, 'postgres');
+  assert.ok(process.env.VEYOPS_TEST_POSTGRES_URL, 'A PostgreSQL test server is required');
+  const { Client } = require('pg');
+  const url = new URL(process.env.VEYOPS_TEST_POSTGRES_URL);
+  const admin = new Client({ connectionString: url.href });
+  await admin.connect();
+  const names = [];
+  try {
+    const urls = {};
+    for (const phase of ['source', 'fresh', 'upgrade']) {
+      const name = 'veyops_restart_' + randomUUID().replaceAll('-', '');
+      await admin.query('CREATE DATABASE ' + name + ' TEMPLATE template0');
+      names.push(name);
+      const target = new URL(url);
+      target.pathname = '/' + name;
+      urls[phase] = target.href;
+    }
+    await work(urls);
+  } finally {
+    try {
+      for (const name of names.reverse())
+        await admin.query('DROP DATABASE ' + name + ' WITH (FORCE)');
+    } finally {
+      await admin.end();
+    }
+  }
+}
+
+async function main(driver, urls) {
   assert.ok(
     process.env.VEYOPS_BINARY && process.env.VEYOPS_FROZEN_ROOT,
     'Set VEYOPS_BINARY and VEYOPS_FROZEN_ROOT',
@@ -99,13 +144,19 @@ async function main() {
     NODE_ENV: 'production',
     WORKER_ENABLED: 'false',
     TASK_EXECUTOR: 'ts',
-    DATABASE_CLIENT: 'sqlite',
+    DATABASE_CLIENT: driver,
     DATABASE_URL: '',
     COOKIE_SECURE: 'false',
     ADMIN_PASSWORD: password,
     ENCRYPTION_KEY: randomBytes(32).toString('hex'),
   };
-  const at = (dir) => ({ ...common, DATA_DIR: dir, DATABASE_PATH: join(dir, 'app.db') });
+  const at = (phase, dir) => ({
+    ...common,
+    DATA_DIR: dir,
+    DATABASE_PATH: join(dir, 'app.db'),
+    DATABASE_URL: urls[phase] || '',
+  });
+  const originalHost = [join(frozen, 'apps/api/dist/main.js')];
   const source = join(root, 'source');
   const marker = randomBytes(32);
   try {
@@ -113,46 +164,70 @@ async function main() {
     execFileSync(
       process.execPath,
       [join(frozen, 'tools/migration-baseline/capture.cjs'), 'seed', source],
-      { cwd: frozen, env: at(source), stdio: 'inherit' },
+      { cwd: frozen, env: at('source', source), stdio: 'inherit' },
     );
-    Object.assign(process.env, at(source));
-    const { createApp } = require(join(frozen, 'apps/api/dist/bootstrap'));
-    require(require.resolve('@nestjs/common', { paths: [frozen] })).Logger.overrideLogger(false);
-    const old = await createApp();
     let oldCookie;
-    try {
-      await old.listen(0, '127.0.0.1');
-      oldCookie = await login(await old.getUrl(), password);
-    } finally {
-      await old.close();
-    }
+    await withHost(process.execPath, originalHost, at('source', source), async (origin) => {
+      oldCookie = await login(origin, password);
+    });
     await fs.mkdir(join(source, 'workspace'), { recursive: true });
     await fs.writeFile(join(source, 'workspace', 'release.marker'), marker);
     const { credential } = JSON.parse(await fs.readFile(join(source, 'fixture.json'), 'utf8'));
-    const original = await digest(join(source, 'app.db'));
+    const backup = driver === 'sqlite' ? join(source, 'app.db') : join(root, 'baseline.dump');
+    if (driver === 'postgres') {
+      execFileSync('pg_dump', ['--format=custom', '--file', backup], {
+        env: { ...pgEnv(urls.source), PGDATABASE: new URL(urls.source).pathname.slice(1) },
+      });
+    }
+    const original = await digest(backup);
     for (const mode of ['fresh', 'upgrade']) {
       const target = join(root, mode);
-      let cookie, credentialId;
+      let cookie, credentialId, newCredential;
       if (mode === 'upgrade') {
         await fs.cp(source, target, { recursive: true });
+        if (driver === 'postgres') {
+          execFileSync(
+            'pg_restore',
+            [
+              '--exit-on-error',
+              '--no-owner',
+              '--no-privileges',
+              '--single-transaction',
+              '--dbname',
+              new URL(urls.upgrade).pathname.slice(1),
+              backup,
+            ],
+            { env: pgEnv(urls.upgrade) },
+          );
+        }
         cookie = oldCookie;
         credentialId = credential;
       } else {
         await fs.mkdir(target);
       }
-      const env = at(target);
+      const env = at(mode, target);
       execFileSync(binary, ['migrate'], { env, stdio: 'inherit' });
       for (let boot = 0; boot < 3; boot++)
-        await withHost(binary, env, async (origin) => {
-          if (mode === 'fresh' && boot === 0) {
-            cookie = await login(origin, password);
+        await withHost(binary, ['serve'], env, async (origin) => {
+          if (boot === 0 && process.env.WEB_DIST) {
+            const html = await (await fetch(origin + '/')).text();
+            const script = html.match(/<script\b[^>]*\bsrc="(\/assets\/[^"]+)"/);
+            assert.ok(script, 'React entry script missing in the installation');
+            const asset = await fetch(origin + script[1]);
+            assert.equal(asset.status, 200);
+            assert.match(asset.headers.get('content-type'), /javascript/);
+            await asset.body.cancel();
+          }
+          if (boot === 0) {
+            if (mode === 'fresh') cookie = await login(origin, password);
             await request(origin, '/auth/dismiss-password-reminder', cookie, {});
             const r = await request(origin, '/credentials', cookie, {
               name: 'Restart fixture',
               type: 'SSH_PASSWORD',
               secret: { password: randomUUID() },
             });
-            credentialId = (await r.json()).data.id;
+            newCredential = (await r.json()).data.id;
+            credentialId ??= newCredential;
           }
           const user = (await (await request(origin, '/auth/me', cookie)).json()).data;
           assert.equal(user.username, 'root');
@@ -178,14 +253,45 @@ async function main() {
             );
           }
         });
-      console.log('SQLite', mode, 'passed initial boot and two restarts with the original session');
+      if (mode === 'upgrade') {
+        // Drain the Go host first; start the original reader on the upgraded
+        // database, preserving writes made after the copy was restored.
+        await withHost(process.execPath, originalHost, env, async (origin) => {
+          assert.equal(
+            (await (await request(origin, '/auth/me', cookie)).json()).data.username,
+            'root',
+          );
+          assert.equal(
+            (
+              await (
+                await request(origin, '/credentials/' + newCredential + '/usage', cookie)
+              ).json()
+            ).data.total,
+            0,
+          );
+          assert.equal(
+            (
+              await (
+                await request(origin, '/tasks/10000000-0000-4000-8000-000000000003/logs', cookie)
+              ).json()
+            ).data.content,
+            '历史任务完成\n',
+          );
+        });
+      }
+      console.log(
+        driver,
+        mode,
+        'passed initial boot and two restarts',
+        mode === 'upgrade' ? 'and rollback reads after new Go writes' : '',
+      );
     }
-    assert.equal(await digest(join(source, 'app.db')), original, 'Backup database was modified');
+    assert.equal(await digest(backup), original, 'Backup database was modified');
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
 }
-main().catch((error) => {
+withDatabases(process.argv[2], (urls) => main(process.argv[2], urls)).catch((error) => {
   console.error(error);
   process.exitCode = 1;
 });
