@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/Yui100901/veyops/internal/notifymail"
-	"github.com/Yui100901/veyops/internal/secrets"
 	"github.com/google/uuid"
 	"net/http"
 	"net/url"
@@ -105,19 +104,13 @@ func (q *request) deliverNotice(id, notice string, attempts int) (mailReceipt, e
 	if e = json.Unmarshal([]byte(raw), &config); e != nil {
 		return mailReceipt{"FAILED", "SMTP 配置无效", 0}, nil
 	}
-	var auth map[string]string
-	if config.CredentialID != "" {
-		var enc secrets.Envelope
-		e = q.row("select ciphertext,nonce,auth_tag from credentials where id=? and status='ACTIVE' and type in ('USERNAME_PASSWORD','CUSTOM_SECRET')", config.CredentialID).Scan(&enc.Ciphertext, &enc.Nonce, &enc.Tag)
-		if e != nil && !errors.Is(e, sql.ErrNoRows) {
-			return mailReceipt{}, e
-		}
-		if e == nil && q.api.Vault != nil {
-			auth, e = q.api.Vault.Open(enc)
-		}
-		if e != nil || auth["username"] == "" || auth["password"] == "" || config.Security == "NONE" {
+	auth, e := q.smtpCredentials(config)
+	if e != nil {
+		var p *problem
+		if errors.As(e, &p) {
 			return mailReceipt{"FAILED", "SMTP 凭据不可用", 0}, nil
 		}
+		return mailReceipt{}, e
 	}
 	summary, e := parseObject(r["summary_json"])
 	if e != nil {

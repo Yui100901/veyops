@@ -35,6 +35,11 @@ func (q *request) unreadNotificationCount() (int, error) {
 }
 
 func (a *API) notificationInbox(r chi.Router) {
+	a.route(r, "GET", "notifications/smtp", 200, admin, (*request).smtpSettings)
+	a.route(r, "PUT", "notifications/smtp", 200, admin, (*request).configureSMTP)
+	a.direct(r, "POST", "notifications/smtp/test", 201, admin, (*request).verifySMTP)
+	a.direct(r, "POST", "notifications/email/verify-request", 201, signed, (*request).requestEmailCode)
+	a.direct(r, "POST", "notifications/email/verify-confirm", 201, signed, (*request).confirmEmailCode)
 	a.route(r, "GET", "notifications/preferences", 200, signed, (*request).noticePreferences)
 	a.route(r, "PUT", "notifications/preferences", 200, signed, (*request).saveNoticePreferences)
 	a.route(r, "GET", "notifications/subscriptions", 200, signed, (*request).noticeSubscriptions)
