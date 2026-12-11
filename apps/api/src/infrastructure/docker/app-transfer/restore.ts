@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { createReadStream } from 'node:fs';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -57,30 +58,19 @@ function bindChoices(containers: Container[]) {
 function overlaps(a: string, b: string) {
   return ['', '0.0.0.0', '::'].includes(a) || ['', '0.0.0.0', '::'].includes(b) || a === b;
 }
-export async function restorePlan(
-  e: DockerEngine,
-  m: Manifest,
-  input: RestoreInput,
-  owner: string,
-) {
-  const api = new DockerResources(e),
-    engine = (await api.info()).ID,
-    platform = await enginePlatform(e),
-    containers = await listContainers(e),
-    networks = await api.networks<Network[]>(),
-    volumes = (await api.volumes<{ Volumes: Volume[] | null }>()).Volumes ?? [];
-  check(engine && engine !== m.engine, '请选择与源引擎不同的目标');
-  const binds = bindChoices(containers),
-    blocks: string[] = [],
-    warnings: string[] = ['容器可写层和 bind 文件由外部提供。网络地址由目标引擎分配。'],
-    actions: Action[] = [],
-    facts: unknown[] = [engine, platform, m, input, owner];
-  const networkSnapshot: Record<string, string> = Object.create(null),
-    volumeSnapshot: Record<string, string> = Object.create(null);
+function portBindingKey(c: AppContainer, p: AppContainer['ports'][number]) {
+  return [c.name, p.port, p.ip, p.host].join('/');
+}
+function mappedPorts(c: AppContainer, input: RestoreInput) {
+  return c.ports.map((p) => {
+    const target = input.portMap?.[portBindingKey(c, p)];
+    return target ? { port: p.port, ip: target.ip, host: target.host } : p;
+  });
+}
+async function publishedPorts(api: DockerResources, containers: Container[]) {
   const ports: { host: string; ip: string; protocol: string; name: string }[] = [];
-  const hasPorts = m.containers.some((c) => c.ports.length);
   for (const c of containers) {
-    if (hasPorts && ['exited', 'created', 'dead'].includes(c.State)) {
+    if (['exited', 'created', 'dead'].includes(c.State)) {
       const live = await api.container<{
         HostConfig: { PortBindings?: Record<string, { HostIp: string; HostPort: string }[]> };
       }>(c.Id);
@@ -103,6 +93,46 @@ export async function restorePlan(
           name: c.Names?.[0] || c.Id,
         });
   }
+  return ports;
+}
+export async function restorePlan(
+  e: DockerEngine,
+  m: Manifest,
+  input: RestoreInput,
+  owner: string,
+) {
+  const api = new DockerResources(e),
+    engine = (await api.info()).ID,
+    platform = await enginePlatform(e),
+    containers = await listContainers(e),
+    networks = await api.networks<Network[]>(),
+    volumes = (await api.volumes<{ Volumes: Volume[] | null }>()).Volumes ?? [];
+  check(engine && engine !== m.engine, '请选择与源引擎不同的目标');
+  const binds = bindChoices(containers),
+    blocks: string[] = [],
+    warnings: string[] = ['容器可写层和 bind 文件由外部提供。网络地址由目标引擎分配。'],
+    actions: Action[] = [],
+    facts: unknown[] = [engine, platform, m, input, owner];
+  const networkSnapshot: Record<string, string> = Object.create(null),
+    volumeSnapshot: Record<string, string> = Object.create(null);
+  const authorizedBindings = new Set(
+    m.containers.flatMap((c) => c.ports.map((p) => portBindingKey(c, p))),
+  );
+  for (const [key, target] of Object.entries(input.portMap ?? {})) {
+    check(
+      authorizedBindings.has(key) &&
+        target &&
+        typeof target === 'object' &&
+        Object.keys(target).length === 2 &&
+        typeof target.ip === 'string' &&
+        (target.ip === '' || !!isIP(target.ip)) &&
+        typeof target.host === 'string' &&
+        /^[1-9]\d{0,4}$/.test(target.host) &&
+        Number(target.host) <= 65535,
+      '端口映射无效或不属于此包',
+    );
+  }
+  const ports = authorizedBindings.size ? await publishedPorts(api, containers) : [];
   for (const i of m.images) {
     const existing = await inspectImage(e, i.id);
     if (!supportsPlatform(platform, i.platform))
@@ -171,13 +201,18 @@ export async function restorePlan(
     const name = containerName(input.prefix, c.name);
     check(objectName.test(name), '目标容器名称过长或无效');
     if (containers.some((x) => x.Names?.includes('/' + name))) blocks.push('容器名称冲突：' + name);
-    for (const p of c.ports) {
+    for (const p of mappedPorts(c, input)) {
       const protocol = p.port.split('/')[1];
       const conflict = ports.find(
         (port) => port.host === p.host && port.protocol === protocol && overlaps(p.ip, port.ip),
       );
       if (conflict) blocks.push('端口冲突：' + p.host + '/' + protocol + ' · ' + conflict.name);
       ports.push({ host: p.host, protocol, ip: p.ip, name });
+      actions.push({
+        kind: 'port',
+        name: name + ' · ' + p.port,
+        action: (p.ip || '*') + ':' + p.host,
+      });
     }
     for (const mount of c.mounts)
       if (mount.kind === 'bind') {
@@ -220,7 +255,8 @@ function body(
   networkIds: Map<string, string>,
 ) {
   const bindings: Record<string, { HostIp: string; HostPort: string }[]> = {};
-  for (const p of c.ports) (bindings[p.port] ??= []).push({ HostIp: p.ip, HostPort: p.host });
+  for (const p of mappedPorts(c, input))
+    (bindings[p.port] ??= []).push({ HostIp: p.ip, HostPort: p.host });
   const mounts = c.mounts.map((v) =>
     v.kind === 'tmpfs'
       ? { Type: 'tmpfs', Target: v.target, ReadOnly: !v.rw }
@@ -397,6 +433,19 @@ export async function restoreApp(
       check(path && binds.has(path) && (!v.rw || binds.get(path)), '目标 bind 已变化');
     }
     const name = containerName(input.prefix, c.name);
+    if (c.ports.length) {
+      const live = await publishedPorts(api, await listContainers(e));
+      for (const p of mappedPorts(c, input))
+        check(
+          !live.some(
+            (binding) =>
+              binding.host === p.host &&
+              binding.protocol === p.port.split('/')[1] &&
+              overlaps(binding.ip, p.ip),
+          ),
+          '容器创建前目标端口已被占用：' + p.host,
+        );
+    }
     const currentNetworks = await api.networks<Network[]>();
     for (const n of c.networks) {
       const dest = networkName(input, n.name);
