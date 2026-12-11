@@ -48,18 +48,30 @@ func checkRotation(t *testing.T, q *request, project string, call func(string, s
 	if got := data(call("POST", route, input, 201))["status"]; got != "ACCESSIBLE" {
 		t.Fatal(got)
 	}
-	pause.Store(true)
-	done := make(chan struct{})
-	go func() { defer close(done); call("POST", route, input, 409) }()
-	select {
-	case <-entered:
-	case <-time.After(4 * time.Second):
+	for _, rotation := range []bool{false, true} {
+		release = make(chan struct{})
+		pause.Store(true)
+		done := make(chan struct{})
+		go func() { defer close(done); call("POST", route, input, 409) }()
+		select {
+		case <-entered:
+		case <-time.After(4 * time.Second):
+			close(release)
+			t.Fatal("remote check did not start")
+		}
+		if rotation {
+			call("PATCH", "credentials/"+cid, object{"secret": object{"token": "new-password"}}, 200)
+		} else {
+			call("PATCH", "credentials/"+cid, object{"status": "DISABLED"}, 200)
+			call("PATCH", "credentials/"+cid, object{"status": "ACTIVE"}, 200)
+		}
+		pause.Store(false)
 		close(release)
-		t.Fatal("remote check did not start")
+		<-done
+		if !rotation && data(call("POST", route, input, 201))["status"] != "ACCESSIBLE" {
+			t.Fatal("reactivation did not preserve the encrypted credential")
+		}
 	}
-	call("PATCH", "credentials/"+cid, object{"secret": object{"token": "new-password"}}, 200)
-	close(release)
-	<-done
 	if got := data(call("POST", route, input, 201))["status"]; got != "FAILED" {
 		t.Fatal(got)
 	}
