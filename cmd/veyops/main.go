@@ -89,6 +89,8 @@ func run(ctx context.Context, args []string) error {
 			return flowjoin.Serve(os.Stdin, os.Stdout)
 		case "migrate":
 			return bootstrap.Migrate(ctx)
+		case "release-journal":
+			return bootstrap.ReleaseJournal(ctx, os.Stdin, os.Stdout)
 		case "artifact-retention":
 			return bootstrap.ArtifactRetention(ctx, os.Stdin, os.Stdout)
 		case "apply-decision":

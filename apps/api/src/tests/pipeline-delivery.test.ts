@@ -6,7 +6,7 @@ import { readBytes } from '../infrastructure/docker/engine';
 import type { BuildContainer } from '../infrastructure/docker/build-container';
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
-import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1466,6 +1466,57 @@ async function checkDelivery(databaseUrl?: string, targetBindingsOnly = false) {
 
     const revision2 = await create(managedPath, managed(managedV2, 1));
     assert.equal(revision2.version, 2);
+
+    const journal = app.get(DeploymentsService);
+    const parent = (await deployments()).find(
+      (row) => row.service_id === service.id && row.server_id,
+    )!;
+    const attempt = randomUUID();
+    await db
+      .insertInto('deployment_records')
+      .values({
+        ...parent,
+        id: attempt,
+        status: 'RUNNING',
+        activated_at: null,
+        finished_at: null,
+        health_status: 'PENDING',
+        health_observed_at: null,
+      })
+      .execute();
+    const expired = { taskId: release.id, owner: 'expired-worker' };
+    await assert.rejects(journal.markActivated(attempt, expired), /租约已失效/);
+    assert.equal(await journal.finish(attempt, 'SUCCESS', undefined, 'HEALTHY', expired), false);
+    const readAttempt = () =>
+      db
+        .selectFrom('deployment_records')
+        .selectAll()
+        .where('id', '=', attempt)
+        .executeTakeFirstOrThrow();
+    assert.equal((await readAttempt()).activated_at, null);
+    assert.equal((await readAttempt()).status, 'RUNNING');
+    await db
+      .updateTable('services')
+      .set({ runtime_name: 'journal-fixture' })
+      .where('id', '=', service.id)
+      .execute();
+    const discovery = () =>
+      db
+        .selectFrom('service_runtime_discovery')
+        .select('revision')
+        .where('service_id', '=', service.id)
+        .where('server_id', '=', parent.server_id!)
+        .executeTakeFirst();
+    const previousRevision = (await discovery())?.revision ?? 0;
+    await journal.markActivated(attempt);
+    const finished = await Promise.all([
+      journal.finish(attempt, 'SUCCESS', undefined, 'HEALTHY'),
+      journal.finish(attempt, 'SUCCESS', undefined, 'HEALTHY'),
+    ]);
+    assert.deepEqual(finished.sort(), [false, true]);
+    assert.equal((await discovery())?.revision, previousRevision + 1);
+    await journal.recordGraphHealth(attempt, 'UNKNOWN');
+    assert.equal((await readAttempt()).health_status, 'UNKNOWN');
   } finally {
     await app.close();
   }

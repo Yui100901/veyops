@@ -1,5 +1,6 @@
 import { ConflictException, Controller, Get, Injectable, Optional, Query } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { journalBinary, writeReleaseRecord } from './go-release-journal';
 import type { Kysely, Selectable } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
 import type { Database, DeploymentRecordsTable } from '../../core/database/schema';
@@ -261,6 +262,35 @@ export class DeploymentsService {
   ) {
     s = releaseScopeForTarget(s, serverId);
     const id = randomUUID();
+    const binary = journalBinary();
+    if (binary) {
+      const pathKey = normalizeReleasePath(s.definition.deployPath);
+      const applied = await writeReleaseRecord(binary, {
+        op: 'begin',
+        id,
+        runId: s.runId,
+        targetId,
+        serverId,
+        serviceId: s.serviceId,
+        environmentId: s.environmentId,
+        path: s.definition.deployPath,
+        pathKey,
+        scopeKey: deploymentScopeKey(s, serverId),
+        commit: s.commitSha,
+        artifactId,
+        rollbackOf: s.rollbackOfDeploymentId,
+        graph: Boolean(s.graphDeployment),
+        verifyAssignment: Boolean(s.graphDeployment?.targetPaths) || isProjectReleasePath(pathKey),
+        checkPrevious: s.expectedCurrentDeploymentId !== undefined,
+        expectedPrevious: s.expectedCurrentDeploymentId,
+        snapshot: s.sourceBuildTaskId
+          ? { ...s, releaseKey: s.releaseKey ?? lease?.taskId }
+          : undefined,
+        lease,
+      });
+      if (!applied) throw new TaskLeaseUnavailableError();
+      return id;
+    }
     await this.database.db.transaction().execute(async (tx) => {
       if (artifactId) await lockAvailableArtifacts(tx, [artifactId]);
       if (lease) {
@@ -400,6 +430,11 @@ export class DeploymentsService {
   }
 
   async recordGraphHealth(deploymentId: string, status: DeploymentHealth) {
+    const binary = journalBinary();
+    if (binary) {
+      await writeReleaseRecord(binary, { op: 'health', id: deploymentId, health: status });
+      return;
+    }
     await this.database.db
       .updateTable('deployment_records')
       .set({ health_status: status, health_observed_at: Date.now() })
@@ -413,6 +448,14 @@ export class DeploymentsService {
     lease?: { taskId: string; owner: string },
     composeRelease?: ComposeReleaseEvidence,
   ) {
+    const binary = journalBinary();
+    if (binary) {
+      if (
+        !(await writeReleaseRecord(binary, { op: 'activate', id, lease, compose: composeRelease }))
+      )
+        throw new TaskLeaseUnavailableError();
+      return;
+    }
     await this.database.db.transaction().execute(async (tx) => {
       if (lease && !(await lockTaskLease(tx, lease.taskId, lease.owner)))
         throw new TaskLeaseUnavailableError();
@@ -436,6 +479,16 @@ export class DeploymentsService {
     healthStatus: DeploymentHealth = 'NOT_CHECKED',
     lease?: { taskId: string; owner: string },
   ) {
+    const binary = journalBinary();
+    if (binary)
+      return writeReleaseRecord(binary, {
+        op: 'finish',
+        id,
+        status,
+        artifactId,
+        health: healthStatus,
+        lease,
+      });
     return this.database.db.transaction().execute(async (tx) => {
       if (lease && !(await lockTaskLease(tx, lease.taskId, lease.owner, true))) return false;
       const finishedAt = Date.now();
