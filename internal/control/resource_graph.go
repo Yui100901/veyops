@@ -446,6 +446,8 @@ func (l *referenceList) prepared(s, p object, deploy bool) {
 	s = withSource(s, "nodeId", firstValue(p["nodeId"], s["nodeId"]), "serviceId", firstValue(p["serviceId"], s["serviceId"]), "environmentId", firstValue(p["environmentId"], s["environmentId"]))
 	l.sel(s, p)
 	l.sel(s, p["targetSelection"])
+	l.add(s, "ARTIFACT", p["artifactIds"])
+	l.add(s, "ARTIFACT", at(p, "artifact", "instances"))
 	l.add(s, "SERVER_GROUP", at(p, "targetInputs", "groupIds"))
 	l.add(s, "LEGACY_TARGET", at(p, "targetInputs", "targetId"))
 	l.sel(s, at(p, "configuration", "targetSelection"))
@@ -475,6 +477,9 @@ func (l *referenceList) runRefs(s, p object, flows map[string]object) {
 	simple := obj(p["simplified"])
 	input := obj(p["inputs"])
 	l.sel(s, input)
+	l.add(s, "ARTIFACT", input["artifactIds"])
+	l.add(s, "ARTIFACT", at(simple, "release", "artifactId"))
+	l.add(withSource(s, "fieldId", "workspaceArtifactId"), "ARTIFACT", at(simple, "workspaceSource", "artifactId"))
 	l.add(s, "ENVIRONMENT_SET", p["environmentSet"])
 	for i, v := range items(simple["environmentEntries"]) {
 		key := fmt.Sprintf("start.environmentEntries.%d.", i)
@@ -491,6 +496,7 @@ func (l *referenceList) runRefs(s, p object, flows map[string]object) {
 	l.secretVars(s, p["frozenEnvironment"])
 	l.secretVars(s, simple["environment"])
 	for i, v := range items(simple["artifactInputs"]) {
+		l.add(withSource(s, "fieldId", fmt.Sprintf("start.artifacts.%d.artifactId", i)), "ARTIFACT", at(v, "artifactId"))
 		l.add(withSource(s, "fieldId", fmt.Sprintf("start.artifacts.%d.sourceServerId", i)), "SERVER", at(v, "sourceServerId"))
 	}
 	for _, v := range items(simple["imageOutputs"]) {

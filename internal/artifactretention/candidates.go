@@ -31,18 +31,20 @@ type Page struct {
 	Refs  []Ref   `json:"refs"`
 	After *Cursor `json:"after,omitempty"`
 }
-type policy struct{ MaxBuilds, MaxDays int64 }
+type Policy struct{ MaxBuilds, MaxDays int64 }
 
-func loadPolicies(ctx context.Context, tx *sql.Tx) (map[string]policy, error) {
+type Policies map[string]Policy
+
+func LoadPolicies(ctx context.Context, tx *sql.Tx) (Policies, error) {
 	rows, err := tx.QueryContext(ctx, "select key,value_json from system_settings where key='artifacts:retention' or key like 'artifacts:retention:%'")
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	result := map[string]policy{"artifacts:retention": {20, 30}}
+	result := Policies{"artifacts:retention": {20, 30}}
 	for rows.Next() {
 		var key, raw string
-		var p policy
+		var p Policy
 		if err := rows.Scan(&key, &raw); err != nil {
 			return nil, err
 		}
@@ -53,6 +55,16 @@ func loadPolicies(ctx context.Context, tx *sql.Tx) (map[string]policy, error) {
 	}
 	return result, rows.Err()
 }
+func (policies Policies) For(project, service, env string) Policy {
+	p := policies["artifacts:retention"]
+	for _, key := range []string{"artifacts:retention:project:" + project, "artifacts:retention:service:" + service, "artifacts:retention:" + service + ":" + env} {
+		if next, ok := policies[key]; ok {
+			p = next
+		}
+	}
+	return p
+}
+
 func Select(ctx context.Context, db *store.Store, in Request) (Page, error) {
 	out := Page{Refs: []Ref{}}
 	if in.Now <= 0 {
@@ -63,7 +75,7 @@ func Select(ctx context.Context, db *store.Store, in Request) (Page, error) {
 		return out, err
 	}
 	defer tx.Rollback()
-	policies, err := loadPolicies(ctx, tx)
+	policies, err := LoadPolicies(ctx, tx)
 	if err != nil {
 		return out, err
 	}
@@ -89,12 +101,7 @@ func Select(ctx context.Context, db *store.Store, in Request) (Page, error) {
 			return out, err
 		}
 		if !temp.Valid {
-			p := policies["artifacts:retention"]
-			for _, key := range []string{"artifacts:retention:project:" + project, "artifacts:retention:service:" + service, "artifacts:retention:" + service + ":" + env} {
-				if next, ok := policies[key]; ok {
-					p = next
-				}
-			}
+			p := policies.For(project, service, env)
 			if rank <= p.MaxBuilds && at >= in.Now-p.MaxDays*86400000 {
 				continue
 			}

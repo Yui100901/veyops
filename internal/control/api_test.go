@@ -170,6 +170,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 			t.Fatal(result)
 		}
 	}
+	call("GET", "artifact-retention/preview", nil, 403)
 	call("GET", "artifact-retention/policy", nil, 403)
 	call("PUT", "artifact-retention/policy", object{"maxBuilds": 1, "maxDays": 1}, 403)
 	call("DELETE", "artifact-retention/policy", nil, 403)
