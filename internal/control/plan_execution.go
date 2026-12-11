@@ -91,6 +91,26 @@ func (q *request) runPlan(id, action string) (any, error) {
 		if e := q.graphLock(); e != nil {
 			return nil, e
 		}
+		var confirmation any
+		var requestHash string
+		if key := field(o, "idempotencyKey"); action == "run" && key != "" {
+			confirmation = "operation-plan:" + q.user.ID + ":" + key
+			requestHash = selectionHash([]any{id, o})
+			prior, e := q.rows("select id,payload_json,deleted_at from tasks where idempotency_key=?", confirmation)
+			if e != nil {
+				return nil, e
+			}
+			if len(prior) > 0 {
+				payload, e := parseObject(prior[0]["payload_json"])
+				if e != nil {
+					return nil, e
+				}
+				if prior[0]["deleted_at"] != nil || payload["planConfirmationHash"] != requestHash {
+					return nil, reject(409, "该确认已使用，请重新预览")
+				}
+				return q.operationResult(field(prior[0], "id"))
+			}
+		}
 		// Lock the same row as Nest archive/update before choosing the default version.
 		if _, e := q.exec("update operation_plans set enabled=enabled where id=?", id); e != nil {
 			return nil, e
@@ -117,28 +137,35 @@ func (q *request) runPlan(id, action string) (any, error) {
 		if e = q.planEvent(event, hosts); e != nil {
 			return nil, e
 		}
-		if action == "preview" {
-			return object{"version": locked["version"], "planRevision": locked["current_version"]}, nil
-		}
 		snapshot, e := targetPreview(hosts, rule)
 		if e != nil {
 			return nil, e
 		}
-		if expected := field(o, "expectedTargetHash"); (rule != nil || expected != "") && snapshot["targetHash"] != expected {
+		if expected := field(o, "expectedTargetHash"); (action == "run" && rule != nil || expected != "") && snapshot["targetHash"] != expected {
 			return nil, reject(409, "目标已变化，请重新预览")
-		}
-		if rule != nil {
-			if _, e = q.exec("update saved_targets set confirmed_at=?,confirmed_json=? where id=?", now(), encode(snapshot["targets"]), rule["id"]); e != nil {
-				return nil, e
-			}
 		}
 		settings, project, environment, e := q.operationDefaults(sel)
 		if e != nil {
 			return nil, e
 		}
 		payload := planPayload(d, o, settings, env, strategy)
+		hash := selectionHash([]any{locked["id"], locked["current_version"], snapshot["targetHash"], project, environment, event, payload})
+		if action == "preview" {
+			return object{"version": locked["version"], "planRevision": locked["current_version"], "targetHash": snapshot["targetHash"], "configurationHash": hash}, nil
+		}
+		if expected := field(o, "expectedConfigurationHash"); expected != "" && expected != hash {
+			return nil, reject(409, "执行配置已变化，请重新预览")
+		}
+		if rule != nil {
+			if _, e = q.exec("update saved_targets set confirmed_at=?,confirmed_json=? where id=?", now(), encode(snapshot["targets"]), rule["id"]); e != nil {
+				return nil, e
+			}
+		}
+		if confirmation != nil {
+			payload["planConfirmationHash"] = requestHash
+		}
 		name := fmt.Sprintf("%s · v%v", firstValue(d["name"], locked["name"]), locked["version"])
-		task, e := q.enqueueOperation(operationSubmission{kind: "OPERATION_PLAN", name: name, version: locked["id"], payload: payload, targets: hosts, project: project, environment: environment})
+		task, e := q.enqueueOperation(operationSubmission{kind: "OPERATION_PLAN", name: name, version: locked["id"], confirmation: confirmation, payload: payload, targets: hosts, project: project, environment: environment})
 		if e != nil {
 			return nil, e
 		}

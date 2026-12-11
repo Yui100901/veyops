@@ -74,6 +74,14 @@ jobs:
           go test -count=1 ./internal/control -run '^TestMediaPreviewOnLimitedFilesystem$'
       - name: Exercise service protection configuration through Go on both databases
         run: VEYOPS_TEST_PROTECTION_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/service-protection.test.js
+      - name: Distribute and restore configuration on two isolated OpenSSH hosts
+        env:
+          VEYOPS_BINARY: ${{ runner.temp }}/veyops
+          VEYOPS_CONFIG_SSH_IMAGE: veyops-config-sshd
+        run: |
+          docker build -t "$VEYOPS_CONFIG_SSH_IMAGE" - < tools/go-wave3/config-sshd.Dockerfile
+          node tools/go-wave3/config-distribution-ssh.cjs sqlite
+          node tools/go-wave3/config-distribution-ssh.cjs postgres
       - name: Exercise an off-host backup and isolated recovery with two PostgreSQL clusters
         run: |
           docker build -t veyops-pg-physical - <<'DOCKERFILE'
