@@ -575,7 +575,13 @@ export class AiRepository {
           JSON.parse(previous.content_json).text !== text
         )
           throw new ConflictException('本轮请求标识已用于其他消息');
-        return false;
+        if (previous.tool_call_json !== retryableTurn) return false;
+        await tx
+          .updateTable('ai_messages')
+          .set({ tool_call_json: null })
+          .where('id', '=', id)
+          .execute();
+        return true;
       }
       await this.addMessage(conversation, 'USER', { text }, undefined, tx, id);
       return true;
