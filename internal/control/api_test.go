@@ -184,6 +184,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 		t.Fatal("invalid initial graph", err)
 	}
 	svc := row["services"].([]any)[0].(object)
+	testEnvironmentConfigReads(t, qq, pid, field(svc, "id"), project, call, data)
 	svcPath := "projects/" + pid + "/services/" + field(svc, "id")
 	link := svc["addresses"].([]any)[0].(object)
 	if link["url"] != "https://site.test/" {
