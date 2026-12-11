@@ -99,7 +99,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 		t.Fatal(n, e)
 	}
 	r := chi.NewRouter()
-	m, e := Modules("application-packages,registries,docker-inventory,auth,credentials,settings,servers,favorites,git-catalog,environment-sets,backups,deployment-config,config-file-results,operation-plans,external-jobs,operation-schedules,inspection-history,monitor-snapshots,monitor-capture,service-log-views,maintenance-windows,notification-inbox")
+	m, e := Modules("address-sampling,application-packages,registries,docker-inventory,auth,credentials,settings,servers,favorites,git-catalog,environment-sets,backups,deployment-config,config-file-results,operation-plans,external-jobs,operation-schedules,inspection-history,monitor-snapshots,monitor-capture,service-log-views,maintenance-windows,notification-inbox")
 	if e != nil {
 		t.Fatal(e)
 	}

@@ -32,6 +32,11 @@ func Modules(config string) (map[string]bool, error) {
 	return m, nil
 }
 func (a *API) Register(r chi.Router, m map[string]bool, version string) {
+	if m["address-sampling"] {
+		const path = "service-addresses/{id}/probe/diagnostics"
+		a.direct(r, "POST", path, 201, operator, (*request).startDiagnostic)
+		a.route(r, "GET", path, 200, signed, (*request).diagnosticHistory)
+	}
 	if m["agent-policies"] {
 		a.agentPolicyRoutes(r)
 	}

@@ -3,7 +3,9 @@ package control
 import (
 	"github.com/Yui100901/veyops/internal/addressprobe"
 	"github.com/google/uuid"
+	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func checkAddressSampling(t *testing.T, q *request, service string) {
@@ -60,5 +62,55 @@ func checkAddressSampling(t *testing.T, q *request, service string) {
 	}
 	if e := q.row("select count(distinct kind) from address_probe_alert_events where address_id=? and kind in ('RECOVERY','FAILURE')", id).Scan(&events); e != nil || events != 2 {
 		t.Fatal(events, e)
+	}
+}
+
+func checkManualAddressReport(t *testing.T, q *request, service string, call func(string, string, object, int) *httptest.ResponseRecorder, data func(*httptest.ResponseRecorder) object) {
+	t.Helper()
+	id := uuid.NewString()
+	endpoint := "https://veyops-diagnostic.invalid/"
+	if _, e := q.exec("insert into service_addresses(id,service_id,name,url,position) values(?,?,'diagnostic',?,29)", id, service, endpoint); e != nil {
+		t.Fatal(e)
+	}
+	path := "service-addresses/" + id + "/probe/diagnostics"
+	b := object{"url": endpoint, "manager": true, "serverIds": []string{}, "revision": 1}
+	call("POST", path, b, 409)
+	b["revision"] = 0
+	report := field(data(call("POST", path, b, 201)), "reportId")
+	if uuid.Validate(report) != nil {
+		t.Fatal(report)
+	}
+	var raw string
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if e := q.row("select coalesce(result_json,'') from address_diagnostic_rows where report_id=?", report).Scan(&raw); e != nil {
+			t.Fatal(e)
+		}
+		if raw != "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("missing diagnostic receipt")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	v, e := parseObject(raw)
+	if e != nil || v["stage"] != "DNS" || v["status"] != "DOWN" {
+		t.Fatal(v, e)
+	}
+	call("GET", path, nil, 200)
+	stamp := now()
+	late := uuid.NewString()
+	if _, e = q.exec("insert into address_diagnostic_rows(report_id,address_id,created_at,url,revision,location,name) values(?,?,?,?,0,'manager','manager')", late, id, stamp, endpoint); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = q.exec("update address_probes set revision=1 where address_id=?", id); e != nil {
+		t.Fatal(e)
+	}
+	if e = q.recordDiagnostic(late, addressClaim{id: id, url: endpoint}, stamp); e != nil {
+		t.Fatal(e)
+	}
+	if e = q.row("select result_json from address_diagnostic_rows where report_id=?", late).Scan(&raw); e != nil || raw != `{"discarded":true}` {
+		t.Fatal(raw, e)
 	}
 }
