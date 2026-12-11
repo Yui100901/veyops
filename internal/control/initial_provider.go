@@ -11,7 +11,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/Yui100901/veyops/internal/secrets"
 	"github.com/google/uuid"
@@ -169,17 +172,31 @@ func (a *API) ImportInitialProvider(ctx context.Context, dir string) error {
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	current, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if os.SameFile(info, current) {
-		if err = os.Remove(path); !errors.Is(err, os.ErrNotExist) {
+	return removeImportedEnvelope(ctx, path, info)
+}
+
+func removeImportedEnvelope(ctx context.Context, path string, imported os.FileInfo) error {
+	const sharingViolation = syscall.Errno(32) // Windows ERROR_SHARING_VIOLATION.
+	for attempt := 0; ; attempt++ {
+		current, err := os.Lstat(path)
+		if err == nil {
+			if !os.SameFile(imported, current) {
+				return nil
+			}
+			err = os.Remove(path)
+		}
+		if err == nil || errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		// A second initializer may still have the envelope open. Recheck its
+		// identity before each retry so a replacement is left for the next import.
+		if runtime.GOOS != "windows" || !errors.Is(err, sharingViolation) || attempt >= 6 {
 			return err
 		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After((10 * time.Millisecond) << attempt):
+		}
 	}
-	return nil
 }

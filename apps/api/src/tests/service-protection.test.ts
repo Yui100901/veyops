@@ -77,7 +77,12 @@ async function exercise(t: TestContext, databaseUrl?: string) {
     configureApp(app);
     await app.init();
     const db = app.get(DatabaseService).db;
-    const server = await testGateway(t, app, 'service-protection,service-protection-jobs', process.env.VEYOPS_TEST_PROTECTION_GATEWAY);
+    const server = await testGateway(
+      t,
+      app,
+      'service-protection,service-protection-jobs,servers,credentials',
+      process.env.VEYOPS_TEST_PROTECTION_GATEWAY,
+    );
     const api = request.agent(server);
     const viewer = request.agent(server);
     const operator = request.agent(server);
@@ -193,6 +198,18 @@ async function exercise(t: TestContext, databaseUrl?: string) {
       .send({ ...config, cron: '* * * * * *' })
       .expect(400);
     const { nextAt } = (await api.put(path).send(config).expect(200)).body.data;
+    const vaultRefs = (
+      await api.get(base + '/servers/' + servers[1] + '/project-references').expect(200)
+    ).body.data;
+    assert.ok(
+      vaultRefs.some((project: { references: { sourceKind: string; serviceId: string }[] }) =>
+        project.references.some(
+          (ref) => ref.sourceKind === 'SERVICE_PROTECTION' && ref.serviceId === svc,
+        ),
+      ),
+    );
+    await api.delete(base + '/servers/' + servers[1]).expect(409);
+    await api.delete(base + '/credentials/' + cred).expect(409);
     await api.put(path).send(config).expect(409);
     const detail = async () => (await operator.get(path).expect(200)).body.data;
     const readonly = (await viewer.get(path).expect(200)).body.data;

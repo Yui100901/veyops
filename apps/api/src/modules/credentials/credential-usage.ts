@@ -203,7 +203,7 @@ export class CredentialUsage {
               !['SERVER', 'REPOSITORY', 'REGISTRY'].includes(ref.resourceType))
           )
             continue;
-          if (ref.sourceKind === 'REPOSITORY') continue;
+          if (ref.sourceKind === 'REPOSITORY' || ref.sourceKind === 'SERVICE_PROTECTION') continue;
           const ids =
             ref.resourceType === 'CREDENTIAL'
               ? [{ credential: ref.resourceId, name: '凭据绑定' }]

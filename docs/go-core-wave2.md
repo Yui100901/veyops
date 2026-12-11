@@ -51,6 +51,10 @@ veyops serve
 
 双库测试的 PostgreSQL 管理连接必须是独立测试库。各套件创建临时 schema，备份恢复往返只重置该套件自己创建的 schema。
 
+在 Go 与 Nest 混合运行时，两侧登录失败均写入匿名审计，修改密码失败和退出登录记录当前用户。退出与会话撤销在同一事务提交。`tools/go-wave1/parity.cjs` 从两侧分别签发会话，检查另一侧撤销后的访问结果和审计记录。
+
+服务备份配置的源服务器、备份服务器、验证服务器以及对应的 SSH 和数据库凭据计入项目资源引用。删除前可以在引用列表中定位所属项目与服务。双库集成用例位于 `apps/api/src/tests/service-protection.test.ts`，设置 `VEYOPS_TEST_PROTECTION_GATEWAY` 可从同一组请求验证 Go 接口。
+
 
 ## 项目创建和远程查询
 

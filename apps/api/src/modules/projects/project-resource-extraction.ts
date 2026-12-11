@@ -41,6 +41,7 @@ export type ProjectResourceSourceKind =
   | 'SERVICE_ENVIRONMENT'
   | 'ENVIRONMENT_DEFAULT'
   | 'SERVICE_REPOSITORY'
+  | 'SERVICE_PROTECTION'
   | 'REPOSITORY'
   | 'VARIABLE'
   | 'GRAPH'
