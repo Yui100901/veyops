@@ -141,6 +141,27 @@ func (r *Reader) TransferContainers(ctx context.Context) ([]map[string]any, erro
 	return result, nil
 }
 
+// BoundContainers accepts an observation only while the socket serves the recorded daemon.
+func (r *Reader) BoundContainers(ctx context.Context, engine string) ([]Instance, error) {
+	check := func() error {
+		info, err := r.client.Info(ctx, moby.InfoOptions{})
+		if err != nil {
+			return err
+		}
+		if engine == "" || info.Info.ID != engine {
+			return errors.New("Docker engine identity changed")
+		}
+		return nil
+	}
+	if err := check(); err != nil {
+		return nil, err
+	}
+	items, err := r.Containers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return items, check()
+}
 func (r *Reader) Containers(ctx context.Context) ([]Instance, error) {
 	rows, e := r.reader.ListContainers(ctx, true)
 	if e != nil {

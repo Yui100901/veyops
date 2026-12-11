@@ -26,11 +26,22 @@ func (q *request) systemdSection() serviceSection {
 	if e != nil {
 		return failure
 	}
+	units, e := q.systemdUnits(t)
+	if e != nil || q.verifyDocker(t) != nil || q.linkRuntimeInstances(t.ID, "SYSTEMD", units) != nil {
+		return failure
+	}
+	result := serviceSection{Items: []any{}, Errors: []object{}}
+	for _, u := range units {
+		result.Items = append(result.Items, object{"id": u.ID, "name": u.Name, "type": u.Type, "image": nil, "status": u.Status, "active": u.Active, "detail": u.Detail, "associations": u.Associations})
+	}
+	return result
+}
+func (q *request) systemdUnits(t sshTarget) ([]dockerinventory.Instance, error) {
 	ctx, cancel := context.WithTimeout(q.Context(), 20*time.Second)
 	defer cancel()
 	release, e := q.api.Connections.Acquire(ctx, net.JoinHostPort(t.Host, strconv.Itoa(t.Port)), false)
 	if e != nil {
-		return failure
+		return nil, e
 	}
 	defer release()
 	var units []dockerinventory.Instance
@@ -42,14 +53,7 @@ func (q *request) systemdSection() serviceSection {
 		}
 		return nil
 	})
-	if e != nil || q.verifyDocker(t) != nil || q.linkRuntimeInstances(t.ID, "SYSTEMD", units) != nil {
-		return failure
-	}
-	result := serviceSection{Items: []any{}, Errors: []object{}}
-	for _, u := range units {
-		result.Items = append(result.Items, object{"id": u.ID, "name": u.Name, "type": u.Type, "image": nil, "status": u.Status, "active": u.Active, "detail": u.Detail, "associations": u.Associations})
-	}
-	return result
+	return units, e
 }
 func (q *request) dockerSection() (serviceSection, error) {
 	t, e := q.dockerTarget()
