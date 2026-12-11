@@ -9,7 +9,7 @@ import (
 )
 
 var availableModules = []string{
-	"application-packages", "auth", "backups", "command-input", "config-file-results", "container-recovery", "container-recreation", "credentials",
+	"agent-policies", "application-packages", "auth", "backups", "command-input", "config-file-results", "container-recovery", "container-recreation", "credentials",
 	"deployment-config", "docker-inventory", "environment-sets", "execution-graphs", "external-jobs", "favorites", "fleet-submissions", "git-catalog",
 	"image-downloads", "image-operations", "inspection-history", "maintenance-windows", "monitor-capture", "monitor-sampling", "monitor-snapshots",
 	"mount-directories", "notification-inbox", "notification-mail", "operation-plans", "operation-schedules", "registries", "runtime-discovery",
@@ -32,6 +32,9 @@ func Modules(config string) (map[string]bool, error) {
 	return m, nil
 }
 func (a *API) Register(r chi.Router, m map[string]bool, version string) {
+	if m["agent-policies"] {
+		a.agentPolicyRoutes(r)
+	}
 	if m["service-protection-jobs"] {
 		a.protectionJobRoutes(r)
 	}
