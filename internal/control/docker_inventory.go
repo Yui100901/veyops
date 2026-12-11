@@ -109,6 +109,9 @@ func (q *request) verifyDocker(t sshTarget) error {
 	return nil
 }
 func (a *API) dockerInventory(r chi.Router) {
+	const rebuilds = "projects/{project}/image-rebuilds"
+	a.route(r, "GET", rebuilds+"/artifacts/{artifact}", 200, signed, (*request).imageRebuildOrigin)
+	a.route(r, "GET", rebuilds+"/servers/{server}/images/{image}", 200, signed, (*request).serverImageRebuilds)
 	a.direct(r, "POST", "docker-evidence", 201, signed, (*request).fleetDoctor)
 	a.direct(r, "GET", "images/servers/{id}", 200, signed, func(q *request) (any, error) { return q.imageInventory() })
 	a.direct(r, "GET", "images/servers/{id}/images/{imageId}", 200, signed, func(q *request) (any, error) {
