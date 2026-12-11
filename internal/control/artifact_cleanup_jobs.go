@@ -13,16 +13,24 @@ const archiveUUID = "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 
 var retentionArchiveName = regexp.MustCompile("(?i)^" + archiveUUID + "(-" + archiveUUID + ")?[.]tar([.]gz)?$")
 
-func isManagedRetentionArchive(row object) bool {
-	switch row["storage_type"] {
-	case "LOCAL_IMAGE", "REMOTE_IMAGE", "REGISTRY_IMAGE":
-		return retentionArchiveName.MatchString(field(row, "archive_key"))
+func storedArchiveName(kind, storageKey, archiveKey string) string {
+	switch kind {
 	case "LOCAL_FILE":
-		key := field(row, "storage_key")
-		name := key[strings.LastIndexAny(key, "/\\")+1:]
-		return strings.HasSuffix(name, ".tar.gz") && retentionArchiveName.MatchString(name)
+		// Older installations recorded absolute POSIX and Windows paths.
+		key := storageKey[strings.LastIndexAny(storageKey, "/\\")+1:]
+		if strings.HasSuffix(key, ".tar.gz") && retentionArchiveName.MatchString(key) {
+			return key
+		}
+	case "REMOTE_IMAGE", "LOCAL_IMAGE", "REGISTRY_IMAGE":
+		if retentionArchiveName.MatchString(archiveKey) {
+			return archiveKey
+		}
 	}
-	return false
+	return ""
+}
+
+func isManagedRetentionArchive(row object) bool {
+	return storedArchiveName(field(row, "storage_type"), field(row, "storage_key"), field(row, "archive_key")) != ""
 }
 
 func (q *request) cleanupJob() (any, error) {
