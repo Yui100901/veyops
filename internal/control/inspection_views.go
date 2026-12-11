@@ -32,6 +32,7 @@ func resourceParam(q *request, key string) (string, error) {
 	return s, nil
 }
 func (a *API) inspectionViews(r chi.Router) {
+	a.direct(r, "POST", "configuration-inspections", 201, operator, (*request).runInspection)
 	a.route(r, "GET", "configuration-inspections/baselines", 200, signed, func(q *request) (any, error) {
 		rows, e := q.rows("select b.baseline_json,g.name from configuration_baselines b join server_groups g on g.id=b.group_id where b.current_version=1 order by g.name,g.id")
 		if e != nil {
