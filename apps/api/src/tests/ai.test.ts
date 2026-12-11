@@ -594,7 +594,10 @@ test('a provider credential echoed inside tool arguments never reaches the model
               {
                 type: 'function',
                 id: 'call',
-                function: { name: 'list_projects', arguments: JSON.stringify({ token: key }) },
+                function: {
+                  name: 'list_projects',
+                  arguments: JSON.stringify({ token: key }).replace('private', '\\u0070rivate'),
+                },
               },
             ],
           },
@@ -1961,7 +1964,10 @@ test('a provider key without an sk prefix cannot be echoed through actionable to
     assert.equal(f.executeCount(), 0);
     const rows = await f.repository.messages(session.id, f.actor.id);
     assert.equal(JSON.stringify(rows).includes(key), false);
-    assert.equal(rows.some((r) => r.role === 'TOOL'), false);
+    assert.equal(
+      rows.some((r) => r.role === 'TOOL'),
+      false,
+    );
   } finally {
     await server.close();
     await f.close();

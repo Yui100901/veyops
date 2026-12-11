@@ -121,12 +121,12 @@ VIEWER 可以查询授权元数据与状态。读取仓库内容、审批和执�
 | --- | --- |
 | `ai_permission_policies` | 启用 `GO_CONTROL_MODULES=agent-policies` 时由 Go 策略路由写入，否则由 API 策略仓库写入。两条路径使用同一策略锁。 |
 | `ai_policy_rules` | 目前没有运行时写入入口。生效的条件规则保存在 `ai_permission_policies.scope_json`。 |
-| `ai_conversations`、`ai_messages` | API 管理会话、用户消息、助手回复和轮次状态。启用 `VEYOPS_AGENT_GO_BINARY` 时，Go 写工具回执行并更新会话时间。 |
+| `ai_conversations`、`ai_messages` | API 管理会话、用户消息、助手回复和轮次状态。启用 `VEYOPS_AGENT_GO_BINARY` 时，Go 写入工具回执并更新会话时间。 |
 | `ai_action_proposals` | API 创建提案并处理确认。启用 Go 决策程序时，拒绝与该操作发现的过期状态由 Go 写入。 |
 | `ai_failure_settings`、`ai_failure_incidents` | API 的失败处理服务管理设置、事件登记与处理状态。 |
 | `ai_providers` | 初始化时可由 Go 引导入口登记首个 Provider，后续配置由 API 的 Provider 服务管理。密钥材料归凭据服务管理。 |
 
-Go 在登记、完成和重读工具回执时，在策略锁内核对当前操作者、所属对话、用户轮次、资源选择和整套实时策略。授权变化后，旧请求无法领取新工具调用、提交结果或读取缓存。对写工具还核对会话、系统与所属项目的只读设置，以及动作的允许和拒绝清单。具体提案的审批和资源版本由执行入口复核。
+Go 在登记、完成和重读工具回执时，在策略锁内核对当前操作者、所属对话、用户轮次、资源选择和整套实时策略。授权变化后，旧请求无法领取新工具调用、提交结果或读取缓存。已绑定的项目和工具需符合项目清单及动作拒绝规则。对写工具还核对会话、系统与所属项目的只读设置，以及动作允许清单。具体提案的审批和资源版本由执行入口复核。
 
 ### 刷新后找回对话
 

@@ -29,15 +29,19 @@ func currentGrants(ctx context.Context, tx *sql.Tx, p Call, project string) (boo
 		if err = rows.Scan(&row[0], &row[1], &row[2]); err != nil {
 			return false, err
 		}
-		if write && (row[0] == "system" || project != "" && row[0] == "project:"+project) {
+		if p.Tool != "" && (row[0] == "system" || project != "" && row[0] == "project:"+project) {
 			var scope struct {
+				ProjectIDs     []string `json:"projectIds"`
 				AllowedActions []string `json:"allowedActions"`
 				DeniedActions  []string `json:"deniedActions"`
 			}
 			if err = json.Unmarshal([]byte(row[2]), &scope); err != nil {
 				return false, err
 			}
-			if row[1] == "READ_ONLY" || slices.Contains(scope.DeniedActions, p.Tool) || scope.AllowedActions != nil && !slices.Contains(scope.AllowedActions, p.Tool) {
+			if slices.Contains(scope.DeniedActions, p.Tool) || project != "" && scope.ProjectIDs != nil && !slices.Contains(scope.ProjectIDs, project) {
+				return false, nil
+			}
+			if write && (row[1] == "READ_ONLY" || scope.AllowedActions != nil && !slices.Contains(scope.AllowedActions, p.Tool)) {
 				return false, nil
 			}
 		}

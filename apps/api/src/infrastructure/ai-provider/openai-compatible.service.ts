@@ -133,19 +133,39 @@ async function providerCandidate(
     typeof message.content === 'string' && connection.apiKey
       ? message.content.split(connection.apiKey).join('[REDACTED]')
       : message.content;
-  if (message.tool_calls && connection.apiKey) {
-    JSON.parse(JSON.stringify(message.tool_calls), (field, value: unknown) => {
-      if (
-        field.includes(connection.apiKey) ||
-        (typeof value === 'string' && value.includes(connection.apiKey))
-      )
-        throw new BadGatewayException('AI 工具调用包含 Provider 凭据');
-      return value;
-    });
+  const calls: unknown = message.tool_calls;
+  if (calls != null && (!Array.isArray(calls) || calls.length > 8))
+    throw new BadGatewayException('AI 工具调用格式无效或超过限制');
+  function field(value: unknown): string | undefined {
+    if (typeof value !== 'string') return undefined;
+    if (connection.apiKey && value.includes(connection.apiKey))
+      throw new BadGatewayException('AI 工具调用包含 Provider 凭据');
+    return value;
   }
   return {
     content: typeof content === 'string' || content === null ? content : undefined,
-    tool_calls: message.tool_calls,
+    tool_calls: Array.isArray(calls)
+      ? calls.map((call) => {
+          const args = field(call?.function?.arguments);
+          if (args && connection.apiKey) {
+            // JSON escapes in the argument string can encode the same secret.
+            try {
+              JSON.parse(args, (key, value: unknown) => {
+                field(key);
+                field(value);
+                return value;
+              });
+            } catch (error) {
+              if (!(error instanceof SyntaxError)) throw error;
+            }
+          }
+          return {
+            id: field(call?.id),
+            type: field(call?.type),
+            function: { name: field(call?.function?.name), arguments: args },
+          };
+        })
+      : undefined,
   };
 }
 
@@ -160,10 +180,7 @@ function requestModel(
 ): Promise<AiWireResponse> {
   if (signal.aborted) return Promise.reject(unavailable());
   return new Promise((resolve, reject) => {
-    const env: NodeJS.ProcessEnv = {};
-    for (const key of ['SystemRoot', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR']) {
-      if (process.env[key]) env[key] = process.env[key];
-    }
+    const env = process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {};
     const child = fork(workerEntry, [], {
       cwd: join(__dirname, '../../../../agent/dist'),
       env,

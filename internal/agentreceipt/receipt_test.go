@@ -176,6 +176,10 @@ func exerciseReceipt(t *testing.T, driver, file string) {
 	check(freshID, "denied")
 	freshID.Tool = "list_projects"
 	check(freshID, "claimed")
+	exec("update ai_permission_policies set scope_json=$1 where scope_key='system'", `{"deniedActions":["list_projects"]}`)
+	check(freshID, "denied")
+	freshID.Access = "3bf62327b8142d5c3edadc0ac966794b0b3fad0c14a354dfd2178583c3b53668"
+	check(freshID, "denied")
 	var count int
 	if e := db.QueryRowContext(ctx, "select count(*) from ai_messages where role='TOOL'").Scan(&count); e != nil || count != 3 {
 		t.Fatal(count, e)
