@@ -37,3 +37,9 @@
 | pipelines.test、pipeline-delivery.test、deployment-protection.test、flow-image-artifact.test | 内置流水线与图产物身份、镜像推送、批准与发布锁、离线发布、回滚及版本证据 |
 
 GitHub Actions 的 Docker Engine smoke 工作流覆盖管理员态、rootless 和受限 SSH 三种运行环境。受限 SSH 测试账户强制 internal-sftp 并启用本地转发，验证时通过 Unix socket 访问 daemon，构建和发布均无法调用远程命令。
+
+### 通过 Go 切换发布版本
+
+在 Worker 上将 `VEYOPS_RELEASE_GO_BINARY` 设为同版本管理端 `veyops` 程序的绝对路径，可为文件与 Compose 发布及回滚启用 Go 版本切换。程序通过 Worker 已验证的 SSH 连接访问 SFTP 子系统，目标服务器须支持 OpenSSH 的 POSIX rename 扩展。发布审核、目标锁、Compose 镜像核验及切换后的健康检查沿用同一条执行流程。
+
+切换时核对发布目录归属、候选版本目录及已确认的当前版本。切换后回读 `current`，重复切换至同一候选可直接确认成功。切换结果无法确认时保留发布锁，可在任务中心核对目标服务和当前版本后恢复。

@@ -5,6 +5,7 @@ import {
   ComposeRecoveryError,
 } from '../../infrastructure/docker/compose-release';
 import { DockerResources } from '../../infrastructure/docker/resources';
+import { activateGoRelease } from './go-release-activation';
 import {
   enginePlatform,
   inspectImage,
@@ -452,6 +453,7 @@ export class PipelineExecutor {
           let retainLock = false;
           let activated = false;
           let stoppedRelease: BuildSession | undefined;
+          let expectedRelease: string | null | undefined;
           let composeRelease: ComposeRelease | undefined;
           let rollback: RollbackCandidate | undefined;
           const canRollBack = Boolean(
@@ -568,6 +570,7 @@ export class PipelineExecutor {
               currentReleaseKey ??= rollback?.currentReleaseKey;
               if (!rollback) context.log('当前目标没有可用的自动回滚基线\n', target.id);
             }
+            expectedRelease = currentReleaseKey ?? (snapshot.graphDeployment ? null : undefined);
             if (currentReleaseKey) {
               await step('PREPARE', '核对远端当前发布', async () => {
                 const currentPath = `${snapshot.definition.deployPath}/current`;
@@ -779,7 +782,7 @@ export class PipelineExecutor {
                     sizeBytes,
                   });
                 await activate('原子切换文件发布版本', () =>
-                  this.activateFileRelease(target, work, session, stoppedRelease),
+                  this.activateFileRelease(target, work, session, stoppedRelease, expectedRelease),
                 );
               } else {
                 if (!manager && !deployArtifact) {
@@ -811,7 +814,7 @@ export class PipelineExecutor {
                   ),
                 );
                 await activate('启动Compose发布版本', () =>
-                  this.activateComposeRelease(target, session, composeRelease!),
+                  this.activateComposeRelease(target, session, composeRelease!, expectedRelease),
                 );
               }
               if (snapshot.definition.startCommand)
@@ -1298,6 +1301,7 @@ export class PipelineExecutor {
           rollbackWork,
           session,
           forwardActivated ? forward : undefined,
+          forwardActivated ? forward.taskId : undefined,
         );
       } else {
         if (!artifact.imageReference) throw new ConflictException('缺少已校验的回滚镜像');
@@ -1310,7 +1314,9 @@ export class PipelineExecutor {
           artifact,
         );
         await this.deployments.assertSourceReview(snapshot);
-        composeEvidence = await this.activateComposeRelease(target, session, compose);
+        composeEvidence = await this.activateComposeRelease(
+          target, session, compose, forwardActivated ? forward.taskId : undefined,
+        );
       }
       await this.deployments.markActivated(id, lease, composeEvidence);
       if (snapshot.definition.startCommand)
@@ -1360,11 +1366,22 @@ export class PipelineExecutor {
     const next = `${path}/.current-${session.taskId}`;
     return `ln -s ${q('releases/' + session.taskId)} ${remotePath(next)}; mv -Tf -- ${remotePath(next)} ${remotePath(path + '/current')}`;
   }
+  private switchGoRelease(
+    binary: string, target: SshTarget, session: BuildSession, expected?: string | null, check = false,
+  ) {
+    const { projectId, serviceId, environmentId, definition } = session.snapshot;
+    const owner = [projectId, serviceId, environmentId].join(':');
+    return activateGoRelease(
+      binary, this.ssh, target, definition.deployPath, owner, session.taskId,
+      expected, session.context.signal, check,
+    );
+  }
   private async activateFileRelease(
     target: SshTarget,
     work: string,
     session: BuildSession,
     stoppedRelease?: BuildSession,
+    expected?: string | null,
   ) {
     const stopCommand = stoppedRelease?.snapshot.definition.stopCommand;
     let stop = '';
@@ -1375,6 +1392,8 @@ export class PipelineExecutor {
       await this.uploadReleaseEnvironment(target, envFile, stoppedRelease);
       stop = `if test -e ${current} || test -L ${current}; then
   previous=$(readlink -- ${current})
+  if test "$previous" != ${q('releases/' + session.taskId)}; then
+  ${expected === undefined ? ':' : `test "$previous" = ${q(expected ? 'releases/' + expected : '')}`}
   version=\${previous#releases/}
   test "$previous" = "releases/$version"
   case "$version" in ''|*[!a-fA-F0-9-]*) exit 1 ;; esac
@@ -1382,15 +1401,26 @@ export class PipelineExecutor {
   test -d ${current}
   ( cd ${current}; . ${q(envFile)}; ${stopCommand}
   )
+  fi
 fi
 `;
+    }
+    const binary = process.env.VEYOPS_RELEASE_GO_BINARY;
+    const stopSession = stoppedRelease && stoppedRelease !== session
+      ? { ...session, secrets: [...session.secrets, ...stoppedRelease.secrets] }
+      : session;
+    if (binary) {
+      if (stop) {
+        await this.switchGoRelease(binary, target, session, expected, true);
+        await this.builds.remote(target, 'set -eu\n' + stop, stopSession, 120, '停止上一版本失败');
+      }
+      await this.switchGoRelease(binary, target, session, expected);
+      return;
     }
     await this.builds.remote(
       target,
       `set -eu\n${stop}${this.switchRelease(session)}`,
-      stoppedRelease && stoppedRelease !== session
-        ? { ...session, secrets: [...session.secrets, ...stoppedRelease.secrets] }
-        : session,
+      stopSession,
       stop ? 120 : 30,
       stop ? '文件发布停止或切换失败，请检查服务运行状态和发布链接' : undefined,
     );
@@ -1410,7 +1440,10 @@ fi
       dockerEngineId,
       resolvedImages,
     }: ComposeRelease,
+    expected?: string | null,
   ) {
+    const binary = process.env.VEYOPS_RELEASE_GO_BINARY;
+    if (binary) await this.switchGoRelease(binary, target, session, expected, true);
     const options = { timeout: 60, signal: session.context.signal };
     try {
       await applyCompose(
@@ -1445,7 +1478,8 @@ fi
     );
     const verified = identities.get(image);
     if (!verified) throw new BuildCommandError(1, 'Compose 激活未返回主镜像的已验证 ID');
-    await this.builds.remote(
+    if (binary) await this.switchGoRelease(binary, target, session, expected);
+    else await this.builds.remote(
       target,
       'set -eu\n' + this.switchRelease(session),
       session,
