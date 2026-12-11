@@ -175,6 +175,10 @@ async function run(driver, url) {
       updated_at: Date.now(),
     }));
     await db.insertInto('servers').values(servers).execute();
+    if (process.argv.includes('--worker-handoff')) {
+      await require('../go-wave7/worker-handoff.cjs').handoff({app,db,gateway,server:servers[0],cookie,dispatched});
+      return;
+    }
     if (hostLoad !== -1) {
       const { measureHostLoad } = require('../go-wave7/host-load.cjs');
       await measureHostLoad({

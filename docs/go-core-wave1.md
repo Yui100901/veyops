@@ -48,8 +48,12 @@ HOST=127.0.0.1 PORT=3000 TS_UPSTREAM=http://127.0.0.1:3001 \
 
 `go test ./...` 默认覆盖 SQLite 和 HTTP。设置 `VEYOPS_TEST_POSTGRES_URL` 后额外在 PostgreSQL 临时 schema 上运行同一套存储测试。`tools/go-wave1/parity.cjs` 需要已编译的 API、React 和 `VEYOPS_BINARY`，支持 `sqlite` 或 `postgres`。通过 `VEYOPS_FROZEN_ROOT` 可指定已编译的冻结版本生成历史样本。CI 固定 Go/TS 契约生成器和 sqlc 版本，检查生成文件，然后执行无 CGO 构建以及 Chromium 对照。Agent 在此批仅交付协议，实际工具调用和取消执行随 Agent 进程迁移交付。
 
-### SQLite 安装与基线升级重启演练
+### 双库安装、升级与回退演练
 
-构建当前 Go 二进制后设置 `VEYOPS_BINARY`。将 `VEYOPS_FROZEN_ROOT` 指向冻结基线 `4757176` 的检出目录，按 `.github/workflows/go-core.yml` 的方式加入测试数据生成器并编译其 API。运行 `node tools/go-wave7/restart-sqlite.cjs`。
+构建当前 Go 二进制后设置 `VEYOPS_BINARY`。将 `VEYOPS_FROZEN_ROOT` 指向冻结基线 `4757176` 的检出目录，按 `.github/workflows/go-core.yml` 的方式加入测试数据生成器并编译其 API。分别运行 `node tools/go-wave7/restart-install.cjs sqlite` 和 `node tools/go-wave7/restart-install.cjs postgres`。后者使用 `VEYOPS_TEST_POSTGRES_URL` 所指的测试实例创建三个独立临时库，并通过 pg_dump 和 pg_restore 从源库副本升级。
 
-脚本先在临时目录准备一份已停机的旧版实例，再将整份目录复制到新位置，在副本执行迁移。旧版签发的会话、已有凭据引用、历史任务日志和工作目录文件需在 Go 进程连续重启两次后仍可读取。另一组从空库安装，检查首次启动写入的会话和凭据。夹具关闭作业领取，正式切换仍需在完整负载下另行验证排空、回退和远端结果。
+脚本先在临时目录准备一份已停机的旧版实例，再将整份目录复制到新位置，在副本执行迁移。旧版签发的会话、已有凭据引用、历史任务日志和工作目录文件需在 Go 进程连续重启两次后仍可读取。另一组从空库安装，检查首次启动写入的会话和凭据。升级副本还会在 Go 新建凭据后切回原版本，复用原会话核对新凭据和原有任务日志。
+
+在已构建 API、前端与 Go 可执行文件的同一检出目录运行 `bash tools/go-wave7/package.sh OUT`。CI 使用无 CGO 的 Linux amd64 二进制，并提供 tar.gz、SHA-256 和源码提交。解压后以 `veyops/` 为工作目录，配置数据库、密钥及所需的 `GO_CONTROL_MODULES`，运行 `./veyops migrate`、`./veyops serve`。静态前端由 Go 提供。仍由 Nest 提供的生产接口需要配置 `TS_UPSTREAM`；包中可选的模型子进程由匹配版本的 API 使用 Node 启动。
+
+`node tools/go-wave3/commands.cjs DRIVER --worker-handoff` 在 SQLite 或 PostgreSQL 上演练 Go → TS → Go 交接。丢失远端回执时等待真实租约过期，核对人工待查状态、原确认标识和 SSH 下发次数，再检查回退期间提交的新任务。
