@@ -20,6 +20,7 @@ async function eventually(fn) {
   assert.fail('Timed out awaiting task receipt');
 }
 async function run(driver, url) {
+  let heldPlanStep;
   const data = await mkdtemp(join(tmpdir(), 'veyops-worker-'));
   const secret = randomBytes(24).toString('hex');
   Object.assign(process.env, {
@@ -65,6 +66,8 @@ async function run(driver, url) {
               if (
                 ![
                   'fixture-output',
+                  'fixture-plan-hold',
+                  'fixture-plan-output',
                   'fixture-pending',
                   'stty -echo 2>/dev/null || true\nfixture-input',
                 ].includes(command)
@@ -73,6 +76,10 @@ async function run(driver, url) {
               const channel = acceptExec();
               dispatched.push([host, command]);
               channel.on('error', () => {});
+              if (command === 'fixture-plan-hold') {
+                heldPlanStep = channel;
+                return;
+              }
               if (command.endsWith('fixture-input')) {
                 channel.write('请输入: ');
                 channel.on('data', (data) => {
@@ -152,6 +159,52 @@ async function run(driver, url) {
     }));
     await db.insertInto('servers').values(servers).execute();
     const ids = servers.map((s) => s.id);
+    // Edit the plan through the API while its first SSH step is still running.
+    const definition = {
+      name: 'Frozen during execution',
+      steps: [
+        { name: 'hold', command: 'fixture-plan-hold' },
+        { name: 'original', command: 'fixture-plan-output' },
+      ],
+    };
+    const frozen = await json('/operation-plans', definition);
+    const planPath = '/operation-plans/' + frozen.id;
+    const input = { confirmed: true, version: frozen.version, serverIds: [ids[0]] };
+    const frozenPreview = await json(planPath + '/preview', input);
+    const runInput = {
+      ...input,
+      expectedPlanRevision: frozenPreview.planRevision,
+      expectedTargetHash: frozenPreview.targetHash,
+      expectedConfigurationHash: frozenPreview.configurationHash,
+      idempotencyKey: randomUUID(),
+    };
+    const firstCall = dispatched.length;
+    const frozenRun = await json(planPath + '/run', runInput);
+    await eventually(() => heldPlanStep);
+    try {
+      const edit = await fetch(gateway.origin + '/api/v1' + planPath, {
+        method: 'PATCH',
+        headers: { cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          ...definition,
+          steps: [{ name: 'replacement', command: 'fixture-pending' }],
+        }),
+      });
+      assert.equal(edit.status, 200);
+      assert.equal((await json(planPath + '/run', runInput)).id, frozenRun.id);
+      assert.equal(
+        (await request(planPath + '/run', { ...runInput, idempotencyKey: randomUUID() })).status,
+        409,
+      );
+    } finally {
+      heldPlanStep.exit(0);
+      heldPlanStep.end();
+    }
+    await eventually(async () => (await json('/tasks/' + frozenRun.id)).status === 'SUCCESS');
+    assert.deepEqual(dispatched.slice(firstCall), [
+      ['pass', 'fixture-plan-hold'],
+      ['pass', 'fixture-plan-output'],
+    ]);
     const preview = await json('/commands/preview', { serverIds: ids });
     assert.deepEqual(
       require('../../internal/control/operation_presets.json'),
@@ -280,10 +333,6 @@ async function run(driver, url) {
     );
     assert.match(targetLog.content, /中文/);
     assert.equal((await request(path + '/logs', undefined, { cookie: '' })).status, 401);
-    if (process.env.PLAYWRIGHT_MODULE) {
-      const { browserLog } = require('./browser-log.cjs');
-      await browserLog(gateway.origin, cookie, path, pos, messages[0].content);
-    }
     const selected = { sourceTaskId: submitted.id, serverIds: ids.slice(1) };
     const retryPreview = await json('/commands/preview', selected);
     const retry = await json('/commands/execute', {
@@ -311,6 +360,19 @@ async function run(driver, url) {
       .select('log_file_key')
       .where('id', '=', submitted.id)
       .executeTakeFirstOrThrow();
+    let logSize = logs.nextOffset;
+    if (process.env.PLAYWRIGHT_MODULE) {
+      const { browserLog } = require('./browser-log.cjs');
+      // Put the real redacted SSH output across the Go reader's 256 KiB UTF-8 boundary.
+      const boundary = (256 << 10) - 1;
+      const size = boundary - logSize;
+      const line = '.'.repeat(127) + '\n';
+      const padding = line.repeat(Math.ceil(size / line.length)).slice(0, size);
+      const tail = logs.content.slice(logs.content.indexOf('中文 [REDACTED]'));
+      await appendFile(join(data, storedKey), padding + tail);
+      await browserLog(gateway.origin, cookie, path, logs.content + padding, tail);
+      logSize = boundary + Buffer.byteLength(tail);
+    }
     const filler = Buffer.alloc(12 << 20, 65);
     await appendFile(join(data, storedKey), Buffer.concat([filler, Buffer.from('中文尾部')]));
     slowStream = http.get(gateway.origin + '/api/v1' + path + '/logs/stream', {
@@ -320,7 +382,7 @@ async function run(driver, url) {
     assert.equal(paused.statusCode, 200);
     paused.pause();
     const resumedLog = await request(path + '/logs/stream', undefined, {
-      'Last-Event-ID': String(logs.nextOffset + filler.length),
+      'Last-Event-ID': String(logSize + filler.length),
     });
     const resumedText = await resumedLog.text();
     assert.match(resumedText, /中文尾部/);
@@ -448,6 +510,8 @@ async function run(driver, url) {
       .where('task_id', '=', pending.id)
       .execute();
     assert.deepEqual(steps, [{ status: 'NEEDS_ATTENTION' }]);
+    const { crashBoundaries } = require('./crash-boundaries.cjs');
+    await crashBoundaries({ db, driver, gateway, json, host: ids[0], dispatched, eventually });
     console.log(
       driver,
       'HTTP confirmation, pinned SSH, failure summary, byte-offset SSE and SIGKILL recovery passed',

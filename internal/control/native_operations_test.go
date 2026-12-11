@@ -78,15 +78,33 @@ func nativeOperations(t *testing.T, q *request, call func(string, string, object
 	review := object{"confirmed": true, "serverIds": []string{host}, "version": 1, "expectedTargetHash": preview["targetHash"]}
 	pre := data(call("POST", url+"/preview", review, 201))
 	review["expectedPlanRevision"] = pre["planRevision"]
+	if pre["targetHash"] != preview["targetHash"] || !targetDigest.MatchString(field(pre, "configurationHash")) {
+		t.Fatal("plan preview omitted its resolved inputs", pre)
+	}
+	review["expectedConfigurationHash"] = pre["configurationHash"]
+	review["idempotencyKey"] = "plan-confirmation-fixture"
+	review["timeout"] = 307
+	call("POST", url+"/run", review, 409)
+	delete(review, "timeout")
 	checkScheduling(t, q, strings.TrimPrefix(url, "operation-plans/"), pid, host, preview, call, data)
 	run := data(call("POST", url+"/run", review, 201))
 	taskID := field(run, "id")
+	if _, e := q.exec("update tasks set status='RUNNING' where id=?", taskID); e != nil {
+		t.Fatal(e)
+	}
 	plan["steps"] = []object{{"name": "changed", "command": "hostname"}}
 	call("PATCH", url, plan, 200)
 	var snapshot string
 	if e := q.row("select payload_json from tasks where id=? and operation_plan_version_id=?", taskID, run["operationPlanVersionId"]).Scan(&snapshot); e != nil || !strings.Contains(snapshot, "pwd") || strings.Contains(snapshot, "hostname") {
 		t.Fatal("mutated submitted version", e)
 	}
+	if data(call("POST", url+"/run", review, 201))["id"] != taskID {
+		t.Fatal("lost confirmation admitted a second run")
+	}
+	review["timeout"] = 307
+	call("POST", url+"/run", review, 409)
+	delete(review, "timeout")
+	review["idempotencyKey"] = "different-confirmation-fixture"
 	call("POST", url+"/run", review, 409)
 	call("GET", url+"/versions", nil, 200)
 	call("GET", "operation-plans", nil, 200)

@@ -101,6 +101,7 @@ interface TaskReview {
   confirmationId?: string;
   plan?: {
     planRevision?: number;
+    configurationHash?: string;
     id: string;
     name: string;
     version: number;
@@ -417,19 +418,22 @@ function CommandTaskPage({
         ...(sourceTask && { sourceTaskId: sourceTask }),
       });
       if (targets.count > 0 && executionPlan) {
-        const proposal = await post<{ graph?: OperationGraphPreview; planRevision?: number }>(
-          `${planEndpoint}/preview`,
-          {
-            ...targetsSelection,
-            ...(eventContext && { monitorEventId: eventContext.id }),
-            confirmed: true,
-            expectedTargetHash: targets.targetHash,
-            version: executionPlan.version,
-            parameters: executionPlan.parameters,
-          },
-        );
+        const proposal = await post<{
+          graph?: OperationGraphPreview;
+          planRevision?: number;
+          configurationHash?: string;
+        }>(`${planEndpoint}/preview`, {
+          ...targetsSelection,
+          ...(eventContext && { monitorEventId: eventContext.id }),
+          confirmed: true,
+          expectedTargetHash: targets.targetHash,
+          version: executionPlan.version,
+          parameters: executionPlan.parameters,
+        });
         executionPlan.graph = proposal.graph;
         executionPlan.planRevision = proposal.planRevision;
+        executionPlan.configurationHash =
+          proposal.graph?.configurationHash ?? proposal.configurationHash;
       }
       setReview({
         targets,
@@ -462,10 +466,8 @@ function CommandTaskPage({
               version: review.plan.version,
               expectedPlanRevision: review.plan.planRevision,
               parameters: review.plan.parameters,
-              ...(review.plan.graph && {
-                expectedConfigurationHash: review.plan.graph.configurationHash,
-                idempotencyKey: review.plan.idempotencyKey,
-              }),
+              expectedConfigurationHash: review.plan.configurationHash,
+              idempotencyKey: review.plan.idempotencyKey,
             },
           )
         : await post<Task>('/commands/execute', {
