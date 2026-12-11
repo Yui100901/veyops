@@ -75,12 +75,14 @@ func authenticatedProbe(t *testing.T, q *request, call func(string, string, obje
 							break
 						}
 						var payload struct{ Command string }
-						if req.Type != "exec" || ssh.Unmarshal(req.Payload, &payload) != nil || (payload.Command != serverProbe && payload.Command != configfile.Command && payload.Command != snapshotCommand && payload.Command != linuxMetricCommand && payload.Command != linuxConfigurationProbe) {
+						if req.Type != "exec" || ssh.Unmarshal(req.Payload, &payload) != nil || (payload.Command != inventoryUnits && payload.Command != serverProbe && payload.Command != configfile.Command && payload.Command != snapshotCommand && payload.Command != linuxMetricCommand && payload.Command != linuxConfigurationProbe) {
 							req.Reply(false, nil)
 							continue
 						}
 						req.Reply(true, nil)
-						if payload.Command == linuxConfigurationProbe {
+						if payload.Command == inventoryUnits {
+							fmt.Fprintln(session, "example.service loaded active running example\nVEYOPS_UNIT_FILES\nexample.service enabled enabled")
+						} else if payload.Command == linuxConfigurationProbe {
 							fmt.Fprintf(session, "kernel=6.%d\narchitecture=x86_64\n", kernelRevision.Load())
 						} else if payload.Command == linuxMetricCommand {
 							io.WriteString(session, hostSampleFixture)
@@ -125,6 +127,7 @@ func authenticatedProbe(t *testing.T, q *request, call func(string, string, obje
 	offer := data(call("POST", "servers/host-key/probe", host, 201))
 	server := data(call("POST", "servers", object{"name": "local-probe", "host": host["host"], "port": host["port"], "username": "ops", "credentialId": cid, "hostKeyAcceptanceToken": offer["acceptanceToken"]}, 201))
 	id := field(server, "id")
+	testMixedDockerSection(t, call, id)
 	checkManualInspections(t, q, id, &kernelRevision, call, data)
 	snapshotPath := "monitoring/servers/" + id + "/snapshots"
 	previous := data(call("GET", "monitoring/settings", nil, 200))["enabled"]
