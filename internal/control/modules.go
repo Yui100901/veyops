@@ -101,6 +101,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	}
 	if m["service-log-views"] || m["service-log-collector"] {
 		a.logViews(r)
+		a.monitorCatalogRoutes(r)
 	}
 	if m["runtime-discovery"] {
 		a.discoveryRoutes(r)
