@@ -10,6 +10,7 @@ type Container = {
   binds: string[];
   networks: string[];
   ports: string[] | null;
+  publishedPorts: string[];
 };
 type Report = {
   platform: string;
@@ -18,8 +19,19 @@ type Report = {
   volumePayloads: string[];
 };
 
-type TargetName = { kind: 'container' | 'volume'; name: string };
+const resourceKinds = {
+  容器: 'container',
+  卷: 'volume',
+  网络: 'network',
+  发布端口: 'port',
+} as const;
+type TargetName = { kind: (typeof resourceKinds)[keyof typeof resourceKinds]; name: string };
 function validTargetName(kind: TargetName['kind'], name: string) {
+  if (kind === 'port')
+    return /^(?:\*|[\d.]+|\[[a-fA-F\d:.]+\]):[1-9]\d{0,4}(?:-[1-9]\d{0,4})?\/(?:tcp|udp|sctp)$/.test(
+      name,
+    );
+  if (kind === 'network') return /^[A-Za-z0-9][A-Za-z0-9_.-]{0,511}$/.test(name);
   return (
     /^[A-Za-z0-9][A-Za-z0-9_.-]+$/.test(name) && name.length <= (kind === 'container' ? 128 : 512)
   );
@@ -59,24 +71,30 @@ function CheckTargetNames({ serverId, resources }: { serverId: string; resources
   return (
     <>
       <button type="button" className="button secondary" onClick={check} disabled={busy || !valid}>
-        {busy ? '正在核对目标名称' : '核对目标容器和卷名称'}
+        {busy ? '正在核对目标资源' : '核对目标资源'}
       </button>
-      {resources.length > 256 && <p>一次在线核对最多支持 256 个名称。</p>}
+      {resources.length > 256 && <p>一次在线核对最多支持 256 项资源。</p>}
       <ErrorBanner error={error} />
       {result && (
-        <section aria-label="目标名称核对结果" aria-live="polite">
+        <section aria-label="目标资源核对结果" aria-live="polite">
           <p>
             Engine {result.engineId} · {formatTime(result.observedAt)}
           </p>
           <ul>
             {result.resources.map(({ kind, name, present }) => (
               <li key={kind + '/' + name}>
-                {kind === 'container' ? '容器' : '卷'} <code>{name}</code> ·{' '}
+                {{ container: '容器', volume: '卷', network: '网络', port: '发布端口' }[kind]}{' '}
+                <code>{name}</code> ·{' '}
                 {present
-                  ? kind === 'volume'
-                    ? '已有同名卷，内容未核验'
-                    : '已有同名容器'
-                  : '未发现同名资源'}
+                  ? {
+                      container: '已有同名容器',
+                      volume: '已有同名卷，内容未核验',
+                      network: '已有同名网络，配置未核验',
+                      port: '与 Engine 已发布端口重叠',
+                    }[kind]
+                  : kind === 'port'
+                    ? 'Engine 未报告重叠的发布端口'
+                    : '未发现同名资源'}
               </li>
             ))}
           </ul>
@@ -119,12 +137,13 @@ export function MediaPreview({ servers }: { servers: Server[] }) {
         ['卷', [...new Set(report.containers.flatMap((c) => c.volumes))]],
         ['挂载目录', [...new Set(report.containers.flatMap((c) => c.binds))]],
         ['网络', [...new Set(report.containers.flatMap((c) => c.networks))]],
+        ['发布端口', [...new Set(report.containers.flatMap((c) => c.publishedPorts))]],
       ] as const)
     : [];
   const resources: TargetName[] = entries.flatMap<TargetName>(([kind, names]) =>
-    kind === '容器' || kind === '卷'
+    kind !== '挂载目录'
       ? names.map((name) => ({
-          kind: kind === '容器' ? 'container' : 'volume',
+          kind: resourceKinds[kind],
           name: targets[kind + '/' + name] ?? name,
         }))
       : [],
@@ -196,11 +215,9 @@ export function MediaPreview({ servers }: { servers: Server[] }) {
                     kind === '挂载目录'
                       ? !destination.startsWith('/') ||
                         destination.split('/').some((part) => part === '.' || part === '..')
-                      : kind === '容器' || kind === '卷'
-                        ? !validTargetName(kind === '容器' ? 'container' : 'volume', destination)
-                        : !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(destination);
+                      : !validTargetName(resourceKinds[kind], destination);
                   const duplicate =
-                    (kind === '容器' || kind === '卷') &&
+                    kind !== '挂载目录' &&
                     names.some(
                       (other) =>
                         other !== name && (targets[kind + '/' + other] ?? other) === destination,
@@ -218,7 +235,11 @@ export function MediaPreview({ servers }: { servers: Server[] }) {
                         />
                         {invalid && (
                           <small role="alert">
-                            {kind === '挂载目录' ? '请输入规范的绝对目录' : '请输入有效资源名称'}
+                            {kind === '挂载目录'
+                              ? '请输入规范的绝对目录'
+                              : kind === '发布端口'
+                                ? '示例：*:8080/tcp 或 [::1]:8000-8010/udp'
+                                : '请输入有效资源名称'}
                           </small>
                         )}
                         {duplicate && <small role="alert">目标{kind}名称重复</small>}
@@ -229,6 +250,10 @@ export function MediaPreview({ servers }: { servers: Server[] }) {
               )}
             </tbody>
           </table>
+          <p>
+            端口核对覆盖目标 Engine
+            报告的固定发布端口。动态端口在创建时分配，主机其他进程的监听情况需单独确认。
+          </p>
           <Field label="在线核对目标服务器">
             <select value={server} onChange={(e) => setServer(e.target.value)}>
               <option value="">选择服务器</option>
