@@ -211,12 +211,21 @@ func (q *request) jobTransaction(f func() (any, error)) (any, error) {
 	}
 	defer tx.Rollback()
 	q.tx = tx
-	defer func() { q.tx = nil }()
+	defer func() {
+		q.tx = nil
+		q.enqueuedTask = false
+	}()
 	v, e := f()
 	if e != nil {
 		return nil, e
 	}
-	return v, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if q.enqueuedTask && q.api.WakeWorker != nil {
+		q.api.WakeWorker()
+	}
+	return v, nil
 }
 func receiveExternal(q *request) (any, error) {
 	id := chi.URLParam(q.Request, "id")

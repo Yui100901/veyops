@@ -64,20 +64,16 @@ func (q *Queue) admitTarget(ctx context.Context, tx *sql.Tx, j *Job, b Binding) 
 	if e != nil {
 		return false, e
 	}
-	var next string
-	e = tx.QueryRowContext(ctx, q.sql("select id from ("+serverqueue.Waiting+") w where server_id=$2 order by queued_at,id limit 1"), q.now(), b.Target.ID).Scan(&next)
-	if errors.Is(e, sql.ErrNoRows) {
-		return false, nil
+	// Under the server lock, claim only the oldest waiter when capacity remains.
+	const admit = "update task_targets set status='RUNNING',started_at=$1 where id=$2 and task_id=$3 and status='PENDING'" +
+		" and id=(select id from (" + serverqueue.Waiting + ") w where server_id=$4 order by queued_at,id limit 1)" +
+		" and (select count(*) from (" + serverqueue.Occupying + ") a where server_id=$4)<$5"
+	r, err := tx.ExecContext(ctx, q.sql(admit), q.now(), b.RowID, j.ID, b.Target.ID, limit)
+	if err != nil {
+		return false, err
 	}
-	if e != nil || next != b.RowID {
-		return false, e
-	}
-	var count int
-	if e = tx.QueryRowContext(ctx, q.sql("select count(*) from ("+serverqueue.Occupying+") a where server_id=$1"), b.Target.ID).Scan(&count); e != nil || count >= limit {
-		return false, e
-	}
-	e = one(tx.ExecContext(ctx, q.sql("update task_targets set status='RUNNING',started_at=$1 where id=$2 and task_id=$3 and status='PENDING'"), q.now(), b.RowID, j.ID))
-	return e == nil, e
+	n, err := r.RowsAffected()
+	return n == 1, err
 }
 
 // Compare the entire endpoint and credential revision before each remote step.

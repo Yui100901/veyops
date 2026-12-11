@@ -100,13 +100,61 @@ func Append(dir, key, server string, b []byte) (int64, error) {
 		return 0, e
 	}
 	defer root.Close()
+	return appendFile(root, p, b)
+}
+
+// TargetWriter pins both validated files for the lifetime of an active target.
+type TargetWriter struct {
+	target, combined *os.File
+}
+
+func OpenTargetWriter(dir, key, server string) (*TargetWriter, error) {
+	target, err := fileKey(key, server)
+	if err != nil || server == "" {
+		return nil, errors.New("invalid target log key")
+	}
+	root, err := openLogs(dir, true)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	f, err := openAppend(root, target)
+	if err != nil {
+		return nil, err
+	}
+	combined, err := openAppend(root, strings.TrimPrefix(key, "logs/"))
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return &TargetWriter{f, combined}, nil
+}
+
+func (w *TargetWriter) Append(b []byte) (int64, error) {
+	if _, err := w.target.Write(b); err != nil {
+		return 0, err
+	}
+	if _, err := w.combined.Write(b); err != nil {
+		return 0, err
+	}
+	s, err := w.combined.Stat()
+	if err != nil {
+		return 0, err
+	}
+	return s.Size(), nil
+}
+func (w *TargetWriter) Close() error { return errors.Join(w.target.Close(), w.combined.Close()) }
+func openAppend(root *os.Root, p string) (*os.File, error) {
 	if e := regularPath(root, p); e != nil {
-		return 0, e
+		return nil, e
 	}
-	if e = root.MkdirAll(path.Dir(p), 0700); e != nil {
-		return 0, e
+	if e := root.MkdirAll(path.Dir(p), 0700); e != nil {
+		return nil, e
 	}
-	f, e := root.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	return root.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+}
+func appendFile(root *os.Root, p string, b []byte) (int64, error) {
+	f, e := openAppend(root, p)
 	if e != nil {
 		return 0, e
 	}

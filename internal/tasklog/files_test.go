@@ -88,3 +88,36 @@ func TestLiveOffsetWaitsForCompleteCharacter(t *testing.T) {
 		check(6, true, "�", 7)
 	}
 }
+
+func TestTargetWritersShareAggregateOffsets(t *testing.T) {
+	dir := t.TempDir()
+	const key = "logs/2026/12/shared.log"
+	const a = "00000000-0000-4000-8000-000000000001"
+	const b = "00000000-0000-4000-8000-000000000002"
+	open := func(id string) *TargetWriter {
+		t.Helper()
+		writer, err := OpenTargetWriter(dir, key, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := writer.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		return writer
+	}
+	first, second := open(a), open(b)
+	for i, w := range []*TargetWriter{first, second, first} {
+		offset, err := w.Append([]byte("行"))
+		if err != nil || offset != int64((i+1)*len("行")) {
+			t.Fatalf("append %d: offset=%d, err=%v", i, offset, err)
+		}
+	}
+	for id, want := range map[string]string{"": "行行行", a: "行行", b: "行"} {
+		chunk, err := Read(dir, key, id, 0, false)
+		if err != nil || chunk.Content != want || chunk.Next != int64(len(want)) {
+			t.Fatalf("read %q: %+v, %v", id, chunk, err)
+		}
+	}
+}

@@ -11,6 +11,15 @@ import (
 func nativeOperations(t *testing.T, q *request, call func(string, string, object, int) *httptest.ResponseRecorder, data func(*httptest.ResponseRecorder) object, host, cred string, preview object) {
 	t.Helper()
 	submit := object{"serverIds": []string{host}, "command": "pwd", "confirmed": true, "confirmationId": "native-command-fixture", "expectedTargetHash": preview["targetHash"]}
+	wakes := 0
+	q.api.WakeWorker = func() {
+		wakes++
+		var count int
+		if err := q.row("select count(*) from tasks where idempotency_key like ?", "%:native-command-fixture").Scan(&count); err != nil || count != 1 {
+			t.Fatalf("woke before committed task was visible: count=%d, err=%v", count, err)
+		}
+	}
+	defer func() { q.api.WakeWorker = nil }()
 	task := data(call("POST", "commands/execute", submit, 201))
 	id := field(task, "id")
 	if id == "" || data(call("POST", "commands/execute", submit, 201))["id"] != id {
@@ -18,6 +27,10 @@ func nativeOperations(t *testing.T, q *request, call func(string, string, object
 	}
 	submit["command"] = "hostname"
 	call("POST", "commands/execute", submit, 409)
+	if wakes != 1 {
+		t.Fatalf("one new submission woke worker %d times", wakes)
+	}
+	q.api.WakeWorker = nil
 	var targets int
 	if e := q.row("select count(*) from task_targets where task_id=?", id).Scan(&targets); e != nil || targets != 1 {
 		t.Fatal("duplicated ledger", targets, e)

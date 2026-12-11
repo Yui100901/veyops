@@ -157,7 +157,11 @@ func (q *request) enqueueScheduled(r object, due int64, op operationSubmission) 
 	op.confirmation = fmt.Sprintf("operation-schedule:%s:%d", field(r, "id"), due)
 	owner := *q
 	owner.user.ID = field(r, "owner_id")
-	return owner.enqueueOperation(op)
+	id, err := owner.enqueueOperation(op)
+	if err == nil {
+		q.enqueuedTask = true
+	}
+	return id, err
 }
 
 func (q *request) prepareScheduled(r, config, approved object) (operationSubmission, error) {

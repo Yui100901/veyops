@@ -24,6 +24,7 @@ import (
 )
 
 type API struct {
+	WakeWorker        func()
 	probeAddress      func(context.Context, string) addressprobe.Result
 	directoryScans    mountGate
 	CapacityPlanner   *url.URL
@@ -64,12 +65,13 @@ const prefix = "/api/v1/"
 
 type request struct {
 	*http.Request
-	api    *API
-	user   User
-	token  string
-	tx     *sql.Tx
-	cookie *http.Cookie
-	raw    []byte
+	api          *API
+	user         User
+	token        string
+	tx           *sql.Tx
+	cookie       *http.Cookie
+	enqueuedTask bool
+	raw          []byte
 }
 type action func(*request) (any, error)
 type policy int
@@ -184,26 +186,17 @@ func (a *API) handle(q *request, w http.ResponseWriter, method, path string, per
 	return q.write(permission, strings.HasPrefix(path, "users/"), f)
 }
 func (q *request) write(p policy, adminLock bool, f action) (any, error) {
-	tx, err := q.api.Database.BeginTx(q.Context(), nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	q.tx = tx
-	defer func() { q.tx = nil }()
-	if adminLock {
-		if err = q.lock("auth:user-management-lock"); err != nil {
+	return q.jobTransaction(func() (any, error) {
+		if adminLock {
+			if err := q.lock("auth:user-management-lock"); err != nil {
+				return nil, err
+			}
+		}
+		if err := q.authorize(p, true); err != nil {
 			return nil, err
 		}
-	}
-	if err = q.authorize(p, true); err != nil {
-		return nil, err
-	}
-	data, err := f(q)
-	if err != nil {
-		return nil, err
-	}
-	return data, tx.Commit()
+		return f(q)
+	})
 }
 func (q *request) bind(query string) string {
 	if q.api.Database.Dialect != "postgres" {

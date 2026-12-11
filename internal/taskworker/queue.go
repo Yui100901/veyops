@@ -254,43 +254,57 @@ type Result struct {
 func success() Result { v := 0; return Result{Status: "SUCCESS", Exit: &v} }
 func (q *Queue) receipt(ctx context.Context, j *Job, id string, step bool, r Result) error {
 	return q.change(ctx, j, true, func(tx *sql.Tx, _ string) error {
-		table := "task_targets"
-		var body any
-		summary := ""
-		if step {
-			table = "task_steps"
-			if r.Message != "" {
-				b, _ := json.Marshal(map[string]string{"error": r.Message})
-				body = string(b)
-			}
-		} else {
-			if r.Phase != "" {
-				b, _ := json.Marshal(map[string]string{"sshFailure": r.Phase})
-				body = string(b)
-			}
-			summary = ",error_summary=nullif($7,'')"
-		}
-		if r.ImageOperation != nil {
-			raw, err := json.Marshal(map[string]any{"imageOperation": r.ImageOperation, "message": r.Message})
-			if err != nil {
-				return err
-			}
-			body = string(raw)
-		}
-		if r.ImageArchive != nil {
-			b, e := json.Marshal(map[string]any{"imageArchive": r.ImageArchive})
-			if e != nil {
-				return e
-			}
-			body = string(b)
-		}
-		args := []any{r.Status, r.Exit, body, q.now(), id, j.ID}
-		if !step {
-			args = append(args, r.Message)
-		}
-		return one(tx.ExecContext(ctx, q.sql("update "+table+" set status=$1,exit_code=$2,result_json=$3,finished_at=$4"+summary+" where id=$5 and task_id=$6 and status='RUNNING'"), args...))
+		return q.writeReceipt(ctx, tx, j, id, step, r)
 	})
 }
+
+// Record the terminal step and its target under one lease fence.
+func (q *Queue) finishTarget(ctx context.Context, j *Job, step, target string, stepResult, targetResult Result) error {
+	return q.change(ctx, j, true, func(tx *sql.Tx, _ string) error {
+		if err := q.writeReceipt(ctx, tx, j, step, true, stepResult); err != nil {
+			return err
+		}
+		return q.writeReceipt(ctx, tx, j, target, false, targetResult)
+	})
+}
+func (q *Queue) writeReceipt(ctx context.Context, tx *sql.Tx, j *Job, id string, step bool, r Result) error {
+	table := "task_targets"
+	var body any
+	summary := ""
+	if step {
+		table = "task_steps"
+		if r.Message != "" {
+			b, _ := json.Marshal(map[string]string{"error": r.Message})
+			body = string(b)
+		}
+	} else {
+		if r.Phase != "" {
+			b, _ := json.Marshal(map[string]string{"sshFailure": r.Phase})
+			body = string(b)
+		}
+		summary = ",error_summary=nullif($7,'')"
+	}
+	if r.ImageOperation != nil {
+		raw, err := json.Marshal(map[string]any{"imageOperation": r.ImageOperation, "message": r.Message})
+		if err != nil {
+			return err
+		}
+		body = string(raw)
+	}
+	if r.ImageArchive != nil {
+		b, e := json.Marshal(map[string]any{"imageArchive": r.ImageArchive})
+		if e != nil {
+			return e
+		}
+		body = string(b)
+	}
+	args := []any{r.Status, r.Exit, body, q.now(), id, j.ID}
+	if !step {
+		args = append(args, r.Message)
+	}
+	return one(tx.ExecContext(ctx, q.sql("update "+table+" set status=$1,exit_code=$2,result_json=$3,finished_at=$4"+summary+" where id=$5 and task_id=$6 and status='RUNNING'"), args...))
+}
+
 func (q *Queue) settle(ctx context.Context, tx *sql.Tx, id, forced string, cancelled bool) error {
 	t := q.now()
 	if _, e := tx.ExecContext(ctx, q.sql("delete from interactive_command_inputs where task_target_id in (select id from task_targets where task_id=$1)"), id); e != nil {

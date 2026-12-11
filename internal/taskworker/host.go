@@ -35,6 +35,7 @@ type Host struct {
 	dir                    string
 	maxJobs                int
 	tick, drain, heartbeat time.Duration
+	wake                   chan struct{}
 	started                atomic.Bool
 	mu                     sync.Mutex
 	state                  State
@@ -48,7 +49,19 @@ type State struct {
 }
 
 func NewHost(q *Queue, exec Execute, dir string, maxJobs int) *Host {
-	return &Host{Connections: &transport.Limits{}, queue: q, execute: exec, dir: dir, maxJobs: maxJobs, tick: time.Second, heartbeat: 2 * time.Second, drain: 15 * time.Second}
+	return &Host{wake: make(chan struct{}, 1), Connections: &transport.Limits{}, queue: q, execute: exec, dir: dir, maxJobs: maxJobs, tick: time.Second, heartbeat: 2 * time.Second, drain: 15 * time.Second}
+}
+
+// Wake coalesces local enqueue notifications. Polling still finds externally committed work.
+func (h *Host) Wake() {
+	select {
+	case h.wake <- struct{}{}:
+	default:
+	}
+}
+func (h *Host) jobDone() {
+	h.update(func(s *State) { s.Active-- })
+	h.Wake()
 }
 func (h *Host) State() State          { h.mu.Lock(); defer h.mu.Unlock(); return h.state }
 func (h *Host) update(f func(*State)) { h.mu.Lock(); defer h.mu.Unlock(); f(&h.state) }
@@ -183,7 +196,7 @@ func (h *Host) Run(ctx context.Context) error {
 			if work != nil {
 				h.update(func(s *State) { s.Active++; s.LastClaim = h.queue.now() })
 				wg.Add(1)
-				go func() { defer wg.Done(); defer h.update(func(s *State) { s.Active-- }); work(jobs) }()
+				go func() { defer wg.Done(); defer h.jobDone(); work(jobs) }()
 			}
 		}
 		for ctx.Err() == nil && h.State().Active < h.maxJobs {
@@ -199,12 +212,13 @@ func (h *Host) Run(ctx context.Context) error {
 			}
 			h.update(func(s *State) { s.Active++; s.Pending = max(0, s.Pending-1); s.LastClaim = h.queue.now() })
 			wg.Add(1)
-			go func() { defer wg.Done(); defer h.update(func(s *State) { s.Active-- }); h.runJob(jobs, j) }()
+			go func() { defer wg.Done(); defer h.jobDone(); h.runJob(jobs, j) }()
 		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-tick.C:
+		case <-h.wake:
 		}
 	}
 }
@@ -320,7 +334,11 @@ func (h *Host) dispatch(ctx context.Context, j *Job, p Plan, pending []Binding) 
 			}
 			pending = append(pending[:i], pending[i+1:]...)
 			active++
-			go func() { defer release(); r, e := h.runTarget(ctx, j, b, p); finished <- outcome{r, e} }()
+			go func() {
+				r, e := h.runTarget(ctx, j, b, p)
+				release()
+				finished <- outcome{r, e}
+			}()
 		}
 		select {
 		case <-ctx.Done():
@@ -339,7 +357,38 @@ func (h *Host) dispatch(ctx context.Context, j *Job, p Plan, pending []Binding) 
 	return nil
 }
 func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result, error) {
-	emit := func(data []byte) error { return h.append(ctx, j, b, data) }
+	var logs *tasklog.TargetWriter
+	closeLogs := func() error {
+		if logs == nil {
+			return nil
+		}
+		err := logs.Close()
+		logs = nil
+		return err
+	}
+	defer closeLogs()
+	// Remote stream output is serialized by sink. Fence the entire append and size update
+	// even when the validated handles are reused between packets.
+	emit := func(data []byte) error {
+		return h.queue.change(ctx, j, false, func(tx *sql.Tx, _ string) error {
+			if logs == nil {
+				if path.Base(j.LogKey) != j.ID+".log" {
+					return errors.New("invalid task log identity")
+				}
+				var err error
+				logs, err = tasklog.OpenTargetWriter(h.dir, j.LogKey, b.Target.ID)
+				if err != nil {
+					return err
+				}
+			}
+			size, err := logs.Append(data)
+			if err != nil {
+				return err
+			}
+			_, err = tx.ExecContext(ctx, h.queue.sql("update tasks set log_size_bytes=$1 where id=$2"), size, j.ID)
+			return err
+		})
+	}
 	check := func(ctx context.Context) error {
 		return h.queue.change(ctx, j, false, func(*sql.Tx, string) error { return nil })
 	}
@@ -387,34 +436,22 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 		if ctx.Err() != nil {
 			return r, ctx.Err()
 		}
-		if e = h.queue.receipt(ctx, j, id, true, r); e != nil {
-			return r, e
-		}
 		if r.Status != "SUCCESS" {
 			result = r
-			if r.Status != "FAILED" || s.FailurePolicy != "CONTINUE" {
-				break
+		}
+		stopOnFailure := r.Status != "SUCCESS" && (r.Status != "FAILED" || s.FailurePolicy != "CONTINUE")
+		if i+1 == len(steps) || stopOnFailure {
+			if err := closeLogs(); err != nil {
+				return result, err
 			}
+			return result, h.queue.finishTarget(ctx, j, id, b.RowID, r, result)
+		}
+		if e = h.queue.receipt(ctx, j, id, true, r); e != nil {
+			return r, e
 		}
 	}
 	if e := h.queue.receipt(ctx, j, b.RowID, false, result); e != nil {
 		return result, e
 	}
 	return result, nil
-}
-func (h *Host) append(ctx context.Context, j *Job, b Binding, data []byte) error {
-	if path.Base(j.LogKey) != j.ID+".log" {
-		return errors.New("invalid task log identity")
-	}
-	return h.queue.change(ctx, j, false, func(tx *sql.Tx, _ string) error {
-		if _, e := tasklog.Append(h.dir, j.LogKey, b.Target.ID, data); e != nil {
-			return e
-		}
-		size, e := tasklog.Append(h.dir, j.LogKey, "", data)
-		if e != nil {
-			return e
-		}
-		_, e = tx.ExecContext(ctx, h.queue.sql("update tasks set log_size_bytes=$1 where id=$2"), size, j.ID)
-		return e
-	})
 }
