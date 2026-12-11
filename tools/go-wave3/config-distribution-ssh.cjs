@@ -32,12 +32,12 @@ async function verify(driver, url) {
     gateway = await workerGateway(
       binary,
       'http://127.0.0.1:1',
-      'auth,credentials,servers,config-file-results,task-logs',
+      'auth,credentials,servers,config-file-results,task-logs,monitor-snapshots',
     );
     let cookie = '';
-    async function request(path, body, expected = body ? 201 : 200) {
+    async function request(path, body, expected = body ? 201 : 200, method = body ? 'POST' : 'GET') {
       const response = await fetch(gateway.origin + '/api/v1/' + path, {
-        method: body ? 'POST' : 'GET',
+        method,
         headers: { cookie, 'content-type': 'application/json' },
         body: body && JSON.stringify(body),
       });
@@ -162,6 +162,13 @@ async function verify(driver, url) {
       assert.fail('Timed out waiting for configuration task ' + taskId);
     }
     const a = await machine('A');
+    await request('monitoring/settings', { enabled: true, intervalSeconds: 3600 }, 200, 'PATCH');
+    const refreshPath = 'monitoring/servers/' + a.serverId + '/refresh';
+    const observation = await request(refreshPath, {});
+    assert.equal(observation.status, 'OK', observation.error);
+    assert.ok(observation.metrics.disks.some(({ mount }) => mount === '/'));
+    assert.equal((await request(refreshPath, {})).sampledAt, observation.sampledAt);
+    await request('monitoring/settings', { enabled: false }, 200, 'PATCH');
     if (driver === 'sqlite')
       await require('../go-wave6/target-git.cjs').verifyTargetGit(binary, a, clientKey);
     if (driver === 'sqlite') {
