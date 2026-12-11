@@ -1,6 +1,7 @@
 name: Docker Engine smoke
 
 on:
+  workflow_call:
   pull_request:
     paths:
       - '.github/workflows/docker-engine-smoke.yml'
@@ -100,8 +101,8 @@ jobs:
           test -S "/run/user/$(id -u)/docker.sock"
       - name: Read rootful and rootless Engine inventories with the pinned SDK
         run: |
-          VEYOPS_TEST_ENGINE_SOCKET=/var/run/docker.sock go test -count=1 ./internal/dockerinventory
-          VEYOPS_TEST_ENGINE_SOCKET="/run/user/$(id -u)/docker.sock" go test -count=1 -run "TestLiveInventory|TestSocketForwardOnly" ./internal/dockerinventory
+          VEYOPS_TEST_ENGINE_SOCKET=/var/run/docker.sock go test -json -count=1 ./internal/dockerinventory | node tools/go-wave7/require-go-tests.cjs TestLiveInventory TestSocketForwardOnly
+          VEYOPS_TEST_ENGINE_SOCKET="/run/user/$(id -u)/docker.sock" go test -json -count=1 -run "TestLiveInventory|TestSocketForwardOnly" ./internal/dockerinventory | node tools/go-wave7/require-go-tests.cjs TestLiveInventory TestSocketForwardOnly
       - name: Exercise the rootless endpoint and verify its identity
         env:
           TEST_DOCKER_IMAGE: busybox:1.36.1
@@ -112,17 +113,17 @@ jobs:
         run: |
           for socket in /var/run/docker.sock "/run/user/$(id -u)/docker.sock"; do
             docker --host "unix://$socket" pull busybox:1.36.1
-            VEYOPS_TEST_ENGINE_SOCKET="$socket" go test -count=1 -run "^TestLiveReleaseRuntime$" ./internal/deliveryexec
+            VEYOPS_TEST_ENGINE_SOCKET="$socket" go test -json -count=1 -run "^TestLiveReleaseRuntime$" ./internal/deliveryexec | node tools/go-wave7/require-go-tests.cjs TestLiveReleaseRuntime
           done
       - name: Verify Go task downloads on both Engine stores
         run: |
           for socket in /var/run/docker.sock "/run/user/$(id -u)/docker.sock"; do
-            VEYOPS_DOWNLOAD_SOCKET="$socket" go test -count=1 -run TestLiveDownload ./internal/imagearchive
+            VEYOPS_DOWNLOAD_SOCKET="$socket" go test -json -count=1 -run TestLiveDownload ./internal/imagearchive | node tools/go-wave7/require-go-tests.cjs TestLiveDownload
           done
       - name: Recover interrupted Go receipts on rootful and rootless Engines
         run: |
           for socket in /var/run/docker.sock "/run/user/$(id -u)/docker.sock"; do
-            VEYOPS_TEST_RECOVERY_SOCKET="$socket" TEST_DOCKER_IMAGE=busybox:1.36.1 go test -count=1 -run "TestLiveRecoverAfterRename|TestLiveReplacement" ./internal/dockerrecreation
+            VEYOPS_TEST_RECOVERY_SOCKET="$socket" TEST_DOCKER_IMAGE=busybox:1.36.1 go test -json -count=1 -run "TestLiveRecoverAfterRename|TestLiveReplacement" ./internal/dockerrecreation | node tools/go-wave7/require-go-tests.cjs TestLiveRecoverAfterRename TestLiveReplacement
           done
       - name: Kill and restart serve after Engine create and rename
         env:
@@ -146,14 +147,14 @@ jobs:
           sudo systemctl restart docker
           systemctl --user restart docker
           docker --host unix:///var/run/docker.sock pull "$TEST_DOCKER_IMAGE"
-          go test -count=1 -run '^(TestLivePackageTargetNames|TestLiveMountInventory)$' ./internal/control
+          go test -json -count=1 -run '^(TestLivePackageTargetNames|TestLiveMountInventory)$' ./internal/control | node tools/go-wave7/require-go-tests.cjs TestLiveEngineImageOperations
           VEYOPS_WORKSPACE_COMMAND_GO_BINARY="$RUNNER_TEMP/veyops" TEST_DOCKER_SOCKET=/var/run/docker.sock node --test --test-name-pattern='live manager runner' apps/api/dist/tests/docker-engine.test.js
           VEYOPS_BUILD_GO_BINARY="$RUNNER_TEMP/veyops" VEYOPS_REBUILD_ARGS_GO_BINARY="$RUNNER_TEMP/veyops" TEST_DOCKER_SOCKET=/var/run/docker.sock node --test --test-name-pattern='live Engine uses Dockerfile defaults|live graph registers' apps/api/dist/tests/docker-engine-image-rebuild.test.js
           node --test --test-name-pattern='two-daemon restoration' apps/api/dist/tests/docker-engine.test.js
           VEYOPS_APP_TRANSFER_GO_BINARY="$RUNNER_TEMP/veyops" node --test --test-name-pattern='two-daemon restoration' apps/api/dist/tests/docker-engine-app-transfer.test.js
           node --test --test-name-pattern='two-daemon restoration' apps/api/dist/tests/docker-engine-fleet.test.js
           export TEST_DM_PLATFORM_MEDIA="$RUNNER_TEMP/dm-platform.tar.gz"
-          go test -count=1 -run '^TestLiveDMMediaTransfer$' ./internal/control
+          go test -json -count=1 -run '^TestLiveDMMediaTransfer$' ./internal/control | node tools/go-wave7/require-go-tests.cjs TestLiveEngineImageOperations
           VEYOPS_APP_TRANSFER_GO_BINARY="$RUNNER_TEMP/veyops" VEYOPS_TEST_TRANSFER_GATEWAY="$RUNNER_TEMP/veyops" node --test --test-name-pattern='SQLite API confirms' apps/api/dist/tests/app-transfer-requests.test.js
       - name: Verify pull and push against a disposable private registry
         env:
@@ -206,5 +207,5 @@ jobs:
             done
           fi
           node --test --test-name-pattern='live private registry batch' apps/api/dist/tests/docker-engine-fleet.test.js
-          VEYOPS_GO_IMAGE_REGISTRY="$TEST_DOCKER_REGISTRY" VEYOPS_REGISTRY_LOAD_SOCKET="/run/user/$(id -u)/docker.sock" go test -count=1 -run TestLiveEngineImageOperations ./internal/control
-          VEYOPS_REGISTRY_LOAD_SOCKET="/run/user/$(id -u)/docker.sock" go test -count=1 -run TestLivePrivateRegistryArchive ./internal/registryapi
+          VEYOPS_GO_IMAGE_REGISTRY="$TEST_DOCKER_REGISTRY" VEYOPS_REGISTRY_LOAD_SOCKET="/run/user/$(id -u)/docker.sock" go test -json -count=1 -run TestLiveEngineImageOperations ./internal/control | node tools/go-wave7/require-go-tests.cjs TestLiveEngineImageOperations
+          VEYOPS_REGISTRY_LOAD_SOCKET="/run/user/$(id -u)/docker.sock" go test -json -count=1 -run TestLivePrivateRegistryArchive ./internal/registryapi | node tools/go-wave7/require-go-tests.cjs TestLivePrivateRegistryArchive

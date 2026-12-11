@@ -17,6 +17,8 @@ var availableModules = []string{
 	"service-sampling", "settings", "task-logs",
 }
 
+func ModuleNames() []string { return slices.Clone(availableModules) }
+
 func Modules(config string) (map[string]bool, error) {
 	m := map[string]bool{}
 	for _, v := range strings.Split(config, ",") {
