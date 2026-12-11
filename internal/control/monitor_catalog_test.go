@@ -102,7 +102,8 @@ func checkMonitorCatalog(t *testing.T, q *request, service, source, project, hos
 	if err := q.row("select count(*) from audit_logs where resource_id=? and action in ('service_monitor.update','service_monitor.create')", manualID).Scan(&count); err != nil || count != 3 {
 		t.Fatal(count, err)
 	}
-	put("delete from service_monitors where id in (?,?)", manualID, unconfigured)
+	checkMonitorRemoval(t, q, unconfigured, field(obj(items(linked["locations"])[0]), "id"), manualID, locationID.(string), host, call, data)
+	call("DELETE", base+manualID, nil, 200)
 	put("delete from service_monitor_observations where location_id=?", source)
 	put("delete from service_monitors where id=?", solo)
 	put("delete from services where id=?", unconfigured)
