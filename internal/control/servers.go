@@ -142,13 +142,9 @@ func (a *API) probe(q *request) (any, error) {
 		previous = oldKey(s)
 	}
 	addr := net.JoinHostPort(h, strconv.Itoa(p))
-	hostID := field(o, "serverId")
-	if hostID == "" {
-		hostID = addr
-	}
 	ctx, cancel := context.WithTimeout(q.Context(), 20*time.Second)
 	defer cancel()
-	release, e := a.Connections.Acquire(ctx, hostID, false)
+	release, e := a.Connections.Acquire(ctx, addr, false)
 	if e != nil {
 		return nil, reject(503, "连接检查繁忙")
 	}

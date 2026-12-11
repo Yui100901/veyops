@@ -1,8 +1,9 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { Send } from 'lucide-react';
 import { message, post } from '../../api';
 import { ErrorBanner, Field, Section } from '../../components';
 import type { TaskTarget } from '../../models';
+import { graphKey } from '../execution-graph/execution-graph-definition';
 
 export function InteractiveCommandInput({
   taskId,
@@ -16,6 +17,7 @@ export function InteractiveCommandInput({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [sent, setSent] = useState('');
+  const pending = useRef<{ taskId: string; requestId: string; targetIds: string[] } | null>(null);
   const running = targets.filter(({ status }) => status === 'RUNNING');
   const destination = running.filter(({ id }) => selection === 'all' || selection === id);
 
@@ -26,10 +28,19 @@ export function InteractiveCommandInput({
     setError('');
     setSent('');
     try {
+      if (pending.current?.taskId !== taskId)
+        pending.current = {
+          taskId,
+          requestId: graphKey('input'),
+          targetIds: destination.map(({ id }) => id),
+        };
+      const { requestId, targetIds } = pending.current;
       const receipt = await post<{ targetIds: string[] }>(`/commands/${taskId}/input`, {
         input,
-        targetIds: destination.map(({ id }) => id),
+        targetIds,
+        requestId,
       });
+      pending.current = null;
       setInput('');
       setSent(`已向 ${receipt.targetIds.length} 台服务器提交输入`);
     } catch (err) {
@@ -45,7 +56,10 @@ export function InteractiveCommandInput({
         <Field label="接收目标">
           <select
             value={selection}
-            onChange={(event) => setSelection(event.target.value)}
+            onChange={(event) => {
+              pending.current = null;
+              setSelection(event.target.value);
+            }}
             disabled={busy}
           >
             <option value="all">全部运行中的目标（{running.length}）</option>
@@ -63,7 +77,10 @@ export function InteractiveCommandInput({
           <textarea
             rows={3}
             value={input}
-            onChange={(event) => setInput(event.target.value)}
+            onChange={(event) => {
+              pending.current = null;
+              setInput(event.target.value);
+            }}
             maxLength={4096}
             spellCheck={false}
             disabled={busy}

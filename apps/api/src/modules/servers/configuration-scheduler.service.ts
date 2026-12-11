@@ -24,7 +24,12 @@ export class ConfigurationSchedulerService implements OnApplicationBootstrap, On
   }
 
   start() {
-    if (this.timer || this.stopped) return;
+    if (
+      this.timer ||
+      this.stopped ||
+      process.env.GO_CONTROL_MODULES?.split(',').some((m) => m.trim() === 'inspection-history')
+    )
+      return;
     this.timer = setInterval(() => {
       if (!this.running)
         void this.tick().catch(() => this.logger.warn('配置盘点调度失败，将在下一轮重试'));

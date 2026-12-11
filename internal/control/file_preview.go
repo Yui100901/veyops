@@ -64,7 +64,8 @@ func (q *request) readRemoteFile(t sshTarget, path string, want bool) fileReadin
 	}
 	ctx, cancel := context.WithTimeout(q.Context(), 20*time.Second)
 	defer cancel()
-	release, e := q.api.Connections.Acquire(ctx, t.ID, true)
+	addr := net.JoinHostPort(t.Host, strconv.Itoa(t.Port))
+	release, e := q.api.Connections.Acquire(ctx, addr, true)
 	if e != nil {
 		return offline
 	}
@@ -75,7 +76,7 @@ func (q *request) readRemoteFile(t sshTarget, path string, want bool) fileReadin
 	case <-ctx.Done():
 		return offline
 	}
-	client, _, e := transport.Dial(ctx, transport.Endpoint{Address: net.JoinHostPort(t.Host, strconv.Itoa(t.Port)), User: t.Username, Fingerprint: t.Fingerprint}, cred)
+	client, _, e := transport.Dial(ctx, transport.Endpoint{Address: addr, User: t.Username, Fingerprint: t.Fingerprint}, cred)
 	if e != nil {
 		return offline
 	}

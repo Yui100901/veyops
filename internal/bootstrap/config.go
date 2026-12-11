@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	_ "time/tzdata"
 
@@ -98,7 +99,7 @@ func Serve(ctx context.Context) error {
 	}
 	var mount func(chi.Router)
 	var worker *taskworker.Host
-	var protectionScheduler func(context.Context)
+	var schedulers []func(context.Context)
 	executor := env("TASK_EXECUTOR", "ts")
 	if executor != "go" && executor != "ts" {
 		return errors.New("invalid TASK_EXECUTOR")
@@ -170,7 +171,10 @@ func Serve(ctx context.Context) error {
 			}
 		}
 		if protectionEnabled && !runWorker {
-			protectionScheduler = periodicScan(15*time.Second, api.AdvanceProtection)
+			schedulers = append(schedulers, periodicScan(15*time.Second, api.AdvanceProtection))
+		}
+		if modules["inspection-history"] && os.Getenv("WORKER_ENABLED") != "false" {
+			schedulers = append(schedulers, periodicScan(15*time.Second, api.SampleDueConfigurations))
 		}
 		if runWorker {
 			slots, err := strconv.Atoi(env("GO_WORKER_MAX_JOBS", env("WORKER_CONCURRENCY", "4")))
@@ -250,10 +254,9 @@ func Serve(ctx context.Context) error {
 	}
 	server := &http.Server{Handler: newRouter(db, target, enabled, web, mount), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	workerCtx, stopWorker := context.WithCancel(ctx)
-	var protectionDone chan struct{}
-	if protectionScheduler != nil {
-		protectionDone = make(chan struct{})
-		go func() { defer close(protectionDone); protectionScheduler(workerCtx) }()
+	var background sync.WaitGroup
+	for _, scan := range schedulers {
+		background.Go(func() { scan(workerCtx) })
 	}
 	var workerDone chan error
 	if worker != nil {
@@ -262,9 +265,7 @@ func Serve(ctx context.Context) error {
 	}
 	defer func() {
 		stopWorker()
-		if protectionDone != nil {
-			<-protectionDone
-		}
+		background.Wait()
 		if workerDone != nil {
 			<-workerDone
 		}

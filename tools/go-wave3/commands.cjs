@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
-const { mkdtemp, rm } = require('node:fs/promises');
+const { appendFile, mkdtemp, rm } = require('node:fs/promises');
+const http = require('node:http');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
 const { generateKeyPairSync, createHash, randomBytes, randomUUID } = require('node:crypto');
@@ -43,6 +44,7 @@ async function run(driver, url) {
   const monitor = monitorFixture(data);
   const clients = new Set(),
     dispatched = [];
+  let slowStream;
   const ssh = new Server({ hostKeys: [key] }, (client) => {
     clients.add(client);
     client.on('error', () => {}).on('close', () => clients.delete(client));
@@ -302,6 +304,27 @@ async function run(driver, url) {
       dispatched.filter(([host, c]) => host === 'pass' && c === 'fixture-output').length,
       1,
     );
+    // Leave one real TCP subscriber paused at the start of a log much larger
+    // than its receive buffer. A second client resumes near the UTF-8 tail.
+    const { log_file_key: storedKey } = await db
+      .selectFrom('tasks')
+      .select('log_file_key')
+      .where('id', '=', submitted.id)
+      .executeTakeFirstOrThrow();
+    const filler = Buffer.alloc(12 << 20, 65);
+    await appendFile(join(data, storedKey), Buffer.concat([filler, Buffer.from('中文尾部')]));
+    slowStream = http.get(gateway.origin + '/api/v1' + path + '/logs/stream', {
+      headers: { cookie },
+    });
+    const [paused] = await once(slowStream, 'response');
+    assert.equal(paused.statusCode, 200);
+    paused.pause();
+    const resumedLog = await request(path + '/logs/stream', undefined, {
+      'Last-Event-ID': String(logs.nextOffset + filler.length),
+    });
+    const resumedText = await resumedLog.text();
+    assert.match(resumedText, /中文尾部/);
+    assert.match(resumedText, /"complete":true/);
     const interactive = await json('/commands/execute', {
       command: 'fixture-input',
       serverIds: [ids[0]],
@@ -313,19 +336,97 @@ async function run(driver, url) {
       (await json('/tasks/' + interactive.id + '/logs')).content.includes('请输入: '),
     );
     const inputSecret = 'terminal-' + randomUUID();
-    const sent = await json('/commands/' + interactive.id + '/input', { input: inputSecret });
+    const inputPath = '/commands/' + interactive.id + '/input';
+    const inputRequest = { input: inputSecret, requestId: randomUUID() };
+    // Drop the first HTTP acknowledgement without consuming it. Reissue the
+    // same intent on two connections, including after the worker dequeues it.
+    const dropped = http.request(gateway.origin + '/api/v1' + inputPath, {
+      method: 'POST',
+      headers: { cookie, 'Content-Type': 'application/json' },
+    });
+    const received = once(dropped, 'response');
+    dropped.end(JSON.stringify(inputRequest));
+    const [ack] = await received;
+    assert.equal(ack.statusCode, 201);
+    ack.destroy();
+    const [sent, same] = await Promise.all([
+      json(inputPath, inputRequest),
+      json(inputPath, inputRequest),
+    ]);
+    assert.deepEqual(sent, same);
     assert.equal(sent.targetIds.length, 1);
     await eventually(async () => (await status(interactive.id)) === 'SUCCESS');
+    assert.deepEqual(await json(inputPath, inputRequest), sent);
+    const nestResponse = await fetch((await app.getUrl()) + '/api/v1' + inputPath, {
+      method: 'POST',
+      headers: { cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify(inputRequest),
+    });
+    assert.equal(nestResponse.status, 201);
+    assert.deepEqual((await nestResponse.json()).data, sent);
+    const audits = await db
+      .selectFrom('audit_logs')
+      .select('details_json')
+      .where('action', '=', 'command.input')
+      .where('resource_id', '=', interactive.id)
+      .execute();
+    assert.equal(audits.length, 1);
+    assert.ok(!audits[0].details_json.includes(inputSecret));
+    assert.equal(
+      (
+        await db
+          .selectFrom('interactive_command_inputs')
+          .select('id')
+          .where('task_target_id', '=', sent.targetIds[0])
+          .execute()
+      ).length,
+      0,
+    );
+    slowStream.destroy();
     const output = await json('/tasks/' + interactive.id + '/logs');
     assert.match(output.content, /收到 \[REDACTED\]/);
     assert.ok(!output.content.includes(inputSecret));
+    const stale = await json('/commands/execute', {
+      command: 'fixture-input',
+      serverIds: [ids[0]],
+      confirmed: true,
+      interactive: true,
+    });
+    await eventually(async () =>
+      (await json('/tasks/' + stale.id + '/logs')).content.includes('请输入: '),
+    );
+    const original = servers[0].host_key_fingerprint;
+    await db
+      .updateTable('servers')
+      .set({ host_key_fingerprint: '0'.repeat(64) })
+      .where('id', '=', ids[0])
+      .execute();
+    try {
+      await json('/commands/' + stale.id + '/input', {
+        input: inputSecret,
+        requestId: randomUUID(),
+      });
+      await eventually(async () => (await status(stale.id)) === 'NEEDS_ATTENTION');
+      const log = await json('/tasks/' + stale.id + '/logs');
+      assert.ok(!log.content.includes('收到') && !log.content.includes(inputSecret));
+    } finally {
+      await db
+        .updateTable('servers')
+        .set({ host_key_fingerprint: original })
+        .where('id', '=', ids[0])
+        .execute();
+    }
     const pending = await json('/commands/execute', {
       command: 'fixture-pending',
       serverIds: [ids[0]],
       confirmed: true,
     });
     await eventually(() => dispatched.some(([, c]) => c === 'fixture-pending'));
-    await monitor.verify({ db, server: servers[0], taskId: pending.id, request, eventually });
+    if (process.platform === 'linux') {
+      await monitor.verify({ db, server: servers[0], taskId: pending.id, request, eventually });
+    } else {
+      console.log('Skipping Linux /proc and mount namespace sampling on', process.platform);
+    }
     await gateway.stop('SIGKILL');
     // Advance expiry explicitly so the crash exercise need not sleep one lease interval.
     await db
@@ -354,6 +455,7 @@ async function run(driver, url) {
       'HTTP confirmation, pinned SSH, failure summary, byte-offset SSE and SIGKILL recovery passed',
     );
   } finally {
+    slowStream?.destroy();
     await gateway?.stop();
     await app?.close();
     for (const c of clients) c.end();

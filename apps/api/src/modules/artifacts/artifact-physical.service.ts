@@ -1038,10 +1038,16 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
     return { reference, mode };
   }
 
-  async verifyFlowImage(physical: ArtifactPhysical, target?: SshTarget, signal?: AbortSignal) {
-    const local = await this.verify(physical, target, signal);
+  async verifyFlowImage(
+    physical: ArtifactPhysical,
+    target?: SshTarget,
+    signal?: AbortSignal,
+    lookup: 'reference' | 'imageId' = 'reference',
+  ) {
+    const local = await this.verify(physical, target, signal, lookup);
+    if (lookup === 'imageId' || local.status === 'AVAILABLE') return local;
     const published = publishedFlowImage(physical);
-    if (local.status === 'AVAILABLE' || !published) return local;
+    if (!published) return local;
     const mirror = await this.verifyRegistry(
       {
         kind: 'DOCKER_IMAGE',
@@ -1243,6 +1249,7 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
     physical: ArtifactPhysical,
     target?: SshTarget,
     signal?: AbortSignal,
+    lookup: 'reference' | 'imageId' = 'reference',
   ): Promise<ArtifactVerification> {
     try {
       if (physical.serverId) {
@@ -1266,18 +1273,28 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
           !physical.engineId
         )
           return outcome('CHANGED');
-        if ((await this.dockerId(target, physical.builderId, signal)) !== physical.engineId)
-          return outcome('CHANGED', 'Docker 引擎与登记时不同');
-        const reference = physical.imageReference;
+        const reference = lookup === 'imageId' ? physical.imageId : physical.imageReference;
         if (!reference || !imageReference.test(reference)) return outcome('CHANGED');
-        const current = await this.image(reference, target, physical.builderId, signal);
-        if (!current) return outcome('MISSING', '已登记的镜像引用不存在');
-        return outcome(
-          current.imageId === physical.imageId && current.platform === physical.platform
-            ? 'AVAILABLE'
-            : 'CHANGED',
-          current.imageId === physical.imageId ? undefined : '镜像引用已指向不同的 Image ID',
-        );
+        return await this.engine(target, physical.builderId, signal, async (engine) => {
+          const resources = new DockerResources(engine);
+          if ((await resources.identity()) !== physical.engineId)
+            return outcome('CHANGED', 'Docker 引擎与登记时不同');
+          const current = await inspectImage(engine, reference);
+          if ((await resources.identity()) !== physical.engineId)
+            return outcome('CHANGED', 'Docker 引擎与登记时不同');
+          if (!current) return outcome('MISSING', '已登记的镜像不存在');
+          if (
+            !imageDigest.test(current.Id ?? '') ||
+            !imagePlatform.test(inspectedPlatform(current))
+          )
+            return outcome('UNVERIFIABLE');
+          return outcome(
+            current.Id === physical.imageId && inspectedPlatform(current) === physical.platform
+              ? 'AVAILABLE'
+              : 'CHANGED',
+            current.Id === physical.imageId ? undefined : '镜像标识与登记时不同',
+          );
+        });
       }
       if (physical.kind === 'DOCKER_IMAGE' || !physical.sha256 || !sha256.test(physical.sha256))
         return outcome('CHANGED');

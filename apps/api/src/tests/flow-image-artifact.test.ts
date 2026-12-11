@@ -4,7 +4,7 @@ import { Writable, Readable } from 'node:stream';
 import { EngineError } from '../infrastructure/docker/engine';
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import test from 'node:test';
 import type { SshOptions, SshService, SshTarget } from '../infrastructure/ssh/ssh.service';
@@ -73,6 +73,7 @@ function client(
     editRegistry?: boolean;
     onPull?: () => void;
     missingSource?: boolean;
+    sourceTagId?: string;
     cachedTarget?: string;
   } = {},
 ) {
@@ -94,6 +95,7 @@ function client(
           const ref = decodeURIComponent(path.slice('/images/'.length, -'/json'.length));
           const id =
             refs.get(server.id + ref) ??
+            (server.id === source.id && ref === reference ? options.sourceTagId : undefined) ??
             (server.id === source.id && !options.missingSource && [imageId, reference].includes(ref)
               ? imageId
               : server.id === target.id && ref === reference
@@ -271,7 +273,11 @@ function client(
       };
     },
   } as unknown as RegistriesService;
-  return { steps, app: new ArtifactPhysicalService(ssh, servers, null!, credentials, registries) };
+  return {
+    steps,
+    registries,
+    app: new ArtifactPhysicalService(ssh, servers, null!, credentials, registries),
+  };
 }
 
 test('registration pushes a run-specific tag and retains both the build engine and the fixed registry digest', async () => {
@@ -446,4 +452,118 @@ test('retention rechecks the recorded daemon, shared tags and stopped containers
     );
     assert.equal(removed, change === 'none');
   }
+});
+
+test('historical inspection uses the saved image ID and deployment rechecks the selected tag', async () => {
+  const { app } = client({ sourceTagId: 'sha256:' + 'b'.repeat(64) });
+  assert.equal(
+    (await app.verifyFlowImage(physical, source, undefined, 'imageId')).status,
+    'AVAILABLE',
+  );
+  assert.equal((await app.verifyFlowImage(physical, source)).status, 'CHANGED');
+  assert.equal(
+    (await app.verifyFlowImage({ ...physical, engineId: 'other' }, source, undefined, 'imageId'))
+      .status,
+    'CHANGED',
+  );
+  assert.equal(
+    (
+      await app.verifyFlowImage(
+        { ...physical, platform: 'linux/arm64' },
+        source,
+        undefined,
+        'imageId',
+      )
+    ).status,
+    'CHANGED',
+  );
+  assert.equal(
+    (
+      await client({
+        missingSource: true,
+        sourceTagId: 'sha256:' + 'b'.repeat(64),
+      }).app.verifyFlowImage(physical, source, undefined, 'imageId')
+    ).status,
+    'MISSING',
+  );
+});
+
+test('manual inspection of a missing Engine image never substitutes a published copy', async (t) => {
+  const { app, registries } = client({ missingSource: true });
+  const registryRead = t.mock.method(registries, 'get', () => {
+    throw Error('registry lookup');
+  });
+  assert.equal(
+    (await app.verifyFlowImage(published, source, undefined, 'imageId')).status,
+    'MISSING',
+  );
+  assert.equal(registryRead.mock.callCount(), 0);
+  await app.verifyFlowImage(published, source);
+  assert.equal(registryRead.mock.callCount(), 1);
+});
+
+test('checking an artifact instance records the build identity after its tag is reassigned', async (t) => {
+  process.env.DATABASE_CLIENT = 'sqlite';
+  process.env.DATABASE_PATH = ':memory:';
+  const { DatabaseService } = await import('../core/database/database.service.js');
+  const { ArtifactsService } = await import('../modules/artifacts/artifacts.service.js');
+  const db = new DatabaseService();
+  await db.onModuleInit();
+  t.after(() => db.onApplicationShutdown());
+  const liveID = process.env.VEYOPS_TEST_HISTORICAL_IMAGE_ID;
+  const recorded: ArtifactPhysical = liveID
+    ? {
+        owner: 'EXTERNAL',
+        kind: 'DOCKER_IMAGE',
+        location: 'DOCKER_ENGINE',
+        builderId: 'manager',
+        imageReference: 'veyops-history-test:release',
+        imageId: liveID,
+        platform: process.env.VEYOPS_TEST_HISTORICAL_PLATFORM,
+        engineId: process.env.VEYOPS_TEST_HISTORICAL_ENGINE,
+      }
+    : physical;
+  const { app } = client({ sourceTagId: 'sha256:' + 'c'.repeat(64) });
+  const artifacts = new ArtifactsService(db, app);
+  const user = randomUUID(),
+    project = randomUUID(),
+    service = randomUUID(),
+    id = randomUUID();
+  const times = { created_at: Date.now(), updated_at: Date.now() };
+  await db.db
+    .insertInto('users')
+    .values({ id: user, username: 'owner', password_hash: 'unused', ...times })
+    .execute();
+  await db.db
+    .insertInto('projects')
+    .values({ id: project, created_by: user, name: 'Build', slug: 'build', ...times })
+    .execute();
+  await db.db
+    .insertInto('services')
+    .values({ id: service, project_id: project, name: 'Orders', slug: 'orders', ...times })
+    .execute();
+  if (recorded.serverId)
+    await db.db
+      .insertInto('servers')
+      .values({ id: recorded.serverId, name: 'builder', host: 'test', username: 'test', ...times })
+      .execute();
+  await db.db
+    .insertInto('artifacts')
+    .values({
+      id,
+      project_id: project,
+      service_id: service,
+      server_id: recorded.serverId,
+      artifact_type: 'DOCKER_IMAGE',
+      artifact_kind: 'DOCKER_IMAGE',
+      storage_type: liveID ? 'LOCAL_IMAGE' : 'REMOTE_IMAGE',
+      storage_key: recorded.imageReference!,
+      image_digest: recorded.imageId,
+      physical_json: JSON.stringify(recorded),
+      created_at: times.created_at,
+    })
+    .execute();
+  const result = await artifacts.checkInstances(id, [id], user);
+  assert.equal(result.instances[0]?.verificationStatus, 'AVAILABLE');
+  assert.equal((await artifacts.checkSelection(project, id, [])).status, 'CHANGED');
 });
