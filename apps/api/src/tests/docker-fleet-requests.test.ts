@@ -7,6 +7,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { createServer } from 'node:http';
+import { createConnection, type AddressInfo } from 'node:net';
+import { Server, utils } from 'ssh2';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -31,6 +34,7 @@ async function verify(t: TestContext, url?: string) {
     { configureApp } = await import('../bootstrap.js'),
     { TaskWorkerService } = await import('../modules/tasks/task-worker.service.js'),
     { DatabaseService } = await import('../core/database/database.service.js'),
+    { CredentialsService } = await import('../modules/credentials/credentials.service.js'),
     { SshService } = await import('../infrastructure/ssh/ssh.service.js'),
     { ImageInventoryService } = await import('../modules/images/image-inventory.service.js');
   const hostA = randomUUID(),
@@ -58,6 +62,51 @@ async function verify(t: TestContext, url?: string) {
     deletes.push(path);
     return Readable.from([]) as Awaited<ReturnType<typeof e.stream>>;
   };
+  const daemon = createServer((req, res) => {
+    const path = req.url?.replace(/^\/v1\.\d+/, '');
+    res.setHeader('Content-Type', 'application/json');
+    if (path === '/_ping') {
+      res.setHeader('API-Version', '1.49');
+      return res.end('OK');
+    }
+    if (path === '/info') return res.end(JSON.stringify(dbs[path]));
+    if (path === '/volumes/spare') return res.end(JSON.stringify(vol('spare')));
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((r) => daemon.listen(0, '127.0.0.1', r));
+  const key = utils.generateKeyPairSync('ed25519');
+  const sshd = new Server({ hostKeys: [key.private] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (a) =>
+      a.method === 'password' && a.password === password ? a.accept() : a.reject(['password']),
+    );
+    client.on('session', (accept) =>
+      accept().on('exec', (open, reject, command) => {
+        if (!command.command.includes('echo VEYOPS_IMAGE_LOCKED')) return reject();
+        const channel = open();
+        channel.write('VEYOPS_IMAGE_LOCKED\n');
+        channel.once('data', (data: Buffer) => {
+          channel.exit(data.toString() === 'release\n' ? 0 : 1);
+          channel.end();
+        });
+      }),
+    );
+    client.on('openssh.streamlocal', (open, reject, info) => {
+      if (info.socketPath !== '/var/run/docker.sock') return reject();
+      const channel = open(),
+        peer = createConnection((daemon.address() as AddressInfo).port, '127.0.0.1');
+      peer.on('error', () => channel.destroy());
+      channel.on('error', () => peer.destroy());
+      channel.on('close', () => peer.destroy());
+      peer.pipe(channel).pipe(peer);
+    });
+  });
+  await new Promise<void>((r) => sshd.listen(0, '127.0.0.1', r));
+  t.after(() => {
+    sshd.close();
+    daemon.closeAllConnections();
+    daemon.close();
+  });
   const ssh = {
     withDocker: async (
       t: { id: string },
@@ -103,30 +152,24 @@ async function verify(t: TestContext, url?: string) {
         .where('username', '=', 'root')
         .executeTakeFirstOrThrow(),
       time = { created_at: Date.now(), updated_at: Date.now() },
-      cred = randomUUID();
-    await store
-      .insertInto('credentials')
-      .values({
-        id: cred,
-        name: 'ssh',
-        type: 'SSH_PASSWORD',
-        nonce: 'n',
-        auth_tag: 'a',
-        ciphertext: 'c',
-        created_by: root.id,
-        ...time,
-      })
-      .execute();
+      cred = (
+        await app
+          .get(CredentialsService)
+          .create({ name: 'ssh', type: 'SSH_PASSWORD', secret: { password } }, root.id)
+      ).id;
     await store
       .insertInto('servers')
       .values(
         [hostA, hostB].map((id) => ({
           id,
           name: id,
-          host: 'fixture',
+          host: '127.0.0.1',
+          port: (sshd.address() as AddressInfo).port,
           username: 'ops',
           credential_id: cred,
-          host_key_fingerprint: 'a'.repeat(64),
+          host_key_fingerprint: createHash('sha256')
+            .update(Buffer.from(key.public.split(' ')[1]!, 'base64'))
+            .digest('hex'),
           ...time,
         })),
       )
