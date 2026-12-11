@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import type { Kysely } from 'kysely';
 import type { Database } from '../../core/database/schema';
 import type { SshTarget } from '../../infrastructure/ssh/ssh.service';
@@ -53,4 +53,36 @@ export async function sshExecutionTargets(db: Kysely<Database>, distinct: string
       credentialNonce: target.nonce!,
     };
   });
+}
+
+/** Revalidate the identity captured by the preview inside its task insertion transaction. */
+export async function confirmSshTargetIdentities(
+  db: Kysely<Database>,
+  targets: readonly SshTarget[],
+) {
+  const expected = targets.filter((target) => target.credentialNonce);
+  if (!expected.length) return;
+  const current = await sshExecutionTargets(
+    db,
+    expected.map((target) => target.id),
+  ).catch((error: unknown) => {
+    if (error instanceof BadRequestException)
+      throw new ConflictException('执行目标或 SSH 授权已变化，请重新预览');
+    throw error;
+  });
+  if (
+    expected.some((target, index) => {
+      const live = current[index]!;
+      return (
+        target.host !== live.host ||
+        target.port !== live.port ||
+        target.username !== live.username ||
+        target.hostKeyFingerprint !== live.hostKeyFingerprint ||
+        target.dockerSocketPath !== live.dockerSocketPath ||
+        target.credentialId !== live.credentialId ||
+        target.credentialNonce !== live.credentialNonce
+      );
+    })
+  )
+    throw new ConflictException('执行目标或 SSH 授权已变化，请重新预览');
 }

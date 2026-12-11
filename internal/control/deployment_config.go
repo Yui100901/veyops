@@ -9,49 +9,52 @@ import (
 
 func (a *API) deploymentConfig(r chi.Router) {
 	for _, route := range []string{"deployment-targets", "deployment-targets/{id}"} {
-		a.route(r, "GET", route, 200, signed, func(q *request) (any, error) {
-			id := chi.URLParam(q.Request, "id")
-			filter, memberFilter := "", ""
-			var args []any
-			if id != "" {
-				filter = " where id=?"
-				memberFilter = " where target_id=?"
-				args = []any{id}
-			}
-			targets, e := q.rows(`select id,name,description,strategy,max_parallel as "maxParallel",failure_policy as "failurePolicy",created_at as "createdAt" from deployment_targets`+filter+" order by created_at desc", args...)
-			if e != nil {
-				return nil, e
-			}
-			if id != "" && len(targets) == 0 {
-				return nil, reject(404, "部署目标不存在")
-			}
-			members, e := q.rows("select target_id,server_id from deployment_target_servers"+memberFilter+" order by target_id,sort_order", args...)
-			if e != nil {
-				return nil, e
-			}
-			by := map[string][]string{}
-			for _, m := range members {
-				key := field(m, "target_id")
-				by[key] = append(by[key], field(m, "server_id"))
-			}
-			for _, t := range targets {
-				v := by[field(t, "id")]
-				if v == nil {
-					v = []string{}
-				}
-				t["serverIds"] = v
-			}
-			if id != "" {
-				return targets[0], nil
-			}
-			return targets, nil
-		})
+		a.route(r, "GET", route, 200, signed, readDeploymentTargets)
 	}
 	const base = "services/{service}/environments/{env}/compose-templates"
 	a.route(r, "GET", base, 200, signed, listCompose)
 	// This read discloses template content and audits access in one transaction.
 	a.direct(r, "GET", base+"/{id}", 200, operator, func(q *request) (any, error) { return q.write(operator, false, readCompose) })
 }
+
+// Fetch policy and ordered members in one database snapshot, including empty targets.
+func readDeploymentTargets(q *request) (any, error) {
+	id := chi.URLParam(q.Request, "id")
+	query := `select t.id,t.name,t.description,t.strategy,t.max_parallel as "maxParallel",
+		t.failure_policy as "failurePolicy",t.created_at as "createdAt",m.server_id
+		from deployment_targets t left join deployment_target_servers m on m.target_id=t.id`
+	var args []any
+	if id != "" {
+		query += " where t.id=?"
+		args = append(args, id)
+	}
+	rows, err := q.rows(query+" order by t.created_at desc,t.id,m.sort_order,m.server_id", args...)
+	if err != nil {
+		return nil, err
+	}
+	targets := []object{}
+	var target object
+	for _, row := range rows {
+		member := field(row, "server_id")
+		if target == nil || target["id"] != row["id"] {
+			target = row
+			delete(target, "server_id")
+			target["serverIds"] = []string{}
+			targets = append(targets, target)
+		}
+		if member != "" {
+			target["serverIds"] = append(target["serverIds"].([]string), member)
+		}
+	}
+	if id == "" {
+		return targets, nil
+	}
+	if len(targets) == 0 {
+		return nil, reject(404, "部署目标不存在")
+	}
+	return targets[0], nil
+}
+
 func (q *request) composeScope() (string, string, error) {
 	s, env := chi.URLParam(q.Request, "service"), chi.URLParam(q.Request, "env")
 	var ok bool

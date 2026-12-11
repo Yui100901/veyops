@@ -36,8 +36,9 @@ after(async () => {
   if (testDirectory) await rm(await testDirectory, { recursive: true, force: true });
 });
 
-async function checkDelivery(databaseUrl?: string) {
-  const directory = await deliveryDirectory();
+async function checkDelivery(databaseUrl?: string, targetBindingsOnly = false) {
+  const root = await deliveryDirectory();
+  const directory = targetBindingsOnly ? await mkdtemp(join(root, 'binding-')) : root;
   const initialPassword = 'fixture-delivery-initial';
   const password = 'fixture-delivery-changed';
   const buildHelperImage = 'fixture-shell:bookworm';
@@ -386,6 +387,89 @@ async function checkDelivery(databaseUrl?: string) {
     const worker = app.get(TaskWorkerService);
     const db = app.get(DatabaseService).db;
     const base = { environmentId: environment.id, targetId: target.id, confirmed: true };
+    if (targetBindingsOnly) {
+      const { PipelinesService } = await import('../modules/pipelines/pipelines.service.js');
+      const pipelines = app.get(PipelinesService);
+      const input = { ...base, mode: 'BUILD_ONLY' as const, commitSha: successfulCommit };
+      const path = '/pipelines/' + targetPipeline.id;
+      const original = await create(path + '/preview', input);
+      const user = await db
+        .selectFrom('users')
+        .select('id')
+        .where('username', '=', 'root')
+        .executeTakeFirstOrThrow();
+      // Inject the drift after preparation and before insertion in the same test transaction.
+      await assert.rejects(
+        pipelines.run(
+          targetPipeline.id,
+          { ...input, expectedConfigurationHash: original.configurationHash },
+          user.id,
+          {
+            beforeInsert: async (tx) => {
+              await tx
+                .deleteFrom('deployment_target_servers')
+                .where('target_id', '=', target.id)
+                .where('server_id', '=', serverIds[1]!)
+                .execute();
+            },
+          },
+        ),
+        /部署目标成员或顺序已变化/,
+      );
+      await assert.rejects(
+        pipelines.run(
+          targetPipeline.id,
+          { ...input, expectedConfigurationHash: original.configurationHash },
+          user.id,
+          {
+            beforeInsert: async (tx) => {
+              await tx
+                .updateTable('credentials')
+                .set({ nonce: 'rotated-in-transaction' })
+                .where('id', '=', credential.id)
+                .execute();
+            },
+          },
+        ),
+        /SSH 授权已变化/,
+      );
+      const accepted = await create(path + '/run', {
+        ...input,
+        expectedConfigurationHash: original.configurationHash,
+      });
+      const task = await db
+        .selectFrom('tasks')
+        .select('payload_json')
+        .where('id', '=', accepted.id)
+        .executeTakeFirstOrThrow();
+      const frozen = JSON.parse(task.payload_json);
+      const previous = await db
+        .selectFrom('credentials')
+        .select('nonce')
+        .where('id', '=', credential.id)
+        .executeTakeFirstOrThrow();
+      assert.deepEqual(frozen.pipeline.targetMemberIds, serverIds);
+      assert.deepEqual(
+        frozen.targets.map((host: { id: string }) => host.id),
+        serverIds,
+      );
+      assert.ok(
+        frozen.targets.every(
+          (host: { credentialNonce: string }) => host.credentialNonce === previous.nonce,
+        ),
+      );
+      await api
+        .patch('/api/v1/credentials/' + credential.id)
+        .send({ secret: { password: 'fixture-rotation' } })
+        .expect(200);
+      const latest = await create(path + '/preview', input);
+      assert.notEqual(original.configurationHash, latest.configurationHash);
+      await post(path + '/run', {
+        ...input,
+        expectedConfigurationHash: original.configurationHash,
+      }).expect(409);
+      return;
+    }
     const managerPath = `/pipelines/${managerPipeline.id}`;
     const getTask = async (id: string) =>
       (await api.get(`/api/v1/tasks/${id}`).expect(200)).body.data;
@@ -1397,6 +1481,19 @@ test(
   async () => {
     process.env.DATA_DIR = await deliveryDirectory();
     const { withIsolatedPostgres } = await import('./helpers/isolated-postgres.js');
-    await withIsolatedPostgres(process.env.VEYOPS_TEST_POSTGRES_URL!, checkDelivery);
+    await withIsolatedPostgres(process.env.VEYOPS_TEST_POSTGRES_URL!, (url) => checkDelivery(url));
+  },
+);
+
+test('SQLite pipeline confirmation fences SSH credential rotation and ordered target membership', () =>
+  checkDelivery(undefined, true));
+test(
+  'PostgreSQL pipeline confirmation fences SSH credential rotation and ordered target membership',
+  { skip: !process.env.VEYOPS_TEST_POSTGRES_URL },
+  async () => {
+    const { withIsolatedPostgres } = await import('./helpers/isolated-postgres.js');
+    await withIsolatedPostgres(process.env.VEYOPS_TEST_POSTGRES_URL!, (url) =>
+      checkDelivery(url, true),
+    );
   },
 );

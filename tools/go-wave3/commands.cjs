@@ -20,6 +20,7 @@ async function eventually(fn) {
   assert.fail('Timed out awaiting task receipt');
 }
 async function run(driver, url) {
+  let heldPlanStep;
   const data = await mkdtemp(join(tmpdir(), 'veyops-worker-'));
   const secret = randomBytes(24).toString('hex');
   Object.assign(process.env, {
@@ -65,6 +66,8 @@ async function run(driver, url) {
               if (
                 ![
                   'fixture-output',
+                  'fixture-plan-hold',
+                  'fixture-plan-output',
                   'fixture-pending',
                   'stty -echo 2>/dev/null || true\nfixture-input',
                 ].includes(command)
@@ -73,6 +76,10 @@ async function run(driver, url) {
               const channel = acceptExec();
               dispatched.push([host, command]);
               channel.on('error', () => {});
+              if (command === 'fixture-plan-hold') {
+                heldPlanStep = channel;
+                return;
+              }
               if (command.endsWith('fixture-input')) {
                 channel.write('请输入: ');
                 channel.on('data', (data) => {
@@ -152,6 +159,52 @@ async function run(driver, url) {
     }));
     await db.insertInto('servers').values(servers).execute();
     const ids = servers.map((s) => s.id);
+    // Edit the plan through the API while its first SSH step is still running.
+    const definition = {
+      name: 'Frozen during execution',
+      steps: [
+        { name: 'hold', command: 'fixture-plan-hold' },
+        { name: 'original', command: 'fixture-plan-output' },
+      ],
+    };
+    const frozen = await json('/operation-plans', definition);
+    const planPath = '/operation-plans/' + frozen.id;
+    const input = { confirmed: true, version: frozen.version, serverIds: [ids[0]] };
+    const frozenPreview = await json(planPath + '/preview', input);
+    const runInput = {
+      ...input,
+      expectedPlanRevision: frozenPreview.planRevision,
+      expectedTargetHash: frozenPreview.targetHash,
+      expectedConfigurationHash: frozenPreview.configurationHash,
+      idempotencyKey: randomUUID(),
+    };
+    const firstCall = dispatched.length;
+    const frozenRun = await json(planPath + '/run', runInput);
+    await eventually(() => heldPlanStep);
+    try {
+      const edit = await fetch(gateway.origin + '/api/v1' + planPath, {
+        method: 'PATCH',
+        headers: { cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          ...definition,
+          steps: [{ name: 'replacement', command: 'fixture-pending' }],
+        }),
+      });
+      assert.equal(edit.status, 200);
+      assert.equal((await json(planPath + '/run', runInput)).id, frozenRun.id);
+      assert.equal(
+        (await request(planPath + '/run', { ...runInput, idempotencyKey: randomUUID() })).status,
+        409,
+      );
+    } finally {
+      heldPlanStep.exit(0);
+      heldPlanStep.end();
+    }
+    await eventually(async () => (await json('/tasks/' + frozenRun.id)).status === 'SUCCESS');
+    assert.deepEqual(dispatched.slice(firstCall), [
+      ['pass', 'fixture-plan-hold'],
+      ['pass', 'fixture-plan-output'],
+    ]);
     const preview = await json('/commands/preview', { serverIds: ids });
     assert.deepEqual(
       require('../../internal/control/operation_presets.json'),
@@ -448,6 +501,8 @@ async function run(driver, url) {
       .where('task_id', '=', pending.id)
       .execute();
     assert.deepEqual(steps, [{ status: 'NEEDS_ATTENTION' }]);
+    const { crashBoundaries } = require('./crash-boundaries.cjs');
+    await crashBoundaries({ db, driver, gateway, json, host: ids[0], dispatched, eventually });
     console.log(
       driver,
       'HTTP confirmation, pinned SSH, failure summary, byte-offset SSE and SIGKILL recovery passed',

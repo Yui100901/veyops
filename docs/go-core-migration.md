@@ -433,6 +433,8 @@ SDK 按子模块标签发布，例如 `sdk/v0.1.0`；CLI 二进制与维序分�
 | 7 | [#107](https://github.com/Yui100901/veyops/issues/107) | 演练分批切换与回退，交付安装包并评审迁移分支合并 | [#106](https://github.com/Yui100901/veyops/issues/106) |
 | 后续 | [#108](https://github.com/Yui100901/veyops/issues/108) | 按实际负载评估并单独交付独立 Worker 运行模式 | [#107](https://github.com/Yui100901/veyops/issues/107) |
 
+第七批可以独立启用 `GO_CONTROL_MODULES=agent-policies`。Go 接管 `GET/PATCH /api/v1/ai/policies` 和 `DELETE /api/v1/ai/policies/projects/{project}`。登录用户可查看策略，管理员可保存策略或让项目恢复继承。策略修改与操作审计在同一事务提交。Agent 仍使用已保存的策略计算会话有效权限，工具执行与提案回执的迁移由 #105 继续跟踪。
+
 ### 9.3 docker-manager 工单顺序与平台接入点
 
 上游工单按能力发布，右列列出直接消费该能力的维序工单。先固定第一个可外部导入的模块版本，再并行抽取后续能力。每次均回归原有 CLI 的输出、退出码和交互语义。
