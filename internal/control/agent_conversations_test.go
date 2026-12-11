@@ -24,11 +24,43 @@ func testConversationAPI(t *testing.T, q *request, project, owner string, call f
 	}
 	call("POST", "ai/conversations", object{"resources": []object{ref, ref}}, 400)
 	call("POST", "ai/conversations", object{"resources": []object{{"kind": "TASK", "id": uuid.NewString()}}}, 404)
+	path := "ai/conversations/" + field(stored, "id")
+	edited := data(call("PATCH", path, object{"title": "changed accessToken=secret-123"}, 200))
+	if edited["title"] != "changed accessToken=[REDACTED]" || edited["mode"] != "FULL_CONTROL" || len(items(edited["resources"])) != 1 {
+		t.Fatal(edited)
+	}
+	call("PATCH", path, object{"resources": []object{ref, ref}}, 400)
+	reset := data(call("PATCH", path, object{"resources": []object{}}, 200))
+	if len(items(reset["resources"])) != 0 || reset["title"] != edited["title"] {
+		t.Fatal(reset)
+	}
 	exec("update ai_conversations set project_id=? where id=?", project, stored["id"])
 	exec("insert into ai_messages(id,conversation_id,role,content_json,created_at) values(?,?,'PAGE_CONTEXT',?,0)", uuid.NewString(), stored["id"], encode(object{"kind": "SERVICE", "serviceId": uuid.NewString()}))
 	other := uuid.NewString()
 	exec("insert into users(id,username,password_hash,role,created_at,updated_at) values(?,'other-conversation-user','x','VIEWER',0,0)", other)
-	exec("insert into ai_conversations(id,user_id,title,permission_mode,resources_json,created_at,updated_at) values(?,?,'private','READ_ONLY','[]',0,0)", uuid.NewString(), other)
+	private := uuid.NewString()
+	exec("insert into ai_conversations(id,user_id,title,permission_mode,resources_json,created_at,updated_at) values(?,?,'private','READ_ONLY','[]',0,0)", private, other)
+	call("PATCH", "ai/conversations/"+private, object{"title": "cross user"}, 404)
+	call("PATCH", path, object{"title": "missing context"}, 404)
+	scopedService := uuid.NewString()
+	exec("insert into services(id,project_id,name,slug,created_at,updated_at) values(?,?,'context','context',0,0)", scopedService, project)
+	defer exec("delete from services where id=?", scopedService)
+	exec("update ai_messages set content_json=? where conversation_id=? and role='PAGE_CONTEXT'", encode(object{"kind": "SERVICE", "serviceId": scopedService}), stored["id"])
+
+	host := uuid.NewString()
+	exec("insert into servers(id,name,host,username,created_at,updated_at) values(?,'context','fixture.invalid','fixture',0,0)", host)
+	defer exec("delete from servers where id=?", host)
+	storePage := func(page object) {
+		exec("update ai_messages set content_json=? where conversation_id=? and role='PAGE_CONTEXT'", encode(page), stored["id"])
+	}
+	storePage(object{"kind": "COMMAND_TARGETS", "serverIds": []string{host}})
+	call("PATCH", "ai/policies", object{"mode": "CONFIRM", "serverIds": []string{}}, 200)
+	call("PATCH", path, object{"title": "revoked host"}, 403)
+	call("PATCH", "ai/policies", object{"mode": "CONFIRM", "serverIds": []string{host}}, 200)
+	call("PATCH", path, object{"title": "permitted host"}, 200)
+	exec("update servers set is_active=0 where id=?", host)
+	call("PATCH", path, object{"title": "inactive host"}, 404)
+	storePage(object{"kind": "SERVICE", "serviceId": scopedService})
 	list := func() []object {
 		var v struct{ Data []object }
 		if err := json.Unmarshal(call("GET", "ai/conversations", nil, 200).Body.Bytes(), &v); err != nil {
@@ -38,10 +70,15 @@ func testConversationAPI(t *testing.T, q *request, project, owner string, call f
 	}
 	call("PATCH", "ai/policies", object{"mode": "CONFIRM", "projectIds": []string{project}}, 200)
 	v := list()
+	edited = data(call("PATCH", path, object{"resources": []object{ref}}, 200))
+	if edited["effectiveMode"] != "CONFIRM" || obj(edited["context"])["serviceId"] != scopedService || len(items(edited["resources"])) != 1 {
+		t.Fatal(edited)
+	}
 	if len(v) != 1 || v[0]["effectiveMode"] != "CONFIRM" || v[0]["context"].(object)["kind"] != "SERVICE" {
 		t.Fatal(v)
 	}
 	call("PATCH", "ai/policies", object{"mode": "READ_ONLY", "projectIds": []string{}}, 200)
+	call("PATCH", path, object{"title": "revoked"}, 403)
 	if len(list()) != 0 {
 		t.Fatal("revoked project or another user's title visible")
 	}
@@ -49,6 +86,7 @@ func testConversationAPI(t *testing.T, q *request, project, owner string, call f
 	exec("delete from ai_permission_policies where scope_key='system'")
 	exec("update users set role='VIEWER' where id=?", owner)
 	call("POST", "ai/conversations", body, 403)
+	call("PATCH", path, object{"mode": "FULL_CONTROL"}, 403)
 	if v = list(); len(v) != 1 || v[0]["effectiveMode"] != "READ_ONLY" {
 		t.Fatal(v)
 	}
