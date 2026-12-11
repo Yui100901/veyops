@@ -53,6 +53,8 @@ async function check(url, schema) {
       [join(frozen, 'tools/migration-baseline/capture.cjs'), 'seed', dir],
       { cwd: frozen, env: source },
     );
+    const { project } = JSON.parse(await fs.readFile(join(dir, 'fixture.json'), 'utf8'));
+    await require('./trigger-archive.cjs').seedTriggerArchive(source, project);
     const recovery = require('./backup-recovery.cjs');
     await fs.mkdir(join(source.DATA_DIR, 'logs'), { recursive: true });
     const payload = await fs.open(join(source.DATA_DIR, 'logs', 'recovery-fixture'), 'w');
@@ -79,7 +81,13 @@ async function check(url, schema) {
         await resetSchema();
       }
       restore('restore', artifact, env);
-      await recovery.recoveredAccount(binary, env);
+      await recovery.recoveredAccount(binary, env, project);
+      if (label === 'from-ts') {
+        execFileSync(process.execPath, [join(__dirname, 'restored-trigger-routes.cjs')], {
+          env,
+          stdio: 'inherit',
+        });
+      }
       assert.equal(
         await fs.readFile(join(env.DATA_DIR, 'artifacts/fixture.txt'), 'utf8'),
         'synthetic workspace artifact\n',
