@@ -69,11 +69,16 @@ jobs:
           TEST_DOCKER_SOCKET: /var/run/docker.sock
           TEST_DOCKER_IMAGE: busybox:1.36.1
         run: node --test --test-concurrency=1 apps/api/dist/tests/docker-engine*.test.js apps/api/dist/tests/deployment-protection.test.js apps/api/dist/tests/pipelines.test.js apps/api/dist/tests/pipeline-delivery.test.js apps/api/dist/tests/flow-image-artifact.test.js
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Build the Go release worker
+        run: go build -o "$RUNNER_TEMP/veyops" ./cmd/veyops
       - name: Build and roll back through SFTP and socket forwarding with remote commands disabled
         env:
           TEST_DOCKER_SOCKET: /var/run/docker.sock
           TEST_DOCKER_IMAGE: busybox:1.36.1
-        run: bash tools/acceptance/engine-delivery-ssh.sh
+        run: VEYOPS_RELEASE_GO_BINARY="$RUNNER_TEMP/veyops" bash tools/acceptance/engine-delivery-ssh.sh
       - name: Start an isolated rootless daemon for the runner account
         run: |
           if ! command -v dockerd-rootless-setuptool.sh >/dev/null; then
@@ -93,9 +98,6 @@ jobs:
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           dockerd-rootless-setuptool.sh install --force
           test -S "/run/user/$(id -u)/docker.sock"
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
       - name: Read rootful and rootless Engine inventories with the pinned SDK
         run: |
           VEYOPS_TEST_ENGINE_SOCKET=/var/run/docker.sock go test -count=1 ./internal/dockerinventory
@@ -126,9 +128,7 @@ jobs:
         env:
           TEST_DOCKER_SOCKET: /var/run/docker.sock
           VEYOPS_BINARY: ${{ runner.temp }}/veyops
-        run: |
-          go build -o "$VEYOPS_BINARY" ./cmd/veyops
-          node tools/acceptance/recreation-crash.cjs
+        run: node tools/acceptance/recreation-crash.cjs
       - name: Require a successful restore between two empty classic image stores
         env:
           TEST_DOCKER_IMAGE: busybox:1.36.1
