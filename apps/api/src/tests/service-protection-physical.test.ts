@@ -2,12 +2,13 @@ import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { pipeline } from 'node:stream/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import type { SshService, SshTarget } from '../infrastructure/ssh/ssh.service';
+import { SshService, type SshTarget } from '../infrastructure/ssh/ssh.service';
 import type { CredentialsService } from '../modules/credentials/credentials.service';
 import {
   PostgresProtectionEngine,
@@ -16,8 +17,7 @@ import {
 
 const run = promisify(execFile);
 
-// Only the transport is substituted. Each machine has its own identity, filesystem,
-// and network namespace. The real pg_dump, pg_restore and platform probe run inside it.
+// Production SSH and SFTP connect to three separate OpenSSH servers with pinned host keys.
 test(
   'restore an off-host dump into a separate PostgreSQL cluster and retain the source',
   { skip: !process.env.VEYOPS_TEST_PG_MACHINE_IMAGE, timeout: 150000 },
@@ -50,21 +50,29 @@ test(
           { PGPASSWORD: password },
         )
       ).stdout.trim();
+    const directory = await mkdtemp(join(tmpdir(), 'veyops-pg-ssh-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const key = join(directory, 'identity');
+    await run('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', key]);
+    const targets = new Map<string, SshTarget>();
     for (const name of machines) {
       await docker(
         [
           'run',
           '-d',
-          '--network',
-          'none',
+          '-p',
+          '127.0.0.1::22',
           '--name',
           name,
           '-e',
           'POSTGRES_PASSWORD',
           '--tmpfs',
           '/var/lib/postgresql/data',
+          ...(name === machines[1] ? ['--tmpfs', '/vault:size=8m'] : []),
           image,
-          ...(name === machines[1] ? ['sleep', 'infinity'] : []),
+          ...(name === machines[1]
+            ? ['sleep', 'infinity']
+            : ['postgres', '-c', 'listen_addresses=127.0.0.1']),
         ],
         { POSTGRES_PASSWORD: password },
       );
@@ -78,6 +86,40 @@ test(
         'sh',
         randomBytes(16).toString('hex'),
       ]);
+      await docker([
+        'exec',
+        name,
+        'sh',
+        '-ec',
+        [
+          'mkdir -p /run/sshd',
+          "useradd -m -s /bin/sh -p '*' drillssh",
+          'install -d -m 0700 -o drillssh /home/drillssh/.ssh',
+          'ssh-keygen -q -t ed25519 -N "" -f /tmp/drill-host-key',
+        ].join(' && '),
+      ]);
+      await docker(['cp', key + '.pub', name + ':/home/drillssh/.ssh/authorized_keys']);
+      await docker([
+        'exec',
+        name,
+        'sh',
+        '-ec',
+        'chown drillssh /home/drillssh/.ssh/authorized_keys && chmod 600 /home/drillssh/.ssh/authorized_keys && /usr/sbin/sshd -h /tmp/drill-host-key -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=no',
+      ]);
+      const fingerprint = (
+        await docker(['exec', name, 'ssh-keygen', '-lf', '/tmp/drill-host-key.pub'])
+      ).stdout.split(/\s+/)[1]!;
+      const port = Number((await docker(['port', name, '22/tcp'])).stdout.trim().split(':').pop());
+      targets.set(name, {
+        id: name,
+        name,
+        host: '127.0.0.1',
+        port,
+        username: 'drillssh',
+        credentialId: 'drill-ssh',
+        credentialNonce: 'ssh-revision',
+        hostKeyFingerprint: fingerprint,
+      });
     }
     const [source, storage, validation] = machines;
     await Promise.all(
@@ -93,7 +135,7 @@ test(
         throw new Error('PostgreSQL fixture did not become ready');
       }),
     );
-    await docker(['exec', storage, 'mkdir', '/vault']);
+    await docker(['exec', storage, 'chown', 'drillssh', '/vault']);
     await sql(
       source,
       "create table public.marker(value text); insert into public.marker values ('release-a')",
@@ -104,44 +146,20 @@ test(
         password +
         "'; grant execute on function pg_catalog.pg_control_system() to drill",
     );
-    const target = (id: string) => ({ id }) as SshTarget;
-    const engine = new PostgresProtectionEngine(
-      {
-        execute: async (
-          host: SshTarget,
-          command: string,
-          opts: { variables: { variables: Record<string, string> } },
-        ) => ({
-          exitCode: 0,
-          stdout: (
-            await docker(
-              ['exec', '-e', 'VEYOPS_PG_REQUEST', host.id, 'sh', '-c', command],
-              opts.variables.variables,
-            )
-          ).stdout,
-        }),
-        upload: async (host: SshTarget, local: string, remote: string) => {
-          // Match SFTP fastPut(mode: 0600) and create the file as the remote user.
-          const upload = docker([
-            'exec',
-            '-i',
-            host.id,
-            'sh',
-            '-c',
-            'umask 077; cat > "$1"',
-            'sh',
-            remote,
-          ]);
-          await Promise.all([upload, pipeline(createReadStream(local), upload.child.stdin!)]);
-        },
-        download: async (host: SshTarget, remote: string, local: string) => {
-          await docker(['cp', host.id + ':' + remote, local]);
-        },
-      } as unknown as SshService,
-      {
-        decrypt: async (id: string) => ({ username: id, password }),
-      } as unknown as CredentialsService,
-    );
+    const target = (id: string) => targets.get(id)!;
+    const privateKey = await readFile(key, 'utf8');
+    const credentials = {
+      decrypt: async (id: string, nonce?: string) => {
+        if (id === 'drill-ssh') {
+          assert.equal(nonce, 'ssh-revision');
+          return { privateKey };
+        }
+        assert.equal(nonce, 'test');
+        return { username: id, password };
+      },
+    } as unknown as CredentialsService;
+    const ssh = new SshService(credentials);
+    const engine = new PostgresProtectionEngine(ssh, credentials);
     const endpoint = (id: string, user: string) => ({
       target: target(id),
       database: 'postgres',
@@ -167,6 +185,38 @@ test(
       engine.verify(copy, vault, production, check, production),
       (e) => e instanceof ProtectionEngineError && e.code === 'ISOLATION_FAILED',
     );
+    // Leave room for staging metadata and force ENOSPC while SFTP writes the larger dump.
+    await sql(
+      source,
+      'create table public.filler as select md5(i::text) from generate_series(1,50000) i',
+    );
+    await docker([
+      'exec',
+      storage,
+      'sh',
+      '-ec',
+      'blocks=$(df --output=avail -B4096 /vault | tail -1); dd if=/dev/zero of=/vault/occupied bs=4096 count=$((blocks - 16)) status=none',
+    ]);
+    const vaultFiles = () =>
+      docker([
+        'exec',
+        storage,
+        'find',
+        '/vault/.veyops-postgres',
+        '-mindepth',
+        '1',
+        '-printf',
+        '%P\n',
+      ]).then((r) => r.stdout.trim().split('\n').sort());
+    const retained = await vaultFiles();
+    const failedId = randomUUID();
+    await assert.rejects(
+      engine.backup(failedId, production, vault),
+      (e) => e instanceof ProtectionEngineError && e.code === 'STORAGE_FAILED',
+    );
+    await docker(['exec', storage, 'rm', '/vault/occupied']);
+    assert.deepEqual(await vaultFiles(), retained);
+    await engine.verify(copy, vault, isolated, check, production);
     await docker(['exec', storage, 'sh', '-c', 'printf broken >> "$1"', 'sh', copy.path]);
     await assert.rejects(
       engine.verify(copy, vault, isolated, check, production),
