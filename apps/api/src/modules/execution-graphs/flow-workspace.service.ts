@@ -19,9 +19,18 @@ import {
 } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import { dataDirectory } from '../../core/config';
+import {
+  goWorkspaceCommand,
+  WorkspaceCommandError,
+} from '../../infrastructure/build-runner/go-workspace-command';
 import { ProcessRunnerService } from '../../infrastructure/build-runner/process-runner.service';
 import { executionVariableName } from '../../infrastructure/execution-variables';
-import { SshService, type SshOptions, type SshTarget } from '../../infrastructure/ssh/ssh.service';
+import {
+  SshService,
+  SshExecutionError,
+  type SshOptions,
+  type SshTarget,
+} from '../../infrastructure/ssh/ssh.service';
 import { artifactPathDigest, linuxArtifactDigest } from '../artifacts/artifact-physical-paths';
 import { BuildCommandError, BuildsService, enterSourceDirectory } from '../builds/builds.service';
 import { readOperationFacts } from '../operation-plans/operation-chain';
@@ -125,6 +134,19 @@ function remoteWorkspaceChecks() {
     `test -f "$control/${identityLeaf}"`,
     `test ! -L "$control/${identityLeaf}"`,
     `test "$(cat -- "$control/${identityLeaf}")" = "$(stat -c '%d:%i' -- "$workspace")"`,
+  ].join('\n');
+}
+
+function guardedWorkspaceCommand(workspace: FlowWorkspace, command: string, shared: boolean) {
+  return [
+    'set -eu',
+    `workspace=${q(workspace.path)}`,
+    `control=${q(remoteWorkspaceControl(workspace.path, workspace.runId))}`,
+    remoteControlChecks(ownership(workspace.runId, workspace.placement)),
+    `exec 9<"$control/${lockLeaf}"`,
+    shared ? 'flock -sn 9' : 'flock -n 9',
+    remoteWorkspaceChecks(),
+    `( exec 9<&-; exec /bin/sh -eu -c ${q(command)} )`,
   ].join('\n');
 }
 
@@ -855,10 +877,46 @@ export class FlowWorkspaceService {
       return { exitCode: result.exitCode, directory };
     }
     const target = workspace.placement.target;
+    const command = enterSourceDirectory(workspace.path, directory) + '\n' + options.command;
+    if (process.env.VEYOPS_WORKSPACE_COMMAND_GO_BINARY) {
+      const exports =
+        Object.entries(values)
+          .map(([key, value]) => 'export ' + key + '=' + q(value))
+          .join('\n') + '\n';
+      const result = await this.ssh.withReleaseTarget(
+        target,
+        { timeout: options.timeout, signal: context.signal },
+        async (binding, signal) => {
+          try {
+            return await goWorkspaceCommand(
+              { ...binding, exports, command: guardedWorkspaceCommand(workspace, command, true) },
+              {
+                signal,
+                timeout: options.timeout,
+                secrets: [...secrets, ...Object.values(binding.credential)],
+                onData: (text) => context.log(text, target.id),
+              },
+            );
+          } catch (err) {
+            if (err instanceof WorkspaceCommandError && err.uncertain)
+              throw new SshExecutionError(err.message, 'NEEDS_ATTENTION', 'DISPATCHED');
+            if (signal.aborted)
+              throw new SshExecutionError(
+                '目标脚本已取消或超时',
+                context.signal.aborted ? 'CANCELLED' : 'TIMED_OUT',
+              );
+            throw err;
+          }
+        },
+      );
+      if (result.exitCode !== 0)
+        throw new BuildCommandError(result.exitCode, `目标端动作失败（退出码 ${result.exitCode}）`);
+      return { exitCode: result.exitCode, directory };
+    }
     const result = await this.requireRemote(
       workspace,
       target,
-      enterSourceDirectory(workspace.path, directory) + '\n' + options.command,
+      command,
       {
         timeout: options.timeout,
         signal: context.signal,
@@ -880,16 +938,7 @@ export class FlowWorkspaceService {
   ) {
     const result = await this.ssh.execute(
       target,
-      [
-        'set -eu',
-        `workspace=${q(workspace.path)}`,
-        `control=${q(remoteWorkspaceControl(workspace.path, workspace.runId))}`,
-        remoteControlChecks(ownership(workspace.runId, workspace.placement)),
-        `exec 9<"$control/${lockLeaf}"`,
-        shared ? 'flock -sn 9' : 'flock -n 9',
-        remoteWorkspaceChecks(),
-        `( exec 9<&-; exec /bin/sh -eu -c ${q(command)} )`,
-      ].join('\n'),
+      guardedWorkspaceCommand(workspace, command, shared),
       options,
     );
     if (result.exitCode !== 0)

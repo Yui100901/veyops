@@ -162,7 +162,25 @@ async function verify(driver, url) {
       assert.fail('Timed out waiting for configuration task ' + taskId);
     }
     const a = await machine('A');
-    if (driver === 'sqlite') await require('../go-wave6/target-git.cjs').verifyTargetGit(binary, a, clientKey);
+    if (driver === 'sqlite')
+      await require('../go-wave6/target-git.cjs').verifyTargetGit(binary, a, clientKey);
+    if (driver === 'sqlite') {
+      await require('../go-wave6/workspace-command.cjs').verifyWorkspaceCommand(
+        binary,
+        {
+          id: a.serverId,
+          name: 'A',
+          host: '127.0.0.1',
+          username: 'fixture',
+          port: a.port,
+          credentialId: credential.id,
+          credentialNonce: 'fixture',
+          hostKeyFingerprint: a.fingerprint,
+        },
+        await readFile(clientKey, 'utf8'),
+        '/fixture/work',
+      );
+    }
     const b = await machine('B');
     const aOriginal = a.inode();
     const ids = [a.serverId, b.serverId];
