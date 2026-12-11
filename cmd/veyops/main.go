@@ -22,6 +22,9 @@ func run(ctx context.Context, args []string) error {
 		}
 		return switchRelease(ctx, args[0], args[1], args[2], args[3], expected)
 	}
+	if len(args) == 2 && args[0] == "release-worker" {
+		return runReleaseWorker(ctx, args[1], os.Stdin, os.Stdout)
+	}
 	if len(args) >= 3 && args[0] == "directory-digest" && (args[1] == "strict" || args[1] == "export") {
 		result, e := workspace.Directory(ctx, args[2], args[1] == "export", args[3:])
 		if e != nil {

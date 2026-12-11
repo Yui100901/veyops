@@ -91,6 +91,39 @@ export class SshService {
   }
   constructor(private readonly credentials: CredentialsService) {}
 
+  async withReleaseTarget<T>(
+    target: SshTarget,
+    options: SshOptions,
+    run: (
+      binding: { target: SshTarget; credential: Record<string, string> },
+      signal: AbortSignal,
+    ) => Promise<T>,
+  ): Promise<T> {
+    if (!target.credentialId || !target.credentialNonce || !target.hostKeyFingerprint)
+      throw new SshExecutionError('发布需要已确认的 SSH 凭据修订和主机指纹');
+    const signal = AbortSignal.any([
+      this.dockerShutdown.signal,
+      AbortSignal.timeout(options.timeout * 1000),
+      ...(options.signal ? [options.signal] : []),
+    ]);
+    return this.dockerSessions.run(target.id, signal, async () => {
+      const credential = await this.credentials.decrypt(
+        target.credentialId!,
+        target.credentialNonce,
+      );
+      return run(
+        {
+          target: {
+            ...target,
+            dockerSocketPath: target.dockerSocketPath ?? '/var/run/docker.sock',
+          },
+          credential,
+        },
+        signal,
+      );
+    });
+  }
+
   async withDocker<T>(
     target: SshTarget,
     options: DockerOptions,

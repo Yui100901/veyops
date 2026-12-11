@@ -43,3 +43,7 @@ GitHub Actions 的 Docker Engine smoke 工作流覆盖管理员态、rootless �
 在 Worker 上将 `VEYOPS_RELEASE_GO_BINARY` 设为同版本管理端 `veyops` 程序的绝对路径，可为文件与 Compose 发布及回滚启用 Go 版本切换。程序通过 Worker 已验证的 SSH 连接访问 SFTP 子系统，目标服务器须支持 OpenSSH 的 POSIX rename 扩展。发布审核、目标锁、Compose 镜像核验及切换后的健康检查沿用同一条执行流程。
 
 切换时核对发布目录归属、候选版本目录及已确认的当前版本。切换后回读 `current`，重复切换至同一候选可直接确认成功。切换结果无法确认时保留发布锁，可在任务中心核对目标服务和当前版本后恢复。
+
+使用同一 `VEYOPS_RELEASE_GO_BINARY` 时，Worker 将执行图审批决定、发布前的审批范围核对、Compose 应用和发布健康检查交给 Go。审批仍在运行记录的同一事务中落库。Compose 使用目标服务器的 SSH 指纹、凭据修订及 Docker socket，通过官方 Go 客户端核对 Engine、固定镜像和实例所有者，失败后核对旧实例的恢复状态。
+
+HTTP 探针从目标服务器访问服务，沿用目标的 DNS 和信任证书。自定义命令继续使用 Worker 已有的 SSH 会话执行与日志脱敏。只有明确的探针失败参与健康重试，连接中断或无法核对实例时保留未知状态。

@@ -1,3 +1,4 @@
+import { releaseWorker, ReleaseWorkerError } from './go-release-worker';
 import { composePlan, type ComposePlan } from '../../infrastructure/docker/compose-plan';
 import {
   applyCompose,
@@ -205,7 +206,13 @@ export class PipelineExecutor {
             onData: (text) => context.log(redactTaskLog(text), serverId),
           },
         );
-        result = graphProbeResult(check);
+        result = process.env.VEYOPS_RELEASE_GO_BINARY
+          ? await releaseWorker<GraphProbeResult>(
+              'observe',
+              { exitCode: check.exitCode, signal: check.signal },
+              context.signal,
+            )
+          : graphProbeResult(check);
       }
     } catch (error) {
       result = unknownGraphHealth(
@@ -1189,18 +1196,96 @@ export class PipelineExecutor {
         ),
       );
     }
-    if (policy?.httpUrl) {
+    if (policy?.httpUrl && process.env.VEYOPS_RELEASE_GO_BINARY) {
+      checks.push(async () => {
+        const ok = await this.ssh.withReleaseTarget(
+          target,
+          { signal: session.context.signal, timeout: timeout + 5 },
+          (access, signal) =>
+            releaseWorker<boolean>(
+              'http-health',
+              { ...access, url: policy.httpUrl, seconds: timeout },
+              signal,
+            ),
+        );
+        if (!ok) throw new BuildCommandError(1, 'HTTP 健康检查未通过');
+      });
+    } else if (policy?.httpUrl) {
       const command = httpHealthCheck(policy.httpUrl, timeout);
       checks.push(() =>
         this.builds.remote(target, command, session, timeout + 5, 'HTTP 健康检查未通过'),
       );
     }
     if (policy?.compose && compose) {
-      checks.push(() =>
-        this.ssh.withDocker(target, { signal: session.context.signal, timeout }, (engine) =>
-          composeHealthCheck(engine, compose.project, compose.services, compose.dockerEngineId),
-        ),
-      );
+      if (process.env.VEYOPS_RELEASE_GO_BINARY) {
+        checks.push(async () => {
+          const healthy = await this.ssh.withReleaseTarget(
+            target,
+            { signal: session.context.signal, timeout },
+            (access, signal) =>
+              releaseWorker<boolean>(
+                'compose-health',
+                {
+                  ...access,
+                  binding: {
+                    plan: {
+                      project: compose.project,
+                      services: compose.services.map((name) => ({ name })),
+                    },
+                    pins: compose.resolvedImages,
+                    engineID: compose.dockerEngineId,
+                  },
+                },
+                signal,
+              ),
+          );
+          if (!healthy) throw new BuildCommandError(1, 'Compose 服务健康检查未通过');
+        });
+      } else {
+        checks.push(() =>
+          this.ssh.withDocker(target, { signal: session.context.signal, timeout }, (engine) =>
+            composeHealthCheck(engine, compose.project, compose.services, compose.dockerEngineId),
+          ),
+        );
+      }
+    }
+    if (process.env.VEYOPS_RELEASE_GO_BINARY) {
+      let last: unknown;
+      let attempt = 1;
+      try {
+        const outcome = await releaseWorker<string>(
+          'health',
+          {
+            attempts: policy?.attempts ?? 1,
+            intervalSeconds: policy?.intervalSeconds ?? 0,
+            count: checks.length,
+          },
+          session.context.signal,
+          async (step) => {
+            if (step.attempt !== attempt) {
+              session.context.log(
+                `健康检查第 ${attempt} 次未通过，开始第 ${step.attempt} 次检查\n`,
+                target.id,
+              );
+              attempt = step.attempt;
+            }
+            try {
+              await checks[step.check]();
+              last = undefined;
+              return 'pass';
+            } catch (error) {
+              last = error;
+              return error instanceof BuildCommandError ? 'unhealthy' : 'unknown';
+            }
+          },
+        );
+        if (outcome !== 'pass') throw last ?? new Error('未收到探针结果');
+      } catch (error) {
+        if (session.context.signal.aborted)
+          throw new SshExecutionError('健康检查已取消', 'CANCELLED');
+        throw error;
+      }
+      return;
     }
     await waitForReleaseHealth(checks, policy, session.context.signal, (message) =>
       session.context.log(message, target.id),
@@ -1446,23 +1531,42 @@ fi
     if (binary) await this.switchGoRelease(binary, target, session, expected, true);
     const options = { timeout: 60, signal: session.context.signal };
     try {
-      await applyCompose(
-        compose,
-        resolvedImages,
-        dockerEngineId,
-        (run, recovery) =>
-          this.ssh.withDocker(
-            target,
-            {
-              timeout: recovery ? 120 : 600,
-              signal: recovery ? undefined : session.context.signal,
-            },
-            run,
-          ),
-        (message) => session.context.log(message, target.id),
-      );
+      if (process.env.VEYOPS_RELEASE_GO_BINARY) {
+        await this.ssh.withReleaseTarget(
+          target,
+          { timeout: 600, signal: session.context.signal },
+          (access, signal) =>
+            releaseWorker(
+              'compose',
+              {
+                ...access,
+                binding: { plan: compose, pins: resolvedImages, engineID: dockerEngineId },
+              },
+              signal,
+            ),
+        );
+      } else {
+        await applyCompose(
+          compose,
+          resolvedImages,
+          dockerEngineId,
+          (run, recovery) =>
+            this.ssh.withDocker(
+              target,
+              {
+                timeout: recovery ? 120 : 600,
+                signal: recovery ? undefined : session.context.signal,
+              },
+              run,
+            ),
+          (message) => session.context.log(message, target.id),
+        );
+      }
     } catch (error) {
-      if (error instanceof ComposeRecoveryError)
+      if (
+        error instanceof ComposeRecoveryError ||
+        (error instanceof ReleaseWorkerError && error.uncertain)
+      )
         throw new SshExecutionError(error.message, 'NEEDS_ATTENTION');
       if (error instanceof SshExecutionError || error instanceof ConflictException) throw error;
       throw new BuildCommandError(1, error instanceof Error ? error.message : 'Compose 激活失败');

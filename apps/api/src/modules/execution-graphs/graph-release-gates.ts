@@ -1,3 +1,4 @@
+import { releaseWorker } from '../pipelines/go-release-worker';
 import { ConflictException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import type { Kysely } from 'kysely';
@@ -214,6 +215,36 @@ export async function assertGraphReleaseGate(
     .executeTakeFirst();
   if (!linked) throw new ConflictException('发起人权限或执行图运行已失效');
   const artifactIds = (snapshot.deploymentArtifacts ?? []).map(({ id }) => id);
+  if (process.env.VEYOPS_RELEASE_GO_BINARY) {
+    const approval =
+      gate.approval &&
+      (await readGraphGate(db, snapshot.projectId, gate.runId, gate.approval, 'APPROVAL'));
+    const review =
+      gate.review &&
+      (await readGraphGate(db, snapshot.projectId, gate.runId, gate.review, 'SOURCE_REVIEW'));
+    const sources =
+      review &&
+      (snapshot.mode === 'DEPLOY_ARTIFACT'
+        ? await artifactReviewSources(db, artifactIds)
+        : reviewSources(snapshot.artifactSources ?? []));
+    await releaseWorker('scope', {
+      approval,
+      review,
+      sources,
+      nodeID: gate.nodeId,
+      serviceID: snapshot.serviceId,
+      buildNodeID: snapshot.mode === 'BUILD_ONLY' ? gate.nodeId : undefined,
+      serverIDs: snapshot.targetMemberIds,
+      artifactIDs: artifactIds,
+      artifactFingerprints: (snapshot.deploymentArtifacts ?? []).flatMap(({ fingerprint }) =>
+        fingerprint ? [fingerprint] : [],
+      ),
+      rollbackBaseline: snapshot.graphRollback,
+    }).catch((err: Error) => {
+      throw new ConflictException(err.message);
+    });
+    return;
+  }
   if (gate.approval) {
     const approval = await readGraphGate(
       db,

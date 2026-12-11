@@ -1,0 +1,168 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Yui100901/veyops/internal/deliveryexec"
+	"github.com/Yui100901/veyops/internal/dockerendpoint"
+	"github.com/Yui100901/veyops/internal/transport"
+	moby "github.com/moby/moby/client"
+	"golang.org/x/crypto/ssh"
+)
+
+type workerInput struct {
+	URL     string
+	Seconds int
+	Target  struct {
+		Host, Username, HostKeyFingerprint, DockerSocketPath string
+		Port                                                 int
+	}
+	Credential map[string]string
+	Binding    deliveryexec.Binding
+}
+type workerResult struct {
+	Value     any    `json:"value,omitempty"`
+	Error     string `json:"error,omitempty"`
+	Uncertain bool   `json:"uncertain,omitempty"`
+}
+
+func runReleaseWorker(ctx context.Context, mode string, in io.Reader, out io.Writer) error {
+	dec := json.NewDecoder(io.LimitReader(in, 16<<20))
+	enc := json.NewEncoder(out)
+	switch mode {
+	case "gate":
+		var p deliveryexec.GateRequest
+		if e := dec.Decode(&p); e != nil {
+			return errors.New("审批请求无效")
+		}
+		v, e := deliveryexec.DecideGate(p)
+		if e != nil {
+			return enc.Encode(workerResult{Error: e.Error()})
+		}
+		return enc.Encode(workerResult{Value: v})
+	case "scope":
+		var p deliveryexec.GateUse
+		if e := dec.Decode(&p); e != nil {
+			return errors.New("审批范围无效")
+		}
+		if e := deliveryexec.CheckScope(p); e != nil {
+			return enc.Encode(workerResult{Error: e.Error()})
+		}
+		return enc.Encode(workerResult{Value: true})
+	case "observe":
+		var p deliveryexec.Probe
+		if e := dec.Decode(&p); e != nil {
+			return errors.New("健康回执无效")
+		}
+		return enc.Encode(workerResult{Value: deliveryexec.Observe(p)})
+	case "health":
+		var p deliveryexec.HealthPlan
+		if e := dec.Decode(&p); e != nil {
+			return errors.New("健康检查计划无效")
+		}
+		return deliveryexec.Health(ctx, p, dec, out)
+	case "compose", "compose-health", "http-health":
+		var p workerInput
+		if e := dec.Decode(&p); e != nil {
+			return errors.New("Compose 请求无效")
+		}
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+		defer cancel()
+		// The parent keeps stdin open until completion. EOF fences an orphaned worker.
+		go func() { var signal struct{ Cancel bool }; dec.Decode(&signal); cancel() }()
+		dial := func(ctx context.Context) (*transport.SSHClient, error) {
+			t := p.Target
+			client, _, err := transport.Dial(ctx, transport.Endpoint{Address: net.JoinHostPort(t.Host, strconv.Itoa(t.Port)), User: t.Username, Fingerprint: t.HostKeyFingerprint}, p.Credential)
+			return client, err
+		}
+		if mode == "http-health" {
+			cmd, err := deliveryexec.HTTPProbe(p.URL, p.Seconds)
+			if err != nil {
+				return enc.Encode(workerResult{Error: err.Error()})
+			}
+			check, stop := context.WithTimeout(ctx, time.Duration(p.Seconds+5)*time.Second)
+			defer stop()
+			conn, err := dial(check)
+			if err != nil {
+				return enc.Encode(workerResult{Error: "无法连接健康探针目标"})
+			}
+			defer conn.Close()
+			stopOnTimeout := context.AfterFunc(check, func() { _ = conn.Close() })
+			defer stopOnTimeout()
+			session, err := conn.NewSession()
+			if err != nil {
+				return enc.Encode(workerResult{Error: "无法启动 HTTP 健康探针"})
+			}
+			defer session.Close()
+			var status limitedStatus
+			session.Stdout = &status
+			err = session.Run(cmd)
+			if err != nil {
+				var exit *ssh.ExitError
+				if !errors.As(err, &exit) || exit.Signal() != "" || exit.ExitStatus() == 126 || exit.ExitStatus() == 127 {
+					return enc.Encode(workerResult{Error: "HTTP 健康探针未正常退出"})
+				}
+				return enc.Encode(workerResult{Value: false})
+			}
+			code, e := strconv.Atoi(strings.TrimSpace(string(status)))
+			if e != nil || code < 100 || code > 599 {
+				return enc.Encode(workerResult{Error: "HTTP 健康探针回执无效"})
+			}
+			return enc.Encode(workerResult{Value: code >= 200 && code < 300})
+		}
+		connect := func(ctx context.Context, f func(*moby.Client) error) error {
+			client, e := dial(ctx)
+			if e != nil {
+				return e
+			}
+			defer client.Close()
+			c, e := dockerendpoint.Open(p.Target.DockerSocketPath, client.DialContext)
+			if e != nil {
+				return e
+			}
+			defer c.Close()
+			return f(c)
+		}
+		if mode == "compose-health" {
+			var healthy bool
+			e := connect(ctx, func(c *moby.Client) error {
+				var err error
+				healthy, err = deliveryexec.ComposeHealth(ctx, c, p.Binding)
+				return err
+			})
+			if e != nil {
+				return enc.Encode(workerResult{Error: "无法核对发布实例或 Docker 引擎身份"})
+			}
+			return enc.Encode(workerResult{Value: healthy})
+		}
+		if e := deliveryexec.Apply(ctx, p.Binding, connect); e != nil {
+			var u deliveryexec.Uncertain
+			if errors.As(e, &u) {
+				return enc.Encode(workerResult{Error: u.Error(), Uncertain: true})
+			}
+			// Engine diagnostics can contain authored configuration. Keep them off the wire.
+			return enc.Encode(workerResult{Error: "Compose 应用失败，请核对目标、固定镜像和容器状态"})
+		}
+		return enc.Encode(workerResult{Value: true})
+	default:
+		return fmt.Errorf("unknown release-worker operation")
+	}
+}
+
+type limitedStatus []byte
+
+func (s *limitedStatus) Write(b []byte) (int, error) {
+	if len(*s)+len(b) > 8 {
+		return 0, errors.New("HTTP 探针返回了无效状态")
+	}
+	*s = append(*s, b...)
+	return len(b), nil
+}
