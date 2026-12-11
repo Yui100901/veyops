@@ -86,7 +86,7 @@ jobs:
         run: |
           docker build -t veyops-pg-physical - <<'DOCKERFILE'
           FROM postgres:16-bookworm
-          RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
+          RUN apt-get update && apt-get install -y --no-install-recommends python3 openssh-server && rm -rf /var/lib/apt/lists/*
           DOCKERFILE
           VEYOPS_TEST_PG_MACHINE_IMAGE=veyops-pg-physical node --test apps/api/dist/tests/service-protection-physical.test.js
       - name: Verify fleet submissions and protected cleanup on both databases
