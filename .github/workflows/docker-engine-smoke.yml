@@ -26,6 +26,7 @@ on:
       - 'apps/api/src/tests/app-transfer-requests.test.ts'
       - 'tools/acceptance/recreation-crash.cjs'
       - 'internal/dockerrecreation/**'
+      - 'internal/deliveryexec/**'
       - 'internal/dockerendpoint/**'
       - 'internal/imagebuild/**'
       - 'internal/workspaceexec/**'
@@ -104,6 +105,12 @@ jobs:
           TEST_DOCKER_ROOTLESS: '1'
           TEST_DOCKER_SOURCE_SOCKET: /var/run/docker.sock
         run: TEST_DOCKER_SOCKET="/run/user/$(id -u)/docker.sock" node --test --test-concurrency=1 apps/api/dist/tests/docker-engine.test.js apps/api/dist/tests/docker-engine-tools.test.js apps/api/dist/tests/docker-engine-recreation.test.js apps/api/dist/tests/docker-engine-delivery.test.js
+      - name: Verify release evidence on rootful and rootless Engines
+        run: |
+          for socket in /var/run/docker.sock "/run/user/$(id -u)/docker.sock"; do
+            docker --host "unix://$socket" pull busybox:1.36.1
+            VEYOPS_TEST_ENGINE_SOCKET="$socket" go test -count=1 -run "^TestLiveReleaseRuntime$" ./internal/deliveryexec
+          done
       - name: Verify Go task downloads on both Engine stores
         run: |
           for socket in /var/run/docker.sock "/run/user/$(id -u)/docker.sock"; do

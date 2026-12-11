@@ -20,6 +20,7 @@ type Message<T> = Partial<Step> & {
   uncertain?: boolean;
 };
 type Operation =
+  | 'runtime-version'
   | 'file-version'
   | 'gate'
   | 'scope'
@@ -61,7 +62,7 @@ export async function releaseWorker<T>(
           () => child.kill('SIGKILL'),
           mode.startsWith('compose') || mode === 'http-health'
             ? 735_000
-            : mode === 'file-version'
+            : mode === 'file-version' || mode === 'runtime-version'
               ? 25_000
               : 10_000,
         );

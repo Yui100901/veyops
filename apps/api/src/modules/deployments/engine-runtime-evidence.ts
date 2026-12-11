@@ -1,3 +1,5 @@
+import type { SshService, SshTarget } from '../../infrastructure/ssh/ssh.service';
+import { releaseWorker } from '../pipelines/go-release-worker';
 import { DockerResources } from '../../infrastructure/docker/resources';
 import { containerPath } from '../../infrastructure/docker/containers';
 import { inspectImage } from '../../infrastructure/docker/images';
@@ -86,4 +88,31 @@ export async function engineRuntimeEvidence(
   if (JSON.stringify(await members()) !== JSON.stringify(initial))
     throw Error('采样期间容器发生变化');
   return runtime;
+}
+
+export async function targetRuntimeEvidence(
+  ssh: Partial<Pick<SshService, 'withReleaseTarget' | 'withDocker'>>,
+  target: SshTarget,
+  timeout: number,
+  signal: AbortSignal | undefined,
+  project: string,
+  standalone: boolean,
+  expected: string[],
+  engineId?: string,
+): Promise<ComposeRuntime | undefined> {
+  if (process.env.VEYOPS_RELEASE_GO_BINARY) {
+    if (!ssh.withReleaseTarget || !engineId) return;
+    const result = await ssh.withReleaseTarget(target, { timeout, signal }, (access, deadline) =>
+      releaseWorker<{ replicas: ComposeRuntime['replicas']; platforms: Record<string, string> }>(
+        'runtime-version',
+        { ...access, runtime: { project, standalone, expected, engineId } },
+        deadline,
+      ),
+    );
+    return { replicas: result.replicas, platforms: new Map(Object.entries(result.platforms)) };
+  }
+  return ssh.withDocker?.(target, { timeout, signal }, async (engine) => {
+    if (engineId && (await new DockerResources(engine).info()).ID !== engineId) return;
+    return engineRuntimeEvidence(engine, project, standalone, expected);
+  });
 }
