@@ -14,7 +14,7 @@ var availableModules = []string{
 	"image-downloads", "image-operations", "image-rebuilds", "inspection-history", "maintenance-windows", "monitor-capture", "monitor-sampling", "monitor-snapshots",
 	"mount-directories", "notification-inbox", "notification-mail", "operation-plans", "operation-schedules", "registries", "runtime-discovery",
 	"servers", "service-log-collector", "service-log-views", "service-protection", "service-protection-jobs", "service-protection-scheduler",
-	"settings", "task-logs",
+	"service-sampling", "settings", "task-logs",
 }
 
 func Modules(config string) (map[string]bool, error) {
@@ -77,6 +77,9 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	}
 	if m["service-log-views"] || m["service-log-collector"] {
 		a.logViews(r)
+	}
+	if m["service-sampling"] {
+		a.serviceSampling(r)
 	}
 	if m["maintenance-windows"] {
 		a.maintenanceWindows(r)

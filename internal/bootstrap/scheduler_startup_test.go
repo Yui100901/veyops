@@ -44,6 +44,8 @@ func TestSchedulerStartupAndShadow(t *testing.T) {
 		{"inspection-history", "configuration_baselines", "ts"},
 		{"monitor-sampling", "monitor_hosts", "go"},
 		{"runtime-discovery", "service_runtime_discovery", "go"},
+		{"service-sampling", "service_monitor_deferred", "go"},
+		{"service-sampling", "service_monitor_deferred", "ts"},
 		{"service-log-collector", "service_log_streams", "go"},
 		{"service-protection-scheduler", "service_protection_configs", "go"},
 		{"service-protection-scheduler", "service_protection_configs", "ts"},

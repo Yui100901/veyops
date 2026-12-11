@@ -63,6 +63,7 @@ func checkObservations(t *testing.T, q *request, host, project, service string, 
 	put("insert into service_monitors(id,name,revision,project_id,service_id) values(?,'test',1,?,?) on conflict(id) do nothing", service, project, service)
 	put("insert into service_log_sources(id,monitor_id,project_id,service_id,server_id,type,selector_json,enabled,monitor_enabled,alerts_enabled,read_from,next_at,lease_until) values(?,?,?,?,?,'SYSTEMD','{}',1,1,1,0,0,0)", source, service, project, service, host)
 	checkIncidentClaims(t, q, source, call, data)
+	checkServiceOutage(t, q, host, project, service, call, data)
 	for i := range 3 {
 		put("insert into service_log_entries(id,source_id,instance_id,instance_name,at,stream,message) values(?,?,'nginx.service','Nginx',?,'journal','100%_ok')", fmt.Sprintf("%064x", i), source, at)
 	}

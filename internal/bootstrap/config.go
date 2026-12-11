@@ -135,7 +135,7 @@ func Serve(ctx context.Context) error {
 				return e
 			}
 		}
-		if runWorker || modules["notification-inbox"] || modules["mount-directories"] || modules["monitor-capture"] || modules["registries"] || modules["docker-inventory"] || modules["config-file-results"] || modules["servers"] || modules["command-input"] || modules["credentials"] || modules["git-catalog"] || modules["environment-sets"] || modules["deployment-config"] {
+		if runWorker || modules["service-sampling"] || modules["notification-inbox"] || modules["mount-directories"] || modules["monitor-capture"] || modules["registries"] || modules["docker-inventory"] || modules["config-file-results"] || modules["servers"] || modules["command-input"] || modules["credentials"] || modules["git-catalog"] || modules["environment-sets"] || modules["deployment-config"] {
 			key, e := secrets.Key()
 			if e != nil {
 				return e
@@ -178,6 +178,14 @@ func Serve(ctx context.Context) error {
 		}
 		if protectionEnabled && !runWorker {
 			schedulers = append(schedulers, periodicScan(15*time.Second, api.AdvanceProtection))
+		}
+		if modules["service-sampling"] && os.Getenv("WORKER_ENABLED") != "false" {
+			if !runWorker {
+				if err := api.CheckBackgroundModules(ctx, map[string]bool{"service-sampling": true}); err != nil {
+					return err
+				}
+			}
+			schedulers = append(schedulers, periodicScan(5*time.Second, api.SampleServices))
 		}
 		if modules["address-sampling"] && os.Getenv("WORKER_ENABLED") != "false" {
 			schedulers = append(schedulers, periodicScan(5*time.Second, api.SampleDueAddresses))
