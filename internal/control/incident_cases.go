@@ -81,6 +81,7 @@ func (q *request) incidentDetail(v *incidentEpisode) (any, error) {
 	return object{"revision": row["revision"], "owner": row["username"], "state": state, "recoveredAt": v.recovered, "reviewedAt": row["reviewed_at"], "canManage": q.user.Role == "ADMIN" || q.user.ID == row["owner_id"], "history": history}, nil
 }
 func (a *API) incidentCases(r chi.Router) {
+	a.incidentHistory(r)
 	const base = "service-monitor-events/{id}/collaboration"
 	a.route(r, "GET", base, 200, signed, func(q *request) (any, error) {
 		id, e := resourceParam(q, "id")
