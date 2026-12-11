@@ -11,7 +11,7 @@ import (
 var availableModules = []string{
 	"address-sampling", "agent-policies", "application-packages", "auth", "backups", "command-input", "config-file-results", "container-recovery", "container-recreation", "credentials",
 	"deployment-config", "docker-inventory", "environment-sets", "execution-graphs", "external-jobs", "favorites", "fleet-submissions", "git-catalog",
-	"image-downloads", "image-operations", "inspection-history", "maintenance-windows", "monitor-capture", "monitor-sampling", "monitor-snapshots",
+	"image-downloads", "image-operations", "image-rebuilds", "inspection-history", "maintenance-windows", "monitor-capture", "monitor-sampling", "monitor-snapshots",
 	"mount-directories", "notification-inbox", "notification-mail", "operation-plans", "operation-schedules", "registries", "runtime-discovery",
 	"servers", "service-log-collector", "service-log-views", "service-protection", "service-protection-jobs", "service-protection-scheduler",
 	"settings", "task-logs",
@@ -47,6 +47,9 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	}
 	if m["docker-inventory"] {
 		a.dockerInventory(r)
+	}
+	if m["image-rebuilds"] {
+		a.route(r, "POST", "projects/{project}/image-rebuilds/{preview}/execute", 201, operator, (*request).confirmImageRebuild)
 	}
 	if m["fleet-submissions"] {
 		a.route(r, "GET", "docker-fleet/{id}", 200, operator, (*request).fleetDetail)
