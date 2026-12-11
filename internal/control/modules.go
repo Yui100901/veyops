@@ -136,6 +136,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	}
 	if m["deployment-config"] {
 		a.route(r, "GET", "deployments/approvals", 200, admin, (*request).pendingReleaseApprovals)
+		a.route(r, "GET", "projects/{project}/services/{service}/environments/{environment}/source-reviews", 200, signed, (*request).sourceReviewHistory)
 		a.projectReads(r)
 		a.projectWrites(r)
 		a.archiveProjectResources(r)
