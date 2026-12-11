@@ -73,6 +73,9 @@ func (f *Files) scoped(rel string) (string, error) {
 	}
 	return path.Join(f.root, rel), nil
 }
+
+var ErrFileSize = errors.New("SFTP file exceeds the expected size")
+
 func (f *Files) Read(rel string, w io.Writer, maxBytes int64) error {
 	name, e := f.scoped(rel)
 	if e != nil {
@@ -82,7 +85,10 @@ func (f *Files) Read(rel string, w io.Writer, maxBytes int64) error {
 	if e != nil {
 		return e
 	}
-	if maxBytes < 0 || !info.Mode().IsRegular() || info.Size() > maxBytes {
+	if info.Size() > maxBytes {
+		return ErrFileSize
+	}
+	if maxBytes < 0 || !info.Mode().IsRegular() {
 		return errors.New("invalid SFTP file type or size")
 	}
 	r, e := f.client.Open(name)
@@ -91,7 +97,10 @@ func (f *Files) Read(rel string, w io.Writer, maxBytes int64) error {
 	}
 	defer r.Close()
 	opened, e := r.Stat()
-	if e != nil || !opened.Mode().IsRegular() || opened.Size() > maxBytes {
+	if e == nil && opened.Size() > maxBytes {
+		return ErrFileSize
+	}
+	if e != nil || !opened.Mode().IsRegular() {
 		return errors.New("SFTP file changed")
 	}
 	n, e := io.CopyN(w, r, maxBytes)
@@ -104,7 +113,7 @@ func (f *Files) Read(rel string, w io.Writer, maxBytes int64) error {
 	var extra [1]byte
 	k, e := r.Read(extra[:])
 	if k > 0 {
-		return fmt.Errorf("SFTP file exceeds %d bytes", n)
+		return fmt.Errorf("%w: %d bytes", ErrFileSize, n)
 	}
 	if e == io.EOF {
 		return nil
