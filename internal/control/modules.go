@@ -64,6 +64,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 		a.direct(r, "POST", "monitoring/servers/{id}/capacity/directories", 201, operator, (*request).directoryAttribution)
 	}
 	if m["application-packages"] {
+		a.route(r, "GET", "app-transfers/servers/{id}/containers", 200, operator, (*request).transferContainers)
 		a.route(r, "GET", "app-transfers/packages", 200, operator, (*request).packageList)
 		a.route(r, "GET", "app-transfers/packages/{id}", 200, operator, (*request).packageDetail)
 		a.route(r, "GET", "app-transfers/packages/{id}/compose", 200, operator, (*request).packageCompose)

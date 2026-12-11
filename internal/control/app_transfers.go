@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 )
@@ -59,6 +60,32 @@ func (q *request) confirmAppTransfer() (any, error) {
 		return nil, err
 	}
 	return object{"taskId": task}, q.audit("app-transfer.confirm", "task", task, object{"id": id, "kind": kind, "serverId": server})
+}
+
+func (q *request) transferContainers() (any, error) {
+	id, err := resourceParam(q, "id")
+	if err != nil {
+		return nil, err
+	}
+	targets, err := q.sshTargets([]string{id})
+	if err != nil {
+		return nil, err
+	}
+	target := targets[0]
+	var result []map[string]any
+	err = q.readDocker(target, func(ctx context.Context, reader *dockerReader) error {
+		var err error
+		result, err = reader.TransferContainers(ctx)
+		return err
+	})
+	if err != nil {
+		var p *problem
+		if errors.As(err, &p) {
+			return nil, p
+		}
+		return nil, reject(409, "无法读取容器列表，请检查 SSH 连接、Docker 服务及访问权限")
+	}
+	return result, q.verifyDocker(target)
 }
 
 func (q *request) appTransfers() (any, error) {

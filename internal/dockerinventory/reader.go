@@ -109,6 +109,38 @@ type Instance struct {
 
 var failed = regexp.MustCompile(`(?i)\(unhealthy\)|^Exited \([1-9][0-9]*\)`)
 
+// TransferContainers returns the mount destinations used by the backup picker.
+func (r *Reader) TransferContainers(ctx context.Context) ([]map[string]any, error) {
+	rows, err := r.reader.ListContainers(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]map[string]any, 0, len(rows))
+	for _, v := range rows {
+		name := ""
+		if len(v.Names) > 0 {
+			name = strings.TrimPrefix(v.Names[0], "/")
+		}
+		if name == "" {
+			name = v.ID
+		}
+		item := map[string]any{"id": v.ID, "name": name, "state": string(v.State)}
+		if v.Mounts != nil {
+			mounts := make([]map[string]any, 0, len(v.Mounts))
+			for _, m := range v.Mounts {
+				row := map[string]any{"type": string(m.Type), "destination": m.Destination, "writable": m.RW}
+				if m.Name != "" {
+					row["name"] = m.Name
+				}
+				mounts = append(mounts, row)
+			}
+			item["mounts"] = mounts
+		}
+		result = append(result, item)
+	}
+	return result, nil
+}
+
 func (r *Reader) Containers(ctx context.Context) ([]Instance, error) {
 	rows, e := r.reader.ListContainers(ctx, true)
 	if e != nil {
