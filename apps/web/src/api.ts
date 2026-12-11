@@ -340,9 +340,9 @@ export function useTaskLogs(
     if (pending.current) return pending.current;
     const current = epoch.current;
     const work = (async () => {
+      let content = '';
+      let nextCursor = cursor.current;
       try {
-        let content = '';
-        let nextCursor = cursor.current;
         for (let i = 0; i < 8; i++) {
           const result = await api<{ content: string; nextOffset: number }>(
             `${path}?offset=${nextCursor}`,
@@ -353,10 +353,13 @@ export function useTaskLogs(
           content += result.content;
           if (!result.content) break;
         }
-        if (current === epoch.current) {
-          // Commit the cursor with the visible content. A later chunk failing must not lose earlier chunks.
+        if (current === epoch.current) setError('');
+      } catch (err) {
+        if (current === epoch.current) setError(message(err));
+      } finally {
+        // Keep completed chunks visible and resume at their byte boundary if the next request fails.
+        if (current === epoch.current && nextCursor > cursor.current) {
           cursor.current = nextCursor;
-          setError('');
           setData((previous) => {
             const combined = previous.content + content;
             return {
@@ -366,8 +369,6 @@ export function useTaskLogs(
             };
           });
         }
-      } catch (err) {
-        if (current === epoch.current) setError(message(err));
       }
     })().finally(() => {
       if (pending.current === work) pending.current = undefined;
