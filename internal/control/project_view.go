@@ -6,7 +6,19 @@ import (
 )
 
 func (q *request) projectView(id string) (object, error) {
-	rows, e := q.rows(`select id,name,slug,description,tags_json,status,created_at as "createdAt",(select count(*) from project_environment_sets where project_id=p.id and archived_at is null) as "environmentSetCount" from projects p where p.id=? and p.id<>? and deleted_at is null`, id, systemProject)
+	return q.readProject(id, false)
+}
+
+func (q *request) readProject(id string, delivery bool) (object, error) {
+	query := `select id,name,slug,description,tags_json,status,created_at as "createdAt",deleted_at,
+		(select count(*) from project_environment_sets where project_id=p.id and archived_at is null) as "environmentSetCount"
+		from projects p where p.id=?`
+	args := []any{id}
+	if !delivery {
+		query += " and p.id<>? and p.deleted_at is null"
+		args = append(args, systemProject)
+	}
+	rows, e := q.rows(query, args...)
 	if e != nil {
 		return nil, e
 	}
@@ -14,6 +26,10 @@ func (q *request) projectView(id string) (object, error) {
 		return nil, reject(404, "项目不存在")
 	}
 	p := rows[0]
+	if delivery {
+		p["archived"] = p["deleted_at"] != nil
+	}
+	delete(p, "deleted_at")
 	var tags []string
 	if e = json.Unmarshal([]byte(field(p, "tags_json")), &tags); e != nil {
 		return nil, e
