@@ -67,6 +67,11 @@ func appTransferAdmission(t *testing.T, q *request, call func(string, string, ob
 		if len(items) != 1 || items[0]["detail"] != "copied" {
 			t.Fatal(items)
 		}
+		cleanup := "app-transfers/tasks/" + id + "/cleanup"
+		call("POST", cleanup, nil, 409)
+		write("update tasks set status='FAILED' where id=?", task)
+		write("update docker_app_transfers set endpoint='changed' where id=?", id)
+		call("POST", cleanup, nil, 409)
 		// Other control scenarios require a server with no pending transfers.
 		write("update tasks set status='SUCCESS' where id=?", task)
 	}
