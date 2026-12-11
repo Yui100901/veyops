@@ -364,6 +364,36 @@ async function exercise(t: TestContext, databaseUrl?: string) {
       .send({ pinned: true })
       .expect(200);
     await db.updateTable('service_protection_copies').set(oldVault).where('id', '=', c).execute();
+    // A registered candidate must never authorize the pinned copy whose manifest it points to.
+    const receipt = async (id: string) =>
+      db
+        .selectFrom('service_protection_copies')
+        .select('physical_json')
+        .where('id', '=', id)
+        .executeTakeFirstOrThrow();
+    const original = await receipt(c);
+    await db
+      .updateTable('service_protection_copies')
+      .set(await receipt(b))
+      .where('id', '=', c)
+      .execute();
+    const mismatch = await submit('/cleanup');
+    assert.equal(await settle(mismatch), 'FAILED');
+    const afterMismatch = await detail();
+    assert.equal(
+      afterMismatch.jobs.find((j: { taskId: string }) => j.taskId === mismatch).errorCode,
+      'INTEGRITY_FAILED',
+    );
+    assert.equal(afterMismatch.copies.find((i: { id: string }) => i.id === c).status, 'AVAILABLE');
+    assert.ok(!removable.includes(b));
+    verifyFailure = false;
+    const mismatchVerify = await submit('/copies/' + c + '/verify');
+    assert.equal(await settle(mismatchVerify), 'FAILED');
+    assert.equal(
+      (await detail()).jobs.find((j: { taskId: string }) => j.taskId === mismatchVerify).errorCode,
+      'INTEGRITY_FAILED',
+    );
+    await db.updateTable('service_protection_copies').set(original).where('id', '=', c).execute();
     assert.equal(await settle(await submit('/cleanup')), 'SUCCESS');
     assert.ok(removable.includes(d));
     assert.ok(!removable.includes(a) && !removable.includes(b) && !removable.includes(e));
