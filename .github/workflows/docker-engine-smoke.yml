@@ -21,12 +21,15 @@ on:
       - 'apps/web/src/pages/service-monitor/RuntimeServiceList.tsx'
       - 'apps/api/src/modules/docker-fleet/**'
       - 'apps/api/src/modules/app-transfers/**'
-      - 'internal/control/package_targets*.go'
+      - 'internal/control/package_*.go'
+      - 'internal/apptransfer/**'
+      - 'apps/api/src/tests/app-transfer-requests.test.ts'
       - 'tools/acceptance/recreation-crash.cjs'
       - 'internal/dockerrecreation/**'
       - 'internal/dockerendpoint/**'
       - 'internal/imagebuild/**'
       - 'internal/buildargs/**'
+      - 'internal/workspaceexec/**'
       - 'internal/control/container_recovery*.go'
       - 'apps/api/src/modules/container-recreations/**'
       - 'apps/api/src/core/database/container-recreations.ts'
@@ -137,10 +140,14 @@ jobs:
           systemctl --user restart docker
           docker --host unix:///var/run/docker.sock pull "$TEST_DOCKER_IMAGE"
           go test -count=1 -run '^(TestLivePackageTargetNames|TestLiveMountInventory)$' ./internal/control
+          VEYOPS_WORKSPACE_COMMAND_GO_BINARY="$RUNNER_TEMP/veyops" TEST_DOCKER_SOCKET=/var/run/docker.sock node --test --test-name-pattern='live manager runner' apps/api/dist/tests/docker-engine.test.js
           VEYOPS_BUILD_GO_BINARY="$RUNNER_TEMP/veyops" VEYOPS_REBUILD_ARGS_GO_BINARY="$RUNNER_TEMP/veyops" TEST_DOCKER_SOCKET=/var/run/docker.sock node --test --test-name-pattern='live Engine uses Dockerfile defaults|live graph registers' apps/api/dist/tests/docker-engine-image-rebuild.test.js
           node --test --test-name-pattern='two-daemon restoration' apps/api/dist/tests/docker-engine.test.js
-          node --test --test-name-pattern='two-daemon restoration' apps/api/dist/tests/docker-engine-app-transfer.test.js
+          VEYOPS_APP_TRANSFER_GO_BINARY="$RUNNER_TEMP/veyops" node --test --test-name-pattern='two-daemon restoration' apps/api/dist/tests/docker-engine-app-transfer.test.js
           node --test --test-name-pattern='two-daemon restoration' apps/api/dist/tests/docker-engine-fleet.test.js
+          export TEST_DM_PLATFORM_MEDIA="$RUNNER_TEMP/dm-platform.tar.gz"
+          go test -count=1 -run '^TestLiveDMMediaTransfer$' ./internal/control
+          VEYOPS_APP_TRANSFER_GO_BINARY="$RUNNER_TEMP/veyops" VEYOPS_TEST_TRANSFER_GATEWAY="$RUNNER_TEMP/veyops" node --test --test-name-pattern='SQLite API confirms' apps/api/dist/tests/app-transfer-requests.test.js
       - name: Verify pull and push against a disposable private registry
         env:
           TEST_DOCKER_IMAGE: busybox:1.36.1

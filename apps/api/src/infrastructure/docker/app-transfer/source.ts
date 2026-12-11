@@ -44,7 +44,7 @@ export function volumeUse(containers: Container[], name: string) {
     .map((c) => ({ id: c.Id, name: c.Names?.[0]?.replace(/^\//, '') || c.Id, state: c.State }))
     .sort((a, b) => a.id.localeCompare(b.id));
 }
-function project(c: RecreationInspect): AppContainer {
+export function project(c: RecreationInspect): AppContainer {
   const name = c.Name.replace(/^\//, ''),
     h = c.HostConfig,
     config = portableConfig(c.Config),

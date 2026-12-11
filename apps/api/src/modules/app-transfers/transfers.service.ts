@@ -17,6 +17,7 @@ import { capturePlan } from '../../infrastructure/docker/app-transfer/source';
 import { captureApp } from '../../infrastructure/docker/app-transfer/capture';
 import {
   cleanupOwned,
+  requireCleanRestore,
   restoreApp,
   restorePlan,
 } from '../../infrastructure/docker/app-transfer/restore';
@@ -102,10 +103,13 @@ export class AppTransfers implements OnModuleInit {
     input:
       | { kind: 'BACKUP'; name: string; options: CaptureInput }
       | { kind: 'RESTORE'; packageId: string; options: RestoreInput },
+    prior?: TransferRow,
   ) {
     const t = await this.target(server),
       id = randomUUID(),
       signal = AbortSignal.timeout(1800000);
+    if (prior && endpoint(t) !== prior.endpoint)
+      throw new ConflictException('原任务连接身份已变化');
     const preview =
       input.kind === 'BACKUP'
         ? await this.connect(t, signal, async (e) => {
@@ -118,7 +122,17 @@ export class AppTransfers implements OnModuleInit {
             };
           })
         : await this.packages.use(input.packageId, signal, (m) =>
-            this.connect(t, signal, (e) => restorePlan(e, m, input.options, id)),
+            this.connect(t, signal, async (e) => {
+              if (prior) {
+                if ((await new DockerResources(e).info()).ID !== prior.engine_id)
+                  throw new ConflictException('原任务引擎身份已变化');
+                await requireCleanRestore(e, prior.id);
+              }
+              const plan = await restorePlan(e, m, input.options, id);
+              if (prior && plan.engine !== prior.engine_id)
+                throw new ConflictException('原任务引擎身份已变化');
+              return plan;
+            }),
           );
     const expires = Date.now() + ttl;
     if (!preview.blocks.length) {
@@ -138,7 +152,7 @@ export class AppTransfers implements OnModuleInit {
             endpoint: endpoint(t),
             actor_id: actor,
             package_id: input.kind === 'RESTORE' ? input.packageId : randomUUID(),
-            request_json: JSON.stringify(input),
+            request_json: JSON.stringify(prior ? { ...input, retryOf: prior.id } : input),
             fingerprint: preview.fingerprint,
             expires_at: expires,
             task_id: null,
@@ -275,7 +289,7 @@ export class AppTransfers implements OnModuleInit {
       await cleanupOwned(e, row.id, log);
     });
   }
-  async recover(id: string, actor: string) {
+  private async failedTransfer(id: string) {
     const r = await this.db.db
       .selectFrom('docker_app_transfers as p')
       .innerJoin('tasks as t', 't.id', 'p.task_id')
@@ -289,7 +303,33 @@ export class AppTransfers implements OnModuleInit {
         r.taskStatus,
       )
     )
-      throw new ConflictException('仅可清理已终止失败任务的候选资源');
+      throw new ConflictException('原任务须处于已终止的失败状态');
+    return r;
+  }
+  async retryPreview(id: string, actor: string) {
+    const prior = await this.failedTransfer(id);
+    if (actor !== prior.actor_id) throw new ForbiddenException('只能重试自己的恢复任务');
+    if (prior.kind !== 'RESTORE') throw new ConflictException('仅可重试已终止的恢复任务');
+    const input = JSON.parse(prior.request_json);
+    const preview = await this.make(
+      prior.server_id,
+      actor,
+      {
+        kind: 'RESTORE',
+        packageId: prior.package_id,
+        options: input.options,
+      },
+      prior,
+    );
+    if (preview.id)
+      await this.audit.record(actor, 'app-transfer.retry-preview', 'task', prior.task_id!, {
+        parent: prior.id,
+        plan: preview.id,
+      });
+    return preview;
+  }
+  async recover(id: string, actor: string) {
+    const r = await this.failedTransfer(id);
     await this.clean(r, this.journal(id));
     await this.audit.record(actor, 'app-transfer.cleanup', 'task', r.task_id!, { id });
     return { cleaned: true };
@@ -336,6 +376,7 @@ export class AppTransfers implements OnModuleInit {
       else
         await this.packages.use(row.package_id, signal, (m, dir) =>
           this.connect(t, signal, async (e) => {
+            if (input.retryOf) await requireCleanRestore(e, input.retryOf);
             engaged = true;
             await restoreApp(e, m, input.options, id, dir, row.fingerprint, log);
           }),

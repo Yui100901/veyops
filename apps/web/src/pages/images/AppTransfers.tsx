@@ -551,7 +551,7 @@ function Portable({
   }
   return (
     <Section title="离线导入与导出">
-      <MediaPreview servers={servers} />
+      <MediaPreview servers={servers} updated={updated} />
       <p>备份包包含原始应用配置和所选数据。请单独保管恢复密钥；导入时需要同一密钥。</p>
       <Field label="恢复密钥">
         <input
@@ -639,6 +639,31 @@ function TaskItems({ row, done }: { row: Row; done: () => void }) {
     ['PENDING', 'RUNNING'].includes(row.status) ? 3000 : 0,
   );
   const [error, setError] = useState('');
+  const [preview, setPreview] = useState<Preview>();
+  const [queued, setQueued] = useState('');
+  const [busy, setBusy] = useState(false);
+  const failed = ['FAILED', 'PARTIAL_FAILED', 'NEEDS_ATTENTION', 'CANCELLED', 'TIMED_OUT'].includes(
+    row.status,
+  );
+  async function retry() {
+    setBusy(true);
+    setError('');
+    try {
+      if (preview?.id) {
+        const result = await post<{ taskId: string }>(base + '/plans/' + preview.id + '/confirm');
+        setQueued(result.taskId);
+        setPreview(undefined);
+        done();
+      } else {
+        setPreview(await post<Preview>(base + '/tasks/' + row.id + '/retry-preview'));
+      }
+    } catch (e) {
+      setPreview(undefined);
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <div>
       <ul>
@@ -654,11 +679,19 @@ function TaskItems({ row, done }: { row: Row; done: () => void }) {
         ))}
       </ul>
       <ErrorBanner error={error || records.error} />
-      {['FAILED', 'NEEDS_ATTENTION', 'CANCELLED', 'TIMED_OUT'].includes(row.status) && (
+      {preview && review(preview)}
+      {queued && <a href={'#/tasks/' + queued}>查看重试任务</a>}
+      {failed && row.kind === 'RESTORE' && !queued && (
+        <button className="button secondary small" disabled={busy} onClick={retry}>
+          {preview?.id ? '确认重试预检中的恢复项' : '重新核对可恢复项'}
+        </button>
+      )}
+      {failed && (
         <button
           className="button secondary small"
           onClick={async () => {
             try {
+              setPreview(undefined);
               await post(base + '/tasks/' + row.id + '/cleanup');
               void records.reload();
               done();

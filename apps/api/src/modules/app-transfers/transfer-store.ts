@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, HttpException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { join } from 'node:path';
@@ -12,6 +12,7 @@ import { AuditService } from '../audit/audit.service';
 import { summary, maxPackage, type Manifest } from '../../infrastructure/docker/app-transfer/types';
 import { meter } from '../../infrastructure/docker/app-transfer/volume';
 import { compose, recoveryKey, rewrap, seal, unpack } from './bundle';
+import { importDMMaterial } from './dm-import';
 import type { Transaction } from 'kysely';
 import type { Database } from '../../core/database/schema';
 @Injectable()
@@ -115,6 +116,41 @@ export class AppPackages {
     const output = join(dir, 'sealed');
     await seal(dir, m, output, encryptionKey(), signal);
     return this.register(id, name, user, output, signal, guard);
+  }
+  private dmImports = 0;
+  async importDM(stream: Readable, contentType: string, user: string) {
+    const binary = process.env.VEYOPS_APP_TRANSFER_GO_BINARY;
+    if (!binary)
+      throw new HttpException('请先配置 Go 应用包程序 VEYOPS_APP_TRANSFER_GO_BINARY', 503);
+    if (this.dmImports >= 2) throw new HttpException('其他应用包正在登记', 429);
+    const id = randomUUID();
+    const signal = AbortSignal.timeout(1800000);
+    this.dmImports++;
+    try {
+      return await this.temp(async (dir) => {
+        const m = await importDMMaterial(binary, dir, stream, contentType, signal);
+        return this.capture(
+          id,
+          'dm v1 · ' + m.containers[0].name,
+          user,
+          m,
+          dir,
+          signal,
+          async (tx) => {
+            const current = await tx
+              .selectFrom('users')
+              .select('id')
+              .where('id', '=', user)
+              .where('status', '=', 'ACTIVE')
+              .where('role', '=', 'ADMIN')
+              .executeTakeFirst();
+            if (!current) throw new ForbiddenException('仅管理员可登记 dm 包');
+          },
+        );
+      });
+    } finally {
+      this.dmImports--;
+    }
   }
   async import(stream: Readable, key: string, user: string) {
     const recovery = recoveryKey(key);

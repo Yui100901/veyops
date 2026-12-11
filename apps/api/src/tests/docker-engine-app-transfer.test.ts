@@ -16,6 +16,7 @@ import {
   restorePlan,
   restoreApp,
   cleanupOwned,
+  requireCleanRestore,
 } from '../infrastructure/docker/app-transfer/restore';
 import { summary, type Manifest } from '../infrastructure/docker/app-transfer/types';
 import {
@@ -414,6 +415,7 @@ test(
       tag = process.env.TEST_DOCKER_IMAGE!,
       s = AbortSignal.timeout(150000);
     const owner = randomUUID(),
+      interrupted = randomUUID(),
       name = 'app-' + owner,
       vol = name + '-volume',
       sourceNetwork = name + '-source',
@@ -423,6 +425,7 @@ test(
       dataId = '',
       serviceId = '',
       sourceNetworkId = '',
+      foreignHelper = '',
       oldVolume = false;
     const raw = async (e: DockerEngine, path: string, body: object) =>
       JSON.parse(
@@ -497,7 +500,76 @@ test(
               },
             },
           };
+          // Break the actual HTTP upload on the instrumented connection. Capture and the
+          // confirmed retry below independently exercise the configured native transfer.
+          const nativeBinary = process.env.VEYOPS_APP_TRANSFER_GO_BINARY;
+          const originalStream = target.stream.bind(target);
+          let cuts = 0;
+          const interruptedPlan = await restorePlan(target, portable, restoreOptions, interrupted);
+          target.stream = async (path, method, body, headers) => {
+            if (method === 'PUT' && path.includes('/archive?') && body) {
+              cuts++;
+              const partial = Readable.from(
+                (async function* () {
+                  for await (const chunk of body) {
+                    yield Buffer.from(chunk).subarray(0, 256);
+                    await new Promise((resolve) => setTimeout(resolve, 40));
+                    throw Object.assign(new Error('fixture lost upload'), { code: 'ECONNRESET' });
+                  }
+                })(),
+              );
+              return originalStream(path, method, partial, headers);
+            }
+            return originalStream(path, method, body, headers);
+          };
+          try {
+            delete process.env.VEYOPS_APP_TRANSFER_GO_BINARY;
+            await assert.rejects(
+              restoreApp(
+                target,
+                portable,
+                restoreOptions,
+                interrupted,
+                unpacked,
+                interruptedPlan.fingerprint,
+                journal,
+              ),
+            );
+          } finally {
+            target.stream = originalStream;
+            if (nativeBinary) process.env.VEYOPS_APP_TRANSFER_GO_BINARY = nativeBinary;
+          }
+          assert.equal(cuts, 1);
+          await assert.rejects(requireCleanRestore(target, interrupted), /候选资源/);
+          assert.equal((await inspectImage(target, imageId))?.Id, imageId);
+          const foreignDir = join(stage, 'foreign');
+          await mkdir(foreignDir);
+          await writeFile(join(foreignDir, 'marker'), 'external-bind');
+          const receiver = new DockerResources(target);
+          foreignHelper = await receiver.create(name + '-other', {
+            Image: imageId,
+            Labels: { 'io.veyops.app-transfer': 'helper-' + randomUUID() },
+            Cmd: [
+              'sh',
+              '-ec',
+              'test "$(cat /bind/marker)" = external-bind && echo external-volume > /external/marker',
+            ],
+            HostConfig: {
+              Mounts: [
+                { Type: 'bind', Source: foreignDir, Target: '/bind', ReadOnly: true },
+                { Type: 'volume', Source: vol, Target: '/external' },
+              ],
+            },
+          });
+          await receiver.control(foreignHelper, 'START');
+          assert.equal(
+            (await raw(target, '/containers/' + foreignHelper + '/wait', {})).StatusCode,
+            0,
+          );
+          await cleanupOwned(target, interrupted, journal);
+          await requireCleanRestore(target, interrupted);
           const plan = await restorePlan(target, portable, restoreOptions, owner);
+          assert.ok(plan.actions.some((a) => a.kind === 'image' && a.action === '复用固定 ID'));
           assert.deepEqual(plan.blocks, []);
           assert.match(plan.warnings.join(), /同名卷/);
           const events: string[] = [];
@@ -516,8 +588,7 @@ test(
           assert.ok(events.includes('container:' + name + '-web:RUNNING'));
           assert.equal((await api.container(dataId)).State.Status, 'exited');
           assert.equal((await api.container(serviceId)).State.Status, 'running');
-          const candidate = 'veyops-move-' + owner + '-0',
-            receiver = new DockerResources(target);
+          const candidate = 'veyops-move-' + owner + '-0';
           const restored = await receiver.byName<{
             HostConfig: { PortBindings: Record<string, { HostIp: string; HostPort: string }[]> };
             NetworkSettings: { Networks: Record<string, { NetworkID: string; Aliases: string[] }> };
@@ -539,10 +610,13 @@ test(
             Cmd: [
               'sh',
               '-ec',
-              'test "$(cat /verify/dir/value)" = known-value && test "$(stat -c %u:%g:%a /verify/dir/value)" = 123:456:640',
+              'test "$(cat /verify/dir/value)" = known-value && test "$(stat -c %u:%g:%a /verify/dir/value)" = 123:456:640 && test "$(cat /external/marker)" = external-volume',
             ],
             HostConfig: {
-              Mounts: [{ Type: 'volume', Source: candidate, Target: '/verify', ReadOnly: true }],
+              Mounts: [
+                { Type: 'volume', Source: candidate, Target: '/verify', ReadOnly: true },
+                { Type: 'volume', Source: vol, Target: '/external', ReadOnly: true },
+              ],
             },
           });
           try {
@@ -552,12 +626,17 @@ test(
           } finally {
             await receiver.removeStopped(verifier);
           }
+          assert.equal((await receiver.container(foreignHelper)).Id, foreignHelper);
+          assert.equal(await readFile(join(foreignDir, 'marker'), 'utf8'), 'external-bind');
           assert.equal((await receiver.volume<{ Name: string }>(vol)).Name, vol);
         }),
       );
     } finally {
       await withLocalEngine(dest, AbortSignal.timeout(30000), async (e) => {
+        await cleanupOwned(e, interrupted, journal);
         await cleanupOwned(e, owner, journal);
+        if (foreignHelper)
+          await readBytes(await e.stream('/containers/' + foreignHelper + '?force=1', 'DELETE'));
         if (oldVolume) await readBytes(await e.stream('/volumes/' + vol, 'DELETE'));
       });
       await withLocalEngine(src, AbortSignal.timeout(30000), async (e) => {

@@ -16,7 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Yui100901/docker-manager/sdk/bundle"
 	"github.com/Yui100901/docker-manager/sdk/engine"
+	"github.com/Yui100901/docker-manager/sdk/restore"
 	"github.com/google/uuid"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
@@ -84,6 +86,138 @@ func TestLivePackageTargetNames(t *testing.T) {
 				t.Fatalf("unexpected result on %s: %#v", report["engineId"], check)
 			}
 		}
+	}
+}
+
+func TestLiveDMMediaTransfer(t *testing.T) {
+	if os.Getenv("TEST_DOCKER_CLASSIC_PAIR") == "" {
+		t.Skip("requires two isolated Docker Engines")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	source, target := "unix://"+os.Getenv("TEST_DOCKER_SOURCE_SOCKET"), "unix://"+os.Getenv("TEST_DOCKER_SOCKET")
+	cli := func(endpoint string, args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "docker", append([]string{"--host", endpoint}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("docker %s: %s (%v)", args[0], out, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	open := func(endpoint string) *client.Client {
+		t.Helper()
+		c, err := engine.New(engine.Options{Host: endpoint})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		return c
+	}
+	a, b := open(source), open(target)
+	name := "veyops-dm-" + uuid.NewString()
+	tag, vol, net := name+":test", name+"-vol", name+"-net"
+	cli(source, "image", "tag", os.Getenv("TEST_DOCKER_IMAGE"), tag)
+	defer cli(source, "image", "rm", tag)
+	cli(source, "volume", "create", vol)
+	defer cli(source, "volume", "rm", vol)
+	cli(source, "network", "create", net)
+	defer cli(source, "network", "rm", net)
+	cli(source, "run", "--name", name, "--network", net, "-v", vol+":/data", tag, "sh", "-c", "echo dm-source-only > /data/marker")
+	defer cli(source, "rm", name)
+	dir := t.TempDir()
+	media, err := bundle.Capture(ctx, a, []string{name}, filepath.Join(dir, "workload.tar.gz"), bundle.CaptureOptions{StagingDir: dir, MaxBytes: 64 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if file := os.Getenv("TEST_DM_PLATFORM_MEDIA"); file != "" {
+		data, err := os.ReadFile(media)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = f.Write(data); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+		if err = f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, err := previewMedia(ctx, media, nil, 64<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := report["containers"].([]object)
+	if len(rows) != 1 || rows[0]["name"] != name || rows[0]["image"] != tag || !slices.Contains(rows[0]["networks"].([]string), net) || !slices.Contains(rows[0]["volumes"].([]string), vol) || len(report["volumePayloads"].([]string)) != 0 {
+		t.Fatalf("unexpected media preview: %+v", report)
+	}
+	names := []packageTargetName{{"container", name}, {"volume", vol}, {"network", net}}
+	checkPresence := func(present bool) {
+		t.Helper()
+		snapshot, err := inspectPackageNames(ctx, b, names, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range snapshot["resources"].([]packageNameCheck) {
+			if r.Present != present {
+				t.Fatalf("unexpected target presence: %+v", r)
+			}
+		}
+	}
+	checkPresence(false)
+	archive, err := bundle.Open(ctx, media, bundle.OpenOptions{MaxExpandedBytes: 64 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	dst := restore.NewEngine(b)
+	opts := restore.Options{Source: media, Endpoint: target, NoStart: true}
+	prepared, err := restore.Prepare(ctx, dst, archive, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := restore.Apply(ctx, dst, prepared)
+	if err != nil || receipt.Outcome != restore.Committed {
+		t.Fatalf("restore: %+v %v", receipt, err)
+	}
+	defer cli(target, "image", "rm", tag)
+	defer cli(target, "network", "rm", net)
+	defer cli(target, "volume", "rm", vol)
+	defer cli(target, "rm", name)
+	// The receipt is an append-only sequence of intentions and observations.
+	verified := map[string]bool{}
+	for _, item := range receipt.Items {
+		if item.Outcome != restore.Committed {
+			continue
+		}
+		evidence, err := restore.Reconcile(ctx, dst, item)
+		if err != nil || !evidence.Exists || !evidence.Matches {
+			t.Fatalf("restore evidence for %s: %+v %v", item.Kind, evidence, err)
+		}
+		verified[item.Kind] = true
+	}
+	for _, kind := range []string{"image", "volume", "network", "container"} {
+		if !verified[kind] {
+			t.Fatalf("missing committed receipt for %s", kind)
+		}
+	}
+	checkPresence(true)
+	if cli(source, "inspect", "-f", "{{.Image}}", name) != cli(target, "inspect", "-f", "{{.Image}}", name) {
+		t.Fatal("image config changed")
+	}
+	if !strings.Contains(cli(target, "inspect", "-f", "{{json .NetworkSettings.Networks}}", name), net) {
+		t.Fatal("missing restored network")
+	}
+	if cli(source, "run", "--rm", "--network", "none", "-v", vol+":/data:ro", tag, "cat", "/data/marker") != "dm-source-only" {
+		t.Fatal("source marker changed")
+	}
+	cli(target, "run", "--rm", "--network", "none", "-v", vol+":/data:ro", tag, "test", "!", "-e", "/data/marker")
+	if _, err = restore.Prepare(ctx, dst, archive, opts); err == nil {
+		t.Fatal("accepted existing destination container")
 	}
 }
 
