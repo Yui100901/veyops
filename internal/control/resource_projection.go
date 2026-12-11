@@ -59,6 +59,7 @@ func (q *request) configuredRefs(sc referenceScope, l *referenceList) error {
 	}
 	// Columns are projected explicitly; variable values and credential material are never loaded.
 	queries := []struct{ kind, sql string }{
+		{"SERVICE_PROTECTION", "select s.id,s.id as svc,s.name as label,s.archived_at as archived,c.config_json from service_protection_configs c join services s on s.id=c.service_id and s.project_id=c.project_id where c.project_id=? order by s.id"},
 		{"ENVIRONMENT_DEFAULT", "select id,name as label,id as env,archived_at as archived,default_target_selection_json as selection from environments where project_id=? and default_target_selection_json is not null order by id"},
 		{"SERVICE_ENVIRONMENT", "select c.id,s.name || ' · ' || e.name as label,s.id as svc,e.id as env,coalesce(s.archived_at,e.archived_at) as archived,c.target_selection_json as selection,c.target_id,c.config_json from service_environment_configs c join services s on s.id=c.service_id join environments e on e.id=c.environment_id and e.project_id=s.project_id where s.project_id=? order by c.id"},
 		{"SERVICE_REPOSITORY", "select s.id || ':' || r.id as id,s.id as svc,s.name as label,r.id as repo,coalesce(s.archived_at,r.archived_at) as archived from service_repositories l join services s on s.id=l.service_id join repositories r on r.id=l.repository_id and r.project_id=s.project_id where s.project_id=? order by s.id,r.id"},
@@ -91,7 +92,15 @@ func (q *request) configuredRefs(sc referenceScope, l *referenceList) error {
 			if e != nil {
 				return e
 			}
-			l.add(s, "REGISTRY", cfg["registryId"])
+			if query.kind == "SERVICE_PROTECTION" {
+				for _, endpoint := range []string{"source", "storage", "validation"} {
+					l.add(s, "SERVER", at(cfg, endpoint, "target", "id"))
+					l.add(s, "CREDENTIAL", at(cfg, endpoint, "target", "credentialId"))
+					l.add(s, "CREDENTIAL", at(cfg, endpoint, "credentialId"))
+				}
+			} else {
+				l.add(s, "REGISTRY", cfg["registryId"])
+			}
 		}
 	}
 	return nil

@@ -238,6 +238,47 @@ async function check(driver, dsn) {
           return response.headers.getSetCookie()[0].split(';')[0];
         };
         const original = await signIn(issuer, password);
+        const failedCount = () =>
+          db
+            .selectFrom('audit_logs')
+            .select((eb) => eb.fn.countAll().as('n'))
+            .where('action', '=', 'auth.login_failed')
+            .executeTakeFirstOrThrow();
+        const before = Number((await failedCount()).n);
+        assert.equal(
+          (
+            await request(issuer, '/auth/login', '', 'POST', {
+              username: user,
+              password: password + 'wrong',
+            })
+          ).status,
+          401,
+        );
+        assert.equal(Number((await failedCount()).n), before + 1);
+        const extra = await signIn(issuer, password);
+        assert.equal((await request(revoker, '/auth/logout', extra, 'POST')).status, 201);
+        for (const host of [old, origin])
+          assert.equal((await request(host, '/auth/me', extra)).status, 401);
+        assert.equal(
+          (
+            await request(revoker, '/auth/change-password', original, 'POST', {
+              currentPassword: password + 'wrong',
+              newPassword: password + '2',
+            })
+          ).status,
+          401,
+        );
+        const audit = await db
+          .selectFrom('audit_logs')
+          .select(['action', 'details_json'])
+          .where('resource_id', '=', userId)
+          .where('action', 'in', ['auth.logout', 'auth.change_password_failed'])
+          .execute();
+        assert.deepEqual(audit.map((row) => row.action).sort(), [
+          'auth.change_password_failed',
+          'auth.logout',
+        ]);
+        for (const row of audit) assert.deepEqual(JSON.parse(row.details_json), {});
         assert.equal(
           (
             await request(revoker, '/auth/change-password', original, 'POST', {

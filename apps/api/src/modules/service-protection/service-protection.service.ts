@@ -7,6 +7,7 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { lockProjectGraph } from '../projects/project-guards';
 import type { Transaction } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
 import type { Database } from '../../core/database/schema';
@@ -183,6 +184,7 @@ export class ServiceProtectionService implements OnModuleInit {
   }
   async save(scope: Scope, input: ProtectionInput, userId: string) {
     return this.database.db.transaction().execute(async (tx) => {
+      await lockProjectGraph(tx);
       await lockScope(tx, scope);
       const before = await tx
         .selectFrom('service_protection_configs')

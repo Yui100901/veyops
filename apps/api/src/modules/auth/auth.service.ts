@@ -64,6 +64,7 @@ export class AuthService implements OnApplicationBootstrap {
           updated_at: now,
         })
         .execute();
+      await this.audit.record(null, 'auth.bootstrap', 'user', userId, {}, tx);
       return true;
     });
     if (!created) return;
@@ -71,7 +72,6 @@ export class AuthService implements OnApplicationBootstrap {
     if (!configured) console.log(`veyops generated initial password for root: ${password}`);
     await seedPlanTemplates(this.database.db, userId);
     await this.initialConfiguration.apply(userId);
-    await this.audit.record(null, 'auth.bootstrap', 'user', userId);
   }
   async login(username: string, password: string) {
     const row = await this.database.db
@@ -81,8 +81,10 @@ export class AuthService implements OnApplicationBootstrap {
       .executeTakeFirst();
     // Perform a hash even for unknown users, avoiding an easy account enumeration timing signal.
     const valid = await matchesPassword(password, row?.password_hash || dummyPasswordHash);
-    if (!row || row.status !== 'ACTIVE' || !valid)
+    if (!row || row.status !== 'ACTIVE' || !valid) {
+      await this.audit.record(null, 'auth.login_failed', 'user', null);
       throw new UnauthorizedException('用户名或密码错误');
+    }
     const token = randomBytes(32).toString('hex');
     const now = Date.now();
     const expiresAt = now + sessionLifetime;
@@ -109,9 +111,9 @@ export class AuthService implements OnApplicationBootstrap {
           created_at: now,
         })
         .execute();
+      await this.audit.record(locked.id, 'auth.login', 'user', locked.id, {}, tx);
       return this.sessionUser(locked);
     });
-    await this.audit.record(user.id, 'auth.login', 'user', user.id);
     return { token, user, expiresAt };
   }
   private sessionUser(row: {
@@ -151,13 +153,16 @@ export class AuthService implements OnApplicationBootstrap {
     return this.sessionUser(row);
   }
   async dismissPasswordReminder(userId: string) {
-    await this.database.db
-      .updateTable('users')
-      .set({ password_change_recommended: 0, updated_at: Date.now() })
-      .where('id', '=', userId)
-      .where('status', '=', 'ACTIVE')
-      .where('password_change_recommended', '=', 1)
-      .execute();
+    await this.database.db.transaction().execute(async (tx) => {
+      await tx
+        .updateTable('users')
+        .set({ password_change_recommended: 0, updated_at: Date.now() })
+        .where('id', '=', userId)
+        .where('status', '=', 'ACTIVE')
+        .where('password_change_recommended', '=', 1)
+        .execute();
+      await this.audit.record(userId, 'auth.dismiss_password_reminder', 'user', userId, {}, tx);
+    });
     return { success: true };
   }
   async changePassword(
@@ -177,8 +182,13 @@ export class AuthService implements OnApplicationBootstrap {
       .where('id', '=', userId)
       .where('status', '=', 'ACTIVE')
       .executeTakeFirst();
-    if (!(await matchesPassword(currentPassword, row?.password_hash || dummyPasswordHash)) || !row)
+    if (
+      !(await matchesPassword(currentPassword, row?.password_hash || dummyPasswordHash)) ||
+      !row
+    ) {
+      await this.audit.record(userId, 'auth.change_password_failed', 'user', userId);
       throw new UnauthorizedException('当前密码错误');
+    }
     const nextHash = await hashPassword(newPassword);
     await this.database.db.transaction().execute(async (tx) => {
       const locked = await tx
@@ -211,11 +221,18 @@ export class AuthService implements OnApplicationBootstrap {
   }
   async logout(token?: string) {
     if (!token) throw new BadRequestException('无有效会话');
-    await this.database.db
-      .updateTable('auth_sessions')
-      .set({ revoked_at: Date.now() })
-      .where('token_hash', '=', sessionHash(token))
-      .execute();
+    await this.database.db.transaction().execute(async (tx) => {
+      const session = await tx
+        .updateTable('auth_sessions')
+        .set({ revoked_at: Date.now() })
+        .where('token_hash', '=', sessionHash(token))
+        .where('revoked_at', 'is', null)
+        .where('expires_at', '>', Date.now())
+        .returning('user_id')
+        .executeTakeFirst();
+      if (!session) throw new UnauthorizedException('登录已过期，请重新登录');
+      await this.audit.record(session.user_id, 'auth.logout', 'user', session.user_id, {}, tx);
+    });
     return { success: true };
   }
 }

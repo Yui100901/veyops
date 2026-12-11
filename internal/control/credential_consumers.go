@@ -281,7 +281,7 @@ func (u *consumers) projects(q *request) error {
 		}
 		for _, r := range refs {
 			kind, typ, st, rid := field(r, "sourceKind"), field(r, "resourceType"), field(r, "state"), field(r, "resourceId")
-			if kind == "REPOSITORY" || !admin && (kind != "GRAPH" || !slices.Contains([]string{"SERVER", "REPOSITORY", "REGISTRY"}, typ)) {
+			if kind == "SERVICE_PROTECTION" || kind == "REPOSITORY" || !admin && (kind != "GRAPH" || !slices.Contains([]string{"SERVER", "REPOSITORY", "REGISTRY"}, typ)) {
 				continue
 			}
 			var edges []credentialEdge
