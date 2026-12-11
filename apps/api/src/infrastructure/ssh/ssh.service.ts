@@ -192,7 +192,14 @@ export class SshService {
       );
       client.once('close', () => reject(new SshExecutionError('Docker SSH 连接中断')));
       client.once('ready', () => {
-        const engine = new DockerEngine({ agent }, signal);
+        const engine = new DockerEngine({ agent }, signal, () => ({
+          socket: socketPath,
+          target: {
+            host: target.host, username: target.username, port: target.port,
+            hostKeyFingerprint: target.hostKeyFingerprint!,
+          },
+          credential: secret,
+        }));
         void engine
           .negotiate()
           .then(() => run(engine))

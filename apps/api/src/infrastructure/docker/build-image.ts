@@ -1,3 +1,4 @@
+import { buildWithGo } from './go-image-build';
 import { Readable } from 'node:stream';
 import { DockerEngine } from './engine';
 import { buildContext, type ContextFiles } from './build-context';
@@ -53,6 +54,8 @@ export async function buildPreparedImage(
   build: ImageBuild,
 ) {
   checkBuildDockerfile(context.dockerfile);
+  if (process.env.VEYOPS_BUILD_GO_BINARY)
+    return buildWithGo(process.env.VEYOPS_BUILD_GO_BINARY, engine, () => context.start(), build);
   const auth = build.registry;
   const query = new URLSearchParams({
     dockerfile: build.dockerfile,
@@ -63,7 +66,7 @@ export async function buildPreparedImage(
   });
   if (build.buildArgs && Object.keys(build.buildArgs).length)
     query.set('buildargs', JSON.stringify(build.buildArgs));
-  const redactor = new SecretRedactor(build.secrets);
+  const redactor = new SecretRedactor([...build.secrets, ...Object.values(build.buildArgs ?? {})]);
   const body = context.start();
   try {
     const response = await engine.stream('/build?' + query, 'POST', body, {
