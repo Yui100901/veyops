@@ -149,3 +149,11 @@ func (v *Vault) ScheduleSlot(slot string) string {
 	mac.Write([]byte("veyops/canvas-slot/v1/" + slot))
 	return hex.EncodeToString(mac.Sum(nil))
 }
+
+// NotificationCode binds verification to the account and the address at issuance.
+func (v *Vault) NotificationCode(user, email, code string) string {
+	data, _ := json.Marshal([]string{"notification-email-v1", user, email, code})
+	mac := hmac.New(sha256.New, v.key[:])
+	mac.Write(data)
+	return hex.EncodeToString(mac.Sum(nil))
+}

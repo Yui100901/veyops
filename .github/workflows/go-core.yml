@@ -128,7 +128,8 @@ jobs:
           apps/api/dist/tests/incident-snapshots.test.js
           apps/api/dist/tests/service-logs.test.js
           apps/api/dist/tests/incident-collaboration.test.js
-          apps/api/dist/tests/notifications.test.js
+      - name: Test Go inbox and email verification with an SMTP relay
+        run: VEYOPS_TEST_INBOX_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/notifications.test.js
       - name: Check address diagnostic receipts and per-host stages
         run: VEYOPS_ADDRESS_PROBE_GO_BINARY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/address-probes.test.js
       - name: Build the original fixture producer

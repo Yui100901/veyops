@@ -6,7 +6,8 @@ import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { testGateway } from './helpers/graph-gateway';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
@@ -80,7 +81,7 @@ function messageText(message: string) {
   return body;
 }
 
-async function verifyNotifications(databaseUrl?: string) {
+async function verifyNotifications(t: TestContext, databaseUrl?: string) {
   const directory = await mkdtemp(join(tmpdir(), 'veyops-notifications-'));
   const smtp = await smtpFixture();
   const initialPassword = 'notification-test-initial';
@@ -110,7 +111,9 @@ async function verifyNotifications(databaseUrl?: string) {
   configureApp(app);
   try {
     await app.init();
-    const api = request.agent(app.getHttpServer());
+    const api = request.agent(
+      await testGateway(t, app, 'notification-inbox', process.env.VEYOPS_TEST_INBOX_GATEWAY),
+    );
     const database = app.get(DatabaseService);
     const notifications = app.get(NotificationsService);
     const mail = app.get(NotificationMailService);
@@ -410,13 +413,13 @@ async function verifyNotifications(databaseUrl?: string) {
   }
 }
 
-test('SQLite inbox and real SMTP verify addresses, apply levels and retry delivery', () =>
-  verifyNotifications());
+test('SQLite inbox and real SMTP verify addresses, apply levels and retry delivery', (t) =>
+  verifyNotifications(t));
 test(
   'PostgreSQL inbox and real SMTP verify addresses, apply levels and retry delivery',
   { skip: !postgresTestUrl },
-  async () => {
+  async (t) => {
     const { withIsolatedPostgres } = await import('./helpers/isolated-postgres.js');
-    await withIsolatedPostgres(postgresTestUrl!, verifyNotifications);
+    await withIsolatedPostgres(postgresTestUrl!, (url) => verifyNotifications(t, url));
   },
 );
