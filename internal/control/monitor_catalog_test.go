@@ -7,7 +7,7 @@ import (
 	"github.com/google/uuid"
 )
 
-func checkMonitorCatalog(t *testing.T, q *request, service, source, project string, call func(string, string, object, int) *httptest.ResponseRecorder, data func(*httptest.ResponseRecorder) object) {
+func checkMonitorCatalog(t *testing.T, q *request, service, source, project, host string, call func(string, string, object, int) *httptest.ResponseRecorder, data func(*httptest.ResponseRecorder) object) {
 	t.Helper()
 	put := func(sql string, args ...any) {
 		t.Helper()
@@ -62,6 +62,47 @@ func checkMonitorCatalog(t *testing.T, q *request, service, source, project stri
 		t.Fatal("standalone monitor missing")
 	}
 	put("update projects set deleted_at=null where id=?", project)
+	loc := object{"serverId": host, "type": "SYSTEMD", "selector": object{"kind": "SYSTEMD_UNIT", "unit": "fixture.service"}, "logsEnabled": true, "monitorEnabled": true, "alertsEnabled": false}
+	newMonitor := object{"name": "  manual editor  ", "locations": []object{loc}}
+	manual := data(call("POST", "service-monitors", newMonitor, 201))
+	manualID := field(manual, "id")
+	if manual["name"] != "manual editor" || manual["projectId"] != nil || manual["revision"] != float64(1) {
+		t.Fatal(manual)
+	}
+	locationID := obj(items(manual["locations"])[0])["id"]
+	edit := func(id string, body object, status int) *httptest.ResponseRecorder {
+		return call("PATCH", base+id, body, status)
+	}
+	edit(manualID, object{"expectedRevision": 1, "locations": []object{loc, loc}}, 400)
+	if view(manualID)["revision"] != float64(1) {
+		t.Fatal("invalid replacement committed")
+	}
+	edit(manualID, object{"expectedRevision": 2}, 409)
+	edit(manualID, object{"expectedRevision": 1, "locations": []object{}}, 200)
+	active := data(edit(manualID, object{"expectedRevision": 2, "locations": []object{loc}}, 200))
+	if obj(items(active["locations"])[0])["id"] != locationID {
+		t.Fatal(active)
+	}
+	call("POST", "service-monitors", object{"name": "wrong", "serviceId": unconfigured, "projectId": uuid.NewString(), "locations": []object{loc}}, 404)
+	edit(unconfigured, object{"expectedRevision": 1}, 409)
+	linked := data(edit(unconfigured, object{"expectedRevision": 0, "locations": []object{loc}}, 200))
+	if linked["name"] != "fallback" || linked["projectId"] != project || linked["serviceId"] != unconfigured || linked["revision"] != float64(1) {
+		t.Fatal(linked)
+	}
+	call("POST", "service-monitors", object{"name": "duplicate", "serviceId": unconfigured, "projectId": project, "locations": []object{loc}}, 409)
+	var stored string
+	if err := q.row("select log_settings_json from services where id=?", unconfigured).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	config, err := parseObject(stored)
+	if err != nil || config["enabled"] != true || obj(items(config["locations"])[0])["id"] != obj(items(linked["locations"])[0])["id"] {
+		t.Fatal(stored, err)
+	}
+	var count int
+	if err := q.row("select count(*) from audit_logs where resource_id=? and action in ('service_monitor.update','service_monitor.create')", manualID).Scan(&count); err != nil || count != 3 {
+		t.Fatal(count, err)
+	}
+	put("delete from service_monitors where id in (?,?)", manualID, unconfigured)
 	put("delete from service_monitor_observations where location_id=?", source)
 	put("delete from service_monitors where id=?", solo)
 	put("delete from services where id=?", unconfigured)

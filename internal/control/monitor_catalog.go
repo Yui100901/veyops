@@ -8,6 +8,8 @@ import (
 
 func (a *API) monitorCatalogRoutes(r chi.Router) {
 	a.route(r, "GET", "service-monitors", 200, signed, (*request).monitorCatalog)
+	a.route(r, "POST", "service-monitors", 201, operator, (*request).saveMonitor)
+	a.route(r, "PATCH", "service-monitors/{id}", 200, operator, (*request).saveMonitor)
 	a.route(r, "GET", "service-monitors/{id}", 200, signed, (*request).monitorDetail)
 }
 

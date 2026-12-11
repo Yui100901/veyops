@@ -58,7 +58,7 @@ func (s selector) valid(kind, runtime string) bool {
 	}
 	return false
 }
-func (q *request) syncLocations(project, service, name, runtime string, raw any) (collection, error) {
+func parseLogCollection(raw any) (collection, error) {
 	var c collection
 	bad := reject(400, "请核对服务日志位置和匹配条件")
 	source, ok := raw.(map[string]any)
@@ -88,18 +88,31 @@ func (q *request) syncLocations(project, service, name, runtime string, raw any)
 	if len(c.Locations) > 100 {
 		return c, bad
 	}
+	return c, nil
+}
+
+func (q *request) syncLocations(project, service, name, runtime string, raw any) (collection, error) {
+	c, err := parseLogCollection(raw)
+	if err != nil {
+		return c, err
+	}
 	var exists bool
 	if err := q.row("select exists(select 1 from service_monitors where id=?)", service).Scan(&exists); err != nil {
 		return c, err
 	}
-	out := collection{Mode: "DOCKER", Servers: []string{}, Locations: []location{}}
 	if !exists && len(c.Locations) == 0 {
-		return out, nil
+		return collection{Mode: "DOCKER", Servers: []string{}, Locations: []location{}}, nil
 	}
 	if _, e := q.exec("insert into service_monitors(id,name,service_id,project_id,runtime_name,revision) values(?,?,?,?,?,1) on conflict(id) do update set revision=service_monitors.revision+1", service, name, service, project, runtime); e != nil {
 		return c, e
 	}
-	previous, e := q.rows("select id,server_id,type,selector_json,enabled,monitor_enabled,removed_at from service_log_sources where monitor_id=?", service)
+	return q.replaceMonitorLocations(service, project, service, runtime, c)
+}
+
+func (q *request) replaceMonitorLocations(monitor string, project, service any, runtime string, c collection) (collection, error) {
+	bad := reject(400, "请核对服务日志位置和匹配条件")
+	out := collection{Mode: "DOCKER", Servers: []string{}, Locations: []location{}}
+	previous, e := q.rows("select id,server_id,type,selector_json,enabled,monitor_enabled,removed_at from service_log_sources where monitor_id=?", monitor)
 	if e != nil {
 		return c, e
 	}
@@ -143,7 +156,7 @@ func (q *request) syncLocations(project, service, name, runtime string, raw any)
 			_, e = q.exec("update service_log_sources set enabled=?,monitor_enabled=?,alerts_enabled=?,removed_at=null"+changes+" where id=?", flag(loc.Logs), flag(loc.Monitor), flag(loc.Alerts), loc.ID)
 		} else {
 			loc.ID = uuid.NewString()
-			_, e = q.exec("insert into service_log_sources(id,monitor_id,project_id,service_id,server_id,type,selector_json,enabled,monitor_enabled,alerts_enabled,read_from,next_at,lease_until) values(?,?,?,?,?,?,?,?,?,?,?,?,0)", loc.ID, service, project, service, loc.Server, loc.Type, key.selector, flag(loc.Logs), flag(loc.Monitor), flag(loc.Alerts), t-300000, t)
+			_, e = q.exec("insert into service_log_sources(id,monitor_id,project_id,service_id,server_id,type,selector_json,enabled,monitor_enabled,alerts_enabled,read_from,next_at,lease_until) values(?,?,?,?,?,?,?,?,?,?,?,?,0)", loc.ID, monitor, project, service, loc.Server, loc.Type, key.selector, flag(loc.Logs), flag(loc.Monitor), flag(loc.Alerts), t-300000, t)
 		}
 		if e != nil {
 			return c, e
@@ -158,7 +171,7 @@ func (q *request) syncLocations(project, service, name, runtime string, raw any)
 				}
 			}
 		}
-		if loc.Monitor {
+		if loc.Monitor && service != nil {
 			if _, e = q.exec("update service_runtime_discovery set suppressed=0 where service_id=? and server_id=? and suppressed=1", service, loc.Server); e != nil {
 				return c, e
 			}
