@@ -133,7 +133,8 @@ function CheckTargetNames({ serverId, resources }: { serverId: string; resources
   );
 }
 
-export function MediaPreview({ servers }: { servers: Server[] }) {
+export function MediaPreview({ servers, updated }: { servers: Server[]; updated: () => void }) {
+  const [registered, setRegistered] = useState('');
   const [files, setFiles] = useState<File[]>([]);
   const [password, setPassword] = useState('');
   const [report, setReport] = useState<Report>();
@@ -141,6 +142,28 @@ export function MediaPreview({ servers }: { servers: Server[] }) {
   const [busy, setBusy] = useState(false);
   const [targets, setTargets] = useState<Record<string, string>>({});
   const [server, setServer] = useState('');
+  function uploadBody() {
+    const form = new FormData();
+    for (const file of files) form.append('media', file);
+    form.append('passphrase', password);
+    return form;
+  }
+  async function register() {
+    setBusy(true);
+    setError('');
+    try {
+      const result = await api<{ name: string }>('/app-transfers/packages/media-import', {
+        method: 'POST',
+        body: uploadBody(),
+      });
+      setRegistered(result.name);
+      updated();
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
   async function inspect(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -148,9 +171,8 @@ export function MediaPreview({ servers }: { servers: Server[] }) {
     setReport(undefined);
     setTargets({});
     try {
-      const form = new FormData();
-      for (const file of files) form.append('media', file);
-      form.append('passphrase', password);
+      setRegistered('');
+      const form = uploadBody();
       setReport(
         await api<Report>('/app-transfers/packages/media-preview', { method: 'POST', body: form }),
       );
@@ -210,6 +232,13 @@ export function MediaPreview({ servers }: { servers: Server[] }) {
             校验和已验证 · {report.signature}
             {report.platform && ' · ' + report.platform}
           </p>
+          {registered ? (
+            <p role="status">已登记 {registered}，可在跨机恢复中选择该包。</p>
+          ) : (
+            <button type="button" className="button secondary" disabled={busy} onClick={register}>
+              登记带内嵌镜像的包用于恢复
+            </button>
+          )}
           {report.containers.map((c) => (
             <p key={c.name}>
               <strong>{c.name}</strong> · {c.image}

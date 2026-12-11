@@ -70,6 +70,11 @@ export async function restorePlan(
     networks = await api.networks<Network[]>(),
     volumes = (await api.volumes<{ Volumes: Volume[] | null }>()).Volumes ?? [];
   check(engine && engine !== m.engine, '请选择与源引擎不同的目标');
+  if (m.engine.startsWith('dm-v1:'))
+    check(
+      !containers.some((live) => m.containers.some((source) => source.id === live.Id)),
+      '目标仍包含 dm 包中的源容器，请选择独立目标',
+    );
   const binds = bindChoices(containers),
     blocks: string[] = [],
     warnings: string[] = ['容器可写层和 bind 文件由外部提供。网络地址由目标引擎分配。'],
