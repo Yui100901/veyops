@@ -13,7 +13,8 @@ var Kinds = []string{"PROJECT", "SERVICE", "SERVER", "SERVER_GROUP", "DOCKER_IMA
 var runTag = regexp.MustCompile(`(?i):run-([0-9a-f]{8})-[0-9a-f-]{27}$`)
 var digest = regexp.MustCompile(`(?i)(@sha256:[0-9a-f]{12})[0-9a-f]{52}$`)
 
-func imageLabel(ref, id string) string {
+// ImageLabel formats an image reference for display in search and task history.
+func ImageLabel(ref, id string) string {
 	if strings.HasPrefix(ref, "veyops-build/") {
 		id = strings.TrimPrefix(id, "sha256:")
 		if id != "" {
@@ -70,7 +71,7 @@ func (s Reader) Search(ctx context.Context, term, kind string) (Row, error) {
 			if err := json.Unmarshal([]byte(str(raw)), &extra); err != nil {
 				return nil, err
 			}
-			r["name"] = imageLabel(str(r["name"]), str(extra["imageId"]))
+			r["name"] = ImageLabel(str(r["name"]), str(extra["imageId"]))
 			for k, v := range extra {
 				if v != nil && v != "" {
 					r[k] = v
