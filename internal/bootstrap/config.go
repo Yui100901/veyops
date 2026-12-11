@@ -159,7 +159,7 @@ func serve(ctx context.Context, standalone bool) error {
 				return e
 			}
 		}
-		if runWorker || modules["agent-providers"] || modules["service-sampling"] || modules["notification-inbox"] || modules["mount-directories"] || modules["monitor-capture"] || modules["registries"] || modules["docker-inventory"] || modules["config-file-results"] || modules["servers"] || modules["command-input"] || modules["credentials"] || modules["git-catalog"] || modules["environment-sets"] || modules["deployment-config"] {
+		if runWorker || modules["application-packages"] || modules["agent-providers"] || modules["service-sampling"] || modules["notification-inbox"] || modules["mount-directories"] || modules["monitor-capture"] || modules["registries"] || modules["docker-inventory"] || modules["config-file-results"] || modules["servers"] || modules["command-input"] || modules["credentials"] || modules["git-catalog"] || modules["environment-sets"] || modules["deployment-config"] {
 			key, e := secrets.Key()
 			if e != nil {
 				return e
