@@ -674,7 +674,8 @@ async function checkPortalAccess(t: TestContext, databaseUrl?: string) {
   } finally {
     try {
       await app?.close();
-      await rm(directory, { recursive: true, force: true });
+      // The gateway releases its SQLite handle in the previously registered after hook.
+      t.after(() => rm(directory, { recursive: true, force: true }));
     } finally {
       for (const [key, value] of previous) {
         if (value === undefined) delete process.env[key];
