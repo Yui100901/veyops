@@ -405,3 +405,31 @@ func TestHostReclaimsSlotWithoutWaitingForPoll(t *testing.T) {
 		awaitDispatch()
 	})
 }
+
+func TestStandaloneReclaimsArchivedPipelineLogs(t *testing.T) {
+	databases(t, func(t *testing.T, q, _ *Queue) {
+		if err := q.own(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		id, _ := seedJob(t, q, 0)
+		key := "logs/1970/01/" + id + ".log"
+		statement(t, q, "update tasks set task_type='PIPELINE',log_file_key=$1,deleted_at=1,status='SUCCESS' where id=$2", key, id)
+		h := NewHost(q, nil, t.TempDir(), 1)
+		if _, err := tasklog.Append(h.dir, key, "", []byte("history")); err != nil {
+			t.Fatal(err)
+		}
+		check := func(standalone bool, expected bool) {
+			t.Helper()
+			h.CleanAllArchivedLogs = standalone
+			if err := h.cleanLogs(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			var reclaimed bool
+			if err := q.db.QueryRow(q.sql("select log_file_key is null from tasks where id=$1"), id).Scan(&reclaimed); err != nil || reclaimed != expected {
+				t.Fatal(reclaimed, err)
+			}
+		}
+		check(false, false)
+		check(true, true)
+	})
+}

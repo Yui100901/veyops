@@ -224,6 +224,7 @@ func serve(ctx context.Context, standalone bool) error {
 			}
 			queue := taskworker.NewQueue(writer)
 			worker = taskworker.NewHost(queue, taskworker.SSH(queue, api.Vault), env("DATA_DIR", "data"), slots)
+			worker.CleanAllArchivedLogs = standalone
 			api.WakeWorker = worker.Wake
 			if protectionEnabled {
 				worker.Maintenance = append(worker.Maintenance, periodicScan(15*time.Second, api.AdvanceProtection))

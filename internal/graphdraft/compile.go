@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 )
 
 type Object = map[string]any
@@ -232,7 +231,7 @@ func Compile(canvas Object, strict bool) (Object, error) {
 		return nil, &Issue{Field: "model", Message: "执行图仅支持 FLOW_V2 画布"}
 	}
 	g := graph{nodes: map[string]Object{}, out: map[string][]int{}}
-	taken, refs := map[string]bool{}, map[string]bool{"start": true, "env": true, "trigger": true, "context": true}
+	taken := map[string]bool{}
 	for _, k := range []string{"nodes", "templates", "edges", "endpoints"} {
 		if _, ok := canvas[k].([]any); !ok {
 			return nil, &Issue{Field: k, Message: "画布集合无效"}
@@ -241,14 +240,7 @@ func Compile(canvas Object, strict bool) (Object, error) {
 	if len(list(canvas, "nodes")) > 500 || len(list(canvas, "templates")) > 100 || len(list(canvas, "edges")) > 1500 || len(list(canvas, "endpoints")) > 50 {
 		return nil, &Issue{Message: "执行图超出大小限制"}
 	}
-	for _, k := range []string{"nodes", "templates"} {
-		for _, raw := range list(canvas, k) {
-			m, _ := raw.(Object)
-			if ref := str(m, "referenceName"); ref != "" {
-				refs[strings.ToLower(ref)] = true
-			}
-		}
-	}
+	assignReferences(canvas)
 	for _, k := range []string{"nodes", "templates"} {
 		for _, raw := range list(canvas, k) {
 			n, _ := raw.(Object)
@@ -257,15 +249,6 @@ func Compile(canvas Object, strict bool) (Object, error) {
 				return nil, &Issue{Node: id, Message: "画布节点和功能节点库中的 ID 必须唯一"}
 			}
 			taken[id] = true
-			if str(n, "referenceName") == "" {
-				base := strings.ReplaceAll(strings.ToLower(str(n, "type")), "_", "-") + "-" + id[:min(len(id), 20)]
-				ref := base
-				for i := 2; refs[strings.ToLower(ref)]; i++ {
-					ref = fmt.Sprintf("%s-%d", base, i)
-				}
-				refs[strings.ToLower(ref)] = true
-				n["referenceName"] = ref
-			}
 			if k == "nodes" {
 				if str(n, "type") == "FUNCTION" {
 					n = maps.Clone(n)

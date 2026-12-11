@@ -19,7 +19,7 @@ node tools/go-wave3/commands.cjs postgres --log-subscriber-report artifacts/log-
 
 ## 第七批路由盘点与真服务验收
 
-`veyops routes` 枚举本次构建能注册的 HTTP 路由及对应开关。构建 API 后运行 `VEYOPS_BINARY=/absolute/path/veyops node tools/go-wave7/route-ownership.cjs /tmp/route-ownership.json`，对比当前 Nest 实际挂载的路由、Go 注册项和冻结清单。报告保留提交、每条路由、原控制器、当前任务处理器以及 36 模块的夹具索引。Go 注册项仍可能在内部访问 Nest，特别是图预览、计划与定时触发；关闭上游服务的业务验收需要单独通过。
+`veyops routes` 枚举本次构建能注册的 HTTP 路由及对应开关。构建 API 后运行 `VEYOPS_BINARY=/absolute/path/veyops node tools/go-wave7/route-ownership.cjs /tmp/route-ownership.json`，对比当前 Nest 实际挂载的路由、Go 注册项和冻结清单。报告保留提交、每条路由、原控制器、当前任务处理器以及 36 模块的夹具索引。报告中的 `baselineOwnership` 按冻结模块列出 API、表写入点、计时器和任务处理器，并关联每张表的交接责任域及演练使用的回退版本。冻结后新增的路由单独列出。该静态清单需要配合实际数据库中的运行记录、租约和远端回执核对。Go 注册项仍可能在内部访问 Nest，特别是图预览、计划与定时触发；关闭上游服务的业务验收需要单独通过。
 
 向 main 提交迁移分支时，Go cutover acceptance 针对同一修订运行双库迁移、Docker、Git 和负载四项工作流，也支持手动运行。Docker 真服务的指定 Go 测试须实际通过；报告列出跳过项。每次运行的 GitHub Artifacts 保留路由表和带修订的负载数据。
 

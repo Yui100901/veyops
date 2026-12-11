@@ -107,6 +107,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	m["service-sampling"] = true
 	m["container-recreation"] = true
 	m["fleet-submissions"] = true
+	m["execution-graphs"] = true
 	m["task-logs"] = true
 	a.Register(r, m, "test")
 	var cookie *http.Cookie
@@ -178,6 +179,9 @@ func controlScenario(t *testing.T, driver, loc string) {
 	if _, e := qq.exec("insert into projects(id,name,slug,created_by,created_at,updated_at) values(?,'test','test',?,0,0)", project, uid); e != nil {
 		t.Fatal(e)
 	}
+	testAppPackageExports(t, qq, uid, call, data)
+	testFirstGraphRelease(t, qq, uid, call, data)
+	testRunArchive(t, qq, uid, call, data)
 	testCleanupJob(t, qq, project, uid, call, data)
 	testProjectReads(t, qq, uid, call, data)
 	testRegistryRoutes(t, qq, r, adminCookie, call, data)
