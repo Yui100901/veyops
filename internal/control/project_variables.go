@@ -18,6 +18,9 @@ func (q *request) projectVars(project string) ([]object, error) {
 	return q.rows("select v.*,c.type from project_variables v left join credentials c on c.id=v.credential_id where v.project_id=? order by v.key", project)
 }
 func (q *request) variablesView(project string, rows []object) object {
+	return q.scopeVariables(variableScope{Kind: "project", ID: project}, rows)
+}
+func (q *request) scopeVariables(scope variableScope, rows []object) object {
 	sorted := slices.Clone(rows)
 	order := collate.New(language.English)
 	slices.SortFunc(sorted, func(a, b object) int { return order.CompareString(field(a, "key"), field(b, "key")) })
@@ -29,19 +32,22 @@ func (q *request) variablesView(project string, rows []object) object {
 		}
 		entries = append(entries, tuple)
 	}
-	scope := struct {
-		Kind string `json:"kind"`
-		ID   string `json:"id"`
-	}{"project", project}
+	return object{"variables": publicVariables(rows), "revision": q.api.Vault.VariableRevision(jsJSON([]any{scope, entries}))}
+}
+
+func publicVariables(rows []object) []object {
 	vars := make([]object, 0, len(rows))
 	for _, r := range rows {
 		v := object{"id": r["id"], "key": r["key"], "value": r["value_text"], "isSecret": r["is_secret"] == int64(1), "description": r["description"], "createdAt": r["created_at"], "updatedAt": r["updated_at"]}
+		if v["isSecret"] == true {
+			v["value"] = nil
+		}
 		if r["credential_id"] != nil && r["type"] != nil && r["type"] != "ENVIRONMENT_VARIABLE" {
 			v["credentialId"] = r["credential_id"]
 		}
 		vars = append(vars, v)
 	}
-	return object{"variables": vars, "revision": q.api.Vault.VariableRevision(jsJSON([]any{scope, entries}))}
+	return vars
 }
 
 func (a *API) projectVariables(r chi.Router) {
@@ -74,16 +80,12 @@ func (a *API) projectVariables(r chi.Router) {
 		if err != nil {
 			return nil, err
 		}
-		secret, err := q.api.Vault.Open(enc)
+		value, err := q.openVariable(enc)
 		if err != nil {
 			return nil, err
 		}
-		for _, k := range []string{"value", "secret", "password", "apiKey", "token"} {
-			if v, ok := secret[k]; ok {
-				return object{"value": v}, q.audit("project.variables.reveal", "project", project, object{"key": key})
-			}
-		}
-		return nil, reject(400, "凭据不含可用的变量值")
+		return object{"value": value}, q.audit("project.variables.reveal", "project", project, object{"key": key})
+
 	})
 }
 func saveProjectVars(q *request) (any, error) {

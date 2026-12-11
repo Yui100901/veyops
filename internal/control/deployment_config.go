@@ -8,6 +8,7 @@ import (
 )
 
 func (a *API) deploymentConfig(r chi.Router) {
+	a.environmentConfigReads(r)
 	for _, route := range []string{"deployment-targets", "deployment-targets/{id}"} {
 		a.route(r, "GET", route, 200, signed, readDeploymentTargets)
 	}
