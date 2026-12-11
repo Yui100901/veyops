@@ -116,12 +116,14 @@ func run(ctx context.Context, args []string) error {
 			return targetgit.Run(ctx, os.Stdin, os.Stdout)
 		case "address-probe":
 			return probeAddress(ctx)
+		case "routes":
+			return bootstrap.WriteRoutes(os.Stdout)
 		case "version":
 			fmt.Println(bootstrap.Version)
 			return nil
 		}
 	}
-	return fmt.Errorf("usage: veyops [serve [--standalone]|migrate|version|backup create|verify|restore DIRECTORY]")
+	return fmt.Errorf("usage: veyops [serve [--standalone]|migrate|routes|version|backup create|verify|restore DIRECTORY]")
 }
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

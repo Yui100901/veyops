@@ -441,6 +441,8 @@ SDK 按子模块标签发布，例如 `sdk/v0.1.0`；CLI 二进制与维序分�
 
 第七批可以独立启用 `GO_CONTROL_MODULES=agent-policies`。Go 接管 `GET/PATCH /api/v1/ai/policies` 和 `DELETE /api/v1/ai/policies/projects/{project}`。登录用户可查看策略，管理员可保存策略或让项目恢复继承。策略修改与操作审计在同一事务提交。Agent 仍使用已保存的策略计算会话有效权限，工具执行与提案回执的迁移由 #105 继续跟踪。
 
+启用 `GO_CONTROL_MODULES=agent-providers` 后，Go 提供模型供应商的列表、新增、修改、删除和连接测试。Go 保存加密凭据并访问配置的模型地址。连接测试调用可选的 Node 进程，使用固定的无工具请求，默认入口为 `apps/agent/dist/worker.js`，可用 `VEYOPS_AI_AGENT_ENTRY` 修改。停用 Agent 时仍可管理供应商，连接测试返回 HTTP 503。
+
 设置 API 的 `VEYOPS_AGENT_GO_BINARY` 为同版 `veyops` 的绝对路径，可启用 Go 工具回执。一次聊天轮次使用已持久化的用户消息 ID，工具回调使用模型提供的调用 ID。Go 在同一会话内先登记请求摘要，再允许一次执行，完成后将脱敏结果写回原消息。同一标识携带不同参数会被拒绝。重复请求只读取回执，权限或会话范围改变时禁止重放。进程中断时，已落库的提案及其任务可从历史回执核对；尚无业务回执的调用保留待核对状态。网页在同一待发送请求重试时复用本轮标识。
 
 

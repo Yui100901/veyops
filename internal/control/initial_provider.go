@@ -144,17 +144,11 @@ func (a *API) ImportInitialProvider(ctx context.Context, dir string) error {
 				return err
 			}
 		}
-		en, e := vault.Seal(map[string]string{"apiKey": key})
+		cred, e := q.newProviderCredential(vault, name, key)
 		if e != nil {
 			return e
 		}
-		cred, id, t := uuid.NewString(), uuid.NewString(), now()
-		if _, err = q.exec("insert into credentials(id,name,type,ciphertext,nonce,auth_tag,key_version,metadata_json,status,created_by,created_at,updated_at) values(?,?,'API_KEY',?,?,?,'v1','{}','ACTIVE',?,?,?)", cred, "AI · "+name, en.Ciphertext, en.Nonce, en.Tag, q.user.ID, t, t); err != nil {
-			return err
-		}
-		if err = q.audit("credential.create", "credential", cred, nil); err != nil {
-			return err
-		}
+		id, t := uuid.NewString(), now()
 		active := 0
 		if enabled {
 			active = 1

@@ -9,13 +9,15 @@ import (
 )
 
 var availableModules = []string{
-	"address-sampling", "agent-policies", "application-packages", "auth", "backups", "command-input", "config-file-results", "container-recovery", "container-recreation", "credentials",
+	"address-sampling", "agent-policies", "agent-providers", "application-packages", "auth", "backups", "command-input", "config-file-results", "container-recovery", "container-recreation", "credentials",
 	"deployment-config", "docker-inventory", "environment-sets", "execution-graphs", "external-jobs", "favorites", "fleet-submissions", "git-catalog",
 	"image-downloads", "image-operations", "image-rebuilds", "inspection-history", "maintenance-windows", "monitor-capture", "monitor-sampling", "monitor-snapshots",
 	"mount-directories", "notification-inbox", "notification-mail", "operation-plans", "operation-schedules", "registries", "runtime-discovery",
 	"servers", "service-log-collector", "service-log-views", "service-protection", "service-protection-jobs", "service-protection-scheduler",
 	"service-sampling", "settings", "task-logs",
 }
+
+func ModuleNames() []string { return slices.Clone(availableModules) }
 
 func Modules(config string) (map[string]bool, error) {
 	m := map[string]bool{}
@@ -42,6 +44,9 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 		const path = "service-addresses/{id}/probe/diagnostics"
 		a.direct(r, "POST", path, 201, operator, (*request).startDiagnostic)
 		a.route(r, "GET", path, 200, signed, (*request).diagnosticHistory)
+	}
+	if m["agent-providers"] {
+		a.agentProviderRoutes(r)
 	}
 	if m["agent-policies"] {
 		a.agentPolicyRoutes(r)
