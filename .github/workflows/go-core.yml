@@ -64,6 +64,13 @@ jobs:
           python3 -B internal/hostsnapshot/proc_test.py
           go test -race ./...
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/veyops" ./cmd/veyops
+      - name: Check offline package budgets on a small temporary filesystem
+        run: |
+          export VEYOPS_TEST_MEDIA_FILESYSTEM="$RUNNER_TEMP/media-fs"
+          mkdir -p "$VEYOPS_TEST_MEDIA_FILESYSTEM"
+          sudo mount -t tmpfs -o size=96m,mode=0777 tmpfs "$VEYOPS_TEST_MEDIA_FILESYSTEM"
+          trap 'sudo umount "$VEYOPS_TEST_MEDIA_FILESYSTEM"' EXIT
+          go test -count=1 ./internal/control -run '^TestMediaPreviewOnLimitedFilesystem$'
       - name: Exercise service protection configuration through Go on both databases
         run: VEYOPS_TEST_PROTECTION_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/service-protection.test.js
       - name: Exercise an off-host backup and isolated recovery with two PostgreSQL clusters
