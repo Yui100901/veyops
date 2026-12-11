@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/Yui100901/veyops/internal/backup"
+	"github.com/Yui100901/veyops/internal/imagebuild"
 	"github.com/Yui100901/veyops/internal/pgarchive"
 	"github.com/Yui100901/veyops/internal/workspace"
 	"os"
@@ -61,6 +62,8 @@ func run(ctx context.Context, args []string) error {
 	}
 	if len(args) == 1 {
 		switch args[0] {
+		case "build-image":
+			return imagebuild.Run(ctx, os.Stdin, os.Stdout)
 		case "serve":
 			return bootstrap.Serve(ctx)
 		case "migrate":
