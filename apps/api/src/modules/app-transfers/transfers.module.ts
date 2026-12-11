@@ -126,6 +126,12 @@ class TransferController {
   ) {
     return this.service.confirm(id, r.user.id);
   }
+  @Post('tasks/:id/retry-preview') retryPreview(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() r: AuthRequest,
+  ) {
+    return explain(this.service.retryPreview(id, r.user.id));
+  }
   @Post('tasks/:id/cleanup') cleanup(
     @Param('id', ParseUUIDPipe) id: string,
     @Req() r: AuthRequest,

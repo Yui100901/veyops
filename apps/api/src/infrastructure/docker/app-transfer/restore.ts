@@ -324,7 +324,11 @@ export async function restoreApp(
   for (const img of m.images) {
     if (!(await inspectImage(e, img.id))) {
       check(img.archive, '缺少离线镜像');
-      await loadWithoutTags(e, createReadStream(join(dir, img.archive.file)));
+      try {
+        await loadWithoutTags(e, createReadStream(join(dir, img.archive.file)));
+      } catch (err) {
+        if (failureStatus(err) !== 'UNKNOWN' || !(await inspectImage(e, img.id))) throw err;
+      }
     }
     const verified = await inspectImage(e, img.id);
     check(
@@ -409,7 +413,16 @@ export async function restoreApp(
         );
         const empty = await treeReceipt(await getVolume(e, id, path), e.signal);
         check(!empty.files && !empty.directories, '目标卷非空，已停止写入');
-        await putVolume(e, id, path, join(dir, v.archive!.file));
+        try {
+          await putVolume(e, id, path, join(dir, v.archive!.file));
+        } catch (err) {
+          if (failureStatus(err) !== 'UNKNOWN') throw err;
+          // Docker may have written the entire upload before losing the response.
+          // Check the complete tree through the same pinned mount before accepting it.
+          const observed = await treeReceipt(await getVolume(e, id, path), e.signal);
+          if (hash(observed) !== hash(v.tree)) throw err;
+          return;
+        }
         const tree = await treeReceipt(await getVolume(e, id, path), e.signal);
         check(hash(tree) === hash(v.tree), '目标卷的文件内容、目录、属主或权限校验失败');
       });
@@ -478,6 +491,18 @@ export async function restoreApp(
     }
     await log('container', c.name, 'RUNNING', c.id);
   }
+}
+// A lost reply can leave helpers and partially written volumes on the daemon.
+export async function requireCleanRestore(e: DockerEngine, owner: string) {
+  const api = new DockerResources(e);
+  const containers = await listContainers(e);
+  const volumes = await api.volumes<{ Volumes: Volume[] | null; Warnings?: string[] }>();
+  const networks = await api.networks<Network[]>();
+  check(!volumes.Warnings?.length, '目标卷清单不完整，无法重试');
+  const remaining = [...containers, ...(volumes.Volumes ?? []), ...networks].some((item) =>
+    [owner, 'helper-' + owner].includes(item.Labels?.[transferOwner] ?? ''),
+  );
+  check(!remaining, '原任务仍有候选资源，请先清理并重新核对');
 }
 // Label discovery also finds objects created before a disconnected HTTP response or worker interruption.
 export async function cleanupOwned(e: DockerEngine, owner: string, log: Journal) {
