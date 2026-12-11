@@ -1,4 +1,4 @@
-name: Task log subscriber comparison
+name: Worker host and log subscriber comparison
 on:
   workflow_dispatch:
   pull_request:
@@ -6,6 +6,7 @@ on:
     paths:
       - 'internal/control/task_logs.go'
       - 'internal/tasklog/**'
+      - 'internal/taskworker/**'
       - 'apps/api/src/modules/tasks/**'
       - 'tools/go-wave3/commands.cjs'
       - 'tools/go-wave3/gateway.cjs'
@@ -16,7 +17,7 @@ permissions:
 jobs:
   compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:16
@@ -38,13 +39,14 @@ jobs:
           npm ci
           npm run build -w apps/api
           go build -o "$RUNNER_TEMP/veyops" ./cmd/veyops
-      - name: Compare live streams on SQLite and PostgreSQL
+      - name: Compare SSH tasks and live streams on SQLite and PostgreSQL
         env:
           VEYOPS_TEST_POSTGRES_URL: postgres://postgres:fixture@127.0.0.1:5432/postgres
         run: |
           export VEYOPS_BINARY="$RUNNER_TEMP/veyops"
           for db in sqlite postgres; do
             node tools/go-wave3/commands.cjs "$db" --log-subscriber-report "$RUNNER_TEMP/log-load/$db.json"
+            node tools/go-wave3/commands.cjs "$db" --host-load-report "$RUNNER_TEMP/log-load/hosts-$db.json"
           done
       - uses: actions/upload-artifact@v4
         if: always()
