@@ -5,7 +5,33 @@ import (
 	"errors"
 )
 
-// Re-resolve the stored page before editing. Conversation ownership alone does
+type ownedConversation struct {
+	mode    string
+	page    object
+	project string
+}
+
+func (q *request) ownedConversation(id string) (ownedConversation, error) {
+	var result ownedConversation
+	rows, err := q.rows(`select c.permission_mode,c.project_id,(select content_json from ai_messages m where m.conversation_id=c.id and m.role='PAGE_CONTEXT' order by created_at,id limit 1) as page
+		from ai_conversations c where c.id=? and c.user_id=?`, id, q.user.ID)
+	if err != nil {
+		return result, err
+	}
+	if len(rows) == 0 {
+		return result, reject(404, "对话不存在")
+	}
+	row := rows[0]
+	result.mode = field(row, "permission_mode")
+	result.page, err = parseObject(row["page"])
+	if err != nil {
+		return result, err
+	}
+	result.project, err = q.conversationPageAccess(result.page, field(row, "project_id"))
+	return result, err
+}
+
+// Re-resolve the stored page before reading or editing. Conversation ownership alone does
 // not preserve access to a task, repository, project or set of command targets.
 func (q *request) conversationPageAccess(page object, requested string) (string, error) {
 	project, service := "", ""

@@ -13,6 +13,7 @@ import (
 func (a *API) conversationRoutes(r chi.Router) {
 	a.direct(r, "POST", "ai/proposals/{id}/reject", 201, signed, (*request).rejectAgentProposal)
 	a.route(r, "GET", "ai/proposals", 200, signed, (*request).listAgentProposals)
+	a.route(r, "GET", "ai/conversations/{id}/messages", 200, signed, (*request).conversationMessages)
 	a.route(r, "GET", "ai/conversations/{id}/proposals", 200, signed, (*request).listAgentProposals)
 	a.route(r, "GET", "ai/conversations", 200, signed, (*request).listConversations)
 	a.route(r, "POST", "ai/conversations", 201, signed, (*request).saveConversation)
@@ -128,20 +129,11 @@ func (q *request) saveConversation() (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		rows, err := q.rows(`select c.project_id,(select content_json from ai_messages m where m.conversation_id=c.id and m.role='PAGE_CONTEXT' order by created_at,id limit 1) as page from ai_conversations c where c.id=? and c.user_id=?`, id, q.user.ID)
+		conversation, err := q.ownedConversation(id)
 		if err != nil {
 			return nil, err
 		}
-		if len(rows) == 0 {
-			return nil, reject(404, "对话不存在")
-		}
-		page, err := parseObject(rows[0]["page"])
-		if err != nil {
-			return nil, err
-		}
-		if contextProject, err = q.conversationPageAccess(page, field(rows[0], "project_id")); err != nil {
-			return nil, err
-		}
+		contextProject = conversation.project
 	}
 	if raw, ok := b["resources"]; ok {
 		refs, ok := raw.([]any)

@@ -4,7 +4,12 @@ import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 
-export async function startGoGateway(binary: string, upstream: string, workspace: string) {
+export async function startGoGateway(
+  binary: string,
+  upstream: string,
+  workspace: string,
+  modules = 'auth,credentials,git-catalog',
+) {
   const socket = createServer().listen(0, '127.0.0.1');
   await once(socket, 'listening');
   const address = socket.address();
@@ -21,7 +26,7 @@ export async function startGoGateway(binary: string, upstream: string, workspace
       HOST: '127.0.0.1',
       TS_UPSTREAM: upstream,
       WEB_DIST: join(workspace, 'apps/web/dist'),
-      GO_CONTROL_MODULES: 'auth,credentials,git-catalog',
+      GO_CONTROL_MODULES: modules,
     },
   });
   const exit = once(child, 'exit');

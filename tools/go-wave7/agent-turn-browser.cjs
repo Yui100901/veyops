@@ -52,17 +52,24 @@ async function main() {
   const { Logger } = require('@nestjs/common');
   Logger.overrideLogger(false);
   const { createApp } = require('../../apps/api/dist/bootstrap');
-  let app, browser;
+  const { startGoGateway } = require('../../apps/api/dist/tests/helpers/go-gateway');
+  let app, browser, gateway;
   try {
     provider.listen(0, '127.0.0.1');
     await once(provider, 'listening');
     app = await createApp();
     await app.listen(0, '127.0.0.1');
+    gateway = await startGoGateway(
+      process.env.VEYOPS_AGENT_GO_BINARY,
+      await app.getUrl(),
+      process.cwd(),
+      'agent-policies',
+    );
     browser = await chromium.launch({
       headless: true,
       executablePath: process.env.VEYOPS_CHROMIUM_EXECUTABLE,
     });
-    const context = await browser.newContext({ baseURL: await app.getUrl() });
+    const context = await browser.newContext({ baseURL: gateway.origin });
     async function api(method, path, data) {
       const r = await context.request.fetch('/api/v1' + path, { method, data });
       assert.ok(r.ok(), path + ' ' + r.status());
@@ -117,10 +124,11 @@ async function main() {
     await send('有工具回执后中断');
     await page.getByText('本轮已中断，已登记的工具结果可在此查看。', { exact: true }).waitFor();
     assert.equal(await retry.count(), 0);
-    const messages = await api(
-      'GET',
-      '/ai/conversations/' + submitted[0].conversationId + '/messages',
-    );
+    const path = '/ai/conversations/' + submitted[0].conversationId + '/messages';
+    const messages = await api('GET', path);
+    const stored = await context.request.get((await app.getUrl()) + '/api/v1' + path);
+    assert.equal(stored.status(), 200);
+    assert.deepEqual(messages, (await stored.json()).data);
     assert.deepEqual(
       messages.filter((m) => m.role === 'USER').map((m) => m.turnState),
       ['COMPLETED', 'COMPLETED', 'INTERRUPTED'],
@@ -133,6 +141,7 @@ async function main() {
   } finally {
     release.resolve();
     await browser?.close();
+    await gateway?.close();
     await app?.close();
     provider.closeAllConnections();
     await new Promise((resolve) => provider.close(resolve));
