@@ -1,5 +1,6 @@
 name: Go core migration
 on:
+  workflow_call:
   pull_request:
     branches: [migration/go-core]
   workflow_dispatch:
@@ -69,6 +70,13 @@ jobs:
           sudo unshare --mount --pid --fork --mount-proc python3 -B internal/hostsnapshot/linux_acceptance.py
           VEYOPS_TEST_AGENT_ENTRY="$GITHUB_WORKSPACE/apps/agent/dist/worker.js" go test -race ./...
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/veyops" ./cmd/veyops
+      - name: Record installed HTTP handlers, upstream routes and workload fixtures
+        run: VEYOPS_BINARY="$RUNNER_TEMP/veyops" node tools/go-wave7/route-ownership.cjs "$RUNNER_TEMP/route-ownership.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: http-route-ownership
+          path: ${{ runner.temp }}/route-ownership.json
+          if-no-files-found: error
       - name: Check offline package budgets on a small temporary filesystem
         run: |
           export VEYOPS_TEST_MEDIA_FILESYSTEM="$RUNNER_TEMP/media-fs"

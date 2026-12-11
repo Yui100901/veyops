@@ -1,0 +1,35 @@
+name: Go cutover acceptance
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  migration:
+    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'migration/go-core'
+    uses: ./.github/workflows/go-core.yml
+  engine:
+    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'migration/go-core'
+    uses: ./.github/workflows/docker-engine-smoke.yml
+  git:
+    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'migration/go-core'
+    uses: ./.github/workflows/git-sources.yml
+  load:
+    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'migration/go-core'
+    uses: ./.github/workflows/go-log-subscriber-load.yml
+  standalone:
+    needs: [migration, engine, git, load]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: http-route-ownership
+      - name: Require native public entry points before main
+        run: |
+          node - <<'NODE'
+          const report = require('./route-ownership.json');
+          const pending = report.routes.filter(({ entry }) => entry === 'nest-upstream');
+          for (const { method, path } of pending) console.error(method, path);
+          if (pending.length) throw Error(pending.length + ' routes still require the Nest API');
+          NODE
