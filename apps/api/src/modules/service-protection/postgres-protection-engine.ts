@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdtemp, rm, statfs } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { SshService, type SshTarget } from '../../infrastructure/ssh/ssh.service';
 import { CredentialsService } from '../credentials/credentials.service';
 import { shellQuote } from '../pipelines/pipeline.validation';
@@ -235,6 +235,7 @@ export class PostgresProtectionEngine {
         await this.ssh.upload(target, local, targetPath, { timeout, signal });
       }, copy.size);
     }
+    if (!isAbsolute(binary)) throw new ProtectionEngineError('STORAGE_FAILED');
     const endpoint = async (host: SshTarget, path: string) => {
       if (!host.credentialId || !host.hostKeyFingerprint)
         throw new ProtectionEngineError('STORAGE_FAILED');
