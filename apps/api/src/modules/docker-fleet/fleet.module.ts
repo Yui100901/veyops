@@ -50,6 +50,7 @@ class Confirm {
   items!: string[];
   @IsInt() @Min(0) @Max(1000) attempt!: number;
   @IsBoolean() volumes!: boolean;
+  @IsOptional() @IsBoolean() failedOnly?: boolean;
 }
 class Protect {
   @IsBoolean() pin!: boolean;
@@ -79,6 +80,7 @@ class FleetController {
       v.volumes,
       r.user.id,
       r.user.role === 'ADMIN',
+      v.failedOnly,
     );
   }
   @Post('items/:id/protect') @Roles('ADMIN') pin(

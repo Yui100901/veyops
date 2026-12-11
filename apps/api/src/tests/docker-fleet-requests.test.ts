@@ -293,13 +293,14 @@ async function verify(t: TestContext, url?: string) {
     const registry = randomUUID(),
       asset = JSON.stringify({ schemaVersion: 2, config: { digest: image }, layers: [] }),
       manifest = 'sha256:' + createHash('sha256').update(asset).digest('hex');
-    let revision = 1;
+    let revision = 1,
+      otherRevision = 1;
     global.fetch = async (input) =>
       new Response(
         String(input).endsWith('/v1')
           ? JSON.stringify({
               schemaVersion: 2,
-              revision,
+              revision: String(input).includes('/team/other/') ? otherRevision : revision,
               manifests: [{ digest: manifest, platform: { os: 'linux', architecture: 'amd64' } }],
             })
           : asset,
@@ -314,6 +315,8 @@ async function verify(t: TestContext, url?: string) {
       Os: 'linux',
       Architecture: 'amd64',
     };
+    dbs['/images/' + encodeURIComponent('registry.test/team/other:v1') + '/json'] =
+      dbs['/images/' + encodeURIComponent('registry.test/team/app:v1') + '/json'];
     const job = (
       await admin
         .post(api + '/preview')
@@ -321,7 +324,7 @@ async function verify(t: TestContext, url?: string) {
           kind: 'SYNC',
           sourceRegistry: registry,
           servers: [hostA],
-          refs: ['team/app:v1', 'team/app:v1'],
+          refs: ['team/app:v1', 'team/app:v1', 'team/other:v1'],
           platform: 'linux/amd64',
           prefix: '',
           replace: false,
@@ -329,18 +332,37 @@ async function verify(t: TestContext, url?: string) {
         })
         .expect(201)
     ).body.data;
-    assert.equal(job.items.length, 1);
+    assert.equal(job.items.length, 2);
     assert.equal(job.items[0].status, 'READY');
-    const confirmBatch = async (client: typeof admin, attempt: number, expected: string) => {
-      const itemId = job.items[0].id;
+    const [appItem, other] = job.items;
+    assert.equal(other.name, 'team/other:v1');
+    const confirmBatch = async (
+      client: typeof admin,
+      attempt: number,
+      expected: string,
+      items: string[] = [appItem.id],
+      failedOnly = false,
+    ) => {
       await client
         .post(api + '/' + job.id + '/confirm')
-        .send({ items: [itemId], attempt, volumes: false })
+        .send({ items, attempt, volumes: false, failedOnly })
         .expect(201);
       for (let i = 0; i < 180; i++) {
         await app.get(TaskWorkerService).tick();
-        const result = (await client.get(api + '/' + job.id).expect(200)).body.data.items[0];
-        if (['SUCCESS', 'FAILED'].includes(result.taskStatus)) {
+        const rows = (await client.get(api + '/' + job.id).expect(200)).body.data.items as {
+          id: string;
+          taskStatus: string;
+          status: string;
+          message: string;
+          digest: string;
+          task_id: string;
+        }[];
+        const result = rows.find((i) => i.id === items[0])!;
+        if (
+          rows
+            .filter((i) => items.includes(i.id))
+            .every((i) => ['SUCCESS', 'FAILED'].includes(i.taskStatus))
+        ) {
           assert.equal(result.status, expected, result.message);
           return result;
         }
@@ -348,7 +370,29 @@ async function verify(t: TestContext, url?: string) {
       }
       throw Error('sync worker timeout');
     };
-    assert.equal((await confirmBatch(admin, 0, 'DONE')).digest, manifest);
+    otherRevision++;
+    const first = await confirmBatch(admin, 0, 'DONE', [appItem.id, other.id]);
+    assert.equal(first.digest, manifest);
+    otherRevision--;
+    const confirmPath = api + '/' + job.id + '/confirm';
+    await admin
+      .post(confirmPath)
+      .send({ items: [appItem.id, other.id], attempt: 1, volumes: false, failedOnly: true })
+      .expect(409);
+    await confirmBatch(admin, 1, 'DONE', [other.id], true);
+    await admin
+      .post(confirmPath)
+      .send({ items: [other.id], attempt: 1, volumes: false, failedOnly: true })
+      .expect(201);
+    await admin
+      .post(confirmPath)
+      .send({ items: [other.id], attempt: 1, volumes: false })
+      .expect(409);
+    const untouched = (await admin.get(api + '/' + job.id).expect(200)).body.data.items.find(
+      (i: { id: string }) => i.id === appItem.id,
+    );
+    assert.equal(untouched.task_id, first.task_id);
+    assert.equal(untouched.attempt, 1);
     await app.close();
     app = await boot();
     const fixtureFetch = global.fetch;
@@ -356,9 +400,9 @@ async function verify(t: TestContext, url?: string) {
     const resumed = request.agent(await gateway());
     global.fetch = fixtureFetch;
     await resumed.post('/api/v1/auth/login').send({ username: 'root', password }).expect(201);
-    assert.match((await confirmBatch(resumed, 1, 'DONE')).message, /无需重复传输/);
+    assert.match((await confirmBatch(resumed, 2, 'DONE')).message, /无需重复传输/);
     revision++;
-    assert.match((await confirmBatch(resumed, 2, 'FAILED')).message, /源标签已变化/);
+    assert.match((await confirmBatch(resumed, 3, 'FAILED')).message, /源标签已变化/);
     assert.deepEqual(deletes, ['/volumes/unselected?force=0']);
   } finally {
     global.fetch = fetchOriginal;
