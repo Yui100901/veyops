@@ -45,7 +45,7 @@ func TestOfflinePackagePreflight(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := report["containers"].([]object)[0]
-	if c["name"] != "orders" || c["volumes"].([]string)[0] != "orders-data" || len(report["volumePayloads"].([]string)) != 0 {
+	if c["name"] != "orders" || c["embeddedImage"] != false || c["volumes"].([]string)[0] != "orders-data" || len(report["volumePayloads"].([]string)) != 0 {
 		t.Fatal(report)
 	}
 	if err = os.Remove(archive[:len(archive)-3] + "002"); err != nil {

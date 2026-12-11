@@ -6,6 +6,7 @@ import type { Server } from '../../models';
 type Container = {
   name: string;
   image: string;
+  embeddedImage: boolean;
   volumes: string[];
   binds: string[];
   networks: string[];
@@ -232,7 +233,9 @@ export function MediaPreview({ servers, updated }: { servers: Server[]; updated:
             校验和已验证 · {report.signature}
             {report.platform && ' · ' + report.platform}
           </p>
-          {registered ? (
+          {report.containers.some((c) => !c.embeddedImage) ? (
+            <p>此包引用了外部镜像。平台登记需要每个容器带有内嵌镜像；也可使用 dm restore 并在目标准备相应镜像。</p>
+          ) : registered ? (
             <p role="status">已登记 {registered}，可在跨机恢复中选择该包。</p>
           ) : (
             <button type="button" className="button secondary" disabled={busy} onClick={register}>
