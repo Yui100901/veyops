@@ -140,6 +140,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 		w := call("POST", "auth/login", object{"username": name, "password": pass}, 201)
 		return w.Result().Cookies()[0]
 	}
+	call("POST", "images/diagnostics", object{"serverIds": []string{uuid.NewString()}}, 401)
 	call("GET", "credentials", nil, 401)
 	call("POST", "auth/login", object{"username": "root", "password": "invalid"}, 401)
 	cookie = login("root", pw)
@@ -155,6 +156,18 @@ func controlScenario(t *testing.T, driver, loc string) {
 	call("GET", "auth/me", nil, 401)
 	cookie = login("read-only", pw+"2")
 	readerCookie := cookie
+	missingIDs := []string{uuid.NewString(), uuid.NewString()}
+	call("POST", "images/diagnostics", object{"serverIds": []string{missingIDs[0], missingIDs[0]}}, 400)
+	result := data(call("POST", "images/diagnostics", object{"serverIds": missingIDs}, 201))
+	hostRows := items(result["servers"])
+	if len(hostRows) != 2 {
+		t.Fatal(result)
+	}
+	for i, host := range hostRows {
+		if obj(host)["serverId"] != missingIDs[i] || obj(host)["status"] != "UNAVAILABLE" {
+			t.Fatal(result)
+		}
+	}
 	call("GET", "artifact-retention/policy", nil, 403)
 	call("PUT", "artifact-retention/policy", object{"maxBuilds": 1, "maxDays": 1}, 403)
 	call("DELETE", "artifact-retention/policy", nil, 403)
