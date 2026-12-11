@@ -24,7 +24,8 @@ func TestFleetReadback(t *testing.T) {
 		endEngine, want string
 	}{
 		{"absent-image", fleetResource{"a", "image", id, "snapshot"}, "/images/" + id + "/json", "{}", 404, "a", "ABSENT"},
-		{"present-image", fleetResource{"a", "image", id, "snapshot"}, "/images/" + id + "/json", fmt.Sprintf(`{"Id":%q}`, id), 200, "a", "PRESENT"},
+		{"present-image", fleetResource{"a", "image", id, selectionHash([]any{"a", id, []string{}, []string{}, int64(0)})}, "/images/" + id + "/json", fmt.Sprintf(`{"Id":%q,"Created":"1970-01-01T00:00:00Z"}`, id), 200, "a", "PRESENT"},
+		{"retagged-image", fleetResource{"a", "image", id, selectionHash([]any{"a", id, []string{"orders:prod"}, []string{}, int64(0)})}, "/images/" + id + "/json", fmt.Sprintf(`{"Id":%q,"Created":"1970-01-01T00:00:00Z"}`, id), 200, "a", "CHANGED"},
 		{"same-volume", volume, "/volumes/spare", original, 200, "a", "PRESENT"},
 		{"reused-volume-name", volume, "/volumes/spare", strings.Replace(original, "01-01", "02-01", 1), 200, "a", "CHANGED"},
 		{"lost-response", volume, "/volumes/spare", "{}", 503, "a", "UNKNOWN"},

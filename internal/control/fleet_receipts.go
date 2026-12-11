@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/Yui100901/veyops/internal/dockerendpoint"
@@ -85,8 +86,23 @@ func inspectFleetResource(ctx context.Context, c *client.Client, p fleetResource
 		}
 		var im client.ImageInspectResult
 		im, err = c.ImageInspect(ctx, p.Name)
-		if err == nil && im.ID != p.Name {
-			return unknownResource
+		if err == nil {
+			stamp, e := time.Parse(time.RFC3339Nano, im.Created)
+			if e != nil || im.ID != p.Name {
+				return unknownResource
+			}
+			tags := []string{}
+			for _, tag := range im.RepoTags {
+				if tag != "<none>:<none>" {
+					tags = append(tags, tag)
+				}
+			}
+			digests := append([]string{}, im.RepoDigests...)
+			slices.Sort(tags)
+			slices.Sort(digests)
+			if selectionHash([]any{p.Engine, im.ID, tags, digests, stamp.Unix()}) != p.Identity {
+				obs = fleetObservation{"CHANGED", "镜像标签或仓库摘要已变化，请重新预检"}
+			}
 		}
 	case "volume":
 		if len(p.Name) > 126 || !imageVolumeName.MatchString(p.Name) {

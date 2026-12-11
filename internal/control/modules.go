@@ -46,6 +46,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 		a.dockerInventory(r)
 	}
 	if m["fleet-submissions"] {
+		a.direct(r, "POST", "docker-fleet/items/{id}/protect", 201, admin, (*request).protectFleetItem)
 		a.route(r, "GET", "docker-fleet/{id}", 200, operator, (*request).fleetDetail)
 		a.route(r, "POST", "docker-fleet/{id}/confirm", 201, operator, (*request).confirmFleet)
 		a.direct(r, "POST", "docker-fleet/items/{id}/recheck", 200, admin, (*request).recheckFleetItem)

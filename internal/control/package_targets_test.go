@@ -2,10 +2,14 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -69,7 +73,7 @@ func TestLivePackageTargetNames(t *testing.T) {
 		c       *client.Client
 		present bool
 	}{{a, true}, {b, false}} {
-		report, err := inspectPackageNames(ctx, endpoint.c, names)
+		report, err := inspectPackageNames(ctx, endpoint.c, names, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -127,7 +131,7 @@ func TestPackageTargetChecks(t *testing.T) {
 			}
 			defer c.Close()
 			names := []packageTargetName{{"container", "orders"}, {"container", "abc123"}, {"volume", "orders"}, {"volume", "absent"}, {"network", "private"}, {"network", "priva"}, {"port", "127.0.0.1:8079-8081/tcp"}, {"port", "[::1]:8080/tcp"}, {"port", "*:5353/udp"}, {"port", "*:5353/tcp"}}
-			report, err := inspectPackageNames(t.Context(), c, names)
+			report, err := inspectPackageNames(t.Context(), c, names, nil)
 			if mode != "stable" {
 				if err == nil || report != nil {
 					t.Fatalf("expected an inconclusive check, got %v (%v)", report, err)
@@ -164,5 +168,39 @@ func TestPackageTargetNames(t *testing.T) {
 	}
 	if _, err := packageTargetNames(object{"resources": []any{volume, map[string]any{"kind": "container", "name": "data"}}}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPackageDirectoryProbe(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "empty")
+	file := filepath.Join(root, "marker")
+	link := filepath.Join(root, "alias")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("marker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{dir, root, file, link, filepath.Join(link, "child"), filepath.Join(root, "missing"), root + "/../untrusted"}
+	args, err := json.Marshal(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "python3", "-I", "-S", "-c", packagePathsScript)
+	cmd.Stdin = strings.NewReader(string(args))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s: %v", out, err)
+	}
+	var got []string
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"EMPTY", "NONEMPTY", "FILE", "UNSAFE", "UNSAFE", "MISSING", "UNSAFE"}) {
+		t.Fatal(got)
 	}
 }

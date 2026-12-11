@@ -24,9 +24,19 @@ const resourceKinds = {
   卷: 'volume',
   网络: 'network',
   发布端口: 'port',
+  挂载目录: 'bind',
 } as const;
 type TargetName = { kind: (typeof resourceKinds)[keyof typeof resourceKinds]; name: string };
 function validTargetName(kind: TargetName['kind'], name: string) {
+  if (kind === 'bind')
+    return (
+      name.startsWith('/') &&
+      name.length <= 4096 &&
+      name
+        .slice(1)
+        .split('/')
+        .every((p) => p !== '' && p !== '.' && p !== '..')
+    );
   if (kind === 'port')
     return /^(?:\*|[\d.]+|\[[a-fA-F\d:.]+\]):[1-9]\d{0,4}(?:-[1-9]\d{0,4})?\/(?:tcp|udp|sctp)$/.test(
       name,
@@ -37,10 +47,18 @@ function validTargetName(kind: TargetName['kind'], name: string) {
   );
 }
 
+const pathStates = {
+  EMPTY: '目录为空',
+  NONEMPTY: '目录含已有数据',
+  FILE: '普通文件',
+  MISSING: '路径不存在',
+  UNSAFE: '路径含链接或不支持的类型',
+  UNKNOWN: '无法核实路径或内容',
+} as const;
 type TargetCheck = {
   engineId: string;
   observedAt: number;
-  resources: (TargetName & { present: boolean })[];
+  resources: (TargetName & { present: boolean; pathState?: keyof typeof pathStates })[];
 };
 
 function CheckTargetNames({ serverId, resources }: { serverId: string; resources: TargetName[] }) {
@@ -77,24 +95,35 @@ function CheckTargetNames({ serverId, resources }: { serverId: string; resources
       <ErrorBanner error={error} />
       {result && (
         <section aria-label="目标资源核对结果" aria-live="polite">
+          <p>目录状态来自目标 SSH 账户。已有卷需要保留，恢复前须重新核验。</p>
           <p>
             Engine {result.engineId} · {formatTime(result.observedAt)}
           </p>
           <ul>
-            {result.resources.map(({ kind, name, present }) => (
+            {result.resources.map(({ kind, name, present, pathState }) => (
               <li key={kind + '/' + name}>
-                {{ container: '容器', volume: '卷', network: '网络', port: '发布端口' }[kind]}{' '}
+                {
+                  {
+                    container: '容器',
+                    volume: '卷',
+                    network: '网络',
+                    port: '发布端口',
+                    bind: '挂载目录',
+                  }[kind]
+                }{' '}
                 <code>{name}</code> ·{' '}
-                {present
-                  ? {
-                      container: '已有同名容器',
-                      volume: '已有同名卷，内容未核验',
-                      network: '已有同名网络，配置未核验',
-                      port: '与 Engine 已发布端口重叠',
-                    }[kind]
-                  : kind === 'port'
-                    ? 'Engine 未报告重叠的发布端口'
-                    : '未发现同名资源'}
+                {kind === 'bind'
+                  ? pathStates[pathState ?? 'UNKNOWN']
+                  : present
+                    ? {
+                        container: '已有同名容器',
+                        volume: '已有同名卷 · ' + pathStates[pathState ?? 'UNKNOWN'],
+                        network: '已有同名网络，配置未核验',
+                        port: '与 Engine 已发布端口重叠',
+                      }[kind]
+                    : kind === 'port'
+                      ? 'Engine 未报告重叠的发布端口'
+                      : '未发现同名资源'}
               </li>
             ))}
           </ul>
@@ -140,13 +169,8 @@ export function MediaPreview({ servers }: { servers: Server[] }) {
         ['发布端口', [...new Set(report.containers.flatMap((c) => c.publishedPorts))]],
       ] as const)
     : [];
-  const resources: TargetName[] = entries.flatMap<TargetName>(([kind, names]) =>
-    kind !== '挂载目录'
-      ? names.map((name) => ({
-          kind: resourceKinds[kind],
-          name: targets[kind + '/' + name] ?? name,
-        }))
-      : [],
+  const resources: TargetName[] = entries.flatMap(([kind, names]) =>
+    names.map((name) => ({ kind: resourceKinds[kind], name: targets[kind + '/' + name] ?? name })),
   );
   return (
     <form onSubmit={inspect}>
@@ -211,17 +235,11 @@ export function MediaPreview({ servers }: { servers: Server[] }) {
                 names.map((name) => {
                   const key = kind + '/' + name;
                   const destination = targets[key] ?? name;
-                  const invalid =
-                    kind === '挂载目录'
-                      ? !destination.startsWith('/') ||
-                        destination.split('/').some((part) => part === '.' || part === '..')
-                      : !validTargetName(resourceKinds[kind], destination);
-                  const duplicate =
-                    kind !== '挂载目录' &&
-                    names.some(
-                      (other) =>
-                        other !== name && (targets[kind + '/' + other] ?? other) === destination,
-                    );
+                  const invalid = !validTargetName(resourceKinds[kind], destination);
+                  const duplicate = names.some(
+                    (other) =>
+                      other !== name && (targets[kind + '/' + other] ?? other) === destination,
+                  );
                   return (
                     <tr key={key}>
                       <td>{kind}</td>
