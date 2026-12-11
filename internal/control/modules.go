@@ -97,6 +97,9 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	if m["service-log-views"] || m["service-log-collector"] {
 		a.logViews(r)
 	}
+	if m["runtime-discovery"] {
+		a.discoveryRoutes(r)
+	}
 	if m["service-sampling"] {
 		a.route(r, "GET", "service-monitor-activity", 200, signed, (*request).monitorActivity)
 		a.serviceSampling(r)
