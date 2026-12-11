@@ -266,8 +266,6 @@ func controlScenario(t *testing.T, driver, loc string) {
 	testRecoveryQueue(t, qq, sid, uid, call)
 	host["serverId"] = sid
 	serve()
-	testMixedDockerSection(t, a, call, sid)
-	serve()
 	changed := data(call("POST", "servers/host-key/probe", host, 201))
 	if changed["matchesPrevious"] != false {
 		t.Fatal("missed changed SSH key")

@@ -224,7 +224,7 @@ func (q *request) captureMountReport() (any, error) {
 			if len(ts) != 1 || dockerEndpoint(ts[0]) != dockerEndpoint(target) {
 				status = "INTERRUPTED"
 			} else {
-				if e = q.linkContainers(host, sample.instances); e != nil {
+				if e = q.linkRuntimeInstances(host, "DOCKER", sample.instances); e != nil {
 					return nil, e
 				}
 				for i, v := range sample.instances {

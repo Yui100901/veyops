@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -19,7 +20,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const inventoryUnits = "systemctl list-units --type=service --full --all --plain --no-legend --no-pager && echo VEYOPS_UNIT_FILES && systemctl list-unit-files --type=service --full --no-legend --no-pager"
+const inventoryUnits = "export LC_ALL=C SYSTEMD_COLORS=0; systemctl list-units --type=service --full --all --plain --no-legend --no-pager && echo VEYOPS_UNIT_FILES && systemctl list-unit-files --type=service --full --no-legend --no-pager"
 
 func listedUnits(output string) ([]dockerinventory.Instance, bool) {
 	files := false
@@ -35,9 +36,47 @@ func listedUnits(output string) ([]dockerinventory.Instance, bool) {
 			continue
 		}
 		seen[fields[0]] = true
-		rows = append(rows, dockerinventory.Instance{Type: "SYSTEMD", Name: fields[0]})
+		unit := dockerinventory.Instance{Type: "SYSTEMD", Name: fields[0], ID: fields[0], Detail: fields[1], Status: "STOPPED", Associations: []map[string]any{}}
+		if !files {
+			unit.Status = "UNKNOWN"
+			unit.Detail = strings.Join(fields[2:min(4, len(fields))], " / ")
+			active, sub := "", ""
+			if len(fields) > 2 {
+				active = fields[2]
+			}
+			if len(fields) > 3 {
+				sub = fields[3]
+			}
+			unit.Active = slices.Contains([]string{"active", "activating", "reloading", "refreshing"}, active)
+			switch {
+			case active == "failed" || fields[1] == "error":
+				unit.Status = "FAILED"
+			case strings.HasPrefix(sub, "auto-restart"):
+				unit.Status = "RESTARTING"
+			case active == "active" || active == "reloading":
+				unit.Status = "RUNNING"
+			case active == "inactive" || active == "deactivating":
+				unit.Status = "STOPPED"
+			}
+		}
+		rows = append(rows, unit)
 	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })
 	return rows, files
+}
+func readSystemdInventory(client *transport.SSHClient) ([]dockerinventory.Instance, bool) {
+	s, e := client.NewSession()
+	if e != nil {
+		return nil, false
+	}
+	defer s.Close()
+	var out snapshotBuffer
+	s.Stdout = &out
+	s.Stderr = io.Discard
+	if e = s.Run(inventoryUnits); e != nil {
+		return nil, false
+	}
+	return listedUnits(out.buf.String())
 }
 func (q *request) probeDiscovered(t sshTarget) (rows []dockerinventory.Instance, complete bool) {
 	ctx, cancel := context.WithTimeout(q.Context(), 35*time.Second)
@@ -68,16 +107,7 @@ func (q *request) probeDiscovered(t sshTarget) (rows []dockerinventory.Instance,
 		}()
 		var units []dockerinventory.Instance
 		valid := false
-		if s, err := client.NewSession(); err == nil {
-			var out snapshotBuffer
-			s.Stdout = &out
-			s.Stderr = io.Discard
-			err = s.Run(inventoryUnits)
-			s.Close()
-			if err == nil {
-				units, valid = listedUnits(out.buf.String())
-			}
-		}
+		units, valid = readSystemdInventory(client)
 		d := <-docker
 		if d.ok {
 			rows = d.rows

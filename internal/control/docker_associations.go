@@ -131,11 +131,11 @@ func linkImageRows(server, fingerprint string, images []dockerinventory.Image, r
 	}
 	return nil
 }
-func (q *request) linkContainers(server string, instances []dockerinventory.Instance) error {
+func (q *request) linkRuntimeInstances(server string, kind string, instances []dockerinventory.Instance) error {
 	if len(instances) == 0 {
 		return nil
 	}
-	locations, e := q.rows(`select l.id as "locationId",l.monitor_enabled,l.selector_json,m.runtime_name,m.id as "monitorId",m.name as "monitorName",s.id as "serviceId",s.name as "serviceName",p.id as "projectId",p.name as "projectName" from service_log_sources l join service_monitors m on m.id=l.monitor_id left join services s on s.id=m.service_id left join projects p on p.id=m.project_id where l.server_id=? and l.removed_at is null and l.type='DOCKER' and s.archived_at is null and p.deleted_at is null order by m.name,l.id`, server)
+	locations, e := q.rows(`select l.id as "locationId",l.monitor_enabled,l.selector_json,m.runtime_name,m.id as "monitorId",m.name as "monitorName",s.id as "serviceId",s.name as "serviceName",p.id as "projectId",p.name as "projectName" from service_log_sources l join service_monitors m on m.id=l.monitor_id left join services s on s.id=m.service_id left join projects p on p.id=m.project_id where l.server_id=? and l.removed_at is null and l.type=? and s.archived_at is null and p.deleted_at is null order by m.name,l.id`, server, kind)
 	if e != nil {
 		return e
 	}
@@ -171,10 +171,13 @@ func (q *request) linkContainers(server string, instances []dockerinventory.Inst
 		runtime := v.Runtime
 		if runtime == "" {
 			runtime = v.Name
+			if kind == "SYSTEMD" {
+				runtime = strings.TrimSuffix(runtime, ".service")
+			}
 		}
 		for _, f := range filters {
 			s := f.sel
-			if (s.Kind == "RUNTIME_NAME" && runtime == f.runtime) || (s.Kind == "COMPOSE_SERVICE" && s.Project == v.Project && s.Service == v.Service) || (s.Kind == "CONTAINER_NAME" && s.Name == v.Name) {
+			if runtimeMatch(*v, s, f.runtime) {
 				v.Associations = append(v.Associations, f.data)
 			}
 		}
