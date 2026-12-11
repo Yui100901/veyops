@@ -249,7 +249,9 @@ async function checkRebuild(t: TestContext, databaseUrl?: string, live?: DockerE
     })
     .execute();
   if (live) {
-    await require('../../../../tools/go-wave6/rebuild-registration.cjs').verifyLiveGraphRebuild({
+    const fixture = '../../../../tools/go-wave6/rebuild-registration.cjs';
+    const { verifyLiveGraphRebuild } = await import(fixture);
+    await verifyLiveGraphRebuild({
       app,
       db,
       engine: live,
