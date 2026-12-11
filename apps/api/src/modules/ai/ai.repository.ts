@@ -482,7 +482,7 @@ export class AiRepository {
       .executeTakeFirst();
     return row ? (JSON.parse(row.content_json) as AiContextDto) : undefined;
   }
-  async messages(id: string, userId: string) {
+  async messages(id: string, userId: string, audience: 'model' | 'user' = 'model') {
     const conversation = await this.conversation(id, userId);
     const rows = await this.database.db
       .selectFrom('ai_messages')
@@ -498,7 +498,11 @@ export class AiRepository {
       if (!row.tool_call_json) continue;
       const meta = JSON.parse(row.tool_call_json);
       if (meta?.Kind !== 'tool-receipt-v1' && meta?.Kind !== 'tool-turn-v1') continue;
-      if (meta.Mode !== conversation.permission_mode || meta.ResourcesHash !== resourcesHash) {
+      // Focus changes constrain model replay. Reading history still requires the current grants.
+      if (
+        meta.Mode !== conversation.permission_mode ||
+        (audience === 'model' && meta.ResourcesHash !== resourcesHash)
+      ) {
         row.content_json = JSON.stringify({ accessKey: null, text: '' });
       } else if (meta.State === 'running') pending.set(meta.Proposal, row);
     }
