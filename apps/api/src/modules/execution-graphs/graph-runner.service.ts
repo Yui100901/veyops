@@ -1,3 +1,4 @@
+import { withGraphJoin, type GraphJoin } from './graph-join';
 import { releaseWorker } from '../pipelines/go-release-worker';
 import {
   BadRequestException,
@@ -4286,7 +4287,11 @@ export class GraphRunnerService implements OnModuleInit {
     return true;
   }
 
-  private async settle(runId: string) {
+  private settle(runId: string) {
+    return withGraphJoin((join) => this.settleGraph(runId, join));
+  }
+
+  private async settleGraph(runId: string, join: GraphJoin) {
     return this.database.db.transaction().execute(async (tx) => {
       const run = await this.lockRun(tx, runId);
       if (!run) return undefined;
@@ -4555,21 +4560,20 @@ export class GraphRunnerService implements OnModuleInit {
           continue;
         }
         const parents = selection.incoming.get(node.id) ?? [];
-        const failedParent = parents.find(({ from, when }) => {
-          const status = byId.get(from)!.status;
-          if (!isNodeTerminal(status)) return false;
-          if (status === 'FAILED' && when === undefined && continuesAfterFailure.has(from))
-            return false;
-          return when === 'PARTIAL_SUCCESS'
-            ? status !== 'PARTIAL_FAILED' || selection.matches.get(from) !== 'PARTIAL_SUCCESS'
-            : status !== 'SUCCESS';
-        });
-        if (failedParent) {
-          const parent = byId.get(failedParent.from)!;
-          await this.terminalNode(tx, row, 'SKIPPED', `上游节点「${parent.name}」未成功。`);
+        const gate = await join(
+          parents.map(({ from, when }) => ({
+            id: from,
+            status: byId.get(from)!.status,
+            when,
+            match: selection.matches.get(from),
+            continue: continuesAfterFailure.has(from),
+          })),
+        );
+        if (gate.state === 'skip') {
+          await this.terminalNode(tx, row, 'SKIPPED', `上游节点「${byId.get(gate.parent)!.name}」未成功。`);
           continue;
         }
-        if (parents.some(({ from }) => !isNodeTerminal(byId.get(from)!.status))) continue;
+        if (gate.state === 'wait') continue;
         if (plan && this.simplifiedRuns) {
           const selectedRelease =
             plan.release && selection.selected.has(plan.release.nodeId) ? plan.release : undefined;
@@ -5208,11 +5212,15 @@ export class GraphRunnerService implements OnModuleInit {
     }
     const current = await tx
       .selectFrom('execution_node_runs')
-      .select(['status', 'task_id'])
+      .select(['status', 'task_id', 'child_run_id', 'evidence_json'])
       .where('id', '=', node.id)
       .executeTakeFirstOrThrow();
     if (current.task_id === taskId) return;
-    if (current.status !== 'PENDING') {
+    // An earlier pass can replay a snapshot task after settle consumed its
+    // result and cleared task_id for the action stage on the same node.
+    if ((JSON.parse(current.evidence_json ?? '{}') as NodeEvidence).snapshotTaskId === taskId)
+      return;
+    if (current.status !== 'PENDING' || current.task_id || current.child_run_id) {
       if (workspace) throw new FlowWorkspaceBusy();
       throw new ConflictException('节点已停止等待');
     }
@@ -5736,6 +5744,8 @@ export class GraphRunnerService implements OnModuleInit {
           .where('status', '=', 'PENDING')
           .where('task_id', 'is', null)
           .where('child_run_id', 'is', null)
+          // A consumed snapshot can leave the node pending again for its next stage.
+          .where('evidence_json', node.evidence_json === null ? 'is' : '=', node.evidence_json)
           .execute();
       }
     }

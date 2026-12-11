@@ -25,6 +25,7 @@ on:
       - 'tools/acceptance/recreation-crash.cjs'
       - 'internal/dockerrecreation/**'
       - 'internal/dockerendpoint/**'
+      - 'internal/imagebuild/**'
       - 'internal/control/container_recovery*.go'
       - 'apps/api/src/modules/container-recreations/**'
       - 'apps/api/src/core/database/container-recreations.ts'
@@ -135,6 +136,7 @@ jobs:
           systemctl --user restart docker
           docker --host unix:///var/run/docker.sock pull "$TEST_DOCKER_IMAGE"
           go test -count=1 -run '^(TestLivePackageTargetNames|TestLiveMountInventory)$' ./internal/control
+          VEYOPS_BUILD_GO_BINARY="$RUNNER_TEMP/veyops" TEST_DOCKER_SOCKET=/var/run/docker.sock node --test --test-name-pattern='live Engine uses Dockerfile defaults' apps/api/dist/tests/docker-engine-image-rebuild.test.js
           node --test --test-name-pattern='two-daemon restoration' apps/api/dist/tests/docker-engine.test.js
           node --test --test-name-pattern='two-daemon restoration' apps/api/dist/tests/docker-engine-app-transfer.test.js
           node --test --test-name-pattern='two-daemon restoration' apps/api/dist/tests/docker-engine-fleet.test.js

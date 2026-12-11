@@ -47,3 +47,7 @@ GitHub Actions 的 Docker Engine smoke 工作流覆盖管理员态、rootless �
 使用同一 `VEYOPS_RELEASE_GO_BINARY` 时，Worker 将执行图审批决定、发布前的审批范围核对、Compose 应用和发布健康检查交给 Go。审批仍在运行记录的同一事务中落库。Compose 使用目标服务器的 SSH 指纹、凭据修订及 Docker socket，通过官方 Go 客户端核对 Engine、固定镜像和实例所有者，失败后核对旧实例的恢复状态。
 
 HTTP 探针从目标服务器访问服务，沿用目标的 DNS 和信任证书。自定义命令继续使用 Worker 已有的 SSH 会话执行与日志脱敏。只有明确的探针失败参与健康重试，连接中断或无法核对实例时保留未知状态。
+
+### Go 镜像构建
+
+将 Worker 的 `VEYOPS_BUILD_GO_BINARY` 设置为同版本 `veyops` 的绝对路径后，内置 Dockerfile 构建和历史镜像重建将已核验的 tar 字节流交给 Go Docker 客户端。管理端使用所选 Unix socket，目标端使用原 SSH 指纹和凭据；两端均在构建前复核 Engine ID，构建后按独立标签核对不可变镜像 ID。自定义构建命令继续由所选解释器执行。

@@ -100,6 +100,17 @@ def cluster(db):
         fail("ISOLATION_FAILED")
     return system
 
+def compatible_tool(db, name, archive_major=0):
+    try:
+        server_major = int(sql(db, "SHOW server_version_num;")) // 10000
+        version = tool([name, "--version"], db)
+        match = re.search(r"\(PostgreSQL\)\s+(\d+)\.", version)
+        if not match or int(match.group(1)) != server_major or server_major < archive_major:
+            fail("TOOL_VERSION_MISMATCH")
+        return server_major
+    except (ValueError, OSError, subprocess.SubprocessError):
+        fail("TOOL_VERSION_MISMATCH")
+
 def ident(s):
     if not isinstance(s, str) or not s or len(s.encode()) > 63 or "\0" in s:
         fail("CHECK_FAILED")
@@ -135,6 +146,7 @@ def restore(path):
             fail("ISOLATION_FAILED")
     except subprocess.SubprocessError:
         fail("ISOLATION_FAILED")
+    restore_major = compatible_tool(admin, "pg_restore", q.get("dumpMajor", 0))
     name = "veyops_verify_" + q["stageId"].replace("-","")
     ident_name = ident(name)
     # Never reuse or truncate an existing database. Only clean up a database this
@@ -154,7 +166,7 @@ def restore(path):
                 fail("CHECK_FAILED")
         except subprocess.SubprocessError:
             fail("CHECK_FAILED")
-        return {"database":name,"systemId":system}
+        return {"database":name,"systemId":system,"restoreMajor":restore_major}
     finally:
         try:
             if not oid or cluster(admin) != system or sql(admin, oid_sql) != oid:
@@ -210,10 +222,11 @@ def main():
                 return {}
             if action == "dump":
                 system = cluster(q["database"])
+                dump_major = compatible_tool(q["database"], "pg_dump")
                 tool(["pg_dump","--no-password","--format=custom","--file",stagepath],q["database"],True)
                 if cluster(q["database"]) != system:
                     fail("ISOLATION_FAILED")
-                return dict(read_digest(stagefd, "archive"), sourceSystemId=system)
+                return dict(read_digest(stagefd, "archive"), sourceSystemId=system, dumpMajor=dump_major)
             if action == "publish":
                 matches(read_digest(stagefd,"archive",True))
                 try:
