@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"github.com/Yui100901/veyops/internal/addressprobe"
 	"github.com/google/uuid"
 	"net/http/httptest"
@@ -69,6 +70,15 @@ func checkManualAddressReport(t *testing.T, q *request, service string, call fun
 	t.Helper()
 	id := uuid.NewString()
 	endpoint := "https://veyops-diagnostic.invalid/"
+	original := q.api.probeAddress
+	q.api.probeAddress = func(_ context.Context, url string) addressprobe.Result {
+		if url != endpoint {
+			return addressprobe.Result{Status: "UNKNOWN"}
+		}
+		stage := "DNS"
+		return addressprobe.Result{Status: "DOWN", Category: "NETWORK", Trace: addressprobe.Trace{Stage: &stage}}
+	}
+	defer func() { q.api.probeAddress = original }()
 	if _, e := q.exec("insert into service_addresses(id,service_id,name,url,position) values(?,?,'diagnostic',?,29)", id, service, endpoint); e != nil {
 		t.Fatal(e)
 	}

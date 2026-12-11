@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Yui100901/veyops/internal/addressprobe"
 	"github.com/Yui100901/veyops/internal/secrets"
 	"github.com/Yui100901/veyops/internal/store"
 	"github.com/Yui100901/veyops/internal/transport"
@@ -23,6 +24,7 @@ import (
 )
 
 type API struct {
+	probeAddress      func(context.Context, string) addressprobe.Result
 	directoryScans    mountGate
 	CapacityPlanner   *url.URL
 	RegistryTransport http.RoundTripper
@@ -42,7 +44,7 @@ type API struct {
 }
 
 func New(db *store.Store, secure bool) *API {
-	return &API{archiveSlots: make(chan struct{}, 2), Connections: &transport.Limits{}, Database: db, Secure: secure, hashSlots: make(chan struct{}, 4), refSlots: make(chan struct{}, 4), probeSlots: make(chan struct{}, 4)}
+	return &API{probeAddress: addressprobe.Check, archiveSlots: make(chan struct{}, 2), Connections: &transport.Limits{}, Database: db, Secure: secure, hashSlots: make(chan struct{}, 4), refSlots: make(chan struct{}, 4), probeSlots: make(chan struct{}, 4)}
 }
 
 type problem struct {

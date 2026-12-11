@@ -127,7 +127,7 @@ func (q *request) readAddressAt(c addressClaim, valid func() (bool, error)) (add
 		if e != nil || !ok {
 			return unknown, e
 		}
-		return addressprobe.Check(ctx, c.url), nil
+		return q.api.probeAddress(ctx, c.url), nil
 	}
 	if c.target.ID == "" {
 		return unknown, nil
