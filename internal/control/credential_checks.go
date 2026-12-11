@@ -131,8 +131,14 @@ func (a *API) verifyUsage(q *request) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(q.Context(), 20*time.Second)
 	defer cancel()
+	var address string
 	if kind == "server" {
-		release, err := a.Connections.Acquire(ctx, target, false)
+		b, err := q.checkBinding(id, kind, target)
+		if err != nil {
+			return nil, err
+		}
+		address = b.sshAddress()
+		release, err := a.Connections.Acquire(ctx, address, false)
 		if err != nil {
 			return nil, reject(503, "连接检查繁忙")
 		}
@@ -151,6 +157,9 @@ func (a *API) verifyUsage(q *request) (any, error) {
 	status := "FAILED"
 	var sample serverSample
 	if kind == "server" {
+		if before.sshAddress() != address {
+			return nil, reject(409, "服务器配置已变化，请重新检测")
+		}
 		sample = probeBoundServer(ctx, before, a.Vault)
 		if sample.err == nil {
 			status = "VERIFIED"
