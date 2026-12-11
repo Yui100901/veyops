@@ -19,6 +19,7 @@ async function eventually(fn) {
   assert.fail('Timed out awaiting task receipt');
 }
 async function run(driver, url) {
+  let heldPlanStep;
   const data = await mkdtemp(join(tmpdir(), 'veyops-worker-'));
   const secret = randomBytes(24).toString('hex');
   Object.assign(process.env, {
@@ -43,7 +44,6 @@ async function run(driver, url) {
   const monitor = monitorFixture(data);
   const clients = new Set(),
     dispatched = [];
-  let heldPlanStep;
   const ssh = new Server({ hostKeys: [key] }, (client) => {
     clients.add(client);
     client.on('error', () => {}).on('close', () => clients.delete(client));
