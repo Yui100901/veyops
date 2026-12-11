@@ -138,7 +138,7 @@ jobs:
           go test -count=1 -run '^(TestLivePackageTargetNames|TestLiveMountInventory)$' ./internal/control
           VEYOPS_BUILD_GO_BINARY="$RUNNER_TEMP/veyops" TEST_DOCKER_SOCKET=/var/run/docker.sock node --test --test-name-pattern='live Engine uses Dockerfile defaults' apps/api/dist/tests/docker-engine-image-rebuild.test.js
           node --test --test-name-pattern='two-daemon restoration' apps/api/dist/tests/docker-engine.test.js
-          node --test --test-name-pattern='two-daemon restoration' apps/api/dist/tests/docker-engine-app-transfer.test.js
+          VEYOPS_APP_TRANSFER_GO_BINARY="$RUNNER_TEMP/veyops" node --test --test-name-pattern='two-daemon restoration' apps/api/dist/tests/docker-engine-app-transfer.test.js
           node --test --test-name-pattern='two-daemon restoration' apps/api/dist/tests/docker-engine-fleet.test.js
       - name: Verify pull and push against a disposable private registry
         env:

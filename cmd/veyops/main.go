@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/Yui100901/veyops/internal/apptransfer"
 	"github.com/Yui100901/veyops/internal/backup"
 	"github.com/Yui100901/veyops/internal/flowjoin"
 	"github.com/Yui100901/veyops/internal/imagebuild"
@@ -76,6 +77,8 @@ func run(ctx context.Context, args []string) error {
 			return bootstrap.ApplyDecision(ctx, os.Stdin, os.Stdout)
 		case "tool-receipt":
 			return bootstrap.ToolReceipt(ctx, os.Stdin, os.Stdout)
+		case "app-volume-copy":
+			return apptransfer.Run(ctx, os.Stdin, os.Stdout)
 		case "pg-archive-transfer":
 			return pgarchive.Run(ctx, os.Stdin)
 		case "target-git":
