@@ -21,6 +21,13 @@ func checkIncidentClaims(t *testing.T, q *request, loc string, call func(string,
 		}
 	}
 	add(id, "EXITED", "EXITED", at)
+	context := data(call("GET", "service-monitor-events/"+id+"/context", nil, 200))
+	monitor := field(context, "monitorId")
+	history := data(call("GET", "service-monitors/"+monitor+"/events?eventId="+id, nil, 200))
+	if len(items(history["items"])) != 1 || context["locationId"] != loc {
+		t.Fatal(context, history)
+	}
+	call("GET", "service-monitors/"+monitor+"/events?cursor=invalid", nil, 400)
 	checkChangeTimeline(t, q, id, loc, at, call, data)
 	path := "service-monitor-events/" + id + "/collaboration"
 	router := chi.NewRouter()
