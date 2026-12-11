@@ -1137,7 +1137,7 @@ export class ArtifactsService {
         .where('lifecycle_state', '=', 'ACTIVE')
         .executeTakeFirst();
       if (!row) continue;
-      const check = await this.check(row);
+      const check = await this.check(row, undefined, 'imageId');
       await this.recordCheck(row, check, userId);
       await this.audit?.record(userId, 'artifact.verify', 'artifact', instance.id, {
         artifactId,
@@ -1147,13 +1147,17 @@ export class ArtifactsService {
     return this.detail(artifactId);
   }
 
-  private async check(row: Instance, target?: SshTarget): Promise<Verification> {
+  private async check(
+    row: Instance,
+    target?: SshTarget,
+    imageLookup: 'reference' | 'imageId' = 'reference',
+  ): Promise<Verification> {
     const physical = physicalOf(row);
     if (physical && !archivedWorkspace(physical, row.storage_type))
       return this.physical
         ? physical.publishedImage
-          ? this.physical.verifyFlowImage(physical, target)
-          : this.physical.verify(physical, target)
+          ? this.physical.verifyFlowImage(physical, target, undefined, imageLookup)
+          : this.physical.verify(physical, target, undefined, imageLookup)
         : {
             status: 'UNVERIFIABLE',
             reason: '产物实物验证服务不可用',

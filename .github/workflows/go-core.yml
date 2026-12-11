@@ -90,6 +90,24 @@ jobs:
           VEYOPS_TEST_GRAPH_GATEWAY="$RUNNER_TEMP/veyops" node --test --test-concurrency=1 apps/api/dist/tests/graph-execution-plan.test.js apps/api/dist/tests/target-batch-preview.test.js
       - name: Exercise pinned Go checkout through the workspace service
         run: VEYOPS_WORKSPACE_GO_BINARY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/repository-metadata.test.js apps/api/dist/tests/flow-workspace.test.js apps/api/dist/tests/workspace-directory-availability.test.js apps/api/dist/tests/graph-work-directory-artifacts.test.js
+      - name: Verify historical image provenance after a real Docker rebuild replaces its tag
+        run: |
+          mkdir "$RUNNER_TEMP/history-build"
+          cd "$RUNNER_TEMP/history-build"
+          printf 'FROM scratch\nCOPY version /version\n' > Dockerfile
+          echo first > version
+          docker build -t veyops-history-test:release .
+          docker tag veyops-history-test:release veyops-history-test:original
+          VEYOPS_TEST_HISTORICAL_IMAGE_ID="$(docker image inspect --format '{{.Id}}' veyops-history-test:original)"
+          VEYOPS_TEST_HISTORICAL_PLATFORM="$(docker image inspect veyops-history-test:original | jq -er '.[0] | [.Os,.Architecture,.Variant] | map(select(length > 0)) | join("/")')"
+          VEYOPS_TEST_HISTORICAL_ENGINE="$(docker info --format '{{.ID}}')"
+          test -n "$VEYOPS_TEST_HISTORICAL_IMAGE_ID" && test -n "$VEYOPS_TEST_HISTORICAL_ENGINE"
+          export VEYOPS_TEST_HISTORICAL_IMAGE_ID VEYOPS_TEST_HISTORICAL_PLATFORM VEYOPS_TEST_HISTORICAL_ENGINE
+          echo second > version
+          docker build -t veyops-history-test:release .
+          cd "$GITHUB_WORKSPACE"
+          go test -count=1 ./internal/control -run '^TestLiveRetaggedBuild$'
+          node --test apps/api/dist/tests/flow-image-artifact.test.js
       - name: Verify artifact deployment preflight on Linux
         run: node --test apps/api/dist/tests/pipeline-delivery.test.js
       - name: Test scheduler and observation contracts on both databases

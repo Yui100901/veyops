@@ -28,7 +28,7 @@ func (q *request) imageWritable(server, tag string, im client.ImageInspectResult
 	}
 	if im.ID != "" {
 		images := []dockerinventory.Image{{ID: im.ID, Tags: im.RepoTags, Digests: im.RepoDigests}}
-		if err = q.linkImages(server, images); err != nil {
+		if err = q.linkImages(server, "", images); err != nil {
 			return err
 		}
 		if len(images[0].Artifacts) > 0 {

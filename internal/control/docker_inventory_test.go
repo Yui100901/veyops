@@ -6,7 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/Yui100901/veyops/internal/dockerinventory"
 )
 
 func TestDockerEndpointRotation(t *testing.T) {
@@ -46,5 +51,79 @@ func testMixedDockerSection(t *testing.T, a *API, call func(string, string, obje
 	d := envelope.Data
 	if len(d.Items) != 1 || d.Items[0]["id"] != "example.service" || len(d.Errors) != 1 || d.Errors[0]["type"] != "DOCKER" {
 		t.Fatal("offline Docker hid independent systemd results", d)
+	}
+}
+
+func registeredImageRow(imageID, engineID, tag string) object {
+	return object{
+		"id": "artifact", "storage_type": "REMOTE_IMAGE", "storage_key": tag,
+		"server_id": "builder", "image_digest": imageID,
+		"physical_json": encode(object{"location": "DOCKER_ENGINE", "serverId": "builder",
+			"engineId": engineID, "imageId": imageID, "hostKeyFingerprint": "pinned"}),
+	}
+}
+
+func TestRegisteredImageAfterRetag(t *testing.T) {
+	original := "sha256:" + strings.Repeat("a", 64)
+	replacement := "sha256:" + strings.Repeat("b", 64)
+	tag := "orders:release"
+	for _, tc := range []struct {
+		name, server, engine, fingerprint, recordedEngine string
+		wantLink                                          bool
+	}{
+		{"recorded", "builder", "engine", "pinned", "engine", true},
+		{"new daemon", "builder", "other", "pinned", "engine", false},
+		{"unknown daemon", "builder", "", "pinned", "engine", false},
+		{"changed host key", "builder", "engine", "other", "engine", false},
+		{"another server", "other", "engine", "pinned", "engine", false},
+		{"missing recorded daemon", "builder", "engine", "pinned", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			images := []dockerinventory.Image{{ID: original, EngineID: tc.engine}, {ID: replacement, EngineID: tc.engine, Tags: []string{tag}}}
+			rows := []object{registeredImageRow(original, tc.recordedEngine, tag)}
+			if err := linkImageRows(tc.server, tc.fingerprint, images, rows); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantLink {
+				if len(images[0].Artifacts) != 1 || images[0].Artifacts[0]["match"] != "IDENTITY" || images[0].Artifacts[0]["reference"] != original ||
+					len(images[1].Artifacts) != 1 || images[1].Artifacts[0]["match"] != "TAG_CHANGED" {
+					t.Fatal(images)
+				}
+			} else if len(images[0].Artifacts) != 0 || len(images[1].Artifacts) != 0 {
+				t.Fatal(images)
+			}
+		})
+	}
+}
+
+func TestLiveRetaggedBuild(t *testing.T) {
+	old := os.Getenv("VEYOPS_TEST_HISTORICAL_IMAGE_ID")
+	if old == "" {
+		t.Skip("requires a pair of real builds that replaced the same tag")
+	}
+	reader, err := dockerinventory.Open("/var/run/docker.sock", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	images, err := reader.Images(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := os.Getenv("VEYOPS_TEST_HISTORICAL_ENGINE")
+	const tag = "veyops-history-test:release"
+	if err = linkImageRows("builder", "pinned", images, []object{registeredImageRow(old, engine, tag)}); err != nil {
+		t.Fatal(err)
+	}
+	var foundOriginal, foundMovedTag bool
+	for _, image := range images {
+		if image.ID == old {
+			foundOriginal = !slices.Contains(image.Tags, tag) && len(image.Artifacts) == 1 && image.Artifacts[0]["match"] == "IDENTITY"
+		} else if slices.Contains(image.Tags, tag) {
+			foundMovedTag = len(image.Artifacts) == 1 && image.Artifacts[0]["match"] == "TAG_CHANGED"
+		}
+	}
+	if !foundOriginal || !foundMovedTag {
+		t.Fatalf("old identity %t, moved tag %t", foundOriginal, foundMovedTag)
 	}
 }
