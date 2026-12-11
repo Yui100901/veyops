@@ -171,13 +171,21 @@ func TestLiveDMMediaTransfer(t *testing.T) {
 	defer cli(target, "network", "rm", net)
 	defer cli(target, "volume", "rm", vol)
 	defer cli(target, "rm", name)
+	// The receipt is an append-only sequence of intentions and observations.
+	verified := map[string]bool{}
 	for _, item := range receipt.Items {
 		if item.Outcome != restore.Committed {
-			t.Fatalf("uncommitted item: %+v", item)
+			continue
 		}
 		evidence, err := restore.Reconcile(ctx, dst, item)
 		if err != nil || !evidence.Exists || !evidence.Matches {
 			t.Fatalf("restore evidence for %s: %+v %v", item.Kind, evidence, err)
+		}
+		verified[item.Kind] = true
+	}
+	for _, kind := range []string{"image", "volume", "network", "container"} {
+		if !verified[kind] {
+			t.Fatalf("missing committed receipt for %s", kind)
 		}
 	}
 	checkPresence(true)
