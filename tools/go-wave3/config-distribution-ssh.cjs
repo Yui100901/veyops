@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const { randomBytes, randomUUID } = require('node:crypto');
-const { mkdtemp, readFile, rm } = require('node:fs/promises');
+const { mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -11,25 +11,6 @@ const remoteFile = '/fixture/config.json';
 const candidate = '{"revision":"next"}';
 const prior = (name) => JSON.stringify({ original: name });
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8' }).trim();
-const startSSH = (id) =>
-  docker(
-    'exec',
-    id,
-    '/usr/sbin/sshd',
-    '-f',
-    '/dev/null',
-    '-h',
-    '/run/fixture-key',
-    '-o',
-    'PidFile=/run/fixture-sshd.pid',
-    '-o',
-    'AuthorizedKeysFile=/etc/fixture.pub',
-    '-o',
-    'AuthenticationMethods=publickey',
-    '-o',
-    'AllowUsers=fixture',
-  );
-
 async function verify(driver, url) {
   const binary = process.env.VEYOPS_BINARY;
   const image = process.env.VEYOPS_CONFIG_SSH_IMAGE;
@@ -85,8 +66,10 @@ async function verify(driver, url) {
       const id = docker('create', '--tmpfs', '/fixture', '-p', '127.0.0.1::22', image);
       containers.push(id);
       docker('start', id);
-      docker('cp', clientKey + '.pub', id + ':/etc/fixture.pub');
-      docker('exec', id, 'chmod', '644', '/etc/fixture.pub');
+      const authorized = '/home/fixture/.ssh/authorized_keys';
+      docker('cp', clientKey + '.pub', id + ':' + authorized);
+      docker('exec', id, 'chown', 'fixture:fixture', authorized);
+      docker('exec', id, 'chmod', '600', authorized);
       docker('exec', id, 'chown', 'fixture:fixture', '/fixture');
       docker('exec', id, 'ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', '/run/fixture-key');
       const write = (value) =>
@@ -96,8 +79,62 @@ async function verify(driver, url) {
       const read = () => docker('exec', id, 'cat', remoteFile);
       const inode = () => docker('exec', id, 'stat', '-c', '%i', remoteFile);
       write(prior(name));
-      startSSH(id);
       const port = Number(docker('port', id, '22/tcp').split(':').at(-1));
+      const knownHosts = join(data, 'known-host-' + name);
+      const publicKey = docker('exec', id, 'cat', '/run/fixture-key.pub');
+      await writeFile(knownHosts, '[127.0.0.1]:' + port + ' ' + publicKey + '\n');
+      async function start() {
+        docker(
+          'exec',
+          '-d',
+          id,
+          '/usr/sbin/sshd',
+          '-D',
+          '-E',
+          '/run/fixture-sshd.log',
+          '-f',
+          '/etc/ssh/fixture.conf',
+        );
+        let error;
+        for (let attempt = 0; attempt < 20; attempt++) {
+          const probe = spawnSync(
+            'ssh',
+            [
+              '-F',
+              '/dev/null',
+              '-o',
+              'BatchMode=yes',
+              '-o',
+              'IdentitiesOnly=yes',
+              '-o',
+              'StrictHostKeyChecking=yes',
+              '-o',
+              'UserKnownHostsFile=' + knownHosts,
+              '-o',
+              'ConnectTimeout=2',
+              '-i',
+              clientKey,
+              '-p',
+              String(port),
+              'fixture@127.0.0.1',
+              'python3 -I -S -c "import configparser, ctypes"',
+            ],
+            { encoding: 'utf8', timeout: 4000 },
+          );
+          if (probe.status === 0) return;
+          error = probe.stderr || String(probe.error);
+          await delay(100);
+        }
+        assert.fail(
+          'OpenSSH host ' +
+            name +
+            ': ' +
+            error +
+            '\n' +
+            docker('exec', id, 'tail', '-12', '/run/fixture-sshd.log'),
+        );
+      }
+      await start();
       const fingerprint = docker('exec', id, 'ssh-keygen', '-lf', '/run/fixture-key.pub').split(
         /\s+/,
       )[1];
@@ -109,7 +146,7 @@ async function verify(driver, url) {
         credentialId: credential.id,
         hostKeyFingerprint: fingerprint,
       });
-      return { id, serverId: server.id, read, write, inode };
+      return { id, serverId: server.id, read, write, inode, start };
     }
     async function finish(taskId, expected) {
       const end = Date.now() + 60_000;
@@ -162,7 +199,7 @@ async function verify(driver, url) {
     assert.equal(b.read(), prior('B'));
     const aInstalled = a.inode();
 
-    startSSH(b.id);
+    await b.start();
     await request(firstPath + '/retry-preview', { serverIds: [a.serverId] }, 409);
     const retry = await request(firstPath + '/retry-preview', { serverIds: [b.serverId] });
     assert.deepEqual(
@@ -201,6 +238,14 @@ async function verify(driver, url) {
       driver,
       'two OpenSSH hosts passed distribution, isolated retry and guarded restore',
     );
+  } catch (error) {
+    for (const id of containers) {
+      const log = spawnSync('docker', ['exec', id, 'tail', '-12', '/run/fixture-sshd.log'], {
+        encoding: 'utf8',
+      });
+      if (log.stdout) console.error(log.stdout.trimEnd());
+    }
+    throw error;
   } finally {
     try {
       await gateway?.stop();
