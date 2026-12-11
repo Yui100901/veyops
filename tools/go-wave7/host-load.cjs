@@ -113,6 +113,8 @@ async function measureHostLoad({ db, app, gateway, cookie, servers, dispatched, 
       return t.finished_at - task.created_at;
     });
     const elapsed = task.finished_at - task.created_at;
+    const queueMs = task.started_at - task.created_at;
+    const targetP95 = percentile(latency, 0.95);
     return {
       owner,
       count,
@@ -127,12 +129,13 @@ async function measureHostLoad({ db, app, gateway, cookie, servers, dispatched, 
               rssAfterBytes: after.rssBytes,
             }
           : null,
-      queueMs: task.started_at - task.created_at,
+      queueMs,
+      claimedToTargetP95Ms: targetP95 - queueMs,
       endToEndMs: elapsed,
       targetsPerSecond: (count * 1000) / Math.max(1, elapsed),
       targetLatencyMs: {
         p50: percentile(latency, 0.5),
-        p95: percentile(latency, 0.95),
+        p95: targetP95,
         p99: percentile(latency, 0.99),
       },
     };
@@ -153,16 +156,21 @@ async function measureHostLoad({ db, app, gateway, cookie, servers, dispatched, 
     await tsWorker.shutdown();
   }
   const comparison = [1, 10, 50].map((count) => {
-    const median = (owner) =>
-      percentile(
-        rounds
-          .filter((r) => r.count === count && r.owner === owner)
-          .map((r) => r.targetLatencyMs.p95),
-        0.5,
-      );
-    const goMs = median('go'),
-      tsMs = median('ts');
-    return { count, goMs, tsMs, needsReview: goMs > tsMs * 1.1 };
+    const median = (owner, metric) =>
+      percentile(rounds.filter((r) => r.count === count && r.owner === owner).map(metric), 0.5);
+    const p95 = (r) => r.targetLatencyMs.p95;
+    const goMs = median('go', p95),
+      tsMs = median('ts', p95);
+    const queue = (r) => r.queueMs;
+    const execution = (r) => r.claimedToTargetP95Ms;
+    return {
+      count,
+      goMs,
+      tsMs,
+      needsReview: goMs > tsMs * 1.1,
+      queueMs: { go: median('go', queue), ts: median('ts', queue) },
+      claimedToTargetP95Ms: { go: median('go', execution), ts: median('ts', execution) },
+    };
   });
   const report = {
     revision: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),

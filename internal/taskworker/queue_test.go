@@ -151,15 +151,15 @@ func TestFencingAndRecovery(t *testing.T) {
 			if e != nil || !ok {
 				t.Fatal(ok, e)
 			}
-			step, e := winner.beginStep(ctx, job, v, p.Steps[0], 0)
+			step, e := winner.beginStep(ctx, job, v, p.Steps[0], 0, nil)
 			if e != nil {
 				t.Fatal(e)
 			}
 			if i == 0 {
-				if e = winner.receipt(ctx, job, step, true, success()); e != nil {
-					t.Fatal(e)
+				if e = winner.finishTarget(ctx, job, step, "missing-target", success(), success()); !errors.Is(e, ErrLease) {
+					t.Fatal("expected missing target to roll back terminal step", e)
 				}
-				if e = winner.receipt(ctx, job, v.RowID, false, success()); e != nil {
+				if e = winner.finishTarget(ctx, job, step, v.RowID, success(), success()); e != nil {
 					t.Fatal(e)
 				}
 			}
@@ -335,7 +335,7 @@ func TestRecoveryBeforeDispatchAndAfterTargetReceipt(t *testing.T) {
 				if !ok || e != nil {
 					t.Fatal(e)
 				}
-				step, e := q.beginStep(ctx, j, b, p.Steps[0], 0)
+				step, e := q.beginStep(ctx, j, b, p.Steps[0], 0, nil)
 				if e != nil {
 					t.Fatal(e)
 				}
@@ -362,5 +362,46 @@ func TestRecoveryBeforeDispatchAndAfterTargetReceipt(t *testing.T) {
 				t.Fatal(pending, e)
 			}
 		}
+	})
+}
+
+func TestHostReclaimsSlotWithoutWaitingForPoll(t *testing.T) {
+	databases(t, func(t *testing.T, q, _ *Queue) {
+		seedJob(t, q, 1)
+		started := make(chan struct{}, 2)
+		resume := make(chan struct{})
+		exec := func(ctx context.Context, _ Target, _ string, _ func([]byte) error, _ func(context.Context) error) Result {
+			started <- struct{}{}
+			select {
+			case <-resume:
+			case <-ctx.Done():
+			}
+			return success()
+		}
+		host := NewHost(q, exec, t.TempDir(), 1)
+		host.tick = time.Hour
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- host.Run(ctx) }()
+		release := sync.OnceFunc(func() { close(resume) })
+		defer func() {
+			release()
+			cancel()
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		}()
+		awaitDispatch := func() {
+			t.Helper()
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("expected dispatch before the next polling tick")
+			}
+		}
+		awaitDispatch()
+		seedJob(t, q, 1)
+		release()
+		awaitDispatch()
 	})
 }

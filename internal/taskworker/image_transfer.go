@@ -52,7 +52,7 @@ func (h *Host) runImageTransfer(ctx context.Context, j *Job, p Plan, bindings []
 	}
 	steps := map[string]string{}
 	for _, b := range bindings {
-		id, err := h.queue.beginStep(ctx, j, b, p.Steps[0], 0)
+		id, err := h.queue.beginStep(ctx, j, b, p.Steps[0], 0, nil)
 		if err != nil {
 			return err
 		}

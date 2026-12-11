@@ -54,6 +54,7 @@ func (q *request) enqueueOperation(in operationSubmission) (string, error) {
 			return "", err
 		}
 	}
+	q.enqueuedTask = true
 	return id, nil
 }
 

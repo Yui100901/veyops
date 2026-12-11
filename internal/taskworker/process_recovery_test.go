@@ -47,7 +47,7 @@ func TestCrashWorkerFixture(t *testing.T) {
 		if !ok || e != nil {
 			t.Fatal("admission", e)
 		}
-		step, e := q.beginStep(ctx, j, b, p.Steps[0], 0)
+		step, e := q.beginStep(ctx, j, b, p.Steps[0], 0, nil)
 		if e != nil {
 			t.Fatal(e)
 		}

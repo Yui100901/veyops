@@ -200,6 +200,7 @@ func Serve(ctx context.Context) error {
 			}
 			queue := taskworker.NewQueue(writer)
 			worker = taskworker.NewHost(queue, taskworker.SSH(queue, api.Vault), env("DATA_DIR", "data"), slots)
+			api.WakeWorker = worker.Wake
 			if protectionEnabled {
 				worker.Maintenance = append(worker.Maintenance, periodicScan(15*time.Second, api.AdvanceProtection))
 			}
