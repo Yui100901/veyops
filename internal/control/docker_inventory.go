@@ -71,10 +71,23 @@ func (q *request) withDockerSSH(ctx context.Context, t sshTarget, f func(*transp
 		return e
 	}
 	r := binding.row
-	if field(r, "nonce") != t.Nonce || q.api.Vault == nil {
+	if field(r, "nonce") != t.Nonce {
 		return reject(409, "服务器凭据已变化，请刷新")
 	}
-	creds, e := q.api.Vault.Open(secrets.Envelope{Nonce: t.Nonce, Ciphertext: field(r, "ciphertext"), Tag: field(r, "auth_tag")})
+	vault := q.api.Vault
+	if vault == nil {
+		// Offline modules can start without a key. Resolve the installation key
+		// when their first online check actually needs the server credential.
+		key, err := secrets.Key()
+		if err != nil {
+			return reject(503, "在线核对需要配置平台凭据加密密钥")
+		}
+		vault, e = secrets.New(key)
+		if e != nil {
+			return e
+		}
+	}
+	creds, e := vault.Open(secrets.Envelope{Nonce: t.Nonce, Ciphertext: field(r, "ciphertext"), Tag: field(r, "auth_tag")})
 	if e != nil {
 		return e
 	}
