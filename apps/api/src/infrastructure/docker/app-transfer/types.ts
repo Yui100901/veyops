@@ -77,12 +77,13 @@ export interface RestoreInput {
   prefix: string;
   start: boolean;
   empty: boolean;
+  portMap?: Record<string, { ip: string; host: string }>;
   networkMap?: Record<string, string>;
   volumeMap: Record<string, string>;
   bindMap: Record<string, string>;
 }
 export interface Action {
-  kind: 'container' | 'network' | 'volume' | 'image';
+  kind: 'container' | 'network' | 'volume' | 'image' | 'port';
   name: string;
   action: string;
 }

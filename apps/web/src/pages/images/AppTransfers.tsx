@@ -15,8 +15,9 @@ type Volume = {
   archive?: { bytes: number };
   tree?: { files: number; bytes: number; digest: string };
 };
+type PublishedPort = { port: string; ip: string; host: string };
 type Summary = {
-  containers: { name: string; image: string; mounts: Mount[] }[];
+  containers: { name: string; image: string; mounts: Mount[]; ports: PublishedPort[] }[];
   networks: { name: string }[];
   volumes: Volume[];
   images: { id: string; archive?: { bytes: number } }[];
@@ -57,6 +58,7 @@ const labels: Record<string, string> = {
   image: '镜像',
   container: '容器',
   network: '网络',
+  port: '发布端口',
 };
 function toggle(items: string[], id: string) {
   return items.includes(id) ? items.filter((x) => x !== id) : [...items, id];
@@ -187,6 +189,7 @@ function TransferForm({
     [start, setStart] = useState(false),
     [empty, setEmpty] = useState(false),
     [prefix, setPrefix] = useState(''),
+    [portMap, setPortMap] = useState<Record<string, { ip: string; host: string }>>({}),
     [networkMap, setNetworkMap] = useState<Record<string, string>>({}),
     [vmap, setVmap] = useState<Record<string, string>>({}),
     [bmap, setBmap] = useState<Record<string, string>>({}),
@@ -225,6 +228,7 @@ function TransferForm({
     setError('');
   }
   function mappings() {
+    setPortMap({});
     setNetworkMap({});
     setVmap({});
     setBmap({});
@@ -250,7 +254,16 @@ function TransferForm({
                 offline,
                 quiesced: quiet,
               }
-            : { packageId: pkg, prefix, start, empty, networkMap, volumeMap: vmap, bindMap: bmap },
+            : {
+                packageId: pkg,
+                prefix,
+                start,
+                empty,
+                networkMap,
+                portMap,
+                volumeMap: vmap,
+                bindMap: bmap,
+              },
         );
         setPreview(p);
         setChoices({ vol: p.volumeOptions ?? [], bind: p.bindOptions ?? [] });
@@ -394,6 +407,42 @@ function TransferForm({
                   />
                 </Field>
               ))}
+            {pack.data?.summary.containers.flatMap((c) =>
+              (c.ports ?? []).map((p) => {
+                const key = [c.name, p.port, p.ip, p.host].join('/');
+                const value = portMap[key] ?? p;
+                const label =
+                  c.name + ' · ' + p.port + '（源 ' + (p.ip || '*') + ':' + p.host + '）';
+                return (
+                  <div key={key}>
+                    <Field label={'目标监听地址 · ' + label}>
+                      <input
+                        value={value.ip}
+                        placeholder="所有地址"
+                        onChange={(e) =>
+                          setPortMap({
+                            ...portMap,
+                            [key]: { ip: e.target.value, host: value.host },
+                          })
+                        }
+                      />
+                    </Field>
+                    <Field label={'目标宿主端口 · ' + label}>
+                      <input
+                        type="number"
+                        required
+                        min={1}
+                        max={65535}
+                        value={value.host}
+                        onChange={(e) =>
+                          setPortMap({ ...portMap, [key]: { ip: value.ip, host: e.target.value } })
+                        }
+                      />
+                    </Field>
+                  </div>
+                );
+              }),
+            )}
             {pack.data?.summary.volumes.map((v) => (
               <div key={v.name}>
                 {v.archive ? (

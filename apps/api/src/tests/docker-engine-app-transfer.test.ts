@@ -241,6 +241,37 @@ test('custom network mappings freeze one target identity per source network', as
     /目标状态已变化/,
   );
 });
+test('fixed published-port overrides retain the source binding and are rechecked after image transfer', async () => {
+  const { e, db } = target(),
+    m = manifest();
+  m.containers[0].ports = [{ port: '80/tcp', ip: '127.0.0.1', host: '8050' }];
+  const key = 'app/80/tcp/127.0.0.1/8050';
+  const input = { ...options, portMap: { [key]: { ip: '127.0.0.1', host: '8051' } } };
+  const invalidMappings: Array<Record<string, { ip: string; host: string }>> = [
+    { unknown: { ip: '', host: '8051' } },
+    { [key]: { ip: 'invalid', host: '80' } },
+    { [key]: { ip: '', host: '0' } },
+  ];
+  for (const portMap of invalidMappings)
+    await assert.rejects(restorePlan(e, m, { ...options, portMap }, 'owner'), /映射无效/);
+  const p = await restorePlan(e, m, input, 'owner');
+  assert.ok(p.actions.some((a) => a.kind === 'port' && a.action === '127.0.0.1:8051'));
+  assert.equal(m.containers[0].ports[0].host, '8050');
+  e.stream = async () => assert.fail('port conflict must prevent container creation');
+  await assert.rejects(
+    restoreApp(e, m, input, 'owner', '', p.fingerprint, async (kind) => {
+      if (kind === 'image')
+        db['/containers/json?all=1'] = [
+          {
+            Id: 'occupant',
+            Names: ['/new'],
+            Ports: [{ IP: '127.0.0.1', PublicPort: 8051, Type: 'tcp' }],
+          },
+        ];
+    }),
+    /目标端口已被占用/,
+  );
+});
 test('restore preflight blocks missing data, incompatible platforms and conflicting ports; target drift aborts before writes', async () => {
   const { e, db } = target(),
     m = manifest();
@@ -428,8 +459,12 @@ test(
           ).Id;
           serviceId = await api.create(name + '-web', {
             Image: imageId,
+            ExposedPorts: { '8080/tcp': {} },
             Cmd: ['sleep', '600'],
-            HostConfig: { NetworkMode: sourceNetwork },
+            HostConfig: {
+              NetworkMode: sourceNetwork,
+              PortBindings: { '8080/tcp': [{ HostIp: '127.0.0.1', HostPort: '28671' }] },
+            },
             NetworkingConfig: { EndpointsConfig: { [sourceNetwork]: { Aliases: ['web-api'] } } },
           });
           await api.control(dataId, 'START');
@@ -455,6 +490,12 @@ test(
             ...options,
             start: true,
             networkMap: { [sourceNetwork]: targetNetwork },
+            portMap: {
+              [[name + '-web', '8080/tcp', '127.0.0.1', '28671'].join('/')]: {
+                ip: '127.0.0.1',
+                host: '28672',
+              },
+            },
           };
           const plan = await restorePlan(target, portable, restoreOptions, owner);
           assert.deepEqual(plan.blocks, []);
@@ -478,9 +519,13 @@ test(
           const candidate = 'veyops-move-' + owner + '-0',
             receiver = new DockerResources(target);
           const restored = await receiver.byName<{
+            HostConfig: { PortBindings: Record<string, { HostIp: string; HostPort: string }[]> };
             NetworkSettings: { Networks: Record<string, { NetworkID: string; Aliases: string[] }> };
           }>(name + '-web');
           assert.ok(restored);
+          assert.deepEqual(restored.HostConfig.PortBindings['8080/tcp'], [
+            { HostIp: '127.0.0.1', HostPort: '28672' },
+          ]);
           const endpoint = restored.NetworkSettings.Networks[targetNetwork];
           assert.equal(
             endpoint.NetworkID,
