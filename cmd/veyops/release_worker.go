@@ -71,6 +71,18 @@ func runReleaseWorker(ctx context.Context, mode string, in io.Reader, out io.Wri
 			return enc.Encode(workerResult{Error: e.Error()})
 		}
 		return enc.Encode(workerResult{Value: true})
+	case "policy":
+		var p deliveryexec.Policy
+		if err := dec.Decode(&p); err != nil {
+			return errors.New("发布策略无效")
+		}
+		return enc.Encode(workerResult{Value: deliveryexec.EffectivePolicy(p)})
+	case "target-check":
+		var p deliveryexec.TargetCheck
+		if err := dec.Decode(&p); err != nil {
+			return errors.New("发布目标快照无效")
+		}
+		return enc.Encode(workerResult{Value: deliveryexec.CheckTargets(p)})
 	case "observe":
 		var p deliveryexec.Probe
 		if e := dec.Decode(&p); e != nil {

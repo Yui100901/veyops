@@ -25,6 +25,8 @@ type Operation =
   | 'lock-plan'
   | 'gate'
   | 'scope'
+  | 'policy'
+  | 'target-check'
   | 'http-health'
   | 'observe'
   | 'health'
