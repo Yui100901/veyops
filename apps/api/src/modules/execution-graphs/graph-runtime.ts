@@ -11,7 +11,11 @@ interface GraphWrite {
   keys: string[];
 }
 type Writer = (write: GraphWrite) => Promise<number>;
-export type NativeGraph = <T>(request: object, write?: Writer) => Promise<T>;
+interface PumpBridge {
+  read(query: { sql: string; params: unknown[] }): Promise<string[]>;
+  visit(batch: { kind: 'cron' | 'upstream' | 'pending'; ids: string[] }): Promise<void>;
+}
+export type NativeGraph = <T>(request: object, write?: Writer, pump?: PumpBridge) => Promise<T>;
 
 export function graphWriter(tx: Transaction<Database>, values: Record<string, unknown>): Writer {
   return async ({ sql, keys }) => {
@@ -25,7 +29,10 @@ export function graphWriter(tx: Transaction<Database>, values: Record<string, un
 }
 
 // One helper per transaction/pass. Only routing and status facts cross this pipe.
-export async function withGraphRuntime<T>(work: (native?: NativeGraph) => Promise<T>): Promise<T> {
+export async function withGraphRuntime<T>(
+  work: (native?: NativeGraph) => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
   const binary = process.env.VEYOPS_GRAPH_GO_BINARY;
   if (!binary) return work();
   if (!isAbsolute(binary)) throw new Error('Go 执行图程序需要使用绝对路径');
@@ -35,28 +42,34 @@ export async function withGraphRuntime<T>(work: (native?: NativeGraph) => Promis
   });
   child.on('error', () => child.stdout.destroy());
   child.stdin.on('error', () => child.stdout.destroy());
+  const cancel = () => child.kill();
+  signal?.addEventListener('abort', cancel, { once: true });
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })[
     Symbol.asyncIterator
   ]();
   try {
-    return await work(async <R>(request: object, write?: Writer) => {
-      const timer = setTimeout(() => child.kill('SIGKILL'), 10000);
-      try {
-        child.stdin.write(JSON.stringify(request) + '\n');
-        while (true) {
-          const line = await lines.next();
-          if (line.done) throw new Error('Go 执行图状态回执不完整');
-          const reply = JSON.parse(line.value);
-          if (!reply?.write) return reply as R;
-          if (!write) throw new Error('执行图操作缺少事务');
-          const affected = await write(reply.write);
-          child.stdin.write(JSON.stringify({ affected }) + '\n');
-        }
-      } finally {
-        clearTimeout(timer);
+    signal?.throwIfAborted();
+    return await work(async <R>(request: object, write?: Writer, pump?: PumpBridge) => {
+      child.stdin.write(JSON.stringify(request) + '\n');
+      for (;;) {
+        const timer = setTimeout(() => child.kill('SIGKILL'), 10000);
+        const line = await lines.next().finally(() => clearTimeout(timer));
+        if (line.done) throw new Error('Go 执行图状态回执不完整');
+        const reply = JSON.parse(line.value);
+        if (reply?.write && write) {
+          child.stdin.write(JSON.stringify({ affected: await write(reply.write) }) + '\n');
+        } else if (reply?.read && pump) {
+          child.stdin.write(JSON.stringify({ ids: await pump.read(reply.read) }) + '\n');
+        } else if (reply?.visit && pump) {
+          await pump.visit(reply.visit);
+          child.stdin.write('{"done":true}\n');
+        } else if (reply?.write || reply?.read || reply?.visit) {
+          throw new Error('执行图回执与当前操作不符');
+        } else return reply as R;
       }
     });
   } finally {
+    signal?.removeEventListener('abort', cancel);
     child.stdin.end();
     child.kill();
   }
@@ -94,9 +107,10 @@ export async function runtimeSelection(
     if (!node) throw new Error('Go 返回了未发布的运行节点');
     if (!selected.has(id)) matches.delete(id);
     else if (deferred.has(id)) throw deferred.get(id);
+    const indices = Object.hasOwn(routing.incoming, id) ? routing.incoming[id]! : [];
     incoming.set(
       id,
-      (routing.incoming[id] ?? []).map((i) => flow.edges[i]!),
+      indices.map((i) => flow.edges[i]!),
     );
     return node;
   });

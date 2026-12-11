@@ -136,6 +136,9 @@ func Available(candidate string, occupied []string) bool {
 }
 
 type request struct {
+	UpstreamStatus                  string
+	Now                             int64
+	Poll                            bool
 	Finish                          Finish
 	Dialect                         string
 	Count                           int
@@ -159,6 +162,19 @@ func Serve(in io.Reader, out io.Writer) error {
 		}
 		var v any
 		switch req.Op {
+		case "upstream-runs":
+			v = upstreamCandidates(req.Dialect, req.UpstreamStatus)
+		case "pump":
+			if e := pump(lines, enc, req.Dialect, req.Now); e != nil {
+				return e
+			}
+			v = true
+		case "event", "slot", "checkpoint":
+			ok, e := triggerWrite(borrowedTransaction(lines, enc), req.Dialect, req.Op, req.Poll)
+			if e != nil {
+				return e
+			}
+			v = ok
 		case "admit":
 			ok, e := admit(borrowedTransaction(lines, enc), req.Dialect)
 			if e != nil {
