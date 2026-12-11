@@ -52,6 +52,7 @@ class RestoreInput {
   @IsString() @Matches(/^(?:[a-zA-Z0-9][\w.-]{0,30})?$/) prefix!: string;
   @IsBoolean() start!: boolean;
   @IsBoolean() empty!: boolean;
+  @IsOptional() @IsObject() portMap?: Record<string, { ip: string; host: string }>;
   @IsOptional() @IsObject() networkMap?: Record<string, string>;
   @IsObject() volumeMap!: Record<string, string>;
   @IsObject() bindMap!: Record<string, string>;
@@ -124,6 +125,12 @@ class TransferController {
     @Req() r: AuthRequest,
   ) {
     return this.service.confirm(id, r.user.id);
+  }
+  @Post('tasks/:id/retry-preview') retryPreview(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() r: AuthRequest,
+  ) {
+    return explain(this.service.retryPreview(id, r.user.id));
   }
   @Post('tasks/:id/cleanup') cleanup(
     @Param('id', ParseUUIDPipe) id: string,

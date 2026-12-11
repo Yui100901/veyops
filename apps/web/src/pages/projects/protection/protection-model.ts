@@ -56,6 +56,7 @@ export const jobNames = { BACKUP: '异机备份', VERIFY: '恢复演练', CLEANU
 export const copyStates = { AVAILABLE: '已存放', DELETING: '清理中', DELETED: '已清理' };
 export const jobErrors: Record<string, string> = {
   BACKUP_FAILED: '源库导出失败',
+  TOOL_VERSION_MISMATCH: '核对 pg_dump、pg_restore 及数据库主版本后重新提交',
   STORAGE_FAILED: '异机存储失败',
   INTEGRITY_FAILED: '副本完整性校验失败',
   ISOLATION_FAILED: '验证环境隔离检查失败',

@@ -177,6 +177,64 @@ async function verify(t: TestContext, url?: string) {
       (await http.get(base + '/tasks/' + p.id + '/items').expect(200)).body.data[0].status,
       'REFERENCE',
     );
+    // Simulate a terminated worker after a restore preview has been confirmed.
+    rows['/info'] = { ID: 'receiver' };
+    rows['/containers/json?all=1'] = [];
+    rows['/version'] = { Os: 'linux', Arch: 'amd64' };
+    rows['/volumes'] = { Volumes: [] };
+    rows['/networks'] = [
+      { Id: 'bridge', Name: 'bridge', Driver: 'bridge', Internal: false, Scope: 'local' },
+    ];
+    const opts = { prefix: 'copy', start: false, empty: false, volumeMap: {}, bindMap: {} };
+    const restore = (
+      await http
+        .post(base + '/servers/' + server + '/restore-preview')
+        .send({ packageId: pack.id, ...opts })
+        .expect(201)
+    ).body.data;
+    assert.ok(restore.id, JSON.stringify(restore));
+    const previous = (await http.post(base + '/plans/' + restore.id + '/confirm').expect(201)).body
+      .data.taskId;
+    const retry = base + '/tasks/' + restore.id + '/retry-preview';
+    await http.post(retry).expect(409);
+    await db
+      .updateTable('tasks')
+      .set({ status: 'NEEDS_ATTENTION' })
+      .where('id', '=', previous)
+      .execute();
+    await operator.post(retry).expect(403);
+    rows['/info'] = { ID: 'rotated' };
+    await http.post(retry).expect(409);
+    rows['/info'] = { ID: 'receiver' };
+    rows['/volumes'] = {
+      Volumes: [{ Name: 'candidate', Labels: { 'io.veyops.app-transfer': restore.id } }],
+    };
+    await http.post(retry).expect(409);
+    rows['/volumes'] = { Volumes: [], Warnings: ['incomplete inventory'] };
+    await http.post(retry).expect(409);
+    rows['/volumes'] = { Volumes: [] };
+    const replay = (await http.post(retry).expect(201)).body.data;
+    assert.ok(replay.id && replay.id !== restore.id);
+    assert.ok(replay.actions.some((a: { action: string }) => a.action === '复用固定 ID'));
+    const saved = await db
+      .selectFrom('docker_app_transfers')
+      .selectAll()
+      .where('id', '=', replay.id)
+      .executeTakeFirstOrThrow();
+    assert.equal(saved.package_id, pack.id);
+    assert.equal(saved.task_id, null);
+    assert.deepEqual(JSON.parse(saved.request_json), {
+      kind: 'RESTORE',
+      packageId: pack.id,
+      options: opts,
+      retryOf: restore.id,
+    });
+    const reconfirm = base + '/plans/' + replay.id + '/confirm';
+    const replies = await Promise.all([
+      http.post(reconfirm).expect(201),
+      http.post(reconfirm).expect(201),
+    ]);
+    assert.equal(replies[0].body.data.taskId, replies[1].body.data.taskId);
     const key = randomBytes(32).toString('hex');
     await operator
       .post(pkg + '/export')

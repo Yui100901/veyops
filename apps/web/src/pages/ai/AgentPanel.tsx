@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { graphKey } from '../execution-graph/execution-graph-definition';
 import { History, MessageSquarePlus, Pencil, Send, ShieldCheck } from 'lucide-react';
 import { api, formatTime, message, post, remove, useResource } from '../../api';
 import { Confirm, DeleteIconButton, ErrorBanner } from '../../components';
@@ -212,6 +213,7 @@ export default function AgentPanel({
   }, [open, reloadProvider, reloadSessions]);
   const bottom = useRef<HTMLDivElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
+  const pendingTurn = useRef<{ session: string; prompt: string; id: string } | null>(null);
   const current =
     sessions.data?.find((row) => row.id === id) || (saved?.id === id ? saved : undefined);
   const sessionMode = current?.mode ?? mode;
@@ -328,7 +330,14 @@ export default function AgentPanel({
         setDrafts((all) => ({ ...all, '': '', [session.id]: prompt }));
       }
       started = true;
-      await post('/ai/chat', { conversationId: session.id, message: prompt });
+      if (pendingTurn.current?.session !== session.id || pendingTurn.current.prompt !== prompt)
+        pendingTurn.current = { session: session.id, prompt, id: graphKey('turn') };
+      await post('/ai/chat', {
+        conversationId: session.id,
+        message: prompt,
+        runId: pendingTurn.current.id,
+      });
+      pendingTurn.current = null;
       setDrafts((all) => ({ ...all, [session.id]: '' }));
     } catch (cause) {
       setError(message(cause));

@@ -1,5 +1,7 @@
+import { isIP } from 'node:net';
 import { createReadStream } from 'node:fs';
 import { join } from 'node:path';
+import { goVolumeCopy } from './go-volume';
 import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DockerEngine, readBytes, EngineError } from '../engine';
@@ -57,6 +59,43 @@ function bindChoices(containers: Container[]) {
 function overlaps(a: string, b: string) {
   return ['', '0.0.0.0', '::'].includes(a) || ['', '0.0.0.0', '::'].includes(b) || a === b;
 }
+function portBindingKey(c: AppContainer, p: AppContainer['ports'][number]) {
+  return [c.name, p.port, p.ip, p.host].join('/');
+}
+function mappedPorts(c: AppContainer, input: RestoreInput) {
+  return c.ports.map((p) => {
+    const target = input.portMap?.[portBindingKey(c, p)];
+    return target ? { port: p.port, ip: target.ip, host: target.host } : p;
+  });
+}
+async function publishedPorts(api: DockerResources, containers: Container[]) {
+  const ports: { host: string; ip: string; protocol: string; name: string }[] = [];
+  for (const c of containers) {
+    if (['exited', 'created', 'dead'].includes(c.State)) {
+      const live = await api.container<{
+        HostConfig: { PortBindings?: Record<string, { HostIp: string; HostPort: string }[]> };
+      }>(c.Id);
+      for (const [key, bindings] of Object.entries(live.HostConfig.PortBindings ?? {}))
+        for (const b of bindings ?? [])
+          if (b.HostPort && b.HostPort !== '0')
+            ports.push({
+              host: b.HostPort,
+              ip: b.HostIp || '',
+              protocol: key.split('/')[1],
+              name: c.Names?.[0] || c.Id,
+            });
+    }
+    for (const p of c.Ports ?? [])
+      if (p.PublicPort)
+        ports.push({
+          host: String(p.PublicPort),
+          ip: p.IP || '',
+          protocol: p.Type,
+          name: c.Names?.[0] || c.Id,
+        });
+  }
+  return ports;
+}
 export async function restorePlan(
   e: DockerEngine,
   m: Manifest,
@@ -82,32 +121,24 @@ export async function restorePlan(
     facts: unknown[] = [engine, platform, m, input, owner];
   const networkSnapshot: Record<string, string> = Object.create(null),
     volumeSnapshot: Record<string, string> = Object.create(null);
-  const ports: { host: string; ip: string; protocol: string; name: string }[] = [];
-  const hasPorts = m.containers.some((c) => c.ports.length);
-  for (const c of containers) {
-    if (hasPorts && ['exited', 'created', 'dead'].includes(c.State)) {
-      const live = await api.container<{
-        HostConfig: { PortBindings?: Record<string, { HostIp: string; HostPort: string }[]> };
-      }>(c.Id);
-      for (const [key, bindings] of Object.entries(live.HostConfig.PortBindings ?? {}))
-        for (const b of bindings ?? [])
-          if (b.HostPort && b.HostPort !== '0')
-            ports.push({
-              host: b.HostPort,
-              ip: b.HostIp || '',
-              protocol: key.split('/')[1],
-              name: c.Names?.[0] || c.Id,
-            });
-    }
-    for (const p of c.Ports ?? [])
-      if (p.PublicPort)
-        ports.push({
-          host: String(p.PublicPort),
-          ip: p.IP || '',
-          protocol: p.Type,
-          name: c.Names?.[0] || c.Id,
-        });
+  const authorizedBindings = new Set(
+    m.containers.flatMap((c) => c.ports.map((p) => portBindingKey(c, p))),
+  );
+  for (const [key, target] of Object.entries(input.portMap ?? {})) {
+    check(
+      authorizedBindings.has(key) &&
+        target &&
+        typeof target === 'object' &&
+        Object.keys(target).length === 2 &&
+        typeof target.ip === 'string' &&
+        (target.ip === '' || !!isIP(target.ip)) &&
+        typeof target.host === 'string' &&
+        /^[1-9]\d{0,4}$/.test(target.host) &&
+        Number(target.host) <= 65535,
+      '端口映射无效或不属于此包',
+    );
   }
+  const ports = authorizedBindings.size ? await publishedPorts(api, containers) : [];
   for (const i of m.images) {
     const existing = await inspectImage(e, i.id);
     if (!supportsPlatform(platform, i.platform))
@@ -176,13 +207,18 @@ export async function restorePlan(
     const name = containerName(input.prefix, c.name);
     check(objectName.test(name), '目标容器名称过长或无效');
     if (containers.some((x) => x.Names?.includes('/' + name))) blocks.push('容器名称冲突：' + name);
-    for (const p of c.ports) {
+    for (const p of mappedPorts(c, input)) {
       const protocol = p.port.split('/')[1];
       const conflict = ports.find(
         (port) => port.host === p.host && port.protocol === protocol && overlaps(p.ip, port.ip),
       );
       if (conflict) blocks.push('端口冲突：' + p.host + '/' + protocol + ' · ' + conflict.name);
       ports.push({ host: p.host, protocol, ip: p.ip, name });
+      actions.push({
+        kind: 'port',
+        name: name + ' · ' + p.port,
+        action: (p.ip || '*') + ':' + p.host,
+      });
     }
     for (const mount of c.mounts)
       if (mount.kind === 'bind') {
@@ -225,7 +261,8 @@ function body(
   networkIds: Map<string, string>,
 ) {
   const bindings: Record<string, { HostIp: string; HostPort: string }[]> = {};
-  for (const p of c.ports) (bindings[p.port] ??= []).push({ HostIp: p.ip, HostPort: p.host });
+  for (const p of mappedPorts(c, input))
+    (bindings[p.port] ??= []).push({ HostIp: p.ip, HostPort: p.host });
   const mounts = c.mounts.map((v) =>
     v.kind === 'tmpfs'
       ? { Type: 'tmpfs', Target: v.target, ReadOnly: !v.rw }
@@ -293,7 +330,11 @@ export async function restoreApp(
   for (const img of m.images) {
     if (!(await inspectImage(e, img.id))) {
       check(img.archive, '缺少离线镜像');
-      await loadWithoutTags(e, createReadStream(join(dir, img.archive.file)));
+      try {
+        await loadWithoutTags(e, createReadStream(join(dir, img.archive.file)));
+      } catch (err) {
+        if (failureStatus(err) !== 'UNKNOWN' || !(await inspectImage(e, img.id))) throw err;
+      }
     }
     const verified = await inspectImage(e, img.id);
     check(
@@ -378,7 +419,31 @@ export async function restoreApp(
         );
         const empty = await treeReceipt(await getVolume(e, id, path), e.signal);
         check(!empty.files && !empty.directories, '目标卷非空，已停止写入');
-        await putVolume(e, id, path, join(dir, v.archive!.file));
+        try {
+          const archive = v.archive!;
+          const file = join(dir, archive.file);
+          const binary = process.env.VEYOPS_APP_TRANSFER_GO_BINARY;
+          if (binary)
+            await goVolumeCopy(binary, e, {
+              operation: 'restore',
+              engineID: plan.engine,
+              owner,
+              volume: name,
+              helper: id,
+              path,
+              file,
+              limit: archive.bytes,
+              sha256: archive.sha256,
+            });
+          else await putVolume(e, id, path, file);
+        } catch (err) {
+          if (failureStatus(err) !== 'UNKNOWN') throw err;
+          // Docker may have written the entire upload before losing the response.
+          // Check the complete tree through the same pinned mount before accepting it.
+          const observed = await treeReceipt(await getVolume(e, id, path), e.signal);
+          if (hash(observed) !== hash(v.tree)) throw err;
+          return;
+        }
         const tree = await treeReceipt(await getVolume(e, id, path), e.signal);
         check(hash(tree) === hash(v.tree), '目标卷的文件内容、目录、属主或权限校验失败');
       });
@@ -402,6 +467,19 @@ export async function restoreApp(
       check(path && binds.has(path) && (!v.rw || binds.get(path)), '目标 bind 已变化');
     }
     const name = containerName(input.prefix, c.name);
+    if (c.ports.length) {
+      const live = await publishedPorts(api, await listContainers(e));
+      for (const p of mappedPorts(c, input))
+        check(
+          !live.some(
+            (binding) =>
+              binding.host === p.host &&
+              binding.protocol === p.port.split('/')[1] &&
+              overlaps(binding.ip, p.ip),
+          ),
+          '容器创建前目标端口已被占用：' + p.host,
+        );
+    }
     const currentNetworks = await api.networks<Network[]>();
     for (const n of c.networks) {
       const dest = networkName(input, n.name);
@@ -434,6 +512,18 @@ export async function restoreApp(
     }
     await log('container', c.name, 'RUNNING', c.id);
   }
+}
+// A lost reply can leave helpers and partially written volumes on the daemon.
+export async function requireCleanRestore(e: DockerEngine, owner: string) {
+  const api = new DockerResources(e);
+  const containers = await listContainers(e);
+  const volumes = await api.volumes<{ Volumes: Volume[] | null; Warnings?: string[] }>();
+  const networks = await api.networks<Network[]>();
+  check(!volumes.Warnings?.length, '目标卷清单不完整，无法重试');
+  const remaining = [...containers, ...(volumes.Volumes ?? []), ...networks].some((item) =>
+    [owner, 'helper-' + owner].includes(item.Labels?.[transferOwner] ?? ''),
+  );
+  check(!remaining, '原任务仍有候选资源，请先清理并重新核对');
 }
 // Label discovery also finds objects created before a disconnected HTTP response or worker interruption.
 export async function cleanupOwned(e: DockerEngine, owner: string, log: Journal) {
