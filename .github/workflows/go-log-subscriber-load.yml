@@ -1,0 +1,54 @@
+name: Task log subscriber comparison
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [migration/go-core]
+    paths:
+      - 'internal/control/task_logs.go'
+      - 'internal/tasklog/**'
+      - 'apps/api/src/modules/tasks/**'
+      - 'tools/go-wave3/commands.cjs'
+      - 'tools/go-wave3/gateway.cjs'
+      - 'tools/go-wave7/**'
+      - '.github/workflows/go-log-subscriber-load.yml'
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - name: Build both implementations from the same revision
+        run: |
+          npm ci
+          npm run build -w apps/api
+          go build -o "$RUNNER_TEMP/veyops" ./cmd/veyops
+      - name: Compare live streams on SQLite and PostgreSQL
+        env:
+          VEYOPS_TEST_POSTGRES_URL: postgres://postgres:fixture@127.0.0.1:5432/postgres
+        run: |
+          export VEYOPS_BINARY="$RUNNER_TEMP/veyops"
+          for db in sqlite postgres; do
+            node tools/go-wave3/commands.cjs "$db" --log-subscriber-report "$RUNNER_TEMP/log-load/$db.json"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: log-subscriber-comparison
+          path: ${{ runner.temp }}/log-load/*.json
+          if-no-files-found: error
