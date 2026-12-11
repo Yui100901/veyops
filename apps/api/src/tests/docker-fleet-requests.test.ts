@@ -334,8 +334,8 @@ async function verify(t: TestContext, url?: string) {
     ).body.data;
     assert.equal(job.items.length, 2);
     assert.equal(job.items[0].status, 'READY');
-    const [appItem, other] = job.items;
-    assert.equal(other.name, 'team/other:v1');
+    const [appItem, otherItem] = job.items;
+    assert.equal(otherItem.name, 'team/other:v1');
     const confirmBatch = async (
       client: typeof admin,
       attempt: number,
@@ -371,22 +371,22 @@ async function verify(t: TestContext, url?: string) {
       throw Error('sync worker timeout');
     };
     otherRevision++;
-    const first = await confirmBatch(admin, 0, 'DONE', [appItem.id, other.id]);
+    const first = await confirmBatch(admin, 0, 'DONE', [appItem.id, otherItem.id]);
     assert.equal(first.digest, manifest);
     otherRevision--;
     const confirmPath = api + '/' + job.id + '/confirm';
     await admin
       .post(confirmPath)
-      .send({ items: [appItem.id, other.id], attempt: 1, volumes: false, failedOnly: true })
+      .send({ items: [appItem.id, otherItem.id], attempt: 1, volumes: false, failedOnly: true })
       .expect(409);
-    await confirmBatch(admin, 1, 'DONE', [other.id], true);
+    await confirmBatch(admin, 1, 'DONE', [otherItem.id], true);
     await admin
       .post(confirmPath)
-      .send({ items: [other.id], attempt: 1, volumes: false, failedOnly: true })
+      .send({ items: [otherItem.id], attempt: 1, volumes: false, failedOnly: true })
       .expect(201);
     await admin
       .post(confirmPath)
-      .send({ items: [other.id], attempt: 1, volumes: false })
+      .send({ items: [otherItem.id], attempt: 1, volumes: false })
       .expect(409);
     const untouched = (await admin.get(api + '/' + job.id).expect(200)).body.data.items.find(
       (i: { id: string }) => i.id === appItem.id,
