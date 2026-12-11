@@ -40,6 +40,7 @@ type API struct {
 	gate              loginGate
 	logWindows        logSubscriptions
 	doctors           doctorGroup
+	imageReports      imageReportCache
 	hashSlots         chan struct{}
 	refSlots          chan struct{}
 	probeSlots        chan struct{}
