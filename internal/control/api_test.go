@@ -103,6 +103,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	m["service-sampling"] = true
 	m["container-recreation"] = true
 	m["fleet-submissions"] = true
 	a.Register(r, m, "test")

@@ -62,7 +62,12 @@ export class ServiceMonitorObservations implements OnApplicationBootstrap, OnMod
     if (process.env.WORKER_ENABLED !== 'false') this.start();
   }
   start() {
-    if (this.timer || this.stop.signal.aborted) return;
+    if (
+      this.timer ||
+      this.stop.signal.aborted ||
+      process.env.GO_CONTROL_MODULES?.split(',').some((name) => name.trim() === 'service-sampling')
+    )
+      return;
     const warn = () => this.logger.warn('服务状态调度失败，下轮将重试');
     this.timer = setInterval(() => this.queue.schedule(warn), 5000);
     this.timer.unref();
