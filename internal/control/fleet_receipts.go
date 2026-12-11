@@ -168,15 +168,15 @@ func (q *request) recheckFleetItem() (any, error) {
 		return nil
 	})
 	if err != nil {
+		var p *problem
+		if errors.As(err, &p) {
+			return nil, p
+		}
 		obs = unknownResource
 	}
 	return q.write(admin, false, func(q *request) (any, error) {
-		targets, err := q.sshTargets([]string{server})
-		if err != nil {
+		if err := q.frozenHost(t); err != nil {
 			return nil, err
-		}
-		if fleetEndpoint(targets[0]) != plan.Endpoint {
-			return nil, reject(409, "复查期间连接身份已变化")
 		}
 		at := max(now(), stamp+1)
 		r, err := q.exec(`update docker_fleet_items set status=?,message=?,observed_at=? where id=? and status=? and task_id=? and observed_at=? and plan=?

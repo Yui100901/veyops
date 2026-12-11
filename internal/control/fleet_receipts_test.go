@@ -97,10 +97,22 @@ func testFleetReceiptRoutes(t *testing.T, q *request, server, actor string, call
 	if row := get(); row["canRecheck"] != true || row["status"] != "UNKNOWN" {
 		t.Fatal(row)
 	}
-	serve()
-	if row := data(call("POST", path, nil, 200)); row["status"] != "UNKNOWN" {
-		t.Fatal(row)
-	}
+	t.Run("standalone readback key", func(t *testing.T) {
+		t.Setenv("ENCRYPTION_KEY", "")
+		t.Setenv("NODE_ENV", "production")
+		vault := q.api.Vault
+		q.api.Vault = nil
+		defer func() { q.api.Vault = vault }()
+		call("POST", path, nil, 503)
+		if row := get(); row["observed_at"] != float64(0) {
+			t.Fatal("failed connection setup persisted a receipt", row)
+		}
+		t.Setenv("ENCRYPTION_KEY", strings.Repeat("00", 32))
+		serve()
+		if row := data(call("POST", path, nil, 200)); row["status"] != "UNKNOWN" {
+			t.Fatal(row)
+		}
+	})
 	row := get()
 	if row["status"] != "UNKNOWN" || row["observed_at"].(float64) <= 0 || row["taskStatus"] != "NEEDS_ATTENTION" {
 		t.Fatal(row)
