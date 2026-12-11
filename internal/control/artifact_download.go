@@ -11,8 +11,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-
-	"golang.org/x/sys/unix"
 )
 
 var artifactSourceCommit = regexp.MustCompile("(?i)^[a-f0-9]{40,64}$")
@@ -37,21 +35,38 @@ func (d artifactDownload) send(w http.ResponseWriter) {
 }
 
 func openStoredArchive(key string) (*os.File, error) {
-	data, err := os.Open(taskLogDir())
+	data, err := os.OpenRoot(taskLogDir())
 	if err != nil {
 		return nil, err
 	}
 	defer data.Close()
-	dir, err := unix.Openat(int(data.Fd()), "artifacts", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	dirInfo, err := data.Lstat("artifacts")
+	if err != nil || !dirInfo.IsDir() {
+		return nil, os.ErrNotExist
+	}
+	dir, err := data.OpenRoot("artifacts")
 	if err != nil {
 		return nil, err
 	}
-	defer unix.Close(dir)
-	fd, err := unix.Openat(dir, key, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	defer dir.Close()
+	check, err := dir.Stat(".")
+	if err != nil || !os.SameFile(dirInfo, check) {
+		return nil, os.ErrNotExist
+	}
+	meta, err := dir.Lstat(key)
+	if err != nil || !meta.Mode().IsRegular() {
+		return nil, os.ErrNotExist
+	}
+	f, err := dir.OpenFile(key, archiveReadFlags, 0)
 	if err != nil {
 		return nil, err
 	}
-	return os.NewFile(uintptr(fd), key), nil
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(meta, opened) {
+		f.Close()
+		return nil, os.ErrNotExist
+	}
+	return f, nil
 }
 
 func (q *request) downloadArtifact() (any, error) {
