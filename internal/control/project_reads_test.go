@@ -51,6 +51,7 @@ func testProjectReads(t *testing.T, q *request, user string, call func(string, s
 		put(`insert into execution_flow_runs(id,project_id,graph_id,version,flow_id,flow_name,created_by,idempotency_key,request_hash,configuration_hash,inputs_json,status,created_at) values(?,?,?,1,'f','release',?,?,'h','h','{}','RUNNING',?)`, newest, p, p, user, newest, i)
 		put(`insert into execution_node_runs(id,run_id,node_id,name,node_type,position,status,log,dispatch_json) values(?,?,'n','build','BUILD',1,'PENDING','',?)`, uuid.NewString(), newest, encode(object{"serviceId": service}))
 	}
+	t.Run("build and version choices", func(t *testing.T) { testArtifactBuilds(t, q, p, service, newest, call, data) })
 	if m := data(call("GET", path+"/recent-service-graph-runs", nil, 200)); m[service].(object)["id"] != newest {
 		t.Fatal(m)
 	}
