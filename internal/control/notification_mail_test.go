@@ -1,6 +1,7 @@
 package control
 
 import (
+	"github.com/Yui100901/veyops/internal/tasknotice"
 	"github.com/google/uuid"
 	"testing"
 )
@@ -13,6 +14,34 @@ func checkMailRecovery(t *testing.T, q *request, project string) {
 	}
 	if e := q.row("select created_by from projects where id=?", project).Scan(&user); e != nil {
 		t.Fatal(e)
+	}
+	// Both task owners write events inside the business transaction. A failed
+	// completion must leave the task and all notification tables untouched.
+	tx, err := q.api.Database.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	probe := *q
+	probe.tx = tx
+	if _, err = probe.exec("update tasks set task_type='PIPELINE',status='FAILED',created_by=?,project_id=?,payload_json=? where id=?", user, project, `{"pipeline":{"mode":"BUILD_ONLY","triggerType":"MANUAL"}}`, task); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err = tasknotice.Record(t.Context(), tx, q.api.Database.Dialect, task, now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var notices int
+	const audience = "select count(*) from user_notifications n join notification_events e on e.id=n.event_id where e.task_id=? and e.stage='BUILD' and n.user_id=?"
+	if err = probe.row(audience, task, user).Scan(&notices); err != nil || notices != 1 {
+		t.Fatal(notices, err)
+	}
+	if err = tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err = q.row("select count(*) from notification_events where task_id=? and stage='BUILD'", task).Scan(&notices); err != nil || notices != 0 {
+		t.Fatal("rolled-back event survived", notices, err)
 	}
 	insert := func(s string, args ...any) {
 		t.Helper()
