@@ -433,6 +433,8 @@ SDK 按子模块标签发布，例如 `sdk/v0.1.0`；CLI 二进制与维序分�
 | 7 | [#107](https://github.com/Yui100901/veyops/issues/107) | 演练分批切换与回退，交付安装包并评审迁移分支合并 | [#106](https://github.com/Yui100901/veyops/issues/106) |
 | 后续 | [#108](https://github.com/Yui100901/veyops/issues/108) | 按实际负载评估并单独交付独立 Worker 运行模式 | [#107](https://github.com/Yui100901/veyops/issues/107) |
 
+第六批执行图 Worker 可配置 `VEYOPS_GRAPH_GO_BINARY` 为同版本 `veyops` 的绝对路径。调度器把本次运行已选择的入边及其当前状态交给 Go 判定等待、跳过或继续。所有选中入边满足条件后，沿用节点运行与阶段的任务幂等键，在同一事务入队并绑定任务。快照阶段的迟到回调通过已保存的任务编号识别。
+
 第六、七批的取消与拒绝操作可在 API 进程设置 `VEYOPS_DECISION_GO_BINARY`（同版本 `veyops` 的绝对路径）后启用。Go 与 API 共用 SQLite 文件或 PostgreSQL 库。Go 在同一事务锁定操作人和资源，登记父子运行取消请求或拒绝本人提案，并提交审计。重复请求可取回状态，过期提案写为 `EXPIRED`。执行图 Worker 继续推进已登记的取消，API 按当前会话权限返回提案详情。
 
 第七批可以独立启用 `GO_CONTROL_MODULES=agent-policies`。Go 接管 `GET/PATCH /api/v1/ai/policies` 和 `DELETE /api/v1/ai/policies/projects/{project}`。登录用户可查看策略，管理员可保存策略或让项目恢复继承。策略修改与操作审计在同一事务提交。Agent 仍使用已保存的策略计算会话有效权限，工具执行与提案回执的迁移由 #105 继续跟踪。

@@ -185,7 +185,7 @@ test('SQLite FLOW_V2 pins the server and plans five named artifacts for command 
       ['app/compose.yaml', 'app/frontend/dist', 'app/backend/dist'],
     );
     assert.equal(releases.mock.callCount(), 0);
-    await post(endpoint + '/run', {
+    const firstRun = await post(endpoint + '/run', {
       ...args,
       expectedConfigurationHash: preview.configurationHash,
       expectedPlanSections: preview.planSections,
@@ -193,6 +193,55 @@ test('SQLite FLOW_V2 pins the server and plans five named artifacts for command 
     });
 
     const db = app.get(DatabaseService).db;
+    await t.test(
+      'two branch callbacks dispatch one successor after both builds finish',
+      async () => {
+        const { GraphRunnerService } =
+          await import('../modules/execution-graphs/graph-runner.service.js');
+        const runner = app.get(GraphRunnerService);
+        const node = (key: string) =>
+          db
+            .selectFrom('execution_node_runs')
+            .select(['id', 'task_id', 'status'])
+            .where('run_id', '=', firstRun.id)
+            .where('node_id', '=', key)
+            .executeTakeFirstOrThrow();
+        const finish = (id: string, graphOutputs: Record<string, unknown>) =>
+          db
+            .updateTable('tasks')
+            .set({
+              status: 'SUCCESS',
+              finished_at: Date.now(),
+              result_json: JSON.stringify({ graphOutputs }),
+            })
+            .where('id', '=', id)
+            .execute();
+        const checkout = await node('checkout');
+        assert.ok(checkout.task_id);
+        await finish(checkout.task_id, { workspacePath: '/tmp/veyops-fixture' });
+        await runner['taskChanged'](checkout.task_id);
+        const front = await node('front-image'),
+          back = await node('back-image');
+        assert.ok(front.task_id && back.task_id);
+        assert.equal((await node('release')).task_id, null);
+        await finish(front.task_id, { imageId: 'sha256:' + '1'.repeat(64) });
+        await finish(back.task_id, { imageId: 'sha256:' + '2'.repeat(64) });
+        await Promise.all([
+          runner['taskChanged'](front.task_id),
+          runner['taskChanged'](back.task_id),
+        ]);
+        const successor = await node('release');
+        assert.ok(successor.task_id);
+        await runner['taskChanged'](back.task_id);
+        assert.equal((await node('release')).task_id, successor.task_id);
+        const linked = await db
+          .selectFrom('tasks')
+          .select('id')
+          .where('idempotency_key', '=', 'execution-flow:' + successor.id)
+          .execute();
+        assert.deepEqual(linked, [{ id: successor.task_id }]);
+      },
+    );
     const published = await db
       .selectFrom('execution_graph_versions')
       .select(['id', 'definition_json'])

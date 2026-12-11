@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/Yui100901/veyops/internal/backup"
+	"github.com/Yui100901/veyops/internal/flowjoin"
 	"github.com/Yui100901/veyops/internal/imagebuild"
 	"github.com/Yui100901/veyops/internal/pgarchive"
 	"github.com/Yui100901/veyops/internal/workspace"
@@ -66,6 +67,8 @@ func run(ctx context.Context, args []string) error {
 			return imagebuild.Run(ctx, os.Stdin, os.Stdout)
 		case "serve":
 			return bootstrap.Serve(ctx)
+		case "graph-join":
+			return flowjoin.Serve(os.Stdin, os.Stdout)
 		case "migrate":
 			return bootstrap.Migrate(ctx)
 		case "apply-decision":
