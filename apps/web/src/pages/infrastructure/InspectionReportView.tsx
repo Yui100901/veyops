@@ -48,7 +48,11 @@ function InspectionHostDetails({
       <div className="inspection-host-meta">
         <span>采样时间 {inspectionTime(host.sampledAt)}</span>
         <span>最近成功 {inspectionTime(host.lastSuccessfulAt)}</span>
-        {host.sampleStatus === 'UNAVAILABLE' && <span>本次无法采集</span>}
+        {host.reason ? (
+          <span>{host.reason}</span>
+        ) : (
+          host.sampleStatus === 'UNAVAILABLE' && <span>本次无法采集</span>
+        )}
         <a
           className="text-link"
           href={serverResourceHref({

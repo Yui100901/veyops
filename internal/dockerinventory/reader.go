@@ -36,6 +36,7 @@ var ImageID = regexp.MustCompile("^sha256:[0-9a-f]{64}$")
 
 type Image struct {
 	ID        string           `json:"imageId"`
+	EngineID  string           `json:"engineId,omitempty"`
 	Tags      []string         `json:"tags"`
 	Digests   []string         `json:"digests"`
 	Size      string           `json:"size"`
@@ -65,16 +66,29 @@ func size(n int64) string {
 	return strings.TrimRight(strings.TrimRight(strconv.FormatFloat(v, 'f', 2, 64), "0"), ".") + unit + "B"
 }
 func (r *Reader) Images(ctx context.Context) ([]Image, error) {
+	// Restricted sockets can list images even when they deny daemon info.
+	// In that case the response contains no daemon-bound association evidence.
+	before, firstErr := r.client.Info(ctx, moby.InfoOptions{})
 	rows, e := r.reader.ListImages(ctx)
 	if e != nil {
 		return nil, e
+	}
+	var engineID string
+	if len(rows) != 0 && firstErr == nil && before.Info.ID != "" {
+		after, err := r.client.Info(ctx, moby.InfoOptions{})
+		if err == nil && before.Info.ID == after.Info.ID {
+			engineID = before.Info.ID
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	out := make([]Image, 0, len(rows))
 	for _, v := range rows {
 		if !ImageID.MatchString(v.ID) || v.Size < 0 {
 			return nil, errors.New("invalid image identity")
 		}
-		out = append(out, Image{ID: v.ID, Tags: names(v.RepoTags, "<none>:<none>"), Digests: names(v.RepoDigests, "<none>@<none>"), Size: size(v.Size), Created: time.Unix(v.Created, 0).UTC().Format("2006-01-02T15:04:05.000Z")})
+		out = append(out, Image{ID: v.ID, EngineID: engineID, Tags: names(v.RepoTags, "<none>:<none>"), Digests: names(v.RepoDigests, "<none>@<none>"), Size: size(v.Size), Created: time.Unix(v.Created, 0).UTC().Format("2006-01-02T15:04:05.000Z")})
 	}
 	return out, nil
 }

@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/Yui100901/veyops/internal/configfile"
+	"github.com/google/uuid"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -36,7 +37,8 @@ func authenticatedProbe(t *testing.T, q *request, call func(string, string, obje
 	if err != nil {
 		t.Fatal(err)
 	}
-	var logReads atomic.Int32
+	var logReads, kernelRevision atomic.Int32
+	kernelRevision.Store(1)
 	cfg.AddHostKey(signer)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -73,12 +75,14 @@ func authenticatedProbe(t *testing.T, q *request, call func(string, string, obje
 							break
 						}
 						var payload struct{ Command string }
-						if req.Type != "exec" || ssh.Unmarshal(req.Payload, &payload) != nil || (payload.Command != serverProbe && payload.Command != configfile.Command && payload.Command != snapshotCommand && payload.Command != linuxMetricCommand) {
+						if req.Type != "exec" || ssh.Unmarshal(req.Payload, &payload) != nil || (payload.Command != serverProbe && payload.Command != configfile.Command && payload.Command != snapshotCommand && payload.Command != linuxMetricCommand && payload.Command != linuxConfigurationProbe) {
 							req.Reply(false, nil)
 							continue
 						}
 						req.Reply(true, nil)
-						if payload.Command == linuxMetricCommand {
+						if payload.Command == linuxConfigurationProbe {
+							fmt.Fprintf(session, "kernel=6.%d\narchitecture=x86_64\n", kernelRevision.Load())
+						} else if payload.Command == linuxMetricCommand {
 							io.WriteString(session, hostSampleFixture)
 						} else if payload.Command == snapshotCommand {
 							in, err := io.ReadAll(session)
@@ -109,12 +113,19 @@ func authenticatedProbe(t *testing.T, q *request, call func(string, string, obje
 		}
 	}()
 	defer func() { listener.Close(); <-done; clients.Wait() }()
-	cred := data(call("POST", "credentials", object{"name": "ssh-check", "type": "SSH_PASSWORD", "secret": object{"password": pw}}, 201))
-	cid := field(cred, "id")
+	// Fixed output of the original Node CredentialsService AES-256-GCM
+	// format (zeroed fixture key, 12 bytes of 0x21, UTF-8 JSON).
+	// Insert the persisted row directly so Go never seals the value it tests.
+	cid := uuid.NewString()
+	const ciphertext = "AcUcLefz5QO3EX8pLE709eZyHb+dMk7sccm358/j1ECU8SYHPQ=="
+	if _, err := q.exec("insert into credentials(id,name,type,ciphertext,nonce,auth_tag,created_by,created_at,updated_at) select ?,'ssh-check','SSH_PASSWORD',?,'ISEhISEhISEhISEh','2jkIcwGGR2mPEjI/tnjtxQ==',id,0,0 from users where username='root'", cid, ciphertext); err != nil {
+		t.Fatal(err)
+	}
 	host := object{"host": "127.0.0.1", "port": listener.Addr().(*net.TCPAddr).Port}
 	offer := data(call("POST", "servers/host-key/probe", host, 201))
 	server := data(call("POST", "servers", object{"name": "local-probe", "host": host["host"], "port": host["port"], "username": "ops", "credentialId": cid, "hostKeyAcceptanceToken": offer["acceptanceToken"]}, 201))
 	id := field(server, "id")
+	checkManualInspections(t, q, id, &kernelRevision, call, data)
 	snapshotPath := "monitoring/servers/" + id + "/snapshots"
 	previous := data(call("GET", "monitoring/settings", nil, 200))["enabled"]
 	call("PATCH", "monitoring/settings", object{"enabled": true}, 200)
@@ -192,5 +203,11 @@ func authenticatedProbe(t *testing.T, q *request, call func(string, string, obje
 	call("PATCH", "credentials/"+cid, object{"secret": object{"password": "wrong-password"}}, 200)
 	if data(call("POST", route, input, 201))["status"] != "FAILED" {
 		t.Fatal("rotated credential was used as prior identity")
+	}
+	for _, path := range []string{"credentials", "credentials/" + cid + "/usage", "audit", "servers/" + id} {
+		body := call("GET", path, nil, 200).Body.String()
+		if strings.Contains(body, pw) || strings.Contains(body, ciphertext) || strings.Contains(body, "wrong-password") {
+			t.Fatalf("credential material visible at %s", path)
+		}
 	}
 }

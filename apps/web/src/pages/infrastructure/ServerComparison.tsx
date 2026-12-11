@@ -51,14 +51,23 @@ function InspectionForm({
   const group = groups.find((item) => item.id === groupId);
   const ids = new Set(scope === 'group' ? group?.serverIds : serverIds);
   const choices = servers.filter((server) => ids.has(server.id));
-  const baseline = scope === 'group' && baselines?.find((item) => item.groupId === groupId);
-  const activeReference =
-    reference && choices.some((item) => item.id === reference)
-      ? reference
-      : baseline
-        ? ''
-        : (choices[0]?.id ?? '');
-  const usingBaseline = Boolean(baseline && !activeReference);
+  const availableBaselines = (baselines ?? []).filter((b) => {
+    if (scope === 'group') return b.groupId === groupId;
+    const members = groups.find((g) => g.id === b.groupId)?.serverIds;
+    return ids.size >= 2 && members && [...ids].every((id) => members.includes(id));
+  });
+  const options = [
+    ...availableBaselines.map((b) => ({
+      value: 'baseline/' + b.groupId,
+      label: b.groupName + ' · 已确认基线 v' + b.version,
+    })),
+    ...choices.map((s) => ({ value: s.id, label: '参考机 · ' + s.name })),
+  ];
+  const activeReference = options.some((o) => o.value === reference)
+    ? reference
+    : (options[0]?.value ?? '');
+  const baseline = availableBaselines.find((b) => 'baseline/' + b.groupId === activeReference);
+  const usingBaseline = Boolean(baseline);
   const valid =
     ids.size >= (scope === 'group' ? 1 : 2) &&
     ids.size <= 100 &&
@@ -73,7 +82,9 @@ function InspectionForm({
     try {
       const report = await post<InspectionReport>(inspectionsPath, {
         ...(scope === 'group' ? { groupId } : { serverIds }),
-        ...(usingBaseline ? {} : { referenceServerId: activeReference, fields }),
+        ...(baseline
+          ? { groupId: baseline.groupId, expectedBaselineVersion: baseline.version }
+          : { referenceServerId: activeReference, fields }),
       });
       if (active.current) onComplete(report);
     } catch (cause) {
@@ -149,10 +160,9 @@ function InspectionForm({
               disabled={busy || (scope === 'group' && !baselines)}
               onChange={(event) => setReference(event.target.value)}
             >
-              {baseline && <option value="">已确认基线 v{baseline.version}</option>}
-              {choices.map((server) => (
-                <option key={server.id} value={server.id}>
-                  参考机 · {server.name}
+              {options.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
                 </option>
               ))}
             </select>

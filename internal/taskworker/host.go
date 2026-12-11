@@ -296,10 +296,7 @@ func (h *Host) dispatch(ctx context.Context, j *Job, p Plan, pending []Binding) 
 		}
 		for i := 0; i < len(pending) && active < limit; {
 			b := pending[i]
-			host := b.Target.ID
-			if j.Kind == "IMAGE_OPERATION" {
-				host = net.JoinHostPort(b.Target.Host, strconv.Itoa(b.Target.Port))
-			}
+			host := net.JoinHostPort(b.Target.Host, strconv.Itoa(b.Target.Port))
 			release, ok := h.Connections.TryAcquire(host, j.Kind == "CONFIG_FILE" || j.Kind == "IMAGE_OPERATION")
 			if !ok {
 				if p.Strategy == "SEQUENTIAL" {

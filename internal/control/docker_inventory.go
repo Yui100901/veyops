@@ -196,7 +196,7 @@ func (q *request) imageInventory() (any, error) {
 			return nil, e
 		}
 	}
-	if e = q.linkImages(t.ID, rows); e != nil {
+	if e = q.linkImages(t.ID, t.Fingerprint, rows); e != nil {
 		return nil, e
 	}
 	result["items"] = rows

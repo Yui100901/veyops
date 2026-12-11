@@ -53,6 +53,7 @@ func (a *API) notificationInbox(r chi.Router) {
 				}
 			}
 			at := now()
+			var changed int64
 			for _, src := range inboxes {
 				selectIDs := "select n.id" + src.from("")
 				args := []any{q.user.ID}
@@ -67,15 +68,27 @@ func (a *API) notificationInbox(r chi.Router) {
 						continue
 					}
 				}
-				if _, e := q.exec("update "+src.table+" set read_at=? where read_at is null and id in ("+selectIDs+")", append([]any{at}, args...)...); e != nil {
+				result, e := q.exec("update "+src.table+" set read_at=? where read_at is null and id in ("+selectIDs+")", append([]any{at}, args...)...)
+				if e != nil {
 					return nil, e
 				}
+				n, e := result.RowsAffected()
+				if e != nil {
+					return nil, e
+				}
+				changed += n
 				if id != "" {
+					if n > 0 {
+						return success(), q.audit("notification.read", "notification", id, nil)
+					}
 					return success(), nil
 				}
 			}
 			if id != "" {
 				return nil, reject(404, "通知不存在")
+			}
+			if changed > 0 {
+				return success(), q.audit("notification.read-all", "user", q.user.ID, object{"count": changed})
 			}
 			return success(), nil
 		})

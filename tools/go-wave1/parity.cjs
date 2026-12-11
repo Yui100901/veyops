@@ -51,7 +51,7 @@ async function check(driver, dsn) {
     await app.listen(0, '127.0.0.1');
     const old = await app.getUrl();
     const db = app.get(DatabaseService).db;
-    const { project } = JSON.parse(await fs.readFile(join(dir, 'fixture.json')));
+    const { project, credential } = JSON.parse(await fs.readFile(join(dir, 'fixture.json')));
     await db
       .updateTable('projects')
       .set({ tags_json: JSON.stringify(['运维', '50%']) })
@@ -135,6 +135,15 @@ async function check(driver, dsn) {
       return data.data;
     }
     const admin = await login('root', process.env.ADMIN_PASSWORD);
+    if (process.env.GO_CONTROL_MODULES?.split(',').includes('credentials')) {
+      await require('../go-wave2/historical-credential.cjs')({
+        db,
+        origin,
+        request,
+        admin,
+        credential,
+      });
+    }
     if (process.env.GO_CONTROL_MODULES?.split(',').includes('backups')) {
       await compare('/users', admin);
       await compare('/servers', admin);

@@ -70,6 +70,9 @@ func (q *request) saveNoticePreferences() (any, error) {
 	if _, err = q.exec(update+" where user_id=?", email, flag(enabled), level, q.user.ID); err != nil {
 		return nil, err
 	}
+	if err = q.audit("notification.preferences.update", "user", q.user.ID, object{"emailEnabled": enabled, "minimumLevel": level}); err != nil {
+		return nil, err
+	}
 	return q.noticePreferences()
 }
 func (q *request) noticeSubscriptions() (any, error) {
@@ -115,6 +118,9 @@ func (q *request) saveNoticeSubscriptions() (any, error) {
 		if len(inserted) != len(seen) {
 			return nil, reject(400, "订阅含不可访问项目")
 		}
+	}
+	if err = q.audit("notification.subscriptions.update", "user", q.user.ID, object{"count": len(seen)}); err != nil {
+		return nil, err
 	}
 	return q.noticeSubscriptions()
 }

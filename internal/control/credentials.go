@@ -42,6 +42,7 @@ func (a *API) saveCredential(q *request) (any, error) {
 	name := field(o, "name")
 	kind := field(o, "type")
 	status := "ACTIVE"
+	reactivated := false
 	if edit {
 		var previous string
 		e = q.row("select type,name,status from credentials where id=? and type<>'ENVIRONMENT_VARIABLE'", id).Scan(&kind, &previous, &status)
@@ -58,6 +59,7 @@ func (a *API) saveCredential(q *request) (any, error) {
 			if v != "ACTIVE" && v != "DISABLED" {
 				return nil, reject(400, "无效凭据状态")
 			}
+			reactivated = status == "DISABLED" && v == "ACTIVE"
 			status = v.(string)
 		}
 	} else {
@@ -89,6 +91,21 @@ func (a *API) saveCredential(q *request) (any, error) {
 		if e != nil {
 			return nil, e
 		}
+	} else if reactivated {
+		// The nonce is also the authorization version held by in-flight
+		// checks and queued tasks. Re-enabling must not resurrect that version.
+		var old secrets.Envelope
+		if e = q.row("select ciphertext,nonce,auth_tag from credentials where id=?", id).Scan(&old.Ciphertext, &old.Nonce, &old.Tag); e != nil {
+			return nil, e
+		}
+		values, err := a.Vault.Open(old)
+		if err != nil {
+			return nil, reject(409, "凭据内容不可用，请提供新的密钥材料后启用")
+		}
+		ct, e = a.Vault.Seal(values)
+		if e != nil {
+			return nil, e
+		}
 	}
 	action := "credential.create"
 	if !edit {
@@ -113,7 +130,7 @@ func (a *API) saveCredential(q *request) (any, error) {
 	} else {
 		action = "credential.update"
 		_, e = q.exec("update credentials set name=?,status=?,updated_at=? where id=?", name, status, now(), id)
-		if e == nil && rotated {
+		if e == nil && (rotated || reactivated) {
 			_, e = q.exec("update credentials set ciphertext=?,nonce=?,auth_tag=?,key_version='v1' where id=?", ct.Ciphertext, ct.Nonce, ct.Tag, id)
 		}
 		_, changed := o["status"]

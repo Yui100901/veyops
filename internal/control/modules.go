@@ -8,22 +8,23 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+var availableModules = []string{
+	"agent-policies", "application-packages", "auth", "backups", "command-input", "config-file-results", "container-recovery", "container-recreation", "credentials",
+	"deployment-config", "docker-inventory", "environment-sets", "execution-graphs", "external-jobs", "favorites", "fleet-submissions", "git-catalog",
+	"image-downloads", "image-operations", "inspection-history", "maintenance-windows", "monitor-capture", "monitor-sampling", "monitor-snapshots",
+	"mount-directories", "notification-inbox", "notification-mail", "operation-plans", "operation-schedules", "registries", "runtime-discovery",
+	"servers", "service-log-collector", "service-log-views", "service-protection", "service-protection-jobs", "service-protection-scheduler",
+	"settings", "task-logs",
+}
+
 func Modules(config string) (map[string]bool, error) {
 	m := map[string]bool{}
 	for _, v := range strings.Split(config, ",") {
 		v = strings.TrimSpace(v)
-		if v == "agent-policies" || v == "monitor-sampling" || v == "container-recovery" || v == "container-recreation" || v == "application-packages" {
-			m[v] = true
-			continue
-		}
-		if v == "service-protection" || v == "service-protection-jobs" || v == "service-protection-scheduler" || v == "mount-directories" || v == "runtime-discovery" {
-			m[v] = true
-			continue
-		}
 		if v == "" {
 			continue
 		}
-		if !slices.Contains([]string{"fleet-submissions", "image-downloads", "image-operations", "execution-graphs", "docker-inventory", "inspection-history", "monitor-snapshots", "monitor-capture", "service-log-views", "service-log-collector", "maintenance-windows", "notification-inbox", "notification-mail", "operation-schedules", "external-jobs", "operation-plans", "command-input", "config-file-results", "task-logs", "auth", "credentials", "settings", "servers", "favorites", "git-catalog", "registries", "backups", "environment-sets", "deployment-config"}, v) {
+		if !slices.Contains(availableModules, v) {
 			return nil, fmt.Errorf("unknown GO_CONTROL_MODULES entry %q", v)
 		}
 		m[v] = true

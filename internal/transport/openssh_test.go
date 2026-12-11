@@ -67,7 +67,7 @@ func TestOpenSSH(t *testing.T) {
 	defer func() { daemon.Process.Kill(); daemon.Wait() }()
 	endpoint := Endpoint{Address: addr.String(), User: account.Username, Fingerprint: ssh.FingerprintSHA256(signer.PublicKey())}
 	credential := map[string]string{"privateKey": string(private)}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	var client *SSHClient
 	for ctx.Err() == nil {
@@ -175,6 +175,39 @@ func TestOpenSSH(t *testing.T) {
 		if err != nil {
 			t.Fatal("sibling SSH session lost", err)
 		}
+	}
+	// Replace this disposable daemon's authorized key while a sibling is live.
+	newKey := key("rotated")
+	pub, err := os.ReadFile(filepath.Join(tmp, "rotated.pub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "id.pub"), pub, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if old, phase, err := Dial(ctx, endpoint, credential); err == nil || phase != "AUTHENTICATION" {
+		if old != nil {
+			old.Close()
+		}
+		t.Fatal("revoked key accepted or misclassified", phase, err)
+	}
+	expiring, stop := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer stop()
+	rotated, _, err := Dial(expiring, endpoint, map[string]string{"privateKey": string(newKey)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rotated.Close()
+	session, err := rotated.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	if _, err = session.StdinPipe(); err != nil {
+		t.Fatal(err)
+	}
+	if err = session.Run("exec cat"); err == nil || expiring.Err() != context.DeadlineExceeded {
+		t.Fatal("SSH timeout not observed", err, expiring.Err())
 	}
 }
 func TestWorkspaceCommand(t *testing.T) {

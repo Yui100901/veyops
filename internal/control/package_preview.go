@@ -182,7 +182,7 @@ func previewMedia(ctx context.Context, source string, password []byte, expandedL
 		for _, n := range entry.Networks {
 			nets = append(nets, n.Name)
 		}
-		containers = append(containers, object{"name": name, "image": inspect.Config.Image, "binds": binds, "volumes": vols, "networks": nets, "ports": restore.PortBindings(inspect)})
+		containers = append(containers, object{"name": name, "image": inspect.Config.Image, "binds": binds, "volumes": vols, "networks": nets, "ports": restore.PortBindings(inspect), "publishedPorts": packagePublishedPorts(inspect)})
 	}
 	signature := "未签名"
 	if opts.TrustedKey != nil {

@@ -5,7 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as pause } from 'node:timers/promises';
 import { encryptionKey } from '../../core/config';
 import { DatabaseService } from '../../core/database/database.service';
@@ -29,7 +29,7 @@ export class InteractiveCommandInputs {
       throw new BadRequestException('交互输入只接受文本和换行');
     if (line.split('\n').some((part) => Buffer.byteLength(part) > 4095))
       throw new BadRequestException('交互输入每行不能超过 4095 字节');
-    const requested = input.targetIds == null ? undefined : [...new Set(input.targetIds)];
+    const requested = input.targetIds == null ? undefined : [...new Set(input.targetIds)].sort();
     if (requested && !requested.length) throw new BadRequestException('请选择接收输入的目标');
     const now = Date.now();
     return this.database.db.transaction().execute(async (tx) => {
@@ -38,6 +38,7 @@ export class InteractiveCommandInputs {
         .updateTable('tasks')
         .set((eb) => ({ updated_at: eb.ref('updated_at') }))
         .where('id', '=', taskId)
+        .where('deleted_at', 'is', null)
         .returning(['status', 'task_type', 'created_by', 'payload_json'])
         .executeTakeFirst();
       if (!task) throw new NotFoundException('任务不存在');
@@ -48,6 +49,23 @@ export class InteractiveCommandInputs {
         !(JSON.parse(task.payload_json) as TaskPayload).interactive
       )
         throw new BadRequestException('该任务不接收交互输入');
+      const receiptId = createHash('sha256')
+        .update(JSON.stringify(['command.input', taskId, user.id, input.requestId]))
+        .digest('hex');
+      const previous = await tx
+        .selectFrom('audit_logs')
+        .select('details_json')
+        .where('id', '=', receiptId)
+        .executeTakeFirst();
+      if (previous) {
+        const receipt = JSON.parse(previous.details_json) as {
+          requested: string[] | null;
+          targetIds: string[];
+        };
+        if (JSON.stringify(requested ?? null) !== JSON.stringify(receipt.requested))
+          throw new ConflictException('交互输入请求编号已用于其他目标');
+        return { targetIds: receipt.targetIds };
+      }
       if (task.status !== 'RUNNING') throw new ConflictException('交互任务尚未启动或已结束');
       const targets = await tx
         .selectFrom('task_targets')
@@ -83,7 +101,21 @@ export class InteractiveCommandInputs {
           })
           .execute();
       }
-      return { targetIds: targets.map(({ id }) => id) };
+      const targetIds = targets.map(({ id }) => id);
+      await tx
+        .insertInto('audit_logs')
+        .values({
+          id: receiptId,
+          actor_type: 'USER',
+          user_id: user.id,
+          action: 'command.input',
+          resource_type: 'task',
+          resource_id: taskId,
+          details_json: JSON.stringify({ requested: requested ?? null, targetIds }),
+          created_at: now,
+        })
+        .execute();
+      return { targetIds };
     });
   }
 
