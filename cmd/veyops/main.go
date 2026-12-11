@@ -63,6 +63,8 @@ func run(ctx context.Context, args []string) error {
 		switch args[0] {
 		case "serve":
 			return bootstrap.Serve(ctx)
+		case "tool-receipt":
+			return bootstrap.ToolReceipt(ctx, os.Stdin, os.Stdout)
 		case "migrate":
 			return bootstrap.Migrate(ctx)
 		case "apply-decision":

@@ -955,6 +955,98 @@ test('AI chat handles tool calls, saves only safe conversation content and never
   }
 });
 
+test(
+  'Go tool receipts replay the same call, reject changed arguments and deduplicate a retried turn',
+  {
+    skip: !process.env.VEYOPS_AGENT_GO_BINARY,
+  },
+  async () => {
+    const f = await fixture();
+    try {
+      await f.providers.create(
+        {
+          name: 'Mock',
+          baseUrl: 'http://localhost:8000/v1',
+          model: 'test',
+          apiKey: 'mock-key',
+          enabled: true,
+          timeoutSeconds: 5,
+        },
+        f.actor.id,
+      );
+      const session = await f.ai.saveConversation(undefined, { mode: 'CONFIRM' }, f.actor);
+      let rounds = 0;
+      const call = (command: string, reverse = false) => ({
+        id: 'same-call',
+        type: 'function' as const,
+        function: {
+          name: 'execute_command',
+          arguments: JSON.stringify(
+            reverse ? { command, serverIds: [f.target.id] } : { serverIds: [f.target.id], command },
+          ),
+        },
+      });
+      f.wire.complete = async (_connection, messages) => {
+        rounds++;
+        if (rounds === 1)
+          return {
+            content: null,
+            tool_calls: [call('uptime'), call('uptime', true), call('hostname')],
+          };
+        const tools = messages.filter((m) => m.role === 'tool');
+        assert.equal(tools.length, 3);
+        assert.equal(tools[0]!.content, tools[1]!.content);
+        assert.equal(JSON.parse(tools[0]!.content!).status, 'PENDING_CONFIRMATION');
+        assert.match(JSON.parse(tools[2]!.content!).error, /不同/);
+        return { content: '请核对提案' };
+      };
+      const input = { conversationId: session.id, runId: 'retry-turn', message: '准备检查目标' };
+      const result = await f.ai.chat(input, f.actor);
+      assert.equal(result.proposals.length, 1);
+      assert.equal(f.executeCount(), 0);
+      const repeated = await f.ai.chat(input, f.actor);
+      assert.equal(repeated.runId, result.runId);
+      assert.equal(rounds, 2);
+      await assert.rejects(f.ai.chat({ ...input, message: '其他操作' }, f.actor), /标识/);
+      const messages = await f.ai.messages(session.id, f.actor);
+      assert.equal(messages.filter((m) => m.role === 'USER').length, 1);
+      const tools = messages.filter((m) => m.role === 'TOOL');
+      assert.equal(tools.length, 1);
+      assert.equal(JSON.parse(tools[0]!.content).proposalId, result.proposals[0]!.id);
+      await f.ai.saveConversation(session.id, { mode: 'READ_ONLY' }, f.actor);
+      const restricted = (await f.ai.messages(session.id, f.actor)).find((m) => m.role === 'TOOL');
+      assert.ok(!restricted?.content.includes(result.proposals[0]!.id));
+      await f.policy.update({ mode: 'FULL_CONTROL', serverIds: [f.target.id] }, f.actor);
+      const full = await f.ai.saveConversation(undefined, { mode: 'FULL_CONTROL' }, f.actor);
+      const init = {
+        id: 'same-call',
+        type: 'function' as const,
+        function: {
+          name: 'initialize_component',
+          arguments: JSON.stringify({ serverIds: [f.target.id], component: 'docker' }),
+        },
+      };
+      let automaticRounds = 0;
+      f.wire.complete = async (_connection, wire) => {
+        if (++automaticRounds === 1) return { content: null, tool_calls: [init, init] };
+        const receipts = wire.filter((m) => m.role === 'tool');
+        assert.equal(receipts.length, 2);
+        assert.equal(receipts[0]!.content, receipts[1]!.content);
+        assert.equal(JSON.parse(receipts[0]!.content!).status, 'TASK_CREATED');
+        return { content: '已提交' };
+      };
+      const action = { conversationId: full.id, runId: 'auto-turn', message: '准备测试组件' };
+      const done = await f.ai.chat(action, f.actor);
+      assert.equal(done.tasks.length, 1);
+      await f.ai.chat(action, f.actor);
+      assert.equal(automaticRounds, 2);
+      assert.equal(f.executeCount(), 1);
+    } finally {
+      await f.close();
+    }
+  },
+);
+
 test('all AI modes can inspect; READ_ONLY does not submit initialization, CONFIRM approves one step and FULL_CONTROL submits it directly', async () => {
   const f = await fixture();
   let stage = 0;
