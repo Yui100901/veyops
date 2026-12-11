@@ -67,7 +67,12 @@ type Scan = {
   images: { id: string; tags: string[]; logical: number | null }[];
   notes: string[];
 };
-type Mount = { mount: string; mountId?: string | null; deviceId?: string | null };
+type Mount = {
+  mount: string;
+  mountKey?: string;
+  mountId?: string | null;
+  deviceId?: string | null;
+};
 const catalogLimit = 160;
 const numberOfBytes = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -152,6 +157,7 @@ export class MountAttributionService {
       directoriesOnly,
       disk.mountId,
       disk.deviceId,
+      disk.mountKey,
       host.sampled_at,
       dockerEndpointKey(target),
     ]);
@@ -331,6 +337,7 @@ export class MountAttributionService {
     const args = JSON.stringify({
       mount: disk.mount,
       id: disk.mountId,
+      mountKey: disk.mountKey,
       device: disk.deviceId,
       boot,
       paths,

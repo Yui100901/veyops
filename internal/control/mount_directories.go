@@ -219,7 +219,7 @@ func (q *request) directoryAttribution() (any, error) {
 	for _, p := range paths {
 		names = append(names, p.Path)
 	}
-	input := encode(object{"mount": mount, "id": disk.MountID, "device": disk.DeviceID, "boot": host.Boot, "paths": names, "registeredImages": false})
+	input := encode(object{"mount": mount, "id": disk.MountID, "mountKey": disk.MountKey, "device": disk.DeviceID, "boot": host.Boot, "paths": names, "registeredImages": false})
 	quote := func(v string) string { return "'" + strings.ReplaceAll(v, "'", "'\"'\"'") + "'" }
 	ctx, cancel := context.WithTimeout(q.Context(), 18*time.Second)
 	defer cancel()

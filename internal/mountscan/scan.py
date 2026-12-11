@@ -1,5 +1,7 @@
 import json, os, re, signal, stat, sys, time
 
+# VEYOPS_MOUNT_IDENTITY
+
 def mounts():
     result = {}
     with open("/proc/self/mountinfo", encoding="utf-8", errors="replace") as f:
@@ -131,7 +133,8 @@ def walk(fd, name, path, counter, depth=0):
 metadata=json.load(sys.stdin)
 q=json.loads(sys.argv[1]); mount=q["mount"]; deadline=time.monotonic()+10
 notes=set(); table=mounts(); images=[]; layer_owners={}; visited=set(); entries=0
-if (not mount in table or table[mount][:2]!=(q["id"],q["device"]) or
+expected_key=q.get("mountKey")
+if ((expected_key and mount_key(mount)!=expected_key) or not mount in table or table[mount][:2]!=(q["id"],q["device"]) or
         (q.get("boot") and open("/proc/sys/kernel/random/boot_id").read().strip()!=q["boot"])):
     print('{"changed":true}'); sys.exit()
 fstype=table[mount][2]
@@ -181,6 +184,6 @@ for p,desc in sorted(roots.items(),key=lambda item: (-len(item[0]),item[0])):
         counter["ok"]=False
     if not counter["ok"]: notes.add("部分登记对象已失效、不可读取或未扫描完整")
     rows.append({**desc,**counter})
-if mounts().get(mount)!=table[mount]:
+if mounts().get(mount)!=table[mount] or (expected_key and mount_key(mount)!=expected_key):
     print('{"changed":true}'); sys.exit()
 print(json.dumps({"used":used,"possibleReflinks":fstype not in ("ext2","ext3","ext4","tmpfs","squashfs"),"rows":rows,"images":images,"notes":sorted(notes)},ensure_ascii=True))

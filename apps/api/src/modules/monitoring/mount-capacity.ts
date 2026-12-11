@@ -42,6 +42,7 @@ function measure(
     previous.source === disk.source &&
     previous.deviceId === disk.deviceId &&
     previous.mountId === disk.mountId &&
+    (previous.mountKey || undefined) === (disk.mountKey || undefined) &&
     previous.readOnly === disk.readOnly &&
     previous.boot === boot
       ? previous

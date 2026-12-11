@@ -10,6 +10,12 @@ import time
 
 import proc
 
+ROOT = Path(__file__).resolve().parents[2]
+IDENTITY = (ROOT / "internal/mountscan/identity.py").read_text()
+
+def remote_script(path):
+    return (ROOT / path).read_text().replace("# VEYOPS_MOUNT_IDENTITY", IDENTITY, 1)
+
 
 def child_listener():
     ready, writer = os.pipe()
@@ -81,7 +87,7 @@ def process_identity():
 
 
 def mount_replacement():
-    probe = Path(__file__).resolve().parents[1] / "mountscan" / "scan.py"
+    probe = remote_script("internal/mountscan/scan.py")
     with tempfile.TemporaryDirectory() as root:
         def mount():
             subprocess.run(["mount", "-t", "tmpfs", "-o", "size=2m", "tmpfs", root], check=True)
@@ -95,11 +101,14 @@ def mount_replacement():
                           if line.split()[4] == root)
             entry = Path(root) / "owned"
             entry.write_bytes(b"x" * 8192)
-            request = json.dumps(dict(mount=root, id=fields[0], device=fields[2], paths=[str(entry)],
+            metrics = subprocess.check_output(["sh", "-c", remote_script("internal/control/linux_metrics.sh")], text=True)
+            samples = metrics.split("@mountKeys\n", 1)[1].split("@net", 1)[0].splitlines()
+            key = dict(row.split() for row in samples)[fields[0]]
+            request = json.dumps(dict(mount=root, id=fields[0], device=fields[2], mountKey=key, paths=[str(entry)],
                                       registeredImages=False))
 
             def scan():
-                return json.loads(subprocess.check_output([sys.executable, "-I", "-S", str(probe), request],
+                return json.loads(subprocess.check_output([sys.executable, "-I", "-S", "-c", probe, request],
                                                           input=b"null"))
 
             assert scan()["rows"][0]["bytes"] >= 8192

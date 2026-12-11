@@ -1,19 +1,20 @@
 const assert = require('node:assert/strict');
 const { execFileSync, spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
-const { readFileSync, realpathSync } = require('node:fs');
+const { realpathSync } = require('node:fs');
 const { mkdir, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 
-const metricFile = require.resolve('../../internal/control/linux_metrics.sh');
-const metrics = readFileSync(metricFile, 'utf8');
-const probeFile = require.resolve('../../internal/mountscan/scan.py');
+const {
+  linuxMonitorCommand: metrics,
+  mountDiskScan: probe,
+} = require('../../apps/api/dist/modules/monitoring/mount-disk-scan');
 const quote = (value) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
-const prefix = 'exec python3 -I -S -c ' + quote(readFileSync(probeFile, 'utf8')) + ' ';
+const prefix = 'exec python3 -I -S -c ' + quote(probe) + ' ';
 
 // Pause the real walker at its first directory read until both independent workers advance.
 const slowDirectory = `
-import os, runpy, sys
+import os, sys
 script = sys.argv.pop(1)
 original = os.scandir
 def slow(fd):
@@ -22,7 +23,7 @@ def slow(fd):
     if os.read(3, 1) != b"G": raise RuntimeError("scan cancelled")
     return original(fd)
 os.scandir = slow
-runpy.run_path(script, run_name="__main__")
+exec(script)
 `;
 function monitorFixture(data) {
   const path = join(realpathSync(data), 'registered-directory');
@@ -30,7 +31,7 @@ function monitorFixture(data) {
   function serve(command, accept) {
     if (command === metrics) {
       const channel = accept();
-      channel.write(execFileSync('sh', [metricFile]));
+      channel.write(execFileSync('sh', ['-c', metrics]));
       channel.exit(0);
       channel.end();
       return true;
@@ -42,7 +43,7 @@ function monitorFixture(data) {
     const channel = accept();
     const child = spawn(
       'python3',
-      ['-I', '-S', '-c', slowDirectory, probeFile, JSON.stringify(input)],
+      ['-I', '-S', '-c', slowDirectory, probe, JSON.stringify(input)],
       {
         stdio: ['pipe', 'pipe', 'inherit', 'pipe'],
       },
