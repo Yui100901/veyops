@@ -73,6 +73,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 		a.route(r, "POST", "app-transfers/plans/{id}/confirm", 201, operator, (*request).confirmAppTransfer)
 		a.route(r, "GET", "app-transfers/tasks", 200, operator, (*request).appTransfers)
 		a.route(r, "GET", "app-transfers/tasks/{id}/items", 200, operator, (*request).appTransferItems)
+		a.direct(r, "POST", "app-transfers/tasks/{id}/cleanup", 201, operator, (*request).cleanupAppTransfer)
 		a.direct(r, "POST", packagePreviewPath, 200, admin, (*request).previewPackage)
 		a.direct(r, "POST", "app-transfers/servers/{id}/media-target-check", 200, admin, (*request).checkPackageTargets)
 	}

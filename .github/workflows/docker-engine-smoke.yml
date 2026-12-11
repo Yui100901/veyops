@@ -147,7 +147,7 @@ jobs:
           sudo systemctl restart docker
           systemctl --user restart docker
           docker --host unix:///var/run/docker.sock pull "$TEST_DOCKER_IMAGE"
-          go test -json -count=1 -run '^(TestLivePackageTargetNames|TestLiveMountInventory)$' ./internal/control | node tools/go-wave7/require-go-tests.cjs TestLivePackageTargetNames TestLiveMountInventory
+          go test -json -count=1 -run '^(TestLivePackageTargetNames|TestLiveMountInventory|TestLiveTransferCleanup)$' ./internal/control | node tools/go-wave7/require-go-tests.cjs TestLivePackageTargetNames TestLiveMountInventory TestLiveTransferCleanup
           VEYOPS_WORKSPACE_COMMAND_GO_BINARY="$RUNNER_TEMP/veyops" TEST_DOCKER_SOCKET=/var/run/docker.sock node --test --test-name-pattern='live manager runner' apps/api/dist/tests/docker-engine.test.js
           VEYOPS_BUILD_GO_BINARY="$RUNNER_TEMP/veyops" VEYOPS_REBUILD_ARGS_GO_BINARY="$RUNNER_TEMP/veyops" TEST_DOCKER_SOCKET=/var/run/docker.sock node --test --test-name-pattern='live Engine uses Dockerfile defaults|live graph registers' apps/api/dist/tests/docker-engine-image-rebuild.test.js
           node --test --test-name-pattern='two-daemon restoration' apps/api/dist/tests/docker-engine.test.js

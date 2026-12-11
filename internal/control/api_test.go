@@ -160,6 +160,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	call("DELETE", "artifact-retention/policy", nil, 403)
 	call("PUT", "artifact-retention/artifacts/"+uuid.NewString()+"/pin", object{"pinned": true}, 403)
 	call("GET", "deployments/approvals", nil, 403)
+	call("POST", "app-transfers/tasks/"+uuid.NewString()+"/cleanup", nil, 403)
 	call("POST", "servers/"+uuid.NewString()+"/runtime-services/actions/"+uuid.NewString()+"/check", nil, 403)
 	call("GET", "app-transfers/servers/"+uuid.NewString()+"/containers", nil, 403)
 	call("POST", "app-transfers/servers/"+uuid.NewString()+"/media-target-check", nil, 403)
