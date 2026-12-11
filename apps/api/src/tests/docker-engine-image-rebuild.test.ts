@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { Readable } from 'node:stream';
 import test, { before, after, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { execFileSync } from 'node:child_process';
+import type { DockerEngine } from '../infrastructure/docker/engine';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
@@ -47,7 +49,7 @@ test('preview checks literal Dockerfile inputs after ignores and binds stable ta
   await assert.rejects(prepare('d'), /缺少.*out\/result/);
 });
 
-async function checkRebuild(t: TestContext, databaseUrl?: string) {
+async function checkRebuild(t: TestContext, databaseUrl?: string, live?: DockerEngine) {
   const directory = await mkdtemp(join(tmpdir(), 'rebuild-api-'));
   Object.assign(process.env, {
     DATABASE_CLIENT: databaseUrl ? 'postgres' : 'sqlite',
@@ -71,7 +73,33 @@ async function checkRebuild(t: TestContext, databaseUrl?: string) {
   const old = 'sha256:' + 'a'.repeat(64),
     built = 'sha256:' + 'b'.repeat(64),
     repoDigest = 'demo@sha256:' + 'c'.repeat(64);
-  const first = '1'.repeat(40),
+  const liveRepo = join(directory, 'live-source');
+  if (live) {
+    await mkdir(liveRepo);
+    await writeFile(
+      join(liveRepo, 'Dockerfile'),
+      'FROM ' +
+        process.env.TEST_DOCKER_IMAGE +
+        '\nARG CHANNEL=default\nLABEL org.veyops.test.channel="${CHANNEL}"\nCOPY payload /payload\n',
+    );
+    await writeFile(join(liveRepo, 'payload'), randomUUID());
+    execFileSync('git', ['init', '-q', '-b', 'main', liveRepo]);
+    execFileSync('git', ['-C', liveRepo, 'add', '.']);
+    execFileSync('git', [
+      '-C',
+      liveRepo,
+      '-c',
+      'user.name=fixture',
+      '-c',
+      'user.email=ops@example.invalid',
+      'commit',
+      '-qm',
+      'source',
+    ]);
+  }
+  const first = live
+      ? execFileSync('git', ['-C', liveRepo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+      : '1'.repeat(40),
     newHead = '2'.repeat(40),
     repositoryId = randomUUID(),
     serverId = randomUUID(),
@@ -133,6 +161,11 @@ async function checkRebuild(t: TestContext, databaseUrl?: string) {
       destination: string,
     ) => {
       if (!available) throw Error('仓库凭据不可用');
+      if (live) {
+        execFileSync('git', ['clone', '-q', '--no-local', '--', liveRepo, destination]);
+        execFileSync('git', ['-C', destination, 'checkout', '-q', '--detach', pin.commitSha]);
+        return;
+      }
       receipts.push(pin.commitSha);
       await mkdir(destination, { recursive: true });
       await writeFile(join(destination, 'Dockerfile'), 'FROM scratch\nCOPY payload /app\n');
@@ -142,7 +175,8 @@ async function checkRebuild(t: TestContext, databaseUrl?: string) {
   const module = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(SshService)
     .useValue({
-      withDocker: async (_t: unknown, _o: unknown, fn: (e: unknown) => unknown) => fn(engine),
+      withDocker: async (_t: unknown, _o: unknown, fn: (e: unknown) => unknown) =>
+        fn(live ?? engine),
     })
     .overrideProvider(RepositoryMetadataService)
     .useValue(git)
@@ -214,6 +248,24 @@ async function checkRebuild(t: TestContext, databaseUrl?: string) {
       ...dates,
     })
     .execute();
+  if (live) {
+    const fixture = '../../../../tools/go-wave6/rebuild-registration.cjs';
+    const { verifyLiveGraphRebuild } = await import(fixture);
+    await verifyLiveGraphRebuild({
+      app,
+      db,
+      engine: live,
+      project,
+      serverId,
+      repositoryId,
+      definitionId,
+      user,
+      sha: first,
+      repo: liveRepo,
+      temporary: directory,
+    });
+    return;
+  }
   const external = { serverId, imageId: old, definitionId };
   await assert.rejects(service.preview(project, external, user), /缺少构建来源/);
   externalArchitecture = 'arm64';
@@ -488,7 +540,7 @@ async function checkRebuild(t: TestContext, databaseUrl?: string) {
       for (const id of [firstJob.taskId, queued.taskId, accepted.taskId]) {
         const logs = (await api.get('/api/v1/tasks/' + id + '/logs').expect(200)).body.data.content;
         assert.ok(logs.length > 0);
-        assert.ok(!logs.includes(secret));
+        for (const value of [initial, updated, secret]) assert.ok(!logs.includes(value));
       }
       assert.ok(!writes.some((path) => decodeURIComponent(path).includes(secret)));
       assert.equal((await db.selectFrom('deployment_records').select('id').execute()).length, 0);
@@ -581,5 +633,15 @@ test(
         if (await inspectImage(e, old.Id)) await removeImage(e, old.Id);
       }
     });
+  },
+);
+
+test(
+  'live graph registers a service image and rebuilds it from authorized variables',
+  { skip: !process.env.TEST_DOCKER_SOCKET || !process.env.TEST_DOCKER_IMAGE },
+  async (t) => {
+    await withLocalEngine(process.env.TEST_DOCKER_SOCKET!, AbortSignal.timeout(120000), (engine) =>
+      checkRebuild(t, undefined, engine),
+    );
   },
 );
