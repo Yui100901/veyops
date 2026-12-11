@@ -1,10 +1,11 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Insertable, Transaction } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
 import type { AiActionProposalsTable, Database } from '../../core/database/schema';
@@ -18,6 +19,7 @@ import { lockProjectGraph } from '../projects/project-guards';
 import { taskSourceRepositoryIds } from './ai-task-repositories';
 
 const contextRole = 'PAGE_CONTEXT';
+const retryableTurn = JSON.stringify({ kind: 'model-request-failed' });
 
 @Injectable()
 export class AiRepository {
@@ -481,8 +483,8 @@ export class AiRepository {
     return row ? (JSON.parse(row.content_json) as AiContextDto) : undefined;
   }
   async messages(id: string, userId: string) {
-    await this.conversation(id, userId);
-    return this.database.db
+    const conversation = await this.conversation(id, userId);
+    const rows = await this.database.db
       .selectFrom('ai_messages')
       .selectAll()
       .where('conversation_id', '=', id)
@@ -490,6 +492,38 @@ export class AiRepository {
       .orderBy('created_at')
       .orderBy('id')
       .execute();
+    const resourcesHash = createHash('sha256').update(conversation.resources_json).digest('hex');
+    const pending = new Map<string, (typeof rows)[number]>();
+    for (const row of rows) {
+      if (!row.tool_call_json) continue;
+      const meta = JSON.parse(row.tool_call_json);
+      if (meta?.Kind !== 'tool-receipt-v1' && meta?.Kind !== 'tool-turn-v1') continue;
+      if (meta.Mode !== conversation.permission_mode || meta.ResourcesHash !== resourcesHash) {
+        row.content_json = JSON.stringify({ accessKey: null, text: '' });
+      } else if (meta.State === 'running') pending.set(meta.Proposal, row);
+    }
+    if (pending.size) {
+      const proposals = await this.database.db
+        .selectFrom('ai_action_proposals')
+        .select(['id', 'status', 'task_id'])
+        .where('conversation_id', '=', id)
+        .where('created_by', '=', userId)
+        .execute();
+      for (const p of proposals) {
+        const row = pending.get(p.id);
+        if (row)
+          row.content_json = JSON.stringify({
+            ...JSON.parse(row.content_json),
+            text: JSON.stringify({
+              status: 'RECONCILE',
+              proposalId: p.id,
+              proposalStatus: p.status,
+              ...(p.task_id && { taskId: p.task_id }),
+            }),
+          });
+      }
+    }
+    return rows;
   }
   async addMessage(
     conversationId: string,
@@ -497,6 +531,7 @@ export class AiRepository {
     content: unknown,
     toolCall?: unknown,
     db = this.database.db,
+    id: string = randomUUID(),
   ) {
     const last = await db
       .selectFrom('ai_messages')
@@ -509,7 +544,7 @@ export class AiRepository {
     await db
       .insertInto('ai_messages')
       .values({
-        id: randomUUID(),
+        id,
         conversation_id: conversationId,
         role,
         content_json: JSON.stringify(content),
@@ -521,6 +556,45 @@ export class AiRepository {
       .updateTable('ai_conversations')
       .set({ updated_at: at })
       .where('id', '=', conversationId)
+      .execute();
+    return id;
+  }
+  async startToolTurn(conversation: string, actor: string, id: string, text: string) {
+    return this.database.db.transaction().execute(async (tx) => {
+      if (!(await this.lockConversation(tx, conversation, actor)))
+        throw new NotFoundException('对话不存在');
+      const previous = await tx
+        .selectFrom('ai_messages')
+        .select(['conversation_id', 'role', 'content_json', 'tool_call_json'])
+        .where('id', '=', id)
+        .executeTakeFirst();
+      if (previous) {
+        if (
+          previous.conversation_id !== conversation ||
+          previous.role !== 'USER' ||
+          JSON.parse(previous.content_json).text !== text
+        )
+          throw new ConflictException('本轮请求标识已用于其他消息');
+        if (previous.tool_call_json !== retryableTurn) return false;
+        await tx
+          .updateTable('ai_messages')
+          .set({ tool_call_json: null })
+          .where('id', '=', id)
+          .execute();
+        return true;
+      }
+      await this.addMessage(conversation, 'USER', { text }, undefined, tx, id);
+      return true;
+    });
+  }
+  async allowToolTurnRetry(conversation: string, id: string) {
+    await this.database.db
+      .updateTable('ai_messages')
+      .set({ tool_call_json: retryableTurn })
+      .where('id', '=', id)
+      .where('conversation_id', '=', conversation)
+      .where('role', '=', 'USER')
+      .where('tool_call_json', 'is', null)
       .execute();
   }
   async createProposal(row: Insertable<AiActionProposalsTable>, conversationId?: string) {

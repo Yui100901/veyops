@@ -108,8 +108,12 @@ export class AiProposalsService {
     });
     return ids.length > 0 && this.tools.graphActions().ongoing(ids, user);
   }
-  async create(prepared: PreparedAiAction, snapshot: AiPolicySnapshot, user: CurrentUser) {
-    const id = randomUUID();
+  async create(
+    prepared: PreparedAiAction,
+    snapshot: AiPolicySnapshot,
+    user: CurrentUser,
+    id: string = randomUUID(),
+  ) {
     const now = Date.now();
     const created = await this.repository.createProposal(
       {
