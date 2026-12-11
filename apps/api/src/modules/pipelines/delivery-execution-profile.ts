@@ -1,3 +1,4 @@
+import { releaseWorker } from './go-release-worker';
 import { createHash } from 'node:crypto';
 import type { Transaction } from 'kysely';
 import type { Database } from '../../core/database/schema';
@@ -96,7 +97,7 @@ export async function ensureGraphDeliveryEnvironment(tx: Transaction<Database>, 
     .execute();
 }
 
-export function deliveryExecutionProfile(
+export async function deliveryExecutionProfile(
   projectId: string,
   serviceId: string,
   flowId: string,
@@ -104,7 +105,13 @@ export function deliveryExecutionProfile(
   name: string,
   definition: PipelineDefinition,
   fields: string[],
-): DeliveryExecutionProfile {
+): Promise<DeliveryExecutionProfile> {
+  if (process.env.VEYOPS_RELEASE_GO_BINARY) {
+    const identity = await releaseWorker<
+      Pick<DeliveryExecutionProfile, 'id' | 'versionId' | 'authoredFields'>
+    >('profile', { projectId, serviceId, flowId, graphVersion, definition, fields });
+    return { ...identity, projectId, serviceId, name, definition };
+  }
   const authoredFields = [...new Set(fields)].sort();
   const id = engineId([
     'execution-graph',

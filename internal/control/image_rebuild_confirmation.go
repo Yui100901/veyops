@@ -1,26 +1,12 @@
 package control
 
 import (
-	"bytes"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
-)
 
-// These backing identities are also used by the graph's build and artifact handlers.
-func deliveryIdentity(parts ...any) string {
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(parts); err != nil {
-		panic(err)
-	}
-	digest := fmt.Sprintf("%x", sha256.Sum256(bytes.TrimSuffix(b.Bytes(), []byte{10})))
-	return digest[:8] + "-" + digest[8:12] + "-8" + digest[13:16] + "-a" + digest[17:20] + "-" + digest[20:32]
-}
+	"github.com/Yui100901/veyops/internal/deliveryexec"
+)
 
 func (q *request) confirmImageRebuild() (any, error) {
 	project, err := resourceParam(q, "project")
@@ -147,13 +133,13 @@ func (q *request) checkRebuildPins(project string, raw any) error {
 func (q *request) queueImageRebuild(project, run, key string, p object, targets []sshTarget) (string, error) {
 	recipe := obj(p["recipe"])
 	service := field(p, "serviceId")
-	env := deliveryIdentity("execution-graph", "delivery-scope", project)
+	env := deliveryexec.GraphScopeID("delivery-scope", project)
 	t := now()
 	if _, err := q.exec(`insert into environments(id,project_id,name,slug,environment_type,created_at,updated_at)
 		values(?,?,'执行图','_veyops_graph','CUSTOM',?,?) on conflict(id) do nothing`, env, project, t, t); err != nil {
 		return "", err
 	}
-	if service == deliveryIdentity("execution-graph", "unscoped-artifacts", project) {
+	if service == deliveryexec.GraphScopeID("unscoped-artifacts", project) {
 		if _, err := q.exec(`insert into services(id,project_id,name,slug,service_type,archived_at,created_at,updated_at)
 			values(?,?,'项目级产物','_veyops_artifacts','CUSTOM',?,?,?) on conflict(id) do nothing`, service, project, t, t, t); err != nil {
 			return "", err
@@ -202,14 +188,21 @@ func (q *request) queueImageRebuild(project, run, key string, p object, targets 
 		DockerfilePath: field(recipe, "dockerfile"), ComposeFilePath: "compose.yaml",
 		RegistryID: field(recipe, "registryId"), Steps: []any{},
 	}
-	profile := deliveryIdentity("execution-graph", project, service, "image-rebuild", 1, def, []string{})
-	version := deliveryIdentity(profile, "definition")
+	definition, err := deliveryexec.ProfileJSON(def)
+	if err != nil {
+		return "", err
+	}
+	identity, err := deliveryexec.PlanProfile(deliveryexec.ProfileInput{ProjectID: project, ServiceID: service, FlowID: "image-rebuild", GraphVersion: 1, Definition: definition})
+	if err != nil {
+		return "", err
+	}
+	profile, version := identity.ID, identity.VersionID
 	if _, err := q.exec(`insert into pipelines(id,project_id,service_id,name,enabled,current_version,created_at,updated_at)
 		values(?,?,?,'历史镜像重建',1,1,?,?) on conflict(id) do nothing`, profile, project, service, t, t); err != nil {
 		return "", err
 	}
 	if _, err := q.exec(`insert into pipeline_versions(id,pipeline_id,version,definition_json,created_by,created_at)
-		values(?,?,1,?,?,?) on conflict(id) do nothing`, version, profile, encode(def), q.user.ID, t); err != nil {
+		values(?,?,1,?,?,?) on conflict(id) do nothing`, version, profile, string(definition), q.user.ID, t); err != nil {
 		return "", err
 	}
 	snapshot := object{"projectId": project, "serviceId": service, "pipelineId": profile, "pipelineVersionId": version, "runId": run, "environmentId": env, "mode": "BUILD_ONLY", "commitSha": commit, "definition": def, "repository": object{"url": "", "credentialId": nil}, "artifactSources": recipe["sources"], "variables": object{}, "secretVariables": object{}}

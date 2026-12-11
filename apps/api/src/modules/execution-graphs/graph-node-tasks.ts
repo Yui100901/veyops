@@ -819,14 +819,14 @@ export class GraphNodeTasks implements OnModuleInit {
       throw workspaceIssue('脚本实际工作区必须由已确认的上游节点提供');
   }
 
-  private artifactTask(
+  private async artifactTask(
     task: CreateTaskInput,
     module: GraphModulePayload,
     scope: GraphNodeScope,
     declarations: NamedArtifactDefinition[],
     workspace: GraphWorkspaceRef | undefined,
     buildLocation: 'MANAGER' | 'TARGET',
-  ): CreateTaskInput {
+  ): Promise<CreateTaskInput> {
     if (!scope.runId || !scope.nodeRunId)
       throw new BadRequestException('登记产物需要已确认的执行图运行');
     const { projectId, serviceId } = module;
@@ -839,7 +839,7 @@ export class GraphNodeTasks implements OnModuleInit {
       artifactType: declarations[0]!.type === 'DOCKER_IMAGE' ? 'DOCKER_IMAGE' : 'FILE',
       artifacts: declarations,
     });
-    const profile = deliveryExecutionProfile(
+    const profile = await deliveryExecutionProfile(
       projectId,
       ownerServiceId,
       scope.nodeRunId,

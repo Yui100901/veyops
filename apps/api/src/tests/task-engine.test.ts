@@ -158,12 +158,12 @@ test('standalone simplified actions enqueue without a service and still reject a
     };
     const action = (options: SimplifiedRunPlan) =>
       runService.task(run, { id: randomUUID(), node_id: node.id }, node, options, 'ACTION');
-    const task = await tasks.create(action(plan), userId);
+    const task = await tasks.create(await action(plan), userId);
     assert.equal(task.status, 'PENDING');
     assert.equal(task.projectId, projectId);
     assert.equal(task.serviceId, null);
     await assert.rejects(
-      tasks.create(action({ ...plan, serviceId: archivedServiceId }), userId),
+      tasks.create(await action({ ...plan, serviceId: archivedServiceId }), userId),
       /任务引用的资源已变化/,
     );
   } finally {

@@ -24,6 +24,7 @@ type Operation =
   | 'file-version'
   | 'lock-plan'
   | 'gate'
+  | 'profile'
   | 'scope'
   | 'http-health'
   | 'observe'

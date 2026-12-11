@@ -1424,7 +1424,7 @@ export class SimplifiedFlowRunService {
       }),
     });
     const profile: DeliveryExecutionProfile = {
-      ...deliveryExecutionProfile(
+      ...(await deliveryExecutionProfile(
         projectId,
         serviceId,
         flow.id + ':' + node.id,
@@ -1432,7 +1432,7 @@ export class SimplifiedFlowRunService {
         node.name,
         definition,
         Object.keys(node.deploy ?? {}),
-      ),
+      )),
       graphVariables: environment,
       ...(environmentFiles?.length && { graphReleaseEnvironmentFiles: environmentFiles }),
       ...(artifactDefinitionId && { artifactDefinitionId }),
@@ -1602,7 +1602,7 @@ export class SimplifiedFlowRunService {
     }
   }
 
-  task(
+  async task(
     run: FlowRunIdentity,
     row: NodeRunIdentity,
     node: GraphNode,
@@ -1610,7 +1610,7 @@ export class SimplifiedFlowRunService {
     stage: SimplifiedActionPayload['stage'],
     priorWorkspacePath?: string,
     snapshot?: SimplifiedSnapshotRequest,
-  ): CreateTaskInput {
+  ): Promise<CreateTaskInput> {
     const target = plan.placement.location === 'TARGET' ? plan.placement.target : undefined;
     const timeout =
       stage === 'SNAPSHOT' ? 600 : (node.build?.timeout ?? node.shell?.timeout ?? 1200);
@@ -1664,7 +1664,7 @@ export class SimplifiedFlowRunService {
       buildLocation: plan.placement.location,
       artifactType: 'FILE',
     });
-    const profile = deliveryExecutionProfile(
+    const profile = await deliveryExecutionProfile(
       run.project_id,
       serviceId,
       run.id,
@@ -1944,7 +1944,12 @@ export class SimplifiedFlowRunService {
         directory,
         exitCode: 0,
         imageId: image.imageId,
-        buildInputs: { buildArgs: [], contextPath: directory, dockerfile: path, digest: built.contextDigest },
+        buildInputs: {
+          buildArgs: [],
+          contextPath: directory,
+          dockerfile: path,
+          digest: built.contextDigest,
+        },
       };
     }
     return { ...facts, directory, exitCode: 0 };

@@ -104,6 +104,8 @@ jobs:
       - name: Exercise editor saves, publications and target previews through Go on both databases
         run: |
           VEYOPS_TEST_GRAPH_GATEWAY="$RUNNER_TEMP/veyops" node --test --test-concurrency=1 apps/api/dist/tests/graph-execution-plan.test.js apps/api/dist/tests/target-batch-preview.test.js
+      - name: Verify Go release profiles from graph preview through task registration
+        run: VEYOPS_RELEASE_GO_BINARY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/graph-upstream-fanout.test.js
       - name: Exercise pinned Go checkout through the workspace service
         run: VEYOPS_WORKSPACE_GO_BINARY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/repository-metadata.test.js apps/api/dist/tests/flow-workspace.test.js apps/api/dist/tests/workspace-directory-availability.test.js apps/api/dist/tests/graph-work-directory-artifacts.test.js
       - name: Check historical build argument replay on both databases
