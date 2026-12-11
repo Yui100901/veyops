@@ -42,6 +42,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	}
 	if m["agent-policies"] {
 		a.agentPolicyRoutes(r)
+		a.conversationRoutes(r)
 	}
 	if m["service-protection-jobs"] {
 		a.protectionJobRoutes(r)
