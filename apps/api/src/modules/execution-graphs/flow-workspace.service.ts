@@ -1,3 +1,8 @@
+import {
+  environmentFilePath,
+  repositoryEnvironmentValues,
+  type GraphEnvironmentFilePin,
+} from './graph-environment';
 import { withRemoteLock } from '../../infrastructure/ssh/operation-lock';
 import { ConflictException, Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
@@ -142,6 +147,36 @@ export class FlowWorkspaceService {
     return this.ssh.withReleaseTarget(target, { timeout: 60 }, (binding, signal) =>
       this.repositories.planGraphCheckout(projectId, input, { ...binding, signal }),
     );
+  }
+
+  async targetEnvironmentFile(
+    projectId: string,
+    pin: Pick<GraphEnvironmentFilePin, 'repositoryId' | 'commitSha' | 'path'>,
+    access: GraphCheckoutSnapshot['access'] | undefined,
+    target: SshTarget,
+    signal?: AbortSignal,
+  ) {
+    const result = await this.ssh.withReleaseTarget(
+      target,
+      { timeout: 60, signal },
+      (binding, deadline) =>
+        this.repositories.readTargetGit(
+          projectId,
+          pin.repositoryId,
+          access,
+          { ...binding, signal: deadline },
+          {
+            action: 'file',
+            mode: 'COMMIT',
+            selected: pin.commitSha,
+            file: environmentFilePath(pin.path),
+          },
+        ),
+    );
+    const content = result.receipt.content;
+    return content === undefined
+      ? undefined
+      : repositoryEnvironmentValues(Buffer.from(content, 'base64'));
   }
 
   readTargetFacts(target: SshTarget) {
