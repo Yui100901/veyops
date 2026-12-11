@@ -77,6 +77,7 @@ export interface RestoreInput {
   prefix: string;
   start: boolean;
   empty: boolean;
+  networkMap?: Record<string, string>;
   volumeMap: Record<string, string>;
   bindMap: Record<string, string>;
 }

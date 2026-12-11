@@ -17,6 +17,7 @@ type Volume = {
 };
 type Summary = {
   containers: { name: string; image: string; mounts: Mount[] }[];
+  networks: { name: string }[];
   volumes: Volume[];
   images: { id: string; archive?: { bytes: number } }[];
 };
@@ -186,6 +187,7 @@ function TransferForm({
     [start, setStart] = useState(false),
     [empty, setEmpty] = useState(false),
     [prefix, setPrefix] = useState(''),
+    [networkMap, setNetworkMap] = useState<Record<string, string>>({}),
     [vmap, setVmap] = useState<Record<string, string>>({}),
     [bmap, setBmap] = useState<Record<string, string>>({}),
     [choices, setChoices] = useState<{ vol: string[]; bind: string[] }>({ vol: [], bind: [] }),
@@ -223,6 +225,7 @@ function TransferForm({
     setError('');
   }
   function mappings() {
+    setNetworkMap({});
     setVmap({});
     setBmap({});
     setChoices({ vol: [], bind: [] });
@@ -247,7 +250,7 @@ function TransferForm({
                 offline,
                 quiesced: quiet,
               }
-            : { packageId: pkg, prefix, start, empty, volumeMap: vmap, bindMap: bmap },
+            : { packageId: pkg, prefix, start, empty, networkMap, volumeMap: vmap, bindMap: bmap },
         );
         setPreview(p);
         setChoices({ vol: p.volumeOptions ?? [], bind: p.bindOptions ?? [] });
@@ -379,6 +382,18 @@ function TransferForm({
             <Field label="目标容器名前缀（选填）">
               <input value={prefix} maxLength={31} onChange={(e) => setPrefix(e.target.value)} />
             </Field>
+            {pack.data?.summary.networks
+              ?.filter((n) => !['bridge', 'host', 'none', 'default'].includes(n.name))
+              .map((n) => (
+                <Field key={n.name} label={'目标网络 · ' + n.name}>
+                  <input
+                    placeholder={n.name}
+                    maxLength={126}
+                    value={Object.hasOwn(networkMap, n.name) ? networkMap[n.name] : ''}
+                    onChange={(e) => setNetworkMap(mapping(networkMap, n.name, e.target.value))}
+                  />
+                </Field>
+              ))}
             {pack.data?.summary.volumes.map((v) => (
               <div key={v.name}>
                 {v.archive ? (

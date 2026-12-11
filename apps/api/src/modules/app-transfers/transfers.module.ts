@@ -19,6 +19,7 @@ import {
   IsArray,
   IsBoolean,
   IsObject,
+  IsOptional,
   IsString,
   IsUUID,
   Matches,
@@ -51,6 +52,7 @@ class RestoreInput {
   @IsString() @Matches(/^(?:[a-zA-Z0-9][\w.-]{0,30})?$/) prefix!: string;
   @IsBoolean() start!: boolean;
   @IsBoolean() empty!: boolean;
+  @IsOptional() @IsObject() networkMap?: Record<string, string>;
   @IsObject() volumeMap!: Record<string, string>;
   @IsObject() bindMap!: Record<string, string>;
 }
@@ -105,6 +107,7 @@ class TransferController {
   ) {
     const { packageId, ...options } = body;
     for (const [map, valid] of [
+      [options.networkMap ?? {}, (p: string) => objectName.test(p)],
       [options.volumeMap, (p: string) => objectName.test(p)],
       [options.bindMap, safePath],
     ] as const) {
