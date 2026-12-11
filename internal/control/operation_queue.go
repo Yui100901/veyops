@@ -96,6 +96,10 @@ func operationView(row object, detail bool) (object, error) {
 	if err := json.Unmarshal([]byte(field(row, "payload_json")), &p); err != nil {
 		return nil, err
 	}
+	return presentOperation(row, p, detail)
+}
+
+func presentOperation(row, p object, detail bool) (object, error) {
 	var result any
 	if raw := field(row, "result_json"); raw != "" {
 		if err := json.Unmarshal([]byte(raw), &result); err != nil {

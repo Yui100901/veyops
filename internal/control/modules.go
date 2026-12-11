@@ -91,6 +91,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 		a.logViews(r)
 	}
 	if m["service-sampling"] {
+		a.route(r, "GET", "service-monitor-activity", 200, signed, (*request).monitorActivity)
 		a.serviceSampling(r)
 	}
 	if m["maintenance-windows"] {
@@ -119,6 +120,8 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	}
 	if m["task-logs"] {
 		a.taskLogs(r)
+		a.route(r, "GET", "tasks", 200, signed, (*request).taskList)
+		a.route(r, "GET", "tasks/{id}", 200, signed, (*request).taskDetail)
 		a.route(r, "GET", "tasks/center", 200, signed, taskCenter)
 	}
 	if m["service-protection"] {
@@ -153,6 +156,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	}
 	if m["settings"] {
 		a.settingsRoutes(r, version)
+		a.route(r, "GET", "dashboard", 200, signed, (*request).dashboard)
 	}
 	if m["container-recreation"] {
 		a.recreationRoutes(r)

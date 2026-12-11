@@ -106,6 +106,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	m["service-sampling"] = true
 	m["container-recreation"] = true
 	m["fleet-submissions"] = true
+	m["task-logs"] = true
 	a.Register(r, m, "test")
 	var cookie *http.Cookie
 	call := func(method, path string, payload object, status int) *httptest.ResponseRecorder {
@@ -173,6 +174,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	testProjectReads(t, qq, uid, call, data)
 	testRegistryRoutes(t, qq, r, adminCookie, call, data)
 	testInitialProvider(t, a, other, qq)
+	testOverview(t, qq, uid, project, call, data)
 	testProviderRoutes(t, call, data)
 	newProject := object{"name": "full", "slug": "created", "services": []object{{"name": "svc", "slug": "app", "addresses": []object{{"name": "home", "url": "https://site.test"}}}}, "artifactDefinitions": []object{{"name": "build", "slug": "bundle", "kind": "DIRECTORY", "serviceSlugs": []string{"app"}}}, "environmentSets": []object{{"name": "prod"}}}
 	row := data(call("POST", "projects", newProject, 201))
