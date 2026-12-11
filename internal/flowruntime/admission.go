@@ -1,7 +1,6 @@
 package flowruntime
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/Yui100901/veyops/internal/serverqueue"
@@ -10,22 +9,7 @@ import (
 // The caller already holds the run lock. Lock the host shared by both queues,
 // then check FIFO position and actual free slots when writing the admission.
 func admit(tx transaction, dialect string) (bool, error) {
-	where := func(q string) string {
-		if dialect == "postgres" {
-			i := 0
-			var b strings.Builder
-			for _, c := range q {
-				if c == '?' {
-					i++
-					fmt.Fprintf(&b, "$%d", i)
-				} else {
-					b.WriteRune(c)
-				}
-			}
-			return b.String()
-		}
-		return q
-	}
+	where := func(q string) string { return parameterize(q, dialect) }
 	n, err := tx(command{where("UPDATE servers SET id=id WHERE id=?"), []string{"host"}})
 	if err != nil || n == 0 {
 		return false, err

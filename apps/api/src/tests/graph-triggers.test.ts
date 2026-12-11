@@ -1,5 +1,10 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
+import { sql } from 'kysely';
+import {
+  withTriggerLease,
+  renewTriggerLease,
+} from '../modules/execution-graphs/graph-trigger-lease';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -340,15 +345,56 @@ async function verify(databaseUrl?: string) {
       );
     }
     const store = app.get(GraphTriggersService);
-    // Stop after the durable slot claim, before the graph runner sees the event.
-    await Promise.all([
-      store['enqueueCron'](scheduled.nextAt),
-      shadow['enqueueCron'](scheduled.nextAt),
-    ]);
+    // Leave a durable slot on the old owner immediately before cutover.
+    const graphBinary = process.env.VEYOPS_GRAPH_GO_BINARY;
+    try {
+      delete process.env.VEYOPS_GRAPH_GO_BINARY;
+      await withTriggerLease(database.db, async () => {
+        await store['enqueueCron'](scheduled.nextAt);
+        if (graphBinary) process.env.VEYOPS_GRAPH_GO_BINARY = graphBinary;
+        await shadow.tick(scheduled.nextAt);
+        assert.equal((await events(scheduled.id))[0].status, 'PENDING');
+      });
+    } finally {
+      if (graphBinary) process.env.VEYOPS_GRAPH_GO_BINARY = graphBinary;
+    }
     const [pending] = await events(scheduled.id);
-    assert.equal(pending.status, 'PENDING');
     assert.equal(pending.runId, null);
+    // Crash exactly when the event checkpoint is written, after inserting the
+    // run and node rows. The database must roll the whole submission back.
+    if (databaseUrl) {
+      await sql`CREATE FUNCTION fail_graph_checkpoint() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'fixture checkpoint interruption'; END $$`.execute(database.db);
+      await sql`CREATE TRIGGER fail_graph_checkpoint BEFORE UPDATE ON execution_graph_trigger_events
+        FOR EACH ROW WHEN (NEW.status='QUEUED') EXECUTE FUNCTION fail_graph_checkpoint()`.execute(
+        database.db,
+      );
+    } else {
+      await sql`CREATE TRIGGER fail_graph_checkpoint BEFORE UPDATE ON execution_graph_trigger_events
+        WHEN NEW.status='QUEUED' BEGIN SELECT RAISE(ABORT,'fixture checkpoint interruption'); END`.execute(
+        database.db,
+      );
+    }
+    const logicalRuns = () =>
+      database.db
+        .selectFrom('execution_flow_runs')
+        .select('id')
+        .where('idempotency_key', '=', 'trigger:' + pending.id)
+        .execute();
+    try {
+      await newPump().tick(scheduled.nextAt);
+      assert.deepEqual(await logicalRuns(), []);
+      assert.equal((await events(scheduled.id))[0].status, 'PENDING');
+    } finally {
+      if (databaseUrl) {
+        await sql`DROP TRIGGER fail_graph_checkpoint ON execution_graph_trigger_events`.execute(
+          database.db,
+        );
+        await sql`DROP FUNCTION fail_graph_checkpoint()`.execute(database.db);
+      } else await sql`DROP TRIGGER fail_graph_checkpoint`.execute(database.db);
+    }
     await Promise.all([newPump().tick(scheduled.nextAt), shadow.tick(scheduled.nextAt)]);
+    assert.equal((await logicalRuns()).length, 1);
     const cron = await events(scheduled.id);
     assert.equal(cron.length, 1);
     assert.equal(cron[0].id, pending.id);
@@ -373,6 +419,17 @@ async function verify(databaseUrl?: string) {
     );
     await Promise.all([store.tick(), shadow.tick()]);
     assert.equal((await events(upstream.id)).length, 3);
+    // A stopped owner resumes after a different instance has acquired its lease.
+    // Its old token cannot commit a late observation or delete the new lease.
+    await withTriggerLease(database.db, async () => {
+      await database.db
+        .updateTable('system_settings')
+        .set({ updated_at: 0 })
+        .where('key', '=', 'execution-graphs:trigger-pump')
+        .execute();
+      await newPump().tick(scheduled.nextAt);
+      await assert.rejects(database.db.transaction().execute((tx) => renewTriggerLease(tx)));
+    });
 
     await admin
       .post(triggers + '/' + manual.id + '/invoke')
