@@ -189,7 +189,7 @@ test('upstream fanout pins one receipt, checks each server, and queues all targe
       const taskId = randomUUID();
       const buildId = randomUUID();
       const path = `/fixture/workspace/${runId}`;
-      const profile = deliveryExecutionProfile(
+      const profile = await deliveryExecutionProfile(
         project.id,
         producerServiceId,
         runId,

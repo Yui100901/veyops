@@ -1114,11 +1114,11 @@ export class GraphRunnerService implements OnModuleInit {
       serviceId,
       environmentSet,
     );
-    const makeProfile = (
+    const makeProfile = async (
       definition: PipelineDefinition,
       fields: string[] = [],
-    ): DeliveryExecutionProfile => ({
-      ...deliveryExecutionProfile(
+    ): Promise<DeliveryExecutionProfile> => ({
+      ...(await deliveryExecutionProfile(
         projectId,
         serviceId,
         flow.id + ':' + node.id,
@@ -1126,7 +1126,7 @@ export class GraphRunnerService implements OnModuleInit {
         node.name,
         definition,
         fields,
-      ),
+      )),
       graphVariables,
     });
     const wrap = (
@@ -1237,7 +1237,7 @@ export class GraphRunnerService implements OnModuleInit {
         ...(settings.artifacts && { artifacts: graphArtifactDefinitions(settings.artifacts) }),
       });
       const variableBinding = values.variables as GraphEnvironmentRef | undefined;
-      const profile = makeProfile(definition, Object.keys(settings));
+      const profile = await makeProfile(definition, Object.keys(settings));
       const preview = await this.pipelines.preview(
         profile.id,
         {
@@ -1304,7 +1304,10 @@ export class GraphRunnerService implements OnModuleInit {
     const afterRelease =
       flow.compiled?.nodes[node.id]?.inputBindings.afterRelease ??
       flow.inputBindings?.[node.id]?.afterRelease;
-    const fromBuild = (definition: PipelineDefinition, type?: string): DeliveryExecutionProfile => {
+    const fromBuild = async (
+      definition: PipelineDefinition,
+      type?: string,
+    ): Promise<DeliveryExecutionProfile> => {
       if (
         type &&
         ((configuredMethod === 'COMPOSE' && type !== 'DOCKER_IMAGE') ||
@@ -1321,7 +1324,7 @@ export class GraphRunnerService implements OnModuleInit {
       const artifactType =
         type === 'DOCKER_IMAGE' ? 'DOCKER_IMAGE' : type ? 'FILE' : definition.artifactType;
       const method = configuredMethod ?? (artifactType === 'DOCKER_IMAGE' ? 'COMPOSE' : 'FILE');
-      const profile = makeProfile(
+      const profile = await makeProfile(
         Object.assign(
           new PipelineDefinitionDto(),
           {
@@ -1388,7 +1391,7 @@ export class GraphRunnerService implements OnModuleInit {
         ids,
       );
       const profile = {
-        ...fromBuild(source.definition, refs[0]?.type),
+        ...(await fromBuild(source.definition, refs[0]?.type)),
         ...(rootId &&
           references.some((ref) => 'temporaryArtifactId' in ref || ref.rootRunId) && {
             artifactRootRunId: rootId,
@@ -1460,7 +1463,7 @@ export class GraphRunnerService implements OnModuleInit {
           fieldId: 'artifact',
           message: '上游产物须属于本次部署的项目服务',
         });
-      const profile = fromBuild(
+      const profile = await fromBuild(
         producer.definition,
         producer.kind ??
           (producer.externalPreflight
@@ -5688,7 +5691,7 @@ export class GraphRunnerService implements OnModuleInit {
             await this.simplifiedRuns.deploy(state.run, node, delivery, link);
           else
             await this.tasks.create(
-              this.simplifiedRuns.task(
+              await this.simplifiedRuns.task(
                 state.run,
                 node,
                 action,

@@ -389,7 +389,7 @@ export class ImageRebuilds implements OnModuleInit {
         repositoryId: p.recipe.sources[0]?.repositoryId ?? '00000000-0000-4000-8000-000000000000',
         registryId: p.recipe.registryId,
       });
-      const profile = deliveryExecutionProfile(
+      const profile = await deliveryExecutionProfile(
         project,
         p.serviceId,
         'image-rebuild',

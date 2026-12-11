@@ -52,6 +52,16 @@ func runReleaseWorker(ctx context.Context, mode string, in io.Reader, out io.Wri
 			return enc.Encode(workerResult{Error: e.Error()})
 		}
 		return enc.Encode(workerResult{Value: v})
+	case "profile":
+		var p deliveryexec.ProfileInput
+		if err := dec.Decode(&p); err != nil {
+			return errors.New("执行图发布配置无效")
+		}
+		id, err := deliveryexec.PlanProfile(p)
+		if err != nil {
+			return enc.Encode(workerResult{Error: "执行图发布配置无效"})
+		}
+		return enc.Encode(workerResult{Value: id})
 	case "scope":
 		var p deliveryexec.GateUse
 		if e := dec.Decode(&p); e != nil {

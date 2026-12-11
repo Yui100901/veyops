@@ -23,6 +23,7 @@ type Operation =
   | 'runtime-version'
   | 'file-version'
   | 'gate'
+  | 'profile'
   | 'scope'
   | 'http-health'
   | 'observe'
