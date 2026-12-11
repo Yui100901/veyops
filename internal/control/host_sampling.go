@@ -49,18 +49,9 @@ func (q *request) dueHostSamples(at int64) ([]hostClaim, error) {
 			return nil, e
 		}
 		for _, r := range rows {
-			c := hostClaim{ID: field(r, "server_id"), Prior: field(r, "raw_json"), Interval: interval, Failures: r["failures"].(int64), Lease: uuid.NewString()}
-			ts, err := q.sshTargets([]string{c.ID})
-			if err == nil {
-				c.Target = ts[0]
-			} else {
-				var p *problem
-				if !errors.As(err, &p) {
-					return nil, err
-				}
-			}
-			if _, e = q.exec("update monitor_hosts set lease=?,lease_until=?,attempt_at=? where server_id=?", c.Lease, at+30000, at, c.ID); e != nil {
-				return nil, e
+			c, err := q.claimHostSample(field(r, "server_id"), field(r, "raw_json"), r["failures"].(int64), interval, at)
+			if err != nil {
+				return nil, err
 			}
 			batch = append(batch, c)
 		}
@@ -68,6 +59,24 @@ func (q *request) dueHostSamples(at int64) ([]hostClaim, error) {
 	})
 	return batch, e
 }
+
+// Both periodic and manual callers hold the monitor settings lock when claiming.
+func (q *request) claimHostSample(id, prior string, failures, interval, at int64) (hostClaim, error) {
+	c := hostClaim{ID: id, Prior: prior, Failures: failures, Interval: interval, Lease: uuid.NewString()}
+	ts, err := q.sshTargets([]string{id})
+	if err == nil {
+		c.Target = ts[0]
+	} else {
+		var p *problem
+		if !errors.As(err, &p) {
+			return hostClaim{}, err
+		}
+	}
+	_, err = q.exec("update monitor_hosts set lease=?,lease_until=?,attempt_at=? where server_id=?", c.Lease, at+hostLease.Milliseconds(), at, id)
+	return c, err
+}
+
+const hostLease = 30 * time.Second
 
 type metricOutput struct{ buf bytes.Buffer }
 

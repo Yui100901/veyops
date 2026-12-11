@@ -147,6 +147,7 @@ func authenticatedProbe(t *testing.T, q *request, call func(string, string, obje
 	call("PATCH", "monitoring/settings", object{"enabled": true}, 200)
 	defer call("PATCH", "monitoring/settings", object{"enabled": previous}, 200)
 	testHostSampling(t, q, id)
+	testManualHostRefresh(t, q, id, call, data)
 	snap := data(call("POST", snapshotPath, nil, 201))
 	if snap["status"] != "PARTIAL" || !strings.Contains(encode(snap["data"]), "DOCKER_PARTIAL") {
 		t.Fatal("snapshot lost host data when the Docker socket was unavailable", snap)

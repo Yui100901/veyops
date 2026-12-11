@@ -1,10 +1,14 @@
 package control
 
 import (
+	"github.com/google/uuid"
+	"net/http/httptest"
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 const hostSampleFixture = `@boot
@@ -107,5 +111,64 @@ func testHostSampling(t *testing.T, q *request, id string) {
 	var at int64
 	if e = q.row("select count(*),max(at) from monitor_samples where server_id=?", id).Scan(&count, &at); e != nil || count != 1 || at != stamp+31200 {
 		t.Fatal(count, at, e)
+	}
+}
+
+func testManualHostRefresh(t *testing.T, q *request, id string, call func(string, string, object, int) *httptest.ResponseRecorder, data func(*httptest.ResponseRecorder) object) {
+	t.Helper()
+	path := "monitoring/servers/" + id + "/refresh"
+	call("POST", "monitoring/servers/"+uuid.NewString()+"/refresh", nil, 404)
+	update := func(set string, args ...any) {
+		t.Helper()
+		if _, err := q.exec("update monitor_hosts set "+set+" where server_id=?", append(args, id)...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func() int {
+		t.Helper()
+		var n int
+		if err := q.row("select count(*) from monitor_samples where server_id=?", id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	update("enabled=0")
+	call("POST", path, nil, 409)
+	update("enabled=1,raw_json=null,failures=1,next_at=?", now()+60000)
+	before := count()
+	call("POST", path, nil, 201)
+	if after := count(); after != before {
+		t.Fatalf("manual refresh ignored backoff: %d -> %d", before, after)
+	}
+	update("failures=0,next_at=0")
+	var jobs sync.WaitGroup
+	for range 3 {
+		jobs.Go(func() {
+			host := data(call("POST", path, nil, 201))
+			if host["serverId"] != id || host["status"] != "OK" || host["metrics"] == nil {
+				t.Errorf("unexpected manual refresh %v", host)
+			}
+		})
+	}
+	jobs.Wait()
+	if after := count(); after != before+1 {
+		t.Fatalf("concurrent refreshes produced %d samples", after-before)
+	}
+	// With another process holding the lease, manual readers wait and never dispatch again.
+	update("next_at=0,lease='another-worker',lease_until=?", now()+5000)
+	done := make(chan error, 1)
+	go func() {
+		time.Sleep(350 * time.Millisecond)
+		_, err := q.exec("update monitor_hosts set lease=null,lease_until=0 where server_id=? and lease='another-worker'", id)
+		done <- err
+	}()
+	start := time.Now()
+	call("POST", path, nil, 201)
+	elapsed := time.Since(start)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if elapsed < 300*time.Millisecond || count() != before+1 {
+		t.Fatal("refresh did not share existing lease")
 	}
 }

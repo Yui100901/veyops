@@ -97,6 +97,7 @@ func (a *API) hostMetrics(r chi.Router) {
 		}
 		return rows, nil
 	})
+	a.direct(r, "POST", "monitoring/servers/{id}/refresh", 201, operator, (*request).refreshHost)
 	a.route(r, "GET", "monitoring/servers/{id}", 200, signed, hostTrend)
 }
 func hostTrend(q *request) (any, error) {
