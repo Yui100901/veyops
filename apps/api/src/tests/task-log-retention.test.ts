@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -93,6 +94,14 @@ async function checkLogLifecycle(database: DatabaseService) {
   assert.equal(logStore.readTarget(live.key, server).content, '回显 password=[REDACTED]\n');
   await assert.rejects(tasks.remove(live.id, { ...user, id: randomUUID() }), /仅执行者和管理员/);
   const active = await makeTask({ status: 'RUNNING', finished_at: null });
+  logStore.append(active.id, active.key, 'ok ');
+  const character = Buffer.from('行');
+  const logPath = logStore.path(active.key);
+  appendFileSync(logPath, character.subarray(0, 1));
+  assert.deepEqual(await tasks.logs(active.id), { content: 'ok ', nextOffset: 3 });
+  assert.deepEqual(await tasks.logs(active.id, 3), { content: '', nextOffset: 3 });
+  appendFileSync(logPath, character.subarray(1));
+  assert.deepEqual(await tasks.logs(active.id, 3), { content: '行', nextOffset: 6 });
   assert.equal((await tasks.get(active.id)).canDelete, undefined);
   await assert.rejects(tasks.remove(active.id, user), /任务结束后才可以删除/);
   const graphTask = await makeTask({ idempotency_key: 'execution-flow:' + randomUUID() });

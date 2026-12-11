@@ -141,25 +141,30 @@ export class ConfigFilesService implements OnModuleInit, OnModuleDestroy {
         .where('task_id', 'is', null)
         .where('expires_at', '<=', now)
         .execute();
-    const old = await db
+    const old = db
       .selectFrom('config_file_previews as p')
       .innerJoin('tasks as t', 't.id', 'p.task_id')
       .select('p.id')
       .where('p.encrypted_source', 'is not', null)
       .where('t.finished_at', '<', now - retryLifetime)
+      .where(({ not, exists, selectFrom }) =>
+        not(
+          exists(
+            selectFrom('config_file_changes as c')
+              .innerJoin('tasks as r', 'r.id', 'c.task_id')
+              .select('c.id')
+              .whereRef('c.preview_id', '=', 'p.id')
+              .where('r.finished_at', 'is', null),
+          ),
+        ),
+      )
       .orderBy('t.finished_at')
-      .limit(100)
+      .limit(100);
+    await db
+      .updateTable('config_file_previews')
+      .set({ encrypted_source: null })
+      .where('id', 'in', old)
       .execute();
-    if (old.length)
-      await db
-        .updateTable('config_file_previews')
-        .set({ encrypted_source: null })
-        .where(
-          'id',
-          'in',
-          old.map((r) => r.id),
-        )
-        .execute();
   }
   private async read(target: SshTarget, path: string, content: boolean): Promise<FileReading> {
     if (!(await sampleAllowed(this.database.db, target, false))) return refused;

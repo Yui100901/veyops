@@ -95,15 +95,32 @@ func submitLine(input io.Writer, streams []*redactor, line string) error {
 		}
 	}
 	extra := secrets.RedactionPatterns(parts)
-	for _, stream := range streams {
-		stream.mu.Lock()
-		if len(stream.patterns)+len(extra) > 1024 {
-			stream.mu.Unlock()
-			return errors.New("交互输入保护容量已满")
+	if len(streams) > 0 && len(extra) > 0 {
+		// Both streams start with the same immutable list. Only this session's
+		// input goroutine replaces it; output goroutines read it under their lock.
+		current := streams[0].patterns
+		known := make(map[string]bool, len(current))
+		for _, pattern := range current {
+			known[string(pattern)] = true
 		}
-		stream.patterns = append(append([][]byte{}, stream.patterns...), extra...)
-		sort.Slice(stream.patterns, func(i, j int) bool { return len(stream.patterns[i]) > len(stream.patterns[j]) })
-		stream.mu.Unlock()
+		var additions [][]byte
+		for _, pattern := range extra {
+			if !known[string(pattern)] {
+				additions = append(additions, pattern)
+			}
+		}
+		if len(additions) > 0 {
+			if len(current)+len(additions) > 1024 {
+				return errors.New("交互输入保护容量已满")
+			}
+			patterns := append(append([][]byte{}, current...), additions...)
+			sort.Slice(patterns, func(i, j int) bool { return len(patterns[i]) > len(patterns[j]) })
+			for _, stream := range streams {
+				stream.mu.Lock()
+				stream.patterns = patterns
+				stream.mu.Unlock()
+			}
+		}
 	}
 	_, e := io.WriteString(input, line)
 	return e

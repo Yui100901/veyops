@@ -266,6 +266,18 @@ async function verify(url?: string) {
       ).body.data.taskId,
       restored,
     );
+    await db
+      .updateTable('tasks')
+      .set({ finished_at: Date.now() - 8 * 86400_000 })
+      .where('id', '=', taskId)
+      .execute();
+    await operator.post(base + '/previews').send(input).expect(201);
+    const retained = await db
+      .selectFrom('config_file_previews')
+      .select('encrypted_source')
+      .where('id', '=', preview.id)
+      .executeTakeFirstOrThrow();
+    assert.ok(retained.encrypted_source, '待执行的恢复任务仍引用这个预览');
     assert.equal(await finish(restored), 'SUCCESS');
     assert.equal(entries.has(c), false);
     assert.equal((await operator.get(taskPath).expect(200)).body.data.targets[1].restored, true);
@@ -354,11 +366,6 @@ async function verify(url?: string) {
     const logs = (await operator.get(api + '/tasks/' + taskId + '/logs').expect(200)).body;
     for (const data of [persisted, audit, payload, JSON.stringify(logs)])
       assert.ok(!data.includes(source.slice(10, 25)), 'unexpected secret in history');
-    await db
-      .updateTable('tasks')
-      .set({ finished_at: Date.now() - 8 * 86400_000 })
-      .where('id', '=', taskId)
-      .execute();
     await operator
       .post(taskPath + '/retry-preview')
       .send({ serverIds: [b] })

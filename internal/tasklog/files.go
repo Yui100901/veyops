@@ -35,7 +35,7 @@ func fileKey(key, server string) (string, error) {
 	}
 	return key + ".targets/" + server + ".log", nil
 }
-func Read(dir, key, server string, offset int64) (Chunk, error) {
+func Read(dir, key, server string, offset int64, complete bool) (Chunk, error) {
 	out := Chunk{Next: offset}
 	if key == "" {
 		return out, nil
@@ -77,7 +77,7 @@ func Read(dir, key, server string, offset int64) (Chunk, error) {
 		return out, e
 	}
 	buf = buf[:n]
-	if offset+int64(n) < s.Size() && n > 0 {
+	if (!complete || offset+int64(n) < s.Size()) && n > 0 {
 		i := n - 1
 		for i > 0 && !utf8.RuneStart(buf[i]) {
 			i--

@@ -709,7 +709,8 @@ export class TasksService {
     }));
   }
   async logs(id: string, offset = 0) {
-    return this.logStore.read((await this.row(id)).log_file_key, offset);
+    const task = await this.row(id);
+    return this.logStore.read(task.log_file_key, offset, terminal.has(task.status));
   }
   async targetLogs(id: string, targetId: string, offset = 0) {
     const task = await this.row(id);
@@ -720,7 +721,12 @@ export class TasksService {
       .where('id', '=', targetId)
       .executeTakeFirst();
     if (!target) throw new NotFoundException('任务目标不存在');
-    return this.logStore.readTarget(task.log_file_key, target.server_id, offset);
+    return this.logStore.readTarget(
+      task.log_file_key,
+      target.server_id,
+      offset,
+      terminal.has(task.status),
+    );
   }
   async recentLog(id: string) {
     return this.logStore.tail((await this.row(id)).log_file_key);

@@ -364,10 +364,8 @@ func (q *Queue) recover(ctx context.Context) error {
 	if e = q.ownerOK(ctx, tx); e != nil {
 		return e
 	}
-	query := q.sql(`select id,status,task_type from tasks where task_type in ('COMMAND','OPERATION_PLAN','IMAGE_OPERATION') and lease_owner like 'go-worker/%' and status in ('RUNNING','CANCEL_REQUESTED') and lease_expires_at<=$1 order by lease_expires_at,id limit 50`)
-	if q.files {
-		query = strings.Replace(query, "'COMMAND','OPERATION_PLAN'", "'COMMAND','OPERATION_PLAN','CONFIG_FILE'", 1)
-	}
+	query := "select id,status,task_type from tasks where " + q.eligible() +
+		q.sql(` and lease_owner like 'go-worker/%' and status in ('RUNNING','CANCEL_REQUESTED') and lease_expires_at<=$1 order by lease_expires_at,id limit 50`)
 	if q.db.Dialect == "postgres" {
 		query += " for update skip locked"
 	}

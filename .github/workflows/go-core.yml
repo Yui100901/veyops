@@ -143,4 +143,5 @@ jobs:
           export BROWSER_EXECUTABLE_PATH="$(command -v google-chrome)"
           node tools/go-wave3/commands.cjs sqlite
           node tools/go-wave3/commands.cjs postgres
+          node --test apps/api/dist/tests/config-file-distribution.test.js apps/api/dist/tests/task-log-retention.test.js
           node tools/acceptance/config-file-distribution-browser.cjs
