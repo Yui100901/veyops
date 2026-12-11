@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/Yui100901/docker-manager/sdk/runconfig"
 	"github.com/moby/moby/api/types/container"
+	moby "github.com/moby/moby/client"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -77,7 +78,10 @@ func TestIndependentNegotiatedEndpoints(t *testing.T) {
 		if e != nil || len(rows) != 1 || rows[0].ID != "sha256:"+id || rows[0].Size != "12KB" || rows[0].EngineID != id[:1]+"-engine" {
 			t.Fatal(rows, e)
 		}
-		cs, e := r.Containers(t.Context())
+		if _, err := r.BoundContainers(t.Context(), "different"); err == nil {
+			t.Fatal("accepted a different Engine")
+		}
+		cs, e := r.BoundContainers(t.Context(), id[:1]+"-engine")
 		if e != nil || len(cs) != 1 || cs[0].ID != id || cs[0].Name != "example" {
 			t.Fatal(cs, e)
 		}
@@ -163,7 +167,11 @@ func TestLiveInventory(t *testing.T) {
 	if _, e = r.Images(ctx); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = r.Containers(ctx); e != nil {
+	info, e := r.client.Info(ctx, moby.InfoOptions{})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = r.BoundContainers(ctx, info.Info.ID); e != nil {
 		t.Fatal(e)
 	}
 }

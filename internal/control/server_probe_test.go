@@ -129,6 +129,17 @@ func authenticatedProbe(t *testing.T, q *request, call func(string, string, obje
 	server := data(call("POST", "servers", object{"name": "local-probe", "host": host["host"], "port": host["port"], "username": "ops", "credentialId": cid, "hostKeyAcceptanceToken": offer["acceptanceToken"]}, 201))
 	id := field(server, "id")
 	testMixedDockerSection(t, call, id)
+	for unit, want := range map[string]string{"example.service": "RUNNING", "absent.service": "MISSING"} {
+		op := uuid.NewString()
+		if _, err := q.exec(`insert into runtime_operations(id,server_id,actor_id,type,instance_id,name,action,status,created_at)
+			select ?,?,id,'SYSTEMD',?,?,'START','UNCERTAIN',0 from users where username='root'`, op, id, unit, unit); err != nil {
+			t.Fatal(err)
+		}
+		result := data(call("POST", "servers/"+id+"/runtime-services/actions/"+op+"/check", nil, 201))
+		if result["observed"] != want || result["status"] != "UNCERTAIN" {
+			t.Fatal(result)
+		}
+	}
 	checkLiveServiceImpact(t, q, id, &liveUnitDenied, call, data)
 	checkManualInspections(t, q, id, &kernelRevision, call, data)
 	snapshotPath := "monitoring/servers/" + id + "/snapshots"

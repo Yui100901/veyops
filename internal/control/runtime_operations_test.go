@@ -47,6 +47,12 @@ func testRuntimeOperations(t *testing.T, q *request, server, user string, call f
 		t.Fatal(item)
 	}
 	call("GET", path+"/"+id(24), nil, 404)
+	call("POST", path+"/"+id(24)+"/check", nil, 404)
+	exec("update runtime_operations set engine_id=null where id=?", id(22))
+	checked := data(call("POST", path+"/"+id(22)+"/check", nil, 201))
+	if checked["observed"] != "UNAVAILABLE" || checked["status"] != "UNCERTAIN" || checked["observed_at"].(float64) <= 42 {
+		t.Fatal(checked)
+	}
 	var status string
 	if err := q.row("select status from runtime_operations where id=?", id(24)).Scan(&status); err != nil || status != "PROCESSING" {
 		t.Fatal(status, err)
