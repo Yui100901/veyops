@@ -13,8 +13,10 @@ import (
 
 	"github.com/Yui100901/veyops/internal/deliveryexec"
 	"github.com/Yui100901/veyops/internal/dockerendpoint"
+	"github.com/Yui100901/veyops/internal/release"
 	"github.com/Yui100901/veyops/internal/transport"
 	moby "github.com/moby/moby/client"
+	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -25,6 +27,7 @@ type workerInput struct {
 		Host, Username, HostKeyFingerprint, DockerSocketPath string
 		Port                                                 int
 	}
+	File       struct{ Root, Owner string }
 	Credential map[string]string
 	Binding    deliveryexec.Binding
 }
@@ -69,10 +72,10 @@ func runReleaseWorker(ctx context.Context, mode string, in io.Reader, out io.Wri
 			return errors.New("健康检查计划无效")
 		}
 		return deliveryexec.Health(ctx, p, dec, out)
-	case "compose", "compose-health", "http-health":
+	case "compose", "compose-health", "http-health", "file-version":
 		var p workerInput
 		if e := dec.Decode(&p); e != nil {
-			return errors.New("Compose 请求无效")
+			return errors.New("发布请求无效")
 		}
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
@@ -82,6 +85,25 @@ func runReleaseWorker(ctx context.Context, mode string, in io.Reader, out io.Wri
 			t := p.Target
 			client, _, err := transport.Dial(ctx, transport.Endpoint{Address: net.JoinHostPort(t.Host, strconv.Itoa(t.Port)), User: t.Username, Fingerprint: t.HostKeyFingerprint}, p.Credential)
 			return client, err
+		}
+		if mode == "file-version" {
+			check, stop := context.WithTimeout(ctx, 20*time.Second)
+			defer stop()
+			conn, err := dial(check)
+			if err != nil {
+				return enc.Encode(workerResult{Error: "无法连接发布目标"})
+			}
+			defer conn.Close()
+			client, err := sftp.NewClient(conn.Client)
+			if err != nil {
+				return enc.Encode(workerResult{Error: "无法打开发布目标的 SFTP 会话"})
+			}
+			defer client.Close()
+			version, err := release.Observe(client, p.File.Root, p.File.Owner)
+			if err != nil {
+				return enc.Encode(workerResult{Error: "缺少可验证的归属标记、当前链接或版本目录"})
+			}
+			return enc.Encode(workerResult{Value: version})
 		}
 		if mode == "http-health" {
 			cmd, err := deliveryexec.HTTPProbe(p.URL, p.Seconds)

@@ -18,6 +18,15 @@ func checkObservations(t *testing.T, q *request, host, project, service string, 
 			t.Fatal(e)
 		}
 	}
+	environment, versionReport := uuid.NewString(), uuid.NewString()
+	put("insert into environments(id,project_id,name,slug,created_at,updated_at) values(?,?,'check','version-check',0,0)", environment, project)
+	put(`insert into service_version_reports(id,service_id,environment_id,created_at,finished_at,counts_json,targets_json) values(?,?,?,12,14,'{"DRIFT":1}','[{"status":"DRIFT"}]')`, versionReport, service, environment)
+	detail := "/services/" + service + "/version-checks/" + versionReport
+	result := data(call("GET", "projects/"+project+detail, nil, 200))
+	if result["environmentId"] != environment || obj(result["counts"])["DRIFT"] != float64(1) || obj(items(result["targets"])[0])["status"] != "DRIFT" {
+		t.Fatal(result)
+	}
+	call("GET", "projects/"+uuid.NewString()+detail, nil, 404)
 	at := now()
 	snap := uuid.NewString()
 	report := uuid.NewString()

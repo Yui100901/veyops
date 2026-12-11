@@ -35,6 +35,28 @@ type Problem string
 
 func (p Problem) Error() string { return string(p) }
 
+// Observe reads a stable current link and verifies its owner and release directory.
+func Observe(client *sftp.Client, root, owner string) (string, error) {
+	root, err := activationRoot(client, root)
+	if err != nil {
+		return "", err
+	}
+	current := path.Join(root, "current")
+	link, err := client.ReadLink(current)
+	version, ok := strings.CutPrefix(link, "releases/")
+	if err != nil || !ok || len(version) != 36 || uuid.Validate(version) != nil {
+		return "", Problem("当前发布链接不可核对")
+	}
+	if err := Check(client, root, owner, version, &version); err != nil {
+		return "", err
+	}
+	observed, err := client.ReadLink(current)
+	if err != nil || observed != link {
+		return "", Problem("观测期间发布链接已变化")
+	}
+	return version, nil
+}
+
 func Check(client *sftp.Client, root, owner, version string, expected *string) error {
 	return activate(client, root, owner, version, expected, false)
 }
