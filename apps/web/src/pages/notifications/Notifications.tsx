@@ -64,6 +64,9 @@ interface NoticeBase {
   readAt: number | null;
   createdAt: number;
   mailStatus: string | null;
+  mailAttempts?: number;
+  mailReason?: string | null;
+  mailNextAt?: number | null;
 }
 
 interface DeliveryNotice extends NoticeBase {
@@ -445,6 +448,11 @@ export function NotificationPage() {
                         <span />
                         {mail.label}
                       </span>
+                      {notice.mailAttempts !== undefined && ` · 已尝试 ${notice.mailAttempts} 次`}
+                      {notice.mailReason && ` · ${notice.mailReason}`}
+                      {notice.mailNextAt && (notice.mailAttempts ?? 0) > 0
+                        ? ` · 下次尝试 ${formatTime(notice.mailNextAt)}`
+                        : null}
                     </p>
                   )}
                   <div className="schedule-actions">

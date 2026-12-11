@@ -59,6 +59,7 @@ jobs:
           sudo install -d -m 0755 /run/sshd
       - name: Test stores, transports and build portable gateway
         env:
+          VEYOPS_TEST_LIVE_IMPACT_UNIT: "1"
           VEYOPS_TEST_SSHD: /usr/sbin/sshd
         run: |
           python3 -B internal/hostsnapshot/proc_test.py

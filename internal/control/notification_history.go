@@ -15,7 +15,7 @@ const eventFields = `e.id as "eventId",e.kind,e.status,e.level,e.message,e.creat
 
 var noticeHistory = map[string]historyQuery{
 	"user_notifications": {
-		fields:  `e.task_id as "taskId",e.project_id as "projectId",p.name as "projectName",e.service_id as "serviceId",s.name as "serviceName",e.environment_id as "environmentId",env.name as "environmentName",e.status,e.stage,e.summary_json,mail.status as "mailStatus"`,
+		fields:  `e.task_id as "taskId",e.project_id as "projectId",p.name as "projectName",e.service_id as "serviceId",s.name as "serviceName",e.environment_id as "environmentId",env.name as "environmentName",e.status,e.stage,e.summary_json,mail.status as "mailStatus",mail.attempts as "mailAttempts",mail.error as "mailReason",case when mail.status='PENDING' then mail.available_at end as "mailNextAt"`,
 		extra:   `left join services s on s.id=e.service_id left join environments env on env.id=e.environment_id left join notification_mail mail on mail.notification_id=n.id`,
 		project: "e.project_id=?", level: "e.level", at: "n.created_at",
 	},
@@ -97,6 +97,11 @@ func (q *request) notificationHistory() (any, error) {
 	items := make([]object, 0, len(rows))
 	for _, r := range rows {
 		item := noticeFields(r, "id", "readAt", "createdAt", "stage", "status", "level", "taskId", "projectId", "projectName", "serviceId", "serviceName", "environmentId", "environmentName", "mailStatus")
+		if r["mailStatus"] != nil {
+			for _, f := range []string{"mailAttempts", "mailReason", "mailNextAt"} {
+				item[f] = r[f]
+			}
+		}
 		switch r["stage"] {
 		case "SERVICE_MONITOR":
 			affected := members[field(r, "root")]

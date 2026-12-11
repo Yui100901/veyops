@@ -10,8 +10,23 @@ import (
 type serviceEvent struct{ id, kind string }
 
 func (q *request) serviceEvents(c serviceClaim, v runtimeReading, at int64, enabled bool) error {
+	changes := serviceChanges(c.previous, v)
+	deferred, e := q.rows("select e.id,e.kind,e.status from service_monitor_deferred d join service_monitor_events e on e.id=d.event_id where d.location_id=?", c.id)
+	if e != nil {
+		return e
+	}
+	confirm := unreadableState(c.previous.status) && !unreadableState(v.status)
+	if len(changes) == 0 && len(deferred) == 0 && !confirm {
+		return nil
+	}
+	var muted bool
+	if enabled {
+		if e = q.row("select exists(select 1 from maintenance_window_servers m join maintenance_windows w on w.id=m.window_id where m.server_id=? and w.starts_at<=? and w.ends_at>? and (w.ended_at is null or w.ended_at>?))", c.server, at, at, at).Scan(&muted); e != nil {
+			return e
+		}
+	}
 	var events []serviceEvent
-	for _, change := range serviceChanges(c.previous, v) {
+	for _, change := range changes {
 		level := "FAILURE"
 		switch change.kind {
 		case "RUNNING", "RECOVERED":
@@ -23,26 +38,20 @@ func (q *request) serviceEvents(c serviceClaim, v runtimeReading, at int64, enab
 		for _, i := range change.instances {
 			refs = append(refs, object{"id": i.ID, "name": i.Name})
 		}
+		if change.kind != "RUNNING" {
+			switch {
+			case muted:
+				change.message += "（采样时处于维护窗口，通知已抑制）"
+			case !enabled:
+				change.message += "（该位置未启用告警通知）"
+			}
+		}
 		id := uuid.NewString()
 		if _, e := q.exec("insert into service_monitor_events(id,location_id,kind,status,level,message,instances_json,created_at) values(?,?,?,?,?,?,?,?)", id, c.id, change.kind, v.status, level, change.message, encode(refs), at); e != nil {
 			return e
 		}
 		if change.kind != "RUNNING" {
 			events = append(events, serviceEvent{id, change.kind})
-		}
-	}
-	deferred, e := q.rows("select e.id,e.kind,e.status from service_monitor_deferred d join service_monitor_events e on e.id=d.event_id where d.location_id=?", c.id)
-	if e != nil {
-		return e
-	}
-	confirm := unreadableState(c.previous.status) && !unreadableState(v.status)
-	if len(events) == 0 && len(deferred) == 0 && !confirm {
-		return nil
-	}
-	var muted bool
-	if enabled {
-		if e = q.row("select exists(select 1 from maintenance_window_servers m join maintenance_windows w on w.id=m.window_id where m.server_id=? and w.starts_at<=? and w.ends_at>? and (w.ended_at is null or w.ended_at>?))", c.server, at, at, at).Scan(&muted); e != nil {
-			return e
 		}
 	}
 	member := false

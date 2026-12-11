@@ -265,6 +265,8 @@ async function verifyNotifications(t: TestContext, databaseUrl?: string) {
     assert.equal(inbox.body.data.unreadCount, 2);
     const notice = inbox.body.data.items[0];
     assert.equal(notice.mailStatus, 'PENDING');
+    assert.equal(notice.mailAttempts, 0);
+    assert.equal(typeof notice.mailNextAt, 'number');
     assert.equal(notice.taskId, failure);
     assert.deepEqual(notice.summary, {
       success: 0,

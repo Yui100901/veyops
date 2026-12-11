@@ -60,6 +60,7 @@ func checkServiceOutage(t *testing.T, q *request, host, project, service string,
 	count(notices, 1, loc1, loc2)
 	sample(loc2, "RUNNING")
 	count(notices, 2, loc1, loc2)
+	count(failures+" and message like '%维护窗口%'", 2, loc1, loc2)
 	count("select count(*) from service_monitor_host_outages where server_id=?", 0, host)
 	c, e := q.claimService(loc1, true)
 	if e != nil || c == nil {
