@@ -42,6 +42,16 @@ func runReleaseWorker(ctx context.Context, mode string, in io.Reader, out io.Wri
 	dec := json.NewDecoder(io.LimitReader(in, 16<<20))
 	enc := json.NewEncoder(out)
 	switch mode {
+	case "lock-plan":
+		var p release.LockRequest
+		if err := dec.Decode(&p); err != nil {
+			return errors.New("发布锁请求无效")
+		}
+		plan, err := release.PlanLock(p)
+		if err != nil {
+			return enc.Encode(workerResult{Error: "发布锁请求无效"})
+		}
+		return enc.Encode(workerResult{Value: plan})
 	case "gate":
 		var p deliveryexec.GateRequest
 		if e := dec.Decode(&p); e != nil {

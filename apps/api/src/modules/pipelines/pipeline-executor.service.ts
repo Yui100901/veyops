@@ -51,7 +51,7 @@ import { artifactIdentity } from '../artifacts/artifact-identities';
 import { RepositoryMetadataService } from '../projects/repository-metadata.service';
 import { DeploymentHealth, DeploymentsService } from '../deployments/deployments.service';
 import { releaseScopeForTarget } from '../deployments/deployment-scope';
-import { deploymentLock } from '../deployments/deployment-lock';
+import { deploymentLock, planDeploymentLock } from '../deployments/deployment-lock';
 import type { TaskExecutionContext, TaskRecord, TaskStatus } from '../tasks/tasks.types';
 import { TaskLeaseUnavailableError } from '../tasks/task-lease';
 import { redactTaskLog } from '../tasks/task-log.service';
@@ -169,7 +169,7 @@ export class PipelineExecutor {
       await this.deployments.assertGraphHealthRequester(taskId, projectId, serverId);
       const release = await this.deployments.graphHealthRelease(projectId, serverId, deploymentId);
       target = release.target;
-      lock = deploymentLock(release.snapshot);
+      lock = await planDeploymentLock(release.snapshot, context.signal);
       const acquire = await this.ssh.execute(target, lock.acquire, {
         timeout: 30,
         signal: context.signal,
@@ -509,7 +509,7 @@ export class PipelineExecutor {
               run,
             );
           const beginDeployment = async () => {
-            lock = deploymentLock(snapshot);
+            lock = await planDeploymentLock(snapshot, context.signal);
             await step('PREPARE', '获取目标主机发布锁', async () => {
               try {
                 await this.builds.remote(target, lock!.acquire, session, 30);
