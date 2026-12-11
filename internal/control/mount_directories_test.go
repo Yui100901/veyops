@@ -1,6 +1,9 @@
 package control
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestDirectoryScanBudgetAndIdentity(t *testing.T) {
 	var gate mountGate
@@ -31,5 +34,19 @@ func TestDirectoryScanBudgetAndIdentity(t *testing.T) {
 		if _, _, e := measuredDirectories([]byte(data), paths); e == nil {
 			t.Fatal(data)
 		}
+	}
+}
+
+func TestMountLayerAccounting(t *testing.T) {
+	id := "sha256:" + strings.Repeat("a", 64)
+	paths := []measuredPath{{Path: "/data", Kind: "ARTIFACT", size: 11}}
+	raw := encode(object{"used": 203, "rows": []object{{"key": 0, "size": 11, "single": true, "ok": true, "bytes": 16}, {"image": id, "bytes": 42, "ok": true}, {"image": "*", "bytes": 14, "ok": true}}, "images": []object{{"id": id, "tags": []string{"local:v1"}, "logical": 999}}})
+	s, total, e := measuredDirectories([]byte(raw), paths)
+	if e != nil || total != 72 || !paths[0].single {
+		t.Fatal(total, e)
+	}
+	items, docker, e := mountLayerReport("host", paths, s, nil)
+	if e != nil || len(items) != 3 || items[0]["kind"] != "IMAGE" || *docker["sharedBytes"].(*int64) != 14 {
+		t.Fatal(items, docker, e)
 	}
 }

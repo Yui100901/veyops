@@ -24,6 +24,7 @@ import (
 
 type API struct {
 	directoryScans    mountGate
+	CapacityPlanner   *url.URL
 	RegistryTransport http.RoundTripper
 	archiveSlots      chan struct{}
 	SharedGraph       *SharedPlanGraph
