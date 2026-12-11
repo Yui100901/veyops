@@ -39,6 +39,7 @@ export type InspectionHost = {
   serverId: string;
   name: string;
   sampledAt: number;
+  reason?: string;
   sampleStatus: 'OK' | 'PARTIAL' | 'UNAVAILABLE';
   lastSuccessfulAt: number | null;
   status: InspectionStatus;

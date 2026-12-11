@@ -36,7 +36,8 @@ func authenticatedProbe(t *testing.T, q *request, call func(string, string, obje
 	if err != nil {
 		t.Fatal(err)
 	}
-	var logReads atomic.Int32
+	var logReads, kernelRevision atomic.Int32
+	kernelRevision.Store(1)
 	cfg.AddHostKey(signer)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -73,12 +74,14 @@ func authenticatedProbe(t *testing.T, q *request, call func(string, string, obje
 							break
 						}
 						var payload struct{ Command string }
-						if req.Type != "exec" || ssh.Unmarshal(req.Payload, &payload) != nil || (payload.Command != serverProbe && payload.Command != configfile.Command && payload.Command != snapshotCommand && payload.Command != linuxMetricCommand) {
+						if req.Type != "exec" || ssh.Unmarshal(req.Payload, &payload) != nil || (payload.Command != serverProbe && payload.Command != configfile.Command && payload.Command != snapshotCommand && payload.Command != linuxMetricCommand && payload.Command != linuxConfigurationProbe) {
 							req.Reply(false, nil)
 							continue
 						}
 						req.Reply(true, nil)
-						if payload.Command == linuxMetricCommand {
+						if payload.Command == linuxConfigurationProbe {
+							fmt.Fprintf(session, "kernel=6.%d\narchitecture=x86_64\n", kernelRevision.Load())
+						} else if payload.Command == linuxMetricCommand {
 							io.WriteString(session, hostSampleFixture)
 						} else if payload.Command == snapshotCommand {
 							in, err := io.ReadAll(session)
@@ -115,6 +118,7 @@ func authenticatedProbe(t *testing.T, q *request, call func(string, string, obje
 	offer := data(call("POST", "servers/host-key/probe", host, 201))
 	server := data(call("POST", "servers", object{"name": "local-probe", "host": host["host"], "port": host["port"], "username": "ops", "credentialId": cid, "hostKeyAcceptanceToken": offer["acceptanceToken"]}, 201))
 	id := field(server, "id")
+	checkManualInspections(t, q, id, &kernelRevision, call, data)
 	snapshotPath := "monitoring/servers/" + id + "/snapshots"
 	previous := data(call("GET", "monitoring/settings", nil, 200))["enabled"]
 	call("PATCH", "monitoring/settings", object{"enabled": true}, 200)
