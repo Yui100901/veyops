@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/Yui100901/veyops/internal/backup"
 	"github.com/Yui100901/veyops/internal/pgarchive"
+	"github.com/Yui100901/veyops/internal/targetgit"
 	"github.com/Yui100901/veyops/internal/workspace"
 	"os"
 	"os/signal"
@@ -69,6 +70,8 @@ func run(ctx context.Context, args []string) error {
 			return bootstrap.ApplyDecision(ctx, os.Stdin, os.Stdout)
 		case "pg-archive-transfer":
 			return pgarchive.Run(ctx, os.Stdin)
+		case "target-git":
+			return targetgit.Run(ctx, os.Stdin, os.Stdout)
 		case "address-probe":
 			return probeAddress(ctx)
 		case "version":

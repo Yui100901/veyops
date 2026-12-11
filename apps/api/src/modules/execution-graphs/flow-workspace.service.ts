@@ -134,6 +134,16 @@ export class FlowWorkspaceService {
     private readonly processes: ProcessRunnerService,
   ) {}
 
+  planTargetSource(
+    projectId: string,
+    input: Parameters<RepositoryMetadataService['planGraphCheckout']>[1],
+    target: SshTarget,
+  ) {
+    return this.ssh.withReleaseTarget(target, { timeout: 60 }, (binding, signal) =>
+      this.repositories.planGraphCheckout(projectId, input, { ...binding, signal }),
+    );
+  }
+
   readTargetFacts(target: SshTarget) {
     return readOperationFacts(this.ssh, target);
   }
@@ -374,18 +384,17 @@ export class FlowWorkspaceService {
   ) {
     const control = remoteWorkspaceControl(workspace.path, workspace.runId);
     const remote = control + '/checkout-' + randomUUID();
-    const { command, credential } = await this.builds.prepareFlowTargetCheckout(
-      projectId,
-      source,
-      remote,
-    );
+    const native = !!process.env.VEYOPS_TARGET_GIT_GO_BINARY;
+    const fallback = native
+      ? undefined
+      : await this.builds.prepareFlowTargetCheckout(projectId, source, remote);
     const destination = posix.join(workspace.path, directory);
     const parent = posix.dirname(destination);
     let stdout = '';
     const options: SshOptions = {
       timeout: 300,
       signal: context.signal,
-      secrets: credential?.values,
+      secrets: fallback?.credential?.values,
       onData: (text, stream) => {
         if (stream === 'stdout') stdout = (stdout + text).slice(-16_000);
         else context.log(text, target.id);
@@ -393,6 +402,31 @@ export class FlowWorkspaceService {
     };
     await this.requireRemote(workspace, target, `umask 077; mkdir -- ${q(remote)}`, options);
     try {
+      let receipt: { commitSha: string; shallow: boolean } | undefined;
+      if (native) {
+        const result = await this.ssh.withReleaseTarget(
+          target,
+          { timeout: 300, signal: context.signal },
+          (binding, signal) =>
+            this.repositories.readTargetGit(
+              projectId,
+              source.repositoryId,
+              source.access,
+              { ...binding, signal },
+              {
+                action: 'checkout',
+                mode: 'COMMIT',
+                selected: source.commitSha,
+                staging: remote,
+                full: source.fullClone,
+              },
+            ),
+        );
+        receipt = result.receipt;
+        if (receipt.commitSha !== source.commitSha)
+          throw new ConflictException('目标端实际检出提交不一致');
+      }
+      const credential = fallback?.credential;
       if (credential)
         await this.ssh.uploadContent(target, credential.response, credential.path, {
           timeout: 30,
@@ -408,13 +442,15 @@ export class FlowWorkspaceService {
           `test ! -L ${q(destination)}`,
           `mkdir -p -- ${q(parent)}`,
           `test "$(realpath -e -- ${q(parent)})" = ${q(parent)}`,
-          command,
+          fallback?.command ??
+            `test "$(git -C ${q(remote + '/repo')} rev-parse HEAD)" = ${q(source.commitSha)}`,
           `test -d ${q(remote + '/repo')}`,
           `test ! -L ${q(remote + '/repo')}`,
           `mv -T -- ${q(remote + '/repo')} ${q(destination)}`,
         ].join('\n'),
         options,
       );
+      if (receipt) return { commitSha: receipt.commitSha, shallow: receipt.shallow, subject: '' };
       const match = /^VEYOPS_FLOW_GIT=([a-f0-9]{40}|[a-f0-9]{64}):(true|false)\s*$/m.exec(stdout);
       if (match?.[1] !== source.commitSha)
         throw new ConflictException('目标端实际检出提交与已确认版本不一致');

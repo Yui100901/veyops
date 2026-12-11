@@ -36,6 +36,8 @@ import { isGitBranchName as isBranchName } from './git-ref';
 import { graphRepositoryUrl, httpCloneUrl } from './http-clone-url';
 import { resolveGraphRepositorySelector } from './graph-repository-selectors';
 
+import { targetGit, type TargetGitSession, type TargetGitRequest } from './target-git';
+
 export { httpCloneUrl } from './http-clone-url';
 
 const exec = promisify(execFile);
@@ -63,7 +65,11 @@ const gitEnvironmentKeys = new Set([
   'SSL_CERT_DIR',
 ]);
 const gitCredentialTypes = new Set(['GIT_TOKEN', 'GIT_PASSWORD', 'USERNAME_PASSWORD']);
-type RepositoryAccess = { clone_url: string; credential_id: string | null };
+type RepositoryAccess = {
+  clone_url: string;
+  credential_id: string | null;
+  credentialNonce?: string;
+};
 export interface GraphCheckoutSnapshot {
   repositoryId: string;
   repositoryName?: string;
@@ -362,6 +368,7 @@ export class RepositoryMetadataService {
       fullClone?: boolean;
       event?: GraphCheckoutEvent;
     },
+    session?: TargetGitSession,
   ): Promise<GraphCheckoutSnapshot> {
     const address = graphRepositoryUrl(input.repositoryId);
     const repositoryId = address
@@ -372,6 +379,45 @@ export class RepositoryMetadataService {
     if (address && address !== row.clone_url)
       throw new ConflictException('仓库地址已变化，请重新预览');
     const access = { clone_url: row.clone_url, credential_id: row.credential_id };
+    if (session) {
+      const selected =
+        input.mode === 'COMMIT'
+          ? input.commitSha?.toLowerCase()
+          : input.mode === 'TAG'
+            ? input.tag
+            : input.branch;
+      if (
+        (input.mode === 'TAG' && !selected) ||
+        (selected && input.mode !== 'COMMIT' && !isBranchName(selected))
+      )
+        throw new BadRequestException('Git 分支或标签无效');
+      const event = input.event?.repositoryId === repositoryId ? input.event : undefined;
+      const { receipt, credentialNonce } = await this.readTargetGit(
+        projectId,
+        repositoryId,
+        access,
+        session,
+        {
+          action: 'resolve',
+          mode: input.mode,
+          selected: selected ?? '',
+          eventRef: event?.ref,
+          eventSHA: event?.commitSha.toLowerCase(),
+        },
+      );
+      return {
+        repositoryId,
+        repositoryName: row.name,
+        ...receipt,
+        ref: receipt.branch
+          ? 'refs/heads/' + receipt.branch
+          : receipt.tag
+            ? 'refs/tags/' + receipt.tag
+            : receipt.commitSha,
+        fullClone: input.fullClone === true,
+        access: { ...access, ...(credentialNonce && { credentialNonce }) },
+      };
+    }
     let branch: string | undefined;
     let tag: string | undefined;
     let commitSha = input.commitSha?.toLowerCase();
@@ -450,6 +496,41 @@ export class RepositoryMetadataService {
       access,
       ...(eventPinned && { eventPinned: true as const }),
     };
+  }
+
+  async readTargetGit(
+    projectId: string,
+    repositoryId: string,
+    access: RepositoryAccess,
+    session: TargetGitSession,
+    request: TargetGitRequest,
+  ) {
+    const repository = await this.requireRepositoryAccess(projectId, repositoryId, access);
+    let username: string | undefined,
+      password: string | undefined,
+      credentialNonce: string | undefined;
+    if (repository.credential_id) {
+      const c = await this.database.db
+        .selectFrom('credentials')
+        .select(['type', 'nonce'])
+        .where('id', '=', repository.credential_id)
+        .where('status', '=', 'ACTIVE')
+        .executeTakeFirst();
+      if (
+        !c ||
+        !isGitCredentialType(c.type) ||
+        (access.credentialNonce !== undefined && access.credentialNonce !== c.nonce)
+      )
+        throw new ConflictException('Git 凭据已变化，请重新预览');
+      const secret = await this.credentials.decrypt(repository.credential_id, c.nonce);
+      username = secret.username || 'oauth2';
+      password = secret.token || secret.password;
+      credentialNonce = c.nonce;
+      if (!password || /[\r\n\0]/.test(username + password))
+        throw new BadRequestException('Git 凭据无效');
+    }
+    const receipt = await targetGit(session, request, { url: repository.url, username, password });
+    return { receipt, credentialNonce };
   }
 
   checkoutGraphSource(

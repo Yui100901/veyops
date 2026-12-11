@@ -597,6 +597,28 @@ export class SimplifiedFlowRunService {
       }),
     );
     const event = graphCheckoutEvent(trigger);
+    const defaults = await this.settings.get(projectId);
+    const { slug: projectSlug } = await this.database.db
+      .selectFrom('projects')
+      .select('slug')
+      .where('id', '=', projectId)
+      .where('deleted_at', 'is', null)
+      .executeTakeFirstOrThrow();
+    let placement: FlowWorkspacePlacement;
+    try {
+      const ids = await selectedServerIds(this.database.db, buildSelection);
+      const [target] = await this.servers.snapshot(ids, this.database.db, 'SSH');
+      if (!target) throw new BadRequestException('请选择可用的执行服务器');
+      placement = { location: 'TARGET', target, root: defaults.targetWorkspaceRoot, projectSlug };
+      if (automation && (hasWorkspaceActions || releaseNode))
+        await assertAutomaticTargets(this.database.db, [target]);
+    } catch (error) {
+      throw issue(
+        'BUILD_TARGET',
+        'start.execution.serverId',
+        error instanceof Error ? error.message : '无法解析执行服务器',
+      );
+    }
     const fixedSources = await Promise.all(
       (workspaceSource ? [] : sources).map(async (entry) => {
         if (!entry.repositoryId) throw issue('REPOSITORY', 'sources', '请选择项目仓库');
@@ -619,10 +641,15 @@ export class SimplifiedFlowRunService {
             commitSha: ref?.kind === 'COMMIT' ? ref.value : undefined,
             event: matchingEvent,
           };
-          const key = JSON.stringify(checkout);
+          const key = JSON.stringify([
+            process.env.VEYOPS_TARGET_GIT_GO_BINARY ? serverId : null,
+            checkout,
+          ]);
           let pinned = batch?.checkouts.get(key);
           if (!pinned) {
-            pinned = this.metadata.planGraphCheckout(projectId, checkout);
+            pinned = process.env.VEYOPS_TARGET_GIT_GO_BINARY
+              ? this.workspaces.planTargetSource(projectId, checkout, placement.target)
+              : this.metadata.planGraphCheckout(projectId, checkout);
             batch?.checkouts.set(key, pinned);
           }
           const source = await pinned;
@@ -656,28 +683,6 @@ export class SimplifiedFlowRunService {
       )
     )
       throw issue('REPOSITORY', 'sources', '源码目录重名或互相包含');
-    const defaults = await this.settings.get(projectId);
-    const { slug: projectSlug } = await this.database.db
-      .selectFrom('projects')
-      .select('slug')
-      .where('id', '=', projectId)
-      .where('deleted_at', 'is', null)
-      .executeTakeFirstOrThrow();
-    let placement: FlowWorkspacePlacement;
-    try {
-      const ids = await selectedServerIds(this.database.db, buildSelection);
-      const [target] = await this.servers.snapshot(ids, this.database.db, 'SSH');
-      if (!target) throw new BadRequestException('请选择可用的执行服务器');
-      placement = { location: 'TARGET', target, root: defaults.targetWorkspaceRoot, projectSlug };
-      if (automation && (hasWorkspaceActions || releaseNode))
-        await assertAutomaticTargets(this.database.db, [target]);
-    } catch (error) {
-      throw issue(
-        'BUILD_TARGET',
-        'start.execution.serverId',
-        error instanceof Error ? error.message : '无法解析执行服务器',
-      );
-    }
     const inputDefinitions = start.start?.artifacts;
     let artifactInputs: FixedArtifactInput[] | undefined;
     if (inputDefinitions) {
