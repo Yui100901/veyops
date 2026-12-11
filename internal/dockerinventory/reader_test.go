@@ -38,6 +38,8 @@ func fixture(t *testing.T, letter, version string) *Reader {
 		}
 		p := strings.TrimPrefix(r.URL.Path, "/v"+version)
 		switch p {
+		case "/info":
+			json.NewEncoder(w).Encode(map[string]string{"ID": letter + "-engine"})
 		case "/images/json":
 			json.NewEncoder(w).Encode([]any{map[string]any{"Id": image, "RepoTags": []string{"example:latest"}, "Size": 12000, "Created": 100}})
 		case "/containers/json":
@@ -72,7 +74,7 @@ func TestIndependentNegotiatedEndpoints(t *testing.T) {
 	for i, r := range []*Reader{a, b} {
 		id := strings.Repeat([]string{"a", "b"}[i], 64)
 		rows, e := r.Images(t.Context())
-		if e != nil || len(rows) != 1 || rows[0].ID != "sha256:"+id || rows[0].Size != "12KB" {
+		if e != nil || len(rows) != 1 || rows[0].ID != "sha256:"+id || rows[0].Size != "12KB" || rows[0].EngineID != id[:1]+"-engine" {
 			t.Fatal(rows, e)
 		}
 		cs, e := r.Containers(t.Context())
