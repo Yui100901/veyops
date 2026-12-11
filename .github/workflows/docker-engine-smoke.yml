@@ -172,6 +172,22 @@ jobs:
             sleep 1
           done
           test "$code" = '401'
+          export TEST_FLEET_SECOND_SOCKET="/run/user/$(id -u)/docker.sock"
+          # Both Engines use the same TLS registry name on loopback in their own network namespace.
+          rootless_pid=$(pgrep -u "$(id -u)" -x dockerd | head -1)
+          if [ "$(readlink /proc/self/ns/net)" != "$(readlink "/proc/$rootless_pid/ns/net")" ]; then
+            if ! command -v socat >/dev/null; then sudo apt-get install -y socat; fi
+            port=${TEST_FLEET_TLS_REGISTRY##*:}
+            socat "UNIX-LISTEN:$authdir/registry.sock,fork" "TCP4:127.0.0.1:$port" &
+            outside=$!
+            nsenter -t "$rootless_pid" -U -n socat "TCP4-LISTEN:$port,bind=127.0.0.1,reuseaddr,fork" "UNIX-CONNECT:$authdir/registry.sock" &
+            inside=$!
+            trap 'kill "$inside" "$outside" 2>/dev/null || true; docker rm -fv "$name" "$name-tls" >/dev/null 2>&1 || true; rm -rf "$authdir"' EXIT
+            for i in {1..30}; do
+              if nsenter -t "$rootless_pid" -U -n curl --cacert "$authdir/server.crt" -s "https://$TEST_FLEET_TLS_REGISTRY/v2/" >/dev/null; then break; fi
+              sleep 1
+            done
+          fi
           node --test --test-name-pattern='live private registry batch' apps/api/dist/tests/docker-engine-fleet.test.js
           VEYOPS_GO_IMAGE_REGISTRY="$TEST_DOCKER_REGISTRY" VEYOPS_REGISTRY_LOAD_SOCKET="/run/user/$(id -u)/docker.sock" go test -count=1 -run TestLiveEngineImageOperations ./internal/control
           VEYOPS_REGISTRY_LOAD_SOCKET="/run/user/$(id -u)/docker.sock" go test -count=1 -run TestLivePrivateRegistryArchive ./internal/registryapi
