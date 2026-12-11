@@ -9,7 +9,7 @@
     "start:worker": "node dist/worker.js",
     "test": "npm run build && node --test --test-concurrency=1 \"dist/**/*.test.js\"",
     "db:migrate": "npm run build && node dist/core/database/migrate.js",
-    "postbuild": "node -e \"require('node:fs').copyFileSync('../../internal/configfile/agent.py','dist/modules/servers/config-file-agent.py');require('node:fs').copyFileSync('../../internal/hostsnapshot/proc.py','dist/modules/monitoring/incident-sampler.py');require('node:fs').copyFileSync('../../internal/mountscan/scan.py','dist/modules/monitoring/mount-disk-scan.py');require('node:fs').copyFileSync('../../internal/mountscan/identity.py','dist/modules/monitoring/mount-identity.py');require('node:fs').copyFileSync('../../internal/control/linux_metrics.sh','dist/modules/monitoring/linux_metrics.sh')\""
+    "postbuild": "node -e \"require('node:fs').copyFileSync('../../internal/addressprobe/remote.py','dist/modules/address-probes/remote.py');require('node:fs').copyFileSync('../../internal/configfile/agent.py','dist/modules/servers/config-file-agent.py');require('node:fs').copyFileSync('../../internal/hostsnapshot/proc.py','dist/modules/monitoring/incident-sampler.py');require('node:fs').copyFileSync('../../internal/mountscan/scan.py','dist/modules/monitoring/mount-disk-scan.py');require('node:fs').copyFileSync('../../internal/mountscan/identity.py','dist/modules/monitoring/mount-identity.py');require('node:fs').copyFileSync('../../internal/control/linux_metrics.sh','dist/modules/monitoring/linux_metrics.sh')\""
   },
   "dependencies": {
     "@nestjs/common": "^11.1.0",

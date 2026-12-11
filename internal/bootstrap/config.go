@@ -162,6 +162,9 @@ func Serve(ctx context.Context) error {
 		if modules["service-protection-scheduler"] && os.Getenv("WORKER_ENABLED") != "false" {
 			schedulers = append(schedulers, periodicScan(15*time.Second, api.AdvanceProtection))
 		}
+		if modules["address-sampling"] && os.Getenv("WORKER_ENABLED") != "false" {
+			schedulers = append(schedulers, periodicScan(5*time.Second, api.SampleDueAddresses))
+		}
 		if modules["inspection-history"] && os.Getenv("WORKER_ENABLED") != "false" {
 			schedulers = append(schedulers, periodicScan(15*time.Second, api.SampleDueConfigurations))
 		}
