@@ -156,6 +156,7 @@ func (a *API) SampleServices(ctx context.Context, at int64) error {
 	return q.sampleServiceIDs(ids, false)
 }
 func (a *API) serviceSampling(r chi.Router) {
+	a.route(r, "GET", "service-monitor-queues", 200, operator, (*request).samplingQueueMetrics)
 	a.direct(r, "POST", "service-monitors/{id}/refresh", 201, operator, func(q *request) (any, error) {
 		id, e := resourceParam(q, "id")
 		if e != nil {

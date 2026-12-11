@@ -22,6 +22,8 @@ type logSource struct {
 	Target                                                              sshTarget
 }
 
+const maxEntriesPerLogSource = 5000
+
 const sourceSelect = `select l.*,case when l.project_id is null then m.runtime_name else s.runtime_name end as runtime from service_log_sources l join service_monitors m on m.id=l.monitor_id join servers h on h.id=l.server_id left join services s on s.id=m.service_id left join projects p on p.id=m.project_id where l.enabled=1 and l.removed_at is null and h.is_active=1 and s.archived_at is null and p.deleted_at is null`
 
 func sourceFrom(r object) logSource {
@@ -287,7 +289,7 @@ func (q *request) finishLogSource(s logSource, more bool, notice string) error {
 		if e != nil {
 			return nil, e
 		}
-		_, e = q.exec("delete from service_log_entries where id in(select id from service_log_entries where source_id=? order by at desc,id desc limit 3000 offset 5000)", s.ID)
+		_, e = q.exec("delete from service_log_entries where id in(select id from service_log_entries where source_id=? order by at desc,id desc limit 3000 offset ?)", s.ID, maxEntriesPerLogSource)
 		return nil, e
 	})
 	return e
