@@ -40,6 +40,7 @@ import { unavailableReference } from '../projects/project-resource-protection';
 import { encodeTaskCenterCursor, taskCenterCursor, type TaskCenterQuery } from './task-center.dto';
 import {
   canAdmitServerWork,
+  inheritsServerSlot,
   isQueuedOperation,
   nextServerWorkOrder,
 } from './server-execution-queue';
@@ -291,7 +292,7 @@ export class TasksService {
     }
     if (targets.length) {
       const order = new Map<string, number>();
-      if (isQueuedOperation(input.type, input.idempotencyKey)) {
+      if (isQueuedOperation(input.type)) {
         for (const serverId of targets.map(({ id }) => id).sort())
           order.set(serverId, await nextServerWorkOrder(tx, serverId));
       }
@@ -823,7 +824,7 @@ export class TasksService {
   }
   context(task: Selectable<TasksTable>, signal: AbortSignal): TaskExecutionContext {
     const owner = task.lease_owner!;
-    const queued = isQueuedOperation(task.task_type, task.idempotency_key);
+    const queued = isQueuedOperation(task.task_type);
     const perTargetLog = task.task_type === 'COMMAND' || task.task_type === 'OPERATION_PLAN';
     const tryStartTargets = (serverIds: readonly string[]) =>
       this.database.db.transaction().execute(async (tx) => {
@@ -832,6 +833,7 @@ export class TasksService {
         const targets = await tx
           .selectFrom('task_targets')
           .select(['id', 'server_id'])
+          .select(inheritsServerSlot(task.id, sql.ref('task_targets.server_id')).as('inherited'))
           .where('task_id', '=', task.id)
           .where('server_id', 'in', serverIds)
           .where('status', '=', 'PENDING')
@@ -844,7 +846,10 @@ export class TasksService {
             (await this.settings?.get(undefined, tx))?.maxConcurrentFlowsPerServer ??
             defaultServerConcurrency;
           for (const target of targets) {
-            if (!(await canAdmitServerWork(tx, target.server_id!, 'OPERATION', target.id, limit)))
+            if (
+              !target.inherited &&
+              !(await canAdmitServerWork(tx, target.server_id!, 'OPERATION', target.id, limit))
+            )
               return;
           }
         }

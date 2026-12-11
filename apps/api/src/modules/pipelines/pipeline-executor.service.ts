@@ -300,18 +300,24 @@ export class PipelineExecutor {
       context.log('校验已归档的部署产物\n');
       let shared: DeploymentArtifact | undefined;
       try {
+        // The artifact check itself can contact the target Engine or filesystem.
+        // Reserve the required hosts together before the all-target preflight.
+        const sharedArtifact =
+          snapshot.deploymentArtifacts?.length === 1 &&
+          snapshot.deploymentArtifacts[0]?.serverId === null;
+        const inspected = sharedArtifact ? task.payload.targets.slice(0, 1) : task.payload.targets;
+        if (inspected.length && context.startTargetsTogether) {
+          const reserved = await context.startTargetsTogether(inspected.map((target) => target.id));
+          for (const [serverId, targetId] of reserved) preparingTargets.set(serverId, targetId);
+        }
         for (const target of task.payload.targets) {
           if (context.signal.aborted) return;
-          if (trackedPreparation && !shared)
+          if (!shared && !preparingTargets.has(target.id))
             preparingTargets.set(target.id, await context.startTarget(target.id));
           const artifact =
             shared ?? (await this.artifacts.forDeployment(snapshot, target.id, target));
           deploymentInputs.set(target.id, artifact);
-          if (
-            snapshot.deploymentArtifacts?.length === 1 &&
-            snapshot.deploymentArtifacts[0]?.serverId === null
-          )
-            shared = artifact;
+          if (sharedArtifact) shared = artifact;
         }
       } catch (error) {
         if (!(error instanceof ConflictException || error instanceof NotFoundException))
@@ -320,7 +326,7 @@ export class PipelineExecutor {
           task,
           context,
           `产物校验失败，未开始部署：${error.message}`,
-          trackedPreparation ? preparingTargets : undefined,
+          preparingTargets,
         );
         return;
       }
