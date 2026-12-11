@@ -260,6 +260,8 @@ func (q *request) expandGraph() (any, error) {
 	return out, graphIssue(e)
 }
 func (a *API) graphDraftRoutes(r chi.Router) {
+	a.route(r, "GET", graphPrefix+"/triggers/{trigger}/events", 200, signed, (*request).graphTriggerHistory)
+	a.route(r, "GET", graphPrefix+"/legacy-pipelines/{pipeline}/trigger-history", 200, signed, (*request).pipelineTriggerArchive)
 	a.route(r, "GET", graphPrefix+"/runs", 200, signed, (*request).graphRunHistory)
 	a.route(r, "GET", graphPrefix+"/batches/{batch}", 200, signed, (*request).graphReleaseBatch)
 	a.direct(r, "GET", graphPrefix, 200, signed, func(q *request) (any, error) {

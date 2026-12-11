@@ -716,3 +716,14 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 | `POST /:id/recover` | 在回执允许恢复时重新连接原引擎，核对候选与原实例身份，再复原旧名称、重启策略和运行状态。 |
 
 应用层通过 `infrastructure/docker/docker-management.module.ts` 调用预览、切换与恢复，通过 `DockerResources` 及同目录的镜像、归档等专用接口访问 Engine。新增端点的 HTTP 动词、路径、请求体编码和响应读取应放在该目录。业务模块负责权限、资源归属、并发、审计和页面数据。原始 inspect 配置仅在适配器内用于创建容器，回执与审计保存身份及观测结果。用户执行图中的自定义命令按原脚本执行。
+
+### 执行图与历史流水线的触发记录
+
+控制面启用 `execution-graphs` 后，登录用户可通过下列项目级 GET 接口读取最近 100 条事件，按发生时间和记录 ID 倒序排列。
+
+| 接口（相对 `/projects/:projectId/execution-graph`） | 返回的数据 |
+| --- | --- |
+| `/triggers/:triggerId/events` | 触发的版本、参数、重复事件关联，以及各目标仍可见的运行状态 |
+| `/legacy-pipelines/:pipelineId/trigger-history` | 旧流水线事件的原始 ID（含 `legacy:` 前缀）、触发器和任务引用 |
+
+旧表 `pipeline_webhooks`、`pipeline_triggers` 和 `pipeline_trigger_history` 随数据库备份恢复。归档接口只读，生产入口仍由执行图的 Webhook 和调度器负责。
