@@ -65,7 +65,10 @@ func newRouter(db *store.Store, target *url.URL, enabled map[string]bool, web fs
 	if mount != nil {
 		mount(router)
 	}
-	upstream := proxy(target)
+	var upstream http.Handler
+	if target != nil {
+		upstream = proxy(target)
+	}
 	router.Get(prefix+"health", func(w http.ResponseWriter, r *http.Request) {
 		send(w, 200, contract.HealthEnvelope{Data: contract.Health{Status: "ok", Version: Version}})
 	})
@@ -76,6 +79,10 @@ func newRouter(db *store.Store, target *url.URL, enabled map[string]bool, web fs
 	}
 	fallback := func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+			if upstream == nil {
+				fail(w, http.StatusNotFound, "该 API 尚未在 Go 服务中提供")
+				return
+			}
 			if strings.HasPrefix(r.URL.Path, prefix+"graph-webhooks/") && r.Method == "POST" {
 				if enc := r.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
 					fail(w, 415, "不支持压缩正文")

@@ -55,7 +55,12 @@ func Migrate(ctx context.Context) error {
 	defer db.Close()
 	return db.Migrate(ctx)
 }
-func Serve(ctx context.Context) error {
+func Serve(ctx context.Context) error { return serve(ctx, false) }
+
+// ServeStandalone starts the native HTTP host and its embedded worker without a Nest origin.
+func ServeStandalone(ctx context.Context) error { return serve(ctx, true) }
+
+func serve(ctx context.Context, standalone bool) error {
 	port := env("PORT", "3000")
 	n, e := strconv.Atoi(port)
 	if e != nil || n < 1 || n > 65535 {
@@ -67,23 +72,32 @@ func Serve(ctx context.Context) error {
 		}
 	}
 	address := net.JoinHostPort(env("HOST", "127.0.0.1"), port)
-	target, e := url.Parse(env("TS_UPSTREAM", "http://127.0.0.1:3001"))
-	if e != nil || target.Host == "" || target.User != nil || target.RawQuery != "" || target.Fragment != "" || (target.Path != "" && target.Path != "/") || (target.Scheme != "http" && target.Scheme != "https") {
-		return errors.New("TS_UPSTREAM must be an HTTP(S) origin")
-	}
-	if target.Host == address || target.Port() == port && (target.Hostname() == "localhost" || target.Hostname() == "127.0.0.1" || target.Hostname() == "::1") {
-		return errors.New("TS_UPSTREAM points to the Go listener")
+	var target *url.URL
+	if !standalone {
+		target, e = url.Parse(env("TS_UPSTREAM", "http://127.0.0.1:3001"))
+		if e != nil || target.Host == "" || target.User != nil || target.RawQuery != "" || target.Fragment != "" || (target.Path != "" && target.Path != "/") || (target.Scheme != "http" && target.Scheme != "https") {
+			return errors.New("TS_UPSTREAM must be an HTTP(S) origin")
+		}
+		if target.Host == address || target.Port() == port && (target.Hostname() == "localhost" || target.Hostname() == "127.0.0.1" || target.Hostname() == "::1") {
+			return errors.New("TS_UPSTREAM points to the Go listener")
+		}
 	}
 	enabled := map[string]bool{}
-	for _, v := range strings.Split(os.Getenv("GO_READ_ROUTES"), ",") {
-		v = strings.TrimSpace(v)
-		if v == "" {
-			continue
+	if standalone {
+		for name := range routes {
+			enabled[name] = true
 		}
-		if _, ok := routes[v]; !ok {
-			return fmt.Errorf("unknown GO_READ_ROUTES entry %q", v)
+	} else {
+		for _, v := range strings.Split(os.Getenv("GO_READ_ROUTES"), ",") {
+			v = strings.TrimSpace(v)
+			if v == "" {
+				continue
+			}
+			if _, ok := routes[v]; !ok {
+				return fmt.Errorf("unknown GO_READ_ROUTES entry %q", v)
+			}
+			enabled[v] = true
 		}
-		enabled[v] = true
 	}
 	var db *store.Store
 	if len(enabled) > 0 {
@@ -93,7 +107,11 @@ func Serve(ctx context.Context) error {
 		}
 		defer db.Close()
 	}
-	modules, e := control.Modules(os.Getenv("GO_CONTROL_MODULES"))
+	selection := os.Getenv("GO_CONTROL_MODULES")
+	if standalone {
+		selection = "*"
+	}
+	modules, e := control.Modules(selection)
 	if e != nil {
 		return e
 	}
@@ -101,6 +119,12 @@ func Serve(ctx context.Context) error {
 	var worker *taskworker.Host
 	var schedulers []func(context.Context)
 	executor := env("TASK_EXECUTOR", "ts")
+	if standalone {
+		if os.Getenv("WORKER_ENABLED") == "false" || (os.Getenv("TASK_EXECUTOR") != "" && executor != "go") {
+			return errors.New("standalone serve requires the embedded Go worker; clear WORKER_ENABLED=false and TASK_EXECUTOR=ts")
+		}
+		executor = "go"
+	}
 	if executor != "go" && executor != "ts" {
 		return errors.New("invalid TASK_EXECUTOR")
 	}
@@ -163,7 +187,7 @@ func Serve(ctx context.Context) error {
 				fmt.Fprintf(os.Stderr, "veyops generated initial password for root: %s\n", password)
 			}
 		}
-		if modules["docker-inventory"] || modules["operation-plans"] || modules["execution-graphs"] || modules["operation-schedules"] || modules["container-recreation"] {
+		if target != nil && (modules["docker-inventory"] || modules["operation-plans"] || modules["execution-graphs"] || modules["operation-schedules"] || modules["container-recreation"]) {
 			api.SharedGraph = &control.SharedPlanGraph{Origin: target, Proxy: proxy(target)}
 		}
 		if modules["operation-plans"] {

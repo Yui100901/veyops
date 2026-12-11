@@ -21,6 +21,12 @@ func ModuleNames() []string { return slices.Clone(availableModules) }
 
 func Modules(config string) (map[string]bool, error) {
 	m := map[string]bool{}
+	if config == "*" {
+		for _, name := range availableModules {
+			m[name] = true
+		}
+		return m, nil
+	}
 	for _, v := range strings.Split(config, ",") {
 		v = strings.TrimSpace(v)
 		if v == "" {

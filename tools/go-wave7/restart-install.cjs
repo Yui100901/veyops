@@ -37,7 +37,7 @@ async function withHost(command, args, env, verify) {
       PORT: String(port),
       GO_CONTROL_MODULES: 'auth,credentials,task-logs',
       GO_READ_ROUTES: '',
-      TS_UPSTREAM: 'http://127.0.0.1:1',
+      TS_UPSTREAM: args.includes('--standalone') ? 'invalid-nest-origin' : 'http://127.0.0.1:1',
     },
     stdio: ['ignore', 'ignore', 'inherit'],
   });
@@ -253,6 +253,24 @@ async function main(driver, urls) {
             );
           }
         });
+      if (mode === 'fresh') {
+        await withHost(binary, ['serve', '--standalone'], {
+          ...env, TASK_EXECUTOR: 'go', WORKER_ENABLED: 'true', VEYOPS_AI_AGENT_ENABLED: 'false',
+        }, async (origin) => {
+          const deadline = Date.now() + 10000;
+          for (;;) {
+            const response = await fetch(origin + '/readyz/worker', {signal: AbortSignal.timeout(1000)});
+            if (response.ok && (await response.json()).ready) break;
+            assert.ok(Date.now() < deadline, 'Embedded worker failed to become ready');
+            await delay(50);
+          }
+          assert.ok((await (await request(origin, '/ai/policies', cookie)).json()).data.system);
+          assert.equal((await (await request(origin, '/auth/me', cookie)).json()).data.username, 'root');
+          const missing = await fetch(origin + '/api/v1/missing-standalone-route');
+          assert.equal(missing.status, 404);
+          assert.equal((await missing.json()).error.code, 'HTTP_404');
+        });
+      }
       if (mode === 'upgrade') {
         // Drain the Go host first; start the original reader on the upgraded
         // database, preserving writes made after the copy was restored.
