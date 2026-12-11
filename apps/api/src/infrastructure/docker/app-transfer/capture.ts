@@ -1,5 +1,6 @@
 import { createReadStream, createWriteStream } from 'node:fs';
 import { join } from 'node:path';
+import { goVolumeCopy } from './go-volume';
 import { DockerEngine } from '../engine';
 import { saveImageArchive } from '../images';
 import { capturePlan, volumeUse } from './source';
@@ -76,12 +77,21 @@ export async function captureApp(
         false,
         'helper-' + owner,
         async (id, path) => {
-          const r = await saveStream(
-            await getVolume(e, id, path),
-            join(directory, file),
-            Math.min(maxFile, maxPackage - total),
-            e.signal,
-          );
+          const output = join(directory, file);
+          const limit = Math.min(maxFile, maxPackage - total);
+          const binary = process.env.VEYOPS_APP_TRANSFER_GO_BINARY;
+          const r = binary
+            ? await goVolumeCopy(binary, e, {
+                operation: 'capture',
+                engineID: m.engine,
+                owner,
+                volume: v.name,
+                helper: id,
+                path,
+                file: output,
+                limit,
+              })
+            : await saveStream(await getVolume(e, id, path), output, limit, e.signal);
           const tree = await treeReceipt(createReadStream(join(directory, file)), e.signal);
           const after = await treeReceipt(await getVolume(e, id, path), e.signal);
           check(

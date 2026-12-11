@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import { createReadStream } from 'node:fs';
 import { join } from 'node:path';
+import { goVolumeCopy } from './go-volume';
 import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DockerEngine, readBytes, EngineError } from '../engine';
@@ -414,7 +415,22 @@ export async function restoreApp(
         const empty = await treeReceipt(await getVolume(e, id, path), e.signal);
         check(!empty.files && !empty.directories, '目标卷非空，已停止写入');
         try {
-          await putVolume(e, id, path, join(dir, v.archive!.file));
+          const archive = v.archive!;
+          const file = join(dir, archive.file);
+          const binary = process.env.VEYOPS_APP_TRANSFER_GO_BINARY;
+          if (binary)
+            await goVolumeCopy(binary, e, {
+              operation: 'restore',
+              engineID: plan.engine,
+              owner,
+              volume: name,
+              helper: id,
+              path,
+              file,
+              limit: archive.bytes,
+              sha256: archive.sha256,
+            });
+          else await putVolume(e, id, path, file);
         } catch (err) {
           if (failureStatus(err) !== 'UNKNOWN') throw err;
           // Docker may have written the entire upload before losing the response.

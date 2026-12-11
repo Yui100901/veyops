@@ -500,6 +500,9 @@ test(
               },
             },
           };
+          // Break the actual HTTP upload on the instrumented connection. Capture and the
+          // confirmed retry below independently exercise the configured native transfer.
+          const nativeBinary = process.env.VEYOPS_APP_TRANSFER_GO_BINARY;
           const originalStream = target.stream.bind(target);
           let cuts = 0;
           const interruptedPlan = await restorePlan(target, portable, restoreOptions, interrupted);
@@ -520,6 +523,7 @@ test(
             return originalStream(path, method, body, headers);
           };
           try {
+            delete process.env.VEYOPS_APP_TRANSFER_GO_BINARY;
             await assert.rejects(
               restoreApp(
                 target,
@@ -533,6 +537,7 @@ test(
             );
           } finally {
             target.stream = originalStream;
+            if (nativeBinary) process.env.VEYOPS_APP_TRANSFER_GO_BINARY = nativeBinary;
           }
           assert.equal(cuts, 1);
           await assert.rejects(requireCleanRestore(target, interrupted), /候选资源/);
