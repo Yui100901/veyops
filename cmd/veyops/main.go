@@ -37,6 +37,9 @@ func run(ctx context.Context, args []string) error {
 		}
 		return control.ImportMedia(ctx, dir, args[1], os.Stdin)
 	}
+	if len(args) == 5 && args[0] == "graph-cron" {
+		return graphCronSlots(args[1:], os.Stdout)
+	}
 	if len(args) == 1 && args[0] == "verify-graph-webhook" {
 		return graphwebhook.Verify(os.Stdin, os.Stdout, time.Now())
 	}

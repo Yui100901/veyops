@@ -304,14 +304,16 @@ async function verify(databaseUrl?: string) {
       (await deliver('signed-once', signing('signed-once')).expect(202)).body.data.id,
       hook.id,
     );
-    const shadow = new GraphTriggersService(
-      database,
-      app.get(GraphRunnerService),
-      app.get(CredentialsService),
-      app.get(AuditService),
-      app.get(TaskHandlerRegistry),
-      app.get(RepositoryMetadataService),
-    );
+    const newPump = () =>
+      new GraphTriggersService(
+        database,
+        app.get(GraphRunnerService),
+        app.get(CredentialsService),
+        app.get(AuditService),
+        app.get(TaskHandlerRegistry),
+        app.get(RepositoryMetadataService),
+      );
+    const shadow = newPump();
     const worker = app.get(TaskWorkerService);
     await Promise.all([worker.tick(), shadow.tick()]);
     async function events(id: string) {
@@ -335,9 +337,18 @@ async function verify(databaseUrl?: string) {
       );
     }
     const store = app.get(GraphTriggersService);
-    await Promise.all([store.tick(scheduled.nextAt), shadow.tick(scheduled.nextAt)]);
+    // Stop after the durable slot claim, before the graph runner sees the event.
+    await Promise.all([
+      store['enqueueCron'](scheduled.nextAt),
+      shadow['enqueueCron'](scheduled.nextAt),
+    ]);
+    const [pending] = await events(scheduled.id);
+    assert.equal(pending.status, 'PENDING');
+    assert.equal(pending.runId, null);
+    await Promise.all([newPump().tick(scheduled.nextAt), shadow.tick(scheduled.nextAt)]);
     const cron = await events(scheduled.id);
     assert.equal(cron.length, 1);
+    assert.equal(cron[0].id, pending.id);
     assert.equal(cron[0].eventId, String(scheduled.nextAt));
     const cronRun = (await admin.get(path + '/runs/' + cron[0].runId).expect(200)).body.data;
     assert.equal(cronRun.triggerType, 'CRON');
@@ -506,4 +517,22 @@ test('graph trigger commit supplies a condition when the run has no explicit com
   const bindings = { context: { triggerCommitSha: sha } };
   assert.equal(branchMatch(flow, condition, {}, bindings), 'TRUE');
   assert.equal(branchMatch(flow, condition, { commitSha: 'b'.repeat(40) }, bindings), 'FALSE');
+});
+
+test('graph rule previews skip the DST gap and schedule a repeated wall-clock minute only once', async () => {
+  const { graphCronSlots } = await import('../modules/execution-graphs/graph-cron.js');
+  const iso = (slots: number[]) => slots.map((ms) => new Date(ms).toISOString());
+  assert.deepEqual(
+    iso(
+      await graphCronSlots('30 2 * * *', 'America/New_York', Date.parse('2026-03-08T06:00:00Z'), 1),
+    ),
+    ['2026-03-09T06:30:00.000Z'],
+  );
+  assert.deepEqual(
+    iso(
+      await graphCronSlots('30 1 * * *', 'America/New_York', Date.parse('2026-11-01T05:00:00Z'), 3),
+    ),
+    ['2026-11-01T05:30:00.000Z', '2026-11-02T06:30:00.000Z', '2026-11-03T06:30:00.000Z'],
+  );
+  await assert.rejects(graphCronSlots('99 * * * *', 'UTC', Date.now(), 1), /Cron 表达式无效/);
 });

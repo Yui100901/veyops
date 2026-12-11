@@ -458,10 +458,27 @@ async function checkDelivery(databaseUrl?: string, targetBindingsOnly = false) {
           (host: { credentialNonce: string }) => host.credentialNonce === previous.nonce,
         ),
       );
+      const { assertCurrentTargets, readReleasePolicy, serviceReleasePolicy } =
+        await import('../modules/deployments/release-policy.js');
+      const effective = await serviceReleasePolicy(db, service.id, environment.id);
+      assert.deepEqual(effective.policy, readReleasePolicy());
+      await assertCurrentTargets(db, frozen.pipeline, frozen.targets);
+      await assert.rejects(
+        assertCurrentTargets(
+          db,
+          { ...frozen.pipeline, targetMemberIds: [...serverIds].reverse() },
+          frozen.targets,
+        ),
+        /发布成员已变化/,
+      );
       await api
         .patch('/api/v1/credentials/' + credential.id)
         .send({ secret: { password: 'fixture-rotation' } })
         .expect(200);
+      await assert.rejects(
+        assertCurrentTargets(db, frozen.pipeline, frozen.targets),
+        /SSH 配置已变化/,
+      );
       const latest = await create(path + '/preview', input);
       assert.notEqual(original.configurationHash, latest.configurationHash);
       await post(path + '/run', {

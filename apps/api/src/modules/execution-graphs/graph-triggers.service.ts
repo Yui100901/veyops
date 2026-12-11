@@ -18,10 +18,8 @@ import { lockAvailableArtifacts } from '../artifacts/artifact-availability';
 import { artifactServiceScope } from '../artifacts/artifact-service-scope';
 import { AuditService } from '../audit/audit.service';
 import { CredentialsService } from '../credentials/credentials.service';
-import {
-  normalizeScheduleTiming,
-  upcomingTimes,
-} from '../operation-schedules/operation-schedule-time';
+import { normalizeScheduleTiming } from '../operation-schedules/operation-schedule-time';
+import { graphCronSlots } from './graph-cron';
 import type { ScheduleTiming } from '../operation-schedules/operation-schedule-time';
 import { lockProjectGraph, requireProject } from '../projects/project-guards';
 import { graphTriggerReferences } from '../projects/project-resource-references';
@@ -714,14 +712,9 @@ export class GraphTriggersService implements OnModuleInit {
     return settings;
   }
 
-  private nextTimes(settings: TriggerConfig, now: number, count: number) {
+  private async nextTimes(settings: TriggerConfig, now: number, count: number) {
     return settings.cron && settings.timeZone
-      ? upcomingTimes(
-          { type: 'CRON', cron: settings.cron, timeZone: settings.timeZone },
-          now,
-          now,
-          count,
-        )
+      ? graphCronSlots(settings.cron, settings.timeZone, now, count)
       : [];
   }
 
@@ -945,7 +938,7 @@ export class GraphTriggersService implements OnModuleInit {
     try {
       const settings = this.candidateSettings(candidate, Date.now());
       timeZone = settings.timeZone;
-      nextTimes = this.nextTimes(settings, Date.now(), 3);
+      nextTimes = await this.nextTimes(settings, Date.now(), 3);
       if (!version) throw this.triggerPlanIssue(input.flowId, '请先发布当前执行流');
       if (input.version !== undefined && input.version !== version)
         throw new ConflictException('已发布版本已变化，请刷新后校验');
@@ -1007,7 +1000,7 @@ export class GraphTriggersService implements OnModuleInit {
     const now = Date.now();
     const settings = this.candidateSettings(input, now);
     const version = graph.published_version;
-    const times = this.nextTimes(settings, now, 1);
+    const times = await this.nextTimes(settings, now, 1);
     if (input.enabled) {
       if (!version) throw this.triggerPlanIssue(input.flowId, '请先发布当前执行流');
       if (input.version !== undefined && input.version !== version)
@@ -1833,7 +1826,7 @@ export class GraphTriggersService implements OnModuleInit {
     for (const rule of due) {
       if (signal?.aborted) return;
       const settings = config(rule);
-      const nextAt = this.nextTimes(settings, now, 1)[0]!;
+      const [nextAt] = await this.nextTimes(settings, now, 1);
       if (settings.cronMode === 'POLL') {
         await this.pollRepository(rule, now, nextAt, signal);
         continue;
