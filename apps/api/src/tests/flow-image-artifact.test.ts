@@ -273,7 +273,11 @@ function client(
       };
     },
   } as unknown as RegistriesService;
-  return { steps, app: new ArtifactPhysicalService(ssh, servers, null!, credentials, registries) };
+  return {
+    steps,
+    registries,
+    app: new ArtifactPhysicalService(ssh, servers, null!, credentials, registries),
+  };
 }
 
 test('registration pushes a run-specific tag and retains both the build engine and the fixed registry digest', async () => {
@@ -482,6 +486,20 @@ test('historical inspection uses the saved image ID and deployment rechecks the 
     ).status,
     'MISSING',
   );
+});
+
+test('manual inspection of a missing Engine image never substitutes a published copy', async (t) => {
+  const { app, registries } = client({ missingSource: true });
+  const registryRead = t.mock.method(registries, 'get', () => {
+    throw Error('registry lookup');
+  });
+  assert.equal(
+    (await app.verifyFlowImage(published, source, undefined, 'imageId')).status,
+    'MISSING',
+  );
+  assert.equal(registryRead.mock.callCount(), 0);
+  await app.verifyFlowImage(published, source);
+  assert.equal(registryRead.mock.callCount(), 1);
 });
 
 test('checking an artifact instance records the build identity after its tag is reassigned', async (t) => {

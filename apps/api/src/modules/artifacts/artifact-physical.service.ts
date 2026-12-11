@@ -1045,8 +1045,9 @@ printf '%s\n%s\n' "$slot/payload" "$measured"
     lookup: 'reference' | 'imageId' = 'reference',
   ) {
     const local = await this.verify(physical, target, signal, lookup);
+    if (lookup === 'imageId' || local.status === 'AVAILABLE') return local;
     const published = publishedFlowImage(physical);
-    if (local.status === 'AVAILABLE' || !published) return local;
+    if (!published) return local;
     const mirror = await this.verifyRegistry(
       {
         kind: 'DOCKER_IMAGE',
