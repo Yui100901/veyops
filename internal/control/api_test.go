@@ -160,6 +160,8 @@ func controlScenario(t *testing.T, driver, loc string) {
 	call("POST", "registries", object{"name": "bad", "registryUrl": "reg"}, 403)
 	call("POST", "images/registries/any/archive", nil, 403)
 	call("POST", "docker-fleet/items/"+uuid.NewString()+"/recheck", nil, 403)
+	call("GET", "artifact-retention/jobs/"+uuid.NewString(), nil, 403)
+	call("POST", "artifact-retention/jobs/"+uuid.NewString()+"/retry", nil, 403)
 	call("GET", "users", nil, 403)
 	call("POST", "backups", nil, 403)
 	call("GET", "servers/"+uuid.NewString()+"/container-recreations", nil, 403)
@@ -173,6 +175,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	if _, e := qq.exec("insert into projects(id,name,slug,created_by,created_at,updated_at) values(?,'test','test',?,0,0)", project, uid); e != nil {
 		t.Fatal(e)
 	}
+	testCleanupJob(t, qq, project, uid, call, data)
 	testProjectReads(t, qq, uid, call, data)
 	testRegistryRoutes(t, qq, r, adminCookie, call, data)
 	testInitialProvider(t, a, other, qq)
