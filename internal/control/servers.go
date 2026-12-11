@@ -178,6 +178,7 @@ func (a *API) probe(q *request) (any, error) {
 	})
 }
 func (a *API) serverRoutes(r chi.Router) {
+	a.direct(r, "POST", "servers/configuration/compare", 201, operator, (*request).compareServerConfiguration)
 	a.route(r, "GET", "servers", 200, signed, func(q *request) (any, error) { return q.servers("") })
 	a.route(r, "POST", "servers", 201, admin, a.saveServer)
 	a.route(r, "PATCH", "servers/{id}", 200, admin, a.saveServer)

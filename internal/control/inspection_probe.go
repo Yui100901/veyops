@@ -68,11 +68,16 @@ func (q *request) probeConfiguration(ctx context.Context, t sshTarget) configura
 			session.Stderr = io.Discard
 			e = session.Run(linuxConfigurationProbe)
 			session.Close()
-			lines := strings.Split(out.String(), "\n")
-			for _, line := range lines[:len(lines)-1] {
-				match := factLine.FindStringSubmatch(strings.TrimSuffix(line, "\r"))
-				if match != nil && match[1] != "docker" && slices.Contains(configurationFields, match[1]) {
-					s.Facts[match[1]] = match[2]
+			if !out.overflow {
+				lines := strings.Split(out.String(), "\n")
+				if e != nil {
+					lines = lines[:len(lines)-1]
+				}
+				for _, line := range lines {
+					match := factLine.FindStringSubmatch(strings.TrimSuffix(line, "\r"))
+					if match != nil && match[1] != "docker" && slices.Contains(configurationFields, match[1]) {
+						s.Facts[match[1]] = match[2]
+					}
 				}
 			}
 		}

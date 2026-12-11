@@ -32,6 +32,19 @@ func checkManualInspections(t *testing.T, q *request, online string, kernel *ato
 	for _, id := range []string{online, offline, third} {
 		exec("insert into server_group_members(group_id,server_id,created_at) values(?,?,0)", group, id)
 	}
+	compare := "servers/configuration/compare"
+	call("POST", compare, object{"baselineId": online, "comparisonId": online}, 400)
+	call("POST", compare, object{"baselineId": online, "comparisonId": uuid.NewString()}, 404)
+	result := data(call("POST", compare, object{"baselineId": offline, "comparisonId": online}, 201))
+	left, right := obj(result["baseline"]), obj(result["comparison"])
+	rows := items(result["rows"])
+	if left["id"] != offline || left["collectedAt"] != nil || left["status"] != "UNAVAILABLE" || right["id"] != online || right["status"] != "OK" || right["collectedAt"] == nil || len(rows) != 9 || at(rows[1], "comparison") != "6.1" || at(rows[1], "baseline") != nil || at(rows[1], "status") != "UNKNOWN" {
+		t.Fatal(result)
+	}
+	var audits int
+	if err := q.row("select count(*) from audit_logs where action='server.configuration.compare' and resource_id=?", offline).Scan(&audits); err != nil || audits != 1 {
+		t.Fatal(audits, err)
+	}
 	path := "configuration-inspections"
 	first := data(call("POST", path, object{"groupId": group, "referenceServerId": online, "fields": []string{"kernel", "architecture"}}, 201))
 	data(call("POST", path+"/baselines/"+group, object{"reportId": first["id"], "referenceServerId": online, "confirmed": true, "expectedVersion": 0, "fields": []string{"kernel", "architecture"}}, 201))
