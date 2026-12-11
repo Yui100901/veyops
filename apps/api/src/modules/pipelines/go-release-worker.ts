@@ -20,7 +20,14 @@ type Message<T> = Partial<Step> & {
   uncertain?: boolean;
 };
 type Operation =
-  'gate' | 'scope' | 'http-health' | 'observe' | 'health' | 'compose' | 'compose-health';
+  | 'file-version'
+  | 'gate'
+  | 'scope'
+  | 'http-health'
+  | 'observe'
+  | 'health'
+  | 'compose'
+  | 'compose-health';
 
 // JSON travels through an anonymous pipe. Only the operation name is passed on argv.
 export async function releaseWorker<T>(
@@ -52,7 +59,11 @@ export async function releaseWorker<T>(
       ? undefined
       : setTimeout(
           () => child.kill('SIGKILL'),
-          mode.startsWith('compose') || mode === 'http-health' ? 735_000 : 10_000,
+          mode.startsWith('compose') || mode === 'http-health'
+            ? 735_000
+            : mode === 'file-version'
+              ? 25_000
+              : 10_000,
         );
   let result: Message<T> | undefined;
   try {

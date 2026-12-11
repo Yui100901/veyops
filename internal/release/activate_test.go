@@ -40,6 +40,10 @@ func TestActivate(t *testing.T) {
 	empty, old := "", first
 	requireCurrent := func(want string) {
 		t.Helper()
+		version, err := Observe(client, root, owner)
+		if err != nil || version != want {
+			t.Fatalf("observed %q, %v", version, err)
+		}
 		got, err := client.ReadLink(root + "/current")
 		if err != nil || got != "releases/"+want {
 			t.Fatalf("current = %q, %v", got, err)
@@ -79,4 +83,14 @@ func TestActivate(t *testing.T) {
 		t.Fatal("accepted symlink as release directory")
 	}
 	requireCurrent(second)
+	if _, err := Observe(client, root, second+":"+second+":"+first); err == nil {
+		t.Fatal("observed foreign owner")
+	}
+	if err := client.RemoveDirectory(root + "/releases/" + second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Observe(client, root, owner); err == nil {
+		t.Fatal("observed a missing release directory")
+	}
+
 }
