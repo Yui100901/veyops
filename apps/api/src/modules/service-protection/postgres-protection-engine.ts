@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { Injectable } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -217,6 +219,58 @@ export class PostgresProtectionEngine {
       }
     }
   }
+  private async transfer(
+    source: SshTarget,
+    sourcePath: string,
+    target: SshTarget,
+    targetPath: string,
+    copy: PhysicalCopy,
+    signal?: AbortSignal,
+  ) {
+    const binary = process.env.VEYOPS_PG_ARCHIVE_GO_BINARY;
+    if (!binary) {
+      return withLocalArchive(async (local) => {
+        await this.ssh.download(source, sourcePath, local, { timeout, signal });
+        await verifyLocal(local, copy.size, copy.sha256, signal);
+        await this.ssh.upload(target, local, targetPath, { timeout, signal });
+      }, copy.size);
+    }
+    const endpoint = async (host: SshTarget, path: string) => {
+      if (!host.credentialId || !host.hostKeyFingerprint)
+        throw new ProtectionEngineError('STORAGE_FAILED');
+      const secret = await this.credentials.decrypt(host.credentialId, host.credentialNonce);
+      return {
+        id: host.id,
+        host: host.host,
+        port: host.port,
+        username: host.username,
+        fingerprint: host.hostKeyFingerprint,
+        path,
+        secret,
+      };
+    };
+    const request = {
+      source: await endpoint(source, sourcePath),
+      target: await endpoint(target, targetPath),
+      size: copy.size,
+      sha256: copy.sha256,
+    };
+    const child = promisify(execFile)(binary, ['pg-archive-transfer'], {
+      timeout: timeout * 1000,
+      signal,
+      maxBuffer: 4096,
+    });
+    child.child.stdin?.on('error', () => {});
+    child.child.stdin?.end(JSON.stringify(request));
+    try {
+      await child;
+    } catch (error) {
+      if ((error as { stderr?: string }).stderr?.trim() === 'PG_ARCHIVE_INTEGRITY')
+        throw new ProtectionEngineError('INTEGRITY_FAILED');
+      throw new ProtectionEngineError('STORAGE_FAILED');
+    }
+  }
+
   async backup(
     id: string,
     source: PgLocation,
@@ -264,30 +318,33 @@ export class PostgresProtectionEngine {
           sourceHostId,
           storageHostId,
         };
-        return guarded('STORAGE_FAILED', () =>
-          withLocalArchive(async (local) => {
-            await this.ssh.download(source.target, sourceFile, local, { timeout, signal });
-            await verifyLocal(local, copy.size, copy.sha256, signal);
-            await this.staged(
-              vault.target,
-              storageHostId,
-              vault.directory,
-              'STORAGE_FAILED',
-              signal,
-              async (store, destination) => {
-                await this.ssh.upload(vault.target, local, destination, { timeout, signal });
-                await this.remote(
-                  vault.target,
-                  'publish',
-                  { ...store, id, sha256: copy.sha256, size: copy.size },
-                  'STORAGE_FAILED',
-                  signal,
-                );
-              },
-            );
-            return copy;
-          }, copy.size),
-        );
+        return guarded('STORAGE_FAILED', async () => {
+          await this.staged(
+            vault.target,
+            storageHostId,
+            vault.directory,
+            'STORAGE_FAILED',
+            signal,
+            async (store, destination) => {
+              await this.transfer(
+                source.target,
+                sourceFile,
+                vault.target,
+                destination,
+                copy,
+                signal,
+              );
+              await this.remote(
+                vault.target,
+                'publish',
+                { ...store, id, sha256: copy.sha256, size: copy.size },
+                'STORAGE_FAILED',
+                signal,
+              );
+            },
+          );
+          return copy;
+        });
       },
     );
   }
@@ -328,47 +385,41 @@ export class PostgresProtectionEngine {
     if (typeof current.systemId !== 'string' || !systemId.test(current.systemId))
       throw new ProtectionEngineError('ISOLATION_FAILED');
     const login = await this.login(validation, 'RESTORE_FAILED');
-    return guarded('STORAGE_FAILED', () =>
-      withLocalArchive(async (local) => {
-        await this.ssh.download(vault.target, copy.path, local, { timeout, signal });
-        await verifyLocal(local, copy.size, copy.sha256, signal);
-        return this.staged(
+    return this.staged(
+      validation.target,
+      targetHost,
+      undefined,
+      'RESTORE_FAILED',
+      signal,
+      async (args, destination) => {
+        await guarded('STORAGE_FAILED', () =>
+          this.transfer(vault.target, copy.path, validation.target, destination, copy, signal),
+        );
+        const report = await this.remote(
           validation.target,
-          targetHost,
-          undefined,
+          'restore',
+          {
+            ...args,
+            ...login,
+            sourceSystemId: copy.sourceSystemId,
+            currentSourceSystemId: current.systemId,
+            size: copy.size,
+            sha256: copy.sha256,
+            check,
+          },
           'RESTORE_FAILED',
           signal,
-          async (args, destination) => {
-            await guarded('RESTORE_FAILED', () =>
-              this.ssh.upload(validation.target, local, destination, { timeout, signal }),
-            );
-            const report = await this.remote(
-              validation.target,
-              'restore',
-              {
-                ...args,
-                ...login,
-                sourceSystemId: copy.sourceSystemId,
-                currentSourceSystemId: current.systemId,
-                size: copy.size,
-                sha256: copy.sha256,
-                check,
-              },
-              'RESTORE_FAILED',
-              signal,
-            );
-            if (
-              typeof report.database !== 'string' ||
-              !/^veyops_verify_[0-9a-f]{32}$/.test(report.database) ||
-              typeof report.systemId !== 'string' ||
-              !systemId.test(report.systemId) ||
-              report.systemId === copy.sourceSystemId
-            )
-              throw new ProtectionEngineError('RESTORE_FAILED');
-            return { database: report.database, systemId: report.systemId };
-          },
         );
-      }, copy.size),
+        if (
+          typeof report.database !== 'string' ||
+          !/^veyops_verify_[0-9a-f]{32}$/.test(report.database) ||
+          typeof report.systemId !== 'string' ||
+          !systemId.test(report.systemId) ||
+          report.systemId === copy.sourceSystemId
+        )
+          throw new ProtectionEngineError('RESTORE_FAILED');
+        return { database: report.database, systemId: report.systemId };
+      },
     );
   }
   async remove(copy: PhysicalCopy, vault: BackupVault, signal?: AbortSignal) {

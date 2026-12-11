@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/Yui100901/veyops/internal/backup"
+	"github.com/Yui100901/veyops/internal/pgarchive"
 	"github.com/Yui100901/veyops/internal/workspace"
 	"os"
 	"os/signal"
@@ -54,6 +55,8 @@ func run(ctx context.Context, args []string) error {
 			return bootstrap.Serve(ctx)
 		case "migrate":
 			return bootstrap.Migrate(ctx)
+		case "pg-archive-transfer":
+			return pgarchive.Run(ctx, os.Stdin)
 		case "address-probe":
 			return probeAddress(ctx)
 		case "version":
