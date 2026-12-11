@@ -120,6 +120,17 @@ func Serve(ctx context.Context) error {
 		}
 		defer writer.Close()
 		api := control.New(writer, os.Getenv("COOKIE_SECURE") == "true")
+		protectionEnabled := modules["service-protection-scheduler"] && os.Getenv("WORKER_ENABLED") != "false"
+		if runWorker {
+			if e := api.CheckBackgroundModules(ctx, modules); e != nil {
+				return e
+			}
+		} else if protectionEnabled {
+			// The protection scheduler can enqueue jobs for the TS executor too.
+			if e := api.CheckBackgroundModules(ctx, map[string]bool{"service-protection-scheduler": true}); e != nil {
+				return e
+			}
+		}
 		if runWorker || modules["mount-directories"] || modules["monitor-capture"] || modules["registries"] || modules["docker-inventory"] || modules["config-file-results"] || modules["servers"] || modules["command-input"] || modules["credentials"] || modules["git-catalog"] || modules["environment-sets"] || modules["deployment-config"] {
 			key, e := secrets.Key()
 			if e != nil {
@@ -158,7 +169,7 @@ func Serve(ctx context.Context) error {
 				fmt.Fprintln(os.Stderr, "可选 AI 初始配置尚未导入，请检查配置和本地主密钥")
 			}
 		}
-		if modules["service-protection-scheduler"] && os.Getenv("WORKER_ENABLED") != "false" {
+		if protectionEnabled && !runWorker {
 			protectionScheduler = periodicScan(15*time.Second, api.AdvanceProtection)
 		}
 		if runWorker {
@@ -167,10 +178,10 @@ func Serve(ctx context.Context) error {
 				return errors.New("invalid GO_WORKER_MAX_JOBS")
 			}
 			queue := taskworker.NewQueue(writer)
-			if e := api.CheckBackgroundModules(ctx, modules); e != nil {
-				return e
-			}
 			worker = taskworker.NewHost(queue, taskworker.SSH(queue, api.Vault), env("DATA_DIR", "data"), slots)
+			if protectionEnabled {
+				worker.Maintenance = append(worker.Maintenance, periodicScan(15*time.Second, api.AdvanceProtection))
+			}
 			worker.Connections = api.Connections
 			if modules["image-downloads"] || modules["image-operations"] {
 				queue.ImageDownloads = true
