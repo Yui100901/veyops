@@ -8,7 +8,6 @@ const { generateKeyPairSync, createHash, randomBytes, randomUUID } = require('no
 const { execFileSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const { Server, utils } = require('ssh2');
-const { monitorFixture } = require('./monitor-concurrency.cjs');
 const { workerGateway } = require('./gateway.cjs');
 
 async function eventually(fn) {
@@ -42,6 +41,8 @@ async function run(driver, url) {
     format: 'pem',
   });
   const fingerprint = createHash('sha256').update(utils.parseKey(key).getPublicSSH()).digest('hex');
+  // The monitor fixture imports the API's DATA_DIR singleton. Load it after isolating this run.
+  const { monitorFixture } = require('./monitor-concurrency.cjs');
   const monitor = monitorFixture(data);
   const clients = new Set(),
     dispatched = [];
@@ -143,6 +144,15 @@ async function run(driver, url) {
     });
     login = await request('/auth/login', { username: 'root', password });
     cookie = login.headers.getSetCookie()[0].split(';')[0];
+    const loadFlag = process.argv.indexOf('--log-subscriber-report');
+    if (loadFlag !== -1) {
+      const { measureLogSubscribers } = require('../go-wave7/log-subscribers.cjs');
+      await measureLogSubscribers({
+        db, data, origins: { ts: await app.getUrl(), go: gateway.origin }, cookie, driver,
+        output: process.argv[loadFlag + 1],
+      });
+      return;
+    }
     const cred = await json('/credentials', {
       name: 'fixture',
       type: 'SSH_PASSWORD',
