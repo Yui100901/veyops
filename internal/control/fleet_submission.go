@@ -11,9 +11,10 @@ import (
 )
 
 type fleetApproval struct {
-	Items   []string
-	Attempt int
-	Volumes bool
+	Items      []string
+	Attempt    int
+	Volumes    bool
+	FailedOnly bool
 }
 
 func fleetInput(b object) (fleetApproval, error) {
@@ -22,6 +23,12 @@ func fleetInput(b object) (fleetApproval, error) {
 	vol, valid := b["volumes"].(bool)
 	if !ok || !valid || len(items) == 0 || len(items) > 120 || !inRange(b["attempt"], 0, 1000, true) {
 		return a, reject(400, "请核对勾选项、批次和卷确认")
+	}
+	if v, present := b["failedOnly"]; present {
+		var ok bool
+		if a.FailedOnly, ok = v.(bool); !ok {
+			return a, reject(400, "失败项重试参数无效")
+		}
 	}
 	a.Volumes = vol
 	a.Attempt = int(b["attempt"].(float64))
@@ -45,7 +52,7 @@ func (q *request) confirmFleet() (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	b, e := q.body("items", "attempt", "volumes")
+	b, e := q.body("items", "attempt", "volumes", "failedOnly")
 	if e != nil {
 		return nil, e
 	}
@@ -74,13 +81,14 @@ func (q *request) confirmFleet() (any, error) {
 			return nil, e
 		}
 		var last struct {
-			Attempt  int
-			Selected []string
-			Volumes  bool
+			Attempt    int
+			Selected   []string
+			Volumes    bool
+			FailedOnly bool
 		}
 		if json.Unmarshal([]byte(raw), &last) == nil {
 			slices.Sort(last.Selected)
-			if last.Attempt == attempt && slices.Equal(last.Selected, a.Items) && last.Volumes == a.Volumes {
+			if last.Attempt == attempt && slices.Equal(last.Selected, a.Items) && last.Volumes == a.Volumes && last.FailedOnly == a.FailedOnly {
 				return object{"id": id, "attempt": attempt}, nil
 			}
 		}
@@ -89,7 +97,10 @@ func (q *request) confirmFleet() (any, error) {
 	if attempt != a.Attempt || attempt == 0 && now() > expires || kind == "CLEAN" && attempt > 0 {
 		return nil, reject(409, "请根据最新记录重新预检")
 	}
-	rows, e := q.rows("select id,server_id,name,item_kind,plan,status,task_id from docker_fleet_items where batch_id=? and id in("+q.listParam()+") order by server_id,id", id, encode(a.Items))
+	if a.FailedOnly && (attempt == 0 || kind == "CLEAN") {
+		return nil, reject(409, "当前批次不能重试失败项")
+	}
+	rows, e := q.rows("select i.id,i.server_id,i.name,i.item_kind,i.plan,i.status,i.task_id,t.status as task_status from docker_fleet_items i left join tasks t on t.id=i.task_id where i.batch_id=? and i.id in("+q.listParam()+") order by i.server_id,i.id", id, encode(a.Items))
 	if e != nil {
 		return nil, e
 	}
@@ -113,6 +124,13 @@ func (q *request) confirmFleet() (any, error) {
 		ik := field(row, "item_kind")
 		if titles[kind] == "" || status == "BLOCKED" || status == "PROTECTED" || attempt == 0 && status != "READY" || attempt > 0 && row["task_id"] == nil {
 			return nil, reject(400, "只能确认通过预检的项目")
+		}
+		if a.FailedOnly {
+			taskStatus := field(row, "task_status")
+			receipt := fleetItemStatus(status, taskStatus)
+			if !fleetFinalTask(taskStatus) || (receipt != "FAILED" && receipt != "UNKNOWN") {
+				return nil, reject(409, "所选项中有未失败或尚未结束的任务")
+			}
 		}
 		if ik == "volume" && !a.Volumes {
 			return nil, reject(400, "须单独确认删除所选卷内文件")
@@ -157,5 +175,5 @@ func (q *request) confirmFleet() (any, error) {
 	if _, e = q.exec("update docker_fleet_batches set attempt=? where id=?", attempt, id); e != nil {
 		return nil, e
 	}
-	return object{"id": id, "attempt": attempt}, q.audit("docker.fleet.confirm", "docker-fleet", id, object{"attempt": attempt, "selected": a.Items, "volumes": a.Volumes})
+	return object{"id": id, "attempt": attempt}, q.audit("docker.fleet.confirm", "docker-fleet", id, object{"attempt": attempt, "selected": a.Items, "volumes": a.Volumes, "failedOnly": a.FailedOnly})
 }

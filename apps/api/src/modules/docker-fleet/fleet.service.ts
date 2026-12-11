@@ -53,6 +53,11 @@ const inactive = [
   'NEEDS_ATTENTION',
   'SKIPPED',
 ];
+function receiptStatus(status: string, task: string | null) {
+  return task && inactive.includes(task) && ['QUEUED', 'RUNNING'].includes(status)
+    ? 'UNKNOWN'
+    : status;
+}
 const safeError = (e: unknown) =>
   e instanceof Error &&
   e.message.length < 380 &&
@@ -118,12 +123,7 @@ export class DockerFleet {
       expiresAt: batch.expires_at,
       items: rows.map(({ plan, ...r }) => ({
         ...r,
-        status:
-          r.taskStatus &&
-          inactive.includes(r.taskStatus) &&
-          ['QUEUED', 'RUNNING'].includes(r.status)
-            ? 'UNKNOWN'
-            : r.status,
+        status: receiptStatus(r.status, r.taskStatus),
         resource: JSON.parse(plan).value,
       })),
     };
@@ -265,6 +265,7 @@ export class DockerFleet {
     volumes: boolean,
     actor: string,
     admin: boolean,
+    failedOnly = false,
   ) {
     return this.store.db.transaction().execute(async (tx) => {
       const p = await tx
@@ -275,18 +276,41 @@ export class DockerFleet {
         .executeTakeFirstOrThrow();
       if (p.actor !== actor && !admin) throw new ForbiddenException();
       if (p.kind === 'CLEAN' && !admin) throw new ForbiddenException();
-      if (p.attempt === expected + 1) return { id, attempt: p.attempt };
+      if (p.attempt === expected + 1) {
+        const audit = await tx
+          .selectFrom('audit_logs')
+          .select('details_json')
+          .where('resource_id', '=', id)
+          .where('resource_type', '=', 'docker-fleet')
+          .where('action', '=', 'docker.fleet.confirm')
+          .orderBy('created_at', 'desc')
+          .orderBy('id', 'desc')
+          .executeTakeFirst();
+        const last = audit?.details_json && JSON.parse(audit.details_json);
+        if (
+          last?.attempt === p.attempt &&
+          last.volumes === volumes &&
+          (last.failedOnly ?? false) === failedOnly &&
+          Array.isArray(last.selected) &&
+          JSON.stringify(last.selected.sort()) === JSON.stringify([...selected].sort())
+        )
+          return { id, attempt: p.attempt };
+        throw new ConflictException('该轮已确认，请刷新批次记录');
+      }
       if (
         p.attempt !== expected ||
         (!p.attempt && Date.now() > p.expires_at) ||
-        (p.kind === 'CLEAN' && p.attempt)
+        (p.kind === 'CLEAN' && p.attempt) ||
+        (failedOnly && !p.attempt)
       )
         throw new ConflictException('请根据最新记录重新预检');
       const items = await tx
-        .selectFrom('docker_fleet_items')
-        .selectAll()
-        .where('batch_id', '=', id)
-        .where('id', 'in', selected)
+        .selectFrom('docker_fleet_items as i')
+        .leftJoin('tasks as t', 't.id', 'i.task_id')
+        .selectAll('i')
+        .select('t.status as taskStatus')
+        .where('i.batch_id', '=', id)
+        .where('i.id', 'in', selected)
         .execute();
       if (
         items.length !== selected.length ||
@@ -296,6 +320,16 @@ export class DockerFleet {
         )
       )
         throw new BadRequestException('只能选择本次预检通过的项目；续跑仅限此前已确认项');
+      if (
+        failedOnly &&
+        items.some(
+          (i) =>
+            !i.taskStatus ||
+            !inactive.includes(i.taskStatus) ||
+            !['FAILED', 'UNKNOWN'].includes(receiptStatus(i.status, i.taskStatus)),
+        )
+      )
+        throw new ConflictException('所选项中有未失败或尚未结束的任务');
       if (items.some((i) => i.item_kind === 'volume') && !volumes)
         throw new BadRequestException('须单独确认永久删除所选卷内文件');
       if (
@@ -348,7 +382,7 @@ export class DockerFleet {
         'docker.fleet.confirm',
         'docker-fleet',
         id,
-        { attempt, selected, volumes },
+        { attempt, selected, volumes, failedOnly },
         tx,
       );
       return { id, attempt };
