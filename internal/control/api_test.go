@@ -104,6 +104,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 		t.Fatal(e)
 	}
 	m["container-recreation"] = true
+	m["fleet-submissions"] = true
 	a.Register(r, m, "test")
 	var cookie *http.Cookie
 	call := func(method, path string, payload object, status int) *httptest.ResponseRecorder {
@@ -152,6 +153,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	call("POST", "monitoring/servers/"+uuid.NewString()+"/snapshots", nil, 403)
 	call("POST", "registries", object{"name": "bad", "registryUrl": "reg"}, 403)
 	call("POST", "images/registries/any/archive", nil, 403)
+	call("POST", "docker-fleet/items/"+uuid.NewString()+"/recheck", nil, 403)
 	call("GET", "users", nil, 403)
 	call("POST", "backups", nil, 403)
 	call("GET", "servers/"+uuid.NewString()+"/container-recreations", nil, 403)
@@ -251,6 +253,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	probe := data(call("POST", "servers/host-key/probe", host, 201))
 	server := data(call("POST", "servers", object{"name": "ssh", "host": host["host"], "port": host["port"], "credentialId": cred["id"], "username": "ops", "hostKeyAcceptanceToken": probe["acceptanceToken"]}, 201))
 	sid := field(server, "id")
+	testFleetReceiptRoutes(t, qq, sid, uid, call, data, serve)
 	testReplacementClaim(t, qq, sid, uid, call, data)
 	testRecoveryQueue(t, qq, sid, uid, call)
 	host["serverId"] = sid

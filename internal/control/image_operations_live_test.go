@@ -175,8 +175,18 @@ func TestLiveEngineImageOperations(t *testing.T) {
 	if err = q.importImages(ctx, dst, m, job, dir, server, func(context.Context) error { return nil }, evidence); err == nil {
 		t.Fatal("truncated upload accepted")
 	}
+	cleanup := fleetResource{Engine: info.Info.ID, Kind: "image", Name: srcImage.ID, Identity: m.DeletionIdentity}
+	if got := inspectFleetResource(ctx, src, cleanup); got.Status != "PRESENT" {
+		t.Fatal("missing original resource", got)
+	}
+	if got := inspectFleetResource(ctx, dst, cleanup); got.Status != "UNKNOWN" {
+		t.Fatal("accepted evidence from another daemon", got)
+	}
 	if err = q.deleteReviewedImage(ctx, src, m, server, evidence); err != nil {
 		t.Fatal("delete", err)
+	}
+	if got := inspectFleetResource(ctx, src, cleanup); got.Status != "ABSENT" {
+		t.Fatal("missing post-deletion evidence", got)
 	}
 	if _, err = src.ImageInspect(ctx, os.Getenv("TEST_DOCKER_IMAGE")); err != nil {
 		t.Fatal("unrelated image removed")

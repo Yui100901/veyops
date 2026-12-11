@@ -14,6 +14,7 @@ type Item = {
   message: string;
   task_id?: string;
   taskStatus?: string;
+  canRecheck?: boolean;
   digest?: string;
   resource?: {
     identity?: string;
@@ -43,6 +44,8 @@ const names: Record<string, string> = {
   FAILED: '失败',
   UNKNOWN: '状态未知',
   ABSENT: '复查已不存在',
+  PRESENT: '复查仍存在',
+  CHANGED: '资源身份已变化',
   SKIPPED: '已跳过',
 };
 export default function DockerFleet({ user, initial }: { user: User; initial: string }) {
@@ -333,6 +336,26 @@ export default function DockerFleet({ user, initial }: { user: User; initial: st
                         </details>
                       )}
                       {i.task_id && <a href={'#/tasks/' + i.task_id}>任务日志</a>}{' '}
+                      {i.canRecheck && (
+                        <button
+                          className="button secondary small"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            setError('');
+                            try {
+                              await post('/docker-fleet/items/' + i.id + '/recheck', {});
+                              await result.reload();
+                            } catch (e) {
+                              setError(message(e));
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          复查资源现状
+                        </button>
+                      )}
                       {i.item_kind === 'set' &&
                         i.status === 'DONE' &&
                         i.taskStatus === 'SUCCESS' && (
