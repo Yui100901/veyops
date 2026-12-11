@@ -99,7 +99,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 		t.Fatal(n, e)
 	}
 	r := chi.NewRouter()
-	m, e := Modules("address-sampling,application-packages,registries,docker-inventory,auth,credentials,settings,servers,favorites,git-catalog,environment-sets,backups,deployment-config,config-file-results,operation-plans,external-jobs,operation-schedules,inspection-history,monitor-snapshots,monitor-capture,service-log-views,maintenance-windows,notification-inbox")
+	m, e := Modules("agent-providers,address-sampling,application-packages,registries,docker-inventory,auth,credentials,settings,servers,favorites,git-catalog,environment-sets,backups,deployment-config,config-file-results,operation-plans,external-jobs,operation-schedules,inspection-history,monitor-snapshots,monitor-capture,service-log-views,maintenance-windows,notification-inbox")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -172,6 +172,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	}
 	testRegistryRoutes(t, qq, r, adminCookie, call, data)
 	testInitialProvider(t, a, other, qq)
+	testProviderRoutes(t, call, data)
 	newProject := object{"name": "full", "slug": "created", "services": []object{{"name": "svc", "slug": "app", "addresses": []object{{"name": "home", "url": "https://site.test"}}}}, "artifactDefinitions": []object{{"name": "build", "slug": "bundle", "kind": "DIRECTORY", "serviceSlugs": []string{"app"}}}, "environmentSets": []object{{"name": "prod"}}}
 	row := data(call("POST", "projects", newProject, 201))
 	pid := field(row, "id")
