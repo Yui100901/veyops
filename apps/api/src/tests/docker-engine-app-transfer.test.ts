@@ -477,9 +477,10 @@ test(
           assert.equal((await api.container(serviceId)).State.Status, 'running');
           const candidate = 'veyops-move-' + owner + '-0',
             receiver = new DockerResources(target);
-          const restored = await receiver.container<{
+          const restored = await receiver.byName<{
             NetworkSettings: { Networks: Record<string, { NetworkID: string; Aliases: string[] }> };
           }>(name + '-web');
+          assert.ok(restored);
           const endpoint = restored.NetworkSettings.Networks[targetNetwork];
           assert.equal(
             endpoint.NetworkID,
