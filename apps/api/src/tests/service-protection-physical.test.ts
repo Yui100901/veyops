@@ -170,9 +170,36 @@ test(
     const production = endpoint(source, 'postgres'),
       isolated = endpoint(validation, 'drill');
     const vault = { target: target(storage), directory: '/vault' };
-    const copy = await engine.backup(randomUUID(), production, vault);
+    const stages: string[] = [];
+    const enter = async (stage: string) => {
+      stages.push(stage);
+    };
+    const copy = await engine.backup(randomUUID(), production, vault, undefined, enter);
+    assert.deepEqual(stages, ['DUMP', 'TRANSFER_TO_VAULT', 'PUBLISH']);
+    stages.length = 0;
+    assert.equal(copy.dumpMajor, Math.floor(Number(await sql(source, 'show server_version_num')) / 10000));
     const check = { schema: 'public', table: 'marker', column: 'value', value: 'release-a' };
-    const verified = await engine.verify(copy, vault, isolated, check, production);
+    const verified = await engine.verify(
+      copy,
+      vault,
+      isolated,
+      check,
+      production,
+      undefined,
+      enter,
+    );
+    assert.deepEqual(stages, ['INSPECT_COPY', 'TRANSFER_TO_DRILL', 'RESTORE_AND_CHECK']);
+    assert.equal(verified.restoreMajor, copy.dumpMajor);
+    await assert.rejects(
+      engine.verify(
+        { ...copy, dumpMajor: copy.dumpMajor! + 1 },
+        vault,
+        isolated,
+        check,
+        production,
+      ),
+      (e) => e instanceof ProtectionEngineError && e.code === 'TOOL_VERSION_MISMATCH',
+    );
     assert.match(verified.database, /^veyops_verify_[a-f0-9]{32}$/);
     assert.equal(
       await sql(
