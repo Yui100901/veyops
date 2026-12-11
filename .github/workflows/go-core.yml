@@ -89,6 +89,8 @@ jobs:
           RUN apt-get update && apt-get install -y --no-install-recommends python3 openssh-server && rm -rf /var/lib/apt/lists/*
           DOCKERFILE
           VEYOPS_PG_ARCHIVE_GO_BINARY="$RUNNER_TEMP/veyops" VEYOPS_TEST_PG_MACHINE_IMAGE=veyops-pg-physical node --test apps/api/dist/tests/service-protection-physical.test.js
+      - name: Confirm and execute portable application backups through Go on both databases
+        run: VEYOPS_TEST_TRANSFER_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/app-transfer-requests.test.js
       - name: Verify fleet submissions and protected cleanup on both databases
         run: VEYOPS_TEST_FLEET_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/docker-fleet-requests.test.js
       - name: Verify offline maintenance impact on both databases
