@@ -1,7 +1,8 @@
 import 'reflect-metadata';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
+import type { ModelInput } from '../../../agent/protocol';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -491,7 +492,23 @@ test('AI is optional; provider keys are encrypted and metadata never returns pla
     await f.close();
   }
 });
-test('OpenAI wire sends configured model and bearer key, returns only safe message and hides upstream error bodies', async () => {
+function captureModelInput(t: TestContext) {
+  const sent: ModelInput[] = [];
+  const fork = childProcess.fork;
+  t.mock.method(childProcess, 'fork', (...args: Parameters<typeof fork>) => {
+    const child = fork(...args);
+    const send = child.send;
+    t.mock.method(child, 'send', (message: ModelInput, ...rest: unknown[]) => {
+      sent.push(message);
+      return Reflect.apply(send, child, [message, ...rest]);
+    });
+    return child;
+  });
+  return sent;
+}
+
+test('OpenAI wire sends configured model and bearer key, returns only safe message and hides upstream error bodies', async (t) => {
+  const sent = captureModelInput(t);
   const key = 'sk-mock-provider-123456789';
   let fail = false;
   const server = await upstream((body, auth) => {
@@ -523,6 +540,17 @@ test('OpenAI wire sends configured model and bearer key, returns only safe messa
     const result = await wire.complete(connection, [{ role: 'user', content: 'hello' }]);
     assert.equal(result.content, 'OK [REDACTED]');
     assert.equal(JSON.stringify(result).includes('reasoning'), false);
+    assert.deepEqual(
+      sent.map((m) => [m.version, m.type]),
+      [
+        [2, 'invoke'],
+        [2, 'response'],
+      ],
+    );
+    assert.equal(sent[0].token, sent[1].token);
+    for (const forbidden of [key, 'must not expose internal reasoning', server.url, 'hello'])
+      assert.ok(!JSON.stringify(sent).includes(forbidden));
+
     fail = true;
     await assert.rejects(
       wire.complete(connection, [{ role: 'user', content: 'hello' }]),
@@ -532,6 +560,66 @@ test('OpenAI wire sends configured model and bearer key, returns only safe messa
     await server.close();
   }
 });
+test('an expired model grant is rejected before opening the provider request', async () => {
+  let hits = 0;
+  const server = await upstream(() => {
+    hits++;
+    return { body: {} };
+  });
+  try {
+    await assert.rejects(
+      new OpenAiCompatibleService().complete(
+        { baseUrl: server.url, model: 'fixture', apiKey: 'fixture-key', timeoutSeconds: 5 },
+        [],
+        [],
+        { authorize: async () => ({ token: randomUUID(), expiresAt: Date.now() - 1 }) },
+      ),
+      /授权已过期/,
+    );
+    assert.equal(hits, 0);
+  } finally {
+    await server.close();
+  }
+});
+test('a provider credential echoed inside tool arguments never reaches the model process', async (t) => {
+  const key = 'private-provider-fixture-only';
+  const sent = captureModelInput(t);
+  const server = await upstream(() => ({
+    body: {
+      choices: [
+        {
+          message: {
+            content: null,
+            tool_calls: [
+              {
+                type: 'function',
+                id: 'call',
+                function: {
+                  name: 'list_projects',
+                  arguments: JSON.stringify({ token: key }).replace('private', '\\u0070rivate'),
+                },
+              },
+            ],
+          },
+        },
+      ],
+    },
+  }));
+  try {
+    const wire = new OpenAiCompatibleService();
+    await assert.rejects(
+      wire.complete({ baseUrl: server.url, model: 'fixture', apiKey: key, timeoutSeconds: 5 }, []),
+      /Provider 凭据/,
+    );
+    assert.deepEqual(
+      sent.map((m) => m.type),
+      ['invoke'],
+    );
+  } finally {
+    await server.close();
+  }
+});
+
 test('AI permission precedence prevents role bypass, readonly writes, mixed scope and global-deny overrides', async () => {
   const f = await fixture();
   try {
@@ -1866,19 +1954,20 @@ test('a provider key without an sk prefix cannot be echoed through actionable to
       },
       f.actor.id,
     );
-    const result = await f.ai.chat(
-      {
-        conversationId: (await f.ai.saveConversation(undefined, { mode: 'CONFIRM' }, f.actor)).id,
-        message: '检查系统',
-      },
-      f.actor,
+    const session = await f.ai.saveConversation(undefined, { mode: 'CONFIRM' }, f.actor);
+    await assert.rejects(
+      f.ai.chat({ conversationId: session.id, message: '检查系统' }, f.actor),
+      (e: Error) => /Provider 凭据/.test(e.message) && !e.message.includes(key),
     );
-    assert.equal(result.proposals.length, 0);
+    assert.equal(calls, 1);
+    assert.deepEqual(await f.proposals.list(f.actor), []);
     assert.equal(f.executeCount(), 0);
-    assert.equal(JSON.stringify(result).includes(key), false);
-    const rows = await f.repository.messages(result.conversationId, f.actor.id);
+    const rows = await f.repository.messages(session.id, f.actor.id);
     assert.equal(JSON.stringify(rows).includes(key), false);
-    assert.ok(rows.some((r) => r.content_json.includes('已拒绝操作')));
+    assert.equal(
+      rows.some((r) => r.role === 'TOOL'),
+      false,
+    );
   } finally {
     await server.close();
     await f.close();

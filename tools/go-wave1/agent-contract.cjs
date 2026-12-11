@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const ts = require('typescript');
-const { join } = require('node:path');
+const { join, normalize } = require('node:path');
 const fs = require('node:fs');
 const location = join(__dirname, 'generated-agent-check.ts');
 const fixture = JSON.parse(
@@ -16,7 +16,7 @@ const sample = Object.entries(types)
 const host = ts.createCompilerHost({});
 const read = host.readFile.bind(host);
 host.readFile = (file) =>
-  file === location
+  normalize(file) === location
     ? "import type { components } from '../../apps/web/src/generated/wave1';\n" +
       sample.replace(/^(\{.*?\}) satisfies/gm, '($1) satisfies')
     : read(file);

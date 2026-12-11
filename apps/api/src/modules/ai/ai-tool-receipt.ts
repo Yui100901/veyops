@@ -2,18 +2,39 @@ import { ConflictException, ForbiddenException, ServiceUnavailableException } fr
 import { createHash } from 'node:crypto';
 import { goDatabaseCommand } from '../../core/go-decision';
 
-export interface ToolInvocation {
+export interface TurnScope {
   actor: string;
   role: string;
   conversation: string;
   run: string;
+  access: string;
+  policyOrder: string[];
+  mode: string;
+  resources: string;
+}
+export interface ToolInvocation extends TurnScope {
   callID: string;
   tool: string;
   digest: string;
-  access: string;
-  mode: string;
-  resources: string;
   token: string;
+}
+export async function modelGrant(binary: string, scope: TurnScope) {
+  const r = await goDatabaseCommand<{ state: string; token?: string; expiresAt?: number }>(
+    binary,
+    'tool-receipt',
+    { ...scope, op: 'model-grant' },
+  );
+  if (r?.state === 'denied') throw new ForbiddenException('会话轮次或授权范围已变化');
+  if (
+    r?.state !== 'authorized' ||
+    typeof r.token !== 'string' ||
+    !/^[0-9a-f-]{36}$/.test(r.token) ||
+    typeof r.expiresAt !== 'number' ||
+    !Number.isSafeInteger(r.expiresAt) ||
+    r.expiresAt <= Date.now()
+  )
+    throw new ServiceUnavailableException('模型调用授权已失效');
+  return { token: r.token, expiresAt: r.expiresAt };
 }
 export function toolDigest(name: string, args: Record<string, unknown>): string {
   const text = JSON.stringify([name, args], (_key, v: unknown) =>

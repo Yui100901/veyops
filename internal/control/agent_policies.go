@@ -3,6 +3,7 @@ package control
 import (
 	"database/sql"
 	"errors"
+	"github.com/Yui100901/veyops/internal/agentpolicy"
 	"math"
 	"slices"
 
@@ -114,11 +115,6 @@ func (q *request) resetAgentPolicy() (any, error) {
 	return q.agentPolicies()
 }
 
-var agentWriteActions = []string{
-	"manage_image", "execute_command", "run_pipeline", "run_execution_flow", "initialize_component",
-	"publish_source_branch", "open_pull_request",
-}
-
 var agentReadAndDraftActions = []string{
 	"list_server_images", "browse_image_registry", "advise_project", "list_project_resources",
 	"draft_execution_graph", "suggest_operation_plan", "list_operation_plans", "list_execution_flows",
@@ -156,7 +152,7 @@ func validateAgentPolicy(body object) error {
 			}
 			switch {
 			case actionList:
-				if !slices.Contains(agentWriteActions, s) && !slices.Contains(agentReadAndDraftActions, s) {
+				if !agentpolicy.IsWrite(s) && !slices.Contains(agentReadAndDraftActions, s) {
 					return reject(400, "AI 策略包含未注册的操作类型")
 				}
 			case key == "approvedPipelineHashes":
@@ -189,7 +185,7 @@ func validateAgentPolicy(body object) error {
 
 func validateAgentRule(rule object) error {
 	action := field(rule, "action")
-	if !slices.Contains(agentWriteActions, action) || !slices.Contains([]string{"DENY", "CONFIRM"}, field(rule, "effect")) {
+	if !agentpolicy.IsWrite(action) || !slices.Contains([]string{"DENY", "CONFIRM"}, field(rule, "effect")) {
 		return reject(400, "AI 条件规则的操作或效果无效")
 	}
 	for key, value := range rule {

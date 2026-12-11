@@ -13,12 +13,6 @@ export interface AiWireResponse {
   content: string | null;
   tool_calls?: AiToolCall[];
 }
-export interface AiConnection {
-  baseUrl: string;
-  model: string;
-  apiKey: string;
-  timeoutSeconds: number;
-}
 export interface AiCompletionOptions {
   signal?: AbortSignal;
   maxTokens?: number;
@@ -26,13 +20,24 @@ export interface AiCompletionOptions {
   requireTool?: boolean;
 }
 
-export interface ModelInvocation {
-  version: 1;
-  endpoint: string;
-  connection: Omit<AiConnection, 'baseUrl'>;
-  messages: AiWireMessage[];
-  tools: unknown[];
-  options: Omit<AiCompletionOptions, 'signal'>;
+// A private channel belongs to one completion. Only the API resolves a provider and
+// sends credentials. The scoped token expires with the request or the IPC connection.
+type ModelEnvelope = { version: 2; token: string };
+export interface AgentModelOptions {
+  providerHost: string;
+  hasTools: boolean;
+  requireTool: boolean;
 }
-
-export type ModelReply = { version: 1; message: AiWireResponse } | { version: 1; error: string };
+export interface WireOptions {
+  thinking?: { type: 'disabled' };
+  tool_choice?: 'required' | 'auto';
+  parallel_tool_calls?: false;
+}
+export type ModelInput = ModelEnvelope &
+  ({ type: 'invoke'; options: AgentModelOptions } | { type: 'response'; candidate: unknown });
+export type ModelReply = ModelEnvelope &
+  (
+    | { type: 'request'; options: WireOptions }
+    | { type: 'result'; message: AiWireResponse }
+    | { type: 'error'; code: 'format' | 'tools' | 'protocol' }
+  );

@@ -1,20 +1,34 @@
-import type { ModelInvocation, ModelReply } from '../protocol';
-import { completeModel, ModelFailure } from './model';
+import type { ModelInput, ModelReply } from '../protocol';
+import { modelReply, wireOptions } from './model';
 
-// Each fork owns one completion. Losing the parent closes the upstream request.
 if (process.send) {
   process.once('disconnect', () => process.exit(0));
-  process.once('message', async (request: ModelInvocation) => {
+  let token: string | undefined;
+  process.on('message', (request: ModelInput) => {
     let reply: ModelReply;
-    try {
-      if (request?.version !== 1) throw new ModelFailure('不支持的 AI 模型协议版本');
-      reply = { version: 1, message: await completeModel(request) };
-    } catch (error) {
-      reply = {
-        version: 1,
-        error:
-          error instanceof ModelFailure ? error.message : 'AI 服务连接失败或超时，请检查配置后重试',
-      };
+    if (
+      request?.version !== 2 ||
+      typeof request.token !== 'string' ||
+      (token !== undefined && token !== request.token)
+    ) {
+      reply = { version: 2, token: token ?? '', type: 'error', code: 'protocol' };
+    } else if (request.type === 'invoke' && request.options && token === undefined) {
+      token = request.token;
+      process.send!({
+        version: 2,
+        token,
+        type: 'request',
+        options: wireOptions(request.options),
+      } satisfies ModelReply);
+      return;
+    } else if (request.type === 'response' && token !== undefined) {
+      const result = modelReply(request.candidate);
+      reply =
+        'message' in result
+          ? { version: 2, token, type: 'result', message: result.message }
+          : { version: 2, token, type: 'error', code: result.code };
+    } else {
+      reply = { version: 2, token: request.token, type: 'error', code: 'protocol' };
     }
     if (process.connected) process.send!(reply, () => process.exit(0));
   });
