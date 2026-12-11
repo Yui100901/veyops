@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/Yui100901/veyops/internal/archivefile"
 )
 
 var artifactSourceCommit = regexp.MustCompile("(?i)^[a-f0-9]{40,64}$")
@@ -34,41 +36,6 @@ func (d artifactDownload) send(w http.ResponseWriter) {
 	_, _ = io.CopyN(w, d.file, d.size)
 }
 
-func openStoredArchive(key string) (*os.File, error) {
-	data, err := os.OpenRoot(taskLogDir())
-	if err != nil {
-		return nil, err
-	}
-	defer data.Close()
-	dirInfo, err := data.Lstat("artifacts")
-	if err != nil || !dirInfo.IsDir() {
-		return nil, os.ErrNotExist
-	}
-	dir, err := data.OpenRoot("artifacts")
-	if err != nil {
-		return nil, err
-	}
-	defer dir.Close()
-	check, err := dir.Stat(".")
-	if err != nil || !os.SameFile(dirInfo, check) {
-		return nil, os.ErrNotExist
-	}
-	meta, err := dir.Lstat(key)
-	if err != nil || !meta.Mode().IsRegular() {
-		return nil, os.ErrNotExist
-	}
-	f, err := dir.OpenFile(key, archiveReadFlags, 0)
-	if err != nil {
-		return nil, err
-	}
-	opened, err := f.Stat()
-	if err != nil || !os.SameFile(meta, opened) {
-		f.Close()
-		return nil, os.ErrNotExist
-	}
-	return f, nil
-}
-
 func (q *request) downloadArtifact() (any, error) {
 	id, err := resourceParam(q, "id")
 	if err != nil {
@@ -88,7 +55,12 @@ func (q *request) downloadArtifact() (any, error) {
 	if key == "" {
 		return nil, reject(404, "该产物没有可下载的归档")
 	}
-	f, err := openStoredArchive(key)
+	root, err := archivefile.Directory(taskLogDir(), "artifacts")
+	if err != nil {
+		return nil, reject(404, "产物归档不存在")
+	}
+	defer root.Close()
+	f, err := archivefile.Open(root, key)
 	if err != nil {
 		return nil, reject(404, "产物归档不存在")
 	}

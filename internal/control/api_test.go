@@ -109,6 +109,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	m["fleet-submissions"] = true
 	m["execution-graphs"] = true
 	m["task-logs"] = true
+	m["image-downloads"] = true
 	a.Register(r, m, "test")
 	var cookie *http.Cookie
 	call := func(method, path string, payload object, status int) *httptest.ResponseRecorder {
@@ -190,6 +191,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	testProviderRoutes(t, call, data)
 	testConversationAPI(t, qq, project, uid, call, data)
 	testRetentionPolicy(t, qq, project, call, data)
+	t.Run("task image export download", func(t *testing.T) { testImageExportDownload(t, qq, uid, call) })
 	newProject := object{"name": "full", "slug": "created", "services": []object{{"name": "svc", "slug": "app", "addresses": []object{{"name": "home", "url": "https://site.test"}}}}, "artifactDefinitions": []object{{"name": "build", "slug": "bundle", "kind": "DIRECTORY", "serviceSlugs": []string{"app"}}}, "environmentSets": []object{{"name": "prod"}}}
 	row := data(call("POST", "projects", newProject, 201))
 	pid := field(row, "id")

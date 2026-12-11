@@ -78,6 +78,9 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	if m["docker-inventory"] {
 		a.dockerInventory(r)
 	}
+	if m["image-downloads"] || m["image-operations"] {
+		a.route(r, "GET", "images/exports/{taskId}/{serverId}", 200, operator, (*request).imageExportDownload)
+	}
 	if m["image-rebuilds"] {
 		a.route(r, "POST", "projects/{project}/image-rebuilds/{preview}/execute", 201, operator, (*request).confirmImageRebuild)
 	}
