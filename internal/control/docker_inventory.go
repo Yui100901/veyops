@@ -163,6 +163,9 @@ func (a *API) dockerInventory(r chi.Router) {
 		return report, q.verifyDocker(t)
 	})
 	a.direct(r, http.MethodGet, "servers/{id}/runtime-services", 200, signed, (*request).runtimeInventory)
+	const actions = "servers/{id}/runtime-services/actions"
+	a.route(r, http.MethodGet, actions, 200, signed, (*request).runtimeOperations)
+	a.route(r, http.MethodGet, actions+"/{operation}", 200, signed, (*request).runtimeOperations)
 }
 func (q *request) imageInventory() (any, error) {
 	t, e := q.dockerTarget()
