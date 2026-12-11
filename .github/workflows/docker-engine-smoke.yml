@@ -134,7 +134,7 @@ jobs:
           sudo systemctl restart docker
           systemctl --user restart docker
           docker --host unix:///var/run/docker.sock pull "$TEST_DOCKER_IMAGE"
-          go test -count=1 -run '^TestLivePackageTargetNames$' ./internal/control
+          go test -count=1 -run '^(TestLivePackageTargetNames|TestLiveMountInventory)$' ./internal/control
           node --test --test-name-pattern='two-daemon restoration' apps/api/dist/tests/docker-engine.test.js
           node --test --test-name-pattern='two-daemon restoration' apps/api/dist/tests/docker-engine-app-transfer.test.js
           node --test --test-name-pattern='two-daemon restoration' apps/api/dist/tests/docker-engine-fleet.test.js
