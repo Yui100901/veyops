@@ -153,6 +153,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	call("GET", "auth/me", nil, 401)
 	cookie = login("read-only", pw+"2")
 	readerCookie := cookie
+	call("GET", "artifact-retention/policy", nil, 403)
 	call("GET", "deployments/approvals", nil, 403)
 	call("POST", "app-transfers/servers/"+uuid.NewString()+"/media-target-check", nil, 403)
 	call("POST", "monitoring/servers/"+uuid.NewString()+"/snapshots", nil, 403)
@@ -178,6 +179,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	testOverview(t, qq, uid, project, call, data)
 	testProviderRoutes(t, call, data)
 	testConversationAPI(t, qq, project, uid, call, data)
+	testRetentionPolicy(t, qq, project, call, data)
 	newProject := object{"name": "full", "slug": "created", "services": []object{{"name": "svc", "slug": "app", "addresses": []object{{"name": "home", "url": "https://site.test"}}}}, "artifactDefinitions": []object{{"name": "build", "slug": "bundle", "kind": "DIRECTORY", "serviceSlugs": []string{"app"}}}, "environmentSets": []object{{"name": "prod"}}}
 	row := data(call("POST", "projects", newProject, 201))
 	pid := field(row, "id")

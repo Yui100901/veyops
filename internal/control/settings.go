@@ -63,6 +63,7 @@ func validSetting(k string, v any) bool {
 	return ok && n == math.Trunc(n) && n >= 1 && n <= float64(limit)
 }
 func (a *API) settingsRoutes(r chi.Router, version string) {
+	a.route(r, "GET", "artifact-retention/policy", 200, admin, (*request).retentionPolicy)
 	for _, path := range []string{"system", "projects/{id}/execution-settings"} {
 		a.route(r, "GET", path, 200, signed, func(q *request) (any, error) { return q.executionSettings(version, false) })
 		a.route(r, "PATCH", path, 200, admin, func(q *request) (any, error) { return q.executionSettings(version, true) })
