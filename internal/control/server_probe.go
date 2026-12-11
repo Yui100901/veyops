@@ -20,10 +20,16 @@ import (
 var serverProbe string
 var loadAverage = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)? [0-9]+(?:\.[0-9]+)? [0-9]+(?:\.[0-9]+)?$`)
 
-type probeOutput struct{ strings.Builder }
+type probeOutput struct {
+	strings.Builder
+	overflow bool
+}
 
 func (b *probeOutput) Write(p []byte) (int, error) {
 	n := min(len(p), 8192-b.Len())
+	if n < len(p) {
+		b.overflow = true
+	}
 	_, _ = b.Builder.Write(p[:n])
 	return len(p), nil
 }
