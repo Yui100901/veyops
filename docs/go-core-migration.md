@@ -433,6 +433,8 @@ SDK 按子模块标签发布，例如 `sdk/v0.1.0`；CLI 二进制与维序分�
 | 7 | [#107](https://github.com/Yui100901/veyops/issues/107) | 演练分批切换与回退，交付安装包并评审迁移分支合并 | [#106](https://github.com/Yui100901/veyops/issues/106) |
 | 后续 | [#108](https://github.com/Yui100901/veyops/issues/108) | 按实际负载评估并单独交付独立 Worker 运行模式 | [#107](https://github.com/Yui100901/veyops/issues/107) |
 
+第六、七批的取消与拒绝操作可在 API 进程设置 `VEYOPS_DECISION_GO_BINARY`（同版本 `veyops` 的绝对路径）后启用。Go 与 API 共用 SQLite 文件或 PostgreSQL 库。Go 在同一事务锁定操作人和资源，登记父子运行取消请求或拒绝本人提案，并提交审计。重复请求可取回状态，过期提案写为 `EXPIRED`。执行图 Worker 继续推进已登记的取消，API 按当前会话权限返回提案详情。
+
 第七批可以独立启用 `GO_CONTROL_MODULES=agent-policies`。Go 接管 `GET/PATCH /api/v1/ai/policies` 和 `DELETE /api/v1/ai/policies/projects/{project}`。登录用户可查看策略，管理员可保存策略或让项目恢复继承。策略修改与操作审计在同一事务提交。Agent 仍使用已保存的策略计算会话有效权限，工具执行与提案回执的迁移由 #105 继续跟踪。
 
 ### 9.3 docker-manager 工单顺序与平台接入点
@@ -492,4 +494,4 @@ SDK 按子模块标签发布，例如 `sdk/v0.1.0`；CLI 二进制与维序分�
 
 ### 应用离线包预检（#97）
 
-在 Go 网关的 `GO_CONTROL_MODULES` 加入 `application-packages`。管理员在容器应用迁移的「离线包」页选择 dm 单包，或同时选择首卷、后续分卷及 .parts.json。支持历史单容器清单和多容器清单，均要求完整校验和。信任策略复用 VEYOPS_APP_TRUSTED_KEY 和 VEYOPS_APP_REQUIRE_SIGNATURE。分卷、解密、签名、校验和和清单由 SDK 验证。离线预检在临时文件系统保留 64 MiB，按两个并发槽平分剩余空间。上传文件、分卷拼接、解密副本和展开内容共用本次预算。单包与展开内容各自上限为 4 GiB。目标映射供离线核对，实际目标端冲突仍需在线预检。dm v1 仅含卷元数据。原 .veyapp 包继续使用恢复密钥导入，可独立识别包含实际卷备份的条目。
+在 Go 网关的 `GO_CONTROL_MODULES` 加入 `application-packages`。管理员在容器应用迁移的「离线包」页选择 dm 单包，或同时选择首卷、后续分卷及 .parts.json。支持历史单容器清单和多容器清单，均要求完整校验和。信任策略复用 VEYOPS_APP_TRUSTED_KEY 和 VEYOPS_APP_REQUIRE_SIGNATURE。分卷、解密、签名、校验和和清单由 SDK 验证。离线预检在临时文件系统保留 64 MiB，按两个并发槽平分剩余空间。上传文件、分卷拼接、解密副本和展开内容共用本次预算。单包与展开内容各自上限为 4 GiB。目标映射供离线核对，实际目标端冲突仍需在线预检。dm v1 仅含卷元数据。已通过预检的 .veyapp 备份和跨机恢复计划由同一 Go 模块确认入队。确认会核对预检人、有效期和 SSH 连接快照；重复确认返回原任务。任务列表和逐资源回执也可通过 Go 查询。原 .veyapp 包继续使用恢复密钥导入，可独立识别包含实际卷备份的条目。

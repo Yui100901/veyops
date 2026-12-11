@@ -10,6 +10,7 @@ import {
   OnModuleInit,
   Optional,
 } from '@nestjs/common';
+import { applyGoDecision } from '../../core/go-decision';
 import { TargetBatchError, targetFailure } from '../../core/target-batch-error';
 import { prepareTargets, type TargetPreviewProgress } from './target-batch-preview';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
@@ -5848,6 +5849,11 @@ export class GraphRunnerService implements OnModuleInit {
   }
 
   async cancel(projectId: string, id: string, userId: string) {
+    const pending = await applyGoDecision({ operation: 'cancel-flow', project: projectId, id, actor: userId });
+    if (pending !== undefined) {
+      for (const runId of pending) await this.advance(runId);
+      return this.get(projectId, id);
+    }
     const db = this.database.db;
     const cancelled: string[] = [];
     await db.transaction().execute(async (tx) => {

@@ -112,14 +112,17 @@ export default function DockerFleet({ user, initial }: { user: User; initial: st
   const eligible = (i: Item) =>
     !!b &&
     (b.attempt === 0 ? i.status === 'READY' : b.kind !== 'CLEAN' && !!i.task_id && !active(i));
-  async function confirm() {
+  const failed =
+    b?.items.filter((i) => eligible(i) && ['FAILED', 'UNKNOWN'].includes(i.status)) ?? [];
+  async function confirm(failedOnly = false) {
     if (!b) return;
     setBusy(true);
     setError('');
     try {
       await post('/docker-fleet/' + b.id + '/confirm', {
         attempt: b.attempt,
-        items: chosen,
+        items: failedOnly ? failed.map((i) => i.id) : chosen,
+        failedOnly,
         volumes,
       });
       setChosen([]);
@@ -279,6 +282,15 @@ export default function DockerFleet({ user, initial }: { user: User; initial: st
               选择可执行项
             </button>
             <span>{chosen.length} 项已选</span>
+            {b.attempt > 0 && b.kind !== 'CLEAN' && (
+              <button
+                className="button secondary small"
+                disabled={busy || b.items.some(active) || !failed.length || failed.length > 120}
+                onClick={() => void confirm(true)}
+              >
+                重试失败或状态未知项（{failed.length}）
+              </button>
+            )}
           </div>
           {[...new Set(b.items.map((i) => i.server_id))].map((id) => (
             <div key={id}>

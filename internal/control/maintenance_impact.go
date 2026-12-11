@@ -113,16 +113,26 @@ func (q *request) impactServices(hosts string, selected map[string]bool, at int6
 			byKey[key] = s
 			services = append(services, s)
 		}
-		health := "未知"
+		health, reason := "未知", "尚无有效采样"
+		if r["checked_at"] != nil {
+			reason = "最近采样已过期"
+		}
+		if r["is_active"] != int64(1) || r["monitor_enabled"] != int64(1) {
+			reason = "主机或位置已停用"
+		}
 		if checked, ok := r["checked_at"].(int64); ok && checked <= at && checked >= at-90_000 && r["is_active"] == int64(1) && r["monitor_enabled"] == int64(1) {
 			switch field(r, "status") {
 			case "RUNNING":
-				health = "健康"
+				health, reason = "健康", ""
 			case "STOPPED", "FAILED", "RESTARTING", "MISSING":
-				health = "异常"
+				health, reason = "异常", ""
+			case "UNREACHABLE":
+				reason = "无法连接服务器"
+			case "UNKNOWN":
+				reason = "无法读取运行状态"
 			}
 		}
-		s.Positions = append(s.Positions, object{"serverId": r["server_id"], "host": r["host"], "affected": selected[field(r, "server_id")], "health": health, "checkedAt": r["checked_at"], "href": "#/service-management/" + field(r, "monitor") + "?locationId=" + field(r, "id")})
+		s.Positions = append(s.Positions, object{"serverId": r["server_id"], "host": r["host"], "affected": selected[field(r, "server_id")], "health": health, "unavailableReason": nullText(reason), "checkedAt": r["checked_at"], "href": "#/service-management/" + field(r, "monitor") + "?locationId=" + field(r, "id")})
 	}
 	return services, nil
 }

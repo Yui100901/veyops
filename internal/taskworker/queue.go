@@ -11,6 +11,7 @@ import (
 
 	"github.com/Yui100901/veyops/internal/imagearchive"
 	"github.com/Yui100901/veyops/internal/store"
+	"github.com/Yui100901/veyops/internal/tasknotice"
 	"github.com/google/uuid"
 )
 
@@ -347,8 +348,12 @@ func (q *Queue) settle(ctx context.Context, tx *sql.Tx, id, forced string, cance
 		}
 	}
 	result, _ := json.Marshal(map[string]int{"total": total, "success": counts["SUCCESS"]})
-	_, e = tx.ExecContext(ctx, q.sql("update tasks set status=$1,finished_at=$2,updated_at=$2,lease_owner=null,lease_expires_at=null,error_summary=$3,result_json=$4 where id=$5"), status, t, msg, string(result), id)
-	return e
+	var kind string
+	e = tx.QueryRowContext(ctx, q.sql("update tasks set status=$1,finished_at=$2,updated_at=$2,lease_owner=null,lease_expires_at=null,error_summary=$3,result_json=$4 where id=$5 returning task_type"), status, t, msg, string(result), id).Scan(&kind)
+	if e != nil || (kind != "PIPELINE" && kind != "SERVICE_PROTECTION") {
+		return e
+	}
+	return tasknotice.Record(ctx, tx, q.db.Dialect, id, t)
 }
 func (q *Queue) finish(ctx context.Context, j *Job, forced string) error {
 	return q.change(ctx, j, true, func(tx *sql.Tx, status string) error {

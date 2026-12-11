@@ -37,6 +37,7 @@ func authenticatedProbe(t *testing.T, q *request, call func(string, string, obje
 	if err != nil {
 		t.Fatal(err)
 	}
+	var liveUnitDenied atomic.Bool
 	var logReads, kernelRevision atomic.Int32
 	kernelRevision.Store(1)
 	cfg.AddHostKey(signer)
@@ -71,7 +72,7 @@ func authenticatedProbe(t *testing.T, q *request, call func(string, string, obje
 						return
 					}
 					for req := range reqs {
-						if serveJournalFixture(req, session, &logReads) {
+						if serveImpactUnit(req, session, &liveUnitDenied) || serveJournalFixture(req, session, &logReads) {
 							break
 						}
 						var payload struct{ Command string }
@@ -128,6 +129,7 @@ func authenticatedProbe(t *testing.T, q *request, call func(string, string, obje
 	server := data(call("POST", "servers", object{"name": "local-probe", "host": host["host"], "port": host["port"], "username": "ops", "credentialId": cid, "hostKeyAcceptanceToken": offer["acceptanceToken"]}, 201))
 	id := field(server, "id")
 	testMixedDockerSection(t, call, id)
+	checkLiveServiceImpact(t, q, id, &liveUnitDenied, call, data)
 	checkManualInspections(t, q, id, &kernelRevision, call, data)
 	snapshotPath := "monitoring/servers/" + id + "/snapshots"
 	previous := data(call("GET", "monitoring/settings", nil, 200))["enabled"]

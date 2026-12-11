@@ -15,6 +15,7 @@ export type Impact = {
       host: string;
       affected: boolean;
       health: string;
+      unavailableReason?: string | null;
       checkedAt: number | null;
       href: string;
     }[];
@@ -44,7 +45,8 @@ export function ImpactReport({ value }: { value: Impact }) {
           </summary>
           {s.positions.map((p) => (
             <p key={p.href}>
-              <a href={p.href}>{p.host}</a> · {p.affected ? '窗口内' : '其他位置'} · {p.health} ·{' '}
+              <a href={p.href}>{p.host}</a> · {p.affected ? '窗口内' : '其他位置'} · {p.health}
+              {p.unavailableReason && `（${p.unavailableReason}）`} ·{' '}
               {p.checkedAt ? formatTime(p.checkedAt) : '未采样'}
             </p>
           ))}
