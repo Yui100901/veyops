@@ -146,44 +146,56 @@ func Distribution(address, user, password, repo string, tr http.RoundTripper) (i
 
 // Digest hashes the distribution manifest itself, including a multi-platform index.
 func Digest(ctx context.Context, r images.Registry, repo, ref string) (string, error) {
+	id, _, err := ReadManifest(ctx, r, repo, ref)
+	return id, err
+}
+
+// ErrManifestMissing is the only result that permits planning a new tag.
+// Authentication failures and unreadable responses never imply absence.
+var ErrManifestMissing = errors.New("manifest not found")
+
+func ReadManifest(ctx context.Context, r images.Registry, repo, ref string) (string, []byte, error) {
 	if !ValidName(repo, false) || !ValidName(ref, true) {
-		return "", errors.New("invalid manifest reference")
+		return "", nil, errors.New("invalid manifest reference")
 	}
 	req, e := http.NewRequestWithContext(ctx, http.MethodGet, r.BaseURL+"/v2/"+repo+"/manifests/"+ref, nil)
 	if e != nil {
-		return "", e
+		return "", nil, e
 	}
 	req.Header.Set("Accept", "application/vnd.oci.image.manifest.v1+json,application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.docker.distribution.manifest.list.v2+json")
 	client := *r.HTTP
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	res, e := client.Do(req)
 	if e != nil {
-		return "", e
+		return "", nil, e
 	}
 	if res.StatusCode == 401 {
 		res.Body.Close()
 		auth, e := r.Authorize(ctx, res.Header.Get("WWW-Authenticate"))
 		if e != nil {
-			return "", e
+			return "", nil, e
 		}
 		req.Header.Set("Authorization", auth)
 		res, e = client.Do(req)
 		if e != nil {
-			return "", e
+			return "", nil, e
 		}
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound {
+		return "", nil, ErrManifestMissing
+	}
 	if res.StatusCode != 200 {
-		return "", errors.New("manifest unavailable")
+		return "", nil, errors.New("manifest unavailable")
 	}
-	h := sha256.New()
-	n, e := io.Copy(h, io.LimitReader(res.Body, (4<<20)+1))
+	body, e := io.ReadAll(io.LimitReader(res.Body, (4<<20)+1))
+	n := len(body)
 	if e != nil || n == 0 || n > 4<<20 {
-		return "", errors.New("invalid manifest size")
+		return "", nil, errors.New("invalid manifest size")
 	}
-	digest := fmt.Sprintf("sha256:%x", h.Sum(nil))
+	digest := fmt.Sprintf("sha256:%x", sha256.Sum256(body))
 	if header := res.Header.Get("Docker-Content-Digest"); header != "" && header != digest {
-		return "", errors.New("manifest digest mismatch")
+		return "", nil, errors.New("manifest digest mismatch")
 	}
-	return digest, nil
+	return digest, body, nil
 }

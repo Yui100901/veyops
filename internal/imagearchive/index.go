@@ -147,6 +147,10 @@ func (v *indexVerifier) resolve(d oci.Descriptor, depth int) (*saveImage, error)
 		return nil, archiveError("不支持此 OCI 描述符类型")
 	}
 	v.images[key] = true
+	if entry.descriptors == nil {
+		entry.descriptors = map[string]bool{}
+	}
+	entry.descriptors[key] = true
 	variant := entry.image.Variant
 	if variant == "" {
 		switch entry.image.Architecture {

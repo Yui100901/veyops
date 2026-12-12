@@ -299,7 +299,7 @@ func (f *runtimeLogFixture) forwardEngine(t *testing.T, engine *httptest.Server)
 					} else {
 						for req := range requests {
 							if req.Type == "exec" {
-								f.unit(t, channel, req)
+								wg.Go(func() { f.unit(t, channel, req) })
 								break
 							}
 							req.Reply(false, nil)
@@ -323,6 +323,15 @@ func (f *runtimeLogFixture) unit(t *testing.T, ch ssh.Channel, req *ssh.Request)
 	defer ch.Close()
 	code := uint32(0)
 	cmd := strings.ReplaceAll(p.Command, "'\\''", "'")
+	if strings.Contains(cmd, "VEYOPS_IMAGE_LOCKED") {
+		fmt.Fprintln(ch, "VEYOPS_IMAGE_LOCKED")
+		buf := make([]byte, len("release\n"))
+		if _, err := io.ReadFull(ch, buf); err != nil || string(buf) != "release\n" {
+			code = 1
+		}
+		ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{code}))
+		return
+	}
 	isLogs := strings.Contains(cmd, "journalctl --system")
 	_, name, ok := strings.Cut(cmd, "Monotonic -- '")
 	name, _, _ = strings.Cut(name, "'")

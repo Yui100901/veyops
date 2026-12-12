@@ -28,6 +28,7 @@ type Queue struct {
 	Schedules       bool
 	ImageDownloads  bool
 	ImageOperations bool
+	DockerFleet     bool
 	files           bool
 	db              *store.Store
 	owner           string
@@ -137,6 +138,9 @@ func (q *Queue) eligible() string {
 	// Graph and AI tasks retain their domain-specific finalization. Ordinary
 	// scheduled snapshots join this queue when their scheduler is enabled.
 	kinds := "'COMMAND','OPERATION_PLAN'"
+	if q.DockerFleet {
+		kinds += ",'DOCKER_FLEET'"
+	}
 	if q.files {
 		kinds += ",'CONFIG_FILE'"
 	}
@@ -259,7 +263,11 @@ func (q *Queue) beginStep(ctx context.Context, j *Job, b Binding, s Step, index 
 	return id, e
 }
 
+type FleetReceipt struct {
+	Item, Status, Message, Digest string
+}
 type Result struct {
+	Fleet                  *FleetReceipt
 	Status, Phase, Message string
 	ImageArchive           *imagearchive.Evidence
 	ImageOperation         map[string]string
@@ -278,6 +286,12 @@ func (q *Queue) finishTarget(ctx context.Context, j *Job, step, target string, s
 	return q.change(ctx, j, true, func(tx *sql.Tx, _ string) error {
 		if err := q.writeReceipt(ctx, tx, j, step, true, stepResult); err != nil {
 			return err
+		}
+		if j.Kind == "DOCKER_FLEET" && targetResult.Fleet != nil {
+			r := targetResult.Fleet
+			if err := one(tx.ExecContext(ctx, q.sql("update docker_fleet_items set status=$1,message=$2,digest=nullif($3,''),observed_at=$4 where id=$5 and task_id=$6 and status in ('QUEUED','RUNNING')"), r.Status, r.Message, r.Digest, q.now(), r.Item, j.ID)); err != nil {
+				return err
+			}
 		}
 		return q.writeReceipt(ctx, tx, j, target, false, targetResult)
 	})

@@ -34,7 +34,7 @@ func (q *request) downloadFleetItem() (any, error) {
 	}
 	var task, key, owner string
 	err = q.row(`select t.id,coalesce(t.log_file_key,''),t.created_by from docker_fleet_items i
-		join tasks t on t.id=i.task_id where i.id=? and i.item_kind='set' and i.status='DONE' and t.status='SUCCESS'`, id).Scan(&task, &key, &owner)
+		join tasks t on t.id=i.task_id where i.id=? and i.item_kind='set' and i.status='DONE' and t.status='SUCCESS' and t.deleted_at is null`, id).Scan(&task, &key, &owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, reject(404, "该条目没有可下载的镜像归档")
 	}
@@ -52,6 +52,10 @@ func (q *request) fleetDetail() (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return q.readFleetBatch(id)
+}
+
+func (q *request) readFleetBatch(id string) (any, error) {
 	batches, err := q.rows(`select id,kind,attempt,expires_at as "expiresAt" from docker_fleet_batches where id=?`, id)
 	if err != nil {
 		return nil, err

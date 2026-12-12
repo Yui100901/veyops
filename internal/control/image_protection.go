@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"time"
 
@@ -38,47 +37,12 @@ func (q *request) imageWritable(server, tag string, im client.ImageInspectResult
 }
 
 func (q *request) platformImageRefs(engine, id string) error {
-	var pinned bool
-	if err := q.row("select exists(select 1 from docker_fleet_pins where engine_id=? and kind='image' and name=?)", engine, id).Scan(&pinned); err != nil {
-		return err
-	}
-	if pinned {
-		return imageConflict("镜像已被人工保护")
-	}
-	packages, err := q.rows("select summary_json from docker_app_packages limit 2001")
+	refs, err := q.fleetReferences(engine)
 	if err != nil {
 		return err
 	}
-	if len(packages) > 2000 {
-		return imageConflict("应用包引用超过读取上限")
-	}
-	for _, row := range packages {
-		var p struct {
-			Engine string
-			Images []struct{ ID string }
-		}
-		if err = json.Unmarshal([]byte(field(row, "summary_json")), &p); err != nil {
-			return err
-		}
-		if p.Engine == engine && slices.ContainsFunc(p.Images, func(i struct{ ID string }) bool { return i.ID == id }) {
-			return imageConflict("镜像仍被应用备份引用")
-		}
-	}
-	rows, err := q.rows("select summary_json from container_recreations where engine_id=? and status in ('RUNNING','RESTORING','NEEDS_RECOVERY') limit 501", engine)
-	if err != nil {
-		return err
-	}
-	if len(rows) > 500 {
-		return imageConflict("容器重建引用超过读取上限")
-	}
-	for _, row := range rows {
-		v, err := parseObject(row["summary_json"])
-		if err != nil {
-			return err
-		}
-		if v["originalImage"] == id || v["targetImage"] == id {
-			return imageConflict("镜像仍被容器重建恢复点引用")
-		}
+	if reasons := refs["image:"+id]; len(reasons) > 0 {
+		return imageConflict(reasons[0])
 	}
 	return nil
 }

@@ -226,6 +226,11 @@ func serve(ctx context.Context, standalone bool) error {
 			queue := taskworker.NewQueue(writer)
 			worker = taskworker.NewHost(queue, taskworker.SSH(queue, api.Vault), env("DATA_DIR", "data"), slots)
 			worker.CleanAllArchivedLogs = standalone
+			// Mixed deployments retain a single Nest owner of fleet tasks.
+			if standalone && modules["fleet-submissions"] {
+				queue.DockerFleet = true
+				worker.DockerFleet = api.DockerFleet(env("DATA_DIR", "data"))
+			}
 			if standalone {
 				// The mixed host keeps Nest as the only graph execution owner.
 				api.GraphRunner = graphadvance.New(writer)

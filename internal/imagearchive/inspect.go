@@ -42,8 +42,9 @@ type saveArchive struct {
 }
 
 type saveImage struct {
-	image  Image
-	layers []string
+	image       Image
+	descriptors map[string]bool
+	layers      []string
 }
 
 type cancelReader struct {
@@ -285,6 +286,9 @@ func (a *saveArchive) readImage(spec saveManifest) (*saveImage, error) {
 }
 
 func InspectSave(ctx context.Context, file io.ReaderAt, size int64) ([]Image, error) {
+	return inspectSave(ctx, file, size, nil)
+}
+func inspectSave(ctx context.Context, file io.ReaderAt, size int64, check func(*saveArchive) error) ([]Image, error) {
 	a := saveArchive{ctx: ctx, file: file, metaLeft: 16 << 20, layerLeft: maxExpanded, members: map[string]tarMember{}, layers: map[string]layerSums{}, configs: map[string]*saveImage{}, tags: map[string]*saveImage{}}
 	if err := a.index(size); err != nil {
 		return nil, err
@@ -308,6 +312,11 @@ func InspectSave(ctx context.Context, file io.ReaderAt, size int64) ([]Image, er
 	}
 	if err := a.verifyIndexes(); err != nil {
 		return nil, err
+	}
+	if check != nil {
+		if err := check(&a); err != nil {
+			return nil, err
+		}
 	}
 	out := make([]Image, len(ordered))
 	for i, item := range ordered {

@@ -38,6 +38,10 @@ func imageRemovalInventory(ctx context.Context, c *client.Client, engine string,
 	if err != nil {
 		return nil, err
 	}
+	return assessImages(engine, selected, images, users, usage), nil
+}
+
+func assessImages(engine string, selected []imageSelection, images client.ImageListResult, users client.ContainerListResult, usage client.DiskUsageResult) []imageRemoval {
 	out := make([]imageRemoval, len(selected))
 	for i, s := range selected {
 		r := &out[i]
@@ -81,7 +85,7 @@ func imageRemovalInventory(ctx context.Context, c *client.Client, engine string,
 		}
 		r.Reasons = distinct(r.Reasons)
 	}
-	return out, nil
+	return out
 }
 
 func (q *request) reviewImageRemovals(c *client.Client, engine string, selected []imageSelection) ([]imageRemoval, error) {

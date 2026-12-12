@@ -24,6 +24,7 @@ type Host struct {
 	// The standalone installation owns log reclamation for every task domain.
 	CleanAllArchivedLogs bool
 	ImageTransfer        func(context.Context, *Job, []Binding, func(context.Context) error, func(Binding, Result) error) error
+	DockerFleet          func(context.Context, *Job, Binding, func(context.Context) error) Result
 	ImageDownload        func(context.Context, *Job, Binding, func(context.Context) error) Result
 	// ClaimRecovery is polled under the same process lease and job budget as task execution.
 	ClaimRecovery func(context.Context) (func(context.Context), error)
@@ -252,6 +253,8 @@ func (h *Host) runJob(parent context.Context, j *Job) {
 	forced := ""
 	if e := json.Unmarshal(j.Raw, &p); e != nil || p.MaxParallel < 1 || p.Timeout < 1 || (p.Strategy != "SEQUENTIAL" && p.Strategy != "PARALLEL") || (p.OperationChain == nil && len(p.Steps) == 0) {
 		forced = "FAILED"
+	} else if j.Kind == "DOCKER_FLEET" && (h.DockerFleet == nil || len(p.Targets) != 1 || len(p.Steps) != 1 || p.Steps[0].Command != "" || p.Interactive || p.OperationChain != nil) {
+		forced = "FAILED"
 	} else if j.Kind == "IMAGE_OPERATION" && (h.ImageDownload == nil || len(p.Targets) == 0 || (!h.queue.ImageOperations && len(p.Targets) != 1) || len(p.Steps) != 1 || p.Steps[0].Command != "" || p.Interactive || p.OperationChain != nil) {
 		forced = "FAILED"
 	} else {
@@ -313,7 +316,7 @@ func (h *Host) dispatch(ctx context.Context, j *Job, p Plan, pending []Binding) 
 		for i := 0; i < len(pending) && active < limit; {
 			b := pending[i]
 			host := net.JoinHostPort(b.Target.Host, strconv.Itoa(b.Target.Port))
-			release, ok := h.Connections.TryAcquire(host, j.Kind == "CONFIG_FILE" || j.Kind == "IMAGE_OPERATION")
+			release, ok := h.Connections.TryAcquire(host, j.Kind == "CONFIG_FILE" || j.Kind == "IMAGE_OPERATION" || j.Kind == "DOCKER_FLEET")
 			if !ok {
 				if p.Strategy == "SEQUENTIAL" {
 					break
@@ -420,7 +423,10 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 		}
 		step, stop := context.WithTimeout(ctx, time.Duration(seconds)*time.Second)
 		var r Result
-		if j.Kind == "IMAGE_OPERATION" {
+		if j.Kind == "DOCKER_FLEET" {
+			r = h.DockerFleet(step, j, b, check)
+			result = r
+		} else if j.Kind == "IMAGE_OPERATION" {
 			r = h.ImageDownload(step, j, b, check)
 			result = r
 		} else if j.Kind == "CONFIG_FILE" {

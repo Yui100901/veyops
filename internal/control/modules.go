@@ -95,6 +95,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 		a.route(r, "POST", "projects/{project}/image-rebuilds/{preview}/execute", 201, operator, (*request).confirmImageRebuild)
 	}
 	if m["fleet-submissions"] {
+		a.direct(r, "POST", "docker-fleet/preview", 201, operator, (*request).previewFleet)
 		a.route(r, "GET", "docker-fleet", 200, operator, (*request).listFleetBatches)
 		a.route(r, "GET", "docker-fleet/items/{id}/download", 200, operator, (*request).downloadFleetItem)
 		a.direct(r, "POST", "docker-fleet/items/{id}/protect", 201, admin, (*request).protectFleetItem)

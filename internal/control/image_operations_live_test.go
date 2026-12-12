@@ -13,6 +13,7 @@ import (
 
 	"github.com/Yui100901/docker-manager/sdk/engine"
 	"github.com/Yui100901/veyops/internal/imagearchive"
+	"github.com/Yui100901/veyops/internal/registryapi"
 	"github.com/Yui100901/veyops/internal/secrets"
 	"github.com/Yui100901/veyops/internal/store"
 	"github.com/Yui100901/veyops/internal/taskworker"
@@ -98,6 +99,40 @@ func TestLiveEngineImageOperations(t *testing.T) {
 		t.Fatal("push", err, evidence)
 	}
 	digest := evidence["digest"]
+
+	// Exercise the native fleet path against the TLS registry populated by
+	// docker-engine-smoke. Its address and credentials must stay out of receipts.
+	if tls := os.Getenv("TEST_FLEET_TLS_REGISTRY"); tls != "" {
+		a.RegistryTransport, err = registryapi.ExtraCA(os.Getenv("NODE_EXTRA_CA_CERTS"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cred := fleetRegistry{address: tls, user: "runner", password: os.Getenv("TEST_DOCKER_REGISTRY_PASSWORD")}
+		pair := fleetRegistries{source: cred, target: cred}
+		opts := fleetPreview{Platform: "linux/amd64", Prefix: "verify-" + uuid.NewString(), TargetRegistry: "target"}
+		check, _, err := opts.previewSync(q, src, info.Info.ID, server, "fleet/source:v1", pair)
+		if err != nil {
+			t.Fatal("fleet sync preview", err)
+		}
+		defer src.ImageRemove(context.Background(), check.local(), client.ImageRemoveOptions{})
+		guard := func(ctx context.Context) error { return ctx.Err() }
+		got, err := check.apply(q, src, pair, server, guard)
+		if err != nil || got == "" {
+			t.Fatal("fleet sync", err, got)
+		}
+		if _, err = q.fleetInventory(ctx, src, info.Info.ID, sshTarget{ID: server}); err != nil {
+			t.Fatal("fleet inventory", err)
+		}
+		set, err := imagearchive.PlanSet(ctx, src, info.Info.ID, []string{ref, check.local()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		task := uuid.NewString()
+		if _, err = set.Export(ctx, src, dir, task, "logs/2026/01/"+task+".log", guard); err != nil {
+			t.Fatal("fleet multi-image export", err)
+		}
+	}
+
 	if _, err = src.ImageRemove(ctx, ref, client.ImageRemoveOptions{}); err != nil {
 		t.Fatal(err)
 	}

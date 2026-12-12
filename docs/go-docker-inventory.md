@@ -25,3 +25,13 @@
 `DATA_DIR/image-imports` 最多暂存 16 份预览。预览绑定账号、目标服务器及其连接配置、Engine 和原始归档摘要，有效期 30 分钟。未完成的上传保留最多 6 小时后可回收。Worker 每 10 分钟巡检一次，新上传前也会清理过期文件。确认使用同一文件系统的硬链接把归档交给任务，Worker 会再次校验私有副本。重复确认返回原任务，已删除任务需要重新上传。
 
 `TestImageSubmissions` 和 `TestImageImportHTTP` 使用本地 SSH 转发与模拟 Engine。在测试环境设置 `VEYOPS_TEST_POSTGRES_URL` 可同时验证 SQLite、PostgreSQL。Docker CI 中的 `TestLiveDownload` 和 `TestLiveEngineImageOperations` 分别验证平台导出的压缩包和跨引擎导入。
+
+## 镜像批次
+
+`fleet-submissions` 提供 `POST /docker-fleet/preview`、确认、保护、回查和下载。每次最多选择 20 台服务器、40 个镜像引用，预检最多并行连接 3 台，10 分钟内确认。预检失败的服务器和资源会单独标为阻断。纯 Go 宿主负责领取 `DOCKER_FLEET`，混合运行时仍由原任务消费方独占。
+
+- 同步按架构验证清单与配置，固定分发摘要，复核目标标签、Engine、主机与凭据后拉取。覆盖本地标签时检查容器及平台关联，私库推送后回读摘要。
+- 镜像集支持合并或分别导出。在任务目录临时暂存，复查 Docker-save 清单、OCI 描述符、镜像层、标签和架构后发布 gzip。展开上限 8 GiB，压缩上限 1 GiB。
+- 回收只允许管理员确认，卷另需确认。停用容器的引用、产物、人工保护、应用备份、迁移和重建恢复点都纳入核查。实际处理在服务器镜像锁下按单项再次检查，调用非强制删除并回读。外部进程仍可能同时操作 Docker，不能把卷名当作永久身份。未核实的结果应先复查，再重新预检。
+
+`TestFleetPreviewWorker` 在两种数据库和回环 SSH 下覆盖真实 HTTP 到内嵌 Worker 的链路，Engine 和仓库响应由测试提供。`TestFleetLateReceiptCannotRewriteItem` 验证失租隔离。`TestLiveEngineImageOperations` 在 Docker CI 的 TLS 私库验证同步、清单和多镜像导出。

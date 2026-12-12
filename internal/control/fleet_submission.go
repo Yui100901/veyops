@@ -139,8 +139,9 @@ func (q *request) confirmFleet() (any, error) {
 			continue
 		}
 		var plan struct {
-			Endpoint string
-			Value    json.RawMessage
+			Endpoint     string
+			RegistryPins [2]string
+			Value        json.RawMessage
 		}
 		if e = json.Unmarshal([]byte(field(row, "plan")), &plan); e != nil {
 			return nil, e
@@ -151,6 +152,23 @@ func (q *request) confirmFleet() (any, error) {
 		}
 		if plan.Endpoint != fleetEndpoint(targets[0]) {
 			return nil, reject(409, "目标服务器或凭据已变化，请重新预检")
+		}
+		if kind == "SYNC" {
+			var raw string
+			if e = q.row("select options from docker_fleet_batches where id=?", id).Scan(&raw); e != nil {
+				return nil, e
+			}
+			var p fleetPreview
+			if json.Unmarshal([]byte(raw), &p) != nil {
+				return nil, reject(409, "镜像仓库预检无效")
+			}
+			r, err := p.registries(q)
+			if err != nil {
+				return nil, err
+			}
+			if r.pins() != plan.RegistryPins {
+				return nil, reject(409, "仓库或凭据已变化，请重新预检")
+			}
 		}
 		if kind == "CLEAN" {
 			var v struct {
@@ -163,11 +181,11 @@ func (q *request) confirmFleet() (any, error) {
 
 		}
 		name := []rune(field(row, "name"))
-		task, e := q.enqueueOperation(operationSubmission{kind: "DOCKER_FLEET", name: titles[kind] + " · " + string(name[:min(len(name), 80)]), confirmation: "fleet:" + item + ":" + strconv.Itoa(attempt+1), targets: targets, payload: object{"fleetItemId": item, "steps": []object{}, "strategy": "SEQUENTIAL", "maxParallel": 1, "failurePolicy": "STOP", "timeout": 1800}})
+		task, e := q.enqueueOperation(operationSubmission{kind: "DOCKER_FLEET", name: titles[kind] + " · " + string(name[:min(len(name), 80)]), confirmation: "fleet:" + item + ":" + strconv.Itoa(attempt+1), targets: targets, payload: object{"fleetItemId": item, "steps": []object{{"key": "fleet", "name": titles[kind], "command": ""}}, "strategy": "SEQUENTIAL", "maxParallel": 1, "failurePolicy": "STOP", "timeout": 1800}})
 		if e != nil {
 			return nil, e
 		}
-		if _, e = q.exec("update docker_fleet_items set attempt=?,task_id=?,status='QUEUED',message='已排队' where id=?", attempt+1, task, item); e != nil {
+		if _, e = q.exec("update docker_fleet_items set attempt=?,task_id=?,status='QUEUED',message='已排队', digest=null where id=?", attempt+1, task, item); e != nil {
 			return nil, e
 		}
 	}
