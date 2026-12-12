@@ -17,12 +17,13 @@ var graphRunKey = regexp.MustCompile("^[A-Za-z0-9_-]{1,120}$")
 
 type graphStart struct {
 	project, flowID, key, expected, hash string
+	triggerType                          string
 	version                              int64
-	inputs, sections                     object
+	inputs, sections, targetHashes       object
 	defaults                             bool
 }
 
-func (q *request) graphStartRequest(defaults, preview bool) (graphStart, error) {
+func (q *request) graphStartRequest(defaults, preview, batch bool) (graphStart, error) {
 	in := graphStart{flowID: chi.URLParam(q.Request, "flow"), defaults: defaults}
 	project, err := resourceParam(q, "project")
 	if err != nil {
@@ -36,7 +37,12 @@ func (q *request) graphStartRequest(defaults, preview bool) (graphStart, error) 
 	if !preview {
 		keys = append(keys, "idempotencyKey")
 		if !defaults {
-			keys = append(keys, "expectedConfigurationHash", "expectedPlanSections")
+			keys = append(keys, "expectedConfigurationHash")
+			if batch {
+				keys = append(keys, "expectedTargetHashes")
+			} else {
+				keys = append(keys, "expectedPlanSections")
+			}
 		}
 	}
 	b, err := q.body(keys...)
@@ -51,25 +57,8 @@ func (q *request) graphStartRequest(defaults, preview bool) (graphStart, error) 
 	if b["inputs"] == nil {
 		in.inputs = object{}
 	}
-	if !known(in.inputs, "parameters", "value", "serverIds") ||
-		in.inputs["parameters"] != nil && (obj(in.inputs["parameters"]) == nil || len(obj(in.inputs["parameters"])) > 0) {
-		return in, reject(400, "运行参数必须由流程入口声明，环境变量请在开始节点配置")
-	}
-	if value := in.inputs["value"]; value != nil {
-		if s, ok := value.(string); !ok || !validText(s, 0, 500) {
-			return in, reject(400, "条件值无效")
-		}
-	}
-	if raw := in.inputs["serverIds"]; raw != nil {
-		ids := items(raw)
-		if ids == nil || len(ids) > 100 {
-			return in, reject(400, "执行服务器列表无效")
-		}
-		for _, v := range ids {
-			if s, ok := v.(string); !ok || !buildFilterID(s) {
-				return in, reject(400, "执行服务器标识无效")
-			}
-		}
+	if err := validateGraphInputs(in.inputs); err != nil {
+		return in, err
 	}
 	if preview {
 		return in, nil
@@ -86,13 +75,50 @@ func (q *request) graphStartRequest(defaults, preview bool) (graphStart, error) 
 		if !planHash.MatchString(in.expected) || b["expectedPlanSections"] != nil && in.sections == nil {
 			return in, reject(400, "运行预览摘要无效")
 		}
-		in.hash = graphRunDigest([]any{in.flowID, in.version, in.inputs, in.expected})
+		if batch {
+			in.targetHashes = obj(b["expectedTargetHashes"])
+			if b["expectedTargetHashes"] != nil && (in.targetHashes == nil || len(in.targetHashes) > 100) {
+				return in, reject(400, "目标预览摘要无效")
+			}
+			for server, v := range in.targetHashes {
+				hash, ok := v.(string)
+				if !ok || !buildFilterID(server) || !planHash.MatchString(hash) {
+					return in, reject(400, "目标预览摘要无效")
+				}
+			}
+		} else {
+			in.hash = graphRunDigest([]any{in.flowID, in.version, in.inputs, in.expected})
+		}
 	}
 	return in, nil
 }
 
+func validateGraphInputs(inputs object) error {
+	if !known(inputs, "parameters", "value", "serverIds") ||
+		inputs["parameters"] != nil && (obj(inputs["parameters"]) == nil || len(obj(inputs["parameters"])) > 0) {
+		return reject(400, "运行参数必须由流程入口声明，环境变量请在开始节点配置")
+	}
+	if value := inputs["value"]; value != nil {
+		if s, ok := value.(string); !ok || !validText(s, 0, 500) {
+			return reject(400, "条件值无效")
+		}
+	}
+	if raw := inputs["serverIds"]; raw != nil {
+		ids := items(raw)
+		if ids == nil || len(ids) > 100 {
+			return reject(400, "执行服务器列表无效")
+		}
+		for _, v := range ids {
+			if s, ok := v.(string); !ok || !buildFilterID(s) {
+				return reject(400, "执行服务器标识无效")
+			}
+		}
+	}
+	return nil
+}
+
 func (q *request) previewGraphRun() (any, error) {
-	in, err := q.graphStartRequest(false, true)
+	in, err := q.graphStartRequest(false, true, false)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +137,7 @@ func (q *request) startGraphDefaults() (any, error) { return q.submitGraphRun(tr
 // The graph lock serializes retries with retirement, project archiving and
 // edits. Only advance after committing the entire run, node set and audit.
 func (q *request) submitGraphRun(defaults bool) (any, error) {
-	in, err := q.graphStartRequest(defaults, false)
+	in, err := q.graphStartRequest(defaults, false, false)
 	if err != nil {
 		return nil, err
 	}
@@ -119,22 +145,8 @@ func (q *request) submitGraphRun(defaults bool) (any, error) {
 	var replay bool
 	runner := q.api.graphRunner()
 	result, err := q.write(operator, false, func(q *request) (any, error) {
-		if runner.Guard != nil {
-			if err := runner.Guard(q.Context(), q.tx); err != nil {
-				return nil, err
-			}
-		}
-		if err := q.graphLock(); err != nil {
+		if err := q.lockRunProject(in.project); err != nil {
 			return nil, err
-		}
-		res, err := q.exec("update projects set updated_at=updated_at where id=? and id<>? and deleted_at is null", in.project, systemProject)
-		if err != nil {
-			return nil, err
-		}
-		if n, err := res.RowsAffected(); err != nil {
-			return nil, err
-		} else if n != 1 {
-			return nil, reject(404, "项目不存在或已归档")
 		}
 		var hash string
 		err = q.row("select id,request_hash from execution_flow_runs where project_id=? and created_by=? and idempotency_key=?", in.project, q.user.ID, in.key).Scan(&id, &hash)
@@ -187,6 +199,27 @@ func (q *request) submitGraphRun(defaults bool) (any, error) {
 	return readSnapshot(operator, func(q *request) (any, error) { return q.graphRunDetail(in.project, id) })(q)
 }
 
+func (q *request) lockRunProject(project string) error {
+	if runner := q.api.graphRunner(); runner.Guard != nil {
+		if err := runner.Guard(q.Context(), q.tx); err != nil {
+			return err
+		}
+	}
+	if err := q.graphLock(); err != nil {
+		return err
+	}
+	res, err := q.exec("update projects set updated_at=updated_at where id=? and id<>? and deleted_at is null", project, systemProject)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return reject(404, "项目不存在或已归档")
+	}
+	return nil
+}
+
 type controlRunPlan struct {
 	graphID, server, digest          string
 	flow, snapshot, preview, confirm object
@@ -201,6 +234,9 @@ func (q *request) insertControlRun(in graphStart, p *controlRunPlan, run string)
 	if err != nil {
 		return err
 	}
+	if at(p.snapshot, "simplified", "commandDigest") != nil {
+		p.snapshot["commandToken"] = uuid.NewString()
+	}
 	t := max(now(), lastFlow+1, lastTask+1)
 	if _, err = q.exec(`insert into environments(id,project_id,name,slug,environment_type,created_at,updated_at)
 		values(?,?,'执行图','_veyops_graph','CUSTOM',?,?) on conflict(id) do nothing`, deliveryexec.GraphScopeID("delivery-scope", in.project), in.project, t, t); err != nil {
@@ -211,9 +247,9 @@ func (q *request) insertControlRun(in graphStart, p *controlRunPlan, run string)
 		return err
 	}
 	if _, err = q.exec(`insert into execution_flow_runs(id,project_id,graph_id,version,flow_id,flow_name,created_by,
-		idempotency_key,request_hash,configuration_hash,inputs_json,execution_server_id,created_at,status)
-		values(?,?,?,?,?,?,?,?,?,?,?,?,?,'QUEUED')`, run, in.project, p.graphID, in.version, in.flowID, p.flow["name"], q.user.ID,
-		in.key, in.hash, p.digest, encode(p.snapshot), p.server, t); err != nil {
+		idempotency_key,request_hash,configuration_hash,inputs_json,execution_server_id,created_at,trigger_type,status)
+		values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'QUEUED')`, run, in.project, p.graphID, in.version, in.flowID, p.flow["name"], q.user.ID,
+		in.key, in.hash, p.digest, encode(p.snapshot), p.server, t, optionalString(in.triggerType)); err != nil {
 		return err
 	}
 	for pos, id := range p.selection.Order {
@@ -228,5 +264,5 @@ func (q *request) insertControlRun(in graphStart, p *controlRunPlan, run string)
 			return err
 		}
 	}
-	return q.audit("execution-flow.run", "flow-run", run, object{"projectId": in.project, "flowId": in.flowID, "version": in.version, "parentRunId": nil, "triggerType": "MANUAL"})
+	return q.audit("execution-flow.run", "flow-run", run, object{"projectId": in.project, "flowId": in.flowID, "version": in.version, "parentRunId": nil, "triggerType": firstValue(optionalString(in.triggerType), "MANUAL")})
 }

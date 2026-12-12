@@ -34,7 +34,18 @@ func TestSmartHTTPMetadata(t *testing.T) {
 			if e := os.WriteFile(filepath.Join(dir, "repo", ".env"), []byte("FIRST=hidden\nMULTI=\"value\nNO_EXPORT=private\n\"\nSECOND=123\n"), 0600); e != nil {
 				t.Fatal(e)
 			}
-			fixture("-C", "repo", "add", ".env")
+			for _, name := range []string{"web", "node_modules/demo", "fixture-token"} {
+				if e := os.MkdirAll(filepath.Join(dir, "repo", name), 0700); e != nil {
+					t.Fatal(e)
+				}
+				if e := os.WriteFile(filepath.Join(dir, "repo", name, "package.json"), []byte(`{"scripts":{"build":"private-command","private-command":"echo hidden"},"dependencies":{"vite":"private-url","private-package":"*"}}`), 0600); e != nil {
+					t.Fatal(e)
+				}
+			}
+			if e := os.Symlink(".env", filepath.Join(dir, "repo", "Dockerfile")); e != nil {
+				t.Fatal(e)
+			}
+			fixture("-C", "repo", "add", ".")
 			fixture("-C", "repo", "commit", "-m", "changed fixture-token")
 			sha := fixture("-C", "repo", "rev-parse", "HEAD")
 			fixture("clone", "--bare", "repo", "test.git")
@@ -62,6 +73,10 @@ func TestSmartHTTPMetadata(t *testing.T) {
 			files, e := remote.EnvironmentFiles(t.Context(), sha)
 			if e != nil || len(files) != 1 || files[0].Path != ".env" || strings.Join(files[0].Keys, ",") != "FIRST,MULTI,SECOND" {
 				t.Fatalf("files: %+v %v", files, e)
+			}
+			manifests, e := remote.BuildFiles(t.Context(), sha)
+			if e != nil || len(manifests) != 1 || manifests[0].Path != "web/package.json" || strings.Join(manifests[0].Scripts, ",") != "build" || strings.Join(manifests[0].Frameworks, ",") != "vite" {
+				t.Fatalf("build files: %+v %v", manifests, e)
 			}
 			// Move the advertised branch after preview. Both workspace placements
 			// must still refer to the old bytes, even with different history depth.

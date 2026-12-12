@@ -2,9 +2,7 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/Yui100901/veyops/internal/dockerinventory"
@@ -39,107 +37,32 @@ func (q *request) imageWritable(server, tag string, im client.ImageInspectResult
 }
 
 func (q *request) platformImageRefs(engine, id string) error {
-	var pinned bool
-	if err := q.row("select exists(select 1 from docker_fleet_pins where engine_id=? and kind='image' and name=?)", engine, id).Scan(&pinned); err != nil {
-		return err
-	}
-	if pinned {
-		return imageConflict("镜像已被人工保护")
-	}
-	packages, err := q.rows("select summary_json from docker_app_packages limit 2001")
+	refs, err := q.fleetReferences(engine)
 	if err != nil {
 		return err
 	}
-	if len(packages) > 2000 {
-		return imageConflict("应用包引用超过读取上限")
-	}
-	for _, row := range packages {
-		var p struct {
-			Engine string
-			Images []struct{ ID string }
-		}
-		if err = json.Unmarshal([]byte(field(row, "summary_json")), &p); err != nil {
-			return err
-		}
-		if p.Engine == engine && slices.ContainsFunc(p.Images, func(i struct{ ID string }) bool { return i.ID == id }) {
-			return imageConflict("镜像仍被应用备份引用")
-		}
-	}
-	rows, err := q.rows("select summary_json from container_recreations where engine_id=? and status in ('RUNNING','RESTORING','NEEDS_RECOVERY') limit 501", engine)
-	if err != nil {
-		return err
-	}
-	if len(rows) > 500 {
-		return imageConflict("容器重建引用超过读取上限")
-	}
-	for _, row := range rows {
-		v, err := parseObject(row["summary_json"])
-		if err != nil {
-			return err
-		}
-		if v["originalImage"] == id || v["targetImage"] == id {
-			return imageConflict("镜像仍被容器重建恢复点引用")
-		}
+	if reasons := refs["image:"+id]; len(reasons) > 0 {
+		return imageConflict(reasons[0])
 	}
 	return nil
 }
 
-func (q *request) deleteReviewedImage(parent context.Context, c *client.Client, m imageAction, server string, evidence map[string]string) error {
+func (q *request) deleteReviewedImage(parent context.Context, c *client.Client, m imageAction, server string, evidence map[string]string, verify func(*request) error) error {
 	ctx, cancel := context.WithTimeout(parent, 12*time.Second)
 	defer cancel()
 	if !dockerinventory.ImageID.MatchString(m.ImageID) || !targetDigest.MatchString(m.DeletionIdentity) {
 		return imageConflict("缺少镜像删除预览")
 	}
 	engine := m.EngineIDs[server]
-	images, err := c.ImageList(ctx, client.ImageListOptions{All: true})
+	review, err := imageRemovalInventory(ctx, c, engine, []imageSelection{{server: server, id: m.ImageID, ref: m.Reference}})
 	if err != nil {
 		return err
 	}
-	users, err := c.ContainerList(ctx, client.ContainerListOptions{All: true})
-	if err != nil {
-		return err
+	if len(review[0].Reasons) > 0 {
+		return imageConflict(review[0].Reasons[0])
 	}
-	if len(images.Items) > 2000 || len(users.Items) > 3000 {
-		return imageConflict("单机引用超过核查上限")
-	}
-	for _, u := range users.Items {
-		if !dockerinventory.ImageID.MatchString(u.ImageID) || u.ImageID == m.ImageID {
-			return imageConflict("仍有容器引用镜像或容器镜像身份未知")
-		}
-	}
-	usage, err := c.DiskUsage(ctx, client.DiskUsageOptions{Images: true, Verbose: true})
-	if err != nil {
-		return err
-	}
-	for _, im := range usage.Images.Items {
-		if im.ID == m.ImageID && im.Containers > 0 {
-			return imageConflict("引擎报告仍有容器引用镜像")
-		}
-	}
-	found := false
-	for _, im := range images.Items {
-		if im.ParentID == m.ImageID {
-			return imageConflict("其他镜像依赖此父镜像")
-		}
-		if im.ID != m.ImageID {
-			continue
-		}
-		tags := slices.DeleteFunc(append([]string{}, im.RepoTags...), func(t string) bool { return t == "<none>:<none>" })
-		digests := append([]string{}, im.RepoDigests...)
-		slices.Sort(tags)
-		slices.Sort(digests)
-		if selectionHash([]any{engine, im.ID, tags, digests, im.Created}) != m.DeletionIdentity || len(tags) > 1 || len(digests) > 1 {
-			return imageConflict("删除预览后的标签、摘要或镜像引用已变化")
-		}
-		for k := range im.Labels {
-			if strings.HasPrefix(k, "io.veyops.") || k == "com.docker.swarm.service.id" {
-				return imageConflict("管理标签保护此镜像")
-			}
-		}
-		found = true
-	}
-	if !found {
-		return imageConflict("预览的镜像已不存在")
+	if review[0].Identity != m.DeletionIdentity {
+		return imageConflict("删除预览后的标签、摘要或镜像引用已变化")
 	}
 	tx, err := q.api.Database.BeginTx(ctx, nil)
 	if err != nil {
@@ -170,6 +93,9 @@ func (q *request) deleteReviewedImage(parent context.Context, c *client.Client, 
 	actual, err := c.Info(ctx, client.InfoOptions{})
 	if err != nil || actual.Info.ID != engine {
 		return imageConflict("执行前引擎身份已变化")
+	}
+	if err = verify(&locked); err != nil {
+		return err
 	}
 	_, opErr := c.ImageRemove(ctx, im.ID, client.ImageRemoveOptions{Force: false, PruneChildren: false})
 	left, err := inspectOptional(ctx, c, im.ID)

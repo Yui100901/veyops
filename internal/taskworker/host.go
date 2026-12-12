@@ -21,9 +21,11 @@ import (
 
 // A Host owns one polling loop. Request cancellation never reaches its jobs.
 type Host struct {
+	ImageRebuild RebuildImage
 	// The standalone installation owns log reclamation for every task domain.
 	CleanAllArchivedLogs bool
 	ImageTransfer        func(context.Context, *Job, []Binding, func(context.Context) error, func(Binding, Result) error) error
+	DockerFleet          func(context.Context, *Job, Binding, func(context.Context) error) Result
 	ImageDownload        func(context.Context, *Job, Binding, func(context.Context) error) Result
 	// ClaimRecovery is polled under the same process lease and job budget as task execution.
 	ClaimRecovery func(context.Context) (func(context.Context), error)
@@ -225,6 +227,13 @@ func (h *Host) Run(ctx context.Context) error {
 	}
 }
 func (h *Host) runJob(parent context.Context, j *Job) {
+	var p Plan
+	parseErr := json.Unmarshal(j.Raw, &p)
+	// The binding is immutable throughout this attempt. Authorization is
+	// still checked in the transaction for each dispatch and log append.
+	if parseErr == nil && j.Kind == "GRAPH_MODULE" && len(p.Targets) == 1 {
+		j.graph, j.graphServer = p.GraphCommand, p.Targets[0].ID
+	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	stopped := make(chan struct{})
@@ -248,9 +257,19 @@ func (h *Host) runJob(parent context.Context, j *Job) {
 			}
 		}
 	}()
-	var p Plan
 	forced := ""
-	if e := json.Unmarshal(j.Raw, &p); e != nil || p.MaxParallel < 1 || p.Timeout < 1 || (p.Strategy != "SEQUENTIAL" && p.Strategy != "PARALLEL") || (p.OperationChain == nil && len(p.Steps) == 0) {
+	if j.Kind == "IMAGE_REBUILD" {
+		if e := h.runRebuild(ctx, j); e == nil {
+			close(stopped)
+			<-done
+			return
+		}
+		forced = "NEEDS_ATTENTION"
+	} else if parseErr != nil || p.MaxParallel < 1 || p.Timeout < 1 || (p.Strategy != "SEQUENTIAL" && p.Strategy != "PARALLEL") || (p.OperationChain == nil && len(p.Steps) == 0) {
+		forced = "FAILED"
+	} else if j.Kind == "GRAPH_MODULE" && (p.GraphCommand == nil || p.CanvasWorkspace == nil || p.Interactive || p.OperationChain != nil || len(p.Targets) != 1) {
+		forced = "FAILED"
+	} else if j.Kind == "DOCKER_FLEET" && (h.DockerFleet == nil || len(p.Targets) != 1 || len(p.Steps) != 1 || p.Steps[0].Command != "" || p.Interactive || p.OperationChain != nil) {
 		forced = "FAILED"
 	} else if j.Kind == "IMAGE_OPERATION" && (h.ImageDownload == nil || len(p.Targets) == 0 || (!h.queue.ImageOperations && len(p.Targets) != 1) || len(p.Steps) != 1 || p.Steps[0].Command != "" || p.Interactive || p.OperationChain != nil) {
 		forced = "FAILED"
@@ -313,7 +332,7 @@ func (h *Host) dispatch(ctx context.Context, j *Job, p Plan, pending []Binding) 
 		for i := 0; i < len(pending) && active < limit; {
 			b := pending[i]
 			host := net.JoinHostPort(b.Target.Host, strconv.Itoa(b.Target.Port))
-			release, ok := h.Connections.TryAcquire(host, j.Kind == "CONFIG_FILE" || j.Kind == "IMAGE_OPERATION")
+			release, ok := h.Connections.TryAcquire(host, j.Kind == "CONFIG_FILE" || j.Kind == "IMAGE_OPERATION" || j.Kind == "DOCKER_FLEET")
 			if !ok {
 				if p.Strategy == "SEQUENTIAL" {
 					break
@@ -404,6 +423,24 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 		}
 	}
 	steps, result := p.route(ctx, b.Target, probe, check)
+	var workspace *canvasSession
+	first := true
+	if j.Kind == "GRAPH_MODULE" {
+		workspace, first = p.graphSession(steps)
+		if workspace == nil {
+			result, steps = failed("", "执行图命令绑定无效"), nil
+		}
+	} else if p.CanvasWorkspace != nil && result.Status == "SUCCESS" {
+		if j.Kind != "OPERATION_PLAN" || p.OperationChain == nil {
+			result, steps = failed("", "工作区任务类型无效"), nil
+		} else {
+			var err error
+			workspace, err = p.CanvasWorkspace.session(b.RowID, steps)
+			if err != nil {
+				result, steps = failed("", err.Error()), nil
+			}
+		}
+	}
 	for i, s := range steps {
 		if ctx.Err() != nil {
 			return result, ctx.Err()
@@ -420,7 +457,10 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 		}
 		step, stop := context.WithTimeout(ctx, time.Duration(seconds)*time.Second)
 		var r Result
-		if j.Kind == "IMAGE_OPERATION" {
+		if j.Kind == "DOCKER_FLEET" {
+			r = h.DockerFleet(step, j, b, check)
+			result = r
+		} else if j.Kind == "IMAGE_OPERATION" {
 			r = h.ImageDownload(step, j, b, check)
 			result = r
 		} else if j.Kind == "CONFIG_FILE" {
@@ -432,7 +472,11 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 				r = sshRun(step, h.queue, h.vault, b.Target, s.Command, nil, emit, check, h.inputs(j, b))
 			}
 		} else {
-			r = h.execute(step, b.Target, s.Command, emit, check)
+			command := s.Command
+			if workspace != nil {
+				command = workspace.script(s, first && i == 0, i == len(steps)-1, result.Status == "SUCCESS")
+			}
+			r = h.execute(step, b.Target, command, emit, check)
 		}
 		stop()
 		if ctx.Err() != nil {

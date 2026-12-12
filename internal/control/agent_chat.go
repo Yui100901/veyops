@@ -1,0 +1,229 @@
+package control
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/Yui100901/veyops/internal/agentreceipt"
+	"github.com/google/uuid"
+)
+
+func (q *request) agentChat() (any, error) {
+	in, err := q.chatInput()
+	if err != nil {
+		return nil, err
+	}
+	select {
+	case q.api.chatSlots <- struct{}{}:
+		defer func() { <-q.api.chatSlots }()
+	default:
+		return nil, reject(429, "AI 助手正在处理其他会话，请稍后再试")
+	}
+	turn, err := q.startChat(in)
+	if err != nil {
+		return nil, err
+	}
+	reply := object{"conversationId": turn.scope.Conversation, "runId": turn.scope.Run, "projectId": nullText(turn.project), "serviceId": turn.page["serviceId"], "context": turn.page, "message": "本轮消息已接收，可在会话历史查看回执。", "proposals": []object{}, "tasks": []object{}, "drafts": []object{}, "sourceChanges": []object{}}
+	if turn.replay {
+		return reply, nil
+	}
+
+	// A reload can disconnect the HTTP request after the USER row is durable.
+	// Give the turn a bounded lifetime, tied to shutdown and its renewable lease.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(q.Context()), 6*time.Minute)
+	defer cancel()
+	r := *q
+	r.Request = q.Request.WithContext(ctx)
+	stop := turn.heartbeat(r, cancel)
+	state := turnFailed
+	defer func() {
+		stop()
+		if state != turnComplete {
+			cleanup, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer done()
+			r.Request = r.Request.WithContext(cleanup)
+			_ = turn.close(&r, state, "")
+		}
+	}()
+	answer, err := turn.respond(&r, &state)
+	if err != nil {
+		return nil, err
+	}
+	if err := turn.close(&r, turnComplete, answer); err != nil {
+		return nil, err
+	}
+	state = turnComplete
+	reply["message"] = answer
+	if turn.proposal != nil {
+		reply["proposals"] = []object{turn.proposal}
+	}
+	return reply, nil
+}
+
+func (turn *chatTurn) heartbeat(q request, cancel context.CancelFunc) func() {
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(agentreceipt.ChatLeaseDuration / 4)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-q.Context().Done():
+				return
+			case <-stop:
+				return
+			case <-q.api.ChatClosing:
+				cancel()
+				return
+			case <-ticker.C:
+				if turn.renew(&q) != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	return func() { close(stop); <-done }
+}
+
+func (turn *chatTurn) ask(q *request, messages, tools []object, required bool) (agentReply, error) {
+	ctx, cancel := context.WithTimeout(q.Context(), time.Duration(turn.conn.Timeout)*time.Second)
+	defer cancel()
+	var expiry int64
+	grant := func(ctx context.Context) (string, error) {
+		call := turn.scope
+		call.Op = "model-grant"
+		auth, err := agentreceipt.Apply(ctx, q.api.Database, call)
+		if err != nil {
+			return "", err
+		}
+		if auth.State != "authorized" || auth.Token == "" {
+			return "", reject(409, "AI 本轮授权已失效")
+		}
+		expiry = auth.ExpiresAt
+		return auth.Token, nil
+	}
+	verify := func(ctx context.Context) error {
+		r := *q
+		r.Request = q.Request.WithContext(ctx)
+		_, err := turn.read(&r, func(*request) (any, error) { return nil, nil })
+		if err != nil {
+			return err
+		}
+		if now() >= expiry {
+			return reject(409, "AI 模型授权已过期")
+		}
+		return nil
+	}
+	return callAgentModel(ctx, agentPrompt{endpoint: turn.conn.Endpoint, model: turn.conn.Model, key: turn.key, messages: messages, tools: tools, requireTool: required, grant: grant, verify: verify})
+}
+
+func (turn *chatTurn) respond(q *request, state *string) (string, error) {
+	msgs, err := turn.prompt(q)
+	if err != nil {
+		return "", err
+	}
+	definitions, allowed := turn.tools()
+	required := turn.page["kind"] == "COMMAND_TARGETS"
+	used := 0
+	for range 6 {
+		reply, err := turn.ask(q, msgs, definitions, required)
+		if err != nil {
+			return "", err
+		}
+		if len(reply.Calls) == 0 {
+			if required || strings.TrimSpace(reply.Text) == "" {
+				return "", reject(502, "模型未返回有效答复")
+			}
+			return reply.Text, nil
+		}
+		if len(reply.Calls) == 1 && required && reply.Calls[0].Function.Name == "respond_to_operator" {
+			args, e := parseObject(reply.Calls[0].Function.Arguments)
+			text := strings.TrimSpace(field(args, "message"))
+			if e != nil || text == "" || !known(args, "message") {
+				return "", reject(502, "模型答复格式错误")
+			}
+			return redactModelText(text, turn.key), nil
+		}
+		used += len(reply.Calls)
+		if used > 16 {
+			return "", reject(502, "本轮工具调用超过上限，请缩小范围")
+		}
+		msgs = append(msgs, object{"role": "assistant", "content": reply.Text, "tool_calls": reply.Calls})
+		for _, c := range reply.Calls {
+			if !allowed[c.Function.Name] {
+				return "", reject(403, "该会话未授权请求的工具")
+			}
+			// Once dispatch is possible, a reconnect may only read the receipt.
+			*state = turnInterrupted
+			result, err := turn.dispatch(q, c)
+			if err != nil {
+				return "", err
+			}
+			if turn.proposal != nil {
+				return "已生成待确认的操作提案。请核对服务器和具体命令，确认后才会创建任务。", nil
+			}
+			msgs = append(msgs, object{"role": "tool", "tool_call_id": c.ID, "content": result})
+		}
+	}
+	return "", reject(502, "达到本轮工具调用轮数上限，请查看已登记的结果")
+}
+
+func (turn *chatTurn) dispatch(q *request, c agentToolCall) (string, error) {
+	call := turn.scope
+	call.Op, call.CallID, call.Tool, call.Token = "claim", c.ID, c.Function.Name, uuid.NewString()
+	call.Digest = selectionHash([]string{call.Tool, c.Function.Arguments})
+	claim, err := agentreceipt.Apply(q.Context(), q.api.Database, call)
+	if err != nil {
+		return "", err
+	}
+	switch claim.State {
+	case "done":
+		return claim.Text, nil
+	case "running":
+		if claim.Text != "" {
+			return claim.Text, nil
+		}
+		return "", reject(409, "工具调用仍在处理中，请查看会话回执")
+	case "claimed":
+	case "denied":
+		return "", reject(403, "工具访问权限已变化")
+	default:
+		return "", reject(409, "工具调用标识冲突或仍在处理中，请查看会话回执")
+	}
+	var value any
+	args, parseErr := parseObject(c.Function.Arguments)
+	switch {
+	case parseErr != nil || args == nil:
+		value = object{"error": "工具参数格式无效"}
+	case call.Tool == adviseProjectTool:
+		value, err = turn.adviseProject(q, args)
+	case call.Tool == "execute_command":
+		value, err = turn.proposeCommand(q, claim.Proposal, args)
+	default:
+		value, err = turn.read(q, func(r *request) (any, error) { return turn.readTool(r, call.Tool, args) })
+	}
+	var bad *problem
+	if errors.As(err, &bad) && bad.status >= 400 && bad.status < 500 && bad.status != 409 {
+		value, err = object{"error": "资源不可用或请求超出授权范围，请核对参数"}, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	call.Op = "finish"
+	call.Text = encodedModelData(value, turn.key)
+	if len(call.Text) > 200000 {
+		call.Text = encode(object{"error": "结果过大，请缩小查询范围"})
+	}
+	result, err := agentreceipt.Apply(q.Context(), q.api.Database, call)
+	if err != nil {
+		return "", err
+	}
+	if result.State != "done" {
+		return "", reject(409, "工具回执未通过校验，请刷新会话")
+	}
+	return result.Text, nil
+}

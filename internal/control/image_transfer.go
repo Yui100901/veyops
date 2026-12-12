@@ -59,14 +59,7 @@ func (a *API) ImageTransfer(dir string) func(context.Context, *taskworker.Job, [
 			if err := verify(ctx); err != nil {
 				return err
 			}
-			current, err := q.sshTargets([]string{t.ID})
-			if err != nil {
-				return err
-			}
-			if dockerEndpoint(current[0]) != dockerEndpoint(t) {
-				return imageConflict("服务器或 SSH 身份已变化")
-			}
-			return nil
+			return q.imageJobAccess(j, src, t)
 		}
 		var archive imagearchive.Evidence
 		err = check(ctx, src)
@@ -160,6 +153,9 @@ func (a *API) ImageTransfer(dir string) func(context.Context, *taskworker.Job, [
 							return err
 						}
 						if got.ID == "" {
+							if err = check(ctx, t); err != nil {
+								return err
+							}
 							_, loadErr := (images.Engine{Client: c}).Load(ctx, f, nil)
 							if rejectedImageStream(loadErr, "load") {
 								return imageConflict("加载进度流返回 Engine 错误")
@@ -173,6 +169,9 @@ func (a *API) ImageTransfer(dir string) func(context.Context, *taskworker.Job, [
 							}
 						}
 						if tag {
+							if err = check(ctx, t); err != nil {
+								return uncertainImage("镜像已存在，权限或目标发生变化，请核查后再打标")
+							}
 							_, _ = c.ImageTag(ctx, client.ImageTagOptions{Source: m.ImageID, Target: m.Reference})
 							tagged, err := c.ImageInspect(ctx, m.Reference)
 							if err != nil || tagged.ID != m.ImageID {

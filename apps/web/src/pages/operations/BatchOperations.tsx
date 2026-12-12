@@ -420,6 +420,7 @@ function CommandTaskPage({
       if (targets.count > 0 && executionPlan) {
         const proposal = await post<{
           graph?: OperationGraphPreview;
+          steps?: Pick<OperationStep, 'name' | 'command'>[];
           planRevision?: number;
           configurationHash?: string;
         }>(`${planEndpoint}/preview`, {
@@ -431,6 +432,7 @@ function CommandTaskPage({
           parameters: executionPlan.parameters,
         });
         executionPlan.graph = proposal.graph;
+        if (proposal.steps) executionPlan.steps = proposal.steps;
         executionPlan.planRevision = proposal.planRevision;
         executionPlan.configurationHash =
           proposal.graph?.configurationHash ?? proposal.configurationHash;

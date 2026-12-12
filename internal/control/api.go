@@ -25,11 +25,12 @@ import (
 )
 
 type API struct {
+	ChatClosing       <-chan struct{}
+	chatSlots         chan struct{}
 	packageTickets    packageTickets
 	WakeWorker        func()
 	probeAddress      func(context.Context, string) addressprobe.Result
 	directoryScans    mountGate
-	CapacityPlanner   *url.URL
 	RegistryTransport http.RoundTripper
 	archiveSlots      chan struct{}
 	SharedGraph       *SharedPlanGraph
@@ -49,7 +50,7 @@ type API struct {
 }
 
 func New(db *store.Store, secure bool) *API {
-	return &API{probeAddress: addressprobe.Check, archiveSlots: make(chan struct{}, 2), Connections: &transport.Limits{}, Database: db, Secure: secure, hashSlots: make(chan struct{}, 4), refSlots: make(chan struct{}, 4), probeSlots: make(chan struct{}, 4)}
+	return &API{chatSlots: make(chan struct{}, 8), probeAddress: addressprobe.Check, archiveSlots: make(chan struct{}, 2), Connections: &transport.Limits{}, Database: db, Secure: secure, hashSlots: make(chan struct{}, 4), refSlots: make(chan struct{}, 4), probeSlots: make(chan struct{}, 4)}
 }
 
 type problem struct {
@@ -199,17 +200,24 @@ func (a *API) handle(q *request, w http.ResponseWriter, method, path string, per
 			return nil, err
 		}
 	}
-	if write && path == packagePreviewPath {
+	if write && (path == packagePreviewPath || path == imagePreviewPath) {
 		rc := http.NewResponseController(w)
 		_ = rc.SetReadDeadline(time.Now().Add(10 * time.Minute))
 		defer rc.SetReadDeadline(time.Time{})
-		q.Body = http.MaxBytesReader(w, q.Body, packageLimit+(2<<20))
+		limit := int64(packageLimit + (2 << 20))
+		if path == imagePreviewPath {
+			limit = imageUploadLimit
+		}
+		q.Body = http.MaxBytesReader(w, q.Body, limit)
 		return f(q)
 	}
 	if write {
 		rc := http.NewResponseController(w)
 		_ = rc.SetReadDeadline(time.Now().Add(15 * time.Second))
 		limit := int64(100 << 10)
+		if strings.HasPrefix(path, "graph-webhooks/") {
+			limit = 1 << 20
+		}
 		if path == "config-files/previews" || path == "commands/execute" {
 			limit = 2 << 20
 		}

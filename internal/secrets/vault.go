@@ -150,6 +150,25 @@ func (v *Vault) ScheduleSlot(slot string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+// ArtifactOwner authenticates a managed slot without disclosing the installation key.
+func (v *Vault) ArtifactOwner(scope, instance string) string {
+	data, _ := json.Marshal([]string{"managed-artifact-v1", scope, instance})
+	mac := hmac.New(sha256.New, v.key[:])
+	mac.Write(data)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (v *Vault) RemoteWorkspaceOwner(run, slug, server, root string) string {
+	// The path is signed verbatim, including '&' in directory names.
+	var payload strings.Builder
+	enc := json.NewEncoder(&payload)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode([]any{"project-execution-workspace", run, slug, []string{server, root}})
+	mac := hmac.New(sha256.New, v.key[:])
+	mac.Write([]byte(strings.TrimSuffix(payload.String(), "\n")))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 // NotificationCode binds verification to the account and the address at issuance.
 func (v *Vault) NotificationCode(user, email, code string) string {
 	data, _ := json.Marshal([]string{"notification-email-v1", user, email, code})

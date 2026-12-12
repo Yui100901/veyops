@@ -173,6 +173,23 @@ func inspectStream(src io.Reader, dst io.Writer) (string, error) {
 // ExportDownload saves by immutable ID. The caller's guard fences publication
 // against cancellation, loss of the task lease and changes to server identity.
 func ExportDownload(ctx context.Context, c *client.Client, dir, id, key, engineID, ref, imageID string, guard func(context.Context) error) (Evidence, error) {
+	root, e := taskFolder(dir, id, key)
+	if e != nil {
+		return Evidence{}, e
+	}
+	defer root.Close()
+	return exportInto(ctx, c, root, path.Base(key)+".image.tar.gz", engineID, ref, imageID, guard)
+}
+
+// ExportArtifact pins a new archive to the build run, outside task-log retention.
+func ExportArtifact(ctx context.Context, c *client.Client, root *os.Root, run, engineID, ref, imageID string, guard func(context.Context) error) (Evidence, error) {
+	if id, e := uuid.Parse(run); e != nil || id.String() != run {
+		return Evidence{}, os.ErrInvalid
+	}
+	return exportInto(ctx, c, root, run+".tar.gz", engineID, ref, imageID, guard)
+}
+
+func exportInto(ctx context.Context, c *client.Client, root *os.Root, name, engineID, ref, imageID string, guard func(context.Context) error) (Evidence, error) {
 	var result Evidence
 	if !immutableID.MatchString(imageID) || ref == "" || engineID == "" {
 		return result, archiveError("来源镜像身份不完整")
@@ -197,12 +214,6 @@ func ExportDownload(ctx context.Context, c *client.Client, dir, id, key, engineI
 	if e != nil {
 		return result, e
 	}
-	root, e := taskFolder(dir, id, key)
-	if e != nil {
-		return result, e
-	}
-	defer root.Close()
-	name := path.Base(key) + ".image.tar.gz"
 	temp := name + ".part"
 	f, e := root.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if e != nil {

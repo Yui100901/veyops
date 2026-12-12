@@ -1,0 +1,238 @@
+package control
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/Yui100901/veyops/internal/graphdraft"
+	"github.com/google/uuid"
+)
+
+const draftGraphTool = "draft_execution_graph"
+
+var agentServiceTypes = []string{"WEB", "API", "WORKER", "SCHEDULED_JOB", "STATIC_SITE", "DOCKER_SERVICE", "CUSTOM"}
+
+func agentGraphSchema() object {
+	text := object{"type": "string"}
+	ids := object{"type": "array", "uniqueItems": true, "items": text, "maxItems": 100}
+	fields := func(props object, required ...string) object {
+		return object{"type": "object", "additionalProperties": false, "properties": props, "required": required}
+	}
+	proposal := fields(object{
+		"name": text, "slug": text, "serviceType": object{"type": "string", "enum": agentServiceTypes},
+		"port": object{"type": "integer", "minimum": 1, "maximum": 65535}, "protocol": object{"type": "string", "enum": []string{"http", "https"}},
+	}, "name", "slug", "serviceType")
+	output := fields(object{"name": text, "slug": text, "kind": object{"type": "string", "enum": []string{"DIRECTORY", "FILE", "DOCKER_IMAGE"}}, "relativePath": text}, "name", "slug", "kind")
+	return object{"type": "function", "function": object{
+		"name":        draftGraphTool,
+		"description": "为指定项目生成一条待人工采用的草稿，绝不发布或运行。先查询实际资源 ID。服务器可不选。已有服务与新服务二选一。buildCommand、dockerfilePath 或 deployCommand 至少一个。构建默认在所选仓库目录，部署在工作区。产物路径相对工作区。已有产物填 artifactIds，新产物填 newArtifacts。禁止凭据。",
+		"parameters": fields(object{
+			"projectId": text, "name": text, "repositoryId": text, "ref": fields(object{"kind": object{"type": "string", "enum": []string{"BRANCH", "TAG", "COMMIT"}}, "value": text}, "kind", "value"),
+			"serviceId": text, "newService": proposal, "serverIds": ids, "environmentSetIds": ids,
+			"artifactIds": ids, "newArtifacts": object{"type": "array", "maxItems": 20, "items": output},
+			"installCommand": text, "buildCommand": text, "dockerfilePath": text, "deployCommand": text,
+		}, "projectId", "name"),
+	}}
+}
+
+func agentGraphIDs(input object, key string) ([]string, error) {
+	if _, ok := input[key]; !ok {
+		return []string{}, nil
+	}
+	ids, err := fileIDs(input[key], true)
+	if err != nil {
+		return nil, err
+	}
+	for i, v := range ids {
+		if items(input[key])[i] != v {
+			return nil, reject(400, "请填写有效的资源 ID")
+		}
+	}
+	return ids, nil
+}
+
+func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string]proposalScope) (object, error) {
+	invalid := reject(400, "请核对执行链名称、资源、构建与部署配置")
+	project := field(args, "projectId")
+	if !known(args, "projectId", "name", "repositoryId", "ref", "serviceId", "newService", "serverIds", "environmentSetIds", "artifactIds", "newArtifacts", "installCommand", "buildCommand", "dockerfilePath", "deployCommand") || !agentPolicyID(project) || !stringField(args, "name", 1, 100, false) || strings.TrimSpace(field(args, "name")) == "" {
+		return nil, invalid
+	}
+	if encodedModelData(args, turn.key) != encode(args) {
+		return nil, invalid
+	}
+	for _, k := range []string{"repositoryId", "serviceId"} {
+		if args[k] != nil && !agentPolicyID(field(args, k)) {
+			return nil, invalid
+		}
+	}
+	for _, k := range []string{"installCommand", "buildCommand", "dockerfilePath", "deployCommand"} {
+		v := field(args, k)
+		if !stringField(args, k, 1, 65536, true) || privateCommandText.MatchString(v) || secretAssignment.MatchString(v) {
+			return nil, invalid
+		}
+	}
+	servers, err := agentGraphIDs(args, "serverIds")
+	if err != nil {
+		return nil, err
+	}
+	sets, err := agentGraphIDs(args, "environmentSetIds")
+	if err != nil {
+		return nil, err
+	}
+	outputs, err := agentGraphIDs(args, "artifactIds")
+	if err != nil {
+		return nil, err
+	}
+	if len(sets) > 40 || args["newArtifacts"] != nil && items(args["newArtifacts"]) == nil || len(outputs)+len(items(args["newArtifacts"])) > 20 {
+		return nil, invalid
+	}
+	svc, repo := field(args, "serviceId"), field(args, "repositoryId")
+	if svc != "" && args["newService"] != nil || repo == "" && args["ref"] != nil {
+		return nil, invalid
+	}
+	binding := object{"serviceId": svc, "repositoryId": repo, "environmentSetIds": sets, "artifactIds": outputs, "serverIds": servers}
+	// Normalize slices and numbers to the same types as persisted tool receipts.
+	binding, err = parseObject(encode(binding))
+	if err != nil {
+		return nil, err
+	}
+	grant, err := q.agentGraphGrant(project, ownedConversation{page: turn.page, project: turn.project}, binding, scopes)
+	if err != nil {
+		return nil, err
+	}
+	config := object{}
+	if len(servers) > 0 {
+		config["execution"] = object{"serverIds": servers}
+	}
+	if len(sets) > 0 {
+		entries := []object{}
+		for _, id := range sets {
+			entries = append(entries, object{"kind": "SET", "environmentSetId": id})
+		}
+		config["environmentEntries"] = entries
+	}
+	def := object{"kind": "DRAFT"}
+	if args["newService"] != nil {
+		v := obj(args["newService"])
+		if !known(v, "name", "slug", "serviceType", "port", "protocol") || !stringField(v, "name", 1, 100, false) || !resourceSlug.MatchString(field(v, "slug")) || !slices.Contains(agentServiceTypes, field(v, "serviceType")) {
+			return nil, invalid
+		}
+		svc = uuid.NewString()
+		entry := object{"id": svc, "slug": v["slug"], "name": v["name"], "serviceType": v["serviceType"]}
+		if v["port"] != nil || v["protocol"] != nil {
+			port, ok := v["port"].(float64)
+			protocol := "http"
+			if v["protocol"] != nil {
+				protocol = field(v, "protocol")
+			}
+			if !ok || port < 1 || port > 65535 || port != float64(int(port)) || protocol != "http" && protocol != "https" {
+				return nil, invalid
+			}
+			entry["ports"] = []object{{"port": port, "protocol": protocol}}
+		}
+		def["proposedService"] = entry
+	}
+	if svc != "" {
+		config["release"] = object{"serviceId": svc}
+	}
+	var graph agentFlow
+	add := graph.add
+	start := add("START", field(args, "name"))
+	start["start"] = config
+	def["startId"] = start["id"]
+	if repo != "" {
+		src := object{"id": "source", "repositoryId": repo}
+		if args["ref"] != nil {
+			src["ref"] = args["ref"]
+		}
+		sha := field(turn.page, "commitSha")
+		if evidence, ok := turn.analyzed[repo]; ok {
+			current, err := turn.repositoryGrant(q, object{"projectId": project, "repositoryId": repo, "commitSha": evidence.sha})
+			if err != nil {
+				return nil, err
+			}
+			if current.revision != evidence.revision {
+				return nil, reject(409, "仓库或凭据已变化，请重新分析")
+			}
+			sha = evidence.sha
+		}
+		if sha != "" {
+			if ref := obj(args["ref"]); args["ref"] != nil && (ref["kind"] != "COMMIT" || ref["value"] != sha) {
+				return nil, invalid
+			}
+			src["ref"] = object{"kind": "COMMIT", "value": sha}
+		}
+		config["sources"] = []object{src}
+		add("CHECKOUT", "取得源码")
+	}
+	build := object{}
+	for _, key := range []string{"installCommand", "buildCommand", "dockerfilePath"} {
+		if args[key] != nil {
+			build[key] = args[key]
+		}
+	}
+	var buildID any
+	if len(build) > 0 {
+		if repo != "" {
+			build["repoPath"] = grant.directory
+		}
+		n := add("BUILD", "构建")
+		n["build"] = build
+		buildID = n["id"]
+	}
+	if args["deployCommand"] != nil {
+		add("SHELL", "部署命令")["shell"] = object{"command": args["deployCommand"]}
+	} else if buildID == nil {
+		return nil, invalid
+	}
+	proposed := []object{}
+	for _, raw := range items(args["newArtifacts"]) {
+		o := obj(raw)
+		if !known(o, "name", "slug", "kind", "relativePath") {
+			return nil, invalid
+		}
+		spec, err := definitionFields(o)
+		if err != nil {
+			return nil, err
+		}
+		if _, used := grant.slugs[spec.slug]; used {
+			return nil, invalid
+		}
+		id := uuid.NewString()
+		entry := object{"id": id, "name": spec.name, "slug": spec.slug, "kind": spec.kind}
+		if spec.relative != nil {
+			entry["relativePath"] = spec.relative
+		}
+		grant.slugs[spec.slug], grant.kinds[id] = true, spec.kind
+		proposed = append(proposed, entry)
+		outputs = append(outputs, id)
+	}
+	def["proposedArtifacts"] = proposed
+	registered, inputs := []object{}, []object{}
+	for _, id := range outputs {
+		record := object{"artifactDefinitionId": id}
+		if grant.kinds[id] == "DOCKER_IMAGE" && build["dockerfilePath"] != nil {
+			record["buildNodeId"] = buildID
+		}
+		registered = append(registered, record)
+		if args["deployCommand"] != nil {
+			inputs = append(inputs, object{"artifactDefinitionId": id, "source": "CURRENT"})
+		}
+	}
+	config["artifacts"] = inputs
+	end := add("END", "完成")
+	end["finish"] = object{"workspaceRetention": "KEEP_ON_FAILURE", "artifacts": registered}
+	canvas, err := graph.canvas()
+	if err != nil {
+		return nil, err
+	}
+	normalized, err := graphdraft.DraftFields(object{"canvas": canvas})
+	if err != nil {
+		return nil, graphIssue(err)
+	}
+	if _, err = graphdraft.CompilePublication(normalized); err != nil {
+		return nil, invalid
+	}
+	def["canvas"] = canvas
+	return object{"type": "PROJECT_GRAPH", "projectId": project, "draftOnly": true, "serverIds": servers, "definition": def, "binding": binding, "resourceKey": grant.key}, nil
+}

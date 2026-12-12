@@ -110,7 +110,7 @@ func (q *request) editSchedule(action string) (any, error) {
 		return nil, err
 	}
 	var compiled object
-	if at(v["definition"], "canvas") != nil {
+	if at(v["definition"], "canvas") != nil && q.api.SharedGraph != nil {
 		compiled, err = q.compileCanvasSchedule(id, input)
 		if err != nil {
 			return nil, err
@@ -238,19 +238,12 @@ func (q *request) editSchedule(action string) (any, error) {
 			if e != nil {
 				return nil, e
 			}
-			nodes := items(op.payload["steps"])
-			chain := obj(op.payload["operationChain"])
-			if chain != nil {
-				nodes = items(chain["nodes"])
-			}
-			for _, item := range nodes {
-				s := obj(item)
-				if chain == nil || s["type"] == "COMMAND" {
-					steps = append(steps, object{"name": s["name"], "command": s["command"]})
-				}
-			}
+			steps = operationSteps(op.payload)
 		}
 		hash := selectionHash([]any{name, source, version, v["definition_json"], config, approved["hash"], existing["id"], existing["revision"]})
+		if approved["canvasHash"] != nil {
+			hash = selectionHash([]any{hash, approved["canvasHash"]})
+		}
 		if compiled != nil {
 			if compiled["targetHash"] != approved["hash"] {
 				return nil, reject(409, "画布目标或 SSH 配置已变化，请重新预览")

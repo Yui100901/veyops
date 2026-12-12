@@ -146,6 +146,7 @@ func serve(ctx context.Context, standalone bool) error {
 		}
 		defer writer.Close()
 		api := control.New(writer, os.Getenv("COOKIE_SECURE") == "true")
+		api.ChatClosing = ctx.Done()
 		protectionEnabled := modules["service-protection-scheduler"] && os.Getenv("WORKER_ENABLED") != "false"
 		if os.Getenv("WORKER_ENABLED") != "false" {
 			active := modules
@@ -160,7 +161,7 @@ func serve(ctx context.Context, standalone bool) error {
 				return e
 			}
 		}
-		if runWorker || modules["application-packages"] || modules["agent-providers"] || modules["service-sampling"] || modules["notification-inbox"] || modules["mount-directories"] || modules["monitor-capture"] || modules["registries"] || modules["docker-inventory"] || modules["config-file-results"] || modules["servers"] || modules["command-input"] || modules["credentials"] || modules["git-catalog"] || modules["environment-sets"] || modules["deployment-config"] {
+		if runWorker || modules["application-packages"] || modules["agent-chat"] || modules["agent-providers"] || modules["service-sampling"] || modules["notification-inbox"] || modules["mount-directories"] || modules["monitor-capture"] || modules["registries"] || modules["docker-inventory"] || modules["config-file-results"] || modules["servers"] || modules["command-input"] || modules["credentials"] || modules["git-catalog"] || modules["environment-sets"] || modules["deployment-config"] {
 			key, e := secrets.Key()
 			if e != nil {
 				return e
@@ -169,9 +170,6 @@ func serve(ctx context.Context, standalone bool) error {
 			if e != nil {
 				return e
 			}
-		}
-		if modules["mount-directories"] {
-			api.CapacityPlanner = target
 		}
 		if modules["registries"] {
 			api.RegistryTransport, e = registryapi.ExtraCA(os.Getenv("NODE_EXTRA_CA_CERTS"))
@@ -226,14 +224,27 @@ func serve(ctx context.Context, standalone bool) error {
 			queue := taskworker.NewQueue(writer)
 			worker = taskworker.NewHost(queue, taskworker.SSH(queue, api.Vault), env("DATA_DIR", "data"), slots)
 			worker.CleanAllArchivedLogs = standalone
+			// Mixed deployments retain a single Nest owner of fleet tasks.
+			if standalone && modules["fleet-submissions"] {
+				queue.DockerFleet = true
+				worker.DockerFleet = api.DockerFleet(env("DATA_DIR", "data"))
+			}
+			if standalone && modules["image-rebuilds"] {
+				queue.ImageRebuilds = true
+				worker.ImageRebuild = api.RebuildImage
+			}
 			if standalone {
 				// The mixed host keeps Nest as the only graph execution owner.
+				queue.GraphCommands = true
 				api.GraphRunner = graphadvance.New(writer)
+				api.GraphRunner.Wake = worker.Wake
 				api.GraphRunner.Guard = queue.CheckOwner
 				worker.Maintenance = append(worker.Maintenance,
 					periodicScan(time.Second, func(ctx context.Context, _ int64) error {
 						return api.GraphRunner.Tick(ctx)
 					}),
+					periodicScan(3*time.Second, api.GraphTriggerSweep()),
+					periodicScan(3*time.Second, api.ArtifactCleanupSweep(queue.CheckOwner)),
 					periodicScan(time.Hour, api.RetiredArchiveSweep()))
 			}
 			api.WakeWorker = worker.Wake
@@ -245,6 +256,7 @@ func serve(ctx context.Context, standalone bool) error {
 				queue.ImageDownloads = true
 				worker.ImageDownload = api.ImageDownload(env("DATA_DIR", "data"))
 				if modules["image-operations"] {
+					worker.Maintenance = append(worker.Maintenance, periodicScan(10*time.Minute, api.SweepImagePreviews))
 					queue.ImageOperations = true
 					worker.ImageDownload = api.ImageOperation(env("DATA_DIR", "data"))
 					worker.ImageTransfer = api.ImageTransfer(env("DATA_DIR", "data"))

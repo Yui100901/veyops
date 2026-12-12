@@ -55,6 +55,12 @@ func (q *Queue) admit(ctx context.Context, j *Job, b Binding) (bool, error) {
 }
 
 func (q *Queue) admitTarget(ctx context.Context, tx *sql.Tx, j *Job, b Binding) (bool, error) {
+	if j.Kind == "GRAPH_MODULE" {
+		// q.change already rechecked the queue owner and the run. The row
+		// must belong to this node and the admitted server, not a sibling.
+		err := one(tx.ExecContext(ctx, q.sql("update task_targets set status='RUNNING',started_at=$1 where id=$2 and task_id=$3 and server_id=$4 and status='PENDING'"), q.now(), b.RowID, j.ID, b.Target.ID))
+		return err == nil, err
+	}
 	// A deleted host may still have task history. Admit its record so it can
 	// report a failed identity check without blocking independent targets.
 	if _, e := tx.ExecContext(ctx, q.sql("update servers set id=id where id=$1"), b.Target.ID); e != nil {

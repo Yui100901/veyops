@@ -219,4 +219,11 @@ func testGraphRunStart(t *testing.T, driver, location string) {
 	if err := q.row("select count(*) from audit_logs where action='execution-flow.run'").Scan(&count); err != nil || count != 3 {
 		t.Fatalf("unexpected run audits: %d (%v)", count, err)
 	}
+	checkGraphCommands(t, q, server, put, publish, post, func(id string) {
+		req := httptest.NewRequestWithContext(t.Context(), "POST", prefix+"projects/"+project+"/execution-graph/runs/"+id+"/cancel", nil)
+		req.AddCookie(&http.Cookie{Name: "veyops_session", Value: token})
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		check("cancel", w, 201)
+	})
 }

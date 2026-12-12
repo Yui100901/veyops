@@ -4,9 +4,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +12,8 @@ import (
 	"time"
 
 	"github.com/Yui100901/docker-manager/sdk/engine"
+	"github.com/Yui100901/veyops/internal/imagearchive"
+	"github.com/Yui100901/veyops/internal/registryapi"
 	"github.com/Yui100901/veyops/internal/secrets"
 	"github.com/Yui100901/veyops/internal/store"
 	"github.com/Yui100901/veyops/internal/taskworker"
@@ -94,22 +93,60 @@ func TestLiveEngineImageOperations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := imageAction{Operation: "PUSH", Reference: ref, ImageID: srcImage.ID, EngineIDs: map[string]string{server: info.Info.ID}, Registry: &registrySnapshot{reg, host, &cred}}
+	binding, err := q.checkBinding(cred, "registry", reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := imageAction{Operation: "PUSH", Reference: ref, ImageID: srcImage.ID, EngineIDs: map[string]string{server: info.Info.ID}, Registry: &registrySnapshot{reg, host, &cred, binding.stamp}}
 	evidence := map[string]string{}
-	if err = q.changeImage(ctx, src, m, server, evidence); err != nil || evidence["digest"] == "" {
+	if err = q.changeImage(ctx, src, m, server, evidence, context.Context.Err); err != nil || evidence["digest"] == "" {
 		t.Fatal("push", err, evidence)
 	}
 	digest := evidence["digest"]
+
+	// Exercise the native fleet path against the TLS registry populated by
+	// docker-engine-smoke. Its address and credentials must stay out of receipts.
+	if tls := os.Getenv("TEST_FLEET_TLS_REGISTRY"); tls != "" {
+		a.RegistryTransport, err = registryapi.ExtraCA(os.Getenv("NODE_EXTRA_CA_CERTS"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cred := fleetRegistry{address: tls, user: "runner", password: os.Getenv("TEST_DOCKER_REGISTRY_PASSWORD")}
+		pair := fleetRegistries{source: cred, target: cred}
+		opts := fleetPreview{Platform: "linux/amd64", Prefix: "verify-" + uuid.NewString(), TargetRegistry: "target"}
+		check, _, err := opts.previewSync(q, src, info.Info.ID, server, "fleet/source:v1", pair)
+		if err != nil {
+			t.Fatal("fleet sync preview", err)
+		}
+		defer src.ImageRemove(context.Background(), check.local(), client.ImageRemoveOptions{})
+		guard := func(ctx context.Context) error { return ctx.Err() }
+		got, err := check.apply(q, src, pair, server, guard)
+		if err != nil || got == "" {
+			t.Fatal("fleet sync", err, got)
+		}
+		if _, err = q.fleetInventory(ctx, src, info.Info.ID, sshTarget{ID: server}); err != nil {
+			t.Fatal("fleet inventory", err)
+		}
+		set, err := imagearchive.PlanSet(ctx, src, info.Info.ID, []string{ref, check.local()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		task := uuid.NewString()
+		if _, err = set.Export(ctx, src, dir, task, "logs/2026/01/"+task+".log", guard); err != nil {
+			t.Fatal("fleet multi-image export", err)
+		}
+	}
+
 	if _, err = src.ImageRemove(ctx, ref, client.ImageRemoveOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	m.Operation = "PULL"
-	if err = q.changeImage(ctx, src, m, server, evidence); err != nil || evidence["digest"] != digest || evidence["imageId"] != srcImage.ID {
+	if err = q.changeImage(ctx, src, m, server, evidence, context.Context.Err); err != nil || evidence["digest"] != digest || evidence["imageId"] != srcImage.ID {
 		t.Fatal("pull", err, evidence)
 	}
 	m.Operation = "TAG"
 	m.NewReference = os.Getenv("TEST_DOCKER_IMAGE")
-	if err = q.changeImage(ctx, src, m, server, evidence); err == nil {
+	if err = q.changeImage(ctx, src, m, server, evidence, context.Context.Err); err == nil {
 		t.Fatal("overwrote existing tag")
 	}
 	images, err := src.ImageList(ctx, client.ImageListOptions{All: true})
@@ -135,7 +172,7 @@ func TestLiveEngineImageOperations(t *testing.T) {
 	}
 	foreign := string(bytes.TrimSpace(out))
 	defer src.ContainerRemove(context.Background(), foreign, client.ContainerRemoveOptions{Force: true})
-	if err = q.deleteReviewedImage(ctx, src, m, server, evidence); err == nil {
+	if err = q.deleteReviewedImage(ctx, src, m, server, evidence, func(*request) error { return ctx.Err() }); err == nil {
 		t.Fatal("new container reference ignored")
 	}
 	if _, err = src.ContainerRemove(ctx, foreign, client.ContainerRemoveOptions{}); err != nil {
@@ -145,31 +182,30 @@ func TestLiveEngineImageOperations(t *testing.T) {
 	// Use the confirmed upload layout and the public SDK's real Docker-save stream.
 	id := uuid.NewString()
 	key := "logs/2026/01/" + id + ".log"
-	if err = os.MkdirAll(filepath.Join(dir, filepath.Dir(key)), 0700); err != nil {
-		t.Fatal(err)
-	}
-	f, err := os.Create(filepath.Join(dir, key+".image-import.tar"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	hash := sha256.New()
+	upload := uuid.NewString()
 	body, err := src.ImageSave(ctx, []string{ref})
 	if err != nil {
 		t.Fatal(err)
 	}
-	size, err := io.Copy(io.MultiWriter(f, hash), body)
+	m.Archive, err = imagearchive.Receive(ctx, dir, upload, body, 64<<20)
 	body.Close()
-	f.Close()
+	if err != nil || len(m.Archive.Images) != 1 || m.Archive.Images[0].ImageID != srcImage.ID || !slices.Contains(m.Archive.Images[0].Tags, ref) {
+		t.Fatal("inspect real docker save", err, m.Archive)
+	}
+	stat, err := imagearchive.Verify(ctx, dir, upload, m.Archive)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err = imagearchive.Retain(dir, upload, id, key, stat); err != nil {
+		t.Fatal(err)
+	}
+	imagearchive.Release(dir, upload)
 	job := &taskworker.Job{ID: id, LogKey: key}
-	m.Archive = uploadManifest{Checksum: hex.EncodeToString(hash.Sum(nil)), SizeBytes: size, Images: []archivedImage{{ImageID: srcImage.ID, OS: srcImage.Os, Architecture: srcImage.Architecture, Variant: srcImage.Variant, Tags: []string{ref}}}}
 	defer dst.ImageRemove(context.Background(), ref, client.ImageRemoveOptions{})
 	if err = q.importImages(ctx, dst, m, job, dir, server, func(context.Context) error { return nil }, evidence); err != nil {
 		t.Fatal("upload to second daemon", err)
 	}
-	if err = os.Truncate(f.Name(), size-1); err != nil {
+	if err = os.Truncate(filepath.Join(dir, key+".image-import.tar"), m.Archive.SizeBytes-1); err != nil {
 		t.Fatal(err)
 	}
 	if err = q.importImages(ctx, dst, m, job, dir, server, func(context.Context) error { return nil }, evidence); err == nil {
@@ -182,7 +218,7 @@ func TestLiveEngineImageOperations(t *testing.T) {
 	if got := inspectFleetResource(ctx, dst, cleanup); got.Status != "UNKNOWN" {
 		t.Fatal("accepted evidence from another daemon", got)
 	}
-	if err = q.deleteReviewedImage(ctx, src, m, server, evidence); err != nil {
+	if err = q.deleteReviewedImage(ctx, src, m, server, evidence, func(*request) error { return ctx.Err() }); err != nil {
 		t.Fatal("delete", err)
 	}
 	if got := inspectFleetResource(ctx, src, cleanup); got.Status != "ABSENT" {

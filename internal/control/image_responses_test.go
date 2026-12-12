@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -62,9 +63,13 @@ func TestImageMutationResponses(t *testing.T) {
 	run := func(operation string) (string, string, map[string]string) {
 		t.Helper()
 		evidence := map[string]string{}
-		err := q.changeImage(ctx, c, imageAction{Operation: operation, Reference: ref, ImageID: id, NewReference: target}, "server", evidence)
+		err := q.changeImage(ctx, c, imageAction{Operation: operation, Reference: ref, ImageID: id, NewReference: target}, "server", evidence, context.Context.Err)
 		res := imageResult(err, evidence)
 		return res.Status, res.Message, res.ImageOperation
+	}
+	deny := func(context.Context) error { return imageConflict("revoked") }
+	if err := q.changeImage(ctx, c, imageAction{Operation: "TAG", Reference: ref, ImageID: id, NewReference: target}, "server", map[string]string{}, deny); err == nil || tags.Load() != 0 {
+		t.Fatal("tag reached the daemon after authorization was revoked")
 	}
 	if status, message, _ := run("PULL"); status != "FAILED" || !strings.Contains(message, "进度流") || pulls.Load() != 1 {
 		t.Fatal(status, message, pulls.Load())

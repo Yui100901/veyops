@@ -32,10 +32,14 @@ type GraphSuggestion = {
 
 function ProjectDraft({
   result,
+  conversationId,
+  messageId,
   canEdit,
   openPage,
 }: {
   result: GraphSuggestion;
+  conversationId: string;
+  messageId: string;
   canEdit: boolean;
   openPage: () => void;
 }) {
@@ -58,10 +62,10 @@ function ProjectDraft({
       if (!draft.endpoints.some(({ startId: id }) => id === selected)) {
         const { placeFlowTemplate } =
           await import('../execution-graph/editor/ExecutionGraphCanvas');
-        let service;
+        let addresses;
         if (proposedService) {
-          const { ports, ...fields } = proposedService;
-          const addresses =
+          const { ports } = proposedService;
+          const generated =
             addAddresses && serverIds.length && ports?.length
               ? (
                   await Promise.all(
@@ -71,18 +75,16 @@ function ProjectDraft({
                   )
                 ).flat()
               : [];
-          service = {
-            ...fields,
-            addresses: [
-              ...new Map(addresses.map(({ name, url }) => [url, { name, url }])).values(),
-            ],
-          };
+          addresses = [...new Map(generated.map(({ name, url }) => [url, { name, url }])).values()];
         }
         const saved = await post<{ startId: string }>(path + '/ai-draft/apply', {
           expectedRevision: current.revision,
-          canvas: { ...canvas, nodes: placeFlowTemplate(draft, canvas) },
-          proposedService: service,
-          proposedArtifacts,
+          conversationId,
+          messageId,
+          positions: Object.fromEntries(
+            placeFlowTemplate(draft, canvas).map(({ id, position }) => [id, position]),
+          ),
+          addresses,
         });
         startId = saved.startId;
       }
@@ -176,6 +178,8 @@ export function AgentToolResult({
       return (
         <ProjectDraft
           result={parsed as unknown as GraphSuggestion}
+          conversationId={conversationId}
+          messageId={id}
           canEdit={canEdit}
           openPage={openPage}
         />

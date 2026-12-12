@@ -24,7 +24,7 @@ var newContainerName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 
 var imageVolumeName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,511}$`)
 
-func (q *request) newImageContainer(ctx context.Context, c *client.Client, m imageAction, job, server string, evidence map[string]string) error {
+func (q *request) newImageContainer(ctx context.Context, c *client.Client, m imageAction, job, server string, evidence map[string]string, verify func(context.Context) error) error {
 	s := m.Container
 	if !newContainerName.MatchString(s.Name) || !dockerinventory.ImageID.MatchString(m.ImageID) {
 		return imageConflict("容器快照无效")
@@ -54,6 +54,9 @@ func (q *request) newImageContainer(ctx context.Context, c *client.Client, m ima
 	for p := range s.Bindings {
 		ports[p] = struct{}{}
 	}
+	if err = verify(ctx); err != nil {
+		return err
+	}
 	created, createErr := c.ContainerCreate(ctx, client.ContainerCreateOptions{Name: s.Name, Config: &container.Config{Image: m.ImageID, Env: vars, Labels: map[string]string{"io.veyops.create-task": job}, ExposedPorts: ports}, HostConfig: &container.HostConfig{PortBindings: s.Bindings, Mounts: s.Mounts}})
 	found, err := c.ContainerInspect(ctx, s.Name, client.ContainerInspectOptions{})
 	if err != nil {
@@ -69,6 +72,9 @@ func (q *request) newImageContainer(ctx context.Context, c *client.Client, m ima
 	evidence["containerId"] = v.ID
 	evidence["imageId"] = m.ImageID
 	if s.Start && !v.State.Running {
+		if err = verify(ctx); err != nil {
+			return uncertainImage("容器已创建，权限或目标发生变化，请核查后再启动")
+		}
 		_, _ = c.ContainerStart(ctx, v.ID, client.ContainerStartOptions{})
 		found, err = c.ContainerInspect(ctx, v.ID, client.ContainerInspectOptions{})
 		if err != nil || !found.Container.State.Running {

@@ -9,7 +9,7 @@ import (
 
 type cleanupRef struct{ artifact, instance string }
 
-// Nest recomputes this digest at confirmation. Keep the JSON.stringify field
+// Recompute the digest at confirmation. Keep the deterministic serialized field
 // order, omitted reason, explicit nulls and unmodified physical_json bytes.
 type cleanupDigestEntry struct {
 	ID       string `json:"id"`
@@ -22,17 +22,11 @@ type cleanupDigestEntry struct {
 	Archive  any    `json:"archive"`
 }
 
-func (q *request) cleanupSelection() ([]object, error) {
-	body, err := q.body("artifacts")
-	if err != nil {
-		return nil, err
-	}
-	input := items(body["artifacts"])
+func cleanupRefs(input []any) ([]cleanupRef, error) {
 	if len(input) < 1 || len(input) > 50 {
 		return nil, reject(400, "请选择 1 到 50 个产物")
 	}
 	var refs []cleanupRef
-	var ids []string
 	for _, value := range input {
 		o := obj(value)
 		ref := cleanupRef{field(o, "artifactId"), field(o, "instanceId")}
@@ -42,8 +36,14 @@ func (q *request) cleanupSelection() ([]object, error) {
 			return nil, reject(400, "无效的产物或实例 ID")
 		}
 		refs = append(refs, ref)
+	}
+	return refs, nil
+}
+func (q *request) cleanupRows(refs []cleanupRef) ([]object, error) {
+	var ids []string
+	for _, ref := range refs {
 		ids = append(ids, ref.artifact)
-		if specified {
+		if ref.instance != "" {
 			ids = append(ids, ref.instance)
 		}
 	}
@@ -55,7 +55,7 @@ func (q *request) cleanupSelection() ([]object, error) {
 		union select r.parent_run_id from execution_flow_runs r join busy_roots x on x.id=r.id where r.parent_run_id is not null
 	)
 	select a.id,a.logical_artifact_id,a.server_id,a.project_id,p.deleted_at,a.storage_type,a.storage_key,
-		a.archive_key,a.physical_key,a.physical_json,a.checksum,a.lifecycle_state,a.pruned_at,a.pinned_at,
+		a.archive_key,a.archive_deleted_at,a.physical_key,a.physical_json,a.checksum,a.size_bytes,a.artifact_kind,a.graph_run_id,a.lifecycle_state,a.pruned_at,a.pinned_at,
 		busy.id as busy_run,busy_roots.id as busy_root,t.status as task_status
 	from artifacts a left join projects p on p.id=a.project_id
 	left join pipeline_runs b on b.id=a.pipeline_run_id left join tasks t on t.id=b.task_id
@@ -179,10 +179,22 @@ func cleanupBlockReason(row object, cleaning bool, protected, graph map[string]b
 }
 
 func (q *request) artifactCleanupPreview() (any, error) {
-	rows, err := q.cleanupSelection()
+	body, err := q.body("artifacts")
 	if err != nil {
 		return nil, err
 	}
+	refs, err := cleanupRefs(items(body["artifacts"]))
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.cleanupRows(refs)
+	if err != nil {
+		return nil, err
+	}
+	return q.cleanupPlan(rows)
+}
+
+func (q *request) cleanupPlan(rows []object) (object, error) {
 	protected, err := q.deploymentAndTaskArtifacts()
 	if err != nil {
 		return nil, err

@@ -1,5 +1,5 @@
-// Package graphadvance settles control-only runs from the publication and
-// input snapshot pinned when the run was enqueued. It never executes tasks.
+// Package graphadvance advances frozen runs. Remote actions are committed as
+// linked tasks and carried out only by the fenced worker.
 package graphadvance
 
 import (
@@ -42,6 +42,7 @@ func seconds(v any, max int64) int64 {
 }
 
 type route struct {
+	commands *commandSet
 	flowruntime.Selection
 	nodes   map[string]object
 	edges   []flowruntime.Edge
@@ -78,7 +79,11 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 		!empty(simple["sources"]) || !empty(simple["composeArtifacts"]) || !plainFinish(obj(simple["finish"])) {
 		return nil, ErrUnsupported
 	}
-	r := &route{nodes: map[string]object{}, matches: map[string]string{}, simple: simple != nil}
+	commands, err := programs(flow, snapshot)
+	if err != nil || commands != nil && simple["commandDigest"] != commands.digest() || commands == nil && simple["commandDigest"] != nil {
+		return nil, ErrUnsupported
+	}
+	r := &route{commands: commands, nodes: map[string]object{}, matches: map[string]string{}, simple: simple != nil}
 	var nodes []flowruntime.Node
 	for _, value := range list(flow["nodes"]) {
 		node := obj(value)
@@ -115,7 +120,7 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 			if !resuming || text(node["flowId"]) == "" || !empty(node["outputs"]) {
 				return nil, ErrUnsupported
 			}
-		case "LOG", "PARALLEL", "JOIN":
+		case "LOG", "PARALLEL", "JOIN", "SHELL", "CHECK", "BUILD":
 		default:
 			return nil, ErrUnsupported
 		}
@@ -129,7 +134,6 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 		e := obj(edge)
 		r.edges = append(r.edges, flowruntime.Edge{From: text(e["from"]), To: text(e["to"]), When: text(e["when"])})
 	}
-	var err error
 	r.Selection, err = flowruntime.Select(nodes, r.edges)
 	if err != nil {
 		return nil, ErrUnsupported

@@ -58,7 +58,7 @@ func controlRunUnavailable() error {
 // Replays still need the same published FLOW_V2 contract, but an accepted
 // run is bound to its own version even if it has since been retired.
 func (q *request) currentRunPublication(in graphStart, replay bool) (*controlRunPlan, error) {
-	graph, err := q.graphRow()
+	graph, err := q.graphRowFor(in.project)
 	if err != nil {
 		return nil, err
 	}
@@ -113,15 +113,43 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 	flow := result.flow
 	nodes := items(flow["nodes"])
 	start := findObject(nodes, "type", "START")
-	config := obj(start["start"])
-	end := obj(findObject(nodes, "type", "END")["finish"])
 	fixed := frozenServerIDs(flow, nil)
 	if in.defaults && len(fixed) != 1 {
 		return &controlRunPlan{confirm: object{"outcome": "NEEDS_CONFIRMATION", "version": in.version, "nodeId": start["id"], "reason": "请先确认本次运行的执行服务器"}}, nil
 	}
+	src, err := q.controlSource(in, result)
+	if err != nil {
+		return nil, err
+	}
+	target, err := q.controlRunTarget(in, start, fixed, commit)
+	if err != nil {
+		return nil, err
+	}
+	return src.plan(in, target, commit)
+}
+
+// Resolve shared inputs once per transaction. All members of a batch must see
+// the same publication, project variables and workspace policy. The snapshot
+// is immutable and does not hold a database transaction during streaming.
+type controlRunSource struct {
+	graphID, slug string
+	flow, env     object
+	entries       []any
+	root          any
+	hasRunner     bool
+}
+
+func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*controlRunSource, error) {
+	flow := publication.flow
+	nodes := items(flow["nodes"])
+	config := obj(findObject(nodes, "type", "START")["start"])
+	end := obj(findObject(nodes, "type", "END")["finish"])
+	if at(config, "execution", "location") == "MANAGER" || at(config, "execution", "groupId") != nil {
+		return nil, reject(400, "请按服务器预览已配置的执行目标")
+	}
 	for _, n := range nodes {
 		switch at(n, "type") {
-		case "START", "END", "LOG", "DELAY", "PARALLEL", "JOIN", "CONDITION", "SWITCH":
+		case "START", "END", "LOG", "DELAY", "PARALLEL", "JOIN", "CONDITION", "SWITCH", "SHELL", "CHECK", "BUILD":
 		default:
 			return nil, controlRunUnavailable()
 		}
@@ -136,13 +164,8 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 		len(items(end["artifacts"])) > 0 || end != nil && !known(end, "workspaceRetention", "artifacts") {
 		return nil, controlRunUnavailable()
 	}
-	target, err := q.controlRunTarget(in, start, fixed, commit)
-	if err != nil {
-		return nil, err
-	}
-	server := field(target, "id")
 	var slug string
-	if err = q.row("select slug from projects where id=? and deleted_at is null", in.project).Scan(&slug); err != nil {
+	if err := q.row("select slug from projects where id=? and deleted_at is null", in.project).Scan(&slug); err != nil {
 		return nil, err
 	}
 	settings, _, _, err := q.operationDefaults(selectedHosts{ProjectIDs: []string{in.project}})
@@ -153,12 +176,22 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 	if err != nil {
 		return nil, err
 	}
+	return &controlRunSource{graphID: publication.graphID, slug: slug, flow: flow, env: env, entries: entries, root: settings["targetWorkspaceRoot"], hasRunner: q.api.GraphRunner != nil}, nil
+}
+
+func (src *controlRunSource) plan(in graphStart, target object, commit bool) (*controlRunPlan, error) {
+	flow, env, entries := src.flow, src.env, src.entries
+	nodes := items(flow["nodes"])
+	config := obj(findObject(nodes, "type", "START")["start"])
+	end := obj(findObject(nodes, "type", "END")["finish"])
+	result := &controlRunPlan{graphID: src.graphID, flow: flow}
+	server := field(target, "id")
 	finish := object{"workspaceRetention": firstValue(end["workspaceRetention"], "KEEP_ON_FAILURE")}
 	if end["artifacts"] != nil {
 		finish["artifacts"], finish["pathArtifactDefinitionIds"], finish["images"] = []any{}, []any{}, []any{}
 	}
 	plan := object{
-		"placement":      object{"location": "TARGET", "target": target, "root": settings["targetWorkspaceRoot"], "projectSlug": slug},
+		"placement":      object{"location": "TARGET", "target": target, "root": src.root, "projectSlug": src.slug},
 		"buildSelection": object{"serverIds": []any{server}, "groupIds": []any{}, "strategy": "PARALLEL", "maxParallel": 1, "failurePolicy": "CONTINUE"},
 		"sources":        []any{}, "environment": env, "finish": finish,
 	}
@@ -182,6 +215,9 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 		}
 	}
 	snapshot := object{"inputs": inputs, "environmentSet": nil, "checkoutProvenance": object{}, "parameterSources": object{}, "credentials": object{}, "simplified": plan, "deliveries": object{}, "children": object{}}
+	if err := graphadvance.BindCommands(flow, snapshot); err != nil || plan["commandDigest"] != nil && !src.hasRunner {
+		return nil, controlRunUnavailable()
+	}
 	selection, missing, err := graphadvance.Select(flow, snapshot)
 	if err != nil {
 		return nil, controlRunUnavailable()
@@ -204,11 +240,10 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 // All FLOW_V2 runs reserve a named execution target, even if they have no
 // remote actions. Resolve the same identity for preview and submission.
 func (q *request) controlRunTarget(in graphStart, start object, fixed []string, commit bool) (object, error) {
-	config := obj(start["start"])
 	issue := func(message string) error {
 		return &problem{status: 400, message: message, planIssue: object{"code": "BUILD_TARGET", "fieldId": "start.execution.serverId", "flowId": in.flowID, "nodeId": start["id"], "nodeName": start["name"], "message": message}}
 	}
-	if at(config, "execution", "location") == "MANAGER" || at(config, "execution", "groupId") != nil || len(fixed) > 1 {
+	if len(fixed) > 1 {
 		return nil, issue("请按服务器预览已配置的执行目标")
 	}
 	server := ""
@@ -247,6 +282,7 @@ func (p *controlRunPlan) previewData(in graphStart) object {
 	simple := selectFields(plan, "environmentEntries", "finish", "artifactInputs", "sources")
 	simple["location"], simple["serverId"], simple["serverName"] = "TARGET", target["id"], target["name"]
 	simple["workspaceRetention"] = at(plan, "finish", "workspaceRetention")
+	scripts := []object{}
 	nodes := make([]object, 0, len(p.selection.Order))
 	routes := make([]object, 0, len(items(p.flow["edges"])))
 	conditional := map[string]int{}
@@ -261,6 +297,9 @@ func (p *controlRunPlan) previewData(in graphStart) object {
 	certain := map[string]bool{p.selection.Order[0]: true}
 	for _, id := range p.selection.Order {
 		n := findObject(items(p.flow["nodes"]), "id", id)
+		if n["type"] == "SHELL" || n["type"] == "CHECK" || n["type"] == "BUILD" {
+			scripts = append(scripts, object{"flowId": in.flowID, "nodeId": id, "nodeName": n["name"], "serverId": target["id"], "serverName": target["name"], "directory": firstValue(at(n, "shell", "directory"), at(n, "build", "repoPath"), ".")})
+		}
 		nodes = append(nodes, object{"nodeId": id, "name": n["name"], "type": n["type"], "selected": slices.Contains(p.selection.Selected, id), "conditional": false})
 		for _, i := range p.selection.Incoming[id] {
 			edge := routes[i]
@@ -274,7 +313,7 @@ func (p *controlRunPlan) previewData(in graphStart) object {
 	}
 	return object{"projectId": in.project, "graphId": p.graphID, "flowId": in.flowID, "flowName": p.flow["name"],
 		"version": in.version, "configurationHash": p.digest, "environmentSet": nil, "parameters": object{}, "parameterSources": object{},
-		"routing": routes, "nodes": nodes, "deliveries": []any{}, "checkouts": []any{}, "scripts": []any{}, "gates": []any{},
+		"routing": routes, "nodes": nodes, "deliveries": []any{}, "checkouts": []any{}, "scripts": scripts, "gates": []any{},
 		"executionPlan": object{"targets": []any{}, "settings": []any{}, "environmentFiles": []any{}, "variables": []any{}, "deferred": []any{}},
 		"planSections":  object{"开始配置与交付": p.digest}, "simplified": simple}
 }
@@ -282,14 +321,19 @@ func (p *controlRunPlan) previewData(in graphStart) object {
 // Control flows only consume ordinary scalar variables. Reject secret and file
 // bindings rather than fabricating an incomplete or unversioned snapshot.
 func (q *request) controlRunEnvironment(project, slug string, config object) (object, []any, error) {
-	variables := object{"VEYOPS_PROJECT_ID": project, "VEYOPS_PROJECT_SLUG": slug}
+	variables := object{}
+	var rows []object
+	if project != "" {
+		variables["VEYOPS_PROJECT_ID"], variables["VEYOPS_PROJECT_SLUG"] = project, slug
+		var err error
+		rows, err = q.projectVars(project)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	sources := map[string]object{}
 	for key := range variables {
 		sources[key] = object{"key": key, "source": "SYSTEM", "isSecret": false}
-	}
-	rows, err := q.projectVars(project)
-	if err != nil {
-		return nil, nil, err
 	}
 	for _, row := range rows {
 		key := field(row, "key")

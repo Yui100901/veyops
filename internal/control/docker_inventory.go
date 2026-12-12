@@ -165,6 +165,7 @@ func (a *API) dockerInventory(r chi.Router) {
 	})
 	a.direct(r, http.MethodGet, "servers/{id}/runtime-services", 200, signed, (*request).runtimeInventory)
 	const actions = "servers/{id}/runtime-services/actions"
+	a.direct(r, http.MethodPost, actions, 201, operator, (*request).controlRuntime)
 	a.route(r, http.MethodGet, actions, 200, signed, (*request).runtimeOperations)
 	a.route(r, http.MethodGet, actions+"/{operation}", 200, signed, (*request).runtimeOperations)
 	a.direct(r, http.MethodPost, actions+"/{operation}/check", 201, operator, (*request).checkRuntimeOperation)

@@ -11,6 +11,7 @@ import (
 
 type Node struct {
 	ID, Type, Fact string
+	Value          *string
 	Step
 }
 type Edge struct {
@@ -92,7 +93,7 @@ func (c *Chain) resolve(f map[string]string) ([]Step, error) {
 		switch n.Type {
 		case "END":
 			return steps, nil
-		case "COMMAND", "START":
+		case "COMMAND", "START", "JOIN":
 			if len(links) != 1 {
 				return nil, invalid
 			}
@@ -106,15 +107,18 @@ func (c *Chain) resolve(f map[string]string) ([]Step, error) {
 			}
 			id = links[0].To
 		case "CONDITION":
-			if !slices.Contains([]string{"OS", "PACKAGE_MANAGER"}, n.Fact) {
+			if n.Value == nil && !slices.Contains([]string{"OS", "PACKAGE_MANAGER"}, n.Fact) {
 				return nil, invalid
 			}
 			value := f[n.Fact]
+			if n.Value != nil {
+				value = *n.Value
+			}
 			id = ""
 			for _, l := range links {
 				if l.When == nil {
 					id = l.To
-				} else if value != "" && *l.When == value {
+				} else if (n.Value != nil || value != "") && *l.When == value {
 					id = l.To
 					break
 				}
@@ -130,7 +134,7 @@ func (p Plan) route(ctx context.Context, t Target, exec Execute, check func(cont
 		return p.Steps, success()
 	}
 	f := map[string]string{}
-	if slices.ContainsFunc(p.OperationChain.Nodes, func(n Node) bool { return n.Type == "CONDITION" }) {
+	if slices.ContainsFunc(p.OperationChain.Nodes, func(n Node) bool { return n.Type == "CONDITION" && n.Value == nil }) {
 		probe, cancel := context.WithTimeout(ctx, min(time.Duration(p.Timeout)*time.Second, 15*time.Second))
 		defer cancel()
 		var buf bytes.Buffer

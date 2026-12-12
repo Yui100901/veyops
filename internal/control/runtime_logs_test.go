@@ -87,12 +87,12 @@ func TestRuntimeLogHTTP(t *testing.T) {
 	controlDatabases(t, testRuntimeLogHTTP)
 }
 
-func testRuntimeLogHTTP(t *testing.T, driver, location string) {
+func setupRuntimeHTTP(t *testing.T, driver, location string, fixture *runtimeLogFixture) (*request, http.Handler, string, string) {
 	db, err := store.Open(t.Context(), driver, location, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
 	if err = db.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -119,11 +119,11 @@ func testRuntimeLogHTTP(t *testing.T, driver, location string) {
 	}
 	credential("ssh", "SSH_PASSWORD", "private-host")
 	credential("project", "ENVIRONMENT_VARIABLE", "private-project")
+	credential("extra", "ENVIRONMENT_VARIABLE", "test")
 	put("insert into projects(id,name,slug,created_by,created_at,updated_at) values('p','shop','shop','user',0,0)")
 	put("insert into services(id,project_id,name,slug,runtime_name,created_at,updated_at) values('s','p','orders','orders','orders',0,0)")
 	put("insert into project_variables(id,project_id,key,credential_id,is_secret) values('v','p','TOKEN','project',1)")
 
-	fixture := runtimeLogFixture{container: strings.Repeat("d", 64)}
 	fixture.revoke = func() {
 		if _, err := q.exec("update auth_sessions set revoked_at=1"); err != nil {
 			t.Error(err)
@@ -131,6 +131,18 @@ func testRuntimeLogHTTP(t *testing.T, driver, location string) {
 	}
 	port, fp := fixture.start(t)
 	put("insert into servers(id,name,host,port,username,credential_id,host_key_fingerprint,created_at,updated_at) values(?,'fixture','127.0.0.1',?,'ops','ssh',?,0,0)", server, port, fp)
+	return q, r, server, token
+}
+
+func testRuntimeLogHTTP(t *testing.T, driver, location string) {
+	fixture := runtimeLogFixture{container: strings.Repeat("d", 64)}
+	q, r, server, token := setupRuntimeHTTP(t, driver, location, &fixture)
+	put := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := q.exec(sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
 	call := func(query string, status int) object {
 		t.Helper()
 		req := httptest.NewRequest("GET", prefix+"servers/"+server+"/runtime-services/logs?"+query, nil)
@@ -184,7 +196,6 @@ func testRuntimeLogHTTP(t *testing.T, driver, location string) {
 	if same := call(docker, 200); same["unchanged"] != true || fixture.dockerReads.Load() != 1 {
 		t.Fatal(same)
 	}
-	credential("extra", "ENVIRONMENT_VARIABLE", "test")
 	put("insert into project_variables(id,project_id,key,credential_id,is_secret) values('v2','p','MORE','extra',1)")
 	if changed := call(docker, 200); changed["unchanged"] != false || strings.Contains(encode(changed["lines"]), "test") || fixture.dockerReads.Load() != 2 {
 		t.Fatal(changed)
@@ -206,13 +217,19 @@ type runtimeLogFixture struct {
 	replace               atomic.Bool
 	info                  atomic.Int32
 	revoke                func()
+	engineAction          func(http.ResponseWriter, *http.Request, string) bool
+	unitAction            func(ssh.Channel, string) bool
 }
 
 func (f *runtimeLogFixture) start(t *testing.T) (int, string) {
 	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("API-Version", "1.48")
 		w.Header().Set("Content-Type", "application/json")
-		switch strings.TrimPrefix(r.URL.Path, "/v1.48") {
+		path := strings.TrimPrefix(r.URL.Path, "/v1.48")
+		if f.engineAction != nil && f.engineAction(w, r, path) {
+			return
+		}
+		switch path {
 		case "/_ping":
 			fmt.Fprint(w, "OK")
 		case "/info":
@@ -243,6 +260,10 @@ func (f *runtimeLogFixture) start(t *testing.T) (int, string) {
 			http.NotFound(w, r)
 		}
 	}))
+	return f.forwardEngine(t, engine)
+}
+
+func (f *runtimeLogFixture) forwardEngine(t *testing.T, engine *httptest.Server) (int, string) {
 	t.Cleanup(engine.Close)
 	_, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -295,7 +316,7 @@ func (f *runtimeLogFixture) start(t *testing.T) (int, string) {
 					} else {
 						for req := range requests {
 							if req.Type == "exec" {
-								f.unit(t, channel, req)
+								wg.Go(func() { f.unit(t, channel, req) })
 								break
 							}
 							req.Reply(false, nil)
@@ -319,6 +340,18 @@ func (f *runtimeLogFixture) unit(t *testing.T, ch ssh.Channel, req *ssh.Request)
 	defer ch.Close()
 	code := uint32(0)
 	cmd := strings.ReplaceAll(p.Command, "'\\''", "'")
+	if strings.Contains(cmd, "VEYOPS_IMAGE_LOCKED") {
+		fmt.Fprintln(ch, "VEYOPS_IMAGE_LOCKED")
+		buf := make([]byte, len("release\n"))
+		if _, err := io.ReadFull(ch, buf); err != nil || string(buf) != "release\n" {
+			code = 1
+		}
+		ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{code}))
+		return
+	}
+	if f.unitAction != nil && f.unitAction(ch, cmd) {
+		return
+	}
 	isLogs := strings.Contains(cmd, "journalctl --system")
 	_, name, ok := strings.Cut(cmd, "Monotonic -- '")
 	name, _, _ = strings.Cut(name, "'")

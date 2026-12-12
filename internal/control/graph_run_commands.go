@@ -23,6 +23,9 @@ func (a *API) graphRunCommandRoutes(r chi.Router) {
 	}
 	register("/flows/{flow}/run", operator, (*request).startGraphRun)
 	register("/flows/{flow}/run-defaults", operator, (*request).startGraphDefaults)
+	register("/flows/{flow}/run-targets", operator, (*request).runGraphBatch)
+	register("/batches/{batch}/members/{run}/preview-retry", operator, (*request).previewGraphRetry)
+	register("/batches/{batch}/members/{run}/retry", operator, (*request).retryGraphMember)
 	register("/runs/{run}/cancel", operator, (*request).cancelGraphRun)
 	register("/runs/{run}/nodes/{node}/decision", admin, (*request).decideGraphRun)
 }
