@@ -1,3 +1,4 @@
+const { seedRetentionArchive } = require('./retention-archive-fixture.cjs');
 const assert = require('node:assert/strict');
 const { execFileSync, spawn } = require('node:child_process');
 const { createHash, randomBytes, randomUUID } = require('node:crypto');
@@ -166,9 +167,12 @@ async function main(driver, urls) {
       [join(frozen, 'tools/migration-baseline/capture.cjs'), 'seed', source],
       { cwd: frozen, env: at('source', source), stdio: 'inherit' },
     );
+    const archivePreview = await seedRetentionArchive(at('source', source));
+    const previewPath = '/artifact-retention/preview';
     let oldCookie;
     await withHost(process.execPath, originalHost, at('source', source), async (origin) => {
       oldCookie = await login(origin, password);
+      assert.deepEqual((await (await request(origin, previewPath, oldCookie)).json()).data, archivePreview);
     });
     await fs.mkdir(join(source, 'workspace'), { recursive: true });
     await fs.writeFile(join(source, 'workspace', 'release.marker'), marker);
@@ -273,6 +277,7 @@ async function main(driver, urls) {
           }
           const api = async (path, body) =>
             (await (await request(origin, path, cookie, body)).json()).data;
+          assert.deepEqual(await api(previewPath), mode === 'upgrade' ? archivePreview : {total: 0, candidates: []});
           assert.ok((await api('/ai/policies')).system);
           assert.equal((await api('/auth/me')).username, 'root');
           if (boot === 0) {
@@ -302,6 +307,7 @@ async function main(driver, urls) {
         // Drain the Go host first; start the original reader on the upgraded
         // database, preserving writes made after the copy was restored.
         await withHost(process.execPath, originalHost, env, async (origin) => {
+          assert.deepEqual((await (await request(origin, previewPath, cookie)).json()).data, archivePreview);
           assert.equal(
             (await (await request(origin, '/auth/me', cookie)).json()).data.username,
             'root',

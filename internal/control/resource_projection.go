@@ -110,6 +110,15 @@ func (q *request) projectRefs(sc referenceScope) (referenceList, error) {
 	if e := q.configuredRefs(sc, &refs); e != nil {
 		return nil, e
 	}
+	graph, err := q.graphAndRunRefs(sc)
+	if err != nil {
+		return nil, err
+	}
+	return q.expandRefs(sc.project, append(refs, graph...))
+}
+
+func (q *request) graphAndRunRefs(sc referenceScope) (referenceList, error) {
+	var refs referenceList
 	if sc.want("DRAFT") {
 		rows, e := q.rows("select id,draft_json from execution_graphs where project_id=?", sc.project)
 		if e != nil {
@@ -224,7 +233,7 @@ func (q *request) projectRefs(sc referenceScope) (referenceList, error) {
 			refs.add(s, "REGISTRY", r["registry_id"])
 		}
 	}
-	return q.expandRefs(sc.project, refs)
+	return refs, nil
 }
 
 func (q *request) expandRefs(project string, refs referenceList) (referenceList, error) {
