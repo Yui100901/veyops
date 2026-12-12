@@ -128,7 +128,7 @@ func (run *execution) step(ctx context.Context, tx *sql.Tx, n *nodeRun, now int6
 	var out object
 	var evidence *string
 	switch n.kind {
-	case "SHELL", "CHECK", "BUILD":
+	case "SHELL", "CHECK", "BUILD", "CHECKOUT":
 		return run.enqueueCommand(ctx, tx, n, now, false)
 	case "START":
 		log = "执行流已开始"
@@ -169,6 +169,9 @@ func (run *execution) step(ctx context.Context, tx *sql.Tx, n *nodeRun, now int6
 		}
 		return n.write(ctx, tx, "WAITING", log, out, started, sql.NullInt64{}, nil)
 	case "END":
+		if plan.commands != nil && len(plan.commands.Outputs) > 0 {
+			return n.write(ctx, tx, "FAILED", "登记产物需要已完成的工作区动作。", nil, at, at, nil)
+		}
 		if plan.simple {
 			log = "执行流已核对交付结果。"
 			out = object{"artifactIds": []string{}, "sources": []string{}}

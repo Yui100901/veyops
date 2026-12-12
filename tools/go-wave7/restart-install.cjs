@@ -1,6 +1,6 @@
 const { seedRetentionArchive } = require('./retention-archive-fixture.cjs');
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const { createHash, randomBytes, randomUUID } = require('node:crypto');
 const { withHost } = require('./host.cjs');
 const fs = require('node:fs/promises');
@@ -78,6 +78,7 @@ async function main(driver, urls) {
     'Set VEYOPS_BINARY and VEYOPS_FROZEN_ROOT',
   );
   const binary = resolve(process.env.VEYOPS_BINARY);
+  const launcher = process.env.VEYOPS_START && resolve(process.env.VEYOPS_START);
   const frozen = resolve(process.env.VEYOPS_FROZEN_ROOT);
   assert.ok(
     execFileSync('git', ['-C', frozen, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() ===
@@ -107,6 +108,25 @@ async function main(driver, urls) {
   const source = join(root, 'source');
   const marker = randomBytes(32);
   try {
+    if (launcher && driver === 'sqlite') {
+      const probe = join(root, 'invalid-config');
+      const env = { ...at('fresh', probe), TASK_EXECUTOR: 'go', WORKER_ENABLED: 'true' };
+      for (const [override, error] of [
+        [{ WORKER_ENABLED: 'false' }, /Stop the old worker/],
+        [{ TASK_EXECUTOR: 'ts' }, /Stop the old worker/],
+        [{ COMPOSE_PROFILES: 'test,split-worker' }, /split-worker profile/],
+        [{ ENCRYPTION_KEY: 'z'.repeat(64) }, /64 hex characters/],
+      ]) {
+        const child = spawnSync(launcher, [], {
+          env: { ...env, ...override },
+          encoding: 'utf8',
+          timeout: 5000,
+        });
+        assert.equal(child.status, 1);
+        assert.match(child.stderr, error);
+        await assert.rejects(fs.stat(probe), { code: 'ENOENT' });
+      }
+    }
     await fs.mkdir(source);
     execFileSync(
       process.execPath,
@@ -233,7 +253,16 @@ async function main(driver, urls) {
       };
       let graphPath, saved, deleted;
       for (let boot = 0; boot < 3; boot++) {
-        await withHost(binary, ['serve', '--standalone'], standalone, async (origin) => {
+        // The archive launcher must find its own assets from any working directory.
+        const start = launcher && boot !== 0;
+        const nativeEnv = { ...standalone };
+        if (start) delete nativeEnv.WEB_DIST;
+        await withHost(start ? launcher : binary, start ? [] : ['serve', '--standalone'], nativeEnv, async (origin) => {
+          if (start) {
+            const page = await fetch(origin + '/');
+            assert.equal(page.status, 200);
+            assert.match(await page.text(), /<script\b[^>]*\bsrc="\/assets\//);
+          }
           const deadline = Date.now() + 10000;
           for (;;) {
             const response = await fetch(origin + '/readyz/worker', {

@@ -1,10 +1,23 @@
 # veyops
 
-以项目为中心、通过 SSH 管理服务器的轻量运维平台。根据 [需求文档](需求文档.md) 开发，技术栈为 **NestJS + React + TypeScript + Kysely**，默认 SQLite，可配置 PostgreSQL，不依赖 Redis 和 Agent。
+以项目为中心、通过 SSH 管理服务器的轻量运维平台。Go 迁移分支使用 **Go API + 内嵌 Worker + React**，默认 SQLite，也可连接外部 PostgreSQL。AI 模型调用使用可选的 TypeScript Agent。原 NestJS API 保留用于迁移对照、分域验证和回退。
 
-当前版本为 **v1.0.0**。支持目标端构建、文件与镜像交付、批量运维、可选 AI、用户管理和备份。安装步骤见 [发布与安装](docs/RELEASES.md)，从接入服务器到首次发布的操作见 [用户使用手册](docs/用户使用手册.md)。
+## 启动 Go 版本
 
-## 启动
+使用 Docker Compose v2，在一个全新的项目目录中配置持久的 `ENCRYPTION_KEY`（64 位十六进制）。Linux 示例仅用于首次创建配置。
+
+```sh
+umask 077
+test -e .env || printf 'ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" > .env
+docker compose up -d --build --wait
+curl -fsS http://127.0.0.1:3000/readyz/worker
+```
+
+浏览器打开 <http://127.0.0.1:3000>，管理员为 `root`。未设置初始密码时可在 `docker compose logs veyops` 中查看首次生成的密码。默认镜像不含 Node，启用可选 Agent 时需设置 `VEYOPS_AI_AGENT_ENABLED=true` 并重新构建。
+
+**已有安装请先阅读[Go 安装与回退](docs/go-install.md)**。应在隔离副本验证迁移，先排空原执行器再交接。下文产品能力包括旧版基线的功能，独立运行的实际范围及未验收项按 [Go 迁移计划](docs/go-core-migration.md) 与 [#105](https://github.com/Yui100901/veyops/issues/105) 至 [#107](https://github.com/Yui100901/veyops/issues/107) 跟踪。原 v1.0.0 归档见[发布与安装](docs/RELEASES.md)。
+
+## 启动 TypeScript 对照环境
 
 需要 Node.js **22.12+（推荐 24 LTS）** 和 npm。
 
@@ -134,15 +147,15 @@ DATABASE_CLIENT=postgres
 DATABASE_URL=postgresql://veyops:password@db.example.internal:5432/veyops
 ```
 
-数据访问使用 Kysely，SQLite 驱动为 `better-sqlite3`，PostgreSQL 驱动为 `pg`。两种数据库共享业务表和版本化迁移。默认 SQLite 使用单 Worker。Docker Compose 从 `.env` 读取相同的 `DATABASE_CLIENT` 和 `DATABASE_URL`，其中数据库主机名必须能从容器访问。如果数据库在同一个 Compose 网络内，可用数据库服务名作为主机名。
+Go 版本使用纯 Go SQLite 驱动和 pgx，TypeScript 对照环境使用 Kysely、`better-sqlite3` 和 `pg`。两种数据库共享业务表和版本化迁移。默认 SQLite 使用单 Worker。Docker Compose 从 `.env` 读取相同的 `DATABASE_CLIENT` 和 `DATABASE_URL`，其中数据库主机名必须能从容器访问。如果数据库在同一个 Compose 网络内，可用数据库服务名作为主机名。
 
 切换数据库只会切换连接，现有数据保留在原库。PostgreSQL 账号需对应用所在 schema 有建表权限。多进程共用 PostgreSQL 时还需共享 `DATA_DIR` 和 `ENCRYPTION_KEY`，并保持主机时钟同步。
 
 管理员可在「系统设置」修改目标端工作根目录、单批运维并行目标数和单台服务器的共享任务并发。单批运维默认同时执行 10 台服务器，支持设置为 1–100。同服务器的运行按入队顺序分配执行槽，不同服务器分别调度。日志随任务记录保留。删除已结束的任务或执行流运行记录时，其日志一并清理，已登记的产物和审计仍可查询。
 
-### 单独启动 Worker
+### 旧版独立 Worker 的回退入口
 
-默认启动方式在 API 进程内运行 Worker。分开运行时，在共同配置中设置 `WORKER_ENABLED=false`，并分别启动 API 与 Worker。
+Go 版仅支持内嵌 Worker。以下独立 Worker 步骤仅适用于已完成停机和兼容性检查的 TypeScript 对照环境。分开运行时，在共同配置中设置 `WORKER_ENABLED=false`，并分别启动 API 与 Worker。
 
 ```text
 npm start
@@ -155,7 +168,7 @@ npm run start:worker
 
 排查服务监控更新缓慢时，管理员和运维员可查询 `GET /api/v1/service-monitor-queues`，查看状态和历史日志分别有多少位置已到期、多久没有采到新数据。每个采集进程分别为状态和日志安排并发，同一队列在一台服务器上同时只采一个位置。跨进程通过数据库租约避免重复采集同一位置，多 Worker 的总并发会随进程数增加。[服务管理与运行日志](docs/API.md#服务管理与运行日志)
 
-使用 Docker Compose 时同样在 `.env` 中设置 `WORKER_ENABLED=false`，再运行 `docker compose --profile split-worker up -d --build`。独立 Worker 共用数据卷，并在 API 就绪后启动。
+使用 Docker Compose 时同样在 `.env` 中设置 `WORKER_ENABLED=false`，再运行 `docker compose -f docker-compose.nest.yml --profile split-worker up -d --build`。独立 Worker 共用数据卷，并在 API 就绪后启动。
 
 管理员可在「系统设置 → 备份管理」创建、校验和下载备份。备份包含数据库、任务日志、托管产物和数据目录中的配置。将主密钥与备份分开保存。恢复使用维护 CLI，先设置 `WORKER_ENABLED=false`，核对历史和待执行任务后再启动 Worker。步骤见 [备份与恢复](docs/BACKUP.md)。
 

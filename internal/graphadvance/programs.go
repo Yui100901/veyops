@@ -10,9 +10,13 @@ import (
 )
 
 type commandSet struct {
+	History   *taskworker.GraphHistory   `json:",omitempty"`
+	Checkouts []taskworker.GraphCheckout `json:",omitempty"`
 	Steps     map[string][]taskworker.Step
 	Target    taskworker.Target
 	Workspace taskworker.CanvasWorkspace
+	Inputs    []taskworker.GraphInput `json:",omitempty"`
+	Outputs   []taskworker.GraphPath  `json:",omitempty"`
 }
 
 // BindCommands extends the reviewed configuration with the normalized programs
@@ -56,6 +60,9 @@ func plainConfig(c object, keys ...string) bool {
 
 func programs(flow, snapshot object) (*commandSet, error) {
 	set := &commandSet{Steps: map[string][]taskworker.Step{}}
+	if err := bindCheckouts(flow, obj(snapshot["simplified"]), set); err != nil {
+		return nil, err
+	}
 	for _, raw := range list(flow["nodes"]) {
 		n := obj(raw)
 		id := text(n["id"])
@@ -90,6 +97,9 @@ func programs(flow, snapshot object) (*commandSet, error) {
 		}
 	}
 	if len(set.Steps) == 0 {
+		if set.History != nil {
+			return nil, ErrUnsupported
+		}
 		return nil, nil
 	}
 	s := obj(snapshot["simplified"])
@@ -103,6 +113,9 @@ func programs(flow, snapshot object) (*commandSet, error) {
 		return nil, ErrUnsupported
 	}
 	t := set.Target
+	if set.History != nil && !set.History.Valid(t) {
+		return nil, ErrUnsupported
+	}
 	if t.ID == "" || t.Username == "" || t.Host == "" || t.Port < 1 || t.Port > 65535 || t.CredentialID == "" || t.CredentialNonce == "" || t.HostKeyFingerprint == "" {
 		return nil, ErrUnsupported
 	}
@@ -120,6 +133,9 @@ func programs(flow, snapshot object) (*commandSet, error) {
 	}
 	if w.Validate(steps) != nil {
 		return nil, ErrUnsupported
+	}
+	if err := set.bindPaths(flow, s); err != nil {
+		return nil, err
 	}
 	set.Workspace = w
 	return set, nil

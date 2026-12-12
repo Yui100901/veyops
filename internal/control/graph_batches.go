@@ -40,11 +40,22 @@ type nativeGraphBatch struct {
 	issues  []error
 }
 
-func (b *nativeGraphBatch) preview(i int) (object, error) {
+func (b *nativeGraphBatch) preview(q *request, i int) (object, error) {
 	if err := b.issues[i]; err != nil {
 		return nil, err
 	}
-	plan, err := b.source.plan(b.in, b.targets[i], false)
+	in := b.in
+	if len(b.source.git) > 0 {
+		var err error
+		in.gitPins, err = q.resolveGraphGit(in, b.source.flow, []string{field(b.targets[i], "id")})
+		if err != nil {
+			return nil, err
+		}
+		if err = q.authorize(operator, false); err != nil {
+			return nil, err
+		}
+	}
+	plan, err := b.source.plan(in, b.targets[i], false)
 	if err != nil {
 		return nil, err
 	}
@@ -121,6 +132,9 @@ func (q *request) prepareNativeBatch() (previewJob, error) {
 }
 
 func (b *nativeGraphBatch) confirm(ids []string) ([]*controlRunPlan, error) {
+	if len(b.source.git) > 0 && b.in.gitPins == nil {
+		return nil, &needGraphGit{flow: b.source.flow, ids: ids}
+	}
 	plans := make([]*controlRunPlan, len(ids))
 	hashes := make([][2]string, len(ids))
 	var failures, changed []object
@@ -163,7 +177,7 @@ func (q *request) runGraphBatch() (any, error) {
 		return nil, err
 	}
 	var created []string
-	result, err := q.write(operator, false, func(q *request) (any, error) {
+	result, err := q.graphGitTransaction(&in, true, func(q *request) (any, error) {
 		if err := q.lockRunProject(in.project); err != nil {
 			return nil, err
 		}

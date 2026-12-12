@@ -101,7 +101,9 @@ func (j previewJob) run(progress func(object)) (object, error) {
 				var r object
 				var e error
 				if j.native != nil {
-					r, e = j.native.preview(i)
+					probe := *j.q
+					probe.Request = probe.Request.WithContext(child)
+					r, e = j.native.preview(&probe, i)
 				} else {
 					r, e = j.q.graphCall(child, j.path+"/"+j.ids[i], []byte("{}"))
 				}
@@ -221,6 +223,7 @@ func (j previewJob) serve(w http.ResponseWriter) {
 	send(object{"type": "result", "data": data})
 }
 func (a *API) graphPreviewRoutes(r chi.Router) {
+	a.splitPreviewRoutes(r)
 	for _, stream := range []bool{false, true} {
 		p := graphPrefix + "/flows/{flow}/preview-targets"
 		if stream {

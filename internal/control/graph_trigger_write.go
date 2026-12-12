@@ -17,6 +17,8 @@ import (
 )
 
 type graphRule struct {
+	probeBindings                               map[string]string
+	prepared                                    *triggerPreparation
 	id, project, graph, flow, name, kind, actor string
 	cfg                                         object
 	version, updated                            int64
@@ -110,7 +112,7 @@ func (q *request) triggerConfig(check bool, stamp int64) (*graphRule, []int64, e
 	}
 	if b["parameterMappings"] != nil {
 		m := obj(b["parameterMappings"])
-		if m == nil || len(encode(m)) > 32768 || len(m) > 0 && !r.enabled {
+		if m == nil || len(encode(m)) > 32768 || len(m) > 64 {
 			return r, nil, reject(400, "触发参数映射无效或过大")
 		}
 		cfg["parameterMappings"] = m
@@ -219,6 +221,22 @@ func (q *request) triggerConfig(check bool, stamp int64) (*graphRule, []int64, e
 			return r, times, nil
 		}
 		return r, times, err
+	}
+	if !r.enabled && len(obj(r.cfg["parameterMappings"])) > 0 {
+		flow, _ := triggerFlow(def, r.flow)
+		if _, err := triggerArtifactParameters(flow, obj(r.cfg["parameterMappings"])); err != nil {
+			return r, times, err
+		}
+	}
+	if !r.enabled && prior == nil {
+		flow, _ := triggerFlow(def, r.flow)
+		if sourceRule(r, flow) {
+			scope, err := q.triggerCheckout(r, flow)
+			if err != nil {
+				return r, times, err
+			}
+			r.cfg["sourceId"] = scope.source
+		}
 	}
 	if r.enabled {
 		if err := q.validateTriggerPlan(r, def); err != nil {

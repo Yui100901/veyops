@@ -74,13 +74,16 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 		return nil, ErrUnsupported
 	}
 	simple := obj(snapshot["simplified"])
-	if (snapshot["simplified"] != nil && simple == nil) || simple["release"] != nil || simple["workspaceSource"] != nil ||
-		!empty(simple["imageOutputs"]) || !empty(simple["pathArtifacts"]) || !empty(simple["artifactInputs"]) ||
-		!empty(simple["sources"]) || !empty(simple["composeArtifacts"]) || !plainFinish(obj(simple["finish"])) {
+	if (snapshot["simplified"] != nil && simple == nil) || simple["release"] != nil ||
+		!empty(simple["imageOutputs"]) ||
+		resuming && simple["sourceValidationOnly"] != nil || !empty(simple["composeArtifacts"]) || !plainFinish(obj(simple["finish"])) {
 		return nil, ErrUnsupported
 	}
 	commands, err := programs(flow, snapshot)
 	if err != nil || commands != nil && simple["commandDigest"] != commands.digest() || commands == nil && simple["commandDigest"] != nil {
+		return nil, ErrUnsupported
+	}
+	if commands == nil && (!empty(simple["pathArtifacts"]) || !empty(simple["artifactInputs"]) || !empty(obj(simple["finish"])["artifacts"]) || !empty(obj(simple["finish"])["pathArtifactDefinitionIds"])) {
 		return nil, ErrUnsupported
 	}
 	r := &route{commands: commands, nodes: map[string]object{}, matches: map[string]string{}, simple: simple != nil}
@@ -91,11 +94,11 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 		switch kind {
 		case "START":
 			start := obj(node["start"])
-			if !empty(start["artifacts"]) || !empty(start["sources"]) || start["release"] != nil || start["workspaceRebuild"] == true {
+			if commands == nil && (!empty(start["artifacts"]) || start["workspaceRebuild"] == true) || start["release"] != nil {
 				return nil, ErrUnsupported
 			}
 		case "END":
-			if r.end != "" || !empty(node["outputs"]) || !plainFinish(obj(node["finish"])) {
+			if r.end != "" || !empty(node["outputs"]) || commands == nil && (!empty(obj(node["finish"])["artifacts"]) || !empty(obj(node["finish"])["pathArtifactDefinitionIds"])) || !plainFinish(obj(node["finish"])) {
 				return nil, ErrUnsupported
 			}
 			r.end = id
@@ -120,7 +123,7 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 			if !resuming || text(node["flowId"]) == "" || !empty(node["outputs"]) {
 				return nil, ErrUnsupported
 			}
-		case "LOG", "PARALLEL", "JOIN", "SHELL", "CHECK", "BUILD":
+		case "LOG", "PARALLEL", "JOIN", "SHELL", "CHECK", "BUILD", "CHECKOUT":
 		default:
 			return nil, ErrUnsupported
 		}
@@ -142,8 +145,8 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 }
 
 func plainFinish(f object) bool {
-	return f["requireRelease"] == nil && f["workspaceDefinitionId"] == nil && empty(f["artifacts"]) &&
-		empty(f["images"]) && empty(f["pathArtifactDefinitionIds"]) && empty(f["services"])
+	return f["requireRelease"] == nil && f["workspaceDefinitionId"] == nil &&
+		empty(f["images"]) && empty(f["services"])
 }
 
 // The input is frozen. A missing value remains unresolved (the condition

@@ -244,6 +244,7 @@ func serve(ctx context.Context, standalone bool) error {
 						return api.GraphRunner.Tick(ctx)
 					}),
 					periodicScan(3*time.Second, api.GraphTriggerSweep()),
+					periodicScan(5*time.Second, api.AgentFailureSweep(queue.CheckOwner)),
 					periodicScan(3*time.Second, api.ArtifactCleanupSweep(queue.CheckOwner)),
 					periodicScan(time.Hour, api.RetiredArchiveSweep()))
 			}

@@ -460,6 +460,10 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 		if j.Kind == "DOCKER_FLEET" {
 			r = h.DockerFleet(step, j, b, check)
 			result = r
+		} else if j.Kind == "GRAPH_MODULE" && p.GraphCommand.Checkout && p.GraphCommand.History == nil {
+			r = h.checkoutGraph(step, j, b.Target, workspace, steps, i, emit, check)
+		} else if j.Kind == "GRAPH_MODULE" && (s.Key == "capture" || s.Key == "materialize") {
+			r = h.graphPaths(step, j, b.Target, workspace, first && i == 0)
 		} else if j.Kind == "IMAGE_OPERATION" {
 			r = h.ImageDownload(step, j, b, check)
 			result = r

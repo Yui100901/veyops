@@ -192,6 +192,8 @@ jobs:
           tar -xzf *.tar.gz
           ./veyops/veyops version
           test -s veyops/apps/agent/dist/worker.js
+          test -x veyops/start.sh
+          test ! -e veyops/apps/api
       - uses: actions/upload-artifact@v4
         with:
           name: veyops-migration-linux-amd64
@@ -202,6 +204,7 @@ jobs:
       - name: Reopen fresh and upgraded installations on both databases, then check rollback reads
         env:
           VEYOPS_BINARY: ${{ runner.temp }}/install/veyops/veyops
+          VEYOPS_START: ${{ runner.temp }}/install/veyops/start.sh
           WEB_DIST: ${{ runner.temp }}/install/veyops/apps/web/dist
           VEYOPS_FROZEN_ROOT: ${{ runner.temp }}/frozen
         run: |
@@ -256,3 +259,11 @@ jobs:
           node tools/go-wave3/commands.cjs postgres
           node --test apps/api/dist/tests/config-file-distribution.test.js apps/api/dist/tests/task-log-retention.test.js
           node tools/acceptance/config-file-distribution-browser.cjs
+
+  standalone-container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test native Compose startup with and without the optional Node Agent
+        run: bash tools/go-wave7/container-install.sh

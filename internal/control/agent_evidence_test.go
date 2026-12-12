@@ -165,3 +165,29 @@ func TestAgentDeploymentDiagnosis(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestAgentInspectionBoundaries(t *testing.T) {
+	out := agentHostFacts("os=ubuntu\npassword=private-token\ninit=systemd\nnodeVersion=private-token\nuid=0\nfreeKiB=12\nprobeComplete=1\n")
+	if out["os"] != "ubuntu" || out["freeKiB"] != "12" || strings.Contains(encode(out), "private-token") {
+		t.Fatal(out)
+	}
+	if agentHostFacts("uid=0\n") != nil || agentHostFacts("uid=0\nuid=1\nprobeComplete=1\n") != nil {
+		t.Fatal("incomplete or contradictory probe")
+	}
+	host := uuid.NewString()
+	turn := chatTurn{page: object{"kind": "COMMAND_TARGETS", "serverIds": []any{host}}}
+	for _, args := range []object{
+		{"serverIds": []any{host, uuid.NewString()}},
+		{"serverIds": []any{host, host}},
+		{"serverIds": []any{host}, "command": "echo unsafe"},
+		{"serverIds": []any{}},
+	} {
+		if _, err := turn.inspectionTargets(&request{}, args); err == nil {
+			t.Fatal("unscoped target", args)
+		}
+	}
+	turn.page = object{"kind": "TASK", "taskId": uuid.NewString()}
+	if _, allowed := turn.tools(); allowed[inspectTool] {
+		t.Fatal("inspection offered outside page")
+	}
+}

@@ -28,7 +28,7 @@ func (q *request) eventInput(api bool) (string, object, error) {
 	if api {
 		key = field(b, "eventId")
 	}
-	if !deliveryKey.MatchString(key) || b["inputValue"] != nil && !validTriggerText(b["inputValue"], 500) || b["repositoryId"] != nil && !catalogRunID.MatchString(field(b, "repositoryId")) || b["commitSha"] != nil && !deliveryCommit.MatchString(field(b, "commitSha")) {
+	if !deliveryKey.MatchString(key) || b["inputValue"] != nil && !validTriggerText(b["inputValue"], 500) || b["repositoryId"] != nil && !catalogRunID.MatchString(field(b, "repositoryId")) || b["commitSha"] != nil && (!deliveryCommit.MatchString(field(b, "commitSha")) || strings.Trim(field(b, "commitSha"), "0") == "") {
 		return "", nil, reject(400, "触发事件标识或参数无效")
 	}
 	if b["ref"] != nil {
@@ -60,6 +60,18 @@ func (q *request) invokeTrigger() (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	before, err := q.loadRule(id)
+	if err != nil {
+		return nil, err
+	}
+	if before.project != q.graphProject() || before.kind != "API" || !before.enabled {
+		return nil, reject(404, "已启用的 API 规则不存在")
+	}
+	meta["invokedBy"], meta["eventSource"] = q.user.ID, "API"
+	prepared, err := q.prepareRequestEvent(before, key, meta, false, providerDelivery{})
+	if err != nil {
+		return nil, err
+	}
 	var created []string
 	out, err := q.write(operator, false, func(w *request) (any, error) {
 		if err := w.lockRunProject(w.graphProject()); err != nil {
@@ -72,7 +84,10 @@ func (q *request) invokeTrigger() (any, error) {
 		if r.project != w.graphProject() || r.kind != "API" || !r.enabled {
 			return nil, reject(404, "已启用的 API 规则不存在")
 		}
-		meta["invokedBy"], meta["eventSource"] = w.user.ID, "API"
+		if !sameTrigger(before, r) || w.user.ID != meta["invokedBy"] {
+			return nil, reject(409, "规则或操作者已变更，请重新投递")
+		}
+		r.prepared = prepared
 		event, runs, err := w.dispatchEvent(r, key, meta, false)
 		created = runs
 		return event, err
@@ -119,14 +134,15 @@ func (q *request) receiveGraphWebhook(test bool) (any, error) {
 	if err != nil || q.authenticateHook(before, false) != nil {
 		return nil, reject(401, "Webhook 验证失败")
 	}
-	if before.cfg["webhookProtocol"] != "SIGNED" {
-		return nil, reject(409, "请先在执行流中完成仓库和分支绑定")
-	}
-	key, meta, err := q.eventInput(false)
+	key, meta, provider, err := q.hookDelivery(field(before.cfg, "webhookProtocol"))
 	if err != nil {
 		return nil, err
 	}
 	meta["eventSource"] = before.cfg["webhookProtocol"]
+	prepared, err := q.prepareRequestEvent(before, key, meta, test, provider)
+	if err != nil {
+		return nil, err
+	}
 	var created []string
 	out, err := q.jobTransaction(func() (any, error) {
 		if err := q.lockRunProject(before.project); err != nil {
@@ -136,7 +152,7 @@ func (q *request) receiveGraphWebhook(test bool) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if r.project != before.project || r.cfg["revision"] != before.cfg["revision"] || r.version != before.version || r.enabled != before.enabled {
+		if !sameTrigger(before, r) {
 			return nil, reject(409, "规则已变更，请重新投递")
 		}
 		if err = q.authenticateHook(r, true); err != nil {
@@ -145,6 +161,7 @@ func (q *request) receiveGraphWebhook(test bool) (any, error) {
 		if !r.enabled && !test {
 			return nil, reject(404, "规则已暂停")
 		}
+		r.prepared = prepared
 		event, runs, err := q.dispatchEvent(r, key, meta, test)
 		created = runs
 		return event, err
@@ -155,21 +172,54 @@ func (q *request) receiveGraphWebhook(test bool) (any, error) {
 	return out, err
 }
 
+func sameTrigger(a, b *graphRule) bool {
+	return a.project == b.project && a.actor == b.actor && a.flow == b.flow && a.kind == b.kind && a.cfg["revision"] == b.cfg["revision"] && a.version == b.version && a.enabled == b.enabled
+}
+
+func (q *request) priorGraphEvent(id, key, hash string) (object, error) {
+	prior, err := q.rows(`select e.id,e.status,coalesce(e.run_id,c.run_id) as "runId",e.event_key as "eventId",e.request_hash,e.error,e.graph_version as version,e.duplicate_of as "duplicateOf",e.input_value from execution_graph_trigger_events e left join execution_graph_trigger_events c on c.id=e.duplicate_of where e.trigger_id=? and e.event_key=?`, id, key)
+	if err != nil || len(prior) == 0 {
+		return nil, err
+	}
+	out := prior[0]
+	if out["request_hash"] != hash {
+		return nil, reject(409, "该事件标识已用于另一组触发参数")
+	}
+	delete(out, "request_hash")
+	out["metadata"], err = parseObject(out["input_value"])
+	delete(out, "input_value")
+	return out, err
+}
+
+// A replay must not require a working SSH connection. Repeat the check
+// under the project lock after probing in case another caller won the race.
+func (q *request) prepareRequestEvent(r *graphRule, key string, meta object, test bool, provider providerDelivery) (*triggerPreparation, error) {
+	hash := selectionHash([]any{key, test, meta})
+	if r.cfg["webhookProtocol"] == "GITEA" {
+		hash = selectionHash([]any{key, test, meta, provider.clone, provider.name, provider.unsupported})
+	}
+	if prior, err := q.priorGraphEvent(r.id, key, hash); err != nil {
+		return nil, err
+	} else if prior != nil {
+		return &triggerPreparation{hash: hash}, nil
+	}
+	p, err := q.prepareDelivery(r, meta, test, provider)
+	if err != nil {
+		return nil, err
+	}
+	p.hash = hash
+	return p, nil
+}
+
 // Idempotency, event history, run creation and audit share the transaction
 // holding the project lock. No remote execution is started until it commits.
 func (q *request) dispatchEvent(r *graphRule, key string, meta object, test bool) (object, []string, error) {
 	hash := selectionHash([]any{key, test, meta})
-	prior, err := q.rows(`select id,status,run_id as "runId",event_key as "eventId",request_hash,error,graph_version as version from execution_graph_trigger_events where trigger_id=? and event_key=?`, r.id, key)
-	if err != nil {
-		return nil, nil, err
+	if r.prepared != nil && r.prepared.hash != "" {
+		hash = r.prepared.hash
 	}
-	if len(prior) > 0 {
-		out := prior[0]
-		if out["request_hash"] != hash {
-			return nil, nil, reject(409, "该事件标识已用于另一组触发参数")
-		}
-		delete(out, "request_hash")
-		return out, nil, nil
+	if prior, err := q.priorGraphEvent(r.id, key, hash); err != nil || prior != nil {
+		return prior, nil, err
 	}
 	actor, err := q.triggerOwner(r)
 	if err != nil {
@@ -182,8 +232,23 @@ func (q *request) dispatchEvent(r *graphRule, key string, meta object, test bool
 	status := "QUEUED"
 	message := ""
 	var runs []string
+	var parameters any
 	var first any
+	duplicate, skip, err := q.confirmObservation(r, meta)
+	if err != nil {
+		return nil, nil, err
+	}
+	if skip {
+		return nil, nil, q.saveObservation(r, "", now())
+	}
 	switch {
+	case r.prepared != nil && r.prepared.status != "":
+		status, message = r.prepared.status, r.prepared.reason
+	case duplicate != "":
+		status, message = "IGNORED", "该分支变化已有触发事件"
+		if err = q.row("select run_id from execution_graph_trigger_events where id=?", duplicate).Scan(&first); err != nil {
+			return nil, nil, err
+		}
 	case !triggerMatches(r.cfg, meta):
 		status = "IGNORED"
 		message = "推送仓库或分支与规则不匹配"
@@ -209,6 +274,9 @@ func (q *request) dispatchEvent(r *graphRule, key string, meta object, test bool
 			status, message = "REJECTED", p.message
 			break
 		}
+		if len(obj(in.inputs["parameters"])) > 0 {
+			parameters = encode(in.inputs["parameters"])
+		}
 		for _, plan := range plans {
 			run := uuid.NewString()
 			if first == nil {
@@ -216,7 +284,10 @@ func (q *request) dispatchEvent(r *graphRule, key string, meta object, test bool
 			}
 			in.key = "trigger-" + selectionHash([]string{event, plan.server})
 			in.hash = selectionHash([]any{in.key, hash, plan.digest})
-			plan.snapshot["trigger"] = object{"id": r.id, "eventId": event, "kind": r.kind, "revision": r.cfg["revision"]}
+			trigger := selectFields(meta, "eventSource", "sourceId", "repositoryId", "ref", "commitSha", "previousCommitSha", "checkoutNodeId", "upstreamRunId", "upstreamStatus", "upstreamVersion", "scheduledAt", "invokedBy")
+			trigger["id"], trigger["eventId"], trigger["kind"], trigger["revision"] = r.id, event, r.kind, r.cfg["revision"]
+			trigger["triggeredAt"] = firstValue(meta["scheduledAt"], now())
+			plan.snapshot["trigger"] = trigger
 			if err = q.insertControlRun(in, plan, run); err != nil {
 				return nil, nil, err
 			}
@@ -224,8 +295,8 @@ func (q *request) dispatchEvent(r *graphRule, key string, meta object, test bool
 		}
 	}
 	stamp := now()
-	_, err = q.exec(`insert into execution_graph_trigger_events(id,trigger_id,event_key,request_hash,input_value,status,run_id,error,created_at,finished_at,graph_version,flow_id,rule_revision)
- values(?,?,?,?,?,?,?,?,?,?,?,?,?)`, event, r.id, key, hash, encode(meta), status, first, optionalString(message), stamp, stamp, r.version, r.flow, r.cfg["revision"])
+	_, err = q.exec(`insert into execution_graph_trigger_events(id,trigger_id,event_key,request_hash,input_value,status,run_id,error,created_at,finished_at,graph_version,flow_id,rule_revision,duplicate_of,resolved_inputs)
+ values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, event, r.id, key, hash, encode(meta), status, first, optionalString(message), stamp, stamp, r.version, r.flow, r.cfg["revision"], optionalString(duplicate), parameters)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -234,8 +305,13 @@ func (q *request) dispatchEvent(r *graphRule, key string, meta object, test bool
 			return nil, nil, err
 		}
 	}
+	if status != "REJECTED" {
+		if err = q.saveObservation(r, event, stamp); err != nil {
+			return nil, nil, err
+		}
+	}
 	if err = q.audit("execution-graph.trigger.invoke", "execution-graph-trigger", r.id, object{"eventId": event, "status": status, "runCount": len(runs)}); err != nil {
 		return nil, nil, err
 	}
-	return object{"id": event, "eventId": key, "status": status, "runId": first, "error": optionalString(message), "version": r.version}, runs, nil
+	return object{"id": event, "eventId": key, "duplicateOf": optionalString(duplicate), "metadata": meta, "status": status, "runId": first, "error": optionalString(message), "version": r.version}, runs, nil
 }

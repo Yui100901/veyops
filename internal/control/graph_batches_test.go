@@ -130,6 +130,20 @@ func testGraphTargetBatches(t *testing.T, driver, location string) {
 	}
 	put("update servers set is_active=1 where id=?", ids[1])
 	data := check(call(preview, args), 201)
+	const split = "flows/run/_preview-targets"
+	ticket := check(call(split, args), 201)
+	if encode(ticket["serverIds"]) != encode(ids) {
+		t.Fatal(ticket)
+	}
+	member := split + "/" + field(ticket, "batchId") + "/"
+	check(call(member+uuid.NewString(), object{}), 409)
+	for i, id := range ids {
+		got := check(call(member+id, object{}), 201)
+		if got["configurationHash"] != at(items(data["targets"])[i], "preview", "configurationHash") {
+			t.Fatal("split preview differs from batch")
+		}
+		check(call(member+id, object{}), 409)
+	}
 	stream := call(preview+"/stream", args)
 	lines := strings.Split(strings.TrimSpace(stream.Body.String()), "\n")
 	if stream.Code != 200 || len(lines) != 5 || !strings.Contains(lines[4], field(data, "configurationHash")) || !strings.Contains(lines[4], `"type":"result"`) || strings.Contains(stream.Body.String(), "private-nonce") {

@@ -83,16 +83,41 @@ func (run *execution) enqueueCommand(ctx context.Context, tx *sql.Tx, n *nodeRun
 	}
 	steps := cmds.Steps[n.key]
 	title := n.name
+	binding := taskworker.GraphCommand{RunID: run.id, NodeRowID: n.id, Token: run.marker, First: first, Cleanup: cleanup}
+	if cmds.History != nil && n.kind == "CHECKOUT" && !first {
+		return n.write(ctx, tx, "SUCCESS", "已从历史目录还原，跳过代码拉取。", object{"checkoutSkipped": "HISTORICAL_WORKSPACE", "sources": cmds.checkoutOutput()}, millis(now), millis(now), nil)
+	}
+	if first && cmds.History != nil {
+		binding.History = cmds.History
+		if n.kind != "CHECKOUT" {
+			steps = append([]taskworker.Step{historyStep()}, steps...)
+		}
+	}
+	if n.kind != "END" && n.kind != "CHECKOUT" {
+		binding.Inputs = cmds.Inputs
+		for _, i := range cmds.Inputs {
+			if i.Source != "CURRENT" && binding.History == nil {
+				steps = append([]taskworker.Step{{Key: "materialize", Name: "核验并准备输入产物", Command: ":", Timeout: 1800}}, steps...)
+				break
+			}
+		}
+	}
 	if cleanup {
 		title = "清理执行工作区"
 		steps = []taskworker.Step{{Key: "cleanup", Name: title, Command: ":", Timeout: 120}}
+	}
+	if n.kind == "END" && len(cmds.Outputs) > 0 && run.join(n).State == "ready" {
+		title = "核验并登记工作区产物"
+		binding.Outputs = cmds.Outputs
+		steps = append([]taskworker.Step{{Key: "capture", Name: title, Command: ":", Timeout: 1800}}, steps...)
 	}
 	// Keep the task payload in the existing lower-camel API representation.
 	programs := make([]object, 0, len(steps))
 	for _, s := range steps {
 		programs = append(programs, object{"key": s.Key, "name": s.Name, "command": s.Command, "directory": s.Directory, "timeout": s.Timeout})
 	}
-	payload := object{"graphCommand": taskworker.GraphCommand{RunID: run.id, NodeRowID: n.id, Token: run.marker, First: first, Cleanup: cleanup},
+	binding.Checkout = n.kind == "CHECKOUT"
+	payload := object{"graphCommand": binding,
 		"canvasWorkspace": cmds.Workspace, "steps": programs, "strategy": "SEQUENTIAL", "timeout": 300, "failurePolicy": "STOP", "maxParallel": 1,
 		"targets": []object{{"id": t.ID, "name": t.Name, "host": t.Host, "port": t.Port, "username": t.Username, "hostKeyFingerprint": t.HostKeyFingerprint, "credentialId": t.CredentialID, "credentialNonce": t.CredentialNonce}}}
 	data, err := json.Marshal(payload)
@@ -158,14 +183,35 @@ func (run *execution) observeCommand(ctx context.Context, tx *sql.Tx, n *nodeRun
 		finished = millis(now)
 	}
 	out := object{"taskId": n.task.String}
+	if n.kind == "CHECKOUT" && status == "SUCCESS" {
+		out["sources"] = run.route.commands.checkoutOutput()
+		if run.route.commands.History != nil {
+			out["checkoutSkipped"] = "HISTORICAL_WORKSPACE"
+		}
+	}
 	if n.kind == "END" && status == "SUCCESS" {
-		if _, err = tx.ExecContext(ctx, "update execution_flow_runs set workspace_cleaned_at=$1 where id=$2", finished, run.id); err != nil {
+		var cleaned bool
+		if err := tx.QueryRowContext(ctx, "select exists(select 1 from task_steps where task_id=$1 and step_key='cleanup' and status='SUCCESS')", n.task.String).Scan(&cleaned); err != nil {
 			return err
+		}
+		if cleaned {
+			if _, err = tx.ExecContext(ctx, "update execution_flow_runs set workspace_cleaned_at=$1 where id=$2", finished, run.id); err != nil {
+				return err
+			}
 		}
 		if run.join(n).State != "ready" {
 			status = "SKIPPED"
 		}
 		out["sources"], out["artifactIds"] = []string{}, []string{}
+		if status == "SUCCESS" && len(run.route.commands.Outputs) > 0 {
+			ok, err := run.captureResult(ctx, tx, n, out)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return n.write(ctx, tx, "NEEDS_ATTENTION", "产物登记回执不完整，请核查执行目录。", out, started, finished, nil)
+			}
+		}
 	}
 	return n.write(ctx, tx, status, "任务已结束，请查看任务日志。", out, started, finished, nil)
 }
@@ -189,8 +235,12 @@ func (run *execution) completeWorkspace(ctx context.Context, tx *sql.Tx, n *node
 		}
 	}
 	retention := run.route.commands.Workspace.Retention
-	if !uncertain && (retention == "ALWAYS_CLEAN" || retention == "KEEP_ON_FAILURE" && !failure && gate == "ready") {
-		return run.enqueueCommand(ctx, tx, n, now, true)
+	cleanup := !uncertain && (retention == "ALWAYS_CLEAN" || retention == "KEEP_ON_FAILURE" && !failure && gate == "ready")
+	if uncertain && gate == "ready" && len(run.route.commands.Outputs) > 0 {
+		return n.write(ctx, tx, "NEEDS_ATTENTION", "工作区动作结果不明，已保留现场。", nil, millis(now), millis(now), nil)
+	}
+	if cleanup || gate == "ready" && len(run.route.commands.Outputs) > 0 {
+		return run.enqueueCommand(ctx, tx, n, now, cleanup)
 	}
 	if gate != "ready" {
 		return n.write(ctx, tx, "SKIPPED", "上游节点未成功，已保留工作区。", nil, n.started, millis(now), nil)

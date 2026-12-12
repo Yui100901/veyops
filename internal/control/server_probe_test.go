@@ -76,12 +76,14 @@ func authenticatedProbe(t *testing.T, q *request, call func(string, string, obje
 							break
 						}
 						var payload struct{ Command string }
-						if req.Type != "exec" || ssh.Unmarshal(req.Payload, &payload) != nil || (payload.Command != inventoryUnits && payload.Command != serverProbe && payload.Command != configfile.Command && payload.Command != snapshotCommand && payload.Command != linuxMetricCommand && payload.Command != linuxConfigurationProbe) {
+						if req.Type != "exec" || ssh.Unmarshal(req.Payload, &payload) != nil || (payload.Command != agentInspectionScript && payload.Command != inventoryUnits && payload.Command != serverProbe && payload.Command != configfile.Command && payload.Command != snapshotCommand && payload.Command != linuxMetricCommand && payload.Command != linuxConfigurationProbe) {
 							req.Reply(false, nil)
 							continue
 						}
 						req.Reply(true, nil)
-						if payload.Command == inventoryUnits {
+						if payload.Command == agentInspectionScript {
+							fmt.Fprintf(session, "os=debian\nuid=0\nnodeVersion=v22.7.4\npassword=%s\nprobeComplete=1\n", pw)
+						} else if payload.Command == inventoryUnits {
 							fmt.Fprintln(session, "example.service loaded active running example\nVEYOPS_UNIT_FILES\nexample.service enabled enabled")
 						} else if payload.Command == linuxConfigurationProbe {
 							fmt.Fprintf(session, "kernel=6.%d\narchitecture=x86_64\n", kernelRevision.Load())
@@ -128,6 +130,14 @@ func authenticatedProbe(t *testing.T, q *request, call func(string, string, obje
 	offer := data(call("POST", "servers/host-key/probe", host, 201))
 	server := data(call("POST", "servers", object{"name": "local-probe", "host": host["host"], "port": host["port"], "username": "ops", "credentialId": cid, "hostKeyAcceptanceToken": offer["acceptanceToken"]}, 201))
 	id := field(server, "id")
+	targets, err := q.sshTargets([]string{id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inspection := q.inspectAgentHost(targets[0])
+	if inspection["status"] != "PARTIAL" || at(inspection, "facts", "nodeVersion") != "v22.7.4" || at(inspection, "facts", "dockerDaemon") != "unknown" || strings.Contains(encode(inspection), pw) {
+		t.Fatal(inspection)
+	}
 	testMixedDockerSection(t, call, id)
 	for unit, want := range map[string]string{"example.service": "RUNNING", "absent.service": "MISSING"} {
 		op := uuid.NewString()

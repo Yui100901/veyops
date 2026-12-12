@@ -52,18 +52,39 @@ func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (gra
 	if v := firstValue(meta["value"], r.cfg["inputValue"]); v != nil {
 		in.inputs["value"] = v
 	}
-	if err := validateGraphInputs(in.inputs); err != nil {
-		return in, nil, "", err
-	}
 	flow, err := triggerFlow(def, r.flow)
 	if err != nil {
 		return in, nil, "", err
 	}
-	if len(obj(r.cfg["parameterMappings"])) > 0 {
-		return in, nil, "", reject(400, "所选执行流没有可自动映射的参数，请核对开始节点")
+	if mappings := obj(r.cfg["parameterMappings"]); len(mappings) > 0 {
+		parameters, err := triggerArtifactParameters(flow, mappings)
+		if err != nil {
+			return in, nil, "", err
+		}
+		in.inputs["parameters"] = parameters
 	}
-	if r.cfg["cronMode"] == "POLL" || field(r.cfg, "sourceId") != "" || r.cfg["webhookProtocol"] == "GITEA" || r.cfg["webhookProtocol"] == "BEARER" {
-		return in, nil, "", reject(400, "仓库事件和轮询需要绑定可检出的源码与固定分支")
+	if err := validateGraphInputs(in.inputs); err != nil {
+		return in, nil, "", err
+	}
+	in.gitValidation = !commit
+	if r.prepared != nil {
+		in.gitPins = r.prepared.pins
+	}
+	var resolvedRef string
+	if sourceRule(r, flow) {
+		scope, err := q.triggerCheckout(r, flow)
+		if err != nil {
+			return in, nil, "", err
+		}
+		resolvedRef = scope.ref
+		if !commit {
+			r.cfg["sourceId"] = scope.source
+		} else {
+			if r.prepared == nil || r.prepared.scope != scope || r.prepared.head == "" || meta["commitSha"] != r.prepared.head {
+				return in, nil, "", reject(409, "触发来源或分支已变化，请重新投递")
+			}
+			in.gitEvent = selectFields(meta, "sourceId", "repositoryId", "ref", "commitSha")
+		}
 	}
 	ids, err := batchServerIDs(in, flow)
 	if err != nil {
@@ -95,7 +116,24 @@ func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (gra
 			return in, nil, "", reject(403, "请先复核目标服务器的 SSH 身份并授权自动执行")
 		}
 	}
-	pin := selectionHash([]any{r.project, r.version, r.flow, batch.targets, batch.source.env, batch.source.entries, batch.source.root})
+	bindings := []any{r.project, r.version, r.flow, batch.targets, batch.source.env, batch.source.entries, batch.source.root}
+	if len(batch.source.git) > 0 {
+		bindings = append(bindings, batch.source.git, resolvedRef)
+		if !commit {
+			r.probeBindings = make(map[string]string, len(ids))
+			for i, id := range ids {
+				r.probeBindings[id] = graphGitBinding(in, batch.targets[i], batch.source.git)
+			}
+		}
+	}
+	// Artifact bindings are frozen per target in the simplified execution plan.
+	if len(plans) > 0 {
+		snapshot := obj(plans[0].snapshot["simplified"])
+		if len(items(snapshot["artifactInputs"])) > 0 || len(items(snapshot["pathArtifacts"])) > 0 {
+			bindings = append(bindings, snapshot["artifactInputs"], snapshot["pathArtifacts"])
+		}
+	}
+	pin := selectionHash(bindings)
 	return in, plans, pin, nil
 }
 
@@ -176,4 +214,30 @@ func (q *request) checkFollowingRules(graph string, def object, version, stamp i
 func triggerMatches(cfg, meta object) bool {
 	return (cfg["repositoryId"] == nil || cfg["repositoryId"] == meta["repositoryId"]) &&
 		(cfg["ref"] == nil || cfg["ref"] == meta["ref"]) && strings.HasPrefix(field(meta, "ref"), field(cfg, "refPrefix"))
+}
+
+// FLOW_V2 exposes version selectors for manually selected artifact inputs.
+// Only explicit fixed IDs can satisfy those inputs in an unattended run.
+func triggerArtifactParameters(flow, mappings object) (object, error) {
+	allowed := map[string]bool{}
+	start := findObject(items(flow["nodes"]), "type", "START")
+	for _, raw := range items(at(start, "start", "artifacts")) {
+		input := obj(raw)
+		if input["source"] == "RUN_PARAMETER" {
+			key := field(input, "key")
+			if key == "" {
+				key = field(input, "artifactDefinitionId")
+			}
+			allowed["artifact:"+key] = true
+		}
+	}
+	params := object{}
+	for key, raw := range mappings {
+		m := obj(raw)
+		if !allowed[key] || !known(m, "source", "value") || m["source"] != "VALUE" || !catalogRunID.MatchString(field(m, "value")) {
+			return nil, reject(400, "触发参数只能为开始节点的手动产物输入指定固定版本")
+		}
+		params[key] = m["value"]
+	}
+	return params, nil
 }

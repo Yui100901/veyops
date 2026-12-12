@@ -10,6 +10,8 @@ trap 'rm -rf -- "$stage"' EXIT
 app="$stage/veyops"
 mkdir -p "$app/apps/web" "$app/apps/agent/dist"
 install -m 755 "$VEYOPS_BINARY" "$app/veyops"
+install -m 755 tools/go-wave7/start.sh "$app/start.sh"
+install -m 644 docs/go-install.md "$app/README.md"
 cp -R apps/web/dist "$app/apps/web/dist"
 test -s "$app/apps/web/dist/index.html"
 install -m 644 apps/agent/dist/{worker,model}.js "$app/apps/agent/dist/"

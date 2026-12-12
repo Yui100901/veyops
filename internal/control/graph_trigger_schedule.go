@@ -47,8 +47,42 @@ func (a *API) GraphTriggerSweep() func(context.Context, int64) error {
 }
 
 func (q *request) scheduledRule(id, project string, at int64) error {
+	before, err := q.loadRule(id)
+	if err != nil {
+		return err
+	}
+	if before.project != project || !before.enabled {
+		return nil
+	}
+	var prepared *triggerPreparation
+	var cronMeta object
+	switch before.kind {
+	case "CRON":
+		if !before.due.Valid || before.due.Int64 > at {
+			return nil
+		}
+		cronMeta = object{"eventSource": "CRON", "scheduledAt": before.due.Int64}
+		if before.cfg["cronMode"] == "POLL" {
+			cronMeta["eventSource"] = "POLL"
+			cronMeta["checkedAt"] = at
+		}
+		prepared, err = q.prepareDelivery(before, cronMeta, false, providerDelivery{})
+	case "UPSTREAM":
+		candidates, e := q.upstreamTriggers(before)
+		if e != nil {
+			return e
+		}
+		if len(candidates) > 0 {
+			prepared, err = q.prepareDelivery(before, object{}, false, providerDelivery{})
+		}
+	default:
+		return nil
+	}
+	if err != nil {
+		return err
+	}
 	var created []string
-	_, err := q.jobTransaction(func() (any, error) {
+	_, err = q.jobTransaction(func() (any, error) {
 		if err := q.lockRunProject(project); err != nil {
 			return nil, err
 		}
@@ -56,7 +90,7 @@ func (q *request) scheduledRule(id, project string, at int64) error {
 		if err != nil {
 			return nil, err
 		}
-		if !r.enabled || r.project != project || r.kind != "CRON" && r.kind != "UPSTREAM" {
+		if !sameTrigger(before, r) || r.due != before.due {
 			return nil, nil
 		}
 		if _, err = q.triggerOwner(r); err != nil {
@@ -71,6 +105,7 @@ func (q *request) scheduledRule(id, project string, at int64) error {
 			q.user.ID = r.actor
 			return nil, q.audit("execution-graph.trigger.pause", "execution-graph-trigger", id, object{"reason": "OWNER_REVOKED"})
 		}
+		r.prepared = prepared
 		deliver := func(key string, meta object) error {
 			_, runs, err := q.dispatchEvent(r, key, meta, false)
 			created = append(created, runs...)
@@ -84,17 +119,30 @@ func (q *request) scheduledRule(id, project string, at int64) error {
 			if err != nil {
 				return nil, err
 			}
+			key := "cron-" + strconv.FormatInt(r.due.Int64, 10)
+			if r.cfg["cronMode"] == "POLL" {
+				key = "poll:" + strconv.FormatInt(r.due.Int64, 10)
+				out, runs, e := q.dispatchEvent(r, key, cronMeta, false)
+				if e != nil {
+					return nil, e
+				}
+				created = append(created, runs...)
+				var failure any
+				if out["status"] == "REJECTED" {
+					failure = out["error"]
+				}
+				_, err = q.exec("update execution_graph_triggers set next_at=?,source_checked_at=?,source_error=? where id=?", next, at, failure, id)
+				return nil, err
+			}
 			if _, err = q.exec("update execution_graph_triggers set next_at=? where id=?", next, id); err != nil {
 				return nil, err
 			}
-			key := "cron-" + strconv.FormatInt(r.due.Int64, 10)
-			return nil, deliver(key, object{"eventSource": "CRON", "scheduledAt": r.due.Int64})
+			return nil, deliver(key, cronMeta)
 		}
-		since := r.updated
-		if v, ok := r.cfg["enabledSince"].(float64); ok && v > 0 {
-			since = int64(v)
+		if prepared == nil {
+			return nil, nil
 		}
-		rows, err := q.rows(flowruntime.UpstreamCandidates("sqlite", field(r.cfg, "upstreamStatus")), project, r.cfg["upstreamFlowId"], since, id)
+		rows, err := q.upstreamTriggers(r)
 		if err != nil {
 			return nil, err
 		}
@@ -112,4 +160,12 @@ func (q *request) scheduledRule(id, project string, at int64) error {
 		q.advanceBatch(created)
 	}
 	return err
+}
+
+func (q *request) upstreamTriggers(r *graphRule) ([]object, error) {
+	since := r.updated
+	if v, ok := r.cfg["enabledSince"].(float64); ok && v > 0 {
+		since = int64(v)
+	}
+	return q.rows(flowruntime.UpstreamCandidates("sqlite", field(r.cfg, "upstreamStatus")), r.project, r.cfg["upstreamFlowId"], since, r.id)
 }

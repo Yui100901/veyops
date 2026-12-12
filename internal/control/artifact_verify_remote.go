@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/Yui100901/veyops/internal/transport"
+	"github.com/Yui100901/veyops/internal/workspace"
 )
 
 //go:embed artifact_verify.sh
@@ -70,7 +71,7 @@ func (q *request) artifactScript(ev artifactEvidence) (string, error) {
 		}
 		head += "mode=slot\nkind=" + shellArgument(field(p, "kind")) + "\ninstance=" + shellArgument(instance) + "\nexpected=" + shellArgument(file) + "\nlinks=" + links + "\n"
 	}
-	return head + strings.ReplaceAll(artifactVerificationScript, "\r\n", "\n"), nil
+	return head + workspace.RemoteDigest() + strings.ReplaceAll(artifactVerificationScript, "\r\n", "\n"), nil
 }
 
 func (q *request) probeRemoteArtifact(ev artifactEvidence, receipt string) artifactCheck {

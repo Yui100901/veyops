@@ -1,0 +1,80 @@
+# 维序 Go 版安装与回退
+
+默认容器和安装包的 `start.sh` 使用同一套启动步骤。入口先检查旧 Worker 配置、主密钥和前端文件，再运行 `./veyops migrate`，最后用 `./veyops serve --standalone` 接管 HTTP、定时任务与内嵌 Worker。进程直接接收 SIGTERM。独立运行不访问 Nest。裸命令 `./veyops serve` 保留给迁移期的分域网关。
+
+## 全新安装
+
+任选以下方式。只在全新实例生成新的主密钥。将其单独备份，升级和恢复始终使用同一个值。密码、数据库连接串和密钥均不要提交到仓库。
+
+### 从 Linux 归档运行
+
+在只有这次下载的归档和校验文件的目录操作。核对文件来源与预期提交后启动。下列命令使用 Bash，`DATA_DIR` 指向归档之外的新目录。
+
+```sh
+sha256sum -c veyops-*.tar.gz.sha256
+tar -xzf veyops-*.tar.gz
+cat veyops/REVISION
+umask 077
+mkdir -m 700 instance && openssl rand -hex 32 > instance/key
+export DATA_DIR="$PWD/instance/data"
+export DATABASE_PATH="$DATA_DIR/database/app.db"
+export ENCRYPTION_KEY="$(cat instance/key)"
+./veyops/start.sh
+```
+
+服务监听 `127.0.0.1:3000`。启动脚本从环境变量读取配置，不自动加载 `.env`。重启时仅需重新导出配置并运行脚本。使用服务管理器时为其配置持久环境变量和至少 45 秒的停机宽限期。服务账号应只对数据目录有写权限。可选 Agent 使用归档内的 `apps/agent/dist/worker.js`，需要 PATH 中有 Node 24 并设置 `VEYOPS_AI_AGENT_ENABLED=true`。缺少运行时或入口脚本时，启动脚本会发出警告并禁用 AI。
+
+### 从源码构建容器
+
+在仓库根目录新建仅当前用户可读的 `.env`，至少设置 `ENCRYPTION_KEY`。通过 `openssl rand -hex 32` 生成 64 位十六进制值。使用 Docker Compose v2 构建。默认容器只带 Go 核心、React 静态文件、CA 证书和 PostgreSQL 等工具。可选 Agent 需要在构建之前设置 `VEYOPS_AI_AGENT_ENABLED=true`，该构建会带上 Node 与 Agent 脚本。切换后重新构建镜像。
+
+```sh
+docker compose up -d --build --wait
+docker compose logs veyops
+```
+
+默认仅通过宿主机环回地址暴露端口，数据在 `veyops-data` 命名卷中。Compose 项目名决定卷名。容器用户 UID 为 1000。启用 HTTPS 反代时设置 `COOKIE_SECURE=true`，保留原始 Host。
+
+### 配置与检查
+
+| 配置项 | 行为 |
+| --- | --- |
+| `ADMIN_PASSWORD` | 仅用于空库初始化管理员 `root`。留空则生成随机密码并在初始化成功时输出一次。 |
+| `DATABASE_CLIENT=sqlite` | 默认使用 `DATA_DIR/database/app.db`。覆盖数据目录时，建议一并显式设置 `DATABASE_PATH`，确保直接调用备份命令时使用相同文件。 |
+| `DATABASE_CLIENT=postgres` | 还须提供 `DATABASE_URL`，指向已创建的隔离数据库，账号需对目标 schema 有建表权限。使用 PostgreSQL 备份和恢复时需提供与服务端版本兼容的 `pg_dump`、`pg_restore`。 |
+| `GO_WORKER_MAX_JOBS` | 1 至 100 的整数。未设置时沿用 `WORKER_CONCURRENCY`，未指定两者时默认 4。 |
+| `PORT` | 归档运行时为监听端口，Compose 中为宿主机映射端口。 |
+
+在另一终端检查 HTTP 服务和已取得执行权的 Worker。登录后核对服务列表、工作区、既有任务日志和会话能否读取。
+
+```sh
+curl -fsS http://127.0.0.1:3000/api/v1/health
+curl -fsS http://127.0.0.1:3000/readyz/worker
+```
+
+## 从旧版交接
+
+1. 记录原始提交、镜像摘要、数据库版本、Compose 项目名、数据卷与配置。核对同一修订的 `http-route-ownership` 报告，包括每组路由、表写入点、任务和定时器。按项目实际使用的流程在无 Nest 的副本上验证，特别检查触发、执行、产物、发布、监控与 AI 工具。尚未移交的任务种类不得继续受理。
+2. 暂停写流量与自动触发，停止领取，记录待执行和在途任务、目标、触发槽、日志位置及回执。排空或核查未完成操作。对于旧版 split-worker 部署，使用原 Compose 配置执行 `docker compose --profile split-worker stop -t 45 worker veyops`。同时检查宿主机服务和其他容器，确保没有其他写入者。禁止删除卷。
+3. 停机后保留一份不可变备份。SQLite 复制整个数据目录及数据库相关文件。PostgreSQL 用 `pg_dump -Fc` 备份，另存数据目录。用新目录、新库或独立卷演练还原，确保演练环境无法连接生产 SSH、仓库与通知目标。切换前处理所有结果未知的操作，保存人工核对记录，不直接重发。
+4. 只有一个 Go 实例接管。清除 `COMPOSE_PROFILES=split-worker`、`WORKER_ENABLED=false`、`TASK_EXECUTOR=ts` 和旧网关分流变量。启动脚本拒绝前三类冲突。检查旧租约已经释放，核对 `/readyz/worker`、迁移账本、历史运行与当前服务版本，再恢复流量。切换初期逐项检查同一触发槽和确认标识仅执行一次。
+
+## 回退
+
+先暂停入口和自动调度，记录切换后新增的写入和远端结果，停止 Go 并等待排空。备份切换后的数据库与数据目录，在隔离副本验证旧版本对新增数据的兼容性。确认兼容后，使用先前记录的镜像、主密钥和配置启动旧版，核对新增凭据、会话、任务日志、在途状态和远端记录。若新增写入无法被旧版读取，应保持暂停并完成数据对账。直接覆盖为迁移前快照会丢失切换后的写入。
+
+仓库中的 `Dockerfile.nest` 和 `docker-compose.nest.yml` 用于构建和验证过渡环境。冻结基线为 `4757176a9e33888eb86dceee6f0e86a2789b6f1f`。旧版独立 Worker 必须在 API 配置了 `WORKER_ENABLED=false` 并确认 Go 已退出之后启用。仅在完成兼容验证后恢复任务受理，核对重复确认不会重放结果不明的远端操作。
+
+## 构建与验收
+
+在同一提交的干净仓库根目录使用 Go 1.27、Node 24、npm 和 Linux 归档工具构建。无需编译 Nest API。
+
+```sh
+npm ci -w apps/agent -w apps/web --include-workspace-root
+npm run build -w apps/agent -w apps/web
+mkdir -p artifacts
+GOWORK=off CGO_ENABLED=0 go build -mod=readonly -trimpath -o artifacts/veyops ./cmd/veyops
+VEYOPS_BINARY="$PWD/artifacts/veyops" bash tools/go-wave7/package.sh artifacts/install
+```
+
+`tools/go-wave7/container-install.sh` 使用临时 Compose 项目构建两种镜像，验证无 Node 的核心与带 Agent 的重启、登录和就绪状态。双库升级、旧版回读与中断恢复演练使用 `restart-install.cjs` 和 `commands.cjs --worker-handoff`。完整切换仍需核对同一提交上的真服务测试与各业务验收记录。

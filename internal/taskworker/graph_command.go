@@ -19,11 +19,15 @@ const linkedGraphTask = `tasks.task_type='GRAPH_MODULE' and tasks.origin='USER' 
 
 // GraphCommand is issued exclusively by the transactional graph runner.
 type GraphCommand struct {
-	RunID     string `json:"runId"`
-	NodeRowID string `json:"nodeRowId"`
-	Token     string `json:"token"`
-	First     bool   `json:"first"`
-	Cleanup   bool   `json:"cleanup"`
+	History   *GraphHistory `json:"workspaceSource,omitempty"`
+	Checkout  bool          `json:"checkout,omitempty"`
+	RunID     string        `json:"runId"`
+	NodeRowID string        `json:"nodeRowId"`
+	Token     string        `json:"token"`
+	First     bool          `json:"first"`
+	Cleanup   bool          `json:"cleanup"`
+	Inputs    []GraphInput  `json:"inputs,omitempty"`
+	Outputs   []GraphPath   `json:"outputs,omitempty"`
 }
 
 func (p Plan) graphSession(steps []Step) (*canvasSession, bool) {
@@ -37,6 +41,28 @@ func (p Plan) graphSession(steps []Step) (*canvasSession, bool) {
 	s, err := p.CanvasWorkspace.session(g.RunID, steps)
 	if err != nil {
 		return nil, false
+	}
+	if g.History != nil && (!g.First || g.Cleanup || len(steps) == 0 || steps[0].Key != "materialize" || len(p.Targets) != 1 || !g.History.Valid(p.Targets[0])) {
+		return nil, false
+	}
+	if len(g.Inputs) > 0 {
+		if len(p.Targets) != 1 || len(g.Inputs) > 20 || g.Cleanup || len(g.Outputs) > 0 {
+			return nil, false
+		}
+		for _, i := range g.Inputs {
+			if !i.Valid(p.Targets[0]) || i.Source != "CURRENT" && (len(steps) == 0 || steps[0].Key != "materialize") {
+				return nil, false
+			}
+			s.exports += i.exports()
+		}
+	}
+	if g.Cleanup {
+		s.exports = ""
+	}
+	for _, step := range steps {
+		if len(s.exports)+len(canvasQuote(step.Command))+len(canvasQuote(step.Directory))+len(s.parent) > 120*1024 {
+			return nil, false
+		}
 	}
 	s.marker = ".veyops-owner-" + g.Token
 	s.retention = "ALWAYS_KEEP"
@@ -57,13 +83,24 @@ func (q *Queue) checkGraphCommand(ctx context.Context, tx *sql.Tx, j *Job) error
 	err := tx.QueryRowContext(ctx, q.sql(`select exists(select 1 from execution_flow_runs r
  join execution_node_runs n on n.run_id=r.id join users u on u.id=r.created_by join projects p on p.id=r.project_id
  where r.id=$1 and n.id=$2 and n.task_id=$3 and r.execution_server_id=$4
- and n.status='RUNNING' and r.status='RUNNING' and r.execution_admitted_at is not null
- and r.deleted_at is null and p.deleted_at is null and u.status='ACTIVE' and u.role in ('ADMIN','OPERATOR') and u.must_change_password=0)`), g.RunID, g.NodeRowID, j.ID, j.graphServer).Scan(&ok)
+ and n.status='RUNNING' and r.status='RUNNING' and r.execution_admitted_at is not null and (n.node_type='CHECKOUT')=$5
+ and r.deleted_at is null and p.deleted_at is null and u.status='ACTIVE' and u.role in ('ADMIN','OPERATOR') and u.must_change_password=0)`), g.RunID, g.NodeRowID, j.ID, j.graphServer, g.Checkout).Scan(&ok)
 	if err != nil {
 		return err
 	}
 	if !ok {
 		return ErrLease
+	}
+	if len(g.Inputs) > 0 {
+		var project string
+		if err := tx.QueryRowContext(ctx, "select project_id from execution_flow_runs where id=$1", g.RunID).Scan(&project); err != nil {
+			return err
+		}
+		for _, i := range g.Inputs {
+			if err := i.Definition().current(ctx, tx, project); err != nil {
+				return err
+			}
+		}
 	}
 	return CheckGraphAutomation(ctx, tx, g.RunID)
 }

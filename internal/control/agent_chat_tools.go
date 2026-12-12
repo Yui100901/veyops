@@ -151,6 +151,10 @@ func (turn *chatTurn) tools() ([]object, map[string]bool) {
 	add("get_project", "查询指定项目的仓库、默认分支、服务和环境。", "projectId", "REPOSITORY", "SERVICE", "PIPELINE")
 	add("list_project_resources", "查询项目产物及变量集合的标识，不返回变量值。", "projectId")
 	add("list_execution_flows", "列出项目当前发布的执行流。", "projectId", "SERVICE")
+	if kind == "" || kind == "COMMAND_TARGETS" {
+		defs = append(defs, agentInspectionSchema())
+		allowed[inspectTool] = true
+	}
 	add("list_servers", "列出授权范围内服务器的名称、地址、系统和最近登记状态。", "", "COMMAND_TARGETS")
 	add("list_tasks", "列出当前可见的最近任务。", "")
 	add(diagnoseTool, "读取授权任务的失败阶段、退出码和故障分类。不会返回原始日志或执行修复。", "taskId", "TASK")

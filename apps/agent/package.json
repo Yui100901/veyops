@@ -4,5 +4,8 @@
   "private": true,
   "scripts": {
     "build": "tsc -b"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0"
   }
 }

@@ -1,0 +1,185 @@
+package taskworker
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path"
+	"regexp"
+	"strings"
+	"unicode"
+
+	"github.com/Yui100901/veyops/internal/secrets"
+	"github.com/google/uuid"
+)
+
+// GraphPath freezes a named entry from the project catalog. No user supplied
+// absolute path or server-side capability may enter the task payload.
+type GraphPath struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Kind         string `json:"kind"`
+	RelativePath string `json:"relativePath"`
+	Revision     int64  `json:"revision"`
+}
+
+type GraphInput struct {
+	DefinitionID string `json:"artifactDefinitionId"`
+	Key          string `json:"key"`
+	Name         string `json:"name"`
+	Kind         string `json:"kind"`
+	Source       string `json:"source"`
+	Parameter    string `json:"parameterId"`
+	Variable     string `json:"environmentVariable"`
+	Alias        string `json:"legacyEnvironmentVariable,omitempty"`
+	RelativePath string `json:"relativePath"`
+	Slug         string `json:"slug"`
+	Revision     int64  `json:"revision"`
+	ArtifactID   string `json:"artifactId,omitempty"`
+	Fingerprint  string `json:"fingerprint,omitempty"`
+	ServerID     string `json:"sourceServerId,omitempty"`
+	HostKey      string `json:"sourceHostKeyFingerprint,omitempty"`
+}
+
+func (i GraphInput) Definition() GraphPath {
+	return GraphPath{i.DefinitionID, i.Slug, i.Kind, i.RelativePath, i.Revision}
+}
+
+// The persisted v1 physical identity is hashed here, never copied into the
+// preview or command. Re-read it before every consuming job.
+type GraphPhysical struct {
+	Kind         string `json:"kind"`
+	Location     string `json:"location"`
+	Owner        string `json:"owner"`
+	Path         string `json:"path"`
+	Token        string `json:"ownerToken"`
+	ServerID     string `json:"serverId"`
+	HostKey      string `json:"hostKeyFingerprint"`
+	RelativePath string `json:"sourceRelativePath"`
+	Digest       string `json:"sha256"`
+	Bytes        int64  `json:"sizeBytes"`
+	Collection   string `json:"collection,omitempty"`
+	SnapshotRun  string `json:"snapshotRunId,omitempty"`
+	SnapshotMode string `json:"snapshotMode,omitempty"`
+	FileName     string `json:"fileName,omitempty"`
+}
+
+var graphChecksum = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var graphPathVariable = regexp.MustCompile(`^VEYOPS_ARTIFACT_[A-Z0-9_]{1,255}$`)
+var errGraphPath = errors.New("产物定义、实物归属或完整性已变化")
+
+func validPathID(s string) bool {
+	id, err := uuid.Parse(s)
+	return err == nil && id.String() == s
+}
+
+func (d GraphPath) Valid() bool {
+	name := d.RelativePath
+	if !validPathID(d.ID) || d.Name == "" || d.Kind != "DIRECTORY" && d.Kind != "FILE" || d.Kind == "FILE" && name == "." ||
+		name == "" || len(name) > 4096 || path.IsAbs(name) || path.Clean(name) != name || strings.Contains(name, "\\") || strings.ContainsFunc(name, unicode.IsControl) {
+		return false
+	}
+	for _, part := range strings.Split(name, "/") {
+		if part == ".." || part == ".git" || part == ".env" || strings.HasPrefix(part, ".env.") || part == ".veyops" || strings.HasPrefix(part, ".veyops-owner-") {
+			return false
+		}
+	}
+	return true
+}
+
+func (d GraphPath) current(ctx context.Context, tx *sql.Tx, project string) error {
+	if !d.Valid() {
+		return errGraphPath
+	}
+	var valid bool
+	if err := tx.QueryRowContext(ctx, `select exists(select 1 from project_artifact_definitions where project_id=$1 and id=$2 and slug=$3 and kind=$4 and coalesce(relative_path,'.')=$5 and updated_at=$6)`,
+		project, d.ID, d.Name, d.Kind, d.RelativePath, d.Revision).Scan(&valid); err != nil {
+		return err
+	}
+	if !valid {
+		return errGraphPath
+	}
+	return nil
+}
+
+func (i GraphInput) Valid(t Target) bool {
+	if !i.Definition().Valid() || !graphPathVariable.MatchString(i.Variable) || i.Alias != "" && !graphPathVariable.MatchString(i.Alias) {
+		return false
+	}
+	if i.Source == "CURRENT" {
+		return i.ArtifactID == "" && i.Fingerprint == ""
+	}
+	return (i.Source == "FIXED" || i.Source == "RUN_PARAMETER") && validPathID(i.ArtifactID) && graphChecksum.MatchString(i.Fingerprint) && i.ServerID == t.ID && i.HostKey == t.HostKeyFingerprint
+}
+
+// ResolveGraphPath accepts only a single active instance or an unambiguous
+// logical version from this project. An unmanaged file or a different server
+// is never substituted for an approved input.
+func ResolveGraphPath(ctx context.Context, tx *sql.Tx, vault *secrets.Vault, project string, d GraphPath, id string) (string, GraphPhysical, string, error) {
+	var p GraphPhysical
+	if tx == nil || vault == nil || !validPathID(id) || !d.Valid() {
+		return "", p, "", errGraphPath
+	}
+	rows, err := tx.QueryContext(ctx, `select id,server_id,storage_key,physical_json,checksum,size_bytes
+	from artifacts where project_id=$1 and artifact_definition_id=$2 and artifact_kind=$3 and (id=$4 or logical_artifact_id=$4)
+	and lifecycle_state='ACTIVE' and pruned_at is null and temporary_root_id is null and archive_deleted_at is null
+	and storage_type='REMOTE_FILE' and artifact_type='FILE' and physical_json is not null order by id limit 2`, project, d.ID, d.Kind, id)
+	if err != nil {
+		return "", p, "", err
+	}
+	defer rows.Close()
+	var instance, server, key, raw, digest string
+	var n int64
+	if !rows.Next() {
+		return "", p, "", errGraphPath
+	}
+	if err := rows.Scan(&instance, &server, &key, &raw, &digest, &n); err != nil {
+		return "", p, "", err
+	}
+	if rows.Next() || rows.Err() != nil || !validPathID(instance) || json.Unmarshal([]byte(raw), &p) != nil ||
+		p.Owner != "MANAGED" || p.Location != "SERVER_PATH" || p.Kind != d.Kind || p.ServerID != server || p.HostKey == "" ||
+		p.Path != key || !path.IsAbs(key) || path.Clean(key) != key || strings.ContainsFunc(key, unicode.IsControl) ||
+		!strings.HasSuffix(key, "/.veyops/artifacts/"+instance+"/payload") ||
+		!hmac.Equal([]byte(p.Token), []byte(vault.ArtifactOwner(server, instance))) ||
+		p.Digest != digest || !graphChecksum.MatchString(digest) || n != p.Bytes || n < 0 || n > 1<<53-1 ||
+		(p.Kind == "FILE" && (p.FileName == "" || path.Base(p.FileName) != p.FileName || p.FileName == ".." || p.FileName == "." || strings.ContainsFunc(p.FileName, unicode.IsControl))) {
+		return "", p, "", errGraphPath
+	}
+	hash := sha256.Sum256([]byte(raw))
+	return instance, p, hex.EncodeToString(hash[:]), nil
+}
+
+func (i GraphInput) exports() string {
+	dir := i.RelativePath
+	if i.Source != "CURRENT" {
+		dir = path.Join(".veyops", "inputs", i.ArtifactID, "payload")
+	}
+	// Place the value relative to the canonical workspace, never the shell's
+	// current directory. A user-provided file name is quoted as one literal.
+	entry := `"$VEYOPS_WORKSPACE"`
+	if dir != "." {
+		entry += canvasQuote("/" + dir)
+	}
+	out := fmt.Sprintf("export %s=%s || exit 125\n", i.Variable, entry)
+	if i.Alias != "" {
+		out += fmt.Sprintf("export %s=%s || exit 125\n", i.Alias, entry)
+	}
+	return out
+}
+
+func graphPathIdentity(project, run, definition, server string) (string, string) {
+	stable := func(parts []any) string {
+		raw, _ := json.Marshal(parts)
+		d := sha256.Sum256(raw)
+		d[6] = d[6]&0x0f | 0x80
+		d[8] = d[8]&0x0f | 0xa0
+		return uuid.UUID(d[:16]).String()
+	}
+	logical := stable([]any{"artifact", project, run, []string{"flow-image", "path:" + definition}})
+	return logical, stable([]any{"instance", logical, server})
+}

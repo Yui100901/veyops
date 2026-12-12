@@ -9,6 +9,7 @@ import (
 )
 
 func (a *API) scheduleHistory(r chi.Router) {
+	a.direct(r, "POST", "operation-schedules/{id}/canvas-slots/{revision}/{due}", 201, public, (*request).acceptCanvasSlot)
 	a.scheduleEditRoutes(r)
 	a.direct(r, "POST", "operation-schedules/{id}/runs/{runId}/approve", 201, operator, (*request).approveScheduleRun)
 	a.route(r, "GET", "operation-schedules", 200, signed, func(q *request) (any, error) {

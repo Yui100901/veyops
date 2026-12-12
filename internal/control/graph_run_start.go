@@ -5,6 +5,7 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/Yui100901/veyops/internal/deliveryexec"
 	"github.com/Yui100901/veyops/internal/flowruntime"
@@ -16,6 +17,10 @@ import (
 var graphRunKey = regexp.MustCompile("^[A-Za-z0-9_-]{1,120}$")
 
 type graphStart struct {
+	gitRule                              *graphRule
+	gitEvent                             object
+	gitPins                              graphGitPins
+	gitValidation                        bool
 	project, flowID, key, expected, hash string
 	triggerType                          string
 	version                              int64
@@ -95,8 +100,14 @@ func (q *request) graphStartRequest(defaults, preview, batch bool) (graphStart, 
 
 func validateGraphInputs(inputs object) error {
 	if !known(inputs, "parameters", "value", "serverIds") ||
-		inputs["parameters"] != nil && (obj(inputs["parameters"]) == nil || len(obj(inputs["parameters"])) > 0) {
+		inputs["parameters"] != nil && (obj(inputs["parameters"]) == nil || len(obj(inputs["parameters"])) > 21) {
 		return reject(400, "运行参数必须由流程入口声明，环境变量请在开始节点配置")
+	}
+	for key, value := range obj(inputs["parameters"]) {
+		id, ok := value.(string)
+		if key != "workspaceArtifactId" && !strings.HasPrefix(key, "artifact:") || len(key) > 80 || !ok || !buildFilterID(id) {
+			return reject(400, "运行参数必须由流程入口声明，环境变量请在开始节点配置")
+		}
 	}
 	if value := inputs["value"]; value != nil {
 		if s, ok := value.(string); !ok || !validText(s, 0, 500) {
@@ -122,13 +133,13 @@ func (q *request) previewGraphRun() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return readSnapshot(operator, func(q *request) (any, error) {
+	return q.graphGitTransaction(&in, false, func(q *request) (any, error) {
 		plan, err := q.prepareControlRun(in, false)
 		if err != nil {
 			return nil, err
 		}
 		return plan.preview, nil
-	})(q)
+	})
 }
 
 func (q *request) startGraphRun() (any, error)      { return q.submitGraphRun(false) }
@@ -144,7 +155,7 @@ func (q *request) submitGraphRun(defaults bool) (any, error) {
 	var id string
 	var replay bool
 	runner := q.api.graphRunner()
-	result, err := q.write(operator, false, func(q *request) (any, error) {
+	result, err := q.graphGitTransaction(&in, true, func(q *request) (any, error) {
 		if err := q.lockRunProject(in.project); err != nil {
 			return nil, err
 		}
@@ -227,6 +238,9 @@ type controlRunPlan struct {
 }
 
 func (q *request) insertControlRun(in graphStart, p *controlRunPlan, run string) error {
+	if in.gitValidation || at(p.snapshot, "simplified", "sourceValidationOnly") != nil {
+		return controlRunUnavailable()
+	}
 	// The server row was locked before freezing the SSH identity. Preserve
 	// FIFO ordering with operations submitted in the same millisecond.
 	var lastFlow, lastTask int64

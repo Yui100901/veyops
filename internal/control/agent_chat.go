@@ -199,6 +199,8 @@ func (turn *chatTurn) dispatch(q *request, c agentToolCall) (string, error) {
 	switch {
 	case parseErr != nil || args == nil:
 		value = object{"error": "工具参数格式无效"}
+	case call.Tool == inspectTool:
+		value, err = turn.inspectServers(q, args)
 	case call.Tool == adviseProjectTool:
 		value, err = turn.adviseProject(q, args)
 	case call.Tool == "execute_command":
