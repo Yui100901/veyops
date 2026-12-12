@@ -22,7 +22,7 @@ func (q *request) artifactScript(ev artifactEvidence) (string, error) {
 	p, t := ev.Physical, ev.Host
 	file, owner := field(p, "path"), field(p, "ownerToken")
 	invalid := errors.New("invalid artifact location")
-	if t.ID == "" || t.ID != p["serverId"] || t.Fingerprint == "" || t.Fingerprint != p["hostKeyFingerprint"] || !path.IsAbs(file) || path.Clean(file) != file || strings.ContainsFunc(file, unicode.IsControl) || !targetDigest.MatchString(owner) {
+	if q.api.Vault == nil || t.ID == "" || t.ID != p["serverId"] || t.Fingerprint == "" || t.Fingerprint != p["hostKeyFingerprint"] || !path.IsAbs(file) || path.Clean(file) != file || strings.ContainsFunc(file, unicode.IsControl) || !targetDigest.MatchString(owner) {
 		return "", invalid
 	}
 	head := "set -euo pipefail\nowner=" + shellArgument(owner) + "\n"

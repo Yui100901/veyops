@@ -16,14 +16,30 @@ const busyArtifactProducers = `with recursive busy(id) as (
 	union select child.id from execution_flow_runs child join busy on busy.id=child.parent_run_id
 )`
 
+type retentionGroup struct {
+	IDs         []string `json:"artifactIds"`
+	Created     int64    `json:"createdAt"`
+	Size        any      `json:"sizeBytes"`
+	blocked     bool
+	key, digest string
+	conflict    bool
+}
+
 func (q *request) archiveCandidates(at int64) (any, error) {
+	groups, err := q.retentionGroups(at)
+	if err != nil {
+		return nil, err
+	}
+	return object{"total": len(groups), "candidates": groups[:min(len(groups), 50)]}, nil
+}
+func (q *request) retentionGroups(at int64) ([]*retentionGroup, error) {
 	policies, err := artifactretention.LoadPolicies(q.Context(), q.tx)
 	if err != nil {
 		return nil, err
 	}
 	rows, err := q.rows(busyArtifactProducers + ` select a.id,a.project_id,p.deleted_at,a.logical_artifact_id,a.service_id,a.pipeline_run_id,
 		a.storage_type,a.storage_key,a.archive_key,a.registry_id,a.image_digest,a.pinned_at,a.pruned_at,
-		a.size_bytes,a.created_at,b.environment_id,t.status,busy.id as busy_run
+		a.checksum,a.size_bytes,a.created_at,b.environment_id,t.status,busy.id as busy_run
 		from artifacts a join projects p on p.id=a.project_id left join pipeline_runs b on b.id=a.pipeline_run_id
 		left join tasks t on t.id=b.task_id left join busy on busy.id=a.graph_run_id
 		where (a.pruned_at is null or a.storage_type='REGISTRY_IMAGE') and a.physical_json is null
@@ -32,7 +48,7 @@ func (q *request) archiveCandidates(at int64) (any, error) {
 		return nil, err
 	}
 	if len(rows) == 0 {
-		return object{"total": 0, "candidates": []object{}}, nil
+		return []*retentionGroup{}, nil
 	}
 	protected, err := q.archiveProtectedIDs(rows)
 	if err != nil {
@@ -46,15 +62,9 @@ func (q *request) archiveCandidates(at int64) (any, error) {
 			protectedDigests[keyOf(r)] = true
 		}
 	}
-	type group struct {
-		IDs     []string `json:"artifactIds"`
-		Created int64    `json:"createdAt"`
-		Size    any      `json:"sizeBytes"`
-		blocked bool
-	}
 	ranks := map[[2]string]map[string]int{}
-	groups := map[string]*group{}
-	var ordered []*group
+	groups := map[string]*retentionGroup{}
+	var ordered []*retentionGroup
 	for _, r := range rows {
 		service, env, run := field(r, "service_id"), field(r, "environment_id"), field(r, "pipeline_run_id")
 		policy := policies.For(field(r, "project_id"), service, env)
@@ -76,12 +86,15 @@ func (q *request) archiveCandidates(at int64) (any, error) {
 		created := r["created_at"].(int64)
 		g := groups[key]
 		if g == nil {
-			g = &group{Created: created, Size: r["size_bytes"]}
+			g = &retentionGroup{key: key, digest: field(r, "checksum"), Created: created, Size: r["size_bytes"]}
 			groups[key] = g
 			ordered = append(ordered, g)
 		}
 		id := field(r, "id")
 		g.IDs = append(g.IDs, id)
+		if g.Size != r["size_bytes"] || g.digest != field(r, "checksum") {
+			g.conflict = true
+		}
 		status := field(r, "status")
 		if env == "" || status == "" || slices.Contains([]string{"PENDING", "RUNNING", "CANCEL_REQUESTED", "NEEDS_ATTENTION"}, status) ||
 			r["pinned_at"] != nil || protected[id] || (field(r, "image_digest") != "" && protectedDigests[keyOf(r)]) ||
@@ -89,17 +102,13 @@ func (q *request) archiveCandidates(at int64) (any, error) {
 			g.blocked = true
 		}
 	}
-	candidates := []*group{}
-	total := 0
+	candidates := []*retentionGroup{}
 	for _, g := range slices.Backward(ordered) {
 		if !g.blocked {
-			total++
-			if len(candidates) < 50 {
-				candidates = append(candidates, g)
-			}
+			candidates = append(candidates, g)
 		}
 	}
-	return object{"total": total, "candidates": candidates}, nil
+	return candidates, nil
 }
 
 func (q *request) archiveProtectedIDs(artifacts []object) (map[string]bool, error) {

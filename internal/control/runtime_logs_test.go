@@ -201,6 +201,7 @@ func testRuntimeLogHTTP(t *testing.T, driver, location string) {
 }
 
 type runtimeLogFixture struct {
+	unitAction            func(ssh.Channel, string) bool
 	container             string
 	journals, dockerReads atomic.Int32
 	replace               atomic.Bool
@@ -243,6 +244,10 @@ func (f *runtimeLogFixture) start(t *testing.T) (int, string) {
 			http.NotFound(w, r)
 		}
 	}))
+	return f.forwardEngine(t, engine)
+}
+
+func (f *runtimeLogFixture) forwardEngine(t *testing.T, engine *httptest.Server) (int, string) {
 	t.Cleanup(engine.Close)
 	_, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -295,7 +300,7 @@ func (f *runtimeLogFixture) start(t *testing.T) (int, string) {
 					} else {
 						for req := range requests {
 							if req.Type == "exec" {
-								f.unit(t, channel, req)
+								wg.Go(func() { f.unit(t, channel, req) })
 								break
 							}
 							req.Reply(false, nil)
@@ -319,6 +324,18 @@ func (f *runtimeLogFixture) unit(t *testing.T, ch ssh.Channel, req *ssh.Request)
 	defer ch.Close()
 	code := uint32(0)
 	cmd := strings.ReplaceAll(p.Command, "'\\''", "'")
+	if strings.Contains(cmd, "VEYOPS_IMAGE_LOCKED") {
+		fmt.Fprintln(ch, "VEYOPS_IMAGE_LOCKED")
+		buf := make([]byte, len("release\n"))
+		if _, err := io.ReadFull(ch, buf); err != nil || string(buf) != "release\n" {
+			code = 1
+		}
+		ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{code}))
+		return
+	}
+	if f.unitAction != nil && f.unitAction(ch, cmd) {
+		return
+	}
 	isLogs := strings.Contains(cmd, "journalctl --system")
 	_, name, ok := strings.Cut(cmd, "Monotonic -- '")
 	name, _, _ = strings.Cut(name, "'")
