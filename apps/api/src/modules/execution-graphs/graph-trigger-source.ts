@@ -1,3 +1,4 @@
+import { verifyGraphWebhook } from './go-webhook-auth';
 import { BadRequestException, ConflictException, UnauthorizedException } from '@nestjs/common';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { Kysely, Selectable, Transaction } from 'kysely';
@@ -131,14 +132,13 @@ function checkDigest(expected: Buffer, supplied: string | undefined) {
     unauthorized();
 }
 
-export function decodeTriggerWebhook(
+function authenticateLocally(
   input: WebhookRequest,
   protocol: GraphWebhookProtocol,
   secret: string,
-): WebhookDelivery {
+) {
   const raw = input.raw;
   if (!raw || raw.length > (protocol === 'SIGNED' ? 8192 : 1024 * 1024)) unauthorized();
-  const body = objectOf(input.body);
   if (protocol === 'SIGNED') {
     const { timestamp, eventId, signature } = input;
     if (
@@ -158,6 +158,28 @@ export function decodeTriggerWebhook(
         .digest(),
       signature.slice(7),
     );
+    return;
+  }
+  if (protocol === 'GITEA')
+    checkDigest(createHmac('sha256', secret).update(raw).digest(), input.giteaSignature);
+  else {
+    const token = /^Bearer ([^\s]+)$/i.exec(input.authorization ?? '')?.[1];
+    const digest = (value: string) => createHash('sha256').update(value).digest();
+    if (!token || !timingSafeEqual(digest(secret), digest(token))) unauthorized();
+  }
+}
+
+export async function decodeTriggerWebhook(
+  input: WebhookRequest,
+  protocol: GraphWebhookProtocol,
+  secret: string,
+): Promise<WebhookDelivery> {
+  const binary = process.env.VEYOPS_GRAPH_WEBHOOK_GO_BINARY;
+  if (binary) {
+    if (!(await verifyGraphWebhook(binary, input, protocol, secret))) unauthorized();
+  } else authenticateLocally(input, protocol, secret);
+  const body = objectOf(input.body);
+  if (protocol === 'SIGNED') {
     const repositoryId = bodyText(body.repositoryId);
     const inputValue = bodyText(body.inputValue);
     const ref = bodyText(body.ref);
@@ -169,14 +191,7 @@ export function decodeTriggerWebhook(
       (ref && !/^refs\/(?:heads|tags)\/[^\s\x00]{1,256}$/.test(ref))
     )
       throw new BadRequestException('Webhook 事件数据无效');
-    return { eventId, inputValue, repositoryId, ref, commitSha };
-  }
-  if (protocol === 'GITEA')
-    checkDigest(createHmac('sha256', secret).update(raw).digest(), input.giteaSignature);
-  else {
-    const token = /^Bearer ([^\s]+)$/i.exec(input.authorization ?? '')?.[1];
-    const digest = (value: string) => createHash('sha256').update(value).digest();
-    if (!token || !timingSafeEqual(digest(secret), digest(token))) unauthorized();
+    return { eventId: input.eventId!, inputValue, repositoryId, ref, commitSha };
   }
   const eventId = protocol === 'GITEA' ? input.giteaDelivery : bodyText(body.eventId);
   if (!eventId || !graphDeliveryId.test(eventId))

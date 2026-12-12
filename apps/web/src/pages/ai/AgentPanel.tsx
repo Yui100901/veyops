@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { graphKey } from '../execution-graph/execution-graph-definition';
 import { History, MessageSquarePlus, Pencil, Send, ShieldCheck } from 'lucide-react';
 import { api, formatTime, message, post, remove, useResource } from '../../api';
 import { Confirm, DeleteIconButton, ErrorBanner } from '../../components';
@@ -15,7 +16,14 @@ type Session = {
   effectiveMode: AIMode;
   resources: AgentResource[];
 };
-type ChatMessage = { id: string; role: string; content: string; createdAt: number };
+type ChatMessage = {
+  id: string;
+  role: string;
+  content: string;
+  createdAt: number;
+  turnState?: 'RECEIVED' | 'COMPLETED' | 'RETRYABLE' | 'INTERRUPTED';
+  retryRunId?: string;
+};
 type Changes = Partial<Pick<Session, 'title' | 'mode' | 'resources'>>;
 
 function AgentTranscript({
@@ -24,15 +32,35 @@ function AgentTranscript({
   canEdit,
   close,
   pending,
+  retry,
 }: {
   id: string;
   refresh: number;
   canEdit: boolean;
   close: () => void;
   pending: string;
+  retry?: (prompt: string, runId: string) => void;
 }) {
-  const history = useResource<ChatMessage[]>(id ? '/ai/conversations/' + id + '/messages' : null);
+  const history = useResource<ChatMessage[]>(
+    id ? '/ai/conversations/' + id + '/messages' : null,
+    2000,
+    (rows) =>
+      !pending &&
+      !rows.some((row) => row.turnState === 'RECEIVED' && Date.now() - row.createdAt < 10 * 60_000),
+  );
   const { reload } = history;
+  const messages = history.error ? undefined : history.data;
+  useEffect(() => {
+    const refreshVisible = () => {
+      if (!document.hidden) void reload();
+    };
+    window.addEventListener('online', refreshVisible);
+    document.addEventListener('visibilitychange', refreshVisible);
+    return () => {
+      window.removeEventListener('online', refreshVisible);
+      document.removeEventListener('visibilitychange', refreshVisible);
+    };
+  }, [reload]);
   useEffect(() => {
     if (refresh) void reload();
   }, [refresh, reload]);
@@ -43,7 +71,7 @@ function AgentTranscript({
       {!history.loading && !history.error && !history.data?.length && !pending && (
         <p className="agent-empty">可以直接提问，也可以先添加要关注的项目、仓库或服务器。</p>
       )}
-      {history.data?.map((item) => (
+      {messages?.map((item) => (
         <article className={'agent-message agent-message-' + item.role.toLowerCase()} key={item.id}>
           <strong>{item.role === 'USER' ? '你' : item.role === 'TOOL' ? '工具' : 'AI 助手'}</strong>
           {item.role === 'TOOL' ? (
@@ -56,6 +84,31 @@ function AgentTranscript({
             />
           ) : (
             <div className="agent-text">{item.content}</div>
+          )}
+          {item.turnState === 'RECEIVED' && !pending && (
+            <div className="field-note">
+              尚未收到本轮结束回执。{' '}
+              <button
+                type="button"
+                className="button small secondary"
+                onClick={() => void reload()}
+              >
+                刷新回执
+              </button>
+            </div>
+          )}
+          {item.turnState === 'INTERRUPTED' && (
+            <p className="field-note">本轮已中断，已登记的工具结果可在此查看。</p>
+          )}
+          {item.turnState === 'RETRYABLE' && item.retryRunId && (
+            <button
+              type="button"
+              className="button small secondary"
+              disabled={!retry}
+              onClick={() => retry?.(item.content, item.retryRunId!)}
+            >
+              重试本轮消息
+            </button>
           )}
         </article>
       ))}
@@ -94,7 +147,9 @@ function AgentApprovals({
     id ? '/ai/conversations/' + id + '/proposals' : null,
     open && id ? 5000 : 0,
   );
-  const mine = (proposals.data ?? []).filter((row) => row.conversationId === id);
+  const mine = proposals.error
+    ? []
+    : (proposals.data ?? []).filter((row) => row.conversationId === id);
   const pending = mine.some((row) => row.status === 'PENDING' && !row.scopeRevoked);
   const servers = useResource<Server[]>(pending && open ? '/servers' : null);
   const [busy, setBusy] = useState('');
@@ -212,18 +267,21 @@ export default function AgentPanel({
   }, [open, reloadProvider, reloadSessions]);
   const bottom = useRef<HTMLDivElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
-  const current =
-    sessions.data?.find((row) => row.id === id) || (saved?.id === id ? saved : undefined);
+  const pendingTurn = useRef<{ session: string; prompt: string; id: string } | null>(null);
+  const current = sessions.error
+    ? undefined
+    : sessions.data?.find((row) => row.id === id) || (saved?.id === id ? saved : undefined);
   const sessionMode = current?.mode ?? mode;
   const draftKey = id;
   const input = drafts[draftKey] ?? '';
   const disabled = !!sending || saving || sessions.loading || !!sessions.error;
-  const available = !!provider.data?.some((p) => p.enabled && p.configured);
+  const available = !provider.error && !!provider.data?.some((p) => p.enabled && p.configured);
   const viewer = user.role === 'VIEWER';
   const modeInfo = modes.find((m) => m.value === sessionMode);
   const chosen = current?.resources ?? resources;
-  const rows =
-    current && !sessions.data?.some((row) => row.id === current.id)
+  const rows = sessions.error
+    ? []
+    : current && !sessions.data?.some((row) => row.id === current.id)
       ? [current, ...(sessions.data ?? [])]
       : (sessions.data ?? []);
   useEffect(() => {
@@ -312,8 +370,8 @@ export default function AgentPanel({
       setSaving(false);
     }
   }
-  async function send() {
-    const prompt = input.trim();
+  async function send(retryPrompt?: string, retryRunId?: string) {
+    const prompt = retryPrompt ?? input.trim();
     if (!prompt || disabled || !available) return;
     setError('');
     setSending(prompt);
@@ -323,13 +381,22 @@ export default function AgentPanel({
         current ??
         (await post<Session>('/ai/conversations', { title: prompt.slice(0, 60), mode, resources }));
       if (!current) {
+        sessionStorage.setItem(storageKey, session.id);
         setSaved(session);
         setId(session.id);
         setDrafts((all) => ({ ...all, '': '', [session.id]: prompt }));
       }
       started = true;
-      await post('/ai/chat', { conversationId: session.id, message: prompt });
-      setDrafts((all) => ({ ...all, [session.id]: '' }));
+      if (retryRunId) pendingTurn.current = { session: session.id, prompt, id: retryRunId };
+      if (pendingTurn.current?.session !== session.id || pendingTurn.current.prompt !== prompt)
+        pendingTurn.current = { session: session.id, prompt, id: graphKey('turn') };
+      await post('/ai/chat', {
+        conversationId: session.id,
+        message: prompt,
+        runId: pendingTurn.current.id,
+      });
+      pendingTurn.current = null;
+      setDrafts((all) => (all[session.id]?.trim() === prompt ? { ...all, [session.id]: '' } : all));
     } catch (cause) {
       setError(message(cause));
     } finally {
@@ -488,6 +555,7 @@ export default function AgentPanel({
               canEdit={!viewer}
               close={close}
               pending={sending}
+              retry={!disabled && available ? send : undefined}
             />
             <AgentApprovals
               onDecided={() => setRefresh((n) => n + 1)}
@@ -530,7 +598,7 @@ export default function AgentPanel({
           value={input}
           maxLength={8000}
           rows={3}
-          disabled={!!sending || saving || sessions.loading || (!!id && !current)}
+          disabled={disabled || (!!id && !current)}
           onChange={(e) => {
             const text = e.target.value;
             setDrafts((all) => ({ ...all, [draftKey]: text }));

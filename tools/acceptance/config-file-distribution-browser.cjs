@@ -55,7 +55,7 @@ async function run() {
     client.on('error', () => {}).on('close', () => clients.delete(client));
     client.on('authentication', (ctx) => {
       if (ctx.method !== 'password' || ctx.password !== secret || !hosts.includes(ctx.username))
-        return ctx.reject();
+        return ctx.reject(['password']);
       host = ctx.username;
       ctx.accept();
     });
@@ -99,7 +99,7 @@ async function run() {
       ),
     );
   });
-  let app, browser;
+  let app, browser, gateway;
   try {
     for (const host of hosts) await mkdir(join(data, host));
     await writeFile(name(hosts[0]), current);
@@ -112,13 +112,19 @@ async function run() {
     configureApp(app);
     app.useStaticAssets(resolve(__dirname, '../../apps/web/dist'));
     await app.listen(0, '127.0.0.1');
-    app.get(TaskWorkerService).start();
+    const binary = process.env.VEYOPS_CONFIG_WORKER_BINARY;
+    let origin = await app.getUrl();
+    if (binary) {
+      const { workerGateway } = require('../go-wave3/gateway.cjs');
+      gateway = await workerGateway(binary, origin);
+      origin = gateway.origin;
+    } else app.get(TaskWorkerService).start();
     browser = await chromium.launch({
       ...(process.env.BROWSER_EXECUTABLE_PATH
         ? { executablePath: process.env.BROWSER_EXECUTABLE_PATH }
         : { channel: process.env.BROWSER_CHANNEL || 'chrome' }),
     });
-    const ctx = await browser.newContext({ baseURL: await app.getUrl() });
+    const ctx = await browser.newContext({ baseURL: origin });
     async function request(method, path, body, session = ctx) {
       const res = await session.request.fetch('/api/v1' + path, { method, data: body });
       assert.ok(
@@ -245,7 +251,7 @@ async function run() {
       role: 'VIEWER',
       password: initialPassword,
     });
-    const viewer = await browser.newContext({ baseURL: await app.getUrl() });
+    const viewer = await browser.newContext({ baseURL: origin });
     await request(
       'POST',
       '/auth/login',
@@ -273,8 +279,24 @@ async function run() {
     console.log(
       'PASS Chromium + Nest + SQLite + pinned SSH: group and individual selection, real line diff, explicit creation, conflict isolation, fresh retry preview, per-host recovery with mode preserved, sensitive upload with digest-only report.',
     );
+  } catch (error) {
+    if (gateway && app) {
+      const db = app.get(DatabaseService).db;
+      console.error('Configuration-file receipts', {
+        tasks: await db
+          .selectFrom('tasks')
+          .select(['status', 'attempt_count', 'error_summary'])
+          .where('task_type', '=', 'CONFIG_FILE')
+          .execute(),
+        targets: await db.selectFrom('task_targets').select(['status', 'error_summary']).execute(),
+        changes: await db.selectFrom('config_file_changes').select(['result']).execute(),
+        writes,
+      });
+    }
+    throw error;
   } finally {
     await browser?.close();
+    await gateway?.stop();
     await app?.close();
     for (const client of clients) client.end();
     await new Promise((resolve) => ssh.close(resolve));

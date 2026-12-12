@@ -1,0 +1,78 @@
+{
+  "webhook": {
+    "raw": "{ \"inputValue\" : \"phase zero\" }",
+    "status": "TESTED",
+    "replaySameEvent": true
+  },
+  "task": {
+    "name": "Baseline historical task",
+    "status": "SUCCESS",
+    "type": "COMMAND"
+  },
+  "artifact": {
+    "id": "10000000-0000-4000-8000-000000000004",
+    "archiveDigest": "3e8f148178ac890b9fe31c40a7808e38929ecea27242268b277fc2087dca23d8"
+  },
+  "credential": {
+    "referenceCount": 1,
+    "host": "10000000-0000-4000-8000-000000000001"
+  },
+  "graph": {
+    "revision": 2,
+    "published": 1,
+    "draftStart": "Draft only",
+    "publishedStart": "构建并部署"
+  },
+  "errors": {
+    "anonymous": {
+      "error": {
+        "code": "HTTP_401",
+        "message": "请先登录"
+      }
+    },
+    "forbidden": {
+      "error": {
+        "code": "HTTP_403",
+        "message": "当前角色无权执行此操作"
+      }
+    },
+    "invalid": {
+      "error": {
+        "code": "HTTP_400",
+        "message": "日志offset必须为非负整数"
+      }
+    },
+    "conflict": {
+      "error": {
+        "code": "HTTP_409",
+        "message": "草稿已被其他操作更新，请刷新后核对修改"
+      }
+    },
+    "changedWebhookBytes": {
+      "error": {
+        "code": "HTTP_401",
+        "message": "Webhook 认证失败"
+      }
+    }
+  },
+  "logEvents": [
+    {
+      "id": "19",
+      "data": {
+        "content": "历史任务完成\n",
+        "nextOffset": 19,
+        "status": "SUCCESS",
+        "complete": false
+      }
+    },
+    {
+      "id": "19",
+      "data": {
+        "content": "",
+        "nextOffset": 19,
+        "status": "SUCCESS",
+        "complete": true
+      }
+    }
+  ]
+}

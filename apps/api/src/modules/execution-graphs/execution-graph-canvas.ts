@@ -334,6 +334,14 @@ function deriveFlow(
   return flow;
 }
 
+// Shared field validation for Go-managed drafts. Go derives the runnable paths.
+export function prepareDraftCanvas(input: GraphCanvas) {
+  const canvas = withNodeReferences(input);
+  validateSimplifiedCanvas(canvas);
+  validateCanvas(canvas);
+  return canvas;
+}
+
 /** Derive runnable projections from canvas data without trusting client-supplied flows. */
 export function compileCanvas(input: GraphCanvas, publish: boolean): GraphDefinition {
   const canvas = withNodeReferences(input);

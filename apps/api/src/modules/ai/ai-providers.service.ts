@@ -32,9 +32,18 @@ export class AiProvidersService {
       createdAt: p.created_at,
     }));
   }
-  async create(input: CreateAiProviderDto, userId: string) {
+  async create(input: CreateAiProviderDto, userId: string, reuseInitialConfig = false) {
     completionUrl(input.baseUrl);
     return this.repository.providerChange(async (tx) => {
+      if (reuseInitialConfig) {
+        const existing = (await this.list(tx)).find(
+          (p) =>
+            p.name === input.name &&
+            p.baseUrl === input.baseUrl.replace(/\/+$/, '') &&
+            p.model === input.model,
+        );
+        if (existing) return existing;
+      }
       const credentialId = await this.credential(input, userId, tx);
       const enabled =
         input.enabled ??

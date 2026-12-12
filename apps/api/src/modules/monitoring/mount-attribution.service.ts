@@ -11,7 +11,15 @@ import {
   Post,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { IsString, MaxLength } from 'class-validator';
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  ArrayUnique,
+  IsArray,
+  IsString,
+  IsUUID,
+  MaxLength,
+} from 'class-validator';
 import { posix } from 'node:path';
 import { sql } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
@@ -67,7 +75,12 @@ type Scan = {
   images: { id: string; tags: string[]; logical: number | null }[];
   notes: string[];
 };
-type Mount = { mount: string; mountId?: string | null; deviceId?: string | null };
+type Mount = {
+  mount: string;
+  mountKey?: string;
+  mountId?: string | null;
+  deviceId?: string | null;
+};
 const catalogLimit = 160;
 const numberOfBytes = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -134,7 +147,7 @@ export class MountAttributionService {
     private readonly physical: ArtifactPhysicalService,
   ) {}
 
-  async inspect(serverId: string, mount: string) {
+  async inspect(serverId: string, mount: string, directoriesOnly = false) {
     if (!safePath(mount)) throw new BadRequestException('请从当前服务器选择挂载点');
     const target = await this.servers.sshTarget(serverId);
     const host = await this.database.db
@@ -149,8 +162,10 @@ export class MountAttributionService {
       throw new BadRequestException('未找到挂载点采样，请刷新服务器监控');
     const key = JSON.stringify([
       mount,
+      directoriesOnly,
       disk.mountId,
       disk.deviceId,
+      disk.mountKey,
       host.sampled_at,
       dockerEndpointKey(target),
     ]);
@@ -163,6 +178,7 @@ export class MountAttributionService {
       disk,
       host.sampled_at,
       JSON.parse(host.raw_json ?? 'null')?.boot ?? null,
+      directoriesOnly,
     ).finally(() => this.pending.delete(serverId));
     this.pending.set(serverId, { key, result });
     return result;
@@ -284,11 +300,65 @@ export class MountAttributionService {
     return { candidates: [...map.values()], imageLinks };
   }
 
+  private readonly reclaimChecks = new Set<string>();
+
+  async checkReclaim(serverId: string, mount: string, instances: string[]) {
+    if (!safePath(mount)) throw new BadRequestException('挂载路径无效');
+    if (this.reclaimChecks.has(serverId) || this.reclaimChecks.size >= 4)
+      throw new ServiceUnavailableException('正在核实回收条件');
+    this.reclaimChecks.add(serverId);
+    try {
+      const target = await this.servers.sshTarget(serverId);
+      const { candidates } = await this.catalog(target, mount, new Set());
+      const selected = candidates.filter(({ item, artifacts }) => {
+        const a = artifacts[0];
+        return (
+          a &&
+          artifacts.length === 1 &&
+          item.kind === 'ARTIFACT' &&
+          instances.includes(a.id) &&
+          a.physical.owner === 'MANAGED' &&
+          a.physical.kind === 'FILE' &&
+          a.physical.sizeBytes !== undefined &&
+          a.physical.sizeBytes <= 2 * 1024 * 1024
+        );
+      });
+      if (!selected.length) return [];
+      const plan = await this.cleanup.preview(
+        selected.map(({ artifacts: [a] }) => ({
+          artifactId: a.logicalId,
+          instanceId: a.id,
+        })),
+      );
+      const results = [];
+      const signal = AbortSignal.timeout(12000);
+      for (const {
+        item,
+        artifacts: [a],
+      } of selected) {
+        if (signal.aborted) break;
+        const entry = plan.instances.find((i) => i.instanceId === a.id);
+        if (!entry) continue;
+        const state =
+          entry.eligible && entry.action === 'REMOVE'
+            ? (await this.physical.verify(a.physical, target, signal)).status
+            : 'PROTECTED';
+        results.push({ id: a.id, path: item.path, size: a.physical.sizeBytes, state });
+      }
+      if (dockerEndpointKey(await this.servers.sshTarget(serverId)) !== dockerEndpointKey(target))
+        throw new BadRequestException('核对期间服务器身份已变化');
+      return results;
+    } finally {
+      this.reclaimChecks.delete(serverId);
+    }
+  }
+
   private async collect(
     target: SshTarget,
     disk: Mount,
     sampledAt: number,
     boot: string | null,
+    directoriesOnly: boolean,
   ): Promise<Report> {
     const notes = new Set<string>();
     const report: Report = {
@@ -328,20 +398,22 @@ export class MountAttributionService {
     const args = JSON.stringify({
       mount: disk.mount,
       id: disk.mountId,
+      mountKey: disk.mountKey,
       device: disk.deviceId,
       boot,
       paths,
-      registeredImages: imageLinks.size > 0,
+      registeredImages: !directoriesOnly && imageLinks.size > 0,
     });
     let scan: Scan | null;
     try {
       let metadata = null;
       try {
-        metadata = await this.ssh.withDocker(
-          target,
-          { timeout: 4, signal, singleConnection: true },
-          dockerLayerSources,
-        );
+        if (!directoriesOnly)
+          metadata = await this.ssh.withDocker(
+            target,
+            { timeout: 4, signal, singleConnection: true },
+            dockerLayerSources,
+          );
       } catch {
         notes.add('本次无法读取 Docker 镜像层信息');
       }
@@ -465,9 +537,27 @@ export class MountAttributionService {
 class AttributionInput {
   @IsString() @MaxLength(4096) mount!: string;
 }
+class ReclaimCheckInput extends AttributionInput {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(8)
+  @ArrayUnique()
+  @IsUUID('all', { each: true })
+  instances!: string[];
+}
 @Controller('monitoring/servers/:id/capacity')
 class MountAttributionController {
   constructor(private readonly service: MountAttributionService) {}
+  @Roles('ADMIN', 'OPERATOR')
+  @Post('reclaim-check')
+  reclaim(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ReclaimCheckInput) {
+    return this.service.checkReclaim(id, dto.mount, dto.instances);
+  }
+  @Roles('ADMIN', 'OPERATOR')
+  @Post('directories')
+  directories(@Param('id', ParseUUIDPipe) id: string, @Body() dto: AttributionInput) {
+    return this.service.inspect(id, dto.mount, true);
+  }
   @Roles('ADMIN', 'OPERATOR')
   @Post('attribution')
   inspect(@Param('id', ParseUUIDPipe) id: string, @Body() dto: AttributionInput) {

@@ -1,3 +1,4 @@
+import { MediaPreview } from './MediaPreview';
 import { useState, type FormEvent } from 'react';
 import { api, formatTime, message, post, useResource, apiResponse } from '../../api';
 import { ErrorBanner, Field, PageHeader, Section, RefreshButton } from '../../components';
@@ -14,8 +15,10 @@ type Volume = {
   archive?: { bytes: number };
   tree?: { files: number; bytes: number; digest: string };
 };
+type PublishedPort = { port: string; ip: string; host: string };
 type Summary = {
-  containers: { name: string; image: string; mounts: Mount[] }[];
+  containers: { name: string; image: string; mounts: Mount[]; ports: PublishedPort[] }[];
+  networks: { name: string }[];
   volumes: Volume[];
   images: { id: string; archive?: { bytes: number } }[];
 };
@@ -55,6 +58,7 @@ const labels: Record<string, string> = {
   image: '镜像',
   container: '容器',
   network: '网络',
+  port: '发布端口',
 };
 function toggle(items: string[], id: string) {
   return items.includes(id) ? items.filter((x) => x !== id) : [...items, id];
@@ -185,6 +189,8 @@ function TransferForm({
     [start, setStart] = useState(false),
     [empty, setEmpty] = useState(false),
     [prefix, setPrefix] = useState(''),
+    [portMap, setPortMap] = useState<Record<string, { ip: string; host: string }>>({}),
+    [networkMap, setNetworkMap] = useState<Record<string, string>>({}),
     [vmap, setVmap] = useState<Record<string, string>>({}),
     [bmap, setBmap] = useState<Record<string, string>>({}),
     [choices, setChoices] = useState<{ vol: string[]; bind: string[] }>({ vol: [], bind: [] }),
@@ -222,6 +228,8 @@ function TransferForm({
     setError('');
   }
   function mappings() {
+    setPortMap({});
+    setNetworkMap({});
     setVmap({});
     setBmap({});
     setChoices({ vol: [], bind: [] });
@@ -246,7 +254,16 @@ function TransferForm({
                 offline,
                 quiesced: quiet,
               }
-            : { packageId: pkg, prefix, start, empty, volumeMap: vmap, bindMap: bmap },
+            : {
+                packageId: pkg,
+                prefix,
+                start,
+                empty,
+                networkMap,
+                portMap,
+                volumeMap: vmap,
+                bindMap: bmap,
+              },
         );
         setPreview(p);
         setChoices({ vol: p.volumeOptions ?? [], bind: p.bindOptions ?? [] });
@@ -378,6 +395,54 @@ function TransferForm({
             <Field label="目标容器名前缀（选填）">
               <input value={prefix} maxLength={31} onChange={(e) => setPrefix(e.target.value)} />
             </Field>
+            {pack.data?.summary.networks
+              ?.filter((n) => !['bridge', 'host', 'none', 'default'].includes(n.name))
+              .map((n) => (
+                <Field key={n.name} label={'目标网络 · ' + n.name}>
+                  <input
+                    placeholder={n.name}
+                    maxLength={126}
+                    value={Object.hasOwn(networkMap, n.name) ? networkMap[n.name] : ''}
+                    onChange={(e) => setNetworkMap(mapping(networkMap, n.name, e.target.value))}
+                  />
+                </Field>
+              ))}
+            {pack.data?.summary.containers.flatMap((c) =>
+              (c.ports ?? []).map((p) => {
+                const key = [c.name, p.port, p.ip, p.host].join('/');
+                const value = portMap[key] ?? p;
+                const label =
+                  c.name + ' · ' + p.port + '（源 ' + (p.ip || '*') + ':' + p.host + '）';
+                return (
+                  <div key={key}>
+                    <Field label={'目标监听地址 · ' + label}>
+                      <input
+                        value={value.ip}
+                        placeholder="所有地址"
+                        onChange={(e) =>
+                          setPortMap({
+                            ...portMap,
+                            [key]: { ip: e.target.value, host: value.host },
+                          })
+                        }
+                      />
+                    </Field>
+                    <Field label={'目标宿主端口 · ' + label}>
+                      <input
+                        type="number"
+                        required
+                        min={1}
+                        max={65535}
+                        value={value.host}
+                        onChange={(e) =>
+                          setPortMap({ ...portMap, [key]: { ip: value.ip, host: e.target.value } })
+                        }
+                      />
+                    </Field>
+                  </div>
+                );
+              }),
+            )}
             {pack.data?.summary.volumes.map((v) => (
               <div key={v.name}>
                 {v.archive ? (
@@ -385,7 +450,7 @@ function TransferForm({
                     {v.name} · {v.tree?.files} 个文件 / {v.tree?.bytes} 字节，将恢复到独立新卷。
                   </p>
                 ) : (
-                  <Field label={'外部数据卷 · ' + v.name}>
+                  <Field label={'仅卷元数据，无可恢复的数据 · ' + v.name}>
                     <select
                       value={vmap[v.name] || ''}
                       onChange={(e) => setVmap(mapping(vmap, v.name, e.target.value))}
@@ -450,7 +515,15 @@ function TransferForm({
     </form>
   );
 }
-function Portable({ items, updated }: { items: Package[]; updated: () => void }) {
+function Portable({
+  items,
+  servers,
+  updated,
+}: {
+  items: Package[];
+  servers: Server[];
+  updated: () => void;
+}) {
   const [id, setId] = useState(''),
     [key, setKey] = useState(''),
     [file, setFile] = useState<File>(),
@@ -478,6 +551,7 @@ function Portable({ items, updated }: { items: Package[]; updated: () => void })
   }
   return (
     <Section title="离线导入与导出">
+      <MediaPreview servers={servers} updated={updated} />
       <p>备份包包含原始应用配置和所选数据。请单独保管恢复密钥；导入时需要同一密钥。</p>
       <Field label="恢复密钥">
         <input
@@ -565,6 +639,31 @@ function TaskItems({ row, done }: { row: Row; done: () => void }) {
     ['PENDING', 'RUNNING'].includes(row.status) ? 3000 : 0,
   );
   const [error, setError] = useState('');
+  const [preview, setPreview] = useState<Preview>();
+  const [queued, setQueued] = useState('');
+  const [busy, setBusy] = useState(false);
+  const failed = ['FAILED', 'PARTIAL_FAILED', 'NEEDS_ATTENTION', 'CANCELLED', 'TIMED_OUT'].includes(
+    row.status,
+  );
+  async function retry() {
+    setBusy(true);
+    setError('');
+    try {
+      if (preview?.id) {
+        const result = await post<{ taskId: string }>(base + '/plans/' + preview.id + '/confirm');
+        setQueued(result.taskId);
+        setPreview(undefined);
+        done();
+      } else {
+        setPreview(await post<Preview>(base + '/tasks/' + row.id + '/retry-preview'));
+      }
+    } catch (e) {
+      setPreview(undefined);
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <div>
       <ul>
@@ -580,11 +679,19 @@ function TaskItems({ row, done }: { row: Row; done: () => void }) {
         ))}
       </ul>
       <ErrorBanner error={error || records.error} />
-      {['FAILED', 'NEEDS_ATTENTION', 'CANCELLED', 'TIMED_OUT'].includes(row.status) && (
+      {preview && review(preview)}
+      {queued && <a href={'#/tasks/' + queued}>查看重试任务</a>}
+      {failed && row.kind === 'RESTORE' && !queued && (
+        <button className="button secondary small" disabled={busy} onClick={retry}>
+          {preview?.id ? '确认重试预检中的恢复项' : '重新核对可恢复项'}
+        </button>
+      )}
+      {failed && (
         <button
           className="button secondary small"
           onClick={async () => {
             try {
+              setPreview(undefined);
               await post(base + '/tasks/' + row.id + '/cleanup');
               void records.reload();
               done();
@@ -654,7 +761,7 @@ export default function AppTransfers({
       </div>
       <ErrorBanner error={servers.error || packages.error || tasks.error} />
       {tab === 'PORTABLE' ? (
-        <Portable items={packages.data ?? []} updated={refresh} />
+        <Portable items={packages.data ?? []} servers={servers.data ?? []} updated={refresh} />
       ) : (
         <Section title={tab === 'BACKUP' ? '备份来源' : '恢复目标'}>
           <TransferForm

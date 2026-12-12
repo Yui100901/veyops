@@ -1,0 +1,282 @@
+name: Go core migration
+on:
+  workflow_call:
+  pull_request:
+    branches: [migration/go-core]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gateway:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      VEYOPS_TEST_POSTGRES_URL: postgres://postgres:fixture@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - name: Select compatible PostgreSQL backup tools
+        run: |
+          if [ ! -x /usr/lib/postgresql/16/bin/pg_dump ] || [ ! -x /usr/lib/postgresql/16/bin/initdb ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y postgresql-client-16 postgresql-16
+          fi
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+      - name: Build TypeScript application
+        run: |
+          npm ci
+          npm run build
+      - name: Exercise model process cancellation and manual operation with AI disabled
+        run: |
+          node --test apps/api/dist/tests/agent-disabled.test.js apps/api/dist/tests/ai-pipeline-analyzer.test.js
+      - name: Check generated SQL and HTTP contracts
+        run: |
+          curl -fsSL https://downloads.sqlc.dev/sqlc_1.30.0_linux_amd64.tar.gz -o "$RUNNER_TEMP/sqlc.tar.gz"
+          echo "468aecee071bfe55e97fcbcac52ea0208eeca444f67736f3b8f0f3d6a106132e  $RUNNER_TEMP/sqlc.tar.gz" | sha256sum --check
+          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/sqlc.tar.gz" sqlc
+          "$RUNNER_TEMP/sqlc" generate
+          go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.4.1 -config api/openapi/generate.yaml api/openapi/wave1.json
+          npx --yes openapi-typescript@7.10.1 api/openapi/wave1.json -o apps/web/src/generated/wave1.ts
+          git diff --exit-code
+          node tools/go-wave1/agent-contract.cjs
+      - name: Prepare local OpenSSH transport fixture
+        run: |
+          if [ ! -x /usr/sbin/sshd ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y openssh-server
+          fi
+          sudo install -d -m 0755 /run/sshd
+      - name: Test stores, transports and build portable gateway
+        env:
+          VEYOPS_TEST_LIVE_IMPACT_UNIT: "1"
+          VEYOPS_TEST_SSHD: /usr/sbin/sshd
+        run: |
+          python3 -B internal/hostsnapshot/proc_test.py
+          sudo unshare --mount --pid --fork --mount-proc python3 -B internal/hostsnapshot/linux_acceptance.py
+          set -o pipefail
+          VEYOPS_TEST_AGENT_ENTRY="$GITHUB_WORKSPACE/apps/agent/dist/worker.js" go test -race -json ./... | node tools/go-wave7/require-go-tests.cjs \
+            TestAccessBoundaries/{sqlite,postgres} TestGraphGitCheckout/{sqlite,postgres} \
+            TestGraphPathRun/{sqlite,postgres} TestGraphServiceSourceReview/{sqlite,postgres} \
+            TestNativeGraphTriggers/{sqlite,postgres} TestGraphTargetBatches/{sqlite,postgres} \
+            TestNativeOperationPlanCanvas/{sqlite,postgres} TestProtectionWorker/{sqlite,postgres} \
+            TestNativeAppMedia/{sqlite,postgres} TestFleetPreviewWorker/{sqlite,postgres} TestApplicationBackup/{sqlite,postgres} \
+            TestArtifactPruneSSH/{sqlite,postgres} TestAgentFailureSweep/{sqlite,postgres} \
+            TestAgentRepair/{sqlite,postgres} TestStandaloneHandoff \
+            TestLegacyTriggerHandoff/{sqlite,postgres} TestGraphTargetFacts/{sqlite,postgres} \
+            TestAgentFlowApproval/{sqlite,postgres} TestAgentFlowGitDrift/{sqlite,postgres} \
+            TestAgentHostApprovals/{sqlite,postgres} TestAgentImageRead/{sqlite,postgres} TestAgentImageTransferRevocation/{sqlite,postgres} \
+            TestSourceProposalApproval/{sqlite,postgres} TestAgentSourceChanges/{sqlite,postgres}
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/veyops" ./cmd/veyops
+      - name: Record installed HTTP handlers, upstream routes and workload fixtures
+        run: VEYOPS_BINARY="$RUNNER_TEMP/veyops" node tools/go-wave7/route-ownership.cjs "$RUNNER_TEMP/route-ownership.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: http-route-ownership
+          path: ${{ runner.temp }}/route-ownership.json
+          if-no-files-found: error
+      - name: Check offline package budgets on a small temporary filesystem
+        run: |
+          export VEYOPS_TEST_MEDIA_FILESYSTEM="$RUNNER_TEMP/media-fs"
+          mkdir -p "$VEYOPS_TEST_MEDIA_FILESYSTEM"
+          sudo mount -t tmpfs -o size=96m,mode=0777 tmpfs "$VEYOPS_TEST_MEDIA_FILESYSTEM"
+          trap 'sudo umount "$VEYOPS_TEST_MEDIA_FILESYSTEM"' EXIT
+          go test -count=1 ./internal/control -run '^TestMediaPreviewOnLimitedFilesystem$'
+      - name: Verify model credentials, short-lived grants and durable receipts
+        run: VEYOPS_AGENT_GO_BINARY="$RUNNER_TEMP/veyops" node --test --test-name-pattern="OpenAI wire|expired model grant|provider credential echoed|provider key without|Go tool receipts|chat lease|deleting a conversation|an approval already consumed" apps/api/dist/tests/ai.test.js
+      - name: Verify assistant proposal views through the Go gateway
+        run: VEYOPS_TEST_PROPOSAL_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/ai-image-permissions.test.js
+      - name: Compare failure handling with the active diagnostic worker on both databases
+        run: VEYOPS_TEST_FAILURE_GATEWAY="$RUNNER_TEMP/veyops" node --test --test-name-pattern="^failure handling|^PostgreSQL failure" apps/api/dist/tests/ai-failure-handling.test.js
+      - name: Compare cleanup previews and confirm a Go digest in Nest on both databases
+        run: VEYOPS_TEST_CLEANUP_PREVIEW_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/artifact-retention.test.js
+      - name: Read graph run details after stopping Nest on both databases
+        env:
+          VEYOPS_BINARY: ${{ runner.temp }}/veyops
+        run: |
+          node tools/go-wave7/graph-run-detail.cjs sqlite
+          node tools/go-wave7/graph-run-detail.cjs postgres
+      - name: Exercise service protection configuration through Go on both databases
+        run: VEYOPS_TEST_PROTECTION_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/service-protection.test.js
+      - name: Distribute and restore configuration on two isolated OpenSSH hosts
+        env:
+          VEYOPS_BINARY: ${{ runner.temp }}/veyops
+          VEYOPS_CONFIG_SSH_IMAGE: veyops-config-sshd
+        run: |
+          docker build -t "$VEYOPS_CONFIG_SSH_IMAGE" - < tools/go-wave3/config-sshd.Dockerfile
+          node tools/go-wave3/config-distribution-ssh.cjs sqlite
+          node tools/go-wave3/config-distribution-ssh.cjs postgres
+      - name: Exercise an off-host backup and isolated recovery with two PostgreSQL clusters
+        run: |
+          docker build -t veyops-pg-physical - <<'DOCKERFILE'
+          FROM postgres:16-bookworm
+          RUN apt-get update && apt-get install -y --no-install-recommends python3 openssh-server && rm -rf /var/lib/apt/lists/*
+          DOCKERFILE
+          VEYOPS_PG_ARCHIVE_GO_BINARY="$RUNNER_TEMP/veyops" VEYOPS_TEST_PG_MACHINE_IMAGE=veyops-pg-physical node --test apps/api/dist/tests/service-protection-physical.test.js
+      - name: Confirm and execute portable application backups through Go on both databases
+        run: VEYOPS_TEST_TRANSFER_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/app-transfer-requests.test.js
+      - name: Verify fleet submissions and protected cleanup on both databases
+        run: VEYOPS_TEST_FLEET_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/docker-fleet-requests.test.js
+      - name: Verify offline maintenance impact on both databases
+        run: VEYOPS_TEST_MAINTENANCE_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/maintenance-windows.test.js
+      - name: Verify release exclusion and ownership using the Go lock plan
+        run: VEYOPS_RELEASE_GO_BINARY="$RUNNER_TEMP/veyops" node --test --test-name-pattern="the shell acquires both locks" apps/api/dist/tests/deployment-protection.test.js
+      - name: Exercise editor saves, publications and target previews through Go on both databases
+        run: |
+          VEYOPS_TEST_GRAPH_GATEWAY="$RUNNER_TEMP/veyops" node --test --test-concurrency=1 apps/api/dist/tests/graph-execution-plan.test.js apps/api/dist/tests/target-batch-preview.test.js
+      - name: Verify Go release profiles from graph preview through task registration
+        run: VEYOPS_RELEASE_GO_BINARY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/graph-upstream-fanout.test.js
+      - name: Verify graph enqueue, recovery and paired endpoints
+        run: VEYOPS_GRAPH_GO_BINARY="$RUNNER_TEMP/veyops" node --test --test-concurrency=1 apps/api/dist/tests/graph-runtime-parity.test.js apps/api/dist/tests/execution-graphs.test.js apps/api/dist/tests/simplified-flow-run.test.js
+      - name: Exercise pinned Go checkout through the workspace service
+        run: VEYOPS_WORKSPACE_GO_BINARY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/repository-metadata.test.js apps/api/dist/tests/flow-workspace.test.js apps/api/dist/tests/workspace-directory-availability.test.js apps/api/dist/tests/graph-work-directory-artifacts.test.js
+      - name: Check historical build argument replay on both databases
+        run: VEYOPS_REBUILD_ARGS_GO_BINARY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/docker-engine-image-rebuild.test.js
+      - name: Verify historical image provenance after a real Docker rebuild replaces its tag
+        run: |
+          mkdir "$RUNNER_TEMP/history-build"
+          cd "$RUNNER_TEMP/history-build"
+          printf 'FROM scratch\nCOPY version /version\n' > Dockerfile
+          echo first > version
+          docker build -t veyops-history-test:release .
+          docker tag veyops-history-test:release veyops-history-test:original
+          VEYOPS_TEST_HISTORICAL_IMAGE_ID="$(docker image inspect --format '{{.Id}}' veyops-history-test:original)"
+          VEYOPS_TEST_HISTORICAL_PLATFORM="$(docker image inspect veyops-history-test:original | jq -er '.[0] | [.Os,.Architecture,.Variant] | map(select(length > 0)) | join("/")')"
+          VEYOPS_TEST_HISTORICAL_ENGINE="$(docker info --format '{{.ID}}')"
+          test -n "$VEYOPS_TEST_HISTORICAL_IMAGE_ID" && test -n "$VEYOPS_TEST_HISTORICAL_ENGINE"
+          export VEYOPS_TEST_HISTORICAL_IMAGE_ID VEYOPS_TEST_HISTORICAL_PLATFORM VEYOPS_TEST_HISTORICAL_ENGINE
+          echo second > version
+          docker build -t veyops-history-test:release .
+          cd "$GITHUB_WORKSPACE"
+          go test -count=1 ./internal/control -run '^TestLiveRetaggedBuild$'
+          node --test apps/api/dist/tests/flow-image-artifact.test.js
+      - name: Read service delivery history and restored releases through Go on both databases
+        run: VEYOPS_TEST_DELIVERY_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/portal.test.js
+      - name: Recheck release bindings and policy with Go before task insertion
+        run: VEYOPS_RELEASE_GO_BINARY="$RUNNER_TEMP/veyops" node --test --test-name-pattern="pipeline confirmation fences" apps/api/dist/tests/pipeline-delivery.test.js
+      - name: Verify artifact deployment preflight on Linux
+        env:
+          VEYOPS_RELEASE_JOURNAL_GO_BINARY: ${{ runner.temp }}/veyops
+        run: node --test apps/api/dist/tests/pipeline-delivery.test.js
+      - name: Verify graph Cron slots, raw webhooks and source event replay on both databases
+        run: VEYOPS_GRAPH_GO_BINARY="$RUNNER_TEMP/veyops" VEYOPS_GRAPH_WEBHOOK_GO_BINARY="$RUNNER_TEMP/veyops" node --test --test-concurrency=1 apps/api/dist/tests/graph-source-triggers.test.js apps/api/dist/tests/graph-triggers.test.js
+      - name: Test scheduler and observation contracts on both databases
+        run: >-
+          node --test --test-concurrency=1
+          apps/api/dist/tests/operation-schedules.test.js
+          apps/api/dist/tests/external-jobs.test.js
+          apps/api/dist/tests/configuration-inspections.test.js
+          apps/api/dist/tests/linux-monitoring.test.js
+          apps/api/dist/tests/incident-snapshots.test.js
+          apps/api/dist/tests/service-logs.test.js
+          apps/api/dist/tests/incident-collaboration.test.js
+      - name: Test Go inbox and email verification with an SMTP relay
+        run: VEYOPS_TEST_INBOX_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/notifications.test.js
+      - name: Check address diagnostic receipts and per-host stages
+        run: VEYOPS_ADDRESS_PROBE_GO_BINARY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/address-probes.test.js
+      - name: Build the original fixture producer
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/frozen" 4757176a9e33888eb86dceee6f0e86a2789b6f1f
+          mkdir -p "$RUNNER_TEMP/frozen/tools"
+          cp -R tools/migration-baseline "$RUNNER_TEMP/frozen/tools/"
+          cd "$RUNNER_TEMP/frozen"
+          npm ci
+          npm run build -w apps/api
+      - name: Package the tested Go binary, React bundle and optional model worker
+        run: |
+          VEYOPS_BINARY="$RUNNER_TEMP/veyops" bash tools/go-wave7/package.sh "$RUNNER_TEMP/install"
+          cd "$RUNNER_TEMP/install"
+          sha256sum -c *.sha256
+          tar -xzf *.tar.gz
+          ./veyops/veyops version
+          test -s veyops/apps/agent/dist/worker.js
+          test -x veyops/start.sh
+          test ! -e veyops/apps/api
+          bash "$GITHUB_WORKSPACE/tools/go-wave7/offline-backup.sh" "$PWD/veyops"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: veyops-migration-linux-amd64
+          path: |
+            ${{ runner.temp }}/install/*.tar.gz
+            ${{ runner.temp }}/install/*.sha256
+          if-no-files-found: error
+      - name: Reopen fresh and upgraded installations on both databases, then check rollback reads
+        env:
+          VEYOPS_BINARY: ${{ runner.temp }}/install/veyops/veyops
+          VEYOPS_START: ${{ runner.temp }}/install/veyops/start.sh
+          WEB_DIST: ${{ runner.temp }}/install/veyops/apps/web/dist
+          VEYOPS_FROZEN_ROOT: ${{ runner.temp }}/frozen
+        run: |
+          node tools/go-wave7/restart-install.cjs sqlite
+          node tools/go-wave7/restart-install.cjs postgres
+      - name: Compile, publish and resume graphs in the standalone installation
+        env:
+          VEYOPS_BINARY: ${{ runner.temp }}/install/veyops/veyops
+          WEB_DIST: ${{ runner.temp }}/install/veyops/apps/web/dist
+        run: |
+          for driver in sqlite postgres; do
+            node tools/go-wave7/graph-authoring.cjs "$driver"
+            node tools/go-wave7/graph-progress.cjs "$driver"
+          done
+      - name: Compare role-visible data and React navigation on both databases
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save playwright-core@1.62.1
+          export VEYOPS_BINARY="$RUNNER_TEMP/veyops"
+          export VEYOPS_FROZEN_ROOT="$RUNNER_TEMP/frozen"
+          export VEYOPS_PLAYWRIGHT_MODULE="$RUNNER_TEMP/browser/node_modules/playwright-core"
+          export VEYOPS_CHROMIUM_EXECUTABLE="$(command -v google-chrome)"
+          VEYOPS_AGENT_GO_BINARY="$VEYOPS_BINARY" node tools/go-wave7/agent-turn-browser.cjs
+          VEYOPS_AGENT_GO_BINARY="$VEYOPS_BINARY" node tools/go-wave7/agent-turn-browser.cjs --standalone
+          node tools/go-wave2/project-template.cjs
+          node tools/go-wave1/parity.cjs sqlite
+          node tools/go-wave1/parity.cjs postgres
+          export GO_CONTROL_MODULES=task-logs,auth,credentials,settings,backups,servers,favorites,environment-sets,git-catalog,deployment-config
+          export VEYOPS_SMALL_BACKUP_FS="$RUNNER_TEMP/wave2-limited-backup"
+          mkdir -p "$VEYOPS_SMALL_BACKUP_FS"
+          sudo mount -t tmpfs -o size=4m,mode=0777 tmpfs "$VEYOPS_SMALL_BACKUP_FS"
+          trap 'sudo umount "$VEYOPS_SMALL_BACKUP_FS"' EXIT
+          for driver in sqlite postgres; do
+            node tools/go-wave1/parity.cjs "$driver"
+            node tools/go-wave2/backup.cjs "$driver"
+          done
+          export VEYOPS_GIT_SOURCE_GO_BINARY="$VEYOPS_BINARY" VEYOPS_GIT_SOURCE_BROWSER=1
+          node --test apps/api/dist/tests/git-sources.test.js apps/api/dist/tests/task-engine.test.js
+      - name: Exercise embedded worker over SSH and resume task logs in Chromium on both databases
+        env:
+          VEYOPS_BINARY: ${{ runner.temp }}/veyops
+          VEYOPS_CONFIG_WORKER_BINARY: ${{ runner.temp }}/veyops
+          PLAYWRIGHT_MODULE: ${{ runner.temp }}/browser/node_modules/playwright-core
+        run: |
+          export BROWSER_EXECUTABLE_PATH="$(command -v google-chrome)"
+          node tools/go-wave3/commands.cjs sqlite --worker-handoff &
+          sqlite_handoff=$!
+          node tools/go-wave3/commands.cjs postgres --worker-handoff &
+          postgres_handoff=$!
+          wait "$sqlite_handoff"
+          wait "$postgres_handoff"
+          node tools/go-wave3/commands.cjs sqlite
+          node tools/go-wave3/commands.cjs postgres
+          node --test apps/api/dist/tests/config-file-distribution.test.js apps/api/dist/tests/task-log-retention.test.js
+          node tools/acceptance/config-file-distribution-browser.cjs
+
+  standalone-container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test native Compose startup with and without the optional Node Agent
+        run: bash tools/go-wave7/container-install.sh

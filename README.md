@@ -1,10 +1,23 @@
 # veyops
 
-以项目为中心、通过 SSH 管理服务器的轻量运维平台。根据 [需求文档](需求文档.md) 开发，技术栈为 **NestJS + React + TypeScript + Kysely**，默认 SQLite，可配置 PostgreSQL，不依赖 Redis 和 Agent。
+以项目为中心、通过 SSH 管理服务器的轻量运维平台。默认安装使用 **Go API + 内嵌 Worker + React**，默认 SQLite，也可连接外部 PostgreSQL。AI 模型调用使用可选的 TypeScript Agent。原 NestJS API 保留用于迁移对照、分域验证和回退。
 
-当前版本为 **v1.0.0**。支持目标端构建、文件与镜像交付、批量运维、可选 AI、用户管理和备份。安装步骤见 [发布与安装](docs/RELEASES.md)，从接入服务器到首次发布的操作见 [用户使用手册](docs/用户使用手册.md)。
+## 启动 Go 版本
 
-## 启动
+在全新检出的仓库根目录使用 Docker Compose v2，配置持久的 `ENCRYPTION_KEY`（64 位十六进制）。Linux 示例仅用于首次创建配置。
+
+```sh
+umask 077
+test -e .env || printf 'ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" > .env
+docker compose up -d --build --wait
+curl -fsS http://127.0.0.1:3000/readyz/worker
+```
+
+浏览器打开 <http://127.0.0.1:3000>，管理员为 `root`。未设置初始密码时可在 `docker compose logs veyops` 中查看首次生成的密码。默认镜像不含 Node，启用可选 Agent 时需设置 `VEYOPS_AI_AGENT_ENABLED=true` 并重新构建。
+
+**已有安装请先阅读[Go 安装与回退](docs/go-install.md)**。原版 v1.0.0 等早期数据库需先在隔离副本升级至冻结基线。排空原执行器并完成交接检查后再切换。下文产品能力包括旧版基线的功能，独立运行的范围、验收记录和旧任务处理见[切换审查](docs/go-cutover-review.md) 与 [#105](https://github.com/Yui100901/veyops/issues/105) 至 [#107](https://github.com/Yui100901/veyops/issues/107) 跟踪。原 v1.0.0 归档见[发布与安装](docs/RELEASES.md)。
+
+## 启动 TypeScript 对照环境
 
 需要 Node.js **22.12+（推荐 24 LTS）** 和 npm。
 
@@ -31,7 +44,7 @@ npm start
 
 Windows 下若 better-sqlite3 预编译下载失败，检查到 GitHub Releases 的网络或代理；需要本地编译时安装 Visual Studio C++ Build Tools 与 Python。此次环境已安装与 Node 24 匹配的官方预编译绑定。不要用 `--ignore-scripts` 作为最终安装方式，它会跳过 SQLite 原生绑定。
 
-## 当前能力
+## 产品能力与迁移范围
 
 | 范围       | 已实现                                                                                                                                                                                        |
 | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -49,11 +62,11 @@ Windows 下若 better-sqlite3 预编译下载失败，检查到 GitHub Releases 
 | 运维方案   | 编辑步骤、参数、前置检查和执行后验证，按版本执行，查看逐目标结果并重试，预置巡检和 Docker、Node.js、Nginx 初始化方案                                                                          |
 | 控制台     | 首页服务状态、最近部署和失败任务汇总，资源页面、批量命令二次确认、任务结果和日志、审计及配置展示                                                                                              |
 | 系统设置   | 配置目标端工作根目录、单批运维并行目标数、单台服务器共享的任务并发和通知。项目可覆盖工作根目录                                                                                                |
-| 交付       | 每次执行流在一台目标服务器检出、构建、登记产物与发布。支持文件发布和 Docker Compose 多镜像发布                                                                                                |
+| 交付       | 每个运行实例在一台目标服务器检出、构建和登记产物。部署和健康检查通过用户命令执行                                                                                                |
 | 环境       | 项目变量集合、固定仓库环境文件和节点变量分层合并。目标由执行图明确绑定                                                                                                                        |
 | AI         | 可选 OpenAI 兼容 Provider、加密 API Key、启停/连接测试、私有会话、业务工具、草稿、三种权限模式与提案确认                                                                                      |
 
-使用方法见 [执行流交付](docs/执行流交付.md)和 [AI 工具与权限](docs/AI工具与权限.md)。实施顺序与验收见 [实施计划](docs/需求梳理与实施计划.md)。
+以下功能描述涵盖原版与迁移版。Go 独立模式的切换检查、默认值和验收边界见 [Go 安装与回退](docs/go-install.md)。使用方法见 [执行流交付](docs/执行流交付.md)和 [AI 工具与权限](docs/AI工具与权限.md)。实施顺序与验收见 [实施计划](docs/需求梳理与实施计划.md)。
 
 ## 服务访问门户与地址探测
 
@@ -67,15 +80,15 @@ Windows 下若 better-sqlite3 预编译下载失败，检查到 GitHub Releases 
 
 构建流固定完整 Git 提交并归档产物。独立部署可选择同一服务的兼容历史产物，或从同项目的上游执行流接收产物。构建并部署流使用本次构建的产物。可在「产物」下载归档或核对摘要，在运行详情查看构建、部署和审批结果。
 
-开始节点可选择一台或多台执行服务器，并关联项目服务。文件服务的切换由部署命令决定。采用版本目录时，可以在同一文件系统中准备新的符号链接，再用原子重命名切换 `current`。Docker Compose 部署可以按同一次构建选择清单和镜像版本。独立目录中的前后端可以并行构建，汇合后一起发布。
+开始节点可选择一台或多台执行服务器，并关联项目服务。文件服务的切换由部署命令决定。采用版本目录时，可以在同一文件系统中准备新的符号链接，再用原子重命名切换 `current`。需要 Compose 时在命令节点配置部署和检查，由执行服务器运行。独立目录中的前后端可以并行构建，汇合后一起发布。
 
 多台服务器运行同一执行流时，预览会显示已核验的台数和失败的主机。确认运行时会再次检查目标身份、执行配置和产物。若有变化，可根据提示重新预览。
 
-执行服务器需具备 Git 和流程使用的构建工具。使用 Dockerfile 构建和 Compose 发布时，还需 Docker CLI、Compose 插件及访问 Docker daemon 的权限。
+执行服务器需具备 Git 和流程使用的构建工具。Go 内置 Dockerfile 构建直接连接目标 Docker Engine，需要相应的 socket 权限。使用 `docker compose` 命令部署时还需在执行服务器上安装 Docker CLI 和 Compose 插件。
 
 ## AI 助手
 
-管理员在「平台管理 → 系统设置」启用一个 OpenAI 兼容 Provider。登录后，从任意业务页面右侧打开 AI 助手。每个会话独立保存消息、关注资源和权限，新会话默认为只读。助手可查询项目、分析仓库、编排执行链并在授权范围内提交操作。详见 [AI 工具与权限](docs/AI工具与权限.md)。
+Go 版先按[安装说明](docs/go-install.md)启用可选 Agent，再由管理员在「平台管理 → 系统设置」启用一个 OpenAI 兼容 Provider。登录后，从任意业务页面右侧打开 AI 助手。每个会话独立保存消息、关注资源和权限，新会话默认为只读。助手可查询项目、分析仓库、编排执行链并在授权范围内提交操作。详见 [AI 工具与权限](docs/AI工具与权限.md)。
 
 ## 定时运维与通知
 
@@ -113,7 +126,7 @@ AI 对话、仓库分析和故障诊断共用当前启用的 Provider。管理�
 
 ## 配置与部署
 
-配置项见 [.env.example](.env.example)。开发模式在 `data/config/encryption.key` 自动生成独立主密钥；生产必须提供稳定的 64 位十六进制 `ENCRYPTION_KEY`：
+配置项见 [.env.example](.env.example)。TypeScript 开发环境会在 `data/config/encryption.key` 自动生成主密钥。Go 安装入口要求显式提供稳定的 64 位十六进制 `ENCRYPTION_KEY`。
 
 ```powershell
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
@@ -134,15 +147,19 @@ DATABASE_CLIENT=postgres
 DATABASE_URL=postgresql://veyops:password@db.example.internal:5432/veyops
 ```
 
-数据访问使用 Kysely，SQLite 驱动为 `better-sqlite3`，PostgreSQL 驱动为 `pg`。两种数据库共享业务表和版本化迁移。默认 SQLite 使用单 Worker。Docker Compose 从 `.env` 读取相同的 `DATABASE_CLIENT` 和 `DATABASE_URL`，其中数据库主机名必须能从容器访问。如果数据库在同一个 Compose 网络内，可用数据库服务名作为主机名。
+Go 版本使用纯 Go SQLite 驱动和 pgx，TypeScript 对照环境使用 Kysely、`better-sqlite3` 和 `pg`。两种数据库共享业务表和版本化迁移。默认 SQLite 使用单 Worker。Docker Compose 从 `.env` 读取相同的 `DATABASE_CLIENT` 和 `DATABASE_URL`，其中数据库主机名必须能从容器访问。如果数据库在同一个 Compose 网络内，可用数据库服务名作为主机名。
 
-切换数据库只会切换连接，现有数据保留在原库。PostgreSQL 账号需对应用所在 schema 有建表权限。多进程共用 PostgreSQL 时还需共享 `DATA_DIR` 和 `ENCRYPTION_KEY`，并保持主机时钟同步。
+切换数据库只会切换连接，现有数据保留在原库。PostgreSQL 账号需对应用所在 schema 有建表权限。交接时只保留一个执行方，核对 `DATA_DIR`、`ENCRYPTION_KEY` 和时钟。
 
 管理员可在「系统设置」修改目标端工作根目录、单批运维并行目标数和单台服务器的共享任务并发。单批运维默认同时执行 10 台服务器，支持设置为 1–100。同服务器的运行按入队顺序分配执行槽，不同服务器分别调度。日志随任务记录保留。删除已结束的任务或执行流运行记录时，其日志一并清理，已登记的产物和审计仍可查询。
 
-### 单独启动 Worker
+### Go 版备份与恢复
 
-默认启动方式在 API 进程内运行 Worker。分开运行时，在共同配置中设置 `WORKER_ENABLED=false`，并分别启动 API 与 Worker。
+管理员可在「系统设置 → 备份管理」创建、校验和下载备份。停机恢复使用 `./start.sh backup restore 备份目录`，该命令不会启动 Worker。恢复到隔离的新库和空数据目录，核对任务与远端结果后再启动。命令示例见[备份与恢复](docs/BACKUP.md)。
+
+### 旧版独立 Worker 的回退入口
+
+Go 版仅支持内嵌 Worker。以下独立 Worker 步骤仅适用于已完成停机和兼容性检查的 TypeScript 对照环境。分开运行时，在共同配置中设置 `WORKER_ENABLED=false`，并分别启动 API 与 Worker。
 
 ```text
 npm start
@@ -155,11 +172,13 @@ npm run start:worker
 
 排查服务监控更新缓慢时，管理员和运维员可查询 `GET /api/v1/service-monitor-queues`，查看状态和历史日志分别有多少位置已到期、多久没有采到新数据。每个采集进程分别为状态和日志安排并发，同一队列在一台服务器上同时只采一个位置。跨进程通过数据库租约避免重复采集同一位置，多 Worker 的总并发会随进程数增加。[服务管理与运行日志](docs/API.md#服务管理与运行日志)
 
-使用 Docker Compose 时同样在 `.env` 中设置 `WORKER_ENABLED=false`，再运行 `docker compose --profile split-worker up -d --build`。独立 Worker 共用数据卷，并在 API 就绪后启动。
+使用 Docker Compose 时同样在 `.env` 中设置 `WORKER_ENABLED=false`，再运行 `docker compose -f docker-compose.nest.yml --profile split-worker up -d --build`。独立 Worker 共用数据卷，并在 API 就绪后启动。
 
-管理员可在「系统设置 → 备份管理」创建、校验和下载备份。备份包含数据库、任务日志、托管产物和数据目录中的配置。将主密钥与备份分开保存。恢复使用维护 CLI，先设置 `WORKER_ENABLED=false`，核对历史和待执行任务后再启动 Worker。步骤见 [备份与恢复](docs/BACKUP.md)。
+旧版维护 CLI 和停机回退步骤见 [备份与恢复](docs/BACKUP.md) 与 [Go 安装与回退](docs/go-install.md)。
 
 ## 测试与验证
+
+Go 核心使用 `go test ./...`。双库、升级回退、真实 Engine 与浏览器验收步骤见 [Go CI](.github/workflows/go-core.yml) 和[切换验收](.github/workflows/go-cutover.yml)。下列命令和历史验证记录对应 TypeScript 对照环境。
 
 ```powershell
 npm test
@@ -178,7 +197,10 @@ npm run build
 ## 目录
 
 ```text
-apps/api/src/
+cmd/veyops/             Go 服务与离线维护入口
+internal/               Go API、任务执行、存储和远端适配
+apps/agent/             可选 TypeScript 模型进程
+apps/api/src/           旧版 API 与对照环境
   core/                  配置、数据访问、迁移、HTTP 规范
   infrastructure/ssh/    统一 SSH、流式脱敏、多目标执行
   modules/               认证、凭据、服务器、项目、任务、命令、方案、审计
@@ -190,19 +212,25 @@ tools/acceptance/       手动验收与历史版本复测脚本
 data/                   本地运行数据和验证文件（Git 忽略）
 ```
 
-API 与独立 Worker 使用同一套任务处理器。
+Go 核心由 `serve --standalone` 启动内嵌 Worker。独立 Worker 命令只适用于旧版。
 
 要测试多语言构建、前后端打包或镜像交付，可从 [测试项目示例](examples/README.md) 选择独立仓库素材。
 
 ### Docker Engine 连接与验收
 
-在服务器编辑页选择 Docker Socket 路径。系统引擎通常使用 `/var/run/docker.sock`，rootless 引擎通常使用 `/run/user/<UID>/docker.sock`。远端使用已登记的 SSH 账号和主机指纹，账号需能访问该 socket，SSH 服务需支持本地 Unix socket 转发。API 客户端支持 Engine API 1.41 至 1.47，并与 daemon 协商共同版本。连接错误时可以从服务器的 SSH 权限、转发设置和 socket 所属用户入手排查。
+在服务器编辑页选择 Docker Socket 路径。系统引擎通常使用 `/var/run/docker.sock`，rootless 引擎通常使用 `/run/user/<UID>/docker.sock`。远端使用已登记的 SSH 账号和主机指纹，账号需能访问该 socket，SSH 服务需支持本地 Unix socket 转发。Go 核心通过 Docker SDK 与 daemon 协商共同的 Engine API 版本。连接错误时可以从服务器的 SSH 权限、转发设置和 socket 所属用户入手排查。
 
-每个 API 或 worker 进程最多同时建立 24 个远端 Docker 会话，每台服务器最多占用 4 个。排队时间计入操作超时。容器操作、日志、镜像管理及部分发布能力已接入该客户端。管理端临时构建容器、构建镜像归档及恢复已接入 Engine。Dockerfile 构建和 Compose 编排仍需要相应 CLI，平台通过所选 socket 定位目标引擎。自动构建的管理端隔离配置仍使用 `WEBHOOK_BUILD_DOCKER_SOCKET`。
+Go 版使用登记的 socket 连接远端 Engine。默认 Compose 不挂载管理机的 Docker socket。涉及原管理机的历史镜像重建与核验时，还需验证原引擎和凭据可用。旧版隔离构建引擎使用 `WEBHOOK_BUILD_DOCKER_SOCKET`，与当前执行流的远端构建分开配置。
 
 离线镜像发布会按已登记的镜像 ID 导出，在目标引擎导入单平台镜像后，核对原始 ID 和平台，再绑定发布标签。若目标存储后端无法复现该 ID，任务停止并保留原有标签。对于同时推送到 Registry 的产物，可使用其不可变 digest 发布。
 
-在已授权的 Linux 测试引擎上，可以运行只读连接验收。该用例读取 daemon 身份和镜像清单。
+在已授权的 Linux 测试引擎上执行 Go 只读验收，核对 daemon 身份、容器和镜像清单。
+
+```sh
+VEYOPS_TEST_ENGINE_SOCKET=/var/run/docker.sock go test -count=1 -run '^TestLiveInventory$' ./internal/dockerinventory
+```
+
+以下命令运行 TypeScript 对照测试。
 
 ```sh
 npm run build -w @veyops/api

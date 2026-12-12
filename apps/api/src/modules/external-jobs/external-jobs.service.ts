@@ -1,3 +1,4 @@
+import { goOwnsWorkerModule } from '../../core/config';
 import {
   BadRequestException,
   ConflictException,
@@ -216,7 +217,7 @@ export class ExternalJobs implements OnApplicationBootstrap, OnApplicationShutdo
     if (process.env.WORKER_ENABLED !== 'false') this.start();
   }
   start() {
-    if (this.timer) return;
+    if (this.timer || goOwnsWorkerModule('external-jobs')) return;
     this.timer = setInterval(
       () => void this.tick().catch(() => Logger.error('外部作业周期检查失败', 'ExternalJobs')),
       15_000,

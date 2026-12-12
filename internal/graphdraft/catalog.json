@@ -1,0 +1,937 @@
+{
+  "fieldTypes": {
+    "TEXT": "文本",
+    "NUMBER": "数值",
+    "BOOLEAN": "布尔值",
+    "REPOSITORY": "项目仓库",
+    "GIT_REF": "Git 版本",
+    "GIT_FETCH_MODE": "拉取方式",
+    "ENVIRONMENT": "项目环境",
+    "ENVIRONMENT_SET": "环境变量集合",
+    "SERVICE": "项目服务",
+    "TARGETS": "服务器或分组",
+    "ARTIFACT": "构建产物",
+    "PATH": "工作区相对路径",
+    "IMAGE": "镜像地址",
+    "WORKSPACE": "运行工作区",
+    "SOURCE": "实际源码版本",
+    "RELEASE": "服务发布结果",
+    "REVIEW": "源码审核凭证",
+    "REPORT": "检查结果或报告",
+    "CREDENTIAL": "凭据引用",
+    "VARIABLES": "加载的环境变量"
+  },
+  "scriptInputTypes": [
+    "TEXT",
+    "NUMBER",
+    "BOOLEAN",
+    "GIT_FETCH_MODE",
+    "PATH",
+    "CREDENTIAL",
+    "REPOSITORY",
+    "GIT_REF",
+    "ENVIRONMENT",
+    "ENVIRONMENT_SET",
+    "SERVICE",
+    "TARGETS",
+    "ARTIFACT",
+    "IMAGE"
+  ],
+  "scriptOutputTypes": [
+    "TEXT",
+    "NUMBER",
+    "BOOLEAN",
+    "GIT_FETCH_MODE",
+    "PATH",
+    "REPOSITORY",
+    "SERVICE"
+  ],
+  "missingPolicies": [
+    "ERROR",
+    "OMIT",
+    "USE_DEFAULT",
+    "REPOSITORY_DEFAULT"
+  ],
+  "contextFields": [
+    {
+      "id": "projectId",
+      "name": "项目 ID",
+      "type": "TEXT",
+      "required": true
+    },
+    {
+      "id": "serviceId",
+      "name": "项目服务",
+      "type": "SERVICE",
+      "required": false
+    },
+    {
+      "id": "environmentId",
+      "name": "项目环境",
+      "type": "ENVIRONMENT",
+      "required": false
+    },
+    {
+      "id": "environmentSetId",
+      "name": "环境变量集合",
+      "type": "ENVIRONMENT_SET",
+      "required": false
+    },
+    {
+      "id": "triggeredAt",
+      "name": "触发时间",
+      "type": "NUMBER",
+      "required": true
+    },
+    {
+      "id": "triggerCommitSha",
+      "name": "触发事件提交 SHA",
+      "type": "TEXT",
+      "required": false
+    }
+  ],
+  "inputPresets": [
+    {
+      "id": "repository",
+      "name": "项目仓库",
+      "type": "REPOSITORY",
+      "required": true,
+      "referenceName": "GIT_REPOSITORY"
+    },
+    {
+      "id": "version",
+      "name": "Git 版本（留空使用仓库默认分支）",
+      "type": "GIT_REF",
+      "required": false,
+      "referenceName": "GIT_VERSION"
+    },
+    {
+      "id": "fetchMode",
+      "name": "Git 拉取方式",
+      "type": "GIT_FETCH_MODE",
+      "required": false,
+      "referenceName": "GIT_FETCH_MODE"
+    },
+    {
+      "id": "environment",
+      "name": "项目环境",
+      "type": "ENVIRONMENT",
+      "required": true,
+      "referenceName": "PROJECT_ENVIRONMENT"
+    },
+    {
+      "id": "environmentSet",
+      "name": "环境变量集合",
+      "type": "ENVIRONMENT_SET",
+      "required": true,
+      "referenceName": "ENVIRONMENT_SET"
+    },
+    {
+      "id": "service",
+      "name": "项目服务",
+      "type": "SERVICE",
+      "required": true,
+      "referenceName": "PROJECT_SERVICE"
+    },
+    {
+      "id": "targets",
+      "name": "服务器或分组",
+      "type": "TARGETS",
+      "required": true,
+      "referenceName": "TARGETS"
+    },
+    {
+      "id": "artifact",
+      "name": "输入构建产物",
+      "type": "ARTIFACT",
+      "required": true,
+      "referenceName": "ARTIFACT"
+    },
+    {
+      "id": "artifacts",
+      "name": "输入构建产物组",
+      "type": "ARTIFACT",
+      "required": true,
+      "referenceName": "ARTIFACTS",
+      "multiple": true
+    },
+    {
+      "id": "outputDir",
+      "name": "产物目录",
+      "type": "PATH",
+      "required": false,
+      "referenceName": "ARTIFACT_DIR"
+    },
+    {
+      "id": "image",
+      "name": "镜像地址",
+      "type": "IMAGE",
+      "required": true,
+      "referenceName": "IMAGE"
+    },
+    {
+      "id": "credential",
+      "name": "凭据引用",
+      "type": "CREDENTIAL",
+      "required": true,
+      "referenceName": "CREDENTIAL"
+    }
+  ],
+  "outputPresets": [
+    {
+      "id": "namedArtifact",
+      "name": "输出本次运行的单项产物",
+      "type": "ARTIFACT",
+      "required": true,
+      "referenceName": "ARTIFACT",
+      "source": "CURRENT_RUN"
+    },
+    {
+      "id": "artifact",
+      "name": "输出构建产物",
+      "type": "ARTIFACT",
+      "required": true,
+      "referenceName": "ARTIFACTS",
+      "source": "CURRENT_RUN",
+      "multiple": true
+    },
+    {
+      "id": "systemArtifact",
+      "name": "输出系统产物",
+      "type": "ARTIFACT",
+      "required": true,
+      "referenceName": "SYSTEM_ARTIFACTS",
+      "multiple": true
+    },
+    {
+      "id": "service",
+      "name": "输出项目服务",
+      "type": "SERVICE",
+      "required": true,
+      "referenceName": "PROJECT_SERVICE"
+    },
+    {
+      "id": "release",
+      "name": "输出服务发布结果",
+      "type": "RELEASE",
+      "required": true,
+      "referenceName": "RELEASE"
+    },
+    {
+      "id": "source",
+      "name": "输出源码版本",
+      "type": "SOURCE",
+      "required": true,
+      "referenceName": "SOURCE"
+    },
+    {
+      "id": "report",
+      "name": "输出检查结果或报告",
+      "type": "REPORT",
+      "required": true,
+      "referenceName": "REPORT"
+    }
+  ],
+  "modules": {
+    "CHECKOUT": {
+      "id": "git.checkout",
+      "version": 1,
+      "inputs": [
+        {
+          "id": "repository",
+          "name": "项目仓库",
+          "type": "REPOSITORY",
+          "required": true,
+          "referenceName": "GIT_REPOSITORY"
+        },
+        {
+          "id": "version",
+          "name": "Git 版本（留空使用仓库默认分支）",
+          "type": "GIT_REF",
+          "required": false,
+          "referenceName": "GIT_VERSION"
+        },
+        {
+          "id": "fetchMode",
+          "name": "拉取方式",
+          "type": "GIT_FETCH_MODE",
+          "required": true,
+          "defaultValue": "LATEST",
+          "options": [
+            "LATEST",
+            "FULL"
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "id": "source",
+          "name": "实际源码版本",
+          "type": "SOURCE",
+          "required": true,
+          "referenceName": "GIT_SOURCE"
+        },
+        {
+          "id": "workspace",
+          "name": "代码目录",
+          "type": "WORKSPACE",
+          "required": true,
+          "referenceName": "CODE_DIR"
+        },
+        {
+          "id": "repositoryId",
+          "name": "实际仓库 ID",
+          "type": "REPOSITORY",
+          "required": true
+        },
+        {
+          "id": "repositoryName",
+          "name": "实际仓库名称",
+          "type": "TEXT",
+          "required": true
+        },
+        {
+          "id": "ref",
+          "name": "实际 Git 引用",
+          "type": "TEXT",
+          "required": true
+        },
+        {
+          "id": "branch",
+          "name": "实际分支",
+          "type": "TEXT",
+          "required": false
+        },
+        {
+          "id": "tag",
+          "name": "实际标签",
+          "type": "TEXT",
+          "required": false
+        },
+        {
+          "id": "commitSha",
+          "name": "实际 Git SHA",
+          "type": "TEXT",
+          "required": true,
+          "referenceName": "GIT_COMMIT_SHA"
+        },
+        {
+          "id": "version",
+          "name": "实际提交版本",
+          "type": "GIT_REF",
+          "required": true,
+          "referenceName": "GIT_VERSION"
+        },
+        {
+          "id": "fetchMode",
+          "name": "实际拉取方式",
+          "type": "GIT_FETCH_MODE",
+          "required": true
+        },
+        {
+          "id": "subject",
+          "name": "提交摘要",
+          "type": "TEXT",
+          "required": false
+        }
+      ]
+    },
+    "LOAD_ENV": {
+      "id": "environment.load",
+      "version": 1,
+      "inputs": [
+        {
+          "id": "workspace",
+          "name": "运行工作区",
+          "type": "WORKSPACE",
+          "required": false
+        },
+        {
+          "id": "environment",
+          "name": "项目环境",
+          "type": "ENVIRONMENT",
+          "required": false
+        },
+        {
+          "id": "source",
+          "name": "实际源码版本",
+          "type": "SOURCE",
+          "required": false
+        }
+      ],
+      "outputs": [
+        {
+          "id": "variables",
+          "name": "加载的环境变量",
+          "type": "VARIABLES",
+          "required": true
+        }
+      ]
+    },
+    "SHELL": {
+      "id": "shell.run",
+      "version": 1,
+      "inputs": [
+        {
+          "id": "workspace",
+          "name": "运行工作区",
+          "type": "WORKSPACE",
+          "required": false
+        },
+        {
+          "id": "source",
+          "name": "实际源码版本",
+          "type": "SOURCE",
+          "required": false
+        },
+        {
+          "id": "service",
+          "name": "项目服务",
+          "type": "SERVICE",
+          "required": false
+        },
+        {
+          "id": "environment",
+          "name": "项目环境",
+          "type": "ENVIRONMENT",
+          "required": false
+        },
+        {
+          "id": "targets",
+          "name": "服务器或分组",
+          "type": "TARGETS",
+          "required": false
+        },
+        {
+          "id": "variables",
+          "name": "加载的环境变量",
+          "type": "VARIABLES",
+          "required": false
+        }
+      ],
+      "outputs": [
+        {
+          "id": "exitCode",
+          "name": "退出码",
+          "type": "NUMBER",
+          "required": true
+        },
+        {
+          "id": "report",
+          "name": "检查结果或报告",
+          "type": "REPORT",
+          "required": true
+        },
+        {
+          "id": "workspace",
+          "name": "运行工作区",
+          "type": "WORKSPACE",
+          "required": false
+        }
+      ]
+    },
+    "CHECK": {
+      "id": "shell.check",
+      "version": 1,
+      "inputs": [
+        {
+          "id": "workspace",
+          "name": "运行工作区",
+          "type": "WORKSPACE",
+          "required": false
+        },
+        {
+          "id": "source",
+          "name": "实际源码版本",
+          "type": "SOURCE",
+          "required": false
+        },
+        {
+          "id": "service",
+          "name": "项目服务",
+          "type": "SERVICE",
+          "required": false
+        },
+        {
+          "id": "environment",
+          "name": "项目环境",
+          "type": "ENVIRONMENT",
+          "required": false
+        },
+        {
+          "id": "targets",
+          "name": "服务器或分组",
+          "type": "TARGETS",
+          "required": false
+        },
+        {
+          "id": "variables",
+          "name": "加载的环境变量",
+          "type": "VARIABLES",
+          "required": false
+        }
+      ],
+      "outputs": [
+        {
+          "id": "exitCode",
+          "name": "退出码",
+          "type": "NUMBER",
+          "required": true
+        },
+        {
+          "id": "report",
+          "name": "检查结果或报告",
+          "type": "REPORT",
+          "required": true
+        },
+        {
+          "id": "workspace",
+          "name": "运行工作区",
+          "type": "WORKSPACE",
+          "required": false
+        }
+      ]
+    },
+    "BUILD": {
+      "id": "delivery.build",
+      "version": 1,
+      "inputs": [
+        {
+          "id": "repository",
+          "name": "项目仓库",
+          "type": "REPOSITORY",
+          "required": false
+        },
+        {
+          "id": "version",
+          "name": "Git 版本",
+          "type": "GIT_REF",
+          "required": false
+        },
+        {
+          "id": "source",
+          "name": "实际源码版本",
+          "type": "SOURCE",
+          "required": false
+        },
+        {
+          "id": "workspace",
+          "name": "运行工作区",
+          "type": "WORKSPACE",
+          "required": false
+        },
+        {
+          "id": "variables",
+          "name": "加载的环境变量",
+          "type": "VARIABLES",
+          "required": false
+        },
+        {
+          "id": "review",
+          "name": "源码审核凭证",
+          "type": "REVIEW",
+          "required": false
+        },
+        {
+          "id": "service",
+          "name": "项目服务",
+          "type": "SERVICE",
+          "required": false
+        },
+        {
+          "id": "environment",
+          "name": "项目环境",
+          "type": "ENVIRONMENT",
+          "required": false
+        },
+        {
+          "id": "targets",
+          "name": "服务器或分组",
+          "type": "TARGETS",
+          "required": false
+        }
+      ],
+      "outputs": [
+        {
+          "id": "artifact",
+          "name": "构建产物",
+          "type": "ARTIFACT",
+          "required": true
+        },
+        {
+          "id": "artifacts",
+          "name": "构建产物",
+          "type": "ARTIFACT",
+          "required": true,
+          "multiple": true
+        }
+      ]
+    },
+    "REGISTER_ARTIFACT": {
+      "id": "artifact.register",
+      "version": 1,
+      "inputs": [
+        {
+          "id": "workspace",
+          "name": "运行工作区",
+          "type": "WORKSPACE",
+          "required": false
+        },
+        {
+          "id": "path",
+          "name": "工作区相对路径",
+          "type": "PATH",
+          "required": false
+        },
+        {
+          "id": "image",
+          "name": "镜像地址",
+          "type": "IMAGE",
+          "required": false
+        },
+        {
+          "id": "service",
+          "name": "项目服务",
+          "type": "SERVICE",
+          "required": false
+        },
+        {
+          "id": "environment",
+          "name": "项目环境",
+          "type": "ENVIRONMENT",
+          "required": false
+        }
+      ],
+      "outputs": [
+        {
+          "id": "artifacts",
+          "name": "构建产物",
+          "type": "ARTIFACT",
+          "required": true,
+          "multiple": true
+        }
+      ]
+    },
+    "DEPLOY_ARTIFACT": {
+      "id": "deploy.artifact",
+      "version": 1,
+      "inputs": [
+        {
+          "id": "artifact",
+          "name": "构建产物",
+          "type": "ARTIFACT",
+          "required": true
+        },
+        {
+          "id": "review",
+          "name": "源码审核凭证",
+          "type": "REVIEW",
+          "required": false
+        },
+        {
+          "id": "service",
+          "name": "项目服务",
+          "type": "SERVICE",
+          "required": false
+        },
+        {
+          "id": "environment",
+          "name": "项目环境",
+          "type": "ENVIRONMENT",
+          "required": false
+        },
+        {
+          "id": "targets",
+          "name": "服务器或分组",
+          "type": "TARGETS",
+          "required": false
+        }
+      ],
+      "outputs": [
+        {
+          "id": "release",
+          "name": "服务发布结果",
+          "type": "RELEASE",
+          "required": true
+        }
+      ]
+    },
+    "ROLLBACK_ARTIFACT": {
+      "id": "deploy.rollback",
+      "version": 1,
+      "inputs": [
+        {
+          "id": "artifact",
+          "name": "构建产物",
+          "type": "ARTIFACT",
+          "required": true
+        },
+        {
+          "id": "review",
+          "name": "源码审核凭证",
+          "type": "REVIEW",
+          "required": false
+        },
+        {
+          "id": "afterRelease",
+          "name": "服务发布结果",
+          "type": "RELEASE",
+          "required": false
+        },
+        {
+          "id": "service",
+          "name": "项目服务",
+          "type": "SERVICE",
+          "required": false
+        },
+        {
+          "id": "environment",
+          "name": "项目环境",
+          "type": "ENVIRONMENT",
+          "required": false
+        },
+        {
+          "id": "targets",
+          "name": "服务器或分组",
+          "type": "TARGETS",
+          "required": false
+        }
+      ],
+      "outputs": [
+        {
+          "id": "release",
+          "name": "服务发布结果",
+          "type": "RELEASE",
+          "required": true
+        }
+      ]
+    },
+    "HEALTH_CHECK": {
+      "id": "deploy.health",
+      "version": 1,
+      "inputs": [
+        {
+          "id": "release",
+          "name": "服务发布结果",
+          "type": "RELEASE",
+          "required": true
+        },
+        {
+          "id": "targets",
+          "name": "服务器或分组",
+          "type": "TARGETS",
+          "required": false
+        }
+      ],
+      "outputs": [
+        {
+          "id": "release",
+          "name": "服务发布结果",
+          "type": "RELEASE",
+          "required": true
+        },
+        {
+          "id": "status",
+          "name": "文本",
+          "type": "TEXT",
+          "required": true
+        },
+        {
+          "id": "healthy",
+          "name": "布尔值",
+          "type": "BOOLEAN",
+          "required": true
+        }
+      ]
+    },
+    "SOURCE_REVIEW": {
+      "id": "delivery.source-review",
+      "version": 1,
+      "inputs": [
+        {
+          "id": "source",
+          "name": "实际源码版本",
+          "type": "SOURCE",
+          "required": false
+        },
+        {
+          "id": "artifact",
+          "name": "构建产物",
+          "type": "ARTIFACT",
+          "required": false,
+          "multiple": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "review",
+          "name": "源码审核凭证",
+          "type": "REVIEW",
+          "required": true
+        }
+      ]
+    },
+    "CONDITION": {
+      "id": "control.condition",
+      "version": 1,
+      "inputs": [
+        {
+          "id": "value",
+          "name": "文本",
+          "type": "TEXT",
+          "required": false,
+          "acceptedTypes": [
+            "TEXT",
+            "NUMBER",
+            "BOOLEAN"
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "id": "matched",
+          "name": "是否匹配",
+          "type": "BOOLEAN",
+          "required": true
+        }
+      ]
+    },
+    "SWITCH": {
+      "id": "control.switch",
+      "version": 1,
+      "inputs": [
+        {
+          "id": "value",
+          "name": "文本",
+          "type": "TEXT",
+          "required": false,
+          "acceptedTypes": [
+            "TEXT",
+            "NUMBER",
+            "BOOLEAN"
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "id": "matched",
+          "name": "匹配的出口",
+          "type": "TEXT",
+          "required": true
+        },
+        {
+          "id": "branchId",
+          "name": "分支标识",
+          "type": "TEXT",
+          "required": true
+        }
+      ]
+    },
+    "FLOW_CALL": {
+      "id": "control.call",
+      "version": 1,
+      "inputs": [],
+      "outputs": []
+    }
+  },
+  "flowTemplates": [
+    {
+      "id": "MINIMAL_CI_CD",
+      "name": "最小构建并部署",
+      "description": "适合首次交付，也可以单独构建或部署已有产物。",
+      "steps": [
+        "构建并部署",
+        "代码拉取",
+        "构建",
+        "部署命令",
+        "发布结束"
+      ],
+      "entries": [
+        {
+          "name": "构建并部署",
+          "steps": [
+            "构建并部署",
+            "代码拉取",
+            "构建",
+            "部署命令",
+            "发布结束"
+          ]
+        },
+        {
+          "name": "仅构建",
+          "steps": [
+            "仅构建",
+            "代码拉取",
+            "构建",
+            "构建结束"
+          ]
+        },
+        {
+          "name": "仅部署",
+          "steps": [
+            "仅部署",
+            "部署命令",
+            "部署结束"
+          ]
+        }
+      ],
+      "artifactTypes": [
+        "FILE",
+        "DIRECTORY",
+        "DOCKER_IMAGE"
+      ]
+    },
+    {
+      "id": "COMPLETE_CI_CD",
+      "name": "较完整的构建并部署",
+      "description": "构建前检查与测试，使用命令部署并检查服务健康。",
+      "steps": [
+        "构建并部署",
+        "代码拉取",
+        "检查与测试",
+        "构建",
+        "部署命令",
+        "发布健康检查",
+        "发布结束"
+      ],
+      "entries": [
+        {
+          "name": "构建并部署",
+          "steps": [
+            "构建并部署",
+            "代码拉取",
+            "检查与测试",
+            "构建",
+            "部署命令",
+            "发布健康检查",
+            "发布结束"
+          ]
+        },
+        {
+          "name": "仅构建",
+          "steps": [
+            "仅构建",
+            "代码拉取",
+            "检查与测试",
+            "构建",
+            "构建结束"
+          ]
+        },
+        {
+          "name": "仅部署",
+          "steps": [
+            "仅部署",
+            "部署命令",
+            "发布健康检查",
+            "部署结束"
+          ]
+        }
+      ],
+      "artifactTypes": [
+        "FILE",
+        "DIRECTORY",
+        "DOCKER_IMAGE"
+      ]
+    }
+  ]
+}

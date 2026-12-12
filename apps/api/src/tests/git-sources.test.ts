@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { resolve } from 'node:path';
+import { resolve, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { startGoGateway } from './helpers/go-gateway';
 import { createServer } from 'node:http';
 import test from 'node:test';
 import { Test } from '@nestjs/testing';
@@ -123,9 +126,12 @@ test('pagination does not publish a truncated or contradictory repository listin
 async function integration(url?: string) {
   const password = randomBytes(20).toString('hex'),
     token = randomBytes(20).toString('hex');
+  const binary = process.env.VEYOPS_GIT_SOURCE_GO_BINARY;
+  const dir = binary ? await mkdtemp(join(tmpdir(), 'veyops-git-parity-')) : undefined;
+  let gateway: Awaited<ReturnType<typeof startGoGateway>> | undefined;
   Object.assign(process.env, {
     DATABASE_CLIENT: url ? 'postgres' : 'sqlite',
-    DATABASE_PATH: ':memory:',
+    DATABASE_PATH: dir ? join(dir, 'app.db') : ':memory:',
     WORKER_ENABLED: 'false',
     ENCRYPTION_KEY: randomBytes(32).toString('hex'),
     ADMIN_PASSWORD: password,
@@ -137,6 +143,22 @@ async function integration(url?: string) {
     probes = 0;
   const host = createServer((req, res) => {
     const u = new URL(req.url!, 'http://localhost');
+    if (binary && u.pathname.endsWith('/info/refs')) {
+      probes++;
+      const pkt = (v: string) => (4 + Buffer.byteLength(v)).toString(16).padStart(4, '0') + v;
+      const sha = 'a'.repeat(40);
+      res
+        .writeHead(200, { 'content-type': 'application/x-git-upload-pack-advertisement' })
+        .end(
+          pkt('# service=git-upload-pack\n') +
+            '0000' +
+            pkt(sha + ' HEAD\0symref=HEAD:refs/heads/main\n') +
+            pkt(sha + ' refs/heads/main\n') +
+            pkt(sha + ' refs/tags/v1\n') +
+            '0000',
+        );
+      return;
+    }
     if (u.pathname !== '/sub/api/v1/user/repos') {
       res.writeHead(404).end();
       return;
@@ -186,15 +208,20 @@ async function integration(url?: string) {
   };
   const app = module.createNestApplication<NestExpressApplication>({ logger: false });
   configureApp(app);
-  const browserEnabled = !url && !!process.env.VEYOPS_GIT_SOURCE_BROWSER,
+  const browserEnabled = (!url || !!binary) && !!process.env.VEYOPS_GIT_SOURCE_BROWSER,
     workspace = resolve(__dirname, '../../../..');
   if (browserEnabled) app.useStaticAssets(resolve(workspace, 'apps/web/dist'));
   try {
     await app.init();
+    if (binary) {
+      await app.listen(0, '127.0.0.1');
+      gateway = await startGoGateway(binary, await app.getUrl(), workspace);
+    }
+    const target = gateway?.origin ?? app.getHttpServer();
     const base = '/api/v1',
-      api = request.agent(app.getHttpServer()),
-      operator = request.agent(app.getHttpServer()),
-      viewer = request.agent(app.getHttpServer());
+      api = request.agent(target),
+      operator = request.agent(target),
+      viewer = request.agent(target);
     const db = app.get(DatabaseService).db;
     const root = await db
       .selectFrom('users')
@@ -310,13 +337,18 @@ async function integration(url?: string) {
     const second = (await api.post(otherPath).send(join('1')).expect(201)).body.data[0];
     assert.notEqual(second.id, manualId);
     assert.equal(second.credentialId, null);
+    if (binary) {
+      assert.equal(second.branchSyncStatus, 'CURRENT');
+      assert.deepEqual(second.tagNames, ['v1']);
+      assert.deepEqual(second.branchNames, ['main']);
+    }
     await api
       .patch(sources + '/' + id)
       .send({ ...settings, sharePrivate: true })
       .expect(200);
     if (browserEnabled) {
       const browserProject = await project('browser-project');
-      await app.listen(0, '127.0.0.1');
+      if (!gateway) await app.listen(0, '127.0.0.1');
       await promisify(execFile)(
         process.execPath,
         [resolve(workspace, 'tools/acceptance/git-sources-browser.cjs')],
@@ -327,7 +359,7 @@ async function integration(url?: string) {
             VEYOPS_GIT_SOURCE_FIXTURE: JSON.stringify({
               project: browserProject,
               password,
-              origin: await app.getUrl(),
+              origin: gateway?.origin ?? (await app.getUrl()),
               source: id,
               checkout,
             }),
@@ -439,7 +471,9 @@ async function integration(url?: string) {
     await api.get(path).expect(404);
     assert.equal((await api.get(proj)).body.data.repositories.length, 2);
   } finally {
+    await gateway?.close();
     await app.close();
+    if (dir) await rm(dir, { recursive: true, force: true });
     host.closeAllConnections();
     await new Promise<void>((done) => host.close(() => done()));
   }

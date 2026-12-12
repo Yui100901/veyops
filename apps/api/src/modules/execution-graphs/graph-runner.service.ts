@@ -1,3 +1,6 @@
+import { localJoin } from './graph-join';
+import { graphWriter, runtimeSelection, withGraphRuntime, type NativeGraph } from './graph-runtime';
+import { releaseWorker } from '../pipelines/go-release-worker';
 import {
   BadRequestException,
   ConflictException,
@@ -9,6 +12,7 @@ import {
   OnModuleInit,
   Optional,
 } from '@nestjs/common';
+import { applyGoDecision } from '../../core/go-decision';
 import { TargetBatchError, targetFailure } from '../../core/target-batch-error';
 import { prepareTargets, type TargetPreviewProgress } from './target-batch-preview';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
@@ -49,7 +53,11 @@ import { runResourceReferences } from '../projects/project-resource-references';
 import { queueShellDiscovery } from '../service-logs/project-service-deployment';
 import { unavailableReference } from '../projects/project-resource-protection';
 import { defaultServerConcurrency, SystemSettingsService } from '../system/system-settings.service';
-import { canAdmitServerWork, nextServerWorkOrder } from '../tasks/server-execution-queue';
+import {
+  canAdmitServerWork,
+  lockServerQueue,
+  nextServerWorkOrder,
+} from '../tasks/server-execution-queue';
 import {
   confirmDeploymentMembers,
   directDeploymentSelection,
@@ -321,6 +329,19 @@ function separateBuildDirectories(first?: string, second?: string) {
   );
 }
 
+function localOutcome(statuses: string[], runStatus: string, ready: number, endSucceeded: boolean) {
+  const finished = statuses.every(isNodeTerminal);
+  const status = finished
+    ? (failureStatus(statuses) ??
+      (runStatus === 'CANCEL_REQUESTED' ? 'CANCELLED' : endSucceeded ? 'SUCCESS' : 'FAILED'))
+    : runStatus === 'CANCEL_REQUESTED'
+      ? runStatus
+      : ready || statuses.some((s) => s === 'RUNNING' || s === 'QUEUED')
+        ? 'RUNNING'
+        : 'WAITING';
+  return { status, finished };
+}
+
 interface CheckoutProvenance {
   versionSource: string;
   requestedVersion?: GitRefValue;
@@ -553,6 +574,11 @@ export class GraphRunnerService implements OnModuleInit {
   private readonly logger = new Logger(GraphRunnerService.name);
   private cursor?: { id: string; created_at: number };
   private pumping?: Promise<void>;
+  private readonly previewBatches = new Map<string, {
+    projectId: string; flowId: string; userId: string; request: GraphPreviewDto;
+    publication: NonNullable<PlanContext['definitionOverride']>;
+    inputs: SimplifiedBatchInputs; remaining: Set<string>; expires: number;
+  }>();
   constructor(
     private readonly database: DatabaseService,
     private readonly pipelines: PipelinesService,
@@ -1106,11 +1132,11 @@ export class GraphRunnerService implements OnModuleInit {
       serviceId,
       environmentSet,
     );
-    const makeProfile = (
+    const makeProfile = async (
       definition: PipelineDefinition,
       fields: string[] = [],
-    ): DeliveryExecutionProfile => ({
-      ...deliveryExecutionProfile(
+    ): Promise<DeliveryExecutionProfile> => ({
+      ...(await deliveryExecutionProfile(
         projectId,
         serviceId,
         flow.id + ':' + node.id,
@@ -1118,7 +1144,7 @@ export class GraphRunnerService implements OnModuleInit {
         node.name,
         definition,
         fields,
-      ),
+      )),
       graphVariables,
     });
     const wrap = (
@@ -1229,7 +1255,7 @@ export class GraphRunnerService implements OnModuleInit {
         ...(settings.artifacts && { artifacts: graphArtifactDefinitions(settings.artifacts) }),
       });
       const variableBinding = values.variables as GraphEnvironmentRef | undefined;
-      const profile = makeProfile(definition, Object.keys(settings));
+      const profile = await makeProfile(definition, Object.keys(settings));
       const preview = await this.pipelines.preview(
         profile.id,
         {
@@ -1296,7 +1322,10 @@ export class GraphRunnerService implements OnModuleInit {
     const afterRelease =
       flow.compiled?.nodes[node.id]?.inputBindings.afterRelease ??
       flow.inputBindings?.[node.id]?.afterRelease;
-    const fromBuild = (definition: PipelineDefinition, type?: string): DeliveryExecutionProfile => {
+    const fromBuild = async (
+      definition: PipelineDefinition,
+      type?: string,
+    ): Promise<DeliveryExecutionProfile> => {
       if (
         type &&
         ((configuredMethod === 'COMPOSE' && type !== 'DOCKER_IMAGE') ||
@@ -1313,7 +1342,7 @@ export class GraphRunnerService implements OnModuleInit {
       const artifactType =
         type === 'DOCKER_IMAGE' ? 'DOCKER_IMAGE' : type ? 'FILE' : definition.artifactType;
       const method = configuredMethod ?? (artifactType === 'DOCKER_IMAGE' ? 'COMPOSE' : 'FILE');
-      const profile = makeProfile(
+      const profile = await makeProfile(
         Object.assign(
           new PipelineDefinitionDto(),
           {
@@ -1380,7 +1409,7 @@ export class GraphRunnerService implements OnModuleInit {
         ids,
       );
       const profile = {
-        ...fromBuild(source.definition, refs[0]?.type),
+        ...(await fromBuild(source.definition, refs[0]?.type)),
         ...(rootId &&
           references.some((ref) => 'temporaryArtifactId' in ref || ref.rootRunId) && {
             artifactRootRunId: rootId,
@@ -1452,7 +1481,7 @@ export class GraphRunnerService implements OnModuleInit {
           fieldId: 'artifact',
           message: '上游产物须属于本次部署的项目服务',
         });
-      const profile = fromBuild(
+      const profile = await fromBuild(
         producer.definition,
         producer.kind ??
           (producer.externalPreflight
@@ -2872,6 +2901,39 @@ export class GraphRunnerService implements OnModuleInit {
     return { prepared, configurationHash };
   }
 
+  async resolvePreviewTargets(projectId: string, flowId: string, request: GraphPreviewDto, userId: string) {
+    const now = Date.now();
+    for (const [id, batch] of this.previewBatches) {
+      if (batch.expires <= now) this.previewBatches.delete(id);
+    }
+    if (this.previewBatches.size >= 64) throw new HttpException('并发预览已满，请稍后重试', 429);
+    const { serverIds, publication } = await this.targetBatchSelection(projectId, flowId, request);
+    if (publication.retiredAt !== null) throw new ConflictException('该执行图版本已停用');
+    const batchId = randomUUID();
+    // Keep one immutable publication and one input cache for the whole batch.
+    if (this.previewBatches.size >= 64) throw new HttpException('并发预览已满，请稍后重试', 429);
+    this.previewBatches.set(batchId, {
+      projectId, flowId, userId, request, publication, inputs: new SimplifiedBatchInputs(),
+      remaining: new Set(serverIds), expires: now + 10 * 60_000,
+    });
+    return { batchId, serverIds };
+  }
+
+  async resolveTargetPreview(projectId: string, flowId: string, batchId: string, serverId: string, userId: string) {
+    const batch = this.previewBatches.get(batchId);
+    if (!batch || batch.expires <= Date.now() || batch.projectId !== projectId ||
+        batch.flowId !== flowId || batch.userId !== userId || !batch.remaining.delete(serverId))
+      throw new ConflictException('预览或目标已变化，请重新预览');
+    if (!batch.remaining.size) this.previewBatches.delete(batchId);
+    const { request } = batch;
+    const plan = await this.prepare(
+      projectId, flowId,
+      { version: request.version, inputs: { ...request.inputs, serverIds: undefined } },
+      { definitionOverride: batch.publication, batchServerId: serverId, batchInputs: batch.inputs },
+    );
+    return plan.preview;
+  }
+
   async previewTargets(
     projectId: string,
     flowId: string,
@@ -3540,17 +3602,6 @@ export class GraphRunnerService implements OnModuleInit {
     const serverId =
       placement?.location === 'TARGET' && !values.parent_run_id ? placement.target.id : null;
     const queuedAt = serverId ? await nextServerWorkOrder(tx, serverId) : Date.now();
-    const row = await tx
-      .insertInto('execution_flow_runs')
-      .values({
-        ...this.runValues(values),
-        execution_server_id: serverId,
-        created_at: queuedAt,
-      })
-      .onConflict((c) => c.columns(['project_id', 'created_by', 'idempotency_key']).doNothing())
-      .returningAll()
-      .executeTakeFirst();
-    if (!row) return undefined;
     const initialContext = snapshot.simplified
       ? undefined
       : {
@@ -3558,28 +3609,52 @@ export class GraphRunnerService implements OnModuleInit {
           environmentSet: snapshot.frozenEnvironment,
           parameterSources: snapshot.parameterSources,
         };
-    const { ordered, selected } = flowSelection(flow, inputs, initialContext);
-    await tx
-      .insertInto('execution_node_runs')
-      .values(
-        ordered.map((node, position) => ({
-          id: randomUUID(),
-          run_id: row.id,
-          node_id: node.id,
-          node_type: node.type,
-          name: node.name,
-          position,
-          status: selected.has(node.id) ? 'PENDING' : 'SKIPPED',
-          finished_at: selected.has(node.id) ? null : row.created_at,
-          dispatch_json: Object.hasOwn(deliveries, planKey(flow.id, node.id))
-            ? JSON.stringify(deliveries[planKey(flow.id, node.id)])
-            : Object.hasOwn(deliveries, node.id)
-              ? JSON.stringify(deliveries[node.id])
-              : null,
-          log: selected.has(node.id) ? '' : '条件分支未被选中。',
-        })),
-      )
-      .execute();
+    const record = {
+      ...this.runValues(values),
+      execution_server_id: serverId,
+      created_at: queuedAt,
+    };
+    const row = await withGraphRuntime(async (native) => {
+      const { ordered, selected } = await runtimeSelection(native, flow, inputs, initialContext);
+      const nodes = ordered.map((node, position) => ({
+        id: randomUUID(),
+        run_id: values.id,
+        node_id: node.id,
+        node_type: node.type,
+        name: node.name,
+        position,
+        status: selected.has(node.id) ? 'PENDING' : 'SKIPPED',
+        finished_at: selected.has(node.id) ? null : queuedAt,
+        dispatch_json: Object.hasOwn(deliveries, planKey(flow.id, node.id))
+          ? JSON.stringify(deliveries[planKey(flow.id, node.id)])
+          : Object.hasOwn(deliveries, node.id)
+            ? JSON.stringify(deliveries[node.id])
+            : null,
+        log: selected.has(node.id) ? '' : '条件分支未被选中。',
+      }));
+      if (native) {
+        const inserted = await native<boolean>(
+          { op: 'enqueue', dialect: this.database.client, count: nodes.length },
+          graphWriter(tx, { run: JSON.stringify(record), nodes: JSON.stringify(nodes) }),
+        );
+        return inserted
+          ? tx
+              .selectFrom('execution_flow_runs')
+              .selectAll()
+              .where('id', '=', values.id)
+              .executeTakeFirstOrThrow()
+          : undefined;
+      }
+      const inserted = await tx
+        .insertInto('execution_flow_runs')
+        .values(record)
+        .onConflict((c) => c.columns(['project_id', 'created_by', 'idempotency_key']).doNothing())
+        .returningAll()
+        .executeTakeFirst();
+      if (inserted) await tx.insertInto('execution_node_runs').values(nodes).execute();
+      return inserted;
+    });
+    if (!row) return undefined;
     await this.audit.record(
       row.created_by,
       'execution-flow.run',
@@ -4230,13 +4305,18 @@ export class GraphRunnerService implements OnModuleInit {
     );
   }
 
-  private async admitTargetRun(tx: Transaction<Database>, run: Run) {
+  private async admitTargetRun(tx: Transaction<Database>, run: Run, native?: NativeGraph) {
     const serverId = run.execution_server_id;
     if (!serverId || run.execution_admitted_at !== null || run.status === 'CANCEL_REQUESTED')
       return true;
     const limit =
       (await this.settings?.get(undefined, tx))?.maxConcurrentFlowsPerServer ??
       defaultServerConcurrency;
+    if (native)
+      return native<boolean>(
+        { op: 'admit', dialect: this.database.client },
+        graphWriter(tx, { id: run.id, host: serverId, limit, at: Date.now() }),
+      );
     if (!(await canAdmitServerWork(tx, serverId, 'FLOW', run.id, limit))) return false;
     await tx
       .updateTable('execution_flow_runs')
@@ -4246,11 +4326,25 @@ export class GraphRunnerService implements OnModuleInit {
     return true;
   }
 
-  private async settle(runId: string) {
+  private settle(runId: string) {
+    return withGraphRuntime((native) => this.settleGraph(runId, native));
+  }
+
+  private async settleGraph(runId: string, native?: NativeGraph) {
     return this.database.db.transaction().execute(async (tx) => {
+      // Submitters lock the host FIFO before inserting a run. Use the same
+      // order on recovery; PostgreSQL also locks the conflicting idempotency row.
+      const queued = await tx
+        .selectFrom('execution_flow_runs')
+        .select('execution_server_id')
+        .where('id', '=', runId)
+        .where('execution_admitted_at', 'is', null)
+        .where('status', '=', 'QUEUED')
+        .executeTakeFirst();
+      if (queued?.execution_server_id) await lockServerQueue(tx, queued.execution_server_id);
       const run = await this.lockRun(tx, runId);
       if (!run) return undefined;
-      if (!(await this.admitTargetRun(tx, run))) return undefined;
+      if (!(await this.admitTargetRun(tx, run, native))) return undefined;
       const definition = await this.runDefinition(run.graph_id, run.version, tx);
       const flow = this.flow(definition, run.flow_id);
       const snapshot = JSON.parse(run.inputs_json) as RunSnapshot;
@@ -4285,7 +4379,7 @@ export class GraphRunnerService implements OnModuleInit {
             credentialNonces: snapshot.credentials,
             producerStatus: (id: string) => byId.get(id)?.status,
           };
-      let selection = flowSelection(flow, snapshot.inputs, bindings);
+      let selection = await runtimeSelection(native, flow, snapshot.inputs, bindings);
       const continuesAfterFailure = new Set(
         plan
           ? flow.nodes.flatMap((node) =>
@@ -4457,7 +4551,7 @@ export class GraphRunnerService implements OnModuleInit {
                 .where('id', '=', row.id)
                 .execute();
             }
-            selection = flowSelection(flow, snapshot.inputs, bindings);
+            selection = await runtimeSelection(native, flow, snapshot.inputs, bindings);
           } else {
             row.status = status;
             if (run.status === 'CANCEL_REQUESTED' && status !== 'CANCEL_REQUESTED')
@@ -4497,7 +4591,7 @@ export class GraphRunnerService implements OnModuleInit {
               child.finished_at ?? now,
             );
             if (child.status === 'SUCCESS' && !invalidOutput) outputs.set(node.id, result);
-            selection = flowSelection(flow, snapshot.inputs, bindings);
+            selection = await runtimeSelection(native, flow, snapshot.inputs, bindings);
           } else row.status = child.status;
           continue;
         }
@@ -4515,21 +4609,23 @@ export class GraphRunnerService implements OnModuleInit {
           continue;
         }
         const parents = selection.incoming.get(node.id) ?? [];
-        const failedParent = parents.find(({ from, when }) => {
-          const status = byId.get(from)!.status;
-          if (!isNodeTerminal(status)) return false;
-          if (status === 'FAILED' && when === undefined && continuesAfterFailure.has(from))
-            return false;
-          return when === 'PARTIAL_SUCCESS'
-            ? status !== 'PARTIAL_FAILED' || selection.matches.get(from) !== 'PARTIAL_SUCCESS'
-            : status !== 'SUCCESS';
-        });
-        if (failedParent) {
-          const parent = byId.get(failedParent.from)!;
-          await this.terminalNode(tx, row, 'SKIPPED', `上游节点「${parent.name}」未成功。`);
+        const join: typeof localJoin = native
+          ? (parents) => native({ op: 'join', parents })
+          : localJoin;
+        const gate = await join(
+          parents.map(({ from, when }) => ({
+            id: from,
+            status: byId.get(from)!.status,
+            when,
+            match: selection.matches.get(from),
+            continue: continuesAfterFailure.has(from),
+          })),
+        );
+        if (gate.state === 'skip') {
+          await this.terminalNode(tx, row, 'SKIPPED', `上游节点「${byId.get(gate.parent)!.name}」未成功。`);
           continue;
         }
-        if (parents.some(({ from }) => !isNodeTerminal(byId.get(from)!.status))) continue;
+        if (gate.state === 'wait') continue;
         if (plan && this.simplifiedRuns) {
           const selectedRelease =
             plan.release && selection.selected.has(plan.release.nodeId) ? plan.release : undefined;
@@ -4746,40 +4842,63 @@ export class GraphRunnerService implements OnModuleInit {
                 const result = graphReleaseResult(release);
                 const scope =
                   expected && (await this.simplifiedRuns.releaseScope(tx, run.id, expected));
-                if (
-                  !expected ||
-                  !scope ||
-                  result.status !== 'SUCCESS' ||
-                  result.serviceId !== expected.serviceId ||
-                  !sameIds(
-                    expected.serverIds,
-                    result.targets.map(({ serverId }) => serverId),
-                  ) ||
-                  result.targets.some(
-                    (target) =>
-                      target.status !== 'SUCCESS' ||
-                      !target.artifactInstanceId ||
-                      !scope.artifactIds.includes(target.artifactInstanceId) ||
-                      !sameIds(
-                        scope.artifactIds,
-                        target.consumedArtifacts?.map(({ artifactId }) => artifactId) ?? [
-                          target.artifactInstanceId,
-                        ],
-                      ),
-                  )
-                )
-                  throw new ConflictException('结束节点缺少计划内全部目标的激活及产物证据');
-                if (plan.finish.requireRelease === 'HEALTHY') {
-                  const checked = graphReleaseResult(health);
+                if (native) {
+                  const checked =
+                    plan.finish.requireRelease === 'HEALTHY'
+                      ? graphReleaseResult(health)
+                      : undefined;
+                  const outcome = await native<string>({
+                    op: 'finish',
+                    finish: {
+                      serviceId: expected?.serviceId,
+                      serverIds: expected?.serverIds,
+                      artifactIds: scope?.artifactIds,
+                      result,
+                      health: checked,
+                    },
+                  });
+                  if (outcome !== 'OK')
+                    throw new ConflictException(
+                      outcome === 'HEALTH'
+                        ? '结束节点缺少本次激活版本的健康证据'
+                        : '结束节点缺少计划内全部目标的激活及产物证据',
+                    );
+                } else {
                   if (
-                    checked.healthStatus !== 'HEALTHY' ||
-                    checked.serviceId !== result.serviceId ||
+                    !expected ||
+                    !scope ||
+                    result.status !== 'SUCCESS' ||
+                    result.serviceId !== expected.serviceId ||
                     !sameIds(
-                      checked.targets.map(({ deploymentId }) => deploymentId!),
-                      result.targets.map(({ deploymentId }) => deploymentId!),
+                      expected.serverIds,
+                      result.targets.map(({ serverId }) => serverId),
+                    ) ||
+                    result.targets.some(
+                      (target) =>
+                        target.status !== 'SUCCESS' ||
+                        !target.artifactInstanceId ||
+                        !scope.artifactIds.includes(target.artifactInstanceId) ||
+                        !sameIds(
+                          scope.artifactIds,
+                          target.consumedArtifacts?.map(({ artifactId }) => artifactId) ?? [
+                            target.artifactInstanceId,
+                          ],
+                        ),
                     )
                   )
-                    throw new ConflictException('结束节点缺少本次激活版本的健康证据');
+                    throw new ConflictException('结束节点缺少计划内全部目标的激活及产物证据');
+                  if (plan.finish.requireRelease === 'HEALTHY') {
+                    const checked = graphReleaseResult(health);
+                    if (
+                      checked.healthStatus !== 'HEALTHY' ||
+                      checked.serviceId !== result.serviceId ||
+                      !sameIds(
+                        checked.targets.map(({ deploymentId }) => deploymentId!),
+                        result.targets.map(({ deploymentId }) => deploymentId!),
+                      )
+                    )
+                      throw new ConflictException('结束节点缺少本次激活版本的健康证据');
+                  }
                 }
               }
               await this.terminalNode(
@@ -4958,21 +5077,21 @@ export class GraphRunnerService implements OnModuleInit {
           await this.terminalNode(tx, row, 'SUCCESS', graphNodeOutput(node, match), result, now);
           if (result) {
             outputs.set(node.id, result);
-            selection = flowSelection(flow, snapshot.inputs, bindings);
+            selection = await runtimeSelection(native, flow, snapshot.inputs, bindings);
           }
         }
       }
       const statuses = rows.map(({ status }) => status);
-      const finished = statuses.every(isNodeTerminal);
       const endSucceeded = byId.get(flowEnd(flow).id)?.status === 'SUCCESS';
-      const status = finished
-        ? (failureStatus(statuses) ??
-          (run.status === 'CANCEL_REQUESTED' ? 'CANCELLED' : endSucceeded ? 'SUCCESS' : 'FAILED'))
-        : run.status === 'CANCEL_REQUESTED'
-          ? run.status
-          : ready.length || statuses.some((s) => s === 'RUNNING' || s === 'QUEUED')
-            ? 'RUNNING'
-            : 'WAITING';
+      const { status, finished } = native
+        ? await native<{ status: string; finished: boolean }>({
+            op: 'outcome',
+            statuses,
+            endSucceeded,
+            ready: ready.length > 0,
+            cancelling: run.status === 'CANCEL_REQUESTED',
+          })
+        : localOutcome(statuses, run.status, ready.length, endSucceeded);
       await tx
         .updateTable('execution_flow_runs')
         .set({
@@ -5168,11 +5287,15 @@ export class GraphRunnerService implements OnModuleInit {
     }
     const current = await tx
       .selectFrom('execution_node_runs')
-      .select(['status', 'task_id'])
+      .select(['status', 'task_id', 'child_run_id', 'evidence_json'])
       .where('id', '=', node.id)
       .executeTakeFirstOrThrow();
     if (current.task_id === taskId) return;
-    if (current.status !== 'PENDING') {
+    // An earlier pass can replay a snapshot task after settle consumed its
+    // result and cleared task_id for the action stage on the same node.
+    if ((JSON.parse(current.evidence_json ?? '{}') as NodeEvidence).snapshotTaskId === taskId)
+      return;
+    if (current.status !== 'PENDING' || current.task_id || current.child_run_id) {
       if (workspace) throw new FlowWorkspaceBusy();
       throw new ConflictException('节点已停止等待');
     }
@@ -5186,14 +5309,19 @@ export class GraphRunnerService implements OnModuleInit {
         .where('t.status', 'not in', terminalTaskStatuses)
         .execute();
       // Recheck under the run lock because another scheduler may have linked work since settle.
-      const conflicts = outstanding.some(({ payload_json }) => {
-        if (!workspace.buildDirectory) return true;
+      const occupied = outstanding.map(({ payload_json }) => {
         const action = (JSON.parse(payload_json) as TaskPayload).simplifiedAction;
-        return (
-          action?.stage !== 'ACTION' ||
-          !separateBuildDirectories(workspace.buildDirectory, parallelBuildDirectory(action.node))
-        );
+        return action?.stage === 'ACTION' ? (parallelBuildDirectory(action.node) ?? '') : '';
       });
+      const conflicts = await withGraphRuntime(async (native) =>
+        native
+          ? !(await native<boolean>({
+              op: 'workspace',
+              directory: workspace.buildDirectory,
+              occupied,
+            }))
+          : occupied.some((other) => !separateBuildDirectories(workspace.buildDirectory, other)),
+      );
       if (conflicts) throw new FlowWorkspaceBusy();
     }
     await tx
@@ -5640,7 +5768,7 @@ export class GraphRunnerService implements OnModuleInit {
             await this.simplifiedRuns.deploy(state.run, node, delivery, link);
           else
             await this.tasks.create(
-              this.simplifiedRuns.task(
+              await this.simplifiedRuns.task(
                 state.run,
                 node,
                 action,
@@ -5696,6 +5824,8 @@ export class GraphRunnerService implements OnModuleInit {
           .where('status', '=', 'PENDING')
           .where('task_id', 'is', null)
           .where('child_run_id', 'is', null)
+          // A consumed snapshot can leave the node pending again for its next stage.
+          .where('evidence_json', node.evidence_json === null ? 'is' : '=', node.evidence_json)
           .execute();
       }
     }
@@ -5809,6 +5939,11 @@ export class GraphRunnerService implements OnModuleInit {
   }
 
   async cancel(projectId: string, id: string, userId: string) {
+    const pending = await applyGoDecision({ operation: 'cancel-flow', project: projectId, id, actor: userId });
+    if (pending !== undefined) {
+      for (const runId of pending) await this.advance(runId);
+      return this.get(projectId, id);
+    }
     const db = this.database.db;
     const cancelled: string[] = [];
     await db.transaction().execute(async (tx) => {
@@ -5879,43 +6014,88 @@ export class GraphRunnerService implements OnModuleInit {
       const node = this.flow(definition, run.flow_id).nodes.find(({ id }) => id === nodeId)!;
       const now = Date.now();
       const expiresAt = approvalDeadline(node, row.started_at);
-      if (now >= expiresAt) {
-        await this.expireApproval(tx, row, expiresAt, now);
-        return true;
-      }
       const waiting: GraphGateDecision = JSON.parse(row.output_json ?? '{}');
-      if (
-        waiting.scopeHash !== expectedScopeHash ||
-        (waiting.scope &&
-          graphGateHash(runId, nodeId, run.configuration_hash, waiting.scope) !== expectedScopeHash)
-      )
-        throw new ConflictException('审批范围已变化，请刷新并核对当前范围');
-      if (node.type === 'SOURCE_REVIEW' && waiting.scope?.kind !== 'SOURCE_REVIEW')
-        throw new ConflictException('源码审核缺少有效的固定来源');
-      const approved = decision === 'APPROVE';
-      await this.terminalNode(
-        tx,
-        row,
-        approved ? 'SUCCESS' : 'FAILED',
-        approved
-          ? node.type === 'SOURCE_REVIEW'
-            ? '管理员已审核通过。'
-            : '管理员已批准。'
-          : '管理员已拒绝。',
-        {
-          ...waiting,
-          decision,
+      if (process.env.VEYOPS_RELEASE_GO_BINARY) {
+        const actor = await tx
+          .selectFrom('users')
+          .select('id')
+          .where('id', '=', userId)
+          .where('role', '=', 'ADMIN')
+          .where('status', '=', 'ACTIVE')
+          .where('must_change_password', '=', 0)
+          .executeTakeFirst();
+        if (!actor) throw new ConflictException('管理员审批权限已失效');
+        const native = await releaseWorker<{
+          expired?: boolean;
+          status: 'SUCCESS' | 'FAILED';
+          summary: string;
+          output: Record<string, unknown>;
+        }>('gate', {
+          runId,
+          nodeId,
+          configurationHash: run.configuration_hash,
+          nodeType: node.type,
           actorId: userId,
-          decidedAt: now,
+          decision,
+          expected: expectedScopeHash,
+          waiting,
+          now,
           expiresAt,
-          ...(approved &&
-            node.type === 'SOURCE_REVIEW' && {
-              review: { runId, nodeId, actorId: userId, hash: waiting.scopeHash },
-            }),
-        },
-        row.started_at,
-        now,
-      );
+        }).catch((err: Error) => {
+          throw new ConflictException(err.message);
+        });
+        if (native.expired) {
+          await this.expireApproval(tx, row, expiresAt, now);
+          return true;
+        }
+        await this.terminalNode(
+          tx,
+          row,
+          native.status,
+          native.summary,
+          native.output,
+          row.started_at,
+          now,
+        );
+      } else {
+        if (now >= expiresAt) {
+          await this.expireApproval(tx, row, expiresAt, now);
+          return true;
+        }
+        if (
+          waiting.scopeHash !== expectedScopeHash ||
+          (waiting.scope &&
+            graphGateHash(runId, nodeId, run.configuration_hash, waiting.scope) !==
+              expectedScopeHash)
+        )
+          throw new ConflictException('审批范围已变化，请刷新并核对当前范围');
+        if (node.type === 'SOURCE_REVIEW' && waiting.scope?.kind !== 'SOURCE_REVIEW')
+          throw new ConflictException('源码审核缺少有效的固定来源');
+        const approved = decision === 'APPROVE';
+        await this.terminalNode(
+          tx,
+          row,
+          approved ? 'SUCCESS' : 'FAILED',
+          approved
+            ? node.type === 'SOURCE_REVIEW'
+              ? '管理员已审核通过。'
+              : '管理员已批准。'
+            : '管理员已拒绝。',
+          {
+            ...waiting,
+            decision,
+            actorId: userId,
+            decidedAt: now,
+            expiresAt,
+            ...(approved &&
+              node.type === 'SOURCE_REVIEW' && {
+                review: { runId, nodeId, actorId: userId, hash: waiting.scopeHash },
+              }),
+          },
+          row.started_at,
+          now,
+        );
+      }
       await this.audit.record(
         userId,
         node.type === 'SOURCE_REVIEW'

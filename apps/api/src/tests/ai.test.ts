@@ -1,7 +1,8 @@
 import 'reflect-metadata';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
+import type { ModelInput } from '../../../agent/protocol';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -256,6 +257,56 @@ test('deleting a conversation removes owned history, revokes pending approvals a
   }
 });
 
+test('chat lease serializes writers and fences expired replies after takeover', async () => {
+  const f = await fixture();
+  try {
+    const { id } = await f.ai.saveConversation(undefined, {}, f.actor);
+    const owner = f.actor.id;
+    const first = await f.repository.claimChat(id, owner);
+    try {
+      await assert.rejects(f.ai.removeConversation(id, f.actor), /正在回复/);
+      await assert.rejects(f.repository.claimChat(id, owner), /上一条消息/);
+      await f.database.db
+        .updateTable('system_settings')
+        .set({ updated_at: 0 })
+        .where('key', '=', 'ai:chat:' + id)
+        .execute();
+      const next = await f.repository.claimChat(id, owner);
+      try {
+        await first.release();
+        await next.check();
+        await assert.rejects(
+          f.repository.startToolTurn(id, owner, randomUUID(), 'late', first),
+          /处理权/,
+        );
+        await assert.rejects(
+          f.repository.addToolReceipt(id, owner, { text: 'late' }, first),
+          /处理权/,
+        );
+        const run = randomUUID();
+        await f.repository.startToolTurn(id, owner, run, 'next', next);
+        await assert.rejects(
+          f.repository.finishToolTurn(id, owner, run, { text: 'late' }, undefined, first),
+          /处理权/,
+        );
+        await f.repository.finishToolTurn(id, owner, run, { text: 'complete' }, undefined, next);
+        assert.deepEqual(
+          (await f.repository.messages(id, owner)).map((m) => JSON.parse(m.content_json).text),
+          ['next', 'complete'],
+        );
+      } finally {
+        await next.release();
+      }
+    } finally {
+      await first.release();
+    }
+    await f.ai.removeConversation(id, f.actor);
+    await assert.rejects(f.repository.claimChat(id, owner), /不存在/);
+  } finally {
+    await f.close();
+  }
+});
+
 test('an approval already consumed when its conversation is deleted retains its task and audit receipt', async () => {
   const f = await fixture();
   try {
@@ -491,7 +542,23 @@ test('AI is optional; provider keys are encrypted and metadata never returns pla
     await f.close();
   }
 });
-test('OpenAI wire sends configured model and bearer key, returns only safe message and hides upstream error bodies', async () => {
+function captureModelInput(t: TestContext) {
+  const sent: ModelInput[] = [];
+  const fork = childProcess.fork;
+  t.mock.method(childProcess, 'fork', (...args: Parameters<typeof fork>) => {
+    const child = fork(...args);
+    const send = child.send;
+    t.mock.method(child, 'send', (message: ModelInput, ...rest: unknown[]) => {
+      sent.push(message);
+      return Reflect.apply(send, child, [message, ...rest]);
+    });
+    return child;
+  });
+  return sent;
+}
+
+test('OpenAI wire sends configured model and bearer key, returns only safe message and hides upstream error bodies', async (t) => {
+  const sent = captureModelInput(t);
   const key = 'sk-mock-provider-123456789';
   let fail = false;
   const server = await upstream((body, auth) => {
@@ -523,6 +590,17 @@ test('OpenAI wire sends configured model and bearer key, returns only safe messa
     const result = await wire.complete(connection, [{ role: 'user', content: 'hello' }]);
     assert.equal(result.content, 'OK [REDACTED]');
     assert.equal(JSON.stringify(result).includes('reasoning'), false);
+    assert.deepEqual(
+      sent.map((m) => [m.version, m.type]),
+      [
+        [2, 'invoke'],
+        [2, 'response'],
+      ],
+    );
+    assert.equal(sent[0].token, sent[1].token);
+    for (const forbidden of [key, 'must not expose internal reasoning', server.url, 'hello'])
+      assert.ok(!JSON.stringify(sent).includes(forbidden));
+
     fail = true;
     await assert.rejects(
       wire.complete(connection, [{ role: 'user', content: 'hello' }]),
@@ -532,6 +610,66 @@ test('OpenAI wire sends configured model and bearer key, returns only safe messa
     await server.close();
   }
 });
+test('an expired model grant is rejected before opening the provider request', async () => {
+  let hits = 0;
+  const server = await upstream(() => {
+    hits++;
+    return { body: {} };
+  });
+  try {
+    await assert.rejects(
+      new OpenAiCompatibleService().complete(
+        { baseUrl: server.url, model: 'fixture', apiKey: 'fixture-key', timeoutSeconds: 5 },
+        [],
+        [],
+        { authorize: async () => ({ token: randomUUID(), expiresAt: Date.now() - 1 }) },
+      ),
+      /授权已过期/,
+    );
+    assert.equal(hits, 0);
+  } finally {
+    await server.close();
+  }
+});
+test('a provider credential echoed inside tool arguments never reaches the model process', async (t) => {
+  const key = 'private-provider-fixture-only';
+  const sent = captureModelInput(t);
+  const server = await upstream(() => ({
+    body: {
+      choices: [
+        {
+          message: {
+            content: null,
+            tool_calls: [
+              {
+                type: 'function',
+                id: 'call',
+                function: {
+                  name: 'list_projects',
+                  arguments: JSON.stringify({ token: key }).replace('private', '\\u0070rivate'),
+                },
+              },
+            ],
+          },
+        },
+      ],
+    },
+  }));
+  try {
+    const wire = new OpenAiCompatibleService();
+    await assert.rejects(
+      wire.complete({ baseUrl: server.url, model: 'fixture', apiKey: key, timeoutSeconds: 5 }, []),
+      /Provider 凭据/,
+    );
+    assert.deepEqual(
+      sent.map((m) => m.type),
+      ['invoke'],
+    );
+  } finally {
+    await server.close();
+  }
+});
+
 test('AI permission precedence prevents role bypass, readonly writes, mixed scope and global-deny overrides', async () => {
   const f = await fixture();
   try {
@@ -955,6 +1093,106 @@ test('AI chat handles tool calls, saves only safe conversation content and never
   }
 });
 
+test(
+  'Go tool receipts replay the same call, reject changed arguments and deduplicate a retried turn',
+  {
+    skip: !process.env.VEYOPS_AGENT_GO_BINARY,
+  },
+  async () => {
+    const f = await fixture();
+    try {
+      await f.providers.create(
+        {
+          name: 'Mock',
+          baseUrl: 'http://localhost:8000/v1',
+          model: 'test',
+          apiKey: 'mock-key',
+          enabled: true,
+          timeoutSeconds: 5,
+        },
+        f.actor.id,
+      );
+      const session = await f.ai.saveConversation(undefined, { mode: 'CONFIRM' }, f.actor);
+      const input = { conversationId: session.id, runId: 'retry-turn', message: '准备检查目标' };
+      f.wire.complete = async () => {
+        throw new Error('model unavailable');
+      };
+      await assert.rejects(f.ai.chat(input, f.actor), /model unavailable/);
+      let rounds = 0;
+      const call = (command: string, reverse = false) => ({
+        id: 'same-call',
+        type: 'function' as const,
+        function: {
+          name: 'execute_command',
+          arguments: JSON.stringify(
+            reverse ? { command, serverIds: [f.target.id] } : { serverIds: [f.target.id], command },
+          ),
+        },
+      });
+      f.wire.complete = async (_connection, messages) => {
+        rounds++;
+        assert.equal(
+          messages.filter((m) => m.role === 'user' && m.content === input.message).length,
+          1,
+        );
+        if (rounds === 1)
+          return {
+            content: null,
+            tool_calls: [call('uptime'), call('uptime', true), call('hostname')],
+          };
+        const tools = messages.filter((m) => m.role === 'tool');
+        assert.equal(tools.length, 3);
+        assert.equal(tools[0]!.content, tools[1]!.content);
+        assert.equal(JSON.parse(tools[0]!.content!).status, 'PENDING_CONFIRMATION');
+        assert.match(JSON.parse(tools[2]!.content!).error, /不同/);
+        return { content: '请核对提案' };
+      };
+      const result = await f.ai.chat(input, f.actor);
+      assert.equal(result.proposals.length, 1);
+      assert.equal(f.executeCount(), 0);
+      const repeated = await f.ai.chat(input, f.actor);
+      assert.equal(repeated.runId, result.runId);
+      assert.equal(rounds, 2);
+      await assert.rejects(f.ai.chat({ ...input, message: '其他操作' }, f.actor), /标识/);
+      const messages = await f.ai.messages(session.id, f.actor);
+      assert.equal(messages.filter((m) => m.role === 'USER').length, 1);
+      const tools = messages.filter((m) => m.role === 'TOOL');
+      assert.equal(tools.length, 1);
+      assert.equal(JSON.parse(tools[0]!.content).proposalId, result.proposals[0]!.id);
+      await f.ai.saveConversation(session.id, { mode: 'READ_ONLY' }, f.actor);
+      const restricted = (await f.ai.messages(session.id, f.actor)).find((m) => m.role === 'TOOL');
+      assert.ok(!restricted?.content.includes(result.proposals[0]!.id));
+      await f.policy.update({ mode: 'FULL_CONTROL', serverIds: [f.target.id] }, f.actor);
+      const full = await f.ai.saveConversation(undefined, { mode: 'FULL_CONTROL' }, f.actor);
+      const init = {
+        id: 'same-call',
+        type: 'function' as const,
+        function: {
+          name: 'initialize_component',
+          arguments: JSON.stringify({ serverIds: [f.target.id], component: 'docker' }),
+        },
+      };
+      let automaticRounds = 0;
+      f.wire.complete = async (_connection, wire) => {
+        if (++automaticRounds === 1) return { content: null, tool_calls: [init, init] };
+        const receipts = wire.filter((m) => m.role === 'tool');
+        assert.equal(receipts.length, 2);
+        assert.equal(receipts[0]!.content, receipts[1]!.content);
+        assert.equal(JSON.parse(receipts[0]!.content!).status, 'TASK_CREATED');
+        return { content: '已提交' };
+      };
+      const action = { conversationId: full.id, runId: 'auto-turn', message: '准备测试组件' };
+      const done = await f.ai.chat(action, f.actor);
+      assert.equal(done.tasks.length, 1);
+      await f.ai.chat(action, f.actor);
+      assert.equal(automaticRounds, 2);
+      assert.equal(f.executeCount(), 1);
+    } finally {
+      await f.close();
+    }
+  },
+);
+
 test('all AI modes can inspect; READ_ONLY does not submit initialization, CONFIRM approves one step and FULL_CONTROL submits it directly', async () => {
   const f = await fixture();
   let stage = 0;
@@ -1172,11 +1410,9 @@ test('global chat hides and does not replay prior resource results after grants 
     };
     await f.ai.chat({ conversationId: session.id, message: '查询项目' }, f.actor);
     await f.ai.saveConversation(session.id, { resources: [] }, f.actor);
-    assert.ok(
-      (await f.ai.messages(session.id, f.actor)).some(
-        (m) => m.role === 'ASSISTANT' && m.content.includes(protectedName),
-      ),
-    );
+    const history = await f.ai.messages(session.id, f.actor);
+    assert.ok(history.some((m) => m.role === 'ASSISTANT' && m.content.includes(protectedName)));
+    assert.ok(history.some((m) => m.role === 'TOOL' && m.content.includes(protectedName)));
     await f.repository.addMessage(session.id, 'TOOL', {
       text: JSON.stringify({ kind: 'SOURCE_BRANCH', branch: 'secret-legacy-branch' }),
     });
@@ -1768,19 +2004,20 @@ test('a provider key without an sk prefix cannot be echoed through actionable to
       },
       f.actor.id,
     );
-    const result = await f.ai.chat(
-      {
-        conversationId: (await f.ai.saveConversation(undefined, { mode: 'CONFIRM' }, f.actor)).id,
-        message: '检查系统',
-      },
-      f.actor,
+    const session = await f.ai.saveConversation(undefined, { mode: 'CONFIRM' }, f.actor);
+    await assert.rejects(
+      f.ai.chat({ conversationId: session.id, message: '检查系统' }, f.actor),
+      (e: Error) => /Provider 凭据/.test(e.message) && !e.message.includes(key),
     );
-    assert.equal(result.proposals.length, 0);
+    assert.equal(calls, 1);
+    assert.deepEqual(await f.proposals.list(f.actor), []);
     assert.equal(f.executeCount(), 0);
-    assert.equal(JSON.stringify(result).includes(key), false);
-    const rows = await f.repository.messages(result.conversationId, f.actor.id);
+    const rows = await f.repository.messages(session.id, f.actor.id);
     assert.equal(JSON.stringify(rows).includes(key), false);
-    assert.ok(rows.some((r) => r.content_json.includes('已拒绝操作')));
+    assert.equal(
+      rows.some((r) => r.role === 'TOOL'),
+      false,
+    );
   } finally {
     await server.close();
     await f.close();

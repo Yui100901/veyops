@@ -140,24 +140,28 @@ export class CommandCenterService implements OnModuleInit {
     };
   }
 
-  private async executeFromSource(
+  private async executeConfirmed(
     input: ExecuteCommandDto,
-    sourceId: string,
+    sourceId: string | undefined,
     userId: string,
     role?: Role,
   ) {
     if (!input.expectedTargetHash) throw new BadRequestException('请先预览所选目标');
     const id = await this.database.db.transaction().execute(async (tx) => {
       await lockProjectGraph(tx);
-      const source = await this.sourceTask(input, sourceId, userId, role, tx);
-      const key = input.confirmationId && `source-command:${userId}:${input.confirmationId}`;
+      const source = sourceId
+        ? await this.sourceTask(input, sourceId, userId, role, tx)
+        : undefined;
+      const key =
+        input.confirmationId &&
+        `${source ? 'source-command' : 'command-confirm'}:${userId}:${input.confirmationId}`;
       // Bind the submitted choices, including omitted defaults. A retry may arrive after settings or hosts change.
       const hash =
         key &&
         createHash('sha256')
           .update(
             JSON.stringify([
-              source.id,
+              source?.id,
               input.serverIds,
               input.expectedTargetHash,
               input.command,
@@ -167,6 +171,16 @@ export class CommandCenterService implements OnModuleInit {
               input.failurePolicy,
               input.timeout,
               input.interactive,
+              ...(!source
+                ? [
+                    input.groupIds,
+                    input.tags,
+                    input.savedTargetId,
+                    input.projectIds,
+                    input.environmentIds,
+                    input.deploymentTargetIds,
+                  ]
+                : []),
             ]),
           )
           .digest('hex');
@@ -187,7 +201,9 @@ export class CommandCenterService implements OnModuleInit {
         }
       }
       const command = await this.prepareExecution(input, tx);
-      await this.checkSourceTargets(source, command.payload.targets, tx);
+      if (source) await this.checkSourceTargets(source, command.payload.targets, tx);
+      if (input.savedTargetId)
+        await this.targets.confirmSavedSelection(tx, input, input.expectedTargetHash);
       if (key && hash) {
         command.idempotencyKey = key;
         command.payload.commandSelection!.confirmationHash = hash;
@@ -200,7 +216,7 @@ export class CommandCenterService implements OnModuleInit {
         taskId,
         {
           targetCount: command.payload.targets.length,
-          sourceTaskId: source.id,
+          ...(source && { sourceTaskId: source.id }),
         },
         tx,
       );
@@ -210,8 +226,8 @@ export class CommandCenterService implements OnModuleInit {
   }
 
   async execute(input: ExecuteCommandDto, userId: string, role?: Role) {
-    if (input.sourceTaskId) return this.executeFromSource(input, input.sourceTaskId, userId, role);
-    if (input.confirmationId) throw new BadRequestException('确认编号需要关联来源任务');
+    if (input.sourceTaskId || input.confirmationId)
+      return this.executeConfirmed(input, input.sourceTaskId, userId, role);
     const command = await this.prepareExecution(input);
     const task = await this.tasks.create(
       command,

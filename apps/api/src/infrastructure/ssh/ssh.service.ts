@@ -91,6 +91,39 @@ export class SshService {
   }
   constructor(private readonly credentials: CredentialsService) {}
 
+  async withReleaseTarget<T>(
+    target: SshTarget,
+    options: SshOptions,
+    run: (
+      binding: { target: SshTarget; credential: Record<string, string> },
+      signal: AbortSignal,
+    ) => Promise<T>,
+  ): Promise<T> {
+    if (!target.credentialId || !target.credentialNonce || !target.hostKeyFingerprint)
+      throw new SshExecutionError('发布需要已确认的 SSH 凭据修订和主机指纹');
+    const signal = AbortSignal.any([
+      this.dockerShutdown.signal,
+      AbortSignal.timeout(options.timeout * 1000),
+      ...(options.signal ? [options.signal] : []),
+    ]);
+    return this.dockerSessions.run(target.id, signal, async () => {
+      const credential = await this.credentials.decrypt(
+        target.credentialId!,
+        target.credentialNonce,
+      );
+      return run(
+        {
+          target: {
+            ...target,
+            dockerSocketPath: target.dockerSocketPath ?? '/var/run/docker.sock',
+          },
+          credential,
+        },
+        signal,
+      );
+    });
+  }
+
   async withDocker<T>(
     target: SshTarget,
     options: DockerOptions,
@@ -159,7 +192,14 @@ export class SshService {
       );
       client.once('close', () => reject(new SshExecutionError('Docker SSH 连接中断')));
       client.once('ready', () => {
-        const engine = new DockerEngine({ agent }, signal);
+        const engine = new DockerEngine({ agent }, signal, () => ({
+          socket: socketPath,
+          target: {
+            host: target.host, username: target.username, port: target.port,
+            hostKeyFingerprint: target.hostKeyFingerprint!,
+          },
+          credential: secret,
+        }));
         void engine
           .negotiate()
           .then(() => run(engine))
@@ -562,6 +602,19 @@ export class SshService {
     options: SshOptions,
     operation: (sftp: SFTPWrapper) => Promise<void>,
   ): Promise<void> {
+    return this.withFileChannel<SFTPWrapper>(target, options, (client, ready) => client.sftp(ready), operation);
+  }
+
+  async withSftpStream(target: SshTarget, options: SshOptions, operation: (channel: ClientChannel) => Promise<void>) {
+    return this.withFileChannel<ClientChannel>(target, options, (client, ready) => client.subsys('sftp', ready), operation);
+  }
+
+  private async withFileChannel<T extends { end(): unknown }>(
+    target: SshTarget,
+    options: SshOptions,
+    open: (client: Client, ready: (error: Error | undefined, channel: T) => void) => void,
+    operation: (channel: T) => Promise<void>,
+  ): Promise<void> {
     if (!target.credentialId || !target.hostKeyFingerprint)
       throw new SshExecutionError('SFTP 需要 SSH 凭据和已确认的主机指纹');
     if (options.signal?.aborted) throw new SshExecutionError('传输已取消', 'CANCELLED');
@@ -569,7 +622,7 @@ export class SshService {
     if (options.signal?.aborted) throw new SshExecutionError('传输已取消', 'CANCELLED');
     return new Promise<void>((resolve, reject) => {
       const client = new Client();
-      let sftp: SFTPWrapper | undefined;
+      let sftp: T | undefined;
       let settled = false;
       let hostKeyRejected = false;
       const finish = (error?: Error) => {
@@ -589,7 +642,7 @@ export class SshService {
       );
       options.signal?.addEventListener('abort', abort, { once: true });
       client.on('ready', () =>
-        client.sftp((error, channel) => {
+        open(client, (error, channel) => {
           if (settled) {
             channel?.end();
             return;
@@ -601,7 +654,7 @@ export class SshService {
           sftp = channel;
           void operation(channel).then(
             () => finish(),
-            () => finish(new SshExecutionError('SFTP 文件传输失败，请检查路径和权限')),
+            (error) => finish(error instanceof SshExecutionError ? error : new SshExecutionError('SFTP 文件传输失败，请检查路径和权限')),
           );
         }),
       );

@@ -1,5 +1,6 @@
 name: Git repository sources
 on:
+  workflow_call:
   pull_request:
     paths:
       - '.github/workflows/git-sources.yml'

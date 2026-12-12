@@ -10,7 +10,9 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import type { Kysely, Selectable, Transaction } from 'kysely';
+import { CompiledQuery, type Kysely, type Selectable, type Transaction } from 'kysely';
+import { graphWriter, withGraphRuntime } from './graph-runtime';
+import { withTriggerLease, renewTriggerLease } from './graph-trigger-lease';
 import { ExecutionPlanIssueError } from '../../core/execution-plan-issue';
 import { DatabaseService } from '../../core/database/database.service';
 import type { Database } from '../../core/database/schema';
@@ -18,10 +20,8 @@ import { lockAvailableArtifacts } from '../artifacts/artifact-availability';
 import { artifactServiceScope } from '../artifacts/artifact-service-scope';
 import { AuditService } from '../audit/audit.service';
 import { CredentialsService } from '../credentials/credentials.service';
-import {
-  normalizeScheduleTiming,
-  upcomingTimes,
-} from '../operation-schedules/operation-schedule-time';
+import { normalizeScheduleTiming } from '../operation-schedules/operation-schedule-time';
+import { graphCronSlots } from './graph-cron';
 import type { ScheduleTiming } from '../operation-schedules/operation-schedule-time';
 import { lockProjectGraph, requireProject } from '../projects/project-guards';
 import { graphTriggerReferences } from '../projects/project-resource-references';
@@ -714,14 +714,9 @@ export class GraphTriggersService implements OnModuleInit {
     return settings;
   }
 
-  private nextTimes(settings: TriggerConfig, now: number, count: number) {
+  private async nextTimes(settings: TriggerConfig, now: number, count: number) {
     return settings.cron && settings.timeZone
-      ? upcomingTimes(
-          { type: 'CRON', cron: settings.cron, timeZone: settings.timeZone },
-          now,
-          now,
-          count,
-        )
+      ? graphCronSlots(settings.cron, settings.timeZone, now, count)
       : [];
   }
 
@@ -945,7 +940,7 @@ export class GraphTriggersService implements OnModuleInit {
     try {
       const settings = this.candidateSettings(candidate, Date.now());
       timeZone = settings.timeZone;
-      nextTimes = this.nextTimes(settings, Date.now(), 3);
+      nextTimes = await this.nextTimes(settings, Date.now(), 3);
       if (!version) throw this.triggerPlanIssue(input.flowId, '请先发布当前执行流');
       if (input.version !== undefined && input.version !== version)
         throw new ConflictException('已发布版本已变化，请刷新后校验');
@@ -1007,7 +1002,7 @@ export class GraphTriggersService implements OnModuleInit {
     const now = Date.now();
     const settings = this.candidateSettings(input, now);
     const version = graph.published_version;
-    const times = this.nextTimes(settings, now, 1);
+    const times = await this.nextTimes(settings, now, 1);
     if (input.enabled) {
       if (!version) throw this.triggerPlanIssue(input.flowId, '请先发布当前执行流');
       if (input.version !== undefined && input.version !== version)
@@ -1398,28 +1393,43 @@ export class GraphTriggersService implements OnModuleInit {
     const hash = requestHash(eventId, value);
     const status = options.status ?? 'PENDING';
     const now = options.now ?? Date.now();
-    const row = await tx
-      .insertInto('execution_graph_trigger_events')
-      .values({
-        id: randomUUID(),
-        trigger_id: rule.id,
-        event_key: eventId,
-        request_hash: hash,
-        input_value: value,
-        graph_version: rule.version,
-        flow_id: rule.flow_id,
-        rule_revision: config(rule).revision,
-        status,
-        error: options.error,
-        run_id: options.runId,
-        duplicate_of: options.duplicateOf,
-        created_at: now,
-        finished_at: status === 'PENDING' ? null : now,
-      })
-      .onConflict((c) => c.columns(['trigger_id', 'event_key']).doNothing())
-      .returningAll()
-      .executeTakeFirst();
-    if (row) return row;
+    const record = {
+      id: randomUUID(),
+      trigger_id: rule.id,
+      event_key: eventId,
+      request_hash: hash,
+      input_value: value,
+      graph_version: rule.version,
+      flow_id: rule.flow_id,
+      rule_revision: config(rule).revision ?? null,
+      status,
+      error: options.error ?? null,
+      run_id: options.runId ?? null,
+      duplicate_of: options.duplicateOf ?? null,
+      created_at: now,
+      finished_at: status === 'PENDING' ? null : now,
+    };
+    const inserted = await withGraphRuntime(async (native) => {
+      if (native)
+        return native<boolean>(
+          { op: 'event', dialect: this.database.client },
+          graphWriter(tx, record),
+        );
+      return Boolean(
+        await tx
+          .insertInto('execution_graph_trigger_events')
+          .values(record)
+          .onConflict((c) => c.columns(['trigger_id', 'event_key']).doNothing())
+          .returning('id')
+          .executeTakeFirst(),
+      );
+    });
+    if (inserted)
+      return tx
+        .selectFrom('execution_graph_trigger_events')
+        .selectAll()
+        .where('id', '=', record.id)
+        .executeTakeFirstOrThrow();
     const previous = await tx
       .selectFrom('execution_graph_trigger_events')
       .selectAll()
@@ -1588,7 +1598,7 @@ export class GraphTriggersService implements OnModuleInit {
       throw new UnauthorizedException('Webhook 认证失败');
     });
     if (nonce !== settings.credentialNonce) throw new UnauthorizedException('Webhook 认证失败');
-    const delivery = decodeTriggerWebhook(input, protocol, secret);
+    const delivery = await decodeTriggerWebhook(input, protocol, secret);
     const eventId = test ? 'test:' + delivery.eventId : delivery.eventId;
     const fields: TriggerEventInput = {
       value: plainValue(delivery.inputValue ?? settings.inputValue),
@@ -1697,6 +1707,49 @@ export class GraphTriggersService implements OnModuleInit {
     throw new ConflictException('分支观察状态已变化，请重新投递');
   }
 
+  private async claimSlot(
+    tx: Transaction<Database>,
+    rule: Rule,
+    nextAt: number,
+    observation?: { now: number; error: string | null },
+  ) {
+    await renewTriggerLease(tx);
+    return withGraphRuntime(async (native) => {
+      if (native)
+        return native<boolean>(
+          { op: 'slot', dialect: this.database.client, poll: Boolean(observation) },
+          graphWriter(tx, {
+            next: nextAt,
+            id: rule.id,
+            version: rule.version,
+            flow: rule.flow_id,
+            config: rule.config_json,
+            prior: rule.next_at,
+            ...observation,
+          }),
+        );
+      return Boolean(
+        await tx
+          .updateTable('execution_graph_triggers')
+          .set({
+            next_at: nextAt,
+            ...(observation && {
+              source_checked_at: observation.now,
+              source_error: observation.error,
+            }),
+          })
+          .where('id', '=', rule.id)
+          .where('enabled', '=', 1)
+          .where('version', '=', rule.version)
+          .where('flow_id', '=', rule.flow_id)
+          .where('config_json', '=', rule.config_json)
+          .where('next_at', '=', rule.next_at)
+          .returning('id')
+          .executeTakeFirst(),
+      );
+    });
+  }
+
   private async pollRepository(rule: Rule, now: number, nextAt: number, signal?: AbortSignal) {
     const settings = config(rule);
     const eventId = 'poll:' + rule.next_at;
@@ -1711,17 +1764,7 @@ export class GraphTriggersService implements OnModuleInit {
       operation: (tx: Transaction<Database>) => Promise<T>,
     ) =>
       this.database.db.transaction().execute(async (tx) => {
-        const scheduled = await tx
-          .updateTable('execution_graph_triggers')
-          .set({ next_at: nextAt, source_checked_at: now, source_error: error })
-          .where('id', '=', rule.id)
-          .where('enabled', '=', 1)
-          .where('version', '=', rule.version)
-          .where('flow_id', '=', rule.flow_id)
-          .where('config_json', '=', rule.config_json)
-          .where('next_at', '=', rule.next_at)
-          .returning('id')
-          .executeTakeFirst();
+        const scheduled = await this.claimSlot(tx, rule, nextAt, { now, error });
         if (scheduled) return operation(tx);
       });
     const fail = async (error: HttpException) => {
@@ -1814,26 +1857,29 @@ export class GraphTriggersService implements OnModuleInit {
   }
 
   tick(now = Date.now(), signal?: AbortSignal) {
-    this.activeTick ??= this.pump(now, signal).finally(() => {
-      this.activeTick = undefined;
-    });
+    this.activeTick ??= withTriggerLease(this.database.db, () => this.pump(now, signal)).finally(
+      () => {
+        this.activeTick = undefined;
+      },
+    );
     return this.activeTick;
   }
 
-  private async enqueueCron(now: number, signal?: AbortSignal) {
+  private async enqueueCron(now: number, signal?: AbortSignal, ids?: string[]) {
     const due = await this.database.db
       .selectFrom('execution_graph_triggers')
       .selectAll()
       .where('kind', '=', 'CRON')
       .where('enabled', '=', 1)
       .where('next_at', '<=', now)
+      .$if(Boolean(ids), (q) => q.where('id', 'in', ids!))
       .orderBy('next_at')
       .limit(batchSize)
       .execute();
     for (const rule of due) {
       if (signal?.aborted) return;
       const settings = config(rule);
-      const nextAt = this.nextTimes(settings, now, 1)[0]!;
+      const [nextAt] = await this.nextTimes(settings, now, 1);
       if (settings.cronMode === 'POLL') {
         await this.pollRepository(rule, now, nextAt, signal);
         continue;
@@ -1846,17 +1892,7 @@ export class GraphTriggersService implements OnModuleInit {
         unsupported = error.message;
       }
       await this.database.db.transaction().execute(async (tx) => {
-        const scheduled = await tx
-          .updateTable('execution_graph_triggers')
-          .set({ next_at: nextAt })
-          .where('id', '=', rule.id)
-          .where('enabled', '=', 1)
-          .where('version', '=', rule.version)
-          .where('flow_id', '=', rule.flow_id)
-          .where('config_json', '=', rule.config_json)
-          .where('next_at', '=', rule.next_at)
-          .returning('id')
-          .executeTakeFirst();
+        const scheduled = await this.claimSlot(tx, rule, nextAt);
         if (scheduled) {
           const late = now - rule.next_at! >= 60_000;
           await this.recordEvent(
@@ -1875,55 +1911,80 @@ export class GraphTriggersService implements OnModuleInit {
     }
   }
 
-  private async enqueueUpstream(signal?: AbortSignal) {
+  private async enqueueUpstream(signal?: AbortSignal, ids?: string[]) {
     const available = await this.database.db
       .selectFrom('execution_graph_triggers')
       .selectAll()
       .where('kind', '=', 'UPSTREAM')
       .where('enabled', '=', 1)
+      .$if(Boolean(ids), (q) => q.where('id', 'in', ids!))
+      .orderBy('id')
       .execute();
     for (const rule of available) {
       if (signal?.aborted) return;
       const settings = config(rule);
-      const statuses =
-        settings.upstreamStatus === 'SUCCESS'
-          ? ['SUCCESS']
-          : settings.upstreamStatus === 'FAILED'
-            ? failed
-            : completed;
-      const runs = await this.database.db
-        .selectFrom('execution_flow_runs as run')
-        .innerJoin('execution_graph_versions as version', (join) =>
-          join
-            .onRef('version.graph_id', '=', 'run.graph_id')
-            .onRef('version.version', '=', 'run.version'),
-        )
-        .select(['run.id', 'run.status', 'run.version'])
-        .where('run.project_id', '=', rule.project_id)
-        .where('run.flow_id', '=', settings.upstreamFlowId!)
-        .where('run.parent_run_id', 'is', null)
-        .where('version.operation_plan_version_id', 'is', null)
-        .where('run.finished_at', '>=', settings.enabledSince ?? rule.updated_at)
-        .where('run.status', 'in', statuses)
-        .where((eb) =>
-          eb.not(
-            eb.exists(
-              eb
-                .selectFrom('execution_graph_trigger_events as event')
-                .where('event.trigger_id', '=', rule.id)
-                .whereRef('event.event_key', '=', 'run.id')
-                .select('event.id'),
+      const runs = await withGraphRuntime(async (native) => {
+        if (native) {
+          const query = await native<string>({
+            op: 'upstream-runs',
+            dialect: this.database.client,
+            upstreamStatus: settings.upstreamStatus,
+          });
+          const result = await this.database.db.executeQuery<{
+            id: string;
+            status: string;
+            version: number;
+          }>(
+            CompiledQuery.raw(query, [
+              rule.project_id,
+              settings.upstreamFlowId!,
+              settings.enabledSince ?? rule.updated_at,
+              rule.id,
+            ]),
+          );
+          return result.rows;
+        }
+        const statuses =
+          settings.upstreamStatus === 'SUCCESS'
+            ? ['SUCCESS']
+            : settings.upstreamStatus === 'FAILED'
+              ? failed
+              : completed;
+        return this.database.db
+          .selectFrom('execution_flow_runs as run')
+          .innerJoin('execution_graph_versions as version', (join) =>
+            join
+              .onRef('version.graph_id', '=', 'run.graph_id')
+              .onRef('version.version', '=', 'run.version'),
+          )
+          .select(['run.id', 'run.status', 'run.version'])
+          .where('run.project_id', '=', rule.project_id)
+          .where('run.flow_id', '=', settings.upstreamFlowId!)
+          .where('run.parent_run_id', 'is', null)
+          .where('version.operation_plan_version_id', 'is', null)
+          .where('run.finished_at', '>=', settings.enabledSince ?? rule.updated_at)
+          .where('run.status', 'in', statuses)
+          .where((eb) =>
+            eb.not(
+              eb.exists(
+                eb
+                  .selectFrom('execution_graph_trigger_events as event')
+                  .where('event.trigger_id', '=', rule.id)
+                  .whereRef('event.event_key', '=', 'run.id')
+                  .select('event.id'),
+              ),
             ),
-          ),
-        )
-        .orderBy('run.finished_at')
-        .orderBy('run.id')
-        .limit(batchSize)
-        .execute();
+          )
+          .orderBy('run.finished_at')
+          .orderBy('run.id')
+          .limit(batchSize)
+          .execute();
+      }, signal);
       if (!runs.length) continue;
       await this.database.db
         .transaction()
         .execute(async (tx) => {
+          await renewTriggerLease(tx);
           await this.lockRule(tx, rule);
           const definition = await this.published(rule.project_id, rule.version, tx, false);
           const flow = this.currentTriggerFlow(definition, rule.flow_id);
@@ -2069,6 +2130,7 @@ export class GraphTriggersService implements OnModuleInit {
         parameterSources,
       };
       const beforeInsert = async (tx: Transaction<Database>) => {
+        await renewTriggerLease(tx);
         await this.lockRule(tx, rule, false);
         await this.requireAdmin(tx, rule.created_by);
         await this.lockCredential(tx, config(rule));
@@ -2091,16 +2153,26 @@ export class GraphTriggersService implements OnModuleInit {
           await this.confirmUpstreamArtifact(tx, rule, settings, flow, eventInput);
       };
       const finishEvent = async (tx: Transaction<Database>, runId: string, resolved: Values) => {
-        await tx
-          .updateTable('execution_graph_trigger_events')
-          .set({
-            status: 'QUEUED',
-            run_id: runId,
-            finished_at: Date.now(),
-            resolved_inputs: JSON.stringify(resolved),
-          })
-          .where('id', '=', event.id)
-          .execute();
+        const now = Date.now();
+        const inputs = JSON.stringify(resolved);
+        const applied = await withGraphRuntime(async (native) => {
+          if (native)
+            return native<boolean>(
+              { op: 'checkpoint', dialect: this.database.client },
+              graphWriter(tx, { run: runId, id: event.id, rule: rule.id, now, inputs }),
+            );
+          return Boolean(
+            await tx
+              .updateTable('execution_graph_trigger_events')
+              .set({ status: 'QUEUED', run_id: runId, finished_at: now, resolved_inputs: inputs })
+              .where('id', '=', event.id)
+              .where('trigger_id', '=', rule.id)
+              .where('status', '=', 'PENDING')
+              .returning('id')
+              .executeTakeFirst(),
+          );
+        });
+        if (!applied) throw new ConflictException('该触发事件已处理');
       };
       const idempotencyKey = 'trigger:' + event.id;
       if (kind === 'UPSTREAM' && fixedFlowServerIds(flowStart(flow).start?.execution).length > 1) {
@@ -2157,16 +2229,19 @@ export class GraphTriggersService implements OnModuleInit {
         this.logger.warn('执行图触发事件暂未处理，将在下一轮重试');
         return;
       }
-      await this.database.db
-        .updateTable('execution_graph_trigger_events')
-        .set({
-          status: 'REJECTED',
-          error: redactTaskLog(error.message).slice(0, 500),
-          finished_at: Date.now(),
-        })
-        .where('id', '=', event.id)
-        .where('status', '=', 'PENDING')
-        .execute();
+      await this.database.db.transaction().execute(async (tx) => {
+        await renewTriggerLease(tx);
+        await tx
+          .updateTable('execution_graph_trigger_events')
+          .set({
+            status: 'REJECTED',
+            error: redactTaskLog(error.message).slice(0, 500),
+            finished_at: Date.now(),
+          })
+          .where('id', '=', event.id)
+          .where('status', '=', 'PENDING')
+          .execute();
+      });
     }
   }
 
@@ -2268,6 +2343,42 @@ export class GraphTriggersService implements OnModuleInit {
   }
 
   private async pump(now: number, signal?: AbortSignal) {
+    if (signal?.aborted) return;
+    if (process.env.VEYOPS_GRAPH_GO_BINARY) {
+      try {
+        await withGraphRuntime(async (native) => {
+          if (!native) throw new Error('Go 图调度程序不可用');
+          await native({ op: 'pump', dialect: this.database.client, now }, undefined, {
+            read: async ({ sql, params }) => {
+              const rows = await this.database.db.executeQuery<{ id: string }>(
+                CompiledQuery.raw(sql, params),
+              );
+              return rows.rows.map(({ id }) => id);
+            },
+            visit: async ({ kind, ids }) => {
+              signal?.throwIfAborted();
+              if (kind === 'cron') return this.enqueueCron(now, signal, ids);
+              if (kind === 'upstream') return this.enqueueUpstream(signal, ids);
+              const events = await this.database.db
+                .selectFrom('execution_graph_trigger_events')
+                .selectAll()
+                .where('id', 'in', ids)
+                .where('status', '=', 'PENDING')
+                .orderBy('created_at')
+                .orderBy('id')
+                .execute();
+              for (const event of events) {
+                signal?.throwIfAborted();
+                await this.dispatch(event);
+              }
+            },
+          });
+        }, signal);
+      } catch (e) {
+        if (!signal?.aborted) throw e;
+      }
+      return;
+    }
     await this.enqueueCron(now, signal);
     if (signal?.aborted) return;
     await this.enqueueUpstream(signal);

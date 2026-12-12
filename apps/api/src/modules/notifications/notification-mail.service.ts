@@ -1,3 +1,4 @@
+import { goOwnsWorkerModule } from '../../core/config';
 import {
   BadRequestException,
   Injectable,
@@ -91,7 +92,7 @@ export class NotificationMailService implements OnModuleDestroy {
   ) {}
 
   start() {
-    if (this.timer || this.stopping) return;
+    if (this.timer || this.stopping || goOwnsWorkerModule('notification-mail')) return;
     this.timer = setInterval(() => this.startPoll(), 5_000);
     this.timer.unref();
     this.startPoll();

@@ -1,3 +1,4 @@
+import type { BuildEndpoint } from './go-image-build';
 import { DockerAccessError } from './diagnostics';
 import { Agent, request, type IncomingMessage, type RequestOptions } from 'node:http';
 import { Readable } from 'node:stream';
@@ -29,6 +30,7 @@ export class DockerEngine {
   constructor(
     private readonly options: Pick<RequestOptions, 'agent' | 'socketPath'>,
     readonly signal: AbortSignal,
+    readonly buildEndpoint?: () => BuildEndpoint,
   ) {}
 
   get apiMinorVersion() {
@@ -127,7 +129,7 @@ export async function withLocalEngine<T>(
 ) {
   const agent = new Agent({ keepAlive: true, maxSockets: 4 });
   try {
-    const engine = new DockerEngine({ socketPath, agent }, signal);
+    const engine = new DockerEngine({ socketPath, agent }, signal, () => ({ socket: socketPath }));
     try {
       await engine.negotiate();
     } catch (error) {

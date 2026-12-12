@@ -19,7 +19,7 @@ import type { Selectable } from 'kysely';
 import type { RepositoriesTable } from '../../core/database/schema';
 import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { parseEnv, promisify } from 'node:util';
 import { DatabaseService } from '../../core/database/database.service';
 import { Roles } from '../auth/auth.decorators';
@@ -35,6 +35,8 @@ import { redactTaskLog } from '../tasks/task-log.service';
 import { isGitBranchName as isBranchName } from './git-ref';
 import { graphRepositoryUrl, httpCloneUrl } from './http-clone-url';
 import { resolveGraphRepositorySelector } from './graph-repository-selectors';
+
+import { targetGit, type TargetGitSession, type TargetGitRequest } from './target-git';
 
 export { httpCloneUrl } from './http-clone-url';
 
@@ -63,7 +65,11 @@ const gitEnvironmentKeys = new Set([
   'SSL_CERT_DIR',
 ]);
 const gitCredentialTypes = new Set(['GIT_TOKEN', 'GIT_PASSWORD', 'USERNAME_PASSWORD']);
-type RepositoryAccess = { clone_url: string; credential_id: string | null };
+type RepositoryAccess = {
+  clone_url: string;
+  credential_id: string | null;
+  credentialNonce?: string;
+};
 export interface GraphCheckoutSnapshot {
   repositoryId: string;
   repositoryName?: string;
@@ -190,8 +196,47 @@ interface GitRepository {
   url: string;
   run(args: string[]): Promise<string>;
   runBytes(args: string[], maxBuffer?: number): Promise<Buffer>;
+  checkoutWithGo?: (
+    snapshot: GraphCheckoutSnapshot,
+  ) => Promise<{ commitSha: string; subject: string; shallow: boolean }>;
   redact(value: string): string;
   workspace: string;
+}
+
+async function checkoutWithGit(
+  git: GitRepository,
+  snapshot: GraphCheckoutSnapshot,
+  worktree: string,
+) {
+  await git.run([
+    'init',
+    '--template=',
+    ...(snapshot.commitSha.length === 64 ? ['--object-format=sha256'] : []),
+    '--',
+    worktree,
+  ]);
+  const repo = ['-C', worktree];
+  await git.run([
+    ...repo,
+    'fetch',
+    '--no-tags',
+    '--no-recurse-submodules',
+    ...(snapshot.fullClone ? [] : ['--depth=1']),
+    '--',
+    git.url,
+    snapshot.commitSha,
+  ]);
+  await git.run([...repo, 'checkout', '--detach', 'FETCH_HEAD']);
+  const actual = (await git.run([...repo, 'rev-parse', 'HEAD'])).trim();
+  if (actual !== snapshot.commitSha) throw new ConflictException('实际检出提交与预览不一致');
+  const subject = redactTaskLog(
+    git.redact((await git.run([...repo, 'show', '-s', '--format=%s', 'HEAD', '--'])).trim()),
+  ).slice(0, 500);
+  return {
+    commitSha: actual,
+    subject,
+    shallow: (await git.run([...repo, 'rev-parse', '--is-shallow-repository'])).trim() === 'true',
+  };
 }
 
 @Injectable()
@@ -323,6 +368,7 @@ export class RepositoryMetadataService {
       fullClone?: boolean;
       event?: GraphCheckoutEvent;
     },
+    session?: TargetGitSession,
   ): Promise<GraphCheckoutSnapshot> {
     const address = graphRepositoryUrl(input.repositoryId);
     const repositoryId = address
@@ -333,6 +379,45 @@ export class RepositoryMetadataService {
     if (address && address !== row.clone_url)
       throw new ConflictException('仓库地址已变化，请重新预览');
     const access = { clone_url: row.clone_url, credential_id: row.credential_id };
+    if (session) {
+      const selected =
+        input.mode === 'COMMIT'
+          ? input.commitSha?.toLowerCase()
+          : input.mode === 'TAG'
+            ? input.tag
+            : input.branch;
+      if (
+        (input.mode === 'TAG' && !selected) ||
+        (selected && input.mode !== 'COMMIT' && !isBranchName(selected))
+      )
+        throw new BadRequestException('Git 分支或标签无效');
+      const event = input.event?.repositoryId === repositoryId ? input.event : undefined;
+      const { receipt, credentialNonce } = await this.readTargetGit(
+        projectId,
+        repositoryId,
+        access,
+        session,
+        {
+          action: 'resolve',
+          mode: input.mode,
+          selected: selected ?? '',
+          eventRef: event?.ref,
+          eventSHA: event?.commitSha.toLowerCase(),
+        },
+      );
+      return {
+        repositoryId,
+        repositoryName: row.name,
+        ...receipt,
+        ref: receipt.branch
+          ? 'refs/heads/' + receipt.branch
+          : receipt.tag
+            ? 'refs/tags/' + receipt.tag
+            : receipt.commitSha,
+        fullClone: input.fullClone === true,
+        access: { ...access, ...(credentialNonce && { credentialNonce }) },
+      };
+    }
     let branch: string | undefined;
     let tag: string | undefined;
     let commitSha = input.commitSha?.toLowerCase();
@@ -413,6 +498,41 @@ export class RepositoryMetadataService {
     };
   }
 
+  async readTargetGit(
+    projectId: string,
+    repositoryId: string,
+    access: RepositoryAccess | undefined,
+    session: TargetGitSession,
+    request: TargetGitRequest,
+  ) {
+    const repository = await this.requireRepositoryAccess(projectId, repositoryId, access);
+    let username: string | undefined,
+      password: string | undefined,
+      credentialNonce: string | undefined;
+    if (repository.credential_id) {
+      const c = await this.database.db
+        .selectFrom('credentials')
+        .select(['type', 'nonce'])
+        .where('id', '=', repository.credential_id)
+        .where('status', '=', 'ACTIVE')
+        .executeTakeFirst();
+      if (
+        !c ||
+        !isGitCredentialType(c.type) ||
+        (access?.credentialNonce !== undefined && access.credentialNonce !== c.nonce)
+      )
+        throw new ConflictException('Git 凭据已变化，请重新预览');
+      const secret = await this.credentials.decrypt(repository.credential_id, c.nonce);
+      username = secret.username || 'oauth2';
+      password = secret.token || secret.password;
+      credentialNonce = c.nonce;
+      if (!password || /[\r\n\0]/.test(username + password))
+        throw new BadRequestException('Git 凭据无效');
+    }
+    const receipt = await targetGit(session, request, { url: repository.url, username, password });
+    return { receipt, credentialNonce };
+  }
+
   checkoutGraphSource(
     projectId: string,
     snapshot: GraphCheckoutSnapshot,
@@ -424,30 +544,11 @@ export class RepositoryMetadataService {
       snapshot.repositoryId,
       async (git) => {
         const worktree = join(git.workspace, 'src');
-        await git.run([
-          'init',
-          '--template=',
-          ...(snapshot.commitSha.length === 64 ? ['--object-format=sha256'] : []),
-          '--',
-          worktree,
-        ]);
-        const repo = ['-C', worktree];
-        await git.run([
-          ...repo,
-          'fetch',
-          '--no-tags',
-          '--no-recurse-submodules',
-          ...(snapshot.fullClone ? [] : ['--depth=1']),
-          '--',
-          git.url,
-          snapshot.commitSha,
-        ]);
-        await git.run([...repo, 'checkout', '--detach', 'FETCH_HEAD']);
-        const actual = (await git.run([...repo, 'rev-parse', 'HEAD'])).trim();
-        if (actual !== snapshot.commitSha) throw new ConflictException('实际检出提交与预览不一致');
-        const subject = redactTaskLog(
-          git.redact((await git.run([...repo, 'show', '-s', '--format=%s', 'HEAD', '--'])).trim()),
-        ).slice(0, 500);
+        const receipt = git.checkoutWithGo
+          ? await git.checkoutWithGo(snapshot)
+          : await checkoutWithGit(git, snapshot, worktree);
+        if (receipt.commitSha !== snapshot.commitSha)
+          throw new ConflictException('实际检出提交与预览不一致');
         if (destination)
           await cp(worktree, destination, {
             recursive: true,
@@ -455,12 +556,7 @@ export class RepositoryMetadataService {
             force: false,
             errorOnExist: true,
           });
-        return {
-          commitSha: actual,
-          subject,
-          shallow:
-            (await git.run([...repo, 'rev-parse', '--is-shallow-repository'])).trim() === 'true',
-        };
+        return receipt;
       },
       snapshot.access,
       180_000,
@@ -1025,7 +1121,45 @@ export class RepositoryMetadataService {
           );
         }
       };
+      const binary = process.env.VEYOPS_WORKSPACE_GO_BINARY;
       return await callback({
+        checkoutWithGo: binary
+          ? async (snapshot) => {
+              if (!isAbsolute(binary))
+                throw new ServiceUnavailableException('Go 检出程序需要绝对路径');
+              try {
+                const { stdout } = await exec(
+                  binary,
+                  [
+                    'checkout',
+                    url,
+                    snapshot.commitSha,
+                    snapshot.fullClone ? 'full' : 'shallow',
+                    ...(secret ? ['--credential-file'] : []),
+                  ],
+                  { cwd: workspace, env, signal, windowsHide: true, maxBuffer: 16 * 1024 },
+                );
+                const receipt = JSON.parse(stdout);
+                if (
+                  typeof receipt.commitSha !== 'string' ||
+                  typeof receipt.subject !== 'string' ||
+                  typeof receipt.shallow !== 'boolean'
+                )
+                  throw new Error('Invalid checkout receipt');
+                return {
+                  commitSha: receipt.commitSha as string,
+                  subject: redactTaskLog(receipt.subject).slice(0, 500),
+                  shallow: receipt.shallow as boolean,
+                };
+              } catch {
+                throw new BadGatewayException(
+                  signal.aborted
+                    ? '源码检出已超时或取消'
+                    : '无法检出预览锁定的提交，请检查仓库与凭据',
+                );
+              }
+            }
+          : undefined,
         url,
         workspace,
         redact: (value) => (secret ? value.replaceAll(secret, '[REDACTED]') : value),

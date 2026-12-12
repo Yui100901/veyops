@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
+import { testGateway } from './helpers/graph-gateway';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,8 +11,11 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { withIsolatedPostgres, postgresTestUrl } from './helpers/isolated-postgres';
-import { DockerEngine } from '../infrastructure/docker/engine';
-async function verify(url?: string) {
+import { DockerEngine, withLocalEngine } from '../infrastructure/docker/engine';
+import { DockerResources } from '../infrastructure/docker/resources';
+import { cleanupOwned } from '../infrastructure/docker/app-transfer/restore';
+import { volumeAccess, getVolume, treeReceipt } from '../infrastructure/docker/app-transfer/volume';
+async function verify(t: TestContext, url?: string) {
   const dir = await mkdtemp(join(tmpdir(), 'vey-app-http-')),
     password = randomBytes(24).toString('hex');
   Object.assign(process.env, {
@@ -29,6 +33,7 @@ async function verify(url?: string) {
     { TaskWorkerService } = await import('../modules/tasks/task-worker.service.js'),
     { DatabaseService } = await import('../core/database/database.service.js'),
     { SshService } = await import('../infrastructure/ssh/ssh.service.js');
+  const dmTarget = randomUUID();
   const server = randomUUID(),
     id = 'a'.repeat(64),
     img = 'sha256:' + id,
@@ -61,15 +66,27 @@ async function verify(url?: string) {
   const mod = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(SshService)
     .useValue({
-      withDocker: async (_t: unknown, _opts: unknown, run: (e: DockerEngine) => Promise<unknown>) =>
-        run(docker),
+      withDocker: async (
+        target: { id: string },
+        opts: { signal: AbortSignal },
+        run: (e: DockerEngine) => Promise<unknown>,
+      ) =>
+        target.id === dmTarget
+          ? withLocalEngine(process.env.TEST_DOCKER_SOCKET!, opts.signal, run)
+          : run(docker),
     })
     .compile();
   const app = mod.createNestApplication<NestExpressApplication>({ logger: false });
   configureApp(app);
-  const http = request.agent(app.getHttpServer());
   try {
     await app.init();
+    const endpoint = await testGateway(
+      t,
+      app,
+      'application-packages',
+      process.env.VEYOPS_TEST_TRANSFER_GATEWAY,
+    );
+    const http = request.agent(endpoint);
     const db = app.get(DatabaseService).db,
       worker = app.get(TaskWorkerService);
     const root = await db
@@ -106,7 +123,7 @@ async function verify(url?: string) {
       .execute();
     const base = '/api/v1/app-transfers';
     await http.post('/api/v1/auth/login').send({ username: 'root', password }).expect(201);
-    const operator = request.agent(app.getHttpServer());
+    const operator = request.agent(endpoint);
     await db
       .insertInto('users')
       .values({
@@ -160,6 +177,64 @@ async function verify(url?: string) {
       (await http.get(base + '/tasks/' + p.id + '/items').expect(200)).body.data[0].status,
       'REFERENCE',
     );
+    // Simulate a terminated worker after a restore preview has been confirmed.
+    rows['/info'] = { ID: 'receiver' };
+    rows['/containers/json?all=1'] = [];
+    rows['/version'] = { Os: 'linux', Arch: 'amd64' };
+    rows['/volumes'] = { Volumes: [] };
+    rows['/networks'] = [
+      { Id: 'bridge', Name: 'bridge', Driver: 'bridge', Internal: false, Scope: 'local' },
+    ];
+    const opts = { prefix: 'copy', start: false, empty: false, volumeMap: {}, bindMap: {} };
+    const restore = (
+      await http
+        .post(base + '/servers/' + server + '/restore-preview')
+        .send({ packageId: pack.id, ...opts })
+        .expect(201)
+    ).body.data;
+    assert.ok(restore.id, JSON.stringify(restore));
+    const previous = (await http.post(base + '/plans/' + restore.id + '/confirm').expect(201)).body
+      .data.taskId;
+    const retry = base + '/tasks/' + restore.id + '/retry-preview';
+    await http.post(retry).expect(409);
+    await db
+      .updateTable('tasks')
+      .set({ status: 'NEEDS_ATTENTION' })
+      .where('id', '=', previous)
+      .execute();
+    await operator.post(retry).expect(403);
+    rows['/info'] = { ID: 'rotated' };
+    await http.post(retry).expect(409);
+    rows['/info'] = { ID: 'receiver' };
+    rows['/volumes'] = {
+      Volumes: [{ Name: 'candidate', Labels: { 'io.veyops.app-transfer': restore.id } }],
+    };
+    await http.post(retry).expect(409);
+    rows['/volumes'] = { Volumes: [], Warnings: ['incomplete inventory'] };
+    await http.post(retry).expect(409);
+    rows['/volumes'] = { Volumes: [] };
+    const replay = (await http.post(retry).expect(201)).body.data;
+    assert.ok(replay.id && replay.id !== restore.id);
+    assert.ok(replay.actions.some((a: { action: string }) => a.action === '复用固定 ID'));
+    const saved = await db
+      .selectFrom('docker_app_transfers')
+      .selectAll()
+      .where('id', '=', replay.id)
+      .executeTakeFirstOrThrow();
+    assert.equal(saved.package_id, pack.id);
+    assert.equal(saved.task_id, null);
+    assert.deepEqual(JSON.parse(saved.request_json), {
+      kind: 'RESTORE',
+      packageId: pack.id,
+      options: opts,
+      retryOf: restore.id,
+    });
+    const reconfirm = base + '/plans/' + replay.id + '/confirm';
+    const replies = await Promise.all([
+      http.post(reconfirm).expect(201),
+      http.post(reconfirm).expect(201),
+    ]);
+    assert.equal(replies[0].body.data.taskId, replies[1].body.data.taskId);
     const key = randomBytes(32).toString('hex');
     await operator
       .post(pkg + '/export')
@@ -188,15 +263,113 @@ async function verify(url?: string) {
       .send(bytes)
       .expect(201);
     assert.equal((await http.get(base + '/packages').expect(200)).body.data.length, 2);
+    await operator
+      .post(base + '/packages/media-import')
+      .attach('media', Buffer.from('invalid'), 'bad.tgz')
+      .expect(403);
+    const media = process.env.TEST_DM_PLATFORM_MEDIA;
+    if (media) {
+      await http
+        .post(base + '/packages/media-import')
+        .attach('media', Buffer.from('invalid'), 'bad.tgz')
+        .expect(409);
+      const restoredPackage = (
+        await http
+          .post(base + '/packages/media-import')
+          .attach('media', media)
+          .expect(201)
+      ).body.data;
+      const { summary } = (await http.get(base + '/packages/' + restoredPackage.id).expect(200))
+        .body.data;
+      assert.match(summary.engine, /^dm-v1:/);
+      assert.equal(summary.volumes.length, 1);
+      assert.equal(summary.volumes[0].archive, undefined);
+      const remote = await db
+        .selectFrom('servers')
+        .selectAll()
+        .where('id', '=', server)
+        .executeTakeFirstOrThrow();
+      await db
+        .insertInto('servers')
+        .values({ ...remote, id: dmTarget, name: 'dm-target' })
+        .execute();
+      const dest = base + '/servers/' + dmTarget + '/restore-preview';
+      const input = {
+        packageId: restoredPackage.id,
+        prefix: '',
+        start: false,
+        empty: false,
+        volumeMap: {},
+        bindMap: {},
+      };
+      assert.equal((await http.post(dest).send(input).expect(201)).body.data.id, null);
+      const plan = (
+        await http
+          .post(dest)
+          .send({ ...input, empty: true })
+          .expect(201)
+      ).body.data;
+      assert.ok(plan.id, JSON.stringify(plan.blocks));
+      const signal = AbortSignal.timeout(120000);
+      try {
+        const run = (await http.post(base + '/plans/' + plan.id + '/confirm').expect(201)).body.data
+          .taskId;
+        for (;;) {
+          signal.throwIfAborted();
+          await worker.tick();
+          const item = await db
+            .selectFrom('tasks')
+            .select(['status', 'error_summary'])
+            .where('id', '=', run)
+            .executeTakeFirstOrThrow();
+          if (item.status === 'SUCCESS') break;
+          assert.ok(['PENDING', 'RUNNING'].includes(item.status), JSON.stringify(item));
+          await delay(100);
+        }
+        const items = (await http.get(base + '/tasks/' + plan.id + '/items').expect(200)).body.data;
+        assert.ok(
+          items.some(
+            (i: { kind: string; status: string }) =>
+              i.kind === 'volume' && i.status === 'CONFIG_ONLY',
+          ),
+        );
+        await withLocalEngine(process.env.TEST_DOCKER_SOCKET!, signal, async (e) => {
+          const api = new DockerResources(e);
+          const container = await api.byName<{
+            Image: string;
+            NetworkSettings: { Networks: Record<string, unknown> };
+          }>(summary.containers[0].name);
+          assert.ok(container);
+          assert.equal(container.Image, summary.images[0].id);
+          assert.ok(container.NetworkSettings.Networks[summary.networks[0].name]);
+          await volumeAccess(
+            e,
+            'veyops-move-' + plan.id + '-0',
+            container.Image,
+            false,
+            'helper-' + plan.id,
+            async (id, path) => {
+              const tree = await treeReceipt(await getVolume(e, id, path), signal);
+              assert.equal(tree.files, 0);
+              assert.equal(tree.directories, 0);
+            },
+          );
+        });
+      } finally {
+        await withLocalEngine(process.env.TEST_DOCKER_SOCKET!, AbortSignal.timeout(30000), (e) =>
+          cleanupOwned(e, plan.id, async () => {}),
+        );
+      }
+    }
   } finally {
     await app.close();
-    await rm(dir, { recursive: true, force: true });
+    t.after(() => rm(dir, { recursive: true, force: true }));
   }
 }
-test('SQLite API confirms a portable backup once and authorizes one-use encrypted export/import', () =>
-  verify());
+test('SQLite API confirms a portable backup once and authorizes one-use encrypted export/import', (t) =>
+  verify(t));
 test(
   'PostgreSQL API confirms a portable backup once and authorizes one-use encrypted export/import',
   { skip: !postgresTestUrl },
-  () => withIsolatedPostgres(postgresTestUrl!, verify),
+  (t) => withIsolatedPostgres(postgresTestUrl!, (url) => verify(t, url)),
 );

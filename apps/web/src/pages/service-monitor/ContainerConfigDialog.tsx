@@ -52,7 +52,7 @@ function Comparison({ serverId, left }: { serverId: string; left: Record<string,
   const other = useResource<Report>(id ? path(host, [id]) : null);
   const right = other.data?.configs.find((c) => c.id === id)?.config;
   const changed = right
-    ? Object.keys(fieldNames).filter((k) => JSON.stringify(left[k]) !== JSON.stringify(right[k]))
+    ? [...new Set([...Object.keys(left), ...Object.keys(right)])].sort().filter((k) => JSON.stringify(left[k]) !== JSON.stringify(right[k]))
     : [];
   return (
     <div className="form-body">
@@ -104,7 +104,7 @@ function Comparison({ serverId, left }: { serverId: string; left: Record<string,
               <tbody>
                 {changed.map((k) => (
                   <tr key={k}>
-                    <th>{fieldNames[k]}</th>
+                    <th>{fieldNames[k] ?? k}</th>
                     <td>
                       <code>{JSON.stringify(left[k]) ?? '未设置'}</code>
                     </td>

@@ -8,6 +8,7 @@ import type { Kysely, Transaction } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
 import type { Database } from '../../core/database/schema';
 import { AuditService } from '../audit/audit.service';
+import { retentionPage } from './go-retention';
 import { archiveKey, lockAvailableArtifacts } from './artifact-availability';
 import { lockProjectGraph } from '../projects/project-guards';
 import {
@@ -374,6 +375,16 @@ export class ArtifactRetentionService {
 
   private async queuePhysicalRetention(includesPersistent: boolean, now = Date.now()) {
     if (!this.cleanup) return;
+    const binary = process.env.VEYOPS_RETENTION_GO_BINARY;
+    if (binary && (this.database.client !== 'sqlite' || process.env.DATABASE_PATH !== ':memory:')) {
+      let after: { createdAt: number; id: string } | undefined;
+      do {
+        const page = await retentionPage(binary, now, includesPersistent, after);
+        if (page.refs.length && (await this.confirmRetention(page.refs))) return;
+        after = page.after;
+      } while (after);
+      return;
+    }
     const db = this.database.db;
     const rows = await db
       .selectFrom('artifacts as artifact')
@@ -444,11 +455,15 @@ export class ArtifactRetentionService {
         artifactId: row.logical_artifact_id ?? row.id,
         instanceId: row.id,
       }));
-      const plan = await this.cleanup.preview(refs);
-      if (!plan.eligibleCount) continue;
-      await this.cleanup.confirm(refs, plan.planDigest, 'retention:' + plan.planDigest, null);
-      break;
+      if (await this.confirmRetention(refs)) break;
     }
+  }
+
+  private async confirmRetention(refs: Parameters<ArtifactCleanupService['preview']>[0]) {
+    const plan = await this.cleanup!.preview(refs);
+    if (!plan.eligibleCount) return false;
+    await this.cleanup!.confirm(refs, plan.planDigest, 'retention:' + plan.planDigest, null);
+    return true;
   }
 
   private async deleteRetiredArchives(ids?: string[], now = Date.now()) {

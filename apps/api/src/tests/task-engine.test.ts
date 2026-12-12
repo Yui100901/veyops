@@ -1,3 +1,5 @@
+import type { AuthRequest } from '../modules/auth/auth.guard';
+import type { AuthService } from '../modules/auth/auth.service';
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -156,12 +158,12 @@ test('standalone simplified actions enqueue without a service and still reject a
     };
     const action = (options: SimplifiedRunPlan) =>
       runService.task(run, { id: randomUUID(), node_id: node.id }, node, options, 'ACTION');
-    const task = await tasks.create(action(plan), userId);
+    const task = await tasks.create(await action(plan), userId);
     assert.equal(task.status, 'PENDING');
     assert.equal(task.projectId, projectId);
     assert.equal(task.serviceId, null);
     await assert.rejects(
-      tasks.create(action({ ...plan, serviceId: archivedServiceId }), userId),
+      tasks.create(await action({ ...plan, serviceId: archivedServiceId }), userId),
       /任务引用的资源已变化/,
     );
   } finally {
@@ -381,6 +383,8 @@ test('pending cancellation atomically cancels all targets without running', asyn
 
 test('SSE resumes from Last-Event-ID and completes its polling stream for finished tasks', async () => {
   let receivedOffset = 0;
+  let revoked = false;
+  const request = { cookies: { veyops_session: 'fixture' } } as unknown as AuthRequest;
   const controller = new TasksController(
     {
       get: async () => ({ status: 'SUCCESS' }),
@@ -390,13 +394,22 @@ test('SSE resumes from Last-Event-ID and completes its polling stream for finish
       },
     } as unknown as TasksService,
     {} as AuditService,
+    {
+      resolve: async (token: string) => {
+        assert.equal(token, 'fixture');
+        if (revoked) throw new Error('session revoked');
+        return { mustChangePassword: false };
+      },
+    } as unknown as AuthService,
   );
-  const events = await lastValueFrom(controller.stream('task', '5', '89').pipe(toArray()));
+  const events = await lastValueFrom(controller.stream('task', request, '5', '89').pipe(toArray()));
   assert.equal(receivedOffset, 89);
   assert.equal(events.length, 1);
   assert.equal(events[0]?.id, '89');
-  assert.throws(() => controller.stream('task', 'NaN'), /offset/);
-  assert.throws(() => controller.stream('task', '-1'), /offset/);
+  revoked = true;
+  await assert.rejects(lastValueFrom(controller.stream('task', request)), /session revoked/);
+  assert.throws(() => controller.stream('task', request, 'NaN'), /offset/);
+  assert.throws(() => controller.stream('task', request, '-1'), /offset/);
 });
 
 test('file logs reject traversal and preserve UTF-8 characters across read boundaries', () => {
@@ -669,9 +682,14 @@ async function verifySharedSlots(provided?: DatabaseService) {
         created_at: now,
       })
       .execute();
-    const putFlow = (id: string, status: 'RUNNING' | 'QUEUED') =>
+    const putFlow = (
+      id: string,
+      status: 'RUNNING' | 'QUEUED',
+      host: string | null = serverId,
+      parent?: string,
+    ) =>
       database.db.transaction().execute(async (tx) => {
-        const queuedAt = await nextServerWorkOrder(tx, serverId);
+        const queuedAt = host ? await nextServerWorkOrder(tx, host) : Date.now();
         await tx
           .insertInto('execution_flow_runs')
           .values({
@@ -686,45 +704,89 @@ async function verifySharedSlots(provided?: DatabaseService) {
             request_hash: id,
             configuration_hash: id,
             inputs_json: '{}',
-            execution_server_id: serverId,
+            execution_server_id: host,
+            parent_run_id: parent ?? null,
             created_at: queuedAt,
             status,
-            execution_admitted_at: status === 'RUNNING' ? now : null,
+            execution_admitted_at: host && status === 'RUNNING' ? now : null,
           })
           .execute();
       });
     const runningFlow = randomUUID();
     const waitingFlow = randomUUID();
     await putFlow(runningFlow, 'RUNNING');
+    const child = randomUUID();
+    await putFlow(child, 'RUNNING', null, runningFlow);
+    await putFlow(randomUUID(), 'RUNNING', otherId);
     const submit = (name: string, host = serverId, idempotencyKey?: string) =>
       tasks.create(
         { type: 'COMMAND', name, payload: payload([target(host)]), idempotencyKey },
         userId,
       );
-    const left = await submit('left', serverId, 'execution-flow:' + randomUUID());
-    const right = await submit('right', serverId, 'execution-flow:' + randomUUID());
+    // Link nodes just as GraphRunner does when it dispatches a release or a
+    // module. Only the host actually reserved by the ancestor can be reused.
+    async function dispatchNode(type: 'GRAPH_MODULE' | 'PIPELINE', host: string, position: number) {
+      const nodeId = randomUUID();
+      return tasks.create(
+        {
+          type,
+          name: type,
+          payload: payload([target(host)]),
+          idempotencyKey: 'execution-flow:' + nodeId,
+        },
+        userId,
+        undefined,
+        async (tx, taskId) => {
+          await tx
+            .insertInto('execution_node_runs')
+            .values({
+              id: nodeId,
+              run_id: child,
+              node_id: nodeId,
+              name: type,
+              node_type: 'SHELL',
+              position,
+              status: 'QUEUED',
+              log: '',
+              task_id: taskId,
+            })
+            .execute();
+        },
+      );
+    }
+    const left = await dispatchNode('GRAPH_MODULE', serverId, 1);
+    const right = await dispatchNode('PIPELINE', serverId, 2);
     const first = await submit('first command');
     await putFlow(waitingFlow, 'QUEUED');
     const after = await submit('after waiting flow');
     const separate = await submit('independent server', otherId);
-    registry.register({
-      type: 'COMMAND',
-      execute: async (task, ctx) => {
-        const targetId = await ctx.startTarget(task.payload.targets[0]!.id);
-        started.add(task.id);
-        if (task.id === left.id || task.id === right.id) await nodeGate;
-        if (task.id === first.id) await commandGate;
-        await ctx.finishTarget(targetId, 'SUCCESS', 0);
-      },
-    });
+    const remote = await dispatchNode('PIPELINE', otherId, 3);
+    const standalone = await tasks.create(
+      { type: 'PIPELINE', name: 'release', payload: payload([target(serverId)]) },
+      userId,
+    );
+    for (const type of ['COMMAND', 'GRAPH_MODULE', 'PIPELINE'])
+      registry.register({
+        type,
+        execute: async (task, ctx) => {
+          const targetId = await ctx.startTarget(task.payload.targets[0]!.id);
+          started.add(task.id);
+          if (task.id === left.id || task.id === right.id) await nodeGate;
+          if (task.id === first.id || task.id === separate.id) await commandGate;
+          await ctx.finishTarget(targetId, 'SUCCESS', 0);
+        },
+      });
     await worker.tick();
     await waitFor(async () =>
       [left.id, right.id, first.id, separate.id].every((id) => started.has(id)),
     );
+    assert.equal((await tasks.get(remote.id)).status, 'PENDING');
     assert.equal((await tasks.get(after.id)).status, 'PENDING');
+    assert.equal((await tasks.get(standalone.id)).status, 'PENDING');
     releaseCommand();
     await waitFor(async () => (await tasks.get(first.id)).status === 'SUCCESS');
     await worker.tick();
+    await waitFor(async () => (await tasks.get(remote.id)).status === 'SUCCESS');
     assert.equal((await tasks.get(after.id)).status, 'PENDING');
     await database.db.transaction().execute(async (tx) => {
       assert.equal(await canAdmitServerWork(tx, serverId, 'FLOW', waitingFlow, 2), true);
@@ -747,6 +809,8 @@ async function verifySharedSlots(provided?: DatabaseService) {
       .execute();
     await worker.tick();
     await waitFor(async () => (await tasks.get(after.id)).status === 'SUCCESS');
+    await worker.tick();
+    await waitFor(async () => (await tasks.get(standalone.id)).status === 'SUCCESS');
   } finally {
     releaseNodes();
     releaseCommand();

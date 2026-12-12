@@ -1,0 +1,11 @@
+{
+  "name": "@veyops/agent",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0"
+  }
+}

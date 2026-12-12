@@ -1,3 +1,4 @@
+import { releaseWorker } from '../pipelines/go-release-worker';
 import { createHash, randomUUID } from 'node:crypto';
 import type { PipelineSnapshot } from '../pipelines/pipeline.types';
 import { shellQuote as quote, shellWorkspacePath } from '../pipelines/pipeline.validation';
@@ -51,4 +52,21 @@ ${release(locks[1]!)}
 ${release(locks[0]!)}`,
     location: locks.map((path) => path.slice(1, -1)).join('、'),
   };
+}
+
+export async function planDeploymentLock(snapshot: PipelineSnapshot, signal?: AbortSignal) {
+  if (!process.env.VEYOPS_RELEASE_GO_BINARY) return deploymentLock(snapshot);
+  const { projectId, serviceId, environmentId, runId, graphDeployment } = snapshot;
+  return releaseWorker<ReturnType<typeof deploymentLock>>(
+    'lock-plan',
+    {
+      projectId,
+      serviceId,
+      environmentId,
+      runId,
+      graph: Boolean(graphDeployment),
+      root: normalizeReleasePath(snapshot.definition.deployPath),
+    },
+    signal,
+  );
 }

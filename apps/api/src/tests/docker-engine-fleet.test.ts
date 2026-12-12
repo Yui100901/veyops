@@ -285,6 +285,68 @@ test(
         assert.ok(!done.skipped);
         assert.equal((await inspectImage(e, target))?.Id, image.Id);
         assert.ok((await syncItem(e, plan, from, from, e.signal, done.digest)).skipped);
+        const second = process.env.TEST_FLEET_SECOND_SOCKET;
+        if (second) {
+          await withLocalEngine(second, e.signal, async (peer) => {
+            const engines = [e, peer];
+            const infos = await Promise.all(
+              engines.map((engine) => new DockerResources(engine).info()),
+            );
+            assert.ok(infos[0].ID && infos[1].ID && infos[0].ID !== infos[1].ID);
+            const localDest = destination(source, 'paired');
+            const ref = address + '/' + localDest.repository + ':' + localDest.tag;
+            const plans = await Promise.all(
+              engines.map((engine) =>
+                syncPreview(
+                  engine,
+                  from,
+                  undefined,
+                  source,
+                  localDest,
+                  'linux/amd64',
+                  false,
+                  engine.signal,
+                ),
+              ),
+            );
+            const unauthorized = { address, login: { username: 'runner', password: 'invalid' } };
+            try {
+              const results = await Promise.allSettled(
+                engines.map((engine, i) =>
+                  syncItem(
+                    engine,
+                    plans[i],
+                    i === 0 ? from : unauthorized,
+                    undefined,
+                    engine.signal,
+                  ),
+                ),
+              );
+              assert.deepEqual(
+                results.map((r) => r.status),
+                ['fulfilled', 'rejected'],
+              );
+              assert.equal((await inspectImage(e, ref))?.Id, image.Id);
+              assert.equal(await inspectImage(peer, ref), undefined);
+              for (const [index, result] of results.entries()) {
+                if (result.status === 'rejected') {
+                  await syncItem(
+                    engines[index],
+                    plans[index],
+                    from,
+                    undefined,
+                    engines[index].signal,
+                  );
+                }
+              }
+              for (const engine of engines)
+                assert.equal((await inspectImage(engine, ref))?.Id, image.Id);
+            } finally {
+              for (const engine of engines)
+                if (await inspectImage(engine, ref)) await removeImage(engine, ref);
+            }
+          });
+        }
       } finally {
         for (const ref of [name, target]) if (await inspectImage(e, ref)) await removeImage(e, ref);
       }

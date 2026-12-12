@@ -1,6 +1,6 @@
-import { sql, type Kysely, type Transaction } from 'kysely';
+import { sql, type Kysely, type RawBuilder, type SqlBool, type Transaction } from 'kysely';
 import type { Database } from '../../core/database/schema';
-import { activeFlowStatuses, graphTaskKeyPrefix } from '../execution-graphs/graph-run-lifecycle';
+import { activeFlowStatuses } from '../execution-graphs/graph-run-lifecycle';
 
 export const operationTaskTypes = [
   'DOCKER_FLEET',
@@ -11,13 +11,32 @@ export const operationTaskTypes = [
   'IMAGE_REBUILD',
   'CONFIG_FILE',
   'SERVICE_PROTECTION',
+  'PIPELINE',
+  'GRAPH_MODULE',
 ] as const;
 
-export function isQueuedOperation(type: string, idempotencyKey: string | null | undefined) {
-  return (
-    operationTaskTypes.some((candidate) => candidate === type) &&
-    !idempotencyKey?.startsWith(graphTaskKeyPrefix)
-  );
+export function isQueuedOperation(type: string) {
+  return operationTaskTypes.some((candidate) => candidate === type);
+}
+
+// A node and its ancestors may already own this host. Use the actual dispatch
+// relation so a task key by itself cannot borrow another run's reservation.
+export function inheritsServerSlot(
+  task: string | RawBuilder<unknown>,
+  server: RawBuilder<unknown>,
+) {
+  return sql<SqlBool>`exists (
+    with recursive lineage(id, parent_id) as (
+      select run.id, run.parent_run_id from execution_node_runs node
+      join execution_flow_runs run on run.id = node.run_id where node.task_id = ${task}
+      union all
+      select run.id, run.parent_run_id from lineage
+      join execution_flow_runs run on run.id = lineage.parent_id
+    )
+    select 1 from lineage join execution_flow_runs owner on owner.id = lineage.id
+    where owner.execution_server_id = ${server} and owner.execution_admitted_at is not null
+      and owner.status in (${sql.join(activeFlowStatuses)})
+  )`;
 }
 
 function operations(db: Kysely<Database>) {
@@ -25,12 +44,7 @@ function operations(db: Kysely<Database>) {
     .selectFrom('task_targets as target')
     .innerJoin('tasks as parent', 'parent.id', 'target.task_id')
     .where('parent.task_type', 'in', operationTaskTypes)
-    .where((eb) =>
-      eb.or([
-        eb('parent.idempotency_key', 'is', null),
-        eb('parent.idempotency_key', 'not like', graphTaskKeyPrefix + '%'),
-      ]),
-    );
+    .where(({ not }) => not(inheritsServerSlot(sql.ref('parent.id'), sql.ref('target.server_id'))));
 }
 
 function waiting(db: Kysely<Database>, now: number) {

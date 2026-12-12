@@ -1,3 +1,4 @@
+import { releaseWorker } from '../pipelines/go-release-worker';
 import type { Kysely } from 'kysely';
 import type { Database } from '../../core/database/schema';
 import type { ReleasePolicy } from '../pipelines/pipeline.types';
@@ -35,7 +36,10 @@ export async function serviceReleasePolicy(
     .where('service_id', '=', serviceId)
     .where('environment_id', '=', environmentId)
     .executeTakeFirst();
-  return { policy: readReleasePolicy(row?.release_policy_json), deployPath: row?.deploy_path };
+  const policy = process.env.VEYOPS_RELEASE_GO_BINARY
+    ? await releaseWorker<ReleasePolicy>('policy', JSON.parse(row?.release_policy_json ?? '{}'))
+    : readReleasePolicy(row?.release_policy_json);
+  return { policy, deployPath: row?.deploy_path };
 }
 
 export async function assertCurrentTargets(
@@ -99,15 +103,20 @@ export async function assertCurrentTargets(
             .select('server_id')
             .where('target_id', '=', legacyId)
             .orderBy('sort_order')
+            .orderBy('server_id')
             .execute()
         ).map((row) => row.server_id)
       : (snapshotIds ??
         (pipeline.targetSelection ? await selectedServerIds(db, pipeline.targetSelection) : []));
+  const expectedMembers =
+    (canonical || (pipeline.targetId && pipeline.targetMemberIds)) &&
+    !pipeline.rollbackOfDeploymentId
+      ? (pipeline.targetMemberIds ?? targets.map((t) => t.id))
+      : undefined;
+  const native = Boolean(process.env.VEYOPS_RELEASE_GO_BINARY);
   if (
     !currentIds.length ||
-    (canonical &&
-      !pipeline.rollbackOfDeploymentId &&
-      !isDeepStrictEqual(currentIds, pipeline.targetMemberIds ?? targets.map((item) => item.id)))
+    (!native && expectedMembers && !isDeepStrictEqual(currentIds, expectedMembers))
   )
     throw new ConflictException('发布成员已变化，请重新预览并提交');
   const current = await db
@@ -121,10 +130,43 @@ export async function assertCurrentTargets(
       'server.host',
       'server.port',
       'server.username',
-      'server.host_key_fingerprint',
-      'server.credential_id',
+      'server.host_key_fingerprint as hostKeyFingerprint',
+      'server.docker_socket_path as dockerSocketPath',
+      'server.credential_id as credentialId',
+      'credential.nonce as credentialNonce',
     ])
     .execute();
+  if (native) {
+    const result = await releaseWorker<'OK' | 'MEMBERS' | 'ENDPOINT'>('target-check', {
+      expectedMembers,
+      members: currentIds,
+      active: current,
+      targets: targets.map(
+        ({
+          id,
+          host,
+          port,
+          username,
+          credentialId,
+          credentialNonce,
+          hostKeyFingerprint,
+          dockerSocketPath,
+        }) => ({
+          id,
+          host,
+          port,
+          username,
+          credentialId,
+          credentialNonce,
+          hostKeyFingerprint,
+          dockerSocketPath,
+        }),
+      ),
+    });
+    if (result === 'OK') return;
+    if (result === 'MEMBERS') throw new ConflictException('发布成员已变化，请重新预览并提交');
+    throw new ConflictException('发布目标或 SSH 配置已变化，请重新预览并提交');
+  }
   if (
     targets.some(
       (target) =>
@@ -134,8 +176,10 @@ export async function assertCurrentTargets(
             server.host === target.host &&
             server.port === target.port &&
             server.username === target.username &&
-            server.credential_id === target.credentialId &&
-            server.host_key_fingerprint === target.hostKeyFingerprint,
+            server.credentialId === target.credentialId &&
+            (!target.credentialNonce || server.credentialNonce === target.credentialNonce) &&
+            (!target.dockerSocketPath || server.dockerSocketPath === target.dockerSocketPath) &&
+            server.hostKeyFingerprint === target.hostKeyFingerprint,
         ),
     )
   )

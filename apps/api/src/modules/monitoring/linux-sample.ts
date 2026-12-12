@@ -1,28 +1,4 @@
-// Sections are read in one SSH session. No host settings or user input enter this script.
-export const linuxMonitorCommand = `set -e
-export LC_ALL=C
-test "$(uname -s)" = Linux
-echo @boot
-cat /proc/sys/kernel/random/boot_id
-echo @uptime
-cat /proc/uptime
-echo @cpu
-head -n 1 /proc/stat
-echo @load
-cat /proc/loadavg
-echo @memory
-cat /proc/meminfo
-echo @disk
-df -Pk
-echo @mounts
-awk '{print $1, $3, $5, ($6 ~ /(^|,)ro(,|$)/ ? "ro" : "rw")}' /proc/self/mountinfo || true
-echo @net
-cat /proc/net/dev
-echo @index
-for iface in /sys/class/net/*; do
-  idx=$(cat "$iface/ifindex" 2>/dev/null) || continue
-  printf '%s %s\\n' "$(basename "$iface")" "$idx"
-done`;
+export { linuxMonitorCommand } from './mount-disk-scan';
 
 function integer(text?: string) {
   if (!text || !/^\d{1,24}$/.test(text)) throw new Error('Invalid Linux counter');
@@ -39,7 +15,7 @@ export function parseLinuxSample(output: string) {
   const sections = new Map<string, string[]>();
   let section: string[] = [];
   for (const line of output.split(/\r?\n/)) {
-    if (/^@(boot|uptime|cpu|load|memory|disk|mounts|net|index)$/.test(line)) {
+    if (/^@(boot|uptime|cpu|load|memory|disk|mounts|mountKeys|net|index)$/.test(line)) {
       section = [];
       sections.set(line, section);
     } else if (line.trim()) section.push(line.trim());
@@ -75,6 +51,12 @@ export function parseLinuxSample(output: string) {
     swapTotalBytes: kibibytes(values.get('SwapTotal')),
     swapFreeBytes: kibibytes(values.get('SwapFree')),
   };
+  const keys = new Map(
+    lines('mountKeys').flatMap((line) => {
+      const m = /^(\d+) ((?:mnt|fs):\d+)$/.exec(line);
+      return m ? [[m[1]!, m[2]!] as const] : [];
+    }),
+  );
   const mounts = new Map<string, { mountId: string; deviceId: string; readOnly: boolean } | null>();
   for (const line of lines('mounts')) {
     const parts = /^(\d+) (\d+:\d+) (\/\S*) (ro|rw)$/.exec(line);
@@ -100,6 +82,7 @@ export function parseLinuxSample(output: string) {
         mount,
         source: match[1]!,
         mountId: identity?.mountId ?? null,
+        ...(identity && keys.has(identity.mountId) ? { mountKey: keys.get(identity.mountId) } : {}),
         deviceId: identity?.deviceId ?? null,
         readOnly: identity?.readOnly ?? false,
         totalBytes: kibibytes(match[2]),

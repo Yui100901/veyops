@@ -61,6 +61,7 @@ export interface TriggerConfig {
 }
 
 export interface TriggerRule extends TriggerConfig {
+  requiresAuthorization?: boolean;
   id: string;
   nextAt: number | null;
   receivePath?: string;

@@ -93,6 +93,11 @@ export function RecreationDialog({
     [data, setData] = useState<Receipt>(),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
+  const active = data?.status === 'RUNNING' || data?.status === 'RESTORING';
+  const history = useResource<Receipt[]>(active ? base : null, 3_000, (rows) =>
+    rows.some((row) => row.id === data?.id && !['RUNNING', 'RESTORING'].includes(row.status)),
+  );
+  const latest = history.data?.find((row) => row.id === data?.id) ?? data;
   async function submit(confirm: boolean) {
     setBusy(true);
     setError('');
@@ -112,7 +117,7 @@ export function RecreationDialog({
   return (
     <Modal wide title={'重建容器 · ' + item.name} onClose={close} busy={busy}>
       <div className="form-body">
-        <ErrorBanner error={error} />
+        <ErrorBanner error={error || (active ? history.error : '')} />
         {!data ? (
           <>
             <Field label="镜像">
@@ -196,7 +201,7 @@ export function RecreationDialog({
             </div>
           </>
         ) : (
-          <Result r={data} />
+          <Result r={latest ?? data} />
         )}
       </div>
     </Modal>
@@ -204,7 +209,9 @@ export function RecreationDialog({
 }
 export function RecreationHistory({ host, close }: { host: string; close: () => void }) {
   const base = '/servers/' + host + '/container-recreations',
-    rows = useResource<Receipt[]>(base);
+    rows = useResource<Receipt[]>(base, 3_000, (items) =>
+      items.every((r) => r.status !== 'RESTORING' && r.status !== 'RUNNING'),
+    );
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('');
   async function recover(id: string) {

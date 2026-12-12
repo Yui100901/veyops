@@ -20,6 +20,18 @@ type Report = {
     serverId: string;
     name?: string;
     error?: string;
+    doctor?: {
+      observedAt: number;
+      error?: string;
+      report?: {
+        status: string;
+        checks: { kind: string; failure?: string; resource_id?: string }[];
+        evaluation: {
+          findings?: { message: string; level: string }[];
+          thresholds?: { metric: string; actual: number; maximum: number }[];
+        };
+      };
+    };
     hostObservation?: { source: string; at: number | null; status: string };
     layer?: {
       complete: boolean;
@@ -183,6 +195,30 @@ export function DockerResourceReport({
           <section key={r.serverId}>
             <h3>{r.name ?? servers.find((s) => s.id === r.serverId)?.name ?? r.serverId}</h3>
             <ErrorBanner error={r.error || r.report?.errors.join('；')} />
+            {r.doctor && (
+              <details>
+                <summary>Engine 诊断 · {r.doctor.report?.status ?? '不可核验'}</summary>
+                <p>{formatTime(r.doctor.observedAt)}</p>
+                <ErrorBanner error={r.doctor.error} />
+                {r.doctor.report?.evaluation.thresholds?.map((t) => (
+                  <p key={t.metric}>
+                    {t.metric} · {t.actual} / {t.maximum}
+                  </p>
+                ))}
+                {r.doctor.report?.evaluation.findings?.map((f, i) => (
+                  <p key={i}>
+                    {f.level} · {f.message}
+                  </p>
+                ))}
+                {r.doctor.report?.checks
+                  .filter((c) => c.failure)
+                  .map((c, i) => (
+                    <p key={i}>
+                      {c.kind} {c.resource_id} · {c.failure}
+                    </p>
+                  ))}
+              </details>
+            )}
             {r.hostObservation && (
               <p>
                 {r.hostObservation.source} · {r.hostObservation.status} ·{' '}

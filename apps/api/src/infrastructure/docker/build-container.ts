@@ -1,3 +1,4 @@
+import { goWorkspaceCommand } from '../build-runner/go-workspace-command';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
@@ -66,6 +67,11 @@ export async function runBuildContainer(
   const signal = AbortSignal.any([options.signal, AbortSignal.timeout(options.timeout * 1000)]);
   const nonce = randomUUID(),
     name = 'veyops-' + job.taskId + '-' + nonce;
+  if (process.env.VEYOPS_WORKSPACE_COMMAND_GO_BINARY && connect === withLocalEngine)
+    return goWorkspaceCommand(
+      { container: { socket: path, name, config: buildContainerConfig(job, job.image, nonce) } },
+      options,
+    );
   let created: string | undefined,
     requested = false;
   try {

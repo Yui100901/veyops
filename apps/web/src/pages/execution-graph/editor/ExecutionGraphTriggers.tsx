@@ -142,8 +142,17 @@ export function ExecutionGraphTriggers({
             <li key={item.id} className="graph-properties">
               <div className="heading-actions">
                 <strong>{item.name}</strong>
-                <Status value={item.enabled ? 'ACTIVE' : 'DISABLED'} />
+                {item.requiresAuthorization ? (
+                  <Status value="NEEDS_ATTENTION" />
+                ) : (
+                  <Status value={item.enabled ? 'ACTIVE' : 'DISABLED'} />
+                )}
               </div>
+              {item.requiresAuthorization && (
+                <p className="field-note">
+                  旧版规则待重新授权，自动触发已停止。请管理员编辑规则，核对目标和凭据后预检并保存。
+                </p>
+              )}
               <small className="cell-detail">
                 {triggerChoices[triggerChoice(item)]}
                 {item.enabled && item.version ? ' · 跟随当前发布版 v' + item.version : ''}
@@ -154,7 +163,7 @@ export function ExecutionGraphTriggers({
                   {item.resolvedRef || item.ref ? ' · ' + (item.resolvedRef || item.ref) : ''}
                 </small>
               )}
-              {item.nextAt && (
+              {!item.requiresAuthorization && item.nextAt && (
                 <small className="cell-detail">
                   {triggerChoice(item) === 'POLL' ? '下次检查' : '下次运行'} ·{' '}
                   {triggerDate(item.nextAt, item.timeZone ?? undefined)}
@@ -217,7 +226,7 @@ export function ExecutionGraphTriggers({
           project={project}
           initialSecret={saved?.id === rule.id ? saved.secret : undefined}
           canManage={canManage}
-          canInvoke={canInvoke}
+          canInvoke={canInvoke && !rule.requiresAuthorization}
           onRun={onRun}
           onChanged={() => void rules.reload()}
         />

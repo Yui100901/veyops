@@ -382,14 +382,19 @@ async function verify(t: TestContext, databaseUrl?: string) {
       commitSha: string,
       pushRef = ref,
       repositoryUrl = cloneUrl,
-      options: { test?: boolean; invalid?: boolean } = {},
+      options: { test?: boolean; invalid?: boolean; normalized?: boolean } = {},
     ) => {
-      const raw = JSON.stringify({
-        ref: pushRef,
-        after: commitSha,
-        repository: { full_name: 'team/demo', clone_url: repositoryUrl },
-        commits: [{ message: 'large native payload ' + 'a'.repeat(140_000) }],
-      });
+      const raw =
+        JSON.stringify(
+          {
+            ref: pushRef,
+            after: commitSha,
+            repository: { full_name: 'team/demo', clone_url: repositoryUrl },
+            commits: [{ message: 'large native payload ' + 'a'.repeat(140_000) }],
+          },
+          null,
+          2,
+        ) + '\n';
       return publicApi
         .post(hooks.receivePath + (options.test ? '/test' : ''))
         .set('X-Gitea-Delivery', eventId)
@@ -398,12 +403,15 @@ async function verify(t: TestContext, databaseUrl?: string) {
           'X-Gitea-Signature',
           options.invalid
             ? 'a'.repeat(64)
-            : createHmac('sha256', hooks.secret).update(raw).digest('hex'),
+            : createHmac('sha256', hooks.secret)
+                .update(options.normalized ? JSON.stringify(JSON.parse(raw)) : raw)
+                .digest('hex'),
         )
         .type('json')
         .send(raw);
     };
     await delivered('bad-sig', b, ref, cloneUrl, { invalid: true }).expect(401);
+    await delivered('normalized', b, ref, cloneUrl, { normalized: true }).expect(401);
     assert.equal(
       (await delivered('filter-ref', b, 'refs/heads/other').expect(202)).body.data.status,
       'IGNORED',

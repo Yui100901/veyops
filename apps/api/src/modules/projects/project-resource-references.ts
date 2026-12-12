@@ -57,6 +57,37 @@ async function configuredReferences(
     !options.resourceType || types.includes(options.resourceType);
   const stateOf = (...owners: unknown[]): ProjectResourceState =>
     archived || owners.some((value) => typeof value === 'number') ? 'HISTORY' : 'CONFIGURED';
+  if (typeWanted('SERVER', 'CREDENTIAL')) {
+    const plans = await db
+      .selectFrom('service_protection_configs as c')
+      .innerJoin('services as s', (j) =>
+        j.onRef('s.id', '=', 'c.service_id').onRef('s.project_id', '=', 'c.project_id'),
+      )
+      .select(['s.id', 's.name', 's.archived_at', 'c.config_json'])
+      .where('c.project_id', '=', projectId)
+      .orderBy('s.id')
+      .execute();
+    for (const plan of plans) {
+      const state = stateOf(plan.archived_at);
+      if (!includes(options, state)) continue;
+      const source: ReferenceSource = {
+        sourceKind: 'SERVICE_PROTECTION',
+        sourceId: plan.id,
+        serviceId: plan.id,
+        label: plan.name,
+        state,
+      };
+      const config = objectValue(JSON.parse(plan.config_json));
+      for (const name of ['source', 'storage', 'validation']) {
+        const endpoint = objectValue(config[name]);
+        const target = objectValue(endpoint.target);
+        result.push(
+          ...referenceRows(source, 'SERVER', target.id),
+          ...referenceRows(source, 'CREDENTIAL', [target.credentialId, endpoint.credentialId]),
+        );
+      }
+    }
+  }
   if (typeWanted('SERVER', 'SERVER_GROUP', 'ENVIRONMENT')) {
     const defaults = await db
       .selectFrom('environments')

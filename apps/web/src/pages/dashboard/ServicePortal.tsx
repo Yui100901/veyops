@@ -12,18 +12,14 @@ import { AddressProbeBadge } from '../projects/AddressProbe';
 import type { AddressProbeSummary } from '../projects/address-probe-data';
 import './service-portal.css';
 
+import type { components } from '../../generated/wave1';
+
 type PortalAddress = ProjectAccessLink & { probe?: AddressProbeSummary | null };
-type PortalService = {
-  id: string;
-  name: string;
-  projectId: string;
-  projectName: string;
-  tags: string[];
-  favorite: boolean;
+type PortalService = Omit<components['schemas']['ServiceEntry'], 'addresses'> & {
   addresses: PortalAddress[];
 };
 type Page<T> = { items: T[]; page: number; pageSize: number; total: number };
-type Choice = { id: string; name: string };
+type Choice = components['schemas']['Choice'];
 type FilterKind = 'projects' | 'tags';
 
 function Pager({

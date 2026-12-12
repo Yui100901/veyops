@@ -1,0 +1,66 @@
+name: Frozen TS migration baseline
+on:
+  pull_request:
+    paths:
+      - 'tools/migration-baseline/**'
+      - '.github/workflows/go-migration-baseline.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: harness
+      - uses: actions/checkout@v6
+        with:
+          ref: pre-go-20261209
+          fetch-depth: 0
+          path: frozen
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frozen/package-lock.json
+      - name: Build the tagged application with the proposed recorder
+        working-directory: frozen
+        run: |
+          cp -R ../harness/tools/migration-baseline tools/
+          npm ci
+          npm run build
+          npm install --prefix "$RUNNER_TEMP/baseline-browser" --no-save playwright-core@1.62.1
+          if [ ! -x /usr/lib/postgresql/16/bin/pg_dump ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y postgresql-client-16
+          fi
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+      - name: Restore twice per database and exercise real HTTP, Chromium and Worker
+        working-directory: frozen
+        env:
+          VEYOPS_TEST_POSTGRES_URL: postgres://postgres:fixture@127.0.0.1:5432/postgres
+        run: |
+          export VEYOPS_PLAYWRIGHT_MODULE="$RUNNER_TEMP/baseline-browser/node_modules/playwright-core"
+          export VEYOPS_CHROMIUM_EXECUTABLE="$(command -v google-chrome)"
+          for db in sqlite postgres; do
+            node tools/migration-baseline/run.cjs "$db" "$RUNNER_TEMP/record-$db"
+            mkdir -p "$RUNNER_TEMP/evidence/$db"
+            cp "$RUNNER_TEMP/record-$db/"{first.json,performance.json,browser.json} "$RUNNER_TEMP/evidence/$db/"
+          done
+          cd apps/api
+          node --test --test-concurrency=1 dist/tests/{backup,backup-api,graph-triggers,task-database-parity,credential-usage}.test.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frozen-ts-evidence
+          path: ${{ runner.temp }}/evidence/

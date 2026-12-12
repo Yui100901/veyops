@@ -1,13 +1,16 @@
 services:
   veyops:
-    build: .
-    image: ${VEYOPS_IMAGE:-veyops:local}
+    build:
+      context: .
+      args:
+        VEYOPS_AI_AGENT_ENABLED: ${VEYOPS_AI_AGENT_ENABLED:-false}
+    image: ${VEYOPS_IMAGE:-veyops:go-local}
     restart: unless-stopped
     init: true
+    stop_grace_period: 45s
     ports:
       - "127.0.0.1:${PORT:-3000}:3000"
-    environment: &veyops-environment
-      NODE_ENV: production
+    environment:
       HOST: 0.0.0.0
       PORT: "3000"
       DATABASE_CLIENT: ${DATABASE_CLIENT:-sqlite}
@@ -17,28 +20,16 @@ services:
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Set a persistent 64-character hex ENCRYPTION_KEY in .env}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       WORKER_ENABLED: ${WORKER_ENABLED:-true}
-      WORKER_CONCURRENCY: "1"
+      TASK_EXECUTOR: ${TASK_EXECUTOR:-go}
+      COMPOSE_PROFILES: ${COMPOSE_PROFILES:-}
+      GO_WORKER_MAX_JOBS: ${GO_WORKER_MAX_JOBS:-${WORKER_CONCURRENCY:-4}}
       CONFIGURATION_SAMPLE_CONCURRENCY: ${CONFIGURATION_SAMPLE_CONCURRENCY:-4}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
-      AI_PIPELINE_ANALYSIS: ${AI_PIPELINE_ANALYSIS:-false}
+      VEYOPS_AI_AGENT_ENABLED: ${VEYOPS_AI_AGENT_ENABLED:-false}
       VEYOPS_AI_HTTP_ENDPOINTS: ${VEYOPS_AI_HTTP_ENDPOINTS:-}
       VEYOPS_AUTO_DELIVERY_TRIGGERS: ${VEYOPS_AUTO_DELIVERY_TRIGGERS:-}
-    volumes: &veyops-volumes
+    volumes:
       - veyops-data:/app/data
-
-  worker:
-    profiles: [split-worker]
-    image: ${VEYOPS_IMAGE:-veyops:local}
-    restart: unless-stopped
-    init: true
-    command: ["node", "apps/api/dist/worker.js"]
-    environment: *veyops-environment
-    volumes: *veyops-volumes
-    healthcheck:
-      disable: true
-    depends_on:
-      veyops:
-        condition: service_healthy
 
 volumes:
   veyops-data:

@@ -100,6 +100,8 @@ interface TaskReview {
   targets: TargetPreview;
   confirmationId?: string;
   plan?: {
+    planRevision?: number;
+    configurationHash?: string;
     id: string;
     name: string;
     version: number;
@@ -415,8 +417,13 @@ function CommandTaskPage({
         ...targetsSelection,
         ...(sourceTask && { sourceTaskId: sourceTask }),
       });
-      if (targets.count > 0 && executionPlan && version?.sharedExecution) {
-        const proposal = await post<{ graph: OperationGraphPreview }>(`${planEndpoint}/preview`, {
+      if (targets.count > 0 && executionPlan) {
+        const proposal = await post<{
+          graph?: OperationGraphPreview;
+          steps?: Pick<OperationStep, 'name' | 'command'>[];
+          planRevision?: number;
+          configurationHash?: string;
+        }>(`${planEndpoint}/preview`, {
           ...targetsSelection,
           ...(eventContext && { monitorEventId: eventContext.id }),
           confirmed: true,
@@ -425,11 +432,15 @@ function CommandTaskPage({
           parameters: executionPlan.parameters,
         });
         executionPlan.graph = proposal.graph;
+        if (proposal.steps) executionPlan.steps = proposal.steps;
+        executionPlan.planRevision = proposal.planRevision;
+        executionPlan.configurationHash =
+          proposal.graph?.configurationHash ?? proposal.configurationHash;
       }
       setReview({
         targets,
         plan: executionPlan,
-        ...(sourceTask && targets.count > 0 && { confirmationId: graphKey('command') }),
+        ...(targets.count > 0 && { confirmationId: graphKey('command') }),
       });
     } catch (err) {
       setError(message(err));
@@ -455,16 +466,16 @@ function CommandTaskPage({
               ...(eventContext && { monitorEventId: eventContext.id }),
               ...confirmed,
               version: review.plan.version,
+              expectedPlanRevision: review.plan.planRevision,
               parameters: review.plan.parameters,
-              ...(review.plan.graph && {
-                expectedConfigurationHash: review.plan.graph.configurationHash,
-                idempotencyKey: review.plan.idempotencyKey,
-              }),
+              expectedConfigurationHash: review.plan.configurationHash,
+              idempotencyKey: review.plan.idempotencyKey,
             },
           )
         : await post<Task>('/commands/execute', {
             ...confirmed,
-            ...(sourceTask && { sourceTaskId: sourceTask, confirmationId: review.confirmationId }),
+            ...(sourceTask && { sourceTaskId: sourceTask }),
+            confirmationId: review.confirmationId,
             name: name.trim() || '执行命令任务',
             command,
           });

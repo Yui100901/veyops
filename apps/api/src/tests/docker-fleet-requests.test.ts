@@ -1,11 +1,15 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
+import { testGateway } from './helpers/graph-gateway';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { createServer } from 'node:http';
+import { createConnection, type AddressInfo } from 'node:net';
+import { Server, utils } from 'ssh2';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -13,7 +17,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { withIsolatedPostgres, postgresTestUrl } from './helpers/isolated-postgres';
 import { DockerEngine, EngineError } from '../infrastructure/docker/engine';
 const image = 'sha256:' + 'c'.repeat(64);
-async function verify(url?: string) {
+async function verify(t: TestContext, url?: string) {
   const dir = await mkdtemp(join(tmpdir(), 'vey-fleet-http-')),
     password = randomBytes(24).toString('hex');
   Object.assign(process.env, {
@@ -30,6 +34,7 @@ async function verify(url?: string) {
     { configureApp } = await import('../bootstrap.js'),
     { TaskWorkerService } = await import('../modules/tasks/task-worker.service.js'),
     { DatabaseService } = await import('../core/database/database.service.js'),
+    { CredentialsService } = await import('../modules/credentials/credentials.service.js'),
     { SshService } = await import('../infrastructure/ssh/ssh.service.js'),
     { ImageInventoryService } = await import('../modules/images/image-inventory.service.js');
   const hostA = randomUUID(),
@@ -57,6 +62,51 @@ async function verify(url?: string) {
     deletes.push(path);
     return Readable.from([]) as Awaited<ReturnType<typeof e.stream>>;
   };
+  const daemon = createServer((req, res) => {
+    const path = req.url?.replace(/^\/v1\.\d+/, '');
+    res.setHeader('Content-Type', 'application/json');
+    if (path === '/_ping') {
+      res.setHeader('API-Version', '1.49');
+      return res.end('OK');
+    }
+    if (path === '/info') return res.end(JSON.stringify(dbs[path]));
+    if (path === '/volumes/spare') return res.end(JSON.stringify(vol('spare')));
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((r) => daemon.listen(0, '127.0.0.1', r));
+  const key = utils.generateKeyPairSync('ed25519');
+  const sshd = new Server({ hostKeys: [key.private] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (a) =>
+      a.method === 'password' && a.password === password ? a.accept() : a.reject(['password']),
+    );
+    client.on('session', (accept) =>
+      accept().on('exec', (open, reject, command) => {
+        if (!command.command.includes('echo VEYOPS_IMAGE_LOCKED')) return reject();
+        const channel = open();
+        channel.write('VEYOPS_IMAGE_LOCKED\n');
+        channel.once('data', (data: Buffer) => {
+          channel.exit(data.toString() === 'release\n' ? 0 : 1);
+          channel.end();
+        });
+      }),
+    );
+    client.on('openssh.streamlocal', (open, reject, info) => {
+      if (info.socketPath !== '/var/run/docker.sock') return reject();
+      const channel = open(),
+        peer = createConnection((daemon.address() as AddressInfo).port, '127.0.0.1');
+      peer.on('error', () => channel.destroy());
+      channel.on('error', () => peer.destroy());
+      channel.on('close', () => peer.destroy());
+      peer.pipe(channel).pipe(peer);
+    });
+  });
+  await new Promise<void>((r) => sshd.listen(0, '127.0.0.1', r));
+  t.after(() => {
+    sshd.close();
+    daemon.closeAllConnections();
+    daemon.close();
+  });
   const ssh = {
     withDocker: async (
       t: { id: string },
@@ -102,30 +152,24 @@ async function verify(url?: string) {
         .where('username', '=', 'root')
         .executeTakeFirstOrThrow(),
       time = { created_at: Date.now(), updated_at: Date.now() },
-      cred = randomUUID();
-    await store
-      .insertInto('credentials')
-      .values({
-        id: cred,
-        name: 'ssh',
-        type: 'SSH_PASSWORD',
-        nonce: 'n',
-        auth_tag: 'a',
-        ciphertext: 'c',
-        created_by: root.id,
-        ...time,
-      })
-      .execute();
+      cred = (
+        await app
+          .get(CredentialsService)
+          .create({ name: 'ssh', type: 'SSH_PASSWORD', secret: { password } }, root.id)
+      ).id;
     await store
       .insertInto('servers')
       .values(
         [hostA, hostB].map((id) => ({
           id,
           name: id,
-          host: 'fixture',
+          host: '127.0.0.1',
+          port: (sshd.address() as AddressInfo).port,
           username: 'ops',
           credential_id: cred,
-          host_key_fingerprint: 'a'.repeat(64),
+          host_key_fingerprint: createHash('sha256')
+            .update(Buffer.from(key.public.split(' ')[1]!, 'base64'))
+            .digest('hex'),
           ...time,
         })),
       )
@@ -146,8 +190,11 @@ async function verify(url?: string) {
         actor_id: root.id,
       })
       .execute();
-    const admin = request.agent(app.getHttpServer()),
-      op = request.agent(app.getHttpServer());
+    const gateway = () =>
+      testGateway(t, app, 'fleet-submissions', process.env.VEYOPS_TEST_FLEET_GATEWAY);
+    const server = await gateway();
+    const admin = request.agent(server),
+      op = request.agent(server);
     await store
       .insertInto('users')
       .values({
@@ -246,13 +293,14 @@ async function verify(url?: string) {
     const registry = randomUUID(),
       asset = JSON.stringify({ schemaVersion: 2, config: { digest: image }, layers: [] }),
       manifest = 'sha256:' + createHash('sha256').update(asset).digest('hex');
-    let revision = 1;
+    let revision = 1,
+      otherRevision = 1;
     global.fetch = async (input) =>
       new Response(
         String(input).endsWith('/v1')
           ? JSON.stringify({
               schemaVersion: 2,
-              revision,
+              revision: String(input).includes('/team/other/') ? otherRevision : revision,
               manifests: [{ digest: manifest, platform: { os: 'linux', architecture: 'amd64' } }],
             })
           : asset,
@@ -267,6 +315,8 @@ async function verify(url?: string) {
       Os: 'linux',
       Architecture: 'amd64',
     };
+    dbs['/images/' + encodeURIComponent('registry.test/team/other:v1') + '/json'] =
+      dbs['/images/' + encodeURIComponent('registry.test/team/app:v1') + '/json'];
     const job = (
       await admin
         .post(api + '/preview')
@@ -274,7 +324,7 @@ async function verify(url?: string) {
           kind: 'SYNC',
           sourceRegistry: registry,
           servers: [hostA],
-          refs: ['team/app:v1', 'team/app:v1'],
+          refs: ['team/app:v1', 'team/app:v1', 'team/other:v1'],
           platform: 'linux/amd64',
           prefix: '',
           replace: false,
@@ -282,18 +332,37 @@ async function verify(url?: string) {
         })
         .expect(201)
     ).body.data;
-    assert.equal(job.items.length, 1);
+    assert.equal(job.items.length, 2);
     assert.equal(job.items[0].status, 'READY');
-    const confirmBatch = async (client: typeof admin, attempt: number, expected: string) => {
-      const itemId = job.items[0].id;
+    const [appItem, otherItem] = job.items;
+    assert.equal(otherItem.name, 'team/other:v1');
+    const confirmBatch = async (
+      client: typeof admin,
+      attempt: number,
+      expected: string,
+      items: string[] = [appItem.id],
+      failedOnly = false,
+    ) => {
       await client
         .post(api + '/' + job.id + '/confirm')
-        .send({ items: [itemId], attempt, volumes: false })
+        .send({ items, attempt, volumes: false, failedOnly })
         .expect(201);
       for (let i = 0; i < 180; i++) {
         await app.get(TaskWorkerService).tick();
-        const result = (await client.get(api + '/' + job.id).expect(200)).body.data.items[0];
-        if (['SUCCESS', 'FAILED'].includes(result.taskStatus)) {
+        const rows = (await client.get(api + '/' + job.id).expect(200)).body.data.items as {
+          id: string;
+          taskStatus: string;
+          status: string;
+          message: string;
+          digest: string;
+          task_id: string;
+        }[];
+        const result = rows.find((i) => i.id === items[0])!;
+        if (
+          rows
+            .filter((i) => items.includes(i.id))
+            .every((i) => ['SUCCESS', 'FAILED'].includes(i.taskStatus))
+        ) {
           assert.equal(result.status, expected, result.message);
           return result;
         }
@@ -301,25 +370,50 @@ async function verify(url?: string) {
       }
       throw Error('sync worker timeout');
     };
-    assert.equal((await confirmBatch(admin, 0, 'DONE')).digest, manifest);
+    otherRevision++;
+    const first = await confirmBatch(admin, 0, 'DONE', [appItem.id, otherItem.id]);
+    assert.equal(first.digest, manifest);
+    otherRevision--;
+    const confirmPath = api + '/' + job.id + '/confirm';
+    await admin
+      .post(confirmPath)
+      .send({ items: [appItem.id, otherItem.id], attempt: 1, volumes: false, failedOnly: true })
+      .expect(409);
+    await confirmBatch(admin, 1, 'DONE', [otherItem.id], true);
+    await admin
+      .post(confirmPath)
+      .send({ items: [otherItem.id], attempt: 1, volumes: false, failedOnly: true })
+      .expect(201);
+    await admin
+      .post(confirmPath)
+      .send({ items: [otherItem.id], attempt: 1, volumes: false })
+      .expect(409);
+    const untouched = (await admin.get(api + '/' + job.id).expect(200)).body.data.items.find(
+      (i: { id: string }) => i.id === appItem.id,
+    );
+    assert.equal(untouched.task_id, first.task_id);
+    assert.equal(untouched.attempt, 1);
     await app.close();
     app = await boot();
-    const resumed = request.agent(app.getHttpServer());
+    const fixtureFetch = global.fetch;
+    global.fetch = fetchOriginal;
+    const resumed = request.agent(await gateway());
+    global.fetch = fixtureFetch;
     await resumed.post('/api/v1/auth/login').send({ username: 'root', password }).expect(201);
-    assert.match((await confirmBatch(resumed, 1, 'DONE')).message, /无需重复传输/);
+    assert.match((await confirmBatch(resumed, 2, 'DONE')).message, /无需重复传输/);
     revision++;
-    assert.match((await confirmBatch(resumed, 2, 'FAILED')).message, /源标签已变化/);
+    assert.match((await confirmBatch(resumed, 3, 'FAILED')).message, /源标签已变化/);
     assert.deepEqual(deletes, ['/volumes/unselected?force=0']);
   } finally {
     global.fetch = fetchOriginal;
     await app.close();
-    await rm(dir, { recursive: true, force: true });
+    t.after(() => rm(dir, { recursive: true, force: true }));
   }
 }
-test('SQLite fleet approvals, live deletion guards and digest-verified sync resume after restart', () =>
-  verify());
+test('SQLite fleet approvals, live deletion guards and digest-verified sync resume after restart', (t) =>
+  verify(t));
 test(
   'PostgreSQL fleet approvals, live deletion guards and digest-verified sync resume after restart',
   { skip: !postgresTestUrl },
-  () => withIsolatedPostgres(postgresTestUrl!, verify),
+  (t) => withIsolatedPostgres(postgresTestUrl!, (url) => verify(t, url)),
 );

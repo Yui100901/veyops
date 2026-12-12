@@ -1,3 +1,4 @@
+import { releaseWorker, ReleaseWorkerError } from './go-release-worker';
 import { composePlan, type ComposePlan } from '../../infrastructure/docker/compose-plan';
 import {
   applyCompose,
@@ -5,6 +6,7 @@ import {
   ComposeRecoveryError,
 } from '../../infrastructure/docker/compose-release';
 import { DockerResources } from '../../infrastructure/docker/resources';
+import { activateGoRelease } from './go-release-activation';
 import {
   enginePlatform,
   inspectImage,
@@ -13,7 +15,7 @@ import {
 } from '../../infrastructure/docker/images';
 import { constants } from 'node:fs';
 import { restorePinnedImage } from '../../infrastructure/docker/restore-image';
-import { engineRuntimeEvidence } from '../deployments/engine-runtime-evidence';
+import { targetRuntimeEvidence } from '../deployments/engine-runtime-evidence';
 import {
   ConflictException,
   HttpException,
@@ -49,7 +51,7 @@ import { artifactIdentity } from '../artifacts/artifact-identities';
 import { RepositoryMetadataService } from '../projects/repository-metadata.service';
 import { DeploymentHealth, DeploymentsService } from '../deployments/deployments.service';
 import { releaseScopeForTarget } from '../deployments/deployment-scope';
-import { deploymentLock } from '../deployments/deployment-lock';
+import { deploymentLock, planDeploymentLock } from '../deployments/deployment-lock';
 import type { TaskExecutionContext, TaskRecord, TaskStatus } from '../tasks/tasks.types';
 import { TaskLeaseUnavailableError } from '../tasks/task-lease';
 import { redactTaskLog } from '../tasks/task-log.service';
@@ -167,7 +169,7 @@ export class PipelineExecutor {
       await this.deployments.assertGraphHealthRequester(taskId, projectId, serverId);
       const release = await this.deployments.graphHealthRelease(projectId, serverId, deploymentId);
       target = release.target;
-      lock = deploymentLock(release.snapshot);
+      lock = await planDeploymentLock(release.snapshot, context.signal);
       const acquire = await this.ssh.execute(target, lock.acquire, {
         timeout: 30,
         signal: context.signal,
@@ -204,7 +206,13 @@ export class PipelineExecutor {
             onData: (text) => context.log(redactTaskLog(text), serverId),
           },
         );
-        result = graphProbeResult(check);
+        result = process.env.VEYOPS_RELEASE_GO_BINARY
+          ? await releaseWorker<GraphProbeResult>(
+              'observe',
+              { exitCode: check.exitCode, signal: check.signal },
+              context.signal,
+            )
+          : graphProbeResult(check);
       }
     } catch (error) {
       result = unknownGraphHealth(
@@ -300,18 +308,24 @@ export class PipelineExecutor {
       context.log('校验已归档的部署产物\n');
       let shared: DeploymentArtifact | undefined;
       try {
+        // The artifact check itself can contact the target Engine or filesystem.
+        // Reserve the required hosts together before the all-target preflight.
+        const sharedArtifact =
+          snapshot.deploymentArtifacts?.length === 1 &&
+          snapshot.deploymentArtifacts[0]?.serverId === null;
+        const inspected = sharedArtifact ? task.payload.targets.slice(0, 1) : task.payload.targets;
+        if (inspected.length && context.startTargetsTogether) {
+          const reserved = await context.startTargetsTogether(inspected.map((target) => target.id));
+          for (const [serverId, targetId] of reserved) preparingTargets.set(serverId, targetId);
+        }
         for (const target of task.payload.targets) {
           if (context.signal.aborted) return;
-          if (trackedPreparation && !shared)
+          if (!shared && !preparingTargets.has(target.id))
             preparingTargets.set(target.id, await context.startTarget(target.id));
           const artifact =
             shared ?? (await this.artifacts.forDeployment(snapshot, target.id, target));
           deploymentInputs.set(target.id, artifact);
-          if (
-            snapshot.deploymentArtifacts?.length === 1 &&
-            snapshot.deploymentArtifacts[0]?.serverId === null
-          )
-            shared = artifact;
+          if (sharedArtifact) shared = artifact;
         }
       } catch (error) {
         if (!(error instanceof ConflictException || error instanceof NotFoundException))
@@ -320,7 +334,7 @@ export class PipelineExecutor {
           task,
           context,
           `产物校验失败，未开始部署：${error.message}`,
-          trackedPreparation ? preparingTargets : undefined,
+          preparingTargets,
         );
         return;
       }
@@ -446,6 +460,7 @@ export class PipelineExecutor {
           let retainLock = false;
           let activated = false;
           let stoppedRelease: BuildSession | undefined;
+          let expectedRelease: string | null | undefined;
           let composeRelease: ComposeRelease | undefined;
           let rollback: RollbackCandidate | undefined;
           const canRollBack = Boolean(
@@ -494,7 +509,7 @@ export class PipelineExecutor {
               run,
             );
           const beginDeployment = async () => {
-            lock = deploymentLock(snapshot);
+            lock = await planDeploymentLock(snapshot, context.signal);
             await step('PREPARE', '获取目标主机发布锁', async () => {
               try {
                 await this.builds.remote(target, lock!.acquire, session, 30);
@@ -562,6 +577,7 @@ export class PipelineExecutor {
               currentReleaseKey ??= rollback?.currentReleaseKey;
               if (!rollback) context.log('当前目标没有可用的自动回滚基线\n', target.id);
             }
+            expectedRelease = currentReleaseKey ?? (snapshot.graphDeployment ? null : undefined);
             if (currentReleaseKey) {
               await step('PREPARE', '核对远端当前发布', async () => {
                 const currentPath = `${snapshot.definition.deployPath}/current`;
@@ -773,7 +789,7 @@ export class PipelineExecutor {
                     sizeBytes,
                   });
                 await activate('原子切换文件发布版本', () =>
-                  this.activateFileRelease(target, work, session, stoppedRelease),
+                  this.activateFileRelease(target, work, session, stoppedRelease, expectedRelease),
                 );
               } else {
                 if (!manager && !deployArtifact) {
@@ -805,7 +821,7 @@ export class PipelineExecutor {
                   ),
                 );
                 await activate('启动Compose发布版本', () =>
-                  this.activateComposeRelease(target, session, composeRelease!),
+                  this.activateComposeRelease(target, session, composeRelease!, expectedRelease),
                 );
               }
               if (snapshot.definition.startCommand)
@@ -1180,18 +1196,96 @@ export class PipelineExecutor {
         ),
       );
     }
-    if (policy?.httpUrl) {
+    if (policy?.httpUrl && process.env.VEYOPS_RELEASE_GO_BINARY) {
+      checks.push(async () => {
+        const ok = await this.ssh.withReleaseTarget(
+          target,
+          { signal: session.context.signal, timeout: timeout + 5 },
+          (access, signal) =>
+            releaseWorker<boolean>(
+              'http-health',
+              { ...access, url: policy.httpUrl, seconds: timeout },
+              signal,
+            ),
+        );
+        if (!ok) throw new BuildCommandError(1, 'HTTP 健康检查未通过');
+      });
+    } else if (policy?.httpUrl) {
       const command = httpHealthCheck(policy.httpUrl, timeout);
       checks.push(() =>
         this.builds.remote(target, command, session, timeout + 5, 'HTTP 健康检查未通过'),
       );
     }
     if (policy?.compose && compose) {
-      checks.push(() =>
-        this.ssh.withDocker(target, { signal: session.context.signal, timeout }, (engine) =>
-          composeHealthCheck(engine, compose.project, compose.services, compose.dockerEngineId),
-        ),
-      );
+      if (process.env.VEYOPS_RELEASE_GO_BINARY) {
+        checks.push(async () => {
+          const healthy = await this.ssh.withReleaseTarget(
+            target,
+            { signal: session.context.signal, timeout },
+            (access, signal) =>
+              releaseWorker<boolean>(
+                'compose-health',
+                {
+                  ...access,
+                  binding: {
+                    plan: {
+                      project: compose.project,
+                      services: compose.services.map((name) => ({ name })),
+                    },
+                    pins: compose.resolvedImages,
+                    engineID: compose.dockerEngineId,
+                  },
+                },
+                signal,
+              ),
+          );
+          if (!healthy) throw new BuildCommandError(1, 'Compose 服务健康检查未通过');
+        });
+      } else {
+        checks.push(() =>
+          this.ssh.withDocker(target, { signal: session.context.signal, timeout }, (engine) =>
+            composeHealthCheck(engine, compose.project, compose.services, compose.dockerEngineId),
+          ),
+        );
+      }
+    }
+    if (process.env.VEYOPS_RELEASE_GO_BINARY) {
+      let last: unknown;
+      let attempt = 1;
+      try {
+        const outcome = await releaseWorker<string>(
+          'health',
+          {
+            attempts: policy?.attempts ?? 1,
+            intervalSeconds: policy?.intervalSeconds ?? 0,
+            count: checks.length,
+          },
+          session.context.signal,
+          async (step) => {
+            if (step.attempt !== attempt) {
+              session.context.log(
+                `健康检查第 ${attempt} 次未通过，开始第 ${step.attempt} 次检查\n`,
+                target.id,
+              );
+              attempt = step.attempt;
+            }
+            try {
+              await checks[step.check]();
+              last = undefined;
+              return 'pass';
+            } catch (error) {
+              last = error;
+              return error instanceof BuildCommandError ? 'unhealthy' : 'unknown';
+            }
+          },
+        );
+        if (outcome !== 'pass') throw last ?? new Error('未收到探针结果');
+      } catch (error) {
+        if (session.context.signal.aborted)
+          throw new SshExecutionError('健康检查已取消', 'CANCELLED');
+        throw error;
+      }
+      return;
     }
     await waitForReleaseHealth(checks, policy, session.context.signal, (message) =>
       session.context.log(message, target.id),
@@ -1292,6 +1386,7 @@ export class PipelineExecutor {
           rollbackWork,
           session,
           forwardActivated ? forward : undefined,
+          forwardActivated ? forward.taskId : undefined,
         );
       } else {
         if (!artifact.imageReference) throw new ConflictException('缺少已校验的回滚镜像');
@@ -1304,7 +1399,9 @@ export class PipelineExecutor {
           artifact,
         );
         await this.deployments.assertSourceReview(snapshot);
-        composeEvidence = await this.activateComposeRelease(target, session, compose);
+        composeEvidence = await this.activateComposeRelease(
+          target, session, compose, forwardActivated ? forward.taskId : undefined,
+        );
       }
       await this.deployments.markActivated(id, lease, composeEvidence);
       if (snapshot.definition.startCommand)
@@ -1354,11 +1451,22 @@ export class PipelineExecutor {
     const next = `${path}/.current-${session.taskId}`;
     return `ln -s ${q('releases/' + session.taskId)} ${remotePath(next)}; mv -Tf -- ${remotePath(next)} ${remotePath(path + '/current')}`;
   }
+  private switchGoRelease(
+    binary: string, target: SshTarget, session: BuildSession, expected?: string | null, check = false,
+  ) {
+    const { projectId, serviceId, environmentId, definition } = session.snapshot;
+    const owner = [projectId, serviceId, environmentId].join(':');
+    return activateGoRelease(
+      binary, this.ssh, target, definition.deployPath, owner, session.taskId,
+      expected, session.context.signal, check,
+    );
+  }
   private async activateFileRelease(
     target: SshTarget,
     work: string,
     session: BuildSession,
     stoppedRelease?: BuildSession,
+    expected?: string | null,
   ) {
     const stopCommand = stoppedRelease?.snapshot.definition.stopCommand;
     let stop = '';
@@ -1369,6 +1477,8 @@ export class PipelineExecutor {
       await this.uploadReleaseEnvironment(target, envFile, stoppedRelease);
       stop = `if test -e ${current} || test -L ${current}; then
   previous=$(readlink -- ${current})
+  if test "$previous" != ${q('releases/' + session.taskId)}; then
+  ${expected === undefined ? ':' : `test "$previous" = ${q(expected ? 'releases/' + expected : '')}`}
   version=\${previous#releases/}
   test "$previous" = "releases/$version"
   case "$version" in ''|*[!a-fA-F0-9-]*) exit 1 ;; esac
@@ -1376,15 +1486,26 @@ export class PipelineExecutor {
   test -d ${current}
   ( cd ${current}; . ${q(envFile)}; ${stopCommand}
   )
+  fi
 fi
 `;
+    }
+    const binary = process.env.VEYOPS_RELEASE_GO_BINARY;
+    const stopSession = stoppedRelease && stoppedRelease !== session
+      ? { ...session, secrets: [...session.secrets, ...stoppedRelease.secrets] }
+      : session;
+    if (binary) {
+      if (stop) {
+        await this.switchGoRelease(binary, target, session, expected, true);
+        await this.builds.remote(target, 'set -eu\n' + stop, stopSession, 120, '停止上一版本失败');
+      }
+      await this.switchGoRelease(binary, target, session, expected);
+      return;
     }
     await this.builds.remote(
       target,
       `set -eu\n${stop}${this.switchRelease(session)}`,
-      stoppedRelease && stoppedRelease !== session
-        ? { ...session, secrets: [...session.secrets, ...stoppedRelease.secrets] }
-        : session,
+      stopSession,
       stop ? 120 : 30,
       stop ? '文件发布停止或切换失败，请检查服务运行状态和发布链接' : undefined,
     );
@@ -1404,26 +1525,48 @@ fi
       dockerEngineId,
       resolvedImages,
     }: ComposeRelease,
+    expected?: string | null,
   ) {
+    const binary = process.env.VEYOPS_RELEASE_GO_BINARY;
+    if (binary) await this.switchGoRelease(binary, target, session, expected, true);
     const options = { timeout: 60, signal: session.context.signal };
     try {
-      await applyCompose(
-        compose,
-        resolvedImages,
-        dockerEngineId,
-        (run, recovery) =>
-          this.ssh.withDocker(
-            target,
-            {
-              timeout: recovery ? 120 : 600,
-              signal: recovery ? undefined : session.context.signal,
-            },
-            run,
-          ),
-        (message) => session.context.log(message, target.id),
-      );
+      if (process.env.VEYOPS_RELEASE_GO_BINARY) {
+        await this.ssh.withReleaseTarget(
+          target,
+          { timeout: 600, signal: session.context.signal },
+          (access, signal) =>
+            releaseWorker(
+              'compose',
+              {
+                ...access,
+                binding: { plan: compose, pins: resolvedImages, engineID: dockerEngineId },
+              },
+              signal,
+            ),
+        );
+      } else {
+        await applyCompose(
+          compose,
+          resolvedImages,
+          dockerEngineId,
+          (run, recovery) =>
+            this.ssh.withDocker(
+              target,
+              {
+                timeout: recovery ? 120 : 600,
+                signal: recovery ? undefined : session.context.signal,
+              },
+              run,
+            ),
+          (message) => session.context.log(message, target.id),
+        );
+      }
     } catch (error) {
-      if (error instanceof ComposeRecoveryError)
+      if (
+        error instanceof ComposeRecoveryError ||
+        (error instanceof ReleaseWorkerError && error.uncertain)
+      )
         throw new SshExecutionError(error.message, 'NEEDS_ATTENTION');
       if (error instanceof SshExecutionError || error instanceof ConflictException) throw error;
       throw new BuildCommandError(1, error instanceof Error ? error.message : 'Compose 激活失败');
@@ -1439,7 +1582,8 @@ fi
     );
     const verified = identities.get(image);
     if (!verified) throw new BuildCommandError(1, 'Compose 激活未返回主镜像的已验证 ID');
-    await this.builds.remote(
+    if (binary) await this.switchGoRelease(binary, target, session, expected);
+    else await this.builds.remote(
       target,
       'set -eu\n' + this.switchRelease(session),
       session,
@@ -1449,18 +1593,16 @@ fi
     if (!template) return;
     const pins = images ?? [{ imageReference: image, imageId: verified }];
     const runtime = composeProject
-      ? await this.ssh
-          .withDocker(target, { timeout: 8, signal: session.context.signal }, async (engine) => {
-            if (dockerEngineId && (await new DockerResources(engine).info()).ID !== dockerEngineId)
-              return;
-            return engineRuntimeEvidence(
-              engine,
-              composeProject,
-              false,
-              pins.map((pin) => pin.imageId),
-            );
-          })
-          .catch(() => undefined)
+      ? await targetRuntimeEvidence(
+          this.ssh,
+          target,
+          8,
+          session.context.signal,
+          composeProject,
+          false,
+          pins.map((pin) => pin.imageId),
+          dockerEngineId,
+        ).catch(() => undefined)
       : undefined;
     return {
       template,

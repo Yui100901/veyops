@@ -16,6 +16,8 @@ import { appVersion } from './core/version';
 
 export function configureApp(app: NestExpressApplication) {
   app.disable('x-powered-by');
+  // The co-located gateway replaces forwarded headers with the direct client address.
+  if (process.env.TS_BEHIND_GO_GATEWAY === 'true') app.set('trust proxy', 'loopback');
   app.use(
     helmet({
       contentSecurityPolicy: {

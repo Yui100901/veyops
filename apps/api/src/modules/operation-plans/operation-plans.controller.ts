@@ -6,6 +6,9 @@ import { CreatePlanDto, RunPlanDto } from './operation-plan.dto';
 @Controller('operation-plans')
 export class OperationPlansController {
   constructor(private readonly plans: OperationPlansService) {}
+  @Post('_compile') @Roles('ADMIN', 'OPERATOR') compileSharedPlan(@Body() input: CreatePlanDto) {
+    return this.plans.compileSharedPlan(input);
+  }
   @Get() list() {
     return this.plans.list();
   }

@@ -4,7 +4,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { testGateway } from './helpers/graph-gateway';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { Kysely } from 'kysely';
@@ -31,7 +32,13 @@ async function create<T>(api: Api, path: string, input: object): Promise<T> {
 const project = (api: Api, name: string, slug: string, tags?: string[]) =>
   create<{ id: string }>(api, '/projects', { name, slug, tags });
 
-async function checkPortal(api: Api, viewer: Api, db: Kysely<Database>, userId: string) {
+async function checkPortal(
+  api: Api,
+  viewer: Api,
+  db: Kysely<Database>,
+  userId: string,
+  deliveryViewer: Api,
+) {
   const [mixed, unchecked, running, empty, inactive, cancelled, firstFailure, uncertain] =
     await Promise.all([
       project(api, 'Mixed targets', 'catalog-mixed', ['Customer apps']),
@@ -298,22 +305,28 @@ async function checkPortal(api: Api, viewer: Api, db: Kysely<Database>, userId: 
     portalService.targets.every((target) => !('serverId' in target) && !('taskId' in target)),
   );
   const detailPath = `/projects/${mixed.id}/services/${web.id}/delivery-status`;
-  const deliveryStatus = await get<
+  const readDelivery = async <T>() => {
+    const status = await get<T>(deliveryViewer, detailPath);
+    if (deliveryViewer !== viewer) assert.deepEqual(status, await get(viewer, detailPath));
+    return status;
+  };
+  const deliveryStatus = await readDelivery<
     {
       serverId: string;
       current: { status: string; commitSha: string; startedAt: number };
       latestAttempt: { id: string; status: string };
     }[]
-  >(viewer, detailPath);
+  >();
   const lastFailed = deliveryStatus.find(({ serverId }) => serverId === secondServer)!;
   assert.equal(lastFailed.current.status, 'SUCCESS');
   assert.equal(lastFailed.current.startedAt, now + 50);
   assert.equal(lastFailed.current.commitSha, 'a'.repeat(40));
   assert.equal(lastFailed.latestAttempt.id, failed.recordId);
   assert.equal(lastFailed.latestAttempt.status, 'FAILED');
-  await viewer.get(apiBase + detailPath.replace(mixed.id, unchecked.id)).expect(404);
+  await deliveryViewer.get(apiBase + detailPath.replace(mixed.id, unchecked.id)).expect(404);
   const archivedService = await service(mixed.id, 'retired-link', ['archive-only']);
   await api.delete(`${apiBase}/projects/${mixed.id}/services/${archivedService.id}`).expect(200);
+  await deliveryViewer.get(apiBase + detailPath.replace(web.id, archivedService.id)).expect(404);
   assert.deepEqual((await get<typeof portal>(viewer, '/portal?q=archive-only')).projects, []);
 
   assert.deepEqual(portal.tags, ['Customer apps', 'Internal apps']);
@@ -486,7 +499,7 @@ async function checkPortal(api: Api, viewer: Api, db: Kysely<Database>, userId: 
     scopeKey: third,
     activated: true,
   });
-  const released = await get<
+  const released = await readDelivery<
     {
       scopeKey: string;
       location: string;
@@ -499,7 +512,7 @@ async function checkPortal(api: Api, viewer: Api, db: Kysely<Database>, userId: 
         errorSummary: string | null;
       };
     }[]
-  >(viewer, detailPath);
+  >();
   const rejectedHead = released.find(({ scopeKey }) => scopeKey === first)!;
   assert.equal(rejectedHead.current?.id, old.recordId);
   assert.equal(rejectedHead.latestAttempt.taskTargetId, rejected.taskTargetId);
@@ -541,7 +554,7 @@ async function checkPortal(api: Api, viewer: Api, db: Kysely<Database>, userId: 
       finished_at: now + 124,
     })
     .execute();
-  const restoredHead = (await get<typeof released>(viewer, detailPath)).find(
+  const restoredHead = (await readDelivery<typeof released>()).find(
     ({ scopeKey }) => scopeKey === first,
   )!;
   assert.equal(restoredHead.current?.id, restoredId);
@@ -550,7 +563,7 @@ async function checkPortal(api: Api, viewer: Api, db: Kysely<Database>, userId: 
   assert.equal(restoredHead.latestAttempt.status, 'FAILED');
 }
 
-async function checkPortalAccess(databaseUrl?: string) {
+async function checkPortalAccess(t: TestContext, databaseUrl?: string) {
   const directory = await mkdtemp(join(tmpdir(), 'veyops-portal-'));
   const bootstrapPassword = 'portal-fixture-bootstrap';
   const password = 'portal-fixture-updated';
@@ -635,14 +648,34 @@ async function checkPortalAccess(databaseUrl?: string) {
       .expect(404);
     const system = await get<{ features: Record<string, boolean> }>(admin, '/system');
     assert.equal(system.features.views, undefined);
-    await checkPortal(admin, viewer, db, current.id);
+    let deliveryViewer = viewer;
+    if (process.env.VEYOPS_TEST_DELIVERY_GATEWAY) {
+      const gateway = await testGateway(
+        t,
+        app,
+        'deployment-config',
+        process.env.VEYOPS_TEST_DELIVERY_GATEWAY,
+      );
+      deliveryViewer = request.agent(gateway);
+      await deliveryViewer
+        .post(apiBase + '/auth/login')
+        .send({ username: 'viewer', password })
+        .expect(201);
+      await request(gateway)
+        .get(
+          apiBase + '/projects/' + randomUUID() + '/services/' + randomUUID() + '/delivery-status',
+        )
+        .expect(401);
+    }
+    await checkPortal(admin, viewer, db, current.id, deliveryViewer);
     const fixture = await get(viewer, '/portal?tag=Customer%20apps&abnormal=true');
     assert.deepEqual(await get(operator, '/portal?tag=Customer%20apps&abnormal=true'), fixture);
     assert.deepEqual(await get(admin, '/portal?tag=Customer%20apps&abnormal=true'), fixture);
   } finally {
     try {
       await app?.close();
-      await rm(directory, { recursive: true, force: true });
+      // The gateway releases its SQLite handle in the previously registered after hook.
+      t.after(() => rm(directory, { recursive: true, force: true }));
     } finally {
       for (const [key, value] of previous) {
         if (value === undefined) delete process.env[key];
@@ -652,13 +685,13 @@ async function checkPortalAccess(databaseUrl?: string) {
   }
 }
 
-test('SQLite portal filters and reports deployment facts for authorized members', () =>
-  checkPortalAccess());
+test('SQLite portal filters and reports deployment facts for authorized members', (t) =>
+  checkPortalAccess(t));
 test(
   'PostgreSQL portal filters and reports deployment facts for authorized members',
   { skip: !postgres },
-  async () => {
+  async (t) => {
     const { withIsolatedPostgres } = await import('./helpers/isolated-postgres.js');
-    await withIsolatedPostgres(postgres!, checkPortalAccess);
+    await withIsolatedPostgres(postgres!, (url) => checkPortalAccess(t, url));
   },
 );

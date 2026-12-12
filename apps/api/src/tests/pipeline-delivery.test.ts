@@ -6,8 +6,8 @@ import { readBytes } from '../infrastructure/docker/engine';
 import type { BuildContainer } from '../infrastructure/docker/build-container';
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
-import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, mock, test } from 'node:test';
@@ -36,8 +36,9 @@ after(async () => {
   if (testDirectory) await rm(await testDirectory, { recursive: true, force: true });
 });
 
-async function checkDelivery(databaseUrl?: string) {
-  const directory = await deliveryDirectory();
+async function checkDelivery(databaseUrl?: string, targetBindingsOnly = false) {
+  const root = await deliveryDirectory();
+  const directory = targetBindingsOnly ? await mkdtemp(join(root, 'binding-')) : root;
   const initialPassword = 'fixture-delivery-initial';
   const password = 'fixture-delivery-changed';
   const buildHelperImage = 'fixture-shell:bookworm';
@@ -386,6 +387,106 @@ async function checkDelivery(databaseUrl?: string) {
     const worker = app.get(TaskWorkerService);
     const db = app.get(DatabaseService).db;
     const base = { environmentId: environment.id, targetId: target.id, confirmed: true };
+    if (targetBindingsOnly) {
+      const { PipelinesService } = await import('../modules/pipelines/pipelines.service.js');
+      const pipelines = app.get(PipelinesService);
+      const input = { ...base, mode: 'BUILD_ONLY' as const, commitSha: successfulCommit };
+      const path = '/pipelines/' + targetPipeline.id;
+      const original = await create(path + '/preview', input);
+      const user = await db
+        .selectFrom('users')
+        .select('id')
+        .where('username', '=', 'root')
+        .executeTakeFirstOrThrow();
+      // Inject the drift after preparation and before insertion in the same test transaction.
+      await assert.rejects(
+        pipelines.run(
+          targetPipeline.id,
+          { ...input, expectedConfigurationHash: original.configurationHash },
+          user.id,
+          {
+            beforeInsert: async (tx) => {
+              await tx
+                .deleteFrom('deployment_target_servers')
+                .where('target_id', '=', target.id)
+                .where('server_id', '=', serverIds[1]!)
+                .execute();
+            },
+          },
+        ),
+        /部署目标成员或顺序已变化/,
+      );
+      await assert.rejects(
+        pipelines.run(
+          targetPipeline.id,
+          { ...input, expectedConfigurationHash: original.configurationHash },
+          user.id,
+          {
+            beforeInsert: async (tx) => {
+              await tx
+                .updateTable('credentials')
+                .set({ nonce: 'rotated-in-transaction' })
+                .where('id', '=', credential.id)
+                .execute();
+            },
+          },
+        ),
+        /SSH 授权已变化/,
+      );
+      const accepted = await create(path + '/run', {
+        ...input,
+        expectedConfigurationHash: original.configurationHash,
+      });
+      const task = await db
+        .selectFrom('tasks')
+        .select('payload_json')
+        .where('id', '=', accepted.id)
+        .executeTakeFirstOrThrow();
+      const frozen = JSON.parse(task.payload_json);
+      const previous = await db
+        .selectFrom('credentials')
+        .select('nonce')
+        .where('id', '=', credential.id)
+        .executeTakeFirstOrThrow();
+      assert.deepEqual(frozen.pipeline.targetMemberIds, serverIds);
+      assert.deepEqual(
+        frozen.targets.map((host: { id: string }) => host.id),
+        serverIds,
+      );
+      assert.ok(
+        frozen.targets.every(
+          (host: { credentialNonce: string }) => host.credentialNonce === previous.nonce,
+        ),
+      );
+      const { assertCurrentTargets, readReleasePolicy, serviceReleasePolicy } =
+        await import('../modules/deployments/release-policy.js');
+      const effective = await serviceReleasePolicy(db, service.id, environment.id);
+      assert.deepEqual(effective.policy, readReleasePolicy());
+      await assertCurrentTargets(db, frozen.pipeline, frozen.targets);
+      await assert.rejects(
+        assertCurrentTargets(
+          db,
+          { ...frozen.pipeline, targetMemberIds: [...serverIds].reverse() },
+          frozen.targets,
+        ),
+        /发布成员已变化/,
+      );
+      await api
+        .patch('/api/v1/credentials/' + credential.id)
+        .send({ secret: { password: 'fixture-rotation' } })
+        .expect(200);
+      await assert.rejects(
+        assertCurrentTargets(db, frozen.pipeline, frozen.targets),
+        /SSH 配置已变化/,
+      );
+      const latest = await create(path + '/preview', input);
+      assert.notEqual(original.configurationHash, latest.configurationHash);
+      await post(path + '/run', {
+        ...input,
+        expectedConfigurationHash: original.configurationHash,
+      }).expect(409);
+      return;
+    }
     const managerPath = `/pipelines/${managerPipeline.id}`;
     const getTask = async (id: string) =>
       (await api.get(`/api/v1/tasks/${id}`).expect(200)).body.data;
@@ -457,6 +558,12 @@ async function checkDelivery(databaseUrl?: string) {
       artifactIds: [stored.id],
     };
     await post(`${managerPath}/artifact-deploy`, { ...archiveInput, confirmed: true }).expect(400);
+    await rename(stored.storage_key, stored.storage_key + '.offline');
+    try {
+      await post(`${managerPath}/artifact-deploy/preview`, archiveInput).expect(409);
+    } finally {
+      await rename(stored.storage_key + '.offline', stored.storage_key);
+    }
     const preview = await create(`${managerPath}/artifact-deploy/preview`, archiveInput);
     assert.equal(preview.commitSha, successfulCommit);
     await post(`${managerPath}/artifact-deploy`, {
@@ -1376,6 +1483,57 @@ async function checkDelivery(databaseUrl?: string) {
 
     const revision2 = await create(managedPath, managed(managedV2, 1));
     assert.equal(revision2.version, 2);
+
+    const journal = app.get(DeploymentsService);
+    const parent = (await deployments()).find(
+      (row) => row.service_id === service.id && row.server_id,
+    )!;
+    const attempt = randomUUID();
+    await db
+      .insertInto('deployment_records')
+      .values({
+        ...parent,
+        id: attempt,
+        status: 'RUNNING',
+        activated_at: null,
+        finished_at: null,
+        health_status: 'PENDING',
+        health_observed_at: null,
+      })
+      .execute();
+    const expired = { taskId: release.id, owner: 'expired-worker' };
+    await assert.rejects(journal.markActivated(attempt, expired), /租约已失效/);
+    assert.equal(await journal.finish(attempt, 'SUCCESS', undefined, 'HEALTHY', expired), false);
+    const readAttempt = () =>
+      db
+        .selectFrom('deployment_records')
+        .selectAll()
+        .where('id', '=', attempt)
+        .executeTakeFirstOrThrow();
+    assert.equal((await readAttempt()).activated_at, null);
+    assert.equal((await readAttempt()).status, 'RUNNING');
+    await db
+      .updateTable('services')
+      .set({ runtime_name: 'journal-fixture' })
+      .where('id', '=', service.id)
+      .execute();
+    const discovery = () =>
+      db
+        .selectFrom('service_runtime_discovery')
+        .select('revision')
+        .where('service_id', '=', service.id)
+        .where('server_id', '=', parent.server_id!)
+        .executeTakeFirst();
+    const previousRevision = (await discovery())?.revision ?? 0;
+    await journal.markActivated(attempt);
+    const finished = await Promise.all([
+      journal.finish(attempt, 'SUCCESS', undefined, 'HEALTHY'),
+      journal.finish(attempt, 'SUCCESS', undefined, 'HEALTHY'),
+    ]);
+    assert.deepEqual(finished.sort(), [false, true]);
+    assert.equal((await discovery())?.revision, previousRevision + 1);
+    await journal.recordGraphHealth(attempt, 'UNKNOWN');
+    assert.equal((await readAttempt()).health_status, 'UNKNOWN');
   } finally {
     await app.close();
   }
@@ -1391,6 +1549,19 @@ test(
   async () => {
     process.env.DATA_DIR = await deliveryDirectory();
     const { withIsolatedPostgres } = await import('./helpers/isolated-postgres.js');
-    await withIsolatedPostgres(process.env.VEYOPS_TEST_POSTGRES_URL!, checkDelivery);
+    await withIsolatedPostgres(process.env.VEYOPS_TEST_POSTGRES_URL!, (url) => checkDelivery(url));
+  },
+);
+
+test('SQLite pipeline confirmation fences SSH credential rotation and ordered target membership', () =>
+  checkDelivery(undefined, true));
+test(
+  'PostgreSQL pipeline confirmation fences SSH credential rotation and ordered target membership',
+  { skip: !process.env.VEYOPS_TEST_POSTGRES_URL },
+  async () => {
+    const { withIsolatedPostgres } = await import('./helpers/isolated-postgres.js');
+    await withIsolatedPostgres(process.env.VEYOPS_TEST_POSTGRES_URL!, (url) =>
+      checkDelivery(url, true),
+    );
   },
 );

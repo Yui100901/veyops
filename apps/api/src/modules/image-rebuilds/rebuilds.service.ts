@@ -6,6 +6,7 @@ import {
   NotFoundException,
   OnModuleInit,
 } from '@nestjs/common';
+import { nativeBuildArgs, nativeBuildArgsBinary } from './go-build-args';
 import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../../core/database/database.service';
 import { buildPreparedImage } from '../../infrastructure/docker/build-image';
@@ -150,12 +151,12 @@ export class ImageRebuilds implements OnModuleInit {
     if (original ? dto.serverId || dto.imageId : !dto.serverId || !dto.imageId)
       throw new BadRequestException('请选择历史产物实例，或服务器上的一个完整镜像 ID');
     const stored = original?.recipe;
-    const { pins } = await resolveBuildArgs(
-      this.db.db,
-      projectId,
-      dto.buildArgs ?? stored?.buildArgs ?? [],
-    );
-    const changes = buildArgChanges(stored?.buildArgs ?? [], pins);
+    const previous = stored?.buildArgs ?? [];
+    const refs = dto.buildArgs ?? previous;
+    const binary = nativeBuildArgsBinary();
+    const native = binary && (await nativeBuildArgs(binary, projectId, refs, previous, false));
+    const pins = native ? native.pins : (await resolveBuildArgs(this.db.db, projectId, refs)).pins;
+    const changes = native ? native.changes : buildArgChanges(previous, pins);
     const serverId = original?.row.server_id ?? dto.serverId;
     const target = await this.target(serverId);
     const mode = dto.mode ?? (dto.workspaceId || stored?.workspaceArtifactId ? 'WORKSPACE' : 'GIT');
@@ -389,7 +390,7 @@ export class ImageRebuilds implements OnModuleInit {
         repositoryId: p.recipe.sources[0]?.repositoryId ?? '00000000-0000-4000-8000-000000000000',
         registryId: p.recipe.registryId,
       });
-      const profile = deliveryExecutionProfile(
+      const profile = await deliveryExecutionProfile(
         project,
         p.serviceId,
         'image-rebuild',
@@ -503,11 +504,11 @@ export class ImageRebuilds implements OnModuleInit {
           if (auth) await registryClientConfig(engine, auth.address, auth);
           ctx.log('构建 ' + p.reference + '，上下文 ' + p.contextSha + '\n', target?.id);
           // Resolve just before handing bytes to the engine. Persist only versioned references.
-          const buildArgs = await confirmedBuildArgValues(
-            this.db.db,
-            p.projectId,
-            p.recipe.buildArgs ?? [],
-          );
+          const pins = p.recipe.buildArgs ?? [];
+          const binary = nativeBuildArgsBinary();
+          const buildArgs = binary
+            ? ((await nativeBuildArgs(binary, p.projectId, pins, pins, true, signal)).values ?? {})
+            : await confirmedBuildArgValues(this.db.db, p.projectId, pins);
           return buildPreparedImage(engine, prepared, {
             buildArgs,
             directory: '.',

@@ -122,3 +122,36 @@ export async function confirmDeploymentMembers(
   if (JSON.stringify(current) !== JSON.stringify(expected))
     throw new ConflictException('执行成员已变化，请重新预览');
 }
+
+export async function confirmLegacyDeploymentTarget(
+  tx: Transaction<Database>,
+  targetId: string,
+  expectedMembers: readonly string[],
+  policy: { strategy: string; max_parallel: number; failure_policy: string },
+) {
+  const target = await tx
+    .updateTable('deployment_targets')
+    .set((eb) => ({ id: eb.ref('id') }))
+    .where('id', '=', targetId)
+    .returning(['strategy', 'max_parallel', 'failure_policy'])
+    .executeTakeFirst();
+  if (
+    !target ||
+    target.strategy !== policy.strategy ||
+    target.max_parallel !== policy.max_parallel ||
+    target.failure_policy !== policy.failure_policy
+  )
+    throw new ConflictException('部署目标配置已变化，请重新预览');
+  const members = await tx
+    .selectFrom('deployment_target_servers')
+    .select('server_id')
+    .where('target_id', '=', targetId)
+    .orderBy('sort_order')
+    .orderBy('server_id')
+    .execute();
+  if (
+    members.length !== expectedMembers.length ||
+    members.some((row, i) => row.server_id !== expectedMembers[i])
+  )
+    throw new ConflictException('部署目标成员或顺序已变化，请重新预览');
+}

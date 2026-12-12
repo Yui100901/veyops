@@ -1,3 +1,5 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { modelGrant, toolDigest, toolReceipt, type ToolInvocation } from './ai-tool-receipt';
 import {
   BadRequestException,
   ConflictException,
@@ -5,7 +7,7 @@ import {
   Injectable,
 } from '@nestjs/common';
 import type { AiChatDto, AiContextDto, AiConversationDto, AiResourceRef } from './ai.dto';
-import { AiRepository } from './ai.repository';
+import { AiRepository, turnReceipt } from './ai.repository';
 import { AiProvidersService } from './ai-providers.service';
 import { AiPolicyService, type AiPolicySnapshot } from './ai-policy.service';
 import { AiProposalsService } from './ai-proposals.service';
@@ -45,7 +47,6 @@ const commandReplyTool = {
 };
 @Injectable()
 export class AiService {
-  private readonly busy = new Set<string>();
   constructor(
     private readonly repository: AiRepository,
     private readonly providers: AiProvidersService,
@@ -75,17 +76,10 @@ export class AiService {
     };
   }
   async removeConversation(id: string, user: CurrentUser) {
-    await this.repository.conversation(id, user.id);
-    if (this.busy.has(id)) throw new ConflictException('助手正在回复，请在回复完成后删除会话');
-    this.busy.add(id);
-    try {
-      await this.repository.withPolicyLock(async (tx) => {
-        await this.repository.removeConversation(id, user.id, tx);
-        await this.audit.record(user.id, 'ai.conversation.delete', 'ai_conversation', id, {}, tx);
-      });
-    } finally {
-      this.busy.delete(id);
-    }
+    await this.repository.withPolicyLock(async (tx) => {
+      await this.repository.removeConversation(id, user.id, tx);
+      await this.audit.record(user.id, 'ai.conversation.delete', 'ai_conversation', id, {}, tx);
+    });
   }
 
   async conversations(userId: string, role: CurrentUser['role'] = 'VIEWER') {
@@ -178,7 +172,7 @@ export class AiService {
       conversation.project_id ?? undefined,
       user,
     );
-    const messages = await this.repository.messages(id, user.id);
+    const messages = await this.repository.messages(id, user.id, 'user');
     const readable = readableHistory(
       messages,
       await this.policy.historyAccess(user),
@@ -193,6 +187,7 @@ export class AiService {
         : Object.hasOwn(JSON.parse(m.content_json), 'accessKey')
           ? '账号角色或资源授权已更改，当前权限无法核实此条历史消息的访问范围。'
           : '这条旧消息缺少权限记录，当前权限无法核实它涉及的全部资源。',
+      ...turnReceipt(m),
       createdAt: m.created_at,
     }));
   }
@@ -240,15 +235,13 @@ export class AiService {
     return { context, projectId, initialPolicy };
   }
   async chat(input: AiChatDto, user: CurrentUser) {
+    if (input.runId && !input.conversationId)
+      throw new BadRequestException('指定运行标识时需要已有会话');
     const savedConversation = input.conversationId
       ? await this.repository.conversation(input.conversationId, user.id)
       : undefined;
     const access = await this.policy.historyAccess(user);
     const accessKey = access.key;
-    const assertTurnAccess = async () => {
-      if ((await this.policy.historyAccessKey(user)) !== accessKey)
-        throw new ConflictException('授权范围已变化，请重新发送请求');
-    };
     const requestedProjectId = input.projectId?.toLowerCase();
     if (
       savedConversation &&
@@ -284,8 +277,14 @@ export class AiService {
         projectId,
         pageContext,
       ));
-    if (this.busy.has(conversation.id)) throw new ConflictException('该对话正在处理上一条消息');
-    this.busy.add(conversation.id);
+    const lease = await this.repository.claimChat(conversation.id, user.id);
+    const assertTurnAccess = async () => {
+      await lease.check();
+      if ((await this.policy.historyAccessKey(user)) !== accessKey)
+        throw new ConflictException('授权范围已变化，请重新发送请求');
+    };
+    let startedRun: string | undefined;
+    let canRetry = true;
     try {
       const history = [
         ...readableHistory(
@@ -336,6 +335,7 @@ export class AiService {
         user,
       );
       const currentSessionPolicy = async (id?: string) => {
+        await lease.check();
         const [current, snapshot] = await Promise.all([
           this.repository.conversation(conversation.id, user.id),
           this.policy.snapshot(id),
@@ -348,20 +348,49 @@ export class AiService {
         return this.policy.forConversation(snapshot, current.permission_mode, user.role);
       };
       const commandScope = context?.input.kind === 'COMMAND_TARGETS';
+      const runId = input.runId
+        ? 'turn-' +
+          createHash('sha256')
+            .update(JSON.stringify([conversation.id, input.runId]))
+            .digest('hex')
+        : randomUUID();
       const messages: AiWireMessage[] = [
         {
           role: 'system',
           content: `${systemPrompt}\n当前权限模式：${mode}。当前项目：${projectId || '未指定'}。${context ? `页面已绑定资源：${JSON.stringify({ ...context.input, projectId, serviceId: context.serviceId })}。` : ''}${context?.commandTargets ? `所选服务器：${JSON.stringify(context.commandTargets)}。用户要求实际查询时立即调用 inspect_servers 获取数据。用户要求创建 Docker 等组件安装提案时使用 initialize_component。写操作必须等待批准。单次巡检和初始化至多选 10 台，目标较多时分批工具调用。获得实际工具结果后，使用 respond_to_operator 汇报，避免只回复将要查询或执行。对普通问题或需要澄清时可直接使用 respond_to_operator。` : ''}最近提交的任务：${JSON.stringify(operations)}。本对话已提交的评审分支：${JSON.stringify(branches)}`,
         },
         ...history
-          .filter((m) => m.role === 'USER' || m.role === 'ASSISTANT')
+          .filter((m) => m.id !== runId && (m.role === 'USER' || m.role === 'ASSISTANT'))
           .slice(-20)
           .map((m) => ({
             role: m.role === 'USER' ? ('user' as const) : ('assistant' as const),
             content: (JSON.parse(m.content_json) as { text: string }).text,
           })),
       ];
-      await this.repository.addMessage(conversation.id, 'USER', { text });
+      if (
+        !(await this.repository.startToolTurn(
+          conversation.id,
+          user.id,
+          runId,
+          text,
+          lease,
+          input.runId,
+        ))
+      ) {
+        return {
+          conversationId: conversation.id,
+          runId,
+          projectId: projectId ?? null,
+          serviceId: context?.serviceId ?? null,
+          context: pageContext ?? null,
+          message: '本轮消息已接收，可在会话历史查看回执。',
+          proposals: [],
+          tasks: [],
+          drafts: [],
+          sourceChanges: [],
+        };
+      }
+      startedRun = runId;
       if (attachments.length)
         messages.push({
           role: 'user',
@@ -387,11 +416,26 @@ export class AiService {
             : !['draft_pipeline', 'draft_operation_plan'].includes(name)),
       );
       const offeredTools = commandScope ? [...definitions, commandReplyTool] : definitions;
+      const scope = {
+        actor: user.id,
+        role: user.role,
+        conversation: conversation.id,
+        run: runId,
+        access: accessKey,
+        mode: conversation.permission_mode,
+        resources: conversation.resources_json,
+        policyOrder: access.policyOrder,
+        chatLease: lease.token,
+      };
+      const agentBinary = process.env.VEYOPS_AGENT_GO_BINARY;
       for (let round = 0; round < 6; round++) {
         await assertTurnAccess();
         const response = await this.wire.complete(connection, messages, offeredTools, {
           requireTool: commandScope,
+          authorize: agentBinary ? () => modelGrant(agentBinary, scope) : undefined,
         });
+        // Once a model reply could lead to dispatch, only read back the receipts on reconnect.
+        canRetry = false;
         await assertTurnAccess();
         answer = response.content || '';
         if (!response.tool_calls?.length) break;
@@ -413,6 +457,7 @@ export class AiService {
         });
         for (const call of response.tool_calls) {
           let result: unknown;
+          let recorded = false;
           if (++toolCount > 8) result = { error: '已达到本轮最多8次工具调用限制，请汇总已有结果' };
           else {
             try {
@@ -438,84 +483,133 @@ export class AiService {
               )
                 pinAiContextField(args, 'projectId', projectId);
               const snapshot = await currentSessionPolicy(projectId);
-              if (isActionTool(call.function.name)) {
-                if (await this.proposals.waitingForGraph(conversation.id, user))
-                  throw new ConflictException('请先等待本对话的执行流结束，再提交下一步');
-                const prepared = await this.tools.prepare(call.function.name, args, user, context);
-                if (prepared.action === 'run_pipeline')
-                  assertAiPipelineScope(context, prepared.preview);
-                if (projectId && prepared.projectId && projectId !== prepared.projectId)
-                  throw new BadRequestException('部署项目与当前对话项目不一致');
-                prepared.projectId ??= projectId;
-                prepared.conversationId = conversation.id;
-                const key = JSON.stringify([prepared.action, prepared.payload]);
-                if (handled.has(key)) result = handled.get(key);
-                else {
-                  if (await this.proposals.waiting(conversation.id, user))
-                    throw new ConflictException('请先处理本对话的待确认步骤');
-                  const preceding = await this.tools.continuation(taskIds, projectId, user);
-                  if (preceding.some(({ status }) => !isTerminalStatus(status)))
-                    throw new ConflictException('请先等待本对话中的执行任务结束，再提交下一步');
-                  const previous = preceding.at(-1);
-                  const actionPolicy = await currentSessionPolicy(prepared.projectId);
-                  let decision = this.policy.evaluate(user, prepared, actionPolicy);
-                  if (
-                    (context?.input.kind === 'COMMAND_TARGETS' ||
-                      previous?.status === 'NEEDS_ATTENTION') &&
-                    decision === 'ALLOW'
-                  )
-                    decision = 'REQUIRE_CONFIRM';
-                  const proposal = await this.proposals.create(prepared, actionPolicy, user);
-                  if (decision === 'REQUIRE_CONFIRM') {
-                    pending.push(proposal);
-                    result = {
-                      status: 'PENDING_CONFIRMATION',
-                      proposalId: proposal.id,
-                      preview: proposal.preview,
-                      expiresAt: proposal.expiresAt,
-                    };
-                  } else {
-                    const receipt = await this.proposals.confirm(proposal.id, user, true);
-                    if (receipt.sourceChange) {
-                      sourceChanges.push(receipt.sourceChange);
-                      result = receipt.sourceChange;
-                    } else if (receipt.task) {
-                      tasks.push(receipt.task);
-                      taskIds.push(receipt.task.id);
-                      result = {
-                        status: 'TASK_CREATED',
-                        taskId: receipt.task.id,
-                        taskStatus: receipt.task.status,
-                      };
-                    }
-                  }
-                  handled.set(key, result);
-                }
-              } else {
-                result = await this.tools.read(
-                  call.function.name,
-                  args,
-                  snapshot,
-                  projectId,
-                  user,
-                  context,
-                );
-                if (
-                  (!!result &&
-                    typeof result === 'object' &&
-                    'draftOnly' in result &&
-                    result.draftOnly === true) ||
-                  [
-                    'analyze_repository_deployment',
-                    'draft_source_change',
-                    'draft_pipeline',
-                    'draft_operation_plan',
-                  ].includes(call.function.name)
-                )
-                  drafts.push(
-                    JSON.parse(sanitizeAiText(JSON.stringify(result), [connection.apiKey])),
+              const invoke = async (proposalId?: string) => {
+                if (isActionTool(call.function.name)) {
+                  if (await this.proposals.waitingForGraph(conversation.id, user))
+                    throw new ConflictException('请先等待本对话的执行流结束，再提交下一步');
+                  const prepared = await this.tools.prepare(
+                    call.function.name,
+                    args,
+                    user,
+                    context,
                   );
-              }
+                  if (prepared.action === 'run_pipeline')
+                    assertAiPipelineScope(context, prepared.preview);
+                  if (projectId && prepared.projectId && projectId !== prepared.projectId)
+                    throw new BadRequestException('部署项目与当前对话项目不一致');
+                  prepared.projectId ??= projectId;
+                  prepared.conversationId = conversation.id;
+                  const key = JSON.stringify([prepared.action, prepared.payload]);
+                  if (handled.has(key)) result = handled.get(key);
+                  else {
+                    if (await this.proposals.waiting(conversation.id, user))
+                      throw new ConflictException('请先处理本对话的待确认步骤');
+                    const preceding = await this.tools.continuation(taskIds, projectId, user);
+                    if (preceding.some(({ status }) => !isTerminalStatus(status)))
+                      throw new ConflictException('请先等待本对话中的执行任务结束，再提交下一步');
+                    const previous = preceding.at(-1);
+                    const actionPolicy = await currentSessionPolicy(prepared.projectId);
+                    let decision = this.policy.evaluate(user, prepared, actionPolicy);
+                    if (
+                      (context?.input.kind === 'COMMAND_TARGETS' ||
+                        previous?.status === 'NEEDS_ATTENTION') &&
+                      decision === 'ALLOW'
+                    )
+                      decision = 'REQUIRE_CONFIRM';
+                    const proposal = await this.proposals.create(
+                      prepared,
+                      actionPolicy,
+                      user,
+                      proposalId,
+                      lease,
+                    );
+                    if (decision === 'REQUIRE_CONFIRM') {
+                      pending.push(proposal);
+                      result = {
+                        status: 'PENDING_CONFIRMATION',
+                        proposalId: proposal.id,
+                        preview: proposal.preview,
+                        expiresAt: proposal.expiresAt,
+                      };
+                    } else {
+                      const receipt = await this.proposals.confirm(proposal.id, user, true, lease);
+                      if (receipt.sourceChange) {
+                        sourceChanges.push(receipt.sourceChange);
+                        result = receipt.sourceChange;
+                      } else if (receipt.task) {
+                        tasks.push(receipt.task);
+                        taskIds.push(receipt.task.id);
+                        result = {
+                          status: 'TASK_CREATED',
+                          taskId: receipt.task.id,
+                          taskStatus: receipt.task.status,
+                        };
+                      }
+                    }
+                    handled.set(key, result);
+                  }
+                } else {
+                  result = await this.tools.read(
+                    call.function.name,
+                    args,
+                    snapshot,
+                    projectId,
+                    user,
+                    context,
+                  );
+                  if (
+                    (!!result &&
+                      typeof result === 'object' &&
+                      'draftOnly' in result &&
+                      result.draftOnly === true) ||
+                    [
+                      'analyze_repository_deployment',
+                      'draft_source_change',
+                      'draft_pipeline',
+                      'draft_operation_plan',
+                    ].includes(call.function.name)
+                  )
+                    drafts.push(
+                      JSON.parse(sanitizeAiText(JSON.stringify(result), [connection.apiKey])),
+                    );
+                }
+                return result ?? { error: '工具未返回结果' };
+              };
+              if (process.env.VEYOPS_AGENT_GO_BINARY) {
+                recorded = true;
+                await assertTurnAccess();
+                const invocation: ToolInvocation = {
+                  ...scope,
+                  callID: call.id,
+                  tool: call.function.name,
+                  digest: toolDigest(call.function.name, args),
+                  token: randomUUID(),
+                };
+                const claim = await toolReceipt('claim', invocation);
+                if (claim.state === 'done' || claim.state === 'running') {
+                  result = claim.text
+                    ? JSON.parse(claim.text)
+                    : { status: 'IN_PROGRESS', message: '该调用已登记，结果尚未确认。' };
+                } else {
+                  try {
+                    result = await invoke(claim.proposal);
+                  } catch (error) {
+                    result = {
+                      error: sanitizeAiText(
+                        error instanceof Error ? error.message : '工具调用失败',
+                        [connection.apiKey],
+                      ),
+                    };
+                  }
+                  await assertTurnAccess();
+                  await currentSessionPolicy(projectId);
+                  await toolReceipt(
+                    'finish',
+                    invocation,
+                    boundedToolResult(result, connection.apiKey),
+                  );
+                }
+              } else result = await invoke();
             } catch (error) {
               result = {
                 error: sanitizeAiText(error instanceof Error ? error.message : '工具调用失败', [
@@ -524,17 +618,19 @@ export class AiService {
               };
             }
           }
-          const resultText = sanitizeAiText(JSON.stringify(result), [connection.apiKey]);
-          const bounded =
-            resultText.length > 50000
-              ? JSON.stringify({ error: '结果过大，请缩小查询范围' })
-              : resultText;
+          const bounded = boundedToolResult(result, connection.apiKey);
           messages.push({ role: 'tool', content: bounded, tool_call_id: call.id });
-          await this.repository.addMessage(conversation.id, 'TOOL', {
-            accessKey,
-            text: bounded,
-            name: sanitizeAiText(call.function.name, [connection.apiKey]),
-          });
+          if (!recorded)
+            await this.repository.addToolReceipt(
+              conversation.id,
+              user.id,
+              {
+                accessKey,
+                text: bounded,
+                name: sanitizeAiText(call.function.name, [connection.apiKey]),
+              },
+              lease,
+            );
         }
         if (toolCount >= 8) {
           answer = '已达到本轮工具调用上限，请查看已有结果或待确认提案。';
@@ -553,7 +649,20 @@ export class AiService {
         answer += '\n存在待确认提案，尚未执行，请在界面核对后确认。';
       await assertTurnAccess();
       answer = sanitizeAiText(answer, [connection.apiKey]);
-      await this.repository.addMessage(conversation.id, 'ASSISTANT', { text: answer, accessKey });
+      await this.repository.finishToolTurn(
+        conversation.id,
+        user.id,
+        runId,
+        { text: answer, accessKey },
+        process.env.VEYOPS_AGENT_GO_BINARY
+          ? {
+              Kind: 'tool-turn-v1',
+              Mode: conversation.permission_mode,
+              ResourcesHash: createHash('sha256').update(conversation.resources_json).digest('hex'),
+            }
+          : undefined,
+        lease,
+      );
       await this.audit.record(user.id, 'ai.chat', 'ai_conversation', conversation.id, {
         providerId: connection.id,
         toolCount,
@@ -563,14 +672,24 @@ export class AiService {
         projectId: projectId ?? null,
         serviceId: context?.serviceId ?? null,
         context: pageContext ?? null,
+        runId,
         message: answer,
         proposals: pending,
         tasks,
         drafts,
         sourceChanges,
       };
+    } catch (error) {
+      if (startedRun)
+        await this.repository.markToolTurnFailed(conversation.id, startedRun, canRetry);
+      throw error;
     } finally {
-      this.busy.delete(conversation.id);
+      await lease.release();
     }
   }
+}
+
+function boundedToolResult(result: unknown, apiKey: string) {
+  const text = sanitizeAiText(JSON.stringify(result ?? { error: '工具未返回结果' }), [apiKey]);
+  return text.length > 50000 ? JSON.stringify({ error: '结果过大，请缩小查询范围' }) : text;
 }

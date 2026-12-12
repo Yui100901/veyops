@@ -26,7 +26,12 @@ export class AddressProbeScheduler implements OnApplicationBootstrap, OnModuleDe
   }
 
   start() {
-    if (this.timer || this.stop.signal.aborted) return;
+    if (
+      this.timer ||
+      this.stop.signal.aborted ||
+      process.env.GO_CONTROL_MODULES?.split(',').some((m) => m.trim() === 'address-sampling')
+    )
+      return;
     this.timer = setInterval(() => {
       if (!this.run) void this.tick().catch(() => this.logger.warn('地址探测调度失败，下轮将重试'));
     }, 5000);

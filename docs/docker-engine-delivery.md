@@ -37,3 +37,23 @@
 | pipelines.test、pipeline-delivery.test、deployment-protection.test、flow-image-artifact.test | 内置流水线与图产物身份、镜像推送、批准与发布锁、离线发布、回滚及版本证据 |
 
 GitHub Actions 的 Docker Engine smoke 工作流覆盖管理员态、rootless 和受限 SSH 三种运行环境。受限 SSH 测试账户强制 internal-sftp 并启用本地转发，验证时通过 Unix socket 访问 daemon，构建和发布均无法调用远程命令。
+
+### 通过 Go 切换发布版本
+
+在 Worker 上将 `VEYOPS_RELEASE_GO_BINARY` 设为同版本管理端 `veyops` 程序的绝对路径，可为文件与 Compose 发布及回滚启用 Go 版本切换。程序通过 Worker 已验证的 SSH 连接访问 SFTP 子系统，目标服务器须支持 OpenSSH 的 POSIX rename 扩展。发布审核、目标锁、Compose 镜像核验及切换后的健康检查沿用同一条执行流程。
+
+切换时核对发布目录归属、候选版本目录及已确认的当前版本。切换后回读 `current`，重复切换至同一候选可直接确认成功。切换结果无法确认时保留发布锁，可在任务中心核对目标服务和当前版本后恢复。
+
+启用同一个 Go Worker 后，文件发布的实机版本核对通过已固定主机指纹的 SFTP 复读当前链接，检查发布归属和实际版本目录。未能确认的目标记录为 `UNKNOWN`。控制面启用 `deployment-config` 时可读取已保存的逐目标版本核对报告。
+
+执行图预览、任务登记和历史镜像重建共用发布配置标识。启用 Go 发布执行器后，项目、服务、入口、图版本、发布定义和显式设置的字段共同确定该标识。确认时在创建任务的同一事务内登记配置版本。
+
+使用同一 `VEYOPS_RELEASE_GO_BINARY` 时，Worker 将执行图审批决定、发布前的审批范围核对、Compose 应用和发布健康检查交给 Go。审批仍在运行记录的同一事务中落库。Compose 使用目标服务器的 SSH 指纹、凭据修订及 Docker socket，通过官方 Go 客户端核对 Engine、固定镜像和实例所有者，失败后核对旧实例的恢复状态。
+
+HTTP 探针从目标服务器访问服务，沿用目标的 DNS 和信任证书。自定义命令继续使用 Worker 已有的 SSH 会话执行与日志脱敏。只有明确的探针失败参与健康重试，连接中断或无法核对实例时保留未知状态。
+
+### Go 镜像构建
+
+将 Worker 的 `VEYOPS_BUILD_GO_BINARY` 设置为同版本 `veyops` 的绝对路径后，内置 Dockerfile 构建和历史镜像重建将已核验的 tar 字节流交给 Go Docker 客户端。管理端使用所选 Unix socket，目标端使用原 SSH 指纹和凭据；两端均在构建前复核 Engine ID，构建后按独立标签核对不可变镜像 ID。自定义构建命令继续由所选解释器执行。
+
+历史镜像重建可将 `VEYOPS_REBUILD_ARGS_GO_BINARY` 指向已编译的 `veyops` 绝对路径。预览显示构建参数引用和修订差异。Worker 在调用 Engine 前重新读取同项目的非敏感变量；集合归档、参数修订变化或引用失效会中止构建。

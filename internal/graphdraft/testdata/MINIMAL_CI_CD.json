@@ -1,0 +1,450 @@
+{
+  "canvas": {
+    "model": "FLOW_V2",
+    "nodes": [
+      {
+        "id": "start-e8228798-f712-4f74-b839-dc4d7f6fc70f",
+        "name": "构建并部署",
+        "type": "START",
+        "start": {
+          "sources": [
+            {
+              "id": "source"
+            }
+          ],
+          "artifacts": [
+            {
+              "artifactDefinitionId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              "source": "CURRENT"
+            }
+          ]
+        },
+        "position": {
+          "x": 48,
+          "y": 148
+        },
+        "referenceName": "start-start-e8228798-f712-"
+      },
+      {
+        "id": "node-e8bf2a80-b789-474c-9d7a-0adc19b33991",
+        "name": "代码拉取",
+        "type": "FUNCTION",
+        "operation": "CHECKOUT",
+        "position": {
+          "x": 268,
+          "y": 148
+        },
+        "referenceName": "function-node-e8bf2a80-b789-4"
+      },
+      {
+        "id": "node-477ac44e-4ab7-42bf-9898-0317512d4988",
+        "name": "构建",
+        "type": "FUNCTION",
+        "operation": "BUILD",
+        "position": {
+          "x": 488,
+          "y": 148
+        },
+        "build": {
+          "dockerfilePath": "Dockerfile"
+        },
+        "referenceName": "function-node-477ac44e-4ab7-4"
+      },
+      {
+        "id": "node-a2bb60ec-fa41-4e58-9c2d-d18855f20f4e",
+        "name": "部署命令",
+        "type": "FUNCTION",
+        "operation": "SHELL",
+        "position": {
+          "x": 708,
+          "y": 148
+        },
+        "shell": {},
+        "referenceName": "function-node-a2bb60ec-fa41-4"
+      },
+      {
+        "id": "end-864d08ef-1075-46e6-b209-f70fa035d3f8",
+        "name": "发布结束",
+        "type": "END",
+        "position": {
+          "x": 928,
+          "y": 148
+        },
+        "finish": {
+          "workspaceRetention": "KEEP_ON_FAILURE",
+          "artifacts": [
+            {
+              "artifactDefinitionId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              "buildNodeId": "node-477ac44e-4ab7-42bf-9898-0317512d4988"
+            }
+          ]
+        },
+        "referenceName": "end-end-864d08ef-1075-46"
+      },
+      {
+        "id": "start-63c206c0-81b6-473a-849c-c0f77e324ea8",
+        "name": "仅构建",
+        "type": "START",
+        "start": {
+          "sources": [
+            {
+              "id": "source"
+            }
+          ],
+          "artifacts": [],
+          "workspaceRebuild": true
+        },
+        "position": {
+          "x": 48,
+          "y": 292
+        },
+        "referenceName": "start-start-63c206c0-81b6-"
+      },
+      {
+        "id": "end-facc9d18-8372-4087-9188-073634b84074",
+        "name": "构建结束",
+        "type": "END",
+        "position": {
+          "x": 708,
+          "y": 292
+        },
+        "finish": {
+          "workspaceRetention": "KEEP_ON_FAILURE",
+          "artifacts": [
+            {
+              "artifactDefinitionId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              "buildNodeId": "node-477ac44e-4ab7-42bf-9898-0317512d4988"
+            }
+          ]
+        },
+        "referenceName": "end-end-facc9d18-8372-40"
+      },
+      {
+        "id": "start-98e95b15-2c4a-4265-9893-c6b627877b75",
+        "name": "仅部署",
+        "type": "START",
+        "start": {
+          "artifacts": [
+            {
+              "artifactDefinitionId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              "source": "RUN_PARAMETER"
+            }
+          ]
+        },
+        "position": {
+          "x": 488,
+          "y": 12
+        },
+        "referenceName": "start-start-98e95b15-2c4a-"
+      },
+      {
+        "id": "end-e1b6544d-5341-4da2-9b96-92c39739ad1f",
+        "name": "部署结束",
+        "type": "END",
+        "position": {
+          "x": 928,
+          "y": 12
+        },
+        "finish": {
+          "workspaceRetention": "KEEP_ON_FAILURE",
+          "artifacts": []
+        },
+        "referenceName": "end-end-e1b6544d-5341-4d"
+      }
+    ],
+    "edges": [
+      {
+        "from": "start-e8228798-f712-4f74-b839-dc4d7f6fc70f",
+        "to": "node-e8bf2a80-b789-474c-9d7a-0adc19b33991"
+      },
+      {
+        "from": "node-e8bf2a80-b789-474c-9d7a-0adc19b33991",
+        "to": "node-477ac44e-4ab7-42bf-9898-0317512d4988"
+      },
+      {
+        "from": "node-477ac44e-4ab7-42bf-9898-0317512d4988",
+        "to": "node-a2bb60ec-fa41-4e58-9c2d-d18855f20f4e"
+      },
+      {
+        "from": "node-a2bb60ec-fa41-4e58-9c2d-d18855f20f4e",
+        "to": "end-864d08ef-1075-46e6-b209-f70fa035d3f8"
+      },
+      {
+        "from": "start-63c206c0-81b6-473a-849c-c0f77e324ea8",
+        "to": "node-e8bf2a80-b789-474c-9d7a-0adc19b33991"
+      },
+      {
+        "from": "node-477ac44e-4ab7-42bf-9898-0317512d4988",
+        "to": "end-facc9d18-8372-4087-9188-073634b84074"
+      },
+      {
+        "from": "start-98e95b15-2c4a-4265-9893-c6b627877b75",
+        "to": "node-a2bb60ec-fa41-4e58-9c2d-d18855f20f4e"
+      },
+      {
+        "from": "node-a2bb60ec-fa41-4e58-9c2d-d18855f20f4e",
+        "to": "end-e1b6544d-5341-4da2-9b96-92c39739ad1f"
+      }
+    ],
+    "endpoints": [
+      {
+        "startId": "start-e8228798-f712-4f74-b839-dc4d7f6fc70f",
+        "endId": "end-864d08ef-1075-46e6-b209-f70fa035d3f8"
+      },
+      {
+        "startId": "start-63c206c0-81b6-473a-849c-c0f77e324ea8",
+        "endId": "end-facc9d18-8372-4087-9188-073634b84074"
+      },
+      {
+        "startId": "start-98e95b15-2c4a-4265-9893-c6b627877b75",
+        "endId": "end-e1b6544d-5341-4da2-9b96-92c39739ad1f"
+      }
+    ],
+    "templates": []
+  },
+  "flows": [
+    {
+      "id": "start-e8228798-f712-4f74-b839-dc4d7f6fc70f",
+      "name": "构建并部署",
+      "nodes": [
+        {
+          "id": "start-e8228798-f712-4f74-b839-dc4d7f6fc70f",
+          "name": "构建并部署",
+          "type": "START",
+          "start": {
+            "sources": [
+              {
+                "id": "source"
+              }
+            ],
+            "artifacts": [
+              {
+                "artifactDefinitionId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "source": "CURRENT"
+              }
+            ]
+          },
+          "position": {
+            "x": 48,
+            "y": 148
+          },
+          "referenceName": "start-start-e8228798-f712-"
+        },
+        {
+          "id": "node-e8bf2a80-b789-474c-9d7a-0adc19b33991",
+          "name": "代码拉取",
+          "type": "CHECKOUT",
+          "position": {
+            "x": 268,
+            "y": 148
+          },
+          "referenceName": "function-node-e8bf2a80-b789-4"
+        },
+        {
+          "id": "node-477ac44e-4ab7-42bf-9898-0317512d4988",
+          "name": "构建",
+          "type": "BUILD",
+          "position": {
+            "x": 488,
+            "y": 148
+          },
+          "build": {
+            "dockerfilePath": "Dockerfile"
+          },
+          "referenceName": "function-node-477ac44e-4ab7-4"
+        },
+        {
+          "id": "node-a2bb60ec-fa41-4e58-9c2d-d18855f20f4e",
+          "name": "部署命令",
+          "type": "SHELL",
+          "position": {
+            "x": 708,
+            "y": 148
+          },
+          "shell": {},
+          "referenceName": "function-node-a2bb60ec-fa41-4"
+        },
+        {
+          "id": "end-864d08ef-1075-46e6-b209-f70fa035d3f8",
+          "name": "发布结束",
+          "type": "END",
+          "position": {
+            "x": 928,
+            "y": 148
+          },
+          "finish": {
+            "workspaceRetention": "KEEP_ON_FAILURE",
+            "artifacts": [
+              {
+                "artifactDefinitionId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "buildNodeId": "node-477ac44e-4ab7-42bf-9898-0317512d4988"
+              }
+            ]
+          },
+          "referenceName": "end-end-864d08ef-1075-46"
+        }
+      ],
+      "edges": [
+        {
+          "from": "start-e8228798-f712-4f74-b839-dc4d7f6fc70f",
+          "to": "node-e8bf2a80-b789-474c-9d7a-0adc19b33991"
+        },
+        {
+          "from": "node-e8bf2a80-b789-474c-9d7a-0adc19b33991",
+          "to": "node-477ac44e-4ab7-42bf-9898-0317512d4988"
+        },
+        {
+          "from": "node-477ac44e-4ab7-42bf-9898-0317512d4988",
+          "to": "node-a2bb60ec-fa41-4e58-9c2d-d18855f20f4e"
+        },
+        {
+          "from": "node-a2bb60ec-fa41-4e58-9c2d-d18855f20f4e",
+          "to": "end-864d08ef-1075-46e6-b209-f70fa035d3f8"
+        }
+      ],
+      "model": "FLOW_V2"
+    },
+    {
+      "id": "start-63c206c0-81b6-473a-849c-c0f77e324ea8",
+      "name": "仅构建",
+      "nodes": [
+        {
+          "id": "start-63c206c0-81b6-473a-849c-c0f77e324ea8",
+          "name": "仅构建",
+          "type": "START",
+          "start": {
+            "sources": [
+              {
+                "id": "source"
+              }
+            ],
+            "artifacts": [],
+            "workspaceRebuild": true
+          },
+          "position": {
+            "x": 48,
+            "y": 292
+          },
+          "referenceName": "start-start-63c206c0-81b6-"
+        },
+        {
+          "id": "node-e8bf2a80-b789-474c-9d7a-0adc19b33991",
+          "name": "代码拉取",
+          "type": "CHECKOUT",
+          "position": {
+            "x": 268,
+            "y": 148
+          },
+          "referenceName": "function-node-e8bf2a80-b789-4"
+        },
+        {
+          "id": "node-477ac44e-4ab7-42bf-9898-0317512d4988",
+          "name": "构建",
+          "type": "BUILD",
+          "position": {
+            "x": 488,
+            "y": 148
+          },
+          "build": {
+            "dockerfilePath": "Dockerfile"
+          },
+          "referenceName": "function-node-477ac44e-4ab7-4"
+        },
+        {
+          "id": "end-facc9d18-8372-4087-9188-073634b84074",
+          "name": "构建结束",
+          "type": "END",
+          "position": {
+            "x": 708,
+            "y": 292
+          },
+          "finish": {
+            "workspaceRetention": "KEEP_ON_FAILURE",
+            "artifacts": [
+              {
+                "artifactDefinitionId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "buildNodeId": "node-477ac44e-4ab7-42bf-9898-0317512d4988"
+              }
+            ]
+          },
+          "referenceName": "end-end-facc9d18-8372-40"
+        }
+      ],
+      "edges": [
+        {
+          "from": "start-63c206c0-81b6-473a-849c-c0f77e324ea8",
+          "to": "node-e8bf2a80-b789-474c-9d7a-0adc19b33991"
+        },
+        {
+          "from": "node-e8bf2a80-b789-474c-9d7a-0adc19b33991",
+          "to": "node-477ac44e-4ab7-42bf-9898-0317512d4988"
+        },
+        {
+          "from": "node-477ac44e-4ab7-42bf-9898-0317512d4988",
+          "to": "end-facc9d18-8372-4087-9188-073634b84074"
+        }
+      ],
+      "model": "FLOW_V2"
+    },
+    {
+      "id": "start-98e95b15-2c4a-4265-9893-c6b627877b75",
+      "name": "仅部署",
+      "nodes": [
+        {
+          "id": "start-98e95b15-2c4a-4265-9893-c6b627877b75",
+          "name": "仅部署",
+          "type": "START",
+          "start": {
+            "artifacts": [
+              {
+                "artifactDefinitionId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "source": "RUN_PARAMETER"
+              }
+            ]
+          },
+          "position": {
+            "x": 488,
+            "y": 12
+          },
+          "referenceName": "start-start-98e95b15-2c4a-"
+        },
+        {
+          "id": "node-a2bb60ec-fa41-4e58-9c2d-d18855f20f4e",
+          "name": "部署命令",
+          "type": "SHELL",
+          "position": {
+            "x": 708,
+            "y": 148
+          },
+          "shell": {},
+          "referenceName": "function-node-a2bb60ec-fa41-4"
+        },
+        {
+          "id": "end-e1b6544d-5341-4da2-9b96-92c39739ad1f",
+          "name": "部署结束",
+          "type": "END",
+          "position": {
+            "x": 928,
+            "y": 12
+          },
+          "finish": {
+            "workspaceRetention": "KEEP_ON_FAILURE",
+            "artifacts": []
+          },
+          "referenceName": "end-end-e1b6544d-5341-4d"
+        }
+      ],
+      "edges": [
+        {
+          "from": "start-98e95b15-2c4a-4265-9893-c6b627877b75",
+          "to": "node-a2bb60ec-fa41-4e58-9c2d-d18855f20f4e"
+        },
+        {
+          "from": "node-a2bb60ec-fa41-4e58-9c2d-d18855f20f4e",
+          "to": "end-e1b6544d-5341-4da2-9b96-92c39739ad1f"
+        }
+      ],
+      "model": "FLOW_V2"
+    }
+  ]
+}

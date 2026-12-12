@@ -1,0 +1,14 @@
+{
+  "sqlite": {
+    "payload": "t.payload_json",
+    "result": "coalesce(t.result_json,'{}')",
+    "hex_release": "release_version NOT GLOB '*[^a-fA-F0-9]*'",
+    "uuid": "lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||substr(hex(randomblob(2)),2)||'-'||substr('89ab',(random() & 3)+1,1)||substr(hex(randomblob(2)),2)||'-'||hex(randomblob(6)))"
+  },
+  "postgres": {
+    "payload": "CAST(t.payload_json AS jsonb)",
+    "result": "CAST(coalesce(t.result_json,'{}') AS jsonb)",
+    "hex_release": "release_version ~ '^[a-fA-F0-9]+$'",
+    "uuid": "CAST(gen_random_uuid() AS text)"
+  }
+}

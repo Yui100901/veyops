@@ -597,6 +597,28 @@ export class SimplifiedFlowRunService {
       }),
     );
     const event = graphCheckoutEvent(trigger);
+    const defaults = await this.settings.get(projectId);
+    const { slug: projectSlug } = await this.database.db
+      .selectFrom('projects')
+      .select('slug')
+      .where('id', '=', projectId)
+      .where('deleted_at', 'is', null)
+      .executeTakeFirstOrThrow();
+    let placement: FlowWorkspacePlacement;
+    try {
+      const ids = await selectedServerIds(this.database.db, buildSelection);
+      const [target] = await this.servers.snapshot(ids, this.database.db, 'SSH');
+      if (!target) throw new BadRequestException('请选择可用的执行服务器');
+      placement = { location: 'TARGET', target, root: defaults.targetWorkspaceRoot, projectSlug };
+      if (automation && (hasWorkspaceActions || releaseNode))
+        await assertAutomaticTargets(this.database.db, [target]);
+    } catch (error) {
+      throw issue(
+        'BUILD_TARGET',
+        'start.execution.serverId',
+        error instanceof Error ? error.message : '无法解析执行服务器',
+      );
+    }
     const fixedSources = await Promise.all(
       (workspaceSource ? [] : sources).map(async (entry) => {
         if (!entry.repositoryId) throw issue('REPOSITORY', 'sources', '请选择项目仓库');
@@ -619,10 +641,15 @@ export class SimplifiedFlowRunService {
             commitSha: ref?.kind === 'COMMIT' ? ref.value : undefined,
             event: matchingEvent,
           };
-          const key = JSON.stringify(checkout);
+          const key = JSON.stringify([
+            process.env.VEYOPS_TARGET_GIT_GO_BINARY ? serverId : null,
+            checkout,
+          ]);
           let pinned = batch?.checkouts.get(key);
           if (!pinned) {
-            pinned = this.metadata.planGraphCheckout(projectId, checkout);
+            pinned = process.env.VEYOPS_TARGET_GIT_GO_BINARY
+              ? this.workspaces.planTargetSource(projectId, checkout, placement.target)
+              : this.metadata.planGraphCheckout(projectId, checkout);
             batch?.checkouts.set(key, pinned);
           }
           const source = await pinned;
@@ -656,28 +683,6 @@ export class SimplifiedFlowRunService {
       )
     )
       throw issue('REPOSITORY', 'sources', '源码目录重名或互相包含');
-    const defaults = await this.settings.get(projectId);
-    const { slug: projectSlug } = await this.database.db
-      .selectFrom('projects')
-      .select('slug')
-      .where('id', '=', projectId)
-      .where('deleted_at', 'is', null)
-      .executeTakeFirstOrThrow();
-    let placement: FlowWorkspacePlacement;
-    try {
-      const ids = await selectedServerIds(this.database.db, buildSelection);
-      const [target] = await this.servers.snapshot(ids, this.database.db, 'SSH');
-      if (!target) throw new BadRequestException('请选择可用的执行服务器');
-      placement = { location: 'TARGET', target, root: defaults.targetWorkspaceRoot, projectSlug };
-      if (automation && (hasWorkspaceActions || releaseNode))
-        await assertAutomaticTargets(this.database.db, [target]);
-    } catch (error) {
-      throw issue(
-        'BUILD_TARGET',
-        'start.execution.serverId',
-        error instanceof Error ? error.message : '无法解析执行服务器',
-      );
-    }
     const inputDefinitions = start.start?.artifacts;
     let artifactInputs: FixedArtifactInput[] | undefined;
     if (inputDefinitions) {
@@ -714,10 +719,22 @@ export class SimplifiedFlowRunService {
         path: environmentFilePath(rawPath),
       };
       const readFile = (fixed: NonNullable<typeof pin>) => {
-        const key = JSON.stringify(fixed);
+        const target =
+          process.env.VEYOPS_TARGET_GIT_GO_BINARY && placement.location === 'TARGET'
+            ? placement.target
+            : undefined;
+        const access = fixedSources.find(
+          ({ source }) =>
+            source.repositoryId === fixed.repositoryId && source.commitSha === fixed.commitSha,
+        )?.source.access;
+        const key = JSON.stringify([target?.id, fixed, access]);
         let inspected = batch?.environmentFiles.get(key);
         if (!inspected) {
-          inspected = this.metadata.inspectGraphEnvironmentFile(projectId, fixed, [fixed.path]);
+          inspected = target
+            ? this.workspaces
+                .targetEnvironmentFile(projectId, fixed, access, target)
+                .then((values) => values && { path: fixed.path, keys: Object.keys(values) })
+            : this.metadata.inspectGraphEnvironmentFile(projectId, fixed, [fixed.path]);
           batch?.environmentFiles.set(key, inspected);
         }
         return inspected;
@@ -1407,7 +1424,7 @@ export class SimplifiedFlowRunService {
       }),
     });
     const profile: DeliveryExecutionProfile = {
-      ...deliveryExecutionProfile(
+      ...(await deliveryExecutionProfile(
         projectId,
         serviceId,
         flow.id + ':' + node.id,
@@ -1415,7 +1432,7 @@ export class SimplifiedFlowRunService {
         node.name,
         definition,
         Object.keys(node.deploy ?? {}),
-      ),
+      )),
       graphVariables: environment,
       ...(environmentFiles?.length && { graphReleaseEnvironmentFiles: environmentFiles }),
       ...(artifactDefinitionId && { artifactDefinitionId }),
@@ -1585,7 +1602,7 @@ export class SimplifiedFlowRunService {
     }
   }
 
-  task(
+  async task(
     run: FlowRunIdentity,
     row: NodeRunIdentity,
     node: GraphNode,
@@ -1593,7 +1610,7 @@ export class SimplifiedFlowRunService {
     stage: SimplifiedActionPayload['stage'],
     priorWorkspacePath?: string,
     snapshot?: SimplifiedSnapshotRequest,
-  ): CreateTaskInput {
+  ): Promise<CreateTaskInput> {
     const target = plan.placement.location === 'TARGET' ? plan.placement.target : undefined;
     const timeout =
       stage === 'SNAPSHOT' ? 600 : (node.build?.timeout ?? node.shell?.timeout ?? 1200);
@@ -1647,7 +1664,7 @@ export class SimplifiedFlowRunService {
       buildLocation: plan.placement.location,
       artifactType: 'FILE',
     });
-    const profile = deliveryExecutionProfile(
+    const profile = await deliveryExecutionProfile(
       run.project_id,
       serviceId,
       run.id,
@@ -1832,9 +1849,24 @@ export class SimplifiedFlowRunService {
       return { ...facts, sources: actual };
     }
     const { values, secrets } = await resolveExecutionVariables(this.credentials, plan.environment);
-    const file = plan.dotenv
-      ? await this.metadata.readGraphEnvironmentFile(projectId, plan.dotenv)
-      : {};
+    const readFile = async (id: string, pin: GraphEnvironmentFilePin) => {
+      if (!process.env.VEYOPS_TARGET_GIT_GO_BINARY || plan.placement.location !== 'TARGET')
+        return this.metadata.readGraphEnvironmentFile(id, pin);
+      const access = plan.sources.find(
+        ({ source }) =>
+          source.repositoryId === pin.repositoryId && source.commitSha === pin.commitSha,
+      )?.source.access;
+      const values = await this.workspaces.targetEnvironmentFile(
+        id,
+        pin,
+        access,
+        plan.placement.target,
+        context.signal,
+      );
+      if (!values) throw new ConflictException('已确认的仓库环境文件无法取得，请重新预览');
+      return values;
+    };
+    const file = plan.dotenv ? await readFile(projectId, plan.dotenv) : {};
     const sourceCommit =
       plan.sources[0]?.source.commitSha ?? plan.workspaceSource?.sources[0]?.commitSha;
     const environment = {
@@ -1855,7 +1887,7 @@ export class SimplifiedFlowRunService {
         projectId,
         plan.environmentFiles,
         environment,
-        (id, pin) => this.metadata.readGraphEnvironmentFile(id, pin),
+        readFile,
       );
     Object.assign(
       environment.values,
@@ -1912,7 +1944,12 @@ export class SimplifiedFlowRunService {
         directory,
         exitCode: 0,
         imageId: image.imageId,
-        buildInputs: { buildArgs: [], contextPath: directory, dockerfile: path, digest: built.contextDigest },
+        buildInputs: {
+          buildArgs: [],
+          contextPath: directory,
+          dockerfile: path,
+          digest: built.contextDigest,
+        },
       };
     }
     return { ...facts, directory, exitCode: 0 };

@@ -4,7 +4,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { testGateway } from './helpers/graph-gateway';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
@@ -15,12 +16,12 @@ import type {
   PhysicalCopy,
 } from '../modules/service-protection/postgres-protection-engine';
 
-async function exercise(databaseUrl?: string) {
+async function exercise(t: TestContext, databaseUrl?: string) {
   const dir = await mkdtemp(join(tmpdir(), 'veyops-service-protection-'));
   const password = randomBytes(24).toString('hex');
   const environment = {
     DATA_DIR: dir,
-    DATABASE_PATH: ':memory:',
+    DATABASE_PATH: join(dir, 'state.sqlite'),
     DATABASE_CLIENT: databaseUrl ? 'postgres' : 'sqlite',
     DATABASE_URL: databaseUrl ?? '',
     WORKER_ENABLED: 'false',
@@ -76,9 +77,15 @@ async function exercise(databaseUrl?: string) {
     configureApp(app);
     await app.init();
     const db = app.get(DatabaseService).db;
-    const api = request.agent(app.getHttpServer());
-    const viewer = request.agent(app.getHttpServer());
-    const operator = request.agent(app.getHttpServer());
+    const server = await testGateway(
+      t,
+      app,
+      'service-protection,service-protection-jobs,servers,credentials',
+      process.env.VEYOPS_TEST_PROTECTION_GATEWAY,
+    );
+    const api = request.agent(server);
+    const viewer = request.agent(server);
+    const operator = request.agent(server);
     const base = '/api/v1';
     const p = randomUUID(),
       svc = randomUUID();
@@ -191,6 +198,18 @@ async function exercise(databaseUrl?: string) {
       .send({ ...config, cron: '* * * * * *' })
       .expect(400);
     const { nextAt } = (await api.put(path).send(config).expect(200)).body.data;
+    const vaultRefs = (
+      await api.get(base + '/servers/' + servers[1] + '/project-references').expect(200)
+    ).body.data;
+    assert.ok(
+      vaultRefs.some((project: { references: { sourceKind: string; serviceId: string }[] }) =>
+        project.references.some(
+          (ref) => ref.sourceKind === 'SERVICE_PROTECTION' && ref.serviceId === svc,
+        ),
+      ),
+    );
+    await api.delete(base + '/servers/' + servers[1]).expect(409);
+    await api.delete(base + '/credentials/' + cred).expect(409);
     await api.put(path).send(config).expect(409);
     const detail = async () => (await operator.get(path).expect(200)).body.data;
     const readonly = (await viewer.get(path).expect(200)).body.data;
@@ -345,6 +364,36 @@ async function exercise(databaseUrl?: string) {
       .send({ pinned: true })
       .expect(200);
     await db.updateTable('service_protection_copies').set(oldVault).where('id', '=', c).execute();
+    // A registered candidate must never authorize the pinned copy whose manifest it points to.
+    const receipt = async (id: string) =>
+      db
+        .selectFrom('service_protection_copies')
+        .select('physical_json')
+        .where('id', '=', id)
+        .executeTakeFirstOrThrow();
+    const original = await receipt(c);
+    await db
+      .updateTable('service_protection_copies')
+      .set(await receipt(b))
+      .where('id', '=', c)
+      .execute();
+    const mismatch = await submit('/cleanup');
+    assert.equal(await settle(mismatch), 'FAILED');
+    const afterMismatch = await detail();
+    assert.equal(
+      afterMismatch.jobs.find((j: { taskId: string }) => j.taskId === mismatch).errorCode,
+      'INTEGRITY_FAILED',
+    );
+    assert.equal(afterMismatch.copies.find((i: { id: string }) => i.id === c).status, 'AVAILABLE');
+    assert.ok(!removable.includes(b));
+    verifyFailure = false;
+    const mismatchVerify = await submit('/copies/' + c + '/verify');
+    assert.equal(await settle(mismatchVerify), 'FAILED');
+    assert.equal(
+      (await detail()).jobs.find((j: { taskId: string }) => j.taskId === mismatchVerify).errorCode,
+      'INTEGRITY_FAILED',
+    );
+    await db.updateTable('service_protection_copies').set(original).where('id', '=', c).execute();
     assert.equal(await settle(await submit('/cleanup')), 'SUCCESS');
     assert.ok(removable.includes(d));
     assert.ok(!removable.includes(a) && !removable.includes(b) && !removable.includes(e));
@@ -415,13 +464,13 @@ async function exercise(databaseUrl?: string) {
       if (value === undefined) delete process.env[k];
       else process.env[k] = value;
     }
-    await rm(dir, { recursive: true, force: true });
+    t.after(() => rm(dir, { recursive: true, force: true }));
   }
 }
-test('SQLite service protection enforces scope, scheduling, revocation and retention locks', () =>
-  exercise());
+test('SQLite service protection enforces scope, scheduling, revocation and retention locks', (t) =>
+  exercise(t));
 test(
   'PostgreSQL service protection enforces scope, scheduling, revocation and retention locks',
   { skip: !postgresTestUrl },
-  () => withIsolatedPostgres(postgresTestUrl!, (url) => exercise(url)),
+  (t) => withIsolatedPostgres(postgresTestUrl!, (url) => exercise(t, url)),
 );

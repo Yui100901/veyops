@@ -6,72 +6,27 @@ import {
   NotFoundException,
   OnApplicationBootstrap,
 } from '@nestjs/common';
-import { createHmac, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
 import type { Transaction } from 'kysely';
 import { encryptionKey } from '../../core/config';
 import { DatabaseService } from '../../core/database/database.service';
 import type { Database } from '../../core/database/schema';
-import type { TaskPayload } from '../tasks/tasks.types';
-import { meetsMinimum, NotificationMailService } from './notification-mail.service';
-import { isAutomaticTrigger } from './notification.types';
+import { NotificationMailService } from './notification-mail.service';
+import { recordTaskNotices } from './task-notice-ledger';
 import { operationsInbox, operationsNotices } from './operations-notices';
 import { addressProbeInbox, addressProbeNotices } from './address-probe-alerts';
 import { capacityInbox, capacityNotices } from '../monitoring/mount-capacity';
 import { monitorInbox, monitorNotices } from '../service-logs/monitor-activity';
 import type {
-  NotificationLevel,
   NotificationPreferencesDto,
-  NotificationStage,
   NotificationSubscriptionDto,
   NotificationSummary,
   NotificationsQuery,
 } from './notification.types';
 
-const eligibleRoles = ['ADMIN', 'OPERATOR', 'VIEWER'];
-const resultStatuses = ['SUCCESS', 'PARTIAL_FAILED', 'FAILED', 'TIMED_OUT', 'NEEDS_ATTENTION'];
 const verificationTtl = 10 * 60 * 1000;
 const verificationInterval = 60 * 1000;
 const maxVerificationAttempts = 5;
-
-function summarize(
-  statuses: string[],
-  deploymentSkipped: boolean,
-  releases: string[] = [],
-): NotificationSummary {
-  const summary: NotificationSummary = {
-    success: 0,
-    failed: 0,
-    skipped: 0,
-    needsAttention: 0,
-    deploymentSkipped,
-    releases,
-  };
-  for (const status of statuses) {
-    if (status === 'SUCCESS') summary.success++;
-    else if (status === 'NEEDS_ATTENTION' || status === 'RUNNING') summary.needsAttention++;
-    else if (status === 'FAILED' || status === 'PARTIAL_FAILED' || status === 'TIMED_OUT')
-      summary.failed++;
-    else summary.skipped++;
-  }
-  return summary;
-}
-
-function severity(stage: NotificationStage, status: string): NotificationLevel {
-  if (status === 'SUCCESS') return stage === 'ROLLBACK' ? 'WARNING' : 'NORMAL';
-  return status === 'PARTIAL_FAILED' && stage !== 'ROLLBACK' ? 'WARNING' : 'FAILURE';
-}
-
-function aggregateRollback(summary: NotificationSummary) {
-  if (summary.needsAttention) return 'NEEDS_ATTENTION';
-  if (summary.failed && summary.success) return 'PARTIAL_FAILED';
-  return summary.success ? 'SUCCESS' : 'FAILED';
-}
-
-interface StageEvent {
-  stage: NotificationStage;
-  status: string;
-  summary: NotificationSummary;
-}
 
 @Injectable()
 export class NotificationsService implements OnApplicationBootstrap {
@@ -88,160 +43,8 @@ export class NotificationsService implements OnApplicationBootstrap {
     this.mail.start();
   }
 
-  private async stageEvents(
-    tx: Transaction<Database>,
-    taskId: string,
-    status: string,
-    payload: TaskPayload,
-    result: { deploymentTaskId?: string },
-  ): Promise<StageEvent[]> {
-    const targets = await tx
-      .selectFrom('task_targets')
-      .select('status')
-      .where('task_id', '=', taskId)
-      .execute();
-    const statuses = targets.map((row) => row.status);
-    if (payload.serviceProtection) {
-      const summary = summarize(statuses.length ? statuses : [status], false);
-      summary.protectionAction = payload.serviceProtection.action;
-      return [{ stage: 'SERVICE_PROTECTION', status, summary }];
-    }
-    if (payload.pipeline?.mode === 'BUILD_ONLY') {
-      return [
-        {
-          stage: 'BUILD',
-          status,
-          summary: summarize(
-            statuses,
-            Boolean(payload.pipeline.deployAfterBuild && !result.deploymentTaskId),
-          ),
-        },
-      ];
-    }
-    const rollbacks = await tx
-      .selectFrom('deployment_records as d')
-      .innerJoin('task_targets as t', 't.id', 'd.task_target_id')
-      .where('t.task_id', '=', taskId)
-      .where('d.rollback_of_deployment_id', 'is not', null)
-      .select(['d.status', 'd.release_version'])
-      .execute();
-    const releases = [
-      ...new Set(
-        rollbacks.flatMap(({ status: releaseStatus, release_version }) =>
-          releaseStatus === 'SUCCESS' && /^[a-f0-9]{40,64}$/i.test(release_version ?? '')
-            ? [release_version!]
-            : [],
-        ),
-      ),
-    ].sort();
-    if (payload.pipeline?.rollbackOfDeploymentId)
-      return [{ stage: 'ROLLBACK', status, summary: summarize(statuses, false, releases) }];
-    const events: StageEvent[] = [{ stage: 'DEPLOY', status, summary: summarize(statuses, false) }];
-    if (rollbacks.length) {
-      const summary = summarize(
-        rollbacks.map((row) => row.status),
-        false,
-        releases,
-      );
-      events.push({ stage: 'ROLLBACK', status: aggregateRollback(summary), summary });
-    }
-    return events;
-  }
-
-  async recordTaskCompletion(tx: Transaction<Database>, taskId: string, now: number) {
-    const task = await tx
-      .selectFrom('tasks')
-      .innerJoin('projects', 'projects.id', 'tasks.project_id')
-      .where('tasks.id', '=', taskId)
-      .where('tasks.task_type', 'in', ['PIPELINE', 'SERVICE_PROTECTION'])
-      .where('tasks.status', 'in', resultStatuses)
-      .where('projects.deleted_at', 'is', null)
-      .select([
-        'tasks.project_id',
-        'tasks.service_id',
-        'tasks.environment_id',
-        'tasks.created_by',
-        'tasks.status',
-        'tasks.payload_json',
-        'tasks.result_json',
-      ])
-      .executeTakeFirst();
-    if (!task?.project_id) return;
-    const payload = JSON.parse(task.payload_json) as TaskPayload;
-    if (!payload.pipeline && !payload.serviceProtection) return;
-    const automated = isAutomaticTrigger(
-      payload.serviceProtection?.trigger ?? payload.pipeline?.triggerType,
-    );
-    const result = JSON.parse(task.result_json ?? '{}') as { deploymentTaskId?: string };
-    for (const event of await this.stageEvents(tx, taskId, task.status, payload, result)) {
-      const level = severity(event.stage, event.status);
-      const stored = await tx
-        .insertInto('notification_events')
-        .values({
-          id: randomUUID(),
-          task_id: taskId,
-          project_id: task.project_id,
-          service_id: task.service_id,
-          environment_id: task.environment_id,
-          stage: event.stage,
-          status: event.status,
-          level,
-          summary_json: JSON.stringify(event.summary),
-          created_at: now,
-        })
-        .onConflict((conflict) => conflict.columns(['task_id', 'stage']).doNothing())
-        .returning('id')
-        .executeTakeFirst();
-      if (!stored) continue;
-      let query = tx
-        .selectFrom('users as u')
-        .leftJoin('notification_preferences as p', 'p.user_id', 'u.id')
-        .where('u.status', '=', 'ACTIVE')
-        .where('u.role', 'in', eligibleRoles)
-        .select(['u.id', 'p.email', 'p.verified_at', 'p.email_enabled', 'p.minimum_level']);
-      if (automated) {
-        query = query
-          .innerJoin('notification_subscriptions as s', 's.user_id', 'u.id')
-          .where('s.project_id', '=', task.project_id)
-          .where('s.stage', '=', event.stage);
-      } else {
-        query = query.where('u.id', '=', task.created_by);
-      }
-      const recipients = await query.execute();
-      // Avoid SQLite's bind-parameter limit on large subscriber lists.
-      for (let offset = 0; offset < recipients.length; offset += 100) {
-        const batch = recipients.slice(offset, offset + 100).map((user) => ({
-          user,
-          notification: {
-            id: randomUUID(),
-            event_id: stored.id,
-            user_id: user.id,
-            created_at: now,
-          },
-        }));
-        await tx
-          .insertInto('user_notifications')
-          .values(batch.map(({ notification }) => notification))
-          .execute();
-        const jobs = batch.flatMap(({ user, notification }) =>
-          user.email &&
-          user.verified_at !== null &&
-          user.email_enabled === 1 &&
-          user.minimum_level &&
-          meetsMinimum(level, user.minimum_level)
-            ? [
-                {
-                  id: randomUUID(),
-                  notification_id: notification.id,
-                  status: 'PENDING',
-                  available_at: now,
-                },
-              ]
-            : [],
-        );
-        if (jobs.length) await tx.insertInto('notification_mail').values(jobs).execute();
-      }
-    }
+  recordTaskCompletion(tx: Transaction<Database>, taskId: string, now: number) {
+    return recordTaskNotices(tx, this.database.client, taskId, now);
   }
 
   private inbox(userId: string) {
@@ -306,6 +109,9 @@ export class NotificationsService implements OnApplicationBootstrap {
         'e.level',
         'e.summary_json',
         'mail.status as mailStatus',
+        'mail.attempts as mailAttempts',
+        'mail.error as mailReason',
+        'mail.available_at as mailAvailableAt',
       ]);
     if (filters.projectId) query = query.where('e.project_id', '=', filters.projectId);
     if (filters.level) query = query.where('e.level', '=', filters.level);
@@ -316,8 +122,11 @@ export class NotificationsService implements OnApplicationBootstrap {
       .orderBy('n.id', 'desc')
       .limit(200)
       .execute();
-    const taskItems = rows.map(({ summary_json, ...row }) => ({
+    const taskItems = rows.map(({ summary_json, mailAttempts, mailReason, mailAvailableAt, ...row }) => ({
       ...row,
+      ...(row.mailStatus && {
+        mailAttempts, mailReason, mailNextAt: row.mailStatus === 'PENDING' ? mailAvailableAt : null,
+      }),
       summary: JSON.parse(summary_json) as NotificationSummary,
     }));
     const [monitorItems, addressItems, capacityItems, operations] = await Promise.all([

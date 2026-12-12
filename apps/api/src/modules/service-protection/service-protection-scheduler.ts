@@ -20,7 +20,14 @@ export class ServiceProtectionScheduler implements OnApplicationBootstrap, OnMod
   }
 
   start() {
-    if (this.timer || this.stopped) return;
+    if (
+      this.timer ||
+      this.stopped ||
+      process.env.GO_CONTROL_MODULES?.split(',').some(
+        (m) => m.trim() === 'service-protection-scheduler',
+      )
+    )
+      return;
     const poll = () => {
       if (this.running) return;
       this.running = this.protection

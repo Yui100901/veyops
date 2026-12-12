@@ -193,6 +193,11 @@ export class OperationPlansService implements OnModuleInit {
       .executeTakeFirst();
     if (admin) await seedPlanTemplates(this.database.db, admin.id);
   }
+  compileSharedPlan(input: CreatePlanDto) {
+    const { entryStartId } = planDefinition(input);
+    if (!entryStartId) throw new BadRequestException('请选择公共执行图');
+    return { entryStartId };
+  }
   async list() {
     const plans = await this.database.db
       .selectFrom('operation_plans')
@@ -412,6 +417,7 @@ export class OperationPlansService implements OnModuleInit {
     }
     return {
       input: execution,
+      planRevision: plan.current_version,
       version: version.version,
       graph,
       confirmSavedSelection: (tx: Transaction<Database>) =>
@@ -428,9 +434,14 @@ export class OperationPlansService implements OnModuleInit {
           .set((eb) => ({ enabled: eb.ref('enabled') }))
           .where('id', '=', id)
           .where('enabled', '=', 1)
-          .returning('id')
+          .returning(['id', 'current_version'])
           .executeTakeFirst();
         if (!active) throw new BadRequestException('运维方案已禁用');
+        if (
+          input.expectedPlanRevision !== undefined &&
+          active.current_version !== input.expectedPlanRevision
+        )
+          throw new ConflictException('方案版本已变化，请重新预览');
       },
     };
   }
@@ -439,6 +450,7 @@ export class OperationPlansService implements OnModuleInit {
     const prepared = await this.prepareRun(id, input, userId);
     return {
       version: prepared.version,
+      planRevision: prepared.planRevision,
       ...(prepared.graph ? { graph: prepared.graph.preview } : {}),
     };
   }
@@ -468,6 +480,7 @@ export class OperationPlansService implements OnModuleInit {
         throw new ConflictException('请重新预览并确认运维执行图');
       const graph = execution.graph;
       const result = await this.database.db.transaction().execute(async (tx) => {
+        await execution.beforeInsert(tx);
         const result = await this.graphs.enqueueOperationBatchWithin(
           tx,
           graph,

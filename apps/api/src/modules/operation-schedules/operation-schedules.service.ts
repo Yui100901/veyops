@@ -1,3 +1,4 @@
+import { encryptionKey, goOwnsWorkerModule } from '../../core/config';
 import {
   BadRequestException,
   ConflictException,
@@ -7,8 +8,8 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { createHash, randomUUID } from 'node:crypto';
-import type { Kysely, Selectable, Transaction } from 'kysely';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
 import type { Database } from '../../core/database/schema';
 import { AuditService } from '../audit/audit.service';
@@ -117,7 +118,6 @@ function reviewSteps(payload: TaskPayload) {
 @Injectable()
 export class OperationSchedulesService {
   private readonly logger = new Logger(OperationSchedulesService.name);
-
   constructor(
     private readonly database: DatabaseService,
     private readonly plans: OperationPlansService,
@@ -214,7 +214,12 @@ export class OperationSchedulesService {
     };
   }
 
-  async preview(input: PreviewOperationScheduleDto, actor: Actor, id?: string) {
+  async preview(
+    input: PreviewOperationScheduleDto,
+    actor: Actor,
+    id?: string,
+    includeTargetHash = false,
+  ) {
     const existing = id ? await this.row(id, actor) : undefined;
     const result = await this.previewConfig(
       input,
@@ -241,6 +246,7 @@ export class OperationSchedulesService {
       };
     }
     return {
+      ...(includeTargetHash && { targetHash: result.approved.hash }),
       nextRunAt: result.upcoming[0] ?? null,
       upcoming: result.upcoming,
       targets: result.targets,
@@ -588,6 +594,46 @@ export class OperationSchedulesService {
       return updated;
     });
     return remove ? { success: true } : this.present(row);
+  }
+
+  async dispatchCanvasSlot(id: string, revision: number, due: number, signature: string) {
+    const expected = createHmac('sha256', encryptionKey())
+      .update(`veyops/canvas-slot/v1/${id}/${revision}/${due}`)
+      .digest();
+    if (
+      !goOwnsWorkerModule('operation-schedules') ||
+      !/^[a-f0-9]{64}$/.test(signature) ||
+      !timingSafeEqual(expected, Buffer.from(signature, 'hex'))
+    ) {
+      throw new ForbiddenException('定时任务凭证无效');
+    }
+    const now = Date.now();
+    if (due > now) throw new ConflictException('计划尚未到期');
+    const row = await this.database.db
+      .selectFrom('operation_schedules')
+      .selectAll()
+      .where('id', '=', id)
+      .where('revision', '=', revision)
+      .where('next_run_at', '=', due)
+      .where('status', '=', 'ENABLED')
+      .where('kind', '=', 'OPERATION_PLAN')
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('operation_plan_versions as v')
+            .select('v.id')
+            .whereRef('v.plan_id', '=', 'operation_schedules.source_id')
+            .whereRef('v.version', '=', 'operation_schedules.source_version')
+            .where(
+              this.database.client === 'postgres'
+                ? sql<boolean>`jsonb_typeof(v.definition_json::jsonb -> 'canvas')='object'`
+                : sql<boolean>`json_type(v.definition_json,'$.canvas')='object'`,
+            ),
+        ),
+      )
+      .executeTakeFirst();
+    if (row) await this.trigger(row, now);
+    return { accepted: true };
   }
 
   async tick(now = Date.now()) {

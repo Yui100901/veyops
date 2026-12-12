@@ -19,6 +19,7 @@ import {
   IsArray,
   IsBoolean,
   IsObject,
+  IsOptional,
   IsString,
   IsUUID,
   Matches,
@@ -51,6 +52,8 @@ class RestoreInput {
   @IsString() @Matches(/^(?:[a-zA-Z0-9][\w.-]{0,30})?$/) prefix!: string;
   @IsBoolean() start!: boolean;
   @IsBoolean() empty!: boolean;
+  @IsOptional() @IsObject() portMap?: Record<string, { ip: string; host: string }>;
+  @IsOptional() @IsObject() networkMap?: Record<string, string>;
   @IsObject() volumeMap!: Record<string, string>;
   @IsObject() bindMap!: Record<string, string>;
 }
@@ -105,6 +108,7 @@ class TransferController {
   ) {
     const { packageId, ...options } = body;
     for (const [map, valid] of [
+      [options.networkMap ?? {}, (p: string) => objectName.test(p)],
       [options.volumeMap, (p: string) => objectName.test(p)],
       [options.bindMap, safePath],
     ] as const) {
@@ -121,6 +125,12 @@ class TransferController {
     @Req() r: AuthRequest,
   ) {
     return this.service.confirm(id, r.user.id);
+  }
+  @Post('tasks/:id/retry-preview') retryPreview(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() r: AuthRequest,
+  ) {
+    return explain(this.service.retryPreview(id, r.user.id));
   }
   @Post('tasks/:id/cleanup') cleanup(
     @Param('id', ParseUUIDPipe) id: string,
@@ -141,6 +151,14 @@ class TransferController {
     @Req() r: AuthRequest,
   ) {
     return explain(this.packages.redeem(id, ticket, r.user.id));
+  }
+  @Post('packages/media-import') @Roles('ADMIN') importDM(@Req() r: AuthRequest) {
+    if (
+      !r.is('multipart/form-data') ||
+      (r.headers['content-encoding'] ?? 'identity') !== 'identity'
+    )
+      throw new BadRequestException('请上传 dm 归档或全部分卷');
+    return explain(this.packages.importDM(r, String(r.headers['content-type']), r.user.id));
   }
   @Post('packages/import') @Roles('ADMIN') upload(@Req() r: AuthRequest) {
     if (

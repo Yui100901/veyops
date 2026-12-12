@@ -1,5 +1,10 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
+import { sql } from 'kysely';
+import {
+  withTriggerLease,
+  renewTriggerLease,
+} from '../modules/execution-graphs/graph-trigger-lease';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -304,16 +309,21 @@ async function verify(databaseUrl?: string) {
       (await deliver('signed-once', signing('signed-once')).expect(202)).body.data.id,
       hook.id,
     );
-    const shadow = new GraphTriggersService(
-      database,
-      app.get(GraphRunnerService),
-      app.get(CredentialsService),
-      app.get(AuditService),
-      app.get(TaskHandlerRegistry),
-      app.get(RepositoryMetadataService),
-    );
+    const newPump = () =>
+      new GraphTriggersService(
+        database,
+        app.get(GraphRunnerService),
+        app.get(CredentialsService),
+        app.get(AuditService),
+        app.get(TaskHandlerRegistry),
+        app.get(RepositoryMetadataService),
+      );
+    const shadow = newPump();
     const worker = app.get(TaskWorkerService);
     await Promise.all([worker.tick(), shadow.tick()]);
+    // The worker starts the provider scan in the background so host claims stay responsive.
+    // Its event transaction may commit before the owning runner finishes advancing the graph.
+    await worker['graphScan']?.done;
     async function events(id: string) {
       return (await admin.get(triggers + '/' + id + '/events').expect(200)).body.data;
     }
@@ -335,9 +345,59 @@ async function verify(databaseUrl?: string) {
       );
     }
     const store = app.get(GraphTriggersService);
-    await Promise.all([store.tick(scheduled.nextAt), shadow.tick(scheduled.nextAt)]);
+    // Leave a durable slot on the old owner immediately before cutover.
+    const graphBinary = process.env.VEYOPS_GRAPH_GO_BINARY;
+    try {
+      delete process.env.VEYOPS_GRAPH_GO_BINARY;
+      await withTriggerLease(database.db, async () => {
+        await store['enqueueCron'](scheduled.nextAt);
+        if (graphBinary) process.env.VEYOPS_GRAPH_GO_BINARY = graphBinary;
+        await shadow.tick(scheduled.nextAt);
+        assert.equal((await events(scheduled.id))[0].status, 'PENDING');
+      });
+    } finally {
+      if (graphBinary) process.env.VEYOPS_GRAPH_GO_BINARY = graphBinary;
+    }
+    const [pending] = await events(scheduled.id);
+    assert.equal(pending.runId, null);
+    // Crash exactly when the event checkpoint is written, after inserting the
+    // run and node rows. The database must roll the whole submission back.
+    if (databaseUrl) {
+      await sql`CREATE FUNCTION fail_graph_checkpoint() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'fixture checkpoint interruption'; END $$`.execute(database.db);
+      await sql`CREATE TRIGGER fail_graph_checkpoint BEFORE UPDATE ON execution_graph_trigger_events
+        FOR EACH ROW WHEN (NEW.status='QUEUED') EXECUTE FUNCTION fail_graph_checkpoint()`.execute(
+        database.db,
+      );
+    } else {
+      await sql`CREATE TRIGGER fail_graph_checkpoint BEFORE UPDATE ON execution_graph_trigger_events
+        WHEN NEW.status='QUEUED' BEGIN SELECT RAISE(ABORT,'fixture checkpoint interruption'); END`.execute(
+        database.db,
+      );
+    }
+    const logicalRuns = () =>
+      database.db
+        .selectFrom('execution_flow_runs')
+        .select('id')
+        .where('idempotency_key', '=', 'trigger:' + pending.id)
+        .execute();
+    try {
+      await newPump().tick(scheduled.nextAt);
+      assert.deepEqual(await logicalRuns(), []);
+      assert.equal((await events(scheduled.id))[0].status, 'PENDING');
+    } finally {
+      if (databaseUrl) {
+        await sql`DROP TRIGGER fail_graph_checkpoint ON execution_graph_trigger_events`.execute(
+          database.db,
+        );
+        await sql`DROP FUNCTION fail_graph_checkpoint()`.execute(database.db);
+      } else await sql`DROP TRIGGER fail_graph_checkpoint`.execute(database.db);
+    }
+    await Promise.all([newPump().tick(scheduled.nextAt), shadow.tick(scheduled.nextAt)]);
+    assert.equal((await logicalRuns()).length, 1);
     const cron = await events(scheduled.id);
     assert.equal(cron.length, 1);
+    assert.equal(cron[0].id, pending.id);
     assert.equal(cron[0].eventId, String(scheduled.nextAt));
     const cronRun = (await admin.get(path + '/runs/' + cron[0].runId).expect(200)).body.data;
     assert.equal(cronRun.triggerType, 'CRON');
@@ -359,6 +419,17 @@ async function verify(databaseUrl?: string) {
     );
     await Promise.all([store.tick(), shadow.tick()]);
     assert.equal((await events(upstream.id)).length, 3);
+    // A stopped owner resumes after a different instance has acquired its lease.
+    // Its old token cannot commit a late observation or delete the new lease.
+    await withTriggerLease(database.db, async () => {
+      await database.db
+        .updateTable('system_settings')
+        .set({ updated_at: 0 })
+        .where('key', '=', 'execution-graphs:trigger-pump')
+        .execute();
+      await newPump().tick(scheduled.nextAt);
+      await assert.rejects(database.db.transaction().execute((tx) => renewTriggerLease(tx)));
+    });
 
     await admin
       .post(triggers + '/' + manual.id + '/invoke')
@@ -506,4 +577,22 @@ test('graph trigger commit supplies a condition when the run has no explicit com
   const bindings = { context: { triggerCommitSha: sha } };
   assert.equal(branchMatch(flow, condition, {}, bindings), 'TRUE');
   assert.equal(branchMatch(flow, condition, { commitSha: 'b'.repeat(40) }, bindings), 'FALSE');
+});
+
+test('graph rule previews skip the DST gap and schedule a repeated wall-clock minute only once', async () => {
+  const { graphCronSlots } = await import('../modules/execution-graphs/graph-cron.js');
+  const iso = (slots: number[]) => slots.map((ms) => new Date(ms).toISOString());
+  assert.deepEqual(
+    iso(
+      await graphCronSlots('30 2 * * *', 'America/New_York', Date.parse('2026-03-08T06:00:00Z'), 1),
+    ),
+    ['2026-03-09T06:30:00.000Z'],
+  );
+  assert.deepEqual(
+    iso(
+      await graphCronSlots('30 1 * * *', 'America/New_York', Date.parse('2026-11-01T05:00:00Z'), 3),
+    ),
+    ['2026-11-01T05:30:00.000Z', '2026-11-02T06:30:00.000Z', '2026-11-03T06:30:00.000Z'],
+  );
+  await assert.rejects(graphCronSlots('99 * * * *', 'UTC', Date.now(), 1), /Cron 表达式无效/);
 });

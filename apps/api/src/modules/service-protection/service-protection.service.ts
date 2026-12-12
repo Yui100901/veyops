@@ -7,6 +7,7 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { lockProjectGraph } from '../projects/project-guards';
 import type { Transaction } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
 import type { Database } from '../../core/database/schema';
@@ -20,6 +21,7 @@ import {
   PostgresProtectionEngine,
   ProtectionEngineError,
   type PhysicalCopy,
+  type ProtectionStage,
 } from './postgres-protection-engine';
 import {
   assertScope,
@@ -43,11 +45,21 @@ import {
   day,
   type Scope,
   type Config,
+  type Copy,
   type JobSnapshot,
   type Kind,
   type Trigger,
 } from './service-protection-data';
 import type { ProtectionInput } from './service-protection.dto';
+
+function registeredArchive(row: Copy, vaultServer: string): PhysicalCopy | null {
+  try {
+    const copy: PhysicalCopy | null = JSON.parse(row.physical_json);
+    return copy?.id === row.id && vaultServer === row.storage_server_id ? copy : null;
+  } catch {
+    return null;
+  }
+}
 
 type Tx = Transaction<Database>;
 const names: Record<Kind, string> = {
@@ -58,6 +70,7 @@ const names: Record<Kind, string> = {
 const safeErrors = new Set([
   'BACKUP_FAILED',
   'STORAGE_FAILED',
+  'TOOL_VERSION_MISMATCH',
   'INTEGRITY_FAILED',
   'ISOLATION_FAILED',
   'RESTORE_FAILED',
@@ -183,6 +196,7 @@ export class ServiceProtectionService implements OnModuleInit {
   }
   async save(scope: Scope, input: ProtectionInput, userId: string) {
     return this.database.db.transaction().execute(async (tx) => {
+      await lockProjectGraph(tx);
       await lockScope(tx, scope);
       const before = await tx
         .selectFrom('service_protection_configs')
@@ -441,6 +455,19 @@ export class ServiceProtectionService implements OnModuleInit {
         await lockScope(tx, scope);
         return fn(tx);
       });
+    const enter = async (stage: ProtectionStage) => {
+      await persist((tx) =>
+        this.audit.record(
+          job.created_by,
+          'service-protection.stage',
+          'service',
+          scope.serviceId,
+          { taskId: task.id, copyId: job.copy_id, stage },
+          tx,
+        ),
+      );
+      ctx.log(stage + '\n');
+    };
     let errorCode: string | null = 'AUTHORIZATION_CHANGED';
     try {
       const actor = await db
@@ -480,6 +507,7 @@ export class ServiceProtectionService implements OnModuleInit {
           config.source,
           config.storage,
           ctx.signal,
+          enter,
         );
         await persist(async (tx) => {
           await tx
@@ -509,13 +537,17 @@ export class ServiceProtectionService implements OnModuleInit {
       } else if (job.kind === 'VERIFY') {
         const row = await copyRow(db, scope.serviceId, job.copy_id!);
         if (row.status !== 'AVAILABLE') throw new Error();
+        const vault = originalVault(row, config.storage);
+        const archive = registeredArchive(row, vault.target.id);
+        if (!archive) throw new ProtectionEngineError('INTEGRITY_FAILED');
         const result = await this.engine.verify(
-          JSON.parse(row.physical_json) as PhysicalCopy,
-          originalVault(row, config.storage),
+          archive,
+          vault,
           config.validation!,
           config.check,
           config.source,
           ctx.signal,
+          enter,
         );
         const now = Date.now();
         await persist(async (tx) => {
@@ -539,21 +571,22 @@ export class ServiceProtectionService implements OnModuleInit {
               throw error;
             });
             const authorized = !!enrolled && identityMatches(vault.target, enrolled);
+            const archive = registeredArchive(item, vault.target.id);
             await tx
               .updateTable('service_protection_copies')
-              .set({ ...(authorized && { status: 'DELETING' }), delete_task_id: task.id })
+              .set({
+                ...(authorized && archive && { status: 'DELETING' }),
+                delete_task_id: task.id,
+              })
               .where('id', '=', id)
               .execute();
-            return { item, vault, authorized };
+            return { archive, vault, authorized };
           });
           if (!victim) continue;
           try {
             if (!victim.authorized) throw new ProtectionEngineError('AUTHORIZATION_CHANGED');
-            await this.engine.remove(
-              JSON.parse(victim.item.physical_json),
-              victim.vault,
-              ctx.signal,
-            );
+            if (!victim.archive) throw new ProtectionEngineError('INTEGRITY_FAILED');
+            await this.engine.remove(victim.archive, victim.vault, ctx.signal);
           } catch (error) {
             if (ctx.signal.aborted) throw new TaskLeaseUnavailableError();
             const failure =

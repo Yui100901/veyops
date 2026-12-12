@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import request from 'supertest';
+import { graphAgent } from './helpers/graph-gateway';
 import { ExecutionPlanIssueError } from '../core/execution-plan-issue';
 import { withIsolatedPostgres } from './helpers/isolated-postgres';
 
@@ -41,7 +41,7 @@ async function checkPlan(t: TestContext, url?: string) {
   try {
     configureApp(app);
     await app.init();
-    const api = request.agent(app.getHttpServer());
+    const api = await graphAgent(t, app);
     const base = '/api/v1';
     const post = (path: string, body: object) => api.post(base + path).send(body);
     const create = async (path: string, body: object) => {
@@ -217,9 +217,20 @@ async function checkPlan(t: TestContext, url?: string) {
         },
       })
       .expect(200);
+    const reopened = (await api.get(base + path).expect(200)).body.data;
+    assert.deepEqual(reopened.draft, response.body.data.draft);
+    const stale = await api.put(base + path + '/draft')
+      .send({ expectedRevision: draft.revision, definition: reopened.draft }).expect(409);
+    assert.equal(stale.body.error.details.currentRevision, reopened.revision);
     const { publishedVersion: version } = await create(path + '/publish', {
       expectedRevision: response.body.data.revision,
     });
+    const history = (await api.get(base + path + '/versions').expect(200)).body.data;
+    assert.equal(history[0].version, version);
+    const published = (await api.get(base + path + '/versions/' + version).expect(200)).body.data;
+    const restored = await create(path + '/versions/' + version + '/restore', { expectedRevision: reopened.revision });
+    assert.deepEqual(restored.draft, published.definition);
+    assert.equal(restored.revision, reopened.revision + 1);
     const args = { version };
     const fresh = await create(flow('fresh') + '/preview', args);
     assert.equal(snapshots.mock.callCount(), 1);
@@ -347,8 +358,9 @@ async function checkPlan(t: TestContext, url?: string) {
     const started = await run(flow('fresh'), refreshed).expect(201);
     assert.match(started.body.data.status, /QUEUED|RUNNING/);
   } finally {
+    // The gateway releases its SQLite handle in the preceding teardown hook.
+    t.after(() => rm(data, { recursive: true, force: true }));
     await app.close();
-    await rm(data, { recursive: true, force: true });
   }
 }
 

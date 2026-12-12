@@ -1,3 +1,8 @@
+import {
+  environmentFilePath,
+  repositoryEnvironmentValues,
+  type GraphEnvironmentFilePin,
+} from './graph-environment';
 import { withRemoteLock } from '../../infrastructure/ssh/operation-lock';
 import { ConflictException, Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
@@ -14,9 +19,18 @@ import {
 } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import { dataDirectory } from '../../core/config';
+import {
+  goWorkspaceCommand,
+  WorkspaceCommandError,
+} from '../../infrastructure/build-runner/go-workspace-command';
 import { ProcessRunnerService } from '../../infrastructure/build-runner/process-runner.service';
 import { executionVariableName } from '../../infrastructure/execution-variables';
-import { SshService, type SshOptions, type SshTarget } from '../../infrastructure/ssh/ssh.service';
+import {
+  SshService,
+  SshExecutionError,
+  type SshOptions,
+  type SshTarget,
+} from '../../infrastructure/ssh/ssh.service';
 import { artifactPathDigest, linuxArtifactDigest } from '../artifacts/artifact-physical-paths';
 import { BuildCommandError, BuildsService, enterSourceDirectory } from '../builds/builds.service';
 import { readOperationFacts } from '../operation-plans/operation-chain';
@@ -123,6 +137,19 @@ function remoteWorkspaceChecks() {
   ].join('\n');
 }
 
+function guardedWorkspaceCommand(workspace: FlowWorkspace, command: string, shared: boolean) {
+  return [
+    'set -eu',
+    `workspace=${q(workspace.path)}`,
+    `control=${q(remoteWorkspaceControl(workspace.path, workspace.runId))}`,
+    remoteControlChecks(ownership(workspace.runId, workspace.placement)),
+    `exec 9<"$control/${lockLeaf}"`,
+    shared ? 'flock -sn 9' : 'flock -n 9',
+    remoteWorkspaceChecks(),
+    `( exec 9<&-; exec /bin/sh -eu -c ${q(command)} )`,
+  ].join('\n');
+}
+
 @Injectable()
 export class FlowWorkspaceService {
   private readonly localOpen = new Map<string, Promise<string>>();
@@ -133,6 +160,46 @@ export class FlowWorkspaceService {
     private readonly repositories: RepositoryMetadataService,
     private readonly processes: ProcessRunnerService,
   ) {}
+
+  planTargetSource(
+    projectId: string,
+    input: Parameters<RepositoryMetadataService['planGraphCheckout']>[1],
+    target: SshTarget,
+  ) {
+    return this.ssh.withReleaseTarget(target, { timeout: 60 }, (binding, signal) =>
+      this.repositories.planGraphCheckout(projectId, input, { ...binding, signal }),
+    );
+  }
+
+  async targetEnvironmentFile(
+    projectId: string,
+    pin: Pick<GraphEnvironmentFilePin, 'repositoryId' | 'commitSha' | 'path'>,
+    access: GraphCheckoutSnapshot['access'] | undefined,
+    target: SshTarget,
+    signal?: AbortSignal,
+  ) {
+    const result = await this.ssh.withReleaseTarget(
+      target,
+      { timeout: 60, signal },
+      (binding, deadline) =>
+        this.repositories.readTargetGit(
+          projectId,
+          pin.repositoryId,
+          access,
+          { ...binding, signal: deadline },
+          {
+            action: 'file',
+            mode: 'COMMIT',
+            selected: pin.commitSha,
+            file: environmentFilePath(pin.path),
+          },
+        ),
+    );
+    const content = result.receipt.content;
+    return content === undefined
+      ? undefined
+      : repositoryEnvironmentValues(Buffer.from(content, 'base64'));
+  }
 
   readTargetFacts(target: SshTarget) {
     return readOperationFacts(this.ssh, target);
@@ -374,18 +441,17 @@ export class FlowWorkspaceService {
   ) {
     const control = remoteWorkspaceControl(workspace.path, workspace.runId);
     const remote = control + '/checkout-' + randomUUID();
-    const { command, credential } = await this.builds.prepareFlowTargetCheckout(
-      projectId,
-      source,
-      remote,
-    );
+    const native = !!process.env.VEYOPS_TARGET_GIT_GO_BINARY;
+    const fallback = native
+      ? undefined
+      : await this.builds.prepareFlowTargetCheckout(projectId, source, remote);
     const destination = posix.join(workspace.path, directory);
     const parent = posix.dirname(destination);
     let stdout = '';
     const options: SshOptions = {
       timeout: 300,
       signal: context.signal,
-      secrets: credential?.values,
+      secrets: fallback?.credential?.values,
       onData: (text, stream) => {
         if (stream === 'stdout') stdout = (stdout + text).slice(-16_000);
         else context.log(text, target.id);
@@ -393,6 +459,31 @@ export class FlowWorkspaceService {
     };
     await this.requireRemote(workspace, target, `umask 077; mkdir -- ${q(remote)}`, options);
     try {
+      let receipt: { commitSha: string; shallow: boolean } | undefined;
+      if (native) {
+        const result = await this.ssh.withReleaseTarget(
+          target,
+          { timeout: 300, signal: context.signal },
+          (binding, signal) =>
+            this.repositories.readTargetGit(
+              projectId,
+              source.repositoryId,
+              source.access,
+              { ...binding, signal },
+              {
+                action: 'checkout',
+                mode: 'COMMIT',
+                selected: source.commitSha,
+                staging: remote,
+                full: source.fullClone,
+              },
+            ),
+        );
+        receipt = result.receipt;
+        if (receipt.commitSha !== source.commitSha)
+          throw new ConflictException('目标端实际检出提交不一致');
+      }
+      const credential = fallback?.credential;
       if (credential)
         await this.ssh.uploadContent(target, credential.response, credential.path, {
           timeout: 30,
@@ -408,13 +499,15 @@ export class FlowWorkspaceService {
           `test ! -L ${q(destination)}`,
           `mkdir -p -- ${q(parent)}`,
           `test "$(realpath -e -- ${q(parent)})" = ${q(parent)}`,
-          command,
+          fallback?.command ??
+            `test "$(git -C ${q(remote + '/repo')} rev-parse HEAD)" = ${q(source.commitSha)}`,
           `test -d ${q(remote + '/repo')}`,
           `test ! -L ${q(remote + '/repo')}`,
           `mv -T -- ${q(remote + '/repo')} ${q(destination)}`,
         ].join('\n'),
         options,
       );
+      if (receipt) return { commitSha: receipt.commitSha, shallow: receipt.shallow, subject: '' };
       const match = /^VEYOPS_FLOW_GIT=([a-f0-9]{40}|[a-f0-9]{64}):(true|false)\s*$/m.exec(stdout);
       if (match?.[1] !== source.commitSha)
         throw new ConflictException('目标端实际检出提交与已确认版本不一致');
@@ -784,10 +877,46 @@ export class FlowWorkspaceService {
       return { exitCode: result.exitCode, directory };
     }
     const target = workspace.placement.target;
+    const command = enterSourceDirectory(workspace.path, directory) + '\n' + options.command;
+    if (process.env.VEYOPS_WORKSPACE_COMMAND_GO_BINARY) {
+      const exports =
+        Object.entries(values)
+          .map(([key, value]) => 'export ' + key + '=' + q(value))
+          .join('\n') + '\n';
+      const result = await this.ssh.withReleaseTarget(
+        target,
+        { timeout: options.timeout, signal: context.signal },
+        async (binding, signal) => {
+          try {
+            return await goWorkspaceCommand(
+              { ...binding, exports, command: guardedWorkspaceCommand(workspace, command, true) },
+              {
+                signal,
+                timeout: options.timeout,
+                secrets: [...secrets, ...Object.values(binding.credential)],
+                onData: (text) => context.log(text, target.id),
+              },
+            );
+          } catch (err) {
+            if (err instanceof WorkspaceCommandError && err.uncertain)
+              throw new SshExecutionError(err.message, 'NEEDS_ATTENTION', 'DISPATCHED');
+            if (signal.aborted)
+              throw new SshExecutionError(
+                '目标脚本已取消或超时',
+                context.signal.aborted ? 'CANCELLED' : 'TIMED_OUT',
+              );
+            throw err;
+          }
+        },
+      );
+      if (result.exitCode !== 0)
+        throw new BuildCommandError(result.exitCode, `目标端动作失败（退出码 ${result.exitCode}）`);
+      return { exitCode: result.exitCode, directory };
+    }
     const result = await this.requireRemote(
       workspace,
       target,
-      enterSourceDirectory(workspace.path, directory) + '\n' + options.command,
+      command,
       {
         timeout: options.timeout,
         signal: context.signal,
@@ -809,16 +938,7 @@ export class FlowWorkspaceService {
   ) {
     const result = await this.ssh.execute(
       target,
-      [
-        'set -eu',
-        `workspace=${q(workspace.path)}`,
-        `control=${q(remoteWorkspaceControl(workspace.path, workspace.runId))}`,
-        remoteControlChecks(ownership(workspace.runId, workspace.placement)),
-        `exec 9<"$control/${lockLeaf}"`,
-        shared ? 'flock -sn 9' : 'flock -n 9',
-        remoteWorkspaceChecks(),
-        `( exec 9<&-; exec /bin/sh -eu -c ${q(command)} )`,
-      ].join('\n'),
+      guardedWorkspaceCommand(workspace, command, shared),
       options,
     );
     if (result.exitCode !== 0)

@@ -31,6 +31,42 @@ function contains(column: Expression<unknown>, value: string) {
   return sql<boolean>`lower(${column}) like lower(${pattern}) escape '!'`;
 }
 
+const sensitiveAuditKeys = new Set([
+  'password',
+  'currentpassword',
+  'oldpassword',
+  'newpassword',
+  'passwordhash',
+  'token',
+  'accesstoken',
+  'refreshtoken',
+  'apikey',
+  'apisecret',
+  'secret',
+  'privatekey',
+  'passphrase',
+  'authorization',
+  'cookie',
+  'ciphertext',
+  'authtag',
+  'nonce',
+  'credentialnonce',
+  'plaintext',
+]);
+
+function auditDetail(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(auditDetail);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [
+      key,
+      sensitiveAuditKeys.has(key.replace(/[_-]/g, '').toLowerCase())
+        ? '[REDACTED]'
+        : auditDetail(item),
+    ]),
+  );
+}
+
 @Injectable()
 export class AuditService {
   constructor(private readonly database: DatabaseService) {}
@@ -52,7 +88,7 @@ export class AuditService {
         resource_type: resourceType,
         resource_id: resourceId,
         request_id: null,
-        details_json: JSON.stringify(detail),
+        details_json: JSON.stringify(auditDetail(detail)),
         created_at: Date.now(),
       })
       .execute();
@@ -121,7 +157,7 @@ export class AuditService {
       action: r.action,
       resourceType: r.resource_type,
       resourceId: r.resource_id,
-      detail: JSON.parse(r.details_json),
+      detail: auditDetail(JSON.parse(r.details_json)),
       createdAt: r.created_at,
     }));
   }

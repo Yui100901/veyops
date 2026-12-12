@@ -9,6 +9,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { sql, type Kysely } from 'kysely';
 import { DatabaseService } from '../../core/database/database.service';
+import { goOwnsWorkerModule } from '../../core/config';
 import type { Database } from '../../core/database/schema';
 import { AuditService } from '../audit/audit.service';
 import { ServersService } from '../servers/servers.service';
@@ -138,7 +139,7 @@ export class MonitoringService implements OnApplicationBootstrap, OnApplicationS
     if (process.env.WORKER_ENABLED !== 'false') this.start();
   }
   start() {
-    if (!this.timer) {
+    if (!this.timer && !goOwnsWorkerModule('monitor-sampling')) {
       this.timer = setInterval(
         () => void this.tick().catch(() => this.logger.warn('资源采集调度失败，下轮重试')),
         2000,
@@ -175,6 +176,12 @@ export class MonitoringService implements OnApplicationBootstrap, OnApplicationS
         })
         .where('id', '=', 1)
         .execute();
+      if (!current.enabled && old.enabled)
+        await tx
+          .updateTable('incident_snapshots')
+          .set({ status: 'INTERRUPTED' })
+          .where('status', '=', 'RUNNING')
+          .execute();
       if (current.enabled !== old.enabled || current.intervalSeconds !== old.intervalSeconds) {
         const hosts = await tx.selectFrom('monitor_hosts').select(['server_id', 'lease']).execute();
         for (const host of hosts)
@@ -223,6 +230,13 @@ export class MonitoringService implements OnApplicationBootstrap, OnApplicationS
         .where('server_id', '=', id)
         .executeTakeFirstOrThrow();
       const enabled = Number(input.enabled ?? !!host.enabled);
+      if (!enabled && host.enabled)
+        await tx
+          .updateTable('incident_snapshots')
+          .set({ status: 'INTERRUPTED' })
+          .where('server_id', '=', id)
+          .where('status', '=', 'RUNNING')
+          .execute();
       await tx
         .updateTable('monitor_hosts')
         .set({
@@ -358,7 +372,7 @@ export class MonitoringService implements OnApplicationBootstrap, OnApplicationS
     const db = this.database.db,
       now = Date.now(),
       s = await settings(db);
-    if (now >= this.pruneAt) {
+    if (now >= this.pruneAt && !goOwnsWorkerModule('monitor-snapshots')) {
       const cutoff = now - day * s.retentionDays;
       await db.deleteFrom('monitor_samples').where('at', '<', cutoff).execute();
       await db
@@ -531,14 +545,15 @@ export class MonitoringService implements OnApplicationBootstrap, OnApplicationS
         })
         .where('server_id', '=', id)
         .where('lease', '=', lease)
+        .where('lease_until', '>', Date.now())
         .executeTakeFirst();
       if (saved.numUpdatedRows === 0n) {
-        // A configuration change invalidates the result but reserves its SSH slot until completion.
+        // Release an expired or invalidated claim only if it still belongs to this collector.
         await tx
           .updateTable('monitor_hosts')
           .set({ lease: null, lease_until: 0 })
           .where('server_id', '=', id)
-          .where('lease', '=', 'cancelled:' + lease)
+          .where('lease', 'in', [lease, 'cancelled:' + lease])
           .execute();
       } else {
         await tx
