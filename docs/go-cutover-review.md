@@ -25,16 +25,18 @@ VEYOPS_BINARY="$PWD/artifacts/veyops" node tools/go-wave7/route-ownership.cjs ar
 | 身份、权限、项目、仓库、服务、凭据、门户 | Go 复核当前会话、角色、项目范围与凭据版本。写入和审计共用事务 | TestAccessBoundaries、角色与浏览器对照、Git repository sources |
 | COMMAND、OPERATION_PLAN、CONFIG_FILE | 内嵌 Worker 领取目标任务，执行前复核资源绑定。运维画布和定时槽使用同一确认与防重逻辑 | TestNativeOperationPlanCanvas、TestFencingAndRecovery、OpenSSH 双机分发恢复 |
 | GRAPH_MODULE | Go 编译 FLOW_V2、冻结目标和输入、推进分支汇合、审批及取消。工作区、路径和镜像经身份及摘要核验后登记 | TestGraphPathRun、TestGraphGitCheckout、TestGraphTargetBatches、TestGraphServiceSourceReview |
-| APP_TRANSFER、SERVICE_PROTECTION | Go 执行应用备份、迁移恢复、PostgreSQL 物理备份、独立演练与清理。远端仍需部署说明中列出的操作系统工具 | TestNativeAppMedia、TestProtectionWorker、Docker Engine smoke |
+| APP_TRANSFER、SERVICE_PROTECTION | Go 执行应用备份、迁移恢复、PostgreSQL 物理备份、独立演练与清理。远端仍需部署说明中列出的操作系统工具 | TestNativeAppMedia、TestApplicationBackup、TestProtectionWorker、Docker Engine smoke |
 | DOCKER_FLEET、IMAGE_OPERATION、IMAGE_REBUILD | Go 通过 SSH 和 Docker SDK 读取目标、同步镜像、迁移、重建及核查回执。旧网关的同步预览与确认由同一个旧执行端负责 | TestFleetPreviewWorker、双 daemon、私有 Registry、历史标签覆盖 |
 | PIPELINE | 仅保留旧记录查询与回退。现行发布通过执行图受理。旧版未结束的流水线由原执行器排空，交接检查列出不兼容实例 | TestStandaloneHandoff、TestTaskHandoff、TestGraphHandoff |
-| AI | Go 保存会话、连续回执、工具审批、权限与故障处置。可选 Node 子进程使用 stdio v2，停用后人工入口独立工作 | TestAgentFlowApproval、TestAgentRepair、TestAgentHostApprovals、TestSourceProposalApproval、浏览器断线恢复 |
+| AI | Go 保存会话、连续回执、工具审批、权限与故障处置。可选 Node 子进程使用 stdio v2，停用后人工入口独立工作 | TestAgentFlowApproval、TestAgentRepair、TestAgentHostApprovals、TestAgentImageTransferRevocation、TestSourceProposalApproval、浏览器断线恢复 |
 
 启动装配见 [config.go](../internal/bootstrap/config.go) 和 [handoff.go](../internal/bootstrap/handoff.go)。地址、主机配置和服务观测由 Go 定时采样。监控、运行时发现、服务日志、邮件、外部任务、运维计划、服务保护、触发器、图推进、失败诊断、过期预览、配置文件、工作区和日志清理由同一宿主调度。旧 TS 的 hooks、triggers 和 PIPELINE 不再生成新发布。SQLite 整实例切换，禁止新旧 Worker 同时领取。PostgreSQL 若仍在分域验证，双方须同时限制领取、续租、回收与调度范围。
 
 ## 已复核的故障边界
 
 - 预览流发送前单独复核操作者，不修改并发目标使用的快照。凭据更新、服务归属变化、目标身份变化及旧审批均需重新预览。
+- AI 跨机镜像迁移和导出在归档完成后、目标写入前重新核准授权。删除镜像时在持有引用锁的事务中复核，撤权后中止后续写入。
+- 离线备份从数据库快照列出已登记的加密应用迁移包，检查包头和大小，跳过临时解密目录。含应用包的新备份需先用 Go 离线恢复至空目录和新库，再用旧版运行。早期版本的升级及旧备份缺少应用包时的处理见[安装说明](go-install.md)和[备份说明](BACKUP.md)。
 - 开始节点按顺序合并变量集、仓库文件和变量。敏感值只保留引用或来源，在发送命令前解析，禁止把明文写入任务快照和 SSH 参数。仓库文件只允许人工运行。旧触发器启用标记不能代替自动执行授权。
 - 任务在远端已接收、平台尚未收到完成回执时中断，需要核对远端。分支、PR、镜像、容器替换和发布结果不明时，重复确认不能直接重发。保留任务、审批及审计记录用于对账。
 - 旧 PENDING 触发事件和到期且无法领取的旧任务阻止启动。离线 `check-standalone` 还检查未来任务、人工审批、外部租约、旧活动图和缺少授权的启用规则。先在旧端暂停对应规则，切换后由管理员预检并重新启用。

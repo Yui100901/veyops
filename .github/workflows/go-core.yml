@@ -74,12 +74,12 @@ jobs:
             TestGraphPathRun/{sqlite,postgres} TestGraphServiceSourceReview/{sqlite,postgres} \
             TestNativeGraphTriggers/{sqlite,postgres} TestGraphTargetBatches/{sqlite,postgres} \
             TestNativeOperationPlanCanvas/{sqlite,postgres} TestProtectionWorker/{sqlite,postgres} \
-            TestNativeAppMedia/{sqlite,postgres} TestFleetPreviewWorker/{sqlite,postgres} \
+            TestNativeAppMedia/{sqlite,postgres} TestFleetPreviewWorker/{sqlite,postgres} TestApplicationBackup/{sqlite,postgres} \
             TestArtifactPruneSSH/{sqlite,postgres} TestAgentFailureSweep/{sqlite,postgres} \
             TestAgentRepair/{sqlite,postgres} TestStandaloneHandoff \
             TestLegacyTriggerHandoff/{sqlite,postgres} TestGraphTargetFacts/{sqlite,postgres} \
             TestAgentFlowApproval/{sqlite,postgres} TestAgentFlowGitDrift/{sqlite,postgres} \
-            TestAgentHostApprovals/{sqlite,postgres} TestAgentImageRead/{sqlite,postgres} \
+            TestAgentHostApprovals/{sqlite,postgres} TestAgentImageRead/{sqlite,postgres} TestAgentImageTransferRevocation/{sqlite,postgres} \
             TestSourceProposalApproval/{sqlite,postgres} TestAgentSourceChanges/{sqlite,postgres}
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/veyops" ./cmd/veyops
       - name: Record installed HTTP handlers, upstream routes and workload fixtures

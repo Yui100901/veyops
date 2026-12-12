@@ -59,7 +59,7 @@ curl -fsS http://127.0.0.1:3000/readyz/worker
 
 ## 离线备份与恢复
 
-在解压后的 `veyops` 目录中，以运行服务时相同的配置执行。以下示例使用已停机的 SQLite 实例，目标为从未使用的隔离目录。先准备只允许服务账号访问的 `/srv/backups`，并将主密钥另存。备份包含数据库、日志、本地托管产物和配置，不包含独立保存的密钥、远端工作区或远端镜像。
+在解压后的 `veyops` 目录中，以运行服务时相同的配置执行。以下示例使用已停机的 SQLite 实例，目标为从未使用的隔离目录。先准备只允许服务账号访问的 `/srv/backups`，并将主密钥另存。Go 备份包含数据库、日志、本地托管产物、配置和已登记的加密应用迁移包，不包含独立保存的密钥、远端工作区或远端镜像。
 
 ```sh
 set -eu
@@ -78,11 +78,32 @@ set -eu
 
 ## 从旧版交接
 
+**先确认数据库版本。** Go 的 `migrate` 可以创建新库，已有库必须符合冻结基线 `4757176a9e33888eb86dceee6f0e86a2789b6f1f`。它会核对 92 条 Kysely 迁移记录（最后一条为 `093_git_sources`）和实际表结构。原版 `v1.0.0` 只到 `005_batch_operations`，不能直接换用 Go 镜像启动。版本号相同的安装也需检查 `SELECT name FROM kysely_migration ORDER BY name`。禁止补写账本、删除旧库或改用空库绕过检查。
+
 1. 记录原始提交、镜像摘要、数据库版本、Compose 项目名、数据卷与配置。核对同一修订的 `http-route-ownership` 报告，包括每组路由、表写入点、任务和定时器。按项目实际使用的流程在无 Nest 的副本上验证，特别检查触发、执行、产物、发布、监控与 AI 工具。尚未移交的任务种类不得继续受理。
 2. 暂停写流量与自动触发，停止领取，记录待执行和在途任务、目标、触发槽、日志位置及回执。排空或核查未完成操作。对于旧版 split-worker 部署，使用原 Compose 配置执行 `docker compose --profile split-worker stop -t 45 worker veyops`。同时检查宿主机服务和其他容器，确保没有其他写入者。禁止删除卷。
 3. 停机后保留一份不可变备份。SQLite 复制整个数据目录及数据库相关文件。PostgreSQL 用 `pg_dump -Fc` 备份，另存数据目录。用新目录、新库或独立卷演练还原，确保演练环境无法连接生产 SSH、仓库与通知目标。切换前处理所有结果未知的操作，保存人工核对记录，不直接重发。
-4. 使用指向隔离副本的 `DATABASE_CLIENT` 和 `DATABASE_PATH` 或 `DATABASE_URL`，完成数据库迁移后运行 `./start.sh check-standalone`。退出码为 0 表示队列、触发器和活动执行图通过交接检查。出现错误时，先在旧执行端核查或排空对应任务和执行流，再对更新后的副本复查。
-5. 只有一个 Go 实例接管。清除 `COMPOSE_PROFILES=split-worker`、`WORKER_ENABLED=false`、`TASK_EXECUTOR=ts` 和旧网关分流变量。启动脚本拒绝前三类冲突。检查旧租约已经释放，核对 `/readyz/worker`、迁移账本、历史运行与当前服务版本，再恢复流量。切换初期逐项检查同一触发槽和确认标识仅执行一次。
+4. 对早期数据库，先按下节在停机副本补齐 TypeScript 迁移。已达到冻结基线可跳过该步骤。进入 Go 安装目录，确认 `DATA_DIR`、`DATABASE_CLIENT` 和 `DATABASE_PATH` 或 `DATABASE_URL` 都指向隔离副本，路径使用绝对路径，运行 `./veyops migrate`，成功后运行 `./start.sh check-standalone`。退出码为 0 表示队列、触发器和活动执行图通过交接检查。出现错误时，先在旧执行端核查或排空对应任务和执行流，再对更新后的副本复查。
+5. 演练通过后，在停写期间用最终完整副本重复同一升级和检查过程，确认数据、配置和任务回执一致，保留原库和原卷。将正式配置指向通过检查的副本，只有一个 Go 实例接管。清除 `COMPOSE_PROFILES=split-worker`、`WORKER_ENABLED=false`、`TASK_EXECUTOR=ts` 和旧网关分流变量。启动脚本拒绝前三类冲突。检查旧租约已经释放，核对 `/readyz/worker`、迁移账本、历史运行与当前服务版本，再恢复流量。切换初期逐项检查同一触发槽和确认标识仅执行一次。
+
+### 早期数据库升级至冻结基线
+
+先保存原库及整个数据目录，并单独留存仍需查询的旧项目依赖、项目视图和定时命令配置。历史迁移会删除项目依赖表和视图表，停用旧命令模板计划。核对影响并准备相应的运维方案后再切换。不要对唯一数据副本执行这些操作。
+
+在冻结提交的独立源码目录执行。下例使用 Node 24 和已还原的 SQLite 副本。先确认目录和库文件确实来自原实例，避免误建新库。使用 PostgreSQL 时，将下例中设置 SQLite 和检查库文件的三行改为导出 `DATABASE_CLIENT=postgres` 和指向隔离副本的 `DATABASE_URL`，并在目标 schema 复查迁移账本。
+
+```sh
+set -eu
+test "$(git rev-parse HEAD)" = 4757176a9e33888eb86dceee6f0e86a2789b6f1f
+npm ci
+export DATA_DIR=/srv/veyops-rehearsal/data
+export DATABASE_CLIENT=sqlite
+export DATABASE_PATH="$DATA_DIR/database/app.db"
+test -s "$DATABASE_PATH"
+npm run db:migrate
+```
+
+也可在同一冻结提交构建的旧镜像中，用 `node apps/api/dist/core/database/migrate.js` 作为一次性容器命令，明确挂载已还原的独立卷并使用隔离库连接。两种命令都只运行历史数据库迁移。完成后回到上面的第 4 步，使用原主密钥，核对项目、用户、凭据、任务日志及应用包。任一步报错时暂停交接，保留失败副本用于排查。旧版本回退时须区分升级前的原库和升级后的副本。
 
 ### 交接检查的范围
 
@@ -101,6 +122,8 @@ set -eu
 ## 回退
 
 先暂停入口和自动调度，记录切换后新增的写入和远端结果，停止 Go 并等待排空。备份切换后的数据库与数据目录，在隔离副本验证旧版本对新增数据的兼容性。确认兼容后，使用先前记录的镜像、主密钥和配置启动旧版，核对新增凭据、会话、任务日志、在途状态和远端记录。若新增写入无法被旧版读取，应保持暂停并完成数据对账。直接覆盖为迁移前快照会丢失切换后的写入。
+
+含 `.veyapp` 文件的新备份需要用 Go 的离线命令还原到空目标，冻结版 TypeScript 备份工具不接受这些路径。核对旧程序可以读取还原后的库和文件，再切回旧程序。旧备份中未包含的应用包须从停机副本单独找回，详见[备份与恢复](BACKUP.md)。
 
 仓库中的 `Dockerfile.nest` 和 `docker-compose.nest.yml` 用于构建和验证过渡环境。冻结基线为 `4757176a9e33888eb86dceee6f0e86a2789b6f1f`。旧版独立 Worker 必须在 API 配置了 `WORKER_ENABLED=false` 并确认 Go 已退出之后启用。仅在完成兼容验证后恢复任务受理，核对重复确认不会重放结果不明的远端操作。
 

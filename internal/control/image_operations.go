@@ -86,6 +86,14 @@ func (q *request) imageJobAccess(j *taskworker.Job, targets ...sshTarget) error 
 	if !allowed {
 		return imageConflict("镜像任务租约或执行权限已变化")
 	}
+	// DELETE holds the reference locks and SQLite's writer. Reuse this
+	// transaction for the last grant check; all other operations have
+	// already run the queue guard immediately before imageJobAccess.
+	if q.tx != nil && j.AgentAction {
+		if err := q.api.CheckAgentAction(q.Context(), q.tx, j.ID, j.Raw); err != nil {
+			return err
+		}
+	}
 	ids := make([]string, len(targets))
 	for i, t := range targets {
 		ids[i] = t.ID

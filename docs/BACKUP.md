@@ -4,6 +4,16 @@
 
 通过部署环境或密码管理器独立保存原有的 `ENCRYPTION_KEY`，恢复时使用相同的密钥。开发实例自动生成的 `DATA_DIR/config/encryption.key` 也需要单独保管。外部 `.env`、数据库账号、容器 Registry 内的镜像及部署目标端的数据各自保留。备份文件可能包含敏感日志和应用数据，请按生产数据限制目录访问。
 
+## 已登记的应用迁移包
+
+Go 版在线和离线备份都以同一份数据库快照中的 `docker_app_packages` 为准，复制 `DATA_DIR/app-transfers/<UUID>.veyapp` 成品密文。SQLite 从备份快照读取登记记录，PostgreSQL 通过 `pg_export_snapshot()` 与 `pg_dump` 共享快照。备份不遍历应用包临时目录，不复制未登记文件、`work-*` 工作区或解密后的内容。已登记文件缺失、为符号链接、长度与登记不符或密钥包头认证失败会阻止备份发布。
+
+备份清单使用主密钥认证，下载、校验和恢复会核对整个密文的 SHA-256。恢复时 `app-transfers` 目录必须为空或不存在。校验和只能证明备份后的字节一致。切换前在隔离环境打开应用包恢复预览，验证解密、内容和签名，不要确认执行。
+
+Go 可还原未包含应用包的旧版备份。旧版备份可能只保存了登记记录，校验成功无法补回缺失文件。还原到空目标后、启动前，按源库快照的 `SELECT id, bytes FROM docker_app_packages` 核对应用包清单。对缺失项，从同一停机副本的 `app-transfers` 目录单独复制同名的普通 `.veyapp` 文件，禁止跟随链接或覆盖已有文件。核对长度、复制前后 SHA-256 和服务账号读权限，沿用原主密钥及签名信任配置。若找不到原文件，保留原卷并暂停交接。早于该功能的数据库没有此表。
+
+冻结版 TypeScript 备份工具不接受包含 `app-transfers` 的新清单。回退时先使用 Go 离线恢复到隔离空目标，完成兼容性核对后再由旧服务读取数据。早期版本升级数据库的步骤见安装包 README 或仓库中的 `docs/go-install.md`。
+
 ## 控制台
 
 管理员可在「系统设置 → 备份管理」创建在线备份、核对备份完整性并下载 `.tar.gz`。备份存放在 `DATA_DIR/backups`。通过 CLI 创建并放在该目录下的备份也可在页面管理，目录名需以字母或数字开头，由最多 96 个字母、数字、下划线或短横线组成。旧版页面下载需要服务端有 `tar`。Go 版直接生成归档。
@@ -48,7 +58,7 @@ docker compose -p veyops-rehearsal --env-file restore.env run --rm --no-deps vey
 docker compose -p veyops-rehearsal --env-file restore.env run --rm --no-deps veyops ./start.sh check-standalone
 ```
 
-`backup`、`migrate` 和 `check-standalone` 均为一次性命令，不启动 HTTP 服务和 Worker。备份目录必须是新路径，恢复时 SQLite 目标数据库须不存在。PostgreSQL 需要兼容的 `pg_dump` 和 `pg_restore`，目标库首个可用 schema 须为空并与源同名。目标的日志、产物和配置目录应为空。任何一步失败后暂停交接，先检查错误和目标状态。Go 服务启动即启用内嵌 Worker，不能设置 `WORKER_ENABLED=false` 启动只读实例。
+`backup`、`migrate` 和 `check-standalone` 均为一次性命令，不启动 HTTP 服务和 Worker。备份目录必须是新路径，恢复时 SQLite 目标数据库须不存在。PostgreSQL 需要兼容的 `pg_dump` 和 `pg_restore`，目标库首个可用 schema 须为空并与源同名。目标的日志、产物、应用迁移包和配置目录应为空。任何一步失败后暂停交接，先检查错误和目标状态。Go 服务启动即启用内嵌 Worker，不能设置 `WORKER_ENABLED=false` 启动只读实例。
 
 ## 旧版 TypeScript 对照环境
 

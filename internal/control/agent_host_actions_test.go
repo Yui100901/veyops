@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/Yui100901/veyops/internal/taskworker"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"golang.org/x/crypto/ssh"
@@ -107,6 +108,32 @@ func testAgentHostApprovals(t *testing.T, driver, location string) {
 			t.Fatal("image approval replay", reply)
 		}
 		check(task, true)
+		if input["operation"] == "DELETE" {
+			// Keep the submitting user, lease, target and SSH identity valid.
+			// Only the AI permission changes during the inventory refresh.
+			job := &taskworker.Job{ID: task, Owner: "fixture", Attempt: 1, AgentAction: true}
+			var raw string
+			if err := q.row("update tasks set lease_owner=?,attempt_count=?,lease_expires_at=? where id=? returning payload_json", job.Owner, job.Attempt, now()+60000, task).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			job.Raw = []byte(raw)
+			hosts, err := q.sshTargets([]string{images.server})
+			if err != nil {
+				t.Fatal(err)
+			}
+			guard := func(want bool) {
+				t.Helper()
+				_, err := q.jobTransaction(func() (any, error) { return nil, q.imageJobAccess(job, hosts...) })
+				if (err == nil) != want {
+					t.Fatalf("locked deletion permission expected %v, got %v", want, err)
+				}
+			}
+			guard(true)
+			f.put(t, "update ai_conversations set permission_mode='READ_ONLY' where id=?", conversation)
+			guard(false)
+			f.put(t, "update ai_conversations set permission_mode='CONFIRM' where id=?", conversation)
+			guard(true)
+		}
 		f.put(t, "update users set role='VIEWER'")
 		check(task, false)
 		f.put(t, "update users set role='OPERATOR'")

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"github.com/Yui100901/veyops/internal/store"
 	"github.com/Yui100901/veyops/internal/transport"
@@ -123,21 +124,52 @@ func tool(ctx context.Context, name, dsn string, args ...string) ([]byte, error)
 	}
 	return b, nil
 }
-func snapshot(ctx context.Context, c Config, out string) (Database, error) {
+func snapshot(ctx context.Context, c Config, out string) (Database, []appEntry, error) {
 	d := Database{Client: c.Client}
+	location := c.Location
 	if c.Client == "sqlite" {
-		return d, sqliteSnapshot(ctx, c.Location, out)
+		if err := sqliteSnapshot(ctx, c.Location, out); err != nil {
+			return d, nil, err
+		}
+		location = out
+	} else {
+		name, _, migrated, err := schemaInfo(ctx, c.Location)
+		if err != nil {
+			return d, nil, err
+		}
+		if !migrated {
+			return d, nil, errors.New("source schema is not a Veyops database")
+		}
+		d.Schema = name
 	}
-	name, _, m, e := schemaInfo(ctx, c.Location)
-	if e != nil {
-		return d, e
+	db, err := store.Open(ctx, c.Client, location, true)
+	if err != nil {
+		return d, nil, err
 	}
-	if !m {
-		return d, errors.New("source schema is not a Veyops database")
+	defer db.Close()
+	var opts *sql.TxOptions
+	if c.Client == "postgres" {
+		opts = &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
 	}
-	d.Schema = name
-	_, e = tool(ctx, "pg_dump", c.Location, "--format=custom", "--strict-names", "--no-privileges", "--no-tablespaces", "--schema", pgx.Identifier{name}.Sanitize(), "--file", out)
-	return d, e
+	tx, err := db.BeginTx(ctx, opts)
+	if err != nil {
+		return d, nil, err
+	}
+	defer tx.Rollback()
+	apps, err := appCatalog(ctx, tx)
+	if err != nil {
+		return d, nil, err
+	}
+	if c.Client == "postgres" {
+		// Use the same snapshot for the catalogue and the dump. Packages
+		// registered while pg_dump is running belong to the next backup.
+		var token string
+		if err = tx.QueryRowContext(ctx, "select pg_export_snapshot() where current_schema()=$1", d.Schema).Scan(&token); err != nil {
+			return d, nil, err
+		}
+		_, err = tool(ctx, "pg_dump", c.Location, "--snapshot", token, "--format=custom", "--strict-names", "--no-privileges", "--no-tablespaces", "--schema", pgx.Identifier{d.Schema}.Sanitize(), "--file", out)
+	}
+	return d, apps, err
 }
 
 var schemaEntry = regexp.MustCompile(`^\d+; \d+ \d+ SCHEMA - `)

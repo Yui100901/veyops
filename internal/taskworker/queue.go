@@ -54,7 +54,8 @@ func (q *Queue) sql(s string) string {
 }
 
 type Job struct {
-	repair, agentAction     bool
+	repair                  bool
+	AgentAction             bool
 	ID, Kind, Owner, LogKey string
 	Attempt                 int
 	Raw                     []byte
@@ -251,7 +252,7 @@ func (q *Queue) claim(ctx context.Context) (*Job, error) {
 	var key string
 	e = tx.QueryRowContext(ctx, q.sql(`update tasks set status='RUNNING',lease_owner=$1,lease_expires_at=$2,heartbeat_at=$3,started_at=$3,updated_at=$3,attempt_count=attempt_count+1 where id=$4 and status='PENDING' returning task_type,attempt_count,payload_json,coalesce(log_file_key,''),coalesce(idempotency_key,'')`), q.owner, t+leaseTime.Milliseconds(), t, id).Scan(&j.Kind, &j.Attempt, &j.Raw, &j.LogKey, &key)
 	j.repair = strings.HasPrefix(strings.ToLower(key), "ai-repair:")
-	j.agentAction = strings.HasPrefix(strings.ToLower(key), "ai-action:")
+	j.AgentAction = strings.HasPrefix(strings.ToLower(key), "ai-action:")
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -262,7 +263,7 @@ func (q *Queue) claim(ctx context.Context) (*Job, error) {
 }
 
 func (q *Queue) checkAgent(ctx context.Context, tx *sql.Tx, j *Job) error {
-	if j.agentAction {
+	if j.AgentAction {
 		if q.CheckAgentAction == nil {
 			return ErrLease
 		}
