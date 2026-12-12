@@ -25,6 +25,7 @@ const ownerKey = "worker:sqlite-owner"
 const prefix = "go-worker/"
 
 type Queue struct {
+	GraphCommands   bool
 	Schedules       bool
 	ImageDownloads  bool
 	ImageOperations bool
@@ -49,6 +50,8 @@ type Job struct {
 	ID, Kind, Owner, LogKey string
 	Attempt                 int
 	Raw                     []byte
+	graph                   *GraphCommand
+	graphServer             string
 }
 type Target struct {
 	ID, Name, Host, Username, CredentialID, CredentialNonce, HostKeyFingerprint, DockerSocketPath string
@@ -66,6 +69,7 @@ type Plan struct {
 	MaxParallel, Timeout    int
 	OperationChain          *Chain
 	CanvasWorkspace         *CanvasWorkspace
+	GraphCommand            *GraphCommand
 }
 type Binding struct {
 	Target Target
@@ -158,9 +162,14 @@ func (q *Queue) eligible() string {
 	common := types + " and origin='USER' and deleted_at is null and (idempotency_key is null or " + exclusions + ")"
 
 	if q.db.Dialect == "postgres" {
-		return common + ` and not (payload_json::jsonb ?| array['aiRepair','graphModule','pipeline','simplifiedAction','environment'])`
+		common += ` and not (payload_json::jsonb ?| array['aiRepair','graphModule','pipeline','simplifiedAction','environment'])`
+	} else {
+		common += ` and json_type(payload_json,'$.aiRepair') is null and json_type(payload_json,'$.graphModule') is null and json_type(payload_json,'$.pipeline') is null and json_type(payload_json,'$.simplifiedAction') is null and json_type(payload_json,'$.environment') is null`
 	}
-	return common + ` and json_type(payload_json,'$.aiRepair') is null and json_type(payload_json,'$.graphModule') is null and json_type(payload_json,'$.pipeline') is null and json_type(payload_json,'$.simplifiedAction') is null and json_type(payload_json,'$.environment') is null`
+	if q.GraphCommands {
+		return "((" + common + ") or (" + linkedGraphTask + "))"
+	}
+	return common
 }
 func (q *Queue) claim(ctx context.Context) (*Job, error) {
 	tx, e := q.db.BeginTx(ctx, nil)
@@ -182,6 +191,11 @@ func (q *Queue) claim(ctx context.Context) (*Job, error) {
 		return nil, e
 	}
 	ready := q.sql(" and exists(select 1 from task_targets candidate where candidate.task_id=tasks.id and candidate.status='PENDING' and not exists(select 1 from (" + serverqueue.Waiting + ") earlier where earlier.server_id=candidate.server_id and (earlier.queued_at<coalesce(candidate.execution_queued_at,tasks.created_at) or (earlier.queued_at=coalesce(candidate.execution_queued_at,tasks.created_at) and earlier.id<candidate.id))) and (select count(*) from (" + serverqueue.Occupying + ") busy where busy.server_id=candidate.server_id)<$2)")
+	if q.GraphCommands {
+		// Linked remote nodes inherit an already admitted flow slot. They
+		// are deliberately absent from both serverqueue unions.
+		ready = " and ((task_type='GRAPH_MODULE' and exists(select 1 from execution_node_runs n join execution_flow_runs r on r.id=n.run_id where n.task_id=tasks.id and r.status='RUNNING')) or (task_type<>'GRAPH_MODULE' " + ready + "))"
+	}
 	sel := "select id from tasks where status='PENDING' and available_at<=" + q.sql("$1") + " and " + q.eligible() + ready + order
 	var id string
 	if e = tx.QueryRowContext(ctx, sel, t, limit).Scan(&id); errors.Is(e, sql.ErrNoRows) {
@@ -227,6 +241,11 @@ func (q *Queue) change(ctx context.Context, j *Job, allowCancel bool, f func(*sq
 	}
 	if !allowCancel && status != "RUNNING" {
 		return context.Canceled
+	}
+	if !allowCancel && j.Kind == "GRAPH_MODULE" {
+		if e = q.checkGraphCommand(ctx, tx, j); e != nil {
+			return e
+		}
 	}
 	if e = f(tx, status); e != nil {
 		return e

@@ -225,6 +225,13 @@ func (h *Host) Run(ctx context.Context) error {
 	}
 }
 func (h *Host) runJob(parent context.Context, j *Job) {
+	var p Plan
+	parseErr := json.Unmarshal(j.Raw, &p)
+	// The binding is immutable throughout this attempt. Authorization is
+	// still checked in the transaction for each dispatch and log append.
+	if parseErr == nil && j.Kind == "GRAPH_MODULE" && len(p.Targets) == 1 {
+		j.graph, j.graphServer = p.GraphCommand, p.Targets[0].ID
+	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	stopped := make(chan struct{})
@@ -248,9 +255,10 @@ func (h *Host) runJob(parent context.Context, j *Job) {
 			}
 		}
 	}()
-	var p Plan
 	forced := ""
-	if e := json.Unmarshal(j.Raw, &p); e != nil || p.MaxParallel < 1 || p.Timeout < 1 || (p.Strategy != "SEQUENTIAL" && p.Strategy != "PARALLEL") || (p.OperationChain == nil && len(p.Steps) == 0) {
+	if parseErr != nil || p.MaxParallel < 1 || p.Timeout < 1 || (p.Strategy != "SEQUENTIAL" && p.Strategy != "PARALLEL") || (p.OperationChain == nil && len(p.Steps) == 0) {
+		forced = "FAILED"
+	} else if j.Kind == "GRAPH_MODULE" && (p.GraphCommand == nil || p.CanvasWorkspace == nil || p.Interactive || p.OperationChain != nil || len(p.Targets) != 1) {
 		forced = "FAILED"
 	} else if j.Kind == "IMAGE_OPERATION" && (h.ImageDownload == nil || len(p.Targets) == 0 || (!h.queue.ImageOperations && len(p.Targets) != 1) || len(p.Steps) != 1 || p.Steps[0].Command != "" || p.Interactive || p.OperationChain != nil) {
 		forced = "FAILED"
@@ -405,7 +413,13 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 	}
 	steps, result := p.route(ctx, b.Target, probe, check)
 	var workspace *canvasSession
-	if p.CanvasWorkspace != nil && result.Status == "SUCCESS" {
+	first := true
+	if j.Kind == "GRAPH_MODULE" {
+		workspace, first = p.graphSession(steps)
+		if workspace == nil {
+			result, steps = failed("", "执行图命令绑定无效"), nil
+		}
+	} else if p.CanvasWorkspace != nil && result.Status == "SUCCESS" {
 		if j.Kind != "OPERATION_PLAN" || p.OperationChain == nil {
 			result, steps = failed("", "工作区任务类型无效"), nil
 		} else {
@@ -446,7 +460,7 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 		} else {
 			command := s.Command
 			if workspace != nil {
-				command = workspace.script(s, i == 0, i == len(steps)-1, result.Status == "SUCCESS")
+				command = workspace.script(s, first && i == 0, i == len(steps)-1, result.Status == "SUCCESS")
 			}
 			r = h.execute(step, b.Target, command, emit, check)
 		}

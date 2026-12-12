@@ -228,7 +228,9 @@ func serve(ctx context.Context, standalone bool) error {
 			worker.CleanAllArchivedLogs = standalone
 			if standalone {
 				// The mixed host keeps Nest as the only graph execution owner.
+				queue.GraphCommands = true
 				api.GraphRunner = graphadvance.New(writer)
+				api.GraphRunner.Wake = worker.Wake
 				api.GraphRunner.Guard = queue.CheckOwner
 				worker.Maintenance = append(worker.Maintenance,
 					periodicScan(time.Second, func(ctx context.Context, _ int64) error {

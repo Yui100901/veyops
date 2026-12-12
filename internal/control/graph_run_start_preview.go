@@ -121,7 +121,7 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 	}
 	for _, n := range nodes {
 		switch at(n, "type") {
-		case "START", "END", "LOG", "DELAY", "PARALLEL", "JOIN", "CONDITION", "SWITCH":
+		case "START", "END", "LOG", "DELAY", "PARALLEL", "JOIN", "CONDITION", "SWITCH", "SHELL", "CHECK", "BUILD":
 		default:
 			return nil, controlRunUnavailable()
 		}
@@ -182,6 +182,9 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 		}
 	}
 	snapshot := object{"inputs": inputs, "environmentSet": nil, "checkoutProvenance": object{}, "parameterSources": object{}, "credentials": object{}, "simplified": plan, "deliveries": object{}, "children": object{}}
+	if err := graphadvance.BindCommands(flow, snapshot); err != nil || plan["commandDigest"] != nil && q.api.GraphRunner == nil {
+		return nil, controlRunUnavailable()
+	}
 	selection, missing, err := graphadvance.Select(flow, snapshot)
 	if err != nil {
 		return nil, controlRunUnavailable()
@@ -247,6 +250,7 @@ func (p *controlRunPlan) previewData(in graphStart) object {
 	simple := selectFields(plan, "environmentEntries", "finish", "artifactInputs", "sources")
 	simple["location"], simple["serverId"], simple["serverName"] = "TARGET", target["id"], target["name"]
 	simple["workspaceRetention"] = at(plan, "finish", "workspaceRetention")
+	scripts := []object{}
 	nodes := make([]object, 0, len(p.selection.Order))
 	routes := make([]object, 0, len(items(p.flow["edges"])))
 	conditional := map[string]int{}
@@ -261,6 +265,9 @@ func (p *controlRunPlan) previewData(in graphStart) object {
 	certain := map[string]bool{p.selection.Order[0]: true}
 	for _, id := range p.selection.Order {
 		n := findObject(items(p.flow["nodes"]), "id", id)
+		if n["type"] == "SHELL" || n["type"] == "CHECK" || n["type"] == "BUILD" {
+			scripts = append(scripts, object{"flowId": in.flowID, "nodeId": id, "nodeName": n["name"], "serverId": target["id"], "serverName": target["name"], "directory": firstValue(at(n, "shell", "directory"), at(n, "build", "repoPath"), ".")})
+		}
 		nodes = append(nodes, object{"nodeId": id, "name": n["name"], "type": n["type"], "selected": slices.Contains(p.selection.Selected, id), "conditional": false})
 		for _, i := range p.selection.Incoming[id] {
 			edge := routes[i]
@@ -274,7 +281,7 @@ func (p *controlRunPlan) previewData(in graphStart) object {
 	}
 	return object{"projectId": in.project, "graphId": p.graphID, "flowId": in.flowID, "flowName": p.flow["name"],
 		"version": in.version, "configurationHash": p.digest, "environmentSet": nil, "parameters": object{}, "parameterSources": object{},
-		"routing": routes, "nodes": nodes, "deliveries": []any{}, "checkouts": []any{}, "scripts": []any{}, "gates": []any{},
+		"routing": routes, "nodes": nodes, "deliveries": []any{}, "checkouts": []any{}, "scripts": scripts, "gates": []any{},
 		"executionPlan": object{"targets": []any{}, "settings": []any{}, "environmentFiles": []any{}, "variables": []any{}, "deferred": []any{}},
 		"planSections":  object{"开始配置与交付": p.digest}, "simplified": simple}
 }

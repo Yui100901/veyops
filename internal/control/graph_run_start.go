@@ -201,6 +201,9 @@ func (q *request) insertControlRun(in graphStart, p *controlRunPlan, run string)
 	if err != nil {
 		return err
 	}
+	if at(p.snapshot, "simplified", "commandDigest") != nil {
+		p.snapshot["commandToken"] = uuid.NewString()
+	}
 	t := max(now(), lastFlow+1, lastTask+1)
 	if _, err = q.exec(`insert into environments(id,project_id,name,slug,environment_type,created_at,updated_at)
 		values(?,?,'执行图','_veyops_graph','CUSTOM',?,?) on conflict(id) do nothing`, deliveryexec.GraphScopeID("delivery-scope", in.project), in.project, t, t); err != nil {
