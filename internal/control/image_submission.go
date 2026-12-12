@@ -24,11 +24,9 @@ type imageReview struct {
 }
 
 func (b imageBatch) capture(q *request) (imageReview, error) {
-	sources := map[string][]imageSelection{}
 	ids := slices.Clone(b.targets)
 	for _, s := range b.selections {
 		if s.server != "" {
-			sources[s.server] = append(sources[s.server], s)
 			ids = append(ids, s.server)
 		}
 	}
@@ -37,6 +35,16 @@ func (b imageBatch) capture(q *request) (imageReview, error) {
 	hosts, err := q.sshTargets(ids)
 	if err != nil {
 		return imageReview{}, err
+	}
+	return b.captureHosts(q, hosts)
+}
+
+func (b imageBatch) captureHosts(q *request, hosts []sshTarget) (imageReview, error) {
+	sources := map[string][]imageSelection{}
+	for _, s := range b.selections {
+		if s.server != "" {
+			sources[s.server] = append(sources[s.server], s)
+		}
 	}
 	// The engine probes use no SQL transaction. Results are collected in
 	// server ID order, independent of network completion order.
@@ -71,7 +79,7 @@ func (b imageBatch) capture(q *request) (imageReview, error) {
 			})
 		})
 	}
-	if err = g.Wait(); err != nil {
+	if err := g.Wait(); err != nil {
 		return imageReview{}, err
 	}
 	v := imageReview{hosts: hosts, engines: map[string]string{}, items: []imageRemoval{}, canDelete: b.operation == "DELETE"}
@@ -185,75 +193,79 @@ func (q *request) submitImages() (any, error) {
 		return nil, reject(409, "删除范围或保护状态已变化，请重新预览")
 	}
 	return q.write(operator, false, func(q *request) (any, error) {
-		current, err := b.registrySnapshot(q, true)
-		if err != nil {
-			return nil, err
-		}
-		if !maps.Equal(registry, current) {
-			return nil, reject(409, "镜像仓库或凭据已变化，请重新确认")
-		}
-		targets, err := q.checkedImageTargets(v.hosts, true)
-		if err != nil {
-			return nil, err
-		}
-		tasks := make([]object, 0, len(b.selections))
-		for _, s := range b.selections {
-			op := object{"operation": b.operation, "reference": s.ref}
-			if s.server != "" {
-				op["source"], op["imageId"] = targets[s.server], s.id
-			}
-			if registry != nil {
-				op["registry"] = registry
-			}
-			if b.container != nil {
-				op["container"] = b.container
-			}
-			if b.newRef != "" {
-				op["newReference"] = b.newRef
-			}
-			if b.destination != "" {
-				op["destination"] = b.destination
-			}
-			if b.directory != "" {
-				op["directory"] = b.directory
-			}
-			if b.operation == "DELETE" {
-				for _, item := range v.items {
-					if item.ID == s.id && item.Server == s.server {
-						op["deletionIdentity"] = item.Identity
-						break
-					}
-				}
-				if !targetDigest.MatchString(field(op, "deletionIdentity")) {
-					return nil, reject(409, "镜像删除预览不完整")
-				}
-			}
-			dest := b.targets
-			if len(dest) == 0 {
-				dest = []string{s.server}
-			}
-			ids := dest
-			if s.server != "" && (len(dest) > 1 || dest[0] != s.server) {
-				op["destinationServerIds"] = dest
-				ids = distinct(append([]string{s.server}, dest...))
-			}
-			participants := make([]sshTarget, 0, len(ids))
-			engines := map[string]string{}
-			for _, id := range ids {
-				participants = append(participants, targets[id])
-				if engine := v.engines[id]; engine != "" {
-					engines[id] = engine
-				}
-			}
-			op["engineIds"] = engines
-			task, err := q.enqueueImage(op, participants, dest, "")
-			if err != nil {
-				return nil, err
-			}
-			tasks = append(tasks, task)
-		}
-		return object{"tasks": tasks}, nil
+		return q.submitImageBatch(b, registry, v)
 	})
+}
+
+func (q *request) submitImageBatch(b imageBatch, registry object, v imageReview) (object, error) {
+	current, err := b.registrySnapshot(q, true)
+	if err != nil {
+		return nil, err
+	}
+	if !maps.Equal(registry, current) {
+		return nil, reject(409, "镜像仓库或凭据已变化，请重新确认")
+	}
+	targets, err := q.checkedImageTargets(v.hosts, true)
+	if err != nil {
+		return nil, err
+	}
+	tasks := make([]object, 0, len(b.selections))
+	for _, s := range b.selections {
+		op := object{"operation": b.operation, "reference": s.ref}
+		if s.server != "" {
+			op["source"], op["imageId"] = targets[s.server], s.id
+		}
+		if registry != nil {
+			op["registry"] = registry
+		}
+		if b.container != nil {
+			op["container"] = b.container
+		}
+		if b.newRef != "" {
+			op["newReference"] = b.newRef
+		}
+		if b.destination != "" {
+			op["destination"] = b.destination
+		}
+		if b.directory != "" {
+			op["directory"] = b.directory
+		}
+		if b.operation == "DELETE" {
+			for _, item := range v.items {
+				if item.ID == s.id && item.Server == s.server {
+					op["deletionIdentity"] = item.Identity
+					break
+				}
+			}
+			if !targetDigest.MatchString(field(op, "deletionIdentity")) {
+				return nil, reject(409, "镜像删除预览不完整")
+			}
+		}
+		dest := b.targets
+		if len(dest) == 0 {
+			dest = []string{s.server}
+		}
+		ids := dest
+		if s.server != "" && (len(dest) > 1 || dest[0] != s.server) {
+			op["destinationServerIds"] = dest
+			ids = distinct(append([]string{s.server}, dest...))
+		}
+		participants := make([]sshTarget, 0, len(ids))
+		engines := map[string]string{}
+		for _, id := range ids {
+			participants = append(participants, targets[id])
+			if engine := v.engines[id]; engine != "" {
+				engines[id] = engine
+			}
+		}
+		op["engineIds"] = engines
+		task, err := q.enqueueImage(op, participants, dest, "")
+		if err != nil {
+			return nil, err
+		}
+		tasks = append(tasks, task)
+	}
+	return object{"tasks": tasks}, nil
 }
 
 func (q *request) enqueueImage(op object, participants []sshTarget, destinations []string, key string) (object, error) {

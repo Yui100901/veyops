@@ -27,6 +27,7 @@ const prefix = "go-worker/"
 type Queue struct {
 	ServiceProtection  bool
 	CheckAgentRepair   func(context.Context, *sql.Tx, string, []byte) error
+	CheckAgentAction   func(context.Context, *sql.Tx, string, []byte) error
 	RecordAgentFailure func(context.Context, *sql.Tx, string, int64) error
 	GraphCommands      bool
 	Schedules          bool
@@ -53,7 +54,7 @@ func (q *Queue) sql(s string) string {
 }
 
 type Job struct {
-	repair                  bool
+	repair, agentAction     bool
 	ID, Kind, Owner, LogKey string
 	Attempt                 int
 	Raw                     []byte
@@ -162,6 +163,9 @@ func (q *Queue) eligible() string {
 		kinds += ",'CONFIG_FILE'"
 	}
 	exclusions := "idempotency_key not like 'execution-flow:%' and idempotency_key not like 'ai-repair:%'"
+	if q.CheckAgentAction == nil {
+		exclusions += " and idempotency_key not like 'ai-action:%'"
+	}
 	if !q.Schedules {
 		exclusions += " and idempotency_key not like 'operation-schedule:%'"
 	}
@@ -247,6 +251,7 @@ func (q *Queue) claim(ctx context.Context) (*Job, error) {
 	var key string
 	e = tx.QueryRowContext(ctx, q.sql(`update tasks set status='RUNNING',lease_owner=$1,lease_expires_at=$2,heartbeat_at=$3,started_at=$3,updated_at=$3,attempt_count=attempt_count+1 where id=$4 and status='PENDING' returning task_type,attempt_count,payload_json,coalesce(log_file_key,''),coalesce(idempotency_key,'')`), q.owner, t+leaseTime.Milliseconds(), t, id).Scan(&j.Kind, &j.Attempt, &j.Raw, &j.LogKey, &key)
 	j.repair = strings.HasPrefix(strings.ToLower(key), "ai-repair:")
+	j.agentAction = strings.HasPrefix(strings.ToLower(key), "ai-action:")
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -256,7 +261,13 @@ func (q *Queue) claim(ctx context.Context) (*Job, error) {
 	return &j, tx.Commit()
 }
 
-func (q *Queue) checkRepair(ctx context.Context, tx *sql.Tx, j *Job) error {
+func (q *Queue) checkAgent(ctx context.Context, tx *sql.Tx, j *Job) error {
+	if j.agentAction {
+		if q.CheckAgentAction == nil {
+			return ErrLease
+		}
+		return q.CheckAgentAction(ctx, tx, j.ID, j.Raw)
+	}
 	if !j.repair {
 		return nil
 	}
@@ -321,7 +332,7 @@ func (q *Queue) beginStep(ctx context.Context, j *Job, b Binding, s Step, index 
 	}
 	input, _ := json.Marshal(map[string]any{"name": s.Name, "timeout": s.Timeout})
 	e := q.change(ctx, j, false, func(tx *sql.Tx, _ string) error {
-		if err := q.checkRepair(ctx, tx, j); err != nil {
+		if err := q.checkAgent(ctx, tx, j); err != nil {
 			return err
 		}
 		_, e := tx.ExecContext(ctx, q.sql(`insert into task_steps(id,task_id,task_target_id,execution_target_key,step_key,step_order,step_type,status,input_json,started_at) values($1,$2,$3,$4,$5,$6,'SSH_COMMAND','RUNNING',$7,$8)`), id, j.ID, b.RowID, b.Target.ID, key, index, string(input), q.now())

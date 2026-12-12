@@ -233,6 +233,11 @@ func (q *request) resolveGraphGitTarget(in graphStart, flow object, id string, b
 		}
 	}
 	pin := graphGitPin{binding: graphGitBinding(in, target, bindings)}
+	if in.probeGuard != nil {
+		if err := in.probeGuard(q, pin.binding); err != nil {
+			return graphGitPin{err: err}
+		}
+	}
 	release, err := q.api.Connections.Acquire(q.Context(), net.JoinHostPort(t.Host, strconv.Itoa(t.Port)), false)
 	if err != nil {
 		return graphGitPin{err: err}
@@ -260,6 +265,11 @@ func (q *request) resolveGraphGitTarget(in graphStart, flow object, id string, b
 			row, err := q.repoState(in.project, field(src, "repositoryId"))
 			if err != nil || row["clone_url"] != access["clone_url"] || row["credential_id"] != access["credential_id"] || row["current_nonce"] != access["credentialNonce"] || row["credential_id"] != nil && q.api.Vault == nil {
 				return reject(409, "仓库连接或凭据已变化")
+			}
+			if in.probeGuard != nil {
+				if err := in.probeGuard(q, pin.binding); err != nil {
+					return err
+				}
 			}
 			user, password, err := q.checkoutAuth(row)
 			if err != nil {
@@ -302,6 +312,9 @@ func (q *request) resolveGraphGitTarget(in graphStart, flow object, id string, b
 					current, e := q.repoState(in.project, field(src, "repositoryId"))
 					if e != nil || current["clone_url"] != row["clone_url"] || current["credential_id"] != row["credential_id"] || current["current_nonce"] != row["current_nonce"] || current["credential_status"] != row["credential_status"] {
 						return reject(409, "仓库连接或凭据已变化")
+					}
+					if in.probeGuard != nil {
+						return in.probeGuard(q, pin.binding)
 					}
 					return nil
 				}

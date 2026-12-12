@@ -79,8 +79,24 @@ func TestGraphTargetFacts(t *testing.T) {
 		if len(items(batch["targets"])) != 1 || at(items(batch["targets"])[0], "preview", "simplified", "targetFacts", "OS") != "debian" {
 			t.Fatal(batch)
 		}
-		call("run-targets", object{"version": 1, "expectedConfigurationHash": batch["configurationHash"], "idempotencyKey": "facts-batch"}, 201)
+		receipt := call("run-targets", object{"version": 1, "expectedConfigurationHash": batch["configurationHash"], "idempotencyKey": "facts-batch"}, 201)
+		// A failed member must receive a fresh server probe at preview and again
+		// at retry. Replaying the accepted retry must not attempt another probe.
+		member := field(obj(items(receipt["runs"])[0]), "runId")
+		f.put(t, "update execution_flow_runs set status='FAILED' where id=?", member)
+		path := "projects/" + f.project + "/execution-graph/batches/" + field(receipt, "batchId") + "/members/" + member + "/"
+		retryPreview := ruleResponse(t, f.call(t, "POST", path+"preview-retry", object{}, nil), 201)
+		retryBody := object{"expectedConfigurationHash": retryPreview["configurationHash"]}
+		reply.Store(linux)
+		ruleResponse(t, f.call(t, "POST", path+"retry", retryBody, nil), 409)
+		reply.Store("os=debian\nprobeComplete=1\n")
+		accepted := ruleResponse(t, f.call(t, "POST", path+"retry", retryBody, nil), 201)
 		before := calls.Load()
+		duplicate := ruleResponse(t, f.call(t, "POST", path+"retry", retryBody, nil), 201)
+		if accepted["runId"] != duplicate["runId"] || before != calls.Load() {
+			t.Fatal("retried a completed member twice")
+		}
+
 		trigger := object{"name": "Auto decisions", "kind": "API", "flowId": "start", "version": 1, "enabled": true}
 		t.Setenv("VEYOPS_AUTO_DELIVERY_TRIGGERS", "")
 		f.post(t, "", trigger, 403)
@@ -93,6 +109,10 @@ func TestGraphTargetFacts(t *testing.T) {
 			t.Fatal("unauthorized probe", out)
 		}
 		f.put(t, "update servers set automatic_execution_credential_nonce=?", key.Nonce)
+		// A layout-only edit to the published version must not invalidate
+		// the reviewed decision or require granting access all over again.
+		obj(items(flow["nodes"])[1])["position"] = object{"x": 25, "y": 44}
+		f.put(t, "update execution_graph_versions set definition_json=?", encode(f.def))
 		if out := f.post(t, "/"+id+"/invoke", object{"eventId": "allowed"}, 202); out["status"] != "QUEUED" || calls.Load() != before+1 {
 			t.Fatal(out)
 		}

@@ -74,6 +74,11 @@ func (h *Host) captureGraphImages(ctx context.Context, j *Job, t Target) ([]Grap
 				return errGraphPath
 			}
 			r.EngineID, r.ImageID, r.Platform = engine, id, platform
+			if d.Push != nil {
+				if err := h.pushGraphImage(ctx, j, t, c, d, r); err != nil {
+					return err
+				}
+			}
 		}
 		if eg, err := graphEngineID(ctx, c); err != nil || eg != engine {
 			return errGraphPath
@@ -104,7 +109,7 @@ func commitGraphImages(ctx context.Context, tx *sql.Tx, project string, t Target
 	}
 	for i, d := range g.Images {
 		r := receipts[i]
-		var built, platform, recipe any
+		var registryID, recipe any
 		if d.Source == "BUILT_IN" {
 			original, err := readGraphBuild(ctx, tx, g.RunID, d.BuildNodeID)
 			if err != nil || original.ImageID != r.ImageID || original.EngineID != r.EngineID || original.Platform != r.Platform ||
@@ -113,20 +118,28 @@ func commitGraphImages(ctx context.Context, tx *sql.Tx, project string, t Target
 			}
 			data, _ := json.Marshal(map[string]any{"sources": provenance, "contextPath": r.BuildInputs.ContextPath, "dockerfile": r.BuildInputs.Dockerfile,
 				"digest": r.BuildInputs.Digest, "buildArgs": []string{}, "isolated": false})
-			built, platform, recipe = r.ImageID, r.Platform, string(data)
+			recipe = string(data)
 		}
 		ref := d.Reference(g.RunID)
-		physical, _ := json.Marshal(map[string]string{"kind": "DOCKER_IMAGE", "location": "DOCKER_ENGINE", "owner": "EXTERNAL", "engineId": r.EngineID,
-			"imageId": r.ImageID, "imageReference": ref, "platform": r.Platform, "serverId": t.ID, "hostKeyFingerprint": t.HostKeyFingerprint})
+		physicalData := map[string]any{"kind": "DOCKER_IMAGE", "location": "DOCKER_ENGINE", "owner": "EXTERNAL", "engineId": r.EngineID,
+			"imageId": r.ImageID, "imageReference": ref, "platform": r.Platform, "serverId": t.ID, "hostKeyFingerprint": t.HostKeyFingerprint}
+		if d.Push != nil {
+			if r.Published == nil || r.Published.RegistryID != d.Push.RegistryID || r.Published.RegistryURL != d.Push.RegistryURL {
+				return errGraphPath
+			}
+			physicalData["publishedImage"] = r.Published
+			registryID = r.Published.RegistryID
+		}
+		physical, _ := json.Marshal(physicalData)
 		location, _ := json.Marshal([]any{"DOCKER_ENGINE", []any{t.ID, []any{r.EngineID, r.ImageID}}})
 		physicalKey := fmt.Sprintf("%x", sha256.Sum256(location))
 		logical, instance := graphArtifactIdentity(project, g.RunID, d.ID, t.ID)
 		err := one(tx.ExecContext(ctx, `insert into artifacts(id,logical_artifact_id,project_id,service_id,artifact_definition_id,artifact_type,artifact_name,
 		 artifact_kind,storage_type,storage_key,server_id,graph_run_id,graph_node_run_id,physical_json,physical_key,
-		 verification_status,verified_at,created_at,source_manifest,source_commit,built_image_id,built_image_platform,image_build_recipe)
-		 select $1,$2,$3,$4,$5,'DOCKER_IMAGE',$6,'DOCKER_IMAGE','REMOTE_IMAGE',$7,$8,$9,$10,$11,$12,'AVAILABLE',$13,$13,1,$14,$15,$16,$17
+		 verification_status,verified_at,created_at,source_manifest,source_commit,built_image_id,built_image_platform,image_build_recipe,registry_id,image_repository,image_tag,image_digest)
+		 select $1,$2,$3,$4,$5,'DOCKER_IMAGE',$6,'DOCKER_IMAGE','REMOTE_IMAGE',$7,$8,$9,$10,$11,$12,'AVAILABLE',$13,$13,1,$14,$15,$16,$17,$18,$6,$19,$15
 		 where not exists(select 1 from artifacts where physical_key=$12 and lifecycle_state='CLEANING')`,
-			instance, logical, project, graphScopedService(project, g.ServiceID), d.ID, d.Name, ref, t.ID, g.RunID, g.NodeRowID, string(physical), physicalKey, now, commit, built, platform, recipe))
+			instance, logical, project, graphScopedService(project, g.ServiceID), d.ID, d.Name, ref, t.ID, g.RunID, g.NodeRowID, string(physical), physicalKey, now, commit, r.ImageID, r.Platform, recipe, registryID, "run-"+g.RunID))
 		if err != nil {
 			return err
 		}

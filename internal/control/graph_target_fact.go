@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net"
 	"strconv"
 	"sync"
@@ -49,6 +50,20 @@ func hasGraphFacts(flow object) bool {
 	return false
 }
 
+// Layout-only edits update node positions on a published version. They
+// change neither the approved actions nor the target fact being requested.
+func graphFactFlowHash(flow object) string {
+	execution := maps.Clone(flow)
+	nodes := make([]any, 0, len(items(flow["nodes"])))
+	for _, raw := range items(flow["nodes"]) {
+		node := maps.Clone(obj(raw))
+		delete(node, "position")
+		nodes = append(nodes, node)
+	}
+	execution["nodes"] = nodes
+	return selectionHash(execution)
+}
+
 // First select using known input values. Select a second time only if an
 // actual target-dependent node was reachable. An empty completed probe
 // resolves to a non-match/default, distinct from an unresolved decision.
@@ -57,13 +72,16 @@ func selectWithTargetFacts(in graphStart, flow, target, snapshot object) (flowru
 	if err != nil {
 		return selection, "", controlRunUnavailable()
 	}
+	if !hasGraphFacts(flow) {
+		return selection, missing, nil
+	}
 	for _, id := range selection.Selected {
 		n := findObject(items(flow["nodes"]), "id", id)
 		if graphFact(n) == "" {
 			continue
 		}
 		server := field(target, "id")
-		request := graphFactRequest{target: target, node: n, binding: selectionHash([]any{in.project, in.version, in.flowID, flow, target, id})}
+		request := graphFactRequest{target: target, node: n, binding: selectionHash([]any{in.project, in.version, in.flowID, graphFactFlowHash(flow), target, id})}
 		if in.gitValidation {
 			if in.factRequests != nil {
 				in.factRequests[server] = request
@@ -143,6 +161,9 @@ func (q *request) graphFactTarget(in graphStart, id string, r graphFactRequest) 
 		targets, err := q.sshTargets([]string{id})
 		if err != nil || targets[0] != t {
 			return reject(409, "执行服务器连接已变化，请重新预览")
+		}
+		if in.factGuard != nil {
+			return in.factGuard(q)
 		}
 		return nil
 	}

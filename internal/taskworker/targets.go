@@ -47,7 +47,7 @@ func (q *Queue) members(ctx context.Context, j *Job, p Plan) ([]Binding, error) 
 func (q *Queue) admit(ctx context.Context, j *Job, b Binding) (bool, error) {
 	admitted := false
 	e := q.change(ctx, j, false, func(tx *sql.Tx, _ string) error {
-		if err := q.checkRepair(ctx, tx, j); err != nil {
+		if err := q.checkAgent(ctx, tx, j); err != nil {
 			return err
 		}
 		var err error

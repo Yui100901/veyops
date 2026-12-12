@@ -203,6 +203,9 @@ func (q *request) prepareRequestEvent(r *graphRule, key string, meta object, tes
 	} else if prior != nil {
 		return &triggerPreparation{hash: hash}, nil
 	}
+	if !test && r.enabled && !approvedTrigger(r.cfg) {
+		return nil, reject(409, triggerApprovalRequired)
+	}
 	p, err := q.prepareDelivery(r, meta, test, provider)
 	if err != nil {
 		return nil, err

@@ -51,7 +51,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	}
 	if m["agent-chat"] {
 		a.direct(r, "POST", "ai/chat", 201, signed, (*request).agentChat)
-		a.route(r, "POST", "ai/proposals/{id}/confirm", 201, operator, (*request).confirmAgentProposal)
+		a.direct(r, "POST", "ai/proposals/{id}/confirm", 201, operator, (*request).approveAgentAction)
 		a.route(r, "POST", graphPrefix+"/ai-draft/apply", 201, operator, (*request).applyAgentGraph)
 	}
 	if m["agent-providers"] {

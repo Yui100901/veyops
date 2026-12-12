@@ -20,11 +20,11 @@ func (a *API) GraphTriggerSweep() func(context.Context, int64) error {
 		mu.Lock()
 		defer mu.Unlock()
 		q := a.recoveryRequest(ctx)
-		cron, err := q.rows("select id,project_id from execution_graph_triggers where kind='CRON' and enabled=1 and next_at<=? order by next_at,id limit 50", at)
+		cron, err := q.rows("select id,project_id from execution_graph_triggers where kind='CRON' and enabled=1 and next_at<=? and ("+a.approvedTriggerSQL()+") order by next_at,id limit 50", at)
 		if err != nil {
 			return err
 		}
-		upstream, err := q.rows("select id,project_id from execution_graph_triggers where kind='UPSTREAM' and enabled=1 and id>? order by id limit 50", cursor)
+		upstream, err := q.rows("select id,project_id from execution_graph_triggers where kind='UPSTREAM' and enabled=1 and id>? and ("+a.approvedTriggerSQL()+") order by id limit 50", cursor)
 		if err != nil {
 			return err
 		}
@@ -51,7 +51,7 @@ func (q *request) scheduledRule(id, project string, at int64) error {
 	if err != nil {
 		return err
 	}
-	if before.project != project || !before.enabled {
+	if before.project != project || !before.enabled || !approvedTrigger(before.cfg) {
 		return nil
 	}
 	var prepared *triggerPreparation

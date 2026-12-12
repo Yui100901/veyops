@@ -14,7 +14,7 @@ const commandProposalKind = "go-command-v1"
 
 var privateCommandText = regexp.MustCompile(`(?i)(?:-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----|\bbearer[ \t]+\S+|\b(?:token|passwd|password|secret|api[_-]?key)\b["']?[ \t]*(?:[=:]|[ \t])[ \t]*\S+)`)
 
-func (q *request) noPendingProposal(conversation string) error {
+func (q *request) noPendingReview(conversation string) error {
 	if _, err := q.exec("update ai_action_proposals set status='EXPIRED' where conversation_id=? and created_by=? and status='PENDING' and expires_at<=?", conversation, q.user.ID, now()); err != nil {
 		return err
 	}
@@ -28,7 +28,7 @@ func (q *request) noPendingProposal(conversation string) error {
 	return nil
 }
 
-func (turn *chatTurn) proposeCommand(q *request, id string, args object) (any, error) {
+func (turn *chatTurn) proposeAgentTask(q *request, id, tool string, args object) (any, error) {
 	return q.write(operator, false, func(q *request) (any, error) {
 		if err := q.graphLock(); err != nil {
 			return nil, err
@@ -44,22 +44,28 @@ func (turn *chatTurn) proposeCommand(q *request, id string, args object) (any, e
 			return nil, err
 		}
 		c := ownedConversation{project: turn.project, page: turn.page, mode: turn.scope.Mode}
-		prepared, preview, err := q.prepareAgentCommand(turn.scope.Conversation, c, scopes, args)
+		plan, err := q.prepareAgentTask(turn.scope.Conversation, c, scopes, tool, args)
 		if err != nil {
 			return nil, err
 		}
+		if tool == agentImageTool {
+			if err := plan.probe(q, turn.check); err != nil {
+				return nil, err
+			}
+		}
+		prepared, preview := plan.prepared, plan.preview
 		at := now()
 		until := at + (15 * time.Minute).Milliseconds()
 		snapshot := commandGrant(id, c, turn.scope.Access, turn.scope.Resources, prepared, preview)
 		_, err = q.exec(`insert into ai_action_proposals(id,created_by,conversation_id,action_type,payload_json,preview_json,risk_level,policy_snapshot_json,status,expires_at,created_at)
-            values(?,?,?,'execute_command',?,?,'UNKNOWN',?,'PENDING',?,?)`, id, q.user.ID, turn.scope.Conversation, encode(prepared), encode(preview), snapshot, until, at)
+            values(?,?,?,?,?,?,?,?,'PENDING',?,?)`, id, q.user.ID, turn.scope.Conversation, tool, encode(prepared), encode(preview), plan.risk, snapshot, until, at)
 		if err != nil {
 			return nil, err
 		}
-		if err = q.audit("ai.proposal.create", "ai_proposal", id, object{"action": "execute_command", "targetCount": preview["targetCount"]}); err != nil {
+		if err = q.audit("ai.proposal.create", "ai_proposal", id, object{"action": tool, "targetCount": preview["targetCount"]}); err != nil {
 			return nil, err
 		}
-		turn.proposal = object{"id": id, "actionType": "execute_command", "payload": prepared["payload"], "preview": preview, "riskLevel": "UNKNOWN", "status": "PENDING", "expiresAt": until, "createdAt": at, "conversationId": turn.scope.Conversation}
+		turn.proposal = object{"id": id, "actionType": tool, "payload": prepared["payload"], "preview": preview, "riskLevel": plan.risk, "status": "PENDING", "expiresAt": until, "createdAt": at, "conversationId": turn.scope.Conversation}
 		return object{"status": "PENDING_CONFIRMATION", "proposalId": id, "expiresAt": until}, nil
 	})
 }
@@ -130,7 +136,7 @@ func (q *request) prepareAgentCommand(conversation string, c ownedConversation, 
 
 // The queue row, approval CAS, receipt and audit share one transaction. In
 // particular, a rejected/expired proposal cannot leave behind a runnable task.
-func (q *request) confirmAgentProposal() (any, error) {
+func (q *request) confirmAgentProposalTx(in *graphStart) (any, error) {
 	id, err := resourceParam(q, "id")
 	if err != nil {
 		return nil, err
@@ -150,10 +156,17 @@ func (q *request) confirmAgentProposal() (any, error) {
 	}
 	row := rows[0]
 	conversation := field(row, "conversationId")
+	if sourceWrite(field(row, "actionType")) {
+		return q.confirmSourceTx(row)
+	}
+	if row["actionType"] == agentFlowTool && conversation != "" {
+		return q.confirmAgentFlow(row, in)
+	}
 	if row["actionType"] == "initialize_component" && conversation == "" {
 		return q.confirmAgentRepair(row)
 	}
-	if row["actionType"] != "execute_command" || conversation == "" {
+	tool := field(row, "actionType")
+	if !slices.Contains([]string{"execute_command", agentImageTool, agentComponentTool}, tool) || conversation == "" {
 		return nil, reject(409, "此提案无法由当前版本确认，请重新生成提案")
 	}
 	scopes, err := q.proposalScopes()
@@ -212,21 +225,20 @@ func (q *request) confirmAgentProposal() (any, error) {
 		return nil, err
 	}
 	args := obj(stored["payload"])
-	prepared, fresh, err := q.prepareAgentCommand(conversation, c, scopes, args)
+	plan, err := q.prepareAgentTask(conversation, c, scopes, tool, args)
 	if err != nil {
 		return nil, err
 	}
-	if encode(fresh) != preview || encode(prepared) != encode(stored) || commandGrant(id, c, access.key, resources, prepared, fresh) != snapshot {
+	if tool == agentImageTool {
+		plan.prepared["inspection"] = stored["inspection"]
+	}
+	if row["riskLevel"] != plan.risk || encode(plan.preview) != preview || encode(plan.prepared) != encode(stored) || commandGrant(id, c, access.key, resources, plan.prepared, plan.preview) != snapshot {
 		return nil, reject(409, "会话权限、提案内容或服务器配置已变化，请重新生成提案")
 	}
-	input := object{"name": args["name"], "command": args["command"], "serverIds": args["serverIds"], "confirmed": true,
-		"expectedTargetHash": prepared["bindingsHash"], "confirmationId": selectionHash([]string{commandProposalKind, id, snapshot}),
-		"strategy": "PARALLEL", "failurePolicy": "CONTINUE", "timeout": float64(300)}
-	result, err := q.submitCommandInput(input)
+	task, err := plan.enqueue(q, id, snapshot)
 	if err != nil {
 		return nil, err
 	}
-	task := obj(result)
 	at := now()
 	res, err := q.exec("update ai_action_proposals set status='APPROVED',confirmed_at=?,confirmed_by=?,task_id=? where id=? and created_by=? and conversation_id=? and status='PENDING' and expires_at>?", at, q.user.ID, task["id"], id, q.user.ID, conversation, at)
 	if err != nil {
@@ -240,7 +252,7 @@ func (q *request) confirmAgentProposal() (any, error) {
 	}
 	text := encode(object{"status": "TASK_CREATED", "taskId": task["id"], "taskStatus": task["status"]})
 	meta := encode(object{"Kind": "tool-turn-v1", "Mode": c.mode})
-	if err = q.addChatMessage(uuid.NewString(), conversation, "TOOL", object{"text": text, "name": "execute_command", "accessKey": access.key}, meta); err != nil {
+	if err = q.addChatMessage(uuid.NewString(), conversation, "TOOL", object{"text": text, "name": tool, "accessKey": access.key}, meta); err != nil {
 		return nil, err
 	}
 	row["status"], row["taskId"] = "APPROVED", task["id"]

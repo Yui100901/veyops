@@ -47,9 +47,23 @@ func (c *commandSet) bindPaths(flow, simple object) error {
 			paths = append(paths, raw)
 			continue
 		}
-		if !plainConfig(entry, "artifactDefinitionId", "buildNodeId") || images >= len(c.Images) ||
+		if !plainConfig(entry, "artifactDefinitionId", "buildNodeId", "pushRegistryId", "pushRepository") || images >= len(c.Images) ||
 			c.Images[images].ID != entry["artifactDefinitionId"] || c.Images[images].BuildNodeID != text(entry["buildNodeId"]) {
 			return ErrUnsupported
+		}
+		image := c.Images[images]
+		if image.Push == nil {
+			if entry["pushRegistryId"] != nil || entry["pushRepository"] != nil {
+				return ErrUnsupported
+			}
+		} else {
+			repo := image.Name
+			if entry["pushRepository"] != nil {
+				repo = text(entry["pushRepository"])
+			}
+			if image.Push.RegistryID != entry["pushRegistryId"] || image.Push.Repository != repo {
+				return ErrUnsupported
+			}
 		}
 		images++
 	}

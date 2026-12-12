@@ -1,6 +1,6 @@
 # veyops
 
-以项目为中心、通过 SSH 管理服务器的轻量运维平台。Go 迁移分支使用 **Go API + 内嵌 Worker + React**，默认 SQLite，也可连接外部 PostgreSQL。AI 模型调用使用可选的 TypeScript Agent。原 NestJS API 保留用于迁移对照、分域验证和回退。
+以项目为中心、通过 SSH 管理服务器的轻量运维平台。默认安装使用 **Go API + 内嵌 Worker + React**，默认 SQLite，也可连接外部 PostgreSQL。AI 模型调用使用可选的 TypeScript Agent。原 NestJS API 保留用于迁移对照、分域验证和回退。
 
 ## 启动 Go 版本
 
@@ -15,7 +15,7 @@ curl -fsS http://127.0.0.1:3000/readyz/worker
 
 浏览器打开 <http://127.0.0.1:3000>，管理员为 `root`。未设置初始密码时可在 `docker compose logs veyops` 中查看首次生成的密码。默认镜像不含 Node，启用可选 Agent 时需设置 `VEYOPS_AI_AGENT_ENABLED=true` 并重新构建。
 
-**已有安装请先阅读[Go 安装与回退](docs/go-install.md)**。应在隔离副本验证迁移，先排空原执行器再交接。下文产品能力包括旧版基线的功能，独立运行的实际范围及未验收项按 [Go 迁移计划](docs/go-core-migration.md) 与 [#105](https://github.com/Yui100901/veyops/issues/105) 至 [#107](https://github.com/Yui100901/veyops/issues/107) 跟踪。原 v1.0.0 归档见[发布与安装](docs/RELEASES.md)。
+**已有安装请先阅读[Go 安装与回退](docs/go-install.md)**。应在隔离副本验证迁移，先排空原执行器再交接。下文产品能力包括旧版基线的功能，独立运行的范围、验收记录和旧任务处理见[切换审查](docs/go-cutover-review.md) 与 [#105](https://github.com/Yui100901/veyops/issues/105) 至 [#107](https://github.com/Yui100901/veyops/issues/107) 跟踪。原 v1.0.0 归档见[发布与安装](docs/RELEASES.md)。
 
 ## 启动 TypeScript 对照环境
 

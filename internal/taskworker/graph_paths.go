@@ -29,26 +29,27 @@ type GraphPath struct {
 }
 
 type GraphInput struct {
-	SourcePin      string `json:"sourcePin,omitempty"`
-	ImageReference string `json:"imageReference,omitempty"`
-	BuildNodeID    string `json:"buildNodeId,omitempty"`
-	SourceRunID    string `json:"sourceRunId,omitempty"`
-	SourceFlow     string `json:"sourceFlowId,omitempty"`
-	DefinitionID   string `json:"artifactDefinitionId"`
-	Key            string `json:"key"`
-	Name           string `json:"name"`
-	Kind           string `json:"kind"`
-	Source         string `json:"source"`
-	Parameter      string `json:"parameterId"`
-	Variable       string `json:"environmentVariable"`
-	Alias          string `json:"legacyEnvironmentVariable,omitempty"`
-	RelativePath   string `json:"relativePath"`
-	Slug           string `json:"slug"`
-	Revision       int64  `json:"revision"`
-	ArtifactID     string `json:"artifactId,omitempty"`
-	Fingerprint    string `json:"fingerprint,omitempty"`
-	ServerID       string `json:"sourceServerId,omitempty"`
-	HostKey        string `json:"sourceHostKeyFingerprint,omitempty"`
+	Pull           *GraphRegistry `json:"pull,omitempty"`
+	SourcePin      string         `json:"sourcePin,omitempty"`
+	ImageReference string         `json:"imageReference,omitempty"`
+	BuildNodeID    string         `json:"buildNodeId,omitempty"`
+	SourceRunID    string         `json:"sourceRunId,omitempty"`
+	SourceFlow     string         `json:"sourceFlowId,omitempty"`
+	DefinitionID   string         `json:"artifactDefinitionId"`
+	Key            string         `json:"key"`
+	Name           string         `json:"name"`
+	Kind           string         `json:"kind"`
+	Source         string         `json:"source"`
+	Parameter      string         `json:"parameterId"`
+	Variable       string         `json:"environmentVariable"`
+	Alias          string         `json:"legacyEnvironmentVariable,omitempty"`
+	RelativePath   string         `json:"relativePath"`
+	Slug           string         `json:"slug"`
+	Revision       int64          `json:"revision"`
+	ArtifactID     string         `json:"artifactId,omitempty"`
+	Fingerprint    string         `json:"fingerprint,omitempty"`
+	ServerID       string         `json:"sourceServerId,omitempty"`
+	HostKey        string         `json:"sourceHostKeyFingerprint,omitempty"`
 }
 
 func (i GraphInput) Definition() GraphPath {
@@ -58,25 +59,26 @@ func (i GraphInput) Definition() GraphPath {
 // The persisted v1 physical identity is hashed here, never copied into the
 // preview or command. Re-read it before every consuming job.
 type GraphPhysical struct {
-	Workspace      *retainedWorkspace `json:"workspace,omitempty"`
-	ImageReference string             `json:"imageReference,omitempty"`
-	ImageID        string             `json:"imageId,omitempty"`
-	EngineID       string             `json:"engineId,omitempty"`
-	Platform       string             `json:"platform,omitempty"`
-	Kind           string             `json:"kind"`
-	Location       string             `json:"location"`
-	Owner          string             `json:"owner"`
-	Path           string             `json:"path"`
-	Token          string             `json:"ownerToken"`
-	ServerID       string             `json:"serverId"`
-	HostKey        string             `json:"hostKeyFingerprint"`
-	RelativePath   string             `json:"sourceRelativePath"`
-	Digest         string             `json:"sha256"`
-	Bytes          int64              `json:"sizeBytes"`
-	Collection     string             `json:"collection,omitempty"`
-	SnapshotRun    string             `json:"snapshotRunId,omitempty"`
-	SnapshotMode   string             `json:"snapshotMode,omitempty"`
-	FileName       string             `json:"fileName,omitempty"`
+	Published      *graphPublishedImage `json:"publishedImage,omitempty"`
+	Workspace      *retainedWorkspace   `json:"workspace,omitempty"`
+	ImageReference string               `json:"imageReference,omitempty"`
+	ImageID        string               `json:"imageId,omitempty"`
+	EngineID       string               `json:"engineId,omitempty"`
+	Platform       string               `json:"platform,omitempty"`
+	Kind           string               `json:"kind"`
+	Location       string               `json:"location"`
+	Owner          string               `json:"owner"`
+	Path           string               `json:"path"`
+	Token          string               `json:"ownerToken"`
+	ServerID       string               `json:"serverId"`
+	HostKey        string               `json:"hostKeyFingerprint"`
+	RelativePath   string               `json:"sourceRelativePath"`
+	Digest         string               `json:"sha256"`
+	Bytes          int64                `json:"sizeBytes"`
+	Collection     string               `json:"collection,omitempty"`
+	SnapshotRun    string               `json:"snapshotRunId,omitempty"`
+	SnapshotMode   string               `json:"snapshotMode,omitempty"`
+	FileName       string               `json:"fileName,omitempty"`
 	archive        *graphArchive
 }
 
@@ -119,6 +121,9 @@ func (d GraphPath) current(ctx context.Context, tx *sql.Tx, project string) erro
 }
 
 func (i GraphInput) Valid(t Target) bool {
+	if i.Pull != nil && (i.Kind != "DOCKER_IMAGE" || i.Source == "CURRENT" || !i.Pull.Valid()) {
+		return false
+	}
 	if !i.Definition().ValidInput() || !graphPathVariable.MatchString(i.Variable) || i.Alias != "" && !graphPathVariable.MatchString(i.Alias) {
 		return false
 	}

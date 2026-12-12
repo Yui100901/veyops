@@ -160,10 +160,12 @@ func (turn *chatTurn) inspectServers(q *request, args object) (any, error) {
 		}
 		return nil
 	}
+	r := *q
+	r.sshGuard = recheck
 	for i := 0; i < len(hosts); i += 4 {
 		var group sync.WaitGroup
 		for j := i; j < min(i+4, len(hosts)); j++ {
-			group.Go(func() { results[j] = q.inspectAgentHost(hosts[j]) })
+			group.Go(func() { results[j] = r.inspectAgentHost(hosts[j]) })
 		}
 		group.Wait()
 		if err := recheck(); err != nil {

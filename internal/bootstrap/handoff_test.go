@@ -47,4 +47,17 @@ func TestStandaloneHandoff(t *testing.T) {
 	if err := CheckStandalone(ctx); err != nil {
 		t.Fatal(err)
 	}
+
+	if _, err = db.ExecContext(ctx, `insert into projects(id,name,slug,created_by,created_at,updated_at) values('p','p','p','owner',0,0);
+    insert into execution_graphs(id,project_id,revision,draft_json,created_at,updated_at) values('g','p',1,'{}',0,0);
+    insert into execution_graph_triggers(id,project_id,flow_id,version,name,kind,config_json,enabled,created_by,created_at,updated_at) values('legacy-rule','p','start',1,'api','API','{}',1,'owner',0,0);
+    insert into execution_graph_trigger_events(id,trigger_id,event_key,request_hash,status,created_at) values('legacy-event','legacy-rule','first','hash','PENDING',0)`); err != nil {
+		t.Fatal(err)
+	}
+	if err = CheckStandalone(ctx); err == nil || !strings.Contains(err.Error(), "legacy-rule") || !strings.Contains(err.Error(), "legacy-event") {
+		t.Fatal("missing trigger handoff diagnostic", err)
+	}
+	if err = ServeStandalone(ctx); err == nil || !strings.Contains(err.Error(), "legacy-event") {
+		t.Fatal("started before checking outstanding trigger events", err)
+	}
 }

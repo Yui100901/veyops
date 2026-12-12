@@ -24,6 +24,7 @@ func workerQueue(api *control.API, modules map[string]bool, standalone bool) *ta
 		q.ImageRebuilds = modules["image-rebuilds"]
 		q.GraphCommands = true
 		q.CheckAgentRepair = api.CheckAgentRepair
+		q.CheckAgentAction = api.CheckAgentAction
 		q.RecordAgentFailure = api.RecordAgentFailure
 	}
 	return q
@@ -41,6 +42,7 @@ func CheckStandalone(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	q := workerQueue(control.New(db, false), modules, true)
-	return errors.Join(q.CheckHandoff(ctx, true), graphadvance.New(db).CheckHandoff(ctx))
+	api := control.New(db, false)
+	q := workerQueue(api, modules, true)
+	return errors.Join(q.CheckHandoff(ctx, true), graphadvance.New(db).CheckHandoff(ctx), api.CheckTriggerHandoff(ctx, true))
 }

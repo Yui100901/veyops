@@ -102,6 +102,9 @@ func (q *request) graphTriggers() (any, error) {
 			row["observation"] = obs
 		}
 		row["enabled"] = row["enabled"] == int64(1)
+		if q.api.SharedGraph == nil && row["enabled"] == true && !approvedTrigger(cfg) {
+			row["requiresAuthorization"] = true
+		}
 		delete(row, "config_json")
 		delete(row, "source_checked_at")
 		delete(row, "source_error")

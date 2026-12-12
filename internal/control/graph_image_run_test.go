@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/moby/moby/api/pkg/authconfig"
 )
 
 // Loopback Engine behind the same pinned SSH endpoint as the workspace.
@@ -25,7 +26,14 @@ type graphImageDaemon struct {
 	conflict bool
 	peer     bool
 	loads    int
+	pushes   int
+	pulls    int
+	drift    bool
 }
+
+const graphRegistryPath = "registry.test/team/app"
+
+var graphManifest = "sha256:" + strings.Repeat("c", 64)
 
 const graphTestConfig = `{"os":"linux","architecture":"amd64","rootfs":{"type":"layers","diff_ids":[]}}`
 
@@ -64,6 +72,30 @@ func (f *graphImageDaemon) serve(w http.ResponseWriter, r *http.Request, path st
 		f.tags[graphBuiltID] = graphBuiltID
 		f.loads++
 		fmt.Fprintln(w, `{"stream":"Loaded image"}`)
+	case path == "/images/create":
+		auth, err := authconfig.Decode(r.Header.Get("X-Registry-Auth"))
+		if err != nil || auth == nil || auth.Password != "graph-registry-secret" || query.Get("fromImage") != graphRegistryPath ||
+			query.Get("tag") != graphManifest || !f.peer {
+			f.t.Error("unverified digest pull")
+		}
+		f.tags[graphRegistryPath+"@"+graphManifest] = graphBuiltID
+		f.tags[graphBuiltID] = graphBuiltID
+		f.pulls++
+		fmt.Fprintln(w, `{"status":"Downloaded"}`)
+	case path == "/images/"+graphRegistryPath+"/push":
+		auth, err := authconfig.Decode(r.Header.Get("X-Registry-Auth"))
+		if err != nil || auth == nil || auth.Username != "build" || auth.Password != "graph-registry-secret" || auth.ServerAddress != "registry.test" ||
+			f.tags[graphRegistryPath+":"+query.Get("tag")] != graphBuiltID {
+			f.t.Error("unverified push credentials or tag")
+		}
+		f.pushes++
+		fmt.Fprintf(w, "{\"aux\":{\"Digest\":%q}}\n", graphManifest)
+	case strings.HasPrefix(path, "/distribution/"+graphRegistryPath+":run-") && strings.HasSuffix(path, "/json"):
+		digest := graphManifest
+		if f.drift {
+			digest = graphBuiltID
+		}
+		fmt.Fprintf(w, `{"Descriptor":{"digest":%q}}`, digest)
 	case path == "/version":
 		fmt.Fprint(w, `{"Os":"linux","Arch":"amd64"}`)
 	case path == "/build":
@@ -107,7 +139,7 @@ func (f *graphImageDaemon) serve(w http.ResponseWriter, r *http.Request, path st
 		fmt.Fprintf(w, `{"Id":%q,"Os":"linux","Architecture":"amd64"}`, id)
 	case strings.HasSuffix(path, "/tag"):
 		name := strings.TrimPrefix(query.Get("repo"), "docker.io/library/")
-		if path != "/images/"+graphBuiltID+"/tag" || name != "app" || !strings.HasPrefix(query.Get("tag"), "run-") || f.conflict {
+		if path != "/images/"+graphBuiltID+"/tag" || (name != "app" && name != graphRegistryPath) || !strings.HasPrefix(query.Get("tag"), "run-") || f.conflict {
 			f.t.Error("unsafe tag", path, query)
 		}
 		f.tags[name+":"+query.Get("tag")] = graphBuiltID
@@ -229,8 +261,58 @@ printf "FROM scratch\nCOPY out/readme /app\n" > Dockerfile`
 		settle(object{"version": 11, "inputs": input, "expectedConfigurationHash": preview["configurationHash"], "idempotencyKey": uuid.NewString()}, "SUCCESS")
 	}
 	peer.mu.Lock()
-	defer peer.mu.Unlock()
 	if peer.loads != 1 || peer.tags[ref] != graphBuiltID {
 		t.Fatal("invalid relay or cache", peer.loads, peer.tags)
 	}
+
+	peer.mu.Unlock()
+	registry, credential := uuid.NewString(), uuid.NewString()
+	secret, err := q.api.Vault.Seal(map[string]string{"username": "build", "password": "graph-registry-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put("insert into credentials(id,name,type,ciphertext,nonce,auth_tag,created_by,created_at,updated_at) values(?,'push','DOCKER_REGISTRY',?,?,?,'user',0,0)", credential, secret.Ciphertext, secret.Nonce, secret.Tag)
+	put("insert into registries(id,name,registry_url,credential_id,created_at) values(?,'push','registry.test',?,0)", registry, credential)
+	output := obj(items(at(items(flow["nodes"])[2], "finish", "artifacts"))[0])
+	output["pushRegistryId"], output["pushRepository"] = registry, "team/app"
+	publish(12, flow)
+	preview = post("preview", object{"version": 12}, 201)
+	if strings.Contains(encode(preview), "graph-registry-secret") || strings.Contains(encode(preview), secret.Nonce) {
+		t.Fatal("registry credentials exposed")
+	}
+	body = object{"version": 12, "expectedConfigurationHash": preview["configurationHash"], "idempotencyKey": uuid.NewString()}
+	put("update credentials set nonce='changed' where id=?", credential)
+	post("run", body, 409)
+	put("update credentials set nonce=? where id=?", secret.Nonce, credential)
+	run := settle(body, "SUCCESS")
+	var snapshotJSON, published string
+	if err := q.row("select physical_json,id from artifacts where graph_run_id=? and registry_id=?", run, registry).Scan(&snapshotJSON, &published); err != nil || !strings.Contains(snapshotJSON, graphRegistryPath+"@"+graphManifest) {
+		t.Fatal("missing push receipt", snapshotJSON, err)
+	}
+	f.mu.Lock()
+	f.drift = true
+	f.mu.Unlock()
+	body["idempotencyKey"] = uuid.NewString()
+	count(settle(body, "NEEDS_ATTENTION"), 0)
+	f.mu.Lock()
+	pushes := f.pushes
+	f.mu.Unlock()
+	if pushes != 2 {
+		t.Fatal("unexpected push count", pushes)
+	}
+	peer.mu.Lock()
+	delete(peer.tags, graphBuiltID)
+	peer.mu.Unlock()
+	remote = consume("start", "RUN_PARAMETER", `test "$VEYOPS_ARTIFACT_APP" = app:run-`+run)
+	obj(at(items(remote["nodes"])[0], "start", "execution"))["serverId"] = second
+	publish(13, remote)
+	input = object{"parameters": object{"artifact:VERSION": published}}
+	preview = post("preview", object{"version": 13, "inputs": input}, 201)
+	settle(object{"version": 13, "inputs": input, "expectedConfigurationHash": preview["configurationHash"], "idempotencyKey": uuid.NewString()}, "SUCCESS")
+	peer.mu.Lock()
+	defer peer.mu.Unlock()
+	if peer.loads != 1 || peer.pulls != 1 || peer.tags["app:run-"+run] != graphBuiltID {
+		t.Fatal("unexpected registry pull", peer.pulls, peer.loads)
+	}
+
 }

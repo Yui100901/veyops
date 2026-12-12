@@ -124,7 +124,11 @@ func serve(ctx context.Context, standalone bool) error {
 		if os.Getenv("WORKER_ENABLED") == "false" || (os.Getenv("TASK_EXECUTOR") != "" && executor != "go") {
 			return errors.New("standalone serve requires the embedded Go worker; clear WORKER_ENABLED=false and TASK_EXECUTOR=ts")
 		}
-		if err := workerQueue(control.New(db, false), modules, true).CheckHandoff(ctx, false); err != nil {
+		api := control.New(db, false)
+		if err := workerQueue(api, modules, true).CheckHandoff(ctx, false); err != nil {
+			return err
+		}
+		if err := api.CheckTriggerHandoff(ctx, false); err != nil {
 			return err
 		}
 		executor = "go"
@@ -150,6 +154,7 @@ func serve(ctx context.Context, standalone bool) error {
 		defer writer.Close()
 		api := control.New(writer, os.Getenv("COOKIE_SECURE") == "true")
 		api.MixedAppTransfers = !standalone
+		api.MixedAgentTasks = !standalone
 		api.ChatClosing = ctx.Done()
 		protectionEnabled := modules["service-protection-scheduler"] && os.Getenv("WORKER_ENABLED") != "false"
 		if os.Getenv("WORKER_ENABLED") != "false" {
@@ -269,6 +274,7 @@ func serve(ctx context.Context, standalone bool) error {
 				}
 			}
 			worker.ConfigureFiles(api.Vault)
+			worker.GraphRegistry = api.GraphRegistryAuth
 			if modules["container-recreation"] {
 				worker.ClaimRecovery = api.ClaimReplacement
 			} else if modules["container-recovery"] {

@@ -3,12 +3,14 @@ package control
 import (
 	"database/sql"
 	"errors"
+	"reflect"
 	"slices"
 
 	"github.com/google/uuid"
 )
 
 type graphRetry struct {
+	in       graphStart
 	expected string
 	created  string
 }
@@ -17,9 +19,10 @@ func (q *request) previewGraphRetry() (any, error) {
 	if _, err := q.body(); err != nil {
 		return nil, err
 	}
-	return readSnapshot(operator, func(snapshot *request) (any, error) {
-		return snapshot.prepareGraphRetry(&graphRetry{})
-	})(q)
+	retry := &graphRetry{}
+	return q.graphGitTransaction(&retry.in, false, func(snapshot *request) (any, error) {
+		return snapshot.prepareGraphRetry(retry)
+	})
 }
 
 func (q *request) retryGraphMember() (any, error) {
@@ -32,7 +35,7 @@ func (q *request) retryGraphMember() (any, error) {
 		return nil, reject(400, "请先预览重试目标")
 	}
 	retry := &graphRetry{expected: expected}
-	result, err := q.write(operator, false, func(q *request) (any, error) {
+	result, err := q.graphGitTransaction(&retry.in, true, func(q *request) (any, error) {
 		return q.prepareGraphRetry(retry)
 	})
 	if err == nil && retry.created != "" {
@@ -62,7 +65,7 @@ func (q *request) prepareGraphRetry(retry *graphRetry) (any, error) {
 			return nil, err
 		}
 	}
-	var in graphStart
+	in := retry.in
 	in.project = project
 	var server, raw, original, status, trigger string
 	var attempt int
@@ -108,7 +111,7 @@ func (q *request) prepareGraphRetry(retry *graphRetry) (any, error) {
 	}
 	prior, err := parseObject(original)
 	simple := obj(prior["simplified"])
-	if err != nil || at(simple, "placement", "target", "id") != server || simple["workspaceSource"] != nil || simple["release"] != nil || len(items(simple["sources"])) > 0 || len(items(simple["artifactInputs"])) > 0 || prior["automation"] != nil {
+	if err != nil || at(simple, "placement", "target", "id") != server || simple["release"] != nil || prior["automation"] != nil || prior["trigger"] != nil {
 		return nil, reject(409, "原始来源无法完整核验，请重新预览并创建新批次")
 	}
 	pub, err := q.currentRunPublication(in, false)
@@ -126,9 +129,13 @@ func (q *request) prepareGraphRetry(retry *graphRetry) (any, error) {
 	if err = b.issues[0]; err != nil {
 		return nil, err
 	}
+	retry.in = in
 	plan, err := b.source.plan(in, b.targets[0], true)
 	if err != nil {
 		return nil, err
+	}
+	if !sameRetrySources(simple, obj(plan.snapshot["simplified"])) {
+		return nil, reject(409, "源码或产物已变化，请重新预览并创建新批次")
 	}
 	if expected == "" {
 		return object{"serverId": server, "configurationHash": plan.digest}, nil
@@ -155,4 +162,39 @@ func (q *request) prepareGraphRetry(retry *graphRetry) (any, error) {
 	}
 	retry.created = id
 	return object{"batchId": batch, "runId": id}, nil
+}
+
+// Retry is a new plan with fresh target, credential and configuration checks.
+// Neither re-preview nor a freshly confirmed hash may switch the failed
+// member to a different commit, workspace or input artifact.
+func sameRetrySources(prior, current object) bool {
+	workspace := func(plan object) any {
+		if plan["workspaceSource"] == nil {
+			return nil
+		}
+		return selectFields(obj(plan["workspaceSource"]), "kind", "artifactId", "runId", "fingerprint", "sources")
+	}
+	if !reflect.DeepEqual(workspace(prior), workspace(current)) {
+		return false
+	}
+	for _, key := range []string{"sources", "artifactInputs"} {
+		if prior[key] != nil && items(prior[key]) == nil {
+			return false
+		}
+	}
+	sameCheckout := func(a, b any) bool {
+		return at(a, "id") == at(b, "id") &&
+			at(a, "source", "repositoryId") == at(b, "source", "repositoryId") &&
+			at(a, "source", "commitSha") == at(b, "source", "commitSha")
+	}
+	sameInput := func(a, b any) bool {
+		for _, key := range []string{"key", "artifactDefinitionId", "kind", "source", "artifactId", "fingerprint"} {
+			if at(a, key) != at(b, key) {
+				return false
+			}
+		}
+		return true
+	}
+	return slices.EqualFunc(items(prior["sources"]), items(current["sources"]), sameCheckout) &&
+		slices.EqualFunc(items(prior["artifactInputs"]), items(current["artifactInputs"]), sameInput)
 }

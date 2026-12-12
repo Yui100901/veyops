@@ -164,7 +164,13 @@ func (turn *chatTurn) respond(q *request, state *string) (string, error) {
 				return "", err
 			}
 			if turn.proposal != nil {
-				return "已生成待确认的操作提案。请核对服务器和具体命令，确认后才会创建任务。", nil
+				if sourceWrite(field(turn.proposal, "actionType")) {
+					return "请核对仓库、基线提交和变更内容。确认后才会推送评审分支或创建 PR。", nil
+				}
+				if turn.proposal["actionType"] == agentFlowTool {
+					return "已生成执行流提案。请核对发布版本、目标和节点，批准后才会开始运行。", nil
+				}
+				return "已生成待确认的操作提案。请核对目标服务器和操作内容，确认后才会创建任务。", nil
 			}
 			msgs = append(msgs, object{"role": "tool", "tool_call_id": c.ID, "content": result})
 		}
@@ -199,12 +205,22 @@ func (turn *chatTurn) dispatch(q *request, c agentToolCall) (string, error) {
 	switch {
 	case parseErr != nil || args == nil:
 		value = object{"error": "工具参数格式无效"}
+	case sourceWrite(call.Tool):
+		value, err = turn.proposeSource(q, claim.Proposal, call.Tool, args)
 	case call.Tool == inspectTool:
 		value, err = turn.inspectServers(q, args)
+	case call.Tool == agentFlowTool:
+		value, err = turn.proposeAgentFlow(q, claim.Proposal, args)
+	case call.Tool == listServerImagesTool:
+		value, err = turn.listServerImages(q, args)
+	case call.Tool == browseRegistryTool:
+		value, err = turn.browseImageRegistry(q, args)
 	case call.Tool == adviseProjectTool:
 		value, err = turn.adviseProject(q, args)
-	case call.Tool == "execute_command":
-		value, err = turn.proposeCommand(q, claim.Proposal, args)
+	case call.Tool == "execute_command" || call.Tool == agentComponentTool || call.Tool == agentImageTool:
+		value, err = q.agentProposalTransaction(func() (any, error) {
+			return turn.proposeAgentTask(q, claim.Proposal, call.Tool, args)
+		})
 	default:
 		value, err = turn.read(q, func(r *request) (any, error) { return turn.readTool(r, call.Tool, args) })
 	}

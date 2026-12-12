@@ -35,6 +35,7 @@ type API struct {
 	archiveSlots      chan struct{}
 	SharedGraph       *SharedPlanGraph
 	MixedAppTransfers bool
+	MixedAgentTasks   bool
 	GraphRunner       *graphadvance.Runner
 	Connections       *transport.Limits
 	Vault             *secrets.Vault
@@ -77,6 +78,8 @@ type request struct {
 	tx           *sql.Tx
 	cookie       *http.Cookie
 	enqueuedTask bool
+	agentProbe   *agentHostProbe
+	sshGuard     func() error
 	raw          []byte
 }
 type action func(*request) (any, error)

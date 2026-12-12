@@ -101,6 +101,12 @@ func (q *request) graphPathBindings(in graphStart, config, end object) (*graphPa
 					return nil, reject(400, "此输入只能由关联的上游成功事件提供")
 				}
 				v.SourceFlow = in.upstreamFlow
+				if d.Kind == "DOCKER_IMAGE" {
+					v.Pull, err = q.graphOutputRegistry(in.upstreamOutputs[d.ID], d.Name)
+					if err != nil {
+						return nil, err
+					}
+				}
 				if in.gitValidation {
 					break
 				}
@@ -134,6 +140,14 @@ func (q *request) graphPathBindings(in graphStart, config, end object) (*graphPa
 			v.ArtifactID, v.Fingerprint, v.ServerID, v.HostKey, v.SourcePin = instance, hash, p.ServerID, p.HostKey, pin
 			if d.Kind == "DOCKER_IMAGE" {
 				v.ImageReference = p.ImageReference
+				if v.Source != "UPSTREAM" && p.Published != nil {
+					// A removed or changed registry may still have a verified
+					// source engine. A registry change never redirects the pull.
+					pin, _, e := q.graphRegistry(p.Published.RegistryID, p.Published.Repository())
+					if e == nil && p.Published.Matches(pin) {
+						v.Pull = &pin
+					}
+				}
 			}
 		default:
 			return nil, controlRunUnavailable()
@@ -147,7 +161,7 @@ func (q *request) graphPathBindings(in graphStart, config, end object) (*graphPa
 	}
 	for _, raw := range outputs {
 		entry := obj(raw)
-		if !known(entry, "artifactDefinitionId", "buildNodeId") {
+		if !known(entry, "artifactDefinitionId", "buildNodeId", "pushRegistryId", "pushRepository") {
 			return nil, controlRunUnavailable()
 		}
 		d, _, err := q.graphPathDefinition(in.project, field(entry, "artifactDefinitionId"))
@@ -163,14 +177,18 @@ func (q *request) graphPathBindings(in graphStart, config, end object) (*graphPa
 			if entry["buildNodeId"] != nil {
 				image.Source, image.BuildNodeID = "BUILT_IN", field(entry, "buildNodeId")
 			}
+			image.Push, err = q.graphOutputRegistry(entry, d.Name)
+			if err != nil {
+				return nil, err
+			}
 			if !image.Valid() {
 				return nil, reject(400, "镜像产物名称或关联构建节点无效")
 			}
 			ap.Images = append(ap.Images, image)
 			continue
 		}
-		if entry["buildNodeId"] != nil {
-			return nil, reject(400, "仅镜像产物可关联 Docker 构建节点")
+		if entry["buildNodeId"] != nil || entry["pushRegistryId"] != nil || entry["pushRepository"] != nil {
+			return nil, reject(400, "仅镜像产物可关联 Docker 构建节点和推送仓库")
 		}
 		ap.Outputs = append(ap.Outputs, d)
 	}
@@ -287,7 +305,7 @@ func graphTriggerInputBindings(value any) any {
 	for _, raw := range inputs {
 		entry := obj(raw)
 		if entry["source"] == "UPSTREAM" {
-			raw = selectFields(entry, "artifactDefinitionId", "key", "name", "kind", "source", "parameterId", "environmentVariable", "legacyEnvironmentVariable", "relativePath", "slug", "revision", "sourceFlowId")
+			raw = selectFields(entry, "artifactDefinitionId", "key", "name", "kind", "source", "parameterId", "environmentVariable", "legacyEnvironmentVariable", "relativePath", "slug", "revision", "sourceFlowId", "pull")
 		}
 		result = append(result, raw)
 	}

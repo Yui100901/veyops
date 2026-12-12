@@ -86,7 +86,7 @@ func (h *Host) graphImageArchive(ctx context.Context, target Target, p graphImag
 	return err
 }
 
-func (h *Host) relayGraphImage(ctx context.Context, t Target, dest *client.Client, p graphImageSource, check func(context.Context) error, mutated *bool) error {
+func (h *Host) relayGraphImage(ctx context.Context, j *Job, t Target, dest *client.Client, p graphImageSource, check func(context.Context) error, mutated *bool) error {
 	// A cache miss is the only case that authorizes a load. Never overwrite
 	// a name after a failed inspect or a conflicting cache hit.
 	name, run, ok := strings.Cut(p.ImageReference, ":run-")
@@ -94,7 +94,42 @@ func (h *Host) relayGraphImage(ctx context.Context, t Target, dest *client.Clien
 		return errGraphPath
 	}
 	id, platform, err := graphImageInfo(ctx, dest, p.ImageID)
+	if errdefs.IsNotFound(err) && p.pull != nil {
+		if err := check(ctx); err != nil {
+			return err
+		}
+		auth, e := h.graphRegistryAuth(ctx, j, t, *p.pull)
+		if e != nil || !p.Published.Matches(*p.pull) {
+			return errGraphPath
+		}
+		osName, rest, _ := strings.Cut(p.Platform, "/")
+		arch, variant, _ := strings.Cut(rest, "/")
+		// SDK Engine.Pull follows the pull with platform-specific inspect,
+		// which requires API 1.49. Older engines accept a platform on pull.
+		// Verify their regular inspect response instead, and never replay a
+		// completed or ambiguous download as a second archive load.
+		stream, pullErr := dest.ImagePull(ctx, p.Published.Reference, client.ImagePullOptions{
+			RegistryAuth: auth, Platforms: []oci.Platform{{OS: osName, Architecture: arch, Variant: variant}},
+		})
+		if pullErr == nil {
+			*mutated = true
+			_, readErr := images.ConsumeProgress(ctx, "pull", nil, stream)
+			if err := errors.Join(readErr, stream.Close()); err != nil {
+				return err
+			}
+			id, platform, err = graphImageInfo(ctx, dest, p.Published.Reference)
+			if err != nil || id != p.ImageID || platform != p.Platform {
+				return errGraphPath
+			}
+		} else if !errdefs.IsNotFound(pullErr) && !errdefs.IsPermissionDenied(pullErr) && !errdefs.IsUnauthorized(pullErr) {
+			*mutated = true
+			return pullErr
+		}
+	}
 	if errdefs.IsNotFound(err) {
+		if t.ID == p.ServerID {
+			return errGraphPath
+		}
 		f, err := os.CreateTemp("", "veyops-graph-image-*.tar")
 		if err != nil {
 			return err

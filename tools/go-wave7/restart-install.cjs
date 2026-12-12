@@ -139,7 +139,7 @@ async function main(driver, urls) {
       { cwd: frozen, env: at('source', source), stdio: 'inherit' },
     );
     const retiredKey = randomUUID() + '.tar.gz';
-    const archivePreview = await seedRetentionArchive(at('source', source), retiredKey);
+    const archivePreview = await seedRetentionArchive(at('source', source), retiredKey, marker);
     await fs.writeFile(join(source, 'artifacts', retiredKey), marker);
     const previewPath = '/artifact-retention/preview';
     const record = archivePreview.candidates[0].artifactIds[0];

@@ -93,9 +93,10 @@ func (r *agentRepair) verifiedFacts(facts object) bool {
 func repairPreflight(tool string) string {
 	check := map[string]string{
 		"node": "! command -v node", "npm": "! command -v npm",
-		"docker":  `test "$(cat /proc/1/comm)" = systemd && ! command -v docker && test ! -S /var/run/docker.sock`,
-		"nginx":   `test "$(cat /proc/1/comm)" = systemd && ! command -v nginx && ! systemctl is-active --quiet nginx`,
-		"compose": `command -v docker && ! docker compose version && ! command -v docker-compose`,
+		"node-or-npm": "(! command -v node || ! command -v npm)",
+		"docker":      `test "$(cat /proc/1/comm)" = systemd && ! command -v docker && test ! -S /var/run/docker.sock`,
+		"nginx":       `test "$(cat /proc/1/comm)" = systemd && ! command -v nginx && ! systemctl is-active --quiet nginx`,
+		"compose":     `command -v docker && ! docker compose version && ! command -v docker-compose`,
 	}[tool]
 	return `test "$(id -u)" = 0 && command -v apt-get &&
 grep -Eq '^ID="?(debian|ubuntu)"?$' /etc/os-release &&

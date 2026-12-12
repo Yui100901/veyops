@@ -80,6 +80,7 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	logDir := t.TempDir()
 	worker := taskworker.NewHost(queue, taskworker.SSH(queue, q.api.Vault), logDir, 2)
 	worker.ConfigureFiles(q.api.Vault)
+	worker.GraphRegistry = q.api.GraphRegistryAuth
 	r := q.api.graphRunner()
 	r.Guard = queue.CheckOwner
 	r.Wake = worker.Wake

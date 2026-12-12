@@ -150,6 +150,7 @@ type chatTurn struct {
 	resources                []object
 	history                  []object
 	proposal                 object
+	mixedTasks               bool
 	analyzed                 map[string]agentRepository
 	replay                   bool
 }
@@ -168,7 +169,7 @@ func (q *request) addChatMessage(id, conversation, role string, content object, 
 }
 
 func (q *request) startChat(in chatInput) (*chatTurn, error) {
-	turn := &chatTurn{}
+	turn := &chatTurn{mixedTasks: q.api.MixedAgentTasks}
 	_, err := q.write(signed, false, func(q *request) (any, error) {
 		if err := q.graphLock(); err != nil {
 			return nil, err
@@ -273,7 +274,7 @@ func (q *request) startChat(in chatInput) (*chatTurn, error) {
 		if busy {
 			return nil, reject(409, "助手正在回复，请等待本轮结束")
 		}
-		if err = q.noPendingProposal(id); err != nil {
+		if err = q.noPendingReview(id); err != nil {
 			return nil, err
 		}
 		if _, err = q.exec("insert into system_settings(key,value_json,updated_at) values(?,?,?) on conflict(key) do update set value_json=excluded.value_json,updated_at=excluded.updated_at", leaseKey, encode(turn.scope.ChatLease), at); err != nil {

@@ -151,9 +151,18 @@ func (turn *chatTurn) tools() ([]object, map[string]bool) {
 	add("get_project", "查询指定项目的仓库、默认分支、服务和环境。", "projectId", "REPOSITORY", "SERVICE", "PIPELINE")
 	add("list_project_resources", "查询项目产物及变量集合的标识，不返回变量值。", "projectId")
 	add("list_execution_flows", "列出项目当前发布的执行流。", "projectId", "SERVICE")
+	if (turn.scope.Role == "ADMIN" || turn.scope.Role == "OPERATOR") && (turn.mode == "CONFIRM" || turn.mode == "FULL_CONTROL") && (kind == "" || kind == "SERVICE") {
+		defs = append(defs, agentFlowSchema())
+		allowed[agentFlowTool] = true
+	}
 	if kind == "" || kind == "COMMAND_TARGETS" {
-		defs = append(defs, agentInspectionSchema())
+		defs = append(defs, agentInspectionSchema(), agentServerImageSchema())
 		allowed[inspectTool] = true
+		allowed[listServerImagesTool] = true
+	}
+	if kind == "" {
+		defs = append(defs, agentRegistrySchema())
+		allowed[browseRegistryTool] = true
 	}
 	add("list_servers", "列出授权范围内服务器的名称、地址、系统和最近登记状态。", "", "COMMAND_TARGETS")
 	add("list_tasks", "列出当前可见的最近任务。", "")
@@ -169,6 +178,16 @@ func (turn *chatTurn) tools() ([]object, map[string]bool) {
 		defs = append(defs, agentGraphSchema(), agentRepositorySchema())
 		allowed[adviseProjectTool] = true
 		allowed[draftGraphTool] = true
+		if kind != "SERVICE" {
+			for _, definition := range agentSourceSchemas() {
+				action := field(obj(definition["function"]), "name")
+				if sourceWrite(action) && turn.mode == "READ_ONLY" {
+					continue
+				}
+				defs = append(defs, definition)
+				allowed[action] = true
+			}
+		}
 	}
 	if turn.mode != "READ_ONLY" && (kind == "" || kind == "COMMAND_TARGETS") {
 		defs = append(defs, object{"type": "function", "function": object{
@@ -178,6 +197,10 @@ func (turn *chatTurn) tools() ([]object, map[string]bool) {
 					"command": object{"type": "string"}, "name": object{"type": "string"}},
 				"required": []string{"serverIds", "command"}}}})
 		allowed["execute_command"] = true
+		if !turn.mixedTasks && turn.scope.Role != "VIEWER" {
+			defs = append(defs, agentHostSchemas()...)
+			allowed[agentComponentTool], allowed[agentImageTool] = true, true
+		}
 	}
 	if kind == "COMMAND_TARGETS" {
 		add("respond_to_operator", "回答用户或请求澄清。", "message", kind)
@@ -205,6 +228,11 @@ func (turn *chatTurn) readTool(q *request, name string, args object) (any, error
 		return nil, err
 	}
 	switch name {
+	case "draft_source_change":
+		if _, err := q.sourceScope(ownedConversation{project: turn.project, page: turn.page, mode: turn.scope.Mode}, scopes, name, args); err != nil {
+			return nil, err
+		}
+		return agentSourceDraft(args)
 	case draftGraphTool:
 		return turn.graphSuggestion(q, args, scopes)
 	case suggestPlanTool, "list_operation_plans":

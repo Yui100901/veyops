@@ -74,6 +74,7 @@ func (i GraphInput) imageRef(run string) string {
 type graphImageSource struct {
 	GraphPhysical
 	source Target
+	pull   *GraphRegistry
 }
 
 func (h *Host) verifyGraphImageInputs(ctx context.Context, j *Job, t Target, images []graphImageSource, check func(context.Context) error) Result {
@@ -104,7 +105,7 @@ func (h *Host) verifyGraphImageInputs(ctx context.Context, j *Job, t Target, ima
 				return errGraphPath
 			}
 			id, platform, err := graphImageInfo(ctx, c, p.ImageReference)
-			if errdefs.IsNotFound(err) && p.ServerID != t.ID {
+			if errdefs.IsNotFound(err) && (p.ServerID != t.ID || p.pull != nil) {
 				recheck := func(ctx context.Context) error {
 					if err := guard(); err != nil {
 						return err
@@ -117,7 +118,7 @@ func (h *Host) verifyGraphImageInputs(ctx context.Context, j *Job, t Target, ima
 					}
 					return nil
 				}
-				if err := h.relayGraphImage(ctx, t, c, p, recheck, &mutated); err != nil {
+				if err := h.relayGraphImage(ctx, j, t, c, p, recheck, &mutated); err != nil {
 					return err
 				}
 				id, platform, err = graphImageInfo(ctx, c, p.ImageReference)

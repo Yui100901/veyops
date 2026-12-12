@@ -103,9 +103,15 @@ func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (gra
 					readers[id] = pin
 				}
 			}
-			if r.cfg["upstreamStatus"] != "SUCCESS" || findObject(items(at(end, "finish", "artifacts")), "artifactDefinitionId", field(obj(input), "artifactDefinitionId")) == nil {
+			id := field(obj(input), "artifactDefinitionId")
+			output := findObject(items(at(end, "finish", "artifacts")), "artifactDefinitionId", id)
+			if r.cfg["upstreamStatus"] != "SUCCESS" || output == nil {
 				return in, nil, "", reject(400, "关联产物要求上游成功，且上游结束节点必须登记同一产物定义")
 			}
+			if in.upstreamOutputs == nil {
+				in.upstreamOutputs = make(map[string]object)
+			}
+			in.upstreamOutputs[id] = output
 		}
 	}
 	if r.prepared != nil {
@@ -163,7 +169,7 @@ func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (gra
 	}
 	bindings := []any{r.project, r.version, r.flow, batch.targets, batch.source.env, batch.source.entries, batch.source.root}
 	if hasGraphFacts(flow) {
-		bindings = append(bindings, selectionHash(flow))
+		bindings = append(bindings, graphFactFlowHash(flow))
 	}
 	if len(batch.source.git) > 0 {
 		bindings = append(bindings, batch.source.git, resolvedRef)
@@ -204,6 +210,9 @@ func (q *request) triggerOwner(r *graphRule) (User, error) {
 }
 
 func (q *request) validateTriggerFollow(r *graphRule, def object, version int64, lock bool) error {
+	if !approvedTrigger(r.cfg) {
+		return reject(409, triggerApprovalRequired)
+	}
 	if _, err := q.triggerOwner(r); err != nil {
 		return err
 	}

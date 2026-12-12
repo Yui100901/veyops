@@ -62,6 +62,12 @@ func testRetiredArchives(t *testing.T, q *request, project, service string) {
 	if err := os.WriteFile(path, []byte("replaced"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	put("update artifacts set checksum=null,size_bytes=null where id in (?,?)", old, peer)
+	check(4, true)
+	if _, err := os.Stat(path); err != nil || stamp(old) != 0 || stamp(peer) != 0 {
+		t.Fatal("archive without recorded identity was removed", err)
+	}
+	put("update artifacts set checksum=?,size_bytes=8 where id in (?,?)", fmt.Sprintf("%x", sha256.Sum256([]byte("retained"))), old, peer)
 	check(4, true)
 	if stamp(old) != 0 {
 		t.Fatal("replaced file was removed")

@@ -62,6 +62,16 @@ func (h *Host) graphPaths(ctx context.Context, j *Job, t Target, w *canvasSessio
 		}
 		project = id
 		if len(g.Images) > 0 {
+			for _, image := range g.Images {
+				if image.Push != nil {
+					if h.GraphRegistry == nil {
+						return errGraphPath
+					}
+					if _, err := h.GraphRegistry(ctx, tx, *image.Push, false); err != nil {
+						return err
+					}
+				}
+			}
 			if err := g.checkDocker(ctx, tx, j, t); err != nil {
 				return err
 			}
@@ -91,8 +101,18 @@ func (h *Host) graphPaths(ctx context.Context, j *Job, t Target, w *canvasSessio
 				if err != nil || pin != i.SourcePin || reader.HostKeyFingerprint != p.HostKey || !GraphImageSocket(reader.DockerSocketPath) || p.ImageReference != i.ImageReference {
 					return errGraphPath
 				}
+				var pull *GraphRegistry
+				if i.Pull != nil && p.Published.Matches(*i.Pull) {
+					if h.GraphRegistry == nil {
+						return errGraphPath
+					}
+					if _, err := h.GraphRegistry(ctx, tx, *i.Pull, false); err != nil {
+						return err
+					}
+					pull = i.Pull
+				}
 				if appendCommands {
-					inputImages = append(inputImages, graphImageSource{p, reader})
+					inputImages = append(inputImages, graphImageSource{p, reader, pull})
 				}
 				continue
 			}

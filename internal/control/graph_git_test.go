@@ -81,7 +81,7 @@ func graphCheckoutScenario(t *testing.T, driver, location string, review bool) {
 	flow := object{"id": "start", "name": "checkout", "model": "FLOW_V2", "nodes": []any{
 		object{"id": "start", "type": "START", "name": "start", "start": cfg},
 		object{"id": "clone", "type": "CHECKOUT", "name": "clone", "checkout": object{"fullClone": false}},
-		object{"id": "verify", "type": "CHECK", "name": "verify", "shell": object{"command": `test "$(cat App/version)" = first && test "$(git -C Tools rev-parse HEAD)" = ` + first + ` && test "$(git -C App rev-parse --is-shallow-repository)" = true`}},
+		object{"id": "verify", "type": "CHECK", "name": "verify", "shell": object{"command": `test "$(cat App/version)" = first && test "$(git -C App rev-parse HEAD)" = ` + first + ` && test "$(git -C Tools rev-parse HEAD)" = ` + first + ` && test "$(git -C App rev-parse --is-shallow-repository)" = true`}},
 		object{"id": "end", "type": "END", "name": "end", "finish": object{"workspaceRetention": "ALWAYS_KEEP"}},
 	}, "edges": []any{object{"from": "start", "to": "clone"}, object{"from": "clone", "to": "verify"}, object{"from": "verify", "to": "end"}}}
 	service, definition := uuid.NewString(), uuid.NewString()
@@ -102,7 +102,7 @@ func graphCheckoutScenario(t *testing.T, driver, location string, review bool) {
 	call := func(action string, body object, status int) object {
 		t.Helper()
 		route := "flows/start/" + action
-		if strings.HasPrefix(action, "runs/") {
+		if strings.HasPrefix(action, "runs/") || strings.HasPrefix(action, "batches/") {
 			route = action
 		}
 		req := httptest.NewRequestWithContext(t.Context(), "POST", prefix+"projects/"+project+"/execution-graph/"+route, strings.NewReader(encode(body)))
@@ -231,6 +231,23 @@ func graphCheckoutScenario(t *testing.T, driver, location string, review bool) {
 		t.Fatal("timeout waiting for Git worker")
 	}
 	await(id, "SUCCESS")
+	if !review {
+		// The branch has advanced, so the batch's CHECK now fails. A
+		// same-commit retry is allowed, but advancing again must prevent both
+		// preview and submission even with a previously valid preview hash.
+		receipt := call("run-targets", object{"version": 1, "expectedConfigurationHash": batch["configurationHash"], "idempotencyKey": "retry-git"}, 201)
+		member := field(obj(items(receipt["runs"])[0]), "runId")
+		await(member, "FAILED")
+		path := "batches/" + field(receipt, "batchId") + "/members/"
+		hash := call(path+member+"/preview-retry", object{}, 201)["configurationHash"]
+		retry := call(path+member+"/retry", object{"expectedConfigurationHash": hash}, 201)
+		next := field(retry, "runId")
+		await(next, "FAILED")
+		hash = call(path+next+"/preview-retry", object{}, 201)["configurationHash"]
+		advance()
+		call(path+next+"/preview-retry", object{}, 409)
+		call(path+next+"/retry", object{"expectedConfigurationHash": hash}, 409)
+	}
 	if review {
 		var artifactService string
 		if err := q.row("select service_id from artifacts where graph_run_id=? and artifact_definition_id=?", id, definition).Scan(&artifactService); err != nil || artifactService != service {
