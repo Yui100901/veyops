@@ -16,7 +16,7 @@ func (a *API) conversationRoutes(r chi.Router) {
 	a.route(r, "GET", "ai/proposals", 200, signed, (*request).listAgentProposals)
 	a.route(r, "GET", "ai/conversations/{id}/messages", 200, signed, signedSnapshot((*request).conversationMessages))
 	a.route(r, "GET", "ai/conversations/{id}/proposals", 200, signed, (*request).listAgentProposals)
-	a.route(r, "GET", "ai/conversations", 200, signed, (*request).listConversations)
+	a.route(r, "GET", "ai/conversations", 200, signed, signedSnapshot((*request).listConversations))
 	a.route(r, "POST", "ai/conversations", 201, signed, (*request).saveConversation)
 	a.route(r, "PATCH", "ai/conversations/{id}", 200, signed, (*request).saveConversation)
 	a.route(r, "DELETE", "ai/conversations/{id}", 204, signed, (*request).deleteConversation)
@@ -41,7 +41,7 @@ func (q *request) deleteConversation() (any, error) {
 	} else if n == 0 {
 		return nil, reject(404, "对话不存在")
 	}
-	// The mixed-mode chat writer renews this lease while waiting on the
+	// The chat writer renews this lease while waiting on the
 	// model. Old USER messages alone cannot distinguish a crash from a reply.
 	key := agentreceipt.ChatKey(id)
 	if _, err := q.exec("delete from system_settings where key=? and updated_at<=?", key, now()-agentreceipt.ChatLeaseDuration.Milliseconds()); err != nil {
@@ -145,7 +145,41 @@ func (q *request) conversations(id, contextProject string) ([]object, error) {
 	return out, nil
 }
 
-func (q *request) listConversations() (any, error) { return q.conversations("", "") }
+// A cached session title or a resource identifier can reveal an object
+// that is no longer visible after the owner or policy changes.
+func (q *request) listConversations() (any, error) {
+	rows, err := q.conversations("", "")
+	if err != nil {
+		return nil, err
+	}
+	visible := rows[:0]
+	for _, row := range rows {
+		page := obj(row["context"])
+		project := field(row, "projectId")
+		if page != nil {
+			project, err = q.conversationPageAccess(page, project)
+		}
+		if err == nil {
+			c := ownedConversation{page: page, project: project, mode: field(row, "mode")}
+			refs, _ := row["resources"].([]object)
+			for _, ref := range refs {
+				if err = q.checkChatResource(c, ref); err != nil {
+					break
+				}
+			}
+		}
+		if err != nil {
+			var denied *problem
+			if !errors.As(err, &denied) || denied.status >= 500 {
+				return nil, err
+			}
+			err = nil
+			continue
+		}
+		visible = append(visible, row)
+	}
+	return visible, nil
+}
 
 func (q *request) saveConversation() (any, error) {
 	b, err := q.body("title", "mode", "resources")

@@ -32,17 +32,14 @@ func (q *request) nativeGraphValidation(definition object) (object, error) {
 		return nil, err
 	}
 	if len(issues) == 0 {
-		rules, err := q.rows("select flow_id from execution_graph_triggers where project_id=? and enabled=1 order by id", q.graphProject())
+		row, err := q.graphRow()
 		if err != nil {
 			return nil, err
 		}
-		for _, rule := range rules {
-			id := field(rule, "flow_id")
-			message := "独立模式暂不支持核验已启用的触发器，请在混合模式下校验并发布"
-			if findObject(items(def["flows"]), "id", id) == nil {
-				message = "已启用的触发器引用了当前画布中不存在的执行流"
-			}
-			issues = append(issues, object{"flowId": id, "nodeId": id, "message": message, "severity": "ERROR"})
+		v, _ := row["publishedVersion"].(int64)
+		issues, err = q.checkFollowingRules(field(row, "id"), def, v+1, 0)
+		if err != nil {
+			return nil, err
 		}
 	}
 	return graphValidationResponse(issues), nil

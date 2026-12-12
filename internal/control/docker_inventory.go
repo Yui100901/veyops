@@ -66,6 +66,11 @@ func (q *request) dialDockerSocket(ctx context.Context, t sshTarget, f func(dock
 	return q.withDockerSSH(ctx, t, func(ssh *transport.SSHClient) error { return f(ssh.DialContext) })
 }
 func (q *request) withDockerSSH(ctx context.Context, t sshTarget, f func(*transport.SSHClient) error) error {
+	if q.sshGuard != nil {
+		if err := q.sshGuard(); err != nil {
+			return err
+		}
+	}
 	binding, e := q.checkBinding(t.CredentialID, "server", t.ID)
 	if e != nil {
 		return e
@@ -96,6 +101,11 @@ func (q *request) withDockerSSH(ctx context.Context, t sshTarget, f func(*transp
 		return e
 	}
 	defer ssh.Close()
+	if q.sshGuard != nil {
+		if err := q.sshGuard(); err != nil {
+			return err
+		}
+	}
 	return f(ssh)
 }
 func (q *request) verifyDocker(t sshTarget) error {
@@ -165,6 +175,7 @@ func (a *API) dockerInventory(r chi.Router) {
 	})
 	a.direct(r, http.MethodGet, "servers/{id}/runtime-services", 200, signed, (*request).runtimeInventory)
 	const actions = "servers/{id}/runtime-services/actions"
+	a.direct(r, http.MethodPost, actions, 201, operator, (*request).controlRuntime)
 	a.route(r, http.MethodGet, actions, 200, signed, (*request).runtimeOperations)
 	a.route(r, http.MethodGet, actions+"/{operation}", 200, signed, (*request).runtimeOperations)
 	a.direct(r, http.MethodPost, actions+"/{operation}/check", 201, operator, (*request).checkRuntimeOperation)
@@ -174,11 +185,14 @@ func (q *request) imageInventory() (any, error) {
 	if e != nil {
 		return nil, e
 	}
+	return q.imageInventoryFor(t, func() error { return q.verifyDocker(t) })
+}
+func (q *request) imageInventoryFor(t sshTarget, verify func() error) (object, error) {
 	endpoint := dockerEndpoint(t)
 	stamp := now()
 	var rows []dockerinventory.Image
-	e = q.readDocker(t, func(ctx context.Context, d *dockerReader) error { var err error; rows, err = d.Images(ctx); return err })
-	if err := q.verifyDocker(t); err != nil {
+	e := q.readDocker(t, func(ctx context.Context, d *dockerReader) error { var err error; rows, err = d.Images(ctx); return err })
+	if err := verify(); err != nil {
 		return nil, err
 	}
 	result := object{"serverId": t.ID, "observedAt": stamp, "stale": e != nil}

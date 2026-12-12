@@ -4,19 +4,13 @@ import (
 	"encoding/json"
 	"net/url"
 
+	"github.com/Yui100901/veyops/internal/buildargs"
 	"github.com/Yui100901/veyops/internal/dockerinventory"
 	"github.com/go-chi/chi/v5"
 )
 
 // The public recipe carries input references and revisions. A private value
 // added to a stored build snapshot must never become part of this response.
-type rebuildArgPin struct {
-	Name             string `json:"name"`
-	EnvironmentSetID string `json:"environmentSetId"`
-	Key              string `json:"key"`
-	Revision         int64  `json:"revision"`
-}
-
 type rebuildSource struct {
 	RepositoryID string `json:"repositoryId"`
 	CommitSHA    string `json:"commitSha"`
@@ -40,7 +34,7 @@ type rebuildRecipe struct {
 	WorkspaceArtifactID string          `json:"workspaceArtifactId,omitempty"`
 	CredentialRefs      []string        `json:"credentialRefs,omitempty"`
 	// Absent pins are unknown; an empty list records a build using only Dockerfile defaults.
-	BuildArgs *[]rebuildArgPin `json:"buildArgs,omitempty"`
+	BuildArgs *[]buildargs.Pin `json:"buildArgs,omitempty"`
 }
 
 const rebuildResultsSQL = `select id, pipeline_run_id as "runId", storage_key as reference,

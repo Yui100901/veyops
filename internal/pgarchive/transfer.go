@@ -77,23 +77,32 @@ func Run(ctx context.Context, input io.Reader) error {
 		return errTransfer
 	}
 	defer to.Close()
-	e = transport.WithFiles(ctx, from, path.Dir(r.Source.Path), func(src *transport.Files) error {
-		return transport.WithFiles(ctx, to, path.Dir(r.Target.Path), func(dst *transport.Files) error {
+	return Transfer(ctx, from, r.Source.Path, to, r.Target.Path, r.Size, r.SHA256)
+}
+
+// Transfer streams between authenticated clients. The embedded worker
+// can recheck its lease and both host identities immediately before I/O.
+func Transfer(ctx context.Context, from *transport.SSHClient, source string, to *transport.SSHClient, target string, size int64, sha string) error {
+	if !validPath(source, false) || !validPath(target, true) || size <= 0 || size > 1<<53-1 || !digest.MatchString(sha) {
+		return errTransfer
+	}
+	e := transport.WithFiles(ctx, from, path.Dir(source), func(src *transport.Files) error {
+		return transport.WithFiles(ctx, to, path.Dir(target), func(dst *transport.Files) error {
 			reader, writer := io.Pipe()
 			defer reader.Close()
 			done := make(chan error, 1)
 			go func() {
 				hash := sha256.New()
 				var count byteCount
-				e := src.Read(path.Base(r.Source.Path), io.MultiWriter(hash, &count, writer), r.Size)
-				if errors.Is(e, transport.ErrFileSize) || (e == nil && (int64(count) != r.Size || hex.EncodeToString(hash.Sum(nil)) != r.SHA256)) {
+				e := src.Read(path.Base(source), io.MultiWriter(hash, &count, writer), size)
+				if errors.Is(e, transport.ErrFileSize) || (e == nil && (int64(count) != size || hex.EncodeToString(hash.Sum(nil)) != sha)) {
 					e = ErrIntegrity
 				}
 				writer.CloseWithError(e)
 				done <- e
 			}()
 			// WriteNew links the destination only after EOF (including digest verification).
-			e := dst.WriteNew(path.Base(r.Target.Path), reader, r.Size)
+			e := dst.WriteNew(path.Base(target), reader, size)
 			reader.CloseWithError(e)
 			sourceErr := <-done
 			if errors.Is(sourceErr, ErrIntegrity) {

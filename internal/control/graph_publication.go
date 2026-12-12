@@ -8,8 +8,7 @@ import (
 	"strconv"
 )
 
-// A project with trigger rules still delegates its publish transaction to the
-// trigger owner: following a rule and installing the version must commit together.
+// Updating enabled rules and installing the version must commit together.
 func (q *request) commitGraph(restore bool) (any, error) {
 	body, e := q.body("expectedRevision")
 	if e != nil {
@@ -49,15 +48,14 @@ func (q *request) commitGraph(restore bool) (any, error) {
 			if !errors.Is(e, sql.ErrNoRows) {
 				return nil, e
 			}
-			var rules int
-			if e = q.row("select count(*) from execution_graph_triggers where project_id=? and enabled=1", q.graphProject()).Scan(&rules); e != nil {
-				return nil, e
-			}
-			if rules > 0 {
-				if q.api.SharedGraph == nil {
-					return nil, reject(409, "已启用的触发器需要联动校验，请通过原触发器服务发布")
+			if q.api.SharedGraph != nil {
+				var enabled bool
+				if e = q.row("select exists(select 1 from execution_graph_triggers where project_id=? and enabled=1)", q.graphProject()).Scan(&enabled); e != nil {
+					return nil, e
 				}
-				return graphInvocation{q.raw}, nil
+				if enabled {
+					return graphInvocation{q.raw}, nil
+				}
 			}
 		}
 		definition, e := q.nativeGraphCandidate(row, version, true)
@@ -79,6 +77,9 @@ func (q *request) commitGraph(restore bool) (any, error) {
 		} else {
 			previous, _ := row["publishedVersion"].(int64)
 			next := previous + 1
+			if _, e = q.checkFollowingRules(field(row, "id"), definition, next, stamp); e != nil {
+				return nil, e
+			}
 			if e = q.followDraftTriggers(definition, next); e != nil {
 				return nil, e
 			}

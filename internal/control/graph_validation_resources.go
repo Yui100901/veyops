@@ -221,6 +221,10 @@ func (index graphResourceIndex) checkFlowArtifacts(flow, start object) object {
 }
 
 func graphSourceDirectory(cloneURL string) string {
+	return strings.ToLower(graphCheckoutDirectory(cloneURL))
+}
+
+func graphCheckoutDirectory(cloneURL string) string {
 	canonical, err := repoURL(cloneURL)
 	if err != nil {
 		return ""
@@ -241,7 +245,7 @@ func graphSourceDirectory(cloneURL string) string {
 		strings.ContainsFunc(name, func(r rune) bool { return r < 32 || r == 127 }) {
 		return ""
 	}
-	return strings.ToLower(name)
+	return name
 }
 
 func (index graphResourceIndex) checkFlowDirectories(flow object) []object {

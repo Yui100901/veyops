@@ -2,10 +2,7 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
-	"net/http"
 	"net/url"
 	"slices"
 	"sort"
@@ -150,33 +147,12 @@ func (q *request) checkMeasuredFiles(ctx context.Context, t sshTarget, mount str
 		return nil, notes
 	}
 	unknown := append(slices.Clone(notes), "部分产物无法核实回收条件")
-	if q.api.CapacityPlanner == nil {
-		return nil, unknown
-	}
-	u := q.api.CapacityPlanner.JoinPath(prefix, "monitoring", "servers", t.ID, "capacity", "reclaim-check")
-	req, e := http.NewRequestWithContext(ctx, "POST", u.String(), strings.NewReader(encode(object{"mount": mount, "instances": ids})))
-	if e != nil {
-		return nil, unknown
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.AddCookie(&http.Cookie{Name: "veyops_session", Value: q.token})
-	c := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	res, e := c.Do(req)
-	if e != nil {
-		return nil, unknown
-	}
-	defer res.Body.Close()
-	var result struct {
-		Data []struct {
-			ID, Path, State string
-			Size            int64
-		}
-	}
-	if res.StatusCode/100 != 2 || json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&result) != nil {
+	checks, err := q.verifyReclaim(ctx, t, mount, ids)
+	if err != nil {
 		return nil, unknown
 	}
 	var total *int64
-	for _, r := range result.Data {
+	for _, r := range checks {
 		p := byID[r.ID]
 		if p == nil || p.Path != r.Path || p.size != r.Size {
 			continue

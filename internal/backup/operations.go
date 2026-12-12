@@ -103,7 +103,8 @@ func Create(ctx context.Context, c Config, destination string) (Manifest, error)
 	}
 	defer dst.Close()
 	db := dbFile(c.Client)
-	m.Database, e = snapshot(ctx, c, filepath.Join(stage, db))
+	var apps []appEntry
+	m.Database, apps, e = snapshot(ctx, c, filepath.Join(stage, db))
 	if e != nil {
 		return m, e
 	}
@@ -120,7 +121,21 @@ func Create(ctx context.Context, c Config, destination string) (Manifest, error)
 		return m, e
 	}
 	defer src.Close()
+	for _, app := range apps {
+		sum, err := copyInto(ctx, src, app.path, dst)
+		if err != nil {
+			return m, err
+		}
+		if err = app.check(dst, c.Key); err != nil {
+			return m, err
+		}
+		m.Files = append(m.Files, File{app.path, sum})
+	}
 	for _, d := range managed {
+		if d == appDirectory {
+			// Never walk this directory. It also holds decrypted work trees.
+			continue
+		}
 		if _, e = src.Lstat(d); errors.Is(e, os.ErrNotExist) {
 			continue
 		} else if e != nil {

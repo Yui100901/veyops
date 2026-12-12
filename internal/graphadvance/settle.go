@@ -33,8 +33,8 @@ func (n *nodeRun) write(ctx context.Context, tx *sql.Tx, status, log string, out
 	// from an old publication must not strand the server's FIFO head.
 	log = strings.ReplaceAll(privateValue.ReplaceAllString(log, "$1[REDACTED]"), "\x00", "\uFFFD")
 	result, err := tx.ExecContext(ctx, `update execution_node_runs set status=$1,log=$2,output_json=$3,started_at=$4,finished_at=$5,
-  evidence_json=coalesce($6,evidence_json) where id=$7 and status=$8 and task_id is null and dispatch_json is null`,
-		status, log, raw, started, finished, evidence, n.id, n.status)
+  evidence_json=coalesce($6,evidence_json) where id=$7 and status=$8 and coalesce(task_id,'')=$9 and dispatch_json is null`,
+		status, log, raw, started, finished, evidence, n.id, n.status, n.task.String)
 	if err != nil {
 		return err
 	}
@@ -90,7 +90,7 @@ func (run *execution) join(n *nodeRun) flowjoin.Decision {
 	parents := make([]flowjoin.Parent, 0, len(incoming))
 	for _, i := range incoming {
 		e := plan.edges[i]
-		parents = append(parents, flowjoin.Parent{ID: e.From, Status: run.nodes[e.From].status, When: e.When, Match: plan.matches[e.From]})
+		parents = append(parents, flowjoin.Parent{ID: e.From, Status: run.nodes[e.From].status, When: e.When, Match: plan.matches[e.From], Continue: obj(plan.nodes[e.From]["shell"])["continueOnFailure"] == true})
 	}
 	return flowjoin.Evaluate(parents)
 }
@@ -99,6 +99,9 @@ func (run *execution) step(ctx context.Context, tx *sql.Tx, n *nodeRun, now int6
 	plan := run.route
 	def := plan.nodes[n.key]
 	at := millis(now)
+	if n.task.Valid {
+		return run.observeCommand(ctx, tx, n, now)
+	}
 	if n.child.Valid {
 		return run.observeChild(ctx, tx, n, now)
 	}
@@ -110,6 +113,9 @@ func (run *execution) step(ctx context.Context, tx *sql.Tx, n *nodeRun, now int6
 		return n.write(ctx, tx, state, "执行流已请求取消。", nil, n.started, at, nil)
 	}
 	gate := run.join(n)
+	if n.kind == "END" && run.route.commands != nil && run.workspace.Valid {
+		return run.completeWorkspace(ctx, tx, n, now, gate.State)
+	}
 	switch gate.State {
 	case "excluded":
 		return n.write(ctx, tx, "SKIPPED", "条件分支未被选中。", nil, n.started, at, nil)
@@ -122,6 +128,8 @@ func (run *execution) step(ctx context.Context, tx *sql.Tx, n *nodeRun, now int6
 	var out object
 	var evidence *string
 	switch n.kind {
+	case "SHELL", "CHECK", "BUILD", "CHECKOUT":
+		return run.enqueueCommand(ctx, tx, n, now, false)
 	case "START":
 		log = "执行流已开始"
 	case "LOG":
@@ -136,7 +144,7 @@ func (run *execution) step(ctx context.Context, tx *sql.Tx, n *nodeRun, now int6
 			return n.write(ctx, tx, "FAILED", "判断节点缺少所选分支的输入。", nil, at, at, nil)
 		}
 		log, out = branchResult(def, match)
-	case "DELAY", "APPROVAL":
+	case "DELAY", "APPROVAL", "SOURCE_REVIEW":
 		started := n.started
 		if !started.Valid {
 			started = at
@@ -155,12 +163,23 @@ func (run *execution) step(ctx context.Context, tx *sql.Tx, n *nodeRun, now int6
 			}
 			out = object{"expiresAt": expires}
 			log = "等待管理员审批。"
+			if n.kind == "SOURCE_REVIEW" && n.status != "WAITING" {
+				scope, hash, err := run.sourceReviewScope(n.key)
+				if err != nil {
+					return n.write(ctx, tx, "FAILED", "源码审核缺少已确认的实际提交。", nil, started, at, nil)
+				}
+				out["scope"], out["scopeHash"] = scope, hash
+				log = "等待管理员审核实际源码。"
+			}
 		}
 		if n.status == "WAITING" {
 			return nil
 		}
 		return n.write(ctx, tx, "WAITING", log, out, started, sql.NullInt64{}, nil)
 	case "END":
+		if plan.commands != nil && plan.commands.captures() {
+			return n.write(ctx, tx, "FAILED", "登记产物需要已完成的工作区动作。", nil, at, at, nil)
+		}
 		if plan.simple {
 			log = "执行流已核对交付结果。"
 			out = object{"artifactIds": []string{}, "sources": []string{}}

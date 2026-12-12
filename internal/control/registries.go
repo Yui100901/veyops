@@ -169,16 +169,37 @@ func deleteRegistry(q *request) (any, error) {
 }
 
 func (q *request) registryLogin(row object) (string, string, error) {
+	binding, err := q.registryBinding(row)
+	if err != nil {
+		return "", "", err
+	}
+	return q.openRegistryBinding(binding)
+}
+
+// The revision and encrypted secret must come from the same row. A second
+// nonce lookup could associate a rotated revision with the previous password.
+func (q *request) registryBinding(row object) (usageBinding, error) {
 	cred := field(row, "credential_id")
 	if cred == "" {
-		return "", "", nil
+		return usageBinding{}, nil
 	}
-	binding, e := q.checkBinding(cred, "registry", field(row, "id"))
-	if e != nil {
-		return "", "", e
+	binding, err := q.checkBinding(cred, "registry", field(row, "id"))
+	if err != nil {
+		return usageBinding{}, err
 	}
 	b := binding.row
-	if b["registry_url"] != row["registry_url"] || (b["type"] != "DOCKER_REGISTRY" && b["type"] != "USERNAME_PASSWORD") || q.api.Vault == nil {
+	if b["registry_url"] != row["registry_url"] || (b["type"] != "DOCKER_REGISTRY" && b["type"] != "USERNAME_PASSWORD") || field(b, "nonce") == "" {
+		return usageBinding{}, reject(409, "Registry 连接已变化")
+	}
+	return binding, nil
+}
+
+func (q *request) openRegistryBinding(binding usageBinding) (string, string, error) {
+	b := binding.row
+	if b == nil {
+		return "", "", nil
+	}
+	if q.api.Vault == nil {
 		return "", "", reject(409, "Registry 连接已变化")
 	}
 	v, e := q.api.Vault.Open(secrets.Envelope{Ciphertext: field(b, "ciphertext"), Nonce: field(b, "nonce"), Tag: field(b, "auth_tag")})

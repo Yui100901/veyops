@@ -29,9 +29,13 @@ type endpoint struct {
 	Credential map[string]string
 }
 type input struct {
-	Endpoint                        endpoint
+	Endpoint endpoint
+	Options
+}
+type Registry struct{ Address, Username, Password string }
+type Options struct {
 	EngineID, Reference, Dockerfile string
-	Registry                        *struct{ Address, Username, Password string }
+	Registry                        *Registry
 	BuildArgs                       map[string]string
 }
 type receipt struct {
@@ -67,6 +71,18 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 		return errors.New("invalid Docker endpoint")
 	}
 	defer c.Close()
+	return build(ctx, c, in, p.Options, out, nil)
+}
+
+// Build never forwards the daemon transcript to a persisted job. A Dockerfile
+// may echo build arguments or other private context in the progress stream.
+func Build(ctx context.Context, c *client.Client, in io.Reader, p Options) (string, error) {
+	var id string
+	err := build(ctx, c, in, p, io.Discard, &id)
+	return id, err
+}
+
+func build(ctx context.Context, c *client.Client, in io.Reader, p Options, out io.Writer, result *string) error {
 	info, e := c.Info(ctx, client.InfoOptions{})
 	if e != nil || info.Info.ID != p.EngineID {
 		return errors.New("Docker Engine identity changed before build")
@@ -120,6 +136,10 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	image, e := c.ImageInspect(ctx, p.Reference)
 	if e != nil || image.ID != id {
 		return errors.New("built image does not match tag")
+	}
+	if result != nil {
+		*result = id
+		return nil
 	}
 	return enc.Encode(receipt{ID: id})
 }

@@ -32,9 +32,9 @@ jobs:
           cache: npm
       - name: Select compatible PostgreSQL backup tools
         run: |
-          if [ ! -x /usr/lib/postgresql/16/bin/pg_dump ]; then
+          if [ ! -x /usr/lib/postgresql/16/bin/pg_dump ] || [ ! -x /usr/lib/postgresql/16/bin/initdb ]; then
             sudo apt-get update -qq
-            sudo apt-get install -y postgresql-client-16
+            sudo apt-get install -y postgresql-client-16 postgresql-16
           fi
           echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
       - name: Build TypeScript application
@@ -68,7 +68,19 @@ jobs:
         run: |
           python3 -B internal/hostsnapshot/proc_test.py
           sudo unshare --mount --pid --fork --mount-proc python3 -B internal/hostsnapshot/linux_acceptance.py
-          VEYOPS_TEST_AGENT_ENTRY="$GITHUB_WORKSPACE/apps/agent/dist/worker.js" go test -race ./...
+          set -o pipefail
+          VEYOPS_TEST_AGENT_ENTRY="$GITHUB_WORKSPACE/apps/agent/dist/worker.js" go test -race -json ./... | node tools/go-wave7/require-go-tests.cjs \
+            TestAccessBoundaries/{sqlite,postgres} TestGraphGitCheckout/{sqlite,postgres} \
+            TestGraphPathRun/{sqlite,postgres} TestGraphServiceSourceReview/{sqlite,postgres} \
+            TestNativeGraphTriggers/{sqlite,postgres} TestGraphTargetBatches/{sqlite,postgres} \
+            TestNativeOperationPlanCanvas/{sqlite,postgres} TestProtectionWorker/{sqlite,postgres} \
+            TestNativeAppMedia/{sqlite,postgres} TestFleetPreviewWorker/{sqlite,postgres} TestApplicationBackup/{sqlite,postgres} \
+            TestArtifactPruneSSH/{sqlite,postgres} TestAgentFailureSweep/{sqlite,postgres} \
+            TestAgentRepair/{sqlite,postgres} TestStandaloneHandoff \
+            TestLegacyTriggerHandoff/{sqlite,postgres} TestGraphTargetFacts/{sqlite,postgres} \
+            TestAgentFlowApproval/{sqlite,postgres} TestAgentFlowGitDrift/{sqlite,postgres} \
+            TestAgentHostApprovals/{sqlite,postgres} TestAgentImageRead/{sqlite,postgres} TestAgentImageTransferRevocation/{sqlite,postgres} \
+            TestSourceProposalApproval/{sqlite,postgres} TestAgentSourceChanges/{sqlite,postgres}
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/veyops" ./cmd/veyops
       - name: Record installed HTTP handlers, upstream routes and workload fixtures
         run: VEYOPS_BINARY="$RUNNER_TEMP/veyops" node tools/go-wave7/route-ownership.cjs "$RUNNER_TEMP/route-ownership.json"
@@ -192,6 +204,9 @@ jobs:
           tar -xzf *.tar.gz
           ./veyops/veyops version
           test -s veyops/apps/agent/dist/worker.js
+          test -x veyops/start.sh
+          test ! -e veyops/apps/api
+          bash "$GITHUB_WORKSPACE/tools/go-wave7/offline-backup.sh" "$PWD/veyops"
       - uses: actions/upload-artifact@v4
         with:
           name: veyops-migration-linux-amd64
@@ -202,6 +217,7 @@ jobs:
       - name: Reopen fresh and upgraded installations on both databases, then check rollback reads
         env:
           VEYOPS_BINARY: ${{ runner.temp }}/install/veyops/veyops
+          VEYOPS_START: ${{ runner.temp }}/install/veyops/start.sh
           WEB_DIST: ${{ runner.temp }}/install/veyops/apps/web/dist
           VEYOPS_FROZEN_ROOT: ${{ runner.temp }}/frozen
         run: |
@@ -224,6 +240,7 @@ jobs:
           export VEYOPS_PLAYWRIGHT_MODULE="$RUNNER_TEMP/browser/node_modules/playwright-core"
           export VEYOPS_CHROMIUM_EXECUTABLE="$(command -v google-chrome)"
           VEYOPS_AGENT_GO_BINARY="$VEYOPS_BINARY" node tools/go-wave7/agent-turn-browser.cjs
+          VEYOPS_AGENT_GO_BINARY="$VEYOPS_BINARY" node tools/go-wave7/agent-turn-browser.cjs --standalone
           node tools/go-wave2/project-template.cjs
           node tools/go-wave1/parity.cjs sqlite
           node tools/go-wave1/parity.cjs postgres
@@ -255,3 +272,11 @@ jobs:
           node tools/go-wave3/commands.cjs postgres
           node --test apps/api/dist/tests/config-file-distribution.test.js apps/api/dist/tests/task-log-retention.test.js
           node tools/acceptance/config-file-distribution-browser.cjs
+
+  standalone-container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test native Compose startup with and without the optional Node Agent
+        run: bash tools/go-wave7/container-install.sh

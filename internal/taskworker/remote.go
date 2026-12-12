@@ -155,6 +155,16 @@ func (f writeFunc) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 func sshRun(ctx context.Context, q *Queue, v *secrets.Vault, t Target, command string, privateInput []byte, emit func([]byte) error, check func(context.Context) error, interactive interaction) Result {
+	return sshRunWithSecrets(ctx, q, v, t, command, privateInput, emit, check, interactive, nil)
+}
+func sshRunWithSecrets(ctx context.Context, q *Queue, v *secrets.Vault, t Target, command string, privateInput []byte, emit func([]byte) error, check func(context.Context) error, interactive interaction, values map[string]string) Result {
+	var input io.Reader
+	if privateInput != nil {
+		input = bytes.NewReader(privateInput)
+	}
+	return sshInput(ctx, q, v, t, command, input, emit, check, interactive, values)
+}
+func sshInput(ctx context.Context, q *Queue, v *secrets.Vault, t Target, command string, privateInput io.Reader, emit func([]byte) error, check func(context.Context) error, interactive interaction, values map[string]string) Result {
 	cred, e := q.credential(ctx, t, v)
 	if e != nil {
 		return failed("AUTHENTICATION", "主机身份或凭据已变化")
@@ -175,13 +185,19 @@ func sshRun(ctx context.Context, q *Queue, v *secrets.Vault, t Target, command s
 	var finishOutput func() error
 	var streams []*redactor
 	var input io.WriteCloser
-	if privateInput != nil {
-		s.Stdin = bytes.NewReader(privateInput)
+	if privateInput != nil && values == nil {
+		s.Stdin = privateInput
 		s.Stdout = abortWriter{writeFunc(emit), client}
 		s.Stderr = io.Discard
 		finishOutput = func() error { return nil }
 	} else {
 		output := &sink{emit: emit}
+		if privateInput != nil {
+			s.Stdin = privateInput
+		}
+		for key, value := range values {
+			cred["graph:"+key] = value
+		}
 		pats := secrets.RedactionPatterns(cred)
 		out, errout := &redactor{out: output, patterns: pats, interactive: interactive != nil}, &redactor{out: output, patterns: pats, interactive: interactive != nil}
 		streams = []*redactor{out, errout}

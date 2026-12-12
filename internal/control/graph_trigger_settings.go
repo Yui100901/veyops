@@ -102,6 +102,9 @@ func (q *request) graphTriggers() (any, error) {
 			row["observation"] = obs
 		}
 		row["enabled"] = row["enabled"] == int64(1)
+		if q.api.SharedGraph == nil && row["enabled"] == true && !approvedTrigger(cfg) {
+			row["requiresAuthorization"] = true
+		}
 		delete(row, "config_json")
 		delete(row, "source_checked_at")
 		delete(row, "source_error")
@@ -109,52 +112,19 @@ func (q *request) graphTriggers() (any, error) {
 	return rows, nil
 }
 func (q *request) observeTriggerSource(obs, flow, cfg object, project string) error {
-	nodes := items(flow["nodes"])
-	if findObject(nodes, "type", "CHECKOUT") == nil && findObject(nodes, "operation", "CHECKOUT") == nil {
-		return nil
-	}
-	start := findObject(nodes, "type", "START")
-	sources := items(at(start, "start", "sources"))
-	var source object
-	if id := field(cfg, "sourceId"); id != "" {
-		source = findObject(sources, "id", id)
-	} else if len(sources) == 1 {
-		source = obj(sources[0])
-	}
-	repo := field(source, "repositoryId")
-	if repo == "" || (field(cfg, "repositoryId") != "" && cfg["repositoryId"] != repo) {
-		return nil
-	}
-	var branch string
-	err := q.row("select coalesce(default_branch,'') from repositories where id=? and project_id=? and archived_at is null", repo, project).Scan(&branch)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
+	r := &graphRule{project: project, flow: field(flow, "id"), cfg: cfg}
+	scope, err := q.triggerCheckout(r, flow)
 	if err != nil {
-		return err
-	}
-	if ref := obj(source["ref"]); ref != nil {
-		if ref["kind"] != "BRANCH" {
+		var problem *problem
+		if errors.As(err, &problem) {
 			return nil
 		}
-		branch = field(ref, "value")
+		return err
 	}
-	ref := "refs/heads/" + branch
-	if !validRef(branch) || (field(cfg, "ref") != "" && cfg["ref"] != ref) {
-		return nil
-	}
-	obs["resolvedRepositoryId"], obs["resolvedRef"] = repo, ref
-	if source["id"] != nil {
-		obs["resolvedSourceId"] = source["id"]
-	}
-	var sha string
-	var checked int64
-	err = q.row("select commit_sha,last_checked_at from execution_graph_source_observations where project_id=? and flow_id=? and repository_id=? and ref=?", project, flow["id"], repo, ref).Scan(&sha, &checked)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err == nil {
-		obs["commitSha"], obs["lastCheckedAt"] = sha, checked
+	obs["resolvedRepositoryId"], obs["resolvedRef"], obs["resolvedSourceId"] = scope.repository, scope.ref, scope.source
+	state, err := q.sourceObservation(r, scope)
+	if err == nil && state.hash != "" {
+		obs["commitSha"], obs["lastCheckedAt"] = state.hash, state.checked
 	}
 	return err
 }

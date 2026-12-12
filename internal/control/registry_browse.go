@@ -34,7 +34,16 @@ func (q *request) browseRegistry(tags bool) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	user, pass, e := q.registryLogin(row)
+	binding, e := q.registryBinding(row)
+	if e != nil {
+		return nil, e
+	}
+	return q.registryImagePage(row, binding, repo, after, nil)
+}
+
+func (q *request) registryImagePage(row object, binding usageBinding, repo, after string, filter func([]object) []object) (any, error) {
+	id, tags := field(row, "id"), repo != ""
+	user, pass, e := q.openRegistryBinding(binding)
 	if e != nil {
 		return nil, e
 	}
@@ -67,12 +76,19 @@ func (q *request) browseRegistry(tags bool) (any, error) {
 	if e != nil {
 		return nil, e
 	}
+	if filter != nil {
+		for name, links := range linked {
+			linked[name] = filter(links)
+		}
+	}
 	result := object{"registryId": id}
 	if page.Next != "" {
 		result["next"] = page.Next
 	}
 	if tags {
-		result["canExportArchive"] = q.user.Role == "ADMIN" || q.user.Role == "OPERATOR"
+		if filter == nil {
+			result["canExportArchive"] = q.user.Role == "ADMIN" || q.user.Role == "OPERATOR"
+		}
 		result["repository"] = repo
 		result["tags"] = page.Names
 		result["artifacts"] = linked[repo]

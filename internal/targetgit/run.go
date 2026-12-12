@@ -31,7 +31,7 @@ type input struct {
 	URL, Username, Password, Action, Mode, Selected, EventRef, EventSHA, Staging, File string
 	Full                                                                               bool
 }
-type receipt struct {
+type Receipt struct {
 	CommitSHA   string  `json:"commitSha"`
 	Branch      string  `json:"branch,omitempty"`
 	Tag         string  `json:"tag,omitempty"`
@@ -46,6 +46,19 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	if e := json.NewDecoder(io.LimitReader(in, 1<<20)).Decode(&p); e != nil {
 		return errors.New("无效的目标 Git 请求")
 	}
+	if e := p.validate(); e != nil {
+		return e
+	}
+	t := p.Target
+	c, _, e := transport.Dial(ctx, transport.Endpoint{Address: net.JoinHostPort(t.Host, strconv.Itoa(t.Port)), User: t.Username, Fingerprint: t.HostKeyFingerprint}, p.Credential)
+	if e != nil {
+		return e
+	}
+	defer c.Close()
+	return p.execute(c, out)
+}
+
+func (p input) validate() error {
 	u, e := url.Parse(p.URL)
 	if e != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Fragment != "" || u.RawQuery != "" {
 		return errors.New("无效的仓库地址")
@@ -76,12 +89,22 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	default:
 		return errors.New("无效的目标 Git 操作")
 	}
-	t := p.Target
-	c, _, e := transport.Dial(ctx, transport.Endpoint{Address: net.JoinHostPort(t.Host, strconv.Itoa(t.Port)), User: t.Username, Fingerprint: t.HostKeyFingerprint}, p.Credential)
-	if e != nil {
-		return e
+	return nil
+}
+
+func (p input) arguments() []string {
+	depth := "shallow"
+	if p.Full {
+		depth = "full"
 	}
-	defer c.Close()
+	argv := []string{"timeout", "290", "sh", "-c", script, "veyops-target-git", p.Action, p.URL, p.Mode, p.Selected, p.EventRef, p.EventSHA, p.Staging, depth, p.File}
+	for i := range argv {
+		argv[i] = quote(argv[i])
+	}
+	return argv
+}
+
+func (p input) execute(c *transport.SSHClient, out io.Writer) error {
 	s, e := c.NewSession()
 	if e != nil {
 		return errors.New("不能打开目标 Git 会话")
@@ -92,14 +115,7 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	if e != nil {
 		return e
 	}
-	depth := "shallow"
-	if p.Full {
-		depth = "full"
-	}
-	argv := []string{"timeout", "290", "sh", "-c", script, "veyops-target-git", p.Action, p.URL, p.Mode, p.Selected, p.EventRef, p.EventSHA, p.Staging, depth, p.File}
-	for i := range argv {
-		argv[i] = quote(argv[i])
-	}
+	argv := p.arguments()
 	if e = s.Start(strings.Join(argv, " ")); e != nil {
 		return errors.New("目标 Git 未启动")
 	}
@@ -122,7 +138,7 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	if len(lines) != fields || !sha.MatchString(lines[0]) || (p.Mode == "COMMIT" && p.Selected != lines[0]) {
 		return errors.New("目标 Git 回执无效")
 	}
-	v := receipt{CommitSHA: lines[0], Branch: lines[1], Tag: lines[2], EventPinned: lines[3] == "true", Shallow: lines[4] == "true"}
+	v := Receipt{CommitSHA: lines[0], Branch: lines[1], Tag: lines[2], EventPinned: lines[3] == "true", Shallow: lines[4] == "true"}
 	if p.Action == "file" && lines[5] != "missing" {
 		data, ok := strings.CutPrefix(lines[5], "blob:")
 		decoded, err := base64.StdEncoding.DecodeString(data)

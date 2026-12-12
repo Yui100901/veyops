@@ -66,6 +66,7 @@ func (a *API) settingsRoutes(r chi.Router, version string) {
 	a.route(r, "GET", "artifacts/builds", 200, signed, (*request).artifactBuilds)
 	a.route(r, "GET", "artifacts/builds/{runId}/versions", 200, signed, (*request).artifactBuildVersions)
 	a.route(r, "GET", "artifacts/{id}/download", 200, signed, (*request).downloadArtifact)
+	a.direct(r, "POST", "artifact-retention/prune", 201, admin, (*request).pruneArtifacts)
 	a.route(r, "GET", "artifact-retention/preview", 200, admin, readSnapshot(admin, (*request).archiveRetentionPreview))
 	a.direct(r, "POST", "artifact-retention/preview", 201, admin, readSnapshot(admin, (*request).artifactCleanupPreview))
 	a.route(r, "GET", "artifact-retention/policy", 200, admin, (*request).retentionPolicy)

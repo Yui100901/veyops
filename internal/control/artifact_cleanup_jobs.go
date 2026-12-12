@@ -60,7 +60,10 @@ func (q *request) cleanupJob() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	retry := q.Method == http.MethodPost
+	return q.cleanupJobView(id, q.Method == http.MethodPost)
+}
+func (q *request) cleanupJobView(id string, retry bool) (any, error) {
+	var err error
 	if retry {
 		if err = q.graphLock(); err != nil {
 			return nil, err

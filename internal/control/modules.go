@@ -9,7 +9,7 @@ import (
 )
 
 var availableModules = []string{
-	"address-sampling", "agent-policies", "agent-providers", "application-packages", "auth", "backups", "command-input", "config-file-results", "container-recovery", "container-recreation", "credentials",
+	"address-sampling", "agent-chat", "agent-policies", "agent-providers", "application-packages", "auth", "backups", "command-input", "config-file-results", "container-recovery", "container-recreation", "credentials",
 	"deployment-config", "docker-inventory", "environment-sets", "execution-graphs", "external-jobs", "favorites", "fleet-submissions", "git-catalog",
 	"image-downloads", "image-operations", "image-rebuilds", "inspection-history", "maintenance-windows", "monitor-capture", "monitor-sampling", "monitor-snapshots",
 	"mount-directories", "notification-inbox", "notification-mail", "operation-plans", "operation-schedules", "registries", "runtime-discovery",
@@ -49,6 +49,11 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 		a.direct(r, "POST", path, 201, operator, (*request).startDiagnostic)
 		a.route(r, "GET", path, 200, signed, (*request).diagnosticHistory)
 	}
+	if m["agent-chat"] {
+		a.direct(r, "POST", "ai/chat", 201, signed, (*request).agentChat)
+		a.direct(r, "POST", "ai/proposals/{id}/confirm", 201, operator, (*request).approveAgentAction)
+		a.route(r, "POST", graphPrefix+"/ai-draft/apply", 201, operator, (*request).applyAgentGraph)
+	}
 	if m["agent-providers"] {
 		a.agentProviderRoutes(r)
 	}
@@ -61,10 +66,19 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 		a.protectionJobRoutes(r)
 	}
 	if m["mount-directories"] {
+		a.direct(r, "POST", "monitoring/servers/{id}/capacity/reclaim-check", 201, operator, (*request).reclaimFiles)
 		a.direct(r, "POST", "monitoring/servers/{id}/capacity/attribution", 201, operator, (*request).directoryAttribution)
 		a.direct(r, "POST", "monitoring/servers/{id}/capacity/directories", 201, operator, (*request).directoryAttribution)
 	}
 	if m["application-packages"] {
+		// Previews must use the same implementation as the worker that checks their fingerprints.
+		if !a.MixedAppTransfers {
+			a.direct(r, "POST", appImportPath, 201, admin, (*request).importApp)
+			a.direct(r, "POST", dmImportPath, 201, admin, (*request).importApp)
+			a.direct(r, "POST", "app-transfers/servers/{id}/backup-preview", 201, operator, (*request).backupAppPreview)
+			a.direct(r, "POST", "app-transfers/servers/{id}/restore-preview", 201, operator, (*request).restoreAppPreview)
+			a.direct(r, "POST", "app-transfers/tasks/{id}/retry-preview", 201, operator, (*request).retryAppPreview)
+		}
 		a.route(r, "GET", "app-transfers/servers/{id}/containers", 200, operator, (*request).transferContainers)
 		a.route(r, "GET", "app-transfers/packages", 200, operator, (*request).packageList)
 		a.route(r, "GET", "app-transfers/packages/{id}", 200, operator, (*request).packageDetail)
@@ -85,10 +99,18 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	if m["image-downloads"] || m["image-operations"] {
 		a.route(r, "GET", "images/exports/{taskId}/{serverId}", 200, operator, (*request).imageExportDownload)
 	}
+	if m["image-operations"] {
+		a.direct(r, "POST", imagePreviewPath, 201, operator, (*request).previewImageImport)
+		a.direct(r, "POST", "images/servers/{id}/imports/{upload}/confirm", 201, operator, (*request).confirmImageImport)
+		a.direct(r, "POST", "images/operations/delete-preview", 201, operator, (*request).previewImageDeletion)
+		a.direct(r, "POST", "images/operations", 201, operator, (*request).submitImages)
+	}
 	if m["image-rebuilds"] {
+		a.direct(r, "POST", "projects/{project}/image-rebuilds/preview", 201, operator, (*request).previewRebuild)
 		a.route(r, "POST", "projects/{project}/image-rebuilds/{preview}/execute", 201, operator, (*request).confirmImageRebuild)
 	}
 	if m["fleet-submissions"] {
+		a.direct(r, "POST", "docker-fleet/preview", 201, operator, (*request).previewFleet)
 		a.route(r, "GET", "docker-fleet", 200, operator, (*request).listFleetBatches)
 		a.route(r, "GET", "docker-fleet/items/{id}/download", 200, operator, (*request).downloadFleetItem)
 		a.direct(r, "POST", "docker-fleet/items/{id}/protect", 201, admin, (*request).protectFleetItem)
@@ -168,6 +190,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 		a.deploymentConfig(r)
 		a.route(r, "GET", "projects/{project}/services/{service}/delivery-status", 200, signed, (*request).serviceDeliveryStatus)
 		a.route(r, "GET", "projects/{project}/services/{service}/version-checks", 200, signed, (*request).releaseVersionIndex)
+		a.direct(r, "POST", "projects/{project}/services/{service}/version-checks", 201, operator, newReleaseChecks().create)
 		a.route(r, "GET", "projects/{project}/services/{service}/version-checks/{report}", 200, signed, (*request).releaseVersionReport)
 	}
 	if m["environment-sets"] {

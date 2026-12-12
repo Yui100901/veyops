@@ -84,6 +84,12 @@ func submitCommand(q *request) (any, error) {
 	if e != nil {
 		return nil, e
 	}
+	return q.submitCommandInput(o)
+}
+
+// Both the operator form and a confirmed AI proposal use the same validation,
+// authorization transaction, target snapshot and queue.
+func (q *request) submitCommandInput(o object) (any, error) {
 	s, e := parseTargetSelection(o)
 	if e != nil {
 		return nil, e

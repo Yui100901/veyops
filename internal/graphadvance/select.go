@@ -1,5 +1,5 @@
-// Package graphadvance settles control-only runs from the publication and
-// input snapshot pinned when the run was enqueued. It never executes tasks.
+// Package graphadvance advances frozen runs. Remote actions are committed as
+// linked tasks and carried out only by the fenced worker.
 package graphadvance
 
 import (
@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Yui100901/veyops/internal/flowruntime"
+	"github.com/google/uuid"
 )
 
 // ErrUnsupported leaves a run intact for its execution owner. In particular,
@@ -42,6 +43,7 @@ func seconds(v any, max int64) int64 {
 }
 
 type route struct {
+	commands *commandSet
 	flowruntime.Selection
 	nodes   map[string]object
 	edges   []flowruntime.Edge
@@ -73,12 +75,19 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 		return nil, ErrUnsupported
 	}
 	simple := obj(snapshot["simplified"])
-	if (snapshot["simplified"] != nil && simple == nil) || simple["release"] != nil || simple["workspaceSource"] != nil ||
-		!empty(simple["imageOutputs"]) || !empty(simple["pathArtifacts"]) || !empty(simple["artifactInputs"]) ||
-		!empty(simple["sources"]) || !empty(simple["composeArtifacts"]) || !plainFinish(obj(simple["finish"])) {
+	if (snapshot["simplified"] != nil && simple == nil) || simple["release"] != nil ||
+		!empty(simple["imageOutputs"]) ||
+		resuming && simple["sourceValidationOnly"] != nil || !empty(simple["composeArtifacts"]) || !plainFinish(obj(simple["finish"])) {
 		return nil, ErrUnsupported
 	}
-	r := &route{nodes: map[string]object{}, matches: map[string]string{}, simple: simple != nil}
+	commands, err := programs(flow, snapshot)
+	if err != nil || commands != nil && simple["commandDigest"] != commands.digest() || commands == nil && simple["commandDigest"] != nil {
+		return nil, ErrUnsupported
+	}
+	if commands == nil && (!empty(obj(simple["finish"])["images"]) || !empty(simple["pathArtifacts"]) || !empty(simple["artifactInputs"]) || !empty(obj(simple["finish"])["artifacts"]) || !empty(obj(simple["finish"])["pathArtifactDefinitionIds"])) {
+		return nil, ErrUnsupported
+	}
+	r := &route{commands: commands, nodes: map[string]object{}, matches: map[string]string{}, simple: simple != nil}
 	var nodes []flowruntime.Node
 	for _, value := range list(flow["nodes"]) {
 		node := obj(value)
@@ -86,11 +95,19 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 		switch kind {
 		case "START":
 			start := obj(node["start"])
-			if !empty(start["artifacts"]) || !empty(start["sources"]) || start["release"] != nil || start["workspaceRebuild"] == true {
+			if commands == nil && (!empty(start["artifacts"]) || start["workspaceRebuild"] == true) {
 				return nil, ErrUnsupported
 			}
+			if start["release"] != nil || simple["serviceId"] != nil {
+				release := obj(start["release"])
+				service := text(simple["serviceId"])
+				env := obj(obj(simple["environment"])["variables"])
+				if flow["model"] != "FLOW_V2" || !plainConfig(release, "serviceId") || release["serviceId"] != service || len(service) != 36 || uuid.Validate(service) != nil || env["VEYOPS_SERVICE_ID"] != service {
+					return nil, ErrUnsupported
+				}
+			}
 		case "END":
-			if r.end != "" || !empty(node["outputs"]) || !plainFinish(obj(node["finish"])) {
+			if r.end != "" || !empty(node["outputs"]) || commands == nil && (!empty(obj(node["finish"])["artifacts"]) || !empty(obj(node["finish"])["pathArtifactDefinitionIds"])) || !empty(obj(node["finish"])["images"]) || !plainFinish(obj(node["finish"])) {
 				return nil, ErrUnsupported
 			}
 			r.end = id
@@ -98,7 +115,10 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 			if seconds(node["delaySeconds"], 86400) == 0 {
 				return nil, ErrUnsupported
 			}
-		case "APPROVAL":
+		case "APPROVAL", "SOURCE_REVIEW":
+			if kind == "SOURCE_REVIEW" && (commands == nil || len(commands.Checkouts) == 0 || commands.History != nil || flow["model"] != "FLOW_V2") {
+				return nil, ErrUnsupported
+			}
 			config := obj(node["approval"])
 			if config["releaseNodeId"] != nil || config["buildNodeId"] != nil || (config["timeoutSeconds"] != nil && seconds(config["timeoutSeconds"], 604800) == 0) {
 				return nil, ErrUnsupported
@@ -115,7 +135,7 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 			if !resuming || text(node["flowId"]) == "" || !empty(node["outputs"]) {
 				return nil, ErrUnsupported
 			}
-		case "LOG", "PARALLEL", "JOIN":
+		case "LOG", "PARALLEL", "JOIN", "SHELL", "CHECK", "BUILD", "CHECKOUT":
 		default:
 			return nil, ErrUnsupported
 		}
@@ -129,7 +149,6 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 		e := obj(edge)
 		r.edges = append(r.edges, flowruntime.Edge{From: text(e["from"]), To: text(e["to"]), When: text(e["when"])})
 	}
-	var err error
 	r.Selection, err = flowruntime.Select(nodes, r.edges)
 	if err != nil {
 		return nil, ErrUnsupported
@@ -138,8 +157,8 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 }
 
 func plainFinish(f object) bool {
-	return f["requireRelease"] == nil && f["workspaceDefinitionId"] == nil && empty(f["artifacts"]) &&
-		empty(f["images"]) && empty(f["pathArtifactDefinitionIds"]) && empty(f["services"])
+	return f["requireRelease"] == nil && f["workspaceDefinitionId"] == nil &&
+		empty(f["services"])
 }
 
 // The input is frozen. A missing value remains unresolved (the condition
@@ -162,9 +181,12 @@ func branch(flow, node, snapshot object) (string, error) {
 	inputs := obj(snapshot["inputs"])
 	value := inputs["value"]
 	insensitive := false
+	factsResolved := false
 	if flow["model"] == "FLOW_V2" {
 		if fact := text(config["targetFact"]); fact != "" {
-			value = obj(obj(snapshot["simplified"])["targetFacts"])[fact]
+			facts := obj(obj(snapshot["simplified"])["targetFacts"])
+			factsResolved = facts != nil
+			value = facts[fact]
 		} else if key := text(config["parameterKey"]); key != "" {
 			value = obj(inputs["parameters"])[key]
 		}
@@ -200,7 +222,7 @@ func branch(flow, node, snapshot object) (string, error) {
 			insensitive = true
 		}
 	}
-	if value == nil && flow["model"] == "FLOW_V2" {
+	if value == nil && flow["model"] == "FLOW_V2" && !factsResolved {
 		return "", nil
 	}
 	var ordinary string

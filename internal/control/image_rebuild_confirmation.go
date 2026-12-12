@@ -2,6 +2,7 @@ package control
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -69,6 +70,15 @@ func (q *request) confirmImageRebuild() (any, error) {
 	}
 	if len(items(plan["buildArgChanges"])) > 0 && !accepted {
 		return nil, reject(409, "请先确认预览中的构建参数变更")
+	}
+	if plan["sourceBinding"] != nil {
+		var p rebuildPlan
+		if json.Unmarshal([]byte(raw), &p) != nil || p.Binding == "" {
+			return nil, reject(409, "重建预览已失效")
+		}
+		if _, err := p.resolve(q); err != nil {
+			return nil, err
+		}
 	}
 	recipe := obj(plan["recipe"])
 	if err := q.checkRebuildPins(project, recipe["buildArgs"]); err != nil {

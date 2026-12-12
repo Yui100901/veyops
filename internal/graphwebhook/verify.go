@@ -15,7 +15,7 @@ import (
 	"unicode"
 )
 
-type headers struct {
+type Headers struct {
 	Protocol, Secret, Authorization, Timestamp, EventID, Signature, GiteaSignature string
 }
 
@@ -27,15 +27,19 @@ var timestamp = regexp.MustCompile(`^[0-9]{10}$`)
 func Verify(in io.Reader, out io.Writer, now time.Time) error {
 	r := bufio.NewReaderSize(in, 256<<10)
 	line, err := r.ReadSlice('\n')
-	var h headers
+	var h Headers
 	ok := err == nil && json.Unmarshal(line, &h) == nil && h.Secret != ""
 	if ok {
-		ok = verify(h, r, now)
+		ok = Authenticate(h, r, now)
 	}
 	return json.NewEncoder(out).Encode(ok)
 }
 
-func verify(h headers, r io.Reader, now time.Time) bool {
+// Authenticate verifies the exact request bytes without invoking an external process.
+func Authenticate(h Headers, r io.Reader, now time.Time) bool {
+	if h.Secret == "" {
+		return false
+	}
 	var bodyLimit int64 = 1 << 20
 	var prefix, supplied string
 	switch h.Protocol {

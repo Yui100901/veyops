@@ -108,7 +108,7 @@ func (q *request) describeTask(row object, detail bool) error {
 	}
 	const graphKey = "execution-flow:"
 	if row["flowRunId"] == nil && row["projectId"] != nil && row["type"] == "GRAPH_MODULE" && strings.HasPrefix(key, graphKey) {
-		links, e := q.rows("select n.run_id,n.node_id from execution_node_runs n join execution_flow_runs r on r.id=n.run_id where n.id=? and n.task_id=? and r.project_id=?", strings.TrimPrefix(key, graphKey), id, row["projectId"])
+		links, e := q.rows("select n.run_id,n.node_id from execution_node_runs n join execution_flow_runs r on r.id=n.run_id where n.id=? and n.task_id=? and r.project_id=?", strings.TrimSuffix(strings.TrimPrefix(key, graphKey), ":go-command-v1"), id, row["projectId"])
 		if e != nil {
 			return e
 		}

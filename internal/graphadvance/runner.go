@@ -5,17 +5,20 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"path"
 	"sync"
 	"time"
 
 	"github.com/Yui100901/veyops/internal/serverqueue"
 	"github.com/Yui100901/veyops/internal/store"
+	"github.com/google/uuid"
 )
 
 const active = "'QUEUED','WAITING','RUNNING','CANCEL_REQUESTED'"
 
 type Runner struct {
-	db *store.Store
+	Wake func()
+	db   *store.Store
 	// Guard fences the transaction with the embedded worker's current lease.
 	Guard    func(context.Context, *sql.Tx) error
 	now      func() int64
@@ -150,10 +153,16 @@ func (r *Runner) advance(ctx context.Context, id string) (string, error) {
 	if err = run.settle(ctx, tx, now); err != nil {
 		return "", err
 	}
-	if !run.active() {
-		return run.parent.String, tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return "", err
 	}
-	return "", tx.Commit()
+	if run.dispatched && r.Wake != nil {
+		r.Wake()
+	}
+	if !run.active() {
+		return run.parent.String, nil
+	}
+	return "", nil
 }
 
 func admit(ctx context.Context, tx *sql.Tx, host, id string, now int64) (bool, error) {
@@ -185,6 +194,10 @@ func admit(ctx context.Context, tx *sql.Tx, host, id string, now int64) (bool, e
 }
 
 type execution struct {
+	trigger                                         object
+	owner, marker                                   string
+	workspace                                       sql.NullString
+	dispatched                                      bool
 	id, project, graph, flow, status, configuration string
 	parent, host                                    sql.NullString
 	admitted                                        sql.NullInt64
@@ -202,16 +215,21 @@ func (run *execution) active() bool {
 }
 
 type nodeRun struct {
+	task                        sql.NullString
 	id, key, kind, name, status string
 	started, finished           sql.NullInt64
 	child, output               sql.NullString
 }
 
 func (r *Runner) load(ctx context.Context, tx *sql.Tx, id, project string) (*execution, error) {
+	return r.loadSnapshot(ctx, tx, id, project, true)
+}
+
+func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project string, lock bool) (*execution, error) {
 	// Always recover from the frozen publication, even if it is now retired.
 	query := `select r.project_id,r.graph_id,r.version,r.flow_id,r.status,r.parent_run_id,r.configuration_hash,
-  r.execution_server_id,r.execution_admitted_at,r.inputs_json,v.definition_json,
-  (r.workspace_path is not null or r.task_id is not null or r.operation_schedule_run_id is not null
+  r.execution_server_id,r.execution_admitted_at,r.inputs_json,v.definition_json,r.created_by,r.workspace_path,
+  (r.task_id is not null or r.operation_schedule_run_id is not null
    or v.operation_plan_version_id is not null)
  from execution_flow_runs r join execution_graph_versions v on v.graph_id=r.graph_id and v.version=r.version
  where r.id=$1 and r.deleted_at is null`
@@ -220,13 +238,13 @@ func (r *Runner) load(ctx context.Context, tx *sql.Tx, id, project string) (*exe
 		query += " and r.project_id=$2"
 		args = append(args, project)
 	}
-	if r.db.Dialect == "postgres" {
+	if lock && r.db.Dialect == "postgres" {
 		query += " for update of r"
 	}
 	run := &execution{id: id, nodes: map[string]*nodeRun{}}
 	var snapshotJSON, definitionJSON string
 	var external bool
-	err := tx.QueryRowContext(ctx, query, args...).Scan(&run.project, &run.graph, &run.version, &run.flow, &run.status, &run.parent, &run.configuration, &run.host, &run.admitted, &snapshotJSON, &definitionJSON, &external)
+	err := tx.QueryRowContext(ctx, query, args...).Scan(&run.project, &run.graph, &run.version, &run.flow, &run.status, &run.parent, &run.configuration, &run.host, &run.admitted, &snapshotJSON, &definitionJSON, &run.owner, &run.workspace, &external)
 	if err != nil {
 		return nil, err
 	}
@@ -240,6 +258,7 @@ func (r *Runner) load(ctx context.Context, tx *sql.Tx, id, project string) (*exe
 	if external || json.Unmarshal([]byte(snapshotJSON), &snapshot) != nil || json.Unmarshal([]byte(definitionJSON), &def) != nil {
 		return nil, ErrUnsupported
 	}
+	run.trigger = obj(snapshot["trigger"])
 	// The FIFO owner must be the server frozen in the plan. Missing or
 	// replaced execution_server_id must not silently bypass that queue.
 	if value := obj(snapshot["simplified"])["placement"]; value != nil {
@@ -262,10 +281,24 @@ func (r *Runner) load(ctx context.Context, tx *sql.Tx, id, project string) (*exe
 	if err != nil {
 		return nil, err
 	}
+	if program := run.route.commands; program != nil {
+		run.marker = text(snapshot["commandToken"])
+		if u, err := uuid.Parse(run.marker); err != nil || u.String() != run.marker {
+			return nil, ErrUnsupported
+		}
+		if u, err := uuid.Parse(run.id); err != nil || u.String() != run.id {
+			return nil, ErrUnsupported
+		}
+		if run.workspace.Valid && run.workspace.String != path.Join(program.Workspace.Root, program.Workspace.Slug, run.id) {
+			return nil, ErrUnsupported
+		}
+	} else if run.workspace.Valid || snapshot["commandToken"] != nil {
+		return nil, ErrUnsupported
+	}
 	// Check even a completed child's origin here, before cancellation could
 	// commit a state that observeChild would be unable to settle.
 	rows, err := tx.QueryContext(ctx, `select n.id,n.node_id,n.node_type,n.name,n.status,n.started_at,n.finished_at,n.child_run_id,n.output_json,
-  (n.task_id is not null or n.dispatch_json is not null),c.flow_id
+  n.task_id,(n.dispatch_json is not null),c.flow_id
   from execution_node_runs n left join execution_flow_runs c on c.id=n.child_run_id and c.parent_run_id=n.run_id
    and c.project_id=$2 and c.graph_id=$3 and c.version=$4 and c.deleted_at is null
   where n.run_id=$1 order by n.position`, id, run.project, run.graph, run.version)
@@ -276,10 +309,13 @@ func (r *Runner) load(ctx context.Context, tx *sql.Tx, id, project string) (*exe
 	for rows.Next() {
 		n := &nodeRun{}
 		var childFlow sql.NullString
-		if err = rows.Scan(&n.id, &n.key, &n.kind, &n.name, &n.status, &n.started, &n.finished, &n.child, &n.output, &external, &childFlow); err != nil {
+		if err = rows.Scan(&n.id, &n.key, &n.kind, &n.name, &n.status, &n.started, &n.finished, &n.child, &n.output, &n.task, &external, &childFlow); err != nil {
 			return nil, err
 		}
 		if external || run.route.nodes[n.key]["type"] != n.kind || !n.valid() {
+			return nil, ErrUnsupported
+		}
+		if n.task.Valid && (!run.workspace.Valid || run.route.commands == nil || n.kind != "END" && len(run.route.commands.Steps[n.key]) == 0) {
 			return nil, ErrUnsupported
 		}
 		if n.child.Valid && (!childFlow.Valid || run.route.nodes[n.key]["flowId"] != childFlow.String) {
@@ -331,11 +367,14 @@ func (n *nodeRun) valid() bool {
 	if n.finished.Valid {
 		return false
 	}
+	if n.task.Valid {
+		return n.status == "RUNNING" && n.started.Valid
+	}
 	if n.kind == "FLOW_CALL" {
 		return n.child.Valid && n.status == "WAITING"
 	}
 	if n.status == "WAITING" {
-		return n.started.Valid && (n.kind == "APPROVAL" || n.kind == "DELAY")
+		return n.started.Valid && (n.kind == "APPROVAL" || n.kind == "SOURCE_REVIEW" || n.kind == "DELAY")
 	}
 	return n.status == "PENDING"
 }

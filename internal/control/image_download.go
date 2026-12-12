@@ -3,7 +3,6 @@ package control
 import (
 	"context"
 	"encoding/json"
-	"errors"
 
 	"github.com/Yui100901/veyops/internal/dockerendpoint"
 	"github.com/Yui100901/veyops/internal/imagearchive"
@@ -35,11 +34,7 @@ func (a *API) ImageDownload(dir string) func(context.Context, *taskworker.Job, t
 			if e := fence(ctx); e != nil {
 				return e
 			}
-			ts, e := q.sshTargets([]string{snapshot.ID})
-			if e != nil || len(ts) != 1 || dockerEndpoint(ts[0]) != dockerEndpoint(snapshot) {
-				return errors.New("来源服务器连接身份已变化")
-			}
-			return nil
+			return q.imageJobAccess(j, snapshot)
 		}
 		if e := verify(ctx); e != nil {
 			return fail("来源服务器或任务状态已变化")

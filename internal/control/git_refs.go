@@ -30,6 +30,7 @@ type ref struct {
 	SHA  string `json:"sha"`
 }
 type snapshot struct {
+	commits  map[string]string
 	Default  *string  `json:"defaultBranch"`
 	Branches []ref    `json:"branches"`
 	Tags     []string `json:"tags"`
@@ -114,8 +115,20 @@ func advertised(b []byte, secret string) (snapshot, error) {
 				s.Default = &v
 			}
 		}
-		if tag, ok := strings.CutPrefix(name, "refs/tags/"); ok && validRef(tag) {
-			s.Tags = append(s.Tags, tag)
+		if tag, ok := strings.CutPrefix(name, "refs/tags/"); ok {
+			tag, peeled := strings.CutSuffix(tag, "^{}")
+			if !validRef(tag) {
+				continue
+			}
+			if s.commits == nil {
+				s.commits = map[string]string{}
+			}
+			if !peeled {
+				s.Tags = append(s.Tags, tag)
+			}
+			if peeled || s.commits[tag] == "" {
+				s.commits[tag] = sha
+			}
 		}
 	}
 	sort.Slice(s.Branches, func(i, j int) bool { return s.Branches[i].Name < s.Branches[j].Name })

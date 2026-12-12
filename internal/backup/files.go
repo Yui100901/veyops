@@ -17,6 +17,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/Yui100901/veyops/internal/archivefile"
 )
 
 type File struct {
@@ -38,7 +40,7 @@ type Config struct {
 	Key                       []byte
 }
 
-var managed = []string{"artifacts", "logs", "config"}
+var managed = []string{"artifacts", "logs", "config", appDirectory}
 var invalid = errors.New("invalid or unauthenticated backup")
 
 func dbFile(client string) string {
@@ -50,6 +52,9 @@ func dbFile(client string) string {
 func allowed(s string) bool {
 	if !fs.ValidPath(s) || strings.ContainsAny(s, "\\:\x00") || strings.EqualFold(s, "config/encryption.key") {
 		return false
+	}
+	if strings.HasPrefix(s, appDirectory+"/") {
+		return validAppPath(s)
 	}
 	for _, d := range managed {
 		if strings.HasPrefix(s, d+"/") {
@@ -66,25 +71,16 @@ func sign(key, raw []byte) []byte {
 }
 func checkedFile(root *os.Root, name string) (*os.File, error) {
 	parts := strings.Split(name, "/")
-	for i := range parts {
+	for i := range parts[:len(parts)-1] {
 		info, e := root.Lstat(strings.Join(parts[:i+1], "/"))
 		if e != nil {
 			return nil, e
 		}
-		if i == len(parts)-1 && !info.Mode().IsRegular() || i < len(parts)-1 && !info.IsDir() {
+		if !info.IsDir() {
 			return nil, invalid
 		}
 	}
-	f, e := root.Open(name)
-	if e != nil {
-		return nil, e
-	}
-	info, e := f.Stat()
-	if e != nil || !info.Mode().IsRegular() {
-		f.Close()
-		return nil, invalid
-	}
-	return f, nil
+	return archivefile.Open(root, name)
 }
 func readManifest(root *os.Root, key []byte) (Manifest, []byte, error) {
 	var m Manifest

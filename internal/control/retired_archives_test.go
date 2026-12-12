@@ -1,7 +1,9 @@
 package control
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -24,7 +26,7 @@ func testRetiredArchives(t *testing.T, q *request, project, service string) {
 	}
 	add := func(path string, pruned any) string {
 		id := uuid.NewString()
-		put("insert into artifacts(id,project_id,service_id,artifact_type,storage_type,storage_key,created_at,pruned_at) values(?,?,?,'FILE','LOCAL_FILE',?,0,?)", id, project, service, path, pruned)
+		put("insert into artifacts(id,project_id,service_id,artifact_type,storage_type,storage_key,created_at,pruned_at,checksum,size_bytes) values(?,?,?,'FILE','LOCAL_FILE',?,0,?,?,8)", id, project, service, path, pruned, fmt.Sprintf("%x", sha256.Sum256([]byte("retained"))))
 		t.Cleanup(func() { put("delete from artifacts where id=?", id) })
 		return id
 	}
@@ -57,6 +59,22 @@ func testRetiredArchives(t *testing.T, q *request, project, service string) {
 		t.Fatal("shared archive changed", err)
 	}
 	put("update artifacts set lifecycle_state='ACTIVE' where id=?", peer)
+	if err := os.WriteFile(path, []byte("replaced"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	put("update artifacts set checksum=null,size_bytes=null where id in (?,?)", old, peer)
+	check(4, true)
+	if _, err := os.Stat(path); err != nil || stamp(old) != 0 || stamp(peer) != 0 {
+		t.Fatal("archive without recorded identity was removed", err)
+	}
+	put("update artifacts set checksum=?,size_bytes=8 where id in (?,?)", fmt.Sprintf("%x", sha256.Sum256([]byte("retained"))), old, peer)
+	check(4, true)
+	if stamp(old) != 0 {
+		t.Fatal("replaced file was removed")
+	}
+	if err := os.WriteFile(path, []byte("retained"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	check(4, false)
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) || stamp(old) != 4 || stamp(peer) != 4 {
 		t.Fatal("retired group not reconciled", err)

@@ -22,6 +22,18 @@ type GateResult struct {
 	Expired bool           `json:"expired,omitempty"`
 }
 
+// GateHash matches the GraphGateScope hash used by the web API. Scope keys
+// are schema-defined ASCII names or server UUIDs and sort recursively.
+func GateHash(run, node, configuration string, scope map[string]any) (string, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode([]any{run, node, configuration, scope}); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(bytes.TrimSuffix(buf.Bytes(), []byte{10}))), nil
+}
+
 // The caller holds the run row lock through this decision and its audit write.
 func DecideGate(p GateRequest) (GateResult, error) {
 	if p.NodeType != "APPROVAL" && p.NodeType != "SOURCE_REVIEW" || p.ActorID == "" || p.RunID == "" || p.NodeID == "" || (p.Decision != "APPROVE" && p.Decision != "REJECT") {
@@ -36,14 +48,10 @@ func DecideGate(p GateRequest) (GateResult, error) {
 		return GateResult{}, errors.New("审批范围已变化，请重新核对")
 	}
 	if scope != nil {
-		// Scope keys are schema-defined ASCII names or server UUIDs. JSON maps are sorted recursively.
-		var buf bytes.Buffer
-		enc := json.NewEncoder(&buf)
-		enc.SetEscapeHTML(false)
-		if err := enc.Encode([]any{p.RunID, p.NodeID, p.ConfigurationHash, scope}); err != nil {
+		hash, err := GateHash(p.RunID, p.NodeID, p.ConfigurationHash, scope)
+		if err != nil {
 			return GateResult{}, err
 		}
-		hash := fmt.Sprintf("%x", sha256.Sum256(bytes.TrimSuffix(buf.Bytes(), []byte{10})))
 		if p.Expected == nil || hash != *p.Expected {
 			return GateResult{}, errors.New("审批与固定的配置、来源或发布目标不符")
 		}

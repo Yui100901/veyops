@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/Yui100901/veyops/internal/agentreceipt"
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
@@ -14,6 +15,7 @@ const revokedHistory = "账号角色或资源授权已更改，当前权限无�
 const unverifiedHistory = "这条旧消息缺少权限记录，当前权限无法核实它涉及的全部资源。"
 
 type historyAccess struct {
+	policyOrder                  []string
 	key                          string
 	unrestricted, legacyReadable bool
 	scopes                       []proposalScope
@@ -56,6 +58,7 @@ func (q *request) historyGrants(page object, project string) (historyAccess, err
 		if id := field(row, "project_id"); id == "" || id == project {
 			grants.scopes = append(grants.scopes, *scope)
 		}
+		grants.policyOrder = append(grants.policyOrder, field(row, "scope_key"))
 		tuples = append(tuples, [3]string{field(row, "scope_key"), field(row, "mode"), raw})
 	}
 	grants.key = selectionHash([]any{q.user.ID, q.user.Role, tuples})
@@ -159,6 +162,13 @@ func (q *request) historyMessages(id, mode string, access historyAccess) ([]obje
 			}
 		}
 	}
+	// A dead writer cannot append another reply. Read the lease in the
+	// same snapshot as history, without changing or replaying any receipt.
+	var live bool
+	if err := q.row("select exists(select 1 from system_settings where key=? and updated_at>?)",
+		agentreceipt.ChatKey(id), now()-agentreceipt.ChatLeaseDuration.Milliseconds()).Scan(&live); err != nil {
+		return nil, err
+	}
 	result := make([]object, 0, len(rows))
 	for _, row := range rows {
 		content := obj(row["content"])
@@ -174,7 +184,10 @@ func (q *request) historyMessages(id, mode string, access historyAccess) ([]obje
 			case `{"kind":"model-request-interrupted"}`:
 				msg["turnState"] = "INTERRUPTED"
 			default:
-				msg["turnState"] = "RECEIVED"
+				msg["turnState"] = "INTERRUPTED"
+				if live && row["tool_call_json"] == nil {
+					msg["turnState"] = "RECEIVED"
+				}
 			}
 		}
 		result = append(result, msg)

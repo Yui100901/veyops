@@ -14,8 +14,11 @@ import (
 
 const activeScheduleRun = `select exists(select 1 from operation_schedule_runs r left join tasks t on t.id=r.task_id left join execution_flow_runs f on f.operation_schedule_run_id=r.id where r.schedule_id=? and (r.status='AWAITING_CONFIRMATION' or t.status in ('PENDING','RUNNING','CANCEL_REQUESTED') or f.status in ('QUEUED','RUNNING','WAITING','CANCEL_REQUESTED','WAITING_APPROVAL')))`
 
-// Canvas plans still use the published graph compiler and its transactional submission in Nest.
+// Standalone has no HTTP dispatch. Canvas and linear plans share the slot CAS.
 func (q *request) ordinarySchedules() string {
+	if q.api.SharedGraph == nil {
+		return "1=1"
+	}
 	expr := "json_type(v.definition_json,'$.canvas')='object'"
 	if q.api.Database.Dialect == "postgres" {
 		expr = "jsonb_typeof(v.definition_json::jsonb -> 'canvas')='object'"
@@ -170,8 +173,8 @@ func (q *request) prepareScheduled(r, config, approved object) (operationSubmiss
 
 func (q *request) prepareSchedulePreview(r, config, approved object, canvas bool) (operationSubmission, error) {
 	var op operationSubmission
-	var user string
-	e := q.row("update users set status=status where id=? and status='ACTIVE' and role in ('ADMIN','OPERATOR') returning id", r["owner_id"]).Scan(&user)
+	var mustChange int
+	e := q.row("update users set status=status where id=? and status='ACTIVE' and role in ('ADMIN','OPERATOR') returning must_change_password", r["owner_id"]).Scan(&mustChange)
 	if errors.Is(e, sql.ErrNoRows) {
 		return op, reject(403, "计划负责人已没有运维执行权限")
 	}
@@ -238,20 +241,27 @@ func (q *request) prepareSchedulePreview(r, config, approved object, canvas bool
 	if len(targets) == 0 || !slices.Equal(matched, ids) || approved["hash"] != preview["targetHash"] {
 		return op, reject(409, "目标或 SSH 配置已变化，请重新预览确认")
 	}
-	if d["canvas"] != nil {
+	if d["canvas"] != nil && mustChange != 0 {
+		return op, reject(403, "计划负责人需要先修改密码")
+	}
+	if d["canvas"] != nil && q.api.SharedGraph != nil {
 		if !canvas {
 			return op, reject(409, "画布计划需要图执行器")
 		}
 		return op, nil
 	}
-	env, e := parameterExports(items(d["parameters"]), obj(config["parameters"]))
+	opts := object{"parameters": config["parameters"], "maxParallel": config["maxParallel"], "failurePolicy": config["failurePolicy"], "timeout": config["timeoutSeconds"]}
+	op, e = q.prepareOperationPlan(d, opts, sel, targets, firstValue(config["strategy"], "PARALLEL"))
 	if e != nil {
 		return op, e
 	}
-	opts := object{"maxParallel": config["maxParallel"], "failurePolicy": config["failurePolicy"], "timeout": config["timeoutSeconds"]}
-	settings, project, environment, e := q.operationDefaults(sel)
-	if e != nil {
-		return op, e
+	op.name, op.version = field(r, "name"), v["id"]
+	if d["canvas"] != nil {
+		digest := selectionHash([]any{v["id"], v["definition_json"], op.project, op.environment, op.payload})
+		if r["id"] != nil && approved["canvasHash"] != digest {
+			return op, reject(409, "画布命令、参数或工作区已变化，请重新预览确认")
+		}
+		approved["canvasHash"] = digest
 	}
-	return operationSubmission{kind: "OPERATION_PLAN", name: field(r, "name"), version: v["id"], targets: targets, project: project, environment: environment, payload: planPayload(d, opts, settings, env, firstValue(config["strategy"], "PARALLEL"))}, nil
+	return op, nil
 }

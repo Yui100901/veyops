@@ -108,7 +108,10 @@ func pump(in *bufio.Scanner, out *json.Encoder, dialect string, now int64) error
 
 // Root project runs are eligible once per rule, in completion order. Ignore
 // child runs and graph versions owned by an operations plan.
-func upstreamCandidates(dialect, result string) string {
+func upstreamCandidates(dialect, result string) string { return UpstreamCandidates(dialect, result) }
+
+// UpstreamCandidates selects completed root runs that have no event for this rule.
+func UpstreamCandidates(dialect, result string) string {
 	const failed = "'FAILED','PARTIAL_FAILED','TIMED_OUT','NEEDS_ATTENTION'"
 	statuses := "'SUCCESS','CANCELLED'," + failed
 	switch result {
@@ -120,7 +123,7 @@ func upstreamCandidates(dialect, result string) string {
 	return parameterize(`SELECT r.id,r.status,r.version FROM execution_flow_runs r
 JOIN execution_graph_versions v ON v.graph_id=r.graph_id AND v.version=r.version
 WHERE r.project_id=? AND r.flow_id=? AND r.parent_run_id IS NULL
-AND v.operation_plan_version_id IS NULL AND r.finished_at>=?
+AND v.operation_plan_version_id IS NULL AND r.deleted_at IS NULL AND r.finished_at>=?
 AND r.status IN (`+statuses+`) AND NOT EXISTS (
 SELECT 1 FROM execution_graph_trigger_events e WHERE e.trigger_id=? AND e.event_key=r.id)
 ORDER BY r.finished_at,r.id LIMIT 50`, dialect)

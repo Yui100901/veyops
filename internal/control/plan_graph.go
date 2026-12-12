@@ -30,34 +30,40 @@ func (q *request) compileSharedPlan() (any, error) {
 }
 
 func compilePlanCanvas(plan object) (string, error) {
+	flow, err := selectedPlanFlow(plan)
+	return field(flow, "id"), err
+}
+
+func selectedPlanFlow(plan object) (object, error) {
 	canvas := obj(plan["canvas"])
 	if canvas["model"] != "FLOW_V2" {
-		return "", reject(400, "请选择项目执行图格式")
+		return nil, reject(400, "请选择项目执行图格式")
 	}
 	if plan["entryStartId"] != nil && !planID.MatchString(field(plan, "entryStartId")) {
-		return "", reject(400, "entryStartId must match /^[a-zA-Z0-9_-]{1,64}$/ regular expression")
+		return nil, reject(400, "entryStartId must match /^[a-zA-Z0-9_-]{1,64}$/ regular expression")
 	}
 
 	// Do not persist generated references or the derived runtime nodes into
 	// immutable plan versions. The editor expects the authored canvas.
 	normalized, err := graphdraft.DraftFields(object{"canvas": canvas})
 	if err != nil {
-		return "", reject(400, err.Error())
+		return nil, reject(400, err.Error())
 	}
 	compiled, err := graphdraft.CompilePublication(normalized)
 	if err != nil {
-		return "", reject(400, err.Error())
+		return nil, reject(400, err.Error())
 	}
 	flows := items(compiled["flows"])
 	if len(flows) == 0 {
-		return "", reject(400, "请选择运维方案的开始节点")
+		return nil, reject(400, "请选择运维方案的开始节点")
 	}
 	entry := field(plan, "entryStartId")
 	if entry == "" {
 		entry = field(obj(flows[0]), "id")
 	}
-	if findObject(flows, "id", entry) == nil {
-		return "", reject(400, "请选择运维方案的开始节点")
+	selected := findObject(flows, "id", entry)
+	if selected == nil {
+		return nil, reject(400, "请选择运维方案的开始节点")
 	}
 	// All selectable flows share a single project. Choosing an unrelated
 	// entry must not hide a project-specific resource in another flow.
@@ -65,12 +71,12 @@ func compilePlanCanvas(plan object) (string, error) {
 		for _, flow := range flows {
 			for _, node := range items(at(flow, "nodes")) {
 				if planStartNeedsProject(obj(at(node, "start"))) {
-					return "", reject(400, "使用仓库、变量集或项目服务执行时，请选择所属项目")
+					return nil, reject(400, "使用仓库、变量集或项目服务执行时，请选择所属项目")
 				}
 			}
 		}
 	}
-	return entry, nil
+	return selected, nil
 }
 
 func planStartNeedsProject(start object) bool {

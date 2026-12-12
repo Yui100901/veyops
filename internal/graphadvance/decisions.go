@@ -146,7 +146,7 @@ func (r *Runner) Decide(ctx context.Context, actor, project, id, node, decision,
 		return 409, "此执行流已结束或正在取消", nil
 	}
 	n := run.nodes[node]
-	if n == nil || n.kind != "APPROVAL" {
+	if n == nil || n.kind != "APPROVAL" && n.kind != "SOURCE_REVIEW" {
 		return 404, "审批节点不存在", nil
 	}
 	if n.status != "WAITING" || !n.started.Valid || run.join(n).State != "ready" || (run.host.Valid && !run.admitted.Valid) {
@@ -157,6 +157,16 @@ func (r *Runner) Decide(ctx context.Context, actor, project, id, node, decision,
 	waiting, err := n.waitingOutput()
 	if err != nil {
 		return 0, "", err
+	}
+	action := "execution-flow.approval.decision"
+	if n.kind == "SOURCE_REVIEW" {
+		action = "execution-flow.source-review.decision"
+		if now < expires {
+			_, hash, err := run.sourceReviewScope(node)
+			if err != nil || waiting["scopeHash"] != hash || expected != hash {
+				return 409, "源码审核范围已变化，请重新核对", nil
+			}
+		}
 	}
 	req := deliveryexec.GateRequest{RunID: id, NodeID: node, NodeType: n.kind, ConfigurationHash: run.configuration, Waiting: waiting, Now: now, ExpiresAt: expires, ActorID: actor, Decision: decision}
 	if expected != "" {
@@ -178,7 +188,7 @@ func (r *Runner) Decide(ctx context.Context, actor, project, id, node, decision,
 		if hash, ok := waiting["scopeHash"]; ok {
 			details["scopeHash"] = hash
 		}
-		if err = run.audit(ctx, tx, now, actor, "execution-flow.approval.decision", details); err != nil {
+		if err = run.audit(ctx, tx, now, actor, action, details); err != nil {
 			return 0, "", err
 		}
 	}
@@ -187,6 +197,9 @@ func (r *Runner) Decide(ctx context.Context, actor, project, id, node, decision,
 	}
 	if err = tx.Commit(); err != nil {
 		return 0, "", err
+	}
+	if run.dispatched && r.Wake != nil {
+		r.Wake()
 	}
 	// A committed child decision stays final even if an older caller must be
 	// resumed by Nest; the background cursor can retry transient parent errors.

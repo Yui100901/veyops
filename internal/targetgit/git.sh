@@ -88,11 +88,11 @@ if test "$action" = file; then
       case "$mode" in 100644|100755) ;; *) exit 1;; esac
       size=$(git_safe cat-file -s "$object")
       test "$size" -le 65536
-      git_safe cat-file blob "$object" > "$tmp/content"
-      test "$(wc -c < "$tmp/content")" -eq "$size"
-      printf 'blob:'
-      base64 -w0 "$tmp/content"
-      printf '\n'
+      # Keep the decrypted blob out of temporary plain-text files. Validate
+      # the stream length before returning it over the authenticated channel.
+      content=$(git_safe cat-file blob "$object" | base64 -w0)
+      test "$(printf '%s' "$content" | base64 -d | wc -c)" -eq "$size"
+      printf 'blob:%s\n' "$content"
       break
     fi
     test "$mode" = 040000

@@ -11,7 +11,11 @@ func Directory(base string, parts ...string) (*os.Root, error) {
 	}
 	for _, part := range parts {
 		meta, err := root.Lstat(part)
-		if err != nil || !meta.IsDir() {
+		if err != nil {
+			root.Close()
+			return nil, err
+		}
+		if !meta.IsDir() {
 			root.Close()
 			return nil, os.ErrInvalid
 		}

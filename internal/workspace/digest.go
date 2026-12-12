@@ -34,10 +34,18 @@ type Digest struct {
 	SizeBytes int64  `json:"sizeBytes"`
 }
 
+func File(ctx context.Context, input io.Reader) (Digest, error) {
+	h := sha256.New()
+	n, err := io.Copy(h, cancellableReader{ctx, input})
+	if err != nil {
+		return Digest{}, err
+	}
+	return Digest{SHA256: hex.EncodeToString(h.Sum(nil)), SizeBytes: n}, nil
+}
+
 // Directory preserves the byte ordering and entry encoding used by the TypeScript
 // collector. Export mode excludes control files and special entries before hashing.
 func Directory(ctx context.Context, dir string, export bool, exclude []string) (Digest, error) {
-	buffer := make([]byte, 64<<10)
 	var result Digest
 	info, err := os.Lstat(dir)
 	if err != nil {
@@ -51,12 +59,22 @@ func Directory(ctx context.Context, dir string, export bool, exclude []string) (
 		return result, err
 	}
 	defer root.Close()
+	return DirectoryRoot(ctx, root, export, exclude)
+}
+
+// DirectoryRoot hashes a directory already opened below a verified owner slot.
+func DirectoryRoot(ctx context.Context, root *os.Root, export bool, exclude []string) (Digest, error) {
+	return directoryRoot(ctx, root, export, exclude, false)
+}
+func directoryRoot(ctx context.Context, root *os.Root, export bool, exclude []string, links bool) (Digest, error) {
+	buffer := make([]byte, 64<<10)
+	var result Digest
 	excluded := map[string]bool{}
 	for _, v := range exclude {
 		excluded[v] = true
 	}
 	var names []string
-	err = fs.WalkDir(root.FS(), ".", func(name string, e fs.DirEntry, err error) error {
+	err := fs.WalkDir(root.FS(), ".", func(name string, e fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -76,7 +94,7 @@ func Directory(ctx context.Context, dir string, export bool, exclude []string) (
 			}
 			return nil
 		}
-		if !e.IsDir() && !e.Type().IsRegular() {
+		if !e.IsDir() && !e.Type().IsRegular() && !(links && e.Type()&os.ModeSymlink != 0) {
 			if export {
 				return nil
 			}
@@ -102,6 +120,17 @@ func Directory(ctx context.Context, dir string, export bool, exclude []string) (
 		}
 		if before.IsDir() {
 			fmt.Fprintf(h, "D\x00./%s\x00", name)
+			continue
+		}
+		if links && before.Mode()&os.ModeSymlink != 0 {
+			target, err := root.Readlink(local)
+			if err != nil || filepath.IsAbs(target) {
+				return result, fs.ErrInvalid
+			}
+			if _, err = root.Stat(local); err != nil {
+				return result, err
+			}
+			fmt.Fprintf(h, "L\x00./%s\x00%s\x00", name, filepath.ToSlash(target))
 			continue
 		}
 		if !before.Mode().IsRegular() {

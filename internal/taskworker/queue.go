@@ -25,13 +25,21 @@ const ownerKey = "worker:sqlite-owner"
 const prefix = "go-worker/"
 
 type Queue struct {
-	Schedules       bool
-	ImageDownloads  bool
-	ImageOperations bool
-	files           bool
-	db              *store.Store
-	owner           string
-	clock           func() time.Time
+	ServiceProtection  bool
+	CheckAgentRepair   func(context.Context, *sql.Tx, string, []byte) error
+	CheckAgentAction   func(context.Context, *sql.Tx, string, []byte) error
+	RecordAgentFailure func(context.Context, *sql.Tx, string, int64) error
+	GraphCommands      bool
+	Schedules          bool
+	ImageDownloads     bool
+	ImageOperations    bool
+	DockerFleet        bool
+	AppTransfers       bool
+	ImageRebuilds      bool
+	ConfigFiles        bool
+	db                 *store.Store
+	owner              string
+	clock              func() time.Time
 }
 
 func NewQueue(db *store.Store) *Queue {
@@ -46,17 +54,21 @@ func (q *Queue) sql(s string) string {
 }
 
 type Job struct {
+	repair                  bool
+	AgentAction             bool
 	ID, Kind, Owner, LogKey string
 	Attempt                 int
 	Raw                     []byte
+	graph                   *GraphCommand
+	graphServer             string
 }
 type Target struct {
 	ID, Name, Host, Username, CredentialID, CredentialNonce, HostKeyFingerprint, DockerSocketPath string
 	Port                                                                                          int
 }
 type Step struct {
-	Key, Name, Command, FailurePolicy string
-	Timeout                           int
+	Key, Name, Command, FailurePolicy, Directory string
+	Timeout                                      int
 }
 type Plan struct {
 	Interactive             bool
@@ -65,6 +77,8 @@ type Plan struct {
 	Strategy, FailurePolicy string
 	MaxParallel, Timeout    int
 	OperationChain          *Chain
+	CanvasWorkspace         *CanvasWorkspace
+	GraphCommand            *GraphCommand
 }
 type Binding struct {
 	Target Target
@@ -137,10 +151,22 @@ func (q *Queue) eligible() string {
 	// Graph and AI tasks retain their domain-specific finalization. Ordinary
 	// scheduled snapshots join this queue when their scheduler is enabled.
 	kinds := "'COMMAND','OPERATION_PLAN'"
-	if q.files {
+	if q.AppTransfers {
+		kinds += ",'APP_TRANSFER'"
+	}
+	if q.ServiceProtection {
+		kinds += ",'SERVICE_PROTECTION'"
+	}
+	if q.DockerFleet {
+		kinds += ",'DOCKER_FLEET'"
+	}
+	if q.ConfigFiles {
 		kinds += ",'CONFIG_FILE'"
 	}
 	exclusions := "idempotency_key not like 'execution-flow:%' and idempotency_key not like 'ai-repair:%'"
+	if q.CheckAgentAction == nil {
+		exclusions += " and idempotency_key not like 'ai-action:%'"
+	}
 	if !q.Schedules {
 		exclusions += " and idempotency_key not like 'operation-schedule:%'"
 	}
@@ -157,10 +183,35 @@ func (q *Queue) eligible() string {
 	common := types + " and origin='USER' and deleted_at is null and (idempotency_key is null or " + exclusions + ")"
 
 	if q.db.Dialect == "postgres" {
-		return common + ` and not (payload_json::jsonb ?| array['aiRepair','graphModule','pipeline','simplifiedAction','environment'])`
+		common += ` and not (payload_json::jsonb ?| array['aiRepair','graphModule','pipeline','simplifiedAction','environment'])`
+	} else {
+		common += ` and json_type(payload_json,'$.aiRepair') is null and json_type(payload_json,'$.graphModule') is null and json_type(payload_json,'$.pipeline') is null and json_type(payload_json,'$.simplifiedAction') is null and json_type(payload_json,'$.environment') is null`
 	}
-	return common + ` and json_type(payload_json,'$.aiRepair') is null and json_type(payload_json,'$.graphModule') is null and json_type(payload_json,'$.pipeline') is null and json_type(payload_json,'$.simplifiedAction') is null and json_type(payload_json,'$.environment') is null`
+	if q.ImageRebuilds {
+		common = "((" + common + ") or (task_type='IMAGE_REBUILD' and origin='USER' and deleted_at is null and idempotency_key like 'image-rebuild:%'))"
+	}
+	if q.CheckAgentRepair != nil {
+		marker := "json_extract(payload_json,'$.aiRepair.kind')"
+		if q.db.Dialect == "postgres" {
+			marker = "payload_json::jsonb #>> '{aiRepair,kind}'"
+		}
+		common = "((" + common + ") or (task_type='OPERATION_PLAN' and origin='USER' and deleted_at is null and idempotency_key like 'ai-repair:%' and " + marker + "='go-repair-v1'))"
+	}
+	if q.GraphCommands {
+		return "((" + common + ") or (" + linkedGraphTask + "))"
+	}
+	return common
 }
+func (q *Queue) localRebuild() string {
+	// A manager build has no SSH target. Never bypass FIFO for a remote
+	// snapshot which lost its target, or any other zero-target job.
+	manager := "json_type(payload_json,'$.imageRebuild')='object' and json_extract(payload_json,'$.imageRebuild.serverId') is null"
+	if q.db.Dialect == "postgres" {
+		manager = "jsonb_typeof(payload_json::jsonb->'imageRebuild')='object' and (payload_json::jsonb #>> '{imageRebuild,serverId}') is null"
+	}
+	return "task_type='IMAGE_REBUILD' and " + manager + " and not exists(select 1 from task_targets where task_id=tasks.id)"
+}
+
 func (q *Queue) claim(ctx context.Context) (*Job, error) {
 	tx, e := q.db.BeginTx(ctx, nil)
 	if e != nil {
@@ -181,6 +232,14 @@ func (q *Queue) claim(ctx context.Context) (*Job, error) {
 		return nil, e
 	}
 	ready := q.sql(" and exists(select 1 from task_targets candidate where candidate.task_id=tasks.id and candidate.status='PENDING' and not exists(select 1 from (" + serverqueue.Waiting + ") earlier where earlier.server_id=candidate.server_id and (earlier.queued_at<coalesce(candidate.execution_queued_at,tasks.created_at) or (earlier.queued_at=coalesce(candidate.execution_queued_at,tasks.created_at) and earlier.id<candidate.id))) and (select count(*) from (" + serverqueue.Occupying + ") busy where busy.server_id=candidate.server_id)<$2)")
+	if q.GraphCommands {
+		// Linked remote nodes inherit an already admitted flow slot. They
+		// are deliberately absent from both serverqueue unions.
+		ready = " and ((task_type='GRAPH_MODULE' and exists(select 1 from execution_node_runs n join execution_flow_runs r on r.id=n.run_id where n.task_id=tasks.id and r.status='RUNNING')) or (task_type<>'GRAPH_MODULE' " + ready + "))"
+	}
+	if q.ImageRebuilds {
+		ready = " and ((" + q.localRebuild() + ") or (true " + ready + "))"
+	}
 	sel := "select id from tasks where status='PENDING' and available_at<=" + q.sql("$1") + " and " + q.eligible() + ready + order
 	var id string
 	if e = tx.QueryRowContext(ctx, sel, t, limit).Scan(&id); errors.Is(e, sql.ErrNoRows) {
@@ -190,7 +249,10 @@ func (q *Queue) claim(ctx context.Context) (*Job, error) {
 		return nil, e
 	}
 	j := Job{ID: id, Owner: q.owner}
-	e = tx.QueryRowContext(ctx, q.sql(`update tasks set status='RUNNING',lease_owner=$1,lease_expires_at=$2,heartbeat_at=$3,started_at=$3,updated_at=$3,attempt_count=attempt_count+1 where id=$4 and status='PENDING' returning task_type,attempt_count,payload_json,coalesce(log_file_key,'')`), q.owner, t+leaseTime.Milliseconds(), t, id).Scan(&j.Kind, &j.Attempt, &j.Raw, &j.LogKey)
+	var key string
+	e = tx.QueryRowContext(ctx, q.sql(`update tasks set status='RUNNING',lease_owner=$1,lease_expires_at=$2,heartbeat_at=$3,started_at=$3,updated_at=$3,attempt_count=attempt_count+1 where id=$4 and status='PENDING' returning task_type,attempt_count,payload_json,coalesce(log_file_key,''),coalesce(idempotency_key,'')`), q.owner, t+leaseTime.Milliseconds(), t, id).Scan(&j.Kind, &j.Attempt, &j.Raw, &j.LogKey, &key)
+	j.repair = strings.HasPrefix(strings.ToLower(key), "ai-repair:")
+	j.AgentAction = strings.HasPrefix(strings.ToLower(key), "ai-action:")
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -198,6 +260,22 @@ func (q *Queue) claim(ctx context.Context) (*Job, error) {
 		return nil, e
 	}
 	return &j, tx.Commit()
+}
+
+func (q *Queue) checkAgent(ctx context.Context, tx *sql.Tx, j *Job) error {
+	if j.AgentAction {
+		if q.CheckAgentAction == nil {
+			return ErrLease
+		}
+		return q.CheckAgentAction(ctx, tx, j.ID, j.Raw)
+	}
+	if !j.repair {
+		return nil
+	}
+	if q.CheckAgentRepair == nil {
+		return ErrLease
+	}
+	return q.CheckAgentRepair(ctx, tx, j.ID, j.Raw)
 }
 
 // Every record of a side effect is fenced by its parent attempt in the same transaction.
@@ -227,6 +305,11 @@ func (q *Queue) change(ctx context.Context, j *Job, allowCancel bool, f func(*sq
 	if !allowCancel && status != "RUNNING" {
 		return context.Canceled
 	}
+	if !allowCancel && j.Kind == "GRAPH_MODULE" {
+		if e = q.checkGraphCommand(ctx, tx, j); e != nil {
+			return e
+		}
+	}
 	if e = f(tx, status); e != nil {
 		return e
 	}
@@ -250,6 +333,9 @@ func (q *Queue) beginStep(ctx context.Context, j *Job, b Binding, s Step, index 
 	}
 	input, _ := json.Marshal(map[string]any{"name": s.Name, "timeout": s.Timeout})
 	e := q.change(ctx, j, false, func(tx *sql.Tx, _ string) error {
+		if err := q.checkAgent(ctx, tx, j); err != nil {
+			return err
+		}
 		_, e := tx.ExecContext(ctx, q.sql(`insert into task_steps(id,task_id,task_target_id,execution_target_key,step_key,step_order,step_type,status,input_json,started_at) values($1,$2,$3,$4,$5,$6,'SSH_COMMAND','RUNNING',$7,$8)`), id, j.ID, b.RowID, b.Target.ID, key, index, string(input), q.now())
 		if e != nil || logHeader == nil {
 			return e
@@ -259,7 +345,11 @@ func (q *Queue) beginStep(ctx context.Context, j *Job, b Binding, s Step, index 
 	return id, e
 }
 
+type FleetReceipt struct {
+	Item, Status, Message, Digest string
+}
 type Result struct {
+	Fleet                  *FleetReceipt
 	Status, Phase, Message string
 	ImageArchive           *imagearchive.Evidence
 	ImageOperation         map[string]string
@@ -278,6 +368,12 @@ func (q *Queue) finishTarget(ctx context.Context, j *Job, step, target string, s
 	return q.change(ctx, j, true, func(tx *sql.Tx, _ string) error {
 		if err := q.writeReceipt(ctx, tx, j, step, true, stepResult); err != nil {
 			return err
+		}
+		if j.Kind == "DOCKER_FLEET" && targetResult.Fleet != nil {
+			r := targetResult.Fleet
+			if err := one(tx.ExecContext(ctx, q.sql("update docker_fleet_items set status=$1,message=$2,digest=nullif($3,''),observed_at=$4 where id=$5 and task_id=$6 and status in ('QUEUED','RUNNING')"), r.Status, r.Message, r.Digest, q.now(), r.Item, j.ID)); err != nil {
+				return err
+			}
 		}
 		return q.writeReceipt(ctx, tx, j, target, false, targetResult)
 	})
@@ -380,6 +476,9 @@ func (q *Queue) settle(ctx context.Context, tx *sql.Tx, id, forced string, cance
 	result, _ := json.Marshal(map[string]int{"total": total, "success": counts["SUCCESS"]})
 	var kind string
 	e = tx.QueryRowContext(ctx, q.sql("update tasks set status=$1,finished_at=$2,updated_at=$2,lease_owner=null,lease_expires_at=null,error_summary=$3,result_json=$4 where id=$5 returning task_type"), status, t, msg, string(result), id).Scan(&kind)
+	if e == nil && q.RecordAgentFailure != nil && (kind == "PIPELINE" || kind == "GRAPH_MODULE" || kind == "IMAGE_REBUILD") && status != "SUCCESS" && status != "CANCELLED" {
+		e = q.RecordAgentFailure(ctx, tx, id, t)
+	}
 	if e != nil || (kind != "PIPELINE" && kind != "SERVICE_PROTECTION") {
 		return e
 	}
@@ -433,7 +532,7 @@ func (q *Queue) recover(ctx context.Context) error {
 			return e
 		}
 		forced := ""
-		if unfinished > 0 {
+		if unfinished > 0 || v[2] == "IMAGE_REBUILD" || v[2] == "SERVICE_PROTECTION" {
 			forced = "NEEDS_ATTENTION"
 		}
 		if e = q.settle(ctx, tx, v[0], forced, v[1] == "CANCEL_REQUESTED"); e != nil {

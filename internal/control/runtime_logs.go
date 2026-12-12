@@ -11,7 +11,6 @@ import (
 	"maps"
 	"net/url"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -32,7 +31,7 @@ func (a *API) runtimeLogRoutes(r chi.Router) {
 type runtimeLogIdentity struct {
 	Kind, ID, Name, Engine, Runtime, Project, Service, Driver string
 	TTY                                                       bool
-	Invocation, JournalState                                  string
+	Invocation, JournalState, State                           string
 }
 
 type runtimeLogSample struct {
@@ -177,9 +176,7 @@ func (c *runtimeLogCache) tail(q *request) (any, error) {
 		}
 		limit = n
 	}
-	docker := kind == "DOCKER" && dockerinventory.ContainerID.MatchString(id)
-	unit := kind == "SYSTEMD" && len(id) <= 255 && validUnit.MatchString(id) && !strings.HasPrefix(id, "-") && !strings.HasSuffix(id, "@.service")
-	if !docker && !unit {
+	if !validRuntimeInstance(kind, id) {
 		return nil, reject(400, "服务实例标识无效")
 	}
 

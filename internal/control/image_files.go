@@ -16,24 +16,11 @@ import (
 	"github.com/moby/moby/client"
 )
 
-type archivedImage struct {
-	ImageID, OS, Architecture, Variant string
-	Tags                               []string
-}
-type uploadManifest struct {
-	Checksum  string
-	SizeBytes int64
-	Images    []archivedImage
-}
+type archivedImage = imagearchive.Image
+type uploadManifest = imagearchive.Archive
 
 func supportsVariant(arch, wanted, host string) bool {
-	if wanted == "" || wanted == host {
-		return true
-	}
-	if arch == "arm64" && (wanted == "v8" || wanted == "v8.0") {
-		return host == "" || host == "v8" || host == "v8.0"
-	}
-	return arch == "amd64" && wanted == "v1" && host == ""
+	return dockerinventory.SupportsVariant(arch, wanted, host)
 }
 
 func (q *request) importImages(ctx context.Context, c *client.Client, m imageAction, j *taskworker.Job, dir, server string, verify func(context.Context) error, evidence map[string]string) error {
@@ -47,24 +34,14 @@ func (q *request) importImages(ctx context.Context, c *client.Client, m imageAct
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	v, err := c.ServerVersion(ctx, client.ServerVersionOptions{})
+	platform, err := imageEnginePlatform(ctx, c)
 	if err != nil {
 		return err
-	}
-	hostVariant := ""
-	if v.Arch == "arm" {
-		info, err := c.Info(ctx, client.InfoOptions{})
-		if err != nil {
-			return err
-		}
-		if match := regexp.MustCompile(`^armv([5-8])`).FindStringSubmatch(info.Info.Architecture); match != nil {
-			hostVariant = "v" + match[1]
-		}
 	}
 	check := func(before bool) (bool, error) {
 		complete := true
 		for _, im := range a.Images {
-			if !dockerinventory.ImageID.MatchString(im.ImageID) || im.OS != v.Os || im.Architecture != v.Arch || !supportsVariant(v.Arch, im.Variant, hostVariant) {
+			if !dockerinventory.ImageID.MatchString(im.ImageID) || !platform.supports(im) {
 				return false, imageConflict("归档平台与目标 Engine 不兼容")
 			}
 			for _, ref := range append([]string{im.ImageID}, im.Tags...) {

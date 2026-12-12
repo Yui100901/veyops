@@ -36,6 +36,17 @@ func fileKey(key, server string) (string, error) {
 	return key + ".targets/" + server + ".log", nil
 }
 func Read(dir, key, server string, offset int64, complete bool) (Chunk, error) {
+	return readChunk(dir, key, server, offset, complete, false)
+}
+
+// Tail returns the last 64 KiB of an aggregate task log for local diagnosis.
+// The registered byte count can lag the file after an interrupted writer.
+func Tail(dir, key string) (string, error) {
+	out, err := readChunk(dir, key, "", 0, true, true)
+	return out.Content, err
+}
+
+func readChunk(dir, key, server string, offset int64, complete, tail bool) (Chunk, error) {
 	out := Chunk{Next: offset}
 	if key == "" {
 		return out, nil
@@ -69,6 +80,9 @@ func Read(dir, key, server string, offset int64, complete bool) (Chunk, error) {
 	}
 	if !s.Mode().IsRegular() {
 		return out, errors.New("invalid task log")
+	}
+	if tail {
+		offset = s.Size() - (64 << 10)
 	}
 	offset = min(max(offset, 0), s.Size())
 	buf := make([]byte, min(int64(Window), s.Size()-offset))

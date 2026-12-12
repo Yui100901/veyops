@@ -1,12 +1,10 @@
 package control
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 
@@ -23,8 +21,9 @@ import (
 )
 
 type registrySnapshot struct {
-	ID, RegistryURL string
-	CredentialID    *string
+	ID, RegistryURL    string
+	CredentialID       *string
+	CredentialRevision string
 }
 type imageAction struct {
 	Operation, Reference, NewReference, ImageID, Destination, Directory, DeletionIdentity string
@@ -61,46 +60,52 @@ func imageResult(err error, evidence map[string]string) taskworker.Result {
 	return taskworker.Result{Status: "FAILED", Message: message}
 }
 
-// Use the same remote flock as the artifact publisher. Loss of its SSH session
-// cancels outstanding daemon requests before any further action can start.
 func withImageLock(ctx context.Context, ssh *transport.SSHClient, work func(context.Context) error) error {
-	s, err := ssh.NewSession()
+	err := transport.WithImageLock(ctx, ssh, work)
+	switch err {
+	case transport.ErrImageLock:
+		return imageConflict(err.Error())
+	case transport.ErrImageLockLost:
+		return uncertainImage(err.Error())
+	}
+	return err
+}
+
+// Recheck the submitting user and the active attempt just before dispatch.
+// This also works inside the deletion transaction, which owns SQLite's writer.
+func (q *request) imageJobAccess(j *taskworker.Job, targets ...sshTarget) error {
+	var allowed bool
+	err := q.row(`select exists(select 1 from tasks t join users u on u.id=t.created_by
+		where t.id=? and t.task_type='IMAGE_OPERATION' and t.deleted_at is null and t.status='RUNNING'
+		and t.attempt_count=? and t.lease_owner=? and t.lease_expires_at>?
+		and u.status='ACTIVE' and u.must_change_password=0 and u.role in ('ADMIN','OPERATOR'))`,
+		j.ID, j.Attempt, j.Owner, now()).Scan(&allowed)
 	if err != nil {
 		return err
 	}
-	defer s.Close()
-	in, err := s.StdinPipe()
+	if !allowed {
+		return imageConflict("镜像任务租约或执行权限已变化")
+	}
+	// DELETE holds the reference locks and SQLite's writer. Reuse this
+	// transaction for the last grant check; all other operations have
+	// already run the queue guard immediately before imageJobAccess.
+	if q.tx != nil && j.AgentAction {
+		if err := q.api.CheckAgentAction(q.Context(), q.tx, j.ID, j.Raw); err != nil {
+			return err
+		}
+	}
+	ids := make([]string, len(targets))
+	for i, t := range targets {
+		ids[i] = t.ID
+	}
+	fresh, err := q.sshTargets(ids)
 	if err != nil {
 		return err
 	}
-	defer in.Close()
-	out, err := s.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	const command = `bash -eu -c 'lock="$HOME/.veyops/artifacts"; [[ "$(realpath -m -- "$lock")" == "$lock" ]]; mkdir -p -- "$lock"; exec 9<"$lock"; flock -x 9; echo VEYOPS_IMAGE_LOCKED; read -r done; [[ "$done" == release ]]'`
-	if err = s.Start(command); err != nil {
-		return err
-	}
-	stop := context.AfterFunc(ctx, func() { s.Close() })
-	defer stop()
-	line, err := bufio.NewReader(out).ReadString('\n')
-	if err != nil || line != "VEYOPS_IMAGE_LOCKED\n" {
-		return imageConflict("未取得服务器镜像操作锁")
-	}
-	active, cancel := context.WithCancel(ctx)
-	defer cancel()
-	exited := make(chan error, 1)
-	go func() { err := s.Wait(); cancel(); exited <- err }()
-	err = work(active)
-	_, _ = io.WriteString(in, "release\n")
-	in.Close()
-	wait := <-exited
-	if err != nil {
-		return err
-	}
-	if wait != nil {
-		return uncertainImage("镜像锁连接中断，请核对远端状态")
+	for i, t := range targets {
+		if dockerEndpoint(fresh[i]) != dockerEndpoint(t) {
+			return imageConflict("服务器或 SSH 身份已变化")
+		}
 	}
 	return nil
 }
@@ -126,14 +131,7 @@ func (a *API) ImageOperation(dir string) func(context.Context, *taskworker.Job, 
 			if err := fence(ctx); err != nil {
 				return err
 			}
-			fresh, err := q.sshTargets([]string{t.ID})
-			if err != nil {
-				return err
-			}
-			if dockerEndpoint(fresh[0]) != dockerEndpoint(t) {
-				return imageConflict("目标服务器连接身份已变化")
-			}
-			return nil
+			return q.imageJobAccess(j, t)
 		}
 		evidence := map[string]string{"operation": m.Operation, "engineId": id, "reference": m.Reference}
 		if err := verify(ctx); err != nil {
@@ -162,11 +160,11 @@ func (a *API) ImageOperation(dir string) func(context.Context, *taskworker.Job, 
 				case "IMPORT":
 					return q.importImages(ctx, c, m, j, dir, t.ID, verify, evidence)
 				case "CREATE_CONTAINER":
-					return q.newImageContainer(ctx, c, m, j.ID, t.ID, evidence)
+					return q.newImageContainer(ctx, c, m, j.ID, t.ID, evidence, verify)
 				case "DELETE":
-					return q.deleteReviewedImage(ctx, c, m, t.ID, evidence)
+					return q.deleteReviewedImage(ctx, c, m, t.ID, evidence, func(w *request) error { return w.imageJobAccess(j, t) })
 				default:
-					return q.changeImage(ctx, c, m, t.ID, evidence)
+					return q.changeImage(ctx, c, m, t.ID, evidence, verify)
 				}
 			})
 		})
@@ -190,14 +188,17 @@ func (q *request) imageRegistryAuth(m imageAction, named reference.Named) (strin
 	if r.CredentialID != nil {
 		credential = *r.CredentialID
 	}
-	host := r.RegistryURL
-	if host == "registry-1.docker.io" || host == "index.docker.io" {
-		host = "docker.io"
-	}
-	if row["registry_url"] != r.RegistryURL || field(row, "credential_id") != credential || host != reference.Domain(named) {
+	if row["registry_url"] != r.RegistryURL || field(row, "credential_id") != credential || registryDomain(r.RegistryURL) != registryDomain(reference.Domain(named)) {
 		return "", imageConflict("仓库或凭据已变化，请重新确认")
 	}
-	user, password, err := q.registryLogin(row)
+	binding, err := q.registryBinding(row)
+	if err != nil {
+		return "", err
+	}
+	if binding.stamp != r.CredentialRevision {
+		return "", imageConflict("仓库凭据版本已变化，请重新确认")
+	}
+	user, password, err := q.openRegistryBinding(binding)
 	if err != nil {
 		return "", err
 	}
@@ -218,7 +219,7 @@ func rejectedImageStream(err error, operation string) bool {
 	return err != nil && strings.Contains(err.Error(), "docker "+operation+" failed:")
 }
 
-func (q *request) changeImage(ctx context.Context, c *client.Client, m imageAction, server string, evidence map[string]string) error {
+func (q *request) changeImage(ctx context.Context, c *client.Client, m imageAction, server string, evidence map[string]string, verify func(context.Context) error) error {
 	sdk := images.Engine{Client: c}
 	if m.Operation == "PULL" || m.Operation == "PUSH" {
 		named, err := reference.ParseNormalizedNamed(m.Reference)
@@ -226,10 +227,6 @@ func (q *request) changeImage(ctx context.Context, c *client.Client, m imageActi
 			return imageConflict("仓库引用无效")
 		}
 		ref := reference.TagNameOnly(named).String()
-		auth, err := q.imageRegistryAuth(m, named)
-		if err != nil {
-			return err
-		}
 		if m.Operation == "PULL" {
 			prior, err := inspectOptional(ctx, c, ref)
 			if err != nil {
@@ -251,6 +248,13 @@ func (q *request) changeImage(ctx context.Context, c *client.Client, m imageActi
 			}
 			// Pin the distribution digest before pull, so an old local tag cannot
 			// turn an interrupted pull into a false success.
+			if err = verify(ctx); err != nil {
+				return err
+			}
+			auth, err := q.imageRegistryAuth(m, named)
+			if err != nil {
+				return err
+			}
 			wanted, err := c.DistributionInspect(ctx, ref, client.DistributionInspectOptions{EncodedRegistryAuth: auth})
 			if err != nil {
 				return imageConflict("无法核查待拉取的仓库摘要")
@@ -260,6 +264,13 @@ func (q *request) changeImage(ctx context.Context, c *client.Client, m imageActi
 				return imageConflict("仓库摘要无效")
 			}
 			evidence["digest"] = digest
+			if err = verify(ctx); err != nil {
+				return err
+			}
+			auth, err = q.imageRegistryAuth(m, named)
+			if err != nil {
+				return err
+			}
 			_, opErr := sdk.Pull(ctx, ref, auth, nil)
 			if rejectedImageStream(opErr, "pull") {
 				return imageConflict("拉取进度流返回 Engine 错误")
@@ -278,6 +289,13 @@ func (q *request) changeImage(ctx context.Context, c *client.Client, m imageActi
 		src, err := c.ImageInspect(ctx, ref)
 		if err != nil || src.ID != m.ImageID {
 			return imageConflict("所选镜像或标签已变化")
+		}
+		if err = verify(ctx); err != nil {
+			return err
+		}
+		auth, err := q.imageRegistryAuth(m, named)
+		if err != nil {
+			return err
 		}
 		receipt, opErr := sdk.Push(ctx, ref, auth, nil)
 		if rejectedImageStream(opErr, "push") {
@@ -316,6 +334,9 @@ func (q *request) changeImage(ctx context.Context, c *client.Client, m imageActi
 			if err = q.imageWritable(server, m.NewReference, prior); err != nil {
 				return err
 			}
+			if err = verify(ctx); err != nil {
+				return err
+			}
 			_, _ = c.ImageTag(ctx, client.ImageTagOptions{Source: src.ID, Target: m.NewReference})
 		}
 		got, err := c.ImageInspect(ctx, m.NewReference)
@@ -334,6 +355,9 @@ func (q *request) changeImage(ctx context.Context, c *client.Client, m imageActi
 			return imageConflict("最后一个本地标签需先预览删除影响")
 		}
 		if err = q.imageWritable(server, m.Reference, src); err != nil {
+			return err
+		}
+		if err = verify(ctx); err != nil {
 			return err
 		}
 		_, _ = c.ImageRemove(ctx, m.Reference, client.ImageRemoveOptions{})

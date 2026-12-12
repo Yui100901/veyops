@@ -1,13 +1,8 @@
 package control
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
-	"sync"
 	"time"
 
 	"github.com/Yui100901/docker-manager/sdk/diagnostics"
@@ -86,68 +81,4 @@ func (q *request) hostDoctor(id, engine string, logs bool) engineDoctor {
 		}
 		return v.Val.(engineDoctor)
 	}
-}
-
-// Keep the established platform evidence projections (IPAM, image layers,
-// redacted excerpts, host samples and management-side Registry verification).
-func (q *request) fleetDoctor() (any, error) {
-	b, e := q.body("serverIds", "registryId", "imageId", "containerId", "logs")
-	if e != nil {
-		return nil, e
-	}
-	if q.api.SharedGraph == nil {
-		return nil, reject(503, "平台证据服务不可用")
-	}
-	ctx, cancel := context.WithTimeout(q.Context(), 3*time.Minute)
-	defer cancel()
-	req, e := http.NewRequestWithContext(ctx, http.MethodPost, q.api.SharedGraph.Origin.JoinPath(prefix, "docker-evidence").String(), bytes.NewBufferString(encode(b)))
-	if e != nil {
-		return nil, e
-	}
-	req.AddCookie(&http.Cookie{Name: "veyops_session", Value: q.token})
-	req.Header.Set("Content-Type", "application/json")
-	upstream := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	res, e := upstream.Do(req)
-	if e != nil {
-		return nil, reject(502, "平台证据服务不可达")
-	}
-	defer res.Body.Close()
-	if res.StatusCode/100 != 2 {
-		if res.StatusCode >= 400 && res.StatusCode < 500 {
-			return nil, reject(res.StatusCode, "诊断参数或权限无效")
-		}
-		return nil, reject(502, "平台证据服务不可用")
-	}
-	var envelope struct{ Data object }
-	raw, e := io.ReadAll(io.LimitReader(res.Body, (32<<20)+1))
-	if e != nil || len(raw) > 32<<20 || json.Unmarshal(raw, &envelope) != nil || envelope.Data == nil {
-		return nil, reject(502, "平台证据响应无效")
-	}
-	hosts := items(envelope.Data["servers"])
-	if len(hosts) > 20 {
-		return nil, reject(502, "主机数超过诊断预算")
-	}
-	logs, _ := b["logs"].(bool)
-	var jobs sync.WaitGroup
-	slots := make(chan struct{}, 4)
-	for i, row := range hosts {
-		host := obj(row)
-		id := field(host, "serverId")
-		engine := field(obj(host["report"]), "engineId")
-		if engine == "" {
-			host["doctor"] = engineDoctor{At: now(), Error: "没有可核验的 Docker 引擎身份"}
-			continue
-		}
-		slots <- struct{}{}
-		jobs.Go(func() { defer func() { <-slots }(); host["doctor"] = q.hostDoctor(id, engine, logs && i < 3) })
-	}
-	jobs.Wait()
-	originalRole := q.user.Role
-	if err := q.authorize(signed, false); err != nil {
-		return nil, err
-	}
-	if q.user.Role != originalRole {
-		return nil, reject(403, "角色已变化，请重新读取")
-	}
-	return envelope.Data, nil
 }

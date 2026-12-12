@@ -1,8 +1,8 @@
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 
 // Add an expired archive on the frozen schema. Its pipeline marker and service
 // are isolated from the graph fixture, so the expected preview is unambiguous.
-async function seedRetentionArchive(env, retiredKey) {
+async function seedRetentionArchive(env, retiredKey, bytes) {
   const { Kysely, SqliteDialect, PostgresDialect } = require('kysely');
   const dialect =
     env.DATABASE_CLIENT === 'sqlite'
@@ -106,6 +106,8 @@ async function seedRetentionArchive(env, retiredKey) {
           artifact_type: 'FILE',
           storage_type: 'LOCAL_FILE',
           storage_key: retiredKey,
+          checksum: createHash('sha256').update(bytes).digest('hex'),
+          size_bytes: bytes.length,
           created_at: 1,
           pruned_at: 2,
           ...scope,

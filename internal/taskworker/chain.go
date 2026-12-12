@@ -4,13 +4,18 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/Yui100901/veyops/internal/transport"
 )
 
 type Node struct {
 	ID, Type, Fact string
+	Value          *string
 	Step
 }
 type Edge struct {
@@ -29,11 +34,35 @@ for tool in apt-get dnf yum zypper apk pacman; do
 done
 printf 'probeComplete=1\n'`
 
+// ReadTargetFacts runs the same fixed, read-only command used by operation
+// chains, after the caller has authenticated a context-bound SSH client.
+func ReadTargetFacts(client *transport.SSHClient) (map[string]string, error) {
+	session, err := client.NewSession()
+	if err != nil {
+		return nil, err
+	}
+	defer session.Close()
+	out, err := session.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err = session.Start(factsProbe); err != nil {
+		return nil, err
+	}
+	raw, err := io.ReadAll(io.LimitReader(out, 4097))
+	if err != nil || len(raw) > 4096 || session.Wait() != nil {
+		return nil, errors.New("无法探查执行目标系统信息")
+	}
+	return facts(string(raw))
+}
+
+var factValue = regexp.MustCompile("^[a-z0-9][a-z0-9._-]{0,47}$")
+
 func facts(output string) (map[string]string, error) {
 	values := map[string]string{}
 	for line := range strings.SplitSeq(output, "\n") {
-		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
-		if ok && !strings.Contains(v, "=") {
+		k, v, ok := strings.Cut(strings.TrimSuffix(line, "\r"), "=")
+		if ok && factValue.MatchString(v) {
 			values[k] = v
 		}
 	}
@@ -53,7 +82,10 @@ func facts(output string) (map[string]string, error) {
 	case "opensuse", "opensuse-leap", "opensuse-tumbleweed", "sles":
 		order = []string{"zypper"}
 	}
-	f := map[string]string{"OS": values["os"]}
+	f := map[string]string{}
+	if os := values["os"]; os != "" {
+		f["OS"] = os
+	}
 	for _, k := range order {
 		if values[k] == "available" {
 			f["PACKAGE_MANAGER"] = k
@@ -92,7 +124,7 @@ func (c *Chain) resolve(f map[string]string) ([]Step, error) {
 		switch n.Type {
 		case "END":
 			return steps, nil
-		case "COMMAND", "START":
+		case "COMMAND", "START", "JOIN":
 			if len(links) != 1 {
 				return nil, invalid
 			}
@@ -106,15 +138,18 @@ func (c *Chain) resolve(f map[string]string) ([]Step, error) {
 			}
 			id = links[0].To
 		case "CONDITION":
-			if !slices.Contains([]string{"OS", "PACKAGE_MANAGER"}, n.Fact) {
+			if n.Value == nil && !slices.Contains([]string{"OS", "PACKAGE_MANAGER"}, n.Fact) {
 				return nil, invalid
 			}
 			value := f[n.Fact]
+			if n.Value != nil {
+				value = *n.Value
+			}
 			id = ""
 			for _, l := range links {
 				if l.When == nil {
 					id = l.To
-				} else if value != "" && *l.When == value {
+				} else if (n.Value != nil || value != "") && *l.When == value {
 					id = l.To
 					break
 				}
@@ -130,7 +165,7 @@ func (p Plan) route(ctx context.Context, t Target, exec Execute, check func(cont
 		return p.Steps, success()
 	}
 	f := map[string]string{}
-	if slices.ContainsFunc(p.OperationChain.Nodes, func(n Node) bool { return n.Type == "CONDITION" }) {
+	if slices.ContainsFunc(p.OperationChain.Nodes, func(n Node) bool { return n.Type == "CONDITION" && n.Value == nil }) {
 		probe, cancel := context.WithTimeout(ctx, min(time.Duration(p.Timeout)*time.Second, 15*time.Second))
 		defer cancel()
 		var buf bytes.Buffer

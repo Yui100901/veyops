@@ -9,7 +9,7 @@ import (
 )
 
 func canRetryTarget(task, target object) bool {
-	return (task["task_type"] == "COMMAND" || task["task_type"] == "OPERATION_PLAN") && terminalTask(field(task, "status")) && task["status"] != "NEEDS_ATTENTION" && !strings.HasPrefix(field(task, "idempotency_key"), "ai-repair:") && target["serverId"] != nil && (target["status"] == "FAILED" && target["exitCode"] != nil || target["status"] == "CANCELLED" && target["startedAt"] == nil)
+	return (task["task_type"] == "COMMAND" || task["task_type"] == "OPERATION_PLAN") && terminalTask(field(task, "status")) && task["status"] != "NEEDS_ATTENTION" && !strings.HasPrefix(field(task, "idempotency_key"), "ai-repair:") && !strings.HasPrefix(field(task, "idempotency_key"), "ai-action:") && target["serverId"] != nil && (target["status"] == "FAILED" && target["exitCode"] != nil || target["status"] == "CANCELLED" && target["startedAt"] == nil)
 }
 func (q *request) targetTask(id string) (object, object, error) {
 	rows, e := q.rows("select task_type,name,status,created_by,project_id,service_id,environment_id,target_id,operation_plan_version_id,idempotency_key,payload_json from tasks where id=? and deleted_at is null", id)

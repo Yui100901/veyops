@@ -5,6 +5,14 @@ import (
 	"errors"
 )
 
+// Older receipts predate flow_id. Only the same trigger can supply an
+// unversioned duplicate. Modern Git deliveries can share a canonical event
+// across triggers, but only within the recorded flow and project.
+const canonicalTriggerJoin = `
+   left join execution_graph_trigger_events c on c.id=e.duplicate_of
+    and (c.flow_id=e.flow_id or (c.trigger_id=e.trigger_id and c.flow_id is null and e.flow_id is null))
+    and exists(select 1 from execution_graph_triggers t where t.id=c.trigger_id and t.project_id=?)`
+
 func (q *request) graphTriggerHistory() (any, error) {
 	project, err := resourceParam(q, "project")
 	if err != nil {
@@ -28,10 +36,9 @@ func (q *request) graphTriggerHistory() (any, error) {
 	rows, err := q.rows(`select e.id,e.event_key as "eventId",e.status,r.id as "runId",r.status as "runStatus",
    e.graph_version as version,e.flow_id as "flowId",e.rule_revision as "ruleRevision",e.resolved_inputs,
    c.id as "duplicateOf",e.error,e.created_at as "createdAt",e.finished_at as "finishedAt",e.input_value
-   from execution_graph_trigger_events e
-   left join execution_graph_trigger_events c on c.id=e.duplicate_of and c.trigger_id=e.trigger_id
+   from execution_graph_trigger_events e`+canonicalTriggerJoin+`
    left join execution_flow_runs r on r.id=coalesce(e.run_id,c.run_id) and r.project_id=? and r.deleted_at is null
-   where e.trigger_id=? order by e.created_at desc,e.id desc limit 100`, project, trigger)
+   where e.trigger_id=? order by e.created_at desc,e.id desc limit 100`, project, project, trigger)
 	if err != nil || len(rows) == 0 {
 		return rows, err
 	}
