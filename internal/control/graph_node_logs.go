@@ -29,25 +29,12 @@ func (q *request) graphNodeLogs() (any, error) {
 		return nil, reject(404, "执行节点不存在")
 	}
 	row := rows[0]
-	status := field(row, "status")
-	taskStatus := field(row, "task_status")
-	if taskStatus != "" && !terminalTask(status) && status != "SKIPPED" {
-		status = taskStatus
-		if status == "PENDING" {
-			status = "QUEUED"
-			if row["available_at"] == int64(9007199254740991) {
-				status = "WAITING"
-			}
-		}
-	}
+	status := graphNodeStatus(row)
 	start := row["task_start"]
 	if start == nil {
 		start = row["started_at"]
 	}
-	summary := field(row, "log")
-	for _, filter := range logFilters {
-		summary = filter.p.ReplaceAllString(summary, filter.to)
-	}
+	summary := redactLogText(field(row, "log"), nil)
 	if strings.TrimSpace(summary) == "" {
 		switch {
 		case row["finished_at"] != nil:
@@ -73,4 +60,20 @@ func (q *request) graphNodeLogs() (any, error) {
 		out["nextOffset"] = max(offset, int64(len(summary)))
 	}
 	return out, nil
+}
+
+// Detail and log polling must agree even when a task has advanced ahead of
+// the graph worker. Terminal node decisions take precedence over task state.
+func graphNodeStatus(row object) string {
+	status, task := field(row, "status"), field(row, "task_status")
+	if task == "" || terminalTask(status) || status == "SKIPPED" {
+		return status
+	}
+	if task != "PENDING" {
+		return task
+	}
+	if row["available_at"] == int64(9007199254740991) {
+		return "WAITING"
+	}
+	return "QUEUED"
 }

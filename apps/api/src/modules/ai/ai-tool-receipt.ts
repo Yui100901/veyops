@@ -6,6 +6,7 @@ export interface TurnScope {
   actor: string;
   role: string;
   conversation: string;
+  chatLease: string;
   run: string;
   access: string;
   policyOrder: string[];

@@ -257,6 +257,56 @@ test('deleting a conversation removes owned history, revokes pending approvals a
   }
 });
 
+test('chat lease serializes writers and fences expired replies after takeover', async () => {
+  const f = await fixture();
+  try {
+    const { id } = await f.ai.saveConversation(undefined, {}, f.actor);
+    const owner = f.actor.id;
+    const first = await f.repository.claimChat(id, owner);
+    try {
+      await assert.rejects(f.ai.removeConversation(id, f.actor), /正在回复/);
+      await assert.rejects(f.repository.claimChat(id, owner), /上一条消息/);
+      await f.database.db
+        .updateTable('system_settings')
+        .set({ updated_at: 0 })
+        .where('key', '=', 'ai:chat:' + id)
+        .execute();
+      const next = await f.repository.claimChat(id, owner);
+      try {
+        await first.release();
+        await next.check();
+        await assert.rejects(
+          f.repository.startToolTurn(id, owner, randomUUID(), 'late', first),
+          /处理权/,
+        );
+        await assert.rejects(
+          f.repository.addToolReceipt(id, owner, { text: 'late' }, first),
+          /处理权/,
+        );
+        const run = randomUUID();
+        await f.repository.startToolTurn(id, owner, run, 'next', next);
+        await assert.rejects(
+          f.repository.finishToolTurn(id, owner, run, { text: 'late' }, undefined, first),
+          /处理权/,
+        );
+        await f.repository.finishToolTurn(id, owner, run, { text: 'complete' }, undefined, next);
+        assert.deepEqual(
+          (await f.repository.messages(id, owner)).map((m) => JSON.parse(m.content_json).text),
+          ['next', 'complete'],
+        );
+      } finally {
+        await next.release();
+      }
+    } finally {
+      await first.release();
+    }
+    await f.ai.removeConversation(id, f.actor);
+    await assert.rejects(f.repository.claimChat(id, owner), /不存在/);
+  } finally {
+    await f.close();
+  }
+});
+
 test('an approval already consumed when its conversation is deleted retains its task and audit receipt', async () => {
   const f = await fixture();
   try {

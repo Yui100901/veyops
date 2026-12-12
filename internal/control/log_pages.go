@@ -145,47 +145,62 @@ type dockerLine struct {
 	complete bool
 }
 
-// Frames from stdout and stderr can split UTF-8 or interleave unfinished lines.
-// Keep the ordering of the first byte and stop as soon as the page is complete.
 func dockerPage(body io.Reader, tty bool, prior logPosition, start int64) (sourcePage, error) {
 	page := sourcePage{Cursor: prior}
 	skip := prior.Count
-	nlines := 0
+	nlines, total := 0, 0
+	err := scanDockerLogs(body, tty, func(stream, text string) (bool, error) {
+		stamp, msg, ok := strings.Cut(text, " ")
+		tm, e := time.Parse(time.RFC3339Nano, stamp)
+		if !ok || e != nil {
+			return false, logProblem("Docker 日志缺少可验证的时间戳")
+		}
+		if skip > 0 && stamp == prior.Stamp {
+			skip--
+			return false, nil
+		}
+		nlines++
+		if nlines > logPageSize {
+			page.More = true
+			return true, nil
+		}
+		total += len(text) + 1
+		if total > logBudget {
+			return false, tooMuchLog
+		}
+		count := 1
+		if stamp == page.Cursor.Stamp {
+			count += page.Cursor.Count
+		}
+		page.Cursor = logPosition{Stamp: stamp, Count: count}
+		if tm.UnixMilli() >= start {
+			page.Lines = append(page.Lines, sourceLine{stream, msg, fmt.Sprintf("%s#%d", stamp, count), tm.UnixMilli(), tm.Nanosecond() % 1000000, count})
+		}
+		return false, nil
+	})
+	if err != nil {
+		return sourcePage{}, err
+	}
+	return page, nil
+}
+
+// Frames from stdout and stderr can split UTF-8 or interleave unfinished lines.
+// Keep the ordering of the first byte and stop as soon as the caller has enough lines.
+func scanDockerLogs(body io.Reader, tty bool, emit func(stream, text string) (stop bool, err error)) error {
+	stopped := false
 	pending := []*dockerLine{}
 	open := map[string]*dockerLine{}
 	buffered := 0
-	total := 0
 	drain := func() error {
 		for len(pending) > 0 && pending[0].complete {
 			line := pending[0]
 			pending = pending[1:]
 			text := line.text.String()
 			buffered -= len(text) + 1
-			stamp, msg, ok := strings.Cut(text, " ")
-			tm, e := time.Parse(time.RFC3339Nano, stamp)
-			if !ok || e != nil {
-				return logProblem("Docker 日志缺少可验证的时间戳")
-			}
-			if skip > 0 && stamp == prior.Stamp {
-				skip--
-				continue
-			}
-			nlines++
-			if nlines > logPageSize {
-				page.More = true
-				return nil
-			}
-			total += len(text) + 1
-			if total > logBudget {
-				return tooMuchLog
-			}
-			count := 1
-			if stamp == page.Cursor.Stamp {
-				count += page.Cursor.Count
-			}
-			page.Cursor = logPosition{Stamp: stamp, Count: count}
-			if tm.UnixMilli() >= start {
-				page.Lines = append(page.Lines, sourceLine{line.stream, msg, fmt.Sprintf("%s#%d", stamp, count), tm.UnixMilli(), tm.Nanosecond() % 1000000, count})
+			var err error
+			stopped, err = emit(line.stream, text)
+			if stopped || err != nil {
+				return err
 			}
 		}
 		return nil
@@ -213,7 +228,7 @@ func dockerPage(body io.Reader, tty bool, prior logPosition, start int64) (sourc
 			}
 			p.complete = true
 			delete(open, stream)
-			if e := drain(); e != nil || page.More {
+			if e := drain(); e != nil || stopped {
 				return e
 			}
 			data = after
@@ -221,17 +236,17 @@ func dockerPage(body io.Reader, tty bool, prior logPosition, start int64) (sourc
 		return nil
 	}
 	rd := bufio.NewReader(body)
-	for !page.More {
+	for !stopped {
 		if tty {
 			buf, e := rd.ReadSlice('\n')
 			if x := add("combined", buf); x != nil {
-				return sourcePage{}, x
+				return x
 			}
 			if errors.Is(e, io.EOF) {
 				break
 			}
 			if e != nil && !errors.Is(e, bufio.ErrBufferFull) {
-				return sourcePage{}, e
+				return e
 			}
 			continue
 		}
@@ -241,31 +256,31 @@ func dockerPage(body io.Reader, tty bool, prior logPosition, start int64) (sourc
 			break
 		}
 		if e != nil || hdr[0] != 1 && hdr[0] != 2 || hdr[1] != 0 || hdr[2] != 0 || hdr[3] != 0 {
-			return sourcePage{}, logProblem("Docker 日志帧无效")
+			return logProblem("Docker 日志帧无效")
 		}
 		size := binary.BigEndian.Uint32(hdr[4:])
 		if size > logBudget {
-			return sourcePage{}, tooMuchLog
+			return tooMuchLog
 		}
 		chunk := make([]byte, int(size))
 		if _, e = io.ReadFull(rd, chunk); e != nil {
-			return sourcePage{}, e
+			return e
 		}
 		stream := "stdout"
 		if hdr[0] == 2 {
 			stream = "stderr"
 		}
 		if e = add(stream, chunk); e != nil {
-			return sourcePage{}, e
+			return e
 		}
 	}
-	if !page.More {
+	if !stopped {
 		for _, p := range pending {
 			p.complete = true
 		}
 		if e := drain(); e != nil {
-			return sourcePage{}, e
+			return e
 		}
 	}
-	return page, nil
+	return nil
 }

@@ -139,15 +139,6 @@ func (q *request) linkRuntimeInstances(server string, kind string, instances []d
 	if e != nil {
 		return e
 	}
-	defs, e := q.rows(`select s.runtime_name,s.id as "serviceId",s.name as "serviceName",p.id as "projectId",p.name as "projectName",m.id as "monitorId",m.name as "monitorName" from services s join projects p on p.id=s.project_id left join service_monitors m on m.service_id=s.id where p.deleted_at is null and s.archived_at is null`)
-	if e != nil {
-		return e
-	}
-	byRuntime := map[string]object{}
-	for _, r := range defs {
-		byRuntime[field(r, "runtime_name")] = r
-		delete(r, "runtime_name")
-	}
 	type match struct {
 		sel     selector
 		runtime string
@@ -160,14 +151,28 @@ func (q *request) linkRuntimeInstances(server string, kind string, instances []d
 			return e
 		}
 		runtime := field(r, "runtime_name")
+		if !s.valid(kind, runtime) {
+			return reject(400, "请核对服务日志位置和匹配条件")
+		}
 		r["monitorEnabled"] = r["monitor_enabled"] == int64(1)
 		delete(r, "monitor_enabled")
 		delete(r, "runtime_name")
 		delete(r, "selector_json")
 		filters = append(filters, match{s, runtime, r})
 	}
+	// Explicit locations take precedence. A log tail usually needs at most
+	// one fallback definition, regardless of the number of hosted projects.
+	missing := map[string][]int{}
 	for i := range instances {
 		v := &instances[i]
+		for _, f := range filters {
+			if runtimeMatch(*v, f.sel, f.runtime) {
+				v.Associations = append(v.Associations, f.data)
+			}
+		}
+		if len(v.Associations) != 0 {
+			continue
+		}
 		runtime := v.Runtime
 		if runtime == "" {
 			runtime = v.Name
@@ -175,14 +180,29 @@ func (q *request) linkRuntimeInstances(server string, kind string, instances []d
 				runtime = strings.TrimSuffix(runtime, ".service")
 			}
 		}
-		for _, f := range filters {
-			s := f.sel
-			if runtimeMatch(*v, s, f.runtime) {
-				v.Associations = append(v.Associations, f.data)
-			}
+		missing[runtime] = append(missing[runtime], i)
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	query := `select s.runtime_name,s.id as "serviceId",s.name as "serviceName",p.id as "projectId",p.name as "projectName",m.id as "monitorId",m.name as "monitorName" from services s join projects p on p.id=s.project_id left join service_monitors m on m.service_id=s.id where p.deleted_at is null and s.archived_at is null`
+	var args []any
+	if len(missing) == 1 {
+		query += " and s.runtime_name=?"
+		for name := range missing {
+			args = append(args, name)
 		}
-		if len(v.Associations) == 0 && byRuntime[runtime] != nil {
-			r := maps.Clone(byRuntime[runtime])
+	}
+	defs, e := q.rows(query, args...)
+	if e != nil {
+		return e
+	}
+	for _, def := range defs {
+		name := field(def, "runtime_name")
+		delete(def, "runtime_name")
+		for _, i := range missing[name] {
+			v := &instances[i]
+			r := maps.Clone(def)
 			r["locationId"] = nil
 			r["monitorEnabled"] = false
 			if v.Runtime == "" {

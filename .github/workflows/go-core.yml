@@ -85,9 +85,17 @@ jobs:
           trap 'sudo umount "$VEYOPS_TEST_MEDIA_FILESYSTEM"' EXIT
           go test -count=1 ./internal/control -run '^TestMediaPreviewOnLimitedFilesystem$'
       - name: Verify model credentials, short-lived grants and durable receipts
-        run: VEYOPS_AGENT_GO_BINARY="$RUNNER_TEMP/veyops" node --test --test-name-pattern="OpenAI wire|expired model grant|provider credential echoed|provider key without|Go tool receipts" apps/api/dist/tests/ai.test.js
+        run: VEYOPS_AGENT_GO_BINARY="$RUNNER_TEMP/veyops" node --test --test-name-pattern="OpenAI wire|expired model grant|provider credential echoed|provider key without|Go tool receipts|chat lease|deleting a conversation|an approval already consumed" apps/api/dist/tests/ai.test.js
       - name: Verify assistant proposal views through the Go gateway
         run: VEYOPS_TEST_PROPOSAL_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/ai-image-permissions.test.js
+      - name: Compare failure handling with the active diagnostic worker on both databases
+        run: VEYOPS_TEST_FAILURE_GATEWAY="$RUNNER_TEMP/veyops" node --test --test-name-pattern="^failure handling|^PostgreSQL failure" apps/api/dist/tests/ai-failure-handling.test.js
+      - name: Read graph run details after stopping Nest on both databases
+        env:
+          VEYOPS_BINARY: ${{ runner.temp }}/veyops
+        run: |
+          node tools/go-wave7/graph-run-detail.cjs sqlite
+          node tools/go-wave7/graph-run-detail.cjs postgres
       - name: Exercise service protection configuration through Go on both databases
         run: VEYOPS_TEST_PROTECTION_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/service-protection.test.js
       - name: Distribute and restore configuration on two isolated OpenSSH hosts

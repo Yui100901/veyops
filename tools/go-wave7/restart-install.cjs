@@ -171,9 +171,23 @@ async function main(driver, urls) {
     const archivePreview = await seedRetentionArchive(at('source', source), retiredKey);
     await fs.writeFile(join(source, 'artifacts', retiredKey), marker);
     const previewPath = '/artifact-retention/preview';
-    let oldCookie;
+    const record = archivePreview.candidates[0].artifactIds[0];
+    const artifactViews = async (origin, cookie) => {
+      const read = async (path) => (await (await request(origin, path, cookie)).json()).data;
+      const list = await read('/artifacts?recordId=' + record);
+      assert.equal(list.length, 1);
+      assert.equal(list[0].id, record);
+      const detail = await read('/artifacts/' + record);
+      const choices = await read(
+        '/artifacts/choices?purpose=DEPLOY&projectId=' + list[0].projectId + '&recordId=' + record,
+      );
+      return { list, detail, choices };
+    };
+    let oldCookie, baselineViews, oldConversation;
     await withHost(process.execPath, originalHost, at('source', source), async (origin) => {
       oldCookie = await login(origin, password);
+      baselineViews = await artifactViews(origin, oldCookie);
+      oldConversation = (await (await request(origin, '/ai/conversations', oldCookie, {title: 'Before handoff'})).json()).data.id;
       assert.deepEqual((await (await request(origin, previewPath, oldCookie)).json()).data, archivePreview);
     });
     await fs.mkdir(join(source, 'workspace'), { recursive: true });
@@ -267,7 +281,7 @@ async function main(driver, urls) {
         WORKER_ENABLED: 'true',
         VEYOPS_AI_AGENT_ENABLED: 'false',
       };
-      let graphPath, saved;
+      let graphPath, saved, deleted;
       for (let boot = 0; boot < 3; boot++) {
         await withHost(binary, ['serve', '--standalone'], standalone, async (origin) => {
           const deadline = Date.now() + 10000;
@@ -293,6 +307,20 @@ async function main(driver, urls) {
             (await (await request(origin, path, cookie, body)).json()).data;
           assert.deepEqual(await api(previewPath), mode === 'upgrade' ? archivePreview : {total: 0, candidates: []});
           assert.ok((await api('/ai/policies')).system);
+          if (mode === 'upgrade') {
+            assert.deepEqual(await artifactViews(origin, cookie), baselineViews);
+          }
+          if (boot === 0) {
+            deleted = mode === 'upgrade' ? oldConversation : (await api('/ai/conversations', { title: 'Discard' })).id;
+            const response = await fetch(origin + '/api/v1/ai/conversations/' + deleted, {
+              method: 'DELETE',
+              headers: { cookie, origin },
+              signal: AbortSignal.timeout(5000),
+            });
+            assert.equal(response.status, 204);
+            assert.equal(await response.text(), '');
+          }
+          assert.ok(!(await api('/ai/conversations')).some((c) => c.id === deleted));
           assert.equal((await api('/auth/me')).username, 'root');
           if (boot === 0) {
             const project = await api('/projects', { name: 'Standalone release', slug: 'standalone-release' });
@@ -321,6 +349,9 @@ async function main(driver, urls) {
         // Drain the Go host first; start the original reader on the upgraded
         // database, preserving writes made after the copy was restored.
         await withHost(process.execPath, originalHost, env, async (origin) => {
+          assert.deepEqual(await artifactViews(origin, cookie), baselineViews);
+          const conversations = (await (await request(origin, '/ai/conversations', cookie)).json()).data;
+          assert.ok(!conversations.some((c) => c.id === deleted));
           assert.deepEqual((await (await request(origin, previewPath, cookie)).json()).data, archivePreview);
           assert.equal(
             (await (await request(origin, '/auth/me', cookie)).json()).data.username,

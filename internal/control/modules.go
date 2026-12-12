@@ -55,6 +55,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	if m["agent-policies"] {
 		a.agentPolicyRoutes(r)
 		a.conversationRoutes(r)
+		a.agentFailureRoutes(r)
 	}
 	if m["service-protection-jobs"] {
 		a.protectionJobRoutes(r)
@@ -79,6 +80,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	}
 	if m["docker-inventory"] {
 		a.dockerInventory(r)
+		a.runtimeLogRoutes(r)
 	}
 	if m["image-downloads"] || m["image-operations"] {
 		a.route(r, "GET", "images/exports/{taskId}/{serverId}", 200, operator, (*request).imageExportDownload)
@@ -184,6 +186,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	}
 	if m["settings"] {
 		a.settingsRoutes(r, version)
+		a.artifactCatalogRoutes(r)
 		a.route(r, "GET", "artifact-retention/jobs/{id}", 200, admin, (*request).cleanupJob)
 		a.route(r, "POST", "artifact-retention/jobs/{id}/retry", 201, admin, (*request).cleanupJob)
 		a.route(r, "GET", "dashboard", 200, signed, (*request).dashboard)
@@ -208,6 +211,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	}
 	if m["execution-graphs"] {
 		a.graphDraftRoutes(r)
+		a.graphRunDetailRoutes(r)
 	}
 	if m["git-catalog"] {
 		a.gitRoutes(r)

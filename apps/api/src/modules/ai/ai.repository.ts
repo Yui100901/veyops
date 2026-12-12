@@ -3,6 +3,7 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
@@ -22,6 +23,14 @@ const contextRole = 'PAGE_CONTEXT';
 const retryableTurn = JSON.stringify({ kind: 'model-request-failed' });
 const completedTurn = JSON.stringify({ kind: 'model-request-complete' });
 const interruptedTurn = JSON.stringify({ kind: 'model-request-interrupted' });
+// Shared with the Go conversation deletion handler during mixed operation.
+const chatLeaseMs = 120_000;
+const chatKey = (id: string) => 'ai:chat:' + id;
+export interface ChatLease {
+  token: string;
+  check(tx?: Transaction<Database>): Promise<void>;
+  release(): Promise<void>;
+}
 
 export function turnReceipt(message: {
   role: string;
@@ -447,8 +456,95 @@ export class AiRepository {
       .returning('id')
       .executeTakeFirst();
   }
+  async claimChat(id: string, ownerId: string): Promise<ChatLease> {
+    const key = chatKey(id);
+    const token = randomUUID();
+    const value = JSON.stringify(token);
+    await this.database.db.transaction().execute(async (tx) => {
+      if (!(await this.lockConversation(tx, id, ownerId)))
+        throw new NotFoundException('对话不存在');
+      const now = Date.now();
+      const claimed = await tx
+        .insertInto('system_settings')
+        .values({ key, value_json: value, updated_at: now })
+        .onConflict((c) =>
+          c
+            .column('key')
+            .doUpdateSet({ value_json: value, updated_at: now })
+            .where('system_settings.updated_at', '<=', now - chatLeaseMs),
+        )
+        .returning('key')
+        .executeTakeFirst();
+      if (!claimed) throw new ConflictException('该对话正在处理上一条消息');
+    });
+    // In write transactions keep the lease row locked through commit, including
+    // automatic approval where the transaction has not locked the conversation.
+    const renew = (db = this.database.db) => {
+      const now = Date.now();
+      return db
+        .updateTable('system_settings')
+        .set({ updated_at: now })
+        .where('key', '=', key)
+        .where('value_json', '=', value)
+        .where('updated_at', '>', now - chatLeaseMs)
+        .returning('key')
+        .executeTakeFirst();
+    };
+    let refresh: Promise<unknown> | undefined;
+    const timer = setInterval(() => {
+      refresh ??= renew()
+        .catch(() => {
+          // The next model or tool call checks the live lease before dispatch.
+        })
+        .finally(() => {
+          refresh = undefined;
+        });
+    }, chatLeaseMs / 4);
+    timer.unref();
+    return {
+      token,
+      check: async (tx) => {
+        const owned = tx
+          ? await renew(tx)
+          : await this.database.db
+              .selectFrom('system_settings')
+              .select('key')
+              .where('key', '=', key)
+              .where('value_json', '=', value)
+              .where('updated_at', '>', Date.now() - chatLeaseMs)
+              .executeTakeFirst();
+        if (!owned) throw new ConflictException('对话处理权已变化，请刷新会话');
+      },
+      release: async () => {
+        clearInterval(timer);
+        await refresh;
+        await this.database.db
+          .deleteFrom('system_settings')
+          .where('key', '=', key)
+          .where('value_json', '=', value)
+          .execute()
+          .catch(() => {
+            // A completed turn must not look retryable due to a cleanup failure.
+            Logger.warn('未能释放会话租约，将等待租约过期', 'AiRepository');
+          });
+      },
+    };
+  }
   async removeConversation(id: string, ownerId: string, tx: Transaction<Database>) {
     if (!(await this.lockConversation(tx, id, ownerId))) throw new NotFoundException('对话不存在');
+    await tx
+      .deleteFrom('system_settings')
+      .where('key', '=', chatKey(id))
+      .where('updated_at', '<=', Date.now() - chatLeaseMs)
+      .execute();
+    if (
+      await tx
+        .selectFrom('system_settings')
+        .select('key')
+        .where('key', '=', chatKey(id))
+        .executeTakeFirst()
+    )
+      throw new ConflictException('助手正在回复，请在回复完成后删除会话');
     await tx
       .updateTable('ai_action_proposals')
       .set({ status: 'REJECTED', confirmed_by: ownerId, confirmed_at: Date.now() })
@@ -469,10 +565,16 @@ export class AiRepository {
       .execute();
   }
 
-  async addToolReceipt(conversationId: string, ownerId: string, content: unknown) {
+  async addToolReceipt(
+    conversationId: string,
+    ownerId: string,
+    content: unknown,
+    lease?: ChatLease,
+  ) {
     await this.database.db.transaction().execute(async (tx) => {
-      if (await this.lockConversation(tx, conversationId, ownerId))
-        await this.addMessage(conversationId, 'TOOL', content, undefined, tx);
+      if (!(await this.lockConversation(tx, conversationId, ownerId))) return;
+      await lease?.check(tx);
+      await this.addMessage(conversationId, 'TOOL', content, undefined, tx);
     });
   }
 
@@ -585,11 +687,13 @@ export class AiRepository {
     actor: string,
     id: string,
     text: string,
+    lease: ChatLease,
     requestId?: string,
   ) {
     return this.database.db.transaction().execute(async (tx) => {
       if (!(await this.lockConversation(tx, conversation, actor)))
         throw new NotFoundException('对话不存在');
+      await lease.check(tx);
       const previous = await tx
         .selectFrom('ai_messages')
         .select(['conversation_id', 'role', 'content_json', 'tool_call_json'])
@@ -620,10 +724,12 @@ export class AiRepository {
     run: string,
     content: unknown,
     scope: unknown,
+    lease: ChatLease,
   ) {
     return this.database.db.transaction().execute(async (tx) => {
       if (!(await this.lockConversation(tx, conversation, actor)))
         throw new NotFoundException('对话不存在');
+      await lease.check(tx);
       await this.addMessage(conversation, 'ASSISTANT', content, scope, tx);
       await tx
         .updateTable('ai_messages')
@@ -644,11 +750,16 @@ export class AiRepository {
       .where('tool_call_json', 'is', null)
       .execute();
   }
-  async createProposal(row: Insertable<AiActionProposalsTable>, conversationId?: string) {
+  async createProposal(
+    row: Insertable<AiActionProposalsTable>,
+    conversationId?: string,
+    lease?: ChatLease,
+  ) {
     return this.database.db.transaction().execute(async (tx) => {
       if (conversationId) {
         if (!(await this.lockConversation(tx, conversationId, row.created_by)))
           throw new NotFoundException('对话不存在');
+        await lease?.check(tx);
         if (await this.pendingProposal(conversationId, row.created_by, tx)) return false;
       }
       await tx

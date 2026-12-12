@@ -47,7 +47,6 @@ const commandReplyTool = {
 };
 @Injectable()
 export class AiService {
-  private readonly busy = new Set<string>();
   constructor(
     private readonly repository: AiRepository,
     private readonly providers: AiProvidersService,
@@ -77,17 +76,10 @@ export class AiService {
     };
   }
   async removeConversation(id: string, user: CurrentUser) {
-    await this.repository.conversation(id, user.id);
-    if (this.busy.has(id)) throw new ConflictException('助手正在回复，请在回复完成后删除会话');
-    this.busy.add(id);
-    try {
-      await this.repository.withPolicyLock(async (tx) => {
-        await this.repository.removeConversation(id, user.id, tx);
-        await this.audit.record(user.id, 'ai.conversation.delete', 'ai_conversation', id, {}, tx);
-      });
-    } finally {
-      this.busy.delete(id);
-    }
+    await this.repository.withPolicyLock(async (tx) => {
+      await this.repository.removeConversation(id, user.id, tx);
+      await this.audit.record(user.id, 'ai.conversation.delete', 'ai_conversation', id, {}, tx);
+    });
   }
 
   async conversations(userId: string, role: CurrentUser['role'] = 'VIEWER') {
@@ -250,10 +242,6 @@ export class AiService {
       : undefined;
     const access = await this.policy.historyAccess(user);
     const accessKey = access.key;
-    const assertTurnAccess = async () => {
-      if ((await this.policy.historyAccessKey(user)) !== accessKey)
-        throw new ConflictException('授权范围已变化，请重新发送请求');
-    };
     const requestedProjectId = input.projectId?.toLowerCase();
     if (
       savedConversation &&
@@ -289,8 +277,12 @@ export class AiService {
         projectId,
         pageContext,
       ));
-    if (this.busy.has(conversation.id)) throw new ConflictException('该对话正在处理上一条消息');
-    this.busy.add(conversation.id);
+    const lease = await this.repository.claimChat(conversation.id, user.id);
+    const assertTurnAccess = async () => {
+      await lease.check();
+      if ((await this.policy.historyAccessKey(user)) !== accessKey)
+        throw new ConflictException('授权范围已变化，请重新发送请求');
+    };
     let startedRun: string | undefined;
     let canRetry = true;
     try {
@@ -343,6 +335,7 @@ export class AiService {
         user,
       );
       const currentSessionPolicy = async (id?: string) => {
+        await lease.check();
         const [current, snapshot] = await Promise.all([
           this.repository.conversation(conversation.id, user.id),
           this.policy.snapshot(id),
@@ -375,7 +368,14 @@ export class AiService {
           })),
       ];
       if (
-        !(await this.repository.startToolTurn(conversation.id, user.id, runId, text, input.runId))
+        !(await this.repository.startToolTurn(
+          conversation.id,
+          user.id,
+          runId,
+          text,
+          lease,
+          input.runId,
+        ))
       ) {
         return {
           conversationId: conversation.id,
@@ -425,6 +425,7 @@ export class AiService {
         mode: conversation.permission_mode,
         resources: conversation.resources_json,
         policyOrder: access.policyOrder,
+        chatLease: lease.token,
       };
       const agentBinary = process.env.VEYOPS_AGENT_GO_BINARY;
       for (let round = 0; round < 6; round++) {
@@ -520,6 +521,7 @@ export class AiService {
                       actionPolicy,
                       user,
                       proposalId,
+                      lease,
                     );
                     if (decision === 'REQUIRE_CONFIRM') {
                       pending.push(proposal);
@@ -530,7 +532,7 @@ export class AiService {
                         expiresAt: proposal.expiresAt,
                       };
                     } else {
-                      const receipt = await this.proposals.confirm(proposal.id, user, true);
+                      const receipt = await this.proposals.confirm(proposal.id, user, true, lease);
                       if (receipt.sourceChange) {
                         sourceChanges.push(receipt.sourceChange);
                         result = receipt.sourceChange;
@@ -619,11 +621,16 @@ export class AiService {
           const bounded = boundedToolResult(result, connection.apiKey);
           messages.push({ role: 'tool', content: bounded, tool_call_id: call.id });
           if (!recorded)
-            await this.repository.addMessage(conversation.id, 'TOOL', {
-              accessKey,
-              text: bounded,
-              name: sanitizeAiText(call.function.name, [connection.apiKey]),
-            });
+            await this.repository.addToolReceipt(
+              conversation.id,
+              user.id,
+              {
+                accessKey,
+                text: bounded,
+                name: sanitizeAiText(call.function.name, [connection.apiKey]),
+              },
+              lease,
+            );
         }
         if (toolCount >= 8) {
           answer = '已达到本轮工具调用上限，请查看已有结果或待确认提案。';
@@ -654,6 +661,7 @@ export class AiService {
               ResourcesHash: createHash('sha256').update(conversation.resources_json).digest('hex'),
             }
           : undefined,
+        lease,
       );
       await this.audit.record(user.id, 'ai.chat', 'ai_conversation', conversation.id, {
         providerId: connection.id,
@@ -676,7 +684,7 @@ export class AiService {
         await this.repository.markToolTurnFailed(conversation.id, startedRun, canRetry);
       throw error;
     } finally {
-      this.busy.delete(conversation.id);
+      await lease.release();
     }
   }
 }

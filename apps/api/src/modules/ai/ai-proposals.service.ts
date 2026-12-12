@@ -11,7 +11,7 @@ import type { AiActionProposalsTable, Database } from '../../core/database/schem
 import { CurrentUser } from '../auth/auth.decorators';
 import { AuditService } from '../audit/audit.service';
 import type { AiMode } from './ai.dto';
-import { AiRepository } from './ai.repository';
+import { AiRepository, type ChatLease } from './ai.repository';
 import { AiPolicyService, AiPolicySnapshot } from './ai-policy.service';
 import { AiToolsService, PreparedAiAction } from './ai-tools.service';
 import { assertAiPipelineScope, scopeAiToolArguments } from './ai-context';
@@ -113,6 +113,7 @@ export class AiProposalsService {
     snapshot: AiPolicySnapshot,
     user: CurrentUser,
     id: string = randomUUID(),
+    lease?: ChatLease,
   ) {
     const now = Date.now();
     const created = await this.repository.createProposal(
@@ -129,6 +130,7 @@ export class AiProposalsService {
         created_at: now,
       },
       prepared.conversationId,
+      lease,
     );
     if (!created) throw new ConflictException('此对话已有待审核步骤，请先确认或拒绝');
     await this.audit.record(user.id, 'ai.proposal.create', 'ai_proposal', id, {
@@ -137,7 +139,7 @@ export class AiProposalsService {
     });
     return proposalDto(await this.repository.proposal(id, user.id));
   }
-  async confirm(id: string, user: CurrentUser, automatic = false) {
+  async confirm(id: string, user: CurrentUser, automatic = false, lease?: ChatLease) {
     const row = await this.repository.proposal(id, user.id);
     const stored = JSON.parse(row.payload_json) as PreparedAiAction;
     if (stored.action === aiGraphAction) {
@@ -209,6 +211,7 @@ export class AiProposalsService {
       return this.confirmGraph(id, user, scope, stored, prepared, context);
     }
     const accessKey = await this.repository.withPolicyLock(async (tx) => {
+      await lease?.check(tx);
       const grantedAccess = await this.policy.historyAccessKey(user, tx);
       const scope = await this.sessionScope(
         await this.policy.snapshot(prepared.projectId, tx),

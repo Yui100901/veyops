@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Yui100901/veyops/internal/agentreceipt"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
@@ -13,11 +14,61 @@ import (
 func (a *API) conversationRoutes(r chi.Router) {
 	a.direct(r, "POST", "ai/proposals/{id}/reject", 201, signed, (*request).rejectAgentProposal)
 	a.route(r, "GET", "ai/proposals", 200, signed, (*request).listAgentProposals)
-	a.route(r, "GET", "ai/conversations/{id}/messages", 200, signed, (*request).conversationMessages)
+	a.route(r, "GET", "ai/conversations/{id}/messages", 200, signed, signedSnapshot((*request).conversationMessages))
 	a.route(r, "GET", "ai/conversations/{id}/proposals", 200, signed, (*request).listAgentProposals)
 	a.route(r, "GET", "ai/conversations", 200, signed, (*request).listConversations)
 	a.route(r, "POST", "ai/conversations", 201, signed, (*request).saveConversation)
 	a.route(r, "PATCH", "ai/conversations/{id}", 200, signed, (*request).saveConversation)
+	a.route(r, "DELETE", "ai/conversations/{id}", 204, signed, (*request).deleteConversation)
+}
+
+func (q *request) deleteConversation() (any, error) {
+	id, err := resourceParam(q, "id")
+	if err != nil {
+		return nil, err
+	}
+	if err := q.graphLock(); err != nil {
+		return nil, err
+	}
+	// An owner may discard even a conversation whose page is no longer
+	// accessible. Serialize with chat, proposal creation and late receipts.
+	row, err := q.exec("update ai_conversations set updated_at=updated_at where id=? and user_id=?", id, q.user.ID)
+	if err != nil {
+		return nil, err
+	}
+	if n, err := row.RowsAffected(); err != nil {
+		return nil, err
+	} else if n == 0 {
+		return nil, reject(404, "对话不存在")
+	}
+	// The mixed-mode chat writer renews this lease while waiting on the
+	// model. Old USER messages alone cannot distinguish a crash from a reply.
+	key := agentreceipt.ChatKey(id)
+	if _, err := q.exec("delete from system_settings where key=? and updated_at<=?", key, now()-agentreceipt.ChatLeaseDuration.Milliseconds()); err != nil {
+		return nil, err
+	}
+	var busy bool
+	if err := q.row("select exists(select 1 from system_settings where key=?)", key).Scan(&busy); err != nil {
+		return nil, err
+	}
+	if busy {
+		return nil, reject(409, "助手正在回复，请在回复完成后删除会话")
+	}
+	if _, err := q.exec("update ai_action_proposals set status='REJECTED',confirmed_by=?,confirmed_at=? where conversation_id=? and status='PENDING'", q.user.ID, now(), id); err != nil {
+		return nil, err
+	}
+	// Preserve task and incident references to proposals, including those
+	// consumed before deletion whose execution result is still outstanding.
+	if _, err := q.exec("update ai_action_proposals set conversation_id=null where conversation_id=?", id); err != nil {
+		return nil, err
+	}
+	if _, err := q.exec("delete from ai_messages where conversation_id=?", id); err != nil {
+		return nil, err
+	}
+	if _, err := q.exec("delete from ai_conversations where id=? and user_id=?", id, q.user.ID); err != nil {
+		return nil, err
+	}
+	return nil, q.audit("ai.conversation.delete", "ai_conversation", id, nil)
 }
 
 type conversationScope struct {

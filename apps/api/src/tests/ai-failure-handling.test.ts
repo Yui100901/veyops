@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
-import test, { after, before } from 'node:test';
+import test, { after, before, type TestContext } from 'node:test';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -13,8 +13,10 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { PipelineSnapshot } from '../modules/pipelines/pipeline.types';
 import type { TaskExecutionContext, TaskRecord } from '../modules/tasks/tasks.types';
 import type { SshOptions } from '../infrastructure/ssh/ssh.service';
+import { testGateway } from './helpers/graph-gateway';
 
 const postgresUrl = process.env.VEYOPS_TEST_POSTGRES_URL;
+const gateway = process.env.VEYOPS_TEST_FAILURE_GATEWAY;
 let dir: string;
 before(async () => {
   dir = await mkdtemp(join(tmpdir(), 'veyops-failure-'));
@@ -24,7 +26,7 @@ after(async () => {
   if (dir) await rm(dir, { recursive: true, force: true });
 });
 
-async function verifyFailures(liveKey?: string, databaseUrl?: string) {
+async function verifyFailures(t: TestContext, liveKey?: string, databaseUrl?: string) {
   Object.assign(process.env, {
     DATABASE_CLIENT: databaseUrl ? 'postgres' : 'sqlite',
     ...(databaseUrl && { DATABASE_URL: databaseUrl }),
@@ -114,7 +116,7 @@ async function verifyFailures(liveKey?: string, databaseUrl?: string) {
   configureApp(app);
   try {
     await app.init();
-    const api = request.agent(app.getHttpServer());
+    const api = request.agent(await testGateway(t, app, 'agent-policies', gateway));
     await api
       .post('/api/v1/auth/login')
       .send({ username: 'root', password: process.env.ADMIN_PASSWORD })
@@ -224,8 +226,25 @@ async function verifyFailures(liveKey?: string, databaseUrl?: string) {
       .execute();
     const path =
       '/api/v1/ai/services/' + serviceId + '/environments/' + environmentId + '/failure-handling';
-    const configure = async (enabled: boolean) =>
-      api.patch(path).send({ enabled, component: 'node' }).expect(200);
+    const baseline = handling.view.bind(handling);
+    if (gateway) {
+      // Keep Nest's worker active but fail if either migrated route falls back to Nest.
+      const unexpected = () => assert.fail('Failure handling request reached the upstream');
+      t.mock.method(handling, 'view', unexpected);
+      t.mock.method(handling, 'configure', unexpected);
+    }
+    const checkView = async (req: request.Test, taskId?: string) => {
+      const { data } = (await req.expect(200)).body;
+      if (gateway) {
+        const actor = { id: userId, username: 'root', role: 'ADMIN' as const };
+        assert.deepEqual(data, await baseline(serviceId, environmentId, actor, taskId));
+      }
+      return data;
+    };
+    const view = (taskId?: string) =>
+      checkView(api.get(path).query(taskId ? { taskId } : {}), taskId);
+    const configure = (enabled: boolean) =>
+      checkView(api.patch(path).send({ enabled, component: 'node' }));
     const policy = async (mode: string) =>
       api
         .patch('/api/v1/ai/policies')
@@ -268,11 +287,11 @@ async function verifyFailures(liveKey?: string, databaseUrl?: string) {
       assert.equal((await tasks.get(task.id)).status, 'FAILED');
       return task.id;
     };
-    const result = await api.get(path).expect(200);
-    assert.equal(result.body.data.enabled, false);
-    assert.equal(result.body.data.component, null);
+    const result = await view();
+    assert.equal(result.enabled, false);
+    assert.equal(result.component, null);
     await run('npm: command not found');
-    assert.equal((await api.get(path)).body.data.incidents.length, 0);
+    assert.equal((await view()).incidents.length, 0);
     await configure(true);
     await policy('READ_ONLY');
     for (const [error, code, mode] of [
@@ -288,7 +307,7 @@ async function verifyFailures(liveKey?: string, databaseUrl?: string) {
       assert.equal(JSON.parse(row.findings_json)[0].code, code);
       assert.equal(row.proposal_id, null);
       assert.ok(row.summary);
-      assert.equal((await api.get(path).query({ taskId: id })).body.data.incidents.length, 1);
+      assert.equal((await view(id)).incidents.length, 1);
       assert.equal(
         (
           await db
@@ -306,10 +325,7 @@ async function verifyFailures(liveKey?: string, databaseUrl?: string) {
     await handling.tick();
     const proposal = (await incident(approveId)).proposal_id;
     assert.ok(proposal, (await incident(approveId)).summary);
-    assert.equal(
-      (await api.get(path).query({ taskId: approveId })).body.data.incidents[0].canApprove,
-      true,
-    );
+    assert.equal((await view(approveId)).incidents[0].canApprove, true);
     const confirm = '/api/v1/ai/proposals/' + proposal + '/confirm';
     await api.post(confirm).expect(201);
     await api.post(confirm).expect(409);
@@ -382,10 +398,7 @@ async function verifyFailures(liveKey?: string, databaseUrl?: string) {
         .where('service_id', '=', serviceId)
         .execute();
     await changeTargets([], [group]);
-    assert.equal(
-      (await api.get(path).query({ taskId: revoked })).body.data.incidents[0].canApprove,
-      false,
-    );
+    assert.equal((await view(revoked)).incidents[0].canApprove, false);
     await api.post('/api/v1/ai/proposals/' + revokedProposal + '/confirm').expect(409);
     await changeTargets([host.id], []);
     for (const restriction of [
@@ -398,15 +411,12 @@ async function verifyFailures(liveKey?: string, databaseUrl?: string) {
         .patch('/api/v1/ai/policies')
         .send({ mode: 'CONFIRM', ...restriction })
         .expect(200);
-      assert.deepEqual((await api.get(path).query({ taskId: revoked })).body.data.incidents, []);
+      assert.deepEqual((await view(revoked)).incidents, []);
       await api.post('/api/v1/ai/proposals/' + revokedProposal + '/confirm').expect(403);
       assert.equal((await incident(revoked)).repair_task_id, null);
     }
     await policy('READ_ONLY');
-    assert.equal(
-      (await api.get(path).query({ taskId: revoked })).body.data.incidents[0].canApprove,
-      false,
-    );
+    assert.equal((await view(revoked)).incidents[0].canApprove, false);
     await api.post('/api/v1/ai/proposals/' + revokedProposal + '/confirm').expect(403);
     await configure(false);
     assert.equal((await incident(revoked)).status, 'MANUAL');
@@ -457,19 +467,20 @@ async function verifyFailures(liveKey?: string, databaseUrl?: string) {
     await handling.tick();
     assert.equal((await incident(unavailable)).status, 'MANUAL');
     assert.equal((await incident(unavailable)).proposal_id, null);
+    await view();
   } finally {
     await app.close();
     await new Promise<void>((resolve) => http.close(() => resolve()));
   }
 }
-test('failure handling classifies evidence, binds approvals, verifies repairs and stops on revoked access', () =>
-  verifyFailures());
+test('failure handling classifies evidence, binds approvals, verifies repairs and stops on revoked access', (t) =>
+  verifyFailures(t));
 test(
   'PostgreSQL failure handling preserves approval and verification semantics',
   { skip: !postgresUrl },
-  async () => {
+  async (t) => {
     const { withIsolatedPostgres } = await import('./helpers/isolated-postgres.js');
-    await withIsolatedPostgres(postgresUrl!, (url) => verifyFailures(undefined, url));
+    await withIsolatedPostgres(postgresUrl!, (url) => verifyFailures(t, undefined, url));
   },
 );
 test(
@@ -477,5 +488,5 @@ test(
   {
     skip: !process.env.VEYOPS_TEST_FAILURE_AI_KEY,
   },
-  () => verifyFailures(process.env.VEYOPS_TEST_FAILURE_AI_KEY),
+  (t) => verifyFailures(t, process.env.VEYOPS_TEST_FAILURE_AI_KEY),
 );
