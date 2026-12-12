@@ -155,6 +155,15 @@ func (turn *chatTurn) tools() ([]object, map[string]bool) {
 	add("list_tasks", "列出当前可见的最近任务。", "")
 	add("get_task", "查看任务及各目标的运行状态。", "taskId", "TASK")
 	add("get_operation_plan", "查询运维方案名称和当前版本。", "operationPlanId", "OPERATION_PLAN")
+	add("list_operation_plans", "查询可推荐的运维方案名称和版本。", "", "OPERATION_PLAN", "COMMAND_TARGETS")
+	if turn.scope.Role != "VIEWER" && (kind == "" || kind == "COMMAND_TARGETS" || kind == "OPERATION_PLAN") {
+		defs = append(defs, agentPlanSchema())
+		allowed[suggestPlanTool] = true
+	}
+	if turn.scope.Role != "VIEWER" && (kind == "" || kind == "SERVICE" || kind == "REPOSITORY") {
+		defs = append(defs, agentGraphSchema())
+		allowed[draftGraphTool] = true
+	}
 	if turn.mode != "READ_ONLY" && (kind == "" || kind == "COMMAND_TARGETS") {
 		defs = append(defs, object{"type": "function", "function": object{
 			"name": "execute_command", "description": "按用户要求为明确的服务器创建命令提案，等待人工审批。不能携带密码、密钥或令牌。不会直接执行。",
@@ -190,6 +199,10 @@ func (turn *chatTurn) readTool(q *request, name string, args object) (any, error
 		return nil, err
 	}
 	switch name {
+	case draftGraphTool:
+		return turn.graphSuggestion(q, args, scopes)
+	case suggestPlanTool, "list_operation_plans":
+		return turn.planTools(q, name, args, scopes)
 	case "list_projects", "list_servers", "list_tasks":
 		if len(args) != 0 {
 			return nil, invalid

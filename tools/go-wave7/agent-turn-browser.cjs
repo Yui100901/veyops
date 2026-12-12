@@ -24,6 +24,7 @@ async function main() {
   });
   const release = Promise.withResolvers();
   let calls = 0;
+  let graphProject;
   const provider = createServer(async (req, res) => {
     for await (const _chunk of req) {
       /* drain request */
@@ -35,7 +36,7 @@ async function main() {
       res.end();
       return;
     }
-    const message =
+    let message =
       n === 1 || n === 5
         ? {
             content: null,
@@ -48,6 +49,28 @@ async function main() {
             ],
           }
         : { content: n === 2 ? '会话恢复验收通过' : '原请求重试已完成' };
+    if (n === 7) {
+      message = {
+        tool_calls: [
+          {
+            id: 'graph-proposal',
+            type: 'function',
+            function: {
+              name: 'draft_execution_graph',
+              arguments: JSON.stringify({
+                projectId: graphProject,
+                name: '站点草稿验收',
+                buildCommand: 'mkdir -p dist',
+                newService: { name: '新站点', serviceType: 'STATIC_SITE', slug: 'site' },
+                newArtifacts: [
+                  { name: '目录输出', kind: 'DIRECTORY', slug: 'web', relativePath: 'dist' },
+                ],
+              }),
+            },
+          },
+        ],
+      };
+    } else if (n === 8) message = { content: '请审阅生成的站点草稿' };
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ choices: [{ message }] }));
   });
@@ -166,6 +189,34 @@ async function main() {
     );
     assert.equal(messages.filter((m) => m.role === 'TOOL').length, 2);
     assert.equal(calls, 6);
+    if (!app) {
+      graphProject = (await api('POST', '/projects', { name: 'Agent site', slug: 'agent-site' }))
+        .id;
+      const path = '/projects/' + graphProject + '/execution-graph';
+      const original = await api('GET', path);
+      await send('生成站点草稿');
+      await page.getByText('请审阅生成的站点草稿', { exact: true }).waitFor();
+      await page.reload();
+      await open();
+      const apply = page.getByRole('button', { name: '采用并打开项目草稿' });
+      await apply.waitFor();
+      assert.equal((await api('GET', path)).revision, original.revision);
+      const submittedDraft = page.waitForResponse((r) => r.url().endsWith('/ai-draft/apply'));
+      await apply.click();
+      const submission = await submittedDraft;
+      assert.equal(submission.status(), 201, await submission.text());
+      assert.ok(!submission.request().postData().includes('mkdir'));
+      const { startId } = (await submission.json()).data;
+      await page.waitForURL((url) => url.hash.includes(startId));
+      const changed = await api('GET', path);
+      assert.equal(changed.revision, original.revision + 1);
+      assert.equal(changed.publishedVersion, original.publishedVersion);
+      const flow = changed.draft.canvas.nodes.find((n) => n.id === startId);
+      assert.equal(flow.name, '站点草稿验收');
+      assert.ok(flow.start.release.serviceId);
+      assert.equal(calls, 8);
+      console.log('Applied one reviewed graph from its persisted receipt without publishing it.');
+    }
     const deleted = await context.request.delete(conversation);
     assert.equal(deleted.status(), 204);
     assert.equal((await deleted.body()).length, 0);
