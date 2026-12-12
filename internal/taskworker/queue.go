@@ -187,6 +187,15 @@ func (q *Queue) claim(ctx context.Context) (*Job, error) {
 		return nil, e
 	}
 	ready := q.sql(" and exists(select 1 from task_targets candidate where candidate.task_id=tasks.id and candidate.status='PENDING' and not exists(select 1 from (" + serverqueue.Waiting + ") earlier where earlier.server_id=candidate.server_id and (earlier.queued_at<coalesce(candidate.execution_queued_at,tasks.created_at) or (earlier.queued_at=coalesce(candidate.execution_queued_at,tasks.created_at) and earlier.id<candidate.id))) and (select count(*) from (" + serverqueue.Occupying + ") busy where busy.server_id=candidate.server_id)<$2)")
+	if q.ImageRebuilds {
+		// A manager build has no SSH target. Never bypass FIFO for a remote
+		// snapshot which lost its target, or any other zero-target job.
+		manager := "json_type(payload_json,'$.imageRebuild')='object' and json_extract(payload_json,'$.imageRebuild.serverId') is null"
+		if q.db.Dialect == "postgres" {
+			manager = "jsonb_typeof(payload_json::jsonb->'imageRebuild')='object' and (payload_json::jsonb #>> '{imageRebuild,serverId}') is null"
+		}
+		ready = " and ((task_type='IMAGE_REBUILD' and " + manager + " and not exists(select 1 from task_targets where task_id=tasks.id)) or (true " + ready + "))"
+	}
 	sel := "select id from tasks where status='PENDING' and available_at<=" + q.sql("$1") + " and " + q.eligible() + ready + order
 	var id string
 	if e = tx.QueryRowContext(ctx, sel, t, limit).Scan(&id); errors.Is(e, sql.ErrNoRows) {
