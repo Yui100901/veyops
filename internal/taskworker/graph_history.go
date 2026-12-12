@@ -13,16 +13,17 @@ import (
 // GraphHistory deliberately has no physical path, owner token or credential.
 // The command digest covers both the version and the original provenance.
 type GraphHistory struct {
-	SourcePin   string               `json:"sourcePin,omitempty"`
-	Kind        string               `json:"kind"`
-	ArtifactID  string               `json:"artifactId"`
-	RunID       string               `json:"runId"`
-	CreatedAt   int64                `json:"createdAt"`
-	Size        int64                `json:"sizeBytes"`
-	ServerID    string               `json:"serverId"`
-	HostKey     string               `json:"hostKeyFingerprint"`
-	Fingerprint string               `json:"fingerprint"`
-	Sources     []GraphHistorySource `json:"sources"`
+	ManagerArchive bool                 `json:"managerArchive,omitempty"`
+	SourcePin      string               `json:"sourcePin,omitempty"`
+	Kind           string               `json:"kind"`
+	ArtifactID     string               `json:"artifactId"`
+	RunID          string               `json:"runId"`
+	CreatedAt      int64                `json:"createdAt"`
+	Size           int64                `json:"sizeBytes"`
+	ServerID       string               `json:"serverId"`
+	HostKey        string               `json:"hostKeyFingerprint"`
+	Fingerprint    string               `json:"fingerprint"`
+	Sources        []GraphHistorySource `json:"sources"`
 }
 
 type GraphHistorySource struct {
@@ -34,16 +35,44 @@ type GraphHistorySource struct {
 
 func (w *GraphHistory) Valid(t Target) bool {
 	return w != nil && w.Kind == "HISTORICAL" && validPathID(w.ArtifactID) && validPathID(w.RunID) &&
-		validGraphSource(t, w.ServerID, w.HostKey, w.SourcePin) && graphChecksum.MatchString(w.Fingerprint)
+		graphChecksum.MatchString(w.Fingerprint) &&
+		(w.ManagerArchive && w.ServerID == "" && w.HostKey == "" && w.SourcePin == "" || !w.ManagerArchive && validGraphSource(t, w.ServerID, w.HostKey, w.SourcePin))
 }
 
 // A path artifact alone is not enough. A historical workspace must be an
 // independent whole-directory snapshot produced by a successful project run.
 func GraphWorkspaceVersion(ctx context.Context, tx *sql.Tx, vault *secrets.Vault, project, id string) (*GraphHistory, GraphPhysical, error) {
 	var empty GraphPhysical
-	if tx == nil || !validPathID(id) {
+	if tx == nil || vault == nil || !validPathID(id) {
 		return nil, empty, errGraphPath
 	}
+	w, p, err := managerHistory(ctx, tx, vault, project, id)
+	if err == sql.ErrNoRows {
+		w, p, err = remoteHistory(ctx, tx, vault, project, id)
+	}
+	if err != nil {
+		return nil, empty, err
+	}
+	rows, err := tx.QueryContext(ctx, `select repository_id,commit_sha,coalesce(git_ref,''),coalesce(path,'') from artifact_sources where artifact_id=$1 order by position`, id)
+	if err != nil {
+		return nil, empty, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var s GraphHistorySource
+		if err := rows.Scan(&s.RepositoryID, &s.CommitSHA, &s.Ref, &s.Path); err != nil {
+			return nil, empty, err
+		}
+		if len(w.Sources) >= 100 {
+			return nil, empty, errGraphPath
+		}
+		w.Sources = append(w.Sources, s)
+	}
+	return w, p, rows.Err()
+}
+
+func remoteHistory(ctx context.Context, tx *sql.Tx, vault *secrets.Vault, project, id string) (*GraphHistory, GraphPhysical, error) {
+	var empty GraphPhysical
 	w := &GraphHistory{Kind: "HISTORICAL", ArtifactID: id, Sources: []GraphHistorySource{}}
 	var d GraphPath
 	err := tx.QueryRowContext(ctx, `select a.graph_run_id,a.created_at,d.id,d.kind,d.slug,coalesce(d.relative_path,'.'),d.updated_at
@@ -63,22 +92,7 @@ func GraphWorkspaceVersion(ctx context.Context, tx *sql.Tx, vault *secrets.Vault
 		return nil, empty, errGraphPath
 	}
 	w.SourcePin = pin
-	rows, err := tx.QueryContext(ctx, `select repository_id,commit_sha,coalesce(git_ref,''),coalesce(path,'') from artifact_sources where artifact_id=$1 order by position`, id)
-	if err != nil {
-		return nil, empty, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var s GraphHistorySource
-		if err := rows.Scan(&s.RepositoryID, &s.CommitSHA, &s.Ref, &s.Path); err != nil {
-			return nil, empty, err
-		}
-		if len(w.Sources) >= 100 {
-			return nil, empty, errGraphPath
-		}
-		w.Sources = append(w.Sources, s)
-	}
-	return w, p, rows.Err()
+	return w, p, nil
 }
 
 func (w *GraphHistory) prepare(ctx context.Context, tx *sql.Tx, vault *secrets.Vault, project string, t Target, script *strings.Builder, write bool, automatic bool, relays *[]graphRelay) error {
@@ -96,7 +110,14 @@ func (w *GraphHistory) prepare(ctx context.Context, tx *sql.Tx, vault *secrets.V
 	if !reflect.DeepEqual(current, w) {
 		return errGraphPath
 	}
-	if w.ServerID != t.ID {
+	if w.ManagerArchive {
+		if p.archive == nil {
+			return errGraphPath
+		}
+		if write {
+			*relays = append(*relays, graphRelay{instance: w.ArtifactID, physical: p, history: true})
+		}
+	} else if w.ServerID != t.ID {
 		relay, err := p.relay(ctx, tx, w.ArtifactID, w.SourcePin, true, automatic)
 		if err != nil {
 			return err

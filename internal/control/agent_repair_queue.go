@@ -151,3 +151,31 @@ func (q *request) verifyRepairBindings(id, source, proposal, raw string) error {
 	}
 	return nil
 }
+
+// A count alone would accept a substituted step or a receipt from another
+// target. Verify the exact sequence signed off in the original proposal.
+func (q *request) repairReceipts(row, payload object) (bool, error) {
+	task := field(row, "repair_task_id")
+	err := q.verifyRepairBindings(task, field(row, "task_id"), field(row, "proposal_id"), field(row, "payload_json"))
+	if err != nil {
+		var denial *problem
+		if errors.As(err, &denial) {
+			return false, nil
+		}
+		return false, err
+	}
+	steps := items(payload["steps"])
+	rows, err := q.rows(`select s.step_order,s.step_key,s.status,s.exit_code,s.step_type,s.execution_target_key,
+		x.server_id,x.status as target_status,x.exit_code as target_exit from task_steps s
+		left join task_targets x on x.id=s.task_target_id and x.task_id=s.task_id where s.task_id=? order by s.step_order,s.id`, task)
+	if err != nil || len(rows) != len(steps) {
+		return false, err
+	}
+	for i, s := range rows {
+		if s["step_order"] != int64(i) || s["step_key"] != at(steps[i], "key") || s["status"] != "SUCCESS" || s["exit_code"] != int64(0) ||
+			s["step_type"] != "SSH_COMMAND" || s["execution_target_key"] != s["server_id"] || s["target_status"] != "SUCCESS" || s["target_exit"] != int64(0) {
+			return false, nil
+		}
+	}
+	return true, nil
+}

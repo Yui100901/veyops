@@ -39,10 +39,11 @@ func GraphRelayPin(ctx context.Context, tx *sql.Tx, server string, automatic boo
 }
 
 type graphRelay struct {
-	source   Target
-	instance string
-	physical GraphPhysical
-	history  bool
+	source     Target
+	instance   string
+	physical   GraphPhysical
+	history    bool
+	executable bool
 }
 
 func (p GraphPhysical) links() string {
@@ -58,7 +59,7 @@ func (p GraphPhysical) relay(ctx context.Context, tx *sql.Tx, id, pin string, hi
 	if err != nil || pin != current || p.HostKey != src.HostKeyFingerprint || p.Bytes > workspace.MaxRestore {
 		return r, errGraphPath
 	}
-	return graphRelay{src, id, p, history}, nil
+	return graphRelay{source: src, instance: id, physical: p, history: history}, nil
 }
 
 //go:embed graph_slot.sh
@@ -68,7 +69,7 @@ var graphSlotScript string
 var graphReceiveScript string
 
 func (h *Host) transferGraphPath(ctx context.Context, r graphRelay, target Target, w *canvasSession, check func(context.Context) error) Result {
-	if r.source.ID == target.ID {
+	if r.source.ID == target.ID || r.source.ID == "" && (!r.history || r.physical.archive == nil) {
 		return failed("", "产物来源无效")
 	}
 	scratch, err := os.MkdirTemp("", "veyops-transfer-")
@@ -82,28 +83,43 @@ func (h *Host) transferGraphPath(ctx context.Context, r graphRelay, target Targe
 	}
 	defer wire.Close()
 
-	// The job already occupies the destination endpoint. Never wait on a
-	// second permit while holding the first one, including reciprocal relays.
-	address := func(t Target) string { return net.JoinHostPort(t.Host, strconv.Itoa(t.Port)) }
-	release := func() {}
-	if address(r.source) != address(target) {
-		var ok bool
-		release, ok = h.Connections.TryAcquire(address(r.source), true)
-		if !ok {
-			return failed("", "来源服务器的转运通道繁忙，请稍后重试")
+	if a := r.physical.archive; a != nil {
+		if check(ctx) != nil || a.copy(ctx, h.dir, wire) != nil {
+			if ctx.Err() != nil {
+				return cancelled(ctx, "DISPATCHED")
+			}
+			return failed("", "历史执行目录归档不可用或授权已经失效")
+		}
+	} else {
+		// The job already occupies the destination endpoint. Never wait on a
+		// second permit while holding the first one, including reciprocal relays.
+		address := func(t Target) string { return net.JoinHostPort(t.Host, strconv.Itoa(t.Port)) }
+		release := func() {}
+		if address(r.source) != address(target) {
+			var ok bool
+			release, ok = h.Connections.TryAcquire(address(r.source), true)
+			if !ok {
+				return failed("", "来源服务器的转运通道繁忙，请稍后重试")
+			}
+		}
+		got := r.download(ctx, h, wire, check)
+		release()
+		if got.Status != "SUCCESS" {
+			return got
 		}
 	}
-	got := r.download(ctx, h, wire, check)
-	release()
-	if got.Status != "SUCCESS" {
-		return got
+	if ctx.Err() != nil {
+		return cancelled(ctx, "DISPATCHED")
 	}
 	if r.normalize(ctx, wire, scratch, w.marker) != nil {
+		if ctx.Err() != nil {
+			return cancelled(ctx, "DISPATCHED")
+		}
 		return failed("", "产物内容、路径或校验信息与登记版本不一致")
 	}
 	p := r.physical
 	script := graphFileScript(w, false)
-	fmt.Fprintf(script, "instance=%s\nkind=%s\nreceipt=%s:%d\nlinks=%s\nhistory=%t\n", r.instance, p.Kind, p.Digest, p.Bytes, p.links(), r.history)
+	fmt.Fprintf(script, "instance=%s\nkind=%s\nreceipt=%s:%d\nlinks=%s\nhistory=%t\nexecutable=%t\n", r.instance, p.Kind, p.Digest, p.Bytes, p.links(), r.history, r.executable)
 	script.WriteString(strings.ReplaceAll(graphReceiveScript, "\r\n", "\n"))
 	script.WriteByte(0)
 	// Frame the trusted script on the private channel. The remaining bytes
@@ -112,7 +128,7 @@ func (h *Host) transferGraphPath(ctx context.Context, r graphRelay, target Targe
 	return sshInput(ctx, h.queue, h.vault, target, `bash -c 'IFS= read -r -d "" script || exit 125; source /dev/fd/3 3<<<"$script"'`, input, func([]byte) error { return errGraphPath }, check, nil, nil)
 }
 
-func (r graphRelay) download(ctx context.Context, h *Host, wire *os.File, check func(context.Context) error) Result {
+func (r *graphRelay) download(ctx context.Context, h *Host, wire *os.File, check func(context.Context) error) Result {
 	p := r.physical
 	var b bytes.Buffer
 	b.WriteString("set -euo pipefail\nunset CDPATH\n")
@@ -127,16 +143,26 @@ links=%s
 check_slot
 [[ "$measured" == %s:%d ]]
 if [[ "$kind" == FILE ]]; then
+  if [[ -x "$slot/payload" ]]; then printf 1; else printf 0; fi
   cat -- "$slot/payload"
 else
   tar --hard-dereference -czf - -C "$slot/payload" .
 fi
 `, r.instance, p.Kind, p.Token, p.links(), canvasQuote(p.Path), p.Digest, p.Bytes)
+	modePending := p.Kind == "FILE"
 	remaining := int64(workspace.MaxRestore)
 	if p.Kind == "FILE" {
 		remaining = p.Bytes
 	}
-	return sshRun(ctx, h.queue, h.vault, r.source, "bash -s", b.Bytes(), func(chunk []byte) error {
+	result := sshRun(ctx, h.queue, h.vault, r.source, "bash -s", b.Bytes(), func(chunk []byte) error {
+		if modePending && len(chunk) > 0 {
+			if chunk[0] != '0' && chunk[0] != '1' {
+				return errGraphPath
+			}
+			r.executable = chunk[0] == '1'
+			modePending = false
+			chunk = chunk[1:]
+		}
 		remaining -= int64(len(chunk))
 		if remaining < 0 {
 			return overBudget
@@ -144,6 +170,10 @@ fi
 		_, err := wire.Write(chunk)
 		return err
 	}, check, nil)
+	if result.Status == "SUCCESS" && modePending {
+		return failed("", "文件权限回执不完整")
+	}
+	return result
 }
 
 // Never forward a producer-controlled tar stream to another server. Restore
@@ -162,7 +192,11 @@ func (r graphRelay) normalize(ctx context.Context, wire *os.File, scratch, marke
 		}
 	} else {
 		dir := filepath.Join(scratch, "restored")
-		if err := workspace.Restore(ctx, wire, dir, workspace.Digest{}, want, p.links() == "yes"); err != nil {
+		var archive workspace.Digest
+		if p.archive != nil {
+			archive = p.archive.digest
+		}
+		if err := workspace.Restore(ctx, wire, dir, archive, want, p.links() == "yes"); err != nil {
 			return err
 		}
 		if r.history {
@@ -179,11 +213,42 @@ func (r graphRelay) normalize(ctx context.Context, wire *os.File, scratch, marke
 			return err
 		}
 		compressed := gzip.NewWriter(wire)
-		tarball := tar.NewWriter(compressed)
+		tarball := tar.NewWriter(graphWriter{ctx, compressed})
 		if err := errors.Join(tarball.AddFS(os.DirFS(dir)), tarball.Close(), compressed.Close(), ctx.Err()); err != nil {
 			return err
 		}
 	}
 	_, err := wire.Seek(0, io.SeekStart)
 	return err
+}
+
+// A reader may be revoked after staging. Never let a later command consume the
+// staged copy once its approved endpoint or automatic grant has changed.
+func (g *GraphCommand) checkRelaySources(ctx context.Context, tx *sql.Tx, target string) error {
+	readers := map[string]string{}
+	if w := g.History; w != nil && !w.ManagerArchive && w.ServerID != target {
+		readers[w.ServerID] = w.SourcePin
+	}
+	for _, input := range g.Inputs {
+		if input.Source == "CURRENT" || input.ServerID == target {
+			continue
+		}
+		if other, ok := readers[input.ServerID]; ok && other != input.SourcePin {
+			return errGraphPath
+		}
+		readers[input.ServerID] = input.SourcePin
+	}
+	if len(readers) == 0 {
+		return nil
+	}
+	var automatic bool
+	if err := tx.QueryRowContext(ctx, "select coalesce(trigger_type,'MANUAL')<>'MANUAL' from execution_flow_runs where id=$1", g.RunID).Scan(&automatic); err != nil {
+		return err
+	}
+	for id, expected := range readers {
+		if _, pin, err := GraphRelayPin(ctx, tx, id, automatic); err != nil || pin != expected {
+			return errGraphPath
+		}
+	}
+	return nil
 }

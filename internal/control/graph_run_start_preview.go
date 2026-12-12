@@ -117,6 +117,11 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 	if in.defaults && len(fixed) != 1 {
 		return &controlRunPlan{confirm: object{"outcome": "NEEDS_CONFIRMATION", "version": in.version, "nodeId": start["id"], "reason": "请先确认本次运行的执行服务器"}}, nil
 	}
+	if in.defaults {
+		if review := findObject(nodes, "type", "SOURCE_REVIEW"); review != nil {
+			return &controlRunPlan{confirm: object{"outcome": "NEEDS_CONFIRMATION", "version": in.version, "nodeId": review["id"], "reason": "请预览发布条件和目标后确认运行"}}, nil
+		}
+	}
 	src, err := q.controlSource(in, result)
 	if err != nil {
 		var issue *problem
@@ -137,6 +142,7 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 // is immutable and does not hold a database transaction during streaming.
 type controlRunSource struct {
 	git           []object
+	files         *graphFilePlan
 	graphID, slug string
 	flow, env     object
 	entries       []any
@@ -156,7 +162,7 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 	}
 	for _, n := range nodes {
 		switch at(n, "type") {
-		case "START", "END", "LOG", "DELAY", "PARALLEL", "JOIN", "CONDITION", "SWITCH", "SHELL", "CHECK", "BUILD", "CHECKOUT":
+		case "START", "END", "LOG", "DELAY", "PARALLEL", "JOIN", "CONDITION", "SWITCH", "SHELL", "CHECK", "BUILD", "CHECKOUT", "SOURCE_REVIEW":
 		default:
 			return nil, controlRunUnavailable()
 		}
@@ -166,7 +172,7 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 			}
 		}
 	}
-	if config != nil && !known(config, "execution", "environmentSetId", "environmentEntries", "variables", "workspaceRebuild", "sources", "artifacts") ||
+	if config != nil && !known(config, "execution", "environmentSetId", "environmentEntries", "variables", "workspaceRebuild", "sources", "artifacts", "release", "dotenv") ||
 		end != nil && !known(end, "workspaceRetention", "artifacts") {
 		return nil, controlRunUnavailable()
 	}
@@ -178,20 +184,27 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 	if err != nil {
 		return nil, err
 	}
-	env, entries, err := q.controlRunEnvironment(in.project, slug, config)
+	files, err := requestedGraphFiles(in, config)
+	if err != nil {
+		return nil, err
+	}
+	env, entries, err := q.graphEnvironmentLayers(in.project, slug, config, files)
 	if err != nil {
 		return nil, err
 	}
 	if in.triggerType != "" && len(obj(env["secretVariables"])) > 0 {
 		return nil, reject(400, "自动执行不能使用敏感变量")
 	}
+	if err := q.bindGraphService(in.project, config, env); err != nil {
+		return nil, err
+	}
 	history, err := q.graphWorkspacePlan(in, flow)
 	if err != nil {
 		return nil, err
 	}
 	var git []object
-	if history == nil {
-		git, err = q.graphGitBindings(in.project, flow)
+	if history == nil || files != nil {
+		git, err = q.graphGitBindings(in.project, flow, history, files)
 		if err != nil {
 			return nil, err
 		}
@@ -200,7 +213,7 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 	if err != nil {
 		return nil, err
 	}
-	return &controlRunSource{history: history, git: git, artifacts: artifacts, graphID: publication.graphID, slug: slug, flow: flow, env: env, entries: entries, root: settings["targetWorkspaceRoot"], hasRunner: q.api.GraphRunner != nil}, nil
+	return &controlRunSource{files: files, history: history, git: git, artifacts: artifacts, graphID: publication.graphID, slug: slug, flow: flow, env: env, entries: entries, root: settings["targetWorkspaceRoot"], hasRunner: q.api.GraphRunner != nil}, nil
 }
 
 func (src *controlRunSource) plan(in graphStart, target object, commit bool) (*controlRunPlan, error) {
@@ -223,7 +236,17 @@ func (src *controlRunSource) plan(in graphStart, target object, commit bool) (*c
 	if err != nil {
 		return nil, err
 	}
+	env, entries, err = src.files.bind(plan, env, entries, in.gitPins[server])
+	if err != nil {
+		return nil, err
+	}
+	if src.history != nil {
+		sources = []any{}
+	}
 	plan["sources"] = sources
+	if service := at(config, "release", "serviceId"); service != nil {
+		plan["serviceId"] = service
+	}
 	if src.history != nil {
 		if src.history["serverId"] == target["id"] && src.history["hostKeyFingerprint"] != target["hostKeyFingerprint"] {
 			return nil, reject(409, "历史工作区与当前执行服务器身份不匹配")
@@ -320,7 +343,7 @@ func (q *request) controlRunTarget(in graphStart, start object, fixed []string, 
 func (p *controlRunPlan) previewData(in graphStart) object {
 	plan := obj(p.snapshot["simplified"])
 	target := obj(at(plan, "placement", "target"))
-	simple := selectFields(plan, "environmentEntries", "finish", "artifactInputs", "pathArtifacts")
+	simple := selectFields(plan, "dotenv", "environmentEntries", "finish", "artifactInputs", "pathArtifacts", "serviceId")
 	sources, checkouts := graphGitPreview(plan, p.flow)
 	simple["sources"] = sources
 	publicGraphInputPaths(simple)
@@ -329,7 +352,7 @@ func (p *controlRunPlan) previewData(in graphStart) object {
 	}
 	simple["location"], simple["serverId"], simple["serverName"] = "TARGET", target["id"], target["name"]
 	simple["workspaceRetention"] = at(plan, "finish", "workspaceRetention")
-	scripts := []object{}
+	scripts, gates := []object{}, []object{}
 	nodes := make([]object, 0, len(p.selection.Order))
 	routes := make([]object, 0, len(items(p.flow["edges"])))
 	conditional := map[string]int{}
@@ -344,6 +367,9 @@ func (p *controlRunPlan) previewData(in graphStart) object {
 	certain := map[string]bool{p.selection.Order[0]: true}
 	for _, id := range p.selection.Order {
 		n := findObject(items(p.flow["nodes"]), "id", id)
+		if n["type"] == "SOURCE_REVIEW" {
+			gates = append(gates, object{"kind": n["type"], "nodeId": id, "flowId": in.flowID, "name": n["name"]})
+		}
 		if n["type"] == "SHELL" || n["type"] == "CHECK" || n["type"] == "BUILD" {
 			scripts = append(scripts, object{"flowId": in.flowID, "nodeId": id, "nodeName": n["name"], "serverId": target["id"], "serverName": target["name"], "directory": firstValue(at(n, "shell", "directory"), at(n, "build", "repoPath"), ".")})
 		}
@@ -360,7 +386,7 @@ func (p *controlRunPlan) previewData(in graphStart) object {
 	}
 	return object{"projectId": in.project, "graphId": p.graphID, "flowId": in.flowID, "flowName": p.flow["name"],
 		"version": in.version, "configurationHash": p.digest, "environmentSet": p.snapshot["environmentSet"], "parameters": object{}, "parameterSources": object{},
-		"routing": routes, "nodes": nodes, "deliveries": []any{}, "checkouts": checkouts, "scripts": scripts, "gates": []any{},
+		"routing": routes, "nodes": nodes, "deliveries": []any{}, "checkouts": checkouts, "scripts": scripts, "gates": gates,
 		"executionPlan": object{"targets": []any{}, "settings": []any{}, "environmentFiles": []any{}, "variables": []any{}, "deferred": []any{}},
 		"planSections":  object{"开始配置与交付": p.digest}, "simplified": simple}
 }

@@ -111,7 +111,7 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 			object{"id": "shell", "type": "SHELL", "name": "run", "shell": object{"command": command}},
 			object{"id": "end", "type": "END", "name": "end", "finish": object{"workspaceRetention": retention, "artifacts": outputs}},
 		}, "edges": []any{object{"from": "start", "to": "shell"}, object{"from": "shell", "to": "end"}}}
-		if version == 5 {
+		if version == 6 {
 			obj(at(items(flow["nodes"])[0], "start"))["environmentEntries"] = []any{
 				object{"kind": "SET", "environmentSetId": setID},
 				object{"kind": "VARIABLE", "key": "STAGE", "value": "final"},
@@ -127,7 +127,7 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 				flow["edges"] = []any{object{"from": "start", "to": "checkout"}, object{"from": "checkout", "to": "shell"}, object{"from": "shell", "to": "end"}}
 			}
 		}
-		if version == 7 {
+		if version == 5 {
 			obj(obj(obj(items(flow["nodes"])[0])["start"])["execution"])["serverId"] = secondServer
 			commandNode := obj(items(flow["nodes"])[1])
 			commandNode["type"] = "BUILD"
@@ -135,7 +135,7 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 			commandNode["build"] = object{"buildCommand": command}
 		}
 		def := object{"canvas": object{"model": "FLOW_V2"}, "flows": []any{flow}}
-		if version == 6 {
+		if version == 7 {
 			deliver := object{"id": "deliver", "name": "deploy", "model": "FLOW_V2", "nodes": []any{
 				object{"id": "deliver", "type": "START", "name": "deploy", "start": object{"execution": object{"serverId": secondServer}, "artifacts": []any{object{"artifactDefinitionId": dir, "source": "UPSTREAM"}}}},
 				object{"id": "publish", "type": "SHELL", "name": "deploy", "shell": object{"command": `set -e; mkdir -p "$HOME/releases"; cp -a "$VEYOPS_ARTIFACT_SITE" "$HOME/releases/$VEYOPS_RUN_ID"; ln -s "releases/$VEYOPS_RUN_ID" "$HOME/current.next"; mv -Tf "$HOME/current.next" "$HOME/current"; printf hit >> "$HOME/dispatches"`}},
@@ -281,10 +281,13 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	if err := os.WriteFile(doc, []byte("release"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	publish(7, []any{object{"artifactDefinitionId": dir, "source": "FIXED", "artifactId": dirID}, object{"artifactDefinitionId": file, "source": "FIXED", "artifactId": fileID}}, []any{},
-		`test "$(cat link)" = release && test "$(cat out/.env)" = local && test "$(cat "$VEYOPS_ARTIFACT_SITE/readme")" = release && test "$(cat "$VEYOPS_ARTIFACT_NOTE")" = release && printf relayed > out/readme`, "ALWAYS_KEEP")
-	preview = post("preview", object{"version": 7, "inputs": inputs}, 201)
-	body = object{"version": 7, "inputs": inputs, "expectedConfigurationHash": preview["configurationHash"], "idempotencyKey": uuid.NewString()}
+	if err := os.Chmod(doc, 0700); err != nil {
+		t.Fatal(err)
+	}
+	publish(5, []any{object{"artifactDefinitionId": dir, "source": "FIXED", "artifactId": dirID}, object{"artifactDefinitionId": file, "source": "FIXED", "artifactId": fileID}}, []any{},
+		`test "$(cat link)" = release && test "$(cat out/.env)" = local && test "$(cat "$VEYOPS_ARTIFACT_SITE/readme")" = release && test "$(cat "$VEYOPS_ARTIFACT_NOTE")" = release && test -x "$VEYOPS_ARTIFACT_NOTE" && printf relayed > out/readme`, "ALWAYS_KEEP")
+	preview = post("preview", object{"version": 5, "inputs": inputs}, 201)
+	body = object{"version": 5, "inputs": inputs, "expectedConfigurationHash": preview["configurationHash"], "idempotencyKey": uuid.NewString()}
 	put("update servers set username='drift' where id=?", server)
 	post("run", body, 409)
 	put("update servers set username='ops' where id=?", server)
@@ -296,12 +299,12 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	put("insert into project_environment_sets(id,project_id,name,created_at,updated_at) values(?,?,'ordered',0,0)", setID, project)
 	put("insert into project_environment_set_variables(id,environment_set_id,key,value_text,created_at,updated_at) values('stage',?,'STAGE','first',0,0)", setID)
 	put("insert into project_environment_set_variables(id,environment_set_id,key,credential_id,is_secret,created_at,updated_at) values('sensitive',?,'DEMO_SECRET','project',1,0,0)", setID)
-	publish(5, []any{}, []any{}, `test "$STAGE" = final && test -n "$DEMO_SECRET" && printf '%s' "$DEMO_SECRET"`, "ALWAYS_KEEP")
-	preview = post("preview", object{"version": 5}, 201)
+	publish(6, []any{}, []any{}, `test "$STAGE" = final && test -n "$DEMO_SECRET" && printf '%s' "$DEMO_SECRET"`, "ALWAYS_KEEP")
+	preview = post("preview", object{"version": 6}, 201)
 	if strings.Contains(encode(preview), "private-project") || at(preview, "environmentSet", "id") != setID {
 		t.Fatal("invalid environment preview")
 	}
-	body = object{"version": 5, "expectedConfigurationHash": preview["configurationHash"], "idempotencyKey": "secrets"}
+	body = object{"version": 6, "expectedConfigurationHash": preview["configurationHash"], "idempotencyKey": "secrets"}
 	secretRun := settle(body, "SUCCESS")
 	var logKey, payload, raw string
 	if err := q.row("select t.log_file_key,t.payload_json,r.inputs_json from tasks t join execution_node_runs n on t.id=n.task_id join execution_flow_runs r on n.run_id=r.id where r.id=? and n.node_type='SHELL'", secretRun).Scan(&logKey, &payload, &raw); err != nil {
@@ -320,14 +323,14 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	t.Setenv("VEYOPS_AUTO_DELIVERY_TRIGGERS", "UPSTREAM")
 	put("update users set role='ADMIN' where id='user'")
 	put("update servers set automatic_execution_credential_nonce=(select nonce from credentials where id=servers.credential_id)")
-	publish(6, []any{}, []any{object{"artifactDefinitionId": dir}}, `mkdir out && printf v5 > out/readme`, "KEEP_ON_FAILURE")
+	publish(7, []any{}, []any{object{"artifactDefinitionId": dir}}, `mkdir out && printf v5 > out/readme`, "KEEP_ON_FAILURE")
 	f := ruleFixture{q: q, router: router, project: project, server: server, token: token, base: "projects/" + project + "/execution-graph/triggers"}
 	cfg := object{"flowId": "deliver", "name": "auto deploy", "kind": "UPSTREAM", "upstreamFlowId": "start", "enabled": true}
 	f.post(t, "", cfg, 201)
 	buildAndSweep := func() {
 		t.Helper()
-		preview := post("preview", object{"version": 6}, 201)
-		settle(object{"version": 6, "idempotencyKey": uuid.NewString(), "expectedConfigurationHash": preview["configurationHash"]}, "SUCCESS")
+		preview := post("preview", object{"version": 7}, 201)
+		settle(object{"version": 7, "idempotencyKey": uuid.NewString(), "expectedConfigurationHash": preview["configurationHash"]}, "SUCCESS")
 		for range 2 {
 			if err := q.api.GraphTriggerSweep()(ctx, now()+1000); err != nil {
 				t.Fatal(err)
@@ -349,5 +352,5 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	f.count(t, "execution_flow_runs where trigger_type='UPSTREAM'", 1)
 	check(filepath.Join(secondHome, "dispatches"), "hit")
 
-	images.check(t, q, project, server, file, put, post, settle)
+	images.check(t, q, project, server, file, put, post, settle, &f, waitRun)
 }

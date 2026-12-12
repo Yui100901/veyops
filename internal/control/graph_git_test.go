@@ -22,6 +22,14 @@ import (
 func TestGraphGitCheckout(t *testing.T) { controlDatabases(t, testGraphGitCheckout) }
 
 func testGraphGitCheckout(t *testing.T, driver, location string) {
+	graphCheckoutScenario(t, driver, location, false)
+}
+
+func TestGraphServiceSourceReview(t *testing.T) {
+	controlDatabases(t, func(t *testing.T, driver, location string) { graphCheckoutScenario(t, driver, location, true) })
+}
+
+func graphCheckoutScenario(t *testing.T, driver, location string, review bool) {
 	url, first, advance := graphGitRemote(t)
 	dir, password := t.TempDir(), uuid.NewString()
 	port, fingerprint := graphCheckoutHost(t, dir, password)
@@ -76,11 +84,28 @@ func testGraphGitCheckout(t *testing.T, driver, location string) {
 		object{"id": "verify", "type": "CHECK", "name": "verify", "shell": object{"command": `test "$(cat App/version)" = first && test "$(git -C Tools rev-parse HEAD)" = ` + first + ` && test "$(git -C App rev-parse --is-shallow-repository)" = true`}},
 		object{"id": "end", "type": "END", "name": "end", "finish": object{"workspaceRetention": "ALWAYS_KEEP"}},
 	}, "edges": []any{object{"from": "start", "to": "clone"}, object{"from": "clone", "to": "verify"}, object{"from": "verify", "to": "end"}}}
+	service, definition := uuid.NewString(), uuid.NewString()
+	if review {
+		put("insert into services(id,project_id,name,slug,service_type,created_at,updated_at) values(?,?,'Site','site','CUSTOM',0,0)", service, project)
+		put("insert into project_artifact_definitions(id,project_id,name,slug,kind,relative_path,description,created_at,updated_at) values(?,?,'app','app','FILE','App/version','',0,1)", definition, project)
+		cfg["release"] = object{"serviceId": service}
+		addGraphEnvironmentFile(cfg, flow)
+		private = append(private, "fixture-git-env-private")
+		nodes, edges := items(flow["nodes"]), items(flow["edges"])
+		obj(obj(nodes[2])["shell"])["command"] = `test "$VEYOPS_SERVICE_ID" = ` + service + ` && test "$VEYOPS_SERVICE_SLUG" = site && test "$VEYOPS_SERVICE_RUNTIME_NAME" = graph-git.site && ` + field(obj(obj(nodes[2])["shell"]), "command")
+		obj(obj(nodes[3])["finish"])["artifacts"] = []any{object{"artifactDefinitionId": definition}}
+		flow["nodes"] = []any{nodes[0], object{"id": "review", "type": "SOURCE_REVIEW", "name": "review"}, nodes[1], nodes[2], nodes[3]}
+		flow["edges"] = []any{object{"from": "start", "to": "review"}, object{"from": "review", "to": "clone"}, edges[1], edges[2]}
+	}
 	def := object{"canvas": selectFields(flow, "model", "nodes", "edges"), "flows": []any{flow}}
 	put("insert into execution_graph_versions(id,graph_id,version,source_revision,definition_json,created_at,created_by) values(?,?,1,1,?,0,'u')", uuid.NewString(), project, encode(def))
 	call := func(action string, body object, status int) object {
 		t.Helper()
-		req := httptest.NewRequestWithContext(t.Context(), "POST", prefix+"projects/"+project+"/execution-graph/flows/start/"+action, strings.NewReader(encode(body)))
+		route := "flows/start/" + action
+		if strings.HasPrefix(action, "runs/") {
+			route = action
+		}
+		req := httptest.NewRequestWithContext(t.Context(), "POST", prefix+"projects/"+project+"/execution-graph/"+route, strings.NewReader(encode(body)))
 		req.Header.Set("Content-Type", "application/json")
 		req.AddCookie(&http.Cookie{Name: "veyops_session", Value: token})
 		w := httptest.NewRecorder()
@@ -99,13 +124,35 @@ func testGraphGitCheckout(t *testing.T, driver, location string) {
 		}
 		return obj(reply["data"])
 	}
+	if review {
+		put("update services set archived_at=1 where id=?", service)
+		call("preview", object{"version": 1}, 409)
+		put("update services set archived_at=null where id=?", service)
+		if got := call("run-defaults", object{"version": 1, "idempotencyKey": "review-defaults"}, 201); got["outcome"] != "NEEDS_CONFIRMATION" || got["nodeId"] != "review" {
+			t.Fatal("defaults skipped review", got)
+		}
+	}
 	preview := call("preview", object{"version": 1}, 201)
 	rows := items(preview["checkouts"])
 	if len(rows) != 2 || at(rows[0], "commitSha") != first || at(rows[0], "path") != "App" || at(rows[1], "commitSha") != first || at(rows[1], "tag") != "v1" {
 		t.Fatalf("unexpected checkout preview %v", preview)
 	}
 	body := object{"version": 1, "expectedConfigurationHash": preview["configurationHash"], "idempotencyKey": "git-run"}
-	id := field(call("run", body, 201), "id")
+	if review {
+		entries := items(at(preview, "simplified", "environmentEntries"))
+		if len(entries) != 3 || at(entries[1], "commitSha") != first || at(entries[1], "path") != ".env" || at(entries[1], "repositoryId") != repo1 || at(entries[1], "keys") != nil {
+			t.Fatal("invalid file preview")
+		}
+		gates := items(preview["gates"])
+		if len(gates) != 1 || at(gates[0], "kind") != "SOURCE_REVIEW" || at(preview, "simplified", "serviceId") != service {
+			t.Fatal("missing source gate or service", preview)
+		}
+		put("update services set runtime_name='different' where id=?", service)
+		call("run", body, 409)
+		put("update services set runtime_name=null where id=?", service)
+	}
+	submitted := call("run", body, 201)
+	id := field(submitted, "id")
 	advanced := advance()
 	if replay := field(call("run", body, 201), "id"); replay != id {
 		t.Fatal("replayed Git run changed identity")
@@ -116,6 +163,33 @@ func testGraphGitCheckout(t *testing.T, driver, location string) {
 	targets := items(batch["targets"])
 	if len(targets) != 1 || at(items(at(targets[0], "preview", "checkouts"))[0], "commitSha") != advanced {
 		t.Fatal("batch failed to resolve latest branch")
+	}
+	if review {
+		node := findObject(items(submitted["nodes"]), "nodeId", "review")
+		out := obj(node["output"])
+		scope := obj(out["scope"])
+		hash := field(out, "scopeHash")
+		sources := items(scope["sources"])
+		if node["status"] != "WAITING" || scope["kind"] != "SOURCE_REVIEW" || len(sources) != 2 || at(sources[0], "commitSha") != first || at(sources[1], "commitSha") != first || hash != graphRunDigest([]any{id, "review", preview["configurationHash"], scope}) {
+			t.Fatal("invalid review scope", node)
+		}
+		path := "runs/" + id + "/nodes/review/decision"
+		decision := object{"decision": "APPROVE", "expectedScopeHash": hash}
+		call(path, decision, 403)
+		put("update users set role='ADMIN' where id='u'")
+		call(path, object{"decision": "APPROVE"}, 409)
+		call(path, object{"decision": "APPROVE", "expectedScopeHash": strings.Repeat("0", 64)}, 409)
+		if rows, err := q.rows("select id from tasks"); err != nil || len(rows) != 0 {
+			t.Fatal("work dispatched before review", err)
+		}
+		got := call(path, decision, 201)
+		if at(findObject(items(got["nodes"]), "nodeId", "review"), "output", "review", "hash") != hash {
+			t.Fatal("missing review proof", got)
+		}
+		call(path, decision, 409)
+		if rows, err := q.rows("select id from audit_logs where resource_id=? and action='execution-flow.source-review.decision'", id); err != nil || len(rows) != 1 {
+			t.Fatal("missing unique review audit", err)
+		}
 	}
 	queue := taskworker.NewQueue(db)
 	queue.GraphCommands = true
@@ -157,11 +231,25 @@ func testGraphGitCheckout(t *testing.T, driver, location string) {
 		t.Fatal("timeout waiting for Git worker")
 	}
 	await(id, "SUCCESS")
+	if review {
+		var artifactService string
+		if err := q.row("select service_id from artifacts where graph_run_id=? and artifact_definition_id=?", id, definition).Scan(&artifactService); err != nil || artifactService != service {
+			t.Fatal("lost artifact service", err)
+		}
+		if rows, err := q.rows("select id from tasks where service_id=?", service); err != nil || len(rows) != 3 {
+			t.Fatal("missing service in linked tasks", err)
+		}
+	}
 	head, err := os.ReadFile(filepath.Join(dir, ".veyops", "workspace", "graph-git", id, "App", ".git", "HEAD"))
 	if err != nil || strings.TrimSpace(string(head)) != first || first == advanced {
 		t.Fatalf("detached commit %q %v", head, err)
 	}
 	var raw string
+	if review {
+		if err := q.row("select inputs_json from execution_flow_runs where id=?", id).Scan(&raw); err != nil || strings.Contains(raw, "fixture-git-env-private") || strings.Contains(raw, "from-file") || !strings.Contains(raw, "fileBindings") {
+			t.Fatal("unexpected environment snapshot", err)
+		}
+	}
 	if err := q.row("select output_json from execution_node_runs where run_id=? and node_id='clone'", id).Scan(&raw); err != nil || !strings.Contains(raw, first) {
 		t.Fatal("missing checkout receipt", err)
 	}

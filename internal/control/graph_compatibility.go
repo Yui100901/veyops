@@ -87,6 +87,9 @@ func (a *API) splitPreviewRoutes(r chi.Router) {
 // scheduler. Never let a forwarded request execute a linear plan or take
 // ownership from an active mixed-mode scheduler.
 func (q *request) acceptCanvasSlot() (any, error) {
+	if q.Header.Get("X-Veyops-Slot") == "" {
+		return nil, reject(401, "缺少定时任务凭证")
+	}
 	id, err := resourceParam(q, "id")
 	if err != nil {
 		return nil, err

@@ -101,7 +101,7 @@ func (h *Host) Run(ctx context.Context) error {
 	if e := h.queue.recover(ctx); e != nil {
 		return e
 	}
-	if h.queue.files {
+	if h.queue.ConfigFiles {
 		if e := h.queue.cleanPreviews(ctx); e != nil {
 			return e
 		}
@@ -161,7 +161,7 @@ func (h *Host) Run(ctx context.Context) error {
 			abort()
 			return e
 		}
-		if h.queue.files && time.Since(lastMaintenance) >= 5*time.Minute {
+		if h.queue.ConfigFiles && time.Since(lastMaintenance) >= 5*time.Minute {
 			if e := h.queue.cleanPreviews(ctx); e != nil {
 				if ctx.Err() != nil {
 					return nil

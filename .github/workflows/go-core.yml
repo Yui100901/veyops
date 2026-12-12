@@ -32,9 +32,9 @@ jobs:
           cache: npm
       - name: Select compatible PostgreSQL backup tools
         run: |
-          if [ ! -x /usr/lib/postgresql/16/bin/pg_dump ]; then
+          if [ ! -x /usr/lib/postgresql/16/bin/pg_dump ] || [ ! -x /usr/lib/postgresql/16/bin/initdb ]; then
             sudo apt-get update -qq
-            sudo apt-get install -y postgresql-client-16
+            sudo apt-get install -y postgresql-client-16 postgresql-16
           fi
           echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
       - name: Build TypeScript application
@@ -68,7 +68,15 @@ jobs:
         run: |
           python3 -B internal/hostsnapshot/proc_test.py
           sudo unshare --mount --pid --fork --mount-proc python3 -B internal/hostsnapshot/linux_acceptance.py
-          VEYOPS_TEST_AGENT_ENTRY="$GITHUB_WORKSPACE/apps/agent/dist/worker.js" go test -race ./...
+          set -o pipefail
+          VEYOPS_TEST_AGENT_ENTRY="$GITHUB_WORKSPACE/apps/agent/dist/worker.js" go test -race -json ./... | node tools/go-wave7/require-go-tests.cjs \
+            TestAccessBoundaries/{sqlite,postgres} TestGraphGitCheckout/{sqlite,postgres} \
+            TestGraphPathRun/{sqlite,postgres} TestGraphServiceSourceReview/{sqlite,postgres} \
+            TestNativeGraphTriggers/{sqlite,postgres} TestGraphTargetBatches/{sqlite,postgres} \
+            TestNativeOperationPlanCanvas/{sqlite,postgres} TestProtectionWorker/{sqlite,postgres} \
+            TestNativeAppMedia/{sqlite,postgres} TestFleetPreviewWorker/{sqlite,postgres} \
+            TestArtifactPruneSSH/{sqlite,postgres} TestAgentFailureSweep/{sqlite,postgres} \
+            TestAgentRepair/{sqlite,postgres} TestStandaloneHandoff
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/veyops" ./cmd/veyops
       - name: Record installed HTTP handlers, upstream routes and workload fixtures
         run: VEYOPS_BINARY="$RUNNER_TEMP/veyops" node tools/go-wave7/route-ownership.cjs "$RUNNER_TEMP/route-ownership.json"

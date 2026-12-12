@@ -144,7 +144,7 @@ func (run *execution) step(ctx context.Context, tx *sql.Tx, n *nodeRun, now int6
 			return n.write(ctx, tx, "FAILED", "判断节点缺少所选分支的输入。", nil, at, at, nil)
 		}
 		log, out = branchResult(def, match)
-	case "DELAY", "APPROVAL":
+	case "DELAY", "APPROVAL", "SOURCE_REVIEW":
 		started := n.started
 		if !started.Valid {
 			started = at
@@ -163,6 +163,14 @@ func (run *execution) step(ctx context.Context, tx *sql.Tx, n *nodeRun, now int6
 			}
 			out = object{"expiresAt": expires}
 			log = "等待管理员审批。"
+			if n.kind == "SOURCE_REVIEW" && n.status != "WAITING" {
+				scope, hash, err := run.sourceReviewScope(n.key)
+				if err != nil {
+					return n.write(ctx, tx, "FAILED", "源码审核缺少已确认的实际提交。", nil, started, at, nil)
+				}
+				out["scope"], out["scopeHash"] = scope, hash
+				log = "等待管理员审核实际源码。"
+			}
 		}
 		if n.status == "WAITING" {
 			return nil

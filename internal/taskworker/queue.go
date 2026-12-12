@@ -35,7 +35,7 @@ type Queue struct {
 	DockerFleet        bool
 	AppTransfers       bool
 	ImageRebuilds      bool
-	files              bool
+	ConfigFiles        bool
 	db                 *store.Store
 	owner              string
 	clock              func() time.Time
@@ -158,7 +158,7 @@ func (q *Queue) eligible() string {
 	if q.DockerFleet {
 		kinds += ",'DOCKER_FLEET'"
 	}
-	if q.files {
+	if q.ConfigFiles {
 		kinds += ",'CONFIG_FILE'"
 	}
 	exclusions := "idempotency_key not like 'execution-flow:%' and idempotency_key not like 'ai-repair:%'"
@@ -197,6 +197,16 @@ func (q *Queue) eligible() string {
 	}
 	return common
 }
+func (q *Queue) localRebuild() string {
+	// A manager build has no SSH target. Never bypass FIFO for a remote
+	// snapshot which lost its target, or any other zero-target job.
+	manager := "json_type(payload_json,'$.imageRebuild')='object' and json_extract(payload_json,'$.imageRebuild.serverId') is null"
+	if q.db.Dialect == "postgres" {
+		manager = "jsonb_typeof(payload_json::jsonb->'imageRebuild')='object' and (payload_json::jsonb #>> '{imageRebuild,serverId}') is null"
+	}
+	return "task_type='IMAGE_REBUILD' and " + manager + " and not exists(select 1 from task_targets where task_id=tasks.id)"
+}
+
 func (q *Queue) claim(ctx context.Context) (*Job, error) {
 	tx, e := q.db.BeginTx(ctx, nil)
 	if e != nil {
@@ -223,13 +233,7 @@ func (q *Queue) claim(ctx context.Context) (*Job, error) {
 		ready = " and ((task_type='GRAPH_MODULE' and exists(select 1 from execution_node_runs n join execution_flow_runs r on r.id=n.run_id where n.task_id=tasks.id and r.status='RUNNING')) or (task_type<>'GRAPH_MODULE' " + ready + "))"
 	}
 	if q.ImageRebuilds {
-		// A manager build has no SSH target. Never bypass FIFO for a remote
-		// snapshot which lost its target, or any other zero-target job.
-		manager := "json_type(payload_json,'$.imageRebuild')='object' and json_extract(payload_json,'$.imageRebuild.serverId') is null"
-		if q.db.Dialect == "postgres" {
-			manager = "jsonb_typeof(payload_json::jsonb->'imageRebuild')='object' and (payload_json::jsonb #>> '{imageRebuild,serverId}') is null"
-		}
-		ready = " and ((task_type='IMAGE_REBUILD' and " + manager + " and not exists(select 1 from task_targets where task_id=tasks.id)) or (true " + ready + "))"
+		ready = " and ((" + q.localRebuild() + ") or (true " + ready + "))"
 	}
 	sel := "select id from tasks where status='PENDING' and available_at<=" + q.sql("$1") + " and " + q.eligible() + ready + order
 	var id string

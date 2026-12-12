@@ -222,6 +222,10 @@ type nodeRun struct {
 }
 
 func (r *Runner) load(ctx context.Context, tx *sql.Tx, id, project string) (*execution, error) {
+	return r.loadSnapshot(ctx, tx, id, project, true)
+}
+
+func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project string, lock bool) (*execution, error) {
 	// Always recover from the frozen publication, even if it is now retired.
 	query := `select r.project_id,r.graph_id,r.version,r.flow_id,r.status,r.parent_run_id,r.configuration_hash,
   r.execution_server_id,r.execution_admitted_at,r.inputs_json,v.definition_json,r.created_by,r.workspace_path,
@@ -234,7 +238,7 @@ func (r *Runner) load(ctx context.Context, tx *sql.Tx, id, project string) (*exe
 		query += " and r.project_id=$2"
 		args = append(args, project)
 	}
-	if r.db.Dialect == "postgres" {
+	if lock && r.db.Dialect == "postgres" {
 		query += " for update of r"
 	}
 	run := &execution{id: id, nodes: map[string]*nodeRun{}}
@@ -370,7 +374,7 @@ func (n *nodeRun) valid() bool {
 		return n.child.Valid && n.status == "WAITING"
 	}
 	if n.status == "WAITING" {
-		return n.started.Valid && (n.kind == "APPROVAL" || n.kind == "DELAY")
+		return n.started.Valid && (n.kind == "APPROVAL" || n.kind == "SOURCE_REVIEW" || n.kind == "DELAY")
 	}
 	return n.status == "PENDING"
 }

@@ -20,13 +20,7 @@ type archivedImage = imagearchive.Image
 type uploadManifest = imagearchive.Archive
 
 func supportsVariant(arch, wanted, host string) bool {
-	if wanted == "" || wanted == host {
-		return true
-	}
-	if arch == "arm64" && (wanted == "v8" || wanted == "v8.0") {
-		return host == "" || host == "v8" || host == "v8.0"
-	}
-	return arch == "amd64" && wanted == "v1" && host == ""
+	return dockerinventory.SupportsVariant(arch, wanted, host)
 }
 
 func (q *request) importImages(ctx context.Context, c *client.Client, m imageAction, j *taskworker.Job, dir, server string, verify func(context.Context) error, evidence map[string]string) error {

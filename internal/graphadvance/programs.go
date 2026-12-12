@@ -125,14 +125,14 @@ func programs(flow, snapshot object) (*commandSet, error) {
 	if flow["model"] != "FLOW_V2" || pl["location"] != "TARGET" || !empty(snapshot["credentials"]) {
 		return nil, ErrUnsupported
 	}
-	if !empty(env["secretVariables"]) {
+	if !empty(env["secretVariables"]) || !empty(env["fileBindings"]) {
 		var credentials taskworker.GraphSecrets
 		raw, err := json.Marshal(env)
 		if err != nil || json.Unmarshal(raw, &credentials) != nil {
 			return nil, ErrUnsupported
 		}
 		set.EnvironmentDigest = credentials.Digest()
-		if set.EnvironmentDigest == "" {
+		if set.EnvironmentDigest == "" || !credentials.MatchSources(set.Checkouts, set.History, obj(env["variables"])) {
 			return nil, ErrUnsupported
 		}
 		for key := range credentials.IDs {

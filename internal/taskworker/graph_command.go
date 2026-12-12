@@ -32,11 +32,12 @@ type GraphCommand struct {
 	ServiceID         string        `json:"serviceId,omitempty"`
 	Images            []GraphImage  `json:"images,omitempty"`
 	Build             *GraphBuild   `json:"build,omitempty"`
+	Reviews           []GraphReview `json:"reviews,omitempty"`
 }
 
 func (p Plan) graphSession(steps []Step) (*canvasSession, bool) {
 	g := p.GraphCommand
-	if g == nil || p.CanvasWorkspace == nil || g.First && g.Cleanup {
+	if g == nil || p.CanvasWorkspace == nil || p.CanvasWorkspace.ServiceID != g.ServiceID || g.First && g.Cleanup {
 		return nil, false
 	}
 	if u, err := uuid.Parse(g.Token); err != nil || u.String() != g.Token {
@@ -57,7 +58,7 @@ func (p Plan) graphSession(steps []Step) (*canvasSession, bool) {
 			if !i.Valid(p.Targets[0]) || i.Source != "CURRENT" && (len(steps) == 0 || steps[0].Key != "materialize") {
 				return nil, false
 			}
-			s.exports += i.exports()
+			s.exports += i.exports(g.RunID)
 		}
 	}
 	if g.Cleanup {
@@ -95,10 +96,19 @@ func (q *Queue) checkGraphCommand(ctx context.Context, tx *sql.Tx, j *Job) error
 	if !ok {
 		return ErrLease
 	}
-	if len(g.Inputs) > 0 {
+	if len(g.Inputs) > 0 || g.ServiceID != "" {
 		var project string
 		if err := tx.QueryRowContext(ctx, "select project_id from execution_flow_runs where id=$1", g.RunID).Scan(&project); err != nil {
 			return err
+		}
+		if g.ServiceID != "" {
+			var ids []string
+			for _, i := range g.Inputs {
+				ids = append(ids, i.DefinitionID)
+			}
+			if _, _, err := CheckGraphService(ctx, tx, project, g.ServiceID, ids); err != nil {
+				return err
+			}
 		}
 		for _, i := range g.Inputs {
 			if i.Source == "UPSTREAM" {
@@ -110,6 +120,12 @@ func (q *Queue) checkGraphCommand(ctx context.Context, tx *sql.Tx, j *Job) error
 				return err
 			}
 		}
+	}
+	if err := CheckGraphReviews(ctx, tx, g.RunID, g.Reviews); err != nil {
+		return err
+	}
+	if err := g.checkRelaySources(ctx, tx, j.graphServer); err != nil {
+		return err
 	}
 	return CheckGraphAutomation(ctx, tx, g.RunID)
 }

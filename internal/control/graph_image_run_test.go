@@ -31,6 +31,8 @@ func (f *graphImageDaemon) serve(w http.ResponseWriter, r *http.Request, path st
 	defer f.mu.Unlock()
 	query := r.URL.Query()
 	switch {
+	case path == "/version":
+		fmt.Fprint(w, `{"Os":"linux","Arch":"amd64"}`)
 	case path == "/build":
 		ref := query.Get("t")
 		if r.Method != "POST" || query.Get("dockerfile") != "Dockerfile" || !strings.HasPrefix(ref, "veyops-build/") {
@@ -83,11 +85,12 @@ func (f *graphImageDaemon) serve(w http.ResponseWriter, r *http.Request, path st
 	return true
 }
 
-func (f *graphImageDaemon) check(t *testing.T, q *request, project, server, file string, put func(string, ...any), post func(string, object, int) object, settle func(object, string) string) {
+func (f *graphImageDaemon) check(t *testing.T, q *request, project, server, file string, put func(string, ...any), post func(string, object, int) object, settle func(object, string) string, rules *ruleFixture, waitRun func(string, string)) {
 	definition := uuid.NewString()
 	put("insert into project_artifact_definitions(id,project_id,name,slug,kind,description,created_at,updated_at) values(?,?,'app','app','DOCKER_IMAGE','',0,1)", definition, project)
 	cmd := `set -e
 test "$VEYOPS_IMAGE_TAG" = "run-$VEYOPS_FLOW_RUN_ID"
+case "$VEYOPS_ARTIFACT_APP" in veyops-build/"$VEYOPS_FLOW_RUN_ID"/*) ;; *) exit 1 ;; esac
 mkdir -p out .git
 printf payload > out/readme
 printf private > .git/config
@@ -95,24 +98,24 @@ printf secret > ignored
 printf ignored > .dockerignore
 printf "FROM scratch\nCOPY out/readme /app\n" > Dockerfile`
 	flow := object{"id": "start", "name": "images", "model": "FLOW_V2", "nodes": []any{
-		object{"id": "start", "type": "START", "name": "start", "start": object{"execution": object{"serverId": server}}},
+		object{"id": "start", "type": "START", "name": "start", "start": object{"execution": object{"serverId": server}, "artifacts": []any{object{"artifactDefinitionId": definition, "source": "CURRENT"}}}},
 		object{"id": "build", "type": "BUILD", "name": "build", "build": object{"buildCommand": cmd, "dockerfilePath": "Dockerfile"}},
 		object{"id": "end", "type": "END", "name": "finish", "finish": object{"artifacts": []any{object{"artifactDefinitionId": definition, "buildNodeId": "build"}, object{"artifactDefinitionId": file}}}},
 	}, "edges": []any{object{"from": "start", "to": "build"}, object{"from": "build", "to": "end"}}}
 	def := object{"canvas": object{"model": "FLOW_V2"}, "flows": []any{flow}}
-	put("insert into execution_graph_versions(id,graph_id,version,source_revision,definition_json,created_at,created_by) values(?,?,7,7,?,0,'user')", uuid.NewString(), project, encode(def))
-	put("update execution_graphs set revision=7,published_version=7 where id=?", project)
-	preview := post("preview", object{"version": 7}, 201)
+	put("insert into execution_graph_versions(id,graph_id,version,source_revision,definition_json,created_at,created_by) values(?,?,8,8,?,0,'user')", uuid.NewString(), project, encode(def))
+	put("update execution_graphs set revision=8,published_version=8 where id=?", project)
+	preview := post("preview", object{"version": 8}, 201)
 	if len(items(at(preview, "simplified", "finish", "images"))) != 1 {
 		t.Fatal("image preview missing", preview)
 	}
-	body := object{"version": 7, "idempotencyKey": uuid.NewString(), "expectedConfigurationHash": preview["configurationHash"]}
+	body := object{"version": 8, "idempotencyKey": uuid.NewString(), "expectedConfigurationHash": preview["configurationHash"]}
 	put("update project_artifact_definitions set updated_at=2 where id=?", definition)
 	post("run", body, 409)
-	body["expectedConfigurationHash"] = post("preview", object{"version": 7}, 201)["configurationHash"]
+	body["expectedConfigurationHash"] = post("preview", object{"version": 8}, 201)["configurationHash"]
 	id := settle(body, "SUCCESS")
-	var ref, image, phys, recipe string
-	if err := q.row("select storage_key,built_image_id,physical_json,image_build_recipe from artifacts where graph_run_id=? and artifact_type='DOCKER_IMAGE' and storage_type='REMOTE_IMAGE' and artifact_definition_id=? and verification_status='AVAILABLE'", id, definition).Scan(&ref, &image, &phys, &recipe); err != nil {
+	var ref, image, phys, recipe, instance string
+	if err := q.row("select storage_key,built_image_id,physical_json,image_build_recipe,id from artifacts where graph_run_id=? and artifact_type='DOCKER_IMAGE' and storage_type='REMOTE_IMAGE' and artifact_definition_id=? and verification_status='AVAILABLE'", id, definition).Scan(&ref, &image, &phys, &recipe, &instance); err != nil {
 		t.Fatal(err)
 	}
 	var inputs rebuildRecipe
@@ -134,8 +137,52 @@ printf "FROM scratch\nCOPY out/readme /app\n" > Dockerfile`
 	body["idempotencyKey"] = uuid.NewString()
 	count(settle(body, "NEEDS_ATTENTION"), 0)
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.builds != 2 {
-		t.Fatal("duplicate build", f.builds)
+	f.conflict = false
+	builds := f.builds
+	f.mu.Unlock()
+	if builds != 2 {
+		t.Fatal("duplicate build", builds)
 	}
+	consume := func(name, source, cmd string) object {
+		return object{"id": name, "name": name, "model": "FLOW_V2", "nodes": []any{
+			object{"id": name, "type": "START", "name": name, "start": object{"execution": object{"serverId": server}, "artifacts": []any{object{"artifactDefinitionId": definition, "key": "VERSION", "source": source}}}},
+			object{"id": "verify", "type": "CHECK", "name": "verify", "shell": object{"command": cmd}},
+			object{"id": "finish", "type": "END", "name": "finish"},
+		}, "edges": []any{object{"from": name, "to": "verify"}, object{"from": "verify", "to": "finish"}}}
+	}
+	publish := func(version int, flows ...any) {
+		doc := object{"canvas": object{"model": "FLOW_V2"}, "flows": flows}
+		put("insert into execution_graph_versions(id,graph_id,version,source_revision,definition_json,created_at,created_by) values(?,?,?,?,?,0,'user')", uuid.NewString(), project, version, version, encode(doc))
+		put("update execution_graphs set revision=?,published_version=? where id=?", version, version, project)
+	}
+	publish(9, consume("start", "RUN_PARAMETER", `test "$VEYOPS_ARTIFACT_APP" = "$VEYOPS_ARTIFACT_VERSION" && test "$VEYOPS_ARTIFACT_APP" = `+ref))
+	input := object{"parameters": object{"artifact:VERSION": instance}}
+	preview = post("preview", object{"version": 9, "inputs": input}, 201)
+	body = object{"version": 9, "inputs": input, "expectedConfigurationHash": preview["configurationHash"], "idempotencyKey": uuid.NewString()}
+	settle(body, "SUCCESS")
+	f.mu.Lock()
+	f.conflict = true
+	f.mu.Unlock()
+	body["idempotencyKey"] = uuid.NewString()
+	settle(body, "FAILED")
+	f.mu.Lock()
+	f.conflict = false
+	f.mu.Unlock()
+
+	publish(10, flow, consume("ship", "UPSTREAM", `case "$VEYOPS_ARTIFACT_APP" in app:run-*) test -n "$VEYOPS_TRIGGERED_AT" ;; *) exit 1 ;; esac`))
+	rules.post(t, "", object{"flowId": "ship", "name": "ship image", "kind": "UPSTREAM", "upstreamFlowId": "start", "enabled": true}, 201)
+	preview = post("preview", object{"version": 10}, 201)
+	producer := settle(object{"version": 10, "expectedConfigurationHash": preview["configurationHash"], "idempotencyKey": uuid.NewString()}, "SUCCESS")
+	for range 2 {
+		if err := q.api.GraphTriggerSweep()(t.Context(), now()+1000); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var child, snapshot string
+	if err := q.row("select id,inputs_json from execution_flow_runs where flow_id='ship' and trigger_type='UPSTREAM'").Scan(&child, &snapshot); err != nil || !strings.Contains(snapshot, "app:run-"+producer) {
+		events, _ := q.rows("select status,error from execution_graph_trigger_events")
+		t.Fatal("unverified image event", err, events)
+	}
+	waitRun(child, "SUCCESS")
+	rules.count(t, "execution_flow_runs where flow_id='ship' and trigger_type='UPSTREAM'", 1)
 }

@@ -158,6 +158,14 @@ func (v *Vault) ArtifactOwner(scope, instance string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+// ManagerWorkspaceOwner authenticates legacy manager workspace archives.
+func (v *Vault) ManagerWorkspaceOwner(run, slug string) string {
+	payload, _ := json.Marshal([]any{"project-execution-workspace", run, slug, nil})
+	mac := hmac.New(sha256.New, v.key[:])
+	mac.Write(payload)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 func (v *Vault) RemoteWorkspaceOwner(run, slug, server, root string) string {
 	// The path is signed verbatim, including '&' in directory names.
 	var payload strings.Builder

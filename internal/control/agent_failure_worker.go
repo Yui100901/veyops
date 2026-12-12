@@ -47,7 +47,7 @@ func (a *API) AgentFailureSweep(owner failureOwner) func(context.Context, int64)
 			if err := owner(ctx, q.tx); err != nil {
 				return nil, err
 			}
-			stale, err := q.rows(`select i.task_id,i.status,i.proposal_id,i.repair_task_id,r.status as outcome,r.task_type,r.idempotency_key,r.payload_json,p.status as proposal_status,p.task_id as approved_task,
+			stale, err := q.rows(`select i.task_id,i.status,i.proposal_id,i.repair_task_id,r.status as outcome,r.task_type,r.idempotency_key,r.payload_json,p.policy_snapshot_json,p.status as proposal_status,p.task_id as approved_task,
 			exists(select 1 from task_steps s where s.task_id=i.repair_task_id and s.step_key='postcheck-1' and s.status='SUCCESS' and s.exit_code=0) as checked`+due+" order by i.updated_at,i.task_id limit 20", args...)
 			if err != nil {
 				return nil, err
@@ -148,16 +148,12 @@ func (q *request) reconcileFailure(row object, stamp int64) error {
 		verified := row["outcome"] == "SUCCESS" && row["task_type"] == "OPERATION_PLAN" && row["proposal_status"] == "APPROVED" && row["approved_task"] == row["repair_task_id"] &&
 			row["idempotency_key"] == "ai-repair:"+id && at(payload, "aiRepair", "taskId") == id && at(payload, "aiRepair", "proposalId") == row["proposal_id"] &&
 			(row["checked"] == true || row["checked"] == int64(1))
-		if verified && at(payload, "aiRepair", "kind") == repairKind {
-			verified = q.verifyRepairBindings(field(row, "repair_task_id"), id, field(row, "proposal_id"), field(row, "payload_json")) == nil
-			if verified {
-				var count, accepted int
-				err := q.row(`select count(*),coalesce(sum(case when s.status='SUCCESS' and s.exit_code=0 and x.status='SUCCESS' then 1 else 0 end),0)
-					from task_steps s left join task_targets x on x.id=s.task_target_id and x.task_id=s.task_id where s.task_id=?`, row["repair_task_id"]).Scan(&count, &accepted)
-				if err != nil {
-					return err
-				}
-				verified = count == len(items(payload["steps"])) && accepted == count
+		snapshot, _ := parseObject(row["policy_snapshot_json"])
+		if verified && (at(payload, "aiRepair", "kind") == repairKind || snapshot["kind"] == repairKind) {
+			var err error
+			verified, err = q.repairReceipts(row, payload)
+			if err != nil {
+				return err
 			}
 		}
 		if verified {

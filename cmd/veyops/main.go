@@ -96,6 +96,8 @@ func run(ctx context.Context, args []string) error {
 			return flowruntime.Serve(os.Stdin, os.Stdout)
 		case "graph-join":
 			return flowjoin.Serve(os.Stdin, os.Stdout)
+		case "check-standalone":
+			return bootstrap.CheckStandalone(ctx)
 		case "migrate":
 			return bootstrap.Migrate(ctx)
 		case "release-journal":
@@ -123,7 +125,7 @@ func run(ctx context.Context, args []string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("usage: veyops [serve [--standalone]|migrate|routes|version|backup create|verify|restore DIRECTORY]")
+	return fmt.Errorf("usage: veyops [serve [--standalone]|migrate|check-standalone|routes|version|backup create|verify|restore DIRECTORY]")
 }
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

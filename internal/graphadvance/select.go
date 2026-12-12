@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Yui100901/veyops/internal/flowruntime"
+	"github.com/google/uuid"
 )
 
 // ErrUnsupported leaves a run intact for its execution owner. In particular,
@@ -94,8 +95,16 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 		switch kind {
 		case "START":
 			start := obj(node["start"])
-			if commands == nil && (!empty(start["artifacts"]) || start["workspaceRebuild"] == true) || start["release"] != nil {
+			if commands == nil && (!empty(start["artifacts"]) || start["workspaceRebuild"] == true) {
 				return nil, ErrUnsupported
+			}
+			if start["release"] != nil || simple["serviceId"] != nil {
+				release := obj(start["release"])
+				service := text(simple["serviceId"])
+				env := obj(obj(simple["environment"])["variables"])
+				if flow["model"] != "FLOW_V2" || !plainConfig(release, "serviceId") || release["serviceId"] != service || len(service) != 36 || uuid.Validate(service) != nil || env["VEYOPS_SERVICE_ID"] != service {
+					return nil, ErrUnsupported
+				}
 			}
 		case "END":
 			if r.end != "" || !empty(node["outputs"]) || commands == nil && (!empty(obj(node["finish"])["artifacts"]) || !empty(obj(node["finish"])["pathArtifactDefinitionIds"])) || !empty(obj(node["finish"])["images"]) || !plainFinish(obj(node["finish"])) {
@@ -106,7 +115,10 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 			if seconds(node["delaySeconds"], 86400) == 0 {
 				return nil, ErrUnsupported
 			}
-		case "APPROVAL":
+		case "APPROVAL", "SOURCE_REVIEW":
+			if kind == "SOURCE_REVIEW" && (commands == nil || len(commands.Checkouts) == 0 || commands.History != nil || flow["model"] != "FLOW_V2") {
+				return nil, ErrUnsupported
+			}
 			config := obj(node["approval"])
 			if config["releaseNodeId"] != nil || config["buildNodeId"] != nil || (config["timeoutSeconds"] != nil && seconds(config["timeoutSeconds"], 604800) == 0) {
 				return nil, ErrUnsupported

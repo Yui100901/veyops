@@ -126,6 +126,7 @@ func (q *request) decideGraphRun() (any, error) {
 	node := chi.URLParam(q.Request, "node")
 	runner := graphadvance.New(q.api.Database)
 	runner.Guard = q.graphCommandGuard(admin)
+	runner.Wake = q.api.graphRunner().Wake
 	if err := graphCommandError(runner.Decide(q.Context(), q.user.ID, project, run, node, decision, hash)); err != nil {
 		return nil, err
 	}

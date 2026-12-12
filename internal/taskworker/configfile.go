@@ -15,7 +15,7 @@ import (
 )
 
 // ConfigureFiles enables the existing reviewed/confirmed file task protocol.
-func (h *Host) ConfigureFiles(v *secrets.Vault) { h.vault = v; h.queue.files = true }
+func (h *Host) ConfigureFiles(v *secrets.Vault) { h.vault = v; h.queue.ConfigFiles = true }
 func (h *Host) configChange(ctx context.Context, j *Job, b Binding) Result {
 	q := h.queue
 	var change, preview, original, path, validation, digest, roster, source string

@@ -3,6 +3,7 @@ package control
 import (
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/Yui100901/veyops/internal/taskworker"
@@ -144,7 +145,7 @@ func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (gra
 			return in, nil, "", err
 		}
 	}
-	if len(plans) > 0 && at(plans[0].snapshot, "simplified", "commandDigest") != nil {
+	if slices.ContainsFunc(plans, func(p *controlRunPlan) bool { return at(p.snapshot, "simplified", "commandDigest") != nil }) {
 		if !taskworker.AutomaticGraphEnabled(r.kind) {
 			return in, nil, "", reject(403, "自动交付入口 "+r.kind+" 尚未放行")
 		}
@@ -166,30 +167,11 @@ func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (gra
 			}
 		}
 	}
-	// Artifact bindings are frozen per target in the simplified execution plan.
-	if len(plans) > 0 {
-		snapshot := obj(plans[0].snapshot["simplified"])
-		if len(readers) > 0 {
-			bindings = append(bindings, readers)
-			if commit {
-				for _, raw := range items(snapshot["artifactInputs"]) {
-					entry := obj(raw)
-					if entry["source"] == "UPSTREAM" && (field(entry, "sourcePin") == "" || readers[field(entry, "sourceServerId")] != entry["sourcePin"]) {
-						return in, nil, "", reject(409, "产物来源不在已确认的上游服务器内")
-					}
-				}
-			}
-		}
-		if images := items(at(snapshot, "finish", "images")); len(images) > 0 {
-			bindings = append(bindings, images)
-		}
-		if snapshot["workspaceSource"] != nil {
-			bindings = append(bindings, snapshot["workspaceSource"])
-		}
-		if len(items(snapshot["artifactInputs"])) > 0 || len(items(snapshot["pathArtifacts"])) > 0 {
-			bindings = append(bindings, graphTriggerInputBindings(snapshot["artifactInputs"]), snapshot["pathArtifacts"])
-		}
+	assets, err := triggerTargetBindings(plans, readers, commit)
+	if err != nil {
+		return in, nil, "", err
 	}
+	bindings = append(bindings, assets...)
 	pin := selectionHash(bindings)
 	return in, plans, pin, nil
 }
@@ -300,4 +282,45 @@ func triggerArtifactParameters(flow, mappings object) (object, error) {
 		params[key] = m["value"]
 	}
 	return params, nil
+}
+
+// Every destination must independently prove the producer grant. The
+// ordered target list is already pinned in triggerPlans. Keep the original
+// digest when all targets share the same artifact selection, and bind any
+// per-target differences explicitly to their destination.
+func triggerTargetBindings(plans []*controlRunPlan, readers map[string]string, commit bool) ([]any, error) {
+	var result []any
+	if len(readers) > 0 {
+		result = append(result, readers)
+	}
+	var common string
+	for index, plan := range plans {
+		snapshot := obj(plan.snapshot["simplified"])
+		if commit {
+			for _, raw := range items(snapshot["artifactInputs"]) {
+				entry := obj(raw)
+				if entry["source"] == "UPSTREAM" && (field(entry, "sourcePin") == "" || readers[field(entry, "sourceServerId")] != entry["sourcePin"]) {
+					return nil, reject(409, "产物来源不在已确认的上游服务器内")
+				}
+			}
+		}
+		var target []any
+		if images := items(at(snapshot, "finish", "images")); len(images) > 0 {
+			target = append(target, images)
+		}
+		if snapshot["workspaceSource"] != nil {
+			target = append(target, snapshot["workspaceSource"])
+		}
+		if len(items(snapshot["artifactInputs"])) > 0 || len(items(snapshot["pathArtifacts"])) > 0 {
+			target = append(target, graphTriggerInputBindings(snapshot["artifactInputs"]), snapshot["pathArtifacts"])
+		}
+		hash := selectionHash(target)
+		if index == 0 {
+			common = hash
+			result = append(result, target...)
+		} else if hash != common {
+			result = append(result, object{"serverId": plan.server, "artifacts": target})
+		}
+	}
+	return result, nil
 }

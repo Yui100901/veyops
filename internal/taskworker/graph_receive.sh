@@ -1,9 +1,9 @@
 # graphFileScript authenticated and locked this workspace. All archive headers
 # have been regenerated from a verified private root on the manager.
 if [[ "$history" == true ]]; then
-  [[ "$kind" == DIRECTORY && "$links" == yes ]]
+  [[ "$kind" == DIRECTORY ]]
   tar --no-same-owner --no-same-permissions -xzf - -C "$work"
-  [[ "$(skip_control=yes artifact_digest DIRECTORY "$work" yes)" == "$receipt" ]]
+  [[ "$(skip_control=yes artifact_digest DIRECTORY "$work" "$links")" == "$receipt" ]]
 else
   dest="$work/.veyops/inputs/$instance"
   [[ ! -L "$work/.veyops" && ! -L "$work/.veyops/inputs" && ! -L "$dest" ]]
@@ -13,6 +13,7 @@ else
   trap '[[ -z "$stage" || ! -d "$stage" || -L "$stage" ]] || rm -rf -- "$stage"' EXIT
   if [[ "$kind" == FILE ]]; then
     cat > "$stage/payload"
+    if [[ "$executable" == true ]]; then chmod u+x -- "$stage/payload"; fi
   else
     mkdir -- "$stage/payload"
     tar --no-same-owner --no-same-permissions -xzf - -C "$stage/payload"

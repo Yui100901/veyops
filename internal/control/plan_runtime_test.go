@@ -78,9 +78,10 @@ func checkCanvasRuntime(t *testing.T, q *request, call func(string, string, obje
 		in["expectedConfigurationHash"] = p["configurationHash"]
 		return field(post("operation-schedules", in), "id")
 	}
-	auto, pending, drift := create(false), create(true), create(true)
+	auto, pending, drift, signed := create(false), create(true), create(true), create(false)
 	due := now()
 	put("update operation_schedules set next_run_at=? where source_id=?", due, plan["id"])
+	checkForwardedSlot(t, q, signed, due)
 	for range 2 {
 		wg.Go(func() {
 			if err := q.api.AdvanceOperationSchedules(t.Context(), due); err != nil {
@@ -103,6 +104,7 @@ func checkCanvasRuntime(t *testing.T, q *request, call func(string, string, obje
 		return "operation-schedules/" + id + "/runs/" + field(rows[0], "id") + "/approve"
 	}
 	verifySlot(auto, "QUEUED")
+	verifySlot(signed, "QUEUED")
 	url := verifySlot(pending, "AWAITING_CONFIRMATION")
 	post(url, object{"confirmed": true})
 	verifySlot(pending, "QUEUED")

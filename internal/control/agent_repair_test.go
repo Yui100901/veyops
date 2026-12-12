@@ -27,6 +27,7 @@ func TestAgentRepair(t *testing.T) {
 		f.put(t, "insert into servers(id,name,host,username,credential_id,host_key_fingerprint,created_at,updated_at) values(?,'original','fixture.invalid','ops',?,'fp',0,0)", host, cred)
 		f.put(t, "insert into service_environment_configs(id,service_id,environment_id,target_selection_json,created_at,updated_at) values(?,?,?,?,0,0)", uuid.NewString(), service, env, encode(object{"serverIds": []string{host}}))
 		f.put(t, "update ai_failure_settings set component='node'")
+		f.put(t, "update servers set automatic_execution_credential_nonce='private-nonce' where id=?", host)
 		targets, err := f.q.sshTargets([]string{host})
 		if err != nil {
 			t.Fatal(err)
@@ -69,6 +70,9 @@ func TestAgentRepair(t *testing.T) {
 		}
 		manual := makeRepair(false)
 		path := "proposals/" + manual.proposal + "/confirm"
+		f.put(t, "update servers set automatic_execution_credential_nonce=null where id=?", host)
+		f.post(t, path, object{}, 409)
+		f.put(t, "update servers set automatic_execution_credential_nonce='private-nonce' where id=?", host)
 		f.put(t, "update credentials set nonce='rotated'")
 		f.post(t, path, object{}, 409)
 		f.put(t, "update credentials set nonce='private-nonce'")
@@ -125,6 +129,17 @@ func TestAgentRepair(t *testing.T) {
 		run(manual.source, "VERIFIED")
 		if int(calls.Load()) != len(manual.steps) {
 			t.Fatal(calls.Load())
+		}
+		// Even with a successful postcheck, a substituted intermediate receipt
+		// must send the incident to manual review after restart.
+		f.put(t, "update task_steps set step_key='substituted' where task_id=? and step_order=2", task)
+		f.put(t, "update ai_failure_incidents set status='REPAIRING' where task_id=?", manual.source)
+		if err := api.AgentFailureSweep(func(context.Context, *sql.Tx) error { return nil })(t.Context(), now()); err != nil {
+			t.Fatal(err)
+		}
+		var state string
+		if err := f.q.row("select status from ai_failure_incidents where task_id=?", manual.source).Scan(&state); err != nil || state != "MANUAL" {
+			t.Fatal(state, err)
 		}
 		setPolicy(object{"mode": "FULL_CONTROL", "serverIds": []string{host}, "requireConfirmActions": []string{"initialize_component"}})
 		waiting := makeRepair(false)

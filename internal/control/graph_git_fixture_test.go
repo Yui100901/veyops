@@ -122,7 +122,10 @@ func graphGitRemote(t *testing.T) (string, string, func() string) {
 	if err := os.WriteFile(filepath.Join(dir, "repo", "version"), []byte("first\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	run("-C", "repo", "add", "version")
+	if err := os.WriteFile(filepath.Join(dir, "repo", ".env"), []byte("LATE=from-file\nFINAL=from-file\nSECRET=fixture-git-env-private\nVEYOPS_PROJECT_SLUG=override\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("-C", "repo", "add", "version", ".env")
 	run("-C", "repo", "commit", "-m", "first")
 	run("-C", "repo", "tag", "-a", "v1", "-m", "tag")
 	for _, repo := range []string{"App.git", "Tools.git"} {

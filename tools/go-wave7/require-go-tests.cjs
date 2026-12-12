@@ -9,7 +9,7 @@ async function main() {
     failed = false;
   for await (const line of createInterface({ input: process.stdin })) {
     const row = JSON.parse(line);
-    if (row.Action === 'output') process.stdout.write(row.Output);
+    if (row.Action === 'output' || row.Action === 'build-output') process.stdout.write(row.Output);
     if (row.Action === 'fail') failed = true;
     if (row.Action === 'skip' && row.Test) skipped.add(row.Test);
     if (row.Action === 'pass') {

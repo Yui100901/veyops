@@ -67,9 +67,20 @@ func (c *commandSet) bindPaths(flow, simple object) error {
 		if err != nil || json.Unmarshal(b, &input) != nil || input.Source != source || input.DefinitionID != entry["artifactDefinitionId"] {
 			return ErrUnsupported
 		}
-		pending := simple["sourceValidationOnly"] == true && input.Source == "UPSTREAM" && input.ArtifactID == "" && input.SourceFlow != "" && input.Definition().Valid()
+		pending := simple["sourceValidationOnly"] == true && input.Source == "UPSTREAM" && input.ArtifactID == "" && input.SourceFlow != "" && input.Definition().ValidInput()
 		if !pending && !input.Valid(c.Target) {
 			return ErrUnsupported
+		}
+		if input.Kind == "DOCKER_IMAGE" && input.Source == "CURRENT" {
+			var build string
+			for _, d := range c.Images {
+				if d.ID == input.DefinitionID {
+					build = d.BuildNodeID
+				}
+			}
+			if input.BuildNodeID != build {
+				return ErrUnsupported
+			}
 		}
 		c.Inputs = append(c.Inputs, input)
 	}

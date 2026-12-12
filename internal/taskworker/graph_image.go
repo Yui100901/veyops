@@ -50,7 +50,7 @@ type GraphBuildReceipt struct {
 }
 
 var graphImageName = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$`)
-var graphImagePlatform = regexp.MustCompile(`^[a-z0-9_-]+/[a-z0-9_-]+(?:/[a-z0-9._-]+)?$`)
+var graphImagePlatform = regexp.MustCompile(`^[a-z0-9_]+/[a-z0-9_]+(?:/[a-z0-9._-]+)?$`)
 
 func (d GraphImage) Valid() bool {
 	return validPathID(d.ID) && d.ID == d.DefinitionID && len(d.Name) <= 255 && graphImageName.MatchString(d.Name) &&
@@ -91,7 +91,7 @@ func (b GraphBuild) reference(run string) string {
 
 func (r GraphBuildReceipt) Valid(b GraphBuild) bool {
 	return b.Valid() && b == r.BuildInputs.GraphBuild && graphChecksum.MatchString(r.BuildInputs.Digest) && r.BuildInputs.BuildArgs != nil && len(r.BuildInputs.BuildArgs) == 0 &&
-		dockerinventory.ImageID.MatchString(r.ImageID) && graphImagePlatform.MatchString(r.Platform) && r.EngineID != "" && len(r.EngineID) <= 255 && !strings.ContainsFunc(r.EngineID, unicode.IsControl)
+		dockerinventory.ImageID.MatchString(r.ImageID) && graphImagePlatform.MatchString(r.Platform) && graphEngine.MatchString(r.EngineID)
 }
 
 func (g *GraphCommand) checkDocker(ctx context.Context, tx *sql.Tx, j *Job, t Target) error {
@@ -111,6 +111,14 @@ func (g *GraphCommand) checkDocker(ctx context.Context, tx *sql.Tx, j *Job, t Ta
 			return errGraphPath
 		}
 		return nil
+	}
+	if kind == "SHELL" || kind == "CHECK" || kind == "BUILD" {
+		for _, input := range g.Inputs {
+			if input.Kind == "DOCKER_IMAGE" && input.Source != "CURRENT" && input.Valid(t) {
+				return nil
+			}
+		}
+		return errGraphPath
 	}
 	if kind != "END" || len(g.Images) == 0 || len(g.Images) > 20 {
 		return errGraphPath
@@ -159,7 +167,7 @@ func (h *Host) withGraphDocker(ctx context.Context, j *Job, t Target, fn func(*c
 
 func graphEngineID(ctx context.Context, c *client.Client) (string, error) {
 	info, err := c.Info(ctx, client.InfoOptions{})
-	if err != nil || info.Info.ID == "" || len(info.Info.ID) > 255 || strings.ContainsFunc(info.Info.ID, unicode.IsControl) {
+	if err != nil || !graphEngine.MatchString(info.Info.ID) {
 		return "", errGraphPath
 	}
 	return info.Info.ID, nil

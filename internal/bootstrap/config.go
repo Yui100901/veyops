@@ -124,6 +124,9 @@ func serve(ctx context.Context, standalone bool) error {
 		if os.Getenv("WORKER_ENABLED") == "false" || (os.Getenv("TASK_EXECUTOR") != "" && executor != "go") {
 			return errors.New("standalone serve requires the embedded Go worker; clear WORKER_ENABLED=false and TASK_EXECUTOR=ts")
 		}
+		if err := workerQueue(control.New(db, false), modules, true).CheckHandoff(ctx, false); err != nil {
+			return err
+		}
 		executor = "go"
 	}
 	if executor != "go" && executor != "ts" {
@@ -222,31 +225,24 @@ func serve(ctx context.Context, standalone bool) error {
 			if err != nil || slots < 1 || slots > 100 {
 				return errors.New("invalid GO_WORKER_MAX_JOBS")
 			}
-			queue := taskworker.NewQueue(writer)
+			queue := workerQueue(api, modules, standalone)
 			worker = taskworker.NewHost(queue, taskworker.SSH(queue, api.Vault), env("DATA_DIR", "data"), slots)
 			worker.CleanAllArchivedLogs = standalone
 			// Mixed deployments retain a single Nest owner of fleet tasks.
 			if standalone && modules["application-packages"] {
-				queue.AppTransfers = true
 				worker.AppTransfer = api.AppTransfer
 			}
 			if standalone && modules["fleet-submissions"] {
-				queue.DockerFleet = true
 				worker.DockerFleet = api.DockerFleet(env("DATA_DIR", "data"))
 			}
 			if standalone && modules["service-protection-jobs"] {
-				queue.ServiceProtection = true
 				worker.ServiceProtection = api.ProtectService
 			}
 			if standalone && modules["image-rebuilds"] {
-				queue.ImageRebuilds = true
 				worker.ImageRebuild = api.RebuildImage
 			}
 			if standalone {
 				// The mixed host keeps Nest as the only graph execution owner.
-				queue.GraphCommands = true
-				queue.RecordAgentFailure = api.RecordAgentFailure
-				queue.CheckAgentRepair = api.CheckAgentRepair
 				api.GraphRunner = graphadvance.New(writer)
 				api.GraphRunner.Wake = worker.Wake
 				api.GraphRunner.Guard = queue.CheckOwner
@@ -265,11 +261,9 @@ func serve(ctx context.Context, standalone bool) error {
 			}
 			worker.Connections = api.Connections
 			if modules["image-downloads"] || modules["image-operations"] {
-				queue.ImageDownloads = true
 				worker.ImageDownload = api.ImageDownload(env("DATA_DIR", "data"))
 				if modules["image-operations"] {
 					worker.Maintenance = append(worker.Maintenance, periodicScan(10*time.Minute, api.SweepImagePreviews))
-					queue.ImageOperations = true
 					worker.ImageDownload = api.ImageOperation(env("DATA_DIR", "data"))
 					worker.ImageTransfer = api.ImageTransfer(env("DATA_DIR", "data"))
 				}
@@ -299,7 +293,6 @@ func serve(ctx context.Context, standalone bool) error {
 				worker.Maintenance = append(worker.Maintenance, periodicScan(5*time.Second, api.AdvanceNotificationMail))
 			}
 			if modules["operation-schedules"] {
-				queue.Schedules = true
 				worker.Maintenance = append(worker.Maintenance, periodicScan(time.Second, api.AdvanceOperationSchedules))
 			}
 		}

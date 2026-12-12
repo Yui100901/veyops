@@ -14,15 +14,16 @@ import (
 )
 
 type GraphSecrets struct {
-	IDs    map[string]string `json:"secretVariables"`
-	Nonces map[string]string `json:"secretCredentialNonces"`
-	Scopes map[string]string `json:"secretScopes"`
+	Files  []GraphEnvironmentFile `json:"fileBindings,omitempty"`
+	IDs    map[string]string      `json:"secretVariables"`
+	Nonces map[string]string      `json:"secretCredentialNonces"`
+	Scopes map[string]string      `json:"secretScopes"`
 }
 
 // Bind the references to the reviewed program without copying them into
 // task payloads or making the secret values inputs to public digests.
 func (s GraphSecrets) Digest() string {
-	if len(s.IDs) == 0 || len(s.IDs) > 256 || len(s.IDs) != len(s.Nonces) || len(s.IDs) != len(s.Scopes) {
+	if len(s.IDs) == 0 && len(s.Files) == 0 || !s.validFiles() || len(s.IDs) > 256 || len(s.IDs) != len(s.Nonces) || len(s.IDs) != len(s.Scopes) {
 		return ""
 	}
 	for k, id := range s.IDs {
@@ -35,7 +36,7 @@ func (s GraphSecrets) Digest() string {
 	return hex.EncodeToString(digest[:])
 }
 
-func (h *Host) graphSecretValues(ctx context.Context, j *Job, t Target) (map[string]string, error) {
+func (h *Host) graphSecretValues(ctx context.Context, j *Job, t Target) (*graphResolvedEnvironment, error) {
 	g := j.graph
 	if h.vault == nil || g == nil || g.Cleanup || g.Checkout || g.EnvironmentDigest == "" {
 		return nil, ErrLease
@@ -86,22 +87,33 @@ func (h *Host) graphSecretValues(ctx context.Context, j *Job, t Target) (map[str
 			return nil, ErrLease
 		}
 	}
-	return result, nil
+	for _, file := range env.Files {
+		private, err := h.checkoutCredentials(ctx, project, file.Checkout)
+		clear(private)
+		if err != nil {
+			return nil, ErrLease
+		}
+	}
+	return &graphResolvedEnvironment{project: project, files: env.Files, values: result}, nil
 }
 
 // Feed the entire compound command over stdin, so neither the remote command
 // line nor the queue contains secrets. The user script receives an empty stdin.
 func (h *Host) runGraphWithSecrets(ctx context.Context, j *Job, t Target, w *canvasSession, s Step, first bool, emit func([]byte) error, check func(context.Context) error) Result {
-	values, err := h.graphSecretValues(ctx, j, t)
+	env, err := h.graphSecretValues(ctx, j, t)
 	if err != nil || w == nil {
 		return failed("AUTHENTICATION", "流程变量凭据已变化，请重新预览")
 	}
 	guard := func(ctx context.Context) error {
 		current, err := h.graphSecretValues(ctx, j, t)
-		if err != nil || !maps.Equal(values, current) {
+		if err != nil || current.project != env.project || !maps.Equal(env.values, current.values) {
 			return ErrLease
 		}
 		return check(ctx)
+	}
+	values, redact, err := h.readGraphEnvironment(ctx, t, env, guard)
+	if err != nil {
+		return failed("AUTHENTICATION", "流程环境文件或仓库凭据已变化，请重新预览")
 	}
 	session := *w
 	var exports strings.Builder
@@ -115,5 +127,5 @@ func (h *Host) runGraphWithSecrets(ctx context.Context, j *Job, t Target, w *can
 	session.exports = exports.String()
 	script := []byte("(\n" + session.script(s, first, false, true) + "\n) </dev/null\n")
 	defer clear(script)
-	return sshRunWithSecrets(ctx, h.queue, h.vault, t, "/bin/sh -s", script, emit, guard, nil, values)
+	return sshRunWithSecrets(ctx, h.queue, h.vault, t, "/bin/sh -s", script, emit, guard, nil, redact)
 }

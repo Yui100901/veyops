@@ -46,6 +46,7 @@ func (h *Host) graphPaths(ctx context.Context, j *Job, t Target, w *canvasSessio
 	script := graphFileScript(w, first)
 	var project string
 	var relays []graphRelay
+	var inputImages []GraphPhysical
 	prepare := func(tx *sql.Tx, appendCommands bool) error {
 		var id string
 		var automatic bool
@@ -81,9 +82,19 @@ func (h *Host) graphPaths(ctx context.Context, j *Job, t Target, w *canvasSessio
 			if i.Source == "CURRENT" {
 				continue
 			}
-			instance, p, hash, err := ResolveGraphPath(ctx, tx, h.vault, project, d, i.ArtifactID)
+			instance, p, hash, err := ResolveGraphInput(ctx, tx, h.vault, project, d, i.ArtifactID)
 			if err != nil || hash != i.Fingerprint || instance != i.ArtifactID || p.ServerID != i.ServerID || p.HostKey != i.HostKey {
 				return errGraphPath
+			}
+			if p.Kind == "DOCKER_IMAGE" {
+				reader, pin, err := GraphRelayPin(ctx, tx, p.ServerID, automatic)
+				if err != nil || pin != i.SourcePin || reader.HostKeyFingerprint != p.HostKey || p.ServerID != t.ID || p.ImageReference != i.ImageReference {
+					return errGraphPath
+				}
+				if appendCommands {
+					inputImages = append(inputImages, p)
+				}
+				continue
 			}
 			if p.ServerID != t.ID {
 				relay, err := p.relay(ctx, tx, instance, i.SourcePin, false, automatic)
@@ -137,6 +148,14 @@ func (h *Host) graphPaths(ctx context.Context, j *Job, t Target, w *canvasSessio
 		for _, r := range relays {
 			if transfer := h.transferGraphPath(ctx, r, t, w, check); transfer.Status != "SUCCESS" {
 				return transfer
+			}
+		}
+		if len(inputImages) > 0 {
+			if err := h.verifyGraphImageInputs(ctx, j, t, inputImages); err != nil {
+				return failed("", "镜像标签、ID、平台或引擎与已确认版本不符")
+			}
+			if err := check(ctx); err != nil {
+				return failed("", "已确认的镜像版本或服务器身份发生变化")
 			}
 		}
 		return success()

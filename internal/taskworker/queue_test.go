@@ -230,7 +230,7 @@ func TestRecoveryFollowsEnabledTaskTypes(t *testing.T) {
 		check([]string{command}, []string{scheduled, graph, nest, download, pull, file})
 		q.Schedules, q.ImageDownloads = true, true
 		check([]string{scheduled, download}, []string{graph, nest, pull, file})
-		q.files, q.ImageOperations = true, true
+		q.ConfigFiles, q.ImageOperations = true, true
 		check([]string{pull, file}, []string{graph, nest})
 	})
 }

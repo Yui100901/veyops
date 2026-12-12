@@ -14,6 +14,13 @@ import (
 // across project, selected sets and inline entries, including changes between
 // secret and ordinary values. Never leave a shadowed value in the snapshot.
 func (q *request) controlRunEnvironment(project, slug string, config object) (object, []any, error) {
+	return q.graphEnvironmentLayers(project, slug, config, nil)
+}
+func (q *request) graphEnvironmentLayers(project, slug string, config object, files *graphFilePlan) (object, []any, error) {
+	if files == nil && config["dotenv"] != nil {
+		return nil, nil, controlRunUnavailable()
+	}
+	position := -1
 	vars, refs, nonces, scopes := object{}, object{}, object{}, object{}
 	sources := map[string]object{}
 	ordered := config["environmentEntries"] != nil
@@ -45,6 +52,9 @@ func (q *request) controlRunEnvironment(project, slug string, config object) (ob
 				return reject(400, "开始节点普通变量无效")
 			}
 			vars[key] = value
+		}
+		if files != nil {
+			files.writers[key] = append(files.writers[key], graphFileWriter{position, source, credential != ""})
 		}
 		summary := object{"key": key, "source": source, "isSecret": credential != ""}
 		if !ordered && source == "NODE" {
@@ -98,7 +108,8 @@ func (q *request) controlRunEnvironment(project, slug string, config object) (ob
 		entries = append([]any{object{"kind": "SET", "environmentSetId": id}}, entries...)
 	}
 	env := object{}
-	for _, raw := range entries {
+	for i, raw := range entries {
+		position = i
 		entry := obj(raw)
 		if entry["kind"] == "SET" {
 			id := field(entry, "environmentSetId")
@@ -122,6 +133,10 @@ func (q *request) controlRunEnvironment(project, slug string, config object) (ob
 				summary["kind"] = "SET"
 				summaries = append(summaries, summary)
 			}
+			continue
+		}
+		if ordered && entry["kind"] == "FILE" && files != nil {
+			summaries = append(summaries, nil)
 			continue
 		}
 		if ordered && entry["kind"] != "VARIABLE" {

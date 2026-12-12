@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Yui100901/veyops/internal/targetgit"
+	"github.com/Yui100901/veyops/internal/taskworker"
 	"github.com/Yui100901/veyops/internal/transport"
 )
 
@@ -20,6 +21,7 @@ import (
 // again in the admission transaction after all SSH sessions have closed.
 type graphGitPins map[string]graphGitPin
 type graphGitPin struct {
+	files   map[int]taskworker.GraphEnvironmentFile
 	binding string
 	sources []any
 	err     error
@@ -58,12 +60,12 @@ func graphGitIssue(flow object, message string) error {
 	return &problem{status: 400, message: message, planIssue: object{"code": "REPOSITORY", "fieldId": "sources", "flowId": flow["id"], "nodeId": start["id"], "nodeName": start["name"], "message": message}}
 }
 
-func (q *request) graphGitBindings(project string, flow object) ([]object, error) {
+func (q *request) graphGitBindings(project string, flow, history object, files *graphFilePlan) ([]object, error) {
 	nodes := items(flow["nodes"])
 	start := findObject(nodes, "type", "START")
 	sources := items(at(start, "start", "sources"))
 	checkout := findObject(nodes, "type", "CHECKOUT")
-	if (len(sources) == 0) != (checkout == nil) || len(sources) > 100 {
+	if history == nil && (len(sources) == 0) != (checkout == nil) || len(sources) > 100 {
 		return nil, graphGitIssue(flow, "请核对开始节点的项目仓库与代码拉取动作")
 	}
 	var result []object
@@ -107,7 +109,7 @@ func (q *request) graphGitBindings(project string, flow object) ([]object, error
 			"repositoryId": repo, "repositoryName": row["name"], "access": access, "fullClone": at(checkout, "checkout", "fullClone") == true,
 		}})
 	}
-	return result, nil
+	return files.historyBindings(result, history)
 }
 
 func graphGitBinding(in graphStart, target object, bindings []object) string {
@@ -148,7 +150,23 @@ func (q *request) resolveGraphGit(in graphStart, flow object, ids []string) (gra
 	if q.tx != nil {
 		return nil, errors.New("目标仓库探查必须在事务之外发起")
 	}
-	bindings, err := q.graphGitBindings(in.project, flow)
+	start := findObject(items(flow["nodes"]), "type", "START")
+	files, err := requestedGraphFiles(in, obj(start["start"]))
+	if err != nil {
+		return nil, err
+	}
+	var history object
+	if files != nil && at(in.inputs, "parameters", "workspaceArtifactId") != nil {
+		_, err = readSnapshot(operator, func(w *request) (any, error) {
+			var e error
+			history, e = w.graphWorkspacePlan(in, flow)
+			return nil, e
+		})(q)
+		if err != nil {
+			return nil, err
+		}
+	}
+	bindings, err := q.graphGitBindings(in.project, flow, history, files)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +190,7 @@ func (q *request) resolveGraphGit(in graphStart, flow object, ids []string) (gra
 				ctx, cancel := context.WithTimeout(q.Context(), 30*time.Second)
 				child := *q
 				child.Request = q.Request.WithContext(ctx)
-				pin := child.resolveGraphGitTarget(in, flow, id, bindings)
+				pin := child.resolveGraphGitTarget(in, flow, id, bindings, files)
 				cancel()
 				mu.Lock()
 				pins[id] = pin
@@ -184,7 +202,7 @@ func (q *request) resolveGraphGit(in graphStart, flow object, ids []string) (gra
 	return pins, q.Context().Err()
 }
 
-func (q *request) resolveGraphGitTarget(in graphStart, flow object, id string, bindings []object) graphGitPin {
+func (q *request) resolveGraphGitTarget(in graphStart, flow object, id string, bindings []object, files *graphFilePlan) graphGitPin {
 	targets, err := q.sshTargets([]string{id})
 	if err != nil {
 		return graphGitPin{err: err}
@@ -263,7 +281,27 @@ func (q *request) resolveGraphGitTarget(in graphStart, flow object, id string, b
 				}
 				src["eventPinned"], matched = true, true
 			}
-			pin.sources = append(pin.sources, object{"id": b["id"], "directory": b["directory"], "source": src})
+			checkout := object{"id": b["id"], "directory": b["directory"], "source": src}
+			if files != nil {
+				guard := func() error {
+					if e := q.authorize(operator, false); e != nil {
+						return e
+					}
+					fresh, e := q.sshTargets([]string{id})
+					if e != nil || fresh[0] != t {
+						return reject(409, "目标服务器连接已变化")
+					}
+					current, e := q.repoState(in.project, field(src, "repositoryId"))
+					if e != nil || current["clone_url"] != row["clone_url"] || current["credential_id"] != row["credential_id"] || current["current_nonce"] != row["current_nonce"] || current["credential_status"] != row["credential_status"] {
+						return reject(409, "仓库连接或凭据已变化")
+					}
+					return nil
+				}
+				if e := pin.inspectFiles(client, files.requests, checkout, user, password, guard); e != nil {
+					return e
+				}
+			}
+			pin.sources = append(pin.sources, checkout)
 		}
 		return nil
 	})

@@ -56,8 +56,8 @@ func (q *request) graphPathBindings(in graphStart, config, end object) (*graphPa
 		if err != nil {
 			return nil, err
 		}
-		if d.Kind == "DOCKER_IMAGE" {
-			return nil, controlRunUnavailable()
+		if !d.ValidInput() {
+			return nil, reject(400, "产物定义无效")
 		}
 		suffix := artifactEnvSeparators.ReplaceAllString(strings.ToUpper(d.Name), "_")
 		key, param := suffix, "artifact:"+d.ID
@@ -87,6 +87,10 @@ func (q *request) graphPathBindings(in graphStart, config, end object) (*graphPa
 		}
 		switch v.Source {
 		case "CURRENT":
+			if d.Kind == "DOCKER_IMAGE" {
+				out := findObject(outputs, "artifactDefinitionId", d.ID)
+				v.BuildNodeID = field(out, "buildNodeId")
+			}
 			if entry["artifactId"] != nil {
 				return nil, reject(400, "当前工作区输入不能指定历史版本")
 			}
@@ -119,7 +123,7 @@ func (q *request) graphPathBindings(in graphStart, config, end object) (*graphPa
 			if id == "" {
 				return nil, &problem{status: 400, message: "请选择产物版本", planIssue: object{"code": "ARTIFACT", "parameterId": param, "nodeId": in.flowID, "flowId": in.flowID, "message": "请选择产物版本"}}
 			}
-			instance, p, hash, err := taskworker.ResolveGraphPath(q.Context(), q.tx, q.api.Vault, in.project, d, id)
+			instance, p, hash, err := taskworker.ResolveGraphInput(q.Context(), q.tx, q.api.Vault, in.project, d, id)
 			if err != nil {
 				return nil, reject(409, "所选产物不属于当前项目、版本不可用或缺少可验证的目标机副本")
 			}
@@ -128,6 +132,9 @@ func (q *request) graphPathBindings(in graphStart, config, end object) (*graphPa
 				return nil, reject(409, "请重新核对产物来源服务器的身份、凭据和自动执行授权")
 			}
 			v.ArtifactID, v.Fingerprint, v.ServerID, v.HostKey, v.SourcePin = instance, hash, p.ServerID, p.HostKey, pin
+			if d.Kind == "DOCKER_IMAGE" {
+				v.ImageReference = p.ImageReference
+			}
 		default:
 			return nil, controlRunUnavailable()
 		}
@@ -180,7 +187,7 @@ func (ap *graphPathPlan) bind(plan, target, end object) error {
 	for _, v := range ap.Inputs {
 		if v.Source == "UPSTREAM" && v.ArtifactID == "" {
 			plan["sourceValidationOnly"] = true
-		} else if v.Source != "CURRENT" && v.ServerID == target["id"] && v.HostKey != target["hostKeyFingerprint"] {
+		} else if v.Source != "CURRENT" && (v.ServerID == target["id"] && v.HostKey != target["hostKeyFingerprint"] || v.Kind == "DOCKER_IMAGE" && v.ServerID != target["id"]) {
 			return reject(409, "当前服务器没有所选版本的已确认副本")
 		}
 		item, err := parseObject(encode(v))
@@ -244,7 +251,7 @@ func (q *request) graphWorkspacePlan(in graphStart, flow object) (object, error)
 	if err != nil {
 		return nil, issue(409, "所选目录不是当前项目成功运行产生的可复用工作区")
 	}
-	if in.triggerType != "" {
+	if in.triggerType != "" && !source.ManagerArchive {
 		_, pin, err := taskworker.GraphRelayPin(q.Context(), q.tx, source.ServerID, true)
 		if err != nil || pin != source.SourcePin {
 			return nil, issue(409, "请重新核对历史工作区来源服务器的身份、凭据和自动执行授权")

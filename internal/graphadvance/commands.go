@@ -60,6 +60,19 @@ func (run *execution) enqueueCommand(ctx context.Context, tx *sql.Tx, n *nodeRun
 	if err != nil {
 		return err
 	}
+	if current && cmds.Workspace.ServiceID != "" {
+		var ids []string
+		for _, input := range cmds.Inputs {
+			ids = append(ids, input.DefinitionID)
+		}
+		slug, runtime, err := taskworker.CheckGraphService(ctx, tx, run.project, cmds.Workspace.ServiceID, ids)
+		if err != nil && !errors.Is(err, taskworker.ErrLease) {
+			return err
+		}
+		if err != nil || slug != cmds.Workspace.Variables["VEYOPS_SERVICE_SLUG"] || runtime != cmds.Workspace.Variables["VEYOPS_SERVICE_RUNTIME_NAME"] {
+			return n.write(ctx, tx, "FAILED", "项目服务或产物关联已变化，未发送命令。", nil, millis(now), millis(now), nil)
+		}
+	}
 	if current {
 		if err = taskworker.CheckGraphAutomation(ctx, tx, run.id); errors.Is(err, taskworker.ErrLease) {
 			return n.write(ctx, tx, "FAILED", "自动执行授权已失效，未发送命令。", nil, millis(now), millis(now), nil)
@@ -69,6 +82,16 @@ func (run *execution) enqueueCommand(ctx context.Context, tx *sql.Tx, n *nodeRun
 	}
 	if !current {
 		return n.write(ctx, tx, "FAILED", "执行身份、服务器或凭据已变化，未发送命令。", nil, millis(now), millis(now), nil)
+	}
+	reviews, err := run.commandReviews(n.key)
+	if err == nil {
+		err = taskworker.CheckGraphReviews(ctx, tx, run.id, reviews)
+	}
+	if errors.Is(err, taskworker.ErrLease) {
+		return n.write(ctx, tx, "FAILED", "源码审核范围或审核人权限已变化，未发送命令。", nil, millis(now), millis(now), nil)
+	}
+	if err != nil {
+		return err
 	}
 	first := !run.workspace.Valid
 	if first {
@@ -83,7 +106,7 @@ func (run *execution) enqueueCommand(ctx context.Context, tx *sql.Tx, n *nodeRun
 	}
 	steps := cmds.Steps[n.key]
 	title := n.name
-	binding := taskworker.GraphCommand{ServiceID: cmds.Workspace.ServiceID, RunID: run.id, NodeRowID: n.id, Token: run.marker, First: first, Cleanup: cleanup}
+	binding := taskworker.GraphCommand{Reviews: reviews, ServiceID: cmds.Workspace.ServiceID, RunID: run.id, NodeRowID: n.id, Token: run.marker, First: first, Cleanup: cleanup}
 	if cmds.History != nil && n.kind == "CHECKOUT" && !first {
 		return n.write(ctx, tx, "SUCCESS", "已从历史目录还原，跳过代码拉取。", object{"checkoutSkipped": "HISTORICAL_WORKSPACE", "sources": cmds.checkoutOutput()}, millis(now), millis(now), nil)
 	}
@@ -131,8 +154,8 @@ func (run *execution) enqueueCommand(ctx context.Context, tx *sql.Tx, n *nodeRun
 	}
 	id := uuid.NewString()
 	logKey := time.UnixMilli(now).UTC().Format("logs/2006/01/") + id + ".log"
-	_, err = tx.ExecContext(ctx, `insert into tasks(id,task_type,name,created_by,project_id,idempotency_key,payload_json,created_at,updated_at,available_at,log_file_key)
- values($1,'GRAPH_MODULE',$2,$3,$4,$5,$6,$7,$7,$7,$8)`, id, title, run.owner, run.project, commandKey(n), string(data), now, logKey)
+	_, err = tx.ExecContext(ctx, `insert into tasks(id,task_type,name,created_by,project_id,service_id,idempotency_key,payload_json,created_at,updated_at,available_at,log_file_key)
+ values($1,'GRAPH_MODULE',$2,$3,$4,nullif($5,''),$6,$7,$8,$8,$8,$9)`, id, title, run.owner, run.project, binding.ServiceID, commandKey(n), string(data), now, logKey)
 	if err != nil {
 		return err
 	}

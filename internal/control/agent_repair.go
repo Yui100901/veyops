@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/Yui100901/veyops/internal/tasklog"
+	"github.com/Yui100901/veyops/internal/taskworker"
 	"github.com/google/uuid"
 )
 
@@ -119,6 +121,11 @@ func (q *request) repairPlan(r *agentRepair) error {
 	}
 	r.version, r.name = field(v, "id"), field(preset, "name")
 	r.steps = append([]any{object{"key": "verify-missing", "name": "复核系统与缺失组件", "timeout": 30, "command": repairPreflight(r.tool), "failurePolicy": "STOP"}}, planSteps(preset)...)
+	for i, step := range r.steps {
+		if at(step, "key") == nil {
+			obj(step)["key"] = fmt.Sprintf("install-%d", i)
+		}
+	}
 	return nil
 }
 
@@ -162,6 +169,21 @@ func (q *request) repairCandidate(source, proposal, stage string) (*agentRepair,
 	})
 	if err != nil || !allowed {
 		return nil, err
+	}
+	// A background SSH probe needs the same host opt-in as other
+	// unattended inspections. Revocation also stops any pending repair.
+	var authorized bool
+	if err = q.row(`select exists(select 1 from servers where id=? and is_active=1 and credential_id=?
+		and automatic_execution_credential_nonce=? and host_key_fingerprint=?)`,
+		r.target.ID, r.target.CredentialID, r.target.Nonce, r.target.Fingerprint).Scan(&authorized); err != nil || !authorized {
+		return nil, err
+	}
+	if row["task_type"] == "GRAPH_MODULE" {
+		if err = taskworker.CheckGraphAutomation(q.Context(), q.tx, p.GraphCommand.RunID); errors.Is(err, taskworker.ErrLease) {
+			return nil, nil
+		} else if err != nil {
+			return nil, err
+		}
 	}
 	var failed bool
 	if err = q.row(`select exists(select 1 from task_targets x join task_steps f on f.task_target_id=x.id and f.task_id=x.task_id
