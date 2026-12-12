@@ -21,6 +21,7 @@ import (
 
 // A Host owns one polling loop. Request cancellation never reaches its jobs.
 type Host struct {
+	ImageRebuild RebuildImage
 	// The standalone installation owns log reclamation for every task domain.
 	CleanAllArchivedLogs bool
 	ImageTransfer        func(context.Context, *Job, []Binding, func(context.Context) error, func(Binding, Result) error) error
@@ -250,7 +251,14 @@ func (h *Host) runJob(parent context.Context, j *Job) {
 	}()
 	var p Plan
 	forced := ""
-	if e := json.Unmarshal(j.Raw, &p); e != nil || p.MaxParallel < 1 || p.Timeout < 1 || (p.Strategy != "SEQUENTIAL" && p.Strategy != "PARALLEL") || (p.OperationChain == nil && len(p.Steps) == 0) {
+	if j.Kind == "IMAGE_REBUILD" {
+		if e := h.runRebuild(ctx, j); e == nil {
+			close(stopped)
+			<-done
+			return
+		}
+		forced = "NEEDS_ATTENTION"
+	} else if e := json.Unmarshal(j.Raw, &p); e != nil || p.MaxParallel < 1 || p.Timeout < 1 || (p.Strategy != "SEQUENTIAL" && p.Strategy != "PARALLEL") || (p.OperationChain == nil && len(p.Steps) == 0) {
 		forced = "FAILED"
 	} else if j.Kind == "IMAGE_OPERATION" && (h.ImageDownload == nil || len(p.Targets) == 0 || (!h.queue.ImageOperations && len(p.Targets) != 1) || len(p.Steps) != 1 || p.Steps[0].Command != "" || p.Interactive || p.OperationChain != nil) {
 		forced = "FAILED"

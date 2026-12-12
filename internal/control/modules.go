@@ -86,6 +86,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 		a.route(r, "GET", "images/exports/{taskId}/{serverId}", 200, operator, (*request).imageExportDownload)
 	}
 	if m["image-rebuilds"] {
+		a.direct(r, "POST", "projects/{project}/image-rebuilds/preview", 201, operator, (*request).previewRebuild)
 		a.route(r, "POST", "projects/{project}/image-rebuilds/{preview}/execute", 201, operator, (*request).confirmImageRebuild)
 	}
 	if m["fleet-submissions"] {

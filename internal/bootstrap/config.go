@@ -226,6 +226,10 @@ func serve(ctx context.Context, standalone bool) error {
 			queue := taskworker.NewQueue(writer)
 			worker = taskworker.NewHost(queue, taskworker.SSH(queue, api.Vault), env("DATA_DIR", "data"), slots)
 			worker.CleanAllArchivedLogs = standalone
+			if standalone && modules["image-rebuilds"] {
+				queue.ImageRebuilds = true
+				worker.ImageRebuild = api.RebuildImage
+			}
 			if standalone {
 				// The mixed host keeps Nest as the only graph execution owner.
 				api.GraphRunner = graphadvance.New(writer)

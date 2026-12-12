@@ -28,6 +28,7 @@ type Queue struct {
 	Schedules       bool
 	ImageDownloads  bool
 	ImageOperations bool
+	ImageRebuilds   bool
 	files           bool
 	db              *store.Store
 	owner           string
@@ -157,9 +158,14 @@ func (q *Queue) eligible() string {
 	common := types + " and origin='USER' and deleted_at is null and (idempotency_key is null or " + exclusions + ")"
 
 	if q.db.Dialect == "postgres" {
-		return common + ` and not (payload_json::jsonb ?| array['aiRepair','graphModule','pipeline','simplifiedAction','environment'])`
+		common += ` and not (payload_json::jsonb ?| array['aiRepair','graphModule','pipeline','simplifiedAction','environment'])`
+	} else {
+		common += ` and json_type(payload_json,'$.aiRepair') is null and json_type(payload_json,'$.graphModule') is null and json_type(payload_json,'$.pipeline') is null and json_type(payload_json,'$.simplifiedAction') is null and json_type(payload_json,'$.environment') is null`
 	}
-	return common + ` and json_type(payload_json,'$.aiRepair') is null and json_type(payload_json,'$.graphModule') is null and json_type(payload_json,'$.pipeline') is null and json_type(payload_json,'$.simplifiedAction') is null and json_type(payload_json,'$.environment') is null`
+	if q.ImageRebuilds {
+		common = "((" + common + ") or (task_type='IMAGE_REBUILD' and origin='USER' and deleted_at is null and idempotency_key like 'image-rebuild:%'))"
+	}
+	return common
 }
 func (q *Queue) claim(ctx context.Context) (*Job, error) {
 	tx, e := q.db.BeginTx(ctx, nil)
@@ -433,7 +439,7 @@ func (q *Queue) recover(ctx context.Context) error {
 			return e
 		}
 		forced := ""
-		if unfinished > 0 {
+		if unfinished > 0 || v[2] == "IMAGE_REBUILD" {
 			forced = "NEEDS_ATTENTION"
 		}
 		if e = q.settle(ctx, tx, v[0], forced, v[1] == "CANCEL_REQUESTED"); e != nil {

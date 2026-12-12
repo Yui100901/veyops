@@ -64,6 +64,9 @@ func Directory(ctx context.Context, dir string, export bool, exclude []string) (
 
 // DirectoryRoot hashes a directory already opened below a verified owner slot.
 func DirectoryRoot(ctx context.Context, root *os.Root, export bool, exclude []string) (Digest, error) {
+	return directoryRoot(ctx, root, export, exclude, false)
+}
+func directoryRoot(ctx context.Context, root *os.Root, export bool, exclude []string, links bool) (Digest, error) {
 	buffer := make([]byte, 64<<10)
 	var result Digest
 	excluded := map[string]bool{}
@@ -91,7 +94,7 @@ func DirectoryRoot(ctx context.Context, root *os.Root, export bool, exclude []st
 			}
 			return nil
 		}
-		if !e.IsDir() && !e.Type().IsRegular() {
+		if !e.IsDir() && !e.Type().IsRegular() && !(links && e.Type()&os.ModeSymlink != 0) {
 			if export {
 				return nil
 			}
@@ -117,6 +120,17 @@ func DirectoryRoot(ctx context.Context, root *os.Root, export bool, exclude []st
 		}
 		if before.IsDir() {
 			fmt.Fprintf(h, "D\x00./%s\x00", name)
+			continue
+		}
+		if links && before.Mode()&os.ModeSymlink != 0 {
+			target, err := root.Readlink(local)
+			if err != nil || filepath.IsAbs(target) {
+				return result, fs.ErrInvalid
+			}
+			if _, err = root.Stat(local); err != nil {
+				return result, err
+			}
+			fmt.Fprintf(h, "L\x00./%s\x00%s\x00", name, filepath.ToSlash(target))
 			continue
 		}
 		if !before.Mode().IsRegular() {
