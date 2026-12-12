@@ -99,6 +99,12 @@ func (q *Queue) own(ctx context.Context) error {
 	}
 	return e
 }
+
+// CheckOwner fences standalone graph writes with the same SQLite lease
+// as ordinary task claims. PostgreSQL serializes on each individual run.
+func (q *Queue) CheckOwner(ctx context.Context, tx *sql.Tx) error {
+	return q.ownerOK(ctx, tx)
+}
 func (q *Queue) ownerOK(ctx context.Context, tx *sql.Tx) error {
 	if q.db.Dialect != "sqlite" {
 		return nil

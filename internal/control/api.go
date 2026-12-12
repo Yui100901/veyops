@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Yui100901/veyops/internal/addressprobe"
+	"github.com/Yui100901/veyops/internal/graphadvance"
 	"github.com/Yui100901/veyops/internal/secrets"
 	"github.com/Yui100901/veyops/internal/store"
 	"github.com/Yui100901/veyops/internal/transport"
@@ -32,6 +33,7 @@ type API struct {
 	RegistryTransport http.RoundTripper
 	archiveSlots      chan struct{}
 	SharedGraph       *SharedPlanGraph
+	GraphRunner       *graphadvance.Runner
 	Connections       *transport.Limits
 	Vault             *secrets.Vault
 	Database          *store.Store

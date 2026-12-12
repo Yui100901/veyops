@@ -2,62 +2,88 @@ package control
 
 import (
 	"bytes"
-	"context"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
-	"time"
+	"slices"
+
+	"github.com/Yui100901/veyops/internal/graphdraft"
 )
 
-// SharedPlanGraph is the migration boundary to the published project graph
-// compiler and runner. Ordinary plan and task operations only use the Go store.
+// SharedPlanGraph serves the remaining mixed-mode runtime operations. Plan
+// compilation and storage are local even when a Nest upstream is configured.
 type SharedPlanGraph struct {
 	Origin *url.URL
 	Proxy  http.Handler
 }
 type graphInvocation struct{ body []byte }
 
-func (q *request) compilePlan() (string, error) {
-	graph := q.api.SharedGraph
-	if graph == nil || graph.Origin == nil {
-		return "", reject(503, "执行图编译服务不可用")
+func (q *request) compileSharedPlan() (any, error) {
+	d, err := q.planDefinition()
+	if err != nil {
+		return nil, err
 	}
-	ctx, stop := context.WithTimeout(q.Context(), 15*time.Second)
-	defer stop()
-	endpoint := graph.Origin.JoinPath(prefix, "operation-plans", "_compile")
-	req, e := http.NewRequestWithContext(ctx, "POST", endpoint.String(), bytes.NewReader(q.raw))
-	if e != nil {
-		return "", e
+	if d["canvas"] == nil {
+		return nil, reject(400, "请选择公共执行图")
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.AddCookie(&http.Cookie{Name: "veyops_session", Value: q.token})
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	res, e := client.Do(req)
-	if e != nil {
-		return "", reject(503, "执行图编译服务不可用")
-	}
-	defer res.Body.Close()
-	var reply struct {
-		Data struct {
-			Entry string `json:"entryStartId"`
-		}
-		Error struct {
-			Message string
-			Details object
-		}
-	}
-	if e = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&reply); e != nil {
-		return "", reject(502, "执行图编译服务响应无效")
-	}
-	if res.StatusCode >= 400 && res.StatusCode < 500 {
-		return "", &problem{status: res.StatusCode, message: reply.Error.Message, details: reply.Error.Details}
-	}
-	if res.StatusCode/100 != 2 || !planID.MatchString(reply.Data.Entry) {
-		return "", reject(502, "无法编译执行图")
-	}
-	return reply.Data.Entry, nil
+	return object{"entryStartId": d["entryStartId"]}, nil
 }
+
+func compilePlanCanvas(plan object) (string, error) {
+	canvas := obj(plan["canvas"])
+	if canvas["model"] != "FLOW_V2" {
+		return "", reject(400, "请选择项目执行图格式")
+	}
+	if plan["entryStartId"] != nil && !planID.MatchString(field(plan, "entryStartId")) {
+		return "", reject(400, "entryStartId must match /^[a-zA-Z0-9_-]{1,64}$/ regular expression")
+	}
+
+	// Do not persist generated references or the derived runtime nodes into
+	// immutable plan versions. The editor expects the authored canvas.
+	normalized, err := graphdraft.DraftFields(object{"canvas": canvas})
+	if err != nil {
+		return "", reject(400, err.Error())
+	}
+	compiled, err := graphdraft.CompilePublication(normalized)
+	if err != nil {
+		return "", reject(400, err.Error())
+	}
+	flows := items(compiled["flows"])
+	if len(flows) == 0 {
+		return "", reject(400, "请选择运维方案的开始节点")
+	}
+	entry := field(plan, "entryStartId")
+	if entry == "" {
+		entry = field(obj(flows[0]), "id")
+	}
+	if findObject(flows, "id", entry) == nil {
+		return "", reject(400, "请选择运维方案的开始节点")
+	}
+	// All selectable flows share a single project. Choosing an unrelated
+	// entry must not hide a project-specific resource in another flow.
+	if plan["projectId"] == nil {
+		for _, flow := range flows {
+			for _, node := range items(at(flow, "nodes")) {
+				if planStartNeedsProject(obj(at(node, "start"))) {
+					return "", reject(400, "使用仓库、变量集或项目服务执行时，请选择所属项目")
+				}
+			}
+		}
+	}
+	return entry, nil
+}
+
+func planStartNeedsProject(start object) bool {
+	if at(start, "release", "serviceId") != nil || at(start, "release", "artifactId") != nil ||
+		slices.ContainsFunc(items(start["sources"]), func(source any) bool { return at(source, "repositoryId") != nil }) {
+		return true
+	}
+	if start["environmentEntries"] == nil {
+		return start["environmentSetId"] != nil
+	}
+	return findObject(items(start["environmentEntries"]), "kind", "SET") != nil
+}
+
 func (g graphInvocation) serve(w http.ResponseWriter, q *request) {
 	req := q.Request.Clone(q.Context())
 	req.Body = io.NopCloser(bytes.NewReader(g.body))

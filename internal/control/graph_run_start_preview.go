@@ -1,0 +1,331 @@
+package control
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/Yui100901/veyops/internal/graphadvance"
+	"golang.org/x/text/collate"
+	"golang.org/x/text/language"
+)
+
+// GraphRunnerService hashes JSON with locale-sorted keys at every depth.
+// A preview created before a cutover must still bind the same frozen target.
+func graphRunDigest(value any) string {
+	order := collate.New(language.AmericanEnglish)
+	var out strings.Builder
+	var write func(any)
+	write = func(value any) {
+		switch v := value.(type) {
+		case object:
+			out.WriteByte('{')
+			keys := slices.SortedFunc(maps.Keys(v), order.CompareString)
+			for i, k := range keys {
+				if i != 0 {
+					out.WriteByte(',')
+				}
+				out.WriteString(jsJSON(k))
+				out.WriteByte(':')
+				write(v[k])
+			}
+			out.WriteByte('}')
+		case []any:
+			out.WriteByte('[')
+			for i, item := range v {
+				if i != 0 {
+					out.WriteByte(',')
+				}
+				write(item)
+			}
+			out.WriteByte(']')
+		default:
+			out.WriteString(jsJSON(v))
+		}
+	}
+	write(value)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(out.String())))
+}
+
+func controlRunUnavailable() error {
+	return reject(503, "此执行流需要原执行服务完成目标、工作区或交付核验")
+}
+
+// Replays still need the same published FLOW_V2 contract, but an accepted
+// run is bound to its own version even if it has since been retired.
+func (q *request) currentRunPublication(in graphStart, replay bool) (*controlRunPlan, error) {
+	graph, err := q.graphRow()
+	if err != nil {
+		return nil, err
+	}
+	if in.defaults && !replay && graph["publishedVersion"] != in.version {
+		return nil, reject(409, "已发布版本已变化，请刷新后运行")
+	}
+	var raw string
+	var retired sql.NullInt64
+	err = q.row("select definition_json,retired_at from execution_graph_versions where graph_id=? and version=? and operation_plan_version_id is null", graph["id"], in.version).Scan(&raw, &retired)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, reject(404, "项目执行图发布版本不存在")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if retired.Valid && !replay {
+		return nil, reject(409, "该执行图版本已停用")
+	}
+	def, err := unmarshalGraph(raw)
+	if err != nil {
+		return nil, err
+	}
+	flow := findObject(items(def["flows"]), "id", in.flowID)
+	if flow == nil {
+		return nil, reject(404, "此版本中没有该执行流")
+	}
+	if flow["model"] != "FLOW_V2" || at(def, "canvas", "model") != "FLOW_V2" {
+		return nil, reject(409, "此执行流使用旧版编排，请发布简化执行链（FLOW_V2）后运行")
+	}
+	for _, n := range items(flow["nodes"]) {
+		switch at(n, "type") {
+		case "APPROVAL", "DEPLOY_ARTIFACT", "ROLLBACK_ARTIFACT", "HEALTH_CHECK":
+			return nil, reject(400, "请移除旧受管发布节点，使用命令节点设置部署和检查")
+		}
+	}
+	return &controlRunPlan{flow: flow, graphID: field(graph, "id")}, nil
+}
+
+func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan, error) {
+	result, err := q.currentRunPublication(in, false)
+	if err != nil {
+		return nil, err
+	}
+	flow := result.flow
+	nodes := items(flow["nodes"])
+	start := findObject(nodes, "type", "START")
+	config := obj(start["start"])
+	end := obj(findObject(nodes, "type", "END")["finish"])
+	fixed := frozenServerIDs(flow, nil)
+	if in.defaults && len(fixed) != 1 {
+		return &controlRunPlan{confirm: object{"outcome": "NEEDS_CONFIRMATION", "version": in.version, "nodeId": start["id"], "reason": "请先确认本次运行的执行服务器"}}, nil
+	}
+	for _, n := range nodes {
+		switch at(n, "type") {
+		case "START", "END", "LOG", "DELAY", "PARALLEL", "JOIN", "CONDITION", "SWITCH":
+		default:
+			return nil, controlRunUnavailable()
+		}
+		for _, kind := range []string{"condition", "switch", "branch"} {
+			if at(n, kind, "targetFact") != nil {
+				return nil, controlRunUnavailable()
+			}
+		}
+	}
+	if config != nil && !known(config, "execution", "environmentEntries", "variables", "workspaceRebuild", "sources", "artifacts") ||
+		config["workspaceRebuild"] == true || len(items(config["sources"])) > 0 || len(items(config["artifacts"])) > 0 ||
+		len(items(end["artifacts"])) > 0 || end != nil && !known(end, "workspaceRetention", "artifacts") {
+		return nil, controlRunUnavailable()
+	}
+	target, err := q.controlRunTarget(in, start, fixed, commit)
+	if err != nil {
+		return nil, err
+	}
+	server := field(target, "id")
+	var slug string
+	if err = q.row("select slug from projects where id=? and deleted_at is null", in.project).Scan(&slug); err != nil {
+		return nil, err
+	}
+	settings, _, _, err := q.operationDefaults(selectedHosts{ProjectIDs: []string{in.project}})
+	if err != nil {
+		return nil, err
+	}
+	env, entries, err := q.controlRunEnvironment(in.project, slug, config)
+	if err != nil {
+		return nil, err
+	}
+	finish := object{"workspaceRetention": firstValue(end["workspaceRetention"], "KEEP_ON_FAILURE")}
+	if end["artifacts"] != nil {
+		finish["artifacts"], finish["pathArtifactDefinitionIds"], finish["images"] = []any{}, []any{}, []any{}
+	}
+	plan := object{
+		"placement":      object{"location": "TARGET", "target": target, "root": settings["targetWorkspaceRoot"], "projectSlug": slug},
+		"buildSelection": object{"serverIds": []any{server}, "groupIds": []any{}, "strategy": "PARALLEL", "maxParallel": 1, "failurePolicy": "CONTINUE"},
+		"sources":        []any{}, "environment": env, "finish": finish,
+	}
+	if entries != nil {
+		plan["environmentEntries"] = entries
+	}
+	if config["artifacts"] != nil {
+		plan["artifactInputs"] = []any{}
+	}
+	inputs := object{"parameters": env["variables"]}
+	if value, ok := in.inputs["value"].(string); ok {
+		plan["value"] = redactLogText(value, nil)
+		inputs["value"] = plan["value"]
+	}
+	for _, n := range nodes {
+		for _, kind := range []string{"condition", "branch", "switch"} {
+			if key := field(obj(at(n, kind)), "parameterKey"); entries != nil && key != "" && at(env, "variables", key) == nil {
+				message := fmt.Sprintf("条件变量「%s」需要由环境变量列表提供普通值", key)
+				return nil, &problem{status: 400, message: message, planIssue: object{"code": "CONFIGURATION", "flowId": in.flowID, "nodeId": at(n, "id"), "nodeName": at(n, "name"), "message": message}}
+			}
+		}
+	}
+	snapshot := object{"inputs": inputs, "environmentSet": nil, "checkoutProvenance": object{}, "parameterSources": object{}, "credentials": object{}, "simplified": plan, "deliveries": object{}, "children": object{}}
+	selection, err := graphadvance.Select(flow, snapshot)
+	if err != nil {
+		return nil, controlRunUnavailable()
+	}
+	result.server, result.selection, result.snapshot = server, selection, snapshot
+	result.digest = graphRunDigest([]any{result.graphID, in.version, in.flowID, plan})
+	if !commit {
+		result.preview = result.previewData(in)
+	}
+	return result, nil
+}
+
+// All FLOW_V2 runs reserve a named execution target, even if they have no
+// remote actions. Resolve the same identity for preview and submission.
+func (q *request) controlRunTarget(in graphStart, start object, fixed []string, commit bool) (object, error) {
+	config := obj(start["start"])
+	issue := func(message string) error {
+		return &problem{status: 400, message: message, planIssue: object{"code": "BUILD_TARGET", "fieldId": "start.execution.serverId", "flowId": in.flowID, "nodeId": start["id"], "nodeName": start["name"], "message": message}}
+	}
+	if at(config, "execution", "location") == "MANAGER" || at(config, "execution", "groupId") != nil || len(fixed) > 1 {
+		return nil, issue("请按服务器预览已配置的执行目标")
+	}
+	server := ""
+	if len(fixed) == 1 {
+		server = fixed[0]
+	}
+	if in.inputs["serverIds"] != nil {
+		ids := items(in.inputs["serverIds"])
+		if len(ids) != 1 || server != "" && ids[0] != server {
+			return nil, issue("请从可用的执行服务器中选择本次目标")
+		}
+		server = ids[0].(string)
+	}
+	if server == "" {
+		return nil, issue("请从可用的执行服务器中选择本次目标")
+	}
+	if commit {
+		if _, err := q.exec("update servers set id=id where id=?", server); err != nil {
+			return nil, err
+		}
+	}
+	targets, err := q.sshTargets([]string{server})
+	if err != nil {
+		var p *problem
+		if errors.As(err, &p) && p.status == 400 {
+			return nil, issue(p.message)
+		}
+		return nil, err
+	}
+	return parseObject(encode(targets[0]))
+}
+
+func (p *controlRunPlan) previewData(in graphStart) object {
+	plan := obj(p.snapshot["simplified"])
+	target := obj(at(plan, "placement", "target"))
+	simple := selectFields(plan, "environmentEntries", "finish", "artifactInputs", "sources")
+	simple["location"], simple["serverId"], simple["serverName"] = "TARGET", target["id"], target["name"]
+	simple["workspaceRetention"] = at(plan, "finish", "workspaceRetention")
+	nodes := make([]object, 0, len(p.selection.Order))
+	routes := make([]object, 0, len(items(p.flow["edges"])))
+	conditional := map[string]int{}
+	for i, v := range items(p.flow["edges"]) {
+		edge := maps.Clone(obj(v))
+		edge["status"] = "EXCLUDED"
+		if slices.Contains(p.selection.Incoming[field(edge, "to")], i) && edge["when"] != nil {
+			conditional[field(edge, "from")]++
+		}
+		routes = append(routes, edge)
+	}
+	certain := map[string]bool{p.selection.Order[0]: true}
+	for _, id := range p.selection.Order {
+		n := findObject(items(p.flow["nodes"]), "id", id)
+		nodes = append(nodes, object{"nodeId": id, "name": n["name"], "type": n["type"], "selected": slices.Contains(p.selection.Selected, id), "conditional": false})
+		for _, i := range p.selection.Incoming[id] {
+			edge := routes[i]
+			from := field(edge, "from")
+			edge["status"] = "POSSIBLE"
+			if certain[from] && (edge["when"] == nil || conditional[from] == 1) {
+				certain[id] = true
+				edge["status"] = "CERTAIN"
+			}
+		}
+	}
+	return object{"projectId": in.project, "graphId": p.graphID, "flowId": in.flowID, "flowName": p.flow["name"],
+		"version": in.version, "configurationHash": p.digest, "environmentSet": nil, "parameters": object{}, "parameterSources": object{},
+		"routing": routes, "nodes": nodes, "deliveries": []any{}, "checkouts": []any{}, "scripts": []any{}, "gates": []any{},
+		"executionPlan": object{"targets": []any{}, "settings": []any{}, "environmentFiles": []any{}, "variables": []any{}, "deferred": []any{}},
+		"planSections":  object{"开始配置与交付": p.digest}, "simplified": simple}
+}
+
+// Control flows only consume ordinary scalar variables. Reject secret and file
+// bindings rather than fabricating an incomplete or unversioned snapshot.
+func (q *request) controlRunEnvironment(project, slug string, config object) (object, []any, error) {
+	variables := object{"VEYOPS_PROJECT_ID": project, "VEYOPS_PROJECT_SLUG": slug}
+	sources := map[string]object{}
+	for key := range variables {
+		sources[key] = object{"key": key, "source": "SYSTEM", "isSecret": false}
+	}
+	rows, err := q.projectVars(project)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, row := range rows {
+		key := field(row, "key")
+		if strings.HasPrefix(strings.ToUpper(key), "VEYOPS_") {
+			continue
+		}
+		if row["is_secret"] == int64(1) {
+			return nil, nil, controlRunUnavailable()
+		}
+		variables[key] = field(row, "value_text")
+		sources[key] = object{"key": key, "source": "PROJECT", "isSecret": false}
+	}
+	ordered := config["environmentEntries"] != nil
+	entries := items(config["variables"])
+	var summaries, tail []any
+	if ordered {
+		entries = items(config["environmentEntries"])
+		summaries = []any{}
+	}
+	for _, raw := range entries {
+		entry := obj(raw)
+		if ordered && entry["kind"] != "VARIABLE" || entry["credentialId"] != nil {
+			return nil, nil, controlRunUnavailable()
+		}
+		key := field(entry, "key")
+		value, ok := entry["value"].(string)
+		if !ok || !variableName.MatchString(key) || !planID.MatchString(key) || strings.HasPrefix(strings.ToUpper(key), "VEYOPS_") ||
+			slices.Contains([]string{"__proto__", "prototype", "constructor"}, key) || !validText(value, 0, 65536) || redactLogText(value, nil) != value {
+			return nil, nil, reject(400, "开始节点普通变量无效")
+		}
+		variables[key] = value
+		source := object{"key": key, "source": "NODE", "isSecret": false}
+		if ordered {
+			if old := sources[key]; old != nil {
+				source["overriddenSources"] = append(items(old["overriddenSources"]), old["source"])
+			}
+			sources[key] = source
+			summaries = append(summaries, object{"kind": "VARIABLE", "key": key, "isSecret": false})
+		} else {
+			delete(sources, key)
+			tail = append(tail, source)
+		}
+	}
+	order := collate.New(language.AmericanEnglish)
+	out := make([]any, 0, len(sources)+len(tail))
+	for _, key := range slices.SortedFunc(maps.Keys(sources), order.CompareString) {
+		out = append(out, sources[key])
+	}
+	env := object{"variables": variables, "secretVariables": object{}, "variableSources": append(out, tail...)}
+	if !ordered || len(entries) > 0 {
+		env["secretCredentialNonces"] = object{}
+	}
+	return env, summaries, nil
+}

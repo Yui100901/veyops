@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"reflect"
 	"strconv"
-	"time"
 )
 
 const graphPrefix = "projects/{project}/execution-graph"
@@ -158,9 +157,7 @@ func (q *request) saveGraph() (any, error) {
 		return nil, e
 	}
 	// Validate DTOs and secret fields before opening the writer transaction.
-	ctx, stop := context.WithTimeout(q.Context(), 15*time.Second)
-	defer stop()
-	canvas, e := q.graphCall(ctx, "_draft-fields", []byte(encode(object{"definition": b["definition"]})))
+	canvas, e := nativeDraftCanvas(b)
 	if e != nil {
 		return nil, e
 	}
@@ -296,23 +293,8 @@ func (a *API) graphDraftRoutes(r chi.Router) {
 	a.direct(r, "PUT", graphPrefix+"/draft", 200, operator, func(q *request) (any, error) { return q.saveGraph() })
 	a.route(r, "POST", graphPrefix+"/draft/first-release", 201, operator, (*request).firstGraphRelease)
 	a.direct(r, "POST", graphPrefix+"/draft/templates/expand", 201, operator, func(q *request) (any, error) { return q.expandGraph() })
-	a.direct(r, "POST", graphPrefix+"/publication-impact", 201, operator, func(q *request) (any, error) {
-		row, e := q.graphRow()
-		if e != nil {
-			return nil, e
-		}
-		b, e := q.body("expectedRevision")
-		if e != nil {
-			return nil, e
-		}
-		if e = checkGraphRevision(row, b); e != nil {
-			return nil, e
-		}
-		if q.api.SharedGraph == nil {
-			return nil, reject(503, "执行图发布服务不可用")
-		}
-		return graphInvocation{q.raw}, nil
-	})
+	a.graphFieldRoutes(r)
+	a.direct(r, "POST", graphPrefix+"/publication-impact", 201, operator, readSnapshot(operator, (*request).graphPublicationImpact))
 	a.direct(r, "POST", graphPrefix+"/publish", 201, operator, func(q *request) (any, error) { return q.commitGraph(false) })
 	a.route(r, "POST", graphPrefix+"/versions/{version}/retire", 201, operator, (*request).retireGraphVersion)
 	a.direct(r, "POST", graphPrefix+"/versions/{version}/restore", 201, operator, func(q *request) (any, error) { return q.commitGraph(true) })

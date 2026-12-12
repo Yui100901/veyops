@@ -76,7 +76,8 @@ HOST=127.0.0.1 PORT=3000 TS_UPSTREAM=http://127.0.0.1:3001 \
 | Go 模块 | 可由 Go 直接提供的新增功能 | 仍需 Nest 的相关操作 |
 | --- | --- | --- |
 | `settings` | 产物列表、实例详情、候选版本、归档保留预览与指定实例清理预览 | 选用校验、实物验证、清理确认与执行 |
-| `execution-graphs` | 运行详情、节点与目标状态、交付和工作区记录 | 启动、推进、取消和节点审批 |
+| `execution-graphs` | [字段校验、画布编译、发布与恢复](go-graph-drafts.md)、运行详情、单目标控制流程的启动、推进、取消和历史普通审批 | 启用规则联动发布、远端执行、多目标、交付、混合部署的运行写入 |
+| `operation-plans` | 运维方案画布编译、保存和版本更新 | 画布运行与定时调度 |
 | `docker-inventory` | Docker 容器及 systemd 服务的日志尾部读取 | 发起运行服务操作 |
 
 在同一构建目录中设置 `VEYOPS_BINARY` 后，运行 `node tools/go-wave7/graph-run-detail.cjs sqlite` 或 `node tools/go-wave7/graph-run-detail.cjs postgres`，核对 Nest 停机前与 Go 独立启动后的运行详情及访问权限。PostgreSQL 测试需要隔离的测试库连接 `VEYOPS_TEST_POSTGRES_URL`。

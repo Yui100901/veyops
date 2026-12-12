@@ -18,6 +18,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/Yui100901/veyops/internal/control"
+	"github.com/Yui100901/veyops/internal/graphadvance"
 	"github.com/Yui100901/veyops/internal/registryapi"
 	"github.com/Yui100901/veyops/internal/secrets"
 	"github.com/Yui100901/veyops/internal/store"
@@ -226,7 +227,14 @@ func serve(ctx context.Context, standalone bool) error {
 			worker = taskworker.NewHost(queue, taskworker.SSH(queue, api.Vault), env("DATA_DIR", "data"), slots)
 			worker.CleanAllArchivedLogs = standalone
 			if standalone {
-				worker.Maintenance = append(worker.Maintenance, periodicScan(time.Hour, api.RetiredArchiveSweep()))
+				// The mixed host keeps Nest as the only graph execution owner.
+				api.GraphRunner = graphadvance.New(writer)
+				api.GraphRunner.Guard = queue.CheckOwner
+				worker.Maintenance = append(worker.Maintenance,
+					periodicScan(time.Second, func(ctx context.Context, _ int64) error {
+						return api.GraphRunner.Tick(ctx)
+					}),
+					periodicScan(time.Hour, api.RetiredArchiveSweep()))
 			}
 			api.WakeWorker = worker.Wake
 			if protectionEnabled {

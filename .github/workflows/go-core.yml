@@ -207,6 +207,15 @@ jobs:
         run: |
           node tools/go-wave7/restart-install.cjs sqlite
           node tools/go-wave7/restart-install.cjs postgres
+      - name: Compile, publish and resume graphs in the standalone installation
+        env:
+          VEYOPS_BINARY: ${{ runner.temp }}/install/veyops/veyops
+          WEB_DIST: ${{ runner.temp }}/install/veyops/apps/web/dist
+        run: |
+          for driver in sqlite postgres; do
+            node tools/go-wave7/graph-authoring.cjs "$driver"
+            node tools/go-wave7/graph-progress.cjs "$driver"
+          done
       - name: Compare role-visible data and React navigation on both databases
         run: |
           npm install --prefix "$RUNNER_TEMP/browser" --no-save playwright-core@1.62.1
