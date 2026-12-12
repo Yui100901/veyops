@@ -6,6 +6,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"unicode/utf16"
 )
 
 // A strict compilation can report one configuration issue in each flow. Keep
@@ -128,6 +129,18 @@ func secondsInRange(v any, limit int) bool {
 	}
 }
 
+// The draft DTO accepts a nullable comparison key. A publication can
+// omit it for the default source, but may not specify an empty source.
+func validComparisonKey(config Object) bool {
+	key, given := config["key"]
+	return !given || key == "input" || key == "commitSha"
+}
+
+// The original compiler applies JavaScript String.length after DTO checks.
+func exceedsJSLength(value string, limit int) bool {
+	return len(value) > limit && len(utf16.Encode([]rune(value))) > limit
+}
+
 func invalidAction(node Object) string {
 	kind := str(node, "type")
 	if !safeGraphID(str(node, "id")) {
@@ -138,7 +151,8 @@ func invalidAction(node Object) string {
 	}
 	for _, k := range []string{"condition", "branch", "switch"} {
 		c := publicationMap(node[k])
-		if fact := c["targetFact"]; fact != nil && (fact != "OS" && fact != "PACKAGE_MANAGER" || c["parameterKey"] != nil || c["key"] != nil) {
+		_, hasKey := c["key"]
+		if fact := c["targetFact"]; fact != nil && (fact != "OS" && fact != "PACKAGE_MANAGER" || c["parameterKey"] != nil || hasKey) {
 			return "系统信息条件只能选择一种比较来源"
 		}
 	}
@@ -151,7 +165,8 @@ func invalidAction(node Object) string {
 		for _, raw := range cases {
 			c := publicationMap(raw)
 			id, value := str(c, "id"), str(c, "value")
-			if !safeGraphID(id) || c["value"] == nil || hasPlainCredential(value) || hasPlainCredential(str(c, "label")) {
+			label := str(c, "label")
+			if !safeGraphID(id) || c["value"] == nil || exceedsJSLength(value, 500) || exceedsJSLength(label, 100) || hasPlainCredential(value) || hasPlainCredential(label) {
 				return "条件分支须配置 1 到 10 个有效规则"
 			}
 			if ids[id] || values[value] {
@@ -163,13 +178,13 @@ func invalidAction(node Object) string {
 	if kind == "SWITCH" {
 		config := publicationMap(node["switch"])
 		cases := list(config, "cases")
-		if len(cases) < 1 || len(cases) > 10 {
+		if !validComparisonKey(config) || len(cases) < 1 || len(cases) > 10 {
 			return "多分支节点须配置比较字段及 1 到 10 个匹配值"
 		}
 		seen := map[string]bool{}
 		for _, raw := range cases {
 			value, ok := raw.(string)
-			if !ok {
+			if !ok || exceedsJSLength(value, 500) {
 				return "多分支节点须配置比较字段及 1 到 10 个匹配值"
 			}
 			if config["key"] == "commitSha" {
@@ -230,7 +245,8 @@ func invalidAction(node Object) string {
 		return "仅调用节点可引用其他执行流"
 	}
 	if kind == "CONDITION" && node["branch"] == nil {
-		if _, ok := publicationMap(node["condition"])["value"].(string); !ok {
+		config := publicationMap(node["condition"])
+		if _, ok := config["value"].(string); !ok || !validComparisonKey(config) {
 			return "条件节点须配置比较字段与匹配值"
 		}
 		if hasPlainCredential(str(publicationMap(node["condition"]), "value")) {

@@ -221,3 +221,35 @@ func TestPublicationDynamicRoutes(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicationComparisonLimits(t *testing.T) {
+	c := Object{"id": "test", "type": "CONDITION", "condition": Object{"value": "x", "key": nil}}
+	sw := Object{"id": "test", "type": "SWITCH", "switch": Object{"cases": []any{"x"}, "key": nil}}
+	for _, n := range []Object{c, sw} {
+		if invalidAction(n) == "" {
+			t.Fatal("published an explicit null comparison key", n)
+		}
+		delete(publicationMap(n["condition"]), "key")
+		delete(publicationMap(n["switch"]), "key")
+		if issue := invalidAction(n); issue != "" {
+			t.Fatal(issue)
+		}
+	}
+	entry := Object{"id": "rule", "value": strings.Repeat("😀", 250), "label": strings.Repeat("😀", 50)}
+	branch := Object{"id": "test", "type": "CONDITION", "branch": Object{"cases": []any{entry}}}
+	if issue := invalidAction(branch); issue != "" {
+		t.Fatal(issue)
+	}
+	for _, key := range []string{"label", "value"} {
+		old := str(entry, key)
+		entry[key] = old + "x"
+		if invalidAction(branch) == "" {
+			t.Fatal("accepted oversized", key)
+		}
+		entry[key] = old
+	}
+	publicationMap(sw["switch"])["cases"] = []any{strings.Repeat("😀", 251)}
+	if invalidAction(sw) == "" {
+		t.Fatal("accepted oversized switch case")
+	}
+}

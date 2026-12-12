@@ -202,8 +202,13 @@ func dtoRecord(v any) *Issue {
 func dtoAny(any) *Issue { return nil }
 
 var (
-	dtoNonBlank     = dtoMatches("[^\\s\\p{Z}\\x0b\\x{feff}]")
-	dtoName         = dtoNotBlank(100)
+	dtoNonBlank = dtoMatches("[^\\s\\p{Z}\\x0b\\x{feff}]")
+	dtoName     = func(v any) *Issue {
+		if name, ok := v.(string); ok && strings.ContainsRune(name, 0) {
+			return &Issue{Message: "名称不能包含空字符"}
+		}
+		return dtoNotBlank(100)(v)
+	}
 	dtoID           = dtoMatches("^[A-Za-z0-9_-]{1,64}$")
 	dtoReference    = dtoMatches("^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
 	dtoVariable     = dtoMatches("^[A-Za-z_][A-Za-z0-9_]{0,127}$")

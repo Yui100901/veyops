@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"strings"
 
 	"github.com/Yui100901/veyops/internal/flowjoin"
 	"github.com/Yui100901/veyops/internal/flowruntime"
@@ -28,9 +29,12 @@ func (n *nodeRun) write(ctx context.Context, tx *sql.Tx, status, log string, out
 		str := string(data)
 		raw = &str
 	}
+	// JSON permits escaped NULs, PostgreSQL text does not. A log message
+	// from an old publication must not strand the server's FIFO head.
+	log = strings.ReplaceAll(privateValue.ReplaceAllString(log, "$1[REDACTED]"), "\x00", "\uFFFD")
 	result, err := tx.ExecContext(ctx, `update execution_node_runs set status=$1,log=$2,output_json=$3,started_at=$4,finished_at=$5,
   evidence_json=coalesce($6,evidence_json) where id=$7 and status=$8 and task_id is null and dispatch_json is null`,
-		status, privateValue.ReplaceAllString(log, "${1}[REDACTED]"), raw, started, finished, evidence, n.id, n.status)
+		status, log, raw, started, finished, evidence, n.id, n.status)
 	if err != nil {
 		return err
 	}

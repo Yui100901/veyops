@@ -52,8 +52,29 @@ func TestRejectUnrecognizedWork(t *testing.T) {
 		n["id"] = "n"
 		flow := object{"nodes": []any{object{"id": "s", "type": "START"}, n, object{"id": "e", "type": "END"}},
 			"edges": []any{object{"from": "s", "to": "n"}, object{"from": "n", "to": "e"}}}
-		if _, err := Select(flow, object{"inputs": object{"value": "x"}}); !errors.Is(err, ErrUnsupported) {
+		if _, _, err := Select(flow, object{"inputs": object{"value": "x"}}); !errors.Is(err, ErrUnsupported) {
 			t.Fatalf("accepted %v: %v", n, err)
+		}
+	}
+}
+
+func TestOnlySelectedDecisionsRequireInput(t *testing.T) {
+	flow := object{"model": "FLOW_V2", "nodes": []any{
+		object{"id": "s", "type": "START"},
+		object{"id": "branch", "type": "CONDITION", "condition": object{"parameterKey": "MODE", "value": "manual"}},
+		object{"id": "input", "type": "SWITCH", "switch": object{"cases": []any{"run"}}},
+		object{"id": "e", "type": "END"},
+	}, "edges": []any{
+		object{"from": "s", "to": "branch"},
+		object{"from": "branch", "to": "input", "when": "TRUE"},
+		object{"from": "branch", "to": "e", "when": "FALSE"},
+		object{"from": "input", "to": "e", "when": "CASE:0"},
+		object{"from": "input", "to": "e", "when": "DEFAULT"},
+	}}
+	for mode, want := range map[string]string{"manual": "input", "auto": ""} {
+		_, missing, err := Select(flow, object{"inputs": object{"parameters": object{"MODE": mode}}})
+		if err != nil || missing != want {
+			t.Fatalf("mode %s needs %q, want %q (%v)", mode, missing, want, err)
 		}
 	}
 }

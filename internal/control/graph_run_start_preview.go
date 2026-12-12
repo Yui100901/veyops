@@ -88,7 +88,15 @@ func (q *request) currentRunPublication(in graphStart, replay bool) (*controlRun
 	if flow["model"] != "FLOW_V2" || at(def, "canvas", "model") != "FLOW_V2" {
 		return nil, reject(409, "此执行流使用旧版编排，请发布简化执行链（FLOW_V2）后运行")
 	}
+	// Older publications may predate the name check. Reject them before
+	// writing flow_name or a node name to a PostgreSQL text column.
+	if strings.ContainsRune(field(flow, "name"), 0) {
+		return nil, reject(400, "执行流名称不能包含空字符")
+	}
 	for _, n := range items(flow["nodes"]) {
+		if strings.ContainsRune(field(obj(n), "name"), 0) {
+			return nil, reject(400, "节点名称不能包含空字符")
+		}
 		switch at(n, "type") {
 		case "APPROVAL", "DEPLOY_ARTIFACT", "ROLLBACK_ARTIFACT", "HEALTH_CHECK":
 			return nil, reject(400, "请移除旧受管发布节点，使用命令节点设置部署和检查")
@@ -174,9 +182,16 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 		}
 	}
 	snapshot := object{"inputs": inputs, "environmentSet": nil, "checkoutProvenance": object{}, "parameterSources": object{}, "credentials": object{}, "simplified": plan, "deliveries": object{}, "children": object{}}
-	selection, err := graphadvance.Select(flow, snapshot)
+	selection, missing, err := graphadvance.Select(flow, snapshot)
 	if err != nil {
 		return nil, controlRunUnavailable()
+	}
+	if commit && missing != "" {
+		message := "请先填写本次运行的判断条件值"
+		if in.defaults {
+			return &controlRunPlan{confirm: object{"outcome": "NEEDS_CONFIRMATION", "version": in.version, "nodeId": missing, "reason": message}}, nil
+		}
+		return nil, &problem{status: 400, message: message, planIssue: object{"code": "INPUT", "nodeId": missing, "flowId": in.flowID, "parameterId": "conditionValue", "message": message}}
 	}
 	result.server, result.selection, result.snapshot = server, selection, snapshot
 	result.digest = graphRunDigest([]any{result.graphID, in.version, in.flowID, plan})

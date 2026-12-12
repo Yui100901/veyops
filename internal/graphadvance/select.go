@@ -51,13 +51,20 @@ type route struct {
 }
 
 // Select runs the same admission and deterministic branch selection at
-// launch and after restart. No resource or host lookup is done on replay.
-func Select(flow, snapshot object) (flowruntime.Selection, error) {
+// launch and after restart. The second result identifies the first selected
+// decision that needs an input. Missing values on excluded paths do not
+// prevent a default run.
+func Select(flow, snapshot object) (flowruntime.Selection, string, error) {
 	r, err := routing(flow, snapshot, false)
 	if err != nil {
-		return flowruntime.Selection{}, err
+		return flowruntime.Selection{}, "", err
 	}
-	return r.Selection, nil
+	for _, id := range r.Selected {
+		if match, decision := r.matches[id]; decision && match == "" {
+			return r.Selection, id, nil
+		}
+	}
+	return r.Selection, "", nil
 }
 
 func routing(flow, snapshot object, resuming bool) (*route, error) {

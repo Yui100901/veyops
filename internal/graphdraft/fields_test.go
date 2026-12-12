@@ -80,6 +80,7 @@ func TestDraftDTORejectsInvalidFields(t *testing.T) {
 		{"oversized", "canvas.nodes.1.shell.timeout", func(_, _, n, _ Object) { n["shell"].(Object)["timeout"] = 7201 }},
 		{"unknown operation", "canvas.nodes.1.operation", func(_, _, n, _ Object) { n["operation"] = "PUBLISH" }},
 		{"missing operation", "canvas.nodes.1.operation", func(_, _, n, _ Object) { delete(n, "operation") }},
+		{"NUL name", "canvas.nodes.1.name", func(_, _, n, _ Object) { n["name"] = "before\x00after" }},
 		{"empty name", "canvas.nodes.1.name", func(_, _, n, _ Object) { n["name"] = "　\ufeff" }},
 		{"invalid model", "canvas.model", func(c, _, _, _ Object) { c["model"] = "v3" }},
 		{"duplicate target", "canvas.nodes.0.start.execution.serverIds.1", func(_, s, _, _ Object) { s["execution"] = Object{"serverIds": []any{dtoExampleID, dtoExampleID}} }},

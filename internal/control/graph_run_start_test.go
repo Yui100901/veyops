@@ -96,7 +96,7 @@ func testGraphRunStart(t *testing.T, driver, location string) {
 		{"id":"start","name":"Choose a route","type":"START","start":{"execution":{"serverId":"` + server + `"},"environmentEntries":[{"kind":"VARIABLE","key":"REF","value":"manual"}]}},
 		{"id":"check","name":"Check release ref","type":"CONDITION","condition":{"value":"refs/heads/release"}},
 		{"id":"wait","name":"Wait before release","type":"DELAY","delaySeconds":60},
-		{"id":"skip","name":"Skip wait","type":"LOG","message":"no release"},
+		{"id":"skip","name":"Skip wait","type":"LOG","message":"no\u0000release"},
 		{"id":"end","name":"Continue","type":"END"}
 	],"edges":[{"from":"start","to":"check"},{"from":"check","to":"wait","when":"TRUE"},{"from":"check","to":"skip","when":"FALSE"},{"from":"wait","to":"end"},{"from":"skip","to":"end"}]}`)
 	if err != nil {
@@ -105,6 +105,13 @@ func testGraphRunStart(t *testing.T, driver, location string) {
 	publish(1, flow)
 	post("preview", object{"version": 1, "inputs": object{"parameters": object{"bad": "value"}}}, 400)
 	post("preview", object{"version": 1, "inputs": object{"serverIds": []string{credential}}}, 400)
+	// Preview can display pending branches, but submitting without a
+	// decision value must not enqueue an immediately failing run.
+	noInput := post("preview", object{"version": 1}, 201)
+	if result := post("run-defaults", object{"version": 1, "idempotencyKey": "missing"}, 201); result["outcome"] != "NEEDS_CONFIRMATION" || result["nodeId"] != "check" {
+		t.Fatalf("unexpected missing input result %v", result)
+	}
+	post("run", object{"version": 1, "idempotencyKey": "missing", "expectedConfigurationHash": noInput["configurationHash"]}, 400)
 	plan := post("preview", preview, 201)
 	if plan["configurationHash"] != configHash || at(plan, "planSections", "开始配置与交付") != configHash || at(items(plan["routing"])[1], "status") != "EXCLUDED" || at(items(plan["routing"])[2], "status") != "CERTAIN" {
 		t.Fatalf("unexpected preview %s", encode(plan))
@@ -127,6 +134,10 @@ func testGraphRunStart(t *testing.T, driver, location string) {
 	}
 	if res["status"] != "SUCCESS" || at(findObject(items(res["nodes"]), "nodeId", "wait"), "status") != "SKIPPED" {
 		t.Fatalf("unexpected run %s", encode(res))
+	}
+	var log string
+	if err := q.row("select log from execution_node_runs where run_id=? and node_id='skip'", res["id"]).Scan(&log); err != nil || log != "no\uFFFDrelease" {
+		t.Fatalf("unexpected persisted log: %q, err=%v", log, err)
 	}
 	var hash, snapshot string
 	if err := q.row("select request_hash,inputs_json from execution_flow_runs where id=?", res["id"]).Scan(&hash, &snapshot); err != nil || hash != requestHash || !strings.Contains(snapshot, nonce) {
