@@ -61,6 +61,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 		a.protectionJobRoutes(r)
 	}
 	if m["mount-directories"] {
+		a.direct(r, "POST", "monitoring/servers/{id}/capacity/reclaim-check", 201, operator, (*request).reclaimFiles)
 		a.direct(r, "POST", "monitoring/servers/{id}/capacity/attribution", 201, operator, (*request).directoryAttribution)
 		a.direct(r, "POST", "monitoring/servers/{id}/capacity/directories", 201, operator, (*request).directoryAttribution)
 	}

@@ -142,7 +142,7 @@ func (q *request) graphArtifactIDs(artifacts []object) (map[string]bool, error) 
 
 func (q *request) deploymentAndTaskArtifacts() (map[string]bool, error) {
 	ids := map[string]bool{}
-	tasks, err := q.rows("select payload_json from tasks where task_type in ('PIPELINE','GRAPH_MODULE') and status in ('PENDING','RUNNING','CANCEL_REQUESTED','NEEDS_ATTENTION')")
+	tasks, err := q.rows("select payload_json from tasks where task_type in ('PIPELINE','GRAPH_MODULE','IMAGE_REBUILD') and status in ('PENDING','RUNNING','CANCEL_REQUESTED','NEEDS_ATTENTION')")
 	if err != nil {
 		return nil, err
 	}
@@ -154,6 +154,8 @@ func (q *request) deploymentAndTaskArtifacts() (map[string]bool, error) {
 		for _, a := range items(at(p, "pipeline", "deploymentArtifacts")) {
 			ids[field(obj(a), "id")] = true
 		}
+		ids[identity(at(p, "imageRebuild", "recipe", "workspaceArtifactId"))] = true
+		ids[identity(at(p, "imageRebuild", "artifactId"))] = true
 		ids[identity(at(p, "graphModule", "shell", "artifact", "instanceId"))] = true
 		ids[identity(at(p, "simplifiedAction", "plan", "workspaceSource", "artifactId"))] = true
 	}

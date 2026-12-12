@@ -29,7 +29,6 @@ type API struct {
 	WakeWorker        func()
 	probeAddress      func(context.Context, string) addressprobe.Result
 	directoryScans    mountGate
-	CapacityPlanner   *url.URL
 	RegistryTransport http.RoundTripper
 	archiveSlots      chan struct{}
 	SharedGraph       *SharedPlanGraph

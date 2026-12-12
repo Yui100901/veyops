@@ -170,9 +170,6 @@ func serve(ctx context.Context, standalone bool) error {
 				return e
 			}
 		}
-		if modules["mount-directories"] {
-			api.CapacityPlanner = target
-		}
 		if modules["registries"] {
 			api.RegistryTransport, e = registryapi.ExtraCA(os.Getenv("NODE_EXTRA_CA_CERTS"))
 			if e != nil {
