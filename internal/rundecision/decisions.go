@@ -28,6 +28,12 @@ type Result struct {
 }
 
 func Apply(ctx context.Context, db *store.Store, req Request) (Result, error) {
+	return ApplyGuarded(ctx, db, req, nil)
+}
+
+// ApplyGuarded checks the standalone worker lease inside the transaction
+// so a former worker cannot cancel a run after handing the database back.
+func ApplyGuarded(ctx context.Context, db *store.Store, req Request, guard func(context.Context, *sql.Tx) error) (Result, error) {
 	if req.ID == "" || req.Actor == "" || (req.Operation != "cancel-flow" && req.Operation != "reject-proposal") || (req.Operation == "cancel-flow" && req.Project == "") {
 		return Result{Code: 400, Message: "操作参数无效"}, nil
 	}
@@ -36,6 +42,11 @@ func Apply(ctx context.Context, db *store.Store, req Request) (Result, error) {
 		return Result{}, err
 	}
 	defer tx.Rollback()
+	if guard != nil {
+		if err := guard(ctx, tx); err != nil {
+			return Result{}, err
+		}
+	}
 	query := "select role from users where id=$1 and status='ACTIVE' and must_change_password=0"
 	if db.Dialect == "postgres" {
 		query += " for share"

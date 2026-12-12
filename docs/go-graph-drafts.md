@@ -1,15 +1,28 @@
-# 执行图草稿、模板与预览（#99）
+# 执行图编辑、发布与运行交接（#99、#103、#107）
 
-在 `GO_CONTROL_MODULES` 中加入 `execution-graphs`，并配置同数据库的 `TS_UPSTREAM`。编辑器继续使用原有项目执行图 URL。
+独立模式使用 `veyops serve`。混合部署在 `GO_CONTROL_MODULES` 中启用 `execution-graphs`，运维方案画布另启用 `operation-plans`，并将 `TS_UPSTREAM` 指向使用同一数据库的 Nest。编辑器沿用原有 URL。
 
 | 操作 | 本次实现 |
 | --- | --- |
 | 草稿读写 | Go 读取项目草稿和版本，保存时重建节点投影，重新授权并在短事务中锁住项目、核对修订、写入审计。并发修改返回 HTTP 409 和 `error.details.currentRevision`。仅移动节点时同步已发布版本的坐标。 |
 | 模板 | Go 展开最小及完整构建部署模板。每个模板都有构建并部署、仅构建、仅部署三个入口；完整模板增加检查与测试和发布后验证。源码、工作目录、镜像和目录产物配置随所属节点保存。 |
 | 编译 | `internal/graphdraft` 依据每个开始/结束配对及固定选线计算路径，区分其他入口拥有的分支与无主的死路，检查环和条件出口。忽略客户端提交的 flows。草稿允许未完成的路径，发布前执行严格检查。 |
-| 版本、发布与恢复 | Go 负责版本列表、详情、普通发布和历史版本恢复事务，在项目锁内校验引用并落库。配置了触发器的项目沿用现有发布事务，以便规则和版本一起生效。首次配置向导和旧草稿复核继续使用原服务。 |
-| 目标预览 | Go 为每批最多并行核验四台服务器，每台限时 20 秒。流式进度按完成上报，最终结果和摘要按服务器 ID 排序。部分失败保留已通过目标，整批执行仍需有效的确认摘要。 |
+| 版本、发布与恢复 | Go 负责版本列表、详情、普通发布和历史版本恢复事务，在项目锁内校验引用并落库。发布影响预览列出执行流增删改和受影响的启用规则。发布时仅调整仍有对应入口且跟随最新版的停用规则。存在启用规则时，混合部署交给 Nest 进行联动校验与发布，独立模式给出校验诊断并拒绝新发布（409）。首次配置向导和旧草稿复核继续使用原服务。 |
+| 多目标预览（混合部署） | Go 为每批最多并行核验四台服务器，每台限时 20 秒。流式进度按完成上报，最终结果和摘要按服务器 ID 排序。部分失败保留已通过目标，整批执行仍需有效的确认摘要。 |
 | 运行历史与发布批次（#103） | Go 提供项目运行历史和多机发布批次查询。历史按时间和 ID 倒序，每页最多 100 条。批次按服务器、尝试次数展示运行状态、源码提交、输入来源和登记的产物。 |
-| 当前共用逻辑 | 字段 DTO 校验和脱敏检查在共享服务中执行。运行时具体工作目录、凭据和历史产物由现有执行计划解析器解析。预览在同一批内共享已发布图及 Git 快照，实际入队时复核版本、目标和配置摘要。 |
+| 字段校验 | Go 校验 DTO、敏感内容和引用，按节点、字段和连线返回可定位的问题。字段格式错误返回 400。草稿可保存未完成的图，校验和发布会进一步核对拓扑与项目资源。 |
+| 运维方案画布 | Go 编译全部入口，验证所选入口和项目依赖，保存原始画布与入口 ID。执行和定时调度仍需 Nest。 |
 
-运行 `go test ./internal/graphdraft ./internal/control` 验证 Go 实现。两个模板的固定样例来自 TypeScript 编译器。构建 Go 网关和 TypeScript API 后，设置 `VEYOPS_TEST_GRAPH_GATEWAY` 为 Go 可执行文件的绝对路径，执行 `node --test --test-concurrency=1 apps/api/dist/tests/graph-execution-plan.test.js apps/api/dist/tests/target-batch-preview.test.js`。设置 `VEYOPS_TEST_POSTGRES_URL` 可同时运行 PostgreSQL 场景。
+## 独立模式的运行范围
+
+- 新运行支持单台目标服务器上的 `FLOW_V2` 控制流程，包括开始、日志、延时、条件、多路分支、并行、汇合和结束。手动提交校验预览摘要，默认启动需要确认目标或所选分支缺少判断输入时返回 `NEEDS_CONFIRMATION`。同一用户与项目下重复提交同一幂等键和参数会返回原运行。
+- 启动事务冻结版本、输入及服务器身份，按服务器队列和并发上限准入。内嵌 Worker 按页扫描未完成的运行，重启后仍使用原版本和延时起点。停用版本阻止新提交，已有运行可以继续。管理员可处理历史普通审批，已关联的子运行可以回传结果。取消前会检查父子关系和执行归属。
+- 源码、远端命令、工作区、产物、服务交付、多目标、创建子运行等仍需原执行服务。独立模式拒绝不支持的新运行，扫描时保留外部运行原状。含可执行动作的图可编辑和发布，能发布并不表示可以独立执行。
+
+混合部署将预览解析、启动、取消、审批及运行推进交给 Nest。切换到独立模式前，暂停触发和新提交，等原服务负责的运行结束并停止原执行器。回切前同样只保留一个执行器，避免两个进程同时写入运行状态。
+
+## 验证
+
+设置 `VEYOPS_BINARY` 为独立安装包中的可执行文件，构建 TypeScript API 以提供对照数据，分别运行 `node tools/go-wave7/graph-authoring.cjs sqlite` 和 `node tools/go-wave7/graph-progress.cjs sqlite`。将参数换成 `postgres` 可验证 PostgreSQL。使用专用测试库设置 `VEYOPS_TEST_POSTGRES_URL`。
+
+运行 `go test ./internal/graphdraft ./internal/graphadvance ./internal/control` 验证 Go 实现。两个模板的固定样例来自 TypeScript 编译器。构建 Go 网关和 TypeScript API 后，设置 `VEYOPS_TEST_GRAPH_GATEWAY` 为 Go 可执行文件的绝对路径，执行 `node --test --test-concurrency=1 apps/api/dist/tests/graph-execution-plan.test.js apps/api/dist/tests/target-batch-preview.test.js`。设置 `VEYOPS_TEST_POSTGRES_URL` 可同时运行 PostgreSQL 场景。

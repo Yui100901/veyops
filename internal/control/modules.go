@@ -212,6 +212,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	if m["execution-graphs"] {
 		a.graphDraftRoutes(r)
 		a.graphRunDetailRoutes(r)
+		a.graphRunCommandRoutes(r)
 	}
 	if m["git-catalog"] {
 		a.gitRoutes(r)

@@ -1,13 +1,11 @@
 package control
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"github.com/Yui100901/veyops/internal/graphdraft"
 	"github.com/go-chi/chi/v5"
 	"slices"
-	"time"
 )
 
 // Reconstruct the selected route from the requested publication. Compare the
@@ -85,32 +83,13 @@ func frozenServerIDs(flow, body object) []string {
 	return ids
 }
 func (a *API) graphValidationRoutes(r chi.Router) {
-	a.direct(r, "POST", graphPrefix+"/validate", 201, operator, func(q *request) (any, error) {
-		if _, e := q.graphRow(); e != nil {
-			return nil, e
-		}
-		b, e := q.body("definition")
-		if e != nil {
-			return nil, e
-		}
-		// Preserve field- and resource-specific diagnostics from their owners.
-		ctx, cancel := context.WithTimeout(q.Context(), 30*time.Second)
-		defer cancel()
-		result, e := q.graphCall(ctx, "validate", q.raw)
-		if e != nil || len(items(result["issues"])) != 0 {
-			return result, e
-		}
-		if _, e = graphdraft.Compile(obj(at(b, "definition", "canvas")), true); e != nil {
-			return object{"issues": []any{e}}, nil
-		}
-		return result, nil
-	})
+	a.direct(r, "POST", graphPrefix+"/validate", 201, operator, readSnapshot(operator, (*request).validateStoredProjectGraph))
 	a.direct(r, "POST", graphPrefix+"/flows/{flow}/preview", 201, operator, func(q *request) (any, error) {
+		if q.api.SharedGraph == nil {
+			return q.previewGraphRun()
+		}
 		if _, _, e := q.selectedGraphFlow(); e != nil {
 			return nil, e
-		}
-		if q.api.SharedGraph == nil {
-			return nil, reject(503, "执行图预览服务不可用")
 		}
 		return graphInvocation{q.raw}, nil
 	})

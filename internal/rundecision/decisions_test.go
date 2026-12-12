@@ -1,6 +1,9 @@
 package rundecision
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -74,6 +77,13 @@ func TestCancelTreeRetryAndIsolation(t *testing.T) {
 	req.Project = "elsewhere"
 	f.apply(req, 404)
 	req.Project = "p"
+	lost := errors.New("lease transferred")
+	if _, err := ApplyGuarded(t.Context(), f.db, req, func(context.Context, *sql.Tx) error { return lost }); !errors.Is(err, lost) {
+		t.Fatalf("expected a lease failure, got %v", err)
+	}
+	f.check("select status from execution_flow_runs where id='root'", "RUNNING")
+	f.check("select status from execution_flow_runs where id='child'", "WAITING")
+	f.check("select count(*) from audit_logs where action='execution-flow.cancel'", "0")
 	for i := 0; i < 2; i++ {
 		got := f.apply(req, 200)
 		if !slices.Equal(got.Runs, []string{"leaf", "child", "root"}) {

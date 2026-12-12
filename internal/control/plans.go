@@ -145,6 +145,7 @@ func savePlan(q *request) (any, error) {
 func (a *API) operationPlans(r chi.Router) {
 	a.route(r, "GET", "operation-plans", 200, signed, func(q *request) (any, error) { return q.readPlans("") })
 	a.route(r, "GET", "operation-plans/{id}/versions", 200, signed, func(q *request) (any, error) { return q.readPlans(chi.URLParam(q.Request, "id")) })
+	a.direct(r, "POST", "operation-plans/_compile", 201, operator, (*request).compileSharedPlan)
 	a.direct(r, "POST", "operation-plans", 201, operator, savePlan)
 	a.direct(r, "PATCH", "operation-plans/{id}", 200, operator, savePlan)
 	a.route(r, "DELETE", "operation-plans/{id}", 200, operator, func(q *request) (any, error) {

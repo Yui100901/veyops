@@ -6,8 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-
-	"github.com/google/uuid"
+	"unicode/utf16"
 )
 
 var planID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -42,7 +41,8 @@ func validParam(p object, v any) bool {
 	switch p["type"] {
 	case "STRING":
 		s, ok := v.(string)
-		return ok && validText(s, 0, 1024) && !strings.ContainsRune(s, 0) && (p["required"] != true || s != "")
+		// Command parameters in the original API use JavaScript String.length.
+		return ok && len(utf16.Encode([]rune(s))) <= 1024 && !strings.ContainsRune(s, 0) && (p["required"] != true || s != "")
 	case "NUMBER":
 		_, ok := v.(float64)
 		return ok
@@ -60,13 +60,13 @@ func validateParams(params []any) error {
 		if !known(p, "name", "type", "description", "defaultValue", "required") || !planParam.MatchString(name) || seen[name] || !slices.Contains([]string{"STRING", "NUMBER", "BOOLEAN"}, field(p, "type")) || !stringField(p, "description", 0, 200, true) {
 			return reject(400, "方案参数定义无效")
 		}
-		if x, ok := p["required"]; ok {
+		if x, ok := p["required"]; ok && x != nil {
 			if _, ok = x.(bool); !ok {
 				return reject(400, "必填标记无效")
 			}
 		}
 		if x, ok := p["defaultValue"]; ok && !validParam(p, x) {
-			return reject(400, "方案参数默认值无效")
+			return reject(400, "参数 "+name+" 不符合定义")
 		}
 		seen[name] = true
 	}
@@ -206,17 +206,15 @@ func (q *request) planDefinition() (object, error) {
 		}
 	}
 	hasSteps := len(items(o["steps"]))+len(items(o["preChecks"]))+len(items(o["postChecks"])) > 0
-	if o["canvas"] != nil {
+	if _, supplied := o["canvas"]; supplied {
 		if obj(o["canvas"]) == nil || o["chain"] != nil || hasSteps {
-			return nil, reject(400, "请选择一种方案定义")
+			return nil, reject(400, "请选择一种运维方案定义")
 		}
-		if p := o["projectId"]; p != nil {
-			if _, err := uuid.Parse(field(o, "projectId")); err != nil {
-				return nil, reject(400, "所属项目无效")
-			}
+		if o["projectId"] != nil && !buildFilterID(field(o, "projectId")) {
+			return nil, reject(400, "projectId must be a UUID")
 		}
 		// The published canvas uses the same compiler as project execution graphs.
-		entry, err := q.compilePlan()
+		entry, err := compilePlanCanvas(o)
 		if err != nil {
 			return nil, err
 		}
@@ -225,13 +223,13 @@ func (q *request) planDefinition() (object, error) {
 		return nil, reject(400, "项目和开始节点只用于公共执行图")
 	} else if o["chain"] != nil {
 		if hasSteps {
-			return nil, reject(400, "请选择一种方案定义")
+			return nil, reject(400, "请选择一种运维方案定义")
 		}
 		if e = validateChain(obj(o["chain"])); e != nil {
 			return nil, e
 		}
 	} else if len(items(o["steps"])) == 0 {
-		return nil, reject(400, "方案缺少执行步骤")
+		return nil, reject(400, "运维方案缺少执行链")
 	}
 	return o, nil
 }

@@ -10,10 +10,13 @@ import (
 
 type Object = map[string]any
 type Issue struct {
-	Flow    string `json:"flowId,omitempty"`
-	Node    string `json:"nodeId,omitempty"`
-	Field   string `json:"fieldId,omitempty"`
-	Message string `json:"message"`
+	Flow     string `json:"flowId,omitempty"`
+	Node     string `json:"nodeId,omitempty"`
+	Field    string `json:"fieldId,omitempty"`
+	Message  string `json:"message"`
+	Edge     Object `json:"edge,omitempty"`
+	Section  string `json:"fieldSection,omitempty"`
+	Severity string `json:"severity,omitempty"`
 }
 
 func (i *Issue) Error() string      { return i.Message }
@@ -54,17 +57,17 @@ func walk(start string, next func(string) []string) map[string]bool {
 func (g graph) scope(p Object) (scope, error) {
 	s := scope{start: str(p, "startId"), end: str(p, "endId"), included: map[int]bool{}, allowed: maps.Clone(g.out), selection: map[string]bool{}}
 	if str(g.nodes[s.start], "type") != "START" || str(g.nodes[s.end], "type") != "END" {
-		return s, &Issue{s.start, s.start, "endId", "执行流必须配对画布中的开始和结束节点"}
+		return s, &Issue{Flow: s.start, Node: s.start, Field: "endId", Message: "执行流必须配对画布中的开始和结束节点"}
 	}
 	if raw, ok := p["edgeSelections"]; ok {
 		sel, ok := raw.(Object)
 		if !ok {
-			return s, &Issue{s.start, s.start, "edgeSelections", "选线配置无效"}
+			return s, &Issue{Flow: s.start, Node: s.start, Field: "edgeSelections", Message: "选线配置无效"}
 		}
 		for id, value := range sel {
 			targets, ok := value.([]any)
 			if !ok || len(targets) == 0 || dynamic(g.nodes[id], g.out[id], g.edges) {
-				return s, &Issue{s.start, id, "edgeSelections", "固定选线无效"}
+				return s, &Issue{Flow: s.start, Node: id, Field: "edgeSelections", Message: "固定选线无效"}
 			}
 			indices := []int{}
 			seen := map[string]bool{}
@@ -76,7 +79,7 @@ func (g graph) scope(p Object) (scope, error) {
 				}
 			}
 			if len(seen) != len(targets) {
-				return s, &Issue{s.start, id, "edgeSelections", "固定选线必须指向不同的普通出线"}
+				return s, &Issue{Flow: s.start, Node: id, Field: "edgeSelections", Message: "固定选线必须指向不同的普通出线"}
 			}
 			s.allowed[id] = indices
 			s.selection[id] = true
@@ -109,7 +112,7 @@ func dynamic(node Object, indices []int, edges []edge) bool {
 		return true
 	case "DEPLOY_ARTIFACT", "ROLLBACK_ARTIFACT":
 		for _, i := range indices {
-			if edges[i].when != "" {
+			if edges[i].when == "SUCCESS" || edges[i].when == "PARTIAL_SUCCESS" {
 				return true
 			}
 		}
@@ -133,7 +136,11 @@ func validOut(n Object, labels []string) bool {
 	case "SWITCH":
 		want = []string{"DEFAULT"}
 		v, _ := n["switch"].(Object)
-		for i := range list(v, "cases") {
+		cases := list(v, "cases")
+		if cases == nil {
+			return false
+		}
+		for i := range cases {
 			want = append(want, fmt.Sprintf("CASE:%d", i))
 		}
 	case "DEPLOY_ARTIFACT", "ROLLBACK_ARTIFACT":
@@ -167,8 +174,14 @@ func (g graph) derive(s scope, p Object, owners map[int]bool) (Object, error) {
 	nodes, edges := []any{}, []any{}
 	incoming := map[string]int{}
 	adj := map[string][]string{}
-	var err error
+	var err, outletError error
+	issue := func(id, reason string, edge Object) error {
+		return &Issue{Flow: s.start, Node: id, Edge: edge, Message: fmt.Sprintf("「%s」 → 「%s」 · %s", str(g.nodes[s.start], "name"), str(g.nodes[id], "name"), reason)}
+	}
 	visited := walk(s.start, func(id string) []string {
+		if err != nil {
+			return nil
+		}
 		node := g.nodes[id]
 		nodes = append(nodes, node)
 		var next, labels []string
@@ -176,7 +189,8 @@ func (g graph) derive(s scope, p Object, owners map[int]bool) (Object, error) {
 			e := g.edges[n]
 			if !s.included[n] {
 				if dynamic(node, g.out[id], g.edges) || s.selection[id] || !owners[n] {
-					err = &Issue{s.start, id, "", "出线无法到达已配对的结束节点"}
+					err = issue(id, "通往「"+str(g.nodes[e.to], "name")+"」的出线无法到达已配对的结束节点。路径必须全部到达对应结束，请检查连线或配置执行流范围", e.data)
+					return nil
 				}
 				continue
 			}
@@ -185,8 +199,27 @@ func (g graph) derive(s scope, p Object, owners map[int]bool) (Object, error) {
 			incoming[e.to]++
 			next = append(next, e.to)
 		}
-		if !validOut(node, labels) {
-			err = &Issue{s.start, id, "", "节点连线不完整，请检查入口与出口"}
+		if id != s.end && (node["type"] == "END" || len(next) == 0) {
+			err = issue(id, "路径必须全部到达已配对的结束节点，请检查连线", nil)
+			return nil
+		}
+		// A dead path takes precedence over an invalid outlet count. Remember
+		// the first outlet diagnostic without overwriting the offending edge.
+		if outletError == nil && !validOut(node, labels) {
+			seen := map[string]bool{}
+			var duplicate Object
+			for _, index := range s.allowed[id] {
+				e := g.edges[index]
+				if !s.included[index] || e.when == "" {
+					continue
+				}
+				if seen[e.when] {
+					duplicate = e.data
+					break
+				}
+				seen[e.when] = true
+			}
+			outletError = &Issue{Flow: s.start, Node: id, Edge: duplicate, Message: "节点「" + str(node, "name") + "」的连线不完整。检查入口与出口，每个条件或发布结果出口须连接一条线"}
 		}
 		adj[id] = next
 		return next
@@ -195,12 +228,15 @@ func (g graph) derive(s scope, p Object, owners map[int]bool) (Object, error) {
 		return nil, err
 	}
 	if !visited[s.end] {
-		return nil, &Issue{s.start, s.start, "", "没有通往所选结束节点的路径"}
+		return nil, &Issue{Message: "「" + str(g.nodes[s.start], "name") + "」没有通往所选结束节点的路径"}
 	}
 	for id := range s.selection {
 		if !visited[id] {
-			return nil, &Issue{s.start, id, "edgeSelections", "固定选线不在有效路径中"}
+			return nil, &Issue{Flow: s.start, Node: id, Field: "edgeSelections", Message: "固定选线不在有效路径中"}
 		}
+	}
+	if outletError != nil {
+		return nil, outletError
 	}
 	queue := []string{s.start}
 	count := 0
@@ -216,7 +252,7 @@ func (g graph) derive(s scope, p Object, owners map[int]bool) (Object, error) {
 		}
 	}
 	if count != len(visited) {
-		return nil, &Issue{s.start, s.start, "", "执行流包含环"}
+		return nil, &Issue{Flow: s.start, Message: "「" + str(g.nodes[s.start], "name") + "」 · 执行流包含环、断开的节点或无法到达的结束节点"}
 	}
 	flow := Object{"id": s.start, "name": g.nodes[s.start]["name"], "model": "FLOW_V2", "nodes": nodes, "edges": edges}
 	for _, key := range []string{"serviceId", "edgeSelections"} {
@@ -233,7 +269,7 @@ func Compile(canvas Object, strict bool) (Object, error) {
 	g := graph{nodes: map[string]Object{}, out: map[string][]int{}}
 	taken := map[string]bool{}
 	for _, k := range []string{"nodes", "templates", "edges", "endpoints"} {
-		if _, ok := canvas[k].([]any); !ok {
+		if values, ok := canvas[k].([]any); !ok || values == nil {
 			return nil, &Issue{Field: k, Message: "画布集合无效"}
 		}
 	}
@@ -301,7 +337,7 @@ func Compile(canvas Object, strict bool) (Object, error) {
 		flows = append(flows, flow)
 	}
 	if strict && len(flows) == 0 {
-		return nil, &Issue{Message: "请选择至少一个有效执行流"}
+		return nil, &Issue{Message: "每张图须包含 1 到 50 个执行流"}
 	}
 	return Object{"canvas": canvas, "flows": flows}, nil
 }
