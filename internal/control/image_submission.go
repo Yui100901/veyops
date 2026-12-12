@@ -242,7 +242,7 @@ func (q *request) submitImages() (any, error) {
 				}
 			}
 			op["engineIds"] = engines
-			task, err := q.enqueueImage(op, participants, dest, "", 0)
+			task, err := q.enqueueImage(op, participants, dest, "")
 			if err != nil {
 				return nil, err
 			}
@@ -252,7 +252,7 @@ func (q *request) submitImages() (any, error) {
 	})
 }
 
-func (q *request) enqueueImage(op object, participants []sshTarget, destinations []string, key string, archiveCount int) (object, error) {
+func (q *request) enqueueImage(op object, participants []sshTarget, destinations []string, key string) (object, error) {
 	settings, _, _, err := q.operationDefaults(selectedHosts{})
 	if err != nil {
 		return nil, err
@@ -260,16 +260,27 @@ func (q *request) enqueueImage(op object, participants []sshTarget, destinations
 	action, ref := field(op, "operation"), field(op, "reference")
 	label := taskImageLabels[action]
 	name := label + " · " + catalog.ImageLabel(ref, field(op, "imageId"))
-	if archiveCount > 1 {
-		name += fmt.Sprintf(" 等 %d 个镜像", archiveCount)
+	archive, importing := op["archive"].(uploadManifest)
+	if len(archive.Images) > 1 {
+		name += fmt.Sprintf(" 等 %d 个镜像", len(archive.Images))
 	}
 	payload := object{"imageOperation": op, "steps": []object{{"name": label, "command": ""}},
 		"strategy": "PARALLEL", "failurePolicy": "CONTINUE", "timeout": settings["defaultOperationTimeoutSeconds"], "maxParallel": settings["defaultMaxParallelTargets"]}
+	if importing {
+		payload["strategy"], payload["failurePolicy"], payload["maxParallel"] = "SEQUENTIAL", "STOP", 1
+	}
 	id, err := q.enqueueOperation(operationSubmission{kind: "IMAGE_OPERATION", name: name, payload: payload, targets: participants, confirmation: nullText(key)})
 	if err != nil {
 		return nil, err
 	}
 	details := object{"reference": ref, "targetServerIds": destinations}
+	if importing {
+		ids := make([]string, len(archive.Images))
+		for i, im := range archive.Images {
+			ids[i] = im.ImageID
+		}
+		details = object{"targetServerId": participants[0].ID, "checksum": archive.Checksum, "sizeBytes": archive.SizeBytes, "imageIds": ids}
+	}
 	task := object{"id": id, "name": name, "reference": ref}
 	if source, ok := op["source"].(sshTarget); ok {
 		details["sourceServerId"], task["serverId"] = source.ID, source.ID

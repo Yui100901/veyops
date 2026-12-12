@@ -86,6 +86,8 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 		a.route(r, "GET", "images/exports/{taskId}/{serverId}", 200, operator, (*request).imageExportDownload)
 	}
 	if m["image-operations"] {
+		a.direct(r, "POST", imagePreviewPath, 201, operator, (*request).previewImageImport)
+		a.direct(r, "POST", "images/servers/{id}/imports/{upload}/confirm", 201, operator, (*request).confirmImageImport)
 		a.direct(r, "POST", "images/operations/delete-preview", 201, operator, (*request).previewImageDeletion)
 		a.direct(r, "POST", "images/operations", 201, operator, (*request).submitImages)
 	}

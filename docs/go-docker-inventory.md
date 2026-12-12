@@ -15,3 +15,13 @@
 启用 `GO_CONTROL_MODULES=image-rebuilds` 后，执行重建的 POST 由 Go 处理。预览发现构建参数变化时，调用方须显式确认。确认时会再次检查本项目变量集合中的键、公开属性和修订。每个预览至多入队一次，同一用户重试可凭预览 ID 取回任务，即使预览缓存已经清理。
 
 镜像重建 Worker 在调用 Engine 前按确认的修订读取变量。队列和审计保存变量引用，构建输出使用本次运行独立的标签。
+
+### 镜像操作与离线导入
+
+启用 `image-operations` 后，Go 接收镜像操作、删除预览和离线导入的请求。提交前会核对所有参与服务器、凭据修订和 Engine 身份。同一批次的任务、目标和审计记录在一个事务中写入。删除需要提交预览摘要，入队时和执行前都会复核镜像引用和产物保护。入队成功后，各目标分别记录执行结果。
+
+离线导入只接受 Docker save 归档及其 gzip 压缩包。预览会核对配置、分层摘要、可选的 OCI 索引、标签、目标平台和同名镜像。单份上传上限为 2 GiB，外层 tar 展开和镜像层解压各限 8 GiB。一次最多 100 个镜像条目。多个架构共用同一个标签时，请先按目标平台单独导出。
+
+`DATA_DIR/image-imports` 最多暂存 16 份预览。预览绑定账号、目标服务器及其连接配置、Engine 和原始归档摘要，有效期 30 分钟。未完成的上传保留最多 6 小时后可回收。Worker 每 10 分钟巡检一次，新上传前也会清理过期文件。确认使用同一文件系统的硬链接把归档交给任务，Worker 会再次校验私有副本。重复确认返回原任务，已删除任务需要重新上传。
+
+`TestImageSubmissions` 和 `TestImageImportHTTP` 使用本地 SSH 转发与模拟 Engine。在测试环境设置 `VEYOPS_TEST_POSTGRES_URL` 可同时验证 SQLite、PostgreSQL。Docker CI 中的 `TestLiveDownload` 和 `TestLiveEngineImageOperations` 分别验证平台导出的压缩包和跨引擎导入。

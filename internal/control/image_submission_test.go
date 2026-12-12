@@ -17,11 +17,11 @@ import (
 )
 
 type imageHTTPFixture struct {
-	q                                      *request
-	router                                 http.Handler
-	server, dest, token, id, registry      string
-	changed, busy, moved, rotated, offline atomic.Bool
-	probes                                 atomic.Int32
+	q                                                *request
+	router                                           http.Handler
+	server, dest, token, id, registry                string
+	changed, busy, moved, rotated, offline, replaced atomic.Bool
+	probes                                           atomic.Int32
 }
 
 func setupImageHTTP(t *testing.T, driver, location string) *imageHTTPFixture {
@@ -69,7 +69,11 @@ func setupImageHTTP(t *testing.T, driver, location string) *imageHTTPFixture {
 				if f.rotated.Swap(false) {
 					f.put(t, "update servers set username='other' where id=?", id)
 				}
-				fmt.Fprintf(w, `{"ID":%q,"Architecture":"x86_64"}`, id)
+				engine := id
+				if f.replaced.Load() {
+					engine += "-replacement"
+				}
+				fmt.Fprintf(w, `{"ID":%q,"Architecture":"x86_64"}`, engine)
 			case p == "/version":
 				fmt.Fprint(w, `{"Os":"linux","Arch":"amd64"}`)
 			case p == "/images/json":

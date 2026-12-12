@@ -603,9 +603,10 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 | --- | --- |
 | `GET /images/servers/:id` | 通过 SSH 同步镜像，返回 `observedAt`、`stale`、镜像 ID、标签、Digest 和项目产物关联。 |
 | `GET /images/registries/:id`、`GET /images/registries/:id/tags?repository=team/app` | 分页列出镜像库或标签，可用 `after` 续页。目录的 `repositoryArtifacts` 按镜像库路径列出已登记产物版本。标签页返回本库的 `artifacts`，存在候选产物时还返回本页的 `tagDigests`，值为当前 manifest 摘要或表示未核验的 `null`。 |
-| `POST /images/operations` | 管理员或运维员创建拉取、迁移、导出或删除任务。拉取使用 `references`；已有镜像使用 `images` 指定来源服务器和完整镜像 ID。迁移可指定多个 `targetServerIds`。 |
+| `POST /images/operations/delete-preview` | 用 `images` 核对引用、产物保护和镜像身份。返回逐项原因、`canDelete` 和供确认使用的 `review`。 |
+| `POST /images/operations` | 管理员或运维员可拉取、迁移、导出、删除、添加或移除本地标签、推送仓库、创建容器。拉取使用 `references`，已有镜像用 `images` 指定来源服务器和完整镜像 ID。迁移可指定多个 `targetServerIds`。删除时用 `deleteReview` 传入预览的 `review` 值。 |
 | `GET /images/exports/:taskId/:serverId` | 下载当前用户有权读取的已完成导出。导出到服务器时，创建任务传 `destination: "SERVER_DIRECTORY"`、目标和绝对目录。 |
-| `POST /images/servers/:serverId/imports/preview` | 管理员或运维员以 `application/octet-stream` 上传 Docker 镜像归档。响应包含临时上传 ID、归档 SHA-256、镜像 ID、标签、平台、目标平台和校验结果。 |
+| `POST /images/servers/:serverId/imports/preview` | 管理员或运维员以 `application/octet-stream` 上传 Docker save 归档。支持 tar 和 gzip，上传上限为 2 GiB，预览有效期为 30 分钟。响应包含临时上传 ID、归档 SHA-256、镜像 ID、标签、平台、目标平台和校验结果。 |
 | `POST /images/servers/:serverId/imports/:uploadId/confirm` | 在同一账号、同一目标下复核归档并提交导入任务。重复确认同一次上传返回已有任务。可在任务中心查看结果。 |
 
 ### 按环境核对实机版本

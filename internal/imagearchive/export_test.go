@@ -114,6 +114,10 @@ func TestLiveDownload(t *testing.T) {
 	if r.Bytes != int64(len(b)) || r.Checksum != hex.EncodeToString(sum[:]) || r.ImageID != im.ID || r.EngineID != info.Info.ID {
 		t.Fatal(r)
 	}
+	preview, err := Receive(ctx, dir, uuid.NewString(), bytes.NewReader(b), 128<<20)
+	if err != nil || len(preview.Images) != 1 || preview.Images[0].ImageID != r.Config || preview.Checksum != r.Checksum {
+		t.Fatal("cannot import platform export", preview, err)
+	}
 	gz, e := gzip.NewReader(bytes.NewReader(b))
 	if e != nil {
 		t.Fatal(e)

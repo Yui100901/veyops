@@ -245,6 +245,7 @@ func serve(ctx context.Context, standalone bool) error {
 				queue.ImageDownloads = true
 				worker.ImageDownload = api.ImageDownload(env("DATA_DIR", "data"))
 				if modules["image-operations"] {
+					worker.Maintenance = append(worker.Maintenance, periodicScan(10*time.Minute, api.SweepImagePreviews))
 					queue.ImageOperations = true
 					worker.ImageDownload = api.ImageOperation(env("DATA_DIR", "data"))
 					worker.ImageTransfer = api.ImageTransfer(env("DATA_DIR", "data"))

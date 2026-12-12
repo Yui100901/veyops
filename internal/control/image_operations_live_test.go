@@ -4,9 +4,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Yui100901/docker-manager/sdk/engine"
+	"github.com/Yui100901/veyops/internal/imagearchive"
 	"github.com/Yui100901/veyops/internal/secrets"
 	"github.com/Yui100901/veyops/internal/store"
 	"github.com/Yui100901/veyops/internal/taskworker"
@@ -145,31 +143,30 @@ func TestLiveEngineImageOperations(t *testing.T) {
 	// Use the confirmed upload layout and the public SDK's real Docker-save stream.
 	id := uuid.NewString()
 	key := "logs/2026/01/" + id + ".log"
-	if err = os.MkdirAll(filepath.Join(dir, filepath.Dir(key)), 0700); err != nil {
-		t.Fatal(err)
-	}
-	f, err := os.Create(filepath.Join(dir, key+".image-import.tar"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	hash := sha256.New()
+	upload := uuid.NewString()
 	body, err := src.ImageSave(ctx, []string{ref})
 	if err != nil {
 		t.Fatal(err)
 	}
-	size, err := io.Copy(io.MultiWriter(f, hash), body)
+	m.Archive, err = imagearchive.Receive(ctx, dir, upload, body, 64<<20)
 	body.Close()
-	f.Close()
+	if err != nil || len(m.Archive.Images) != 1 || m.Archive.Images[0].ImageID != srcImage.ID || !slices.Contains(m.Archive.Images[0].Tags, ref) {
+		t.Fatal("inspect real docker save", err, m.Archive)
+	}
+	stat, err := imagearchive.Verify(ctx, dir, upload, m.Archive)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err = imagearchive.Retain(dir, upload, id, key, stat); err != nil {
+		t.Fatal(err)
+	}
+	imagearchive.Release(dir, upload)
 	job := &taskworker.Job{ID: id, LogKey: key}
-	m.Archive = uploadManifest{Checksum: hex.EncodeToString(hash.Sum(nil)), SizeBytes: size, Images: []archivedImage{{ImageID: srcImage.ID, OS: srcImage.Os, Architecture: srcImage.Architecture, Variant: srcImage.Variant, Tags: []string{ref}}}}
 	defer dst.ImageRemove(context.Background(), ref, client.ImageRemoveOptions{})
 	if err = q.importImages(ctx, dst, m, job, dir, server, func(context.Context) error { return nil }, evidence); err != nil {
 		t.Fatal("upload to second daemon", err)
 	}
-	if err = os.Truncate(f.Name(), size-1); err != nil {
+	if err = os.Truncate(filepath.Join(dir, key+".image-import.tar"), m.Archive.SizeBytes-1); err != nil {
 		t.Fatal(err)
 	}
 	if err = q.importImages(ctx, dst, m, job, dir, server, func(context.Context) error { return nil }, evidence); err == nil {

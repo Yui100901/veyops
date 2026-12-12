@@ -199,11 +199,15 @@ func (a *API) handle(q *request, w http.ResponseWriter, method, path string, per
 			return nil, err
 		}
 	}
-	if write && path == packagePreviewPath {
+	if write && (path == packagePreviewPath || path == imagePreviewPath) {
 		rc := http.NewResponseController(w)
 		_ = rc.SetReadDeadline(time.Now().Add(10 * time.Minute))
 		defer rc.SetReadDeadline(time.Time{})
-		q.Body = http.MaxBytesReader(w, q.Body, packageLimit+(2<<20))
+		limit := int64(packageLimit + (2 << 20))
+		if path == imagePreviewPath {
+			limit = imageUploadLimit
+		}
+		q.Body = http.MaxBytesReader(w, q.Body, limit)
 		return f(q)
 	}
 	if write {
