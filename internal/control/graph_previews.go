@@ -25,6 +25,7 @@ type graphTargetResult struct {
 	err     error
 }
 type previewJob struct {
+	native        *nativeGraphBatch
 	q             *request
 	ids           []string
 	path          string
@@ -33,6 +34,9 @@ type previewJob struct {
 }
 
 func (q *request) preparePreview() (previewJob, error) {
+	if q.api.SharedGraph == nil {
+		return q.prepareNativeBatch()
+	}
 	flow := chi.URLParam(q.Request, "flow")
 	var j previewJob
 	if !flowPath.MatchString(flow) {
@@ -94,7 +98,13 @@ func (j previewJob) run(progress func(object)) (object, error) {
 					return
 				}
 				child, stop := context.WithTimeout(ctx, j.targetTimeout)
-				r, e := j.q.graphCall(child, j.path+"/"+j.ids[i], []byte("{}"))
+				var r object
+				var e error
+				if j.native != nil {
+					r, e = j.native.preview(i)
+				} else {
+					r, e = j.q.graphCall(child, j.path+"/"+j.ids[i], []byte("{}"))
+				}
 				if errors.Is(e, context.DeadlineExceeded) {
 					e = reject(504, "目标服务器预览超时")
 				}
@@ -158,9 +168,12 @@ func (j previewJob) run(progress func(object)) (object, error) {
 		passed := slices.DeleteFunc(targets, func(x object) bool { return x == nil })
 		return nil, &problem{status: first, message: field(failed[0], "message"), planIssue: obj(failed[0]["planIssue"]), details: object{"targetFailures": failed, "targets": passed}}
 	}
+	return object{"configurationHash": batchDigest(hashes), "targets": targets}, nil
+}
+func batchDigest(hashes [][2]string) string {
 	b, _ := json.Marshal(hashes)
 	s := sha256.Sum256(b)
-	return object{"configurationHash": hex.EncodeToString(s[:]), "targets": targets}, nil
+	return hex.EncodeToString(s[:])
 }
 func (j previewJob) serve(w http.ResponseWriter) {
 	ctx, cancel := context.WithCancel(j.q.Context())

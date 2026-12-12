@@ -113,11 +113,39 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 	flow := result.flow
 	nodes := items(flow["nodes"])
 	start := findObject(nodes, "type", "START")
-	config := obj(start["start"])
-	end := obj(findObject(nodes, "type", "END")["finish"])
 	fixed := frozenServerIDs(flow, nil)
 	if in.defaults && len(fixed) != 1 {
 		return &controlRunPlan{confirm: object{"outcome": "NEEDS_CONFIRMATION", "version": in.version, "nodeId": start["id"], "reason": "请先确认本次运行的执行服务器"}}, nil
+	}
+	src, err := q.controlSource(in, result)
+	if err != nil {
+		return nil, err
+	}
+	target, err := q.controlRunTarget(in, start, fixed, commit)
+	if err != nil {
+		return nil, err
+	}
+	return src.plan(in, target, commit)
+}
+
+// Resolve shared inputs once per transaction. All members of a batch must see
+// the same publication, project variables and workspace policy. The snapshot
+// is immutable and does not hold a database transaction during streaming.
+type controlRunSource struct {
+	graphID, slug string
+	flow, env     object
+	entries       []any
+	root          any
+	hasRunner     bool
+}
+
+func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*controlRunSource, error) {
+	flow := publication.flow
+	nodes := items(flow["nodes"])
+	config := obj(findObject(nodes, "type", "START")["start"])
+	end := obj(findObject(nodes, "type", "END")["finish"])
+	if at(config, "execution", "location") == "MANAGER" || at(config, "execution", "groupId") != nil {
+		return nil, reject(400, "请按服务器预览已配置的执行目标")
 	}
 	for _, n := range nodes {
 		switch at(n, "type") {
@@ -136,13 +164,8 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 		len(items(end["artifacts"])) > 0 || end != nil && !known(end, "workspaceRetention", "artifacts") {
 		return nil, controlRunUnavailable()
 	}
-	target, err := q.controlRunTarget(in, start, fixed, commit)
-	if err != nil {
-		return nil, err
-	}
-	server := field(target, "id")
 	var slug string
-	if err = q.row("select slug from projects where id=? and deleted_at is null", in.project).Scan(&slug); err != nil {
+	if err := q.row("select slug from projects where id=? and deleted_at is null", in.project).Scan(&slug); err != nil {
 		return nil, err
 	}
 	settings, _, _, err := q.operationDefaults(selectedHosts{ProjectIDs: []string{in.project}})
@@ -153,12 +176,22 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 	if err != nil {
 		return nil, err
 	}
+	return &controlRunSource{graphID: publication.graphID, slug: slug, flow: flow, env: env, entries: entries, root: settings["targetWorkspaceRoot"], hasRunner: q.api.GraphRunner != nil}, nil
+}
+
+func (src *controlRunSource) plan(in graphStart, target object, commit bool) (*controlRunPlan, error) {
+	flow, env, entries := src.flow, src.env, src.entries
+	nodes := items(flow["nodes"])
+	config := obj(findObject(nodes, "type", "START")["start"])
+	end := obj(findObject(nodes, "type", "END")["finish"])
+	result := &controlRunPlan{graphID: src.graphID, flow: flow}
+	server := field(target, "id")
 	finish := object{"workspaceRetention": firstValue(end["workspaceRetention"], "KEEP_ON_FAILURE")}
 	if end["artifacts"] != nil {
 		finish["artifacts"], finish["pathArtifactDefinitionIds"], finish["images"] = []any{}, []any{}, []any{}
 	}
 	plan := object{
-		"placement":      object{"location": "TARGET", "target": target, "root": settings["targetWorkspaceRoot"], "projectSlug": slug},
+		"placement":      object{"location": "TARGET", "target": target, "root": src.root, "projectSlug": src.slug},
 		"buildSelection": object{"serverIds": []any{server}, "groupIds": []any{}, "strategy": "PARALLEL", "maxParallel": 1, "failurePolicy": "CONTINUE"},
 		"sources":        []any{}, "environment": env, "finish": finish,
 	}
@@ -182,7 +215,7 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 		}
 	}
 	snapshot := object{"inputs": inputs, "environmentSet": nil, "checkoutProvenance": object{}, "parameterSources": object{}, "credentials": object{}, "simplified": plan, "deliveries": object{}, "children": object{}}
-	if err := graphadvance.BindCommands(flow, snapshot); err != nil || plan["commandDigest"] != nil && q.api.GraphRunner == nil {
+	if err := graphadvance.BindCommands(flow, snapshot); err != nil || plan["commandDigest"] != nil && !src.hasRunner {
 		return nil, controlRunUnavailable()
 	}
 	selection, missing, err := graphadvance.Select(flow, snapshot)
@@ -207,11 +240,10 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 // All FLOW_V2 runs reserve a named execution target, even if they have no
 // remote actions. Resolve the same identity for preview and submission.
 func (q *request) controlRunTarget(in graphStart, start object, fixed []string, commit bool) (object, error) {
-	config := obj(start["start"])
 	issue := func(message string) error {
 		return &problem{status: 400, message: message, planIssue: object{"code": "BUILD_TARGET", "fieldId": "start.execution.serverId", "flowId": in.flowID, "nodeId": start["id"], "nodeName": start["name"], "message": message}}
 	}
-	if at(config, "execution", "location") == "MANAGER" || at(config, "execution", "groupId") != nil || len(fixed) > 1 {
+	if len(fixed) > 1 {
 		return nil, issue("请按服务器预览已配置的执行目标")
 	}
 	server := ""
