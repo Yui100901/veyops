@@ -116,6 +116,22 @@ func TestLiveDownload(t *testing.T) {
 	}
 	preview, err := Receive(ctx, dir, uuid.NewString(), bytes.NewReader(b), 128<<20)
 	if err != nil || len(preview.Images) != 1 || preview.Images[0].ImageID != r.Config || preview.Checksum != r.Checksum {
+		// Log only the layout of this public CI fixture. No config, commands or environment.
+		if stream, openErr := gzip.NewReader(bytes.NewReader(b)); openErr == nil {
+			archive := tar.NewReader(stream)
+			for {
+				h, readErr := archive.Next()
+				if readErr != nil {
+					break
+				}
+				if h.Name == "index.json" || h.Name == "manifest.json" {
+					if meta, readErr := io.ReadAll(io.LimitReader(archive, 8192)); readErr == nil {
+						t.Logf("%s = %s", h.Name, meta)
+					}
+				}
+			}
+			stream.Close()
+		}
 		t.Fatal("cannot import platform export", preview, err)
 	}
 	gz, e := gzip.NewReader(bytes.NewReader(b))

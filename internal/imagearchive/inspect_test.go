@@ -229,3 +229,50 @@ func TestArchiveStaging(t *testing.T) {
 		t.Fatal(files, err)
 	}
 }
+
+func TestArchiveAttestation(t *testing.T) {
+	digest := func(data []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(data)) }
+	marshal := func(v any) []byte {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	bundle := func(subject, tag, kind string, corrupt bool) []byte {
+		m := sampleSave(t, true)
+		var idx struct {
+			Schema    int              `json:"schemaVersion"`
+			Manifests []map[string]any `json:"manifests"`
+		}
+		if err := json.Unmarshal(m[4].content, &idx); err != nil {
+			t.Fatal(err)
+		}
+		if subject == "" {
+			subject = idx.Manifests[0]["digest"].(string)
+		}
+		payload := []byte(`{"predicateType":"https://spdx.dev/Document"}`)
+		cfg := marshal(map[string]any{"architecture": "unknown", "os": "unknown", "rootfs": map[string]any{"type": "layers", "diff_ids": []string{digest(payload)}}})
+		desc := func(data []byte, mt string) map[string]any {
+			m = append(m, saveMember{blobName(digest(data)), data, tar.TypeReg})
+			return map[string]any{"digest": digest(data), "size": len(data), "mediaType": mt}
+		}
+		body := marshal(map[string]any{"schemaVersion": 2, "mediaType": oci.MediaTypeImageManifest, "config": desc(cfg, oci.MediaTypeImageConfig), "layers": []any{desc(payload, kind)}})
+		ref := desc(body, oci.MediaTypeImageManifest)
+		ref["annotations"] = map[string]string{"vnd.docker.reference.type": "attestation-manifest", "vnd.docker.reference.digest": subject, oci.AnnotationRefName: tag}
+		ref["platform"] = map[string]string{"architecture": "unknown", "os": "unknown"}
+		idx.Manifests = append([]map[string]any{ref}, idx.Manifests...)
+		m[4].content = marshal(idx)
+		if corrupt {
+			payload[1] ^= 1
+		}
+		return saveTar(t, m...)
+	}
+	const attestation = "application/vnd.in-toto+json"
+	for i, data := range [][]byte{bundle("", "", attestation, false), bundle(digest(nil), "", attestation, false), bundle("", "hidden:v2", attestation, false), bundle("", "", oci.MediaTypeImageLayer, false), bundle("", "", attestation, true)} {
+		out, err := InspectSave(t.Context(), bytes.NewReader(data), int64(len(data)))
+		if i == 0 && (err != nil || len(out) != 1) || i != 0 && err == nil {
+			t.Fatal(i, err, out)
+		}
+	}
+}
