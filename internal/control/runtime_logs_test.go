@@ -243,6 +243,10 @@ func (f *runtimeLogFixture) start(t *testing.T) (int, string) {
 			http.NotFound(w, r)
 		}
 	}))
+	return f.forwardEngine(t, engine)
+}
+
+func (f *runtimeLogFixture) forwardEngine(t *testing.T, engine *httptest.Server) (int, string) {
 	t.Cleanup(engine.Close)
 	_, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

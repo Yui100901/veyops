@@ -190,11 +190,7 @@ func (q *request) imageRegistryAuth(m imageAction, named reference.Named) (strin
 	if r.CredentialID != nil {
 		credential = *r.CredentialID
 	}
-	host := r.RegistryURL
-	if host == "registry-1.docker.io" || host == "index.docker.io" {
-		host = "docker.io"
-	}
-	if row["registry_url"] != r.RegistryURL || field(row, "credential_id") != credential || host != reference.Domain(named) {
+	if row["registry_url"] != r.RegistryURL || field(row, "credential_id") != credential || registryDomain(r.RegistryURL) != registryDomain(reference.Domain(named)) {
 		return "", imageConflict("仓库或凭据已变化，请重新确认")
 	}
 	user, password, err := q.registryLogin(row)
