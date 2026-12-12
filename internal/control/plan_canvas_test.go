@@ -49,7 +49,7 @@ func TestNativeOperationPlanCanvas(t *testing.T) {
 		}
 		api := New(db, false)
 		router := chi.NewRouter()
-		api.Register(router, map[string]bool{"operation-plans": true}, "test")
+		api.Register(router, map[string]bool{"operation-plans": true, "operation-schedules": true}, "test")
 		q := &request{api: api, Request: httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)}
 		put := func(query string, args ...any) {
 			t.Helper()
@@ -195,6 +195,7 @@ func TestNativeOperationPlanCanvas(t *testing.T) {
 			t.Fatal(count, err)
 		}
 
+		checkCanvasRuntime(t, q, call, put)
 		put("update users set role='ADMIN' where id='u'")
 		compile(canvasPlanInput(), "daily")
 		put("update users set role='VIEWER' where id='u'")

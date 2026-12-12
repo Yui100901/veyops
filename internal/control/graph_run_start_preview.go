@@ -282,14 +282,19 @@ func (p *controlRunPlan) previewData(in graphStart) object {
 // Control flows only consume ordinary scalar variables. Reject secret and file
 // bindings rather than fabricating an incomplete or unversioned snapshot.
 func (q *request) controlRunEnvironment(project, slug string, config object) (object, []any, error) {
-	variables := object{"VEYOPS_PROJECT_ID": project, "VEYOPS_PROJECT_SLUG": slug}
+	variables := object{}
+	var rows []object
+	if project != "" {
+		variables["VEYOPS_PROJECT_ID"], variables["VEYOPS_PROJECT_SLUG"] = project, slug
+		var err error
+		rows, err = q.projectVars(project)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	sources := map[string]object{}
 	for key := range variables {
 		sources[key] = object{"key": key, "source": "SYSTEM", "isSecret": false}
-	}
-	rows, err := q.projectVars(project)
-	if err != nil {
-		return nil, nil, err
 	}
 	for _, row := range rows {
 		key := field(row, "key")

@@ -80,8 +80,8 @@ func (q *request) runPlan(id, action string) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	if at(version["definition"], "canvas") != nil {
-		if q.api.SharedGraph == nil || q.api.SharedGraph.Proxy == nil {
+	if at(version["definition"], "canvas") != nil && q.api.SharedGraph != nil {
+		if q.api.SharedGraph.Proxy == nil {
 			return nil, reject(503, "项目执行图服务不可用")
 		}
 		o["version"] = version["version"]
@@ -123,9 +123,8 @@ func (q *request) runPlan(id, action string) (any, error) {
 			return nil, reject(409, "方案版本已变化，请重新预览")
 		}
 		d := obj(locked["definition"])
-		env, e := parameterExports(items(d["parameters"]), obj(o["parameters"]))
-		if e != nil {
-			return nil, e
+		if d["canvas"] != nil && action == "run" && (confirmation == nil || o["expectedTargetHash"] == nil || o["expectedConfigurationHash"] == nil || o["expectedPlanRevision"] == nil || o["version"] == nil) {
+			return nil, reject(409, "请先预览画布方案并确认当前版本和目标")
 		}
 		hosts, rule, e := q.resolveSelection(sel)
 		if e != nil {
@@ -144,14 +143,18 @@ func (q *request) runPlan(id, action string) (any, error) {
 		if expected := field(o, "expectedTargetHash"); (action == "run" && rule != nil || expected != "") && snapshot["targetHash"] != expected {
 			return nil, reject(409, "目标已变化，请重新预览")
 		}
-		settings, project, environment, e := q.operationDefaults(sel)
+		op, e := q.prepareOperationPlan(d, o, sel, hosts, strategy)
 		if e != nil {
 			return nil, e
 		}
-		payload := planPayload(d, o, settings, env, strategy)
-		hash := selectionHash([]any{locked["id"], locked["current_version"], snapshot["targetHash"], project, environment, event, payload})
+		payload := op.payload
+		hash := selectionHash([]any{locked["id"], locked["current_version"], snapshot["targetHash"], op.project, op.environment, event, payload})
 		if action == "preview" {
-			return object{"version": locked["version"], "planRevision": locked["current_version"], "targetHash": snapshot["targetHash"], "configurationHash": hash}, nil
+			out := object{"version": locked["version"], "planRevision": locked["current_version"], "targetHash": snapshot["targetHash"], "configurationHash": hash}
+			if d["canvas"] != nil {
+				out["steps"] = operationSteps(payload)
+			}
+			return out, nil
 		}
 		if expected := field(o, "expectedConfigurationHash"); expected != "" && expected != hash {
 			return nil, reject(409, "执行配置已变化，请重新预览")
@@ -165,7 +168,8 @@ func (q *request) runPlan(id, action string) (any, error) {
 			payload["planConfirmationHash"] = requestHash
 		}
 		name := fmt.Sprintf("%s · v%v", firstValue(d["name"], locked["name"]), locked["version"])
-		task, e := q.enqueueOperation(operationSubmission{kind: "OPERATION_PLAN", name: name, version: locked["id"], confirmation: confirmation, payload: payload, targets: hosts, project: project, environment: environment})
+		op.name, op.version, op.confirmation = name, locked["id"], confirmation
+		task, e := q.enqueueOperation(op)
 		if e != nil {
 			return nil, e
 		}

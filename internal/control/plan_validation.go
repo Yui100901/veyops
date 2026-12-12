@@ -234,10 +234,23 @@ func (q *request) planDefinition() (object, error) {
 	return o, nil
 }
 func parameterExports(params []any, values object) (string, error) {
+	resolved, err := resolvePlanValues(params, values)
+	if err != nil {
+		return "", err
+	}
 	var b strings.Builder
+	for _, p := range params {
+		name := field(obj(p), "name")
+		fmt.Fprintf(&b, "export VEYOPS_PARAM_%s='%s'\n", name, strings.ReplaceAll(resolved[name], "'", "'\"'\"'"))
+	}
+	return b.String(), nil
+}
+
+func resolvePlanValues(params []any, values object) (map[string]string, error) {
+	resolved := map[string]string{}
 	allowed := map[string]bool{}
 	if e := validateParams(params); e != nil {
-		return "", e
+		return nil, e
 	}
 	for _, v := range params {
 		p := obj(v)
@@ -249,17 +262,17 @@ func parameterExports(params []any, values object) (string, error) {
 		}
 		if !ok {
 			if p["required"] == true {
-				return "", reject(400, "缺少必填参数 "+name)
+				return nil, reject(400, "缺少必填参数 "+name)
 			}
 		} else if !validParam(p, x) {
-			return "", reject(400, "参数 "+name+" 不符合定义")
+			return nil, reject(400, "参数 "+name+" 不符合定义")
 		}
-		fmt.Fprintf(&b, "export VEYOPS_PARAM_%s='%s'\n", name, strings.ReplaceAll(valueText(x), "'", "'\"'\"'"))
+		resolved[name] = valueText(x)
 	}
 	for k := range values {
 		if !allowed[k] {
-			return "", reject(400, "提交包含未定义参数")
+			return nil, reject(400, "提交包含未定义参数")
 		}
 	}
-	return b.String(), nil
+	return resolved, nil
 }

@@ -55,8 +55,8 @@ type Target struct {
 	Port                                                                                          int
 }
 type Step struct {
-	Key, Name, Command, FailurePolicy string
-	Timeout                           int
+	Key, Name, Command, FailurePolicy, Directory string
+	Timeout                                      int
 }
 type Plan struct {
 	Interactive             bool
@@ -65,6 +65,7 @@ type Plan struct {
 	Strategy, FailurePolicy string
 	MaxParallel, Timeout    int
 	OperationChain          *Chain
+	CanvasWorkspace         *CanvasWorkspace
 }
 type Binding struct {
 	Target Target

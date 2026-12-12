@@ -404,6 +404,18 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 		}
 	}
 	steps, result := p.route(ctx, b.Target, probe, check)
+	var workspace *canvasSession
+	if p.CanvasWorkspace != nil && result.Status == "SUCCESS" {
+		if j.Kind != "OPERATION_PLAN" || p.OperationChain == nil {
+			result, steps = failed("", "工作区任务类型无效"), nil
+		} else {
+			var err error
+			workspace, err = p.CanvasWorkspace.session(b.RowID, steps)
+			if err != nil {
+				result, steps = failed("", err.Error()), nil
+			}
+		}
+	}
 	for i, s := range steps {
 		if ctx.Err() != nil {
 			return result, ctx.Err()
@@ -432,7 +444,11 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 				r = sshRun(step, h.queue, h.vault, b.Target, s.Command, nil, emit, check, h.inputs(j, b))
 			}
 		} else {
-			r = h.execute(step, b.Target, s.Command, emit, check)
+			command := s.Command
+			if workspace != nil {
+				command = workspace.script(s, i == 0, i == len(steps)-1, result.Status == "SUCCESS")
+			}
+			r = h.execute(step, b.Target, command, emit, check)
 		}
 		stop()
 		if ctx.Err() != nil {
