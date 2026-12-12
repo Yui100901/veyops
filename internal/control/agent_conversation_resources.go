@@ -111,18 +111,52 @@ func (q *request) conversationReadAccess(action, project string, hosts, repos []
 		if err = json.Unmarshal([]byte(field(row, "scope_json")), &s); err != nil {
 			return err
 		}
-		if !permitsID(s.ProjectIDs, project) || slices.Contains(s.DeniedActions, action) {
-			return reject(403, "资源不在当前 AI 授权范围内")
+		if err := s.checkRead(action, project, hosts, repos); err != nil {
+			return err
 		}
-		for _, host := range hosts {
-			if !permitsID(s.ServerIDs, host) {
-				return reject(403, "服务器不在当前 AI 授权范围内")
-			}
+	}
+	return nil
+}
+
+func (s conversationScope) checkRead(action, project string, hosts, repos []string) error {
+	if !permitsID(s.ProjectIDs, project) || slices.Contains(s.DeniedActions, action) {
+		return reject(403, "资源不在当前 AI 授权范围内")
+	}
+	for _, host := range hosts {
+		if !permitsID(s.ServerIDs, host) {
+			return reject(403, "服务器不在当前 AI 授权范围内")
 		}
-		for _, repo := range repos {
-			if !permitsID(s.RepositoryIDs, repo) {
-				return reject(403, "仓库不在当前 AI 授权范围内")
-			}
+	}
+	for _, repo := range repos {
+		if !permitsID(s.RepositoryIDs, repo) {
+			return reject(403, "仓库不在当前 AI 授权范围内")
+		}
+	}
+	return nil
+}
+
+// Read all policies once per tool snapshot instead of re-querying them for
+// each server, repository or project in the response.
+func checkToolScope(scopes map[string]proposalScope, action, project string, hosts, repos []string) error {
+	if err := scopes[""].checkRead(action, project, hosts, repos); err != nil {
+		return err
+	}
+	if project != "" {
+		return scopes[project].checkRead(action, project, hosts, repos)
+	}
+	return nil
+}
+
+func (q *request) checkChatResource(c ownedConversation, ref object) error {
+	if err := q.checkConversationResource(ref); err != nil {
+		return err
+	}
+	if ref["kind"] == "SERVER" {
+		if c.page["kind"] == "COMMAND_TARGETS" && !slices.Contains(items(c.page["serverIds"]), ref["id"]) {
+			return reject(403, "服务器不在当前运维选择范围内")
+		}
+		if c.project != "" {
+			return q.conversationReadAccess("list_servers", c.project, []string{field(ref, "id")}, nil)
 		}
 	}
 	return nil

@@ -149,6 +149,7 @@ type chatTurn struct {
 	page                     object
 	resources                []object
 	history                  []object
+	proposal                 object
 	replay                   bool
 }
 
@@ -219,7 +220,7 @@ func (q *request) startChat(in chatInput) (*chatTurn, error) {
 			return nil, err
 		}
 		for _, r := range turn.resources {
-			if err = q.checkConversationResource(r); err != nil {
+			if err = q.checkChatResource(c, r); err != nil {
 				return nil, err
 			}
 		}
@@ -271,10 +272,13 @@ func (q *request) startChat(in chatInput) (*chatTurn, error) {
 		if busy {
 			return nil, reject(409, "助手正在回复，请等待本轮结束")
 		}
+		if err = q.noPendingProposal(id); err != nil {
+			return nil, err
+		}
 		if _, err = q.exec("insert into system_settings(key,value_json,updated_at) values(?,?,?) on conflict(key) do update set value_json=excluded.value_json,updated_at=excluded.updated_at", leaseKey, encode(turn.scope.ChatLease), at); err != nil {
 			return nil, err
 		}
-		turn.history, err = q.historyMessages(id, c.mode, access)
+		turn.history, err = q.chatHistory(id, c.mode, access)
 		if err != nil {
 			return nil, err
 		}
@@ -330,7 +334,7 @@ func (turn *chatTurn) check(q *request) error {
 		return changed
 	}
 	for _, ref := range turn.resources {
-		if err = q.checkConversationResource(ref); err != nil {
+		if err = q.checkChatResource(c, ref); err != nil {
 			return err
 		}
 	}

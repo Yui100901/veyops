@@ -56,6 +56,9 @@ func (q *request) agentChat() (any, error) {
 	}
 	state = turnComplete
 	reply["message"] = answer
+	if turn.proposal != nil {
+		reply["proposals"] = []object{turn.proposal}
+	}
 	return reply, nil
 }
 
@@ -160,6 +163,9 @@ func (turn *chatTurn) respond(q *request, state *string) (string, error) {
 			if err != nil {
 				return "", err
 			}
+			if turn.proposal != nil {
+				return "已生成待确认的操作提案。请核对服务器和具体命令，确认后才会创建任务。", nil
+			}
 			msgs = append(msgs, object{"role": "tool", "tool_call_id": c.ID, "content": result})
 		}
 	}
@@ -177,29 +183,36 @@ func (turn *chatTurn) dispatch(q *request, c agentToolCall) (string, error) {
 	switch claim.State {
 	case "done":
 		return claim.Text, nil
+	case "running":
+		if claim.Text != "" {
+			return claim.Text, nil
+		}
+		return "", reject(409, "工具调用仍在处理中，请查看会话回执")
 	case "claimed":
 	case "denied":
 		return "", reject(403, "工具访问权限已变化")
 	default:
 		return "", reject(409, "工具调用标识冲突或仍在处理中，请查看会话回执")
 	}
-	value, err := turn.read(q, func(r *request) (any, error) {
-		args, e := parseObject(c.Function.Arguments)
-		if e != nil || args == nil {
-			return object{"error": "工具参数格式无效"}, nil
-		}
-		result, e := turn.readTool(r, call.Tool, args)
-		var problem *problem
-		if errors.As(e, &problem) && problem.status < 500 {
-			return object{"error": "资源不可用或请求超出授权范围，请核对参数"}, nil
-		}
-		return result, e
-	})
+	var value any
+	args, parseErr := parseObject(c.Function.Arguments)
+	switch {
+	case parseErr != nil || args == nil:
+		value = object{"error": "工具参数格式无效"}
+	case call.Tool == "execute_command":
+		value, err = turn.proposeCommand(q, claim.Proposal, args)
+	default:
+		value, err = turn.read(q, func(r *request) (any, error) { return turn.readTool(r, call.Tool, args) })
+	}
+	var bad *problem
+	if errors.As(err, &bad) && bad.status >= 400 && bad.status < 500 && bad.status != 409 {
+		value, err = object{"error": "资源不可用或请求超出授权范围，请核对参数"}, nil
+	}
 	if err != nil {
 		return "", err
 	}
 	call.Op = "finish"
-	call.Text = redactModelText(encode(value), turn.key)
+	call.Text = encodedModelData(value, turn.key)
 	if len(call.Text) > 200000 {
 		call.Text = encode(object{"error": "结果过大，请缩小查询范围"})
 	}

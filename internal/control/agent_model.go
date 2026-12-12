@@ -170,7 +170,8 @@ func callAgentModel(ctx context.Context, p agentPrompt) (agentReply, error) {
 			c := obj(row)
 			call := selectFields(c, "id", "type")
 			call["function"] = selectFields(obj(c["function"]), "name", "arguments")
-			if strings.Contains(encode(call), key) {
+			f := obj(call["function"])
+			if strings.Contains(field(call, "id"), key) || strings.Contains(field(f, "name"), key) || sensitiveToolArguments(field(f, "arguments"), key) {
 				return empty, reject(502, "AI 工具调用包含敏感信息")
 			}
 			calls[i] = call
@@ -185,10 +186,21 @@ func callAgentModel(ctx context.Context, p agentPrompt) (agentReply, error) {
 		return empty, reject(502, "AI 模型回执无效")
 	}
 	for _, c := range result.Calls {
-		if !validText(c.ID, 1, 512) || c.Type != "function" || !validText(c.Function.Name, 1, 128) || len(c.Function.Arguments) > 65536 || strings.Contains(encode(c), key) {
+		if !validText(c.ID, 1, 512) || c.Type != "function" || !validText(c.Function.Name, 1, 128) || len(c.Function.Arguments) > 65536 || strings.Contains(c.ID, key) || strings.Contains(c.Function.Name, key) || sensitiveToolArguments(c.Function.Arguments, key) {
 			return empty, reject(502, "AI 工具调用无效")
 		}
 	}
 	result.Text = redactModelText(result.Text, key)
 	return result, nil
+}
+
+func sensitiveToolArguments(args, key string) bool {
+	if strings.Contains(args, key) {
+		return true
+	}
+	var data object
+	if json.Unmarshal([]byte(args), &data) != nil || data == nil {
+		return true
+	}
+	return encodedModelData(data, key) != encode(data)
 }
