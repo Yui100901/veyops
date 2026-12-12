@@ -40,7 +40,7 @@ func (w *GraphHistory) Valid(t Target) bool {
 }
 
 // A path artifact alone is not enough. A historical workspace must be an
-// independent whole-directory snapshot produced by a successful project run.
+// whole-directory version produced by a successful project run.
 func GraphWorkspaceVersion(ctx context.Context, tx *sql.Tx, vault *secrets.Vault, project, id string) (*GraphHistory, GraphPhysical, error) {
 	var empty GraphPhysical
 	if tx == nil || vault == nil || !validPathID(id) {
@@ -74,16 +74,23 @@ func GraphWorkspaceVersion(ctx context.Context, tx *sql.Tx, vault *secrets.Vault
 func remoteHistory(ctx context.Context, tx *sql.Tx, vault *secrets.Vault, project, id string) (*GraphHistory, GraphPhysical, error) {
 	var empty GraphPhysical
 	w := &GraphHistory{Kind: "HISTORICAL", ArtifactID: id, Sources: []GraphHistorySource{}}
-	var d GraphPath
-	err := tx.QueryRowContext(ctx, `select a.graph_run_id,a.created_at,d.id,d.kind,d.slug,coalesce(d.relative_path,'.'),d.updated_at
+	row := graphPathRecord{instance: id}
+	definition := GraphPath{Kind: "DIRECTORY"}
+	err := tx.QueryRowContext(ctx, `select a.graph_run_id,a.created_at,a.server_id,a.storage_key,a.physical_json,a.checksum,a.size_bytes,
+ coalesce(d.id,''),coalesce(d.slug,''),coalesce(d.relative_path,'.')
  from artifacts a join execution_flow_runs r on r.id=a.graph_run_id and r.project_id=a.project_id
- join project_artifact_definitions d on d.id=a.artifact_definition_id and d.project_id=a.project_id and d.kind='DIRECTORY'
- where a.project_id=$1 and a.id=$2 and r.status='SUCCESS' and r.deleted_at is null`, project, id).Scan(&w.RunID, &w.CreatedAt, &d.ID, &d.Kind, &d.Name, &d.RelativePath, &d.Revision)
+ left join project_artifact_definitions d on d.id=a.artifact_definition_id and d.project_id=a.project_id and d.kind='DIRECTORY'
+ where a.project_id=$1 and a.id=$2 and r.status='SUCCESS' and r.deleted_at is null
+ and (r.execution_server_id is null or r.execution_server_id=a.server_id)
+ and a.artifact_type='FILE' and a.artifact_kind='DIRECTORY' and a.storage_type='REMOTE_FILE'
+ and a.lifecycle_state='ACTIVE' and a.pruned_at is null and a.temporary_root_id is null and a.archive_deleted_at is null`,
+		project, id).Scan(&row.run, &w.CreatedAt, &row.server, &row.key, &row.raw, &row.digest, &row.n, &definition.ID, &definition.Name, &definition.RelativePath)
 	if err != nil {
 		return nil, empty, err
 	}
-	instance, p, hash, err := ResolveGraphPath(ctx, tx, vault, project, d, id)
-	if err != nil || instance != id || p.SnapshotRun != w.RunID || p.Collection != "WORK_DIRECTORY" || p.RelativePath != "." || p.SnapshotMode != "FULL" {
+	w.RunID = row.run
+	p, hash, err := row.verify(vault, "DIRECTORY")
+	if err != nil || p.Workspace == nil && (!definition.Valid() || p.SnapshotRun != w.RunID || p.links() != "yes") {
 		return nil, empty, errGraphPath
 	}
 	w.ServerID, w.HostKey, w.Size, w.Fingerprint = p.ServerID, p.HostKey, p.Bytes, hash
@@ -117,7 +124,7 @@ func (w *GraphHistory) prepare(ctx context.Context, tx *sql.Tx, vault *secrets.V
 		if write {
 			*relays = append(*relays, graphRelay{instance: w.ArtifactID, physical: p, history: true})
 		}
-	} else if w.ServerID != t.ID {
+	} else if w.ServerID != t.ID || p.Workspace != nil {
 		relay, err := p.relay(ctx, tx, w.ArtifactID, w.SourcePin, true, automatic)
 		if err != nil {
 			return err

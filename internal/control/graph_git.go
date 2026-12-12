@@ -45,10 +45,18 @@ func (q *request) graphGitTransaction(in *graphStart, write bool, fn action) (an
 	}
 	result, err := attempt()
 	var need *needGraphGit
-	if !errors.As(err, &need) {
+	if errors.As(err, &need) {
+		in.gitPins, err = q.resolveGraphGit(*in, need.flow, need.ids)
+		if err != nil {
+			return nil, err
+		}
+		result, err = attempt()
+	}
+	var facts needGraphFacts
+	if !errors.As(err, &facts) {
 		return result, err
 	}
-	in.gitPins, err = q.resolveGraphGit(*in, need.flow, need.ids)
+	in.factPins, err = q.resolveGraphFacts(*in, facts)
 	if err != nil {
 		return nil, err
 	}

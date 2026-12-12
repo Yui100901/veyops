@@ -99,7 +99,7 @@ func (h *Host) graphImageBuild(ctx context.Context, j *Job, t Target, w *canvasS
 	}
 	r := GraphBuildReceipt{BuildInputs: GraphBuildInputs{GraphBuild: *b, Digest: receipt.Source, BuildArgs: []string{}}}
 	dispatched := false
-	err = h.withGraphDocker(ctx, j, t, func(c *client.Client, guard func() error) error {
+	err = h.withGraphDocker(ctx, j, t, func(ctx context.Context, c *client.Client, guard func() error) error {
 		ref := b.reference(g.RunID)
 		engine, err := graphEngineID(ctx, c)
 		if err != nil {

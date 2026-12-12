@@ -26,11 +26,11 @@ import (
 // credential-revision grant as unattended writes.
 func GraphRelayPin(ctx context.Context, tx *sql.Tx, server string, automatic bool) (Target, string, error) {
 	var t Target
-	err := tx.QueryRowContext(ctx, `select s.id,s.host,s.port,s.username,s.host_key_fingerprint,c.id,c.nonce
+	err := tx.QueryRowContext(ctx, `select s.id,s.host,s.port,s.username,s.host_key_fingerprint,c.id,c.nonce,s.docker_socket_path
  from servers s join credentials c on c.id=s.credential_id where s.id=$1 and s.is_active=1
  and c.type in ('SSH_PASSWORD','SSH_KEY') and c.status='ACTIVE'
  and ($2=false or c.nonce=s.automatic_execution_credential_nonce)`, server, automatic).Scan(
-		&t.ID, &t.Host, &t.Port, &t.Username, &t.HostKeyFingerprint, &t.CredentialID, &t.CredentialNonce)
+		&t.ID, &t.Host, &t.Port, &t.Username, &t.HostKeyFingerprint, &t.CredentialID, &t.CredentialNonce, &t.DockerSocketPath)
 	if err != nil || t.HostKeyFingerprint == "" || t.CredentialNonce == "" {
 		return t, "", errGraphPath
 	}
@@ -69,7 +69,7 @@ var graphSlotScript string
 var graphReceiveScript string
 
 func (h *Host) transferGraphPath(ctx context.Context, r graphRelay, target Target, w *canvasSession, check func(context.Context) error) Result {
-	if r.source.ID == target.ID || r.source.ID == "" && (!r.history || r.physical.archive == nil) {
+	if r.source.ID == target.ID && r.physical.Workspace == nil || r.source.ID == "" && (!r.history || r.physical.archive == nil) {
 		return failed("", "产物来源无效")
 	}
 	scratch, err := os.MkdirTemp("", "veyops-transfer-")
@@ -133,8 +133,11 @@ func (r *graphRelay) download(ctx context.Context, h *Host, wire *os.File, check
 	var b bytes.Buffer
 	b.WriteString("set -euo pipefail\nunset CDPATH\n")
 	b.WriteString(workspace.RemoteDigest())
-	b.WriteString(strings.ReplaceAll(graphSlotScript, "\r\n", "\n"))
-	fmt.Fprintf(&b, `
+	if p.Workspace != nil {
+		b.WriteString(p.Workspace.export(p))
+	} else {
+		b.WriteString(strings.ReplaceAll(graphSlotScript, "\r\n", "\n"))
+		fmt.Fprintf(&b, `
 slot="$(realpath -e -- "$HOME")/.veyops/artifacts/%s"
 kind=%s
 owner=%s
@@ -149,6 +152,7 @@ else
   tar --hard-dereference -czf - -C "$slot/payload" .
 fi
 `, r.instance, p.Kind, p.Token, p.links(), canvasQuote(p.Path), p.Digest, p.Bytes)
+	}
 	modePending := p.Kind == "FILE"
 	remaining := int64(workspace.MaxRestore)
 	if p.Kind == "FILE" {

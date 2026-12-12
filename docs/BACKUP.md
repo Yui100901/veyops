@@ -1,16 +1,58 @@
 # 数据备份与恢复
 
-备份包含数据库和其中的凭据密文、任务日志 `DATA_DIR/logs`、本地托管产物 `DATA_DIR/artifacts`、系统设置以及 `DATA_DIR/config` 中的文件。SQLite 使用 Backup API 保存已提交的 WAL 数据，PostgreSQL 使用 `pg_dump` 保存 VeyOps 当前 schema。备份目录内的清单记录文件 SHA-256，并使用实例的加密主密钥认证。
+备份包含数据库和其中的凭据密文、任务日志 `DATA_DIR/logs`、本地托管产物 `DATA_DIR/artifacts`、系统设置以及 `DATA_DIR/config` 中的文件。SQLite 备份包含已提交的 WAL 数据，PostgreSQL 使用 `pg_dump` 保存 VeyOps 当前 schema。备份目录内的清单记录文件 SHA-256，并使用实例的加密主密钥认证。
 
 通过部署环境或密码管理器独立保存原有的 `ENCRYPTION_KEY`，恢复时使用相同的密钥。开发实例自动生成的 `DATA_DIR/config/encryption.key` 也需要单独保管。外部 `.env`、数据库账号、容器 Registry 内的镜像及部署目标端的数据各自保留。备份文件可能包含敏感日志和应用数据，请按生产数据限制目录访问。
 
 ## 控制台
 
-管理员可在「系统设置 → 备份管理」创建在线备份、核对备份完整性并下载 `.tar.gz`。备份存放在 `DATA_DIR/backups`。通过 CLI 创建并放在该目录下的备份也可在页面管理，目录名需以字母或数字开头，由最多 96 个字母、数字、下划线或短横线组成。页面下载需要服务端有 `tar`，Compose 发布镜像已包含。
+管理员可在「系统设置 → 备份管理」创建在线备份、核对备份完整性并下载 `.tar.gz`。备份存放在 `DATA_DIR/backups`。通过 CLI 创建并放在该目录下的备份也可在页面管理，目录名需以字母或数字开头，由最多 96 个字母、数字、下划线或短横线组成。旧版页面下载需要服务端有 `tar`。Go 版直接生成归档。
 
 在线备份先取得数据库快照，随后复制日志、产物和配置文件。建议在业务写入较少时执行。需要在同一维护窗口保存数据库和托管文件时，按下文停止源 API 和 Worker，再用维护命令创建备份。
 
-下载后把归档解压到新的专用目录，将该目录传给 `restore` 命令。在空目标实例中使用源实例的主密钥，并在验证恢复结果前保持 Worker 禁用。
+下载后把归档解压到新的专用目录，将该目录传给 `restore` 命令。在空目标实例中使用源实例的主密钥。恢复会保留任务队列，启动服务前先核对待执行任务、活跃执行流和远端结果。使用原始目录和数据库的离线副本进行演练，确保演练环境无法连接生产目标。
+
+## Go 独立模式
+
+### Linux 归档
+
+进入解压后的 `veyops` 目录，显式导出与服务相同的 `ENCRYPTION_KEY`、`DATA_DIR`、`DATABASE_CLIENT` 以及 `DATABASE_PATH` 或 `DATABASE_URL`。路径请使用绝对路径。脚本不加载 `.env`。以下示例在源实例停机后创建新备份，再恢复到隔离的 SQLite 目标。
+
+```sh
+set -eu
+./start.sh backup create /srv/backups/before-go
+./start.sh backup verify /srv/backups/before-go
+(
+  export DATA_DIR=/srv/veyops-rehearsal/data
+  export DATABASE_PATH="$DATA_DIR/database/app.db"
+  ./start.sh backup restore /srv/backups/before-go
+  ./veyops migrate
+  ./start.sh check-standalone
+)
+```
+
+### Go 容器
+
+使用 Go 版 Compose 配置和 UID 1000 可写的专用备份目录。登录凭据和密钥留在实例环境中。先停止源服务。恢复使用新的 Compose 项目名、新数据卷与 `restore.env`。为该文件设置原主密钥、隔离目标库连接和已验证的同版本 `VEYOPS_IMAGE`。不要挂载原数据卷作为恢复目标。
+
+```sh
+set -eu
+docker compose stop -t 45 veyops
+docker compose run --rm --no-deps -v /srv/backups:/backup veyops \
+  ./start.sh backup create /backup/before-go
+docker compose run --rm --no-deps -v /srv/backups:/backup:ro veyops \
+  ./start.sh backup verify /backup/before-go
+docker compose -p veyops-rehearsal --env-file restore.env run --rm --no-deps \
+  -v /srv/backups:/backup:ro veyops ./start.sh backup restore /backup/before-go
+docker compose -p veyops-rehearsal --env-file restore.env run --rm --no-deps veyops ./veyops migrate
+docker compose -p veyops-rehearsal --env-file restore.env run --rm --no-deps veyops ./start.sh check-standalone
+```
+
+`backup`、`migrate` 和 `check-standalone` 均为一次性命令，不启动 HTTP 服务和 Worker。备份目录必须是新路径，恢复时 SQLite 目标数据库须不存在。PostgreSQL 需要兼容的 `pg_dump` 和 `pg_restore`，目标库首个可用 schema 须为空并与源同名。目标的日志、产物和配置目录应为空。任何一步失败后暂停交接，先检查错误和目标状态。Go 服务启动即启用内嵌 Worker，不能设置 `WORKER_ENABLED=false` 启动只读实例。
+
+## 旧版 TypeScript 对照环境
+
+以下 Node 命令仅供历史发布物及 Nest 对照环境使用。Compose 命令在旧版本的源码或发布目录内运行。如果使用当前仓库的对照环境，选择 `docker-compose.nest.yml` 并确认旧版 API 与 Worker 都已停机。在空目标实例恢复，在验证恢复结果前保持旧版 Worker 禁用。
 
 ```sh
 mkdir ./restore-bundle
@@ -18,7 +60,7 @@ tar -xzf ./downloaded-veyops-backup.tar.gz -C ./restore-bundle
 node apps/api/dist/core/database/backup-cli.js restore ./restore-bundle
 ```
 
-## 原生安装
+### TypeScript 源码安装
 
 在实例目录运行 `npm run build -w apps/api`。命令读取与运行实例相同的环境变量和 `.env`，其中包括 `DATABASE_CLIENT`、`DATABASE_PATH` 或 `DATABASE_URL`、`DATA_DIR` 以及主密钥。PostgreSQL 需要安装兼容的 `pg_dump` 和 `pg_restore`，可通过 `VEYOPS_PG_DUMP` 和 `VEYOPS_PG_RESTORE` 指定可执行文件路径。优先选择与服务端主版本相同的客户端。[PostgreSQL 客户端文档](https://www.postgresql.org/docs/17/app-pgdump.html)
 
@@ -36,7 +78,7 @@ node apps/api/dist/core/database/backup-cli.js restore /srv/backups/veyops-2026-
 
 恢复验证主密钥和文件校验和，再写入目标。对 PostgreSQL 使用单事务恢复。若提示恢复中断或 PostgreSQL 结果无法核实，先检查目标数据库和数据目录，再决定是否使用新的空目标重试。
 
-## Docker Compose 安装
+### 旧版 Docker Compose 安装
 
 平台镜像默认包含 PostgreSQL 17 客户端。数据库使用其他主版本时，可用 `docker compose build --build-arg POSTGRES_CLIENT_MAJOR=<主版本> veyops` 构建包含同版本客户端的镜像。备份前停止源项目的 VeyOps 容器和同项目中运行的独立 Worker，保持 PostgreSQL 可用。准备宿主机备份目录 `/srv/backups` 并允许镜像的 `node` 用户写入。将其挂载到一次性容器，容器从当前 Compose 项目挂载原数据卷并继承原实例配置。
 

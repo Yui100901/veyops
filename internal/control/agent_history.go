@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/Yui100901/veyops/internal/agentreceipt"
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
@@ -161,6 +162,13 @@ func (q *request) historyMessages(id, mode string, access historyAccess) ([]obje
 			}
 		}
 	}
+	// A dead writer cannot append another reply. Read the lease in the
+	// same snapshot as history, without changing or replaying any receipt.
+	var live bool
+	if err := q.row("select exists(select 1 from system_settings where key=? and updated_at>?)",
+		agentreceipt.ChatKey(id), now()-agentreceipt.ChatLeaseDuration.Milliseconds()).Scan(&live); err != nil {
+		return nil, err
+	}
 	result := make([]object, 0, len(rows))
 	for _, row := range rows {
 		content := obj(row["content"])
@@ -176,7 +184,10 @@ func (q *request) historyMessages(id, mode string, access historyAccess) ([]obje
 			case `{"kind":"model-request-interrupted"}`:
 				msg["turnState"] = "INTERRUPTED"
 			default:
-				msg["turnState"] = "RECEIVED"
+				msg["turnState"] = "INTERRUPTED"
+				if live && row["tool_call_json"] == nil {
+					msg["turnState"] = "RECEIVED"
+				}
 			}
 		}
 		result = append(result, msg)

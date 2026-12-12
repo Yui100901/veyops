@@ -167,8 +167,8 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 			return nil, controlRunUnavailable()
 		}
 		for _, kind := range []string{"condition", "switch", "branch"} {
-			if at(n, kind, "targetFact") != nil {
-				return nil, controlRunUnavailable()
+			if f := at(n, kind, "targetFact"); f != nil && (flow["model"] != "FLOW_V2" || f != "OS" && f != "PACKAGE_MANAGER" || at(n, kind, "parameterKey") != nil || at(n, kind, "key") != nil || at(n, "type") != "CONDITION" && at(n, "type") != "SWITCH") {
+				return nil, reject(400, "系统信息条件只能选择系统或软件包管理器作为比较来源")
 			}
 		}
 	}
@@ -282,9 +282,9 @@ func (src *controlRunSource) plan(in graphStart, target object, commit bool) (*c
 	if err := graphadvance.BindCommands(flow, snapshot); err != nil || plan["commandDigest"] != nil && !src.hasRunner {
 		return nil, controlRunUnavailable()
 	}
-	selection, missing, err := graphadvance.Select(flow, snapshot)
+	selection, missing, err := selectWithTargetFacts(in, flow, target, snapshot)
 	if err != nil {
-		return nil, controlRunUnavailable()
+		return nil, err
 	}
 	if commit && missing != "" {
 		message := "请先填写本次运行的判断条件值"
@@ -343,7 +343,7 @@ func (q *request) controlRunTarget(in graphStart, start object, fixed []string, 
 func (p *controlRunPlan) previewData(in graphStart) object {
 	plan := obj(p.snapshot["simplified"])
 	target := obj(at(plan, "placement", "target"))
-	simple := selectFields(plan, "dotenv", "environmentEntries", "finish", "artifactInputs", "pathArtifacts", "serviceId")
+	simple := selectFields(plan, "targetFacts", "dotenv", "environmentEntries", "finish", "artifactInputs", "pathArtifacts", "serviceId")
 	sources, checkouts := graphGitPreview(plan, p.flow)
 	simple["sources"] = sources
 	publicGraphInputPaths(simple)

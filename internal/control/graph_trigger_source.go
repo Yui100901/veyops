@@ -22,6 +22,7 @@ type triggerObservation struct {
 	sequence, checked int64
 }
 type triggerPreparation struct {
+	facts                      graphFactPins
 	pins                       graphGitPins
 	scope                      triggerCheckout
 	prior                      triggerObservation
@@ -208,7 +209,8 @@ func (q *request) prepareTrigger(r *graphRule, meta object, test bool, provider 
 		return nil, err
 	}
 	start := findObject(items(flow["nodes"]), "type", "START")
-	if !sourceRule(r, flow) && (len(items(at(start, "start", "sources"))) == 0 || at(r.cfg, "parameterMappings", "workspaceArtifactId") != nil) {
+	probeGit := sourceRule(r, flow) || len(items(at(start, "start", "sources"))) > 0 && at(r.cfg, "parameterMappings", "workspaceArtifactId") == nil
+	if !probeGit && !hasGraphFacts(flow) {
 		return p, nil
 	}
 	poll := r.cfg["cronMode"] == "POLL"
@@ -266,9 +268,17 @@ func (q *request) prepareTrigger(r *graphRule, meta object, test bool, provider 
 	}
 	in.gitValidation = false
 	in.gitRule = r
-	p.pins, err = q.resolveGraphGit(in, flow, ids)
-	if err != nil {
-		return nil, err
+	if probeGit {
+		p.pins, err = q.resolveGraphGit(in, flow, ids)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(in.factRequests) > 0 {
+		p.facts, err = q.resolveGraphFacts(in, in.factRequests)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return p, nil
 }

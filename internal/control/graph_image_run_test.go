@@ -2,6 +2,7 @@ package control
 
 import (
 	"archive/tar"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,15 +23,47 @@ type graphImageDaemon struct {
 	tags     map[string]string
 	builds   int
 	conflict bool
+	peer     bool
+	loads    int
 }
 
-var graphBuiltID = "sha256:" + strings.Repeat("b", 64)
+const graphTestConfig = `{"os":"linux","architecture":"amd64","rootfs":{"type":"layers","diff_ids":[]}}`
+
+var graphBuiltID = fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(graphTestConfig)))
 
 func (f *graphImageDaemon) serve(w http.ResponseWriter, r *http.Request, path string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	query := r.URL.Query()
 	switch {
+	case path == "/info" && f.peer:
+		fmt.Fprint(w, `{"ID":"second"}`)
+	case path == "/images/get":
+		if query.Get("names") != graphBuiltID || f.peer {
+			f.t.Error("unbound export", query)
+		}
+		w.Header().Set("Content-Type", "application/x-tar")
+		tw := tar.NewWriter(w)
+		config := graphBuiltID[7:] + ".json"
+		for name, text := range map[string]string{config: graphTestConfig, "manifest.json": fmt.Sprintf(`[{"Config":%q,"Layers":[],"RepoTags":[]}]`, config)} {
+			if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0600, Size: int64(len(text))}); err != nil {
+				f.t.Error(err)
+			}
+			if _, err := io.WriteString(tw, text); err != nil {
+				f.t.Error(err)
+			}
+		}
+		if err := tw.Close(); err != nil {
+			f.t.Error(err)
+		}
+	case path == "/images/load":
+		body, err := io.ReadAll(io.LimitReader(r.Body, 16384))
+		if err != nil || !f.peer || !strings.Contains(string(body), graphTestConfig) {
+			f.t.Error("bad relay", err)
+		}
+		f.tags[graphBuiltID] = graphBuiltID
+		f.loads++
+		fmt.Fprintln(w, `{"stream":"Loaded image"}`)
 	case path == "/version":
 		fmt.Fprint(w, `{"Os":"linux","Arch":"amd64"}`)
 	case path == "/build":
@@ -85,7 +118,7 @@ func (f *graphImageDaemon) serve(w http.ResponseWriter, r *http.Request, path st
 	return true
 }
 
-func (f *graphImageDaemon) check(t *testing.T, q *request, project, server, file string, put func(string, ...any), post func(string, object, int) object, settle func(object, string) string, rules *ruleFixture, waitRun func(string, string)) {
+func (f *graphImageDaemon) check(t *testing.T, q *request, project, server, file string, put func(string, ...any), post func(string, object, int) object, settle func(object, string) string, rules *ruleFixture, waitRun func(string, string), second string, peer *graphImageDaemon) {
 	definition := uuid.NewString()
 	put("insert into project_artifact_definitions(id,project_id,name,slug,kind,description,created_at,updated_at) values(?,?,'app','app','DOCKER_IMAGE','',0,1)", definition, project)
 	cmd := `set -e
@@ -185,4 +218,19 @@ printf "FROM scratch\nCOPY out/readme /app\n" > Dockerfile`
 	}
 	waitRun(child, "SUCCESS")
 	rules.count(t, "execution_flow_runs where flow_id='ship' and trigger_type='UPSTREAM'", 1)
+
+	// The first read must transfer and verify the immutable source. A
+	// second read should inspect the matching tag without another load.
+	remote := consume("start", "RUN_PARAMETER", `test "$VEYOPS_ARTIFACT_APP" = `+ref)
+	obj(at(items(remote["nodes"])[0], "start", "execution"))["serverId"] = second
+	publish(11, remote)
+	preview = post("preview", object{"version": 11, "inputs": input}, 201)
+	for range 2 {
+		settle(object{"version": 11, "inputs": input, "expectedConfigurationHash": preview["configurationHash"], "idempotencyKey": uuid.NewString()}, "SUCCESS")
+	}
+	peer.mu.Lock()
+	defer peer.mu.Unlock()
+	if peer.loads != 1 || peer.tags[ref] != graphBuiltID {
+		t.Fatal("invalid relay or cache", peer.loads, peer.tags)
+	}
 }

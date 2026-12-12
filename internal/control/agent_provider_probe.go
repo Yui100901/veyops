@@ -24,15 +24,43 @@ func redactModelText(s, key string) string {
 	return aiURLSecret.ReplaceAllString(aiNamedSecret.ReplaceAllString(aiKeyText.ReplaceAllString(s, "[REDACTED]"), "${1}[REDACTED]"), "${1}[REDACTED]@")
 }
 
+type probeBinding struct {
+	base, model                    string
+	timeout, enabled               int
+	credential, cipher, nonce, tag sql.NullString
+}
+
+func (q *request) providerProbeBinding(id string) (b probeBinding, err error) {
+	err = q.row(`select p.base_url,p.model,p.timeout_seconds,p.enabled,c.id,c.ciphertext,c.nonce,c.auth_tag from ai_providers p left join credentials c on c.id=p.credential_id and c.type='API_KEY' and c.status='ACTIVE' where p.id=?`, id).Scan(&b.base, &b.model, &b.timeout, &b.enabled, &b.credential, &b.cipher, &b.nonce, &b.tag)
+	return
+}
+
+// Starting the Agent can outlive the authorizing session or the selected key.
+// Revalidate at dispatch and before returning a provider response to the UI.
+func (q *request) verifyProbeBinding(ctx context.Context, id string, expected probeBinding) error {
+	check := *q
+	check.Request = check.Request.WithContext(ctx)
+	if err := check.authorize(admin, false); err != nil {
+		return err
+	}
+	current, err := check.providerProbeBinding(id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err != nil || check.user.ID != q.user.ID || current != expected || !current.credential.Valid {
+		return reject(409, "供应商或凭据已变更，请重新测试")
+	}
+	return nil
+}
+
 func (q *request) probeProvider() (any, error) {
 	if os.Getenv("VEYOPS_AI_AGENT_ENABLED") == "false" {
 		return nil, reject(503, "AI 助手已停用")
 	}
 	id := chi.URLParam(q.Request, "id")
-	var base, model string
-	var timeout int
-	var cipher, nonce, tag sql.NullString
-	err := q.row(`select p.base_url,p.model,p.timeout_seconds,c.ciphertext,c.nonce,c.auth_tag from ai_providers p left join credentials c on c.id=p.credential_id and c.type='API_KEY' and c.status='ACTIVE' where p.id=?`, id).Scan(&base, &model, &timeout, &cipher, &nonce, &tag)
+	binding, err := q.providerProbeBinding(id)
+	base, model, timeout := binding.base, binding.model, binding.timeout
+	cipher, nonce, tag := binding.cipher, binding.nonce, binding.tag
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, reject(404, "AI Provider 不存在")
 	}
@@ -52,8 +80,12 @@ func (q *request) probeProvider() (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(q.Context(), time.Duration(timeout)*time.Second)
 	defer cancel()
-	text, err := probeModel(ctx, endpoint, model, keys["apiKey"])
+	verify := func(ctx context.Context) error { return q.verifyProbeBinding(ctx, id, binding) }
+	text, err := probeModel(ctx, endpoint, model, keys["apiKey"], verify)
 	if err != nil {
+		return nil, err
+	}
+	if err = verify(ctx); err != nil {
 		return nil, err
 	}
 	if err = q.audit("ai.provider.test", "ai_provider", id, nil); err != nil {
@@ -63,9 +95,9 @@ func (q *request) probeProvider() (any, error) {
 	return object{"success": true, "model": model, "message": string(runes[:min(len(runes), 300)])}, nil
 }
 
-func probeModel(ctx context.Context, endpoint, model, key string) (string, error) {
+func probeModel(ctx context.Context, endpoint, model, key string, verify func(context.Context) error) (string, error) {
 	reply, err := callAgentModel(ctx, agentPrompt{
-		endpoint: endpoint, model: model, key: key,
+		endpoint: endpoint, model: model, key: key, verify: verify,
 		messages: []object{{"role": "user", "content": "Reply with OK only."}},
 	})
 	if err != nil {

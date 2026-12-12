@@ -181,9 +181,12 @@ func branch(flow, node, snapshot object) (string, error) {
 	inputs := obj(snapshot["inputs"])
 	value := inputs["value"]
 	insensitive := false
+	factsResolved := false
 	if flow["model"] == "FLOW_V2" {
 		if fact := text(config["targetFact"]); fact != "" {
-			value = obj(obj(snapshot["simplified"])["targetFacts"])[fact]
+			facts := obj(obj(snapshot["simplified"])["targetFacts"])
+			factsResolved = facts != nil
+			value = facts[fact]
 		} else if key := text(config["parameterKey"]); key != "" {
 			value = obj(inputs["parameters"])[key]
 		}
@@ -219,7 +222,7 @@ func branch(flow, node, snapshot object) (string, error) {
 			insensitive = true
 		}
 	}
-	if value == nil && flow["model"] == "FLOW_V2" {
+	if value == nil && flow["model"] == "FLOW_V2" && !factsResolved {
 		return "", nil
 	}
 	var ordinary string

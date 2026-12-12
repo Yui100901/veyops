@@ -115,7 +115,12 @@ async function main(driver, urls) {
         [{ WORKER_ENABLED: 'false' }, /Stop the old worker/],
         [{ TASK_EXECUTOR: 'ts' }, /Stop the old worker/],
         [{ COMPOSE_PROFILES: 'test,split-worker' }, /split-worker profile/],
+        [{ COMPOSE_PROFILES: 'test, split-worker' }, /split-worker profile/],
         [{ ENCRYPTION_KEY: 'z'.repeat(64) }, /64 hex characters/],
+        [{ GO_WORKER_MAX_JOBS: '101' }, /GO_WORKER_MAX_JOBS/],
+        [{ PORT: '0' }, /PORT/],
+        [{ COOKIE_SECURE: 'invalid' }, /COOKIE_SECURE/],
+        [{ DATABASE_PATH: ':memory:' }, /persistent SQLite/],
       ]) {
         const child = spawnSync(launcher, [], {
           env: { ...env, ...override },

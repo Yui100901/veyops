@@ -65,6 +65,23 @@ func (q *request) checkConversationAction(ref object, taskAction string) error {
 			return e
 		}
 		repos = taskConversationRepos(payload)
+		// Go graph tasks only store the command link. Resolve the immutable
+		// run to apply its repository restrictions to attachments and tools.
+		if payload["graphCommand"] != nil {
+			var bound failurePayload
+			if json.Unmarshal([]byte(raw), &bound) != nil {
+				return reject(403, "无法核验执行图任务来源")
+			}
+			valid, e := q.bindAgentGraph(id, project, &bound)
+			if e != nil {
+				return e
+			}
+			if !valid {
+				return reject(403, "无法核验执行图任务来源")
+			}
+			hosts = append(hosts, bound.Targets[0].ID)
+			repos = append(repos, bound.repos...)
+		}
 		targets, e := q.rows("select coalesce(server_id,'deleted') as id from task_targets where task_id=?", id)
 		if e != nil {
 			return e

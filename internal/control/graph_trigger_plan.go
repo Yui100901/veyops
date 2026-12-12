@@ -68,6 +68,9 @@ func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (gra
 		return in, nil, "", err
 	}
 	in.gitValidation = !commit
+	if !commit {
+		in.factRequests = needGraphFacts{}
+	}
 	var readers map[string]string
 	if r.kind == "UPSTREAM" {
 		in.upstreamFlow = field(r.cfg, "upstreamFlowId")
@@ -107,6 +110,7 @@ func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (gra
 	}
 	if r.prepared != nil {
 		in.gitPins = r.prepared.pins
+		in.factPins = r.prepared.facts
 	}
 	var resolvedRef string
 	if sourceRule(r, flow) {
@@ -145,7 +149,7 @@ func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (gra
 			return in, nil, "", err
 		}
 	}
-	if slices.ContainsFunc(plans, func(p *controlRunPlan) bool { return at(p.snapshot, "simplified", "commandDigest") != nil }) {
+	if hasGraphFacts(flow) || slices.ContainsFunc(plans, func(p *controlRunPlan) bool { return at(p.snapshot, "simplified", "commandDigest") != nil }) {
 		if !taskworker.AutomaticGraphEnabled(r.kind) {
 			return in, nil, "", reject(403, "自动交付入口 "+r.kind+" 尚未放行")
 		}
@@ -158,6 +162,9 @@ func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (gra
 		}
 	}
 	bindings := []any{r.project, r.version, r.flow, batch.targets, batch.source.env, batch.source.entries, batch.source.root}
+	if hasGraphFacts(flow) {
+		bindings = append(bindings, selectionHash(flow))
+	}
 	if len(batch.source.git) > 0 {
 		bindings = append(bindings, batch.source.git, resolvedRef)
 		if !commit {

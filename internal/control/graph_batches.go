@@ -56,6 +56,14 @@ func (b *nativeGraphBatch) preview(q *request, i int) (object, error) {
 		}
 	}
 	plan, err := b.source.plan(in, b.targets[i], false)
+	var facts needGraphFacts
+	if errors.As(err, &facts) {
+		in.factPins, err = q.resolveGraphFacts(in, facts)
+		if err != nil {
+			return nil, err
+		}
+		plan, err = b.source.plan(in, b.targets[i], false)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -137,6 +145,7 @@ func (b *nativeGraphBatch) confirm(ids []string) ([]*controlRunPlan, error) {
 	}
 	plans := make([]*controlRunPlan, len(ids))
 	hashes := make([][2]string, len(ids))
+	needs := needGraphFacts{}
 	var failures, changed []object
 	var first *problem
 	for i, id := range ids {
@@ -145,6 +154,11 @@ func (b *nativeGraphBatch) confirm(ids []string) ([]*controlRunPlan, error) {
 			plans[i], err = b.source.plan(b.in, b.targets[i], true)
 		}
 		if err != nil {
+			var facts needGraphFacts
+			if errors.As(err, &facts) {
+				maps.Copy(needs, facts)
+				continue
+			}
 			var p *problem
 			if !errors.As(err, &p) {
 				return nil, err
@@ -162,6 +176,9 @@ func (b *nativeGraphBatch) confirm(ids []string) ([]*controlRunPlan, error) {
 	}
 	if first != nil {
 		return nil, &problem{status: first.status, message: first.message, planIssue: first.planIssue, details: object{"targetFailures": failures}}
+	}
+	if len(needs) > 0 {
+		return nil, needs
 	}
 	if batchDigest(hashes) != b.in.expected || len(changed) > 0 || b.in.targetHashes != nil && len(b.in.targetHashes) != len(ids) {
 		return nil, &problem{status: 409, message: "有服务器的实际执行配置已变化，请重新预览", details: object{"targetFailures": changed}}

@@ -58,24 +58,25 @@ func (i GraphInput) Definition() GraphPath {
 // The persisted v1 physical identity is hashed here, never copied into the
 // preview or command. Re-read it before every consuming job.
 type GraphPhysical struct {
-	ImageReference string `json:"imageReference,omitempty"`
-	ImageID        string `json:"imageId,omitempty"`
-	EngineID       string `json:"engineId,omitempty"`
-	Platform       string `json:"platform,omitempty"`
-	Kind           string `json:"kind"`
-	Location       string `json:"location"`
-	Owner          string `json:"owner"`
-	Path           string `json:"path"`
-	Token          string `json:"ownerToken"`
-	ServerID       string `json:"serverId"`
-	HostKey        string `json:"hostKeyFingerprint"`
-	RelativePath   string `json:"sourceRelativePath"`
-	Digest         string `json:"sha256"`
-	Bytes          int64  `json:"sizeBytes"`
-	Collection     string `json:"collection,omitempty"`
-	SnapshotRun    string `json:"snapshotRunId,omitempty"`
-	SnapshotMode   string `json:"snapshotMode,omitempty"`
-	FileName       string `json:"fileName,omitempty"`
+	Workspace      *retainedWorkspace `json:"workspace,omitempty"`
+	ImageReference string             `json:"imageReference,omitempty"`
+	ImageID        string             `json:"imageId,omitempty"`
+	EngineID       string             `json:"engineId,omitempty"`
+	Platform       string             `json:"platform,omitempty"`
+	Kind           string             `json:"kind"`
+	Location       string             `json:"location"`
+	Owner          string             `json:"owner"`
+	Path           string             `json:"path"`
+	Token          string             `json:"ownerToken"`
+	ServerID       string             `json:"serverId"`
+	HostKey        string             `json:"hostKeyFingerprint"`
+	RelativePath   string             `json:"sourceRelativePath"`
+	Digest         string             `json:"sha256"`
+	Bytes          int64              `json:"sizeBytes"`
+	Collection     string             `json:"collection,omitempty"`
+	SnapshotRun    string             `json:"snapshotRunId,omitempty"`
+	SnapshotMode   string             `json:"snapshotMode,omitempty"`
+	FileName       string             `json:"fileName,omitempty"`
 	archive        *graphArchive
 }
 
@@ -122,7 +123,7 @@ func (i GraphInput) Valid(t Target) bool {
 		return false
 	}
 	if i.Kind == "DOCKER_IMAGE" {
-		if i.Source != "CURRENT" && (i.ServerID != t.ID || !graphChecksum.MatchString(i.SourcePin) || !GraphImageSocket(t.DockerSocketPath) || !graphImageReference.MatchString(i.ImageReference) || i.BuildNodeID != "") {
+		if i.Source != "CURRENT" && (!graphChecksum.MatchString(i.SourcePin) || !GraphImageSocket(t.DockerSocketPath) || !graphImageReference.MatchString(i.ImageReference) || i.BuildNodeID != "") {
 			return false
 		}
 	} else if i.BuildNodeID != "" || i.ImageReference != "" {
@@ -142,33 +143,59 @@ func ResolveGraphPath(ctx context.Context, tx *sql.Tx, vault *secrets.Vault, pro
 	if tx == nil || vault == nil || !validPathID(id) || !d.Valid() {
 		return "", p, "", errGraphPath
 	}
-	rows, err := tx.QueryContext(ctx, `select id,server_id,storage_key,physical_json,checksum,size_bytes
-	from artifacts where project_id=$1 and artifact_definition_id=$2 and artifact_kind=$3 and (id=$4 or logical_artifact_id=$4)
+	rows, err := tx.QueryContext(ctx, `select id,server_id,storage_key,physical_json,checksum,size_bytes,coalesce(graph_run_id,'')
+    from artifacts where project_id=$1 and artifact_definition_id=$2 and artifact_kind=$3 and (id=$4 or logical_artifact_id=$4)
 	and lifecycle_state='ACTIVE' and pruned_at is null and temporary_root_id is null and archive_deleted_at is null
 	and storage_type='REMOTE_FILE' and artifact_type='FILE' and physical_json is not null order by id limit 2`, project, d.ID, d.Kind, id)
 	if err != nil {
 		return "", p, "", err
 	}
 	defer rows.Close()
-	var instance, server, key, raw, digest string
-	var n int64
+	var row graphPathRecord
 	if !rows.Next() {
 		return "", p, "", errGraphPath
 	}
-	if err := rows.Scan(&instance, &server, &key, &raw, &digest, &n); err != nil {
+	if err := rows.Scan(&row.instance, &row.server, &row.key, &row.raw, &row.digest, &row.n, &row.run); err != nil {
 		return "", p, "", err
 	}
-	if rows.Next() || rows.Err() != nil || !validPathID(instance) || json.Unmarshal([]byte(raw), &p) != nil ||
-		p.Owner != "MANAGED" || p.Location != "SERVER_PATH" || p.Kind != d.Kind || p.ServerID != server || p.HostKey == "" ||
-		p.Path != key || !path.IsAbs(key) || path.Clean(key) != key || strings.ContainsFunc(key, unicode.IsControl) ||
-		!strings.HasSuffix(key, "/.veyops/artifacts/"+instance+"/payload") ||
-		!hmac.Equal([]byte(p.Token), []byte(vault.ArtifactOwner(server, instance))) ||
-		p.Digest != digest || !graphChecksum.MatchString(digest) || n != p.Bytes || n < 0 || n > 1<<53-1 ||
-		(p.Kind == "FILE" && (p.FileName == "" || path.Base(p.FileName) != p.FileName || p.FileName == ".." || p.FileName == "." || strings.ContainsFunc(p.FileName, unicode.IsControl))) {
+	if rows.Next() || rows.Err() != nil {
 		return "", p, "", errGraphPath
 	}
-	hash := sha256.Sum256([]byte(raw))
-	return instance, p, hex.EncodeToString(hash[:]), nil
+	p, hash, err := row.verify(vault, d.Kind)
+	if err == nil && p.Workspace != nil {
+		var valid bool
+		err = tx.QueryRowContext(ctx, `select exists(select 1 from execution_flow_runs where id=$1 and project_id=$2 and status='SUCCESS' and deleted_at is null
+        and (execution_server_id is null or execution_server_id=$3))`, row.run, project, row.server).Scan(&valid)
+		if err == nil && !valid {
+			err = errGraphPath
+		}
+	}
+	return row.instance, p, hash, err
+}
+
+type graphPathRecord struct {
+	instance, server, key, raw, digest, run string
+	n                                       int64
+}
+
+func (r graphPathRecord) verify(vault *secrets.Vault, kind string) (GraphPhysical, string, error) {
+	var p GraphPhysical
+	if !validPathID(r.instance) || json.Unmarshal([]byte(r.raw), &p) != nil ||
+		p.Owner != "MANAGED" || p.Location != "SERVER_PATH" || p.Kind != kind || p.ServerID != r.server || p.HostKey == "" ||
+		p.Path != r.key || !path.IsAbs(r.key) || path.Clean(r.key) != r.key || strings.ContainsFunc(r.key, unicode.IsControl) ||
+		p.Digest != r.digest || !graphChecksum.MatchString(r.digest) || r.n != p.Bytes || r.n < 0 || r.n > 1<<53-1 ||
+		(p.Kind == "FILE" && (p.FileName == "" || path.Base(p.FileName) != p.FileName || p.FileName == ".." || p.FileName == "." || strings.ContainsFunc(p.FileName, unicode.IsControl))) {
+		return p, "", errGraphPath
+	}
+	if p.Workspace != nil {
+		if !p.Workspace.valid(vault, p, r.run) {
+			return p, "", errGraphPath
+		}
+	} else if !strings.HasSuffix(r.key, "/.veyops/artifacts/"+r.instance+"/payload") || !hmac.Equal([]byte(p.Token), []byte(vault.ArtifactOwner(r.server, r.instance))) {
+		return p, "", errGraphPath
+	}
+	hash := sha256.Sum256([]byte(r.raw))
+	return p, hex.EncodeToString(hash[:]), nil
 }
 
 func (i GraphInput) exports(run string) string {

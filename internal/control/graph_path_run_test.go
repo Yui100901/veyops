@@ -62,7 +62,10 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	fixture.engineAction = images.serve
 	q, _, server, token := setupRuntimeHTTP(t, driver, location, fixture)
 	secondHome, secondServer := t.TempDir(), uuid.NewString()
-	port, fp := fixtureAt(secondHome).start(t)
+	peerImages := &graphImageDaemon{t: t, tags: map[string]string{}, peer: true}
+	secondFixture := fixtureAt(secondHome)
+	secondFixture.engineAction = peerImages.serve
+	port, fp := secondFixture.start(t)
 	put := func(query string, args ...any) {
 		t.Helper()
 		if _, err := q.exec(query, args...); err != nil {
@@ -352,5 +355,5 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	f.count(t, "execution_flow_runs where trigger_type='UPSTREAM'", 1)
 	check(filepath.Join(secondHome, "dispatches"), "hit")
 
-	images.check(t, q, project, server, file, put, post, settle, &f, waitRun)
+	images.check(t, q, project, server, file, put, post, settle, &f, waitRun, secondServer, peerImages)
 }

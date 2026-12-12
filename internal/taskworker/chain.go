@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/Yui100901/veyops/internal/transport"
 )
 
 type Node struct {
@@ -30,11 +34,35 @@ for tool in apt-get dnf yum zypper apk pacman; do
 done
 printf 'probeComplete=1\n'`
 
+// ReadTargetFacts runs the same fixed, read-only command used by operation
+// chains, after the caller has authenticated a context-bound SSH client.
+func ReadTargetFacts(client *transport.SSHClient) (map[string]string, error) {
+	session, err := client.NewSession()
+	if err != nil {
+		return nil, err
+	}
+	defer session.Close()
+	out, err := session.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err = session.Start(factsProbe); err != nil {
+		return nil, err
+	}
+	raw, err := io.ReadAll(io.LimitReader(out, 4097))
+	if err != nil || len(raw) > 4096 || session.Wait() != nil {
+		return nil, errors.New("无法探查执行目标系统信息")
+	}
+	return facts(string(raw))
+}
+
+var factValue = regexp.MustCompile("^[a-z0-9][a-z0-9._-]{0,47}$")
+
 func facts(output string) (map[string]string, error) {
 	values := map[string]string{}
 	for line := range strings.SplitSeq(output, "\n") {
-		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
-		if ok && !strings.Contains(v, "=") {
+		k, v, ok := strings.Cut(strings.TrimSuffix(line, "\r"), "=")
+		if ok && factValue.MatchString(v) {
 			values[k] = v
 		}
 	}
@@ -54,7 +82,10 @@ func facts(output string) (map[string]string, error) {
 	case "opensuse", "opensuse-leap", "opensuse-tumbleweed", "sles":
 		order = []string{"zypper"}
 	}
-	f := map[string]string{"OS": values["os"]}
+	f := map[string]string{}
+	if os := values["os"]; os != "" {
+		f["OS"] = os
+	}
 	for _, k := range order {
 		if values[k] == "available" {
 			f["PACKAGE_MANAGER"] = k

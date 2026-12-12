@@ -12,10 +12,10 @@ import (
 
 // A graph node has no pipeline row. Only the frozen publication can identify
 // its service. Never infer an environment or service from a shared host.
-func (q *request) graphFailurePayload(id, project string, payload *failurePayload) (bool, error) {
+func (q *request) bindAgentGraph(id, project string, payload *failurePayload) (bool, error) {
 	var definition, flow, snapshot string
 	g := payload.GraphCommand
-	if g.Token == "" || g.Cleanup || len(payload.Targets) != 1 {
+	if g.Token == "" || len(payload.Targets) != 1 {
 		return false, nil
 	}
 	err := q.row(`select v.definition_json,r.flow_id,r.inputs_json from execution_node_runs n
@@ -49,9 +49,6 @@ func (q *request) graphFailurePayload(id, project string, payload *failurePayloa
 		}
 		p.ServiceID = bound
 	}
-	if p.ServiceID == "" {
-		return false, nil
-	}
 	p.ProjectID, p.EnvironmentID = project, deliveryexec.GraphScopeID("delivery-scope", project)
 	p.Definition.BuildLocation = "TARGET"
 	payload.repos = taskConversationRepos(object{"simplifiedAction": object{"plan": input["simplified"]}})
@@ -64,8 +61,8 @@ func (q *request) loadFailurePayload(id, project, kind, raw string) (failurePayl
 		return p, false, nil
 	}
 	if kind == "GRAPH_MODULE" {
-		ok, err := q.graphFailurePayload(id, project, &p)
-		return p, ok, err
+		ok, err := q.bindAgentGraph(id, project, &p)
+		return p, ok && !p.GraphCommand.Cleanup && p.Pipeline.ServiceID != "", err
 	}
 	o, err := parseObject(raw)
 	if err != nil || kind != "PIPELINE" && kind != "IMAGE_REBUILD" {

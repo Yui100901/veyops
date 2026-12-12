@@ -38,7 +38,7 @@ func (h *Host) captureGraphImages(ctx context.Context, j *Job, t Target) ([]Grap
 	}); err != nil {
 		return nil, err
 	}
-	err := h.withGraphDocker(ctx, j, t, func(c *client.Client, guard func() error) error {
+	err := h.withGraphDocker(ctx, j, t, func(ctx context.Context, c *client.Client, guard func() error) error {
 		engine, err := graphEngineID(ctx, c)
 		if err != nil {
 			return err

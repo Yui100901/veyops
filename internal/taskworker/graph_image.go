@@ -138,11 +138,11 @@ func (g *GraphCommand) checkDocker(ctx context.Context, tx *sql.Tx, j *Job, t Ta
 
 // The SDK uses a forwarded Unix socket. Re-read the full endpoint, lease
 // and binding after authentication and immediately before each mutation.
-func (h *Host) withGraphDocker(ctx context.Context, j *Job, t Target, fn func(*client.Client, func() error) error) error {
-	guard := func() error {
+func (h *Host) withGraphDocker(ctx context.Context, j *Job, t Target, fn func(context.Context, *client.Client, func() error) error) error {
+	guard := func(ctx context.Context) error {
 		return h.queue.change(ctx, j, false, func(tx *sql.Tx, _ string) error { return j.graph.checkDocker(ctx, tx, j, t) })
 	}
-	if err := guard(); err != nil {
+	if err := guard(ctx); err != nil {
 		return err
 	}
 	credential, err := h.queue.credential(ctx, t, h.vault)
@@ -159,10 +159,12 @@ func (h *Host) withGraphDocker(ctx context.Context, j *Job, t Target, fn func(*c
 		return err
 	}
 	defer c.Close()
-	if err := guard(); err != nil {
-		return err
-	}
-	return fn(c, guard)
+	return transport.WithImageLock(ctx, ssh, func(locked context.Context) error {
+		if err := guard(locked); err != nil {
+			return err
+		}
+		return fn(locked, c, func() error { return guard(locked) })
+	})
 }
 
 func graphEngineID(ctx context.Context, c *client.Client) (string, error) {

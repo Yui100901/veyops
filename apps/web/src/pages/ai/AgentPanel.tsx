@@ -49,6 +49,7 @@ function AgentTranscript({
       !rows.some((row) => row.turnState === 'RECEIVED' && Date.now() - row.createdAt < 10 * 60_000),
   );
   const { reload } = history;
+  const messages = history.error ? undefined : history.data;
   useEffect(() => {
     const refreshVisible = () => {
       if (!document.hidden) void reload();
@@ -70,7 +71,7 @@ function AgentTranscript({
       {!history.loading && !history.error && !history.data?.length && !pending && (
         <p className="agent-empty">可以直接提问，也可以先添加要关注的项目、仓库或服务器。</p>
       )}
-      {history.data?.map((item) => (
+      {messages?.map((item) => (
         <article className={'agent-message agent-message-' + item.role.toLowerCase()} key={item.id}>
           <strong>{item.role === 'USER' ? '你' : item.role === 'TOOL' ? '工具' : 'AI 助手'}</strong>
           {item.role === 'TOOL' ? (
@@ -146,7 +147,9 @@ function AgentApprovals({
     id ? '/ai/conversations/' + id + '/proposals' : null,
     open && id ? 5000 : 0,
   );
-  const mine = (proposals.data ?? []).filter((row) => row.conversationId === id);
+  const mine = proposals.error
+    ? []
+    : (proposals.data ?? []).filter((row) => row.conversationId === id);
   const pending = mine.some((row) => row.status === 'PENDING' && !row.scopeRevoked);
   const servers = useResource<Server[]>(pending && open ? '/servers' : null);
   const [busy, setBusy] = useState('');
@@ -265,18 +268,20 @@ export default function AgentPanel({
   const bottom = useRef<HTMLDivElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
   const pendingTurn = useRef<{ session: string; prompt: string; id: string } | null>(null);
-  const current =
-    sessions.data?.find((row) => row.id === id) || (saved?.id === id ? saved : undefined);
+  const current = sessions.error
+    ? undefined
+    : sessions.data?.find((row) => row.id === id) || (saved?.id === id ? saved : undefined);
   const sessionMode = current?.mode ?? mode;
   const draftKey = id;
   const input = drafts[draftKey] ?? '';
   const disabled = !!sending || saving || sessions.loading || !!sessions.error;
-  const available = !!provider.data?.some((p) => p.enabled && p.configured);
+  const available = !provider.error && !!provider.data?.some((p) => p.enabled && p.configured);
   const viewer = user.role === 'VIEWER';
   const modeInfo = modes.find((m) => m.value === sessionMode);
   const chosen = current?.resources ?? resources;
-  const rows =
-    current && !sessions.data?.some((row) => row.id === current.id)
+  const rows = sessions.error
+    ? []
+    : current && !sessions.data?.some((row) => row.id === current.id)
       ? [current, ...(sessions.data ?? [])]
       : (sessions.data ?? []);
   useEffect(() => {
@@ -593,7 +598,7 @@ export default function AgentPanel({
           value={input}
           maxLength={8000}
           rows={3}
-          disabled={!!sending || saving || sessions.loading || (!!id && !current)}
+          disabled={disabled || (!!id && !current)}
           onChange={(e) => {
             const text = e.target.value;
             setDrafts((all) => ({ ...all, [draftKey]: text }));

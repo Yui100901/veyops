@@ -194,7 +194,10 @@ func (j previewJob) serve(w http.ResponseWriter) {
 		// Target calls can finish after a session is revoked or a publication
 		// retired. Recheck before sending progress, diagnostics or results.
 		var visible bool
-		if q.authorize(operator, false) != nil {
+		// authorize refreshes the actor. Keep the request copied by the
+		// concurrent target probes immutable.
+		check := q
+		if check.authorize(operator, false) != nil || check.user.ID != q.user.ID {
 			cancel()
 			return
 		}

@@ -177,7 +177,7 @@ func (q *request) failureView(scope failureScope, task string) (any, error) {
 		return nil, err
 	}
 	query := `select i.*,t.payload_json,t.task_type,t.project_id,u.role,u.status as actor_status,u.must_change_password,
-		p.created_by,p.expires_at,p.status as proposal_status
+		p.created_by,p.expires_at,p.status as proposal_status,p.policy_snapshot_json
 		from ai_failure_incidents i join tasks t on t.id=i.task_id join users u on u.id=t.created_by
 		left join ai_action_proposals p on p.id=i.proposal_id where i.service_id=? and i.environment_id=?`
 	args := []any{scope.service, scope.environment}
@@ -214,6 +214,13 @@ func (q *request) failureView(scope failureScope, task string) (any, error) {
 			if err != nil {
 				return nil, err
 			}
+			if snapshot, _ := parseObject(row["policy_snapshot_json"]); canApprove && snapshot["kind"] == repairKind {
+				candidate, e := q.repairCandidate(field(row, "task_id"), field(row, "proposal_id"), "AWAITING_APPROVAL")
+				if e != nil {
+					return nil, e
+				}
+				canApprove = candidate != nil && !candidate.automatic && candidate.grant == row["policy_snapshot_json"]
+			}
 		}
 		findings := json.RawMessage(field(row, "findings_json"))
 		if !json.Valid(findings) {
@@ -237,7 +244,7 @@ func (p *failurePayload) approvable(scope failureScope, row object, policies map
 		return false, nil
 	}
 	for _, key := range []string{"", scope.project} {
-		if slices.Contains(policies[key].DeniedActions, "inspect_servers") {
+		if policies[key].mode == "READ_ONLY" || slices.Contains(policies[key].DeniedActions, "inspect_servers") {
 			return false, nil
 		}
 	}

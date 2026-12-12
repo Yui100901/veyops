@@ -11,6 +11,7 @@ import (
 
 	"github.com/Yui100901/veyops/internal/dockerinventory"
 	"github.com/Yui100901/veyops/internal/secrets"
+	"github.com/containerd/errdefs"
 	"github.com/moby/moby/client"
 )
 
@@ -70,11 +71,14 @@ func (i GraphInput) imageRef(run string) string {
 	return (GraphImage{Name: i.Slug}).Reference(run)
 }
 
-func (h *Host) verifyGraphImageInputs(ctx context.Context, j *Job, t Target, images []GraphPhysical) error {
-	if len(images) == 0 {
-		return nil
-	}
-	return h.withGraphDocker(ctx, j, t, func(c *client.Client, guard func() error) error {
+type graphImageSource struct {
+	GraphPhysical
+	source Target
+}
+
+func (h *Host) verifyGraphImageInputs(ctx context.Context, j *Job, t Target, images []graphImageSource, check func(context.Context) error) Result {
+	mutated := false
+	err := h.withGraphDocker(ctx, j, t, func(ctx context.Context, c *client.Client, guard func() error) error {
 		engine, err := graphEngineID(ctx, c)
 		if err != nil {
 			return err
@@ -95,11 +99,29 @@ func (h *Host) verifyGraphImageInputs(ctx context.Context, j *Job, t Target, ima
 		}
 		for _, p := range images {
 			target := strings.Split(p.Platform, "/")
-			if p.EngineID != engine || len(target) < 2 || target[0] != v.Os || target[1] != v.Arch ||
+			if p.ServerID == t.ID && p.EngineID != engine || len(target) < 2 || target[0] != v.Os || target[1] != v.Arch ||
 				len(target) == 3 && !dockerinventory.SupportsVariant(v.Arch, target[2], variant) {
 				return errGraphPath
 			}
 			id, platform, err := graphImageInfo(ctx, c, p.ImageReference)
+			if errdefs.IsNotFound(err) && p.ServerID != t.ID {
+				recheck := func(ctx context.Context) error {
+					if err := guard(); err != nil {
+						return err
+					}
+					if err := check(ctx); err != nil {
+						return err
+					}
+					if current, err := graphEngineID(ctx, c); err != nil || current != engine {
+						return errGraphPath
+					}
+					return nil
+				}
+				if err := h.relayGraphImage(ctx, t, c, p, recheck, &mutated); err != nil {
+					return err
+				}
+				id, platform, err = graphImageInfo(ctx, c, p.ImageReference)
+			}
 			if err != nil || id != p.ImageID || platform != p.Platform {
 				return errGraphPath
 			}
@@ -109,4 +131,11 @@ func (h *Host) verifyGraphImageInputs(ctx context.Context, j *Job, t Target, ima
 		}
 		return guard()
 	})
+	if err != nil {
+		if mutated {
+			return uncertain("镜像导入或标签未获确认，请核查目标机")
+		}
+		return failed("", "镜像标签、ID、平台或引擎与已确认版本不符")
+	}
+	return success()
 }

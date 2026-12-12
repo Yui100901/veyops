@@ -1,13 +1,5 @@
 if [[ "$mode" == workspace ]]; then
-  [[ ! -L "$workspace" && ! -L "$control" && ! -L "$control/owner" && ! -L "$control/identity" && ! -L "$control/lock" ]] || exit 45
-  [[ -r "${workspace%/*}" && -x "${workspace%/*}" ]] || exit 1
-  [[ -e "$workspace" ]] || exit 44
-  [[ -d "$workspace" && "$(realpath -e -- "$workspace")" == "$workspace" ]] || exit 45
-  [[ -d "$control" && "$(realpath -e -- "$control")" == "$control" ]] || exit 45
-  [[ -f "$control/lock" && -f "$control/owner" && -f "$control/identity" ]] || exit 45
-  exec 9<"$control/lock"
-  flock -s 9
-  [[ "$(cat -- "$control/owner")" == "$owner" && "$(cat -- "$control/identity")" == "$(stat -c '%d:%i' -- "$workspace")" ]] || exit 45
+  retained_workspace_identity
   workspace_digest
 else
   home=$(realpath -e -- "$HOME")

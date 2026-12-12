@@ -227,7 +227,7 @@ func (q *request) repairCandidate(source, proposal, stage string) (*agentRepair,
 	r.prepared = object{"action": "initialize_component", "projectId": scope.project, "serverIds": ids, "sourceRepositoryIds": p.repos, "failureTaskId": source,
 		"payload": object{"component": r.component, "serverIds": ids}}
 	r.preview = object{"component": r.component, "sourceTaskId": source, "serviceId": scope.service, "environmentId": scope.environment,
-		"planId": failurePlans[r.component], "name": r.name, "targets": []object{{"id": r.target.ID, "name": r.target.Name}}, "targetCount": 1, "steps": r.steps}
+		"planId": failurePlans[r.component], "version": 1, "summary": r.name, "name": r.name, "targets": []object{{"id": r.target.ID, "name": r.target.Name}}, "targetCount": 1, "steps": r.steps}
 	r.grant = encode(object{"kind": repairKind, "digest": selectionHash([]any{source, proposal, r.actor, r.role, row["revision"], row["payload_json"], r.version, r.target, r.automatic, r.prepared, r.preview, policies, evidence})})
 	return r, nil
 }

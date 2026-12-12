@@ -187,7 +187,7 @@ func (ap *graphPathPlan) bind(plan, target, end object) error {
 	for _, v := range ap.Inputs {
 		if v.Source == "UPSTREAM" && v.ArtifactID == "" {
 			plan["sourceValidationOnly"] = true
-		} else if v.Source != "CURRENT" && (v.ServerID == target["id"] && v.HostKey != target["hostKeyFingerprint"] || v.Kind == "DOCKER_IMAGE" && v.ServerID != target["id"]) {
+		} else if v.Source != "CURRENT" && v.ServerID == target["id"] && v.HostKey != target["hostKeyFingerprint"] {
 			return reject(409, "当前服务器没有所选版本的已确认副本")
 		}
 		item, err := parseObject(encode(v))

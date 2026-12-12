@@ -202,6 +202,7 @@ jobs:
           test -s veyops/apps/agent/dist/worker.js
           test -x veyops/start.sh
           test ! -e veyops/apps/api
+          bash "$GITHUB_WORKSPACE/tools/go-wave7/offline-backup.sh" "$PWD/veyops"
       - uses: actions/upload-artifact@v4
         with:
           name: veyops-migration-linux-amd64
