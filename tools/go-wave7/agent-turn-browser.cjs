@@ -108,6 +108,9 @@ async function main() {
     await open();
     await page.getByRole('button', { name: '刷新回执' }).waitFor();
     await page.locator('.agent-message-tool').waitFor();
+    const conversation = '/api/v1/ai/conversations/' + submitted[0].conversationId;
+    // Nest is still waiting on the model. The Go deletion endpoint must see it.
+    assert.equal((await context.request.delete(conversation)).status(), 409);
     release.resolve();
     await page.getByText('会话恢复验收通过', { exact: true }).waitFor();
     assert.equal(submitted.length, 1);
@@ -135,6 +138,10 @@ async function main() {
     );
     assert.equal(messages.filter((m) => m.role === 'TOOL').length, 2);
     assert.equal(calls, 6);
+    const deleted = await context.request.delete(conversation);
+    assert.equal(deleted.status(), 204);
+    assert.equal((await deleted.body()).length, 0);
+    assert.equal((await context.request.get(conversation + '/messages')).status(), 404);
     console.log(
       'Browser recovered pending and completed receipts, safely retried the same request and preserved interrupted tool results.',
     );

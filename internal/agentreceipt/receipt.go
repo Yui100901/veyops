@@ -16,8 +16,15 @@ import (
 
 type Call struct {
 	Op, Actor, Role, Conversation, Run, CallID, Tool, Digest, Access, Mode, Resources, Token, Text string
+	ChatLease                                                                                      string
 	PolicyOrder                                                                                    []string
 }
+
+// The mixed-mode chat writer renews the same lease every 30 seconds.
+const ChatLeaseDuration = 2 * time.Minute
+
+func ChatKey(id string) string { return "ai:chat:" + id }
+
 type result struct {
 	State     string `json:"state"`
 	Token     string `json:"token,omitempty"`
@@ -77,6 +84,22 @@ func Apply(ctx context.Context, db *store.Store, p Call) (result, error) {
 		return result{}, e
 	}
 	if mode != p.Mode || resources != p.Resources || modelGrant && !activeTurn {
+		return result{State: "denied"}, nil
+	}
+	// A late model or tool callback must not write into a successor's turn.
+	// Pre-lease writers are compatible only when there is no lease record.
+	var holder string
+	var updated int64
+	e = tx.QueryRowContext(ctx, "select value_json,updated_at from system_settings where key=$1", ChatKey(p.Conversation)).Scan(&holder, &updated)
+	if e != nil && !errors.Is(e, sql.ErrNoRows) {
+		return result{}, e
+	}
+	if e == nil {
+		var token string
+		if p.ChatLease == "" || json.Unmarshal([]byte(holder), &token) != nil || token != p.ChatLease || updated <= time.Now().Add(-ChatLeaseDuration).UnixMilli() {
+			return result{State: "denied"}, nil
+		}
+	} else if p.ChatLease != "" {
 		return result{State: "denied"}, nil
 	}
 	allowed, e := currentGrants(ctx, tx, p, project.String)

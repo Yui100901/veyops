@@ -1,7 +1,6 @@
 package control
 
 import (
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -21,31 +20,16 @@ type historyAccess struct {
 }
 
 func (q *request) conversationMessages() (any, error) {
-	// Read the current actor, grants, conversation and proposal receipts from one snapshot.
-	opts := &sql.TxOptions{ReadOnly: true}
-	if q.api.Database.Dialect == "postgres" {
-		opts.Isolation = sql.LevelRepeatableRead
-	}
-	tx, err := q.api.Database.BeginTx(q.Context(), opts)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	snapshot := *q
-	snapshot.tx = tx
-	if err = snapshot.authorize(signed, false); err != nil {
-		return nil, err
-	}
 	id := chi.URLParam(q.Request, "id")
-	conversation, err := snapshot.ownedConversation(id)
+	conversation, err := q.ownedConversation(id)
 	if err != nil {
 		return nil, err
 	}
-	access, err := snapshot.historyGrants(conversation.page, conversation.project)
+	access, err := q.historyGrants(conversation.page, conversation.project)
 	if err != nil {
 		return nil, err
 	}
-	return snapshot.historyMessages(id, conversation.mode, access)
+	return q.historyMessages(id, conversation.mode, access)
 }
 
 func (q *request) historyGrants(page object, project string) (historyAccess, error) {

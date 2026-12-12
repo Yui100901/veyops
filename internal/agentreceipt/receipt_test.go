@@ -109,6 +109,18 @@ func exerciseReceipt(t *testing.T, driver, file string) {
 	grant := original
 	grant.Op = "model-grant"
 	grant.Tool = ""
+	leased := grant
+	leased.ChatLease = uuid.NewString()
+	check(leased, "denied")
+	exec("insert into system_settings(key,value_json,updated_at) values($1,$2,$3)", ChatKey("c"), `"`+leased.ChatLease+`"`, time.Now().UnixMilli())
+	check(leased, "authorized")
+	check(grant, "denied")
+	check(original, "denied")
+	exec("update system_settings set updated_at=0 where key=$1", ChatKey("c"))
+	check(leased, "denied")
+	exec("update system_settings set value_json='\"replacement\"', updated_at=$1 where key=$2", time.Now().UnixMilli(), ChatKey("c"))
+	check(leased, "denied")
+	exec("delete from system_settings where key=$1", ChatKey("c"))
 	first := check(grant, "authorized")
 	second := check(grant, "authorized")
 	if uuid.Validate(first.Token) != nil || first.Token == second.Token || first.ExpiresAt <= time.Now().UnixMilli() {

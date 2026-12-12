@@ -86,6 +86,39 @@ const (
 	admin
 )
 
+// Select only public properties, preserving an omitted field versus a JSON null.
+func selectFields(source object, keys ...string) object {
+	out := object{}
+	for _, key := range keys {
+		if value, ok := source[key]; ok {
+			out[key] = value
+		}
+	}
+	return out
+}
+
+// Recheck the session and read all parts of a response at one point in time.
+// PostgreSQL's default READ COMMITTED gives each statement a new snapshot.
+func signedSnapshot(f action) action {
+	return func(q *request) (any, error) {
+		opts := &sql.TxOptions{ReadOnly: true}
+		if q.api.Database.Dialect == "postgres" {
+			opts.Isolation = sql.LevelRepeatableRead
+		}
+		tx, err := q.api.Database.BeginTx(q.Context(), opts)
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		snapshot := *q
+		snapshot.tx = tx
+		if err := snapshot.authorize(signed, false); err != nil {
+			return nil, err
+		}
+		return f(&snapshot)
+	}
+}
+
 func (a *API) route(r chi.Router, method, path string, status int, permission policy, f action) {
 	a.register(r, method, path, status, permission, true, f)
 }
@@ -134,6 +167,11 @@ func (a *API) register(r chi.Router, method, path string, status int, permission
 		}
 		if q.cookie != nil {
 			http.SetCookie(w, q.cookie)
+		}
+		if status == http.StatusNoContent {
+			w.Header().Del("Content-Type")
+			w.WriteHeader(status)
+			return
 		}
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(object{"data": data})

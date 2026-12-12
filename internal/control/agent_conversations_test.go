@@ -93,6 +93,49 @@ func testConversationAPI(t *testing.T, q *request, project, owner string, call f
 	exec("update users set role='ADMIN' where id=?", owner)
 	t.Run("stored message history", func(t *testing.T) { testConversationHistory(t, q, owner, private, call) })
 	checkAgentProposalViews(t, q, owner, other, project, field(stored, "id"), call)
+
+	t.Run("delete owned conversation", func(t *testing.T) {
+		id := field(stored, "id")
+		call("DELETE", "ai/conversations/invalid", nil, 400)
+		call("DELETE", "ai/conversations/"+private, nil, 404)
+		pending, approved, task := uuid.NewString(), uuid.NewString(), uuid.NewString()
+		exec("insert into tasks(id,task_type,status,created_by,payload_json,created_at,updated_at) values(?,'COMMAND','SUCCESS',?,'{}',0,0)", task, owner)
+		exec(`insert into ai_action_proposals(id,created_by,conversation_id,action_type,payload_json,preview_json,risk_level,status,expires_at,created_at,task_id,confirmed_at)
+			values (?,?,?,'execute_command','{}','{}','HIGH','PENDING',1,0,null,null),
+			       (?,?,?,'execute_command','{}','{}','HIGH','APPROVED',1,0,?,7)`, pending, owner, id, approved, owner, id, task)
+		count := func(want int, sql string, args ...any) {
+			t.Helper()
+			var n int
+			if err := q.row("select count(*) from "+sql, args...).Scan(&n); err != nil || n != want {
+				t.Fatalf("%s: got %d want %d (%v)", sql, n, want, err)
+			}
+		}
+		key := "ai:chat:" + id
+		exec("insert into system_settings(key,value_json,updated_at) values(?,'{}',?)", key, now())
+		call("DELETE", path, nil, 409)
+		count(1, "ai_action_proposals where id=? and status='PENDING' and conversation_id=?", pending, id)
+		count(1, "ai_messages where conversation_id=?", id)
+		count(0, "audit_logs where action='ai.conversation.delete' and resource_id=?", id)
+		// A stale writer and a page that no longer exists must not prevent an
+		// owner from erasing history, even after downgrade to a viewer.
+		exec("update system_settings set updated_at=0 where key=?", key)
+		storePage(object{"kind": "SERVICE", "serviceId": uuid.NewString()})
+		exec("update users set role='VIEWER' where id=?", owner)
+		defer exec("update users set role='ADMIN' where id=?", owner)
+		if w := call("DELETE", path, nil, 204); w.Body.Len() != 0 {
+			t.Fatalf("unexpected 204 body: %s", w.Body)
+		}
+		call("DELETE", path, nil, 404)
+		count(0, "system_settings where key=?", key)
+		count(0, "ai_messages where conversation_id=?", id)
+		count(0, "ai_conversations where id=?", id)
+		count(1, "ai_conversations where id=? and user_id=?", private, other)
+		count(1, "ai_action_proposals where id=? and status='REJECTED' and conversation_id is null and confirmed_by=? and confirmed_at is not null", pending, owner)
+		count(1, "ai_action_proposals where id=? and status='APPROVED' and conversation_id is null and task_id=? and confirmed_at=7", approved, task)
+		count(1, "audit_logs where action='ai.conversation.delete' and resource_id=? and user_id=?", id, owner)
+		exec("delete from ai_action_proposals where id in (?,?)", pending, approved)
+		exec("delete from tasks where id=?", task)
+	})
 }
 
 func TestConversationTaskRepositoryScope(t *testing.T) {

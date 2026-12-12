@@ -66,3 +66,17 @@ HOST=127.0.0.1 PORT=3000 TS_UPSTREAM=http://127.0.0.1:3001 \
 此模式启用全部已注册的 Go 模块、目录查询、定时工作和一个内嵌 Go Worker。可以通过 `/readyz/worker` 查看就绪状态。移除旧配置中的 `TASK_EXECUTOR=ts` 和 `WORKER_ENABLED=false`，并先停止此前拥有该数据库的执行器。需要停用可选模型进程时设置 `VEYOPS_AI_AGENT_ENABLED=false`。
 
 未注册的 API 返回 404，仍需外部编译器或执行器的业务操作会报告功能不可用。第七批跟踪这些入口，完整交付以 #105–#107 签收为准。
+
+## 第七批混合部署与会话交接
+
+使用 `GO_CONTROL_MODULES=agent-policies` 时，Go 处理会话删除以及服务环境的故障处理配置和读取。聊天和提案确认仍由 Nest 提供，故障诊断与维修验证仍需原有 Worker。切换前先暂停接收新聊天并等旧版回复结束，再同时更新 Nest API 和 Go 二进制。旧版 Nest 的内存标记无法向 Go 表示某次回复仍在进行。回退前也应先排空在途回复。
+
+同版本 API 在 `system_settings` 中按会话登记 `ai:chat:<id>` 租约，每 30 秒续约。回复期间删除返回 409。写入进程意外退出后，最后一次续约满 120 秒可重新取得租约或删除会话。失去租约的旧回复不能覆盖后续回复。删除成功返回空的 204，未决提案变为已拒绝，已执行任务和提案审计记录保留。
+
+| Go 模块 | 可由 Go 直接提供的新增功能 | 仍需 Nest 的相关操作 |
+| --- | --- | --- |
+| `settings` | 产物列表、实例详情、候选版本 | 选用校验、实物验证、清理预览提交与清理执行 |
+| `execution-graphs` | 运行详情、节点与目标状态、交付和工作区记录 | 启动、推进、取消和节点审批 |
+| `docker-inventory` | Docker 容器及 systemd 服务的日志尾部读取 | 发起运行服务操作 |
+
+在同一构建目录中设置 `VEYOPS_BINARY` 后，运行 `node tools/go-wave7/graph-run-detail.cjs sqlite` 或 `node tools/go-wave7/graph-run-detail.cjs postgres`，核对 Nest 停机前与 Go 独立启动后的运行详情及访问权限。PostgreSQL 测试需要隔离的测试库连接 `VEYOPS_TEST_POSTGRES_URL`。

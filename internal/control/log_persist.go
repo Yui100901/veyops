@@ -34,25 +34,33 @@ func (q *request) logSecretValues(s logSource) (map[string]string, error) {
 	return vals, nil
 }
 
+// Match the JavaScript reader's Unicode whitespace around field separators.
+// RE2's shorthand alone only recognizes ASCII whitespace.
+const logSpace = `[\s\p{Z}\x0b\x{feff}]`
+
 var logFilters = []struct {
 	p  *regexp.Regexp
 	to string
 }{
-	{regexp.MustCompile(`(?i)("(?:authorization|password|api[_-]?key|access[_-]?token|refresh[_-]?token|secret|cookie|set-cookie)"\s*:\s*)"(?:\\.|[^"\\])*"`), `${1}"[REDACTED]"`},
-	{regexp.MustCompile(`(?i)(\bauthorization\s*[:=]\s*(?:Bearer|Basic)\s+)\S+`), `${1}[REDACTED]`},
+	{regexp.MustCompile(`(?i)("(?:authorization|password|api[_-]?key|access[_-]?token|refresh[_-]?token|secret|cookie|set-cookie)"` + logSpace + `*:` + logSpace + `*)"(?:\\.|[^"\\])*"`), `${1}"[REDACTED]"`},
+	{regexp.MustCompile(`(?i)(\bauthorization` + logSpace + `*[:=]` + logSpace + `*(?:Bearer|Basic)` + logSpace + `+)\S+`), `${1}[REDACTED]`},
 	{regexp.MustCompile(`(?im)(\b(?:set-cookie|cookie):[ \t]*).*$`), `${1}[REDACTED]`},
 	{regexp.MustCompile(`(?i)((?:https?|postgres(?:ql)?|mysql|rediss?)://[^\s/@:]+:)[^\s/@]+@`), `${1}[REDACTED]@`},
-	{regexp.MustCompile(`(?i)((?:password|api[_-]?key|access[_-]?token|secret)\s*[=:]\s*)\S+`), `${1}[REDACTED]`},
+	{regexp.MustCompile(`(?i)((?:password|api[_-]?key|access[_-]?token|secret)` + logSpace + `*[=:]` + logSpace + `*)\S+`), `${1}[REDACTED]`},
 }
 
-func cleanLogMessage(text string, patterns [][]byte) string {
+func redactLogText(text string, patterns [][]byte) string {
 	for _, p := range patterns {
 		text = strings.ReplaceAll(text, string(p), "[REDACTED]")
 	}
 	for _, filter := range logFilters {
 		text = filter.p.ReplaceAllString(text, filter.to)
 	}
-	r := []rune(strings.ReplaceAll(text, "\x00", "�"))
+	return strings.ReplaceAll(text, "\x00", "�")
+}
+
+func cleanLogMessage(text string, patterns [][]byte) string {
+	r := []rune(redactLogText(text, patterns))
 	if len(r) > 8192 {
 		return string(r[:8192]) + "…"
 	}

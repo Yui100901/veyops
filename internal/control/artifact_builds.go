@@ -12,7 +12,9 @@ import (
 	"github.com/google/uuid"
 )
 
-type buildFilters struct {
+type artifactFilters struct {
+	values                         url.Values
+	purpose                        string
 	project, service, term, cursor string
 	definitions                    []string
 	limit                          int
@@ -40,11 +42,28 @@ func artifactBuildLimit(raw string) (int, bool) {
 	return int(n), err == nil && n >= 1 && n <= 200 && float64(int(n)) == n
 }
 
-func parseBuildFilters(query url.Values) (buildFilters, error) {
-	f := buildFilters{project: query.Get("projectId"), service: query.Get("serviceId"), term: strings.TrimSpace(query.Get("q")), cursor: query.Get("cursor"), limit: 30}
-	invalid := reject(400, "构建筛选条件无效")
+func parseArtifactFilters(query url.Values, view string) (artifactFilters, error) {
+	f := artifactFilters{values: query, project: query.Get("projectId"), service: query.Get("serviceId"), term: strings.TrimSpace(query.Get("q")), cursor: query.Get("cursor"), limit: 30}
+	invalid := reject(400, "产物筛选条件无效")
+	switch view {
+	case "builds":
+		invalid = reject(400, "构建筛选条件无效")
+	case "list":
+		f.limit = 200
+	case "choices":
+		f.purpose = query.Get("purpose")
+		if !slices.Contains([]string{"DEPLOY", "WORKSPACE", "NAMED"}, f.purpose) {
+			return f, invalid
+		}
+		if f.project == "" {
+			return f, reject(400, "请选择项目")
+		}
+	}
 	for key, values := range query {
-		if key == "definitions" {
+		if key == "purpose" && view == "choices" && len(values) == 1 {
+			continue
+		}
+		if key == "definitions" && view == "builds" {
 			f.definitions = values
 			if len(values) == 1 {
 				f.definitions = strings.Split(values[0], ",")
@@ -97,21 +116,21 @@ func parseBuildFilters(query url.Values) (buildFilters, error) {
 			return f, invalid
 		}
 	}
-	if f.project == "" || len(f.definitions) == 0 {
+	if view == "builds" && (f.project == "" || len(f.definitions) == 0) {
 		return f, reject(400, "请选择项目和产物定义")
 	}
 	return f, nil
 }
 
 // A definition with no service associations is available to every active service in its project.
-const buildServiceScope = ` and exists(select 1 from project_artifact_definitions d
+const definitionServiceScope = `exists(select 1 from project_artifact_definitions d
 	join services s on s.id=? and s.project_id=d.project_id and s.archived_at is null
 	where d.id=a.artifact_definition_id and d.project_id=a.project_id and
 	(not exists(select 1 from project_artifact_definition_services l where l.artifact_definition_id=d.id)
 	or exists(select 1 from project_artifact_definition_services l where l.artifact_definition_id=d.id and l.service_id=s.id)))`
 
 func (q *request) artifactBuilds() (any, error) {
-	f, err := parseBuildFilters(q.URL.Query())
+	f, err := parseArtifactFilters(q.URL.Query(), "builds")
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +139,7 @@ func (q *request) artifactBuilds() (any, error) {
 		and a.project_id=r.project_id and a.temporary_root_id is null and a.artifact_definition_id in (` + q.listParam() + ")"
 	args := []any{f.project, encode(f.definitions)}
 	if f.service != "" {
-		query += buildServiceScope
+		query += " and " + definitionServiceScope
 		args = append(args, f.service)
 	}
 	query += ")"
@@ -208,7 +227,7 @@ func (q *request) artifactBuildVersions() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := parseBuildFilters(q.URL.Query())
+	f, err := parseArtifactFilters(q.URL.Query(), "builds")
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +244,7 @@ func (q *request) artifactBuildVersions() (any, error) {
 		and a.artifact_definition_id in (` + q.listParam() + ")"
 	args := []any{f.project, run, encode(f.definitions)}
 	if f.service != "" {
-		query += buildServiceScope
+		query += " and " + definitionServiceScope
 		args = append(args, f.service)
 	}
 	rows, err := q.rows(query+" order by a.created_at desc,a.id desc", args...)
