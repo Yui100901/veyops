@@ -1,6 +1,8 @@
-# Docker 只读盘点（#93）
+# Docker 盘点和运行服务操作（#93、#106）
 
-在 `GO_CONTROL_MODULES` 中加入 `docker-inventory`，并使用与现有服务相同的数据库和主密钥。镜像页的清单和详情、容器页的 Docker 类型清单和配置导出会使用 Go。混合清单同时收集 Go 的 Docker 结果和 `TS_UPSTREAM` 的 systemd 结果，任一类型读取失败时可查看另一类型。关闭开关即可恢复原路由。
+在 `GO_CONTROL_MODULES` 中加入 `docker-inventory`，并使用与现有服务相同的数据库和主密钥。镜像页的清单和详情、容器页的 Docker 类型清单和配置导出会使用 Go。Go 并行采集 Docker 与 systemd 清单，其中一类读取失败时仍能查看另一类。
+
+`docker-inventory` 同时接管运行服务操作。切换前等待在途请求完成，保留原库的 `runtime_operations` 和 `runtime_change_links`。Go 以请求 ID 和实例为准登记操作，先提交记录与审计，再执行命令。Docker 使用同一条连接核验 Engine 和实例并调用 SDK。systemd 通过 SSH 调用 systemctl。操作超时或连接中断后复用原请求 ID 核对状态。进程异常退出留下的处理中记录，在 150 秒后查询时会转入待核对状态。
 
 平台固定使用 docker-manager/sdk v0.6.2。每次盘点都从服务端配置解析 SSH 凭据、已确认的主机指纹和绝对 socket 路径。一次操作独占一个协商版本的 Engine 客户端，限流计入平台共享的 SSH 配额。请求取消或操作结束即释放连接。缓存键包含凭据修订；显示结果前再次核对绑定。远端 rootless 使用所属账号的实际 socket 路径，例如 `/run/user/1000/docker.sock`。
 

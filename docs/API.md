@@ -626,7 +626,11 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 | --- | --- |
 | `GET /servers/:id/runtime-services` | 获取该机的容器和 systemd 服务，按 `type=DOCKER` 或 `SYSTEMD` 查询单一运行时。结果包含实例、项目关联、采样时间及运行时错误。 |
 | `GET /servers/:id/runtime-services/logs` | 传入实例的 `type` 和 `id` 查看日志尾部，`limit` 默认 50，最大 200。跟随时可带上次响应的 `cursor`。 |
-| `POST /servers/:id/runtime-services/actions` | 管理员或运维人员传入实例的 `type`、`id` 和 `action`，操作为 `START`、`STOP` 或 `RESTART`。 |
+| `POST /servers/:id/runtime-services/actions` | 管理员或运维人员传入 `requestId`（UUID）、`type`、`id` 和 `action`。支持 `START`、`STOP`、`RESTART`。独立容器还支持 `RENAME`（需 `newName`）和 `REMOVE`（需先停止）。 |
+| `GET /servers/:id/runtime-services/actions` | 查看最近 20 次操作。路径末尾追加 `/:requestId` 查看指定操作。 |
+| `POST /servers/:id/runtime-services/actions/:requestId/check` | 核对实例状态，刷新 `observed` 与 `observed_at`，保留原操作结果。 |
+
+一次人工确认使用一个请求 ID。重试同一请求返回原记录。请求 ID 对应的操作人、服务器、实例、动作或新名称不同，或同实例另有操作正在处理时，返回 409。结果为 `UNCERTAIN` 时先核对，实例当前在运行也无法证明上次重启执行成功。
 
 实例日志返回 `{lines, observedAt, cursor, unchanged}`。首次读取或内容变化时，`lines` 是本次完整尾部，客户端用它替换上一份。尾部相同时返回 `unchanged: true` 和空数组，客户端保留已有行。`observedAt` 为本次使用的采样时间。切换服务器、实例或行数时应清除游标。相同实例、参数、角色和脱敏范围的并发读取可在同一 API 进程共享。Docker 使用完整容器 ID。systemd 活跃单元有 InvocationID 时只读本次启动的日志，停止的单元仍可查看历史尾部。读取期间单元身份变化会返回 409，客户端应清除原日志和游标后重新获取。
 

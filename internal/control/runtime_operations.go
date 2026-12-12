@@ -20,20 +20,28 @@ func (q *request) runtimeOperations() (any, error) {
 			return nil, err
 		}
 	}
-	// The remote command may have run before its worker stopped. Expire the
-	// claim without dispatching another command or changing its observation.
-	_, err = q.exec("update runtime_operations set status='UNCERTAIN' where server_id=? and status='PROCESSING' and created_at<?",
-		server, now()-(150*time.Second).Milliseconds())
-	if err != nil {
+	if err := q.expireRuntimeOperations(server); err != nil {
 		return nil, err
 	}
-
-	const query = `select id,server_id,actor_id,type,instance_id,name,action,status,
-		observed,observed_at,created_at,engine_id from runtime_operations where server_id=?`
 	if operation == "" {
-		return q.rows(query+" order by created_at desc,id desc limit 20", server)
+		return q.rows(runtimeOperationSelect+" where server_id=? order by created_at desc,id desc limit 20", server)
 	}
-	rows, err := q.rows(query+" and id=?", server, operation)
+	return q.operationOnServer(server, operation)
+}
+
+const runtimeOperationSelect = `select id,server_id,actor_id,type,instance_id,name,action,status,
+	observed,observed_at,created_at,engine_id from runtime_operations`
+
+func (q *request) expireRuntimeOperations(server string) error {
+	// The remote command may have run before its worker stopped. Expire the
+	// claim without dispatching another command or changing its observation.
+	_, err := q.exec("update runtime_operations set status='UNCERTAIN' where server_id=? and status='PROCESSING' and created_at<?",
+		server, now()-(150*time.Second).Milliseconds())
+	return err
+}
+
+func (q *request) operationOnServer(server, operation string) (object, error) {
+	rows, err := q.rows(runtimeOperationSelect+" where server_id=? and id=?", server, operation)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +86,13 @@ func (q *request) checkRuntimeOperation() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	row := entry.(object)
+	return q.refreshRuntimeOperation(entry.(object))
+}
+
+func (q *request) refreshRuntimeOperation(row object) (any, error) {
+	if err := q.authorize(operator, false); err != nil {
+		return nil, err
+	}
 	target, err := q.dockerTarget()
 	observed := "UNAVAILABLE"
 	if err == nil {
@@ -98,6 +112,6 @@ func (q *request) checkRuntimeOperation() (any, error) {
 			observed, max(now(), previous+1), row["id"], row["server_id"], row["observed_at"]); err != nil {
 			return nil, err
 		}
-		return q.runtimeOperations()
+		return q.operationOnServer(field(row, "server_id"), field(row, "id"))
 	})
 }

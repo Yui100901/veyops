@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/Yui100901/veyops/internal/dockerendpoint"
 	"github.com/Yui100901/veyops/internal/transport"
@@ -15,18 +16,22 @@ import (
 	"github.com/moby/moby/client"
 )
 
-// A single socket binds the daemon identity to the inspect or logs request.
+// A single socket binds the daemon identity to the inspect, logs or action request.
 // A reconnect could otherwise silently move the request to a replaced daemon.
 func (q *request) runtimeDocker(t sshTarget, failure string, read func(*client.Client, string) error) error {
+	return q.runtimeDockerTimeout(t, failure, 15*time.Second, read)
+}
+
+func (q *request) runtimeDockerTimeout(t sshTarget, failure string, timeout time.Duration, read func(*client.Client, string) error) error {
 	ctx := q.Context()
 	err := q.withDockerSocket(ctx, t, func(dial dockerendpoint.Dial) error {
 		var used atomic.Bool
-		engine, err := dockerendpoint.Open(t.Socket, func(ctx context.Context, network, addr string) (net.Conn, error) {
+		engine, err := dockerendpoint.OpenTimeout(t.Socket, func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if used.Swap(true) {
 				return nil, errors.New("Docker connection changed")
 			}
 			return dial(ctx, network, addr)
-		})
+		}, timeout)
 		if err != nil {
 			return err
 		}
@@ -75,6 +80,9 @@ func inspectLogContainer(ctx context.Context, engine *client.Client, daemon, id 
 		Project: labels["com.docker.compose.project"], Service: labels["com.docker.compose.service"], Runtime: labels["io.veyops.service"]}
 	if v.HostConfig != nil {
 		itemID.Driver = v.HostConfig.LogConfig.Type
+	}
+	if v.State != nil {
+		itemID.State = string(v.State.Status)
 	}
 	return itemID, nil
 }
