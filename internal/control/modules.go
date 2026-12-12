@@ -168,6 +168,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 		a.deploymentConfig(r)
 		a.route(r, "GET", "projects/{project}/services/{service}/delivery-status", 200, signed, (*request).serviceDeliveryStatus)
 		a.route(r, "GET", "projects/{project}/services/{service}/version-checks", 200, signed, (*request).releaseVersionIndex)
+		a.direct(r, "POST", "projects/{project}/services/{service}/version-checks", 201, operator, newReleaseChecks().create)
 		a.route(r, "GET", "projects/{project}/services/{service}/version-checks/{report}", 200, signed, (*request).releaseVersionReport)
 	}
 	if m["environment-sets"] {

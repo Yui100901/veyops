@@ -268,6 +268,7 @@ func (a *API) graphDraftRoutes(r chi.Router) {
 	a.direct(r, "DELETE", graphPrefix+"/runs/{run}", 200, operator, (*request).archiveGraphRun)
 	a.route(r, "GET", graphPrefix+"/runs/{run}/nodes/{node}/logs", 200, signed, (*request).graphNodeLogs)
 	a.route(r, "GET", graphPrefix+"/runs", 200, signed, (*request).graphRunHistory)
+	a.direct(r, "POST", graphPrefix+"/runs/{run}/nodes/{node}/targets/{server}/inspect-release", 201, operator, (*request).inspectGraphRelease)
 	a.route(r, "GET", graphPrefix+"/batches/{batch}", 200, signed, (*request).graphReleaseBatch)
 	a.direct(r, "GET", graphPrefix, 200, signed, func(q *request) (any, error) {
 		row, e := q.graphRow()
