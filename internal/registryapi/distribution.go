@@ -144,9 +144,15 @@ func Distribution(address, user, password, repo string, tr http.RoundTripper) (i
 	}}, Authorize: auth}, nil
 }
 
+var (
+	ErrManifestMissing = errors.New("registry manifest not found")
+	ErrManifestChanged = errors.New("registry manifest identity changed")
+	manifestDigest     = regexp.MustCompile("^sha256:[0-9a-f]{64}$")
+)
+
 // Digest hashes the distribution manifest itself, including a multi-platform index.
 func Digest(ctx context.Context, r images.Registry, repo, ref string) (string, error) {
-	if !ValidName(repo, false) || !ValidName(ref, true) {
+	if !ValidName(repo, false) || (!ValidName(ref, true) && !manifestDigest.MatchString(ref)) {
 		return "", errors.New("invalid manifest reference")
 	}
 	req, e := http.NewRequestWithContext(ctx, http.MethodGet, r.BaseURL+"/v2/"+repo+"/manifests/"+ref, nil)
@@ -173,6 +179,9 @@ func Digest(ctx context.Context, r images.Registry, repo, ref string) (string, e
 		}
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound {
+		return "", ErrManifestMissing
+	}
 	if res.StatusCode != 200 {
 		return "", errors.New("manifest unavailable")
 	}
@@ -182,8 +191,8 @@ func Digest(ctx context.Context, r images.Registry, repo, ref string) (string, e
 		return "", errors.New("invalid manifest size")
 	}
 	digest := fmt.Sprintf("sha256:%x", h.Sum(nil))
-	if header := res.Header.Get("Docker-Content-Digest"); header != "" && header != digest {
-		return "", errors.New("manifest digest mismatch")
+	if header := res.Header.Get("Docker-Content-Digest"); header != "" && header != digest || manifestDigest.MatchString(ref) && ref != digest {
+		return "", ErrManifestChanged
 	}
 	return digest, nil
 }

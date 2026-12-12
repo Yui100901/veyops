@@ -13,6 +13,8 @@ func (a *API) artifactCatalogRoutes(r chi.Router) {
 	a.route(r, "GET", "artifacts", 200, signed, artifactCatalog("list"))
 	a.route(r, "GET", "artifacts/choices", 200, signed, artifactCatalog("choices"))
 	a.route(r, "GET", "artifacts/{id}", 200, signed, artifactCatalog("detail"))
+	a.direct(r, "POST", "artifacts/{id}/check-selection", 201, operator, (*request).checkArtifactSelection)
+	a.direct(r, "POST", "artifacts/{id}/verify", 201, operator, (*request).verifyArtifacts)
 }
 
 // Read the cursor, instances and source manifests from one snapshot. A concurrent
