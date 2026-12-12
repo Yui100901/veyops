@@ -19,7 +19,9 @@ const graphPrefix = "projects/{project}/execution-graph"
 
 func (q *request) graphProject() string { return chi.URLParam(q.Request, "project") }
 func (q *request) graphRow() (object, error) {
-	id := q.graphProject()
+	return q.graphRowFor(q.graphProject())
+}
+func (q *request) graphRowFor(id string) (object, error) {
 	if _, e := uuid.Parse(id); e != nil {
 		return nil, reject(400, "项目 ID 无效")
 	}
@@ -262,6 +264,14 @@ func (q *request) expandGraph() (any, error) {
 func (a *API) graphDraftRoutes(r chi.Router) {
 	a.route(r, "GET", "delivery-flows", 200, signed, (*request).deliveryFlowCatalog)
 	a.route(r, "GET", graphPrefix+"/triggers", 200, signed, (*request).graphTriggers)
+	if a.SharedGraph == nil {
+		a.direct(r, "POST", graphPrefix+"/triggers/preflight", 200, admin, readSnapshot(admin, (*request).preflightTrigger))
+		a.route(r, "POST", graphPrefix+"/triggers", 201, admin, (*request).saveTrigger)
+		a.route(r, "PATCH", graphPrefix+"/triggers/{trigger}", 200, admin, (*request).saveTrigger)
+		a.direct(r, "POST", graphPrefix+"/triggers/{trigger}/invoke", 202, operator, (*request).invokeTrigger)
+		a.direct(r, "POST", "graph-webhooks/{trigger}", 202, public, func(q *request) (any, error) { return q.receiveGraphWebhook(false) })
+		a.direct(r, "POST", "graph-webhooks/{trigger}/test", 202, public, func(q *request) (any, error) { return q.receiveGraphWebhook(true) })
+	}
 	a.route(r, "POST", graphPrefix+"/triggers/{trigger}/rotate-secret", 201, admin, (*request).rotateGraphSecret)
 	a.route(r, "GET", graphPrefix+"/triggers/{trigger}/events", 200, signed, (*request).graphTriggerHistory)
 	a.route(r, "GET", graphPrefix+"/legacy-pipelines/{pipeline}/trigger-history", 200, signed, (*request).pipelineTriggerArchive)

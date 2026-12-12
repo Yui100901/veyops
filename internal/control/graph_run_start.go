@@ -17,6 +17,7 @@ var graphRunKey = regexp.MustCompile("^[A-Za-z0-9_-]{1,120}$")
 
 type graphStart struct {
 	project, flowID, key, expected, hash string
+	triggerType                          string
 	version                              int64
 	inputs, sections, targetHashes       object
 	defaults                             bool
@@ -246,9 +247,9 @@ func (q *request) insertControlRun(in graphStart, p *controlRunPlan, run string)
 		return err
 	}
 	if _, err = q.exec(`insert into execution_flow_runs(id,project_id,graph_id,version,flow_id,flow_name,created_by,
-		idempotency_key,request_hash,configuration_hash,inputs_json,execution_server_id,created_at,status)
-		values(?,?,?,?,?,?,?,?,?,?,?,?,?,'QUEUED')`, run, in.project, p.graphID, in.version, in.flowID, p.flow["name"], q.user.ID,
-		in.key, in.hash, p.digest, encode(p.snapshot), p.server, t); err != nil {
+		idempotency_key,request_hash,configuration_hash,inputs_json,execution_server_id,created_at,trigger_type,status)
+		values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'QUEUED')`, run, in.project, p.graphID, in.version, in.flowID, p.flow["name"], q.user.ID,
+		in.key, in.hash, p.digest, encode(p.snapshot), p.server, t, optionalString(in.triggerType)); err != nil {
 		return err
 	}
 	for pos, id := range p.selection.Order {
@@ -263,5 +264,5 @@ func (q *request) insertControlRun(in graphStart, p *controlRunPlan, run string)
 			return err
 		}
 	}
-	return q.audit("execution-flow.run", "flow-run", run, object{"projectId": in.project, "flowId": in.flowID, "version": in.version, "parentRunId": nil, "triggerType": "MANUAL"})
+	return q.audit("execution-flow.run", "flow-run", run, object{"projectId": in.project, "flowId": in.flowID, "version": in.version, "parentRunId": nil, "triggerType": firstValue(optionalString(in.triggerType), "MANUAL")})
 }

@@ -58,7 +58,7 @@ func controlRunUnavailable() error {
 // Replays still need the same published FLOW_V2 contract, but an accepted
 // run is bound to its own version even if it has since been retired.
 func (q *request) currentRunPublication(in graphStart, replay bool) (*controlRunPlan, error) {
-	graph, err := q.graphRow()
+	graph, err := q.graphRowFor(in.project)
 	if err != nil {
 		return nil, err
 	}

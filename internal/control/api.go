@@ -210,6 +210,9 @@ func (a *API) handle(q *request, w http.ResponseWriter, method, path string, per
 		rc := http.NewResponseController(w)
 		_ = rc.SetReadDeadline(time.Now().Add(15 * time.Second))
 		limit := int64(100 << 10)
+		if strings.HasPrefix(path, "graph-webhooks/") {
+			limit = 1 << 20
+		}
 		if path == "config-files/previews" || path == "commands/execute" {
 			limit = 2 << 20
 		}

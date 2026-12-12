@@ -236,7 +236,7 @@ func serve(ctx context.Context, standalone bool) error {
 					periodicScan(time.Second, func(ctx context.Context, _ int64) error {
 						return api.GraphRunner.Tick(ctx)
 					}),
-					periodicScan(time.Hour, api.RetiredArchiveSweep()))
+					periodicScan(3*time.Second, api.GraphTriggerSweep()), periodicScan(time.Hour, api.RetiredArchiveSweep()))
 			}
 			api.WakeWorker = worker.Wake
 			if protectionEnabled {
