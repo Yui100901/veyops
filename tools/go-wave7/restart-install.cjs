@@ -167,7 +167,9 @@ async function main(driver, urls) {
       [join(frozen, 'tools/migration-baseline/capture.cjs'), 'seed', source],
       { cwd: frozen, env: at('source', source), stdio: 'inherit' },
     );
-    const archivePreview = await seedRetentionArchive(at('source', source));
+    const retiredKey = randomUUID() + '.tar.gz';
+    const archivePreview = await seedRetentionArchive(at('source', source), retiredKey);
+    await fs.writeFile(join(source, 'artifacts', retiredKey), marker);
     const previewPath = '/artifact-retention/preview';
     let oldCookie;
     await withHost(process.execPath, originalHost, at('source', source), async (origin) => {
@@ -257,6 +259,8 @@ async function main(driver, urls) {
             );
           }
         });
+      const retiredFile = join(target, 'artifacts', retiredKey);
+      if (mode === 'upgrade') assert.deepEqual(await fs.readFile(retiredFile), marker);
       const standalone = {
         ...env,
         TASK_EXECUTOR: 'go',
@@ -274,6 +278,16 @@ async function main(driver, urls) {
             if (response.ok && (await response.json()).ready) break;
             assert.ok(Date.now() < deadline, 'Embedded worker failed to become ready');
             await delay(50);
+          }
+          if (mode === 'upgrade') {
+            while (await fs.stat(retiredFile).catch((error) => {
+              if (error.code === 'ENOENT') return null;
+              throw error;
+            })) {
+              assert.ok(Date.now() < deadline, 'Standalone worker did not finish archive retirement');
+              await delay(50);
+            }
+            assert.deepEqual(await fs.readFile(join(source, 'artifacts', retiredKey)), marker);
           }
           const api = async (path, body) =>
             (await (await request(origin, path, cookie, body)).json()).data;
