@@ -90,6 +90,8 @@ jobs:
         run: VEYOPS_TEST_PROPOSAL_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/ai-image-permissions.test.js
       - name: Compare failure handling with the active diagnostic worker on both databases
         run: VEYOPS_TEST_FAILURE_GATEWAY="$RUNNER_TEMP/veyops" node --test --test-name-pattern="^failure handling|^PostgreSQL failure" apps/api/dist/tests/ai-failure-handling.test.js
+      - name: Compare cleanup previews and confirm a Go digest in Nest on both databases
+        run: VEYOPS_TEST_CLEANUP_PREVIEW_GATEWAY="$RUNNER_TEMP/veyops" node --test apps/api/dist/tests/artifact-retention.test.js
       - name: Read graph run details after stopping Nest on both databases
         env:
           VEYOPS_BINARY: ${{ runner.temp }}/veyops

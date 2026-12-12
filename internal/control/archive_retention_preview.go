@@ -1,40 +1,27 @@
 package control
 
 import (
-	"database/sql"
 	"slices"
 
 	"github.com/Yui100901/veyops/internal/artifactretention"
 )
 
 func (q *request) archiveRetentionPreview() (any, error) {
-	opts := &sql.TxOptions{ReadOnly: true}
-	if q.api.Database.Dialect == "postgres" {
-		opts.Isolation = sql.LevelRepeatableRead
-	}
-	tx, err := q.api.Database.BeginTx(q.Context(), opts)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	snapshot := *q
-	snapshot.tx = tx
-	if err := snapshot.authorize(admin, false); err != nil {
-		return nil, err
-	}
-	return snapshot.archiveCandidates(now())
+	return q.archiveCandidates(now())
 }
+
+// A finished subflow may have produced an output still in use by an active ancestor.
+const busyArtifactProducers = `with recursive busy(id) as (
+	select id from execution_flow_runs where status in (` + activeRuns + `,'NEEDS_ATTENTION')
+	union select child.id from execution_flow_runs child join busy on busy.id=child.parent_run_id
+)`
 
 func (q *request) archiveCandidates(at int64) (any, error) {
 	policies, err := artifactretention.LoadPolicies(q.Context(), q.tx)
 	if err != nil {
 		return nil, err
 	}
-	// An output produced by a finished subflow can still belong to an active ancestor.
-	rows, err := q.rows(`with recursive busy(id) as (
-		select id from execution_flow_runs where status in ('QUEUED','RUNNING','WAITING','CANCEL_REQUESTED','NEEDS_ATTENTION')
-		union select child.id from execution_flow_runs child join busy on busy.id=child.parent_run_id
-	) select a.id,a.project_id,p.deleted_at,a.logical_artifact_id,a.service_id,a.pipeline_run_id,
+	rows, err := q.rows(busyArtifactProducers + ` select a.id,a.project_id,p.deleted_at,a.logical_artifact_id,a.service_id,a.pipeline_run_id,
 		a.storage_type,a.storage_key,a.archive_key,a.registry_id,a.image_digest,a.pinned_at,a.pruned_at,
 		a.size_bytes,a.created_at,b.environment_id,t.status,busy.id as busy_run
 		from artifacts a join projects p on p.id=a.project_id left join pipeline_runs b on b.id=a.pipeline_run_id
@@ -116,7 +103,25 @@ func (q *request) archiveCandidates(at int64) (any, error) {
 }
 
 func (q *request) archiveProtectedIDs(artifacts []object) (map[string]bool, error) {
-	ids, graphRefs := map[string]bool{}, map[string]bool{}
+	ids, err := q.deploymentAndTaskArtifacts()
+	if err != nil {
+		return nil, err
+	}
+	graphRefs, err := q.graphArtifactIDs(artifacts)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range artifacts {
+		id := field(a, "id")
+		if graphRefs[id] || graphRefs[field(a, "logical_artifact_id")] || a["busy_run"] != nil {
+			ids[id] = true
+		}
+	}
+	return ids, nil
+}
+
+func (q *request) graphArtifactIDs(artifacts []object) (map[string]bool, error) {
+	graphRefs := map[string]bool{}
 	projects := map[string]bool{}
 	for _, a := range artifacts {
 		projects[field(a, "project_id")] = a["deleted_at"] != nil
@@ -132,12 +137,11 @@ func (q *request) archiveProtectedIDs(artifacts []object) (map[string]bool, erro
 			}
 		}
 	}
-	for _, a := range artifacts {
-		id := field(a, "id")
-		if graphRefs[id] || graphRefs[field(a, "logical_artifact_id")] || a["busy_run"] != nil {
-			ids[id] = true
-		}
-	}
+	return graphRefs, nil
+}
+
+func (q *request) deploymentAndTaskArtifacts() (map[string]bool, error) {
+	ids := map[string]bool{}
 	tasks, err := q.rows("select payload_json from tasks where task_type in ('PIPELINE','GRAPH_MODULE') and status in ('PENDING','RUNNING','CANCEL_REQUESTED','NEEDS_ATTENTION')")
 	if err != nil {
 		return nil, err

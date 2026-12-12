@@ -169,6 +169,9 @@ func graphRefPorts(n object, flows map[string]object) map[string]string {
 		add(startInputs(flows[field(n, "flowId")]))
 	}
 	if k == "SHELL" || k == "CHECK" {
+		if strings.TrimSpace(field(obj(n["shell"]), "artifactPath")) != "" {
+			p["artifact"] = "ARTIFACT"
+		}
 		if declared && n["inputs"] != nil {
 			add(items(n["inputs"]))
 		} else {
@@ -383,13 +386,45 @@ func (l *referenceList) graph(s, d object) {
 	}
 }
 
+// Simplified flows generate artifact parameters independently of START.inputs.
+// Triggers and saved runs use the same keys, including historical definitions.
+func referenceInputs(flow object) []any {
+	if flow["model"] != "FLOW_V2" {
+		return startInputs(flow)
+	}
+	nodes := items(flow["nodes"])
+	start := obj(findObject(nodes, "type", "START")["start"])
+	var fields []any
+	add := func(id string) { fields = append(fields, object{"id": id, "type": "ARTIFACT"}) }
+	if at(start, "release", "artifactSource") == "RUN_PARAMETER" {
+		add("artifactId")
+	}
+	if slices.ContainsFunc(nodes, func(node any) bool {
+		return at(node, "start", "artifacts") != nil || at(node, "finish", "artifacts") != nil
+	}) {
+		runtime := catalogRuntime(flow)
+		if runtime["supportsWorkspaceInput"] == true && runtime["needsWorkspaceInput"] == false {
+			add("workspaceArtifactId")
+		}
+	}
+	for _, input := range items(start["artifacts"]) {
+		if at(input, "source") == "RUN_PARAMETER" {
+			add("artifact:" + identity(firstValue(at(input, "key"), at(input, "artifactDefinitionId"))))
+		}
+	}
+	if len(fields) == 0 {
+		return startInputs(flow)
+	}
+	return fields
+}
+
 func (l *referenceList) triggerRefs(s, config object, flows map[string]object) {
 	s = withSource(s, "triggerId", s["sourceId"])
 	for _, v := range []struct{ k, t string }{{"repositoryId", "REPOSITORY"}, {"credentialId", "CREDENTIAL"}} {
 		l.add(withSource(s, "fieldId", v.k), v.t, config[v.k])
 	}
 	id := field(s, "flowId")
-	for _, v := range startInputs(flows[id]) {
+	for _, v := range referenceInputs(flows[id]) {
 		f := obj(v)
 		k := field(f, "id")
 		m := at(config, "parameterMappings", k)
@@ -515,7 +550,7 @@ func (l *referenceList) runRefs(s, p object, flows map[string]object) {
 	if s["state"] == "HISTORY" {
 		l.add(s, "REPOSITORY", at(p, "trigger", "repositoryId"))
 	}
-	for _, v := range startInputs(f) {
+	for _, v := range referenceInputs(f) {
 		key := field(obj(v), "id")
 		l.typed(s, field(obj(v), "type"), key, at(input, "parameters", key))
 	}

@@ -99,7 +99,9 @@ func selectFields(source object, keys ...string) object {
 
 // Recheck the session and read all parts of a response at one point in time.
 // PostgreSQL's default READ COMMITTED gives each statement a new snapshot.
-func signedSnapshot(f action) action {
+func signedSnapshot(f action) action { return readSnapshot(signed, f) }
+
+func readSnapshot(permission policy, f action) action {
 	return func(q *request) (any, error) {
 		opts := &sql.TxOptions{ReadOnly: true}
 		if q.api.Database.Dialect == "postgres" {
@@ -112,7 +114,7 @@ func signedSnapshot(f action) action {
 		defer tx.Rollback()
 		snapshot := *q
 		snapshot.tx = tx
-		if err := snapshot.authorize(signed, false); err != nil {
+		if err := snapshot.authorize(permission, false); err != nil {
 			return nil, err
 		}
 		return f(&snapshot)
