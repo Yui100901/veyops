@@ -75,5 +75,20 @@ func TestLegacyTriggerHandoff(t *testing.T) {
 		}
 		f.count(t, "execution_flow_runs", 1)
 		f.count(t, "execution_graph_trigger_events where id=? and status='REJECTED'", 1, event)
+		// Pre-migration events may have no flow_id. A replay of the same
+		// rule must retain its history, but a foreign rule must not borrow it.
+		for _, rule := range []string{id, cron} {
+			f.put(t, `insert into execution_graph_trigger_events(id,trigger_id,event_key,request_hash,status,duplicate_of,created_at)
+				values(?,?,'replay','hash','DUPLICATE',?,3)`, uuid.NewString(), rule, event)
+			history := f.call(t, "GET", f.base+"/"+rule+"/events", nil, nil)
+			want := rule == id
+			if history.Code != 200 || strings.Contains(history.Body.String(), `"duplicateOf":"`+event+`"`) != want {
+				t.Fatalf("legacy duplicate linkage, rule %s: %d", rule, history.Code)
+			}
+			replayed, err := f.q.priorGraphEvent(&graphRule{id: rule, project: f.project}, "replay", "hash")
+			if err != nil || (field(replayed, "duplicateOf") == event) != want {
+				t.Fatal("legacy duplicate replay", rule, err)
+			}
+		}
 	})
 }

@@ -176,8 +176,10 @@ func sameTrigger(a, b *graphRule) bool {
 	return a.project == b.project && a.actor == b.actor && a.flow == b.flow && a.kind == b.kind && a.cfg["revision"] == b.cfg["revision"] && a.version == b.version && a.enabled == b.enabled
 }
 
-func (q *request) priorGraphEvent(id, key, hash string) (object, error) {
-	prior, err := q.rows(`select e.id,e.status,coalesce(e.run_id,c.run_id) as "runId",e.event_key as "eventId",e.request_hash,e.error,e.graph_version as version,e.duplicate_of as "duplicateOf",e.input_value from execution_graph_trigger_events e left join execution_graph_trigger_events c on c.id=e.duplicate_of where e.trigger_id=? and e.event_key=?`, id, key)
+func (q *request) priorGraphEvent(r *graphRule, key, hash string) (object, error) {
+	prior, err := q.rows(`select e.id,e.status,coalesce(e.run_id,c.run_id) as "runId",e.event_key as "eventId",e.request_hash,e.error,e.graph_version as version,c.id as "duplicateOf",e.input_value
+   from execution_graph_trigger_events e`+canonicalTriggerJoin+`
+   where e.trigger_id=? and e.event_key=?`, r.project, r.id, key)
 	if err != nil || len(prior) == 0 {
 		return nil, err
 	}
@@ -198,7 +200,7 @@ func (q *request) prepareRequestEvent(r *graphRule, key string, meta object, tes
 	if r.cfg["webhookProtocol"] == "GITEA" {
 		hash = selectionHash([]any{key, test, meta, provider.clone, provider.name, provider.unsupported})
 	}
-	if prior, err := q.priorGraphEvent(r.id, key, hash); err != nil {
+	if prior, err := q.priorGraphEvent(r, key, hash); err != nil {
 		return nil, err
 	} else if prior != nil {
 		return &triggerPreparation{hash: hash}, nil
@@ -221,7 +223,7 @@ func (q *request) dispatchEvent(r *graphRule, key string, meta object, test bool
 	if r.prepared != nil && r.prepared.hash != "" {
 		hash = r.prepared.hash
 	}
-	if prior, err := q.priorGraphEvent(r.id, key, hash); err != nil || prior != nil {
+	if prior, err := q.priorGraphEvent(r, key, hash); err != nil || prior != nil {
 		return prior, nil, err
 	}
 	actor, err := q.triggerOwner(r)
