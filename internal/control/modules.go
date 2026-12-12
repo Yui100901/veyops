@@ -9,7 +9,7 @@ import (
 )
 
 var availableModules = []string{
-	"address-sampling", "agent-policies", "agent-providers", "application-packages", "auth", "backups", "command-input", "config-file-results", "container-recovery", "container-recreation", "credentials",
+	"address-sampling", "agent-chat", "agent-policies", "agent-providers", "application-packages", "auth", "backups", "command-input", "config-file-results", "container-recovery", "container-recreation", "credentials",
 	"deployment-config", "docker-inventory", "environment-sets", "execution-graphs", "external-jobs", "favorites", "fleet-submissions", "git-catalog",
 	"image-downloads", "image-operations", "image-rebuilds", "inspection-history", "maintenance-windows", "monitor-capture", "monitor-sampling", "monitor-snapshots",
 	"mount-directories", "notification-inbox", "notification-mail", "operation-plans", "operation-schedules", "registries", "runtime-discovery",
@@ -48,6 +48,9 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 		const path = probe + "/diagnostics"
 		a.direct(r, "POST", path, 201, operator, (*request).startDiagnostic)
 		a.route(r, "GET", path, 200, signed, (*request).diagnosticHistory)
+	}
+	if m["agent-chat"] {
+		a.direct(r, "POST", "ai/chat", 201, signed, (*request).agentChat)
 	}
 	if m["agent-providers"] {
 		a.agentProviderRoutes(r)

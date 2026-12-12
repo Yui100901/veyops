@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
+const { execFileSync } = require('node:child_process');
+const { withHost } = require('./host.cjs');
 const { createServer } = require('node:http');
 const { randomBytes, randomUUID } = require('node:crypto');
 const { mkdtemp, rm } = require('node:fs/promises');
@@ -49,14 +51,26 @@ async function main() {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ choices: [{ message }] }));
   });
-  const { Logger } = require('@nestjs/common');
-  Logger.overrideLogger(false);
-  const { createApp } = require('../../apps/api/dist/bootstrap');
-  const { startGoGateway } = require('../../apps/api/dist/tests/helpers/go-gateway');
   let app, browser, gateway;
   try {
     provider.listen(0, '127.0.0.1');
     await once(provider, 'listening');
+    if (process.argv.includes('--standalone')) {
+      const binary = process.env.VEYOPS_AGENT_GO_BINARY;
+      const env = {
+        ...process.env,
+        TASK_EXECUTOR: 'go',
+        WORKER_ENABLED: 'true',
+        VEYOPS_AI_AGENT_ENABLED: 'true',
+      };
+      execFileSync(binary, ['migrate'], { env, stdio: 'inherit' });
+      await withHost(binary, ['serve', '--standalone'], env, verify);
+      return;
+    }
+    const { Logger } = require('@nestjs/common');
+    Logger.overrideLogger(false);
+    const { createApp } = require('../../apps/api/dist/bootstrap');
+    const { startGoGateway } = require('../../apps/api/dist/tests/helpers/go-gateway');
     app = await createApp();
     await app.listen(0, '127.0.0.1');
     gateway = await startGoGateway(
@@ -65,11 +79,23 @@ async function main() {
       process.cwd(),
       'agent-policies',
     );
+    await verify(gateway.origin);
+  } finally {
+    release.resolve();
+    await browser?.close();
+    await gateway?.close();
+    await app?.close();
+    provider.closeAllConnections();
+    await new Promise((resolve) => provider.close(resolve));
+    await rm(data, { recursive: true, force: true });
+  }
+
+  async function verify(origin) {
     browser = await chromium.launch({
       headless: true,
       executablePath: process.env.VEYOPS_CHROMIUM_EXECUTABLE,
     });
-    const context = await browser.newContext({ baseURL: gateway.origin });
+    const context = await browser.newContext({ baseURL: origin });
     async function api(method, path, data) {
       const r = await context.request.fetch('/api/v1' + path, { method, data });
       assert.ok(r.ok(), path + ' ' + r.status());
@@ -109,7 +135,7 @@ async function main() {
     await page.getByRole('button', { name: '刷新回执' }).waitFor();
     await page.locator('.agent-message-tool').waitFor();
     const conversation = '/api/v1/ai/conversations/' + submitted[0].conversationId;
-    // Nest is still waiting on the model. The Go deletion endpoint must see it.
+    // The model call still owns the turn after the browser reconnects.
     assert.equal((await context.request.delete(conversation)).status(), 409);
     release.resolve();
     await page.getByText('会话恢复验收通过', { exact: true }).waitFor();
@@ -129,9 +155,11 @@ async function main() {
     assert.equal(await retry.count(), 0);
     const path = '/ai/conversations/' + submitted[0].conversationId + '/messages';
     const messages = await api('GET', path);
-    const stored = await context.request.get((await app.getUrl()) + '/api/v1' + path);
-    assert.equal(stored.status(), 200);
-    assert.deepEqual(messages, (await stored.json()).data);
+    if (app) {
+      const stored = await context.request.get((await app.getUrl()) + '/api/v1' + path);
+      assert.equal(stored.status(), 200);
+      assert.deepEqual(messages, (await stored.json()).data);
+    }
     assert.deepEqual(
       messages.filter((m) => m.role === 'USER').map((m) => m.turnState),
       ['COMPLETED', 'COMPLETED', 'INTERRUPTED'],
@@ -145,14 +173,6 @@ async function main() {
     console.log(
       'Browser recovered pending and completed receipts, safely retried the same request and preserved interrupted tool results.',
     );
-  } finally {
-    release.resolve();
-    await browser?.close();
-    await gateway?.close();
-    await app?.close();
-    provider.closeAllConnections();
-    await new Promise((resolve) => provider.close(resolve));
-    await rm(data, { recursive: true, force: true });
   }
 }
 main().catch((error) => {

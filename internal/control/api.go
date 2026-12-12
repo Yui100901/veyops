@@ -25,6 +25,8 @@ import (
 )
 
 type API struct {
+	ChatClosing       <-chan struct{}
+	chatSlots         chan struct{}
 	packageTickets    packageTickets
 	WakeWorker        func()
 	probeAddress      func(context.Context, string) addressprobe.Result
@@ -49,7 +51,7 @@ type API struct {
 }
 
 func New(db *store.Store, secure bool) *API {
-	return &API{probeAddress: addressprobe.Check, archiveSlots: make(chan struct{}, 2), Connections: &transport.Limits{}, Database: db, Secure: secure, hashSlots: make(chan struct{}, 4), refSlots: make(chan struct{}, 4), probeSlots: make(chan struct{}, 4)}
+	return &API{chatSlots: make(chan struct{}, 8), probeAddress: addressprobe.Check, archiveSlots: make(chan struct{}, 2), Connections: &transport.Limits{}, Database: db, Secure: secure, hashSlots: make(chan struct{}, 4), refSlots: make(chan struct{}, 4), probeSlots: make(chan struct{}, 4)}
 }
 
 type problem struct {

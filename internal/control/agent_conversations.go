@@ -41,7 +41,7 @@ func (q *request) deleteConversation() (any, error) {
 	} else if n == 0 {
 		return nil, reject(404, "对话不存在")
 	}
-	// The mixed-mode chat writer renews this lease while waiting on the
+	// The chat writer renews this lease while waiting on the
 	// model. Old USER messages alone cannot distinguish a crash from a reply.
 	key := agentreceipt.ChatKey(id)
 	if _, err := q.exec("delete from system_settings where key=? and updated_at<=?", key, now()-agentreceipt.ChatLeaseDuration.Milliseconds()); err != nil {
