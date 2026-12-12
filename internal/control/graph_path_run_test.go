@@ -31,39 +31,51 @@ func TestGraphPathRun(t *testing.T) {
 }
 func testGraphPathRun(t *testing.T, driver, location string) {
 	home := t.TempDir()
-	fixture := runtimeLogFixture{unitAction: func(ch ssh.Channel, cmd string) bool {
-		run := exec.CommandContext(t.Context(), "bash", "-c", cmd)
-		run.Dir = home
-		run.Env = append(os.Environ(), "HOME="+home)
-		var stderr bytes.Buffer
-		run.Stdout, run.Stderr = ch, &stderr
-		if cmd == "bash -s" {
-			raw, err := io.ReadAll(io.LimitReader(ch, 512<<10))
-			if err != nil {
-				t.Error(err)
-				return false
+	fixtureAt := func(home string) *runtimeLogFixture {
+		return &runtimeLogFixture{unitAction: func(ch ssh.Channel, cmd string) bool {
+			run := exec.CommandContext(t.Context(), "bash", "-c", cmd)
+			run.Dir = home
+			run.Env = append(os.Environ(), "HOME="+home)
+			var stderr bytes.Buffer
+			run.Stdout, run.Stderr = ch, &stderr
+			if strings.Contains(cmd, "private-project") {
+				t.Error("secret visible in SSH command")
 			}
-			run.Stdin = bytes.NewReader(raw)
-		}
-		if err := run.Run(); err != nil && stderr.Len() > 0 {
-			t.Log("shell", err, stderr.String())
-		}
-		code := uint32(run.ProcessState.ExitCode())
-		ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{code}))
-		return true
-	}}
-	q, _, server, token := setupRuntimeHTTP(t, driver, location, &fixture)
+			if cmd == "bash -s" || cmd == "/bin/sh -s" || strings.HasPrefix(cmd, "bash -c 'IFS= read") {
+				raw, err := io.ReadAll(io.LimitReader(ch, 512<<10))
+				if err != nil {
+					t.Error(err)
+					return false
+				}
+				run.Stdin = bytes.NewReader(raw)
+			}
+			if err := run.Run(); err != nil && stderr.Len() > 0 {
+				t.Log("shell", err, stderr.String())
+			}
+			code := uint32(run.ProcessState.ExitCode())
+			ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{code}))
+			return true
+		}}
+	}
+	images := &graphImageDaemon{t: t, tags: map[string]string{}}
+	fixture := fixtureAt(home)
+	fixture.engineAction = images.serve
+	q, _, server, token := setupRuntimeHTTP(t, driver, location, fixture)
+	secondHome, secondServer := t.TempDir(), uuid.NewString()
+	port, fp := fixtureAt(secondHome).start(t)
 	put := func(query string, args ...any) {
 		t.Helper()
 		if _, err := q.exec(query, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
+	put("insert into servers(id,name,host,port,username,credential_id,host_key_fingerprint,created_at,updated_at) values(?,'secondary','127.0.0.1',?,'ops','ssh',?,0,0)", secondServer, port, fp)
 	router := chi.NewRouter()
 	q.api.Register(router, map[string]bool{"execution-graphs": true}, "fixture")
 	queue := taskworker.NewQueue(q.api.Database)
 	queue.GraphCommands = true
-	worker := taskworker.NewHost(queue, taskworker.SSH(queue, q.api.Vault), t.TempDir(), 2)
+	logDir := t.TempDir()
+	worker := taskworker.NewHost(queue, taskworker.SSH(queue, q.api.Vault), logDir, 2)
 	worker.ConfigureFiles(q.api.Vault)
 	r := q.api.graphRunner()
 	r.Guard = queue.CheckOwner
@@ -92,12 +104,19 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	for _, d := range [][4]string{{dir, "site", "DIRECTORY", "out"}, {file, "note", "FILE", "out/readme"}, {full, "workspace", "DIRECTORY", "."}} {
 		put("insert into project_artifact_definitions(id,project_id,name,slug,kind,relative_path,description,created_at,updated_at) values(?,?,?,?,?,?,'',0,1)", d[0], project, d[1], d[1], d[2], d[3])
 	}
+	setID := uuid.NewString()
 	publish := func(version int, inputs, outputs []any, command, retention string) {
 		flow := object{"id": "start", "name": "paths", "model": "FLOW_V2", "nodes": []any{
 			object{"id": "start", "type": "START", "name": "start", "start": object{"execution": object{"serverId": server}, "artifacts": inputs}},
 			object{"id": "shell", "type": "SHELL", "name": "run", "shell": object{"command": command}},
 			object{"id": "end", "type": "END", "name": "end", "finish": object{"workspaceRetention": retention, "artifacts": outputs}},
 		}, "edges": []any{object{"from": "start", "to": "shell"}, object{"from": "shell", "to": "end"}}}
+		if version == 5 {
+			obj(at(items(flow["nodes"])[0], "start"))["environmentEntries"] = []any{
+				object{"kind": "SET", "environmentSetId": setID},
+				object{"kind": "VARIABLE", "key": "STAGE", "value": "final"},
+			}
+		}
 		if version == 3 || version == 4 {
 			nodes := items(flow["nodes"])
 			obj(nodes[1])["type"] = "BUILD"
@@ -108,7 +127,23 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 				flow["edges"] = []any{object{"from": "start", "to": "checkout"}, object{"from": "checkout", "to": "shell"}, object{"from": "shell", "to": "end"}}
 			}
 		}
+		if version == 7 {
+			obj(obj(obj(items(flow["nodes"])[0])["start"])["execution"])["serverId"] = secondServer
+			commandNode := obj(items(flow["nodes"])[1])
+			commandNode["type"] = "BUILD"
+			delete(commandNode, "shell")
+			commandNode["build"] = object{"buildCommand": command}
+		}
 		def := object{"canvas": object{"model": "FLOW_V2"}, "flows": []any{flow}}
+		if version == 6 {
+			deliver := object{"id": "deliver", "name": "deploy", "model": "FLOW_V2", "nodes": []any{
+				object{"id": "deliver", "type": "START", "name": "deploy", "start": object{"execution": object{"serverId": secondServer}, "artifacts": []any{object{"artifactDefinitionId": dir, "source": "UPSTREAM"}}}},
+				object{"id": "publish", "type": "SHELL", "name": "deploy", "shell": object{"command": `set -e; mkdir -p "$HOME/releases"; cp -a "$VEYOPS_ARTIFACT_SITE" "$HOME/releases/$VEYOPS_RUN_ID"; ln -s "releases/$VEYOPS_RUN_ID" "$HOME/current.next"; mv -Tf "$HOME/current.next" "$HOME/current"; printf hit >> "$HOME/dispatches"`}},
+				object{"id": "health", "type": "CHECK", "name": "verify", "shell": object{"command": `test "$(cat "$HOME/current/readme")" = v5`}},
+				object{"id": "finish", "type": "END", "name": "done", "finish": object{"workspaceRetention": "KEEP_ON_FAILURE", "artifacts": []any{}}},
+			}, "edges": []any{object{"from": "deliver", "to": "publish"}, object{"from": "publish", "to": "health"}, object{"from": "health", "to": "finish"}}}
+			def["flows"] = append(items(def["flows"]), deliver)
+		}
 		put("insert into execution_graph_versions(id,graph_id,version,source_revision,definition_json,created_at,created_by) values(?,?,?,?,?,0,'user')", uuid.NewString(), project, version, version, encode(def))
 		put("update execution_graphs set revision=?,published_version=? where id=?", version, version, project)
 	}
@@ -123,14 +158,13 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 		if w.Code != code || json.Unmarshal(w.Body.Bytes(), &res) != nil {
 			t.Fatalf("%s status %d want %d: %s", action, w.Code, code, w.Body.String())
 		}
-		if strings.Contains(w.Body.String(), home) || strings.Contains(w.Body.String(), "ownerToken") || strings.Contains(w.Body.String(), "sourceHostKeyFingerprint") {
+		if strings.Contains(w.Body.String(), home) || strings.Contains(w.Body.String(), "ownerToken") || strings.Contains(w.Body.String(), "sourceHostKeyFingerprint") || strings.Contains(w.Body.String(), "sourcePin") {
 			t.Fatal("leaked artifact capability")
 		}
 		return res.Data
 	}
-	settle := func(body object, want string) string {
+	waitRun := func(id, want string) {
 		t.Helper()
-		id := field(post("run", body, 201), "id")
 		for time.Now().Before(deadline) {
 			if err := r.Advance(ctx, id); err != nil {
 				t.Fatal(err)
@@ -145,15 +179,20 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 					steps, _ := q.rows("select step_key,status,result_json from task_steps order by started_at")
 					t.Fatalf("run %s want %s, tasks %v steps %v", status, want, records, steps)
 				}
-				if field(post("run", body, 201), "id") != id {
-					t.Fatal("duplicate run")
-				}
-				return id
+				return
 			}
 			time.Sleep(15 * time.Millisecond)
 		}
 		t.Fatal("worker did not settle")
-		return ""
+	}
+	settle := func(body object, want string) string {
+		t.Helper()
+		id := field(post("run", body, 201), "id")
+		waitRun(id, want)
+		if field(post("run", body, 201), "id") != id {
+			t.Fatal("duplicate run")
+		}
+		return id
 	}
 	publish(1, []any{object{"artifactDefinitionId": dir, "source": "CURRENT", "key": "DIST"}}, []any{object{"artifactDefinitionId": dir}, object{"artifactDefinitionId": file}, object{"artifactDefinitionId": full}},
 		`test "$VEYOPS_ARTIFACT_DIST" = "$VEYOPS_ARTIFACT_SITE" && mkdir -p "$VEYOPS_ARTIFACT_SITE" && printf release > out/readme && printf local > out/.env && ln -s out/readme link`, "KEEP_ON_FAILURE")
@@ -237,6 +276,78 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 		check(filepath.Join(home, ".veyops", "workspace", "demo", rebuilt, "out", "readme"), "rebuilt")
 		check(filepath.Join(whole, "out", "readme"), "release")
 	}
+	// Relay a full workspace, a file and a directory across isolated SSH
+	// hosts. A private copy is consumed and the original remains untouched.
+	if err := os.WriteFile(doc, []byte("release"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	publish(7, []any{object{"artifactDefinitionId": dir, "source": "FIXED", "artifactId": dirID}, object{"artifactDefinitionId": file, "source": "FIXED", "artifactId": fileID}}, []any{},
+		`test "$(cat link)" = release && test "$(cat out/.env)" = local && test "$(cat "$VEYOPS_ARTIFACT_SITE/readme")" = release && test "$(cat "$VEYOPS_ARTIFACT_NOTE")" = release && printf relayed > out/readme`, "ALWAYS_KEEP")
+	preview = post("preview", object{"version": 7, "inputs": inputs}, 201)
+	body = object{"version": 7, "inputs": inputs, "expectedConfigurationHash": preview["configurationHash"], "idempotencyKey": uuid.NewString()}
+	put("update servers set username='drift' where id=?", server)
+	post("run", body, 409)
+	put("update servers set username='ops' where id=?", server)
+	relayed := settle(body, "SUCCESS")
+	check(filepath.Join(secondHome, ".veyops", "workspace", "demo", relayed, "out", "readme"), "relayed")
+	check(filepath.Join(whole, "out", "readme"), "release")
 	put("update execution_flow_runs set status='FAILED' where id=?", run)
 	post("preview", object{"version": 4, "inputs": inputs}, 409)
+	put("insert into project_environment_sets(id,project_id,name,created_at,updated_at) values(?,?,'ordered',0,0)", setID, project)
+	put("insert into project_environment_set_variables(id,environment_set_id,key,value_text,created_at,updated_at) values('stage',?,'STAGE','first',0,0)", setID)
+	put("insert into project_environment_set_variables(id,environment_set_id,key,credential_id,is_secret,created_at,updated_at) values('sensitive',?,'DEMO_SECRET','project',1,0,0)", setID)
+	publish(5, []any{}, []any{}, `test "$STAGE" = final && test -n "$DEMO_SECRET" && printf '%s' "$DEMO_SECRET"`, "ALWAYS_KEEP")
+	preview = post("preview", object{"version": 5}, 201)
+	if strings.Contains(encode(preview), "private-project") || at(preview, "environmentSet", "id") != setID {
+		t.Fatal("invalid environment preview")
+	}
+	body = object{"version": 5, "expectedConfigurationHash": preview["configurationHash"], "idempotencyKey": "secrets"}
+	secretRun := settle(body, "SUCCESS")
+	var logKey, payload, raw string
+	if err := q.row("select t.log_file_key,t.payload_json,r.inputs_json from tasks t join execution_node_runs n on t.id=n.task_id join execution_flow_runs r on n.run_id=r.id where r.id=? and n.node_type='SHELL'", secretRun).Scan(&logKey, &payload, &raw); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.ReadFile(filepath.Join(logDir, logKey))
+	if err != nil || strings.Contains(payload+raw+string(log), "private-project") || !strings.Contains(string(log), "[REDACTED]") {
+		t.Fatal("missing redacted task output or plaintext persisted", err)
+	}
+	put("update credentials set nonce='rotated' where id='project'")
+	body["idempotencyKey"] = "rotated"
+	post("run", body, 409)
+
+	// Verify automatic delivery consumes only the active instance from the
+	// linked upstream run, never an older artifact with the same definition.
+	t.Setenv("VEYOPS_AUTO_DELIVERY_TRIGGERS", "UPSTREAM")
+	put("update users set role='ADMIN' where id='user'")
+	put("update servers set automatic_execution_credential_nonce=(select nonce from credentials where id=servers.credential_id)")
+	publish(6, []any{}, []any{object{"artifactDefinitionId": dir}}, `mkdir out && printf v5 > out/readme`, "KEEP_ON_FAILURE")
+	f := ruleFixture{q: q, router: router, project: project, server: server, token: token, base: "projects/" + project + "/execution-graph/triggers"}
+	cfg := object{"flowId": "deliver", "name": "auto deploy", "kind": "UPSTREAM", "upstreamFlowId": "start", "enabled": true}
+	f.post(t, "", cfg, 201)
+	buildAndSweep := func() {
+		t.Helper()
+		preview := post("preview", object{"version": 6}, 201)
+		settle(object{"version": 6, "idempotencyKey": uuid.NewString(), "expectedConfigurationHash": preview["configurationHash"]}, "SUCCESS")
+		for range 2 {
+			if err := q.api.GraphTriggerSweep()(ctx, now()+1000); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	buildAndSweep()
+	var child string
+	if err := q.row("select id from execution_flow_runs where trigger_type='UPSTREAM'").Scan(&child); err != nil {
+		events, _ := q.rows("select status,error from execution_graph_trigger_events")
+		t.Fatal(err, events)
+	}
+	waitRun(child, "SUCCESS")
+	check(filepath.Join(secondHome, "current", "readme"), "v5")
+	check(filepath.Join(secondHome, "dispatches"), "hit")
+	put("update project_artifact_definitions set updated_at=3 where id=?", dir)
+	buildAndSweep()
+	f.count(t, "execution_graph_trigger_events where status='REJECTED'", 1)
+	f.count(t, "execution_flow_runs where trigger_type='UPSTREAM'", 1)
+	check(filepath.Join(secondHome, "dispatches"), "hit")
+
+	images.check(t, q, project, server, file, put, post, settle)
 }

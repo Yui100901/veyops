@@ -169,7 +169,7 @@ func (run *execution) step(ctx context.Context, tx *sql.Tx, n *nodeRun, now int6
 		}
 		return n.write(ctx, tx, "WAITING", log, out, started, sql.NullInt64{}, nil)
 	case "END":
-		if plan.commands != nil && len(plan.commands.Outputs) > 0 {
+		if plan.commands != nil && plan.commands.captures() {
 			return n.write(ctx, tx, "FAILED", "登记产物需要已完成的工作区动作。", nil, at, at, nil)
 		}
 		if plan.simple {

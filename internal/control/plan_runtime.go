@@ -142,6 +142,9 @@ func (q *request) canvasEnvironment(project, slug string, start object, params [
 	if err != nil {
 		return nil, err
 	}
+	if len(obj(env["secretVariables"])) > 0 {
+		return nil, reject(400, "运维画布暂不支持敏感变量，不能仅传递部分配置")
+	}
 	vars := obj(env["variables"])
 	return vars, nil
 }

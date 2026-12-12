@@ -10,13 +10,16 @@ import (
 )
 
 type commandSet struct {
-	History   *taskworker.GraphHistory   `json:",omitempty"`
-	Checkouts []taskworker.GraphCheckout `json:",omitempty"`
-	Steps     map[string][]taskworker.Step
-	Target    taskworker.Target
-	Workspace taskworker.CanvasWorkspace
-	Inputs    []taskworker.GraphInput `json:",omitempty"`
-	Outputs   []taskworker.GraphPath  `json:",omitempty"`
+	EnvironmentDigest string                     `json:",omitempty"`
+	History           *taskworker.GraphHistory   `json:",omitempty"`
+	Checkouts         []taskworker.GraphCheckout `json:",omitempty"`
+	Steps             map[string][]taskworker.Step
+	Target            taskworker.Target
+	Workspace         taskworker.CanvasWorkspace
+	Inputs            []taskworker.GraphInput           `json:",omitempty"`
+	Outputs           []taskworker.GraphPath            `json:",omitempty"`
+	Images            []taskworker.GraphImage           `json:",omitempty"`
+	Builds            map[string]*taskworker.GraphBuild `json:",omitempty"`
 }
 
 // BindCommands extends the reviewed configuration with the normalized programs
@@ -83,12 +86,26 @@ func programs(flow, snapshot object) (*commandSet, error) {
 			add("script", text(n["name"]), text(config["command"]))
 		case "BUILD":
 			config = obj(n["build"])
-			if !plainConfig(config, "installCommand", "buildCommand", "repoPath", "timeout") {
+			if !plainConfig(config, "installCommand", "buildCommand", "repoPath", "timeout", "dockerfilePath") {
 				return nil, ErrUnsupported
 			}
 			dir = text(config["repoPath"])
 			add("install", "安装依赖", text(config["installCommand"]))
 			add("build", "构建", text(config["buildCommand"]))
+			if config["dockerfilePath"] != nil {
+				build := &taskworker.GraphBuild{NodeID: id, ContextPath: dir, Dockerfile: text(config["dockerfilePath"])}
+				if build.ContextPath == "" {
+					build.ContextPath = "."
+				}
+				if !build.Valid() {
+					return nil, ErrUnsupported
+				}
+				if set.Builds == nil {
+					set.Builds = make(map[string]*taskworker.GraphBuild)
+				}
+				set.Builds[id] = build
+				add("docker-build", "构建 Docker 镜像", ":")
+			}
 		default:
 			continue
 		}
@@ -105,8 +122,24 @@ func programs(flow, snapshot object) (*commandSet, error) {
 	s := obj(snapshot["simplified"])
 	pl := obj(s["placement"])
 	env := obj(s["environment"])
-	if flow["model"] != "FLOW_V2" || pl["location"] != "TARGET" || !empty(env["secretVariables"]) || !empty(snapshot["credentials"]) {
+	if flow["model"] != "FLOW_V2" || pl["location"] != "TARGET" || !empty(snapshot["credentials"]) {
 		return nil, ErrUnsupported
+	}
+	if !empty(env["secretVariables"]) {
+		var credentials taskworker.GraphSecrets
+		raw, err := json.Marshal(env)
+		if err != nil || json.Unmarshal(raw, &credentials) != nil {
+			return nil, ErrUnsupported
+		}
+		set.EnvironmentDigest = credentials.Digest()
+		if set.EnvironmentDigest == "" {
+			return nil, ErrUnsupported
+		}
+		for key := range credentials.IDs {
+			if _, ok := obj(env["variables"])[key]; ok {
+				return nil, ErrUnsupported
+			}
+		}
 	}
 	raw, err := json.Marshal(pl["target"])
 	if err != nil || json.Unmarshal(raw, &set.Target) != nil {
@@ -120,6 +153,7 @@ func programs(flow, snapshot object) (*commandSet, error) {
 		return nil, ErrUnsupported
 	}
 	w := taskworker.CanvasWorkspace{Root: text(pl["root"]), Slug: text(pl["projectSlug"]), Retention: text(obj(s["finish"])["workspaceRetention"]), Variables: map[string]string{}}
+	w.ServiceID = text(s["serviceId"])
 	for key, value := range obj(env["variables"]) {
 		v, ok := value.(string)
 		if !ok {
@@ -136,6 +170,9 @@ func programs(flow, snapshot object) (*commandSet, error) {
 	}
 	if err := set.bindPaths(flow, s); err != nil {
 		return nil, err
+	}
+	if len(set.Images)+len(set.Builds) > 0 && !taskworker.GraphImageSocket(t.DockerSocketPath) {
+		return nil, ErrUnsupported
 	}
 	set.Workspace = w
 	return set, nil

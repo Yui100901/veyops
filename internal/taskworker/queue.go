@@ -25,16 +25,20 @@ const ownerKey = "worker:sqlite-owner"
 const prefix = "go-worker/"
 
 type Queue struct {
-	GraphCommands   bool
-	Schedules       bool
-	ImageDownloads  bool
-	ImageOperations bool
-	DockerFleet     bool
-	ImageRebuilds   bool
-	files           bool
-	db              *store.Store
-	owner           string
-	clock           func() time.Time
+	ServiceProtection  bool
+	CheckAgentRepair   func(context.Context, *sql.Tx, string, []byte) error
+	RecordAgentFailure func(context.Context, *sql.Tx, string, int64) error
+	GraphCommands      bool
+	Schedules          bool
+	ImageDownloads     bool
+	ImageOperations    bool
+	DockerFleet        bool
+	AppTransfers       bool
+	ImageRebuilds      bool
+	files              bool
+	db                 *store.Store
+	owner              string
+	clock              func() time.Time
 }
 
 func NewQueue(db *store.Store) *Queue {
@@ -49,6 +53,7 @@ func (q *Queue) sql(s string) string {
 }
 
 type Job struct {
+	repair                  bool
 	ID, Kind, Owner, LogKey string
 	Attempt                 int
 	Raw                     []byte
@@ -144,6 +149,12 @@ func (q *Queue) eligible() string {
 	// Graph and AI tasks retain their domain-specific finalization. Ordinary
 	// scheduled snapshots join this queue when their scheduler is enabled.
 	kinds := "'COMMAND','OPERATION_PLAN'"
+	if q.AppTransfers {
+		kinds += ",'APP_TRANSFER'"
+	}
+	if q.ServiceProtection {
+		kinds += ",'SERVICE_PROTECTION'"
+	}
 	if q.DockerFleet {
 		kinds += ",'DOCKER_FLEET'"
 	}
@@ -173,6 +184,13 @@ func (q *Queue) eligible() string {
 	}
 	if q.ImageRebuilds {
 		common = "((" + common + ") or (task_type='IMAGE_REBUILD' and origin='USER' and deleted_at is null and idempotency_key like 'image-rebuild:%'))"
+	}
+	if q.CheckAgentRepair != nil {
+		marker := "json_extract(payload_json,'$.aiRepair.kind')"
+		if q.db.Dialect == "postgres" {
+			marker = "payload_json::jsonb #>> '{aiRepair,kind}'"
+		}
+		common = "((" + common + ") or (task_type='OPERATION_PLAN' and origin='USER' and deleted_at is null and idempotency_key like 'ai-repair:%' and " + marker + "='go-repair-v1'))"
 	}
 	if q.GraphCommands {
 		return "((" + common + ") or (" + linkedGraphTask + "))"
@@ -222,7 +240,9 @@ func (q *Queue) claim(ctx context.Context) (*Job, error) {
 		return nil, e
 	}
 	j := Job{ID: id, Owner: q.owner}
-	e = tx.QueryRowContext(ctx, q.sql(`update tasks set status='RUNNING',lease_owner=$1,lease_expires_at=$2,heartbeat_at=$3,started_at=$3,updated_at=$3,attempt_count=attempt_count+1 where id=$4 and status='PENDING' returning task_type,attempt_count,payload_json,coalesce(log_file_key,'')`), q.owner, t+leaseTime.Milliseconds(), t, id).Scan(&j.Kind, &j.Attempt, &j.Raw, &j.LogKey)
+	var key string
+	e = tx.QueryRowContext(ctx, q.sql(`update tasks set status='RUNNING',lease_owner=$1,lease_expires_at=$2,heartbeat_at=$3,started_at=$3,updated_at=$3,attempt_count=attempt_count+1 where id=$4 and status='PENDING' returning task_type,attempt_count,payload_json,coalesce(log_file_key,''),coalesce(idempotency_key,'')`), q.owner, t+leaseTime.Milliseconds(), t, id).Scan(&j.Kind, &j.Attempt, &j.Raw, &j.LogKey, &key)
+	j.repair = strings.HasPrefix(strings.ToLower(key), "ai-repair:")
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -230,6 +250,16 @@ func (q *Queue) claim(ctx context.Context) (*Job, error) {
 		return nil, e
 	}
 	return &j, tx.Commit()
+}
+
+func (q *Queue) checkRepair(ctx context.Context, tx *sql.Tx, j *Job) error {
+	if !j.repair {
+		return nil
+	}
+	if q.CheckAgentRepair == nil {
+		return ErrLease
+	}
+	return q.CheckAgentRepair(ctx, tx, j.ID, j.Raw)
 }
 
 // Every record of a side effect is fenced by its parent attempt in the same transaction.
@@ -287,6 +317,9 @@ func (q *Queue) beginStep(ctx context.Context, j *Job, b Binding, s Step, index 
 	}
 	input, _ := json.Marshal(map[string]any{"name": s.Name, "timeout": s.Timeout})
 	e := q.change(ctx, j, false, func(tx *sql.Tx, _ string) error {
+		if err := q.checkRepair(ctx, tx, j); err != nil {
+			return err
+		}
 		_, e := tx.ExecContext(ctx, q.sql(`insert into task_steps(id,task_id,task_target_id,execution_target_key,step_key,step_order,step_type,status,input_json,started_at) values($1,$2,$3,$4,$5,$6,'SSH_COMMAND','RUNNING',$7,$8)`), id, j.ID, b.RowID, b.Target.ID, key, index, string(input), q.now())
 		if e != nil || logHeader == nil {
 			return e
@@ -427,6 +460,9 @@ func (q *Queue) settle(ctx context.Context, tx *sql.Tx, id, forced string, cance
 	result, _ := json.Marshal(map[string]int{"total": total, "success": counts["SUCCESS"]})
 	var kind string
 	e = tx.QueryRowContext(ctx, q.sql("update tasks set status=$1,finished_at=$2,updated_at=$2,lease_owner=null,lease_expires_at=null,error_summary=$3,result_json=$4 where id=$5 returning task_type"), status, t, msg, string(result), id).Scan(&kind)
+	if e == nil && q.RecordAgentFailure != nil && (kind == "PIPELINE" || kind == "GRAPH_MODULE" || kind == "IMAGE_REBUILD") && status != "SUCCESS" && status != "CANCELLED" {
+		e = q.RecordAgentFailure(ctx, tx, id, t)
+	}
 	if e != nil || (kind != "PIPELINE" && kind != "SERVICE_PROTECTION") {
 		return e
 	}
@@ -480,7 +516,7 @@ func (q *Queue) recover(ctx context.Context) error {
 			return e
 		}
 		forced := ""
-		if unfinished > 0 || v[2] == "IMAGE_REBUILD" {
+		if unfinished > 0 || v[2] == "IMAGE_REBUILD" || v[2] == "SERVICE_PROTECTION" {
 			forced = "NEEDS_ATTENTION"
 		}
 		if e = q.settle(ctx, tx, v[0], forced, v[1] == "CANCEL_REQUESTED"); e != nil {

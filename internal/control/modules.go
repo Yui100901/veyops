@@ -71,6 +71,14 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 		a.direct(r, "POST", "monitoring/servers/{id}/capacity/directories", 201, operator, (*request).directoryAttribution)
 	}
 	if m["application-packages"] {
+		// Previews must use the same implementation as the worker that checks their fingerprints.
+		if !a.MixedAppTransfers {
+			a.direct(r, "POST", appImportPath, 201, admin, (*request).importApp)
+			a.direct(r, "POST", dmImportPath, 201, admin, (*request).importApp)
+			a.direct(r, "POST", "app-transfers/servers/{id}/backup-preview", 201, operator, (*request).backupAppPreview)
+			a.direct(r, "POST", "app-transfers/servers/{id}/restore-preview", 201, operator, (*request).restoreAppPreview)
+			a.direct(r, "POST", "app-transfers/tasks/{id}/retry-preview", 201, operator, (*request).retryAppPreview)
+		}
 		a.route(r, "GET", "app-transfers/servers/{id}/containers", 200, operator, (*request).transferContainers)
 		a.route(r, "GET", "app-transfers/packages", 200, operator, (*request).packageList)
 		a.route(r, "GET", "app-transfers/packages/{id}", 200, operator, (*request).packageDetail)

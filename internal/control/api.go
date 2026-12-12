@@ -34,6 +34,7 @@ type API struct {
 	RegistryTransport http.RoundTripper
 	archiveSlots      chan struct{}
 	SharedGraph       *SharedPlanGraph
+	MixedAppTransfers bool
 	GraphRunner       *graphadvance.Runner
 	Connections       *transport.Limits
 	Vault             *secrets.Vault
@@ -200,7 +201,7 @@ func (a *API) handle(q *request, w http.ResponseWriter, method, path string, per
 			return nil, err
 		}
 	}
-	if write && (path == packagePreviewPath || path == imagePreviewPath) {
+	if write && (path == packagePreviewPath || path == imagePreviewPath || path == appImportPath || path == dmImportPath) {
 		rc := http.NewResponseController(w)
 		_ = rc.SetReadDeadline(time.Now().Add(10 * time.Minute))
 		defer rc.SetReadDeadline(time.Time{})

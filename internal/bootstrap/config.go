@@ -146,6 +146,7 @@ func serve(ctx context.Context, standalone bool) error {
 		}
 		defer writer.Close()
 		api := control.New(writer, os.Getenv("COOKIE_SECURE") == "true")
+		api.MixedAppTransfers = !standalone
 		api.ChatClosing = ctx.Done()
 		protectionEnabled := modules["service-protection-scheduler"] && os.Getenv("WORKER_ENABLED") != "false"
 		if os.Getenv("WORKER_ENABLED") != "false" {
@@ -186,7 +187,7 @@ func serve(ctx context.Context, standalone bool) error {
 				fmt.Fprintf(os.Stderr, "veyops generated initial password for root: %s\n", password)
 			}
 		}
-		if target != nil && (modules["docker-inventory"] || modules["operation-plans"] || modules["execution-graphs"] || modules["operation-schedules"] || modules["container-recreation"]) {
+		if target != nil && (modules["fleet-submissions"] || modules["docker-inventory"] || modules["operation-plans"] || modules["execution-graphs"] || modules["operation-schedules"] || modules["container-recreation"]) {
 			api.SharedGraph = &control.SharedPlanGraph{Origin: target, Proxy: proxy(target)}
 		}
 		if modules["operation-plans"] {
@@ -225,9 +226,17 @@ func serve(ctx context.Context, standalone bool) error {
 			worker = taskworker.NewHost(queue, taskworker.SSH(queue, api.Vault), env("DATA_DIR", "data"), slots)
 			worker.CleanAllArchivedLogs = standalone
 			// Mixed deployments retain a single Nest owner of fleet tasks.
+			if standalone && modules["application-packages"] {
+				queue.AppTransfers = true
+				worker.AppTransfer = api.AppTransfer
+			}
 			if standalone && modules["fleet-submissions"] {
 				queue.DockerFleet = true
 				worker.DockerFleet = api.DockerFleet(env("DATA_DIR", "data"))
+			}
+			if standalone && modules["service-protection-jobs"] {
+				queue.ServiceProtection = true
+				worker.ServiceProtection = api.ProtectService
 			}
 			if standalone && modules["image-rebuilds"] {
 				queue.ImageRebuilds = true
@@ -236,6 +245,8 @@ func serve(ctx context.Context, standalone bool) error {
 			if standalone {
 				// The mixed host keeps Nest as the only graph execution owner.
 				queue.GraphCommands = true
+				queue.RecordAgentFailure = api.RecordAgentFailure
+				queue.CheckAgentRepair = api.CheckAgentRepair
 				api.GraphRunner = graphadvance.New(writer)
 				api.GraphRunner.Wake = worker.Wake
 				api.GraphRunner.Guard = queue.CheckOwner

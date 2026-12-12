@@ -3,7 +3,6 @@ package control
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -77,6 +76,14 @@ func (a *API) AgentFailureSweep(owner failureOwner) func(context.Context, int64)
 			return err
 		}
 		summary := claim.analyze(ctx, a, owner)
+		var repair *agentRepair
+		var verified bool
+		if summary != "" {
+			repair, verified, err = claim.probeRepair(ctx, q, owner)
+			if err != nil {
+				return err
+			}
+		}
 		_, err = q.jobTransaction(func() (any, error) {
 			if err := q.graphLock(); err != nil {
 				return nil, err
@@ -94,6 +101,19 @@ func (a *API) AgentFailureSweep(owner failureOwner) func(context.Context, int64)
 				claim.findings = nil
 			} else if summary == "" {
 				status, summary = "MANUAL", "AI 模型不可用或诊断被中断，请根据已确认的故障分类人工核查。"
+			}
+			if status == "ADVICE" && repair != nil {
+				fresh, err := q.repairCandidate(claim.id, repair.proposal, "DIAGNOSING")
+				if err != nil {
+					return nil, err
+				}
+				if fresh == nil || fresh.grant != repair.grant {
+					status, summary = "MANUAL", "故障目标或提案授权已改变，请人工核查。"
+				} else if !verified {
+					status, summary = "MANUAL", "只读巡检未确认组件缺失或系统前提，请人工核查。"
+				} else {
+					return nil, fresh.propose(q, &claim, summary)
+				}
 			}
 			if claim.findings == nil {
 				claim.findings = []failureFinding{}
@@ -128,6 +148,18 @@ func (q *request) reconcileFailure(row object, stamp int64) error {
 		verified := row["outcome"] == "SUCCESS" && row["task_type"] == "OPERATION_PLAN" && row["proposal_status"] == "APPROVED" && row["approved_task"] == row["repair_task_id"] &&
 			row["idempotency_key"] == "ai-repair:"+id && at(payload, "aiRepair", "taskId") == id && at(payload, "aiRepair", "proposalId") == row["proposal_id"] &&
 			(row["checked"] == true || row["checked"] == int64(1))
+		if verified && at(payload, "aiRepair", "kind") == repairKind {
+			verified = q.verifyRepairBindings(field(row, "repair_task_id"), id, field(row, "proposal_id"), field(row, "payload_json")) == nil
+			if verified {
+				var count, accepted int
+				err := q.row(`select count(*),coalesce(sum(case when s.status='SUCCESS' and s.exit_code=0 and x.status='SUCCESS' then 1 else 0 end),0)
+					from task_steps s left join task_targets x on x.id=s.task_target_id and x.task_id=s.task_id where s.task_id=?`, row["repair_task_id"]).Scan(&count, &accepted)
+				if err != nil {
+					return err
+				}
+				verified = count == len(items(payload["steps"])) && accepted == count
+			}
+		}
 		if verified {
 			status, summary = "VERIFIED", "内置修复方案及其组件验证步骤均已成功，可重新运行原流水线。"
 		} else {
@@ -147,30 +179,33 @@ func (q *request) reconcileFailure(row object, stamp int64) error {
 }
 
 func (c *diagnosisClaim) sourceKey(q *request) (string, error) {
-	var payload failurePayload
-	var raw, role, user, project, status, service, environment string
-	err := q.row(`select t.payload_json,t.created_by,u.role,t.project_id,t.status,i.service_id,i.environment_id
-	from ai_failure_incidents i join tasks t on t.id=i.task_id and t.service_id=i.service_id and t.environment_id=i.environment_id
+	var kind, raw, role, user, project, status, service, environment string
+	err := q.row(`select t.task_type,t.payload_json,t.created_by,u.role,t.project_id,t.status,i.service_id,i.environment_id
+	from ai_failure_incidents i join tasks t on t.id=i.task_id and (t.task_type='GRAPH_MODULE' or (t.service_id=i.service_id and t.environment_id=i.environment_id))
 	join users u on u.id=t.created_by and u.status='ACTIVE' and u.must_change_password=0 and u.role in ('ADMIN','OPERATOR')
 	join ai_failure_settings s on s.service_id=i.service_id and s.environment_id=i.environment_id and s.revision=i.revision and s.enabled=1
 	join projects p on p.id=t.project_id and p.deleted_at is null
 	join services v on v.id=i.service_id and v.project_id=p.id and v.archived_at is null
 	join environments e on e.id=i.environment_id and e.project_id=p.id and e.archived_at is null
-	where i.task_id=? and i.revision=? and i.status='DIAGNOSING' and i.updated_at=? and t.task_type='PIPELINE' and t.deleted_at is null and t.status in ('FAILED','PARTIAL_FAILED')`, c.id, c.revision, c.at).Scan(&raw, &user, &role, &project, &status, &service, &environment)
+	where i.task_id=? and i.revision=? and i.status='DIAGNOSING' and i.updated_at=? and t.task_type in ('PIPELINE','IMAGE_REBUILD','GRAPH_MODULE') and t.deleted_at is null and t.status in ('FAILED','PARTIAL_FAILED')`, c.id, c.revision, c.at).Scan(&kind, &raw, &user, &role, &project, &status, &service, &environment)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
 		return "", err
 	}
-	if json.Unmarshal([]byte(raw), &payload) != nil || payload.Pipeline.ServiceID != service || payload.Pipeline.EnvironmentID != environment {
+	payload, ok, err := q.loadFailurePayload(c.id, project, kind, raw)
+	if err != nil {
+		return "", err
+	}
+	if !ok || payload.Pipeline.ServiceID != service || payload.Pipeline.EnvironmentID != environment {
 		return "", nil
 	}
 	scopes, err := q.proposalScopes()
 	if err != nil || !payload.readable(project, scopes) {
 		return "", err
 	}
-	return selectionHash([]string{raw, user, role, project, status, service, environment}), nil
+	return selectionHash([]string{kind, raw, encode(payload.repos), user, role, project, status, service, environment}), nil
 }
 
 func (c *diagnosisClaim) prepare(q *request) error {

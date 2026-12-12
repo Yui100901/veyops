@@ -16,6 +16,7 @@ import (
 // CanvasWorkspace is a frozen target workspace. Only plain variables are
 // accepted by the submitter. SSH credentials are never included here.
 type CanvasWorkspace struct {
+	ServiceID string            `json:"serviceId,omitempty"`
 	Root      string            `json:"root"`
 	Slug      string            `json:"slug"`
 	Retention string            `json:"retention"`

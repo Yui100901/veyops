@@ -164,6 +164,10 @@ func (p fleetPreview) scan(q *request, t sshTarget, reg fleetRegistries) []fleet
 }
 
 func (q *request) previewFleet() (any, error) {
+	// A mixed installation must plan with the inventory and format owned by its running Nest fleet worker.
+	if q.api.SharedGraph != nil {
+		return graphInvocation{q.raw}, nil
+	}
 	b, err := q.body("kind", "servers", "refs", "platform", "prefix", "replace", "separate", "sourceRegistry", "targetRegistry")
 	if err != nil {
 		return nil, err

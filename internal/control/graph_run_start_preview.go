@@ -166,7 +166,7 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 			}
 		}
 	}
-	if config != nil && !known(config, "execution", "environmentEntries", "variables", "workspaceRebuild", "sources", "artifacts") ||
+	if config != nil && !known(config, "execution", "environmentSetId", "environmentEntries", "variables", "workspaceRebuild", "sources", "artifacts") ||
 		end != nil && !known(end, "workspaceRetention", "artifacts") {
 		return nil, controlRunUnavailable()
 	}
@@ -181,6 +181,9 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 	env, entries, err := q.controlRunEnvironment(in.project, slug, config)
 	if err != nil {
 		return nil, err
+	}
+	if in.triggerType != "" && len(obj(env["secretVariables"])) > 0 {
+		return nil, reject(400, "自动执行不能使用敏感变量")
 	}
 	history, err := q.graphWorkspacePlan(in, flow)
 	if err != nil {
@@ -222,7 +225,7 @@ func (src *controlRunSource) plan(in graphStart, target object, commit bool) (*c
 	}
 	plan["sources"] = sources
 	if src.history != nil {
-		if src.history["serverId"] != target["id"] || src.history["hostKeyFingerprint"] != target["hostKeyFingerprint"] {
+		if src.history["serverId"] == target["id"] && src.history["hostKeyFingerprint"] != target["hostKeyFingerprint"] {
 			return nil, reject(409, "历史工作区与当前执行服务器身份不匹配")
 		}
 		plan["workspaceSource"] = src.history
@@ -252,7 +255,7 @@ func (src *controlRunSource) plan(in graphStart, target object, commit bool) (*c
 			}
 		}
 	}
-	snapshot := object{"inputs": inputs, "environmentSet": nil, "checkoutProvenance": object{}, "parameterSources": object{}, "credentials": object{}, "simplified": plan, "deliveries": object{}, "children": object{}}
+	snapshot := object{"inputs": inputs, "environmentSet": env["environmentSet"], "checkoutProvenance": object{}, "parameterSources": object{}, "credentials": object{}, "simplified": plan, "deliveries": object{}, "children": object{}}
 	if err := graphadvance.BindCommands(flow, snapshot); err != nil || plan["commandDigest"] != nil && !src.hasRunner {
 		return nil, controlRunUnavailable()
 	}
@@ -356,79 +359,8 @@ func (p *controlRunPlan) previewData(in graphStart) object {
 		}
 	}
 	return object{"projectId": in.project, "graphId": p.graphID, "flowId": in.flowID, "flowName": p.flow["name"],
-		"version": in.version, "configurationHash": p.digest, "environmentSet": nil, "parameters": object{}, "parameterSources": object{},
+		"version": in.version, "configurationHash": p.digest, "environmentSet": p.snapshot["environmentSet"], "parameters": object{}, "parameterSources": object{},
 		"routing": routes, "nodes": nodes, "deliveries": []any{}, "checkouts": checkouts, "scripts": scripts, "gates": []any{},
 		"executionPlan": object{"targets": []any{}, "settings": []any{}, "environmentFiles": []any{}, "variables": []any{}, "deferred": []any{}},
 		"planSections":  object{"开始配置与交付": p.digest}, "simplified": simple}
-}
-
-// Control flows only consume ordinary scalar variables. Reject secret and file
-// bindings rather than fabricating an incomplete or unversioned snapshot.
-func (q *request) controlRunEnvironment(project, slug string, config object) (object, []any, error) {
-	variables := object{}
-	var rows []object
-	if project != "" {
-		variables["VEYOPS_PROJECT_ID"], variables["VEYOPS_PROJECT_SLUG"] = project, slug
-		var err error
-		rows, err = q.projectVars(project)
-		if err != nil {
-			return nil, nil, err
-		}
-	}
-	sources := map[string]object{}
-	for key := range variables {
-		sources[key] = object{"key": key, "source": "SYSTEM", "isSecret": false}
-	}
-	for _, row := range rows {
-		key := field(row, "key")
-		if strings.HasPrefix(strings.ToUpper(key), "VEYOPS_") {
-			continue
-		}
-		if row["is_secret"] == int64(1) {
-			return nil, nil, controlRunUnavailable()
-		}
-		variables[key] = field(row, "value_text")
-		sources[key] = object{"key": key, "source": "PROJECT", "isSecret": false}
-	}
-	ordered := config["environmentEntries"] != nil
-	entries := items(config["variables"])
-	var summaries, tail []any
-	if ordered {
-		entries = items(config["environmentEntries"])
-		summaries = []any{}
-	}
-	for _, raw := range entries {
-		entry := obj(raw)
-		if ordered && entry["kind"] != "VARIABLE" || entry["credentialId"] != nil {
-			return nil, nil, controlRunUnavailable()
-		}
-		key := field(entry, "key")
-		value, ok := entry["value"].(string)
-		if !ok || !variableName.MatchString(key) || !planID.MatchString(key) || strings.HasPrefix(strings.ToUpper(key), "VEYOPS_") ||
-			slices.Contains([]string{"__proto__", "prototype", "constructor"}, key) || !validText(value, 0, 65536) || redactLogText(value, nil) != value {
-			return nil, nil, reject(400, "开始节点普通变量无效")
-		}
-		variables[key] = value
-		source := object{"key": key, "source": "NODE", "isSecret": false}
-		if ordered {
-			if old := sources[key]; old != nil {
-				source["overriddenSources"] = append(items(old["overriddenSources"]), old["source"])
-			}
-			sources[key] = source
-			summaries = append(summaries, object{"kind": "VARIABLE", "key": key, "isSecret": false})
-		} else {
-			delete(sources, key)
-			tail = append(tail, source)
-		}
-	}
-	order := collate.New(language.AmericanEnglish)
-	out := make([]any, 0, len(sources)+len(tail))
-	for _, key := range slices.SortedFunc(maps.Keys(sources), order.CompareString) {
-		out = append(out, sources[key])
-	}
-	env := object{"variables": variables, "secretVariables": object{}, "variableSources": append(out, tail...)}
-	if !ordered || len(entries) > 0 {
-		env["secretCredentialNonces"] = object{}
-	}
-	return env, summaries, nil
 }

@@ -208,7 +208,7 @@ func (q *request) prepareTrigger(r *graphRule, meta object, test bool, provider 
 		return nil, err
 	}
 	start := findObject(items(flow["nodes"]), "type", "START")
-	if !sourceRule(r, flow) && len(items(at(start, "start", "sources"))) == 0 {
+	if !sourceRule(r, flow) && (len(items(at(start, "start", "sources"))) == 0 || at(r.cfg, "parameterMappings", "workspaceArtifactId") != nil) {
 		return p, nil
 	}
 	poll := r.cfg["cronMode"] == "POLL"

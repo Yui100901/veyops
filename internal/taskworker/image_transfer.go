@@ -23,6 +23,34 @@ func (h *Host) runImageTransfer(ctx context.Context, j *Job, p Plan, bindings []
 	if h.ImageTransfer == nil || len(bindings) != len(p.Targets) {
 		return errors.New("invalid image transfer targets")
 	}
+	if err := h.admitTogether(ctx, j, bindings); err != nil {
+		return err
+	}
+	steps := map[string]string{}
+	for _, b := range bindings {
+		id, err := h.queue.beginStep(ctx, j, b, p.Steps[0], 0, nil)
+		if err != nil {
+			return err
+		}
+		steps[b.RowID] = id
+	}
+	verify := func(ctx context.Context) error {
+		return h.queue.change(ctx, j, false, func(*sql.Tx, string) error { return nil })
+	}
+	finish := func(b Binding, r Result) error {
+		if err := h.queue.receipt(ctx, j, steps[b.RowID], true, r); err != nil {
+			return err
+		}
+		return h.queue.receipt(ctx, j, b.RowID, false, r)
+	}
+	limited, cancel := context.WithTimeout(ctx, time.Duration(p.Timeout)*time.Second)
+	defer cancel()
+	return h.ImageTransfer(limited, j, bindings, verify, finish)
+}
+
+// Admit the whole set in one transaction so two opposing transfers cannot
+// deadlock while each owns one host slot and waits for the other.
+func (h *Host) admitTogether(ctx context.Context, j *Job, bindings []Binding) error {
 	ordered := slices.Clone(bindings)
 	slices.SortFunc(ordered, func(a, b Binding) int { return strings.Compare(a.Target.ID, b.Target.ID) })
 	// No server slot may be held while waiting for the next server. This also
@@ -47,27 +75,5 @@ func (h *Host) runImageTransfer(ctx context.Context, j *Job, p Plan, bindings []
 			return errImageDeferred
 		}
 	}
-	if err != nil {
-		return err
-	}
-	steps := map[string]string{}
-	for _, b := range bindings {
-		id, err := h.queue.beginStep(ctx, j, b, p.Steps[0], 0, nil)
-		if err != nil {
-			return err
-		}
-		steps[b.RowID] = id
-	}
-	verify := func(ctx context.Context) error {
-		return h.queue.change(ctx, j, false, func(*sql.Tx, string) error { return nil })
-	}
-	finish := func(b Binding, r Result) error {
-		if err := h.queue.receipt(ctx, j, steps[b.RowID], true, r); err != nil {
-			return err
-		}
-		return h.queue.receipt(ctx, j, b.RowID, false, r)
-	}
-	limited, cancel := context.WithTimeout(ctx, time.Duration(p.Timeout)*time.Second)
-	defer cancel()
-	return h.ImageTransfer(limited, j, bindings, verify, finish)
+	return err
 }

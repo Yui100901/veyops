@@ -20,13 +20,6 @@ mkdir -p -- "$root"
 # Isolate concurrent initializations of a staged input on sibling builds.
 exec 9<"$work/$marker"
 flock -x 9
-check_slot() {
-  [[ -d "$slot" && ! -L "$slot" && "$(realpath -e -- "$slot")" == "$slot" ]]
-  [[ -f "$slot/.owner" && ! -L "$slot/.owner" && "$(cat -- "$slot/.owner")" == "$owner" ]]
-  [[ -f "$slot/.digest" && ! -L "$slot/.digest" ]]
-  measured=$(artifact_digest "$kind" "$slot/payload" "$links")
-  [[ "$(cat -- "$slot/.digest")" == "$measured" ]]
-}
 stage_input() (
   local instance="$1" kind="$2" owner="$3" expected="$4" receipt="$5" links="$6"
   local slot="$root/$instance" dest="$work/.veyops/inputs/$instance" measured

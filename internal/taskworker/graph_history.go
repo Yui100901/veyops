@@ -13,6 +13,7 @@ import (
 // GraphHistory deliberately has no physical path, owner token or credential.
 // The command digest covers both the version and the original provenance.
 type GraphHistory struct {
+	SourcePin   string               `json:"sourcePin,omitempty"`
 	Kind        string               `json:"kind"`
 	ArtifactID  string               `json:"artifactId"`
 	RunID       string               `json:"runId"`
@@ -33,7 +34,7 @@ type GraphHistorySource struct {
 
 func (w *GraphHistory) Valid(t Target) bool {
 	return w != nil && w.Kind == "HISTORICAL" && validPathID(w.ArtifactID) && validPathID(w.RunID) &&
-		w.ServerID == t.ID && w.HostKey == t.HostKeyFingerprint && graphChecksum.MatchString(w.Fingerprint)
+		validGraphSource(t, w.ServerID, w.HostKey, w.SourcePin) && graphChecksum.MatchString(w.Fingerprint)
 }
 
 // A path artifact alone is not enough. A historical workspace must be an
@@ -57,6 +58,11 @@ func GraphWorkspaceVersion(ctx context.Context, tx *sql.Tx, vault *secrets.Vault
 		return nil, empty, errGraphPath
 	}
 	w.ServerID, w.HostKey, w.Size, w.Fingerprint = p.ServerID, p.HostKey, p.Bytes, hash
+	reader, pin, err := GraphRelayPin(ctx, tx, p.ServerID, false)
+	if err != nil || reader.HostKeyFingerprint != p.HostKey {
+		return nil, empty, errGraphPath
+	}
+	w.SourcePin = pin
 	rows, err := tx.QueryContext(ctx, `select repository_id,commit_sha,coalesce(git_ref,''),coalesce(path,'') from artifact_sources where artifact_id=$1 order by position`, id)
 	if err != nil {
 		return nil, empty, err
@@ -75,15 +81,30 @@ func GraphWorkspaceVersion(ctx context.Context, tx *sql.Tx, vault *secrets.Vault
 	return w, p, rows.Err()
 }
 
-func (w *GraphHistory) prepare(ctx context.Context, tx *sql.Tx, vault *secrets.Vault, project string, t Target, script *strings.Builder, write bool) error {
+func (w *GraphHistory) prepare(ctx context.Context, tx *sql.Tx, vault *secrets.Vault, project string, t Target, script *strings.Builder, write bool, automatic bool, relays *[]graphRelay) error {
 	if !w.Valid(t) {
 		return errGraphPath
 	}
 	current, p, err := GraphWorkspaceVersion(ctx, tx, vault, project, w.ArtifactID)
-	if err != nil || !reflect.DeepEqual(current, w) {
+	if err != nil {
 		return errGraphPath
 	}
-	if write {
+	// Same-host snapshots accepted before relay support had no reader pin.
+	if w.SourcePin == "" && w.ServerID == t.ID {
+		current.SourcePin = ""
+	}
+	if !reflect.DeepEqual(current, w) {
+		return errGraphPath
+	}
+	if w.ServerID != t.ID {
+		relay, err := p.relay(ctx, tx, w.ArtifactID, w.SourcePin, true, automatic)
+		if err != nil {
+			return err
+		}
+		if write {
+			*relays = append(*relays, relay)
+		}
+	} else if write {
 		fmt.Fprintf(script, "restore_workspace %s %s %s %s:%d\n", w.ArtifactID, p.Token, canvasQuote(p.Path), p.Digest, p.Bytes)
 	}
 	return nil

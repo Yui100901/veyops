@@ -115,12 +115,17 @@ func (q *request) configureFailureHandling() (any, error) {
 }
 
 type failurePayload struct {
-	Targets  []sshTarget
+	Targets      []sshTarget
+	repos        []string
+	GraphCommand struct {
+		Token, RunID, NodeRowID, ServiceID string
+		Cleanup                            bool
+	}
 	Pipeline struct {
-		ProjectID, ServiceID, EnvironmentID string
-		Definition                          struct {
-			RepositoryID string
-			Nodes        []struct{ Type, RepositoryID string }
+		ProjectID, ServiceID, EnvironmentID, Mode string
+		Definition                                struct {
+			RepositoryID, BuildLocation string
+			Nodes                       []struct{ Type, RepositoryID string }
 		}
 	}
 }
@@ -140,8 +145,13 @@ func (p *failurePayload) readable(project string, policies map[string]proposalSc
 				return false
 			}
 		}
+		for _, id := range p.repos {
+			if !permitsID(scope.RepositoryIDs, id) {
+				return false
+			}
+		}
 		def := p.Pipeline.Definition
-		if scope.RepositoryIDs != nil && !slices.Contains(scope.RepositoryIDs, def.RepositoryID) {
+		if def.RepositoryID != "" && def.RepositoryID != "00000000-0000-4000-8000-000000000000" && scope.RepositoryIDs != nil && !slices.Contains(scope.RepositoryIDs, def.RepositoryID) {
 			return false
 		}
 		for _, node := range def.Nodes {
@@ -188,11 +198,11 @@ func (q *request) failureView(scope failureScope, task string) (any, error) {
 	})
 	incidents := make([]object, 0, len(rows))
 	for _, row := range rows {
-		var payload failurePayload
-		if err := json.Unmarshal([]byte(field(row, "payload_json")), &payload); err != nil {
+		payload, ok, err := q.loadFailurePayload(field(row, "task_id"), scope.project, field(row, "task_type"), field(row, "payload_json"))
+		if err != nil {
 			return nil, err
 		}
-		if !payload.readable(scope.project, policies) {
+		if !ok || payload.Pipeline.ServiceID != scope.service || payload.Pipeline.EnvironmentID != scope.environment || !payload.readable(scope.project, policies) {
 			continue
 		}
 		expires, _ := row["expires_at"].(int64)
@@ -220,7 +230,7 @@ func (q *request) failureView(scope failureScope, task string) (any, error) {
 
 // This only controls the approval affordance. Confirmation must revalidate the action.
 func (p *failurePayload) approvable(scope failureScope, row object, policies map[string]proposalScope, target func() (sshTarget, error)) (bool, error) {
-	if row["task_type"] != "PIPELINE" || row["project_id"] != scope.project ||
+	if row["task_type"] != "PIPELINE" && row["task_type"] != "GRAPH_MODULE" || row["project_id"] != scope.project ||
 		row["actor_status"] != "ACTIVE" || row["must_change_password"] != int64(0) ||
 		p.Pipeline.ServiceID != scope.service || p.Pipeline.EnvironmentID != scope.environment ||
 		len(p.Targets) != 1 || p.Targets[0].Nonce == "" || field(row, "proposal_id") == "" {

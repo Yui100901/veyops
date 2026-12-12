@@ -11,8 +11,8 @@ import (
 
 type proposalScope struct {
 	conversationScope
-	AllowedActions []string
-	ActionRules    []struct {
+	AllowedActions, RequireConfirmActions []string
+	ActionRules                           []struct {
 		Action, Effect, Role, ServerID string
 		MinimumTargets                 int
 	}

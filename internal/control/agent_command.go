@@ -150,6 +150,9 @@ func (q *request) confirmAgentProposal() (any, error) {
 	}
 	row := rows[0]
 	conversation := field(row, "conversationId")
+	if row["actionType"] == "initialize_component" && conversation == "" {
+		return q.confirmAgentRepair(row)
+	}
 	if row["actionType"] != "execute_command" || conversation == "" {
 		return nil, reject(409, "此提案无法由当前版本确认，请重新生成提案")
 	}

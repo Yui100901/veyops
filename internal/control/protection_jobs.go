@@ -172,6 +172,18 @@ func (q *request) queueProtection(project, service, kind, selected, trigger stri
 	default:
 		return "", errors.New("unknown protection job")
 	}
+	pins := map[string]string{}
+	bound := cleanIDs
+	if kind == "VERIFY" {
+		bound = []string{selected}
+	}
+	for _, id := range bound {
+		var physical, vault, storage string
+		if e := q.row("select physical_json,vault_json,storage_server_id from service_protection_copies where service_id=? and id=?", service, id).Scan(&physical, &vault, &storage); e != nil {
+			return "", e
+		}
+		pins[id] = selectionHash([]any{physical, vault, storage})
+	}
 	targets := []sshTarget{}
 	seen := map[string]bool{}
 	for _, h := range hosts {
@@ -189,7 +201,7 @@ func (q *request) queueProtection(project, service, kind, selected, trigger stri
 	if e != nil {
 		return "", e
 	}
-	if _, e = q.exec("insert into service_protection_jobs(task_id,service_id,kind,copy_id,snapshot_json,created_at,validation_server_id) values(?,?,?,?,?,?,?)", task, service, kind, copyID, encode(object{"config": config, "cleanupIds": cleanIDs, "trigger": trigger}), now(), validationID); e != nil {
+	if _, e = q.exec("insert into service_protection_jobs(task_id,service_id,kind,copy_id,snapshot_json,created_at,validation_server_id) values(?,?,?,?,?,?,?)", task, service, kind, copyID, encode(object{"config": config, "cleanupIds": cleanIDs, "trigger": trigger, "copyPins": pins}), now(), validationID); e != nil {
 		return "", e
 	}
 	return task, q.audit("service-protection.queue", "service", service, object{"kind": kind, "copyId": copyID, "trigger": trigger, "taskId": task})

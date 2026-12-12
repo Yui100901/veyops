@@ -8,11 +8,11 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
 
+	"github.com/Yui100901/veyops/internal/archivefile"
 	"github.com/Yui100901/veyops/internal/secrets"
 	"github.com/google/uuid"
 )
@@ -122,17 +122,13 @@ func (q *request) redeemPackage() (any, error) {
 	if q.api.Vault == nil {
 		return nil, reject(503, "凭据加密服务不可用")
 	}
-	root, err := os.OpenRoot(filepath.Join(taskLogDir(), "app-transfers"))
+	root, err := archivefile.Directory(taskLogDir(), "app-transfers")
 	if err != nil {
 		return nil, reject(409, "备份包文件不可用")
 	}
 	defer root.Close()
 	name := id + ".veyapp"
-	meta, err := root.Lstat(name)
-	if err != nil || !meta.Mode().IsRegular() {
-		return nil, reject(409, "备份包文件不是普通文件")
-	}
-	f, err := root.Open(name)
+	f, err := archivefile.Open(root, name)
 	if err != nil {
 		return nil, reject(409, "备份包文件无法读取")
 	}
@@ -143,7 +139,7 @@ func (q *request) redeemPackage() (any, error) {
 		}
 	}()
 	info, err := f.Stat()
-	if err != nil || !os.SameFile(meta, info) || info.Size() <= secrets.PackageHeaderSize+16 || info.Size() > packageLimit+4096 {
+	if err != nil || info.Size() <= secrets.PackageHeaderSize+16 || info.Size() > packageLimit+4096 {
 		return nil, reject(409, "备份包长度或身份无效")
 	}
 	var header [secrets.PackageHeaderSize]byte
@@ -155,13 +151,16 @@ func (q *request) redeemPackage() (any, error) {
 		return nil, reject(409, err.Error())
 	}
 	_, err = q.write(admin, false, func(q *request) (any, error) {
-		var entry string
-		err := q.row("select id from docker_app_packages where id=?", id).Scan(&entry)
+		var size int64
+		err := q.row("select bytes from docker_app_packages where id=?", id).Scan(&size)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, reject(404, "应用备份包不存在")
 		}
 		if err != nil {
 			return nil, err
+		}
+		if size != info.Size() {
+			return nil, reject(409, "备份包长度与登记记录不符")
 		}
 		return nil, q.audit("app-transfer.package.export", "app-package", id, object{})
 	})

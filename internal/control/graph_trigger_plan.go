@@ -67,11 +67,51 @@ func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (gra
 		return in, nil, "", err
 	}
 	in.gitValidation = !commit
+	var readers map[string]string
+	if r.kind == "UPSTREAM" {
+		in.upstreamFlow = field(r.cfg, "upstreamFlowId")
+		if commit {
+			in.upstreamRun = field(meta, "upstreamRunId")
+		}
+		start := findObject(items(flow["nodes"]), "type", "START")
+		upstream, err := triggerFlow(def, in.upstreamFlow)
+		if err != nil {
+			return in, nil, "", err
+		}
+		end := findObject(items(upstream["nodes"]), "type", "END")
+		for _, input := range items(at(start, "start", "artifacts")) {
+			if at(input, "source") != "UPSTREAM" {
+				continue
+			}
+			if readers == nil {
+				// Approve producer identities before the upstream version is
+				// known. Each event must select one of those same readers.
+				ids, err := batchServerIDs(graphStart{}, upstream)
+				if err != nil {
+					return in, nil, "", reject(400, "关联产物的上游入口需要固定执行服务器")
+				}
+				readers = map[string]string{}
+				for _, id := range ids {
+					_, pin, err := taskworker.GraphRelayPin(q.Context(), q.tx, id, true)
+					if err != nil {
+						return in, nil, "", reject(409, "请先核对上游服务器的 SSH 身份并授权自动执行")
+					}
+					readers[id] = pin
+				}
+			}
+			if r.cfg["upstreamStatus"] != "SUCCESS" || findObject(items(at(end, "finish", "artifacts")), "artifactDefinitionId", field(obj(input), "artifactDefinitionId")) == nil {
+				return in, nil, "", reject(400, "关联产物要求上游成功，且上游结束节点必须登记同一产物定义")
+			}
+		}
+	}
 	if r.prepared != nil {
 		in.gitPins = r.prepared.pins
 	}
 	var resolvedRef string
 	if sourceRule(r, flow) {
+		if at(in.inputs, "parameters", "workspaceArtifactId") != nil {
+			return in, nil, "", reject(400, "源码推送和轮询触发不能同时选择历史工作区")
+		}
 		scope, err := q.triggerCheckout(r, flow)
 		if err != nil {
 			return in, nil, "", err
@@ -129,8 +169,25 @@ func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (gra
 	// Artifact bindings are frozen per target in the simplified execution plan.
 	if len(plans) > 0 {
 		snapshot := obj(plans[0].snapshot["simplified"])
+		if len(readers) > 0 {
+			bindings = append(bindings, readers)
+			if commit {
+				for _, raw := range items(snapshot["artifactInputs"]) {
+					entry := obj(raw)
+					if entry["source"] == "UPSTREAM" && (field(entry, "sourcePin") == "" || readers[field(entry, "sourceServerId")] != entry["sourcePin"]) {
+						return in, nil, "", reject(409, "产物来源不在已确认的上游服务器内")
+					}
+				}
+			}
+		}
+		if images := items(at(snapshot, "finish", "images")); len(images) > 0 {
+			bindings = append(bindings, images)
+		}
+		if snapshot["workspaceSource"] != nil {
+			bindings = append(bindings, snapshot["workspaceSource"])
+		}
 		if len(items(snapshot["artifactInputs"])) > 0 || len(items(snapshot["pathArtifacts"])) > 0 {
-			bindings = append(bindings, snapshot["artifactInputs"], snapshot["pathArtifacts"])
+			bindings = append(bindings, graphTriggerInputBindings(snapshot["artifactInputs"]), snapshot["pathArtifacts"])
 		}
 	}
 	pin := selectionHash(bindings)
@@ -220,6 +277,9 @@ func triggerMatches(cfg, meta object) bool {
 // Only explicit fixed IDs can satisfy those inputs in an unattended run.
 func triggerArtifactParameters(flow, mappings object) (object, error) {
 	allowed := map[string]bool{}
+	if rt := catalogRuntime(flow); rt["supportsWorkspaceInput"] == true && rt["needsWorkspaceInput"] == false {
+		allowed["workspaceArtifactId"] = true
+	}
 	start := findObject(items(flow["nodes"]), "type", "START")
 	for _, raw := range items(at(start, "start", "artifacts")) {
 		input := obj(raw)

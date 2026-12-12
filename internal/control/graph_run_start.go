@@ -17,6 +17,7 @@ import (
 var graphRunKey = regexp.MustCompile("^[A-Za-z0-9_-]{1,120}$")
 
 type graphStart struct {
+	upstreamFlow, upstreamRun            string
 	gitRule                              *graphRule
 	gitEvent                             object
 	gitPins                              graphGitPins

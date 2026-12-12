@@ -194,6 +194,7 @@ func admit(ctx context.Context, tx *sql.Tx, host, id string, now int64) (bool, e
 }
 
 type execution struct {
+	trigger                                         object
 	owner, marker                                   string
 	workspace                                       sql.NullString
 	dispatched                                      bool
@@ -253,6 +254,7 @@ func (r *Runner) load(ctx context.Context, tx *sql.Tx, id, project string) (*exe
 	if external || json.Unmarshal([]byte(snapshotJSON), &snapshot) != nil || json.Unmarshal([]byte(definitionJSON), &def) != nil {
 		return nil, ErrUnsupported
 	}
+	run.trigger = obj(snapshot["trigger"])
 	// The FIFO owner must be the server frozen in the plan. Missing or
 	// replaced execution_server_id must not silently bypass that queue.
 	if value := obj(snapshot["simplified"])["placement"]; value != nil {

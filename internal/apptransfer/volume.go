@@ -78,6 +78,25 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 		return err
 	}
 	defer c.Close()
+	if err = verifyHelper(ctx, c, p); err != nil {
+		return err
+	}
+	var r receipt
+	if p.Operation == "capture" {
+		r, err = capture(ctx, c, p)
+	} else {
+		r, err = restore(ctx, c, p, nil)
+	}
+	if errors.Is(err, errWriteUnknown) {
+		return json.NewEncoder(out).Encode(map[string]bool{"unknown": true})
+	}
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(r)
+}
+
+func verifyHelper(ctx context.Context, c *client.Client, p request) error {
 	info, err := c.Info(ctx, client.InfoOptions{})
 	if err != nil || info.Info.ID != p.EngineID {
 		return errors.New("volume Engine identity changed")
@@ -99,19 +118,7 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	if !mounted {
 		return errors.New("volume helper mount changed")
 	}
-	var r receipt
-	if p.Operation == "capture" {
-		r, err = capture(ctx, c, p)
-	} else {
-		r, err = restore(ctx, c, p)
-	}
-	if errors.Is(err, errWriteUnknown) {
-		return json.NewEncoder(out).Encode(map[string]bool{"unknown": true})
-	}
-	if err != nil {
-		return err
-	}
-	return json.NewEncoder(out).Encode(r)
+	return nil
 }
 
 func capture(ctx context.Context, c *client.Client, p request) (r receipt, err error) {
@@ -171,7 +178,23 @@ func allZeros(data []byte) bool {
 	return true
 }
 
-func restore(ctx context.Context, c *client.Client, p request) (receipt, error) {
+// RestorePinned uploads to an already inspected, stopped helper. Its caller
+// owns the helper and must compare the complete tree after a lost reply.
+func RestorePinned(ctx context.Context, c *client.Client, engine, owner, volume, helper, path, file, digest string, size int64, guard func() error) (unknown bool, err error) {
+	p := request{Operation: "restore", EngineID: engine, Owner: owner, Volume: volume, Helper: helper, Path: path, File: file, SHA256: digest, Limit: size}
+	if !p.valid() || guard == nil {
+		return false, errors.New("invalid pinned volume request")
+	}
+	_, err = restore(ctx, c, p, func() error {
+		if e := verifyHelper(ctx, c, p); e != nil {
+			return e
+		}
+		return guard()
+	})
+	return errors.Is(err, errWriteUnknown), err
+}
+
+func restore(ctx context.Context, c *client.Client, p request, guard func() error) (receipt, error) {
 	var r receipt
 	st, err := os.Lstat(p.File)
 	if err != nil || !st.Mode().IsRegular() || st.Size() != p.Limit {
@@ -215,6 +238,11 @@ func restore(ctx context.Context, c *client.Client, p request) (receipt, error) 
 	before.Content.Close()
 	if !empty {
 		return r, errors.New("target volume contains data")
+	}
+	if guard != nil {
+		if err := guard(); err != nil {
+			return r, err
+		}
 	}
 	_, err = c.CopyToContainer(ctx, p.Helper, client.CopyToContainerOptions{DestinationPath: p.Path, Content: f})
 	if err != nil {

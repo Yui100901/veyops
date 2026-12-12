@@ -30,37 +30,46 @@ func graphFileScript(w *canvasSession, first bool) *strings.Builder {
 	}
 	fmt.Fprintf(&script, "set -euo pipefail\nparent=%s\nrun=%s\nmarker=%s\nfirst=%s\n", w.parent, canvasQuote(w.id), canvasQuote(w.marker), flag)
 	script.WriteString(workspace.RemoteDigest())
+	script.WriteString(strings.ReplaceAll(graphSlotScript, "\r\n", "\n"))
 	script.WriteString(strings.ReplaceAll(graphPathsScript, "\r\n", "\n"))
 	return &script
 }
 
 func (h *Host) graphPaths(ctx context.Context, j *Job, t Target, w *canvasSession, first bool) Result {
 	g := j.graph
-	if h.vault == nil || !validPathID(g.RunID) || len(g.Inputs) > 20 || len(g.Outputs) > 20 || len(g.Inputs) > 0 && len(g.Outputs) > 0 {
+	count := len(g.Outputs) + len(g.Images)
+	if h.vault == nil || !validPathID(g.RunID) || len(g.Inputs) > 20 || count > 20 || len(g.Inputs) > 0 && count > 0 {
 		return failed("", "产物任务绑定无效")
 	}
 	// Materialization is a read of the original plus a private copy. Capture
 	// uses new immutable slots. Never execute either under user-defined env.
 	script := graphFileScript(w, first)
 	var project string
+	var relays []graphRelay
 	prepare := func(tx *sql.Tx, appendCommands bool) error {
 		var id string
-		if err := tx.QueryRowContext(ctx, `select r.project_id from execution_flow_runs r join servers s on s.id=r.execution_server_id
+		var automatic bool
+		if err := tx.QueryRowContext(ctx, `select r.project_id,coalesce(r.trigger_type,'MANUAL')<>'MANUAL' from execution_flow_runs r join servers s on s.id=r.execution_server_id
  join credentials c on c.id=s.credential_id join execution_node_runs n on n.run_id=r.id
  where r.id=$1 and n.id=$2 and n.task_id=$3 and s.id=$4 and s.is_active=1 and s.host=$5 and s.port=$6 and s.username=$7
  and s.host_key_fingerprint=$8 and c.id=$9 and c.nonce=$10 and c.status='ACTIVE'
- and (n.node_type='END')=$11`, g.RunID, g.NodeRowID, j.ID, t.ID, t.Host, t.Port, t.Username, t.HostKeyFingerprint, t.CredentialID, t.CredentialNonce, len(g.Outputs) > 0).Scan(&id); err != nil {
+ and (n.node_type='END')=$11`, g.RunID, g.NodeRowID, j.ID, t.ID, t.Host, t.Port, t.Username, t.HostKeyFingerprint, t.CredentialID, t.CredentialNonce, count > 0).Scan(&id, &automatic); err != nil {
 			return err
 		}
 		if project != "" && project != id {
 			return errGraphPath
 		}
 		project = id
+		if len(g.Images) > 0 {
+			if err := g.checkDocker(ctx, tx, j, t); err != nil {
+				return err
+			}
+		}
 		if g.History != nil {
-			if !first || len(g.Outputs) != 0 {
+			if !first || count != 0 {
 				return errGraphPath
 			}
-			if err := g.History.prepare(ctx, tx, h.vault, project, t, script, appendCommands); err != nil {
+			if err := g.History.prepare(ctx, tx, h.vault, project, t, script, appendCommands, automatic, &relays); err != nil {
 				return err
 			}
 		}
@@ -73,15 +82,21 @@ func (h *Host) graphPaths(ctx context.Context, j *Job, t Target, w *canvasSessio
 				continue
 			}
 			instance, p, hash, err := ResolveGraphPath(ctx, tx, h.vault, project, d, i.ArtifactID)
-			if err != nil || hash != i.Fingerprint || instance != i.ArtifactID || p.ServerID != t.ID || p.HostKey != t.HostKeyFingerprint {
+			if err != nil || hash != i.Fingerprint || instance != i.ArtifactID || p.ServerID != i.ServerID || p.HostKey != i.HostKey {
 				return errGraphPath
 			}
-			links := "no"
-			if p.Kind == "DIRECTORY" && p.Collection == "WORK_DIRECTORY" && p.RelativePath == "." && p.SnapshotMode == "FULL" && validPathID(p.SnapshotRun) {
-				links = "yes"
+			if p.ServerID != t.ID {
+				relay, err := p.relay(ctx, tx, instance, i.SourcePin, false, automatic)
+				if err != nil {
+					return err
+				}
+				if appendCommands {
+					relays = append(relays, relay)
+				}
+				continue
 			}
 			if appendCommands {
-				fmt.Fprintf(script, "stage_input %s %s %s %s %s:%d %s\n", instance, p.Kind, p.Token, canvasQuote(p.Path), p.Digest, p.Bytes, links)
+				fmt.Fprintf(script, "stage_input %s %s %s %s %s:%d %s\n", instance, p.Kind, p.Token, canvasQuote(p.Path), p.Digest, p.Bytes, p.links())
 			}
 		}
 		for _, d := range g.Outputs {
@@ -98,6 +113,9 @@ func (h *Host) graphPaths(ctx context.Context, j *Job, t Target, w *canvasSessio
 	if err := h.queue.change(ctx, j, false, func(tx *sql.Tx, _ string) error { return prepare(tx, true) }); err != nil {
 		return failed("", "产物定义、版本或目标身份已变化，请重新确认")
 	}
+	check := func(ctx context.Context) error {
+		return h.queue.change(ctx, j, false, func(tx *sql.Tx, _ string) error { return prepare(tx, false) })
+	}
 	var out bytes.Buffer
 	result := sshRun(ctx, h.queue, h.vault, t, "bash -s", []byte(script.String()), func(b []byte) error {
 		if out.Len()+len(b) > 100<<10 {
@@ -105,20 +123,27 @@ func (h *Host) graphPaths(ctx context.Context, j *Job, t Target, w *canvasSessio
 		}
 		_, err := out.Write(b)
 		return err
-	}, func(ctx context.Context) error {
-		return h.queue.change(ctx, j, false, func(tx *sql.Tx, _ string) error { return prepare(tx, false) })
-	}, nil)
+	}, check, nil)
 	if result.Status != "SUCCESS" {
-		if result.Status == "FAILED" && len(g.Outputs) > 0 && result.Phase == "DISPATCHED" {
+		if result.Status == "FAILED" && count > 0 && result.Phase == "DISPATCHED" {
 			return uncertain("产物快照未完成，请核查保留的工作区和远端槽位")
 		}
 		return result
 	}
-	if len(g.Outputs) == 0 {
+	if count == 0 {
 		if out.Len() != 0 {
 			return failed("", "无法核验输入目录回执")
 		}
+		for _, r := range relays {
+			if transfer := h.transferGraphPath(ctx, r, t, w, check); transfer.Status != "SUCCESS" {
+				return transfer
+			}
+		}
 		return success()
+	}
+	images, err := h.captureGraphImages(ctx, j, t)
+	if err != nil {
+		return uncertain("镜像标签、引擎或构建回执未获确认，未登记。请核查目标机。")
 	}
 	if err := h.queue.change(ctx, j, false, func(tx *sql.Tx, _ string) error {
 		now := h.queue.now()
@@ -131,7 +156,10 @@ func (h *Host) graphPaths(ctx context.Context, j *Job, t Target, w *canvasSessio
 		if err := prepare(tx, false); err != nil {
 			return err
 		}
-		return h.commitGraphPaths(ctx, tx, project, t, g, now, out.String())
+		if err := h.commitGraphPaths(ctx, tx, project, t, g, now, out.String()); err != nil {
+			return err
+		}
+		return commitGraphImages(ctx, tx, project, t, g, now, images)
 	}); err != nil {
 		return uncertain("产物回执、权限或版本已变化，未登记。请核查目标机快照。")
 	}
@@ -179,6 +207,13 @@ func graphPathSources(ctx context.Context, tx *sql.Tx, run string) ([]graphSourc
 		}
 	}
 	return all, nil
+}
+
+func graphScopedService(project, service string) string {
+	if service != "" {
+		return service
+	}
+	return deliveryexec.GraphScopeID("unscoped-artifacts", project)
 }
 
 // All entries, provenance and audit events become visible in one transaction.
@@ -229,7 +264,7 @@ func (h *Host) commitGraphPaths(ctx context.Context, tx *sql.Tx, project string,
  verification_status,verified_at,created_at,source_manifest,source_commit)
  select $1,$2,$3,$4,$5,'FILE',$6,$7,'REMOTE_FILE',$8,$9,$10,$11,$12,$13,$14,$15,'AVAILABLE',$16,$16,1,$17
  where not exists(select 1 from artifacts where physical_key=$13 and lifecycle_state='CLEANING')`,
-			instance, logical, project, deliveryexec.GraphScopeID("unscoped-artifacts", project), d.ID, d.Name, d.Kind, key, t.ID, g.RunID, g.NodeRowID, string(physical), physicalKey, digest, n, now, commit))
+			instance, logical, project, graphScopedService(project, g.ServiceID), d.ID, d.Name, d.Kind, key, t.ID, g.RunID, g.NodeRowID, string(physical), physicalKey, digest, n, now, commit))
 		if err != nil {
 			return err
 		}

@@ -19,15 +19,19 @@ const linkedGraphTask = `tasks.task_type='GRAPH_MODULE' and tasks.origin='USER' 
 
 // GraphCommand is issued exclusively by the transactional graph runner.
 type GraphCommand struct {
-	History   *GraphHistory `json:"workspaceSource,omitempty"`
-	Checkout  bool          `json:"checkout,omitempty"`
-	RunID     string        `json:"runId"`
-	NodeRowID string        `json:"nodeRowId"`
-	Token     string        `json:"token"`
-	First     bool          `json:"first"`
-	Cleanup   bool          `json:"cleanup"`
-	Inputs    []GraphInput  `json:"inputs,omitempty"`
-	Outputs   []GraphPath   `json:"outputs,omitempty"`
+	EnvironmentDigest string        `json:"environmentDigest,omitempty"`
+	History           *GraphHistory `json:"workspaceSource,omitempty"`
+	Checkout          bool          `json:"checkout,omitempty"`
+	RunID             string        `json:"runId"`
+	NodeRowID         string        `json:"nodeRowId"`
+	Token             string        `json:"token"`
+	First             bool          `json:"first"`
+	Cleanup           bool          `json:"cleanup"`
+	Inputs            []GraphInput  `json:"inputs,omitempty"`
+	Outputs           []GraphPath   `json:"outputs,omitempty"`
+	ServiceID         string        `json:"serviceId,omitempty"`
+	Images            []GraphImage  `json:"images,omitempty"`
+	Build             *GraphBuild   `json:"build,omitempty"`
 }
 
 func (p Plan) graphSession(steps []Step) (*canvasSession, bool) {
@@ -46,7 +50,7 @@ func (p Plan) graphSession(steps []Step) (*canvasSession, bool) {
 		return nil, false
 	}
 	if len(g.Inputs) > 0 {
-		if len(p.Targets) != 1 || len(g.Inputs) > 20 || g.Cleanup || len(g.Outputs) > 0 {
+		if len(p.Targets) != 1 || len(g.Inputs) > 20 || g.Cleanup || len(g.Outputs)+len(g.Images) > 0 {
 			return nil, false
 		}
 		for _, i := range g.Inputs {
@@ -97,6 +101,11 @@ func (q *Queue) checkGraphCommand(ctx context.Context, tx *sql.Tx, j *Job) error
 			return err
 		}
 		for _, i := range g.Inputs {
+			if i.Source == "UPSTREAM" {
+				if err := i.checkUpstream(ctx, tx, g.RunID); err != nil {
+					return err
+				}
+			}
 			if err := i.Definition().current(ctx, tx, project); err != nil {
 				return err
 			}

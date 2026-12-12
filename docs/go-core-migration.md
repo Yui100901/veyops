@@ -465,7 +465,11 @@ SDK 按子模块标签发布，例如 `sdk/v0.1.0`；CLI 二进制与维序分�
 - SDK 工单验收要同时给出独立 CLI 的回归和外部 Go 模块的消费记录。平台工单由真实接入、权限/脱敏、数据库回执及中断恢复来验收。上游能力发布后，平台端仍单独签收。
 - 备份有三种不同恢复目标。[#79](https://github.com/Yui100901/veyops/issues/79) 恢复维序自己的数据库和数据目录；[#98](https://github.com/Yui100901/veyops/issues/98) 验证被管业务 PostgreSQL 的异机备份；[docker-manager#6](https://github.com/Yui100901/docker-manager/issues/6) 与 [#97](https://github.com/Yui100901/veyops/issues/97) 负责容器应用包及跨主机恢复。每类都有独立演练结果。
 
-业务 PostgreSQL 保护可以分两步切换。Go 网关的 `service-protection-jobs` 模块接手手工备份、隔离恢复验证、到期清理入队和副本固定。Go 网关和 Nest Worker 同时配置 `GO_CONTROL_MODULES=service-protection-jobs,service-protection-scheduler`（追加到已启用模块），并启用 Worker 后，由 Go 按服务修订号推进备份与保留时间。归档传输、校验和恢复仍由 `TASK_EXECUTOR=ts` 的 Worker 领取 `SERVICE_PROTECTION`。切回时从两端移除相应模块，在途任务和副本沿用同一记录。
+业务 PostgreSQL 保护可以分两步切换。Go 网关的 `service-protection-jobs` 模块接手手工备份、隔离恢复验证、到期清理入队和副本固定。Go 网关和 Nest Worker 同时配置 `GO_CONTROL_MODULES=service-protection-jobs,service-protection-scheduler`（追加到已启用模块），并启用 Worker 后，由 Go 按服务修订号推进备份与保留时间。混合部署保留 Nest Worker 作为 `SERVICE_PROTECTION` 的唯一消费者。切回时从两端移除相应模块，在途任务和副本沿用同一记录。
+
+切换到 `veyops serve --standalone` 时，先排空旧 Worker 并停用旧调度器。内嵌 Go Worker 接管备份、恢复演练和保留清理，对所有目标同时申请执行名额，复核凭据版本和主机指纹后执行固定的远端 Python 脚本。归档经 SFTP 流式传输，按大小和 SHA-256 校验。任务中断且远端结果不明时，按[业务 PostgreSQL 备份说明](BACKUP.md)核查实物和登记信息。
+
+在 Linux 非 root 环境将同一版本的 `initdb`、`pg_ctl`、`psql`、`pg_dump`、`pg_restore` 以及 Python 3 加入 PATH。设置 `VEYOPS_TEST_POSTGRES_URL` 指向测试用控制面数据库，运行 `go test -count=1 -v ./internal/control ./internal/pgarchive -run 'TestProtectionWorker|TestProtectionScheduleRestart|TestRemoteHelperParity'`。确认 `TestProtectionWorker` 在 SQLite 与 PostgreSQL 上均已运行。它通过本机回环 SSH/SFTP 端点和不同的测试主机标识，使用两个真实的临时 PostgreSQL 集群验证备份、隔离恢复、校验失败和到期清理。
 
 - [#106](https://github.com/Yui100901/veyops/issues/106) 收齐首版各域的双库、远端和负载证据，[#107](https://github.com/Yui100901/veyops/issues/107) 负责可安装版本和所有权交接演练。两项均通过后再评审主线合并和 Go 首版标签。[#108](https://github.com/Yui100901/veyops/issues/108) 在首版后的测量记录充分时启动。
 
@@ -491,7 +495,7 @@ SDK 按子模块标签发布，例如 `sdk/v0.1.0`；CLI 二进制与维序分�
 | 伴随 1–3 · 第二批收尾 | #79 补平台备份的磁盘耗尽、进程中断、原账户恢复与剩余配置兼容；#81 补当前项目资源编辑、命名链接和资源归档保护；已取消的独立 Compose/部署目标编辑维持只读和执行时引用；#82 补 Git 历史提交等元数据入口。 | #79 可独立做恢复演练。#82 已有双库选仓、幂等加入和源码行回填回归，项目仓库绑定稳定后即可收尾。#81 服务关联需在 #90 前交付，#81、#82 完整签收用于第 6 批执行图与检出。 |
 | 4 · 调度与观测 | #87 已接入普通方案到期入队、外部作业回执和漏跑检测。#88 支持基线、盘点历史和多机地址诊断。#89 支持主机采样、趋势、现场快照、挂载容量预测及登记目录归因。#90 支持日志采集、查询与 SSE、下线影响预览，以及成功部署后的 Docker 和 systemd 实例发现。见[第四批接入说明](go-core-wave4.md)。 | 共享日志查询已覆盖 1、10 和 50 个读者。剩余联合验收包括重扫描期间的任务心跳与轻量采样、完整挂载盘点，以及真实主机上实例替换后的影响预览。 |
 | 5 · 告警与通知 | #91 可启用维护窗口、故障认领、交接和恢复复核。#92 可启用五类通知的已读状态及 SMTP 投递。具体开关见[第四批接入说明](go-core-wave4.md)。 | 已覆盖双人并发认领、邮件临时拒绝、最终回执丢失和 Worker 失联。附近变更时间线区分服务与主机范围，审计证据只提供给管理员。事件生产及邮件配置仍由原处理器提供。 |
-| 6 · Docker 与业务数据保护 | #93 已接入 Docker SDK。#95 支持逐机诊断、按选中项确认批量同步、导出及受保护清理。#98 支持业务 PostgreSQL 保护配置、作业和副本查询，以及异机备份、隔离恢复和到期清理的入队与调度。见[Docker 只读盘点](go-docker-inventory.md)。 | 传输、精确删除、归档和恢复沿用现有任务执行器。真实双 Engine 的部分失败与定向重试、删除回执丢失，以及三台独立主机上的 PostgreSQL 恢复演练仍需验收。 |
+| 6 · Docker 与业务数据保护 | #93 已接入 Docker SDK。#95 支持逐机诊断、按选中项确认批量同步、导出及受保护清理。#98 支持业务 PostgreSQL 保护配置、作业和副本查询，以及异机备份、隔离恢复和到期清理的入队、调度与独立模式执行。见[Docker 只读盘点](go-docker-inventory.md)。 | 真实双 Engine 的部分失败与定向重试、删除回执丢失，以及三台独立主机上的 PostgreSQL 恢复演练仍需验收。 |
 | 7 · 构建与发布 | #99 已接入图草稿、双模板、普通版本发布与恢复、多目标预览。含触发器的发布事务和运行时工作区解析仍由原服务承担。见[执行图草稿、模板与预览](go-graph-drafts.md)。 | #100 的检出与工作区依赖 #94。#100 完成后可做 #101，#99、#100、#93 就绪后做 #102，再接 #103 和 #104。真实构建、历史产物部署及触发去重留待验收。 |
 | 8 · 首版切换 | #105 对接可选 TS Agent；#106 汇总全模块双库、故障及性能对照；#107 演练安装升级、排空和回退，再评审迁移分支合入 main。 | 默认部署继续使用内嵌 Worker。首版后仅在积压、尾延迟或排空测量支持拆分时启动 #108。 |
 

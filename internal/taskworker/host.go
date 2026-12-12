@@ -21,10 +21,12 @@ import (
 
 // A Host owns one polling loop. Request cancellation never reaches its jobs.
 type Host struct {
-	ImageRebuild RebuildImage
+	ServiceProtection ProtectionExecutor
+	ImageRebuild      RebuildImage
 	// The standalone installation owns log reclamation for every task domain.
 	CleanAllArchivedLogs bool
 	ImageTransfer        func(context.Context, *Job, []Binding, func(context.Context) error, func(Binding, Result) error) error
+	AppTransfer          func(context.Context, *Job, Binding, func(context.Context) error) Result
 	DockerFleet          func(context.Context, *Job, Binding, func(context.Context) error) Result
 	ImageDownload        func(context.Context, *Job, Binding, func(context.Context) error) Result
 	// ClaimRecovery is polled under the same process lease and job budget as task execution.
@@ -229,6 +231,14 @@ func (h *Host) Run(ctx context.Context) error {
 func (h *Host) runJob(parent context.Context, j *Job) {
 	var p Plan
 	parseErr := json.Unmarshal(j.Raw, &p)
+	// The original transfer protocol intentionally has no shell steps.
+	// Supply exactly one internal step and never run caller-provided commands.
+	if j.Kind == "APP_TRANSFER" {
+		if h.AppTransfer == nil || len(p.Targets) != 1 || len(p.Steps) != 0 || p.GraphCommand != nil || p.Interactive || p.OperationChain != nil || p.CanvasWorkspace != nil {
+			parseErr = errors.New("invalid application transfer plan")
+		}
+		p.Steps = []Step{{Key: "app-transfer", Name: "应用迁移"}}
+	}
 	// The binding is immutable throughout this attempt. Authorization is
 	// still checked in the transaction for each dispatch and log append.
 	if parseErr == nil && j.Kind == "GRAPH_MODULE" && len(p.Targets) == 1 {
@@ -258,7 +268,14 @@ func (h *Host) runJob(parent context.Context, j *Job) {
 		}
 	}()
 	forced := ""
-	if j.Kind == "IMAGE_REBUILD" {
+	if j.Kind == "SERVICE_PROTECTION" {
+		if e := h.runProtection(ctx, j, p, parseErr); e == nil || errors.Is(e, errImageDeferred) {
+			close(stopped)
+			<-done
+			return
+		}
+		forced = "NEEDS_ATTENTION"
+	} else if j.Kind == "IMAGE_REBUILD" {
 		if e := h.runRebuild(ctx, j); e == nil {
 			close(stopped)
 			<-done
@@ -332,7 +349,7 @@ func (h *Host) dispatch(ctx context.Context, j *Job, p Plan, pending []Binding) 
 		for i := 0; i < len(pending) && active < limit; {
 			b := pending[i]
 			host := net.JoinHostPort(b.Target.Host, strconv.Itoa(b.Target.Port))
-			release, ok := h.Connections.TryAcquire(host, j.Kind == "CONFIG_FILE" || j.Kind == "IMAGE_OPERATION" || j.Kind == "DOCKER_FLEET")
+			release, ok := h.Connections.TryAcquire(host, j.Kind == "CONFIG_FILE" || j.Kind == "IMAGE_OPERATION" || j.Kind == "DOCKER_FLEET" || j.Kind == "APP_TRANSFER")
 			if !ok {
 				if p.Strategy == "SEQUENTIAL" {
 					break
@@ -412,7 +429,7 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 		return h.queue.change(ctx, j, false, func(tx *sql.Tx, _ string) error { return appendLog(tx, data) })
 	}
 	check := func(ctx context.Context) error {
-		return h.queue.change(ctx, j, false, func(*sql.Tx, string) error { return nil })
+		return h.queue.change(ctx, j, false, func(tx *sql.Tx, _ string) error { return h.queue.checkRepair(ctx, tx, j) })
 	}
 	probe := h.execute
 	if h.vault != nil && p.OperationChain != nil {
@@ -457,13 +474,20 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 		}
 		step, stop := context.WithTimeout(ctx, time.Duration(seconds)*time.Second)
 		var r Result
-		if j.Kind == "DOCKER_FLEET" {
+		if j.Kind == "APP_TRANSFER" {
+			r = h.AppTransfer(step, j, b, check)
+			result = r
+		} else if j.Kind == "DOCKER_FLEET" {
 			r = h.DockerFleet(step, j, b, check)
 			result = r
 		} else if j.Kind == "GRAPH_MODULE" && p.GraphCommand.Checkout && p.GraphCommand.History == nil {
 			r = h.checkoutGraph(step, j, b.Target, workspace, steps, i, emit, check)
+		} else if j.Kind == "GRAPH_MODULE" && s.Key == "docker-build" {
+			r = h.graphImageBuild(step, j, b.Target, workspace, first && i == 0)
 		} else if j.Kind == "GRAPH_MODULE" && (s.Key == "capture" || s.Key == "materialize") {
 			r = h.graphPaths(step, j, b.Target, workspace, first && i == 0)
+		} else if j.Kind == "GRAPH_MODULE" && p.GraphCommand.EnvironmentDigest != "" {
+			r = h.runGraphWithSecrets(step, j, b.Target, workspace, s, first && i == 0, emit, check)
 		} else if j.Kind == "IMAGE_OPERATION" {
 			r = h.ImageDownload(step, j, b, check)
 			result = r

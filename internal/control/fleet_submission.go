@@ -73,6 +73,11 @@ func (q *request) confirmFleet() (any, error) {
 	if (actor != q.user.ID || kind == "CLEAN") && q.user.Role != "ADMIN" {
 		return nil, reject(403, "没有权限确认此批次")
 	}
+	// Legacy SYNC previews carry no Go registry pins. Keep both validation and
+	// dispatch with their active owner, never accept such a plan in standalone.
+	if kind == "SYNC" && q.api.SharedGraph != nil {
+		return graphInvocation{q.raw}, nil
+	}
 	if attempt == a.Attempt+1 {
 		// Replaying an accepted request must not confirm different items or waive the volume acknowledgement.
 		var raw string

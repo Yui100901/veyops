@@ -29,6 +29,9 @@ type GraphPath struct {
 }
 
 type GraphInput struct {
+	SourcePin    string `json:"sourcePin,omitempty"`
+	SourceRunID  string `json:"sourceRunId,omitempty"`
+	SourceFlow   string `json:"sourceFlowId,omitempty"`
 	DefinitionID string `json:"artifactDefinitionId"`
 	Key          string `json:"key"`
 	Name         string `json:"name"`
@@ -114,7 +117,7 @@ func (i GraphInput) Valid(t Target) bool {
 	if i.Source == "CURRENT" {
 		return i.ArtifactID == "" && i.Fingerprint == ""
 	}
-	return (i.Source == "FIXED" || i.Source == "RUN_PARAMETER") && validPathID(i.ArtifactID) && graphChecksum.MatchString(i.Fingerprint) && i.ServerID == t.ID && i.HostKey == t.HostKeyFingerprint
+	return (i.Source == "FIXED" || i.Source == "RUN_PARAMETER" || i.Source == "UPSTREAM" && validPathID(i.SourceRunID) && i.SourceFlow != "") && validPathID(i.ArtifactID) && graphChecksum.MatchString(i.Fingerprint) && validGraphSource(t, i.ServerID, i.HostKey, i.SourcePin)
 }
 
 // ResolveGraphPath accepts only a single active instance or an unambiguous
@@ -173,6 +176,10 @@ func (i GraphInput) exports() string {
 }
 
 func graphPathIdentity(project, run, definition, server string) (string, string) {
+	return graphArtifactIdentity(project, run, "path:"+definition, server)
+}
+
+func graphArtifactIdentity(project, run, key, server string) (string, string) {
 	stable := func(parts []any) string {
 		raw, _ := json.Marshal(parts)
 		d := sha256.Sum256(raw)
@@ -180,6 +187,34 @@ func graphPathIdentity(project, run, definition, server string) (string, string)
 		d[8] = d[8]&0x0f | 0xa0
 		return uuid.UUID(d[:16]).String()
 	}
-	logical := stable([]any{"artifact", project, run, []string{"flow-image", "path:" + definition}})
+	logical := stable([]any{"artifact", project, run, []string{"flow-image", key}})
 	return logical, stable([]any{"instance", logical, server})
+}
+
+// The signed-in caller cannot name an arbitrary prior run. The persisted event
+// and its owner must still point to the exact approved producer and instance.
+func (i GraphInput) checkUpstream(ctx context.Context, tx *sql.Tx, run string) error {
+	var valid bool
+	err := tx.QueryRowContext(ctx, `select exists(select 1 from execution_flow_runs r
+ join execution_graph_trigger_event_runs l on l.run_id=r.id
+ join execution_graph_trigger_events e on e.id=l.event_id and e.status='QUEUED'
+ join execution_flow_runs u on u.id=e.event_key and u.project_id=r.project_id and u.status='SUCCESS' and u.deleted_at is null
+ join artifacts a on a.graph_run_id=u.id and a.project_id=r.project_id and a.server_id=$6
+ where r.id=$1 and r.trigger_type='UPSTREAM' and u.id=$2 and u.flow_id=$3 and a.id=$4 and a.artifact_definition_id=$5
+ and a.lifecycle_state='ACTIVE' and a.pruned_at is null and a.temporary_root_id is null and a.archive_deleted_at is null)`,
+		run, i.SourceRunID, i.SourceFlow, i.ArtifactID, i.DefinitionID, i.ServerID).Scan(&valid)
+	if err != nil {
+		return err
+	}
+	if !valid {
+		return errGraphPath
+	}
+	return nil
+}
+
+func validGraphSource(target Target, server, hostKey, pin string) bool {
+	if server == target.ID {
+		return hostKey != "" && hostKey == target.HostKeyFingerprint
+	}
+	return validPathID(server) && hostKey != "" && graphChecksum.MatchString(pin)
 }

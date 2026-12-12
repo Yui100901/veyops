@@ -27,7 +27,7 @@ var failurePatterns = []struct {
 		failureFinding{"PACKAGE_BUSY", "查看包管理器是否仍在运行，等待事务结束后再检查。不要终止其他包管理器或删除锁。"}},
 	{regexp.MustCompile(`(?i)cannot open shared object file|error while loading shared libraries|library not found|pkg-config.*not found|fatal error:.*\.h: no such file`),
 		failureFinding{"MISSING_LIBRARY", "从固定提交中的依赖清单核对缺少的库，并确认构建镜像或目标能提供对应版本。"}},
-	{regexp.MustCompile(`(?i)command not found|executable file not found|缺少 (?:Git|Docker|构建工具)|目标主机找不到 Docker CLI|目标主机无法执行 docker compose|\b(?:npm|node|docker|git|nginx): not found`),
+	{regexp.MustCompile(`(?i)command not found|docker: 'compose' is not a docker command|executable file not found|缺少 (?:Git|Docker|构建工具)|目标主机找不到 Docker CLI|目标主机无法执行 docker compose|\b(?:npm|node|docker|git|nginx): not found`),
 		failureFinding{"MISSING_TOOL", "巡检目标工具和构建位置，按项目需要选择审核过的初始化方案或修正构建镜像。"}},
 	{regexp.MustCompile(`(?i)ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|network is unreachable|failed to fetch|could not resolve|temporary failure resolving|certificate verify failed|curl: \([56728]+\)`),
 		failureFinding{"DOWNLOAD", "核对目标访问依赖源的 DNS、网络、代理及证书。保持 TLS 校验，验证依赖源可用后再重试。"}},
@@ -66,6 +66,14 @@ func diagnoseFailure(status, log string, exit127 bool) []failureFinding {
 func diagnosticPhase(key string) string {
 	phase, _, _ := strings.Cut(key, ":")
 	switch phase {
+	case "install":
+		return "INSTALL"
+	case "build":
+		return "BUILD"
+	case "script":
+		return "SHELL"
+	case "checkout":
+		return "CHECKOUT"
 	case "PREPARE", "CHECKOUT", "ENVIRONMENT", "INSTALL", "BUILD", "TEST", "SHELL", "MANAGER_BUILD", "PACKAGE", "ARTIFACT", "IMAGE", "TRANSFER", "DEPLOY", "START", "HEALTH_CHECK", "CLEANUP":
 		return phase
 	}
@@ -73,8 +81,8 @@ func diagnosticPhase(key string) string {
 }
 
 func (q *request) deploymentDiagnosis(id string) (object, error) {
-	var status, key string
-	if err := q.row("select status,coalesce(log_file_key,'') from tasks where id=? and deleted_at is null", id).Scan(&status, &key); err != nil {
+	var status, key, summary string
+	if err := q.row("select status,coalesce(log_file_key,''),coalesce(error_summary,'') from tasks where id=? and deleted_at is null", id).Scan(&status, &key, &summary); err != nil {
 		return nil, err
 	}
 	steps, err := q.rows(`select step_key,step_type,status,exit_code from task_steps where task_id=? and status in (`+failedTaskStates+`) order by step_order,id limit 20`, id)
@@ -102,5 +110,5 @@ func (q *request) deploymentDiagnosis(id string) (object, error) {
 			return nil, reject(422, "无法读取任务日志")
 		}
 	}
-	return object{"taskId": id, "status": status, "findings": diagnoseFailure(status, log, exit127), "failedSteps": failed}, nil
+	return object{"taskId": id, "status": status, "findings": diagnoseFailure(status, log+"\n"+summary, exit127), "failedSteps": failed}, nil
 }

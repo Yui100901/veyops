@@ -12,6 +12,7 @@ import (
 type graphPathPlan struct {
 	Inputs  []taskworker.GraphInput
 	Outputs []taskworker.GraphPath
+	Images  []taskworker.GraphImage
 }
 
 var graphInputKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
@@ -28,7 +29,7 @@ func (q *request) graphPathDefinition(project, id string) (taskworker.GraphPath,
 		return d, "", err
 	}
 	if d.Kind == "DOCKER_IMAGE" {
-		return d, "", controlRunUnavailable()
+		return d, name, nil
 	}
 	if !d.Valid() || !artifactSlug.MatchString(d.Name) {
 		return d, "", reject(400, "请在项目产物定义中填写有效的工作区相对路径")
@@ -54,6 +55,9 @@ func (q *request) graphPathBindings(in graphStart, config, end object) (*graphPa
 		d, name, err := q.graphPathDefinition(in.project, field(entry, "artifactDefinitionId"))
 		if err != nil {
 			return nil, err
+		}
+		if d.Kind == "DOCKER_IMAGE" {
+			return nil, controlRunUnavailable()
 		}
 		suffix := artifactEnvSeparators.ReplaceAllString(strings.ToUpper(d.Name), "_")
 		key, param := suffix, "artifact:"+d.ID
@@ -86,8 +90,25 @@ func (q *request) graphPathBindings(in graphStart, config, end object) (*graphPa
 			if entry["artifactId"] != nil {
 				return nil, reject(400, "当前工作区输入不能指定历史版本")
 			}
-		case "RUN_PARAMETER", "FIXED":
+		case "RUN_PARAMETER", "FIXED", "UPSTREAM":
 			id := field(entry, "artifactId")
+			if v.Source == "UPSTREAM" {
+				if in.triggerType != "UPSTREAM" || in.upstreamFlow == "" || entry["artifactId"] != nil {
+					return nil, reject(400, "此输入只能由关联的上游成功事件提供")
+				}
+				v.SourceFlow = in.upstreamFlow
+				if in.gitValidation {
+					break
+				}
+				if !buildFilterID(in.upstreamRun) {
+					return nil, reject(409, "缺少可核验的上游执行记录")
+				}
+				v.SourceRunID = in.upstreamRun
+				id, err = q.graphUpstreamInstance(in, d)
+				if err != nil {
+					return nil, err
+				}
+			}
 			if v.Source == "RUN_PARAMETER" {
 				if entry["artifactId"] != nil {
 					return nil, reject(400, "运行参数与固定版本不能同时指定")
@@ -102,7 +123,11 @@ func (q *request) graphPathBindings(in graphStart, config, end object) (*graphPa
 			if err != nil {
 				return nil, reject(409, "所选产物不属于当前项目、版本不可用或缺少可验证的目标机副本")
 			}
-			v.ArtifactID, v.Fingerprint, v.ServerID, v.HostKey = instance, hash, p.ServerID, p.HostKey
+			reader, pin, err := taskworker.GraphRelayPin(q.Context(), q.tx, p.ServerID, in.triggerType != "")
+			if err != nil || reader.HostKeyFingerprint != p.HostKey {
+				return nil, reject(409, "请重新核对产物来源服务器的身份、凭据和自动执行授权")
+			}
+			v.ArtifactID, v.Fingerprint, v.ServerID, v.HostKey, v.SourcePin = instance, hash, p.ServerID, p.HostKey, pin
 		default:
 			return nil, controlRunUnavailable()
 		}
@@ -115,7 +140,7 @@ func (q *request) graphPathBindings(in graphStart, config, end object) (*graphPa
 	}
 	for _, raw := range outputs {
 		entry := obj(raw)
-		if !known(entry, "artifactDefinitionId") {
+		if !known(entry, "artifactDefinitionId", "buildNodeId") {
 			return nil, controlRunUnavailable()
 		}
 		d, _, err := q.graphPathDefinition(in.project, field(entry, "artifactDefinitionId"))
@@ -126,9 +151,23 @@ func (q *request) graphPathBindings(in graphStart, config, end object) (*graphPa
 			return nil, reject(400, "结束节点不能重复登记同一产物")
 		}
 		seen[d.ID] = true
+		if d.Kind == "DOCKER_IMAGE" {
+			image := taskworker.GraphImage{ID: d.ID, DefinitionID: d.ID, Revision: d.Revision, Name: d.Name, Source: "WORKSPACE"}
+			if entry["buildNodeId"] != nil {
+				image.Source, image.BuildNodeID = "BUILT_IN", field(entry, "buildNodeId")
+			}
+			if !image.Valid() {
+				return nil, reject(400, "镜像产物名称或关联构建节点无效")
+			}
+			ap.Images = append(ap.Images, image)
+			continue
+		}
+		if entry["buildNodeId"] != nil {
+			return nil, reject(400, "仅镜像产物可关联 Docker 构建节点")
+		}
 		ap.Outputs = append(ap.Outputs, d)
 	}
-	if len(ap.Inputs)+len(ap.Outputs) == 0 {
+	if len(ap.Inputs)+len(ap.Outputs)+len(ap.Images) == 0 {
 		return nil, nil
 	}
 	return ap, nil
@@ -139,7 +178,9 @@ func (ap *graphPathPlan) bind(plan, target, end object) error {
 		return nil
 	}
 	for _, v := range ap.Inputs {
-		if v.Source != "CURRENT" && (v.ServerID != target["id"] || v.HostKey != target["hostKeyFingerprint"]) {
+		if v.Source == "UPSTREAM" && v.ArtifactID == "" {
+			plan["sourceValidationOnly"] = true
+		} else if v.Source != "CURRENT" && v.ServerID == target["id"] && v.HostKey != target["hostKeyFingerprint"] {
 			return reject(409, "当前服务器没有所选版本的已确认副本")
 		}
 		item, err := parseObject(encode(v))
@@ -148,9 +189,16 @@ func (ap *graphPathPlan) bind(plan, target, end object) error {
 		}
 		plan["artifactInputs"] = append(items(plan["artifactInputs"]), item)
 	}
-	if len(ap.Outputs) > 0 {
+	if len(ap.Outputs)+len(ap.Images) > 0 {
 		finish := obj(plan["finish"])
 		finish["artifacts"] = end["artifacts"]
+		for _, image := range ap.Images {
+			item, err := parseObject(encode(image))
+			if err != nil {
+				return err
+			}
+			finish["images"] = append(items(finish["images"]), item)
+		}
 		for _, d := range ap.Outputs {
 			item, err := parseObject(encode(d))
 			if err != nil {
@@ -170,7 +218,7 @@ func publicGraphInputPaths(simple object) {
 	}
 	out := make([]any, 0, len(entries))
 	for _, v := range entries {
-		out = append(out, selectFields(obj(v), "key", "parameterId", "environmentVariable", "legacyEnvironmentVariable", "artifactDefinitionId", "kind", "name", "source", "artifactId"))
+		out = append(out, selectFields(obj(v), "key", "parameterId", "environmentVariable", "legacyEnvironmentVariable", "artifactDefinitionId", "kind", "name", "source", "artifactId", "sourceRunId"))
 	}
 	simple["artifactInputs"] = out
 }
@@ -196,5 +244,45 @@ func (q *request) graphWorkspacePlan(in graphStart, flow object) (object, error)
 	if err != nil {
 		return nil, issue(409, "所选目录不是当前项目成功运行产生的可复用工作区")
 	}
+	if in.triggerType != "" {
+		_, pin, err := taskworker.GraphRelayPin(q.Context(), q.tx, source.ServerID, true)
+		if err != nil || pin != source.SourcePin {
+			return nil, issue(409, "请重新核对历史工作区来源服务器的身份、凭据和自动执行授权")
+		}
+	}
 	return parseObject(encode(source))
+}
+
+// Resolve precisely one persistent instance from the successful run identified
+// by the scheduler. No API body or webhook field can select an upstream run.
+func (q *request) graphUpstreamInstance(in graphStart, d taskworker.GraphPath) (string, error) {
+	rows, err := q.rows(`select a.id from artifacts a join execution_flow_runs r on r.id=a.graph_run_id and r.project_id=a.project_id
+ where r.project_id=? and r.flow_id=? and r.id=? and r.status='SUCCESS' and r.deleted_at is null
+ and a.artifact_definition_id=? and a.artifact_kind=? and a.lifecycle_state='ACTIVE' and a.temporary_root_id is null
+ and a.pruned_at is null and a.archive_deleted_at is null limit 2`, in.project, in.upstreamFlow, in.upstreamRun, d.ID, d.Kind)
+	if err != nil {
+		return "", err
+	}
+	if len(rows) != 1 {
+		return "", reject(409, "上游执行未成功或没有唯一可用的同项目产物")
+	}
+	return field(rows[0], "id"), nil
+}
+
+// Rule approval freezes the producer and the definition. Each actual run
+// additionally freezes its own immutable upstream instance and fingerprint.
+func graphTriggerInputBindings(value any) any {
+	inputs := items(value)
+	if len(inputs) == 0 {
+		return value
+	}
+	result := make([]any, 0, len(inputs))
+	for _, raw := range inputs {
+		entry := obj(raw)
+		if entry["source"] == "UPSTREAM" {
+			raw = selectFields(entry, "artifactDefinitionId", "key", "name", "kind", "source", "parameterId", "environmentVariable", "legacyEnvironmentVariable", "relativePath", "slug", "revision", "sourceFlowId")
+		}
+		result = append(result, raw)
+	}
+	return result
 }
