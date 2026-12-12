@@ -75,8 +75,17 @@ HOST=127.0.0.1 PORT=3000 TS_UPSTREAM=http://127.0.0.1:3001 \
 
 | Go 模块 | 可由 Go 直接提供的新增功能 | 仍需 Nest 的相关操作 |
 | --- | --- | --- |
-| `settings` | 产物列表、实例详情、候选版本 | 选用校验、实物验证、清理预览提交与清理执行 |
+| `settings` | 产物列表、实例详情、候选版本、归档保留预览与指定实例清理预览 | 选用校验、实物验证、清理确认与执行 |
 | `execution-graphs` | 运行详情、节点与目标状态、交付和工作区记录 | 启动、推进、取消和节点审批 |
 | `docker-inventory` | Docker 容器及 systemd 服务的日志尾部读取 | 发起运行服务操作 |
 
 在同一构建目录中设置 `VEYOPS_BINARY` 后，运行 `node tools/go-wave7/graph-run-detail.cjs sqlite` 或 `node tools/go-wave7/graph-run-detail.cjs postgres`，核对 Nest 停机前与 Go 独立启动后的运行详情及访问权限。PostgreSQL 测试需要隔离的测试库连接 `VEYOPS_TEST_POSTGRES_URL`。
+
+
+### 产物清理预览交接
+
+管理员通过 `GET /api/v1/artifact-retention/preview` 查看保留策略下的过期归档，通过同路径的 `POST` 预览指定产物的清理计划。每次最多选择 50 个引用，解析后最多涉及 500 个实例。Go 在同一只读事务中核对部署、回滚、执行图和共享副本，返回实例列表和 `planDigest`。仅 `eligible=true` 的实例能进入清理队列。共享实物还有其他引用时，`DETACH` 只解除本次选中的引用。
+
+混合部署时继续将 `POST /api/v1/artifact-retention/prune` 交给 Nest，并保留清理 Worker。确认时会重新计算计划，保护状态或实物身份变化导致摘要失效时返回 409。此时需重新预览并核对。独立 Go 模式当前仅支持预览、查询已有清理任务和登记重试，不能独立完成清理。
+
+在编译 API 后运行 `VEYOPS_TEST_CLEANUP_PREVIEW_GATEWAY="$VEYOPS_BINARY" node --test apps/api/dist/tests/artifact-retention.test.js`，配置 `VEYOPS_TEST_POSTGRES_URL` 后同时覆盖两种数据库。测试关闭清理 Worker，在隔离数据库中校验旧摘要被拒绝、新摘要可以确认，并核对计划入队结果。

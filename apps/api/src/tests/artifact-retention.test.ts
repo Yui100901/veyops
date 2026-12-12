@@ -1,3 +1,4 @@
+import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
@@ -16,7 +17,14 @@ import {
   type ReleaseScope,
 } from '../modules/deployments/deployment-scope';
 import { DeploymentsService } from '../modules/deployments/deployments.service';
-import { createPostgresTestDatabase, postgresTestUrl } from './helpers/isolated-postgres';
+import {
+  createPostgresTestDatabase,
+  postgresTestUrl,
+  withIsolatedPostgres,
+} from './helpers/isolated-postgres';
+import { withCleanupPreview, type PreviewComparison } from './helpers/cleanup-preview';
+
+const gateway = process.env.VEYOPS_TEST_CLEANUP_PREVIEW_GATEWAY;
 
 const now = Date.now();
 const yesterday = now - 86_400_000;
@@ -41,7 +49,11 @@ async function sqlite(t: TestContext) {
   return database;
 }
 
-async function verifyRetention(t: TestContext, database: DatabaseService) {
+async function verifyRetention(
+  t: TestContext,
+  database: DatabaseService,
+  compare?: PreviewComparison,
+) {
   const db = database.db;
   const audit = new AuditService(database);
   const retention = new ArtifactRetentionService(database, audit);
@@ -384,9 +396,25 @@ async function verifyRetention(t: TestContext, database: DatabaseService) {
   for (const { artifactId } of [oldHealthy, currentOne, currentTwo])
     assert.ok(protectedIds.has(artifactId));
   assert.ok(!protectedIds.has(superseded.artifactId));
+  if (compare) {
+    await compare(ids, [
+      current.id,
+      alias.id,
+      pending.id,
+      old.id,
+      exceeded.id,
+      recent.id,
+      registry.id,
+      oldHealthy.artifactId,
+      currentOne.artifactId,
+      superseded.artifactId,
+      currentTwo.artifactId,
+    ]);
+  }
 }
 
 test('artifact retention protects current, pending and pinned archives on SQLite', async (t) => {
+  if (gateway) return withCleanupPreview(t, gateway, verifyRetention);
   await verifyRetention(t, await sqlite(t));
 });
 
@@ -394,6 +422,10 @@ test(
   'artifact retention protects current, pending and pinned archives on PostgreSQL',
   { skip: !postgresTestUrl },
   async (t) => {
+    if (gateway)
+      return withIsolatedPostgres(postgresTestUrl!, (url) =>
+        withCleanupPreview(t, gateway, verifyRetention, url),
+      );
     await verifyRetention(t, await createPostgresTestDatabase(t));
   },
 );

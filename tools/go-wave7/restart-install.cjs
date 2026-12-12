@@ -181,7 +181,11 @@ async function main(driver, urls) {
       const choices = await read(
         '/artifacts/choices?purpose=DEPLOY&projectId=' + list[0].projectId + '&recordId=' + record,
       );
-      return { list, detail, choices };
+      const preview = await request(origin, previewPath, cookie, { artifacts: [{ artifactId: record }] });
+      assert.equal(preview.status, 201);
+      const cleanup = (await preview.json()).data;
+      assert.match(cleanup.planDigest, /^[a-f0-9]{64}$/);
+      return { list, detail, choices, cleanup };
     };
     let oldCookie, baselineViews, oldConversation;
     await withHost(process.execPath, originalHost, at('source', source), async (origin) => {

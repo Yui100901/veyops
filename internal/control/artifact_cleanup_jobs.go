@@ -33,6 +33,28 @@ func isManagedRetentionArchive(row object) bool {
 	return storedArchiveName(field(row, "storage_type"), field(row, "storage_key"), field(row, "archive_key")) != ""
 }
 
+func exposeCleanupLocation(out, row object) (object, error) {
+	raw := row["physical_json"]
+	if raw == "" {
+		raw = nil
+	}
+	physical, err := parseObject(raw)
+	if err != nil {
+		return nil, err
+	}
+	location := row["storage_type"]
+	ownership := "EXTERNAL"
+	if isManagedRetentionArchive(row) {
+		location, ownership = "BUILDER_PATH", "MANAGED"
+	}
+	out["location"] = firstValue(physical["location"], location)
+	out["ownership"] = firstValue(physical["owner"], ownership)
+	if path, ok := physical["path"]; ok {
+		out["path"] = path
+	}
+	return physical, nil
+}
+
 func (q *request) cleanupJob() (any, error) {
 	id, err := resourceParam(q, "id")
 	if err != nil {
@@ -67,19 +89,8 @@ func (q *request) cleanupJob() (any, error) {
 	status := "COMPLETE"
 	priority := map[string]int{"RUNNING": 3, "PENDING": 2, "RETRY": 1}
 	for _, row := range rows {
-		physical, err := parseObject(row["physical_json"])
-		if err != nil {
+		if _, err := exposeCleanupLocation(row, row); err != nil {
 			return nil, err
-		}
-		location := row["storage_type"]
-		ownership := "EXTERNAL"
-		if isManagedRetentionArchive(row) {
-			location, ownership = "BUILDER_PATH", "MANAGED"
-		}
-		row["location"] = firstValue(physical["location"], location)
-		row["ownership"] = firstValue(physical["owner"], ownership)
-		if path, ok := physical["path"]; ok {
-			row["path"] = path
 		}
 		for _, key := range []string{"physical_json", "archive_key", "storage_key", "storage_type"} {
 			delete(row, key)
