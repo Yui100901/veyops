@@ -63,7 +63,7 @@ func (remote Repository) Checkout(ctx context.Context, dir, sha string, full boo
 		depth = 0
 	}
 	const checkoutRef = "refs/veyops/checkout"
-	err = origin.FetchContext(ctx, &git.FetchOptions{ClientOptions: opts, Depth: depth, Tags: git.NoTags, RefSpecs: []config.RefSpec{config.RefSpec("+" + sha + ":" + checkoutRef)}})
+	err = fetchPinned(ctx, r, origin, sha, checkoutRef, git.FetchOptions{ClientOptions: opts, Depth: depth, Tags: git.NoTags})
 	if err != nil {
 		return
 	}

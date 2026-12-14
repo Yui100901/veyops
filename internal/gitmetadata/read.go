@@ -11,6 +11,7 @@ import (
 
 	git "github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/config"
+	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/client"
 	format "github.com/go-git/go-git/v6/plumbing/format/config"
 	"github.com/go-git/go-git/v6/plumbing/protocol/packp"
@@ -69,16 +70,63 @@ func (remote Repository) read(ctx context.Context, sha, ref string, depth int, f
 	if remote.Password != "" {
 		opts = append(opts, client.WithHTTPAuth(&githttp.BasicAuth{Username: remote.User, Password: remote.Password}))
 	}
-	f := git.FetchOptions{ClientOptions: opts, Depth: depth, Tags: git.NoTags, Filter: filter, RefSpecs: []config.RefSpec{config.RefSpec("+" + ref + ":refs/heads/metadata")}}
-	e = origin.FetchContext(ctx, &f)
-	if errors.Is(e, transport.ErrFilterNotSupported) {
-		f.Filter = ""
+	const dst = "refs/heads/metadata"
+	f := git.FetchOptions{ClientOptions: opts, Depth: depth, Tags: git.NoTags, Filter: filter}
+	if ref == sha {
+		e = fetchPinned(ctx, r, origin, sha, dst, f)
+	} else {
+		f.RefSpecs = []config.RefSpec{config.RefSpec("+" + ref + ":" + dst)}
 		e = origin.FetchContext(ctx, &f)
+		if errors.Is(e, transport.ErrFilterNotSupported) {
+			f.Filter = ""
+			e = origin.FetchContext(ctx, &f)
+		}
 	}
 	if e != nil {
 		return e
 	}
 	return visit(r)
+}
+
+// A v0/v1 server can advertise the selected commit by name without allowing
+// clients to fetch arbitrary object IDs. Never substitute the default branch.
+func fetchPinned(ctx context.Context, repo *git.Repository, remote *git.Remote, sha, dst string, opts git.FetchOptions) error {
+	opts.RefSpecs = []config.RefSpec{config.RefSpec("+" + sha + ":" + dst)}
+	if err := remote.FetchContext(ctx, &opts); !errors.Is(err, git.ErrExactSHA1NotSupported) {
+		return err
+	}
+	refs, err := remote.ListContext(ctx, &git.ListOptions{ClientOptions: opts.ClientOptions, PeelingOption: git.AppendPeeled})
+	if err != nil {
+		return err
+	}
+	want := plumbing.NewHash(sha)
+	for _, ref := range refs {
+		if ref.Type() != plumbing.HashReference || ref.Hash() != want {
+			continue
+		}
+		name := ref.Name()
+		if name.IsTag() {
+			name = plumbing.ReferenceName(strings.TrimSuffix(name.String(), "^{}"))
+		}
+		if (!name.IsBranch() && !name.IsTag()) || name.Validate() != nil {
+			continue
+		}
+		opts.RefSpecs = []config.RefSpec{config.RefSpec("+" + name.String() + ":" + dst)}
+		if err := remote.FetchContext(ctx, &opts); err != nil {
+			return err
+		}
+		// A ref can move between list and fetch. Resolve annotated tags to
+		// the commit and compare even for full clones containing both objects.
+		got, err := repo.ResolveRevision(plumbing.Revision(dst))
+		if err != nil {
+			return err
+		}
+		if *got != want {
+			return errors.New("Git reference changed while fetching frozen commit")
+		}
+		return nil
+	}
+	return git.ErrExactSHA1NotSupported
 }
 func (remote Repository) History(ctx context.Context, branch, sha string, limit int) ([]Commit, error) {
 	commits := []Commit{}

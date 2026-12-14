@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -66,6 +67,62 @@ func TestSmartHTTPMetadata(t *testing.T) {
 			}))
 			defer h.Close()
 			remote := Repository{URL: h.URL + "/test.git", User: "account", Password: "fixture-token"}
+			t.Run("advertised-tip-over-v0", func(t *testing.T) {
+				// Some reverse proxies do not forward Git-Protocol. A normal
+				// v0 server permits fetching branch tips but not arbitrary IDs.
+				v0 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					req.Header.Del("Git-Protocol")
+					h.Config.Handler.ServeHTTP(w, req)
+				}))
+				defer v0.Close()
+				src := remote
+				src.URL = v0.URL + "/test.git"
+				files, err := src.BuildFiles(t.Context(), sha)
+				if err != nil || len(files) != 1 || files[0].Path != "web/package.json" {
+					t.Fatalf("build files: %+v %v", files, err)
+				}
+				env, err := src.EnvironmentFiles(t.Context(), sha)
+				if err != nil || len(env) != 1 || env[0].Path != ".env" {
+					t.Fatalf("environment files: %+v %v", env, err)
+				}
+				for _, full := range []bool{false, true} {
+					receipt, err := src.Checkout(t.Context(), filepath.Join(t.TempDir(), "src"), sha, full)
+					if err != nil || receipt.CommitSHA != sha || receipt.Shallow == full {
+						t.Fatalf("checkout full=%t: %+v %v", full, receipt, err)
+					}
+				}
+				older := fixture("-C", "repo", "rev-parse", "HEAD^")
+				if _, err := src.BuildFiles(t.Context(), older); err == nil {
+					t.Fatal("an unadvertised commit must not silently resolve to HEAD")
+				}
+				fixture("--git-dir=test.git", "tag", "-a", "v1", "-m", "previous", older)
+				tagged, err := src.Checkout(t.Context(), filepath.Join(t.TempDir(), "tagged"), older, false)
+				if err != nil || tagged.CommitSHA != older {
+					t.Fatalf("annotated tag: %+v %v", tagged, err)
+				}
+				// Change the only branch advertising sha after the first
+				// two advertisements (exact fetch, then list). A full fetch
+				// would still contain sha in its history.
+				tree := fixture("--git-dir=test.git", "rev-parse", "HEAD^{tree}")
+				next := fixture("--git-dir=test.git", "commit-tree", tree, "-p", sha, "-m", "newer")
+				var adverts atomic.Int32
+				moving := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					if req.Method == "GET" && adverts.Add(1) == 3 {
+						cmd := exec.Command(git, "--git-dir=test.git", "update-ref", "refs/heads/main", next)
+						cmd.Dir = dir
+						if err := cmd.Run(); err != nil {
+							t.Error(err)
+						}
+					}
+					v0.Config.Handler.ServeHTTP(w, req)
+				}))
+				defer moving.Close()
+				src.URL = moving.URL + "/test.git"
+				if _, err := src.Checkout(t.Context(), filepath.Join(t.TempDir(), "moved"), sha, true); err == nil || !strings.Contains(err.Error(), "changed") {
+					t.Fatalf("branch moved after list: %v", err)
+				}
+				fixture("--git-dir=test.git", "update-ref", "refs/heads/main", sha)
+			})
 			commits, e := remote.History(t.Context(), "main", sha, 5)
 			if e != nil || len(commits) != 2 || commits[0].SHA != sha || commits[0].Subject != "changed [REDACTED]" {
 				t.Fatalf("history: %+v %v", commits, e)
