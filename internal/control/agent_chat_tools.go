@@ -77,6 +77,7 @@ func (turn *chatTurn) prompt(q *request) ([]object, error) {
 		return nil, err
 	}
 	prompt := agentInstructions + " 当前权限 " + turn.mode + "。"
+	prompt += " 每轮最多请求模型 6 次，独立查询可以合并。起草时先核对资源，再提交完整候选。不要用简化命令试探接口。草稿回执已成功时，除非用户要求多条，否则停止调用并说明覆盖内容和缺项。草稿需人工采用，不能当作已创建的资源或已启用的规则。"
 	if turn.page["kind"] == "COMMAND_TARGETS" {
 		prompt += " 最后使用 respond_to_operator 回答用户。"
 	}
