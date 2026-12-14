@@ -1,9 +1,60 @@
 package control
 
 import (
-	"github.com/Yui100901/veyops/internal/dockerinventory"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/Yui100901/veyops/internal/dockerinventory"
 )
+
+func TestSystemdInventoryWithoutManager(t *testing.T) {
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Skip("requires a POSIX shell")
+	}
+	probe := strings.NewReplacer("/proc/1/comm", "./init", "/run/systemd/system", "./system").Replace(inventoryUnits)
+	for _, tc := range []struct {
+		name, init, cli string
+		manager, wantOK bool
+	}{
+		{"docker only", "dockerd", "", false, true},
+		{"init unknown", "", "", false, false},
+		{"systemd missing CLI", "systemd", "", false, false},
+		{"manager exists", "init", "", true, false},
+		{"access denied", "dockerd", "exit 1", false, false},
+		{"failed second query", "systemd", `[ "$1" = list-units ]`, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := t.TempDir()
+			if tc.init != "" {
+				if err := os.WriteFile(filepath.Join(work, "init"), []byte(tc.init+"\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.manager {
+				if err := os.Mkdir(filepath.Join(work, "system"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.cli != "" {
+				cli := filepath.Join(work, "systemctl")
+				if err := os.WriteFile(cli, []byte("#!/bin/sh\n"+tc.cli+"\n"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command("/bin/sh", "-c", probe)
+			cmd.Dir = work
+			cmd.Env = []string{"PATH=" + work}
+			out, err := cmd.Output()
+			units, ok := listedUnits(string(out))
+			if (err == nil && ok) != tc.wantOK || len(units) != 0 {
+				t.Fatalf("inventory = %q, error = %v", out, err)
+			}
+		})
+	}
+}
 
 func TestRuntimeDiscoveryUnitInventory(t *testing.T) {
 	rows, ok := listedUnits("live.service loaded active running live\nVEYOPS_UNIT_FILES\nlive.service enabled enabled\nstopped.service disabled enabled\nold.service alias -\nfoo@.service enabled -")

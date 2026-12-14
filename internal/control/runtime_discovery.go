@@ -20,7 +20,17 @@ import (
 	"github.com/google/uuid"
 )
 
-const inventoryUnits = "export LC_ALL=C SYSTEMD_COLORS=0; systemctl list-units --type=service --full --all --plain --no-legend --no-pager && echo VEYOPS_UNIT_FILES && systemctl list-unit-files --type=service --full --no-legend --no-pager"
+// A Docker-only target may have no systemd at all. Only return a complete
+// empty list when we can distinguish that case from a failed SSH/CLI read.
+const inventoryUnits = `export LC_ALL=C SYSTEMD_COLORS=0
+if ! command -v systemctl >/dev/null 2>&1 && [ ! -d /run/systemd/system ] &&
+   IFS= read -r init </proc/1/comm && [ -n "$init" ] && [ "$init" != systemd ]; then
+  echo VEYOPS_UNIT_FILES
+else
+  systemctl list-units --type=service --full --all --plain --no-legend --no-pager &&
+  echo VEYOPS_UNIT_FILES &&
+  systemctl list-unit-files --type=service --full --no-legend --no-pager
+fi`
 
 func listedUnits(output string) ([]dockerinventory.Instance, bool) {
 	files := false
