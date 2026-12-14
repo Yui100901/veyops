@@ -91,7 +91,8 @@ function CapacityPolicyEditor({
   );
 }
 
-type Reading = { mount: string; report?: AttributionReport; error?: string };
+type Inspection = { mount: string; scope: 'directories' | 'attribution' };
+type Reading = Inspection & { report?: AttributionReport; error?: string };
 
 export function MountCapacity({
   serverId,
@@ -108,24 +109,27 @@ export function MountCapacity({
   const resource = useResource<CapacityDetail>(path, 30000);
   const [editing, setEditing] = useState(false);
   const [reading, setReading] = useState<Reading>();
-  const [showReport, setShowReport] = useState(false);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
-  async function inspect(mountPath: string, scope: 'directories' | 'attribution' = 'attribution') {
+  function closeReport() {
+    request.current?.abort();
+    request.current = null;
+    setReading(undefined);
+  }
+  async function inspect({ mount, scope }: Inspection) {
     if (request.current) return;
     const controller = new AbortController();
     request.current = controller;
-    setReading({ mount: mountPath });
-    setShowReport(true);
+    setReading({ mount, scope });
     try {
       const report = await api<AttributionReport>(path + '/' + scope, {
         method: 'POST',
-        body: JSON.stringify({ mount: mountPath }),
+        body: JSON.stringify({ mount }),
         signal: controller.signal,
       });
-      if (!controller.signal.aborted) setReading({ mount: mountPath, report });
+      if (!controller.signal.aborted) setReading({ mount, scope, report });
     } catch (err) {
-      if (!controller.signal.aborted) setReading({ mount: mountPath, error: message(err) });
+      if (!controller.signal.aborted) setReading({ mount, scope, error: message(err) });
     } finally {
       if (request.current === controller) request.current = null;
     }
@@ -225,7 +229,7 @@ export function MountCapacity({
                             className="text-button"
                             type="button"
                             disabled={!!request.current}
-                            onClick={() => void inspect(row.mount)}
+                            onClick={() => void inspect({ mount: row.mount, scope: 'attribution' })}
                           >
                             完整归因
                           </button>
@@ -233,7 +237,7 @@ export function MountCapacity({
                             type="button"
                             className="text-button"
                             disabled={!!request.current}
-                            onClick={() => void inspect(row.mount, 'directories')}
+                            onClick={() => void inspect({ mount: row.mount, scope: 'directories' })}
                           >
                             分析登记目录
                           </button>
@@ -259,14 +263,20 @@ export function MountCapacity({
           saved={resource.reload}
         />
       )}
-      {showReport && reading && (
-        <Modal title={'占用归因 · ' + reading.mount} wide onClose={() => setShowReport(false)}>
+      {reading && (
+        <Modal title={'占用归因 · ' + reading.mount} wide onClose={closeReport}>
           {reading.report ? (
             <MountAttributionReport report={reading.report} />
           ) : (
             <div className="form-body">
               <ErrorBanner error={reading.error} />
-              {!reading.error && <p role="status">正在只读核对已登记的目录与镜像…</p>}
+              {!reading.error && (
+                <p role="status">
+                  {reading.scope === 'directories'
+                    ? '正在只读核对已登记的目录…'
+                    : '正在只读核对已登记的目录与镜像…'}
+                </p>
+              )}
             </div>
           )}
           <div className="modal-footer">
@@ -274,12 +284,12 @@ export function MountCapacity({
               <button
                 type="button"
                 className="button secondary"
-                onClick={() => void inspect(reading.mount)}
+                onClick={() => void inspect(reading)}
               >
                 重新分析
               </button>
             )}
-            <button type="button" className="button secondary" onClick={() => setShowReport(false)}>
+            <button type="button" className="button secondary" onClick={closeReport}>
               关闭
             </button>
           </div>

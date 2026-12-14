@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,29 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/crypto/ssh"
 )
+
+func TestGraphImageRepository(t *testing.T) {
+	id := uuid.NewString()
+	for _, name := range []string{"app", "org/team/web-v2", "registry.example:5000/team/web", "localhost:5192/qa/a__b", strings.Repeat("a", 255)} {
+		spec, err := definitionFields(object{"kind": "DOCKER_IMAGE", "name": "web", "slug": name})
+		if err != nil || spec.slug != name {
+			t.Fatalf("definition %q: %v", name, err)
+		}
+		out := taskworker.GraphImage{ID: id, DefinitionID: id, Name: spec.slug, Source: "BUILT_IN", BuildNodeID: "build"}
+		in := taskworker.GraphPath{ID: id, Name: spec.slug, Kind: "DOCKER_IMAGE", RelativePath: "."}
+		if !out.Valid() || !in.ValidInput() || out.Reference(id) != name+":run-"+id {
+			t.Errorf("cannot produce and consume %q", name)
+		}
+	}
+	for _, name := range []string{"", "team/", "team//web", "../web", "team/web:latest", "team/web@sha256:bad", "host:65536/repo", "host:0/repo", "https://team/web", strings.Repeat("a", 256)} {
+		_, err := definitionFields(object{"kind": "DOCKER_IMAGE", "name": "web", "slug": name})
+		out := taskworker.GraphImage{ID: id, DefinitionID: id, Name: name, Source: "WORKSPACE"}
+		in := taskworker.GraphPath{ID: id, Name: name, Kind: "DOCKER_IMAGE", RelativePath: "."}
+		if err == nil || out.Valid() || in.ValidInput() {
+			t.Errorf("accepted invalid repository %q", name)
+		}
+	}
+}
 
 // Exercise the real task transport and archive protocol against a disposable
 // HOME. Only the SSH daemon is a fixture, on a loopback port with a pinned key.
@@ -31,6 +55,7 @@ func TestGraphPathRun(t *testing.T) {
 }
 func testGraphPathRun(t *testing.T, driver, location string) {
 	home := t.TempDir()
+	var tamperAfterProbe atomic.Pointer[string]
 	fixtureAt := func(home string) *runtimeLogFixture {
 		return &runtimeLogFixture{unitAction: func(ch ssh.Channel, cmd string) bool {
 			run := exec.CommandContext(t.Context(), "bash", "-c", cmd)
@@ -38,6 +63,7 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 			run.Env = append(os.Environ(), "HOME="+home)
 			var stderr bytes.Buffer
 			run.Stdout, run.Stderr = ch, &stderr
+			var after *string
 			if strings.Contains(cmd, "private-project") {
 				t.Error("secret visible in SSH command")
 			}
@@ -48,9 +74,17 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 					return false
 				}
 				run.Stdin = bytes.NewReader(raw)
+				if p := tamperAfterProbe.Load(); p != nil && bytes.Contains(raw, []byte(*p)) && bytes.Contains(raw, []byte("mode=slot")) {
+					after = p
+				}
 			}
 			if err := run.Run(); err != nil && stderr.Len() > 0 {
 				t.Log("shell", err, stderr.String())
+			}
+			if after != nil && tamperAfterProbe.CompareAndSwap(after, nil) {
+				if err := os.WriteFile(*after, []byte("changed"), 0600); err != nil {
+					t.Error(err)
+				}
 			}
 			code := uint32(run.ProcessState.ExitCode())
 			ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{code}))
@@ -104,6 +138,8 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	project, dir, file, full := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	put("update users set role='OPERATOR' where id='user'")
 	put("insert into projects(id,name,slug,created_by,created_at,updated_at) values(?,'demo','demo','user',0,0)", project)
+	service := uuid.NewString()
+	put("insert into services(id,project_id,name,slug,runtime_name,service_type,created_at,updated_at) values(?,?,'Site','site','demo.site','CUSTOM',0,0)", service, project)
 	put("insert into execution_graphs(id,project_id,revision,draft_json,created_at,updated_at) values(?,?,1,'{}',0,0)", project, project)
 	for _, d := range [][4]string{{dir, "site", "DIRECTORY", "out"}, {file, "note", "FILE", "out/readme"}, {full, "workspace", "DIRECTORY", "."}} {
 		put("insert into project_artifact_definitions(id,project_id,name,slug,kind,relative_path,description,created_at,updated_at) values(?,?,?,?,?,?,'',0,1)", d[0], project, d[1], d[1], d[2], d[3])
@@ -115,6 +151,9 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 			object{"id": "shell", "type": "SHELL", "name": "run", "shell": object{"command": command}},
 			object{"id": "end", "type": "END", "name": "end", "finish": object{"workspaceRetention": retention, "artifacts": outputs}},
 		}, "edges": []any{object{"from": "start", "to": "shell"}, object{"from": "shell", "to": "end"}}}
+		if version >= 2 && version <= 6 {
+			obj(at(items(flow["nodes"])[0], "start"))["release"] = object{"serviceId": service}
+		}
 		if version == 6 {
 			obj(at(items(flow["nodes"])[0], "start"))["environmentEntries"] = []any{
 				object{"kind": "SET", "environmentSetId": setID},
@@ -146,6 +185,7 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 				object{"id": "health", "type": "CHECK", "name": "verify", "shell": object{"command": `test "$(cat "$HOME/current/readme")" = v5`}},
 				object{"id": "finish", "type": "END", "name": "done", "finish": object{"workspaceRetention": "KEEP_ON_FAILURE", "artifacts": []any{}}},
 			}, "edges": []any{object{"from": "deliver", "to": "publish"}, object{"from": "publish", "to": "health"}, object{"from": "health", "to": "finish"}}}
+			obj(at(items(deliver["nodes"])[0], "start"))["release"] = object{"serviceId": service}
 			def["flows"] = append(items(def["flows"]), deliver)
 		}
 		put("insert into execution_graph_versions(id,graph_id,version,source_revision,definition_json,created_at,created_by) values(?,?,?,?,?,0,'user')", uuid.NewString(), project, version, version, encode(def))
@@ -169,7 +209,9 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	}
 	waitRun := func(id, want string) {
 		t.Helper()
-		for time.Now().Before(deadline) {
+		// Each run has its own deadline, independent of earlier probes and
+		// builds on the two SSH endpoints (especially under -race).
+		for until := time.Now().Add(30 * time.Second); time.Now().Before(until); {
 			if err := r.Advance(ctx, id); err != nil {
 				t.Fatal(err)
 			}
@@ -254,9 +296,49 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	body = object{"version": 2, "inputs": inputs, "expectedConfigurationHash": preview["configurationHash"], "idempotencyKey": "consume"}
 	delivered := settle(body, "SUCCESS")
 	check(filepath.Join(home, ".veyops", "workspace", "demo", delivered, "proof"), "delivered")
+	discovery := func(host string, revision, suppressed int) {
+		t.Helper()
+		var n int
+		err := q.row(`select count(*) from service_runtime_discovery
+			where service_id=? and server_id=? and revision=? and attempts=0 and suppressed=?
+			and ((suppressed=0 and next_at is not null) or (suppressed=1 and next_at is null))`, service, host, revision, suppressed).Scan(&n)
+		if err != nil || n != 1 {
+			t.Fatalf("expected discovery on %s at revision %d, suppressed %d: %d %v", host, revision, suppressed, n, err)
+		}
+	}
+	discovery(server, 1, 0)
+	request := object{"version": 2, "inputs": inputs}
+	batch := post("preview-targets", request, 201)
+	move := func(from, to string) {
+		t.Helper()
+		if err := os.Rename(from, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	move(directory, directory+".away")
+	post("preview", request, 409)
+	post("preview-targets", request, 409)
+	post("preview-targets/stream", request, 409)
+	if field(post("run", body, 201), "id") != delivered {
+		t.Fatal("a replay should not require the original inputs")
+	}
+	body["idempotencyKey"] = "missing"
+	post("run", body, 409)
+	post("run-targets", object{"version": 2, "inputs": inputs, "expectedConfigurationHash": batch["configurationHash"], "idempotencyKey": "gone"}, 409)
+	move(directory+".away", directory)
 	if err := os.WriteFile(doc, []byte("changed"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	post("preview", request, 409)
+	post("run", body, 409)
+	if err := q.row("select count(*) from execution_flow_runs where project_id=?", project).Scan(&count); err != nil || count != 2 {
+		t.Fatal("a rejected submission created a run", count, err)
+	}
+	// Drift after a successful confirmation probe must still fail at the worker.
+	if err := os.WriteFile(doc, []byte("release"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tamperAfterProbe.Store(&doc)
 	body["idempotencyKey"] = "tamper"
 	changed := settle(body, "FAILED")
 	if _, err := os.Stat(filepath.Join(home, ".veyops", "workspace", "demo", changed, "proof")); !os.IsNotExist(err) {
@@ -271,6 +353,9 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 		inputs = object{"parameters": object{"workspaceArtifactId": dirID}}
 		post("preview", object{"version": version, "inputs": inputs}, 409)
 		inputs = object{"parameters": object{"workspaceArtifactId": wholeID}}
+		move(whole, whole+".away")
+		post("preview", object{"version": version, "inputs": inputs}, 409)
+		move(whole+".away", whole)
 		preview = post("preview", object{"version": version, "inputs": inputs}, 201)
 		if at(preview, "simplified", "workspaceSource", "kind") != "HISTORICAL" || at(preview, "simplified", "workspaceSource", "fingerprint") != nil {
 			t.Fatal("history preview", preview)
@@ -297,6 +382,12 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	put("update servers set username='ops' where id=?", server)
 	relayed := settle(body, "SUCCESS")
 	check(filepath.Join(secondHome, ".veyops", "workspace", "demo", relayed, "out", "readme"), "relayed")
+	// Neither a failed deployment nor successful BUILD-only runs are deployments.
+	discovery(server, 1, 0)
+	if err := q.row("select count(*) from service_runtime_discovery where service_id=?", service).Scan(&count); err != nil || count != 1 {
+		t.Fatal("unexpected discovery on another host", count, err)
+	}
+	put("update service_runtime_discovery set attempts=2,last_error='unavailable',next_at=null where service_id=?", service)
 	check(filepath.Join(whole, "out", "readme"), "release")
 	put("update execution_flow_runs set status='FAILED' where id=?", run)
 	post("preview", object{"version": 4, "inputs": inputs}, 409)
@@ -310,6 +401,11 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	}
 	body = object{"version": 6, "expectedConfigurationHash": preview["configurationHash"], "idempotencyKey": "secrets"}
 	secretRun := settle(body, "SUCCESS")
+	discovery(server, 2, 0)
+	put("update service_runtime_discovery set suppressed=1,next_at=null where service_id=?", service)
+	body["idempotencyKey"] = "manual-opt-out"
+	settle(body, "SUCCESS")
+	discovery(server, 2, 1)
 	var logKey, payload, raw string
 	if err := q.row("select t.log_file_key,t.payload_json,r.inputs_json from tasks t join execution_node_runs n on t.id=n.task_id join execution_flow_runs r on n.run_id=r.id where r.id=? and n.node_type='SHELL'", secretRun).Scan(&logKey, &payload, &raw); err != nil {
 		t.Fatal(err)
@@ -348,6 +444,8 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 		t.Fatal(err, events)
 	}
 	waitRun(child, "SUCCESS")
+	discovery(secondServer, 1, 0)
+	discovery(server, 2, 1)
 	check(filepath.Join(secondHome, "current", "readme"), "v5")
 	check(filepath.Join(secondHome, "dispatches"), "hit")
 	put("update project_artifact_definitions set updated_at=3 where id=?", dir)

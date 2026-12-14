@@ -412,7 +412,7 @@ async function verifyNotifications(t: TestContext, databaseUrl?: string) {
   } finally {
     await app.close();
     await smtp.close();
-    await rm(directory, { recursive: true, force: true });
+    t.after(() => rm(directory, { recursive: true, force: true }));
   }
 }
 

@@ -8,8 +8,10 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -27,7 +29,8 @@ func TestGraphManagerHistory(t *testing.T) {
 		}
 		run, id := uuid.NewString(), uuid.NewString()
 		tree := t.TempDir()
-		if err := os.WriteFile(filepath.Join(tree, "build.sh"), []byte("echo historical"), 0700); err != nil {
+		const script = "echo historical"
+		if err := os.WriteFile(filepath.Join(tree, "build.sh"), []byte(script), 0700); err != nil {
 			t.Fatal(err)
 		}
 		measured, err := workspace.Directory(ctx, tree, false, nil)
@@ -37,7 +40,11 @@ func TestGraphManagerHistory(t *testing.T) {
 		var content bytes.Buffer
 		gzipper := gzip.NewWriter(&content)
 		tw := tar.NewWriter(gzipper)
-		if err := tw.AddFS(os.DirFS(tree)); err != nil {
+		// Model a POSIX producer even when the manager's filesystem cannot represent execute bits.
+		if err := tw.WriteHeader(&tar.Header{Name: "./build.sh", Mode: 04750, Size: int64(len(script))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(tw, script); err != nil {
 			t.Fatal(err)
 		}
 		if err := tw.Close(); err != nil {
@@ -115,8 +122,27 @@ func TestGraphManagerHistory(t *testing.T) {
 				return err
 			}
 			info, err := os.Stat(filepath.Join(scratch, "restored", "build.sh"))
-			if err != nil || info.Mode()&0100 == 0 {
-				t.Fatal("executable bit lost", err)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if runtime.GOOS != "windows" && info.Mode().Perm() != 0750 {
+				t.Fatalf("restored mode = %o, want 0750", info.Mode().Perm())
+			}
+			gz, err := gzip.NewReader(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer gz.Close()
+			tr := tar.NewReader(gz)
+			h, err := tr.Next()
+			if err != nil || h.Name != "build.sh" || h.Mode != 0750 {
+				t.Fatalf("expected executable build.sh without special bits, got %+v (%v)", h, err)
+			}
+			if data, err := io.ReadAll(tr); err != nil || string(data) != script {
+				t.Fatalf("relayed script = %q, err = %v", data, err)
+			}
+			if _, err := tr.Next(); err != io.EOF {
+				t.Fatalf("unexpected extra archive entry: %v", err)
 			}
 			return nil
 		}

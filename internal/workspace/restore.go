@@ -24,6 +24,55 @@ var invalidArchive = errors.New("历史工作区的内容、大小或路径与�
 // scratch path. Stored archives are read-only. Links are created last so
 // they can never redirect a subsequent file write.
 func Restore(ctx context.Context, src io.Reader, dir string, archive, tree Digest, links bool) error {
+	return restore(ctx, src, dir, archive, tree, links, make(map[string]fs.FileMode))
+}
+
+// RestoreForTar returns the verified tree for tar.Writer.AddFS. A Windows
+// scratch directory cannot represent POSIX execute bits. Keep only regular
+// file permissions from the validated entries, never the original headers.
+func RestoreForTar(ctx context.Context, src io.Reader, dir string, archive, tree Digest, links bool) (fs.FS, error) {
+	modes := make(map[string]fs.FileMode)
+	if err := restore(ctx, src, dir, archive, tree, links, modes); err != nil {
+		return nil, err
+	}
+	return tarTree{os.DirFS(dir).(fs.ReadLinkFS), modes}, nil
+}
+
+type tarTree struct {
+	fs.ReadLinkFS
+	modes map[string]fs.FileMode
+}
+
+type tarInfo struct {
+	fs.FileInfo
+	mode fs.FileMode
+}
+
+func (i tarInfo) Mode() fs.FileMode { return i.mode }
+
+func (t tarTree) ReadDir(dir string) ([]fs.DirEntry, error) {
+	entries, err := fs.ReadDir(t.ReadLinkFS, dir)
+	if err != nil {
+		return nil, err
+	}
+	for i, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		mode, ok := t.modes[path.Join(dir, entry.Name())]
+		if !ok {
+			return nil, invalidArchive
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return nil, err
+		}
+		entries[i] = fs.FileInfoToDirEntry(tarInfo{info, mode})
+	}
+	return entries, nil
+}
+
+func restore(ctx context.Context, src io.Reader, dir string, archive, tree Digest, links bool, seen map[string]fs.FileMode) error {
 	if tree.SizeBytes < 0 || tree.SizeBytes > MaxRestore || archive.SizeBytes > MaxRestore {
 		return invalidArchive
 	}
@@ -44,7 +93,6 @@ func Restore(ctx context.Context, src io.Reader, dir string, archive, tree Diges
 	defer gz.Close()
 	expanded := &io.LimitedReader{R: gz, N: MaxRestore + (256 << 20) + 1}
 	reader := tar.NewReader(expanded)
-	seen := map[string]bool{}
 	pending := map[string]string{}
 	var size int64
 	for {
@@ -59,10 +107,11 @@ func Restore(ctx context.Context, src io.Reader, dir string, archive, tree Diges
 		if name == "." && h.Typeflag == tar.TypeDir {
 			continue
 		}
-		if !fs.ValidPath(name) || name == "." || strings.Contains(name, "\\") || !utf8.ValidString(name) || len(name) > 4096 || !filepath.IsLocal(filepath.FromSlash(name)) || seen[name] || len(seen) >= 200000 {
+		_, duplicate := seen[name]
+		if !fs.ValidPath(name) || name == "." || strings.Contains(name, "\\") || !utf8.ValidString(name) || len(name) > 4096 || !filepath.IsLocal(filepath.FromSlash(name)) || duplicate || len(seen) >= 200000 {
 			return invalidArchive
 		}
-		seen[name] = true
+		seen[name] = fs.FileMode(h.Mode).Perm()
 		if err = root.MkdirAll(filepath.FromSlash(path.Dir(name)), 0755); err != nil {
 			return invalidArchive
 		}
@@ -81,7 +130,7 @@ func Restore(ctx context.Context, src io.Reader, dir string, archive, tree Diges
 				return err
 			}
 			n, copyErr := io.Copy(f, cancellableReader{ctx, reader})
-			if err = errors.Join(copyErr, f.Chmod(fs.FileMode(h.Mode)&0777), f.Close()); err != nil {
+			if err = errors.Join(copyErr, f.Chmod(seen[name]), f.Close()); err != nil {
 				return err
 			}
 			if n != h.Size {

@@ -148,7 +148,11 @@ func (a *API) probe(q *request) (any, error) {
 	if e != nil {
 		return nil, reject(503, "连接检查繁忙")
 	}
-	fp, alg, e := hostkey.Observe(ctx, addr)
+	var expected string
+	if previous != nil && strings.EqualFold(previous.Host, h) && previous.Port == p {
+		expected = previous.Fingerprint
+	}
+	fp, alg, e := hostkey.Observe(ctx, addr, expected)
 	release()
 	if e != nil {
 		return nil, reject(400, "未能读取 SSH 主机指纹，请检查连接地址、端口和网络")

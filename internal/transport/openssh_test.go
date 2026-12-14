@@ -25,9 +25,9 @@ func TestOpenSSH(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	key := func(name string) []byte {
+	key := func(name, kind string) []byte {
 		p := filepath.Join(tmp, name)
-		cmd := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", p)
+		cmd := exec.Command("ssh-keygen", "-q", "-t", kind, "-N", "", "-f", p)
 		if err := cmd.Run(); err != nil {
 			t.Fatal(err)
 		}
@@ -37,8 +37,9 @@ func TestOpenSSH(t *testing.T) {
 		}
 		return v
 	}
-	host := key("host")
-	private := key("id")
+	host := key("host", "ed25519")
+	key("ecdsa", "ecdsa")
+	private := key("id", "ed25519")
 	signer, e := ssh.ParsePrivateKey(host)
 	if e != nil {
 		t.Fatal(e)
@@ -50,6 +51,7 @@ func TestOpenSSH(t *testing.T) {
 	addr := port.Addr().(*net.TCPAddr)
 	port.Close()
 	cfg := fmt.Sprintf("ListenAddress 127.0.0.1\nPort %d\nHostKey %s/host\nAuthorizedKeysFile %s/id.pub\nPidFile %s/pid\nStrictModes no\nPasswordAuthentication no\nUsePAM no\nPermitRootLogin prohibit-password\nSubsystem sftp internal-sftp\n", addr.Port, tmp, tmp, tmp)
+	cfg += "HostKey " + tmp + "/ecdsa\n"
 	config := filepath.Join(tmp, "sshd_config")
 	if e = os.WriteFile(config, []byte(cfg), 0600); e != nil {
 		t.Fatal(e)
@@ -177,7 +179,7 @@ func TestOpenSSH(t *testing.T) {
 		}
 	}
 	// Replace this disposable daemon's authorized key while a sibling is live.
-	newKey := key("rotated")
+	newKey := key("rotated", "ed25519")
 	pub, err := os.ReadFile(filepath.Join(tmp, "rotated.pub"))
 	if err != nil {
 		t.Fatal(err)

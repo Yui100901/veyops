@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { readFile, readdir } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { resolve, sep } from 'node:path';
 import test from 'node:test';
 import ts from 'typescript';
 
@@ -65,14 +65,16 @@ function inspectLiterals(file: string, text: string) {
 test('built-in Docker actions and browser fixtures cannot dispatch CLI commands', async () => {
   const src = resolve(__dirname, '../../src');
   const files = (await readdir(src, { recursive: true }))
-    .filter((f) => f.endsWith('.ts') && !f.startsWith('tests/'))
+    .filter((f) => f.endsWith('.ts') && !f.startsWith('tests' + sep))
     .map((f) => resolve(src, f));
   for (const name of ['monitor-event-browser', 'service-version-checks-browser'])
     files.push(resolve(src, '../../../tools/acceptance', name + '.cjs'));
   const violations: string[] = [];
   for (const file of files)
     violations.push(
-      ...inspectLiterals(file, await readFile(file, 'utf8')).map((hit) => file + ':' + hit),
+      ...inspectLiterals(file.split(sep).join('/'), await readFile(file, 'utf8')).map(
+        (hit) => file + ':' + hit,
+      ),
     );
   assert.deepEqual(violations, []);
   for (const sample of [

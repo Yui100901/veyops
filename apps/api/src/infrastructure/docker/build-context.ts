@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { Transform } from 'node:stream';
 import { createReadStream, constants } from 'node:fs';
 import { lstat, readdir, readlink, realpath } from 'node:fs/promises';
-import { posix } from 'node:path';
+import nativePath, { posix } from 'node:path';
 import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
@@ -19,6 +19,8 @@ interface EntryStat {
   isDirectory(): boolean;
 }
 export interface ContextFiles {
+  // Only paths on the source filesystem vary. Dockerfile, ignore and tar names are always POSIX.
+  paths: Pick<typeof posix, 'isAbsolute' | 'join'>;
   list(path: string): Promise<string[]>;
   stat(path: string): Promise<EntryStat>;
   real(path: string): Promise<string>;
@@ -26,6 +28,7 @@ export interface ContextFiles {
   open(path: string): Readable;
 }
 export const localContextFiles: ContextFiles = {
+  paths: nativePath,
   list: readdir,
   stat: lstat,
   real: realpath,
@@ -37,6 +40,7 @@ export const localContextFiles: ContextFiles = {
 };
 export function remoteContextFiles(sftp: SFTPWrapper): ContextFiles {
   return {
+    paths: posix,
     list: async (path) =>
       (await promisify(sftp.readdir.bind(sftp))(path)).map((entry) => entry.filename),
     stat: promisify(sftp.lstat.bind(sftp)),
@@ -81,8 +85,11 @@ export async function buildContext(
   visit?: (path: string) => void,
 ) {
   if (
-    !posix.isAbsolute(root) ||
+    !fs.paths.isAbsolute(root) ||
     (await fs.real(root)) !== root ||
+    !file ||
+    file.includes('\\') ||
+    /^[a-z]:/i.test(file) ||
     posix.isAbsolute(file) ||
     posix.normalize(file) !== file ||
     file === '..' ||
@@ -90,7 +97,7 @@ export async function buildContext(
   )
     throw Error('Docker 构建路径超出工作区');
   async function control(name: string, optional = false) {
-    const path = posix.join(root, name);
+    const path = fs.paths.join(root, name);
     let info: EntryStat;
     try {
       info = await fs.stat(path);
@@ -121,14 +128,14 @@ export async function buildContext(
   };
   const produce = async (directory: string) => {
     signal.throwIfAborted();
-    const base = posix.join(root, directory);
+    const base = fs.paths.join(root, directory);
     if ((await fs.real(base)) !== base) throw Error('Docker 构建目录在读取期间发生变化');
     for (const leaf of (await fs.list(base)).sort()) {
       signal.throwIfAborted();
       if (!leaf || leaf === '.' || leaf === '..' || leaf.includes('/') || leaf.includes('\0'))
         throw Error('无效的构建文件名');
       const name = posix.join(directory, leaf);
-      const path = posix.join(root, name);
+      const path = fs.paths.join(root, name);
       const stat = await fs.stat(path);
       const components = name.split('/');
       const parents = components.map((_, i) => components.slice(0, i + 1).join('/'));

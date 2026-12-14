@@ -236,6 +236,6 @@ test('image assistant conversations enforce read, approval, scope and deletion r
     );
   } finally {
     await app.close();
-    await rm(dir, { recursive: true, force: true });
+    t.after(() => rm(dir, { recursive: true, force: true }));
   }
 });

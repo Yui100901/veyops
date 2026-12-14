@@ -78,7 +78,35 @@ func (run *execution) settle(ctx context.Context, tx *sql.Tx, now int64) error {
 		return ErrUnsupported
 	}
 	run.status = state.Status
+	if state.Status == "SUCCESS" {
+		return run.queueServiceDiscovery(ctx, tx, now)
+	}
 	return nil
+}
+
+// A native run is bound to one execution server. Only a successful shell
+// delivery on that server counts, even when multiple nodes used the service.
+// The sampler performs all SSH access after this transaction commits.
+func (run *execution) queueServiceDiscovery(ctx context.Context, tx *sql.Tx, now int64) error {
+	cmds := run.route.commands
+	if cmds == nil || cmds.Workspace.ServiceID == "" || !run.host.Valid || cmds.Target.ID != run.host.String {
+		return nil
+	}
+	w, host := cmds.Workspace, cmds.Target
+	_, err := tx.ExecContext(ctx, `insert into service_runtime_discovery(service_id,server_id,revision,attempts,next_at,suppressed)
+ select s.id,h.id,1,0,$1,0 from services s join projects p on p.id=s.project_id
+ join servers h on h.id=$2
+ where s.id=$3 and p.id=$4 and s.runtime_name=$5 and s.archived_at is null and p.deleted_at is null
+ and h.is_active=1 and h.host=$6 and h.port=$7 and h.host_key_fingerprint=$8
+ and exists(select 1 from execution_node_runs n join tasks t on t.id=n.task_id
+   join task_targets tt on tt.task_id=t.id
+   where n.run_id=$9 and n.node_type='SHELL' and n.status='SUCCESS'
+   and t.task_type='GRAPH_MODULE' and t.status='SUCCESS' and t.project_id=p.id and t.service_id=s.id
+   and tt.status='SUCCESS' and tt.server_id=h.id)
+ on conflict(service_id,server_id) do update set revision=service_runtime_discovery.revision+1,
+ attempts=0,next_at=excluded.next_at,last_error=null where service_runtime_discovery.suppressed=0`,
+		now, host.ID, w.ServiceID, run.project, w.Variables["VEYOPS_SERVICE_RUNTIME_NAME"], host.Host, host.Port, host.HostKeyFingerprint, run.id)
+	return err
 }
 
 func (run *execution) join(n *nodeRun) flowjoin.Decision {

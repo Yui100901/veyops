@@ -1,4 +1,4 @@
-// Run against built API and web bundles. Only SSH responses are fixtures.
+// Run against built API and web bundles. Use an isolated SSH fixture and one transient HTTP fault.
 const assert = require('node:assert/strict');
 const { randomBytes, randomUUID } = require('node:crypto');
 const { mkdtemp, rm } = require('node:fs/promises');
@@ -54,7 +54,12 @@ async function main() {
   const { linuxMonitorCommand } = require('../../apps/api/dist/modules/monitoring/linux-sample');
   let app, browser;
   let scans = 0;
+  let dockerReads = 0;
   const ssh = {
+    async withDocker() {
+      dockerReads++;
+      return { info: { DockerRootDir: '/work data/docker', Driver: 'overlay2' } };
+    },
     async execute(target, command, options) {
       if (command === linuxMonitorCommand) {
         options.onData(sample, 'stdout');
@@ -73,6 +78,10 @@ async function main() {
         images: [{ id: imageId, tags: ['sample:build'], logical: 8192 }],
         notes: [],
       };
+      if (options.stdin === 'null') {
+        raw.rows = [];
+        raw.images = [];
+      }
       return { exitCode: 0, stdout: JSON.stringify(raw) };
     },
   };
@@ -178,22 +187,45 @@ async function main() {
     assert.equal(new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('mount'), mount);
     await capacity.getByRole('button', { name: '刷新数据' }).click();
     assert.equal(scans, 0);
-    await data.getByRole('button', { name: '分析占用' }).click();
     const report = page.getByRole('dialog', { name: '占用归因 · ' + mount });
+    const retry = report.getByRole('button', { name: '重新分析' });
+    const requests = [];
+    page.on('request', (request) => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() === 'POST' && path.startsWith('/api/v1' + base + '/capacity/'))
+        requests.push([path.split('/').pop(), request.postDataJSON()]);
+    });
+    await page.route(
+      '**/capacity/directories',
+      (route) => route.fulfill({ status: 503, json: { message: '目录暂不可用' } }),
+      { times: 1 },
+    );
+    await data.getByRole('button', { name: '分析登记目录' }).click();
+    await report.getByText('目录暂不可用').waitFor();
+    await retry.click();
     await report.getByText(/归因完成/).waitFor();
+    assert.equal(dockerReads, 0);
+    assert.equal(await report.getByText(/Docker 镜像明细/).count(), 0);
+    await page.keyboard.press('Escape');
+    await data.getByRole('button', { name: '完整归因' }).click();
+    await report.getByText(/部分归因/).waitFor();
     const totals = report.locator('dl > div');
+    assert.match(await totals.filter({ hasText: '已归因' }).innerText(), /无法估算/);
+    await retry.click();
+    await report.getByText(/归因完成/).waitFor();
+    assert.deepEqual(requests, [
+      ['directories', { mount }],
+      ['directories', { mount }],
+      ['attribution', { mount }],
+      ['attribution', { mount }],
+    ]);
+    assert.equal(dockerReads, 2);
     assert.match(await totals.filter({ hasText: '已归因' }).innerText(), /8 KiB/);
     assert.match(await totals.filter({ hasText: '未归因' }).innerText(), /8 KiB/);
     assert.match(await totals.filter({ hasText: '已核实可回收' }).innerText(), /无法估算/);
     await report.getByText(/Docker 镜像明细/).click();
     const href = await report.getByRole('link', { name: 'sample:build' }).getAttribute('href');
     assert.equal(new URLSearchParams(href.split('?')[1]).get('imageId'), imageId);
-    await page.keyboard.press('Escape');
-    await data.getByRole('button', { name: '查看分析' }).click();
-    assert.equal(scans, 1);
-    await report.getByRole('button', { name: '重新分析' }).click();
-    await report.getByText(/部分归因/).waitFor();
-    assert.match(await totals.filter({ hasText: '已归因' }).innerText(), /无法估算/);
     await page.keyboard.press('Escape');
     await capacity.getByRole('button', { name: '显示全部挂载点' }).click();
     await page.reload();
@@ -210,8 +242,12 @@ async function main() {
     await read.goto(page.url());
     const summary = read.getByRole('region', { name: '挂载点容量' });
     await summary.getByText('空间不足').waitFor();
-    assert.equal(await summary.getByRole('button', { name: /分析占用|预警设置/ }).count(), 0);
+    assert.equal(
+      await summary.getByRole('button', { name: /完整归因|分析登记目录|预警设置/ }).count(),
+      0,
+    );
     for (const [method, suffix, data] of [
+      ['POST', '/directories', { mount }],
       ['POST', '/attribution', { mount }],
       ['PATCH', '', { usedPercent: 50, consecutiveSamples: 1 }],
     ]) {
@@ -221,10 +257,10 @@ async function main() {
       });
       assert.equal(denied.status(), 403);
     }
-    assert.equal(scans, 2);
+    assert.equal(scans, 3);
     assert.deepEqual(errors, []);
     console.log(
-      'PASS Chromium/Nest/SQLite: mount thresholds, mobile table, targeted notification, report reuse and retry, image link, read-only viewer and denied writes.',
+      'PASS Chromium/Nest/SQLite: mount thresholds, mobile table, targeted notification, scoped retries, image link, read-only viewer and denied writes.',
     );
   } finally {
     try {

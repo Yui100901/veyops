@@ -18,12 +18,12 @@ import { EngineError, readBytes, withLocalEngine } from '../infrastructure/docke
 import { inspectImage, tagImage, removeImage } from '../infrastructure/docker/images';
 
 const postgresTestUrl = process.env.VEYOPS_TEST_POSTGRES_URL;
-let dataDir: string;
+// With no matching tests, Node can start teardown while async setup is still pending.
+const dataDir = mkdtemp(join(tmpdir(), 'veyops-rebuild-suite-'));
 before(async () => {
-  dataDir = await mkdtemp(join(tmpdir(), 'veyops-rebuild-suite-'));
-  process.env.DATA_DIR = dataDir;
+  process.env.DATA_DIR = await dataDir;
 });
-after(() => rm(dataDir, { recursive: true, force: true }));
+after(async () => rm(await dataDir, { recursive: true, force: true }));
 
 test('preview checks literal Dockerfile inputs after ignores and binds stable tar bytes', async (t) => {
   const temp = await mkdtemp(join(tmpdir(), 'rebuild-input-'));

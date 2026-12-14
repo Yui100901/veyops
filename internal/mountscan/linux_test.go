@@ -33,8 +33,8 @@ func TestRegisteredDirectoriesOnLinux(t *testing.T) {
 	if e = os.Link(first, second); e != nil {
 		t.Fatal(e)
 	}
-	run := func(dev string) map[string]any {
-		args, _ := json.Marshal(map[string]any{"mount": mount, "id": id, "device": dev, "paths": []string{root, first, second}, "registeredImages": false})
+	run := func(dev string, paths ...string) map[string]any {
+		args, _ := json.Marshal(map[string]any{"mount": mount, "id": id, "device": dev, "paths": paths, "registeredImages": false})
 		c := exec.Command("python3", "-I", "-S", "-c", Probe, string(args))
 		c.Stdin = strings.NewReader("null")
 		out, e := c.CombinedOutput()
@@ -47,7 +47,7 @@ func TestRegisteredDirectoriesOnLinux(t *testing.T) {
 		}
 		return result
 	}
-	rows := run(device)["rows"].([]any)
+	rows := run(device, root, first, second)["rows"].([]any)
 	if len(rows) != 3 {
 		t.Fatal(rows)
 	}
@@ -61,7 +61,47 @@ func TestRegisteredDirectoriesOnLinux(t *testing.T) {
 			counted++
 		}
 	}
-	if counted != 1 || run("changed")["changed"] != true {
+	if counted != 1 || run("changed", root)["changed"] != true {
 		t.Fatal("shared inode or mount identity", rows)
 	}
+	t.Run("search-only ancestor", func(t *testing.T) {
+		parent := filepath.Join(root, "parent")
+		site := filepath.Join(parent, "site")
+		if err := os.MkdirAll(site, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(site, "data"), []byte(strings.Repeat("x", 8192)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(root, "link")
+		if err := os.Symlink(parent, link); err != nil {
+			t.Fatal(err)
+		}
+		entry := func(path string) map[string]any {
+			t.Helper()
+			return run(device, path)["rows"].([]any)[0].(map[string]any)
+		}
+		t.Cleanup(func() { os.Chmod(parent, 0700) })
+		if err := os.Chmod(parent, 0100); err != nil {
+			t.Fatal(err)
+		}
+		if row := entry(site); row["ok"] != true || row["bytes"].(float64) < 8192 {
+			t.Fatal("readable child not counted", row)
+		}
+		if row := entry(filepath.Join(link, "site")); row["ok"] != false {
+			t.Fatal("followed a symlink in an ancestor", row)
+		}
+		if os.Geteuid() == 0 {
+			return // root can bypass directory permissions
+		}
+		if row := entry(parent); row["ok"] != false {
+			t.Fatal("enumerated a search-only directory", row)
+		}
+		if err := os.Chmod(parent, 0); err != nil {
+			t.Fatal(err)
+		}
+		if row := entry(site); row["ok"] != false {
+			t.Fatal("entered a directory without search permission", row)
+		}
+	})
 }

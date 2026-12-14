@@ -16,6 +16,7 @@ import (
 
 	"github.com/Yui100901/veyops/internal/dockerendpoint"
 	"github.com/Yui100901/veyops/internal/dockerinventory"
+	"github.com/Yui100901/veyops/internal/registryapi"
 	"github.com/Yui100901/veyops/internal/transport"
 	"github.com/google/uuid"
 	"github.com/moby/moby/client"
@@ -51,11 +52,10 @@ type GraphBuildReceipt struct {
 	BuildInputs GraphBuildInputs     `json:"buildInputs"`
 }
 
-var graphImageName = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$`)
 var graphImagePlatform = regexp.MustCompile(`^[a-z0-9_]+/[a-z0-9_]+(?:/[a-z0-9._-]+)?$`)
 
 func (d GraphImage) Valid() bool {
-	return (d.Push == nil || d.Push.Valid()) && validPathID(d.ID) && d.ID == d.DefinitionID && len(d.Name) <= 255 && graphImageName.MatchString(d.Name) &&
+	return (d.Push == nil || d.Push.Valid()) && validPathID(d.ID) && d.ID == d.DefinitionID && registryapi.ValidImageRepository(d.Name) &&
 		(d.Source == "BUILT_IN" && d.BuildNodeID != "" || d.Source == "WORKSPACE" && d.BuildNodeID == "")
 }
 

@@ -34,8 +34,9 @@ type needGraphGit struct {
 
 func (*needGraphGit) Error() string { return "需要解析目标仓库" }
 
-// Replays exit in the first transaction without touching Git. A new run may
-// ask for a read-only probe; restart the transaction to recheck every guard.
+// Replays exit in the first transaction without touching external resources.
+// Each read-only probe runs at most once, outside the transaction. Recheck
+// every guard (including idempotency) before committing the resulting plan.
 func (q *request) graphGitTransaction(in *graphStart, write bool, fn action) (any, error) {
 	attempt := func() (any, error) {
 		if write {
@@ -44,6 +45,14 @@ func (q *request) graphGitTransaction(in *graphStart, write bool, fn action) (an
 		return readSnapshot(operator, fn)(q)
 	}
 	result, err := attempt()
+	var artifacts *needGraphArtifacts
+	if errors.As(err, &artifacts) {
+		if err = q.probeGraphArtifacts(*in, artifacts); err != nil {
+			return nil, err
+		}
+		in.artifactPins = artifacts
+		result, err = attempt()
+	}
 	var need *needGraphGit
 	if errors.As(err, &need) {
 		in.gitPins, err = q.resolveGraphGit(*in, need.flow, need.ids)

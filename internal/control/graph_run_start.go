@@ -17,11 +17,12 @@ import (
 var graphRunKey = regexp.MustCompile("^[A-Za-z0-9_-]{1,120}$")
 
 type graphStart struct {
+	artifactPins                         *needGraphArtifacts
 	upstreamOutputs                      map[string]object
 	factPins                             graphFactPins
 	factRequests                         needGraphFacts
 	probeGuard                           func(*request, string) error
-	factGuard                            func(*request) error
+	resourceGuard                        func(*request) error
 	upstreamFlow, upstreamRun            string
 	gitRule                              *graphRule
 	gitEvent                             object

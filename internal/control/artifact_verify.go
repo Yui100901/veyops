@@ -274,24 +274,34 @@ func (q *request) probeArtifact(ev artifactEvidence, dest []sshTarget, selection
 		}
 		return artifactUnknown
 	}()
-	if !selection || source == artifactAvailable || p["location"] != "DOCKER_ENGINE" || !registeredArtifactImage(p) {
+	if !selection || p["location"] != "DOCKER_ENGINE" || !registeredArtifactImage(p) {
 		return source
 	}
-	// A published digest is independent of the mutable source tag. For a cached
-	// copy every destination must contain both the expected ID and platform.
+	// The worker only fills a missing tag. A known-good source or registry
+	// must never hide a conflicting (or uninspectable) destination tag.
+	allCached := len(dest) > 0 && field(p, "serverId") != "" && field(p, "hostKeyFingerprint") != ""
+	for _, host := range dest {
+		local := source
+		if host.ID != p["serverId"] {
+			local = q.probeArtifactImage(host, p, true, true)
+		}
+		switch local {
+		case artifactAvailable:
+		case artifactMissing:
+			allCached = false
+		default:
+			return local
+		}
+	}
+	if allCached || source == artifactAvailable {
+		return artifactAvailable
+	}
+	// A published digest can supply a missing image without a live source.
 	if pub := obj(p["publishedImage"]); pub != nil && pub["registryUrl"] == ev.Registry["registry_url"] {
 		mirror := q.probeArtifactRegistry(ev.Registry, field(pub, "registryId"), field(pub, "reference"), field(pub, "digest"))
 		if mirror == artifactAvailable {
 			return mirror
 		}
 	}
-	if len(dest) == 0 || field(p, "serverId") == "" || field(p, "hostKeyFingerprint") == "" {
-		return source
-	}
-	for _, host := range dest {
-		if p["serverId"] == host.ID || q.probeArtifactImage(host, p, true, true) != artifactAvailable {
-			return source
-		}
-	}
-	return artifactAvailable
+	return source
 }

@@ -5,10 +5,11 @@ package transport
 import (
 	"context"
 	"errors"
-	"github.com/Yui100901/veyops/internal/hostkey"
-	"golang.org/x/crypto/ssh"
 	"net"
 	"time"
+
+	"github.com/Yui100901/veyops/internal/hostkey"
+	"golang.org/x/crypto/ssh"
 )
 
 var ErrChangedHostKey = errors.New("SSH 主机指纹已变化")
@@ -44,38 +45,48 @@ func Dial(ctx context.Context, t Endpoint, cred map[string]string) (*SSHClient, 
 	} else {
 		return fail("AUTHENTICATION", "缺少 SSH 凭据")
 	}
-	d := net.Dialer{Timeout: 15 * time.Second}
-	conn, e := d.DialContext(ctx, "tcp", t.Address)
-	if e != nil {
-		return fail("CONNECTION", "无法连接 SSH 主机")
-	}
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	deadline := time.Now().Add(15 * time.Second)
 	if until, ok := ctx.Deadline(); ok && until.Before(deadline) {
 		deadline = until
 	}
-	conn.SetDeadline(deadline)
-	matched, changed := false, false
-	cfg := ssh.ClientConfig{User: t.User, Auth: []ssh.AuthMethod{method}, HostKeyCallback: func(_ string, _ net.Addr, k ssh.PublicKey) error {
-		if !hostkey.Equal(t.Fingerprint, ssh.FingerprintSHA256(k)) {
-			changed = true
-			return ErrChangedHostKey
+	d := net.Dialer{Deadline: deadline}
+	var algorithms []string
+	for {
+		conn, e := d.DialContext(ctx, "tcp", t.Address)
+		if e != nil {
+			return fail("CONNECTION", "无法连接 SSH 主机")
 		}
-		matched = true
-		return nil
-	}}
-	c, ch, req, e := ssh.NewClientConn(conn, t.Address, &cfg)
-	if e != nil {
+		stop := context.AfterFunc(ctx, func() { conn.Close() })
+		conn.SetDeadline(deadline)
+		matched := false
+		var rejected string
+		cfg := ssh.ClientConfig{User: t.User, Auth: []ssh.AuthMethod{method}, HostKeyAlgorithms: algorithms, HostKeyCallback: func(_ string, _ net.Addr, k ssh.PublicKey) error {
+			if !hostkey.Equal(t.Fingerprint, ssh.FingerprintSHA256(k)) {
+				rejected = k.Type()
+				return ErrChangedHostKey
+			}
+			matched = true
+			return nil
+		}}
+		c, ch, req, e := ssh.NewClientConn(conn, t.Address, &cfg)
+		if e == nil {
+			conn.SetDeadline(time.Time{})
+			return &SSHClient{ssh.NewClient(c, ch, req), stop}, "", nil
+		}
 		stop()
 		conn.Close()
-		if changed {
-			return nil, "CONNECTION", ErrChangedHostKey
-		}
 		if matched {
 			return fail("AUTHENTICATION", "SSH 认证失败")
 		}
+		if rejected != "" {
+			algorithms = hostkey.NextAlgorithms(algorithms, rejected)
+			if len(algorithms) != 0 {
+				continue
+			}
+		}
+		if rejected != "" || algorithms != nil {
+			return nil, "CONNECTION", ErrChangedHostKey
+		}
 		return fail("CONNECTION", "SSH 握手或主机指纹核对失败")
 	}
-	conn.SetDeadline(time.Time{})
-	return &SSHClient{ssh.NewClient(c, ch, req), stop}, "", nil
 }
