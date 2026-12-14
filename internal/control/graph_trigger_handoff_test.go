@@ -33,8 +33,16 @@ func TestLegacyTriggerHandoff(t *testing.T) {
 		}
 		check(true, event, id, cron)
 		check(false, event)
+		// A deleted project's rules cannot be paused from the UI. Its unfinished
+		// events still need reconciliation, even when no rules can be dispatched.
+		f.put(t, "update projects set deleted_at=1 where id=?", f.project)
+		if err := api.CheckTriggerHandoff(t.Context(), true); err == nil || !strings.Contains(err.Error(), event) || strings.Contains(err.Error(), cron) || strings.Contains(err.Error(), id) {
+			t.Fatal("only the pending event should block handoff", err)
+		}
 		f.count(t, "execution_graph_trigger_events where status='PENDING'", 1)
 		f.put(t, "update execution_graph_trigger_events set status='REJECTED',finished_at=2 where id=?", event)
+		check(true)
+		f.put(t, "update projects set deleted_at=null where id=?", f.project)
 		check(false)
 		check(true, id, cron)
 		list := f.call(t, "GET", f.base, nil, nil)
@@ -90,5 +98,13 @@ func TestLegacyTriggerHandoff(t *testing.T) {
 				t.Fatal("legacy duplicate replay", rule, err)
 			}
 		}
+		// Previously approved timers must not occupy a scheduler slot after deletion.
+		f.put(t, "update execution_graph_triggers set kind='CRON',next_at=1 where id=?", id)
+		f.put(t, "update projects set deleted_at=2 where id=?", f.project)
+		if err := api.GraphTriggerSweep()(t.Context(), now()); err != nil {
+			t.Fatal(err)
+		}
+		f.count(t, "execution_graph_triggers where enabled=1 and next_at=1", 1)
+		f.count(t, "execution_flow_runs", 1)
 	})
 }

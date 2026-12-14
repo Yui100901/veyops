@@ -20,11 +20,11 @@ func (a *API) GraphTriggerSweep() func(context.Context, int64) error {
 		mu.Lock()
 		defer mu.Unlock()
 		q := a.recoveryRequest(ctx)
-		cron, err := q.rows("select id,project_id from execution_graph_triggers where kind='CRON' and enabled=1 and next_at<=? and ("+a.approvedTriggerSQL()+") order by next_at,id limit 50", at)
+		cron, err := q.rows("select id,project_id from "+activeGraphRules+" and kind='CRON' and next_at<=? and ("+a.approvedTriggerSQL()+") order by next_at,id limit 50", at)
 		if err != nil {
 			return err
 		}
-		upstream, err := q.rows("select id,project_id from execution_graph_triggers where kind='UPSTREAM' and enabled=1 and id>? and ("+a.approvedTriggerSQL()+") order by id limit 50", cursor)
+		upstream, err := q.rows("select id,project_id from "+activeGraphRules+" and kind='UPSTREAM' and id>? and ("+a.approvedTriggerSQL()+") order by id limit 50", cursor)
 		if err != nil {
 			return err
 		}

@@ -12,6 +12,10 @@ import (
 // publication, or consume a scheduled delivery slot.
 const triggerApprovalRequired = "触发器尚未授权，请管理员核对执行目标和凭据，预检并保存规则"
 
+// Match loadRule before counting rules or taking scheduler slots. Soft
+// deletion keeps the rules for history, but administrators cannot edit them.
+const activeGraphRules = "execution_graph_triggers where enabled=1 and project_id in (select id from projects where deleted_at is null and id<>'" + systemProject + "')"
+
 func approvedTrigger(cfg object) bool {
 	return planHash.MatchString(field(cfg, "planPin"))
 }
@@ -57,5 +61,5 @@ func (a *API) CheckTriggerHandoff(ctx context.Context, offline bool) error {
 	if !offline {
 		return events
 	}
-	return errors.Join(events, check("execution_graph_triggers where enabled=1 and not ("+a.approvedTriggerSQL()+")", "已启用但尚未授权的触发器，请先暂停，切换后由管理员预检并启用"))
+	return errors.Join(events, check(activeGraphRules+" and not ("+a.approvedTriggerSQL()+")", "已启用但尚未授权的触发器，请先暂停，切换后由管理员预检并启用"))
 }

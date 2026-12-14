@@ -232,7 +232,7 @@ func (q *request) plannedEvidence(w impactWindow, selected map[string]bool) ([]i
 			}
 		}
 	}
-	rules, err := q.rows("select id,name,kind,config_json,next_at from execution_graph_triggers where enabled=1")
+	rules, err := q.rows("select id,name,kind,config_json,next_at from " + activeGraphRules)
 	if err != nil {
 		return nil, err
 	}
