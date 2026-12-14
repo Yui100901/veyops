@@ -61,6 +61,18 @@ func encodedModelData(value any, key string) string {
 	return encode(clean(decoded))
 }
 
+const agentHistoryBytes = 128 << 10
+
+// Retain the last visible part of an oversized reply for a follow-up. The
+// stored answer remains intact. Only call this after the history access check.
+func agentTextTail(text string) string {
+	if len(text) <= agentHistoryBytes {
+		return text
+	}
+	const marker = "（长回复仅附末尾）"
+	return marker + strings.ToValidUTF8(text[len(text)-agentHistoryBytes+len(marker):], "")
+}
+
 func (turn *chatTurn) prompt(q *request) ([]object, error) {
 	info, err := turn.read(q, func(r *request) (any, error) {
 		var attached []object
@@ -77,7 +89,7 @@ func (turn *chatTurn) prompt(q *request) ([]object, error) {
 		return nil, err
 	}
 	prompt := agentInstructions + " 当前权限 " + turn.mode + "。"
-	prompt += " 每轮最多请求模型 6 次，独立查询可以合并。起草时先核对资源，再提交完整候选。不要用简化命令试探接口。草稿回执已成功时，除非用户要求多条，否则停止调用并说明覆盖内容和缺项。草稿需人工采用，不能当作已创建的资源或已启用的规则。"
+	prompt += " 每轮最多 6 个对话步骤，独立查询可以合并。起草时先核对资源，再提交完整候选。不要用简化命令试探接口。草稿回执已成功时，除非用户要求多条，否则停止调用并说明覆盖内容和缺项。草稿需人工采用，不能当作已创建的资源或已启用的规则。"
 	if turn.page["kind"] == "COMMAND_TARGETS" {
 		prompt += " 最后使用 respond_to_operator 回答用户。"
 	}
@@ -90,11 +102,15 @@ func (turn *chatTurn) prompt(q *request) ([]object, error) {
 		if row["id"] == turn.scope.Run || (role != "USER" && role != "ASSISTANT") || text == revokedHistory || text == unverifiedHistory {
 			continue
 		}
+		text = redactModelText(text, turn.key)
+		if len(history) == 0 && role == "ASSISTANT" {
+			text = agentTextTail(text)
+		}
 		bytes += len(text)
-		if bytes > 128<<10 {
+		if bytes > agentHistoryBytes {
 			break
 		}
-		history = append(history, object{"role": strings.ToLower(role), "content": redactModelText(text, turn.key)})
+		history = append(history, object{"role": strings.ToLower(role), "content": text})
 	}
 	slices.Reverse(history)
 	msgs = append(msgs, history...)

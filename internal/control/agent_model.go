@@ -24,6 +24,10 @@ type agentPrompt struct {
 	verify               func(context.Context) error
 }
 
+var errAgentOutputLimit = reject(502, "模型答复达到输出上限，请精简要求或分步生成")
+
+const agentWireLimit = 2 << 20
+
 type agentToolCall struct {
 	ID       string `json:"id"`
 	Type     string `json:"type"`
@@ -66,7 +70,7 @@ func callAgentModel(ctx context.Context, p agentPrompt) (agentReply, error) {
 		return empty, reject(503, "AI 模型进程不可用")
 	}
 	defer func() { in.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() }()
-	const limit = 2 << 20
+	const limit = agentWireLimit
 	scanner := bufio.NewScanner(out)
 	scanner.Buffer(make([]byte, 4096), limit+65536)
 	token := uuid.NewString()
@@ -104,7 +108,8 @@ func callAgentModel(ctx context.Context, p agentPrompt) (agentReply, error) {
 	if !ok {
 		return empty, reject(502, "AI 模型选项无效")
 	}
-	body := object{"model": model, "messages": p.messages, "stream": false, "max_tokens": 4096}
+	// Let the provider allocate its context between input, reasoning and output.
+	body := object{"model": model, "messages": p.messages, "stream": false}
 	if len(p.tools) > 0 {
 		body["tools"] = p.tools
 	}
@@ -158,11 +163,26 @@ func callAgentModel(ctx context.Context, p agentPrompt) (agentReply, error) {
 	if err != nil || len(data) > limit {
 		return empty, reject(502, "AI 服务响应无效或过大")
 	}
-	var response struct{ Choices []struct{ Message object } }
-	if json.Unmarshal(data, &response) != nil || len(response.Choices) == 0 || response.Choices[0].Message == nil {
+	var response struct {
+		Choices []struct {
+			Message      object
+			FinishReason string `json:"finish_reason"`
+		}
+	}
+	if json.Unmarshal(data, &response) != nil || len(response.Choices) == 0 {
 		return empty, reject(502, "AI 服务响应格式无效")
 	}
-	candidate, err := modelCandidate(response.Choices[0].Message, key, len(p.tools) > 0)
+	choice := response.Choices[0]
+	// Discard the entire tool sequence, even a syntactically complete call
+	// preceding a truncated sibling. Only plain chat text can be continued.
+	truncated := choice.FinishReason == "length"
+	if truncated && (p.requireTool || !plainAgentText(choice.Message)) {
+		return empty, errAgentOutputLimit
+	}
+	if choice.Message == nil {
+		return empty, reject(502, "AI 服务响应格式无效")
+	}
+	candidate, err := modelCandidate(choice.Message, key, len(p.tools) > 0)
 	if err != nil {
 		return empty, err
 	}
@@ -174,7 +194,18 @@ func callAgentModel(ctx context.Context, p agentPrompt) (agentReply, error) {
 	if json.Unmarshal([]byte(encode(reply["message"])), &result) != nil || encode(result) != encode(candidate) {
 		return empty, reject(502, "AI 模型回执无效")
 	}
+	if truncated {
+		return result, errAgentOutputLimit
+	}
 	return result, nil
+}
+
+func plainAgentText(msg object) bool {
+	if msg["function_call"] != nil || strings.TrimSpace(field(msg, "content")) == "" {
+		return false
+	}
+	calls, ok := msg["tool_calls"].([]any)
+	return msg["tool_calls"] == nil || ok && len(calls) == 0
 }
 
 // Reject malformed values before IPC, including unexpected nested objects in
