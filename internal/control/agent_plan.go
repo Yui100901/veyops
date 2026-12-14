@@ -36,7 +36,7 @@ func agentPlanSchema() object {
 		"name": text, "command": text, "timeout": object{"type": "integer", "minimum": 1, "maximum": 3600},
 	}}
 	return object{"type": "function", "function": object{
-		"name": suggestPlanTool, "description": "建议已有方案时只填 operationPlanId。创建待审阅的运维方案时填 name 和 steps，每步只写一条非交互 Shell 脚本。按需用脚本识别系统发行版和包管理器。服务器可不选，草稿不会直接执行。",
+		"name": suggestPlanTool, "description": "建议已有方案时只填 operationPlanId。创建待审阅的运维方案时填 name 和 steps，每步只写一条非交互 Shell 脚本。目标 Shell 未知时使用 POSIX sh 和 set -eu，避免依赖 pipefail。按需用脚本识别系统发行版和包管理器。服务器可不选，草稿不会直接执行。",
 		"parameters": object{"type": "object", "additionalProperties": false, "properties": object{"operationPlanId": text, "name": text, "description": text, "osRequirements": text, "serverIds": object{"type": "array", "items": text, "uniqueItems": true, "maxItems": 100},
 			"steps": object{"type": "array", "minItems": 1, "maxItems": 20, "items": step}}},
 	}}

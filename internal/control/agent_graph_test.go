@@ -23,6 +23,44 @@ func TestAgentChatGraph(t *testing.T) {
 	controlDatabases(t, testAgentGraph)
 }
 
+func TestAgentGraphShell(t *testing.T) {
+	if schema := encode(agentGraphSchema()); !strings.Contains(schema, "/bin/sh") || !strings.Contains(schema, "pipefail") {
+		t.Error("missing shell guidance")
+	}
+	controlDatabases(t, func(t *testing.T, driver, loc string) {
+		f := setupChat(t, driver, loc)
+		f.q.user = User{ID: "u", Role: "OPERATOR"}
+		project := uuid.NewString()
+		f.put(t, "insert into projects(id,name,slug,created_by,created_at,updated_at) values(?,'demo','demo','u',1,1)", project)
+		turn := chatTurn{project: project, key: "fixture-only-key"}
+		for field, command := range map[string]string{
+			"installCommand": "set -euo pipefail\nnpm ci",
+			"buildCommand":   "#!/bin/bash\r\n  # comment\r\n\r\n set -eu -o pipefail; make",
+			"deployCommand":  "\n\tset -o\tpipefail  # strict mode\ntrue",
+		} {
+			args := object{"projectId": project, "name": "demo", field: command}
+			if _, err := turn.graphSuggestion(f.q, args, nil); err == nil || !strings.Contains(err.Error(), "pipefail") {
+				t.Errorf("expected a correction for %s, got %v", field, err)
+			}
+		}
+		for _, command := range []string{
+			"set -eu\nmake", "echo 'set -euo pipefail'", "# set -o pipefail\ntrue",
+			"bash -c 'set -euo pipefail; true'", "if (set -o pipefail) 2>/dev/null; then set -o pipefail; fi\ntrue",
+			"cat <<'END'\nset -euo pipefail\nEND",
+		} {
+			out, err := turn.graphSuggestion(f.q, object{"projectId": project, "name": "demo", "deployCommand": command}, nil)
+			if err != nil {
+				t.Errorf("valid command %q: %v", command, err)
+				continue
+			}
+			nodes := items(at(out, "definition", "canvas", "nodes"))
+			if len(nodes) != 3 || at(obj(nodes[1]), "shell", "command") != command {
+				t.Errorf("command did not survive drafting: %q", command)
+			}
+		}
+	})
+}
+
 func TestAgentArtifactVariableNames(t *testing.T) {
 	schema := encode(agentGraphSchema())
 	if !strings.Contains(schema, "VEYOPS_SERVICE_RUNTIME_NAME") || !strings.Contains(schema, "VEYOPS_ARTIFACT_TEAM_WEB_API") {

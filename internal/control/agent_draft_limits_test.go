@@ -41,6 +41,12 @@ func TestAgentDraftRoundLimit(t *testing.T) {
 				if !strings.Contains(last, "newService") || strings.Contains(last, "invalid_slug") {
 					t.Errorf("missing or unsafe validation hint: %s", last)
 				}
+			case 3:
+				name, args = draftGraphTool, object{"projectId": project, "name": "test", "buildCommand": "set -euo pipefail\necho private-marker"}
+			case 4:
+				if !strings.Contains(last, "/bin/sh") || !strings.Contains(last, "pipefail") || strings.Contains(last, "private-marker") {
+					t.Errorf("missing or unsafe shell guidance: %s", last)
+				}
 			case 6:
 				name, args = draftGraphTool, object{"projectId": project, "name": "test", "buildCommand": "true"}
 			case 7:

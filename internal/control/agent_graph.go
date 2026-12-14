@@ -1,6 +1,7 @@
 package control
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 
@@ -18,6 +19,21 @@ func (h draftInputHint) Error() string { return string(h) }
 
 var agentServiceTypes = []string{"WEB", "API", "WORKER", "SCHEDULED_JOB", "STATIC_SITE", "DOCKER_SERVICE", "CUSTOM"}
 
+// The worker uses /bin/sh -c, even for commands with a bash shebang.
+// Only check the first statement. A later occurrence can belong to a
+// conditional, an explicitly launched shell, or a here-document.
+var agentPipefailStart = regexp.MustCompile(`^set[ \t]+(?:-[a-zA-Z]+[ \t]+)*-[a-zA-Z]*o[ \t]+pipefail(?:[ \t]*($|;)|[ \t]+#)`)
+
+func startsWithPipefail(command string) bool {
+	for line := range strings.Lines(command) {
+		line = strings.TrimSpace(line)
+		if line != "" && !strings.HasPrefix(line, "#") {
+			return agentPipefailStart.MatchString(line)
+		}
+	}
+	return false
+}
+
 func agentGraphSchema() object {
 	text := object{"type": "string"}
 	ids := object{"type": "array", "uniqueItems": true, "items": text, "maxItems": 100}
@@ -30,8 +46,10 @@ func agentGraphSchema() object {
 	}, "name", "slug", "serviceType")
 	output := fields(object{"name": text, "slug": text, "kind": object{"type": "string", "enum": []string{"DIRECTORY", "FILE", "DOCKER_IMAGE"}}, "relativePath": text}, "name", "slug", "kind")
 	return object{"type": "function", "function": object{
-		"name":        draftGraphTool,
-		"description": "一次生成一条待采用的串行草稿，不发布或运行。先查询资源 ID。分析过仓库后省略 ref，系统锁定已分析的提交。服务器可不选。已有服务用 serviceId，新服务用 newService，不能同时填。构建命令、dockerfilePath 或 deployCommand 至少一个。构建在仓库子目录，部署在工作区。文件和目录产物的 relativePath 相对工作区，包含仓库目录。DOCKER_IMAGE 使用不带标签的镜像仓库名作 slug，不填 relativePath。artifactIds 和 newArtifacts 均登记本次产物。不能创建触发器、并行分支或上游和历史产物引用。禁止凭据。",
+		"name": draftGraphTool,
+		"description": "一次生成一条待采用的串行草稿，不发布或运行。先查询资源 ID。分析过仓库后省略 ref，系统锁定已分析的提交。服务器可不选。已有服务用 serviceId，新服务用 newService，不能同时填。构建命令、dockerfilePath 或 deployCommand 至少一个。构建在仓库子目录，部署在工作区。" +
+			"所有命令均由 /bin/sh -c 执行。使用 POSIX sh 和 set -eu，避免依赖 pipefail，分步检查管道各阶段的退出状态。" +
+			"文件和目录产物的 relativePath 相对工作区，包含仓库目录。DOCKER_IMAGE 使用不带标签的镜像仓库名作 slug，不填 relativePath。artifactIds 和 newArtifacts 均登记本次产物。不能创建触发器、并行分支或上游和历史产物引用。禁止凭据。",
 		"parameters": fields(object{
 			"projectId": text, "name": text, "repositoryId": text, "ref": fields(object{"kind": object{"type": "string", "enum": []string{"BRANCH", "TAG", "COMMIT"}}, "value": text}, "kind", "value"),
 			"serviceId": text, "newService": proposal, "serverIds": ids, "environmentSetIds": ids,
@@ -80,6 +98,9 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 		v := field(args, k)
 		if !stringField(args, k, 1, 65536, true) || privateCommandText.MatchString(v) || secretAssignment.MatchString(v) {
 			return nil, invalid
+		}
+		if k != "dockerfilePath" && startsWithPipefail(v) {
+			return nil, draftInputHint("节点由 /bin/sh -c 执行，目标可能不支持 pipefail。请检查所有命令，改用 set -eu 并分步检查管道各阶段，确需 Bash 时先验证可用再显式调用。")
 		}
 	}
 	servers, err := agentGraphIDs(args, "serverIds")
