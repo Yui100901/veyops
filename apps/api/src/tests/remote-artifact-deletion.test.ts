@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { SshService, type SshTarget } from '../infrastructure/ssh/ssh.service';
 import { ArtifactPhysicalService } from '../modules/artifacts/artifact-physical.service';
@@ -17,8 +18,9 @@ test(
   async () => {
     const id = randomUUID();
     const password = process.env.VEYOPS_ARTIFACT_TEST_PASSWORD;
+    const keyFile = process.env.VEYOPS_ARTIFACT_TEST_KEY;
     const hostKeyFingerprint = process.env.VEYOPS_ARTIFACT_TEST_FINGERPRINT;
-    assert.ok(password && hostKeyFingerprint);
+    assert.ok((keyFile || password) && hostKeyFingerprint);
     process.env.ENCRYPTION_KEY = randomBytes(32).toString('hex');
     const target: SshTarget = {
       id,
@@ -29,7 +31,8 @@ test(
       credentialId: 'test',
       hostKeyFingerprint,
     };
-    const credentials = { decrypt: async () => ({ password }) } as unknown as CredentialsService;
+    const secret = keyFile ? { privateKey: await readFile(keyFile, 'utf8') } : { password };
+    const credentials = { decrypt: async () => secret } as unknown as CredentialsService;
     const transport = new SshService(credentials);
     const home = '/tmp/veyops-verify-' + id;
     const image = 'veyops-artifact-check:' + id;
@@ -44,10 +47,9 @@ test(
       return result.stdout?.trim();
     };
     // Give the artifact store a private home. The host's configured workspace and stores are untouched.
-    const ssh = {
-      execute: (server, command, options) =>
-        transport.execute(server, 'export HOME=' + shellQuote(home) + '\n' + command, options),
-    } as SshService;
+    const ssh = new SshService(credentials);
+    ssh.execute = (server, command, options) =>
+      transport.execute(server, 'export HOME=' + shellQuote(home) + '\n' + command, options);
     const servers = { get: async () => target } as unknown as ServersService;
     const artifacts = new ArtifactPhysicalService(ssh, servers, null!, credentials, null!);
     await run('umask 077; mkdir -- ' + home);

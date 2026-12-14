@@ -16,6 +16,8 @@ on:
       - 'apps/api/src/infrastructure/docker/**'
       - 'apps/api/src/infrastructure/ssh/**'
       - 'apps/api/src/tests/docker-engine*.test.ts'
+      - 'apps/api/src/tests/remote-artifact-deletion.test.ts'
+      - 'tools/acceptance/engine-delivery-ssh.sh'
       - 'apps/api/src/tests/image-operations.test.ts'
       - 'apps/api/src/tests/runtime-services.test.ts'
       - 'apps/web/src/pages/images/**'
@@ -76,7 +78,7 @@ jobs:
           go-version-file: go.mod
       - name: Build the Go release worker
         run: go build -o "$RUNNER_TEMP/veyops" ./cmd/veyops
-      - name: Build and roll back through SFTP and socket forwarding with remote commands disabled
+      - name: Verify shell-free delivery and detect deleted remote files, directories and images
         env:
           TEST_DOCKER_SOCKET: /var/run/docker.sock
           TEST_DOCKER_IMAGE: busybox:1.36.1
