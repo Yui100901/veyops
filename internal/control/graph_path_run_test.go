@@ -203,7 +203,9 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	}
 	waitRun := func(id, want string) {
 		t.Helper()
-		for time.Now().Before(deadline) {
+		// Each run has its own deadline, independent of earlier probes and
+		// builds on the two SSH endpoints (especially under -race).
+		for until := time.Now().Add(30 * time.Second); time.Now().Before(until); {
 			if err := r.Advance(ctx, id); err != nil {
 				t.Fatal(err)
 			}

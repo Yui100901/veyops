@@ -34,7 +34,9 @@ type graphImageDaemon struct {
 
 const graphRegistryPath = "registry.test/team/app"
 
-var graphManifest = "sha256:" + strings.Repeat("c", 64)
+const graphManifestBody = `{"schemaVersion":2,"layers":[]}`
+
+var graphManifest = fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(graphManifestBody)))
 
 const graphTestConfig = `{"os":"linux","architecture":"amd64","rootfs":{"type":"layers","diff_ids":[]}}`
 
@@ -273,8 +275,16 @@ printf "FROM scratch\nCOPY out/readme /app\n" > Dockerfile`
 	if peer.loads != 1 || peer.tags[ref] != graphBuiltID {
 		t.Fatal("invalid relay or cache", peer.loads, peer.tags)
 	}
-
 	peer.mu.Unlock()
+	// The verified destination does not need the original source tag.
+	f.mu.Lock()
+	delete(f.tags, ref)
+	f.mu.Unlock()
+	post("preview", object{"version": 11, "inputs": input}, 201)
+	f.mu.Lock()
+	f.tags[ref] = graphBuiltID
+	f.mu.Unlock()
+
 	registry, credential := uuid.NewString(), uuid.NewString()
 	secret, err := q.api.Vault.Seal(map[string]string{"username": "build", "password": "graph-registry-secret"})
 	if err != nil {
@@ -309,15 +319,45 @@ printf "FROM scratch\nCOPY out/readme /app\n" > Dockerfile`
 	if pushes != 2 {
 		t.Fatal("unexpected push count", pushes)
 	}
+	// The registry can fill a missing tag. It cannot overwrite a conflicting
+	// destination, even when its digest matches the published receipt.
+	q.api.RegistryTransport = fleetRegistryMock(func(r *http.Request) (*http.Response, error) {
+		if r.Method != "GET" || r.URL.Host != "registry.test" || r.URL.Path != "/v2/team/app/manifests/"+graphManifest {
+			t.Errorf("unexpected registry request: %s %s", r.Method, r.URL.Path)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(graphManifestBody))}, nil
+	})
+	local := consume("start", "RUN_PARAMETER", "true")
+	publish(13, local)
+	input = object{"parameters": object{"artifact:VERSION": published}}
+	args := object{"version": 13, "inputs": input}
+	tag := "app:run-" + run
+	f.mu.Lock()
+	delete(f.tags, tag)
+	f.mu.Unlock()
+	preview = post("preview", args, 201)
+	f.mu.Lock()
+	f.tags[tag] = "sha256:" + strings.Repeat("a", 64)
+	f.mu.Unlock()
+	post("preview", args, 409)
+	post("run", object{"version": 13, "inputs": input, "expectedConfigurationHash": preview["configurationHash"], "idempotencyKey": uuid.NewString()}, 409)
+	f.mu.Lock()
+	f.tags[tag] = graphBuiltID
+	f.mu.Unlock()
 	peer.mu.Lock()
 	delete(peer.tags, graphBuiltID)
+	peer.tags[tag] = "sha256:" + strings.Repeat("b", 64)
 	peer.mu.Unlock()
 	remote = consume("start", "RUN_PARAMETER", `test "$VEYOPS_ARTIFACT_APP" = app:run-`+run)
 	obj(at(items(remote["nodes"])[0], "start", "execution"))["serverId"] = second
-	publish(13, remote)
-	input = object{"parameters": object{"artifact:VERSION": published}}
-	preview = post("preview", object{"version": 13, "inputs": input}, 201)
-	settle(object{"version": 13, "inputs": input, "expectedConfigurationHash": preview["configurationHash"], "idempotencyKey": uuid.NewString()}, "SUCCESS")
+	publish(14, remote)
+	args["version"] = 14
+	post("preview", args, 409)
+	peer.mu.Lock()
+	delete(peer.tags, tag)
+	peer.mu.Unlock()
+	preview = post("preview", args, 201)
+	settle(object{"version": 14, "inputs": input, "expectedConfigurationHash": preview["configurationHash"], "idempotencyKey": uuid.NewString()}, "SUCCESS")
 	peer.mu.Lock()
 	defer peer.mu.Unlock()
 	if peer.loads != 1 || peer.pulls != 1 || peer.tags["app:run-"+run] != graphBuiltID {
