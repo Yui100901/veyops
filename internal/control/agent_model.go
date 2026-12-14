@@ -20,9 +20,12 @@ type agentPrompt struct {
 	endpoint, model, key string
 	messages, tools      []object
 	requireTool          bool
+	expandedOutput       bool
 	grant                func(context.Context) (string, error)
 	verify               func(context.Context) error
 }
+
+var errAgentOutputLimit = reject(502, "模型答复达到输出上限，请精简要求或分步生成")
 
 type agentToolCall struct {
 	ID       string `json:"id"`
@@ -105,6 +108,9 @@ func callAgentModel(ctx context.Context, p agentPrompt) (agentReply, error) {
 		return empty, reject(502, "AI 模型选项无效")
 	}
 	body := object{"model": model, "messages": p.messages, "stream": false, "max_tokens": 4096}
+	if p.expandedOutput {
+		body["max_tokens"] = 8192
+	}
 	if len(p.tools) > 0 {
 		body["tools"] = p.tools
 	}
@@ -158,11 +164,25 @@ func callAgentModel(ctx context.Context, p agentPrompt) (agentReply, error) {
 	if err != nil || len(data) > limit {
 		return empty, reject(502, "AI 服务响应无效或过大")
 	}
-	var response struct{ Choices []struct{ Message object } }
-	if json.Unmarshal(data, &response) != nil || len(response.Choices) == 0 || response.Choices[0].Message == nil {
+	var response struct {
+		Choices []struct {
+			Message      object
+			FinishReason string `json:"finish_reason"`
+		}
+	}
+	if json.Unmarshal(data, &response) != nil || len(response.Choices) == 0 {
 		return empty, reject(502, "AI 服务响应格式无效")
 	}
-	candidate, err := modelCandidate(response.Choices[0].Message, key, len(p.tools) > 0)
+	choice := response.Choices[0]
+	// A truncated sequence may already contain a syntactically complete call.
+	// Discard the entire choice before any tools can be returned to the caller.
+	if choice.FinishReason == "length" {
+		return empty, errAgentOutputLimit
+	}
+	if choice.Message == nil {
+		return empty, reject(502, "AI 服务响应格式无效")
+	}
+	candidate, err := modelCandidate(choice.Message, key, len(p.tools) > 0)
 	if err != nil {
 		return empty, err
 	}

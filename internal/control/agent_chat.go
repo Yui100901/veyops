@@ -118,7 +118,16 @@ func (turn *chatTurn) ask(q *request, messages, tools []object, required bool) (
 		}
 		return nil
 	}
-	return callAgentModel(ctx, agentPrompt{endpoint: turn.conn.Endpoint, model: turn.conn.Model, key: turn.key, messages: messages, tools: tools, requireTool: required, grant: grant, verify: verify})
+	prompt := agentPrompt{endpoint: turn.conn.Endpoint, model: turn.conn.Model, key: turn.key, messages: messages, tools: tools, requireTool: required, grant: grant, verify: verify}
+	reply, err := callAgentModel(ctx, prompt)
+	if !errors.Is(err, errAgentOutputLimit) || turn.retriedOutputLimit || ctx.Err() != nil {
+		return reply, err
+	}
+	// One extra request per turn, with a fresh grant and the same deadline.
+	// Only repeat this completion, never the tools from previous rounds.
+	turn.retriedOutputLimit = true
+	prompt.expandedOutput = true
+	return callAgentModel(ctx, prompt)
 }
 
 func (turn *chatTurn) respond(q *request, state *string) (string, error) {
@@ -138,6 +147,9 @@ func (turn *chatTurn) respond(q *request, state *string) (string, error) {
 	}
 	for range 6 {
 		reply, err := turn.ask(q, msgs, definitions, required)
+		if errors.Is(err, errAgentOutputLimit) && hasDraft && !required {
+			return limit(err.Error())
+		}
 		if err != nil {
 			return "", err
 		}
