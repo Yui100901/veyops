@@ -276,8 +276,10 @@ func controlScenario(t *testing.T, driver, loc string) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer listen.Close()
 	host := object{"host": "127.0.0.1", "port": listen.Addr().(*net.TCPAddr).Port}
+	// Keep the same host key across alternative algorithm handshakes until
+	// the test explicitly rotates it.
+	var current atomic.Pointer[ssh.ServerConfig]
 	serve := func() {
 		t.Helper()
 		_, key, e := ed25519.GenerateKey(rand.Reader)
@@ -293,15 +295,26 @@ func controlScenario(t *testing.T, driver, loc string) {
 			return nil, fmt.Errorf("unexpected authentication")
 		}}
 		cfg.AddHostKey(sign)
-		go func() {
-			c, e := listen.Accept()
-			if e == nil {
-				defer c.Close()
-				ssh.NewServerConn(c, cfg)
-			}
-		}()
+		current.Store(cfg)
 	}
 	serve()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			c, e := listen.Accept()
+			if e != nil {
+				return
+			}
+			c.SetDeadline(time.Now().Add(5 * time.Second))
+			ssh.NewServerConn(c, current.Load())
+			c.Close()
+		}
+	}()
+	defer func() {
+		listen.Close()
+		<-done
+	}()
 	probe := data(call("POST", "servers/host-key/probe", host, 201))
 	server := data(call("POST", "servers", object{"name": "ssh", "host": host["host"], "port": host["port"], "credentialId": cred["id"], "username": "ops", "hostKeyAcceptanceToken": probe["acceptanceToken"]}, 201))
 	sid := field(server, "id")
@@ -315,6 +328,7 @@ func controlScenario(t *testing.T, driver, loc string) {
 	host["serverId"] = sid
 	serve()
 	changed := data(call("POST", "servers/host-key/probe", host, 201))
+	listen.Close()
 	if changed["matchesPrevious"] != false {
 		t.Fatal("missed changed SSH key")
 	}
