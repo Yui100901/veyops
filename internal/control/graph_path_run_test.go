@@ -138,6 +138,8 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	project, dir, file, full := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	put("update users set role='OPERATOR' where id='user'")
 	put("insert into projects(id,name,slug,created_by,created_at,updated_at) values(?,'demo','demo','user',0,0)", project)
+	service := uuid.NewString()
+	put("insert into services(id,project_id,name,slug,runtime_name,service_type,created_at,updated_at) values(?,?,'Site','site','demo.site','CUSTOM',0,0)", service, project)
 	put("insert into execution_graphs(id,project_id,revision,draft_json,created_at,updated_at) values(?,?,1,'{}',0,0)", project, project)
 	for _, d := range [][4]string{{dir, "site", "DIRECTORY", "out"}, {file, "note", "FILE", "out/readme"}, {full, "workspace", "DIRECTORY", "."}} {
 		put("insert into project_artifact_definitions(id,project_id,name,slug,kind,relative_path,description,created_at,updated_at) values(?,?,?,?,?,?,'',0,1)", d[0], project, d[1], d[1], d[2], d[3])
@@ -149,6 +151,9 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 			object{"id": "shell", "type": "SHELL", "name": "run", "shell": object{"command": command}},
 			object{"id": "end", "type": "END", "name": "end", "finish": object{"workspaceRetention": retention, "artifacts": outputs}},
 		}, "edges": []any{object{"from": "start", "to": "shell"}, object{"from": "shell", "to": "end"}}}
+		if version >= 2 && version <= 6 {
+			obj(at(items(flow["nodes"])[0], "start"))["release"] = object{"serviceId": service}
+		}
 		if version == 6 {
 			obj(at(items(flow["nodes"])[0], "start"))["environmentEntries"] = []any{
 				object{"kind": "SET", "environmentSetId": setID},
@@ -180,6 +185,7 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 				object{"id": "health", "type": "CHECK", "name": "verify", "shell": object{"command": `test "$(cat "$HOME/current/readme")" = v5`}},
 				object{"id": "finish", "type": "END", "name": "done", "finish": object{"workspaceRetention": "KEEP_ON_FAILURE", "artifacts": []any{}}},
 			}, "edges": []any{object{"from": "deliver", "to": "publish"}, object{"from": "publish", "to": "health"}, object{"from": "health", "to": "finish"}}}
+			obj(at(items(deliver["nodes"])[0], "start"))["release"] = object{"serviceId": service}
 			def["flows"] = append(items(def["flows"]), deliver)
 		}
 		put("insert into execution_graph_versions(id,graph_id,version,source_revision,definition_json,created_at,created_by) values(?,?,?,?,?,0,'user')", uuid.NewString(), project, version, version, encode(def))
@@ -290,6 +296,17 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	body = object{"version": 2, "inputs": inputs, "expectedConfigurationHash": preview["configurationHash"], "idempotencyKey": "consume"}
 	delivered := settle(body, "SUCCESS")
 	check(filepath.Join(home, ".veyops", "workspace", "demo", delivered, "proof"), "delivered")
+	discovery := func(host string, revision, suppressed int) {
+		t.Helper()
+		var n int
+		err := q.row(`select count(*) from service_runtime_discovery
+			where service_id=? and server_id=? and revision=? and attempts=0 and suppressed=?
+			and ((suppressed=0 and next_at is not null) or (suppressed=1 and next_at is null))`, service, host, revision, suppressed).Scan(&n)
+		if err != nil || n != 1 {
+			t.Fatalf("expected discovery on %s at revision %d, suppressed %d: %d %v", host, revision, suppressed, n, err)
+		}
+	}
+	discovery(server, 1, 0)
 	request := object{"version": 2, "inputs": inputs}
 	batch := post("preview-targets", request, 201)
 	move := func(from, to string) {
@@ -365,6 +382,12 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	put("update servers set username='ops' where id=?", server)
 	relayed := settle(body, "SUCCESS")
 	check(filepath.Join(secondHome, ".veyops", "workspace", "demo", relayed, "out", "readme"), "relayed")
+	// Neither a failed deployment nor successful BUILD-only runs are deployments.
+	discovery(server, 1, 0)
+	if err := q.row("select count(*) from service_runtime_discovery where service_id=?", service).Scan(&count); err != nil || count != 1 {
+		t.Fatal("unexpected discovery on another host", count, err)
+	}
+	put("update service_runtime_discovery set attempts=2,last_error='unavailable',next_at=null where service_id=?", service)
 	check(filepath.Join(whole, "out", "readme"), "release")
 	put("update execution_flow_runs set status='FAILED' where id=?", run)
 	post("preview", object{"version": 4, "inputs": inputs}, 409)
@@ -378,6 +401,11 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	}
 	body = object{"version": 6, "expectedConfigurationHash": preview["configurationHash"], "idempotencyKey": "secrets"}
 	secretRun := settle(body, "SUCCESS")
+	discovery(server, 2, 0)
+	put("update service_runtime_discovery set suppressed=1,next_at=null where service_id=?", service)
+	body["idempotencyKey"] = "manual-opt-out"
+	settle(body, "SUCCESS")
+	discovery(server, 2, 1)
 	var logKey, payload, raw string
 	if err := q.row("select t.log_file_key,t.payload_json,r.inputs_json from tasks t join execution_node_runs n on t.id=n.task_id join execution_flow_runs r on n.run_id=r.id where r.id=? and n.node_type='SHELL'", secretRun).Scan(&logKey, &payload, &raw); err != nil {
 		t.Fatal(err)
@@ -416,6 +444,8 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 		t.Fatal(err, events)
 	}
 	waitRun(child, "SUCCESS")
+	discovery(secondServer, 1, 0)
+	discovery(server, 2, 1)
 	check(filepath.Join(secondHome, "current", "readme"), "v5")
 	check(filepath.Join(secondHome, "dispatches"), "hit")
 	put("update project_artifact_definitions set updated_at=3 where id=?", dir)
