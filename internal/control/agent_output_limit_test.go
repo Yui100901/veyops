@@ -8,9 +8,22 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
+
+func TestAgentTextTail(t *testing.T) {
+	if got := agentTextTail("短文"); got != "短文" {
+		t.Fatal(got)
+	}
+	for _, ending := range []string{"结束", "结束!", "结束!!", "结束!!!"} {
+		tail := agentTextTail("开头" + strings.Repeat("🧪", agentHistoryBytes/4) + ending)
+		if !utf8.ValidString(tail) || len(tail) > agentHistoryBytes || !strings.HasSuffix(tail, ending) || strings.Contains(tail, "开头") {
+			t.Fatal("long text tail dropped the ending or split a Unicode character")
+		}
+	}
+}
 
 func TestAgentOutputLimit(t *testing.T) {
 	entry := os.Getenv("VEYOPS_TEST_AGENT_ENTRY")
@@ -27,32 +40,35 @@ func TestAgentOutputLimit(t *testing.T) {
 			return object{"content": nil, "tool_calls": []object{{"id": id, "type": "function", "function": object{"name": draftGraphTool, "arguments": args}}}}
 		}
 		args := encode(object{"projectId": project, "name": "demo", "buildCommand": "true"})
-		type step struct {
-			budget   int
-			response string
-		}
 		for _, tc := range []struct {
 			name, mode    string
-			steps         []step
+			steps         []string
 			status, tools int
 			text          string
 		}{
-			{"complete_call_truncated", "READ_ONLY", []step{{4096, "truncated-draft"}, {8192, "draft"}, {4096, "answer"}}, 201, 1, "done"},
-			{"partial_args", "READ_ONLY", []step{{4096, "partial"}, {8192, "answer"}}, 201, 0, "done"},
-			{"still_truncated", "READ_ONLY", []step{{4096, "empty"}, {8192, "partial"}}, 502, 0, "分步生成"},
-			{"invalid_arguments", "READ_ONLY", []step{{4096, "invalid"}}, 502, 0, "AI 工具调用无效"},
-			{"one_retry_per_turn", "READ_ONLY", []step{{4096, "empty"}, {8192, "draft"}, {4096, "partial"}}, 201, 1, "候选草稿"},
-			{"keep_prior_receipt", "READ_ONLY", []step{{4096, "draft"}, {4096, "empty"}, {8192, "answer"}}, 201, 1, "done"},
-			{"provider_unavailable", "READ_ONLY", []step{{4096, "unavailable"}}, 502, 0, "AI 服务请求失败"},
-			{"recheck_authorization", "CONFIRM", []step{{4096, "revoke"}}, 409, 0, ""},
+			{"continue_text", "READ_ONLY", []string{"prefix", "suffix"}, 201, 0, "前文后文"},
+			{"text_still_incomplete", "READ_ONLY", []string{"prefix", "second-prefix"}, 201, 0, "回复「继续」"},
+			{"continued_text_only", "READ_ONLY", []string{"prefix", "draft"}, 502, 0, "响应格式无效"},
+			{"repeat_prefix", "READ_ONLY", []string{"prefix", "repeat"}, 201, 0, "前文后文"},
+			{"redact_join", "READ_ONLY", []string{"split-key", "key-tail"}, 201, 0, "[REDACTED]"},
+			{"complete_call_truncated", "READ_ONLY", []string{"truncated-draft", "draft", "answer"}, 201, 1, "done"},
+			{"partial_args", "READ_ONLY", []string{"partial", "answer"}, 201, 0, "done"},
+			{"still_truncated", "READ_ONLY", []string{"empty", "partial"}, 502, 0, "分步生成"},
+			{"invalid_arguments", "READ_ONLY", []string{"invalid"}, 502, 0, "AI 工具调用无效"},
+			{"one_retry_per_turn", "READ_ONLY", []string{"empty", "draft", "partial"}, 201, 1, "候选草稿"},
+			{"keep_prior_receipt", "READ_ONLY", []string{"draft", "empty", "answer"}, 201, 1, "done"},
+			{"provider_unavailable", "READ_ONLY", []string{"unavailable"}, 502, 0, "AI 服务请求失败"},
+			{"recheck_authorization", "CONFIRM", []string{"revoke"}, 409, 0, ""},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				c := f.post(t, "conversations", object{"title": tc.name, "mode": tc.mode}, 201)
 				var calls atomic.Int32
 				provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					var input struct {
-						Tokens   int `json:"max_tokens"`
-						Messages []object
+						Tokens           json.RawMessage `json:"max_tokens"`
+						CompletionTokens json.RawMessage `json:"max_completion_tokens"`
+						Tools            []object
+						Messages         []object
 					}
 					if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 						t.Error(err)
@@ -65,17 +81,41 @@ func TestAgentOutputLimit(t *testing.T) {
 						return
 					}
 					s := tc.steps[i]
-					if input.Tokens != s.budget {
-						t.Errorf("call %d: token limit %d, want %d", i+1, input.Tokens, s.budget)
+					if input.Tokens != nil || input.CompletionTokens != nil {
+						t.Errorf("call %d: unexpected token cap", i+1)
+					}
+					textOnly := i > 0 && (tc.steps[i-1] == "prefix" || tc.steps[i-1] == "split-key")
+					if textOnly {
+						if len(input.Tools) != 0 || len(input.Messages) < 3 || input.Messages[len(input.Messages)-2]["role"] != "assistant" || !strings.Contains(field(input.Messages[len(input.Messages)-1], "content"), "接续") {
+							t.Error("unsafe text continuation")
+						}
+					} else if len(input.Tools) == 0 {
+						t.Error("missing authorized tools")
+					}
+					if i > 0 && (tc.steps[i-1] == "partial" || tc.steps[i-1] == "empty" || tc.steps[i-1] == "truncated-draft") && !strings.Contains(field(input.Messages[len(input.Messages)-1], "content"), "精简") {
+						t.Error("missing recovery instruction")
 					}
 					if strings.Contains(encode(input.Messages), "never-dispatch") {
 						t.Error("truncated choice leaked into context")
 					}
 					reason := "length"
 					message := object{"content": nil, "reasoning_content": "never-dispatch"}
-					switch s.response {
+					switch s {
+					case "prefix":
+						message = object{"content": "前文", "tool_calls": []object{}}
+					case "suffix":
+						reason, message = "stop", object{"content": "后文"}
+					case "repeat":
+						reason, message = "stop", object{"content": "前文后文"}
+					case "second-prefix":
+						message = object{"content": "后文"}
+					case "split-key":
+						message = object{"content": "fixture-li"}
+					case "key-tail":
+						reason, message = "stop", object{"content": "mit-key"}
 					case "truncated-draft":
 						message = tool("never-dispatch", args)
+						message["content"] = "never-dispatch"
 					case "draft":
 						reason, message = "tool_calls", tool("accepted", args)
 					case "answer":
@@ -94,7 +134,7 @@ func TestAgentOutputLimit(t *testing.T) {
 							t.Error(err)
 						}
 					default:
-						t.Errorf("unknown response %q", s.response)
+						t.Errorf("unknown response %q", s)
 					}
 					_ = json.NewEncoder(w).Encode(object{"choices": []object{{"message": message, "finish_reason": reason}}})
 				}))
@@ -102,7 +142,7 @@ func TestAgentOutputLimit(t *testing.T) {
 				f.post(t, "providers", object{"name": tc.name, "model": "fixture", "baseUrl": provider.URL + "/v1", "apiKey": "fixture-limit-key", "enabled": true, "timeoutSeconds": 10}, 201)
 				req := object{"message": "draft", "conversationId": c["id"], "runId": uuid.NewString()}
 				resp := f.do("POST", "chat", req)
-				if resp.Code != tc.status || !strings.Contains(resp.Body.String(), tc.text) || strings.Contains(resp.Body.String(), "never-dispatch") {
+				if resp.Code != tc.status || !strings.Contains(resp.Body.String(), tc.text) || strings.Contains(resp.Body.String(), "never-dispatch") || strings.Contains(resp.Body.String(), "fixture-limit-key") || strings.Contains(resp.Body.String(), "前文前文") {
 					t.Fatalf("got %d %s", resp.Code, resp.Body.String())
 				}
 				if tc.status == 201 {

@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -123,11 +124,32 @@ func (turn *chatTurn) ask(q *request, messages, tools []object, required bool) (
 	if !errors.Is(err, errAgentOutputLimit) || turn.retriedOutputLimit || ctx.Err() != nil {
 		return reply, err
 	}
-	// One extra request per turn, with a fresh grant and the same deadline.
-	// Only repeat this completion, never the tools from previous rounds.
+	// One recovery request per user turn, under the original deadline and
+	// with a fresh grant. Never replay tools from previous rounds.
 	turn.retriedOutputLimit = true
-	prompt.expandedOutput = true
-	return callAgentModel(ctx, prompt)
+	prompt.messages = slices.Clip(messages)
+	if reply.Text == "" {
+		prompt.messages = append(prompt.messages, object{"role": "user", "content": "上一次输出被截断，未采用该次输出的任何工具调用。请精简回复，需要工具时只请求下一步必要的完整调用，不要重复已有回执的操作。"})
+		return callAgentModel(ctx, prompt)
+	}
+	// Continuations can only contribute text, never a tool call.
+	prompt.tools = nil
+	prompt.messages = append(prompt.messages,
+		object{"role": "assistant", "content": agentTextTail(reply.Text)},
+		object{"role": "user", "content": "上一段文字被截断。请从最后一个字符接续原答复，仅输出余下文字，不重复前文，不使用工具。"})
+	next, err := callAgentModel(ctx, prompt)
+	if err != nil && !errors.Is(err, errAgentOutputLimit) {
+		return agentReply{}, err
+	}
+	suffix := strings.TrimPrefix(next.Text, reply.Text)
+	if len(reply.Text)+len(suffix) > agentWireLimit {
+		return reply, errAgentOutputLimit
+	}
+	reply.Text = redactModelText(reply.Text+suffix, turn.key)
+	if suffix == "" {
+		return reply, errAgentOutputLimit
+	}
+	return reply, err
 }
 
 func (turn *chatTurn) respond(q *request, state *string) (string, error) {
@@ -147,8 +169,13 @@ func (turn *chatTurn) respond(q *request, state *string) (string, error) {
 	}
 	for range 6 {
 		reply, err := turn.ask(q, msgs, definitions, required)
-		if errors.Is(err, errAgentOutputLimit) && hasDraft && !required {
-			return limit(err.Error())
+		if errors.Is(err, errAgentOutputLimit) && !required {
+			if reply.Text != "" {
+				return reply.Text + "\n\n（模型输出仍未完成，可回复「继续」接着查看。）", nil
+			}
+			if hasDraft {
+				return limit(err.Error())
+			}
 		}
 		if err != nil {
 			return "", err
