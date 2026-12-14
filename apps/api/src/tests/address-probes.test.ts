@@ -205,23 +205,30 @@ async function checkProbes(url?: string) {
         .send({ ...select, serverIds: [randomUUID()] })
         .expect(400);
       const run = (await logged.post(diagnostics).send(select).expect(201)).body.data;
-      for (let i = 0; i < 100 && check.mock.callCount() < 2; i++) await pause(10);
       const read = async () => (await viewer.get(diagnostics).expect(200)).body.data[0];
-      const partial = await read();
-      assert.equal(partial.id, run.reportId);
+      // Transport calls can start before their database transactions commit.
+      const waitForReceipt = async (location: string) => {
+        for (let i = 0; i < 100; i++) {
+          const report = await read();
+          assert.equal(report.id, run.reportId);
+          if (
+            check.mock.callCount() === 2 &&
+            report.locations.find((l: { id: string }) => l.id === location)?.result
+          )
+            return report;
+          await pause(10);
+        }
+        assert.fail(`Missing diagnostic receipt for ${location}`);
+      };
+      const partial = await waitForReceipt('manager');
       assert.equal(
         partial.locations.find((l: { id: string }) => l.id === 'manager').result.httpStatus,
         200,
       );
       assert.equal(partial.locations.find((l: { id: string }) => l.id === ssh).result, null);
       release();
-      for (
-        let i = 0;
-        i < 100 && !(await read()).locations.every((l: { result: unknown }) => l.result);
-        i++
-      )
-        await pause(10);
-      const final = await read();
+      const final = await waitForReceipt(ssh);
+      assert.ok(final.locations.every((l: { result: unknown }) => l.result));
       assert.equal(
         final.locations.find((l: { id: string }) => l.id === ssh).result.category,
         'LOCATION',
