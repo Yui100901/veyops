@@ -1,0 +1,2 @@
+# These files are run by Linux shells, including scripts embedded by Go.
+*.sh text eol=lf
