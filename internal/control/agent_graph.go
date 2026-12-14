@@ -36,7 +36,12 @@ func agentGraphSchema() object {
 			"projectId": text, "name": text, "repositoryId": text, "ref": fields(object{"kind": object{"type": "string", "enum": []string{"BRANCH", "TAG", "COMMIT"}}, "value": text}, "kind", "value"),
 			"serviceId": text, "newService": proposal, "serverIds": ids, "environmentSetIds": ids,
 			"artifactIds": ids, "newArtifacts": object{"type": "array", "maxItems": 20, "items": output},
-			"installCommand": text, "buildCommand": text, "dockerfilePath": text, "deployCommand": text,
+			"installCommand": text, "buildCommand": text, "dockerfilePath": text,
+			"deployCommand": object{
+				"type": "string",
+				"description": "部署本次构建时，引用已选产物的 environmentVariable。新产物的变量名为 VEYOPS_ARTIFACT_ 加 slug 大写，每段连续的非字母数字替换为一个下划线。" +
+					"例如镜像 team/web-api 用 \"$VEYOPS_ARTIFACT_TEAM_WEB_API\"，不要改用 latest 或自行假定镜像变量。关联服务后用 \"$VEYOPS_SERVICE_RUNTIME_NAME\" 命名容器或 systemd 服务。未提供的参数须显式检查，缺失时停止。",
+			},
 		}, "projectId", "name"),
 	}}
 }

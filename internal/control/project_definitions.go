@@ -10,6 +10,14 @@ import (
 
 var artifactEnvSeparators = regexp.MustCompile(`[^A-Z0-9]+`)
 
+func artifactEnvKey(slug string) string {
+	return artifactEnvSeparators.ReplaceAllString(strings.ToUpper(slug), "_")
+}
+
+func artifactVariable(slug string) string {
+	return "VEYOPS_ARTIFACT_" + artifactEnvKey(slug)
+}
+
 func (q *request) definitionViews(project, id string) ([]object, error) {
 	query := `select d.id,d.project_id as "projectId",d.name,d.slug,p.slug as parent,d.description,d.kind,d.relative_path as "relativePath",d.created_at as "createdAt",d.updated_at as "updatedAt",l.service_id from project_artifact_definitions d join projects p on p.id=d.project_id left join project_artifact_definition_services l on l.artifact_definition_id=d.id where d.project_id=?`
 	args := []any{project}
@@ -31,7 +39,7 @@ func (q *request) definitionViews(project, id string) ([]object, error) {
 			d = r
 			d["serviceIds"] = []string{}
 			slug := field(d, "slug")
-			d["environmentVariable"] = "VEYOPS_ARTIFACT_" + artifactEnvSeparators.ReplaceAllString(strings.ToUpper(slug), "_")
+			d["environmentVariable"] = artifactVariable(slug)
 			d["qualifiedIdentifier"] = field(d, "parent") + "/" + slug
 			delete(d, "parent")
 			delete(d, "service_id")

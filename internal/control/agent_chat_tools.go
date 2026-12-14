@@ -128,6 +128,9 @@ func (q *request) agentAttachment(ref object) (object, error) {
 	if len(rows) != 1 {
 		return nil, reject(404, "关注资源已删除")
 	}
+	if ref["kind"] == "ARTIFACT_DEFINITION" {
+		rows[0]["environmentVariable"] = artifactVariable(field(rows[0], "slug"))
+	}
 	return object{"resource": ref, "summary": rows[0]}, nil
 }
 
@@ -150,7 +153,7 @@ func (turn *chatTurn) tools() ([]object, map[string]bool) {
 	}
 	add("list_projects", "查询用户可见的项目名称、标识和 ID。", "", "REPOSITORY", "SERVICE", "PIPELINE")
 	add("get_project", "查询指定项目的仓库、默认分支、服务和环境。", "projectId", "REPOSITORY", "SERVICE", "PIPELINE")
-	add("list_project_resources", "查询项目产物及变量集合的标识，不返回变量值。", "projectId")
+	add("list_project_resources", "查询项目产物、引用产物时的变量名及变量集合标识，不返回变量值。", "projectId")
 	add("list_execution_flows", "列出项目当前发布的执行流。", "projectId", "SERVICE")
 	if (turn.scope.Role == "ADMIN" || turn.scope.Role == "OPERATOR") && (turn.mode == "CONFIRM" || turn.mode == "FULL_CONTROL") && (kind == "" || kind == "SERVICE") {
 		defs = append(defs, agentFlowSchema())
@@ -357,6 +360,9 @@ func (turn *chatTurn) projectTool(q *request, id, name string, scopes map[string
 		artifacts, err := q.rows("select id,name,slug,kind from project_artifact_definitions where project_id=? order by slug,id limit 200", id)
 		if err != nil {
 			return nil, err
+		}
+		for _, a := range artifacts {
+			a["environmentVariable"] = artifactVariable(field(a, "slug"))
 		}
 		sets, err := q.rows("select id,name,revision from project_environment_sets where project_id=? and archived_at is null order by name,id limit 200", id)
 		if err != nil {
