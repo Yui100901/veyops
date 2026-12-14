@@ -102,7 +102,8 @@ export async function withCleanupPreview(
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
-    await rm(dir, { recursive: true, force: true });
+    // testGateway registers its exit hook first. SQLite stays locked until then on Windows.
+    t.after(() => rm(dir, { recursive: true, force: true }));
   }
 }
 

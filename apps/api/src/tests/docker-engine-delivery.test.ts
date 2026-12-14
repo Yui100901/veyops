@@ -63,6 +63,8 @@ test('Docker context honors Dockerfile-specific ignores and ordered exceptions w
   }
   await symlink('/etc/passwd', join(root, 'Badfile'));
   await assert.rejects(buildContext(fs, root, 'Badfile', new AbortController().signal), /控制文件/);
+  for (const file of ['../Dockerfile', '..\\Dockerfile', 'C:/Dockerfile', '/Dockerfile'])
+    await assert.rejects(buildContext(fs, root, file, new AbortController().signal), /超出工作区/);
 });
 test('local and SFTP build adapters stop on stream failure, reject stale tags and respect cancellation', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'veyops-build-'));
@@ -79,7 +81,7 @@ test('local and SFTP build adapters stop on stream failure, reject stale tags an
     const cancel = new AbortController();
     let reads = 0;
     const opts = {
-      directory: root,
+      directory: input === 'local' ? root : '/workspace/source',
       dockerfile: 'Dockerfile',
       reference: 'fixture:run',
       secrets: ['private-value'],

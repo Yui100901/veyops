@@ -44,6 +44,8 @@ VEYOPS_BINARY="$PWD/artifacts/veyops" node tools/go-wave7/route-ownership.cjs ar
 
 ## 验收证据
 
+本机复测时用独立的测试库。运行 `npm test` 前确认 `git`、`tar` 和 `openssl` 在当前终端的 `PATH` 中，TLS 用例会用 OpenSSL 签发临时证书。Windows 可将 Git for Windows 的 `usr\bin` 追加到 `PATH` 末尾，保留系统自带的 `tar.exe` 处理盘符路径。设置 `VEYOPS_TEST_POSTGRES_URL` 后，按[数据库配置](go-install.md)核对 `pg_dump --version`、`pg_restore --version` 和测试库主版本。
+
 [最终切换工作流](../.github/workflows/go-cutover.yml)在 migration/go-core 向 main 提交时对同一修订复跑 Go、Docker Engine、Git 和负载对照。检查本次运行的全部任务与附件，尤其是具名双库测试、真实 OpenSSH、rootful 和 rootless Engine、双 daemon、Registry、受限磁盘、浏览器和安装包恢复。普通 Go 测试会跳过缺少专用资源的用例，相关专项任务单独建立环境并核查结果。切换前还应查看性能报告中的 `needsReview`。
 
 [集成期间的双库三轮对照](https://github.com/Yui100901/veyops/actions/runs/48988851751)使用 1、10、50 个主机登记与 1、20、100 个日志订阅者。下表给出端到端 p95 的三轮中位数，单位为毫秒。每格依次为 Go 和 TS。
