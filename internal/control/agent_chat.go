@@ -129,6 +129,13 @@ func (turn *chatTurn) respond(q *request, state *string) (string, error) {
 	definitions, allowed := turn.tools()
 	required := turn.page["kind"] == "COMMAND_TARGETS"
 	used := 0
+	hasDraft := false
+	limit := func(reason string) (string, error) {
+		if hasDraft && !required {
+			return reason + "。本轮未完成，已有候选草稿保存在工具回执中。请逐项核对后再采用。", nil
+		}
+		return "", reject(502, reason+"，请查看已登记的结果")
+	}
 	for range 6 {
 		reply, err := turn.ask(q, msgs, definitions, required)
 		if err != nil {
@@ -150,7 +157,7 @@ func (turn *chatTurn) respond(q *request, state *string) (string, error) {
 		}
 		used += len(reply.Calls)
 		if used > 16 {
-			return "", reject(502, "本轮工具调用超过上限，请缩小范围")
+			return limit("本轮工具调用超过上限")
 		}
 		msgs = append(msgs, object{"role": "assistant", "content": reply.Text, "tool_calls": reply.Calls})
 		for _, c := range reply.Calls {
@@ -172,10 +179,17 @@ func (turn *chatTurn) respond(q *request, state *string) (string, error) {
 				}
 				return "已生成待确认的操作提案。请核对目标服务器和操作内容，确认后才会创建任务。", nil
 			}
+			// Count only successful receipts. Recommendations and invalid
+			// inputs can come back from the same tools without any draft.
+			if !hasDraft && (c.Function.Name == draftGraphTool || c.Function.Name == suggestPlanTool) {
+				receipt, err := parseObject(result)
+				hasDraft = err == nil && receipt["draftOnly"] == true && receipt["definition"] != nil &&
+					(receipt["type"] == "PROJECT_GRAPH" || receipt["type"] == "OPERATION_PLAN")
+			}
 			msgs = append(msgs, object{"role": "tool", "tool_call_id": c.ID, "content": result})
 		}
 	}
-	return "", reject(502, "达到本轮工具调用轮数上限，请查看已登记的结果")
+	return limit("达到本轮工具调用轮数上限")
 }
 
 func (turn *chatTurn) dispatch(q *request, c agentToolCall) (string, error) {
@@ -225,7 +239,10 @@ func (turn *chatTurn) dispatch(q *request, c agentToolCall) (string, error) {
 		value, err = turn.read(q, func(r *request) (any, error) { return turn.readTool(r, call.Tool, args) })
 	}
 	var bad *problem
-	if errors.As(err, &bad) && bad.status >= 400 && bad.status < 500 && bad.status != 409 {
+	var hint draftInputHint
+	if errors.As(err, &hint) {
+		value, err = object{"error": hint.Error()}, nil
+	} else if errors.As(err, &bad) && bad.status >= 400 && bad.status < 500 && bad.status != 409 {
 		value, err = object{"error": "资源不可用或请求超出授权范围，请核对参数"}, nil
 	}
 	if err != nil {

@@ -178,7 +178,7 @@ func (index graphResourceIndex) checkFlowArtifacts(flow, start object) object {
 		if issue != nil {
 			return issue
 		}
-		suffix := artifactEnvSeparators.ReplaceAllString(strings.ToUpper(field(def, "slug")), "_")
+		suffix := artifactEnvKey(field(def, "slug"))
 		names := []string{suffix}
 		if key := field(input, "key"); key != "" && key != suffix {
 			names = append(names, key)

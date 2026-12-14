@@ -10,6 +10,12 @@ import (
 
 const draftGraphTool = "draft_execution_graph"
 
+// Only static input guidance can be passed back to the model. Never include
+// supplied values, authorization failures or errors from resource lookups.
+type draftInputHint string
+
+func (h draftInputHint) Error() string { return string(h) }
+
 var agentServiceTypes = []string{"WEB", "API", "WORKER", "SCHEDULED_JOB", "STATIC_SITE", "DOCKER_SERVICE", "CUSTOM"}
 
 func agentGraphSchema() object {
@@ -19,18 +25,23 @@ func agentGraphSchema() object {
 		return object{"type": "object", "additionalProperties": false, "properties": props, "required": required}
 	}
 	proposal := fields(object{
-		"name": text, "slug": text, "serviceType": object{"type": "string", "enum": agentServiceTypes},
+		"name": text, "slug": object{"type": "string", "pattern": resourceSlug.String()}, "serviceType": object{"type": "string", "enum": agentServiceTypes},
 		"port": object{"type": "integer", "minimum": 1, "maximum": 65535}, "protocol": object{"type": "string", "enum": []string{"http", "https"}},
 	}, "name", "slug", "serviceType")
 	output := fields(object{"name": text, "slug": text, "kind": object{"type": "string", "enum": []string{"DIRECTORY", "FILE", "DOCKER_IMAGE"}}, "relativePath": text}, "name", "slug", "kind")
 	return object{"type": "function", "function": object{
 		"name":        draftGraphTool,
-		"description": "为指定项目生成一条待人工采用的草稿，绝不发布或运行。先查询实际资源 ID。服务器可不选。已有服务与新服务二选一。buildCommand、dockerfilePath 或 deployCommand 至少一个。构建默认在所选仓库目录，部署在工作区。产物路径相对工作区。已有产物填 artifactIds，新产物填 newArtifacts。禁止凭据。",
+		"description": "一次生成一条待采用的串行草稿，不发布或运行。先查询资源 ID。分析过仓库后省略 ref，系统锁定已分析的提交。服务器可不选。已有服务用 serviceId，新服务用 newService，不能同时填。构建命令、dockerfilePath 或 deployCommand 至少一个。构建在仓库子目录，部署在工作区。文件和目录产物的 relativePath 相对工作区，包含仓库目录。DOCKER_IMAGE 使用不带标签的镜像仓库名作 slug，不填 relativePath。artifactIds 和 newArtifacts 均登记本次产物。不能创建触发器、并行分支或上游和历史产物引用。禁止凭据。",
 		"parameters": fields(object{
 			"projectId": text, "name": text, "repositoryId": text, "ref": fields(object{"kind": object{"type": "string", "enum": []string{"BRANCH", "TAG", "COMMIT"}}, "value": text}, "kind", "value"),
 			"serviceId": text, "newService": proposal, "serverIds": ids, "environmentSetIds": ids,
 			"artifactIds": ids, "newArtifacts": object{"type": "array", "maxItems": 20, "items": output},
-			"installCommand": text, "buildCommand": text, "dockerfilePath": text, "deployCommand": text,
+			"installCommand": text, "buildCommand": text, "dockerfilePath": text,
+			"deployCommand": object{
+				"type": "string",
+				"description": "部署本次构建时，引用已选产物的 environmentVariable。新产物的变量名为 VEYOPS_ARTIFACT_ 加 slug 大写，每段连续的非字母数字替换为一个下划线。" +
+					"例如镜像 team/web-api 用 \"$VEYOPS_ARTIFACT_TEAM_WEB_API\"，不要改用 latest 或自行假定镜像变量。关联服务后用 \"$VEYOPS_SERVICE_RUNTIME_NAME\" 命名容器或 systemd 服务。未提供的参数须显式检查，缺失时停止。",
+			},
 		}, "projectId", "name"),
 	}}
 }
@@ -52,7 +63,7 @@ func agentGraphIDs(input object, key string) ([]string, error) {
 }
 
 func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string]proposalScope) (object, error) {
-	invalid := reject(400, "请核对执行链名称、资源、构建与部署配置")
+	invalid := draftInputHint("请核对草稿名称、资源 ID 及构建或部署命令。省略不使用的字段，不要填空字符串或凭据。")
 	project := field(args, "projectId")
 	if !known(args, "projectId", "name", "repositoryId", "ref", "serviceId", "newService", "serverIds", "environmentSetIds", "artifactIds", "newArtifacts", "installCommand", "buildCommand", "dockerfilePath", "deployCommand") || !agentPolicyID(project) || !stringField(args, "name", 1, 100, false) || strings.TrimSpace(field(args, "name")) == "" {
 		return nil, invalid
@@ -88,7 +99,7 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	}
 	svc, repo := field(args, "serviceId"), field(args, "repositoryId")
 	if svc != "" && args["newService"] != nil || repo == "" && args["ref"] != nil {
-		return nil, invalid
+		return nil, draftInputHint("serviceId 与 newService 不能同时填写。指定 ref 时必须选择 repositoryId。")
 	}
 	binding := object{"serviceId": svc, "repositoryId": repo, "environmentSetIds": sets, "artifactIds": outputs, "serverIds": servers}
 	// Normalize slices and numbers to the same types as persisted tool receipts.
@@ -115,7 +126,7 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	if args["newService"] != nil {
 		v := obj(args["newService"])
 		if !known(v, "name", "slug", "serviceType", "port", "protocol") || !stringField(v, "name", 1, 100, false) || !resourceSlug.MatchString(field(v, "slug")) || !slices.Contains(agentServiceTypes, field(v, "serviceType")) {
-			return nil, invalid
+			return nil, draftInputHint("newService 需要 name、serviceType 和 slug。slug 最多 63 位，以小写字母或数字开头，仅允许小写字母、数字和短横线。")
 		}
 		svc = uuid.NewString()
 		entry := object{"id": svc, "slug": v["slug"], "name": v["name"], "serviceType": v["serviceType"]}
@@ -126,7 +137,7 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 				protocol = field(v, "protocol")
 			}
 			if !ok || port < 1 || port > 65535 || port != float64(int(port)) || protocol != "http" && protocol != "https" {
-				return nil, invalid
+				return nil, draftInputHint("newService 的 port 必须是 1 到 65535 之间的整数，protocol 只支持 http 或 https。不确定时同时省略两项。")
 			}
 			entry["ports"] = []object{{"port": port, "protocol": protocol}}
 		}
@@ -158,7 +169,7 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 		}
 		if sha != "" {
 			if ref := obj(args["ref"]); args["ref"] != nil && (ref["kind"] != "COMMIT" || ref["value"] != sha) {
-				return nil, invalid
+				return nil, draftInputHint("该仓库已锁定提交。省略 ref 即可沿用本轮分析的提交，不能再改用分支或标签。")
 			}
 			src["ref"] = object{"kind": "COMMIT", "value": sha}
 		}
@@ -183,7 +194,7 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	if args["deployCommand"] != nil {
 		add("SHELL", "部署命令")["shell"] = object{"command": args["deployCommand"]}
 	} else if buildID == nil {
-		return nil, invalid
+		return nil, draftInputHint("至少提供 installCommand、buildCommand、dockerfilePath 或 deployCommand 之一。")
 	}
 	proposed := []object{}
 	for _, raw := range items(args["newArtifacts"]) {
@@ -193,7 +204,7 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 		}
 		spec, err := definitionFields(o)
 		if err != nil {
-			return nil, err
+			return nil, draftInputHint("请核对 newArtifacts 的 name、slug、kind。FILE 和 DIRECTORY 使用工作区相对路径，DOCKER_IMAGE 的 slug 为不带标签的镜像仓库名且必须省略 relativePath。")
 		}
 		if _, used := grant.slugs[spec.slug]; used {
 			return nil, invalid

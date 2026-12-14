@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"regexp"
-	"strings"
 
 	"github.com/Yui100901/veyops/internal/taskworker"
 )
@@ -59,7 +58,7 @@ func (q *request) graphPathBindings(in graphStart, config, end object) (*graphPa
 		if !d.ValidInput() {
 			return nil, reject(400, "产物定义无效")
 		}
-		suffix := artifactEnvSeparators.ReplaceAllString(strings.ToUpper(d.Name), "_")
+		suffix := artifactEnvKey(d.Name)
 		key, param := suffix, "artifact:"+d.ID
 		if entry["key"] != nil {
 			key = field(entry, "key")

@@ -23,6 +23,33 @@ func TestAgentChatGraph(t *testing.T) {
 	controlDatabases(t, testAgentGraph)
 }
 
+func TestAgentArtifactVariableNames(t *testing.T) {
+	schema := encode(agentGraphSchema())
+	if !strings.Contains(schema, "VEYOPS_SERVICE_RUNTIME_NAME") || !strings.Contains(schema, "VEYOPS_ARTIFACT_TEAM_WEB_API") {
+		t.Error("missing deployment variable guidance")
+	}
+	controlDatabases(t, func(t *testing.T, driver, loc string) {
+		f := setupChat(t, driver, loc)
+		project, id := uuid.NewString(), uuid.NewString()
+		f.put(t, "insert into projects(id,name,slug,created_by,created_at,updated_at) values(?, 'web','web','u',1,1)", project)
+		f.put(t, "insert into project_artifact_definitions(id,project_id,name,slug,kind,description,created_at,updated_at) values(?,?,'API','team/web--api','DOCKER_IMAGE','private-note',1,1)", id, project)
+		attachment, err := f.q.agentAttachment(object{"kind": "ARTIFACT_DEFINITION", "id": id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resources, err := (&chatTurn{}).projectTool(f.q, project, "list_project_resources", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, data := range []any{attachment, resources} {
+			s := encode(data)
+			if !strings.Contains(s, `"environmentVariable":"VEYOPS_ARTIFACT_TEAM_WEB_API"`) || strings.Contains(s, "private-note") {
+				t.Errorf("unexpected artifact projection: %s", s)
+			}
+		}
+	})
+}
+
 func testAgentGraph(t *testing.T, driver, loc string) {
 	f := setupChat(t, driver, loc)
 	project, repo, server, cred := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
