@@ -12,8 +12,7 @@ import (
 )
 
 func TestSchedulerStartupAndShadow(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
+	const timeout = 20 * time.Second
 	addr, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -29,12 +28,14 @@ func TestSchedulerStartupAndShadow(t *testing.T) {
 	t.Setenv("GO_READ_ROUTES", "")
 	t.Setenv("ENCRYPTION_KEY", strings.Repeat("ab", 32))
 	t.Setenv("WORKER_ENABLED", "true")
-	db, err := database(ctx, false)
+	setup, cancelSetup := context.WithTimeout(t.Context(), timeout)
+	defer cancelSetup()
+	db, err := database(setup, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(ctx); err != nil {
+	if err := db.Migrate(setup); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ module, table, executor string }{
@@ -51,13 +52,19 @@ func TestSchedulerStartupAndShadow(t *testing.T) {
 		{"service-protection-scheduler", "service_protection_configs", "ts"},
 	} {
 		t.Run(tc.module+"-"+tc.executor, func(t *testing.T) {
+			// Each startup probe owns its deadline. SQLite schema changes under
+			// the race detector can otherwise consume later probes' time.
+			ctx, cancel := context.WithTimeout(t.Context(), timeout)
+			defer cancel()
 			t.Setenv("GO_CONTROL_MODULES", tc.module)
 			t.Setenv("TASK_EXECUTOR", tc.executor)
 			if _, err := db.ExecContext(ctx, "alter table "+tc.table+" rename to unavailable_scheduler_table"); err != nil {
 				t.Fatal(err)
 			}
 			defer func() {
-				if _, err := db.ExecContext(ctx, "alter table unavailable_scheduler_table rename to "+tc.table); err != nil {
+				restore, stop := context.WithTimeout(t.Context(), timeout)
+				defer stop()
+				if _, err := db.ExecContext(restore, "alter table unavailable_scheduler_table rename to "+tc.table); err != nil {
 					t.Error(err)
 				}
 			}()
@@ -68,6 +75,8 @@ func TestSchedulerStartupAndShadow(t *testing.T) {
 	}
 	// In a read-only shadow neither the embedded consumer nor the independent
 	// protection scheduler may touch their ledgers, even when both are configured.
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
+	defer cancel()
 	t.Setenv("TASK_EXECUTOR", "go")
 	t.Setenv("WORKER_ENABLED", "false")
 	t.Setenv("GO_CONTROL_MODULES", "address-sampling,inspection-history,operation-schedules,service-protection-scheduler")
