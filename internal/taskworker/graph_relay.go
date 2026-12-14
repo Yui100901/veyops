@@ -200,7 +200,8 @@ func (r graphRelay) normalize(ctx context.Context, wire *os.File, scratch, marke
 		if p.archive != nil {
 			archive = p.archive.digest
 		}
-		if err := workspace.Restore(ctx, wire, dir, archive, want, p.links() == "yes"); err != nil {
+		verified, err := workspace.RestoreForTar(ctx, wire, dir, archive, want, p.links() == "yes")
+		if err != nil {
 			return err
 		}
 		if r.history {
@@ -218,7 +219,7 @@ func (r graphRelay) normalize(ctx context.Context, wire *os.File, scratch, marke
 		}
 		compressed := gzip.NewWriter(wire)
 		tarball := tar.NewWriter(graphWriter{ctx, compressed})
-		if err := errors.Join(tarball.AddFS(os.DirFS(dir)), tarball.Close(), compressed.Close(), ctx.Err()); err != nil {
+		if err := errors.Join(tarball.AddFS(verified), tarball.Close(), compressed.Close(), ctx.Err()); err != nil {
 			return err
 		}
 	}
