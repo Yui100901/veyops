@@ -72,7 +72,7 @@ func (r agentFlowReview) parse(in *graphStart, args object) error {
 	if project == systemProject || r.c.project != "" && project != r.c.project || !slices.Contains([]string{"CONFIRM", "FULL_CONTROL"}, r.c.mode) || r.c.page != nil && r.c.page["kind"] != "SERVICE" {
 		return reject(403, "执行流超出会话授权范围")
 	}
-	*in = graphStart{project: project, flowID: flow, version: int64(args["version"].(float64)), key: "ai-" + r.id, inputs: object{"parameters": params}, gitPins: in.gitPins, factPins: in.factPins}
+	*in = graphStart{project: project, flowID: flow, version: int64(args["version"].(float64)), key: "ai-" + r.id, inputs: object{"parameters": params}, gitPins: in.gitPins, factPins: in.factPins, artifactPins: in.artifactPins}
 	return validateGraphInputs(in.inputs)
 }
 
@@ -226,9 +226,12 @@ func (r agentFlowReview) prepare(q *request, in *graphStart, stored object) (*co
 	binding := graphGitBinding(*in, target, src.git)
 	guard := r.probeGuard(binding, current, selectionHash(pub.flow))
 	in.probeGuard = guard
-	// The fact probe uses the target from this authorized plan. Recheck
-	// the same conversation or proposal even when there are no Git sources.
-	in.factGuard = func(q *request) error { return guard(q, binding) }
+	// Recheck the conversation or proposal before probing artifacts or
+	// server facts, even when there are no Git sources.
+	in.resourceGuard = func(q *request) error { return guard(q, binding) }
+	if err = q.graphArtifactInputs(*in, src, fixed); err != nil {
+		return nil, nil, nil, err
+	}
 	plan, err := src.plan(*in, target, true)
 	if err != nil {
 		return nil, nil, nil, err

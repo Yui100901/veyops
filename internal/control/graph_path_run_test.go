@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,6 +55,7 @@ func TestGraphPathRun(t *testing.T) {
 }
 func testGraphPathRun(t *testing.T, driver, location string) {
 	home := t.TempDir()
+	var tamperAfterProbe atomic.Pointer[string]
 	fixtureAt := func(home string) *runtimeLogFixture {
 		return &runtimeLogFixture{unitAction: func(ch ssh.Channel, cmd string) bool {
 			run := exec.CommandContext(t.Context(), "bash", "-c", cmd)
@@ -61,6 +63,7 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 			run.Env = append(os.Environ(), "HOME="+home)
 			var stderr bytes.Buffer
 			run.Stdout, run.Stderr = ch, &stderr
+			var after *string
 			if strings.Contains(cmd, "private-project") {
 				t.Error("secret visible in SSH command")
 			}
@@ -71,9 +74,17 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 					return false
 				}
 				run.Stdin = bytes.NewReader(raw)
+				if p := tamperAfterProbe.Load(); p != nil && bytes.Contains(raw, []byte(*p)) && bytes.Contains(raw, []byte("mode=slot")) {
+					after = p
+				}
 			}
 			if err := run.Run(); err != nil && stderr.Len() > 0 {
 				t.Log("shell", err, stderr.String())
+			}
+			if after != nil && tamperAfterProbe.CompareAndSwap(after, nil) {
+				if err := os.WriteFile(*after, []byte("changed"), 0600); err != nil {
+					t.Error(err)
+				}
 			}
 			code := uint32(run.ProcessState.ExitCode())
 			ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{code}))
@@ -277,9 +288,38 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	body = object{"version": 2, "inputs": inputs, "expectedConfigurationHash": preview["configurationHash"], "idempotencyKey": "consume"}
 	delivered := settle(body, "SUCCESS")
 	check(filepath.Join(home, ".veyops", "workspace", "demo", delivered, "proof"), "delivered")
+	request := object{"version": 2, "inputs": inputs}
+	batch := post("preview-targets", request, 201)
+	move := func(from, to string) {
+		t.Helper()
+		if err := os.Rename(from, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	move(directory, directory+".away")
+	post("preview", request, 409)
+	post("preview-targets", request, 409)
+	post("preview-targets/stream", request, 409)
+	if field(post("run", body, 201), "id") != delivered {
+		t.Fatal("a replay should not require the original inputs")
+	}
+	body["idempotencyKey"] = "missing"
+	post("run", body, 409)
+	post("run-targets", object{"version": 2, "inputs": inputs, "expectedConfigurationHash": batch["configurationHash"], "idempotencyKey": "gone"}, 409)
+	move(directory+".away", directory)
 	if err := os.WriteFile(doc, []byte("changed"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	post("preview", request, 409)
+	post("run", body, 409)
+	if err := q.row("select count(*) from execution_flow_runs where project_id=?", project).Scan(&count); err != nil || count != 2 {
+		t.Fatal("a rejected submission created a run", count, err)
+	}
+	// Drift after a successful confirmation probe must still fail at the worker.
+	if err := os.WriteFile(doc, []byte("release"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tamperAfterProbe.Store(&doc)
 	body["idempotencyKey"] = "tamper"
 	changed := settle(body, "FAILED")
 	if _, err := os.Stat(filepath.Join(home, ".veyops", "workspace", "demo", changed, "proof")); !os.IsNotExist(err) {
@@ -294,6 +334,9 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 		inputs = object{"parameters": object{"workspaceArtifactId": dirID}}
 		post("preview", object{"version": version, "inputs": inputs}, 409)
 		inputs = object{"parameters": object{"workspaceArtifactId": wholeID}}
+		move(whole, whole+".away")
+		post("preview", object{"version": version, "inputs": inputs}, 409)
+		move(whole+".away", whole)
 		preview = post("preview", object{"version": version, "inputs": inputs}, 201)
 		if at(preview, "simplified", "workspaceSource", "kind") != "HISTORICAL" || at(preview, "simplified", "workspaceSource", "fingerprint") != nil {
 			t.Fatal("history preview", preview)

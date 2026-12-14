@@ -134,6 +134,9 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 	if err != nil {
 		return nil, err
 	}
+	if err = q.graphArtifactInputs(in, src, []string{field(target, "id")}); err != nil {
+		return nil, err
+	}
 	return src.plan(in, target, commit)
 }
 

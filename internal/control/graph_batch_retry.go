@@ -122,6 +122,7 @@ func (q *request) prepareGraphRetry(retry *graphRetry) (any, error) {
 	if err != nil || !slices.Contains(ids, server) {
 		return nil, reject(409, "此服务器不在原批次的目标范围中")
 	}
+	retry.in = in
 	b, err := q.graphBatchInputs(in, pub, []string{server}, expected != "")
 	if err != nil {
 		return nil, err
@@ -129,7 +130,6 @@ func (q *request) prepareGraphRetry(retry *graphRetry) (any, error) {
 	if err = b.issues[0]; err != nil {
 		return nil, err
 	}
-	retry.in = in
 	plan, err := b.source.plan(in, b.targets[0], true)
 	if err != nil {
 		return nil, err

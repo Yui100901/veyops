@@ -162,8 +162,8 @@ func (q *request) graphFactTarget(in graphStart, id string, r graphFactRequest) 
 		if err != nil || targets[0] != t {
 			return reject(409, "执行服务器连接已变化，请重新预览")
 		}
-		if in.factGuard != nil {
-			return in.factGuard(q)
+		if in.resourceGuard != nil {
+			return in.resourceGuard(q)
 		}
 		return nil
 	}

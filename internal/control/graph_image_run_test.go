@@ -19,16 +19,17 @@ import (
 // Only the Engine is simulated. The owner checks, archive protocol, context
 // preparation, SDK requests, receipts and database writes are real.
 type graphImageDaemon struct {
-	t        *testing.T
-	mu       sync.Mutex
-	tags     map[string]string
-	builds   int
-	conflict bool
-	peer     bool
-	loads    int
-	pushes   int
-	pulls    int
-	drift    bool
+	t                  *testing.T
+	mu                 sync.Mutex
+	tags               map[string]string
+	builds             int
+	conflict           bool
+	conflictAfterProbe bool
+	peer               bool
+	loads              int
+	pushes             int
+	pulls              int
+	drift              bool
 }
 
 const graphRegistryPath = "registry.test/team/app"
@@ -131,6 +132,9 @@ func (f *graphImageDaemon) serve(w http.ResponseWriter, r *http.Request, path st
 		if f.conflict && strings.HasPrefix(ref, "app:run-") {
 			id = "sha256:" + strings.Repeat("a", 64)
 		}
+		if f.conflictAfterProbe && strings.HasPrefix(ref, "app:run-") {
+			f.conflict, f.conflictAfterProbe = true, false
+		}
 		if id == "" {
 			w.WriteHeader(404)
 			fmt.Fprint(w, `{"message":"not found"}`)
@@ -229,6 +233,11 @@ printf "FROM scratch\nCOPY out/readme /app\n" > Dockerfile`
 	f.conflict = true
 	f.mu.Unlock()
 	body["idempotencyKey"] = uuid.NewString()
+	post("preview", object{"version": 9, "inputs": input}, 409)
+	post("run", body, 409)
+	f.mu.Lock()
+	f.conflict, f.conflictAfterProbe = false, true
+	f.mu.Unlock()
 	settle(body, "FAILED")
 	f.mu.Lock()
 	f.conflict = false

@@ -77,6 +77,13 @@ func (q *request) graphBatchInputs(in graphStart, pub *controlRunPlan, ids []str
 	if err != nil {
 		return nil, err
 	}
+	// Trigger validation freezes definitions, not concrete upstream copies.
+	// Manual previews, confirmations and retries share one check per input.
+	if in.triggerType == "" {
+		if err = q.graphArtifactInputs(in, src, ids); err != nil {
+			return nil, err
+		}
+	}
 	if commit {
 		for _, id := range ids {
 			if _, err = q.exec("update servers set id=id where id=?", id); err != nil {
@@ -120,7 +127,7 @@ func (q *request) prepareNativeBatch() (previewJob, error) {
 	if err != nil {
 		return j, err
 	}
-	_, err = readSnapshot(operator, func(snapshot *request) (any, error) {
+	_, err = q.graphGitTransaction(&in, false, func(snapshot *request) (any, error) {
 		pub, err := snapshot.currentRunPublication(in, false)
 		if err != nil {
 			return nil, err
@@ -135,7 +142,7 @@ func (q *request) prepareNativeBatch() (previewJob, error) {
 		}
 		j = previewJob{q: q, ids: ids, native: batch, targetTimeout: 20 * time.Second, version: in.version}
 		return nil, nil
-	})(q)
+	})
 	return j, err
 }
 

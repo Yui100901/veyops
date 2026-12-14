@@ -210,7 +210,7 @@ func testAgentFlowApproval(t *testing.T, driver, loc string) {
 		t.Fatal(err)
 	}
 	checks := 0
-	blocked := q.graphFactTarget(graphStart{factGuard: func(*request) error {
+	blocked := q.graphFactTarget(graphStart{resourceGuard: func(*request) error {
 		checks++
 		if checks > 1 {
 			return agentFlowDrift()
