@@ -86,7 +86,8 @@ def valid_path(path):
     return isinstance(path,str) and path.startswith("/") and path!="/" and os.path.normpath(path)==path and not any(ord(c)<32 for c in path)
 
 def open_parent(path):
-    flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW
+    # Ancestors only need traversal. walk() opens the scanned directory for reading.
+    flags=os.O_PATH|os.O_DIRECTORY|os.O_NOFOLLOW
     parts=path.strip("/").split("/")
     fd=os.open("/",flags)
     try:
