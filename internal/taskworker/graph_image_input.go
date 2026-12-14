@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Yui100901/veyops/internal/dockerinventory"
+	"github.com/Yui100901/veyops/internal/registryapi"
 	"github.com/Yui100901/veyops/internal/secrets"
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/client"
@@ -20,7 +21,7 @@ var graphEngine = regexp.MustCompile(`^[A-Za-z0-9:_-]{1,180}$`)
 
 func (d GraphPath) ValidInput() bool {
 	if d.Kind == "DOCKER_IMAGE" {
-		return validPathID(d.ID) && len(d.Name) <= 255 && graphImageName.MatchString(d.Name) && d.RelativePath == "."
+		return validPathID(d.ID) && registryapi.ValidImageRepository(d.Name) && d.RelativePath == "."
 	}
 	return d.Valid()
 }

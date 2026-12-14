@@ -2,17 +2,17 @@ package control
 
 import (
 	"encoding/json"
-	"github.com/google/uuid"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/Yui100901/veyops/internal/registryapi"
+	"github.com/google/uuid"
 )
 
 var artifactSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,254}$`)
-var imagePart = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$`)
-var imageHost = regexp.MustCompile(`^[a-z0-9]+(?:[.-][a-z0-9]+)*(?::[0-9]{1,5})?$`)
 var drivePath = regexp.MustCompile(`^[A-Za-z]:`)
 
 type definitionSpec struct {
@@ -63,14 +63,11 @@ func definitionFields(o object) (definitionSpec, error) {
 			return definitionSpec{}, reject(400, "镜像不使用工作区路径")
 		}
 		slug = strings.ToLower(slug)
-		parts := strings.Split(slug, "/")
 		if len(slug) > 255 {
 			return definitionSpec{}, reject(400, "镜像仓库名过长")
 		}
-		for i, v := range parts {
-			if !imagePart.MatchString(v) && !(i == 0 && len(parts) > 1 && imageHost.MatchString(v)) {
-				return definitionSpec{}, reject(400, "镜像仓库名无效")
-			}
+		if !registryapi.ValidImageRepository(slug) {
+			return definitionSpec{}, reject(400, "镜像仓库名无效")
 		}
 	default:
 		return definitionSpec{}, reject(400, "产物类型无效")

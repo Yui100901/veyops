@@ -31,6 +31,21 @@ func ValidName(s string, isTag bool) bool {
 	return repository.MatchString(s)
 }
 
+// ValidImageRepository accepts an untagged image name used by a local Engine.
+// A registry port may only appear on the first component. Distribution API
+// paths still use ValidName without a registry prefix.
+func ValidImageRepository(s string) bool {
+	if len(s) > 255 {
+		return false
+	}
+	host, name, hasPath := strings.Cut(s, "/")
+	if !hasPath || !strings.Contains(host, ":") {
+		return ValidName(s, false)
+	}
+	addr, err := Address(host)
+	return err == nil && addr == host && ValidName(name, false)
+}
+
 func Address(s string) (string, error) {
 	s = strings.ToLower(strings.TrimSpace(s))
 	host, p, hasPort := strings.Cut(s, ":")

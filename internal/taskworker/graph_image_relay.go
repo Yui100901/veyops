@@ -13,6 +13,7 @@ import (
 	"github.com/Yui100901/docker-manager/sdk/images"
 	"github.com/Yui100901/veyops/internal/dockerendpoint"
 	"github.com/Yui100901/veyops/internal/imagearchive"
+	"github.com/Yui100901/veyops/internal/registryapi"
 	"github.com/Yui100901/veyops/internal/transport"
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/client"
@@ -90,7 +91,7 @@ func (h *Host) relayGraphImage(ctx context.Context, j *Job, t Target, dest *clie
 	// A cache miss is the only case that authorizes a load. Never overwrite
 	// a name after a failed inspect or a conflicting cache hit.
 	name, run, ok := strings.Cut(p.ImageReference, ":run-")
-	if !ok || !graphImageName.MatchString(name) || !validPathID(run) {
+	if !ok || !registryapi.ValidImageRepository(name) || !validPathID(run) {
 		return errGraphPath
 	}
 	id, platform, err := graphImageInfo(ctx, dest, p.ImageID)

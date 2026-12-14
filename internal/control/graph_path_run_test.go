@@ -21,6 +21,29 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+func TestGraphImageRepository(t *testing.T) {
+	id := uuid.NewString()
+	for _, name := range []string{"app", "org/team/web-v2", "registry.example:5000/team/web", "localhost:5192/qa/a__b", strings.Repeat("a", 255)} {
+		spec, err := definitionFields(object{"kind": "DOCKER_IMAGE", "name": "web", "slug": name})
+		if err != nil || spec.slug != name {
+			t.Fatalf("definition %q: %v", name, err)
+		}
+		out := taskworker.GraphImage{ID: id, DefinitionID: id, Name: spec.slug, Source: "BUILT_IN", BuildNodeID: "build"}
+		in := taskworker.GraphPath{ID: id, Name: spec.slug, Kind: "DOCKER_IMAGE", RelativePath: "."}
+		if !out.Valid() || !in.ValidInput() || out.Reference(id) != name+":run-"+id {
+			t.Errorf("cannot produce and consume %q", name)
+		}
+	}
+	for _, name := range []string{"", "team/", "team//web", "../web", "team/web:latest", "team/web@sha256:bad", "host:65536/repo", "host:0/repo", "https://team/web", strings.Repeat("a", 256)} {
+		_, err := definitionFields(object{"kind": "DOCKER_IMAGE", "name": "web", "slug": name})
+		out := taskworker.GraphImage{ID: id, DefinitionID: id, Name: name, Source: "WORKSPACE"}
+		in := taskworker.GraphPath{ID: id, Name: name, Kind: "DOCKER_IMAGE", RelativePath: "."}
+		if err == nil || out.Valid() || in.ValidInput() {
+			t.Errorf("accepted invalid repository %q", name)
+		}
+	}
+}
+
 // Exercise the real task transport and archive protocol against a disposable
 // HOME. Only the SSH daemon is a fixture, on a loopback port with a pinned key.
 func TestGraphPathRun(t *testing.T) {
