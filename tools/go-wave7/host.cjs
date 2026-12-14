@@ -10,16 +10,20 @@ async function withHost(command, args, env, verify) {
   const port = socket.address().port;
   await new Promise((resolve) => socket.close(resolve));
   const origin = 'http://127.0.0.1:' + port;
+  // Direct Go hosts opt in to orderly shutdown on EOF. Keep the signal
+  // contract for the frozen Node host and packaged Unix launcher.
+  const closeInput = args[0] === 'serve';
   const child = spawn(command, args, {
     env: {
       ...env,
+      ...(closeInput && { VEYOPS_SHUTDOWN_ON_STDIN_CLOSE: '1' }),
       HOST: '127.0.0.1',
       PORT: String(port),
       GO_CONTROL_MODULES: 'auth,credentials,task-logs',
       GO_READ_ROUTES: '',
       TS_UPSTREAM: args.includes('--standalone') ? 'invalid-nest-origin' : 'http://127.0.0.1:1',
     },
-    stdio: ['ignore', 'ignore', 'inherit'],
+    stdio: [closeInput ? 'pipe' : 'ignore', 'ignore', 'inherit'],
   });
   const exit = once(child, 'exit');
   try {
@@ -44,12 +48,14 @@ async function withHost(command, args, env, verify) {
       child.kill('SIGKILL');
     }, 8000);
     try {
-      if (child.exitCode === null && !child.signalCode) child.kill('SIGTERM');
+      if (child.exitCode === null && !child.signalCode) {
+        if (closeInput) child.stdin.end();
+        else child.kill('SIGTERM');
+      }
       const [code, signal] = await exit;
       assert.ok(!expired, 'Host failed to stop');
       assert.ok(
-        code === 0 ||
-          ((command === process.execPath || process.platform === 'win32') && signal === 'SIGTERM'),
+        code === 0 || (command === process.execPath && signal === 'SIGTERM'),
         'Unexpected host exit: ' + (signal ?? code),
       );
     } finally {

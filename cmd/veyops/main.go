@@ -4,8 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
 	"github.com/Yui100901/veyops/internal/apptransfer"
 	"github.com/Yui100901/veyops/internal/backup"
+	"github.com/Yui100901/veyops/internal/bootstrap"
 	"github.com/Yui100901/veyops/internal/control"
 	"github.com/Yui100901/veyops/internal/flowjoin"
 	"github.com/Yui100901/veyops/internal/flowruntime"
@@ -15,12 +22,6 @@ import (
 	"github.com/Yui100901/veyops/internal/targetgit"
 	"github.com/Yui100901/veyops/internal/workspace"
 	"github.com/Yui100901/veyops/internal/workspaceexec"
-	"os"
-	"os/signal"
-	"syscall"
-	"time"
-
-	"github.com/Yui100901/veyops/internal/bootstrap"
 )
 
 func run(ctx context.Context, args []string) error {
@@ -130,6 +131,14 @@ func run(ctx context.Context, args []string) error {
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	// A supervising process can hold an input pipe open for the lifetime of
+	// serve. On Windows SIGTERM would bypass graceful worker/lease shutdown.
+	if len(os.Args) > 1 && os.Args[1] == "serve" && os.Getenv("VEYOPS_SHUTDOWN_ON_STDIN_CLOSE") == "1" {
+		go func() {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			cancel()
+		}()
+	}
 	if e := run(ctx, os.Args[1:]); e != nil {
 		fmt.Fprintln(os.Stderr, e)
 		os.Exit(1)

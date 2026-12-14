@@ -41,9 +41,10 @@ docker compose logs veyops
 | --- | --- |
 | `ADMIN_PASSWORD` | 仅用于首次初始化管理员 `root`，可设置 12 至 256 个字符。留空则生成随机密码并在初始化成功时输出一次。 |
 | `DATABASE_CLIENT=sqlite` | `start.sh` 默认使用 `$DATA_DIR/database/app.db`。裸二进制默认读取当前目录下的 `data/database/app.db`。沿用旧数据时显式导出 `DATABASE_PATH` 和 `DATA_DIR` 的绝对路径。Compose 将两者固定在 `/app/data` 卷内。 |
-| `DATABASE_CLIENT=postgres` | 还须提供 `DATABASE_URL`，指向已创建的隔离数据库，账号需对目标 schema 有建表权限。使用 PostgreSQL 备份和恢复时需提供与服务端版本兼容的 `pg_dump`、`pg_restore`。 |
+| `DATABASE_CLIENT=postgres` | 还须提供 `DATABASE_URL`，指向已创建的隔离数据库，账号需对目标 schema 有建表权限。备份和恢复建议使用与服务端主版本一致的 `pg_dump`、`pg_restore`。例如用 17 版工具还原到 16 版服务端时，服务端会拒绝 `SET transaction_timeout`。 |
 | `GO_WORKER_MAX_JOBS` | 1 至 100 的整数。未设置时沿用 `WORKER_CONCURRENCY`，未指定两者时默认 4。 |
 | `HOST`、`PORT` | 归档的默认监听地址为 `127.0.0.1:3000`。Compose 将宿主机 `127.0.0.1:$PORT` 映射到容器的 `3000`。 |
+| `VEYOPS_SHUTDOWN_ON_STDIN_CLOSE` | 默认关闭。父进程以管道启动 `serve` 或 `serve --standalone` 时可设为 `1`，保持标准输入打开，关停时关闭管道并等子进程退出。Windows 的验收脚本用这个方式让 Worker 正常释放租约。标准输入已关闭的服务不要启用此项。 |
 | `VEYOPS_AI_AGENT_ENABLED` | 启动脚本和默认 Compose 设为 `false`。直接运行二进制时应显式设置，未设置时模型调用会尝试启动 Node。 |
 | `VEYOPS_AUTO_DELIVERY_TRIGGERS` | 默认空。需要自动交付时，从 `API`、`WEBHOOK`、`CRON`、`UPSTREAM` 中选择批准的触发类型并用逗号分隔，并确认每台执行服务器的自动执行授权。 |
 | `CONFIGURATION_SAMPLE_CONCURRENCY` | 配置盘点并发为 1 至 16，默认 4。 |
