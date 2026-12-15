@@ -160,7 +160,14 @@ func (g *agentFlow) routeByVariable(condition, config object) error {
 	}
 	key := field(condition, "parameterKey")
 	config["environmentEntries"] = append(items(config["environmentEntries"]), object{"kind": "VARIABLE", "key": key, "value": condition["defaultValue"]})
-	split := g.add("CONDITION", key)
+	return g.decision(key, object{"parameterKey": key}, condition, invalid)
+}
+
+// The caller owns the selector. Only exclusive branches share a common join.
+// Project flows use a declared variable, standalone plans use a target fact.
+func (g *agentFlow) decision(name string, selector, condition object, invalid error) error {
+	split := g.add("CONDITION", name)
+	cases := items(condition["cases"])
 	var lanes []draftLane
 	var rules []object
 	for i, v := range append(cases, condition["fallback"]) {
@@ -185,7 +192,8 @@ func (g *agentFlow) routeByVariable(condition, config object) error {
 		lane.flow.add("SHELL", field(c, "name"))["shell"] = object{"command": c["command"]}
 		lanes = append(lanes, lane)
 	}
-	split["branch"] = object{"parameterKey": key, "cases": rules}
+	selector["cases"] = rules
+	split["branch"] = selector
 	g.join(split, lanes)
 	return nil
 }

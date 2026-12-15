@@ -201,7 +201,7 @@ func (turn *chatTurn) tools() ([]object, map[string]bool) {
 	add("get_operation_plan", "查询运维方案名称和当前版本。", "operationPlanId", "OPERATION_PLAN")
 	add("list_operation_plans", "查询可推荐的运维方案名称和版本。", "", "OPERATION_PLAN", "COMMAND_TARGETS")
 	if turn.scope.Role != "VIEWER" && (kind == "" || kind == "COMMAND_TARGETS" || kind == "OPERATION_PLAN") {
-		defs = append(defs, agentPlanSchema())
+		defs = append(defs, agentPlanSchema(turn.operationPlanContext()))
 		allowed[suggestPlanTool] = true
 	}
 	if turn.scope.Role != "VIEWER" && (kind == "" || kind == "SERVICE" || kind == "REPOSITORY") {

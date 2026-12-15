@@ -17,8 +17,8 @@ func (turn *chatTurn) draftingGuidance() string {
 		}
 		return false
 	}
-	if turn.page["kind"] == "COMMAND_TARGETS" || mentions("运维方案", "运维链", "运维命令", "operation plan") {
-		return " 用户要求起草运维方案时使用 suggest_operation_plan。简要需求也要给出完整可复用的方案。安装通常分为检测系统、包管理器及现有版本，按需幂等安装，验证实际版本、配置语法及服务状态三个步骤。避免改动无关配置。独立的巡检项按职责分别写步骤，单组工具版本可合在一个步骤。只问现状时不要起草。"
+	if turn.operationPlanContext() {
+		return turn.planGuidance()
 	}
 	if !mentions("执行图", "执行链", "执行流", "流水线", "部署", "发布", "迁移", "构建", "回滚", "草稿", "触发", "pipeline", "deploy", "workflow", "jenkins") {
 		return ""
