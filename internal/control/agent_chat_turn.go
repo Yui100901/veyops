@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -121,41 +120,20 @@ type chatConnection struct {
 	Envelope                        secrets.Envelope
 }
 
-func (q *request) chatConnection() (chatConnection, error) {
-	var p chatConnection
-	if os.Getenv("VEYOPS_AI_AGENT_ENABLED") == "false" || q.api.Vault == nil {
-		return p, reject(503, "AI 助手已停用")
-	}
-	err := q.row(`select p.id,p.base_url,p.model,p.timeout_seconds,c.id,c.ciphertext,c.nonce,c.auth_tag
-      from ai_providers p join credentials c on c.id=p.credential_id and c.type='API_KEY' and c.status='ACTIVE' where p.enabled=1`).Scan(&p.ID, &p.Endpoint, &p.Model, &p.Timeout, &p.Credential, &p.Envelope.Ciphertext, &p.Envelope.Nonce, &p.Envelope.Tag)
-	if errors.Is(err, sql.ErrNoRows) {
-		return p, reject(503, "请先配置并启用 AI Provider")
-	}
-	if err != nil {
-		return p, err
-	}
-	endpoint, err := providerURL(p.Endpoint)
-	if err != nil || p.Timeout < 5 || p.Timeout > 180 || p.Model == "" {
-		return p, reject(400, "AI Provider 配置无效")
-	}
-	p.Endpoint = endpoint
-	return p, nil
-}
-
 type chatTurn struct {
-	scope                    agentreceipt.Call
-	conn                     chatConnection
-	key, project, mode, text string
-	page                     object
-	resources                []object
-	history                  []object
-	proposal                 object
-	mixedTasks               bool
-	analyzed                 map[string]agentRepository
-	branchEvidence           map[string]map[string]agentRepository
-	retriedOutputLimit       bool
-	reviewedDraftIntent      bool
-	replay                   bool
+	scope               agentreceipt.Call
+	route               modelRoute
+	project, mode, text string
+	page                object
+	resources           []object
+	history             []object
+	proposal            object
+	mixedTasks          bool
+	analyzed            map[string]agentRepository
+	branchEvidence      map[string]map[string]agentRepository
+	retriedOutputLimit  bool
+	reviewedDraftIntent bool
+	replay              bool
 }
 
 func (q *request) addChatMessage(id, conversation, role string, content object, meta any) error {
@@ -177,16 +155,15 @@ func (q *request) startChat(in chatInput) (*chatTurn, error) {
 		if err := q.graphLock(); err != nil {
 			return nil, err
 		}
-		p, err := q.chatConnection()
+		models, err := q.modelConnections()
 		if err != nil {
 			return nil, err
 		}
-		keys, err := q.api.Vault.Open(p.Envelope)
-		if err != nil || keys["apiKey"] == "" {
-			return nil, reject(400, "AI Provider 凭据不可用")
+		turn.route, err = openModelRoute(q.api.Vault, models)
+		if err != nil {
+			return nil, err
 		}
-		turn.conn, turn.key = p, keys["apiKey"]
-		turn.text = redactModelText(in.text, turn.key)
+		turn.text = redactModelText(in.text, turn.route.redactions...)
 		id := in.conversation
 		if id == "" {
 			project, err := q.conversationPageAccess(in.page, in.project)
@@ -324,11 +301,11 @@ func (turn *chatTurn) check(q *request) error {
 	if a.key != s.Access {
 		return changed
 	}
-	p, err := q.chatConnection()
+	models, err := q.modelConnections()
 	if err != nil {
 		return err
 	}
-	if p != turn.conn {
+	if !slices.Equal(models, turn.route.connections) {
 		return changed
 	}
 	c, err := q.ownedConversation(s.Conversation)

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -19,6 +20,8 @@ import (
 type agentPrompt struct {
 	endpoint, model, key string
 	messages, tools      []object
+	redactions           []string
+	deadline             time.Time // Shared with a continuation on the same provider.
 	requireTool          bool
 	grant                func(context.Context) (string, error)
 	verify               func(context.Context) error
@@ -153,24 +156,41 @@ func callAgentModel(ctx context.Context, p agentPrompt) (agentReply, error) {
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := client.Do(req)
 	if err != nil {
-		return empty, reject(502, "AI 服务连接失败或超时")
+		return empty, modelTransportError(ctx)
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return empty, reject(502, "AI 服务请求失败，请检查模型、额度及配置")
+		detail, _ := io.ReadAll(io.LimitReader(res.Body, 16<<10))
+		return empty, modelHTTPError(res.StatusCode, detail)
 	}
 	data, err = io.ReadAll(io.LimitReader(res.Body, limit+1))
-	if err != nil || len(data) > limit {
+	if err != nil {
+		return empty, modelTransportError(ctx)
+	}
+	if len(data) > limit {
 		return empty, reject(502, "AI 服务响应无效或过大")
 	}
 	var response struct {
+		Error   json.RawMessage
 		Choices []struct {
 			Message      object
 			FinishReason string `json:"finish_reason"`
 		}
 	}
-	if json.Unmarshal(data, &response) != nil || len(response.Choices) == 0 {
-		return empty, reject(502, "AI 服务响应格式无效")
+	if json.Unmarshal(data, &response) != nil {
+		return empty, unavailableModel("invalid_response", "AI 服务响应格式无效")
+	}
+	if len(response.Choices) > 0 {
+		first := response.Choices[0]
+		if first.FinishReason == "content_filter" || first.FinishReason == "safety" || field(first.Message, "refusal") != "" {
+			return empty, reject(502, "模型拒绝了当前请求")
+		}
+	}
+	if len(response.Error) > 0 && string(response.Error) != "null" {
+		return empty, modelHTTPError(res.StatusCode, data)
+	}
+	if len(response.Choices) == 0 {
+		return empty, unavailableModel("invalid_response", "AI 服务响应格式无效")
 	}
 	choice := response.Choices[0]
 	// Discard the entire tool sequence, even a syntactically complete call
@@ -182,7 +202,10 @@ func callAgentModel(ctx context.Context, p agentPrompt) (agentReply, error) {
 	if choice.Message == nil {
 		return empty, reject(502, "AI 服务响应格式无效")
 	}
-	candidate, err := modelCandidate(choice.Message, key, len(p.tools) > 0)
+	if len(p.redactions) == 0 {
+		p.redactions = []string{key}
+	}
+	candidate, err := modelCandidate(choice.Message, p.redactions, len(p.tools) > 0)
 	if err != nil {
 		return empty, err
 	}
@@ -210,7 +233,7 @@ func plainAgentText(msg object) bool {
 
 // Reject malformed values before IPC, including unexpected nested objects in
 // provider fields. The adapter cannot replace a call with a different request.
-func modelCandidate(raw object, key string, hasTools bool) (agentReply, error) {
+func modelCandidate(raw object, keys []string, hasTools bool) (agentReply, error) {
 	var candidate agentReply
 	invalid := reject(502, "AI 模型响应格式无效")
 	if raw["content"] == nil && raw["tool_calls"] == nil {
@@ -219,23 +242,26 @@ func modelCandidate(raw object, key string, hasTools bool) (agentReply, error) {
 	if json.Unmarshal([]byte(encode(selectFields(raw, "content", "tool_calls"))), &candidate) != nil || len(candidate.Calls) > 8 || len(candidate.Calls) > 0 && !hasTools {
 		return agentReply{}, invalid
 	}
-	candidate.Text = redactModelText(candidate.Text, key)
+	candidate.Text = redactModelText(candidate.Text, keys...)
 	for _, c := range candidate.Calls {
 		if !validText(c.ID, 1, 512) || c.Type != "function" || !validText(c.Function.Name, 1, 128) || len(c.Function.Arguments) > 65536 ||
-			redactModelText(c.ID, key) != c.ID || redactModelText(c.Function.Name, key) != c.Function.Name || sensitiveToolArguments(c.Function.Arguments, key) {
+			redactModelText(c.ID, keys...) != c.ID || redactModelText(c.Function.Name, keys...) != c.Function.Name || sensitiveToolArguments(c.Function.Arguments, keys...) {
 			return agentReply{}, reject(502, "AI 工具调用无效")
 		}
 	}
 	return candidate, nil
 }
 
-func sensitiveToolArguments(args, key string) bool {
-	if strings.Contains(args, key) {
-		return true
-	}
+func sensitiveToolArguments(args string, keys ...string) bool {
 	var data object
 	if json.Unmarshal([]byte(args), &data) != nil || data == nil {
 		return true
 	}
-	return strings.Contains(encode(data), key) || encodedModelData(data, key) != encode(data)
+	canonical := encode(data)
+	for _, key := range keys {
+		if key != "" && (strings.Contains(args, key) || strings.Contains(canonical, key)) {
+			return true
+		}
+	}
+	return encodedModelData(data, keys...) != canonical
 }

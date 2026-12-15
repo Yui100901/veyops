@@ -32,7 +32,7 @@ func TestAgentGraphShell(t *testing.T) {
 		f.q.user = User{ID: "u", Role: "OPERATOR"}
 		project := uuid.NewString()
 		f.put(t, "insert into projects(id,name,slug,created_by,created_at,updated_at) values(?,'demo','demo','u',1,1)", project)
-		turn := chatTurn{project: project, key: "fixture-only-key"}
+		turn := chatTurn{project: project, route: modelRoute{redactions: []string{"fixture-only-key"}}}
 		for field, command := range map[string]string{
 			"installCommand": "set -euo pipefail\nnpm ci",
 			"buildCommand":   "#!/bin/bash\r\n  # comment\r\n\r\n set -eu -o pipefail; make",

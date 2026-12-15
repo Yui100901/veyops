@@ -217,6 +217,7 @@ async function main() {
       assert.equal(calls, 8);
       console.log('Applied one reviewed graph from its persisted receipt without publishing it.');
     }
+    if (!app) await checkProviderOrder(context, api, provider.address().port);
     const deleted = await context.request.delete(conversation);
     assert.equal(deleted.status(), 204);
     assert.equal((await deleted.body()).length, 0);
@@ -226,6 +227,61 @@ async function main() {
     );
   }
 }
+async function checkProviderOrder(context, api, port) {
+  for (const name of ['Reserve A', 'Reserve B']) {
+    await api('POST', '/ai/providers', {
+      name,
+      model: name.replace(' ', '-'),
+      apiKey: randomUUID(),
+      baseUrl: 'http://127.0.0.1:' + port + '/v1',
+      enabled: true,
+    });
+  }
+  const page = await context.newPage();
+  await page.goto('/#/settings');
+  const list = page.locator('.provider-list-ordered');
+  const card = (name) =>
+    list.locator('.provider-card').filter({ has: page.getByText(name, { exact: true }) });
+  const check = async (...names) => {
+    await list.locator('.provider-rank.primary').waitFor();
+    assert.deepEqual(
+      await list.locator('.provider-card:has(.provider-rank) strong').allTextContents(),
+      names,
+    );
+    const saved = (await api('GET', '/ai/providers')).filter((p) => p.enabled);
+    assert.deepEqual(
+      saved.map((p) => p.name),
+      names,
+    );
+    assert.deepEqual(
+      saved.map((p) => p.priority),
+      names.map((_, i) => i + 1),
+    );
+  };
+  async function move(name, action, ...order) {
+    const response = page.waitForResponse(
+      (r) => r.request().method() === 'PUT' && r.url().endsWith('/ai/providers/order'),
+    );
+    await card(name).getByRole('button', { name: action, exact: true }).click();
+    assert.equal((await response).status(), 200);
+    await list.locator('.provider-card').first().getByText(order[0], { exact: true }).waitFor();
+    await page.getByText('已更新连接顺序', { exact: false }).waitFor();
+    await check(...order);
+  }
+  await check('Browser fixture', 'Reserve A', 'Reserve B');
+  await move('Reserve B', '设为首选', 'Reserve B', 'Browser fixture', 'Reserve A');
+  await move('Reserve A', '上移 Reserve A', 'Reserve B', 'Reserve A', 'Browser fixture');
+  await move('Reserve B', '下移 Reserve B', 'Reserve A', 'Reserve B', 'Browser fixture');
+  await move('Reserve A', '禁用', 'Reserve B', 'Browser fixture');
+  await move('Reserve A', '启用', 'Reserve B', 'Browser fixture', 'Reserve A');
+  await page.reload();
+  await check('Reserve B', 'Browser fixture', 'Reserve A');
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await list.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), true);
+  await page.close();
+  console.log('Model order survived reloading, promotion, reordering and disabling the primary.');
+}
+
 main().catch((error) => {
   console.error(error);
   process.exitCode = 1;

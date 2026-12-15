@@ -16,7 +16,7 @@ type failureOwner func(context.Context, *sql.Tx) error
 type diagnosisClaim struct {
 	id, revision, source string
 	at                   int64
-	model                chatConnection
+	models               []chatConnection
 	findings             []failureFinding
 	metadata             object
 }
@@ -224,7 +224,7 @@ func (c *diagnosisClaim) prepare(q *request) error {
 		codes = append(codes, f.Code)
 	}
 	c.metadata = object{"status": diagnosis["status"], "steps": diagnosis["failedSteps"], "findings": codes}
-	conn, err := q.chatConnection()
+	conn, err := q.modelConnections()
 	if err != nil {
 		var unavailable *problem
 		if errors.As(err, &unavailable) {
@@ -232,7 +232,7 @@ func (c *diagnosisClaim) prepare(q *request) error {
 		}
 		return err
 	}
-	c.model = conn
+	c.models = conn
 	return nil
 }
 
@@ -244,26 +244,26 @@ func (c *diagnosisClaim) current(q *request) (bool, error) {
 	if err != nil || key != c.source {
 		return false, err
 	}
-	if c.model.ID == "" {
+	if len(c.models) == 0 {
 		return true, nil
 	}
-	conn, err := q.chatConnection()
+	conn, err := q.modelConnections()
 	var unavailable *problem
 	if errors.As(err, &unavailable) {
 		return false, nil
 	}
-	return conn == c.model, err
+	return slices.Equal(conn, c.models), err
 }
 
 func (c *diagnosisClaim) analyze(ctx context.Context, a *API, owner failureOwner) string {
-	if c.model.ID == "" || c.metadata == nil {
+	if len(c.models) == 0 || c.metadata == nil {
 		return ""
 	}
-	keys, err := a.Vault.Open(c.model.Envelope)
-	if err != nil || keys["apiKey"] == "" {
+	route, err := openModelRoute(a.Vault, c.models)
+	if err != nil {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(min(15, c.model.Timeout))*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	verify := func(ctx context.Context) error {
 		q := a.recoveryRequest(ctx)
@@ -282,7 +282,7 @@ func (c *diagnosisClaim) analyze(ctx context.Context, a *API, owner failureOwner
 		})
 		return err
 	}
-	reply, err := callAgentModel(ctx, agentPrompt{endpoint: c.model.Endpoint, model: c.model.Model, key: keys["apiKey"], verify: verify, messages: []object{
+	reply, err := route.invoke(a.recoveryRequest(ctx), &agentPrompt{verify: verify, messages: []object{
 		{"role": "system", "content": "根据已确认的故障分类、阶段和退出码，用中文概括故障及只读核查建议。未知原因应明确标为未知，不得提供命令、索取凭据或宣称已经修复。只返回 JSON 对象，包含 summary 字符串与 failedPhase 字段，后者只能为 steps 中的有效失败阶段 key 或 null。"},
 		{"role": "user", "content": encode(c.metadata)},
 	}})
@@ -293,7 +293,7 @@ func (c *diagnosisClaim) analyze(ctx context.Context, a *API, owner failureOwner
 	if err != nil {
 		return ""
 	}
-	summary := strings.Join(strings.Fields(field(body, "summary")), " ")
+	summary := strings.Join(strings.Fields(redactModelText(field(body, "summary"), route.redactions...)), " ")
 	if !validText(summary, 1, 600) || privateCommandText.MatchString(summary) || secretAssignment.MatchString(summary) {
 		return ""
 	}

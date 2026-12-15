@@ -15,7 +15,7 @@ func TestAgentGraphBranchDrafts(t *testing.T) {
 		pid, a, b := uuid.NewString(), uuid.NewString(), uuid.NewString()
 		f.put(t, "insert into projects(id,name,slug,created_by,created_at,updated_at) values(?,'demo','demo','u',1,1)", pid)
 		f.put(t, "insert into repositories(id,project_id,name,clone_url,created_at,updated_at) values(?,?,'web','https://example.test/web.git',1,1),(?,?,'api','https://example.test/api.git',1,1)", a, pid, b, pid)
-		turn := chatTurn{project: pid, key: "test-only-api-key"}
+		turn := chatTurn{project: pid, route: modelRoute{redactions: []string{"test-only-api-key"}}}
 		draft := func(in object) (object, error) {
 			in["projectId"], in["name"] = pid, "构建"
 			args, _ := parseObject(encode(in))
@@ -123,7 +123,7 @@ func TestAgentGraphVersionInput(t *testing.T) {
 		f.put(t, "insert into services(id,project_id,name,slug,created_at,updated_at) values(?,?,'site','site',0,0)", service, project)
 		f.put(t, "insert into project_artifact_definitions(id,project_id,name,slug,kind,description,relative_path,created_at,updated_at) values(?,?,'binary','app','FILE','','app',0,0),(?,?,'config','config','FILE','','conf',0,0)", file, project, second, project)
 		f.put(t, "insert into artifacts(id,project_id,service_id,artifact_definition_id,artifact_type,storage_type,storage_key,created_at) values(?,?,?,?,'FILE','LOCAL_FILE','private-store',0)", fixed, project, service, file)
-		turn := chatTurn{project: project, key: "unit-test-only"}
+		turn := chatTurn{project: project, route: modelRoute{redactions: []string{"unit-test-only"}}}
 		versions, err := f.q.draftArtifactVersions(project, object{"artifactDefinitionId": file, "artifactId": fixed})
 		if err != nil || !strings.Contains(encode(versions), fixed) || strings.Contains(encode(versions), "private-store") {
 			t.Fatalf("version lookup: %v %v", versions, err)

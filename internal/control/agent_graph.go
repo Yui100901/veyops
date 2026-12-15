@@ -58,7 +58,7 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	if !agentPolicyID(project) || !stringField(args, "name", 1, 100, false) || strings.TrimSpace(field(args, "name")) == "" {
 		return nil, draftInputHint("projectId 需要项目 UUID，name 须为 1 到 100 个字符的非空名称。")
 	}
-	if encodedModelData(args, turn.key) != encode(args) {
+	if encodedModelData(args, turn.route.redactions...) != encode(args) {
 		return nil, draftInputHint("草稿参数不能包含凭据，请改用环境变量引用。")
 	}
 	for _, k := range []string{"repositoryId", "serviceId"} {

@@ -530,8 +530,9 @@ Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑�
 | 方法         | 路径                                                                 | 说明                                                                                                                                                           |
 | ------------ | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | GET/POST     | /ai/providers                                                        | 列表/管理员创建：`{name,baseUrl,model,apiKey?或credentialId?,enabled?,timeoutSeconds?}`                                                                        |
+| PUT          | /ai/providers/order                                                  | Go 版管理员设置启用顺序，提交 `{providerIds:string[],expectedOrder:string[]}`                                                                                  |
 | PATCH/DELETE | /ai/providers/:id                                                    | 管理员更新/删除                                                                                                                                                |
-| POST         | /ai/providers/:id/test                                               | 管理员测试模型连接，安全摘要响应                                                                                                                               |
+| POST         | /ai/providers/:id/test                                               | 管理员只测试指定连接，不切换备用，返回安全摘要                                                                                                                 |
 | GET/PATCH    | /ai/policies                                                         | 查询/管理员保存系统或项目策略                                                                                                                                  |
 | DELETE       | /ai/policies/projects/:projectId                                     | 管理员移除该项目的策略覆盖，立即恢复继承系统默认值                                                                                                             |
 | POST         | /ai/chat | 发送 `{message,conversationId?}`。未提供会话时创建只读会话；响应含会话 ID、答复和本轮工具结果 |
@@ -546,7 +547,11 @@ Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑�
 | POST         | /ai/proposals/:id/confirm                                            | 重新校验权限、目标与配置后最多提交一次                                                                                                                         |
 | POST         | /ai/proposals/:id/reject                                             | 拒绝提案，不执行                                                                                                                                               |
 
-可保存多个 Provider。创建或更新时传 `enabled:true` 选用该连接，同时取消启用其他连接。所有 AI 功能使用当前启用的 Provider。管理员可单独测试已配置的候选连接。
+Go 版 `GET /ai/providers` 对所有启用的连接返回 `enabled:true`，`priority` 从 1 连续递增，1 为主用。禁用的连接返回 `enabled:false`、`priority:0`。创建或更新时传 `enabled:true` 会将新启用的连接追加到末尾。禁用或删除后，其余连接按原顺序递补。
+
+管理员调用 `PUT /ai/providers/order` 时，`expectedOrder` 为上次查询中所有启用连接按 `priority` 升序排列的 ID，`providerIds` 为本次希望启用的完整 ID 顺序。两个数组内的 ID 各自不能重复。未列出的连接会停用，传 `providerIds:[]` 停用全部。成功后返回更新后的连接列表。若原顺序已变更，返回 `409`，需重新查询并核对顺序后再提交。启用前请确认[上下文共享范围](AI工具与权限.md#模型顺序与自动降级)。
+
+旧版 NestJS API 不提供排序接口，创建或更新时传 `enabled:true` 会禁用其他连接。
 
 `PATCH /ai/policies` 支持 `actionRules` 条件写操作规则，每条包含 `action`、`effect`（`DENY` 或 `CONFIRM`），以及可选的 `role`、`serverId`、`minimumTargets`。仓库写操作仅支持角色条件。省略数组保留已有规则，传空数组清除当前策略的条件规则。
 
