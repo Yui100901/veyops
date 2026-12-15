@@ -108,6 +108,37 @@ func TestAgentGraphBranchDrafts(t *testing.T) {
 				t.Errorf("accepted %s", k)
 			}
 		}
+		tag := object{"name": "发布", "kind": "WEBHOOK", "webhookProtocol": "GITEA", "tagPattern": "SEMVER"}
+		build := object{"repositoryId": a, "buildCommand": "make", "triggers": []object{tag}}
+		if _, err = draft(build); err == nil {
+			t.Error("unrequested tag delivery")
+		}
+		turn.text = "Git 标签推送时构建，只允许语义化版本"
+		got, err := draft(build)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules, _ := got["triggers"].([]object)
+		if len(rules) != 1 || at(rules[0], "tagPattern") != "SEMVER" || at(rules[0], "ref") != nil || at(rules[0], "enabled") != false || at(rules[0], "sourceId") != "source" {
+			t.Fatal("lost tag approval or created a branch webhook", rules)
+		}
+		tag["tagPattern"] = "*"
+		if _, err = draft(build); err == nil {
+			t.Error("broadened a version trigger")
+		}
+		turn.text = "Git 标签推送时触发，只接受 Rel- 开头的 Git 标签"
+		if _, err = draft(build); err == nil {
+			t.Error("broadened a literal tag prefix")
+		}
+		tag["tagPattern"] = "Rel-*"
+		if _, err = draft(build); err != nil {
+			t.Fatal(err)
+		}
+		delete(tag, "tagPattern")
+		if _, err = draft(build); err == nil {
+			t.Error("used a branch instead of a tag")
+		}
+		turn.text = ""
 		turn.page = object{"kind": "REPOSITORY", "repositoryId": a, "commitSha": strings.Repeat("f", 40)}
 		if _, err = draft(args); err == nil {
 			t.Error("multi-source draft escaped repository scope")

@@ -4,7 +4,13 @@ package control
 // generate edges, choose the trigger owner or publish a version.
 func agentGraphSchema() object { return agentGraphSchemaFor(true) }
 
-func agentGraphSchemaFor(admin bool) object {
+func agentGraphSchemaFor(admin bool) object { return graphToolSchema(admin, false) }
+
+func (turn *chatTurn) graphSchema() object {
+	return graphToolSchema(turn.scope.Role == "ADMIN", draftScheduleCues(turn.text).tagEvent)
+}
+
+func graphToolSchema(admin, tags bool) object {
 	text := object{"type": "string"}
 	desc := func(v string) object { return object{"type": "string", "description": v} }
 	enum := func(v ...string) object { return object{"type": "string", "enum": v} }
@@ -57,7 +63,13 @@ func agentGraphSchemaFor(admin bool) object {
 			"cron": text, "timeZone": text, "cronMode": enum("RUN", "POLL"), "buildOnFirstObservation": object{"type": "boolean"},
 			"upstreamFlowId": text, "upstreamStatus": enum("SUCCESS", "FAILED", "ANY"),
 		}, "kind", "name")
+		if tags {
+			obj(rule["properties"])["tagPattern"] = desc("仅标签推送 WEBHOOK。所有标签用 *，名称前缀后接一个 *，语义化版本用 SEMVER。省略 ref。")
+		}
 		props["triggers"] = list(rule, 8, "采用后创建为暂停。推送用 WEBHOOK，Gitea 指定 GITEA。定时或轮询用 CRON 和五段表达式，轮询填 POLL。源码触发跟踪已核对的分支，多仓指定 repositoryId。已有上游用 UPSTREAM 和 list_execution_flows(draft=true) 返回的 ID。仅有一个能提供全部 UPSTREAM 产物的入口时可省略 upstreamFlowId 自动匹配。手动运行不填。")
+		if tags {
+			obj(props["triggers"])["description"] = "标签推送用 WEBHOOK 和 tagPattern，多仓指定 repositoryId，不填 ref。采用后创建为暂停。"
+		}
 		props["downstream"] = list(fields(object{"name": text, "artifactSlugs": ids, "serverIds": ids, "serviceId": text, "deployCommand": text}, "name", "artifactSlugs", "deployCommand"), 6, "同时新建下游部署入口。各自自动绑定本次生产链的成功触发和所选产物标识，未指定服务沿用主服务。")
 	}
 	return object{"type": "function", "function": object{"name": draftGraphTool, "description": note, "parameters": fields(props, "projectId", "name")}}

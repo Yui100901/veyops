@@ -54,7 +54,12 @@ func (q *request) hookDelivery(protocol string) (string, object, providerDeliver
 			provider.clone = field(repo, "html_url")
 		}
 		provider.name = field(repo, "full_name")
-		provider.unsupported = q.Header.Get("X-Gitea-Event") != "push"
+		event := q.Header.Get("X-Gitea-Event")
+		provider.unsupported = event != "push"
+		if event == "create" && field(body, "ref_type") == "tag" && validRef(ref) {
+			ref, sha = tagRefRoot+ref, field(body, "sha")
+			provider.unsupported = false
+		}
 	}
 	if !deliveryKey.MatchString(key) {
 		return "", nil, provider, reject(400, "Webhook 投递标识缺失或无效")
@@ -63,11 +68,14 @@ func (q *request) hookDelivery(protocol string) (string, object, providerDeliver
 	if name, ok := strings.CutPrefix(ref, "refs/heads/"); ok && validRef(name) {
 		meta["ref"] = ref
 	}
+	if name, ok := strings.CutPrefix(ref, tagRefRoot); ok && validRef(name) && validRef(ref) {
+		meta["ref"] = ref
+	}
 	if deliveryCommit.MatchString(sha) && strings.Trim(sha, "0") != "" {
 		meta["commitSha"] = strings.ToLower(sha)
 	}
 	if protocol == "BEARER" && (meta["ref"] == nil || meta["commitSha"] == nil) {
-		return "", nil, provider, reject(400, "Webhook 需要有效的分支 ref 和完整的 commitSha")
+		return "", nil, provider, reject(400, "Webhook 需要有效的分支或标签 ref 和完整的 commitSha")
 	}
 	return key, meta, provider, nil
 }
@@ -88,7 +96,7 @@ func (p providerDelivery) matches(clone string) bool {
 
 func sourceRule(r *graphRule, flow object) bool {
 	start := findObject(items(flow["nodes"]), "type", "START")
-	return r.cfg["cronMode"] == "POLL" || r.kind == "WEBHOOK" && (field(r.cfg, "sourceId") != "" || r.cfg["webhookProtocol"] == "GITEA" || r.cfg["webhookProtocol"] == "BEARER" || len(items(at(start, "start", "sources"))) > 0)
+	return r.cfg["cronMode"] == "POLL" || r.kind == "WEBHOOK" && (r.cfg["tagPattern"] != nil || field(r.cfg, "sourceId") != "" || r.cfg["webhookProtocol"] == "GITEA" || r.cfg["webhookProtocol"] == "BEARER" || len(items(at(start, "start", "sources"))) > 0)
 }
 
 func (q *request) triggerCheckout(r *graphRule, flow object) (triggerCheckout, error) {
@@ -122,12 +130,17 @@ func (q *request) triggerCheckout(r *graphRule, flow object) (triggerCheckout, e
 		branch = field(ref, "value")
 	}
 	s.ref = "refs/heads/" + branch
-	if !validRef(branch) || r.cfg["ref"] != nil && r.cfg["ref"] != s.ref || !strings.HasPrefix(s.ref, field(r.cfg, "refPrefix")) {
+	if pattern := field(r.cfg, "tagPattern"); pattern != "" {
+		if !validTagPattern(pattern) || r.cfg["ref"] != nil || r.cfg["refPrefix"] != nil {
+			return s, reject(400, "Git 标签规则无效")
+		}
+		s.ref = tagRefRoot + pattern
+	} else if !validRef(branch) || r.cfg["ref"] != nil && r.cfg["ref"] != s.ref || !strings.HasPrefix(s.ref, field(r.cfg, "refPrefix")) {
 		return s, reject(400, "开始节点源码项需配置匹配的分支，使用默认分支时仓库需先同步")
 	}
 	s.clone = field(repo, "clone_url")
 	if _, err = repoURL(s.clone); err != nil {
-		return s, reject(400, "自动观察分支需要 HTTP(S) 仓库地址")
+		return s, reject(400, "自动观察仓库需要 HTTP(S) 仓库地址")
 	}
 	s.binding = triggerRepositoryBinding(repo)
 	return s, nil
@@ -147,7 +160,7 @@ func (q *request) sourceObservation(r *graphRule, s triggerCheckout) (triggerObs
 	return x, err
 }
 
-func (q *request) readTriggerHead(r *graphRule, s triggerCheckout) (string, error) {
+func (q *request) readTriggerHead(r *graphRule, s triggerCheckout, meta object) (string, error) {
 	repo, err := q.repoState(r.project, s.repository)
 	if err != nil {
 		return "", err
@@ -170,6 +183,18 @@ func (q *request) readTriggerHead(r *graphRule, s triggerCheckout) (string, erro
 	refs, err := getRefs(ctx, s.clone, user, pass)
 	if err != nil {
 		return "", err
+	}
+	if tag, ok := strings.CutPrefix(s.ref, tagRefRoot); ok {
+		commit, raw := refs.commits[tag], refs.tagObjects[tag]
+		if raw == "" || strings.Trim(commit, "0") == "" || !acceptsTag(field(r.cfg, "tagPattern"), s.ref) {
+			return "", refsUnavailable
+		}
+		// An annotated tag may be delivered by its object ID. Only accept
+		// the exact object advertised by the authorized remote for this tag.
+		if meta["commitSha"] == raw {
+			meta["commitSha"] = commit
+		}
+		return commit, nil
 	}
 	head := ""
 	for _, b := range refs.Branches {
@@ -219,11 +244,15 @@ func (q *request) prepareTrigger(r *graphRule, meta object, test bool, provider 
 		if err != nil {
 			return nil, err
 		}
+		if !s.bindTag(r.cfg, meta) {
+			p.status, p.reason = "IGNORED", "事件不匹配指定的 Git 标签"
+			return p, nil
+		}
 		p.scope = s
 		if !poll && (provider.unsupported || meta["ref"] != s.ref || field(meta, "commitSha") == "" || strings.Trim(field(meta, "commitSha"), "0") == "" ||
 			r.cfg["webhookProtocol"] == "SIGNED" && meta["repositoryId"] != s.repository ||
 			r.cfg["webhookProtocol"] == "GITEA" && !provider.matches(s.clone)) {
-			p.status, p.reason = "IGNORED", "推送事件、仓库、分支或提交与规则不匹配"
+			p.status, p.reason = "IGNORED", "推送事件、仓库、引用或提交与规则不匹配"
 			return p, nil
 		}
 		meta["sourceId"], meta["checkoutNodeId"], meta["repositoryId"], meta["ref"] = s.source, s.node, s.repository, s.ref
@@ -244,15 +273,15 @@ func (q *request) prepareTrigger(r *graphRule, meta object, test bool, provider 
 		if err != nil {
 			return nil, err
 		}
-		head, err := q.readTriggerHead(r, p.scope)
+		head, err := q.readTriggerHead(r, p.scope, meta)
 		if err != nil {
 			if q.Context().Err() != nil {
 				return nil, q.Context().Err()
 			}
-			return nil, reject(409, "无法读取远端分支，请检查仓库和访问凭据")
+			return nil, reject(409, "无法读取远端引用，请检查仓库和访问凭据")
 		}
 		if !poll && meta["commitSha"] != head {
-			p.status, p.reason = "IGNORED", "推送提交已不是远端分支的当前 HEAD"
+			p.status, p.reason = "IGNORED", "推送提交与当前远端引用不一致"
 			return p, nil
 		}
 		meta["commitSha"] = head
@@ -315,8 +344,8 @@ func (q *request) confirmObservation(r *graphRule, meta object) (duplicate strin
 	if err != nil {
 		return "", false, err
 	}
-	if scope != p.scope {
-		return "", false, reject(409, "分支或凭据已变化，请重新投递")
+	if !scope.bindTag(r.cfg, meta) || scope != p.scope {
+		return "", false, reject(409, "Git 引用或凭据已变化，请重新投递")
 	}
 	seen, err := q.sourceObservation(r, scope)
 	if err != nil {

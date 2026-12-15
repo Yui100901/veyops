@@ -30,11 +30,12 @@ type ref struct {
 	SHA  string `json:"sha"`
 }
 type snapshot struct {
-	commits  map[string]string
-	Default  *string  `json:"defaultBranch"`
-	Branches []ref    `json:"branches"`
-	Tags     []string `json:"tags"`
-	Synced   int64    `json:"syncedAt"`
+	commits    map[string]string
+	tagObjects map[string]string
+	Default    *string  `json:"defaultBranch"`
+	Branches   []ref    `json:"branches"`
+	Tags       []string `json:"tags"`
+	Synced     int64    `json:"syncedAt"`
 }
 
 func validRef(s string) bool {
@@ -124,6 +125,10 @@ func advertised(b []byte, secret string) (snapshot, error) {
 				s.commits = map[string]string{}
 			}
 			if !peeled {
+				if s.tagObjects == nil {
+					s.tagObjects = map[string]string{}
+				}
+				s.tagObjects[tag] = sha
 				s.Tags = append(s.Tags, tag)
 			}
 			if peeled || s.commits[tag] == "" {

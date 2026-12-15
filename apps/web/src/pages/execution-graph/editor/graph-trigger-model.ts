@@ -49,6 +49,7 @@ export interface TriggerConfig {
   repositoryId?: string | null;
   ref?: string | null;
   refPrefix?: string | null;
+  tagPattern?: string;
   cron?: string | null;
   timeZone?: string | null;
   cronMode?: 'RUN' | 'POLL';
@@ -267,6 +268,12 @@ export function triggerDate(value: number, timeZone?: string) {
   }
 }
 
+export function tagRuleLabel(pattern: string) {
+  if (pattern === 'SEMVER') return '语义化版本标签';
+  if (pattern === '*') return '全部 Git 标签';
+  return 'Git 标签以 ' + pattern.slice(0, -1) + ' 开头';
+}
+
 export function triggerRequest(config: TriggerConfig, enabled: boolean, version?: number | null) {
   const choice = triggerChoice(config);
   const hasSource = choice === 'POLL' || choice === 'WEBHOOK' || choice === 'API';
@@ -297,6 +304,7 @@ export function triggerRequest(config: TriggerConfig, enabled: boolean, version?
     }),
     ...(config.kind === 'WEBHOOK' && {
       webhookProtocol: config.webhookProtocol ?? 'SIGNED',
+      ...(config.tagPattern !== undefined && { tagPattern: config.tagPattern }),
       credentialId:
         config.webhookProtocol === 'SIGNED' ? config.credentialId || undefined : undefined,
     }),

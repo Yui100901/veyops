@@ -6,6 +6,7 @@ import type { ProjectDetail } from '../../../models';
 import { ExecutionGraphTriggerDetails } from './ExecutionGraphTriggerDetails';
 import { ExecutionGraphTriggerEditor } from './ExecutionGraphTriggerEditor';
 import {
+  tagRuleLabel,
   triggerChoice,
   triggerChoices,
   triggerDate,
@@ -155,6 +156,7 @@ export function ExecutionGraphTriggers({
               )}
               <small className="cell-detail">
                 {triggerChoices[triggerChoice(item)]}
+                {item.tagPattern && ' · ' + tagRuleLabel(item.tagPattern)}
                 {item.enabled && item.version ? ' · 跟随当前发布版 v' + item.version : ''}
               </small>
               {(item.resolvedRepositoryId || item.repositoryId) && (

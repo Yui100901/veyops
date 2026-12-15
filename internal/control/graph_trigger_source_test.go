@@ -60,7 +60,9 @@ func TestNativeTriggerSources(t *testing.T) {
 			}
 			packet := func(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
 			w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
-			fmt.Fprint(w, packet("# service=git-upload-pack\n"), "0000", packet(sha+" HEAD\x00symref=HEAD:refs/heads/main\n"), packet(sha+" refs/heads/main\n"), "0000")
+			fmt.Fprint(w, packet("# service=git-upload-pack\n"), "0000", packet(sha+" HEAD\x00symref=HEAD:refs/heads/main\n"), packet(sha+" refs/heads/main\n"),
+				packet(strings.Repeat("c", 40)+" refs/tags/v1.2.3\n"), packet(b+" refs/tags/v1.2.3^{}\n"),
+				packet(b+" refs/tags/v1.2.4\n"), packet(a+" refs/tags/build-7\n"), "0000")
 		}))
 		defer git.Close()
 		repo, clone := uuid.NewString(), git.URL+"/team/App.git"
@@ -184,6 +186,7 @@ func TestNativeTriggerSources(t *testing.T) {
 		f.count(t, "execution_flow_runs", 4)
 		f.count(t, "execution_graph_source_observations where sequence=5 and commit_sha=?", 1, a)
 
+		checkTagDeliveries(t, f, clone, repo, a, b, post)
 		// A cancelled remote poll leaves the slot due, releases all resources
 		// and never prevents unrelated database writes during the HTTP request.
 		block.Store(true)

@@ -64,7 +64,7 @@ func (q *request) graphTriggers() (any, error) {
 			v = 0
 			row["version"] = nil
 		}
-		for _, k := range []string{"inputValue", "cron", "timeZone", "credentialId", "upstreamFlowId", "upstreamStatus", "parameterMappings", "repositoryId", "sourceId", "refPrefix", "cronMode", "buildOnFirstObservation", "webhookProtocol", "ref"} {
+		for _, k := range []string{"inputValue", "cron", "timeZone", "credentialId", "upstreamFlowId", "upstreamStatus", "parameterMappings", "repositoryId", "sourceId", "refPrefix", "cronMode", "buildOnFirstObservation", "webhookProtocol", "ref", "tagPattern"} {
 			if x, ok := cfg[k]; ok {
 				row[k] = x
 			}
@@ -122,6 +122,11 @@ func (q *request) observeTriggerSource(obs, flow, cfg object, project string) er
 		return err
 	}
 	obs["resolvedRepositoryId"], obs["resolvedRef"], obs["resolvedSourceId"] = scope.repository, scope.ref, scope.source
+	if cfg["tagPattern"] != nil {
+		// There is no single head across the matching tags.
+		delete(obs, "resolvedRef")
+		return nil
+	}
 	state, err := q.sourceObservation(r, scope)
 	if err == nil && state.hash != "" {
 		obs["commitSha"], obs["lastCheckedAt"] = state.hash, state.checked

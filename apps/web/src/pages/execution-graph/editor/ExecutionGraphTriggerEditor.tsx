@@ -95,7 +95,16 @@ export function ExecutionGraphTriggerEditor({
     form.kind === 'UPSTREAM' && form.upstreamStatus === 'SUCCESS'
       ? (flows.find(({ id }) => id === form.upstreamFlowId)?.outputs ?? [])
       : [];
+  const tagChoice =
+    form.tagPattern === undefined
+      ? 'branch'
+      : form.tagPattern === '*'
+        ? 'any'
+        : form.tagPattern === 'SEMVER'
+          ? 'semver'
+          : 'prefix';
   const valid = Boolean(
+    (form.tagPattern === undefined || (showSources && choice === 'WEBHOOK' && form.tagPattern)) &&
     form.name.trim() &&
     (form.kind !== 'CRON' || form.cron?.trim()) &&
     (!signed || form.credentialId) &&
@@ -239,6 +248,7 @@ export function ExecutionGraphTriggerEditor({
                   repositoryId: undefined,
                   ref: undefined,
                   refPrefix: undefined,
+                  tagPattern: undefined,
                 });
               }}
             >
@@ -375,8 +385,64 @@ export function ExecutionGraphTriggerEditor({
               </Field>
             </>
           )}
+          {showSources && choice === 'WEBHOOK' && (
+            <>
+              <Field
+                label="推送范围"
+                hint={
+                  form.tagPattern !== undefined
+                    ? '只响应匹配的标签，检出该标签指向的提交。手动运行沿用开始节点的配置。'
+                    : undefined
+                }
+              >
+                <select
+                  value={tagChoice}
+                  onChange={(event) =>
+                    patch({
+                      tagPattern: (
+                        { branch: undefined, any: '*', semver: 'SEMVER', prefix: '' } as Record<
+                          string,
+                          string | undefined
+                        >
+                      )[event.target.value],
+                      ref: undefined,
+                      refPrefix: undefined,
+                    })
+                  }
+                >
+                  <option value="branch">开始节点的分支</option>
+                  <option value="any">全部 Git 标签</option>
+                  <option value="prefix">按标签名前缀</option>
+                  <option value="semver">语义化版本标签（如 v1.2.3）</option>
+                </select>
+              </Field>
+              {tagChoice === 'prefix' && (
+                <Field
+                  label="标签名前缀"
+                  hint="按原样匹配，区分大小写。无需填写 refs/tags/ 或通配符。"
+                >
+                  <input
+                    required
+                    maxLength={200}
+                    value={form.tagPattern?.slice(0, -1) ?? ''}
+                    placeholder="release-"
+                    onChange={(event) =>
+                      patch({ tagPattern: event.target.value ? event.target.value + '*' : '' })
+                    }
+                  />
+                </Field>
+              )}
+            </>
+          )}
           {showSources && (
-            <Field label="源码来源" hint="从开始节点选择要跟踪的分支。">
+            <Field
+              label="源码来源"
+              hint={
+                form.tagPattern === undefined
+                  ? '从开始节点选择要跟踪的分支。'
+                  : '选择接收标签事件的项目仓库。'
+              }
+            >
               <select
                 value={sourceId ?? ''}
                 onChange={(event) =>
@@ -391,7 +457,8 @@ export function ExecutionGraphTriggerEditor({
                 <option value="">请选择源码来源</option>
                 {sources.map(({ id, repositoryId, ref }) => (
                   <option key={id} value={id}>
-                    {triggerSourceName(project, repositoryId)} · {ref?.value || '仓库默认分支'}
+                    {triggerSourceName(project, repositoryId)}
+                    {form.tagPattern === undefined && ' · ' + (ref?.value || '仓库默认分支')}
                   </option>
                 ))}
               </select>
