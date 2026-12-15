@@ -150,7 +150,18 @@ func TestAgentGraphVersionInput(t *testing.T) {
 		}
 		a := object{"artifactDefinitionId": file, "source": "FIXED", "artifactId": fixed}
 		b := object{"artifactDefinitionId": second, "source": "RUN_PARAMETER"}
+		turn.text = "创建 Compose 历史制品部署链和必要资源，仅手动"
+		_, err = turn.graphSuggestion(f.q, object{
+			"projectId": project, "name": "回滚", "deployCommand": "test -f \"$MANIFEST_PATH\"",
+		}, nil)
+		if err == nil || !strings.Contains(err.Error(), "serviceId") || !strings.Contains(err.Error(), "RUN_PARAMETER") {
+			t.Fatalf("missing combined service and history feedback: %v", err)
+		}
+		if out, err := draft([]object{}); err == nil || !strings.Contains(err.Error(), "RUN_PARAMETER") || out != nil {
+			t.Fatalf("accepted a retry with only a shell variable: %v %v", out, err)
+		}
 		receipt, err := draft([]object{a, b})
+		turn.text = ""
 		if err != nil {
 			t.Fatal(err)
 		}

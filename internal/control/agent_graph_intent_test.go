@@ -49,7 +49,6 @@ func TestAgentGraphIntentFeedback(t *testing.T) {
 		{"并行构建两个应用", object{}, draftArtifacts{}},
 		{"生成 3 份产物", object{}, draftArtifacts{outputs: []object{{}}}},
 		{"只打包", object{"deployCommand": "deploy"}, draftArtifacts{}},
-		{"回滚到历史版本", object{}, draftArtifacts{}},
 		{"上游构建成功后部署", object{"repositoryId": "repo"}, draftArtifacts{}},
 		{"A 构建成功后分发到 B 和 C，复用已有产物", object{"downstream": []any{object{}}}, draftArtifacts{}},
 		{"为应用生成必要资源，通过 Helm 部署", object{"deployCommand": "helm upgrade"}, draftArtifacts{}},
@@ -63,11 +62,35 @@ func TestAgentGraphIntentFeedback(t *testing.T) {
 			t.Error("assumed service creation", text)
 		}
 	}
-	if checkDraftIntent("回滚到历史版本", object{}, draftArtifacts{inputs: []object{{"source": "FIXED"}}}) != nil {
-		t.Error("rejected pinned version")
-	}
 	if checkDraftIntent("无需并行构建，最多生成三份产物", object{}, draftArtifacts{}) != nil {
 		t.Error("mismatched negative instruction")
+	}
+}
+
+func TestAgentGraphHistoryInputReview(t *testing.T) {
+	for _, text := range []string{
+		"回滚到历史版本", "发布历史版本", "历史制品部署，仅手动", "把历史站点版本部署到预发",
+		"仅部署，选同一次历史构建的镜像和部署清单。禁止重新构建。不要生成额外探针。",
+		"使用历史产物发布到测试环境，先生成执行链，不发布",
+	} {
+		if !requiresHistoryInput(text) {
+			t.Errorf("missing required selector: %s", text)
+		}
+	}
+	for _, text := range []string{
+		"不使用历史版本部署", "仅查询历史部署记录", "查询历史构建日志后部署", "从历史归档重新构建后部署",
+		"按 Git 历史版本部署", "上游构建成功后部署，保留历史版本", "本次构建或历史版本二选一部署",
+		"分别生成两条执行链，第一条构建，第二条用历史产物回滚", "历史版本不要部署", "只构建", "部署后保留历史制品",
+	} {
+		if requiresHistoryInput(text) {
+			t.Errorf("unexpected required selector: %s", text)
+		}
+	}
+	for source, want := range map[string]bool{"FIXED": true, "RUN_PARAMETER": true, "CURRENT": false, "UPSTREAM": false} {
+		a := draftArtifacts{inputs: []object{{"source": "CURRENT"}, {"source": source}}}
+		if a.hasHistoryInput() != want {
+			t.Errorf("wrong eligibility for %s", source)
+		}
 	}
 }
 

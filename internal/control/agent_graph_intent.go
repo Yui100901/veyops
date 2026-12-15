@@ -10,9 +10,13 @@ import (
 // on rebuilding. Only check unambiguous forms. These checks never create a
 // resource or authorize a trigger on the strength of the user's text.
 var (
-	exactOutputs      = regexp.MustCompile(`(准备|产出|生成|登记|构建|交付|输出)(共|全部|好|出)?\s*([0-9]{1,2}|[一二三四五六七八九十两])\s*[份个种项]\s*(产物|制品)`)
-	consumeAfterBuild = regexp.MustCompile(`(上游|构建).{0,16}(成功|完成).{0,18}(再|后|就).{0,20}(消费|部署|发布|分发)`)
-	historicalDeploy  = regexp.MustCompile(`(历史.{0,16}(部署|回滚|发布)|(部署|回滚|发布).{0,14}历史(版本|制品|产物))`)
+	exactOutputs       = regexp.MustCompile(`(准备|产出|生成|登记|构建|交付|输出)(共|全部|好|出)?\s*([0-9]{1,2}|[一二三四五六七八九十两])\s*[份个种项]\s*(产物|制品)`)
+	consumeAfterBuild  = regexp.MustCompile(`(上游|构建).{0,16}(成功|完成).{0,18}(再|后|就).{0,20}(消费|部署|发布|分发)`)
+	historicalArtifact = regexp.MustCompile(`历史(站点|应用|构建|发布|镜像)?(版本|制品|产物|镜像|归档|构建|部署|回滚)`)
+	negativeHistory    = regexp.MustCompile(`(不要|不再|不允许|不需要|不|无需|禁止)(再)?(使用|选用|选择|选|从|用|引用|依赖)?(已有的?|项目的?)?历史` +
+		`|(不要|无需|禁止|不用|不需要)(生成|创建)?(执行链|执行图|部署|回滚)`)
+	otherHistory = regexp.MustCompile(`历史(部署|构建|发布)的?(日志|记录|状态)|仅查看|仅查询|(git|源码|代码|分支|提交)\s*历史` +
+		`|上游|多条|多个入口|分别生成|保留历史|保存历史|清理历史|查看历史|查询历史|[两三二]条执行|二选一|举例|例如|本次构建|当前构建|仅构建|只构建|构建并部署|构建后部署|从历史.{0,12}(重新构建|重建)`)
 )
 
 // Infer a stricter consistency check only for an explicit request. Mixed
@@ -32,6 +36,27 @@ func needsRuntimeService(text string) bool {
 	lower := strings.ToLower(text)
 	for _, target := range []string{"systemd", "compose", "kubernetes", "helm", "puma", "php-fpm", "pm2"} {
 		if strings.Contains(lower, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// Require a real input only for a single, explicit historical deployment.
+// Inspecting a previous rollout, rebuilding or designing alternatives must
+// not make a version selector mandatory for every candidate in the turn.
+func requiresHistoryInput(text string) bool {
+	if !strings.Contains(text, "历史") {
+		return false
+	}
+	text = strings.ToLower(text)
+	return (strings.Contains(text, "部署") || strings.Contains(text, "回滚") || strings.Contains(text, "发布到") || strings.Contains(text, "发布历史")) &&
+		historicalArtifact.MatchString(text) && !negativeHistory.MatchString(text) && !otherHistory.MatchString(text)
+}
+
+func (a draftArtifacts) hasHistoryInput() bool {
+	for _, input := range a.inputs {
+		if input["source"] == "RUN_PARAMETER" || input["source"] == "FIXED" {
 			return true
 		}
 	}
@@ -86,14 +111,6 @@ func checkDraftIntent(text string, args object, artifacts draftArtifacts) error 
 		!contains("不建服务", "不要创建", "无需创建", "不需要创建", "禁止创建", "不创建", "无需服务", "不关联", "不新增", "不新建", "只用现有", "仅用现有", "不要新建", "无需新建", "不用创建", "不必创建", "不需要服务") &&
 		needsRuntimeService(text) {
 		return draftInputHint("请核对应用部署入口的服务。用已登记的 serviceId，用户要求配套资源而服务不存在时提议 newService。只有发布文件或明确不需要服务时才省略。")
-	}
-	if historicalDeploy.MatchString(text) && !contains("上游", "构建", "不使用历史", "不选历史", "禁止历史") {
-		for _, v := range artifacts.inputs {
-			if v["source"] == "RUN_PARAMETER" || v["source"] == "FIXED" {
-				return nil
-			}
-		}
-		return draftInputHint("历史部署需要历史产物输入。用 artifactInputs 选择 RUN_PARAMETER 或已核实的 FIXED，无对应定义时可提议 newArtifacts 与 source=RUN_PARAMETER。")
 	}
 	if consumeAfterBuild.MatchString(text) && contains("上游", "分发到", "自动部署到") && !contains("触发构建", "构建出", "起草构建", "先构建", "不依赖上游") && (len(artifacts.outputs) > 0 || args["repositoryId"] != nil || len(artifacts.inputs) > 0) {
 		for _, v := range artifacts.inputs {
