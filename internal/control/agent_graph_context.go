@@ -51,6 +51,17 @@ func (turn *chatTurn) draftingGuidance() string {
 	if mentions("双仓", "多仓", "两个仓库", "分别构建", "多个仓库", "multi-repo") {
 		result += " 需要从多个仓库构建时逐仓确认清单。在各自目录给出可验证的编译步骤，测试不能替代编译。例如 Go 项目按入口执行 go test 和 go build，前端按锁文件安装并执行已确认的构建脚本。若明确只在 Dockerfile 中编译则不重复。无依赖的仓库可用 parallel，所有分支汇合成功后再组合发布。"
 	}
+	if turn.needsBuildHints() {
+		if mentions("rails", "puma") {
+			result += " Rails 项目按 Gemfile.lock 用 Bundler 检查或安装依赖。若交付静态资源，请核对项目任务后运行 bundle exec rails assets:precompile。使用 Puma 时要核对 Puma 及其配置，按指定方式管理进程。不要猜测 unit 名或自动迁移数据库。"
+		}
+		if mentions("laravel", "php-fpm") {
+			result += " 通过 Composer 按锁文件安装 PHP 依赖。Laravel 用 php artisan 核对框架和必要的缓存步骤，部署时按要求验证 PHP-FPM 与 Web 服务器。不要擅自修改数据库或生产配置。"
+		}
+		if mentions("rust", "cargo") && mentions("二进制", "归档", "可执行文件") {
+			result += " Rust 二进制归档从 Cargo 清单核对目标，测试并执行 cargo build --release，按实际 target/release 路径登记 FILE。若没有证据确认文件名就列为待核对项，别以容器部署代替归档。"
+		}
+	}
 	if mentions("cmake") {
 		result += " CMake 交付安装目录时，配置、构建和 ctest 成功后用 cmake --install 指向工作区独立目录（未指定时可用 stage），登记该目录。未要求部署时不创建服务。"
 	}
@@ -65,13 +76,13 @@ func (turn *chatTurn) draftingGuidance() string {
 		result += `
 若 Docker 是应用部署目标，应完成必要的语言测试与构建，选择正确的 Dockerfile，登记 DOCKER_IMAGE 并关联服务。如果只要镜像制品或构建，不创建服务、不启动容器。实际启动显式使用该产物变量和服务运行名，检查旧实例、保留已有端口映射、挂载、网络及配置依赖，验证运行状态。仅运行已有镜像时不要自行构建。历史或上游的 Compose 部署应消费同批次的清单和各镜像，不重新检出或构建，不能默认 latest。`
 	}
-	if mentions("systemd", "nginx", "pm2", "kubernetes", "helm", "compose") {
-		result += " 简短需求中的服务运行方式也是部署目标。若要求部署，关联一个对应的服务，保留指定进程管理方式，验证配置后才切换，完成后校验真实运行状态。Nginx 重载前验证 nginx -t，systemd 使用运行名并核对 systemctl is-active。Compose 先检查清单配置，运行后检查实际服务。用户仅要文件、制品或打包时不要自行部署。"
+	if needsRuntimeService(lower) || mentions("nginx") {
+		result += " 简短需求中的服务运行方式也是部署目标。用户要求生成配套资源且目标是上线应用时，在入口填写 serviceId，项目里没有匹配服务时用 newService 提议一个。保留指定进程管理方式，验证配置后才切换，完成后校验真实运行状态。Nginx 重载前验证 nginx -t，systemd 使用运行名并核对 systemctl is-active。Compose 先检查清单配置，运行后检查实际服务。用户仅要文件、制品或打包时不要自行部署。"
 	}
 	if mentions("并行", "并发构建", "parallel") {
 		result += " 同一执行流并行任务必须写 parallel，每路先用 BUILD 命令创建所需目录和文件，再为该分支的镜像加一个独立的 Dockerfile BUILD。汇合后用 steps 的 CHECK 对照每项工作区相对路径验收，切勿只注册实际没有生成的目录。若只是提及已有的上游并行构建，本次只写消费链。"
 	}
-	if mentions("多路", "二选一", "按环境", "条件", "多环境", "按系统分支") {
+	if mentions("多路", "二选一", "按环境", "条件", "多环境", "按系统分支", "分支路由") {
 		result += " 条件选择使用 condition。二选一只有一个 cases 项，另一条走 fallback，避免额外路径。不要擅自增加源码、服务和部署。cases 各自指定值，fallback 只填名称和命令。每路保留实际产出并在汇合后用 CHECK 校验。"
 	}
 	if mentions("历史", "回滚") {
@@ -79,7 +90,7 @@ func (turn *chatTurn) draftingGuidance() string {
 明确要求起草历史部署时，先区分产物定义和已构建的版本。未指定版本时，已有定义用 artifactInputs 的 RUN_PARAMETER。若还没有定义且用户允许创建关联资源，在同一个 draft_execution_graph 中用 newArtifacts 逐项声明 source=RUN_PARAMETER，必须写在每一项上。新定义不再填入 artifactInputs。文件给出相对路径，各镜像分别定义。没有版本、源码或服务器也能起草，保留运行时选择并说明未登记的版本不可部署。不可用 latest 替代，也不要为了寻找空项目里的版本反复查询。
 用户指定版本或构建运行时，逐项按 artifactDefinitionId 加 artifactId 或 runId 查询，核实全部来源后才能用 FIXED。找不到指定版本时按用户要求停止，不可虚构、改用其他版本或声称已完成。仅查询历史时不要生成草稿。`
 	}
-	if mentions("历史", "回滚", "上游", "只部署", "仅部署", "构建成功后") {
+	if mentions("历史", "回滚", "上游", "只部署", "仅部署", "构建成功后") || consumeAfterBuild.MatchString(lower) {
 		result += " 若任务是“上游成功后部署/分发”或“某台构建成功后将产物自动分发到多台”，当前入口只消费上游输出，不重建上游。目标多台是同一部署入口的 serverIds，不需要重建生产链。若上游不存在，切勿为补齐引用先生成一份生产候选，再用其临时 ID 起草消费链。优先复用已关联服务的匹配产物，整套交付时逐项选择同一发布所需的文件、各镜像及目录。消费多个产物时在命令中逐项检查输入变量。部署前校验、部署和就绪检查可合为一段 deployCommand。明确一次创建多个入口才使用 downstream。"
 	}
 	if mentions("仅手动", "手动运行", "触发方式为手动") {

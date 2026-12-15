@@ -28,6 +28,16 @@ func sameHistoryRun(text string) bool {
 	return m != nil && !optionalBuild.MatchString(text[:m[0]])
 }
 
+func needsRuntimeService(text string) bool {
+	lower := strings.ToLower(text)
+	for _, target := range []string{"systemd", "compose", "kubernetes", "helm", "puma", "php-fpm", "pm2"} {
+		if strings.Contains(lower, target) {
+			return true
+		}
+	}
+	return false
+}
+
 func checkDraftIntent(text string, args object, artifacts draftArtifacts) error {
 	if text == "" {
 		return nil
@@ -57,7 +67,13 @@ func checkDraftIntent(text string, args object, artifacts draftArtifacts) error 
 			return draftInputHint("本次登记数量与用户明确指定的产物总数不符。请核对已有定义和输出路径，逐项补齐 artifactIds 或 newArtifacts 及对应构建步骤，不要用冗余产物凑数。")
 		}
 	}
-	if len(items(args["downstream"])) > 0 || contains("同时", "也要", "构建并", "构建和部署", "构建链", "生产链", "构建入口", "手动构建", "重新打包") {
+	if contains("同时", "也要", "构建并", "构建和部署", "构建链", "生产链", "构建入口", "手动构建", "重新打包") {
+		return nil
+	}
+	if len(items(args["downstream"])) > 0 {
+		if consumeAfterBuild.MatchString(text) && contains("复用已有", "仅部署", "只部署") && !contains("创建上游", "新建上游", "扇出", "分别部署", "先构建") {
+			return draftInputHint("复用上游构建后分发时只创建消费入口。用 UPSTREAM 引用已登记的产物，多台目标用 serverIds。没有上游时请说明待绑定，不要另建生产入口或 downstream。")
+		}
 		return nil
 	}
 	if (contains("只构建", "仅构建", "仅打包", "只打包") || contains("为发布准备", "给发布准备", "发布准备") && exactOutputs.MatchString(text)) && args["deployCommand"] != nil {
@@ -65,6 +81,11 @@ func checkDraftIntent(text string, args object, artifacts draftArtifacts) error 
 	}
 	if !contains("上游", "条件", "禁止并行", "无需并行", "不要并行") && contains("并行构建", "并行执行", "并行打包") && len(items(args["parallel"])) == 0 {
 		return draftInputHint("用户要求并行步骤。请用 parallel 的独立分支，汇合后的步骤放在 steps 中。")
+	}
+	if args["deployCommand"] != nil && args["serviceId"] == nil && args["newService"] == nil && contains("必要资源", "配套资源", "创建服务", "新建服务") &&
+		!contains("不建服务", "不要创建", "无需创建", "不需要创建", "禁止创建", "不创建", "无需服务", "不关联", "不新增", "不新建", "只用现有", "仅用现有", "不要新建", "无需新建", "不用创建", "不必创建", "不需要服务") &&
+		needsRuntimeService(text) {
+		return draftInputHint("请核对应用部署入口的服务。用已登记的 serviceId，用户要求配套资源而服务不存在时提议 newService。只有发布文件或明确不需要服务时才省略。")
 	}
 	if historicalDeploy.MatchString(text) && !contains("上游", "构建", "不使用历史", "不选历史", "禁止历史") {
 		for _, v := range artifacts.inputs {

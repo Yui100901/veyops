@@ -120,7 +120,11 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	if sameRun && len(items(binding["fixedArtifacts"])) > 1 {
 		binding["sameBuild"] = true
 	}
-	grant, err := q.agentGraphGrant(project, ownedConversation{page: turn.page, project: turn.project}, binding, scopes)
+	candidates, err := draftArtifactSpecs(items(args["newArtifacts"]))
+	if err != nil {
+		return nil, err
+	}
+	grant, err := q.graphGrantForDraft(project, ownedConversation{page: turn.page, project: turn.project}, binding, scopes, candidates)
 	if err == errMissingDraftUpstream {
 		return nil, draftInputHint("请从 list_execution_flows 中选择草稿中已有的上游入口。若尚未建立上游，请保留 UPSTREAM 输入、去掉该规则并明确说明尚待绑定。")
 	}
@@ -217,7 +221,7 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 		return nil, draftInputHint("至少提供一个构建、分支、步骤或部署命令。")
 	}
 	var artifacts draftArtifacts
-	if err = artifacts.collect(args, grant, outputs, builds); err != nil {
+	if err = artifacts.collect(args, grant, outputs, builds, candidates); err != nil {
 		return nil, err
 	}
 	// A prompt may be ambiguous. Give the model a chance to correct a
@@ -235,6 +239,9 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	if len(notes) > 0 && !turn.reviewedDraftIntent {
 		turn.reviewedDraftIntent = true
 		return nil, draftInputHint(strings.Join(notes, " "))
+	}
+	if len(candidates) > len(artifacts.proposed) {
+		notes = append(notes, "已复用项目中标识、名称、类型和路径一致的产物定义，未重复创建。")
 	}
 	if cues.tagOnly {
 		notes = append(notes, "当前原生源码触发仅支持分支，Git 标签推送尚未绑定。")

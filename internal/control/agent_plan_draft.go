@@ -31,14 +31,15 @@ func (turn *chatTurn) planContinueRequested() bool {
 func (turn *chatTurn) planGuidance() string {
 	text := strings.ToLower(turn.text)
 	guide := " 用户明确要求新建或起草运维方案时直接用 suggest_operation_plan，即使简述也生成可复用草稿。推荐已有方案才填 operationPlanId。只读会话可起草，但不运行。只问现状时不要起草。未选服务器时省略 serverIds，不执行探测。每一步写合法 JSON 字符串，脚本用 POSIX sh 和 set -eu，尽量使用简单命令，避免多层引号、难以转义的正则和不支持的 pipefail。系统不一定使用 systemd。不要携带口令，不输出敏感变量。"
-	if strings.Contains(text, "安装") || strings.Contains(text, "初始化") {
+	install := strings.Contains(text, "安装") || strings.Contains(text, "初始化")
+	if install {
 		guide += " 默认把安装分为三个步骤，分别检查 id -u、发行版、包管理器和已有版本，按需幂等安装，再验证版本、配置语法及服务状态。安装前核对包来源，优先使用用户指定的发行版仓库。不要擅自添加外部源或重装已有组件。"
 		if strings.Contains(text, "docker") && (strings.Contains(text, "debian") || strings.Contains(text, "ubuntu")) {
 			guide += " Debian 或 Ubuntu 优先核对 APT 中 docker.io 与 Compose v2 软件包是否可用。"
 		}
 	}
-	if strings.Contains(text, "巡检") || strings.Contains(text, "检查") || strings.Contains(text, "核对") || strings.Contains(text, "查磁盘") {
-		guide += " 只读巡检按职责拆分，遵守指定的顺序和步骤数。常规 Linux 巡检依次用 uname 与 uptime 查看系统及运行时间、df 和 free 查看容量和内存、systemctl --failed 及负载信息检查异常。对容量与 inode、时间与同步、会话与内核限额等不同检查分别创建步骤，缺少命令时说明原因。构建工具版本检查可合成一步，按平台逐一确认版本控制、编译器、运行时及包管理器，缺失项只报告。"
+	if !install && (strings.Contains(text, "巡检") || strings.Contains(text, "检查") || strings.Contains(text, "核对") || strings.Contains(text, "查磁盘")) {
+		guide += " 只读巡检按职责拆分，遵守指定的顺序和步骤数。常规 Linux 巡检依次用 uname 与 uptime 查看系统及运行时间、df 和 free 查看容量和内存、systemctl --failed 及负载信息检查异常。检查主机时间时分别列出本地和 UTC 时间、时区与同步状态。相关的只读命令合并，避免为单个命令建一个步骤。构建工具版本检查可合成一步，按平台逐一确认版本控制、编译器、运行时及包管理器，例如 JVM、Go、Rust、Python 和 Node.js 工具链，缺失项只报告。"
 	}
 	if strings.Contains(text, "分支") || strings.Contains(text, "条件") || strings.Contains(text, "发行版") {
 		guide += " 明确要求系统分支时用 condition 的 targetFact（OS 是小写发行版 ID，PACKAGE_MANAGER 是包管理器命令名），匹配项写 cases，其他情况写 fallback。系统自动汇合，再按顺序执行 steps。不要用脚本取代用户要求的原生分支，不自动忽略错误。"

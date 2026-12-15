@@ -100,6 +100,7 @@ func TestAgentPlanBranch(t *testing.T) {
 		}
 	})
 }
+
 func TestAgentPlanScopeGuidance(t *testing.T) {
 	for _, x := range []struct {
 		text string

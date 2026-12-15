@@ -11,37 +11,59 @@ type draftArtifacts struct {
 	bySlug                    map[string]string
 }
 
-func (a *draftArtifacts) collect(args object, g graphGrant, outputs []string, builds draftBuilds) error {
+type draftArtifact struct {
+	definitionSpec
+	parameter bool
+}
+
+// Validate before looking anything up. The caller cannot supply an ID for
+// a new definition, even when the slug happens to exist.
+func draftArtifactSpecs(raw []any) ([]draftArtifact, error) {
+	specs := make([]draftArtifact, 0, len(raw))
+	seen := map[string]bool{}
+	for _, v := range raw {
+		o := obj(v)
+		if !known(o, "name", "slug", "kind", "relativePath", "source") || o["source"] != nil && o["source"] != "CURRENT" && o["source"] != "RUN_PARAMETER" {
+			return nil, draftInputHint("newArtifacts 仅支持 name、slug、kind、可选的 relativePath 及 source（CURRENT 或 RUN_PARAMETER）。")
+		}
+		spec, err := definitionFields(o)
+		if err != nil {
+			return nil, draftInputHint("请核对 newArtifacts 的 name、slug、kind。FILE 和 DIRECTORY 使用工作区相对路径，DOCKER_IMAGE 的 slug 为不带标签的镜像仓库名且必须省略 relativePath。")
+		}
+		if seen[spec.slug] {
+			return nil, draftInputHint("newArtifacts 的 slug 重复，请仅登记一次。")
+		}
+		seen[spec.slug] = true
+		specs = append(specs, draftArtifact{spec, o["source"] == "RUN_PARAMETER"})
+	}
+	return specs, nil
+}
+
+func (a *draftArtifacts) collect(args object, g graphGrant, outputs []string, builds draftBuilds, candidates []draftArtifact) error {
 	a.bySlug = map[string]string{}
 	a.proposed, a.inputs, a.outputs = []object{}, []object{}, []object{}
 	for _, v := range items(args["artifactInputs"]) {
 		a.inputs = append(a.inputs, obj(v))
 	}
-	for _, raw := range items(args["newArtifacts"]) {
-		o := obj(raw)
-		if !known(o, "name", "slug", "kind", "relativePath", "source") || o["source"] != nil && o["source"] != "CURRENT" && o["source"] != "RUN_PARAMETER" {
-			return draftInputHint("newArtifacts 仅支持 name、slug、kind、可选的 relativePath 及 source（CURRENT 或 RUN_PARAMETER）。")
+	for _, spec := range candidates {
+		id := g.slugs[spec.slug]
+		if id == "" {
+			id = uuid.NewString()
+			entry := object{"id": id, "name": spec.name, "slug": spec.slug, "kind": spec.kind}
+			if spec.relative != nil {
+				entry["relativePath"] = spec.relative
+			}
+			if spec.parameter {
+				entry["source"] = "RUN_PARAMETER"
+			}
+			g.kinds[id], g.names[id] = spec.kind, spec.slug
+			a.proposed = append(a.proposed, entry)
 		}
-		spec, err := definitionFields(o)
-		if err != nil {
-			return draftInputHint("请核对 newArtifacts 的 name、slug、kind。FILE 和 DIRECTORY 使用工作区相对路径，DOCKER_IMAGE 的 slug 为不带标签的镜像仓库名且必须省略 relativePath。")
-		}
-		if g.slugs[spec.slug] {
-			return draftInputHint("newArtifacts 的 slug 与本次选择或新增的产物重复，请仅登记一次。")
-		}
-		id := uuid.NewString()
-		entry := object{"id": id, "name": spec.name, "slug": spec.slug, "kind": spec.kind}
-		if spec.relative != nil {
-			entry["relativePath"] = spec.relative
-		}
-		g.slugs[spec.slug], g.kinds[id], g.names[id] = true, spec.kind, spec.slug
-		if o["source"] == "RUN_PARAMETER" {
-			entry["source"] = "RUN_PARAMETER"
+		if spec.parameter {
 			a.inputs = append(a.inputs, object{"artifactDefinitionId": id, "source": "RUN_PARAMETER"})
 		} else {
 			outputs = append(outputs, id)
 		}
-		a.proposed = append(a.proposed, entry)
 	}
 	used := map[string]bool{}
 	images := 0

@@ -51,9 +51,16 @@ func TestAgentGraphIntentFeedback(t *testing.T) {
 		{"只打包", object{"deployCommand": "deploy"}, draftArtifacts{}},
 		{"回滚到历史版本", object{}, draftArtifacts{}},
 		{"上游构建成功后部署", object{"repositoryId": "repo"}, draftArtifacts{}},
+		{"A 构建成功后分发到 B 和 C，复用已有产物", object{"downstream": []any{object{}}}, draftArtifacts{}},
+		{"为应用生成必要资源，通过 Helm 部署", object{"deployCommand": "helm upgrade"}, draftArtifacts{}},
 	} {
 		if checkDraftIntent(tc.text, tc.args, tc.assets) == nil {
 			t.Errorf("missing correction: %s", tc.text)
+		}
+	}
+	for _, text := range []string{"Helm 部署，不新建服务", "Docker Compose 部署必要资源，不要创建服务", "请生成必要资源，传输文件"} {
+		if checkDraftIntent(text, object{"deployCommand": "release"}, draftArtifacts{}) != nil {
+			t.Error("assumed service creation", text)
 		}
 	}
 	if checkDraftIntent("回滚到历史版本", object{}, draftArtifacts{inputs: []object{{"source": "FIXED"}}}) != nil {
@@ -115,6 +122,9 @@ func TestAgentBriefProjectGuidance(t *testing.T) {
 	for _, test := range []struct{ text, cue string }{
 		{"打包发布，缺少签名密钥则停止", `test -n "$KEYSTORE_PASSWORD"`},
 		{"双仓构建", "go build"},
+		{"用 Puma 部署 Rails", "assets:precompile"},
+		{"Laravel 发布执行链", "php artisan"},
+		{"构建 Rust 二进制归档", "target/release"},
 		{"CMake 构建安装目录", "cmake --install"},
 		{"整套服务回滚", "serviceIds"},
 	} {
