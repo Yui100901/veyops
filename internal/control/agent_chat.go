@@ -91,8 +91,6 @@ func (turn *chatTurn) heartbeat(q request, cancel context.CancelFunc) func() {
 }
 
 func (turn *chatTurn) ask(q *request, messages, tools []object, required bool) (agentReply, error) {
-	ctx, cancel := context.WithTimeout(q.Context(), time.Duration(turn.conn.Timeout)*time.Second)
-	defer cancel()
 	var expiry int64
 	grant := func(ctx context.Context) (string, error) {
 		call := turn.scope
@@ -119,25 +117,25 @@ func (turn *chatTurn) ask(q *request, messages, tools []object, required bool) (
 		}
 		return nil
 	}
-	prompt := agentPrompt{endpoint: turn.conn.Endpoint, model: turn.conn.Model, key: turn.key, messages: messages, tools: tools, requireTool: required, grant: grant, verify: verify}
-	reply, err := callAgentModel(ctx, prompt)
-	if !errors.Is(err, errAgentOutputLimit) || turn.retriedOutputLimit || ctx.Err() != nil {
+	prompt := agentPrompt{messages: messages, tools: tools, requireTool: required, grant: grant, verify: verify}
+	reply, err := turn.route.invoke(q, &prompt)
+	if !errors.Is(err, errAgentOutputLimit) || turn.retriedOutputLimit || q.Context().Err() != nil || time.Until(prompt.deadline) <= 0 {
 		return reply, err
 	}
 	// One recovery request per user turn, under the original deadline and
 	// with a fresh grant. Never replay tools from previous rounds.
 	turn.retriedOutputLimit = true
-	prompt.messages = slices.Clip(messages)
+	prompt.messages = slices.Clip(prompt.messages)
 	if reply.Text == "" {
 		prompt.messages = append(prompt.messages, object{"role": "user", "content": "上一次输出被截断，未采用该次输出的任何工具调用。请精简回复，需要工具时只请求下一步必要的完整调用，不要重复已有回执的操作。"})
-		return callAgentModel(ctx, prompt)
+		return turn.route.invoke(q, &prompt)
 	}
 	// Continuations can only contribute text, never a tool call.
 	prompt.tools = nil
 	prompt.messages = append(prompt.messages,
 		object{"role": "assistant", "content": agentTextTail(reply.Text)},
 		object{"role": "user", "content": "上一段文字被截断。请从最后一个字符接续原答复，仅输出余下文字，不重复前文，不使用工具。"})
-	next, err := callAgentModel(ctx, prompt)
+	next, err := turn.route.invoke(q, &prompt)
 	if err != nil && !errors.Is(err, errAgentOutputLimit) {
 		return agentReply{}, err
 	}
@@ -145,7 +143,7 @@ func (turn *chatTurn) ask(q *request, messages, tools []object, required bool) (
 	if len(reply.Text)+len(suffix) > agentWireLimit {
 		return reply, errAgentOutputLimit
 	}
-	reply.Text = redactModelText(reply.Text+suffix, turn.key)
+	reply.Text = redactModelText(reply.Text+suffix, turn.route.redactions...)
 	if suffix == "" {
 		return reply, errAgentOutputLimit
 	}
@@ -192,7 +190,7 @@ func (turn *chatTurn) respond(q *request, state *string) (string, error) {
 			if e != nil || text == "" || !known(args, "message") {
 				return "", reject(502, "模型答复格式错误")
 			}
-			return redactModelText(text, turn.key), nil
+			return redactModelText(text, turn.route.redactions...), nil
 		}
 		used += len(reply.Calls)
 		if used > 16 {
@@ -288,7 +286,7 @@ func (turn *chatTurn) dispatch(q *request, c agentToolCall) (string, error) {
 		return "", err
 	}
 	call.Op = "finish"
-	call.Text = encodedModelData(value, turn.key)
+	call.Text = encodedModelData(value, turn.route.redactions...)
 	if len(call.Text) > 200000 {
 		call.Text = encode(object{"error": "结果过大，请缩小查询范围"})
 	}

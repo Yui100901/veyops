@@ -1,0 +1,58 @@
+name: AI model routing
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/ai-models.yml'
+      - 'internal/control/agent_*.go'
+      - 'internal/control/initial_provider*.go'
+      - 'internal/agentreceipt/**'
+      - 'apps/agent/**'
+      - 'apps/web/src/pages/ai/**'
+      - 'tools/go-wave7/agent-turn-browser.cjs'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  failover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      VEYOPS_TEST_POSTGRES_URL: postgres://postgres:fixture@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - name: Build Agent and web application
+        run: |
+          npm ci -w apps/agent -w apps/web --include-workspace-root --no-audit --no-fund
+          npm run build -w apps/agent -w apps/web
+      - name: Verify order, permissions, fallback and tool receipts on both databases
+        run: |
+          set -o pipefail
+          export VEYOPS_TEST_AGENT_ENTRY="$GITHUB_WORKSPACE/apps/agent/dist/worker.js"
+          go test -race -json ./internal/control -run 'TestAgent(Model|Chat|Provider|Diagnosis|OutputLimit|Failure)|TestAccessBoundaries' | \
+            node tools/go-wave7/require-go-tests.cjs \
+              TestAgentProviderOrder/{sqlite,postgres} TestAgentProviderOrderConcurrency/{sqlite,postgres} \
+              TestAgentModelFailover/{sqlite,postgres} TestAgentDiagnosisFailover/{sqlite,postgres} \
+              TestAgentOutputLimit/{sqlite,postgres} TestAccessBoundaries/{sqlite,postgres}
+      - name: Exercise model settings and chat recovery in Chromium
+        run: |
+          go build -o "$RUNNER_TEMP/veyops" ./cmd/veyops
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save playwright-core@1.62.1
+          export VEYOPS_AGENT_GO_BINARY="$RUNNER_TEMP/veyops"
+          export VEYOPS_PLAYWRIGHT_MODULE="$RUNNER_TEMP/browser/node_modules/playwright-core"
+          export VEYOPS_CHROMIUM_EXECUTABLE="$(command -v google-chrome)"
+          node tools/go-wave7/agent-turn-browser.cjs --standalone

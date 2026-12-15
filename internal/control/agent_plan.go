@@ -99,7 +99,7 @@ func (turn *chatTurn) planTools(q *request, name string, args object, scopes map
 	}
 	if q.user.Role == "VIEWER" || !known(args, "name", "description", "osRequirements", "serverIds", "steps") ||
 		!stringField(args, "name", 1, 100, false) || strings.TrimSpace(field(args, "name")) == "" || !stringField(args, "description", 0, 2000, true) || !stringField(args, "osRequirements", 0, 200, true) ||
-		len(items(args["steps"])) < 1 || len(items(args["steps"])) > 20 || encodedModelData(args, turn.key) != encode(args) {
+		len(items(args["steps"])) < 1 || len(items(args["steps"])) > 20 || encodedModelData(args, turn.route.redactions...) != encode(args) {
 		return nil, invalid
 	}
 	ids, err := agentGraphIDs(args, "serverIds")

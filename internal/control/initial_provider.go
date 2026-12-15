@@ -126,7 +126,7 @@ func (a *API) ImportInitialProvider(ctx context.Context, dir string) error {
 	}
 	defer tx.Rollback()
 	q := &request{Request: (&http.Request{}).WithContext(ctx), api: a, tx: tx}
-	if err = q.lock("ai:provider-selection-lock"); err != nil {
+	if err = q.lock(providerSelectionLock); err != nil {
 		return err
 	}
 	if err = q.row("select id from users where role='ADMIN' and status='ACTIVE' order by created_at,id limit 1").Scan(&q.user.ID); errors.Is(err, sql.ErrNoRows) {
@@ -149,14 +149,14 @@ func (a *API) ImportInitialProvider(ctx context.Context, dir string) error {
 			return e
 		}
 		id, t := uuid.NewString(), now()
-		active := 0
-		if enabled {
-			active = 1
-			if _, err = q.exec("update ai_providers set enabled=0 where enabled=1"); err != nil {
-				return err
-			}
+		order, err := q.providerOrder()
+		if err != nil {
+			return err
 		}
-		if _, err = q.exec("insert into ai_providers(id,name,base_url,model,credential_id,timeout_seconds,enabled,created_at) values(?,?,?,?,?,?,?,?)", id, name, endpoint, model, cred, timeout, active, t); err != nil {
+		if _, err = q.exec("insert into ai_providers(id,name,base_url,model,credential_id,timeout_seconds,enabled,created_at) values(?,?,?,?,?,?,0,?)", id, name, endpoint, model, cred, timeout, t); err != nil {
+			return err
+		}
+		if _, err = q.setProviderEnabled(order, id, enabled); err != nil {
 			return err
 		}
 		if err = q.audit("ai.provider.create", "ai_provider", id, object{"enabled": enabled}); err != nil {

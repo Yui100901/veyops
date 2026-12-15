@@ -17,9 +17,17 @@ var aiKeyText = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{12,}\b`)
 var aiNamedSecret = regexp.MustCompile(`(?i)((?:api[_-]?key|password|access[_-]?token|api[_-]?secret)\s*[=:]\s*)[^\s,;"'}]+`)
 var aiURLSecret = regexp.MustCompile(`(https?://)[^\s/@]+:[^\s/@]+@`)
 
-func redactModelText(s, key string) string {
-	if key != "" {
-		s = strings.ReplaceAll(s, key, "[REDACTED]")
+func redactModelText(s string, keys ...string) string {
+	// Match only original text. Do not expand the replacement itself when
+	// several models share a key or a local placeholder matches part of it.
+	var pairs []string
+	for _, key := range keys {
+		if key != "" && strings.Contains(s, key) {
+			pairs = append(pairs, key, "[REDACTED]")
+		}
+	}
+	if len(pairs) > 0 {
+		s = strings.NewReplacer(pairs...).Replace(s)
 	}
 	return aiURLSecret.ReplaceAllString(aiNamedSecret.ReplaceAllString(aiKeyText.ReplaceAllString(s, "[REDACTED]"), "${1}[REDACTED]"), "${1}[REDACTED]@")
 }

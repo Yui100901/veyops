@@ -102,7 +102,7 @@ func TestAgentDraftResourceHints(t *testing.T) {
 		f.q.user = User{ID: "u", Role: "OPERATOR"}
 		project, id := uuid.NewString(), uuid.NewString()
 		f.put(t, "insert into projects(id,name,slug,created_by,created_at,updated_at) values(?,'demo','demo','u',1,1)", project)
-		turn := chatTurn{project: project, key: "fixture-only-key"}
+		turn := chatTurn{project: project, route: modelRoute{redactions: []string{"fixture-only-key"}}}
 		for key, value := range map[string]any{
 			"serviceId": id, "environmentSetIds": []any{id}, "artifactIds": []any{id},
 			"installCommand": "", "deployCommand": true, "repositoryId": "private-marker",

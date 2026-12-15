@@ -1,0 +1,106 @@
+.provider-settings .success-notice {
+  overflow-wrap: anywhere;
+}
+.provider-settings .panel-header > div:first-child {
+  flex: 1 1 24rem;
+}
+/* Keep priority vertical at any width so the arrows always follow display order. */
+.provider-list.provider-list-ordered {
+  container: provider-list / inline-size;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.provider-list-ordered > .field-note {
+  margin: 0;
+}
+.provider-list-ordered .provider-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  padding: 14px 16px;
+  gap: 6px 18px;
+}
+.provider-list-ordered .provider-main {
+  align-items: baseline;
+  overflow-wrap: anywhere;
+}
+.provider-list-ordered .provider-main > .status,
+.provider-rank {
+  display: inline-flex;
+  justify-content: center;
+  flex: 0 0 64px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-weight: 600;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.provider-rank {
+  background: #edf3f8;
+  color: #47627a;
+}
+.provider-rank.primary {
+  background: #ddf5ec;
+  color: var(--accent-dark);
+}
+.provider-list-ordered .provider-main strong {
+  font-size: 14px;
+}
+.provider-list-ordered .provider-main small,
+.provider-list-ordered .provider-card-meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.provider-list-ordered .provider-card-meta {
+  grid-column: 1;
+  padding-inline-start: 76px;
+  gap: 4px 12px;
+}
+.provider-list-ordered .provider-actions {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  gap: 8px;
+  border: 0;
+  padding: 0;
+}
+.provider-moves {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline-end: 12px;
+  margin-inline-end: 4px;
+  border-inline-end: 1px solid var(--border);
+}
+.provider-moves .icon-button {
+  min-width: 32px;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+}
+@container provider-list (max-width: 54rem) {
+  .provider-list-ordered .provider-card {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .provider-list-ordered .provider-actions {
+    grid-row: auto;
+    grid-column: 1;
+    margin-top: 6px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+  }
+}
+@container provider-list (max-width: 34rem) {
+  .provider-list-ordered .provider-card {
+    padding: 12px;
+  }
+  .provider-list-ordered .provider-card-meta {
+    padding: 0;
+  }
+  .provider-moves {
+    flex-basis: 100%;
+    padding: 0;
+    margin: 0;
+    border: 0;
+  }
+}

@@ -10,9 +10,12 @@ import (
 )
 
 func TestAgentModelBoundary(t *testing.T) {
+	if got := redactModelText("E KEY", "KEY", "E", "E"); got != "[REDACTED] [REDACTED]" {
+		t.Fatal("replacement text was reprocessed", got)
+	}
 	const secret = "private-key"
 	good := object{"id": "tool", "type": "function", "function": object{"name": "list_projects", "arguments": "{}", "metadata": secret}}
-	out, err := modelCandidate(object{"content": secret, "tool_calls": []object{good}, "reasoning_content": secret}, secret, true)
+	out, err := modelCandidate(object{"content": secret, "tool_calls": []object{good}, "reasoning_content": secret}, []string{secret}, true)
 	if err != nil || strings.Contains(encode(out), secret) || len(out.Calls) != 1 || out.Calls[0].Function.Name != "list_projects" {
 		t.Fatal("invalid projection", err)
 	}
@@ -22,7 +25,7 @@ func TestAgentModelBoundary(t *testing.T) {
 		{"tool_calls": []object{{"id": object{"nested": secret}, "type": "function", "function": good["function"]}}},
 		{"tool_calls": []object{{"id": "call", "type": "function", "function": object{"name": "list_projects", "arguments": `{"private-\u006bey":true}`}}}},
 	} {
-		if _, err := modelCandidate(bad, secret, true); err == nil {
+		if _, err := modelCandidate(bad, []string{secret}, true); err == nil {
 			t.Fatal("malformed provider reply reached IPC")
 		}
 	}

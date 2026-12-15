@@ -2,6 +2,8 @@ import { InlineEditor, useInlineEditor } from '../../InlineEditor';
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Bot,
   Check,
   KeyRound,
@@ -11,7 +13,7 @@ import {
   Plus,
   ShieldCheck,
 } from 'lucide-react';
-import { api, message, post, remove, useResource } from '../../api';
+import { api, ApiError, message, post, remove, useResource } from '../../api';
 import {
   Confirm,
   DeleteIconButton,
@@ -27,6 +29,7 @@ import type { Project, Repository, Server, ServerGroup, ProjectDetail, User } fr
 import { ActionRules, type ActionRule } from './AIControls';
 import { GroupedTargetPicker } from '../operations/CompactTargetPicker';
 import '../projects/settings/project-configuration.css';
+import './provider-order.css';
 
 interface AIProvider {
   id: string;
@@ -36,6 +39,7 @@ interface AIProvider {
   credentialId?: string;
   timeoutSeconds: number;
   enabled: boolean;
+  priority?: number;
   configured: boolean;
   createdAt: number;
 }
@@ -117,81 +121,126 @@ export function AISettings({ user }: { user: User }) {
   const projectScope = useResource<ProjectDetail>(
     policyProject ? '/projects/' + policyProject : null,
   );
-  const [busyId, setBusyId] = useState('');
+  const [pending, setPending] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const admin = user.role === 'ADMIN';
-  async function testProvider(p: AIProvider) {
-    setBusyId(p.id);
+  // Only the Go API advertises an order. Legacy Nest enables one connection at a time.
+  const rows = providers.data ?? [];
+  const ordered = rows.length > 0 && rows.every((p) => Number.isInteger(p.priority));
+  const enabledIds = rows.filter((p) => p.enabled).map((p) => p.id);
+  const nextPrimary = rows.find((p) => p.priority === 2);
+  const deletionNote =
+    deleting?.priority === 1
+      ? nextPrimary
+        ? `“${nextPrimary.name}”将成为主用连接。`
+        : '删除后将没有可用的模型连接。'
+      : '';
+  const busy = !!pending || providers.loading || !!providers.error;
+  function editProvider(provider: Partial<AIProvider>) {
+    setError('');
+    setNotice('');
+    setEditing(provider);
+  }
+  async function runAction(action: string, run: () => Promise<void>) {
+    if (!admin || busy) return;
+    setPending(action);
     setError('');
     setNotice('');
     try {
-      const r = await post<{ success?: boolean; message?: string }>(`/ai/providers/${p.id}/test`);
-      setNotice(r.message || (r.success === false ? `${p.name} 连接失败` : `${p.name} 连接成功`));
+      await run();
     } catch (err) {
-      setError(message(err));
+      const conflict = err instanceof ApiError && err.status === 409;
+      setError(
+        action === 'order' && conflict
+          ? '连接顺序已变化，本次调整未保存。请核对最新顺序后再试。'
+          : message(err),
+      );
+      // Never replay an order change on top of someone else's edits.
+      if (action === 'order' || conflict) await providers.reload();
     } finally {
-      setBusyId('');
+      setPending('');
     }
   }
-  async function toggle(p: AIProvider) {
-    setBusyId(p.id);
-    setError('');
-    setNotice('');
-    try {
+  function testProvider(p: AIProvider) {
+    return runAction('test-' + p.id, async () => {
+      const r = await post<{ success?: boolean; message?: string }>(`/ai/providers/${p.id}/test`);
+      if (r.success === false) setError(r.message || `${p.name} 连接失败`);
+      else setNotice(`${p.name} 连接成功` + (r.message ? ` · ${r.message}` : ''));
+    });
+  }
+  // A null position disables the connection. Moving one item preserves the
+  // relative order of every other enabled connection.
+  function moveProvider(p: AIProvider, position: number | null) {
+    if (!ordered) return;
+    return runAction('order', async () => {
+      const providerIds = enabledIds.filter((id) => id !== p.id);
+      if (position !== null) providerIds.splice(position, 0, p.id);
+      const updated = await api<AIProvider[]>('/ai/providers/order', {
+        method: 'PUT',
+        body: JSON.stringify({ providerIds, expectedOrder: enabledIds }),
+      });
+      providers.setData(updated);
+      const primary = updated.find((row) => row.priority === 1);
+      setNotice(
+        primary ? `已更新连接顺序，当前主用连接为“${primary.name}”。` : '所有模型连接均已禁用。',
+      );
+    });
+  }
+  function toggle(p: AIProvider) {
+    if (ordered) return moveProvider(p, p.enabled ? null : enabledIds.length);
+    return runAction('toggle', async () => {
       await api(`/ai/providers/${p.id}`, {
         method: 'PATCH',
         body: JSON.stringify({ enabled: !p.enabled }),
       });
       await providers.reload();
-    } catch (err) {
-      setError(message(err));
-    } finally {
-      setBusyId('');
-    }
+    });
   }
-  async function deleteProvider() {
+  function deleteProvider() {
     if (!deleting) return;
-    setBusyId(deleting.id);
-    setError('');
-    try {
+    return runAction('delete', async () => {
       await remove(`/ai/providers/${deleting.id}`);
       setDeleting(undefined);
-      void providers.reload();
-    } catch (err) {
-      setError(message(err));
-    } finally {
-      setBusyId('');
-    }
+      await providers.reload();
+    });
   }
   return (
     <div className="ai-settings" id="ai-settings">
-      <div className="editor-origin" hidden={Boolean(editing)}>
+      <div className="editor-origin" hidden={admin && Boolean(editing)}>
         <Section
           title="AI 模型连接"
-          subtitle="可保存多个连接。所有 AI 功能共用当前启用的 Provider。"
+          className="provider-settings"
+          subtitle={
+            ordered
+              ? '只有已启用的连接会收到会话或诊断上下文。主用连接超时、限流或额度不足时，系统会按顺序自动切换到备用连接。'
+              : rows.length
+                ? '所有 AI 功能共用一个连接。启用其他连接会自动停用当前连接。'
+                : '只有已启用的连接会收到会话或诊断上下文。'
+          }
           action={
             admin && (
               <button
                 className="button primary small"
-                disabled={providers.loading}
+                disabled={busy}
                 onClick={() =>
-                  setEditing({
-                    enabled: !providers.data?.some(
-                      ({ enabled, configured }) => enabled || configured,
-                    ),
+                  editProvider({
+                    enabled: !rows.some(({ enabled, configured }) => enabled || configured),
                   })
                 }
               >
                 <Plus size={15} />
-                添加 Provider
+                添加连接
               </button>
             )
           }
         >
           <div className="section-body">
-            <ErrorBanner error={providers.error || error} />
-            {notice && (
+            <ErrorBanner
+              error={providers.error || error}
+              retry={providers.error ? providers.reload : undefined}
+            />
+            {notice && !providers.error && (
               <div className="success-notice" role="status">
                 <Check size={16} />
                 {notice}
@@ -199,7 +248,7 @@ export function AISettings({ user }: { user: User }) {
             )}
             {providers.loading ? (
               <Loading />
-            ) : !providers.data?.length ? (
+            ) : providers.error ? null : !rows.length ? (
               <Empty
                 icon={<PlugZap size={25} />}
                 title="尚未配置 AI"
@@ -210,69 +259,103 @@ export function AISettings({ user }: { user: User }) {
                 }
               />
             ) : (
-              <div className="provider-list">
-                {providers.data.map((p) => (
-                  <div className="provider-card" key={p.id}>
-                    <div className="provider-main">
-                      <span className="resource-avatar">
-                        <Bot size={22} />
-                      </span>
-                      <div>
-                        <strong>{p.name}</strong>
-                        <small>
-                          {p.model} · {p.baseUrl}
-                        </small>
+              <div
+                className={ordered ? 'provider-list provider-list-ordered' : 'provider-list'}
+                aria-busy={!!pending}
+              >
+                {ordered && enabledIds.length === 0 && (
+                  <p className="field-note">当前没有启用的连接。首个启用的连接将成为主用连接。</p>
+                )}
+                {rows.map((p) => {
+                  const index = (p.priority ?? 0) - 1;
+                  return (
+                    <div className="provider-card" key={p.id}>
+                      <div className="provider-main">
+                        {ordered ? (
+                          p.enabled ? (
+                            <span
+                              className={index === 0 ? 'provider-rank primary' : 'provider-rank'}
+                            >
+                              {index === 0 ? '主用' : `备用 ${index}`}
+                            </span>
+                          ) : (
+                            <Status value="DISABLED" />
+                          )
+                        ) : (
+                          <span className="resource-avatar">
+                            <Bot size={22} />
+                          </span>
+                        )}
+                        <div>
+                          <strong>{p.name}</strong>
+                          <small>
+                            {p.model} · {p.baseUrl}
+                          </small>
+                        </div>
+                        {!ordered && <Status value={p.enabled ? 'ACTIVE' : 'DISABLED'} />}
                       </div>
-                      <Status value={p.enabled ? 'ACTIVE' : 'DISABLED'} />
-                    </div>
-                    <div className="provider-card-meta">
-                      <span>
-                        <KeyRound size={13} />
-                        {p.configured ? '已安全配置密钥' : '未配置密钥'}
-                      </span>
-                      <span>超时 {p.timeoutSeconds} 秒</span>
-                    </div>
-                    {admin && (
-                      <div className="provider-actions">
-                        <button
-                          className="text-button"
-                          disabled={!!busyId || !p.configured}
-                          onClick={() => testProvider(p)}
-                        >
-                          <PlugZap size={14} />
-                          {busyId === p.id ? '处理中…' : '测试连接'}
-                        </button>
-                        <button
-                          className="text-button edit-action"
-                          disabled={!!busyId}
-                          onClick={() => setEditing(p)}
-                        >
-                          <Pencil size={14} />
-                          编辑
-                        </button>
-                        <button
-                          className="text-button"
-                          disabled={!!busyId || (!p.enabled && !p.configured)}
-                          onClick={() => toggle(p)}
-                        >
-                          {p.enabled ? '禁用' : '启用'}
-                        </button>
-                        <DeleteIconButton
-                          className="provider-delete-action"
-                          label={`删除 ${p.name}`}
-                          disabled={!!busyId}
-                          onClick={() => {
-                            setError('');
-                            setDeleting(p);
-                          }}
-                        />
+                      <div className="provider-card-meta">
+                        <span>
+                          <KeyRound size={13} />
+                          {p.configured ? '已安全配置密钥' : '密钥不可用'}
+                        </span>
+                        <span>超时 {p.timeoutSeconds} 秒</span>
                       </div>
-                    )}
-                  </div>
-                ))}
+                      {admin && (
+                        <div className="provider-actions">
+                          {ordered && p.enabled && enabledIds.length > 1 && (
+                            <ProviderMoves
+                              provider={p}
+                              index={index}
+                              count={enabledIds.length}
+                              busy={busy}
+                              onMove={(position) => moveProvider(p, position)}
+                            />
+                          )}
+                          <button
+                            className="text-button"
+                            disabled={busy || !p.configured}
+                            onClick={() => testProvider(p)}
+                          >
+                            <PlugZap size={14} />
+                            {pending === 'test-' + p.id ? '测试中…' : '测试连接'}
+                          </button>
+                          <button
+                            className="text-button edit-action"
+                            disabled={busy}
+                            onClick={() => editProvider(p)}
+                          >
+                            <Pencil size={14} />
+                            编辑
+                          </button>
+                          <button
+                            className="text-button"
+                            disabled={busy || (!p.enabled && !p.configured)}
+                            onClick={() => toggle(p)}
+                          >
+                            {p.enabled ? '禁用' : '启用'}
+                          </button>
+                          <DeleteIconButton
+                            className="provider-delete-action"
+                            label={`删除 ${p.name}`}
+                            disabled={busy}
+                            onClick={() => {
+                              setError('');
+                              setNotice('');
+                              setDeleting(p);
+                            }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
-            <p className="field-note">API Key 加密保存在凭据中心。</p>
+            <p className="field-note">
+              {admin && ordered && '测试仅访问所选连接，不会切换到备用连接或改变顺序。'}
+              API Key 加密保存在凭据中心。
+            </p>
           </div>
         </Section>
         <div className="ai-policy-scope">
@@ -302,23 +385,25 @@ export function AISettings({ user }: { user: User }) {
           onSaved={policies.reload}
         />
       </div>
-      {editing && (
+      {admin && editing && (
         <ProviderEditor
           provider={editing}
+          ordered={ordered}
+          hasConnections={rows.length > 0}
           onClose={() => setEditing(undefined)}
-          onSaved={() => {
+          onSaved={async () => {
+            await providers.reload();
             setEditing(undefined);
-            void providers.reload();
           }}
         />
       )}
-      {deleting && (
+      {admin && deleting && (
         <Confirm
-          title="删除 AI Provider"
-          description={`确认移除“${deleting.name}”的连接配置？历史对话会保留。`}
+          title="删除模型连接"
+          description={`确认移除“${deleting.name}”的连接配置？${deletionNote}历史对话会保留。`}
           onClose={() => setDeleting(undefined)}
           onConfirm={deleteProvider}
-          busy={!!busyId}
+          busy={pending === 'delete'}
           error={error}
           destructive
         />
@@ -327,20 +412,71 @@ export function AISettings({ user }: { user: User }) {
   );
 }
 
+function ProviderMoves({
+  provider,
+  index,
+  count,
+  busy,
+  onMove,
+}: {
+  provider: AIProvider;
+  index: number;
+  count: number;
+  busy: boolean;
+  onMove: (position: number) => void;
+}) {
+  return (
+    <div className="provider-moves" role="group" aria-label={`${provider.name} 的优先级`}>
+      {index > 0 && (
+        <button
+          className="text-button"
+          disabled={busy || !provider.configured}
+          onClick={() => onMove(0)}
+        >
+          设为首选
+        </button>
+      )}
+      <button
+        className="button secondary icon-button"
+        aria-label={`上移 ${provider.name}`}
+        title="上移"
+        disabled={busy || index === 0}
+        onClick={() => onMove(index - 1)}
+      >
+        <ArrowUp size={16} aria-hidden="true" />
+      </button>
+      <button
+        className="button secondary icon-button"
+        aria-label={`下移 ${provider.name}`}
+        title="下移"
+        disabled={busy || index === count - 1}
+        onClick={() => onMove(index + 1)}
+      >
+        <ArrowDown size={16} aria-hidden="true" />
+      </button>
+    </div>
+  );
+}
+
 function ProviderEditor({
   provider,
+  ordered,
+  hasConnections,
   onClose,
   onSaved,
 }: {
   provider: Partial<AIProvider>;
+  ordered: boolean;
+  hasConnections: boolean;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: () => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   async function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
+    const enabled = f.get('enabled') === 'on';
     setBusy(true);
     setError('');
     try {
@@ -352,10 +488,10 @@ function ProviderEditor({
           model: f.get('model'),
           apiKey: f.get('apiKey') || undefined,
           timeoutSeconds: Number(f.get('timeoutSeconds')),
-          enabled: f.get('enabled') === 'on',
+          enabled: provider.id && enabled === provider.enabled ? undefined : enabled,
         }),
       });
-      onSaved();
+      await onSaved();
     } catch (err) {
       setError(message(err));
     } finally {
@@ -365,8 +501,8 @@ function ProviderEditor({
   return (
     <InlineEditor
       busy={busy}
-      title={provider.id ? '编辑 AI Provider' : '添加 AI Provider'}
-      description="配置兼容 OpenAI 的服务地址与模型。密钥仅用于服务端请求，并加密存储。"
+      title={provider.id ? '编辑模型连接' : '添加模型连接'}
+      description="请填写兼容 OpenAI 的服务地址与模型。启用前，请确认该服务可以接收会话和诊断上下文。"
       onClose={onClose}
     >
       <Form onSubmit={save} onCancel={onClose} error={error} busy={busy}>
@@ -399,7 +535,7 @@ function ProviderEditor({
         <Field
           label={provider.id ? '更换 API Key（留空保留）' : 'API Key'}
           required={!provider.id}
-          hint="保存后不再显示；修改连接地址时，请核对密钥接收方。"
+          hint="密钥加密保存，不会回显。修改连接地址时，请核对密钥接收方。"
         >
           <input
             type="password"
@@ -421,7 +557,8 @@ function ProviderEditor({
         </Field>
         <label className="checkbox-row">
           <input name="enabled" type="checkbox" defaultChecked={provider.enabled ?? true} />
-          启用此连接（自动停用其他连接）
+          启用此连接
+          {ordered ? '（新启用的连接排在末尾）' : hasConnections && '（自动停用其他连接）'}
         </label>
       </Form>
     </InlineEditor>
