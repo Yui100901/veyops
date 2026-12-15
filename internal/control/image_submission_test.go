@@ -181,11 +181,14 @@ func testImageSubmissions(t *testing.T, driver, location string) {
 	if f.probes.Load() != 0 {
 		t.Fatal("invalid request contacted engine")
 	}
+	// Arm the one-shot rotation before any concurrent probes. After PULL
+	// cancels its other request, that server's /info handler can still run
+	// and would otherwise consume the flag intended for TAG.
+	f.rotated.Store(true)
+	call(object{"operation": "TAG", "images": batch, "newReference": "shop:tag"}, 409)
 	f.offline.Store(true)
 	call(pull, 502)
 	f.offline.Store(false)
-	f.rotated.Store(true)
-	call(object{"operation": "TAG", "images": batch, "newReference": "shop:tag"}, 409)
 	var n int
 	if err := f.q.row("select count(*) from tasks").Scan(&n); err != nil || n != 0 {
 		t.Fatal("partial admission", n, err)
