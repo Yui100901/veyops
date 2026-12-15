@@ -39,6 +39,10 @@ func TestAgentRepositoryEvidence(t *testing.T) {
 	git("-C", "app", "add", ".")
 	git("-C", "app", "commit", "-m", "private-commit")
 	sha := git("-C", "app", "rev-parse", "HEAD")
+	git("-C", "app", "checkout", "-b", "release/example")
+	git("-C", "app", "commit", "--allow-empty", "-m", "second-branch")
+	releaseSHA := git("-C", "app", "rev-parse", "HEAD")
+	git("-C", "app", "checkout", "main")
 	git("clone", "--bare", "app", "app.git")
 	backend := &cgi.Handler{Path: bin, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + dir, "GIT_HTTP_EXPORT_ALL=1"}}
 	t.Setenv("VEYOPS_AI_AGENT_ENABLED", "true")
@@ -92,6 +96,63 @@ func TestAgentRepositoryEvidence(t *testing.T) {
 			t.Fatal("floating reference after analysis")
 		}
 		delete(draft, "ref")
+		rule := object{"name": "main push", "kind": "WEBHOOK", "webhookProtocol": "GITEA"}
+		draft["triggers"] = []any{rule}
+		tracked, err := turn.graphSuggestion(q, draft, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, _ := parseObject(encode(tracked["definition"]))
+		if len(items(d["trackedBranches"])) != 1 || len(items(d["triggers"])) != 1 {
+			t.Fatalf("missing branch trigger %v", d)
+		}
+		nodes := items(at(d, "canvas", "nodes"))
+		src := items(at(nodes[0], "start", "sources"))[0]
+		if at(src, "ref", "kind") != "BRANCH" || at(src, "ref", "value") != "main" || at(items(d["trackedBranches"])[0], "commitSha") != sha || at(items(d["triggers"])[0], "ref") != "refs/heads/main" || reads.Load() != before {
+			t.Fatalf("incorrect branch trigger %v", d)
+		}
+		rule["ref"] = "refs/heads/different"
+		if _, err = turn.graphSuggestion(q, draft, nil); err == nil {
+			t.Error("trigger on uninspected branch")
+		}
+		// Compare the requested release branch with main after inspecting both.
+		// Neither a later default lookup nor an omitted rule ref may retarget it.
+		turn.text = "监听 release/example 分支的推送，收到 Webhook 时构建"
+		if _, err = turn.adviseProject(q, object{"projectId": project, "repositoryId": repo, "branch": "release/example"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = turn.adviseProject(q, args); err != nil {
+			t.Fatal(err)
+		}
+		delete(rule, "ref")
+		tracked, err = turn.graphSuggestion(q, draft, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, _ = parseObject(encode(tracked["definition"]))
+		if at(items(d["triggers"])[0], "ref") != "refs/heads/release/example" || at(items(d["trackedBranches"])[0], "commitSha") != releaseSHA {
+			t.Fatal("last default lookup silently retargeted webhook")
+		}
+		rule["ref"] = "main"
+		if _, err = turn.graphSuggestion(q, draft, nil); err == nil {
+			t.Fatal("accepted default branch instead of user's explicit branch")
+		}
+		turn.text = "创建推送触发"
+		delete(rule, "ref")
+		if _, err = turn.graphSuggestion(q, draft, nil); err == nil {
+			t.Fatal("guessed between two inspected branches")
+		}
+		rule["ref"] = "release/example"
+		if _, err = turn.graphSuggestion(q, draft, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = turn.adviseProject(q, object{"projectId": project, "repositoryId": repo, "commitSha": sha}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = turn.graphSuggestion(q, draft, nil); err == nil {
+			t.Fatal("used stale floating branch after commit pin")
+		}
+		delete(draft, "triggers")
 		drift.Store(true)
 		if _, err = turn.adviseProject(q, args); err == nil {
 			t.Fatal("accepted stale repository")

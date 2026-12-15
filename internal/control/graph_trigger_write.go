@@ -70,7 +70,14 @@ func (q *request) triggerConfig(check bool, stamp int64) (*graphRule, []int64, e
 	if check {
 		id = field(b, "triggerId")
 	}
-	r := &graphRule{project: q.graphProject(), graph: field(g, "id"), flow: field(b, "flowId"), name: strings.TrimSpace(field(b, "name")), kind: field(b, "kind"), id: id, actor: q.user.ID, updated: stamp}
+	return q.configureGraphRule(b, g, nil, q.graphProject(), id, check, stamp)
+}
+
+// A proposed canvas is only used to validate a disabled rule before adoption.
+// Actual writes always resolve the saved graph in the caller's transaction.
+func (q *request) configureGraphRule(b, g, proposed object, project, id string, check bool, stamp int64) (*graphRule, []int64, error) {
+	var err error
+	r := &graphRule{project: project, graph: field(g, "id"), flow: field(b, "flowId"), name: strings.TrimSpace(field(b, "name")), kind: field(b, "kind"), id: id, actor: q.user.ID, updated: stamp}
 	enabled, ok := b["enabled"].(bool)
 	r.enabled = check || enabled
 	if !ok || r.name == "" || !validTriggerText(b["name"], 100) || !flowPath.MatchString(r.flow) || !slices.Contains([]string{"API", "WEBHOOK", "CRON", "UPSTREAM"}, r.kind) {
@@ -210,9 +217,14 @@ func (q *request) triggerConfig(check bool, stamp int64) (*graphRule, []int64, e
 		cfg["unpublished"] = true
 		r.version = 0
 	}
-	def, err := q.triggerDefinition(r.project, r.version, !r.enabled)
-	if err != nil {
-		return r, times, err
+	def := proposed
+	if def == nil {
+		def, err = q.triggerDefinition(r.project, r.version, !r.enabled)
+		if err != nil {
+			return r, times, err
+		}
+	} else if r.id != "" || r.enabled || r.version != 0 {
+		return r, times, reject(400, "预览仅支持未启用的新规则")
 	}
 	if _, err = triggerFlow(def, r.flow); err != nil {
 		// A paused rule must remain pausable even after the old entry is removed.
@@ -309,6 +321,13 @@ func (q *request) saveTrigger() (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return q.persistGraphRule(r, stamp, true)
+}
+
+// An AI draft receipt is durable. Never put a one-time webhook secret in it.
+// Defer key creation until an administrator saves or enables the rule.
+func (q *request) persistGraphRule(r *graphRule, stamp int64, issueKey bool) (object, error) {
+	var err error
 	out := object{"name": r.name, "kind": r.kind, "flowId": r.flow, "enabled": r.enabled, "nextAt": nil}
 	if r.version > 0 {
 		out["version"] = r.version
@@ -316,7 +335,7 @@ func (q *request) saveTrigger() (any, error) {
 	if r.due.Valid {
 		out["nextAt"] = r.due.Int64
 	}
-	if r.kind == "WEBHOOK" && field(r.cfg, "credentialId") == "" {
+	if issueKey && r.kind == "WEBHOOK" && field(r.cfg, "credentialId") == "" {
 		if q.api.Vault == nil {
 			return nil, reject(503, "凭据服务不可用")
 		}

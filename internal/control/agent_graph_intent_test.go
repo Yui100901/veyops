@@ -1,0 +1,201 @@
+package control
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/Yui100901/veyops/internal/gitmetadata"
+)
+
+func TestAgentGraphIntentFeedback(t *testing.T) {
+	hook := object{"kind": "WEBHOOK"}
+	poll := object{"kind": "CRON", "cronMode": "POLL"}
+	timer := object{"kind": "CRON", "cronMode": "RUN"}
+	for _, tc := range []struct {
+		text    string
+		rules   []any
+		missing string
+	}{
+		{"保留原有 Webhook。只起草，不推送，不要声称已配置触发器", nil, "WEBHOOK"},
+		{"迁移原 SCM 轮询和 Webhook", []any{hook}, "POLL"},
+		{"迁移原 SCM 轮询和 Webhook", []any{poll}, "WEBHOOK"},
+		{"迁移原 SCM 轮询和 Webhook", []any{hook, poll}, ""},
+		{"每晚定时构建", []any{poll}, "RUN"},
+		{"每晚定时构建", []any{timer}, ""},
+		{"定时检查主分支，有变更就构建", []any{timer}, "POLL"},
+		{"别创建 Webhook，只做本地构建", nil, ""},
+		{"不需要任何自动触发，请保留手动发布", nil, ""},
+		{"将结果发送到通知 Webhook", nil, ""},
+		{"不要为我配置轮询", nil, ""},
+		{"检查仓库状态，不推送", nil, ""},
+		{"手动执行，禁止推送", nil, ""},
+	} {
+		got := draftScheduleCues(tc.text).missing(tc.rules, true)
+		if (got == "") != (tc.missing == "") || !strings.Contains(got, tc.missing) {
+			t.Errorf("%q: %q", tc.text, got)
+		}
+	}
+	if !draftScheduleCues("Git 标签发布").tagOnly || draftScheduleCues("添加 Docker 镜像标签").tagOnly || !draftScheduleCues("仅手动部署").manual {
+		t.Fatal("manual and tag-specific workflows must not gain branch rules")
+	}
+	if draftScheduleCues("仓库推送时打包").missing(nil, false) != "" {
+		t.Fatal("suggested a source trigger without a repository")
+	}
+	for _, tc := range []struct {
+		text   string
+		args   object
+		assets draftArtifacts
+	}{
+		{"并行构建两个应用", object{}, draftArtifacts{}},
+		{"生成 3 份产物", object{}, draftArtifacts{outputs: []object{{}}}},
+		{"只打包", object{"deployCommand": "deploy"}, draftArtifacts{}},
+		{"回滚到历史版本", object{}, draftArtifacts{}},
+		{"上游构建成功后部署", object{"repositoryId": "repo"}, draftArtifacts{}},
+		{"A 构建成功后分发到 B 和 C，复用已有产物", object{"downstream": []any{object{}}}, draftArtifacts{}},
+		{"为应用生成必要资源，通过 Helm 部署", object{"deployCommand": "helm upgrade"}, draftArtifacts{}},
+	} {
+		if checkDraftIntent(tc.text, tc.args, tc.assets) == nil {
+			t.Errorf("missing correction: %s", tc.text)
+		}
+	}
+	for _, text := range []string{"Helm 部署，不新建服务", "Docker Compose 部署必要资源，不要创建服务", "请生成必要资源，传输文件"} {
+		if checkDraftIntent(text, object{"deployCommand": "release"}, draftArtifacts{}) != nil {
+			t.Error("assumed service creation", text)
+		}
+	}
+	if checkDraftIntent("回滚到历史版本", object{}, draftArtifacts{inputs: []object{{"source": "FIXED"}}}) != nil {
+		t.Error("rejected pinned version")
+	}
+	if checkDraftIntent("无需并行构建，最多生成三份产物", object{}, draftArtifacts{}) != nil {
+		t.Error("mismatched negative instruction")
+	}
+}
+
+func TestAgentGraphManifestHints(t *testing.T) {
+	hints := manifestBuildHints([]gitmetadata.BuildFile{{Kind: "Gradle", Path: "untrusted.gradle"}, {Kind: "Gradle"}, {Kind: "other"}, {Kind: "CMake"}})
+	if len(hints) != 2 || !strings.Contains(hints[0], "Gradle") || strings.Contains(strings.Join(hints, ""), "untrusted") {
+		t.Fatal(hints)
+	}
+	for _, text := range []string{"只分析构建工具", "从 Jenkins 迁移部署", "用历史版本部署"} {
+		if (&chatTurn{text: text}).needsBuildHints() {
+			t.Errorf("unexpected build advice: %s", text)
+		}
+	}
+	if !(&chatTurn{text: "创建执行流"}).needsBuildHints() {
+		t.Error("missing context")
+	}
+}
+
+func TestAgentDraftNamedBranch(t *testing.T) {
+	for text, want := range map[string]string{
+		"轮询 poll-demo 分支，发现变更就构建":     "poll-demo",
+		"请监听refs/heads/release/1.2分支": "release/1.2",
+		"不要监听 test 分支":                "",
+		"dev 分支和 test 分支要分开":          "",
+		"Git 分支构建":                    "",
+		"检查 dev 分支后轮询 dev 分支":         "dev",
+	} {
+		if got := draftNamedBranch(text); got != want {
+			t.Errorf("%q got %q, want %q", text, got, want)
+		}
+	}
+}
+
+func TestAgentReviewDoesNotInventTriggers(t *testing.T) {
+	for _, text := range []string{"发布服务，手动确认。按要求配置触发规则，禁止推送", "部署前人工审批", "手动触发即可", "不要添加触发器"} {
+		if !draftScheduleCues(text).manual {
+			t.Errorf("unexpected automatic trigger for %s", text)
+		}
+	}
+	for _, text := range []string{"main 推送触发构建，部署前手动确认", "定时构建后人工确认", "上游成功后人工审批", "Webhook 推送时先手动确认", "API 触发并人工确认"} {
+		c := draftScheduleCues(text)
+		if c.manual || c.reviewNote() == "" {
+			t.Errorf("lost explicit trigger or review caveat for %s", text)
+		}
+	}
+	if draftScheduleCues("Git 标签推送，人工确认").manual || draftScheduleCues("手动运行").reviewNote() != "" {
+		t.Error("confused the trigger type with manual approval")
+	}
+}
+
+func TestAgentBriefProjectGuidance(t *testing.T) {
+	for _, test := range []struct{ text, cue string }{
+		{"打包发布，缺少签名密钥则停止", `test -n "$KEYSTORE_PASSWORD"`},
+		{"双仓构建", "go build"},
+		{"用 Puma 部署 Rails", "assets:precompile"},
+		{"Laravel 发布执行链", "php artisan"},
+		{"构建 Rust 二进制归档", "target/release"},
+		{"CMake 构建安装目录", "cmake --install"},
+		{"整套服务回滚", "serviceIds"},
+	} {
+		guide := (&chatTurn{text: test.text}).draftingGuidance()
+		if !strings.Contains(guide, test.cue) || strings.Contains((&chatTurn{text: "起草单仓执行链"}).draftingGuidance(), test.cue) {
+			t.Errorf("unexpected guidance for %q", test.text)
+		}
+	}
+	// Keep sensitive arguments out of receipts. The suggested presence
+	// check should pass without relaxing the rejection of assignments.
+	for command, sensitive := range map[string]bool{
+		`test -n "$KEYSTORE_PASSWORD" || exit 1`: false,
+		`KEYSTORE_PASSWORD=fixture`:              true,
+	} {
+		args := encode(object{"buildCommand": command})
+		if sensitiveToolArguments(args) != sensitive {
+			t.Errorf("unexpected argument classification for %q", command)
+		}
+	}
+}
+
+func TestAgentHistoryDraftGuide(t *testing.T) {
+	for text, want := range map[string]bool{
+		"无须重建，选择同一次历史构建的产物部署":     true,
+		"使用相同构建批次的历史版本回滚，不需要其他服务": true,
+		"历史版本不限定来自同一批次":           false,
+		"同一批服务器":     false,
+		"生成历史产物部署流程": false,
+	} {
+		if sameHistoryRun(text) != want {
+			t.Fatalf("unintended build restriction: %s", text)
+		}
+	}
+	for text, want := range map[string]bool{"起草调用历史版本的执行链": true, "构建并发布": false, "查询日志": false} {
+		if strings.Contains((&chatTurn{text: text}).draftingGuidance(), "newArtifacts") != want {
+			t.Errorf("history guidance %s", text)
+		}
+	}
+}
+
+func TestAgentMigrationToolReview(t *testing.T) {
+	for text, want := range map[string]string{
+		"迁移这条执行链，Scala，`builder-cli` 外部工具，手动": "builder-cli",
+		"迁移原任务，依赖外部 build.v2 工具，不实际运行":        "build.v2",
+		"迁移项目，保留外部工具 Pack-1":                  "Pack-1",
+		"迁移执行链，外部工具 nameA 和外部工具 nameB":        "",
+		"迁移执行链，外部工具未指定":                       "",
+		"迁移项目，保留外部工具 runner，只检查依赖":            "",
+		"迁移时不要调用外部工具 pack":                    "",
+		"安装外部工具 builder":                      "",
+	} {
+		if have := migrationTool(text); have != want {
+			t.Errorf("%s got %q, want %q", text, have, want)
+		}
+	}
+	for _, script := range []string{"command -v build.v2 || exit 1", "# build.v2 test", "build.v2 --version", "echo build.v2", "buildXv2 test", "build.v22 test", "if ! command -v build.v2; then exit 1; fi"} {
+		if reviewToolCall("build.v2", []object{{"shell": object{"command": script}}}) == "" {
+			t.Errorf("mistook probe for invocation: %s", script)
+		}
+	}
+	for _, script := range []string{"set -eu\nbuild.v2 \"$OUTPUT\"", "command -v build.v2 && build.v2 test", "exec ./build.v2", "  /opt/bin/build.v2 --test", "build.v2 -V\nbuild.v2 \"$@\""} {
+		if got := reviewToolCall("build.v2", []object{{"build": object{"buildCommand": script}}}); got != "" {
+			t.Errorf("missed invocation: %s", script)
+		}
+	}
+	turn := chatTurn{text: "把工作迁移成执行链，原任务依赖外部 ToolX 工具，Dockerfile 使用 Nginx"}
+	if hint := turn.draftingGuidance(); !strings.Contains(hint, "待填原工具参数") || strings.Contains(hint, "ToolX") || strings.Contains(hint, "nginx -t") {
+		t.Fatal("prioritize the declared tool without interpolating user text")
+	}
+	turn.text += "。原任务有 docker run。"
+	if !strings.Contains(turn.draftingGuidance(), "端口映射") {
+		t.Fatal("dropped explicit deployment guidance")
+	}
+}

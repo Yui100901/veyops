@@ -105,6 +105,13 @@ func testAgentGraph(t *testing.T, driver, loc string) {
 	}
 	f.put(t, "insert into execution_graphs(id,project_id,revision,draft_json,created_at,updated_at) values(?,?,1,?,0,0)", project, project, encode(def))
 	args := object{"projectId": project, "name": "构建站点", "repositoryId": repo, "buildCommand": "npm run build", "deployCommand": "echo ready", "serverIds": []string{server},
+		"triggers": []object{
+			{"kind": "CRON", "name": "定时", "cron": "0 7 * * *"},
+			{"kind": "WEBHOOK", "name": "推送", "webhookProtocol": "GITEA", "ref": "refs/heads/main"},
+			{"kind": "CRON", "name": "轮询", "cronMode": "POLL", "cron": "*/10 * * * *", "ref": "refs/heads/main"},
+			{"kind": "API", "name": "外部调用"},
+		},
+		"downstream":   []object{{"name": "部署副本", "artifactSlugs": []string{"web"}, "serverIds": []string{server}, "deployCommand": "test -d \"$VEYOPS_ARTIFACT_WEB\""}},
 		"newService":   object{"name": "站点", "slug": "site", "serviceType": "STATIC_SITE", "port": 8080},
 		"newArtifacts": []object{{"kind": "DIRECTORY", "name": "静态文件", "slug": "web", "relativePath": "store/dist"}}}
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -147,10 +154,11 @@ func testAgentGraph(t *testing.T, driver, loc string) {
 	count("ai_messages where role='TOOL'", 1)
 	count("services", 0)
 	count("project_artifact_definitions", 0)
+	count("execution_graph_triggers", 0)
 	content, _ := parseObject(body)
 	receipt, _ := parseObject(content["text"])
 	d := obj(receipt["definition"])
-	if field(d, "startId") == "" {
+	if field(d, "startId") == "" || len(items(d["triggers"])) != 5 || len(items(at(d, "canvas", "endpoints"))) != 2 {
 		t.Fatal(receipt)
 	}
 	positions := object{}
@@ -193,6 +201,7 @@ func testAgentGraph(t *testing.T, driver, loc string) {
 	f.put(t, unblock)
 	count("services", 0)
 	count("project_artifact_definitions", 0)
+	count("execution_graph_triggers", 0)
 	count("execution_graphs where revision=1", 1)
 	responses := make(chan *httptest.ResponseRecorder, 3)
 	for range 3 {
@@ -211,6 +220,18 @@ func testAgentGraph(t *testing.T, driver, loc string) {
 	count("execution_graphs where revision=2 and published_version is null", 1)
 	count("audit_logs where action='execution_graph.ai_append'", 1)
 	count("tasks", 0)
+	count("execution_graph_triggers", 5)
+	count("execution_graph_triggers where enabled=0 and next_at is null", 5)
+	count("execution_graph_triggers where kind='UPSTREAM'", 1)
+	count("credentials where type='CUSTOM_SECRET'", 0)
+	var configJSON, linkedID string
+	if err := f.q.row("select flow_id,config_json from execution_graph_triggers where kind='UPSTREAM'").Scan(&linkedID, &configJSON); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := parseObject(configJSON)
+	if cfg["upstreamFlowId"] != d["startId"] || cfg["unpublished"] != true || cfg["upstreamStatus"] != "SUCCESS" || linkedID != at(items(at(d, "canvas", "endpoints"))[1], "startId") {
+		t.Fatalf("wrong dependency: %v", cfg)
+	}
 	var saved, service, definition string
 	if err := f.q.row("select draft_json from execution_graphs where project_id=?", project).Scan(&saved); err != nil {
 		t.Fatal(err)
@@ -220,7 +241,8 @@ func testAgentGraph(t *testing.T, driver, loc string) {
 	}
 	graph, _ := parseObject(saved)
 	start := findObject(items(at(graph, "canvas", "nodes")), "id", field(d, "startId"))
-	if len(items(at(graph, "canvas", "endpoints"))) != 4 || at(start, "position", "y") != float64(800) || at(start, "start", "release", "serviceId") != service || items(at(start, "start", "artifacts"))[0].(object)["artifactDefinitionId"] != definition ||
+	linked := findObject(items(at(graph, "canvas", "nodes")), "id", linkedID)
+	if len(items(at(graph, "canvas", "endpoints"))) != 5 || at(linked, "start", "release", "serviceId") != service || findObject(items(at(linked, "start", "artifacts")), "artifactDefinitionId", definition)["source"] != "UPSTREAM" || at(start, "position", "y") != float64(800) || at(start, "start", "release", "serviceId") != service || items(at(start, "start", "artifacts"))[0].(object)["artifactDefinitionId"] != definition ||
 		strings.Contains(saved, field(obj(d["proposedService"]), "id")) || strings.Contains(saved, field(obj(items(d["proposedArtifacts"])[0]), "id")) {
 		t.Error("unexpected applied graph")
 	}

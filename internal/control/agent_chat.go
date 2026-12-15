@@ -159,6 +159,8 @@ func (turn *chatTurn) respond(q *request, state *string) (string, error) {
 	required := turn.page["kind"] == "COMMAND_TARGETS"
 	used := 0
 	hasDraft := false
+	repairProject := ""
+	scopedContext := false
 	limit := func(reason string) (string, error) {
 		if hasDraft && !required {
 			return reason + "。本轮未完成，已有候选草稿保存在工具回执中。请逐项核对后再采用。", nil
@@ -216,15 +218,29 @@ func (turn *chatTurn) respond(q *request, state *string) (string, error) {
 				}
 				return "已生成待确认的操作提案。请核对目标服务器和操作内容，确认后才会创建任务。", nil
 			}
+			if c.Function.Name == "list_project_resources" || c.Function.Name == "get_project" {
+				data, _ := parseObject(result)
+				scopedContext = scopedContext || turn.project != "" && data["projectId"] == turn.project
+			}
+			repairProject = ""
 			// Count only successful receipts. Recommendations and invalid
 			// inputs can come back from the same tools without any draft.
 			if !hasDraft && (c.Function.Name == draftGraphTool || c.Function.Name == suggestPlanTool) {
 				receipt, err := parseObject(result)
 				hasDraft = err == nil && receipt["draftOnly"] == true && receipt["definition"] != nil &&
 					(receipt["type"] == "PROJECT_GRAPH" || receipt["type"] == "OPERATION_PLAN")
+				if c.Function.Name == draftGraphTool && receipt["correctable"] == true && scopedContext {
+					args, _ := parseObject(c.Function.Arguments)
+					if args["projectId"] == turn.project {
+						repairProject = turn.project
+					}
+				}
 			}
 			msgs = append(msgs, object{"role": "tool", "tool_call_id": c.ID, "content": result})
 		}
+	}
+	if !required && !hasDraft && used < 16 && repairProject != "" {
+		return turn.repairGraphDraft(q, msgs, repairProject)
 	}
 	return limit("达到本轮工具调用轮数上限")
 }
@@ -278,7 +294,7 @@ func (turn *chatTurn) dispatch(q *request, c agentToolCall) (string, error) {
 	var bad *problem
 	var hint draftInputHint
 	if errors.As(err, &hint) {
-		value, err = object{"error": hint.Error()}, nil
+		value, err = object{"error": hint.Error(), "correctable": true}, nil
 	} else if errors.As(err, &bad) && bad.status >= 400 && bad.status < 500 && bad.status != 409 {
 		value, err = object{"error": "资源不可用或请求超出授权范围，请核对参数"}, nil
 	}
@@ -298,4 +314,35 @@ func (turn *chatTurn) dispatch(q *request, c agentToolCall) (string, error) {
 		return "", reject(409, "工具回执未通过校验，请刷新会话")
 	}
 	return result.Text, nil
+}
+
+// If the final tool call failed with static input guidance, allow one
+// correction within the original tool budget. No fresh reads, task requests,
+// proposals, additional capabilities or cross-project retries are allowed.
+func (turn *chatTurn) repairGraphDraft(q *request, msgs []object, project string) (string, error) {
+	msgs = append(msgs, object{"role": "user", "content": "只依据已核对的项目资料和最后的参数校验提示，修正并提交同一项目的一份执行链候选。不要重新查询资源，无法安全修正时说明缺项。"})
+	reply, err := turn.ask(q, msgs, []object{agentGraphSchemaFor(turn.scope.Role == "ADMIN")}, false)
+	if err != nil {
+		return "", err
+	}
+	if len(reply.Calls) == 0 && strings.TrimSpace(reply.Text) != "" {
+		return "草稿未通过校验。" + reply.Text, nil
+	}
+	if len(reply.Calls) != 1 || reply.Calls[0].Function.Name != draftGraphTool {
+		return "", reject(502, "仅可修正一次当前项目的执行链草稿")
+	}
+	c := reply.Calls[0]
+	args, err := parseObject(c.Function.Arguments)
+	if err != nil || args["projectId"] != project {
+		return "", reject(403, "请重新核对当前项目")
+	}
+	result, err := turn.dispatch(q, c)
+	if err != nil {
+		return "", err
+	}
+	receipt, err := parseObject(result)
+	if err != nil || receipt["draftOnly"] != true || receipt["type"] != "PROJECT_GRAPH" || receipt["definition"] == nil || receipt["projectId"] != project {
+		return "", reject(502, "草稿修正仍未通过，请核对工具回执中的配置要求")
+	}
+	return "已根据校验反馈修正执行链候选，请核对工具回执中的配置和待处理项。尚未采用或运行。", nil
 }

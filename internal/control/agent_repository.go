@@ -14,7 +14,7 @@ func agentRepositorySchema() object {
 	text := object{"type": "string"}
 	return object{"type": "function", "function": object{
 		"name":        adviseProjectTool,
-		"description": "读取授权仓库的构建清单、锁文件、框架和常用脚本名称。一次查一个仓库，可依次比较。可指定 branch 或 commitSha，省略时读取默认分支。生成执行链时使用回执中的提交，不猜测命令或路径。",
+		"description": "读取授权仓库的构建清单、锁文件、框架和常用脚本名称。一次查一个仓库，可依次比较。可指定 branch 或 commitSha，省略时读取默认分支。普通草稿固定分析的提交。推送和轮询跟踪已分析的同一分支。",
 		"parameters": object{"type": "object", "additionalProperties": false,
 			"properties": object{"projectId": text, "repositoryId": text, "branch": text, "commitSha": text},
 			"required":   []string{"projectId", "repositoryId"}},
@@ -102,6 +102,7 @@ func (turn *chatTurn) adviseProject(q *request, args object) (any, error) {
 	grant := raw.(agentRepository)
 	remote := grant.remote
 	sha := grant.sha
+	analyzedBranch := grant.branch
 	if sha == "" {
 		refs, err := getRefs(ctx, remote.URL, remote.User, remote.Password)
 		if err != nil {
@@ -111,6 +112,7 @@ func (turn *chatTurn) adviseProject(q *request, args object) (any, error) {
 		if branch == "" && refs.Default != nil {
 			branch = *refs.Default
 		}
+		analyzedBranch = branch
 		for _, ref := range refs.Branches {
 			if ref.Name == branch {
 				sha = ref.SHA
@@ -143,16 +145,20 @@ func (turn *chatTurn) adviseProject(q *request, args object) (any, error) {
 		if err := r.audit("ai.repository_analysis", "repository", repo, object{"projectId": project, "commitSha": sha, "fileCount": len(files)}); err != nil {
 			return nil, err
 		}
-		return object{"projectId": project, "repositoryId": repo, "commitSha": sha, "files": files}, nil
+		metadata := object{"projectId": project, "repositoryId": repo, "commitSha": sha, "branch": nullText(analyzedBranch), "files": files}
+		if turn.needsBuildHints() {
+			if hints := manifestBuildHints(files); len(hints) > 0 {
+				metadata["buildHints"] = hints
+			}
+		}
+		return metadata, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	if turn.analyzed == nil {
-		turn.analyzed = map[string]agentRepository{}
-	}
 	grant.sha = sha
+	grant.branch = analyzedBranch
 	grant.remote = gitmetadata.Repository{}
-	turn.analyzed[repo] = grant
+	turn.rememberAnalysis(repo, grant)
 	return out, nil
 }
