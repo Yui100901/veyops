@@ -55,18 +55,9 @@ func modelHTTPError(status int, data []byte) error {
 			return unavailableModel("upstream", message)
 		}
 	}
-	for _, s := range codes {
-		switch s {
-		case "invalid_request_error", "invalid_request", "invalid_parameter", "invalid_prompt":
-			return reject(502, message)
-		}
-	}
-	diagnostic := strings.ToLower(detail.Message)
-	for _, phrase := range []string{"insufficient quota", "insufficient balance", "insufficient credits", "exceeded your current quota", "余额不足", "额度不足", "配额耗尽"} {
-		if strings.Contains(diagnostic, phrase) {
-			return unavailableModel("quota", message)
-		}
-	}
+	// Some providers use a broad invalid_request_error type even for
+	// payment and authentication failures. Trust the specific HTTP status
+	// before falling back to message matching for generic responses.
 	switch status {
 	case http.StatusUnauthorized, http.StatusNotFound:
 		return unavailableModel("configuration", message)
@@ -79,6 +70,18 @@ func modelHTTPError(status int, data []byte) error {
 	}
 	if status >= 500 && status < 600 {
 		return unavailableModel("upstream", message)
+	}
+	for _, s := range codes {
+		switch s {
+		case "invalid_request_error", "invalid_request", "invalid_parameter", "invalid_prompt":
+			return reject(502, message)
+		}
+	}
+	diagnostic := strings.ToLower(detail.Message)
+	for _, phrase := range []string{"insufficient quota", "insufficient balance", "insufficient credits", "exceeded your current quota", "余额不足", "额度不足", "配额耗尽"} {
+		if strings.Contains(diagnostic, phrase) {
+			return unavailableModel("quota", message)
+		}
 	}
 	return reject(502, message)
 }

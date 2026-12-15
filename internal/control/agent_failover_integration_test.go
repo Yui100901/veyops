@@ -161,7 +161,8 @@ func testAgentModelFailover(t *testing.T, driver, loc string) {
 					case "throttled":
 						failure(http.StatusTooManyRequests, "rate_limit_exceeded")
 					case "payment":
-						failure(http.StatusPaymentRequired, "payment_required")
+						w.WriteHeader(http.StatusPaymentRequired)
+						_ = json.NewEncoder(w).Encode(object{"error": object{"type": "invalid_request_error", "message": "Insufficient Balance"}})
 					case "quota":
 						failure(http.StatusOK, "insufficient_quota")
 					case "bad_request":
