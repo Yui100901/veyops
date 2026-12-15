@@ -34,6 +34,18 @@ func TestAgentGraphBranchDrafts(t *testing.T) {
 		if len(files) != 1 || at(files[0], "sourceId") != "source" || at(files[0], "kind") != "FILE" || at(files[0], "path") != ".env" {
 			t.Fatalf("missing dotenv reference %v", files)
 		}
+		turn.text = "没有历史版本，准备同一批次的历史部署草稿"
+		skeleton, err := draft(object{"newArtifacts": []object{
+			{"name": "清单", "kind": "FILE", "slug": "manifest", "source": "RUN_PARAMETER", "relativePath": "compose.yaml"},
+			{"name": "站点", "kind": "DOCKER_IMAGE", "slug": "site", "source": "RUN_PARAMETER"},
+		}, "deployCommand": "test -f \"$VEYOPS_ARTIFACT_MANIFEST\" && test -n \"$VEYOPS_ARTIFACT_SITE\""})
+		if err != nil {
+			t.Fatal(err)
+		}
+		staged := items(at(skeleton, "canvas", "nodes"))
+		if len(staged) != 3 || len(items(at(staged[0], "start", "artifacts"))) != 2 || len(items(at(staged[2], "finish", "artifacts"))) != 0 || !strings.Contains(encode(skeleton["notes"]), "没有历史版本") {
+			t.Fatalf("empty project did not offer history selectors %v", skeleton)
+		}
 		turn.text = ""
 		image := func(slug string) object {
 			return object{"kind": "BUILD", "name": "镜像", "directory": slug, "dockerfilePath": "Dockerfile", "imageSlug": slug}
@@ -159,6 +171,36 @@ func TestAgentGraphVersionInput(t *testing.T) {
 				t.Error("unexpected valid version", bad)
 			}
 		}
+		turn.text = "用同一次历史构建回滚"
+		mixed, err := draft([]object{a, b})
+		if err != nil || !strings.Contains(encode(mixed["definition"]), "核对所有历史产物") {
+			t.Fatalf("manual version review: %v", err)
+		}
+		other, run := uuid.NewString(), uuid.NewString()
+		f.put(t, "insert into artifacts(id,project_id,service_id,artifact_definition_id,artifact_type,storage_type,storage_key,created_at,graph_run_id) values(?,?,?,?,'FILE','LOCAL_FILE','second-store',0,?)", other, project, service, second, run)
+		pair := []object{a, {"artifactDefinitionId": second, "source": "FIXED", "artifactId": other}}
+		if _, err = draft(pair); err == nil {
+			t.Fatal("accepted unknown build provenance")
+		}
+		f.put(t, "update artifacts set graph_run_id=? where id=?", uuid.NewString(), fixed)
+		if _, err = draft(pair); err == nil {
+			t.Fatal("accepted versions from different builds")
+		}
+		turn.text = "选择两个历史版本，不要求同一批次"
+		if _, err = draft(pair); err != nil {
+			t.Fatal(err)
+		}
+		turn.text = "选择同一批次的历史版本"
+		f.put(t, "update artifacts set graph_run_id=? where id=?", run, fixed)
+		same, err := draft(pair)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.put(t, "update artifacts set graph_run_id=? where id=?", uuid.NewString(), other)
+		if _, err = f.q.agentGraphGrant(project, ownedConversation{project: project}, obj(same["binding"]), nil); err != errMixedDraftVersions {
+			t.Fatalf("lost provenance at review: %v", err)
+		}
+		turn.text = ""
 		// Resolve a unique existing producer, including its registration,
 		// and bind the receipt to that precise draft across the review.
 		producer, err := turn.graphSuggestion(f.q, object{"projectId": project, "name": "build", "buildCommand": "make", "artifactIds": []any{file}}, nil)

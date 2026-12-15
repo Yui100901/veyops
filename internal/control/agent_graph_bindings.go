@@ -122,6 +122,9 @@ func (q *request) bindDraftInputs(project string, c ownedConversation, b, snapsh
 		if err != nil {
 			return err
 		}
+		if len(rows) != len(fixed) {
+			return errMissingDraftVersion
+		}
 		valid := map[string]string{}
 		for _, v := range rows {
 			valid[field(v, "id")] = field(v, "artifact_definition_id")
@@ -129,6 +132,12 @@ func (q *request) bindDraftInputs(project string, c ownedConversation, b, snapsh
 		for _, v := range fixed {
 			if valid[field(obj(v), "artifactId")] != field(obj(v), "artifactDefinitionId") {
 				return errMissingDraftVersion
+			}
+		}
+		if b["sameBuild"] == true {
+			run := field(rows[0], "graph_run_id")
+			if run == "" || slices.ContainsFunc(rows, func(row object) bool { return field(row, "graph_run_id") != run }) {
+				return errMixedDraftVersions
 			}
 		}
 		snapshot["fixedArtifacts"] = rows
@@ -158,6 +167,7 @@ func (q *request) bindDraftInputs(project string, c ownedConversation, b, snapsh
 	return nil
 }
 
+var errMixedDraftVersions = reject(409, "历史版本缺少共同的构建来源，请重新核对")
 var errMissingDraftVersion = reject(409, "固定版本已不可用或不属于所选产物，请重新选择")
 var errMissingDraftUpstream = reject(409, "上游入口不在当前草稿中，请先核对上游")
 

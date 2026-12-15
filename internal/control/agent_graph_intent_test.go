@@ -93,3 +93,22 @@ func TestAgentDraftNamedBranch(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentHistoryDraftGuide(t *testing.T) {
+	for text, want := range map[string]bool{
+		"无须重建，选择同一次历史构建的产物部署":     true,
+		"使用相同构建批次的历史版本回滚，不需要其他服务": true,
+		"历史版本不限定来自同一批次":           false,
+		"同一批服务器":     false,
+		"生成历史产物部署流程": false,
+	} {
+		if sameHistoryRun(text) != want {
+			t.Fatalf("unintended build restriction: %s", text)
+		}
+	}
+	for text, want := range map[string]bool{"起草调用历史版本的执行链": true, "构建并发布": false, "查询日志": false} {
+		if strings.Contains((&chatTurn{text: text}).draftingGuidance(), "newArtifacts") != want {
+			t.Errorf("history guidance %s", text)
+		}
+	}
+}

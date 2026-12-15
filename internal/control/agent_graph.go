@@ -116,9 +116,16 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	if err != nil {
 		return nil, err
 	}
+	sameRun := sameHistoryRun(turn.text)
+	if sameRun && len(items(binding["fixedArtifacts"])) > 1 {
+		binding["sameBuild"] = true
+	}
 	grant, err := q.agentGraphGrant(project, ownedConversation{page: turn.page, project: turn.project}, binding, scopes)
 	if err == errMissingDraftUpstream {
 		return nil, draftInputHint("请从 list_execution_flows 中选择草稿中已有的上游入口。若尚未建立上游，请保留 UPSTREAM 输入、去掉该规则并明确说明尚待绑定。")
+	}
+	if err == errMixedDraftVersions {
+		return nil, draftInputHint("同批历史版本须来自同一构建运行。请按相同 runId 逐项核对 FIXED，缺少匹配版本时说明缺项，不能混用。")
 	}
 	if err == errMissingDraftVersion {
 		return nil, draftInputHint("版本不存在或已失效。请通过 list_project_resources 核对定义与版本，禁止猜测版本 ID。")
@@ -257,6 +264,9 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	}
 	if slices.ContainsFunc(artifacts.proposed, func(x object) bool { return x["source"] == "RUN_PARAMETER" }) {
 		notes = append(notes, "新产物定义没有历史版本。请先构建并登记版本，再从运行参数选择。")
+	}
+	if sameRun && len(artifacts.inputs) > 1 && slices.ContainsFunc(artifacts.inputs, func(x object) bool { return x["source"] == "RUN_PARAMETER" }) {
+		notes = append(notes, "存在运行时待选版本，请在运行参数中核对所有历史产物来自同一次构建。")
 	}
 	if len(notes) > 0 {
 		def["notes"] = notes

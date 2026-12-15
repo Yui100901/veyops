@@ -15,6 +15,19 @@ var (
 	historicalDeploy  = regexp.MustCompile(`(历史.{0,16}(部署|回滚|发布)|(部署|回滚|发布).{0,14}历史(版本|制品|产物))`)
 )
 
+// Infer a stricter consistency check only for an explicit request. Mixed
+// versions remain a valid deployment choice in other drafts.
+var commonBuild = regexp.MustCompile(`同一批|同批次|同一构建|同一次(历史)?构建|同一次运行|相同构建|相同批次`)
+var optionalBuild = regexp.MustCompile(`(无需|不必|不要求|不需要|不限定|不限制|不强制|不必是|可以不)(来自|属于|是|为|选择|使用|保证)?\s*$`)
+
+func sameHistoryRun(text string) bool {
+	if !strings.Contains(text, "历史") && !strings.Contains(text, "回滚") {
+		return false
+	}
+	m := commonBuild.FindStringIndex(text)
+	return m != nil && !optionalBuild.MatchString(text[:m[0]])
+}
+
 func checkDraftIntent(text string, args object, artifacts draftArtifacts) error {
 	if text == "" {
 		return nil
