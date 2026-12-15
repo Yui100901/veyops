@@ -283,6 +283,8 @@
   margin: 0.4rem 0;
 }
 .agent-draft-preview {
+  /* Reserve the full width of CJK punctuation at the edge of long node names. */
+  text-spacing-trim: space-all;
   display: grid;
   gap: 0.5rem;
   min-width: 0;
@@ -293,6 +295,10 @@
 .agent-draft-rules p {
   color: var(--muted);
   font-size: 0.82rem;
+}
+.agent-draft-preview li > strong {
+  display: block;
+  text-wrap: balance;
 }
 .agent-draft-preview ol {
   padding-inline-start: 1.45rem;
