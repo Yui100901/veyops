@@ -1,0 +1,80 @@
+package control
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/Yui100901/veyops/internal/gitmetadata"
+)
+
+func TestAgentGraphIntentFeedback(t *testing.T) {
+	hook := object{"kind": "WEBHOOK"}
+	poll := object{"kind": "CRON", "cronMode": "POLL"}
+	timer := object{"kind": "CRON", "cronMode": "RUN"}
+	for _, tc := range []struct {
+		text    string
+		rules   []any
+		missing string
+	}{
+		{"保留原有 Webhook。只起草，不推送，不要声称已配置触发器", nil, "WEBHOOK"},
+		{"迁移原 SCM 轮询和 Webhook", []any{hook}, "POLL"},
+		{"迁移原 SCM 轮询和 Webhook", []any{poll}, "WEBHOOK"},
+		{"迁移原 SCM 轮询和 Webhook", []any{hook, poll}, ""},
+		{"每晚定时构建", []any{poll}, "RUN"},
+		{"每晚定时构建", []any{timer}, ""},
+		{"定时检查主分支，有变更就构建", []any{timer}, "POLL"},
+		{"别创建 Webhook，只做本地构建", nil, ""},
+		{"不需要任何自动触发，请保留手动发布", nil, ""},
+		{"将结果发送到通知 Webhook", nil, ""},
+		{"不要为我配置轮询", nil, ""},
+		{"检查仓库状态，不推送", nil, ""},
+		{"手动执行，禁止推送", nil, ""},
+	} {
+		got := draftScheduleCues(tc.text).missing(tc.rules, true)
+		if (got == "") != (tc.missing == "") || !strings.Contains(got, tc.missing) {
+			t.Errorf("%q: %q", tc.text, got)
+		}
+	}
+	if !draftScheduleCues("Git 标签发布").tagOnly || draftScheduleCues("添加 Docker 镜像标签").tagOnly || !draftScheduleCues("仅手动部署").manual {
+		t.Fatal("manual and tag-specific workflows must not gain branch rules")
+	}
+	if draftScheduleCues("仓库推送时打包").missing(nil, false) != "" {
+		t.Fatal("suggested a source trigger without a repository")
+	}
+	for _, tc := range []struct {
+		text   string
+		args   object
+		assets draftArtifacts
+	}{
+		{"并行构建两个应用", object{}, draftArtifacts{}},
+		{"生成 3 份产物", object{}, draftArtifacts{outputs: []object{{}}}},
+		{"只打包", object{"deployCommand": "deploy"}, draftArtifacts{}},
+		{"回滚到历史版本", object{}, draftArtifacts{}},
+		{"上游构建成功后部署", object{"repositoryId": "repo"}, draftArtifacts{}},
+	} {
+		if checkDraftIntent(tc.text, tc.args, tc.assets) == nil {
+			t.Errorf("missing correction: %s", tc.text)
+		}
+	}
+	if checkDraftIntent("回滚到历史版本", object{}, draftArtifacts{inputs: []object{{"source": "FIXED"}}}) != nil {
+		t.Error("rejected pinned version")
+	}
+	if checkDraftIntent("无需并行构建，最多生成三份产物", object{}, draftArtifacts{}) != nil {
+		t.Error("mismatched negative instruction")
+	}
+}
+
+func TestAgentGraphManifestHints(t *testing.T) {
+	hints := manifestBuildHints([]gitmetadata.BuildFile{{Kind: "Gradle", Path: "untrusted.gradle"}, {Kind: "Gradle"}, {Kind: "other"}, {Kind: "CMake"}})
+	if len(hints) != 2 || !strings.Contains(hints[0], "Gradle") || strings.Contains(strings.Join(hints, ""), "untrusted") {
+		t.Fatal(hints)
+	}
+	for _, text := range []string{"只分析构建工具", "从 Jenkins 迁移部署", "用历史版本部署"} {
+		if (&chatTurn{text: text}).needsBuildHints() {
+			t.Errorf("unexpected build advice: %s", text)
+		}
+	}
+	if !(&chatTurn{text: "创建执行流"}).needsBuildHints() {
+		t.Error("missing context")
+	}
+}

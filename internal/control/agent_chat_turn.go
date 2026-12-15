@@ -153,6 +153,7 @@ type chatTurn struct {
 	mixedTasks               bool
 	analyzed                 map[string]agentRepository
 	retriedOutputLimit       bool
+	reviewedDraftIntent      bool
 	replay                   bool
 }
 

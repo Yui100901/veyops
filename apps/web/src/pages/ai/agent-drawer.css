@@ -282,9 +282,53 @@
   font-size: 0.79rem;
   margin: 0.4rem 0;
 }
-.agent-tool > ol {
-  padding-inline-start: 1.4rem;
-  margin: 0.35rem 0;
+.agent-draft-preview {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.agent-draft-summary,
+.agent-draft-preview li > div,
+.agent-draft-rules p {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+.agent-draft-preview ol {
+  padding-inline-start: 1.45rem;
+  margin: 0.5rem 0 0;
+}
+.agent-draft-preview li + li {
+  margin-top: 0.45rem;
+}
+.agent-draft-start {
+  color: var(--accent-dark);
+}
+.agent-draft-rules,
+.agent-draft-note {
+  display: grid;
+  gap: 0.45rem;
+  background: #eff8f5;
+  border-left: 3px solid #318276;
+  padding: 0.55rem 0.7rem;
+  border-radius: 4px;
+}
+.agent-draft-rules > div {
+  font-size: 0.83rem;
+}
+.agent-draft-note {
+  background: #fff9eb;
+  border-color: #b68332;
+}
+.agent-draft-preview summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.agent-draft-preview pre {
+  padding: 0.4rem 0.55rem;
+  border-radius: 4px;
+  background: #edf2f5;
+  color: #213643;
 }
 .agent-tool > * + *,
 .agent-approval > * + * {

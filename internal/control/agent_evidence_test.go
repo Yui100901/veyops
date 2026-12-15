@@ -92,6 +92,26 @@ func TestAgentRepositoryEvidence(t *testing.T) {
 			t.Fatal("floating reference after analysis")
 		}
 		delete(draft, "ref")
+		rule := object{"name": "main push", "kind": "WEBHOOK", "webhookProtocol": "GITEA"}
+		draft["triggers"] = []any{rule}
+		tracked, err := turn.graphSuggestion(q, draft, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, _ := parseObject(encode(tracked["definition"]))
+		if len(items(d["trackedBranches"])) != 1 || len(items(d["triggers"])) != 1 {
+			t.Fatalf("missing branch trigger %v", d)
+		}
+		nodes := items(at(d, "canvas", "nodes"))
+		src := items(at(nodes[0], "start", "sources"))[0]
+		if at(src, "ref", "kind") != "BRANCH" || at(src, "ref", "value") != "main" || at(items(d["trackedBranches"])[0], "commitSha") != sha || at(items(d["triggers"])[0], "ref") != "refs/heads/main" || reads.Load() != before {
+			t.Fatalf("incorrect branch trigger %v", d)
+		}
+		rule["ref"] = "refs/heads/different"
+		if _, err = turn.graphSuggestion(q, draft, nil); err == nil {
+			t.Error("trigger on uninspected branch")
+		}
+		delete(draft, "triggers")
 		drift.Store(true)
 		if _, err = turn.adviseProject(q, args); err == nil {
 			t.Fatal("accepted stale repository")

@@ -1,17 +1,15 @@
+import { AgentGraphPreview, type AgentGraphDefinition } from './AgentGraphPreview';
 import { useState } from 'react';
 import { api, message, navigate, post } from '../../api';
 import { ErrorBanner } from '../../components';
-import type {
-  GraphDocument,
-  GraphFlowExpansion,
-} from '../execution-graph/execution-graph-definition';
+import type { GraphDocument } from '../execution-graph/execution-graph-definition';
 import { graphWorkbenchPath } from '../execution-graph/graph-workbench-context';
 import { generateServiceAddresses } from '../projects/service-address-generation';
 
 type GraphSuggestion = {
   projectId: string;
   serverIds?: string[];
-  definition: GraphFlowExpansion & {
+  definition: AgentGraphDefinition & {
     proposedService?: {
       id: string;
       name: string;
@@ -25,8 +23,8 @@ type GraphSuggestion = {
       slug: string;
       kind: string;
       relativePath?: string;
+      source?: 'RUN_PARAMETER';
     }[];
-    notes?: string[];
   };
 };
 
@@ -101,21 +99,19 @@ function ProjectDraft({
       <summary>
         项目执行链草案 · {canvas.nodes.find((n) => n.id === definition.startId)?.name}
       </summary>
-      <ol>
-        {canvas.nodes.map((node) => (
-          <li key={node.id}>
-            {node.name}
-            {[node.build?.installCommand, node.build?.buildCommand, node.shell?.command]
-              .filter(Boolean)
-              .map((command, i) => (
-                <pre key={i}>{command}</pre>
-              ))}
-          </li>
-        ))}
-      </ol>
+      <AgentGraphPreview definition={definition} />
       {proposedService && <p>拟创建服务 · {proposedService.name}</p>}
       {proposedArtifacts.length > 0 && (
-        <p>拟创建产物 · {proposedArtifacts.map(({ name }) => name).join('、')}</p>
+        <p>
+          拟创建产物定义 ·{' '}
+          {proposedArtifacts
+            .map(({ name, relativePath, source }) =>
+              [name, relativePath, source === 'RUN_PARAMETER' && '待登记版本']
+                .filter(Boolean)
+                .join(' · '),
+            )
+            .join('、')}
+        </p>
       )}
       {proposedService?.ports?.length && serverIds.length > 0 ? (
         <label className="checkbox-row">

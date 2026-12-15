@@ -1,0 +1,117 @@
+package control
+
+import "strings"
+
+// Attach drafting guidance only to relevant conversations. Keep ordinary
+// resource questions and command approvals independent of draft generation.
+func (turn *chatTurn) draftingGuidance() string {
+	if turn.scope.Role == "VIEWER" {
+		return ""
+	}
+	lower := strings.ToLower(turn.text)
+	mentions := func(words ...string) bool {
+		for _, w := range words {
+			if strings.Contains(lower, w) {
+				return true
+			}
+		}
+		return false
+	}
+	if turn.page["kind"] == "COMMAND_TARGETS" || mentions("运维方案", "运维链", "运维命令", "operation plan") {
+		return " 用户要求起草运维方案时使用 suggest_operation_plan。简要需求也要给出完整可复用的方案。安装通常分为检测系统、包管理器及现有版本，按需幂等安装，验证实际版本、配置语法及服务状态三个步骤。避免改动无关配置。独立的巡检项按职责分别写步骤，单组工具版本可合在一个步骤。只问现状时不要起草。"
+	}
+	if !mentions("执行图", "执行链", "执行流", "流水线", "部署", "发布", "迁移", "构建", "回滚", "草稿", "触发", "pipeline", "deploy", "workflow", "jenkins") {
+		return ""
+	}
+	result := `
+用户明确要生成、迁移或起草时，即使描述简短，也要用 draft_execution_graph 生成可审阅的原生候选。未要求生成、只问可行性、禁止创建或有循环依赖时只分析。用户禁止执行或发布仍可按其要求起草。不得执行命令来探索，不得尝试实际操作。
+已有 projectId 直接用 list_project_resources 一次获取仓库、服务、产物，不必 list_projects 或 get_project。独立查询在同轮并发发起，尽量三轮内提交候选。按需查服务器或上游。构建时用 advise_project 核对选定仓库的清单与目标分支。用户的操作要求优先于清单的技术线索。优先复用匹配的服务和产物，不能把服务、产物定义、版本、运行的 ID 混用。没有指定服务器时留给运行时选择。缺少端口、外部路径等参数时用带引号的环境变量并在命令开头校验，缺失就停止，在回复里说明。不得编造实际资源或用空命令充数。
+区分生产、消费与部署。“为发布准备产物”、打包、只构建都只登记实际输出，勿添加部署。打包用 BUILD 而非 SHELL。构建结果的文件路径和数量须逐项核对。只部署或回滚要用 artifactInputs 与对应环境变量，不默认检出重建。历史默认 RUN_PARAMETER，指定真实版本才用 FIXED。并行用 parallel，条件用 condition，校验用 CHECK。按实际需要分开构建与部署，不为简单任务附加额外节点。构建目录默认在首仓内，其他仓库的 BUILD 要给出各自的 directory。产物路径、SHELL 与 CHECK 以及部署在工作区，使用 checkoutDirectory 和 relativePath 逐一核对。仅编译和打包时不创建运行服务，启动进程时关联或按需创建服务。用所选语言的依赖锁和构建工具，保留用户要求的各阶段。`
+	if turn.scope.Role == "ADMIN" {
+		result += `
+用户明确要求自动触发或迁移原有触发方式时把规则写入 triggers，不要只写在文字里。即使用户禁止执行、配置外部系统或声称已启用，也可以按要求在草稿中保留暂停规则，最后明确说明尚未生效。不要把用户未要求的自动触发加进草稿。推送用 WEBHOOK，轮询用 CRON 与 POLL，定时用 CRON 与 RUN。时间未明确可提议保守周期并标明待确认，规则自动保存为暂停。已有上游用 list_execution_flows(draft=true) 查草稿入口和产物。未找到时仍可起草仅消费 UPSTREAM 的部署链，清楚标注待绑定，不得虚构 ID。同时要求新建生产链和消费链时用主链登记产物及 downstream，在同一份候选内建立关联。手动运行不添加规则。`
+	}
+	if cues := draftScheduleCues(turn.text); cues.tagOnly {
+		result += " 源码触发只跟踪分支。用户要 Git 标签事件时不能用默认分支替代。先保留手动草稿，告知需要单独处理标签事件。"
+	} else if turn.scope.Role == "ADMIN" && !cues.manual {
+		if hint := cues.missing(nil, true); hint != "" {
+			result += " " + hint + " 若已分析触发分支请省略 ref，沿用已核对的分支。"
+		}
+	}
+	if mentions("迁移", "jenkins", "外部", "脚本") {
+		result += `
+迁移任务时先识别原任务的实际操作。外部工具任务的主要动作是调用该工具，它本身可以负责构建部署。除非用户明确另有要求，不要再为它添加镜像、部署、服务或产物。用户点名的外部工具必须保留可执行的原工具调用，工具名是固定的，先用 command -v 检查该工具，再用原命令名直接调用，不能改成自定义可执行变量。未知必填参数用受检变量，逐个加引号传递，禁用 eval。外部脚本要实际调用脚本，脚本路径未知时校验 SCRIPT_PATH 的存在性与执行权限，在独立一行调用脚本，优先保留脚本自身的解释器；明确要求分发时须包含真正的传输与远端步骤，凭据走预设的安全引用。不要猜测远端主机或擅自增加跨机传输。不可把这些任务替换成常规构建、仅打印说明或擅加容器。只读日志任务只查询有限行并支持过滤。`
+	}
+	if mentions("docker", "镜像", "容器", "compose") && !mentions("外部脚本", "外部工具", "日志查询") {
+		result += `
+若 Docker 是应用部署目标，应完成必要的语言测试与构建，选择正确的 Dockerfile，登记 DOCKER_IMAGE 并关联服务。如果只要镜像制品或构建，不创建服务、不启动容器。实际启动显式使用该产物变量和服务运行名，检查旧实例、保留已有端口映射、挂载、网络及配置依赖，验证运行状态。仅运行已有镜像时不要自行构建。历史或上游的 Compose 部署应消费同批次的清单和各镜像，不重新检出或构建，不能默认 latest。`
+	}
+	if mentions("systemd", "nginx", "pm2", "kubernetes", "helm", "compose") {
+		result += " 简短需求中的服务运行方式也是部署目标。若要求部署，关联一个对应的服务，保留指定进程管理方式，验证配置后才切换，完成后校验真实运行状态。Nginx 重载前验证 nginx -t，systemd 使用运行名并核对 systemctl is-active。Compose 先检查清单配置，运行后检查实际服务。用户仅要文件、制品或打包时不要自行部署。"
+	}
+	if mentions("并行", "并发构建", "parallel") {
+		result += " 同一执行流并行任务必须写 parallel，每路先用 BUILD 命令创建所需目录和文件，再为该分支的镜像加一个独立的 Dockerfile BUILD。汇合后用 steps 的 CHECK 对照每项工作区相对路径验收，切勿只注册实际没有生成的目录。若只是提及已有的上游并行构建，本次只写消费链。"
+	}
+	if mentions("多路", "二选一", "按环境", "条件", "多环境", "按系统分支") {
+		result += " 条件选择使用 condition。不要擅自增加源码、服务和部署。cases 各自指定值，fallback 只填名称和命令。每路保留实际产出并在汇合后用 CHECK 校验。"
+	}
+	if mentions("历史", "回滚", "上游", "只部署", "仅部署", "构建成功后") {
+		result += " 若任务是“上游成功后部署/分发”或“某台构建成功后将产物自动分发到多台”，当前入口只消费上游输出，不重建上游。目标多台是同一部署入口的 serverIds，不需要重建生产链。若上游不存在，切勿为补齐引用先生成一份生产候选，再用其临时 ID 起草消费链。优先复用已关联服务的匹配产物，整套交付时逐项选择同一发布所需的文件、各镜像及目录。消费多个产物时在命令中逐项检查输入变量。部署前校验、部署和就绪检查可合为一段 deployCommand。明确一次创建多个入口才使用 downstream。"
+	}
+	if mentions("仅手动", "手动运行", "触发方式为手动") {
+		result += " 仅手动时完全省略 triggers。"
+	}
+	return result
+}
+
+// Version metadata is opt-in. Never expose storage locations, server paths,
+// payloads, credentials, variable values or the commands of other flows.
+func (q *request) draftArtifactVersions(project string, args object) (any, error) {
+	id := field(args, "artifactDefinitionId")
+	if !agentPolicyID(id) {
+		return nil, draftInputHint("版本查询需要已登记的 artifactDefinitionId。")
+	}
+	query := `select id as "artifactId",artifact_definition_id as "artifactDefinitionId",graph_run_id as "runId",created_at as "createdAt",verification_status as "verificationStatus" from artifacts
+ where project_id=? and artifact_definition_id=? and lifecycle_state='ACTIVE' and temporary_root_id is null and pruned_at is null and archive_deleted_at is null`
+	vals := []any{project, id}
+	for _, kv := range [][2]string{{"runId", "graph_run_id"}, {"artifactId", "id"}} {
+		if args[kv[0]] != nil {
+			if !agentPolicyID(field(args, kv[0])) {
+				return nil, draftInputHint("版本和运行标识必须为真实 UUID。")
+			}
+			query += " and " + kv[1] + "=?"
+			vals = append(vals, args[kv[0]])
+		}
+	}
+	rows, err := q.rows(query+" order by created_at desc,id desc limit 21", vals...)
+	if err != nil {
+		return nil, err
+	}
+	return object{"versions": rows[:min(20, len(rows))], "hasMore": len(rows) > 20}, nil
+}
+
+func (turn *chatTurn) draftFlowIndex(q *request, project string, scopes map[string]proposalScope) (any, error) {
+	def, err := q.triggerDefinition(project, 0, true)
+	if err != nil {
+		return nil, err
+	}
+	resources := checkToolScope(scopes, "list_project_resources", project, nil, nil) == nil && checkToolScope(scopes, "get_project", project, nil, nil) == nil
+	out := []object{}
+	for _, raw := range items(def["flows"]) {
+		flow := obj(raw)
+		if !visibleAgentFlow(flow, turn.page) || flow["model"] != "FLOW_V2" {
+			continue
+		}
+		entry := selectFields(flow, "id", "name")
+		if resources {
+			end := findObject(items(flow["nodes"]), "type", "END")
+			outputs := []string{}
+			for _, o := range items(at(end, "finish", "artifacts")) {
+				outputs = append(outputs, field(obj(o), "artifactDefinitionId"))
+			}
+			entry["artifactDefinitionIds"] = outputs
+		}
+		out = append(out, entry)
+	}
+	return object{"draftFlows": out}, nil
+}

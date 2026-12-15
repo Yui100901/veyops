@@ -10,17 +10,26 @@ import (
 
 // The model cannot supply edges, node keys, publication settings, or a
 // persisted version. Go constructs a single reviewable flow.
-type agentFlow struct{ nodes, edges []object }
+type agentFlow struct {
+	nodes, edges []object
+	column, row  int
+}
 
-func (g *agentFlow) add(typ, name string) object {
-	n := object{"id": "ai-" + uuid.NewString(), "type": typ, "name": name, "position": object{"x": 48 + 220*len(g.nodes), "y": 48}}
-	if typ != "START" && typ != "END" {
+func (g *agentFlow) node(typ, name string) object {
+	n := object{"id": "ai-" + uuid.NewString(), "type": typ, "name": name, "position": object{"x": 48 + 228*g.column, "y": 48 + 132*g.row}}
+	if typ != "START" && typ != "END" && typ != "CONDITION" {
 		n["operation"], n["type"] = typ, "FUNCTION"
 	}
-	if len(g.nodes) > 0 {
-		g.edges = append(g.edges, object{"from": g.nodes[len(g.nodes)-1]["id"], "to": n["id"]})
-	}
 	g.nodes = append(g.nodes, n)
+	g.column++
+	return n
+}
+
+func (g *agentFlow) add(typ, name string) object {
+	n := g.node(typ, name)
+	if len(g.nodes) > 1 {
+		g.edges = append(g.edges, object{"from": g.nodes[len(g.nodes)-2]["id"], "to": n["id"]})
+	}
 	return n
 }
 func (g *agentFlow) canvas() (object, error) {

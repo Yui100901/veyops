@@ -6,6 +6,8 @@ type graphGrant struct {
 	key, directory string
 	slugs          map[string]bool
 	kinds          map[string]string
+	names          map[string]string
+	resources      graphResourceIndex
 }
 
 // An ID may refer to a candidate the model just proposed. Adoption must
@@ -15,7 +17,7 @@ var errUnregisteredBinding = reject(409, "关联资源不可用或已变化，�
 // Resolve all IDs against the current owner and policy on both sides of the
 // human review. Only a digest of endpoint and credential identity leaves Go.
 func (q *request) agentGraphGrant(project string, c ownedConversation, b object, scopes map[string]proposalScope) (graphGrant, error) {
-	g := graphGrant{slugs: map[string]bool{}, kinds: map[string]string{}}
+	g := graphGrant{resources: graphResourceIndex{"ARTIFACT_DEFINITION": {}, "REPOSITORY": {}, "SERVICE": {}, "ARTIFACT": {}}, slugs: map[string]bool{}, kinds: map[string]string{}, names: map[string]string{}}
 	denied := reject(403, "该执行链超出当前项目或会话的授权范围")
 	unavailable := reject(409, "关联资源不可用或已变化，请重新生成草稿")
 	repo, service := field(b, "repositoryId"), field(b, "serviceId")
@@ -41,6 +43,21 @@ func (q *request) agentGraphGrant(project string, c ownedConversation, b object,
 	if repo != "" {
 		repos = append(repos, repo)
 	}
+	extra, err := agentGraphIDs(b, "otherRepositories")
+	if err != nil {
+		return g, err
+	}
+	otherServices, err := agentGraphIDs(b, "otherServices")
+	if err != nil {
+		return g, err
+	}
+	if c.page["repositoryId"] != nil && len(extra) > 0 {
+		return g, denied
+	}
+	if c.page["serviceId"] != nil && slices.ContainsFunc(otherServices, func(id string) bool { return id != service }) {
+		return g, denied
+	}
+	repos = append(repos, extra...)
 	actions := []string{draftGraphTool, "get_project"}
 	if len(sets)+len(artifacts) > 0 {
 		actions = append(actions, "list_project_resources")
@@ -61,7 +78,8 @@ func (q *request) agentGraphGrant(project string, c ownedConversation, b object,
 		return g, err
 	}
 	snapshot := object{"project": project, "targets": targets}
-	if repo != "" {
+	other := []object{}
+	for _, repo := range repos {
 		rows, err := q.rows(`select r.id,r.name,r.clone_url,r.default_branch,r.updated_at,r.credential_id,c.nonce,c.status
             from repositories r left join credentials c on c.id=r.credential_id
             where r.id=? and r.project_id=? and r.archived_at is null`, repo, project)
@@ -71,11 +89,30 @@ func (q *request) agentGraphGrant(project string, c ownedConversation, b object,
 		if len(rows) != 1 || rows[0]["credential_id"] != nil && rows[0]["status"] != "ACTIVE" {
 			return g, unavailable
 		}
-		g.directory = graphSourceDirectory(field(rows[0], "clone_url"))
-		if g.directory == "" {
+		g.resources["REPOSITORY"][repo] = rows[0]
+		dir := graphCheckoutDirectory(field(rows[0], "clone_url"))
+		if dir == "" {
 			return g, unavailable
 		}
-		snapshot["repository"] = rows[0]
+		if g.directory == "" {
+			g.directory = dir
+			snapshot["repository"] = rows[0]
+		} else {
+			other = append(other, rows[0])
+		}
+	}
+	if len(other) > 0 {
+		snapshot["otherRepositories"] = other
+	}
+	if len(otherServices) > 0 {
+		rows, err := q.rows("select id,revision,runtime_name from services where project_id=? and archived_at is null and id in ("+q.listParam()+") order by id", project, encode(otherServices))
+		if err != nil {
+			return g, err
+		}
+		if len(rows) != len(otherServices) {
+			return g, errUnregisteredBinding
+		}
+		snapshot["otherServices"] = rows
 	}
 	if service != "" {
 		rows, err := q.rows("select id,revision,runtime_name from services where id=? and project_id=? and archived_at is null", service, project)
@@ -105,13 +142,26 @@ func (q *request) agentGraphGrant(project string, c ownedConversation, b object,
 			return g, err
 		}
 		for _, r := range rows {
+			id := field(r, "id")
+			def := g.resources["ARTIFACT_DEFINITION"][id]
+			if def == nil {
+				def = selectFields(r, "id", "kind", "slug", "relative_path")
+				g.resources["ARTIFACT_DEFINITION"][id] = def
+			}
+			if r["service_id"] != nil {
+				def["serviceIds"] = append(items(def["serviceIds"]), r["service_id"])
+			}
 			g.kinds[field(r, "id")] = field(r, "kind")
 			g.slugs[field(r, "slug")] = true
+			g.names[field(r, "id")] = field(r, "slug")
 		}
 		if len(g.kinds) != len(artifacts) {
 			return g, errUnregisteredBinding
 		}
 		snapshot["artifacts"] = rows
+	}
+	if err := q.bindDraftInputs(project, c, b, snapshot, scopes); err != nil {
+		return g, err
 	}
 	g.key = selectionHash(snapshot)
 	return g, nil

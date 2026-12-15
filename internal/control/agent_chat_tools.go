@@ -90,6 +90,7 @@ func (turn *chatTurn) prompt(q *request) ([]object, error) {
 	}
 	prompt := agentInstructions + " 当前权限 " + turn.mode + "。"
 	prompt += " 每轮最多 6 个对话步骤，独立查询可以合并。起草时先核对资源，再提交完整候选。不要用简化命令试探接口。草稿回执已成功时，除非用户要求多条，否则停止调用并说明覆盖内容和缺项。草稿需人工采用，不能当作已创建的资源或已启用的规则。"
+	prompt += turn.draftingGuidance()
 	if turn.page["kind"] == "COMMAND_TARGETS" {
 		prompt += " 最后使用 respond_to_operator 回答用户。"
 	}
@@ -169,8 +170,17 @@ func (turn *chatTurn) tools() ([]object, map[string]bool) {
 	}
 	add("list_projects", "查询用户可见的项目名称、标识和 ID。", "", "REPOSITORY", "SERVICE", "PIPELINE")
 	add("get_project", "查询指定项目的仓库、默认分支、服务和环境。", "projectId", "REPOSITORY", "SERVICE", "PIPELINE")
-	add("list_project_resources", "查询项目产物、引用产物时的变量名及变量集合标识，不返回变量值。", "projectId")
-	add("list_execution_flows", "列出项目当前发布的执行流。", "projectId", "SERVICE")
+	add("list_project_resources", "起草时首选。一次查询项目的仓库、服务、产物定义与工作区路径、关联服务、变量名及变量集合，无需再查询 get_project。另传 artifactDefinitionId 可查最近 20 个历史版本，也可用 runId 或 artifactId 定位更早版本。", "projectId")
+	if allowed["list_project_resources"] {
+		props := obj(at(defs[len(defs)-1], "function", "parameters", "properties"))
+		for _, k := range []string{"artifactDefinitionId", "artifactId", "runId"} {
+			props[k] = object{"type": "string"}
+		}
+	}
+	add("list_execution_flows", "默认列出当前发布入口。新建上游触发时传 draft=true，查询草稿入口 ID 及各自登记的产物定义 ID。", "projectId", "SERVICE")
+	if allowed["list_execution_flows"] {
+		obj(at(defs[len(defs)-1], "function", "parameters", "properties"))["draft"] = object{"type": "boolean"}
+	}
 	if (turn.scope.Role == "ADMIN" || turn.scope.Role == "OPERATOR") && (turn.mode == "CONFIRM" || turn.mode == "FULL_CONTROL") && (kind == "" || kind == "SERVICE") {
 		defs = append(defs, agentFlowSchema())
 		allowed[agentFlowTool] = true
@@ -195,7 +205,7 @@ func (turn *chatTurn) tools() ([]object, map[string]bool) {
 		allowed[suggestPlanTool] = true
 	}
 	if turn.scope.Role != "VIEWER" && (kind == "" || kind == "SERVICE" || kind == "REPOSITORY") {
-		defs = append(defs, agentGraphSchema(), agentRepositorySchema())
+		defs = append(defs, agentGraphSchemaFor(turn.scope.Role == "ADMIN"), agentRepositorySchema())
 		allowed[adviseProjectTool] = true
 		allowed[draftGraphTool] = true
 		if kind != "SERVICE" {
@@ -327,7 +337,14 @@ func (turn *chatTurn) readTool(q *request, name string, args object) (any, error
 		return out, err
 	case "get_project", "list_project_resources", "list_execution_flows":
 		id := strings.ToLower(field(args, "projectId"))
-		if !known(args, "projectId") || !agentPolicyID(id) || turn.project != "" && id != turn.project {
+		fields := []string{"projectId"}
+		if name == "list_project_resources" {
+			fields = append(fields, "artifactDefinitionId", "runId", "artifactId")
+		}
+		if name == "list_execution_flows" {
+			fields = append(fields, "draft")
+		}
+		if !known(args, fields...) || !agentPolicyID(id) || turn.project != "" && id != turn.project {
 			return nil, invalid
 		}
 		if err := q.project(id); err != nil {
@@ -335,6 +352,15 @@ func (turn *chatTurn) readTool(q *request, name string, args object) (any, error
 		}
 		if err := checkToolScope(scopes, name, id, nil, nil); err != nil {
 			return nil, err
+		}
+		if name == "list_project_resources" && len(args) > 1 {
+			if err = checkToolScope(scopes, "get_project", id, nil, nil); err != nil {
+				return nil, err
+			}
+			return q.draftArtifactVersions(id, args)
+		}
+		if name == "list_execution_flows" && args["draft"] == true {
+			return turn.draftFlowIndex(q, id, scopes)
 		}
 		return turn.projectTool(q, id, name, scopes)
 	}
@@ -373,20 +399,40 @@ func (turn *chatTurn) projectTool(q *request, id, name string, scopes map[string
 		if err := checkToolScope(scopes, "get_project", id, nil, nil); err != nil {
 			return nil, err
 		}
-		artifacts, err := q.rows("select id,name,slug,kind from project_artifact_definitions where project_id=? order by slug,id limit 200", id)
+		artifacts, err := q.rows(`select id,name,slug,kind,relative_path as "relativePath" from project_artifact_definitions where project_id=? order by slug,id limit 200`, id)
 		if err != nil {
 			return nil, err
 		}
+		linked, err := q.rows(`select l.artifact_definition_id,l.service_id from project_artifact_definition_services l join services s on s.id=l.service_id where s.project_id=? and s.archived_at is null order by l.artifact_definition_id,l.service_id`, id)
+		if err != nil {
+			return nil, err
+		}
+		services := map[string][]string{}
+		for _, l := range linked {
+			k := field(l, "artifact_definition_id")
+			services[k] = append(services[k], field(l, "service_id"))
+		}
 		for _, a := range artifacts {
+			if ids := services[field(a, "id")]; len(ids) > 0 {
+				a["serviceIds"] = ids
+			}
 			a["environmentVariable"] = artifactVariable(field(a, "slug"))
 		}
 		sets, err := q.rows("select id,name,revision from project_environment_sets where project_id=? and archived_at is null order by name,id limit 200", id)
 		if err != nil {
 			return nil, err
 		}
-		return object{"artifacts": artifacts, "environmentSets": sets}, nil
+		// The same get_project scope check above covers this projection. Reuse
+		// the filtered repository list rather than exposing any connection data.
+		details, err := turn.projectTool(q, id, "get_project", scopes)
+		if err != nil {
+			return nil, err
+		}
+		out := obj(details)
+		out["artifacts"], out["environmentSets"] = artifacts, sets
+		return out, nil
 	}
-	repos, err := q.rows(`select id,name,provider,default_branch as "defaultBranch" from repositories where project_id=? and archived_at is null order by name,id limit 200`, id)
+	repos, err := q.rows(`select id,name,provider,clone_url,default_branch as "defaultBranch" from repositories where project_id=? and archived_at is null order by name,id limit 200`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -403,10 +449,12 @@ func (turn *chatTurn) projectTool(q *request, id, name string, scopes map[string
 		if err != nil {
 			return nil, err
 		}
+		r["checkoutDirectory"] = graphCheckoutDirectory(field(r, "clone_url"))
+		delete(r, "clone_url")
 		visible = append(visible, r)
 	}
 	service := field(turn.page, "serviceId")
-	services, err := q.rows("select id,name,slug,service_type from services where project_id=? and archived_at is null and (?='' or id=?) order by name,id limit 200", id, service, service)
+	services, err := q.rows("select id,name,slug,service_type,runtime_name from services where project_id=? and archived_at is null and (?='' or id=?) order by name,id limit 200", id, service, service)
 	if err != nil {
 		return nil, err
 	}

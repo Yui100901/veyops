@@ -34,10 +34,23 @@ var manifestKinds = map[string]string{
 	"pyproject.toml": "Python", "requirements.txt": "Python", "uv.lock": "uv", "poetry.lock": "Poetry",
 	"Dockerfile": "Docker", "compose.yaml": "Compose", "compose.yml": "Compose",
 	"docker-compose.yml": "Compose", "docker-compose.yaml": "Compose", "Makefile": "Make",
-	"composer.json": "PHP", "Gemfile": "Ruby",
+	"composer.json": "PHP", "Gemfile": "Ruby", "mix.exs": "Elixir",
+	"CMakeLists.txt": "CMake", "pubspec.yaml": "Dart", "Chart.yaml": "Helm",
+	"gradlew": "Gradle wrapper", "mvnw": "Maven wrapper", "global.json": ".NET SDK",
 }
 var buildFilePath = regexp.MustCompile(`^(?:[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}/){0,8}[a-zA-Z0-9._-]+$`)
 var buildPathToken = regexp.MustCompile(`(?i)(?:gh[pousr]_|github_pat_|glpat-|npm_|xox[baprs]-|sk-)[a-z0-9_-]{12,}`)
+
+func buildFileKind(base string) (string, bool) {
+	if kind, ok := manifestKinds[base]; ok {
+		return kind, true
+	}
+	switch strings.ToLower(path.Ext(base)) {
+	case ".csproj", ".fsproj", ".vbproj", ".sln", ".slnx":
+		return ".NET", true
+	}
+	return "", false
+}
 
 func (remote Repository) buildPathAllowed(s string) bool {
 	if len(s) > 256 || !buildFilePath.MatchString(s) || buildPathToken.MatchString(s) || remote.Password != "" && strings.Contains(s, remote.Password) {
@@ -106,7 +119,7 @@ func (remote Repository) BuildFiles(ctx context.Context, sha string) ([]BuildFil
 				return errors.New("metadata tree too large")
 			}
 			base := path.Base(p)
-			kind, ok := manifestKinds[base]
+			kind, ok := buildFileKind(base)
 			if !ok || entry.Mode != filemode.Regular && entry.Mode != filemode.Executable || !remote.buildPathAllowed(p) {
 				continue
 			}

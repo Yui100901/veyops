@@ -34,37 +34,6 @@ func startsWithPipefail(command string) bool {
 	return false
 }
 
-func agentGraphSchema() object {
-	text := object{"type": "string"}
-	ids := object{"type": "array", "uniqueItems": true, "items": text, "maxItems": 100}
-	fields := func(props object, required ...string) object {
-		return object{"type": "object", "additionalProperties": false, "properties": props, "required": required}
-	}
-	proposal := fields(object{
-		"name": text, "slug": object{"type": "string", "pattern": resourceSlug.String()}, "serviceType": object{"type": "string", "enum": agentServiceTypes},
-		"port": object{"type": "integer", "minimum": 1, "maximum": 65535}, "protocol": object{"type": "string", "enum": []string{"http", "https"}},
-	}, "name", "slug", "serviceType")
-	output := fields(object{"name": text, "slug": text, "kind": object{"type": "string", "enum": []string{"DIRECTORY", "FILE", "DOCKER_IMAGE"}}, "relativePath": text}, "name", "slug", "kind")
-	return object{"type": "function", "function": object{
-		"name": draftGraphTool,
-		"description": "一次生成一条待采用的串行草稿，不发布或运行。先查询资源 ID。分析过仓库后省略 ref，系统锁定已分析的提交。服务器可不选。已有服务用 serviceId，新服务用 newService，不能同时填。构建命令、dockerfilePath 或 deployCommand 至少一个。构建在仓库子目录，部署在工作区。" +
-			"未采用草稿中的新资源还未登记，不能在后续草稿中引用其 ID。需要上游产物时请说明缺项，不要改用本次产物。" +
-			"所有命令均由 /bin/sh -c 执行。使用 POSIX sh 和 set -eu，避免依赖 pipefail，分步检查管道各阶段的退出状态。" +
-			"文件和目录产物的 relativePath 相对工作区，包含仓库目录。DOCKER_IMAGE 使用不带标签的镜像仓库名作 slug，不填 relativePath。artifactIds 和 newArtifacts 均登记本次产物。不能创建触发器、并行分支或上游和历史产物引用。禁止凭据。",
-		"parameters": fields(object{
-			"projectId": text, "name": text, "repositoryId": text, "ref": fields(object{"kind": object{"type": "string", "enum": []string{"BRANCH", "TAG", "COMMIT"}}, "value": text}, "kind", "value"),
-			"serviceId": text, "newService": proposal, "serverIds": ids, "environmentSetIds": ids,
-			"artifactIds": ids, "newArtifacts": object{"type": "array", "maxItems": 20, "items": output},
-			"installCommand": text, "buildCommand": text, "dockerfilePath": text,
-			"deployCommand": object{
-				"type": "string",
-				"description": "部署本次构建时，引用已选产物的 environmentVariable。新产物的变量名为 VEYOPS_ARTIFACT_ 加 slug 大写，每段连续的非字母数字替换为一个下划线。" +
-					"例如镜像 team/web-api 用 \"$VEYOPS_ARTIFACT_TEAM_WEB_API\"，不要改用 latest 或自行假定镜像变量。关联服务后用 \"$VEYOPS_SERVICE_RUNTIME_NAME\" 命名容器或 systemd 服务。未提供的参数须显式检查，缺失时停止。",
-			},
-		}, "projectId", "name"),
-	}}
-}
-
 func agentGraphIDs(input object, key string) ([]string, error) {
 	if _, ok := input[key]; !ok {
 		return []string{}, nil
@@ -83,7 +52,7 @@ func agentGraphIDs(input object, key string) ([]string, error) {
 
 func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string]proposalScope) (object, error) {
 	project := field(args, "projectId")
-	if !known(args, "projectId", "name", "repositoryId", "ref", "serviceId", "newService", "serverIds", "environmentSetIds", "artifactIds", "newArtifacts", "installCommand", "buildCommand", "dockerfilePath", "deployCommand") {
+	if !known(args, "projectId", "name", "repositoryId", "ref", "serviceId", "newService", "serverIds", "environmentSetIds", "artifactIds", "newArtifacts", "installCommand", "buildCommand", "dockerfilePath", "deployCommand", "sourceReview", "parallel", "condition", "steps", "artifactInputs", "additionalSources", "imageSlug", "triggers", "downstream") {
 		return nil, draftInputHint("含有未支持的字段，请只提交工具声明的参数，单独说明无法配置的步骤。")
 	}
 	if !agentPolicyID(project) || !stringField(args, "name", 1, 100, false) || strings.TrimSpace(field(args, "name")) == "" {
@@ -98,16 +67,17 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 		}
 	}
 	for _, k := range []string{"installCommand", "buildCommand", "dockerfilePath", "deployCommand"} {
-		v := field(args, k)
-		if !stringField(args, k, 1, 65536, true) {
-			return nil, draftInputHint(k + " 须为 1 到 65536 个字符的字符串，不使用时请省略。")
+		if args[k] != nil {
+			if err := checkDraftCommand(args, k); err != nil {
+				return nil, err
+			}
 		}
-		if privateCommandText.MatchString(v) || secretAssignment.MatchString(v) {
-			return nil, draftInputHint(k + " 不能包含凭据或凭据赋值，请直接引用预先配置的环境变量。")
-		}
-		if k != "dockerfilePath" && startsWithPipefail(v) {
-			return nil, draftInputHint("节点由 /bin/sh -c 执行，目标可能不支持 pipefail。请检查所有命令，改用 set -eu 并分步检查管道各阶段，确需 Bash 时先验证可用再显式调用。")
-		}
+	}
+	if !stringField(args, "imageSlug", 1, 255, true) || args["imageSlug"] != nil && args["dockerfilePath"] == nil {
+		return nil, draftInputHint("imageSlug 只能用于对应的 Dockerfile 构建。")
+	}
+	if _, ok := args["sourceReview"].(bool); !ok && args["sourceReview"] != nil {
+		return nil, draftInputHint("sourceReview 只能填 true 或 false。")
 	}
 	servers, err := agentGraphIDs(args, "serverIds")
 	if err != nil {
@@ -128,25 +98,43 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	if svc != "" && args["newService"] != nil || repo == "" && args["ref"] != nil {
 		return nil, draftInputHint("serviceId 与 newService 不能同时填写。指定 ref 时必须选择 repositoryId。")
 	}
-	binding := object{"serviceId": svc, "repositoryId": repo, "environmentSetIds": sets, "artifactIds": outputs, "serverIds": servers}
-	// Normalize slices and numbers to the same types as persisted tool receipts.
-	binding, err = parseObject(encode(binding))
+	cues := draftScheduleCues(turn.text)
+	if cues.manual && (len(items(args["triggers"])) > 0 || len(items(args["downstream"])) > 0) {
+		return nil, draftInputHint("用户要求手动触发。请省略 triggers 和自动下游 downstream。")
+	}
+	if cues.tagOnly {
+		for _, rule := range items(args["triggers"]) {
+			if draftSourceRule(obj(rule)) {
+				return nil, draftInputHint("原生源码触发只跟踪分支，不能把 Git 标签事件改成默认分支推送。请省略该规则并说明限制。")
+			}
+		}
+	}
+	if err = turn.inferDraftProducer(q, args, scopes); err != nil {
+		return nil, err
+	}
+	binding, err := draftBindings(args, servers, sets, outputs)
 	if err != nil {
 		return nil, err
 	}
 	grant, err := q.agentGraphGrant(project, ownedConversation{page: turn.page, project: turn.project}, binding, scopes)
+	if err == errMissingDraftUpstream {
+		return nil, draftInputHint("请从 list_execution_flows 中选择草稿中已有的上游入口。若尚未建立上游，请保留 UPSTREAM 输入、去掉该规则并明确说明尚待绑定。")
+	}
+	if err == errMissingDraftVersion {
+		return nil, draftInputHint("版本不存在或已失效。请通过 list_project_resources 核对定义与版本，禁止猜测版本 ID。")
+	}
 	if err == errUnregisteredBinding {
 		return nil, draftInputHint("请用 list_project_resources 核对 serviceId、artifactIds 和 environmentSetIds。不能引用未采用草稿的新资源 ID。依赖尚未登记时保留已有候选并说明缺项。")
 	}
 	if err != nil {
 		return nil, err
 	}
-	config := object{}
+	config := object{"execution": object{}}
 	if len(servers) > 0 {
 		config["execution"] = object{"serverIds": servers}
 	}
 	if len(sets) > 0 {
-		entries := []object{}
+		entries := []any{}
 		for _, id := range sets {
 			entries = append(entries, object{"kind": "SET", "environmentSetId": id})
 		}
@@ -181,98 +169,109 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	start := add("START", field(args, "name"))
 	start["start"] = config
 	def["startId"] = start["id"]
+	sources, err := turn.draftSources(q, args, def)
+	if err != nil {
+		return nil, err
+	}
 	if repo != "" {
-		src := object{"id": "source", "repositoryId": repo}
-		if args["ref"] != nil {
-			src["ref"] = args["ref"]
-		}
-		sha := field(turn.page, "commitSha")
-		if evidence, ok := turn.analyzed[repo]; ok {
-			current, err := turn.repositoryGrant(q, object{"projectId": project, "repositoryId": repo, "commitSha": evidence.sha})
-			if err != nil {
-				return nil, err
-			}
-			if current.revision != evidence.revision {
-				return nil, reject(409, "仓库或凭据已变化，请重新分析")
-			}
-			sha = evidence.sha
-		}
-		if sha != "" {
-			if ref := obj(args["ref"]); args["ref"] != nil && (ref["kind"] != "COMMIT" || ref["value"] != sha) {
-				return nil, draftInputHint("该仓库已锁定提交。省略 ref 即可沿用本轮分析的提交，不能再改用分支或标签。")
-			}
-			src["ref"] = object{"kind": "COMMIT", "value": sha}
-		}
-		config["sources"] = []object{src}
+		config["sources"] = sources
 		add("CHECKOUT", "取得源码")
 	}
-	build := object{}
-	for _, key := range []string{"installCommand", "buildCommand", "dockerfilePath"} {
-		if args[key] != nil {
-			build[key] = args[key]
+	if args["sourceReview"] == true {
+		if repo == "" {
+			return nil, draftInputHint("源码审核须先选择仓库。")
+		}
+		add("SOURCE_REVIEW", "源码审核")
+	}
+	builds := draftBuilds{directory: grant.directory, images: map[string]string{}}
+	build := selectFields(args, "installCommand", "buildCommand", "dockerfilePath")
+	if len(build) > 0 {
+		if err = builds.build(&graph, "构建", build, field(args, "imageSlug")); err != nil {
+			return nil, err
 		}
 	}
-	var buildID any
-	if len(build) > 0 {
-		if repo != "" {
-			build["repoPath"] = grant.directory
-		}
-		n := add("BUILD", "构建")
-		n["build"] = build
-		buildID = n["id"]
+	if err = builds.stages(&graph, args, config); err != nil {
+		return nil, err
 	}
 	if args["deployCommand"] != nil {
 		add("SHELL", "部署命令")["shell"] = object{"command": args["deployCommand"]}
-	} else if buildID == nil {
-		return nil, draftInputHint("至少提供 installCommand、buildCommand、dockerfilePath 或 deployCommand 之一。")
+	} else if len(build) == 0 && len(items(args["parallel"])) == 0 && len(items(args["steps"])) == 0 && args["condition"] == nil {
+		return nil, draftInputHint("至少提供一个构建、分支、步骤或部署命令。")
 	}
-	proposed := []object{}
-	for _, raw := range items(args["newArtifacts"]) {
-		o := obj(raw)
-		if !known(o, "name", "slug", "kind", "relativePath") {
-			return nil, draftInputHint("newArtifacts 每项仅支持 name、slug、kind 和可选的 relativePath。")
-		}
-		spec, err := definitionFields(o)
-		if err != nil {
-			return nil, draftInputHint("请核对 newArtifacts 的 name、slug、kind。FILE 和 DIRECTORY 使用工作区相对路径，DOCKER_IMAGE 的 slug 为不带标签的镜像仓库名且必须省略 relativePath。")
-		}
-		if _, used := grant.slugs[spec.slug]; used {
-			return nil, draftInputHint("newArtifacts 的 slug 与本次选择或新增的产物重复，请仅登记一次。")
-		}
-		id := uuid.NewString()
-		entry := object{"id": id, "name": spec.name, "slug": spec.slug, "kind": spec.kind}
-		if spec.relative != nil {
-			entry["relativePath"] = spec.relative
-		}
-		grant.slugs[spec.slug], grant.kinds[id] = true, spec.kind
-		proposed = append(proposed, entry)
-		outputs = append(outputs, id)
+	var artifacts draftArtifacts
+	if err = artifacts.collect(args, grant, outputs, builds); err != nil {
+		return nil, err
 	}
-	def["proposedArtifacts"] = proposed
-	registered, inputs := []object{}, []object{}
-	for _, id := range outputs {
-		record := object{"artifactDefinitionId": id}
-		if grant.kinds[id] == "DOCKER_IMAGE" && build["dockerfilePath"] != nil {
-			record["buildNodeId"] = buildID
-		}
-		registered = append(registered, record)
-		if args["deployCommand"] != nil {
-			inputs = append(inputs, object{"artifactDefinitionId": id, "source": "CURRENT"})
+	// A prompt may be ambiguous. Give the model a chance to correct a
+	// mismatch once, then keep the review note rather than exhausting the
+	// turn. This does not relax the structural or permission checks below.
+	notes := []string{}
+	if err = checkDraftIntent(turn.text, args, artifacts); err != nil {
+		notes = append(notes, err.Error())
+	}
+	if q.user.Role == "ADMIN" {
+		if missing := cues.missing(items(args["triggers"]), repo != ""); missing != "" {
+			notes = append(notes, missing)
 		}
 	}
-	config["artifacts"] = inputs
-	end := add("END", "完成")
-	end["finish"] = object{"workspaceRetention": "KEEP_ON_FAILURE", "artifacts": registered}
+	if len(notes) > 0 && !turn.reviewedDraftIntent {
+		turn.reviewedDraftIntent = true
+		return nil, draftInputHint(strings.Join(notes, " "))
+	}
+	if cues.tagOnly {
+		notes = append(notes, "当前原生源码触发仅支持分支，Git 标签推送尚未绑定。")
+	}
+	def["proposedArtifacts"] = artifacts.proposed
+	if len(grant.names) > 0 {
+		def["artifactSlugs"] = grant.names
+	}
+	config["artifacts"] = artifacts.inputs
+	add("END", "完成")["finish"] = object{"workspaceRetention": "KEEP_ON_FAILURE", "artifacts": artifacts.outputs}
 	canvas, err := graph.canvas()
 	if err != nil {
 		return nil, err
 	}
+	rules := []object{}
+	upstream := false
+	for _, v := range items(args["triggers"]) {
+		rule, err := draftRuleFields(obj(v), field(start, "id"), sources)
+		if err != nil {
+			return nil, err
+		}
+		upstream = upstream || rule["kind"] == "UPSTREAM"
+		rules = append(rules, rule)
+	}
+	if !upstream && slices.ContainsFunc(artifacts.inputs, func(x object) bool { return x["source"] == "UPSTREAM" }) {
+		notes = append(notes, "上游产物尚未绑定成功触发规则，请在触发器管理中关联生产入口。")
+	}
+	if slices.ContainsFunc(artifacts.proposed, func(x object) bool { return x["source"] == "RUN_PARAMETER" }) {
+		notes = append(notes, "新产物定义没有历史版本。请先构建并登记版本，再从运行参数选择。")
+	}
+	if len(notes) > 0 {
+		def["notes"] = notes
+	}
+	base := max(1, len(items(args["parallel"])), len(items(at(args, "condition", "cases")))+1)
+	childRules, err := artifacts.downstream(canvas, items(args["downstream"]), svc, base)
+	if err != nil {
+		return nil, err
+	}
+	rules = append(rules, childRules...)
 	normalized, err := graphdraft.DraftFields(object{"canvas": canvas})
 	if err != nil {
-		return nil, graphIssue(err)
+		return nil, draftInputHint("请检查步骤名称、相对路径、来源和分支配置。只使用工具支持的节点和字段。")
 	}
-	if _, err = graphdraft.CompilePublication(normalized); err != nil {
+	compiled, err := graphdraft.CompilePublication(normalized)
+	if err != nil {
 		return nil, draftInputHint("执行图未通过发布校验。请核对源码引用、构建命令、Dockerfile 路径与登记产物的对应关系。")
+	}
+	if err = grant.validateDraft(compiled, binding, artifacts); err != nil {
+		return nil, err
+	}
+	if err = q.previewDraftRules(project, rules, compiled); err != nil {
+		return nil, err
+	}
+	if len(rules) > 0 {
+		def["triggers"] = rules
 	}
 	def["canvas"] = canvas
 	return object{"type": "PROJECT_GRAPH", "projectId": project, "draftOnly": true, "serverIds": servers, "definition": def, "binding": binding, "resourceKey": grant.key}, nil
