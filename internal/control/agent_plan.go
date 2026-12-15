@@ -2,6 +2,7 @@ package control
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/google/uuid"
@@ -158,12 +159,12 @@ func (turn *chatTurn) planTools(q *request, name string, args object, scopes map
 			return nil, err
 		}
 	}
-	for _, raw := range items(args["steps"]) {
+	for i, raw := range items(args["steps"]) {
 		s := obj(raw)
 		if !known(s, "name", "command", "timeout", "failurePolicy") || !draftName(s) || s["timeout"] != nil && !inRange(s["timeout"], 1, 3600, true) {
 			return nil, draftInputHint("每个运维步骤需要 name 和 command。name 为 1 到 100 字，可选的 timeout 是 1 到 3600 的整数秒。不要添加未声明字段。")
 		}
-		if err = checkDraftCommand(s, "command"); err != nil {
+		if err = checkDraftCommand(s, "command", fmt.Sprintf("steps[%d].", i)); err != nil {
 			return nil, err
 		}
 		shell := object{"command": s["command"]}
