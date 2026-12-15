@@ -220,7 +220,15 @@ func (turn *chatTurn) draftSources(q *request, args, def object) ([]object, erro
 			return nil, draftInputHint("ref 请传 kind 和 value，默认分支可省略。")
 		}
 		sha := field(turn.page, "commitSha")
-		if evidence, ok := turn.analyzed[id]; ok {
+		evidence := turn.analyzed[id]
+		if auto {
+			var err error
+			evidence, branch, err = turn.triggerEvidence(id, branch, ref, len(sources) == 1)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if evidence.sha != "" {
 			current, err := turn.repositoryGrant(q, object{"projectId": args["projectId"], "repositoryId": id, "commitSha": evidence.sha})
 			if err != nil {
 				return nil, err

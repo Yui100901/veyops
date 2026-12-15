@@ -68,7 +68,7 @@ Worker 仅领取带 `go-repair-v1` 标记和来源幂等键的修复任务。领
 
 管理员和操作员可以请求 `draft_execution_graph`。工具只记录候选。即使在完全控制会话中，生成和采用草稿都不会发布或运行任务。用户可以直接说“并行构建前后端，登记目录和镜像，汇合后校验文件”或“用历史版本回滚 Compose 服务”。模型从项目上下文核对仓库、服务、变量集合、产物和可访问的服务器。未指定服务器时可以在运行时选择。
 
-- `additionalSources` 补充其他仓库。可在检出后通过 `sourceReview` 增加源码审核。串行 `steps` 支持构建、脚本和检查。Dockerfile 构建通过 `imageSlug` 对应登记的镜像。
+- `additionalSources` 补充其他仓库。可在检出后通过 `sourceReview` 增加源码审核。用户明确要求加载主仓库根目录的 `.env` 时，可设置 `sourceDotenv`。草稿只登记文件路径，执行检出后再加载。串行 `steps` 支持构建、脚本和检查。Dockerfile 构建通过 `imageSlug` 对应登记的镜像。
 - `parallel` 生成 2 至 8 路独立分支，每路执行 1 至 8 步，汇合后再执行 `steps`。`condition` 按普通变量选择路径并保留默认分支。同一入口本次只支持一组并行或条件分支。
 - `artifactIds` 和 `newArtifacts` 默认登记本次输出。`artifactInputs` 按产物定义分别指定本次构建（`CURRENT`）、运行时选择（`RUN_PARAMETER`）、固定历史版本（`FIXED`）或上游成功运行（`UPSTREAM`）。`list_project_resources` 传 `artifactDefinitionId` 可查询最近 20 条版本摘要，也可按 `artifactId` 或 `runId` 查找。固定版本须属于该项目和产物，采用时再次核对版本身份和生命周期。版本登记不能代替部署前对实物的检查。为历史选择器新建的定义没有版本，必须先完成一次登记。
 - 只有管理员能随新入口创建触发规则。`triggers` 支持 Webhook 分支推送、定时、源码轮询、API 和上游规则。`list_execution_flows` 传 `draft=true` 可以查找可见的草稿入口。省略上游 ID 时，只有显式要求上游触发且恰好一个入口提供全部所需产物，才会自动绑定。找不到唯一上游时须明确指定或保留未绑定提示。也可通过 `downstream` 一次生成生产入口和多个独立的成功消费入口。

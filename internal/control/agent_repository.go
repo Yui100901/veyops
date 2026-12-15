@@ -156,12 +156,9 @@ func (turn *chatTurn) adviseProject(q *request, args object) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if turn.analyzed == nil {
-		turn.analyzed = map[string]agentRepository{}
-	}
 	grant.sha = sha
 	grant.branch = analyzedBranch
 	grant.remote = gitmetadata.Repository{}
-	turn.analyzed[repo] = grant
+	turn.rememberAnalysis(repo, grant)
 	return out, nil
 }

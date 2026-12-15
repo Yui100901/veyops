@@ -78,3 +78,18 @@ func TestAgentGraphManifestHints(t *testing.T) {
 		t.Error("missing context")
 	}
 }
+
+func TestAgentDraftNamedBranch(t *testing.T) {
+	for text, want := range map[string]string{
+		"轮询 poll-demo 分支，发现变更就构建":     "poll-demo",
+		"请监听refs/heads/release/1.2分支": "release/1.2",
+		"不要监听 test 分支":                "",
+		"dev 分支和 test 分支要分开":          "",
+		"Git 分支构建":                    "",
+		"检查 dev 分支后轮询 dev 分支":         "dev",
+	} {
+		if got := draftNamedBranch(text); got != want {
+			t.Errorf("%q got %q, want %q", text, got, want)
+		}
+	}
+}

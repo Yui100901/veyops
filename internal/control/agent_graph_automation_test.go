@@ -22,6 +22,19 @@ func TestAgentGraphBranchDrafts(t *testing.T) {
 			out, err := turn.graphSuggestion(f.q, args, nil)
 			return obj(out["definition"]), err
 		}
+		if _, err := draft(object{"repositoryId": a, "sourceDotenv": true, "buildCommand": "make"}); err == nil {
+			t.Fatal("unexpected dotenv without an explicit request")
+		}
+		turn.text = "加载源码的 .env 并构建"
+		loaded, err := draft(object{"repositoryId": a, "sourceDotenv": true, "buildCommand": "make"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := items(at(items(at(loaded, "canvas", "nodes"))[0], "start", "environmentEntries"))
+		if len(files) != 1 || at(files[0], "sourceId") != "source" || at(files[0], "kind") != "FILE" || at(files[0], "path") != ".env" {
+			t.Fatalf("missing dotenv reference %v", files)
+		}
+		turn.text = ""
 		image := func(slug string) object {
 			return object{"kind": "BUILD", "name": "镜像", "directory": slug, "dockerfilePath": "Dockerfile", "imageSlug": slug}
 		}

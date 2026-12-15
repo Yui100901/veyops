@@ -52,7 +52,7 @@ func agentGraphIDs(input object, key string) ([]string, error) {
 
 func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string]proposalScope) (object, error) {
 	project := field(args, "projectId")
-	if !known(args, "projectId", "name", "repositoryId", "ref", "serviceId", "newService", "serverIds", "environmentSetIds", "artifactIds", "newArtifacts", "installCommand", "buildCommand", "dockerfilePath", "deployCommand", "sourceReview", "parallel", "condition", "steps", "artifactInputs", "additionalSources", "imageSlug", "triggers", "downstream") {
+	if !known(args, "projectId", "name", "repositoryId", "ref", "serviceId", "newService", "serverIds", "environmentSetIds", "artifactIds", "newArtifacts", "installCommand", "buildCommand", "dockerfilePath", "deployCommand", "sourceReview", "sourceDotenv", "parallel", "condition", "steps", "artifactInputs", "additionalSources", "imageSlug", "triggers", "downstream") {
 		return nil, draftInputHint("含有未支持的字段，请只提交工具声明的参数，单独说明无法配置的步骤。")
 	}
 	if !agentPolicyID(project) || !stringField(args, "name", 1, 100, false) || strings.TrimSpace(field(args, "name")) == "" {
@@ -176,6 +176,17 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	if repo != "" {
 		config["sources"] = sources
 		add("CHECKOUT", "取得源码")
+	}
+	if value, ok := args["sourceDotenv"]; ok {
+		use, valid := value.(bool)
+		if !valid || use && (repo == "" || !strings.Contains(turn.text, ".env")) {
+			return nil, draftInputHint("sourceDotenv 只能是布尔值，仅在指定仓库且明确要求加载 .env 时设为 true。")
+		}
+		if use {
+			// Store only the checkout-relative reference. File contents are
+			// resolved by the worker, never read during draft generation.
+			config["environmentEntries"] = append(items(config["environmentEntries"]), object{"kind": "FILE", "sourceId": "source", "path": ".env"})
+		}
 	}
 	if args["sourceReview"] == true {
 		if repo == "" {

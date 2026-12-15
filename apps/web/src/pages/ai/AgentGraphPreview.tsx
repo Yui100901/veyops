@@ -79,6 +79,13 @@ function DraftStep({ node, definition }: { node: GraphNode; definition: AgentGra
           </div>
         );
       })}
+      {node.start?.environmentEntries?.map((entry) =>
+        entry.kind === 'FILE' ? (
+          <div key={entry.sourceId + ':' + entry.path}>
+            变量文件 · 主仓库 <code>{entry.path}</code>
+          </div>
+        ) : null,
+      )}
       {node.start?.artifacts?.map(({ artifactDefinitionId, source, artifactId }) => (
         <div key={artifactDefinitionId}>
           {simplifiedArtifactSourceLabels[source ?? 'CURRENT']} ·{' '}

@@ -32,6 +32,9 @@ func checkDraftIntent(text string, args object, artifacts draftArtifacts) error 
 	if contains("不要生成", "不需要生成", "无需生成", "多条", "多个入口", "两条执行链", "三条执行链", "分别生成", "至少", "最多", "不超过", "举例", "例如", "重建", "重新构建") {
 		return nil
 	}
+	if contains("二选一", "二路条件") && !contains("不要二选一", "无需二选一", "不需要二选一") && len(items(at(args, "condition", "cases"))) != 1 {
+		return draftInputHint("二选一只需要一个条件和一条默认路径。请只填写一个 cases 项，另一项写入 fallback。")
+	}
 	if groups := exactOutputs.FindAllStringSubmatch(text, -1); len(groups) == 1 {
 		n, _ := strconv.Atoi(groups[0][3])
 		if n == 0 {

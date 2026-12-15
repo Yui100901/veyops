@@ -152,6 +152,7 @@ type chatTurn struct {
 	proposal                 object
 	mixedTasks               bool
 	analyzed                 map[string]agentRepository
+	branchEvidence           map[string]map[string]agentRepository
 	retriedOutputLimit       bool
 	reviewedDraftIntent      bool
 	replay                   bool

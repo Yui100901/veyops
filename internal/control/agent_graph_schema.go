@@ -42,6 +42,7 @@ func agentGraphSchemaFor(admin bool) object {
 		"newArtifacts":   list(output, 20, "新定义默认登记本次产出。文件或目录必须填 relativePath。仅需历史选择器且定义缺失可填 source=RUN_PARAMETER，不产生历史版本。文件和目录路径从工作区起算，镜像 slug 为不含标签的仓库名且不填路径。"),
 		"artifactInputs": list(input, 20, "引用已有定义。历史选择用 RUN_PARAMETER，指定具体版本用 FIXED 并传已查得的 artifactId，上游用 UPSTREAM。本次产物配 deployCommand 会自动引用。"),
 		"installCommand": text, "buildCommand": text, "dockerfilePath": text, "imageSlug": desc("Dockerfile 对应的本次镜像标识。多镜像时每个构建都要指定。"),
+		"sourceDotenv":  object{"type": "boolean", "description": "仅在明确要求加载主仓库根目录 .env 时设 true，使用原生变量文件，禁止输出内容或在命令中 source。"},
 		"sourceReview":  object{"type": "boolean", "description": "检出后暂停供人工审核源码。"},
 		"parallel":      list(branch, 8, "2 至 8 路原生并行，每路 steps 顺序执行，自动汇合。不要写 shell 后台任务。"),
 		"condition":     fields(object{"parameterKey": text, "defaultValue": text, "cases": list(route, 10, "每项提供 value 和命令"), "fallback": route}, "parameterKey", "defaultValue", "cases", "fallback"),
