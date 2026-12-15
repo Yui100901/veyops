@@ -239,6 +239,9 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	if cues.tagOnly {
 		notes = append(notes, "当前原生源码触发仅支持分支，Git 标签推送尚未绑定。")
 	}
+	if hint := cues.reviewNote(); hint != "" {
+		notes = append(notes, hint)
+	}
 	def["proposedArtifacts"] = artifacts.proposed
 	if len(grant.names) > 0 {
 		def["artifactSlugs"] = grant.names

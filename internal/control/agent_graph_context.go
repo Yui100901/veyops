@@ -31,7 +31,14 @@ func (turn *chatTurn) draftingGuidance() string {
 		result += `
 用户明确要求自动触发或迁移原有触发方式时把规则写入 triggers，不要只写在文字里。即使用户禁止执行、配置外部系统或声称已启用，也可以按要求在草稿中保留暂停规则，最后明确说明尚未生效。不要把用户未要求的自动触发加进草稿。推送用 WEBHOOK，轮询用 CRON 与 POLL，定时用 CRON 与 RUN。时间未明确可提议保守周期并标明待确认，规则自动保存为暂停。已有上游用 list_execution_flows(draft=true) 查草稿入口和产物。未找到时仍可起草仅消费 UPSTREAM 的部署链，清楚标注待绑定，不得虚构 ID。同时要求新建生产链和消费链时用主链登记产物及 downstream，在同一份候选内建立关联。手动运行不添加规则。`
 	}
-	if cues := draftScheduleCues(turn.text); cues.tagOnly {
+	cues := draftScheduleCues(turn.text)
+	if cues.review {
+		result += " " + cues.reviewNote()
+		if cues.manual {
+			result += " 用户没有给出具体自动事件时，不要补造 Webhook 或定时规则。保留手动入口，明确列出仍需人工确认的环节。"
+		}
+	}
+	if cues.tagOnly {
 		result += " 源码触发只跟踪分支。用户要 Git 标签事件时不能用默认分支替代。先保留手动草稿，告知需要单独处理标签事件。"
 	} else if turn.scope.Role == "ADMIN" && !cues.manual {
 		if hint := cues.missing(nil, true); hint != "" {

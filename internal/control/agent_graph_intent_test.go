@@ -94,6 +94,23 @@ func TestAgentDraftNamedBranch(t *testing.T) {
 	}
 }
 
+func TestAgentReviewDoesNotInventTriggers(t *testing.T) {
+	for _, text := range []string{"发布服务，手动确认。按要求配置触发规则，禁止推送", "部署前人工审批", "手动触发即可", "不要添加触发器"} {
+		if !draftScheduleCues(text).manual {
+			t.Errorf("unexpected automatic trigger for %s", text)
+		}
+	}
+	for _, text := range []string{"main 推送触发构建，部署前手动确认", "定时构建后人工确认", "上游成功后人工审批", "Webhook 推送时先手动确认", "API 触发并人工确认"} {
+		c := draftScheduleCues(text)
+		if c.manual || c.reviewNote() == "" {
+			t.Errorf("lost explicit trigger or review caveat for %s", text)
+		}
+	}
+	if draftScheduleCues("Git 标签推送，人工确认").manual || draftScheduleCues("手动运行").reviewNote() != "" {
+		t.Error("confused the trigger type with manual approval")
+	}
+}
+
 func TestAgentBriefProjectGuidance(t *testing.T) {
 	for _, test := range []struct{ text, cue string }{
 		{"打包发布，缺少签名密钥则停止", `test -n "$KEYSTORE_PASSWORD"`},
