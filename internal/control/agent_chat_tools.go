@@ -37,7 +37,7 @@ func (q *request) chatHistory(id, mode string, access historyAccess) ([]object, 
 
 // Redact decoded values, including strings containing JSON escape sequences.
 // Redaction after serialization can corrupt a receipt or miss an escaped key.
-func encodedModelData(value any, key string) string {
+func encodedModelData(value any, keys ...string) string {
 	var decoded any
 	if err := json.Unmarshal([]byte(encode(value)), &decoded); err != nil {
 		return encode(object{"error": "数据格式错误"})
@@ -46,7 +46,7 @@ func encodedModelData(value any, key string) string {
 	clean = func(v any) any {
 		switch x := v.(type) {
 		case string:
-			return redactModelText(x, key)
+			return redactModelText(x, keys...)
 		case object:
 			for k, item := range x {
 				x[k] = clean(item)
@@ -102,7 +102,7 @@ func (turn *chatTurn) prompt(q *request) ([]object, error) {
 		if row["id"] == turn.scope.Run || (role != "USER" && role != "ASSISTANT") || text == revokedHistory || text == unverifiedHistory {
 			continue
 		}
-		text = redactModelText(text, turn.key)
+		text = redactModelText(text, turn.route.redactions...)
 		if len(history) == 0 && role == "ASSISTANT" {
 			text = agentTextTail(text)
 		}
@@ -115,7 +115,7 @@ func (turn *chatTurn) prompt(q *request) ([]object, error) {
 	slices.Reverse(history)
 	msgs = append(msgs, history...)
 	if len(turn.resources) > 0 || turn.project != "" || turn.page != nil {
-		msgs = append(msgs, object{"role": "user", "content": encodedModelData(info, turn.key)})
+		msgs = append(msgs, object{"role": "user", "content": encodedModelData(info, turn.route.redactions...)})
 	}
 	return append(msgs, object{"role": "user", "content": turn.text}), nil
 }

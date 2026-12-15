@@ -179,6 +179,7 @@ func checkRouteRoles(t *testing.T, r chi.Router, tokens map[string]string) {
 	}
 	params := regexp.MustCompile(`/(:[A-Za-z0-9_]+|\{[^}]+\})`)
 	roles := map[string]string{
+		"PUT /api/v1/ai/providers/order":                            "ADMIN",
 		"POST /api/v1/app-transfers/packages/media-preview":         "ADMIN",
 		"POST /api/v1/app-transfers/servers/:id/media-target-check": "ADMIN",
 		"POST /api/v1/docker-fleet/items/:id/recheck":               "ADMIN",
