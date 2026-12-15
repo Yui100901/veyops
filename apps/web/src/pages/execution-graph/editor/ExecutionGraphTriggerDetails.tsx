@@ -297,8 +297,14 @@ function WebhookSetup({
       {base && <CopyTriggerValue label="Webhook 投递地址" value={connect(receivePath)} />}
       {protocol === 'GITEA' && (
         <p className="field-note">
-          在 Gitea 选择 Gitea Webhook、JSON 请求和 Push 事件。投递地址填入 Target URL，令牌填入
-          Secret。
+          在 Gitea 选择 Gitea Webhook、JSON 请求和{rule.tagPattern ? '标签创建或推送' : ' Push '}
+          事件。投递地址填入 Target URL，令牌填入 Secret。
+        </p>
+      )}
+      {rule.tagPattern && (
+        <p className="field-note">
+          标签引用使用完整名称，如 <code>refs/tags/v1.2.3</code>
+          。系统会核对远端提交，忽略分支推送和标签删除。
         </p>
       )}
       {protocol === 'BEARER' && (

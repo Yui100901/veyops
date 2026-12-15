@@ -38,8 +38,13 @@ func (turn *chatTurn) draftingGuidance() string {
 			result += " 用户没有给出具体自动事件时，不要补造 Webhook 或定时规则。保留手动入口，明确列出仍需人工确认的环节。"
 		}
 	}
-	if cues.tagOnly {
-		result += " 源码触发只跟踪分支。用户要 Git 标签事件时不能用默认分支替代。先保留手动草稿，告知需要单独处理标签事件。"
+	if cues.tagEvent && turn.scope.Role == "ADMIN" {
+		result += " 用户要求 Git 标签触发。绑定真实的项目仓库并检出，在 triggers 中写 kind=WEBHOOK 和 tagPattern。手动检出可沿用默认分支，触发时仅检出已核对的标签提交。省略规则的 ref，不能用分支推送替代。仅语义化版本写 SEMVER，限定名称开头或某个系列时用原前缀加一个 *，未限定时写 * 并说明范围为所有标签。采用后暂停，仍需人工确认回调。"
+		if pattern := requestedTagPattern(turn.text); pattern != "" {
+			result += " 本次限定 tagPattern=" + pattern + "。"
+		}
+	} else if cues.tagOnly {
+		result += " 保留手动草稿，不要把 Git 标签改成分支触发。"
 	} else if turn.scope.Role == "ADMIN" && !cues.manual {
 		if hint := cues.missing(nil, true); hint != "" {
 			result += " " + hint + " 若已分析触发分支请省略 ref，沿用已核对的分支。"

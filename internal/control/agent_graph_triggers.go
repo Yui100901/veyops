@@ -33,7 +33,10 @@ func draftRuleFields(raw object, start string, sources []object) (object, error)
 			}
 		}
 	case "WEBHOOK":
-		keys = append(keys, "webhookProtocol")
+		keys = append(keys, "webhookProtocol", "tagPattern")
+		if raw["tagPattern"] != nil && (len(sources) == 0 || raw["ref"] != nil || !validTagPattern(field(raw, "tagPattern"))) {
+			return nil, draftInputHint("Git 标签触发需要仓库。请填写 tagPattern 为 *、标签前缀后加 * 或 SEMVER，省略触发规则的 ref。")
+		}
 	default:
 		return nil, invalid
 	}
@@ -66,7 +69,7 @@ func draftRuleFields(raw object, start string, sources []object) (object, error)
 			if s["repositoryId"] == id {
 				b["repositoryId"], b["sourceId"] = id, s["id"]
 				found = true
-				if r := obj(s["ref"]); r["kind"] == "BRANCH" && b["ref"] == nil {
+				if r := obj(s["ref"]); r["kind"] == "BRANCH" && b["ref"] == nil && b["tagPattern"] == nil {
 					b["ref"] = "refs/heads/" + field(r, "value")
 				}
 			}
@@ -112,7 +115,7 @@ func (q *request) previewDraftRules(project string, rules []object, compiled obj
 		if err = q.checkDraftDependency(r, def); err != nil {
 			return err
 		}
-		key := selectionHash([]any{r.flow, r.kind, selectFields(r.cfg, "cron", "timeZone", "cronMode", "upstreamFlowId", "upstreamStatus", "sourceId", "webhookProtocol", "ref")})
+		key := selectionHash([]any{r.flow, r.kind, selectFields(r.cfg, "cron", "timeZone", "cronMode", "upstreamFlowId", "upstreamStatus", "sourceId", "webhookProtocol", "ref", "tagPattern")})
 		if seen[key] {
 			return draftInputHint("同一入口的相同触发规则只添加一次。")
 		}

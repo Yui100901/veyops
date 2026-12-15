@@ -9,11 +9,25 @@ import (
 // chooses a branch or supplies a schedule. In particular, a draft may be
 // requested even when configuring a live callback is expressly prohibited.
 type scheduleCues struct {
-	hook, poll, timer, tagOnly, manual, review bool
+	hook, poll, timer, tagOnly, tagEvent, manual, review bool
 }
 
 var triggerDisclaimer = regexp.MustCompile(`(不要|不用|无需|别|不需要|禁止|关闭|取消|不再|不可|不允许)\s*(再|任何|自动|为其|为我|添加|创建|配置|设置|保留|启用|使用|生成|迁移|设|建|加|用|接入|开通|的|\s)*\s*(webhook|轮询|定时|触发|推送|规则|自动化|自动执行)`)
 var pushEvent = regexp.MustCompile(`(分支|主干|代码|仓库|每次|收到|监听|main|master|develop|dev)\s*推送|推送(时|后|触发|自动|就)|on push`)
+
+// Preserve an explicit case-sensitive prefix. A general mention of a tag
+// (including an image label or a manual checkout) does not opt into a rule.
+var tagSeries = regexp.MustCompile(`(?:^|[，。；,\s：:「"']|开头为|前缀为|只在|只接受|仅在|仅接受|只允许|仅允许|以)\s*([A-Za-z0-9][A-Za-z0-9./_-]{0,199})[」"']?\s*(?:开头的?\s*(?:[Gg][Ii][Tt]\s*)?标签|系列标签)`)
+
+func requestedTagPattern(text string) string {
+	if strings.Contains(text, "语义化版本") || strings.Contains(strings.ToLower(text), "semver") {
+		return "SEMVER"
+	}
+	if m := tagSeries.FindAllStringSubmatch(text, 2); len(m) == 1 && validTagPattern(m[0][1]+"*") {
+		return m[0][1] + "*"
+	}
+	return ""
+}
 
 // A request for a human check does not identify a scheduler or an event.
 // Preserve separately specified triggers, e.g. a webhook followed by review.
@@ -38,7 +52,7 @@ func draftScheduleCues(text string) scheduleCues {
 	if has("仅手动", "只手动", "只允许手动", "仅允许手动", "仅人工", "触发方式为手动", "手动触发即可", "不要任何自动触发", "不要自动触发", "不需要自动触发", "无需自动触发", "不要添加触发器", "不添加触发器") {
 		return scheduleCues{manual: true, review: review}
 	}
-	tag := has("git 标签", "git标签", "refs/tags/", "版本标签", "推送标签", "标签发布", "标签推送", "tag 推送", "tag发布", "tag 发布", "tag push")
+	tag := has("git tag", "git 标签", "git标签", "refs/tags/", "版本标签", "推送标签", "标签发布", "标签推送", "tag 推送", "tag发布", "tag 发布", "tag push")
 	if review && !tag && !pushEvent.MatchString(s) && !has("webhook", "轮询", "上游", "定时", "每天", "每晚", "每周", "每隔", "cron", "自动触发", "分支变化", "分支变更", "api 触发", "api触发", "接口触发", "成功触发") {
 		return scheduleCues{manual: true, review: true}
 	}
@@ -46,7 +60,9 @@ func draftScheduleCues(text string) scheduleCues {
 		return scheduleCues{review: review}
 	}
 	if tag && !has("镜像标签", "分支推送", "同时监听", "也监听", "也要监听") {
-		return scheduleCues{tagOnly: true, review: review}
+		event := has("触发", "webhook", "推送标签", "标签推送", "标签发布", "tag 推送", "tag push", "tag 发布", "tag发布") &&
+			!has("不按标签", "不要标签", "不要监听", "不使用 git 标签", "不使用git标签", "不使用 git tag", "不要 git 标签", "不要git标签", "不要 git tag", "不监听标签", "不要触发", "不需要触发", "禁止触发", "不触发", "不要推送", "仅查询", "不要自动")
+		return scheduleCues{tagOnly: true, tagEvent: event, review: review}
 	}
 	poll := has("轮询变更", "轮询源码", "轮询仓库", "源码轮询", "scm轮询", "scm 轮询", "轮询构建", "定时检查变更", "轮询去重") || has("有变化", "有变更", "变化后", "提交变化") && has("轮询", "定时", "每隔")
 	return scheduleCues{
@@ -58,6 +74,14 @@ func draftScheduleCues(text string) scheduleCues {
 }
 
 func (c scheduleCues) missing(rules []any, hasRepository bool) string {
+	if c.tagEvent && hasRepository {
+		for _, v := range rules {
+			if at(v, "kind") == "WEBHOOK" && at(v, "tagPattern") != nil {
+				return ""
+			}
+		}
+		return "用户要求 Git 标签事件。请用 WEBHOOK 并填写 tagPattern，不要改成分支或只在脚本中判断。"
+	}
 	if !hasRepository {
 		c.hook, c.poll = false, false
 	}

@@ -285,6 +285,12 @@ func (q *request) resolveGraphGitTarget(in graphStart, flow object, id string, b
 				return err
 			}
 			mode, selected := field(b, "mode"), field(b, "selected")
+			if event != nil && b["id"] == event["sourceId"] && strings.HasPrefix(field(event, "ref"), tagRefRoot) {
+				if mode != "BRANCH" || in.gitRule == nil || in.gitRule.kind != "WEBHOOK" || !acceptsTag(field(in.gitRule.cfg, "tagPattern"), field(event, "ref")) || src["repositoryId"] != event["repositoryId"] {
+					return reject(409, "标签不匹配已确认的源码规则")
+				}
+				mode, selected = "TAG", strings.TrimPrefix(field(event, "ref"), tagRefRoot)
+			}
 			v, err := targetgit.Resolve(client, field(access, "clone_url"), user, password, mode, selected)
 			if err != nil || password != "" && strings.Contains(v.Branch+v.Tag, password) {
 				return refsUnavailable
@@ -303,8 +309,8 @@ func (q *request) resolveGraphGitTarget(in graphStart, flow object, id string, b
 				src["ref"], src["tag"] = "refs/tags/"+v.Tag, v.Tag
 			}
 			if event != nil && b["id"] == event["sourceId"] {
-				if mode != "BRANCH" || src["repositoryId"] != event["repositoryId"] || event["ref"] != src["ref"] || event["commitSha"] != v.CommitSHA {
-					return reject(409, "目标服务器读取的仓库分支与事件提交不一致")
+				if (mode != "BRANCH" && mode != "TAG") || src["repositoryId"] != event["repositoryId"] || event["ref"] != src["ref"] || event["commitSha"] != v.CommitSHA {
+					return reject(409, "目标服务器读取的仓库引用与事件提交不一致")
 				}
 				src["eventPinned"], matched = true, true
 			}

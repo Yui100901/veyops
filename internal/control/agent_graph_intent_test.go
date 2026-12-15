@@ -222,3 +222,22 @@ func TestAgentMigrationToolReview(t *testing.T) {
 		t.Fatal("dropped explicit deployment guidance")
 	}
 }
+
+func TestAgentGraphTagScope(t *testing.T) {
+	for _, negative := range []string{"Docker 镜像标签发布", "仅手动触发，按 Git 标签检出", "用 Git 标签检出，不要触发", "不要监听 Git 标签推送", "查询 Git 标签", "不使用 Git 标签触发"} {
+		if draftScheduleCues(negative).tagEvent {
+			t.Errorf("unexpected tag trigger for %s", negative)
+		}
+	}
+	for text, want := range map[string]string{
+		"Git 标签推送时构建":                "",
+		"仅允许语义化版本标签推送":               "SEMVER",
+		"Git 标签触发，只接受 v 开头的 Git 标签。": "v*",
+		"Git 标签触发，只在 release 系列标签生成": "release*",
+		"Git 标签触发，仅接受Prod/v开头的标签":    "Prod/v*",
+	} {
+		if !draftScheduleCues(text).tagEvent || requestedTagPattern(text) != want {
+			t.Errorf("did not preserve requested filter for %s", text)
+		}
+	}
+}

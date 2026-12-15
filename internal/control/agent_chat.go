@@ -321,7 +321,7 @@ func (turn *chatTurn) dispatch(q *request, c agentToolCall) (string, error) {
 // proposals, additional capabilities or cross-project retries are allowed.
 func (turn *chatTurn) repairGraphDraft(q *request, msgs []object, project string) (string, error) {
 	msgs = append(msgs, object{"role": "user", "content": "只依据已核对的项目资料和最后的参数校验提示，修正并提交同一项目的一份执行链候选。不要重新查询资源，无法安全修正时说明缺项。"})
-	reply, err := turn.ask(q, msgs, []object{agentGraphSchemaFor(turn.scope.Role == "ADMIN")}, false)
+	reply, err := turn.ask(q, msgs, []object{turn.graphSchema()}, false)
 	if err != nil {
 		return "", err
 	}

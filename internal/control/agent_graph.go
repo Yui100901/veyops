@@ -102,11 +102,19 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	if cues.manual && (len(items(args["triggers"])) > 0 || len(items(args["downstream"])) > 0) {
 		return nil, draftInputHint("用户要求手动触发。请省略 triggers 和自动下游 downstream。")
 	}
-	if cues.tagOnly {
-		for _, rule := range items(args["triggers"]) {
-			if draftSourceRule(obj(rule)) {
-				return nil, draftInputHint("原生源码触发只跟踪分支，不能把 Git 标签事件改成默认分支推送。请省略该规则并说明限制。")
+	tagRule := false
+	for _, raw := range items(args["triggers"]) {
+		rule := obj(raw)
+		if rule["tagPattern"] != nil {
+			if !cues.tagEvent || rule["kind"] != "WEBHOOK" {
+				return nil, draftInputHint("只有明确要求 Git 标签事件时才能使用标签 Webhook。")
 			}
+			if pattern := requestedTagPattern(turn.text); pattern != "" && rule["tagPattern"] != pattern {
+				return nil, draftInputHint("请按用户指定的 Git 标签范围填写 tagPattern=" + pattern + "，不要扩大或改变范围。")
+			}
+			tagRule = true
+		} else if cues.tagOnly && draftSourceRule(rule) {
+			return nil, draftInputHint("不能将 Git 标签事件替换成分支推送或源码轮询。请核对标签 Webhook 的 tagPattern。")
 		}
 	}
 	if err = turn.inferDraftProducer(q, args, scopes); err != nil {
@@ -252,8 +260,8 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	if len(candidates) > len(artifacts.proposed) {
 		notes = append(notes, "已复用项目中标识、名称、类型和路径一致的产物定义，未重复创建。")
 	}
-	if cues.tagOnly {
-		notes = append(notes, "当前原生源码触发仅支持分支，Git 标签推送尚未绑定。")
+	if cues.tagEvent && !tagRule {
+		notes = append(notes, "Git 标签推送尚未绑定，请核对仓库及标签规则。")
 	}
 	if hint := cues.reviewNote(); hint != "" {
 		notes = append(notes, hint)

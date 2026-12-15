@@ -131,8 +131,8 @@ func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (gra
 		if !commit {
 			r.cfg["sourceId"] = scope.source
 		} else {
-			if r.prepared == nil || r.prepared.scope != scope || r.prepared.head == "" || meta["commitSha"] != r.prepared.head {
-				return in, nil, "", reject(409, "触发来源或分支已变化，请重新投递")
+			if !scope.bindTag(r.cfg, meta) || r.prepared == nil || r.prepared.scope != scope || r.prepared.head == "" || meta["commitSha"] != r.prepared.head {
+				return in, nil, "", reject(409, "触发来源或 Git 引用已变化，请重新投递")
 			}
 			in.gitEvent = selectFields(meta, "sourceId", "repositoryId", "ref", "commitSha")
 		}

@@ -6,6 +6,8 @@ import {
 } from '../execution-graph/execution-graph-definition';
 import { simplifiedArtifactSourceLabels } from '../execution-graph/simplified-flow';
 
+import { tagRuleLabel } from '../execution-graph/editor/graph-trigger-model';
+
 interface DraftTrigger {
   name: string;
   flowId: string;
@@ -14,6 +16,7 @@ interface DraftTrigger {
   cron?: string;
   timeZone?: string;
   webhookProtocol?: string;
+  tagPattern?: string;
   ref?: string;
   upstreamFlowId?: string;
   upstreamStatus?: 'SUCCESS' | 'FAILED' | 'ANY';
@@ -30,7 +33,10 @@ export interface AgentGraphDefinition extends GraphFlowExpansion {
 function ruleDescription(rule: DraftTrigger, nodes: GraphNode[]) {
   switch (rule.kind) {
     case 'WEBHOOK':
-      return [rule.webhookProtocol === 'GITEA' ? 'Gitea 推送' : 'Webhook', rule.ref];
+      return [
+        rule.webhookProtocol === 'GITEA' ? 'Gitea 推送' : 'Webhook',
+        rule.tagPattern ? tagRuleLabel(rule.tagPattern) : rule.ref,
+      ];
     case 'CRON':
       return [
         rule.cronMode === 'POLL' ? '轮询源码' : '定时运行',

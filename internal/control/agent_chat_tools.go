@@ -205,7 +205,7 @@ func (turn *chatTurn) tools() ([]object, map[string]bool) {
 		allowed[suggestPlanTool] = true
 	}
 	if turn.scope.Role != "VIEWER" && (kind == "" || kind == "SERVICE" || kind == "REPOSITORY") {
-		defs = append(defs, agentGraphSchemaFor(turn.scope.Role == "ADMIN"), agentRepositorySchema())
+		defs = append(defs, turn.graphSchema(), agentRepositorySchema())
 		allowed[adviseProjectTool] = true
 		allowed[draftGraphTool] = true
 		if kind != "SERVICE" {
