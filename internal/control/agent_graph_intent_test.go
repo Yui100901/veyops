@@ -94,6 +94,31 @@ func TestAgentDraftNamedBranch(t *testing.T) {
 	}
 }
 
+func TestAgentBriefProjectGuidance(t *testing.T) {
+	for _, test := range []struct{ text, cue string }{
+		{"打包发布，缺少签名密钥则停止", `test -n "$KEYSTORE_PASSWORD"`},
+		{"双仓构建", "go build"},
+		{"CMake 构建安装目录", "cmake --install"},
+		{"整套服务回滚", "serviceIds"},
+	} {
+		guide := (&chatTurn{text: test.text}).draftingGuidance()
+		if !strings.Contains(guide, test.cue) || strings.Contains((&chatTurn{text: "起草单仓执行链"}).draftingGuidance(), test.cue) {
+			t.Errorf("unexpected guidance for %q", test.text)
+		}
+	}
+	// Keep sensitive arguments out of receipts. The suggested presence
+	// check should pass without relaxing the rejection of assignments.
+	for command, sensitive := range map[string]bool{
+		`test -n "$KEYSTORE_PASSWORD" || exit 1`: false,
+		`KEYSTORE_PASSWORD=fixture`:              true,
+	} {
+		args := encode(object{"buildCommand": command})
+		if sensitiveToolArguments(args) != sensitive {
+			t.Errorf("unexpected argument classification for %q", command)
+		}
+	}
+}
+
 func TestAgentHistoryDraftGuide(t *testing.T) {
 	for text, want := range map[string]bool{
 		"无须重建，选择同一次历史构建的产物部署":     true,
