@@ -239,7 +239,13 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 			notes = append(notes, missing)
 		}
 	}
-	if len(notes) > 0 && !turn.reviewedDraftIntent {
+	// Include other corrections in the same response. A script or a note
+	// cannot stand in for a version selector, even on a second attempt.
+	missingHistory := requiresHistoryInput(turn.text) && !artifacts.hasHistoryInput()
+	if missingHistory {
+		notes = append(notes, "历史部署缺少产物输入。已有产物用 artifactInputs 的 RUN_PARAMETER，指定版本须核实后用 FIXED。允许新增时，缺少的定义逐项写入 newArtifacts 并设置 source=RUN_PARAMETER。普通路径或环境变量无法选择版本。")
+	}
+	if missingHistory || len(notes) > 0 && !turn.reviewedDraftIntent {
 		turn.reviewedDraftIntent = true
 		return nil, draftInputHint(strings.Join(notes, " "))
 	}

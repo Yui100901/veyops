@@ -97,6 +97,12 @@ func (turn *chatTurn) draftingGuidance() string {
 明确要求起草历史部署时，先区分产物定义和已构建的版本。未指定版本时，已有定义用 artifactInputs 的 RUN_PARAMETER。若还没有定义且用户允许创建关联资源，在同一个 draft_execution_graph 中用 newArtifacts 逐项声明 source=RUN_PARAMETER，必须写在每一项上。新定义不再填入 artifactInputs。文件给出相对路径，各镜像分别定义。没有版本、源码或服务器也能起草，保留运行时选择并说明未登记的版本不可部署。不可用 latest 替代，也不要为了寻找空项目里的版本反复查询。
 用户指定版本或构建运行时，逐项按 artifactDefinitionId 加 artifactId 或 runId 查询，核实全部来源后才能用 FIXED。找不到指定版本时按用户要求停止，不可虚构、改用其他版本或声称已完成。仅查询历史时不要生成草稿。`
 	}
+	if requiresHistoryInput(lower) {
+		result += " 提交草稿前同时核实服务关联和历史输入。产物路径由所选版本提供，不能要求手填路径、镜像标签或常规环境变量来代替版本选择。"
+		if mentions("compose") {
+			result += " Compose 历史部署至少核对并引用部署清单和对应的应用镜像。按实际服务逐项选择，不虚构组件数量。项目为空且允许创建时，可先提议清单 FILE 和应用 DOCKER_IMAGE，各自指定 source=RUN_PARAMETER，部署命令引用对应的 VEYOPS_ARTIFACT_ 变量。"
+		}
+	}
 	if mentions("历史", "回滚", "上游", "只部署", "仅部署", "构建成功后") || consumeAfterBuild.MatchString(lower) {
 		result += " 若任务是“上游成功后部署/分发”或“某台构建成功后将产物自动分发到多台”，当前入口只消费上游输出，不重建上游。目标多台是同一部署入口的 serverIds，不需要重建生产链。若上游不存在，切勿为补齐引用先生成一份生产候选，再用其临时 ID 起草消费链。优先复用已关联服务的匹配产物，整套交付时逐项选择同一发布所需的文件、各镜像及目录。消费多个产物时在命令中逐项检查输入变量。部署前校验、部署和就绪检查可合为一段 deployCommand。明确一次创建多个入口才使用 downstream。"
 	}
