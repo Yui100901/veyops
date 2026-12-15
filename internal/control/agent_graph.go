@@ -231,6 +231,9 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	if err = checkDraftIntent(turn.text, args, artifacts); err != nil {
 		notes = append(notes, err.Error())
 	}
+	if hint := reviewToolCall(migrationTool(turn.text), graph.nodes); hint != "" {
+		notes = append(notes, hint)
+	}
 	if q.user.Role == "ADMIN" {
 		if missing := cues.missing(items(args["triggers"]), repo != ""); missing != "" {
 			notes = append(notes, missing)

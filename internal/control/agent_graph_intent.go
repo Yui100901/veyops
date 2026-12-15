@@ -105,3 +105,43 @@ func checkDraftIntent(text string, args object, artifacts draftArtifacts) error 
 	}
 	return nil
 }
+
+// A named tool in the original job is stronger evidence than the mere
+// presence of a Dockerfile in a repository. This is only a one-turn review
+// hint. Never copy an executable from user text into a command or system prompt.
+var namedMigrationTool = regexp.MustCompile(`(?:\b([a-zA-Z][\w.+-]{0,47})[ \t]+外部工具|外部[ \t]+([a-zA-Z][\w.+-]{0,47})[ \t]+工具|外部工具[ \t]+([a-zA-Z][\w.+-]{0,47})\b)`)
+
+var skipMigrationCall = regexp.MustCompile(`(只|仅)(检查|检测|验证|核验|查询|探测)|(不|不用|不要|无需|禁止|不再|不可)(调用|使用|保留|依赖)|替换掉|去掉|移除`)
+
+func migrationTool(text string) string {
+	if !strings.Contains(text, "迁移") || !strings.Contains(text, "外部") || skipMigrationCall.MatchString(text) {
+		return ""
+	}
+	matches := namedMigrationTool.FindAllStringSubmatch(strings.ReplaceAll(text, "`", ""), 2)
+	if len(matches) != 1 {
+		return ""
+	}
+	return strings.Join(matches[0][1:], "")
+}
+
+// Recognize direct calls, not dependency probes. This is a consistency
+// check on an unexecuted draft, not a shell validator or permission check.
+func reviewToolCall(tool string, nodes []object) string {
+	if tool == "" {
+		return ""
+	}
+	call := regexp.MustCompile(`(?m)(?:^[ \t]*|&&[ \t]*|;[ \t]*)(?:(?:exec|command|sudo)[ \t]+)?(?:[./][^ \t;&|\n]*/)?` + regexp.QuoteMeta(tool) + `(?:[ \t]+([^ \t\r\n;&|]*))?(?:[ \t\r\n;&|]|$)`)
+	for _, node := range nodes {
+		build := obj(node["build"])
+		for _, script := range []string{field(build, "installCommand"), field(build, "buildCommand"), field(obj(node["shell"]), "command")} {
+			for _, m := range call.FindAllStringSubmatch(script, -1) {
+				switch m[1] {
+				case "--version", "-V", "-v", "version", "--help", "help", "-h":
+					continue
+				}
+				return ""
+			}
+		}
+	}
+	return "未识别到用户点名的外部工具调用。command -v、版本探测不能代替原任务。核实后在独立一行调用原工具，缺少参数时先校验待填变量，禁止猜测参数。若用户仅要求检查则保持检查并说明。"
+}

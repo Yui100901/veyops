@@ -72,11 +72,18 @@ func (turn *chatTurn) draftingGuidance() string {
 		result += `
 迁移任务时先识别原任务的实际操作。外部工具任务的主要动作是调用该工具，它本身可以负责构建部署。除非用户明确另有要求，不要再为它添加镜像、部署、服务或产物。用户点名的外部工具必须保留可执行的原工具调用，工具名是固定的，先用 command -v 检查该工具，再用原命令名直接调用，不能改成自定义可执行变量。未知必填参数用受检变量，逐个加引号传递，禁用 eval。外部脚本要实际调用脚本，脚本路径未知时校验 SCRIPT_PATH 的存在性与执行权限，在独立一行调用脚本，优先保留脚本自身的解释器；明确要求分发时须包含真正的传输与远端步骤，凭据走预设的安全引用。不要猜测远端主机或擅自增加跨机传输。不可把这些任务替换成常规构建、仅打印说明或擅加容器。只读日志任务只查询有限行并支持过滤。`
 	}
-	if mentions("docker", "镜像", "容器", "compose") && !mentions("外部脚本", "外部工具", "日志查询") {
+	tool := migrationTool(turn.text)
+	if tool != "" {
+		result += `
+用户点名了原任务的外部工具。以原工具调用为主，不能只做依赖检查或版本探测。原参数未提供时，在同一个 buildCommand 中先用 command -v 检查，缺少工具立即退出；用 : "${TOOL_ARG:?待填原工具参数}" 检查必填值，再在独立一行用原命令名和 "$TOOL_ARG" 实际调用。多个参数分开校验和传递，不拼字符串。不要探测未确认支持的选项。仓库里的 Dockerfile、框架和 Nginx 配置本身不是发布要求，不能据此为外部工具任务额外构建或部署。用户另有明确的容器启动或部署要求时才补对应步骤。`
+	}
+	deployHints := tool == "" || mentions("docker run", "docker build", "明确部署", "容器启动", "启动容器", "部署到", "构建镜像")
+	dockerTarget := mentions("docker", "镜像", "容器", "compose") && !mentions("外部脚本", "日志查询")
+	if deployHints && dockerTarget && (tool != "" || !mentions("外部工具")) {
 		result += `
 若 Docker 是应用部署目标，应完成必要的语言测试与构建，选择正确的 Dockerfile，登记 DOCKER_IMAGE 并关联服务。如果只要镜像制品或构建，不创建服务、不启动容器。实际启动显式使用该产物变量和服务运行名，检查旧实例、保留已有端口映射、挂载、网络及配置依赖，验证运行状态。仅运行已有镜像时不要自行构建。历史或上游的 Compose 部署应消费同批次的清单和各镜像，不重新检出或构建，不能默认 latest。`
 	}
-	if needsRuntimeService(lower) || mentions("nginx") {
+	if deployHints && (needsRuntimeService(lower) || mentions("nginx")) {
 		result += " 简短需求中的服务运行方式也是部署目标。用户要求生成配套资源且目标是上线应用时，在入口填写 serviceId，项目里没有匹配服务时用 newService 提议一个。保留指定进程管理方式，验证配置后才切换，完成后校验真实运行状态。Nginx 重载前验证 nginx -t，systemd 使用运行名并核对 systemctl is-active。Compose 先检查清单配置，运行后检查实际服务。用户仅要文件、制品或打包时不要自行部署。"
 	}
 	if mentions("并行", "并发构建", "parallel") {

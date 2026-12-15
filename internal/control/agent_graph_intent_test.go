@@ -164,3 +164,38 @@ func TestAgentHistoryDraftGuide(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentMigrationToolReview(t *testing.T) {
+	for text, want := range map[string]string{
+		"迁移这条执行链，Scala，`builder-cli` 外部工具，手动": "builder-cli",
+		"迁移原任务，依赖外部 build.v2 工具，不实际运行":        "build.v2",
+		"迁移项目，保留外部工具 Pack-1":                  "Pack-1",
+		"迁移执行链，外部工具 nameA 和外部工具 nameB":        "",
+		"迁移执行链，外部工具未指定":                       "",
+		"迁移项目，保留外部工具 runner，只检查依赖":            "",
+		"迁移时不要调用外部工具 pack":                    "",
+		"安装外部工具 builder":                      "",
+	} {
+		if have := migrationTool(text); have != want {
+			t.Errorf("%s got %q, want %q", text, have, want)
+		}
+	}
+	for _, script := range []string{"command -v build.v2 || exit 1", "# build.v2 test", "build.v2 --version", "echo build.v2", "buildXv2 test", "build.v22 test", "if ! command -v build.v2; then exit 1; fi"} {
+		if reviewToolCall("build.v2", []object{{"shell": object{"command": script}}}) == "" {
+			t.Errorf("mistook probe for invocation: %s", script)
+		}
+	}
+	for _, script := range []string{"set -eu\nbuild.v2 \"$OUTPUT\"", "command -v build.v2 && build.v2 test", "exec ./build.v2", "  /opt/bin/build.v2 --test", "build.v2 -V\nbuild.v2 \"$@\""} {
+		if got := reviewToolCall("build.v2", []object{{"build": object{"buildCommand": script}}}); got != "" {
+			t.Errorf("missed invocation: %s", script)
+		}
+	}
+	turn := chatTurn{text: "把工作迁移成执行链，原任务依赖外部 ToolX 工具，Dockerfile 使用 Nginx"}
+	if hint := turn.draftingGuidance(); !strings.Contains(hint, "待填原工具参数") || strings.Contains(hint, "ToolX") || strings.Contains(hint, "nginx -t") {
+		t.Fatal("prioritize the declared tool without interpolating user text")
+	}
+	turn.text += "。原任务有 docker run。"
+	if !strings.Contains(turn.draftingGuidance(), "端口映射") {
+		t.Fatal("dropped explicit deployment guidance")
+	}
+}
