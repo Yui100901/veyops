@@ -47,7 +47,12 @@ func TestAgentDraftRoundLimit(t *testing.T) {
 				if !strings.Contains(last, "/bin/sh") || !strings.Contains(last, "pipefail") || strings.Contains(last, "private-marker") {
 					t.Errorf("missing or unsafe shell guidance: %s", last)
 				}
+			case 5:
+				name, args = draftGraphTool, object{"projectId": project, "name": "test", "steps": []object{{"name": "check", "kind": "CHECK", "command": "if true; then echo private-marker"}}}
 			case 6:
+				if !strings.Contains(last, "steps[0].command") || !strings.Contains(last, "Shell") || strings.Contains(last, "private-marker") {
+					t.Errorf("missing or unsafe syntax correction: %s", last)
+				}
 				name, args = draftGraphTool, object{"projectId": project, "name": "test", "buildCommand": "true"}
 			case 7:
 				name, args = suggestPlanTool, object{"name": "check", "steps": []object{{"name": "status", "command": "uname -s"}}}

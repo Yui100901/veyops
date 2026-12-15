@@ -68,7 +68,7 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	}
 	for _, k := range []string{"installCommand", "buildCommand", "dockerfilePath", "deployCommand"} {
 		if args[k] != nil {
-			if err := checkDraftCommand(args, k); err != nil {
+			if err := checkDraftCommand(args, k, ""); err != nil {
 				return nil, err
 			}
 		}

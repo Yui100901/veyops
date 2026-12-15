@@ -3,6 +3,8 @@ package control
 import (
 	"fmt"
 	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
 func optionalDraftList(args object, key string, max int) bool {
@@ -14,7 +16,25 @@ func draftName(o object) bool {
 	return stringField(o, "name", 1, 100, false) && strings.TrimSpace(field(o, "name")) != ""
 }
 
-func checkDraftCommand(o object, key string) error {
+// Parse only the outer command, without invoking a shell or evaluating expansions.
+// Use a conservative cross-shell check: if either grammar accepts it we leave
+// runtime compatibility to review. Parser errors can include private input.
+func checkDraftShell(path, command string) error {
+	_, err := syntax.NewParser(syntax.Variant(syntax.LangPOSIX)).Parse(strings.NewReader(command), "")
+	if err == nil {
+		return nil
+	}
+	_, err = syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
+	if err == nil {
+		return nil
+	}
+	if e, ok := err.(syntax.ParseError); ok && e.Pos.Line() > 0 {
+		path += fmt.Sprintf("（第 %d 行附近）", e.Pos.Line())
+	}
+	return draftInputHint(path + " 的 Shell 语法有误。请检查引号、条件和分隔符。命令组末尾在 } 前加分号或换行。请修正后重新提交完整草稿。")
+}
+
+func checkDraftCommand(o object, key, prefix string) error {
 	v := field(o, key)
 	if !stringField(o, key, 1, 65536, false) || strings.TrimSpace(v) == "" {
 		return draftInputHint(key + " 须为 1 到 65536 个字符的非空字符串，不使用时请省略。")
@@ -22,10 +42,13 @@ func checkDraftCommand(o object, key string) error {
 	if privateCommandText.MatchString(v) || secretAssignment.MatchString(v) {
 		return draftInputHint(key + " 不能包含凭据或凭据赋值，请使用预先配置的环境变量。")
 	}
-	if key != "dockerfilePath" && startsWithPipefail(v) {
+	if key == "dockerfilePath" {
+		return nil
+	}
+	if startsWithPipefail(v) {
 		return draftInputHint("节点由 /bin/sh -c 执行，目标可能不支持 pipefail。请改用 set -eu 并分步检查管道各阶段，确需 Bash 时先验证可用再显式调用。")
 	}
-	return nil
+	return checkDraftShell(prefix+key, v)
 }
 
 // Map each Dockerfile to its own registration even when several builds finish
@@ -52,14 +75,15 @@ func (b *draftBuilds) build(g *agentFlow, name string, config object, slug strin
 	return nil
 }
 
-func (b *draftBuilds) steps(g *agentFlow, raw []any) error {
-	for _, v := range raw {
+func (b *draftBuilds) steps(g *agentFlow, raw []any, prefix string) error {
+	for i, v := range raw {
 		x := obj(v)
 		if !known(x, "name", "kind", "command", "directory", "dockerfilePath", "imageSlug") || !draftName(x) || !stringField(x, "directory", 0, 300, true) || !stringField(x, "imageSlug", 1, 255, true) {
 			return draftInputHint("steps 每项须有名称、kind 和命令，可指定工作区相对目录 directory。")
 		}
+		path := fmt.Sprintf("%ssteps[%d].", prefix, i)
 		if x["kind"] != "BUILD" || x["dockerfilePath"] == nil || x["command"] != nil {
-			if err := checkDraftCommand(x, "command"); err != nil {
+			if err := checkDraftCommand(x, "command", path); err != nil {
 				return err
 			}
 		}
@@ -78,7 +102,7 @@ func (b *draftBuilds) steps(g *agentFlow, raw []any) error {
 				config["repoPath"] = x["directory"]
 			}
 			if x["dockerfilePath"] != nil {
-				if err := checkDraftCommand(x, "dockerfilePath"); err != nil {
+				if err := checkDraftCommand(x, "dockerfilePath", path); err != nil {
 					return err
 				}
 				config["dockerfilePath"] = x["dockerfilePath"]
@@ -133,7 +157,7 @@ func (b *draftBuilds) stages(g *agentFlow, args, config object) error {
 				return draftInputHint("每条并行分支须有 name 和 1 至 8 个 steps。")
 			}
 			lane := draftLane{flow: agentFlow{column: g.column, row: i}}
-			if err := b.steps(&lane.flow, items(x["steps"])); err != nil {
+			if err := b.steps(&lane.flow, items(x["steps"]), fmt.Sprintf("parallel[%d].", i)); err != nil {
 				return err
 			}
 			first := lane.flow.nodes[0]
@@ -149,7 +173,7 @@ func (b *draftBuilds) stages(g *agentFlow, args, config object) error {
 			return err
 		}
 	}
-	return b.steps(g, items(args["steps"]))
+	return b.steps(g, items(args["steps"]), "")
 }
 
 func (g *agentFlow) routeByVariable(condition, config object) error {
@@ -175,7 +199,11 @@ func (g *agentFlow) decision(name string, selector, condition object, invalid er
 		if !known(c, "name", "command", "value") || !draftName(c) {
 			return invalid
 		}
-		if err := checkDraftCommand(c, "command"); err != nil {
+		path := "condition.fallback."
+		if i < len(cases) {
+			path = fmt.Sprintf("condition.cases[%d].", i)
+		}
+		if err := checkDraftCommand(c, "command", path); err != nil {
 			return err
 		}
 		lane := draftLane{flow: agentFlow{column: g.column, row: i}, when: "DEFAULT"}
