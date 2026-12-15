@@ -48,6 +48,7 @@ func agentGraphSchema() object {
 	return object{"type": "function", "function": object{
 		"name": draftGraphTool,
 		"description": "一次生成一条待采用的串行草稿，不发布或运行。先查询资源 ID。分析过仓库后省略 ref，系统锁定已分析的提交。服务器可不选。已有服务用 serviceId，新服务用 newService，不能同时填。构建命令、dockerfilePath 或 deployCommand 至少一个。构建在仓库子目录，部署在工作区。" +
+			"未采用草稿中的新资源还未登记，不能在后续草稿中引用其 ID。需要上游产物时请说明缺项，不要改用本次产物。" +
 			"所有命令均由 /bin/sh -c 执行。使用 POSIX sh 和 set -eu，避免依赖 pipefail，分步检查管道各阶段的退出状态。" +
 			"文件和目录产物的 relativePath 相对工作区，包含仓库目录。DOCKER_IMAGE 使用不带标签的镜像仓库名作 slug，不填 relativePath。artifactIds 和 newArtifacts 均登记本次产物。不能创建触发器、并行分支或上游和历史产物引用。禁止凭据。",
 		"parameters": fields(object{
@@ -81,23 +82,28 @@ func agentGraphIDs(input object, key string) ([]string, error) {
 }
 
 func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string]proposalScope) (object, error) {
-	invalid := draftInputHint("请核对草稿名称、资源 ID 及构建或部署命令。省略不使用的字段，不要填空字符串或凭据。")
 	project := field(args, "projectId")
-	if !known(args, "projectId", "name", "repositoryId", "ref", "serviceId", "newService", "serverIds", "environmentSetIds", "artifactIds", "newArtifacts", "installCommand", "buildCommand", "dockerfilePath", "deployCommand") || !agentPolicyID(project) || !stringField(args, "name", 1, 100, false) || strings.TrimSpace(field(args, "name")) == "" {
-		return nil, invalid
+	if !known(args, "projectId", "name", "repositoryId", "ref", "serviceId", "newService", "serverIds", "environmentSetIds", "artifactIds", "newArtifacts", "installCommand", "buildCommand", "dockerfilePath", "deployCommand") {
+		return nil, draftInputHint("含有未支持的字段，请只提交工具声明的参数，单独说明无法配置的步骤。")
+	}
+	if !agentPolicyID(project) || !stringField(args, "name", 1, 100, false) || strings.TrimSpace(field(args, "name")) == "" {
+		return nil, draftInputHint("projectId 需要项目 UUID，name 须为 1 到 100 个字符的非空名称。")
 	}
 	if encodedModelData(args, turn.key) != encode(args) {
-		return nil, invalid
+		return nil, draftInputHint("草稿参数不能包含凭据，请改用环境变量引用。")
 	}
 	for _, k := range []string{"repositoryId", "serviceId"} {
 		if args[k] != nil && !agentPolicyID(field(args, k)) {
-			return nil, invalid
+			return nil, draftInputHint(k + " 需要已登记资源的 UUID，不使用时请省略。")
 		}
 	}
 	for _, k := range []string{"installCommand", "buildCommand", "dockerfilePath", "deployCommand"} {
 		v := field(args, k)
-		if !stringField(args, k, 1, 65536, true) || privateCommandText.MatchString(v) || secretAssignment.MatchString(v) {
-			return nil, invalid
+		if !stringField(args, k, 1, 65536, true) {
+			return nil, draftInputHint(k + " 须为 1 到 65536 个字符的字符串，不使用时请省略。")
+		}
+		if privateCommandText.MatchString(v) || secretAssignment.MatchString(v) {
+			return nil, draftInputHint(k + " 不能包含凭据或凭据赋值，请直接引用预先配置的环境变量。")
 		}
 		if k != "dockerfilePath" && startsWithPipefail(v) {
 			return nil, draftInputHint("节点由 /bin/sh -c 执行，目标可能不支持 pipefail。请检查所有命令，改用 set -eu 并分步检查管道各阶段，确需 Bash 时先验证可用再显式调用。")
@@ -105,18 +111,18 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	}
 	servers, err := agentGraphIDs(args, "serverIds")
 	if err != nil {
-		return nil, err
+		return nil, draftInputHint("serverIds 仅可填写不重复的服务器 UUID 数组，未指定服务器时请省略。")
 	}
 	sets, err := agentGraphIDs(args, "environmentSetIds")
-	if err != nil {
-		return nil, err
+	if err != nil || len(sets) > 40 {
+		return nil, draftInputHint("environmentSetIds 仅可填写不重复的变量集合 UUID 数组，最多 40 项。")
 	}
 	outputs, err := agentGraphIDs(args, "artifactIds")
 	if err != nil {
-		return nil, err
+		return nil, draftInputHint("artifactIds 仅可填写不重复的已登记产物 UUID 数组，新产物请用 newArtifacts。")
 	}
-	if len(sets) > 40 || args["newArtifacts"] != nil && items(args["newArtifacts"]) == nil || len(outputs)+len(items(args["newArtifacts"])) > 20 {
-		return nil, invalid
+	if args["newArtifacts"] != nil && items(args["newArtifacts"]) == nil || len(outputs)+len(items(args["newArtifacts"])) > 20 {
+		return nil, draftInputHint("newArtifacts 须为数组，与 artifactIds 合计最多 20 项。")
 	}
 	svc, repo := field(args, "serviceId"), field(args, "repositoryId")
 	if svc != "" && args["newService"] != nil || repo == "" && args["ref"] != nil {
@@ -129,6 +135,9 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 		return nil, err
 	}
 	grant, err := q.agentGraphGrant(project, ownedConversation{page: turn.page, project: turn.project}, binding, scopes)
+	if err == errUnregisteredBinding {
+		return nil, draftInputHint("请用 list_project_resources 核对 serviceId、artifactIds 和 environmentSetIds。不能引用未采用草稿的新资源 ID。依赖尚未登记时保留已有候选并说明缺项。")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -221,14 +230,14 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	for _, raw := range items(args["newArtifacts"]) {
 		o := obj(raw)
 		if !known(o, "name", "slug", "kind", "relativePath") {
-			return nil, invalid
+			return nil, draftInputHint("newArtifacts 每项仅支持 name、slug、kind 和可选的 relativePath。")
 		}
 		spec, err := definitionFields(o)
 		if err != nil {
 			return nil, draftInputHint("请核对 newArtifacts 的 name、slug、kind。FILE 和 DIRECTORY 使用工作区相对路径，DOCKER_IMAGE 的 slug 为不带标签的镜像仓库名且必须省略 relativePath。")
 		}
 		if _, used := grant.slugs[spec.slug]; used {
-			return nil, invalid
+			return nil, draftInputHint("newArtifacts 的 slug 与本次选择或新增的产物重复，请仅登记一次。")
 		}
 		id := uuid.NewString()
 		entry := object{"id": id, "name": spec.name, "slug": spec.slug, "kind": spec.kind}
@@ -263,7 +272,7 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 		return nil, graphIssue(err)
 	}
 	if _, err = graphdraft.CompilePublication(normalized); err != nil {
-		return nil, invalid
+		return nil, draftInputHint("执行图未通过发布校验。请核对源码引用、构建命令、Dockerfile 路径与登记产物的对应关系。")
 	}
 	def["canvas"] = canvas
 	return object{"type": "PROJECT_GRAPH", "projectId": project, "draftOnly": true, "serverIds": servers, "definition": def, "binding": binding, "resourceKey": grant.key}, nil

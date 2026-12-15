@@ -8,6 +8,10 @@ type graphGrant struct {
 	kinds          map[string]string
 }
 
+// An ID may refer to a candidate the model just proposed. Adoption must
+// still fail with 409. Only the read-only draft tool can ask for correction.
+var errUnregisteredBinding = reject(409, "关联资源不可用或已变化，请重新生成草稿")
+
 // Resolve all IDs against the current owner and policy on both sides of the
 // human review. Only a digest of endpoint and credential identity leaves Go.
 func (q *request) agentGraphGrant(project string, c ownedConversation, b object, scopes map[string]proposalScope) (graphGrant, error) {
@@ -79,7 +83,7 @@ func (q *request) agentGraphGrant(project string, c ownedConversation, b object,
 			return g, err
 		}
 		if len(rows) != 1 {
-			return g, unavailable
+			return g, errUnregisteredBinding
 		}
 		snapshot["service"] = rows[0]
 	}
@@ -89,7 +93,7 @@ func (q *request) agentGraphGrant(project string, c ownedConversation, b object,
 			return g, err
 		}
 		if len(rows) != len(sets) {
-			return g, unavailable
+			return g, errUnregisteredBinding
 		}
 		snapshot["sets"] = rows
 	}
@@ -105,7 +109,7 @@ func (q *request) agentGraphGrant(project string, c ownedConversation, b object,
 			g.slugs[field(r, "slug")] = true
 		}
 		if len(g.kinds) != len(artifacts) {
-			return g, unavailable
+			return g, errUnregisteredBinding
 		}
 		snapshot["artifacts"] = rows
 	}
