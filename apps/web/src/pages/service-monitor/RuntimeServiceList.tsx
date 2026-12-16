@@ -488,6 +488,23 @@ function RuntimeRows({
                   )}
                   {canEdit && (
                     <>
+                      {scope &&
+                        item.type === 'DOCKER' &&
+                        item.binding &&
+                        (item.composeProject ? (
+                          <small>Compose 项目 · {item.composeProject}，请在项目发布中调整。</small>
+                        ) : (
+                          <button
+                            type="button"
+                            className="button secondary small"
+                            disabled={
+                              busy || !['RUNNING', 'STOPPED', 'FAILED'].includes(item.status)
+                            }
+                            onClick={() => setRecreate(item)}
+                          >
+                            按原配置重建
+                          </button>
+                        ))}
                       {!scope &&
                         item.type === 'DOCKER' &&
                         (item.composeProject ? (
@@ -592,6 +609,8 @@ function RuntimeRows({
         <RecreationDialog
           host={serverId}
           item={recreate}
+          serverName={serverName}
+          scope={scope}
           close={() => {
             setRecreate(undefined);
             void reload();
@@ -713,6 +732,16 @@ export function RuntimeServiceList({
     setTracked(request);
   }
   const list = useResource<Inventory>(base + (filters.type ? '?type=' + filters.type : ''));
+  const unsupported =
+    scope &&
+    list.data?.items.some((item) =>
+      item.associations.some(
+        (link) =>
+          link.locationId === scope.locationId &&
+          link.monitorId === scope.monitorId &&
+          !link.binding,
+      ),
+    );
   const items = (list.error ? [] : (list.data?.items ?? []))
     .filter((item) => runtimeMatches(item, filters))
     .flatMap((item) => {
@@ -761,7 +790,7 @@ export function RuntimeServiceList({
           导出与对比容器配置
         </button>
       )}
-      {!scope && canEdit && filters.type !== 'SYSTEMD' && (
+      {!unsupported && canEdit && filters.type !== 'SYSTEMD' && (
         <button type="button" className="button secondary small" onClick={() => setHistory(true)}>
           容器重建记录
         </button>
@@ -774,6 +803,8 @@ export function RuntimeServiceList({
       {history && (
         <RecreationHistory
           host={serverId}
+          locationId={scope?.locationId}
+          serverName={serverName}
           close={() => {
             setHistory(false);
             void list.reload();
@@ -795,12 +826,16 @@ export function RuntimeServiceList({
           close={() => setMounts(false)}
         />
       )}
-      <RecentOperations
-        base={base}
-        canEdit={canEdit}
-        tracked={tracked}
-        locationId={scope?.locationId}
-      />
+      {unsupported ? (
+        <ErrorBanner error="当前 API 无法核对服务与实例绑定，请使用更新后的 Go API，或从服务器服务清单查看。" />
+      ) : (
+        <RecentOperations
+          base={base}
+          canEdit={canEdit}
+          tracked={tracked}
+          locationId={scope?.locationId}
+        />
+      )}
       {list.data?.errors.map((e) => (
         <ErrorBanner
           key={e.type}
@@ -812,6 +847,7 @@ export function RuntimeServiceList({
         <Loading />
       ) : (
         list.data &&
+        !unsupported &&
         !list.error && (
           <RuntimeRows
             key={JSON.stringify([serverId, filters])}

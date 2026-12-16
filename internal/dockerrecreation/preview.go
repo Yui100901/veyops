@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/distribution/reference"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
@@ -26,6 +27,8 @@ type mountView struct {
 }
 type Preview struct {
 	Summary
+	Runtime     string      `json:"-"`
+	TagWarning  string      `json:"tagWarning,omitempty"`
 	Reference   string      `json:"reference"`
 	Mounts      []mountView `json:"mounts"`
 	Networks    []string    `json:"networks"`
@@ -86,7 +89,7 @@ func (d *Moby) prepare(ctx context.Context, id, ref, endpoint string) (prepared,
 	}
 	image, e := d.client.ImageInspect(ctx, ref)
 	if e != nil {
-		return plan, e
+		return plan, conflict("原镜像或目标镜像在本机不可读，请按镜像 ID 或摘要恢复镜像并重新预览")
 	}
 	if image.Os != "linux" || !strings.HasPrefix(image.ID, "sha256:") || !fullID.MatchString(strings.TrimPrefix(image.ID, "sha256:")) || (strings.HasPrefix(ref, "sha256:") && ref != image.ID) {
 		return plan, conflict("请选择可核验的本机 Linux 镜像")
@@ -96,6 +99,16 @@ func (d *Moby) prepare(ctx context.Context, id, ref, endpoint string) (prepared,
 		policy.Name = container.RestartPolicyDisabled
 	}
 	p := Preview{Summary: Summary{engine, id, c.Image, image.ID, name, c.State.Running, policy}, Reference: ref, Networks: []string{}, Ports: []string{}, Mounts: []mountView{}, Healthcheck: cfg.Healthcheck != nil && len(cfg.Healthcheck.Test) > 0 && cfg.Healthcheck.Test[0] != "NONE"}
+	p.Runtime = cfg.Labels["io.veyops.service"]
+	// The mutable name is informational only. Never select it as the image.
+	if ref == c.Image && cfg.Image != "" && !Immutable.MatchString(cfg.Image) {
+		if _, err := reference.ParseNormalizedNamed(cfg.Image); err == nil {
+			tagged, err := d.client.ImageInspect(ctx, cfg.Image)
+			if err != nil || tagged.ID != c.Image {
+				p.TagWarning = "原镜像标签已变更或不可用。仅使用下方原镜像 ID，不拉取或切换标签。"
+			}
+		}
+	}
 	for port, bindings := range h.PortBindings {
 		if len(bindings) == 0 {
 			return plan, conflict("动态端口不能保证原映射")

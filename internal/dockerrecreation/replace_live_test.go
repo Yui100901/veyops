@@ -1,9 +1,12 @@
 package dockerrecreation
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -56,6 +59,37 @@ func TestLiveReplacement(t *testing.T) {
 					t.Fatal(e)
 				}
 			}
+			// Verify the data itself on both successful replacement and recovery.
+			var buf bytes.Buffer
+			writer := tar.NewWriter(&buf)
+			if err := writer.WriteHeader(&tar.Header{Name: "marker", Size: int64(len(id)), Mode: 0600}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(writer, id); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.CopyToContainer(ctx, a.ID, client.CopyToContainerOptions{DestinationPath: "/data", Content: &buf}); err != nil {
+				t.Fatal(err)
+			}
+			verifyData := func(instance string) {
+				t.Helper()
+				result, err := c.CopyFromContainer(ctx, instance, client.CopyFromContainerOptions{SourcePath: "/data/marker"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer result.Content.Close()
+				reader := tar.NewReader(result.Content)
+				if _, err = reader.Next(); err != nil {
+					t.Fatal(err)
+				}
+				data, err := io.ReadAll(io.LimitReader(reader, int64(len(id)+1)))
+				if err != nil || string(data) != id {
+					t.Fatal("volume marker changed", err)
+				}
+			}
 			p, fp, e := d.Prepare(ctx, a.ID, "", "endpoint")
 			if e != nil {
 				t.Fatal(e)
@@ -85,6 +119,7 @@ func TestLiveReplacement(t *testing.T) {
 				if e != nil || got.Name != "/"+name || !got.State.Running {
 					t.Fatal("original not restored", e)
 				}
+				verifyData(a.ID)
 				return
 			}
 			if receipt.CandidateID != "" {
@@ -104,6 +139,7 @@ func TestLiveReplacement(t *testing.T) {
 			if active.ID != receipt.CandidateID || active.Image != p.TargetImage || active.State.Running != p.WasRunning || original.Name != "/"+prior(id) || original.State.Running || active.Mounts[0].Name != original.Mounts[0].Name || active.NetworkSettings.Networks[name] == nil {
 				t.Fatal("replacement lost retained identity, volume or network")
 			}
+			verifyData(active.ID)
 		})
 	}
 }

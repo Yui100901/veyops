@@ -205,7 +205,7 @@ func (q *request) linkRuntimeInstances(server string, kind string, instances []d
 			r := maps.Clone(def)
 			r["locationId"] = nil
 			r["monitorEnabled"] = false
-			if v.Runtime == "" {
+			if v.Runtime == "" || (kind == "DOCKER" && recreationCopy(v.Name)) {
 				r["candidate"] = true
 			}
 			v.Associations = append(v.Associations, r)

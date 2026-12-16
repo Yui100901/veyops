@@ -18,7 +18,8 @@ const fixture = `
     projectId:'shop',projectName:'商店',locationId,binding:id}]});
   const reply = data => Response.json({data});
   const unit = 'foo.bar@blue.service';
-  let record;
+  let record, receipt, recreated=false;
+  window.rebuilds=[];
   Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}});
   window.actions = [];
   window.requests = [];
@@ -28,10 +29,27 @@ const fixture = `
     if (path==='/service-monitors/service') return reply(svc);
     if (path==='/service-monitors') return reply({items:[svc]});
     if (path==='/servers/A/runtime-services?type=DOCKER') return reply({
-      items:[row('a'.repeat(64),'shop-api-1'),row('b'.repeat(64),'shop-api-2'),
+      items:[{...row('a'.repeat(64),'shop-api-1'),composeProject:'shop'},row((recreated?'e':'b').repeat(64),'shop-api-2'),
         row('c'.repeat(64),'different-service','C'),{...row('d'.repeat(64),'candidate'),associations:[{candidate:true}]}],errors:[],observedAt:1000});
     if (path==='/servers/B/runtime-services?type=SYSTEMD') return reply({
       items:[row(unit,unit,'B')],errors:[],observedAt:1000});
+    if(path==='/servers/A/container-recreations/preview'){
+      const body=JSON.parse(options.body);
+      window.rebuilds.push([path,body]);
+      receipt={id:'operation',status:'PREVIEW',message:'',summary:{locationId:'A',binding:body.binding,
+        originalId:body.containerId, originalImage:'sha256:pinned',targetImage:'sha256:pinned',name:'shop-api-2',
+        wasRunning:true,ports:['18080 → 8080/tcp'],mounts:[{name:'shop-data',target:'/data',writable:true}],
+        networks:['shop-network'],restartPolicy:{Name:'on-failure',MaximumRetryCount:3},tagWarning:'标签已变化，使用原镜像 ID'}};
+      return reply(receipt);
+    }
+    if(path==='/servers/A/container-recreations/operation/execute'){
+      window.rebuilds.push([path,JSON.parse(options.body)]);
+      recreated=true;
+      receipt={...receipt,status:'SUCCEEDED',candidateId:'e'.repeat(64),backupName:'retained',message:'RUNNING'};
+      if(window.rebuilds.length===3)throw new Error('lost acknowledgement');
+      return reply(receipt);
+    }
+    if(path==='/servers/A/container-recreations?locationId=A')return reply([receipt]);
     if (path.includes('/runtime-services/container-config?')) {
       const expected='b'.repeat(64);
       if (path!=='/servers/A/runtime-services/container-config?ids='+expected+'&binding='+expected)
@@ -70,6 +88,13 @@ async function check(page) {
   const second = rows.filter({ hasText: 'shop-api-2' });
   await second.waitFor();
   assert.equal(await rows.count(), 2);
+  for (const width of [390, 1280, 1440]) {
+    await page.setViewportSize({ width, height: 920 });
+    assert(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      'instance list exceeds viewport at ' + width,
+    );
+  }
   await button(second, '查看日志').click();
   const dialog = page.getByRole('dialog');
   await dialog.getByText('选中副本的日志').waitFor();
@@ -117,11 +142,52 @@ async function check(page) {
   assert.equal(actions[0][0], '/servers/A/runtime-services/actions');
   assert.equal(actions[0][1].id, 'b'.repeat(64));
   assert.equal(actions[0][1].binding, 'b'.repeat(64));
+  assert.equal(await button(rows.nth(0), '按原配置重建').count(), 0);
+  for (const cancel of [true, false]) {
+    await button(second, '按原配置重建').click();
+    await button(dialog, '预览重建').click();
+    await dialog.getByText('标签已变化，使用原镜像 ID').waitFor();
+    for (const value of ['18080', 'shop-network', 'shop-data', 'on-failure', '可写层']) {
+      assert((await dialog.innerText()).includes(value));
+    }
+    if (cancel) {
+      await button(dialog, '取消预览').click();
+      assert.deepEqual(await page.evaluate(() => window.rebuilds), [
+        [
+          '/servers/A/container-recreations/preview',
+          { containerId: 'b'.repeat(64), binding: 'b'.repeat(64) },
+        ],
+      ]);
+      continue;
+    }
+    await button(dialog, '确认重建').click();
+    await dialog.getByText(/如已发送确认/).waitFor();
+    await button(dialog, '确认重建').click();
+    await dialog.getByText('重建成功').waitFor();
+    await page.keyboard.press('Escape');
+  }
+  const rebuilds = await page.evaluate(() => window.rebuilds);
+  assert.equal(rebuilds.length, 4);
+  assert.deepEqual(rebuilds[2], rebuilds[3]);
+  await second.getByText('e'.repeat(12)).waitFor();
+  await button(page, '容器重建记录').click();
+  await dialog.getByText(/shop-api-2.*重建成功/).click();
+  await dialog.getByText('e'.repeat(64)).waitFor();
+  await page.keyboard.press('Escape');
+  await button(second, '查看日志').click();
+  await dialog.getByText('选中副本的日志').waitFor();
+  assert(
+    (await page.evaluate(() => window.requests)).some((path) =>
+      path.startsWith('/servers/A/runtime-services/logs?type=DOCKER&id=' + 'e'.repeat(64)),
+    ),
+  );
+  await page.keyboard.press('Escape');
   await page.getByLabel('部署位置').selectOption('B');
   const unit = rows.filter({ hasText: 'foo.bar@blue.service' });
   await unit.waitFor();
   assert.equal(await rows.count(), 1);
   assert.equal(await button(unit, '还原运行命令').count(), 0);
+  assert.equal(await button(unit, '按原配置重建').count(), 0);
   assert.equal(await button(unit, '停止').count(), 1);
   await page.evaluate(() => window.openRole('VIEWER'));
   await button(unit, '停止').waitFor({ state: 'detached' });
@@ -134,7 +200,7 @@ async function check(page) {
     ),
   );
   console.log(
-    'PASS registered services: precise location, replica, unit, logs, matching export/copy/download, idempotent retry and viewer controls',
+    'PASS registered services: precise location, replica, unit, logs, matching export/copy/download, rebuild preview/retry/rebinding, idempotent retry and viewer controls',
   );
 }
 

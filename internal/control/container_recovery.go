@@ -43,11 +43,20 @@ func (a *API) recoveryRoutes(r chi.Router) {
 		if _, e := uuid.Parse(id); e != nil {
 			return nil, reject(400, "服务器 ID 无效")
 		}
-		open, e := q.rows("select * from container_recreations where server_id=? and status in ('RUNNING','RESTORING','NEEDS_RECOVERY') order by updated_at desc,id", id)
+		where, args := "server_id=?", []any{id}
+		if location := q.URL.Query().Get("locationId"); location != "" {
+			if q.api.Database.Dialect == "postgres" {
+				where += " and cast(summary_json as jsonb)->>'locationId'=?"
+			} else {
+				where += " and json_extract(summary_json,'$.locationId')=?"
+			}
+			args = append(args, location)
+		}
+		open, e := q.rows("select * from container_recreations where "+where+" and status in ('RUNNING','RESTORING','NEEDS_RECOVERY') order by updated_at desc,id", args...)
 		if e != nil {
 			return nil, e
 		}
-		done, e := q.rows("select * from container_recreations where server_id=? and status in ('SUCCEEDED','FAILED','RESTORED') order by updated_at desc,id limit 20", id)
+		done, e := q.rows("select * from container_recreations where "+where+" and status in ('SUCCEEDED','FAILED','RESTORED') order by updated_at desc,id limit 20", args...)
 		if e != nil {
 			return nil, e
 		}

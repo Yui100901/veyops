@@ -245,6 +245,17 @@ func (q *request) finishDiscovery(j object, t sshTarget, items []dockerinventory
 	})
 	return e
 }
+
+// A staged or retained copy carries the original runtime label. It cannot
+// represent the live service until the engine has given it the original name.
+func recreationCopy(name string) bool {
+	for _, prefix := range []string{"veyops-previous-", "veyops-next-"} {
+		if id, ok := strings.CutPrefix(name, prefix); ok && len(id) == 36 && uuid.Validate(id) == nil {
+			return true
+		}
+	}
+	return false
+}
 func runtimeMatch(i dockerinventory.Instance, s selector, runtime string) bool {
 	switch s.Kind {
 	case "CONTAINER_NAME":
@@ -257,7 +268,7 @@ func runtimeMatch(i dockerinventory.Instance, s selector, runtime string) bool {
 		if i.Type == "SYSTEMD" {
 			return i.Name == runtime+".service"
 		}
-		return i.Runtime == runtime || (i.Runtime == "" && i.Name == runtime)
+		return runtime != "" && !recreationCopy(i.Name) && (i.Runtime == runtime || (i.Runtime == "" && i.Name == runtime))
 	}
 	return false
 }

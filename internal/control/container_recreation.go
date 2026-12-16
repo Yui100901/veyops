@@ -15,6 +15,35 @@ import (
 	"github.com/google/uuid"
 )
 
+// Save only the opaque binding and location alongside the sanitized preview.
+// The actual Docker labels stay in memory during Prepare.
+type recreationPlan struct {
+	dockerrecreation.Preview
+	LocationID string `json:"locationId,omitempty"`
+	Binding    string `json:"binding,omitempty"`
+}
+
+func (q *request) checkRecreationBinding(t sshTarget, p recreationPlan, actor string) error {
+	if p.Binding == "" && p.LocationID == "" {
+		return nil
+	}
+	rows, err := q.rows(`select l.id as "locationId",m.revision as "monitorRevision",m.id as "monitorId",
+		s.id as "serviceId",p.id as "projectId"
+		from service_log_sources l join service_monitors m on m.id=l.monitor_id
+		left join services s on s.id=m.service_id left join projects p on p.id=m.project_id
+		where l.id=? and l.server_id=? and l.type='DOCKER' and l.removed_at is null
+		and s.archived_at is null and p.deleted_at is null
+		and exists(select 1 from users where id=? and status='ACTIVE' and role in ('ADMIN','OPERATOR'))`, p.LocationID, t.ID, actor)
+	if err != nil {
+		return err
+	}
+	item := dockerinventory.Instance{ID: p.OriginalID, Name: p.Name, Type: "DOCKER", Associations: rows}
+	if p.Binding == "" || p.OriginalImage != p.TargetImage {
+		return reject(409, "请按原配置重新预览")
+	}
+	return requireRuntimeBinding(t, item, p.Binding)
+}
+
 func (a *API) recreationRoutes(r chi.Router) {
 	const path = "servers/{id}/container-recreations"
 	a.direct(r, "POST", path+"/preview", 201, operator, (*request).previewContainer)
@@ -31,11 +60,18 @@ func (q *request) recreationEngine(ctx context.Context, t sshTarget, f func(*doc
 	})
 }
 func (q *request) previewContainer() (any, error) {
-	b, e := q.body("containerId", "image")
+	b, e := q.body("containerId", "image", "binding")
+	if e != nil {
+		return nil, e
+	}
+	binding, e := optionalRuntimeBinding(b)
 	if e != nil {
 		return nil, e
 	}
 	id, ref := field(b, "containerId"), field(b, "image")
+	if binding != "" && ref != "" {
+		return nil, reject(400, "已绑定服务仅支持按原镜像重建")
+	}
 	if !dockerinventory.ContainerID.MatchString(id) || (b["image"] != nil && (len(ref) > 512 || !dockerrecreation.Immutable.MatchString(ref))) {
 		return nil, reject(400, "需要完整的容器 ID 和不可变镜像引用")
 	}
@@ -46,11 +82,11 @@ func (q *request) previewContainer() (any, error) {
 	endpoint := dockerEndpoint(t)
 	ctx, stop := context.WithTimeout(q.Context(), 30*time.Second)
 	defer stop()
-	var p dockerrecreation.Preview
+	var p recreationPlan
 	var fingerprint string
 	e = q.recreationEngine(ctx, t, func(d *dockerrecreation.Moby) error {
 		var e error
-		p, fingerprint, e = d.Prepare(ctx, id, ref, endpoint)
+		p.Preview, fingerprint, e = d.Prepare(ctx, id, ref, endpoint)
 		return e
 	})
 	if e != nil {
@@ -63,6 +99,21 @@ func (q *request) previewContainer() (any, error) {
 	return q.write(operator, false, func(q *request) (any, error) {
 		if e := q.verifyDocker(t); e != nil {
 			return nil, e
+		}
+		if binding != "" {
+			items := []dockerinventory.Instance{{ID: id, Name: p.Name, Type: "DOCKER", Runtime: p.Runtime}}
+			if e := q.linkRuntimeInstances(t.ID, "DOCKER", items); e != nil {
+				return nil, e
+			}
+			for _, link := range items[0].Associations {
+				if runtimeBinding(t, items[0], link) == binding {
+					p.LocationID, p.Binding = field(link, "locationId"), binding
+					break
+				}
+			}
+			if p.LocationID == "" {
+				return nil, reject(409, "服务绑定或原容器已变化，请刷新后重新预览")
+			}
 		}
 		stamp := now()
 		receipt := uuid.NewString()
@@ -118,6 +169,19 @@ func (q *request) confirmContainer() (any, error) {
 	var created, _ = row["created_at"].(int64)
 	if created <= now()-600000 {
 		return nil, reject(409, "预览已过期，请重新预览")
+	}
+	var plan recreationPlan
+	if json.Unmarshal([]byte(field(row, "summary_json")), &plan) != nil {
+		return nil, reject(409, "重建记录无效，请重新预览")
+	}
+	if plan.Binding != "" || plan.LocationID != "" {
+		t, e := q.dockerTarget()
+		if e != nil {
+			return nil, e
+		}
+		if e = q.checkRecreationBinding(t, plan, q.user.ID); e != nil {
+			return nil, e
+		}
 	}
 	// Different server records can point to the same daemon.
 	if e = q.lock("docker:recreation:" + field(row, "engine_id")); e != nil {
@@ -185,7 +249,7 @@ func (a *API) replaceContainer(parent context.Context, id, lease string) {
 	}
 	row := rows[0]
 	server := field(row, "server_id")
-	var p dockerrecreation.Preview
+	var p recreationPlan
 	e = json.Unmarshal([]byte(field(row, "summary_json")), &p)
 	var result string
 	if e == nil && (p.OriginalID != row["container_id"] || p.EngineID != row["engine_id"]) {
@@ -197,14 +261,22 @@ func (a *API) replaceContainer(parent context.Context, id, lease string) {
 		if e == nil {
 			t := targets[0]
 			e = q.recreationEngine(ctx, t, func(d *dockerrecreation.Moby) error {
+				if err := q.checkRecreationBinding(t, p, field(row, "actor_id")); err != nil {
+					return err
+				}
 				var execErr error
-				result, execErr = d.Replace(ctx, p, id, dockerEndpoint(t), field(row, "fingerprint"), func(step, candidate string, cutover bool) error {
+				result, execErr = d.Replace(ctx, p.Preview, id, dockerEndpoint(t), field(row, "fingerprint"), func(step, candidate string, cutover bool) error {
 					current, e := q.sshTargets([]string{server})
 					if e != nil {
 						return e
 					}
 					if dockerEndpoint(current[0]) != dockerEndpoint(t) {
 						return errors.New("endpoint changed")
+					}
+					if step == "CREATING" || step == "STOPPING" || step == "RENAMING_ORIGINAL" {
+						if err := q.checkRecreationBinding(t, p, field(row, "actor_id")); err != nil {
+							return err
+						}
 					}
 					var saved string
 					return q.row("update container_recreations set step=?,candidate_id=coalesce(nullif(?,''),candidate_id),cutover=?,updated_at=? where id=? and status='RUNNING' and lease=? returning id", step, candidate, flag(cutover), now(), id, lease).Scan(&saved)
@@ -250,6 +322,14 @@ func (a *API) replaceContainer(parent context.Context, id, lease string) {
 	}
 	var applied string
 	err = q.row("update container_recreations set status=?,lease=?,message=?,updated_at=? where id=? and status='RUNNING' and lease=? returning id", status, next, result, now(), id, lease).Scan(&applied)
+	if err == nil && status == "SUCCEEDED" && p.LocationID != "" {
+		// Keep historical entries, cursors and the selector. Make the new
+		// instance eligible for collection even after the preview tab closes.
+		_, err = q.exec("update service_log_sources set next_at=0 where id=? and server_id=? and enabled=1 and removed_at is null", p.LocationID, server)
+		if err == nil {
+			_, err = q.exec("update service_monitor_observations set next_at=0,lease=null,lease_until=0 where location_id=?", p.LocationID)
+		}
+	}
 	if err == nil {
 		err = q.audit("docker.recreation.result", "server", server, object{"operation": id, "status": status, "step": step, "oldId": p.OriginalID})
 	}
