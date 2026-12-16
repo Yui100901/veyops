@@ -159,3 +159,40 @@ func TestAgentDraftNamedSuccess(t *testing.T) {
 		}
 	})
 }
+
+func TestAgentDraftReleaseApproval(t *testing.T) {
+	review := newDraftReview(object{
+		"nodes":     []any{object{"id": "start", "type": "START"}, object{"id": "review", "operation": "SOURCE_REVIEW"}, object{"id": "test", "operation": "CHECK"}, object{"id": "write", "operation": "SHELL", "shell": object{"command": "echo 等待人工审批"}}},
+		"endpoints": []any{object{"startId": "start"}},
+	}, nil, nil, nil, []string{"write"})
+	for _, text := range []string{"人工审批后再替换 JAR", "审批后切换版本", "先部署，等待人工审批，通过后切流", "main 推送触发构建，部署前手动确认", "上游成功 + 审批", "先执行检查，人工确认后再上线"} {
+		cs := draftTextCriteria(text)
+		found := false
+		for _, c := range cs {
+			if c.Kind == "RELEASE_APPROVAL" {
+				found = true
+				if check := review.check(c); check.Status != "MISSING" || !strings.Contains(check.Detail, "审批") {
+					t.Errorf("false approval evidence %+v", check)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("lost approval for %q", text)
+			continue
+		}
+		rec, _ := parseObject(encode(object{"definition": object{"requirements": review.inspect(cs)}}))
+		if !strings.Contains(draftReviewSummary(rec), "审批") {
+			t.Error("missing approval in summary")
+		}
+		if strings.Contains(text, "推送") && !slices.ContainsFunc(cs, func(c draftCriterion) bool { return c.Kind == "PUSH" }) {
+			t.Error("lost webhook")
+		}
+	}
+	for _, text := range []string{"仅手动启动", "手动确认启动", "源码审核", "检出后先人工确认源码", "无需审批后部署", "不需要人工审批", "取消部署前审批", "禁止自动部署，只构建", "不用手动审批，推送时构建"} {
+		for _, c := range draftTextCriteria(text) {
+			if c.Kind == "RELEASE_APPROVAL" {
+				t.Errorf("invented approval for %q", text)
+			}
+		}
+	}
+}

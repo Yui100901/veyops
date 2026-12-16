@@ -133,6 +133,9 @@ func draftTextCriteria(text string) []draftCriterion {
 	if branch := draftNamedBranch(text); branch != "" {
 		add("BRANCH", "主入口", "检出指定分支 "+branch, branch, 0)
 	}
+	if requiresReleaseApproval(text) {
+		add("RELEASE_APPROVAL", "部署入口", "发布过程中等待人工审批", "", 0)
+	}
 	cues := draftScheduleCues(text)
 	switch {
 	case cues.manual:

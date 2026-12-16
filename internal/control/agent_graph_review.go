@@ -280,6 +280,10 @@ func (r draftReview) check(c draftCriterion) draftCheck {
 			return ok(id)
 		}
 		result.Detail = "请核对该入口的触发类型及范围。"
+	case "RELEASE_APPROVAL":
+		// FLOW_V2 cannot represent a blocking approval at deployment time.
+		// Keep the unmet condition in the receipt, including after adoption.
+		result.Detail = "当前草稿不能在部署或切流前暂停等待审批。请将需审批的操作拆为独立手动入口，审批通过后再运行。"
 	case "MANUAL":
 		if len(r.rules) == 0 {
 			return ok(id)
