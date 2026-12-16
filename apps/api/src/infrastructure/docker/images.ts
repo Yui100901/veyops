@@ -105,15 +105,23 @@ export async function verifyPushedTag(
     throw Error('镜像已推送，远端标签未指向本次摘要。请核对 ' + reference + ' 与 ' + digest);
 }
 
+// Moby uses base64.URLEncoding for both registry headers, including trailing '='.
+export function encodeRegistryHeader(value: object) {
+  return Buffer.from(JSON.stringify(value))
+    .toString('base64')
+    .replaceAll('+', '-')
+    .replaceAll('/', '_');
+}
+
 export function registryAuthHeader(
   serveraddress: string,
   secret?: { username?: string; password?: string } | null,
 ) {
-  if (!secret) return Buffer.from('{}').toString('base64url');
+  if (!secret) return encodeRegistryHeader({});
   const { username, password } = secret;
   if (!username || !password || username.includes(':') || username.length + password.length > 4096)
     throw Error('镜像仓库凭据无效');
-  return Buffer.from(JSON.stringify({ username, password, serveraddress })).toString('base64url');
+  return encodeRegistryHeader({ username, password, serveraddress });
 }
 
 export async function registryClientConfig(

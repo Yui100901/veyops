@@ -916,7 +916,7 @@ export class BuildsService {
       if (source) {
         let original = await inspectImage(engine, source);
         if (!original && source.includes('@sha256:')) {
-          await new DockerResources(engine).pull(source, Buffer.from('{}').toString('base64url'));
+          await new DockerResources(engine).pull(source, registryAuthHeader(''));
           original = await inspectImage(engine, source);
         }
         if (!original) throw Error('未找到待登记的源镜像');

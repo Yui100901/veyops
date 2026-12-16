@@ -2,7 +2,7 @@ import { buildWithGo } from './go-image-build';
 import { Readable } from 'node:stream';
 import { DockerEngine } from './engine';
 import { buildContext, type ContextFiles } from './build-context';
-import { inspectImage } from './images';
+import { encodeRegistryHeader, inspectImage } from './images';
 import { SecretRedactor } from '../ssh/secret-redactor';
 
 async function* progressLines(response: Readable) {
@@ -72,15 +72,13 @@ export async function buildPreparedImage(
     const response = await engine.stream('/build?' + query, 'POST', body, {
       'Content-Type': 'application/x-tar',
       ...(auth && {
-        'X-Registry-Config': Buffer.from(
-          JSON.stringify({
-            [auth.address]: {
-              username: auth.username,
-              password: auth.password,
-              serveraddress: auth.address,
-            },
-          }),
-        ).toString('base64url'),
+        'X-Registry-Config': encodeRegistryHeader({
+          [auth.address]: {
+            username: auth.username,
+            password: auth.password,
+            serveraddress: auth.address,
+          },
+        }),
       }),
     });
     let builtId: string | undefined;
