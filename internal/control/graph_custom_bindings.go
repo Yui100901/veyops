@@ -20,6 +20,8 @@ type templateBinder struct {
 	local           bool
 	parameters      []object
 	seen            map[[2]string]object
+	sourceRepos     map[[2]string]string
+	targetRoots     map[string]string
 }
 
 func (b *templateBinder) bind(kind, role, label, initial string) string {
@@ -47,6 +49,8 @@ func (b *templateBinder) resource(o object, key, kind, label string) {
 }
 
 func (b *templateBinder) remap(canvas object, rules []any, requestID uuid.UUID) {
+	b.sourceRepos = map[[2]string]string{}
+	b.targetRoots = map[string]string{}
 	ids := map[string]string{}
 	starts := map[string]string{}
 	refs := map[string]string{}
@@ -61,6 +65,11 @@ func (b *templateBinder) remap(canvas object, rules []any, requestID uuid.UUID) 
 			// build and deployment entries independently assignable when reusing it.
 			execution["serverId"] = b.bind("SERVER", id+"/0", name+" · 执行服务器", initial)
 		}
+		// FIXED with no selected hosts is an editable placeholder. An omitted
+		// selection still means that the operator chooses hosts at run time.
+		if hosts, fixed := execution["serverIds"].([]any); fixed && len(hosts) == 0 {
+			execution["serverIds"] = []any{""}
+		}
 		for i, v := range items(execution["serverIds"]) {
 			old, _ := v.(string)
 			items(execution["serverIds"])[i] = b.bind("SERVER", fmt.Sprintf("%s/%d", id, i), fmt.Sprintf("%s · 执行服务器 %d", name, i+1), old)
@@ -68,6 +77,7 @@ func (b *templateBinder) remap(canvas object, rules []any, requestID uuid.UUID) 
 		for _, v := range items(start["sources"]) {
 			source := obj(v)
 			repo := field(source, "repositoryId")
+			b.sourceRepos[[2]string{ids[id], field(source, "id")}] = repo
 			role := repo
 			if repo == "" {
 				role = id + "/" + field(source, "id")
@@ -223,6 +233,9 @@ func (q *request) templateBindings(b *templateBinder, stored object) (object, []
 			// The receipt tracks only selected resources. Never expose host
 			// fingerprints, credential revisions or repository URLs in the picker.
 			for i, row := range rows {
+				if kind == "REPOSITORY" {
+					b.targetRoots[field(row, "id")] = graphCheckoutDirectory(field(row, "clone_url"))
+				}
 				stamps[[2]string{kind, field(row, "id")}] = selectionHash(row)
 				rows[i] = selectFields(row, "id", "name", "kind", "definitionId")
 			}
@@ -312,6 +325,9 @@ func (q *request) useCustomTemplate(apply bool) (any, error) {
 			return nil, reject(400, strings.Join(problems, "；"))
 		}
 		return preview, nil
+	}
+	if err = binder.rebaseCheckoutPaths(fragment, obj(t["checkoutRoots"])); err != nil {
+		return nil, err
 	}
 	def, issues, err := q.compileGraphCandidate(object{"canvas": fragment}, true)
 	if err != nil {

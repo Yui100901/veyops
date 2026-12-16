@@ -302,6 +302,13 @@ func (q *request) saveCustomTemplate() (any, error) {
 		return nil, err
 	}
 	t := object{"id": id, "name": name, "description": body["description"], "canvas": canvas, "triggers": triggers, "artifactKinds": kinds}
+	roots, err := q.templateCheckoutRoots(project, canvas)
+	if err != nil {
+		return nil, err
+	}
+	if len(roots) > 0 {
+		t["checkoutRoots"] = roots
+	}
 	if err = checkTemplateText(t); err != nil {
 		return nil, err
 	}
