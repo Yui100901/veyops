@@ -143,6 +143,15 @@ func (q *request) draftArtifactVersions(project string, args object) (any, error
 	return object{"versions": rows[:min(20, len(rows))], "hasMore": len(rows) > 20}, nil
 }
 
+func agentFlowOutputs(flow object) []string {
+	end := findObject(items(flow["nodes"]), "type", "END")
+	outputs := []string{}
+	for _, o := range items(at(end, "finish", "artifacts")) {
+		outputs = append(outputs, field(obj(o), "artifactDefinitionId"))
+	}
+	return outputs
+}
+
 func (turn *chatTurn) draftFlowIndex(q *request, project string, scopes map[string]proposalScope) (any, error) {
 	def, err := q.triggerDefinition(project, 0, true)
 	if err != nil {
@@ -157,12 +166,7 @@ func (turn *chatTurn) draftFlowIndex(q *request, project string, scopes map[stri
 		}
 		entry := selectFields(flow, "id", "name")
 		if resources {
-			end := findObject(items(flow["nodes"]), "type", "END")
-			outputs := []string{}
-			for _, o := range items(at(end, "finish", "artifacts")) {
-				outputs = append(outputs, field(obj(o), "artifactDefinitionId"))
-			}
-			entry["artifactDefinitionIds"] = outputs
+			entry["artifactDefinitionIds"] = agentFlowOutputs(flow)
 		}
 		out = append(out, entry)
 	}

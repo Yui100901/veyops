@@ -73,7 +73,7 @@ func (q *request) graphTriggers() (any, error) {
 		if isWebhook {
 			row["receivePath"] = "/api/v1/graph-webhooks/" + field(row, "id")
 		}
-		if cfg["cronMode"] == "POLL" || isWebhook && (field(cfg, "sourceId") != "" || cfg["webhookProtocol"] == "GITEA" || cfg["webhookProtocol"] == "BEARER") {
+		if observesTriggerSource(row["kind"], cfg) {
 			def, ok := definitions[v]
 			if !ok {
 				def, err = q.triggerDefinition(project, v, false)
@@ -111,6 +111,10 @@ func (q *request) graphTriggers() (any, error) {
 	}
 	return rows, nil
 }
+func observesTriggerSource(kind any, cfg object) bool {
+	return cfg["cronMode"] == "POLL" || kind == "WEBHOOK" && (field(cfg, "sourceId") != "" || cfg["webhookProtocol"] == "GITEA" || cfg["webhookProtocol"] == "BEARER")
+}
+
 func (q *request) observeTriggerSource(obs, flow, cfg object, project string) error {
 	r := &graphRule{project: project, flow: field(flow, "id"), cfg: cfg}
 	scope, err := q.triggerCheckout(r, flow)

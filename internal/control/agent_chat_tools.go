@@ -369,31 +369,7 @@ func (turn *chatTurn) readTool(q *request, name string, args object) (any, error
 
 func (turn *chatTurn) projectTool(q *request, id, name string, scopes map[string]proposalScope) (any, error) {
 	if name == "list_execution_flows" {
-		rows, err := q.rows(`select g.published_version as version,v.definition_json from execution_graphs g join execution_graph_versions v on v.graph_id=g.id and v.version=g.published_version where g.project_id=? and v.retired_at is null and v.operation_plan_version_id is null`, id)
-		if err != nil {
-			return nil, err
-		}
-		out := []object{}
-		for _, row := range rows {
-			def, err := parseObject(row["definition_json"])
-			if err != nil {
-				return nil, err
-			}
-			for _, f := range items(def["flows"]) {
-				var service string
-				for _, n := range items(at(f, "nodes")) {
-					if at(n, "type") == "START" {
-						service, _ = at(n, "start", "release", "serviceId").(string)
-						break
-					}
-				}
-				if turn.page["serviceId"] != nil && turn.page["serviceId"] != service {
-					continue
-				}
-				out = append(out, object{"id": at(f, "id"), "name": at(f, "name"), "serviceId": nullText(service), "version": row["version"]})
-			}
-		}
-		return out, nil
+		return turn.publishedFlowIndex(q, id, scopes)
 	}
 	if name == "list_project_resources" {
 		if err := checkToolScope(scopes, "get_project", id, nil, nil); err != nil {
