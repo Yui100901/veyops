@@ -262,6 +262,7 @@ func (q *request) expandGraph() (any, error) {
 	return out, graphIssue(e)
 }
 func (a *API) graphDraftRoutes(r chi.Router) {
+	a.builtinTemplateRoutes(r)
 	a.route(r, "GET", "delivery-flows", 200, signed, (*request).deliveryFlowCatalog)
 	a.route(r, "GET", graphPrefix+"/triggers", 200, signed, (*request).graphTriggers)
 	if a.SharedGraph == nil {
