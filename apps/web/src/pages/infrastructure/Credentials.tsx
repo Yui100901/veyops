@@ -29,7 +29,7 @@ import {
 
 export function CredentialsPage({ user }: { user: User }) {
   const resource = useResource<Credential[]>('/credentials');
-  const [inspecting, setInspecting] = useState<Credential>();
+  const [inspecting, setInspecting] = useInlineEditor<Credential>();
   const counts = useResource<Record<string, number>>('/credentials/usage-summary');
   const [creating, setCreating] = useInlineEditor<true>();
   const [managing, setManaging] = useInlineEditor<Credential>();

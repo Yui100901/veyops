@@ -63,4 +63,12 @@
   .operation-plan-list > div {
     flex-wrap: wrap;
   }
+  .operation-plan-list > div > .row-actions {
+    flex-basis: 100%;
+    justify-content: flex-start;
+  }
+  .operation-plan-list small {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
