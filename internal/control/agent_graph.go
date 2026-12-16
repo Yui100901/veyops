@@ -187,6 +187,9 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	if err != nil {
 		return nil, err
 	}
+	if err = grant.checkExcludedHosts(turn.text, args, servers); err != nil {
+		return nil, err
+	}
 	config := object{"execution": object{}}
 	if len(servers) > 0 {
 		config["execution"] = object{"serverIds": servers}

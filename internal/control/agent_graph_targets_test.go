@@ -57,6 +57,16 @@ func TestAgentGraphNamedTarget(t *testing.T) {
 				t.Error("leaked restricted server")
 			}
 		}
+		turn := chatTurn{project: project, text: "不要在 build-01 上构建"}
+		if _, err := turn.graphSuggestion(f.q, object{"name": "build", "projectId": project, "serverIds": []any{id}, "buildCommand": "make"}, nil); err == nil {
+			t.Error("model supplied an explicitly excluded build server")
+		}
+		generate("不要在 build-01 上构建，请在 build-010 上构建", nil, other)
+		grant := graphGrant{serverNames: map[string]string{id: "build-01", other: "build-010"}}
+		args := object{"downstream": []any{object{"serverIds": []any{id}}}}
+		if grant.checkExcludedHosts("禁止部署到服务器「build-01」", args, []string{other}) == nil || grant.checkExcludedHosts("不要在 build-01 上构建", args, []string{other}) != nil {
+			t.Error("excluded hosts must be checked in their own stage")
+		}
 		add("build-01")
 		for _, prompt := range []string{"在 build-01 上检出", "在 build 上构建", "发布到测试环境", "运行时选择服务器"} {
 			turn := chatTurn{project: project, text: prompt}

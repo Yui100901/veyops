@@ -14,7 +14,9 @@ var (
 	draftBuildHost     = regexp.MustCompile(`在\s*((?:构建机|主机|服务器)\s*[^，,。；;\n]{1,100}?)\s*(?:进行|执行|完成)?(?:构建|编译|打包|检出|轮询)`)
 	draftDestination   = regexp.MustCompile(`(?:部署|分发|发布)到\s*([^，,。；;\n]{1,200})(?:[，,。；;\n]|$)`)
 	draftHostSeparator = regexp.MustCompile(`\s*、\s*|\s+(?:和|及|与|and)\s+`)
-	draftAmbiguousHost = regexp.MustCompile(`(?:不|别|禁止|排除|避免|而非|不允许|不能|不要|不再|无需|不用)\s*(?:在|部署到|分发到|发布到)|示例|例如|比如|假设|除外|以外|或(?:者)?在|分别生成|多条执行|多个入口|[两三四五]条执行`)
+	draftExclusion     = `(?:不|别|禁止|排除|避免|而非|不允许|不能|不要|不得|不再|无需|不用)\s*`
+	draftForbiddenHost = regexp.MustCompile(draftExclusion + `((?:在|部署到|分发到|发布到)[^，,。；;\n]{1,200})`)
+	draftAmbiguousHost = regexp.MustCompile(draftExclusion + `(?:在|部署到|分发到|发布到)|示例|例如|比如|假设|除外|以外|或(?:者)?在|分别生成|多条执行|多个入口|[两三四五]条执行`)
 	draftRuntimeHost   = regexp.MustCompile(`(?:运行|执行|启动)时.{0,8}(?:选|指定|决定).{0,4}(?:主机|服务器|机器|目标)|(?:主机|服务器|目标).{0,6}(?:运行|执行)时.{0,4}(?:选|指定|决定)|不(?:要|必)?固定(?:主机|服务器|目标)`)
 )
 
@@ -151,6 +153,47 @@ func (turn *chatTurn) resolveDraftHosts(q *request, args object, scopes map[stri
 		}
 	}
 	return targets, nil
+}
+
+// Resolve exclusions against the targets already authorized by the grant.
+// An excluded build host can still be a valid downstream deployment host.
+func (g graphGrant) checkExcludedHosts(text string, args object, primary []string) error {
+	if len(g.serverNames) == 0 {
+		return nil
+	}
+	conflict := func(names, ids []string) bool {
+		for _, name := range names {
+			forms := draftHostNames(name)
+			for _, id := range ids {
+				if slices.Contains(forms, g.serverNames[id]) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, match := range draftForbiddenHost.FindAllStringSubmatch(text, -1) {
+		excluded := requestedDraftHosts(match[1])
+		if conflict(excluded.build.names, primary) {
+			return draftInputHint("主入口包含明确排除的服务器，请重新核对目标。")
+		}
+		if len(excluded.deploy.names) == 0 {
+			continue
+		}
+		if args["deployCommand"] != nil && conflict(excluded.deploy.names, primary) {
+			return draftInputHint("部署步骤包含明确排除的服务器，请重新核对目标。")
+		}
+		for _, child := range items(args["downstream"]) {
+			ids, err := agentGraphIDs(obj(child), "serverIds")
+			if err != nil {
+				return err
+			}
+			if conflict(excluded.deploy.names, ids) {
+				return draftInputHint("下游包含明确排除的服务器，请重新核对目标。")
+			}
+		}
+	}
+	return nil
 }
 
 func (targets draftHostRequest) fillSingle(args object, servers []string) ([]string, error) {
