@@ -7,7 +7,7 @@ import { ResourceCreateLink } from '../../../ResourceCreateLink';
 import type { ProjectDetail } from '../../../models';
 import { ServerSelect, useBatchTargetResources } from '../../operations/CompactTargetPicker';
 import { graphDragType, NodeMap } from './ExecutionGraphCanvas';
-import { upstreamTriggerLinks, type TriggerRule } from './graph-trigger-model';
+import { upstreamTriggerLinks, type TriggerConfig, type TriggerRule } from './graph-trigger-model';
 import { ExecutionGraphInputSummary } from './ExecutionGraphInputSummary';
 import { ExecutionGraphStartSettings, isStartBusinessField } from './ExecutionGraphStartSettings';
 import { ArtifactOutputEditor, BuildFields, DeployFields } from './ExecutionGraphPresets';
@@ -132,6 +132,7 @@ export function ProjectGraphEditor({
   project,
   canEdit,
   onChange,
+  templateRules,
   renderStart,
   renderResources,
   issues = [],
@@ -146,6 +147,7 @@ export function ProjectGraphEditor({
   project: ProjectDetail;
   canEdit: boolean;
   onChange: (next: GraphCanvas | ((latest: GraphCanvas) => GraphCanvas)) => void;
+  templateRules?: TriggerConfig[];
   renderStart?: (startId: string) => ReactNode;
   renderResources?: (node: GraphNode, endpoint?: GraphEndpoint) => ReactNode;
   issues?: GraphIssue[];
@@ -216,7 +218,7 @@ export function ProjectGraphEditor({
       : '/projects/' + project.id + '/execution-graph/catalog',
   );
   const triggers = useResource<TriggerRule[]>(
-    context !== 'project' || project.archived
+    templateRules || context !== 'project' || project.archived
       ? null
       : '/projects/' + project.id + '/execution-graph/triggers',
     8000,
@@ -312,8 +314,17 @@ export function ProjectGraphEditor({
     [project.id, project.name, canvas.nodes, canvas.edges],
   );
   const triggerLinks = useMemo(
-    () => upstreamTriggerLinks(triggers.data, canvas.endpoints),
-    [triggers.data, canvas.endpoints],
+    () =>
+      upstreamTriggerLinks(
+        templateRules?.map((rule, index) => ({
+          ...rule,
+          id: 'preview-' + index,
+          nextAt: null,
+          enabled: true,
+        })) ?? triggers.data,
+        canvas.endpoints,
+      ),
+    [triggers.data, canvas.endpoints, templateRules],
   );
   const boundField = Boolean(
     focusRequest &&

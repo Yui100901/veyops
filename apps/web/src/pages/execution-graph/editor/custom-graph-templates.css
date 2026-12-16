@@ -1,0 +1,22 @@
+.modal.wide:has(.custom-templates .template-canvas) {
+  width: min(96vw, 100rem);
+  max-width: 96vw;
+}
+.custom-templates .custom-template-body {
+  border: 0;
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.custom-templates .template-canvas {
+  container: graph-editor / inline-size;
+  border: 1px solid var(--border);
+  border-radius: 0.6rem;
+  min-width: 0;
+}
+.template-binding-grid {
+  display: grid;
+  gap: 0.75rem;
+  align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+}
