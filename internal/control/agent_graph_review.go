@@ -280,16 +280,31 @@ func (r draftReview) check(c draftCriterion) draftCheck {
 			return ok(id)
 		}
 		result.Detail = "请核对该入口的触发类型及范围。"
+	case "RELEASE_APPROVAL":
+		// FLOW_V2 cannot represent a blocking approval at deployment time.
+		// Keep the unmet condition in the receipt, including after adoption.
+		result.Detail = "当前草稿不能在部署或切流前暂停等待审批。请将需审批的操作拆为独立手动入口，审批通过后再运行。"
 	case "MANUAL":
 		if len(r.rules) == 0 {
 			return ok(id)
 		}
 	case "PRODUCER":
-		for _, rule := range r.rules {
-			if rule["kind"] == "UPSTREAM" && rule["upstreamFlowId"] == c.IDs[0] {
-				return ok(c.IDs[0], field(rule, "flowId"))
+		for _, start := range scoped {
+			matched := false
+			for _, rule := range r.rules {
+				if rule["kind"] != "UPSTREAM" || rule["flowId"] != start["id"] {
+					continue
+				}
+				if rule["upstreamFlowId"] != c.IDs[0] || c.Match == "SUCCESS" && rule["upstreamStatus"] != "SUCCESS" {
+					return result
+				}
+				matched = true
+			}
+			if !matched {
+				return result
 			}
 		}
+		return ok(c.IDs[0], field(scoped[0], "id"))
 	case "UPSTREAM_SUCCESS":
 		var proof []string
 		for _, s := range scoped {
@@ -304,6 +319,8 @@ func (r draftReview) check(c draftCriterion) draftCheck {
 		if len(r.deployments) == 0 && len(r.starts) == 1 {
 			return ok(id)
 		}
+	case "DEPLOY_ONCE":
+		return pending("请核对触发事件的去重条件和实际运行记录。一个部署节点不能证明重复事件只部署一次。")
 	case "NO_BUILD":
 		for _, s := range scoped {
 			if len(items(at(s, "start", "sources"))) > 0 {

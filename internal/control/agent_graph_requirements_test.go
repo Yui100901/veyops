@@ -86,3 +86,143 @@ func TestAgentGraphResourceCriteria(t *testing.T) {
 		}
 	})
 }
+
+// Retain a visible producer ID only after an exact, unambiguous match in
+// the current draft. An artifact slug is not a second upstream entry.
+func TestAgentDraftNamedSuccess(t *testing.T) {
+	controlDatabases(t, func(t *testing.T, driver, loc string) {
+		f := newRuleFixture(t, driver, loc)
+		f.q.user = User{ID: "u", Role: "ADMIN"}
+		turn := chatTurn{project: f.project}
+		for _, text := range []string{
+			"独立的仅部署链，由 start 成功触发并引用它产出的 site 镜像，不要重新检出构建。",
+			"start 成功时触发，使用上游 site-dist 目录。",
+			"仅消费同一次 start 上游生成的目录，不检出。上游成功时自动触发。",
+		} {
+			named, err := turn.namedDraftCriteria(f.q, f.project, text, nil)
+			if err != nil || len(named) != 1 || named[0].Kind != "PRODUCER" || !slices.Equal(named[0].IDs, []string{"start"}) {
+				t.Errorf("%s: wrong producer: %+v, %v", text, named, err)
+				continue
+			}
+			cs := draftTextCriteria(text)
+			ix := slices.IndexFunc(cs, func(c draftCriterion) bool { return c.Kind == "UPSTREAM_SUCCESS" })
+			if ix < 0 {
+				t.Errorf("missing dependency in %q: %v", text, cs)
+				continue
+			}
+			input := object{"source": "UPSTREAM", "artifactDefinitionId": "site"}
+			rule := object{"kind": "UPSTREAM", "flowId": "deploy", "upstreamFlowId": "start", "upstreamStatus": "SUCCESS"}
+			review := newDraftReview(object{"nodes": []any{object{"id": "deploy", "type": "START", "start": object{"artifacts": []any{input}}}}, "endpoints": []any{object{"startId": "deploy"}}}, []object{rule}, nil, nil, nil)
+			if review.check(named[0]).Status != "SATISFIED" || review.check(cs[ix]).Status != "SATISFIED" {
+				t.Error("valid upstream rejected")
+			}
+			for key, wrong := range map[string]string{"flowId": "elsewhere", "upstreamFlowId": "second", "upstreamStatus": "FAILED"} {
+				original := rule[key]
+				rule[key] = wrong
+				if review.check(named[0]).Status != "MISSING" {
+					t.Errorf("accepted wrong %s", key)
+				}
+				rule[key] = original
+			}
+			input["source"] = "RUN_PARAMETER"
+			if review.check(cs[ix]).Status != "MISSING" {
+				t.Error("accepted manual version")
+			}
+			review.rules = nil
+			input["source"] = "UPSTREAM"
+			if review.check(cs[ix]).Status != "MISSING" {
+				t.Error("accepted missing trigger")
+			}
+		}
+		for _, text := range []string{"使用上游 site-dist 目录", "复用上游 web/app 镜像", "不要由 start 成功触发并部署", "构建成功后发送通知", "打包成功后触发通知"} {
+			if cs, err := turn.namedDraftCriteria(f.q, f.project, text, nil); err != nil || len(cs) != 0 {
+				t.Errorf("%s: false producer %v %v", text, cs, err)
+			}
+		}
+		hidden := map[string]proposalScope{f.project: {conversationScope: conversationScope{DeniedActions: []string{"list_execution_flows"}}}}
+		checkPending := func(text string, scope map[string]proposalScope) {
+			t.Helper()
+			cs, err := turn.namedDraftCriteria(f.q, f.project, text, scope)
+			if err != nil || len(cs) != 1 || cs[0].Kind != "PRODUCER" || len(cs[0].IDs) != 0 || cs[0].Context != "" {
+				t.Errorf("%s: wrong evidence %v %v", text, cs, err)
+			}
+		}
+		checkPending("由 start 成功触发并引用上游产物", hidden)
+		checkPending("由 missing 成功触发并引用上游产物", nil)
+		checkPending("由 Build 成功触发并引用上游产物", nil)
+		f.def["flows"] = items(f.def["flows"])[1:]
+		f.put(t, "update execution_graphs set draft_json=? where project_id=?", encode(f.def), f.project)
+		checkPending("由 start 成功触发并引用上游产物", nil)
+		cs, err := turn.namedDraftCriteria(f.q, f.project, "由 Build 成功触发并引用上游产物", nil)
+		if err != nil || len(cs) != 1 || !slices.Equal(cs[0].IDs, []string{"second"}) {
+			t.Errorf("unique name %v %v", cs, err)
+		}
+	})
+}
+
+func TestAgentDraftReleaseApproval(t *testing.T) {
+	review := newDraftReview(object{
+		"nodes":     []any{object{"id": "start", "type": "START"}, object{"id": "review", "operation": "SOURCE_REVIEW"}, object{"id": "test", "operation": "CHECK"}, object{"id": "write", "operation": "SHELL", "shell": object{"command": "echo 等待人工审批"}}},
+		"endpoints": []any{object{"startId": "start"}},
+	}, nil, nil, nil, []string{"write"})
+	for _, text := range []string{"人工审批后再替换 JAR", "审批后切换版本", "先部署，等待人工审批，通过后切流", "main 推送触发构建，部署前手动确认", "上游成功 + 审批", "先执行检查，人工确认后再上线"} {
+		cs := draftTextCriteria(text)
+		found := false
+		for _, c := range cs {
+			if c.Kind == "RELEASE_APPROVAL" {
+				found = true
+				if check := review.check(c); check.Status != "MISSING" || !strings.Contains(check.Detail, "审批") {
+					t.Errorf("false approval evidence %+v", check)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("lost approval for %q", text)
+			continue
+		}
+		rec, _ := parseObject(encode(object{"definition": object{"requirements": review.inspect(cs)}}))
+		if !strings.Contains(draftReviewSummary(rec), "审批") {
+			t.Error("missing approval in summary")
+		}
+		if strings.Contains(text, "推送") && !slices.ContainsFunc(cs, func(c draftCriterion) bool { return c.Kind == "PUSH" }) {
+			t.Error("lost webhook")
+		}
+	}
+	for _, text := range []string{"仅手动启动", "手动确认启动", "源码审核", "检出后先人工确认源码", "无需审批后部署", "不需要人工审批", "取消部署前审批", "禁止自动部署，只构建", "不用手动审批，推送时构建"} {
+		for _, c := range draftTextCriteria(text) {
+			if c.Kind == "RELEASE_APPROVAL" {
+				t.Errorf("invented approval for %q", text)
+			}
+		}
+	}
+}
+
+func TestAgentDraftDeploymentFrequency(t *testing.T) {
+	review := newDraftReview(object{"nodes": []any{object{"id": "start", "type": "START"}, object{"id": "build", "operation": "BUILD"}, object{"id": "deploy", "operation": "SHELL"}}, "endpoints": []any{object{"startId": "start"}}}, nil, nil, nil, []string{"deploy"})
+	for _, tc := range []struct {
+		text          string
+		once, noBuild bool
+	}{
+		{"双仓并行构建，任一仓 main 推送后只部署一次。", true, false},
+		{"请先构建，汇合后仅部署 1 次", true, false},
+		{"禁止重新构建，推送后只部署一次", true, true},
+		{"只部署历史版本，不检出", false, true},
+		{"仅部署，使用选定产物", false, true},
+		{"轮询源码，未变更时不构建", false, false},
+	} {
+		cs := draftTextCriteria(tc.text)
+		got := func(kind string) bool {
+			return slices.ContainsFunc(cs, func(c draftCriterion) bool { return c.Kind == kind })
+		}
+		if got("NO_BUILD") != tc.noBuild || got("DEPLOY_ONCE") != tc.once {
+			t.Errorf("requirements for %q: %+v", tc.text, cs)
+		}
+		for _, c := range cs {
+			if c.Kind == "DEPLOY_ONCE" {
+				if check := review.check(c); check.Status != "PENDING" || !strings.Contains(check.Detail, "事件") {
+					t.Errorf("unsupported proof of deduplication: %+v", check)
+				}
+			}
+		}
+	}
+}

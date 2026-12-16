@@ -33,7 +33,14 @@ func TestAgentGraphNamedTarget(t *testing.T) {
 			}
 			return out
 		}
-		for _, prompt := range []string{"请在 build-01 上检出并构建", "在服务器「build-01」上轮询", "在build-01上构建"} {
+		for _, prompt := range []string{
+			"请在 build-01 上检出并构建", "在服务器「build-01」上轮询", "在build-01上构建",
+			"在 build-01 检出 dev 分支", "在 build-01 每分钟按 Asia/Shanghai 轮询测试仓库 stable 分支",
+			"在 build-01 上从 repo 检出 dev 分支", "在 build-01上每隔 5 分钟轮询测试仓库",
+			"用 build-01 检出 dev 分支", "请使用 build-01 检出 dev 分支", "在 build-01 使用项目仓库 main 分支",
+			"build-01 上开始节点设置变量", "在 build-01 上开始节点定义变量",
+			"【条件判断】build-01 上开始节点定义变量", "[demo] 在 build-01 上开始节点定义变量",
+		} {
 			out := generate(prompt, nil)
 			start := obj(items(at(out, "definition", "canvas", "nodes"))[0])
 			if encode(at(start, "start", "execution", "serverIds")) != encode([]string{id}) || encode(at(out, "binding", "serverIds")) != encode([]string{id}) {
@@ -46,20 +53,31 @@ func TestAgentGraphNamedTarget(t *testing.T) {
 				t.Fatal("target revision not pinned", err)
 			}
 		}
-		for _, prompt := range []string{"不要在 build-01 上构建", "在 build 上检出", "只在测试环境构建", "例如在 build-01 上构建", "运行时选择服务器，在 build-01 上构建", "分别生成两条执行链，在 build-01 上构建", "在 build-01 上构建，在 build-010 上部署"} {
+		for _, prompt := range []string{
+			"不要在 build-01 每分钟轮询仓库", "例如在 build-01 检出", "运行时选择服务器，在 build-01 轮询仓库",
+			"不要在 build-01 上构建", "在 build 上检出", "只在测试环境构建", "例如在 build-01 上构建",
+			"运行时选择服务器，在 build-01 上构建", "分别生成两条执行链，在 build-01 上构建", "在 build-01 上构建，在 build-010 上部署",
+			"不要用 build-01 检出", "例如用 build-01 检出", "在仓库 build-01 检出", "用 build 检出",
+		} {
 			if out := generate(prompt, nil); len(items(at(out, "binding", "serverIds"))) != 0 {
 				t.Errorf("unexpected inference for %s", prompt)
 			}
 		}
 		for _, key := range []string{"", project} {
 			scopes := map[string]proposalScope{key: {conversationScope: conversationScope{ServerIDs: []string{other}}}}
-			if out := generate("在 build-01 上检出", scopes); strings.Contains(encode(out), id) || strings.Contains(encode(out), "build-01") {
-				t.Error("leaked restricted server")
+			for _, prompt := range []string{"在 build-01 上检出", "在 build-01 每分钟按 Asia/Shanghai 轮询仓库"} {
+				if out := generate(prompt, scopes); strings.Contains(encode(out), id) || strings.Contains(encode(out), "build-01") {
+					t.Error("leaked restricted server")
+				}
 			}
 		}
 		turn := chatTurn{project: project, text: "不要在 build-01 上构建"}
 		if _, err := turn.graphSuggestion(f.q, object{"name": "build", "projectId": project, "serverIds": []any{id}, "buildCommand": "make"}, nil); err == nil {
 			t.Error("model supplied an explicitly excluded build server")
+		}
+		turn.text = "不要用 build-01 检出"
+		if _, err := turn.graphSuggestion(f.q, object{"name": "build", "projectId": project, "serverIds": []any{id}, "buildCommand": "make"}, nil); err == nil {
+			t.Error("model supplied an explicitly excluded checkout host")
 		}
 		generate("不要在 build-01 上构建，请在 build-010 上构建", nil, other)
 		grant := graphGrant{serverNames: map[string]string{id: "build-01", other: "build-010"}}
@@ -79,4 +97,12 @@ func TestAgentGraphNamedTarget(t *testing.T) {
 			t.Fatal("ambiguous name selected")
 		}
 	})
+}
+
+func TestAgentGraphHostContext(t *testing.T) {
+	for _, s := range []string{"用 Git 检出", "在当前项目中 检出", "使用仓库 main 分支", "在工作目录 检出", "在 dev 分支 检出", "在 GitLab 使用 main 分支"} {
+		if got := requestedDraftHosts(s).build.names; len(got) != 0 {
+			t.Errorf("unexpected host inference for %q: %v", s, got)
+		}
+	}
 }
