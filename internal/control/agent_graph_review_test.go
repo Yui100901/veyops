@@ -77,6 +77,38 @@ func TestAgentGraphReviewAndRepair(t *testing.T) {
 	})
 }
 
+func TestAgentGraphSharedImageAcrossConsumers(t *testing.T) {
+	criteria := draftTextCriteria("A 构建成功后 B、C 部署同一个镜像")
+	idx := slices.IndexFunc(criteria, func(c draftCriterion) bool { return c.Kind == "UPSTREAM_IMAGE" && c.Shared })
+	if idx < 0 {
+		t.Fatalf("lost common image requirement: %+v", criteria)
+	}
+	artifact := func(id string) object { return object{"artifactDefinitionId": id, "source": "UPSTREAM"} }
+	consumer := func(id, image string) object {
+		return object{"id": id, "start": object{"artifacts": []any{artifact(image)}}}
+	}
+	r := draftReview{
+		starts:      []object{{"id": "A"}, consumer("B", "web"), consumer("C", "api")},
+		definitions: map[string]object{"web": {"kind": "DOCKER_IMAGE"}, "api": {"kind": "DOCKER_IMAGE"}},
+		outputs:     []any{artifact("web"), artifact("api")},
+		rules: []object{
+			{"flowId": "B", "kind": "UPSTREAM", "upstreamFlowId": "A", "upstreamStatus": "SUCCESS"},
+			{"flowId": "C", "kind": "UPSTREAM", "upstreamFlowId": "A", "upstreamStatus": "SUCCESS"},
+		},
+	}
+	check := func(status string) {
+		t.Helper()
+		if got := r.check(criteria[idx]); got.Status != status {
+			t.Fatalf("want %s, got %+v", status, got)
+		}
+	}
+	check("MISSING")
+	r.starts[2] = consumer("C", "web")
+	check("SATISFIED")
+	r.rules[1]["upstreamFlowId"] = "other"
+	check("MISSING")
+}
+
 func TestAgentGraphNativeReview(t *testing.T) {
 	turn := chatTurn{text: "A 构建成功后 B、C 部署同一镜像"}
 	targets := requestedDraftHosts(turn.text)

@@ -337,12 +337,23 @@ func (r draftReview) check(c draftCriterion) draftCheck {
 			if c.Kind == "UPSTREAM_IMAGE" && at(item, "source") != "UPSTREAM" {
 				continue
 			}
+			// A union of all inputs cannot prove that each deployment uses
+			// the same image. Check the individual entries before counting.
+			if c.Shared && slices.ContainsFunc(scoped, func(s object) bool {
+				input := findObject(items(at(s, "start", "artifacts")), "artifactDefinitionId", key)
+				return input["source"] != "UPSTREAM" || !r.success(s)
+			}) {
+				continue
+			}
 			matches = append(matches, key)
 		}
 		if c.Count > 0 && len(matches) == c.Count || c.Count == 0 && len(matches) > 0 {
 			return ok(matches...)
 		}
 		result.Detail = "请核对已绑定的产物类型、数量和消费来源。"
+		if c.Shared {
+			result.Detail = "各部署入口须从同一成功上游引用相同的镜像定义。"
+		}
 	case "HISTORY", "SAME_RUN", "FIXED":
 		inputs := r.artifacts(c.Scope)
 		if len(inputs) == 0 {

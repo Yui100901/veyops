@@ -21,6 +21,7 @@ type draftCriterion struct {
 	Count   int      `json:"count,omitempty"`
 	IDs     []string `json:"ids,omitempty"`
 	Context string   `json:"context,omitempty"`
+	Shared  bool     `json:"shared,omitempty"`
 }
 
 var (
@@ -33,6 +34,7 @@ var (
 	draftNegativeParallel = regexp.MustCompile(`(?:禁止|不需要|不能|不要|不允许|无需|不)(?:再)?并[行发]`)
 	draftAfterSuccess     = regexp.MustCompile(`(?:上游|构建|编译|打包).{0,32}成功.{0,30}(?:部署|分发|发布|触发|下游)`)
 	draftManifest         = regexp.MustCompile(`(?i)(?:compose\s*|部署)清单`)
+	draftSharedImage      = regexp.MustCompile(`(?i)(?:同一(?:个|份|张)?|相同的?)\s*(?:Docker\s*)?镜像`)
 	draftArtifactCount    = regexp.MustCompile(`(?i)([0-9]{1,2}|[一二三四五六七八九十两])\s*[份个种项张套]\s*(?:docker\s*|compose\s*)?(镜像|清单|目录|文件)`)
 	draftResourceName     = regexp.MustCompile(`(变量集合|变量集|仓库|服务|产物|上游入口|上游执行链|上游)(?:名称)?(?:为|是|[:：])?\s*(?:[「“"\x60〈]([^」”"\x60〉\n]{1,100})[」”"\x60〉]|\s+([a-zA-Z0-9][A-Za-z0-9_./-]{0,99}))`)
 	draftNamedVersion     = regexp.MustCompile(`(?:产物版本|固定版本|版本ID|artifactId)\s*[:：=]?\s*([a-fA-F0-9-]{36})\b`)
@@ -153,8 +155,10 @@ func draftTextCriteria(text string) []draftCriterion {
 		if !hasManifest && draftManifest.MatchString(text) && (history || success || commonBuild.MatchString(text)) && !strings.Contains(text, "不需要清单") {
 			add("ARTIFACT_KIND", scope, "绑定 Compose 清单", "MANIFEST", 0)
 		}
-		if !hasImage && separate && strings.Contains(text, "镜像") {
-			add("UPSTREAM_IMAGE", "部署入口", "消费上游登记的同一镜像", "DOCKER_IMAGE", 0)
+		if separate && draftSharedImage.MatchString(text) {
+			result = append(result, draftCriterion{Kind: "UPSTREAM_IMAGE", Scope: "部署入口", Label: "各路消费上游登记的同一镜像", Match: "DOCKER_IMAGE", Shared: true})
+		} else if !hasImage && separate && strings.Contains(text, "镜像") {
+			add("UPSTREAM_IMAGE", "部署入口", "消费上游登记的镜像", "DOCKER_IMAGE", 0)
 		}
 	}
 	return result
