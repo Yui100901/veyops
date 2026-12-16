@@ -83,6 +83,14 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	if err != nil {
 		return nil, draftInputHint("serverIds 仅可填写不重复的服务器 UUID 数组，未指定服务器时请省略。")
 	}
+	targets, err := turn.resolveDraftHosts(q, args, scopes)
+	if err != nil {
+		return nil, err
+	}
+	servers, err = targets.fillSingle(args, servers)
+	if err != nil {
+		return nil, err
+	}
 	sets, err := agentGraphIDs(args, "environmentSetIds")
 	if err != nil || len(sets) > 40 {
 		return nil, draftInputHint("environmentSetIds 仅可填写不重复的变量集合 UUID 数组，最多 40 项。")
@@ -256,6 +264,9 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	if missingHistory || len(notes) > 0 && !turn.reviewedDraftIntent {
 		turn.reviewedDraftIntent = true
 		return nil, draftInputHint(strings.Join(notes, " "))
+	}
+	if len(targets.build.names) > len(targets.build.ids) || len(targets.deploy.names) > len(targets.deploy.ids) {
+		notes = append(notes, "无法唯一核实指定的执行目标，请确认授权范围内的服务器全名及连接配置。")
 	}
 	if len(candidates) > len(artifacts.proposed) {
 		notes = append(notes, "已复用项目中标识、名称、类型和路径一致的产物定义，未重复创建。")
