@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ArrowUpRight, Copy } from 'lucide-react';
 import './project-access-links.css';
-import { AddressProbeBadge } from './AddressProbe';
+import { AddressProbeActions } from './AddressProbe';
 import type { AddressProbeSummary } from './address-probe-data';
 
 export interface ProjectAccessLink {
@@ -23,8 +23,6 @@ export function projectAccessUrl(value: string) {
     return undefined;
   }
 }
-
-type AccessLink = ProjectAccessLink & { href: string };
 
 export async function copyProjectAccessUrl(url: string) {
   try {
@@ -52,63 +50,52 @@ export async function copyProjectAccessUrl(url: string) {
   }
 }
 
-type ProbeOptions = { projectId?: string; canEditProbes?: boolean; showProbeSettings?: boolean };
+type ProbeOptions = { projectId?: string; canEditProbes?: boolean };
 
-function AccessLinkList({
-  links,
+export function AddressActions({
+  link,
   projectId,
   canEditProbes,
-  showProbeSettings,
-}: { links: AccessLink[] } & ProbeOptions) {
+  changed,
+  onSaved,
+}: {
+  link: ProjectAccessLink;
+  changed?: boolean;
+  onSaved?: (summary: AddressProbeSummary | null) => void;
+} & ProbeOptions) {
   const [feedback, setFeedback] = useState('');
-
-  async function copyAddress(link: AccessLink) {
+  async function copyAddress() {
     const copied = await copyProjectAccessUrl(link.url);
     setFeedback(copied ? `已复制「${link.name}」的地址` : '复制失败，可手动选择完整地址并复制。');
   }
 
   return (
-    <>
-      <ul className="project-access-links">
-        {links.map((link) => (
-          <li className="project-access-actions" key={link.id}>
-            <a
-              className="project-access-link"
-              href={link.href}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label={`打开「${link.name}」（新标签页）`}
-            >
-              <strong>{link.name}</strong>
-              <ArrowUpRight size={16} aria-hidden="true" />
-            </a>
-            <button
-              type="button"
-              className="project-access-copy"
-              aria-label={`复制「${link.name}」的地址`}
-              onClick={() => void copyAddress(link)}
-            >
-              <Copy size={15} aria-hidden="true" />
-              复制
-            </button>
-            <AddressProbeBadge
-              addressId={link.id}
-              name={link.name}
-              probe={link.probe}
-              canEdit={canEditProbes}
-              showDisabled={showProbeSettings && canEditProbes}
-              projectId={projectId}
-            />
-            <code className="project-access-url">{link.url}</code>
-          </li>
-        ))}
-      </ul>
+    <div className="project-address-tools">
+      <button
+        type="button"
+        className="probe-badge project-access-copy"
+        aria-label={`复制「${link.name}」的地址`}
+        disabled={!projectAccessUrl(link.url)}
+        onClick={() => void copyAddress()}
+      >
+        <Copy size={14} aria-hidden="true" />
+        复制
+      </button>
+      <AddressProbeActions
+        addressId={link.id}
+        name={link.name}
+        probe={link.probe}
+        canEdit={canEditProbes}
+        projectId={projectId}
+        disabled={changed}
+        onSaved={onSaved}
+      />
       {feedback && (
         <p className="project-access-feedback" role="status">
           {feedback}
         </p>
       )}
-    </>
+    </div>
   );
 }
 
@@ -139,7 +126,24 @@ export function ProjectAccessLinks({
       {!links.length ? (
         <div className="project-access-empty">暂无访问地址</div>
       ) : (
-        <AccessLinkList links={links} {...probeOptions} />
+        <ul className="project-access-links">
+          {links.map((link) => (
+            <li className="project-access-actions" key={link.id}>
+              <a
+                className="project-access-link"
+                href={link.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`打开「${link.name}」（新标签页）`}
+              >
+                <strong>{link.name}</strong>
+                <ArrowUpRight size={16} aria-hidden="true" />
+              </a>
+              <code className="project-access-url">{link.url}</code>
+              <AddressActions link={link} {...probeOptions} />
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   );

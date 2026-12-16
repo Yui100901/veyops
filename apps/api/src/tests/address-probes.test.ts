@@ -102,7 +102,11 @@ async function checkProbes(url?: string) {
       .send({ ...config, serverId: randomUUID() })
       .expect(400);
     assert.equal((await viewer.get(path).expect(200)).body.data.summary, null);
-    await logged.patch(path).send(config).expect(200);
+    await logged
+      .patch(path)
+      .send({ ...config, expectedUrl: 'http://site.invalid/stale' })
+      .expect(409);
+    await logged.patch(path).send({ ...config, expectedUrl: a!.url }).expect(200);
     await logged
       .patch(path)
       .send({ ...config, enabled: false })

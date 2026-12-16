@@ -41,6 +41,7 @@ class DiagnosticInput {
 class SettingsInput implements ProbeSettings {
   @IsBoolean() enabled!: boolean;
   @IsInt() @Min(0) expectedRevision!: number;
+  @ValidateIf((_o, v) => v !== undefined) @IsString() @MaxLength(2048) expectedUrl?: string;
   @ValidateIf((_o, v) => v !== null) @IsUUID() serverId!: string | null;
   @IsInt() @Min(30) @Max(86400) intervalSeconds!: number;
   @IsInt() @Min(1) @Max(20) failureThreshold!: number;

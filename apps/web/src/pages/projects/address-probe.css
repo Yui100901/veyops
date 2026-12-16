@@ -32,10 +32,6 @@
   color: #794b05;
   background: #fff8ed;
 }
-.project-access-actions > .probe-badge {
-  grid-column: 1 / -1;
-  margin: 0 0.4rem 0.32rem;
-}
 .probe-body,
 .probe-settings,
 .probe-history {

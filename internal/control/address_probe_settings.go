@@ -41,7 +41,7 @@ func (q *request) probeSettings(lock bool) (object, error) {
 func (q *request) getAddressProbe() (any, error) { return q.probeSettings(false) }
 
 func (q *request) setAddressProbe() (any, error) {
-	b, err := q.body("enabled", "expectedRevision", "serverId", "intervalSeconds", "failureThreshold", "certificateWarningDays")
+	b, err := q.body("enabled", "expectedRevision", "expectedUrl", "serverId", "intervalSeconds", "failureThreshold", "certificateWarningDays")
 	if err != nil {
 		return nil, err
 	}
@@ -65,6 +65,17 @@ func (q *request) setAddressProbe() (any, error) {
 		return nil, err
 	}
 	rev := int64(b["expectedRevision"].(float64))
+	// An address with no probe row yet can change while its probe revision stays zero.
+	if rawURL, provided := b["expectedUrl"]; provided {
+		value, ok := rawURL.(string)
+		if !ok {
+			return nil, reject(400, "服务地址参数无效")
+		}
+		if value != field(old, "url") {
+			return nil, reject(409, "服务地址已变化，请载入最新设置")
+		}
+		delete(b, "expectedUrl") // Never include URL query parameters in the audit record.
+	}
 	if old["revision"] != rev {
 		return nil, reject(409, "地址探测设置已更新，请刷新后再保存")
 	}

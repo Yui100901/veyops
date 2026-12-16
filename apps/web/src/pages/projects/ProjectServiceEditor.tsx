@@ -5,8 +5,8 @@ import { DeleteIconButton, ErrorBanner, Field, Form, Modal } from '../../compone
 import { InlineEditor } from '../../InlineEditor';
 import { serviceTypeNames, type Service, type ServiceAddressBinding } from '../../models';
 import { BatchTargetPicker, useBatchTargetResources } from '../operations/CompactTargetPicker';
-import { ProjectAccessLinks, projectAccessUrl } from './ProjectAccessLinks';
-import { AddressProbeBadge } from './AddressProbe';
+import { AddressActions, ProjectAccessLinks, projectAccessUrl } from './ProjectAccessLinks';
+import type { AddressProbeSummary } from './address-probe-data';
 import { artifactKindLabel } from '../delivery/Delivery';
 import { deliveryPath } from '../delivery/delivery-route';
 import { ResourceCreateLink } from '../../ResourceCreateLink';
@@ -26,6 +26,7 @@ type AddressDraft = {
   name: string;
   url: string;
   binding?: ServiceAddressBinding;
+  probe?: AddressProbeSummary | null;
 };
 type AddressField = 'name' | 'url' | 'id' | 'binding';
 type AddressErrors = Record<string, Partial<Record<AddressField, string>>>;
@@ -551,14 +552,19 @@ export function ProjectServiceEditor({
                     )}
                   </Field>
                   {savedAddress && (
-                    <AddressProbeBadge
-                      addressId={savedAddress.id}
-                      name={savedAddress.name}
-                      disabled={savedAddress.url !== row.url || Boolean(savedAddress.binding) !== Boolean(row.binding)}
-                      probe={savedAddress.probe}
+                    <AddressActions
+                      link={{ ...row, id: savedAddress.id }}
+                      changed={
+                        savedAddress.url !== row.url ||
+                        Boolean(savedAddress.binding) !== Boolean(row.binding)
+                      }
                       projectId={projectId}
-                      canEdit
-                      showDisabled
+                      canEditProbes
+                      onSaved={(probe) =>
+                        setRows((current) =>
+                          current.map((item) => item.id === savedAddress.id ? { ...item, probe } : item),
+                        )
+                      }
                     />
                   )}
                   {errors[row.key]?.id && (

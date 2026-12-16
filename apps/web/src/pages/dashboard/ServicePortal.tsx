@@ -1,6 +1,7 @@
 import { useEffect, useId, useState, type FormEvent } from 'react';
 import { ArrowUpRight, Check, ChevronDown, Search, Star } from 'lucide-react';
 import { api, message, refreshResourceLists, useResource } from '../../api';
+import { useResourceRole } from '../../ResourceCreateLink';
 import { ErrorBanner, Modal, Section } from '../../components';
 import {
   ProjectAccessLinks,
@@ -128,6 +129,7 @@ function ServiceCard({
   busy: boolean;
   toggle: (service: PortalService) => void;
 }) {
+  const role = useResourceRole();
   const title = useId();
   const primary = service.addresses[0];
   const href = primary && projectAccessUrl(primary.url);
@@ -166,6 +168,7 @@ function ServiceCard({
         title=""
         showEmpty
         projectId={service.projectId}
+        canEditProbes={role === 'ADMIN' || role === 'OPERATOR'}
       />
     </article>
   );
