@@ -111,6 +111,9 @@ func TestAgentGraphManifestHints(t *testing.T) {
 
 func TestAgentDraftNamedBranch(t *testing.T) {
 	for text, want := range map[string]string{
+		"检出 dev 分支，不要生成示例脚本。":                      "dev",
+		"分支为 dev。无需输出示例代码。":                        "dev",
+		"dev 分支仅作示例。":                              "",
 		"在 qa worker-a 上检出 dev 分支，只构建，不部署。不要生成探针。": "dev",
 		"请用 Git 分支为 dev，只生成草稿。不要发布。":               "dev",
 		"使用分支：refs/heads/feat/foo。不要生成探针。":         "feat/foo",
@@ -255,7 +258,7 @@ func TestAgentGraphTagScope(t *testing.T) {
 }
 
 func TestAgentGraphPollOnChange(t *testing.T) {
-	const prompt = "在 qa worker-b 每分钟按 Asia/Shanghai 轮询测试仓库 stable 分支，首次记录基线，不变不构建。变更时检出并生成文件。请处理轮询触发器。不要生成探针。"
+	const prompt = "在 qa worker-b 每分钟按 Asia/Shanghai 轮询测试仓库 stable 分支，首次记录基线，不变不构建。变更时检出并生成文件。请处理轮询触发器。不要生成示例脚本。"
 	if got := requestedDraftHosts(prompt).build.names; len(got) != 1 || got[0] != "qa worker-b" {
 		t.Fatalf("lost polling host: %v", got)
 	}
@@ -306,6 +309,9 @@ func TestAgentGraphPollOnChange(t *testing.T) {
 
 func TestAgentGraphConditionalSkip(t *testing.T) {
 	for prompt, want := range map[string]bool{
+		"轮询仓库，无变化，不构建。变更时构建。":      false,
+		"轮询仓库，没变时, 不重新构建。":         false,
+		"轮询仓库，无变化，不构建。禁止在目标机重新构建。": true,
 		"轮询仓库，无变化不重新构建":            false,
 		"轮询仓库，未变更时不构建":             false,
 		"轮询仓库，未发生变化就不打包":           false,

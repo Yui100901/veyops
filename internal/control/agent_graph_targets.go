@@ -51,7 +51,7 @@ func requestedDraftHosts(text string) draftHostRequest {
 	}
 	// A prohibition on rebuilding downstream is not a negative target.
 	text = strings.NewReplacer("不能在目标机重新构建", "", "禁止在目标机重新构建", "", "不要在目标机重新构建", "").Replace(text)
-	if draftAmbiguousHost.MatchString(text) {
+	if draftAmbiguousHost.MatchString(draftExampleOptOut.ReplaceAllString(text, "")) {
 		return draftHostRequest{}
 	}
 	var targets draftHostRequest
