@@ -20,12 +20,17 @@
   padding: var(--surface-inset);
 }
 
+/* Form already owns the body inset and footer divider. */
+.workbench-section-body:has(> form:only-child > .form-body) {
+  padding: 0;
+}
+
 .workbench-section-body--compact {
   padding-block: max(8px, calc(var(--surface-inset) * 0.65));
 }
 
 .workbench-filterbar {
-  --workbench-control-height: 36px;
+  --workbench-control-height: var(--control-height);
   display: grid;
   align-items: end;
   gap: 8px 12px;
@@ -38,7 +43,8 @@
   margin: 0;
 }
 
-.workbench-filterbar :is(input:not([type='checkbox']), select, .button, .checkbox-row) {
+.workbench-filterbar :is(input:not([type='checkbox']), select, .button, .checkbox-row),
+.workbench-filterbar .button.small {
   min-block-size: var(--workbench-control-height);
 }
 
@@ -48,6 +54,21 @@
   align-items: center;
   gap: 6px;
   min-inline-size: 0;
+}
+
+.workbench-actions > .field,
+.heading-actions > .field,
+.row-actions > .field {
+  margin-block: 0;
+}
+
+/* Normalize compact icon and text actions inside the same row. */
+:is(.row-actions, .heading-actions, .workbench-actions) > .button.icon-button.small {
+  inline-size: 36px;
+  min-inline-size: 36px;
+  block-size: 36px;
+  min-block-size: 36px;
+  padding: 0;
 }
 
 .workbench-tabs {
