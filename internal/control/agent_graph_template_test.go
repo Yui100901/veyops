@@ -116,3 +116,86 @@ func TestAgentGraphEditOneVersion(t *testing.T) {
 		}
 	})
 }
+
+func TestAgentGraphSelectedBranchSnapshot(t *testing.T) {
+	controlDatabases(t, func(t *testing.T, driver, loc string) {
+		f := setupChat(t, driver, loc)
+		f.q.user = User{ID: "u", Role: "ADMIN"}
+		project, repo, other := uuid.NewString(), uuid.NewString(), uuid.NewString()
+		f.put(t, "insert into projects(id,name,slug,created_by,created_at,updated_at) values(?,'demo','demo','u',1,1)", project)
+		for i, id := range []string{repo, other} {
+			f.put(t, "insert into repositories(id,project_id,name,clone_url,default_branch,created_at,updated_at) values(?,?,?,?,'dev',1,1)", id, project, []string{"web", "api"}[i], "https://example.test/"+id+".git")
+		}
+		turn := chatTurn{project: project}
+		sha := strings.Repeat("a", 40)
+		analysis, err := turn.repositoryGrant(f.q, object{"projectId": project, "repositoryId": repo, "branch": "dev"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		analysis.sha = sha
+		turn.rememberAnalysis(repo, analysis)
+		args := object{"projectId": project, "name": "build", "buildCommand": "make"}
+		pick := func(locked object) {
+			turn.text = "按内置模板「BUILD_ONLY」为项目 " + project + " 起草执行链。\n画布已选参数 " + encode(locked) + "\n检出 dev 分支，只构建。"
+		}
+		dev := object{"kind": "BRANCH", "value": "dev"}
+		selected := object{"repositoryId": repo, "ref": dev}
+		pick(selected)
+		out, err := turn.graphSuggestion(f.q, args, nil)
+		if err != nil {
+			t.Fatal("cannot omit the prefilled ref:", err)
+		}
+		def, _ := parseObject(encode(out["definition"]))
+		start := findObject(items(at(def, "canvas", "nodes")), "type", "START")
+		src := obj(items(at(start, "start", "sources"))[0])
+		chk := findObject(items(def["requirements"]), "kind", "BRANCH")
+		if src["repositoryId"] != repo || at(src, "ref", "kind") != "COMMIT" || at(src, "ref", "value") != sha || chk["status"] != "SATISFIED" || chk["commit"] != sha || at(def, "templateAdvice", "parameters", "ref", "value") != sha {
+			t.Fatalf("lost branch evidence: %v %v", src, chk)
+		}
+		pick(object{"repositoryId": other, "additionalSources": []any{selected}})
+		out, err = turn.graphSuggestion(f.q, args, nil)
+		if err != nil {
+			t.Fatal("additional source", err)
+		}
+		def, _ = parseObject(encode(out["definition"]))
+		start = findObject(items(at(def, "canvas", "nodes")), "type", "START")
+		src = findObject(items(at(start, "start", "sources")), "repositoryId", repo)
+		if at(src, "ref", "kind") != "COMMIT" || at(src, "ref", "value") != sha {
+			t.Fatal("cross-repository evidence", src)
+		}
+		for _, wrong := range []object{{"kind": "BRANCH", "value": "test"}, {"kind": "TAG", "value": "dev"}, {"kind": "COMMIT", "value": strings.Repeat("b", 40)}} {
+			pick(object{"repositoryId": repo, "ref": wrong})
+			if _, err := turn.graphSuggestion(f.q, args, nil); err == nil || strings.Contains(err.Error(), "省略 ref") {
+				t.Errorf("invalid canvas correction: %v %v", wrong, err)
+			}
+		}
+		pick(selected)
+		args["triggers"] = []any{object{"kind": "WEBHOOK", "name": "dev", "ref": "refs/heads/dev", "webhookProtocol": "GITEA"}}
+		out, err = turn.graphSuggestion(f.q, args, nil)
+		if err != nil {
+			t.Fatal("webhook", err)
+		}
+		def, _ = parseObject(encode(out["definition"]))
+		start = findObject(items(at(def, "canvas", "nodes")), "type", "START")
+		src = obj(items(at(start, "start", "sources"))[0])
+		if at(src, "ref", "kind") != "BRANCH" || at(src, "ref", "value") != "dev" || at(items(def["trackedBranches"])[0], "commitSha") != sha {
+			t.Fatalf("moving webhook was pinned: %v", src)
+		}
+		delete(args, "triggers")
+		turn.page = object{"kind": "REPOSITORY", "repositoryId": repo, "commitSha": sha}
+		if _, err := turn.graphSuggestion(f.q, args, nil); err == nil {
+			t.Error("accepted branch on a commit-pinned page")
+		}
+		turn.page = nil
+		turn.text = "创建构建"
+		args["repositoryId"], args["ref"] = repo, dev
+		if _, err := turn.graphSuggestion(f.q, args, nil); err == nil {
+			t.Error("accepted model-supplied floating branch")
+		}
+		pick(selected)
+		f.put(t, "update repositories set updated_at=2 where id=?", repo)
+		if _, err := turn.graphSuggestion(f.q, args, nil); err == nil {
+			t.Error("ignored repository revision drift")
+		}
+	})
+}

@@ -266,7 +266,17 @@ func (turn *chatTurn) draftSources(q *request, args, def object) ([]object, erro
 			}
 		} else if sha != "" {
 			if src["ref"] != nil && (ref["kind"] != "COMMIT" || ref["value"] != sha) {
-				return nil, draftInputHint("该仓库已锁定提交。省略 ref 即可沿用本轮分析的提交，不能再改用分支或标签。")
+				if !turn.canvasLocksRef(id, ref) {
+					return nil, draftInputHint("该仓库已锁定提交。省略 ref 即可沿用本轮分析的提交，不能再改用分支或标签。")
+				}
+				// Preserve the inspected SHA, never turn a pinned checkout into
+				// a floating branch. A different ref needs its own evidence.
+				if ref["kind"] != "BRANCH" || field(turn.page, "commitSha") != "" || evidence.branch == "" {
+					return nil, draftInputHint("画布所选版本与固定提交冲突。请在画布选择同一提交，或在未固定提交的会话中重新分析所选版本。")
+				}
+				if ref["value"] != evidence.branch || evidence.sha != sha {
+					return nil, draftInputHint("画布所选分支与本轮分析不一致。请用 advise_project 重新分析所选仓库和分支，或返回画布调整分支。")
+				}
 			}
 			src["ref"] = object{"kind": "COMMIT", "value": sha}
 		}
