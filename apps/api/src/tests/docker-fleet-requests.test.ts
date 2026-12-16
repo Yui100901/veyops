@@ -7,6 +7,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { createConnection, type AddressInfo } from 'node:net';
 import { Server, utils } from 'ssh2';
@@ -73,8 +74,14 @@ async function verify(t: TestContext, url?: string) {
     if (path === '/volumes/spare') return res.end(JSON.stringify(vol('spare')));
     res.writeHead(404).end();
   });
-  await new Promise<void>((r) => daemon.listen(0, '127.0.0.1', r));
-  const key = utils.generateKeyPairSync('ed25519');
+  daemon.listen(0, '127.0.0.1');
+  await once(daemon, 'listening');
+  t.after(() => {
+    daemon.closeAllConnections();
+    daemon.close();
+  });
+  // ssh2 1.17 can truncate a leading zero in an Ed25519 public key.
+  const key = utils.generateKeyPairSync('ecdsa', { bits: 256 });
   const sshd = new Server({ hostKeys: [key.private] }, (client) => {
     client.on('error', () => {});
     client.on('authentication', (a) =>
@@ -101,11 +108,10 @@ async function verify(t: TestContext, url?: string) {
       peer.pipe(channel).pipe(peer);
     });
   });
-  await new Promise<void>((r) => sshd.listen(0, '127.0.0.1', r));
+  sshd.listen(0, '127.0.0.1');
+  await once(sshd, 'listening');
   t.after(() => {
     sshd.close();
-    daemon.closeAllConnections();
-    daemon.close();
   });
   const ssh = {
     withDocker: async (
