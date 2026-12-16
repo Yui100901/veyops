@@ -21,10 +21,22 @@ func flowTemplateCatalog() []object {
 		if id == "FROM_UPSTREAM" || id == "BUILD_DISTRIBUTE" || id == "SPLIT_DEPLOY" {
 			defaults["upstreamStatus"], defaults["enabled"] = "SUCCESS", false
 		}
+		manual := strings.Fields("name " + required)
+		for i, entry := range manual {
+			manual[i] = strings.TrimSuffix(entry, "|newArtifacts")
+		}
+		if id == "FROM_UPSTREAM" || id == "BUILD_DISTRIBUTE" || id == "SPLIT_DEPLOY" {
+			manual = append(manual, "serverIds")
+			if id == "FROM_UPSTREAM" {
+				manual = append(manual, "triggers[].upstreamFlowId")
+			} else {
+				manual = append(manual, "downstream[].serverIds")
+			}
+		}
 		return object{
 			"id": id, "name": name, "description": description, "entries": paths,
 			"artifactTypes": []string{"DIRECTORY", "FILE", "DOCKER_IMAGE"},
-			"required":      strings.Fields(required), "optional": strings.Fields("serverIds environmentSetIds " + optional),
+			"required":      strings.Fields("name " + required), "manualRequired": manual, "optional": strings.Fields("serverIds environmentSetIds " + optional),
 			"defaults": defaults, "conflicts": strings.Fields(conflicts),
 		}
 	}
