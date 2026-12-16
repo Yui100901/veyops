@@ -77,6 +77,9 @@ func (turn *chatTurn) prepareDraftTemplate(q *request, args object, scopes map[s
 		input["templateId"] = id
 		if err := prepareFlowTemplate(input); err != nil {
 			if selected {
+				if err == errTemplateNeedsProducer && len(items(input["triggers"])) == 0 {
+					return nil, turn.missingProducerHint(errTemplateNeedsProducer)
+				}
 				return nil, err
 			}
 			advice["reason"] = "保留原生步骤，推荐模板需要补充配置。" + err.Error()
