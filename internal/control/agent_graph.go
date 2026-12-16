@@ -70,7 +70,7 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 		return nil, err
 	}
 	project := field(args, "projectId")
-	if !known(args, "projectId", "name", "repositoryId", "ref", "serviceId", "newService", "serverIds", "environmentSetIds", "artifactIds", "newArtifacts", "installCommand", "buildCommand", "dockerfilePath", "deployCommand", "sourceReview", "sourceDotenv", "parallel", "condition", "steps", "artifactInputs", "additionalSources", "imageSlug", "triggers", "downstream", "postDeployChecks") {
+	if !known(args, "projectId", "name", "repositoryId", "ref", "serviceId", "newService", "serverIds", "environmentSetIds", "artifactIds", "newArtifacts", "installCommand", "buildCommand", "dockerfilePath", "deployCommand", "sourceReview", "sourceDotenv", "parallel", "condition", "steps", "artifactInputs", "additionalSources", "imageSlug", "triggers", "downstream", "preBuildChecks", "postDeployChecks") {
 		return nil, draftInputHint("含有未支持的字段，请只提交工具声明的参数，单独说明无法配置的步骤。")
 	}
 	if !agentPolicyID(project) || !stringField(args, "name", 1, 100, false) || strings.TrimSpace(field(args, "name")) == "" {
@@ -255,6 +255,9 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 		}
 		add("SOURCE_REVIEW", "源码审核")
 	}
+	if err = graph.checks(args, "preBuildChecks"); err != nil {
+		return nil, err
+	}
 	builds := draftBuilds{directory: grant.directory, images: map[string]string{}}
 	build := selectFields(args, "installCommand", "buildCommand", "dockerfilePath")
 	if len(build) > 0 {
@@ -265,6 +268,9 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	if err = builds.stages(&graph, args, config); err != nil {
 		return nil, err
 	}
+	if len(items(args["preBuildChecks"])) > 0 && !slices.ContainsFunc(graph.nodes, func(n object) bool { return n["operation"] == "BUILD" }) {
+		return nil, draftInputHint("独立的构建前检查需要同一入口的 BUILD 节点。")
+	}
 	var deployments []string
 	if args["deployCommand"] != nil {
 		deploy := add("SHELL", "部署命令")
@@ -273,7 +279,7 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	} else if len(build) == 0 && len(items(args["parallel"])) == 0 && len(items(args["steps"])) == 0 && args["condition"] == nil {
 		return nil, draftInputHint("至少提供一个构建、分支、步骤或部署命令。")
 	}
-	if err = graph.postDeployChecks(args); err != nil {
+	if err = graph.checks(args, "postDeployChecks"); err != nil {
 		return nil, err
 	}
 	var artifacts draftArtifacts

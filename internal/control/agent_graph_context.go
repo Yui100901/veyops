@@ -71,6 +71,9 @@ definition.requirements 按实际绑定列出用户的明确条件。MISSING 是
 	if mentions("cmake") {
 		result += " CMake 交付安装目录时，配置、构建和 ctest 成功后用 cmake --install 指向工作区独立目录（未指定时可用 stage），登记该目录。未要求部署时不创建服务。"
 	}
+	if requiresPreBuildCheck(turn.text) {
+		result += " 用户要求先独立检查再构建。文件检查填 preBuildChecks 数组，每项填 name 和 command，在构建前运行。顶层 buildCommand 先于 steps，不能在 steps 中补前置检查。"
+	}
 	if requiresPostDeployCheck(turn.text) {
 		result += " 用户明确要求独立后置检查。在同一入口用 deployCommand 执行部署，用 postDeployChecks 数组在部署后逐项检查，每项只填 name 和 command。steps 位于部署之前，不可放后置检查。"
 	}

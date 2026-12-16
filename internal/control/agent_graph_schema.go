@@ -36,7 +36,8 @@ func graphToolSchema(admin, tags bool) object {
 	output := fields(object{"name": text, "slug": text, "kind": enum("DIRECTORY", "FILE", "DOCKER_IMAGE"), "relativePath": text, "source": enum("CURRENT", "RUN_PARAMETER")}, "name", "slug", "kind")
 	ref := fields(object{"kind": enum("BRANCH", "TAG", "COMMIT"), "value": text}, "kind", "value")
 	step := fields(object{"name": text, "kind": enum("BUILD", "SHELL", "CHECK"), "command": text, "directory": text, "dockerfilePath": text, "imageSlug": text}, "name", "kind")
-	postChecks := list(fields(object{"name": text, "command": text, "directory": text}, "name", "command"), 20, "部署命令完成后依次执行的独立 CHECK。每项填写 name、command，可用工作区相对路径 directory。")
+	check := fields(object{"name": text, "command": text, "directory": text}, "name", "command")
+	postChecks := list(check, 20, "部署命令完成后依次执行的独立 CHECK。每项填写 name、command，可用工作区相对路径 directory。")
 	branch := fields(object{"name": text, "steps": list(step, 8, "")}, "name", "steps")
 	route := fields(object{"name": text, "value": text, "command": text}, "name", "command")
 	input := fields(object{"artifactDefinitionId": text, "source": enum("RUN_PARAMETER", "FIXED", "UPSTREAM", "CURRENT"), "artifactId": text}, "artifactDefinitionId", "source")
@@ -55,6 +56,7 @@ func graphToolSchema(admin, tags bool) object {
 		"condition":        fields(object{"parameterKey": text, "defaultValue": text, "cases": list(route, 10, "每项提供 value 和命令"), "fallback": route}, "parameterKey", "defaultValue", "cases", "fallback"),
 		"steps":            list(step, 20, "顺序追加。BUILD 的 command 在首仓目录执行，dockerfilePath 相对该目录。SHELL、CHECK 在工作区执行。显式 directory 均相对工作区。"),
 		"deployCommand":    deploy,
+		"preBuildChecks":   list(check, 20, "在检出和源码审核后、第一项构建前执行的独立 CHECK。每项填写 name、command，可用工作区相对路径 directory。"),
 		"postDeployChecks": postChecks,
 	}
 	var idsByRole []string
@@ -66,7 +68,7 @@ func graphToolSchema(admin, tags bool) object {
 	}
 	props["templateId"] = enum(idsByRole...)
 	obj(props["templateId"])["description"] = "使用画布指定或与需求匹配的模板，填写对应参数及实际命令。没有适合模板时省略此项，保留原生步骤。"
-	note := "一次生成待采用的原生执行图，不发布或运行。顺序为检出、源码审核、可选构建、并行或条件分支与汇合、steps、deployCommand、postDeployChecks、登记。简单链只填需要的字段。已有服务用 serviceId，新服务用 newService。勿引用未采用候选的资源 ID。服务器可不选。只部署时可不选仓库。分析过仓库省略 ref 自动固定提交。所有命令使用 /bin/sh -c、set -eu，不用 pipefail。禁止凭据。"
+	note := "一次生成待采用的原生执行图，不发布或运行。顺序为检出、源码审核、preBuildChecks、可选构建、并行或条件分支与汇合、steps、deployCommand、postDeployChecks、登记。简单链只填需要的字段。已有服务用 serviceId，新服务用 newService。勿引用未采用候选的资源 ID。服务器可不选。只部署时可不选仓库。分析过仓库省略 ref 自动固定提交。所有命令使用 /bin/sh -c、set -eu，不用 pipefail。禁止凭据。"
 	if admin {
 		rule := fields(object{
 			"kind": enum("WEBHOOK", "CRON", "API", "UPSTREAM"), "name": text,

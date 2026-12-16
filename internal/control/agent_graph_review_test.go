@@ -327,3 +327,56 @@ func TestAgentGraphPostDeployChecks(t *testing.T) {
 		inspect("SATISFIED")
 	})
 }
+
+func TestAgentGraphPreBuildChecks(t *testing.T) {
+	const kind = "CHECK_BEFORE_BUILD"
+	for _, text := range []string{"仅构建后独立检查", "无需在构建前单独检查文件", "先建独立检查节点，不需要构建", "先检查，再部署", "构建前执行脚本"} {
+		if slices.ContainsFunc(draftTextCriteria(text), func(c draftCriterion) bool { return c.Kind == kind }) {
+			t.Errorf("unexpected pre-build check in %q", text)
+		}
+	}
+	controlDatabases(t, func(t *testing.T, driver, loc string) {
+		f := setupChat(t, driver, loc)
+		f.q.user = User{ID: "u", Role: "ADMIN"}
+		p := uuid.NewString()
+		f.put(t, "insert into projects(id,name,slug,created_by,created_at,updated_at) values(?,'demo','demo','u',1,1)", p)
+		turn := chatTurn{project: p, text: "先建独立检查节点验证 README.md 非空。构建目录，部署后单独检查首页。"}
+		args := object{"projectId": p, "name": "site", "buildCommand": "make", "deployCommand": "./release.sh", "postDeployChecks": []any{object{"name": "首页", "command": "./check.sh"}}}
+		inspect := func(want string) object {
+			t.Helper()
+			out, err := turn.graphSuggestion(f.q, args, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec, _ := parseObject(encode(out))
+			checks := items(at(rec, "definition", "requirements"))
+			if findObject(checks, "kind", kind)["status"] != want || findObject(checks, "kind", "CHECK_AFTER_DEPLOY")["status"] != "SATISFIED" {
+				t.Fatalf("check order: want %s, got %v", want, checks)
+			}
+			return rec
+		}
+		args["steps"] = []any{object{"kind": "CHECK", "name": "构建前检查", "command": "test -s README.md"}}
+		if plan := nextDraftRepair(inspect("MISSING")); plan == nil || !slices.Contains(plan.fields, "preBuildChecks") {
+			t.Fatal("missing repair field")
+		}
+		delete(args, "steps")
+		args["preBuildChecks"] = []any{object{"name": "检查文件", "command": "test -s README.md"}}
+		rec := inspect("SATISFIED")
+		canvas := obj(at(rec, "definition", "canvas"))
+		nodes := items(canvas["nodes"])
+		if len(nodes) != 6 || at(nodes[1], "operation") != "CHECK" || at(nodes[2], "operation") != "BUILD" || at(nodes[3], "operation") != "SHELL" || at(nodes[4], "operation") != "CHECK" {
+			t.Fatal("unexpected pre/post sequence")
+		}
+		canvas["edges"] = append(items(canvas["edges"]), object{"from": at(nodes[0], "id"), "to": at(nodes[2], "id")})
+		if _, err := f.q.recheckDraft(p, obj(rec["definition"]), canvas, obj(rec["binding"])); err == nil {
+			t.Error("accepted preflight bypass")
+		}
+		delete(args, "buildCommand")
+		if _, err := turn.graphSuggestion(f.q, args, nil); err == nil {
+			t.Fatal("standalone preflight without any build")
+		}
+		delete(args, "preBuildChecks")
+		args["steps"] = []any{object{"kind": "CHECK", "name": "验证", "command": "test -s README.md"}, object{"kind": "BUILD", "name": "生成目录", "command": "make"}}
+		inspect("SATISFIED")
+	})
+}

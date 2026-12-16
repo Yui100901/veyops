@@ -409,6 +409,11 @@ func (r draftReview) check(c draftCriterion) draftCheck {
 			}
 		}
 		return ok(proof...)
+	case "CHECK_BEFORE_BUILD":
+		if evidence := r.preBuildEvidence(); len(evidence) > 0 {
+			return ok(evidence...)
+		}
+		result.Detail = "请在构建前单独添加检查，确认没有绕过检查的构建路径。"
 	case "CHECK_AFTER_DEPLOY":
 		if evidence := r.postDeployEvidence(); len(evidence) > 0 {
 			return ok(evidence...)
@@ -505,6 +510,33 @@ func draftDefinitionIDs(canvas object) []string {
 		}
 	}
 	return ids
+}
+
+// Every reachable build in the main entry must pass the preflight.
+// A branch-local check cannot stand in for a shared prerequisite.
+func (r draftReview) preBuildEvidence() []string {
+	if len(r.starts) == 0 {
+		return nil
+	}
+	root := field(r.starts[0], "id")
+	end := field(obj(items(r.canvas["endpoints"])[0]), "endId")
+	var builds []string
+	for _, v := range items(r.canvas["nodes"]) {
+		id := field(obj(v), "id")
+		if at(v, "operation") == "BUILD" && r.reaches(root, id, "") && r.reaches(id, end, "") {
+			builds = append(builds, id)
+		}
+	}
+	if len(builds) == 0 {
+		return nil
+	}
+	for _, v := range items(r.canvas["nodes"]) {
+		check := field(obj(v), "id")
+		if at(v, "operation") == "CHECK" && !slices.ContainsFunc(builds, func(build string) bool { return r.reaches(root, build, check) }) {
+			return append([]string{check}, builds...)
+		}
+	}
+	return nil
 }
 
 // A check on a parallel branch, a preflight with a convincing name or an

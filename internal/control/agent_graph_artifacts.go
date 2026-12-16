@@ -123,7 +123,7 @@ func (a *draftArtifacts) downstream(canvas object, raw []any, service string, ba
 		start := g.add("START", field(child, "name"))
 		start["start"] = config
 		g.add("SHELL", "部署命令")["shell"] = object{"command": child["deployCommand"]}
-		if err := g.postDeployChecks(child); err != nil {
+		if err := g.checks(child, "postDeployChecks"); err != nil {
 			return nil, err
 		}
 		g.add("END", "完成")["finish"] = object{"workspaceRetention": "KEEP_ON_FAILURE"}
