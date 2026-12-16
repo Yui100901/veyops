@@ -66,7 +66,7 @@ func draftBindings(args object, hosts, sets, outputs []string) (object, error) {
 	targets := slices.Clone(hosts)
 	for i, v := range items(args["downstream"]) {
 		child := obj(v)
-		if !known(child, "name", "serverIds", "serviceId", "artifactSlugs", "deployCommand") || !draftName(child) || len(items(child["artifactSlugs"])) < 1 || len(items(child["artifactSlugs"])) > 20 {
+		if !known(child, "name", "serverIds", "serviceId", "artifactSlugs", "deployCommand", "postDeployChecks") || !draftName(child) || len(items(child["artifactSlugs"])) < 1 || len(items(child["artifactSlugs"])) > 20 {
 			return nil, draftInputHint("downstream 每项需要名称、来自本次输出的 artifactSlugs、部署命令 deployCommand，可选已登记的服务和服务器。")
 		}
 		if err := checkDraftCommand(child, "deployCommand", fmt.Sprintf("downstream[%d].", i)); err != nil {

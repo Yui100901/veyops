@@ -70,7 +70,7 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 		return nil, err
 	}
 	project := field(args, "projectId")
-	if !known(args, "projectId", "name", "repositoryId", "ref", "serviceId", "newService", "serverIds", "environmentSetIds", "artifactIds", "newArtifacts", "installCommand", "buildCommand", "dockerfilePath", "deployCommand", "sourceReview", "sourceDotenv", "parallel", "condition", "steps", "artifactInputs", "additionalSources", "imageSlug", "triggers", "downstream") {
+	if !known(args, "projectId", "name", "repositoryId", "ref", "serviceId", "newService", "serverIds", "environmentSetIds", "artifactIds", "newArtifacts", "installCommand", "buildCommand", "dockerfilePath", "deployCommand", "sourceReview", "sourceDotenv", "parallel", "condition", "steps", "artifactInputs", "additionalSources", "imageSlug", "triggers", "downstream", "postDeployChecks") {
 		return nil, draftInputHint("含有未支持的字段，请只提交工具声明的参数，单独说明无法配置的步骤。")
 	}
 	if !agentPolicyID(project) || !stringField(args, "name", 1, 100, false) || strings.TrimSpace(field(args, "name")) == "" {
@@ -272,6 +272,9 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 		deployments = append(deployments, field(deploy, "id"))
 	} else if len(build) == 0 && len(items(args["parallel"])) == 0 && len(items(args["steps"])) == 0 && args["condition"] == nil {
 		return nil, draftInputHint("至少提供一个构建、分支、步骤或部署命令。")
+	}
+	if err = graph.postDeployChecks(args); err != nil {
+		return nil, err
 	}
 	var artifacts draftArtifacts
 	if err = artifacts.collect(args, grant, outputs, builds, candidates); err != nil {

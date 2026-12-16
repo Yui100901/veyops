@@ -409,6 +409,11 @@ func (r draftReview) check(c draftCriterion) draftCheck {
 			}
 		}
 		return ok(proof...)
+	case "CHECK_AFTER_DEPLOY":
+		if evidence := r.postDeployEvidence(); len(evidence) > 0 {
+			return ok(evidence...)
+		}
+		result.Detail = "请在每个部署入口的部署命令之后单独添加检查节点，确保所有路径都经过该检查。"
 	case "PARALLEL_JOIN", "CHECK_BEFORE_DEPLOY":
 		op := "PARALLEL"
 		if c.Kind == "CHECK_BEFORE_DEPLOY" {
@@ -500,4 +505,42 @@ func draftDefinitionIDs(canvas object) []string {
 		}
 	}
 	return ids
+}
+
+// A check on a parallel branch, a preflight with a convincing name or an
+// optional path does not verify the deployed service. Check each entry.
+func (r draftReview) postDeployEvidence() []string {
+	var proof []string
+	for _, deploy := range r.deployments {
+		if r.nodes[deploy]["operation"] != "SHELL" {
+			return nil
+		}
+		end := ""
+		for _, raw := range items(r.canvas["endpoints"]) {
+			start := field(obj(raw), "startId")
+			if r.reaches(start, deploy, "") {
+				end = field(obj(raw), "endId")
+				if r.reaches(start, end, deploy) {
+					return nil
+				}
+				break
+			}
+		}
+		if end == "" || !r.reaches(deploy, end, "") {
+			return nil
+		}
+		found := false
+		for _, v := range items(r.canvas["nodes"]) {
+			check := field(obj(v), "id")
+			if at(v, "operation") == "CHECK" && r.reaches(deploy, check, "") && r.reaches(check, end, "") && !r.reaches(deploy, end, check) {
+				proof = append(proof, deploy, check)
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil
+		}
+	}
+	return proof
 }

@@ -225,3 +225,25 @@ func (g *agentFlow) decision(name string, selector, condition object, invalid er
 	g.join(split, lanes)
 	return nil
 }
+
+// Keep verification separate from preparation steps. The required deployment
+// is inserted by the caller before any of these nodes.
+func (g *agentFlow) postDeployChecks(args object) error {
+	if !optionalDraftList(args, "postDeployChecks", 20) {
+		return draftInputHint("postDeployChecks 需要检查列表，最多 20 项。")
+	}
+	for i, raw := range items(args["postDeployChecks"]) {
+		if args["deployCommand"] == nil {
+			return draftInputHint("独立的部署后检查需要同一入口的 deployCommand。")
+		}
+		step := obj(raw)
+		if !known(step, "name", "command", "directory") || !draftName(step) || !stringField(step, "directory", 0, 300, true) {
+			return draftInputHint("postDeployChecks 每项需要 name、command，可指定工作区相对目录 directory。")
+		}
+		if err := checkDraftCommand(step, "command", fmt.Sprintf("postDeployChecks[%d].", i)); err != nil {
+			return err
+		}
+		g.add("CHECK", field(step, "name"))["shell"] = selectFields(step, "command", "directory")
+	}
+	return nil
+}
