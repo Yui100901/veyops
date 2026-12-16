@@ -322,8 +322,29 @@ func TestAgentGraphPostDeployChecks(t *testing.T) {
 		b, c := child("B"), child("C")
 		args["downstream"] = []any{b, c}
 		b["postDeployChecks"] = checks
-		inspect("MISSING")
-		c["postDeployChecks"] = checks
+		plan := nextDraftRepair(inspect("MISSING"))
+		if plan == nil || !slices.Contains(plan.fields, "downstream") || !strings.Contains(plan.instruction(), "postDeployChecks") {
+			t.Fatal("missing downstream repair field")
+		}
+		if err := plan.patch(object{"projectId": p, "downstream": []any{b}}); err == nil {
+			t.Fatal("repair dropped a deployment")
+		}
+		if err := plan.patch(object{"projectId": p, "downstream": []any{c, b}}); err == nil {
+			t.Fatal("repair reordered deployments")
+		}
+		other := []any{object{"name": "other", "command": "./other.sh"}}
+		args = object{"projectId": p, "downstream": []any{
+			object{"postDeployChecks": other},
+			object{"deployCommand": "./changed", "serverIds": []any{"unrelated"}, "postDeployChecks": other},
+		}}
+		if err := plan.patch(args); err != nil {
+			t.Fatal(err)
+		}
+		children := items(args["downstream"])
+		if encode(at(children[0], "postDeployChecks")) != encode(checks) || encode(at(children[1], "postDeployChecks")) != encode(other) ||
+			at(children[1], "deployCommand") != "./deploy" || at(children[1], "serverIds") != nil {
+			t.Fatal("repair changed verified fields or skipped a missing check")
+		}
 		inspect("SATISFIED")
 	})
 }
@@ -359,18 +380,39 @@ func TestAgentGraphPreBuildChecks(t *testing.T) {
 		if plan := nextDraftRepair(inspect("MISSING")); plan == nil || !slices.Contains(plan.fields, "preBuildChecks") {
 			t.Fatal("missing repair field")
 		}
+		repo := uuid.NewString()
+		f.put(t, "insert into repositories(id,project_id,name,clone_url,created_at,updated_at) values(?,?,'site','https://example.test/site.git',1,1)", repo, p)
+		const prompt = "检出仓库，加载 .env，先用独立节点验证两个文件，再构建、部署，最后做独立后置检查。"
+		turn.text = "按内置模板「BUILD_DEPLOY」为项目 " + p + " 起草执行链。\n画布已选参数 " + encode(object{"repositoryId": repo}) + "\n" + prompt
+		args["sourceDotenv"] = true
+		if rec := inspect("MISSING"); findObject(items(at(rec, "definition", "requirements")), "kind", "ARTIFACT_KIND") != nil {
+			t.Fatal("preflight files became required outputs")
+		}
 		delete(args, "steps")
-		args["preBuildChecks"] = []any{object{"name": "检查文件", "command": "test -s README.md"}}
+		args["preBuildChecks"] = []any{object{"name": "检查文件", "command": "test -s README.md && test -s package.json"}}
 		rec := inspect("SATISFIED")
 		canvas := obj(at(rec, "definition", "canvas"))
 		nodes := items(canvas["nodes"])
-		if len(nodes) != 6 || at(nodes[1], "operation") != "CHECK" || at(nodes[2], "operation") != "BUILD" || at(nodes[3], "operation") != "SHELL" || at(nodes[4], "operation") != "CHECK" {
+		if at(rec, "definition", "templateAdvice", "id") != "BUILD_DEPLOY" || at(rec, "binding", "repositoryId") != repo {
+			t.Fatal("lost selected template or repository")
+		}
+		files := items(at(nodes[0], "start", "environmentEntries"))
+		if len(files) != 1 || at(files[0], "path") != ".env" || at(files[0], "sourceId") != "source" {
+			t.Fatal("lost selected dotenv input")
+		}
+		if _, err := f.q.recheckDraft(p, obj(rec["definition"]), canvas, obj(rec["binding"])); err != nil {
+			t.Fatal(err)
+		}
+		if len(nodes) != 7 || at(nodes[1], "operation") != "CHECKOUT" || at(nodes[2], "operation") != "CHECK" ||
+			at(nodes[3], "operation") != "BUILD" || at(nodes[4], "operation") != "SHELL" || at(nodes[5], "operation") != "CHECK" {
 			t.Fatal("unexpected pre/post sequence")
 		}
-		canvas["edges"] = append(items(canvas["edges"]), object{"from": at(nodes[0], "id"), "to": at(nodes[2], "id")})
+		canvas["edges"] = append(items(canvas["edges"]), object{"from": at(nodes[1], "id"), "to": at(nodes[3], "id")})
 		if _, err := f.q.recheckDraft(p, obj(rec["definition"]), canvas, obj(rec["binding"])); err == nil {
 			t.Error("accepted preflight bypass")
 		}
+		turn.text = prompt
+		args["repositoryId"] = repo
 		delete(args, "buildCommand")
 		if _, err := turn.graphSuggestion(f.q, args, nil); err == nil {
 			t.Fatal("standalone preflight without any build")
@@ -379,4 +421,35 @@ func TestAgentGraphPreBuildChecks(t *testing.T) {
 		args["steps"] = []any{object{"kind": "CHECK", "name": "验证", "command": "test -s README.md"}, object{"kind": "BUILD", "name": "生成目录", "command": "make"}}
 		inspect("SATISFIED")
 	})
+}
+
+func TestAgentGraphCheckWording(t *testing.T) {
+	for _, tc := range []struct {
+		text          string
+		before, after bool
+		artifact      string
+	}{
+		{"在构建前用单独的节点检查配置，部署后用独立节点验证首页。", true, true, ""},
+		{"先用独立节点验证两个文件，再构建并登记一个目录。", true, false, "DIRECTORY"},
+		{"先用独立节点检查两个文件，再构建并登记三个文件。", true, false, "FILE"},
+		{"构建前检查配置，部署后验证首页。", false, false, ""},
+		{"不要在构建前用独立节点检查，也不需要在部署后用独立节点验证。", false, false, ""},
+		{"使用上游的两个镜像，部署后用单独的节点探活。", false, true, "DOCKER_IMAGE"},
+	} {
+		var before, after bool
+		var artifacts []string
+		for _, c := range draftTextCriteria(tc.text) {
+			switch c.Kind {
+			case "CHECK_BEFORE_BUILD":
+				before = true
+			case "CHECK_AFTER_DEPLOY":
+				after = true
+			case "ARTIFACT_KIND":
+				artifacts = append(artifacts, c.Match)
+			}
+		}
+		if before != tc.before || after != tc.after || strings.Join(artifacts, ",") != tc.artifact {
+			t.Errorf("%q: before=%t, after=%t, artifacts=%v", tc.text, before, after, artifacts)
+		}
+	}
 }

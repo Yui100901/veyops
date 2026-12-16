@@ -102,7 +102,8 @@ func draftTextCriteria(text string) []draftCriterion {
 	if strings.Contains(text, "检查通过后") || strings.Contains(text, "检查通过才") || strings.Contains(text, "检查成功后") {
 		add("CHECK_BEFORE_DEPLOY", "主入口", "先完成检查，再进入部署", "", 0)
 	}
-	if requiresPreBuildCheck(text) {
+	preflight := requiresPreBuildCheck(text)
+	if preflight {
 		add("CHECK_BEFORE_BUILD", "主入口", "构建前执行独立检查", "", 0)
 	}
 	if requiresPostDeployCheck(text) {
@@ -151,12 +152,17 @@ func draftTextCriteria(text string) []draftCriterion {
 			scope = "部署入口"
 		}
 		hasImage, hasManifest := false, false
-		for _, m := range draftArtifactCount.FindAllStringSubmatch(text, 10) {
-			n := draftCount(m[1])
-			kind := map[string]string{"镜像": "DOCKER_IMAGE", "清单": "MANIFEST", "目录": "DIRECTORY", "文件": "FILE"}[m[2]]
+		for _, m := range draftArtifactCount.FindAllStringSubmatchIndex(text, 10) {
+			noun := text[m[4]:m[5]]
+			// Files inspected before a build are inputs, not declared outputs.
+			if preflight && noun == "文件" && draftFileInspection.MatchString(text[:m[0]]) {
+				continue
+			}
+			n := draftCount(text[m[2]:m[3]])
+			kind := map[string]string{"镜像": "DOCKER_IMAGE", "清单": "MANIFEST", "目录": "DIRECTORY", "文件": "FILE"}[noun]
 			hasImage = hasImage || kind == "DOCKER_IMAGE"
 			hasManifest = hasManifest || kind == "MANIFEST"
-			add("ARTIFACT_KIND", scope, fmt.Sprintf("%d 项%s产物", n, m[2]), kind, n)
+			add("ARTIFACT_KIND", scope, fmt.Sprintf("%d 项%s产物", n, noun), kind, n)
 		}
 		if !hasManifest && draftManifest.MatchString(text) && (history || success || commonBuild.MatchString(text)) && !strings.Contains(text, "不需要清单") {
 			add("ARTIFACT_KIND", scope, "绑定 Compose 清单", "MANIFEST", 0)
@@ -364,10 +370,18 @@ func (turn *chatTurn) sameDraftRun() bool {
 
 // An ordinary readiness check may be part of deployCommand. Only require a
 // separate node if the prompt explicitly asks for that ordering and shape.
-var draftAfterDeploy = regexp.MustCompile(`(?:单独|独立)(?:的|一个)?后置(?:步骤|节点|检查|验证|校验)|(?:部署|发布|上线)(?:成功)?后(?:再)?(?:单独|独立)(?:的|执行|进行|一个)?(?:检查|验证|校验|健康检查|探活)|(?:单独|独立)(?:的)?(?:部署|发布)后(?:检查|验证|校验|健康检查|探活)`)
-var draftSkipCheck = regexp.MustCompile(`(?:不需要|不用|无需|不要|不再|禁止|取消|跳过|不必|不)(?:再|做|设置|添加|创建|使用|安排|在|\s)*$`)
+const independentDraftNode = `(?:用|使用|通过|建|做|创建|设置|执行|进行)?(?:单独|独立)(?:的|一个)?(?:步骤|节点)?(?:执行|进行|来)?`
+const independentDraftCheck = independentDraftNode + `(?:检查|验证|校验)`
 
-var draftBeforeBuild = regexp.MustCompile(`(?:构建|编译|打包)前(?:先)?(?:单独|独立)(?:的|执行|进行|一个)?(?:检查|验证|校验)|先(?:建|做|创建|设置|执行|进行)?(?:单独|独立)(?:的|一个)?(?:检查|验证|校验)[^；;！!\n]{0,100}?(?:。|，|,|再|然后|才)\s*(?:再|然后|才)?(?:构建|编译|打包)`)
+var (
+	draftFileInspection = regexp.MustCompile(`(?:检查|验证|校验)(?:一下)?(?:工作区|仓库|源码目录)?(?:中|内|下)?的?\s*$`)
+	draftAfterDeploy    = regexp.MustCompile(`(?:单独|独立)(?:的|一个)?后置(?:步骤|节点|检查|验证|校验)|` +
+		`(?:部署|发布|上线)(?:成功)?后(?:再)?` + independentDraftNode + `(?:检查|验证|校验|健康检查|探活)|` +
+		`(?:单独|独立)的?(?:部署|发布)后(?:检查|验证|校验|健康检查|探活)`)
+	draftSkipCheck   = regexp.MustCompile(`(?:不需要|不用|无需|不要|不再|禁止|取消|跳过|不必|不)(?:再|做|设置|添加|创建|使用|用|安排|在|\s)*$`)
+	draftBeforeBuild = regexp.MustCompile(`(?:构建|编译|打包)前(?:先)?` + independentDraftCheck +
+		`|先` + independentDraftCheck + `[^；;！!\n]{0,100}?(?:。|，|,|再|然后|才)\s*(?:再|然后|才)?(?:构建|编译|打包)`)
+)
 
 func requiresPreBuildCheck(text string) bool   { return explicitDraftCheck(text, draftBeforeBuild) }
 func requiresPostDeployCheck(text string) bool { return explicitDraftCheck(text, draftAfterDeploy) }
