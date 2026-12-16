@@ -16,6 +16,7 @@ import (
 // Traverse the typed fields explicitly so literal text is never substituted.
 type templateBinder struct {
 	bindings, kinds object
+	resourceKeys    []string
 	local           bool
 	parameters      []object
 	seen            map[[2]string]object
@@ -163,24 +164,24 @@ func (b *templateBinder) remap(canvas object, rules []any, requestID uuid.UUID) 
 func (q *request) templateOptions(kind string, stored object) ([]object, error) {
 	switch kind {
 	case "REPOSITORY":
-		return q.rows("select id,name from repositories where project_id=? and archived_at is null order by name,id", q.graphProject())
+		return q.rows("select r.id,r.name,r.updated_at,r.clone_url,r.default_branch,r.credential_id,c.nonce from repositories r left join credentials c on c.id=r.credential_id where r.project_id=? and r.archived_at is null and (r.credential_id is null or c.status='ACTIVE') order by r.name,r.id", q.graphProject())
 	case "SERVICE":
-		return q.rows("select id,name from services where project_id=? and archived_at is null order by name,id", q.graphProject())
+		return q.rows("select id,name,revision,runtime_name from services where project_id=? and archived_at is null order by name,id", q.graphProject())
 	case "SET":
-		return q.rows("select id,name from project_environment_sets where project_id=? and archived_at is null order by name,id", q.graphProject())
+		return q.rows("select id,name,revision from project_environment_sets where project_id=? and archived_at is null order by name,id", q.graphProject())
 	case "DEFINITION":
-		return q.rows("select id,name,kind from project_artifact_definitions where project_id=? order by name,id", q.graphProject())
+		return q.rows("select id,name,kind,slug,relative_path,updated_at from project_artifact_definitions where project_id=? order by name,id", q.graphProject())
 	case "VERSION":
 		return q.rows(`select id,coalesce(artifact_name,artifact_type) || ' · ' || id as name,artifact_definition_id as "definitionId" from artifacts where project_id=? and lifecycle_state='ACTIVE' and temporary_root_id is null and pruned_at is null and archive_deleted_at is null order by created_at desc`, q.graphProject())
 	case "SERVER":
-		return q.rows(`select s.id,s.name from servers s join credentials c on c.id=s.credential_id where s.is_active=1 and s.host_key_fingerprint is not null and s.host_key_fingerprint<>'' and c.status='ACTIVE' and c.type in ('SSH_PASSWORD','SSH_KEY') order by s.name,s.id`)
+		return q.rows(`select s.id,s.name,s.host,s.port,s.username,s.credential_id,s.host_key_fingerprint,c.nonce from servers s join credentials c on c.id=s.credential_id where s.is_active=1 and s.host_key_fingerprint is not null and s.host_key_fingerprint<>'' and c.status='ACTIVE' and c.type in ('SSH_PASSWORD','SSH_KEY') order by s.name,s.id`)
 	case "CREDENTIAL":
 		if q.user.Role != "ADMIN" {
 			return nil, reject(403, "模板中的凭据需要管理员重新绑定")
 		}
-		return q.rows("select id,name from credentials where status='ACTIVE' and type in " + externalVariableTypes + " order by name,id")
+		return q.rows("select id,name,nonce from credentials where status='ACTIVE' and type in " + externalVariableTypes + " order by name,id")
 	case "REGISTRY":
-		return q.rows("select id,name from registries order by name,id")
+		return q.rows("select r.id,r.name,r.registry_url,r.credential_id,c.nonce from registries r left join credentials c on c.id=r.credential_id where r.credential_id is null or c.status='ACTIVE' order by r.name,r.id")
 	case "UPSTREAM":
 		entries := []object{}
 		for _, flow := range items(stored["flows"]) {
@@ -194,6 +195,7 @@ func (q *request) templateOptions(kind string, stored object) ([]object, error) 
 
 func (q *request) templateBindings(b *templateBinder, stored object) (object, []string, error) {
 	options := object{}
+	stamps := map[[2]string]string{}
 	problems := []string{}
 	if len(b.bindings) > len(b.parameters) {
 		return nil, nil, reject(400, "模板参数已变化，请刷新后重新绑定")
@@ -218,10 +220,18 @@ func (q *request) templateBindings(b *templateBinder, stored object) (object, []
 			if err != nil {
 				return nil, nil, err
 			}
+			// The receipt tracks only selected resources. Never expose host
+			// fingerprints, credential revisions or repository URLs in the picker.
+			for i, row := range rows {
+				stamps[[2]string{kind, field(row, "id")}] = selectionHash(row)
+				rows[i] = selectFields(row, "id", "name", "kind", "definitionId")
+			}
 			options[kind] = rows
 		}
 		if !ok || !slices.ContainsFunc(options[kind].([]object), func(r object) bool { return r["id"] == val && (kind != "DEFINITION" || r["kind"] == p["artifactKind"]) }) {
 			problems = append(problems, label+" 请选择有效且类型匹配的目标")
+		} else {
+			b.resourceKeys = append(b.resourceKeys, stamps[[2]string{kind, val}])
 		}
 	}
 	return options, problems, nil
@@ -322,13 +332,13 @@ func (q *request) useCustomTemplate(apply bool) (any, error) {
 			return nil, reject(400, "请核对「"+r.name+"」的上游、触发条件与产物来源")
 		}
 	}
-	key := selectionHash([]any{project, source, t["revision"], row["revision"], fragment, rules})
+	key := selectionHash([]any{project, source, t["revision"], row["revision"], fragment, rules, binder.resourceKeys})
 	if !apply {
 		preview["canvas"], preview["triggers"], preview["previewKey"] = fragment, rules, key
 		return preview, nil
 	}
 	if body["previewKey"] != key {
-		return nil, reject(409, "模板、参数或草稿已变化，请重新预览")
+		return nil, reject(409, "模板、绑定资源或草稿已变化，请重新预览")
 	}
 	result, err := q.appendTemplateFragment(row, fragment, rules)
 	if err != nil {

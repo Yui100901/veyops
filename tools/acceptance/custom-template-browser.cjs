@@ -28,7 +28,16 @@ const fixture = `
  window.fetch = async (url,{method,body}={})=>{
    const path=url.split('?')[0];
    const id=path.split('/').at(-1);
-   if (id==='catalog')return reply(path.endsWith('templates/catalog')?[]:{});
+   if (id==='catalog')return reply(path.endsWith('templates/catalog')?[{id:'BUILD_DISTRIBUTE',name:'构建成功后自动部署',description:'测试',entries:[{},{}]}]:{});
+   if (id==='projects')return reply([{id:'other',name:'另一个项目'}]);
+   if (id==='servers')return reply(['A','B'].map(id=>({id,name:'服务器'+id,host:id+'.invalid'})));
+   if (id==='artifact-definitions')return reply([{id:'site',name:'site',slug:'site',kind:'DIRECTORY',environmentVariable:'VEYOPS_ARTIFACT_SITE'}]);
+   if (path.endsWith('/draft/templates/preview'))return reply({canvas,startId:'a',previewKey:'seed',triggers:[trigger]});
+   if (id==='preview' && url.includes('sourceProjectId=other')){
+     const bindings=JSON.parse(body).bindings;
+     if (!bindings.p1)return reply({parameters:[{id:'p1',label:'目标服务',kind:'SERVICE'}],options:{SERVICE:[{id:'new',name:'新站点'}]},problems:['请选择目标服务']});
+     window.cross=bindings;
+   }
    if (id==='triggers')return reply([trigger]);
    if (id==='custom-templates')return reply([...saved.values()]);
    if (id==='preview')return reply({parameters:[],options:{},problems:[],canvas,triggers:[{...trigger,enabled:false}],previewKey:'verified'});
@@ -50,7 +59,35 @@ const fixture = `
 async function check(page) {
   const button = (name) => page.getByRole('button', { name, exact: true });
   const writes = () => page.evaluate(() => window.writes);
-  await button('自定义').click();
+  await page.getByRole('button', { name: /构建成功后自动部署/ }).click();
+  async function choose(role, host) {
+    await page.getByRole('button', { name: role }).click();
+    await page.getByRole('menuitemcheckbox', { name: new RegExp('服务器' + host) }).click();
+    await page.keyboard.press('Escape');
+  }
+  await choose(/构建服务器/, 'A');
+  await page.getByLabel(/site · DIRECTORY/).check();
+  await page.getByLabel(/构建命令/).fill('make');
+  await choose(/部署服务器/, 'B');
+  await page.getByLabel(/部署命令/).fill('test -d dist');
+  await button('预览执行流').click();
+  await button('复制为自定义模板').click();
+  await page.getByLabel('模板名称').fill('构建分发副本');
+  assert.equal(
+    await page
+      .locator('.custom-templates .graph-field-card .template-binding-grid select')
+      .nth(0)
+      .inputValue(),
+    'a',
+  );
+  assert.equal(
+    await page
+      .locator('.custom-templates .graph-field-card .template-binding-grid select')
+      .nth(2)
+      .inputValue(),
+    'b',
+  );
+  await button('取消编辑').click();
   await button('新建空白模板').click();
   await page.getByLabel('模板名称').fill('取消的模板');
   await button('取消编辑').click();
@@ -93,6 +130,17 @@ async function check(page) {
   await button('使用模板').click();
   await button('取消预览').click();
   assert.equal((await writes()).length, 3);
+  await page.getByLabel('模板所属项目').selectOption('other');
+  assert.equal(await button('编辑').count(), 0);
+  await button('使用模板').click();
+  const service = page.getByLabel('目标服务');
+  assert.equal(await service.inputValue(), '');
+  await service.selectOption('new');
+  await button('核对绑定并预览').click();
+  await button('确认追加到草稿').waitFor();
+  assert.deepEqual(await page.evaluate(() => window.cross), { p1: 'new' });
+  await button('取消预览').click();
+  await page.getByLabel('模板所属项目').selectOption('p');
   await button('请 AI 分析填参').click();
   assert.ok((await page.evaluate(() => window.agent.prompt)).includes('外部上游部署'));
   await button('使用模板').click();

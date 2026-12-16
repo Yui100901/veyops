@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { askForTemplate } from '../../ai/agent-template';
-import { api, message, post, remove, useResource } from '../../../api';
+import { api, ApiError, message, post, remove, useResource } from '../../../api';
 import { Confirm, ErrorBanner, Field, Loading } from '../../../components';
 import type { Project, ProjectDetail } from '../../../models';
 import { graphKey, type GraphCanvas, type GraphFlowExpansion } from '../execution-graph-definition';
@@ -370,9 +370,15 @@ export function CustomGraphTemplates({
         setUse({ ...use, preview: await post<Preview>(url + '/preview' + query, body) });
         return;
       }
-      const result = await post<{ startId: string }>(url + '/apply' + query, body);
-      applied(result.startId);
-      close();
+      try {
+        const result = await post<{ startId: string }>(url + '/apply' + query, body);
+        applied(result.startId);
+      } catch (err) {
+        if (err instanceof ApiError && [400, 403, 409].includes(err.status)) {
+          setUse({ ...use, preview: { ...use.preview, canvas: undefined, previewKey: undefined } });
+        }
+        throw err;
+      }
     });
   }
   return (

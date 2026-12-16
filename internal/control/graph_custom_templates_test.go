@@ -235,3 +235,59 @@ func TestCustomTemplateCrossProject(t *testing.T) {
 		f.count(t, "execution_graphs where project_id=? and revision=2 and draft_json like ? and draft_json not like ?", 1, target, "%"+newSet+"%", "%"+original+"%")
 	})
 }
+
+// The built-in expansion is the exact DTO passed by "复制为自定义模板".
+func TestCustomBuiltinDistribution(t *testing.T) {
+	controlDatabases(t, func(t *testing.T, driver, loc string) {
+		f := newRuleFixture(t, driver, loc)
+		source := strings.TrimSuffix(f.base, "triggers")
+		f.base = source
+		destination, template, original, remapped := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+		f.put(t, "insert into projects(id,name,slug,created_by,created_at,updated_at) values(?,'target','target','u',0,0)", destination)
+		f.put(t, "insert into execution_graphs(id,project_id,revision,draft_json,created_at,updated_at) values(?,?,1,?,0,0)", destination, destination, `{"canvas":{"model":"FLOW_V2","nodes":[],"edges":[],"endpoints":[],"templates":[]},"flows":[]}`)
+		f.put(t, "insert into project_artifact_definitions(id,project_id,name,slug,kind,description,relative_path,created_at,updated_at) values(?,?,'web','site','DIRECTORY','','dist',0,0),(?,?,'ui','frontend','DIRECTORY','','build',0,0)", original, f.project, remapped, destination)
+		args := object{"name": "构建", "serverIds": []string{f.server}, "buildCommand": "make", "artifactIds": []string{original}, "downstream": []object{{"name": "部署", "deployCommand": `test -d "$VEYOPS_ARTIFACT_SITE"`, "serverIds": []string{f.server}, "artifactSlugs": []string{"site"}}}}
+		seed := f.post(t, "draft/templates/preview", object{"templateId": "BUILD_DISTRIBUTE", "parameters": args, "expectedRevision": 1}, 200)
+		path := "custom-templates/" + template
+		body := object{"name": "site", "description": "release", "canvas": seed["canvas"], "triggers": seed["triggers"]}
+		created := ruleResponse(t, f.call(t, "PUT", source+path, body, nil), 200)
+		next := selectFields(created, "canvas", "triggers", "name", "description")
+		next["expectedRevision"] = created["revision"]
+		before := encode(items(at(next, "canvas", "nodes"))[1])
+		obj(at(items(at(next, "canvas", "nodes"))[4], "shell"))["command"] = `ls "$VEYOPS_ARTIFACT_SITE"`
+		updated := ruleResponse(t, f.call(t, "PUT", source+path, next, nil), 200)
+		if encode(items(at(updated, "canvas", "nodes"))[1]) != before || encode(updated["triggers"]) != encode(created["triggers"]) {
+			t.Fatal("editing a deployment changed the producer or its dependency")
+		}
+		f.base = "projects/" + destination + "/execution-graph/" + path
+		query := "?sourceProjectId=" + f.project
+		bindings := object{}
+		req := object{"requestId": uuid.NewString(), "expectedRevision": 1, "templateRevision": updated["revision"], "bindings": bindings}
+		p := f.post(t, "/preview"+query, req, 200)
+		if strings.Contains(encode(p), "ssh-token") || strings.Contains(encode(p), original) {
+			t.Fatal("exposed internal options")
+		}
+		for _, v := range items(p["parameters"]) {
+			param := obj(v)
+			bindings[field(param, "id")] = map[string]string{"DEFINITION": remapped, "SERVER": f.server}[field(param, "kind")]
+		}
+		preview := f.post(t, "/preview"+query, req, 200)
+		if preview["previewKey"] == nil {
+			t.Fatal(preview)
+		}
+		nodes := items(at(preview, "canvas", "nodes"))
+		input := obj(items(at(nodes[3], "start", "artifacts"))[0])
+		if input["key"] != "SITE" || input["source"] != "UPSTREAM" || input["artifactDefinitionId"] != remapped || at(items(at(nodes[2], "finish", "artifacts"))[0], "artifactDefinitionId") != remapped || at(nodes[4], "shell", "command") != `ls "$VEYOPS_ARTIFACT_SITE"` {
+			t.Fatal("incorrect cross-project copy", preview)
+		}
+		req["previewKey"] = preview["previewKey"]
+		f.put(t, "update servers set host_key_fingerprint='different' where id=?", f.server)
+		f.post(t, "/apply"+query, req, 409)
+		f.count(t, "execution_graph_triggers", 0)
+		req["previewKey"] = f.post(t, "/preview"+query, req, 200)["previewKey"]
+		f.post(t, "/apply"+query, req, 201)
+		f.count(t, "execution_graph_triggers where enabled=0 and project_id=?", 1, destination)
+		f.count(t, "execution_graphs where revision=1 and project_id=?", 1, f.project)
+		f.count(t, "execution_flow_runs", 0)
+	})
+}

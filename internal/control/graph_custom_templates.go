@@ -174,13 +174,26 @@ func (q *request) portableCanvas(raw any) (object, object, error) {
 		}
 	}
 	if len(kinds) > 0 {
-		rows, err := q.rows("select id,kind from project_artifact_definitions where project_id=?", q.graphProject())
+		rows, err := q.rows("select id,kind,slug from project_artifact_definitions where project_id=?", q.graphProject())
 		if err != nil {
 			return nil, nil, err
 		}
+		aliases := map[string]string{}
 		for _, row := range rows {
 			if _, used := kinds[field(row, "id")]; used {
 				kinds[field(row, "id")] = row["kind"]
+				aliases[field(row, "id")] = artifactEnvKey(field(row, "slug"))
+			}
+		}
+		// Preserve the original command variable when the destination uses
+		// a different slug. The graph runner supports this explicit alias.
+		for _, node := range items(canvas["nodes"]) {
+			for _, v := range items(at(node, "start", "artifacts")) {
+				input := obj(v)
+				alias := aliases[field(input, "artifactDefinitionId")]
+				if input["key"] == nil && graphInputKey.MatchString(alias) {
+					input["key"] = alias
+				}
 			}
 		}
 		for _, kind := range kinds {
