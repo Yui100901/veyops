@@ -162,6 +162,12 @@ export function ProjectGraphEditor({
   const [selection, select] = useState<Selection | undefined>(
     initialSelection ? { kind: 'node', id: initialSelection } : undefined,
   );
+  const [boxSelection, setBoxSelection] = useState<string[]>();
+  const selectedInBox = useMemo(() => {
+    if (!canEdit || !boxSelection) return;
+    const ids = new Set(boxSelection);
+    return canvas.nodes.filter((node) => ids.has(node.id)).map((node) => node.id);
+  }, [canEdit, boxSelection, canvas.nodes]);
   const [hovered, hover] = useState<string>();
   const [source, setSource] = useState<string>();
   const [connector, setConnector] = useState<Connector>();
@@ -853,7 +859,16 @@ export function ProjectGraphEditor({
     setConnector(undefined);
     setError('');
   }
-  function selectNode(id: string) {
+  function selectNode(id: string, additive = false) {
+    if (additive && boxSelection) {
+      setBoxSelection(
+        boxSelection.includes(id)
+          ? boxSelection.filter((key) => key !== id)
+          : [...boxSelection, id],
+      );
+      return;
+    }
+    setBoxSelection(undefined);
     select({ kind: 'node', id });
     if (activeNode?.id !== id) setTab('execution');
     setFocusRequest(undefined);
@@ -910,6 +925,7 @@ export function ProjectGraphEditor({
     if (selectedPath?.nodes.has(node.id)) return actionCardText(actionSources(node, selectedPair));
   }
   function selectEdge(index: number) {
+    setBoxSelection(undefined);
     select({ kind: 'edge', index });
     setSource(undefined);
     setConnector(undefined);
@@ -1192,7 +1208,19 @@ export function ProjectGraphEditor({
           <NodeMap
             flow={flow}
             triggerLinks={triggerLinks}
-            selected={activeNode ? [activeNode.id] : []}
+            multiple={Boolean(selectedInBox)}
+            onMultipleChange={
+              canEdit
+                ? (enabled) => {
+                    select(undefined);
+                    setSource(undefined);
+                    setConnector(undefined);
+                    setBoxSelection(enabled ? [] : undefined);
+                  }
+                : undefined
+            }
+            onBox={canEdit ? setBoxSelection : undefined}
+            selected={selectedInBox ?? (activeNode ? [activeNode.id] : [])}
             selectedEdge={activeEdge && selection?.kind === 'edge' ? selection.index : undefined}
             highlighted={highlight?.nodes}
             highlightEdges={highlightEdges}

@@ -305,6 +305,21 @@ button.graph-node:focus-visible {
   overflow: auto;
   background-image: radial-gradient(circle, #d5dfec 0.8px, transparent 0.9px);
   background-size: 16px 16px;
+  background-attachment: local;
+  cursor: grab;
+  user-select: none;
+}
+.graph-canvas-scroll[data-panning] {
+  cursor: grabbing;
+}
+.graph-canvas-scroll[data-box-select='true'] {
+  cursor: crosshair;
+}
+.graph-canvas-scroll div.graph-node {
+  cursor: default;
+}
+.graph-canvas-controls > small {
+  color: var(--muted);
 }
 .graph-canvas-viewport {
   overflow: hidden;

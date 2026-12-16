@@ -186,6 +186,7 @@ export function NodeMap({
   triggerLinks = noTriggerLinks,
   selected = [],
   multiple,
+  onMultipleChange,
   onSelect,
   onBox,
   onEdgeSelect,
@@ -211,6 +212,7 @@ export function NodeMap({
   triggerLinks?: ReturnType<typeof upstreamTriggerLinks>;
   selected?: string[];
   multiple?: boolean;
+  onMultipleChange?: (enabled: boolean) => void;
   onSelect?: (id: string, additive: boolean) => void;
   onBox?: (ids: string[]) => void;
   onEdgeSelect?: (index: number) => void;
@@ -240,6 +242,7 @@ export function NodeMap({
   const [manual, setManual] = useState<{ id: string; point: Point }>();
   const [menu, setMenu] = useState<CanvasMenuState>();
   const scroll = useRef<HTMLDivElement>(null);
+  const pan = useRef<{ id: number; start: Point; offset: Point } | null>(null);
   const moving = useRef<{ id: string; pointer: Point; position: Point } | null>(null);
   const initialLayout = useMemo(() => layoutGraph(flow, autoLayout), [flow, autoLayout]);
   const currentLayout = manual ? moveGraphPoint(initialLayout, flow.edges, manual) : initialLayout;
@@ -309,6 +312,56 @@ export function NodeMap({
     });
   }, [reveal, revealX, revealY, scale, inset]);
 
+  // Pan in viewport CSS pixels. Graph coordinates use scale separately for
+  // node dragging and box selection, so panning never changes the draft.
+  function beginPan(event: ReactPointerEvent<HTMLDivElement>) {
+    if (
+      multiple ||
+      pan.current ||
+      !event.isPrimary ||
+      event.pointerType !== 'mouse' ||
+      event.button !== 0 ||
+      !(event.target instanceof HTMLElement) ||
+      !event.target.matches('.graph-canvas-scroll,.graph-canvas-viewport,.graph-canvas-content')
+    )
+      return;
+    const viewport = event.currentTarget;
+    const rect = viewport.getBoundingClientRect();
+    if (
+      event.clientX >= rect.left + viewport.clientWidth ||
+      event.clientY >= rect.top + viewport.clientHeight
+    )
+      return;
+    viewport.setPointerCapture(event.pointerId);
+    pan.current = {
+      id: event.pointerId,
+      start: { x: event.clientX, y: event.clientY },
+      offset: { x: viewport.scrollLeft, y: viewport.scrollTop },
+    };
+  }
+
+  function endPan(event: ReactPointerEvent<HTMLDivElement>) {
+    if (pan.current?.id !== event.pointerId) return;
+    pan.current = null;
+    delete event.currentTarget.dataset.panning;
+    if (event.currentTarget.hasPointerCapture(event.pointerId))
+      event.currentTarget.releasePointerCapture(event.pointerId);
+  }
+
+  function panViewport(event: ReactPointerEvent<HTMLDivElement>) {
+    if (pan.current?.id !== event.pointerId) return;
+    if (!(event.buttons & 1)) return endPan(event);
+    const { start, offset } = pan.current;
+    const viewport = event.currentTarget;
+    const dx = event.clientX - start.x;
+    const dy = event.clientY - start.y;
+    if (!viewport.dataset.panning) {
+      if (Math.hypot(dx, dy) < 4) return;
+      viewport.dataset.panning = 'true';
+    }
+    viewport.scrollTo(offset.x - dx, offset.y - dy);
+  }
+
   function openMenu(
     event: MouseEvent<HTMLElement | SVGElement> | KeyboardEvent<HTMLElement | SVGElement>,
     target: MenuTarget,
@@ -376,6 +429,11 @@ export function NodeMap({
       ),
     };
   }
+  function cancelDrag() {
+    moving.current = null;
+    setManual(undefined);
+    setDrag(undefined);
+  }
   const point = (event: ReactPointerEvent<HTMLDivElement> | DragEvent<HTMLDivElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
     return {
@@ -396,6 +454,17 @@ export function NodeMap({
             {unroutedCount > 0 && <small>（{unroutedCount} 条暂未找到连线路径）</small>}
           </span>
         )}
+        {onMultipleChange && onBox && (
+          <button
+            type="button"
+            className="button secondary small"
+            aria-pressed={Boolean(multiple)}
+            onClick={() => onMultipleChange(!multiple)}
+          >
+            {multiple ? `退出框选（已选 ${selected.length}）` : '多选'}
+          </button>
+        )}
+        <small>{multiple ? '在空白处拖动框选，点击节点增减选择' : '左键拖动空白处平移'}</small>
         <div className="graph-canvas-zoom">
           <label htmlFor={`${marker}-zoom`}>缩放</label>
           <input
@@ -422,6 +491,12 @@ export function NodeMap({
       <div
         className="graph-canvas-scroll"
         ref={scroll}
+        data-box-select={Boolean(multiple)}
+        onPointerDown={beginPan}
+        onPointerMove={panViewport}
+        onPointerUp={endPan}
+        onPointerCancel={endPan}
+        onLostPointerCapture={endPan}
         tabIndex={0}
         aria-label="可滚动的执行流画布"
       >
@@ -507,11 +582,8 @@ export function NodeMap({
                   .map(([id]) => id),
               );
             }}
-            onPointerCancel={() => {
-              moving.current = null;
-              setManual(undefined);
-              setDrag(undefined);
-            }}
+            onPointerCancel={cancelDrag}
+            onLostPointerCapture={cancelDrag}
           >
             <svg
               className="graph-connectors"
