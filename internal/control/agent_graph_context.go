@@ -24,6 +24,7 @@ func (turn *chatTurn) draftingGuidance() string {
 		return ""
 	}
 	result := `
+definition.requirements 按实际绑定列出用户的明确条件。MISSING 是漏项，PENDING 需要确认，UNVERIFIED 仍待验证。逐项说明缺口，不得把未核实的行为称为已完成。项目线索、模板默认值和建议均不能代替用户授权。
 用户明确要生成、迁移或起草时，即使描述简短，也要用 draft_execution_graph 生成可审阅的原生候选。未要求生成、只问可行性、禁止创建或有循环依赖时只分析。用户禁止执行或发布仍可按其要求起草。不得执行命令来探索，不得尝试实际操作。
 已有 projectId 直接用 list_project_resources 一次获取仓库、服务、产物，不必 list_projects 或 get_project。独立查询在同轮并发发起，尽量三轮内提交候选。按需查服务器或上游。构建时用 advise_project 核对选定仓库的清单与目标分支。用户的操作要求优先于清单的技术线索。明确指定服务器时用 list_servers 核对目标。用户明确指定分支时，advise_project 要传 branch，别用其他分支代替。优先复用匹配的服务和产物，不能把服务、产物定义、版本、运行的 ID 混用。没有指定服务器时留给运行时选择。缺少端口、外部路径等参数时用带引号的环境变量并在命令开头校验，缺失就停止，在回复里说明。不得编造实际资源或用空命令充数。
 区分生产、消费与部署。“为发布准备产物”、打包、只构建都只登记实际输出，勿添加部署。同一个构建阶段的相关操作写入同一个 buildCommand，打包用 BUILD，不要改成脚本节点。未要求额外节点时，部署和验证放在同一段 deployCommand。构建结果的文件路径和数量须逐项核对。只部署或回滚要用 artifactInputs 与对应环境变量，不默认检出重建。历史默认 RUN_PARAMETER，指定真实版本才用 FIXED。并行用 parallel，条件用 condition，校验用 CHECK。按实际需要分开构建与部署，不为简单任务附加额外节点。构建目录默认在首仓内，其他仓库的 BUILD 要给出各自的 directory。产物路径、SHELL 与 CHECK 以及部署在工作区，使用 checkoutDirectory 和 relativePath 逐一核对。仅编译和打包时不创建运行服务，启动进程时关联或按需创建服务。用所选语言的依赖锁和构建工具，保留用户要求的各阶段。`

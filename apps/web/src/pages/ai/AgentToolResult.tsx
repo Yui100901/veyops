@@ -34,15 +34,20 @@ function ProjectDraft({
   messageId,
   canEdit,
   openPage,
+  followUp,
 }: {
   result: GraphSuggestion;
   conversationId: string;
   messageId: string;
   canEdit: boolean;
   openPage: () => void;
+  followUp?: (prompt: string) => void;
 }) {
   const { projectId, serverIds = [], definition } = result;
   const { canvas, proposedService, proposedArtifacts = [] } = definition;
+  const params = definition.templateAdvice?.parameters;
+  const [change, setChange] = useState('serverIds');
+  const gaps = definition.requirements?.filter((r) => r.status === 'MISSING') ?? [];
   const [addAddresses, setAddAddresses] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -100,6 +105,72 @@ function ProjectDraft({
         项目执行链草案 · {canvas.nodes.find((n) => n.id === definition.startId)?.name}
       </summary>
       <AgentGraphPreview definition={definition} />
+      {followUp && definition.templateAdvice?.canRepair && gaps.length > 0 && (
+        <button
+          type="button"
+          className="button small secondary"
+          onClick={() =>
+            followUp(
+              '基于草稿 ' +
+                messageId +
+                ' 修复缺项，保留已核实的绑定和命令。项目 ' +
+                projectId +
+                '。请优先核对' +
+                gaps.map((r) => r.scope + '的' + r.label).join('、') +
+                '。只生成草稿。',
+            )
+          }
+        >
+          追问并修复缺项
+        </button>
+      )}
+      {params && followUp && (
+        <details>
+          <summary>局部修改</summary>
+          <div className="agent-actions">
+            <select
+              value={change}
+              aria-label="修改草稿中的一项"
+              onChange={(event) => setChange(event.target.value)}
+            >
+              <option value="serverIds">主入口服务器</option>
+              <option value="serviceId">关联服务</option>
+              {params.repositoryId && <option value="ref">主仓库版本</option>}
+              {params.buildCommand && <option value="buildCommand">构建命令</option>}
+              {params.deployCommand && <option value="deployCommand">部署命令</option>}
+              {params.triggers?.length ? <option value="triggers">触发规则</option> : null}
+              {params.artifactInputs
+                ?.filter((a) => ['FIXED', 'RUN_PARAMETER'].includes(a.source))
+                .map((a) => (
+                  <option
+                    key={a.artifactDefinitionId}
+                    value={'artifactInputs ' + a.artifactDefinitionId}
+                  >
+                    版本 ·{' '}
+                    {definition.artifactSlugs?.[a.artifactDefinitionId] ?? a.artifactDefinitionId}
+                  </option>
+                ))}
+            </select>
+            <button
+              type="button"
+              className="button small secondary"
+              onClick={() =>
+                followUp(
+                  '基于草稿 ' +
+                    messageId +
+                    ' 只改 ' +
+                    change +
+                    '，项目 ' +
+                    projectId +
+                    '，其余不变。请将该项改为',
+                )
+              }
+            >
+              填写修改要求
+            </button>
+          </div>
+        </details>
+      )}
       {proposedService && <p>拟创建服务 · {proposedService.name}</p>}
       {proposedArtifacts.length > 0 && (
         <p>
@@ -147,12 +218,14 @@ export function AgentToolResult({
   conversationId,
   canEdit,
   openPage,
+  followUp,
 }: {
   content: string;
   id: string;
   conversationId: string;
   canEdit: boolean;
   openPage: () => void;
+  followUp?: (prompt: string) => void;
 }) {
   let parsed: unknown;
   try {
@@ -173,6 +246,7 @@ export function AgentToolResult({
     ) {
       return (
         <ProjectDraft
+          followUp={followUp}
           result={parsed as unknown as GraphSuggestion}
           conversationId={conversationId}
           messageId={id}

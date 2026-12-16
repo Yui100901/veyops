@@ -58,6 +58,13 @@ func TestAgentGraphNamedTarget(t *testing.T) {
 			}
 		}
 		add("build-01")
+		for _, prompt := range []string{"在 build-01 上检出", "在 build 上构建", "发布到测试环境", "运行时选择服务器"} {
+			turn := chatTurn{project: project, text: prompt}
+			args := object{"name": "build", "projectId": project, "serverIds": []any{other}, "buildCommand": "make"}
+			if _, err := turn.graphSuggestion(f.q, args, nil); err == nil {
+				t.Errorf("accepted guessed target for %s", prompt)
+			}
+		}
 		if out := generate("在 build-01 上构建", nil); len(items(at(out, "binding", "serverIds"))) != 0 {
 			t.Fatal("ambiguous name selected")
 		}

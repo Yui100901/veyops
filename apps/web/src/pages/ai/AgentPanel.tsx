@@ -7,6 +7,7 @@ import type { Server, User } from '../../models';
 import { actionLabels, modes, ProposalPreview, riskLabels, type AIMode, type Proposal } from './AI';
 import { AgentResources, type AgentResource } from './AgentResources';
 import { AgentToolResult } from './AgentToolResult';
+import type { TemplateRequest } from './agent-template';
 
 type Session = {
   id: string;
@@ -33,6 +34,7 @@ function AgentTranscript({
   close,
   pending,
   retry,
+  followUp,
 }: {
   id: string;
   refresh: number;
@@ -40,6 +42,7 @@ function AgentTranscript({
   close: () => void;
   pending: string;
   retry?: (prompt: string, runId: string) => void;
+  followUp?: (prompt: string) => void;
 }) {
   const history = useResource<ChatMessage[]>(
     id ? '/ai/conversations/' + id + '/messages' : null,
@@ -76,6 +79,7 @@ function AgentTranscript({
           <strong>{item.role === 'USER' ? '你' : item.role === 'TOOL' ? '工具' : 'AI 助手'}</strong>
           {item.role === 'TOOL' ? (
             <AgentToolResult
+              followUp={followUp}
               conversationId={id}
               content={item.content}
               id={item.id}
@@ -230,10 +234,12 @@ function AgentApprovals({
 }
 
 export default function AgentPanel({
+  templateRequest,
   user,
   open,
   close,
 }: {
+  templateRequest?: TemplateRequest;
   user: User;
   open: boolean;
   close: () => void;
@@ -306,6 +312,33 @@ export default function AgentPanel({
     setHistoryOpen(false);
     setMode('READ_ONLY');
     setResources([]);
+  }
+  const received = useRef<TemplateRequest | undefined>(undefined);
+  useEffect(() => {
+    if (!templateRequest || received.current === templateRequest || disabled) return;
+    received.current = templateRequest;
+    if (templateRequest.prompt.length > 8000 || drafts['']?.trim()) {
+      setError(
+        templateRequest.prompt.length > 8000
+          ? '模板参数超出消息长度，请减少选择后重试。'
+          : '新会话已有未发送内容，请先处理后再从模板打开。',
+      );
+      return;
+    }
+    select('');
+    setSaved(undefined);
+    setResources([{ kind: 'PROJECT', id: templateRequest.projectId }]);
+    setDrafts((all) => ({ ...all, '': templateRequest.prompt }));
+    editor.current?.focus();
+  }, [templateRequest, disabled, drafts]);
+  function prepareFollowUp(prompt: string) {
+    if (input.trim()) {
+      setError('输入框还有未发送的内容，处理后再修改草稿。');
+      return;
+    }
+    setError('');
+    setDrafts((all) => ({ ...all, [draftKey]: prompt }));
+    editor.current?.focus();
   }
   async function newSession() {
     if (disabled) return;
@@ -556,6 +589,7 @@ export default function AgentPanel({
               close={close}
               pending={sending}
               retry={!disabled && available ? send : undefined}
+              followUp={!disabled && !viewer ? prepareFollowUp : undefined}
             />
             <AgentApprovals
               onDecided={() => setRefresh((n) => n + 1)}

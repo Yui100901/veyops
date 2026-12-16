@@ -9,6 +9,7 @@ import (
 // Only complete names in an execution clause are binding. A bare mention,
 // example, alias, host address or environment does not choose an SSH target.
 var (
+	draftHostPair      = regexp.MustCompile(`(?:^|[，,。；;\s]|要求|在)([A-Za-z0-9._-]+)\s+构建成功后[，,\s]*([A-Za-z0-9._-]+(?:\s*、\s*[A-Za-z0-9._-]+)*)\s*(?:部署|发布)`)
 	draftHostClause    = regexp.MustCompile(`在\s*([^，,。；;\n]{1,110}?)\s*上\s*(?:进行|执行|完成|先|直接|自动|定时|从[^，。]{1,20})?\s*(检出|拉取|轮询|构建|编译|打包|部署|发布|运行|执行|安装|启动|重启|检查|验证)`)
 	draftBuildHost     = regexp.MustCompile(`在\s*((?:构建机|主机|服务器)\s*[^，,。；;\n]{1,100}?)\s*(?:进行|执行|完成)?(?:构建|编译|打包|检出|轮询)`)
 	draftDestination   = regexp.MustCompile(`(?:部署|分发|发布)到\s*([^，,。；;\n]{1,200})(?:[，,。；;\n]|$)`)
@@ -47,6 +48,10 @@ func requestedDraftHosts(text string) draftHostRequest {
 		return draftHostRequest{}
 	}
 	var targets draftHostRequest
+	for _, match := range draftHostPair.FindAllStringSubmatch(text, -1) {
+		targets.build.add(match[1])
+		targets.deploy.add(match[2])
+	}
 	for _, match := range draftHostClause.FindAllStringSubmatch(text, -1) {
 		if match[2] == "部署" || match[2] == "发布" {
 			targets.deploy.add(match[1])
@@ -83,10 +88,23 @@ func draftHostNames(name string) []string {
 // replace a missing host by a partial match. One unresolved member makes
 // the entire set unresolved. The ordinary draft grant also pins credentials.
 func (turn *chatTurn) resolveDraftHosts(q *request, args object, scopes map[string]proposalScope) (draftHostRequest, error) {
-	targets := requestedDraftHosts(turn.text)
+	var targets draftHostRequest
+	for _, text := range turn.draftInstructions() {
+		current := requestedDraftHosts(text)
+		if current.runtime {
+			targets = current
+			continue
+		}
+		if len(current.build.names) > 0 {
+			targets.build, targets.runtime = current.build, false
+		}
+		if len(current.deploy.names) > 0 {
+			targets.deploy, targets.runtime = current.deploy, false
+		}
+	}
 	project := field(args, "projectId")
 	count := len(targets.build.names) + len(targets.deploy.names)
-	if count == 0 || count > 100 || turn.project != "" && turn.project != project || turn.page["kind"] == "COMMAND_TARGETS" {
+	if count == 0 || count > 100 || turn.project != "" && turn.project != project || field(turn.page, "kind") != "" {
 		return targets, nil
 	}
 	allowed := func(ids []string) bool {
@@ -138,6 +156,9 @@ func (turn *chatTurn) resolveDraftHosts(q *request, args object, scopes map[stri
 func (targets draftHostRequest) fillSingle(args object, servers []string) ([]string, error) {
 	if targets.runtime && (len(servers) > 0 || slices.ContainsFunc(items(args["downstream"]), func(raw any) bool { return len(items(at(raw, "serverIds"))) > 0 })) {
 		return nil, draftInputHint("用户要求运行时选择服务器，请移除固定的 serverIds。")
+	}
+	if len(servers) > 0 && len(items(args["downstream"])) == 0 && len(targets.build.names)+len(targets.deploy.names) == 1 && len(targets.build.ids)+len(targets.deploy.ids) == 0 {
+		return nil, draftInputHint("无法唯一核实指定的服务器，请将 serverIds 留空并提示确认，不要改用其他目标。")
 	}
 	if len(servers) > 0 || len(items(args["downstream"])) > 0 || len(targets.build.names)+len(targets.deploy.names) != 1 {
 		return servers, nil

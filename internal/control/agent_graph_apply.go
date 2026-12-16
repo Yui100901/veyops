@@ -110,6 +110,10 @@ func (q *request) applyAgentGraph() (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	checks, err := q.recheckDraft(project, definition, fragment, obj(proposal["binding"]))
+	if err != nil {
+		return nil, err
+	}
 	canvas := obj(stored["canvas"])
 	for _, k := range []string{"nodes", "edges", "endpoints"} {
 		canvas[k] = append(items(canvas[k]), items(fragment[k])...)
@@ -132,6 +136,9 @@ func (q *request) applyAgentGraph() (any, error) {
 	}
 	start := at(items(fragment["endpoints"])[0], "startId")
 	applied := object{"revision": revision, "startId": start}
+	if len(checks) > 0 {
+		applied["requirements"] = checks
+	}
 	if len(rules) > 0 {
 		saved, err := q.saveDraftRules(rules, revision, fragment)
 		if err != nil {

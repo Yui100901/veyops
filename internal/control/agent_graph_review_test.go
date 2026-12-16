@@ -1,0 +1,224 @@
+package control
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/google/uuid"
+)
+
+func TestAgentGraphReviewAndRepair(t *testing.T) {
+	controlDatabases(t, func(t *testing.T, driver, loc string) {
+		f := setupChat(t, driver, loc)
+		f.q.user = User{ID: "u", Role: "ADMIN"}
+		project, cred, repo, artifact := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+		f.put(t, "insert into projects(id,name,slug,created_by,created_at,updated_at) values(?,'demo','demo','u',1,1)", project)
+		f.put(t, "insert into repositories(id,project_id,name,clone_url,created_at,updated_at) values(?,?,'site','https://example.test/site.git',1,1)", repo, project)
+		f.put(t, "insert into project_artifact_definitions(id,project_id,name,slug,kind,description,created_at,updated_at) values(?,?,'site','site','DOCKER_IMAGE','',1,1)", artifact, project)
+		f.put(t, "insert into credentials(id,name,type,ciphertext,nonce,auth_tag,created_by,created_at,updated_at) values(?,'ssh','SSH_PASSWORD','x','hidden-nonce','x','u',0,0)", cred)
+		a, b, c := uuid.NewString(), uuid.NewString(), uuid.NewString()
+		for name, id := range map[string]string{"A": a, "B": b, "C": c} {
+			f.put(t, "insert into servers(id,name,host,username,credential_id,host_key_fingerprint,created_at,updated_at) values(?,?,?,'ops',?,'fp',0,0)", id, name, id+".invalid", cred)
+		}
+		turn := chatTurn{project: project, text: "只在构建机 A 构建，成功后把镜像部署到 B、C，不能在目标机重新构建。"}
+		command := "test -n \"$VEYOPS_ARTIFACT_SITE\""
+		draft := func(args object) object {
+			t.Helper()
+			in, _ := parseObject(encode(args))
+			out, err := turn.graphSuggestion(f.q, in, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			receipt, _ := parseObject(encode(out))
+			return receipt
+		}
+		missing := draft(object{"name": "demo", "projectId": project, "repositoryId": repo, "serverIds": []string{a}, "dockerfilePath": "Dockerfile", "imageSlug": "site", "artifactIds": []string{artifact}, "downstream": []object{{"name": "deploy", "serverIds": []string{b}, "artifactSlugs": []string{"site"}, "deployCommand": command}}})
+		checks := items(at(missing, "definition", "requirements"))
+		if len(checks) != 6 || findObject(checks, "status", "MISSING")["scope"] != "部署入口" || findObject(checks, "kind", "UPSTREAM_SUCCESS")["status"] != "SATISFIED" {
+			t.Fatalf("checks %s", encode(checks))
+		}
+		repair := nextDraftRepair(missing)
+		if repair == nil || !slices.Equal(repair.fields, []string{"downstream"}) {
+			t.Fatal("missing targeted correction", repair)
+		}
+		turn.draftRepair = repair
+		fixed := draft(object{"projectId": project, "name": "unrelated", "buildCommand": "echo changed", "downstream": []object{{"name": "wrong", "serverIds": []string{c, b}, "deployCommand": "echo changed"}}})
+		def := obj(fixed["definition"])
+		if strings.Contains(encode(def), "echo changed") || !strings.Contains(encode(def), "VEYOPS_ARTIFACT_SITE") || findObject(items(def["requirements"]), "status", "MISSING") != nil {
+			t.Fatal("unrelated mutation or missing target", def)
+		}
+		if _, err := f.q.recheckDraft(project, def, obj(def["canvas"]), obj(fixed["binding"])); err != nil {
+			t.Fatal(err)
+		}
+		for name, mutate := range map[string]func(start, rule, shell object){
+			"drop host":      func(s, r, n object) { obj(at(s, "start", "execution"))["serverIds"] = []any{b} },
+			"wrong side":     func(s, r, n object) { obj(at(s, "start", "execution"))["serverIds"] = []any{a} },
+			"failure":        func(s, r, n object) { r["upstreamStatus"] = "FAILED" },
+			"wrong producer": func(s, r, n object) { r["upstreamFlowId"] = s["id"] },
+			"current":        func(s, r, n object) { obj(items(at(s, "start", "artifacts"))[0])["source"] = "CURRENT" },
+			"rebuild":        func(s, r, n object) { n["operation"] = "BUILD" },
+			"rebuild shell":  func(s, r, n object) { obj(n["shell"])["command"] = "docker build ." },
+			"latest":         func(s, r, n object) { obj(n["shell"])["command"] = "docker run app:latest" },
+		} {
+			d, _ := parseObject(encode(def))
+			nodes := items(at(d, "canvas", "nodes"))
+			rule := obj(items(d["triggers"])[0])
+			mutate(findObject(nodes, "id", field(rule, "flowId")), rule, findObject(nodes, "operation", "SHELL"))
+			if _, err := f.q.recheckDraft(project, d, obj(d["canvas"]), obj(fixed["binding"])); err == nil {
+				t.Errorf("missed %s", name)
+			}
+		}
+	})
+}
+
+func TestAgentGraphNativeReview(t *testing.T) {
+	turn := chatTurn{text: "A 构建成功后 B、C 部署同一镜像"}
+	targets := requestedDraftHosts(turn.text)
+	if !slices.Equal(targets.build.names, []string{"A"}) || !slices.Equal(targets.deploy.names, []string{"B", "C"}) {
+		t.Fatal(targets)
+	}
+	var g agentFlow
+	start := g.add("START", "entry")
+	split := g.add("PARALLEL", "anything")
+	lanes := make([]draftLane, 2)
+	for i := range lanes {
+		lanes[i].flow.add("BUILD", "renamed")
+	}
+	g.join(split, lanes)
+	g.add("CHECK", "verify")
+	deploy := g.add("SHELL", "ship")
+	g.add("END", "finish")
+	canvas, _ := g.canvas()
+	criteria := draftTextCriteria("前后端并行构建后汇合，检查通过后部署")
+	check := func(canvas object) []draftCheck {
+		return newDraftReview(canvas, nil, nil, nil, []string{field(deploy, "id")}).inspect(criteria)
+	}
+	for _, c := range check(canvas) {
+		if c.Status != "SATISFIED" {
+			t.Fatal(c)
+		}
+	}
+	canvas["edges"] = append(items(canvas["edges"]), object{"from": start["id"], "to": deploy["id"]})
+	for _, c := range check(canvas) {
+		if c.Status != "MISSING" {
+			t.Error("accepted bypass", c)
+		}
+	}
+	review := newDraftReview(canvas, []object{{"flowId": start["id"], "kind": "WEBHOOK", "tagPattern": "*"}}, nil, nil, nil)
+	for _, text := range []string{"仅手动", "仅 release-* 标签推送触发"} {
+		if c := review.inspect(draftTextCriteria(text)); len(c) != 1 || c[0].Status != "MISSING" {
+			t.Error("scope expanded", c)
+		}
+	}
+}
+
+func TestAgentGraphSequentialRelease(t *testing.T) {
+	var graph agentFlow
+	graph.add("START", "start")
+	graph.add("BUILD", "prepare")
+	d := graph.add("SHELL", "finish")
+	graph.add("END", "done")
+	canvas, _ := graph.canvas()
+	checks := newDraftReview(canvas, nil, nil, nil, []string{field(d, "id")}).inspect(draftTextCriteria("构建成功后部署"))
+	if len(checks) != 1 || checks[0].Status != "SATISFIED" {
+		t.Fatal("single flow should be sufficient", checks)
+	}
+}
+
+func TestAgentGraphComposeReview(t *testing.T) {
+	criteria := draftTextCriteria("仅手动回滚，使用同一次构建的一份 Compose 清单和两个镜像")
+	implicit := draftTextCriteria("同一构建的 Compose 清单和两份镜像")
+	if !slices.ContainsFunc(implicit, func(c draftCriterion) bool { return c.Match == "MANIFEST" }) {
+		t.Error("lost unnumbered Compose manifest")
+	}
+	var g agentFlow
+	s := g.add("START", "demo")
+	g.add("END", "done")
+	defs := map[string]object{"doc": {"kind": "FILE", "relative_path": "compose.yml"}, "a": {"kind": "DOCKER_IMAGE"}, "b": {"kind": "DOCKER_IMAGE"}}
+	var inputs []object
+	review := func() []draftCheck {
+		s["start"] = object{"artifacts": inputs}
+		canvas, _ := g.canvas()
+		return newDraftReview(canvas, nil, defs, nil, nil).inspect(criteria)
+	}
+	for _, id := range []string{"doc", "a", "b"} {
+		inputs = append(inputs, object{"artifactDefinitionId": id, "source": "RUN_PARAMETER"})
+	}
+	for _, c := range review() {
+		if c.Kind == "SAME_RUN" && c.Status != "PENDING" || c.Kind != "SAME_RUN" && c.Status != "SATISFIED" {
+			t.Error(c)
+		}
+	}
+	inputs = inputs[:2]
+	if !slices.ContainsFunc(review(), func(c draftCheck) bool { return c.Match == "DOCKER_IMAGE" && c.Status == "MISSING" }) {
+		t.Error("missing second image not detected")
+	}
+	inputs = []object{{"artifactDefinitionId": "fake", "source": "CURRENT"}}
+	if !slices.ContainsFunc(review(), func(c draftCheck) bool { return c.Kind == "HISTORY" && c.Status == "MISSING" }) {
+		t.Error("current accepted as history")
+	}
+}
+
+func TestAgentGraphReviewChat(t *testing.T) {
+	entry := os.Getenv("VEYOPS_TEST_AGENT_ENTRY")
+	if entry == "" {
+		t.Skip("set VEYOPS_TEST_AGENT_ENTRY to the compiled optional Agent")
+	}
+	t.Setenv("VEYOPS_AI_AGENT_ENTRY", entry)
+	t.Setenv("VEYOPS_AI_AGENT_ENABLED", "true")
+	controlDatabases(t, func(t *testing.T, driver, loc string) {
+		f := setupChat(t, driver, loc)
+		project, repo := uuid.NewString(), uuid.NewString()
+		f.put(t, "insert into projects(id,name,slug,created_by,created_at,updated_at) values(?,'demo','demo','u',1,1)", project)
+		f.put(t, "insert into repositories(id,project_id,name,clone_url,created_at,updated_at) values(?,?,'site','https://example.test/site.git',1,1)", repo, project)
+		var calls atomic.Int32
+		model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var input struct{ Messages, Tools []object }
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+				t.Error(err)
+				return
+			}
+			n := calls.Add(1)
+			args := object{"name": "original", "projectId": project, "repositoryId": repo, "buildCommand": "make"}
+			if n == 2 {
+				if len(input.Tools) != 1 || at(input.Tools[0], "function", "name") != draftGraphTool || !strings.Contains(encode(input.Messages), "MISSING") {
+					t.Error("unrestricted or uninformed correction")
+				}
+				args = object{"projectId": project, "name": "ignored", "ref": object{"kind": "BRANCH", "value": "release"}, "buildCommand": "echo unwanted"}
+			} else if n != 1 {
+				t.Error("unexpected extra round")
+				return
+			}
+			call := object{"id": uuid.NewString(), "type": "function", "function": object{"name": draftGraphTool, "arguments": encode(args)}}
+			_ = json.NewEncoder(w).Encode(object{"choices": []object{{"message": object{"tool_calls": []object{call}}}}})
+		}))
+		defer model.Close()
+		f.post(t, "providers", object{"name": "provider", "model": "fixture", "baseUrl": model.URL + "/v1", "apiKey": "test-fixture-key", "enabled": true, "timeoutSeconds": 10}, 201)
+		c := f.post(t, "conversations", object{"title": "review", "mode": "READ_ONLY"}, 201)
+		input := object{"message": "起草 release 分支的构建，仅手动", "conversationId": c["id"], "runId": uuid.NewString()}
+		reply := f.post(t, "chat", input, 201)
+		f.post(t, "chat", input, 201)
+		if calls.Load() != 2 || !strings.Contains(field(reply, "message"), "修正后的草稿") {
+			t.Fatalf("wrong retry count or response, calls=%d, message=%s", calls.Load(), field(reply, "message"))
+		}
+		rows, err := f.q.rows("select content_json from ai_messages where conversation_id=? and role='TOOL' order by created_at", c["id"])
+		if err != nil || len(rows) != 2 {
+			t.Fatal("missing receipts", err)
+		}
+		for i, row := range rows {
+			data, _ := parseObject(row["content_json"])
+			receipt, _ := parseObject(data["text"])
+			def := obj(receipt["definition"])
+			branch := findObject(items(def["requirements"]), "kind", "BRANCH")
+			if branch["status"] != []string{"MISSING", "SATISFIED"}[i] || at(def, "templateAdvice", "parameters", "buildCommand") != "make" {
+				t.Fatalf("unexpected receipt %d %s", i, encode(def))
+			}
+		}
+	})
+}

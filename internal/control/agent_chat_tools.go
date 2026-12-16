@@ -90,7 +90,15 @@ func (turn *chatTurn) prompt(q *request) ([]object, error) {
 	}
 	prompt := agentInstructions + " 当前权限 " + turn.mode + "。"
 	prompt += " 每轮最多 6 个对话步骤，独立查询可以合并。起草时先核对资源，再提交完整候选。不要用简化命令试探接口。草稿回执已成功时，除非用户要求多条，否则停止调用并说明覆盖内容和缺项。草稿需人工采用，不能当作已创建的资源或已启用的规则。"
-	prompt += turn.draftingGuidance()
+	guidance := turn.draftingGuidance()
+	prompt += guidance
+	if guidance != "" && !turn.operationPlanContext() {
+		if draftEdit.MatchString(turn.text) {
+			prompt += " 用户要求局部重填。按草稿指定的字段调用 draft_execution_graph，传原 projectId、name、该字段新值，其他参数由服务端保留。改版本时只提交所选 artifactDefinitionId 的 artifactInputs，先查询版本。"
+		} else if strings.Contains(turn.text, "模板") || strings.Contains(turn.text, "起草") || strings.Contains(turn.text, "发布") {
+			prompt += " 选择适用的 templateId 并简述理由。BUILD_ONLY 仅构建，BUILD_DEPLOY 构建部署，PARALLEL_DEPLOY 并行构建后汇合检查部署，HISTORY_DEPLOY 手动选版部署，BUILD_DISTRIBUTE 构建后单路分发，SPLIT_DEPLOY 多路分发，FROM_UPSTREAM 使用已有上游。以画布选择为准，冲突时解释并提供调整选项。customTemplates 是可在画布选择的项目模板摘要，不能据名称编造内部步骤或当作内置模板。"
+		}
+	}
 	if turn.page["kind"] == "COMMAND_TARGETS" {
 		prompt += " 最后使用 respond_to_operator 回答用户。"
 	}
@@ -406,6 +414,15 @@ func (turn *chatTurn) projectTool(q *request, id, name string, scopes map[string
 		}
 		out := obj(details)
 		out["artifacts"], out["environmentSets"] = artifacts, sets
+		if strings.Contains(turn.text, "模板") {
+			choices, err := turn.templateChoices(q, id, scopes)
+			if err != nil {
+				return nil, err
+			}
+			if len(choices) > 0 {
+				out["customTemplates"] = choices
+			}
+		}
 		return out, nil
 	}
 	repos, err := q.rows(`select id,name,provider,clone_url,default_branch as "defaultBranch" from repositories where project_id=? and archived_at is null order by name,id limit 200`, id)

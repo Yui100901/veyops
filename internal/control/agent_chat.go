@@ -161,14 +161,18 @@ func (turn *chatTurn) respond(q *request, state *string) (string, error) {
 	hasDraft := false
 	repairProject := ""
 	scopedContext := false
+	var review string
 	limit := func(reason string) (string, error) {
 		if hasDraft && !required {
 			return reason + "。本轮未完成，已有候选草稿保存在工具回执中。请逐项核对后再采用。", nil
 		}
 		return "", reject(502, reason+"，请查看已登记的结果")
 	}
-	for range 6 {
+	for step := range 6 {
 		reply, err := turn.ask(q, msgs, definitions, required)
+		if turn.draftRepair != nil && (err != nil || len(reply.Calls) != 1 || reply.Calls[0].Function.Name != draftGraphTool) {
+			return review, nil
+		}
 		if errors.Is(err, errAgentOutputLimit) && !required {
 			if reply.Text != "" {
 				return reply.Text + "\n\n（模型输出仍未完成，可回复「继续」接着查看。）", nil
@@ -183,6 +187,9 @@ func (turn *chatTurn) respond(q *request, state *string) (string, error) {
 		if len(reply.Calls) == 0 {
 			if required || strings.TrimSpace(reply.Text) == "" {
 				return "", reject(502, "模型未返回有效答复")
+			}
+			if review != "" {
+				return review, nil
 			}
 			return reply.Text, nil
 		}
@@ -237,6 +244,31 @@ func (turn *chatTurn) respond(q *request, state *string) (string, error) {
 				}
 			}
 			msgs = append(msgs, object{"role": "tool", "tool_call_id": c.ID, "content": result})
+			if c.Function.Name == draftGraphTool {
+				receipt, _ := parseObject(result)
+				if turn.draftRepair != nil {
+					if receipt["type"] == "PROJECT_GRAPH" && receipt["draftOnly"] == true {
+						return "已保留原候选和修正后的草稿。" + draftReviewSummary(receipt), nil
+					}
+					if review == "" {
+						review = draftReviewSummary(turn.previousDraft)
+					}
+					if review == "" {
+						review = "未能安全补齐缺项，原候选保持不变。"
+					}
+					return review, nil
+				}
+				if receipt["type"] == "PROJECT_GRAPH" && receipt["draftOnly"] == true {
+					review = draftReviewSummary(receipt)
+					if !required && review != "" && len(reply.Calls) == 1 && step < 5 && used < 16 {
+						if plan := nextDraftRepair(receipt); plan != nil {
+							turn.draftRepair = plan
+							definitions = []object{turn.graphSchema()}
+							msgs = append(msgs, object{"role": "user", "content": plan.instruction()})
+						}
+					}
+				}
+			}
 		}
 	}
 	if !required && !hasDraft && used < 16 && repairProject != "" {
