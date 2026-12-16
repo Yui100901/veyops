@@ -56,17 +56,14 @@ type ProbeOptions = { projectId?: string; canEditProbes?: boolean; showProbeSett
 
 function AccessLinkList({
   links,
-  compact,
   projectId,
   canEditProbes,
   showProbeSettings,
-}: { links: AccessLink[]; compact: boolean } & ProbeOptions) {
-  const [showUrls, setShowUrls] = useState(false);
+}: { links: AccessLink[] } & ProbeOptions) {
   const [feedback, setFeedback] = useState('');
 
   async function copyAddress(link: AccessLink) {
     const copied = await copyProjectAccessUrl(link.url);
-    if (!copied) setShowUrls(true);
     setFeedback(copied ? `已复制「${link.name}」的地址` : '复制失败，可手动选择完整地址并复制。');
   }
 
@@ -102,20 +99,10 @@ function AccessLinkList({
               showDisabled={showProbeSettings && canEditProbes}
               projectId={projectId}
             />
-            {(!compact || showUrls) && <code className="project-access-url">{link.url}</code>}
+            <code className="project-access-url">{link.url}</code>
           </li>
         ))}
       </ul>
-      {compact && (
-        <button
-          type="button"
-          className="text-link"
-          aria-expanded={showUrls}
-          onClick={() => setShowUrls((v) => !v)}
-        >
-          {showUrls ? '收起地址' : '显示地址'}
-        </button>
-      )}
       {feedback && (
         <p className="project-access-feedback" role="status">
           {feedback}
@@ -152,7 +139,7 @@ export function ProjectAccessLinks({
       {!links.length ? (
         <div className="project-access-empty">暂无访问地址</div>
       ) : (
-        <AccessLinkList links={links} compact={density === 'compact'} {...probeOptions} />
+        <AccessLinkList links={links} {...probeOptions} />
       )}
     </div>
   );

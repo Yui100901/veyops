@@ -373,23 +373,21 @@ async function run() {
     const copy = card.getByRole('button', { name: '复制「订单入口」的地址' });
     await open.waitFor();
     assert.equal(await card.locator('.project-access-link').count(), 3);
-    assert.equal(await card.locator('code.project-access-url').count(), 0);
+    assert.equal(await card.getByRole('button', { name: '显示地址' }).count(), 0);
     await open.focus();
     await page.keyboard.press('Tab');
     assert(await copy.evaluate((el) => document.activeElement === el));
     await page.keyboard.press('Enter');
     await card.getByText('已复制「订单入口」的地址').waitFor();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), addresses[0].url);
-    const toggle = card.getByRole('button', { name: '显示地址' });
-    await toggle.focus();
-    await page.keyboard.press('Space');
     assert.deepEqual(
       await card.locator('code.project-access-url').allTextContents(),
       addresses.map((a) => a.url),
     );
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    await page.keyboard.press('Enter');
-    assert.equal(await card.locator('code.project-access-url').count(), 0);
+    await page.reload();
+    await open.waitFor();
+    assert.equal(await card.locator('code.project-access-url').count(), 3);
     const popup = ctx.waitForEvent('page');
     await open.focus();
     await page.keyboard.press('Enter');
@@ -399,7 +397,7 @@ async function run() {
     assert.equal(await linked.locator('body').innerText(), 'address-opened');
     await linked.close();
     console.log(
-      'PASS 390px project card, three long URLs, keyboard copy, expandable text and new-tab navigation',
+      'PASS 390px project card, three long URLs, keyboard copy, always-visible text and new-tab navigation',
     );
     await page.setViewportSize({ width: 1280, height: 850 });
     await page.getByRole('checkbox', { name: '仅看异常' }).click();

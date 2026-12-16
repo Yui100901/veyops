@@ -76,6 +76,8 @@
   font-size: 0.82rem;
   line-height: 1.4;
   overflow-wrap: anywhere;
+  min-inline-size: 0;
+  white-space: normal;
   user-select: text;
 }
 .project-access--compact .project-access-url {
