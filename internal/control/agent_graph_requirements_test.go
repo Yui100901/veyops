@@ -97,6 +97,8 @@ func TestAgentDraftNamedSuccess(t *testing.T) {
 		for _, text := range []string{
 			"独立的仅部署链，由 start 成功触发并引用它产出的 site 镜像，不要重新检出构建。",
 			"start 成功时触发，使用上游 site-dist 目录。",
+			"由「start」成功触发并引用它产出的 site 镜像。",
+			"由“start”成功时触发，使用上游 site-dist 目录。",
 			"仅消费同一次 start 上游生成的目录，不检出。上游成功时自动触发。",
 		} {
 			named, err := turn.namedDraftCriteria(f.q, f.project, text, nil)
@@ -134,7 +136,7 @@ func TestAgentDraftNamedSuccess(t *testing.T) {
 				t.Error("accepted missing trigger")
 			}
 		}
-		for _, text := range []string{"使用上游 site-dist 目录", "复用上游 web/app 镜像", "不要由 start 成功触发并部署", "构建成功后发送通知", "打包成功后触发通知"} {
+		for _, text := range []string{"使用上游 site-dist 目录", "复用上游 web/app 镜像", "不要由 start 成功触发并部署", "不要由「start」成功触发并使用其镜像", "上游 start 成功后触发通知", "构建成功后发送通知", "打包成功后触发通知"} {
 			if cs, err := turn.namedDraftCriteria(f.q, f.project, text, nil); err != nil || len(cs) != 0 {
 				t.Errorf("%s: false producer %v %v", text, cs, err)
 			}
@@ -148,6 +150,7 @@ func TestAgentDraftNamedSuccess(t *testing.T) {
 			}
 		}
 		checkPending("由 start 成功触发并引用上游产物", hidden)
+		checkPending("由「start」成功触发并引用上游产物", hidden)
 		checkPending("由 missing 成功触发并引用上游产物", nil)
 		checkPending("由 Build 成功触发并引用上游产物", nil)
 		f.def["flows"] = items(f.def["flows"])[1:]
@@ -165,7 +168,7 @@ func TestAgentDraftReleaseApproval(t *testing.T) {
 		"nodes":     []any{object{"id": "start", "type": "START"}, object{"id": "review", "operation": "SOURCE_REVIEW"}, object{"id": "test", "operation": "CHECK"}, object{"id": "write", "operation": "SHELL", "shell": object{"command": "echo 等待人工审批"}}},
 		"endpoints": []any{object{"startId": "start"}},
 	}, nil, nil, nil, []string{"write"})
-	for _, text := range []string{"人工审批后再替换 JAR", "审批后切换版本", "先部署，等待人工审批，通过后切流", "main 推送触发构建，部署前手动确认", "上游成功 + 审批", "先执行检查，人工确认后再上线"} {
+	for _, text := range []string{"人工审批后再替换 JAR", "审批后切换版本", "部署前需要等待审批", "切流前需要批准", "先部署，等待人工审批，通过后切流", "main 推送触发构建，部署前手动确认", "上游成功 + 审批", "先执行检查，人工确认后再上线"} {
 		cs := draftTextCriteria(text)
 		found := false
 		for _, c := range cs {
@@ -222,6 +225,41 @@ func TestAgentDraftDeploymentFrequency(t *testing.T) {
 				if check := review.check(c); check.Status != "PENDING" || !strings.Contains(check.Detail, "事件") {
 					t.Errorf("unsupported proof of deduplication: %+v", check)
 				}
+			}
+		}
+	}
+}
+
+func TestAgentDraftKeepTriggerWithReleaseGate(t *testing.T) {
+	for _, text := range []string{"人工审批后再替换 JAR", "部署前手动确认", "无需人工批准"} {
+		cs := mergeDraftCriteria(draftTextCriteria("收到 Webhook 后构建"), draftTextCriteria(text))
+		if !slices.ContainsFunc(cs, func(c draftCriterion) bool { return c.Kind == "PUSH" }) {
+			t.Errorf("review replaced an earlier webhook in %q", text)
+		}
+	}
+	for text, want := range map[string]string{
+		"收到 Webhook 后构建，也支持手动运行，人工审批后部署。": "PUSH",
+		"手动启动，部署前人工审批。":                   "MANUAL",
+		"收到 Webhook 后构建，仅人工审批后再部署。":       "PUSH",
+		"轮询仓库，只有变更才构建，只允许手动确认后再上线。":       "POLL",
+		"由 start 成功时触发并使用其镜像，仅人工批准后再部署。":  "UPSTREAM_SUCCESS",
+		"仅手动启动，部署前需要人工审批。":                "MANUAL",
+	} {
+		var kinds []string
+		for _, c := range draftTextCriteria(text) {
+			kinds = append(kinds, c.Kind)
+		}
+		if !slices.Contains(kinds, want) || !slices.Contains(kinds, "RELEASE_APPROVAL") || slices.Contains(kinds, "MANUAL") != (want == "MANUAL") {
+			t.Errorf("%q: expected %s and release gate, got %v", text, want, kinds)
+		}
+	}
+}
+
+func TestAgentDraftIgnoreSuccessNotifications(t *testing.T) {
+	for _, text := range []string{"上游 start 成功后触发通知", "打包成功后触发通知", "不要由上游 start 成功触发并使用其镜像", "不要由「start」成功触发并部署"} {
+		for _, c := range draftTextCriteria(text) {
+			if c.Kind == "UPSTREAM_SUCCESS" || c.Kind == "BUILD_BEFORE_DEPLOY" {
+				t.Errorf("inferred %s for %q", c.Kind, text)
 			}
 		}
 	}

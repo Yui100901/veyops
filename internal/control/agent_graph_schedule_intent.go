@@ -10,6 +10,8 @@ import (
 // requested even when configuring a live callback is expressly prohibited.
 type scheduleCues struct {
 	hook, poll, timer, tagOnly, tagEvent, manual, review bool
+	// Review alone keeps the safe default without adding a user requirement.
+	manualFallback bool
 }
 
 var triggerDisclaimer = regexp.MustCompile(`(不要|不用|无需|别|不需要|禁止|关闭|取消|不再|不可|不允许)\s*(再|任何|自动|为其|为我|添加|创建|配置|设置|保留|启用|使用|生成|迁移|设|建|加|用|接入|开通|的|\s)*\s*(webhook|轮询|定时|触发|推送|规则|自动化|自动执行)`)
@@ -44,7 +46,7 @@ func (c scheduleCues) reviewNote() string {
 
 // A gate during deployment cannot be inferred from a manual start or a
 // checkout review. Do not turn an explicit opt-out into a requirement.
-var releaseApproval = regexp.MustCompile(`(?:人工|手动|上线|生产|发布|部署|切流)(?:审批|批准)|(?:部署|上线|切流|发布|切换|替换)前(?:需要|需|先)?(?:手动|人工)?(?:确认|审批)|(?:人工|手动)确认后(?:再|才)?(?:部署|切换|发布|上线|切流|替换)|审批(?:通过)?后|(?:上游成功|蓝绿发布)\s*\+\s*审批`)
+var releaseApproval = regexp.MustCompile(`(?:人工|手动|上线|生产|发布|部署|切流)(?:审批|批准)|(?:部署|上线|切流|发布|切换|替换)前(?:需要|需|先)?(?:等待)?(?:手动|人工)?(?:确认|批准|审批)|(?:人工|手动)确认后(?:再|才)?(?:部署|切换|发布|上线|切流|替换)|审批(?:通过)?后|(?:上游成功|蓝绿发布)\s*\+\s*审批`)
 var approvalOptOut = regexp.MustCompile(`(?:不需要|无需|不用|不要|取消|跳过|不再|禁止|免去|不设)(?:再|进行|设置|添加|在|等待|要求|做|的|\s)*$`)
 
 func requiresReleaseApproval(text string) bool {
@@ -56,6 +58,7 @@ func requiresReleaseApproval(text string) bool {
 	return false
 }
 
+var draftHumanReview = regexp.MustCompile(`(?:人工|手动)(?:确认|审批|批准)`)
 var draftSourcePoll = regexp.MustCompile(`轮询[^，,。；;\n]{0,90}(?:源码|仓库|分支|变更|提交)`)
 
 func draftScheduleCues(text string) scheduleCues {
@@ -68,13 +71,22 @@ func draftScheduleCues(text string) scheduleCues {
 		}
 		return false
 	}
-	review := has("手动确认", "人工确认", "手动审批", "人工审批")
+	// “仅人工审批后再部署” limits deployment, not the start event.
+	review := false
+	for _, m := range draftHumanReview.FindAllStringIndex(s, -1) {
+		if !approvalOptOut.MatchString(s[:m[0]]) {
+			review = true
+			break
+		}
+	}
+	s = draftHumanReview.ReplaceAllString(s, "审批")
 	if has("改成手动", "改为手动", "换成手动", "仅手动", "只手动", "只允许手动", "仅允许手动", "仅人工", "触发方式为手动", "手动触发即可", "不要任何自动触发", "不要自动触发", "不需要自动触发", "无需自动触发", "不要添加触发器", "不添加触发器") {
 		return scheduleCues{manual: true, review: review}
 	}
 	tag := strings.Contains(text, "标签") && literalTagPattern.MatchString(text) || has("git tag", "git 标签", "git标签", "refs/tags/", "版本标签", "推送标签", "标签发布", "标签推送", "tag 推送", "tag发布", "tag 发布", "tag push")
-	if review && !tag && !pushEvent.MatchString(s) && !has("webhook", "轮询", "上游", "定时", "每天", "每晚", "每周", "每隔", "cron", "自动触发", "分支变化", "分支变更", "api 触发", "api触发", "接口触发", "成功触发") {
-		return scheduleCues{manual: true, review: true}
+	manualStart := has("手动启动", "手动运行", "人工启动") && !has("无需手动", "不需要手动", "不要手动", "不用手动")
+	if (review || manualStart) && !tag && !pushEvent.MatchString(s) && !has("webhook", "轮询", "上游", "定时", "每天", "每晚", "每周", "每隔", "cron", "自动触发", "分支变化", "分支变更", "api 触发", "api触发", "接口触发", "成功触发", "成功时触发", "成功后触发") {
+		return scheduleCues{manual: true, review: review, manualFallback: !manualStart}
 	}
 	if triggerDisclaimer.MatchString(s) || has("不轮询", "不做轮询", "不加触发", "不设触发", "不建触发", "不配触发", "不创建触发", "不需要自动", "不要改", "通知 webhook", "告警 webhook", "消息 webhook", "通知webhook", "告警webhook", "不使用标签") {
 		return scheduleCues{review: review}

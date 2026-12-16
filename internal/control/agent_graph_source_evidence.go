@@ -12,11 +12,13 @@ var namedBranch = regexp.MustCompile(`(?:^|[^A-Za-z0-9_./-])(?:refs/heads/)?([A-
 
 // Keep conditions on the named branch in scope even when a different
 // sentence forbids publishing or generating an example script.
+var draftExampleOptOut = regexp.MustCompile(`(?:不要|不用|无需|禁止|不需要)(?:生成|输出|编写|提供|添加|给出)\s*示例(?:脚本|代码|配置|命令)`)
 var branchClause = regexp.MustCompile(`[，,。；;！？!?\n]`)
 var branchAlternatives = regexp.MustCompile(`[A-Za-z0-9_-]\s*(?:、|或(?:者)?|和|以及|及|与)\s*[A-Za-z0-9_./-]+\s*分支|分支(?:为|是|[:：])?\s*[A-Za-z0-9_./-]+\s*(?:、|或(?:者)?)\s*[A-Za-z0-9_]`)
 var branchAfterName = regexp.MustCompile(`分支(?:(?:[：:]|为|是)\s*|\s+)[\x60“「"]?(?:refs/heads/)?([A-Za-z0-9_][A-Za-z0-9_./-]{0,254})`)
 
 func draftNamedBranch(text string) string {
+	text = draftExampleOptOut.ReplaceAllString(text, "")
 	for _, s := range []string{"排除", "不包括", "例如", "比如", "以外", "除外", "而非", "其他分支", "示例"} {
 		if strings.Contains(text, s) {
 			return ""
