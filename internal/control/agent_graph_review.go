@@ -319,6 +319,8 @@ func (r draftReview) check(c draftCriterion) draftCheck {
 		if len(r.deployments) == 0 && len(r.starts) == 1 {
 			return ok(id)
 		}
+	case "DEPLOY_ONCE":
+		return pending("请核对触发事件的去重条件和实际运行记录。一个部署节点不能证明重复事件只部署一次。")
 	case "NO_BUILD":
 		for _, s := range scoped {
 			if len(items(at(s, "start", "sources"))) > 0 {

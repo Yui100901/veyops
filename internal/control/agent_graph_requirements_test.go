@@ -196,3 +196,33 @@ func TestAgentDraftReleaseApproval(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentDraftDeploymentFrequency(t *testing.T) {
+	review := newDraftReview(object{"nodes": []any{object{"id": "start", "type": "START"}, object{"id": "build", "operation": "BUILD"}, object{"id": "deploy", "operation": "SHELL"}}, "endpoints": []any{object{"startId": "start"}}}, nil, nil, nil, []string{"deploy"})
+	for _, tc := range []struct {
+		text          string
+		once, noBuild bool
+	}{
+		{"双仓并行构建，任一仓 main 推送后只部署一次。", true, false},
+		{"请先构建，汇合后仅部署 1 次", true, false},
+		{"禁止重新构建，推送后只部署一次", true, true},
+		{"只部署历史版本，不检出", false, true},
+		{"仅部署，使用选定产物", false, true},
+		{"轮询源码，未变更时不构建", false, false},
+	} {
+		cs := draftTextCriteria(tc.text)
+		got := func(kind string) bool {
+			return slices.ContainsFunc(cs, func(c draftCriterion) bool { return c.Kind == kind })
+		}
+		if got("NO_BUILD") != tc.noBuild || got("DEPLOY_ONCE") != tc.once {
+			t.Errorf("requirements for %q: %+v", tc.text, cs)
+		}
+		for _, c := range cs {
+			if c.Kind == "DEPLOY_ONCE" {
+				if check := review.check(c); check.Status != "PENDING" || !strings.Contains(check.Detail, "事件") {
+					t.Errorf("unsupported proof of deduplication: %+v", check)
+				}
+			}
+		}
+	}
+}

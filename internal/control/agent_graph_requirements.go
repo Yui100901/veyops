@@ -30,6 +30,7 @@ var (
 	draftEnvironment      = regexp.MustCompile(`(?:部署|发布|上线|分发)到\s*(测试|生产|预发|开发|验收)环境`)
 	draftOnlyBuild        = regexp.MustCompile(`(?:只|仅)(?:构建|编译|打包)|(?:不|无需|不用|禁止|不能|不要)(?:再|自动)?部署`)
 	draftUnchangedSkip    = regexp.MustCompile(`(?:不变|未变|没变|(?:无|未|没有)(?:发生)?(?:变化|变更|改动|新提交))(?:时|则|就)?\s*(?:不再|不|无需|不用)(?:重新)?(?:构建|编译|打包|重建|检出)`)
+	draftSingleDeploy     = regexp.MustCompile(`(?:只|仅)(?:需|可)?部署\s*(?:一|1)\s*次`)
 	draftNoRebuild        = regexp.MustCompile(`(?:只|仅)部署|(?:禁止|不能|不要|不得|无需|不允许|不再|不)(?:在.{1,10})?(?:重新|再)?(?:构建|编译|打包|重建|检出)`)
 	draftPositiveParallel = regexp.MustCompile(`(?:并行|并发)(?:执行|构建|打包|编译|跑|检查)|并行.{0,18}汇合`)
 	draftNegativeParallel = regexp.MustCompile(`(?:禁止|不需要|不能|不要|不允许|无需|不)(?:再)?并[行发]`)
@@ -121,7 +122,13 @@ func draftTextCriteria(text string) []draftCriterion {
 		add("BUILD_BEFORE_DEPLOY", "主入口", "构建成功后再部署", "", 0)
 	}
 	// Skipping an unchanged revision still permits a build on a new commit.
-	if draftNoRebuild.MatchString(draftUnchangedSkip.ReplaceAllString(text, "")) {
+	intent := draftUnchangedSkip.ReplaceAllString(text, "")
+	// "Deploy only once" limits frequency, not the stages before deployment.
+	if draftSingleDeploy.MatchString(intent) {
+		add("DEPLOY_ONCE", "部署入口", "相同事件只部署一次", "", 0)
+		intent = draftSingleDeploy.ReplaceAllString(intent, "部署")
+	}
+	if draftNoRebuild.MatchString(intent) {
 		add("NO_BUILD", "部署入口", "不检出源码或重新构建", "", 0)
 	}
 	if draftPositiveParallel.MatchString(text) && !draftNegativeParallel.MatchString(text) {
