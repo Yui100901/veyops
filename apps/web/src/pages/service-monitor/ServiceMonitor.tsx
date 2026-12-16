@@ -20,6 +20,7 @@ import {
 } from './monitor-activity';
 import { ServiceManagementList } from './ServiceManagementList';
 import { MonitorEditor } from './MonitorEditor';
+import { RegisteredInstances } from './RegisteredInstances';
 import { MonitorLogs } from './MonitorLogs';
 import { DiscoveryIssues, MonitorEventDetail } from './MonitorEventDetail';
 import {
@@ -31,6 +32,7 @@ import {
 } from './monitor-types';
 import {
   serviceMonitorLogPath,
+  serviceInstancesPath,
   monitorEventPath,
   serviceMonitorPath,
   serverServiceManagementPath,
@@ -67,6 +69,9 @@ function LocationState({
         ) : (
           <span>状态监控已停用</span>
         )}
+        <a className="text-link" href={'#' + serviceInstancesPath(monitor.id, loc.id)}>
+          实例管理
+        </a>
         {loc.logsEnabled && (
           <a className="text-link" href={'#' + serviceMonitorLogPath(monitor.id, loc.id)}>
             查看此位置日志
@@ -119,6 +124,8 @@ function MonitorDetail({
   reload: () => Promise<void>;
 }) {
   const logs = query.get('panel') === 'logs';
+  const instances = query.get('panel') === 'instances';
+  const overview = !logs && !instances;
   const id = monitor.id,
     selected = query.get('locationId') ?? '';
   const eventId = query.get('eventId') ?? '';
@@ -129,7 +136,7 @@ function MonitorDetail({
   const cursor = cursors.at(-1);
   if (cursor) eventQuery.set('cursor', cursor);
   const events = useResource<{ items: MonitorEvent[]; nextCursor: string | null }>(
-    !logs ? '/service-monitors/' + encodeURIComponent(id) + '/events?' + eventQuery : null,
+    overview ? '/service-monitors/' + encodeURIComponent(id) + '/events?' + eventQuery : null,
     cursor ? 0 : 15000,
   );
   const [busy, setBusy] = useState(false),
@@ -224,11 +231,18 @@ function MonitorDetail({
       <nav className="record-tabs workbench-tabs monitor-tabs" aria-label="服务详情">
         <a
           href={'#' + serviceMonitorPath(id, selected)}
-          aria-current={!logs ? 'page' : undefined}
-          className={!logs ? 'active' : ''}
+          aria-current={overview ? 'page' : undefined}
+          className={overview ? 'active' : ''}
         >
           <Activity size={15} />
           运行状态
+        </a>
+        <a
+          href={'#' + serviceInstancesPath(id, selected)}
+          aria-current={instances ? 'page' : undefined}
+          className={instances ? 'active' : ''}
+        >
+          实例管理
         </a>
         <a
           href={'#' + serviceMonitorLogPath(id, selected)}
@@ -240,12 +254,20 @@ function MonitorDetail({
         </a>
       </nav>
       <ErrorBanner error={!deleting ? error : undefined} />
-      {monitor.serviceId && !logs && !selected && <DiscoveryIssues id={id} canEdit={canEdit} />}
+      {monitor.serviceId && overview && !selected && <DiscoveryIssues id={id} canEdit={canEdit} />}
       {eventId && filteredEvents[0] && (
         <MonitorEventDetail event={filteredEvents[0]} canEdit={canEdit} />
       )}
-      {logs ? (
-        <MonitorLogs key={id} monitor={monitor} canEdit={canEdit} sourceId={selected} />
+      {instances ? (
+        <RegisteredInstances monitor={monitor} selected={selected} canEdit={canEdit} />
+      ) : logs ? (
+        <MonitorLogs
+          key={id}
+          monitor={monitor}
+          canEdit={canEdit}
+          sourceId={selected}
+          initialInstance={query.get('instance') ?? ''}
+        />
       ) : (
         <>
           <Section

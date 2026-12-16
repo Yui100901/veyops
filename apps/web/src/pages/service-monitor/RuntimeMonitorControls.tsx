@@ -11,6 +11,8 @@ import {
 import { serviceMonitorPath } from './service-monitor-route';
 
 export interface RuntimeAssociation {
+  binding?: string;
+  monitorRevision?: number;
   candidate?: boolean;
   monitorId: string | null;
   monitorName: string | null;

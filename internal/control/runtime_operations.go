@@ -24,6 +24,9 @@ func (q *request) runtimeOperations() (any, error) {
 		return nil, err
 	}
 	if operation == "" {
+		if location := q.URL.Query().Get("locationId"); location != "" {
+			return q.rows(runtimeOperationSelect+" where server_id=? and id in (select operation_id from runtime_change_links where location_id=?) order by created_at desc,id desc limit 20", server, location)
+		}
 		return q.rows(runtimeOperationSelect+" where server_id=? order by created_at desc,id desc limit 20", server)
 	}
 	return q.operationOnServer(server, operation)

@@ -30,6 +30,7 @@ func (q *request) systemdSection() serviceSection {
 	if e != nil || q.verifyDocker(t) != nil || q.linkRuntimeInstances(t.ID, "SYSTEMD", units) != nil {
 		return failure
 	}
+	attachRuntimeBindings(t, units)
 	result := serviceSection{Items: []any{}, Errors: []object{}}
 	for _, u := range units {
 		result.Items = append(result.Items, object{"id": u.ID, "name": u.Name, "type": u.Type, "image": nil, "status": u.Status, "active": u.Active, "detail": u.Detail, "associations": u.Associations})
@@ -75,6 +76,7 @@ func (q *request) dockerSection() (serviceSection, error) {
 	if e = q.linkRuntimeInstances(t.ID, "DOCKER", rows); e != nil {
 		return serviceSection{}, e
 	}
+	attachRuntimeBindings(t, rows)
 	section := serviceSection{Items: make([]any, 0, len(rows)), Errors: []object{}}
 	for _, row := range rows {
 		section.Items = append(section.Items, row)

@@ -160,11 +160,14 @@ func (c *runtimeLogCache) tail(q *request) (any, error) {
 		return nil, reject(400, "日志查询参数无效")
 	}
 	for k, v := range query {
-		if len(v) != 1 || (k != "type" && k != "id" && k != "cursor" && k != "limit") {
+		if len(v) != 1 || (k != "type" && k != "id" && k != "cursor" && k != "limit" && k != "binding") {
 			return nil, reject(400, "日志查询参数无效")
 		}
 	}
 	kind, id, cursor := query.Get("type"), query.Get("id"), query.Get("cursor")
+	if query.Has("binding") && !dockerinventory.ContainerID.MatchString(query.Get("binding")) {
+		return nil, reject(400, "服务绑定标识无效")
+	}
 	if query.Has("cursor") && !dockerinventory.ContainerID.MatchString(cursor) {
 		return nil, reject(400, "日志游标无效")
 	}
@@ -250,8 +253,11 @@ func (c *runtimeLogCache) scope(q *request, target sshTarget, id runtimeLogIdent
 	if err = r.row("select updated_at from servers where id=?", target.ID).Scan(&revision); err != nil {
 		return "", nil, err
 	}
-	items := []dockerinventory.Instance{{Type: id.Kind, ID: id.ID, Name: id.Name, Project: id.Project, Service: id.Service, Runtime: id.Runtime}}
+	items := []dockerinventory.Instance{id.instance()}
 	if err = r.linkRuntimeInstances(target.ID, id.Kind, items); err != nil {
+		return "", nil, err
+	}
+	if err = requireRuntimeBinding(target, items[0], q.URL.Query().Get("binding")); err != nil {
 		return "", nil, err
 	}
 	services := map[string]string{}
