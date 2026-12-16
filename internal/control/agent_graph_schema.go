@@ -55,6 +55,15 @@ func graphToolSchema(admin, tags bool) object {
 		"steps":         list(step, 20, "顺序追加。BUILD 的 command 在首仓目录执行，dockerfilePath 相对该目录。SHELL、CHECK 在工作区执行。显式 directory 均相对工作区。"),
 		"deployCommand": deploy,
 	}
+	var idsByRole []string
+	for _, spec := range flowTemplateCatalog() {
+		id := field(spec, "id")
+		if admin || id != "FROM_UPSTREAM" && id != "BUILD_DISTRIBUTE" && id != "SPLIT_DEPLOY" {
+			idsByRole = append(idsByRole, id)
+		}
+	}
+	props["templateId"] = enum(idsByRole...)
+	obj(props["templateId"])["description"] = "使用画布指定或与需求匹配的模板，填写对应参数及实际命令。没有适合模板时省略此项，保留原生步骤。"
 	note := "一次生成待采用的原生执行图，不发布或运行。顺序为检出、源码审核、可选构建、并行或条件分支与汇合、steps、deployCommand、登记。简单链只填需要的字段。已有服务用 serviceId，新服务用 newService。勿引用未采用候选的资源 ID。服务器可不选。只部署时可不选仓库。分析过仓库省略 ref 自动固定提交。所有命令使用 /bin/sh -c、set -eu，不用 pipefail。禁止凭据。"
 	if admin {
 		rule := fields(object{

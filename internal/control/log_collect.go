@@ -176,7 +176,7 @@ func (q *request) collectLogSource(ctx context.Context, s logSource) (bool, stri
 					if actual == "" {
 						actual = name
 					}
-					match = s.Runtime != "" && actual == s.Runtime
+					match = !recreationCopy(name) && s.Runtime != "" && actual == s.Runtime
 				case "CONTAINER_NAME":
 					match = field(sel, "name") != "" && name == field(sel, "name")
 				case "COMPOSE_SERVICE":

@@ -1,22 +1,19 @@
 import { useEffect, useId, useState, type FormEvent } from 'react';
-import { ArrowUpRight, Check, ChevronDown, Copy, Search, Star } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, Search, Star } from 'lucide-react';
 import { api, message, refreshResourceLists, useResource } from '../../api';
+import { useResourceRole } from '../../ResourceCreateLink';
 import { ErrorBanner, Modal, Section } from '../../components';
 import {
   ProjectAccessLinks,
-  copyProjectAccessUrl,
   projectAccessUrl,
   type ProjectAccessLink,
 } from '../projects/ProjectAccessLinks';
-import { AddressProbeBadge } from '../projects/AddressProbe';
-import type { AddressProbeSummary } from '../projects/address-probe-data';
 import './service-portal.css';
 
 import type { components } from '../../generated/wave1';
 
-type PortalAddress = ProjectAccessLink & { probe?: AddressProbeSummary | null };
 type PortalService = Omit<components['schemas']['ServiceEntry'], 'addresses'> & {
-  addresses: PortalAddress[];
+  addresses: ProjectAccessLink[];
 };
 type Page<T> = { items: T[]; page: number; pageSize: number; total: number };
 type Choice = components['schemas']['Choice'];
@@ -132,18 +129,11 @@ function ServiceCard({
   busy: boolean;
   toggle: (service: PortalService) => void;
 }) {
-  const [feedback, setFeedback] = useState('');
-  const [showAddress, setShowAddress] = useState(false);
+  const role = useResourceRole();
   const title = useId();
   const primary = service.addresses[0];
   const href = primary && projectAccessUrl(primary.url);
   const favoriteLabel = service.favorite ? '取消收藏' : '收藏';
-  async function copyPrimary() {
-    if (!href) return;
-    const copied = await copyProjectAccessUrl(primary.url);
-    if (!copied) setShowAddress(true);
-    setFeedback(copied ? '已复制主入口地址' : '复制失败，请手动复制地址。');
-  }
   return (
     <article aria-labelledby={title} className="service-portal-card">
       <div className="service-portal-card-heading">
@@ -172,49 +162,14 @@ function ServiceCard({
           <Star size={17} fill={service.favorite ? 'currentColor' : 'none'} aria-hidden="true" />
         </button>
       </div>
-      {href ? (
-        <div className="service-portal-entry">
-          <button
-            type="button"
-            className="service-portal-primary-name"
-            title={primary.url}
-            aria-label={`显示「${primary.name}」的完整地址`}
-            aria-expanded={showAddress}
-            onClick={() => setShowAddress((shown) => !shown)}
-          >
-            主入口 · {primary.name}
-          </button>
-          <AddressProbeBadge addressId={primary.id} name={primary.name} probe={primary.probe} />
-          <button
-            type="button"
-            className="icon-button bare"
-            aria-label={'复制「' + primary.name + '」的地址'}
-            title="复制主入口地址"
-            onClick={() => void copyPrimary()}
-          >
-            <Copy size={14} aria-hidden="true" />
-          </button>
-        </div>
-      ) : (
-        <small className="muted">暂无可用主入口</small>
-      )}
-      {showAddress && href && <code className="service-portal-url">{primary.url}</code>}
-      {feedback && (
-        <small className="muted" role="status">
-          {feedback}
-        </small>
-      )}
-      {service.addresses.length > 1 && (
-        <details className="service-portal-more">
-          <summary>其他入口（{service.addresses.length - 1}）</summary>
-          <ProjectAccessLinks
-            density="compact"
-            addresses={service.addresses.slice(1)}
-            title=""
-            showEmpty
-          />
-        </details>
-      )}
+      <ProjectAccessLinks
+        density="compact"
+        addresses={service.addresses}
+        title=""
+        showEmpty
+        projectId={service.projectId}
+        canEditProbes={role === 'ADMIN' || role === 'OPERATOR'}
+      />
     </article>
   );
 }

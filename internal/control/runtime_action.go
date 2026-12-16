@@ -18,7 +18,7 @@ import (
 )
 
 type runtimeAction struct {
-	requestID, server, kind, id, action, newName string
+	requestID, server, kind, id, action, newName, binding, failure string
 }
 
 func validRuntimeInstance(kind, id string) bool {
@@ -32,11 +32,15 @@ func (q *request) parseRuntimeAction() (runtimeAction, error) {
 	if err != nil {
 		return a, err
 	}
-	b, err := q.body("type", "id", "action", "requestId", "newName")
+	b, err := q.body("type", "id", "action", "requestId", "newName", "binding")
 	if err != nil {
 		return a, err
 	}
-	a = runtimeAction{field(b, "requestId"), server, field(b, "type"), field(b, "id"), field(b, "action"), field(b, "newName")}
+	a = runtimeAction{requestID: field(b, "requestId"), server: server, kind: field(b, "type"), id: field(b, "id"), action: field(b, "action"), newName: field(b, "newName")}
+	a.binding, err = optionalRuntimeBinding(b)
+	if err != nil {
+		return a, err
+	}
 	if _, err := uuid.Parse(a.requestID); len(a.requestID) != 36 || err != nil {
 		return a, reject(400, "请求标识无效")
 	}
@@ -46,6 +50,9 @@ func (q *request) parseRuntimeAction() (runtimeAction, error) {
 	switch a.action {
 	case "START", "STOP", "RESTART":
 	case "RENAME", "REMOVE":
+		if a.binding != "" {
+			return a, reject(400, "服务入口仅支持启动、停止和重启")
+		}
 		if a.kind != "DOCKER" {
 			return a, reject(400, "仅容器支持重命名和删除")
 		}
@@ -92,6 +99,17 @@ func (a runtimeAction) claim(q *request, t sshTarget, item runtimeLogIdentity) (
 		if err := q.verifyDocker(t); err != nil {
 			return nil, err
 		}
+		if a.kind == "DOCKER" {
+			// Docker can expose a new candidate before the create response
+			// reaches the worker. Require both its label and its staged name.
+			staged := ""
+			if item.Name == "veyops-next-"+item.Recreation {
+				staged = item.Recreation
+			}
+			if err := q.lockContainerMutation(item.Engine, item.ID, staged); err != nil {
+				return nil, err
+			}
+		}
 		name := item.Name
 		if a.action == "RENAME" {
 			name = a.newName
@@ -105,8 +123,11 @@ func (a runtimeAction) claim(q *request, t sshTarget, item runtimeLogIdentity) (
 		if n, err := res.RowsAffected(); err != nil || n != 1 {
 			return false, err
 		}
-		items := []dockerinventory.Instance{{Type: a.kind, ID: a.id, Name: item.Name, Project: item.Project, Service: item.Service, Runtime: item.Runtime}}
+		items := []dockerinventory.Instance{item.instance()}
 		if err := q.linkRuntimeInstances(a.server, a.kind, items); err != nil {
+			return nil, err
+		}
+		if err := requireRuntimeBinding(t, items[0], a.binding); err != nil {
 			return nil, err
 		}
 		for _, link := range items[0].Associations {
@@ -167,7 +188,11 @@ func (q *request) controlRuntime() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return q.refreshRuntimeOperation(row)
+	observed, err := q.refreshRuntimeOperation(row)
+	if err == nil && status == "FAILED" {
+		observed.(object)["failure"] = a.failure
+	}
+	return observed, err
 }
 
 // A disconnected caller must not prevent us from recording a known result.
@@ -188,6 +213,9 @@ func (a runtimeAction) finish(q *request, item runtimeLogIdentity, status string
 		} else if n == 1 {
 			d := a.detail(item)
 			d["status"], d["success"] = status, status == "SUCCEEDED"
+			if status == "FAILED" {
+				d["failure"] = a.failure
+			}
 			if err := r.audit("runtime_service."+strings.ToLower(a.action), "server", a.server, d); err != nil {
 				return nil, err
 			}
@@ -200,8 +228,8 @@ func (a runtimeAction) finish(q *request, item runtimeLogIdentity, status string
 	return result.(object), nil
 }
 
-func (a runtimeAction) active(q *request, t sshTarget) bool {
-	if q.authorize(operator, false) != nil || q.verifyDocker(t) != nil {
+func (a runtimeAction) active(q *request, t sshTarget, item runtimeLogIdentity) bool {
+	if q.authorize(operator, false) != nil || q.verifyDocker(t) != nil || q.verifyRuntimeBinding(t, item.instance(), a.binding) != nil {
 		return false
 	}
 	var active bool
@@ -210,21 +238,24 @@ func (a runtimeAction) active(q *request, t sshTarget) bool {
 	return err == nil && active
 }
 
-func (a runtimeAction) dispatch(req *request, t sshTarget, item runtimeLogIdentity) string {
+func (a *runtimeAction) dispatch(req *request, t sshTarget, item runtimeLogIdentity) string {
 	ctx, cancel := context.WithTimeout(req.Context(), 90*time.Second)
 	defer cancel()
 	q := *req
 	q.Request = req.Request.WithContext(ctx)
 	status := "FAILED"
+	a.failure = "服务器连接或权限核验失败，请刷新后重试"
 	if a.kind == "DOCKER" {
 		_ = q.runtimeDockerTimeout(t, "无法操作容器", 90*time.Second, func(c *client.Client, daemon string) error {
+			a.failure = "引擎、容器身份或服务绑定已变化，请刷新清单"
 			if daemon != item.Engine {
 				return nil
 			}
 			current, err := inspectLogContainer(ctx, c, daemon, a.id)
-			if err != nil || current.Project != item.Project || current.Name != item.Name || !a.active(&q, t) {
+			if err != nil || current.Project != item.Project || current.Name != item.Name || !a.active(&q, t, current) {
 				return nil
 			}
+			a.failure = "Docker 拒绝本次操作，请核对容器状态和权限"
 			switch a.action {
 			case "START":
 				_, err = c.ContainerStart(ctx, a.id, client.ContainerStartOptions{})
@@ -265,7 +296,8 @@ func (a runtimeAction) dispatch(req *request, t sshTarget, item runtimeLogIdenti
 			return err
 		}
 		defer s.Close()
-		if !a.active(&q, t) {
+		if !a.active(&q, t, item) {
+			a.failure = "权限、服务器或服务绑定已变化，请刷新清单"
 			return nil
 		}
 		// Only the three allow-listed verbs and a validated unit reach systemctl.
@@ -275,6 +307,7 @@ func (a runtimeAction) dispatch(req *request, t sshTarget, item runtimeLogIdenti
 		case err == nil:
 			status = "SUCCEEDED"
 		case errors.As(err, &exit) && exit.Signal() == "" && exit.ExitStatus() >= 0:
+			a.failure = "systemctl 返回退出码 " + strconv.Itoa(exit.ExitStatus()) + "，请检查单元状态和管理权限"
 			status = "FAILED"
 		default:
 			status = "UNCERTAIN"

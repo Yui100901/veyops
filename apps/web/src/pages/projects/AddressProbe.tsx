@@ -176,6 +176,7 @@ function ProbeSettings({
           method: 'PATCH',
           body: JSON.stringify({
             expectedRevision: config.revision,
+            expectedUrl: config.url,
             enabled,
             serverId: enabled ? serverId || null : config.serverId,
             intervalSeconds: enabled ? Number(interval) : config.intervalSeconds,
@@ -286,6 +287,7 @@ export function AddressProbeDialog({
   name,
   canEdit = false,
   initialPane = 'overview',
+  onSaved,
   projectId,
   onClose,
 }: {
@@ -293,6 +295,7 @@ export function AddressProbeDialog({
   name?: string;
   canEdit?: boolean;
   initialPane?: ProbePane;
+  onSaved?: (summary: AddressProbeSummary | null) => void;
   projectId?: string;
   onClose: () => void;
 }) {
@@ -303,15 +306,15 @@ export function AddressProbeDialog({
     configPath(addressId),
     pane === 'overview' ? 15000 : 0,
   );
-  const config = resource.data;
+  const config = resource.data?.addressId === addressId ? resource.data : undefined;
   const tabs = [
     ['overview', '当前状态'],
     ['history', '历史记录'],
     ['diagnostics', '多位置诊断'],
-    ...(canEdit ? [['settings', '探测设置']] : []),
   ] as [ProbePane, string][];
   const save = (next: AddressProbeConfig) => {
     resource.setData(next);
+    onSaved?.(next.summary);
     setNotice(next.enabled ? '探测设置已保存。' : '已暂停周期探测，历史记录仍可查看。');
     setPane('overview');
     refreshResourceLists(
@@ -324,23 +327,25 @@ export function AddressProbeDialog({
   return createPortal(
     <Modal title={name ? name + ' · 地址探测' : '地址探测'} onClose={onClose} busy={busy} wide>
       <div className="form-body probe-body">
-        <div className="workbench-tabs" aria-label="地址探测视图">
-          {tabs.map(([key, label]) => (
-            <button
-              type="button"
-              key={key}
-              className={pane === key ? 'active' : ''}
-              aria-pressed={pane === key}
-              disabled={busy}
-              onClick={() => {
-                setPane(key);
-                setNotice('');
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        {pane !== 'settings' && (
+          <div className="workbench-tabs" aria-label="地址探测视图">
+            {tabs.map(([key, label]) => (
+              <button
+                type="button"
+                key={key}
+                className={pane === key ? 'active' : ''}
+                aria-pressed={pane === key}
+                disabled={busy}
+                onClick={() => {
+                  setPane(key);
+                  setNotice('');
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
         {notice && (
           <p className="field-note" role="status">
             {notice}
@@ -369,7 +374,7 @@ export function AddressProbeDialog({
         {pane === 'history' && config && <ProbeHistory addressId={addressId} />}
         {pane === 'settings' && canEdit && config && (
           <ProbeSettings
-            key={config.revision}
+            key={JSON.stringify([config.addressId, config.revision, config.url])}
             config={config}
             onSaved={save}
             setBusy={setBusy}
@@ -385,22 +390,22 @@ export function AddressProbeDialog({
   );
 }
 
-export function AddressProbeBadge({
+export function AddressProbeActions({
   addressId,
   name,
   probe,
   canEdit = false,
-  showDisabled = false,
   projectId,
   disabled = false,
+  onSaved,
 }: {
   addressId: string;
-  name?: string;
+  name: string;
   probe?: AddressProbeSummary | null;
   canEdit?: boolean;
-  showDisabled?: boolean;
   projectId?: string;
   disabled?: boolean;
+  onSaved?: (summary: AddressProbeSummary | null) => void;
 }) {
   const [openedPane, setOpenedPane] = useState<ProbePane | null>(null);
   const days = probe ? certificateDays(probe) : null;
@@ -408,45 +413,58 @@ export function AddressProbeBadge({
     probe?.status === 'UP' && days !== null && days <= probe.certificateWarningDays
       ? 'warning'
       : (probe?.status ?? 'off').toLowerCase();
-  if (!probe && !showDisabled && !canEdit && !openedPane) return null;
+  const reason = disabled
+    ? '请先保存地址变更。'
+    : !canEdit
+      ? '只读，无法修改探测设置。'
+      : undefined;
+  const caption = probe ? probeCaption(probe) : '未启用';
   return (
     <>
       <button
         type="button"
+        className="probe-badge"
+        aria-label={name + '，探测设置'}
+        title={reason}
+        disabled={!!reason}
+        onClick={() => setOpenedPane('settings')}
+      >
+        探测设置{!canEdit && <small>只读</small>}
+      </button>
+      <button
+        type="button"
         className={'probe-badge probe-' + tone}
         disabled={disabled}
-        aria-label={
-          (name ? name + '，' : '') + (probe ? '探测状态：' + probeCaption(probe) : '设置地址探测')
-        }
+        aria-label={name + '，探测状态：' + caption}
         title={
-          disabled
-            ? '保存地址后可调整探测设置'
-            : probe
-              ? probe.locationName + ' · ' + formatTime(probe.checkedAt)
-              : undefined
+          probe ? probe.locationName + ' · ' + formatTime(probe.checkedAt) : '查看状态与历史记录'
         }
-        onClick={() => setOpenedPane(!probe && canEdit ? 'settings' : 'overview')}
+        onClick={() => setOpenedPane('overview')}
       >
         <Activity size={13} aria-hidden="true" />
-        {probe ? probeCaption(probe) : '设置探测'}
+        {caption}
       </button>
       {canEdit && (
         <button
           type="button"
           className="probe-badge"
+          aria-label={name + '，从不同位置诊断'}
           disabled={disabled}
           onClick={() => setOpenedPane('diagnostics')}
         >
-          从不同位置诊断
+          多位置诊断
         </button>
       )}
+      {disabled && <small className="field-note">{reason}</small>}
       {openedPane && (
         <AddressProbeDialog
+          key={addressId}
           addressId={addressId}
           name={name}
           canEdit={canEdit}
           initialPane={openedPane}
           projectId={projectId}
+          onSaved={onSaved}
           onClose={() => setOpenedPane(null)}
         />
       )}

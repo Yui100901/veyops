@@ -2,10 +2,12 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 're
 import { Bot, PanelRightClose } from 'lucide-react';
 import type { User } from '../../models';
 import './agent-drawer.css';
+import type { TemplateRequest } from './agent-template';
 
 const AgentPanel = lazy(() => import('./AgentPanel'));
 
 export default function AgentDrawer({ user }: { user: User }) {
+  const [request, setRequest] = useState<TemplateRequest>();
   const [open, setOpen] = useState(false);
   const [visited, setVisited] = useState(false);
   const launch = useRef<HTMLButtonElement>(null);
@@ -18,8 +20,17 @@ export default function AgentDrawer({ user }: { user: User }) {
     setOpen(false);
   }
   useEffect(() => {
-    window.addEventListener('veyops:open-agent', show);
-    return () => window.removeEventListener('veyops:open-agent', show);
+    function openAgent(event: Event) {
+      if (
+        event instanceof CustomEvent &&
+        typeof event.detail?.prompt === 'string' &&
+        typeof event.detail.projectId === 'string'
+      )
+        setRequest(event.detail);
+      show();
+    }
+    window.addEventListener('veyops:open-agent', openAgent);
+    return () => window.removeEventListener('veyops:open-agent', openAgent);
   }, []);
   useLayoutEffect(() => {
     if (visited) (open ? hide : launch).current?.focus({ preventScroll: true });
@@ -33,11 +44,12 @@ export default function AgentDrawer({ user }: { user: User }) {
         ref={launch}
         onClick={show}
         aria-label="展开 AI 助手"
+        title="展开 AI 助手"
         aria-expanded={open}
         aria-controls="agent-drawer"
       >
         <Bot size={20} />
-        AI 助手
+        <span>AI 助手</span>
       </button>
       {visited && (
         <aside
@@ -74,7 +86,7 @@ export default function AgentDrawer({ user }: { user: User }) {
               </p>
             }
           >
-            <AgentPanel user={user} open={open} close={close} />
+            <AgentPanel templateRequest={request} user={user} open={open} close={close} />
           </Suspense>
         </aside>
       )}

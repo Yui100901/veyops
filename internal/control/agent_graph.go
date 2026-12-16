@@ -51,6 +51,24 @@ func agentGraphIDs(input object, key string) ([]string, error) {
 }
 
 func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string]proposalScope) (object, error) {
+	if draftAnalysisOnly.MatchString(turn.text) {
+		return nil, reject(400, "仅分析请求不能生成草稿")
+	}
+	// Template defaults and local patches must not mutate the caller's
+	// original arguments or detach nested rules from subsequent retries.
+	args, err := parseObject(encode(args))
+	if err != nil || args == nil {
+		return nil, draftInputHint("请提交有效的草稿参数。")
+	}
+	if turn.draftRepair != nil {
+		if err := turn.draftRepair.patch(args); err != nil {
+			return nil, err
+		}
+	}
+	advice, err := turn.prepareDraftTemplate(q, args, scopes)
+	if err != nil {
+		return nil, err
+	}
 	project := field(args, "projectId")
 	if !known(args, "projectId", "name", "repositoryId", "ref", "serviceId", "newService", "serverIds", "environmentSetIds", "artifactIds", "newArtifacts", "installCommand", "buildCommand", "dockerfilePath", "deployCommand", "sourceReview", "sourceDotenv", "parallel", "condition", "steps", "artifactInputs", "additionalSources", "imageSlug", "triggers", "downstream") {
 		return nil, draftInputHint("含有未支持的字段，请只提交工具声明的参数，单独说明无法配置的步骤。")
@@ -83,6 +101,17 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	if err != nil {
 		return nil, draftInputHint("serverIds 仅可填写不重复的服务器 UUID 数组，未指定服务器时请省略。")
 	}
+	targets, err := turn.resolveDraftHosts(q, args, scopes)
+	if err != nil {
+		return nil, err
+	}
+	if draftEnvironment.MatchString(turn.text) && len(targets.build.names)+len(targets.deploy.names) == 0 && len(servers) > 0 && turn.previousDraft == nil && !chosenBuiltin.MatchString(turn.text) {
+		return nil, draftInputHint("仅提供环境名时不能推断固定主机，请留空 serverIds 并提示运行时选择。")
+	}
+	servers, err = targets.fillSingle(args, servers)
+	if err != nil {
+		return nil, err
+	}
 	sets, err := agentGraphIDs(args, "environmentSetIds")
 	if err != nil || len(sets) > 40 {
 		return nil, draftInputHint("environmentSetIds 仅可填写不重复的变量集合 UUID 数组，最多 40 项。")
@@ -99,6 +128,16 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 		return nil, draftInputHint("serviceId 与 newService 不能同时填写。指定 ref 时必须选择 repositoryId。")
 	}
 	cues := draftScheduleCues(turn.text)
+	pattern := requestedTagPattern(turn.text)
+	// A field-only edit may retain a tag rule covered by the original
+	// reviewed receipt. A trigger edit must supply fresh explicit intent.
+	if turn.previousDraft != nil && advice["changed"] != "triggers" {
+		for _, c := range turn.earlierDraftCriteria() {
+			if c.Kind == "TAG" && !cues.manual {
+				cues.tagEvent, cues.tagOnly, pattern = true, true, c.Match
+			}
+		}
+	}
 	if cues.manual && (len(items(args["triggers"])) > 0 || len(items(args["downstream"])) > 0) {
 		return nil, draftInputHint("用户要求手动触发。请省略 triggers 和自动下游 downstream。")
 	}
@@ -109,7 +148,7 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 			if !cues.tagEvent || rule["kind"] != "WEBHOOK" {
 				return nil, draftInputHint("只有明确要求 Git 标签事件时才能使用标签 Webhook。")
 			}
-			if pattern := requestedTagPattern(turn.text); pattern != "" && rule["tagPattern"] != pattern {
+			if pattern != "" && rule["tagPattern"] != pattern {
 				return nil, draftInputHint("请按用户指定的 Git 标签范围填写 tagPattern=" + pattern + "，不要扩大或改变范围。")
 			}
 			tagRule = true
@@ -124,7 +163,7 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	if err != nil {
 		return nil, err
 	}
-	sameRun := sameHistoryRun(turn.text)
+	sameRun := turn.sameDraftRun()
 	if sameRun && len(items(binding["fixedArtifacts"])) > 1 {
 		binding["sameBuild"] = true
 	}
@@ -146,6 +185,9 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 		return nil, draftInputHint("请用 list_project_resources 核对 serviceId、artifactIds 和 environmentSetIds。不能引用未采用草稿的新资源 ID。依赖尚未登记时保留已有候选并说明缺项。")
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err = grant.checkExcludedHosts(turn.text, args, servers); err != nil {
 		return nil, err
 	}
 	config := object{"execution": object{}}
@@ -198,7 +240,7 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	}
 	if value, ok := args["sourceDotenv"]; ok {
 		use, valid := value.(bool)
-		if !valid || use && (repo == "" || !strings.Contains(turn.text, ".env")) {
+		if !valid || use && (repo == "" || !strings.Contains(turn.text, ".env") && at(turn.previousDraft, "definition", "templateAdvice", "parameters", "sourceDotenv") != true) {
 			return nil, draftInputHint("sourceDotenv 只能是布尔值，仅在指定仓库且明确要求加载 .env 时设为 true。")
 		}
 		if use {
@@ -223,8 +265,11 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	if err = builds.stages(&graph, args, config); err != nil {
 		return nil, err
 	}
+	var deployments []string
 	if args["deployCommand"] != nil {
-		add("SHELL", "部署命令")["shell"] = object{"command": args["deployCommand"]}
+		deploy := add("SHELL", "部署命令")
+		deploy["shell"] = object{"command": args["deployCommand"]}
+		deployments = append(deployments, field(deploy, "id"))
 	} else if len(build) == 0 && len(items(args["parallel"])) == 0 && len(items(args["steps"])) == 0 && args["condition"] == nil {
 		return nil, draftInputHint("至少提供一个构建、分支、步骤或部署命令。")
 	}
@@ -256,6 +301,9 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	if missingHistory || len(notes) > 0 && !turn.reviewedDraftIntent {
 		turn.reviewedDraftIntent = true
 		return nil, draftInputHint(strings.Join(notes, " "))
+	}
+	if len(targets.build.names) > len(targets.build.ids) || len(targets.deploy.names) > len(targets.deploy.ids) {
+		notes = append(notes, "无法唯一核实指定的执行目标，请确认授权范围内的服务器全名及连接配置。")
 	}
 	if len(candidates) > len(artifacts.proposed) {
 		notes = append(notes, "已复用项目中标识、名称、类型和路径一致的产物定义，未重复创建。")
@@ -322,5 +370,41 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 		def["triggers"] = rules
 	}
 	def["canvas"] = canvas
+	criteria, err := turn.collectDraftCriteria(q, project, scopes, targets)
+	if err != nil {
+		return nil, err
+	}
+	if len(criteria) != 0 {
+		// A manual run can pin the exact commit inspected on the named
+		// branch. A raw SHA or a different repository cannot prove this.
+		if len(sources) == 1 && at(sources[0], "ref", "kind") == "COMMIT" {
+			evidence := turn.analyzed[repo]
+			for i, c := range criteria {
+				if c.Kind == "BRANCH" && c.Match == evidence.branch && evidence.sha != "" && at(sources[0], "ref", "value") == evidence.sha {
+					criteria[i].Commit, criteria[i].IDs = evidence.sha, []string{repo}
+				}
+			}
+		}
+		for _, rule := range childRules {
+			if edge := findObject(items(canvas["edges"]), "from", field(rule, "flowId")); edge != nil {
+				deployments = append(deployments, field(edge, "to"))
+			}
+		}
+		if len(deployments) > 0 {
+			def["deploymentNodeIds"] = deployments
+		}
+		checks := newDraftReview(canvas, rules, grant.resources["ARTIFACT_DEFINITION"], binding, deployments).inspect(criteria)
+		if turn.draftRepair != nil && !turn.draftRepair.improved(checks) {
+			return nil, draftInputHint("本次修改未减少缺项或影响了已满足条件，保留原候选。")
+		}
+		def["requirements"] = checks
+	}
+	if advice != nil {
+		def["templateAdvice"] = advice
+		rememberDraftParameters(advice, args, def, servers)
+		if def["requirements"] != nil && nextDraftRepair(object{"definition": def}) != nil {
+			advice["canRepair"] = true
+		}
+	}
 	return object{"type": "PROJECT_GRAPH", "projectId": project, "draftOnly": true, "serverIds": servers, "definition": def, "binding": binding, "resourceKey": grant.key}, nil
 }

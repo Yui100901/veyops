@@ -24,6 +24,9 @@ func (q *request) runtimeOperations() (any, error) {
 		return nil, err
 	}
 	if operation == "" {
+		if location := q.URL.Query().Get("locationId"); location != "" {
+			return q.rows(runtimeOperationSelect+" where server_id=? and id in (select operation_id from runtime_change_links where location_id=?) order by created_at desc,id desc limit 20", server, location)
+		}
 		return q.rows(runtimeOperationSelect+" where server_id=? order by created_at desc,id desc limit 20", server)
 	}
 	return q.operationOnServer(server, operation)
@@ -32,11 +35,15 @@ func (q *request) runtimeOperations() (any, error) {
 const runtimeOperationSelect = `select id,server_id,actor_id,type,instance_id,name,action,status,
 	observed,observed_at,created_at,engine_id from runtime_operations`
 
+func runtimeOperationCutoff() int64 {
+	return now() - (150 * time.Second).Milliseconds()
+}
+
 func (q *request) expireRuntimeOperations(server string) error {
 	// The remote command may have run before its worker stopped. Expire the
 	// claim without dispatching another command or changing its observation.
 	_, err := q.exec("update runtime_operations set status='UNCERTAIN' where server_id=? and status='PROCESSING' and created_at<?",
-		server, now()-(150*time.Second).Milliseconds())
+		server, runtimeOperationCutoff())
 	return err
 }
 

@@ -10,6 +10,7 @@ import (
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/api/types/network"
 )
 
 type Journal func(step, candidate string, cutover bool) error
@@ -224,6 +225,11 @@ func (d *Moby) Replace(ctx context.Context, p Preview, id, endpoint, fingerprint
 		}
 		if c.State.Running != p.WasRunning || c.RestartCount != 0 || (p.WasRunning && c.State.Status != container.StateRunning) || (!p.WasRunning && c.State.Status != container.StateCreated && c.State.Status != container.StateExited) {
 			return "", conflict("候选未处于预期的稳定状态")
+		}
+		if c.Config.Labels["io.veyops.service"] != plan.source.Config.Labels["io.veyops.service"] ||
+			c.HostConfig.RestartPolicy != plan.source.HostConfig.RestartPolicy ||
+			!maps.EqualFunc(c.HostConfig.PortBindings, plan.source.HostConfig.PortBindings, slices.Equal[[]network.PortBinding]) {
+			return "", conflict("候选服务标识、重启策略或端口映射与原配置不符")
 		}
 		if len(c.Mounts) != len(plan.source.Mounts) || c.NetworkSettings == nil || len(c.NetworkSettings.Networks) != len(plan.source.NetworkSettings.Networks) {
 			return "", conflict("候选挂载或网络不匹配")

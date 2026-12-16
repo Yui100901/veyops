@@ -34,12 +34,13 @@ const fieldNames: Record<string, string> = {
   stdin: '标准输入',
   readOnly: '只读根文件系统',
 };
-function path(host: string, ids: string[]) {
+function path(host: string, ids: string[], binding?: string) {
   return (
     '/servers/' +
     encodeURIComponent(host) +
     '/runtime-services/container-config?ids=' +
-    ids.join(',')
+    ids.join(',') +
+    (binding ? '&' + new URLSearchParams({ binding }) : '')
   );
 }
 function Comparison({ serverId, left }: { serverId: string; left: Record<string, unknown> }) {
@@ -52,7 +53,9 @@ function Comparison({ serverId, left }: { serverId: string; left: Record<string,
   const other = useResource<Report>(id ? path(host, [id]) : null);
   const right = other.data?.configs.find((c) => c.id === id)?.config;
   const changed = right
-    ? [...new Set([...Object.keys(left), ...Object.keys(right)])].sort().filter((k) => JSON.stringify(left[k]) !== JSON.stringify(right[k]))
+    ? [...new Set([...Object.keys(left), ...Object.keys(right)])]
+        .sort()
+        .filter((k) => JSON.stringify(left[k]) !== JSON.stringify(right[k]))
     : [];
   return (
     <div className="form-body">
@@ -122,16 +125,37 @@ function Comparison({ serverId, left }: { serverId: string; left: Record<string,
     </div>
   );
 }
-function ConfigOutput({ serverId, ids }: { serverId: string; ids: string[] }) {
-  const report = useResource<Report>(path(serverId, ids));
-  const [tab, setTab] = useState('compose'),
+type SelectedContainer = Instance & { binding: string; image: string | null; serverName: string };
+function ConfigOutput({
+  serverId,
+  ids,
+  source,
+}: {
+  serverId: string;
+  ids: string[];
+  source?: SelectedContainer;
+}) {
+  const report = useResource<Report>(path(serverId, ids, source?.binding));
+  const [tab, setTab] = useState(source ? 'run' : 'compose'),
     [notice, setNotice] = useState('');
   if (report.error) return <ErrorBanner error={report.error} retry={report.reload} />;
   if (!report.data) return <Loading />;
   const { configs, errors, notes, run, compose } = report.data;
+  if (source && (configs.length !== 1 || configs[0].id !== source.id || errors.length)) {
+    return (
+      <ErrorBanner
+        error={errors[0]?.message || '容器身份已变更，请刷新清单。'}
+        retry={report.reload}
+      />
+    );
+  }
   const value = tab === 'compose' ? compose : run;
   function download() {
-    const u = URL.createObjectURL(new Blob([value], { type: 'text/plain;charset=utf-8' }));
+    const u = URL.createObjectURL(
+      new Blob([value], {
+        type: tab === 'compose' ? 'application/yaml;charset=utf-8' : 'text/plain;charset=utf-8',
+      }),
+    );
     const a = document.createElement('a');
     a.href = u;
     a.download = tab === 'compose' ? 'compose.yaml' : 'docker-run.txt';
@@ -149,6 +173,20 @@ function ConfigOutput({ serverId, ids }: { serverId: string; ids: string[] }) {
       </div>
       {!!configs.length && (
         <>
+          {source && (
+            <div className="runtime-identity">
+              <strong>
+                {source.serverName} · {source.name}
+              </strong>
+              <code>容器 ID · {source.id}</code>
+              <span>镜像 · {source.image || '未命名'}</span>
+              <code>镜像 ID · {String(configs[0].config.imageId ?? '不可用')}</code>
+              <p className="field-note">
+                只读取当前容器。单个容器的配置不能代表整个 Compose
+                项目，依赖服务、健康检查和其他网络连接需单独核对。
+              </p>
+            </div>
+          )}
           <Field label="查看方式">
             <select
               value={tab}
@@ -159,7 +197,7 @@ function ConfigOutput({ serverId, ids }: { serverId: string; ids: string[] }) {
             >
               <option value="compose">Compose 草稿</option>
               <option value="run">docker run 文本</option>
-              {configs.length === 1 && <option value="diff">对比另一容器</option>}
+              {!source && configs.length === 1 && <option value="diff">对比另一容器</option>}
             </select>
           </Field>
           {tab === 'diff' ? (
@@ -207,14 +245,29 @@ function ConfigOutput({ serverId, ids }: { serverId: string; ids: string[] }) {
 export function ContainerConfigDialog({
   serverId,
   instances,
+  source,
   close,
 }: {
   serverId: string;
   instances: Instance[];
+  source?: SelectedContainer;
   close: () => void;
 }) {
   const [ids, setIds] = useState<string[]>(instances.length === 1 ? [instances[0]!.id] : []);
   const [submitted, setSubmitted] = useState(ids);
+  if (source)
+    return (
+      <Modal wide title="还原运行命令" onClose={close}>
+        <div className="form-body">
+          <ConfigOutput
+            key={serverId + source.id + source.binding}
+            serverId={serverId}
+            ids={[source.id]}
+            source={source}
+          />
+        </div>
+      </Modal>
+    );
   return (
     <Modal wide title="导出与对比容器配置" onClose={close}>
       <div className="form-body">

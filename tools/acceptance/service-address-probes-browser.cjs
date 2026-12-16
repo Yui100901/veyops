@@ -1,5 +1,6 @@
 // Run against the built API and Web. Set PROBE_BROWSER_HOST to a local, non-loopback IPv4
 // address where the fixture can listen, and BROWSER_EXECUTABLE_PATH when testing system Chromium.
+// Set PROBE_BROWSER_OFFLINE=1 to simulate HTTP observations on loopback-only test runners.
 const assert = require('node:assert/strict');
 const { createServer } = require('node:http');
 const { randomBytes } = require('node:crypto');
@@ -36,15 +37,39 @@ async function run() {
   });
   let app, browser, page;
   try {
-    const host =
-      process.env.PROBE_BROWSER_HOST ||
-      Object.values(networkInterfaces())
-        .flat()
-        .find((entry) => entry && !entry.internal && entry.family === 'IPv4')?.address;
-    assert.ok(host, 'PROBE_BROWSER_HOST must be a local, non-loopback IPv4 address');
-    await new Promise((ok, fail) => endpoint.once('error', fail).listen(0, host, ok));
-    const origin = 'http://' + host + ':' + endpoint.address().port;
-    const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    const offline = process.env.PROBE_BROWSER_OFFLINE === '1';
+    const builder = Test.createTestingModule({ imports: [AppModule] });
+    let origin;
+    if (offline) {
+      origin = 'http://fixture.invalid:8080';
+      const {
+        AddressProbeTransport,
+      } = require('../../apps/api/dist/modules/address-probes/address-probe-transport.service');
+      builder.overrideProvider(AddressProbeTransport).useValue({
+        async check(job) {
+          assert.equal(new URL(job.url).origin, origin);
+          hits++;
+          const httpStatus = job.url === origin + '/web' ? status : 200;
+          return {
+            status: httpStatus === 200 ? 'UP' : 'DOWN',
+            category: httpStatus === 200 ? 'OK' : 'HTTP',
+            httpStatus,
+            latencyMs: 3,
+            certExpiresAt: null,
+          };
+        },
+      });
+    } else {
+      const host =
+        process.env.PROBE_BROWSER_HOST ||
+        Object.values(networkInterfaces())
+          .flat()
+          .find((entry) => entry && !entry.internal && entry.family === 'IPv4')?.address;
+      assert.ok(host, 'PROBE_BROWSER_HOST must be a local, non-loopback IPv4 address');
+      await new Promise((ok, fail) => endpoint.once('error', fail).listen(0, host, ok));
+      origin = 'http://' + host + ':' + endpoint.address().port;
+    }
+    const module = await builder.compile();
     app = module.createNestApplication({ logger: false });
     configureApp(app);
     app.useStaticAssets(resolve(__dirname, '../../apps/web/dist'));
@@ -95,7 +120,15 @@ async function run() {
     page.setDefaultTimeout(7000);
     page.on('pageerror', (error) => errorKeys.push(error.message));
     await page.goto('/#' + path);
-    await page.getByRole('button', { name: '主入口，设置地址探测' }).click();
+    const mainSettings = page.getByRole('button', { name: '主入口，探测设置', exact: true });
+    const docsSettings = page.getByRole('button', { name: '文档，探测设置', exact: true });
+    await mainSettings.waitFor();
+    assert.equal(
+      await page.locator('.project-address-tools .project-access-copy + button').count(),
+      2,
+    );
+    assert.equal(await page.getByRole('button', { name: /，探测设置$/ }).count(), 2);
+    await mainSettings.click();
     let dialog = page.getByRole('dialog', { name: '主入口 · 地址探测' });
     await dialog.getByLabel('启用周期探测').check();
     await dialog.getByLabel('连续失败通知次数').fill('1');
@@ -106,6 +139,12 @@ async function run() {
     assert.equal((await saved).status(), 200);
     await dialog.getByText(/探测设置已保存/).waitFor();
     await dialog.getByRole('button', { name: '关闭' }).click();
+    await docsSettings.click();
+    const docsDialog = page.getByRole('dialog', { name: '文档 · 地址探测' });
+    await docsDialog.getByText(origin + '/docs', { exact: true }).waitFor();
+    assert.equal(await docsDialog.getByLabel('启用周期探测').isChecked(), false);
+    assert.equal(await docsDialog.getByLabel('连续失败通知次数').inputValue(), '3');
+    await docsDialog.getByRole('button', { name: '关闭' }).click();
     const config = {
       enabled: true,
       expectedRevision: 0,
@@ -130,6 +169,7 @@ async function run() {
     await page.getByRole('button', { name: '主入口，探测状态：异常' }).click();
     dialog = page.getByRole('dialog');
     await dialog.getByText('502', { exact: true }).waitFor();
+    assert.equal(await dialog.getByRole('button', { name: '探测设置', exact: true }).count(), 0);
     await dialog.getByText('最近成功', { exact: true }).waitFor();
     assert.equal(await dialog.getByText('证书有效期至').count(), 0);
     await dialog.getByRole('button', { name: '历史记录', exact: true }).click();
@@ -151,12 +191,13 @@ async function run() {
     await detail.getByText('502', { exact: true }).waitFor();
     assert.equal(await detail.getByRole('button', { name: '探测设置', exact: true }).count(), 0);
     await detail.getByRole('button', { name: '关闭' }).click();
+    assert(await view.getByRole('button', { name: '主入口，探测设置' }).isDisabled());
     await dialog.getByRole('button', { name: '关闭' }).click();
     await page.getByRole('button', { name: '编辑服务 网站' }).click();
     const editor = page.getByRole('heading', { name: '编辑服务', exact: true });
-    await page.getByRole('button', { name: '主入口，探测状态：异常' }).click();
+    await mainSettings.click();
     const settings = page.getByRole('dialog', { name: '主入口 · 地址探测' });
-    await settings.getByRole('button', { name: '探测设置', exact: true }).click();
+    assert.equal(await settings.getByRole('button', { name: '探测设置', exact: true }).count(), 0);
     await settings.getByLabel('检查间隔（秒）').fill('400');
     await request(admin, 'PATCH', probePath, {
       ...config,
@@ -184,10 +225,26 @@ async function run() {
     const disabled = await request(admin, 'GET', probePath);
     assert.equal(disabled.enabled, false);
     assert.equal(disabled.intervalSeconds, 600);
+    await page.getByRole('button', { name: '主入口，探测状态：未启用' }).waitFor();
+    assert.equal(
+      (await request(admin, 'GET', '/service-addresses/' + docs.id + '/probe')).enabled,
+      true,
+    );
+    await page
+      .locator('[data-address-field="url"]')
+      .first()
+      .fill(origin + '/other');
+    assert(await mainSettings.isDisabled());
+    assert(await docsSettings.isEnabled());
+    await page.getByRole('button', { name: '文档，从不同位置诊断' }).click();
+    await page.getByRole('dialog').getByText('选择诊断位置').waitFor();
+    await page.getByRole('dialog').getByRole('button', { name: '关闭' }).click();
     assert.equal(hits, 3, 'page reads must not trigger extra HTTP checks');
     assert.deepEqual(errorKeys, []);
     console.log(
-      'PASS real Chromium/Nest/SQLite: enable manager probe, two independent real HTTP endpoints, 200→502 with prior success, immutable history, read-only notification deep link, shared reads, nested editor conflict and disable.',
+      'PASS Chromium/Nest/SQLite: enable manager probe, ' +
+        (offline ? 'simulated HTTP observations' : 'two independent real HTTP endpoints') +
+        ', 200→502 with prior success, immutable history, read-only notification deep link, shared reads, nested editor conflict and disable.',
     );
   } catch (error) {
     if (page)

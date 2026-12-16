@@ -7,6 +7,7 @@ type graphGrant struct {
 	slugs          map[string]string
 	kinds          map[string]string
 	names          map[string]string
+	serverNames    map[string]string
 	resources      graphResourceIndex
 }
 
@@ -83,6 +84,10 @@ func (q *request) graphGrantForDraft(project string, c ownedConversation, b obje
 	targets, err := q.sshTargets(hosts)
 	if err != nil {
 		return g, err
+	}
+	g.serverNames = make(map[string]string, len(targets))
+	for _, target := range targets {
+		g.serverNames[target.ID] = target.Name
 	}
 	snapshot := object{"project": project, "targets": targets}
 	other := []object{}

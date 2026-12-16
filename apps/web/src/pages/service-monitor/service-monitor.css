@@ -7,6 +7,10 @@
   min-width: 0;
   gap: 0.65rem;
 }
+.monitor-workspace {
+  grid-template-columns: minmax(0, 1fr);
+  container: monitor / inline-size;
+}
 .monitor-editor-form,
 .monitor-location-fields {
   margin: 0;
@@ -51,9 +55,18 @@
   background: white;
 }
 .monitor-location-grid input,
-.monitor-location-grid select,
-.monitor-filters .field {
+.monitor-location-grid select {
   min-width: 0;
+}
+:is(
+    .monitor-location-grid,
+    .monitor-filters,
+    .monitor-log-fields,
+    .monitor-date-fields,
+    .runtime-log-tools
+  )
+  > .field {
+  margin-block: 0;
 }
 .monitor-switches,
 .monitor-switches label,
@@ -264,10 +277,22 @@
   margin: 0.7rem var(--surface-inset);
   color: var(--accent-dark);
 }
-@media (max-width: 1280px) {
+@container monitor (max-width: 62rem) {
   .monitor-filters {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+}
+@container monitor (max-width: 40rem) {
+  .monitor-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container monitor (max-width: 22rem) {
+  .monitor-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 1280px) {
   .runtime-list > li {
     grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.8fr) minmax(0, 1fr);
   }
@@ -288,9 +313,6 @@
   }
   .monitor-remove {
     padding-inline-start: 0.35rem;
-  }
-  .monitor-filters {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .runtime-list > li {
     grid-template-columns: minmax(0, 1fr) minmax(0, 0.75fr);

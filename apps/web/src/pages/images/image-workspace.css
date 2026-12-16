@@ -16,8 +16,8 @@
   min-width: 0;
   margin: 0;
 }
-.image-source-controls :is(select, .button) {
-  min-block-size: 40px;
+.image-source-controls.panel :is(select, .button) {
+  min-block-size: var(--control-height);
 }
 @media (max-width: 640px) {
   .image-source-controls .field {
@@ -25,7 +25,6 @@
   }
 }
 .image-repository-lookup {
-  --workbench-control-height: 40px;
   grid-template-columns: minmax(0, 24rem) max-content;
   padding: 0;
 }

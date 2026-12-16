@@ -455,4 +455,5 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	check(filepath.Join(secondHome, "dispatches"), "hit")
 
 	images.check(t, q, project, server, file, put, post, settle, &f, waitRun, secondServer, peerImages)
+	testBuiltinTemplateRun(t, f, secondServer, home, secondHome, waitRun)
 }

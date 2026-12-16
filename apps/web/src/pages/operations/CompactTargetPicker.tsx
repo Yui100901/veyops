@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import type { ComponentProps } from 'react';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
 import { Check, ChevronDown, ChevronRight, Minus, Server as ServerIcon } from 'lucide-react';
@@ -172,6 +172,9 @@ export function GroupedTargetPicker({
   const [query, setQuery] = useState('');
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
   const pickerId = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  // A native modal makes body-level portals inert. Keep the menu in its dialog.
+  const [menuHost, setMenuHost] = useState<HTMLDialogElement | null>(null);
   const { byId, sections, ungrouped } = organizeServers(servers, groups);
   const selected = resolveSelectedServerIds(selection, groups);
   const explicitGroups = new Set(selection.groupIds);
@@ -248,10 +251,17 @@ export function GroupedTargetPicker({
     !matchingUnavailable.length &&
     !matchingUnavailableGroups.length;
   return (
-    <Dropdown.Root modal={false} onOpenChange={() => setQuery('')}>
+    <Dropdown.Root
+      modal={false}
+      onOpenChange={(open) => {
+        setQuery('');
+        if (open) setMenuHost(trigger.current?.closest('dialog') ?? null);
+      }}
+    >
       <Dropdown.Trigger asChild>
         <button
           type="button"
+          ref={trigger}
           className="button secondary server-target-trigger"
           disabled={disabled}
         >
@@ -261,7 +271,7 @@ export function GroupedTargetPicker({
           <ChevronDown size={14} aria-hidden="true" />
         </button>
       </Dropdown.Trigger>
-      <Dropdown.Portal>
+      <Dropdown.Portal container={menuHost}>
         <Dropdown.Content
           className="server-target-popup"
           align="start"

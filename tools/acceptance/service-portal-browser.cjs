@@ -113,7 +113,10 @@ async function main() {
     );
     assert.equal(await card(catalog, 'A 商城', '无地址服务').getByRole('link').count(), 0);
     await first.getByRole('button', { name: /内网入口，探测状态/ }).waitFor();
-    await first.getByText(/其他入口/).click();
+    assert.deepEqual(await first.locator('.project-access-url').allTextContents(), [
+      url + '/admin',
+      url + '/docs',
+    ]);
     await first.getByRole('button', { name: /API 文档，探测状态/ }).waitFor();
     await first.getByRole('button', { name: '复制「API 文档」的地址' }).click();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), url + '/docs');

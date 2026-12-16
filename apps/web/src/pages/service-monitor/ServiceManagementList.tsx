@@ -13,6 +13,7 @@ import {
 } from './monitor-types';
 import {
   serviceMonitorPath,
+  serviceInstancesPath,
   serviceMonitorLogPath,
   monitorEventPath,
 } from './service-monitor-route';
@@ -112,6 +113,9 @@ function RegisteredServices({ filters, canEdit }: { filters: ServiceFilters; can
                     )}
                   </div>
                   <div className="workbench-actions">
+                    <a className="button secondary small" href={'#' + serviceInstancesPath(s.id)}>
+                      实例管理
+                    </a>
                     <a className="button secondary small" href={'#' + serviceMonitorLogPath(s.id)}>
                       <ScrollText size={15} />
                       查看日志

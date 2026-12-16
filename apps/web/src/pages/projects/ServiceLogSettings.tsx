@@ -1,6 +1,10 @@
 import type { ServiceLogCollection } from '../../models';
 import { LocationFields } from '../service-monitor/LocationFields';
-import { collectionLocations, locationInput } from '../service-monitor/monitor-types';
+import {
+  collectionLocations,
+  locationInput,
+  type ServiceNameDraft,
+} from '../service-monitor/monitor-types';
 import './service-logs.css';
 
 export const defaultLogCollection: ServiceLogCollection = {
@@ -57,13 +61,15 @@ export function RuntimeNameHelp({
 
 export function ServiceLogSettings({
   value,
+  serviceName,
   onChange,
   runtimeName,
   disabled,
   showCreateActions,
 }: {
   value: ServiceLogCollection;
-  onChange: (value: ServiceLogCollection) => void;
+  serviceName?: ServiceNameDraft;
+  onChange: (value: ServiceLogCollection, suggestion?: ServiceNameDraft) => void;
   runtimeName?: string;
   disabled?: boolean;
   showCreateActions?: boolean;
@@ -80,14 +86,18 @@ export function ServiceLogSettings({
         runtimeName={runtimeName}
         disabled={disabled}
         showCreateActions={showCreateActions}
-        onChange={(items) => {
+        serviceName={serviceName}
+        onChange={(items, suggestion) => {
           const enabled = items.filter((loc) => loc.logsEnabled);
-          onChange({
-            locations: items.map(locationInput),
-            enabled: enabled.length > 0,
-            mode: enabled[0]?.type ?? 'DOCKER',
-            serverIds: [...new Set(enabled.map((loc) => loc.serverId).filter(Boolean))],
-          });
+          onChange(
+            {
+              locations: items.map(locationInput),
+              enabled: enabled.length > 0,
+              mode: enabled[0]?.type ?? 'DOCKER',
+              serverIds: [...new Set(enabled.map((loc) => loc.serverId).filter(Boolean))],
+            },
+            suggestion,
+          );
         }}
       />
       {[...modes].map((mode) => (

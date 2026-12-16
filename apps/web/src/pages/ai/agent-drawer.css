@@ -12,10 +12,9 @@
   gap: 0.45rem;
 }
 .agent-launch {
-  position: fixed;
-  inset: auto 1rem 1rem auto;
-  z-index: 35;
-  padding: 0.62rem 0.92rem;
+  flex: none;
+  min-height: 36px;
+  padding: 0.4rem 0.75rem;
   color: #fff;
   background: #086e66;
   border: 1px solid #075f58;
@@ -371,7 +370,15 @@
   .agent-drawer {
     width: 100%;
   }
+  .topbar .secure-indicator {
+    display: none;
+  }
+}
+@media (max-width: 900px) {
   .agent-launch {
-    inset: auto 0.65rem max(0.65rem, env(safe-area-inset-bottom)) auto;
+    padding-inline: 0.48rem;
+  }
+  .agent-launch > span {
+    display: none;
   }
 }

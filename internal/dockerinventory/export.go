@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -68,6 +69,8 @@ func sanitize(v container.InspectResponse) container.InspectResponse {
 }
 
 type Export struct {
+	// Validate a service binding against this exact inspection without exposing its raw labels.
+	Source Instance       `json:"-"`
 	ID     string         `json:"id"`
 	Config map[string]any `json:"config"`
 }
@@ -111,8 +114,48 @@ func render(ctx context.Context, v container.InspectResponse) (runconfig.ParsedR
 	return parsed, fields, nil
 }
 func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
+
+// The SDK supplies paths for named volumes, but drops read-only flags on
+// those volumes and the retry count in the Compose restart directive.
+func preserveMountsAndRestart(p *runconfig.ParsedResult, v container.InspectResponse) {
+	policy := v.HostConfig.RestartPolicy
+	if policy.Name == "on-failure" && policy.MaximumRetryCount > 0 {
+		p.Compose.Restart = "on-failure:" + strconv.Itoa(policy.MaximumRetryCount)
+	}
+	for _, m := range v.Mounts {
+		if m.RW || (m.Type != "volume" && m.Type != "bind") {
+			continue
+		}
+		src := m.Source
+		if m.Type == "volume" {
+			src = m.Name
+		}
+		if src == "" {
+			continue
+		}
+		prefix := src + ":" + m.Destination
+		for i, volume := range p.Compose.Volumes {
+			if volume != prefix && !strings.HasPrefix(volume, prefix+":") {
+				continue
+			}
+			flags := strings.Split(strings.TrimPrefix(strings.TrimPrefix(volume, prefix), ":"), ",")
+			if slices.Contains(flags, "ro") {
+				continue
+			}
+			flags = slices.DeleteFunc(flags, func(flag string) bool { return flag == "" || flag == "rw" })
+			updated := prefix + ":" + strings.Join(append(flags, "ro"), ",")
+			p.Compose.Volumes[i] = updated
+			for j := 1; j < p.ImageArgIndex; j++ {
+				if p.Command[j-1] == "-v" && p.Command[j] == volume {
+					p.Command[j] = updated
+				}
+			}
+		}
+	}
+}
+
 func (r *Reader) Export(ctx context.Context, ids []string) (Report, error) {
-	report := Report{Configs: []Export{}, Errors: []Problem{}, Notes: []string{"命令参数、环境和标签值已脱敏。卷与网络需要在目标服务器准备。"}, ObservedAt: time.Now().UnixMilli()}
+	report := Report{Configs: []Export{}, Errors: []Problem{}, Notes: []string{"入口、命令参数、环境和标签值已脱敏，复用前需补填。卷与网络需要在目标服务器准备。"}, ObservedAt: time.Now().UnixMilli()}
 	compose := runconfig.ComposeFile{Services: map[string]runconfig.ComposeService{}, Volumes: map[string]any{}, Networks: map[string]any{}}
 	var commands []string
 	for _, id := range ids {
@@ -121,7 +164,9 @@ func (r *Reader) Export(ctx context.Context, ids []string) (Report, error) {
 			p, c, err := render(ctx, v)
 			e = err
 			if e == nil {
-				report.Configs = append(report.Configs, Export{id, c})
+				preserveMountsAndRestart(&p, v)
+				source := Instance{ID: id, Type: "DOCKER", Name: strings.TrimPrefix(v.Name, "/"), Project: v.Config.Labels["com.docker.compose.project"], Service: v.Config.Labels["com.docker.compose.service"], Runtime: v.Config.Labels["io.veyops.service"]}
+				report.Configs = append(report.Configs, Export{ID: id, Config: c, Source: source})
 				compose.Services[p.Name] = p.Compose
 				for _, name := range p.NamedVolumes {
 					compose.Volumes[name] = map[string]bool{"external": true}
@@ -130,6 +175,9 @@ func (r *Reader) Export(ctx context.Context, ids []string) (Report, error) {
 					compose.Networks[name] = map[string]bool{"external": true}
 				}
 				for i, arg := range p.Command {
+					if (i == 0 && arg == "docker") || (i == 1 && arg == "run") {
+						continue
+					}
 					p.Command[i] = quote(arg)
 				}
 				commands = append(commands, strings.Join(p.Command, " "))
@@ -141,7 +189,8 @@ func (r *Reader) Export(ctx context.Context, ids []string) (Report, error) {
 		}
 	}
 	bytes, e := yaml.Marshal(compose)
-	report.Compose = string(bytes)
+	// Compose interpolates values even in a generated YAML file.
+	report.Compose = strings.ReplaceAll(string(bytes), "$", "$$")
 	report.Run = strings.Join(commands, "\n\n")
 	return report, e
 }

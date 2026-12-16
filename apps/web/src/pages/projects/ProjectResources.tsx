@@ -514,7 +514,6 @@ function ServiceDetails({
           showEmpty
           projectId={id}
           canEditProbes={canEditProbes}
-          showProbeSettings
         />
         {linkedAddress ? (
           <AddressProbeDialog

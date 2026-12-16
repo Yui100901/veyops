@@ -17,6 +17,7 @@ import { monitorStatusNames, monitorStatusTone } from './monitor-activity';
 import { runtimeLabels, type RuntimeType } from './monitor-types';
 import { RuntimeMonitorControls, type RuntimeAssociation } from './RuntimeMonitorControls';
 import { useRuntimeLogTail } from './useRuntimeLogTail';
+import { serviceMonitorLogPath } from './service-monitor-route';
 import type { ServiceFilters } from './ServiceManagementList';
 
 type RuntimeAction = 'START' | 'STOP' | 'RESTART' | 'REMOVE' | 'RENAME';
@@ -34,9 +35,12 @@ const operationLabels = {
   UNCERTAIN: '结果待核对',
 };
 interface OperationRecord {
+  failure?: string;
+  instance_id: string;
   id: string;
   name: string;
   action: RuntimeAction;
+  type: RuntimeType;
   status: keyof typeof operationLabels;
   observed: string | null;
   created_at: number;
@@ -52,6 +56,7 @@ function newRequestId() {
   ).join('');
 }
 interface ConfirmedOperation {
+  binding?: string;
   newName?: string;
   requestId: string;
   id: string;
@@ -69,16 +74,21 @@ function RecentOperations({
   base,
   canEdit,
   tracked,
+  locationId,
 }: {
   base: string;
   canEdit: boolean;
   tracked?: ConfirmedOperation;
+  locationId?: string;
 }) {
   const path = base + '/actions';
-  const records = useResource<OperationRecord[]>(path, 3000, (rows) =>
-    rows.every((row) => row.status !== 'PROCESSING'),
+  const records = useResource<OperationRecord[]>(
+    locationId ? path + '?' + new URLSearchParams({ locationId }) : path,
+    3000,
+    (rows) => rows.every((row) => row.status !== 'PROCESSING'),
   );
-  const linkedId = new URLSearchParams(window.location.hash.split('?')[1]).get('operationId');
+  const linkedId =
+    !locationId && new URLSearchParams(window.location.hash.split('?')[1]).get('operationId');
   const detailId = linkedId || tracked?.requestId;
   const savedPath = detailId ? path + '/' + encodeURIComponent(detailId) : null;
   const saved = useResource<OperationRecord>(savedPath, 3000, (row) => row.status !== 'PROCESSING');
@@ -93,6 +103,7 @@ function RecentOperations({
     try {
       if (id) await post(path + '/' + id + '/check', {});
       else if (tracked) await post(path, tracked);
+      refreshResourceLists(base);
       await Promise.all([records.reload(), saved.reload()]);
     } catch (e) {
       setError(message(e));
@@ -130,8 +141,9 @@ function RecentOperations({
                 上次确认
               </span>
             )}{' '}
-            {formatTime(row.created_at)} · {row.name} · {actionNames[row.action]} ·{' '}
-            {operationLabels[row.status]}
+            {formatTime(row.created_at)} · {row.name}{' '}
+            {row.type === 'DOCKER' && <code>{row.instance_id.slice(0, 12)}</code>} ·{' '}
+            {actionNames[row.action]} · {operationLabels[row.status]}
             {row.observed && (
               <span>
                 {' '}
@@ -157,7 +169,15 @@ function RecentOperations({
     </details>
   );
 }
-interface RuntimeService {
+interface MonitorScope {
+  monitorId: string;
+  revision: number;
+  locationId: string;
+  name: string;
+  projectId: string | null;
+}
+export interface RuntimeService {
+  binding?: string;
   composeProject?: string;
   id: string;
   name: string;
@@ -168,7 +188,7 @@ interface RuntimeService {
   active: boolean;
   associations: RuntimeAssociation[];
 }
-interface Inventory {
+export interface Inventory {
   items: RuntimeService[];
   errors: { type: RuntimeType; message: string }[];
   observedAt: number;
@@ -203,11 +223,13 @@ function RuntimeLogs({
   base,
   item,
   serverName,
+  scope,
   onClose,
 }: {
   base: string;
   item: RuntimeService;
   serverName: string;
+  scope?: MonitorScope;
   onClose: () => void;
 }) {
   const [limit, setLimit] = useState('50');
@@ -215,6 +237,7 @@ function RuntimeLogs({
   const terminal = useRef<HTMLPreElement>(null);
   const atBottom = useRef(true);
   const params = new URLSearchParams({ type: item.type, id: item.id, limit });
+  if (item.binding) params.set('binding', item.binding);
   const logs = useRuntimeLogTail(base + '/logs?' + params, follow);
   useEffect(() => {
     const el = terminal.current;
@@ -224,7 +247,14 @@ function RuntimeLogs({
     <Modal
       wide
       title={item.name + ' · 日志'}
-      description={[serverName, runtimeLabels[item.type]].filter(Boolean).join(' · ')}
+      description={[
+        scope?.name,
+        serverName,
+        runtimeLabels[item.type],
+        item.type === 'DOCKER' && item.id.slice(0, 12),
+      ]
+        .filter(Boolean)
+        .join(' · ')}
       onClose={onClose}
     >
       <div className="form-body runtime-log-body">
@@ -243,6 +273,19 @@ function RuntimeLogs({
             跟随日志
           </label>
           <RefreshButton onClick={logs.reload} />
+          {scope && (
+            <a
+              className="text-link"
+              href={
+                '#' +
+                serviceMonitorLogPath(scope.monitorId, scope.locationId) +
+                '&' +
+                new URLSearchParams({ instance: item.id })
+              }
+            >
+              查看该实例的采集历史
+            </a>
+          )}
           {logs.data && <small>读取于 {formatTime(logs.data.observedAt)}</small>}
         </div>
         <ErrorBanner error={logs.error} retry={logs.reload} />
@@ -276,7 +319,9 @@ function RuntimeRows({
   canEdit,
   reload,
   track,
+  scope,
 }: {
+  scope?: MonitorScope;
   items: RuntimeService[];
   base: string;
   serverId: string;
@@ -286,6 +331,7 @@ function RuntimeRows({
   track: (request: ConfirmedOperation) => void;
 }) {
   const [page, setPage] = useState(0);
+  const [reverse, setReverse] = useState<RuntimeService>();
   const [recreate, setRecreate] = useState<RuntimeService>();
   const [rename, setRename] = useState<{ item: RuntimeService; value: string }>();
   const [mountId, setMountId] = useState<string>();
@@ -314,14 +360,19 @@ function RuntimeRows({
         type: item.type,
         action,
         requestId,
+        ...(item.binding && { binding: item.binding }),
         ...(pending.newName && { newName: pending.newName }),
       };
       track(payload);
       const record = await post<OperationRecord>(base + '/actions', payload);
-      setNotice(item.name + ' · ' + actionNames[action] + ' · ' + operationLabels[record.status]);
+      setNotice(
+        [item.name, actionNames[action], operationLabels[record.status], record.failure]
+          .filter(Boolean)
+          .join(' · '),
+      );
       setPending(undefined);
       refreshResourceLists(base + '/actions', base + '/actions/' + requestId);
-      if (record.status === 'SUCCEEDED') await reload();
+      await reload();
     } catch (cause) {
       if (cause instanceof ApiError && cause.status < 500) {
         setError(message(cause));
@@ -353,6 +404,9 @@ function RuntimeRows({
               <li key={item.type + ':' + item.id}>
                 <div className="runtime-identity">
                   <strong title={item.name}>{item.name}</strong>
+                  {scope && item.type === 'DOCKER' && (
+                    <code title={item.id}>{item.id.slice(0, 12)}</code>
+                  )}
                   <small title={item.image ?? item.detail}>
                     {runtimeLabels[item.type]}
                     {item.image && ' · ' + item.image}
@@ -365,27 +419,37 @@ function RuntimeRows({
                   {item.detail && <small title={item.detail}>{item.detail}</small>}
                 </div>
                 <div className="runtime-relations">
-                  {(item.associations.length ? item.associations : [undefined]).map(
-                    (association) => (
-                      <RuntimeMonitorControls
-                        key={
-                          association?.locationId ??
-                          association?.monitorId ??
-                          association?.serviceId ??
-                          'new'
-                        }
-                        serverId={serverId}
-                        type={item.type}
-                        name={item.name}
-                        association={association}
-                        canEdit={canEdit}
-                        reload={reload}
-                      />
-                    ),
+                  {scope ? (
+                    <>
+                      <span>{scope.name}</span>
+                      <small>
+                        {item.associations[0]?.projectName || '独立接入'} ·{' '}
+                        {item.associations[0]?.monitorEnabled ? '监控中' : '未开启监控'}
+                      </small>
+                    </>
+                  ) : (
+                    (item.associations.length ? item.associations : [undefined]).map(
+                      (association) => (
+                        <RuntimeMonitorControls
+                          key={
+                            association?.locationId ??
+                            association?.monitorId ??
+                            association?.serviceId ??
+                            'new'
+                          }
+                          serverId={serverId}
+                          type={item.type}
+                          name={item.name}
+                          association={association}
+                          canEdit={canEdit}
+                          reload={reload}
+                        />
+                      ),
+                    )
                   )}
                 </div>
                 <div className="runtime-actions">
-                  {item.type === 'DOCKER' && (
+                  {!scope && item.type === 'DOCKER' && (
                     <a
                       className="button secondary small"
                       href={
@@ -396,7 +460,7 @@ function RuntimeRows({
                       关联诊断
                     </a>
                   )}
-                  {item.type === 'DOCKER' && (
+                  {!scope && item.type === 'DOCKER' && (
                     <button
                       type="button"
                       className="button secondary small"
@@ -413,9 +477,36 @@ function RuntimeRows({
                     <ScrollText size={14} />
                     查看日志
                   </button>
+                  {scope && item.type === 'DOCKER' && item.binding && (
+                    <button
+                      type="button"
+                      className="button secondary small"
+                      onClick={() => setReverse(item)}
+                    >
+                      还原运行命令
+                    </button>
+                  )}
                   {canEdit && (
                     <>
-                      {item.type === 'DOCKER' &&
+                      {scope &&
+                        item.type === 'DOCKER' &&
+                        item.binding &&
+                        (item.composeProject ? (
+                          <small>Compose 项目 · {item.composeProject}，请在项目发布中调整。</small>
+                        ) : (
+                          <button
+                            type="button"
+                            className="button secondary small"
+                            disabled={
+                              busy || !['RUNNING', 'STOPPED', 'FAILED'].includes(item.status)
+                            }
+                            onClick={() => setRecreate(item)}
+                          >
+                            按原配置重建
+                          </button>
+                        ))}
+                      {!scope &&
+                        item.type === 'DOCKER' &&
                         (item.composeProject ? (
                           <small>
                             Compose 项目 · {item.composeProject}
@@ -456,7 +547,7 @@ function RuntimeRows({
                       <button
                         className="button secondary small"
                         type="button"
-                        disabled={busy}
+                        disabled={busy || (!!scope && item.status === 'UNKNOWN')}
                         onClick={() => confirm(item, active ? 'STOP' : 'START')}
                       >
                         {active ? <Square size={13} /> : <Play size={14} />}{' '}
@@ -465,7 +556,7 @@ function RuntimeRows({
                       <button
                         className="button secondary small"
                         type="button"
-                        disabled={busy}
+                        disabled={busy || (!!scope && (!active || item.status === 'UNKNOWN'))}
                         onClick={() => confirm(item, 'RESTART')}
                       >
                         <RotateCw size={14} />
@@ -479,7 +570,9 @@ function RuntimeRows({
           })}
         </ul>
       ) : (
-        <p className="mini-empty">没有符合条件的服务实例</p>
+        <p className="mini-empty">
+          {scope ? '没有匹配当前绑定的实例，请刷新并核对部署位置。' : '没有符合条件的服务实例'}
+        </p>
       )}
       {pages > 1 && (
         <div className="runtime-pagination">
@@ -504,10 +597,20 @@ function RuntimeRows({
           </button>
         </div>
       )}
+      {reverse?.binding && (
+        <ContainerConfigDialog
+          serverId={serverId}
+          instances={[reverse]}
+          source={{ ...reverse, binding: reverse.binding, serverName: serverName || serverId }}
+          close={() => setReverse(undefined)}
+        />
+      )}
       {recreate && (
         <RecreationDialog
           host={serverId}
           item={recreate}
+          serverName={serverName}
+          scope={scope}
           close={() => {
             setRecreate(undefined);
             void reload();
@@ -526,6 +629,7 @@ function RuntimeRows({
         <RuntimeLogs
           base={base}
           item={logs}
+          scope={scope}
           serverName={serverName}
           onClose={() => setLogs(undefined)}
         />
@@ -571,6 +675,7 @@ function RuntimeRows({
         <Confirm
           title={actionNames[pending.action] + '服务'}
           description={
+            (scope ? '服务「' + scope.name + '」 · ' : '') +
             '在「' +
             (serverName || serverId) +
             '」上' +
@@ -579,6 +684,7 @@ function RuntimeRows({
             runtimeLabels[pending.item.type] +
             ' 服务「' +
             pending.item.name +
+            (scope && pending.item.type === 'DOCKER' ? ' · ' + pending.item.id.slice(0, 12) : '') +
             '」' +
             (pending.action === 'RENAME'
               ? '为「' + pending.newName + '」？'
@@ -603,7 +709,9 @@ export function RuntimeServiceList({
   serverName,
   filters,
   canEdit,
+  scope,
 }: {
+  scope?: MonitorScope;
   serverId: string;
   serverName: string;
   filters: ServiceFilters;
@@ -613,17 +721,41 @@ export function RuntimeServiceList({
   const [history, setHistory] = useState(false);
   const [configs, setConfigs] = useState(false);
   const [mounts, setMounts] = useState(false);
-  const [tracked, setTracked] = useState(() => readConfirmation(base));
+  const trackingKey = scope ? base + '/locations/' + scope.locationId : base;
+  const [tracked, setTracked] = useState(() => readConfirmation(trackingKey));
   function track(request: ConfirmedOperation) {
     try {
-      sessionStorage.setItem(base + '/confirmation', JSON.stringify(request));
+      sessionStorage.setItem(trackingKey + '/confirmation', JSON.stringify(request));
     } catch {
       /* The open tab still retains this confirmation. */
     }
     setTracked(request);
   }
   const list = useResource<Inventory>(base + (filters.type ? '?type=' + filters.type : ''));
-  const items = (list.data?.items ?? []).filter((item) => runtimeMatches(item, filters));
+  const unsupported =
+    scope &&
+    list.data?.items.some((item) =>
+      item.associations.some(
+        (link) =>
+          link.locationId === scope.locationId &&
+          link.monitorId === scope.monitorId &&
+          !link.binding,
+      ),
+    );
+  const items = (list.error ? [] : (list.data?.items ?? []))
+    .filter((item) => runtimeMatches(item, filters))
+    .flatMap((item) => {
+      if (!scope) return [item];
+      const match = item.associations.find(
+        (link) =>
+          !link.candidate &&
+          link.locationId === scope.locationId &&
+          link.monitorId === scope.monitorId &&
+          link.monitorRevision === scope.revision,
+      );
+      if (!match?.binding) return [];
+      return [{ ...item, binding: match.binding, associations: [match] }];
+    });
   return (
     <Section
       title={serverName ? serverName + ' · 服务清单' : '服务器服务清单'}
@@ -643,12 +775,12 @@ export function RuntimeServiceList({
       }
     >
       <ErrorBanner error={list.error} retry={list.reload} />
-      {filters.type !== 'SYSTEMD' && (
+      {!scope && filters.type !== 'SYSTEMD' && (
         <button type="button" className="button secondary small" onClick={() => setMounts(true)}>
           Docker 挂载盘点
         </button>
       )}
-      {filters.type !== 'SYSTEMD' && (
+      {!scope && filters.type !== 'SYSTEMD' && (
         <button
           type="button"
           className="button secondary small"
@@ -658,12 +790,12 @@ export function RuntimeServiceList({
           导出与对比容器配置
         </button>
       )}
-      {canEdit && filters.type !== 'SYSTEMD' && (
+      {!unsupported && canEdit && filters.type !== 'SYSTEMD' && (
         <button type="button" className="button secondary small" onClick={() => setHistory(true)}>
           容器重建记录
         </button>
       )}
-      {canEdit && filters.type !== 'SYSTEMD' && (
+      {!scope && canEdit && filters.type !== 'SYSTEMD' && (
         <a className="button secondary small" href={'#/images/app-transfers?serverId=' + serverId}>
           备份与迁移容器
         </a>
@@ -671,6 +803,8 @@ export function RuntimeServiceList({
       {history && (
         <RecreationHistory
           host={serverId}
+          locationId={scope?.locationId}
+          serverName={serverName}
           close={() => {
             setHistory(false);
             void list.reload();
@@ -692,7 +826,16 @@ export function RuntimeServiceList({
           close={() => setMounts(false)}
         />
       )}
-      <RecentOperations base={base} canEdit={canEdit} tracked={tracked} />
+      {unsupported ? (
+        <ErrorBanner error="当前 API 无法核对服务与实例绑定，请使用更新后的 Go API，或从服务器服务清单查看。" />
+      ) : (
+        <RecentOperations
+          base={base}
+          canEdit={canEdit}
+          tracked={tracked}
+          locationId={scope?.locationId}
+        />
+      )}
       {list.data?.errors.map((e) => (
         <ErrorBanner
           key={e.type}
@@ -703,7 +846,9 @@ export function RuntimeServiceList({
       {list.loading ? (
         <Loading />
       ) : (
-        list.data && (
+        list.data &&
+        !unsupported &&
+        !list.error && (
           <RuntimeRows
             key={JSON.stringify([serverId, filters])}
             items={items}
@@ -713,6 +858,7 @@ export function RuntimeServiceList({
             canEdit={canEdit}
             reload={list.reload}
             track={track}
+            scope={scope}
           />
         )
       )}

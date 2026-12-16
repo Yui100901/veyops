@@ -17,11 +17,15 @@ var pushEvent = regexp.MustCompile(`(分支|主干|代码|仓库|每次|收到|�
 
 // Preserve an explicit case-sensitive prefix. A general mention of a tag
 // (including an image label or a manual checkout) does not opt into a rule.
+var literalTagPattern = regexp.MustCompile(`(?:^|[^A-Za-z0-9_./-])([A-Za-z0-9][A-Za-z0-9./_-]{0,199}\*)`)
 var tagSeries = regexp.MustCompile(`(?:^|[，。；,\s：:「"']|开头为|前缀为|只在|只接受|仅在|仅接受|只允许|仅允许|以)\s*([A-Za-z0-9][A-Za-z0-9./_-]{0,199})[」"']?\s*(?:开头的?\s*(?:[Gg][Ii][Tt]\s*)?标签|系列标签)`)
 
 func requestedTagPattern(text string) string {
 	if strings.Contains(text, "语义化版本") || strings.Contains(strings.ToLower(text), "semver") {
 		return "SEMVER"
+	}
+	if m := literalTagPattern.FindAllStringSubmatch(text, 2); len(m) == 1 && validTagPattern(m[0][1]) && strings.Contains(text, "标签") {
+		return m[0][1]
 	}
 	if m := tagSeries.FindAllStringSubmatch(text, 2); len(m) == 1 && validTagPattern(m[0][1]+"*") {
 		return m[0][1] + "*"
@@ -49,10 +53,10 @@ func draftScheduleCues(text string) scheduleCues {
 		return false
 	}
 	review := has("手动确认", "人工确认", "手动审批", "人工审批")
-	if has("仅手动", "只手动", "只允许手动", "仅允许手动", "仅人工", "触发方式为手动", "手动触发即可", "不要任何自动触发", "不要自动触发", "不需要自动触发", "无需自动触发", "不要添加触发器", "不添加触发器") {
+	if has("改成手动", "改为手动", "换成手动", "仅手动", "只手动", "只允许手动", "仅允许手动", "仅人工", "触发方式为手动", "手动触发即可", "不要任何自动触发", "不要自动触发", "不需要自动触发", "无需自动触发", "不要添加触发器", "不添加触发器") {
 		return scheduleCues{manual: true, review: review}
 	}
-	tag := has("git tag", "git 标签", "git标签", "refs/tags/", "版本标签", "推送标签", "标签发布", "标签推送", "tag 推送", "tag发布", "tag 发布", "tag push")
+	tag := strings.Contains(text, "标签") && literalTagPattern.MatchString(text) || has("git tag", "git 标签", "git标签", "refs/tags/", "版本标签", "推送标签", "标签发布", "标签推送", "tag 推送", "tag发布", "tag 发布", "tag push")
 	if review && !tag && !pushEvent.MatchString(s) && !has("webhook", "轮询", "上游", "定时", "每天", "每晚", "每周", "每隔", "cron", "自动触发", "分支变化", "分支变更", "api 触发", "api触发", "接口触发", "成功触发") {
 		return scheduleCues{manual: true, review: true}
 	}

@@ -8,6 +8,7 @@ import {
   navigate,
   post,
   readGraphIssueLocation,
+  refreshResourceLists,
   useResource,
   useRouteBlocker,
   type RouteTransition,
@@ -885,7 +886,18 @@ function Workspace({
             <ExecutionGraphTemplateDialog
               path={path}
               project={project}
+              canvas={canvas}
+              revision={graph.revision}
+              dirty={!!requiresSave || conflict}
+              isAdmin={isAdmin}
               insert={insertTemplate}
+              applied={(startId) => {
+                setTemplateOpen(false);
+                refreshResourceLists(path + '/triggers');
+                void persist('reload').then((saved) => {
+                  if (saved) setInsertedStart(startId);
+                });
+              }}
               close={() => setTemplateOpen(false)}
             />
           )}

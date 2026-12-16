@@ -133,6 +133,8 @@ type chatTurn struct {
 	branchEvidence      map[string]map[string]agentRepository
 	retriedOutputLimit  bool
 	reviewedDraftIntent bool
+	previousDraft       object
+	draftRepair         *draftRepairPlan
 	replay              bool
 }
 

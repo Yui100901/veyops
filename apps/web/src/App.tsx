@@ -861,6 +861,7 @@ export function App() {
           </div>
           <div className="topbar-right">
             <GlobalResourceSearch key={user.id + route} />
+            <AgentDrawer key={'agent-' + user.id} user={user} />
             <NotificationBell key={user.id} active={routePath === '/notifications'} />
             <span className="secure-indicator">
               <ShieldCheck size={14} />
@@ -881,7 +882,6 @@ export function App() {
           <Suspense fallback={<Loading />}>{page}</Suspense>
         </main>
       </div>
-      <AgentDrawer key={user.id} user={user} />
     </div>
   );
   return (

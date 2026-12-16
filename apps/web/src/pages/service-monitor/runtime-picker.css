@@ -1,0 +1,56 @@
+.runtime-picker {
+  display: grid;
+  min-width: 0;
+  gap: 0.6rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+.runtime-picker-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.5rem;
+}
+.runtime-picker-filters .field {
+  flex: 1 1 7rem;
+  min-width: 0;
+}
+.runtime-picker-filters .field:first-child {
+  flex: 3 1 15rem;
+}
+.runtime-picker-results {
+  max-height: 16rem;
+  overflow-y: auto;
+}
+.runtime-picker-results > button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  width: 100%;
+  padding: 0.55rem;
+  border: 0;
+  background: transparent;
+  text-align: start;
+  font: inherit;
+  color: inherit;
+  outline-offset: -2px;
+}
+.runtime-picker-results > button + button {
+  border-top: 1px solid var(--border);
+}
+.runtime-picker-results > button:is(:hover, :focus-visible) {
+  background: #edf7f5;
+}
+.runtime-picker-results > button > span:first-child {
+  flex: 1 1 10rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.runtime-picker-results small {
+  display: block;
+  margin-top: 0.2rem;
+  color: var(--muted);
+}

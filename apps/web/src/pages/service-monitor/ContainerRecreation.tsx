@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ErrorBanner, Field, Modal } from '../../components';
-import { message, post, useResource } from '../../api';
+import { message, post, refreshResourceLists, useResource } from '../../api';
 type Receipt = {
   id: string;
   status: string;
@@ -15,6 +15,10 @@ type Receipt = {
     originalId: string;
     originalImage: string;
     targetImage: string;
+    restartPolicy?: { Name: string; MaximumRetryCount: number };
+    tagWarning?: string;
+    locationId?: string;
+    binding?: string;
     wasRunning: boolean;
     ports: string[];
     mounts: { type: string; target: string; name: string | null; writable: boolean }[];
@@ -42,6 +46,9 @@ function Result({ r }: { r: Receipt }) {
   return (
     <div>
       <strong>{states[r.status]}</strong>
+      <p>
+        操作编号 · <code>{r.id}</code>
+      </p>
       <p>
         {r.message
           .split(' · ')
@@ -78,13 +85,21 @@ function Result({ r }: { r: Receipt }) {
     </div>
   );
 }
+function historyPath(base: string, locationId?: string) {
+  return locationId ? base + '?' + new URLSearchParams({ locationId }) : base;
+}
+
 export function RecreationDialog({
   host,
+  serverName,
+  scope,
   item,
   close,
 }: {
   host: string;
-  item: { id: string; name: string };
+  serverName?: string;
+  scope?: { monitorId: string; locationId: string; projectId: string | null; name: string };
+  item: { id: string; name: string; binding?: string };
   close: () => void;
 }) {
   const base = '/servers/' + host + '/container-recreations';
@@ -94,20 +109,52 @@ export function RecreationDialog({
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
   const active = data?.status === 'RUNNING' || data?.status === 'RESTORING';
-  const history = useResource<Receipt[]>(active ? base : null, 3_000, (rows) =>
-    rows.some((row) => row.id === data?.id && !['RUNNING', 'RESTORING'].includes(row.status)),
+  const history = useResource<Receipt[]>(
+    active ? historyPath(base, scope?.locationId) : null,
+    3_000,
+    (rows) =>
+      rows.some((row) => row.id === data?.id && !['RUNNING', 'RESTORING'].includes(row.status)),
   );
   const latest = history.data?.find((row) => row.id === data?.id) ?? data;
+  const monitorId = scope?.monitorId,
+    projectId = scope?.projectId;
+  useEffect(() => {
+    if (latest?.status !== 'SUCCEEDED' && latest?.status !== 'RESTORED') return;
+    refreshResourceLists(
+      '/servers/' + host + '/runtime-services',
+      '/service-monitors',
+      ...(monitorId
+        ? ['/service-monitors/' + monitorId, '/service-monitors/' + monitorId + '/logs/sources']
+        : []),
+      ...(projectId ? ['/projects', '/projects/' + projectId] : []),
+    );
+  }, [latest?.status, host, monitorId, projectId]);
+
   async function submit(confirm: boolean) {
+    if (busy) return;
     setBusy(true);
     setError('');
     try {
-      setData(
-        await post<Receipt>(
-          confirm ? base + '/' + data!.id + '/execute' : base + '/preview',
-          confirm ? {} : { containerId: item.id, ...(change && { image: ref.trim() }) },
-        ),
+      const receipt = await post<Receipt>(
+        confirm ? base + '/' + data!.id + '/execute' : base + '/preview',
+        confirm
+          ? {}
+          : {
+              containerId: item.id,
+              ...(item.binding ? { binding: item.binding } : change && { image: ref.trim() }),
+            },
       );
+      if (
+        item.binding &&
+        (receipt.summary.originalId !== item.id ||
+          receipt.summary.name !== item.name ||
+          receipt.summary.binding !== item.binding ||
+          receipt.summary.locationId !== scope?.locationId ||
+          receipt.summary.originalImage !== receipt.summary.targetImage)
+      ) {
+        throw new Error('服务器返回的容器或服务绑定与选择不符，请刷新后重试。');
+      }
+      setData(receipt);
     } catch (e) {
       setError(message(e) + (confirm ? '。如已发送确认，可在重建记录中核对。' : ''));
     } finally {
@@ -115,20 +162,37 @@ export function RecreationDialog({
     }
   }
   return (
-    <Modal wide title={'重建容器 · ' + item.name} onClose={close} busy={busy}>
+    <Modal
+      wide
+      title={(item.binding ? '按原配置重建 · ' : '重建容器 · ') + item.name}
+      description={[scope?.name, serverName || host].filter(Boolean).join(' · ')}
+      onClose={close}
+      busy={busy}
+    >
       <div className="form-body">
         <ErrorBanner error={error || (active ? history.error : '')} />
+        <div className="runtime-identity">
+          <span>源容器 ID</span>
+          <code>{item.id}</code>
+        </div>
         {!data ? (
           <>
-            <Field label="镜像">
-              <select
-                value={change ? 'change' : 'keep'}
-                onChange={(e) => setChange(e.target.value === 'change')}
-              >
-                <option value="keep">沿用当前镜像</option>
-                <option value="change">指定本机镜像 ID 或 digest</option>
-              </select>
-            </Field>
+            {item.binding ? (
+              <p>
+                按实际运行配置和原镜像 ID 预览。预览不会停止或替换容器。Compose 和 Swarm
+                管理的实例需在相应编排入口调整。
+              </p>
+            ) : (
+              <Field label="镜像">
+                <select
+                  value={change ? 'change' : 'keep'}
+                  onChange={(e) => setChange(e.target.value === 'change')}
+                >
+                  <option value="keep">沿用当前镜像</option>
+                  <option value="change">指定本机镜像 ID 或 digest</option>
+                </select>
+              </Field>
+            )}
             {change && (
               <Field label="不可变镜像引用">
                 <input
@@ -162,6 +226,15 @@ export function RecreationDialog({
                 </dd>
               </div>
               <div>
+                <dt>重启策略</dt>
+                <dd>
+                  {data.summary.restartPolicy?.Name || '未设置'}
+                  {data.summary.restartPolicy?.MaximumRetryCount
+                    ? ' · 最多 ' + data.summary.restartPolicy.MaximumRetryCount + ' 次'
+                    : ''}
+                </dd>
+              </div>
+              <div>
                 <dt>端口</dt>
                 <dd>{data.summary.ports.join('、') || '无发布端口'}</dd>
               </div>
@@ -181,19 +254,21 @@ export function RecreationDialog({
                 </dd>
               </div>
             </dl>
+            {data.summary.tagWarning && <p role="alert">{data.summary.tagWarning}</p>}
             <p>
               {data.summary.wasRunning
                 ? '切换会短暂中断服务。有健康检查的候选最多等待 60 秒，无健康检查时连续检查运行状态。'
                 : '原容器已停止，候选也会保持停止。'}{' '}
-              成功后保留停止态旧容器；失败时恢复旧名称和运行状态。候选使用新的容器可写层，卷和绑定挂载沿用原数据，其中的业务写入无法回退。
+              成功后保留已停止的旧容器。新容器沿用原名称和挂载，容器 ID
+              会变化，原可写层内容不会迁移。卷内的业务写入无法回退。失败时尝试恢复，结果可在重建记录中核对。
             </p>
             <div className="workbench-actions">
               <button
                 className="button secondary"
                 disabled={busy}
-                onClick={() => setData(undefined)}
+                onClick={() => (item.binding ? close() : setData(undefined))}
               >
-                修改选择
+                {item.binding ? '取消预览' : '修改选择'}
               </button>
               <button className="button primary" disabled={busy} onClick={() => void submit(true)}>
                 {busy ? '正在重建…' : '确认重建'}
@@ -207,9 +282,19 @@ export function RecreationDialog({
     </Modal>
   );
 }
-export function RecreationHistory({ host, close }: { host: string; close: () => void }) {
+export function RecreationHistory({
+  host,
+  serverName,
+  locationId,
+  close,
+}: {
+  host: string;
+  serverName?: string;
+  locationId?: string;
+  close: () => void;
+}) {
   const base = '/servers/' + host + '/container-recreations',
-    rows = useResource<Receipt[]>(base, 3_000, (items) =>
+    rows = useResource<Receipt[]>(historyPath(base, locationId), 3_000, (items) =>
       items.every((r) => r.status !== 'RESTORING' && r.status !== 'RUNNING'),
     );
   const [busy, setBusy] = useState(false),
@@ -227,7 +312,7 @@ export function RecreationHistory({ host, close }: { host: string; close: () => 
     }
   }
   return (
-    <Modal wide title="容器重建记录" onClose={close} busy={busy}>
+    <Modal wide title="容器重建记录" description={serverName || host} onClose={close} busy={busy}>
       <div className="form-body">
         <ErrorBanner error={error || rows.error} />
         <button className="button secondary" disabled={busy || rows.loading} onClick={rows.reload}>

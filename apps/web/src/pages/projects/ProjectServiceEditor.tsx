@@ -5,8 +5,8 @@ import { DeleteIconButton, ErrorBanner, Field, Form, Modal } from '../../compone
 import { InlineEditor } from '../../InlineEditor';
 import { serviceTypeNames, type Service, type ServiceAddressBinding } from '../../models';
 import { BatchTargetPicker, useBatchTargetResources } from '../operations/CompactTargetPicker';
-import { ProjectAccessLinks, projectAccessUrl } from './ProjectAccessLinks';
-import { AddressProbeBadge } from './AddressProbe';
+import { AddressActions, ProjectAccessLinks, projectAccessUrl } from './ProjectAccessLinks';
+import type { AddressProbeSummary } from './address-probe-data';
 import { artifactKindLabel } from '../delivery/Delivery';
 import { deliveryPath } from '../delivery/delivery-route';
 import { ResourceCreateLink } from '../../ResourceCreateLink';
@@ -17,7 +17,7 @@ import {
 } from './delivery/ArtifactDefinitionPicker';
 import { projectResourceIdentifier } from './resource-identifiers';
 import { generateServiceAddresses } from './service-address-generation';
-import { collectionLocations, locationError } from '../service-monitor/monitor-types';
+import { collectionLocations, locationError, type ServiceNameDraft } from '../service-monitor/monitor-types';
 import { ServiceLogSettings, defaultLogCollection } from './ServiceLogSettings';
 
 type AddressDraft = {
@@ -26,6 +26,7 @@ type AddressDraft = {
   name: string;
   url: string;
   binding?: ServiceAddressBinding;
+  probe?: AddressProbeSummary | null;
 };
 type AddressField = 'name' | 'url' | 'id' | 'binding';
 type AddressErrors = Record<string, Partial<Record<AddressField, string>>>;
@@ -76,6 +77,7 @@ export function ProjectServiceEditor({
   onSaved: (service: Service) => void | Promise<void>;
 }) {
   const nextRow = useRef(0);
+  const [serviceName, setServiceName] = useState<ServiceNameDraft>({ name: service?.name ?? '' });
   const [rows, setRows] = useState<AddressDraft[]>(() =>
     (service?.addresses ?? []).map((address) => ({ ...address, key: address.id })),
   );
@@ -320,7 +322,8 @@ export function ProjectServiceEditor({
               name="name"
               required
               autoFocus={!focusArtifactAssociations}
-              defaultValue={service?.name}
+              value={serviceName.name}
+              onChange={(e) => setServiceName({ name: e.target.value })}
               maxLength={100}
             />
           </Field>
@@ -353,7 +356,11 @@ export function ProjectServiceEditor({
         <ServiceLogSettings
           value={logCollection}
           runtimeName={service?.runtimeName}
-          onChange={setLogCollection}
+          serviceName={serviceName}
+          onChange={(next, suggestion) => {
+            setLogCollection(next);
+            if (suggestion) setServiceName(suggestion);
+          }}
           disabled={locked}
         />
         <fieldset
@@ -545,14 +552,19 @@ export function ProjectServiceEditor({
                     )}
                   </Field>
                   {savedAddress && (
-                    <AddressProbeBadge
-                      addressId={savedAddress.id}
-                      name={savedAddress.name}
-                      disabled={savedAddress.url !== row.url || Boolean(savedAddress.binding) !== Boolean(row.binding)}
-                      probe={savedAddress.probe}
+                    <AddressActions
+                      link={{ ...row, id: savedAddress.id }}
+                      changed={
+                        savedAddress.url !== row.url ||
+                        Boolean(savedAddress.binding) !== Boolean(row.binding)
+                      }
                       projectId={projectId}
-                      canEdit
-                      showDisabled
+                      canEditProbes
+                      onSaved={(probe) =>
+                        setRows((current) =>
+                          current.map((item) => item.id === savedAddress.id ? { ...item, probe } : item),
+                        )
+                      }
                     />
                   )}
                   {errors[row.key]?.id && (

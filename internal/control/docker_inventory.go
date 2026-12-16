@@ -162,6 +162,10 @@ func (a *API) dockerInventory(r chi.Router) {
 		if e != nil {
 			return nil, e
 		}
+		binding := q.URL.Query().Get("binding")
+		if q.URL.Query().Has("binding") && (len(ids) != 1 || !dockerinventory.ContainerID.MatchString(binding)) {
+			return nil, reject(400, "还原运行命令需要选择一个已绑定的容器")
+		}
 		var report dockerinventory.Report
 		e = q.readDocker(t, func(ctx context.Context, d *dockerReader) error {
 			var err error
@@ -171,7 +175,21 @@ func (a *API) dockerInventory(r chi.Router) {
 		if e != nil {
 			return nil, reject(502, "无法获取当前容器配置")
 		}
-		return report, q.verifyDocker(t)
+		if e = q.authorize(signed, false); e != nil {
+			return nil, e
+		}
+		if e = q.verifyDocker(t); e != nil {
+			return nil, e
+		}
+		if binding != "" {
+			if len(report.Configs) != 1 || report.Configs[0].ID != ids[0] {
+				return nil, reject(409, "原容器已失效或配置不可读，请刷新后重试")
+			}
+			if e = q.verifyRuntimeBinding(t, report.Configs[0].Source, binding); e != nil {
+				return nil, e
+			}
+		}
+		return report, nil
 	})
 	a.direct(r, http.MethodGet, "servers/{id}/runtime-services", 200, signed, (*request).runtimeInventory)
 	const actions = "servers/{id}/runtime-services/actions"

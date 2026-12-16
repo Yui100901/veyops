@@ -153,6 +153,7 @@ async function admission(tx: Transaction<Database>) {
 export interface ProbeSettings {
   enabled: boolean;
   expectedRevision: number;
+  expectedUrl?: string;
   serverId: string | null;
   intervalSeconds: number;
   failureThreshold: number;
@@ -199,6 +200,8 @@ export class AddressProbesService {
       await admission(tx);
       const row = await address(tx, id, this.database.client === 'postgres');
       const old = configuration(row);
+      if (input.expectedUrl !== undefined && input.expectedUrl !== old.url)
+        throw new ConflictException('服务地址已变化，请载入最新设置');
       if (old.revision !== input.expectedRevision)
         throw new ConflictException('地址探测设置已更新，请刷新后再保存');
       if (input.enabled) {

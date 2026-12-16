@@ -17,6 +17,7 @@
   --section-gap: clamp(12px, 1.1vw, 20px);
   --surface-inset: clamp(12px, 1.4vw, 20px);
   --form-gap: 12px;
+  --control-height: 40px;
   --form-column-gap: 14px;
   --topbar-height: 56px;
   --sidebar: #111e28;
@@ -87,7 +88,7 @@ textarea:focus {
 ) {
   min-width: 0;
   max-width: 100%;
-  min-height: 40px;
+  min-height: var(--control-height);
   padding: 8px 11px;
   color: #273e49;
   background-color: white;
@@ -194,13 +195,16 @@ pre {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 42px;
+  min-height: var(--control-height);
+  max-inline-size: 100%;
+  line-height: 1.4;
   border-radius: 7px;
   border: 1px solid transparent;
   padding: 9px 15px;
   font-weight: 600;
   font-size: 14px;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  text-align: center;
   transition:
     background 0.15s,
     border 0.15s,
@@ -272,7 +276,8 @@ pre {
   font-size: 13px;
   font-weight: 600;
   color: #176756;
-  white-space: nowrap;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
 }
 .text-button:hover:not(:disabled) {
   background: #e3f0ec;
@@ -407,12 +412,17 @@ pre {
   border: 1px solid #f4d8d5;
   color: #b74848;
 }
+:is(.error-banner, .success-banner) {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
 .error-banner svg,
 .success-banner svg {
   flex-shrink: 0;
 }
 .error-banner span {
-  flex: 1;
+  min-inline-size: 0;
+  flex: 1 1 8rem;
 }
 .error-banner .text-button {
   color: inherit;
@@ -1008,8 +1018,9 @@ pre {
   padding: 12px var(--surface-inset);
   border-bottom: 1px solid var(--border);
 }
-.panel-header > div:first-child {
+.panel-header > * {
   min-width: 0;
+  max-inline-size: 100%;
   overflow-wrap: anywhere;
 }
 .panel-header h2 {
@@ -1024,6 +1035,7 @@ pre {
   margin: 3px 0 0;
 }
 .empty-state {
+  overflow-wrap: anywhere;
   text-align: center;
   padding: 30px var(--surface-inset);
 }
@@ -1465,6 +1477,11 @@ form.section-body {
 .field:last-child {
   margin-bottom: 0;
 }
+.field > :is(span, label, small),
+.field-note {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
 .field > span {
   line-height: 1.5;
 }
@@ -1568,7 +1585,6 @@ form.section-body > fieldset > :is(button, .button) {
   overflow-x: auto;
 }
 .workbench-filterbar.credentials-filterbar {
-  --workbench-control-height: 40px;
   grid-template-columns: minmax(10rem, 22rem) minmax(10rem, 16rem) minmax(7rem, 10rem) max-content;
 }
 @media (max-width: 1040px) {
@@ -1628,7 +1644,7 @@ form.section-body > fieldset > :is(button, .button) {
   gap: 20px;
 }
 .resource-list {
-  padding: 0 23px;
+  padding: 0 var(--surface-inset);
 }
 .resource-list > div {
   display: flex;
@@ -1645,6 +1661,7 @@ form.section-body > fieldset > :is(button, .button) {
   min-width: 0;
 }
 .resource-list strong {
+  overflow-wrap: anywhere;
   font-weight: 500;
   font-size: 12px;
   display: block;

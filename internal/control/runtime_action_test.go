@@ -21,9 +21,10 @@ func TestRuntimeActions(t *testing.T) {
 
 func testRuntimeActions(t *testing.T, driver, location string) {
 	var writes, unitWrites atomic.Int32
-	var compose, running, removeDone, lost, deny atomic.Bool
+	var compose, running, removeDone, lost, deny, staged atomic.Bool
 	var inspect, revokeAt atomic.Int32
 	id := strings.Repeat("f", 64)
+	receipt := uuid.NewString()
 	f := runtimeLogFixture{container: id}
 	started, release := make(chan struct{}), make(chan struct{})
 	f.unitAction = func(ch ssh.Channel, cmd string) bool {
@@ -68,7 +69,11 @@ func testRuntimeActions(t *testing.T, driver, location string) {
 			if running.Load() {
 				status = "running"
 			}
-			fmt.Fprintf(w, `{"Id":%q,"Name":"/example","Config":{"Labels":{"com.docker.compose.project":%q}},"State":{"Status":%q}}`, id, project, status)
+			name, label := "/example", ""
+			if staged.Load() {
+				name, label = "/veyops-next-"+receipt, receipt
+			}
+			fmt.Fprintf(w, `{"Id":%q,"Name":%q,"Config":{"Labels":{"com.docker.compose.project":%q,"io.veyops.recreation":%q}},"State":{"Status":%q}}`, id, name, project, label, status)
 			return true
 		case "/containers/json":
 			if removeDone.Load() {
@@ -131,6 +136,8 @@ func testRuntimeActions(t *testing.T, driver, location string) {
 	unit := object{"requestId": uuid.NewString(), "type": "SYSTEMD", "id": "orders.service", "action": "RESTART"}
 	call(unit, 403)
 	put("update users set role='OPERATOR'")
+	put(`insert into container_recreations(id,server_id,actor_id,engine_id,container_id,summary_json,fingerprint,status,step,cutover,message,created_at,updated_at)
+		values(?,?,'user','first',?,'{}','go1:fixture','RUNNING','VERIFYING',1,'',?,?)`, receipt, server, id, now(), now())
 	put("insert into service_monitors(id,name,revision,project_id,service_id) values('m','orders',1,'p','s')")
 	put(`insert into service_log_sources(id,monitor_id,project_id,service_id,server_id,type,selector_json,enabled,monitor_enabled,alerts_enabled,read_from,next_at,lease_until)
             values('l','m','p','s',?,'SYSTEMD','{"kind":"SYSTEMD_UNIT","unit":"orders.service"}',1,1,1,0,0,0)`, server)
@@ -183,6 +190,26 @@ func testRuntimeActions(t *testing.T, driver, location string) {
 		}
 		return b
 	}
+	// The systemd action above was admitted on this server. The stopped
+	// backup and candidate of an open replacement must both stay intact.
+	call(docker("REMOVE"), 409)
+	other := strings.Repeat("e", 64)
+	put("update container_recreations set status='RESTORING',container_id=?,candidate_id=?", other, id)
+	call(docker("START"), 409)
+	put("update container_recreations set status='NEEDS_RECOVERY'")
+	call(docker("RENAME"), 409)
+	// The candidate exists in Docker but its ID is not journaled yet.
+	put("update container_recreations set status='RUNNING',step='CREATING',candidate_id=null")
+	staged.Store(true)
+	call(docker("RESTART"), 409)
+	staged.Store(false)
+	if writes.Load() != 0 || removeDone.Load() {
+		t.Fatal("mutated a container during replacement")
+	}
+	// An unrelated replica on the same daemon and the same ID on a different
+	// daemon must not block the operations below.
+	put(`insert into container_recreations(id,server_id,actor_id,engine_id,container_id,summary_json,fingerprint,status,step,cutover,message,created_at,updated_at)
+		values(?,?,'user','elsewhere',?,'{}','go1:fixture','RUNNING','VERIFYING',1,'',?,?)`, uuid.NewString(), server, id, now(), now())
 	compose.Store(true)
 	call(docker("REMOVE"), 409)
 	call(docker("RENAME"), 409)

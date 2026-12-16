@@ -6,7 +6,7 @@ import {
   CreateCredentialButton,
   useCredentialChoices,
 } from '../infrastructure/CredentialCreateForm';
-import { collectionLocations, locationError } from '../service-monitor/monitor-types';
+import { collectionLocations, locationError, type ServiceNameDraft } from '../service-monitor/monitor-types';
 import { ServiceLogSettings, defaultLogCollection } from './ServiceLogSettings';
 import { ServerTargetCreateLinks } from '../operations/CompactTargetPicker';
 import { artifactKindLabel, type ArtifactKind } from '../delivery/Delivery';
@@ -24,8 +24,7 @@ type InitialRepository = Draft & {
   credentialId: string;
   description: string;
 };
-type InitialService = Draft & {
-  name: string;
+type InitialService = Draft & ServiceNameDraft & {
   slug: string;
   serviceType: string;
   description: string;
@@ -376,7 +375,7 @@ export function ProjectInitialResources({
                   value={row.name}
                   maxLength={100}
                   required
-                  onChange={(e) => update({ name: e.target.value })}
+                  onChange={(e) => update({ name: e.target.value, suggestedBy: undefined })}
                 />
               </Field>
               <Field label="服务标识" required>
@@ -410,7 +409,8 @@ export function ProjectInitialResources({
                 <ServiceLogSettings
                   value={row.logCollection}
                   showCreateActions={false}
-                  onChange={(logCollection) => update({ logCollection })}
+                  serviceName={row}
+                  onChange={(logCollection, suggestion) => update({ logCollection, ...suggestion })}
                 />
               </div>
               <div className="initial-resource-nested">

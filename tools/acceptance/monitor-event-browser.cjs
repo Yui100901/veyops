@@ -110,6 +110,79 @@ async function verifyLostRestart({ page, db, request, serverId, instanceId, comm
   );
 }
 
+async function verifyMixedService({ page, request, projectId, hostA, hostB, url }) {
+  const path = '/projects/' + projectId + '/services';
+  const address = { name: '混合入口', url: url + '?view=all&mode=compact' };
+  const service = await request('POST', path, {
+    name: '混合部署',
+    slug: 'hybrid',
+    addresses: [address],
+  });
+  await request('POST', path, { name: '无地址服务', slug: 'no-address' });
+  const monitorPath = '/service-monitors/' + service.id;
+  await page.goto('/#/service-management/' + service.id + '/edit');
+  const add = page.getByRole('button', { name: '添加部署位置' });
+  const rows = page.locator('.monitor-location-editor');
+  await add.click();
+  await rows.nth(0).getByLabel('服务器').selectOption(hostA);
+  await rows
+    .nth(0)
+    .getByRole('button', { name: /orders.*Docker/ })
+    .click();
+  await add.click();
+  await rows.nth(1).getByLabel('服务器').selectOption(hostB);
+  await rows
+    .nth(1)
+    .getByRole('button', { name: /orders@blue.service.*已停止/ })
+    .click();
+  assert.equal(await page.getByLabel('服务名称').inputValue(), service.name);
+  assert.equal((await request('GET', monitorPath)).revision, 0);
+  await page.getByRole('button', { name: '保存', exact: true }).click();
+  await page.waitForURL('**/#/service-management/' + service.id);
+  await page.reload();
+  const saved = await request('GET', monitorPath);
+  assert.deepEqual(
+    saved.locations.map(({ serverId, type, selector, logsEnabled }) => [
+      serverId,
+      type,
+      selector,
+      logsEnabled,
+    ]),
+    [
+      [hostA, 'DOCKER', { kind: 'CONTAINER_NAME', name: 'orders' }, true],
+      [hostB, 'SYSTEMD', { kind: 'SYSTEMD_UNIT', unit: 'orders@blue.service' }, true],
+    ],
+  );
+  for (const location of saved.locations) {
+    const row = page.locator('.monitor-deployment').filter({ hasText: location.serverName });
+    const href = await row.getByRole('link', { name: '查看此位置日志' }).getAttribute('href');
+    assert.equal(new URLSearchParams(href.split('?')[1]).get('locationId'), location.id);
+  }
+  await page.goto('/#/projects');
+  const project = page.locator('.project-card').filter({ hasText: 'Orders' });
+  const expand = project.getByRole('button', { name: '展开项目详情' });
+  await expand.waitFor();
+  assert.equal(await project.locator('.project-service-entry').count(), 2);
+  await expand.click();
+  assert.equal(await project.locator('.project-service-entry').count(), 3);
+  await project.getByText('暂无访问地址').waitFor();
+  const verifyAddress = async (container) => {
+    await container.getByText(address.url, { exact: true }).waitFor();
+    assert.equal(await container.getByRole('button', { name: '混合入口，探测设置' }).count(), 1);
+    await container.getByRole('button', { name: '复制「混合入口」的地址' }).click();
+    await container.getByText('已复制「混合入口」的地址').waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), address.url);
+  };
+  await verifyAddress(project);
+  await page.goto('/#' + path);
+  await verifyAddress(page.locator('.project-service-card').filter({ hasText: service.name }));
+  await page.goto('/#' + path + '?serviceId=' + service.id);
+  await verifyAddress(page.locator('.project-service-detail'));
+  console.log(
+    'PASS persisted Docker and stopped systemd bindings, location-specific log links and copy/settings across project, list and details',
+  );
+}
+
 async function run() {
   const directory = await mkdtemp(join(tmpdir(), 'veyops-monitor-browser-'));
   const password = randomBytes(16).toString('hex');
@@ -182,6 +255,9 @@ async function run() {
     },
     async execute(target, command, options) {
       commands.push({ host: target.id, command });
+      if (command.includes('systemctl list-unit-files')) {
+        return { exitCode: 0, stdout: 'VEYOPS_UNIT_FILES\norders@blue.service disabled\n' };
+      }
       if (command.includes('event-acceptance')) {
         options.onData?.('event-acceptance\n', 'stdout');
         return { exitCode: 0, stdout: 'event-acceptance\n' };
@@ -373,23 +449,21 @@ async function run() {
     const copy = card.getByRole('button', { name: '复制「订单入口」的地址' });
     await open.waitFor();
     assert.equal(await card.locator('.project-access-link').count(), 3);
-    assert.equal(await card.locator('code.project-access-url').count(), 0);
+    assert.equal(await card.getByRole('button', { name: '显示地址' }).count(), 0);
     await open.focus();
     await page.keyboard.press('Tab');
     assert(await copy.evaluate((el) => document.activeElement === el));
     await page.keyboard.press('Enter');
     await card.getByText('已复制「订单入口」的地址').waitFor();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), addresses[0].url);
-    const toggle = card.getByRole('button', { name: '显示地址' });
-    await toggle.focus();
-    await page.keyboard.press('Space');
     assert.deepEqual(
       await card.locator('code.project-access-url').allTextContents(),
       addresses.map((a) => a.url),
     );
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    await page.keyboard.press('Enter');
-    assert.equal(await card.locator('code.project-access-url').count(), 0);
+    await page.reload();
+    await open.waitFor();
+    assert.equal(await card.locator('code.project-access-url').count(), 3);
     const popup = ctx.waitForEvent('page');
     await open.focus();
     await page.keyboard.press('Enter');
@@ -399,7 +473,7 @@ async function run() {
     assert.equal(await linked.locator('body').innerText(), 'address-opened');
     await linked.close();
     console.log(
-      'PASS 390px project card, three long URLs, keyboard copy, expandable text and new-tab navigation',
+      'PASS 390px project card, three long URLs, keyboard copy, always-visible text and new-tab navigation',
     );
     await page.setViewportSize({ width: 1280, height: 850 });
     await page.getByRole('checkbox', { name: '仅看异常' }).click();
@@ -507,6 +581,14 @@ async function run() {
       serverId: hostB,
       instanceId: containerB,
       commands,
+    });
+    await verifyMixedService({
+      page,
+      request,
+      projectId: project.id,
+      hostA,
+      hostB,
+      url: addresses[0].url,
     });
   } catch (e) {
     if (page)

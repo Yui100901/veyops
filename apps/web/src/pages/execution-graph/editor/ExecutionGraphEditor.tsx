@@ -7,7 +7,7 @@ import { ResourceCreateLink } from '../../../ResourceCreateLink';
 import type { ProjectDetail } from '../../../models';
 import { ServerSelect, useBatchTargetResources } from '../../operations/CompactTargetPicker';
 import { graphDragType, NodeMap } from './ExecutionGraphCanvas';
-import { upstreamTriggerLinks, type TriggerRule } from './graph-trigger-model';
+import { upstreamTriggerLinks, type TriggerConfig, type TriggerRule } from './graph-trigger-model';
 import { ExecutionGraphInputSummary } from './ExecutionGraphInputSummary';
 import { ExecutionGraphStartSettings, isStartBusinessField } from './ExecutionGraphStartSettings';
 import { ArtifactOutputEditor, BuildFields, DeployFields } from './ExecutionGraphPresets';
@@ -132,6 +132,7 @@ export function ProjectGraphEditor({
   project,
   canEdit,
   onChange,
+  templateRules,
   renderStart,
   renderResources,
   issues = [],
@@ -146,6 +147,7 @@ export function ProjectGraphEditor({
   project: ProjectDetail;
   canEdit: boolean;
   onChange: (next: GraphCanvas | ((latest: GraphCanvas) => GraphCanvas)) => void;
+  templateRules?: TriggerConfig[];
   renderStart?: (startId: string) => ReactNode;
   renderResources?: (node: GraphNode, endpoint?: GraphEndpoint) => ReactNode;
   issues?: GraphIssue[];
@@ -162,6 +164,12 @@ export function ProjectGraphEditor({
   const [selection, select] = useState<Selection | undefined>(
     initialSelection ? { kind: 'node', id: initialSelection } : undefined,
   );
+  const [boxSelection, setBoxSelection] = useState<string[]>();
+  const selectedInBox = useMemo(() => {
+    if (!canEdit || !boxSelection) return;
+    const ids = new Set(boxSelection);
+    return canvas.nodes.filter((node) => ids.has(node.id)).map((node) => node.id);
+  }, [canEdit, boxSelection, canvas.nodes]);
   const [hovered, hover] = useState<string>();
   const [source, setSource] = useState<string>();
   const [connector, setConnector] = useState<Connector>();
@@ -210,7 +218,7 @@ export function ProjectGraphEditor({
       : '/projects/' + project.id + '/execution-graph/catalog',
   );
   const triggers = useResource<TriggerRule[]>(
-    context !== 'project' || project.archived
+    templateRules || context !== 'project' || project.archived
       ? null
       : '/projects/' + project.id + '/execution-graph/triggers',
     8000,
@@ -306,8 +314,17 @@ export function ProjectGraphEditor({
     [project.id, project.name, canvas.nodes, canvas.edges],
   );
   const triggerLinks = useMemo(
-    () => upstreamTriggerLinks(triggers.data, canvas.endpoints),
-    [triggers.data, canvas.endpoints],
+    () =>
+      upstreamTriggerLinks(
+        templateRules?.map((rule, index) => ({
+          ...rule,
+          id: 'preview-' + index,
+          nextAt: null,
+          enabled: true,
+        })) ?? triggers.data,
+        canvas.endpoints,
+      ),
+    [triggers.data, canvas.endpoints, templateRules],
   );
   const boundField = Boolean(
     focusRequest &&
@@ -853,7 +870,16 @@ export function ProjectGraphEditor({
     setConnector(undefined);
     setError('');
   }
-  function selectNode(id: string) {
+  function selectNode(id: string, additive = false) {
+    if (additive && boxSelection) {
+      setBoxSelection(
+        boxSelection.includes(id)
+          ? boxSelection.filter((key) => key !== id)
+          : [...boxSelection, id],
+      );
+      return;
+    }
+    setBoxSelection(undefined);
     select({ kind: 'node', id });
     if (activeNode?.id !== id) setTab('execution');
     setFocusRequest(undefined);
@@ -910,6 +936,7 @@ export function ProjectGraphEditor({
     if (selectedPath?.nodes.has(node.id)) return actionCardText(actionSources(node, selectedPair));
   }
   function selectEdge(index: number) {
+    setBoxSelection(undefined);
     select({ kind: 'edge', index });
     setSource(undefined);
     setConnector(undefined);
@@ -1192,7 +1219,19 @@ export function ProjectGraphEditor({
           <NodeMap
             flow={flow}
             triggerLinks={triggerLinks}
-            selected={activeNode ? [activeNode.id] : []}
+            multiple={Boolean(selectedInBox)}
+            onMultipleChange={
+              canEdit
+                ? (enabled) => {
+                    select(undefined);
+                    setSource(undefined);
+                    setConnector(undefined);
+                    setBoxSelection(enabled ? [] : undefined);
+                  }
+                : undefined
+            }
+            onBox={canEdit ? setBoxSelection : undefined}
+            selected={selectedInBox ?? (activeNode ? [activeNode.id] : [])}
             selectedEdge={activeEdge && selection?.kind === 'edge' ? selection.index : undefined}
             highlighted={highlight?.nodes}
             highlightEdges={highlightEdges}

@@ -15,7 +15,11 @@ func testAddressProbeAPI(t *testing.T, q *request, id string, call func(string, 
 		t.Fatal(settings)
 	}
 	input := object{"enabled": true, "serverId": nil, "expectedRevision": 0, "intervalSeconds": 300, "failureThreshold": 2, "certificateWarningDays": 30}
+	input["expectedUrl"] = "https://stale.invalid/old"
+	call("PATCH", path, input, 409)
+	input["expectedUrl"] = settings["url"]
 	changed := data(call("PATCH", path, input, 200))
+	delete(input, "expectedUrl") // Existing non-browser clients still use revision-only checks.
 	if changed["revision"] != float64(1) || changed["summary"].(object)["status"] != "PENDING" {
 		t.Fatal(changed)
 	}

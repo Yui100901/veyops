@@ -25,18 +25,19 @@
 .project-access-actions {
   flex: 1 1 13rem;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   max-inline-size: 22rem;
   border: 1px solid #b4d6c9;
   border-radius: 7px;
   background: #fff;
 }
-.project-access-link,
-.project-access-copy {
+.project-access-link {
   display: flex;
   align-items: center;
   gap: 0.4rem;
+  justify-content: space-between;
+  border-radius: 6px 6px 0 0;
   min-block-size: var(--access-item-height);
   padding: var(--access-item-padding);
   color: #10604e;
@@ -50,22 +51,27 @@
 .project-access-link > svg {
   flex-shrink: 0;
 }
-.project-access-link {
-  justify-content: space-between;
-  border-radius: 6px 0 0 6px;
+.project-address-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  grid-column: 1 / -1;
+  min-width: 0;
+  gap: 0.4rem;
 }
-.project-access-copy {
-  justify-content: center;
-  border: 0;
-  border-inline-start: 1px solid #b4d6c9;
-  border-radius: 0 6px 6px 0;
-  white-space: nowrap;
-  font-weight: 600;
+.project-access-actions .project-address-tools {
+  padding: var(--access-item-padding);
+  border-top: 1px solid #b4d6c9;
 }
-.project-access-actions :is(.project-access-link, .project-access-copy):hover {
+.project-address-tools .probe-badge {
+  min-height: 1.875rem;
+  overflow-wrap: anywhere;
+}
+.project-address-tools .probe-badge:not(:disabled):hover,
+.project-access-link:hover {
   background: #e9f5f0;
 }
-.project-access-actions :is(.project-access-link, .project-access-copy):focus-visible {
+.project-access-link:focus-visible {
   outline-offset: -3px;
 }
 .project-access-url {
@@ -76,6 +82,8 @@
   font-size: 0.82rem;
   line-height: 1.4;
   overflow-wrap: anywhere;
+  min-inline-size: 0;
+  white-space: normal;
   user-select: text;
 }
 .project-access--compact .project-access-url {

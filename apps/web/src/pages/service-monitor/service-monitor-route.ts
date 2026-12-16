@@ -27,3 +27,9 @@ export function serviceMonitorLogPath(serviceId: string, locationId?: string) {
   if (locationId) query.set('locationId', locationId);
   return serviceMonitorPath(serviceId) + '?' + query;
 }
+
+export function serviceInstancesPath(monitorId: string, locationId?: string) {
+  const query = new URLSearchParams({ panel: 'instances' });
+  if (locationId) query.set('locationId', locationId);
+  return serviceMonitorPath(monitorId) + '?' + query;
+}

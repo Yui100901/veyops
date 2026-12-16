@@ -38,16 +38,18 @@ const emptyFilters = { instance: '', q: '', from: '', to: '' };
 export function MonitorLogs({
   monitor,
   sourceId,
+  initialInstance = '',
   canEdit,
 }: {
   monitor: ServiceMonitorRecord;
   sourceId: string;
+  initialInstance?: string;
   canEdit: boolean;
 }) {
   const base = '/service-monitors/' + encodeURIComponent(monitor.id) + '/logs';
   const sources = useResource<SourceList>(base + '/sources', 15000);
-  const [draft, setDraft] = useState(emptyFilters);
-  const [filters, setFilters] = useState(emptyFilters);
+  const [draft, setDraft] = useState({ ...emptyFilters, instance: initialInstance });
+  const [filters, setFilters] = useState({ ...emptyFilters, instance: initialInstance });
   const [filterError, setFilterError] = useState('');
   function changeInstance(instance: string) {
     setDraft((previous) => ({ ...previous, instance }));
