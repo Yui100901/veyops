@@ -34,6 +34,11 @@ var (
 	draftPositiveParallel = regexp.MustCompile(`(?:并行|并发)(?:执行|构建|打包|编译|跑|检查)|并行.{0,18}汇合`)
 	draftNegativeParallel = regexp.MustCompile(`(?:禁止|不需要|不能|不要|不允许|无需|不)(?:再)?并[行发]`)
 	draftAfterSuccess     = regexp.MustCompile(`(?:上游|构建|编译|打包).{0,32}成功.{0,30}(?:部署|分发|发布|触发|下游)`)
+	draftSuccessTrigger   = regexp.MustCompile(`(?:^|[，。；,;：:】\n]|由|上游(?:入口|执行链)?)\s*([a-zA-Z0-9][a-zA-Z0-9_.\-/]{0,99})\s*成功(?:后|时)?(?:自动)?触发`)
+	draftConsumedProducer = regexp.MustCompile(`(?:消费|使用|引用|同一次|来自)\s*([a-zA-Z0-9][a-zA-Z0-9_.\-/]{0,99})\s*上游(?:产出|生成)`)
+	draftProducerNegative = regexp.MustCompile(`(?:不要|无需|禁止|不用|不能|不允许|不再|不|别)(?:再|使用|绑定|指定|在|由)?\s*$`)
+	draftProducerArtifact = regexp.MustCompile(`(?i)^\s*(?:的\s*)?(?:Docker\s*)?(?:目录|镜像|清单|文件|产物|制品|归档)`)
+	draftConsumerIntent   = regexp.MustCompile(`(?:引用|消费|产出|产物|制品|镜像|目录|清单|文件|分发)`)
 	draftManifest         = regexp.MustCompile(`(?i)(?:compose\s*|部署)清单`)
 	draftSharedImage      = regexp.MustCompile(`(?i)(?:同一(?:个|份|张)?|相同的?)\s*(?:Docker\s*)?镜像`)
 	draftArtifactCount    = regexp.MustCompile(`(?i)([0-9]{1,2}|[一二三四五六七八九十两])\s*[份个种项张套]\s*(?:docker\s*|compose\s*)?(镜像|清单|目录|文件)`)
@@ -70,6 +75,27 @@ func draftCount(s string) int {
 	return map[string]int{"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}[s]
 }
 
+// Natural descriptions can name an existing producer by ID without the
+// prefix "上游". These are dependencies, not IDs to put into the canvas.
+// Resolve them against the authorized draft before using them as evidence.
+func draftSuccessProducers(text string) []string {
+	var names []string
+	for _, re := range []*regexp.Regexp{draftSuccessTrigger, draftConsumedProducer} {
+		if re == draftConsumedProducer && !draftAfterSuccess.MatchString(text) {
+			continue
+		}
+		for _, m := range re.FindAllStringSubmatchIndex(text, 10) {
+			if draftProducerNegative.MatchString(text[:m[0]]) || strings.HasPrefix(strings.TrimSpace(text[m[1]:]), "通知") {
+				continue
+			}
+			if name := text[m[2]:m[3]]; !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
+}
+
 func draftTextCriteria(text string) []draftCriterion {
 	var result []draftCriterion
 	add := func(kind, scope, label, match string, count int) {
@@ -84,10 +110,11 @@ func draftTextCriteria(text string) []draftCriterion {
 	if draftOnlyBuild.MatchString(text) {
 		add("NO_DEPLOY", "全部入口", "不添加部署步骤", "", 0)
 	}
-	success := draftAfterSuccess.MatchString(text) && !draftOnlyBuild.MatchString(text)
+	namedConsumer := len(draftSuccessProducers(text)) > 0 && draftConsumerIntent.MatchString(text)
+	success := (namedConsumer || draftAfterSuccess.MatchString(text)) && !draftOnlyBuild.MatchString(text)
 	hosts := requestedDraftHosts(text)
 	crossHost := len(hosts.build.names) > 0 && len(hosts.deploy.names) > 0 && !slices.Equal(hosts.build.names, hosts.deploy.names)
-	separate := success && (crossHost || strings.Contains(text, "上游") || strings.Contains(text, "下游") || strings.Contains(text, "分发") || strings.Contains(text, "独立入口") || strings.Contains(text, "成功后触发"))
+	separate := success && (namedConsumer || crossHost || strings.Contains(text, "上游") || strings.Contains(text, "下游") || strings.Contains(text, "分发") || strings.Contains(text, "独立入口") || strings.Contains(text, "成功后触发"))
 	if separate {
 		add("UPSTREAM_SUCCESS", "部署入口", "构建成功后接收同一上游产物", "UPSTREAM", 0)
 	} else if success {
@@ -164,7 +191,7 @@ func draftTextCriteria(text string) []draftCriterion {
 }
 
 func draftTriggerCriterion(kind string) bool {
-	return slices.Contains([]string{"PUSH", "TAG", "TIMER", "POLL", "MANUAL", "UPSTREAM_SUCCESS"}, kind)
+	return slices.Contains([]string{"PUSH", "TAG", "TIMER", "POLL", "MANUAL", "UPSTREAM_SUCCESS", "PRODUCER"}, kind)
 }
 
 func mergeDraftCriteria(prev, next []draftCriterion) []draftCriterion {
@@ -182,9 +209,37 @@ func mergeDraftCriteria(prev, next []draftCriterion) []draftCriterion {
 // Resolve a named item against the same permitted, bounded projection used
 // by list_project_resources. Never fall back to guessing a similarly named ID.
 func (turn *chatTurn) namedDraftCriteria(q *request, project, text string, scopes map[string]proposalScope) ([]draftCriterion, error) {
-	matches := draftResourceName.FindAllStringSubmatch(text, 40)
+	explicit := draftSuccessProducers(text)
+	producers := slices.Clone(explicit)
+	var matches [][]string
+	for _, index := range draftResourceName.FindAllStringIndex(text, 40) {
+		m := draftResourceName.FindStringSubmatch(text[index[0]:index[1]])
+		if !strings.HasPrefix(m[1], "上游") {
+			matches = append(matches, m)
+			continue
+		}
+		// In "使用上游 site-dist 目录", site-dist names the artifact.
+		if draftProducerNegative.MatchString(text[:index[0]]) || m[1] == "上游" && draftProducerArtifact.MatchString(text[index[1]:]) {
+			continue
+		}
+		if name := m[2] + m[3]; !slices.Contains(producers, name) {
+			producers = append(producers, name)
+		}
+	}
+	var result []draftCriterion
+	for _, name := range producers {
+		c, err := turn.namedDraftProducer(q, project, name, scopes)
+		if err != nil {
+			return nil, err
+		}
+		if slices.Contains(explicit, name) {
+			c.Match = "SUCCESS"
+			c.Label = "指定上游成功时触发"
+		}
+		result = append(result, c)
+	}
 	if len(matches) == 0 {
-		return nil, nil
+		return result, nil
 	}
 	var resources object
 	if checkToolScope(scopes, "get_project", project, nil, nil) == nil {
@@ -198,17 +253,8 @@ func (turn *chatTurn) namedDraftCriteria(q *request, project, text string, scope
 		}
 		resources = obj(value)
 	}
-	var result []draftCriterion
 	for _, m := range matches {
 		name := m[2] + m[3]
-		if strings.HasPrefix(m[1], "上游") {
-			c, err := turn.namedDraftProducer(q, project, name, scopes)
-			if err != nil {
-				return nil, err
-			}
-			result = append(result, c)
-			continue
-		}
 		kind := map[string]string{"仓库": "repositories", "服务": "services", "变量集合": "environmentSets", "变量集": "environmentSets", "产物": "artifacts"}[m[1]]
 		list, _ := resources[kind].([]object)
 		c := draftCriterion{Kind: kind, Scope: "主入口", Label: "绑定指定" + m[1], Count: 1}
@@ -243,7 +289,7 @@ func (turn *chatTurn) namedDraftProducer(q *request, project, name string, scope
 	}
 	for _, v := range items(def["flows"]) {
 		flow := obj(v)
-		if flow["model"] != "FLOW_V2" || flow["name"] != name || !visibleAgentFlow(flow, turn.page) {
+		if flow["model"] != "FLOW_V2" || (flow["name"] != name && flow["id"] != name) || !visibleAgentFlow(flow, turn.page) {
 			continue
 		}
 		start := findObject(items(flow["nodes"]), "type", "START")

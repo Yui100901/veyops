@@ -86,3 +86,76 @@ func TestAgentGraphResourceCriteria(t *testing.T) {
 		}
 	})
 }
+
+// Retain a visible producer ID only after an exact, unambiguous match in
+// the current draft. An artifact slug is not a second upstream entry.
+func TestAgentDraftNamedSuccess(t *testing.T) {
+	controlDatabases(t, func(t *testing.T, driver, loc string) {
+		f := newRuleFixture(t, driver, loc)
+		f.q.user = User{ID: "u", Role: "ADMIN"}
+		turn := chatTurn{project: f.project}
+		for _, text := range []string{
+			"独立的仅部署链，由 start 成功触发并引用它产出的 site 镜像，不要重新检出构建。",
+			"start 成功时触发，使用上游 site-dist 目录。",
+			"仅消费同一次 start 上游生成的目录，不检出。上游成功时自动触发。",
+		} {
+			named, err := turn.namedDraftCriteria(f.q, f.project, text, nil)
+			if err != nil || len(named) != 1 || named[0].Kind != "PRODUCER" || !slices.Equal(named[0].IDs, []string{"start"}) {
+				t.Errorf("%s: wrong producer: %+v, %v", text, named, err)
+				continue
+			}
+			cs := draftTextCriteria(text)
+			ix := slices.IndexFunc(cs, func(c draftCriterion) bool { return c.Kind == "UPSTREAM_SUCCESS" })
+			if ix < 0 {
+				t.Errorf("missing dependency in %q: %v", text, cs)
+				continue
+			}
+			input := object{"source": "UPSTREAM", "artifactDefinitionId": "site"}
+			rule := object{"kind": "UPSTREAM", "flowId": "deploy", "upstreamFlowId": "start", "upstreamStatus": "SUCCESS"}
+			review := newDraftReview(object{"nodes": []any{object{"id": "deploy", "type": "START", "start": object{"artifacts": []any{input}}}}, "endpoints": []any{object{"startId": "deploy"}}}, []object{rule}, nil, nil, nil)
+			if review.check(named[0]).Status != "SATISFIED" || review.check(cs[ix]).Status != "SATISFIED" {
+				t.Error("valid upstream rejected")
+			}
+			for key, wrong := range map[string]string{"flowId": "elsewhere", "upstreamFlowId": "second", "upstreamStatus": "FAILED"} {
+				original := rule[key]
+				rule[key] = wrong
+				if review.check(named[0]).Status != "MISSING" {
+					t.Errorf("accepted wrong %s", key)
+				}
+				rule[key] = original
+			}
+			input["source"] = "RUN_PARAMETER"
+			if review.check(cs[ix]).Status != "MISSING" {
+				t.Error("accepted manual version")
+			}
+			review.rules = nil
+			input["source"] = "UPSTREAM"
+			if review.check(cs[ix]).Status != "MISSING" {
+				t.Error("accepted missing trigger")
+			}
+		}
+		for _, text := range []string{"使用上游 site-dist 目录", "复用上游 web/app 镜像", "不要由 start 成功触发并部署", "构建成功后发送通知", "打包成功后触发通知"} {
+			if cs, err := turn.namedDraftCriteria(f.q, f.project, text, nil); err != nil || len(cs) != 0 {
+				t.Errorf("%s: false producer %v %v", text, cs, err)
+			}
+		}
+		hidden := map[string]proposalScope{f.project: {conversationScope: conversationScope{DeniedActions: []string{"list_execution_flows"}}}}
+		checkPending := func(text string, scope map[string]proposalScope) {
+			t.Helper()
+			cs, err := turn.namedDraftCriteria(f.q, f.project, text, scope)
+			if err != nil || len(cs) != 1 || cs[0].Kind != "PRODUCER" || len(cs[0].IDs) != 0 || cs[0].Context != "" {
+				t.Errorf("%s: wrong evidence %v %v", text, cs, err)
+			}
+		}
+		checkPending("由 start 成功触发并引用上游产物", hidden)
+		checkPending("由 missing 成功触发并引用上游产物", nil)
+		checkPending("由 Build 成功触发并引用上游产物", nil)
+		f.def["flows"] = items(f.def["flows"])[1:]
+		f.put(t, "update execution_graphs set draft_json=? where project_id=?", encode(f.def), f.project)
+		checkPending("由 start 成功触发并引用上游产物", nil)
+		cs, err := turn.namedDraftCriteria(f.q, f.project, "由 Build 成功触发并引用上游产物", nil)
+		if err != nil || len(cs) != 1 || !slices.Equal(cs[0].IDs, []string{"second"}) {
+			t.Errorf("unique name %v %v", cs, err)
+		}
+	})
+}

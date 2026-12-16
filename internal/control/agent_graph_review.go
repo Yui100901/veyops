@@ -285,11 +285,22 @@ func (r draftReview) check(c draftCriterion) draftCheck {
 			return ok(id)
 		}
 	case "PRODUCER":
-		for _, rule := range r.rules {
-			if rule["kind"] == "UPSTREAM" && rule["upstreamFlowId"] == c.IDs[0] {
-				return ok(c.IDs[0], field(rule, "flowId"))
+		for _, start := range scoped {
+			matched := false
+			for _, rule := range r.rules {
+				if rule["kind"] != "UPSTREAM" || rule["flowId"] != start["id"] {
+					continue
+				}
+				if rule["upstreamFlowId"] != c.IDs[0] || c.Match == "SUCCESS" && rule["upstreamStatus"] != "SUCCESS" {
+					return result
+				}
+				matched = true
+			}
+			if !matched {
+				return result
 			}
 		}
+		return ok(c.IDs[0], field(scoped[0], "id"))
 	case "UPSTREAM_SUCCESS":
 		var proof []string
 		for _, s := range scoped {
