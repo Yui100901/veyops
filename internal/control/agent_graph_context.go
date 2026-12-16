@@ -71,6 +71,12 @@ definition.requirements 按实际绑定列出用户的明确条件。MISSING 是
 	if mentions("cmake") {
 		result += " CMake 交付安装目录时，配置、构建和 ctest 成功后用 cmake --install 指向工作区独立目录（未指定时可用 stage），登记该目录。未要求部署时不创建服务。"
 	}
+	if requiresPreBuildCheck(turn.text) {
+		result += " 用户要求先独立检查再构建。文件检查填 preBuildChecks 数组，每项填 name 和 command，在构建前运行。顶层 buildCommand 先于 steps，不能在 steps 中补前置检查。"
+	}
+	if requiresPostDeployCheck(turn.text) {
+		result += " 用户明确要求独立后置检查。在同一入口用 deployCommand 执行部署，用 postDeployChecks 数组在部署后逐项检查，每项只填 name 和 command。steps 位于部署之前，不可放后置检查。"
+	}
 	if mentions("历史", "回滚") && mentions("整套", "全套", "前后端", "完整服务") {
 		result += " 整套回滚须按产物的 serviceIds 清点服务关联项，包括部署清单、镜像以及配套构建目录。除非用户指定子集，整套所需的每一项都应作为独立历史输入，并在部署前逐项检查。无依据时不要虚构额外组件。"
 	}
@@ -110,7 +116,7 @@ definition.requirements 按实际绑定列出用户的明确条件。MISSING 是
 		}
 	}
 	if mentions("历史", "回滚", "上游", "只部署", "仅部署", "构建成功后") || consumeAfterBuild.MatchString(lower) {
-		result += " 若任务是“上游成功后部署/分发”或“某台构建成功后将产物自动分发到多台”，当前入口只消费上游输出，不重建上游。目标多台是同一部署入口的 serverIds，不需要重建生产链。若上游不存在，切勿为补齐引用先生成一份生产候选，再用其临时 ID 起草消费链。优先复用已关联服务的匹配产物，整套交付时逐项选择同一发布所需的文件、各镜像及目录。消费多个产物时在命令中逐项检查输入变量。部署前校验、部署和就绪检查可合为一段 deployCommand。明确一次创建多个入口才使用 downstream。"
+		result += " 若任务是“上游成功后部署/分发”或“某台构建成功后将产物自动分发到多台”，当前入口只消费上游输出，不重建上游。目标多台是同一部署入口的 serverIds，不需要重建生产链。若上游不存在，切勿为补齐引用先生成一份生产候选，再用其临时 ID 起草消费链。优先复用已关联服务的匹配产物，整套交付时逐项选择同一发布所需的文件、各镜像及目录。消费多个产物时在命令中逐项检查输入变量。没有要求独立步骤时，部署前校验、部署和就绪检查可合为一段 deployCommand。明确一次创建多个入口才使用 downstream。"
 	}
 	if mentions("仅手动", "手动运行", "触发方式为手动") {
 		result += " 仅手动时完全省略 triggers。"

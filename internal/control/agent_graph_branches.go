@@ -225,3 +225,25 @@ func (g *agentFlow) decision(name string, selector, condition object, invalid er
 	g.join(split, lanes)
 	return nil
 }
+
+// Place checks on the requested side of the build or deployment, keeping
+// ordinary steps in their original order. Only the caller chooses the field.
+func (g *agentFlow) checks(args object, key string) error {
+	if !optionalDraftList(args, key, 20) {
+		return draftInputHint(key + " 需要检查列表，最多 20 项。")
+	}
+	for i, raw := range items(args[key]) {
+		if key == "postDeployChecks" && args["deployCommand"] == nil {
+			return draftInputHint("独立的部署后检查需要同一入口的 deployCommand。")
+		}
+		step := obj(raw)
+		if !known(step, "name", "command", "directory") || !draftName(step) || !stringField(step, "directory", 0, 300, true) {
+			return draftInputHint(key + " 每项需要 name、command，可指定工作区相对目录 directory。")
+		}
+		if err := checkDraftCommand(step, "command", fmt.Sprintf("%s[%d].", key, i)); err != nil {
+			return err
+		}
+		g.add("CHECK", field(step, "name"))["shell"] = selectFields(step, "command", "directory")
+	}
+	return nil
+}

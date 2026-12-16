@@ -102,6 +102,12 @@ func draftTextCriteria(text string) []draftCriterion {
 	if strings.Contains(text, "检查通过后") || strings.Contains(text, "检查通过才") || strings.Contains(text, "检查成功后") {
 		add("CHECK_BEFORE_DEPLOY", "主入口", "先完成检查，再进入部署", "", 0)
 	}
+	if requiresPreBuildCheck(text) {
+		add("CHECK_BEFORE_BUILD", "主入口", "构建前执行独立检查", "", 0)
+	}
+	if requiresPostDeployCheck(text) {
+		add("CHECK_AFTER_DEPLOY", "部署入口", "部署后执行独立检查", "", 0)
+	}
 	if branch := draftNamedBranch(text); branch != "" {
 		add("BRANCH", "主入口", "检出指定分支 "+branch, branch, 0)
 	} else if m := draftBranchAfter.FindStringSubmatch(text); m != nil && validRef(m[1]) && !strings.Contains(text, "不要") {
@@ -354,4 +360,23 @@ func (turn *chatTurn) sameDraftRun() bool {
 		}
 	}
 	return same
+}
+
+// An ordinary readiness check may be part of deployCommand. Only require a
+// separate node if the prompt explicitly asks for that ordering and shape.
+var draftAfterDeploy = regexp.MustCompile(`(?:单独|独立)(?:的|一个)?后置(?:步骤|节点|检查|验证|校验)|(?:部署|发布|上线)(?:成功)?后(?:再)?(?:单独|独立)(?:的|执行|进行|一个)?(?:检查|验证|校验|健康检查|探活)|(?:单独|独立)(?:的)?(?:部署|发布)后(?:检查|验证|校验|健康检查|探活)`)
+var draftSkipCheck = regexp.MustCompile(`(?:不需要|不用|无需|不要|不再|禁止|取消|跳过|不必|不)(?:再|做|设置|添加|创建|使用|安排|在|\s)*$`)
+
+var draftBeforeBuild = regexp.MustCompile(`(?:构建|编译|打包)前(?:先)?(?:单独|独立)(?:的|执行|进行|一个)?(?:检查|验证|校验)|先(?:建|做|创建|设置|执行|进行)?(?:单独|独立)(?:的|一个)?(?:检查|验证|校验)[^；;！!\n]{0,100}?(?:。|，|,|再|然后|才)\s*(?:再|然后|才)?(?:构建|编译|打包)`)
+
+func requiresPreBuildCheck(text string) bool   { return explicitDraftCheck(text, draftBeforeBuild) }
+func requiresPostDeployCheck(text string) bool { return explicitDraftCheck(text, draftAfterDeploy) }
+
+func explicitDraftCheck(text string, pattern *regexp.Regexp) bool {
+	for _, m := range pattern.FindAllStringIndex(text, -1) {
+		if !draftSkipCheck.MatchString(text[:m[0]]) {
+			return true
+		}
+	}
+	return false
 }
