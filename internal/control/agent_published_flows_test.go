@@ -158,3 +158,87 @@ func TestAgentPublishedRoutesAndSourceSelection(t *testing.T) {
 		t.Fatal(dst)
 	}
 }
+
+func TestAgentDraftFlowOutputEvidence(t *testing.T) {
+	controlDatabases(t, func(t *testing.T, driver, loc string) {
+		f := newRuleFixture(t, driver, loc)
+		f.q.user = User{ID: "u", Role: "ADMIN"}
+		turn := chatTurn{project: f.project, mode: "READ_ONLY"}
+		turn.scope.Role = "ADMIN"
+		tools, _ := turn.tools()
+		var help string
+		for _, tool := range tools {
+			if at(tool, "function", "name") == "list_execution_flows" {
+				help = field(obj(tool["function"]), "description")
+			}
+		}
+		if !strings.Contains(help, "publishedTriggers") || !strings.Contains(help, "artifactInputs") || !strings.Contains(help, "draft=false") {
+			t.Error("missing release lookup guidance")
+		}
+
+		// A deployed service may consume an upstream version without producing
+		// any new output. Neither fact can be inferred from the draft alone.
+		flows := items(f.def["flows"])
+		build, deploy := obj(flows[0]), obj(flows[1])
+		repo := uuid.NewString()
+		findObject(items(build["nodes"]), "type", "START")["start"] = object{
+			"sources": []object{{"id": "src", "repositoryId": repo}},
+		}
+		findObject(items(build["nodes"]), "type", "END")["finish"] = object{"artifacts": []object{{"artifactDefinitionId": "site"}}}
+		findObject(items(deploy["nodes"]), "type", "START")["start"] = object{
+			"release":   object{"serviceId": "web"},
+			"artifacts": []object{{"artifactDefinitionId": "site", "source": "UPSTREAM"}},
+		}
+		f.put(t, "update execution_graphs set draft_json=? where project_id=?", encode(f.def), f.project)
+		f.put(t, "update execution_graph_versions set definition_json=? where graph_id=?", encode(f.def), f.project)
+		f.put(t, `insert into execution_graph_triggers(id,project_id,flow_id,version,name,kind,config_json,enabled,created_by,created_at,updated_at)
+			values(?,?,'second',1,'deploy','UPSTREAM',?,1,'u',0,0)`, uuid.NewString(), f.project, encode(object{"upstreamFlowId": "start", "upstreamStatus": "SUCCESS", "planPin": strings.Repeat("a", 64)}))
+		read := func(scope map[string]proposalScope) object {
+			t.Helper()
+			v, err := turn.draftFlowIndex(f.q, f.project, scope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := parseObject(encode(v))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		draft := read(nil)
+		if draft["view"] != "DRAFT_OUTPUTS" || !strings.Contains(field(draft, "note"), "draft=false") || !strings.Contains(field(draft, "note"), "输出") ||
+			strings.Contains(encode(draft), "UPSTREAM") || strings.Contains(encode(draft), repo) {
+			t.Error("draft must label outputs without mixing in publication evidence")
+		}
+		entries := items(draft["draftFlows"])
+		if encode(findObject(entries, "id", "start")["artifactDefinitionIds"]) != `["site"]` || encode(findObject(entries, "id", "second")["artifactDefinitionIds"]) != "[]" {
+			t.Fatal("output-only lookup changed")
+		}
+		pub, err := turn.readTool(f.q, "list_execution_flows", object{"projectId": f.project})
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := parseObject(encode(object{"published": pub}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry := findObject(items(doc["published"]), "id", "second")
+		if findObject(items(entry["artifactInputs"]), "artifactDefinitionId", "site")["source"] != "UPSTREAM" || findObject(items(entry["publishedTriggers"]), "kind", "UPSTREAM")["enabled"] != true {
+			t.Fatal("default query must expose the configured input and active relationship")
+		}
+		for _, key := range []string{"", f.project} {
+			restricted := read(map[string]proposalScope{key: {conversationScope: conversationScope{RepositoryIDs: []string{}}}})
+			if got := items(restricted["draftFlows"]); len(got) != 1 || at(got[0], "id") != "second" {
+				t.Error("draft did not respect repository restrictions")
+			}
+			limited := read(map[string]proposalScope{key: {conversationScope: conversationScope{DeniedActions: []string{"list_project_resources"}}}})
+			if strings.Contains(encode(limited["draftFlows"]), "artifactDefinitionIds") {
+				t.Error("disclosed output IDs without resource access")
+			}
+		}
+		turn.page = object{"serviceId": "web"}
+		if got := items(read(nil)["draftFlows"]); len(got) != 1 || at(got[0], "id") != "second" {
+			t.Fatal("service page scope ignored")
+		}
+	})
+}
