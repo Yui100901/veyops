@@ -1,9 +1,12 @@
+import { useRef, useState } from 'react';
+import { RuntimePicker } from './RuntimePicker';
 import { Plus } from 'lucide-react';
 import { DeleteIconButton, ErrorBanner, Field } from '../../components';
 import { ResourceCreateLink } from '../../ResourceCreateLink';
 import { refreshResourceLists } from '../../api';
 import { ServerSelect, useBatchTargetResources } from '../operations/CompactTargetPicker';
 import {
+  instanceLocation,
   runtimeLabels,
   selectorLabels,
   type LocationInput,
@@ -41,6 +44,20 @@ export function LocationFields({
   showCreateActions?: boolean;
 }) {
   const { servers, groups } = useBatchTargetResources(locations.length > 0);
+  // Opening an existing service must not start an SSH query on every saved host.
+  const nextKey = useRef(locations.length);
+  const [pickers, setPickers] = useState(() =>
+    locations.map((loc, key) => ({
+      key,
+      open:
+        !!loc.serverId &&
+        ((loc.selector.kind === 'CONTAINER_NAME' && !loc.selector.name) ||
+          (loc.selector.kind === 'SYSTEMD_UNIT' && !loc.selector.unit)),
+    })),
+  );
+  function showPicker(index: number, open: boolean) {
+    setPickers((rows) => rows.map((row, i) => (i === index ? { ...row, open } : row)));
+  }
   function update(index: number, changes: Partial<LocationInput>) {
     onChange(locations.map((row, i) => (i === index ? { ...row, ...changes } : row)));
   }
@@ -57,7 +74,7 @@ export function LocationFields({
           loc.type === 'SYSTEMD' ? ['SYSTEMD_UNIT'] : ['CONTAINER_NAME', 'COMPOSE_SERVICE'];
         if (projectService) selectorOptions.unshift('RUNTIME_NAME');
         return (
-          <div key={index} className="monitor-location-editor">
+          <div key={pickers[index].key} className="monitor-location-editor">
             <div className="monitor-location-fields-main">
               <div className="monitor-location-grid">
                 <Field label="服务器" required>
@@ -66,7 +83,11 @@ export function LocationFields({
                     groups={groups.data ?? []}
                     value={loc.serverId}
                     required
-                    onChange={(e) => update(index, { serverId: e.target.value })}
+                    onChange={(e) => {
+                      const serverId = e.target.value;
+                      update(index, { serverId, selector: initialSelector(selector.kind) });
+                      showPicker(index, !!serverId);
+                    }}
                   />
                 </Field>
                 <Field label="部署方式">
@@ -170,6 +191,35 @@ export function LocationFields({
                   </code>
                 </small>
               )}
+              {loc.serverId && (
+                <>
+                  <div className="workbench-actions">
+                    <button
+                      type="button"
+                      className="button secondary small"
+                      aria-expanded={pickers[index].open}
+                      onClick={() => showPicker(index, !pickers[index].open)}
+                    >
+                      {pickers[index].open ? '收起列表，手动填写' : '选择已有实例'}
+                    </button>
+                  </div>
+                  {pickers[index].open && (
+                    <RuntimePicker
+                      key={loc.serverId}
+                      serverId={loc.serverId}
+                      onSelect={(item) => {
+                        const { type, selector } = instanceLocation(
+                          loc.serverId,
+                          item.type,
+                          item.name,
+                        );
+                        update(index, { type, selector });
+                        showPicker(index, false);
+                      }}
+                    />
+                  )}
+                </>
+              )}
               <div className="monitor-switches">
                 <label>
                   <input
@@ -206,7 +256,10 @@ export function LocationFields({
             <div className="monitor-remove">
               <DeleteIconButton
                 label={'移除部署位置 ' + (index + 1)}
-                onClick={() => onChange(locations.filter((_, i) => i !== index))}
+                onClick={() => {
+                  setPickers(pickers.filter((_, i) => i !== index));
+                  onChange(locations.filter((_, i) => i !== index));
+                }}
               />
             </div>
           </div>
@@ -217,7 +270,8 @@ export function LocationFields({
           type="button"
           className="button secondary small add-action"
           disabled={locations.length >= 100}
-          onClick={() =>
+          onClick={() => {
+            setPickers([...pickers, { key: nextKey.current++, open: false }]);
             onChange([
               ...locations,
               {
@@ -228,8 +282,8 @@ export function LocationFields({
                 monitorEnabled: true,
                 alertsEnabled: false,
               },
-            ])
-          }
+            ]);
+          }}
         >
           <Plus size={15} />
           添加部署位置
