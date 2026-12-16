@@ -42,6 +42,8 @@ func (c scheduleCues) reviewNote() string {
 	return "人工确认与启动方式分别配置。源码审核只在检出后暂停，不能替代部署前的审批。CHECK 或普通命令也不能代替人工批准。"
 }
 
+var draftSourcePoll = regexp.MustCompile(`轮询[^，,。；;\n]{0,90}(?:源码|仓库|分支|变更|提交)`)
+
 func draftScheduleCues(text string) scheduleCues {
 	s := strings.ToLower(text)
 	has := func(words ...string) bool {
@@ -60,7 +62,7 @@ func draftScheduleCues(text string) scheduleCues {
 	if review && !tag && !pushEvent.MatchString(s) && !has("webhook", "轮询", "上游", "定时", "每天", "每晚", "每周", "每隔", "cron", "自动触发", "分支变化", "分支变更", "api 触发", "api触发", "接口触发", "成功触发") {
 		return scheduleCues{manual: true, review: true}
 	}
-	if triggerDisclaimer.MatchString(s) || has("不加触发", "不设触发", "不建触发", "不配触发", "不创建触发", "不需要自动", "不要改", "通知 webhook", "告警 webhook", "消息 webhook", "通知webhook", "告警webhook", "不使用标签") {
+	if triggerDisclaimer.MatchString(s) || has("不轮询", "不做轮询", "不加触发", "不设触发", "不建触发", "不配触发", "不创建触发", "不需要自动", "不要改", "通知 webhook", "告警 webhook", "消息 webhook", "通知webhook", "告警webhook", "不使用标签") {
 		return scheduleCues{review: review}
 	}
 	if tag && !has("镜像标签", "分支推送", "同时监听", "也监听", "也要监听") {
@@ -68,7 +70,7 @@ func draftScheduleCues(text string) scheduleCues {
 			!has("不按标签", "不要标签", "不要监听", "不使用 git 标签", "不使用git标签", "不使用 git tag", "不要 git 标签", "不要git标签", "不要 git tag", "不监听标签", "不要触发", "不需要触发", "禁止触发", "不触发", "不要推送", "仅查询", "不要自动")
 		return scheduleCues{tagOnly: true, tagEvent: event, review: review}
 	}
-	poll := has("轮询变更", "轮询源码", "轮询仓库", "源码轮询", "scm轮询", "scm 轮询", "轮询构建", "定时检查变更", "轮询去重") || has("有变化", "有变更", "变化后", "提交变化") && has("轮询", "定时", "每隔")
+	poll := draftSourcePoll.MatchString(s) || has("轮询触发器", "轮询变更", "轮询源码", "轮询仓库", "源码轮询", "scm轮询", "scm 轮询", "轮询构建", "定时检查变更", "轮询去重") || has("有变化", "有变更", "变化后", "提交变化") && has("轮询", "定时", "每隔")
 	return scheduleCues{
 		review: review,
 		hook:   has("webhook") || pushEvent.MatchString(s),

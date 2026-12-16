@@ -29,6 +29,7 @@ var (
 	draftFollowup         = regexp.MustCompile(`(?:改成|改为|换成|只改|仅改|保留其|其他不变|其余不变|在此基础上|上一份|上一次|上个草稿|补充|修正|修复缺项|补齐缺项|沿用|继续修改)`)
 	draftEnvironment      = regexp.MustCompile(`(?:部署|发布|上线|分发)到\s*(测试|生产|预发|开发|验收)环境`)
 	draftOnlyBuild        = regexp.MustCompile(`(?:只|仅)(?:构建|编译|打包)|(?:不|无需|不用|禁止|不能|不要)(?:再|自动)?部署`)
+	draftUnchangedSkip    = regexp.MustCompile(`(?:不变|未变|没变|(?:无|未|没有)(?:发生)?(?:变化|变更|改动|新提交))(?:时|则|就)?\s*(?:不再|不|无需|不用)(?:重新)?(?:构建|编译|打包|重建|检出)`)
 	draftNoRebuild        = regexp.MustCompile(`(?:只|仅)部署|(?:禁止|不能|不要|不得|无需|不允许|不再|不)(?:在.{1,10})?(?:重新|再)?(?:构建|编译|打包|重建|检出)`)
 	draftPositiveParallel = regexp.MustCompile(`(?:并行|并发)(?:执行|构建|打包|编译|跑|检查)|并行.{0,18}汇合`)
 	draftNegativeParallel = regexp.MustCompile(`(?:禁止|不需要|不能|不要|不允许|无需|不)(?:再)?并[行发]`)
@@ -38,7 +39,6 @@ var (
 	draftArtifactCount    = regexp.MustCompile(`(?i)([0-9]{1,2}|[一二三四五六七八九十两])\s*[份个种项张套]\s*(?:docker\s*|compose\s*)?(镜像|清单|目录|文件)`)
 	draftResourceName     = regexp.MustCompile(`(变量集合|变量集|仓库|服务|产物|上游入口|上游执行链|上游)(?:名称)?(?:为|是|[:：])?\s*(?:[「“"\x60〈]([^」”"\x60〉\n]{1,100})[」”"\x60〉]|\s+([a-zA-Z0-9][A-Za-z0-9_./-]{0,99}))`)
 	draftNamedVersion     = regexp.MustCompile(`(?:产物版本|固定版本|版本ID|artifactId)\s*[:：=]?\s*([a-fA-F0-9-]{36})\b`)
-	draftBranchAfter      = regexp.MustCompile(`分支(?:为|是|[:：])?\s+[\x60“「"]?([A-Za-z0-9_][A-Za-z0-9_./-]{0,254})`)
 )
 
 // The history already excludes failed or interrupted USER requests. Stop at
@@ -93,7 +93,8 @@ func draftTextCriteria(text string) []draftCriterion {
 	} else if success {
 		add("BUILD_BEFORE_DEPLOY", "主入口", "构建成功后再部署", "", 0)
 	}
-	if draftNoRebuild.MatchString(text) {
+	// Skipping an unchanged revision still permits a build on a new commit.
+	if draftNoRebuild.MatchString(draftUnchangedSkip.ReplaceAllString(text, "")) {
 		add("NO_BUILD", "部署入口", "不检出源码或重新构建", "", 0)
 	}
 	if draftPositiveParallel.MatchString(text) && !draftNegativeParallel.MatchString(text) {
@@ -104,8 +105,6 @@ func draftTextCriteria(text string) []draftCriterion {
 	}
 	if branch := draftNamedBranch(text); branch != "" {
 		add("BRANCH", "主入口", "检出指定分支 "+branch, branch, 0)
-	} else if m := draftBranchAfter.FindStringSubmatch(text); m != nil && validRef(m[1]) && !strings.Contains(text, "不要") {
-		add("BRANCH", "主入口", "检出指定分支 "+m[1], m[1], 0)
 	}
 	cues := draftScheduleCues(text)
 	switch {

@@ -9,13 +9,18 @@ import (
 // Only complete names in an execution clause are binding. A bare mention,
 // example, alias, host address or environment does not choose an SSH target.
 var (
-	draftHostPair      = regexp.MustCompile(`(?:^|[，,。；;\s]|要求|在)([A-Za-z0-9._-]+)\s+构建成功后[，,\s]*([A-Za-z0-9._-]+(?:\s*、\s*[A-Za-z0-9._-]+)*)\s*(?:部署|发布)`)
-	draftHostClause    = regexp.MustCompile(`在\s*([^，,。；;\n]{1,110}?)\s*上\s*(?:进行|执行|完成|先|直接|自动|定时|从[^，。]{1,20})?\s*(检出|拉取|轮询|构建|编译|打包|部署|发布|运行|执行|安装|启动|重启|检查|验证)`)
+	draftHostPair   = regexp.MustCompile(`(?:^|[，,。；;\s]|要求|在)([A-Za-z0-9._-]+)\s+构建成功后[，,\s]*([A-Za-z0-9._-]+(?:\s*、\s*[A-Za-z0-9._-]+)*)\s*(?:部署|发布)`)
+	draftHostClause = regexp.MustCompile(`在\s*([^，,。；;\n]{1,110}?)\s*上\s*(?:进行|执行|完成|先|直接|自动|定时|从[^，。]{1,20})?\s*(检出|拉取|轮询|构建|编译|打包|部署|发布|运行|执行|安装|启动|重启|检查|验证)`)
+	// Position matters. “在 host 使用仓库 main 分支” and “用 host 检出”
+	// both specify a host, but “在 host 上从 repo 检出” must not bind repo.
+	draftSourceHost    = regexp.MustCompile(`在\s*([^，,。；;\n]{1,100}?)(?:\s*上\s*|\s+)(?:每隔?\s*[0-9一二三四五六七八九十半]*\s*(?:分钟|小时|天)\s*(?:按\s*[A-Za-z_+-]+(?:/[A-Za-z0-9_+-]+)*\s*)?)?(?:检出|轮询|使用[^，,。；;\n]{1,96}分支)`)
+	draftCheckoutHost  = regexp.MustCompile(`(?:^|[，,。；;\n】\]]|请)\s*(?:使用|用)\s+([^，,。；;\n]{1,100}?)\s+检出`)
+	draftEntryHost     = regexp.MustCompile(`(?:^|[，,。；;\n】\]])\s*(?:在\s*)?([^，,。；;\n【】\[\]]{1,100}?)\s+上\s*开始节点`)
 	draftBuildHost     = regexp.MustCompile(`在\s*((?:构建机|主机|服务器)\s*[^，,。；;\n]{1,100}?)\s*(?:进行|执行|完成)?(?:构建|编译|打包|检出|轮询)`)
 	draftDestination   = regexp.MustCompile(`(?:部署|分发|发布)到\s*([^，,。；;\n]{1,200})(?:[，,。；;\n]|$)`)
 	draftHostSeparator = regexp.MustCompile(`\s*、\s*|\s+(?:和|及|与|and)\s+`)
 	draftExclusion     = `(?:不|别|禁止|排除|避免|而非|不允许|不能|不要|不得|不再|无需|不用)\s*`
-	draftForbiddenHost = regexp.MustCompile(draftExclusion + `((?:在|部署到|分发到|发布到)[^，,。；;\n]{1,200})`)
+	draftForbiddenHost = regexp.MustCompile(draftExclusion + `((?:在|使用\s+|用\s+|部署到|分发到|发布到)[^，,。；;\n]{1,200})`)
 	draftAmbiguousHost = regexp.MustCompile(draftExclusion + `(?:在|部署到|分发到|发布到)|示例|例如|比如|假设|除外|以外|或(?:者)?在|分别生成|多条执行|多个入口|[两三四五]条执行`)
 	draftRuntimeHost   = regexp.MustCompile(`(?:运行|执行|启动)时.{0,8}(?:选|指定|决定).{0,4}(?:主机|服务器|机器|目标)|(?:主机|服务器|目标).{0,6}(?:运行|执行)时.{0,4}(?:选|指定|决定)|不(?:要|必)?固定(?:主机|服务器|目标)`)
 )
@@ -59,6 +64,22 @@ func requestedDraftHosts(text string) draftHostRequest {
 			targets.deploy.add(match[1])
 		} else {
 			targets.build.add(match[1])
+		}
+	}
+	for _, syntax := range []*regexp.Regexp{draftSourceHost, draftCheckoutHost, draftEntryHost} {
+		for _, match := range syntax.FindAllStringSubmatch(text, -1) {
+			if draftHostClause.MatchString(match[0]) {
+				continue
+			}
+			name := strings.TrimSpace(match[1])
+			if strings.Contains(name, "仓库") || strings.Contains(name, "分支") || strings.Contains(name, "目录") || strings.HasSuffix(name, "项目中") {
+				continue
+			}
+			switch strings.ToLower(name) {
+			case "git", "gitlab", "github", "gitea", "scm", "ssh", "jenkins":
+				continue
+			}
+			targets.build.add(name)
 		}
 	}
 	if len(targets.build.names) == 0 {
