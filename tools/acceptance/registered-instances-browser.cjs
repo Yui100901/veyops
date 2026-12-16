@@ -1,4 +1,5 @@
 // Uses the same web-fixture.cjs harness as runtime-picker-browser.cjs. No remote calls.
+const { readFile } = require('node:fs/promises');
 const assert = require('node:assert/strict');
 const { browserFixture } = require('./web-fixture.cjs');
 
@@ -18,6 +19,7 @@ const fixture = `
   const reply = data => Response.json({data});
   const unit = 'foo.bar@blue.service';
   let record;
+  Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}});
   window.actions = [];
   window.requests = [];
   window.fetch = async (url, options) => {
@@ -30,6 +32,13 @@ const fixture = `
         row('c'.repeat(64),'different-service','C'),{...row('d'.repeat(64),'candidate'),associations:[{candidate:true}]}],errors:[],observedAt:1000});
     if (path==='/servers/B/runtime-services?type=SYSTEMD') return reply({
       items:[row(unit,unit,'B')],errors:[],observedAt:1000});
+    if (path.includes('/runtime-services/container-config?')) {
+      const expected='b'.repeat(64);
+      if (path!=='/servers/A/runtime-services/container-config?ids='+expected+'&binding='+expected)
+        return Response.json({error:{message:'原容器不可访问'}},{status:403});
+      return reply({configs:[{id:expected,config:{imageId:'sha256:'+'a'.repeat(64)}}],
+        errors:[],notes:[],run:"docker run '<需补填>'",compose:"services:\\n  app: {}\\n"});
+    }
     if (path.includes('/runtime-services/logs?')) return reply({lines:['选中副本的日志'],cursor:'x',observedAt:1000});
     if (path.endsWith('/actions') && options.method==='POST') {
       const data=JSON.parse(options.body);
@@ -77,6 +86,26 @@ async function check(page) {
     /locationId=A&instance=b{64}$/,
   );
   await page.keyboard.press('Escape');
+  await button(second, '还原运行命令').click();
+  await dialog.getByText('主机 A · shop-api-2').waitFor();
+  const output = dialog.getByLabel('配置文本');
+  assert.match(await output.inputValue(), /^docker run/);
+  for (const type of ['run', 'compose']) {
+    await dialog.getByLabel('查看方式').selectOption(type);
+    const value = await output.inputValue();
+    await button(dialog, '复制').click();
+    assert.equal(await page.evaluate(() => window.copied), value);
+    const event = page.waitForEvent('download');
+    await button(dialog, '下载').click();
+    const file = await event;
+    assert.equal(file.suggestedFilename(), type === 'run' ? 'docker-run.txt' : 'compose.yaml');
+    assert.equal(await readFile(await file.path(), 'utf8'), value);
+  }
+  await page.keyboard.press('Escape');
+  await button(rows.nth(0), '还原运行命令').click();
+  await dialog.getByText('原容器不可访问').waitFor();
+  assert.equal(await output.count(), 0);
+  await page.keyboard.press('Escape');
   await button(second, '重启').click();
   await dialog.getByText(/订单服务.*主机 A.*shop-api-2/).waitFor();
   await button(dialog, '重启').click();
@@ -92,6 +121,7 @@ async function check(page) {
   const unit = rows.filter({ hasText: 'foo.bar@blue.service' });
   await unit.waitFor();
   assert.equal(await rows.count(), 1);
+  assert.equal(await button(unit, '还原运行命令').count(), 0);
   assert.equal(await button(unit, '停止').count(), 1);
   await page.evaluate(() => window.openRole('VIEWER'));
   await button(unit, '停止').waitFor({ state: 'detached' });
@@ -104,7 +134,7 @@ async function check(page) {
     ),
   );
   console.log(
-    'PASS registered services: precise location, replica, unit, logs, idempotent retry and viewer controls',
+    'PASS registered services: precise location, replica, unit, logs, matching export/copy/download, idempotent retry and viewer controls',
   );
 }
 

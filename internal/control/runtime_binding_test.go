@@ -26,7 +26,11 @@ func testRegisteredRuntimeBinding(t *testing.T, driver, location string) {
 			fmt.Fprintf(w, `[{"Id":%q,"Names":["/api"],"State":"running","Labels":{"io.veyops.service":"orders"}},
 			{"Id":%q,"Names":["/api2"],"State":"running","Labels":{"io.veyops.service":"orders"}}]`, first, second)
 		case "/containers/" + second + "/json":
-			fmt.Fprintf(w, `{"Id":%q,"Name":"/api2","Config":{"Labels":{"io.veyops.service":"orders"}}}`, second)
+			fmt.Fprintf(w, `{"Id":%q,"Name":"/api2","Image":"sha256:%s",
+				"Config":{"Image":"shop:v2","Env":["TOKEN=private-token","MODE=private-value\\nsecret"],"Cmd":["serve","private-argument"],"Entrypoint":["/bin/tool"],"Labels":{"io.veyops.service":"orders","secret":"private-label"}},
+				"HostConfig":{"RestartPolicy":{"Name":"on-failure","MaximumRetryCount":3},"PortBindings":{"8080/tcp":[{"HostPort":"18080"}]},"NetworkMode":"shop-net"},
+				"Mounts":[{"Type":"volume","Name":"data","Destination":"/data","RW":false},{"Type":"bind","Source":"/srv/team's $dir","Destination":"/files","RW":true}],
+				"NetworkSettings":{"Networks":{"shop-net":{}}}}`, second, first)
 		case "/containers/" + second + "/restart":
 			writes.Add(1)
 			w.WriteHeader(http.StatusNoContent)
@@ -85,6 +89,21 @@ func testRegisteredRuntimeBinding(t *testing.T, driver, location string) {
 	if fixture.dockerReads.Load() != 1 {
 		t.Fatal("mismatched or duplicate read")
 	}
+	config := "/container-config?ids=" + second + "&binding="
+	call(config+a, nil, 409)
+	call(config+"invalid", nil, 400)
+	report := call(config+b, nil, 200).(object)
+	for _, target := range []string{"run", "compose"} {
+		text := field(report, target)
+		for _, want := range []string{"18080:8080", "data:/data:ro", "shop-net", "on-failure:3", "sha256:" + first, "TOKEN"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("%s lacks %s: %s", target, want, text)
+			}
+		}
+	}
+	if !strings.Contains(field(report, "run"), `team'"'"'s $dir`) || !strings.Contains(field(report, "compose"), "$$dir") {
+		t.Fatal("mount quoting", report)
+	}
 	request := object{"requestId": uuid.NewString(), "type": "DOCKER", "action": "RESTART", "id": second, "binding": b}
 	call("/actions", request, 403)
 	put("update users set role='OPERATOR'")
@@ -101,6 +120,7 @@ func testRegisteredRuntimeBinding(t *testing.T, driver, location string) {
 	}
 	put("update service_monitors set revision=revision+1 where id='m'")
 	call(logs+a, nil, 409)
+	call(config+b, nil, 409)
 	call(logs+manual, nil, 200)
 	request["requestId"] = uuid.NewString()
 	call("/actions", request, 409)

@@ -331,6 +331,7 @@ function RuntimeRows({
   track: (request: ConfirmedOperation) => void;
 }) {
   const [page, setPage] = useState(0);
+  const [reverse, setReverse] = useState<RuntimeService>();
   const [recreate, setRecreate] = useState<RuntimeService>();
   const [rename, setRename] = useState<{ item: RuntimeService; value: string }>();
   const [mountId, setMountId] = useState<string>();
@@ -476,6 +477,15 @@ function RuntimeRows({
                     <ScrollText size={14} />
                     查看日志
                   </button>
+                  {scope && item.type === 'DOCKER' && item.binding && (
+                    <button
+                      type="button"
+                      className="button secondary small"
+                      onClick={() => setReverse(item)}
+                    >
+                      还原运行命令
+                    </button>
+                  )}
                   {canEdit && (
                     <>
                       {!scope &&
@@ -569,6 +579,14 @@ function RuntimeRows({
             下一页
           </button>
         </div>
+      )}
+      {reverse?.binding && (
+        <ContainerConfigDialog
+          serverId={serverId}
+          instances={[reverse]}
+          source={{ ...reverse, binding: reverse.binding, serverName: serverName || serverId }}
+          close={() => setReverse(undefined)}
+        />
       )}
       {recreate && (
         <RecreationDialog
