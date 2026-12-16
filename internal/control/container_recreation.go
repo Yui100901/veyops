@@ -137,6 +137,27 @@ func (q *request) recreationByID(server, id string) (object, error) {
 	}
 	return recoveryView(rows[0])
 }
+
+// Serialize admission with runtime actions even when different server records
+// point at one daemon. The transaction ends before any remote mutation.
+func (q *request) lockContainerMutation(engine, id, stagedReceipt string) error {
+	if err := q.lock("docker:recreation:" + engine); err != nil {
+		return err
+	}
+	var busy bool
+	err := q.row(`select exists(select 1 from container_recreations
+		where engine_id=? and status in ('RUNNING','RESTORING','NEEDS_RECOVERY')
+		and (container_id=? or candidate_id=? or (candidate_id is null and id=?)))`,
+		engine, id, id, optionalString(stagedReceipt)).Scan(&busy)
+	if err != nil {
+		return err
+	}
+	if busy {
+		return reject(409, "该实例已有重建或恢复正在处理，请核对容器重建记录")
+	}
+	return nil
+}
+
 func (q *request) confirmContainer() (any, error) {
 	id, server := chi.URLParam(q.Request, "receipt"), chi.URLParam(q.Request, "id")
 	if _, e := uuid.Parse(id); e != nil {
@@ -183,16 +204,17 @@ func (q *request) confirmContainer() (any, error) {
 			return nil, e
 		}
 	}
-	// Different server records can point to the same daemon.
-	if e = q.lock("docker:recreation:" + field(row, "engine_id")); e != nil {
+	if e = q.lockContainerMutation(field(row, "engine_id"), field(row, "container_id"), ""); e != nil {
 		return nil, e
 	}
 	var busy bool
-	if e = q.row("select exists(select 1 from container_recreations where engine_id=? and (candidate_id=? or container_id=?) and status in ('RUNNING','RESTORING','NEEDS_RECOVERY'))", row["engine_id"], row["container_id"], row["container_id"]).Scan(&busy); e != nil {
+	if e = q.row(`select exists(select 1 from runtime_operations
+		where type='DOCKER' and engine_id=? and instance_id=? and status='PROCESSING' and created_at>=?)`,
+		row["engine_id"], row["container_id"], runtimeOperationCutoff()).Scan(&busy); e != nil {
 		return nil, e
 	}
 	if busy {
-		return nil, reject(409, "该实例已有重建或恢复正在处理")
+		return nil, reject(409, "该实例有操作正在处理，请核对最近启停操作")
 	}
 	var claimed string
 	e = q.row("update container_recreations set status='RUNNING',step='QUEUED',lease=?,updated_at=? where id=? and status='PREVIEW' returning id", "go-replace-queue-"+uuid.NewString(), now(), id).Scan(&claimed)

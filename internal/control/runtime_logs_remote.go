@@ -77,7 +77,8 @@ func inspectLogContainer(ctx context.Context, engine *client.Client, daemon, id 
 	}
 	labels := v.Config.Labels
 	itemID := runtimeLogIdentity{Kind: "DOCKER", ID: id, Name: strings.TrimPrefix(v.Name, "/"), Engine: daemon, TTY: v.Config.Tty,
-		Project: labels["com.docker.compose.project"], Service: labels["com.docker.compose.service"], Runtime: labels["io.veyops.service"]}
+		Recreation: labels["io.veyops.recreation"],
+		Project:    labels["com.docker.compose.project"], Service: labels["com.docker.compose.service"], Runtime: labels["io.veyops.service"]}
 	if v.HostConfig != nil {
 		itemID.Driver = v.HostConfig.LogConfig.Type
 	}

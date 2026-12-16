@@ -207,7 +207,16 @@ func testRegisteredRecreation(t *testing.T, driver, location string) {
 		t.Fatal("create failure", got)
 	}
 	refused.Store(false)
-	if got := run(preview(), false); got["status"] != "SUCCEEDED" || got["candidateId"] != fresh || creates.Load() != 2 {
+	// An in-flight action blocks confirmation, leaving the same preview
+	// usable after the action expires. A sibling replica is independent.
+	pending := preview()
+	put(`insert into runtime_operations(id,actor_id,server_id,instance_id,name,type,action,engine_id,status,created_at)
+		values('active','user',?,?,'shop','DOCKER','RESTART','first','PROCESSING',?),
+		      ('other','user',?,?,'shop2','DOCKER','RESTART','first','PROCESSING',?)`,
+		server, old, now(), server, strings.Repeat("d", 64), now())
+	call(pending, object{}, 409)
+	put("update runtime_operations set created_at=? where id='active'", runtimeOperationCutoff()-1)
+	if got := run(pending, false); got["status"] != "SUCCEEDED" || got["candidateId"] != fresh || creates.Load() != 2 {
 		t.Fatal("replacement", got)
 	}
 	binding(fresh)

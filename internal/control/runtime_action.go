@@ -99,6 +99,17 @@ func (a runtimeAction) claim(q *request, t sshTarget, item runtimeLogIdentity) (
 		if err := q.verifyDocker(t); err != nil {
 			return nil, err
 		}
+		if a.kind == "DOCKER" {
+			// Docker can expose a new candidate before the create response
+			// reaches the worker. Require both its label and its staged name.
+			staged := ""
+			if item.Name == "veyops-next-"+item.Recreation {
+				staged = item.Recreation
+			}
+			if err := q.lockContainerMutation(item.Engine, item.ID, staged); err != nil {
+				return nil, err
+			}
+		}
 		name := item.Name
 		if a.action == "RENAME" {
 			name = a.newName

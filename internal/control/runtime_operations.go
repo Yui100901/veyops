@@ -35,11 +35,15 @@ func (q *request) runtimeOperations() (any, error) {
 const runtimeOperationSelect = `select id,server_id,actor_id,type,instance_id,name,action,status,
 	observed,observed_at,created_at,engine_id from runtime_operations`
 
+func runtimeOperationCutoff() int64 {
+	return now() - (150 * time.Second).Milliseconds()
+}
+
 func (q *request) expireRuntimeOperations(server string) error {
 	// The remote command may have run before its worker stopped. Expire the
 	// claim without dispatching another command or changing its observation.
 	_, err := q.exec("update runtime_operations set status='UNCERTAIN' where server_id=? and status='PROCESSING' and created_at<?",
-		server, now()-(150*time.Second).Milliseconds())
+		server, runtimeOperationCutoff())
 	return err
 }
 

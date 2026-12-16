@@ -30,6 +30,7 @@ func (a *API) runtimeLogRoutes(r chi.Router) {
 
 type runtimeLogIdentity struct {
 	Kind, ID, Name, Engine, Runtime, Project, Service, Driver string
+	Recreation                                                string
 	TTY                                                       bool
 	Invocation, JournalState, State                           string
 }
