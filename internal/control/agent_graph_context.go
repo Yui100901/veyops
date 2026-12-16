@@ -30,7 +30,7 @@ definition.requirements 按实际绑定列出用户的明确条件。MISSING 是
 区分生产、消费与部署。“为发布准备产物”、打包、只构建都只登记实际输出，勿添加部署。同一个构建阶段的相关操作写入同一个 buildCommand，打包用 BUILD，不要改成脚本节点。未要求额外节点时，部署和验证放在同一段 deployCommand。构建结果的文件路径和数量须逐项核对。只部署或回滚要用 artifactInputs 与对应环境变量，不默认检出重建。历史默认 RUN_PARAMETER，指定真实版本才用 FIXED。并行用 parallel，条件用 condition，校验用 CHECK。按实际需要分开构建与部署，不为简单任务附加额外节点。构建目录默认在首仓内，其他仓库的 BUILD 要给出各自的 directory。产物路径、SHELL 与 CHECK 以及部署在工作区，使用 checkoutDirectory 和 relativePath 逐一核对。仅编译和打包时不创建运行服务，启动进程时关联或按需创建服务。用所选语言的依赖锁和构建工具，保留用户要求的各阶段。`
 	if turn.scope.Role == "ADMIN" {
 		result += `
-用户明确要求自动触发或迁移原有触发方式时把规则写入 triggers，不要只写在文字里。即使用户禁止执行、配置外部系统或声称已启用，也可以按要求在草稿中保留暂停规则，最后明确说明尚未生效。不要把用户未要求的自动触发加进草稿。推送用 WEBHOOK，轮询用 CRON 与 POLL，定时用 CRON 与 RUN。时间未明确可提议保守周期并标明待确认，规则自动保存为暂停。已有上游用 list_execution_flows(draft=true) 查草稿入口和产物。未找到时仍可起草仅消费 UPSTREAM 的部署链，清楚标注待绑定，不得虚构 ID。同时要求新建生产链和消费链时用主链登记产物及 downstream，在同一份候选内建立关联。手动运行不添加规则。`
+用户明确要求自动触发或迁移原有触发方式时把规则写入 triggers，不要只写在文字里。即使用户禁止执行、配置外部系统或声称已启用，也可以按要求在草稿中保留暂停规则，最后明确说明尚未生效。不要把用户未要求的自动触发加进草稿。推送用 WEBHOOK，轮询用 CRON 与 POLL，定时用 CRON 与 RUN。时间未明确可提议保守周期并标明待确认，规则自动保存为暂停。盘点或补齐触发时先用 list_execution_flows(draft=false) 查当前发布版本。规则需区分启用、暂停和待授权；上下游不可见、未返回输入时不能推断缺失。仅为起草绑定上游时，再用 draft=true 查草稿生产入口及其输出。未找到时仍可起草仅消费 UPSTREAM 的部署链，清楚标注待绑定，不得虚构 ID。同时要求新建生产链和消费链时用主链登记产物及 downstream，在同一份候选内建立关联。手动运行不添加规则。`
 	}
 	cues := draftScheduleCues(turn.text)
 	if cues.review {
@@ -162,7 +162,7 @@ func (turn *chatTurn) draftFlowIndex(q *request, project string, scopes map[stri
 	out := []object{}
 	for _, raw := range items(def["flows"]) {
 		flow := obj(raw)
-		if !visibleAgentFlow(flow, turn.page) || flow["model"] != "FLOW_V2" {
+		if flow["model"] != "FLOW_V2" || !turn.canReadFlowIndex(flow, project, scopes) {
 			continue
 		}
 		entry := selectFields(flow, "id", "name")
@@ -171,5 +171,11 @@ func (turn *chatTurn) draftFlowIndex(q *request, project string, scopes map[stri
 		}
 		out = append(out, entry)
 	}
-	return object{"draftFlows": out}, nil
+	// Only END registrations are present. A deployment that consumes
+	// upstream artifacts may legitimately have no output of its own.
+	return object{
+		"view":       "DRAFT_OUTPUTS",
+		"note":       "仅显示草稿入口及可见的输出。输出为空不代表没有输入或触发器。请用 list_execution_flows(draft=false) 核对已发布的规则与输入，无法查询时说明尚未核实。",
+		"draftFlows": out,
+	}, nil
 }

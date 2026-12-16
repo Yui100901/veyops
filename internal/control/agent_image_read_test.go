@@ -69,7 +69,8 @@ func TestAgentImageRead(t *testing.T) {
 		q := f.q
 		q.token = f.token
 		f.post(t, "providers", object{"name": "provider", "model": "fixture", "baseUrl": "https://example.test/v1", "apiKey": "agent-key-test", "enabled": true, "timeoutSeconds": 10}, 201)
-		var drift atomic.Bool
+		var drift, unavailable atomic.Bool
+		var pages atomic.Int32
 		registry, host, project, hidden := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 		remote := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Docker-Distribution-Api-Version", "registry/2.0")
@@ -79,10 +80,15 @@ func TestAgentImageRead(t *testing.T) {
 			case "/v2/_catalog":
 				fmt.Fprint(w, `{"repositories":["org/app"]}`)
 			case "/v2/org/app/tags/list":
+				pages.Add(1)
 				if drift.Load() {
 					if _, err := q.api.Database.Exec("update registries set cache_revision=cache_revision+1"); err != nil {
 						t.Error(err)
 					}
+				}
+				if unavailable.Load() {
+					http.Error(w, "private-host", http.StatusServiceUnavailable)
+					return
 				}
 				fmt.Fprint(w, `{"tags":["v1"]}`)
 			case "/v2/org/app/manifests/v1":
@@ -173,7 +179,26 @@ func TestAgentImageRead(t *testing.T) {
 		call("catalog", browseRegistryTool, object{"registryId": registry}, "org/app", project, "repositoryArtifacts")
 		tags := object{"registryId": registry, "repository": "org/app"}
 		call("tags", browseRegistryTool, tags, "v1", project, "tagDigests")
+		unavailable.Store(true)
+		failed := call("outage", browseRegistryTool, tags, `"available":false`, `"error":`)
+		if strings.Contains(failed, "tagDigests") || strings.Contains(failed, `"v1"`) {
+			t.Fatal("invalid failure receipt")
+		}
+		before := pages.Load()
+		if before == 0 {
+			t.Fatal("registry not reached")
+		}
+		unavailable.Store(false)
+		if call("outage", browseRegistryTool, tags) != failed || pages.Load() != before {
+			t.Fatal("replayed remote read")
+		}
+		call("recovered", browseRegistryTool, tags, "v1", "tagDigests")
 		drift.Store(true)
+		unavailable.Store(true)
+		if _, err := turn.browseImageRegistry(q, tags); err == nil {
+			t.Fatal("suppressed changed registry on failed read")
+		}
+		unavailable.Store(false)
 		if _, err = turn.browseImageRegistry(q, tags); err == nil {
 			t.Fatal("stale registry response accepted")
 		}
