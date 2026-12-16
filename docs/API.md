@@ -635,9 +635,12 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 | --- | --- |
 | `GET /servers/:id/runtime-services` | 获取该机的容器和 systemd 服务，按 `type=DOCKER` 或 `SYSTEMD` 查询单一运行时。结果包含实例、项目关联、采样时间及运行时错误。 |
 | `GET /servers/:id/runtime-services/logs` | 传入实例的 `type` 和 `id` 查看日志尾部，`limit` 默认 50，最大 200。跟随时可带上次响应的 `cursor`。 |
+| `GET /servers/:id/runtime-services/container-config` | `ids` 为用逗号分隔的完整容器 ID。返回脱敏的运行参数、`docker run` 文本和 Compose 草稿。带 `binding` 时只接受一个容器。 |
 | `POST /servers/:id/runtime-services/actions` | 管理员或运维人员传入 `requestId`（UUID）、`type`、`id` 和 `action`。支持 `START`、`STOP`、`RESTART`。独立容器还支持 `RENAME`（需 `newName`）和 `REMOVE`（需先停止）。 |
 | `GET /servers/:id/runtime-services/actions` | 查看最近 20 次操作。路径末尾追加 `/:requestId` 查看指定操作。 |
 | `POST /servers/:id/runtime-services/actions/:requestId/check` | 核对实例状态，刷新 `observed` 与 `observed_at`，保留原操作结果。 |
+
+从已登记的服务访问实例时，先按 `monitorId`、`monitorRevision` 和 `locationId` 选择清单中匹配的 `associations` 项，取其 `binding`。每个副本有独立的绑定标识。读取日志或容器配置时将它放入查询参数，启停和重建预览时放入 JSON 请求体。Go 控制面会核对服务器、服务版本、部署位置和实例身份。绑定不符时返回 409，请重新获取清单。该标识不能代替账号授权。
 
 一次人工确认使用一个请求 ID。重试同一请求返回原记录。请求 ID 对应的操作人、服务器、实例、动作或新名称不同，或同实例另有操作正在处理时，返回 409。结果为 `UNCERTAIN` 时先核对，实例当前在运行也无法证明上次重启执行成功。
 
@@ -723,7 +726,7 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 
 | 请求 | 行为 |
 | --- | --- |
-| `POST /preview` | 传入完整 `containerId`，可选 `image` 为本机镜像 ID 或 digest 引用。返回十分钟有效的操作 ID、端口、挂载、网络及恢复信息。 |
+| `POST /preview` | 传入完整 `containerId`，可选 `image` 为本机镜像 ID 或 digest 引用。已登记服务带 `binding` 预览时省略 `image`，仅允许沿用原镜像 ID。返回十分钟有效的操作 ID、端口、挂载、网络及恢复信息。 |
 | `POST /:id/execute` | 使用生成预览的账号确认。重复请求返回同一回执。旧容器按原始 ID 保留，成功后停用其自动重启。 |
 | `GET /` | 列出待恢复或执行中的操作，以及最近二十条终态记录。 |
 | `POST /:id/recover` | 在回执允许恢复时重新连接原引擎，核对候选与原实例身份，再复原旧名称、重启策略和运行状态。 |
