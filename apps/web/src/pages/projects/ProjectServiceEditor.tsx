@@ -17,7 +17,7 @@ import {
 } from './delivery/ArtifactDefinitionPicker';
 import { projectResourceIdentifier } from './resource-identifiers';
 import { generateServiceAddresses } from './service-address-generation';
-import { collectionLocations, locationError } from '../service-monitor/monitor-types';
+import { collectionLocations, locationError, type ServiceNameDraft } from '../service-monitor/monitor-types';
 import { ServiceLogSettings, defaultLogCollection } from './ServiceLogSettings';
 
 type AddressDraft = {
@@ -76,6 +76,7 @@ export function ProjectServiceEditor({
   onSaved: (service: Service) => void | Promise<void>;
 }) {
   const nextRow = useRef(0);
+  const [serviceName, setServiceName] = useState<ServiceNameDraft>({ name: service?.name ?? '' });
   const [rows, setRows] = useState<AddressDraft[]>(() =>
     (service?.addresses ?? []).map((address) => ({ ...address, key: address.id })),
   );
@@ -320,7 +321,8 @@ export function ProjectServiceEditor({
               name="name"
               required
               autoFocus={!focusArtifactAssociations}
-              defaultValue={service?.name}
+              value={serviceName.name}
+              onChange={(e) => setServiceName({ name: e.target.value })}
               maxLength={100}
             />
           </Field>
@@ -353,7 +355,11 @@ export function ProjectServiceEditor({
         <ServiceLogSettings
           value={logCollection}
           runtimeName={service?.runtimeName}
-          onChange={setLogCollection}
+          serviceName={serviceName}
+          onChange={(next, suggestion) => {
+            setLogCollection(next);
+            if (suggestion) setServiceName(suggestion);
+          }}
           disabled={locked}
         />
         <fieldset

@@ -5,7 +5,9 @@ import { ErrorBanner, Field, Form, PageHeader, Section } from '../../components'
 import type { Project, ProjectDetail } from '../../models';
 import { LocationFields } from './LocationFields';
 import {
+  instanceDisplayName,
   instanceLocation,
+  type ServiceNameDraft,
   locationError,
   locationInput,
   type LocationInput,
@@ -25,7 +27,15 @@ export function MonitorEditor({
   const instance = query.get('instance');
   const [projectId, setProjectId] = useState(record?.projectId ?? '');
   const [serviceId, setServiceId] = useState(record?.serviceId ?? '');
-  const [name, setName] = useState(record?.name ?? instance?.slice(0, 100) ?? '');
+  const [serviceName, setServiceName] = useState<ServiceNameDraft>(() =>
+    !record && serverId && instance
+      ? {
+          name: instanceDisplayName(type === 'SYSTEMD' ? 'SYSTEMD' : 'DOCKER', instance),
+          suggestedBy: 0,
+        }
+      : { name: record?.name ?? '' },
+  );
+  const { name } = serviceName;
   const [locations, setLocations] = useState<LocationInput[]>(() => {
     const existing = record?.locations.map(locationInput) ?? [];
     if (!serverId || (record && !instance)) return existing;
@@ -164,7 +174,7 @@ export function MonitorEditor({
                     required
                     maxLength={100}
                     value={name}
-                    onChange={(e) => setName(e.target.value)}
+                    onChange={(e) => setServiceName({ name: e.target.value })}
                   />
                 </Field>
               )}
@@ -188,7 +198,11 @@ export function MonitorEditor({
                 )}
                 <LocationFields
                   locations={locations}
-                  onChange={setLocations}
+                  serviceName={serviceName}
+                  onChange={(next, suggestion) => {
+                    setLocations(next);
+                    if (suggestion) setServiceName(suggestion);
+                  }}
                   projectService={!!record?.projectId}
                   runtimeName={record?.runtimeName}
                   disabled={busy}

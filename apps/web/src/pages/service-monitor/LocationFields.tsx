@@ -6,7 +6,9 @@ import { ResourceCreateLink } from '../../ResourceCreateLink';
 import { refreshResourceLists } from '../../api';
 import { ServerSelect, useBatchTargetResources } from '../operations/CompactTargetPicker';
 import {
+  instanceDisplayName,
   instanceLocation,
+  type ServiceNameDraft,
   runtimeLabels,
   selectorLabels,
   type LocationInput,
@@ -30,6 +32,7 @@ function initialSelector(kind: MonitorSelector['kind']): MonitorSelector {
 
 export function LocationFields({
   locations,
+  serviceName,
   onChange,
   projectService,
   runtimeName,
@@ -37,7 +40,8 @@ export function LocationFields({
   showCreateActions = true,
 }: {
   locations: LocationInput[];
-  onChange: (next: LocationInput[]) => void;
+  serviceName?: ServiceNameDraft;
+  onChange: (next: LocationInput[], suggestion?: ServiceNameDraft) => void;
   projectService: boolean;
   runtimeName?: string | null;
   disabled?: boolean;
@@ -58,8 +62,11 @@ export function LocationFields({
   function showPicker(index: number, open: boolean) {
     setPickers((rows) => rows.map((row, i) => (i === index ? { ...row, open } : row)));
   }
-  function update(index: number, changes: Partial<LocationInput>) {
-    onChange(locations.map((row, i) => (i === index ? { ...row, ...changes } : row)));
+  function update(index: number, changes: Partial<LocationInput>, suggestion?: ServiceNameDraft) {
+    onChange(
+      locations.map((row, i) => (i === index ? { ...row, ...changes } : row)),
+      suggestion,
+    );
   }
   return (
     <fieldset className="monitor-location-fields" disabled={disabled}>
@@ -213,7 +220,13 @@ export function LocationFields({
                           item.type,
                           item.name,
                         );
-                        update(index, { type, selector });
+                        const key = pickers[index].key;
+                        const suggestion =
+                          serviceName &&
+                          (!serviceName.name.trim() || serviceName.suggestedBy === key)
+                            ? { name: instanceDisplayName(type, item.name), suggestedBy: key }
+                            : undefined;
+                        update(index, { type, selector }, suggestion);
                         showPicker(index, false);
                       }}
                     />

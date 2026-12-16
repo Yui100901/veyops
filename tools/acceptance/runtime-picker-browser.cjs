@@ -9,7 +9,7 @@ const fixture = `
   const hosts = ['A', 'B', 'C'].map(id => ({id, name: id, host: id + '.test'}));
   const reply = data => Response.json({data});
   const unit = {type:'SYSTEMD', name:'foo.bar@blue.service', id:'foo.bar@blue.service', status:'STOPPED'};
-  const container = {type:'DOCKER', name:'shop-api-1', id:'c'.repeat(64), image:'example:v4',
+  const container = {type:'DOCKER', name:'/shop-api-1', id:'c'.repeat(64), image:'example:v4',
     composeProject:'shopping', status:'RUNNING'};
   window.posts = [];
   window.fetch = async (url, options) => {
@@ -58,7 +58,15 @@ async function check(page) {
     await first.getByRole('textbox', { name: '单元名' }).inputValue(),
     'foo.bar@blue.service',
   );
+  assert.equal(await name.inputValue(), 'foo.bar@blue');
+  await server.selectOption('A');
+  await first.getByRole('button', { name: /shop-api-1/ }).click();
+  assert.equal(await name.inputValue(), 'shop-api-1');
+  assert.equal(await first.getByRole('textbox', { name: '容器名' }).inputValue(), 'shop-api-1');
   await name.fill('订单服务');
+  await server.selectOption('B');
+  await first.getByRole('button', { name: /foo.bar@blue.service/ }).click();
+  assert.equal(await name.inputValue(), '订单服务');
 
   await add.click();
   await second.getByLabel('服务器').selectOption('C');
@@ -108,6 +116,24 @@ async function check(page) {
   assert.equal(await first.getByLabel('服务器').inputValue(), 'B');
   assert.equal(await second.getByRole('textbox', { name: '容器名' }).inputValue(), 'shop-api-1');
   assert.equal(await page.locator('.runtime-picker').count(), 0);
+  await server.selectOption('A');
+  await first.getByRole('button', { name: /shop-api-1/ }).click();
+  assert.equal(await name.inputValue(), '订单服务');
+  await name.fill('');
+  await first.getByRole('button', { name: '选择已有实例' }).click();
+  await first.getByRole('button', { name: /shop-api-1/ }).click();
+  assert.equal(await name.inputValue(), 'shop-api-1');
+  await page.evaluate(() =>
+    window.openEditor(null, 'serverId=B&type=SYSTEMD&instance=nginx.service'),
+  );
+  await first.getByRole('textbox', { name: '单元名' }).waitFor();
+  assert.equal(await name.inputValue(), 'nginx');
+  assert.equal(await first.getByRole('textbox', { name: '单元名' }).inputValue(), 'nginx.service');
+  await add.click();
+  await second.getByLabel('服务器').selectOption('A');
+  await second.getByRole('button', { name: /shop-api-1/ }).click();
+  assert.equal(await name.inputValue(), 'nginx');
+  assert.equal(await page.evaluate(() => window.posts.length), 1);
   console.log(
     'PASS runtime picker: stale responses, partial outages, manual entry, 403, filters, mixed locations and save/reopen',
   );

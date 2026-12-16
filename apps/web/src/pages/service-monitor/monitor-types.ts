@@ -85,12 +85,28 @@ export function locationInput(location: LocationInput): LocationInput {
   const { serverId, type, selector, logsEnabled, monitorEnabled, alertsEnabled } = location;
   return { serverId, type, selector, logsEnabled, monitorEnabled, alertsEnabled };
 }
+// UI-only metadata. Manual edits drop the source, and additional positions never rename the service.
+export interface ServiceNameDraft {
+  name: string;
+  suggestedBy?: number;
+}
+
+function containerName(value: string) {
+  return value.replace(/^\//, '');
+}
+
+export function instanceDisplayName(type: RuntimeType, value: string) {
+  return (type === 'DOCKER' ? containerName(value) : value.replace(/\.service$/, '')).slice(0, 100);
+}
+
 export function instanceLocation(serverId: string, type: RuntimeType, name: string): LocationInput {
   return {
     serverId,
     type,
     selector:
-      type === 'DOCKER' ? { kind: 'CONTAINER_NAME', name } : { kind: 'SYSTEMD_UNIT', unit: name },
+      type === 'DOCKER'
+        ? { kind: 'CONTAINER_NAME', name: containerName(name) }
+        : { kind: 'SYSTEMD_UNIT', unit: name },
     monitorEnabled: true,
     logsEnabled: false,
     alertsEnabled: false,
