@@ -20,6 +20,7 @@ func TestAgentGraphNamedTarget(t *testing.T) {
 			return id
 		}
 		id, other := add("build-01"), add("build-010")
+		qa := add("qa worker-a")
 		generate := func(prompt string, scopes map[string]proposalScope, ids ...any) object {
 			t.Helper()
 			turn := chatTurn{project: project, text: prompt}
@@ -33,7 +34,24 @@ func TestAgentGraphNamedTarget(t *testing.T) {
 			}
 			return out
 		}
+		negativeCheck := "从仓库检出 test 分支，在 qa worker-a 构建 demo-dist 并登记目录，用本次产物部署到 Test 环境。不要在构建前用独立节点检查，也不需要在部署后用独立节点验证。"
+		out := generate(negativeCheck, nil)
+		if encode(at(out, "binding", "serverIds")) != encode([]string{qa}) || encode(at(items(at(out, "definition", "canvas", "nodes"))[0], "start", "execution", "serverIds")) != encode([]string{qa}) {
+			t.Error("stage opt-out lost the explicitly named build host")
+		}
+		checked := false
+		checks, _ := at(out, "definition", "requirements").([]draftCheck)
+		for _, check := range checks {
+			if check.Kind == "SERVERS" && check.Scope == "主入口" && check.Status == "SATISFIED" {
+				checked = true
+			}
+		}
+		if !checked {
+			t.Error("missing build host review")
+		}
 		for _, prompt := range []string{
+			"在 build-01 构建 demo-dist", "在 build-01 打包，不要在部署后添加独立检查",
+			"在 build-01 上构建，不要在构建前用独立节点检查",
 			"请在 build-01 上检出并构建", "在服务器「build-01」上轮询", "在build-01上构建",
 			"在 build-01 检出 dev 分支", "在 build-01 每分钟按 Asia/Shanghai 轮询测试仓库 stable 分支",
 			"在 build-01 上从 repo 检出 dev 分支", "在 build-01上每隔 5 分钟轮询测试仓库",
@@ -58,6 +76,8 @@ func TestAgentGraphNamedTarget(t *testing.T) {
 			"不要在 build-01 上构建", "在 build 上检出", "只在测试环境构建", "例如在 build-01 上构建",
 			"运行时选择服务器，在 build-01 上构建", "分别生成两条执行链，在 build-01 上构建", "在 build-01 上构建，在 build-010 上部署",
 			"不要用 build-01 检出", "例如用 build-01 检出", "在仓库 build-01 检出", "用 build 检出",
+			"不要在 build-01 构建 demo-dist", "不需要在 build-01 构建", "在 build-01 构建，运行时选择服务器",
+			"在 build-01 构建，在 build-010 打包", "不要在构建前检查，禁止在 build-01 构建",
 		} {
 			if out := generate(prompt, nil); len(items(at(out, "binding", "serverIds"))) != 0 {
 				t.Errorf("unexpected inference for %s", prompt)
@@ -78,6 +98,10 @@ func TestAgentGraphNamedTarget(t *testing.T) {
 		turn.text = "不要用 build-01 检出"
 		if _, err := turn.graphSuggestion(f.q, object{"name": "build", "projectId": project, "serverIds": []any{id}, "buildCommand": "make"}, nil); err == nil {
 			t.Error("model supplied an explicitly excluded checkout host")
+		}
+		turn.text = "不需要在 build-01 构建 demo-dist"
+		if _, err := turn.graphSuggestion(f.q, object{"name": "build", "projectId": project, "serverIds": []any{id}, "buildCommand": "make"}, nil); err == nil {
+			t.Error("model supplied an excluded short-form build host")
 		}
 		generate("不要在 build-01 上构建，请在 build-010 上构建", nil, other)
 		grant := graphGrant{serverNames: map[string]string{id: "build-01", other: "build-010"}}
@@ -126,6 +150,11 @@ func TestAgentGraphNamedTarget(t *testing.T) {
 }
 
 func TestAgentGraphHostContext(t *testing.T) {
+	for _, s := range []string{"在 dev 分支 构建", "在当前项目中 构建", "在 GitLab 打包", "在测试环境 构建", "在 /srv/app 构建", "在 workspace 目录 构建", "在项目仓库 打包", "在 main 构建机上操作"} {
+		if got := requestedDraftHosts(s).build.names; len(got) != 0 {
+			t.Errorf("unexpected build host inference for %q: %v", s, got)
+		}
+	}
 	for _, s := range []string{"用 Git 检出", "在当前项目中 检出", "使用仓库 main 分支", "在工作目录 检出", "在 dev 分支 检出", "在 GitLab 使用 main 分支"} {
 		if got := requestedDraftHosts(s).build.names; len(got) != 0 {
 			t.Errorf("unexpected host inference for %q: %v", s, got)

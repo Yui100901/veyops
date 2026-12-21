@@ -17,11 +17,13 @@ var (
 	draftCheckoutHost  = regexp.MustCompile(`(?:^|[，,。；;\n】\]]|请)\s*(?:使用|用)\s+([^，,。；;\n]{1,100}?)\s+检出`)
 	draftEntryHost     = regexp.MustCompile(`(?:^|[，,。；;\n】\]])\s*(?:在\s*)?([^，,。；;\n【】\[\]]{1,100}?)\s+上\s*开始节点`)
 	draftBuildHost     = regexp.MustCompile(`在\s*((?:构建机|主机|服务器)\s*[^，,。；;\n]{1,100}?)\s*(?:进行|执行|完成)?(?:构建|编译|打包|检出|轮询)`)
+	draftBuildAt       = regexp.MustCompile(`在\s*([^，,。；;\n]{1,100}?)\s+(?:构建|编译|打包)(?:$|[，,。；;\s]|并|后|成功)`)
 	draftDestination   = regexp.MustCompile(`(?:部署|分发|发布)到\s*([^，,。；;\n]{1,200})(?:[，,。；;\n]|$)`)
 	draftLocalPath     = regexp.MustCompile(`^(?:/|[.~]/|\$\{?HOME\}?(?:/|$)|(?:用户(?:的)?(?:家|主)?|家|主|工作|站点)目录(?:$|下|中|内|的|/|\s))`)
 	draftPathHost      = regexp.MustCompile(`(?:^|[，,。；;：:\n】]|请|并)\s*在\s*([^，,。；;\n]{1,100}?)(?:\s+|\s*上\s*)(?:[0-9一二两三四五六七八九十]+台(?:机器|服务器|主机))?(?:分别)?(?:[把将][^，,。；;\n]{1,90}?(?:目录|文件|产物)\s*)?$`)
 	draftHostSeparator = regexp.MustCompile(`\s*、\s*|\s+(?:和|及|与|and)\s+`)
-	draftExclusion     = `(?:不|别|禁止|排除|避免|而非|不允许|不能|不要|不得|不再|无需|不用)\s*`
+	draftExclusion     = `(?:不|别|禁止|排除|避免|而非|不允许|不能|不要|不得|不再|无需|不用|不需要)\s*`
+	draftStageOptOut   = regexp.MustCompile(draftExclusion + `在\s*(?:构建|编译|打包|部署|发布)(?:之)?[前后]\s*(?:使用|用|通过|添加|设置|执行|增加|做|进行)?(?:独立(?:的)?(?:节点|步骤)?)?(?:检查|校验|验证|探活|健康检查)`)
 	draftForbiddenHost = regexp.MustCompile(draftExclusion + `((?:在|使用\s+|用\s+|部署到|分发到|发布到)[^，,。；;\n]{1,200})`)
 	draftAmbiguousHost = regexp.MustCompile(draftExclusion + `(?:在|部署到|分发到|发布到)|示例|例如|比如|假设|除外|以外|或(?:者)?在|分别生成|多条执行|多个入口|[两三四五]条执行`)
 	draftRuntimeHost   = regexp.MustCompile(`(?:运行|执行|启动)时.{0,8}(?:选|指定|决定).{0,4}(?:主机|服务器|机器|目标)|(?:主机|服务器|目标).{0,6}(?:运行|执行)时.{0,4}(?:选|指定|决定)|不(?:要|必)?固定(?:主机|服务器|目标)`)
@@ -50,6 +52,11 @@ func (s *draftHostSet) add(value string) {
 // Keep the last character of 分别 from matching the prohibition 别.
 var draftDistribution = strings.NewReplacer("分别在", "在", "分别部署到", "部署到", "分别发布到", "发布到", "分别分发到", "分发到")
 
+// A rejected pre/post check does not exclude the host of another clause.
+func ambiguousDraftTarget(text string) bool {
+	return draftAmbiguousHost.MatchString(draftStageOptOut.ReplaceAllString(text, ""))
+}
+
 func requestedDraftHosts(text string) draftHostRequest {
 	text = draftDistribution.Replace(text)
 	if draftRuntimeHost.MatchString(text) {
@@ -57,7 +64,7 @@ func requestedDraftHosts(text string) draftHostRequest {
 	}
 	// A prohibition on rebuilding downstream is not a negative target.
 	text = strings.NewReplacer("不能在目标机重新构建", "", "禁止在目标机重新构建", "", "不要在目标机重新构建", "").Replace(text)
-	if draftAmbiguousHost.MatchString(draftExampleOptOut.ReplaceAllString(text, "")) {
+	if ambiguousDraftTarget(draftExampleOptOut.ReplaceAllString(text, "")) {
 		return draftHostRequest{}
 	}
 	var targets draftHostRequest
@@ -72,7 +79,7 @@ func requestedDraftHosts(text string) draftHostRequest {
 			targets.build.add(match[1])
 		}
 	}
-	for _, syntax := range []*regexp.Regexp{draftSourceHost, draftCheckoutHost, draftEntryHost} {
+	for _, syntax := range []*regexp.Regexp{draftSourceHost, draftCheckoutHost, draftEntryHost, draftBuildAt} {
 		for _, match := range syntax.FindAllStringSubmatch(text, -1) {
 			if draftHostClause.MatchString(match[0]) {
 				continue

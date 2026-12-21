@@ -123,7 +123,7 @@ func draftTextCriteria(text string) []draftCriterion {
 	add := func(kind, scope, label, match string, count int) {
 		result = append(result, draftCriterion{Kind: kind, Scope: scope, Label: label, Match: match, Count: count})
 	}
-	if m := draftEnvironment.FindStringSubmatch(text); m != nil && !draftAmbiguousHost.MatchString(text) {
+	if m := draftEnvironment.FindStringSubmatch(text); m != nil && !ambiguousDraftTarget(text) {
 		add("ENVIRONMENT", "部署入口", "发布到"+m[1]+"环境", "", 0)
 	}
 	if strings.Contains(text, "只构建") || strings.Contains(text, "仅构建") {
