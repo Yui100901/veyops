@@ -1,5 +1,18 @@
 # 从内置模板添加执行流
 
+## 从项目快速创建部署草稿
+
+新建项目时，在「初始执行图」选择「快速创建部署草稿」。系统先创建空白画布，再打开内置模板预览。关闭弹窗只保留已创建的项目和空白画布。默认仍是初始示例，也可以选择空白画布自行编排。通过 Go API 创建项目时，传 `initialCanvas: "EMPTY"` 可以跳过示例。
+
+已有项目可从服务详情的「已发布执行流」或执行图草稿打开快捷入口。系统沿用已选服务、主仓库和仓库子目录。构建工作目录相对工作区根目录，例如 `app/frontend`。可核对或改选仓库、分支、标签、执行机、产物及命令。部署后业务检查可选，填写后生成独立 CHECK 节点，命令以非零状态退出即失败。分发时各路可分别配置检查。未配置模型也可以走完整流程。
+
+- 同机选「同机构建和部署」，构建机与目标不同时选「跨机构建和部署」。若上游已经登记产物，选「接收已有上游」。复用原件时选「仅部署或回滚」，运行时再选版本。
+- 核对预览中的模板 ID、新增节点、产物流向和授权提示。受保护的服务器仍须在发布后关联入口并独立审批。自动授权缺失时由管理员核对，不会自动授予权限。运行时选机的入口在启动时核对权限。
+- 保存只追加节点与暂停的规则，保留原图。其他未配置完的示例也会参与整图校验，请先完善或在画布上自行移除不用的示例。修订冲突后选择「载入最新草稿并保留输入」，检查上一次追加是否已保存，重新预览后再提交。
+- 回到画布可继续修改普通节点和连线，添加条件、共享步骤或并行分支。发布和启用触发规则分别进行。
+
+## 从全部模板选择
+
 打开项目执行图的草稿，选择「添加执行流 → 系统内置」。已有的最小、完整模板保留三个入口，共享步骤，允许先插入再编辑。其他模板以当前已保存的草稿为基础，先填参数，再预览并追加。可以在预览中复制为[自定义模板](custom-execution-templates.md)。
 
 | 选择 | 模板 ID | 新增入口 | 需要核对的内容 |
@@ -27,8 +40,9 @@
 [API](API.md) 的预览与追加接口使用相同的 `parameters`。填写 `name` 和模板所需字段，选择项目已有资源。手工分发还需指定一个上游服务器和每个下游的目标。分路时每个 `downstream` 填 `name`、`serverIds`、`artifactSlugs` 和 `deployCommand`。下游通过标识引用上游 `artifactIds` 中的定义。下游规则固定为 `SUCCESS`，输入来源是 `UPSTREAM`。草稿修订冲突返回 409，刷新后核对此次操作是否已经保存。
 
 ```sh
-go test ./internal/control -run 'Test(FlowTemplateContracts|SingleFlowTemplates|BuiltinDistribution|GraphPathRun|GraphTriggerBindsEachTarget)$' -count=1
+go test ./internal/control -run 'Test(ProjectDeploymentDraft|FlowTemplateContracts|SingleFlowTemplates|BuiltinDistribution|GraphPathRun|GraphTriggerBindsEachTarget)$' -count=1
 node tools/acceptance/flow-templates-browser.cjs
+node tools/acceptance/custom-template-browser.cjs
 ```
 
 默认使用隔离 SQLite，可设置测试库 `VEYOPS_TEST_POSTGRES_URL` 增加 PostgreSQL。Linux 下的运行测试使用两个回环 SSH 端点和模拟 Docker Engine，检查同机与跨机的目录、文件、镜像，核对同一次构建的版本与投递次数。浏览器测试使用 `PLAYWRIGHT_MODULE` 指向 playwright-core，`BROWSER_EXECUTABLE_PATH` 指向 Chromium，接口由本地样例提供。

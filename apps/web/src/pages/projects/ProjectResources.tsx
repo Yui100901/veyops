@@ -14,7 +14,7 @@ import { ProjectRepositoryEditor } from './repositories/ProjectRepositoryEditor'
 import { ServiceDataProtection } from './protection/ServiceDataProtection';
 import { ProjectServiceEditor } from './ProjectServiceEditor';
 import { serviceMonitorLogPath } from '../service-monitor/service-monitor-route';
-import {ExternalJobs,type ExternalJob} from './ExternalJobs';
+import { ExternalJobs, type ExternalJob } from './ExternalJobs';
 import { ProjectServiceCard } from './ProjectServiceCard';
 import type { ServiceFlowCatalog } from './ServiceCardFlows';
 import { RepositoryDetails } from './repositories/RepositoryBrowser';
@@ -123,7 +123,10 @@ export function ProjectResources({
   const cardRuns = useResource<Record<string, GraphRun>>(
     showServiceCards ? `/projects/${id}/recent-service-graph-runs` : null,
   );
-  const external=useResource<ExternalJob[]>(showServiceCards?'/projects/'+id+'/external-jobs':null,60000);
+  const external = useResource<ExternalJob[]>(
+    showServiceCards ? '/projects/' + id + '/external-jobs' : null,
+    60000,
+  );
   const cardArtifacts = useProjectArtifactDefinitions(id, showServiceCards);
   const cardFlows = useResource<ServiceFlowCatalog[]>(
     showServiceCards ? '/delivery-flows?projectId=' + encodeURIComponent(id) : null,
@@ -245,7 +248,7 @@ export function ProjectResources({
             >
               {showServiceCards && (
                 <>
-                  <ErrorBanner error={external.error} retry={external.reload}/>
+                  <ErrorBanner error={external.error} retry={external.reload} />
                   <ErrorBanner error={cardRuns.error} retry={cardRuns.reload} />
                   <ErrorBanner error={cardArtifacts.error} retry={cardArtifacts.reload} />
                   <ErrorBanner error={cardFlows.error} retry={cardFlows.reload} />
@@ -264,7 +267,7 @@ export function ProjectResources({
                           graphBack={graphBack}
                           actions={itemActions('services', item)}
                           canEdit={canEdit}
-                          jobs={external.data?.filter(j=>j.serviceId===item.id)}
+                          jobs={external.data?.filter((j) => j.serviceId === item.id)}
                           definitions={cardArtifacts.data}
                           artifactError={cardArtifacts.error}
                           catalog={cardFlows.data}
@@ -294,7 +297,12 @@ export function ProjectResources({
                           {item.sourceNotice && <small>{item.sourceNotice}</small>}
                         </div>
                         {itemActions(kind, item)}
-                        <RepositoryCardRefs projectId={id} repository={item} canSync={canEdit} reload={reload} />
+                        <RepositoryCardRefs
+                          projectId={id}
+                          repository={item}
+                          canSync={canEdit}
+                          reload={reload}
+                        />
                       </div>
                     );
                   })}
@@ -461,7 +469,7 @@ function ServiceDetails({
       serviceId,
       panel: subpanel,
     });
-  const protecting = panel === 'data-protection'||panel==='external-jobs';
+  const protecting = panel === 'data-protection' || panel === 'external-jobs';
   const graph = useResource<GraphDocument>(protecting ? null : `/projects/${id}/execution-graph`);
   const version = graph.data?.publishedVersion;
   const published = useResource<{ version: number; definition: GraphDocument['draft'] }>(
@@ -477,7 +485,16 @@ function ServiceDetails({
   const graphError = graph.error || published.error;
   const canEditProbes = user.role !== 'VIEWER' && !project.archived;
   const linkedAddress = probe && service.addresses.find((address) => address.id === probe);
-  if(panel==="external-jobs")return <ExternalJobs key={serviceId} projectId={id} serviceId={serviceId} canEdit={canEditProbes} back={"#"+path()}/>;
+  if (panel === 'external-jobs')
+    return (
+      <ExternalJobs
+        key={serviceId}
+        projectId={id}
+        serviceId={serviceId}
+        canEdit={canEditProbes}
+        back={'#' + path()}
+      />
+    );
   if (protecting)
     return (
       <ServiceDataProtection
@@ -496,7 +513,9 @@ function ServiceDetails({
         subtitle={service.description || service.slug}
         action={
           <div className="workbench-actions">
-            <a className="button secondary small" href={'#'+path('external-jobs')}>外部定时作业</a>
+            <a className="button secondary small" href={'#' + path('external-jobs')}>
+              外部定时作业
+            </a>
             <a className="button secondary small" href={'#' + path('data-protection')}>
               数据保护
             </a>
@@ -538,9 +557,19 @@ function ServiceDetails({
         title="已发布执行流"
         body="regular"
         action={
-          <a className="text-link" href={'#' + projectGraphPath(id, scope)}>
-            查看执行图 →
-          </a>
+          <div className="heading-actions">
+            {canEditProbes && (
+              <a
+                className="button secondary small"
+                href={'#' + projectGraphPath(id, { ...scope, pane: 'draft', quick: 'deploy' })}
+              >
+                快速创建部署草稿
+              </a>
+            )}
+            <a className="text-link" href={'#' + projectGraphPath(id, scope)}>
+              查看执行图 →
+            </a>
+          </div>
         }
       >
         {graphError ? (

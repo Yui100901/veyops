@@ -25,6 +25,9 @@ const artifactNames: Record<GraphArtifactType, string> = {
 type Seed = GraphFlowExpansion & { triggers?: TriggerConfig[] };
 
 interface TemplateProps {
+  quick?: boolean;
+  serviceId?: string;
+  reloadDraft?: () => Promise<boolean>;
   path: string;
   project: ProjectDetail;
   canvas: GraphCanvas;
@@ -41,7 +44,32 @@ export function ExecutionGraphTemplateDialog(props: TemplateProps) {
   const catalog = useResource<GraphCatalog>(path + '/catalog');
   const scenarios = useResource<GraphFlowTemplate[]>(path + '/draft/templates/catalog');
   const templates = [...(scenarios.data ?? []), ...(catalog.data?.flowTemplates ?? [])];
-  const [template, setTemplate] = useState<GraphFlowTemplate>();
+  const [picked, setPicked] = useState<GraphFlowTemplate>();
+  const [quickId, setQuickId] = useState(props.quick ? 'BUILD_DEPLOY' : '');
+  const options = [
+    ['BUILD_DEPLOY', '同机构建和部署'],
+    ['BUILD_DISTRIBUTE', '跨机构建和部署'],
+    ['FROM_UPSTREAM', '接收已有上游'],
+    ['HISTORY_DEPLOY', '仅部署或回滚'],
+    ['BUILD_ONLY', '仅构建'],
+    ['SPLIT_DEPLOY', '一次构建，分路部署'],
+    ['PARALLEL_DEPLOY', '并行构建'],
+  ].filter(([id]) => scenarios.data?.some((s) => s.id === id));
+  const template = quickId ? scenarios.data?.find((t) => t.id === quickId) : picked;
+  function setTemplate(choice?: GraphFlowTemplate) {
+    setQuickId('');
+    setPicked(choice);
+  }
+  const serviceId = quickId
+    ? (props.serviceId ?? (project.services.length === 1 ? project.services[0].id : undefined))
+    : undefined;
+  const repos = useResource<{ repositoryId: string; repoPath: string; isPrimary: boolean }[]>(
+    serviceId ? '/services/' + serviceId + '/repositories' : null,
+  );
+  const primary =
+    repos.data?.find((r) => r.isPrimary) ?? (repos.data?.length === 1 ? repos.data[0] : undefined);
+  const quick = quickId ? { serviceId, primary } : undefined;
+
   const [custom, setCustom] = useState(false);
   const [seed, setSeed] = useState<Seed>();
   const [busy, setBusy] = useState(false);
@@ -54,7 +82,7 @@ export function ExecutionGraphTemplateDialog(props: TemplateProps) {
   return (
     <Modal
       wide
-      title="添加执行流"
+      title={quickId && !custom ? '快速创建部署草稿' : '添加执行流'}
       description="选择模板，核对入口和产物流向后追加。新规则保持暂停，不会发布或运行。"
       busy={busy}
       onClose={close}
@@ -66,11 +94,12 @@ export function ExecutionGraphTemplateDialog(props: TemplateProps) {
           disabled={busy}
           aria-pressed={!custom}
           onClick={() => {
+            if (quickId) setTemplate();
             setCustom(false);
             setSeed(undefined);
           }}
         >
-          系统内置
+          {quickId ? '全部内置模板' : '系统内置'}
         </button>
         <button
           type="button"
@@ -82,6 +111,31 @@ export function ExecutionGraphTemplateDialog(props: TemplateProps) {
           自定义
         </button>
       </div>
+      {quickId && !custom && options.length > 0 && (
+        <div className="form-body">
+          <Field label="项目部署方式">
+            <select disabled={busy} value={quickId} onChange={(e) => setQuickId(e.target.value)}>
+              {options.map(([id, name]) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <p className="field-note">
+            复用系统内置模板，切换方式会重置本次填写。确认后可继续编辑节点、条件和并行分支。
+          </p>
+        </div>
+      )}
+      {quickId &&
+        !custom &&
+        canvas.nodes.some(
+          (n) => n.type === 'START' && n.start?.sources?.some((s) => !s.repositoryId),
+        ) && (
+          <p role="status" className="field-note">
+            原草稿有未选仓库的入口。追加时将保留它们，请先补齐或在画布上移除不用的示例，再检查整图发布条件。
+          </p>
+        )}
       {custom ? (
         <CustomGraphTemplates
           path={path}
@@ -97,8 +151,16 @@ export function ExecutionGraphTemplateDialog(props: TemplateProps) {
       ) : template ? (
         template.id === 'MINIMAL_CI_CD' || template.id === 'COMPLETE_CI_CD' ? (
           <LegacyFlowTemplate {...props} {...actions} template={template} />
+        ) : quick && repos.loading ? (
+          <Loading />
         ) : (
-          <BuiltinFlowTemplate {...props} {...actions} template={template} />
+          <BuiltinFlowTemplate
+            key={template.id}
+            {...props}
+            {...actions}
+            quick={quick}
+            template={template}
+          />
         )
       ) : (
         <div className="form-body">

@@ -249,7 +249,9 @@ function Workspace({
   >();
   const busy = pendingAction !== undefined;
   const [leaving, setLeaving] = useState<RouteTransition | null>(null);
-  const [templateOpen, setTemplateOpen] = useState(false);
+  const [templateOpen, setTemplateOpen] = useState<false | 'quick' | 'all'>(
+    pane === 'draft' && params.get('quick') === 'deploy' ? 'quick' : false,
+  );
   const [resettingDraft, setResettingDraft] = useState(false);
   const [reloadingDraft, setReloadingDraft] = useState(false);
   const [insertedStart, setInsertedStart] = useState<string>();
@@ -767,7 +769,19 @@ function Workspace({
                   <p>发布执行图后，开始节点会在这里提供运行入口。</p>
                   {canEdit && (
                     <div>
-                      <a className="button primary" href={'#' + panePath('draft')}>
+                      {canEditDraft && (
+                        <button
+                          className="button primary"
+                          type="button"
+                          onClick={() => {
+                            setTemplateOpen('quick');
+                            navigate(panePath('draft'));
+                          }}
+                        >
+                          快速创建部署草稿
+                        </button>
+                      )}
+                      <a className="button secondary" href={'#' + panePath('draft')}>
                         编辑执行图
                       </a>
                     </div>
@@ -790,9 +804,17 @@ function Workspace({
                   type="button"
                   className="button secondary"
                   disabled={busy}
-                  onClick={() => setTemplateOpen(true)}
+                  onClick={() => setTemplateOpen('all')}
                 >
                   <ListPlus size={16} /> 添加执行流
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="button secondary"
+                  onClick={() => setTemplateOpen('quick')}
+                >
+                  快速创建部署草稿
                 </button>
                 <button
                   type="button"
@@ -884,6 +906,9 @@ function Workspace({
           )}
           {canEditDraft && templateOpen && (
             <ExecutionGraphTemplateDialog
+              quick={templateOpen === 'quick'}
+              serviceId={service?.id}
+              reloadDraft={async () => !!(await persist('reload'))}
               path={path}
               project={project}
               canvas={canvas}

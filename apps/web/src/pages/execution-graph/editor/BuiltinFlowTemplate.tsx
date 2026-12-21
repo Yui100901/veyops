@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { message, post } from '../../../api';
+import { ApiError, message, post } from '../../../api';
 import { ErrorBanner, Field, Loading } from '../../../components';
 import type { ProjectDetail } from '../../../models';
 import { askForTemplate } from '../../ai/agent-template';
@@ -14,17 +14,26 @@ import type {
   GraphFlowExpansion,
   GraphFlowTemplate,
 } from '../execution-graph-definition';
-import { simplifiedArtifactSourceLabels, type SimplifiedGitRef } from '../simplified-flow';
+import {
+  simplifiedSourceDirectory,
+  simplifiedArtifactSourceLabels,
+  type SimplifiedGitRef,
+} from '../simplified-flow';
 import { GraphFieldValue } from './ExecutionGraphFields';
 import type { TriggerConfig } from './graph-trigger-model';
 
-type Preview = GraphFlowExpansion & { previewKey: string; triggers?: TriggerConfig[] };
+type Preview = GraphFlowExpansion & {
+  targetReview?: { serverId: string; protected: boolean; automaticGrantRequired: boolean }[];
+  previewKey: string;
+  triggers?: TriggerConfig[];
+};
 
-function deployment(index: number) {
+function deployment(index: number, serviceId = '') {
   return {
     name: '部署 ' + index,
     serverIds: [] as string[],
-    serviceId: '',
+    serviceId,
+    verification: '',
     ids: [] as string[],
     command: '',
   };
@@ -69,6 +78,8 @@ function Artifacts({
 }
 
 export function BuiltinFlowTemplate({
+  quick,
+  reloadDraft,
   template,
   project,
   path,
@@ -83,6 +94,8 @@ export function BuiltinFlowTemplate({
   close,
   applied,
 }: {
+  quick?: { serviceId?: string; primary?: { repositoryId: string; repoPath: string } };
+  reloadDraft?: () => Promise<boolean>;
   template: GraphFlowTemplate;
   project: ProjectDetail;
   path: string;
@@ -108,12 +121,33 @@ export function BuiltinFlowTemplate({
   const needsAdmin = (existing || distribute) && !isAdmin;
   const [name, setName] = useState(distribute ? '构建' : template.name);
   const [repositoryId, setRepo] = useState(
-    builds && project.repositories.length === 1 ? project.repositories[0]!.id : '',
+    builds
+      ? (project.repositories.find((r) => r.id === quick?.primary?.repositoryId)?.id ??
+          (project.repositories.length === 1 ? project.repositories[0].id : ''))
+      : '',
   );
   const [ref, setRef] = useState<SimplifiedGitRef>();
-  const [serviceId, setService] = useState('');
+  const [serviceId, setService] = useState(deploys ? (quick?.serviceId ?? '') : '');
+  const [directory, setDirectory] = useState(() => {
+    if (!repositoryId || repositoryId !== quick?.primary?.repositoryId) return '';
+    const source = project.repositories.find((r) => r.id === repositoryId);
+    const root = source && simplifiedSourceDirectory(source.cloneUrl);
+    const sub = quick.primary.repoPath;
+    return root && sub && sub !== '.' ? [root, sub].join('/') : '';
+  });
+  const [verification, setVerification] = useState('');
+  const [conflict, setConflict] = useState(false);
+  const checks = (command: string) =>
+    command.trim() ? [{ name: '部署后业务检查', command }] : undefined;
+  const verifyField = (value: string, change: (cmd: string) => void) => (
+    <Field
+      label="部署后业务检查（可选）"
+      hint="将生成独立检查节点。请使用非零退出码表示失败，不要填写凭据。"
+    >
+      <textarea rows={2} value={value} onChange={(e) => change(e.target.value)} />
+    </Field>
+  );
   const [serverIds, setServers] = useState<string[]>([]);
-  const [upstream, setUpstream] = useState('');
   const [artifactIds, setArtifacts] = useState<string[]>([]);
   const [buildCommand, setBuild] = useState('');
   const [dockerfilePath, setFile] = useState('');
@@ -121,7 +155,9 @@ export function BuiltinFlowTemplate({
   const [check, setCheck] = useState('');
   const [deployCommand, setDeploy] = useState('');
   const [routes, setRoutes] = useState(() =>
-    split ? [deployment(1), deployment(2)] : [deployment(1)],
+    split
+      ? [deployment(1, quick?.serviceId), deployment(2, quick?.serviceId)]
+      : [deployment(1, quick?.serviceId)],
   );
   const [preview, setPreview] = useState<Preview>();
   const [error, setError] = useState('');
@@ -133,6 +169,9 @@ export function BuiltinFlowTemplate({
     const start = canvas.nodes.find((n) => n.id === startId);
     return outputs?.length && start ? [{ start, outputs }] : [];
   });
+  const [upstream, setUpstream] = useState(
+    quick && existing && producers.length === 1 ? producers[0].start.id : '',
+  );
   const upstreamOutputs = producers.find((p) => p.start.id === upstream)?.outputs;
   const available = (definitions.data ?? []).filter(
     (a) =>
@@ -229,27 +268,42 @@ export function BuiltinFlowTemplate({
         ? {
             parallel: [buildCommand, otherCommand].map((command, i) => ({
               name: i ? '后端' : '前端',
-              steps: [{ kind: 'BUILD', name: '构建', command }],
+              steps: [
+                { kind: 'BUILD', name: '构建', command, directory: directory.trim() || undefined },
+              ],
             })),
             steps: [{ kind: 'CHECK', name: '汇合检查', command: check }],
           }
-        : {
-            buildCommand: buildCommand || undefined,
-            dockerfilePath: image.length === 1 ? dockerfilePath || undefined : undefined,
-          }),
-      ...(deploys && { deployCommand }),
+        : builds && directory.trim()
+          ? {
+              steps: [
+                {
+                  kind: 'BUILD',
+                  name: '构建',
+                  directory: directory.trim(),
+                  command: buildCommand || undefined,
+                  dockerfilePath: image.length === 1 ? dockerfilePath || undefined : undefined,
+                },
+              ],
+            }
+          : {
+              buildCommand: buildCommand || undefined,
+              dockerfilePath: image.length === 1 ? dockerfilePath || undefined : undefined,
+            }),
+      ...(deploys && { deployCommand, postDeployChecks: checks(verification) }),
       ...(distribute && {
         downstream: routes.map((r, i) => ({
           ...downstream[i],
           name: r.name,
           deployCommand: r.command,
+          postDeployChecks: checks(r.verification),
         })),
       }),
     };
   }
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (pending.current || dirty || needsAdmin) return;
+    if (pending.current || dirty || needsAdmin || conflict) return;
     pending.current = true;
     setBusy(true);
     setError('');
@@ -265,6 +319,10 @@ export function BuiltinFlowTemplate({
         setPreview(await post<Preview>(path + '/draft/templates/preview', body));
       }
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setConflict(true);
+        setPreview(undefined);
+      }
       setError(message(err));
     } finally {
       pending.current = false;
@@ -278,6 +336,38 @@ export function BuiltinFlowTemplate({
         <p className="field-note">{template.description}</p>
         {dirty && <p role="status">请先保存或重新载入当前草稿，再预览和追加模板。</p>}
         {needsAdmin && <p role="status">添加含自动触发规则的模板需要管理员权限。</p>}
+        {quick && !preview && (
+          <>
+            {builds && !project.repositories.length && (
+              <p className="field-note">
+                没有项目仓库，可在工作区执行命令，或先
+                <a className="text-link" href={'#/projects/' + project.id + '/repositories'}>
+                  登记仓库
+                </a>
+                。
+              </p>
+            )}
+            {!targets.servers.loading && !targets.servers.data?.length && (
+              <p role="status">暂无可用服务器，请管理员在服务器列表登记主机并确认 SSH 身份。</p>
+            )}
+            {!definitions.loading && !definitions.data?.length && (
+              <p className="field-note">
+                跨机交付和历史部署需要先
+                <a className="text-link" href={'#/projects/' + project.id + '/artifacts'}>
+                  登记产物定义
+                </a>
+                。
+              </p>
+            )}
+            {existing && !producers.length && (
+              <p role="status">请先选择「仅构建」并登记输出，保存草稿后再创建下游。</p>
+            )}
+            {builds && quick.primary && repositoryId !== quick.primary.repositoryId && (
+              <p role="status">当前未使用关联服务的主仓库，请核对源码选择。</p>
+            )}
+            <ErrorBanner error={targets.servers.error} retry={targets.servers.reload} />
+          </>
+        )}
         {definitions.loading && <Loading />}
         <ErrorBanner error={definitions.error} retry={definitions.reload} />
         {!preview ? (
@@ -333,6 +423,7 @@ export function BuiltinFlowTemplate({
                       value={repositoryId}
                       onChange={(e) => {
                         setRepo(e.target.value);
+                        setDirectory('');
                         setRef(undefined);
                       }}
                     >
@@ -386,6 +477,17 @@ export function BuiltinFlowTemplate({
             )}
             {builds && (
               <>
+                <Field
+                  label="构建工作目录（可选）"
+                  hint="相对工作区根目录。留空时使用首仓目录，无源码时使用工作区。"
+                >
+                  <input
+                    maxLength={300}
+                    value={directory}
+                    placeholder={repositoryId ? '首仓检出目录' : '.'}
+                    onChange={(e) => setDirectory(e.target.value)}
+                  />
+                </Field>
                 {!parallel && image.length === 1 && (
                   <Field label="Dockerfile 路径" hint="相对首仓目录。留空时请用构建命令生成镜像。">
                     <input
@@ -398,7 +500,13 @@ export function BuiltinFlowTemplate({
                 <Field
                   label={parallel ? '前端构建命令' : '构建命令'}
                   required={!dockerfilePath}
-                  hint={repositoryId ? '在首仓检出目录内执行。' : '在工作区内执行。'}
+                  hint={
+                    directory.trim()
+                      ? '在工作区下的 ' + directory.trim() + ' 执行。'
+                      : repositoryId
+                        ? '在首仓检出目录内执行。'
+                        : '在工作区内执行。'
+                  }
                 >
                   <textarea
                     rows={3}
@@ -448,6 +556,7 @@ export function BuiltinFlowTemplate({
                     onChange={(e) => setDeploy(e.target.value)}
                   />
                 </Field>
+                {verifyField(verification, setVerification)}
               </>
             )}
             {distribute &&
@@ -488,6 +597,7 @@ export function BuiltinFlowTemplate({
                       onChange={(e) => patchRoute(i, { command: e.target.value })}
                     />
                   </Field>
+                  {verifyField(route.verification, (v) => patchRoute(i, { verification: v }))}
                   {routes.length > 2 && (
                     <button
                       type="button"
@@ -515,6 +625,29 @@ export function BuiltinFlowTemplate({
               即将追加 {preview.canvas.endpoints.length} 个入口 · {preview.triggers?.length ?? 0}{' '}
               条暂停规则
             </strong>
+            <p>
+              系统内置 · {template.name} · {id} · 新增 {preview.canvas.nodes.length} 个节点
+            </p>
+            <p className="field-note">
+              仅追加到草稿，现有节点和规则保持不变。保存后可继续编排，发布和启用规则需另行确认。
+            </p>
+            {preview.targetReview?.map(
+              (r) =>
+                (r.protected || r.automaticGrantRequired) && (
+                  <div key={r.serverId} role="status">
+                    <strong>{selectedName(r.serverId)}</strong>
+                    {r.protected ? (
+                      <p>
+                        目标受生产保护。请在发布后关联入口，通过发布环境单独申请审批，自动触发不能直接写入。
+                      </p>
+                    ) : (
+                      <p>
+                        尚未授权自动执行。管理员须复核服务器身份和自动执行授权，新增规则保持暂停。
+                      </p>
+                    )}
+                  </div>
+                ),
+            )}
             {preview.canvas.endpoints.map(({ startId, endId }) => {
               const start = preview.canvas.nodes.find((n) => n.id === startId);
               const config = start?.start;
@@ -525,6 +658,10 @@ export function BuiltinFlowTemplate({
                 [...preview.canvas.nodes, ...canvas.nodes].find(
                   (n) => n.id === rule.upstreamFlowId,
                 );
+              const reachable = new Set([startId]);
+              for (const from of reachable)
+                for (const edge of preview.canvas.edges)
+                  if (edge.from === from) reachable.add(edge.to);
               return (
                 <div key={startId} className="graph-field-card">
                   <strong>
@@ -532,6 +669,16 @@ export function BuiltinFlowTemplate({
                     {config?.execution?.serverIds?.map(selectedName).join('、') ||
                       '运行时选择服务器'}
                   </strong>
+                  <p>
+                    新增节点 ·{' '}
+                    {preview.canvas.nodes
+                      .filter((n) => reachable.has(n.id) || n.id === endId)
+                      .map((n) => n.name)
+                      .join('、')}
+                  </p>
+                  {!config?.execution?.serverIds?.length && (
+                    <p className="field-note">运行时选择服务器，届时重新核对目标授权和保护范围。</p>
+                  )}
                   {source && (
                     <p>
                       {source.name} 成功 → {start?.name}（暂停）
@@ -568,6 +715,7 @@ export function BuiltinFlowTemplate({
                 .map((n) => (
                   <div key={n.id}>
                     <strong>{n.name}</strong>
+                    {n.build?.repoPath && <p>构建目录 · {n.build.repoPath}</p>}
                     <pre>
                       {[n.shell?.command, n.build?.buildCommand, n.build?.dockerfilePath]
                         .filter(Boolean)
@@ -576,6 +724,35 @@ export function BuiltinFlowTemplate({
                   </div>
                 ))}
             </details>
+          </div>
+        )}
+        {conflict && (
+          <div role="status">
+            <p>草稿或资源已变化。本次输入已保留，请先核对是否已追加，再重新预览。</p>
+            {reloadDraft && !dirty && (
+              <button
+                type="button"
+                className="button secondary"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    if (await reloadDraft()) {
+                      setConflict(false);
+                      setError('');
+                      void definitions.reload();
+                      void targets.servers.reload();
+                    }
+                  } catch (err) {
+                    setError(message(err));
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                载入最新草稿并保留输入
+              </button>
+            )}
           </div>
         )}
         <ErrorBanner error={error} />
@@ -604,19 +781,30 @@ export function BuiltinFlowTemplate({
             复制为自定义模板
           </button>
         ) : (
-          <button
-            type="button"
-            className="button secondary"
-            onClick={ask}
-            disabled={busy || needsAdmin}
-          >
-            让 AI 填写
-          </button>
+          !quick && (
+            <button
+              type="button"
+              className="button secondary"
+              onClick={ask}
+              disabled={busy || needsAdmin}
+            >
+              让 AI 填写
+            </button>
+          )
         )}
         <button
           type="submit"
           className="button primary"
-          disabled={dirty || busy || needsAdmin || definitions.loading || !!definitions.error}
+          disabled={
+            dirty ||
+            busy ||
+            needsAdmin ||
+            conflict ||
+            definitions.loading ||
+            !!definitions.error ||
+            ((existing || distribute || history) && !selected.length) ||
+            (existing && !upstream)
+          }
         >
           {busy ? '正在核对…' : preview ? '追加并保存草稿' : '预览执行流'}
         </button>

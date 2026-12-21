@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { message, navigate, post, useRouteBlocker, type RouteTransition } from '../../api';
-import { Confirm, ErrorBanner, Form, PageHeader } from '../../components';
+import { Confirm, ErrorBanner, Field, Form, PageHeader } from '../../components';
 import type { Project, User } from '../../models';
 import { workspaceBackLink, workspaceOrigin } from '../../workspace-navigation';
 import { projectGraphPath } from './project-workspace-route';
@@ -16,6 +16,7 @@ import './project-create.css';
 
 export default function ProjectCreatePage({ user, search }: { user: User; search?: string }) {
   const [resources, setResources] = useState(emptyProjectInitialResources);
+  const [canvas, setCanvas] = useState('starter');
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -24,7 +25,13 @@ export default function ProjectCreatePage({ user, search }: { user: User; search
   const canCreate = user.role !== 'VIEWER';
   const origin = workspaceOrigin('projects', search);
   const back = workspaceBackLink(origin);
-  const destination = createdId && projectGraphPath(createdId, { ...origin, pane: 'draft' });
+  const destination =
+    createdId &&
+    projectGraphPath(createdId, {
+      ...origin,
+      pane: 'draft',
+      quick: canvas === 'quick' ? 'deploy' : undefined,
+    });
   const block = useCallback(
     (transition: RouteTransition | null) => {
       if (busy) transition?.cancel();
@@ -56,6 +63,7 @@ export default function ProjectCreatePage({ user, search }: { user: User; search
     try {
       const saved = await post<Project>('/projects', {
         ...basics,
+        ...(canvas !== 'starter' && { initialCanvas: 'EMPTY' }),
         ...projectInitialResourcesPayload(resources),
       });
       setCreatedId(saved.id);
@@ -100,6 +108,27 @@ export default function ProjectCreatePage({ user, search }: { user: User; search
               <legend>基本信息</legend>
               <ProjectBasicsFields autoFocus />
             </fieldset>
+            <Field
+              label="初始执行图"
+              hint={
+                canvas === 'quick'
+                  ? '创建空白画布，再预览并追加可编辑的项目部署模板。取消后保留空白画布。'
+                  : undefined
+              }
+            >
+              <select
+                disabled={busy}
+                value={canvas}
+                onChange={(e) => {
+                  setCanvas(e.target.value);
+                  setDirty(true);
+                }}
+              >
+                <option value="starter">保留初始示例</option>
+                <option value="quick">快速创建部署草稿</option>
+                <option value="empty">空白画布</option>
+              </select>
+            </Field>
             <ProjectInitialResources
               value={resources}
               onChange={changeResources}
