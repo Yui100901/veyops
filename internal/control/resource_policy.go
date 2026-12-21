@@ -33,6 +33,7 @@ func emptyResourceScope() resourceScope {
 // A deployment environment binds published entry points to hosts. It does
 // not grant access to the project's variable sets or their secrets.
 type releaseEnvironment struct {
+	Protected bool     `json:"protected,omitempty"` // workspace projection only
 	ID        string   `json:"id"`
 	Name      string   `json:"name"`
 	ProjectID string   `json:"projectId"`
@@ -277,6 +278,20 @@ func (q *request) accessWorkspace() (any, error) {
 		return nil, err
 	}
 	scope = c.effectiveScope(scope, q.user.Role)
+	boundaries, err := q.productionBoundaries()
+	if err != nil {
+		return nil, err
+	}
+	for i, env := range c.Environments {
+		for _, b := range boundaries {
+			if b.env.ID == env.ID {
+				c.Environments[i].Protected = true
+				break
+			}
+		}
+	}
+	protected := protectedServerIDs(boundaries)
+	scope.CommandServerIDs = slices.DeleteFunc(scope.CommandServerIDs, func(id string) bool { return protected[id] })
 	// Filter both by creator and the *current* environment. A target, entry
 	// point or environment removed since submission must disappear from history.
 	envExpr := "json_extract(inputs_json,'$.resourceEnvironmentId')"
@@ -390,6 +405,13 @@ func (q *request) saveResourceScope() (any, error) {
 			return nil, err
 		}
 	}
+	// Unrestricted users have no scope record. Keep an account revision
+	// across a global -> restricted -> global round trip so earlier release
+	// approvals cannot become valid again after the record is removed.
+	t := now()
+	if _, err = q.exec("update users set updated_at=case when updated_at>=? then updated_at+1 else ? end where id=?", t, t, id); err != nil {
+		return nil, err
+	}
 	if err = q.revoke(id); err != nil {
 		return nil, err
 	}
@@ -459,6 +481,11 @@ func (q *request) saveReleaseEnvironment() (any, error) {
 	if prev.Revision != env.Revision || prev.ID != "" && prev.ProjectID != env.ProjectID {
 		return nil, reject(409, "发布环境版本冲突或所属项目变更，请刷新后重试")
 	}
+	if prev.ID != "" {
+		if err = q.requireUnprotectedEnvironment(prev.ID); err != nil {
+			return nil, err
+		}
+	}
 	if err = q.checkEnvironmentExpansion(prev, env); err != nil {
 		return nil, err
 	}
@@ -489,6 +516,9 @@ func (q *request) deleteReleaseEnvironment() (any, error) {
 	for _, env := range envs {
 		if env.ID != id {
 			continue
+		}
+		if err = q.requireUnprotectedEnvironment(id); err != nil {
+			return nil, err
 		}
 		if env.Revision != q.URL.Query().Get("revision") {
 			return nil, reject(409, "发布环境已变化，请刷新后重试")

@@ -72,16 +72,17 @@ const prefix = "/api/v1/"
 
 type request struct {
 	*http.Request
-	api           *API
-	user          User
-	token         string
-	tx            *sql.Tx
-	cookie        *http.Cookie
-	enqueuedTask  bool
-	resourceRoute bool
-	agentProbe    *agentHostProbe
-	sshGuard      func() error
-	raw           []byte
+	api                 *API
+	user                User
+	token               string
+	tx                  *sql.Tx
+	cookie              *http.Cookie
+	enqueuedTask        bool
+	resourceRoute       bool
+	approvedEnvironment string
+	agentProbe          *agentHostProbe
+	sshGuard            func() error
+	raw                 []byte
 }
 type action func(*request) (any, error)
 type policy int

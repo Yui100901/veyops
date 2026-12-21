@@ -174,6 +174,13 @@ func (q *request) scopedPlan(in *scopedRun, commit bool) (*controlRunPlan, objec
 	if plan.server != in.serverID || graphFactFlowHash(plan.flow) != flowHash {
 		return nil, nil, reject(409, "执行目标或发布版本已变化，请重新预览")
 	}
+	policy, err := q.matchProductionBoundary(in.project, in.flowID, plan.server)
+	if err != nil {
+		return nil, nil, err
+	}
+	if policy.EnvironmentID != "" && policy.EnvironmentID != env.ID {
+		return nil, nil, reject(403, "请使用受保护的发布环境发起申请")
+	}
 	steps := make([]string, 0, len(plan.selection.Selected))
 	for _, id := range plan.selection.Selected {
 		node := findObject(items(plan.flow["nodes"]), "id", id)
@@ -181,9 +188,9 @@ func (q *request) scopedPlan(in *scopedRun, commit bool) (*controlRunPlan, objec
 	}
 	// Preserve the native digest in the execution record. The web receipt
 	// additionally binds the actor, authorization revisions and input values.
-	digest := selectionHash([]any{actor, scope.Revision, env.ID, env.Revision, in.project, in.flowID, in.version, in.inputs, flowHash, plan.digest})
+	digest := selectionHash([]any{actor, scope.Revision, env.ID, env.Revision, in.project, in.flowID, in.version, in.inputs, flowHash, plan.digest, policy.Revision})
 	return plan, object{"environmentId": env.ID, "projectId": in.project, "flowId": in.flowID, "serverId": plan.server,
-		"version": in.version, "configurationHash": digest, "steps": steps}, nil
+		"version": in.version, "configurationHash": digest, "steps": steps, "protected": policy.EnvironmentID != ""}, nil
 }
 
 func (q *request) insertScopedRun(in *scopedRun, plan *controlRunPlan, preview object, id string) error {

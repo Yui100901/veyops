@@ -92,6 +92,15 @@ func testAgentCommand(t *testing.T, driver, loc string) {
 	p = propose()
 	count("tasks", 0)
 	count("ai_action_proposals where status='EXPIRED'", 1)
+	// An Agent confirmation cannot substitute for a production review,
+	// even if this proposal predates protection on the target.
+	env := releaseEnvironment{ID: uuid.NewString(), Name: "production", ProjectID: uuid.NewString(), FlowIDs: []string{"start"}, ServerIDs: []string{host}, Revision: uuid.NewString()}
+	policy := releaseProtection{EnvironmentID: env.ID, Revision: uuid.NewString(), ApproverIDs: []string{"u"}}
+	f.put(t, "insert into system_settings(key,value_json,updated_at) values(?,?,0),(?,?,0)", resourceEnvironmentPrefix+env.ID, encode(env), releaseProtectionPrefix+env.ID, encode(policy))
+	f.post(t, p+"/confirm", object{}, 403)
+	count("tasks", 0)
+	count("ai_action_proposals where status='PENDING'", 1)
+	f.put(t, "delete from system_settings where key in (?,?)", releaseProtectionPrefix+env.ID, resourceEnvironmentPrefix+env.ID)
 	// An audit error occurs after the queue insert and approval CAS. A
 	// rollback must leave the same proposal pending without an orphan task.
 	block, unblock := "create trigger block_approval before insert on audit_logs when new.action='ai.proposal.confirm' begin select raise(abort,'fixture'); end", "drop trigger block_approval"

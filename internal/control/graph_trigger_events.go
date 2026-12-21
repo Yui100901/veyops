@@ -268,6 +268,15 @@ func (q *request) dispatchEvent(r *graphRule, key string, meta object, test bool
 			return nil, nil, err
 		}
 		in, plans, pin, err := q.triggerPlans(r, def, meta, true)
+		// Reject the entire event before inserting its first member. Preserve
+		// the durable REJECTED outcome used by other trigger policy failures.
+		if err == nil {
+			for _, plan := range plans {
+				if err = q.checkProductionBoundary(in, plan); err != nil {
+					break
+				}
+			}
+		}
 		if err == nil && r.cfg["planPin"] != pin {
 			err = reject(409, "执行目标、凭据或运行配置已变化，请重新确认触发规则")
 		}
