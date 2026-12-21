@@ -32,6 +32,7 @@ var (
 	draftUnchangedSkip    = regexp.MustCompile(`(?:不变|未变|没变|(?:无|未|没有)(?:发生)?(?:变化|变更|改动|更改|新提交))时?\s*(?:[，,]\s*)?(?:则|就)?\s*(?:不再|不|无需|不用)(?:重新)?(?:构建|编译|打包|重建|检出)`)
 	draftSingleDeploy     = regexp.MustCompile(`(?:只|仅)(?:需|可)?部署\s*(?:一|1)\s*次`)
 	draftNoRebuild        = regexp.MustCompile(`(?:只|仅)部署|(?:禁止|不能|不要|不得|无需|不允许|不再|不)(?:在.{1,10})?(?:重新|再)?(?:构建|编译|打包|重建|检出)`)
+	draftUpstreamParallel = regexp.MustCompile(`上游(?:的|入口)?\s*(?:并行|并发)(?:构建|打包|编译)(?:全部)?成功`)
 	draftPositiveParallel = regexp.MustCompile(`(?:并行|并发)(?:执行|构建|打包|编译|跑|检查)|并行.{0,18}汇合`)
 	draftNegativeParallel = regexp.MustCompile(`(?:禁止|不需要|不能|不要|不允许|无需|不)(?:再)?并[行发]`)
 	// A trigger can be a standalone item in a list, without a deployment
@@ -136,7 +137,10 @@ func draftTextCriteria(text string) []draftCriterion {
 	success := (namedConsumer || requiresDraftSuccess(text)) && !draftOnlyBuild.MatchString(text)
 	hosts := requestedDraftHosts(text)
 	crossHost := len(hosts.build.names) > 0 && len(hosts.deploy.names) > 0 && !slices.Equal(hosts.build.names, hosts.deploy.names)
-	separate := success && (namedConsumer || crossHost || strings.Contains(text, "上游") || strings.Contains(text, "下游") || strings.Contains(text, "分发") || strings.Contains(text, "独立入口") || strings.Contains(text, "成功后触发"))
+	// Several destinations can consume an existing build even when the
+	// producer is only a shorthand. This must not resolve a host by alias.
+	fanout := len(hosts.deploy.names) > 1 && strings.Contains(text, "自动部署到") && draftConsumerIntent.MatchString(text) && !draftLocalBuild.MatchString(text)
+	separate := success && (namedConsumer || crossHost || fanout || strings.Contains(text, "上游") || strings.Contains(text, "下游") || strings.Contains(text, "分发") || strings.Contains(text, "独立入口") || strings.Contains(text, "成功后触发"))
 	standalone := draftSuccessItem.MatchString(text)
 	if standalone && draftUpstreamInput.MatchString(text) {
 		success, separate = true, true
@@ -158,8 +162,17 @@ func draftTextCriteria(text string) []draftCriterion {
 	if draftNoRebuild.MatchString(intent) {
 		add("NO_BUILD", "部署入口", "不检出源码或重新构建", "", 0)
 	}
-	if draftPositiveParallel.MatchString(text) && !draftNegativeParallel.MatchString(text) {
-		add("PARALLEL_JOIN", "主入口", "并行分支全部汇合后再继续", "", 0)
+	if !draftNegativeParallel.MatchString(text) {
+		// A consumer can have its own parallel checks in addition to the
+		// producer's parallel build. Keep both requirements in that case.
+		local := text
+		if separate && draftUpstreamParallel.MatchString(text) {
+			add("PARALLEL_JOIN", "上游入口", "核对上游构建的并行分支和汇合", "", 0)
+			local = draftUpstreamParallel.ReplaceAllString(text, "")
+		}
+		if draftPositiveParallel.MatchString(local) {
+			add("PARALLEL_JOIN", "主入口", "并行分支全部汇合后再继续", "", 0)
+		}
 	}
 	if strings.Contains(text, "检查通过后") || strings.Contains(text, "检查通过才") || strings.Contains(text, "检查成功后") {
 		add("CHECK_BEFORE_DEPLOY", "主入口", "先完成检查，再进入部署", "", 0)

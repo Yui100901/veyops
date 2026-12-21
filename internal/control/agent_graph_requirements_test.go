@@ -365,3 +365,91 @@ func TestAgentGraphConsumerArtifacts(t *testing.T) {
 		}
 	}
 }
+
+// A successful build on a separate producer does not imply another build on
+// each deployment target. Inspect the edge and its inputs independently.
+func TestAgentConsumerBuildScope(t *testing.T) {
+	const consumer = "A 构建成功后把镜像自动部署到 B 和 C。"
+	checks := draftTextCriteria(consumer)
+	find := func(kind string) draftCriterion {
+		t.Helper()
+		for _, c := range checks {
+			if c.Kind == kind {
+				return c
+			}
+		}
+		t.Fatalf("missing %s in %+v", kind, checks)
+		return draftCriterion{}
+	}
+	if slices.ContainsFunc(checks, func(c draftCriterion) bool { return c.Kind == "BUILD_BEFORE_DEPLOY" }) {
+		t.Fatalf("forced a local rebuild: %+v", checks)
+	}
+	upstream, image := find("UPSTREAM_SUCCESS"), find("UPSTREAM_IMAGE")
+	input := object{"artifactDefinitionId": "site", "source": "UPSTREAM"}
+	rule := object{"flowId": "deploy", "kind": "UPSTREAM", "upstreamFlowId": "builder", "upstreamStatus": "SUCCESS"}
+	r := draftReview{
+		starts:      []object{{"id": "deploy", "start": object{"artifacts": []any{input}}}},
+		definitions: map[string]object{"site": {"kind": "DOCKER_IMAGE"}},
+		rules:       []object{rule},
+	}
+	if upstream.Match != "UPSTREAM" || r.check(upstream).Status != "SATISFIED" || r.check(image).Status != "SATISFIED" {
+		t.Fatal("lost a real input or its success dependency")
+	}
+	for _, status := range []string{"FAILED", ""} {
+		rule["upstreamStatus"] = status
+		if r.check(upstream).Status != "MISSING" {
+			t.Fatalf("accepted %q", status)
+		}
+	}
+	rule["upstreamStatus"] = "SUCCESS"
+	input["source"] = "RUN_PARAMETER"
+	if r.check(upstream).Status != "MISSING" {
+		t.Fatal("runtime selection was treated as upstream evidence")
+	}
+	input["source"] = "UPSTREAM"
+	r.rules = nil
+	if r.check(upstream).Status != "MISSING" {
+		t.Fatal("accepted an unbound upstream")
+	}
+	for _, text := range []string{"构建成功后部署", "构建成功后将镜像自动部署到本机", "构建成功后把目录自动部署到 ~/site", "在同一入口先构建成功后把镜像自动部署到 B 和 C"} {
+		cs := draftTextCriteria(text)
+		if !slices.ContainsFunc(cs, func(c draftCriterion) bool { return c.Kind == "BUILD_BEFORE_DEPLOY" }) {
+			t.Errorf("lost local build in %q: %+v", text, cs)
+		}
+	}
+}
+
+func TestAgentUpstreamParallelScope(t *testing.T) {
+	const text = "上游并行构建成功就用产物部署整套 Compose 服务。"
+	var g agentFlow
+	start := g.add("START", "consumer")
+	start["start"] = object{"artifacts": []any{object{"artifactDefinitionId": "web", "source": "UPSTREAM"}}}
+	deploy := g.add("SHELL", "ship")
+	g.add("END", "finish")
+	canvas, err := g.canvas()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := object{"flowId": start["id"], "kind": "UPSTREAM", "upstreamFlowId": "builder", "upstreamStatus": "SUCCESS"}
+	r := newDraftReview(canvas, []object{rule}, nil, nil, []string{field(deploy, "id")})
+	for _, tc := range []struct {
+		text string
+		want []string
+	}{
+		{text, []string{"上游入口=PENDING"}},
+		{"上游构建成功后，先并行执行两项检查，汇合后再部署", []string{"主入口=MISSING"}},
+		{text + "本入口也要并行执行检查，汇合后再部署。", []string{"上游入口=PENDING", "主入口=MISSING"}},
+		{"前后端并行构建后汇合，再部署", []string{"主入口=MISSING"}},
+		{"新建上游并行构建入口并汇合，成功后触发下游部署", []string{"主入口=MISSING"}},
+	} {
+		var got []string
+		for _, c := range draftTextCriteria(tc.text) {
+			if c.Kind == "PARALLEL_JOIN" {
+				got = append(got, c.Scope+"="+r.check(c).Status)
+			}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%q: %v, want %v", tc.text, got, tc.want)
+		}
+	}
+}
