@@ -68,6 +68,9 @@ func TestAgentDraftRoundLimit(t *testing.T) {
 		for i := 1; i <= 3; i++ {
 			c := f.post(t, "conversations", object{"title": "limit", "mode": "READ_ONLY"}, 201)
 			req := object{"message": "draft", "conversationId": c["id"], "runId": uuid.NewString()}
+			if i == 1 {
+				req["message"] = "请创建构建草稿，仅在失败时触发单独的通知链。"
+			}
 			if i == 3 {
 				f.post(t, "chat", req, 502)
 			} else {
@@ -75,7 +78,12 @@ func TestAgentDraftRoundLimit(t *testing.T) {
 				if !strings.Contains(field(reply, "message"), "候选草稿") || !strings.Contains(field(reply, "message"), "上限") {
 					t.Fatal("missing partial result notice", reply)
 				}
-				f.post(t, "chat", req, 201)
+				if i == 1 && !strings.Contains(field(reply, "message"), "独立通知链") {
+					t.Error("round limit hid the saved candidate's missing failure rule")
+				}
+				if replay := f.post(t, "chat", req, 201); !strings.Contains(field(replay, "message"), "会话历史") {
+					t.Error("replay should point to the existing receipt")
+				}
 			}
 			if int(calls.Load()) != i*6 {
 				t.Fatalf("unexpected model calls: %d", calls.Load())

@@ -164,7 +164,11 @@ func (turn *chatTurn) respond(q *request, state *string) (string, error) {
 	var review string
 	limit := func(reason string) (string, error) {
 		if hasDraft && !required {
-			return reason + "。本轮未完成，已有候选草稿保存在工具回执中。请逐项核对后再采用。", nil
+			note := review
+			if note == "" {
+				note = "请逐项核对后再采用。"
+			}
+			return reason + "。本轮未完成，已有候选草稿保存在工具回执中。" + note, nil
 		}
 		return "", reject(502, reason+"，请查看已登记的结果")
 	}

@@ -79,9 +79,14 @@ func (r draftReview) reaches(from, to, blocked string) bool {
 func (r draftReview) ordered(op string) []string {
 	root := field(r.starts[0], "id")
 	end := field(obj(items(r.canvas["endpoints"])[0]), "endId")
+	// CONDITION is a node type, unlike the PARALLEL operation on a FUNCTION.
+	key := "operation"
+	if op == "CONDITION" {
+		key = "type"
+	}
 	for _, v := range items(r.canvas["nodes"]) {
 		id := field(obj(v), "id")
-		if at(v, "operation") != op || !r.reaches(root, id, "") || !r.reaches(id, end, "") || r.reaches(root, end, id) {
+		if at(v, key) != op || !r.reaches(root, id, "") || !r.reaches(id, end, "") || r.reaches(root, end, id) {
 			continue
 		}
 		if slices.ContainsFunc(r.deployments, func(d string) bool { return r.reaches(root, d, id) }) {
@@ -193,6 +198,18 @@ func (r draftReview) check(c draftCriterion) draftCheck {
 	switch c.Kind {
 	case "ENVIRONMENT":
 		return pending("环境名不能证明服务器归属，请在采用前核对部署位置。")
+	case "BRANCH_ROUTE":
+		if ids := r.routeEvidence(); len(ids) > 0 {
+			result.Evidence = ids
+			return pending("已有分流结构，请核对 Git 分支来源、各分支的去向及未匹配分支是否停止。")
+		}
+		result.Detail = "缺少按不同分支触发的独立入口或原生条件节点。请核对分支规则，脚本内判断不能代替该结构。"
+	case "FAILURE_NOTIFICATION":
+		if target := r.failureConsumer(id); target != "" {
+			result.Evidence = []string{id, target}
+			return pending("已有独立失败触发关系，请核对失败退出条件、通知动作及收件人。")
+		}
+		result.Detail = "缺少仅由本链失败触发的独立通知入口。请补充失败触发规则并确认收件人。"
 	case "BUILD":
 		for _, node := range items(r.canvas["nodes"]) {
 			n := field(obj(node), "id")
