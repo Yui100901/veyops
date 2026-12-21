@@ -438,6 +438,11 @@ func (r draftReview) check(c draftCriterion) draftCheck {
 		}
 		return ok(proof...)
 	case "PARALLEL_JOIN", "CHECK_BEFORE_DEPLOY":
+		// An external producer is outside the reviewed fragment. Its trigger
+		// and inputs have a separate UPSTREAM_SUCCESS check.
+		if c.Scope == "上游入口" && len(r.starts) == 1 {
+			return pending("请在上游构建入口核对并行分支和汇合。此草稿仅包含消费入口。")
+		}
 		op := "PARALLEL"
 		if c.Kind == "CHECK_BEFORE_DEPLOY" {
 			op = "CHECK"

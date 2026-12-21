@@ -11,6 +11,7 @@ import (
 // resource or authorize a trigger on the strength of the user's text.
 var (
 	exactOutputs       = regexp.MustCompile(`(准备|产出|生成|登记|构建|交付|输出)(共|全部|好|出)?\s*([0-9]{1,2}|[一二三四五六七八九十两])\s*[份个种项]\s*(产物|制品)`)
+	draftLocalBuild    = regexp.MustCompile(`触发构建|构建出|起草构建|先构建|不依赖上游|同一入口|同一条执行链`)
 	consumeAfterBuild  = regexp.MustCompile(`(上游|构建).{0,16}(成功|完成).{0,18}(再|后|就).{0,20}(消费|部署|发布|分发)`)
 	historicalArtifact = regexp.MustCompile(`历史(站点|应用|构建|发布|镜像)?(版本|制品|产物|镜像|归档|构建|部署|回滚)`)
 	negativeHistory    = regexp.MustCompile(`(不要|不再|不允许|不需要|不|无需|禁止)(再)?(使用|选用|选择|选|从|用|引用|依赖)?(已有的?|项目的?)?历史` +
@@ -112,7 +113,7 @@ func checkDraftIntent(text string, args object, artifacts draftArtifacts) error 
 		needsRuntimeService(text) {
 		return draftInputHint("请核对应用部署入口的服务。用已登记的 serviceId，用户要求配套资源而服务不存在时提议 newService。只有发布文件或明确不需要服务时才省略。")
 	}
-	if consumeAfterBuild.MatchString(text) && contains("上游", "分发到", "自动部署到") && !contains("触发构建", "构建出", "起草构建", "先构建", "不依赖上游") && (len(artifacts.outputs) > 0 || args["repositoryId"] != nil || len(artifacts.inputs) > 0) {
+	if consumeAfterBuild.MatchString(text) && contains("上游", "分发到", "自动部署到") && !draftLocalBuild.MatchString(text) && (len(artifacts.outputs) > 0 || args["repositoryId"] != nil || len(artifacts.inputs) > 0) {
 		for _, v := range artifacts.inputs {
 			if v["source"] == "UPSTREAM" {
 				return nil
