@@ -19,6 +19,7 @@ import {
   triggerDate,
   triggerRequest,
   triggerSourceName,
+  type BuildGrant,
   type EventField,
   type ParameterMapping,
   type TriggerChoice,
@@ -83,7 +84,12 @@ export function ExecutionGraphTriggerEditor({
   const timeZone = useResource<{ timeZone: string }>(
     form.kind === 'CRON' ? '/operation-schedules/time-zone' : null,
   );
-  const credentials = useCredentialChoices(signed);
+  const grants = form.buildGrants ?? [];
+  const consumers = start?.consumers ?? [];
+  const credentials = useCredentialChoices(signed || grants.length > 0);
+  function editGrant(index: number, values: Partial<BuildGrant>) {
+    patch({ buildGrants: grants.map((g, i) => (index === i ? { ...g, ...values } : g)) });
+  }
   const branches = useResource<{ branches: { name: string }[] }>(
     hasSource && !showSources && form.repositoryId
       ? '/projects/' + project.id + '/repositories/' + form.repositoryId + '/branches'
@@ -162,6 +168,10 @@ export function ExecutionGraphTriggerEditor({
         setError('请为自动触发选择每项引用产物的版本。');
         return;
       }
+      if (grants.length && !enabled && action === 'save') {
+        setError('构建凭据仅能在预检已发布入口后启用。请先预检并核对授权范围。');
+        return;
+      }
       const body = triggerRequest(
         {
           ...form,
@@ -190,12 +200,24 @@ export function ExecutionGraphTriggerEditor({
         await check({ ...body, enabled: !!latestVersion });
         return;
       }
+      const expectedGrantHash = result?.grantReview?.digest;
       if (enabled) {
         const preflight = await check(body);
         if (!preflight.eligible) return;
+        if (
+          grants.length &&
+          (!expectedGrantHash || preflight.grantReview?.digest !== expectedGrantHash)
+        ) {
+          setError('请核对预检中的凭据用途、目标和受信任分支，再次确认后启用。');
+          return;
+        }
       }
       const draftRevision = !enabled && onPrepareDraft ? await onPrepareDraft() : undefined;
-      const request = { ...body, ...(draftRevision !== undefined && { draftRevision }) };
+      const request = {
+        ...body,
+        ...(grants.length && { expectedGrantHash }),
+        ...(draftRevision !== undefined && { draftRevision }),
+      };
       const saved = rule
         ? await api<TriggerRule>(path + '/' + rule.id, {
             method: 'PATCH',
@@ -611,6 +633,145 @@ export function ExecutionGraphTriggerEditor({
             </div>
           </details>
         )}
+        {latestVersion && (!!consumers.length || !!grants.length) && (
+          <details className="graph-field-card">
+            <summary>自动构建凭据 · {grants.length} 项</summary>
+            <p className="field-note">
+              仅授权已发布入口的指定步骤。请使用独立构建账号和专用凭据，同一系统账号下的代码能读取进程环境。请勿在此主机执行不可信代码，勿使用生产凭据。暂停规则会撤销授权。
+            </p>
+            {grants.map((grant, i) => {
+              const choices =
+                credentials.data?.filter(
+                  (c) =>
+                    c.status === 'ACTIVE' &&
+                    [
+                      'USERNAME_PASSWORD',
+                      'API_KEY',
+                      'API_SECRET',
+                      'CUSTOM_SECRET',
+                      'SSH_KEY',
+                    ].includes(c.type),
+                ) ?? [];
+              const kind = choices.find((c) => c.id === grant.credentialId)?.type;
+              return (
+                <fieldset className="graph-fields" key={i}>
+                  <legend>凭据 {i + 1}</legend>
+                  <Field label="专用凭据">
+                    <select
+                      value={grant.credentialId}
+                      onChange={(e) => {
+                        const id = e.target.value;
+                        const type = choices.find((c) => c.id === id)?.type;
+                        editGrant(i, {
+                          credentialId: id,
+                          delivery:
+                            type === 'SSH_KEY'
+                              ? 'SSH_KEY_FILE'
+                              : type === 'USERNAME_PASSWORD'
+                                ? 'PASSWORD'
+                                : 'VALUE',
+                        });
+                      }}
+                    >
+                      <option value="">请选择凭据</option>
+                      {choices.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} · {c.type}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label="消费步骤">
+                    <select
+                      value={consumers.findIndex(
+                        (c) => c.nodeId === grant.nodeId && c.step === grant.step,
+                      )}
+                      onChange={(e) => {
+                        const node = consumers[Number(e.target.value)];
+                        if (node) editGrant(i, { nodeId: node.nodeId, step: node.step });
+                      }}
+                    >
+                      <option value="-1" disabled>
+                        请选择步骤
+                      </option>
+                      {consumers.map((c, index) => (
+                        <option key={index} value={index}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label="提供方式">
+                    <select
+                      value={grant.delivery}
+                      onChange={(e) =>
+                        editGrant(i, { delivery: e.target.value as BuildGrant['delivery'] })
+                      }
+                    >
+                      {kind === 'SSH_KEY' ? (
+                        <option value="SSH_KEY_FILE">临时 SSH 身份文件</option>
+                      ) : kind === 'USERNAME_PASSWORD' ? (
+                        <>
+                          <option value="USERNAME">账号</option>
+                          <option value="PASSWORD">密码</option>
+                        </>
+                      ) : (
+                        <>
+                          <option value="VALUE">临时环境变量</option>
+                          <option value="FILE">只读临时文件路径</option>
+                        </>
+                      )}
+                    </select>
+                  </Field>
+                  <Field label="变量名">
+                    <input
+                      placeholder="如 DEPENDENCY_TOKEN"
+                      value={grant.key}
+                      onChange={(e) => editGrant(i, { key: e.target.value })}
+                    />
+                  </Field>
+                  <Field label="授权用途">
+                    <input
+                      value={grant.purpose}
+                      maxLength={500}
+                      placeholder="如 下载内部依赖"
+                      onChange={(e) => editGrant(i, { purpose: e.target.value })}
+                    />
+                  </Field>
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => patch({ buildGrants: grants.filter((_, idx) => i !== idx) })}
+                  >
+                    移除此授权
+                  </button>
+                </fieldset>
+              );
+            })}
+            <button
+              type="button"
+              className="button secondary small"
+              disabled={grants.length >= 12 || !consumers.length}
+              onClick={() =>
+                patch({
+                  buildGrants: [
+                    ...grants,
+                    {
+                      credentialId: '',
+                      key: '',
+                      purpose: '',
+                      delivery: 'VALUE',
+                      nodeId: consumers[0].nodeId,
+                      step: consumers[0].step,
+                    },
+                  ],
+                })
+              }
+            >
+              添加凭据授权
+            </button>
+          </details>
+        )}
         {result && (
           <div className="graph-properties graph-trigger-preflight" role="status">
             {result.issue ? (
@@ -635,6 +796,24 @@ export function ExecutionGraphTriggerEditor({
                 生效来源 · {triggerSourceName(project, result.checkout.repositoryId)} ·{' '}
                 <code>{result.checkout.ref}</code>
               </p>
+            )}
+            {result.grantReview && (
+              <div>
+                <strong>核对专用构建授权 · v{result.grantReview.version}</strong>
+                <p>
+                  {triggerSourceName(project, result.grantReview.repositoryId)} ·{' '}
+                  {result.grantReview.ref}
+                </p>
+                <p>目标服务器 · {result.grantReview.serverIds.join('、')}</p>
+                {grants.map((g, i) => (
+                  <p key={i}>
+                    {credentials.data?.find((c) => c.id === g.credentialId)?.name} →{' '}
+                    {consumers.find((c) => c.nodeId === g.nodeId && c.step === g.step)?.label} ·{' '}
+                    {g.key} · {g.purpose}
+                  </p>
+                ))}
+                <small>凭据轮换、入口或目标变化后须重新确认。</small>
+              </div>
             )}
             {Boolean(result.nextTimes?.length) && (
               <div>

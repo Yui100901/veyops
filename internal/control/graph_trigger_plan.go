@@ -171,6 +171,16 @@ func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (gra
 		}
 	}
 	bindings := []any{r.project, r.version, r.flow, batch.targets, batch.source.env, batch.source.entries, batch.source.root}
+	access, err := q.buildAccess(r, flow, meta, ids, batch.targets, plans, commit)
+	if err != nil {
+		return in, nil, "", err
+	}
+	if access != nil {
+		bindings = append(bindings, access.Digest())
+		for _, plan := range plans {
+			plan.snapshot["buildAccess"] = access
+		}
+	}
 	if hasGraphFacts(flow) {
 		bindings = append(bindings, graphFactFlowHash(flow))
 	}

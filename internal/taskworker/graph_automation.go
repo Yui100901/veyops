@@ -50,9 +50,20 @@ func CheckGraphAutomation(ctx context.Context, tx *sql.Tx, runID string) error {
 	if err != nil {
 		return err
 	}
-	var cfg struct{ Revision, CredentialID, CredentialNonce string }
+	var cfg struct {
+		Revision, CredentialID, CredentialNonce, BuildApproval string
+		BuildGrants                                            []json.RawMessage
+	}
 	if json.Unmarshal([]byte(raw), &cfg) != nil || revision == "" || cfg.Revision != revision {
 		return ErrLease
+	}
+	if cfg.BuildApproval != "" || len(cfg.BuildGrants) > 0 {
+		if cfg.BuildApproval == "" || len(cfg.BuildGrants) == 0 {
+			return ErrLease
+		}
+		if err = checkBuildAccess(ctx, tx, runID, cfg.BuildApproval); err != nil {
+			return err
+		}
 	}
 	if kind == "WEBHOOK" {
 		var valid bool

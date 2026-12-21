@@ -38,7 +38,30 @@ export type ParameterMapping =
   | { source: 'VALUE'; value: unknown }
   | { source: 'UPSTREAM_OUTPUT'; fieldId: string };
 
+export interface BuildGrant {
+  credentialId: string;
+  nodeId: string;
+  step: 'install' | 'build' | 'script';
+  key: string;
+  delivery: 'VALUE' | 'FILE' | 'USERNAME' | 'PASSWORD' | 'SSH_KEY_FILE';
+  purpose: string;
+}
+export type BuildConsumer = Pick<BuildGrant, 'nodeId' | 'step'> & { label: string };
+function buildConsumers(nodes: GraphNode[]) {
+  const result: BuildConsumer[] = [];
+  for (const node of nodes) {
+    const nodeId = node.id;
+    if (node.type === 'BUILD' && node.build?.installCommand)
+      result.push({ nodeId, step: 'install', label: node.name + ' · 安装依赖' });
+    if (node.type === 'BUILD' && node.build?.buildCommand)
+      result.push({ nodeId, step: 'build', label: node.name + ' · 构建' });
+    if ((node.type === 'CHECK' || node.type === 'SHELL') && node.shell?.command)
+      result.push({ nodeId, step: 'script', label: node.name + ' · 命令' });
+  }
+  return result;
+}
 export interface TriggerConfig {
+  buildGrants?: BuildGrant[];
   name: string;
   kind: 'CRON' | 'WEBHOOK' | 'API' | 'UPSTREAM';
   flowId: string;
@@ -121,6 +144,13 @@ export interface TriggerEvent {
 }
 
 export interface TriggerPreflight {
+  grantReview?: {
+    version: number;
+    ref: string;
+    repositoryId: string;
+    serverIds: string[];
+    digest: string;
+  };
   eligible: boolean;
   version: number | null;
   nextTimes: number[];
@@ -137,6 +167,7 @@ export interface TriggerPreflightIssue extends GraphIssueLocation {
 }
 
 export interface TriggerFlow {
+  consumers?: BuildConsumer[];
   id: string;
   name: string;
   inputs: GraphField[];
@@ -215,6 +246,7 @@ export function triggerFlows(definition: GraphDocument['draft']): TriggerFlow[] 
         inputs: start?.inputs ?? [],
         outputs: nodes.find(({ type }) => type === 'END')?.outputs ?? [],
         ...(model === simplifiedModel && {
+          consumers: buildConsumers(nodes),
           sources: start?.start?.sources ?? [],
           useUpstreamArtifact: usesUpstreamArtifact(start),
           fixedExecutionServerCount: simplifiedTarget(start?.start)?.serverIds.length ?? 0,
@@ -245,6 +277,7 @@ export function triggerFlows(definition: GraphDocument['draft']): TriggerFlow[] 
         inputs: start.inputs ?? [],
         outputs: (endId ? nodes.get(endId)?.outputs : undefined) ?? [],
         ...(model === simplifiedModel && {
+          consumers: buildConsumers(flowNodes),
           sources: start.start?.sources ?? [],
           useUpstreamArtifact: usesUpstreamArtifact(start),
           fixedExecutionServerCount: simplifiedTarget(start.start)?.serverIds.length ?? 0,
@@ -283,6 +316,7 @@ export function triggerRequest(config: TriggerConfig, enabled: boolean, version?
     flowId: config.flowId,
     enabled,
     ...(version && { version }),
+    ...(enabled && config.buildGrants?.length && { buildGrants: config.buildGrants }),
     parameterMappings: config.parameterMappings ?? {},
     ...(config.inputValue && { inputValue: config.inputValue }),
     ...(config.kind === 'CRON' && {

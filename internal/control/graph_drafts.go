@@ -265,7 +265,7 @@ func (a *API) graphDraftRoutes(r chi.Router) {
 	a.builtinTemplateRoutes(r)
 	a.customTemplateRoutes(r)
 	a.route(r, "GET", "delivery-flows", 200, signed, (*request).deliveryFlowCatalog)
-	a.route(r, "GET", graphPrefix+"/triggers", 200, signed, (*request).graphTriggers)
+	a.route(r, "GET", graphPrefix+"/triggers", 200, signed, signedSnapshot((*request).graphTriggers))
 	if a.SharedGraph == nil {
 		a.direct(r, "POST", graphPrefix+"/triggers/preflight", 200, admin, readSnapshot(admin, (*request).preflightTrigger))
 		a.route(r, "POST", graphPrefix+"/triggers", 201, admin, (*request).saveTrigger)

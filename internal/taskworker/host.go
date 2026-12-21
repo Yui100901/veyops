@@ -487,7 +487,7 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 			r = h.graphImageBuild(step, j, b.Target, workspace, first && i == 0)
 		} else if j.Kind == "GRAPH_MODULE" && (s.Key == "capture" || s.Key == "materialize") {
 			r = h.graphPaths(step, j, b.Target, workspace, first && i == 0)
-		} else if j.Kind == "GRAPH_MODULE" && p.GraphCommand.EnvironmentDigest != "" {
+		} else if j.Kind == "GRAPH_MODULE" && (p.GraphCommand.EnvironmentDigest != "" || p.GraphCommand.BuildDigest != "") {
 			r = h.runGraphWithSecrets(step, j, b.Target, workspace, s, first && i == 0, emit, check)
 		} else if j.Kind == "IMAGE_OPERATION" {
 			r = h.ImageDownload(step, j, b, check)

@@ -270,6 +270,10 @@ func graphCheckoutScenario(t *testing.T, driver, location string, review bool) {
 	if err := q.row("select output_json from execution_node_runs where run_id=? and node_id='clone'", id).Scan(&raw); err != nil || !strings.Contains(raw, first) {
 		t.Fatal("missing checkout receipt", err)
 	}
+	if !review {
+		f := &ruleFixture{q: q, router: router, token: token, server: server, project: project, base: "projects/" + project + "/execution-graph/triggers"}
+		testBuildGrants(t, f, repo1, dir, await)
+	}
 	payloads, err := q.rows("select payload_json from tasks")
 	if err != nil || strings.Contains(encode(payloads), "fixture-git-") {
 		t.Fatal("credential in task", err)

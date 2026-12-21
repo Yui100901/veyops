@@ -17,6 +17,8 @@ import (
 )
 
 type graphRule struct {
+	reviewGrants                                bool
+	review                                      object
 	probeBindings                               map[string]string
 	prepared                                    *triggerPreparation
 	id, project, graph, flow, name, kind, actor string
@@ -54,7 +56,7 @@ func validTriggerText(v any, n int) bool {
 }
 
 func (q *request) triggerConfig(check bool, stamp int64) (*graphRule, []int64, error) {
-	keys := []string{"name", "kind", "flowId", "version", "draftRevision", "enabled", "inputValue", "cron", "timeZone", "credentialId", "upstreamFlowId", "upstreamStatus", "parameterMappings", "repositoryId", "sourceId", "cronMode", "buildOnFirstObservation", "webhookProtocol", "ref", "refPrefix", "tagPattern"}
+	keys := []string{"name", "kind", "flowId", "version", "draftRevision", "enabled", "buildGrants", "expectedGrantHash", "inputValue", "cron", "timeZone", "credentialId", "upstreamFlowId", "upstreamStatus", "parameterMappings", "repositoryId", "sourceId", "cronMode", "buildOnFirstObservation", "webhookProtocol", "ref", "refPrefix", "tagPattern"}
 	if check {
 		keys = append(keys, "triggerId")
 	}
@@ -256,9 +258,20 @@ func (q *request) configureGraphRule(b, g, proposed object, project, id string, 
 			r.cfg["sourceId"] = scope.source
 		}
 	}
+	if b["buildGrants"] != nil {
+		if q.user.Role != "ADMIN" || proposed != nil || !r.enabled || r.version < 1 || b["version"] == nil || len(items(b["buildGrants"])) == 0 {
+			return r, times, reject(400, "仅管理员可为已发布入口预检并启用构建凭据")
+		}
+		r.cfg["buildGrants"] = b["buildGrants"]
+		r.cfg["followLatest"] = false
+		r.reviewGrants = true
+	}
 	if r.enabled {
 		if err := q.validateTriggerPlan(r, def); err != nil {
 			return r, times, err
+		}
+		if r.reviewGrants && !check && (field(b, "expectedGrantHash") == "" || r.cfg["buildApproval"] != b["expectedGrantHash"]) {
+			return r, times, reject(409, "请先预检并确认当前仓库、分支、凭据版本、消费步骤及目标")
 		}
 	}
 	return r, times, nil
@@ -300,6 +313,9 @@ func (q *request) preflightTrigger() (any, error) {
 		if r.cfg["timeZone"] != nil {
 			out["timeZone"] = r.cfg["timeZone"]
 		}
+	}
+	if err == nil && r != nil && r.review != nil {
+		out["grantReview"] = r.review
 	}
 	if err != nil {
 		var p *problem
@@ -378,12 +394,17 @@ func (q *request) persistGraphRule(r *graphRule, stamp int64, issueKey bool) (ob
 	if err = q.audit("execution-graph.trigger."+op, "execution-graph-trigger", r.id, object{"projectId": r.project, "kind": r.kind, "enabled": r.enabled}); err != nil {
 		return nil, err
 	}
+	if grants := items(r.cfg["buildGrants"]); len(grants) > 0 {
+		if err = q.audit("credential.build.approve", "execution-graph-trigger", r.id, object{"projectId": r.project, "flowId": r.flow, "kind": r.kind, "grants": grants, "scope": r.review}); err != nil {
+			return nil, err
+		}
+	}
 	out["id"] = r.id
 	if r.kind == "WEBHOOK" {
 		out["receivePath"] = "/api/v1/graph-webhooks/" + r.id
 	}
 	for k, v := range r.cfg {
-		if !slices.Contains([]string{"revision", "credentialNonce", "enabledSince", "generatedCredential", "unpublished", "followLatest", "planPin"}, k) {
+		if !slices.Contains([]string{"revision", "buildApproval", "credentialNonce", "enabledSince", "generatedCredential", "unpublished", "followLatest", "planPin"}, k) {
 			out[k] = v
 		}
 	}

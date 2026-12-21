@@ -12,6 +12,7 @@ import (
 	"github.com/Yui100901/veyops/internal/runledger"
 	"github.com/Yui100901/veyops/internal/serverqueue"
 	"github.com/Yui100901/veyops/internal/store"
+	"github.com/Yui100901/veyops/internal/taskworker"
 	"github.com/google/uuid"
 )
 
@@ -207,6 +208,7 @@ func admit(ctx context.Context, tx *sql.Tx, host, id string, now int64) (bool, e
 }
 
 type execution struct {
+	access                                          *taskworker.BuildAccess
 	schedule                                        *runledger.Entry
 	fence                                           *runledger.Fence
 	trigger                                         object
@@ -273,6 +275,13 @@ func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project strin
 	}
 	if external || json.Unmarshal([]byte(snapshotJSON), &snapshot) != nil || json.Unmarshal([]byte(definitionJSON), &def) != nil {
 		return nil, ErrUnsupported
+	}
+	if snapshot["buildAccess"] != nil {
+		var meta struct{ BuildAccess *taskworker.BuildAccess }
+		if json.Unmarshal([]byte(snapshotJSON), &meta) != nil || meta.BuildAccess == nil || meta.BuildAccess.Digest() == "" {
+			return nil, ErrUnsupported
+		}
+		run.access = meta.BuildAccess
 	}
 	if snapshot["entrySchedule"] != nil {
 		var meta struct{ EntrySchedule *runledger.Entry }
