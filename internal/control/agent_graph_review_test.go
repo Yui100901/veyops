@@ -2,6 +2,7 @@ package control
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -430,11 +431,17 @@ func TestAgentGraphCheckWording(t *testing.T) {
 		artifact      string
 	}{
 		{"在构建前用单独的节点检查配置，部署后用独立节点验证首页。", true, true, ""},
-		{"先用独立节点验证两个文件，再构建并登记一个目录。", true, false, "DIRECTORY"},
-		{"先用独立节点检查两个文件，再构建并登记三个文件。", true, false, "FILE"},
+		{"先用独立节点验证两个文件，再构建并登记一个目录。", true, false, "DIRECTORY:1"},
+		{"先用独立节点检查两个文件，再构建并登记三个文件。", true, false, "FILE:3"},
 		{"构建前检查配置，部署后验证首页。", false, false, ""},
+		{"先用独立节点验证两个文件，接着构建和部署，最后做独立后置检查。", true, true, ""},
+		{"先用独立节点检查两个文件，随后构建并登记一个目录。", true, false, "DIRECTORY:1"},
+		{"只检查两个文件是否非空，不生成产物。", false, false, ""},
+		{"使用上游的两个文件，部署后检查两个文件是否非空。", false, false, "FILE:2"},
+		{"构建前用独立节点验证配置，不要在部署后添加独立后置检查。", true, false, ""},
+		{"不用在部署后添加独立后置检查。上线后用单独的节点探活。", false, true, ""},
 		{"不要在构建前用独立节点检查，也不需要在部署后用独立节点验证。", false, false, ""},
-		{"使用上游的两个镜像，部署后用单独的节点探活。", false, true, "DOCKER_IMAGE"},
+		{"使用上游的两个镜像，部署后用单独的节点探活。", false, true, "DOCKER_IMAGE:2"},
 	} {
 		var before, after bool
 		var artifacts []string
@@ -445,7 +452,7 @@ func TestAgentGraphCheckWording(t *testing.T) {
 			case "CHECK_AFTER_DEPLOY":
 				after = true
 			case "ARTIFACT_KIND":
-				artifacts = append(artifacts, c.Match)
+				artifacts = append(artifacts, fmt.Sprintf("%s:%d", c.Match, c.Count))
 			}
 		}
 		if before != tc.before || after != tc.after || strings.Join(artifacts, ",") != tc.artifact {
