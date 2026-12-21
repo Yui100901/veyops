@@ -117,10 +117,11 @@ func (a *API) resourcePolicyRoutes(r chi.Router) {
 }
 
 type resourceFlow struct {
-	Parameters []graphdraft.RunParameter `json:"parameters,omitempty"`
-	ID         string                    `json:"id"`
-	Name       string                    `json:"name"`
-	Version    int64                     `json:"version"`
+	ArtifactInputs []deliverySelector        `json:"artifactInputs,omitempty"`
+	Parameters     []graphdraft.RunParameter `json:"parameters,omitempty"`
+	ID             string                    `json:"id"`
+	Name           string                    `json:"name"`
+	Version        int64                     `json:"version"`
 }
 
 type resourceProject struct {
@@ -224,7 +225,7 @@ func (q *request) resourceCatalog(scope resourceScope) (resourceCatalog, error) 
 				Canvas struct{ Model string }
 				Flows  []struct {
 					ID, Name, Model string
-					Nodes           []any
+					Nodes, Edges    []any
 				}
 			}
 			if err := json.Unmarshal([]byte(field(row, "definition_json")), &def); err != nil {
@@ -234,7 +235,7 @@ func (q *request) resourceCatalog(scope resourceScope) (resourceCatalog, error) 
 				if def.Canvas.Model == "FLOW_V2" && f.Model == "FLOW_V2" && (!scope.Restricted || slices.Contains(allowedFlows[p.ID], f.ID)) {
 					start := obj(findObject(f.Nodes, "type", "START")["start"])
 					args, _ := graphdraft.ReadRunParameters(start)
-					p.Flows = append(p.Flows, resourceFlow{ID: f.ID, Name: f.Name, Version: version, Parameters: args})
+					p.Flows = append(p.Flows, resourceFlow{ID: f.ID, Name: f.Name, Version: version, Parameters: args, ArtifactInputs: memberInputs(object{"nodes": f.Nodes, "edges": f.Edges}, start)})
 				}
 			}
 		}
@@ -531,6 +532,9 @@ func (q *request) deleteReleaseEnvironment() (any, error) {
 			return nil, reject(409, "发布环境已变化，请刷新后重试")
 		}
 		if _, err = q.exec("delete from system_settings where key=?", resourceEnvironmentPrefix+id); err != nil {
+			return nil, err
+		}
+		if _, err = q.exec("delete from system_settings where key=?", "access:artifact-sources:"+id); err != nil {
 			return nil, err
 		}
 		return success(), q.audit("access.environment.delete", "release-environment", id, object{"projectId": env.ProjectID, "revision": env.Revision})

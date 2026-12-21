@@ -102,6 +102,7 @@ func (q *Queue) checkGraphCommand(ctx context.Context, tx *sql.Tx, j *Job) error
 		return err
 	}
 	var meta struct {
+		Delivery        *runledger.Delivery
 		DeploymentFence *runledger.Fence
 		BuildAccess     *BuildAccess
 	}
@@ -111,7 +112,7 @@ func (q *Queue) checkGraphCommand(ctx context.Context, tx *sql.Tx, j *Job) error
 	if meta.BuildAccess.ForNode(node) != g.BuildDigest || g.BuildDigest != "" && g.EnvironmentDigest != "" {
 		return ErrLease
 	}
-	if !g.Cleanup && runledger.CheckBoundary(ctx, tx, g.RunID, meta.DeploymentFence) != nil {
+	if !g.Cleanup && (meta.Delivery.Check(ctx, tx) != nil || runledger.CheckBoundary(ctx, tx, g.RunID, meta.DeploymentFence) != nil) {
 		return ErrLease
 	}
 	if f := meta.DeploymentFence; f != nil && f.Approval == "" && slices.Contains(f.Writes, node) {

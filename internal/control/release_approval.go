@@ -53,6 +53,7 @@ type approvalView struct {
 }
 
 type releaseRequest struct {
+	Delivery *runledger.Delivery `json:"delivery,omitempty"`
 	approvalView
 	ReviewerID          string `json:"reviewerId,omitempty"`
 	ReviewerRevision    string `json:"reviewerRevision,omitempty"`
@@ -154,6 +155,12 @@ func (q *request) displayReleaseState(r releaseRequest, p releaseProtection) (st
 	if status != "PENDING" && status != "APPROVED" {
 		return status, nil
 	}
+	if err := r.Delivery.Check(q.Context(), q.db()); err != nil {
+		if errors.Is(err, runledger.ErrGrant) {
+			return "STALE", nil
+		}
+		return "", err
+	}
 	if err := q.checkBaseline(r); err != nil {
 		if isBaselineConflict(err) {
 			return "STALE", nil
@@ -254,6 +261,7 @@ func releaseNote(b object, key string, required bool) (string, error) {
 }
 
 func (r *releaseRequest) captureSources(snapshot object) {
+	r.Delivery, _ = snapshot["delivery"].(*runledger.Delivery)
 	plan := obj(snapshot["simplified"])
 	r.RuntimeInputs = items(at(plan, "environment", "runtimeInputs"))
 	for _, item := range items(plan["sources"]) {
@@ -403,6 +411,9 @@ func (q *request) releaseForUpdate() (releaseRequest, releaseProtection, error) 
 }
 
 func (q *request) checkReleaseApplicant(r releaseRequest) error {
+	if err := r.Delivery.Check(q.Context(), q.db()); err != nil {
+		return deploymentProblem(err)
+	}
 	if err := q.checkBaseline(r); err != nil {
 		return deploymentProblem(err)
 	}

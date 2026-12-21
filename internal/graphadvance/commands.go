@@ -96,6 +96,15 @@ func (run *execution) enqueueCommand(ctx context.Context, tx *sql.Tx, n *nodeRun
 		return err
 	}
 	if !cleanup {
+		if err = run.delivery.Check(ctx, tx); err != nil {
+			if !errors.Is(err, runledger.ErrGrant) {
+				return err
+			}
+			if e := run.audit(ctx, tx, now, "", "artifact.delivery.reject", object{"nodeId": n.key}); e != nil {
+				return e
+			}
+			return n.write(ctx, tx, "FAILED", "产物来源或授权范围已变化，未发送命令。", nil, millis(now), millis(now), nil)
+		}
 		if err = runledger.CheckBoundary(ctx, tx, run.id, run.fence); errors.Is(err, runledger.ErrGrant) || errors.Is(err, runledger.ErrChanged) {
 			if auditErr := run.audit(ctx, tx, now, "", "deployment.reject", object{"nodeId": n.key, "reason": err.Error()}); auditErr != nil {
 				return auditErr

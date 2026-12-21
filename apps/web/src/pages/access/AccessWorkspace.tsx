@@ -1,3 +1,4 @@
+import { ScopedVersionPicker, VersionReceipt, type ScopedVersion } from './ScopedVersionPicker';
 import {
   ParameterControl,
   ParameterReceipt,
@@ -147,6 +148,12 @@ export default function AccessWorkspace({ user }: { user: User }) {
                           <Play size={15} />
                           选择入口
                         </button>
+                      ) : project?.flows.some(
+                          (flow) => env.flowIds.includes(flow.id) && flow.artifactInputs?.length,
+                        ) ? (
+                        <button className="button secondary" onClick={() => setRunning(env)}>
+                          查看版本
+                        </button>
                       ) : (
                         <span className="tag">只读</span>
                       )}
@@ -234,6 +241,10 @@ export default function AccessWorkspace({ user }: { user: User }) {
           </Section>
           {running && (
             <RunDialog
+              readOnly={
+                !operator ||
+                (data.scope.restricted && !data.scope.runEnvironmentIds.includes(running.id))
+              }
               catalog={data}
               env={running}
               onClose={() => setRunning(undefined)}
@@ -265,14 +276,13 @@ interface Preview {
   steps: string[];
 }
 
-const artifactIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 function RunDialog({
+  readOnly,
   catalog,
   env,
   onClose,
   onSubmitted,
-}: ActionProps & { env: ReleaseEnvironment; catalog: ResourceCatalog }) {
+}: ActionProps & { readOnly: boolean; env: ReleaseEnvironment; catalog: ResourceCatalog }) {
   const project = catalog.projects.find((p) => p.id === env.projectId);
   const flows = project?.flows.filter((f) => env.flowIds.includes(f.id)) ?? [];
   const servers = catalog.servers.filter((s) => env.serverIds.includes(s.id));
@@ -281,22 +291,24 @@ function RunDialog({
   const flow = flows.find((f) => f.id === flowId);
   const [value, setValue] = useState('');
   const [reason, setReason] = useState('');
-  const [workspaceId, setWorkspaceId] = useState('');
-  const [artifacts, setArtifacts] = useState<Array<{ key: string; id: string }>>([]);
+  const [artifacts, setArtifacts] = useState<Record<string, ScopedVersion | undefined>>({});
   const [args, setArgs] = useState<Record<string, string | boolean | undefined>>({});
-  const parameters: Record<string, string> = {};
-  if (workspaceId.trim()) parameters.workspaceArtifactId = workspaceId.trim();
-  for (const item of artifacts) parameters['artifact:' + item.key.trim()] = item.id.trim();
-  const invalidId = Object.values(parameters).some((id) => id && !artifactIdPattern.test(id));
+  const parameters = Object.fromEntries(
+    (flow?.artifactInputs ?? []).flatMap(({ parameterId: id }) =>
+      artifacts[id] ? [[id, artifacts[id].id]] : [],
+    ),
+  );
   const invalidArtifacts =
     flow?.parameters?.some((p) => needsParameter(p, args[p.key])) ||
-    invalidId ||
-    artifacts.some((item) => !item.key.trim() || !item.id.trim()) ||
-    new Set(artifacts.map((item) => item.key.trim())).size !== artifacts.length;
+    flow?.artifactInputs?.some((input) => input.required && !artifacts[input.parameterId]);
   const [preview, setPreview] = useState<Preview & { key: string }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   async function submit() {
+    if (readOnly) {
+      onClose();
+      return;
+    }
     if (busy || !flow || !serverId || invalidArtifacts || (preview?.protected && !reason.trim()))
       return;
     setError('');
@@ -347,7 +359,16 @@ function RunDialog({
   }
   return (
     <Modal
-      title={preview ? (preview.protected ? '申请发布' : '确认运行') : '选择发布入口'}
+      wide
+      title={
+        readOnly
+          ? '查看版本'
+          : preview
+            ? preview.protected
+              ? '申请发布'
+              : '确认运行'
+            : '选择发布入口'
+      }
       description={`${project?.name} / ${env.name}`}
       busy={busy}
       onClose={onClose}
@@ -358,22 +379,30 @@ function RunDialog({
           e.preventDefault();
           void submit();
         }}
-        submit={preview ? (preview.protected ? '提交审批' : '确认运行') : '预览执行计划'}
+        submit={
+          readOnly
+            ? '关闭'
+            : preview
+              ? preview.protected
+                ? '提交审批'
+                : '确认运行'
+              : '预览执行计划'
+        }
         submitDisabled={
-          !flow || !serverId || invalidArtifacts || (preview?.protected && !reason.trim())
+          !readOnly &&
+          (!flow || !serverId || invalidArtifacts || (preview?.protected && !reason.trim()))
         }
         busy={busy}
         error={error}
       >
         <Field label="执行入口">
           <select
-            required
+            required={!readOnly}
             value={flowId}
             disabled={busy || !!preview}
             onChange={(e) => {
               setArgs({});
-              setArtifacts([]);
-              setWorkspaceId('');
+              setArtifacts({});
               setValue('');
               setFlow(e.target.value);
             }}
@@ -388,10 +417,13 @@ function RunDialog({
         </Field>
         <Field label="执行服务器">
           <select
-            required
+            required={!readOnly}
             value={serverId}
             disabled={busy || !!preview}
-            onChange={(e) => setServer(e.target.value)}
+            onChange={(e) => {
+              setServer(e.target.value);
+              setArtifacts({});
+            }}
           >
             <option value="">选择服务器</option>
             {servers.map((s) => (
@@ -402,6 +434,7 @@ function RunDialog({
           </select>
         </Field>
         {!preview &&
+          !readOnly &&
           flow?.parameters?.map((p) => (
             <ParameterControl
               key={p.key}
@@ -411,85 +444,38 @@ function RunDialog({
               change={(v) => setArgs({ ...args, [p.key]: v })}
             />
           ))}
-        <Field label="条件值（可选）">
-          <input
-            value={value}
-            maxLength={500}
-            disabled={busy || !!preview}
-            onChange={(e) => setValue(e.target.value)}
-          />
-        </Field>
-        <details
-          className="access-artifacts"
-          open={workspaceId !== '' || artifacts.length > 0 || undefined}
-        >
-          <summary>运行时产物（可选）</summary>
-          <Field label="工作区产物 ID">
+        {!readOnly && (
+          <Field label="条件值（可选）">
             <input
-              value={workspaceId}
-              maxLength={128}
+              value={value}
+              maxLength={500}
               disabled={busy || !!preview}
-              onChange={(e) => setWorkspaceId(e.target.value)}
+              onChange={(e) => setValue(e.target.value)}
             />
           </Field>
-          {artifacts.map((item, index) => (
-            <div key={index} className="access-artifact">
-              <Field label="输入键">
-                <input
-                  required
-                  maxLength={71}
-                  disabled={busy || !!preview}
-                  value={item.key}
-                  onChange={(e) =>
-                    setArtifacts(
-                      artifacts.map((a, i) => (index === i ? { ...a, key: e.target.value } : a)),
-                    )
-                  }
-                />
-              </Field>
-              <Field label="产物 ID">
-                <input
-                  required
-                  maxLength={128}
-                  disabled={busy || !!preview}
-                  value={item.id}
-                  onChange={(e) =>
-                    setArtifacts(
-                      artifacts.map((a, i) => (index === i ? { ...a, id: e.target.value } : a)),
-                    )
-                  }
-                />
-              </Field>
-              {!preview && (
-                <button
-                  type="button"
-                  className="text-button"
-                  disabled={busy}
-                  onClick={() => setArtifacts(artifacts.filter((_, i) => i !== index))}
-                >
-                  移除
-                </button>
-              )}
-            </div>
+        )}
+        {flow &&
+          serverId &&
+          !preview &&
+          flow.artifactInputs?.map((input) => (
+            <ScopedVersionPicker
+              key={JSON.stringify([flowId, flow.version, serverId, input.parameterId])}
+              envId={env.id}
+              flow={flow}
+              input={input}
+              serverId={serverId}
+              readOnly={readOnly}
+              value={artifacts[input.parameterId]}
+              change={(item) => setArtifacts({ ...artifacts, [input.parameterId]: item })}
+              disabled={busy}
+            />
           ))}
-          {invalidArtifacts && (
-            <small>
-              {invalidId ? '产物 ID 须为 UUID。' : '请填写完整的输入键和产物 ID，输入键不能重复。'}
-            </small>
-          )}
-          {!preview && (
-            <button
-              type="button"
-              className="text-button"
-              disabled={busy || artifacts.length >= 20}
-              onClick={() => setArtifacts([...artifacts, { key: '', id: '' }])}
-            >
-              添加产物输入
-            </button>
-          )}
-        </details>
+        {readOnly && flow && !flow.artifactInputs?.length && <p>该入口没有供选择的历史版本。</p>}
         {preview && (
           <>
+            {Object.values(artifacts).map(
+              (item, index) => item && <VersionReceipt key={index} item={item} />,
+            )}
             {preview.protected && (
               <Field
                 label="变更说明"

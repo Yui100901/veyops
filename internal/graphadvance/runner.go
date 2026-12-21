@@ -208,6 +208,7 @@ func admit(ctx context.Context, tx *sql.Tx, host, id string, now int64) (bool, e
 }
 
 type execution struct {
+	delivery                                        *runledger.Delivery
 	access                                          *taskworker.BuildAccess
 	schedule                                        *runledger.Entry
 	fence                                           *runledger.Fence
@@ -277,6 +278,13 @@ func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project strin
 	}
 	if external || json.Unmarshal([]byte(snapshotJSON), &snapshot) != nil || json.Unmarshal([]byte(definitionJSON), &def) != nil {
 		return nil, ErrUnsupported
+	}
+	if snapshot["delivery"] != nil {
+		var meta struct{ Delivery *runledger.Delivery }
+		if json.Unmarshal([]byte(snapshotJSON), &meta) != nil || meta.Delivery == nil || meta.Delivery.Actor != run.owner || meta.Delivery.Environment != snapshot["resourceEnvironmentId"] {
+			return nil, ErrUnsupported
+		}
+		run.delivery = meta.Delivery
 	}
 	if snapshot["buildAccess"] != nil {
 		var meta struct{ BuildAccess *taskworker.BuildAccess }
