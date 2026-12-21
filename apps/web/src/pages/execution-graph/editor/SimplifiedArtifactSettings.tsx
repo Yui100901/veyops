@@ -110,6 +110,7 @@ function ArtifactListActions({
 }
 
 export function SimplifiedArtifactInputs({
+  consumers,
   project,
   serviceId,
   entries,
@@ -119,6 +120,7 @@ export function SimplifiedArtifactInputs({
   project: ProjectDetail;
   serviceId?: string;
   entries: SimplifiedInputArtifact[];
+  consumers: GraphNode[];
   canEdit: boolean;
   change: (next: SimplifiedInputArtifact[]) => void;
 }) {
@@ -126,7 +128,13 @@ export function SimplifiedArtifactInputs({
     change(
       entries.map((item, i) =>
         i === index
-          ? { ...item, artifactDefinitionId: definition.id, artifactId: undefined, key: undefined }
+          ? {
+              ...item,
+              artifactDefinitionId: definition.id,
+              artifactId: undefined,
+              defaultArtifactId: undefined,
+              key: undefined,
+            }
           : item,
       ),
     );
@@ -172,6 +180,8 @@ export function SimplifiedArtifactInputs({
                   onChange={(event) =>
                     update({
                       source: event.target.value as SimplifiedArtifactSource,
+                      consumerNodeId: undefined,
+                      defaultArtifactId: undefined,
                       artifactId: undefined,
                     })
                   }
@@ -183,6 +193,42 @@ export function SimplifiedArtifactInputs({
                   ))}
                 </select>
               </Field>
+              {source === 'RUN_PARAMETER' && (
+                <>
+                  <Field label="使用此版本的节点">
+                    <select
+                      value={entry.consumerNodeId ?? ''}
+                      disabled={!canEdit}
+                      onChange={(e) => update({ consumerNodeId: e.target.value || undefined })}
+                    >
+                      <option value="">所有路径</option>
+                      {consumers.map((n) => (
+                        <option key={n.id} value={n.id}>
+                          {n.name}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <GraphFieldValue
+                    project={project}
+                    field={{
+                      id: field + '.defaultArtifactId',
+                      name: '默认版本（可选）',
+                      type: 'ARTIFACT',
+                    }}
+                    scope={{ artifactDefinitionId: entry.artifactDefinitionId }}
+                    artifactInstancesOnly
+                    value={entry.defaultArtifactId}
+                    disabled={!canEdit}
+                    change={(value) =>
+                      update({
+                        defaultArtifactId:
+                          typeof value === 'string' ? value || undefined : undefined,
+                      })
+                    }
+                  />
+                </>
+              )}
               {source === 'FIXED' && (
                 <div data-graph-node-field={field + '.artifactId'}>
                   <GraphFieldValue

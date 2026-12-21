@@ -4,14 +4,17 @@ import (
 	"database/sql"
 	"errors"
 	"regexp"
+	"strings"
 
+	"github.com/Yui100901/veyops/internal/graphadvance"
 	"github.com/Yui100901/veyops/internal/taskworker"
 )
 
 type graphPathPlan struct {
-	Inputs  []taskworker.GraphInput
-	Outputs []taskworker.GraphPath
-	Images  []taskworker.GraphImage
+	Defaulted map[string]bool
+	Inputs    []taskworker.GraphInput
+	Outputs   []taskworker.GraphPath
+	Images    []taskworker.GraphImage
 }
 
 var graphInputKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
@@ -38,17 +41,21 @@ func (q *request) graphPathDefinition(project, id string) (taskworker.GraphPath,
 
 // Freeze all path entries inside the publication snapshot. No SSH connection
 // is opened while holding the project lock or streaming a batch preview.
-func (q *request) graphPathBindings(in graphStart, config, end object) (*graphPathPlan, error) {
+func (q *request) graphPathBindings(in graphStart, flow, config, end, env object) (*graphPathPlan, error) {
 	inputs, outputs := items(config["artifacts"]), items(end["artifacts"])
 	parameters := obj(in.inputs["parameters"])
 	if config["artifacts"] != nil && inputs == nil || end["artifacts"] != nil && outputs == nil || len(inputs) > 20 || len(outputs) > 20 {
 		return nil, reject(400, "产物列表无效")
 	}
-	ap := &graphPathPlan{}
+	inputs, err := graphadvance.ActiveInputs(flow, inputs, obj(env["variables"]), in.inputs["value"])
+	if err != nil {
+		return nil, reject(400, "请核对产物版本的使用节点和条件")
+	}
+	ap := &graphPathPlan{Defaulted: map[string]bool{}}
 	used, aliases, seen := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, raw := range inputs {
 		entry := obj(raw)
-		if !known(entry, "key", "artifactDefinitionId", "source", "artifactId") {
+		if !known(entry, "key", "artifactDefinitionId", "source", "artifactId", "consumerNodeId", "defaultArtifactId") {
 			return nil, controlRunUnavailable()
 		}
 		d, name, err := q.graphPathDefinition(in.project, field(entry, "artifactDefinitionId"))
@@ -123,6 +130,10 @@ func (q *request) graphPathBindings(in graphStart, config, end object) (*graphPa
 					return nil, reject(400, "运行参数与固定版本不能同时指定")
 				}
 				id = field(parameters, param)
+				if id == "" {
+					id = field(entry, "defaultArtifactId")
+					ap.Defaulted[param] = true
+				}
 				used[param] = true
 			}
 			if id == "" {
@@ -154,7 +165,7 @@ func (q *request) graphPathBindings(in graphStart, config, end object) (*graphPa
 		ap.Inputs = append(ap.Inputs, v)
 	}
 	for key := range parameters {
-		if key != "workspaceArtifactId" && !used[key] {
+		if key != "workspaceArtifactId" && !strings.HasPrefix(key, "input:") && !used[key] {
 			return nil, reject(400, "运行参数必须由流程入口声明")
 		}
 	}
@@ -211,6 +222,9 @@ func (ap *graphPathPlan) bind(plan, target, end object) error {
 		if err != nil {
 			return err
 		}
+		if ap.Defaulted[v.Parameter] {
+			item["usedDefault"] = true
+		}
 		plan["artifactInputs"] = append(items(plan["artifactInputs"]), item)
 	}
 	if len(ap.Outputs)+len(ap.Images) > 0 {
@@ -242,7 +256,7 @@ func publicGraphInputPaths(simple object) {
 	}
 	out := make([]any, 0, len(entries))
 	for _, v := range entries {
-		out = append(out, selectFields(obj(v), "key", "parameterId", "environmentVariable", "legacyEnvironmentVariable", "artifactDefinitionId", "kind", "name", "source", "artifactId", "sourceRunId"))
+		out = append(out, selectFields(obj(v), "key", "parameterId", "environmentVariable", "legacyEnvironmentVariable", "artifactDefinitionId", "kind", "name", "source", "artifactId", "sourceRunId", "usedDefault"))
 	}
 	simple["artifactInputs"] = out
 }

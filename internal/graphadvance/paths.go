@@ -24,6 +24,10 @@ func (c *commandSet) bindPaths(flow, simple object) error {
 	}
 	finish := obj(simple["finish"])
 	inputs, outputs := list(start["artifacts"]), list(end["artifacts"])
+	inputs, err := ActiveInputs(flow, inputs, obj(obj(simple["environment"])["variables"]), simple["value"])
+	if err != nil {
+		return err
+	}
 	if len(inputs) != len(list(simple["artifactInputs"])) || len(outputs) > 20 || len(inputs) > 20 ||
 		!reflect.DeepEqual(outputs, list(finish["artifacts"])) || !empty(end["pathArtifactDefinitionIds"]) {
 		return ErrUnsupported

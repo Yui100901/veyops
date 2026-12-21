@@ -111,6 +111,7 @@ func (l *referenceList) simple(s, n object) {
 	for i, v := range items(start["artifacts"]) {
 		f := fmt.Sprintf("start.artifacts.%d.", i)
 		add(f+"artifactDefinitionId", "ARTIFACT_DEFINITION", at(v, "artifactDefinitionId"))
+		add(f+"defaultArtifactId", "ARTIFACT", at(v, "defaultArtifactId"))
 		add(f+"artifactId", "ARTIFACT", at(v, "artifactId"))
 	}
 	for i, v := range items(end["artifacts"]) {

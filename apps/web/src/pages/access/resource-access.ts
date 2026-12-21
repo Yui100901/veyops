@@ -1,9 +1,11 @@
+import type { EntryParameter } from '../execution-graph/simplified-flow';
 export interface Resource {
   id: string;
   name: string;
 }
 
 export interface PublishedFlow extends Resource {
+  parameters?: EntryParameter[];
   version: number;
 }
 

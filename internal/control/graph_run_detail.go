@@ -76,7 +76,7 @@ func (q *request) graphRunDetail(project, run string) (object, error) {
 	result["definition"], result["nodes"], result["deliveries"] = flow, nodes, deliveries
 	result["environmentSet"] = snapshot["environmentSet"]
 	result["trigger"] = firstValue(snapshot["trigger"], object{"triggeredAt": row["createdAt"]})
-	maps.Copy(result, selectFields(snapshot, "parameterSources"))
+	maps.Copy(result, selectFields(snapshot, "parameterSources", "runNumber"))
 	result["inputs"] = publicRunInputs(flow, obj(snapshot["inputs"]))
 	result["outputs"] = object{}
 	for _, n := range items(flow["nodes"]) {
@@ -123,6 +123,9 @@ func (q *request) graphRunDetail(project, run string) (object, error) {
 			add(field(artifact, "id"))
 		}
 		add(field(obj(plan["release"]), "artifactId"))
+		if args := at(plan, "environment", "runtimeInputs"); args != nil {
+			result["runtimeInputs"] = args
+		}
 		result["simplified"] = publicRunPlan(row, flow, plan, nodes, artifacts)
 	}
 	result["artifactIds"] = ids

@@ -2221,11 +2221,19 @@ export function NodeOperationFields({
     (candidate) => downstream?.has(candidate.id) && effectiveNodeType(candidate) === 'BUILD',
   );
   const branch = node.condition ?? node.branch ?? node.switch;
-  const variableNames =
-    simplifiedStart?.variables
-      ?.filter(({ credentialId, value }) => !credentialId && value !== undefined)
-      .map(({ key }) => key)
-      .filter(Boolean) ?? [];
+  const variableNames = [
+    ...new Set(
+      [
+        ...(simplifiedStart?.variables ?? [])
+          .filter((v) => !v.credentialId && v.value !== undefined)
+          .map((v) => v.key),
+        ...(simplifiedStart?.environmentEntries ?? []).flatMap((v) =>
+          v.kind === 'VARIABLE' && !v.credentialId && v.value !== undefined ? [v.key] : [],
+        ),
+        ...(simplifiedStart?.parameters ?? []).map((v) => v.key),
+      ].filter(Boolean),
+    ),
+  ];
   function changeBranchSource(source: string) {
     const targetFact =
       source === 'target:OS'

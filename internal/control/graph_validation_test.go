@@ -92,6 +92,19 @@ func TestNativePublicationResources(t *testing.T) {
 			}
 		}
 		check()
+		config["parameters"] = []any{object{"key": "FLAG", "kind": "BOOLEAN", "defaultValue": false}}
+		check()
+		config["parameters"] = []any{object{"key": "VALUE", "kind": "TEXT", "useVariable": true}}
+		check("start.parameters")
+		delete(config, "parameters")
+		input["source"] = "RUN_PARAMETER"
+		delete(input, "artifactId")
+		input["defaultArtifactId"] = fixed
+		check()
+		input["defaultArtifactId"] = uuid.NewString()
+		check("start.artifacts.0.defaultArtifactId")
+		delete(input, "defaultArtifactId")
+		input["source"], input["artifactId"] = "FIXED", fixed
 		revision := object{"expectedRevision": 1}
 		// Both the interactive validator and the locked writer must reject
 		// malformed fields, even if an attacker supplies a separate projection.

@@ -135,6 +135,9 @@ func (q *request) prepareGraphRetry(retry *graphRetry) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !reflect.DeepEqual(at(simple, "environment", "runtimeInputs"), at(plan.snapshot, "simplified", "environment", "runtimeInputs")) {
+		return nil, reject(409, "运行参数值或来源已变化，请重新预览并创建新批次")
+	}
 	if !sameRetrySources(simple, obj(plan.snapshot["simplified"])) {
 		return nil, reject(409, "源码或产物已变化，请重新预览并创建新批次")
 	}

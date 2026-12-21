@@ -1,3 +1,9 @@
+import {
+  ParameterControl,
+  ParameterReceipt,
+  needsParameter,
+} from '../execution-graph/EntryParameters';
+import type { RuntimeInput } from '../execution-graph/simplified-flow';
 import { useState } from 'react';
 import { Play, Terminal } from 'lucide-react';
 import { formatTime, message, post, refreshResourceLists, useResource } from '../../api';
@@ -249,6 +255,7 @@ export default function AccessWorkspace({ user }: { user: User }) {
 
 type ActionProps = { onClose: () => void; onSubmitted: Completed };
 interface Preview {
+  runtimeInputs?: RuntimeInput[];
   baseline?: DeploymentBaseline;
   artifactFingerprints?: string[];
   protected: boolean;
@@ -276,11 +283,13 @@ function RunDialog({
   const [reason, setReason] = useState('');
   const [workspaceId, setWorkspaceId] = useState('');
   const [artifacts, setArtifacts] = useState<Array<{ key: string; id: string }>>([]);
+  const [args, setArgs] = useState<Record<string, string | boolean | undefined>>({});
   const parameters: Record<string, string> = {};
   if (workspaceId.trim()) parameters.workspaceArtifactId = workspaceId.trim();
   for (const item of artifacts) parameters['artifact:' + item.key.trim()] = item.id.trim();
   const invalidId = Object.values(parameters).some((id) => id && !artifactIdPattern.test(id));
   const invalidArtifacts =
+    flow?.parameters?.some((p) => needsParameter(p, args[p.key])) ||
     invalidId ||
     artifacts.some((item) => !item.key.trim() || !item.id.trim()) ||
     new Set(artifacts.map((item) => item.key.trim())).size !== artifacts.length;
@@ -299,7 +308,14 @@ function RunDialog({
       version: flow.version,
       inputs: {
         value: value || undefined,
-        parameters: Object.keys(parameters).length ? parameters : undefined,
+        parameters: {
+          ...parameters,
+          ...Object.fromEntries(
+            (flow.parameters ?? [])
+              .filter((p) => args[p.key] !== undefined)
+              .map((p) => ['input:' + p.key, args[p.key]]),
+          ),
+        },
       },
     };
     try {
@@ -354,7 +370,13 @@ function RunDialog({
             required
             value={flowId}
             disabled={busy || !!preview}
-            onChange={(e) => setFlow(e.target.value)}
+            onChange={(e) => {
+              setArgs({});
+              setArtifacts([]);
+              setWorkspaceId('');
+              setValue('');
+              setFlow(e.target.value);
+            }}
           >
             <option value="">选择入口</option>
             {flows.map((f) => (
@@ -379,6 +401,16 @@ function RunDialog({
             ))}
           </select>
         </Field>
+        {!preview &&
+          flow?.parameters?.map((p) => (
+            <ParameterControl
+              key={p.key}
+              param={p}
+              disabled={busy}
+              value={args[p.key]}
+              change={(v) => setArgs({ ...args, [p.key]: v })}
+            />
+          ))}
         <Field label="条件值（可选）">
           <input
             value={value}
@@ -482,6 +514,7 @@ function RunDialog({
               {!!preview.artifactFingerprints?.length && (
                 <p>目标产物指纹 · {preview.artifactFingerprints.join('、')}</p>
               )}
+              <ParameterReceipt inputs={preview.runtimeInputs} />
               <strong>执行步骤</strong>
               <ol>
                 {preview.steps.map((step, i) => (

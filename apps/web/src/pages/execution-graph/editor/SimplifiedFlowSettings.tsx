@@ -1,3 +1,4 @@
+import { EntryParameterEditor } from '../EntryParameters';
 import { Plus } from 'lucide-react';
 import { useContext, useId, useState } from 'react';
 import { EditableCombobox } from '../../../EditableCombobox';
@@ -273,6 +274,18 @@ export function SimplifiedStartSettings({
           )}
         </p>
       </div>
+      <EntryParameterEditor
+        parameters={start.parameters}
+        canEdit={canEdit}
+        variables={[
+          ...new Set(
+            environmentEntries.flatMap((e) =>
+              e.kind === 'VARIABLE' && !e.credentialId && e.value !== undefined ? [e.key] : [],
+            ),
+          ),
+        ]}
+        change={(parameters) => patchStart({ parameters })}
+      />
       <details className="graph-field-card" data-graph-node-field="start.scheduling">
         <summary>入口调度 · {modes[scheduling.mode]}</summary>
         <Field label="并发策略" hint="仍受服务器并发上限、发布审批和同一部署目标写入保护约束。">
@@ -539,6 +552,9 @@ export function SimplifiedStartSettings({
       )}
       {project.id && (
         <SimplifiedArtifactInputs
+          consumers={flowNodes.filter((n) =>
+            ['SHELL', 'BUILD', 'CHECK'].includes(effectiveNodeType(n)),
+          )}
           entries={start.artifacts ?? []}
           project={project}
           serviceId={serviceId}

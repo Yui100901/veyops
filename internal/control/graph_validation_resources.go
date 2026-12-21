@@ -189,6 +189,9 @@ func (index graphResourceIndex) checkFlowArtifacts(flow, start object) object {
 			}
 			variables[name] = true
 		}
+		if fallback := field(input, "defaultArtifactId"); fallback != "" && index["ARTIFACT"][fallback]["artifact_definition_id"] != id {
+			return validationIssue(flow, start, prefix+"defaultArtifactId", "默认版本不可用或不属于所选产物")
+		}
 		if input["source"] == "FIXED" && index["ARTIFACT"][field(input, "artifactId")]["artifact_definition_id"] != id {
 			return validationIssue(flow, start, prefix+"artifactId", "固定版本不可用或不属于所选产物")
 		}

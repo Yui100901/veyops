@@ -80,7 +80,7 @@ func (q *request) buildAccess(r *graphRule, flow, meta object, ids []string, tar
 			return nil, reject(400, "授权须选择已发布入口的实际构建、安装、检查或命令步骤")
 		}
 		dest := g.NodeID + "/" + g.Step + "/"
-		if keys[dest+g.Key] || at(plans[0].snapshot, "simplified", "environment", "variables", g.Key) != nil {
+		if keys[dest+g.Key] || findObject(items(start["parameters"]), "key", g.Key) != nil || at(plans[0].snapshot, "simplified", "environment", "variables", g.Key) != nil {
 			return nil, reject(400, "构建凭据变量重复或会覆盖现有变量")
 		}
 		keys[dest+g.Key] = true

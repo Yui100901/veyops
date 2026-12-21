@@ -73,7 +73,22 @@ function ExecutionGraphVariableList({
     );
   if (startNode)
     fixed.push(
-      { name: 'VEYOPS_FLOW_RUN_ID', detail: '运行时生成的执行 ID', source: '本次执行' },
+      { name: 'VEYOPS_FLOW_ID', value: startNode.id, source: '本次入口' },
+      { name: 'VEYOPS_FLOW_NAME', value: startNode.name, source: '本次入口' },
+      { name: 'VEYOPS_GRAPH_VERSION', detail: '本次采用的发布版本', source: '本次执行' },
+      { name: 'VEYOPS_RUN_NUMBER', detail: '项目内序号，批量按服务器分配', source: '本次执行' },
+      { name: 'VEYOPS_RUN_URL', detail: '站内相对链接，需运行查看权限', source: '本次执行' },
+      { name: 'VEYOPS_ENVIRONMENT_ID', detail: '通过发布环境发起时提供', source: '授权范围' },
+      { name: 'VEYOPS_TRIGGER_TYPE', detail: '手动为 MANUAL，自动取规则类型', source: '触发规则' },
+      { name: 'VEYOPS_TRIGGERED_AT', detail: '自动触发时间，毫秒', source: '触发规则' },
+      { name: 'VEYOPS_TRIGGER_EVENT_ID', detail: '已受理的触发事件编号', source: '触发规则' },
+      { name: 'VEYOPS_UPSTREAM_RUN_ID', detail: '上游运行成功或结束时提供', source: '上游入口' },
+      { name: 'VEYOPS_TRIGGER_REF', detail: '事件引用，可能不同于实际检出', source: '触发规则' },
+      {
+        name: 'VEYOPS_TRIGGER_COMMIT_SHA',
+        detail: '事件指向的提交，独立于实际检出',
+        source: '触发规则',
+      },
       { name: 'VEYOPS_RUN_ID', detail: '本次执行 ID', source: '命令工作区' },
       { name: 'VEYOPS_WORKSPACE', detail: '目标服务器上的工作区绝对路径', source: '命令工作区' },
       { name: 'VEYOPS_IMAGE_TAG', detail: 'run-<执行 ID>', source: '本次执行' },
@@ -93,6 +108,31 @@ function ExecutionGraphVariableList({
       source,
       value: commit,
       detail: commit === undefined ? `运行时解析实际提交（${refDescription}）` : undefined,
+    });
+  }
+  if (firstRepository || start?.workspaceRebuild) {
+    const source = '首项源码或历史目录';
+    if (!firstRepository)
+      fixed.push({ name: 'VEYOPS_GIT_COMMIT_SHA', source, detail: '归档中记录的首项实际提交' });
+    fixed.push(
+      { name: 'VEYOPS_GIT_REF', source, detail: '实际完整引用或固定提交' },
+      { name: 'VEYOPS_GIT_BRANCH', source, detail: '仅分支检出时提供' },
+      { name: 'VEYOPS_GIT_TAG', source, detail: '仅标签检出时提供' },
+    );
+    start?.sources?.forEach((entry, index) => {
+      const source =
+        '源码 ' +
+        (index + 1) +
+        ' · ' +
+        (project.repositories.find((r) => r.id === entry.repositoryId)?.name ?? entry.id);
+      for (const [suffix, detail] of Object.entries({
+        COMMIT_SHA: '实际提交',
+        REF: '实际引用',
+        DIRECTORY: '工作区相对目录',
+        REPOSITORY_ID: '仓库 ID',
+      })) {
+        fixed.push({ name: 'VEYOPS_GIT_' + (index + 1) + '_' + suffix, source, detail });
+      }
     });
   }
   const artifacts = new Map(definitions.data?.map((definition) => [definition.id, definition]));
@@ -151,6 +191,13 @@ function ExecutionGraphVariableList({
       else indicatePossibleOverride('变量集合可能覆盖此值');
     }
   }
+  for (const p of start?.parameters ?? [])
+    if (p.key)
+      variables.set(p.key, {
+        name: p.key,
+        source: '运行参数',
+        detail: p.help || p.label || '预览时核对最终值',
+      });
   const rows = new Map([...fixed, ...variables.values()].map((row) => [row.name, row]));
   const files = entries.flatMap((entry) =>
     entry.kind === 'FILE' && entry.path ? [entry.path] : [],

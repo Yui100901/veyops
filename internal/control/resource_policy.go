@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Yui100901/veyops/internal/graphdraft"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
@@ -116,9 +117,10 @@ func (a *API) resourcePolicyRoutes(r chi.Router) {
 }
 
 type resourceFlow struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Version int64  `json:"version"`
+	Parameters []graphdraft.RunParameter `json:"parameters,omitempty"`
+	ID         string                    `json:"id"`
+	Name       string                    `json:"name"`
+	Version    int64                     `json:"version"`
 }
 
 type resourceProject struct {
@@ -220,14 +222,19 @@ func (q *request) resourceCatalog(scope resourceScope) (resourceCatalog, error) 
 		if version, ok := row["version"].(int64); ok && (!scope.Restricted || len(allowedFlows[p.ID]) > 0) {
 			var def struct {
 				Canvas struct{ Model string }
-				Flows  []struct{ ID, Name, Model string }
+				Flows  []struct {
+					ID, Name, Model string
+					Nodes           []any
+				}
 			}
 			if err := json.Unmarshal([]byte(field(row, "definition_json")), &def); err != nil {
 				return c, err
 			}
 			for _, f := range def.Flows {
 				if def.Canvas.Model == "FLOW_V2" && f.Model == "FLOW_V2" && (!scope.Restricted || slices.Contains(allowedFlows[p.ID], f.ID)) {
-					p.Flows = append(p.Flows, resourceFlow{ID: f.ID, Name: f.Name, Version: version})
+					start := obj(findObject(f.Nodes, "type", "START")["start"])
+					args, _ := graphdraft.ReadRunParameters(start)
+					p.Flows = append(p.Flows, resourceFlow{ID: f.ID, Name: f.Name, Version: version, Parameters: args})
 				}
 			}
 		}

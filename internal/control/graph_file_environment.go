@@ -153,6 +153,9 @@ func (p *graphFilePlan) bind(plan, base object, entries []any, pin graphGitPin) 
 			entries[req.index] = summary
 		}
 		for _, key := range f.Keys {
+			if findObject(items(env["runtimeInputs"]), "key", key) != nil {
+				return nil, nil, reject(400, "仓库文件与运行参数同名，请调整变量名")
+			}
 			if writers[key] == nil {
 				writers[key] = slices.Clone(p.writers[key])
 			}

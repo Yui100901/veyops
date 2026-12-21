@@ -1,3 +1,4 @@
+import { ParameterReceipt } from '../EntryParameters';
 import type { ProjectDetail } from '../../../models';
 import { formatTime } from '../../../api';
 import { graphNodeLabels } from '../execution-graph-definition';
@@ -759,6 +760,7 @@ export function SimplifiedPlanDetails({
   const hasWorkspace = Boolean(source || plan.workspacePath || plan.sources?.length);
   return (
     <>
+      <ParameterReceipt inputs={plan.runtimeInputs} />
       {Boolean(plan.environmentEntries?.length) && (
         <section>
           <h4>环境变量加载顺序</h4>
@@ -832,7 +834,16 @@ export function SimplifiedPlanDetails({
                   >
                     {name}
                   </a>
-                  {' · ' + artifactKindLabel(kind) + ' · ' + simplifiedArtifactSourceLabels[source]}
+                  {' · ' +
+                    artifactKindLabel(kind) +
+                    ' · ' +
+                    (input.usedDefault ? '入口默认版本' : simplifiedArtifactSourceLabels[source])}
+                  {artifactId && (
+                    <>
+                      {' '}
+                      · <code>{artifactId}</code>
+                    </>
+                  )}
                   {input.sourceRunId && (
                     <>
                       {' · '}

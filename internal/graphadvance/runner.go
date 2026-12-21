@@ -211,6 +211,8 @@ type execution struct {
 	access                                          *taskworker.BuildAccess
 	schedule                                        *runledger.Entry
 	fence                                           *runledger.Fence
+	flowName, environmentID                         string
+	number                                          int64
 	trigger                                         object
 	owner, marker                                   string
 	workspace                                       sql.NullString
@@ -245,7 +247,7 @@ func (r *Runner) load(ctx context.Context, tx *sql.Tx, id, project string) (*exe
 
 func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project string, lock bool) (*execution, error) {
 	// Always recover from the frozen publication, even if it is now retired.
-	query := `select r.project_id,r.graph_id,r.version,r.flow_id,r.status,r.parent_run_id,r.configuration_hash,
+	query := `select r.project_id,r.graph_id,r.version,r.flow_id,r.flow_name,r.status,r.parent_run_id,r.configuration_hash,
   r.execution_server_id,r.execution_admitted_at,r.inputs_json,v.definition_json,r.created_by,r.workspace_path,
   (r.task_id is not null or r.operation_schedule_run_id is not null
    or v.operation_plan_version_id is not null)
@@ -262,7 +264,7 @@ func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project strin
 	run := &execution{id: id, nodes: map[string]*nodeRun{}}
 	var snapshotJSON, definitionJSON string
 	var external bool
-	err := tx.QueryRowContext(ctx, query, args...).Scan(&run.project, &run.graph, &run.version, &run.flow, &run.status, &run.parent, &run.configuration, &run.host, &run.admitted, &snapshotJSON, &definitionJSON, &run.owner, &run.workspace, &external)
+	err := tx.QueryRowContext(ctx, query, args...).Scan(&run.project, &run.graph, &run.version, &run.flow, &run.flowName, &run.status, &run.parent, &run.configuration, &run.host, &run.admitted, &snapshotJSON, &definitionJSON, &run.owner, &run.workspace, &external)
 	if err != nil {
 		return nil, err
 	}
@@ -298,6 +300,8 @@ func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project strin
 		run.fence = meta.DeploymentFence
 	}
 	run.trigger = obj(snapshot["trigger"])
+	run.environmentID = text(snapshot["resourceEnvironmentId"])
+	run.number = seconds(snapshot["runNumber"], 1<<53-1)
 	// The FIFO owner must be the server frozen in the plan. Missing or
 	// replaced execution_server_id must not silently bypass that queue.
 	if value := obj(snapshot["simplified"])["placement"]; value != nil {

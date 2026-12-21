@@ -125,7 +125,7 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 	src, err := q.controlSource(in, result)
 	if err != nil {
 		var issue *problem
-		if in.defaults && errors.As(err, &issue) && issue.status == 400 && issue.planIssue["code"] == "ARTIFACT" {
+		if in.defaults && errors.As(err, &issue) && issue.status == 400 && (issue.planIssue["code"] == "ARTIFACT" || issue.planIssue["code"] == "INPUT") {
 			return &controlRunPlan{confirm: object{"outcome": "NEEDS_CONFIRMATION", "version": in.version, "nodeId": start["id"], "reason": issue.message}}, nil
 		}
 		return nil, err
@@ -175,7 +175,7 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 			}
 		}
 	}
-	if config != nil && !known(config, "execution", "environmentSetId", "environmentEntries", "variables", "workspaceRebuild", "sources", "artifacts", "release", "dotenv", "deployment", "scheduling") ||
+	if config != nil && !known(config, "execution", "environmentSetId", "environmentEntries", "variables", "workspaceRebuild", "sources", "artifacts", "release", "dotenv", "deployment", "scheduling", "parameters") ||
 		end != nil && !known(end, "workspaceRetention", "artifacts") {
 		return nil, controlRunUnavailable()
 	}
@@ -195,6 +195,9 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 	if err != nil {
 		return nil, err
 	}
+	if err := resolveRunParameters(in, config, env); err != nil {
+		return nil, err
+	}
 	if in.triggerType != "" && len(obj(env["secretVariables"])) > 0 {
 		return nil, reject(400, "自动执行不能使用敏感变量")
 	}
@@ -212,7 +215,7 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 			return nil, err
 		}
 	}
-	artifacts, err := q.graphPathBindings(in, config, end)
+	artifacts, err := q.graphPathBindings(in, flow, config, end, env)
 	if err != nil {
 		return nil, err
 	}
@@ -241,6 +244,9 @@ func (src *controlRunSource) plan(in graphStart, target object, commit bool) (*c
 	}
 	env, entries, err = src.files.bind(plan, env, entries, in.gitPins[server])
 	if err != nil {
+		return nil, err
+	}
+	if err := ensureInputSources(env); err != nil {
 		return nil, err
 	}
 	if src.history != nil {
@@ -353,6 +359,9 @@ func (p *controlRunPlan) previewData(in graphStart) object {
 	plan := obj(p.snapshot["simplified"])
 	target := obj(at(plan, "placement", "target"))
 	simple := selectFields(plan, "targetFacts", "dotenv", "environmentEntries", "finish", "artifactInputs", "pathArtifacts", "serviceId", "deployment", "scheduling")
+	if args := at(plan, "environment", "runtimeInputs"); args != nil {
+		simple["runtimeInputs"] = args
+	}
 	sources, checkouts := graphGitPreview(plan, p.flow)
 	simple["sources"] = sources
 	publicGraphInputPaths(simple)

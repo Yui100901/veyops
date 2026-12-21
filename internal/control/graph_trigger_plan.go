@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Yui100901/veyops/internal/graphdraft"
 	"github.com/Yui100901/veyops/internal/taskworker"
 	"github.com/google/uuid"
 )
@@ -284,8 +285,7 @@ func triggerMatches(cfg, meta object) bool {
 		(cfg["ref"] == nil || cfg["ref"] == meta["ref"]) && strings.HasPrefix(field(meta, "ref"), field(cfg, "refPrefix"))
 }
 
-// FLOW_V2 exposes version selectors for manually selected artifact inputs.
-// Only explicit fixed IDs can satisfy those inputs in an unattended run.
+// Only explicitly configured constants may supplement the published defaults.
 func triggerArtifactParameters(flow, mappings object) (object, error) {
 	allowed := map[string]bool{}
 	if rt := catalogRuntime(flow); rt["supportsWorkspaceInput"] == true && rt["needsWorkspaceInput"] == false {
@@ -302,9 +302,24 @@ func triggerArtifactParameters(flow, mappings object) (object, error) {
 			allowed["artifact:"+key] = true
 		}
 	}
+	defs, err := graphdraft.ReadRunParameters(obj(start["start"]))
+	if err != nil {
+		return nil, reject(400, err.Error())
+	}
+	declared := map[string]graphdraft.RunParameter{}
+	for _, p := range defs {
+		declared["input:"+p.Key] = p
+	}
 	params := object{}
 	for key, raw := range mappings {
 		m := obj(raw)
+		if p, ok := declared[key]; ok {
+			if !known(m, "source", "value") || m["source"] != "VALUE" || !p.Valid(m["value"]) {
+				return nil, reject(400, "请为运行参数提供符合声明的固定值")
+			}
+			params[key] = m["value"]
+			continue
+		}
 		if !allowed[key] || !known(m, "source", "value") || m["source"] != "VALUE" || !catalogRunID.MatchString(field(m, "value")) {
 			return nil, reject(400, "触发参数只能为开始节点的手动产物输入指定固定版本")
 		}

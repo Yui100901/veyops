@@ -199,7 +199,7 @@ func (q *request) scopedPlan(in *scopedRun, commit bool) (*controlRunPlan, objec
 	}
 	digest := selectionHash([]any{actor, scope.Revision, env.ID, env.Revision, in.project, in.flowID, in.version, in.inputs, flowHash, plan.digest, policy.Revision, review.Baseline})
 	return plan, object{"environmentId": env.ID, "projectId": in.project, "flowId": in.flowID, "serverId": plan.server,
-		"version": in.version, "configurationHash": digest, "baseline": review.Baseline, "artifactIds": review.ArtifactIDs, "artifactFingerprints": review.ArtifactFingerprints, "commitShas": review.CommitSHAs, "steps": steps, "protected": policy.EnvironmentID != ""}, nil
+		"version": in.version, "configurationHash": digest, "baseline": review.Baseline, "artifactIds": review.ArtifactIDs, "artifactFingerprints": review.ArtifactFingerprints, "runtimeInputs": review.RuntimeInputs, "commitShas": review.CommitSHAs, "steps": steps, "protected": policy.EnvironmentID != ""}, nil
 }
 
 func (q *request) insertScopedRun(in *scopedRun, plan *controlRunPlan, preview object, id string) error {
