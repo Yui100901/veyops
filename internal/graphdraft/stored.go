@@ -220,6 +220,31 @@ func legacyCanvas(flows []any) Object {
 			if n["type"] == "START" {
 				n["name"] = flow["name"]
 			}
+			if start, ok := n["start"].(Object); ok {
+				start = maps.Clone(start)
+				if d, ok := start["deployment"].(Object); ok {
+					d = maps.Clone(d)
+					for _, k := range []string{"writeNodeId", "verificationNodeId"} {
+						if id, ok := d[k].(string); ok {
+							d[k] = ids.id(id)
+						}
+					}
+					start["deployment"] = d
+				}
+				if entries := list(start, "artifacts"); entries != nil {
+					copyEntries := append([]any{}, entries...)
+					for i, entry := range entries {
+						input, _ := entry.(Object)
+						if id, ok := input["consumerNodeId"].(string); ok {
+							ref := maps.Clone(input)
+							ref["consumerNodeId"] = ids.id(id)
+							copyEntries[i] = ref
+						}
+					}
+					start["artifacts"] = copyEntries
+				}
+				n["start"] = start
+			}
 			if a, ok := n["approval"].(Object); ok {
 				a = maps.Clone(a)
 				for _, k := range []string{"buildNodeId", "releaseNodeId"} {

@@ -248,7 +248,7 @@ func (q *request) deployedArtifacts(project, server string, state runledger.Stat
 		return ids, nil
 	}
 	applied := state.Applied
-	if state.Unknown {
+	if state.Unknown || state.Owner != "" {
 		applied = ""
 	}
 	current, err := lookup(applied)

@@ -117,6 +117,7 @@ func (a *API) resourcePolicyRoutes(r chi.Router) {
 }
 
 type resourceFlow struct {
+	DeployOnly     bool                      `json:"deployOnly,omitempty"`
 	ArtifactInputs []deliverySelector        `json:"artifactInputs,omitempty"`
 	Parameters     []graphdraft.RunParameter `json:"parameters,omitempty"`
 	ID             string                    `json:"id"`
@@ -235,7 +236,14 @@ func (q *request) resourceCatalog(scope resourceScope) (resourceCatalog, error) 
 				if def.Canvas.Model == "FLOW_V2" && f.Model == "FLOW_V2" && (!scope.Restricted || slices.Contains(allowedFlows[p.ID], f.ID)) {
 					start := obj(findObject(f.Nodes, "type", "START")["start"])
 					args, _ := graphdraft.ReadRunParameters(start)
-					p.Flows = append(p.Flows, resourceFlow{ID: f.ID, Name: f.Name, Version: version, Parameters: args, ArtifactInputs: memberInputs(object{"nodes": f.Nodes, "edges": f.Edges}, start)})
+					inputs := memberInputs(object{"nodes": f.Nodes, "edges": f.Edges}, start)
+					only := len(inputs) > 0 && len(items(start["sources"])) == 0 && findObject(f.Nodes, "type", "BUILD") == nil && findObject(f.Nodes, "type", "CHECKOUT") == nil
+					for _, input := range inputs {
+						if input.Parameter == "workspaceArtifactId" {
+							only = false
+						}
+					}
+					p.Flows = append(p.Flows, resourceFlow{ID: f.ID, Name: f.Name, Version: version, Parameters: args, ArtifactInputs: inputs, DeployOnly: only})
 				}
 			}
 		}

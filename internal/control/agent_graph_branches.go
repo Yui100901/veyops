@@ -232,6 +232,7 @@ func (g *agentFlow) checks(args object, key string) error {
 	if !optionalDraftList(args, key, 20) {
 		return draftInputHint(key + " 需要检查列表，最多 20 项。")
 	}
+	before := len(g.nodes)
 	for i, raw := range items(args[key]) {
 		if key == "postDeployChecks" && args["deployCommand"] == nil {
 			return draftInputHint("独立的部署后检查需要同一入口的 deployCommand。")
@@ -244,6 +245,14 @@ func (g *agentFlow) checks(args object, key string) error {
 			return err
 		}
 		g.add("CHECK", field(step, "name"))["shell"] = selectFields(step, "command", "directory")
+	}
+	if key == "postDeployChecks" && before > 0 && len(g.nodes) > before && g.nodes[before-1]["operation"] == "SHELL" {
+		start := obj(g.nodes[0]["start"])
+		deployment := object{"writeNodeId": g.nodes[before-1]["id"], "verificationNodeId": g.nodes[len(g.nodes)-1]["id"]}
+		if at(start, "release", "serviceId") == nil {
+			deployment["scope"] = "project-default"
+		}
+		start["deployment"] = deployment
 	}
 	return nil
 }

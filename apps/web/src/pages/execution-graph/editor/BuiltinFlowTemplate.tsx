@@ -142,7 +142,7 @@ export function BuiltinFlowTemplate({
   const verifyField = (value: string, change: (cmd: string) => void) => (
     <Field
       label="部署后业务检查（可选）"
-      hint="将生成独立检查节点。请使用非零退出码表示失败，不要填写凭据。"
+      hint="生成独立检查并作为本次业务验证。未选服务时使用共享范围 project-default，请在发布前核对。失败请返回非零退出码，不要填写凭据。"
     >
       <textarea rows={2} value={value} onChange={(e) => change(e.target.value)} />
     </Field>

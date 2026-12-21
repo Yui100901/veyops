@@ -1,3 +1,4 @@
+import { DeploymentOutcome, type DeploymentResult } from '../../access/DeploymentOutcome';
 import { ParameterReceipt } from '../EntryParameters';
 import type { RuntimeInput } from '../simplified-flow';
 import { batchHref } from './ReleaseBatch';
@@ -123,6 +124,7 @@ interface RunNode {
   };
 }
 interface RunDetail extends GraphRun {
+  deploymentResult?: DeploymentResult;
   runNumber?: number;
   runtimeInputs?: RuntimeInput[];
   nodes: RunNode[];
@@ -691,6 +693,7 @@ export function ExecutionGraphRunDetails({
                   {formatTime(item.createdAt)}
                 </small>
               </div>
+              {item.deploymentResult && <DeploymentOutcome result={item.deploymentResult} />}
               {item.schedule?.replacement ? (
                 <p role="status">
                   {item.schedule.replacement.reason} ·{' '}

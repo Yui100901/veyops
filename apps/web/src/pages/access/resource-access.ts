@@ -13,6 +13,7 @@ export type ArtifactInput = {
 };
 
 export interface PublishedFlow extends Resource {
+  deployOnly?: boolean;
   artifactInputs?: ArtifactInput[];
   parameters?: EntryParameter[];
   version: number;

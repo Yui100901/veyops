@@ -218,6 +218,7 @@ type runtimeLogFixture struct {
 	info                  atomic.Int32
 	revoke                func()
 	engineAction          func(http.ResponseWriter, *http.Request, string) bool
+	exactCommand          bool // Fixtures executing the command must keep its original shell quoting.
 	unitAction            func(ssh.Channel, string) bool
 }
 
@@ -340,6 +341,9 @@ func (f *runtimeLogFixture) unit(t *testing.T, ch ssh.Channel, req *ssh.Request)
 	defer ch.Close()
 	code := uint32(0)
 	cmd := strings.ReplaceAll(p.Command, "'\\''", "'")
+	if f.exactCommand {
+		cmd = p.Command
+	}
 	if strings.Contains(cmd, "VEYOPS_IMAGE_LOCKED") {
 		fmt.Fprintln(ch, "VEYOPS_IMAGE_LOCKED")
 		buf := make([]byte, len("release\n"))

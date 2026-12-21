@@ -67,6 +67,7 @@ export function ScopedVersionPicker({
   value,
   change,
   disabled,
+  recovery,
   readOnly,
 }: {
   input: ArtifactInput;
@@ -76,9 +77,10 @@ export function ScopedVersionPicker({
   value?: ScopedVersion;
   change: (item?: ScopedVersion) => void;
   disabled: boolean;
+  recovery?: boolean;
   readOnly: boolean;
 }) {
-  const [filter, setFilter] = useState('');
+  const [filter, setFilter] = useState(recovery ? 'VERIFIED' : '');
   const page = useChoicePage<ScopedVersion>(
     '/access/artifacts',
     new URLSearchParams({
@@ -101,7 +103,11 @@ export function ScopedVersionPicker({
         {input.required ? '（必填）' : input.hasDefault ? '（可使用默认版本）' : '（按分支选择）'}
       </legend>
       <Field label="版本筛选">
-        <select disabled={disabled} value={filter} onChange={(e) => setFilter(e.target.value)}>
+        <select
+          disabled={disabled || recovery}
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+        >
           <option value="">全部授权版本</option>
           {!readOnly && <option value="AVAILABLE">可交付</option>}
           {input.parameterId !== 'workspaceArtifactId' && (
@@ -119,10 +125,10 @@ export function ScopedVersionPicker({
       {!readOnly && (
         <ResourceSelect
           label="交付版本"
-          required={input.required}
+          required={input.required || recovery}
           disabled={disabled || page.loading}
           options={choices.map((item) => ({ id: item.id, name: title(item) }))}
-          empty={input.hasDefault ? '使用入口默认版本' : '请选择版本'}
+          empty={!recovery && input.hasDefault ? '使用入口默认版本' : '请选择版本'}
           value={value?.id}
           change={(id) => change(choices.find((item) => item.id === id))}
         />
