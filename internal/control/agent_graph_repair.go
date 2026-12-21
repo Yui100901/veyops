@@ -52,7 +52,9 @@ func nextDraftRepair(receipt object) *draftRepairPlan {
 		case "POLL", "PUSH", "TIMER", "TAG", "PRODUCER":
 			add("triggers")
 		case "UPSTREAM_SUCCESS":
-			if len(items(p.base["downstream"])) == 0 {
+			if c.Match == "SUCCESS" {
+				add("triggers")
+			} else if len(items(p.base["downstream"])) == 0 {
 				if len(items(p.base["artifactInputs"])) > 0 {
 					add("triggers", "artifactInputs")
 				} else {
