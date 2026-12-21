@@ -109,11 +109,18 @@ func (q *request) graphStartRequest(defaults, preview, batch bool) (graphStart, 
 
 func validateGraphInputs(inputs object) error {
 	if !known(inputs, "parameters", "value", "serverIds") ||
-		inputs["parameters"] != nil && (obj(inputs["parameters"]) == nil || len(obj(inputs["parameters"])) > 21) {
+		inputs["parameters"] != nil && (obj(inputs["parameters"]) == nil || len(obj(inputs["parameters"])) > 33) {
 		return reject(400, "运行参数必须由流程入口声明，环境变量请在开始节点配置")
 	}
 	for key, value := range obj(inputs["parameters"]) {
 		id, ok := value.(string)
+		if name, entry := strings.CutPrefix(key, "input:"); entry {
+			_, boolean := value.(bool)
+			if len(name) > 64 || !variableName.MatchString(name) || !boolean && (!ok || !validText(id, 0, 500)) {
+				return reject(400, "运行参数类型或格式无效")
+			}
+			continue
+		}
 		if key != "workspaceArtifactId" && !strings.HasPrefix(key, "artifact:") || len(key) > 80 || !ok || !buildFilterID(id) {
 			return reject(400, "运行参数必须由流程入口声明，环境变量请在开始节点配置")
 		}

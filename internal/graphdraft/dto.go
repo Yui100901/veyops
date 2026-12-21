@@ -253,6 +253,16 @@ func dtoEnvironmentEntry(v any) *Issue {
 }
 
 var dtoStart = dtoObject("", dtoFields{
+	"parameters": dtoList(0, 12, dtoObject("key kind", dtoFields{
+		"key": dtoText(1, 64), "kind": dtoOneOf("TEXT", "SELECT", "BOOLEAN"), "label": dtoText(0, 80), "help": dtoText(0, 240),
+		"options": dtoUnique(1, 20, dtoText(1, 80)), "maxLength": dtoInt(1, 500), "required": dtoBool, "useVariable": dtoBool,
+		"defaultValue": func(v any) *Issue {
+			if _, ok := v.(bool); ok {
+				return nil
+			}
+			return dtoText(0, 500)(v)
+		},
+	})),
 	"scheduling": dtoObject("mode", dtoFields{
 		"mode":   dtoOneOf("PARALLEL", "FIFO", "LATEST", "CANCEL_SAFE"),
 		"scope":  dtoOneOf("FLOW", "REF", "TARGET", "REF_TARGET"),
@@ -280,7 +290,7 @@ var dtoStart = dtoObject("", dtoFields{
 	}),
 	"artifacts": dtoList(0, 20, dtoObject("artifactDefinitionId", dtoFields{
 		"key": dtoMatches("^[A-Z][A-Z0-9_]{0,63}$"), "artifactDefinitionId": dtoUUID,
-		"source": dtoOneOf("CURRENT", "FIXED", "UPSTREAM", "RUN_PARAMETER"), "artifactId": dtoUUID,
+		"source": dtoOneOf("CURRENT", "FIXED", "UPSTREAM", "RUN_PARAMETER"), "artifactId": dtoUUID, "consumerNodeId": dtoID, "defaultArtifactId": dtoUUID,
 	})),
 	"environmentEntries": dtoList(0, 40, dtoEnvironmentEntry),
 	"environmentSetId":   dtoUUID,

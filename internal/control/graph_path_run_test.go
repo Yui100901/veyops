@@ -154,6 +154,13 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 		if version >= 2 && version <= 6 {
 			obj(at(items(flow["nodes"])[0], "start"))["release"] = object{"serviceId": service}
 		}
+		if version == 92 || version == 93 {
+			nodes := items(flow["nodes"])
+			start := obj(at(nodes[0], "start"))
+			start["parameters"] = []any{object{"kind": "BOOLEAN", "key": "DEPLOY", "defaultValue": false}}
+			flow["nodes"] = []any{nodes[0], object{"id": "route", "name": "deploy?", "type": "CONDITION", "condition": object{"parameterKey": "DEPLOY", "value": "true"}}, nodes[1], nodes[2]}
+			flow["edges"] = []any{object{"from": "start", "to": "route"}, object{"from": "route", "when": "TRUE", "to": "shell"}, object{"from": "route", "when": "FALSE", "to": "end"}, object{"from": "shell", "to": "end"}}
+		}
 		if version == 203 {
 			start := obj(at(items(flow["nodes"])[0], "start"))
 			start["deployment"] = object{"scope": "release-test", "writeNodeId": "shell"}
@@ -286,6 +293,21 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	if err := q.row("select count(*) from audit_logs where action='artifact.register'").Scan(&count); err != nil || count != 3 {
 		t.Fatal(count, err)
 	}
+	conditional := object{"artifactDefinitionId": dir, "source": "RUN_PARAMETER", "key": "VERSION", "consumerNodeId": "shell"}
+	publish(92, []any{conditional}, []any{}, "true", "ALWAYS_CLEAN")
+	if skip := post("preview", object{"version": 92}, 201); len(items(at(skip, "simplified", "artifactInputs"))) != 0 {
+		t.Fatal("excluded branch fetched a version")
+	}
+	post("preview", object{"version": 92, "inputs": object{"parameters": object{"artifact:VERSION": dirID}}}, 400)
+	selected := object{"parameters": object{"input:DEPLOY": true}}
+	post("preview", object{"version": 92, "inputs": selected}, 400)
+	conditional["defaultArtifactId"] = dirID
+	publish(93, []any{conditional}, []any{}, `test "$DEPLOY" = true && test "$(cat "$VEYOPS_ARTIFACT_VERSION/readme")" = release`, "ALWAYS_CLEAN")
+	fallback := post("preview", object{"version": 93, "inputs": selected}, 201)
+	if row := obj(items(at(fallback, "simplified", "artifactInputs"))[0]); row["artifactId"] != dirID || row["usedDefault"] != true {
+		t.Fatal("missing default version", row)
+	}
+	settle(object{"version": 93, "inputs": selected, "idempotencyKey": "deploy-default", "expectedConfigurationHash": fallback["configurationHash"]}, "SUCCESS")
 	publish(2, []any{object{"artifactDefinitionId": dir, "source": "RUN_PARAMETER", "key": "VERSION"}, object{"artifactDefinitionId": file, "source": "FIXED", "artifactId": fileID}}, []any{},
 		`test "$(cat "$VEYOPS_ARTIFACT_VERSION/readme")" = release && test "$(cat "$VEYOPS_ARTIFACT_NOTE")" = release && printf delivered > proof`, "ALWAYS_KEEP")
 	post("preview", object{"version": 2}, 400)
@@ -335,7 +357,8 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	}
 	post("preview", request, 409)
 	post("run", body, 409)
-	if err := q.row("select count(*) from execution_flow_runs where project_id=?", project).Scan(&count); err != nil || count != 2 {
+	// Only the producer, conditional default deployment and selected version were accepted.
+	if err := q.row("select count(*) from execution_flow_runs where project_id=?", project).Scan(&count); err != nil || count != 3 {
 		t.Fatal("a rejected submission created a run", count, err)
 	}
 	// Drift after a successful confirmation probe must still fail at the worker.

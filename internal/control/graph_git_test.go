@@ -78,10 +78,11 @@ func graphCheckoutScenario(t *testing.T, driver, location string, review bool) {
 	put("insert into repositories(id,project_id,name,clone_url,credential_id,created_at,updated_at) values(?,?, 'app',?,?,0,0),(?,?,'tools',?,?,0,0)", repo1, project, url+"/App.git", gitCredential, repo2, project, url+"/Tools.git", credential("GIT_PASSWORD", "git", "fixture-git-second"))
 	put("insert into execution_graphs(id,project_id,revision,published_version,draft_json,created_at,updated_at) values(?,?,1,1,'{}',0,0)", project, project)
 	cfg := object{"execution": object{"serverId": server}, "sources": []any{object{"id": "a", "repositoryId": repo1}, object{"id": "t", "repositoryId": repo2, "ref": object{"kind": "TAG", "value": "v1"}}}}
+	cfg["parameters"] = []any{object{"key": "FAST_BUILD", "kind": "BOOLEAN", "defaultValue": false}}
 	flow := object{"id": "start", "name": "checkout", "model": "FLOW_V2", "nodes": []any{
 		object{"id": "start", "type": "START", "name": "start", "start": cfg},
 		object{"id": "clone", "type": "CHECKOUT", "name": "clone", "checkout": object{"fullClone": false}},
-		object{"id": "verify", "type": "CHECK", "name": "verify", "shell": object{"command": `test "$(cat App/version)" = first && test "$(git -C App rev-parse HEAD)" = ` + first + ` && test "$(git -C Tools rev-parse HEAD)" = ` + first + ` && test "$(git -C App rev-parse --is-shallow-repository)" = true`}},
+		object{"id": "verify", "type": "CHECK", "name": "verify", "shell": object{"command": `test "$VEYOPS_FLOW_RUN_ID" = "$VEYOPS_RUN_ID" && test "$VEYOPS_RUN_NUMBER" -gt 0 && test "$VEYOPS_RUN_URL" = "#/projects/$VEYOPS_PROJECT_ID/execution-graph?run=$VEYOPS_RUN_ID" && test "$VEYOPS_FLOW_ID:$VEYOPS_FLOW_NAME:$VEYOPS_GRAPH_VERSION:$VEYOPS_TRIGGER_TYPE:$FAST_BUILD" = "start:checkout:1:MANUAL:false" && test "$VEYOPS_GIT_1_COMMIT_SHA" = "$(git -C App rev-parse HEAD)" && test "$VEYOPS_GIT_2_COMMIT_SHA" = "$(git -C Tools rev-parse HEAD)" && test "$VEYOPS_GIT_2_REF" = refs/tags/v1 && test "$VEYOPS_GIT_REF" = "refs/heads/$VEYOPS_GIT_BRANCH" && test "$(cat App/version)" = first && test "$(git -C App rev-parse HEAD)" = ` + first + ` && test "$(git -C Tools rev-parse HEAD)" = ` + first + ` && test "$(git -C App rev-parse --is-shallow-repository)" = true`}},
 		object{"id": "end", "type": "END", "name": "end", "finish": object{"workspaceRetention": "ALWAYS_KEEP"}},
 	}, "edges": []any{object{"from": "start", "to": "clone"}, object{"from": "clone", "to": "verify"}, object{"from": "verify", "to": "end"}}}
 	service, definition := uuid.NewString(), uuid.NewString()

@@ -21,6 +21,7 @@ type approvalView struct {
 	Baseline             *runledger.Baseline `json:"baseline,omitempty"`
 	StaleReason          string              `json:"staleReason,omitempty"`
 	ChangedByRun         string              `json:"changedByRun,omitempty"`
+	RuntimeInputs        []any               `json:"runtimeInputs,omitempty"`
 	ArtifactFingerprints []string            `json:"artifactFingerprints,omitempty"`
 	ID                   string              `json:"id"`
 	EnvironmentID        string              `json:"environmentId"`
@@ -254,6 +255,7 @@ func releaseNote(b object, key string, required bool) (string, error) {
 
 func (r *releaseRequest) captureSources(snapshot object) {
 	plan := obj(snapshot["simplified"])
+	r.RuntimeInputs = items(at(plan, "environment", "runtimeInputs"))
 	for _, item := range items(plan["sources"]) {
 		if sha := field(obj(at(item, "source")), "commitSha"); objectID.MatchString(sha) {
 			r.CommitSHAs = append(r.CommitSHAs, sha)

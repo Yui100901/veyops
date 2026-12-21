@@ -122,6 +122,16 @@ func publicationEnvironment(flow, start Object, sources map[string]bool) (map[st
 			return nil, report(field, "不支持的环境变量来源")
 		}
 	}
+	params, err := ReadRunParameters(config)
+	if err != nil {
+		return nil, report("start.parameters", err.Error())
+	}
+	for _, p := range params {
+		if public, ok := declared[p.Key]; ok && (!public || !p.UseVariable) {
+			return nil, report("start.parameters", "运行参数不能覆盖敏感变量，重用普通变量请显式选择")
+		}
+		declared[p.Key] = true
+	}
 	return declared, nil
 }
 
@@ -195,6 +205,14 @@ func validateFlowArtifacts(flow Object, nodes []Object) Object {
 		inputs[id] = key
 		if (input["source"] == nil || input["source"] == "CURRENT") && !workspace {
 			return atStart(field+"source", "引用本次产物需要执行工作区动作")
+		}
+		if id := str(input, "consumerNodeId"); id != "" && (input["source"] != "RUN_PARAMETER" || !slices.ContainsFunc(nodes, func(n Object) bool {
+			return n["id"] == id && (n["type"] == "SHELL" || n["type"] == "CHECK" || n["type"] == "BUILD")
+		})) {
+			return atStart(field+"consumerNodeId", "请选择本入口使用此版本的执行节点")
+		}
+		if input["defaultArtifactId"] != nil && input["source"] != "RUN_PARAMETER" {
+			return atStart(field+"defaultArtifactId", "只有运行时选择的版本可以设置默认值")
 		}
 		if input["source"] == "FIXED" {
 			if str(input, "artifactId") == "" {
