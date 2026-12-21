@@ -22,6 +22,7 @@ type User struct {
 	Role        string `json:"role"`
 	MustChange  bool   `json:"mustChangePassword"`
 	Recommended bool   `json:"passwordChangeRecommended"`
+	Restricted  bool   `json:"restricted,omitempty"`
 }
 
 func tokenHash(t string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(t))) }
@@ -35,7 +36,7 @@ func (q *request) authorize(p policy, locked bool) error {
 	}
 	var u User
 	var must, rem int
-	e := q.row("select u.id,u.username,u.role,u.must_change_password,u.password_change_recommended from users u join auth_sessions s on s.user_id=u.id where u.status='ACTIVE' and s.token_hash=? and s.expires_at>? and s.revoked_at is null"+suffix, tokenHash(q.token), now()).Scan(&u.ID, &u.Username, &u.Role, &must, &rem)
+	e := q.row("select u.id,u.username,u.role,u.must_change_password,u.password_change_recommended,exists(select 1 from system_settings rs where rs.key='access:user:'||u.id) from users u join auth_sessions s on s.user_id=u.id where u.status='ACTIVE' and s.token_hash=? and s.expires_at>? and s.revoked_at is null"+suffix, tokenHash(q.token), now()).Scan(&u.ID, &u.Username, &u.Role, &must, &rem, &u.Restricted)
 	if errors.Is(e, sql.ErrNoRows) {
 		return reject(401, "登录已过期，请重新登录")
 	}
@@ -46,6 +47,9 @@ func (q *request) authorize(p policy, locked bool) error {
 	u.Recommended = rem == 1
 	if u.MustChange && p != unrestrictedPassword {
 		return reject(403, "首次登录必须先修改密码")
+	}
+	if u.Restricted && !q.resourceRoute {
+		return reject(403, "请从授权工作台访问已分配的资源")
 	}
 	if (p == admin && u.Role != "ADMIN") || (p == operator && u.Role != "ADMIN" && u.Role != "OPERATOR") {
 		return reject(403, "当前角色无权执行此操作")
@@ -76,6 +80,8 @@ func (a *API) authRoutes(r chi.Router) {
 	})
 	a.passwordRoute(r, "auth/change-password", 200, unrestrictedPassword)
 	a.userRoutes(r)
+	a.resourcePolicyRoutes(r)
+	a.resourceRunRoutes(r)
 }
 func validText(s string, min, max int) bool {
 	n := utf8.RuneCountInString(s)
@@ -130,6 +136,9 @@ func (a *API) login(q *request) (any, error) {
 	}
 	u.MustChange = must == 1
 	u.Recommended = rem == 1
+	if e = q.row("select exists(select 1 from system_settings where key=?)", resourceUserPrefix+u.ID).Scan(&u.Restricted); e != nil {
+		return nil, e
+	}
 	q.user = u
 	token := randomHex(32)
 	expiry := time.Now().Add(12 * time.Hour)

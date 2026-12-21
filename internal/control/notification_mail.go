@@ -63,7 +63,7 @@ func (a *API) AdvanceNotificationMail(ctx context.Context, at int64) error {
 	return nil
 }
 func (q *request) deliverNotice(id, notice string, attempts int) (mailReceipt, error) {
-	rows, e := q.rows(`select e.status,e.level,e.stage,e.task_id,e.project_id,e.summary_json,p.email,p.minimum_level,n.user_id,t.payload_json,pr.name as project,s.name as service,env.name as environment from user_notifications n join notification_events e on e.id=n.event_id join notification_preferences p on p.user_id=n.user_id join users u on u.id=n.user_id join tasks t on t.id=e.task_id join projects pr on pr.id=e.project_id left join services s on s.id=e.service_id left join environments env on env.id=e.environment_id where n.id=? and u.status='ACTIVE' and u.role in('ADMIN','OPERATOR','VIEWER') and pr.deleted_at is null and p.email_enabled=1 and p.verified_at<=n.created_at`, notice)
+	rows, e := q.rows(`select e.status,e.level,e.stage,e.task_id,e.project_id,e.summary_json,p.email,p.minimum_level,n.user_id,t.payload_json,pr.name as project,s.name as service,env.name as environment from user_notifications n join notification_events e on e.id=n.event_id join notification_preferences p on p.user_id=n.user_id join users u on u.id=n.user_id join tasks t on t.id=e.task_id join projects pr on pr.id=e.project_id left join services s on s.id=e.service_id left join environments env on env.id=e.environment_id where n.id=? and u.status='ACTIVE' and not exists(select 1 from system_settings where key='access:user:'||u.id) and u.role in('ADMIN','OPERATOR','VIEWER') and pr.deleted_at is null and p.email_enabled=1 and p.verified_at<=n.created_at`, notice)
 	if e != nil {
 		return mailReceipt{}, e
 	}

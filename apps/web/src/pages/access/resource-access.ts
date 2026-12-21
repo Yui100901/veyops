@@ -1,0 +1,35 @@
+export interface Resource {
+  id: string;
+  name: string;
+}
+
+export interface PublishedFlow extends Resource {
+  version: number;
+}
+
+export interface ReleaseEnvironment extends Resource {
+  projectId: string;
+  revision: string;
+  flowIds: string[];
+  serverIds: string[];
+}
+
+export interface ResourceCatalog {
+  projects: (Resource & { flows: PublishedFlow[] })[];
+  servers: Resource[];
+  environments: ReleaseEnvironment[];
+}
+
+export interface ResourceScope {
+  restricted: boolean;
+  revision: string;
+  projectIds: string[];
+  serverIds: string[];
+  commandServerIds: string[];
+  environmentIds: string[];
+  runEnvironmentIds: string[];
+}
+
+export function resourceName(resources: Resource[], id: string) {
+  return resources.find((item) => item.id === id)?.name ?? '已不可用';
+}

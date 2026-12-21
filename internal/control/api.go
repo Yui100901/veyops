@@ -72,15 +72,16 @@ const prefix = "/api/v1/"
 
 type request struct {
 	*http.Request
-	api          *API
-	user         User
-	token        string
-	tx           *sql.Tx
-	cookie       *http.Cookie
-	enqueuedTask bool
-	agentProbe   *agentHostProbe
-	sshGuard     func() error
-	raw          []byte
+	api           *API
+	user          User
+	token         string
+	tx            *sql.Tx
+	cookie        *http.Cookie
+	enqueuedTask  bool
+	resourceRoute bool
+	agentProbe    *agentHostProbe
+	sshGuard      func() error
+	raw           []byte
 }
 type action func(*request) (any, error)
 type policy int
@@ -187,6 +188,9 @@ func (a *API) register(r chi.Router, method, path string, status int, permission
 	})
 }
 func (a *API) handle(q *request, w http.ResponseWriter, method, path string, permission policy, transactional bool, f action) (any, error) {
+	// Use the registered route, never a URL supplied by a client. Streams and
+	// any new endpoint outside this list remain unavailable to scoped users.
+	q.resourceRoute = allowsResourceScope(method, path)
 	write := method != "GET"
 	if write {
 		if q.Header.Get("Sec-Fetch-Site") == "cross-site" {

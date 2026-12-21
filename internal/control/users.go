@@ -31,9 +31,14 @@ func (q *request) revoke(id string) error {
 }
 func (a *API) userRoutes(r chi.Router) {
 	a.route(r, "GET", "users", 200, admin, func(q *request) (any, error) {
-		items, e := q.rows("select " + userCols + " from users order by created_at,id")
+		items, e := q.rows("select " + userCols + ",case when exists(select 1 from system_settings rs where rs.key='access:user:'||users.id) then 1 else 0 end as restricted from users order by created_at,id")
 		for _, u := range items {
 			listed(u)
+			if u["restricted"] == int64(1) {
+				u["restricted"] = true
+			} else {
+				delete(u, "restricted")
+			}
 		}
 		return items, e
 	})
@@ -66,6 +71,11 @@ func (a *API) userRoutes(r chi.Router) {
 		if user["role"] == before["role"] && user["status"] == before["status"] {
 			return user, nil
 		}
+		if before["role"] != user["role"] {
+			if e := q.checkScopeRoleChange(id, field(user, "role")); e != nil {
+				return nil, e
+			}
+		}
 		if _, e = q.exec("update users set role=?,status=?,updated_at=? where id=?", user["role"], user["status"], now(), id); e != nil {
 			return nil, e
 		}
@@ -84,7 +94,7 @@ func (a *API) passwordRoute(r chi.Router, path string, status int, p policy) {
 func (a *API) passwordWrite(q *request, path string, p policy) (any, error) {
 	keys := []string{"password"}
 	if path == "users" {
-		keys = append(keys, "username", "role")
+		keys = append(keys, "username", "role", "restricted")
 	} else if path == "auth/change-password" {
 		keys = []string{"currentPassword", "newPassword"}
 	}
@@ -96,6 +106,11 @@ func (a *API) passwordWrite(q *request, path string, p policy) (any, error) {
 	var old string
 	switch path {
 	case "users":
+		if v, exists := o["restricted"]; exists {
+			if flag, ok := v.(bool); !ok || flag && field(o, "role") == "ADMIN" {
+				return nil, reject(400, "请为非管理员选择有效的授权范围")
+			}
+		}
 		if !usernamePattern.MatchString(field(o, "username")) || !validRole(field(o, "role")) {
 			return nil, reject(400, "无效用户名或角色")
 		}
@@ -144,10 +159,24 @@ func (a *API) passwordWrite(q *request, path string, p policy) (any, error) {
 			if e != nil {
 				return nil, e
 			}
-			if e = q.audit("user.create", "user", id, object{"role": o["role"]}); e != nil {
+			detail := object{"role": o["role"]}
+			if o["restricted"] == true {
+				scope := emptyResourceScope()
+				scope.Restricted = true
+				scope.Revision = uuid.NewString()
+				if _, e = q.exec("insert into system_settings(key,value_json,updated_at) values(?,?,?)", resourceUserPrefix+id, encode(scope), now()); e != nil {
+					return nil, e
+				}
+				detail["restricted"] = true
+			}
+			if e = q.audit("user.create", "user", id, detail); e != nil {
 				return nil, e
 			}
-			return q.userByID(id)
+			createdUser, e := q.userByID(id)
+			if e == nil && o["restricted"] == true {
+				createdUser["restricted"] = true
+			}
+			return createdUser, e
 		}
 		id := chi.URLParam(q.Request, "id")
 		action := "user.reset_password"

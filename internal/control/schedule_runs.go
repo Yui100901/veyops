@@ -174,7 +174,7 @@ func (q *request) prepareScheduled(r, config, approved object) (operationSubmiss
 func (q *request) prepareSchedulePreview(r, config, approved object, canvas bool) (operationSubmission, error) {
 	var op operationSubmission
 	var mustChange int
-	e := q.row("update users set status=status where id=? and status='ACTIVE' and role in ('ADMIN','OPERATOR') returning must_change_password", r["owner_id"]).Scan(&mustChange)
+	e := q.row("update users set status=status where id=? and status='ACTIVE' and role in ('ADMIN','OPERATOR') and not exists(select 1 from system_settings where key='access:user:'||users.id) returning must_change_password", r["owner_id"]).Scan(&mustChange)
 	if errors.Is(e, sql.ErrNoRows) {
 		return op, reject(403, "计划负责人已没有运维执行权限")
 	}

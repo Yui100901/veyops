@@ -1,0 +1,120 @@
+.main-content.access-shell {
+  width: min(1200px, 100%);
+  margin-inline: auto;
+  overflow-wrap: anywhere;
+}
+.access-topbar,
+.access-grant-row,
+.access-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+}
+.access-topbar {
+  padding-bottom: var(--section-gap);
+  margin-bottom: var(--section-gap);
+  border-bottom: 1px solid var(--border);
+}
+.access-topbar strong {
+  font-size: 14px;
+  font-weight: 550;
+}
+.access-grid,
+.access-resources {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(295px, 100%), 1fr));
+  gap: var(--section-gap);
+}
+.access-grid {
+  padding: var(--surface-inset);
+}
+.access-environment,
+.access-review {
+  padding: var(--surface-inset);
+  background: #f6f9fa;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.access-environment {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.access-environment h3,
+.access-resources h3 {
+  font-size: 16px;
+  margin: 0 0 8px;
+}
+.access-environment dl {
+  margin: 0 0 16px;
+  flex: 1;
+  display: grid;
+  align-content: start;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  font-size: 14px;
+}
+.access-environment dd {
+  margin: 0;
+}
+.access-environment dt,
+.access-environment small,
+.access-choices small,
+.access-resources small {
+  color: var(--muted);
+}
+.access-item,
+.access-grant-row {
+  min-height: 36px;
+  font-size: 14px;
+  padding-block: 6px;
+}
+.access-item + .access-item,
+.access-grant-row + .access-grant-row {
+  border-top: 1px solid var(--border);
+}
+.access-item .text-button,
+.access-topbar .text-button,
+.access-grant-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.access-choices {
+  min-width: 0;
+  border: 1px solid var(--border);
+  margin: 0;
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+.access-choices legend {
+  font-size: 14px;
+  font-weight: 600;
+}
+.access-choices > div {
+  max-height: 216px;
+  overflow: auto;
+  padding: 0 3px;
+}
+.access-grant-row label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.access-grant-row input {
+  width: 16px;
+  height: 16px;
+  margin: 2px;
+  flex-shrink: 0;
+}
+.access-grant-row label:has(:disabled) {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+.access-review ol {
+  margin: 6px 0 0;
+  padding-left: 1.4em;
+}

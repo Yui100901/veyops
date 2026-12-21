@@ -102,6 +102,17 @@ func newRouter(db *store.Store, target *url.URL, enabled map[string]bool, web fs
 				r.Body = io.NopCloser(bytes.NewReader(b))
 				r.ContentLength = int64(len(b))
 			}
+			// A migration proxy cannot enforce the Go resource grants.
+			if c, err := r.Cookie("veyops_session"); db != nil && err == nil && len(c.Value) == 64 {
+				actor, err := db.Session(r.Context(), c.Value)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					fail(w, 500, "无法核对访问范围")
+					return
+				}
+				if err == nil && !globalSession(w, r, db, actor.ID) {
+					return
+				}
+			}
 			upstream.ServeHTTP(w, r)
 			return
 		}
@@ -184,6 +195,22 @@ func invalid(route string, q url.Values) string {
 	}
 	return ""
 }
+
+// The legacy catalog handlers use store.Session instead of control.authorize.
+// Their aggregate reads are not resource-scoped. Never filter after pagination.
+func globalSession(w http.ResponseWriter, r *http.Request, db *store.Store, id string) bool {
+	var scoped bool
+	if err := db.QueryRowContext(r.Context(), "select exists(select 1 from system_settings where key=$1)", "access:user:"+id).Scan(&scoped); err != nil {
+		fail(w, 500, "无法核对访问范围")
+		return false
+	}
+	if scoped {
+		fail(w, 403, "请从授权工作台访问已分配的资源")
+		return false
+	}
+	return true
+}
+
 func read(w http.ResponseWriter, r *http.Request, db *store.Store, route string) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	c, err := r.Cookie("veyops_session")
@@ -198,6 +225,9 @@ func read(w http.ResponseWriter, r *http.Request, db *store.Store, route string)
 	}
 	if err != nil {
 		fail(w, 500, "服务器内部错误，请检查服务日志")
+		return
+	}
+	if !globalSession(w, r, db, actor.ID) {
 		return
 	}
 	if actor.MustChangePassword {
