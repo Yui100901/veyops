@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { ArrowLeft, Check, Plus, Users } from 'lucide-react';
-import { api, message, post, useResource } from '../../api';
+import { ArrowLeft, Check, Layers, Plus, Users } from 'lucide-react';
+import { ApiError, api, message, post, useResource } from '../../api';
 import {
   Confirm,
   Empty,
@@ -15,6 +15,8 @@ import {
   Section,
   Status,
 } from '../../components';
+import { EnvironmentManager, ScopeDialog } from '../access/ResourcePermissions';
+import type { ResourceCatalog } from '../access/resource-access';
 import { userRoleNames } from '../../models';
 import type { ManagedUser, User } from '../../models';
 
@@ -37,6 +39,8 @@ function UserManagement({ currentUserId }: { currentUserId: string }) {
   const users = useResource<ManagedUser[]>('/users');
   const [action, setAction] = useState<UserAction>();
   const [notice, setNotice] = useState('');
+  const [grantee, setGrantee] = useState<ManagedUser>();
+  const [environments, setEnvironments] = useState(false);
   const newUserButton = (
     <button className="button primary" type="button" onClick={() => setAction({ kind: 'create' })}>
       <Plus size={16} /> 新建用户
@@ -53,6 +57,13 @@ function UserManagement({ currentUserId }: { currentUserId: string }) {
             <a className="button secondary" href="#/settings">
               <ArrowLeft size={16} /> 返回系统设置
             </a>
+            <button
+              className="button secondary"
+              aria-expanded={environments}
+              onClick={() => setEnvironments(!environments)}
+            >
+              <Layers size={16} /> 发布环境
+            </button>
             {newUserButton}
           </>
         }
@@ -63,6 +74,7 @@ function UserManagement({ currentUserId }: { currentUserId: string }) {
           <Check size={16} /> {notice}
         </p>
       )}
+      {environments && <EnvironmentManager />}
       <Section title="账户列表" action={<RefreshButton onClick={users.reload} />}>
         {users.loading ? (
           <Loading />
@@ -87,7 +99,12 @@ function UserManagement({ currentUserId }: { currentUserId: string }) {
                         <strong>{account.username}</strong>
                         {self && <small className="cell-sub">当前账号</small>}
                       </td>
-                      <td>{userRoleNames[account.role]}</td>
+                      <td>
+                        {userRoleNames[account.role]}
+                        <small className="cell-sub">
+                          {account.restricted ? '指定范围' : '全局范围'}
+                        </small>
+                      </td>
                       <td>
                         <Status value={account.status} />
                         {account.mustChangePassword && (
@@ -102,6 +119,11 @@ function UserManagement({ currentUserId }: { currentUserId: string }) {
                             </a>
                           ) : (
                             <>
+                              {account.role !== 'ADMIN' && (
+                                <button className="text-button" onClick={() => setGrantee(account)}>
+                                  资源权限
+                                </button>
+                              )}
                               <button
                                 className="text-button edit-action"
                                 type="button"
@@ -139,6 +161,17 @@ function UserManagement({ currentUserId }: { currentUserId: string }) {
           )
         )}
       </Section>
+      {grantee && (
+        <ScopeDialog
+          account={grantee}
+          onClose={() => setGrantee(undefined)}
+          onSaved={() => {
+            setGrantee(undefined);
+            setNotice(`已更新 ${grantee.username} 的资源权限，该用户需要重新登录。`);
+            void users.reload();
+          }}
+        />
+      )}
       {action && (
         <UserActionDialog
           action={action}
@@ -166,6 +199,21 @@ function UserActionDialog({
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const account = 'user' in action ? action.user : undefined;
+  const [role, setRole] = useState<User['role']>(account?.role ?? 'VIEWER');
+  const [canRestrict, setCanRestrict] = useState<boolean>();
+  useEffect(() => {
+    if (action.kind !== 'create') return;
+    const controller = new AbortController();
+    // The legacy Nest comparison service does not implement scoped accounts.
+    void api<ResourceCatalog>('/access/catalog', { signal: controller.signal })
+      .then(() => setCanRestrict(true))
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        if (err instanceof ApiError && err.status === 404) setCanRestrict(false);
+        else setError(message(err));
+      });
+    return () => controller.abort();
+  }, [action.kind]);
   const path = account ? `/users/${account.id}` : '/users';
   const close = () => {
     if (!saving) onClose();
@@ -210,14 +258,18 @@ function UserActionDialog({
       return;
     }
     if (action.kind === 'create') {
+      if (canRestrict === undefined) return;
+      const restricted = canRestrict && role !== 'ADMIN' && fields.get('range') === 'restricted';
       void save(
         () =>
           post<ManagedUser>(path, {
             username: fields.get('username'),
-            role: fields.get('role'),
+            role,
+            ...(restricted ? { restricted: true } : {}),
             password,
           }),
-        (user) => `已创建用户 ${user.username}，首次登录时需要修改密码。`,
+        (user) =>
+          `已创建用户 ${user.username}，首次登录时需要修改密码。${restricted ? '请点击资源权限分配可访问的范围。' : ''}`,
       );
     } else {
       void save(
@@ -272,6 +324,7 @@ function UserActionDialog({
         onCancel={close}
         busy={saving}
         error={error}
+        submitDisabled={creating && canRestrict === undefined}
         submit={creating ? '创建用户' : editingRole ? '保存角色' : '确认重置'}
       >
         {creating && (
@@ -291,16 +344,37 @@ function UserActionDialog({
           </Field>
         )}
         {(creating || editingRole) && (
-          <Field label="角色">
-            <select name="role" defaultValue={editingRole ? action.user.role : 'VIEWER'}>
+          <Field
+            label="角色"
+            hint={
+              account?.restricted ? '如要设为管理员，请先将资源权限调整为全局范围。' : undefined
+            }
+          >
+            <select
+              name="role"
+              value={role}
+              onChange={(event) => setRole(event.target.value as User['role'])}
+            >
               {Object.entries(userRoleNames).map(([role, label]) => (
-                <option value={role} key={role}>
+                <option value={role} key={role} disabled={account?.restricted && role === 'ADMIN'}>
                   {label}
                 </option>
               ))}
             </select>
           </Field>
         )}
+        {creating && canRestrict && role !== 'ADMIN' && (
+          <Field
+            label="资源权限"
+            hint="指定范围的账号初始无资源权限，创建后按需授权。全局范围可访问角色允许的所有资源。"
+          >
+            <select name="range" defaultValue="restricted">
+              <option value="restricted">指定范围</option>
+              <option value="global">全局范围</option>
+            </select>
+          </Field>
+        )}
+        {creating && canRestrict === false && <p>当前服务仅支持全局范围。</p>}
         {!editingRole && (
           <>
             <Field label="临时密码" hint="至少 12 个字符。">

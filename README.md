@@ -44,6 +44,10 @@ npm start
 
 Windows 下若 better-sqlite3 预编译下载失败，检查到 GitHub Releases 的网络或代理；需要本地编译时安装 Visual Studio C++ Build Tools 与 Python。此次环境已安装与 Node 24 匹配的官方预编译绑定。不要用 `--ignore-scripts` 作为最终安装方式，它会跳过 SQLite 原生绑定。
 
+## 团队授权
+
+独立 Go 版支持在「系统设置 → 用户管理」为非管理员指定项目、服务器和发布环境范围。已有账号保留全局访问。接入团队前请逐一检查账号，按需开放手动运行和临时命令。详见[资源权限与试用步骤](docs/resource-access.md)。
+
 ## 产品能力与迁移范围
 
 | 范围       | 已实现                                                                                                                                                                                        |

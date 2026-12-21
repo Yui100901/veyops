@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError, api, message, navigate, post, useRoute } from './api';
+import './pages/access/access.css';
 import { ErrorBanner, Loading, PageHeader, Section } from './components';
 import AgentDrawer from './pages/ai/AgentDrawer';
 import { GlobalResourceSearch } from './GlobalResourceSearch';
@@ -74,6 +75,7 @@ const ServiceMonitor = lazy(() => import('./pages/service-monitor/ServiceMonitor
 const BackupsPage = lazy(() =>
   import('./pages/settings/Backups').then(({ BackupsPage }) => ({ default: BackupsPage })),
 );
+const AccessWorkspace = lazy(() => import('./pages/access/AccessWorkspace'));
 const UsersPage = lazy(() =>
   import('./pages/settings/Users').then(({ UsersPage }) => ({ default: UsersPage })),
 );
@@ -415,7 +417,7 @@ function ChangePasswordPage({
               disabled={busy}
               onClick={() => navigate('/')}
             >
-              返回概览
+              {user.restricted ? '返回工作台' : '返回概览'}
             </button>
           }
         />
@@ -504,7 +506,7 @@ export function App() {
     window.scrollTo(0, 0);
   }, [route]);
   useEffect(() => {
-    if (!user || user.mustChangePassword || user.passwordChangeRecommended) return;
+    if (!user || user.restricted || user.mustChangePassword || user.passwordChangeRecommended) return;
     if (
       routePath === '/ai' ||
       routePath === '/operations/ai' ||
@@ -588,6 +590,26 @@ export function App() {
     />
   );
   if (user.mustChangePassword || user.passwordChangeRecommended) return changePassword;
+  if (user.restricted) {
+    return (
+      <main className="main-content access-shell" key={user.id}>
+        <div className="access-topbar">
+          <a href="#/" aria-label="返回工作台"><Brand /></a>
+          <div className="heading-actions">
+            <strong>{user.username} · {userRoleNames[user.role]}</strong>
+            <a href="#/account/password" className="text-link">修改密码</a>
+            <button className="text-button" disabled={loggingOut} onClick={() => void logout()}>
+              <LogOut size={15} /> 退出登录
+            </button>
+          </div>
+        </div>
+        <ErrorBanner error={error} />
+        <Suspense fallback={<Loading />}>
+          {routePath === '/account/password' ? changePassword : <AccessWorkspace user={user} />}
+        </Suspense>
+      </main>
+    );
+  }
   const operationsTab = operationsTabForPath(routePath);
   const platformPage = platformPages.find(
     ({ path }) => routePath === path || routePath.startsWith(path + '/'),

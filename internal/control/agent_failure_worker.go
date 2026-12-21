@@ -178,7 +178,7 @@ func (c *diagnosisClaim) sourceKey(q *request) (string, error) {
 	var kind, raw, role, user, project, status, service, environment string
 	err := q.row(`select t.task_type,t.payload_json,t.created_by,u.role,t.project_id,t.status,i.service_id,i.environment_id
 	from ai_failure_incidents i join tasks t on t.id=i.task_id and (t.task_type='GRAPH_MODULE' or (t.service_id=i.service_id and t.environment_id=i.environment_id))
-	join users u on u.id=t.created_by and u.status='ACTIVE' and u.must_change_password=0 and u.role in ('ADMIN','OPERATOR')
+	join users u on u.id=t.created_by and u.status='ACTIVE' and not exists(select 1 from system_settings where key='access:user:'||u.id) and u.must_change_password=0 and u.role in ('ADMIN','OPERATOR')
 	join ai_failure_settings s on s.service_id=i.service_id and s.environment_id=i.environment_id and s.revision=i.revision and s.enabled=1
 	join projects p on p.id=t.project_id and p.deleted_at is null
 	join services v on v.id=i.service_id and v.project_id=p.id and v.archived_at is null

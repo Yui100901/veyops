@@ -1,0 +1,413 @@
+import { useState } from 'react';
+import { Play, Terminal } from 'lucide-react';
+import { formatTime, message, post, useResource } from '../../api';
+import {
+  Empty,
+  ErrorBanner,
+  Field,
+  Form,
+  Loading,
+  Modal,
+  PageHeader,
+  RefreshButton,
+  Section,
+  Status,
+} from '../../components';
+import type { User } from '../../models';
+import { graphKey } from '../execution-graph/execution-graph-definition';
+import type {
+  ReleaseEnvironment,
+  Resource,
+  ResourceCatalog,
+  ResourceScope,
+} from './resource-access';
+import { resourceName } from './resource-access';
+
+interface Run {
+  id: string;
+  projectId: string;
+  flowId: string;
+  serverId: string;
+  environmentId: string;
+  version: number;
+  status: string;
+  createdAt: number;
+}
+
+type Workspace = ResourceCatalog & { scope: ResourceScope; runs: Run[] };
+type Completed = (notice: string) => void;
+
+export default function AccessWorkspace({ user }: { user: User }) {
+  const workspace = useResource<Workspace>('/access/workspace');
+  const [running, setRunning] = useState<ReleaseEnvironment>();
+  const [command, setCommand] = useState<Resource>();
+  const [notice, setNotice] = useState('');
+  const data = workspace.data;
+  const operator = user.role === 'OPERATOR';
+  const complete: Completed = (info) => {
+    setNotice(info);
+    setRunning(undefined);
+    setCommand(undefined);
+    void workspace.reload();
+  };
+  return (
+    <>
+      <PageHeader
+        title="我的工作台"
+        description="仅展示当前账号获准使用的资源。需要调整范围时请联系管理员。"
+        action={<RefreshButton onClick={workspace.reload} />}
+      />
+      <ErrorBanner error={workspace.error} retry={workspace.reload} />
+      {notice && (
+        <p className="success-notice" role="status">
+          {notice}
+        </p>
+      )}
+      {workspace.loading && <Loading />}
+      {data && (
+        <>
+          <Section title="发布环境" subtitle="执行前请核对已发布的版本、入口和目标服务器。">
+            {!data.environments.length ? (
+              <Empty
+                title="暂无可用发布环境"
+                description="环境需要同时授予项目、服务器及环境访问权限。"
+              />
+            ) : (
+              <div className="access-grid">
+                {data.environments.map((env) => {
+                  const project = data.projects.find((p) => p.id === env.projectId);
+                  return (
+                    <article className="access-environment" key={env.id}>
+                      <small>{project?.name}</small>
+                      <h3>{env.name}</h3>
+                      <dl>
+                        <dt>入口</dt>
+                        <dd>
+                          {env.flowIds
+                            .map((id) => resourceName(project?.flows ?? [], id))
+                            .join('、') || '暂无入口'}
+                        </dd>
+                        <dt>服务器</dt>
+                        <dd>
+                          {env.serverIds.map((id) => resourceName(data.servers, id)).join('、') ||
+                            '暂无服务器'}
+                        </dd>
+                      </dl>
+                      {operator && data.scope.runEnvironmentIds.includes(env.id) ? (
+                        <button
+                          className="button primary"
+                          disabled={!env.flowIds.length || !env.serverIds.length}
+                          onClick={() => setRunning(env)}
+                        >
+                          <Play size={15} />
+                          选择入口
+                        </button>
+                      ) : (
+                        <span className="tag">只读</span>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </Section>
+          <Section title="项目和服务器" body="regular">
+            <div className="access-resources">
+              <div>
+                <h3>项目 · {data.projects.length}</h3>
+                {data.projects.length ? (
+                  data.projects.map((p) => (
+                    <div className="access-item" key={p.id}>
+                      {p.name}
+                    </div>
+                  ))
+                ) : (
+                  <small>尚未授权项目</small>
+                )}
+              </div>
+              <div>
+                <h3>服务器 · {data.servers.length}</h3>
+                {data.servers.length ? (
+                  data.servers.map((server) => (
+                    <div className="access-item" key={server.id}>
+                      <span>{server.name}</span>
+                      {operator && data.scope.commandServerIds.includes(server.id) && (
+                        <button className="text-button" onClick={() => setCommand(server)}>
+                          <Terminal size={15} />
+                          临时命令
+                        </button>
+                      )}
+                    </div>
+                  ))
+                ) : (
+                  <small>尚未授权服务器</small>
+                )}
+              </div>
+            </div>
+          </Section>
+          <Section title="我的运行记录" action={<RefreshButton onClick={workspace.reload} />}>
+            {data.runs.length ? (
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>时间</th>
+                      <th>项目 / 环境</th>
+                      <th>入口</th>
+                      <th>服务器</th>
+                      <th>状态</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.runs.map((run) => {
+                      const project = data.projects.find((p) => p.id === run.projectId);
+                      return (
+                        <tr key={run.id}>
+                          <td>{formatTime(run.createdAt)}</td>
+                          <td>
+                            {project?.name} / {resourceName(data.environments, run.environmentId)}
+                          </td>
+                          <td>
+                            {resourceName(project?.flows ?? [], run.flowId)} · v{run.version}
+                            <small className="cell-sub">{run.id}</small>
+                          </td>
+                          <td>{resourceName(data.servers, run.serverId)}</td>
+                          <td>
+                            <Status value={run.status} />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p>暂无运行记录。</p>
+            )}
+          </Section>
+          {running && (
+            <RunDialog
+              catalog={data}
+              env={running}
+              onClose={() => setRunning(undefined)}
+              onSubmitted={complete}
+            />
+          )}
+          {command && (
+            <CommandDialog
+              server={command}
+              onClose={() => setCommand(undefined)}
+              onSubmitted={complete}
+            />
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+type ActionProps = { onClose: () => void; onSubmitted: Completed };
+interface Preview {
+  configurationHash: string;
+  steps: string[];
+}
+
+function RunDialog({
+  catalog,
+  env,
+  onClose,
+  onSubmitted,
+}: ActionProps & { env: ReleaseEnvironment; catalog: ResourceCatalog }) {
+  const project = catalog.projects.find((p) => p.id === env.projectId);
+  const flows = project?.flows.filter((f) => env.flowIds.includes(f.id)) ?? [];
+  const servers = catalog.servers.filter((s) => env.serverIds.includes(s.id));
+  const [flowId, setFlow] = useState(flows.length === 1 ? flows[0].id : '');
+  const [serverId, setServer] = useState(servers.length === 1 ? servers[0].id : '');
+  const flow = flows.find((f) => f.id === flowId);
+  const [value, setValue] = useState('');
+  const [preview, setPreview] = useState<Preview & { key: string }>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function submit() {
+    if (busy || !flow || !serverId) return;
+    setError('');
+    setBusy(true);
+    const plan = {
+      environmentId: env.id,
+      flowId,
+      serverId,
+      version: flow.version,
+      inputs: value ? { value } : {},
+    };
+    try {
+      if (!preview) {
+        const result = await post<Preview>('/access/preview', plan);
+        setPreview({ ...result, key: graphKey('access') });
+      } else {
+        const result = await post<{ runId: string; status: string }>('/access/run', {
+          ...plan,
+          expectedConfigurationHash: preview.configurationHash,
+          idempotencyKey: preview.key,
+        });
+        onSubmitted(`已提交运行 ${result.runId}。请在运行记录中刷新状态。`);
+      }
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Modal
+      title={preview ? '确认运行' : '选择发布入口'}
+      description={`${project?.name} / ${env.name}`}
+      busy={busy}
+      onClose={onClose}
+    >
+      <Form
+        onCancel={onClose}
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+        submit={preview ? '确认运行' : '预览执行计划'}
+        submitDisabled={!flow || !serverId}
+        busy={busy}
+        error={error}
+      >
+        <Field label="执行入口">
+          <select
+            required
+            value={flowId}
+            disabled={busy || !!preview}
+            onChange={(e) => setFlow(e.target.value)}
+          >
+            <option value="">选择入口</option>
+            {flows.map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.name} · v{f.version}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="执行服务器">
+          <select
+            required
+            value={serverId}
+            disabled={busy || !!preview}
+            onChange={(e) => setServer(e.target.value)}
+          >
+            <option value="">选择服务器</option>
+            {servers.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="条件值（可选）">
+          <input
+            value={value}
+            maxLength={500}
+            disabled={busy || !!preview}
+            onChange={(e) => setValue(e.target.value)}
+          />
+        </Field>
+        {preview && (
+          <>
+            <div className="access-review">
+              <strong>执行步骤</strong>
+              <ol>
+                {preview.steps.map((step, i) => (
+                  <li key={i}>{step}</li>
+                ))}
+              </ol>
+            </div>
+            <button
+              className="text-button"
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setPreview(undefined);
+                setError('');
+              }}
+            >
+              返回修改并重新预览
+            </button>
+          </>
+        )}
+      </Form>
+    </Modal>
+  );
+}
+
+function CommandDialog({ server, onClose, onSubmitted }: ActionProps & { server: Resource }) {
+  const [command, setCommand] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function execute() {
+    if (!command.trim() || !confirmed || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await post<{ id: string }>('/commands/execute', {
+        serverIds: [server.id],
+        confirmed: true,
+        command,
+        strategy: 'SEQUENTIAL',
+        failurePolicy: 'STOP',
+      });
+      onSubmitted(`已向 ${server.name} 提交命令，任务编号 ${result.id}。`);
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Modal
+      title="临时命令"
+      description={`目标服务器为 ${server.name}。请勿在命令中填写密码或密钥。`}
+      onClose={onClose}
+      busy={busy}
+    >
+      <Form
+        onCancel={onClose}
+        onSubmit={(e) => {
+          e.preventDefault();
+          void execute();
+        }}
+        submit="执行命令"
+        submitDisabled={!command.trim() || !confirmed}
+        busy={busy}
+        error={error}
+      >
+        <Field label="命令内容">
+          <textarea
+            required
+            autoComplete="off"
+            rows={6}
+            maxLength={65536}
+            disabled={busy}
+            value={command}
+            onChange={(e) => {
+              setCommand(e.target.value);
+              setConfirmed(false);
+            }}
+          />
+        </Field>
+        <label className="checkbox-row">
+          <input
+            type="checkbox"
+            required
+            disabled={busy}
+            checked={confirmed}
+            onChange={(event) => setConfirmed(event.target.checked)}
+          />
+          我已确认命令内容和目标服务器
+        </label>
+      </Form>
+    </Modal>
+  );
+}

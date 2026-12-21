@@ -84,7 +84,11 @@ func submitCommand(q *request) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	return q.submitCommandInput(o)
+	result, e := q.submitCommandInput(o)
+	if e == nil && q.user.Restricted {
+		return selectFields(obj(result), "id", "status"), nil
+	}
+	return result, e
 }
 
 // Both the operator form and a confirmed AI proposal use the same validation,
@@ -93,6 +97,11 @@ func (q *request) submitCommandInput(o object) (any, error) {
 	s, e := parseTargetSelection(o)
 	if e != nil {
 		return nil, e
+	}
+	if q.user.Restricted {
+		if e := q.authorizeCommandSelection(s); e != nil {
+			return nil, e
+		}
 	}
 	cmd, name := field(o, "command"), field(o, "name")
 	if o["confirmed"] != true || !validText(cmd, 1, 65536) || o["name"] != nil && !validText(name, 1, 120) {
@@ -171,6 +180,13 @@ func (q *request) submitCommandInput(o object) (any, error) {
 	}
 	if len(targets) == 0 {
 		return nil, reject(400, "常用目标当前未匹配到启用的服务器")
+	}
+	if q.user.Restricted {
+		for _, target := range targets {
+			if !slices.Contains(s.ServerIDs, target.ID) {
+				return nil, reject(403, "命令目标超出授权范围")
+			}
+		}
 	}
 	preview, e := targetPreview(targets, rule)
 	if e != nil {
