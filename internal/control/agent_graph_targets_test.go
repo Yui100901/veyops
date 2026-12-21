@@ -85,7 +85,33 @@ func TestAgentGraphNamedTarget(t *testing.T) {
 		if grant.checkExcludedHosts("禁止部署到服务器「build-01」", args, []string{other}) == nil || grant.checkExcludedHosts("不要在 build-01 上构建", args, []string{other}) != nil {
 			t.Error("excluded hosts must be checked in their own stage")
 		}
+		if grant.checkExcludedHosts("分别部署到 build-01、build-010", args, []string{other}) != nil || grant.checkExcludedHosts("别部署到 build-01", args, []string{other}) == nil {
+			t.Error("confused distribution with a prohibition")
+		}
+		destination := chatTurn{project: project, text: "仅部署，在 build-01 部署到用户目录的测试站点。"}
+		deploy := object{"projectId": project, "deployCommand": "test -f index.html"}
+		hosts, err := destination.resolveDraftHosts(f.q, deploy, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		filled, err := hosts.fillSingle(deploy, nil)
+		if err != nil || len(filled) != 1 || filled[0] != id {
+			t.Errorf("wrong deploy host %v, %v", filled, err)
+		}
+		for _, blocked := range []map[string]proposalScope{
+			{project: {conversationScope: conversationScope{ServerIDs: []string{other}}}},
+			{"": {conversationScope: conversationScope{ServerIDs: []string{other}}}},
+		} {
+			resolved, err := destination.resolveDraftHosts(f.q, deploy, blocked)
+			if err != nil || len(resolved.deploy.ids) != 0 {
+				t.Error("used an unauthorized deployment host")
+			}
+		}
 		add("build-01")
+		hosts, err = destination.resolveDraftHosts(f.q, deploy, nil)
+		if err != nil || len(hosts.deploy.ids) != 0 {
+			t.Error("used an ambiguous deployment host")
+		}
 		for _, prompt := range []string{"在 build-01 上检出", "在 build 上构建", "发布到测试环境", "运行时选择服务器"} {
 			turn := chatTurn{project: project, text: prompt}
 			args := object{"name": "build", "projectId": project, "serverIds": []any{other}, "buildCommand": "make"}
@@ -103,6 +129,29 @@ func TestAgentGraphHostContext(t *testing.T) {
 	for _, s := range []string{"用 Git 检出", "在当前项目中 检出", "使用仓库 main 分支", "在工作目录 检出", "在 dev 分支 检出", "在 GitLab 使用 main 分支"} {
 		if got := requestedDraftHosts(s).build.names; len(got) != 0 {
 			t.Errorf("unexpected host inference for %q: %v", s, got)
+		}
+	}
+}
+
+func TestAgentGraphDestinationPaths(t *testing.T) {
+	for prompt, want := range map[string]string{
+		"仅部署，在 qa worker-b 部署到用户目录的测试站点。":                  "qa worker-b",
+		"在 qa worker-b 上部署到用户主目录下的测试站点。":                   "qa worker-b",
+		"在 qa worker-b 部署到 ~/site。":                        "qa worker-b",
+		"在 qa worker-b 与 qa worker-c 两台机器分别部署到 /srv/site。": "qa worker-b|qa worker-c",
+		"分别部署到 A、B": "A|B",
+		"别部署到 A、B":  "",
+		"分别在 A、B 将上游 web-dist 目录部署到用户目录。": "A|B",
+		"部署到 A、B":                            "A|B",
+		"部署到用户目录的测试站点。":                      "",
+		"部署到主目录下的站点。":                        "",
+		"在当前项目中部署到用户目录。":                     "",
+		"运行时选择服务器，在 qa worker-b 部署到 ~/site。": "",
+		"禁止在 qa worker-b 部署到 ~/site。":        "",
+	} {
+		got := requestedDraftHosts(prompt)
+		if strings.Join(got.deploy.names, "|") != want || len(got.build.names) > 0 {
+			t.Errorf("%s: targets %+v", prompt, got)
 		}
 	}
 }

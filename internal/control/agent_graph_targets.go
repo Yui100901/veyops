@@ -18,6 +18,8 @@ var (
 	draftEntryHost     = regexp.MustCompile(`(?:^|[，,。；;\n】\]])\s*(?:在\s*)?([^，,。；;\n【】\[\]]{1,100}?)\s+上\s*开始节点`)
 	draftBuildHost     = regexp.MustCompile(`在\s*((?:构建机|主机|服务器)\s*[^，,。；;\n]{1,100}?)\s*(?:进行|执行|完成)?(?:构建|编译|打包|检出|轮询)`)
 	draftDestination   = regexp.MustCompile(`(?:部署|分发|发布)到\s*([^，,。；;\n]{1,200})(?:[，,。；;\n]|$)`)
+	draftLocalPath     = regexp.MustCompile(`^(?:/|[.~]/|\$\{?HOME\}?(?:/|$)|(?:用户(?:的)?(?:家|主)?|家|主|工作|站点)目录(?:$|下|中|内|的|/|\s))`)
+	draftPathHost      = regexp.MustCompile(`(?:^|[，,。；;：:\n】]|请|并)\s*在\s*([^，,。；;\n]{1,100}?)(?:\s+|\s*上\s*)(?:[0-9一二两三四五六七八九十]+台(?:机器|服务器|主机))?(?:分别)?(?:[把将][^，,。；;\n]{1,90}?(?:目录|文件|产物)\s*)?$`)
 	draftHostSeparator = regexp.MustCompile(`\s*、\s*|\s+(?:和|及|与|and)\s+`)
 	draftExclusion     = `(?:不|别|禁止|排除|避免|而非|不允许|不能|不要|不得|不再|无需|不用)\s*`
 	draftForbiddenHost = regexp.MustCompile(draftExclusion + `((?:在|使用\s+|用\s+|部署到|分发到|发布到)[^，,。；;\n]{1,200})`)
@@ -45,7 +47,11 @@ func (s *draftHostSet) add(value string) {
 	}
 }
 
+// Keep the last character of 分别 from matching the prohibition 别.
+var draftDistribution = strings.NewReplacer("分别在", "在", "分别部署到", "部署到", "分别发布到", "发布到", "分别分发到", "分发到")
+
 func requestedDraftHosts(text string) draftHostRequest {
+	text = draftDistribution.Replace(text)
 	if draftRuntimeHost.MatchString(text) {
 		return draftHostRequest{runtime: true}
 	}
@@ -87,8 +93,16 @@ func requestedDraftHosts(text string) draftHostRequest {
 			targets.build.add(match[1])
 		}
 	}
-	for _, match := range draftDestination.FindAllStringSubmatch(text, -1) {
-		targets.deploy.add(match[1])
+	for _, m := range draftDestination.FindAllStringSubmatchIndex(text, -1) {
+		dest := strings.TrimSpace(text[m[2]:m[3]])
+		// In "在 host 部署到 path" the destination is local to host.
+		if draftLocalPath.MatchString(dest) {
+			if host := draftPathHost.FindStringSubmatch(text[:m[0]]); host != nil {
+				targets.deploy.add(host[1])
+			}
+			continue
+		}
+		targets.deploy.add(dest)
 	}
 	return targets
 }
@@ -193,7 +207,7 @@ func (g graphGrant) checkExcludedHosts(text string, args object, primary []strin
 		}
 		return false
 	}
-	for _, match := range draftForbiddenHost.FindAllStringSubmatch(text, -1) {
+	for _, match := range draftForbiddenHost.FindAllStringSubmatch(draftDistribution.Replace(text), -1) {
 		excluded := requestedDraftHosts(match[1])
 		if conflict(excluded.build.names, primary) {
 			return draftInputHint("主入口包含明确排除的服务器，请重新核对目标。")
