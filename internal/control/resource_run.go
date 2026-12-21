@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/Yui100901/veyops/internal/runledger"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
@@ -18,6 +19,7 @@ type scopedRun struct {
 }
 
 func (a *API) resourceRunRoutes(r chi.Router) {
+	a.artifactSourceRoutes(r)
 	register := func(path string, status int, submit bool) {
 		a.direct(r, "POST", path, status, operator, func(q *request) (any, error) {
 			if a.SharedGraph != nil {
@@ -60,7 +62,7 @@ func parseScopedRun(b object, submit bool) (*scopedRun, error) {
 	if b["inputs"] != nil {
 		inputs := obj(b["inputs"])
 		if !known(inputs, "value", "parameters") {
-			return nil, reject(400, "请通过环境选择执行服务器，输入仅允许条件值和产物参数")
+			return nil, reject(400, "请通过环境选择执行服务器，输入仅允许已声明的参数和条件值")
 		}
 		in.inputs = maps.Clone(inputs)
 	}
@@ -136,11 +138,22 @@ func (q *request) scopedPlan(in *scopedRun, commit bool) (*controlRunPlan, objec
 		return nil, nil, reject(403, "已发布入口的执行目标与选择的服务器不匹配")
 	}
 
+	sources, err := q.deliveryPolicy(env.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	var delivery *runledger.Delivery
+	if scope.Restricted {
+		delivery = &runledger.Delivery{Actor: q.user.ID, Environment: env.ID, EnvironmentRevision: env.Revision, ScopeRevision: scope.Revision, Sources: sources.Revision}
+	}
 	// These callbacks run outside the planning transaction, including after
 	// a potentially long SSH handshake. They may not reuse a previous grant.
 	actor, flowHash := q.user.ID, graphFactFlowHash(pub.flow)
 	in.resourceGuard = func(r *request) error {
 		_, err := readSnapshot(operator, func(live *request) (any, error) {
+			if delivery.Check(live.Context(), live.db()) != nil {
+				return nil, reject(409, "交付授权已变化，请重新预览")
+			}
 			actual, grant, err := live.checkRunAccess(live.user.ID, env.ID, current.flowID, in.serverID)
 			if err != nil {
 				return nil, err
@@ -158,14 +171,14 @@ func (q *request) scopedPlan(in *scopedRun, commit bool) (*controlRunPlan, objec
 		return err
 	}
 	in.probeGuard = func(r *request, _ string) error { return in.resourceGuard(r) }
-	if err = scopedArtifactAccess(in.artifactPins, env, scope); err != nil {
+	if err = q.checkDelivery(in.artifactPins, env, scope, in.flowID, sources); err != nil {
 		return nil, nil, err
 	}
 	plan, err := q.prepareControlRun(in.graphStart, commit)
 	if err != nil {
 		var need *needGraphArtifacts
 		if errors.As(err, &need) {
-			if denied := scopedArtifactAccess(need, env, scope); denied != nil {
+			if denied := q.checkDelivery(need, env, scope, in.flowID, sources); denied != nil {
 				return nil, nil, denied
 			}
 		}
@@ -197,7 +210,13 @@ func (q *request) scopedPlan(in *scopedRun, commit bool) (*controlRunPlan, objec
 		}
 		review.Baseline = baseline
 	}
-	digest := selectionHash([]any{actor, scope.Revision, env.ID, env.Revision, in.project, in.flowID, in.version, in.inputs, flowHash, plan.digest, policy.Revision, review.Baseline})
+	receipt := []any{actor, scope.Revision, env.ID, env.Revision, in.project, in.flowID, in.version, in.inputs, flowHash, plan.digest, policy.Revision, review.Baseline}
+	if delivery != nil && len(review.ArtifactIDs) > 0 {
+		delivery.ArtifactIDs = review.ArtifactIDs
+		plan.snapshot["delivery"] = delivery
+		receipt = append(receipt, delivery)
+	}
+	digest := selectionHash(receipt)
 	return plan, object{"environmentId": env.ID, "projectId": in.project, "flowId": in.flowID, "serverId": plan.server,
 		"version": in.version, "configurationHash": digest, "baseline": review.Baseline, "artifactIds": review.ArtifactIDs, "artifactFingerprints": review.ArtifactFingerprints, "runtimeInputs": review.RuntimeInputs, "commitShas": review.CommitSHAs, "steps": steps, "protected": policy.EnvironmentID != ""}, nil
 }
@@ -207,7 +226,23 @@ func (q *request) insertScopedRun(in *scopedRun, plan *controlRunPlan, preview o
 		return reject(409, "授权、输入或执行计划已变化，请重新预览")
 	}
 	plan.snapshot["resourceEnvironmentId"] = in.environmentID
-	return q.insertControlRun(in.graphStart, plan, id)
+	if err := q.insertControlRun(in.graphStart, plan, id); err != nil {
+		return err
+	}
+	if plan.snapshot["delivery"] != nil {
+		sources := []object{}
+		for _, v := range items(at(plan.snapshot, "simplified", "artifactInputs")) {
+			if at(v, "artifactId") != nil {
+				sources = append(sources, selectFields(obj(v), "artifactId", "artifactDefinitionId", "sourceServerId", "fingerprint"))
+			}
+		}
+		detail := object{"projectId": in.project, "environmentId": in.environmentID, "flowId": in.flowID, "targetServerId": in.serverID, "sources": sources}
+		if plan.approval != nil {
+			detail["requestId"] = plan.approval.ID
+		}
+		return q.audit("artifact.deliver", "flow-run", id, detail)
+	}
+	return nil
 }
 
 func (q *request) runScoped(in *scopedRun) (any, error) {
