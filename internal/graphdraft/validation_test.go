@@ -253,3 +253,35 @@ func TestPublicationComparisonLimits(t *testing.T) {
 		t.Fatal("accepted oversized switch case")
 	}
 }
+
+func TestDeploymentVerification(t *testing.T) {
+	for _, kind := range []string{"CHECK", "SHELL"} {
+		d := Object{"scope": "test", "writeNodeId": "run", "verificationNodeId": "probe"}
+		c := publicationCanvas(Object{"deployment": d}, Object{"type": "SHELL", "shell": Object{"command": "deploy"}}, Object{})
+		probe := Object{"type": kind, "id": "probe", "name": "probe", "shell": Object{"command": "probe"}}
+		c["nodes"] = append(list(c, "nodes"), probe)
+		c["edges"] = []any{Object{"from": "begin", "to": "run"}, Object{"from": "run", "to": "probe"}, Object{"from": "probe", "to": "finish"}}
+		if _, err := CompilePublication(c); err != nil {
+			t.Fatal(kind, err)
+		}
+		for _, id := range []string{"run", "missing", "finish"} {
+			d["verificationNodeId"] = id
+			if _, err := CompilePublication(c); err == nil {
+				t.Fatal("wrong verification step", id)
+			}
+		}
+		d["verificationNodeId"] = "probe"
+		probe["shell"] = Object{"command": "probe", "continueOnFailure": true}
+		if _, err := CompilePublication(c); err == nil {
+			t.Fatal("allowed verification to continue on failure")
+		}
+		probe["shell"] = Object{"command": "probe"}
+		delete(d, "writeNodeId")
+		if _, err := CompilePublication(c); err == nil {
+			t.Fatal("no named write")
+		}
+		if validVerification(Object{"edges": []any{Object{"from": "begin", "to": "run"}, Object{"from": "begin", "to": "probe"}}}, []Object{Object{"id": "run", "type": "SHELL"}, probe}, "run", "probe") {
+			t.Fatal("accepted parallel verification")
+		}
+	}
+}

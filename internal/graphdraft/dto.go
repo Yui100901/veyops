@@ -269,7 +269,7 @@ var dtoStart = dtoObject("", dtoFields{
 		"pushes": dtoOneOf("HEAD", "EACH"),
 	}),
 	"deployment": dtoObject("", dtoFields{
-		"scope": dtoMatches("^[a-zA-Z0-9_-]{1,64}$"), "writeNodeId": dtoID,
+		"scope": dtoMatches("^[a-zA-Z0-9_-]{1,64}$"), "writeNodeId": dtoID, "verificationNodeId": dtoID,
 		"sourcePolicy": dtoOneOf("SAME_REF", "SUBMISSION"),
 	}),
 	"workspaceRebuild": dtoBool,

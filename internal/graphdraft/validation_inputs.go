@@ -147,6 +147,43 @@ func publicationImagePath(s string) bool {
 	return true
 }
 
+// A verifier must be causally downstream. Topological order alone also
+// orders parallel siblings, which would permit false positive evidence.
+func validVerification(flow Object, nodes []Object, write, check string) bool {
+	if check == "" {
+		return true
+	}
+	if write == "" || check == write {
+		return false
+	}
+	parents := map[string][]string{}
+	for _, v := range list(flow, "edges") {
+		e := publicationMap(v)
+		to := str(e, "to")
+		parents[to] = append(parents[to], str(e, "from"))
+	}
+	after := map[string]bool{}
+	for _, n := range nodes {
+		id := str(n, "id")
+		if id == write {
+			if n["type"] != "SHELL" || publicationMap(n["shell"])["continueOnFailure"] == true {
+				return false
+			}
+			after[id] = true
+		} else {
+			for _, from := range parents[id] {
+				if after[from] {
+					after[id] = true
+				}
+			}
+		}
+		if id == check {
+			return after[id] && (n["type"] == "CHECK" || n["type"] == "SHELL") && publicationMap(n["shell"])["continueOnFailure"] != true
+		}
+	}
+	return false
+}
+
 func validateFlowArtifacts(flow Object, nodes []Object) Object {
 	start, end := nodes[0], nodes[len(nodes)-1]
 	config, finish := publicationMap(start["start"]), publicationMap(end["finish"])
@@ -158,6 +195,9 @@ func validateFlowArtifacts(flow Object, nodes []Object) Object {
 		}
 		if id := str(d, "writeNodeId"); id != "" && !slices.ContainsFunc(nodes, func(n Object) bool { return n["id"] == id && n["type"] == "SHELL" }) {
 			return atStart("start.deployment.writeNodeId", "请选择本入口的部署命令")
+		}
+		if !validVerification(flow, nodes, str(d, "writeNodeId"), str(d, "verificationNodeId")) {
+			return atStart("start.deployment.verificationNodeId", "请指定部署命令及其下游检查或命令节点，两个步骤均须在失败时停止")
 		}
 	}
 	if release := publicationMap(config["release"]); release != nil {

@@ -29,6 +29,9 @@ func TestProjectDeploymentDraft(t *testing.T) {
 		if len(nodes) != 5 || at(nodes[1], "build", "repoPath") != "web" || at(nodes[3], "operation") != "CHECK" || at(nodes[3], "shell", "command") != "make verify" {
 			t.Fatal("lost directory or post-deploy check", nodes)
 		}
+		if d := at(nodes[0], "start", "deployment"); at(d, "writeNodeId") != at(nodes[2], "id") || at(d, "verificationNodeId") != at(nodes[3], "id") || at(d, "scope") != "project-default" {
+			t.Fatal("unbound verification", d)
+		}
 		b["previewKey"] = p["previewKey"]
 		f.post(t, "draft/templates/append", b, 201)
 		f.post(t, "draft/templates/append", b, 409)

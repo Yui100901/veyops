@@ -11,6 +11,8 @@ func TestPresentHistoricalCanvas(t *testing.T) {
 		return Object{"id": id, "name": id, "nodes": []any{Object{"id": "start", "type": "START"}, Object{"id": "build", "type": "BUILD"}, Object{"id": "end", "type": "END", "approval": Object{"buildNodeId": "build"}}}, "edges": []any{Object{"from": "start", "to": "build"}}, "outputBindings": Object{"out": Object{"kind": "FIRST_AVAILABLE", "sources": []any{Object{"kind": "AS_GIT_REF", "source": Object{"kind": "OUTPUT", "nodeId": "build"}}}}}, "edgeSelections": Object{"start": []any{"build"}}}
 	}
 	second := flow("second")
+	config := Object{"deployment": Object{"writeNodeId": "build", "verificationNodeId": "end"}, "artifacts": []any{Object{"consumerNodeId": "build"}}}
+	list(second, "nodes")[0].(Object)["start"] = config
 	def := Object{"flows": []any{flow("first"), second}}
 	if PresentStored(def) {
 		t.Fatal("unexpected review flag")
@@ -21,6 +23,10 @@ func TestPresentHistoricalCanvas(t *testing.T) {
 	nodes := list(canvas, "nodes")
 	ep := list(canvas, "endpoints")[1].(Object)
 	src := list(ep["outputBindings"].(Object)["out"].(Object), "sources")[0].(Object)["source"].(Object)
+	mapped := nodes[3].(Object)["start"].(Object)
+	if mapped["deployment"].(Object)["writeNodeId"] != build || mapped["deployment"].(Object)["verificationNodeId"] != nodes[5].(Object)["id"] || list(mapped, "artifacts")[0].(Object)["consumerNodeId"] != build || config["deployment"].(Object)["writeNodeId"] != "build" {
+		t.Fatal(mapped, config)
+	}
 	if src["nodeId"] != build || list(ep["edgeSelections"].(Object), "second")[0] != build || nodes[5].(Object)["approval"].(Object)["buildNodeId"] != build || list(canvas, "edges")[1].(Object)["from"] != "second" {
 		t.Fatal(canvas)
 	}
