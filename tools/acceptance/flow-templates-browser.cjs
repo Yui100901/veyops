@@ -11,10 +11,11 @@ const fixture = `
   const root = createRoot(document.getElementById('root'));
   const project={id:'project',repositories:[],services:[],environments:[]};
   const canvas={model:'FLOW_V2',nodes:[{name:'已有构建',type:'START',id:'src'},{id:'out',type:'END',finish:{artifacts:[{artifactDefinitionId:'site'}]}}],edges:[],templates:[],endpoints:[{startId:'src',endId:'out'}]};
-  const choices = [['BUILD_DISTRIBUTE','构建成功后自动部署',2],['FROM_UPSTREAM','使用已有上游部署',1],['SPLIT_DEPLOY','一次构建，分路部署',3],['HISTORY_DEPLOY','历史部署',1]];
+  const choices = [['BUILD_DEPLOY','构建并部署',1],['BUILD_ONLY','仅构建登记',1],['BUILD_DISTRIBUTE','构建成功后自动部署',2],['FROM_UPSTREAM','使用已有上游部署',1],['SPLIT_DEPLOY','一次构建，分路部署',3],['HISTORY_DEPLOY','历史部署',1]];
   const reply = data => Response.json({data});
   window.requests=[];
   window.fetch = async (url, options) => {
+    if(url.endsWith('/services/s/repositories'))return reply([{repositoryId:'repo',isPrimary:true,repoPath:'frontend'}]);
     if(url.endsWith('/draft/templates/catalog')) return reply(choices.map(([id,name,num])=>({id,name,description:'配置模板',entries:Array(num).fill({})})));
     if(url.endsWith('/catalog')) return reply({flowTemplates:[]});
     if(url.endsWith('/servers'))return reply(['A','B','C'].map(id=>({id,name:'服务器'+id,host:id+'.invalid'})));
@@ -22,8 +23,18 @@ const fixture = `
     if(options.method==='POST'){
       const body=JSON.parse(options.body);
       requests.push({url,body});
+      if(url.endsWith('/append') && window.conflict) {
+        window.conflict=false;
+        return Response.json({error:{message:'草稿已变化'}},{status:409});
+      }
+      if(url.endsWith('/preview')&&body.templateId==='BUILD_DEPLOY')return reply({
+        startId:'a',previewKey:'proof',targetReview:[{serverId:'A',protected:true}],
+        canvas:{...canvas,edges:[{from:'a',to:'check'},{from:'check',to:'end'}],endpoints:[{startId:'a',endId:'end'}],nodes:[
+          {type:'START',id:'a',name:'同机入口',start:{execution:{serverIds:['A']}}},
+          {type:'FUNCTION',id:'check',name:'业务检查',operation:'CHECK',shell:{command:'make verify'}},
+          {type:'END',id:'end',name:'结束'}]}});
       if(url.endsWith('/preview'))return reply({
-        startId:'a',previewKey:'proof',triggers:[{kind:'UPSTREAM',flowId:'b',upstreamFlowId:'a'}],
+        startId:'a',previewKey:'proof',targetReview:[{serverId:'B',automaticGrantRequired:true}],triggers:[{kind:'UPSTREAM',flowId:'b',upstreamFlowId:'a'}],
         canvas:{...canvas,endpoints:[{startId:'a',endId:'a-out'},{startId:'b',endId:'b-out'}],nodes:[
           {type:'START',id:'a',name:'构建',start:{execution:{serverIds:['A']}}},
           {type:'END',id:'a-out',finish:{artifacts:[{artifactDefinitionId:'site'}]}},
@@ -95,6 +106,75 @@ async function check(page) {
   await button(/一次构建/).click();
   assert(await button('预览执行流').isDisabled());
   assert.equal(await page.evaluate(() => requests.length), 3);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.evaluate(() =>
+    reopen({
+      quick: true,
+      serviceId: 's',
+      reloadDraft: async () => {
+        window.reloaded = true;
+        return true;
+      },
+      project: {
+        id: 'project',
+        repositories: [
+          { id: 'repo', name: '应用', cloneUrl: 'https://example.invalid/group/app.git' },
+        ],
+        services: [{ id: 's', name: '站点' }],
+        environments: [],
+      },
+    }),
+  );
+  const plan = page.getByLabel(/项目部署方式/);
+  await page.getByLabel(/构建工作目录/).waitFor();
+  assert.equal(await plan.inputValue(), 'BUILD_DEPLOY');
+  assert.equal(await button('让 AI 填写').count(), 0);
+  assert.equal(await page.getByLabel(/构建工作目录/).inputValue(), 'app/frontend');
+  await select(/执行服务器/, ['A']);
+  await page.getByLabel(/构建命令/).fill('make');
+  await page.getByLabel(/部署命令/).fill('make deploy');
+  await page.getByLabel(/部署后业务检查/).fill('make verify');
+  await button('预览执行流').click();
+  await page.getByText(/目标受生产保护/).waitFor();
+  const same = await page.evaluate(() => requests.at(-1).body);
+  assert.equal(same.parameters.repositoryId, 'repo');
+  assert.equal(same.parameters.serviceId, 's');
+  assert.equal(same.parameters.steps[0].directory, 'app/frontend');
+  assert.equal(same.parameters.postDeployChecks[0].command, 'make verify');
+  await page.evaluate(() => (window.conflict = true));
+  await button('追加并保存草稿').click();
+  await button('载入最新草稿并保留输入').click();
+  assert.equal(await page.evaluate(() => window.reloaded), true);
+  assert.equal(await page.getByLabel(/部署命令/).inputValue(), 'make deploy');
+  await plan.selectOption('BUILD_DISTRIBUTE');
+  await select(/构建服务器/, ['A']);
+  await page.getByLabel(/site · DIRECTORY/).check();
+  await page.getByLabel(/构建命令/).fill('make');
+  await select(/部署服务器/, ['B']);
+  await page.getByLabel(/部署命令/).fill('make deploy');
+  await page.getByLabel(/部署后业务检查/).fill('make verify');
+  await button('预览执行流').click();
+  await page.getByText(/尚未授权自动执行/).waitFor();
+  const cross = await page.evaluate(() => requests.at(-1).body);
+  assert.equal(cross.parameters.downstream[0].postDeployChecks[0].command, 'make verify');
+  assert.equal(cross.parameters.downstream[0].serviceId, 's');
+  assert.equal(cross.parameters.serviceId, undefined);
+  await button('修改参数').click();
+  await plan.selectOption('HISTORY_DEPLOY');
+  assert.equal(await page.getByLabel(/构建命令/).count(), 0);
+  await page.getByLabel(/site · DIRECTORY/).check();
+  await page.getByLabel(/部署命令/).fill('make rollback');
+  await button('预览执行流').click();
+  await button('追加并保存草稿').waitFor();
+  assert.equal(
+    await page.evaluate(() => requests.at(-1).body.parameters.artifactInputs[0].source),
+    'RUN_PARAMETER',
+  );
+  await page.keyboard.press('Escape');
+  assert.equal(
+    await page.evaluate(() => requests.filter((x) => x.url.endsWith('/append')).length),
+    2,
+  );
   console.log(
     'PASS template dialog, server picker, upstream references, preview, AI handoff and revision guards',
   );

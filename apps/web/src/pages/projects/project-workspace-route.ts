@@ -112,7 +112,7 @@ export function graphResourceReturnHref(
 
 export function projectGraphPath(
   id: string,
-  location: ProjectScope & { start?: string; run?: string; pane?: string } = {},
+  location: ProjectScope & { start?: string; run?: string; pane?: string; quick?: 'deploy' } = {},
 ) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(location)) if (value) params.set(key, value);
