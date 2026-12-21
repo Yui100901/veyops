@@ -82,6 +82,8 @@ func (a *API) authRoutes(r chi.Router) {
 	a.userRoutes(r)
 	a.resourcePolicyRoutes(r)
 	a.resourceRunRoutes(r)
+	a.releaseProtectionRoutes(r)
+	a.releaseApprovalRoutes(r)
 }
 func validText(s string, min, max int) bool {
 	n := utf8.RuneCountInString(s)

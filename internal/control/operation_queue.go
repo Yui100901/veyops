@@ -23,6 +23,13 @@ func (q *request) enqueueOperation(in operationSubmission) (string, error) {
 	if len(in.targets) == 0 && in.kind != "IMAGE_REBUILD" {
 		return "", reject(400, "请选择至少一台服务器")
 	}
+	// Check actual resolved targets for all command and plan paths, including
+	// group selections, Agent confirmations and retries of earlier tasks.
+	if in.kind == "COMMAND" || in.kind == "OPERATION_PLAN" {
+		if err := q.checkOperationTargets(in.targets); err != nil {
+			return "", err
+		}
+	}
 	id, t := uuid.NewString(), now()
 	in.payload["targets"] = in.targets
 	key := time.UnixMilli(t).UTC().Format("logs/2006/01/") + id + ".log"

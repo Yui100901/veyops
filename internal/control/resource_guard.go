@@ -11,7 +11,9 @@ import (
 func allowsResourceScope(method, path string) bool {
 	switch method + " " + path {
 	case "GET auth/me", "POST auth/logout", "POST auth/change-password", "POST auth/dismiss-password-reminder",
-		"GET access/workspace", "POST access/preview", "POST access/run", "POST commands/execute":
+		"GET access/workspace", "POST access/preview", "POST access/run", "POST commands/execute",
+		"GET access/approvals", "POST access/approvals", "POST access/approvals/{id}/decision",
+		"POST access/approvals/{id}/withdraw", "POST access/approvals/{id}/execute":
 		return true
 	}
 	return false

@@ -89,6 +89,7 @@ const navigation = [
   { path: '/overview', name: '平台概览', icon: LayoutDashboard },
   { path: '/service-management', name: '服务管理', icon: Activity },
   { path: '/projects', name: '项目发布', icon: FolderGit2 },
+  { path: '/approvals', name: '发布审批', icon: ShieldCheck },
   { path: '/operations', name: '运维命令', icon: Terminal },
   { path: '/tasks', name: '任务中心', icon: ListTodo },
   { path: '/servers', name: '服务器', icon: Server },
@@ -671,6 +672,8 @@ export function App() {
     page = <Redirect path={'/projects' + (routeSearch ? '?' + routeSearch : '')} />;
   else if (routePath === '/platform') page = <Redirect path={platformPages[0].path} />;
   else if (routePath === '/overview') page = <DashboardPage />;
+  else if (routePath === '/approvals' && user.role !== 'VIEWER')
+    page = <AccessWorkspace key={user.id} user={user} />;
   else if (routeRoot === 'service-monitor')
     page = (
       <Redirect
@@ -804,7 +807,7 @@ export function App() {
           </span>
         </div>
         <nav className="nav-group" aria-label="主导航" onScroll={() => setNavTooltip(undefined)}>
-          {navigation.map((item) => (
+          {navigation.filter(item => item.path !== '/approvals' || user.role !== 'VIEWER').map((item) => (
             <a
               href={`#${item.path}`}
               key={item.path}

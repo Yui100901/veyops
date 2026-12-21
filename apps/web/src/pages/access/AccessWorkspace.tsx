@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Play, Terminal } from 'lucide-react';
-import { formatTime, message, post, useResource } from '../../api';
+import { formatTime, message, post, refreshResourceLists, useResource } from '../../api';
 import {
   Empty,
   ErrorBanner,
@@ -22,6 +22,7 @@ import type {
   ResourceScope,
 } from './resource-access';
 import { resourceName } from './resource-access';
+import { ReleaseApprovals } from './ReleaseApprovals';
 
 interface Run {
   id: string;
@@ -43,19 +44,35 @@ export default function AccessWorkspace({ user }: { user: User }) {
   const [command, setCommand] = useState<Resource>();
   const [notice, setNotice] = useState('');
   const data = workspace.data;
-  const operator = user.role === 'OPERATOR';
+  const operator = user.role !== 'VIEWER';
   const complete: Completed = (info) => {
     setNotice(info);
     setRunning(undefined);
     setCommand(undefined);
+    refreshResourceLists('/access/approvals');
     void workspace.reload();
   };
   return (
     <>
       <PageHeader
-        title="我的工作台"
-        description="仅展示当前账号获准使用的资源。需要调整范围时请联系管理员。"
-        action={<RefreshButton onClick={workspace.reload} />}
+        title={user.restricted ? '我的工作台' : '发布审批'}
+        description={
+          user.restricted
+            ? '仅展示当前账号获准使用的资源。需要调整范围时请联系管理员。'
+            : '从发布环境选择入口并核对计划。受保护的发布需要另一名成员审批。'
+        }
+        action={
+          <>
+            {user.role === 'ADMIN' && (
+              <a className="button secondary" href="#/settings/users">
+                管理发布环境
+              </a>
+            )}
+            <RefreshButton
+              onClick={() => refreshResourceLists('/access/workspace', '/access/approvals')}
+            />
+          </>
+        }
       />
       <ErrorBanner error={workspace.error} retry={workspace.reload} />
       {notice && (
@@ -63,6 +80,7 @@ export default function AccessWorkspace({ user }: { user: User }) {
           {notice}
         </p>
       )}
+      {operator && <ReleaseApprovals userId={user.id} onChange={workspace.reload} />}
       {workspace.loading && <Loading />}
       {data && (
         <>
@@ -79,7 +97,10 @@ export default function AccessWorkspace({ user }: { user: User }) {
                   return (
                     <article className="access-environment" key={env.id}>
                       <small>{project?.name}</small>
-                      <h3>{env.name}</h3>
+                      <h3>
+                        {env.name}
+                        {env.protected && <span className="tag">需审批</span>}
+                      </h3>
                       <dl>
                         <dt>入口</dt>
                         <dd>
@@ -93,7 +114,8 @@ export default function AccessWorkspace({ user }: { user: User }) {
                             '暂无服务器'}
                         </dd>
                       </dl>
-                      {operator && data.scope.runEnvironmentIds.includes(env.id) ? (
+                      {operator &&
+                      (!data.scope.restricted || data.scope.runEnvironmentIds.includes(env.id)) ? (
                         <button
                           className="button primary"
                           disabled={!env.flowIds.length || !env.serverIds.length}
@@ -111,40 +133,42 @@ export default function AccessWorkspace({ user }: { user: User }) {
               </div>
             )}
           </Section>
-          <Section title="项目和服务器" body="regular">
-            <div className="access-resources">
-              <div>
-                <h3>项目 · {data.projects.length}</h3>
-                {data.projects.length ? (
-                  data.projects.map((p) => (
-                    <div className="access-item" key={p.id}>
-                      {p.name}
-                    </div>
-                  ))
-                ) : (
-                  <small>尚未授权项目</small>
-                )}
+          {user.restricted && (
+            <Section title="项目和服务器" body="regular">
+              <div className="access-resources">
+                <div>
+                  <h3>项目 · {data.projects.length}</h3>
+                  {data.projects.length ? (
+                    data.projects.map((p) => (
+                      <div className="access-item" key={p.id}>
+                        {p.name}
+                      </div>
+                    ))
+                  ) : (
+                    <small>尚未授权项目</small>
+                  )}
+                </div>
+                <div>
+                  <h3>服务器 · {data.servers.length}</h3>
+                  {data.servers.length ? (
+                    data.servers.map((server) => (
+                      <div className="access-item" key={server.id}>
+                        <span>{server.name}</span>
+                        {operator && data.scope.commandServerIds.includes(server.id) && (
+                          <button className="text-button" onClick={() => setCommand(server)}>
+                            <Terminal size={15} />
+                            临时命令
+                          </button>
+                        )}
+                      </div>
+                    ))
+                  ) : (
+                    <small>尚未授权服务器</small>
+                  )}
+                </div>
               </div>
-              <div>
-                <h3>服务器 · {data.servers.length}</h3>
-                {data.servers.length ? (
-                  data.servers.map((server) => (
-                    <div className="access-item" key={server.id}>
-                      <span>{server.name}</span>
-                      {operator && data.scope.commandServerIds.includes(server.id) && (
-                        <button className="text-button" onClick={() => setCommand(server)}>
-                          <Terminal size={15} />
-                          临时命令
-                        </button>
-                      )}
-                    </div>
-                  ))
-                ) : (
-                  <small>尚未授权服务器</small>
-                )}
-              </div>
-            </div>
-          </Section>
+            </Section>
+          )}
           <Section title="我的运行记录" action={<RefreshButton onClick={workspace.reload} />}>
             {data.runs.length ? (
               <div className="table-scroll">
@@ -208,9 +232,14 @@ export default function AccessWorkspace({ user }: { user: User }) {
 
 type ActionProps = { onClose: () => void; onSubmitted: Completed };
 interface Preview {
+  protected: boolean;
+  artifactIds?: string[];
+  commitShas?: string[];
   configurationHash: string;
   steps: string[];
 }
+
+const artifactIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function RunDialog({
   catalog,
@@ -225,11 +254,23 @@ function RunDialog({
   const [serverId, setServer] = useState(servers.length === 1 ? servers[0].id : '');
   const flow = flows.find((f) => f.id === flowId);
   const [value, setValue] = useState('');
+  const [reason, setReason] = useState('');
+  const [workspaceId, setWorkspaceId] = useState('');
+  const [artifacts, setArtifacts] = useState<Array<{ key: string; id: string }>>([]);
+  const parameters: Record<string, string> = {};
+  if (workspaceId.trim()) parameters.workspaceArtifactId = workspaceId.trim();
+  for (const item of artifacts) parameters['artifact:' + item.key.trim()] = item.id.trim();
+  const invalidId = Object.values(parameters).some((id) => id && !artifactIdPattern.test(id));
+  const invalidArtifacts =
+    invalidId ||
+    artifacts.some((item) => !item.key.trim() || !item.id.trim()) ||
+    new Set(artifacts.map((item) => item.key.trim())).size !== artifacts.length;
   const [preview, setPreview] = useState<Preview & { key: string }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   async function submit() {
-    if (busy || !flow || !serverId) return;
+    if (busy || !flow || !serverId || invalidArtifacts || (preview?.protected && !reason.trim()))
+      return;
     setError('');
     setBusy(true);
     const plan = {
@@ -237,19 +278,31 @@ function RunDialog({
       flowId,
       serverId,
       version: flow.version,
-      inputs: value ? { value } : {},
+      inputs: {
+        value: value || undefined,
+        parameters: Object.keys(parameters).length ? parameters : undefined,
+      },
     };
     try {
       if (!preview) {
         const result = await post<Preview>('/access/preview', plan);
         setPreview({ ...result, key: graphKey('access') });
       } else {
-        const result = await post<{ runId: string; status: string }>('/access/run', {
+        const body = {
           ...plan,
           expectedConfigurationHash: preview.configurationHash,
           idempotencyKey: preview.key,
-        });
-        onSubmitted(`已提交运行 ${result.runId}。请在运行记录中刷新状态。`);
+        };
+        if (preview.protected) {
+          const result = await post<{ id: string }>('/access/approvals', {
+            ...body,
+            reason: reason.trim(),
+          });
+          onSubmitted(`已提交发布申请 ${result.id}。审批通过后，请在「我的申请」中确认执行。`);
+        } else {
+          const result = await post<{ runId: string }>('/access/run', body);
+          onSubmitted(`已提交运行 ${result.runId}。请在运行记录中刷新状态。`);
+        }
       }
     } catch (err) {
       setError(message(err));
@@ -259,7 +312,7 @@ function RunDialog({
   }
   return (
     <Modal
-      title={preview ? '确认运行' : '选择发布入口'}
+      title={preview ? (preview.protected ? '申请发布' : '确认运行') : '选择发布入口'}
       description={`${project?.name} / ${env.name}`}
       busy={busy}
       onClose={onClose}
@@ -270,8 +323,10 @@ function RunDialog({
           e.preventDefault();
           void submit();
         }}
-        submit={preview ? '确认运行' : '预览执行计划'}
-        submitDisabled={!flow || !serverId}
+        submit={preview ? (preview.protected ? '提交审批' : '确认运行') : '预览执行计划'}
+        submitDisabled={
+          !flow || !serverId || invalidArtifacts || (preview?.protected && !reason.trim())
+        }
         busy={busy}
         error={error}
       >
@@ -313,8 +368,92 @@ function RunDialog({
             onChange={(e) => setValue(e.target.value)}
           />
         </Field>
+        <details
+          className="access-artifacts"
+          open={workspaceId !== '' || artifacts.length > 0 || undefined}
+        >
+          <summary>运行时产物（可选）</summary>
+          <Field label="工作区产物 ID">
+            <input
+              value={workspaceId}
+              maxLength={128}
+              disabled={busy || !!preview}
+              onChange={(e) => setWorkspaceId(e.target.value)}
+            />
+          </Field>
+          {artifacts.map((item, index) => (
+            <div key={index} className="access-artifact">
+              <Field label="输入键">
+                <input
+                  required
+                  maxLength={71}
+                  disabled={busy || !!preview}
+                  value={item.key}
+                  onChange={(e) =>
+                    setArtifacts(
+                      artifacts.map((a, i) => (index === i ? { ...a, key: e.target.value } : a)),
+                    )
+                  }
+                />
+              </Field>
+              <Field label="产物 ID">
+                <input
+                  required
+                  maxLength={128}
+                  disabled={busy || !!preview}
+                  value={item.id}
+                  onChange={(e) =>
+                    setArtifacts(
+                      artifacts.map((a, i) => (index === i ? { ...a, id: e.target.value } : a)),
+                    )
+                  }
+                />
+              </Field>
+              {!preview && (
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={busy}
+                  onClick={() => setArtifacts(artifacts.filter((_, i) => i !== index))}
+                >
+                  移除
+                </button>
+              )}
+            </div>
+          ))}
+          {invalidArtifacts && (
+            <small>
+              {invalidId ? '产物 ID 须为 UUID。' : '请填写完整的输入键和产物 ID，输入键不能重复。'}
+            </small>
+          )}
+          {!preview && (
+            <button
+              type="button"
+              className="text-button"
+              disabled={busy || artifacts.length >= 20}
+              onClick={() => setArtifacts([...artifacts, { key: '', id: '' }])}
+            >
+              添加产物输入
+            </button>
+          )}
+        </details>
         {preview && (
           <>
+            {preview.protected && (
+              <Field
+                label="变更说明"
+                hint="申请自提交起 24 小时内有效。请勿填写凭据、敏感参数或脚本。"
+              >
+                <textarea
+                  rows={3}
+                  required
+                  maxLength={500}
+                  disabled={busy}
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                />
+              </Field>
+            )}
             <div className="access-review">
               <strong>执行步骤</strong>
               <ol>
@@ -322,6 +461,9 @@ function RunDialog({
                   <li key={i}>{step}</li>
                 ))}
               </ol>
+              {!!preview.commitShas?.length && <p>提交 SHA · {preview.commitShas.join('、')}</p>}
+              {!!preview.artifactIds?.length && <p>产物 ID · {preview.artifactIds.join('、')}</p>}
+              {preview.protected && <small>配置摘要 · {preview.configurationHash}</small>}
             </div>
             <button
               className="text-button"
@@ -329,6 +471,7 @@ function RunDialog({
               disabled={busy}
               onClick={() => {
                 setPreview(undefined);
+                setReason('');
                 setError('');
               }}
             >

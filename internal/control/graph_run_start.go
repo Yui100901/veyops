@@ -245,6 +245,9 @@ type controlRunPlan struct {
 }
 
 func (q *request) insertControlRun(in graphStart, p *controlRunPlan, run string) error {
+	if err := q.checkProductionBoundary(in, p); err != nil {
+		return err
+	}
 	if in.gitValidation || at(p.snapshot, "simplified", "sourceValidationOnly") != nil {
 		return controlRunUnavailable()
 	}

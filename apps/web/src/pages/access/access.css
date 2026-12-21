@@ -118,3 +118,51 @@
   margin: 6px 0 0;
   padding-left: 1.4em;
 }
+
+.access-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 12px var(--surface-inset);
+}
+.access-tabs button[aria-pressed='true'] {
+  color: var(--accent-dark);
+  background: #e3f5ef;
+  border-color: var(--accent);
+}
+.access-approval-details {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px 18px;
+  margin: 0;
+  font-size: 14px;
+}
+.access-approval-details dt {
+  color: var(--muted);
+}
+.access-approval-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.access-artifacts {
+  font-size: 14px;
+}
+.access-artifacts summary {
+  cursor: pointer;
+}
+.access-artifacts > :is(.field, .text-button, div) {
+  margin-top: 8px;
+}
+.access-artifact {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: end;
+}
+.access-artifact .text-button {
+  padding-bottom: 10px;
+}
+.access-environment h3 .tag {
+  margin-left: 8px;
+}

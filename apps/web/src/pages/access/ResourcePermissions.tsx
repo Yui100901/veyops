@@ -13,6 +13,8 @@ import {
 } from '../../components';
 import type { ManagedUser } from '../../models';
 import { resourceName } from './resource-access';
+import { ProtectionDialog } from './ProtectionDialog';
+import type { Protection } from './ProtectionDialog';
 import type {
   ReleaseEnvironment,
   Resource,
@@ -277,12 +279,18 @@ function ScopeEditor({
 }
 
 export function EnvironmentManager() {
+  const protections = useResource<{ items: Protection[] }>('/access/protections');
+  const [protecting, setProtecting] = useState<ReleaseEnvironment>();
   const catalog = useResource<ResourceCatalog>('/access/catalog');
   const [editing, setEditing] = useState<ReleaseEnvironment | 'new'>();
   const [deleting, setDeleting] = useState<ReleaseEnvironment>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const data = catalog.data;
+  function reload() {
+    void catalog.reload();
+    void protections.reload();
+  }
   async function erase() {
     if (!deleting || busy) return;
     setBusy(true);
@@ -304,7 +312,7 @@ export function EnvironmentManager() {
       subtitle="将一个项目的已发布入口与服务器关联，再为用户分配环境。变量集合单独管理。"
       action={
         <div className="heading-actions">
-          <RefreshButton onClick={catalog.reload} />
+          <RefreshButton onClick={reload} />
           <button className="button secondary" disabled={!data} onClick={() => setEditing('new')}>
             <Plus size={16} />
             新建环境
@@ -312,7 +320,7 @@ export function EnvironmentManager() {
         </div>
       }
     >
-      <ErrorBanner error={catalog.error} retry={catalog.reload} />
+      <ErrorBanner error={catalog.error || protections.error} retry={reload} />
       {catalog.loading && <Loading />}
       {data &&
         (data.environments.length === 0 ? (
@@ -332,9 +340,20 @@ export function EnvironmentManager() {
               <tbody>
                 {data.environments.map((env) => {
                   const project = data.projects.find((p) => p.id === env.projectId);
+                  const protectedEnv = protections.data?.items?.find(
+                    (item) => item.environmentId === env.id,
+                  );
+                  const unavailable = !protections.data?.items || !!protections.error;
                   return (
                     <tr key={env.id}>
-                      <td>{env.name}</td>
+                      <td>
+                        {env.name}
+                        {protectedEnv && (
+                          <small className="cell-sub">
+                            已保护 · {protectedEnv.approverIds.length} 名审批人
+                          </small>
+                        )}
+                      </td>
                       <td>{project?.name ?? '已不可用'}</td>
                       <td>
                         {env.flowIds.map((id) => resourceName(project?.flows ?? [], id)).join('、')}
@@ -344,11 +363,23 @@ export function EnvironmentManager() {
                       </td>
                       <td>
                         <div className="row-actions">
-                          <button className="text-button" onClick={() => setEditing(env)}>
+                          <button
+                            className="text-button"
+                            disabled={unavailable}
+                            onClick={() => setProtecting(env)}
+                          >
+                            发布保护
+                          </button>
+                          <button
+                            className="text-button"
+                            disabled={unavailable || !!protectedEnv}
+                            onClick={() => setEditing(env)}
+                          >
                             编辑
                           </button>
                           <button
                             className="text-button danger-text"
+                            disabled={unavailable || !!protectedEnv}
                             onClick={() => {
                               setError('');
                               setDeleting(env);
@@ -365,6 +396,18 @@ export function EnvironmentManager() {
             </table>
           </div>
         ))}
+      {data && protecting && (
+        <ProtectionDialog
+          env={protecting}
+          projectName={resourceName(data.projects, protecting.projectId)}
+          initial={protections.data?.items?.find((item) => item.environmentId === protecting.id)}
+          onClose={() => setProtecting(undefined)}
+          onSaved={() => {
+            setProtecting(undefined);
+            reload();
+          }}
+        />
+      )}
       {data && editing && (
         <EnvironmentDialog
           catalog={data}

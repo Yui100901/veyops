@@ -241,6 +241,11 @@ func (q *request) prepareSchedulePreview(r, config, approved object, canvas bool
 	if len(targets) == 0 || !slices.Equal(matched, ids) || approved["hash"] != preview["targetHash"] {
 		return op, reject(409, "目标或 SSH 配置已变化，请重新预览确认")
 	}
+	// Recheck existing schedules when the slot fires and at confirmation.
+	// Admission failures here pause the schedule and persist its reason.
+	if e = q.checkOperationTargets(targets); e != nil {
+		return op, e
+	}
 	if d["canvas"] != nil && mustChange != 0 {
 		return op, reject(403, "计划负责人需要先修改密码")
 	}

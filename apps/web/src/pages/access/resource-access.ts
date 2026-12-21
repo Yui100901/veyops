@@ -8,6 +8,7 @@ export interface PublishedFlow extends Resource {
 }
 
 export interface ReleaseEnvironment extends Resource {
+  protected?: boolean;
   projectId: string;
   revision: string;
   flowIds: string[];
