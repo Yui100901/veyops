@@ -72,6 +72,12 @@ func draftCount(s string) int {
 
 func draftTextCriteria(text string) []draftCriterion {
 	var result []draftCriterion
+	if draftBranchRouting.MatchString(text) && draftNativeRoutes.MatchString(text) {
+		result = append(result, draftCriterion{Kind: "BRANCH_ROUTE", Scope: "全部入口", Label: "按 Git 分支使用独立入口或条件节点"})
+	}
+	if draftFailureNotice.MatchString(text) {
+		result = append(result, draftCriterion{Kind: "FAILURE_NOTIFICATION", Scope: "全部入口", Label: "仅在本链失败时触发独立通知链"})
+	}
 	add := func(kind, scope, label, match string, count int) {
 		result = append(result, draftCriterion{Kind: kind, Scope: scope, Label: label, Match: match, Count: count})
 	}
