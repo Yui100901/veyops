@@ -192,6 +192,8 @@ npm run build
 
 需要复测 PostgreSQL 时，先设置 `VEYOPS_TEST_POSTGRES_URL` 指向可创建临时 schema 的测试数据库，再运行 `npm test`。PostgreSQL 用例为每次运行创建隔离 schema，测试结束后清理。省略此变量时只运行默认的本地测试。
 
+并行运行 `go test ./...` 和 `npm test` 时，请在两个终端分别设置 `VEYOPS_TEST_POSTGRES_URL`，指向同一实例中的两个独立测试库（如 `veyops_go_test` 和 `veyops_ts_test`）。TypeScript 迁移检查会跨 schema 读取系统目录。另一组测试同时清理临时 schema 时，查询可能报 `3F000`（schema 不存在）。只有一个测试库时，请等一组测试结束后再启动另一组。
+
 已在 Linux 的隔离 Compose 项目中验证 SQLite 和 PostgreSQL 17 空库安装、首次改密、容器重建和备份恢复。恢复后检查了迁移记录、凭据解密、任务日志和产物 SHA-256。两个环境还用同一提交从不同子目录并发构建到同一 Registry 仓库，验证了各自的镜像标签、Digest 和实际运行内容。
 
 经用户授权，于 2026-11-11 完成了 v0.1 的 [只读 SSH 验证](docs/验证报告.md)，以及 v0.2 在专用 `/tmp` 目录和新建容器中的 [构建部署验证](docs/v0.2验证报告.md)。未停止或重启已有业务服务。临时数据库与默认首次初始化库分离；源码和文档不包含服务器密码或真实 API Key。
