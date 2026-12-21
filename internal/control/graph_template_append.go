@@ -3,6 +3,7 @@ package control
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/Yui100901/veyops/internal/graphdraft"
 	"github.com/go-chi/chi/v5"
@@ -95,8 +96,13 @@ func (q *request) builtinTemplate(save bool) (any, error) {
 	if len(issues) > 0 {
 		return nil, graphCandidateRejected(issues[0])
 	}
-	key := selectionHash([]any{q.user.ID, row["revision"], choices, out["resourceKey"]})
+	review, err := q.templateTargetReview(fragment, items(def["triggers"]))
+	if err != nil {
+		return nil, err
+	}
+	key := selectionHash([]any{q.user.ID, row["revision"], choices, out["resourceKey"], review})
 	if !save {
+		def["targetReview"] = review
 		def["previewKey"] = key
 		return def, nil
 	}
@@ -110,6 +116,46 @@ func (q *request) builtinTemplate(save bool) (any, error) {
 	return result, q.audit("execution_graph.template_append", "execution_graph", row["id"], object{
 		"projectId": q.graphProject(), "templateId": b["templateId"], "revision": result["revision"], "startId": result["startId"],
 	})
+}
+
+// Review only the selected target IDs. Never disclose the identities of
+// unrelated environments, reviewers, hosts or the underlying credentials.
+// A draft review is not a grant. Admission repeats all authorization checks.
+func (q *request) templateTargetReview(fragment object, rules []any) ([]object, error) {
+	boundaries, err := q.productionBoundaries()
+	if err != nil {
+		return nil, err
+	}
+	protected := protectedServerIDs(boundaries)
+	var ids []string
+	automatic := map[string]bool{}
+	for _, raw := range items(fragment["nodes"]) {
+		n := obj(raw)
+		if n["type"] != "START" {
+			continue
+		}
+		for _, srv := range items(at(n, "start", "execution", "serverIds")) {
+			id, _ := srv.(string)
+			if id != "" {
+				ids = append(ids, id)
+				automatic[id] = automatic[id] || len(rules) > 0
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return []object{}, nil
+	}
+	slices.Sort(ids)
+	rows, err := q.rows(`select s.id,case when s.automatic_execution_credential_nonce=c.nonce and c.status='ACTIVE' and s.is_active=1 then 1 else 0 end as granted from servers s join credentials c on c.id=s.credential_id where s.id in (`+q.listParam()+`) order by s.id`, encode(slices.Compact(ids)))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]object, 0, len(rows))
+	for _, row := range rows {
+		id := field(row, "id")
+		out = append(out, object{"serverId": id, "protected": protected[id], "automaticGrantRequired": automatic[id] && row["granted"] != int64(1)})
+	}
+	return out, nil
 }
 
 // Called inside the same transaction as resource checks and rule writes.

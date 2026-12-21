@@ -6,8 +6,46 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
+
+func TestProjectDeploymentDraft(t *testing.T) {
+	controlDatabases(t, func(t *testing.T, driver, location string) {
+		f := newRuleFixture(t, driver, location)
+		router := chi.NewRouter()
+		f.q.api.Register(router, map[string]bool{"execution-graphs": true, "deployment-config": true}, "template")
+		f.router = router
+		f.base = "projects"
+		f.post(t, "", object{"name": "invalid", "slug": "invalid", "initialCanvas": "BUILD_DEPLOY"}, 400)
+		f.count(t, "projects where slug='invalid'", 0)
+		project := field(f.post(t, "", object{"name": "new project", "slug": "new-project", "initialCanvas": "EMPTY"}, 201), "id")
+		f.base = "projects/" + project + "/execution-graph/"
+		args := object{"serverIds": []string{f.server}, "name": "deliver", "steps": []object{{"name": "build", "kind": "BUILD", "directory": "web", "command": "make"}}, "deployCommand": "make deploy", "postDeployChecks": []object{{"name": "business", "command": "make verify"}}}
+		b := object{"templateId": "BUILD_DEPLOY", "parameters": args, "expectedRevision": 1}
+		p := f.post(t, "draft/templates/preview", b, 200)
+		f.count(t, "execution_graphs where project_id=? and revision=1 and published_version is null", 1, project)
+		nodes := items(at(p, "canvas", "nodes"))
+		if len(nodes) != 5 || at(nodes[1], "build", "repoPath") != "web" || at(nodes[3], "operation") != "CHECK" || at(nodes[3], "shell", "command") != "make verify" {
+			t.Fatal("lost directory or post-deploy check", nodes)
+		}
+		b["previewKey"] = p["previewKey"]
+		f.post(t, "draft/templates/append", b, 201)
+		f.post(t, "draft/templates/append", b, 409)
+		f.count(t, "execution_graphs where project_id=? and revision=2 and published_version is null", 1, project)
+		f.count(t, "execution_graph_triggers where project_id=?", 0, project)
+		f.count(t, "execution_flow_runs where project_id=?", 0, project)
+		var raw string
+		if err := f.q.row("select draft_json from execution_graphs where project_id=?", project).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		draft, _ := parseObject(raw)
+		obj(items(at(draft, "canvas", "nodes"))[1])["name"] = "changed"
+		if result := f.post(t, "validate", object{"definition": draft}, 201); len(items(result["issues"])) > 0 {
+			t.Fatal(result)
+		}
+	})
+}
 
 func TestBuiltinDistribution(t *testing.T) {
 	controlDatabases(t, func(t *testing.T, driver, loc string) {
@@ -24,6 +62,23 @@ func TestBuiltinDistribution(t *testing.T) {
 		args := object{"name": "构建", "serverIds": []string{f.server}, "buildCommand": "make", "artifactIds": []string{site}, "downstream": []object{first}}
 		body := object{"templateId": "BUILD_DISTRIBUTE", "parameters": args, "expectedRevision": 1}
 		preview := f.post(t, "/preview", body, 200)
+		targets := items(preview["targetReview"])
+		if len(targets) != 3 || at(findObject(targets, "serverId", other), "automaticGrantRequired") != true {
+			t.Fatal("missing target grant warning", targets)
+		}
+		// Adding a production boundary after preview invalidates the receipt,
+		// but never prevents preparing a draft for an independent review.
+		envID := uuid.NewString()
+		env := releaseEnvironment{ID: envID, ProjectID: f.project, Name: "production", ServerIDs: []string{other}, FlowIDs: []string{"start"}, Revision: "1"}
+		f.put(t, "insert into system_settings(key,value_json,updated_at) values(?,?,0),(?,?,0)", resourceEnvironmentPrefix+envID, encode(env), releaseProtectionPrefix+envID, encode(releaseProtection{EnvironmentID: envID, Revision: "2", ApproverIDs: []string{"synthetic-reviewer"}}))
+		body["previewKey"] = preview["previewKey"]
+		f.post(t, "/append", body, 409)
+		delete(body, "previewKey")
+		reviewed := f.post(t, "/preview", body, 200)
+		if at(findObject(items(reviewed["targetReview"]), "serverId", other), "protected") != true || strings.Contains(encode(reviewed), "synthetic-reviewer") {
+			t.Fatal("protection receipt invalid")
+		}
+		f.put(t, "delete from system_settings where key=? or key=?", resourceEnvironmentPrefix+envID, releaseProtectionPrefix+envID)
 		f.count(t, "execution_graph_triggers", 0)
 		f.count(t, "execution_graphs where revision=1", 1)
 		nodes := items(at(preview, "canvas", "nodes"))
