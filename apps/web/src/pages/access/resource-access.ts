@@ -40,6 +40,7 @@ export interface ResourceScope {
   serverIds: string[];
   commandServerIds: string[];
   environmentIds: string[];
+  historyEnvironmentIds?: string[];
   runEnvironmentIds: string[];
 }
 

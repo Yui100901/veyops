@@ -57,8 +57,8 @@ async function check(page) {
   assert.equal(await preview.isDisabled(), true);
   assert.equal(await select.locator('option[value="two"]').count(), 0);
   await page.getByLabel('版本筛选').selectOption('VERIFIED');
-  await page.getByRole('searchbox').fill('31');
-  await button('查找').click();
+  await page.getByRole('searchbox', { name: '查找运行、提交或摘要' }).fill('31');
+  await page.getByRole('dialog').getByRole('button', { name: '查找', exact: true }).click();
   await select.selectOption('one');
   await page.getByText('9'.repeat(64), { exact: true }).first().waitFor();
   assert.ok(

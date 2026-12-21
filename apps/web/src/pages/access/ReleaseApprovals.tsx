@@ -1,3 +1,4 @@
+import { TeamRunDialog } from './TeamHistory';
 import { DeploymentOutcome, type DeploymentResult, type Recovery } from './DeploymentOutcome';
 import { ParameterReceipt } from '../execution-graph/EntryParameters';
 import type { RuntimeInput } from '../execution-graph/simplified-flow';
@@ -63,6 +64,7 @@ type Approval = {
   reviewerName?: string;
   reviewedAt?: number;
   runId?: string;
+  canReadRun?: boolean;
   canReview: boolean;
   canExecute: boolean;
   canWithdraw: boolean;
@@ -226,6 +228,7 @@ function ApprovalDialog({
   onComplete: (text: string) => void;
   onRefresh: () => void;
 }) {
+  const [history, setHistory] = useState(false);
   const [comment, setComment] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -361,10 +364,20 @@ function ApprovalDialog({
           {item.runId && (
             <>
               <dt>运行编号</dt>
-              <dd>{item.runId}</dd>
+              <dd>
+                {item.runId}{' '}
+                {item.canReadRun && (
+                  <button className="text-button" type="button" onClick={() => setHistory(true)}>
+                    查看运行
+                  </button>
+                )}
+              </dd>
             </>
           )}
         </dl>
+        {history && item.runId && (
+          <TeamRunDialog id={item.runId} onClose={() => setHistory(false)} />
+        )}
         {item.result && <DeploymentOutcome result={item.result} />}
         {review && (
           <Field label="审批意见" hint="驳回时必填。请勿输入密码、令牌或脚本。">

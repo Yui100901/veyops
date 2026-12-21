@@ -176,3 +176,33 @@
 .access-environment h3 .tag {
   margin-left: 8px;
 }
+
+.team-history {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: var(--surface-inset);
+}
+.team-history-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
+  gap: 8px;
+}
+.team-history .workbench-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: end;
+}
+.team-history .workbench-actions .field {
+  min-width: 0;
+  flex: 1 1 220px;
+}
+.team-history td {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  vertical-align: top;
+}
+.team-history .table-scroll table {
+  min-width: 720px;
+}

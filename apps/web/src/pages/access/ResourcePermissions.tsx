@@ -146,6 +146,9 @@ function normalizeScope(scope: ResourceScope, catalog: ResourceCatalog, operator
     serverIds,
     environmentIds,
     commandServerIds: operator ? scope.commandServerIds.filter((id) => serverIds.includes(id)) : [],
+    historyEnvironmentIds: (scope.historyEnvironmentIds ?? []).filter((id) =>
+      environmentIds.includes(id),
+    ),
     runEnvironmentIds: operator
       ? scope.runEnvironmentIds.filter((id) => environmentIds.includes(id))
       : [],
@@ -273,6 +276,16 @@ function ScopeEditor({
                 : undefined
             }
           />
+          <Choices
+            title="查看团队运行记录"
+            items={environments.filter((e) => scope.environmentIds.includes(e.id))}
+            selected={scope.historyEnvironmentIds ?? []}
+            onChange={(historyEnvironmentIds) => change({ historyEnvironmentIds })}
+            empty="请先勾选可见发布环境。"
+          />
+          <small>
+            只读交接包括选定环境下已授权目标和入口的历史、自动构建结果与安全摘要。不能因此运行、编辑、重试或访问原始日志。
+          </small>
         </>
       )}
     </Form>
