@@ -11,7 +11,31 @@ const labels = {
   EXECUTED: '已提交运行',
   STALE: '已失效',
 };
+export type DeploymentBaseline = {
+  revision: number;
+  applied?: string;
+  lastRun?: string;
+  verified?: string;
+};
+export function Baseline({ value }: { value: DeploymentBaseline }) {
+  return (
+    <span>
+      变更序号 {value.revision} ·{' '}
+      {value.applied
+        ? '当前部署运行 ' + value.applied
+        : value.revision === 0
+          ? '首次纳管，请先核对实际目标'
+          : '暂无已确认的写入记录'}
+      {value.verified && <small className="cell-sub">最近验证通过 · {value.verified}</small>}
+    </span>
+  );
+}
 type Approval = {
+  environmentId: string;
+  baseline?: DeploymentBaseline;
+  staleReason?: string;
+  changedByRun?: string;
+  artifactFingerprints?: string[];
   id: string;
   environmentName: string;
   projectName: string;
@@ -39,7 +63,15 @@ type Approval = {
 
 type Decision = 'APPROVE' | 'REJECT' | 'withdraw' | 'execute';
 
-export function ReleaseApprovals({ userId, onChange }: { userId: string; onChange: () => void }) {
+export function ReleaseApprovals({
+  userId,
+  onChange,
+  onReapply,
+}: {
+  userId: string;
+  onChange: () => void;
+  onReapply: (id: string) => void;
+}) {
   const approvals = useResource<{ items: Approval[] }>('/access/approvals', 30000);
   const [tab, setTab] = useState('mine');
   const [opened, setOpened] = useState('');
@@ -111,7 +143,10 @@ export function ReleaseApprovals({ userId, onChange }: { userId: string; onChang
                     {row.requesterName}
                     <small className="cell-sub">{formatTime(row.createdAt)}</small>
                   </td>
-                  <td>{labels[row.status]}</td>
+                  <td>
+                    {labels[row.status]}
+                    {row.staleReason && <small className="cell-sub">{row.staleReason}</small>}
+                  </td>
                   <td>
                     <button
                       className="text-button"
@@ -126,6 +161,11 @@ export function ReleaseApprovals({ userId, onChange }: { userId: string; onChang
                           ? '查看并执行'
                           : '查看详情'}
                     </button>
+                    {row.status === 'STALE' && row.requesterId === userId && (
+                      <button className="text-button" onClick={() => onReapply(row.environmentId)}>
+                        重新申请
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -230,6 +270,31 @@ function ApprovalDialog({
           </dd>
           <dt>发布目标</dt>
           <dd>{item.serverName}</dd>
+          {item.baseline && (
+            <>
+              <dt>申请时部署基线</dt>
+              <dd>
+                <Baseline value={item.baseline} />
+              </dd>
+            </>
+          )}
+          {item.staleReason && (
+            <>
+              <dt>失效原因</dt>
+              <dd>
+                {item.staleReason}
+                {item.changedByRun && (
+                  <small className="cell-sub">关联运行 · {item.changedByRun}</small>
+                )}
+              </dd>
+            </>
+          )}
+          {!!item.artifactFingerprints?.length && (
+            <>
+              <dt>目标产物指纹</dt>
+              <dd>{item.artifactFingerprints.join('、')}</dd>
+            </>
+          )}
           <dt>变更说明</dt>
           <dd>{item.reason}</dd>
           <dt>执行步骤</dt>
@@ -332,5 +397,83 @@ function ApprovalDialog({
         )}
       </div>
     </Modal>
+  );
+}
+
+type UnknownDeployment = {
+  runId: string;
+  key: string;
+  revision: number;
+  projectName: string;
+  serverName: string;
+  flowName: string;
+};
+export function UnknownDeployments() {
+  const pending = useResource<{ items: UnknownDeployment[] }>('/access/deployments/unknown', 30000);
+  const [item, open] = useState<UnknownDeployment>();
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function reconcile() {
+    if (!item || busy || !note.trim()) return;
+    setBusy(true);
+    try {
+      await post('/access/deployments/' + encodeURIComponent(item.runId) + '/reconcile', {
+        key: item.key,
+        revision: item.revision,
+        note,
+      });
+      open(undefined);
+      void pending.reload();
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (pending.error) return <ErrorBanner error={pending.error} retry={pending.reload} />;
+  if (!pending.data?.items.length) return null;
+  return (
+    <Section title="部署结果待核对" subtitle="请先确认旧任务已停止，并检查目标实际版本和业务状态。">
+      {pending.data.items.map((row) => (
+        <p key={row.runId}>
+          {row.projectName} / {row.serverName} · {row.flowName} · {row.runId}{' '}
+          <button
+            className="text-button"
+            onClick={() => {
+              open(row);
+              setNote('');
+              setError('');
+            }}
+          >
+            核对目标
+          </button>
+        </p>
+      ))}
+      {item && (
+        <Modal
+          title="解除部署阻塞"
+          description={item.serverName + ' · 变更序号 ' + item.revision}
+          onClose={() => open(undefined)}
+          busy={busy}
+        >
+          <div className="form-body">
+            <p>核对后允许新申请。此操作不会将失败运行标记为成功。</p>
+            <Field label="核对结果及实际版本">
+              <textarea
+                maxLength={500}
+                value={note}
+                disabled={busy}
+                onChange={(e) => setNote(e.target.value)}
+              />
+            </Field>
+            {error && <p role="alert">{error}</p>}
+            <button className="button primary" disabled={!note.trim() || busy} onClick={reconcile}>
+              已确认旧写入结束，解除阻塞
+            </button>
+          </div>
+        </Modal>
+      )}
+    </Section>
   );
 }

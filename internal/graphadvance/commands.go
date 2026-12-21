@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"path"
+	"slices"
 	"time"
 
 	"github.com/Yui100901/veyops/internal/flowruntime"
+	"github.com/Yui100901/veyops/internal/runledger"
 	"github.com/Yui100901/veyops/internal/taskworker"
 	"github.com/google/uuid"
 )
@@ -92,6 +94,42 @@ func (run *execution) enqueueCommand(ctx context.Context, tx *sql.Tx, n *nodeRun
 	}
 	if err != nil {
 		return err
+	}
+	if !cleanup {
+		if err = runledger.CheckBoundary(ctx, tx, run.id, run.fence); errors.Is(err, runledger.ErrGrant) || errors.Is(err, runledger.ErrChanged) {
+			if auditErr := run.audit(ctx, tx, now, "", "deployment.reject", object{"nodeId": n.key, "reason": err.Error()}); auditErr != nil {
+				return auditErr
+			}
+			return n.write(ctx, tx, "NEEDS_ATTENTION", err.Error(), nil, millis(now), millis(now), nil)
+		} else if err != nil {
+			return err
+		}
+	}
+	if f := run.fence; f != nil && slices.Contains(f.Writes, n.key) {
+		err = f.Acquire(ctx, tx, run.id, now)
+		details := object{"key": f.Key, "nodeId": n.key, "sourceOrder": f.Order, "approval": f.Approval}
+		switch err {
+		case nil:
+			if err = run.audit(ctx, tx, now, "", "deployment.acquire", details); err != nil {
+				return err
+			}
+		case runledger.ErrBusy:
+			if n.waitingForTarget {
+				return nil
+			}
+			if err = run.audit(ctx, tx, now, "", "deployment.wait", details); err != nil {
+				return err
+			}
+			return n.write(ctx, tx, "PENDING", "等待同一部署目标释放写入权。", nil, n.started, n.finished, nil)
+		case runledger.ErrChanged, runledger.ErrUnknown, runledger.ErrOlder, runledger.ErrSource, runledger.ErrGrant:
+			details["reason"] = err.Error()
+			if auditErr := run.audit(ctx, tx, now, "", "deployment.reject", details); auditErr != nil {
+				return auditErr
+			}
+			return n.write(ctx, tx, "NEEDS_ATTENTION", err.Error(), nil, millis(now), millis(now), nil)
+		default:
+			return err
+		}
 	}
 	first := !run.workspace.Valid
 	if first {

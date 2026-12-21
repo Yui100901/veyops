@@ -83,6 +83,7 @@ func (q *request) prepareGraphRetry(retry *graphRetry) (any, error) {
 	if trigger != "MANUAL" {
 		return nil, controlRunUnavailable()
 	}
+	in.retryOf = run
 	in.key = "retry-batch-" + run
 	in.hash = graphRunDigest([]any{"TARGET_RETRY", batch, run, server, expected})
 	var child, actor, hash string

@@ -175,7 +175,7 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 			}
 		}
 	}
-	if config != nil && !known(config, "execution", "environmentSetId", "environmentEntries", "variables", "workspaceRebuild", "sources", "artifacts", "release", "dotenv") ||
+	if config != nil && !known(config, "execution", "environmentSetId", "environmentEntries", "variables", "workspaceRebuild", "sources", "artifacts", "release", "dotenv", "deployment") ||
 		end != nil && !known(end, "workspaceRetention", "artifacts") {
 		return nil, controlRunUnavailable()
 	}
@@ -247,6 +247,9 @@ func (src *controlRunSource) plan(in graphStart, target object, commit bool) (*c
 		sources = []any{}
 	}
 	plan["sources"] = sources
+	if config["deployment"] != nil {
+		plan["deployment"] = config["deployment"]
+	}
 	if service := at(config, "release", "serviceId"); service != nil {
 		plan["serviceId"] = service
 	}
@@ -346,7 +349,7 @@ func (q *request) controlRunTarget(in graphStart, start object, fixed []string, 
 func (p *controlRunPlan) previewData(in graphStart) object {
 	plan := obj(p.snapshot["simplified"])
 	target := obj(at(plan, "placement", "target"))
-	simple := selectFields(plan, "targetFacts", "dotenv", "environmentEntries", "finish", "artifactInputs", "pathArtifacts", "serviceId")
+	simple := selectFields(plan, "targetFacts", "dotenv", "environmentEntries", "finish", "artifactInputs", "pathArtifacts", "serviceId", "deployment")
 	sources, checkouts := graphGitPreview(plan, p.flow)
 	simple["sources"] = sources
 	publicGraphInputPaths(simple)

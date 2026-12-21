@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Yui100901/veyops/internal/runledger"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
@@ -17,33 +18,37 @@ const releaseRequestPrefix = "release-request:"
 // Only this projection is returned to browsers. The replay body is encrypted
 // separately from the review metadata and never copied into audit details.
 type approvalView struct {
-	ID                string   `json:"id"`
-	EnvironmentID     string   `json:"environmentId"`
-	EnvironmentName   string   `json:"environmentName"`
-	ProjectID         string   `json:"projectId"`
-	ProjectName       string   `json:"projectName"`
-	ServerID          string   `json:"serverId"`
-	ServerName        string   `json:"serverName"`
-	FlowID            string   `json:"flowId"`
-	FlowName          string   `json:"flowName"`
-	Version           int64    `json:"version"`
-	ConfigurationHash string   `json:"configurationHash"`
-	Steps             []string `json:"steps"`
-	ArtifactIDs       []string `json:"artifactIds,omitempty"`
-	CommitSHAs        []string `json:"commitShas,omitempty"`
-	RequesterID       string   `json:"requesterId"`
-	RequesterName     string   `json:"requesterName"`
-	CreatedAt         int64    `json:"createdAt"`
-	ExpiresAt         int64    `json:"expiresAt"`
-	Status            string   `json:"status"`
-	Reason            string   `json:"reason"`
-	Comment           string   `json:"comment,omitempty"`
-	ReviewerName      string   `json:"reviewerName,omitempty"`
-	ReviewedAt        int64    `json:"reviewedAt,omitempty"`
-	RunID             string   `json:"runId,omitempty"`
-	CanReview         bool     `json:"canReview"`
-	CanExecute        bool     `json:"canExecute"`
-	CanWithdraw       bool     `json:"canWithdraw"`
+	Baseline             *runledger.Baseline `json:"baseline,omitempty"`
+	StaleReason          string              `json:"staleReason,omitempty"`
+	ChangedByRun         string              `json:"changedByRun,omitempty"`
+	ArtifactFingerprints []string            `json:"artifactFingerprints,omitempty"`
+	ID                   string              `json:"id"`
+	EnvironmentID        string              `json:"environmentId"`
+	EnvironmentName      string              `json:"environmentName"`
+	ProjectID            string              `json:"projectId"`
+	ProjectName          string              `json:"projectName"`
+	ServerID             string              `json:"serverId"`
+	ServerName           string              `json:"serverName"`
+	FlowID               string              `json:"flowId"`
+	FlowName             string              `json:"flowName"`
+	Version              int64               `json:"version"`
+	ConfigurationHash    string              `json:"configurationHash"`
+	Steps                []string            `json:"steps"`
+	ArtifactIDs          []string            `json:"artifactIds,omitempty"`
+	CommitSHAs           []string            `json:"commitShas,omitempty"`
+	RequesterID          string              `json:"requesterId"`
+	RequesterName        string              `json:"requesterName"`
+	CreatedAt            int64               `json:"createdAt"`
+	ExpiresAt            int64               `json:"expiresAt"`
+	Status               string              `json:"status"`
+	Reason               string              `json:"reason"`
+	Comment              string              `json:"comment,omitempty"`
+	ReviewerName         string              `json:"reviewerName,omitempty"`
+	ReviewedAt           int64               `json:"reviewedAt,omitempty"`
+	RunID                string              `json:"runId,omitempty"`
+	CanReview            bool                `json:"canReview"`
+	CanExecute           bool                `json:"canExecute"`
+	CanWithdraw          bool                `json:"canWithdraw"`
 }
 
 type releaseRequest struct {
@@ -58,6 +63,8 @@ type releaseRequest struct {
 }
 
 func (a *API) releaseApprovalRoutes(r chi.Router) {
+	a.route(r, "POST", "access/deployments/{run}/reconcile", 200, admin, (*request).reconcileDeployment)
+	a.route(r, "GET", "access/deployments/unknown", 200, admin, (*request).unknownDeployments)
 	a.route(r, "GET", "access/approvals", 200, signed, signedSnapshot((*request).listReleaseRequests))
 	a.direct(r, "POST", "access/approvals", 201, operator, (*request).requestRelease)
 	a.route(r, "POST", "access/approvals/{id}/decision", 200, operator, (*request).decideRelease)
@@ -89,7 +96,7 @@ func (q *request) recordRelease(r releaseRequest, action string) (any, error) {
 		return nil, err
 	}
 	details := object{"environmentId": r.EnvironmentID, "projectId": r.ProjectID, "flowId": r.FlowID, "version": r.Version,
-		"serverId": r.ServerID, "configurationHash": r.ConfigurationHash, "requesterId": r.RequesterID, "reviewerId": r.ReviewerID, "runId": r.RunID}
+		"serverId": r.ServerID, "configurationHash": r.ConfigurationHash, "requesterId": r.RequesterID, "reviewerId": r.ReviewerID, "runId": r.RunID, "baseline": r.Baseline, "artifactIds": r.ArtifactIDs, "staleReason": r.StaleReason, "changedByRun": r.ChangedByRun}
 	return object{"id": r.ID, "status": r.Status}, q.audit(action, "release-approval", r.ID, details)
 }
 
@@ -145,6 +152,12 @@ func (q *request) displayReleaseState(r releaseRequest, p releaseProtection) (st
 	status := r.state(p)
 	if status != "PENDING" && status != "APPROVED" {
 		return status, nil
+	}
+	if err := q.checkBaseline(r); err != nil {
+		if isBaselineConflict(err) {
+			return "STALE", nil
+		}
+		return "", err
 	}
 	requester, err := q.releaseActorRevision(r.RequesterID, r, true, false)
 	if err != nil {
@@ -215,6 +228,12 @@ func (q *request) listReleaseRequests() (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		if v.Status == "STALE" && v.StaleReason == "" {
+			v.StaleReason = "发布版本、保护策略或授权已变化，请重新预览并申请"
+			if err := q.checkBaseline(r); isBaselineConflict(err) {
+				v.StaleReason = err.Error()
+			}
+		}
 		v.CanReview = reviewer && v.Status == "PENDING"
 		v.CanWithdraw = own && q.user.Role != "VIEWER" && (v.Status == "PENDING" || v.Status == "APPROVED")
 		v.CanExecute = own && q.user.Role != "VIEWER" && v.Status == "APPROVED" && (!scope.Restricted || slices.Contains(scope.RunEnvironmentIDs, r.EnvironmentID))
@@ -243,6 +262,9 @@ func (r *releaseRequest) captureSources(snapshot object) {
 	for _, item := range append(slices.Clone(items(plan["artifactInputs"])), plan["workspaceSource"]) {
 		if id := field(obj(item), "artifactId"); buildFilterID(id) {
 			r.ArtifactIDs = append(r.ArtifactIDs, id)
+			if fingerprint := field(obj(item), "fingerprint"); fingerprint != "" {
+				r.ArtifactFingerprints = append(r.ArtifactFingerprints, fingerprint)
+			}
 		}
 	}
 }
@@ -320,6 +342,7 @@ func (q *request) requestRelease() (any, error) {
 			ConfigurationHash: in.expected, Steps: preview["steps"].([]string), RequesterID: q.user.ID, RequesterName: q.user.Username,
 			CreatedAt: t, ExpiresAt: t + (24 * time.Hour).Milliseconds(), Status: "PENDING", Reason: reason},
 			EnvironmentRevision: env.Revision, PolicyRevision: p.Revision, RequestHash: hash}
+		r.Baseline, _ = preview["baseline"].(*runledger.Baseline)
 		r.captureSources(plan.snapshot)
 		if err = q.row("select p.name,s.name from projects p cross join servers s where p.id=? and s.id=?", r.ProjectID, r.ServerID).Scan(&r.ProjectName, &r.ServerName); err != nil {
 			return nil, err
@@ -378,6 +401,9 @@ func (q *request) releaseForUpdate() (releaseRequest, releaseProtection, error) 
 }
 
 func (q *request) checkReleaseApplicant(r releaseRequest) error {
+	if err := q.checkBaseline(r); err != nil {
+		return deploymentProblem(err)
+	}
 	rev, err := q.releaseActorRevision(r.RequesterID, r, true, true)
 	if err != nil {
 		return err
@@ -514,6 +540,9 @@ func (q *request) executeRelease() (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		if r.Status == "STALE" && r.StaleReason != "" {
+			return nil, reject(409, r.StaleReason)
+		}
 		if r.state(p) != "APPROVED" || r.ReviewerID == r.RequesterID || !slices.Contains(p.ApproverIDs, r.ReviewerID) {
 			return nil, reject(409, "申请未经独立审批或已失效")
 		}
@@ -544,6 +573,7 @@ func (q *request) executeRelease() (any, error) {
 			return nil, reject(409, "申请已过期")
 		}
 		runID = uuid.NewString()
+		plan.approval = &r
 		q.approvedEnvironment = r.EnvironmentID
 		defer func() { q.approvedEnvironment = "" }()
 		if err = q.insertScopedRun(&in, plan, preview, runID); err != nil {

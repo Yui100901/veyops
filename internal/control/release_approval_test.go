@@ -213,6 +213,37 @@ func testReleaseApprovalAPI(t *testing.T, driver, location string) {
 		action(reviewer, id, "decision", approve, 200)
 		return id
 	}
+	// Two different approvals of the same baseline can only create one
+	// run. Reusing the old plan even after a rollback must stay impossible.
+	a, bID := approved(), approved()
+	var winner, loser string
+	reply := make(chan *httptest.ResponseRecorder, 1)
+	go func() { reply <- f.call(t, "POST", approvals+"/"+a+"/execute", object{}, applicant.headers) }()
+	left := f.call(t, "POST", approvals+"/"+bID+"/execute", object{}, applicant.headers)
+	right := <-reply
+	winner, loser = bID, a
+	if left.Code == 409 {
+		left, right = right, left
+		winner, loser = loser, winner
+	}
+	success := ruleResponse(t, left, 201)
+	ruleResponse(t, right, 409)
+	old := entry(applicant, loser)
+	if old["status"] != "STALE" || old["canExecute"] != false || old["changedByRun"] != success["runId"] || field(old, "staleReason") == "" {
+		t.Fatal("missing reason for approval invalidation", old)
+	}
+	f.count(t, "audit_logs where action='release.invalidate' and resource_id=?", 1, loser)
+	f.count(t, "execution_flow_runs", 2)
+	rollback := approved()
+	if at(entry(applicant, rollback), "baseline", "revision") == at(entry(applicant, winner), "baseline", "revision") {
+		t.Fatal("unchanged baseline after independent publication")
+	}
+	action(applicant, rollback, "execute", object{}, 201)
+	action(applicant, loser, "execute", object{}, 409)
+	f.count(t, "execution_flow_runs", 3)
+	newPlan := approved()
+	action(applicant, newPlan, "execute", object{}, 201)
+	f.count(t, "execution_flow_runs", 4)
 	disabled := approved()
 	f.put(t, "update users set status='DISABLED' where id=?", reviewer.id)
 	action(applicant, disabled, "execute", object{}, 409)
@@ -293,7 +324,7 @@ func testReleaseApprovalAPI(t *testing.T, driver, location string) {
 	onlyReviewer := requestBody(manager)
 	onlyReviewer["reason"] = reason
 	send(manager, "POST", approvals, onlyReviewer, 409)
-	f.count(t, "execution_flow_runs", 1)
-	f.count(t, "audit_logs where action='release.execute'", 1)
+	f.count(t, "execution_flow_runs", 4)
+	f.count(t, "audit_logs where action='release.execute'", 4)
 	f.count(t, "audit_logs where action like 'release.%' and details_json like ?", 0, "%"+privateValue+"%")
 }

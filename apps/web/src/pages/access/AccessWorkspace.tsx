@@ -22,7 +22,12 @@ import type {
   ResourceScope,
 } from './resource-access';
 import { resourceName } from './resource-access';
-import { ReleaseApprovals } from './ReleaseApprovals';
+import {
+  Baseline,
+  type DeploymentBaseline,
+  ReleaseApprovals,
+  UnknownDeployments,
+} from './ReleaseApprovals';
 
 interface Run {
   id: string;
@@ -80,7 +85,19 @@ export default function AccessWorkspace({ user }: { user: User }) {
           {notice}
         </p>
       )}
-      {operator && <ReleaseApprovals userId={user.id} onChange={workspace.reload} />}
+      {user.role === 'ADMIN' && !user.restricted && <UnknownDeployments />}
+      {operator && (
+        <ReleaseApprovals
+          userId={user.id}
+          onChange={workspace.reload}
+          onReapply={(id) => {
+            const env = data?.environments.find((item) => item.id === id);
+            if (env && (!data?.scope.restricted || data.scope.runEnvironmentIds.includes(id)))
+              setRunning(env);
+            else setNotice('发布环境或授权已变化，请刷新工作台并联系管理员。');
+          }}
+        />
+      )}
       {workspace.loading && <Loading />}
       {data && (
         <>
@@ -232,6 +249,8 @@ export default function AccessWorkspace({ user }: { user: User }) {
 
 type ActionProps = { onClose: () => void; onSubmitted: Completed };
 interface Preview {
+  baseline?: DeploymentBaseline;
+  artifactFingerprints?: string[];
   protected: boolean;
   artifactIds?: string[];
   commitShas?: string[];
@@ -455,6 +474,14 @@ function RunDialog({
               </Field>
             )}
             <div className="access-review">
+              {preview.baseline && (
+                <p>
+                  部署基线 · <Baseline value={preview.baseline} />
+                </p>
+              )}
+              {!!preview.artifactFingerprints?.length && (
+                <p>目标产物指纹 · {preview.artifactFingerprints.join('、')}</p>
+              )}
               <strong>执行步骤</strong>
               <ol>
                 {preview.steps.map((step, i) => (

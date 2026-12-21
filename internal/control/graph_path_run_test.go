@@ -108,7 +108,7 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	}
 	put("insert into servers(id,name,host,port,username,credential_id,host_key_fingerprint,created_at,updated_at) values(?,'secondary','127.0.0.1',?,'ops','ssh',?,0,0)", secondServer, port, fp)
 	router := chi.NewRouter()
-	q.api.Register(router, map[string]bool{"execution-graphs": true}, "fixture")
+	q.api.Register(router, map[string]bool{"execution-graphs": true, "auth": true}, "fixture")
 	queue := taskworker.NewQueue(q.api.Database)
 	queue.GraphCommands = true
 	logDir := t.TempDir()
@@ -153,6 +153,10 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 		}, "edges": []any{object{"from": "start", "to": "shell"}, object{"from": "shell", "to": "end"}}}
 		if version >= 2 && version <= 6 {
 			obj(at(items(flow["nodes"])[0], "start"))["release"] = object{"serviceId": service}
+		}
+		if version == 203 {
+			start := obj(at(items(flow["nodes"])[0], "start"))
+			start["deployment"] = object{"scope": "release-test", "writeNodeId": "shell"}
 		}
 		if version == 6 {
 			obj(at(items(flow["nodes"])[0], "start"))["environmentEntries"] = []any{
@@ -456,4 +460,91 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 
 	images.check(t, q, project, server, file, put, post, settle, &f, waitRun, secondServer, peerImages)
 	testBuiltinTemplateRun(t, f, secondServer, home, secondHome, waitRun)
+
+	// Reproduce two approvals for v2, a broken business endpoint, and a
+	// rollback to v1 on the same publication and actual SSH target.
+	artifact := func(version int, content string) string {
+		publish(version, []any{}, []any{object{"artifactDefinitionId": dir}}, "mkdir out && printf "+content+" > out/readme", "ALWAYS_CLEAN")
+		p := post("preview", object{"version": version}, 201)
+		run = settle(object{"version": version, "idempotencyKey": uuid.NewString(), "expectedConfigurationHash": p["configurationHash"]}, "SUCCESS")
+		_, id := fetch(dir)
+		return id
+	}
+	partial, v1, v2 := artifact(200, "partial"), artifact(201, "v1"), artifact(202, "v2")
+	publish(203, []any{object{"artifactDefinitionId": dir, "source": "RUN_PARAMETER", "key": "VERSION"}}, []any{}, `cp "$VEYOPS_ARTIFACT_VERSION/readme" "$HOME/active" && test "$(cat "$HOME/active")" != partial`, "ALWAYS_CLEAN")
+	testProtectedRollback(t, &f, home, v1, v2, partial, waitRun)
+}
+
+func testProtectedRollback(t *testing.T, f *ruleFixture, home, v1, v2, partial string, waitRun func(string, string)) {
+	approver, token := uuid.NewString(), randomHex(32)
+	f.put(t, "insert into users(id,username,password_hash,role,created_at,updated_at) values(?,'independent','x','OPERATOR',0,0)", approver)
+	f.put(t, "insert into auth_sessions(id,user_id,token_hash,expires_at,created_at) values(?,?,?,?,0)", uuid.NewString(), approver, tokenHash(token), now()+600000)
+	env := releaseEnvironment{ID: uuid.NewString(), Name: "isolated", Revision: uuid.NewString(), ProjectID: f.project, FlowIDs: []string{"start"}, ServerIDs: []string{f.server}}
+	policy := releaseProtection{EnvironmentID: env.ID, Revision: uuid.NewString(), ApproverIDs: []string{approver}}
+	f.put(t, "insert into system_settings(key,value_json,updated_at) values(?,?,0),(?,?,0)", resourceEnvironmentPrefix+env.ID, encode(env), releaseProtectionPrefix+env.ID, encode(policy))
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, err := os.ReadFile(filepath.Join(home, "active"))
+		if err != nil || string(b) != "v1" {
+			w.WriteHeader(503)
+		}
+	}))
+	defer endpoint.Close()
+	check := func(want int) {
+		t.Helper()
+		response, err := endpoint.Client().Get(endpoint.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != want {
+			t.Fatalf("business endpoint returned %d, want %d", response.StatusCode, want)
+		}
+	}
+	approve := func(artifact string) string {
+		t.Helper()
+		b := object{"environmentId": env.ID, "flowId": "start", "version": 203, "serverId": f.server, "inputs": object{"parameters": object{"artifact:VERSION": artifact}}}
+		p := ruleResponse(t, f.call(t, "POST", "access/preview", b, nil), 200)
+		if p["baseline"] == nil || len(items(p["artifactIds"])) != 1 || items(p["artifactIds"])[0] != artifact || len(items(p["artifactFingerprints"])) != 1 {
+			t.Fatalf("incomplete plan %v", p)
+		}
+		b["reason"], b["expectedConfigurationHash"], b["idempotencyKey"] = "verify isolated deployment", p["configurationHash"], uuid.NewString()
+		id := field(ruleResponse(t, f.call(t, "POST", "access/approvals", b, nil), 201), "id")
+		ruleResponse(t, f.call(t, "POST", "access/approvals/"+id+"/decision", object{"decision": "APPROVE"}, map[string]string{"Cookie": "veyops_session=" + token}), 200)
+		return id
+	}
+	execute := func(id string, want int) {
+		t.Helper()
+		r := ruleResponse(t, f.call(t, "POST", "access/approvals/"+id+"/execute", object{}, nil), want)
+		if want == 201 {
+			waitRun(field(r, "runId"), "SUCCESS")
+		}
+	}
+	execute(approve(v1), 201)
+	check(200)
+	stale := approve(v2)
+	execute(approve(v2), 201)
+	check(503)
+	execute(approve(v1), 201)
+	check(200)
+	execute(stale, 409)
+	check(200)
+	f.count(t, "execution_flow_runs where project_id=? and version=203", 3, f.project)
+	failed := ruleResponse(t, f.call(t, "POST", "access/approvals/"+approve(partial)+"/execute", object{}, nil), 201)
+	id := field(failed, "runId")
+	waitRun(id, "FAILED")
+	check(503)
+	unknown := ruleResponse(t, f.call(t, "GET", "access/deployments/unknown", nil, nil), 200)
+	target := findObject(items(unknown["items"]), "runId", id)
+	if target == nil {
+		t.Fatal("lost unknown outcome", unknown)
+	}
+	b := object{"environmentId": env.ID, "flowId": "start", "version": 203, "serverId": f.server, "inputs": object{"parameters": object{"artifact:VERSION": v1}}}
+	ruleResponse(t, f.call(t, "POST", "access/preview", b, nil), 409)
+	fix := object{"key": target["key"], "revision": target["revision"], "note": "old process stopped, observed partial write"}
+	path := "access/deployments/" + id + "/reconcile"
+	ruleResponse(t, f.call(t, "POST", path, fix, map[string]string{"Cookie": "veyops_session=" + token}), 403)
+	ruleResponse(t, f.call(t, "POST", path, fix, nil), 200)
+	ruleResponse(t, f.call(t, "POST", path, fix, nil), 409)
+	execute(approve(v1), 201)
+	check(200)
 }

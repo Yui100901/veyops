@@ -78,6 +78,32 @@ func (run *execution) settle(ctx context.Context, tx *sql.Tx, now int64) error {
 		return ErrUnsupported
 	}
 	run.status = state.Status
+	if f := run.fence; state.Finished && f != nil {
+		wrote, unknown := false, false
+		for _, key := range f.Writes {
+			w := run.nodes[key]
+			if w == nil {
+				return ErrUnsupported
+			}
+			if w.task.Valid {
+				// Input materialization runs before the script. A failure there
+				// means no deployment was attempted. The worker durably creates
+				// the script step before sending any command bytes.
+				var sent bool
+				if err = tx.QueryRowContext(ctx, "select exists(select 1 from task_steps where task_id=$1 and step_key='script')", w.task.String).Scan(&sent); err != nil {
+					return err
+				}
+				wrote = wrote || w.status == "SUCCESS"
+				unknown = unknown || sent && w.status != "SUCCESS"
+			}
+		}
+		if err = f.Finish(ctx, tx, run.id, now, wrote, unknown, false); err != nil {
+			return err
+		}
+		if err = run.audit(ctx, tx, now, "", "deployment.finish", object{"key": f.Key, "wrote": wrote, "unknown": unknown, "status": state.Status}); err != nil {
+			return err
+		}
+	}
 	if state.Status == "SUCCESS" {
 		return run.queueServiceDiscovery(ctx, tx, now)
 	}

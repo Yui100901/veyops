@@ -142,6 +142,12 @@ export function SimplifiedStartSettings({
     : undefined;
   const serviceId = start.release?.serviceId;
   const legacyRelease = Object.keys(start.release ?? {}).some((field) => field !== 'serviceId');
+  const deployment = start.deployment ?? {};
+  const updateDeployment = (change: Partial<NonNullable<SimplifiedStart['deployment']>>) => {
+    const next = { ...deployment, ...change };
+    patchStart({ deployment: Object.values(next).some(Boolean) ? next : undefined });
+  };
+  const commands = flowNodes.filter((item) => effectiveNodeType(item) === 'SHELL');
   const producesFiles = flowNodes.some(producesWorkspace);
   const hasCheckout = flowNodes.some((item) => effectiveNodeType(item) === 'CHECKOUT');
   const targets = useBatchTargetResources(fixedExecution);
@@ -403,6 +409,52 @@ export function SimplifiedStartSettings({
           serviceId={serviceId}
           servers={fixedExecution ? targets.servers : undefined}
         />
+      )}
+      {!!commands.length && (
+        <details className="graph-field-card">
+          <summary>
+            部署写入保护 · {deployment.scope || (serviceId ? '按服务和目标' : '未声明')}
+          </summary>
+          <p className="field-note">
+            会改动线上服务的脚本，请关联服务或声明共享范围。写入同一位置的所有入口请使用相同的设置。
+          </p>
+          <Field label="共享范围（可选）" hint="同项目、同服务器按此名称互斥。留空按关联服务保护。">
+            <input
+              disabled={!canEdit}
+              value={deployment.scope ?? ''}
+              maxLength={64}
+              pattern="[a-zA-Z0-9_-]{1,64}"
+              placeholder="如 api-prod"
+              onChange={(e) => updateDeployment({ scope: e.target.value || undefined })}
+            />
+          </Field>
+          {(deployment.scope || serviceId) && (
+            <>
+              <Field label="部署命令" hint="仅有一个写入步骤时可单独指定，其他步骤可并行构建。">
+                <select
+                  disabled={!canEdit}
+                  value={deployment.writeNodeId ?? ''}
+                  onChange={(e) => updateDeployment({ writeNodeId: e.target.value || undefined })}
+                >
+                  <option value="">从首个命令开始保护所有命令</option>
+                  {commands.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Check
+                label="允许不同分支按来源运行的提交顺序发布"
+                value={deployment.sourcePolicy === 'SUBMISSION'}
+                canEdit={canEdit}
+                change={(checked) =>
+                  updateDeployment({ sourcePolicy: checked ? 'SUBMISSION' : undefined })
+                }
+              />
+            </>
+          )}
+        </details>
       )}
       {legacyRelease && (
         <div className="graph-field-card graph-entry-card" data-graph-node-field="start.release">
