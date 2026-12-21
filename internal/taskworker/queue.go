@@ -336,6 +336,11 @@ func (q *Queue) beginStep(ctx context.Context, j *Job, b Binding, s Step, index 
 		if err := q.checkAgent(ctx, tx, j); err != nil {
 			return err
 		}
+		if j.graph != nil && j.graph.BuildDigest != "" {
+			if err := q.auditBuildGrant(ctx, tx, j, key); err != nil {
+				return err
+			}
+		}
 		_, e := tx.ExecContext(ctx, q.sql(`insert into task_steps(id,task_id,task_target_id,execution_target_key,step_key,step_order,step_type,status,input_json,started_at) values($1,$2,$3,$4,$5,$6,'SSH_COMMAND','RUNNING',$7,$8)`), id, j.ID, b.RowID, b.Target.ID, key, index, string(input), q.now())
 		if e != nil || logHeader == nil {
 			return e

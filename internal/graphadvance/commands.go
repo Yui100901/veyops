@@ -180,6 +180,7 @@ func (run *execution) enqueueCommand(ctx context.Context, tx *sql.Tx, n *nodeRun
 	binding.Checkout = n.kind == "CHECKOUT"
 	if !cleanup && (n.kind == "SHELL" || n.kind == "CHECK" || n.kind == "BUILD") {
 		binding.EnvironmentDigest = cmds.EnvironmentDigest
+		binding.BuildDigest = run.access.ForNode(n.key)
 	}
 	binding.Build = cmds.Builds[n.key]
 

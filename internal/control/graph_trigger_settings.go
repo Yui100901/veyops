@@ -69,6 +69,19 @@ func (q *request) graphTriggers() (any, error) {
 				row[k] = x
 			}
 		}
+		if grants := items(cfg["buildGrants"]); len(grants) > 0 && q.user.Role == "ADMIN" {
+			row["buildGrants"] = grants
+			r, err := q.loadRule(field(row, "id"))
+			if err != nil {
+				return nil, err
+			}
+			def, err := q.triggerDefinition(project, v, false)
+			if err != nil {
+				row["requiresAuthorization"] = true
+			} else if _, _, pin, e := q.triggerPlans(r, def, nil, false); e != nil || pin != cfg["planPin"] {
+				row["requiresAuthorization"] = true
+			}
+		}
 		isWebhook := row["kind"] == "WEBHOOK"
 		if isWebhook {
 			row["receivePath"] = "/api/v1/graph-webhooks/" + field(row, "id")

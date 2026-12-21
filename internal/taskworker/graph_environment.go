@@ -100,12 +100,18 @@ func (h *Host) graphSecretValues(ctx context.Context, j *Job, t Target) (*graphR
 // Feed the entire compound command over stdin, so neither the remote command
 // line nor the queue contains secrets. The user script receives an empty stdin.
 func (h *Host) runGraphWithSecrets(ctx context.Context, j *Job, t Target, w *canvasSession, s Step, first bool, emit func([]byte) error, check func(context.Context) error) Result {
-	env, err := h.graphSecretValues(ctx, j, t)
+	resolve := func(ctx context.Context) (*graphResolvedEnvironment, error) {
+		if j.graph.BuildDigest != "" {
+			return h.resolveBuildGrants(ctx, j, t, s.Key)
+		}
+		return h.graphSecretValues(ctx, j, t)
+	}
+	env, err := resolve(ctx)
 	if err != nil || w == nil {
 		return failed("AUTHENTICATION", "流程变量凭据已变化，请重新预览")
 	}
 	guard := func(ctx context.Context) error {
-		current, err := h.graphSecretValues(ctx, j, t)
+		current, err := resolve(ctx)
 		if err != nil || current.project != env.project || !maps.Equal(env.values, current.values) {
 			return ErrLease
 		}
@@ -118,14 +124,24 @@ func (h *Host) runGraphWithSecrets(ctx context.Context, j *Job, t Target, w *can
 	session := *w
 	var exports strings.Builder
 	exports.WriteString(w.exports)
+	fd := 3
 	for _, key := range slices.Sorted(maps.Keys(values)) {
-		fmt.Fprintf(&exports, "export %s=%s || exit 125\n", key, canvasQuote(values[key]))
+		if env.temporary[key] {
+			if fd > 8 {
+				return failed("AUTHENTICATION", "临时文件数量超限")
+			}
+			writeTemporaryGrant(&exports, key, values[key], fd)
+			fd++
+		} else {
+			fmt.Fprintf(&exports, "export %s=%s || exit 125\n", key, canvasQuote(values[key]))
+		}
 		if exports.Len() > 512<<10 {
 			return failed("", "流程环境变量过大")
 		}
 	}
 	session.exports = exports.String()
-	script := []byte("(\n" + session.script(s, first, false, true) + "\n) </dev/null\n")
+	program := "(\n" + session.script(s, first, false, true) + "\n) </dev/null\n"
+	script := []byte(session.guardWorkspace(program, env.protected))
 	defer clear(script)
 	return sshRunWithSecrets(ctx, h.queue, h.vault, t, "/bin/sh -s", script, emit, guard, nil, redact)
 }

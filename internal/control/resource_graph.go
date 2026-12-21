@@ -420,6 +420,9 @@ func referenceInputs(flow object) []any {
 
 func (l *referenceList) triggerRefs(s, config object, flows map[string]object) {
 	s = withSource(s, "triggerId", s["sourceId"])
+	for _, grant := range items(config["buildGrants"]) {
+		l.add(withSource(s, "nodeId", at(grant, "nodeId")), "CREDENTIAL", at(grant, "credentialId"))
+	}
 	for _, v := range []struct{ k, t string }{{"repositoryId", "REPOSITORY"}, {"credentialId", "CREDENTIAL"}} {
 		l.add(withSource(s, "fieldId", v.k), v.t, config[v.k])
 	}

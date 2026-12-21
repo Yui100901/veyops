@@ -23,6 +23,7 @@ const linkedGraphTask = `tasks.task_type='GRAPH_MODULE' and tasks.origin='USER' 
 
 // GraphCommand is issued exclusively by the transactional graph runner.
 type GraphCommand struct {
+	BuildDigest       string        `json:"buildDigest,omitempty"`
 	EnvironmentDigest string        `json:"environmentDigest,omitempty"`
 	History           *GraphHistory `json:"workspaceSource,omitempty"`
 	Checkout          bool          `json:"checkout,omitempty"`
@@ -100,8 +101,14 @@ func (q *Queue) checkGraphCommand(ctx context.Context, tx *sql.Tx, j *Job) error
 	if err != nil {
 		return err
 	}
-	var meta struct{ DeploymentFence *runledger.Fence }
+	var meta struct {
+		DeploymentFence *runledger.Fence
+		BuildAccess     *BuildAccess
+	}
 	if json.Unmarshal([]byte(raw), &meta) != nil {
+		return ErrLease
+	}
+	if meta.BuildAccess.ForNode(node) != g.BuildDigest || g.BuildDigest != "" && g.EnvironmentDigest != "" {
 		return ErrLease
 	}
 	if !g.Cleanup && runledger.CheckBoundary(ctx, tx, g.RunID, meta.DeploymentFence) != nil {

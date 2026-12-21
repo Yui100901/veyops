@@ -78,9 +78,11 @@ func (s GraphSecrets) MatchSources(sources []GraphCheckout, history *GraphHistor
 }
 
 type graphResolvedEnvironment struct {
-	project string
-	files   []GraphEnvironmentFile
-	values  map[string]string
+	protected []string
+	temporary map[string]bool
+	project   string
+	files     []GraphEnvironmentFile
+	values    map[string]string
 }
 
 // Fetch using the same SSH identity as the command but a separate clean
