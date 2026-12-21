@@ -10,7 +10,7 @@ import {
   simplifiedTarget,
   simplifiedWorkspaceInput,
 } from '../simplified-flow';
-import type { SimplifiedSource } from '../simplified-flow';
+import type { SimplifiedSource, EntryParameter } from '../simplified-flow';
 import { pathHighlight } from './execution-graph-draft-impact';
 
 export const triggerChoices = {
@@ -167,6 +167,7 @@ export interface TriggerPreflightIssue extends GraphIssueLocation {
 }
 
 export interface TriggerFlow {
+  parameters?: EntryParameter[];
   consumers?: BuildConsumer[];
   id: string;
   name: string;
@@ -247,6 +248,7 @@ export function triggerFlows(definition: GraphDocument['draft']): TriggerFlow[] 
         outputs: nodes.find(({ type }) => type === 'END')?.outputs ?? [],
         ...(model === simplifiedModel && {
           consumers: buildConsumers(nodes),
+          parameters: start?.start?.parameters,
           sources: start?.start?.sources ?? [],
           useUpstreamArtifact: usesUpstreamArtifact(start),
           fixedExecutionServerCount: simplifiedTarget(start?.start)?.serverIds.length ?? 0,
@@ -278,6 +280,7 @@ export function triggerFlows(definition: GraphDocument['draft']): TriggerFlow[] 
         outputs: (endId ? nodes.get(endId)?.outputs : undefined) ?? [],
         ...(model === simplifiedModel && {
           consumers: buildConsumers(flowNodes),
+          parameters: start.start?.parameters,
           sources: start.start?.sources ?? [],
           useUpstreamArtifact: usesUpstreamArtifact(start),
           fixedExecutionServerCount: simplifiedTarget(start.start)?.serverIds.length ?? 0,

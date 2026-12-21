@@ -1,3 +1,4 @@
+import { ParameterControl, needsParameter } from '../EntryParameters';
 import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, Play } from 'lucide-react';
 import { batchHref } from './ReleaseBatch';
@@ -257,8 +258,12 @@ export function ExecutionGraphStart({
     return () => window.cancelAnimationFrame(frame);
   }, [focusFieldId]);
   const base = path + '/flows/' + encodeURIComponent(flow.id);
+  const invalidParameter = start?.parameters?.some((p) =>
+    needsParameter(p, parameters['input:' + p.key]),
+  );
   const useDefaults =
     fixedTargets?.serverIds.length === 1 &&
+    !invalidParameter &&
     !historicalWorkspace &&
     !requiresUpstream &&
     !artifactInputs.some(({ source }) => source === 'RUN_PARAMETER') &&
@@ -392,7 +397,11 @@ export function ExecutionGraphStart({
         setFailures(issues);
         const partial = apiError?.details?.targets;
         if (Array.isArray(partial))
-          setVerifiedTargets(partial.flatMap((entry) => typeof entry?.serverId === 'string' ? [entry.serverId] : []));
+          setVerifiedTargets(
+            partial.flatMap((entry) =>
+              typeof entry?.serverId === 'string' ? [entry.serverId] : [],
+            ),
+          );
       }
       if (
         batchPreview &&
@@ -621,6 +630,7 @@ export function ExecutionGraphStart({
           />
         )}
         {orderedEntryFields.map((field) => {
+          const parameter = start?.parameters?.find((p) => 'input:' + p.key === field.id);
           const artifactDefinitionId = artifactDefinitions.get(field.id);
           return (
             <div
@@ -633,21 +643,30 @@ export function ExecutionGraphStart({
               }}
             >
               {artifactDefinitionId && <strong>{field.name}</strong>}
-              <GraphFieldValue
-                field={field}
-                project={project}
-                scope={
-                  artifactDefinitionId
-                    ? { artifactDefinitionId, serviceId: scope.serviceId, targets: scope.targets }
-                    : scope
-                }
-                disabled={hasRuntimePreset(field)}
-                checkRequired
-                canManageProjectResources={!shared.has(field.type)}
-                artifactInstancesOnly
-                value={parameters[field.id]}
-                change={(value) => updateParameter(field, value)}
-              />
+              {parameter ? (
+                <ParameterControl
+                  param={parameter}
+                  value={parameters[field.id]}
+                  disabled={hasRuntimePreset(field)}
+                  change={(v) => updateParameter(field, v)}
+                />
+              ) : (
+                <GraphFieldValue
+                  field={field}
+                  project={project}
+                  scope={
+                    artifactDefinitionId
+                      ? { artifactDefinitionId, serviceId: scope.serviceId, targets: scope.targets }
+                      : scope
+                  }
+                  disabled={hasRuntimePreset(field)}
+                  checkRequired
+                  canManageProjectResources={!shared.has(field.type)}
+                  artifactInstancesOnly
+                  value={parameters[field.id]}
+                  change={(value) => updateParameter(field, value)}
+                />
+              )}
             </div>
           );
         })}
@@ -867,6 +886,7 @@ export function ExecutionGraphStart({
           className={`button ${useDefaults ? 'secondary' : 'primary'}`}
           disabled={
             busy ||
+            invalidParameter ||
             !targetIds.length ||
             (!preview && historicalWorkspace && !parameters[simplifiedWorkspaceArtifactField]) ||
             requiresUpstream

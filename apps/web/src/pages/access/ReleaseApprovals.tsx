@@ -1,3 +1,5 @@
+import { ParameterReceipt } from '../execution-graph/EntryParameters';
+import type { RuntimeInput } from '../execution-graph/simplified-flow';
 import { useState } from 'react';
 import { formatTime, message, post, useResource } from '../../api';
 import { ErrorBanner, Field, Loading, Modal, RefreshButton, Section } from '../../components';
@@ -35,6 +37,7 @@ type Approval = {
   baseline?: DeploymentBaseline;
   staleReason?: string;
   changedByRun?: string;
+  runtimeInputs?: RuntimeInput[];
   artifactFingerprints?: string[];
   id: string;
   environmentName: string;
@@ -293,6 +296,14 @@ function ApprovalDialog({
             <>
               <dt>目标产物指纹</dt>
               <dd>{item.artifactFingerprints.join('、')}</dd>
+            </>
+          )}
+          {!!item.runtimeInputs?.length && (
+            <>
+              <dt>运行输入</dt>
+              <dd>
+                <ParameterReceipt inputs={item.runtimeInputs} />
+              </dd>
             </>
           )}
           <dt>变更说明</dt>

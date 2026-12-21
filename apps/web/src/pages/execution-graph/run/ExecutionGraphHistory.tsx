@@ -1,3 +1,5 @@
+import { ParameterReceipt } from '../EntryParameters';
+import type { RuntimeInput } from '../simplified-flow';
 import { batchHref } from './ReleaseBatch';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowLeft } from 'lucide-react';
@@ -121,6 +123,8 @@ interface RunNode {
   };
 }
 interface RunDetail extends GraphRun {
+  runNumber?: number;
+  runtimeInputs?: RuntimeInput[];
   nodes: RunNode[];
   createdBy?: string;
   commitSha?: string;
@@ -683,7 +687,8 @@ export function ExecutionGraphRunDetails({
                   <Status value={item.status} />
                 </div>
                 <small>
-                  {versionLabel} · {formatTime(item.createdAt)}
+                  {versionLabel} · {item.runNumber && <>项目运行 #{item.runNumber} · </>}
+                  {formatTime(item.createdAt)}
                 </small>
               </div>
               {item.schedule?.replacement ? (
@@ -759,6 +764,7 @@ export function ExecutionGraphRunDetails({
                       />
                     </div>
                   )}
+                  <ParameterReceipt inputs={item.runtimeInputs} />
                   <GraphRunResults
                     values={item.outputs}
                     labels={Object.fromEntries(

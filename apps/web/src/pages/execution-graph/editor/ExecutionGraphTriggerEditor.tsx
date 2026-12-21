@@ -1,3 +1,4 @@
+import { ParameterControl } from '../EntryParameters';
 import { useState, type FormEvent } from 'react';
 import { api, message, post, useResource } from '../../../api';
 import { ErrorBanner, Field } from '../../../components';
@@ -178,12 +179,21 @@ export function ExecutionGraphTriggerEditor({
           ...(showSources && { sourceId }),
           parameterMappings:
             start?.sources !== undefined
-              ? Object.fromEntries(
-                  requiredArtifacts.flatMap(({ field }) => {
-                    const value = triggerArtifactId(field.id);
-                    return value ? [[field.id, { source: 'VALUE' as const, value }]] : [];
-                  }),
-                )
+              ? {
+                  ...Object.fromEntries(
+                    (start.parameters ?? []).flatMap((p) => {
+                      const id = 'input:' + p.key;
+                      const mapping = form.parameterMappings?.[id];
+                      return mapping?.source === 'VALUE' ? [[id, mapping]] : [];
+                    }),
+                  ),
+                  ...Object.fromEntries(
+                    requiredArtifacts.flatMap(({ field }) => {
+                      const value = triggerArtifactId(field.id);
+                      return value ? [[field.id, { source: 'VALUE' as const, value }]] : [];
+                    }),
+                  ),
+                }
               : Object.fromEntries(
                   Object.entries(form.parameterMappings ?? {}).filter(
                     ([id]) =>
@@ -553,6 +563,24 @@ export function ExecutionGraphTriggerEditor({
         {start?.useUpstreamArtifact && (
           <p className="field-note">此执行流使用上游产物，触发条件选择“上游成功”。</p>
         )}
+        {start?.parameters?.map((param) => {
+          const id = 'input:' + param.key;
+          const mapping = form.parameterMappings?.[id];
+          return (
+            <ParameterControl
+              key={id}
+              param={param}
+              disabled={busy}
+              value={mapping?.source === 'VALUE' ? mapping.value : undefined}
+              change={(value) => {
+                const parameterMappings = { ...form.parameterMappings };
+                if (value === undefined) delete parameterMappings[id];
+                else parameterMappings[id] = { source: 'VALUE', value };
+                patch({ parameterMappings });
+              }}
+            />
+          );
+        })}
         {requiredArtifacts.map(({ field, ...scope }) =>
           field.id === 'workspaceArtifactId' ? (
             <details

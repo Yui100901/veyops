@@ -48,7 +48,28 @@ export const simplifiedArtifactSourceLabels: Record<SimplifiedArtifactSource, st
   RUN_PARAMETER: '启动时选择版本',
 };
 
+export interface EntryParameter {
+  key: string;
+  label?: string;
+  help?: string;
+  kind: 'BOOLEAN' | 'TEXT' | 'SELECT';
+  required?: boolean;
+  options?: string[];
+  useVariable?: boolean;
+  defaultValue?: string | boolean;
+  maxLength?: number;
+}
+
+export interface RuntimeInput {
+  key: string;
+  kind: EntryParameter['kind'];
+  source: 'INPUT' | 'DEFAULT' | 'VARIABLE' | 'MAPPING' | 'OMITTED';
+  value?: string | boolean;
+}
+
 export interface SimplifiedInputArtifact {
+  consumerNodeId?: string;
+  defaultArtifactId?: string;
   key?: string;
   artifactDefinitionId: string;
   source?: SimplifiedArtifactSource;
@@ -74,6 +95,7 @@ export type SimplifiedEnvironmentEntry =
   | ({ kind: 'VARIABLE' } & SimplifiedVariable);
 
 export interface SimplifiedStart {
+  parameters?: EntryParameter[];
   workspaceRebuild?: boolean;
   sources?: SimplifiedSource[];
   execution?: SimplifiedExecution;
@@ -235,7 +257,8 @@ export function simplifiedArtifactRuntimeInputs(start?: SimplifiedStart): GraphF
             id: simplifiedArtifactParameterKey(artifact),
             name: artifact.key ? '产物版本 · ' + artifact.key : '产物版本',
             type: 'ARTIFACT',
-            required: true,
+            required: !artifact.defaultArtifactId && !artifact.consumerNodeId,
+            defaultValue: artifact.defaultArtifactId,
           },
         ]
       : [],
@@ -306,6 +329,7 @@ export function simplifiedReleaseKinds(method?: 'FILE' | 'COMPOSE'): GraphArtifa
 }
 
 export interface SimplifiedPublicPlan {
+  runtimeInputs?: RuntimeInput[];
   location: 'MANAGER' | 'TARGET';
   serverId?: string;
   serverName?: string;
@@ -334,6 +358,7 @@ export interface SimplifiedPublicPlan {
     relativePath: string;
   }[];
   artifactInputs?: {
+    usedDefault?: boolean;
     key?: string;
     environmentVariable?: string;
     legacyEnvironmentVariable?: string;
@@ -399,6 +424,15 @@ export function simplifiedRuntimeInputs(flow: GraphFlow): GraphField[] {
   return [
     ...(workspace ? [workspace] : []),
     ...(artifact ? [artifact] : []),
+    ...(flow.nodes.find((n) => n.type === 'START')?.start?.parameters ?? []).map(
+      (p): GraphField => ({
+        id: 'input:' + p.key,
+        name: p.label || p.key,
+        type: p.kind === 'BOOLEAN' ? 'BOOLEAN' : 'TEXT',
+        options: p.options,
+        required: p.required && !p.useVariable && p.defaultValue === undefined,
+      }),
+    ),
     ...simplifiedArtifactRuntimeInputs(flow.nodes.find(({ type }) => type === 'START')?.start),
     ...(flow.nodes.some((node) => {
       const comparison = node.condition ?? node.branch ?? node.switch;
