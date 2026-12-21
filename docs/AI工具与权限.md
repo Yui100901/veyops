@@ -47,6 +47,12 @@ Worker 从失败任务中提取阶段、退出码和固定故障分类。下载�
 
 每次失败最多触发一次修复。修复任务所有步骤成功时记为 `VERIFIED`，用户可从原执行流重新预览并运行以验证业务结果。模型不可用、执行超时、目标状态不明或验证失败的记录转为人工处理。故障处理开关、提案审批和修复步骤都写入审计。
 
+### 用真实模型验证故障处理
+
+默认回归使用本机模拟服务。若要调用真实模型，先运行 `npm run build -w apps/api`。在测试进程中同时设置 `VEYOPS_TEST_FAILURE_AI_BASE_URL`（完整兼容端点）、`VEYOPS_TEST_FAILURE_AI_MODEL`（模型名）和 `VEYOPS_TEST_FAILURE_AI_KEY`（由测试环境注入），再运行 `node --test --test-name-pattern="live provider classifies" apps/api/dist/tests/ai-failure-handling.test.js`。仅配置其中一部分会在请求前报错。使用内网 HTTP 时仍需按上文配置 `VEYOPS_AI_HTTP_ENDPOINTS`。
+
+此用例会向指定模型提交模拟故障。SSH 巡检、安装和验证使用测试替身，目标服务器不会执行安装命令。
+
 ## 业务工具
 
 | 工具                            | 行为                                                                           |

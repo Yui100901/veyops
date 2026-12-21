@@ -26,7 +26,22 @@ after(async () => {
   if (dir) await rm(dir, { recursive: true, force: true });
 });
 
-async function verifyFailures(t: TestContext, liveKey?: string, databaseUrl?: string) {
+type FailureProvider = { baseUrl: string; model: string; apiKey: string };
+
+function liveFailureProvider(env: NodeJS.ProcessEnv): FailureProvider | undefined {
+  const baseUrl = env.VEYOPS_TEST_FAILURE_AI_BASE_URL?.trim();
+  const model = env.VEYOPS_TEST_FAILURE_AI_MODEL?.trim();
+  const apiKey = env.VEYOPS_TEST_FAILURE_AI_KEY?.trim();
+  if (!baseUrl && !model && !apiKey) return;
+  if (!baseUrl || !model || !apiKey) {
+    throw new Error(
+      '真实故障回归需同时设置 VEYOPS_TEST_FAILURE_AI_BASE_URL、VEYOPS_TEST_FAILURE_AI_MODEL 和 VEYOPS_TEST_FAILURE_AI_KEY',
+    );
+  }
+  return { baseUrl, model, apiKey };
+}
+
+async function verifyFailures(t: TestContext, live?: FailureProvider, databaseUrl?: string) {
   Object.assign(process.env, {
     DATABASE_CLIENT: databaseUrl ? 'postgres' : 'sqlite',
     ...(databaseUrl && { DATABASE_URL: databaseUrl }),
@@ -182,9 +197,11 @@ async function verifyFailures(t: TestContext, liveKey?: string, databaseUrl?: st
         .post('/api/v1/ai/providers')
         .send({
           name: 'failure fixture',
-          baseUrl: liveKey ? 'https://api.deepseek.com' : 'http://127.0.0.1:' + address.port,
-          apiKey: liveKey ?? 'test-fixture-key',
-          model: 'deepseek-flash',
+          ...(live ?? {
+            baseUrl: 'http://127.0.0.1:' + address.port,
+            apiKey: 'test-fixture-key',
+            model: 'failure-fixture',
+          }),
           enabled: true,
           timeoutSeconds: 15,
         })
@@ -344,7 +361,7 @@ async function verifyFailures(t: TestContext, liveKey?: string, databaseUrl?: st
     await handling.tick();
     assert.equal((await incident(full)).status, 'REPAIRING', (await incident(full)).summary);
     await settle(full, 'VERIFIED');
-    if (liveKey) return;
+    if (live) return;
     completeProbe = false;
     const truncated = await run('npm: command not found');
     await handling.tick();
@@ -352,6 +369,7 @@ async function verifyFailures(t: TestContext, liveKey?: string, databaseUrl?: st
     assert.equal((await incident(truncated)).proposal_id, null);
     completeProbe = true;
     assert.ok(sent.some((body) => body.includes('PORT_OCCUPIED')));
+    assert.ok(sent.every((body) => JSON.parse(body).model === 'failure-fixture'));
     assert.ok(
       sent.every((body) => !body.includes('secret-fixture-marker') && !body.includes(host.id)),
     );
@@ -483,10 +501,28 @@ test(
     await withIsolatedPostgres(postgresUrl!, (url) => verifyFailures(t, undefined, url));
   },
 );
-test(
-  'live provider classifies three delivery faults and verifies approved and automatic repairs',
-  {
-    skip: !process.env.VEYOPS_TEST_FAILURE_AI_KEY,
-  },
-  (t) => verifyFailures(t, process.env.VEYOPS_TEST_FAILURE_AI_KEY),
-);
+test('live failure diagnostics require an explicit endpoint, model and key together', () => {
+  const settings = {
+    VEYOPS_TEST_FAILURE_AI_BASE_URL: 'http://127.0.0.1:8080/v1',
+    VEYOPS_TEST_FAILURE_AI_MODEL: 'fixture-compatible',
+    VEYOPS_TEST_FAILURE_AI_KEY: 'fixture-only',
+  };
+  assert.equal(liveFailureProvider({}), undefined);
+  for (const name of Object.keys(settings)) {
+    assert.throws(
+      () => liveFailureProvider({ ...settings, [name]: ' ' }),
+      (err: Error) => err.message.includes(name) && !err.message.includes('fixture-only'),
+    );
+  }
+  assert.throws(() => liveFailureProvider({ VEYOPS_TEST_FAILURE_AI_KEY: 'fixture-only' }));
+  assert.deepEqual(liveFailureProvider(settings), {
+    baseUrl: 'http://127.0.0.1:8080/v1',
+    model: 'fixture-compatible',
+    apiKey: 'fixture-only',
+  });
+});
+test('live provider classifies three delivery faults and verifies approved and automatic repairs', (t) => {
+  const provider = liveFailureProvider(process.env);
+  if (!provider) return t.skip('未指定真实模型测试配置');
+  return verifyFailures(t, provider);
+});
