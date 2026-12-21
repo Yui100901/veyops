@@ -64,6 +64,15 @@ func (run *execution) settle(ctx context.Context, tx *sql.Tx, now int64) error {
 		statuses = append(statuses, n.status)
 	}
 	state := flowruntime.Outcome(statuses, run.status == "CANCEL_REQUESTED", false, run.nodes[plan.end].status == "SUCCESS")
+	// An explicitly required check excluded by routing cannot turn a
+	// successful write into a successful upstream event.
+	if f := run.fence; state.Finished && state.Status == "SUCCESS" && f != nil && f.Verification != "" {
+		for _, key := range f.Writes {
+			if w := run.nodes[key]; w != nil && w.status == "SUCCESS" && (run.nodes[f.Verification] == nil || run.nodes[f.Verification].status != "SUCCESS") {
+				state.Status = "FAILED"
+			}
+		}
+	}
 	if state.Status == run.status {
 		return nil
 	}
@@ -102,10 +111,15 @@ func (run *execution) settle(ctx context.Context, tx *sql.Tx, now int64) error {
 				unknown = unknown || sent && w.status != "SUCCESS"
 			}
 		}
-		if err = f.Finish(ctx, tx, run.id, now, wrote, unknown, false); err != nil {
-			return err
+		check := ""
+		if node := run.nodes[f.Verification]; node != nil && node.task.Valid && (node.kind == "CHECK" || node.kind == "SHELL") {
+			check = node.status
 		}
-		if err = run.audit(ctx, tx, now, "", "deployment.finish", object{"key": f.Key, "wrote": wrote, "unknown": unknown, "status": state.Status}); err != nil {
+		result, e := f.Complete(ctx, tx, run.id, now, wrote, unknown, state.Status, check)
+		if e != nil {
+			return e
+		}
+		if err = run.audit(ctx, tx, now, "", "deployment.finish", object{"key": f.Key, "wrote": wrote, "unknown": unknown, "status": state.Status, "verification": result.Verification, "verificationNodeId": result.VerificationNode, "previousVerified": result.PreviousVerified, "restores": result.Restores}); err != nil {
 			return err
 		}
 	}

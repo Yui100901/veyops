@@ -18,6 +18,7 @@ const releaseRequestPrefix = "release-request:"
 // Only this projection is returned to browsers. The replay body is encrypted
 // separately from the review metadata and never copied into audit details.
 type approvalView struct {
+	Result               *deploymentResult   `json:"result,omitempty"`
 	Baseline             *runledger.Baseline `json:"baseline,omitempty"`
 	StaleReason          string              `json:"staleReason,omitempty"`
 	ChangedByRun         string              `json:"changedByRun,omitempty"`
@@ -241,6 +242,10 @@ func (q *request) listReleaseRequests() (any, error) {
 			if err := q.checkBaseline(r); isBaselineConflict(err) {
 				v.StaleReason = err.Error()
 			}
+		}
+		v.Result, err = q.approvalResult(r)
+		if err != nil {
+			return nil, err
 		}
 		v.CanReview = reviewer && v.Status == "PENDING"
 		v.CanWithdraw = own && q.user.Role != "VIEWER" && (v.Status == "PENDING" || v.Status == "APPROVED")

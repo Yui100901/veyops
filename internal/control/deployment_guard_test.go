@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"github.com/Yui100901/veyops/internal/runledger"
+	"github.com/google/uuid"
 	"testing"
 )
 
@@ -81,5 +82,54 @@ func TestDeploymentOrder(t *testing.T) {
 		want(acquire(e, "E"), nil)
 		finish(e, "E", true, false)
 		want(acquire(d, "D"), runledger.ErrOlder)
+	})
+}
+
+func TestIndependentVerificationReceipts(t *testing.T) {
+	controlDatabases(t, func(t *testing.T, driver, location string) {
+		f, env, _ := newScopedRunFixture(t, driver, location)
+		ctx, db := t.Context(), f.q.api.Database
+		run := func(key string, order int64, status, check string) string {
+			t.Helper()
+			body := object{"environmentId": env.ID, "serverId": f.server, "flowId": "start", "version": 1}
+			p := f.post(t, "preview", body, 200)
+			body["idempotencyKey"], body["expectedConfigurationHash"] = uuid.NewString(), p["configurationHash"]
+			id := field(f.post(t, "run", body, 201), "runId")
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			fence := runledger.Fence{Baseline: runledger.Baseline{Key: key}, Order: order, Verification: "probe"}
+			if err = fence.Acquire(ctx, tx, id, now()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = fence.Complete(ctx, tx, id, now(), true, false, status, check); err != nil {
+				t.Fatal(err)
+			}
+			if err = tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
+		a := run("first", 1, "SUCCESS", "SUCCESS")
+		b := run("second", 1, "SUCCESS", "SUCCESS")
+		c := run("first", 2, "SUCCESS", "SUCCESS")
+		d := run("second", 2, "TIMED_OUT", "TIMED_OUT")
+		for _, entry := range []struct {
+			id, key, status, want string
+			current, latest       bool
+		}{
+			{a, "first", "SUCCESS", "PASSED", false, false}, {b, "second", "SUCCESS", "PASSED", false, true},
+			{c, "first", "SUCCESS", "PASSED", true, true}, {d, "second", "TIMED_OUT", "TIMED_OUT", true, false},
+		} {
+			v, err := f.q.deploymentResult(entry.id, entry.status, entry.key, "probe")
+			if err != nil || v.Verification != entry.want || v.Current != entry.current || v.LatestVerified != entry.latest {
+				t.Fatalf("%v %+v %v", entry, v, err)
+			}
+		}
+		if r, err := runledger.ReadResult(ctx, db, d); err != nil || r.PreviousVerified != b || r.Restores != "" || r.Unknown {
+			t.Fatal(r, err)
+		}
 	})
 }

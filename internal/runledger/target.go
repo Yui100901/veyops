@@ -42,17 +42,18 @@ func (s State) Baseline(key string) Baseline {
 
 type Fence struct {
 	Baseline
-	Order       int64    `json:"order"`
-	Source      string   `json:"source,omitempty"`
-	Ordered     bool     `json:"ordered,omitempty"`
-	Automatic   bool     `json:"automatic,omitempty"`
-	Writes      []string `json:"writes"`
-	Approval    string   `json:"approval,omitempty"`
-	Environment string   `json:"environment,omitempty"`
-	Reviewers   []string `json:"reviewers,omitempty"`
-	Grant       string   `json:"grant,omitempty"`
-	PlanHash    string   `json:"planHash,omitempty"`
-	Digest      string   `json:"digest,omitempty"`
+	Order        int64    `json:"order"`
+	Source       string   `json:"source,omitempty"`
+	Ordered      bool     `json:"ordered,omitempty"`
+	Automatic    bool     `json:"automatic,omitempty"`
+	Verification string   `json:"verification,omitempty"`
+	Writes       []string `json:"writes"`
+	Approval     string   `json:"approval,omitempty"`
+	Environment  string   `json:"environment,omitempty"`
+	Reviewers    []string `json:"reviewers,omitempty"`
+	Grant        string   `json:"grant,omitempty"`
+	PlanHash     string   `json:"planHash,omitempty"`
+	Digest       string   `json:"digest,omitempty"`
 }
 
 const TargetPrefix = "deployment-target:"

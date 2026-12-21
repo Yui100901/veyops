@@ -122,7 +122,7 @@ func (q *request) bindDeployment(in graphStart, p *controlRunPlan, run string, t
 		return nil
 	}
 	key := deploymentKey(in.project, p)
-	f := runledger.Fence{Baseline: runledger.Baseline{Key: key}, Order: order, Source: ref, Automatic: in.triggerType != "" || in.retryOf != "", Ordered: d["sourcePolicy"] == "SUBMISSION", Writes: writes}
+	f := runledger.Fence{Baseline: runledger.Baseline{Key: key}, Order: order, Source: ref, Automatic: in.triggerType != "" || in.retryOf != "", Ordered: d["sourcePolicy"] == "SUBMISSION", Writes: writes, Verification: field(d, "verificationNodeId")}
 	if r := p.approval; r != nil {
 		if r.Baseline == nil || r.Baseline.Key != key || r.ConfigurationHash != in.expected || r.EnvironmentID != q.approvedEnvironment {
 			return deploymentProblem(runledger.ErrChanged)

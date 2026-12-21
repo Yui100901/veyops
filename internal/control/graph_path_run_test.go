@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Yui100901/veyops/internal/runledger"
 	"github.com/Yui100901/veyops/internal/taskworker"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -57,7 +58,7 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	home := t.TempDir()
 	var tamperAfterProbe atomic.Pointer[string]
 	fixtureAt := func(home string) *runtimeLogFixture {
-		return &runtimeLogFixture{unitAction: func(ch ssh.Channel, cmd string) bool {
+		return &runtimeLogFixture{exactCommand: true, unitAction: func(ch ssh.Channel, cmd string) bool {
 			run := exec.CommandContext(t.Context(), "bash", "-c", cmd)
 			run.Dir = home
 			run.Env = append(os.Environ(), "HOME="+home)
@@ -148,6 +149,26 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	for _, d := range [][4]string{{dir, "site", "DIRECTORY", "out"}, {file, "note", "FILE", "out/readme"}, {full, "workspace", "DIRECTORY", "."}} {
 		put("insert into project_artifact_definitions(id,project_id,name,slug,kind,relative_path,description,created_at,updated_at) values(?,?,?,?,?,?,'',0,1)", d[0], project, d[1], d[1], d[2], d[3])
 	}
+	var healthChecks, businessChecks atomic.Int32
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			healthChecks.Add(1)
+			return
+		}
+		b, err := os.ReadFile(filepath.Join(secondHome, "active"))
+		if r.URL.Path == "/orders" {
+			businessChecks.Add(1)
+		}
+		if err != nil || string(b) != "v1" {
+			w.WriteHeader(503)
+		}
+	}))
+	defer endpoint.Close()
+	probe := func(path string) string {
+		// Exercise a real HTTP request without depending on curl on the test host.
+		port := strings.TrimPrefix(endpoint.URL, "http://127.0.0.1:")
+		return `bash -ec 'exec 3<>/dev/tcp/127.0.0.1/` + port + `; printf "GET ` + path + ` HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3; read -r proto status reason <&3; test "$status" = 200'`
+	}
 	setID := uuid.NewString()
 	publish := func(version int, inputs, outputs []any, command, retention string) {
 		flow := object{"id": "start", "name": "paths", "model": "FLOW_V2", "nodes": []any{
@@ -168,7 +189,10 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 		if version == 203 {
 			start := obj(at(items(flow["nodes"])[0], "start"))
 			obj(start["execution"])["serverId"] = secondServer
-			start["deployment"] = object{"scope": "release-test", "writeNodeId": "shell"}
+			start["deployment"] = object{"scope": "release-test", "writeNodeId": "shell", "verificationNodeId": "business"}
+			nodes := items(flow["nodes"])
+			flow["nodes"] = []any{nodes[0], nodes[1], object{"id": "health", "type": "CHECK", "name": "base health", "shell": object{"command": probe("/health")}}, object{"id": "business", "type": "CHECK", "name": "business check", "shell": object{"command": probe("/orders")}}, nodes[2]}
+			flow["edges"] = []any{object{"from": "start", "to": "shell"}, object{"from": "shell", "to": "health"}, object{"from": "health", "to": "business"}, object{"from": "business", "to": "end"}}
 		}
 		if version == 6 {
 			obj(at(items(flow["nodes"])[0], "start"))["environmentEntries"] = []any{
@@ -506,7 +530,10 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	// rollback to v1 on the same publication and actual SSH target.
 	publish(203, []any{object{"artifactDefinitionId": dir, "source": "RUN_PARAMETER", "key": "VERSION"}}, []any{}, `cp "$VEYOPS_ARTIFACT_VERSION/readme" "$HOME/active" && test "$(cat "$HOME/active")" != partial`, "ALWAYS_CLEAN")
 	f.server = secondServer
-	testProtectedRollback(t, &f, secondHome, server, dir, waitRun)
+	testProtectedRollback(t, &f, endpoint, server, dir, waitRun)
+	if healthChecks.Load() != 4 || businessChecks.Load() != 4 {
+		t.Fatal("wrong number of HTTP checks", healthChecks.Load(), businessChecks.Load())
+	}
 }
 
 func scopedMember(t *testing.T, admin *ruleFixture, name string, env releaseEnvironment, run bool) (ruleFixture, string) {
@@ -525,7 +552,7 @@ func scopedMember(t *testing.T, admin *ruleFixture, name string, env releaseEnvi
 	return member, id
 }
 
-func testProtectedRollback(t *testing.T, admin *ruleFixture, home, source, definition string, waitRun func(string, string)) {
+func testProtectedRollback(t *testing.T, admin *ruleFixture, endpoint *httptest.Server, source, definition string, waitRun func(string, string)) {
 	environment := func(flow, server string) releaseEnvironment {
 		env := releaseEnvironment{ID: uuid.NewString(), Name: flow, Revision: uuid.NewString(), ProjectID: admin.project, FlowIDs: []string{flow}, ServerIDs: []string{server}}
 		admin.put(t, "insert into system_settings(key,value_json,updated_at) values(?,?,0)", resourceEnvironmentPrefix+env.ID, encode(env))
@@ -577,7 +604,7 @@ func testProtectedRollback(t *testing.T, admin *ruleFixture, home, source, defin
 	list := func(suffix string) object {
 		t.Helper()
 		result := ruleResponse(t, f.call(t, "GET", choices(env)+suffix, nil, nil), 200)
-		for _, hidden := range []string{source, home, "ownerToken", "credential", "hostKeyFingerprint", "physical_json", "sourcePin"} {
+		for _, hidden := range []string{source, "/.veyops/", "ownerToken", "credential", "hostKeyFingerprint", "physical_json", "sourcePin"} {
 			if strings.Contains(encode(result), hidden) {
 				t.Fatal("leaked artifact authority", hidden)
 			}
@@ -610,13 +637,6 @@ func testProtectedRollback(t *testing.T, admin *ruleFixture, home, source, defin
 	if choice := findObject(items(list("&filter=AVAILABLE")["items"]), "id", v1); choice == nil || choice["reason"] != nil {
 		t.Fatal("unavailable valid version", choice)
 	}
-	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, err := os.ReadFile(filepath.Join(home, "active"))
-		if err != nil || string(b) != "v1" {
-			w.WriteHeader(503)
-		}
-	}))
-	defer endpoint.Close()
 	check := func(want int) {
 		t.Helper()
 		response, err := endpoint.Client().Get(endpoint.URL)
@@ -640,13 +660,25 @@ func testProtectedRollback(t *testing.T, admin *ruleFixture, home, source, defin
 		ruleResponse(t, f.call(t, "POST", "access/approvals/"+id+"/decision", object{"decision": "APPROVE"}, map[string]string{"Cookie": "veyops_session=" + token}), 200)
 		return id
 	}
-	execute := func(id string, want int) {
+	execute := func(id string, want int) string {
 		t.Helper()
 		r := ruleResponse(t, f.call(t, "POST", "access/approvals/"+id+"/execute", object{}, nil), want)
+		run := field(r, "runId")
 		if want == 201 {
-			waitRun(field(r, "runId"), "SUCCESS")
+			waitRun(run, "SUCCESS")
 		}
+		return run
 	}
+	outcome := func(run, want string) runledger.Result {
+		t.Helper()
+		result, err := runledger.ReadResult(t.Context(), f.q.db(), run)
+		if err != nil || result.Verification != want {
+			t.Fatalf("%s got %+v want %s: %v", run, result, want, err)
+		}
+		return result
+	}
+	outcome(qaRun, "UNCONFIGURED")
+
 	// A caller may bypass the picker. Recheck stored verification and
 	// lifecycle at preview and again when consuming the approval.
 	changed := approve(v1)
@@ -668,16 +700,38 @@ func testProtectedRollback(t *testing.T, admin *ruleFixture, home, source, defin
 	execute(revoked, 409)
 	grant(true)
 	execute(revoked, 409)
-	execute(approve(v1), 201)
+	initial := execute(approve(v1), 201)
+	outcome(initial, "PASSED")
 	check(200)
 	active := findObject(items(list("&filter=CURRENT")["items"]), "id", v1)
 	if active == nil || active["digest"] != read["digest"] || active["digest"] != findObject(items(qaList["items"]), "id", v1)["digest"] {
 		t.Fatal("wrong delivered artifact", active)
 	}
 	stale := approve(v2)
-	execute(approve(v2), 201)
+	brokenRequest := approve(v2)
+	broken := field(ruleResponse(t, f.call(t, "POST", "access/approvals/"+brokenRequest+"/execute", object{}, nil), 201), "runId")
+	waitRun(broken, "FAILED")
+	f.count(t, "execution_node_runs where run_id=? and node_id='health' and status='SUCCESS'", 1, broken)
+	f.count(t, "execution_node_runs where run_id=? and node_id='business' and status='FAILED'", 1, broken)
 	check(503)
-	execute(approve(v1), 201)
+	result := outcome(broken, "FAILED")
+	if !result.Applied || result.Unknown || result.PreviousVerified != initial || result.Restores != "" || result.RevertedBy != "" {
+		t.Fatal("false rollback", result)
+	}
+	if findObject(items(list("&filter=CURRENT")["items"]), "id", v2) == nil || findObject(items(list("&filter=VERIFIED")["items"]), "id", v1) == nil {
+		t.Fatal("current version confused with verified")
+	}
+	for _, actor := range []ruleFixture{f, reviewer} {
+		requests := ruleResponse(t, actor.call(t, "GET", "access/approvals", nil, nil), 200)
+		row := findObject(items(requests["items"]), "id", brokenRequest)
+		if row["status"] != "EXECUTED" || at(row, "result", "status") != "FAILED" || at(row, "result", "current") != true || at(row, "result", "recoverable") != true || at(row, "result", "verification") != "FAILED" || at(row, "result", "previousVerified") != initial {
+			t.Fatal("misleading approval result", row)
+		}
+	}
+	restored := execute(approve(v1), 201)
+	if outcome(restored, "PASSED").Restores != initial || outcome(broken, "FAILED").RevertedBy != restored {
+		t.Fatal("missing rollback provenance")
+	}
 	check(200)
 	execute(stale, 409)
 	check(200)

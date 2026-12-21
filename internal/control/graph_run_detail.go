@@ -66,6 +66,13 @@ func (q *request) graphRunDetail(project, run string) (object, error) {
 	}
 	maps.Copy(result, selectFields(row, "id", "projectId", "graphId", "version", "batchId", "flowId", "flowName",
 		"status", "parentRunId", "taskId", "createdAt", "finishedAt", "createdBy", "triggerType"))
+	if fence := obj(snapshot["deploymentFence"]); fence != nil {
+		outcome, err := q.deploymentResult(run, field(row, "status"), field(fence, "key"), field(fence, "verification"))
+		if err != nil {
+			return nil, err
+		}
+		result["deploymentResult"] = outcome
+	}
 	if err = q.entryReceipt(result, snapshot, run); err != nil {
 		return nil, err
 	}
