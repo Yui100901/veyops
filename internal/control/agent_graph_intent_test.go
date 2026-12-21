@@ -111,12 +111,24 @@ func TestAgentGraphManifestHints(t *testing.T) {
 
 func TestAgentDraftNamedBranch(t *testing.T) {
 	for text, want := range map[string]string{
-		"轮询 poll-demo 分支，发现变更就构建":     "poll-demo",
-		"请监听refs/heads/release/1.2分支": "release/1.2",
-		"不要监听 test 分支":                "",
-		"dev 分支和 test 分支要分开":          "",
-		"Git 分支构建":                    "",
-		"检查 dev 分支后轮询 dev 分支":         "dev",
+		"在 qa worker-a 上检出 dev 分支，只构建，不部署。不要生成探针。": "dev",
+		"请用 Git 分支为 dev，只生成草稿。不要发布。":               "dev",
+		"使用分支：refs/heads/feat/foo。不要生成探针。":         "feat/foo",
+		"dev 分支 Webhook，不要执行。":                     "dev",
+		"dev、test 分支需分别构建":                         "",
+		"分支为 main 或 dev":                           "",
+		"请不要发布，检出 release/v3 分支":                   "release/v3",
+		"不要发布。分支为 dev，只做构建。":                       "dev",
+		"不要检出 stable 分支，只分析":                       "",
+		"例如，检出 stable 分支。":                         "",
+		"禁止使用分支为 dev 的仓库":                          "",
+		"分支为 main，切换到 dev 分支":                      "",
+		"轮询 poll-demo 分支，发现变更就构建":                  "poll-demo",
+		"请监听refs/heads/release/1.2分支":              "release/1.2",
+		"不要监听 test 分支":                             "",
+		"dev 分支和 test 分支要分开":                       "",
+		"Git 分支构建":                                 "",
+		"检查 dev 分支后轮询 dev 分支":                      "dev",
 	} {
 		if got := draftNamedBranch(text); got != want {
 			t.Errorf("%q got %q, want %q", text, got, want)
@@ -238,6 +250,74 @@ func TestAgentGraphTagScope(t *testing.T) {
 	} {
 		if !draftScheduleCues(text).tagEvent || requestedTagPattern(text) != want {
 			t.Errorf("did not preserve requested filter for %s", text)
+		}
+	}
+}
+
+func TestAgentGraphPollOnChange(t *testing.T) {
+	const prompt = "在 qa worker-b 每分钟按 Asia/Shanghai 轮询测试仓库 stable 分支，首次记录基线，不变不构建。变更时检出并生成文件。请处理轮询触发器。不要生成探针。"
+	if got := requestedDraftHosts(prompt).build.names; len(got) != 1 || got[0] != "qa worker-b" {
+		t.Fatalf("lost polling host: %v", got)
+	}
+	checks := map[string]draftCriterion{}
+	for _, c := range draftTextCriteria(prompt) {
+		checks[c.Kind] = c
+	}
+	if checks["BRANCH"].Match != "stable" || checks["POLL"].Match != "POLL" || checks["NO_BUILD"].Kind != "" {
+		t.Fatalf("wrong criteria: %+v", checks)
+	}
+	source := object{"repositoryId": "repo", "ref": object{"kind": "BRANCH", "value": "stable"}}
+	start := object{"id": "build", "start": object{"sources": []any{source}}}
+	rule := object{"flowId": "build", "kind": "CRON", "cronMode": "POLL", "repositoryId": "repo", "ref": "refs/heads/stable"}
+	review := draftReview{starts: []object{start}, rules: []object{rule}}
+	for _, kind := range []string{"BRANCH", "POLL"} {
+		if review.check(checks[kind]).Status != "SATISFIED" {
+			t.Errorf("valid %s rejected", kind)
+		}
+	}
+	rule["ref"] = "refs/heads/main"
+	if review.check(checks["BRANCH"]).Status != "MISSING" {
+		t.Error("polling the wrong branch")
+	}
+	rule["kind"] = "WEBHOOK"
+	if review.check(checks["BRANCH"]).Status != "MISSING" {
+		t.Error("webhook for the wrong branch")
+	}
+	rule["kind"] = "CRON"
+	rule["cronMode"] = "RUN"
+	if review.check(checks["POLL"]).Status != "MISSING" {
+		t.Error("a timer cannot replace polling")
+	}
+	rule["ref"] = "refs/heads/stable"
+	source["ref"] = object{"kind": "BRANCH", "value": "dev"}
+	if review.check(checks["BRANCH"]).Status != "MISSING" {
+		t.Error("checking out the wrong branch")
+	}
+	turn := chatTurn{text: prompt}
+	if _, _, err := turn.triggerEvidence("repo", "main", nil, true); err == nil {
+		t.Error("trigger evidence accepted a different branch")
+	}
+	for _, negative := range []string{"不轮询项目仓库", "无需设置轮询仓库", "不要轮询测试仓库 stable 分支", "仅手动，禁止轮询", "定时检查服务健康状态"} {
+		if draftScheduleCues(negative).poll {
+			t.Errorf("unexpected poll for %s", negative)
+		}
+	}
+}
+
+func TestAgentGraphConditionalSkip(t *testing.T) {
+	for prompt, want := range map[string]bool{
+		"轮询仓库，无变化不重新构建":            false,
+		"轮询仓库，未变更时不构建":             false,
+		"轮询仓库，未发生变化就不打包":           false,
+		"无变化不构建，发布到 B 时禁止在目标机重新构建": true,
+		"仅部署，请不要构建":                true,
+	} {
+		found := false
+		for _, c := range draftTextCriteria(prompt) {
+			found = found || c.Kind == "NO_BUILD"
+		}
+		if found != want {
+			t.Errorf("NO_BUILD for %s was %t, want %t", prompt, found, want)
 		}
 	}
 }

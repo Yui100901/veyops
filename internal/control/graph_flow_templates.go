@@ -53,6 +53,8 @@ func flowTemplateCatalog() []object {
 	}
 }
 
+const errTemplateNeedsProducer draftInputHint = "使用已有上游需要一条 UPSTREAM 成功触发规则。"
+
 // Keep missing or incompatible choices visible instead of dropping a
 // supplied command, silently widening the trigger or changing the source.
 func prepareFlowTemplate(args object) error {
@@ -108,7 +110,7 @@ func prepareFlowTemplate(args object) error {
 		if id == "FROM_UPSTREAM" {
 			rules := items(args["triggers"])
 			if len(rules) != 1 || at(rules[0], "kind") != "UPSTREAM" {
-				return draftInputHint("使用已有上游需要一条 UPSTREAM 成功触发规则。")
+				return errTemplateNeedsProducer
 			}
 			rule := obj(rules[0])
 			if rule["upstreamStatus"] != nil && rule["upstreamStatus"] != "SUCCESS" {

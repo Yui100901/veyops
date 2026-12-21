@@ -89,6 +89,30 @@ func (turn *chatTurn) selectedTemplate(args object) error {
 		return draftInputHint("请保留画布所选的项目和模板。如有冲突，说明冲突并让用户调整模板。")
 	}
 	args["templateId"] = chosen[1]
+	locked, err := turn.templateSelection()
+	if err != nil {
+		return err
+	}
+	for k, v := range locked {
+		if k == "downstream" {
+			if len(items(v)) != len(items(args[k])) {
+				return draftInputHint("请保留画布中已选的下游数量和目标。")
+			}
+			for i, child := range items(v) {
+				out := obj(items(args[k])[i])
+				if out == nil || !known(obj(child), "serviceId", "serverIds", "artifactSlugs") {
+					return draftInputHint("请核对下游参数。")
+				}
+				maps.Copy(out, obj(child))
+			}
+		} else {
+			args[k] = v
+		}
+	}
+	return nil
+}
+
+func (turn *chatTurn) templateSelection() (object, error) {
 	for line := range strings.Lines(turn.text) {
 		str, found := strings.CutPrefix(line, "画布已选参数 ")
 		if !found {
@@ -96,27 +120,30 @@ func (turn *chatTurn) selectedTemplate(args object) error {
 		}
 		locked, err := parseObject(strings.TrimSpace(str))
 		if err != nil || !known(locked, "repositoryId", "ref", "serviceId", "serverIds", "environmentSetIds", "artifactIds", "artifactInputs", "downstream", "triggers", "additionalSources") {
-			return draftInputHint("画布参数无效，请重新选择模板。")
+			return nil, draftInputHint("画布参数无效，请重新选择模板。")
 		}
-		for k, v := range locked {
-			if k == "downstream" {
-				if len(items(v)) != len(items(args[k])) {
-					return draftInputHint("请保留画布中已选的下游数量和目标。")
-				}
-				for i, child := range items(v) {
-					out := obj(items(args[k])[i])
-					if out == nil || !known(obj(child), "serviceId", "serverIds", "artifactSlugs") {
-						return draftInputHint("请核对下游参数。")
-					}
-					maps.Copy(out, obj(child))
-				}
-			} else {
-				args[k] = v
-			}
-		}
-		break
+		return locked, nil
 	}
-	return nil
+	return nil, nil
+}
+
+// Only the canvas may have forced this exact source back into the tool
+// request. A model-supplied floating ref is still rejected after analysis.
+func (turn *chatTurn) canvasLocksRef(repo string, ref object) bool {
+	if !chosenBuiltin.MatchString(turn.text) {
+		return false
+	}
+	selected, err := turn.templateSelection()
+	if err != nil || selected == nil {
+		return false
+	}
+	matches := func(source object) bool {
+		return source["repositoryId"] == repo && at(source, "ref", "kind") == ref["kind"] && at(source, "ref", "value") == ref["value"]
+	}
+	if matches(selected) {
+		return true
+	}
+	return slices.ContainsFunc(items(selected["additionalSources"]), func(v any) bool { return matches(obj(v)) })
 }
 
 var noDraftDefault = regexp.MustCompile(`不|禁止|别|勿|无需|仅部署|只部署|历史|回滚|上游|外部|指定仓库|指定服务`)

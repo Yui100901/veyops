@@ -199,6 +199,15 @@ func (q *request) saveDraftRules(raw []any, revision int64, fragment object) ([]
 	return saved, nil
 }
 
+// The strict FROM_UPSTREAM template always needs a rule. A native draft
+// can keep an unresolved UPSTREAM input without inventing a producer.
+func (turn *chatTurn) missingProducerHint(reason draftInputHint) error {
+	if chosenBuiltin.MatchString(turn.text) {
+		return reason + "请在画布中先建立或选择能提供所有输入的上游入口，保留模板和成功触发要求，不能自动切换为历史版本。"
+	}
+	return reason + "若用户指定了模板，请先确认上游。否则可同时省略 templateId 和未绑定的上游规则，保留 artifactInputs 中的 UPSTREAM 引用，明确提示待绑定，不要改成历史版本。"
+}
+
 // Only resolve a missing ID for an explicitly requested UPSTREAM rule.
 // Never guess between producers, use hidden flows or pick a published
 // version that is no longer in the draft being edited.
@@ -249,12 +258,12 @@ func (turn *chatTurn) inferDraftProducer(q *request, args object, scopes map[str
 				continue
 			}
 			if match != "" {
-				return draftInputHint("存在多个匹配的上游，请从 list_execution_flows(draft=true) 确认 upstreamFlowId。无法确定时先不创建规则，并请用户选择。")
+				return turn.missingProducerHint("存在多个匹配的上游，请从 list_execution_flows(draft=true) 确认 upstreamFlowId。")
 			}
 			match = field(flow, "id")
 		}
 		if match == "" {
-			return draftInputHint("草稿没有提供全部所选产物的上游。请保留 UPSTREAM 输入，省略无法绑定的触发规则并说明缺项。")
+			return turn.missingProducerHint("草稿中没有能提供全部所选产物的上游。")
 		}
 		rule["upstreamFlowId"] = match
 	}

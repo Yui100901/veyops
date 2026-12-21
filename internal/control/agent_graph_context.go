@@ -8,7 +8,7 @@ func (turn *chatTurn) draftingGuidance() string {
 	if turn.scope.Role == "VIEWER" {
 		return ""
 	}
-	lower := strings.ToLower(turn.text)
+	lower := strings.ToLower(draftSingleDeploy.ReplaceAllString(turn.text, "部署"))
 	mentions := func(words ...string) bool {
 		for _, w := range words {
 			if strings.Contains(lower, w) {

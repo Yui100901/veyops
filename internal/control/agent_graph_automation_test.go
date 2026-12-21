@@ -284,6 +284,43 @@ func TestAgentGraphVersionInput(t *testing.T) {
 		if _, err = f.q.agentGraphGrant(project, ownedConversation{project: project}, obj(linked["binding"]), nil); err != errMissingDraftUpstream {
 			t.Errorf("stale upstream survived adoption: %v", err)
 		}
+		// An unbound producer has a valid native representation. The strict
+		// template still requires a real upstream and a success rule.
+		standalone := func(withRule bool) object {
+			input := object{
+				"projectId": project, "name": "deploy", "serviceId": service,
+				"deployCommand":  "test -f \"$VEYOPS_ARTIFACT_APP\"",
+				"artifactInputs": []any{upstream}, "templateId": "FROM_UPSTREAM",
+			}
+			if withRule {
+				input["triggers"] = []any{object{"name": "upstream", "kind": "UPSTREAM"}}
+			}
+			return input
+		}
+		turn.text = "只部署上游产生的文件，不要重新构建。"
+		for _, withRule := range []bool{true, false} {
+			if _, err = turn.graphSuggestion(f.q, standalone(withRule), nil); err == nil || !strings.Contains(err.Error(), "templateId") || !strings.Contains(err.Error(), "UPSTREAM") {
+				t.Errorf("missing actionable native fallback withRule=%v: %v", withRule, err)
+			}
+		}
+		pending := standalone(false)
+		delete(pending, "templateId")
+		unbound, err := turn.graphSuggestion(f.q, pending, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		unboundStart := findObject(items(at(unbound, "definition", "canvas", "nodes")), "type", "START")
+		refs := items(at(unboundStart, "start", "artifacts"))
+		if len(refs) != 1 || at(refs[0], "source") != "UPSTREAM" || at(refs[0], "artifactDefinitionId") != file || len(items(at(unbound, "definition", "triggers"))) != 0 || !strings.Contains(encode(at(unbound, "definition", "notes")), "尚未绑定") {
+			t.Error("native fallback must keep the upstream input and note the missing rule")
+		}
+		turn.text = "按内置模板「FROM_UPSTREAM」为项目 " + project + " 起草执行链。"
+		for _, withRule := range []bool{true, false} {
+			if _, err = turn.graphSuggestion(f.q, standalone(withRule), nil); err == nil || !strings.Contains(err.Error(), "画布") || strings.Contains(err.Error(), "省略 templateId") {
+				t.Errorf("dropped an explicit template selection withRule=%v: %v", withRule, err)
+			}
+		}
+		turn.text = ""
 		f.put(t, "update artifacts set pruned_at=123 where id=?", fixed)
 		if _, err = f.q.agentGraphGrant(project, ownedConversation{project: project}, obj(receipt["binding"]), nil); err != errMissingDraftVersion {
 			t.Errorf("stale version survived adoption: %v", err)

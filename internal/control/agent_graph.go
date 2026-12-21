@@ -173,7 +173,7 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 	}
 	grant, err := q.graphGrantForDraft(project, ownedConversation{page: turn.page, project: turn.project}, binding, scopes, candidates)
 	if err == errMissingDraftUpstream {
-		return nil, draftInputHint("请从 list_execution_flows 中选择草稿中已有的上游入口。若尚未建立上游，请保留 UPSTREAM 输入、去掉该规则并明确说明尚待绑定。")
+		return nil, turn.missingProducerHint("请从 list_execution_flows 中选择草稿中已有的上游入口。")
 	}
 	if err == errMixedDraftVersions {
 		return nil, draftInputHint("同批历史版本须来自同一构建运行。请按相同 runId 逐项核对 FIXED，缺少匹配版本时说明缺项，不能混用。")
