@@ -15,6 +15,7 @@ type draftRepairPlan struct {
 	checks       []draftCheck
 	fields       []string
 	childTargets bool
+	childChecks  bool
 }
 
 func nextDraftRepair(receipt object) *draftRepairPlan {
@@ -71,6 +72,13 @@ func nextDraftRepair(receipt object) *draftRepairPlan {
 			if p.base["deployCommand"] != nil {
 				add("postDeployChecks")
 			}
+			for _, child := range items(p.base["downstream"]) {
+				if len(items(at(child, "postDeployChecks"))) == 0 {
+					p.childChecks = true
+					add("downstream")
+					break
+				}
+			}
 		case "CHECK_BEFORE_DEPLOY":
 			add("steps")
 		}
@@ -90,14 +98,21 @@ func (p *draftRepairPlan) patch(args object) error {
 		if !sent || value == nil {
 			continue
 		}
-		if key == "downstream" && p.childTargets {
+		if key == "downstream" && (p.childTargets || p.childChecks) {
 			children := items(p.base[key])
 			if len(children) != len(items(value)) {
-				return draftInputHint("修正目标时须保留下游数量。")
+				return draftInputHint("修正时须保留下游数量。")
 			}
 			for i, v := range items(value) {
-				if at(v, "serverIds") != nil {
-					obj(children[i])["serverIds"] = at(v, "serverIds")
+				child := obj(children[i])
+				if name := at(v, "name"); p.childChecks && name != nil && name != child["name"] {
+					return draftInputHint("修正时须保留下游顺序和名称。")
+				}
+				if p.childTargets && at(v, "serverIds") != nil {
+					child["serverIds"] = at(v, "serverIds")
+				}
+				if p.childChecks && len(items(child["postDeployChecks"])) == 0 && at(v, "postDeployChecks") != nil {
+					child["postDeployChecks"] = at(v, "postDeployChecks")
 				}
 			}
 			continue
@@ -134,7 +149,11 @@ func (p *draftRepairPlan) improved(after []draftCheck) bool {
 }
 
 func (p *draftRepairPlan) instruction() string {
-	return "已保存原候选。只根据已核实的项目资料修正 requirements 中的 MISSING。在同一项目提交一次 draft_execution_graph，仅可补充 " + strings.Join(p.fields, "、") + "，数组要保留原有项。不改其他参数。证据不足则说明缺项并停止。"
+	downstream := ""
+	if p.childChecks {
+		downstream = "保持 downstream 原顺序和数量，为缺少后置检查的下游补充 postDeployChecks。"
+	}
+	return "已保存原候选。只根据已核实的项目资料修正 requirements 中的 MISSING。在同一项目提交一次 draft_execution_graph，仅可补充 " + strings.Join(p.fields, "、") + "，数组要保留原有项。" + downstream + "不改其他参数。证据不足则说明缺项并停止。"
 }
 
 func draftReviewSummary(receipt object) string {
