@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Yui100901/veyops/internal/gitmetadata"
 	"github.com/Yui100901/veyops/internal/taskworker"
 )
 
@@ -22,6 +23,7 @@ type triggerObservation struct {
 	sequence, checked int64
 }
 type triggerPreparation struct {
+	historical, each           bool
 	facts                      graphFactPins
 	pins                       graphGitPins
 	scope                      triggerCheckout
@@ -211,6 +213,45 @@ func (q *request) readTriggerHead(r *graphRule, s triggerCheckout, meta object) 
 	return head, nil
 }
 
+// A delivery signature authenticates the sender, not branch membership.
+// Only a reachable commit of the exact approved remote head is eligible.
+// Bound both history depth and network cost, and never fall back to HEAD.
+func (q *request) verifiedAncestor(r *graphRule, s triggerCheckout, head, sha string) bool {
+	if r.kind != "WEBHOOK" || r.cfg["webhookProtocol"] != "SIGNED" && r.cfg["webhookProtocol"] != "GITEA" || !strings.HasPrefix(s.ref, "refs/heads/") || !objectID.MatchString(sha) {
+		return false
+	}
+	repo, err := q.repoState(r.project, s.repository)
+	if err != nil || triggerRepositoryBinding(repo) != s.binding {
+		return false
+	}
+	user, pass, err := q.checkoutAuth(repo)
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(q.Context(), 15*time.Second)
+	defer cancel()
+	select {
+	case q.api.refSlots <- struct{}{}:
+		defer func() { <-q.api.refSlots }()
+	case <-ctx.Done():
+		return false
+	}
+	remote := gitmetadata.Repository{URL: s.clone, User: user, Password: pass}
+	commits, err := remote.History(ctx, strings.TrimPrefix(s.ref, "refs/heads/"), head, 128)
+	if err != nil {
+		return false
+	}
+	for _, commit := range commits {
+		if commit.SHA == sha {
+			return true
+		}
+	}
+	return false
+}
+func pushReceipt(r *graphRule, p *triggerPreparation) string {
+	return "push-commit:" + selectionHash([]string{r.project, r.flow, p.scope.repository, p.scope.ref, p.head})
+}
+
 // Called before the write transaction. Neither waiting on the Git host nor
 // resolving a multi-server checkout can hold a project lock or SQLite writer.
 func (q *request) prepareTrigger(r *graphRule, meta object, test bool, provider providerDelivery) (*triggerPreparation, error) {
@@ -280,16 +321,26 @@ func (q *request) prepareTrigger(r *graphRule, meta object, test bool, provider 
 			}
 			return nil, reject(409, "无法读取远端引用，请检查仓库和访问凭据")
 		}
+		p.each = at(start, "start", "scheduling", "pushes") == "EACH"
 		if !poll && meta["commitSha"] != head {
-			p.status, p.reason = "IGNORED", "推送提交与当前远端引用不一致"
-			return p, nil
+			if !p.each {
+				p.status, p.reason = "IGNORED", "仅构建当前最新版本，推送提交与当前远端引用不一致"
+				return p, nil
+			}
+			if !q.verifiedAncestor(r, p.scope, head, field(meta, "commitSha")) {
+				p.status, p.reason = "REJECTED", "无法验证本次推送属于授权分支最近 128 个提交，请核对引用和提交归属"
+				return p, nil
+			}
+			meta["historicalPush"], meta["verifiedHead"] = true, head
+			p.historical = true
+			head = field(meta, "commitSha")
 		}
 		meta["commitSha"] = head
 		p.head = head
-		if p.prior.hash == head && (poll || p.prior.event != "") || poll && p.prior.hash == "" && r.cfg["buildOnFirstObservation"] != true {
+		if !p.historical && (p.prior.hash == head && (poll || p.prior.event != "") || poll && p.prior.hash == "" && r.cfg["buildOnFirstObservation"] != true) {
 			return p, nil
 		}
-		in.gitEvent = selectFields(meta, "sourceId", "repositoryId", "ref", "commitSha")
+		in.gitEvent = selectFields(meta, "sourceId", "repositoryId", "ref", "commitSha", "verifiedHead")
 	}
 	ids, err := batchServerIDs(in, flow)
 	if err != nil {
@@ -347,6 +398,20 @@ func (q *request) confirmObservation(r *graphRule, meta object) (duplicate strin
 	if !scope.bindTag(r.cfg, meta) || scope != p.scope {
 		return "", false, reject(409, "Git 引用或凭据已变化，请重新投递")
 	}
+	if p.historical {
+		var raw string
+		err = q.row("select value_json from system_settings where key=?", pushReceipt(r, p)).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", false, nil
+		}
+		if err != nil {
+			return "", false, err
+		}
+		if json.Unmarshal([]byte(raw), &duplicate) != nil {
+			return "", false, reject(409, "推送记录无效")
+		}
+		return duplicate, false, nil
+	}
 	seen, err := q.sourceObservation(r, scope)
 	if err != nil {
 		return "", false, err
@@ -381,6 +446,15 @@ func (q *request) confirmObservation(r *graphRule, meta object) (duplicate strin
 func (q *request) saveObservation(r *graphRule, event string, stamp int64) error {
 	p := r.prepared
 	if p == nil || p.head == "" {
+		return nil
+	}
+	if event != "" && r.kind == "WEBHOOK" && p.each {
+		if _, err := q.exec("insert into system_settings(key,value_json,updated_at) values(?,?,?) on conflict(key) do nothing", pushReceipt(r, p), encode(event), stamp); err != nil {
+			return err
+		}
+	}
+	// A late push must not move the polling cursor backwards.
+	if p.historical {
 		return nil
 	}
 	s := p.scope

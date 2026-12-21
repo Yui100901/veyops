@@ -255,6 +255,7 @@ func (q *request) runGraphBatch() (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		in.submission = uuid.NewString()
 		for i, server := range ids {
 			run := uuid.NewString()
 			in.key, in.hash = keys[i], hash

@@ -253,6 +253,11 @@ func dtoEnvironmentEntry(v any) *Issue {
 }
 
 var dtoStart = dtoObject("", dtoFields{
+	"scheduling": dtoObject("mode", dtoFields{
+		"mode":   dtoOneOf("PARALLEL", "FIFO", "LATEST", "CANCEL_SAFE"),
+		"scope":  dtoOneOf("FLOW", "REF", "TARGET", "REF_TARGET"),
+		"pushes": dtoOneOf("HEAD", "EACH"),
+	}),
 	"deployment": dtoObject("", dtoFields{
 		"scope": dtoMatches("^[a-zA-Z0-9_-]{1,64}$"), "writeNodeId": dtoID,
 		"sourcePolicy": dtoOneOf("SAME_REF", "SUBMISSION"),

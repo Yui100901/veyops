@@ -18,6 +18,7 @@ const needsSlot = `not exists (
 // These unions mirror server-execution-queue.ts. Both runtimes lock the same
 // servers row when admitting a host; an admitted flow occupies one slot.
 const Waiting = `select f.id,f.execution_server_id as server_id,f.created_at as queued_at from execution_flow_runs f where f.execution_server_id is not null and f.status='QUEUED' and f.execution_admitted_at is null
+ and not exists(select 1 from system_settings hold where hold.key='entry-wait:'||f.id)
 union all select x.id,x.server_id,coalesce(x.execution_queued_at,p.created_at) from task_targets x join tasks p on p.id=x.task_id where x.server_id is not null and x.status='PENDING' and p.status in ('RUNNING','PENDING') and p.task_type in (` + queuedOperations + `) and ` + needsSlot + ` and p.available_at<=$1`
 const Occupying = `select execution_server_id as server_id from execution_flow_runs where execution_admitted_at is not null and status in ('QUEUED','RUNNING','WAITING','CANCEL_REQUESTED')
 union all select x.server_id from task_targets x join tasks p on p.id=x.task_id where p.task_type in (` + queuedOperations + `) and ` + needsSlot + ` and x.status='RUNNING' and p.status in ('RUNNING','CANCEL_REQUESTED')`

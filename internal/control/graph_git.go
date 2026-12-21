@@ -309,6 +309,15 @@ func (q *request) resolveGraphGitTarget(in graphStart, flow object, id string, b
 				src["ref"], src["tag"] = "refs/tags/"+v.Tag, v.Tag
 			}
 			if event != nil && b["id"] == event["sourceId"] {
+				if head := field(event, "verifiedHead"); head != "" {
+					// Only a server-created verifiedHead can take this path. The
+					// checkout host must independently observe the verified head.
+					if mode != "BRANCH" || head != v.CommitSHA || !objectID.MatchString(field(event, "commitSha")) {
+						return reject(409, "验证后远端引用已变化，请重新投递")
+					}
+					v.CommitSHA = field(event, "commitSha")
+					src["commitSha"] = v.CommitSHA
+				}
 				if (mode != "BRANCH" && mode != "TAG") || src["repositoryId"] != event["repositoryId"] || event["ref"] != src["ref"] || event["commitSha"] != v.CommitSHA {
 					return reject(409, "目标服务器读取的仓库引用与事件提交不一致")
 				}
