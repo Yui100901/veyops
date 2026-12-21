@@ -126,6 +126,12 @@ interface RunDetail extends GraphRun {
   commitSha?: string;
   artifactIds?: string[];
   definition?: GraphFlow;
+  schedule?: {
+    mode: string;
+    reason?: string;
+    waitFor?: string;
+    replacement?: { by: string; reason: string; status: string };
+  };
   trigger?: Record<string, unknown>;
   environmentSet?: GraphEnvironmentSetSummary | null;
   simplified?: SimplifiedPublicPlan;
@@ -680,6 +686,26 @@ export function ExecutionGraphRunDetails({
                   {versionLabel} · {formatTime(item.createdAt)}
                 </small>
               </div>
+              {item.schedule?.replacement ? (
+                <p role="status">
+                  {item.schedule.replacement.reason} ·{' '}
+                  <a className="text-link" href={runHref(item.schedule.replacement.by)}>
+                    查看关联运行
+                  </a>
+                </p>
+              ) : (
+                item.schedule?.waitFor && (
+                  <p>
+                    {item.status === 'QUEUED' ? '排队中' : '入队记录'} · {item.schedule.reason} ·{' '}
+                    <a className="text-link" href={runHref(item.schedule.waitFor)}>
+                      查看在先运行
+                    </a>
+                  </p>
+                )
+              )}
+              {item.trigger?.historicalPush === true && (
+                <p>晚到推送已通过分支归属验证，固定构建事件提交，禁止自动部署。</p>
+              )}
               {returnLink && delivery && (
                 <div className="heading-actions">
                   <a className="button secondary small" href={returnLink}>

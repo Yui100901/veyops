@@ -93,6 +93,11 @@ func (q *request) bindRunOrder(in graphStart, p *controlRunPlan) (int64, string,
 			ref = runledger.Hash(refs)
 		}
 	}
+	// A verified ancestor received after HEAD is buildable, but cannot be
+	// promoted as a newer deployment or supersede newer running work.
+	if trigger["historicalPush"] == true {
+		n = 0
+	}
 	p.snapshot["sourceOrder"], p.snapshot["sourceRef"] = n, ref
 	return n, ref, nil
 }

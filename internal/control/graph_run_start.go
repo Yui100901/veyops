@@ -17,6 +17,7 @@ import (
 var graphRunKey = regexp.MustCompile("^[A-Za-z0-9_-]{1,120}$")
 
 type graphStart struct {
+	submission                           string
 	retryOf                              string
 	artifactPins                         *needGraphArtifacts
 	upstreamOutputs                      map[string]object
@@ -273,6 +274,9 @@ func (q *request) insertControlRun(in graphStart, p *controlRunPlan, run string)
 		return err
 	}
 	if err = q.bindDeployment(in, p, run, t); err != nil {
+		return err
+	}
+	if err = q.scheduleEntry(in, p, run, t); err != nil {
 		return err
 	}
 	if _, err = q.exec(`insert into execution_flow_runs(id,project_id,graph_id,version,flow_id,flow_name,created_by,

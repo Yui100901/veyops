@@ -78,6 +78,11 @@ func (run *execution) settle(ctx context.Context, tx *sql.Tx, now int64) error {
 		return ErrUnsupported
 	}
 	run.status = state.Status
+	if state.Finished && run.schedule != nil {
+		if err = run.schedule.Done(ctx, tx, run.id); err != nil {
+			return err
+		}
+	}
 	if f := run.fence; state.Finished && f != nil {
 		wrote, unknown := false, false
 		for _, key := range f.Writes {

@@ -291,6 +291,7 @@ func (q *request) dispatchEvent(r *graphRule, key string, meta object, test bool
 		if len(obj(in.inputs["parameters"])) > 0 {
 			parameters = encode(in.inputs["parameters"])
 		}
+		in.submission = event
 		for _, plan := range plans {
 			run := uuid.NewString()
 			if first == nil {
@@ -298,7 +299,7 @@ func (q *request) dispatchEvent(r *graphRule, key string, meta object, test bool
 			}
 			in.key = "trigger-" + selectionHash([]string{event, plan.server})
 			in.hash = selectionHash([]any{in.key, hash, plan.digest})
-			trigger := selectFields(meta, "eventSource", "sourceId", "repositoryId", "ref", "commitSha", "previousCommitSha", "checkoutNodeId", "upstreamRunId", "upstreamStatus", "upstreamVersion", "scheduledAt", "invokedBy")
+			trigger := selectFields(meta, "eventSource", "historicalPush", "verifiedHead", "sourceId", "repositoryId", "ref", "commitSha", "previousCommitSha", "checkoutNodeId", "upstreamRunId", "upstreamStatus", "upstreamVersion", "scheduledAt", "invokedBy")
 			trigger["id"], trigger["eventId"], trigger["kind"], trigger["revision"] = r.id, event, r.kind, r.cfg["revision"]
 			trigger["triggeredAt"] = firstValue(meta["scheduledAt"], now())
 			plan.snapshot["trigger"] = trigger

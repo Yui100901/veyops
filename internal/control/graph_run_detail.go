@@ -66,6 +66,9 @@ func (q *request) graphRunDetail(project, run string) (object, error) {
 	}
 	maps.Copy(result, selectFields(row, "id", "projectId", "graphId", "version", "batchId", "flowId", "flowName",
 		"status", "parentRunId", "taskId", "createdAt", "finishedAt", "createdBy", "triggerType"))
+	if err = q.entryReceipt(result, snapshot, run); err != nil {
+		return nil, err
+	}
 	result["startedAt"] = row["createdAt"]
 	if row["plan_id"] != nil && row["plan_version"] != nil {
 		result["operationPlan"] = object{"id": row["plan_id"], "version": row["plan_version"]}

@@ -142,6 +142,16 @@ export function SimplifiedStartSettings({
     : undefined;
   const serviceId = start.release?.serviceId;
   const legacyRelease = Object.keys(start.release ?? {}).some((field) => field !== 'serviceId');
+  type Scheduling = NonNullable<SimplifiedStart['scheduling']>;
+  const scheduling: Scheduling = start.scheduling ?? { mode: 'PARALLEL' };
+  const updateScheduling = (next: Partial<Scheduling>) =>
+    patchStart({ scheduling: { ...scheduling, ...next } });
+  const modes = {
+    PARALLEL: '并行运行',
+    FIFO: '按提交顺序串行',
+    LATEST: '保留运行中任务，仅保留最新排队任务',
+    CANCEL_SAFE: '取消可安全中止的构建，保留最新任务',
+  };
   const deployment = start.deployment ?? {};
   const updateDeployment = (change: Partial<NonNullable<SimplifiedStart['deployment']>>) => {
     const next = { ...deployment, ...change };
@@ -263,6 +273,56 @@ export function SimplifiedStartSettings({
           )}
         </p>
       </div>
+      <details className="graph-field-card" data-graph-node-field="start.scheduling">
+        <summary>入口调度 · {modes[scheduling.mode]}</summary>
+        <Field label="并发策略" hint="仍受服务器并发上限、发布审批和同一部署目标写入保护约束。">
+          <select
+            value={scheduling.mode}
+            disabled={!canEdit}
+            onChange={(e) => updateScheduling({ mode: e.target.value as Scheduling['mode'] })}
+          >
+            {Object.entries(modes).map(([key, label]) => (
+              <option value={key} key={key}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </Field>
+        {scheduling.mode === 'CANCEL_SAFE' && (
+          <p className="field-note">
+            仅适用于可中断的构建。开始执行自定义命令、审批或发布后，后续运行会等待原任务结束。
+          </p>
+        )}
+        {scheduling.mode !== 'PARALLEL' && (
+          <Field label="独立队列范围">
+            <select
+              disabled={!canEdit}
+              value={scheduling.scope ?? 'FLOW'}
+              onChange={(e) => updateScheduling({ scope: e.target.value as Scheduling['scope'] })}
+            >
+              <option value="FLOW">整个入口</option>
+              <option value="REF">按仓库和分支</option>
+              <option value="TARGET">按目标服务器</option>
+              <option value="REF_TARGET">按仓库、分支和目标服务器</option>
+            </select>
+          </Field>
+        )}
+        {hasCheckout && (
+          <Field
+            label="推送构建"
+            hint="逐次模式仅接受签名推送，验证授权分支最近 128 个提交。晚到的旧提交可构建，不能自动覆盖新部署。"
+          >
+            <select
+              disabled={!canEdit}
+              value={scheduling.pushes ?? 'HEAD'}
+              onChange={(e) => updateScheduling({ pushes: e.target.value as Scheduling['pushes'] })}
+            >
+              <option value="HEAD">仅构建当前分支最新提交</option>
+              <option value="EACH">逐次构建可验证的推送提交</option>
+            </select>
+          </Field>
+        )}
+      </details>
       {(hasCheckout || sources.length > 0) && (
         <fieldset
           className="graph-fields graph-source-settings"

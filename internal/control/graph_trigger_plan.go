@@ -119,6 +119,9 @@ func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (gra
 		in.factPins = r.prepared.facts
 	}
 	var resolvedRef string
+	if r.kind == "WEBHOOK" && at(findObject(items(flow["nodes"]), "type", "START"), "start", "scheduling", "pushes") == "EACH" && (r.cfg["webhookProtocol"] == "BEARER" || !sourceRule(r, flow) || r.cfg["tagPattern"] != nil) {
+		return in, nil, "", reject(400, "逐次推送需要签名验证和明确的仓库分支，仅支持 Gitea 或签名 Webhook")
+	}
 	if sourceRule(r, flow) {
 		if at(in.inputs, "parameters", "workspaceArtifactId") != nil {
 			return in, nil, "", reject(400, "源码推送和轮询触发不能同时选择历史工作区")
@@ -134,7 +137,7 @@ func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (gra
 			if !scope.bindTag(r.cfg, meta) || r.prepared == nil || r.prepared.scope != scope || r.prepared.head == "" || meta["commitSha"] != r.prepared.head {
 				return in, nil, "", reject(409, "触发来源或 Git 引用已变化，请重新投递")
 			}
-			in.gitEvent = selectFields(meta, "sourceId", "repositoryId", "ref", "commitSha")
+			in.gitEvent = selectFields(meta, "sourceId", "repositoryId", "ref", "commitSha", "verifiedHead")
 		}
 	}
 	ids, err := batchServerIDs(in, flow)

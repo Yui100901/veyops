@@ -146,9 +146,21 @@ func (r *Runner) advance(ctx context.Context, id string) (string, error) {
 		if run.status != "QUEUED" || host != run.host.String {
 			return "", ErrUnsupported
 		}
+		if run.schedule != nil {
+			ok, err := run.schedule.Ready(ctx, tx, id)
+			if err != nil || !ok {
+				return "", err
+			}
+		}
 		ok, err := admit(ctx, tx, host, id, now)
-		if err != nil || !ok {
+		if err != nil {
 			return "", err
+		}
+		if !ok {
+			if run.schedule != nil {
+				return "", tx.Commit()
+			}
+			return "", nil
 		}
 	}
 	if err = run.settle(ctx, tx, now); err != nil {
@@ -195,6 +207,7 @@ func admit(ctx context.Context, tx *sql.Tx, host, id string, now int64) (bool, e
 }
 
 type execution struct {
+	schedule                                        *runledger.Entry
 	fence                                           *runledger.Fence
 	trigger                                         object
 	owner, marker                                   string
@@ -260,6 +273,13 @@ func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project strin
 	}
 	if external || json.Unmarshal([]byte(snapshotJSON), &snapshot) != nil || json.Unmarshal([]byte(definitionJSON), &def) != nil {
 		return nil, ErrUnsupported
+	}
+	if snapshot["entrySchedule"] != nil {
+		var meta struct{ EntrySchedule *runledger.Entry }
+		if json.Unmarshal([]byte(snapshotJSON), &meta) != nil || meta.EntrySchedule == nil || len(meta.EntrySchedule.Group) != 64 || meta.EntrySchedule.Number < 1 {
+			return nil, ErrUnsupported
+		}
+		run.schedule = meta.EntrySchedule
 	}
 	if snapshot["deploymentFence"] != nil {
 		var meta struct{ DeploymentFence *runledger.Fence }
