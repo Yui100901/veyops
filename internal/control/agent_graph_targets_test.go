@@ -150,6 +150,17 @@ func TestAgentGraphNamedTarget(t *testing.T) {
 }
 
 func TestAgentGraphHostContext(t *testing.T) {
+	for _, s := range []string{"在 backend 构建 Dockerfile", "在 web-dist 构建 Dockerfile", "在 frontend 用 Dockerfile 构建 web", "在 main 构建目录里检查", "在 repo 中 构建"} {
+		if got := requestedDraftHosts(s).build.names; len(got) != 0 {
+			t.Errorf("treated a source location as a host for %q: %v", s, got)
+		}
+	}
+	if got := requestedDraftHosts("在 qa worker-a 检出 main。再在 frontend 构建 Dockerfile，再在 backend 构建 Dockerfile。"); strings.Join(got.build.names, "|") != "qa worker-a" {
+		t.Errorf("directory shadowed the checkout host: %+v", got)
+	}
+	if got := requestedDraftHosts("在 qa worker-b 构建成功后，qa worker-c 部署。"); strings.Join(got.build.names, "|") != "qa worker-b" || strings.Join(got.deploy.names, "|") != "qa worker-c" {
+		t.Errorf("lost a named target from a build/deploy pair: %+v", got)
+	}
 	for _, s := range []string{"在 dev 分支 构建", "在当前项目中 构建", "在 GitLab 打包", "在测试环境 构建", "在 /srv/app 构建", "在 workspace 目录 构建", "在项目仓库 打包", "在 main 构建机上操作"} {
 		if got := requestedDraftHosts(s).build.names; len(got) != 0 {
 			t.Errorf("unexpected build host inference for %q: %v", s, got)
@@ -164,10 +175,12 @@ func TestAgentGraphHostContext(t *testing.T) {
 
 func TestAgentGraphDestinationPaths(t *testing.T) {
 	for prompt, want := range map[string]string{
-		"仅部署，在 qa worker-b 部署到用户目录的测试站点。":                  "qa worker-b",
-		"在 qa worker-b 上部署到用户主目录下的测试站点。":                   "qa worker-b",
-		"在 qa worker-b 部署到 ~/site。":                        "qa worker-b",
-		"在 qa worker-b 与 qa worker-c 两台机器分别部署到 /srv/site。": "qa worker-b|qa worker-c",
+		"仅部署，在 qa worker-b 部署到用户目录的测试站点。":                                "qa worker-b",
+		"在 qa worker-b 上部署到用户主目录下的测试站点。":                                 "qa worker-b",
+		"在 qa worker-b 部署到 ~/site。":                                      "qa worker-b",
+		"在 qa worker-b 部署到用户主目录。不要在部署后添加独立后置检查。":                         "qa worker-b",
+		"在 qa worker-b 部署到用户主目录。不要在部署后添加独立后置检查，禁止在 qa worker-b 部署到用户目录。": "",
+		"在 qa worker-b 与 qa worker-c 两台机器分别部署到 /srv/site。":               "qa worker-b|qa worker-c",
 		"分别部署到 A、B": "A|B",
 		"别部署到 A、B":  "",
 		"分别在 A、B 将上游 web-dist 目录部署到用户目录。": "A|B",
