@@ -29,7 +29,11 @@ func TestAgentExplicitRoutingNotes(t *testing.T) {
 }
 
 func TestAgentRouteReceiptEvidence(t *testing.T) {
-	node := func(id, op string) object { return object{"id": id, "operation": op} }
+	node := func(id, op string) object {
+		n := (&agentFlow{}).node(op, id)
+		n["id"] = id
+		return n
+	}
 	edge := func(a, b string) object { return object{"from": a, "to": b} }
 	c := object{"nodes": []any{node("a", "START"), node("cmd", "SHELL"), node("end", "END"), node("b", "START"), node("stop", "END")},
 		"edges":     []any{edge("a", "cmd"), edge("cmd", "end"), edge("b", "stop")},
@@ -60,9 +64,21 @@ func TestAgentRouteReceiptEvidence(t *testing.T) {
 	check(route, "MISSING", push("a", "dev"), push("a", "main"))
 	check(route, "MISSING", push("a", "dev"), push("b", "dev"))
 	check(route, "PENDING", push("a", "dev"), push("b", "main"))
-	c["nodes"] = append(items(c["nodes"]), node("split", "CONDITION"), node("x", "SHELL"), node("y", "SHELL"), node("join", "JOIN"))
-	c["edges"] = append(items(c["edges"]), edge("a", "split"), edge("split", "x"), edge("split", "y"), edge("x", "join"), edge("y", "join"), edge("join", "end"))
-	check(route, "MISSING") // The original straight route still bypasses the condition.
-	c["edges"] = items(c["edges"])[2:]
+	g := agentFlow{}
+	start := g.add("START", "start")
+	if err := g.routeByVariable(object{
+		"parameterKey": "BRANCH", "defaultValue": "dev",
+		"cases":    []any{object{"name": "dev", "value": "dev", "command": "true"}},
+		"fallback": object{"name": "stop", "command": "false"},
+	}, object{}); err != nil {
+		t.Fatal(err)
+	}
+	end := g.add("END", "end")
+	c, err := g.canvas()
+	if err != nil {
+		t.Fatal(err)
+	}
 	check(route, "PENDING")
+	c["edges"] = append(items(c["edges"]), edge(field(start, "id"), field(end, "id")))
+	check(route, "MISSING") // A straight path bypasses the condition.
 }

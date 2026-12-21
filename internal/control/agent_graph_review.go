@@ -79,9 +79,14 @@ func (r draftReview) reaches(from, to, blocked string) bool {
 func (r draftReview) ordered(op string) []string {
 	root := field(r.starts[0], "id")
 	end := field(obj(items(r.canvas["endpoints"])[0]), "endId")
+	// CONDITION is a node type, unlike the PARALLEL operation on a FUNCTION.
+	key := "operation"
+	if op == "CONDITION" {
+		key = "type"
+	}
 	for _, v := range items(r.canvas["nodes"]) {
 		id := field(obj(v), "id")
-		if at(v, "operation") != op || !r.reaches(root, id, "") || !r.reaches(id, end, "") || r.reaches(root, end, id) {
+		if at(v, key) != op || !r.reaches(root, id, "") || !r.reaches(id, end, "") || r.reaches(root, end, id) {
 			continue
 		}
 		if slices.ContainsFunc(r.deployments, func(d string) bool { return r.reaches(root, d, id) }) {
