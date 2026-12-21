@@ -264,3 +264,104 @@ func TestAgentDraftIgnoreSuccessNotifications(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentStandaloneUpstreamSuccess(t *testing.T) {
+	child := object{"id": "release"}
+	review := draftReview{starts: []object{child}}
+	rule := object{"kind": "UPSTREAM", "upstreamStatus": "SUCCESS", "upstreamFlowId": "build", "flowId": "release"}
+	for _, prompt := range []string{
+		"按要求配置触发器。Linux systemd，上游成功。仅起草，不发布。",
+		"扇出到两个环境，上游成功并行。",
+		"蓝绿发布，上游成功 + 审批。先部署待切换环境，再切流。",
+		"触发方式为上游成功",
+	} {
+		criteria := draftTextCriteria(prompt)
+		i := slices.IndexFunc(criteria, func(c draftCriterion) bool { return c.Kind == "UPSTREAM_SUCCESS" })
+		if i < 0 {
+			t.Errorf("lost upstream condition for %q", prompt)
+			continue
+		}
+		c := criteria[i]
+		review.rules = []object{rule}
+		if review.check(c).Status != "SATISFIED" {
+			t.Errorf("%q requires a trigger, not an artifact", prompt)
+		}
+		for _, rules := range [][]object{nil,
+			{{"kind": "UPSTREAM", "upstreamStatus": "FAILED", "upstreamFlowId": "build", "flowId": "release"}},
+			{{"kind": "UPSTREAM", "upstreamStatus": "SUCCESS", "upstreamFlowId": "release", "flowId": "release"}},
+			{{"kind": "UPSTREAM", "upstreamStatus": "SUCCESS", "upstreamFlowId": "build", "flowId": "other"}},
+		} {
+			review.rules = rules
+			if review.check(c).Status != "MISSING" {
+				t.Errorf("%q accepted %+v", prompt, rules)
+			}
+		}
+		fanout := draftReview{starts: []object{{"id": "build"}, child, {"id": "other"}}, rules: []object{rule}}
+		if fanout.check(c).Status != "MISSING" {
+			t.Error("missed an unbound child")
+		}
+	}
+	review.rules = []object{rule}
+	cs := draftTextCriteria("触发条件：上游成功。使用上游镜像部署。")
+	if !slices.ContainsFunc(cs, func(c draftCriterion) bool {
+		return c.Kind == "UPSTREAM_SUCCESS" && review.check(c).Status == "MISSING"
+	}) {
+		t.Error("an explicit upstream image still needs an artifact binding")
+	}
+	cs = draftTextCriteria("上游成功 + 审批。")
+	if !slices.ContainsFunc(cs, func(c draftCriterion) bool { return c.Kind == "RELEASE_APPROVAL" }) {
+		t.Error("lost the approval condition")
+	}
+	for _, prompt := range []string{"当前上游成功。", "上游成功后触发通知", "不要上游成功。", "不需要上游成功并行。", "仅手动启动，不要由上游成功触发。"} {
+		for _, c := range draftTextCriteria(prompt) {
+			if c.Kind == "UPSTREAM_SUCCESS" {
+				t.Errorf("unexpected dependency for %q", prompt)
+			}
+		}
+	}
+}
+
+func TestAgentPollingConditionalSkip(t *testing.T) {
+	for _, text := range []string{"没有新提交，就不构建", "无更改，则不再构建", "无变化就不重新构建", "未变时, 则不打包", "没有变更时，就不检出"} {
+		prompt := "每分钟轮询 stable 分支，" + text + "。变更时构建。"
+		cs := draftTextCriteria(prompt)
+		contains := func(k string) bool {
+			return slices.ContainsFunc(cs, func(c draftCriterion) bool { return c.Kind == k })
+		}
+		if contains("NO_BUILD") || !contains("POLL") || !contains("BRANCH") {
+			t.Errorf("wrong conditional skip for %s", text)
+		}
+		cs = draftTextCriteria(prompt + "禁止在目标机重新构建。")
+		if !contains("NO_BUILD") {
+			t.Error("lost the target restriction")
+		}
+	}
+}
+
+func TestAgentGraphConsumerArtifacts(t *testing.T) {
+	const produce = "在 A 上构建站点镜像和目录，登记两项产物。构建成功后触发下游，"
+	for _, tc := range []struct {
+		text  string
+		image bool
+	}{
+		{produce + "只将上游 web-dist 目录部署到 B、C。", false},
+		{produce + "使用上游配置文件，不需要重新构建。", false},
+		{produce + "消费上游目录和镜像。", true},
+		{produce + "使用同一份上游镜像，部署到用户目录。", true},
+		{"在 A 上构建站点镜像，构建成功后分发到 B、C。", true},
+		{"由「build」成功触发并引用它产出的 site 镜像。", true},
+	} {
+		var image, success bool
+		for _, c := range draftTextCriteria(tc.text) {
+			if c.Kind == "UPSTREAM_IMAGE" {
+				image = true
+			}
+			if c.Kind == "UPSTREAM_SUCCESS" && c.Match == "UPSTREAM" {
+				success = true
+			}
+		}
+		if !success || image != tc.image {
+			t.Errorf("lost or invented dependency for %s: success=%v image=%v", tc.text, success, image)
+		}
+	}
+}

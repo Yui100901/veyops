@@ -46,7 +46,7 @@ func (c scheduleCues) reviewNote() string {
 
 // A gate during deployment cannot be inferred from a manual start or a
 // checkout review. Do not turn an explicit opt-out into a requirement.
-var releaseApproval = regexp.MustCompile(`(?:人工|手动|上线|生产|发布|部署|切流)(?:审批|批准)|(?:部署|上线|切流|发布|切换|替换)前(?:需要|需|先)?(?:等待)?(?:手动|人工)?(?:确认|批准|审批)|(?:人工|手动)确认后(?:再|才)?(?:部署|切换|发布|上线|切流|替换)|审批(?:通过)?后|(?:上游成功|蓝绿发布)\s*\+\s*审批`)
+var releaseApproval = regexp.MustCompile(`(?:人工|手动|上线|生产|发布|部署|切流)(?:审批|批准)|(?:部署|上线|切流|发布|切换|替换)前(?:需要|需|先)?(?:等待)?(?:手动|人工)?(?:确认|批准|审批)|(?:人工|手动)确认后(?:再|才)?(?:部署|切换|发布|上线|切流|替换)|审批(?:通过)?后|(?:上游成功|蓝绿发布)\s*[+＋]\s*审批`)
 var approvalOptOut = regexp.MustCompile(`(?:不需要|无需|不用|不要|取消|跳过|不再|禁止|免去|不设)(?:再|进行|设置|添加|在|等待|要求|做|的|\s)*$`)
 
 func requiresReleaseApproval(text string) bool {

@@ -119,12 +119,18 @@ func (r draftReview) success(start object) bool {
 			return false
 		}
 	}
+	return r.successTrigger(start)
+}
+
+func (r draftReview) successTrigger(start object) bool {
 	found := false
 	for _, rule := range r.rules {
 		if rule["flowId"] != start["id"] {
 			continue
 		}
-		if rule["kind"] != "UPSTREAM" || rule["upstreamStatus"] != "SUCCESS" || rule["upstreamFlowId"] == nil || len(r.starts) > 1 && rule["upstreamFlowId"] != r.starts[0]["id"] {
+		producer := field(rule, "upstreamFlowId")
+		if rule["kind"] != "UPSTREAM" || rule["upstreamStatus"] != "SUCCESS" ||
+			producer == "" || producer == start["id"] || len(r.starts) > 1 && producer != r.starts[0]["id"] {
 			return false
 		}
 		found = true
@@ -308,7 +314,12 @@ func (r draftReview) check(c draftCriterion) draftCheck {
 	case "UPSTREAM_SUCCESS":
 		var proof []string
 		for _, s := range scoped {
-			if !r.success(s) {
+			if c.Match == "SUCCESS" {
+				if !r.successTrigger(s) {
+					result.Detail = "缺少上游成功时触发的规则。"
+					return result
+				}
+			} else if !r.success(s) {
 				result.Detail = "缺少同一生产入口的成功触发或 UPSTREAM 产物输入。"
 				return result
 			}
