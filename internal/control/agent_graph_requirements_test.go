@@ -337,3 +337,31 @@ func TestAgentPollingConditionalSkip(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentGraphConsumerArtifacts(t *testing.T) {
+	const produce = "在 A 上构建站点镜像和目录，登记两项产物。构建成功后触发下游，"
+	for _, tc := range []struct {
+		text  string
+		image bool
+	}{
+		{produce + "只将上游 web-dist 目录部署到 B、C。", false},
+		{produce + "使用上游配置文件，不需要重新构建。", false},
+		{produce + "消费上游目录和镜像。", true},
+		{produce + "使用同一份上游镜像，部署到用户目录。", true},
+		{"在 A 上构建站点镜像，构建成功后分发到 B、C。", true},
+		{"由「build」成功触发并引用它产出的 site 镜像。", true},
+	} {
+		var image, success bool
+		for _, c := range draftTextCriteria(tc.text) {
+			if c.Kind == "UPSTREAM_IMAGE" {
+				image = true
+			}
+			if c.Kind == "UPSTREAM_SUCCESS" && c.Match == "UPSTREAM" {
+				success = true
+			}
+		}
+		if !success || image != tc.image {
+			t.Errorf("lost or invented dependency for %s: success=%v image=%v", tc.text, success, image)
+		}
+	}
+}

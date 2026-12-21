@@ -46,6 +46,7 @@ var (
 	draftProducerArtifact = regexp.MustCompile(`(?i)^\s*(?:的\s*)?(?:Docker\s*)?(?:目录|镜像|清单|文件|产物|制品|归档)`)
 	draftConsumerIntent   = regexp.MustCompile(`(?:引用|消费|产出|产物|制品|镜像|目录|清单|文件|分发)`)
 	draftManifest         = regexp.MustCompile(`(?i)(?:compose\s*|部署)清单`)
+	draftNamedInput       = regexp.MustCompile(`(?:消费|引用|复用|接收|使用|只部署|仅部署|上游|将|把)[^。；;，,\n]{0,60}(?:目录|文件|清单|镜像)`)
 	draftSharedImage      = regexp.MustCompile(`(?i)(?:同一(?:个|份|张)?|相同的?)\s*(?:Docker\s*)?镜像`)
 	draftArtifactCount    = regexp.MustCompile(`(?i)([0-9]{1,2}|[一二三四五六七八九十两])\s*[份个种项张套]\s*(?:docker\s*|compose\s*)?(镜像|清单|目录|文件)`)
 	draftResourceName     = regexp.MustCompile(`(变量集合|变量集|仓库|服务|产物|上游入口|上游执行链|上游)(?:名称)?(?:为|是|[:：])?\s*(?:[「“"\x60〈]([^」”"\x60〉\n]{1,100})[」”"\x60〉]|\s+([a-zA-Z0-9][A-Za-z0-9_./-]{0,99}))`)
@@ -217,9 +218,17 @@ func draftTextCriteria(text string) []draftCriterion {
 		if !hasManifest && draftManifest.MatchString(text) && (history || success || commonBuild.MatchString(text)) && !strings.Contains(text, "不需要清单") {
 			add("ARTIFACT_KIND", scope, "绑定 Compose 清单", "MANIFEST", 0)
 		}
-		if separate && draftSharedImage.MatchString(text) {
+		// Building an image alongside a directory does not imply that a
+		// downstream deploying the directory also needs the image.
+		consumer := text
+		if separate {
+			if _, after, ok := strings.Cut(text, "成功"); ok && draftNamedInput.MatchString(after) {
+				consumer = after
+			}
+		}
+		if separate && draftSharedImage.MatchString(consumer) {
 			result = append(result, draftCriterion{Kind: "UPSTREAM_IMAGE", Scope: "部署入口", Label: "各路消费上游登记的同一镜像", Match: "DOCKER_IMAGE", Shared: true})
-		} else if !hasImage && separate && strings.Contains(text, "镜像") {
+		} else if !hasImage && separate && strings.Contains(consumer, "镜像") {
 			add("UPSTREAM_IMAGE", "部署入口", "消费上游登记的镜像", "DOCKER_IMAGE", 0)
 		}
 	}
