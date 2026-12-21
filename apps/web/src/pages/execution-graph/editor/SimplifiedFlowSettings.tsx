@@ -507,7 +507,12 @@ export function SimplifiedStartSettings({
                 <select
                   disabled={!canEdit}
                   value={deployment.writeNodeId ?? ''}
-                  onChange={(e) => updateDeployment({ writeNodeId: e.target.value || undefined })}
+                  onChange={(e) =>
+                    updateDeployment({
+                      writeNodeId: e.target.value || undefined,
+                      verificationNodeId: undefined,
+                    })
+                  }
                 >
                   <option value="">从首个命令开始保护所有命令</option>
                   {commands.map((item) => (
@@ -515,6 +520,31 @@ export function SimplifiedStartSettings({
                       {item.name}
                     </option>
                   ))}
+                </select>
+              </Field>
+              <Field
+                label="业务验证节点（可选）"
+                hint="先指定部署命令，再选择其下游的检查或命令。失败将阻止成功分发，不会自动回滚。"
+              >
+                <select
+                  disabled={!canEdit || !deployment.writeNodeId}
+                  value={deployment.verificationNodeId ?? ''}
+                  onChange={(e) =>
+                    updateDeployment({ verificationNodeId: e.target.value || undefined })
+                  }
+                >
+                  <option value="">不声明业务验证</option>
+                  {flowNodes
+                    .filter(
+                      (n) =>
+                        n.id !== deployment.writeNodeId &&
+                        ['CHECK', 'SHELL'].includes(effectiveNodeType(n)),
+                    )
+                    .map((n) => (
+                      <option key={n.id} value={n.id}>
+                        {n.name}
+                      </option>
+                    ))}
                 </select>
               </Field>
               <Check

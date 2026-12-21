@@ -104,7 +104,12 @@ export interface SimplifiedStart {
     scope?: 'FLOW' | 'REF' | 'TARGET' | 'REF_TARGET';
     pushes?: 'HEAD' | 'EACH';
   };
-  deployment?: { scope?: string; writeNodeId?: string; sourcePolicy?: 'SAME_REF' | 'SUBMISSION' };
+  deployment?: {
+    scope?: string;
+    writeNodeId?: string;
+    verificationNodeId?: string;
+    sourcePolicy?: 'SAME_REF' | 'SUBMISSION';
+  };
   release?: SimplifiedRelease;
   artifacts?: SimplifiedInputArtifact[];
   environmentEntries?: SimplifiedEnvironmentEntry[];

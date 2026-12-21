@@ -1,3 +1,4 @@
+import { DeploymentOutcome, type DeploymentResult, type Recovery } from './DeploymentOutcome';
 import { ParameterReceipt } from '../execution-graph/EntryParameters';
 import type { RuntimeInput } from '../execution-graph/simplified-flow';
 import { useState } from 'react';
@@ -33,6 +34,9 @@ export function Baseline({ value }: { value: DeploymentBaseline }) {
   );
 }
 type Approval = {
+  flowId: string;
+  serverId: string;
+  result?: DeploymentResult;
   environmentId: string;
   baseline?: DeploymentBaseline;
   staleReason?: string;
@@ -73,7 +77,7 @@ export function ReleaseApprovals({
 }: {
   userId: string;
   onChange: () => void;
-  onReapply: (id: string) => void;
+  onReapply: (id: string, recovery?: Recovery) => void;
 }) {
   const approvals = useResource<{ items: Approval[] }>('/access/approvals', 30000);
   const [tab, setTab] = useState('mine');
@@ -148,6 +152,7 @@ export function ReleaseApprovals({
                   </td>
                   <td>
                     {labels[row.status]}
+                    {row.result && <DeploymentOutcome result={row.result} compact />}
                     {row.staleReason && <small className="cell-sub">{row.staleReason}</small>}
                   </td>
                   <td>
@@ -164,6 +169,19 @@ export function ReleaseApprovals({
                           ? '查看并执行'
                           : '查看详情'}
                     </button>
+                    {row.result?.recoverable && row.requesterId === userId && (
+                      <button
+                        className="text-button"
+                        onClick={() =>
+                          onReapply(row.environmentId, {
+                            flowId: row.flowId,
+                            serverId: row.serverId,
+                          })
+                        }
+                      >
+                        预览回滚
+                      </button>
+                    )}
                     {row.status === 'STALE' && row.requesterId === userId && (
                       <button className="text-button" onClick={() => onReapply(row.environmentId)}>
                         重新申请
@@ -347,6 +365,7 @@ function ApprovalDialog({
             </>
           )}
         </dl>
+        {item.result && <DeploymentOutcome result={item.result} />}
         {review && (
           <Field label="审批意见" hint="驳回时必填。请勿输入密码、令牌或脚本。">
             <textarea

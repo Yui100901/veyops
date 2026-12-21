@@ -1,3 +1,4 @@
+import type { Recovery } from './DeploymentOutcome';
 import { ScopedVersionPicker, VersionReceipt, type ScopedVersion } from './ScopedVersionPicker';
 import {
   ParameterControl,
@@ -52,6 +53,7 @@ type Completed = (notice: string) => void;
 
 export default function AccessWorkspace({ user }: { user: User }) {
   const workspace = useResource<Workspace>('/access/workspace');
+  const [recovery, setRecovery] = useState<Recovery>();
   const [running, setRunning] = useState<ReleaseEnvironment>();
   const [command, setCommand] = useState<Resource>();
   const [notice, setNotice] = useState('');
@@ -59,6 +61,7 @@ export default function AccessWorkspace({ user }: { user: User }) {
   const operator = user.role !== 'VIEWER';
   const complete: Completed = (info) => {
     setNotice(info);
+    setRecovery(undefined);
     setRunning(undefined);
     setCommand(undefined);
     refreshResourceLists('/access/approvals');
@@ -97,11 +100,21 @@ export default function AccessWorkspace({ user }: { user: User }) {
         <ReleaseApprovals
           userId={user.id}
           onChange={workspace.reload}
-          onReapply={(id) => {
+          onReapply={(id, restore) => {
             const env = data?.environments.find((item) => item.id === id);
-            if (env && (!data?.scope.restricted || data.scope.runEnvironmentIds.includes(id)))
+            if (env && (!data?.scope.restricted || data.scope.runEnvironmentIds.includes(id))) {
+              if (
+                restore &&
+                !data?.projects
+                  .find((p) => p.id === env.projectId)
+                  ?.flows.some((flow) => env.flowIds.includes(flow.id) && flow.deployOnly)
+              ) {
+                setNotice('请先配置并授权使用历史产物的仅部署入口。');
+                return;
+              }
+              setRecovery(restore);
               setRunning(env);
-            else setNotice('发布环境或授权已变化，请刷新工作台并联系管理员。');
+            } else setNotice('发布环境或授权已变化，请刷新工作台并联系管理员。');
           }}
         />
       )}
@@ -247,7 +260,11 @@ export default function AccessWorkspace({ user }: { user: User }) {
               }
               catalog={data}
               env={running}
-              onClose={() => setRunning(undefined)}
+              recovery={recovery}
+              onClose={() => {
+                setRunning(undefined);
+                setRecovery(undefined);
+              }}
               onSubmitted={complete}
             />
           )}
@@ -277,17 +294,32 @@ interface Preview {
 }
 
 function RunDialog({
+  recovery,
   readOnly,
   catalog,
   env,
   onClose,
   onSubmitted,
-}: ActionProps & { readOnly: boolean; env: ReleaseEnvironment; catalog: ResourceCatalog }) {
+}: ActionProps & {
+  recovery?: Recovery;
+  readOnly: boolean;
+  env: ReleaseEnvironment;
+  catalog: ResourceCatalog;
+}) {
   const project = catalog.projects.find((p) => p.id === env.projectId);
-  const flows = project?.flows.filter((f) => env.flowIds.includes(f.id)) ?? [];
+  const flows =
+    project?.flows.filter((f) => env.flowIds.includes(f.id) && (!recovery || f.deployOnly)) ?? [];
   const servers = catalog.servers.filter((s) => env.serverIds.includes(s.id));
-  const [flowId, setFlow] = useState(flows.length === 1 ? flows[0].id : '');
-  const [serverId, setServer] = useState(servers.length === 1 ? servers[0].id : '');
+  const [flowId, setFlow] = useState(
+    recovery && flows.some((f) => f.id === recovery.flowId)
+      ? recovery.flowId
+      : flows.length === 1
+        ? flows[0].id
+        : '',
+  );
+  const [serverId, setServer] = useState(
+    recovery?.serverId ?? (servers.length === 1 ? servers[0].id : ''),
+  );
   const flow = flows.find((f) => f.id === flowId);
   const [value, setValue] = useState('');
   const [reason, setReason] = useState('');
@@ -300,7 +332,9 @@ function RunDialog({
   );
   const invalidArtifacts =
     flow?.parameters?.some((p) => needsParameter(p, args[p.key])) ||
-    flow?.artifactInputs?.some((input) => input.required && !artifacts[input.parameterId]);
+    flow?.artifactInputs?.some(
+      (input) => (recovery || input.required) && !artifacts[input.parameterId],
+    );
   const [preview, setPreview] = useState<Preview & { key: string }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -395,6 +429,11 @@ function RunDialog({
         busy={busy}
         error={error}
       >
+        {recovery && (
+          <p className="access-review">
+            回滚预览仅列出已验证版本。请核对入口、目标和原件，重新预览并按环境要求提交审批。
+          </p>
+        )}
         <Field label="执行入口">
           <select
             required={!readOnly}
@@ -419,7 +458,7 @@ function RunDialog({
           <select
             required={!readOnly}
             value={serverId}
-            disabled={busy || !!preview}
+            disabled={!!recovery || busy || !!preview}
             onChange={(e) => {
               setServer(e.target.value);
               setArtifacts({});
@@ -459,6 +498,7 @@ function RunDialog({
           !preview &&
           flow.artifactInputs?.map((input) => (
             <ScopedVersionPicker
+              recovery={!!recovery}
               key={JSON.stringify([flowId, flow.version, serverId, input.parameterId])}
               envId={env.id}
               flow={flow}

@@ -8,7 +8,7 @@ const fixture = `
  import './pages/access/access.css';
  const root=createRoot(document.getElementById('root'));
  const env={id:'prod',name:'生产',protected:true,projectId:'project',flowIds:['ship'],serverIds:['a','b'],revision:'environment'};
- const project={id:'project',name:'test',flows:[{id:'ship',name:'交付',version:9,artifactInputs:[{name:'站点',parameterId:'artifact:VERSION',definitionId:'site',required:true}]},{id:'build',name:'构建',version:9}]};
+ const project={id:'project',name:'test',flows:[{id:'ship',name:'交付',version:9,deployOnly:true,artifactInputs:[{name:'站点',parameterId:'artifact:VERSION',definitionId:'site',required:true}]},{id:'build',name:'构建',version:9}]};
  const catalog={projects:[project],servers:[{id:'a',name:'节点一'},{id:'b',name:'节点二'}],environments:[env],runs:[]};
  const reply=data=>Response.json({data});
  window.requests=[]; window.readonly=false;
@@ -24,6 +24,7 @@ const fixture = `
   }
   if(url.endsWith('/access/preview'))return reply({steps:['分发'],protected:true,configurationHash:'hash',artifactIds:['one']});
   if(url.endsWith('/access/approvals')&&body)return reply({id:'request'});
+  if(url.endsWith('/access/approvals'))return reply({items:[{id:'failed',requesterId:'member',requesterName:'发布人',environmentId:'prod',environmentName:'生产',projectName:'test',flowId:'ship',flowName:'交付',serverId:'b',serverName:'节点二',version:9,createdAt:1700000000000,status:'EXECUTED',steps:[],result:{status:'FAILED',applied:true,current:true,verification:'FAILED',previousVerified:'prior',recoverable:true}}]});
   return reply({items:[]});
  };
  window.render=mode=>{
@@ -76,6 +77,18 @@ async function check(page) {
   assert.equal(body.serverId, 'b');
   assert.deepEqual(body.inputs.parameters, { 'artifact:VERSION': 'one' });
   assert.equal(body.expectedConfigurationHash, 'hash');
+  await page.getByText('业务验证失败', { exact: true }).waitFor();
+  assert.equal(await page.getByText('已完成回滚').count(), 0);
+  await button('预览回滚').click();
+  await page.getByText(/回滚预览仅列出/).waitFor();
+  assert.equal(await server.inputValue(), 'b');
+  assert.equal(await server.isDisabled(), true);
+  assert.equal(await page.getByLabel('版本筛选').inputValue(), 'VERIFIED');
+  assert.equal(await preview.isDisabled(), true);
+  await select.selectOption('one');
+  await preview.click();
+  assert.equal(await button('提交审批').isDisabled(), true);
+  assert.equal(await page.evaluate(() => requests.filter((r) => r.body?.reason).length), 1);
   await page.evaluate(() => render('VIEWER'));
   await button('查看版本').click();
   await server.selectOption('a');
