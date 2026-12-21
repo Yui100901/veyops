@@ -77,6 +77,7 @@ export interface SimplifiedStart {
   workspaceRebuild?: boolean;
   sources?: SimplifiedSource[];
   execution?: SimplifiedExecution;
+  deployment?: { scope?: string; writeNodeId?: string; sourcePolicy?: 'SAME_REF' | 'SUBMISSION' };
   release?: SimplifiedRelease;
   artifacts?: SimplifiedInputArtifact[];
   environmentEntries?: SimplifiedEnvironmentEntry[];
