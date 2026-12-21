@@ -142,6 +142,14 @@ func validateFlowArtifacts(flow Object, nodes []Object) Object {
 	config, finish := publicationMap(start["start"]), publicationMap(end["finish"])
 	atStart := func(id, msg string) Object { return executionDiagnostic(flow, start, id, msg) }
 	atEnd := func(id, msg string) Object { return executionDiagnostic(flow, end, id, msg) }
+	if d := publicationMap(config["deployment"]); d != nil {
+		if str(d, "scope") == "" && str(publicationMap(config["release"]), "serviceId") == "" {
+			return atStart("start.deployment.scope", "请选择服务或填写共享部署范围")
+		}
+		if id := str(d, "writeNodeId"); id != "" && !slices.ContainsFunc(nodes, func(n Object) bool { return n["id"] == id && n["type"] == "SHELL" }) {
+			return atStart("start.deployment.writeNodeId", "请选择本入口的部署命令")
+		}
+	}
 	if release := publicationMap(config["release"]); release != nil {
 		for _, k := range slices.Sorted(maps.Keys(release)) {
 			if k != "serviceId" {

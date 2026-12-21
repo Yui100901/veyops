@@ -4,6 +4,10 @@ import (
 	"context"
 	"database/sql"
 
+	"encoding/json"
+	"slices"
+
+	"github.com/Yui100901/veyops/internal/runledger"
 	"github.com/google/uuid"
 )
 
@@ -84,17 +88,29 @@ func (q *Queue) checkGraphCommand(ctx context.Context, tx *sql.Tx, j *Job) error
 		return ErrLease
 	}
 	g := j.graph
-	var ok bool
-	err := tx.QueryRowContext(ctx, q.sql(`select exists(select 1 from execution_flow_runs r
+	var raw, node string
+	err := tx.QueryRowContext(ctx, q.sql(`select r.inputs_json,n.node_id from execution_flow_runs r
  join execution_node_runs n on n.run_id=r.id join users u on u.id=r.created_by join projects p on p.id=r.project_id
  where r.id=$1 and n.id=$2 and n.task_id=$3 and r.execution_server_id=$4
  and n.status='RUNNING' and r.status='RUNNING' and r.execution_admitted_at is not null and (n.node_type='CHECKOUT')=$5
- and r.deleted_at is null and p.deleted_at is null and u.status='ACTIVE' and u.role in ('ADMIN','OPERATOR') and u.must_change_password=0)`), g.RunID, g.NodeRowID, j.ID, j.graphServer, g.Checkout).Scan(&ok)
+ and r.deleted_at is null and p.deleted_at is null and u.status='ACTIVE' and u.role in ('ADMIN','OPERATOR') and u.must_change_password=0`), g.RunID, g.NodeRowID, j.ID, j.graphServer, g.Checkout).Scan(&raw, &node)
+	if err == sql.ErrNoRows {
+		return ErrLease
+	}
 	if err != nil {
 		return err
 	}
-	if !ok {
+	var meta struct{ DeploymentFence *runledger.Fence }
+	if json.Unmarshal([]byte(raw), &meta) != nil {
 		return ErrLease
+	}
+	if !g.Cleanup && runledger.CheckBoundary(ctx, tx, g.RunID, meta.DeploymentFence) != nil {
+		return ErrLease
+	}
+	if f := meta.DeploymentFence; f != nil && f.Approval == "" && slices.Contains(f.Writes, node) {
+		if f.CheckOwner(ctx, tx, g.RunID) != nil {
+			return ErrLease
+		}
 	}
 	if len(g.Inputs) > 0 || g.ServiceID != "" {
 		var project string

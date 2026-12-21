@@ -17,6 +17,7 @@ import (
 var graphRunKey = regexp.MustCompile("^[A-Za-z0-9_-]{1,120}$")
 
 type graphStart struct {
+	retryOf                              string
 	artifactPins                         *needGraphArtifacts
 	upstreamOutputs                      map[string]object
 	factPins                             graphFactPins
@@ -239,6 +240,7 @@ func (q *request) lockRunProject(project string) error {
 }
 
 type controlRunPlan struct {
+	approval                         *releaseRequest
 	graphID, server, digest          string
 	flow, snapshot, preview, confirm object
 	selection                        flowruntime.Selection
@@ -268,6 +270,9 @@ func (q *request) insertControlRun(in graphStart, p *controlRunPlan, run string)
 	}
 	if _, err = q.exec(`insert into services(id,project_id,name,slug,service_type,archived_at,created_at,updated_at)
 		values(?,?,'项目级产物','_veyops_artifacts','CUSTOM',?,?,?) on conflict(id) do nothing`, deliveryexec.GraphScopeID("unscoped-artifacts", in.project), in.project, t, t, t); err != nil {
+		return err
+	}
+	if err = q.bindDeployment(in, p, run, t); err != nil {
 		return err
 	}
 	if _, err = q.exec(`insert into execution_flow_runs(id,project_id,graph_id,version,flow_id,flow_name,created_by,

@@ -253,6 +253,10 @@ func dtoEnvironmentEntry(v any) *Issue {
 }
 
 var dtoStart = dtoObject("", dtoFields{
+	"deployment": dtoObject("", dtoFields{
+		"scope": dtoMatches("^[a-zA-Z0-9_-]{1,64}$"), "writeNodeId": dtoID,
+		"sourcePolicy": dtoOneOf("SAME_REF", "SUBMISSION"),
+	}),
 	"workspaceRebuild": dtoBool,
 	"sources": dtoList(0, 20, dtoObject("id", dtoFields{
 		"id": dtoID, "repositoryId": dtoUUID,

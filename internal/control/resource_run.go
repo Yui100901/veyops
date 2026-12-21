@@ -188,9 +188,18 @@ func (q *request) scopedPlan(in *scopedRun, commit bool) (*controlRunPlan, objec
 	}
 	// Preserve the native digest in the execution record. The web receipt
 	// additionally binds the actor, authorization revisions and input values.
-	digest := selectionHash([]any{actor, scope.Revision, env.ID, env.Revision, in.project, in.flowID, in.version, in.inputs, flowHash, plan.digest, policy.Revision})
+	var review releaseRequest
+	review.captureSources(plan.snapshot)
+	if policy.EnvironmentID != "" {
+		baseline, err := q.previewDeployment(in.project, plan)
+		if err != nil {
+			return nil, nil, err
+		}
+		review.Baseline = baseline
+	}
+	digest := selectionHash([]any{actor, scope.Revision, env.ID, env.Revision, in.project, in.flowID, in.version, in.inputs, flowHash, plan.digest, policy.Revision, review.Baseline})
 	return plan, object{"environmentId": env.ID, "projectId": in.project, "flowId": in.flowID, "serverId": plan.server,
-		"version": in.version, "configurationHash": digest, "steps": steps, "protected": policy.EnvironmentID != ""}, nil
+		"version": in.version, "configurationHash": digest, "baseline": review.Baseline, "artifactIds": review.ArtifactIDs, "artifactFingerprints": review.ArtifactFingerprints, "commitShas": review.CommitSHAs, "steps": steps, "protected": policy.EnvironmentID != ""}, nil
 }
 
 func (q *request) insertScopedRun(in *scopedRun, plan *controlRunPlan, preview object, id string) error {

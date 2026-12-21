@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Yui100901/veyops/internal/runledger"
 	"github.com/Yui100901/veyops/internal/serverqueue"
 	"github.com/Yui100901/veyops/internal/store"
 	"github.com/google/uuid"
@@ -194,6 +195,7 @@ func admit(ctx context.Context, tx *sql.Tx, host, id string, now int64) (bool, e
 }
 
 type execution struct {
+	fence                                           *runledger.Fence
 	trigger                                         object
 	owner, marker                                   string
 	workspace                                       sql.NullString
@@ -215,6 +217,7 @@ func (run *execution) active() bool {
 }
 
 type nodeRun struct {
+	waitingForTarget            bool
 	task                        sql.NullString
 	id, key, kind, name, status string
 	started, finished           sql.NullInt64
@@ -258,6 +261,13 @@ func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project strin
 	if external || json.Unmarshal([]byte(snapshotJSON), &snapshot) != nil || json.Unmarshal([]byte(definitionJSON), &def) != nil {
 		return nil, ErrUnsupported
 	}
+	if snapshot["deploymentFence"] != nil {
+		var meta struct{ DeploymentFence *runledger.Fence }
+		if json.Unmarshal([]byte(snapshotJSON), &meta) != nil || meta.DeploymentFence == nil || len(meta.DeploymentFence.Key) != 64 {
+			return nil, ErrUnsupported
+		}
+		run.fence = meta.DeploymentFence
+	}
 	run.trigger = obj(snapshot["trigger"])
 	// The FIFO owner must be the server frozen in the plan. Missing or
 	// replaced execution_server_id must not silently bypass that queue.
@@ -298,7 +308,7 @@ func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project strin
 	// Check even a completed child's origin here, before cancellation could
 	// commit a state that observeChild would be unable to settle.
 	rows, err := tx.QueryContext(ctx, `select n.id,n.node_id,n.node_type,n.name,n.status,n.started_at,n.finished_at,n.child_run_id,n.output_json,
-  n.task_id,(n.dispatch_json is not null),c.flow_id
+  n.task_id,(n.dispatch_json is not null),c.flow_id,coalesce(n.log,'')='等待同一部署目标释放写入权。'
   from execution_node_runs n left join execution_flow_runs c on c.id=n.child_run_id and c.parent_run_id=n.run_id
    and c.project_id=$2 and c.graph_id=$3 and c.version=$4 and c.deleted_at is null
   where n.run_id=$1 order by n.position`, id, run.project, run.graph, run.version)
@@ -309,7 +319,7 @@ func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project strin
 	for rows.Next() {
 		n := &nodeRun{}
 		var childFlow sql.NullString
-		if err = rows.Scan(&n.id, &n.key, &n.kind, &n.name, &n.status, &n.started, &n.finished, &n.child, &n.output, &n.task, &external, &childFlow); err != nil {
+		if err = rows.Scan(&n.id, &n.key, &n.kind, &n.name, &n.status, &n.started, &n.finished, &n.child, &n.output, &n.task, &external, &childFlow, &n.waitingForTarget); err != nil {
 			return nil, err
 		}
 		if external || run.route.nodes[n.key]["type"] != n.kind || !n.valid() {
