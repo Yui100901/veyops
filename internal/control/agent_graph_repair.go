@@ -65,6 +65,12 @@ func nextDraftRepair(receipt object) *draftRepairPlan {
 			add("artifactIds", "artifactInputs", "newArtifacts")
 		case "PARALLEL_JOIN":
 			add("parallel")
+		case "CHECK_BEFORE_BUILD":
+			add("preBuildChecks")
+		case "CHECK_AFTER_DEPLOY":
+			if p.base["deployCommand"] != nil {
+				add("postDeployChecks")
+			}
 		case "CHECK_BEFORE_DEPLOY":
 			add("steps")
 		}
@@ -96,7 +102,7 @@ func (p *draftRepairPlan) patch(args object) error {
 			}
 			continue
 		}
-		if key == "triggers" || key == "artifactInputs" || key == "artifactIds" || key == "newArtifacts" || key == "steps" || key == "additionalSources" || key == "environmentSetIds" {
+		if key == "triggers" || key == "artifactInputs" || key == "artifactIds" || key == "newArtifacts" || key == "steps" || key == "preBuildChecks" || key == "postDeployChecks" || key == "additionalSources" || key == "environmentSetIds" {
 			for _, old := range items(p.base[key]) {
 				if !slices.ContainsFunc(items(value), func(v any) bool { return encode(old) == encode(v) }) {
 					return draftInputHint("请保留已核对的配置，只补充缺失项。")

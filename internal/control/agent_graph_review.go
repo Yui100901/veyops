@@ -437,6 +437,16 @@ func (r draftReview) check(c draftCriterion) draftCheck {
 			}
 		}
 		return ok(proof...)
+	case "CHECK_BEFORE_BUILD":
+		if evidence := r.preBuildEvidence(); len(evidence) > 0 {
+			return ok(evidence...)
+		}
+		result.Detail = "请在构建前单独添加检查，确认没有绕过检查的构建路径。"
+	case "CHECK_AFTER_DEPLOY":
+		if evidence := r.postDeployEvidence(); len(evidence) > 0 {
+			return ok(evidence...)
+		}
+		result.Detail = "请在每个部署入口的部署命令之后单独添加检查节点，确保所有路径都经过该检查。"
 	case "PARALLEL_JOIN", "CHECK_BEFORE_DEPLOY":
 		// An external producer is outside the reviewed fragment. Its trigger
 		// and inputs have a separate UPSTREAM_SUCCESS check.
@@ -533,4 +543,69 @@ func draftDefinitionIDs(canvas object) []string {
 		}
 	}
 	return ids
+}
+
+// Every reachable build in the main entry must pass the preflight.
+// A branch-local check cannot stand in for a shared prerequisite.
+func (r draftReview) preBuildEvidence() []string {
+	if len(r.starts) == 0 {
+		return nil
+	}
+	root := field(r.starts[0], "id")
+	end := field(obj(items(r.canvas["endpoints"])[0]), "endId")
+	var builds []string
+	for _, v := range items(r.canvas["nodes"]) {
+		id := field(obj(v), "id")
+		if at(v, "operation") == "BUILD" && r.reaches(root, id, "") && r.reaches(id, end, "") {
+			builds = append(builds, id)
+		}
+	}
+	if len(builds) == 0 {
+		return nil
+	}
+	for _, v := range items(r.canvas["nodes"]) {
+		check := field(obj(v), "id")
+		if at(v, "operation") == "CHECK" && !slices.ContainsFunc(builds, func(build string) bool { return r.reaches(root, build, check) }) {
+			return append([]string{check}, builds...)
+		}
+	}
+	return nil
+}
+
+// A check on a parallel branch, a preflight with a convincing name or an
+// optional path does not verify the deployed service. Check each entry.
+func (r draftReview) postDeployEvidence() []string {
+	var proof []string
+	for _, deploy := range r.deployments {
+		if r.nodes[deploy]["operation"] != "SHELL" {
+			return nil
+		}
+		end := ""
+		for _, raw := range items(r.canvas["endpoints"]) {
+			start := field(obj(raw), "startId")
+			if r.reaches(start, deploy, "") {
+				end = field(obj(raw), "endId")
+				if r.reaches(start, end, deploy) {
+					return nil
+				}
+				break
+			}
+		}
+		if end == "" || !r.reaches(deploy, end, "") {
+			return nil
+		}
+		found := false
+		for _, v := range items(r.canvas["nodes"]) {
+			check := field(obj(v), "id")
+			if at(v, "operation") == "CHECK" && r.reaches(deploy, check, "") && r.reaches(check, end, "") && !r.reaches(deploy, end, check) {
+				proof = append(proof, deploy, check)
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil
+		}
+	}
+	return proof
 }
