@@ -4,7 +4,16 @@ export interface Resource {
   name: string;
 }
 
+export type ArtifactInput = {
+  parameterId: string;
+  definitionId: string;
+  name: string;
+  required: boolean;
+  hasDefault: boolean;
+};
+
 export interface PublishedFlow extends Resource {
+  artifactInputs?: ArtifactInput[];
   parameters?: EntryParameter[];
   version: number;
 }

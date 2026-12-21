@@ -145,23 +145,33 @@
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
-.access-artifacts {
+.access-versions {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
   font-size: 14px;
 }
-.access-artifacts summary {
+.access-versions .workbench-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+.access-versions .workbench-actions .field {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.access-versions summary {
   cursor: pointer;
 }
-.access-artifacts > :is(.field, .text-button, div) {
+.access-versions details .access-review {
   margin-top: 8px;
 }
-.access-artifact {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
-  gap: 10px;
-  align-items: end;
-}
-.access-artifact .text-button {
-  padding-bottom: 10px;
+.access-versions select {
+  max-width: 100%;
 }
 .access-environment h3 .tag {
   margin-left: 8px;

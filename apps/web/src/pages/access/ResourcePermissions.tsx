@@ -1,3 +1,4 @@
+import { SourceDialog } from './SourceDialog';
 import { useState } from 'react';
 import { Plus } from 'lucide-react';
 import { api, message, remove, useResource } from '../../api';
@@ -280,6 +281,7 @@ function ScopeEditor({
 
 export function EnvironmentManager() {
   const protections = useResource<{ items: Protection[] }>('/access/protections');
+  const [sources, setSources] = useState<ReleaseEnvironment>();
   const [protecting, setProtecting] = useState<ReleaseEnvironment>();
   const catalog = useResource<ResourceCatalog>('/access/catalog');
   const [editing, setEditing] = useState<ReleaseEnvironment | 'new'>();
@@ -363,6 +365,9 @@ export function EnvironmentManager() {
                       </td>
                       <td>
                         <div className="row-actions">
+                          <button className="text-button" onClick={() => setSources(env)}>
+                            产物来源
+                          </button>
                           <button
                             className="text-button"
                             disabled={unavailable}
@@ -396,6 +401,9 @@ export function EnvironmentManager() {
             </table>
           </div>
         ))}
+      {data && sources && (
+        <SourceDialog env={sources} catalog={data} onClose={() => setSources(undefined)} />
+      )}
       {data && protecting && (
         <ProtectionDialog
           env={protecting}
