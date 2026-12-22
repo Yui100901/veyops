@@ -52,6 +52,9 @@ import { userRoleNames } from './models';
 import type { ProjectDetail, User } from './models';
 import { projectBreadcrumbs, WorkspaceBreadcrumb } from './WorkspaceBreadcrumb';
 
+const NodesPage = lazy(() =>
+  import('./pages/nodes/Nodes').then(({ NodesPage }) => ({ default: NodesPage })),
+);
 const ServersPage = lazy(() =>
   import('./pages/infrastructure/Servers').then(({ ServersPage }) => ({ default: ServersPage })),
 );
@@ -105,6 +108,7 @@ const platformPages = [
 ];
 
 const routeTitles: Record<string, string> = {
+  '/nodes': '节点管理',
   [projectCreationPath]: '新建项目',
   '/artifacts': '构建产物',
   '/deployments': '交付记录',
@@ -637,7 +641,7 @@ export function App() {
       ? '/operations'
       : routePath === '/'
         ? '/overview'
-        : routePath === '/targets'
+        : routePath === '/targets' || routePath === '/nodes'
           ? '/servers'
           : routePath;
   const current = navigation.find(
@@ -701,6 +705,7 @@ export function App() {
     );
   else if (routeRoot === 'service-management')
     page = <ServiceMonitor key={routePath} path={routePath} query={params} user={user} />;
+  else if (routePath === '/nodes') page = <NodesPage user={user} search={routeSearch} />;
   else if (routePath === '/servers' || routePath === '/targets')
     page = <ServersPage user={user} search={routeSearch} />;
   else if (routePath === '/credentials') page = <CredentialsPage user={user} />;
