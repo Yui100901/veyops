@@ -13,7 +13,7 @@ const fixture = `
  const project={id:'project',name:'测试站点',flows:[{id:'ship',name:'交付',version:9}]};
  const catalog={projects:[project],servers:[{id:'a',name:'节点一'}],environments:[env],runs:[],scope:{restricted:true,historyEnvironmentIds:['qa'],runEnvironmentIds:[],commandServerIds:[]}};
  const failure={nodeId:'probe',type:'CHECK',name:'订单检查',status:'FAILED',summary:'检查未通过，请核对业务响应和退出状态。'};
- const row={id:'run',projectId:'project',projectName:'测试站点',environmentId:'qa',environmentName:'测试',serverId:'a',serverName:'节点一',flowName:'交付',flowId:'ship',runNumber:32,status:'FAILED',createdAt:1700000000000,durationMs:8000,triggerType:'WEBHOOK',username:'publisher',version:9,deliveryId:'hook-32',sources:[{commitSha:'c'.repeat(40),ref:'refs/heads/main'}],failure,approvalId:'approval-32',deployment:{status:'FAILED',verification:'FAILED',applied:true,current:true,previousVerified:'previous',recoverable:true},artifacts:[{name:'站点',id:'original',fingerprint:'f'.repeat(64),input:true}]};
+ const row={id:'run',projectId:'project',projectName:'测试站点',environmentId:'qa',environmentName:'测试',serverId:'a',serverName:'节点一',flowName:'交付',flowId:'ship',runNumber:32,status:'FAILED',createdAt:1700000000000,durationMs:8000,triggerType:'WEBHOOK',username:'publisher',version:9,deliveryId:'hook-32',sources:[{commitSha:'a'.repeat(40),ref:'refs/heads/main'},{commitSha:'c'.repeat(40),ref:'refs/heads/release/one',triggered:true}],failure,approvalId:'approval-32',deployment:{status:'FAILED',verification:'FAILED',applied:true,current:true,previousVerified:'previous',recoverable:true},artifacts:[{name:'站点',id:'original',fingerprint:'f'.repeat(64),input:true}]};
  window.requests=[];
  window.fetch=async(url,init={})=>{
   window.requests.push([url,init.method??'GET']);
@@ -43,6 +43,8 @@ async function check(allowed, isolatedPage) {
   assert.equal(await denied.getByText(/hook-32/).count(), 0);
   const btn = (page, name) => page.getByRole('button', { name, exact: true });
   await allowed.getByText('业务验证失败').waitFor();
+  await allowed.getByText('触发来源 · refs/heads/release/one').waitFor();
+  assert.equal(await allowed.getByText('触发来源 · refs/heads/main').count(), 0);
   await allowed.getByLabel('项目', { exact: true }).selectOption('project');
   await allowed.getByLabel('发布环境', { exact: true }).selectOption('qa');
   await allowed.getByLabel('入口', { exact: true }).selectOption('ship');

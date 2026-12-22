@@ -39,6 +39,8 @@
 
 以 PostgreSQL 演练为例，失败投递 `38212534-1388-46f1-b020-b086e4cac597` 对应运行 `7407cf41-3fab-4088-af4d-a221bded96e5`，恢复投递 `cf304e92-8006-4075-afd5-a0c98f44831d` 对应 `9b92e858-b2d7-4aff-88f3-b9fdc371c850`。均为一次性测试编号。
 
+再用同一规则和执行机连续推送三次。`main` 失败后，`release/sibling` 成功，但主分支故障仍保留。只有 `main` 的下一次成功触发一条恢复通知。两种数据库都通过。多仓用例另验证第二个仓库触发时，历史和通知指向相应的提交。
+
 签名直调回归另覆盖拒绝重放、成功去重、短暂入队故障、错误签名、晚到和连续推送。见 `TestNativeTriggerSources`、`TestNativeTriggerTagPattern`、`TestGiteaPushFilters`、`TestHistoricalPush`、`TestEntryScheduling`、`TestDeploymentOrder` 和 `TestFlowNoticeInbox`。线上版本以实际写入和验证记录为准。
 
 ## 五个独立账号

@@ -172,6 +172,31 @@ func TestFlowNoticeInbox(t *testing.T) {
 		inbox(reader, 5)
 		call(reader, "PATCH", "notifications/read-all", nil, 200)
 		inbox(reader, 0)
+		// The same multi-branch rule may run on the same server for many
+		// repositories and refs. Only a new success in the failed scope counts.
+		build := func(repo, branch, revision, status string) {
+			t.Helper()
+			id := run(f.server, status, "")
+			pushed := object{"repositoryId": repo, "ref": "refs/heads/" + branch, "commitSha": strings.Repeat(revision, 40)}
+			snap := object{"resourceEnvironmentId": env.ID, "trigger": pushed, "simplified": object{"sources": []any{
+				object{"source": object{"repositoryId": "shared", "ref": "refs/heads/main", "commitSha": strings.Repeat("c", 40)}},
+				object{"source": pushed},
+			}}}
+			f.put(t, "update execution_flow_runs set inputs_json=? where id=?", encode(snap), id)
+		}
+		build("app", "release/one", "a", "FAILED")
+		build("app", "release/two", "b", "SUCCESS")
+		build("different", "release/one", "b", "SUCCESS")
+		drain()
+		if message := field(obj(inbox(reader, 1)[0]), "message"); !strings.Contains(message, "refs/heads/release/one") || !strings.Contains(message, strings.Repeat("a", 12)) || strings.Contains(message, strings.Repeat("c", 12)) {
+			t.Fatalf("notice did not identify the triggering source: %s", message)
+		}
+		build("app", "release/one", "b", "SUCCESS")
+		drain()
+		if !strings.Contains(field(obj(inbox(reader, 2)[0]), "title"), "已恢复") {
+			t.Fatal("matching branch did not recover")
+		}
+		call(reader, "PATCH", "notifications/read-all", nil, 200)
 		f.count(t, "notification_mail", 0)
 		f.count(t, "notification_events", 0)
 		f.count(t, "operations_notices where event_key='old' and read_at is null", 1)

@@ -18,10 +18,10 @@ func teamHistoryLabel(value string) string {
 	return value
 }
 
-func teamAddHistorySource(item, source object) {
+func teamAddHistorySource(item, source object) object {
 	sha := field(source, "commitSha")
 	if !objectID.MatchString(sha) {
-		return
+		return nil
 	}
 	ref := teamHistoryLabel(field(source, "ref"))
 	if ref == sha {
@@ -29,10 +29,12 @@ func teamAddHistorySource(item, source object) {
 	}
 	for _, v := range items(item["sources"]) {
 		if at(v, "commitSha") == sha && at(v, "ref") == ref {
-			return
+			return obj(v)
 		}
 	}
-	item["sources"] = append(items(item["sources"]), object{"commitSha": sha, "ref": ref})
+	entry := object{"commitSha": sha, "ref": ref}
+	item["sources"] = append(items(item["sources"]), entry)
+	return entry
 }
 
 func (q *request) teamHistoryEvidence(byID map[string]object, ids []string, detail bool) error {

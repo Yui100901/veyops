@@ -42,7 +42,7 @@ type RecordRow = ExecutionEvidence & {
   approvalId?: string;
   batch?: boolean;
   attempt?: number;
-  sources?: { commitSha: string; ref?: string }[];
+  sources?: { commitSha: string; ref?: string; triggered?: boolean }[];
   artifacts?: {
     id: string;
     input?: boolean;
@@ -84,6 +84,7 @@ function Sources({ item, full = false }: { item: RecordRow; full?: boolean }) {
       </div>
       {item.sources?.map((source, i) => (
         <small key={i} className="cell-sub">
+          {source.triggered && '触发来源 · '}
           {source.ref} <code>{full ? source.commitSha : source.commitSha.slice(0, 12)}</code>
         </small>
       ))}

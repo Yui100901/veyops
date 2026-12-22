@@ -216,7 +216,9 @@ func (q *request) teamHistorySummary(a teamHistoryAccess, row object, env string
 	for _, src := range items(simple["sources"]) {
 		teamAddHistorySource(item, obj(at(src, "source")))
 	}
-	teamAddHistorySource(item, obj(snapshot["trigger"]))
+	if source := teamAddHistorySource(item, obj(snapshot["trigger"])); source != nil {
+		source["triggered"] = true
+	}
 	if fence := obj(snapshot["deploymentFence"]); fence != nil {
 		result, err := q.deploymentResult(id, field(row, "status"), field(fence, "key"), field(fence, "verification"))
 		if err != nil {

@@ -81,7 +81,7 @@ func (q *request) pendingFlowResults() ([]object, error) {
 		and not exists(select 1 from system_settings d where d.key=?||coalesce(m.batch_id,l.event_id,r.id))
 		group by coalesce(m.batch_id,l.event_id,r.id),r.project_id,r.flow_id
 		having max(r.finished_at)>=? and count(*)=count(case when r.status in ('SUCCESS','CANCELLED',`+failedTaskStates+`) then r.finished_at end)
-		order by stamp,batch limit 25`, systemProject, encode(projects), flowNoticeDone, first)
+		order by stamp,max(r.created_at),batch limit 25`, systemProject, encode(projects), flowNoticeDone, first)
 }
 
 // A failure rolls back only this delivery. The worker can retry it on the
@@ -173,8 +173,34 @@ func flowResultState(run object) (string, bool) {
 	}
 }
 
+// Use the actual checkout, including the selected branch of a multi-source
+// push. A later commit may fix a failure on the same ref. A different branch
+// cannot. For a deployment the write target is authoritative across refs.
+func flowIncidentSources(snapshot object) [][2]string {
+	if snapshot["deploymentFence"] != nil {
+		return nil
+	}
+	var sources [][2]string
+	add := func(src object) {
+		repo, ref := field(src, "repositoryId"), field(src, "ref")
+		if objectID.MatchString(ref) {
+			ref = "" // fixed SHA, not an independently tracked branch
+		}
+		if repo != "" || ref != "" {
+			sources = append(sources, [2]string{repo, ref})
+		}
+	}
+	for _, item := range items(at(snapshot, "simplified", "sources")) {
+		add(obj(at(item, "source")))
+	}
+	if len(sources) == 0 {
+		add(obj(snapshot["trigger"]))
+	}
+	return sources
+}
+
 // Recovery is scoped to the recipient, entry, binding, physical target and
-// deployment identity. A cancellation cannot clear a failure. A failed
+// deployment or source identity. A cancellation cannot clear a failure. A failed
 // business check requires a subsequent validated write on that same target.
 func (q *request) trackFlowIncident(s flowSubscription, run object, failed bool) (bool, error) {
 	if run["status"] == "CANCELLED" {
@@ -189,7 +215,11 @@ func (q *request) trackFlowIncident(s flowSubscription, run object, failed bool)
 	if err != nil {
 		return false, err
 	}
-	key := "flow-notice:incident:" + selectionHash([]any{q.user.ID, s.Since, run["projectId"], run["flowId"], run["serverId"], snapshot["resourceEnvironmentId"], at(snapshot, "deploymentFence", "key")})
+	identity := []any{q.user.ID, s.Since, run["projectId"], run["flowId"], run["serverId"], snapshot["resourceEnvironmentId"], at(snapshot, "deploymentFence", "key")}
+	if sources := flowIncidentSources(snapshot); len(sources) > 0 {
+		identity = append(identity, sources)
+	}
+	key := "flow-notice:incident:" + selectionHash(identity)
 	var prior flowIncident
 	err = q.row("select value_json from system_settings where key=?", key).Scan(&raw)
 	if err == nil {
@@ -288,7 +318,17 @@ func (q *request) deliverFlowResult(s flowSubscription, batch string, ids []stri
 	}
 	details := []string{fmt.Sprintf("图版本 v%v", anchor["version"])}
 	if src := items(anchor["sources"]); len(src) > 0 {
-		details = append(details, field(obj(src[0]), "commitSha")[:12])
+		source := obj(src[0])
+		for _, s := range src {
+			if at(s, "triggered") == true {
+				source = obj(s)
+				break
+			}
+		}
+		if ref := field(source, "ref"); ref != "" {
+			details = append(details, ref)
+		}
+		details = append(details, field(source, "commitSha")[:12])
 	}
 	if delivery := field(anchor, "deliveryId"); delivery != "" {
 		details = append(details, "投递 "+delivery)
