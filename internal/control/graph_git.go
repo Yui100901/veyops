@@ -220,7 +220,7 @@ func (q *request) resolveGraphGit(in graphStart, flow object, ids []string) (gra
 }
 
 func (q *request) resolveGraphGitTarget(in graphStart, flow object, id string, bindings []object, files *graphFilePlan) graphGitPin {
-	targets, err := q.sshTargets([]string{id})
+	targets, err := q.graphTargets([]string{id})
 	if err != nil {
 		return graphGitPin{err: err}
 	}
@@ -265,7 +265,7 @@ func (q *request) resolveGraphGitTarget(in graphStart, flow object, id string, b
 			} else if err := q.checkTriggerProbe(in, id, t.Nonce); err != nil {
 				return err
 			}
-			current, err := q.sshTargets([]string{id})
+			current, err := q.graphTargets([]string{id})
 			if err != nil || current[0] != t {
 				return reject(409, "目标服务器连接已变化")
 			}
@@ -335,7 +335,7 @@ func (q *request) resolveGraphGitTarget(in graphStart, flow object, id string, b
 					if e := q.authorize(operator, false); e != nil {
 						return e
 					}
-					fresh, e := q.sshTargets([]string{id})
+					fresh, e := q.graphTargets([]string{id})
 					if e != nil || fresh[0] != t {
 						return reject(409, "目标服务器连接已变化")
 					}

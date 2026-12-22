@@ -820,3 +820,7 @@ FLOW_V2 的 `BUILD.build.dependencyCache` 接受 `{"tool":"NPM","toolchain":"nod
 手动预览和确认运行使用相同的 `inputs.dependencyCache`。不传为常规恢复，`SKIP` 完全跳过平台缓存，`REBUILD` 不读取、安装成功且校验通过后更新。未配置缓存的入口不可指定覆盖。预览的 `simplified.dependencyCaches` 仅给出节点、工具、版本、相对锁文件、缓存路径前缀、容量、已用和期限。容量统计不参与配置摘要。未检出时不能预判命中。
 
 有权访问的运行详情返回 `dependencyCaches[]`，含 `nodeId,durationMs,cache`。其中 `cache` 仅含工具、`maxMiB,restoredBytes,savedBytes,status`。状态为 `HIT/MISS/SKIP/REBUILD/CORRUPT/UNAVAILABLE/UNPINNED/BYPASS_SECRETS`。保存字节为 0 表示本次没有发布新副本。取得的包仅供安装工具使用，退出结果仍取决于原安装命令。缓存不能下载或作为发布输入。
+
+### 执行机平台边界
+
+手动执行链及批量目标预检对已识别的 Windows 原生或兼容层执行机返回 `BUILD_TARGET` 错误，触发规则预检返回 `eligible:false` 和原因。直接提交、队列派发和跨机源读取也需通过平台检查。原有缺少操作系统探测值的服务器继续兼容，迁移前应核实实际平台。详见 [Windows 核对表](windows-build-readiness.md)。

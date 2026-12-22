@@ -92,7 +92,7 @@ func (q *request) graphBatchInputs(in graphStart, pub *controlRunPlan, ids []str
 		}
 	}
 	b := &nativeGraphBatch{in: in, source: src, targets: make([]object, len(ids)), issues: make([]error, len(ids))}
-	targets, err := q.sshTargets(ids)
+	targets, err := q.graphTargets(ids)
 	if err == nil {
 		for i, target := range targets {
 			if b.targets[i], err = parseObject(encode(target)); err != nil {
@@ -106,7 +106,7 @@ func (q *request) graphBatchInputs(in graphStart, pub *controlRunPlan, ids []str
 		return nil, err
 	}
 	for i, id := range ids {
-		one, e := q.sshTargets([]string{id})
+		one, e := q.graphTargets([]string{id})
 		if e != nil {
 			if !errors.As(e, &p) || p.status != 400 {
 				return nil, e

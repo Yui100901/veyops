@@ -12,6 +12,7 @@ import (
 	"github.com/Yui100901/veyops/internal/flowruntime"
 	"github.com/Yui100901/veyops/internal/runledger"
 	"github.com/Yui100901/veyops/internal/taskworker"
+	"github.com/Yui100901/veyops/internal/workspace"
 	"github.com/google/uuid"
 )
 
@@ -52,15 +53,19 @@ func (run *execution) enqueueCommand(ctx context.Context, tx *sql.Tx, n *nodeRun
 		return nil
 	}
 	t := cmds.Target
-	var current bool
-	err := tx.QueryRowContext(ctx, `select exists(select 1 from servers s join credentials c on c.id=s.credential_id
+	var platform string
+	err := tx.QueryRowContext(ctx, `select coalesce(s.os_type,'') from servers s join credentials c on c.id=s.credential_id
  join projects p on p.id=$1 join users u on u.id=$2
  where s.id=$3 and s.is_active=1 and s.host=$4 and s.port=$5 and s.username=$6 and s.host_key_fingerprint=$7
  and c.id=$8 and c.nonce=$9 and c.status='ACTIVE' and c.type in ('SSH_KEY','SSH_PASSWORD')
- and p.deleted_at is null and u.status='ACTIVE' and u.role in ('ADMIN','OPERATOR') and u.must_change_password=0)`,
-		run.project, run.owner, t.ID, t.Host, t.Port, t.Username, t.HostKeyFingerprint, t.CredentialID, t.CredentialNonce).Scan(&current)
-	if err != nil {
+ and p.deleted_at is null and u.status='ACTIVE' and u.role in ('ADMIN','OPERATOR') and u.must_change_password=0`,
+		run.project, run.owner, t.ID, t.Host, t.Port, t.Username, t.HostKeyFingerprint, t.CredentialID, t.CredentialNonce).Scan(&platform)
+	current := err == nil
+	if err != nil && err != sql.ErrNoRows {
 		return err
+	}
+	if workspace.WindowsTarget(platform) {
+		return n.write(ctx, tx, "FAILED", workspace.UnsupportedWindows, nil, millis(now), millis(now), nil)
 	}
 	if current && cmds.Workspace.ServiceID != "" {
 		var ids []string

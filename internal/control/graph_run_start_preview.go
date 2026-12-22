@@ -357,7 +357,7 @@ func (q *request) controlRunTarget(in graphStart, start object, fixed []string, 
 			return nil, err
 		}
 	}
-	targets, err := q.sshTargets([]string{server})
+	targets, err := q.graphTargets([]string{server})
 	if err != nil {
 		var p *problem
 		if errors.As(err, &p) && p.status == 400 {

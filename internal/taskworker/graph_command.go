@@ -10,6 +10,7 @@ import (
 	"github.com/Yui100901/veyops/internal/buildreport"
 	"github.com/Yui100901/veyops/internal/depcache"
 	"github.com/Yui100901/veyops/internal/runledger"
+	"github.com/Yui100901/veyops/internal/workspace"
 	"github.com/google/uuid"
 )
 
@@ -99,13 +100,13 @@ func (q *Queue) checkGraphCommand(ctx context.Context, tx *sql.Tx, j *Job) error
 		return ErrLease
 	}
 	g := j.graph
-	var raw, node, kind string
-	err := tx.QueryRowContext(ctx, q.sql(`select r.inputs_json,n.node_id,n.node_type from execution_flow_runs r
+	var raw, node, kind, platform string
+	err := tx.QueryRowContext(ctx, q.sql(`select r.inputs_json,n.node_id,n.node_type,coalesce(s.os_type,'') from execution_flow_runs r join servers s on s.id=r.execution_server_id
  join execution_node_runs n on n.run_id=r.id join users u on u.id=r.created_by join projects p on p.id=r.project_id
  where r.id=$1 and n.id=$2 and n.task_id=$3 and r.execution_server_id=$4
  and n.status='RUNNING' and (r.status='RUNNING' or ($6 and r.status='CANCEL_REQUESTED' and n.node_type='END')) and r.execution_admitted_at is not null and (n.node_type='CHECKOUT')=$5
- and r.deleted_at is null and p.deleted_at is null and u.status='ACTIVE' and u.role in ('ADMIN','OPERATOR') and u.must_change_password=0`), g.RunID, g.NodeRowID, j.ID, j.graphServer, g.Checkout, g.InterruptedCleanup).Scan(&raw, &node, &kind)
-	if err == sql.ErrNoRows {
+ and r.deleted_at is null and p.deleted_at is null and u.status='ACTIVE' and u.role in ('ADMIN','OPERATOR') and u.must_change_password=0`), g.RunID, g.NodeRowID, j.ID, j.graphServer, g.Checkout, g.InterruptedCleanup).Scan(&raw, &node, &kind, &platform)
+	if err == sql.ErrNoRows || workspace.WindowsTarget(platform) {
 		return ErrLease
 	}
 	if err != nil {

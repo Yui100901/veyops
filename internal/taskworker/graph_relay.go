@@ -26,11 +26,15 @@ import (
 // credential-revision grant as unattended writes.
 func GraphRelayPin(ctx context.Context, tx *sql.Tx, server string, automatic bool) (Target, string, error) {
 	var t Target
-	err := tx.QueryRowContext(ctx, `select s.id,s.host,s.port,s.username,s.host_key_fingerprint,c.id,c.nonce,s.docker_socket_path
+	var platform string
+	err := tx.QueryRowContext(ctx, `select s.id,s.host,s.port,s.username,s.host_key_fingerprint,c.id,c.nonce,s.docker_socket_path,coalesce(s.os_type,'')
  from servers s join credentials c on c.id=s.credential_id where s.id=$1 and s.is_active=1
  and c.type in ('SSH_PASSWORD','SSH_KEY') and c.status='ACTIVE'
  and ($2=false or c.nonce=s.automatic_execution_credential_nonce)`, server, automatic).Scan(
-		&t.ID, &t.Host, &t.Port, &t.Username, &t.HostKeyFingerprint, &t.CredentialID, &t.CredentialNonce, &t.DockerSocketPath)
+		&t.ID, &t.Host, &t.Port, &t.Username, &t.HostKeyFingerprint, &t.CredentialID, &t.CredentialNonce, &t.DockerSocketPath, &platform)
+	if workspace.WindowsTarget(platform) {
+		return t, "", errors.New(workspace.UnsupportedWindows)
+	}
 	if err != nil || t.HostKeyFingerprint == "" || t.CredentialNonce == "" {
 		return t, "", errGraphPath
 	}
