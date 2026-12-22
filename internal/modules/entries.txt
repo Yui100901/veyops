@@ -50,6 +50,7 @@ timer actions NodePreviewSweep
 subscription flows graph.webhook graph.upstream graph.cron
 subscription ai task.failure
 subscription notifications notification.inbox flow.notice
+subscription mqtt mqtt.broker
 subscription telemetry node.report
 subscription actions node.receipt
 subscription monitor external.receipt

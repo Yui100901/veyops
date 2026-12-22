@@ -32,9 +32,10 @@ func Definitions() []Definition {
 	add("nodes", "节点与分组", "resources", "", "nodes groups capabilities")
 	add("servers", "服务器接入", "nodes credentials", "", "ssh")
 	add("https", "HTTPS 网关", "nodes credentials", "", "https.ingress https.dispatch")
-	add("telemetry", "属性与数据", "nodes", "https", "report history.read")
+	add("mqtt", "MQTT 接入", "nodes credentials", "actions telemetry", "mqtt.ingress mqtt.dispatch")
+	add("telemetry", "属性与数据", "nodes", "https mqtt", "report history.read")
 	add("events", "事件", "resources", "notifications", "event.publish event.consume")
-	add("actions", "节点控制", "nodes", "https servers", "preview dispatch receipt")
+	add("actions", "节点控制", "nodes", "https mqtt servers", "preview dispatch receipt")
 	add("operations", "服务器运维", "servers", "actions notifications", "command operation.schedule files")
 	add("projects", "项目", "resources", "nodes", "project")
 	add("flows", "执行链", "projects", "delivery operations actions events", "compile run trigger decision")
@@ -210,9 +211,9 @@ func (p *Plan) Allows(kind, name string) bool {
 	case "timer AgentFailureSweep", "subscription task.failure":
 		return p.Has("delivery") && p.Has("operations")
 	case "task NODE_ACTION", "subscription node.receipt":
-		return p.Has("https")
+		return p.Has("https") || p.Has("mqtt")
 	case "subscription node.report":
-		return p.Has("https")
+		return p.Has("https") || p.Has("mqtt")
 	case "tool manage_image":
 		return p.Has("operations")
 	}

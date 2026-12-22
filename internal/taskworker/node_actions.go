@@ -22,8 +22,16 @@ func (q *Queue) nodeTask() string {
 	if q.db.Dialect == "postgres" {
 		marker = "jsonb_typeof(payload_json::jsonb->'nodeAction')='object'"
 	}
+	gate := ""
+	if q.Plan != nil {
+		for _, transport := range []struct{ module, send, receive string }{{"https", "GATEWAY", "HTTPS"}, {"mqtt", "MQTT", "MQTT"}} {
+			if !q.Plan.Has(transport.module) {
+				gate += " and not exists(select 1 from node_action_targets t join node_operation_routes r on t.operation_id=r.operation_id where t.task_id=tasks.id and (r.protocol='" + transport.send + "' or r.receipt_protocol='" + transport.receive + "'))"
+			}
+		}
+	}
 	return `(task_type='NODE_ACTION' and origin='USER' and deleted_at is null and idempotency_key like 'node-action:%' and ` + marker + `
- and exists(select 1 from node_action_targets d where d.task_id=tasks.id)
+ ` + gate + ` and exists(select 1 from node_action_targets d where d.task_id=tasks.id)
  and not exists(select 1 from task_targets x where x.task_id=tasks.id))`
 }
 

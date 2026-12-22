@@ -323,6 +323,9 @@ func serve(ctx context.Context, standalone bool) error {
 			}
 		}
 		if standalone {
+			if plan.Allows("subscription", "mqtt.broker") {
+				schedulers = append(schedulers, api.RunMQTT)
+			}
 			for _, name := range plan.Bindings("timer") {
 				if !scans.names[name] {
 					return fmt.Errorf("timer %s selected but not registered", name)

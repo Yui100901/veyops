@@ -349,6 +349,14 @@ func (u *consumers) extra(q *request, credential string) error {
 		}
 		u.add(field(g, "credential_id"), usageRow("gateway/"+field(g, "id"), "受管网关", field(g, "name"), "CONFIGURED", impact, "#/nodes?tab=gateways"), "HTTPS 下发")
 	}
+	endpoints, err := q.rows("select id,name,credential_id,protocol from node_endpoints where credential_id is not null")
+	if err != nil {
+		return err
+	}
+	for _, r := range endpoints {
+		id := field(r, "id")
+		u.add(field(r, "credential_id"), usageRow("endpoint/"+id, "设备接入", field(r, "name"), "CONFIGURED", "轮换将中断连接并使未执行的确认失效", "#/nodes?tab=connectors"), field(r, "protocol"))
+	}
 	devices, err := q.rows("select n.id,n.name,r.credential_id,r.field_key from node_credential_refs r join nodes n on n.id=r.node_id")
 	if err != nil {
 		return err

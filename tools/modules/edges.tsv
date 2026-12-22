@@ -70,6 +70,7 @@ import	internal/control/api.go	core	addressprobe	monitor	addressprobe.API	9	1
 import	internal/control/api.go	core	device	nodes	device.API	2	1
 import	internal/control/api.go	core	graphadvance	flows	graphadvance.API	5	1
 import	internal/control/api.go	core	modules	core	modules.API	10	1
+import	internal/control/api.go	core	mqttlink	mqtt	mqttlink.API	10	1
 import	internal/control/api.go	core	secrets	credentials	secrets.API	2	1
 import	internal/control/api.go	core	store	core	store.API	10	1
 import	internal/control/api.go	core	transport	core	transport.API	10	1
@@ -287,6 +288,8 @@ import	internal/control/node_action_worker.go	actions	taskworker	core	taskworker
 import	internal/control/node_endpoints.go	nodes	device	nodes	device.API	2	1
 import	internal/control/node_gateway_http.go	https	secrets	credentials	secrets.API	2	1
 import	internal/control/node_messages.go	nodes	device	nodes	device.API	2	1
+import	internal/control/node_mqtt.go	mqtt	device	nodes	device.API	2	1
+import	internal/control/node_mqtt.go	mqtt	mqttlink	mqtt	mqttlink.API	10	1
 import	internal/control/node_reports.go	telemetry	device	nodes	device.API	2	1
 import	internal/control/notification_mail.go	notifications	notifymail	notifications	notifymail.API	9	1
 import	internal/control/notification_settings.go	notifications	notifymail	notifications	notifymail.API	9	1
@@ -393,6 +396,7 @@ import	internal/imagebuild/build.go	delivery	dockerendpoint	containers	dockerend
 import	internal/imagebuild/build.go	delivery	dockerinventory	containers	dockerinventory.API	10	1
 import	internal/imagebuild/build.go	delivery	transport	core	transport.API	10	1
 import	internal/imagebuild/context.go	delivery	archivefile	core	archivefile.API	10	1
+import	internal/mqttlink/manager.go	mqtt	device	nodes	device.API	2	1
 import	internal/pgarchive/agent.go	core	transport	core	transport.API	10	1
 import	internal/pgarchive/transfer.go	core	transport	core	transport.API	10	1
 import	internal/releasejournal/journal.go	delivery	store	core	store.API	10	1
@@ -726,6 +730,7 @@ read	internal/control/credential_consumers.go#direct	credentials	servers	servers
 read	internal/control/credential_consumers.go#extra	credentials	execution_graph_versions	flows	flows.Query	5	1
 read	internal/control/credential_consumers.go#extra	credentials	execution_graphs	flows	flows.Query	5	1
 read	internal/control/credential_consumers.go#extra	credentials	node_credential_refs	nodes	nodes.Query	2	1
+read	internal/control/credential_consumers.go#extra	credentials	node_endpoints	nodes	nodes.Query	2	1
 read	internal/control/credential_consumers.go#extra	credentials	node_gateways	https	https.Query	3	1
 read	internal/control/credential_consumers.go#extra	credentials	nodes	nodes	nodes.Query	2	1
 read	internal/control/credential_consumers.go#extra	credentials	operation_schedules	operations	operations.Query	6	1
@@ -1100,6 +1105,12 @@ read	internal/control/node_instance.go#checkServerRemoval	nodes	tasks	core	core.
 read	internal/control/node_instance.go#saveNodeCredentialRefs	nodes	credentials	credentials	credentials.Query	2	1
 read	internal/control/node_messages.go#applyDeviceFeedback	nodes	node_action_targets	actions	actions.Query	6	1
 read	internal/control/node_messages.go#applyDeviceFeedback	nodes	node_operation_routes	actions	actions.Query	6	1
+read	internal/control/node_mqtt.go#mqttEndpoints	mqtt	credentials	credentials	credentials.Query	2	1
+read	internal/control/node_mqtt.go#mqttEndpoints	mqtt	node_endpoints	nodes	nodes.Query	2	1
+read	internal/control/node_mqtt.go#mqttViews	mqtt	credentials	credentials	credentials.Query	2	1
+read	internal/control/node_mqtt.go#mqttViews	mqtt	node_channel_routes	nodes	nodes.Query	2	1
+read	internal/control/node_mqtt.go#mqttViews	mqtt	node_endpoints	nodes	nodes.Query	2	1
+read	internal/control/node_mqtt.go#saveMQTT	mqtt	node_endpoints	nodes	nodes.Query	2	1
 read	internal/control/node_report_history.go#nodeReportHistory	telemetry	node_message_records	nodes	nodes.Query	2	3
 read	internal/control/node_report_history.go#nodeReportHistory	telemetry	nodes	nodes	nodes.Query	2	1
 read	internal/control/node_report_history.go#reportSeries	telemetry	node_bindings	nodes	nodes.Query	2	2
@@ -1556,6 +1567,7 @@ write	internal/control/container_recreation.go#confirmContainer	containers	serve
 write	internal/control/container_recreation.go#replaceContainer	containers	service_log_sources	logs	logs.Command	9	1
 write	internal/control/container_recreation.go#replaceContainer	containers	service_monitor_observations	monitor	monitor.Command	9	1
 write	internal/control/credentials.go#saveCredential	credentials	git_sources	delivery	delivery.Command	5	1
+write	internal/control/credentials.go#saveCredential	credentials	node_endpoints	nodes	nodes.Command	2	1
 write	internal/control/credentials.go#saveCredential	credentials	node_gateways	https	https.Command	3	1
 write	internal/control/credentials.go#saveCredential	credentials	registries	containers	containers.Command	10	1
 write	internal/control/credentials.go#saveCredential	credentials	registry_repositories	containers	containers.Command	10	1
@@ -1628,6 +1640,7 @@ write	internal/control/node_instance.go#removeNode	nodes	node_identities	https	h
 write	internal/control/node_instance.go#saveNodeServer	nodes	servers	servers	servers.Command	2	3
 write	internal/control/node_messages.go#applyDeviceFeedback	nodes	node_action_targets	actions	actions.Command	6	1
 write	internal/control/node_messages.go#applyDeviceFeedback	nodes	node_operation_routes	actions	actions.Command	6	1
+write	internal/control/node_mqtt.go#saveMQTT	mqtt	node_endpoints	nodes	nodes.Command	2	2
 write	internal/control/node_reports.go#NodeReportSweep	telemetry	node_message_records	nodes	nodes.Command	2	1
 write	internal/control/node_routes.go#configureChannels	nodes	node_identities	https	https.Command	3	1
 write	internal/control/notification_settings.go#configureSMTP	notifications	system_settings	core	core.Command	10	1

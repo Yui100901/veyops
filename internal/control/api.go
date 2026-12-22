@@ -19,6 +19,7 @@ import (
 	"github.com/Yui100901/veyops/internal/device"
 	"github.com/Yui100901/veyops/internal/graphadvance"
 	"github.com/Yui100901/veyops/internal/modules"
+	"github.com/Yui100901/veyops/internal/mqttlink"
 	"github.com/Yui100901/veyops/internal/secrets"
 	"github.com/Yui100901/veyops/internal/store"
 	"github.com/Yui100901/veyops/internal/transport"
@@ -47,6 +48,7 @@ type API struct {
 	Secure            bool
 	creatingBackup    atomic.Bool
 	gate              loginGate
+	mqtt              mqttlink.Manager
 	protocols         device.Registry
 	gateway           gatewayClient
 	deviceGate        loginGate
@@ -59,7 +61,9 @@ type API struct {
 }
 
 func New(db *store.Store, secure bool) *API {
-	return &API{protocols: registeredProtocols(), chatSlots: make(chan struct{}, 8), probeAddress: addressprobe.Check, archiveSlots: make(chan struct{}, 2), Connections: &transport.Limits{}, Database: db, Secure: secure, hashSlots: make(chan struct{}, 4), refSlots: make(chan struct{}, 4), probeSlots: make(chan struct{}, 4)}
+	a := &API{protocols: registeredProtocols(), chatSlots: make(chan struct{}, 8), probeAddress: addressprobe.Check, archiveSlots: make(chan struct{}, 2), Connections: &transport.Limits{}, Database: db, Secure: secure, hashSlots: make(chan struct{}, 4), refSlots: make(chan struct{}, 4), probeSlots: make(chan struct{}, 4)}
+	a.registerMQTT()
+	return a
 }
 
 type problem struct {

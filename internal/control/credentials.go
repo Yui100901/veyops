@@ -153,6 +153,9 @@ func (a *API) saveCredential(q *request) (any, error) {
 			switch kind {
 			case "API_KEY":
 				_, e = q.exec("update node_gateways set revision=revision+1,updated_at=? where credential_id=?", now(), id)
+				if e == nil {
+					_, e = q.exec("update node_endpoints set revision=revision+1,updated_at=? where credential_id=?", now(), id)
+				}
 			case "SSH_PASSWORD", "SSH_KEY":
 				if rotated || status == "DISABLED" {
 					_, e = q.exec("update servers set automatic_execution_credential_nonce=null where credential_id=? and automatic_execution_credential_nonce is not null", id)

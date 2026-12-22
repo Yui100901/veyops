@@ -26,6 +26,9 @@ type Series = VersionRef & {
 };
 type Reading = VersionRef & {
   messageId: string;
+  protocol?: string;
+  historical?: boolean;
+  retained?: boolean;
   observedAt: number;
   receivedAt: number;
   data: Values;
@@ -277,7 +280,11 @@ function ReportPanel({ id, initial }: { id: string; initial: VersionRef }) {
               <div className="node-line" key={r.messageId}>
                 <span>
                   采集 {clock.format(r.observedAt)}
-                  <small>接收 {clock.format(r.receivedAt)}</small>
+                  <small>
+                    接收 {clock.format(r.receivedAt)} · {r.protocol ?? 'HTTPS'}
+                    {r.retained ? ' · 保留快照' : ''}
+                    {r.historical ? ' · 离线补传' : ''}
+                  </small>
                 </span>
                 <span>
                   {current.fields
