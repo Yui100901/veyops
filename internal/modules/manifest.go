@@ -8,6 +8,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 type Definition struct {
@@ -135,9 +137,14 @@ var ownership = func() map[string]string {
 
 func Owner(kind, name string) string { return ownership[kind+" "+name] }
 
-// Plan is immutable after resolution. A nil plan is the unfiltered legacy
-// gateway used by migration tests. New standalone hosts always resolve a plan.
-type Plan struct{ installed, enabled map[string]bool }
+// Installation and initial selection are immutable. Runtime changes publish
+// one snapshot shared by routers, schedulers and the embedded worker.
+// A nil plan is the unfiltered gateway for migration comparisons.
+type Plan struct {
+	installed, enabled map[string]bool
+	admission          sync.RWMutex
+	state              atomic.Pointer[runtimeState]
+}
 
 func Resolve(config string) (*Plan, error) {
 	ds := Definitions()
@@ -187,12 +194,12 @@ func (p *Plan) InstalledNames() []string {
 	}
 	return slices.Sorted(maps.Keys(p.installed))
 }
-func (p *Plan) Has(id string) bool { return p == nil || p.enabled[id] }
+func (p *Plan) Has(id string) bool { return p == nil || p.current().enabled[id] }
 func (p *Plan) Names() []string {
 	if p == nil {
 		p, _ = Resolve("")
 	}
-	return slices.Sorted(maps.Keys(p.enabled))
+	return slices.Sorted(maps.Keys(p.current().enabled))
 }
 func (p *Plan) Degraded() map[string][]string {
 	missing := map[string][]string{}

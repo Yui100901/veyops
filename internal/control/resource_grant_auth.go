@@ -24,7 +24,10 @@ func (g *projectGrant) proof(source string) *permitProof {
 	return &permitProof{g.ID, g.Revision, g.Project, g.Publisher, g.Subject, source, g.Rule, g.Entry}
 }
 func (q *request) liveGrant(g projectGrant) error {
-	if g.Status != "ACTIVE" || !q.api.Plan.Has(g.Ref.Module) || (g.Purpose == "AUTOMATE" || g.Purpose == "CONTROL") && !q.api.Plan.Has("actions") || g.Purpose == "LOG" && !q.api.Plan.Has("logs") || g.Purpose == "SUBSCRIBE" && !q.api.Plan.Has("events") {
+	return q.verifyGrant(g, q.api.Plan.Has)
+}
+func (q *request) verifyGrant(g projectGrant, has func(string) bool) error {
+	if g.Status != "ACTIVE" || !has(g.Ref.Module) || (g.Purpose == "AUTOMATE" || g.Purpose == "CONTROL") && !has("actions") || g.Purpose == "LOG" && !has("logs") || g.Purpose == "SUBSCRIBE" && !has("events") {
 		return grantDenied()
 	}
 	user, rev, e := q.grantActor(g.Project, g.Subject)

@@ -5,6 +5,7 @@ const { once } = require('node:events');
 const { randomBytes } = require('node:crypto');
 const { createInterface } = require('node:readline');
 const assert = require('node:assert/strict');
+const { change, preflight, applyBody } = require('./module-lifecycle.cjs');
 const { fixture, eventually } = require('./fixture.cjs');
 const { withPeer } = require('../node-management/gateway-fixture.cjs');
 const { defineLights, connectLight, feedback, dim } = require('./lighting.cjs');
@@ -133,6 +134,42 @@ async function run(driver) {
               assert.equal(current.messages.length, 0);
               console.log('PASS missed heartbeat disconnected an idle peer');
             }
+            const one = await start(1);
+            const work = await dim(ctx, devices[1], 70, 30);
+            assert.equal((await one.read('COMMAND')).operationId, work.op);
+            const plan = await preflight(ctx, 'wss', 'DISABLE');
+            assert.equal(plan.waiting, 1);
+            await ctx.call('POST', 'modules/apply', applyBody(plan), 200);
+            one.send(feedback(work.op));
+            await work.wait((_, t) => t.status === 'SUCCESS');
+            await eventually(
+              async () => (await ctx.get('modules/manage')).current.phase === 'DISABLED',
+            );
+            await eventually(() => one.child.exitCode !== null);
+            // Occupy the same address to prove shutdown released the socket
+            // and a failed rebind does not terminate the management host.
+            const occupied = net.createServer().listen(Number(address.split(':')[1]), '127.0.0.1');
+            await once(occupied, 'listening');
+            try {
+              const failure = await change(ctx, 'wss', 'ENABLE', 'FAILED');
+              assert.match(failure.problem, /WSS/);
+              assert.ok((await ctx.get('modules')).enabled.includes('telemetry'));
+            } finally {
+              await new Promise((resolve) => occupied.close(resolve));
+            }
+            await change(ctx, 'wss', 'ENABLE', 'ENABLED');
+            const fresh = await start(1);
+            assert.notEqual(fresh.welcome.generation, one.welcome.generation);
+            const after = await dim(ctx, devices[1]);
+            assert.equal((await fresh.read('COMMAND')).operationId, after.op);
+            fresh.send(feedback(after.op));
+            await after.wait((_, t) => t.status === 'SUCCESS');
+            assert.ok(!fresh.messages.some((m) => m.type === 'COMMAND'));
+            console.log(
+              'PASS',
+              driver,
+              'WSS drain, port release, failed rebind isolation and one fresh listener',
+            );
           },
           bin,
           capture,

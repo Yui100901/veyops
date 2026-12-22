@@ -21,13 +21,15 @@ func (q *request) ModuleHealth() map[string]ModuleAvailability {
 		switch {
 		case !q.api.Plan.Installed(d.ID):
 			out[d.ID] = ModuleAvailability{"NOT_INSTALLED", "请先由部署管理员修改安装清单"}
+		case q.api.Plan.Draining(d.ID):
+			out[d.ID] = ModuleAvailability{"DRAINING", "正在等待已发送操作的回执，已停止新增派发"}
 		case !q.api.Plan.Has(d.ID):
 			out[d.ID] = ModuleAvailability{"DISABLED", "已安装，尚未启用"}
 		default:
 			out[d.ID] = ModuleAvailability{State: "READY"}
 		}
 	}
-	if q.api.Plan.Has("wss") && !q.api.socketListening {
+	if q.api.Plan.Has("wss") && !q.api.socketListening.Load() {
 		out["wss"] = ModuleAvailability{"UNCONFIGURED", "请配置设备监听地址、证书和私钥"}
 	}
 	if q.api.Plan.Has("mqtt") {

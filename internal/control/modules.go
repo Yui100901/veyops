@@ -212,6 +212,9 @@ func (a *API) registerLegacy(r chi.Router, m map[string]bool, version string) {
 	}
 	if m["settings"] {
 		a.route(r, "GET", "modules", 200, signed, (*request).moduleCapabilities)
+		a.direct(r, "GET", "modules/manage", 200, admin, readSnapshot(admin, (*request).moduleManagement))
+		a.direct(r, "POST", "modules/preflight", 200, admin, readSnapshot(admin, (*request).modulePreflight))
+		a.direct(r, "POST", "modules/apply", 200, admin, (*request).applyModuleChange)
 		a.settingsRoutes(r, version)
 		a.runRetentionRoutes(r)
 		a.artifactCatalogRoutes(r)

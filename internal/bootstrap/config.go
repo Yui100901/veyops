@@ -93,7 +93,7 @@ func serve(ctx context.Context, standalone bool) error {
 			return e
 		}
 		for name := range routes {
-			enabled[name] = plan.Route("GET", prefix+name)
+			enabled[name] = plan.Potential().Route("GET", prefix+name)
 		}
 	} else {
 		for _, v := range strings.Split(os.Getenv("GO_READ_ROUTES"), ",") {
@@ -138,6 +138,10 @@ func serve(ctx context.Context, standalone bool) error {
 		}
 		api := control.New(db, false)
 		api.Plan = plan
+		if err := api.RestoreModules(ctx); err != nil {
+			return err
+		}
+		modules = plan.Legacy(control.ModuleNames())
 		if err := checkProductHandoff(ctx, api, modules, false); err != nil {
 			return err
 		}
@@ -192,6 +196,23 @@ func serve(ctx context.Context, standalone bool) error {
 				return e
 			}
 		}
+		if standalone {
+			modules = plan.Potential().Legacy(control.ModuleNames())
+			protectionEnabled = modules["service-protection-scheduler"]
+		}
+		queue := workerQueue(api, modules, standalone)
+		if standalone {
+			release, e := queue.ReserveStandalone(ctx)
+			if e != nil {
+				return e
+			}
+			defer release()
+			// A previous owner might have finished a change between the read-only
+			// check and reservation. Refuse to start off an obsolete selection.
+			if e = api.CheckModuleRevision(ctx); e != nil {
+				return e
+			}
+		}
 		if modules["registries"] {
 			api.RegistryTransport, e = registryapi.ExtraCA(os.Getenv("NODE_EXTRA_CA_CERTS"))
 			if e != nil {
@@ -210,7 +231,7 @@ func serve(ctx context.Context, standalone bool) error {
 		if target != nil && (modules["fleet-submissions"] || modules["docker-inventory"] || modules["operation-plans"] || modules["execution-graphs"] || modules["operation-schedules"] || modules["container-recreation"]) {
 			api.SharedGraph = &control.SharedPlanGraph{Origin: target, Proxy: proxy(target)}
 		}
-		if modules["operation-plans"] {
+		if modules["operation-plans"] && plan.Has("operations") {
 			if e := api.SeedPlans(ctx); e != nil {
 				return e
 			}
@@ -242,11 +263,10 @@ func serve(ctx context.Context, standalone bool) error {
 			if err != nil || slots < 1 || slots > 100 {
 				return errors.New("invalid GO_WORKER_MAX_JOBS")
 			}
-			queue := workerQueue(api, modules, standalone)
 			worker = taskworker.NewHost(queue, taskworker.SSH(queue, api.Vault), env("DATA_DIR", "data"), slots)
 			worker.CleanAllArchivedLogs = standalone
 			if queue.NodeActions != nil {
-				api.NodeActionReady = func() bool { s := worker.State(); return s.Ready && !s.Draining }
+				api.NodeActionReady = func() bool { s := worker.State(); return plan.Allows("task", "NODE_ACTION") && s.Ready && !s.Draining }
 			}
 			// Mixed deployments retain a single Nest owner of fleet tasks.
 			if standalone && modules["application-packages"] {
@@ -262,7 +282,8 @@ func serve(ctx context.Context, standalone bool) error {
 				worker.ImageRebuild = api.RebuildImage
 			}
 			if standalone {
-				if plan.Has("flows") {
+				worker.Maintenance = append(worker.Maintenance, api.ModuleSupervisor(queue))
+				if plan.Installed("flows") {
 					api.GraphRunner = graphadvance.New(writer)
 					api.GraphRunner.HasModule = plan.Has
 					api.GraphRunner.Resource = api.RunResource
@@ -328,7 +349,7 @@ func serve(ctx context.Context, standalone bool) error {
 			}
 		}
 		if standalone {
-			if plan.Allows("subscription", "wss.devices") {
+			if plan.Installed("wss") {
 				var shutdown func()
 				socketDone, shutdown, e = serveDevices(ctx, api)
 				if e != nil {
@@ -336,10 +357,11 @@ func serve(ctx context.Context, standalone bool) error {
 				}
 				defer shutdown()
 			}
-			if plan.Allows("subscription", "mqtt.broker") {
+			if plan.Installed("mqtt") {
 				schedulers = append(schedulers, api.RunMQTT)
 			}
-			for _, name := range plan.Bindings("timer") {
+
+			for _, name := range plan.Potential().Bindings("timer") {
 				if !scans.names[name] {
 					return fmt.Errorf("timer %s selected but not registered", name)
 				}

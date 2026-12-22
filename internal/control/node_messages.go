@@ -42,6 +42,7 @@ func (q *request) saveMessage(m deviceMessage, digest, disposition string) error
 }
 
 func (a *API) ingest(ctx context.Context, src device.Source, raw []byte) (object, error) {
+	defer a.Plan.Admit()()
 	if len(raw) > gatewayPacketLimit {
 		return nil, reject(413, "设备消息过大")
 	}
@@ -66,6 +67,9 @@ func (q *request) messageRoute(m *deviceMessage, purpose string) (channelRoute, 
 	denied := reject(403, "设备身份、能力或来源无效")
 	var zero channelRoute
 	p, ok := q.api.protocol(src.Protocol)
+	if purpose == "RECEIPT" && q.api.Plan.Draining(p.Module) {
+		ok = true
+	}
 	if !ok || !p.Allows(purpose) || slices.Contains([]string{"HTTPS", "GATEWAY", "SSH"}, src.Protocol) {
 		return zero, "", denied
 	}
@@ -157,7 +161,7 @@ func (q *request) receiveFrame(src device.Source) (object, error) {
 		}
 		allowed = append(allowed, "data", "historical", "quality", "clear")
 	case "RECEIPT", "PROGRESS":
-		if !q.api.Plan.Has("actions") || src.Retained || src.Historical {
+		if !q.api.Plan.Receipt("actions") || src.Retained || src.Historical {
 			return nil, reject(403, "无效的操作消息来源")
 		}
 		purpose = "RECEIPT"
@@ -219,6 +223,9 @@ func (q *request) receiveFrame(src device.Source) (object, error) {
 }
 
 func (q *request) applyDeviceFeedback(m deviceMessage, o object, route channelRoute, key string) (object, error) {
+	if e := q.checkDrainReceipt(strings.ToLower(m.Source.Protocol), m.Operation); e != nil {
+		return nil, e
+	}
 	query := `select x.status,x.deadline_at,f.origin_json,f.progress from node_action_targets x join node_operation_routes f on f.operation_id=x.operation_id
  where x.operation_id=? and x.node_id=? and x.sent_at is not null and x.capability_id=? and x.capability_version=? and f.receipt_json=?`
 	if q.api.Database.Dialect == "postgres" {

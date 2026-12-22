@@ -67,11 +67,15 @@ func (a *API) CheckNodeCommand(ctx context.Context, tx *sql.Tx, task string, raw
 		return err
 	}
 	var plan struct {
-		Targets        []sshTarget `json:"targets"`
-		AccessRevision string      `json:"accessRevision"`
+		Targets        []sshTarget       `json:"targets"`
+		AccessRevision string            `json:"accessRevision"`
+		NodeSource     *nodeActionSource `json:"nodeSource"`
 	}
 	if json.Unmarshal(raw, &plan) != nil || len(plan.Targets) == 0 || len(plan.Targets) > 100 {
 		return reject(409, "任务目标异常")
+	}
+	if plan.NodeSource != nil && !a.Plan.Has("actions") {
+		return reject(409, "节点控制模块已停用")
 	}
 	scope, e := q.resourceScopeFor(q.user.ID)
 	if e != nil {

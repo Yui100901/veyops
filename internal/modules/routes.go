@@ -29,6 +29,9 @@ func (p *Plan) Route(method, pattern string) bool {
 		return true
 	}
 	owner, ok := routeOwners[method+" "+pattern]
+	if method == "POST" && pattern == "/api/v1/node-actions/{operation}/receipt" {
+		return p.Receipt("actions") && p.Receipt("https")
+	}
 	// A read-only runtime inventory is shared with the monitor picker.
 	// Never expose config, live logs or actions through this exception.
 	if ok && method == "GET" && pattern == "/api/v1/servers/{id}/runtime-services" && p.Has("monitor") {

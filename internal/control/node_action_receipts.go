@@ -91,6 +91,9 @@ func receiveNodeReceipt(q *request) (any, error) {
 		if e != nil {
 			return nil, e
 		}
+		if e = q.checkDrainReceipt("https", op); e != nil {
+			return nil, e
+		}
 		denied := reject(403, "回执身份与原操作不匹配")
 		ref, e := messageCapability(o["capability"])
 		if e != nil || ref.ID != grant.Capability || ref.Version != grant.Version {

@@ -46,10 +46,12 @@ docker compose up -d --wait
 
 如果构建网络由企业 TLS 代理签发证书，配置 `VEYOPS_BUILD_CA` 指向本机可信的 PEM 根证书集合，构建时使用 `docker compose -f docker-compose.yml -f tools/go-wave7/build-ca.yml build veyops`。仅依赖安装步骤临时读取该文件。不要提供私钥。
 
-- 同一 Go 进程提供管理 HTTP 和内嵌 Worker。管理端默认为 3000。未选模块不会挂载业务入口或领取对应任务。子系统使用独立的定时任务、订阅、工具、资源类型和导航清单。
+- 同一 Go 进程提供管理 HTTP 和内嵌 Worker。管理端默认为 3000。未安装模块不会挂载业务入口，未启用模块不会接收新任务。子系统使用独立的定时任务、订阅、工具、资源类型和导航清单。
 - MQTT 使用用户提供的外部 Broker，配置连接后出站。WSS 只有启用且同时配置 `VEYOPS_WSS_ADDR`、`VEYOPS_WSS_CERT`、`VEYOPS_WSS_KEY` 时才单独监听。没有配置 Broker 或 TLS 监听器时，可继续使用其余功能。
 - 默认运行镜像没有 Node.js。Agent 需要选择 `ai`、构建并运行 `VEYOPS_AI_AGENT_ENABLED=true` 的镜像、配置 Provider 与凭据。模型调用按需拉起 IPC 进程。构建 Linux 归档时可设 `VEYOPS_PACKAGE_AGENT=false` 省略可选脚本。
 - 容器默认带 PostgreSQL 备份客户端。仅使用 SQLite 时可用上述构建变量省略，PostgreSQL 备份和恢复应保留匹配主版本的客户端。远端项目构建工具、Docker Engine、SSH 服务与外部消息服务不随应用安装。
+
+运行中调整已安装模块见[在线启停和接管](module-lifecycle.md)。启停不重写安装清单。重启仍使用最后确认的运行状态。
 
 ## 健康检查与验收
 

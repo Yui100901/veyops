@@ -115,6 +115,9 @@ func (q *request) nodeGrant(purpose, node string) (nodeGrant, error) {
 	headers := q.Header.Values("Authorization")
 	denied := reject(401, "设备身份无效或已失效")
 	p, enabled := q.api.protocol("HTTPS")
+	if purpose == "RECEIPT" && q.api.Plan.Draining("https") {
+		enabled = true
+	}
 	if !enabled || !p.Allows(purpose) || node == "" || len(headers) != 1 || !strings.HasPrefix(headers[0], "Bearer ") {
 		return grant, denied
 	}

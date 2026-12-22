@@ -140,6 +140,7 @@ func (a *API) runDeviceTarget(ctx context.Context, w nodeWork, operation, gatewa
 	}
 	defer release()
 	var dispatch nodeDispatch
+	releaseAdmission := a.Plan.Admit()
 	err = w.change(ctx, func(tx *sql.Tx) error {
 		q := a.recoveryRequest(ctx)
 		q.tx = tx
@@ -176,6 +177,7 @@ func (a *API) runDeviceTarget(ctx context.Context, w nodeWork, operation, gatewa
 		dispatch = d
 		return nil
 	})
+	releaseAdmission()
 	if err != nil || dispatch.packet == nil {
 		return false, err
 	}
@@ -255,6 +257,9 @@ func (a *API) runDeviceTarget(ctx context.Context, w nodeWork, operation, gatewa
 
 func (q *request) prepareNodeDispatch(w nodeWork, operation string) (nodeDispatch, error) {
 	var d nodeDispatch
+	if !q.api.Plan.Has("actions") {
+		return d, reject(409, "节点控制已停用")
+	}
 	ref := w.action.Capability
 	if err := q.authorizeNodeDispatch(w); err != nil {
 		return d, err

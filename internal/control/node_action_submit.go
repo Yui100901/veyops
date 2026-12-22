@@ -92,7 +92,7 @@ func confirmNodeAction(q *request, submit bool) (any, error) {
 	}
 	// Authenticated role and scope were re-read under the actor lock. Resolve
 	// retries before expiry, and never reuse a deleted or inaccessible task.
-	rows, err := q.rows(`select p.id,p.grant_id,p.confirmation_id,p.task_id,p.intent_sealed,p.stamp,p.expires_at,t.task_type
+	rows, err := q.rows(`select p.id,p.grant_id,p.confirmation_id,p.task_id,p.intent_sealed,p.stamp,p.created_at,p.expires_at,t.task_type
  from node_action_previews p left join tasks t on t.id=p.task_id and t.created_by=p.actor_id and t.deleted_at is null
  where p.actor_id=? and (p.id=? or p.confirmation_id=?)`, q.user.ID, id, confirmation)
 	if err != nil {
@@ -128,6 +128,9 @@ func confirmNodeAction(q *request, submit bool) (any, error) {
 	var before nodeActionPlan
 	if err != nil || tokenHash(raw) != row["stamp"] || json.Unmarshal([]byte(raw), &before) != nil || before.Actor != q.user.ID {
 		return nil, actionConflict("PREVIEW_STALE", "预览已失效，请重新预览", nil)
+	}
+	if err = q.checkPreviewModules(before, row["created_at"].(int64)); err != nil {
+		return nil, err
 	}
 	current, err := q.planNodeAction(before.Intent)
 	if err != nil || tokenHash(encode(current)) != row["stamp"] {

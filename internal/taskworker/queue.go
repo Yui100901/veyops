@@ -31,6 +31,7 @@ const prefix = "go-worker/"
 
 type Queue struct {
 	Plan               *modules.Plan
+	reserved           *standaloneLease
 	NodeActions        NodeActions
 	CommandBatches     CommandBatches
 	CheckNodeCommand   func(context.Context, *sql.Tx, string, []byte) error
@@ -114,6 +115,9 @@ func one(r sql.Result, e error) error {
 // is forbidden even when there are no active tasks at the instant of startup.
 func (q *Queue) own(ctx context.Context) error {
 	if q.db.Dialect != "sqlite" {
+		if q.reserved != nil {
+			return q.reserved.conn.PingContext(ctx)
+		}
 		return nil
 	}
 	t := q.now()
@@ -126,13 +130,13 @@ func (q *Queue) own(ctx context.Context) error {
 }
 
 // CheckOwner fences standalone graph writes with the same SQLite lease
-// as ordinary task claims. PostgreSQL serializes on each individual run.
+// as ordinary task claims. A standalone PostgreSQL host must still own its session.
 func (q *Queue) CheckOwner(ctx context.Context, tx *sql.Tx) error {
 	return q.ownerOK(ctx, tx)
 }
 func (q *Queue) ownerOK(ctx context.Context, tx *sql.Tx) error {
 	if q.db.Dialect != "sqlite" {
-		return nil
+		return q.reserved.valid(ctx, tx)
 	}
 	owner, _ := json.Marshal(q.owner)
 	var ok bool
@@ -165,33 +169,33 @@ func (q *Queue) eligible() string {
 	if q.Plan.Has("operations") {
 		kinds += " ,'COMMAND','OPERATION_PLAN'"
 	}
-	if q.AppTransfers {
+	if q.AppTransfers && q.Plan.Allows("task", "APP_TRANSFER") {
 		kinds += ",'APP_TRANSFER'"
 	}
-	if q.ServiceProtection {
+	if q.ServiceProtection && q.Plan.Allows("task", "SERVICE_PROTECTION") {
 		kinds += ",'SERVICE_PROTECTION'"
 	}
-	if q.DockerFleet {
+	if q.DockerFleet && q.Plan.Allows("task", "DOCKER_FLEET") {
 		kinds += ",'DOCKER_FLEET'"
 	}
-	if q.ConfigFiles {
+	if q.ConfigFiles && q.Plan.Allows("task", "CONFIG_FILE") {
 		kinds += ",'CONFIG_FILE'"
 	}
 	exclusions := "idempotency_key not like 'execution-flow:%' and idempotency_key not like 'ai-repair:%'"
-	if q.CheckAgentAction == nil {
+	if q.CheckAgentAction == nil || !q.Plan.Has("ai") {
 		exclusions += " and idempotency_key not like 'ai-action:%'"
 	}
 	if !q.Schedules {
 		exclusions += " and idempotency_key not like 'operation-schedule:%'"
 	}
 	types := "task_type in (" + kinds + ")"
-	if q.ImageOperations {
+	if q.ImageOperations && q.Plan.Allows("task", "IMAGE_OPERATION") {
 		expr := "json_extract(payload_json,'$.imageOperation.operation')"
 		if q.db.Dialect == "postgres" {
 			expr = "payload_json::jsonb #>> '{imageOperation,operation}'"
 		}
 		types = "(" + types + " or (task_type='IMAGE_OPERATION' and " + expr + " in ('PULL','PUSH','TAG','UNTAG','DELETE','IMPORT','EXPORT','MIGRATE','CREATE_CONTAINER')))"
-	} else if q.ImageDownloads {
+	} else if q.ImageDownloads && q.Plan.Allows("task", "IMAGE_OPERATION") {
 		types = "(" + types + " or " + q.imageDownloadTask() + ")"
 	}
 	common := types + " and origin='USER' and deleted_at is null and (idempotency_key is null or " + exclusions + ")"
@@ -201,20 +205,27 @@ func (q *Queue) eligible() string {
 	} else {
 		common += ` and json_type(payload_json,'$.aiRepair') is null and json_type(payload_json,'$.graphModule') is null and json_type(payload_json,'$.pipeline') is null and json_type(payload_json,'$.simplifiedAction') is null and json_type(payload_json,'$.environment') is null`
 	}
-	if q.ImageRebuilds {
+	if !q.Plan.Has("actions") {
+		if q.db.Dialect == "postgres" {
+			common += " and payload_json::jsonb->'nodeSource' is null"
+		} else {
+			common += " and json_type(payload_json,'$.nodeSource') is null"
+		}
+	}
+	if q.ImageRebuilds && q.Plan.Allows("task", "IMAGE_REBUILD") {
 		common = "((" + common + ") or (task_type='IMAGE_REBUILD' and origin='USER' and deleted_at is null and idempotency_key like 'image-rebuild:%'))"
 	}
-	if q.CheckAgentRepair != nil {
+	if q.CheckAgentRepair != nil && q.Plan.Has("operations") && q.Plan.Has("ai") {
 		marker := "json_extract(payload_json,'$.aiRepair.kind')"
 		if q.db.Dialect == "postgres" {
 			marker = "payload_json::jsonb #>> '{aiRepair,kind}'"
 		}
 		common = "((" + common + ") or (task_type='OPERATION_PLAN' and origin='USER' and deleted_at is null and idempotency_key like 'ai-repair:%' and " + marker + "='go-repair-v1'))"
 	}
-	if q.NodeActions != nil {
+	if q.NodeActions != nil && q.Plan.Allows("task", "NODE_ACTION") {
 		common = "((" + common + ") or " + q.nodeTask() + ")"
 	}
-	if q.GraphCommands {
+	if q.GraphCommands && q.Plan.Allows("task", "GRAPH_MODULE") {
 		return "((" + common + ") or (" + linkedGraphTask + "))"
 	}
 	return common
@@ -230,6 +241,7 @@ func (q *Queue) localRebuild() string {
 }
 
 func (q *Queue) claim(ctx context.Context) (*Job, error) {
+	defer q.Plan.Admit()()
 	tx, e := q.db.BeginTx(ctx, nil)
 	if e != nil {
 		return nil, e
@@ -249,7 +261,7 @@ func (q *Queue) claim(ctx context.Context) (*Job, error) {
 		return nil, e
 	}
 	ready := q.sql(" and exists(select 1 from task_targets candidate where candidate.task_id=tasks.id and candidate.status='PENDING' and not exists(select 1 from (" + serverqueue.Waiting + ") earlier where earlier.server_id=candidate.server_id and (earlier.queued_at<coalesce(candidate.execution_queued_at,tasks.created_at) or (earlier.queued_at=coalesce(candidate.execution_queued_at,tasks.created_at) and earlier.id<candidate.id))) and (select count(*) from (" + serverqueue.Occupying + ") busy where busy.server_id=candidate.server_id)<$2)")
-	if q.GraphCommands {
+	if q.GraphCommands && q.Plan.Allows("task", "GRAPH_MODULE") {
 		// Linked remote nodes inherit an already admitted flow slot. They
 		// are deliberately absent from both serverqueue unions.
 		cleanup := "json_extract(tasks.payload_json,'$.graphCommand.interruptedCleanup')=1"
@@ -258,10 +270,10 @@ func (q *Queue) claim(ctx context.Context) (*Job, error) {
 		}
 		ready = " and ((task_type='GRAPH_MODULE' and exists(select 1 from execution_node_runs n join execution_flow_runs r on r.id=n.run_id where n.task_id=tasks.id and (r.status='RUNNING' or (r.status='CANCEL_REQUESTED' and n.node_type='END' and " + cleanup + ")))) or (task_type<>'GRAPH_MODULE' " + ready + "))"
 	}
-	if q.ImageRebuilds {
+	if q.ImageRebuilds && q.Plan.Allows("task", "IMAGE_REBUILD") {
 		ready = " and ((" + q.localRebuild() + ") or (true " + ready + "))"
 	}
-	if q.NodeActions != nil {
+	if q.NodeActions != nil && q.Plan.Allows("task", "NODE_ACTION") {
 		ready = " and (" + nodeReady + " or (task_type<>'NODE_ACTION' " + ready + "))"
 	}
 	sel := "select id from tasks where status='PENDING' and available_at<=" + q.sql("$1") + " and " + q.eligible() + ready + order
@@ -287,6 +299,9 @@ func (q *Queue) claim(ctx context.Context) (*Job, error) {
 }
 
 func (q *Queue) checkDispatch(ctx context.Context, tx *sql.Tx, j *Job) error {
+	if !q.Plan.Allows("task", j.Kind) || ((j.AgentAction || j.repair) && !q.Plan.Has("ai")) {
+		return ErrLease
+	}
 	if q.CheckNodeCommand != nil && (j.Kind == "COMMAND" || j.Kind == "OPERATION_PLAN") {
 		if err := q.CheckNodeCommand(ctx, tx, j.ID, j.Raw); err != nil {
 			j.commandRevoked.Store(true)
@@ -294,7 +309,7 @@ func (q *Queue) checkDispatch(ctx context.Context, tx *sql.Tx, j *Job) error {
 		}
 	}
 	if j.AgentAction {
-		if q.CheckAgentAction == nil {
+		if q.CheckAgentAction == nil || !q.Plan.Has("ai") {
 			return ErrLease
 		}
 		return q.CheckAgentAction(ctx, tx, j.ID, j.Raw)
@@ -533,7 +548,7 @@ func (q *Queue) settle(ctx context.Context, tx *sql.Tx, id, forced string, cance
 	if e == nil && kind == "COMMAND" && q.CommandBatches != nil {
 		e = q.CommandBatches.SettleCommandBatches(ctx, tx, id, cancelled)
 	}
-	if e == nil && q.RecordAgentFailure != nil && (kind == "PIPELINE" || kind == "GRAPH_MODULE" || kind == "IMAGE_REBUILD") && status != "SUCCESS" && status != "CANCELLED" {
+	if e == nil && q.RecordAgentFailure != nil && q.Plan.Allows("subscription", "task.failure") && (kind == "PIPELINE" || kind == "GRAPH_MODULE" || kind == "IMAGE_REBUILD") && status != "SUCCESS" && status != "CANCELLED" {
 		e = q.RecordAgentFailure(ctx, tx, id, t)
 	}
 	if e != nil || (kind != "PIPELINE" && kind != "SERVICE_PROTECTION") {
@@ -541,6 +556,18 @@ func (q *Queue) settle(ctx context.Context, tx *sql.Tx, id, forced string, cance
 	}
 	return tasknotice.Record(ctx, tx, q.db.Dialect, id, t)
 }
+
+// FinishDrain fences an expired non-device attempt without retrying it.
+// The caller already verified the worker lease and locked the task.
+func (q *Queue) FinishDrain(ctx context.Context, tx *sql.Tx, id, kind string) error {
+	if kind == "CONFIG_FILE" {
+		if e := q.recoverFileReceipts(ctx, tx, id); e != nil {
+			return e
+		}
+	}
+	return q.settle(ctx, tx, id, "NEEDS_ATTENTION", true)
+}
+
 func (q *Queue) finish(ctx context.Context, j *Job, forced string) error {
 	return q.change(ctx, j, true, func(tx *sql.Tx, status string) error {
 		if j.commandRevoked.Load() {
@@ -556,6 +583,7 @@ func (q *Queue) finish(ctx context.Context, j *Job, forced string) error {
 	})
 }
 func (q *Queue) recover(ctx context.Context) error {
+	defer q.Plan.Admit()()
 	tx, e := q.db.BeginTx(ctx, nil)
 	if e != nil {
 		return e

@@ -32,7 +32,7 @@ func (a *API) mqttRoutes(r chi.Router) {
 }
 
 func (a *API) RunMQTT(ctx context.Context) {
-	if p, ok := a.protocol("MQTT"); ok && p.Subscribe != nil {
+	if p, ok := a.protocols["MQTT"]; ok && a.Plan.Installed("mqtt") && p.Subscribe != nil {
 		_ = p.Subscribe(ctx, func(c context.Context, s device.Source, b []byte) error { _, e := a.ingest(c, s, b); return e })
 	}
 }
@@ -42,6 +42,16 @@ func (a *API) subscribeMQTT(ctx context.Context, receive device.Receiver) error 
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
+		changed := a.Plan.Changed()
+		if !a.Plan.Receipt("mqtt") {
+			a.mqtt.Stop()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-changed:
+				continue
+			}
+		}
 		wanted, e := a.recoveryRequest(ctx).mqttEndpoints("")
 		if e == nil {
 			a.mqtt.Reconcile(ctx, wanted, receive)
@@ -49,6 +59,7 @@ func (a *API) subscribeMQTT(ctx context.Context, receive device.Receiver) error 
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-changed:
 		case <-ticker.C:
 		}
 	}

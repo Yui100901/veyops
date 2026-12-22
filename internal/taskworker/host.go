@@ -96,13 +96,15 @@ func (h *Host) Run(ctx context.Context) error {
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		_ = h.queue.release(cleanup)
+		if h.queue.reserved == nil {
+			_ = h.queue.release(cleanup)
+		}
 	}()
 	// Verify both ledger and recovery before reporting readiness.
 	if e := h.queue.recover(ctx); e != nil {
 		return e
 	}
-	if h.queue.ConfigFiles {
+	if h.queue.ConfigFiles && h.queue.Plan.Has("operations") {
 		if e := h.queue.cleanPreviews(ctx); e != nil {
 			return e
 		}
@@ -162,7 +164,7 @@ func (h *Host) Run(ctx context.Context) error {
 			abort()
 			return e
 		}
-		if h.queue.ConfigFiles && time.Since(lastMaintenance) >= 5*time.Minute {
+		if h.queue.ConfigFiles && h.queue.Plan.Has("operations") && time.Since(lastMaintenance) >= 5*time.Minute {
 			if e := h.queue.cleanPreviews(ctx); e != nil {
 				if ctx.Err() != nil {
 					return nil
@@ -192,7 +194,7 @@ func (h *Host) Run(ctx context.Context) error {
 			}
 			lastRecovery = time.Now()
 		}
-		if h.ClaimRecovery != nil && ctx.Err() == nil && h.State().Active < h.maxJobs {
+		if h.ClaimRecovery != nil && h.queue.Plan.Has("containers") && ctx.Err() == nil && h.State().Active < h.maxJobs {
 			work, e := h.ClaimRecovery(ctx)
 			if e != nil {
 				if ctx.Err() != nil {

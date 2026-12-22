@@ -79,7 +79,13 @@ func newRouter(db *store.Store, target *url.URL, enabled map[string]bool, web fs
 	})
 	for route := range routes {
 		if enabled[route] {
-			router.Get(prefix+route, func(w http.ResponseWriter, r *http.Request) { read(w, r, db, route, plan) })
+			router.Get(prefix+route, func(w http.ResponseWriter, r *http.Request) {
+				if !plan.Route("GET", prefix+route) {
+					fail(w, 404, "模块未启用")
+					return
+				}
+				read(w, r, db, route, plan)
+			})
 		}
 	}
 	fallback := func(w http.ResponseWriter, r *http.Request) {

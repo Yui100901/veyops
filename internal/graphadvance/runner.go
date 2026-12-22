@@ -146,6 +146,11 @@ func (r *Runner) advance(ctx context.Context, id string) (string, error) {
 		return "", nil
 	}
 	now := r.now()
+	if run.status == "CANCEL_REQUESTED" && r.HasModule != nil {
+		if err = tx.QueryRowContext(ctx, "select exists(select 1 from module_drain_work w join module_changes c on c.revision=w.revision where w.kind='RUN' and w.work_id=$1 and c.phase='DRAINING')", id).Scan(&run.moduleStop); err != nil {
+			return "", err
+		}
+	}
 	if err = run.checkOperation(ctx, tx, now); err != nil {
 		return "", err
 	}
@@ -225,7 +230,35 @@ func admit(ctx context.Context, tx *sql.Tx, host, id string, now int64) (bool, e
 	return n == 1, err
 }
 
+// DrainCancelled reconciles a previously stopped run only. A disabled step
+// provider is never asked to start work or clean a remote workspace.
+func (r *Runner) DrainCancelled(ctx context.Context, id string) error {
+	tx, e := r.begin(ctx)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	reader := New(r.db)
+	reader.Resource = r.Resource
+	run, e := reader.load(ctx, tx, id, "")
+	if e != nil {
+		return e
+	}
+	if run.status != "CANCEL_REQUESTED" {
+		return nil
+	}
+	run.moduleStop = true
+	if e = run.settle(ctx, tx, r.now()); e != nil {
+		return e
+	}
+	if run.dispatched {
+		return ErrUnsupported
+	}
+	return tx.Commit()
+}
+
 type execution struct {
+	moduleStop                                      bool
 	operationDeadline                               int64
 	resource                                        ResourceHandler
 	resources                                       object

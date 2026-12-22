@@ -78,7 +78,7 @@ async function fixture(driver, work, baseline) {
           await client.end();
         }
       }
-      async function serve(custom, verify, binary = bin, capture) {
+      async function serve(custom, verify, binary = bin, capture, faults) {
         const current = { ...env, ...custom };
         await withHost(
           binary,
@@ -121,6 +121,7 @@ async function fixture(driver, work, baseline) {
             await verify({ origin, login, child, ...admin });
           },
           capture,
+          faults,
         );
       }
       await work({ bin, env, root, cli, sql, serve });

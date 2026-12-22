@@ -57,7 +57,7 @@ func (q *request) socketViews(id string) ([]object, error) {
 		delete(r, "config_json")
 		r["connectPath"] = prefix + "node-wss/" + field(r, "id") + "/connect"
 		h := q.api.sockets.State(field(r, "id"))
-		if !q.api.socketListening {
+		if !q.api.socketListening.Load() {
 			h.State = "NOT_LISTENING"
 		}
 		if r["status"] != "ACTIVE" || r["credentialStatus"] != "ACTIVE" {
