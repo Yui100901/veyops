@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Use a disposable checkout and PostgreSQL cluster. npm ci and the isolated
-# compatibility build are prerequisites for the historical refusal test.
+# compatibility build are prerequisites for the historical gateway tests.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 : "${VEYOPS_TEST_POSTGRES_URL:?Set a disposable PostgreSQL URL with CREATEDB}"
@@ -65,6 +65,17 @@ printf '%s\n' "${cases[@]}" | sort > "$temp/want"
 sed -n 's/^--- PASS: Test\([a-zA-Z0-9]*\) .*/\1/p' "$temp/recovery.log" | sort > "$temp/have"
 diff -u "$temp/want" "$temp/have"
 echo "PASS recovery race suite $(wc -l < "$temp/have")"
+
+# The legacy portal builds Kysely fixtures before Go adopts the test database.
+# Exercise both sides of the delivery-status comparison, including authorization.
+VEYOPS_TEST_DELIVERY_GATEWAY="$VEYOPS_BINARY" node tools/node-management/test-database.cjs \
+  node --test --test-reporter=tap apps/api/dist/tests/portal.test.js | tee "$temp/portal.tap"
+for driver in SQLite PostgreSQL; do
+  grep -Eq "^ok [0-9]+ - $driver portal " "$temp/portal.tap"
+done
+grep -qx '# skipped 0' "$temp/portal.tap"
+echo 'PASS portal delivery status on both databases'
+
 node tools/node-management/examples.cjs
 node tools/platform/recovery/upgrade.cjs
 node tools/platform/upgrade-nodes.cjs

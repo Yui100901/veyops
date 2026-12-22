@@ -74,7 +74,7 @@ bash tools/go-wave7/container-install.sh
 | `.github/workflows/go-migration-baseline.yml` | 基线 | 只在指定冻结版本录制，另由当前 Go 接管副本 |
 | `.github/workflows/go-native.yml` | 原生 | 默认 PR 的 Go 双库、前端和浏览器验收 |
 | `.github/workflows/module-map.yml` | 原生 | 所有 PR 的路由与模块归属 |
-| `.github/workflows/platform-recovery.yml` | 防护 | 独立编译历史数据库服务以确认拒绝在升级后接管 |
+| `.github/workflows/platform-recovery.yml` | 防护 | 单独构建旧版测试依赖，验证双库接管保护和门户交付状态 |
 | `Dockerfile.nest` | 旧库 | 隔离旧依赖和测试入口 |
 | `Dockerfile` | 原生 | 只复制 Go、React 和可选 Agent |
 | `apps/api/package.json` | 对照 | 独立锁和测试命令，无默认启动入口 |
@@ -162,6 +162,7 @@ bash tools/go-wave7/container-install.sh
 | `tools/platform/legacy-guard.cjs` | 防护 | 空任务临时库，拒绝旧 API 和独立 Worker |
 | `tools/platform/native-start.cjs` | 原生 | 只运行默认入口并核实进程 |
 | `tools/platform/native-ui.cjs` | 原生 | 使用独立 Go 主机与 Chromium |
+| `tools/platform/recovery/acceptance.sh` | 对照 | 从原门户经 Go 网关对照交付记录、权限和归档过滤，仅迁移临时测试库 |
 | `tools/runtime.cjs` | 原生 | 构建、迁移、开发、启动与测试 |
 
 ## 逐文件测试对应

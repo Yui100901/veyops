@@ -7,6 +7,11 @@ on:
       - internal/backup/**
       - internal/taskworker/queue*.go
       - internal/control/node_wss*.go
+      - internal/control/project_workspace.go
+      - internal/control/service_delivery_status.go
+      - apps/api/src/tests/helpers/go-gateway.ts
+      - apps/api/src/tests/helpers/graph-gateway.ts
+      - apps/api/src/tests/portal.test.ts
       - docs/node-api.md
       - tools/node-management/**
       - tools/platform/recovery/**
@@ -51,7 +56,7 @@ jobs:
           fi
           echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
           echo "VEYOPS_CHROMIUM_EXECUTABLE=$(command -v google-chrome)" >> "$GITHUB_ENV"
-      - name: Install default dependencies and build legacy database refusal fixture separately
+      - name: Install default dependencies and build the isolated legacy test suite
         run: |
           npm ci
           npm run compat:build

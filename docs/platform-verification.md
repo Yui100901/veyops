@@ -32,7 +32,7 @@ npm run compat:build
 bash tools/platform/recovery/acceptance.sh
 ```
 
-表中 `Test…` 名称可替换上述 `-run` 正则中的用例名，确认日志中有对应的顶层 `PASS`。脚本名相对于 `tools/platform/`，用 `node` 运行并保留表中的参数。测试程序会构建临时 Broker 和设备客户端，也可指定同修订的 `MQTT_LAB` 和 `WSS_CLIENT`。历史拒绝接管测试才需要另建兼容工作区，详见[旧版验证清单](legacy-validation.md#从干净检出复验)。
+表中 `Test…` 名称可替换上述 `-run` 正则中的用例名，确认日志中有对应的顶层 `PASS`。脚本名相对于 `tools/platform/`，用 `node` 运行并保留表中的参数。测试程序会构建临时 Broker 和设备客户端，也可指定同修订的 `MQTT_LAB` 和 `WSS_CLIENT`。历史接管保护与门户网关测试需要另建兼容工作区，详见[旧版验证清单](legacy-validation.md#从干净检出复验)。
 
 ## 工单、实现和复验入口
 
@@ -98,12 +98,13 @@ bash tools/platform/recovery/acceptance.sh
 | `pg_restore` 将版本 14 的批次约束展开，旧指纹比对误报 | `d5f77e7c` 只接受等价写法。实际转储恢复成功，边界从 100 改为 101 后仍拒绝 |
 | SQLite 并发迁移一度报 `SQLITE_BUSY` | `ff406927` 在首条迁移 SQL 前有限等待写锁，可取消。`TestMigration` 和 `TestSQLiteMigrationLock` 以竞态检测连续运行三轮通过 |
 | 默认安装清单未随旧备份保存，可能导致恢复时启用全量 | `de8a40d3` 验证新备份原样恢复、旧格式兼容、拒绝异常清单、符号链接、篡改和覆盖。外部清单须另存 |
+| 旧门户通过 Go 网关读取交付状态时返回 500 | `deployment-config` 对照测试库缺少第 18 版的工作台表。测试初始化后、启动 Go 路由前执行迁移，原有 SQLite 和 PostgreSQL 用例均通过。恢复脚本要求两库各自成功且无跳过 |
 | 接入文档已有 19 个示例，原断言仍计 17 个 | `bb7f1326` 补上动态筛选和分批执行两项，并使恢复作业校验完整数量 |
 
 ## 条件跳过
 
 - 上述原生作业的 21 个顶层跳过包含 14 个需要 Docker 的测试、镜像换标、Gitea 两项、OpenSSH、受限文件系统和两个仅供子进程使用的入口。`TestProtectionScanChild` 与 `TestCrashWorkerFixture` 由 `TestProtectionScheduleRestart` 和 `TestRecoveryAfterProcessTermination` 按需拉起。另有 `TestAuthorizationNoticeLock/sqlite` 子用例只检查 PostgreSQL 行锁，SQLite 分支不适用。顶层与子用例分别统计。
-- 旧套件的 20 个条件跳过按原日志保留。#495 启用 6 个作业，#496 启用 3 个，各另有 5 个工作流入口按条件跳过。条件跳过、手动工作流和未提供服务的专项均不计为通过。
+- 旧套件的 20 个条件跳过按原日志保留。其中 15 项在 Docker 与 SSH 专项通过。本地另有 4 项通过，分别是局域网 HTTP 与 TLS、Go 工具回执去重、执行图配对和三台隔离容器的 PostgreSQL 异机恢复。未配置真实模型服务，外部模型故障修复用例未运行。#495 启用 6 个作业，#496 启用 3 个，各另有 5 个工作流入口按条件跳过。条件跳过、手动工作流和未提供服务的专项均不计为通过。
 
 ## 真实环境与未覆盖项
 
