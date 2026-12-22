@@ -1,0 +1,48 @@
+name: Installation scenarios
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - tools/platform/**
+      - tools/node-management/**
+      - internal/control/platform_delivery_test.go
+      - internal/control/graph_path_run_test.go
+      - internal/control/runtime_logs_test.go
+      - .github/workflows/platform-scenarios.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scenarios:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      VEYOPS_TEST_POSTGRES_URL: postgres://postgres:fixture@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Run five scenarios with isolated devices and check all 20 results
+        run: |
+          export VEYOPS_CHROMIUM_EXECUTABLE="$(command -v google-chrome)"
+          bash tools/platform/scenarios/acceptance.sh
+      - name: Save scenario IDs and results
+        uses: actions/upload-artifact@v4
+        with:
+          name: scenario-records
+          path: artifacts/scenarios-*/*.json
+          if-no-files-found: error
+          retention-days: 14

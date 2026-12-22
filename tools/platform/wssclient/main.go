@@ -52,7 +52,15 @@ func run() error {
 		defer stop()
 		return wsjson.Write(w, c, v)
 	}
-	caps := []object{{"key": "climate.report", "version": 1, "purposes": []string{"REPORT"}}, {"key": "light.dim", "version": 1, "purposes": []string{"DISPATCH", "RECEIPT"}}}
+
+	manual := os.Getenv("VEYOPS_DEVICE_MANUAL") == "1"
+	action, report := "light.dim", "climate.report"
+	// The manual simulator consumes and produces raw protocol frames. Its
+	// declared capabilities must match the nodes created by the scenario.
+	if manual && os.Getenv("VEYOPS_DEVICE_ACTION") != "" && os.Getenv("VEYOPS_DEVICE_REPORT") != "" {
+		action, report = os.Getenv("VEYOPS_DEVICE_ACTION"), os.Getenv("VEYOPS_DEVICE_REPORT")
+	}
+	caps := []object{{"key": report, "version": 1, "purposes": []string{"REPORT"}}, {"key": action, "version": 1, "purposes": []string{"DISPATCH", "RECEIPT"}}}
 	if err := write(object{"type": "HELLO", "protocolVersion": 1, "externalId": id, "capabilities": caps}); err != nil {
 		return err
 	}
@@ -62,7 +70,6 @@ func run() error {
 	}
 	out := json.NewEncoder(os.Stdout)
 	_ = out.Encode(welcome)
-	manual := os.Getenv("VEYOPS_DEVICE_MANUAL") == "1"
 	if manual {
 		go func() {
 			defer cancel()

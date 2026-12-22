@@ -30,10 +30,14 @@ type acl struct {
 
 func (h *acl) ID() string           { return "per-device" }
 func (h *acl) Provides(b byte) bool { return b == mqtt.OnACLCheck || b == mqtt.OnConnectAuthenticate }
+func labDevice(name string) bool {
+	return name == "lamp-a" || name == "lamp-b" || name == "sensor-a" || name == "sensor-b"
+}
+
 func (h *acl) OnConnectAuthenticate(_ *mqtt.Client, p packets.Packet) bool {
 	name := string(p.Connect.Username)
 	v := os.Getenv("LAB_" + name)
-	return (name == "platform" || name == "lamp-a" || name == "lamp-b") && len(v) > 10 && string(p.Connect.Password) == v
+	return (name == "platform" || labDevice(name)) && len(v) > 10 && string(p.Connect.Password) == v
 }
 func (h *acl) OnACLCheck(c *mqtt.Client, topic string, write bool) bool {
 	name := string(c.Properties.Username)
@@ -45,7 +49,7 @@ func (h *acl) OnACLCheck(c *mqtt.Client, topic string, write bool) bool {
 		}
 	}
 	id, kind := h.config.Decode(topic)
-	if kind == "" || id != "lamp-a" && id != "lamp-b" {
+	if kind == "" || !labDevice(id) {
 		return false
 	}
 	if name == "platform" {

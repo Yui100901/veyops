@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { account, withSSHServer } from '../node-management/fixtures.cjs';
 import { withNodeSession } from '../node-management/host.cjs';
 import { eventually, fixture } from './fixture.cjs';
+import { record as saveProof } from './scenarios/fixture.cjs';
 
 const reduced = 'core,access,resources,nodes,credentials,servers,monitor,logs,notifications';
 const unit = 'room-light.service';
@@ -31,7 +32,9 @@ const checkViewer = async ({ page, context }, monitor, server) => {
   }
 };
 
-async function verify(driver) {
+async function verify(driver, preset) {
+  const full = preset === 'full';
+  const proof = { driver, preset, scenario: 'monitor', roles: ['ADMIN', 'VIEWER'] };
   await fixture(driver, async ({ bin, env, sql, serve }) => {
     let running = true,
       monitor,
@@ -81,7 +84,7 @@ async function verify(driver) {
       '只读系统服务',
       async (ssh) => {
         record('room-light initial snapshot');
-        const selection = { VEYOPS_MODULES: reduced };
+        const selection = { VEYOPS_MODULES: '', VEYOPS_PRESET: preset, VEYOPS_MODULE_FILE: '' };
         await withNodeSession(bin, { ...env, ...selection }, async (ctx) => {
           const { page, post, get, fit, snap } = ctx;
           const requests = [],
@@ -94,7 +97,15 @@ async function verify(driver) {
           const caps = await get('modules');
           for (const t of ['SampleServices', 'CollectDueServiceLogs', 'ExtractLogs'])
             assert.ok(caps.timers.includes(t), t);
-          assert.ok(!caps.timers.some((t) => /Graph|Address|Discover|External|Flow/.test(t)));
+          proof.modules = [...caps.enabled].sort();
+          if (full) {
+            assert.ok(
+              ['monitor', 'projects', 'delivery', 'flows'].every((m) => caps.enabled.includes(m)),
+            );
+          } else {
+            assert.deepEqual(proof.modules, reduced.split(',').sort());
+            assert.ok(!caps.timers.some((t) => /Graph|Address|Discover|External|Flow/.test(t)));
+          }
           const credential = await post('credentials', ssh.credentialInput);
           host = (
             await post('servers', {
@@ -111,7 +122,7 @@ async function verify(driver) {
             .getByRole('region', { name: '选择已有实例' })
             .getByRole('button', { name: /room-light.service/ })
             .click();
-          assert.equal(await page.getByText('关联项目（可选）').count(), 0);
+          if (!full) assert.equal(await page.getByText('关联项目（可选）').count(), 0);
           await page.getByLabel('服务名称').fill(name);
           await page.getByLabel('异常告警').check();
           await page.getByLabel('采集日志').check();
@@ -159,9 +170,24 @@ async function verify(driver) {
           await page.getByText(unit, { exact: false }).first().waitFor();
           await page.goto('/#/notifications');
           await page.getByText(new RegExp(name)).first().waitFor();
-          await snap(driver + '-notice');
+          await snap(driver + '-' + preset + '-notice');
           await refresh('RUNNING');
-          assert.ok((await get(base + '/events')).items.some((e) => e.kind === 'RECOVERED'));
+          const recovered = (await get(base + '/events')).items.find((e) => e.kind === 'RECOVERED');
+          assert.ok(recovered?.id && stopped.id);
+          const audit = await sql(
+            'select id from audit_logs where resource_id=? and action=?',
+            monitor,
+            'service_monitor.create',
+          );
+          assert.equal(audit.length, 1);
+          Object.assign(proof, {
+            server: host,
+            monitor,
+            location,
+            stopped: stopped.id,
+            recovered: recovered.id,
+            auditId: audit[0].id,
+          });
           const count = async () =>
             (await get('notifications')).items.filter((n) => n.stage === 'SERVICE_MONITOR').length;
           assert.equal(await count(), 2);
@@ -190,7 +216,7 @@ async function verify(driver) {
             .getByText(/room-light initial snapshot/)
             .first()
             .waitFor();
-          await snap(driver + '-logs');
+          await snap(driver + '-' + preset + '-logs');
           await page.setViewportSize({ width: 390, height: 845 });
           await fit();
           const hit = (await get('resources/search?kind=MONITOR&q=' + encodeURIComponent(name)))
@@ -201,14 +227,15 @@ async function verify(driver) {
             '#/service-management/' + monitor,
           );
           assert.deepEqual(errors, []);
-          assert.deepEqual(
-            requests.filter((r) =>
-              /\/(projects|execution-graph|delivery|deployments|artifacts|operations)(\/|$)/.test(
-                r,
+          if (!full)
+            assert.deepEqual(
+              requests.filter((r) =>
+                /\/(projects|execution-graph|delivery|deployments|artifacts|operations)(\/|$)/.test(
+                  r,
+                ),
               ),
-            ),
-            [],
-          );
+              [],
+            );
           assert.equal(
             (await sql("select id from projects where id<>'00000000-0000-4f70-8000-000000000001'"))
               .length,
@@ -216,10 +243,14 @@ async function verify(driver) {
           );
           console.log(
             driver,
-            'PASS only monitor + log + alerts, browser selection, stopped/recovered, maintenance, viewer denied',
+            preset,
+            'browser selection, stopped/recovered, maintenance, viewer denied',
           );
         });
-        await serve({}, async ({ get, post }) => {
+        assert.ok(ssh.dispatched.some((s) => s.includes('journalctl')));
+        assert.ok(!ssh.dispatched.some((s) => /\b(restart|stop|start)\b/.test(s)));
+        if (full) return;
+        await serve({ VEYOPS_PRESET: 'full' }, async ({ get, post }) => {
           const p = await post('projects', {
             name: '受控交付',
             slug: 'delivery',
@@ -302,7 +333,7 @@ async function verify(driver) {
             'RUNNING',
           );
         });
-        await serve({}, async ({ get }) => {
+        await serve({ VEYOPS_PRESET: 'full' }, async ({ get }) => {
           const restored = await get('service-monitors/' + linked);
           assert.equal(restored.projectId, project);
           assert.equal(restored.serviceId, linked);
@@ -331,6 +362,7 @@ async function verify(driver) {
         });
         assert.ok(ssh.dispatched.some((s) => s.includes('journalctl')));
         assert.ok(!ssh.dispatched.some((s) => /\b(restart|stop|start)\b/.test(s)));
+        proof.linkedMonitor = linked;
         console.log(
           driver,
           'PASS full -> standalone -> full, no stray sample or detached project link',
@@ -339,5 +371,12 @@ async function verify(driver) {
       respond,
     );
   });
+  await saveProof(proof);
 }
-for (const driver of ['sqlite', 'postgres']) await verify(driver);
+const args = process.argv.slice(2),
+  drivers = args.filter((s) => !s.startsWith('--'));
+for (const driver of drivers.length ? drivers : ['sqlite', 'postgres']) {
+  assert.ok(['sqlite', 'postgres'].includes(driver));
+  if (!args.includes('--full')) await verify(driver, 'monitor');
+  if (!args.includes('--reduced')) await verify(driver, 'full');
+}

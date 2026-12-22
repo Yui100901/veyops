@@ -108,7 +108,7 @@ Go 版先按[安装说明](docs/go-install.md)启用可选 Agent，再由管理�
 一个节点可以加入多个组。**混合组用于查找和查看。整组控制要求组内所有节点类型相同，且有共同可执行的批量动作。** 筛选或翻页不改变整组范围。确认前可核对完整名单和参数限制，任务中心按节点展示结果。
 
 - [接入和操作指南](docs/用户使用手册.md#2-管理节点与节点组) · [API 与设备接入示例](docs/node-api.md)
-- [升级与回退](docs/node-upgrade.md) · [权限边界](docs/resource-access.md#节点资源边界) · [双库验收](docs/node-acceptance.md)
+- [升级与回退](docs/node-upgrade.md) · [权限边界](docs/resource-access.md#节点资源边界) · [双库验收](docs/node-acceptance.md) · [五种安装组合的联合验收](docs/platform-acceptance.md)
 
 ### 服务器工具
 
