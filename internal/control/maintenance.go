@@ -79,7 +79,7 @@ func (q *request) windowCoverage(o object) (windowCoverage, error) {
 	for _, r := range rows {
 		c.Servers = append(c.Servers, windowHost{field(r, "id"), field(r, "name")})
 	}
-	rows, e = q.rows(`select l.id,l.server_id,m.id as monitor_id,m.name,l.type from service_log_sources l join service_monitors m on m.id=l.monitor_id left join projects p on p.id=m.project_id left join services s on s.id=m.service_id where p.deleted_at is null and s.archived_at is null and l.monitor_enabled=1 and l.removed_at is null and l.server_id in (select id from (`+hosts+`) eligible_hosts) order by l.id`, hostArg)
+	rows, e = q.rows(`select l.id,l.server_id,m.id as monitor_id,m.name,l.type from service_log_sources l join `+q.monitorView()+` m on m.id=l.monitor_id where l.monitor_enabled=1 and l.removed_at is null and l.server_id in (select id from (`+hosts+`) eligible_hosts) order by l.id`, hostArg)
 	if e != nil {
 		return c, e
 	}

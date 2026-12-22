@@ -36,7 +36,7 @@ func (q *request) planEvent(id string, hosts []sshTarget) error {
 		return nil
 	}
 	var host string
-	e := q.row(`select l.server_id from service_monitor_events e join service_log_sources l on l.id=e.location_id join service_monitors m on m.id=l.monitor_id join servers h on h.id=l.server_id left join projects p on p.id=m.project_id left join services s on s.id=m.service_id where e.id=? and e.kind<>'HOST_RECOVERED' and p.deleted_at is null and s.archived_at is null`, id).Scan(&host)
+	e := q.row("select l.server_id"+q.incidentFrom()+"where e.id=? and "+visibleIncident, id).Scan(&host)
 	if errors.Is(e, sql.ErrNoRows) {
 		return reject(404, "该监控事件已不可用")
 	}

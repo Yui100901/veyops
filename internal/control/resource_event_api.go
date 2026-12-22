@@ -70,6 +70,11 @@ func (q *request) eventTimeline() (any, error) {
 		where = "v.source_kind='NODE' and v.source_id=?"
 		args = []any{id}
 	case monitor != "":
+		if ok, err := q.monitorExists(monitor); err != nil {
+			return nil, err
+		} else if !ok {
+			return nil, reject(404, "监控资源不存在或已归档")
+		}
 		where = "v.source_kind='MONITOR' and v.source_id=?"
 		args = []any{monitor}
 	case project != "":

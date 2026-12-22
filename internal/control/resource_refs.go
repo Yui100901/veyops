@@ -47,7 +47,8 @@ func parseResourceRef(raw any) (resourceRef, error) {
 type refProvider func(*request, resourceEntries, []string) error
 
 var refProviders = map[string]refProvider{
-	"NODE": (*request).resolveNodeRefs, "NODE_GROUP": (*request).resolveGroupRefs,
+	"MONITOR": (*request).resolveMonitorRefs,
+	"NODE":    (*request).resolveNodeRefs, "NODE_GROUP": (*request).resolveGroupRefs,
 	"GATEWAY": (*request).resolveGatewayRefs, "CONTAINER": (*request).resolveContainerRefs,
 }
 

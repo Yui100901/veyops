@@ -1,3 +1,4 @@
+import { useModule } from '../../modules';
 import { useEffect, useState } from 'react';
 import { Pencil, Plus, ScrollText } from 'lucide-react';
 import { navigate, useResource } from '../../api';
@@ -58,6 +59,7 @@ function registeredMatches(s: ServiceMonitorRecord, filters: ServiceFilters) {
 }
 
 function RegisteredServices({ filters, canEdit }: { filters: ServiceFilters; canEdit: boolean }) {
+  const withLogs = useModule('logs');
   const list = useResource<{ items: ServiceMonitorRecord[] }>('/service-monitors', 15000);
   const rows = (list.data?.items ?? []).filter((s) => registeredMatches(s, filters));
   return (
@@ -116,10 +118,15 @@ function RegisteredServices({ filters, canEdit }: { filters: ServiceFilters; can
                     <a className="button secondary small" href={'#' + serviceInstancesPath(s.id)}>
                       实例管理
                     </a>
-                    <a className="button secondary small" href={'#' + serviceMonitorLogPath(s.id)}>
-                      <ScrollText size={15} />
-                      查看日志
-                    </a>
+                    {withLogs && (
+                      <a
+                        className="button secondary small"
+                        href={'#' + serviceMonitorLogPath(s.id)}
+                      >
+                        <ScrollText size={15} />
+                        查看日志
+                      </a>
+                    )}
                     {canEdit && (
                       <a
                         className="button secondary small edit-action"
@@ -148,7 +155,8 @@ export function ServiceManagementList({
   params: URLSearchParams;
 }) {
   const { servers, groups } = useBatchTargetResources();
-  const projects = useResource<Project[]>('/projects');
+  const linked = useModule('delivery');
+  const projects = useResource<Project[]>(linked ? '/projects' : null);
   const serverId = params.get('serverId') || '';
   const sourceEvent = params.get('eventId');
   const origin = useResource<{ id: string; monitorId: string; locationId: string }>(
@@ -164,7 +172,7 @@ export function ServiceManagementList({
     type: type === 'DOCKER' || type === 'SYSTEMD' ? type : '',
     status: params.get('status') || '',
     monitoring: params.get('monitoring') || '',
-    projectId: params.get('projectId') || '',
+    projectId: linked ? params.get('projectId') || '' : '',
   };
   function select(key: string, value: string) {
     const next = new URLSearchParams(params);
@@ -249,16 +257,18 @@ export function ServiceManagementList({
             <option value="off">未启用</option>
           </select>
         </Field>
-        <Field label="关联项目">
-          <select value={filters.projectId} onChange={(e) => select('projectId', e.target.value)}>
-            <option value="">全部项目</option>
-            {projects.data?.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </Field>
+        {linked && (
+          <Field label="关联项目">
+            <select value={filters.projectId} onChange={(e) => select('projectId', e.target.value)}>
+              <option value="">全部项目</option>
+              {projects.data?.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
         <Field label="关键词">
           <input
             type="search"
@@ -267,7 +277,13 @@ export function ServiceManagementList({
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.nativeEvent.isComposing) select('q', q);
             }}
-            placeholder={serverId ? '名称、镜像、项目或服务' : '服务、运行名、项目或服务器'}
+            placeholder={
+              !linked
+                ? '服务、运行名或主机'
+                : serverId
+                  ? '名称、镜像、项目或服务'
+                  : '服务、运行名、项目或服务器'
+            }
           />
         </Field>
       </div>

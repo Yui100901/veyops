@@ -31,6 +31,9 @@ func (q *request) monitorDetail() (any, error) {
 	if len(rows) != 0 {
 		return rows[0], nil
 	}
+	if !q.monitorProjects() {
+		return nil, reject(404, "监控资源不存在或已归档")
+	}
 	// Project services can open the monitor editor before a configuration exists.
 	rows, err = q.rows(`select s.id,s.name,s.project_id as "projectId",s.id as "serviceId",
 		p.name as "projectName",s.name as "serviceName",s.runtime_name as "runtimeName",0 as revision
@@ -48,13 +51,13 @@ func (q *request) monitorDetail() (any, error) {
 
 func (q *request) monitorResources(id string) ([]object, error) {
 	query := `select m.id,m.name,m.project_id as "projectId",m.service_id as "serviceId",m.runtime_name as "runtimeName",
-		m.revision,s.name as "serviceName",p.name as "projectName",l.id as location,l.server_id,h.name as host,
+		m.revision,m.service_label as "serviceName",m.project_label as "projectName",l.id as location,l.server_id,h.name as host,
 		l.type,l.selector_json,l.enabled,l.monitor_enabled,l.alerts_enabled,
 		o.status,o.checked_at,o.message,o.instances_json
-		from service_monitors m left join services s on s.id=m.service_id left join projects p on p.id=m.project_id
+		from ` + q.monitorView() + ` m
 		left join service_log_sources l on l.monitor_id=m.id and l.removed_at is null
 		left join servers h on h.id=l.server_id left join service_monitor_observations o on o.location_id=l.id
-		where s.archived_at is null and p.deleted_at is null`
+		where 1=1`
 	args := []any{}
 	if id != "" {
 		query += " and m.id=?"

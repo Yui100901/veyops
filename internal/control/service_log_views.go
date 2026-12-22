@@ -25,20 +25,16 @@ func (q *request) logScope() (string, string, error) {
 		return "", "", e
 	}
 	project := chi.URLParam(q.Request, "project")
-	sql := "select exists(select 1 from services s join projects p on p.id=s.project_id where s.id=? and s.archived_at is null and p.deleted_at is null"
-	args := []any{service}
-	if project != "" {
+	var ok bool
+	if project == "" {
+		ok, e = q.monitorExists(service)
+	} else if q.monitorProjects() {
 		if _, e = resourceParam(q, "project"); e != nil {
 			return "", "", e
 		}
-		sql += " and p.id=?)"
-		args = append(args, project)
-	} else {
-		sql += ") or exists(select 1 from service_monitors m left join services s on s.id=m.service_id left join projects p on p.id=m.project_id where m.id=? and s.archived_at is null and p.deleted_at is null)"
-		args = append(args, service)
+		e = q.row(`select exists(select 1 from services s join projects p on p.id=s.project_id where s.id=? and s.archived_at is null and p.deleted_at is null and p.id=?)`, service, project).Scan(&ok)
 	}
-	var ok bool
-	if e = q.row(sql, args...).Scan(&ok); e != nil {
+	if e != nil {
 		return "", "", e
 	}
 	if !ok {

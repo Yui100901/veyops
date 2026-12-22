@@ -47,7 +47,7 @@ func (q *request) resolveGatewayRefs(entries resourceEntries, ids []string) erro
 // not delete either resource or reassign a reference to a matching name.
 func (q *request) resourceHostServices(entries resourceEntries, column string, ids []string) error {
 	rows, e := q.rows(`select distinct rel.server_id,rel.service_id from (
- select l.server_id,m.service_id from service_log_sources l join service_monitors m on m.id=l.monitor_id where l.removed_at is null
+ select l.server_id,m.service_id from service_log_sources l join `+q.monitorView()+` m on m.id=l.monitor_id where l.removed_at is null
  union select t.server_id,c.service_id from service_environment_configs c
  join deployment_target_servers t on t.target_id=c.target_id join environments env on env.id=c.environment_id where env.archived_at is null
  ) rel join nodes n on n.server_id=rel.server_id join services s on s.id=rel.service_id join projects p on s.project_id=p.id
@@ -117,9 +117,9 @@ func (q *request) containerProjection() string {
 	}
 	return `select l.id || '/' || (i.value->>'id') as id,l.id as location_id,l.monitor_id,l.server_id,
  i.value->>'name' as name,i.value->>'state' as state from service_monitor_observations o
- join service_log_sources l on l.id=o.location_id join service_monitors m on m.id=l.monitor_id
- join nodes n on n.server_id=l.server_id left join projects p on m.project_id=p.id left join services s on s.id=m.service_id ` + expand + `
- where l.type='DOCKER' and l.removed_at is null and n.state<>'REMOVED' and p.deleted_at is null and s.archived_at is null and (i.value->>'id')<>''`
+ join service_log_sources l on l.id=o.location_id join ` + q.monitorView() + ` m on m.id=l.monitor_id
+ join nodes n on n.server_id=l.server_id ` + expand + `
+ where l.type='DOCKER' and l.removed_at is null and n.state<>'REMOVED' and (i.value->>'id')<>''`
 }
 func (q *request) resolveContainerRefs(entries resourceEntries, ids []string) error {
 	return q.resourceContainers(entries, "id", ids)

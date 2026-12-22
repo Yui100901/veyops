@@ -23,7 +23,7 @@ func (a *API) incidentHistory(r chi.Router) {
 				return nil, e
 			}
 			fields := `select e.id,m.id as "monitorId",l.id as "locationId"`
-			from := incidentEvent
+			from := q.incidentFrom()
 			filter := "e.id=?"
 			if response {
 				from += " join service_monitor_responses r on r.event_id=e.id "
@@ -50,8 +50,7 @@ func (q *request) incidentEventHistory() (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	var exists bool
-	e = q.row(`select exists(select 1 from service_monitors m left join services s on s.id=m.service_id left join projects p on p.id=m.project_id where m.id=? and s.archived_at is null and p.deleted_at is null union all select 1 from services s join projects p on p.id=s.project_id where s.id=? and s.archived_at is null and p.deleted_at is null)`, id, id).Scan(&exists)
+	exists, e := q.monitorExists(id)
 	if e != nil {
 		return nil, e
 	}
@@ -89,7 +88,7 @@ func (q *request) incidentEventHistory() (any, error) {
 		where += " and (e.created_at<? or (e.created_at=? and e.id<?))"
 		args = append(args, at, at, after)
 	}
-	rows, e := q.rows(`select m.id as "monitorId",m.name as "monitorName",l.id as "locationId",h.id as "serverId",h.name as "serverName",l.type,m.project_id as "projectId",p.name as "projectName",m.service_id as "serviceId",e.id,e.kind,e.status,e.level,e.message,e.created_at as "createdAt",e.instances_json`+incidentEvent+" where "+where+" order by e.created_at desc,e.id desc limit ?", append(args, limit+1)...)
+	rows, e := q.rows(`select m.id as "monitorId",m.name as "monitorName",l.id as "locationId",h.id as "serverId",h.name as "serverName",l.type,m.project_id as "projectId",m.project_label as "projectName",m.service_id as "serviceId",e.id,e.kind,e.status,e.level,e.message,e.created_at as "createdAt",e.instances_json`+q.incidentFrom()+" where "+where+" order by e.created_at desc,e.id desc limit ?", append(args, limit+1)...)
 	if e != nil {
 		return nil, e
 	}
@@ -113,7 +112,7 @@ func (q *request) incidentEventHistory() (any, error) {
 		ids = append(ids, id)
 		byID[id] = row
 	}
-	if len(ids) > 0 {
+	if q.api.Plan.Has("operations") && q.api.Plan.Has("flows") && len(ids) > 0 {
 		actions, e := q.rows(`select r.event_id as "eventId",r.plan_id as "planId",p.name as "planName",r.run_id as "runId",f.project_id as "projectId",r.task_id as "taskId" from service_monitor_responses r join operation_plans p on p.id=r.plan_id left join execution_flow_runs f on f.id=r.run_id where r.event_id in(`+q.listParam()+") order by r.created_at,r.id", encode(ids))
 		if e != nil {
 			return nil, e

@@ -29,11 +29,22 @@ func (p *Plan) Route(method, pattern string) bool {
 		return true
 	}
 	owner, ok := routeOwners[method+" "+pattern]
+	// A read-only runtime inventory is shared with the monitor picker.
+	// Never expose config, live logs or actions through this exception.
+	if ok && method == "GET" && pattern == "/api/v1/servers/{id}/runtime-services" && p.Has("monitor") {
+		return true
+	}
 	if !ok || !p.Has(owner) {
 		return false
 	}
 	path := strings.TrimPrefix(pattern, "/api/v1/")
 	switch {
+	case owner == "monitor" && path == "service-monitor-events/{id}/changes":
+		return p.Has("delivery")
+	case owner == "monitor" && strings.HasPrefix(path, "service-monitor-responses/"):
+		return p.Has("operations") && p.Has("flows")
+	case owner == "monitor" && (strings.Contains(path, "external-jobs") || strings.Contains(path, "/discovery") || strings.HasPrefix(path, "service-addresses/") || strings.HasSuffix(path, "/workspace/monitors")):
+		return p.Has("delivery")
 	case (strings.HasPrefix(path, "projects/") || strings.HasPrefix(path, "ai/policies/projects/")) && !p.Has("projects"):
 		return false
 	case strings.HasPrefix(path, "projects/") && strings.Contains(path, "/resources/grants/") && strings.Contains(path, "/actions/"):

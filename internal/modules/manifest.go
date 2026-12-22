@@ -42,7 +42,7 @@ func Definitions() []Definition {
 	add("flows", "执行链", "projects", "delivery operations actions events telemetry logs notifications", "compile run trigger decision")
 	add("containers", "容器与镜像", "servers", "", "inventory image")
 	add("delivery", "构建与发布", "flows servers", "containers", "git build release approve rollback")
-	add("monitor", "服务监控", "servers", "notifications projects", "sample alert maintenance")
+	add("monitor", "服务监控", "servers", "notifications projects delivery logs operations containers", "sample alert maintenance")
 	add("logs", "日志", "resources", "monitor nodes https mqtt wss events telemetry", "logs.read logs.collect")
 	add("notifications", "通知", "access", "credentials", "inbox mail")
 	add("ai", "AI 助手", "credentials", "operations flows delivery containers", "agent")
@@ -207,6 +207,8 @@ func (p *Plan) Allows(kind, name string) bool {
 		return false
 	}
 	switch kind + " " + name {
+	case "timer SampleDueAddresses", "timer DiscoverRuntimes", "timer AdvanceExternalJobs", "legacy address-sampling", "legacy runtime-discovery", "legacy external-jobs", "subscription external.receipt":
+		return p.Has("delivery")
 	case "timer CollectDueServiceLogs", "timer PruneServiceLogs":
 		return p.Has("monitor")
 	case "subscription device.log":

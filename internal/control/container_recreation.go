@@ -28,11 +28,9 @@ func (q *request) checkRecreationBinding(t sshTarget, p recreationPlan, actor st
 		return nil
 	}
 	rows, err := q.rows(`select l.id as "locationId",m.revision as "monitorRevision",m.id as "monitorId",
-		s.id as "serviceId",p.id as "projectId"
-		from service_log_sources l join service_monitors m on m.id=l.monitor_id
-		left join services s on s.id=m.service_id left join projects p on p.id=m.project_id
+		m.service_id as "serviceId",m.project_id as "projectId"
+		from service_log_sources l join `+q.monitorView()+` m on m.id=l.monitor_id
 		where l.id=? and l.server_id=? and l.type='DOCKER' and l.removed_at is null
-		and s.archived_at is null and p.deleted_at is null
 		and exists(select 1 from users where id=? and status='ACTIVE' and role in ('ADMIN','OPERATOR'))`, p.LocationID, t.ID, actor)
 	if err != nil {
 		return err

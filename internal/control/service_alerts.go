@@ -117,6 +117,9 @@ func (q *request) serviceEvents(c serviceClaim, v runtimeReading, at int64, enab
 	return nil
 }
 func (q *request) notifyServiceEvent(id string, at int64) error {
+	if !q.api.Plan.Has("notifications") {
+		return nil
+	}
 	users, e := q.rows("select id from users where status='ACTIVE' and role in ('ADMIN','OPERATOR','VIEWER')")
 	if e != nil {
 		return e
@@ -130,7 +133,7 @@ func (q *request) notifyServiceEvent(id string, at int64) error {
 }
 func (q *request) hasOutageMember(server, root string) (bool, error) {
 	var any bool
-	e := q.row("select exists(select 1"+activeServiceLocations+" and l.server_id=? and l.alerts_enabled=1 and exists(select 1 from service_monitor_events e join service_monitor_observations o on o.location_id=e.location_id where e.location_id=l.id and e.host_event_id=? and e.kind='UNREACHABLE' and e.host_recovered_at is null and o.status in ('PENDING','UNKNOWN','UNREACHABLE')))", server, root).Scan(&any)
+	e := q.row("select exists(select 1"+q.liveLocations()+" and l.server_id=? and l.alerts_enabled=1 and exists(select 1 from service_monitor_events e join service_monitor_observations o on o.location_id=e.location_id where e.location_id=l.id and e.host_event_id=? and e.kind='UNREACHABLE' and e.host_recovered_at is null and o.status in ('PENDING','UNKNOWN','UNREACHABLE')))", server, root).Scan(&any)
 	return any, e
 }
 func (q *request) startServiceOutage(server, id string, at int64) error {

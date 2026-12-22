@@ -1,3 +1,4 @@
+import { useModule } from '../../modules';
 import { EventChanges } from './EventChanges';
 import { useState } from 'react';
 import { formatTime, message, post, useResource } from '../../api';
@@ -13,6 +14,8 @@ interface Instance {
   associations: { locationId: string | null }[];
 }
 export function MonitorEventDetail({ event, canEdit }: { event: MonitorEvent; canEdit: boolean }) {
+  const withOps = useModule('operations');
+  const withDelivery = useModule('delivery');
   const inventory = useResource<{ items: Instance[]; errors: { message: string }[] }>(
     '/servers/' + encodeURIComponent(event.serverId) + '/runtime-services?type=' + event.type,
   );
@@ -74,7 +77,7 @@ export function MonitorEventDetail({ event, canEdit }: { event: MonitorEvent; ca
         )
       )}
       <IncidentCollaboration key={event.id} id={event.id} canEdit={canEdit} />
-      {canEdit && (
+      {withOps && canEdit && (
         <a
           className="button secondary small"
           href={'#/operations/tasks?' + new URLSearchParams({ eventId: event.id })}
@@ -82,7 +85,7 @@ export function MonitorEventDetail({ event, canEdit }: { event: MonitorEvent; ca
           使用运维方案处置
         </a>
       )}
-      <EventChanges key={event.id} id={event.id} hostAllowed={canEdit} />
+      {withDelivery && <EventChanges key={event.id} id={event.id} hostAllowed={canEdit} />}
       {(event.responses ?? []).map((r) => {
         const path =
           r.projectId && r.runId

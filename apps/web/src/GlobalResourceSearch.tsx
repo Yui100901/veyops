@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import {
+  Activity,
   Box,
   Boxes,
   Braces,
@@ -22,6 +23,7 @@ import { projectGraphPath, projectResourcePath } from './pages/projects/project-
 import './global-resource-search.css';
 
 const types = {
+  MONITOR: { label: '服务监控', icon: Activity },
   GATEWAY: { label: 'HTTPS 网关', icon: Router },
   CONTAINER: { label: '容器实例', icon: Container },
   SERVER: { label: '服务器', icon: Server },
@@ -39,7 +41,7 @@ const types = {
 } as const;
 type Kind = keyof typeof types;
 type WorkspaceKind =
-  'SERVER' | 'SERVER_GROUP' | 'NODE' | 'NODE_GROUP' | 'PROJECT' | 'OPERATION_PLAN';
+  'MONITOR' | 'SERVER' | 'SERVER_GROUP' | 'NODE' | 'NODE_GROUP' | 'PROJECT' | 'OPERATION_PLAN';
 type Hit = { id: string; name: string; identifier: string; projectName?: string } & (
   | { kind: WorkspaceKind }
   | { kind: 'GATEWAY' | 'CONTAINER'; href: string }
@@ -57,6 +59,8 @@ function resourceHref(hit: Hit) {
     case 'GATEWAY':
     case 'CONTAINER':
       return hit.href;
+    case 'MONITOR':
+      return '#/service-management/' + encodeURIComponent(hit.id);
     case 'NODE':
       return '#/nodes?' + new URLSearchParams({ nodeId: hit.id });
     case 'NODE_GROUP':

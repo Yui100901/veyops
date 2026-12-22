@@ -43,7 +43,7 @@ func (a *API) incidentChanges(r chi.Router) {
 			}
 			includeHost = 1
 		}
-		events, e := q.rows("select e.created_at,e.instances_json,l.server_id,l.type,l.id as location,m.project_id,m.service_id"+incidentEvent+"where "+visibleIncident+" and e.id=?", id)
+		events, e := q.rows("select e.created_at,e.instances_json,l.server_id,l.type,l.id as location,m.project_id,m.service_id"+q.incidentFrom()+"where "+visibleIncident+" and e.id=?", id)
 		if e != nil {
 			return nil, e
 		}

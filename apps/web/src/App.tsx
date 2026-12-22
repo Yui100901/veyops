@@ -24,7 +24,8 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
-import { ApiError, api, message, navigate, post, useRoute } from './api';
+import { ModuleContext, type ModuleSelection } from './modules';
+import { ApiError, api, message, navigate, post, useRoute, useResource } from './api';
 import './pages/access/access.css';
 import { ErrorBanner, Loading, PageHeader, Section } from './components';
 import AgentDrawer from './pages/ai/AgentDrawer';
@@ -487,6 +488,11 @@ export function App() {
   const params = new URLSearchParams(routeSearch);
   const creatingProject = routePath === projectCreationPath;
   const projectRoute = readProjectWorkspace(routePath, routeSearch);
+  const signedIn =
+    user && !user.restricted && !user.mustChangePassword && !user.passwordChangeRecommended;
+  const modules = useResource<ModuleSelection>(signedIn ? '/modules' : null);
+  const plan = modules.data ?? null;
+  const has = (name: string) => !plan || plan.enabled.includes(name);
   const flowTaskRoute = /^\/tasks\/flows\/([^/]+)\/([^/]+)$/.exec(routePath);
   async function boot() {
     setLoading(true);
@@ -599,6 +605,13 @@ export function App() {
     />
   );
   if (user.mustChangePassword || user.passwordChangeRecommended) return changePassword;
+  if (signedIn && !plan && modules.errorStatus !== 404) {
+    return modules.error ? (
+      <ErrorBanner error={modules.error} retry={modules.reload} />
+    ) : (
+      <Loading />
+    );
+  }
   if (user.restricted) {
     return (
       <main className="main-content access-shell" key={user.id}>
@@ -607,7 +620,9 @@ export function App() {
             <Brand />
           </a>
           <div className="heading-actions">
-            <NotificationBell key={user.id} active={routePath === '/notifications'} />
+            {has('notifications') && (
+              <NotificationBell key={user.id} active={routePath === '/notifications'} />
+            )}
             <strong>
               {user.username} · {userRoleNames[user.role]}
             </strong>
@@ -833,6 +848,7 @@ export function App() {
         </div>
         <nav className="nav-group" aria-label="主导航" onScroll={() => setNavTooltip(undefined)}>
           {navigation
+            .filter((item) => !plan || plan.navigation.includes(item.path))
             .filter((item) => item.path !== '/approvals' || user.role !== 'VIEWER')
             .map((item) => (
               <a
@@ -912,9 +928,11 @@ export function App() {
             <WorkspaceBreadcrumb items={breadcrumb} />
           </div>
           <div className="topbar-right">
-            <GlobalResourceSearch key={user.id + route} />
-            <AgentDrawer key={'agent-' + user.id} user={user} />
-            <NotificationBell key={user.id} active={routePath === '/notifications'} />
+            {has('resources') && <GlobalResourceSearch key={user.id + route} />}
+            {has('ai') && <AgentDrawer key={'agent-' + user.id} user={user} />}
+            {has('notifications') && (
+              <NotificationBell key={user.id} active={routePath === '/notifications'} />
+            )}
             <span className="secure-indicator">
               <ShieldCheck size={14} />
               安全会话
@@ -938,7 +956,7 @@ export function App() {
   );
   return (
     <ResourceNavigationProvider key={user.id} role={user.role}>
-      {shell}
+      <ModuleContext.Provider value={plan}>{shell}</ModuleContext.Provider>
     </ResourceNavigationProvider>
   );
 }

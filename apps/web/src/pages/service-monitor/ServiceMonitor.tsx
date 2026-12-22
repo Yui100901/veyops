@@ -1,3 +1,4 @@
+import { useModule } from '../../modules';
 import { useState } from 'react';
 import { Activity, ArrowLeft, Pencil, RefreshCw, ScrollText } from 'lucide-react';
 import { formatTime, message, navigate, post, remove, useResource } from '../../api';
@@ -54,6 +55,7 @@ function LocationState({
   location: MonitorLocation;
   monitor: ServiceMonitorRecord;
 }) {
+  const withLogs = useModule('logs');
   const observation = loc.observation;
   return (
     <li className="monitor-deployment">
@@ -72,7 +74,7 @@ function LocationState({
         <a className="text-link" href={'#' + serviceInstancesPath(monitor.id, loc.id)}>
           实例管理
         </a>
-        {loc.logsEnabled && (
+        {withLogs && loc.logsEnabled && (
           <a className="text-link" href={'#' + serviceMonitorLogPath(monitor.id, loc.id)}>
             查看此位置日志
           </a>
@@ -83,7 +85,7 @@ function LocationState({
           {selectorLabels[loc.selector.kind]} ·{' '}
           <code>{selectorValue(loc.type, loc.selector, monitor.runtimeName)}</code>
         </span>
-        <span>{loc.logsEnabled ? '采集日志' : '日志已停用'}</span>
+        {withLogs && <span>{loc.logsEnabled ? '采集日志' : '日志已停用'}</span>}
         <span>{loc.alertsEnabled ? '告警已开启' : '告警已关闭'}</span>
         {Boolean(observation?.checkedAt) && (
           <time>最近检查 {formatTime(observation?.checkedAt)}</time>
@@ -123,7 +125,8 @@ function MonitorDetail({
   canEdit: boolean;
   reload: () => Promise<void>;
 }) {
-  const logs = query.get('panel') === 'logs';
+  const withLogs = useModule('logs');
+  const logs = withLogs && query.get('panel') === 'logs';
   const instances = query.get('panel') === 'instances';
   const overview = !logs && !instances;
   const id = monitor.id,
@@ -244,14 +247,16 @@ function MonitorDetail({
         >
           实例管理
         </a>
-        <a
-          href={'#' + serviceMonitorLogPath(id, selected)}
-          aria-current={logs ? 'page' : undefined}
-          className={logs ? 'active' : ''}
-        >
-          <ScrollText size={15} />
-          服务日志
-        </a>
+        {withLogs && (
+          <a
+            href={'#' + serviceMonitorLogPath(id, selected)}
+            aria-current={logs ? 'page' : undefined}
+            className={logs ? 'active' : ''}
+          >
+            <ScrollText size={15} />
+            服务日志
+          </a>
+        )}
       </nav>
       <ErrorBanner error={!deleting ? error : undefined} />
       {monitor.serviceId && overview && !selected && <DiscoveryIssues id={id} canEdit={canEdit} />}

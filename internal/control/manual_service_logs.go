@@ -102,7 +102,7 @@ func (q *request) refreshLogTarget(target object) error {
 			if err := q.lock("go:service-log-claims"); err != nil {
 				return nil, err
 			}
-			rows, err := q.rows(sourceSelect+" and l.id=? and l.server_id=?", target["id"], target["server_id"])
+			rows, err := q.rows(q.sourceQuery()+" and l.id=? and l.server_id=?", target["id"], target["server_id"])
 			if err != nil || len(rows) == 0 {
 				return nil, err
 			}
