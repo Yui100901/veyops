@@ -33,7 +33,12 @@ func (a *API) taskTargetRoutes(r chi.Router) {
 			return nil, e
 		}
 		if task["task_type"] == "NODE_ACTION" {
-			return q.nodeTaskTargets(id)
+			targets, e := q.nodeTaskTargets(id)
+			if e != nil {
+				return nil, e
+			}
+			meta := object{"id": id, "status": task["status"], "createdBy": task["created_by"], "nodeAction": p["nodeAction"]}
+			return targets, q.deviceTaskPermissions(meta, targets)
 		}
 		versioned := map[string]bool{}
 		for _, v := range items(p["targets"]) {

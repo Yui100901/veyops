@@ -1,4 +1,6 @@
 import { lazy, Suspense, useDeferredValue, useEffect, useRef, useState, type Ref } from 'react';
+import { NodeTask } from '../nodes/NodeTask';
+import { SourceLink } from '../nodes/ActionReview';
 import { EventReturnLink } from '../service-monitor/MonitorEventDetail';
 import {
   ArrowLeft,
@@ -192,6 +194,24 @@ export function TasksPage() {
 
 export function TaskPage({ id, user, search }: { id: string; user: User; search?: string }) {
   const task = useResource<Task>(`/tasks/${id}`, 2000, terminalExecution);
+  if (task.loading || (task.data && task.data.id !== id)) return <Loading />;
+  if (task.error || !task.data)
+    return <ErrorBanner error={task.error || '找不到这个任务。'} retry={task.reload} />;
+  if (task.data.type === 'NODE_ACTION')
+    return <NodeTask task={task.data} user={user} search={search} reload={task.reload} key={id} />;
+  return <StandardTaskPage key={id} id={id} user={user} search={search} task={task} />;
+}
+function StandardTaskPage({
+  id,
+  user,
+  search,
+  task,
+}: {
+  id: string;
+  user: User;
+  search?: string;
+  task: ReturnType<typeof useResource<Task>>;
+}) {
   const done = task.data ? terminalExecution(task.data) : false;
   const interval = done ? 0 : 2000;
   const targets = useResource<TaskTarget[]>(`/tasks/${id}/targets`, interval);
@@ -307,6 +327,7 @@ export function TaskPage({ id, user, search }: { id: string; user: User; search?
   return (
     <>
       <EventReturnLink executionId={id} />
+      {value.nodeSource && <SourceLink source={value.nodeSource} search={search} />}
       <a
         href={
           returnToDelivery

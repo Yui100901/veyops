@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { message, post, useResource } from '../../api';
 import { InlineEditor } from '../../InlineEditor';
 import { Confirm, ErrorBanner, Loading, RefreshButton } from '../../components';
+import { SingleControl } from './NodeActions';
 import { NodeReports } from './NodeReports';
 import { NodeAccess } from './NodeAccess';
 import { BindingEditor, BindingList } from './Bindings';
@@ -190,6 +191,7 @@ export function NodeInspector({
               <span className={'node-badge ' + node.state}>
                 {paused ? '已暂停' : node.state === 'REMOVED' ? '已移除' : '启用中'}
               </span>
+              <SingleControl node={node} />
               {node.typeId === 'server' && (
                 <a className="text-link" href={'#/servers?serverId=' + id}>
                   服务器详情与监控

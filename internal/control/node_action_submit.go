@@ -22,6 +22,8 @@ type deviceAction struct {
 
 func (a *API) nodeActionRoutes(r chi.Router) {
 	a.route(r, "POST", "node-actions/preview", 200, operator, previewNodeAction)
+	a.route(r, "POST", "node-actions/retry-preview", 200, operator, previewNodeRetry)
+	a.route(r, "POST", "node-actions/confirmation", 200, operator, lookupNodeConfirmation)
 	a.route(r, "POST", "node-actions/execute", 201, operator, executeNodeAction)
 }
 
@@ -68,7 +70,10 @@ func (q *request) storeNodePreview(intent nodeActionIntent) (any, error) {
 	return out, q.audit("node.action.preview", "node-action", id, object{"capability": p.Intent.Capability.ID, "targetCount": len(p.Members)})
 }
 
-func executeNodeAction(q *request) (any, error) {
+func executeNodeAction(q *request) (any, error)      { return confirmNodeAction(q, true) }
+func lookupNodeConfirmation(q *request) (any, error) { return confirmNodeAction(q, false) }
+
+func confirmNodeAction(q *request, submit bool) (any, error) {
 	o, err := q.nodeBody("previewId", "confirmationId")
 	if err != nil {
 		return nil, err
@@ -104,6 +109,9 @@ func executeNodeAction(q *request) (any, error) {
 	}
 	if row["expires_at"].(int64) <= now() {
 		return nil, actionConflict("PREVIEW_EXPIRED", "预览已过期，请重新预览", nil)
+	}
+	if !submit {
+		return object{"taskId": nil}, nil
 	}
 	if q.api.Vault == nil {
 		return nil, reject(503, "执行凭据服务未就绪")
@@ -171,6 +179,9 @@ func (q *request) submitDeviceAction(p nodeActionPlan, previewID string) (string
 	}
 	action := deviceAction{p.Source, p.Intent.Capability, p.Name, p.Intent.Policy, sealed}
 	payload := object{"nodeAction": action}
+	if p.Intent.RetryOf != "" {
+		payload["sourceTaskId"] = p.Intent.RetryOf
+	}
 	_, err = q.exec(`insert into tasks(id,task_type,name,created_by,idempotency_key,payload_json,created_at,updated_at,available_at)
  values(?,'NODE_ACTION',?,?,?,?,?,?,?)`, id, nodeActionName(p), q.user.ID, "node-action:"+previewID, encode(payload), at, at, at)
 	if err != nil {
@@ -192,6 +203,11 @@ func (q *request) submitDeviceAction(p nodeActionPlan, previewID string) (string
 			return "", e
 		} else if n != 1 {
 			return "", actionConflict("PREVIEW_STALE", "目标已变化，未创建任务", nil)
+		}
+	}
+	if p.Intent.RetryOf != "" {
+		if err = q.linkNodeRetry(p.Intent, id); err != nil {
+			return "", err
 		}
 	}
 	q.enqueuedTask = true

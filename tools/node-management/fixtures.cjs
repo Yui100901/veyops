@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
-const { randomUUID, generateKeyPairSync } = require('node:crypto');
+const { randomUUID, generateKeyPairSync, createHash } = require('node:crypto');
 const { once } = require('node:events');
-const { Server } = require('ssh2');
+const { Server, utils } = require('ssh2');
 
 async function account({ browser, origin, post }, username, role, restricted = false) {
   const password = randomUUID();
@@ -20,14 +20,14 @@ async function account({ browser, origin, post }, username, role, restricted = f
   return { context, page, user };
 }
 
-async function withSSH(post, run) {
+async function withSSH(post, run, name = '本地 SSH') {
   const key = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
     type: 'pkcs1',
     format: 'pem',
   });
   const password = randomUUID();
   const credential = await post('credentials', {
-    name: '本地 SSH',
+    name,
     type: 'SSH_PASSWORD',
     secret: { password },
   });
@@ -59,7 +59,10 @@ async function withSSH(post, run) {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   try {
-    await run({ credential, port: server.address().port, dispatched });
+    const fingerprint = createHash('sha256')
+      .update(utils.parseKey(key).getPublicSSH())
+      .digest('hex');
+    await run({ credential, port: server.address().port, dispatched, fingerprint });
   } finally {
     for (const client of clients) client.end();
     server.close();

@@ -147,6 +147,7 @@ var increments = [][]string{
 	{"004-node-gateways"},
 	{"005-node-reports"},
 	{"006-node-actions"},
+	{"007-node-retries"},
 }
 
 func (s *Store) verifyShape(ctx context.Context, tx *sql.Tx, version int) error {

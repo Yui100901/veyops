@@ -13,6 +13,8 @@ type nodeActionPolicy struct {
 	ReceiptTimeout int    `json:"receiptTimeoutSeconds,omitempty"`
 }
 type nodeActionIntent struct {
+	RetryOf    string   `json:",omitempty"`
+	RetryIDs   []string `json:",omitempty"`
 	NodeID     string
 	GroupID    string
 	Capability nodeCapabilityRef
@@ -102,12 +104,26 @@ func actionConflict(code, msg string, details object) error {
 
 func (p *nodeActionPlan) summary() object {
 	ref := p.Intent.Capability
-	return object{"source": p.Source, "members": p.Members, "count": len(p.Members), "taskType": p.Kind,
+	out := object{"source": p.Source, "members": p.Members, "count": len(p.Members), "taskType": p.Kind,
 		"capability": object{"key": ref.ID, "version": ref.Version, "name": p.Name}, "policy": p.Intent.Policy}
+	if p.Intent.RetryOf != "" {
+		out["sourceTaskId"] = p.Intent.RetryOf
+	}
+	return out
 }
 
 func (q *request) planNodeAction(intent nodeActionIntent) (nodeActionPlan, error) {
 	p := nodeActionPlan{Intent: intent, Actor: q.user.ID, Role: q.user.Role, Kind: "NODE_ACTION"}
+	var group nodeGroup
+	if intent.RetryOf != "" {
+		var err error
+		group, err = q.loadNodeRetry(&intent, &p.Source)
+		if err != nil {
+			return p, err
+		}
+		p.Intent = intent
+		p.Members = group.Members
+	}
 	ref := intent.Capability
 	c, err := q.nodeCapability(ref.ID, ref.Version)
 	if err != nil {
@@ -126,7 +142,6 @@ func (q *request) planNodeAction(intent nodeActionIntent) (nodeActionPlan, error
 	if c.Builtin {
 		p.Kind = "COMMAND"
 	}
-	var group nodeGroup
 	if intent.GroupID != "" {
 		group, err = q.nodeGroup(intent.GroupID, false)
 		if err != nil {
@@ -143,7 +158,7 @@ func (q *request) planNodeAction(intent nodeActionIntent) (nodeActionPlan, error
 		if !c.Batch {
 			return p, actionConflict("BATCH_DISABLED", "该能力未允许整组控制", p.summary())
 		}
-	} else {
+	} else if intent.RetryOf == "" {
 		rows, e := q.rows(`select n.id,n.name,n.type_id,t.name as type_name,n.state,n.revision from nodes n join node_types t on n.type_id=t.id where n.id=? and n.state<>'REMOVED'`, intent.NodeID)
 		if e != nil {
 			return p, e
@@ -178,7 +193,7 @@ func (q *request) planNodeAction(intent nodeActionIntent) (nodeActionPlan, error
 			return p, actionConflict("TARGET_NOT_READY", "部分目标已暂停或未完成接入配置", p.summary())
 		}
 	}
-	if intent.GroupID != "" {
+	if intent.GroupID != "" || len(p.Members) > 1 {
 		group.evaluate(bindings, nil)
 		i := slices.IndexFunc(group.CommonActions, func(a nodeGroupAction) bool { return a.ID == ref.ID && a.Version == ref.Version && a.Ready })
 		if i < 0 {
