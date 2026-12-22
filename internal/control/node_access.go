@@ -103,7 +103,7 @@ func (a *API) CheckNodeCommand(ctx context.Context, tx *sql.Tx, task string, raw
 // Record authenticated denials after rolling back the rejected write. Do
 // not copy a submitted resource, parameters, token or a resolved member list.
 func (q *request) auditNodeDenial(method, path string, status int) {
-	if status != 403 || len(q.token) != 64 || (!strings.HasPrefix(path, "node") && path != "commands/execute" && path != "commands/preview") {
+	if (status != 403 && !(status == 401 && strings.HasPrefix(path, "node-actions/"))) || len(q.token) != 64 || (!strings.HasPrefix(path, "node") && path != "commands/execute" && path != "commands/preview") {
 		return
 	}
 	if q.user.ID == "" {

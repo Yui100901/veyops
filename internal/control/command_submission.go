@@ -93,7 +93,8 @@ func submitCommand(q *request) (any, error) {
 
 // Both the operator form and a confirmed AI proposal use the same validation,
 // authorization transaction, target snapshot and queue.
-func (q *request) submitCommandInput(o object) (any, error) {
+func (q *request) submitCommandInput(o object) (any, error) { return q.submitCommandWithSource(o, nil) }
+func (q *request) submitCommandWithSource(o object, source *nodeActionSource) (any, error) {
 	s, e := parseTargetSelection(o)
 	if e != nil {
 		return nil, e
@@ -230,6 +231,9 @@ func (q *request) submitCommandInput(o object) (any, error) {
 			return nil, reject(403, "命令授权已变化")
 		}
 		payload["accessRevision"] = scope.Revision
+	}
+	if source != nil {
+		payload["nodeSource"] = source
 	}
 	audit := object{"targetCount": len(targets)}
 	if s.Source != "" {

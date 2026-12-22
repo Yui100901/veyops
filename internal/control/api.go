@@ -29,6 +29,7 @@ type API struct {
 	chatSlots         chan struct{}
 	packageTickets    packageTickets
 	WakeWorker        func()
+	NodeActionReady   func() bool
 	probeAddress      func(context.Context, string) addressprobe.Result
 	directoryScans    mountGate
 	RegistryTransport http.RoundTripper

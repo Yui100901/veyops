@@ -186,3 +186,21 @@ node tools/node-management/editor.cjs
 - 最新值按节点、能力键、版本单独维护。较晚的采集时间优先，同一毫秒按较大的消息编号确定。超过两个期望周期为 `STALE`，其余有数据的为 `FRESH`，从未收到数据为 `NEVER`。默认周期为 300 秒。
 - 登录后用 `GET /nodes/{id}/reports?capability=climate.report&version=1&limit=40` 查询。可用 `from` 和 `to` 指定包含端点的采集时间，`limit` 默认为 50，最多 200。返回的 `items` 按采集时间、消息编号倒序，下一页原样携带筛选条件并传 `cursor=上一次的 nextCursor`。独立的 `series` 提供当前与历史版本各自的最新值和字段定义。列表的 `summary` 按节点模板配置的字段顺序展示。
 - 内嵌 Worker 每分钟按批清理采集时间超过 30 天的历史，保留各版本最后一次读数。服务器仍使用原有监控采样和保留设置。浏览器回归见 `tools/node-management/reports.cjs`。
+
+## 预览与确认动作
+
+全局操作员可使用授予 `OPERATOR` 的动作，管理员还可使用 `ADMIN` 动作。指定范围账号继续使用授权工作台，不能调用通用动作接口。POST `/node-actions/preview` 只接受下例各字段。`target` 必须只填 `groupId` 或 `nodeId`。不接受客户端拼出的成员名单。
+
+```json
+{
+  "target": {"groupId":"<机柜供电 ID>"},
+  "capability": {"key":"power.set","version":1},
+  "parameters": {"on":true},
+  "policy": {"strategy":"PARALLEL","maxParallel":2,"failurePolicy":"CONTINUE","receiptTimeoutSeconds":30}
+}
+```
+
+- `policy` 可省略。默认并行 4 个，失败后继续。设备并发上限 10，回执时限 1–300 秒，默认 30 秒。`SEQUENTIAL` 串行时并发为 1，可指定 `STOP` 遇错停止。服务器 `server.exec` 沿用命令队列与生产保护，参数为 `command` 和 `timeoutSeconds`，并发上限 100，策略不带回执时限。
+- 成功预览返回来源 `source`、完整有序 `members`、任务类型、能力版本、规范化参数、策略、`previewId` 和 `expiresAt`。有效期 5 分钟。预览不会接触目标设备。混合组、停用、缺身份、缺权限、空组和约束不兼容时不签发预览。
+- 核对整组再 POST `/node-actions/execute`，正文仅为 `{"previewId":"<预览 ID>","confirmationId":"<一次生成的 UUID>"}`。成功返回 201 及 `taskId`、`taskType`。响应丢失时重用这两个编号。确认号限 16–100 个英文字母、数字、下划线或连字符。相同请求只接受一次，任务已删除或同号换内容返回 409。
+- `error.details.reason` 为 `PREVIEW_STALE` 或 `PREVIEW_EXPIRED` 时，依照变化提示重新预览。普通上报不会令预览失效。设备 Worker 不可用时返回 503，未产生任务。确认成功后的成员变化不会改变快照。
