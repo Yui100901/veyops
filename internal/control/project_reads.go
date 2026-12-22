@@ -84,6 +84,9 @@ func (q *request) projectDetail() (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if ws, _ := p["workspace"].(workspaceState); !ws.Delivery {
+		return p, nil
+	}
 	rows, err := q.rows(`select t.id,t.name,t.description,m.server_id from deployment_targets t left join deployment_target_servers m on m.target_id=t.id
 		where t.id in (select c.target_id from service_environment_configs c join services s on s.id=c.service_id
 		join environments e on e.id=c.environment_id where s.project_id=? and e.project_id=s.project_id and s.archived_at is null and e.archived_at is null)

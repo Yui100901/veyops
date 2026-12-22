@@ -178,6 +178,9 @@ func platformEntry(flow object, in graphStart) bool {
 
 func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*controlRunSource, error) {
 	flow := publication.flow
+	if err := q.workspaceEntry(in.project, flow); err != nil {
+		return nil, err
+	}
 	nodes := items(flow["nodes"])
 	config := obj(findObject(nodes, "type", "START")["start"])
 	end := obj(findObject(nodes, "type", "END")["finish"])

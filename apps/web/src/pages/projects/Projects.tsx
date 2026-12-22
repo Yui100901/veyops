@@ -11,7 +11,7 @@ import {
   refreshResourceLists,
   useResource,
 } from '../../api';
-import { Empty, ErrorBanner, Loading, PageHeader, Status } from '../../components';
+import { Modal, Empty, ErrorBanner, Loading, PageHeader, Status } from '../../components';
 import type { User } from '../../models';
 import { projectFilterParams, workspaceOrigin, type EntryOrigin } from '../../workspace-navigation';
 import { graphKey } from '../execution-graph/execution-graph-definition';
@@ -24,10 +24,15 @@ import {
   serviceMonitorPath,
 } from '../service-monitor/service-monitor-route';
 import { monitorStatusNames, type MonitorStatus } from '../service-monitor/monitor-activity';
-import { projectCreationPath, projectResourcePath } from './project-workspace-route';
+import {
+  projectEntryPath,
+  projectCreationPath,
+  projectResourcePath,
+} from './project-workspace-route';
 import './project-cards.css';
 
 type ListedProject = {
+  workspace?: { flows: boolean; delivery: boolean };
   id: string;
   name: string;
   slug: string;
@@ -234,7 +239,12 @@ function ProjectCard({
             <a
               id={'project-title-' + project.id}
               className="text-link"
-              href={'#' + projectResourcePath(project.id, origin)}
+              href={
+                '#' +
+                (project.workspace?.flows === false
+                  ? projectEntryPath(project.id, 'overview', origin)
+                  : projectResourcePath(project.id, origin))
+              }
             >
               {project.name}
             </a>
@@ -356,16 +366,25 @@ function ProjectCard({
                 projectId={project.id}
                 canEditProbes={canEdit}
               />
-              <div className="project-card-flows">
-                <h4>关联执行流</h4>
-                {related.length
-                  ? renderFlows(related)
-                  : !loading && !error && <span className="mini-empty">暂无关联执行流</span>}
-              </div>
+              {project.workspace?.flows !== false && (
+                <div className="project-card-flows">
+                  <h4>关联执行流</h4>
+                  {related.length
+                    ? renderFlows(related)
+                    : !loading && !error && <span className="mini-empty">暂无关联执行流</span>}
+                </div>
+              )}
             </section>
           );
         })}
-        {!visibleServices.length && <p className="mini-empty">暂无服务</p>}
+        {!visibleServices.length &&
+          (project.workspace?.delivery === false ? (
+            <a className="text-link" href={'#' + projectEntryPath(project.id, 'links', origin)}>
+              查看项目资源
+            </a>
+          ) : (
+            <p className="mini-empty">暂无服务</p>
+          ))}
         {standalone.length > 0 && (
           <details className="project-unbound-flows">
             <summary>未关联服务的执行流（{standalone.length}）</summary>
@@ -374,6 +393,56 @@ function ProjectCard({
         )}
       </div>
     </article>
+  );
+}
+
+function Archived({ onClose, restored }: { onClose: () => void; restored: () => Promise<void> }) {
+  type Item = { id: string; name: string; archivedAt: number };
+  const archive = useResource<Item[]>('/projects/archived');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function restore(item: Item) {
+    setBusy(true);
+    setError('');
+    try {
+      await post('/projects/' + item.id + '/restore', { archivedAt: item.archivedAt });
+      await restored();
+      onClose();
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Modal
+      title="已归档项目"
+      description="恢复后将保留项目原有引用和历史。请核对授权并手动开启需要的触发器。"
+      onClose={onClose}
+      busy={busy}
+    >
+      <div className="form-body">
+        <ErrorBanner error={error || archive.error} retry={archive.reload} />
+        {archive.loading && <Loading />}
+        {archive.data?.length === 0 && <p className="mini-empty">暂无归档项目</p>}
+        {archive.data?.map((row) => (
+          <div key={row.id} className="workspace-row">
+            <div>
+              <strong>{row.name}</strong>
+              <small>{formatTime(row.archivedAt)}</small>
+            </div>
+            <button
+              type="button"
+              className="button secondary small"
+              disabled={busy}
+              onClick={() => void restore(row)}
+            >
+              恢复项目
+            </button>
+          </div>
+        ))}
+      </div>
+    </Modal>
   );
 }
 
@@ -486,7 +555,15 @@ function ProjectCatalogPage({
   const projects = useResource<ProjectPage>('/project-catalog?' + request, 15000);
   const list = projects.data?.projects ?? [];
   const page = projects.data?.page ?? requestedPage;
-  const visibleIds = page === requestedPage ? list.map(({ id }) => id).join(',') : '';
+  const [archived, showArchived] = useState(false);
+  const modules = useResource<{ enabled: string[] }>('/modules');
+  const visibleIds =
+    modules.data?.enabled.includes('flows') && page === requestedPage
+      ? list
+          .filter((p) => p.workspace?.flows !== false)
+          .map(({ id }) => id)
+          .join(',')
+      : '';
   const catalog = useResource<ProjectFlows[]>(
     visibleIds ? '/delivery-flows?' + new URLSearchParams({ projectIds: visibleIds }) : null,
     15000,
@@ -521,17 +598,24 @@ function ProjectCatalogPage({
         description=""
         action={
           canEdit && (
-            <a
-              className="button primary"
-              href={
-                '#' + projectCreationPath + (origin.originQuery ? '?' + origin.originQuery : '')
-              }
-            >
-              <Plus size={17} aria-hidden="true" /> 新建项目
-            </a>
+            <div className="workbench-actions">
+              <button type="button" className="button secondary" onClick={() => showArchived(true)}>
+                已归档
+              </button>
+              <a
+                className="button primary"
+                href={
+                  '#' + projectCreationPath + (origin.originQuery ? '?' + origin.originQuery : '')
+                }
+              >
+                <Plus size={17} aria-hidden="true" /> 新建项目
+              </a>
+            </div>
           )
         }
       />
+      {archived && <Archived onClose={() => showArchived(false)} restored={projects.reload} />}
+      <ErrorBanner error={modules.error} retry={modules.reload} />
       <form className="workbench-filterbar project-search" onSubmit={submitSearch}>
         <input
           type="search"
@@ -629,8 +713,8 @@ function ProjectCatalogPage({
                   canEdit={canEdit}
                   busy={busy}
                   start={start}
-                  loading={catalog.loading}
-                  error={Boolean(catalog.error)}
+                  loading={project.workspace?.flows !== false && !!visibleIds && catalog.loading}
+                  error={project.workspace?.flows !== false && Boolean(catalog.error)}
                   runError={runError?.projectId === project.id ? runError.message : undefined}
                 />
               );

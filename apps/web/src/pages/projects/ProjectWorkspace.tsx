@@ -1,6 +1,21 @@
 import './project-workspace.css';
 import { lazy, Suspense, useEffect, useMemo } from 'react';
-import { ArrowLeft, Box, Boxes, Braces, FolderGit2, GitFork, Settings2 } from 'lucide-react';
+import {
+  LayoutGrid,
+  Link2,
+  Workflow,
+  Variable,
+  Blocks,
+  ShieldCheck,
+  Activity,
+  ArrowLeft,
+  Box,
+  Boxes,
+  Braces,
+  FolderGit2,
+  GitFork,
+  Settings2,
+} from 'lucide-react';
 import { formatTime, useResource } from '../../api';
 import { ErrorBanner, Loading, PageHeader, Status } from '../../components';
 import type { ProjectDetail, User } from '../../models';
@@ -18,7 +33,15 @@ import {
 } from './project-workspace-route';
 
 const ProjectExecutionGraph = lazy(() => import('../execution-graph/ProjectExecutionGraph'));
+const ProjectWorkspacePanels = lazy(() => import('./ProjectWorkspacePanels'));
 const icons = {
+  overview: LayoutGrid,
+  links: Link2,
+  triggers: Workflow,
+  variables: Variable,
+  environments: Blocks,
+  permissions: ShieldCheck,
+  monitors: Activity,
   graph: GitFork,
   services: Box,
   artifacts: Boxes,
@@ -36,7 +59,7 @@ export function ProjectWorkspace({
   user: User;
   onProject: (project: ProjectDetail) => void;
 }) {
-  const { id, entry, location, search, tab } = route;
+  const { id, entry: requested, location, search, tab } = route;
   const query = new URLSearchParams(search);
   const runId = query.get('run') ?? undefined;
   const graphRunDrafts = useMemo<GraphRunDrafts>(
@@ -46,9 +69,41 @@ export function ProjectWorkspace({
       }),
     [user.id, id],
   );
-  const projectResource = useResource<ProjectDetail>(
-    `/projects/${id}${entry === 'artifacts' || entry === 'graph' ? '/delivery-context' : ''}`,
+  const summary = useResource<ProjectDetail>('/projects/' + id + '/workspace');
+  const ws = summary.data?.workspace;
+  type Entry = keyof typeof projectEntries;
+  const visible = (k: Entry) => {
+    if (!ws) return false;
+    switch (k) {
+      case 'artifacts':
+      case 'services':
+      case 'repositories':
+      case 'environment-sets':
+      case 'environments':
+        return ws.delivery;
+      case 'graph':
+      case 'triggers':
+        return ws.flows;
+      case 'monitors':
+        return ws.monitor;
+      case 'configuration':
+        return !summary.data?.archived;
+      case 'permissions':
+        return !summary.data?.archived && user.role !== 'VIEWER';
+      default:
+        return true;
+    }
+  };
+  const entry = visible(requested) ? requested : 'overview';
+  const needDelivery = ws?.delivery && ['graph', 'triggers', 'artifacts'].includes(entry);
+  const needResources = ['services', 'repositories', 'environment-sets', 'environments'].includes(
+    entry,
   );
+  const delivery = useResource<ProjectDetail>(
+    needDelivery ? '/projects/' + id + '/delivery-context' : null,
+  );
+  const details = useResource<ProjectDetail>(needResources ? '/projects/' + id : null);
+  const projectResource = needDelivery ? delivery : needResources ? details : summary;
   const project = projectResource.data;
   useEffect(() => {
     if (project) onProject(project);
@@ -78,19 +133,21 @@ export function ProjectWorkspace({
           className="resource-section-switcher workbench-tabs project-entry-nav"
           aria-label="项目工作台"
         >
-          {(Object.keys(projectEntries) as (keyof typeof projectEntries)[]).map((key) => {
-            const Icon = icons[key];
-            return (
-              <a
-                key={key}
-                aria-current={key === entry ? 'page' : undefined}
-                href={'#' + projectEntryPath(id, key, scope)}
-              >
-                <Icon size={16} aria-hidden="true" />
-                {projectEntries[key]}
-              </a>
-            );
-          })}
+          {(Object.keys(projectEntries) as (keyof typeof projectEntries)[])
+            .filter(visible)
+            .map((key) => {
+              const Icon = icons[key];
+              return (
+                <a
+                  key={key}
+                  aria-current={key === entry ? 'page' : undefined}
+                  href={'#' + projectEntryPath(id, key, scope)}
+                >
+                  <Icon size={16} aria-hidden="true" />
+                  {projectEntries[key]}
+                </a>
+              );
+            })}
         </nav>
       </header>
       <ErrorBanner error={projectResource.error} retry={projectResource.reload} />
@@ -132,6 +189,22 @@ export function ProjectWorkspace({
           onSaved={projectResource.reload}
           backPath={back.path}
         />
+      ) : entry === 'links' ||
+        entry === 'overview' ||
+        entry === 'variables' ||
+        entry === 'permissions' ||
+        entry === 'monitors' ||
+        entry === 'triggers' ? (
+        <Suspense fallback={<Loading />}>
+          <ProjectWorkspacePanels
+            key={entry}
+            entry={entry}
+            project={project}
+            user={user}
+            scope={scope}
+            reload={summary.reload}
+          />
+        </Suspense>
       ) : (
         <ProjectResources
           key={`${location.resource ?? entry}:${search ?? ''}`}
@@ -159,15 +232,19 @@ function ProjectWorkspaceSummary({
   return (
     <div className="project-workspace-summary">
       <Status value={project.status} />
-      <span>
-        服务 <strong>{project.services.length}</strong>
-      </span>
-      <span>
-        仓库 <strong>{project.repositories.length}</strong>
-      </span>
-      <span>
-        变量集合 <strong>{project.environmentSetCount ?? 0}</strong>
-      </span>
+      {project.workspace?.delivery !== false && (
+        <>
+          <span>
+            服务 <strong>{project.services.length}</strong>
+          </span>
+          <span>
+            仓库 <strong>{project.repositories.length}</strong>
+          </span>
+          <span>
+            变量集合 <strong>{project.environmentSetCount ?? 0}</strong>
+          </span>
+        </>
+      )}
       <a
         className="text-link"
         href={'#' + projectGraphPath(project.id, { ...scope, pane: 'history', run: latest?.id })}

@@ -121,15 +121,21 @@ export function ProjectResources({
   const showServiceCards =
     !selected && !editor && resource === 'services' && project.services.length > 0;
   const cardRuns = useResource<Record<string, GraphRun>>(
-    showServiceCards ? `/projects/${id}/recent-service-graph-runs` : null,
+    showServiceCards && project.workspace?.flows !== false
+      ? `/projects/${id}/recent-service-graph-runs`
+      : null,
   );
   const external = useResource<ExternalJob[]>(
-    showServiceCards ? '/projects/' + id + '/external-jobs' : null,
+    showServiceCards && project.workspace?.monitor !== false
+      ? '/projects/' + id + '/external-jobs'
+      : null,
     60000,
   );
   const cardArtifacts = useProjectArtifactDefinitions(id, showServiceCards);
   const cardFlows = useResource<ServiceFlowCatalog[]>(
-    showServiceCards ? '/delivery-flows?projectId=' + encodeURIComponent(id) : null,
+    showServiceCards && project.workspace?.flows !== false
+      ? '/delivery-flows?projectId=' + encodeURIComponent(id)
+      : null,
   );
   const resourceHref = (kind: ResourceKind) =>
     '#' + projectResourcePath(id, { ...graphBack, origin, originQuery, resource: kind });
@@ -470,7 +476,9 @@ function ServiceDetails({
       panel: subpanel,
     });
   const protecting = panel === 'data-protection' || panel === 'external-jobs';
-  const graph = useResource<GraphDocument>(protecting ? null : `/projects/${id}/execution-graph`);
+  const graph = useResource<GraphDocument>(
+    protecting || project.workspace?.flows === false ? null : `/projects/${id}/execution-graph`,
+  );
   const version = graph.data?.publishedVersion;
   const published = useResource<{ version: number; definition: GraphDocument['draft'] }>(
     !protecting && version ? `/projects/${id}/execution-graph/versions/${version}` : null,
@@ -480,7 +488,9 @@ function ServiceDetails({
     protecting ? null : `/services/${serviceId}/repositories`,
   );
   const recentRuns = useResource<GraphRun[]>(
-    protecting ? null : `/projects/${id}/services/${serviceId}/recent-graph-runs`,
+    protecting || project.workspace?.flows === false
+      ? null
+      : `/projects/${id}/services/${serviceId}/recent-graph-runs`,
   );
   const graphError = graph.error || published.error;
   const canEditProbes = user.role !== 'VIEWER' && !project.archived;

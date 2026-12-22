@@ -34,7 +34,14 @@ export function projectBreadcrumbs(
   const list = workspaceBackLink(workspace);
   const crumbs: Crumb[] = [
     { label: '项目发布', href: list.label === '项目发布' ? list.path : '/projects' },
-    { label: projectName, href: projectEntryPath(id, 'graph', workspace) },
+    {
+      label: projectName,
+      href: projectEntryPath(
+        id,
+        project?.workspace?.flows === false ? 'overview' : 'graph',
+        workspace,
+      ),
+    },
     {
       label: projectEntries[entry],
       href: projectEntryPath(id, entry, scope),
@@ -43,11 +50,6 @@ export function projectBreadcrumbs(
 
   if (location.resource) {
     const resource = location.resource;
-    if (resource === 'environments')
-      crumbs.push({
-        label: '历史环境',
-        href: projectResourcePath(id, { ...workspace, resource }),
-      });
     const item =
       resource === 'services'
         ? project?.services.find(({ id }) => id === serviceId)?.name

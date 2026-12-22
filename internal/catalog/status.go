@@ -29,6 +29,12 @@ func (s Reader) status(ctx context.Context, projects []Row, onlyAbnormal bool) (
 	for _, p := range projects {
 		services = append(services, p["services"].([]Row)...)
 	}
+	if len(services) == 0 {
+		if onlyAbnormal {
+			return []Row{}, nil
+		}
+		return projects, nil
+	}
 	ids := packed(services, "id")
 	read := func(name, key, packed string) ([]Row, error) {
 		return s.query(ctx, s.Bind(s.fragment(name), key), packed)

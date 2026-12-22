@@ -205,8 +205,12 @@
   overflow-wrap: anywhere;
 }
 @container service-card (max-width: 32rem) {
-  .project-service-card-actions { flex-basis: 100%; }
-  .project-service-last-run { margin-inline-start: 0; }
+  .project-service-card-actions {
+    flex-basis: 100%;
+  }
+  .project-service-last-run {
+    margin-inline-start: 0;
+  }
 }
 
 .project-resources .resource-list > div {
@@ -332,4 +336,36 @@
   .project-entry-nav svg {
     display: none;
   }
+}
+
+.project-workspace .project-entry-nav {
+  flex-wrap: wrap;
+}
+.workspace-option,
+.workspace-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding-block: 12px;
+  overflow-wrap: anywhere;
+}
+.workspace-row + .workspace-row,
+.workspace-option + .workspace-option {
+  border-top: 1px solid var(--border);
+}
+.workspace-row > div,
+.workspace-option span {
+  flex: 1 1 13rem;
+  min-width: 0;
+}
+.workspace-option input[type='checkbox'] {
+  width: 18px;
+  height: 18px;
+}
+.workspace-option small,
+.workspace-row small {
+  display: block;
+  margin-top: 4px;
+  color: #516473;
 }

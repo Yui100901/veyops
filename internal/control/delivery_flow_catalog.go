@@ -56,7 +56,7 @@ func (q *request) deliveryFlowCatalog() (any, error) {
    case when g.revision=v.source_revision then 0 else 1 end as changed
    from projects p join execution_graphs g on g.project_id=p.id
    left join execution_graph_versions v on v.graph_id=g.id and v.version=g.published_version
-   where p.deleted_at is null and p.id<>?`
+   where p.deleted_at is null and p.id<>? and not exists(select 1 from project_workspaces w where w.project_id=p.id and w.flows_enabled=0)`
 	args := []any{systemProject}
 	if selected != nil {
 		query += " and p.id in (" + q.listParam() + ")"

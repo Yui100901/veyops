@@ -114,7 +114,10 @@ func product(flag, route string) string {
 			return "flows"
 		}
 	case "deployment-config":
-		if p == "projects" || p == "projects/{project}" || has("/resource-references") || has("/variables") && starts("projects/") && !has("/services/") {
+		if p == "projects/{project}/workspace/monitors" {
+			return "monitor"
+		}
+		if p == "projects/archived" || p == "projects/{project}/restore" || starts("projects/{project}/workspace") || p == "projects" || p == "projects/{project}" || has("/resource-references") || has("/variables") && starts("projects/") && !has("/services/") {
 			return "projects"
 		}
 	case "service-log-collector", "service-log-views":
