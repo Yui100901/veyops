@@ -11,16 +11,6 @@ async function defineLights(ctx, { properties = [], action = {}, telemetry = {},
     ...properties,
   ];
   await post('node-capabilities', {
-    id: sensor,
-    name: '环境读数',
-    direction: 'REPORT',
-    permission: 'DEVICE',
-    adapter: 'INSTANCE',
-    state: 'PUBLISHED',
-    fields: values,
-    ...telemetry,
-  });
-  await post('node-capabilities', {
     id: dim,
     name: '调光',
     direction: 'ACTION',
@@ -32,6 +22,16 @@ async function defineLights(ctx, { properties = [], action = {}, telemetry = {},
     ],
     batch: true,
     ...action,
+  });
+  await post('node-capabilities', {
+    id: sensor,
+    name: '环境读数',
+    direction: 'REPORT',
+    permission: 'DEVICE',
+    adapter: 'INSTANCE',
+    state: 'PUBLISHED',
+    fields: values,
+    ...telemetry,
   });
   await post('node-types', {
     id: 'light',

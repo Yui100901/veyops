@@ -5,6 +5,7 @@ import "encoding/json"
 // A legacy adapter name is a presentation hint. The capability declares
 // what can be done. Only a current, purpose-specific instance route says how.
 type capabilityPolicy struct {
+	ReportMode string `json:"reportMode,omitempty"`
 	Automation bool   `json:"automation"`
 	Approval   string `json:"approval,omitempty"`
 	Timeout    int    `json:"timeoutSeconds,omitempty"`
@@ -20,6 +21,18 @@ func (c *nodeCapability) readPolicy(raw string) error {
 }
 func (c *nodeCapability) validatePolicy() error {
 	p := &c.Policy
+	if c.Direction == "REPORT" {
+		if p.ReportMode == "" {
+			p.ReportMode = "SNAPSHOT"
+		}
+		if p.ReportMode != "SNAPSHOT" && p.ReportMode != "DELTA" || *p != (capabilityPolicy{ReportMode: p.ReportMode}) {
+			return reject(400, "属性能力仅可指定快照或增量模式")
+		}
+		return nil
+	}
+	if p.ReportMode != "" {
+		return reject(400, "仅属性能力支持采样模式")
+	}
 	if c.Direction != "ACTION" || c.Builtin {
 		if *p != (capabilityPolicy{}) {
 			return reject(400, "上报和内置命令不接受设备动作策略")

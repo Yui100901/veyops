@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { api, ApiError, message } from '../../api';
 import { Field, Form } from '../../components';
 import { InlineEditor } from '../../InlineEditor';
+import { PropertyEditor } from './Properties';
 import { FieldBuilder, ValueFields, defaultsOf, sampleOf } from './NodeFields';
 import {
   byVersion,
@@ -199,6 +200,9 @@ export function DefinitionEditor({
       (catalog.categories.find((c) => c.id === 'iot') ?? catalog.categories[0])?.id ??
       '',
   );
+  const [reportMode, setReportMode] = useState<'SNAPSHOT' | 'DELTA'>(
+    capability?.policy?.reportMode ?? 'SNAPSHOT',
+  );
   const [fields, setFields] = useState<Descriptor[]>(base?.fields ?? []);
   const [result, setResult] = useState<Descriptor[]>(capability?.result ?? []);
   const [direction, setDirection] = useState(capability?.direction ?? 'ACTION');
@@ -244,7 +248,7 @@ export function DefinitionEditor({
             direction,
             adapter: 'INSTANCE',
             policy: report
-              ? {}
+              ? { reportMode }
               : { automation, approval, retry, timeoutSeconds: timeout, receipt: 'REQUIRED' },
             permission: report ? 'DEVICE' : permission,
             batch: !report && batch,
@@ -331,7 +335,18 @@ export function DefinitionEditor({
               <Field label="能力方向">
                 <select
                   value={direction}
-                  onChange={(e) => setDirection(e.target.value as Capability['direction'])}
+                  onChange={(e) => {
+                    setDirection(e.target.value as Capability['direction']);
+                    if (e.target.value === 'ACTION')
+                      setFields(
+                        fields.map((f) => ({
+                          ...f,
+                          property: undefined,
+                          intervalSeconds: undefined,
+                          setBy: undefined,
+                        })),
+                      );
+                  }}
                 >
                   <option value="ACTION">控制动作</option>
                   <option value="REPORT">信息上报</option>
@@ -412,6 +427,15 @@ export function DefinitionEditor({
               change={setFields}
               invalid={invalid}
             />
+            {kind === 'capability' && report && (
+              <PropertyEditor
+                fields={fields}
+                setFields={setFields}
+                catalog={catalog}
+                mode={reportMode}
+                change={setReportMode}
+              />
+            )}
             {kind === 'type' ? (
               <Defaults
                 catalog={catalog}

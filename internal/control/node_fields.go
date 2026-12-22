@@ -13,15 +13,18 @@ var nodeKey = regexp.MustCompile("^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$")
 var nodeFieldKey = regexp.MustCompile("^[a-zA-Z][a-zA-Z0-9_]{0,47}$")
 
 type nodeField struct {
-	Key      string   `json:"key"`
-	Label    string   `json:"label"`
-	Type     string   `json:"type"`
-	Required bool     `json:"required,omitempty"`
-	Unit     string   `json:"unit,omitempty"`
-	Min      *float64 `json:"min,omitempty"`
-	Max      *float64 `json:"max,omitempty"`
-	Options  []string `json:"options,omitempty"`
-	Default  any      `json:"default,omitempty"`
+	Property string          `json:"property,omitempty"`
+	Interval int             `json:"intervalSeconds,omitempty"`
+	SetBy    *propertySetter `json:"setBy,omitempty"`
+	Key      string          `json:"key"`
+	Label    string          `json:"label"`
+	Type     string          `json:"type"`
+	Required bool            `json:"required,omitempty"`
+	Unit     string          `json:"unit,omitempty"`
+	Min      *float64        `json:"min,omitempty"`
+	Max      *float64        `json:"max,omitempty"`
+	Options  []string        `json:"options,omitempty"`
+	Default  any             `json:"default,omitempty"`
 }
 type nodeLimit struct {
 	Min     *float64 `json:"min,omitempty"`
@@ -92,6 +95,9 @@ func validateNodeFields(fields []nodeField, property bool) error {
 	for _, f := range fields {
 		if !nodeFieldKey.MatchString(f.Key) || f.Key == "constructor" || f.Key == "prototype" || keys[f.Key] || !validText(strings.TrimSpace(f.Label), 1, 80) {
 			return nodeFieldError(f.Key, "字段标识重复、保留或名称无效")
+		}
+		if property && (f.Property != "" || f.Interval != 0 || f.SetBy != nil) {
+			return nodeFieldError(f.Key, "静态接入配置不能充当观测属性")
 		}
 		keys[f.Key] = true
 		numeric := f.Type == "number" || f.Type == "integer"

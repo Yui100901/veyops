@@ -50,6 +50,9 @@ func (q *request) serviceEvents(c serviceClaim, v runtimeReading, at int64, enab
 		if _, e := q.exec("insert into service_monitor_events(id,location_id,kind,status,level,message,instances_json,created_at) values(?,?,?,?,?,?,?,?)", id, c.id, change.kind, v.status, level, change.message, encode(refs), at); e != nil {
 			return e
 		}
+		if e = q.monitorEvent(c.id, id, change.kind, v.status, level, at, muted); e != nil {
+			return e
+		}
 		if change.kind != "RUNNING" {
 			events = append(events, serviceEvent{id, change.kind})
 		}
@@ -185,6 +188,9 @@ func (q *request) endServiceOutage(c serviceClaim, recovery string, at int64, no
 	} else {
 		recovery = uuid.NewString()
 		_, e = q.exec("insert into service_monitor_events(id,location_id,host_event_id,kind,status,level,message,instances_json,created_at) values(?,?,?,'HOST_RECOVERED','RUNNING','NORMAL','服务器 SSH 连接已恢复','[]',?)", recovery, c.id, root, at)
+		if e == nil {
+			e = q.monitorEvent(c.id, recovery, "HOST_RECOVERED", "RUNNING", "NORMAL", at, false)
+		}
 	}
 	if e != nil {
 		return true, e

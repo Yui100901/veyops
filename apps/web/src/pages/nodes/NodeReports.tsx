@@ -13,8 +13,11 @@ import {
   type VersionRef,
 } from './model';
 
+import { PropertyEvidence, type Check, type PropertyInfo } from './Properties';
 const labels = { NEVER: '从未上报', FRESH: '正常', STALE: '已过期' };
 type Series = VersionRef & {
+  properties?: Record<string, PropertyInfo>;
+  reportMode?: string;
   current: boolean;
   name: string;
   fields: Descriptor[];
@@ -33,7 +36,13 @@ type Reading = VersionRef & {
   receivedAt: number;
   data: Values;
 };
-type Reports = { series: Series[]; items: Reading[]; nextCursor?: string; retentionDays: number };
+type Reports = {
+  settings?: Check[];
+  series: Series[];
+  items: Reading[];
+  nextCursor?: string;
+  retentionDays: number;
+};
 const clock = new Intl.DateTimeFormat('zh-CN', {
   month: '2-digit',
   day: '2-digit',
@@ -232,7 +241,8 @@ function ReportPanel({ id, initial }: { id: string; initial: VersionRef }) {
       </div>
       {current.observedAt && current.receivedAt ? (
         <p className="node-dim">
-          最近采集 {clock.format(current.observedAt)} · 接收 {clock.format(current.receivedAt)}
+          {current.reportMode === 'DELTA' ? '增量更新' : '整包快照'} · 最近采集{' '}
+          {clock.format(current.observedAt)} · 接收 {clock.format(current.receivedAt)}
           {current.intervalSeconds ? ' · 周期 ' + current.intervalSeconds + ' 秒' : ''}
         </p>
       ) : (
@@ -248,8 +258,19 @@ function ReportPanel({ id, initial }: { id: string; initial: VersionRef }) {
               <span>{field.label}</span>
               <strong>{current.data ? display(current.data[field.key], field.unit) : '—'}</strong>
             </div>
+            <PropertyEvidence
+              info={current.properties?.[field.key]}
+              checks={(data.settings ?? []).filter(
+                (x) => x.key === field.key && x.id === current.id && x.version === current.version,
+              )}
+              unit={field.unit}
+            />
             {rows.length > 0 && (field.type === 'number' || field.type === 'integer') && (
-              <Trend field={field} rows={rows} interval={current.intervalSeconds} />
+              <Trend
+                field={field}
+                rows={rows}
+                interval={field.intervalSeconds ?? current.intervalSeconds}
+              />
             )}
           </article>
         ))}

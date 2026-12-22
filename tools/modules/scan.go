@@ -19,10 +19,10 @@ import (
 // Files in the former control and worker packages do not yet have package
 // boundaries. Use their domain prefixes until extraction is complete.
 var prefixes = []struct{ owner, prefixes string }{
-	{"wss", "node_wss"}, {"mqtt", "node_mqtt"}, {"actions", "node_action node_group_actions"}, {"telemetry", "node_report"}, {"https", "node_gateway node_identit"},
+	{"events", "resource_event"}, {"wss", "node_wss"}, {"mqtt", "node_mqtt"}, {"actions", "node_action node_group_actions"}, {"telemetry", "node_report node_property"}, {"https", "node_gateway node_identit"},
 	{"resources", "resource_refs resource_providers resource_search"}, {"nodes", "node_ groups"}, {"access", "auth users resource_guard resource_policy resource_grant password team"},
 	{"credentials", "credential"}, {"servers", "server ssh"}, {"notifications", "notification"},
-	{"logs", "service_log log_"}, {"monitor", "monitor service_alert service_location service_observation service_sampling service_queue incident address maintenance_window mount runtime_discovery external"},
+	{"logs", "service_log log_ resource_log"}, {"monitor", "monitor service_alert service_location service_observation service_sampling service_queue incident address maintenance_window mount runtime_discovery external"},
 	{"operations", "operation config_file file_ command plan schedule inspection saved target_"},
 	{"delivery", "graph_git graph_artifact graph_release graph_first graph_image graph_checkout graph_service graph_history graph_registry graph_build graph_retained graph_capture graph_relay graph_slot image_rebuild rebuild service_protection service_repos service_delivery artifact release build git deployment repository source protection delivery retired environment"},
 	{"flows", "graph_ trigger_ flow_ run_ canvas_"}, {"projects", "project"}, {"ai", "agent initial_provider"},
@@ -41,6 +41,8 @@ func sourceOwner(pkg, file string) string {
 		return "core"
 	}
 	switch pkg {
+	case "logextract":
+		return "logs"
 	case "devicesocket":
 		return "wss"
 	case "mqttlink":

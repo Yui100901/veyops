@@ -100,7 +100,7 @@ resource delivery SERVICE ARTIFACT_DEFINITION ARTIFACT_VERSION REPOSITORY
 resource servers SERVER SERVER_GROUP
 resource nodes NODE NODE_GROUP
 resource https GATEWAY
-resource monitor CONTAINER
+resource monitor CONTAINER MONITOR
 resource containers DOCKER_IMAGE
 resource operations OPERATION_PLAN
 resource core TASK
@@ -108,3 +108,10 @@ table nodes node_endpoints node_channel_routes
 table access project_resource_grants project_grant_usage
 table actions node_operation_routes
 table nodes node_message_records
+table telemetry node_property_checks
+table events resource_events resource_event_consumers resource_event_targets resource_event_deliveries node_presence
+timer events EventSweep
+subscription events resource.event
+table logs resource_log_offsets resource_log_entries resource_log_rules resource_log_matches
+timer logs ExtractLogs
+subscription logs device.log

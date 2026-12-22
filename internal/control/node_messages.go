@@ -141,11 +141,21 @@ func (q *request) receiveFrame(src device.Source) (object, error) {
 	allowed := []string{"type", "messageId", "capability", "observedAt", "operationId"}
 	purpose := "REPORT"
 	switch head.Type {
-	case "REPORT":
+	case "LOG":
+		if !q.api.Plan.Has("logs") {
+			return nil, reject(403, "日志接入未启用")
+		}
+		allowed = []string{"type", "messageId", "capability", "observedAt", "message", "level", "historical"}
+	case "EVENT":
+		if !q.api.Plan.Has("events") {
+			return nil, reject(403, "事件接入未启用")
+		}
+		allowed = []string{"type", "messageId", "capability", "observedAt", "eventType", "typeVersion", "level", "data", "historical"}
+	case "REPORT", "STATE":
 		if !q.api.Plan.Has("telemetry") {
 			return nil, reject(403, "属性接入未启用")
 		}
-		allowed = append(allowed, "data", "historical")
+		allowed = append(allowed, "data", "historical", "quality", "clear")
 	case "RECEIPT", "PROGRESS":
 		if !q.api.Plan.Has("actions") || src.Retained || src.Historical {
 			return nil, reject(403, "无效的操作消息来源")
@@ -188,10 +198,20 @@ func (q *request) receiveFrame(src device.Source) (object, error) {
 	if key != "" && (strings.Contains(m.Message, key) || strings.Contains(m.Operation, key)) {
 		return nil, reject(400, "消息包含敏感字段")
 	}
+	if m.Kind == "LOG" {
+		return q.deviceLog(m, o, key)
+	}
 	if purpose == "REPORT" {
 		data, e := r.inbound(o["data"])
-		if e != nil || len(data) == 0 || sensitiveDeviceValues(data, key) {
+		if e != nil || sensitiveDeviceValues(data, key) {
 			return nil, reject(400, "上报字段无效")
+		}
+		if m.Kind == "EVENT" {
+			o["data"] = data
+			return q.deviceEvent(m, o, key)
+		}
+		if e = r.inboundAttributes(o); e != nil {
+			return nil, e
 		}
 		return q.persistReport(m.Node, m.Ref, m.Message, data, o, m.Source)
 	}

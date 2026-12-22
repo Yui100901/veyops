@@ -316,6 +316,8 @@ func serve(ctx context.Context, standalone bool) error {
 				scans.add("AdvanceNotificationMail", &worker.Maintenance, 5*time.Second, api.AdvanceNotificationMail)
 			}
 			if standalone || modules["servers"] {
+				scans.add("ExtractLogs", &worker.Maintenance, 2*time.Second, api.ExtractLogs(queue.CheckOwner))
+				scans.add("EventSweep", &worker.Maintenance, 3*time.Second, api.EventSweep(queue.CheckOwner))
 				scans.add("NodeReportSweep", &worker.Maintenance, time.Minute, api.NodeReportSweep(queue.CheckOwner))
 				scans.add("NodePreviewSweep", &worker.Maintenance, time.Minute, api.NodePreviewSweep(queue.CheckOwner))
 			}

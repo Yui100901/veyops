@@ -67,7 +67,7 @@ func nodeReportHistory(q *request) (any, error) {
 		where += " and (observed_at<? or (observed_at=? and message_id<?))"
 		args = append(args, cursor.Observed, cursor.Observed, cursor.Message)
 	}
-	history, e := q.rows(`select message_id as "messageId",capability_id as "id",capability_version as version,observed_at as "observedAt",received_at as "receivedAt",data_json,
+	history, e := q.rows(`select message_id as "messageId",capability_id as "id",capability_version as version,observed_at as "observedAt",received_at as "receivedAt",data_json,attributes_json,advanced_json,live_json,
  (select m.protocol from node_message_records m where m.node_id=n.node_id and m.message_id=n.message_id and m.kind='REPORT') as protocol,
  (select m.historical from node_message_records m where m.node_id=n.node_id and m.message_id=n.message_id and m.kind='REPORT') as historical,
  (select m.retained from node_message_records m where m.node_id=n.node_id and m.message_id=n.message_id and m.kind='REPORT') as retained
@@ -92,19 +92,33 @@ func nodeReportHistory(q *request) (any, error) {
 			return nil, err
 		}
 		delete(h, "data_json")
+		for col, key := range map[string]string{"attributes_json": "attributes", "advanced_json": "advanced", "live_json": "live"} {
+			var v any
+			if err = json.Unmarshal([]byte(field(h, col)), &v); err != nil {
+				return nil, err
+			}
+			h[key] = v
+			delete(h, col)
+		}
 	}
 	series, e := q.reportSeries(id)
 	if e != nil {
 		return nil, e
 	}
-	out["series"], out["items"] = series, history
+	out["items"], out["series"] = history, series
+	if q.api.Plan.Has("actions") {
+		out["settings"], e = q.propertyChecks(id)
+		if e != nil {
+			return nil, e
+		}
+	}
 	return out, nil
 }
 
 // Include earlier versions in history, with their own field definitions.
 // An old Celsius reading can never appear under a newer Fahrenheit label.
 func (q *request) reportSeries(id string) ([]object, error) {
-	rows, e := q.rows(`select c.id,c.name,c.version,c.fields_json,
+	rows, e := q.rows(`select c.id,c.name,c.version,c.fields_json,c.policy_json,l.message_id,l.properties_json,
  case when c.state='PUBLISHED' and b.enabled=1 then 1 else 0 end as current_binding,
  b.interval_seconds as "intervalSeconds", l.observed_at as "observedAt",l.received_at as "receivedAt",l.data_json
  from (select capability_id,capability_version from node_bindings where node_id=?
@@ -133,6 +147,27 @@ func (q *request) reportSeries(id string) ([]object, error) {
 				return nil, e
 			}
 		}
+		received, _ := r["receivedAt"].(int64)
+		props, err := properties(field(r, "properties_json"), fields, obj(r["data"]), field(r, "message_id"), observed, received)
+		if err != nil {
+			return nil, err
+		}
+		var p capabilityPolicy
+		if err = json.Unmarshal([]byte(field(r, "policy_json")), &p); err != nil {
+			return nil, err
+		}
+		if p.ReportMode == "" {
+			p.ReportMode = "SNAPSHOT"
+		}
+		r["reportMode"] = p.ReportMode
+		meta := object{}
+		for _, f := range fields {
+			meta[f.Key] = propertyView(props[f.Key], f, interval, at)
+		}
+		r["properties"] = meta
+		delete(r, "policy_json")
+		delete(r, "message_id")
+		delete(r, "properties_json")
 		delete(r, "data_json")
 		delete(r, "fields_json")
 		delete(r, "current_binding")

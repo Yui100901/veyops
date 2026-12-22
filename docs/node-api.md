@@ -215,6 +215,8 @@ node tools/node-management/editor.cjs
 
 ## 上报、最新值与历史
 
+以下为默认整包快照。要按字段配置增量、清除、质量和设置项，请看[设备属性和操作核实](node-properties.md)。
+
 设备通过 HTTPS 向 `POST /nodes/{id}/reports` 发送不超过 32 KiB 的 JSON。使用该节点、该版本的上报令牌。用户会话、控制密钥和回执身份不能代替它。示例的 `observedAt` 需替换为实际采集时的 Unix 毫秒时间。
 
 ```json

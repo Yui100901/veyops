@@ -87,8 +87,17 @@ func (q *request) storeLogPage(s logSource, id, name string, p sourcePage, befor
 		for _, line := range p.Lines {
 			hash := selectionHash([]string{s.ID, id, line.Identity})
 			key := fmt.Sprintf("%05x%08x%s", line.Sub, line.Ordinal, hash[:51])
-			if _, e = q.exec("insert into service_log_entries(id,source_id,instance_id,instance_name,at,stream,message) values(?,?,?,?,?,?,?) on conflict(id) do nothing", key, s.ID, id, name, line.At, line.Stream, cleanLogMessage(line.Text, patterns)); e != nil {
-				return nil, e
+			clean := cleanLogMessage(line.Text, patterns)
+			result, err := q.exec("insert into service_log_entries(id,source_id,instance_id,instance_name,at,stream,message) values(?,?,?,?,?,?,?) on conflict(id) do nothing", key, s.ID, id, name, line.At, line.Stream, clean)
+			if err != nil {
+				return nil, err
+			}
+			if n, err := result.RowsAffected(); err != nil {
+				return nil, err
+			} else if n > 0 {
+				if err = q.attachServiceLog(s, key, line, clean); err != nil {
+					return nil, err
+				}
 			}
 		}
 		if p.Cursor != (logPosition{}) {

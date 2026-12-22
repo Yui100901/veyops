@@ -214,7 +214,7 @@ func (q *request) permitData() (any, error) {
 	var rows []object
 	switch {
 	case c.Direction == "REPORT" && q.api.Plan.Has("telemetry"):
-		rows, e = q.rows(`select node_id as "nodeId",observed_at as "observedAt",received_at as "receivedAt",data_json from node_report_latest where capability_id=? and capability_version=? and node_id in (`+q.listParam()+") order by node_id", g.Capability.ID, g.Capability.Version, encode(g.Targets))
+		rows, e = q.rows(`select l.node_id as "nodeId",l.observed_at as "observedAt",l.received_at as "receivedAt",l.data_json,l.properties_json,b.interval_seconds from node_report_latest l join node_bindings b on l.node_id=b.node_id and l.capability_id=b.capability_id and l.capability_version=b.capability_version where l.capability_id=? and l.capability_version=? and l.node_id in (`+q.listParam()+") order by l.node_id", g.Capability.ID, g.Capability.Version, encode(g.Targets))
 	case c.Direction == "ACTION" && q.api.Plan.Has("actions"):
 		// Never join on the device alone. The same device can serve two projects.
 		rows, e = q.rows(`select x.node_id as "nodeId",x.finished_at as "observedAt",x.status,x.result_json as data_json
@@ -235,6 +235,22 @@ func (q *request) permitData() (any, error) {
 		}
 		delete(row, "data_json")
 		row["data"] = selectFields(data, g.Fields...)
+		if c.Direction == "REPORT" {
+			meta, err := properties(field(row, "properties_json"), c.Fields, data, "", row["observedAt"].(int64), row["receivedAt"].(int64))
+			if err != nil {
+				return nil, err
+			}
+			interval, _ := row["interval_seconds"].(int64)
+			delete(row, "properties_json")
+			delete(row, "interval_seconds")
+			scoped := object{}
+			for _, f := range c.Fields {
+				if slices.Contains(g.Fields, f.Key) {
+					scoped[f.Key] = selectFields(propertyView(meta[f.Key], f, interval, now()), "observedAt", "receivedAt", "freshness", "quality", "intervalSeconds", "historical", "retained")
+				}
+			}
+			row["properties"] = scoped
+		}
 	}
 	return object{"items": rows}, nil
 }

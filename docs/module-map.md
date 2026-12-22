@@ -42,15 +42,25 @@ graph LR
   wss --> credentials
   wss -.-> actions
   wss -.-> telemetry
+  wss -.-> events
   mqtt --> nodes
   mqtt --> credentials
   mqtt -.-> actions
   mqtt -.-> telemetry
+  mqtt -.-> events
   telemetry --> nodes
   telemetry -.-> https
   telemetry -.-> mqtt
   telemetry -.-> wss
   events --> resources
+  events -.-> nodes
+  events -.-> mqtt
+  events -.-> wss
+  events -.-> https
+  events -.-> monitor
+  events -.-> projects
+  events -.-> flows
+  events -.-> delivery
   events -.-> notifications
   actions --> nodes
   actions -.-> https
@@ -74,7 +84,14 @@ graph LR
   monitor --> servers
   monitor -.-> notifications
   monitor -.-> projects
-  logs --> monitor
+  logs --> resources
+  logs -.-> monitor
+  logs -.-> nodes
+  logs -.-> https
+  logs -.-> mqtt
+  logs -.-> wss
+  logs -.-> events
+  logs -.-> telemetry
   notifications --> access
   notifications -.-> credentials
   ai --> credentials
@@ -93,10 +110,10 @@ graph LR
 | nodes | 节点与分组 | nodes、groups、capabilities | resources |  |
 | servers | 服务器接入 | ssh | nodes、credentials |  |
 | https | HTTPS 网关 | https.ingress、https.dispatch | nodes、credentials |  |
-| wss | 设备 WSS | wss.ingress、wss.dispatch | nodes、credentials | actions、telemetry |
-| mqtt | MQTT 接入 | mqtt.ingress、mqtt.dispatch | nodes、credentials | actions、telemetry |
+| wss | 设备 WSS | wss.ingress、wss.dispatch | nodes、credentials | actions、telemetry、events |
+| mqtt | MQTT 接入 | mqtt.ingress、mqtt.dispatch | nodes、credentials | actions、telemetry、events |
 | telemetry | 属性与数据 | report、history.read | nodes | https、mqtt、wss |
-| events | 事件 | event.publish、event.consume | resources | notifications |
+| events | 事件 | event.publish、event.consume | resources | nodes、mqtt、wss、https、monitor、projects、flows、delivery、notifications |
 | actions | 节点控制 | preview、dispatch、receipt | nodes | https、mqtt、wss、servers |
 | operations | 服务器运维 | command、operation.schedule、files | servers | actions、notifications |
 | projects | 项目 | project | resources | nodes |
@@ -104,7 +121,7 @@ graph LR
 | containers | 容器与镜像 | inventory、image | servers |  |
 | delivery | 构建与发布 | git、build、release、approve、rollback | flows、servers | containers |
 | monitor | 服务监控 | sample、alert、maintenance | servers | notifications、projects |
-| logs | 日志 | logs.read、logs.collect | monitor |  |
+| logs | 日志 | logs.read、logs.collect | resources | monitor、nodes、https、mqtt、wss、events、telemetry |
 | notifications | 通知 | inbox、mail | access | credentials |
 | ai | AI 助手 | agent | credentials | operations、flows、delivery、containers |
 

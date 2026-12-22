@@ -10,6 +10,9 @@ export type Values = Record<string, Value>;
 export type FieldType = 'text' | 'number' | 'integer' | 'boolean' | 'enum' | 'credential';
 export type Limit = { min?: number; max?: number; options?: string[] };
 export type Descriptor = Limit & {
+  property?: 'STATE' | 'METRIC' | 'SETTING';
+  intervalSeconds?: number;
+  setBy?: { key: string; version: number; parameter: string; withinSeconds: number };
   type: FieldType;
   key: string;
   label: string;
@@ -29,6 +32,7 @@ export type Capability = Definition & {
   direction: 'ACTION' | 'REPORT';
   adapter: 'GATEWAY' | 'SSH' | 'HTTPS' | 'INSTANCE';
   policy?: {
+    reportMode?: 'SNAPSHOT' | 'DELTA';
     automation: boolean;
     approval?: string;
     timeoutSeconds?: number;

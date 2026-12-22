@@ -77,6 +77,10 @@ async function run(ctx) {
     max: 100,
     required: true,
   });
+  await label('采样模式').selectOption('DELTA');
+  await page.getByText(/仅更新携带的字段/).waitFor();
+  await page.locator('.node-property').first().getByLabel('采样周期').fill('30');
+  await label('采样模式').selectOption('SNAPSHOT');
   await page.getByText('预览样例上报').click();
   assert.match(await page.locator('.node-code').textContent(), /temperature/);
   await publish('能力');

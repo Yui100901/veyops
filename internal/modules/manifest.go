@@ -32,10 +32,10 @@ func Definitions() []Definition {
 	add("nodes", "节点与分组", "resources", "", "nodes groups capabilities")
 	add("servers", "服务器接入", "nodes credentials", "", "ssh")
 	add("https", "HTTPS 网关", "nodes credentials", "", "https.ingress https.dispatch")
-	add("wss", "设备 WSS", "nodes credentials", "actions telemetry", "wss.ingress wss.dispatch")
-	add("mqtt", "MQTT 接入", "nodes credentials", "actions telemetry", "mqtt.ingress mqtt.dispatch")
+	add("wss", "设备 WSS", "nodes credentials", "actions telemetry events", "wss.ingress wss.dispatch")
+	add("mqtt", "MQTT 接入", "nodes credentials", "actions telemetry events", "mqtt.ingress mqtt.dispatch")
 	add("telemetry", "属性与数据", "nodes", "https mqtt wss", "report history.read")
-	add("events", "事件", "resources", "notifications", "event.publish event.consume")
+	add("events", "事件", "resources", "nodes mqtt wss https monitor projects flows delivery notifications", "event.publish event.consume")
 	add("actions", "节点控制", "nodes", "https mqtt wss servers", "preview dispatch receipt")
 	add("operations", "服务器运维", "servers", "actions notifications", "command operation.schedule files")
 	add("projects", "项目", "resources", "nodes", "project")
@@ -43,7 +43,7 @@ func Definitions() []Definition {
 	add("containers", "容器与镜像", "servers", "", "inventory image")
 	add("delivery", "构建与发布", "flows servers", "containers", "git build release approve rollback")
 	add("monitor", "服务监控", "servers", "notifications projects", "sample alert maintenance")
-	add("logs", "日志", "monitor", "", "logs.read logs.collect")
+	add("logs", "日志", "resources", "monitor nodes https mqtt wss events telemetry", "logs.read logs.collect")
 	add("notifications", "通知", "access", "credentials", "inbox mail")
 	add("ai", "AI 助手", "credentials", "operations flows delivery containers", "agent")
 	return all
@@ -207,6 +207,10 @@ func (p *Plan) Allows(kind, name string) bool {
 		return false
 	}
 	switch kind + " " + name {
+	case "timer CollectDueServiceLogs", "timer PruneServiceLogs":
+		return p.Has("monitor")
+	case "subscription device.log":
+		return p.Has("nodes") && (p.Has("mqtt") || p.Has("wss") || p.Has("https"))
 	case "timer FlowNoticeSweep", "subscription flow.notice":
 		return p.Has("flows")
 	case "timer AgentFailureSweep", "subscription task.failure":
