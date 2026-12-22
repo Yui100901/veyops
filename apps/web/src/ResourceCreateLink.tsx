@@ -6,6 +6,7 @@ import {
   type ComponentProps,
   type ReactNode,
 } from 'react';
+import { ModuleContext, missingModule } from './modules';
 import { Plus } from 'lucide-react';
 import type { User } from './models';
 
@@ -75,6 +76,9 @@ export function ResourceCreateLink({
   adminOnly?: boolean;
 }) {
   const workspace = useContext(CreationContext);
+  const plan = useContext(ModuleContext);
+  const [path, query] = href.replace(/^#/, '').split('?');
+  if (missingModule(plan, path, new URLSearchParams(query))) return null;
   if (!workspace || workspace.role === 'VIEWER' || (adminOnly && workspace.role !== 'ADMIN'))
     return null;
   const watch = () => {

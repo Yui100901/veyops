@@ -252,8 +252,11 @@ export function NotificationPage({
     10000,
   );
   const withProjects = useModule('projects');
+  const withFlows = useModule('flows');
   const projects = useResource<Project[]>(restricted || !withProjects ? null : '/projects');
-  const scoped = useResource<FlowPreferences>(restricted ? '/notifications/flows' : null);
+  const scoped = useResource<FlowPreferences>(
+    restricted && withFlows ? '/notifications/flows' : null,
+  );
   const available = restricted ? (scoped.error ? [] : scoped.data?.projects) : projects.data;
   const visible = notifications.error ? undefined : notifications.data;
   const unreadCount = visible?.unreadCount ?? 0;
@@ -320,7 +323,7 @@ export function NotificationPage({
         }
       >
         <div className="notification-filters form-grid">
-          {withProjects && (
+          {withProjects && (!restricted || withFlows) && (
             <Field label="项目">
               <select value={project} onChange={(event) => setProject(event.target.value)}>
                 <option value="">所有项目</option>
@@ -842,6 +845,7 @@ export function NotificationPreferencesPage({ restricted = false }: { restricted
     restricted ? null : notificationsPath + '/subscriptions',
   );
   const withProjects = useModule('projects');
+  const withFlows = useModule('flows');
   const projects = useResource<Project[]>(restricted || !withProjects ? null : '/projects');
   return (
     <>
@@ -857,7 +861,7 @@ export function NotificationPreferencesPage({ restricted = false }: { restricted
           </a>
         }
       />
-      <FlowSubscriptions />
+      {withFlows && <FlowSubscriptions />}
       <ErrorBanner error={preferences.error || subscriptions.error || projects.error} />
       {restricted ? null : preferences.loading || subscriptions.loading || projects.loading ? (
         <Loading />

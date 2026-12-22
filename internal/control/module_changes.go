@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/go-chi/chi/v5"
 
 	"github.com/Yui100901/veyops/internal/modules"
 )
@@ -153,6 +156,29 @@ func (q *request) moduleManagement() (any, error) {
 		}
 	}
 	return object{"definitions": modules.Definitions(), "capabilities": capabilities, "current": c, "history": history, "progress": object{"waiting": waiting, "tasks": tasks, "runs": runs, "needsAttention": unknown}}, nil
+}
+
+// Return the scoped snapshot confirmed at the time, even if the objects
+// were later renamed, removed or disabled. History never authorizes a replay.
+func (q *request) moduleHistoryImpact() (any, error) {
+	rev, e := strconv.ParseInt(chi.URLParam(q.Request, "revision"), 10, 64)
+	if rev < 1 || e != nil {
+		return nil, reject(400, "变更版本无效")
+	}
+	var raw string
+	e = q.row("select impact_json from module_changes where revision=?", rev).Scan(&raw)
+	if errors.Is(e, sql.ErrNoRows) {
+		return nil, reject(404, "没有找到该变更")
+	}
+	if e != nil {
+		return nil, e
+	}
+	var impact moduleImpact
+	if json.Unmarshal([]byte(raw), &impact) != nil || impact.Revision != rev-1 {
+		return nil, errors.New("模块影响清单损坏")
+	}
+	impact.Token = ""
+	return &impact, nil
 }
 
 func (q *request) checkModuleRevision() (int64, error) {

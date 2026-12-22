@@ -23,6 +23,9 @@ func (q *request) graphStepCatalog() (any, error) {
 		return nil, err
 	}
 	catalog["steps"] = flowsteps.Catalog(func(module string) bool { return q.api.Plan.Has(module) && (module != "delivery" || ws.Delivery) })
+	if !ws.Delivery {
+		catalog["flowTemplates"] = []object{}
+	}
 	catalog["eventFields"] = flowsteps.EventFields
 	if set, e := q.sceneSet(q.graphProject(), ""); e != nil {
 		return nil, e

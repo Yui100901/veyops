@@ -13,6 +13,9 @@ func (q *request) checkConversationResource(ref object) error {
 
 func (q *request) checkConversationAction(ref object, taskAction string) error {
 	kind, id, requested := field(ref, "kind"), field(ref, "id"), field(ref, "projectId")
+	if !q.api.Plan.Resource(kind) {
+		return reject(409, "所选资源的模块未启用，请移除后重试")
+	}
 	var project string
 	var hosts, repos []string
 	var err error

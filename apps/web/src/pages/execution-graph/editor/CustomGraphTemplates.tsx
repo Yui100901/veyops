@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { useModule } from '../../../modules';
 import { askForTemplate } from '../../ai/agent-template';
 import { api, ApiError, message, post, remove, useResource } from '../../../api';
 import { Confirm, ErrorBanner, Field, Loading } from '../../../components';
@@ -281,6 +282,7 @@ export function CustomGraphTemplates({
   setBusy,
   close,
 }: Props) {
+  const hasAI = useModule('ai');
   const base = path + '/custom-templates';
   const [source, setSource] = useState(project.id);
   const query = source === project.id ? '' : '?sourceProjectId=' + encodeURIComponent(source);
@@ -694,16 +696,18 @@ export function CustomGraphTemplates({
                   </button>
                   {!query && (
                     <>
-                      <button
-                        type="button"
-                        className="button secondary small"
-                        onClick={() => {
-                          askForTemplate(project.id, 'CUSTOM', { templateName: t.name });
-                          close();
-                        }}
-                      >
-                        请 AI 分析填参
-                      </button>
+                      {hasAI && (
+                        <button
+                          type="button"
+                          className="button secondary small"
+                          onClick={() => {
+                            askForTemplate(project.id, 'CUSTOM', { templateName: t.name });
+                            close();
+                          }}
+                        >
+                          请 AI 分析填参
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="button secondary small"

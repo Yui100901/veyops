@@ -13,13 +13,14 @@ import (
 // payloads, transport addresses and credentials are never part of an impact
 // response or its audit record.
 type moduleItem struct {
-	Kind    string `json:"kind"`
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Project string `json:"projectId,omitempty"`
-	Status  string `json:"status,omitempty"`
-	Version int64  `json:"version,omitempty"`
-	Waiting int64  `json:"waiting,omitempty"`
+	Kind     string `json:"kind"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Project  string `json:"projectId,omitempty"`
+	Status   string `json:"status,omitempty"`
+	Version  int64  `json:"version,omitempty"`
+	Waiting  int64  `json:"waiting,omitempty"`
+	Protocol string `json:"protocol,omitempty"`
 }
 type moduleImpact struct {
 	Module   string         `json:"module"`
@@ -110,7 +111,7 @@ func (x *impactIndex) include(kind string, r object) {
 		name = id
 	}
 	waiting, _ := r["waiting"].(int64)
-	x.Items = append(x.Items, moduleItem{kind, id, name, project, field(r, "status"), version, waiting})
+	x.Items = append(x.Items, moduleItem{kind, id, name, project, field(r, "status"), version, waiting, field(r, "protocol")})
 	x.Counts[kind]++
 	x.Waiting += waiting
 }

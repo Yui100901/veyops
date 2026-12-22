@@ -52,9 +52,14 @@ func (q *request) moduleCapabilities() (any, error) {
 			provided[d.ID] = d.Provides
 		}
 	}
+	tools := []string{}
+	if p.Has("ai") {
+		tools = p.Bindings("tool")
+	}
 	return object{
+		"tools":    tools,
 		"revision": p.Revision(), "availability": q.ModuleHealth(), "installed": p.InstalledNames(), "enabled": p.Names(), "missingOptional": p.Degraded(), "capabilities": provided,
-		"navigation": p.Bindings("ui"), "timers": p.Bindings("timer"),
+		"navigation": p.Bindings("ui"), "resourceKinds": p.Bindings("resource"), "timers": p.Bindings("timer"),
 		"subscriptions": p.Bindings("subscription"), "taskTypes": p.Bindings("task"),
 	}, nil
 }

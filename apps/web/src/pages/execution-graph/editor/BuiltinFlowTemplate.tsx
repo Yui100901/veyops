@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from 'react';
 import { ApiError, message, post } from '../../../api';
 import { ErrorBanner, Field, Loading } from '../../../components';
 import type { ProjectDetail } from '../../../models';
+import { useModule } from '../../../modules';
 import { askForTemplate } from '../../ai/agent-template';
 import { BatchTargetPicker, useBatchTargetResources } from '../../operations/CompactTargetPicker';
 import {
@@ -119,6 +120,7 @@ export function BuiltinFlowTemplate({
   const builds = !history && !existing;
   const deploys = id !== 'BUILD_ONLY' && !distribute;
   const needsAdmin = (existing || distribute) && !isAdmin;
+  const hasAI = useModule('ai');
   const [name, setName] = useState(distribute ? '构建' : template.name);
   const [repositoryId, setRepo] = useState(
     builds
@@ -781,6 +783,7 @@ export function BuiltinFlowTemplate({
             复制为自定义模板
           </button>
         ) : (
+          hasAI &&
           !quick && (
             <button
               type="button"

@@ -1,3 +1,4 @@
+import { useModule } from '../../modules';
 import { ProjectHistory } from '../access/TeamHistory';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ChevronDown, ChevronUp, FolderGit2, Pencil, ScrollText, Play, Plus } from 'lucide-react';
@@ -207,11 +208,18 @@ function ProjectCard({
 }) {
   const [expanded, setExpanded] = useState(false);
   const [history, setHistory] = useState(false);
+  const hasDelivery = useModule('delivery'),
+    monitor = useModule('monitor'),
+    logs = useModule('logs'),
+    hasFlows = useModule('flows');
+  const delivery = hasDelivery && project.workspace?.delivery !== false;
   const detailsId = 'project-details-' + project.id;
-  const flows = entry?.flows ?? [];
-  const visibleServices = expanded
-    ? project.services
-    : project.services.slice(0, servicePreviewLimit);
+  const flows = hasFlows && project.workspace?.flows !== false ? (entry?.flows ?? []) : [];
+  const visibleServices = !delivery
+    ? []
+    : expanded
+      ? project.services
+      : project.services.slice(0, servicePreviewLimit);
   const standalone = flows.filter((flow) => !flow.serviceIds.length);
   const renderFlows = (items: Flow[]) => (
     <ul className="project-flow-list">
@@ -250,9 +258,11 @@ function ProjectCard({
             </a>
           </h2>
           <div className="project-card-meta">
-            <button type="button" className="text-button" onClick={() => setHistory(true)}>
-              交付历史
-            </button>
+            {delivery && (
+              <button type="button" className="text-button" onClick={() => setHistory(true)}>
+                交付历史
+              </button>
+            )}
             <span className="project-slug mono">{project.slug}</span>
             {entry?.hasDraftChanges && <span className="tag">有未发布修改</span>}
           </div>
@@ -274,7 +284,7 @@ function ProjectCard({
           </button>
         )}
       </div>
-      {history && (
+      {delivery && history && (
         <ProjectHistory id={project.id} name={project.name} onClose={() => setHistory(false)} />
       )}
       {project.tags.length > 0 && (
@@ -314,33 +324,37 @@ function ProjectCard({
                     {service.name}
                   </a>
                 </h3>
-                <a
-                  className="text-link service-log-link"
-                  href={'#' + serviceMonitorLogPath(service.id)}
-                >
-                  <ScrollText size={15} aria-hidden="true" /> 查看日志
-                </a>
-                <h4>最近发布</h4>
-                {service.flowAttempts?.map((r) => (
+                {monitor && logs && (
                   <a
-                    key={r.id}
-                    className="text-link"
-                    href={
-                      '#' +
-                      graphWorkbenchPath(project.id, { ...origin, pane: 'history', run: r.id })
-                    }
+                    className="text-link service-log-link"
+                    href={'#' + serviceMonitorLogPath(service.id)}
                   >
-                    {r.name} · <Status value={r.status} /> ·{' '}
-                    {formatTime(r.finishedAt ?? r.startedAt)}
+                    <ScrollText size={15} aria-hidden="true" /> 查看日志
                   </a>
-                ))}
+                )}
+                <h4>最近发布</h4>
+                {hasFlows &&
+                  project.workspace?.flows !== false &&
+                  service.flowAttempts?.map((r) => (
+                    <a
+                      key={r.id}
+                      className="text-link"
+                      href={
+                        '#' +
+                        graphWorkbenchPath(project.id, { ...origin, pane: 'history', run: r.id })
+                      }
+                    >
+                      {r.name} · <Status value={r.status} /> ·{' '}
+                      {formatTime(r.finishedAt ?? r.startedAt)}
+                    </a>
+                  ))}
                 {service.targets.length ? (
                   <DeliveryStatus targets={service.targets} />
                 ) : (
                   !service.flowAttempts?.length && <small>暂无发布记录</small>
                 )}
                 <h4>当前运行</h4>
-                {service.locations?.length ? (
+                {monitor && service.locations?.length ? (
                   service.locations.map((loc) => (
                     <a
                       key={loc.locationId}
@@ -364,7 +378,7 @@ function ProjectCard({
                 density="compact"
                 showEmpty
                 projectId={project.id}
-                canEditProbes={canEdit}
+                canEditProbes={canEdit && monitor}
               />
               {project.workspace?.flows !== false && (
                 <div className="project-card-flows">
@@ -378,7 +392,7 @@ function ProjectCard({
           );
         })}
         {!visibleServices.length &&
-          (project.workspace?.delivery === false ? (
+          (!delivery ? (
             <a className="text-link" href={'#' + projectEntryPath(project.id, 'links', origin)}>
               查看项目资源
             </a>

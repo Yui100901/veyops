@@ -2,11 +2,21 @@
 
 在[安装清单](install-modules.md)范围内，管理员可调整运行状态。`core` 和 `access` 始终保留。启用会补齐已安装的必需依赖，停用会包含依赖它的已启用模块。可选模块缺失时只关闭相应功能。例如关闭执行链会同时关闭构建与发布，独立服务采样仍然运行。
 
+## 管理台操作
+
+使用管理员账号打开「平台管理 → 模块管理」。输入模块名称、标识或能力，筛选运行状态。在右侧核对必需依赖、可选依赖、被哪些模块使用，以及当前故障与修复建议。未安装的模块先修改安装清单并重启。已启用但尚未配置的模块可以按提示补充接入。
+
+选择「预检停用」或「预检启用」。清单支持按名称、ID、项目和对象类型筛选。可用对象的链接在新标签页打开。筛选只影响显示，确认始终覆盖本次涉及的全部模块与对象。填写原因，核对排空时限，勾选确认。若引用或状态已变化，重新预检后再次核对。关闭对话框不改变配置。
+
+页面顶部展示最近一次变更的状态和实时剩余量，排空期间可离开页面。重启后回到同一页查看接管进度。「变更记录」保留最近 50 次的操作人、时间、原因和结果。原清单按确认时的版本展示，链接指向目前仍可访问的对象，历史清单不能复用为确认。
+
+同源页面只广播刷新信号，其他标签页使用各自的登录会话重新读取能力。其他用户的页面在前台每 5 秒以及重新获得焦点时刷新。服务端独立校验每次操作。已停用的入口从菜单、快捷入口、资源选择和可用工具移除，原收藏地址保留。缺少提供模块的已存执行图仍可查阅，提示具体缺少的步骤。恢复后重新核对任务、接入和已暂停的自动化。
+
 ## 确认范围
 
 以下请求使用同一管理员的登录会话。受限账号和其他角色看不到影响对象与审计信息。
 
-1. 读取 `GET /api/v1/modules/manage`。`definitions` 是依赖与能力声明，`capabilities` 是本机状态，`current` 是最近一次变更，`progress` 是从当前工作记录统计的剩余任务、运行、待回执和待核实数量。`history` 显示最近 50 次变更。
+1. 读取 `GET /api/v1/modules/manage`。`definitions` 是依赖与能力声明，`capabilities` 是本机状态，`current` 是最近一次变更，`progress` 是从当前工作记录统计的剩余任务、运行、待回执和待核实数量。`history` 显示最近 50 次变更。使用 `GET /api/v1/modules/changes/{revision}` 查询对应的影响清单。
 2. 用 `POST /api/v1/modules/preflight` 提交 `{"module":"mqtt","action":"DISABLE"}`。预检只读。核对 `affected`、`items`、`counts` 和 `waiting`。任务数按任务统计，回执按已发未结算的目标统计。执行链按项目、入口和版本区分，另列草稿。项目角色按项目和角色统计。
 3. 取消时不发下一次请求。确认时对 `POST /api/v1/modules/apply` 提交预检的 `module`、`action`、原样的 `affected` 数组、`token`，把 `revision` 作为 `expectedRevision`，附 `reason` 和可选的 `timeoutSeconds`。时限为 1–600 秒，默认 30 秒，不能延长原设备时限。原因会写入审计，勿填密码或密钥。依赖、引用、版本、任务进度或管理员会话发生变化时，收到 409 或权限错误后须重新核对。每个修订只接受一次变更。
 4. 查询管理接口直到变更结束。`DRAINING` 和 `ENABLING` 是处理中。`DISABLED`、`ENABLED` 或 `FAILED` 为本次变更的最终结果。使用 `ENABLE` 再次预检和确认才能重新启用。`GET /api/v1/modules` 仅给登录用户返回能力、可用性和入口清单。
@@ -27,7 +37,11 @@
 go test -race ./internal/modules ./internal/bootstrap -run 'Module|Runtime'
 node tools/node-management/test-database.cjs go test -race ./internal/control -run '^TestModule'
 node tools/platform/module-lifecycle.cjs
+# 需完成 Web 构建，安装 Chromium 和 playwright-core，使用本次编译的独立主机
+export VEYOPS_NODE_BINARY="$VEYOPS_BINARY"
+node tools/platform/module-console.cjs
+node tools/platform/module-catalog.cjs
 node tools/platform/wss.cjs
 ```
 
-MQTT 用例会强制终止自己的临时服务，在 SQLite 等待真实租约过期。WSS 用例验证已发回执、端口释放、占用端口时启用失败及修复后重新监听。两项均不连接真实硬件。
+MQTT 用例会强制终止自己的临时服务，在 SQLite 等待真实租约过期。WSS 用例验证已发回执、端口释放、占用端口时启用失败及修复后重新监听。管理台用例以两个项目、两个 MQTT 模拟节点和一项在途任务验证取消、过期确认、权限、实时排空、失败恢复和收藏链接。目录用例覆盖精简安装与已有草稿的只读诊断、步骤恢复和模板。均不连接真实硬件。

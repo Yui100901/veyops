@@ -120,6 +120,7 @@ core	GET /api/v1/backups/{id}/download	GO_CONTROL_MODULES=backups
 core	GET /api/v1/dashboard	GO_CONTROL_MODULES=settings
 core	GET /api/v1/health	always
 core	GET /api/v1/modules	GO_CONTROL_MODULES=settings
+core	GET /api/v1/modules/changes/{revision}	GO_CONTROL_MODULES=settings
 core	GET /api/v1/modules/manage	GO_CONTROL_MODULES=settings
 core	GET /api/v1/system	GO_CONTROL_MODULES=settings
 core	GET /api/v1/tasks	GO_CONTROL_MODULES=task-logs

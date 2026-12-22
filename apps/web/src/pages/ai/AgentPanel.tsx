@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { ModuleContext, useModule } from '../../modules';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { graphKey } from '../execution-graph/execution-graph-definition';
 import { History, MessageSquarePlus, Pencil, Send, ShieldCheck } from 'lucide-react';
 import { api, formatTime, message, post, remove, useResource } from '../../api';
@@ -155,7 +156,10 @@ function AgentApprovals({
     ? []
     : (proposals.data ?? []).filter((row) => row.conversationId === id);
   const pending = mine.some((row) => row.status === 'PENDING' && !row.scopeRevoked);
-  const servers = useResource<Server[]>(pending && open ? '/servers' : null);
+  const plan = useContext(ModuleContext);
+  const hasServers = useModule('servers');
+  const flows = useModule('flows');
+  const servers = useResource<Server[]>(hasServers && pending && open ? '/servers' : null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const { reload } = proposals;
@@ -181,6 +185,7 @@ function AgentApprovals({
     <>
       <ErrorBanner error={error || proposals.error} retry={reload} />
       {mine.map((p) => {
+        const unavailable = plan && !plan.tools.includes(p.actionType);
         const waiting = p.status === 'PENDING' && p.expiresAt > Date.now();
         const graph = p.preview?.graphRun as { projectId?: string; id?: string } | undefined;
         return (
@@ -192,12 +197,13 @@ function AgentApprovals({
             </summary>
             <p className="field-note">{riskLabels[p.riskLevel] ?? p.riskLevel}</p>
             <ProposalPreview proposal={p} servers={servers.data ?? []} />
+            {waiting && unavailable && <p className="field-note">所需模块已停用，无法批准操作。</p>}
             {waiting && (
               <div className="agent-actions">
                 <button
                   type="button"
                   className="button small primary"
-                  disabled={!!busy || !canApprove || p.scopeRevoked}
+                  disabled={!!busy || !canApprove || p.scopeRevoked || !!unavailable}
                   onClick={() => void decide(p, 'confirm')}
                 >
                   批准操作
@@ -217,7 +223,7 @@ function AgentApprovals({
                 查看任务
               </a>
             )}
-            {graph?.id && graph.projectId && (
+            {flows && graph?.id && graph.projectId && (
               <a
                 className="text-link"
                 href={'#/tasks/flows/' + graph.projectId + '/' + graph.id}
