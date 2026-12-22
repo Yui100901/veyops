@@ -1,6 +1,7 @@
 package control
 
 import (
+	"errors"
 	"maps"
 	"slices"
 
@@ -46,7 +47,12 @@ func (q *request) releaseVersionIndex() (any, error) {
 	out["environmentId"] = id
 	targets, err := q.versionCheckTargets(project, service, selected)
 	if err != nil {
-		return nil, err
+		var p *problem
+		if !errors.As(err, &p) || p.status != 400 {
+			return nil, err
+		}
+		out["blockedReason"] = p.message
+		targets = []object{}
 	}
 	out["targets"] = targets
 	reports, err := q.rows(`select id,environment_id as "environmentId",created_at as "createdAt",finished_at as "finishedAt",counts_json from service_version_reports where service_id=? and environment_id=? order by created_at desc,id desc limit 20`, service, id)
@@ -89,7 +95,22 @@ func (q *request) versionCheckTargets(project, service string, env object) ([]ob
 			}
 		}
 		if groups := items(selection["groupIds"]); len(groups) > 0 {
-			rows, err = q.rows("select distinct s.id,s.name from server_group_members m join servers s on s.id=m.server_id where s.is_active=1 and m.group_id in ("+q.listParam()+")", encode(groups))
+			var groupIDs []string
+			for _, raw := range groups {
+				id, ok := raw.(string)
+				if !ok {
+					return nil, reject(400, "发布范围包含无效分组")
+				}
+				groupIDs = append(groupIDs, id)
+			}
+			ids, e := q.serverGroupIDs(groupIDs, false)
+			if e != nil {
+				return nil, e
+			}
+			for _, id := range ids {
+				names[id] = id
+			}
+
 		}
 	case legacy != "":
 		rows, err = q.rows("select server_id as id,server_id as name from deployment_target_servers where target_id=?", legacy)

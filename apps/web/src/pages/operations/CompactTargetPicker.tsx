@@ -2,7 +2,7 @@ import { useId, useRef, useState } from 'react';
 import type { ComponentProps } from 'react';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
 import { Check, ChevronDown, ChevronRight, Minus, Server as ServerIcon } from 'lucide-react';
-import { refreshResourceLists, useResource } from '../../api';
+import { post, refreshResourceLists, useResource } from '../../api';
 import { ResourceCreateLink, useResourceRole } from '../../ResourceCreateLink';
 import { ErrorBanner } from '../../components';
 import type { Server, ServerGroup } from '../../models';
@@ -170,6 +170,10 @@ export function GroupedTargetPicker({
   showCreateActions?: boolean;
 }) {
   const [query, setQuery] = useState('');
+  const [review, setReview] = useState<ServerGroup>();
+  const [resolving, setResolving] = useState(false);
+  const [reviewError, setReviewError] = useState('');
+  const attempt = useRef(0);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
   const pickerId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -223,6 +227,40 @@ export function GroupedTargetPicker({
     });
   }
 
+  function endReview() {
+    attempt.current++;
+    setResolving(false);
+    setReviewError('');
+    setReview(undefined);
+  }
+
+  async function confirmFixedGroup(group: ServerGroup) {
+    const sequence = ++attempt.current;
+    setResolving(true);
+    setReviewError('');
+    try {
+      const resolved = await post<ServerGroup>(`/server-groups/${group.id}/resolve`, {
+        expectedMemberRevision: group.memberRevision,
+      });
+      if (sequence !== attempt.current) return;
+      if (
+        resolved.id !== group.id ||
+        resolved.serverIds.length !== group.serverIds.length ||
+        resolved.serverIds.some((id, i) => id !== group.serverIds[i] || !byId.has(id)) ||
+        exceedsLimit(resolved.serverIds)
+      ) {
+        throw new Error('目标已变更，请刷新后重新选择。');
+      }
+      toggle(resolved.serverIds, true);
+      endReview();
+    } catch (error) {
+      if (sequence === attempt.current) {
+        setReviewError(error instanceof Error ? error.message : '无法核对分组，请刷新后重试。');
+        setResolving(false);
+      }
+    }
+  }
+
   function toggleGroupVisibility(groupId: string) {
     setCollapsedGroups((previous) => {
       const next = new Set(previous);
@@ -255,6 +293,7 @@ export function GroupedTargetPicker({
       modal={false}
       onOpenChange={(open) => {
         setQuery('');
+        if (!open) endReview();
         if (open) setMenuHost(trigger.current?.closest('dialog') ?? null);
       }}
     >
@@ -278,107 +317,165 @@ export function GroupedTargetPicker({
           sideOffset={5}
           collisionPadding={8}
         >
-          {servers.length + groups.length > 6 && (
-            <div className="server-target-search">
-              <input
-                type="search"
-                aria-label="搜索服务器与分组"
-                placeholder="搜索服务器与分组"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  if (!['Escape', 'Tab'].includes(event.key)) event.stopPropagation();
-                  if (event.key === 'Enter') event.preventDefault();
+          {review ? (
+            <div className="server-target-review">
+              <strong>
+                固定「{review.name}」全部 {review.serverIds.length} 台服务器
+              </strong>
+              <p>将保存下列主机。后续分组变化不会更改这份名单。</p>
+              <ol>
+                {review.serverIds.map((id) => (
+                  <li key={id}>
+                    {byId.get(id)?.name ?? '不可用服务器'} · {byId.get(id)?.host}
+                  </li>
+                ))}
+              </ol>
+              {reviewError && <p role="alert">{reviewError}</p>}
+              <Dropdown.Item
+                disabled={resolving}
+                className="server-target-option"
+                onSelect={(event) => {
+                  event.preventDefault();
+                  void confirmFixedGroup(review);
                 }}
-              />
+              >
+                {resolving ? '正在核对…' : '确认固定完整名单'}
+              </Dropdown.Item>
+              <Dropdown.Item
+                className="server-target-option"
+                onSelect={(event) => {
+                  event.preventDefault();
+                  endReview();
+                }}
+              >
+                取消
+              </Dropdown.Item>
             </div>
-          )}
-          <div className="server-target-options">
-            {matchingSections.map(({ group, visible }) => {
-              const ids = fixedServers ? group.members.map(({ id }) => id) : group.serverIds;
-              const selectedCount = ids.filter((id) => selected.has(id)).length;
-              const checked =
-                explicitGroups.has(group.id) || (ids.length > 0 && ids.length === selectedCount);
-              const expanded = !!term || !collapsedGroups.has(group.id);
-              const membersId = pickerId + '-' + group.id;
-              const disclosureLabel = (expanded ? '收起' : '展开') + '分组 ' + group.name;
-              return (
-                <Dropdown.Group
-                  key={group.id}
-                  className="server-target-section"
-                  aria-label={group.name}
-                >
-                  <div className="server-target-group-heading">
-                    <TargetMenuItem
-                      name={group.name}
-                      hint={`${ids.length} 台`}
-                      checked={checked || (selectedCount > 0 ? 'indeterminate' : false)}
-                      disabled={!checked && (!ids.length || exceedsLimit(ids))}
-                      onToggle={() => toggle(ids, !checked, group.id)}
-                    />
-                    {visible.length > 0 && (
-                      <Dropdown.Item
-                        className="server-target-group-toggle"
-                        aria-label={disclosureLabel}
-                        aria-controls={membersId}
-                        aria-expanded={expanded}
-                        title={term ? '搜索时显示匹配的组内服务器' : disclosureLabel}
-                        disabled={!!term}
-                        onSelect={(event) => {
-                          event.preventDefault();
-                          toggleGroupVisibility(group.id);
-                        }}
-                      >
-                        {expanded ? (
-                          <ChevronDown size={15} aria-hidden="true" />
-                        ) : (
-                          <ChevronRight size={15} aria-hidden="true" />
+          ) : (
+            <>
+              {servers.length + groups.length > 6 && (
+                <div className="server-target-search">
+                  <input
+                    type="search"
+                    aria-label="搜索服务器与分组"
+                    placeholder="搜索服务器与分组"
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (!['Escape', 'Tab'].includes(event.key)) event.stopPropagation();
+                      if (event.key === 'Enter') event.preventDefault();
+                    }}
+                  />
+                </div>
+              )}
+              <div className="server-target-options">
+                {matchingSections.map(({ group, visible }) => {
+                  const ids = group.serverIds;
+                  const incomplete = group.members.length !== ids.length;
+                  const selectedCount = ids.filter((id) => selected.has(id)).length;
+                  const checked =
+                    explicitGroups.has(group.id) ||
+                    (ids.length > 0 && ids.length === selectedCount);
+                  const expanded = !!term || !collapsedGroups.has(group.id);
+                  const membersId = pickerId + '-' + group.id;
+                  const disclosureLabel = (expanded ? '收起' : '展开') + '分组 ' + group.name;
+                  return (
+                    <Dropdown.Group
+                      key={group.id}
+                      className="server-target-section"
+                      aria-label={group.name}
+                    >
+                      <div className="server-target-group-heading">
+                        <TargetMenuItem
+                          name={group.name}
+                          hint={incomplete ? '成员不可用' : `${ids.length} 台`}
+                          checked={checked || (selectedCount > 0 ? 'indeterminate' : false)}
+                          disabled={!checked && (incomplete || !ids.length || exceedsLimit(ids))}
+                          onToggle={() => {
+                            if (fixedServers && !checked) setReview(group);
+                            else toggle(ids, !checked, group.id);
+                          }}
+                        />
+                        {visible.length > 0 && (
+                          <Dropdown.Item
+                            className="server-target-group-toggle"
+                            aria-label={disclosureLabel}
+                            aria-controls={membersId}
+                            aria-expanded={expanded}
+                            title={term ? '搜索时显示匹配的组内服务器' : disclosureLabel}
+                            disabled={!!term}
+                            onSelect={(event) => {
+                              event.preventDefault();
+                              toggleGroupVisibility(group.id);
+                            }}
+                          >
+                            {expanded ? (
+                              <ChevronDown size={15} aria-hidden="true" />
+                            ) : (
+                              <ChevronRight size={15} aria-hidden="true" />
+                            )}
+                          </Dropdown.Item>
                         )}
-                      </Dropdown.Item>
+                      </div>
+                      {visible.length > 0 && (
+                        <div
+                          id={membersId}
+                          className="server-target-group-members"
+                          hidden={!expanded}
+                        >
+                          {expanded && serverRows(visible)}
+                        </div>
+                      )}
+                    </Dropdown.Group>
+                  );
+                })}
+                {!!matchingUngrouped.length && (
+                  <Dropdown.Group className="server-target-section" aria-label="未分组">
+                    <Dropdown.Label className="server-target-list-label">未分组</Dropdown.Label>
+                    {serverRows(matchingUngrouped)}
+                  </Dropdown.Group>
+                )}
+                {(matchingUnavailable.length > 0 || matchingUnavailableGroups.length > 0) && (
+                  <Dropdown.Group className="server-target-section" aria-label="不可用目标">
+                    {matchingUnavailableGroups.length > 0 && (
+                      <p className="field-note">
+                        分组已失效或含非服务器节点。请移除旧选择，或前往{' '}
+                        <a
+                          href={`#/nodes?groupId=${encodeURIComponent(matchingUnavailableGroups[0])}`}
+                        >
+                          节点管理
+                        </a>{' '}
+                        核对完整名单。
+                      </p>
                     )}
-                  </div>
-                  {visible.length > 0 && (
-                    <div id={membersId} className="server-target-group-members" hidden={!expanded}>
-                      {expanded && serverRows(visible)}
-                    </div>
-                  )}
-                </Dropdown.Group>
-              );
-            })}
-            {!!matchingUngrouped.length && (
-              <Dropdown.Group className="server-target-section" aria-label="未分组">
-                <Dropdown.Label className="server-target-list-label">未分组</Dropdown.Label>
-                {serverRows(matchingUngrouped)}
-              </Dropdown.Group>
-            )}
-            {(matchingUnavailable.length > 0 || matchingUnavailableGroups.length > 0) && (
-              <Dropdown.Group className="server-target-section" aria-label="不可用目标">
-                <Dropdown.Label className="server-target-list-label">不可用目标</Dropdown.Label>
-                {matchingUnavailableGroups.map((id) => (
-                  <TargetMenuItem
-                    key={id}
-                    name={`分组 ${id.slice(0, 8)}`}
-                    checked
-                    onToggle={() => toggle([], false, id)}
-                  />
-                ))}
-                {matchingUnavailable.map((id) => (
-                  <TargetMenuItem
-                    key={id}
-                    name={`服务器 ${id.slice(0, 8)}`}
-                    checked
-                    onToggle={() => toggle([id], false)}
-                  />
-                ))}
-              </Dropdown.Group>
-            )}
-            {empty && (
-              <Dropdown.Label className="server-target-list-label">
-                {term ? '没有匹配的目标' : '暂无可选服务器'}
-              </Dropdown.Label>
-            )}
-          </div>
-          {showCreateActions && <ServerTargetCreateLinks menu />}
+                    <Dropdown.Label className="server-target-list-label">不可用目标</Dropdown.Label>
+                    {matchingUnavailableGroups.map((id) => (
+                      <TargetMenuItem
+                        key={id}
+                        name={`分组 ${id.slice(0, 8)}`}
+                        checked
+                        onToggle={() => toggle([], false, id)}
+                      />
+                    ))}
+                    {matchingUnavailable.map((id) => (
+                      <TargetMenuItem
+                        key={id}
+                        name={`服务器 ${id.slice(0, 8)}`}
+                        checked
+                        onToggle={() => toggle([id], false)}
+                      />
+                    ))}
+                  </Dropdown.Group>
+                )}
+                {empty && (
+                  <Dropdown.Label className="server-target-list-label">
+                    {term ? '没有匹配的目标' : '暂无可选服务器'}
+                  </Dropdown.Label>
+                )}
+              </div>
+              {showCreateActions && <ServerTargetCreateLinks menu />}
+            </>
+          )}
         </Dropdown.Content>
       </Dropdown.Portal>
     </Dropdown.Root>

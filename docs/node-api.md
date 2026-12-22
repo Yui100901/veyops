@@ -51,3 +51,62 @@
 ```
 
 字段 `type` 支持 `text`、`boolean`、`integer`、`number` 和 `enum`。数值可设置含端点的 `min`、`max` 及 `unit`。枚举列出 `options`。仅类型接入字段可用 `credential` 引用凭据。凭据不允许默认值。其他字段的 `default` 需满足相同约束。上报与动作结果仅按实际收到的数据记录，缺测不填默认值。
+
+## 节点实例
+
+- `GET /nodes` 支持 `q`、`categoryId`、`typeId`、`groupId`、可重复的 `tag`、`state`、`page`、`pageSize`。条件取交集。未分组用 `groupId=ungrouped`。页码从 1 开始，每页默认 30，最多 100。返回 `items`、`total`、`page`、`pageSize`。已移除节点不进入目录。
+- `POST /nodes` 按指定的 `typeId` 和 `typeVersion` 接入，从模板复制默认能力。服务器的 `server` 对象沿用原 SSH 地址、登录用户、凭据、指纹确认和 Docker 路径，仍可直接使用原 `/servers` 入口。设备不能保存此对象。
+- `GET /nodes/{id}` 查看历史身份、状态、修订、组和实际能力。`PATCH /nodes/{id}` 需 `expectedRevision`。绑定按 ID 增量更新，关闭动作传 `enabled: false`。类型固定。暂停用 `state: "PAUSED"`，恢复用 `"ACTIVE"`。暂停保留成员，服务器同时退出旧版可操作主机集合。凭据轮换不恢复暂停节点。
+- `POST /nodes/{id}/upgrade-preview` 传 `typeVersion` 和 `expectedRevision` 比对接入字段与默认能力。显式升级时将 `upgradeHash`、新版本、修订和完整属性一起传给 PATCH。新必填值缺失会阻止升级。
+- `DELETE /nodes/{id}?expectedRevision=…` 检查引用后软移除并更新受影响的组。历史任务及成员快照不重写。
+
+例如接入一台温湿度计。
+
+```json
+{
+  "typeId": "sensor", "typeVersion": 1, "name": "温湿度计 01",
+  "properties": { "zone": "机房" }, "tags": ["华东"],
+  "bindings": [{ "id": "climate.report", "version": 1, "intervalSeconds": 60 }]
+}
+```
+
+实例自定义能力时，可以在 `bindings` 中单独追加已发布的版本。下例将定时关闭的范围从 1–60 分钟收窄到 1–30 分钟。
+
+```json
+{
+  "expectedRevision": 1,
+  "bindings": [{ "id": "power.offAfter", "version": 1, "limits": { "minutes": { "min": 1, "max": 30 } } }]
+}
+```
+
+## 节点组
+
+`GET /node-groups` 和 `GET /node-groups/{id}` 返回完整有序的 `nodeIds`、`memberCount`、类型分布 `types`、`composition`、`revision` 和 `memberRevision`。组构成可能为 `EMPTY`、`SINGLE_TYPE` 或 `MIXED`。暂停和待配置均计入成员，移除才退出分组。
+
+`POST /node-groups` 提交 `name`、可选 `description` 和完整的 `nodeIds`。可以为空，最多 100 个不同的节点，重复 ID 保留首次位置。`PATCH /node-groups/{id}` 另传 `expectedRevision`。仅名称或说明变化不更新成员修订。删除使用 `DELETE /node-groups/{id}?expectedRevision=…`，先检查基线、计划和项目引用。原 `/server-groups` 仅支持空组及纯服务器组。保存成员不要求 SSH 配置。
+
+组接口的 `commonActions` 只包含同版本、全员开启且允许批量的共同动作。数值与枚举按交集显示。每项的 `ready` 和 `blockedReasons` 表示当次就绪情况。组级 `canControl` 表示至少有一项可以执行。常见阻断码有 `EMPTY_GROUP`、`MIXED_TYPES`、`NO_COMMON_ACTION`、`INCOMPATIBLE_PARAMETERS`、`TARGET_NOT_READY`、`FORBIDDEN`、`PROTECTED_TARGET`。少一个成员或一个版本不一致都不会自动缩小目标。
+
+### 服务器专属入口
+
+| 入口 | 完整组检查与快照边界 |
+| --- | --- |
+| 命令、运维方案、计划、Agent | 统一解析组、项目和环境默认目标，再去重。检查 `server.exec`、SSH 和生产保护。提交后按原目标和权限执行。 |
+| 固定主机选择 | 确认整组时调用 `POST /server-groups/{id}/resolve`，提交 `expectedMemberRevision`。成功后才保存有序的 `serverIds`。动态选择保留 `groupIds`。 |
+| 文件分发 | 预览保留组、修订和顺序。确认时重查。盘点的显式子集也先验证原组。 |
+| 维护窗口 | 检查完整的活动服务器组，确认后冻结名单。 |
+| 发布、镜像、版本核对 | 通过统一目标解析或原有显式主机检查，并沿用各自的平台、发布保护和权限规则。 |
+| 全局搜索和项目反查 | 原服务器组投影不返回混合组的局部名单。失效的动态组引用保留原因和组 ID，历史执行记录按快照展示。 |
+
+可执行 `node tools/node-management/fixed-groups.cjs` 验证固定名单确认和动态组选择。需要可用的 Chromium 和 playwright-core，可用环境变量 `VEYOPS_CHROMIUM_EXECUTABLE` 和 `VEYOPS_PLAYWRIGHT_MODULE` 指定。
+
+### 修改前确认影响
+
+管理员向 `POST /node-groups/{id}/impact` 或 `POST /nodes/{id}/impact` 提交准备保存的完整 PATCH 正文。移除预览使用 `POST /nodes/{id}/remove-preview?expectedRevision=…`。返回 `groups` 中的前后完整构成、增减、顺序及共同动作，以及 `projects`、`schedules`、`baselines`、`frozen`。试写及其业务审计在同一事务中回滚。未结束任务或有效删除引用仍会阻止删除。
+
+若 `confirmationRequired` 为真，确认后对原 PATCH 或 DELETE 增加查询参数 `impactHash`。摘要绑定操作者、全部成员及修订、身份、影响和关联引用。保存时重新计算，缺失或过期会返回 409 和 `error.details.impact`，仍须用户重新确认。原服务器组、服务器编辑、换指纹和移除路径也应用该检查。轮换或停用 SSH 凭据会直接暂停受影响的自动执行，避免阻碍紧急撤权。
+
+成员变化、移除、暂停、相关能力或身份变化会暂停关联自动任务，跳过未确认的执行，保留原计划配置、基线及快照。恢复兼容不会自动启动计划。
+
+- 运维计划沿用 `POST /operation-schedules/{id}/preview` 和 `POST /operation-schedules/{id}/enable`，后者提交重新审核的 `expectedConfigurationHash`。
+- 基线保留 `pausedReason` 和 `pausedIntervalMinutes`。恢复时向 `POST /configuration-inspections/baselines/{group}/schedule/preview` 提交 `expectedVersion`、`expectedIntervalMinutes` 与 `intervalMinutes`，核对名单后 PATCH 对应的 `/schedule`，追加 `expectedTargetHash`。名单或身份变化须重新审核。

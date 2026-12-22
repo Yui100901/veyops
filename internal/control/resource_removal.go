@@ -56,7 +56,7 @@ func (q *request) resourceExists(kind, id string, removing bool) error {
 		table, filter = "credentials", " and type<>'ENVIRONMENT_VARIABLE'"
 	case "SERVER":
 		if removing {
-			filter = " and is_active=1"
+			filter = " and (is_active=1 or exists(select 1 from nodes n where n.server_id=servers.id and n.state='PAUSED'))"
 		}
 	default:
 		return fmt.Errorf("invalid resource type")
@@ -88,10 +88,16 @@ func (q *request) removeReferenced(kind, id string) (any, error) {
 	switch kind {
 	case "SERVER":
 		action, resource = "server.delete", "server"
+		if err := q.checkServerRemoval(id); err != nil {
+			return nil, err
+		}
 		if err := q.detachNodeGroups(id); err != nil {
 			return nil, err
 		}
 		_, e = q.exec("update servers set is_active=0,updated_at=? where id=?", now(), id)
+		if e == nil {
+			_, e = q.exec("update nodes set state='REMOVED' where id=? and state='PAUSED'", id)
+		}
 	case "SERVER_GROUP":
 		action, resource = "server-group.delete", "server-group"
 		_, e = q.exec("delete from server_groups where id=?", id)
@@ -129,12 +135,19 @@ func (a *API) targetResourceRoutes(r chi.Router) {
 		a.route(r, "GET", path+"/{id}", 200, signed, func(q *request) (any, error) { return q.targetDetail(kind, chi.URLParam(q.Request, "id")) })
 		a.route(r, "GET", path+"/{id}/project-references", 200, signed, func(q *request) (any, error) {
 			id := chi.URLParam(q.Request, "id")
+			if kind == "SERVER_GROUP" {
+				if _, err := q.nodeGroup(id, true); err != nil {
+					return nil, err
+				}
+			}
 			if e := q.resourceExists(kind, id, false); e != nil {
 				return nil, e
 			}
 			return q.targetReferences(kind, id, false)
 		})
-		a.route(r, "DELETE", path+"/{id}", 200, admin, func(q *request) (any, error) { return q.removeReferenced(kind, chi.URLParam(q.Request, "id")) })
+		if kind == "SERVER" {
+			a.route(r, "DELETE", path+"/{id}", 200, admin, guardNodeChange("node", false, func(q *request) (any, error) { return q.removeReferenced(kind, chi.URLParam(q.Request, "id")) }))
+		}
 	}
 }
 

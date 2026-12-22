@@ -44,20 +44,10 @@ func (q *request) groupedIDs(ids []string, deployment, scoped bool) ([]string, e
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	table, members, gid, order := "server_groups", "server_group_members", "group_id", "s.id"
-	if scoped {
-		order = "m.sort_order,m.created_at,m.server_id"
+	if !deployment {
+		return q.serverGroupIDs(ids, true)
 	}
-	if deployment {
-		table, members, gid, order = "deployment_targets", "deployment_target_servers", "target_id", "m.sort_order,m.server_id"
-	}
-	host := "s.id"
-	join := " left join servers s on s.id=m.server_id and s.is_active=1"
-	if deployment {
-		host = "m.server_id"
-		join = ""
-	}
-	rows, e := q.rows("select g.id,"+host+" as sid from "+table+" g left join "+members+" m on m."+gid+"=g.id"+join+" where g.id in("+q.listParam()+") order by "+order, encode(ids))
+	rows, e := q.rows("select g.id,m.server_id as sid from deployment_targets g left join deployment_target_servers m on m.target_id=g.id where g.id in("+q.listParam()+") order by m.sort_order,m.server_id", encode(ids))
 	if e != nil {
 		return nil, e
 	}
@@ -151,7 +141,7 @@ func (q *request) resolveSelection(s selectedHosts) ([]sshTarget, object, error)
 					return nil, nil, reject(400, "所选项目或环境不存在")
 				}
 			}
-			rows, e := q.rows("select distinct c.target_id,c.target_selection_json from service_environment_configs c join environments e on e.id=c.environment_id join projects p on p.id=e.project_id where p.deleted_at is null and (p.id in("+q.listParam()+") or e.id in("+q.listParam()+")) order by c.target_id", encode(append([]string{}, s.ProjectIDs...)), encode(append([]string{}, s.EnvironmentIDs...)))
+			rows, e := q.rows("select distinct c.target_id,coalesce(c.target_selection_json,case when c.target_id is null then e.default_target_selection_json end) as target_selection_json from environments e join projects p on p.id=e.project_id left join service_environment_configs c on c.environment_id=e.id where p.deleted_at is null and e.archived_at is null and (p.id in("+q.listParam()+") or e.id in("+q.listParam()+")) order by c.target_id,target_selection_json", encode(append([]string{}, s.ProjectIDs...)), encode(append([]string{}, s.EnvironmentIDs...)))
 			if e != nil {
 				return nil, nil, e
 			}
@@ -233,6 +223,9 @@ func previewCommandTargets(q *request) (any, error) {
 	}
 	targets, rule, e := q.resolveCommandSelection(s)
 	if e != nil {
+		return nil, e
+	}
+	if e = q.checkOperationTargets(targets); e != nil {
 		return nil, e
 	}
 	return targetPreview(targets, rule)

@@ -143,6 +143,7 @@ func (s *Store) applyBaseline(ctx context.Context, tx *sql.Tx) error {
 // initial Goose row (0). Each step has its own two reviewed fingerprints.
 var increments = [][]string{
 	{"002-nodes", "002-{dialect}"},
+	{"003-{dialect}"},
 }
 
 func (s *Store) verifyShape(ctx context.Context, tx *sql.Tx, version int) error {

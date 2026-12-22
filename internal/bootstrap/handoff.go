@@ -14,6 +14,7 @@ import (
 func workerQueue(api *control.API, modules map[string]bool, standalone bool) *taskworker.Queue {
 	q := taskworker.NewQueue(api.Database)
 	q.ConfigFiles = true
+	q.CheckNodeCommand = api.CheckNodeCommand
 	q.Schedules = modules["operation-schedules"]
 	q.ImageDownloads = modules["image-downloads"] || modules["image-operations"]
 	q.ImageOperations = modules["image-operations"]

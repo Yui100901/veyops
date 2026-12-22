@@ -53,9 +53,24 @@ func (a *API) AdvanceOperationSchedules(ctx context.Context, at int64) error {
 	return errors.Join(failures...)
 }
 
+// HTTP editors lock the actor during authorization, then the graph and
+// finally the schedule. A background tick must take the owner lock before
+// the graph as well or it can deadlock a concurrent edit by the owner.
+func (q *request) lockScheduleGraph(id string) error {
+	if q.api.Database.Dialect == "postgres" && id != "" {
+		if _, e := q.exec("select id from users where id=(select owner_id from operation_schedules where id=?) for update", id); e != nil {
+			return e
+		}
+	}
+	return q.graphLock()
+}
+
 func (q *request) triggerSchedule(candidate object, at int64) error {
 	id := field(candidate, "id")
 	due := candidate["next_run_at"].(int64)
+	if e := q.lockScheduleGraph(id); e != nil {
+		return e
+	}
 	locked, e := q.exec("update operation_schedules set revision=revision where id=? and status='ENABLED' and next_run_at=? and revision=?", id, due, candidate["revision"])
 	if e != nil {
 		return e
@@ -212,7 +227,7 @@ func (q *request) prepareSchedulePreview(r, config, approved object, canvas bool
 	}
 	slices.Sort(ids)
 	for _, id := range ids {
-		if _, e = q.exec("update servers set is_active=is_active where id=?", id); e != nil {
+		if _, e = q.exec("update servers set id=id where id=?", id); e != nil {
 			return op, e
 		}
 	}

@@ -31,6 +31,7 @@ function CadenceField({
   );
 }
 
+type ScheduleReview = { targetHash: string; targets: { id: string; name: string; host: string }[] };
 export function InspectionSchedule({
   baseline,
   onClose,
@@ -42,11 +43,16 @@ export function InspectionSchedule({
   onSaved: () => void;
   onConflict: () => void;
 }) {
-  const [interval, setInterval] = useState(String(baseline.intervalMinutes ?? ''));
+  const [interval, setInterval] = useState(
+    String(baseline.intervalMinutes ?? baseline.pausedIntervalMinutes ?? ''),
+  );
   const [busy, setBusy] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [error, setError] = useState('');
   const minutes = interval ? Number(interval) : null;
+  const [review, setReview] = useState<ScheduleReview | null>(null);
+  const resume = Boolean(baseline.pausedReason && minutes);
+  const path = inspectionsPath + '/baselines/' + encodeURIComponent(baseline.groupId) + '/schedule';
 
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -54,17 +60,19 @@ export function InspectionSchedule({
     setBusy(true);
     setError('');
     try {
-      await api(
-        inspectionsPath + '/baselines/' + encodeURIComponent(baseline.groupId) + '/schedule',
-        {
-          method: 'PATCH',
-          body: JSON.stringify({
-            expectedVersion: baseline.version,
-            expectedIntervalMinutes: baseline.intervalMinutes,
-            intervalMinutes: minutes,
-          }),
-        },
-      );
+      const input = {
+        expectedVersion: baseline.version,
+        expectedIntervalMinutes: baseline.intervalMinutes,
+        intervalMinutes: minutes,
+      };
+      if (resume && !review) {
+        setReview(await post<ScheduleReview>(path + '/preview', input));
+        return;
+      }
+      await api(path, {
+        method: 'PATCH',
+        body: JSON.stringify({ ...input, expectedTargetHash: review?.targetHash }),
+      });
       onSaved();
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 409) {
@@ -81,7 +89,33 @@ export function InspectionSchedule({
     <Modal title={'盘点计划 · ' + baseline.groupName} busy={busy} onClose={onClose}>
       <form onSubmit={save}>
         <div className="form-body">
-          <CadenceField value={interval} setValue={setInterval} disabled={busy} />
+          {baseline.pausedReason && (
+            <p className="monitor-note" role="status">
+              {baseline.pausedReason}
+            </p>
+          )}
+          <CadenceField
+            value={interval}
+            setValue={(value) => {
+              setInterval(value);
+              setReview(null);
+            }}
+            disabled={busy}
+          />
+          {review && (
+            <section aria-label="恢复盘点确认">
+              <strong>
+                确认每 {minutes} 分钟盘点以下 {review.targets.length} 台服务器
+              </strong>
+              <ul>
+                {review.targets.map((item) => (
+                  <li key={item.id}>
+                    {item.name} · {item.host}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           {baseline.intervalMinutes !== null && interval && (
             <button
               className="button secondary small"
@@ -102,7 +136,7 @@ export function InspectionSchedule({
             className="button primary"
             disabled={busy || conflict || minutes === baseline.intervalMinutes}
           >
-            保存盘点计划
+            {resume ? (review ? '确认恢复盘点' : '预览盘点名单') : '保存盘点计划'}
           </button>
         </div>
       </form>

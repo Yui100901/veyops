@@ -174,7 +174,7 @@ function InspectionForm({
           跟踪 {baseline.fields.map((key) => fieldNames[key] ?? key).join('、')}。
           {baseline.intervalMinutes
             ? `每 ${baseline.intervalMinutes} 分钟自动盘点。`
-            : '仅手动盘点。'}
+            : (baseline.pausedReason ?? '仅手动盘点。')}
         </p>
       ) : (
         <fieldset className="inspection-fields">
@@ -232,7 +232,9 @@ function CurrentBaselines({
             <strong>{baseline.groupName}</strong>
             <span>v{baseline.version}</span>
             <small>
-              {baseline.intervalMinutes ? `每 ${baseline.intervalMinutes} 分钟盘点` : '手动盘点'}
+              {baseline.intervalMinutes
+                ? `每 ${baseline.intervalMinutes} 分钟盘点`
+                : (baseline.pausedReason ?? '手动盘点')}
             </small>
           </summary>
           <div className="inspection-host-meta">

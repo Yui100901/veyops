@@ -25,6 +25,9 @@ func (q *request) approveScheduleRun() (any, error) {
 
 	var pauseReason string
 	result, err := q.write(operator, false, func(q *request) (any, error) {
+		if err := q.lockScheduleGraph(id); err != nil {
+			return nil, err
+		}
 		rows, err := q.rows("update operation_schedules set revision=revision where id=? and status<>'DELETED' and (owner_id=? or ?='ADMIN') returning *", id, q.user.ID, q.user.Role)
 		if err != nil {
 			return nil, err

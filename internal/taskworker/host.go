@@ -430,7 +430,7 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 		return h.queue.change(ctx, j, false, func(tx *sql.Tx, _ string) error { return appendLog(tx, data) })
 	}
 	check := func(ctx context.Context) error {
-		return h.queue.change(ctx, j, false, func(tx *sql.Tx, _ string) error { return h.queue.checkAgent(ctx, tx, j) })
+		return h.queue.change(ctx, j, false, func(tx *sql.Tx, _ string) error { return h.queue.checkDispatch(ctx, tx, j) })
 	}
 	probe := h.execute
 	if h.vault != nil && p.OperationChain != nil {

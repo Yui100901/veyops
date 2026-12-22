@@ -38,7 +38,7 @@ func (h *Host) runImageTransfer(ctx context.Context, j *Job, p Plan, bindings []
 		// An archive may take minutes to arrive. The original grant must
 		// still cover the source and every destination at each write.
 		return h.queue.change(ctx, j, false, func(tx *sql.Tx, _ string) error {
-			return h.queue.checkAgent(ctx, tx, j)
+			return h.queue.checkDispatch(ctx, tx, j)
 		})
 	}
 	finish := func(b Binding, r Result) error {
@@ -60,7 +60,7 @@ func (h *Host) admitTogether(ctx context.Context, j *Job, bindings []Binding) er
 	// No server slot may be held while waiting for the next server. This also
 	// orders opposite-direction transfers against Nest's atomic admissions.
 	err := h.queue.change(ctx, j, false, func(tx *sql.Tx, _ string) error {
-		if err := h.queue.checkAgent(ctx, tx, j); err != nil {
+		if err := h.queue.checkDispatch(ctx, tx, j); err != nil {
 			return err
 		}
 		for _, b := range ordered {

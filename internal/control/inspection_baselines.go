@@ -27,6 +27,7 @@ func nextInspection(at int64, interval any) any {
 }
 func (a *API) baselineWrites(r chi.Router) {
 	a.route(r, "POST", "configuration-inspections/baselines/{group}", 201, operator, confirmBaseline)
+	a.route(r, "POST", "configuration-inspections/baselines/{group}/schedule/preview", 200, operator, setBaselineInterval)
 	a.route(r, "PATCH", "configuration-inspections/baselines/{group}/schedule", 200, operator, setBaselineInterval)
 }
 func confirmBaseline(q *request) (any, error) {
@@ -61,6 +62,12 @@ func confirmBaseline(q *request) (any, error) {
 	}
 	if len(keys) == 0 {
 		return nil, reject(400, "请选择盘点字段")
+	}
+	if e = q.graphLock(); e != nil {
+		return nil, e
+	}
+	if _, e = q.serverGroupIDs([]string{group}, false); e != nil {
+		return nil, e
 	}
 	current, e := q.lockedBaseline(group)
 	if e != nil {
@@ -136,7 +143,7 @@ func setBaselineInterval(q *request) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	o, e := q.body("expectedVersion", "expectedIntervalMinutes", "intervalMinutes")
+	o, e := q.body("expectedVersion", "expectedIntervalMinutes", "intervalMinutes", "expectedTargetHash")
 	if e != nil {
 		return nil, e
 	}
@@ -147,6 +154,14 @@ func setBaselineInterval(q *request) (any, error) {
 		v, ok := o[k]
 		if !ok || v != nil && !inRange(v, 1, 10080, true) {
 			return nil, reject(400, "无效的盘点周期")
+		}
+	}
+	if e = q.graphLock(); e != nil {
+		return nil, e
+	}
+	if o["intervalMinutes"] != nil {
+		if _, e = q.serverGroupIDs([]string{group}, false); e != nil {
+			return nil, e
 		}
 	}
 	baseline, e := q.lockedBaseline(group)
@@ -160,6 +175,40 @@ func setBaselineInterval(q *request) (any, error) {
 		return nil, reject(409, "基线或采样周期已变更，请刷新后重试")
 	}
 	interval := o["intervalMinutes"]
+	if q.Method == "POST" || baseline["pausedReason"] != nil && interval != nil {
+		if interval == nil {
+			return nil, reject(400, "请设置盘点周期")
+		}
+		g, err := q.nodeGroup(group, true)
+		if err != nil {
+			return nil, err
+		}
+		targets, err := q.fileRoster(group, nil)
+		if err != nil {
+			return nil, err
+		}
+		for _, h := range targets {
+			if h.CredentialID == "" || h.Fingerprint == "" || h.Nonce == "" {
+				return nil, reject(409, "请先修复组内 SSH 接入配置")
+			}
+		}
+		v, err := targetPreview(targets, nil)
+		if err != nil {
+			return nil, err
+		}
+		v["targetHash"] = selectionHash([]any{group, g.MemberRevision, baseline, interval, v["targetHash"]})
+		if q.Method == "POST" {
+			return v, nil
+		}
+		if v["targetHash"] != o["expectedTargetHash"] {
+			return nil, reject(409, "请重新预览并确认盘点名单")
+		}
+		delete(baseline, "pausedReason")
+		delete(baseline, "pausedIntervalMinutes")
+		if e = q.audit("configuration.baseline.resume", "server-group", group, object{"version": baseline["version"], "intervalMinutes": interval}); e != nil {
+			return nil, e
+		}
+	}
 	if baseline["intervalMinutes"] == interval {
 		return baseline, nil
 	}

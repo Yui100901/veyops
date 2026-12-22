@@ -185,10 +185,10 @@ func (a *API) serverRoutes(r chi.Router) {
 	a.direct(r, "POST", "servers/configuration/compare", 201, operator, (*request).compareServerConfiguration)
 	a.route(r, "GET", "servers", 200, signed, func(q *request) (any, error) { return q.servers("") })
 	a.route(r, "POST", "servers", 201, admin, a.saveServer)
-	a.route(r, "PATCH", "servers/{id}", 200, admin, a.saveServer)
+	a.route(r, "PATCH", "servers/{id}", 200, admin, guardNodeChange("node", false, a.saveServer))
 	a.direct(r, "POST", "servers/{id}/test", 201, operator, a.serverTest)
 	a.direct(r, "POST", "servers/host-key/probe", 201, admin, a.probe)
-	a.route(r, "POST", "servers/{id}/host-key/accept", 201, admin, a.confirmHost)
+	a.route(r, "POST", "servers/{id}/host-key/accept", 201, admin, guardNodeChange("node", false, a.confirmHost))
 	a.route(r, "PATCH", "servers/{id}/automatic-execution", 200, admin, a.automatic)
 	a.route(r, "POST", "commands/preview", 201, operator, previewCommandTargets)
 	a.groupRoutes(r)
@@ -278,6 +278,12 @@ func (a *API) saveServer(q *request) (any, error) {
 	if e != nil {
 		return nil, e
 	}
+	return a.saveServerInput(q, o)
+}
+
+// Both entry points use the same SSH host verification, credential and
+// automatic-execution invalidation transaction.
+func (a *API) saveServerInput(q *request, o object) (any, error) {
 	h, p, e := endpoint(o)
 	if e != nil {
 		return nil, e

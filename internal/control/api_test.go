@@ -415,7 +415,9 @@ func controlScenario(t *testing.T, driver, loc string) {
 	group := object{"name": "same-name", "serverIds": []string{sid}}
 	call("POST", "server-groups", group, 201)
 	call("PATCH", "credentials/"+field(cred, "id"), object{"status": "DISABLED"}, 200)
-	call("POST", "server-groups", group, 400)
+	// Grouping no longer depends on SSH readiness. Execution still does.
+	unready := data(call("POST", "server-groups", group, 201))
+	call("POST", "commands/preview", object{"groupIds": []any{unready["id"]}}, 400)
 	call("PATCH", "credentials/"+field(cred, "id"), object{"status": "ACTIVE"}, 200)
 	var denied atomic.Bool
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

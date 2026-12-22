@@ -13,7 +13,12 @@ func (q *request) targetDetail(kind, id string) (object, error) {
 	if kind == "SERVER" {
 		rows, e = q.filteredServers(id, false)
 	} else {
-		rows, e = q.rows("select id,name,description from server_groups where id=?", id)
+		g, err := q.nodeGroup(id, true)
+		if err != nil {
+			return nil, err
+		}
+		rows = []object{g.serverGroup()}
+		ids = g.NodeIDs
 	}
 	if e != nil {
 		return nil, e
@@ -22,17 +27,7 @@ func (q *request) targetDetail(kind, id string) (object, error) {
 		return nil, reject(404, "资源不存在")
 	}
 	out := rows[0]
-	if kind == "SERVER_GROUP" {
-		members, e := q.rows("select m.server_id from server_group_members m join servers s on s.id=m.server_id where m.group_id=? and s.is_active=1 order by m.sort_order,m.created_at,m.server_id", id)
-		if e != nil {
-			return nil, e
-		}
-		ids = []string{}
-		for _, m := range members {
-			ids = append(ids, field(m, "server_id"))
-		}
-		out["serverIds"] = ids
-	} else {
+	if kind == "SERVER" {
 		out["groups"], e = q.rows("select g.id,g.name from server_groups g join server_group_members m on m.group_id=g.id where m.server_id=? order by g.name,g.id", id)
 		if e != nil {
 			return nil, e
