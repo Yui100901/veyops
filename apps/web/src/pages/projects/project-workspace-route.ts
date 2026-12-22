@@ -10,11 +10,20 @@ import {
 export const projectCreationPath = '/projects/new';
 
 export const projectEntries = {
+  overview: '概览',
+  links: '资源',
+  scenes: '场景',
   graph: '执行图',
+  operations: '项目操作',
+  triggers: '触发器',
+  variables: '变量',
+  environments: '环境',
   services: '服务',
   artifacts: '产物',
   repositories: '仓库',
   'environment-sets': '变量集合',
+  monitors: '监控',
+  permissions: '权限',
   configuration: '项目配置',
 } as const;
 
@@ -167,9 +176,10 @@ export function readProjectWorkspace(path: string, search?: string) {
   };
   let entry: Entry = 'graph';
   let tab: DeliveryTab = 'artifacts';
-  if (resource) entry = resource === 'environments' ? 'environment-sets' : resource;
+  if (resource) entry = resource;
   else if (section === 'execution-graph' || section === 'ai') entry = 'graph';
-  else if (section === 'configuration') entry = section;
+  else if (section && Object.hasOwn(projectEntries, section) && section !== 'artifacts')
+    entry = section as Entry;
   else if (section === 'delivery' || (section && Object.hasOwn(deliveryTabs, section))) {
     entry = 'artifacts';
     const selected = section === 'delivery' ? params.get('tab') || '' : section;
@@ -181,7 +191,12 @@ export function readProjectWorkspace(path: string, search?: string) {
 export function projectEntryPath(id: string, entry: Entry, scope: ProjectScope) {
   if (entry === 'graph') return projectGraphPath(id, scope);
   if (entry === 'artifacts') return deliveryPath(id, 'artifacts', scope);
-  if (entry === 'configuration') {
+  if (
+    entry !== 'environments' &&
+    entry !== 'services' &&
+    entry !== 'repositories' &&
+    entry !== 'environment-sets'
+  ) {
     const params = new URLSearchParams();
     if (scope.origin) params.set('origin', scope.origin);
     if (scope.originQuery) params.set('originQuery', scope.originQuery);

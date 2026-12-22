@@ -30,6 +30,14 @@ func (q *request) observeResource(r graphadvance.ResourceRequest) (graphadvance.
 	if r.Query != nil {
 		query = r.Query
 	}
+	scene, e := q.restoreScene(r.Project, r.Pin)
+	if e != nil {
+		return deny, nil
+	}
+	query, e = scene.query(query, r.Actor)
+	if e != nil {
+		return deny, nil
+	}
 	s, e := q.observationSource(r.Project, query)
 	if e != nil || tokenHash(encode(s.scope())) != r.Pin["digest"] {
 		return deny, nil

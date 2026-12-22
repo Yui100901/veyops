@@ -1,6 +1,22 @@
 package flowsteps
 
 func init() {
+	call := base("flows", "FLOW_CALL", "调用项目操作", "RESOURCE")
+	call.Version = 2
+	call.Editor = "OPERATION"
+	call.Effect = "CHILD_RUN"
+	call.Recovery = "OBSERVE_CHILD"
+	call.Timeout = 604800
+	call.Permissions = append(call.Permissions, "project.operation.invoke")
+	call.Inputs = []Field{field("operationCall", "OBJECT")}
+	call.Outputs = []Field{field("childRunId", "TEXT"), field("status", "TEXT")}
+	call.Validate = func(n Object, _ int) (string, string) {
+		if obj(n["operationCall"]) == nil || n["flowId"] != nil {
+			return "operationCall", "请选择已授权的项目操作及修订"
+		}
+		return "", ""
+	}
+	register(call)
 	for _, d := range []struct{ name, label, input, output string }{
 		{"START", "开始", "start", "parameters"}, {"END", "结束", "finish", "artifactIds"},
 		{"LOG", "日志", "message", ""}, {"DELAY", "等待", "delaySeconds", "wakeAt"},

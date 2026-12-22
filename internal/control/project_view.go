@@ -10,6 +10,9 @@ func (q *request) projectView(id string) (object, error) {
 }
 
 func (q *request) readProject(id string, delivery bool) (object, error) {
+	return q.projectInfo(id, delivery, false)
+}
+func (q *request) projectInfo(id string, delivery, brief bool) (object, error) {
 	query := `select id,name,slug,description,tags_json,status,created_at as "createdAt",deleted_at,
 		(select count(*) from project_environment_sets where project_id=p.id and archived_at is null) as "environmentSetCount"
 		from projects p where p.id=?`
@@ -36,6 +39,16 @@ func (q *request) readProject(id string, delivery bool) (object, error) {
 	}
 	p["tags"] = tags
 	delete(p, "tags_json")
+	ws, e := q.workspaceState(id)
+	if e != nil {
+		return nil, e
+	}
+	p["workspace"] = ws
+	if brief || !ws.Delivery {
+		p["repositories"], p["services"], p["environments"], p["deploymentTargets"], p["recentDeployments"] = []object{}, []object{}, []object{}, []object{}, []object{}
+		p["serviceCount"], p["environmentCount"] = 0, 0
+		return p, nil
+	}
 	rows, e = q.rows(`select r.*,s.enabled,s.state,s.cache_nonce,s.credential_id as source_credential,c.nonce,c.status as cred_status,remote.clone_url as remote_url,remote.archived from repositories r left join git_sources s on s.id=r.git_source_id left join credentials c on c.id=s.credential_id left join git_source_repos remote on remote.source_id=s.id and remote.remote_id=r.git_remote_id where r.project_id=? and r.archived_at is null order by r.created_at,r.id`, id)
 	if e != nil {
 		return nil, e

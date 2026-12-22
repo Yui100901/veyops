@@ -12,6 +12,7 @@ const flowEventKind = "RESOURCE_EVENT"
 const flowEventDepth = 6
 
 type flowEventSpec struct {
+	Role        string `json:"roleId,omitempty"`
 	Name        string `json:"name"`
 	Entry       string `json:"flowId"`
 	Version     int64  `json:"version"`
@@ -30,15 +31,16 @@ type flowEventSpec struct {
 // A rule seals the selected entry and authorized source at the same time.
 // Nothing in a device envelope is copied into the rule or target selection.
 type flowEventBinding struct {
-	Spec             flowEventSpec     `json:"rule"`
-	Plan             string            `json:"planPin"`
-	Scope            string            `json:"scope"`
-	Kind             string            `json:"sourceKind"`
-	Targets          []string          `json:"targets"`
-	Capability       nodeCapabilityRef `json:"capability"`
-	GrantRevision    int64             `json:"grantRevision"`
-	PropertyRevision int64             `json:"propertyRevision,omitempty"`
-	ValueType        string            `json:"valueType,omitempty"`
+	ScenePlans       map[string]sceneEventPlan `json:"scenePlans,omitempty"`
+	Spec             flowEventSpec             `json:"rule"`
+	Plan             string                    `json:"planPin"`
+	Scope            string                    `json:"scope"`
+	Kind             string                    `json:"sourceKind"`
+	Targets          []string                  `json:"targets"`
+	Capability       nodeCapabilityRef         `json:"capability"`
+	GrantRevision    int64                     `json:"grantRevision"`
+	PropertyRevision int64                     `json:"propertyRevision,omitempty"`
+	ValueType        string                    `json:"valueType,omitempty"`
 }
 
 func (q *request) eventBinding(project string, s flowEventSpec) (flowEventBinding, error) {
@@ -63,6 +65,9 @@ func (q *request) eventBinding(project string, s flowEventSpec) (flowEventBindin
 	}
 	if s.Origin == "LOG" && !q.api.Plan.Has("logs") {
 		return b, grantDenied()
+	}
+	if s.Role != "" && (s.Grant == "" || !nodeKey.MatchString(s.Role)) {
+		return b, bad
 	}
 	if s.Grant != "" {
 		if !slices.Contains([]string{"DEVICE", "PROPERTY", "LOG", "PRESENCE"}, s.Origin) {
@@ -155,7 +160,7 @@ func (q *request) eventBinding(project string, s flowEventSpec) (flowEventBindin
 	return b, nil
 }
 
-func (q *request) planEventRule(project, id string, revision int64, b flowEventBinding, commit bool) (graphStart, *controlRunPlan, string, error) {
+func (q *request) planEventRule(project, id string, revision int64, b flowEventBinding, scene string, commit bool) (graphStart, *controlRunPlan, string, error) {
 	var in graphStart
 	row, e := q.graphRowFor(project)
 	if e != nil {
@@ -195,7 +200,7 @@ func (q *request) planEventRule(project, id string, revision int64, b flowEventB
 			}
 		}
 	}
-	r := &graphRule{id: id, project: project, graph: field(row, "id"), flow: s.Entry, name: s.Name, kind: flowEventKind, version: s.Version, updated: revision, actor: q.user.ID, enabled: true, cfg: object{}}
+	r := &graphRule{sceneID: scene, id: id, project: project, graph: field(row, "id"), flow: s.Entry, name: s.Name, kind: flowEventKind, version: s.Version, updated: revision, actor: q.user.ID, enabled: true, cfg: object{}}
 	in, plans, pin, e := q.triggerPlans(r, def, nil, commit)
 	if e != nil {
 		return in, nil, "", e

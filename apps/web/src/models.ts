@@ -203,7 +203,14 @@ export interface ServerDetail extends Server {
     };
   }[];
 }
+export type WorkspaceOptions = { flows: boolean; delivery: boolean };
+export type ProjectWorkspaceState = WorkspaceOptions & {
+  revision: number;
+  installed: WorkspaceOptions;
+  monitor: boolean;
+};
 export interface Project {
+  workspace?: WorkspaceOptions;
   id: string;
   name: string;
   slug: string;
@@ -281,6 +288,7 @@ export interface Environment {
   description?: string;
 }
 export interface ProjectDetail extends Project {
+  workspace?: ProjectWorkspaceState;
   archived?: boolean;
   repositories: Repository[];
   services: Service[];

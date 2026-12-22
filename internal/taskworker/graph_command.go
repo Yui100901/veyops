@@ -113,6 +113,7 @@ func (q *Queue) checkGraphCommand(ctx context.Context, tx *sql.Tx, j *Job) error
 		return err
 	}
 	var meta struct {
+		Operation       map[string]any
 		Delivery        *runledger.Delivery
 		DeploymentFence *runledger.Fence
 		BuildAccess     *BuildAccess
@@ -131,6 +132,11 @@ func (q *Queue) checkGraphCommand(ctx context.Context, tx *sql.Tx, j *Job) error
 	}
 	if meta.BuildAccess.ForNode(node) != g.BuildDigest || g.BuildDigest != "" && g.EnvironmentDigest != "" {
 		return ErrLease
+	}
+	if !g.Cleanup && meta.Operation != nil {
+		if live, e := runledger.OperationLive(ctx, tx, g.RunID); e != nil || !live {
+			return ErrLease
+		}
 	}
 	if !g.Cleanup && (meta.Delivery.Check(ctx, tx) != nil || runledger.CheckBoundary(ctx, tx, g.RunID, meta.DeploymentFence) != nil) {
 		return ErrLease

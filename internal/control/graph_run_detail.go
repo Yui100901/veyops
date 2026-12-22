@@ -94,7 +94,7 @@ func (q *request) graphRunDetail(project, run string) (object, error) {
 	result["definition"], result["nodes"], result["deliveries"] = flow, nodes, deliveries
 	result["environmentSet"] = snapshot["environmentSet"]
 	result["trigger"] = firstValue(snapshot["trigger"], object{"triggeredAt": row["createdAt"]})
-	maps.Copy(result, selectFields(snapshot, "parameterSources", "runNumber"))
+	maps.Copy(result, selectFields(snapshot, "parameterSources", "runNumber", "operation"))
 	result["inputs"] = publicRunInputs(flow, obj(snapshot["inputs"]))
 	result["outputs"] = object{}
 	for _, n := range items(flow["nodes"]) {

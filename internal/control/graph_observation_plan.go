@@ -197,7 +197,7 @@ func (q *request) signalRecipients(project string, s querySource, cfg object) ([
 	return chosen, nil
 }
 
-func (q *request) observationPins(in graphStart, flow object) (object, error) {
+func (q *request) observationPins(in graphStart, flow object, authoring bool) (object, error) {
 	pins := object{}
 	for _, raw := range items(flow["nodes"]) {
 		n := obj(raw)
@@ -211,6 +211,13 @@ func (q *request) observationPins(in graphStart, flow object) (object, error) {
 			query = findObject(items(flow["nodes"]), "id", cfg["queryId"])
 			fieldID = "resourceSignal"
 		}
+		if authoring && sceneRoleID(query) != "" {
+			continue
+		}
+		query, e := in.scene.query(query, q.user.ID)
+		if e != nil {
+			return nil, e
+		}
 		s, e := q.observationSource(in.project, query)
 		if e == nil && step.Editor == "SIGNAL" {
 			_, e = q.signalRecipients(in.project, s, cfg)
@@ -222,7 +229,12 @@ func (q *request) observationPins(in graphStart, flow object) (object, error) {
 			}
 			return nil, &problem{status: issue.status, message: issue.message, planIssue: object{"code": "CONFIGURATION", "nodeId": n["id"], "fieldId": fieldID, "flowId": in.flowID, "message": issue.message}}
 		}
-		pins[field(n, "id")] = object{"source": step.Editor, "digest": tokenHash(encode(s.scope()))}
+		pin := object{"source": step.Editor, "digest": tokenHash(encode(s.scope()))}
+		if in.scene != nil {
+			pin["scene"] = in.scene.pin
+			pin["scope"] = s.scope()
+		}
+		pins[field(n, "id")] = pin
 	}
 	return pins, nil
 }

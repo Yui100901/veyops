@@ -68,7 +68,11 @@ func (q *request) eventRules() (any, error) {
 			return nil, err
 		}
 	}
-	return object{"items": list, "grants": sources, "monitors": monitors, "suggestedId": "ev-" + uuid.NewString(), "publishedVersion": graph["publishedVersion"]}, nil
+	set, err := q.sceneSet(project, "")
+	if err != nil {
+		return nil, err
+	}
+	return object{"items": list, "sceneRoles": set.Roles, "grants": sources, "monitors": monitors, "suggestedId": "ev-" + uuid.NewString(), "publishedVersion": graph["publishedVersion"]}, nil
 }
 
 func (q *request) eventRuleHistory() (any, error) {
@@ -134,14 +138,13 @@ func (q *request) configureEventRule(save bool) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	_, plan, pin, e := q.planEventRule(project, id, revision, b, false)
+	plan, e := q.previewEventScenes(project, id, revision, &b)
 	if e != nil {
 		return nil, e
 	}
-	b.Plan = pin
 	stamp := selectionHash([]any{project, id, q.user.ID, revision, b})
 	if !save {
-		return object{"id": id, "revision": revision, "plan": stamp, "targets": b.Targets, "capability": b.Capability, "propertyRevision": b.PropertyRevision,
+		return object{"id": id, "revision": revision, "plan": stamp, "targets": b.Targets, "scenes": b.ScenePlans, "capability": b.Capability, "propertyRevision": b.PropertyRevision,
 			"valueType": b.ValueType, "version": s.Version, "location": "PLATFORM", "steps": len(plan.selection.Order)}, nil
 	}
 	if stamp != field(o, "expectedPlan") {

@@ -5,6 +5,7 @@ package flowsteps
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -154,6 +155,15 @@ func Resolve(n Object, has func(string) bool) (Step, string) {
 	s, ok := Lookup(name, v)
 	if !ok {
 		return Step{}, fmt.Sprintf("未注册步骤 %s v%d", name, v)
+	}
+	if s.Editor == "OPERATION" {
+		outputs := obj(obj(n["operationCall"])["outputs"])
+		for _, key := range slices.Sorted(maps.Keys(outputs)) {
+			typ, _ := outputs[key].(string)
+			if PublicKey(key) && slices.Contains([]string{"TEXT", "NUMBER", "BOOLEAN"}, typ) {
+				s.Outputs = append(s.Outputs, field(key, typ))
+			}
+		}
 	}
 	return s, s.Missing(has)
 }

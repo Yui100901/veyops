@@ -56,7 +56,7 @@ func Needs(flow Object) Requirements {
 			if len(list(config, "artifacts")) > 0 || config["workspaceRebuild"] == true {
 				r.Artifact = true
 			}
-			if config["release"] != nil || config["deployment"] != nil {
+			if config["environmentRoleId"] != nil || config["release"] != nil || config["deployment"] != nil {
 				r.Release = true
 			}
 		}

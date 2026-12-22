@@ -28,6 +28,9 @@ func (q *request) scheduleEntry(in graphStart, p *controlRunPlan, run string, t 
 	}
 	s := runledger.Entry{SourceOrder: source, Mode: mode, Scope: scope, Number: number, Submission: submission,
 		Group: entryGroup(in.project, in.flowID, scope, field(p.snapshot, "sourceRef"), p.server)}
+	if scene := field(obj(at(p.snapshot, "simplified", "scene")), "id"); scene != "" {
+		s.Group = runledger.Hash([]any{s.Group, "SCENE", scene})
+	}
 	late := s.SourceOrder == 0
 	changed, err := s.Enqueue(q.Context(), q.tx, run, t, late)
 	if err != nil {

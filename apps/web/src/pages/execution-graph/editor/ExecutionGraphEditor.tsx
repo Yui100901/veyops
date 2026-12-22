@@ -60,6 +60,7 @@ import {
 } from './SimplifiedFlowSettings';
 import { WaitSettings } from '../WaitSettings';
 import { ObservationSettings } from '../ObservationSettings';
+import { OperationCallSettings } from '../OperationCallSettings';
 import { ResourceActionSettings } from '../ResourceActionSettings';
 import { RuntimeReads, RuleEditor } from '../RuntimeReads';
 import { StepFields, useStepCatalog, stepOf } from '../StepProvider';
@@ -223,7 +224,7 @@ export function ProjectGraphEditor({
   const steps = catalog.data?.steps;
   const fields = steps?.filter(
     (s, i) =>
-      ['FIELDS', 'RESOURCE', 'QUERY', 'SIGNAL'].includes(s.editor) &&
+      ['FIELDS', 'RESOURCE', 'QUERY', 'SIGNAL', 'OPERATION'].includes(s.editor) &&
       !s.unavailable &&
       !s.historical &&
       steps.findIndex((x) => x.type === s.type) === i,
@@ -1433,6 +1434,12 @@ export function ProjectGraphEditor({
                     node={inspected}
                     patch={canEdit ? patch : undefined}
                   />
+                ) : stepOf(catalog.data, inspected)?.editor === 'OPERATION' ? (
+                  <OperationCallSettings
+                    node={inspected}
+                    canvas={canvas}
+                    patch={canEdit ? patch : undefined}
+                  />
                 ) : stepOf(catalog.data, inspected)?.editor === 'RESOURCE' ? (
                   <ResourceActionSettings node={inspected} patch={canEdit ? patch : undefined} />
                 ) : stepOf(catalog.data, inspected)?.editor === 'WAIT' ? (
@@ -2195,6 +2202,7 @@ function changeOperation(
     moduleId: undefined,
     moduleVersion: undefined,
     stepVersion: undefined,
+    operationCall: undefined,
     iteration: undefined,
     confirmation: undefined,
     reads: undefined,

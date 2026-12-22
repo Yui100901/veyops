@@ -126,7 +126,7 @@ func (q *request) checkProductionBoundary(in graphStart, plan *controlRunPlan) e
 		}
 		return nil
 	}
-	if q.approvedEnvironment != b.env.ID || in.triggerType != "" || in.defaults ||
+	if q.approvedEnvironment != b.env.ID || in.triggerType != "" && !(in.triggerType == "FLOW_CALL" && in.operation != nil && plan.approval != nil && plan.approval.Operation != nil) || in.defaults ||
 		plan.snapshot["resourceEnvironmentId"] != b.env.ID || in.project != b.env.ProjectID ||
 		!slices.Contains(b.env.FlowIDs, in.flowID) || !slices.Contains(b.env.ServerIDs, plan.server) {
 		return reject(403, "受保护的发布入口或服务器需要独立审批，请通过发布环境发起申请")

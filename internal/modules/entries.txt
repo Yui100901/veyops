@@ -119,3 +119,6 @@ table actions node_action_batches
 table notifications resource_alert_cycles resource_signal_receipts
 table telemetry property_rules property_rule_states
 table flows flow_event_starts
+table projects project_workspaces project_resource_links
+table projects project_scene_sets project_scene_instances project_scene_sources
+table flows project_operations project_operation_calls

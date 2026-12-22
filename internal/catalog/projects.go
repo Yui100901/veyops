@@ -58,7 +58,7 @@ func (s Reader) Projects(ctx context.Context, f url.Values) (Row, error) {
 		names = append(names, "term")
 		args = append(args, "%"+escaped(term)+"%")
 	}
-	q := "select p.id,p.name,p.slug,p.tags_json" + base
+	q := "select p.id,p.name,p.slug,p.tags_json,coalesce((select flows_enabled from project_workspaces w where w.project_id=p.id),1) as flows_enabled,coalesce((select delivery_enabled from project_workspaces w where w.project_id=p.id),1) as delivery_enabled" + base
 	paginated := f.Has("page") || f.Has("pageSize")
 	abnormal := f.Get("abnormal") == "true"
 	if paginated && term == "" && !abnormal {
@@ -138,7 +138,7 @@ func (s Reader) Projects(ctx context.Context, f url.Values) (Row, error) {
 	return result, nil
 }
 func (s Reader) cards(ctx context.Context, projects []Row, service, term string, abnormal, status bool) ([]Row, error) {
-	q := "select id,name,project_id from services where archived_at is null and project_id in (select value from " + s.values("@projects") + ")"
+	q := "select id,name,project_id from services s where archived_at is null and not exists(select 1 from project_workspaces w where w.project_id=s.project_id and w.delivery_enabled=0) and project_id in (select value from " + s.values("@projects") + ")"
 	args := []any{packed(projects, "id")}
 	if service != "" {
 		q += " and id=@service"
@@ -162,6 +162,12 @@ func (s Reader) cards(ctx context.Context, projects []Row, service, term string,
 	matches := func(v any) bool { return strings.Contains(strings.ToLower(str(v)), term) }
 	out := []Row{}
 	for _, p := range projects {
+		flows, delivery := p["flows_enabled"] != int64(0), p["delivery_enabled"] != int64(0)
+		delete(p, "flows_enabled")
+		delete(p, "delivery_enabled")
+		if !flows || !delivery {
+			p["workspace"] = Row{"flows": flows, "delivery": delivery}
+		}
 		tags := labels(p["tags_json"])
 		delete(p, "tags_json")
 		p["tags"] = tags

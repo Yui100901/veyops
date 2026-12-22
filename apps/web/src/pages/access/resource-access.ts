@@ -13,6 +13,14 @@ export type ArtifactInput = {
 };
 
 export interface PublishedFlow extends Resource {
+  requiresScene?: boolean;
+  scenes?: {
+    id: string;
+    name: string;
+    revision: number;
+    serverId?: string;
+    environmentId?: string;
+  }[];
   deployOnly?: boolean;
   artifactInputs?: ArtifactInput[];
   parameters?: EntryParameter[];

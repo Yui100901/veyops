@@ -186,6 +186,9 @@ func (run *execution) step(ctx context.Context, tx *sql.Tx, n *nodeRun, now int6
 		}
 		return run.observeCommand(ctx, tx, n, now)
 	}
+	if n.status == "WAITING" && plan.steps[n.key].Editor == "OPERATION" {
+		return run.resourceStep(ctx, tx, n, nil, nil, now)
+	}
 	if n.child.Valid {
 		return run.observeChild(ctx, tx, n, now)
 	}

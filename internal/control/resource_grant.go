@@ -236,12 +236,19 @@ func (q *request) saveGrant() (any, error) {
 		}
 		previous = &gs[0]
 	}
-	stamp := tokenHash(encode([]any{project, q.user.ID, g, previous}))
+	link, e := q.projectLinkID(project, g.Ref)
+	if e != nil {
+		return nil, e
+	}
+	stamp := tokenHash(encode([]any{project, q.user.ID, g, previous, link}))
 	if strings.HasSuffix(q.URL.Path, "/preview") {
 		return object{"stamp": stamp, "scope": g}, nil
 	}
 	if stamp != o["stamp"] {
 		return nil, reject(409, "请重新预览授权范围")
+	}
+	if _, err = q.ensureProjectLink(project, g.Ref, "GRANT"); err != nil {
+		return nil, err
 	}
 	id, at := uuid.NewString(), now()
 	var approver any

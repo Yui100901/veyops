@@ -93,6 +93,9 @@ func parseActionIntent(o object) (nodeActionIntent, error) {
 	if v.Dynamic == nil && (!validText(strings.TrimSpace(v.NodeID+v.GroupID), 1, 256) || strings.ContainsRune(v.NodeID+v.GroupID, 0)) {
 		return v, reject(400, "目标编号无效")
 	}
+	return parseActionFields(o, v)
+}
+func parseActionFields(o object, v nodeActionIntent) (nodeActionIntent, error) {
 	ref, err := messageCapability(o["capability"])
 	if err != nil {
 		return v, err

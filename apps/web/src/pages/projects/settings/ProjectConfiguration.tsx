@@ -185,7 +185,9 @@ export function ProjectConfiguration({
           </form>
         )}
       </Section>
-      <ProjectExecutionSettingsPanel projectId={id} projectSlug={slug} user={user} />
+      {project.workspace?.flows !== false && (
+        <ProjectExecutionSettingsPanel projectId={id} projectSlug={slug} user={user} />
+      )}
       <Section title="项目公共变量" subtitle="项目各环境自动继承公共变量，并可用同名变量覆盖。">
         <div className="form-body project-config-variables">
           <ScriptVariableReference title="项目固定变量">
@@ -197,7 +199,7 @@ export function ProjectConfiguration({
       {deleting && (
         <Confirm
           title="删除项目"
-          description={`将「${name}」从项目列表移除，保留已有任务和部署记录。`}
+          description={`将「${name}」归档并暂停自动触发，可在项目列表恢复。保留资源、已有任务和部署记录。`}
           onClose={() => !busy && setDeleting(false)}
           onConfirm={deleteProject}
           busy={busy}

@@ -137,6 +137,9 @@ func checkSimplifiedFields(n Object) error {
 		return dtoNodeIssue(n, "stepVersion", reason)
 	}
 	if c := publicationMap(n["resourceQuery"]); c != nil {
+		if c["roleId"] != nil && (c["grantId"] != nil || c["nodeId"] != nil) || c["roleId"] == nil && (c["grantId"] == nil || c["nodeId"] == nil) {
+			return dtoNodeIssue(n, "resourceQuery", "请选择资源角色或具体查询授权与节点")
+		}
 		if step.Editor != "QUERY" || flowsteps.Sensitive(c["contains"]) || hasPlainCredential(str(c, "contains")) {
 			return dtoNodeIssue(n, "resourceQuery", "请核对查询设置并移除敏感条件")
 		}
@@ -146,7 +149,25 @@ func checkSimplifiedFields(n Object) error {
 			return dtoNodeIssue(n, "resourceSignal", "请核对规则键并移除敏感内容")
 		}
 	}
+	if c := publicationMap(n["operationCall"]); c != nil {
+		if step.Editor != "OPERATION" || n["flowId"] != nil {
+			return dtoNodeIssue(n, "operationCall", "此步骤不接受项目操作设置")
+		}
+		for key, v := range publicationMap(c["parameters"]) {
+			if !flowsteps.PublicKey(key) || !validProbeValue(v) {
+				return dtoNodeIssue(n, "operationCall", "项目操作仅支持普通类型的非敏感参数")
+			}
+		}
+		for key, v := range publicationMap(c["outputs"]) {
+			if !flowsteps.PublicKey(key) || v != "TEXT" && v != "BOOLEAN" && v != "NUMBER" {
+				return dtoNodeIssue(n, "operationCall", "请核对操作结果字段及类型")
+			}
+		}
+	}
 	if c := publicationMap(n["resourceAction"]); c != nil {
+		if c["roleId"] != nil && (c["grantId"] != nil || c["target"] != nil) || c["roleId"] == nil && (c["grantId"] == nil || c["target"] == nil) {
+			return dtoNodeIssue(n, "resourceAction", "请选择资源角色或具体授权与目标")
+		}
 		if step.Type != "RESOURCE_ACTION" {
 			return dtoNodeIssue(n, "resourceAction", "此步骤不接受资源行为设置")
 		}

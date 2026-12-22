@@ -10,11 +10,11 @@ import (
 // sleeping goroutine nor a worker lease is required while waiting for a task.
 type ResourceHandler func(context.Context, *sql.Tx, ResourceRequest) (ResourceResult, error)
 type ResourceRequest struct {
-	Project, Entry, Run, Actor, Node, Step, Task string
-	Version, At, Deadline                        int64
-	Cancel, Expired                              bool
-	Definition, Inputs, Pin, Previous, Trigger   object
-	Query, Evidence                              object
+	Project, Entry, Run, Actor, Node, Step, Task, Child string
+	Version, At, Deadline                               int64
+	Cancel, Expired                                     bool
+	Definition, Inputs, Pin, Previous, Trigger          object
+	Query, Evidence                                     object
 }
 type ResourceResult struct {
 	Status, Message, Task string
@@ -35,8 +35,12 @@ func (run *execution) resourceStep(ctx context.Context, tx *sql.Tx, n *nodeRun, 
 		start = millis(now)
 	}
 	deadline := run.deadline()
-	if n.kind == "RESOURCE_ACTION" {
-		timeout := seconds(obj(def["resourceAction"])["timeoutSeconds"], 604800)
+	if n.kind == "RESOURCE_ACTION" || n.kind == "FLOW_CALL" {
+		cfg := obj(def["resourceAction"])
+		if n.kind == "FLOW_CALL" {
+			cfg = obj(run.resources[n.key])
+		}
+		timeout := seconds(cfg["timeoutSeconds"], 604800)
 		if timeout == 0 {
 			return ErrUnsupported
 		}
@@ -45,7 +49,7 @@ func (run *execution) resourceStep(ctx context.Context, tx *sql.Tx, n *nodeRun, 
 			deadline = end
 		}
 	}
-	req := ResourceRequest{Project: run.project, Entry: run.flow, Run: run.id, Actor: run.owner, Node: n.key, Step: n.id, Task: n.task.String,
+	req := ResourceRequest{Project: run.project, Entry: run.flow, Run: run.id, Actor: run.owner, Node: n.key, Step: n.id, Task: n.task.String, Child: n.child.String,
 		Version: run.version, At: now, Deadline: deadline, Cancel: run.status == "CANCEL_REQUESTED", Expired: run.timedOut || deadline > 0 && deadline <= now && run.status != "CANCEL_REQUESTED",
 		Definition: def, Inputs: values, Pin: obj(run.resources[n.key]), Previous: previous, Trigger: run.trigger}
 	if source := text(obj(def["resourceSignal"])["queryId"]); source != "" {
@@ -66,6 +70,12 @@ func (run *execution) resourceStep(ctx context.Context, tx *sql.Tx, n *nodeRun, 
 	if result.Output == nil {
 		result.Output = object{}
 	}
+	if n.kind == "FLOW_CALL" && n.status == "WAITING" {
+		if result.Status == "WAITING" {
+			return nil
+		}
+		reads = obj(previous["_reads"])
+	}
 	if n.task.Valid {
 		if result.Task != n.task.String || previous["taskId"] != result.Task {
 			return ErrUnsupported
@@ -79,6 +89,17 @@ func (run *execution) resourceStep(ctx context.Context, tx *sql.Tx, n *nodeRun, 
 		result.Output["_reads"] = reads
 	}
 	if result.Status == "WAITING" {
+		if n.kind == "FLOW_CALL" {
+			child := text(result.Output["childRunId"])
+			if child == "" && text(result.Output["approvalId"]) == "" {
+				return ErrUnsupported
+			}
+			if child != "" {
+				n.child = sql.NullString{String: child, Valid: true}
+				run.dispatched = true
+			}
+			return n.write(ctx, tx, "WAITING", result.Message, result.Output, start, sql.NullInt64{}, nil)
+		}
 		if n.kind != "RESOURCE_ACTION" || result.Task == "" {
 			return ErrUnsupported
 		}

@@ -146,6 +146,9 @@ func (r *Runner) advance(ctx context.Context, id string) (string, error) {
 		return "", nil
 	}
 	now := r.now()
+	if err = run.checkOperation(ctx, tx, now); err != nil {
+		return "", err
+	}
 	if (run.platform || run.host.Valid) && !run.admitted.Valid && run.status != "CANCEL_REQUESTED" {
 		if run.status != "QUEUED" || host != run.host.String {
 			return "", ErrUnsupported
@@ -223,6 +226,7 @@ func admit(ctx context.Context, tx *sql.Tx, host, id string, now int64) (bool, e
 }
 
 type execution struct {
+	operationDeadline                               int64
 	resource                                        ResourceHandler
 	resources                                       object
 	platform                                        bool
@@ -412,13 +416,17 @@ func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project strin
 		if err = rows.Scan(&n.id, &n.key, &n.kind, &n.name, &n.status, &n.started, &n.finished, &n.child, &n.output, &n.task, &external, &childFlow, &n.waitingForTarget); err != nil {
 			return nil, err
 		}
-		if external || run.route.nodes[n.key]["type"] != n.kind || !n.valid() {
+		modern := run.route.steps[n.key].Editor == "OPERATION"
+		if modern && (n.task.Valid || !terminal(n.status) && (n.finished.Valid || !(n.status == "PENDING" && !n.child.Valid || n.status == "WAITING" && n.started.Valid))) {
+			return nil, ErrUnsupported
+		}
+		if external || run.route.nodes[n.key]["type"] != n.kind || !modern && !n.valid() {
 			return nil, ErrUnsupported
 		}
 		if n.task.Valid && n.kind != "RESOURCE_ACTION" && (!run.workspace.Valid || run.route.commands == nil || n.kind != "END" && len(run.route.commands.Steps[n.key]) == 0) {
 			return nil, ErrUnsupported
 		}
-		if n.child.Valid && (!childFlow.Valid || run.route.nodes[n.key]["flowId"] != childFlow.String) {
+		if !modern && n.child.Valid && (!childFlow.Valid || run.route.nodes[n.key]["flowId"] != childFlow.String) {
 			return nil, ErrUnsupported
 		}
 		run.nodes[n.key] = n
@@ -431,6 +439,20 @@ func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project strin
 	}
 	if err = run.restoreDecisions(); err != nil {
 		return nil, err
+	}
+	for _, n := range run.nodes {
+		if n.child.Valid && run.route.steps[n.key].Editor == "OPERATION" {
+			m := obj(run.route.nodes[n.key]["operationCall"])
+			if e := operationLink(ctx, tx, id, n.id, n.child.String, text(m["operationId"]), seconds(m["revision"], 2147483647)); e != nil {
+				return nil, e
+			}
+		}
+	}
+	if snapshot["operation"] != nil {
+		if e := run.loadOperation(ctx, tx, obj(snapshot["operation"])); e != nil {
+			return nil, e
+		}
+		return run, nil
 	}
 	if run.parent.Valid {
 		var parentFlow, caller string

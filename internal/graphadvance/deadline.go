@@ -7,9 +7,13 @@ import (
 
 func (run *execution) deadline() int64 {
 	if !run.admitted.Valid || run.limit == 0 {
-		return 0
+		return run.operationDeadline
 	}
-	return run.admitted.Int64 + run.limit*1000
+	until := run.admitted.Int64 + run.limit*1000
+	if run.operationDeadline > 0 {
+		return min(until, run.operationDeadline)
+	}
+	return until
 }
 
 // A timeout goes through the same task cancellation and lease reconciliation

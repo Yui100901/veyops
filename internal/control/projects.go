@@ -35,6 +35,7 @@ func initialGraph() string {
 }
 
 func (a *API) projectWrites(r chi.Router) {
+	a.workspaceRoutes(r)
 	a.direct(r, "POST", "projects", 201, operator, createProject)
 	a.route(r, "PATCH", "projects/{project}", 200, operator, func(q *request) (any, error) {
 		id := chi.URLParam(q.Request, "project")
@@ -62,6 +63,9 @@ func (a *API) projectWrites(r chi.Router) {
 			return nil, err
 		}
 		t := now()
+		if e := q.pauseWorkspace(id, t, true); e != nil {
+			return nil, e
+		}
 		if _, err := q.exec("update projects set deleted_at=?,updated_at=? where id=?", t, t, id); err != nil {
 			return nil, err
 		}
@@ -93,14 +97,7 @@ func (q *request) writeProject(id string, o object, create bool) error {
 		if _, err := q.exec("insert into projects(id,name,slug,description,tags_json,status,created_by,created_at,updated_at) values(?,?,?,?,?,'ACTIVE',?,?,?)", id, name, slug, desc, encode(tags), q.user.ID, t, t); err != nil {
 			return err
 		}
-		draft := initialGraph()
-		if v, ok := o["initialCanvas"]; ok {
-			if v != "EMPTY" {
-				return reject(400, "新项目可选择空白画布，或省略此项以保留初始示例")
-			}
-			draft = `{"canvas":{"model":"FLOW_V2","nodes":[],"edges":[],"templates":[],"endpoints":[]},"flows":[]}`
-		}
-		if _, err := q.exec("insert into execution_graphs(id,project_id,revision,draft_json,created_at,updated_at) values(?,?,1,?,?,?)", id, id, draft, t, t); err != nil {
+		if err := q.createWorkspace(id, o, t); err != nil {
 			return err
 		}
 		return q.audit("project.create", "project", id, nil)
@@ -155,7 +152,7 @@ func createProject(q *request) (any, error) {
 		if err := q.graphLock(); err != nil {
 			return nil, err
 		}
-		o, err := q.body("name", "slug", "description", "tags", "repositories", "services", "environmentSets", "artifactDefinitions", "initialCanvas")
+		o, err := q.body("name", "slug", "description", "tags", "repositories", "services", "environmentSets", "artifactDefinitions", "initialCanvas", "workspace")
 		if err != nil {
 			return nil, err
 		}

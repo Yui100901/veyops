@@ -1,0 +1,19 @@
+.scene-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr));
+  gap: 12px;
+}
+.scene-diff pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.scene-diff summary,
+.project-scenes summary {
+  cursor: pointer;
+  color: var(--accent);
+  padding-block: 6px;
+}
+.project-scenes .workspace-row p {
+  margin: 4px 0;
+}

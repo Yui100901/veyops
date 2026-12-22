@@ -19,6 +19,9 @@ var routeOwners = func() map[string]string {
 	return out
 }()
 
+// RouteOwner returns the owner of a registered template.
+func RouteOwner(method, pattern string) string { return routeOwners[method+" "+pattern] }
+
 // Route is evaluated on registered templates. Incoming IDs cannot affect the
 // module decision and adding an undeclared route never implicitly enables it.
 func (p *Plan) Route(method, pattern string) bool {
@@ -43,6 +46,10 @@ func (p *Plan) Route(method, pattern string) bool {
 		return p.Has("monitor")
 	case owner == "events" && (strings.HasPrefix(path, "nodes/") || strings.Contains(path, "/resources/grants/")):
 		return p.Has("nodes") && (method != "POST" || !strings.HasPrefix(path, "nodes/") || p.Has("https"))
+	case strings.Contains(path, "/event-triggers"):
+		return p.Has("events")
+	case strings.Contains(path, "/property-rules"):
+		return p.Has("events") && p.Has("telemetry")
 	case strings.HasSuffix(path, "/ai-draft/apply"):
 		return p.Has("flows")
 	case strings.Contains(path, "/failure-handling"):

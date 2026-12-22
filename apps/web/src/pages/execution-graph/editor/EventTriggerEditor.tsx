@@ -55,6 +55,7 @@ type Spec = {
   typeVersion: number;
   maxAgeSeconds: number;
   reentrySeconds: number;
+  roleId?: string;
   grantId?: string;
   resourceId?: string;
   field?: string;
@@ -62,6 +63,7 @@ type Spec = {
   sourceFlowId?: string;
 };
 type Decision = {
+  scenes?: Record<string, { scene: { id: string; revision: number } }>;
   id: string;
   plan: string;
   targets: string[];
@@ -79,6 +81,7 @@ export type Subscription = {
   capability: Cap;
 };
 export type Catalog = {
+  sceneRoles?: import('../execution-graph-definition').SceneRole[];
   grants: Grant[];
   monitors: Source[];
   items: Subscription[];
@@ -200,6 +203,7 @@ export function EventTriggerEditor({
               typeVersion: 1,
               resourceId: undefined,
               grantId: undefined,
+              roleId: undefined,
               propertyRuleId: undefined,
               field: undefined,
               sourceFlowId: undefined,
@@ -222,6 +226,7 @@ export function EventTriggerEditor({
               const v = e.target.value;
               const mon = v.startsWith('monitor:');
               update({
+                roleId: undefined,
                 grantId: mon ? undefined : v || undefined,
                 resourceId: mon ? v.slice(8) : undefined,
                 propertyRuleId: undefined,
@@ -239,6 +244,28 @@ export function EventTriggerEditor({
               catalog.monitors?.map((m) => (
                 <option key={m.id} value={'monitor:' + m.id}>
                   监控 · {m.name}
+                </option>
+              ))}
+          </select>
+        </Field>
+      )}
+      {grant && !!catalog.sceneRoles?.some((r) => r.operations.includes('SUBSCRIBE')) && (
+        <Field label="事件来源角色" hint="逐个来源预检。运行时只选择上报设备唯一归属的实例。">
+          <select
+            value={draft.roleId ?? ''}
+            onChange={(e) => update({ roleId: e.target.value || undefined })}
+          >
+            <option value="">不按场景分配</option>
+            {catalog.sceneRoles
+              .filter(
+                (r) =>
+                  r.operations.includes('SUBSCRIBE') &&
+                  r.capability?.id === grant.capability.id &&
+                  r.capability.version === grant.capability.version,
+              )
+              .map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name}
                 </option>
               ))}
           </select>
@@ -386,6 +413,17 @@ export function EventTriggerEditor({
             来源 {preview.targets.length} 个
             {preview.valueType ? ' · 只读字段 EVENT.' + preview.valueType.toLowerCase() : ''}
           </p>
+          {preview.scenes && (
+            <details>
+              <summary>来源与实例映射</summary>
+              {Object.entries(preview.scenes).map(([k, v]) => (
+                <p key={k}>
+                  {grant?.targets.find((t) => t.id === k)?.name ?? k} → {v.scene.id} · 修订{' '}
+                  {v.scene.revision}
+                </p>
+              ))}
+            </details>
+          )}
           <small>仅在当前发布版本生效。重新发布后需再次预检。</small>
         </div>
       )}

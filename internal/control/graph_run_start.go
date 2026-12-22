@@ -17,6 +17,14 @@ import (
 var graphRunKey = regexp.MustCompile("^[A-Za-z0-9_-]{1,120}$")
 
 type graphStart struct {
+	operation                            *operationInvocation
+	callPath                             []operationCaller
+	callEnvironment                      object
+	callHosts                            []string
+	probingCall                          bool
+	callCount                            *int
+	scene                                *sceneSelection
+	sceneSource                          bool
 	triggerRule                          string
 	ruleVersion                          int64
 	submission                           string
@@ -113,7 +121,10 @@ func validateGraphInputs(inputs object) error {
 	if raw, ok := inputs["dependencyCache"]; ok && raw != "SKIP" && raw != "REBUILD" {
 		return reject(400, "临时缓存方式必须是跳过或重建")
 	}
-	if !known(inputs, "parameters", "value", "serverIds", "dependencyCache") ||
+	if inputs["sceneId"] != nil && !flowPath.MatchString(field(inputs, "sceneId")) {
+		return reject(400, "场景实例标识无效")
+	}
+	if !known(inputs, "sceneId", "parameters", "value", "serverIds", "dependencyCache") ||
 		inputs["parameters"] != nil && (obj(inputs["parameters"]) == nil || len(obj(inputs["parameters"])) > 33) {
 		return reject(400, "运行参数必须由流程入口声明，环境变量请在开始节点配置")
 	}
@@ -264,6 +275,9 @@ func (q *request) insertControlRun(in graphStart, p *controlRunPlan, run string)
 	if !q.api.Plan.Has("flows") {
 		return reject(409, "执行链模块未启用")
 	}
+	if e := q.workspaceEntry(in.project, p.flow); e != nil {
+		return e
+	}
 	if in.triggerType != "" && in.triggerRule == "" {
 		return reject(403, "缺少启动规则")
 	}
@@ -302,6 +316,11 @@ func (q *request) insertControlRun(in graphStart, p *controlRunPlan, run string)
 	} else if at(p.snapshot, "simplified", "placement", "location") != "PLATFORM" || at(p.snapshot, "simplified", "commandDigest") != nil {
 		return controlRunUnavailable()
 	}
+	if in.operation != nil {
+		if err = q.prepareOperationRecord(in, p, t); err != nil {
+			return err
+		}
+	}
 	if err = q.bindDeployment(in, p, run, t); err != nil {
 		return err
 	}
@@ -326,5 +345,12 @@ func (q *request) insertControlRun(in graphStart, p *controlRunPlan, run string)
 			return err
 		}
 	}
-	return q.audit("execution-flow.run", "flow-run", run, object{"projectId": in.project, "flowId": in.flowID, "version": in.version, "parentRunId": nil, "triggerType": firstValue(optionalString(in.triggerType), "MANUAL")})
+	var parent any
+	if in.operation != nil {
+		parent = optionalString(in.operation.Parent)
+		if err = q.recordOperationRun(in, p, run, t); err != nil {
+			return err
+		}
+	}
+	return q.audit("execution-flow.run", "flow-run", run, object{"projectId": in.project, "flowId": in.flowID, "version": in.version, "parentRunId": parent, "triggerType": firstValue(optionalString(in.triggerType), "MANUAL")})
 }
