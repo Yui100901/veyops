@@ -88,6 +88,9 @@ func (q *request) removeReferenced(kind, id string) (any, error) {
 	switch kind {
 	case "SERVER":
 		action, resource = "server.delete", "server"
+		if err := q.detachNodeGroups(id); err != nil {
+			return nil, err
+		}
 		_, e = q.exec("update servers set is_active=0,updated_at=? where id=?", now(), id)
 	case "SERVER_GROUP":
 		action, resource = "server-group.delete", "server-group"
@@ -139,4 +142,12 @@ func foreignKeyConflict(err error) bool {
 	var pg interface{ SQLState() string }
 	var lite interface{ Code() int }
 	return errors.As(err, &pg) && pg.SQLState() == "23503" || errors.As(err, &lite) && (lite.Code() == 787 || lite.Code() == 1811 && strings.Contains(err.Error(), "FOREIGN KEY"))
+}
+
+func (q *request) detachNodeGroups(id string) error {
+	if _, err := q.exec("update server_groups set revision=revision+1,member_revision=member_revision+1 where id in (select group_id from node_group_members where node_id=?)", id); err != nil {
+		return err
+	}
+	_, err := q.exec("delete from node_group_members where node_id=?", id)
+	return err
 }

@@ -12,11 +12,15 @@ import (
 	"github.com/pressly/goose/v3/database"
 )
 
-//go:embed baseline/*
+//go:embed baseline/* migrations/*
 var baseline embed.FS
 
 func script(name string) string {
-	b, err := baseline.ReadFile("baseline/" + name)
+	return schemaSQL("baseline/" + name)
+}
+
+func schemaSQL(path string) string {
+	b, err := baseline.ReadFile(path)
 	if err != nil {
 		panic(err)
 	}
@@ -43,7 +47,8 @@ func lines(ctx context.Context, tx *sql.Tx, query string) (string, error) {
 	return out.String(), rows.Err()
 }
 
-// Migrate installs or adopts the frozen Kysely schema in a single locked transaction.
+// Migrate adopts the frozen Kysely schema, verifies the installed version and
+// applies any newer migrations in the same locked transaction.
 func (s *Store) Migrate(ctx context.Context) error {
 	tx, err := s.BeginTx(ctx, nil)
 	if err != nil {
@@ -85,27 +90,24 @@ func (s *Store) applyBaseline(ctx context.Context, tx *sql.Tx) error {
 	if versions != script("versions.txt") {
 		return fmt.Errorf("Kysely migration history differs from the frozen baseline")
 	}
-	shape, err := lines(ctx, tx, script("shape-"+s.Dialect+".sql"))
-	if err != nil {
-		return err
-	}
-	// Four legacy defaults were stamped with Date.now() when each installation migrated.
-	shape = legacyTimeDefault.ReplaceAllString(shape, "${1}1000000000000")
-	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(shape)))
-	if digest != strings.TrimSpace(script(s.Dialect+".sha256")) {
-		return fmt.Errorf("%s schema differs from frozen baseline (fingerprint %s)", s.Dialect, digest)
-	}
 	ledger, err := database.NewStore(dialect, "goose_db_version")
 	if err != nil {
 		return err
 	}
+	installed := 1
 	if strings.Contains("\n"+names, "\ngoose_db_version\n") {
-		versions, err := ledger.ListMigrations(ctx, tx)
+		history, err := ledger.ListMigrations(ctx, tx)
 		if err != nil {
 			return err
 		}
-		if len(versions) != 2 || versions[0].Version != 1 || !versions[0].IsApplied || versions[1].Version != 0 || !versions[1].IsApplied {
+		installed = len(history) - 1
+		if installed < 1 || installed > len(increments)+1 {
 			return fmt.Errorf("unknown goose migration ledger")
+		}
+		for i, v := range history {
+			if v.Version != int64(installed-i) || !v.IsApplied {
+				return fmt.Errorf("unknown goose migration ledger")
+			}
 		}
 	} else {
 		if err = ledger.CreateVersionTable(ctx, tx); err != nil {
@@ -116,6 +118,54 @@ func (s *Store) applyBaseline(ctx context.Context, tx *sql.Tx) error {
 				return err
 			}
 		}
+	}
+	if err := s.verifyShape(ctx, tx, installed); err != nil {
+		return err
+	}
+	for version := installed + 1; version <= len(increments)+1; version++ {
+		for _, file := range increments[version-2] {
+			path := "migrations/" + strings.ReplaceAll(file, "{dialect}", s.Dialect) + ".sql"
+			if _, err := tx.ExecContext(ctx, schemaSQL(path)); err != nil {
+				return fmt.Errorf("migration %d (%s): %w", version, path, err)
+			}
+		}
+		if err := s.verifyShape(ctx, tx, version); err != nil {
+			return err
+		}
+		if err := ledger.Insert(ctx, tx, database.InsertRequest{Version: int64(version)}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Append only. The index is offset by the frozen version (1) and the
+// initial Goose row (0). Each step has its own two reviewed fingerprints.
+var increments = [][]string{
+	{"002-nodes", "002-{dialect}"},
+}
+
+func (s *Store) verifyShape(ctx context.Context, tx *sql.Tx, version int) error {
+	shape, err := lines(ctx, tx, script("shape-"+s.Dialect+".sql"))
+	if err != nil {
+		return err
+	}
+	// Four legacy defaults were stamped with Date.now() when each installation migrated.
+	shape = legacyTimeDefault.ReplaceAllString(shape, "${1}1000000000000")
+	want := script(s.Dialect + ".sha256")
+	if version > 1 {
+		want = schemaSQL(fmt.Sprintf("migrations/%03d-%s.sha256", version, s.Dialect))
+		if s.Dialect == "postgres" {
+			objects, err := lines(ctx, tx, schemaSQL("migrations/objects-postgres.sql"))
+			if err != nil {
+				return err
+			}
+			shape += objects
+		}
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(shape)))
+	if digest != strings.TrimSpace(want) {
+		return fmt.Errorf("%s schema differs from version %d (fingerprint %s)", s.Dialect, version, digest)
 	}
 	return nil
 }

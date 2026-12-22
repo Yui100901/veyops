@@ -59,6 +59,12 @@ func testApplicationBackup(t *testing.T, driver, location string, reset func()) 
 	db, err := store.Open(ctx, driver, location, false)
 	must(err)
 	defer db.Close()
+	for _, file := range []string{"baseline/" + driver + ".sql", "testdata/nodes-v1.sql"} {
+		raw, err := os.ReadFile(filepath.Join("..", "store", file))
+		must(err)
+		_, err = db.Exec(string(raw))
+		must(err)
+	}
 	must(db.Migrate(ctx))
 	v, err := secrets.New(source.Key)
 	must(err)
@@ -137,6 +143,17 @@ func testApplicationBackup(t *testing.T, driver, location string, reset func()) 
 	must(err)
 	if !bytes.Equal(got, sealed) {
 		t.Fatal("package changed on restore")
+	}
+	restored, err := store.Open(ctx, driver, dst.Location, false)
+	must(err)
+	defer restored.Close()
+	must(restored.Migrate(ctx))
+	var matches int
+	must(restored.QueryRow(`select count(*) from task_targets t join nodes n on n.id=t.server_id join servers s on s.id=n.server_id
+	join ai_action_proposals a on a.task_id=t.task_id where t.task_id='task' and t.server_name_snapshot='Before removal'
+	and n.state='REMOVED' and s.host_key_fingerprint='accepted' and s.credential_id=t.credential_id_snapshot and a.confirmed_by='user'`).Scan(&matches))
+	if matches != 1 {
+		t.Fatal("history or SSH identity lost after restore")
 	}
 	_, err = v.OpenPackage(got)
 	must(err)
