@@ -221,6 +221,16 @@ func (q *request) submitCommandInput(o object) (any, error) {
 		policy = "CONTINUE"
 	}
 	payload := object{"steps": []object{{"name": "执行命令", "command": cmd}}, "strategy": strategy, "failurePolicy": firstValue(policy, settings["defaultOperationFailurePolicy"]), "timeout": firstValue(o["timeout"], settings["defaultOperationTimeoutSeconds"]), "maxParallel": firstValue(o["maxParallel"], settings["defaultMaxParallelTargets"]), "commandSelection": metadata}
+	if q.user.Restricted {
+		scope, err := q.resourceScopeFor(q.user.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !scope.Restricted {
+			return nil, reject(403, "命令授权已变化")
+		}
+		payload["accessRevision"] = scope.Revision
+	}
 	audit := object{"targetCount": len(targets)}
 	if s.Source != "" {
 		audit["sourceTaskId"] = s.Source

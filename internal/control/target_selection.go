@@ -235,6 +235,9 @@ func previewCommandTargets(q *request) (any, error) {
 	if e != nil {
 		return nil, e
 	}
+	if e = q.checkOperationTargets(targets); e != nil {
+		return nil, e
+	}
 	return targetPreview(targets, rule)
 }
 func parseTargetSelection(o object) (selectedHosts, error) {

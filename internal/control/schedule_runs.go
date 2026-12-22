@@ -212,7 +212,7 @@ func (q *request) prepareSchedulePreview(r, config, approved object, canvas bool
 	}
 	slices.Sort(ids)
 	for _, id := range ids {
-		if _, e = q.exec("update servers set is_active=is_active where id=?", id); e != nil {
+		if _, e = q.exec("update servers set id=id where id=?", id); e != nil {
 			return op, e
 		}
 	}

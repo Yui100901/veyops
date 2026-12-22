@@ -151,6 +151,7 @@ func (a *API) register(r chi.Router, method, path string, status int, permission
 			if !errors.As(err, &p) {
 				p = &problem{status: 500, message: "服务器内部错误，请检查服务日志"}
 			}
+			q.auditNodeDenial(method, path, p.status)
 			w.WriteHeader(p.status)
 			body := object{"code": "HTTP_" + strconv.Itoa(p.status), "message": p.message}
 			if len(p.references) > 0 {

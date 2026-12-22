@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Yui100901/veyops/internal/buildreport"
@@ -28,6 +29,7 @@ const ownerKey = "worker:sqlite-owner"
 const prefix = "go-worker/"
 
 type Queue struct {
+	CheckNodeCommand   func(context.Context, *sql.Tx, string, []byte) error
 	ServiceProtection  bool
 	CheckAgentRepair   func(context.Context, *sql.Tx, string, []byte) error
 	CheckAgentAction   func(context.Context, *sql.Tx, string, []byte) error
@@ -57,6 +59,7 @@ func (q *Queue) sql(s string) string {
 }
 
 type Job struct {
+	commandRevoked          atomic.Bool
 	repair                  bool
 	AgentAction             bool
 	ID, Kind, Owner, LogKey string
@@ -269,7 +272,13 @@ func (q *Queue) claim(ctx context.Context) (*Job, error) {
 	return &j, tx.Commit()
 }
 
-func (q *Queue) checkAgent(ctx context.Context, tx *sql.Tx, j *Job) error {
+func (q *Queue) checkDispatch(ctx context.Context, tx *sql.Tx, j *Job) error {
+	if q.CheckNodeCommand != nil && (j.Kind == "COMMAND" || j.Kind == "OPERATION_PLAN") {
+		if err := q.CheckNodeCommand(ctx, tx, j.ID, j.Raw); err != nil {
+			j.commandRevoked.Store(true)
+			return errors.New("命令授权或目标已变化，停止继续派发")
+		}
+	}
 	if j.AgentAction {
 		if q.CheckAgentAction == nil {
 			return ErrLease
@@ -343,7 +352,7 @@ func (q *Queue) beginStepAttempt(ctx context.Context, j *Job, b Binding, s Step,
 	}
 	input, _ := json.Marshal(map[string]any{"name": s.Name, "timeout": s.Timeout})
 	e := q.change(ctx, j, false, func(tx *sql.Tx, _ string) error {
-		if err := q.checkAgent(ctx, tx, j); err != nil {
+		if err := q.checkDispatch(ctx, tx, j); err != nil {
 			return err
 		}
 		if j.graph != nil && j.graph.BuildDigest != "" {
@@ -517,6 +526,15 @@ func (q *Queue) settle(ctx context.Context, tx *sql.Tx, id, forced string, cance
 }
 func (q *Queue) finish(ctx context.Context, j *Job, forced string) error {
 	return q.change(ctx, j, true, func(tx *sql.Tx, status string) error {
+		if j.commandRevoked.Load() {
+			// Completed receipts stand, unsent work is cancelled and a
+			// started step with no receipt remains indeterminate.
+			forced = ""
+			if _, err := tx.ExecContext(ctx, q.sql(`insert into audit_logs(id,actor_type,action,resource_type,resource_id,details_json,created_at)
+                values($1,'SYSTEM','node.command.blocked','task',$2,'{}',$3)`), uuid.NewString(), j.ID, q.now()); err != nil {
+				return err
+			}
+		}
 		return q.settle(ctx, tx, j.ID, forced, status == "CANCEL_REQUESTED")
 	})
 }

@@ -145,6 +145,9 @@ func protectedServerIDs(boundaries []productionBoundary) map[string]bool {
 }
 
 func (q *request) checkOperationTargets(targets []sshTarget) error {
+	if err := q.checkCommandCapabilities(targets); err != nil {
+		return err
+	}
 	boundaries, err := q.productionBoundaries()
 	if err != nil {
 		return err

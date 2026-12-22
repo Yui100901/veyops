@@ -6,6 +6,7 @@ import (
 )
 
 type nodeBinding struct {
+	CanControl bool `json:"canControl"`
 	nodeCapability
 	Enabled         bool                 `json:"enabled"`
 	Source          string               `json:"source"`
@@ -79,6 +80,7 @@ func (q *request) effectiveNodeBindings(ids []string) (map[string][]nodeBinding,
 		default:
 			b.Reason = "NOT_CONFIGURED"
 		}
+		b.CanControl = q.canControlNode(b)
 		result[id] = append(result[id], b)
 	}
 	return result, rows.Err()

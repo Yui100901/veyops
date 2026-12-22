@@ -164,7 +164,7 @@ func (q *request) confirmContainer() (any, error) {
 		return nil, reject(400, "重建记录 ID 无效")
 	}
 	// The server row orders concurrent confirmations, including a request targeting a staged candidate.
-	if _, e := q.exec("update servers set name=name where id=?", server); e != nil {
+	if _, e := q.exec("update servers set id=id where id=?", server); e != nil {
 		return nil, e
 	}
 	rows, e := q.rows("select * from container_recreations where id=? and server_id=?", id, server)

@@ -160,6 +160,18 @@ func (q *request) nodeDetail(id string) (object, error) {
 	if e != nil {
 		return nil, e
 	}
+	if n["typeId"] == "server" {
+		boundaries, err := q.productionBoundaries()
+		if err != nil {
+			return nil, err
+		}
+		if protectedServerIDs(boundaries)[id] {
+			for i := range bindings[id] {
+				bindings[id][i].CanControl = false
+				bindings[id][i].Reason = "PROTECTED"
+			}
+		}
+	}
 	n["bindings"] = append([]nodeBinding{}, bindings[id]...)
 	if n["typeId"] == "server" && q.user.Role == "ADMIN" {
 		servers, err := q.filteredServers(id, false)
