@@ -1,3 +1,4 @@
+import { EventTimeline, EventSubscriptions } from '../resources/ResourceEvents';
 import { useState } from 'react';
 import { message, post, useResource } from '../../api';
 import { Confirm, ErrorBanner, Field, Loading, RefreshButton, Section } from '../../components';
@@ -503,6 +504,7 @@ function GrantList({
 }) {
   const url = grantPath(project);
   const grants = useResource<Grant[]>(url);
+  const modules = useResource<{ enabled: string[] }>('/modules').data?.enabled ?? [];
   const [editing, setEditing] = useState<Grant | 'new'>();
   const [decision, setDecision] = useState<{ g: Grant; kind: 'approve' | 'revoke' }>();
   const [busy, setBusy] = useState(false);
@@ -643,6 +645,18 @@ function GrantList({
               g.subjectId === actor &&
               g.purpose === 'READ' &&
               !!g.fields?.length && <GrantReading url={path} />}
+            {g.status === 'ACTIVE' &&
+              g.subjectId === actor &&
+              modules.includes('events') &&
+              g.capability.id &&
+              (g.purpose === 'SUBSCRIBE' ? (
+                <EventSubscriptions
+                  url={path + '/event-subscriptions'}
+                  canNotify={!!users && modules.includes('notifications')}
+                />
+              ) : g.purpose === 'READ' ? (
+                <EventTimeline url={path + '/events'} />
+              ) : null)}
           </article>
         );
       })}

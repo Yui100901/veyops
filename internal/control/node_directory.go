@@ -14,6 +14,7 @@ func (a *API) nodeRoutes(r chi.Router) {
 	a.mqttRoutes(r)
 	a.socketRoutes(r)
 	a.nodeReportRoutes(r)
+	a.resourceEventRoutes(r)
 	a.nodeActionRoutes(r)
 	a.nodeReceiptRoutes(r)
 	a.route(r, "GET", "nodes", 200, signed, signedSnapshot((*request).nodeDirectory))

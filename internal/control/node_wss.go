@@ -196,6 +196,9 @@ func (a *API) nativeSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.Release()
+	if e = a.connectedSocket(r.Context(), i); e != nil {
+		return
+	}
 	cancel()
 	held = false
 	<-a.socketHandshakes

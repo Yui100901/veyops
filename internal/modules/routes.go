@@ -35,6 +35,10 @@ func (p *Plan) Route(method, pattern string) bool {
 		return false
 	case strings.HasPrefix(path, "projects/") && strings.Contains(path, "/resources/grants/") && strings.Contains(path, "/actions/"):
 		return p.Has("actions")
+	case owner == "events" && strings.HasPrefix(path, "service-monitors/"):
+		return p.Has("monitor")
+	case owner == "events" && (strings.HasPrefix(path, "nodes/") || strings.Contains(path, "/resources/grants/")):
+		return p.Has("nodes") && (method != "POST" || !strings.HasPrefix(path, "nodes/") || p.Has("https"))
 	case strings.HasSuffix(path, "/ai-draft/apply"):
 		return p.Has("flows")
 	case strings.Contains(path, "/failure-handling"):

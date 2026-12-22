@@ -19,7 +19,7 @@ import (
 // Files in the former control and worker packages do not yet have package
 // boundaries. Use their domain prefixes until extraction is complete.
 var prefixes = []struct{ owner, prefixes string }{
-	{"wss", "node_wss"}, {"mqtt", "node_mqtt"}, {"actions", "node_action node_group_actions"}, {"telemetry", "node_report node_property"}, {"https", "node_gateway node_identit"},
+	{"events", "resource_event"}, {"wss", "node_wss"}, {"mqtt", "node_mqtt"}, {"actions", "node_action node_group_actions"}, {"telemetry", "node_report node_property"}, {"https", "node_gateway node_identit"},
 	{"resources", "resource_refs resource_providers resource_search"}, {"nodes", "node_ groups"}, {"access", "auth users resource_guard resource_policy resource_grant password team"},
 	{"credentials", "credential"}, {"servers", "server ssh"}, {"notifications", "notification"},
 	{"logs", "service_log log_"}, {"monitor", "monitor service_alert service_location service_observation service_sampling service_queue incident address maintenance_window mount runtime_discovery external"},

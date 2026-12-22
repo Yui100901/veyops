@@ -141,6 +141,11 @@ func (q *request) receiveFrame(src device.Source) (object, error) {
 	allowed := []string{"type", "messageId", "capability", "observedAt", "operationId"}
 	purpose := "REPORT"
 	switch head.Type {
+	case "EVENT":
+		if !q.api.Plan.Has("events") {
+			return nil, reject(403, "事件接入未启用")
+		}
+		allowed = []string{"type", "messageId", "capability", "observedAt", "eventType", "typeVersion", "level", "data", "historical"}
 	case "REPORT", "STATE":
 		if !q.api.Plan.Has("telemetry") {
 			return nil, reject(403, "属性接入未启用")
@@ -192,6 +197,10 @@ func (q *request) receiveFrame(src device.Source) (object, error) {
 		data, e := r.inbound(o["data"])
 		if e != nil || sensitiveDeviceValues(data, key) {
 			return nil, reject(400, "上报字段无效")
+		}
+		if m.Kind == "EVENT" {
+			o["data"] = data
+			return q.deviceEvent(m, o, key)
 		}
 		if e = r.inboundAttributes(o); e != nil {
 			return nil, e

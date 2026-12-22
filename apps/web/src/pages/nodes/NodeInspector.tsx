@@ -4,6 +4,7 @@ import { InlineEditor } from '../../InlineEditor';
 import { Confirm, ErrorBanner, Loading, RefreshButton } from '../../components';
 import { SingleControl } from './NodeActions';
 import { RelatedResources } from '../../ResourceReferences';
+import { EventTimeline } from '../resources/ResourceEvents';
 import { NodeReports } from './NodeReports';
 import { NodeRoutes } from './NodeRoutes';
 import { NodeAccess } from './NodeAccess';
@@ -258,6 +259,9 @@ export function NodeInspector({
           </dl>
           <RelatedResources target={{ module: 'nodes', kind: 'NODE', id }} />
           {enabled.includes('telemetry') && <NodeReports node={node} />}
+          {enabled.includes('events') && (
+            <EventTimeline key={node.id} url={'/nodes/' + node.id + '/events'} />
+          )}
           {editAllowed && versions.length > 0 && (
             <div className="node-actions">
               可升级版本

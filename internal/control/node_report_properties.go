@@ -168,6 +168,11 @@ func (q *request) advanceProperties(m deviceMessage, b nodeBinding, data object,
 			}
 		}
 	}
+	if len(live) > 0 {
+		if err := q.observePresence(m, int64(b.Interval)); err != nil {
+			return err
+		}
+	}
 	if len(advanced) == 0 {
 		return nil
 	}
