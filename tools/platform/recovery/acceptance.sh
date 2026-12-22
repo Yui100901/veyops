@@ -65,6 +65,7 @@ printf '%s\n' "${cases[@]}" | sort > "$temp/want"
 sed -n 's/^--- PASS: Test\([a-zA-Z0-9]*\) .*/\1/p' "$temp/recovery.log" | sort > "$temp/have"
 diff -u "$temp/want" "$temp/have"
 echo "PASS recovery race suite $(wc -l < "$temp/have")"
+node tools/node-management/examples.cjs
 node tools/platform/recovery/upgrade.cjs
 node tools/platform/upgrade-nodes.cjs
 node tools/platform/recovery/interruption.cjs
