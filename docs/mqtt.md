@@ -48,6 +48,16 @@ topic write veyops/v1/lamp-b/receipt
 {"transport":"WSS","origin":"wss://broker.example.com:9443","path":"/mqtt","prefix":"veyops/v1","username":"lamp-a"}
 ```
 
+## 切换传输后的核对
+
+例如 `lamp-a` 仍使用 `veyops/v1/lamp-a/report` 上报，`veyops/v1/lamp-a/receipt` 回执。当平台改走 WSS 时，先用对应的固定 IP、证书域名、路径及 ACL 验证连接和订阅。核对重连后同一条上报只入库一次。对已经发出的操作查询原 `operationId` 和设备状态，不要因更换传输重复发出。设备侧补传采样示例如下，实际发送时替换采样时间和消息编号。
+
+```json
+{"type":"REPORT","messageId":"sample-10","capability":{"key":"climate.report","version":1},"observedAt":1797948000000,"historical":true,"data":{"temperature":31,"humidity":46}}
+```
+
+消息只适用于已绑定 `climate.report@1` 的设备。补传可以查历史，不应启动高温动作。复验两种传输、隔离的灯与机房联动见[联合验收](platform-acceptance.md)。
+
 ## 演练
 
 在已构建的前端和 Go 程序所在仓库运行。使用独立临时数据库、私网 TLS Broker 和两个单独的设备进程。设置 `VEYOPS_TEST_POSTGRES_URL` 为有权创建临时数据库的测试连接。测试会实际停止和重启它自己创建的 Broker。

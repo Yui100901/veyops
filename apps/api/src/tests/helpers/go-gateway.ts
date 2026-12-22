@@ -4,12 +4,14 @@ import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 
-// These modules use node groups or include node and gateway credential references.
-// Adopt only the disposable fixture after the legacy test host has initialized.
+// Go routes read node groups, credential references or project workspace flags
+// that are absent from Kysely-only schemas. Migrate the disposable test database
+// after the legacy fixture has initialized, before the selected Go routes start.
 export function migrateGatewayFixture(binary: string, modules: string) {
   const registry = [
     'agent-policies',
     'credentials',
+    'deployment-config',
     'execution-graphs',
     'maintenance-windows',
     'servers',

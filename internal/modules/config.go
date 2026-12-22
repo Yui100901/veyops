@@ -13,6 +13,10 @@ import (
 	"unicode/utf8"
 )
 
+// InstallationFile is the default manifest under DATA_DIR. External
+// installation files are managed by the deployer.
+const InstallationFile = "modules.json"
+
 const configLimit = 64 << 10
 
 func Path() string {
@@ -23,7 +27,7 @@ func Path() string {
 	if root == "" {
 		root = "data"
 	}
-	return filepath.Join(root, "modules.json")
+	return filepath.Join(root, InstallationFile)
 }
 
 func Configured() bool {

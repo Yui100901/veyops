@@ -78,6 +78,9 @@ func Create(ctx context.Context, c Config, destination string) (Manifest, error)
 	if e != nil {
 		return m, e
 	}
+	if inside(filepath.Join(root, installationFile), out) {
+		return m, errors.New("backup overlaps modules.json")
+	}
 	if inside(out, root) {
 		return m, errors.New("backup cannot contain the data directory")
 	}
@@ -121,6 +124,18 @@ func Create(ctx context.Context, c Config, destination string) (Manifest, error)
 		return m, e
 	}
 	defer src.Close()
+	if info, err := src.Lstat(installationFile); err == nil {
+		if !info.Mode().IsRegular() {
+			return m, errors.New("modules.json must be a regular file")
+		}
+		sum, err := copyInto(ctx, src, installationFile, dst)
+		if err != nil {
+			return m, err
+		}
+		m.Files = append(m.Files, File{installationFile, sum})
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return m, err
+	}
 	for _, app := range apps {
 		sum, err := copyInto(ctx, src, app.path, dst)
 		if err != nil {
@@ -300,6 +315,11 @@ func Restore(ctx context.Context, c Config, source string) (Manifest, error) {
 		return m, e
 	}
 	for _, entry := range m.Files {
+		if entry.Path == installationFile {
+			if _, err := dst.Lstat(installationFile); !errors.Is(err, os.ErrNotExist) {
+				return m, errors.New("restore requires an unused modules.json path")
+			}
+		}
 		sum, e := copyInto(ctx, src, entry.Path, pending)
 		if e != nil {
 			return m, e
@@ -332,6 +352,9 @@ func Restore(ctx context.Context, c Config, source string) (Manifest, error) {
 		}
 		dir := ""
 		for _, part := range strings.Split(filepath.Dir(f.Path), string(filepath.Separator)) {
+			if part == "." {
+				continue
+			}
 			dir = filepath.Join(dir, part)
 			if e = dst.Mkdir(dir, 0700); e == nil {
 				createdDirs = append(createdDirs, dir)

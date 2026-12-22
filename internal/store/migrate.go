@@ -5,11 +5,15 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/pressly/goose/v3/database"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 //go:embed baseline/* migrations/*
@@ -47,10 +51,38 @@ func lines(ctx context.Context, tx *sql.Tx, query string) (string, error) {
 	return out.String(), rows.Err()
 }
 
+// SQLite takes the write lock at BEGIN IMMEDIATE. Applying all revisions on
+// a slow disk can outlast one normal busy timeout. Only wait for contention
+// before any schema statement runs. Never replay DDL or a commit.
+func (s *Store) beginMigration(ctx context.Context) (*sql.Tx, error) {
+	if s.Dialect != "sqlite" {
+		return s.BeginTx(ctx, nil)
+	}
+	until := time.Now().Add(30 * time.Second)
+	for {
+		tx, err := s.BeginTx(ctx, nil)
+		var busy *sqlite.Error
+		if !errors.As(err, &busy) || busy.Code()&0xff != sqlite3.SQLITE_BUSY {
+			return tx, err
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if !time.Now().Before(until) {
+			return nil, fmt.Errorf("acquire SQLite migration lock: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
 // Migrate adopts the frozen Kysely schema, verifies the installed version and
 // applies any newer migrations in the same locked transaction.
 func (s *Store) Migrate(ctx context.Context) error {
-	tx, err := s.BeginTx(ctx, nil)
+	tx, err := s.beginMigration(ctx)
 	if err != nil {
 		return err
 	}

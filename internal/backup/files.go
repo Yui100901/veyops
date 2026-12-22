@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Yui100901/veyops/internal/archivefile"
+	"github.com/Yui100901/veyops/internal/modules"
 )
 
 type File struct {
@@ -40,6 +41,8 @@ type Config struct {
 	Key                       []byte
 }
 
+const installationFile = modules.InstallationFile
+
 var managed = []string{"artifacts", "logs", "config", appDirectory}
 var invalid = errors.New("invalid or unauthenticated backup")
 
@@ -50,6 +53,9 @@ func dbFile(client string) string {
 	return "database.sqlite"
 }
 func allowed(s string) bool {
+	if s == installationFile {
+		return true
+	}
 	if !fs.ValidPath(s) || strings.ContainsAny(s, "\\:\x00") || strings.EqualFold(s, "config/encryption.key") {
 		return false
 	}
@@ -147,7 +153,20 @@ func copyData(ctx context.Context, root *os.Root, path string, out io.Writer) (s
 	}
 	defer f.Close()
 	h := sha256.New()
-	_, e = io.Copy(io.MultiWriter(out, h), ctxReader{ctx, f})
+	src, dst := ctxReader{ctx, f}, io.MultiWriter(out, h)
+	if path == installationFile {
+		// Read only the default manifest under the pinned data root. Never
+		// follow a configured external path or walk the data root for files.
+		spec, err := modules.ReadInstallation(io.TeeReader(src, dst))
+		if err == nil {
+			_, err = spec.Resolve()
+		}
+		if err != nil {
+			return "", errors.New("invalid modules.json in backup, check installation settings")
+		}
+	} else {
+		_, e = io.Copy(dst, src)
+	}
 	return hex.EncodeToString(h.Sum(nil)), e
 }
 func copyInto(ctx context.Context, root *os.Root, file string, to *os.Root) (string, error) {

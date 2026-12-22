@@ -92,10 +92,10 @@
 }
 ```
 
-接入两台插座。向 `POST /nodes` 提交两次，第二次把名称改为「插座 B」。
+接入两台插座。向 `POST /nodes` 提交两次，第二次把名称改为「插座 B」，标签改为 `["机房","B"]`。下文动态群控按两个标签筛选插座 A。
 
 ```json
-{"typeId":"plug","typeVersion":1,"name":"插座 A"}
+{"typeId":"plug","typeVersion":1,"name":"插座 A","tags":["机房","A"]}
 ```
 
 实例自定义能力时，可以在 `bindings` 中单独追加已发布的版本。下例将定时关闭的范围从 1–60 分钟收窄到 1–30 分钟。
@@ -158,7 +158,7 @@ node tools/node-management/editor.cjs
 
 使用 Chromium、playwright-core 和仓库的 ssh2 依赖。脚本依次检查定义、草稿发布、实例能力隔离、升级预览、冲突恢复、受限账号和原服务器接入流程。
 
-配置好私有 IPv4 网卡和 OpenSSL 后，运行 `node tools/node-management/examples.cjs`，可用隔离 TLS 网关执行本文的 17 个 JSON 示例。程序会替换测试地址、节点编号、修订和时间，并检查实际的下发字段、读数、回执及可重试范围。使用 `bash tools/node-management/acceptance.sh` 可执行双库验收，另需独立 PostgreSQL 测试环境和升级前的二进制或对应 Git 历史。
+配置好私有 IPv4 网卡和 OpenSSL 后，运行 `node tools/node-management/examples.cjs`，可用隔离 TLS 网关执行本文的 19 个 JSON 示例。程序会替换测试地址、节点编号、修订和时间，检查分批预览、动态标签、实际下发字段、读数、回执及可重试范围。使用 `bash tools/node-management/acceptance.sh` 可执行双库验收，另需独立 PostgreSQL 测试环境和升级前的二进制或对应 Git 历史。
 
 ## 节点目录与旧链接
 

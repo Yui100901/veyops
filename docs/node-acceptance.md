@@ -1,5 +1,7 @@
 # 节点管理联合验收
 
+本页保留 #424 交付时的验收记录。后续 19 个接入示例、版本 21 的迁移及多协议场景见[平台逐项验收](platform-verification.md)。
+
 [总跟踪 #424](https://github.com/Yui100901/veyops/issues/424) · [操作手册](用户使用手册.md#2-管理节点与节点组) · [接口与设备示例](node-api.md) · [升级与回退](node-upgrade.md)
 
 2026-12-22 在 Linux amd64 隔离环境验收。原服务器版本为 [31f7fb25](https://github.com/Yui100901/veyops/commit/31f7fb25d821db3f67d9ba747b76bb9812505e2a)，节点功能合并基线为 [8eb2f5eb](https://github.com/Yui100901/veyops/commit/8eb2f5ebb0e66b95c658bce7318466cd85101022)。验收工具、旧执行器保护与安装包验证使用 [42497a59](https://github.com/Yui100901/veyops/commit/42497a59277298a75c4447469a4c3d7191b4ee87)。旧入口的补充对照和审批回归使用 [be6dfb9a](https://github.com/Yui100901/veyops/commit/be6dfb9ae50282794e0fccfed5a6123d759fb9be)。另用冻结版 `4757176a` 生成旧 Kysely 数据。
