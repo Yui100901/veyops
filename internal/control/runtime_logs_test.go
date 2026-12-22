@@ -88,6 +88,18 @@ func TestRuntimeLogHTTP(t *testing.T) {
 }
 
 func setupRuntimeHTTP(t *testing.T, driver, location string, fixture *runtimeLogFixture) (*request, http.Handler, string, string) {
+	return setupRuntimeTarget(t, driver, location, "ops", "private-host", func(q *request) (int, string) {
+		fixture.revoke = func() {
+			if _, err := q.exec("update auth_sessions set revoked_at=1"); err != nil {
+				t.Error(err)
+			}
+		}
+		return fixture.start(t)
+	})
+}
+
+func setupRuntimeTarget(t *testing.T, driver, location string, username, password string, start func(*request) (int, string)) (*request, http.Handler, string, string) {
+	t.Helper()
 	db, err := store.Open(t.Context(), driver, location, false)
 	if err != nil {
 		t.Fatal(err)
@@ -117,20 +129,15 @@ func setupRuntimeHTTP(t *testing.T, driver, location string, fixture *runtimeLog
 		}
 		put("insert into credentials(id,name,type,ciphertext,nonce,auth_tag,created_by,created_at,updated_at) values(?,?,?,?,?,?,'user',0,0)", id, id, kind, enc.Ciphertext, enc.Nonce, enc.Tag)
 	}
-	credential("ssh", "SSH_PASSWORD", "private-host")
+	credential("ssh", "SSH_PASSWORD", password)
 	credential("project", "ENVIRONMENT_VARIABLE", "private-project")
 	credential("extra", "ENVIRONMENT_VARIABLE", "test")
 	put("insert into projects(id,name,slug,created_by,created_at,updated_at) values('p','shop','shop','user',0,0)")
 	put("insert into services(id,project_id,name,slug,runtime_name,created_at,updated_at) values('s','p','orders','orders','orders',0,0)")
 	put("insert into project_variables(id,project_id,key,credential_id,is_secret) values('v','p','TOKEN','project',1)")
 
-	fixture.revoke = func() {
-		if _, err := q.exec("update auth_sessions set revoked_at=1"); err != nil {
-			t.Error(err)
-		}
-	}
-	port, fp := fixture.start(t)
-	put("insert into servers(id,name,host,port,username,credential_id,host_key_fingerprint,created_at,updated_at) values(?,'fixture','127.0.0.1',?,'ops','ssh',?,0,0)", server, port, fp)
+	port, fp := start(q)
+	put("insert into servers(id,name,host,port,username,credential_id,host_key_fingerprint,created_at,updated_at) values(?,'fixture','127.0.0.1',?,?,'ssh',?,0,0)", server, port, username, fp)
 	return q, r, server, token
 }
 

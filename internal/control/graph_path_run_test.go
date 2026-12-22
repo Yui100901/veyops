@@ -55,6 +55,10 @@ func TestGraphPathRun(t *testing.T) {
 	controlDatabases(t, testGraphPathRun)
 }
 func testGraphPathRun(t *testing.T, driver, location string) {
+	graphPathExercise(t, driver, location, nil)
+}
+
+func graphPathExercise(t *testing.T, driver, location string, delivery *deliveryScenario) {
 	home := t.TempDir()
 	var tamperAfterProbe atomic.Pointer[string]
 	fixtureAt := func(home string) *runtimeLogFixture {
@@ -95,26 +99,43 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	images := &graphImageDaemon{t: t, tags: map[string]string{}}
 	fixture := fixtureAt(home)
 	fixture.engineAction = images.serve
-	q, _, server, token := setupRuntimeHTTP(t, driver, location, fixture)
 	secondHome, secondServer := t.TempDir(), uuid.NewString()
 	peerImages := &graphImageDaemon{t: t, tags: map[string]string{}, peer: true}
-	secondFixture := fixtureAt(secondHome)
-	secondFixture.engineAction = peerImages.serve
-	port, fp := secondFixture.start(t)
+	var q *request
+	var server, token, fp string
+	var port int
+	user := "ops"
+	if delivery != nil {
+		user = "deploy"
+		pass := uuid.NewString()
+		q, _, server, token = setupRuntimeTarget(t, driver, location, user, pass, func(*request) (int, string) {
+			return graphCheckoutHost(t, home, pass)
+		})
+		port, fp = graphCheckoutHost(t, secondHome, pass)
+	} else {
+		q, _, server, token = setupRuntimeHTTP(t, driver, location, fixture)
+		secondFixture := fixtureAt(secondHome)
+		secondFixture.engineAction = peerImages.serve
+		port, fp = secondFixture.start(t)
+	}
 	put := func(query string, args ...any) {
 		t.Helper()
 		if _, err := q.exec(query, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	put("insert into servers(id,name,host,port,username,credential_id,host_key_fingerprint,created_at,updated_at) values(?,'secondary','127.0.0.1',?,'ops','ssh',?,0,0)", secondServer, port, fp)
+	put("insert into servers(id,name,host,port,username,credential_id,host_key_fingerprint,created_at,updated_at) values(?,'secondary','127.0.0.1',?,?,'ssh',?,0,0)", secondServer, port, user, fp)
 	router := chi.NewRouter()
 	modules, err := Modules(strings.Join(availableModules, ","))
 	if err != nil {
 		t.Fatal(err)
 	}
+	if delivery != nil {
+		delivery.install(t, q)
+	}
 	q.api.Register(router, modules, "fixture")
 	queue := taskworker.NewQueue(q.api.Database)
+	queue.Plan = q.api.Plan
 	queue.GraphCommands = true
 	logDir := t.TempDir()
 	worker := taskworker.NewHost(queue, taskworker.SSH(queue, q.api.Vault), logDir, 2)
@@ -169,6 +190,7 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 		port := strings.TrimPrefix(endpoint.URL, "http://127.0.0.1:")
 		return `bash -ec 'exec 3<>/dev/tcp/127.0.0.1/` + port + `; printf "GET ` + path + ` HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3; read -r proto status reason <&3; test "$status" = 200'`
 	}
+	f := ruleFixture{q: q, router: router, project: project, server: server, token: token, base: "projects/" + project + "/execution-graph/triggers"}
 	setID := uuid.NewString()
 	publish := func(version int, inputs, outputs []any, command, retention string) {
 		flow := object{"id": "start", "name": "paths", "model": "FLOW_V2", "nodes": []any{
@@ -231,6 +253,9 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 			add("producer", `mkdir out && printf '%s' "$RELEASE" > out/readme`, object{"parameters": []any{object{"key": "RELEASE", "kind": "SELECT", "options": []any{"partial", "v1", "v2"}, "required": true}}}, []any{object{"artifactDefinitionId": dir}})
 			add("qa", `cp "$VEYOPS_ARTIFACT_VERSION/readme" "$HOME/qa" && test -s "$HOME/qa"`, object{"artifacts": inputs, "deployment": object{"scope": "stage", "writeNodeId": "qa-run"}}, []any{})
 		}
+		if delivery != nil && version == 203 {
+			delivery.repository(t, &f, def)
+		}
 		if version == 7 {
 			deliver := object{"id": "deliver", "name": "deploy", "model": "FLOW_V2", "nodes": []any{
 				object{"id": "deliver", "type": "START", "name": "deploy", "start": object{"execution": object{"serverId": secondServer}, "artifacts": []any{object{"artifactDefinitionId": dir, "source": "UPSTREAM"}}}},
@@ -283,6 +308,23 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 			time.Sleep(15 * time.Millisecond)
 		}
 		t.Fatal("worker did not settle")
+	}
+	protected := func() {
+		t.Helper()
+		publish(203, []any{object{"artifactDefinitionId": dir, "source": "RUN_PARAMETER", "key": "VERSION"}}, []any{}, `cp "$VEYOPS_ARTIFACT_VERSION/readme" "$HOME/active" && test "$(cat "$HOME/active")" != partial`, "ALWAYS_CLEAN")
+		f.server = secondServer
+		testProtectedRollback(t, &f, endpoint, server, dir, waitRun, delivery)
+		if healthChecks.Load() != 4 || businessChecks.Load() != 4 {
+			t.Fatal("wrong number of HTTP checks", healthChecks.Load(), businessChecks.Load())
+		}
+	}
+	if delivery != nil {
+		t.Setenv("VEYOPS_AUTO_DELIVERY_TRIGGERS", "WEBHOOK")
+		put("update users set role='ADMIN' where id='user'")
+		put("update servers set automatic_execution_credential_nonce=(select nonce from credentials where id=servers.credential_id) where id=?", server)
+		protected()
+		delivery.finish(t, &f, home, secondHome)
+		return
 	}
 	settle := func(body object, want string) string {
 		t.Helper()
@@ -493,7 +535,6 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 	put("update users set role='ADMIN' where id='user'")
 	put("update servers set automatic_execution_credential_nonce=(select nonce from credentials where id=servers.credential_id)")
 	publish(7, []any{}, []any{object{"artifactDefinitionId": dir}}, `mkdir out && printf v5 > out/readme`, "KEEP_ON_FAILURE")
-	f := ruleFixture{q: q, router: router, project: project, server: server, token: token, base: "projects/" + project + "/execution-graph/triggers"}
 	cfg := object{"flowId": "deliver", "name": "auto deploy", "kind": "UPSTREAM", "upstreamFlowId": "start", "enabled": true}
 	f.post(t, "", cfg, 201)
 	buildAndSweep := func() {
@@ -528,12 +569,7 @@ func testGraphPathRun(t *testing.T, driver, location string) {
 
 	// Reproduce two approvals for v2, a broken business endpoint, and a
 	// rollback to v1 on the same publication and actual SSH target.
-	publish(203, []any{object{"artifactDefinitionId": dir, "source": "RUN_PARAMETER", "key": "VERSION"}}, []any{}, `cp "$VEYOPS_ARTIFACT_VERSION/readme" "$HOME/active" && test "$(cat "$HOME/active")" != partial`, "ALWAYS_CLEAN")
-	f.server = secondServer
-	testProtectedRollback(t, &f, endpoint, server, dir, waitRun)
-	if healthChecks.Load() != 4 || businessChecks.Load() != 4 {
-		t.Fatal("wrong number of HTTP checks", healthChecks.Load(), businessChecks.Load())
-	}
+	protected()
 }
 
 func scopedMember(t *testing.T, admin *ruleFixture, name string, env releaseEnvironment, run bool) (ruleFixture, string) {
@@ -552,7 +588,7 @@ func scopedMember(t *testing.T, admin *ruleFixture, name string, env releaseEnvi
 	return member, id
 }
 
-func testProtectedRollback(t *testing.T, admin *ruleFixture, endpoint *httptest.Server, source, definition string, waitRun func(string, string)) {
+func testProtectedRollback(t *testing.T, admin *ruleFixture, endpoint *httptest.Server, source, definition string, waitRun func(string, string), delivery *deliveryScenario) {
 	environment := func(flow, server string) releaseEnvironment {
 		env := releaseEnvironment{ID: uuid.NewString(), Name: flow, Revision: uuid.NewString(), ProjectID: admin.project, FlowIDs: []string{flow}, ServerIDs: []string{server}}
 		admin.put(t, "insert into system_settings(key,value_json,updated_at) values(?,?,0)", resourceEnvironmentPrefix+env.ID, encode(env))
@@ -579,7 +615,13 @@ func testProtectedRollback(t *testing.T, admin *ruleFixture, endpoint *httptest.
 	}
 	artifact := func(name string) string {
 		t.Helper()
-		run := launch(dev, body(build, "input:RELEASE", name))
+		var run string
+		if delivery != nil && name == "v1" {
+			run = delivery.push(t, admin)
+			waitRun(run, "SUCCESS")
+		} else {
+			run = launch(dev, body(build, "input:RELEASE", name))
+		}
 		var id string
 		if err := f.q.row("select id from artifacts where graph_run_id=? and artifact_definition_id=?", run, definition).Scan(&id); err != nil {
 			t.Fatal(err)
@@ -657,6 +699,7 @@ func testProtectedRollback(t *testing.T, admin *ruleFixture, endpoint *httptest.
 		}
 		b["reason"], b["expectedConfigurationHash"], b["idempotencyKey"] = "verify isolated deployment", p["configurationHash"], uuid.NewString()
 		id := field(ruleResponse(t, f.call(t, "POST", "access/approvals", b, nil), 201), "id")
+		ruleResponse(t, f.call(t, "POST", "access/approvals/"+id+"/decision", object{"decision": "APPROVE"}, nil), 403)
 		ruleResponse(t, f.call(t, "POST", "access/approvals/"+id+"/decision", object{"decision": "APPROVE"}, map[string]string{"Cookie": "veyops_session=" + token}), 200)
 		return id
 	}
@@ -700,7 +743,18 @@ func testProtectedRollback(t *testing.T, admin *ruleFixture, endpoint *httptest.
 	execute(revoked, 409)
 	grant(true)
 	execute(revoked, 409)
-	initial := execute(approve(v1), 201)
+	if delivery != nil {
+		expired := approve(v1)
+		delivery.expireApproval(t, admin, expired)
+		execute(expired, 409)
+		requests := ruleResponse(t, f.call(t, "GET", "access/approvals", nil, nil), 200)
+		if findObject(items(requests["items"]), "id", expired)["status"] != "EXPIRED" {
+			t.Fatal("approval expired but still actionable")
+		}
+		f.count(t, "execution_flow_runs where project_id=? and flow_id='start'", 0, f.project)
+	}
+	initialRequest := approve(v1)
+	initial := execute(initialRequest, 201)
 	outcome(initial, "PASSED")
 	check(200)
 	active := findObject(items(list("&filter=CURRENT")["items"]), "id", v1)
@@ -746,7 +800,21 @@ func testProtectedRollback(t *testing.T, admin *ruleFixture, endpoint *httptest.
 			t.Fatal(filter, page)
 		}
 	}
-	restored := execute(approve(v1), 201)
+	restoreRequest := approve(v1)
+	for _, actor := range []ruleFixture{dev, tester, reviewer, standby} {
+		ruleResponse(t, actor.call(t, "POST", "access/approvals/"+restoreRequest+"/execute", object{}, nil), 403)
+	}
+	f.count(t, "execution_flow_runs where project_id=? and version=203 and flow_id='start'", 2, f.project)
+	restored := execute(restoreRequest, 201)
+	if delivery != nil {
+		delivery.proof["qaRun"] = qaRun
+		delivery.proof["v1Digest"] = read["digest"]
+		delivery.proof["buildArtifact"] = v1
+		delivery.proof["failedArtifact"] = v2
+		delivery.proof["initial"] = delivery.evidence(t, admin, initialRequest, initial)
+		delivery.proof["broken"] = delivery.evidence(t, admin, brokenRequest, broken)
+		delivery.proof["rollback"] = delivery.evidence(t, admin, restoreRequest, restored)
+	}
 	if outcome(restored, "PASSED").Restores != initial || outcome(broken, "FAILED").RevertedBy != restored {
 		t.Fatal("missing rollback provenance")
 	}
