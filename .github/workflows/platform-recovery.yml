@@ -1,0 +1,58 @@
+name: Platform upgrade and recovery
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - internal/store/**
+      - internal/backup/**
+      - internal/taskworker/queue*.go
+      - internal/control/node_wss*.go
+      - tools/node-management/**
+      - tools/platform/recovery/**
+      - tools/platform/fixture.cjs
+      - tools/platform/event-flows.cjs
+      - tools/platform/module-lifecycle.cjs
+      - tools/platform/upgrade-nodes.cjs
+      - .github/workflows/platform-recovery.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      VEYOPS_TEST_POSTGRES_URL: postgres://postgres:fixture@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - name: Select matching PostgreSQL clients and Chromium
+        run: |
+          if [ ! -x /usr/lib/postgresql/16/bin/pg_dump ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y postgresql-client-16
+          fi
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+          echo "VEYOPS_CHROMIUM_EXECUTABLE=$(command -v google-chrome)" >> "$GITHUB_ENV"
+      - name: Install default dependencies and build legacy database refusal fixture separately
+        run: |
+          npm ci
+          npm run compat:build
+      - name: Verify two old releases, migrations, ownership and recovery on both databases
+        run: bash tools/platform/recovery/acceptance.sh

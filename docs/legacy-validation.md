@@ -74,6 +74,7 @@ bash tools/go-wave7/container-install.sh
 | `.github/workflows/go-migration-baseline.yml` | 基线 | 只在指定冻结版本录制，另由当前 Go 接管副本 |
 | `.github/workflows/go-native.yml` | 原生 | 默认 PR 的 Go 双库、前端和浏览器验收 |
 | `.github/workflows/module-map.yml` | 原生 | 所有 PR 的路由与模块归属 |
+| `.github/workflows/platform-recovery.yml` | 防护 | 独立编译历史数据库服务以确认拒绝在升级后接管 |
 | `Dockerfile.nest` | 旧库 | 隔离旧依赖和测试入口 |
 | `Dockerfile` | 原生 | 只复制 Go、React 和可选 Agent |
 | `apps/api/package.json` | 对照 | 独立锁和测试命令，无默认启动入口 |
