@@ -52,6 +52,8 @@ graph LR
   telemetry -.-> https
   telemetry -.-> mqtt
   telemetry -.-> wss
+  telemetry -.-> events
+  telemetry -.-> projects
   events --> resources
   events -.-> nodes
   events -.-> mqtt
@@ -115,7 +117,7 @@ graph LR
 | https | HTTPS 网关 | https.ingress、https.dispatch | nodes、credentials |  |
 | wss | 设备 WSS | wss.ingress、wss.dispatch | nodes、credentials | actions、telemetry、events |
 | mqtt | MQTT 接入 | mqtt.ingress、mqtt.dispatch | nodes、credentials | actions、telemetry、events |
-| telemetry | 属性与数据 | report、history.read | nodes | https、mqtt、wss |
+| telemetry | 属性与数据 | report、history.read | nodes | https、mqtt、wss、events、projects |
 | events | 事件 | event.publish、event.consume | resources | nodes、mqtt、wss、https、monitor、projects、flows、delivery、notifications |
 | actions | 节点控制 | preview、dispatch、receipt | nodes | https、mqtt、wss、servers |
 | operations | 服务器运维 | command、operation.schedule、files | servers | actions、notifications |

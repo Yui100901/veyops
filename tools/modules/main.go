@@ -95,7 +95,7 @@ func product(flag, route string) string {
 			return "actions"
 		case starts("node-gateways") || has("/gateway") || has("/identities") || has("/access"):
 			return "https"
-		case starts("nodes/") && has("/reports"):
+		case starts("nodes/") && has("/reports") || has("/property-rules"):
 			return "telemetry"
 		case starts("node-") || starts("nodes"):
 			return "nodes"

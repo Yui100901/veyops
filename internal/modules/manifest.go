@@ -34,7 +34,7 @@ func Definitions() []Definition {
 	add("https", "HTTPS 网关", "nodes credentials", "", "https.ingress https.dispatch")
 	add("wss", "设备 WSS", "nodes credentials", "actions telemetry events", "wss.ingress wss.dispatch")
 	add("mqtt", "MQTT 接入", "nodes credentials", "actions telemetry events", "mqtt.ingress mqtt.dispatch")
-	add("telemetry", "属性与数据", "nodes", "https mqtt wss", "report history.read")
+	add("telemetry", "属性与数据", "nodes", "https mqtt wss events projects", "report history.read")
 	add("events", "事件", "resources", "nodes mqtt wss https monitor projects flows delivery notifications", "event.publish event.consume")
 	add("actions", "节点控制", "nodes", "https mqtt wss servers", "preview dispatch receipt")
 	add("operations", "服务器运维", "servers", "actions notifications", "command operation.schedule files")

@@ -71,7 +71,9 @@ func deviceObserved(o object, received int64) (int64, error) {
 }
 
 func (q *request) persistReport(id string, ref nodeCapabilityRef, message string, data, o object, src device.Source) (object, error) {
-	received := now()
+	return q.persistReportAt(id, ref, message, data, o, src, now())
+}
+func (q *request) persistReportAt(id string, ref nodeCapabilityRef, message string, data, o object, src device.Source, received int64) (object, error) {
 	observed, err := deviceObserved(o, received)
 	if err != nil {
 		return nil, err
@@ -242,6 +244,9 @@ func (a *API) NodeReportSweep(owner failureOwner) func(context.Context, int64) e
 			out, err := q.jobTransaction(func() (any, error) {
 				if e := owner(ctx, q.tx); e != nil {
 					return nil, e
+				}
+				if err := q.expirePropertyWindows(at); err != nil {
+					return nil, err
 				}
 				r, e := q.exec(`delete from node_reports where (node_id,message_id) in
     (select node_id,message_id from node_reports where observed_at<? order by observed_at,node_id,message_id limit 2000)`, at-reportRetention)

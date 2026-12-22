@@ -1,0 +1,36 @@
+.property-rules,
+.property-rules article,
+.property-member {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+.property-rules .text-button {
+  justify-self: start;
+}
+.property-rules article,
+.property-member {
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+.property-rules small,
+.property-rules p {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+.property-condition {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
+  gap: 12px;
+  align-items: end;
+}
+.property-condition p,
+.property-condition .fact-tools {
+  grid-column: 1 / -1;
+}
+.property-condition input,
+.property-condition select {
+  min-width: 0;
+  width: 100%;
+}
