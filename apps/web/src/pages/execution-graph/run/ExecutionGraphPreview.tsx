@@ -776,6 +776,23 @@ export function SimplifiedPlanDetails({
   const hasWorkspace = Boolean(source || plan.workspacePath || plan.sources?.length);
   return (
     <>
+      {plan.location === 'PLATFORM' && <p className="field-note">执行位置 · 平台</p>}
+      {!!plan.pendingInputs?.length && (
+        <section>
+          <h4>运行时求值</h4>
+          <p className="field-note">以下步骤在上游完成后读取数据。待定出口在运行时选择。</p>
+          {plan.pendingInputs.map((n) => (
+            <div key={n.id} className="execution-plan-row">
+              <strong>{n.name}</strong>
+              <span>
+                {n.reads
+                  ?.map((r) => r.as + ' ← ' + (r.nodeId ?? r.from) + '.' + r.key + ' · ' + r.type)
+                  .join('、')}
+              </span>
+            </div>
+          ))}
+        </section>
+      )}
       <ParameterReceipt inputs={plan.runtimeInputs} />
       {!!plan.dependencyCaches?.length && (
         <section>

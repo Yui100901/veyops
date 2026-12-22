@@ -119,7 +119,8 @@ func validateGraphInputs(inputs object) error {
 		id, ok := value.(string)
 		if name, entry := strings.CutPrefix(key, "input:"); entry {
 			_, boolean := value.(bool)
-			if len(name) > 64 || !variableName.MatchString(name) || !boolean && (!ok || !validText(id, 0, 500)) {
+			_, numeric := value.(float64)
+			if len(name) > 64 || !variableName.MatchString(name) || !boolean && !numeric && (!ok || !validText(id, 0, 500)) {
 				return reject(400, "运行参数类型或格式无效")
 			}
 			continue
@@ -267,24 +268,31 @@ func (q *request) insertControlRun(in graphStart, p *controlRunPlan, run string)
 	if in.gitValidation || at(p.snapshot, "simplified", "sourceValidationOnly") != nil {
 		return controlRunUnavailable()
 	}
-	// The server row was locked before freezing the SSH identity. Preserve
-	// FIFO ordering with operations submitted in the same millisecond.
-	var lastFlow, lastTask int64
-	err := q.row("select (select coalesce(max(created_at),0) from execution_flow_runs where execution_server_id=?),(select coalesce(max(execution_queued_at),0) from task_targets where server_id=?)", p.server, p.server).Scan(&lastFlow, &lastTask)
-	if err != nil {
-		return err
-	}
-	if at(p.snapshot, "simplified", "commandDigest") != nil {
-		p.snapshot["commandToken"] = uuid.NewString()
-	}
-	t := max(now(), lastFlow+1, lastTask+1)
-	if _, err = q.exec(`insert into environments(id,project_id,name,slug,environment_type,created_at,updated_at)
+	t := now()
+	var err error
+	if p.server != "" {
+		// The server row was locked before freezing the SSH identity. Preserve
+		// FIFO ordering with operations submitted in the same millisecond.
+		var lastFlow, lastTask int64
+		err := q.row("select (select coalesce(max(created_at),0) from execution_flow_runs where execution_server_id=?),(select coalesce(max(execution_queued_at),0) from task_targets where server_id=?)", p.server, p.server).Scan(&lastFlow, &lastTask)
+		if err != nil {
+			return err
+		}
+		if at(p.snapshot, "simplified", "commandDigest") != nil {
+			p.snapshot["commandToken"] = uuid.NewString()
+		}
+		t = max(t, lastFlow+1, lastTask+1)
+		if _, err = q.exec(`insert into environments(id,project_id,name,slug,environment_type,created_at,updated_at)
 		values(?,?,'执行图','_veyops_graph','CUSTOM',?,?) on conflict(id) do nothing`, deliveryexec.GraphScopeID("delivery-scope", in.project), in.project, t, t); err != nil {
-		return err
-	}
-	if _, err = q.exec(`insert into services(id,project_id,name,slug,service_type,archived_at,created_at,updated_at)
+			return err
+		}
+		if _, err = q.exec(`insert into services(id,project_id,name,slug,service_type,archived_at,created_at,updated_at)
 		values(?,?,'项目级产物','_veyops_artifacts','CUSTOM',?,?,?) on conflict(id) do nothing`, deliveryexec.GraphScopeID("unscoped-artifacts", in.project), in.project, t, t, t); err != nil {
-		return err
+			return err
+		}
+
+	} else if at(p.snapshot, "simplified", "placement", "location") != "PLATFORM" || at(p.snapshot, "simplified", "commandDigest") != nil {
+		return controlRunUnavailable()
 	}
 	if err = q.bindDeployment(in, p, run, t); err != nil {
 		return err
@@ -295,7 +303,7 @@ func (q *request) insertControlRun(in graphStart, p *controlRunPlan, run string)
 	if _, err = q.exec(`insert into execution_flow_runs(id,project_id,graph_id,version,flow_id,flow_name,created_by,
 		idempotency_key,request_hash,configuration_hash,inputs_json,execution_server_id,created_at,trigger_type,status)
 		values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'QUEUED')`, run, in.project, p.graphID, in.version, in.flowID, p.flow["name"], q.user.ID,
-		in.key, in.hash, p.digest, encode(p.snapshot), p.server, t, optionalString(in.triggerType)); err != nil {
+		in.key, in.hash, p.digest, encode(p.snapshot), optionalString(p.server), t, optionalString(in.triggerType)); err != nil {
 		return err
 	}
 	for pos, id := range p.selection.Order {

@@ -134,6 +134,9 @@ func (q *request) portableCanvas(raw any) (object, object, error) {
 	if len(items(canvas["endpoints"])) == 0 || len(items(canvas["templates"])) > 0 {
 		return nil, nil, reject(400, "请选择至少一个完整入口，仅保留本次模板需要的节点")
 	}
+	if issues := q.stepIssues(canvas, false); len(issues) > 0 {
+		return nil, nil, graphCandidateRejected(issues[0])
+	}
 	compiled, err := graphdraft.Compile(canvas, true)
 	if err != nil {
 		return nil, nil, graphIssue(err)

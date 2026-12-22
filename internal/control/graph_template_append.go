@@ -205,6 +205,9 @@ func (q *request) appendTemplateFragment(row, fragment object, rules []any) (obj
 	if err != nil {
 		return nil, graphIssue(err)
 	}
+	if issues := q.stepIssues(merged, false); len(issues) > 0 {
+		return nil, graphCandidateRejected(issues[0])
+	}
 	def, err := graphdraft.Compile(merged, false)
 	if err != nil {
 		return nil, graphIssue(err)

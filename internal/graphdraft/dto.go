@@ -254,9 +254,12 @@ func dtoEnvironmentEntry(v any) *Issue {
 
 var dtoStart = dtoObject("", dtoFields{
 	"parameters": dtoList(0, 12, dtoObject("key kind", dtoFields{
-		"key": dtoText(1, 64), "kind": dtoOneOf("TEXT", "SELECT", "BOOLEAN"), "label": dtoText(0, 80), "help": dtoText(0, 240),
+		"key": dtoText(1, 64), "kind": dtoOneOf("TEXT", "SELECT", "BOOLEAN", "NUMBER"), "label": dtoText(0, 80), "help": dtoText(0, 240),
 		"options": dtoUnique(1, 20, dtoText(1, 80)), "maxLength": dtoInt(1, 500), "required": dtoBool, "useVariable": dtoBool,
 		"defaultValue": func(v any) *Issue {
+			if _, ok := v.(float64); ok {
+				return nil
+			}
 			if _, ok := v.(bool); ok {
 				return nil
 			}

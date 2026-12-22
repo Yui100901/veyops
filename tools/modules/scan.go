@@ -61,7 +61,7 @@ func sourceOwner(pkg, file string) string {
 		return "resources"
 	case "configfile", "schedule":
 		return "operations"
-	case "flowjoin", "flowruntime", "graphadvance", "graphdraft", "graphwebhook", "rundecision", "runledger":
+	case "flowsteps", "flowjoin", "flowruntime", "graphadvance", "graphdraft", "graphwebhook", "rundecision", "runledger":
 		return "flows"
 	case "hostkey", "serverqueue":
 		return "servers"

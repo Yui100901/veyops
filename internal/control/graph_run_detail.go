@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"maps"
 
+	"github.com/Yui100901/veyops/internal/flowsteps"
+
 	"github.com/go-chi/chi/v5"
 )
 
@@ -82,6 +84,12 @@ func (q *request) graphRunDetail(project, run string) (object, error) {
 	result["startedAt"] = row["createdAt"]
 	if row["plan_id"] != nil && row["plan_version"] != nil {
 		result["operationPlan"] = object{"id": row["plan_id"], "version": row["plan_version"]}
+	}
+	for _, n := range nodes {
+		if n["type"] == "CONFIRM" && n["status"] == "WAITING" {
+			def := findObject(items(flow["nodes"]), "id", field(n, "nodeId"))
+			n["canConfirm"] = !q.user.Restricted && flowsteps.CanConfirm(obj(def["confirmation"]), field(row, "createdBy"), q.user.ID, q.user.Role)
+		}
 	}
 	result["definition"], result["nodes"], result["deliveries"] = flow, nodes, deliveries
 	result["environmentSet"] = snapshot["environmentSet"]

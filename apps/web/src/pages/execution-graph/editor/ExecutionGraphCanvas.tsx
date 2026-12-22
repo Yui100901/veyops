@@ -59,6 +59,8 @@ const icons = {
   CONDITION: GitBranch,
   SWITCH: ListTree,
   DELAY: Clock3,
+  CONFIRM: ShieldCheck,
+  ITERATE: RotateCcw,
   APPROVAL: ShieldCheck,
   PARALLEL: GitFork,
   JOIN: GitMerge,
@@ -696,7 +698,7 @@ export function NodeMap({
             {flow.nodes.map((node) => {
               const nodeType = effectiveNodeType(node);
               const family = graphNodeFamily(node);
-              const Icon = icons[nodeType];
+              const Icon = icons[nodeType] ?? Workflow;
               const runnable = node.type === 'START' && isRunnableStart?.(node.id);
               const hasMenu = onNodeCopy && onNodeDelete;
               const location = points.get(node.id)!;

@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/Yui100901/veyops/internal/flowruntime"
+	"github.com/Yui100901/veyops/internal/flowsteps"
+	"github.com/Yui100901/veyops/internal/graphdraft"
 	"github.com/google/uuid"
 )
 
@@ -43,8 +46,12 @@ func seconds(v any, max int64) int64 {
 }
 
 type route struct {
-	commands *commandSet
+	pending     map[string]bool
+	graph       []flowruntime.Node
+	environment object
+	commands    *commandSet
 	flowruntime.Selection
+	steps   map[string]flowsteps.Step
 	nodes   map[string]object
 	edges   []flowruntime.Edge
 	matches map[string]string
@@ -62,7 +69,7 @@ func Select(flow, snapshot object) (flowruntime.Selection, string, error) {
 		return flowruntime.Selection{}, "", err
 	}
 	for _, id := range r.Selected {
-		if match, decision := r.matches[id]; decision && match == "" {
+		if match, decision := r.matches[id]; decision && match == "" && !r.pending[id] {
 			return r.Selection, id, nil
 		}
 	}
@@ -80,6 +87,9 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 		resuming && simple["sourceValidationOnly"] != nil || !empty(simple["composeArtifacts"]) || !plainFinish(obj(simple["finish"])) {
 		return nil, ErrUnsupported
 	}
+	if !graphdraft.ValidReads(flow) {
+		return nil, ErrUnsupported
+	}
 	commands, err := programs(flow, snapshot)
 	if err != nil || commands != nil && simple["commandDigest"] != commands.digest() || commands == nil && simple["commandDigest"] != nil {
 		return nil, ErrUnsupported
@@ -87,12 +97,17 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 	if commands == nil && (!empty(obj(simple["finish"])["images"]) || !empty(simple["pathArtifacts"]) || !empty(simple["artifactInputs"]) || !empty(obj(simple["finish"])["artifacts"]) || !empty(obj(simple["finish"])["pathArtifactDefinitionIds"])) {
 		return nil, ErrUnsupported
 	}
-	r := &route{commands: commands, nodes: map[string]object{}, matches: map[string]string{}, simple: simple != nil}
+	r := &route{pending: map[string]bool{}, environment: obj(simple["environment"]), steps: map[string]flowsteps.Step{}, commands: commands, nodes: map[string]object{}, matches: map[string]string{}, simple: simple != nil}
 	var nodes []flowruntime.Node
 	for _, value := range list(flow["nodes"]) {
 		node := obj(value)
 		kind, id := text(node["type"]), text(node["id"])
-		switch kind {
+		step, reason := flowsteps.Resolve(node, nil)
+		if reason != "" || step.CheckSettings(node, true) != "" {
+			return nil, ErrUnsupported
+		}
+		r.steps[id] = step
+		switch step.Handler {
 		case "START":
 			start := obj(node["start"])
 			if commands == nil && (!empty(start["artifacts"]) || start["workspaceRebuild"] == true) {
@@ -111,6 +126,11 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 				return nil, ErrUnsupported
 			}
 			r.end = id
+		case "CONFIRM", "ITERATE":
+			if graphdraft.WaitProblem(node, obj(simple["scheduling"])["timeoutSeconds"]) != "" {
+				return nil, ErrUnsupported
+			}
+			r.pending[id] = true
 		case "DELAY":
 			if seconds(node["delaySeconds"], 86400) == 0 {
 				return nil, ErrUnsupported
@@ -124,6 +144,7 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 				return nil, ErrUnsupported
 			}
 		case "CONDITION", "SWITCH":
+			r.pending[id] = len(list(node["reads"])) > 0
 			match, err := branch(flow, node, snapshot)
 			if err != nil {
 				return nil, err
@@ -135,7 +156,7 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 			if !resuming || text(node["flowId"]) == "" || !empty(node["outputs"]) {
 				return nil, ErrUnsupported
 			}
-		case "LOG", "PARALLEL", "JOIN", "SHELL", "CHECK", "BUILD", "CHECKOUT":
+		case "LOG", "PARALLEL", "JOIN", "REMOTE", "PURE":
 		default:
 			return nil, ErrUnsupported
 		}
@@ -149,7 +170,15 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 		e := obj(edge)
 		r.edges = append(r.edges, flowruntime.Edge{From: text(e["from"]), To: text(e["to"]), When: text(e["when"])})
 	}
-	r.Selection, err = flowruntime.Select(nodes, r.edges)
+	for _, n := range nodes {
+		for _, outlet := range flowsteps.Outlets(n.Type) {
+			if !slices.ContainsFunc(r.edges, func(edge flowruntime.Edge) bool { return edge.From == n.ID && edge.When == outlet }) {
+				return nil, ErrUnsupported
+			}
+		}
+	}
+	r.graph = nodes
+	err = r.reselect()
 	if err != nil {
 		return nil, ErrUnsupported
 	}
@@ -164,6 +193,9 @@ func plainFinish(f object) bool {
 // The input is frozen. A missing value remains unresolved (the condition
 // fails when reached), and no unselected branch is eagerly executed.
 func branch(flow, node, snapshot object) (string, error) {
+	if len(list(node["reads"])) > 0 {
+		return "", nil
+	}
 	config := obj(node["condition"])
 	cases := obj(node["branch"])
 	sw := obj(node["switch"])

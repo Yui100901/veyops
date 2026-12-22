@@ -1,5 +1,7 @@
 package graphdraft
 
+import "github.com/Yui100901/veyops/internal/flowsteps"
+
 // GraphField and the legacy action shapes are also needed for validating
 // historical definitions supplied without a canvas. They do not re-enable
 // legacy port bindings on a FLOW_V2 draft.
@@ -70,11 +72,27 @@ var dtoDeploy = dtoObject("", dtoFields{
 	"composeFilePath": dtoText(0, 300), "startCommand": dtoCommand, "stopCommand": dtoCommand, "healthCheckCommand": dtoCommand,
 })
 
-var dtoOperation = dtoOneOf("LOG", "CHECKOUT", "LOAD_ENV", "SHELL", "CHECK", "BUILD", "REGISTER_ARTIFACT",
-	"DEPLOY_ARTIFACT", "ROLLBACK_ARTIFACT", "HEALTH_CHECK", "SOURCE_REVIEW", "DELAY", "APPROVAL", "PARALLEL", "JOIN", "FLOW_CALL")
+func dtoOperation(v any) *Issue {
+	name, _ := v.(string)
+	if dtoReservedNodeType(v) == nil || !flowsteps.Known(name) {
+		return &Issue{Message: "不在允许的选项中"}
+	}
+	return nil
+}
+
 var dtoReservedNodeType = dtoOneOf("START", "END", "CONDITION", "SWITCH", "FUNCTION")
 
 var dtoNode = dtoObject("id name type", dtoFields{
+	"confirmation": dtoObject("prompt role timeoutSeconds", dtoFields{
+		"prompt": dtoNotBlank(500), "role": dtoOneOf("ADMIN", "OPERATOR"), "independent": dtoBool, "timeoutSeconds": dtoInt(1, 604800), "userIds": dtoUnique(1, 20, dtoID),
+	}),
+	"iteration": dtoObject("maxAttempts intervalSeconds probe key op value", dtoFields{
+		"maxAttempts": dtoInt(1, flowsteps.MaxRounds), "intervalSeconds": dtoInt(1, 3600),
+		"probe": dtoObject("type", dtoFields{"type": dtoOperation, "stepVersion": dtoInt(1, 2147483647), "settings": dtoRecord}),
+		"items": dtoList(1, flowsteps.MaxRounds, dtoAny), "key": dtoVariable, "op": dtoOneOf("EQ", "NE", "GT", "GTE", "LT", "LTE"), "value": dtoText(0, 500),
+	}),
+	"reads":    dtoList(0, 16, dtoObject("as from key type onMissing", dtoFields{"as": dtoVariable, "from": dtoOneOf("STEP", "PARAMETER", "PROJECT", "EVENT", "SYSTEM"), "key": dtoVariable, "nodeId": dtoID, "type": dtoOneOf("TEXT", "NUMBER", "BOOLEAN"), "onMissing": dtoOneOf("FAIL", "OMIT", "ROUTE")})),
+	"settings": dtoRecord, "stepVersion": dtoInt(1, 2147483647),
 	"id": dtoID, "name": dtoName, "model": dtoModel, "referenceName": dtoReference,
 	"type": func(v any) *Issue {
 		if dtoReservedNodeType(v) == nil {
@@ -103,7 +121,7 @@ var dtoNode = dtoObject("id name type", dtoFields{
 	}),
 	"branch": dtoObject("cases", dtoFields{
 		"targetFact": dtoTargetFact, "parameterKey": dtoVariable,
-		"cases": dtoList(1, 10, dtoObject("id value", dtoFields{"id": dtoID, "value": dtoText(0, 500), "label": dtoText(0, 100)})),
+		"cases": dtoList(1, 10, dtoObject("id value", dtoFields{"id": dtoID, "value": dtoText(0, 500), "label": dtoText(0, 100), "op": dtoOneOf("EQ", "NE", "GT", "GTE", "LT", "LTE", "QUALITY")})),
 	}),
 	"switch": dtoObject("cases", dtoFields{
 		"key": dtoConditionKey, "targetFact": dtoTargetFact, "parameterKey": dtoVariable, "cases": dtoUnique(1, 10, dtoText(0, 500)),

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/Yui100901/veyops/internal/flowsteps"
 	"strings"
 
 	"github.com/Yui100901/veyops/internal/buildreport"
@@ -81,48 +82,39 @@ func programs(flow, snapshot object) (*commandSet, error) {
 				set.Steps[id] = append(set.Steps[id], taskworker.Step{Key: key, Name: name, Command: cmd, Directory: dir, Timeout: int(seconds(config["timeout"], 86400))})
 			}
 		}
-		switch n["type"] {
-		case "SHELL", "CHECK":
-			config = obj(n["shell"])
-			if !plainConfig(config, "command", "timeout", "directory", "continueOnFailure", "retry", "reports") {
-				return nil, ErrUnsupported
-			}
-			dir = text(config["directory"])
-			add("script", text(n["name"]), text(config["command"]))
-		case "BUILD":
-			config = obj(n["build"])
-			if !plainConfig(config, "installCommand", "buildCommand", "repoPath", "timeout", "dockerfilePath", "retry", "reports", "dependencyCache") {
-				return nil, ErrUnsupported
-			}
-			dir = text(config["repoPath"])
-			add("install", "安装依赖", text(config["installCommand"]))
-			if config["dependencyCache"] != nil {
-				c, ok := depcache.Decode(config["dependencyCache"])
-				if !ok || len(set.Steps[id]) == 0 {
-					return nil, ErrUnsupported
-				}
-				if set.Caches == nil {
-					set.Caches = map[string]*depcache.Config{}
-				}
-				set.Caches[id] = &c
-			}
-			add("build", "构建", text(config["buildCommand"]))
-			if config["dockerfilePath"] != nil {
-				build := &taskworker.GraphBuild{NodeID: id, ContextPath: dir, Dockerfile: text(config["dockerfilePath"])}
-				if build.ContextPath == "" {
-					build.ContextPath = "."
-				}
-				if !build.Valid() {
-					return nil, ErrUnsupported
-				}
-				if set.Builds == nil {
-					set.Builds = make(map[string]*taskworker.GraphBuild)
-				}
-				set.Builds[id] = build
-				add("docker-build", "构建 Docker 镜像", ":")
-			}
-		default:
+		provider, reason := flowsteps.Resolve(n, nil)
+		if reason != "" {
+			return nil, ErrUnsupported
+		}
+		if provider.Program == nil {
 			continue
+		}
+		program, ok := provider.Program(n)
+		if !ok {
+			return nil, ErrUnsupported
+		}
+		config, dir = program.Config, program.Directory
+		for _, cmd := range program.Steps {
+			add(cmd.Key, cmd.Name, cmd.Command)
+		}
+		if program.Cache != nil {
+			if set.Caches == nil {
+				set.Caches = map[string]*depcache.Config{}
+			}
+			set.Caches[id] = program.Cache
+		}
+		if program.Dockerfile != nil {
+			build := &taskworker.GraphBuild{NodeID: id, ContextPath: dir, Dockerfile: *program.Dockerfile}
+			if build.ContextPath == "" {
+				build.ContextPath = "."
+			}
+			if !build.Valid() {
+				return nil, ErrUnsupported
+			}
+			if set.Builds == nil {
+				set.Builds = map[string]*taskworker.GraphBuild{}
+			}
+			set.Builds[id] = build
 		}
 		if config["reports"] != nil {
 			specs, ok := buildreport.Decode(config["reports"])

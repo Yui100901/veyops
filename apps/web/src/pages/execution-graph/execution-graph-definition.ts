@@ -4,6 +4,8 @@ import type { SimplifiedFinish, SimplifiedStart, simplifiedModel } from './simpl
 export const graphNodeLabels = {
   START: '开始',
   LOG: '记录日志',
+  CONFIRM: '人工确认',
+  ITERATE: '有界检查',
   CHECKOUT: '代码拉取',
   LOAD_ENV: '加载变量文件',
   SHELL: 'Shell 脚本',
@@ -37,6 +39,8 @@ export const graphOperations = Object.keys(graphNodeLabels).filter(
       'CONDITION',
       'SWITCH',
       'LOG',
+      'CONFIRM',
+      'ITERATE',
       'REGISTER_ARTIFACT',
       'PARALLEL',
       'JOIN',
@@ -160,7 +164,48 @@ export interface GraphModule {
   inputs: GraphField[];
   outputs: GraphField[];
 }
+export interface StepField {
+  key: string;
+  label: string;
+  type: string;
+  required?: boolean;
+  sensitive?: boolean;
+}
+export interface StepDescriptor {
+  type: GraphNode['type'];
+  version: number;
+  provider: string;
+  label: string;
+  editor: string;
+  inputs: StepField[];
+  outputs: StepField[];
+  resources: string[];
+  modules: string[];
+  permissions: string[];
+  effect: string;
+  recovery: string;
+  timeoutSeconds: number;
+  historical?: boolean;
+  unavailable?: string;
+}
+export type DataType = 'TEXT' | 'NUMBER' | 'BOOLEAN';
+export type RuntimeRead = {
+  as: string;
+  from: 'STEP' | 'SYSTEM' | 'EVENT' | 'PROJECT' | 'PARAMETER';
+  key: string;
+  type: DataType;
+  nodeId?: string;
+  onMissing: 'FAIL' | 'OMIT' | 'ROUTE';
+};
+export type ReadEvidence = Record<
+  string,
+  RuntimeRead & { quality: string; value?: string | boolean | number }
+>;
+export type Comparison = 'EQ' | 'NE' | 'GT' | 'GTE' | 'LT' | 'LTE' | 'QUALITY';
 export interface GraphCatalog {
+  eventFields?: Record<string, DataType>;
+  projectFields?: string[];
+  steps?: StepDescriptor[];
   fieldTypes: Record<GraphFieldType, string>;
   inputPresets: GraphField[];
   outputPresets: GraphField[];
@@ -282,7 +327,32 @@ export type GraphEnvironmentSetSummary = { id: string; name: string; revision: n
 
 type GraphComparisonSource = { parameterKey?: string; targetFact?: 'OS' | 'PACKAGE_MANAGER' };
 
+export type Confirmation = {
+  prompt: string;
+  role: 'ADMIN' | 'OPERATOR';
+  timeoutSeconds: number;
+  independent?: boolean;
+  userIds?: string[];
+};
+export type Iteration = {
+  maxAttempts: number;
+  intervalSeconds: number;
+  probe: {
+    type: string;
+    stepVersion: number;
+    settings?: Record<string, number | string | boolean>;
+  };
+  items?: (number | string | boolean)[];
+  key: string;
+  op: Exclude<Comparison, 'QUALITY'>;
+  value: string;
+};
 export interface GraphNode {
+  confirmation?: Confirmation;
+  iteration?: Iteration;
+  reads?: RuntimeRead[];
+  stepVersion?: number;
+  settings?: Record<string, string | number | boolean>;
   id: string;
   type: keyof typeof graphNodeLabels;
   model?: typeof simplifiedModel;
@@ -321,7 +391,9 @@ export interface GraphNode {
   moduleId?: string;
   moduleVersion?: number;
   condition?: GraphComparisonSource & { key?: 'input' | 'commitSha'; value: string };
-  branch?: GraphComparisonSource & { cases: { id: string; value: string; label?: string }[] };
+  branch?: GraphComparisonSource & {
+    cases: { id: string; value: string; label?: string; op?: Comparison }[];
+  };
   switch?: GraphComparisonSource & { key?: 'input' | 'commitSha'; cases: string[] };
   delaySeconds?: number;
   approval?: { timeoutSeconds?: number; releaseNodeId?: string; buildNodeId?: string };
@@ -335,7 +407,7 @@ export function effectiveNodeType(node: Pick<GraphNode, 'type' | 'operation'>) {
 }
 
 export function graphNodeTypeLabel(node: Pick<GraphNode, 'type' | 'operation'>) {
-  return graphNodeLabels[effectiveNodeType(node)];
+  return graphNodeLabels[effectiveNodeType(node)] ?? effectiveNodeType(node);
 }
 
 export function graphNodeFamily(node: Pick<GraphNode, 'type'>) {
@@ -445,7 +517,7 @@ export function isReleaseNode(node: { type: string; operation?: GraphOperation }
 
 export function graphDynamicOutlets(node: GraphNode, edges: readonly GraphEdge[]) {
   return (
-    ['CONDITION', 'SWITCH', 'PARALLEL'].includes(effectiveNodeType(node)) ||
+    ['CONDITION', 'SWITCH', 'PARALLEL', 'ITERATE', 'CONFIRM'].includes(effectiveNodeType(node)) ||
     (isReleaseNode(node) &&
       edges.some(({ when }) => when === 'SUCCESS' || when === 'PARTIAL_SUCCESS'))
   );
@@ -454,6 +526,18 @@ export function graphDynamicOutlets(node: GraphNode, edges: readonly GraphEdge[]
 export function branchOptions(
   node?: GraphNode,
 ): { value: NonNullable<GraphEdge['when']>; label: string }[] {
+  if (node && effectiveNodeType(node) === 'CONFIRM')
+    return [
+      { value: 'CASE:CONFIRM', label: '确认' },
+      { value: 'CASE:REJECT', label: '拒绝' },
+      { value: 'CASE:TIMEOUT', label: '超时' },
+      { value: 'CASE:CANCEL', label: '取消确认' },
+    ];
+  if (node && effectiveNodeType(node) === 'ITERATE')
+    return [
+      { value: 'CASE:MET', label: '条件满足' },
+      { value: 'CASE:EXHAUSTED', label: '达到上限' },
+    ];
   if (node && isReleaseNode(node))
     return [
       { value: 'SUCCESS', label: '全部发布成功' },
@@ -461,9 +545,16 @@ export function branchOptions(
     ];
   if (node?.type === 'CONDITION' && node.branch)
     return [
-      ...node.branch.cases.map(({ id, label, value }, index) => ({
+      ...node.branch.cases.map(({ id, label, value, op }, index) => ({
         value: `CASE:${id}` as const,
-        label: label || value || `规则 ${index + 1}`,
+        label:
+          label ||
+          (op
+            ? { EQ: '=', NE: '≠', GT: '>', GTE: '≥', LT: '<', LTE: '≤', QUALITY: '质量' }[op] +
+              ' ' +
+              value
+            : value) ||
+          `规则 ${index + 1}`,
       })),
       { value: 'DEFAULT', label: '默认' },
     ];

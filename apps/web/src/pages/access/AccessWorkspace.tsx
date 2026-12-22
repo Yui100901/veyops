@@ -283,7 +283,7 @@ function RunDialog({
   const [value, setValue] = useState('');
   const [reason, setReason] = useState('');
   const [artifacts, setArtifacts] = useState<Record<string, ScopedVersion | undefined>>({});
-  const [args, setArgs] = useState<Record<string, string | boolean | undefined>>({});
+  const [args, setArgs] = useState<Record<string, string | number | boolean | undefined>>({});
   const parameters = Object.fromEntries(
     (flow?.artifactInputs ?? []).flatMap(({ parameterId: id }) =>
       artifacts[id] ? [[id, artifacts[id].id]] : [],

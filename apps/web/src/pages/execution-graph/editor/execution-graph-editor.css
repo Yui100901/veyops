@@ -316,13 +316,12 @@
 
 .graph-entry-card {
   padding: clamp(9px, 1.2vw, 14px);
-  container: graph-entry / inline-size;
 }
 
-@container graph-entry (max-width: 34rem) {
-  .graph-entry-card .form-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
+/* Avoid inline-size containment on a fieldset's grid items. Chromium can
+   otherwise leave the inputs at zero size when edit actions are mounted. */
+.graph-entry-card .form-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(16rem, 50% - 0.5rem)), 1fr));
 }
 
 .graph-source-fields {

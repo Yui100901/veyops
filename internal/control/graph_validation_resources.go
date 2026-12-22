@@ -101,6 +101,11 @@ func (q *request) graphValidationResources(definition object) ([]object, error) 
 	for _, raw := range items(definition["flows"]) {
 		flow := obj(raw)
 		start := findObject(items(flow["nodes"]), "type", "START")
+		if issue, err := q.projectReadValues(q.graphProject(), flow, nil); err != nil {
+			return nil, err
+		} else if issue != nil {
+			return []object{issue}, nil
+		}
 		if issue := index.checkFlowArtifacts(flow, start); issue != nil {
 			return []object{issue}, nil
 		}

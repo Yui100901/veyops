@@ -38,6 +38,20 @@ export function makeNode(type: GraphNode['type'], model?: GraphCanvas['model']):
     ...(type === 'CONDITION' && { branch: { cases: [{ id: 'match', value: 'yes' }] } }),
     ...(type === 'SWITCH' && { switch: { key: 'input', cases: ['release'] } }),
     ...(type === 'DELAY' && { delaySeconds: 5 }),
+    ...(type === 'CONFIRM' && {
+      confirmation: { prompt: '请确认是否继续执行', role: 'ADMIN' as const, timeoutSeconds: 3600 },
+    }),
+    ...(type === 'ITERATE' && {
+      iteration: {
+        probe: { type: 'NUMBER_VALUE', stepVersion: 1 },
+        items: [0, 1, 2],
+        key: 'value',
+        op: 'GTE' as const,
+        value: '1',
+        maxAttempts: 3,
+        intervalSeconds: 5,
+      },
+    }),
     ...((type === 'APPROVAL' || type === 'SOURCE_REVIEW') && {
       approval: { timeoutSeconds: 3600 },
     }),

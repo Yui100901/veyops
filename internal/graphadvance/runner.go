@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Yui100901/veyops/internal/flowsteps"
 	"github.com/Yui100901/veyops/internal/runledger"
 	"github.com/Yui100901/veyops/internal/serverqueue"
 	"github.com/Yui100901/veyops/internal/store"
@@ -19,8 +20,9 @@ import (
 const active = "'QUEUED','WAITING','RUNNING','CANCEL_REQUESTED'"
 
 type Runner struct {
-	Wake func()
-	db   *store.Store
+	HasModule func(string) bool
+	Wake      func()
+	db        *store.Store
 	// Guard fences the transaction with the embedded worker's current lease.
 	Guard    func(context.Context, *sql.Tx) error
 	now      func() int64
@@ -143,7 +145,7 @@ func (r *Runner) advance(ctx context.Context, id string) (string, error) {
 		return "", nil
 	}
 	now := r.now()
-	if run.host.Valid && !run.admitted.Valid && run.status != "CANCEL_REQUESTED" {
+	if (run.platform || run.host.Valid) && !run.admitted.Valid && run.status != "CANCEL_REQUESTED" {
 		if run.status != "QUEUED" || host != run.host.String {
 			return "", ErrUnsupported
 		}
@@ -153,7 +155,18 @@ func (r *Runner) advance(ctx context.Context, id string) (string, error) {
 				return "", err
 			}
 		}
-		ok, err := admit(ctx, tx, host, id, now)
+		var ok bool
+		if run.platform {
+			var changed sql.Result
+			changed, err = tx.ExecContext(ctx, "update execution_flow_runs set execution_admitted_at=$1 where id=$2 and execution_server_id is null and status='QUEUED' and execution_admitted_at is null", now, id)
+			if err == nil {
+				var count int64
+				count, err = changed.RowsAffected()
+				ok = count == 1
+			}
+		} else {
+			ok, err = admit(ctx, tx, host, id, now)
+		}
 		if err != nil {
 			return "", err
 		}
@@ -209,6 +222,7 @@ func admit(ctx context.Context, tx *sql.Tx, host, id string, now int64) (bool, e
 }
 
 type execution struct {
+	platform                                        bool
 	limit                                           int64
 	timedOut                                        bool
 	delivery                                        *runledger.Delivery
@@ -310,10 +324,11 @@ func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project strin
 		}
 		run.fence = meta.DeploymentFence
 	}
+	run.platform = obj(obj(snapshot["simplified"])["placement"])["location"] == "PLATFORM"
 	schedule := obj(obj(snapshot["simplified"])["scheduling"])
 	if schedule["timeoutSeconds"] != nil {
 		run.limit = seconds(schedule["timeoutSeconds"], 604800)
-		if run.limit == 0 || !run.host.Valid {
+		if run.limit == 0 || !run.host.Valid && !run.platform {
 			return nil, ErrUnsupported
 		}
 	}
@@ -325,7 +340,11 @@ func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project strin
 	if value := obj(snapshot["simplified"])["placement"]; value != nil {
 		placement := obj(value)
 		host := text(obj(placement["target"])["id"])
-		if placement["location"] != "TARGET" || host == "" || !run.host.Valid || host != run.host.String {
+		if run.platform {
+			if run.host.Valid || run.workspace.Valid || run.fence != nil || !plainConfig(placement, "location") || run.status != "QUEUED" && !run.admitted.Valid && run.status != "CANCEL_REQUESTED" && run.active() {
+				return nil, ErrUnsupported
+			}
+		} else if placement["location"] != "TARGET" || host == "" || !run.host.Valid || host != run.host.String {
 			return nil, ErrUnsupported
 		}
 	}
@@ -338,9 +357,24 @@ func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project strin
 			flow = f
 		}
 	}
+	if run.platform && flowsteps.Needs(flow).Server {
+		return nil, ErrUnsupported
+	}
 	run.route, err = routing(flow, snapshot, true)
 	if err != nil {
 		return nil, err
+	}
+	for _, step := range run.route.steps {
+		if step.Missing(r.HasModule) != "" {
+			return nil, ErrUnsupported
+		}
+	}
+	for _, def := range run.route.nodes {
+		if def["type"] == "ITERATE" {
+			if _, why := flowsteps.Probe(obj(def["iteration"]), r.HasModule); why != "" {
+				return nil, ErrUnsupported
+			}
+		}
 	}
 	if program := run.route.commands; program != nil {
 		run.marker = text(snapshot["commandToken"])
@@ -390,6 +424,9 @@ func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project strin
 	if len(run.nodes) != len(run.route.nodes) {
 		return nil, ErrUnsupported
 	}
+	if err = run.restoreDecisions(); err != nil {
+		return nil, err
+	}
 	if run.parent.Valid {
 		var parentFlow, caller string
 		err = tx.QueryRowContext(ctx, `select p.flow_id,n.node_id from execution_flow_runs p join execution_node_runs n on n.run_id=p.id
@@ -435,7 +472,7 @@ func (n *nodeRun) valid() bool {
 		return n.child.Valid && n.status == "WAITING"
 	}
 	if n.status == "WAITING" {
-		return n.started.Valid && (n.kind == "APPROVAL" || n.kind == "SOURCE_REVIEW" || n.kind == "DELAY")
+		return n.started.Valid && (n.kind == "APPROVAL" || n.kind == "SOURCE_REVIEW" || n.kind == "DELAY" || n.kind == "CONFIRM" || n.kind == "ITERATE")
 	}
 	return n.status == "PENDING"
 }

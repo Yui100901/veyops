@@ -2,6 +2,7 @@ import {
   effectiveNodeType,
   graphNodeLabels,
   isReleaseNode,
+  type GraphCatalog,
   type GraphArtifactType,
   type GraphEnvironmentSetSummary,
   type GraphField,
@@ -54,11 +55,11 @@ export interface EntryParameter {
   key: string;
   label?: string;
   help?: string;
-  kind: 'BOOLEAN' | 'TEXT' | 'SELECT';
+  kind: 'BOOLEAN' | 'TEXT' | 'SELECT' | 'NUMBER';
   required?: boolean;
   options?: string[];
   useVariable?: boolean;
-  defaultValue?: string | boolean;
+  defaultValue?: string | boolean | number;
   maxLength?: number;
 }
 
@@ -66,7 +67,7 @@ export interface RuntimeInput {
   key: string;
   kind: EntryParameter['kind'];
   source: 'INPUT' | 'DEFAULT' | 'VARIABLE' | 'MAPPING' | 'OMITTED';
-  value?: string | boolean;
+  value?: string | boolean | number;
 }
 
 export interface SimplifiedInputArtifact {
@@ -281,6 +282,39 @@ export function producesWorkspace(node: GraphNode) {
   return ['CHECKOUT', 'SHELL', 'CHECK', 'BUILD'].includes(effectiveNodeType(node));
 }
 
+// Scope must be the selected entry, including its start and finish. Explicit
+// server bindings stay visible even in old control-only publications.
+export function platformEntry(nodes: GraphNode[], catalog?: GraphCatalog) {
+  return !nodes.some((node) => {
+    const { start, finish } = node;
+    const step = catalog?.steps?.find(
+      (s) => s.type === effectiveNodeType(node) && s.version === (node.stepVersion ?? 1),
+    );
+    return (
+      step?.resources.includes('SERVER') ||
+      producesWorkspace(node) ||
+      effectiveNodeType(node) === 'SOURCE_REVIEW' ||
+      node.condition?.targetFact ||
+      node.branch?.targetFact ||
+      node.switch?.targetFact ||
+      start?.execution?.serverId ||
+      start?.execution?.serverIds ||
+      start?.sources?.length ||
+      start?.artifacts?.length ||
+      start?.workspaceRebuild ||
+      start?.deployment ||
+      start?.release ||
+      simplifiedEnvironmentEntries(start).some((e) => e.kind === 'FILE') ||
+      finish?.artifacts?.length ||
+      finish?.images?.length ||
+      finish?.saveWorkspace ||
+      finish?.workspaceDefinitionId ||
+      finish?.pathArtifactDefinitionIds?.length ||
+      finish?.requireRelease
+    );
+  });
+}
+
 export function simplifiedWorkspaceInput(flow: GraphFlow): GraphField | undefined {
   const start = flow.nodes.find(({ type }) => type === 'START');
   const end = flow.nodes.find(({ type }) => type === 'END');
@@ -350,7 +384,8 @@ export interface SimplifiedPublicPlan {
     expireDays: number;
   }[];
   runtimeInputs?: RuntimeInput[];
-  location: 'MANAGER' | 'TARGET';
+  pendingInputs?: Pick<GraphNode, 'id' | 'name' | 'reads'>[];
+  location: 'MANAGER' | 'TARGET' | 'PLATFORM';
   serverId?: string;
   serverName?: string;
   sources: {
@@ -450,7 +485,7 @@ export function simplifiedRuntimeInputs(flow: GraphFlow): GraphField[] {
       (p): GraphField => ({
         id: 'input:' + p.key,
         name: p.label || p.key,
-        type: p.kind === 'BOOLEAN' ? 'BOOLEAN' : 'TEXT',
+        type: p.kind === 'NUMBER' ? 'NUMBER' : p.kind === 'BOOLEAN' ? 'BOOLEAN' : 'TEXT',
         options: p.options,
         required: p.required && !p.useVariable && p.defaultValue === undefined,
       }),
@@ -460,6 +495,7 @@ export function simplifiedRuntimeInputs(flow: GraphFlow): GraphField[] {
       const comparison = node.condition ?? node.branch ?? node.switch;
       return (
         ['CONDITION', 'SWITCH'].includes(effectiveNodeType(node)) &&
+        !node.reads?.length &&
         !comparison?.parameterKey &&
         !comparison?.targetFact
       );

@@ -31,6 +31,9 @@ func publicRunPlan(row, flow, plan object, nodes, artifacts []object) object {
 	out := selectFields(plan, "dotenv", "environmentEntries", "finish", "pathArtifacts")
 	placement := obj(plan["placement"])
 	out["location"] = placement["location"]
+	if placement["location"] == "PLATFORM" {
+		return out
+	}
 	if placement["location"] == "TARGET" {
 		out["serverId"], out["serverName"] = at(placement, "target", "id"), at(placement, "target", "name")
 	}

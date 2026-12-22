@@ -54,6 +54,9 @@ import {
 } from './editor/graph-trigger-model';
 import { GraphVersionTools } from './ExecutionGraphVersions';
 import { effectiveNodeType, graphNodeTypeLabel, isReleaseNode } from './execution-graph-definition';
+import { StepCatalog, useStepCatalog, unavailableSteps, StepFields, stepOf } from './StepProvider';
+import { WaitSettings } from './WaitSettings';
+import { RuntimeReads } from './RuntimeReads';
 import { GraphResourceContext } from './graph-resource-context';
 import type {
   GraphCanvas,
@@ -127,6 +130,7 @@ export default function ProjectExecutionGraph({
   );
   const project = providedProject ?? projectResource.data;
   const graph = useResource<GraphDocument>(base + '/execution-graph');
+  const catalog = useResource<GraphCatalog>(base + '/execution-graph/catalog');
   if (!providedProject && projectResource.loading) return <Loading />;
   if (graph.loading) return <Loading />;
   if (!project || !graph.data)
@@ -143,19 +147,21 @@ export default function ProjectExecutionGraph({
     <GraphResourceContext.Provider
       value={{ role: user.role, reload: reloadProject ?? projectResource.reload }}
     >
-      <Workspace
-        key={id}
-        project={project}
-        initial={graph.data}
-        path={base + '/execution-graph'}
-        canEdit={user.role !== 'VIEWER' && !project.archived}
-        isAdmin={user.role === 'ADMIN'}
-        userId={user.id}
-        runId={runId}
-        search={search}
-        embedded={embedded}
-        runDrafts={runDrafts}
-      />
+      <StepCatalog.Provider value={catalog}>
+        <Workspace
+          key={id}
+          project={project}
+          initial={graph.data}
+          path={base + '/execution-graph'}
+          canEdit={user.role !== 'VIEWER' && !project.archived}
+          isAdmin={user.role === 'ADMIN'}
+          userId={user.id}
+          runId={runId}
+          search={search}
+          embedded={embedded}
+          runDrafts={runDrafts}
+        />
+      </StepCatalog.Provider>
     </GraphResourceContext.Provider>
   );
 }
@@ -257,7 +263,16 @@ function Workspace({
   const [insertedStart, setInsertedStart] = useState<string>();
   const saving = useRef(false);
   const simplifiedDraft = canvas.model === simplifiedModel;
-  const canEditDraft = canEdit && simplifiedDraft;
+  const stepCatalog = useStepCatalog();
+  const missing = simplifiedDraft
+    ? unavailableSteps(stepCatalog.data, [...canvas.nodes, ...canvas.templates])
+    : [];
+  const canEditDraft =
+    canEdit &&
+    simplifiedDraft &&
+    missing.length === 0 &&
+    !stepCatalog.loading &&
+    !stepCatalog.error;
   const dirty = canvas !== draftCanvas(graph.draft.canvas);
   const requiresSave = dirty || graph.draftReviewRequired;
   const failedCheck = issues.some(({ severity }) => severity !== 'WARNING' && severity !== 'INFO');
@@ -870,6 +885,11 @@ function Workspace({
               请核对各入口的执行服务器、引用产物、登记项与部署命令，再保存草稿。
             </p>
           )}
+          {missing.length > 0 && (
+            <p className="graph-notice" role="status">
+              草稿只读，请恢复以下步骤后再编辑。{missing.join('、')}
+            </p>
+          )}
           {!canEdit && simplifiedDraft && (
             <p className="field-note">
               {project.archived ? '项目已归档，草稿供查阅。' : '当前角色拥有草稿查阅权限。'}
@@ -1086,6 +1106,7 @@ function PublishedRun({
 }) {
   const scoped = Boolean(scope.serviceId || scope.environmentId);
   const { flows } = published.definition;
+  const stepCatalog = useStepCatalog();
   const simplifiedVersion = published.definition.canvas?.model === simplifiedModel;
   const starts = new Map(
     (simplifiedVersion ? flows : []).map((entry) => [
@@ -1110,7 +1131,12 @@ function PublishedRun({
     (!artifactField || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(artifactId)),
   );
   const flow =
-    readiness && readiness.status !== 'CONTEXT_MISMATCH' && !invalidArtifact ? selected : undefined;
+    readiness &&
+    readiness.status !== 'CONTEXT_MISMATCH' &&
+    !invalidArtifact &&
+    !unavailableSteps(stepCatalog.data, selected?.nodes ?? []).length
+      ? selected
+      : undefined;
   const initialInputs =
     readiness && 'parameters' in readiness
       ? {
@@ -1131,6 +1157,12 @@ function PublishedRun({
   }, [canRun, flow, focusFieldId, inspectNodeId]);
   return (
     <>
+      {selected &&
+        unavailableSteps(stepCatalog.data, selected.nodes).map((msg) => (
+          <p role="alert" key={msg} className="graph-notice">
+            {msg}
+          </p>
+        ))}
       {invalidArtifact && (
         <ErrorBanner error="此版本的执行流没有匹配的产物输入，请从产物详情重新选择执行流。" />
       )}
@@ -1160,7 +1192,11 @@ function PublishedRun({
         runnableFlowIds={
           new Set(
             flows
-              .filter(({ id }) => starts.get(id)?.status !== 'CONTEXT_MISMATCH')
+              .filter(
+                ({ id, nodes }) =>
+                  starts.get(id)?.status !== 'CONTEXT_MISMATCH' &&
+                  !unavailableSteps(stepCatalog.data, nodes).length,
+              )
               .map(({ id }) => id),
           )
         }
@@ -1524,9 +1560,7 @@ function PublishedNodes({
   renderResources?: (node: GraphNode, flow?: GraphFlow) => React.ReactNode;
   children?: React.ReactNode;
 }) {
-  const catalog = useResource<GraphCatalog>(
-    definition.canvas?.model === simplifiedModel ? null : path + '/catalog',
-  );
+  const catalog = useStepCatalog(path);
   const triggers = useResource<TriggerRule[]>(
     definition.canvas?.model === simplifiedModel && !project.archived ? path + '/triggers' : null,
     8000,
@@ -1727,10 +1761,20 @@ function PublishedNodes({
                   inspectedFlow && <p className="field-note">所属执行流 · {inspectedFlow.name}</p>
                 )}
                 {renderResources?.(inspectedNode, inspectedFlow)}
-                {!simplified && catalog.error && (
-                  <ErrorBanner error={catalog.error} retry={catalog.reload} />
+                {definition.canvas && !!inspectedNode.reads?.length && (
+                  <RuntimeReads node={inspectedNode} canvas={definition.canvas} />
                 )}
-                {simplified && inspectedNode.type === 'START' ? (
+                {catalog.error && <ErrorBanner error={catalog.error} retry={catalog.reload} />}
+                {unavailableSteps(catalog.data, [inspectedNode]).map((msg) => (
+                  <p role="status" key={msg} className="graph-notice">
+                    {msg}
+                  </p>
+                ))}
+                {stepOf(catalog.data, inspectedNode)?.editor === 'WAIT' ? (
+                  <WaitSettings node={inspectedNode} />
+                ) : stepOf(catalog.data, inspectedNode)?.editor === 'FIELDS' ? (
+                  <StepFields node={inspectedNode} />
+                ) : simplified && inspectedNode.type === 'START' ? (
                   <SimplifiedStartSettings
                     key={inspectedNode.id}
                     node={inspectedNode}

@@ -1,3 +1,4 @@
+import { useStepCatalog } from '../StepProvider';
 import { ParameterControl, needsParameter } from '../EntryParameters';
 import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, Play } from 'lucide-react';
@@ -40,6 +41,7 @@ import {
   simplifiedEnvironmentEntries,
   simplifiedRuntimeInputs,
   simplifiedTarget,
+  platformEntry,
   simplifiedWorkspaceArtifactField,
 } from '../simplified-flow';
 
@@ -159,7 +161,8 @@ export function ExecutionGraphStart({
   const workspaceField = fields.find(({ id }) => id === simplifiedWorkspaceArtifactField);
   const entryFields = fields.filter(({ id }) => id !== simplifiedWorkspaceArtifactField);
   const fixedTargets = simplifiedTarget(start);
-  const targets = useBatchTargetResources();
+  const platform = platformEntry(flow.nodes, useStepCatalog().data);
+  const targets = useBatchTargetResources(!platform);
   const hasCache = flow.nodes.some((n) => n.type === 'BUILD' && n.build?.dependencyCache);
   const [cacheMode, setCacheMode] = useState<Inputs['dependencyCache']>();
   const [runServerIds, setRunServerIds] = useState<string[]>([]);
@@ -270,7 +273,7 @@ export function ExecutionGraphStart({
   );
   const useDefaults =
     !cacheMode &&
-    fixedTargets?.serverIds.length === 1 &&
+    (platform || fixedTargets?.serverIds.length === 1) &&
     !invalidParameter &&
     !historicalWorkspace &&
     !requiresUpstream &&
@@ -443,7 +446,7 @@ export function ExecutionGraphStart({
     const condition = parameters[simplifiedConditionField];
     return {
       value: typeof condition === 'string' && condition !== '' ? condition : undefined,
-      serverIds: fixedTargets ? undefined : runServerIds,
+      serverIds: platform || fixedTargets ? undefined : runServerIds,
       dependencyCache: hasCache ? cacheMode : undefined,
       parameters: Object.fromEntries(
         fields.flatMap((field) => {
@@ -580,7 +583,10 @@ export function ExecutionGraphStart({
             </select>
           </Field>
         )}
-        {!fixedTargets && (
+        {platform && !preview && (
+          <p className="field-note">平台运行 · 此入口无需执行服务器或工作区。</p>
+        )}
+        {!platform && !fixedTargets && (
           <div className="graph-run-target-picker">
             <strong>执行服务器</strong>
             <BatchTargetPicker
@@ -911,7 +917,7 @@ export function ExecutionGraphStart({
           disabled={
             busy ||
             invalidParameter ||
-            !targetIds.length ||
+            (!platform && !targetIds.length) ||
             (!preview && historicalWorkspace && !parameters[simplifiedWorkspaceArtifactField]) ||
             requiresUpstream
           }

@@ -3,14 +3,10 @@ package graphdraft
 import (
 	"errors"
 	"fmt"
-	"path"
-	"slices"
 	"strings"
 	"unicode/utf16"
 
-	"github.com/Yui100901/veyops/internal/buildreport"
-	"github.com/Yui100901/veyops/internal/depcache"
-	"github.com/Yui100901/veyops/internal/gitcheckout"
+	"github.com/Yui100901/veyops/internal/flowsteps"
 )
 
 // A strict compilation can report one configuration issue in each flow. Keep
@@ -83,6 +79,10 @@ func CompilePublication(canvas Object) (Object, error) {
 			if message := invalidAction(node); message != "" {
 				return nil, &Issue{Flow: str(flow, "id"), Node: str(node, "id"), Message: fmt.Sprintf("「%s」 → 「%s」 · %s", str(flow, "name"), str(node, "name"), message)}
 			}
+		}
+		if issue := validateReads(flow, ordered); issue != nil {
+			diagnostics = append(diagnostics, issue)
+			continue
 		}
 		if issue := validateFlowActions(flow, ordered); issue != nil {
 			diagnostics = append(diagnostics, issue)
@@ -172,6 +172,9 @@ func invalidAction(node Object) string {
 			label := str(c, "label")
 			if !safeGraphID(id) || c["value"] == nil || exceedsJSLength(value, 500) || exceedsJSLength(label, 100) || hasPlainCredential(value) || hasPlainCredential(label) {
 				return "条件分支须配置 1 到 10 个有效规则"
+			}
+			if str(c, "op") != "" {
+				value = str(c, "op") + "|" + value
 			}
 			if ids[id] || values[value] {
 				return "条件分支的规则 ID 和匹配值须各自唯一"
@@ -285,36 +288,15 @@ func validateFlowActions(flow Object, ordered []Object) Object {
 		if str(src, "repositoryId") == "" {
 			return report(base+".repositoryId", "请选择项目仓库")
 		}
-		if _, ok := gitcheckout.Modules(src); !ok {
+		if !flowsteps.Submodules(src) {
 			return report(base+".submodules", "请选择独立子仓并填写不重复的子模块路径")
 		}
-		if ref := publicationMap(src["ref"]); ref != nil && !publicationRef(ref) {
+		if ref := publicationMap(src["ref"]); ref != nil && !flowsteps.ValidRef(ref) {
 			return report(base+".ref", "请选择有效的分支、标签或完整提交 SHA")
 		}
 	}
 	checkouts := 0
 	for _, node := range ordered {
-		shell, build := publicationMap(node["shell"]), publicationMap(node["build"])
-		if build["dependencyCache"] != nil {
-			if _, ok := depcache.Decode(build["dependencyCache"]); !ok || node["type"] != "BUILD" || strings.TrimSpace(str(build, "installCommand")) == "" {
-				return executionDiagnostic(flow, node, "dependencyCache", "请填写安装命令、相对构建目录的依赖锁文件、工具链版本与缓存上限")
-			}
-		}
-		if shell["reports"] != nil || build["reports"] != nil {
-			reports := shell["reports"]
-			valid := (node["type"] == "SHELL" || node["type"] == "CHECK") && build["reports"] == nil && shell["continueOnFailure"] != true && strings.TrimSpace(str(shell, "command")) != ""
-			if node["type"] == "BUILD" {
-				reports = build["reports"]
-				valid = shell["reports"] == nil && strings.TrimSpace(str(build, "buildCommand")) != ""
-			}
-			if specs, ok := buildreport.Decode(reports); !valid || !ok || node["type"] == "BUILD" && !specs.Under(str(build, "repoPath")) {
-				return executionDiagnostic(flow, node, "reports", "请为构建、检查或命令配置不同的工作区相对 XML 文件，构建报告需在构建目录下，每种格式限一份，不适用于忽略失败的步骤")
-			}
-		}
-		if shell["retry"] != nil && (node["type"] != "CHECK" || shell["continueOnFailure"] == true || strings.TrimSpace(str(shell, "command")) == "") ||
-			build["retry"] != nil && (node["type"] != "BUILD" || build["dockerfilePath"] != nil || strings.TrimSpace(str(build, "buildCommand")) == "") {
-			return executionDiagnostic(flow, node, "retry", "仅允许重试已确认可安全重复的检查命令或普通构建命令")
-		}
 		if node["type"] != "CHECKOUT" {
 			continue
 		}
@@ -342,41 +324,27 @@ func validateFlowActions(flow Object, ordered []Object) Object {
 	}
 	for _, node := range ordered {
 		fail := func(field, message string) Object { return executionDiagnostic(flow, node, field, message) }
-		if !slices.Contains([]string{"START", "END", "CHECKOUT", "SHELL", "CHECK", "BUILD", "SOURCE_REVIEW", "LOG", "DELAY", "CONDITION", "SWITCH", "PARALLEL", "JOIN"}, str(node, "type")) {
+		step, reason := flowsteps.Resolve(node, nil)
+		if reason != "" {
+			return fail("stepVersion", reason)
+		}
+		if why := WaitProblem(node, publicationMap(config["scheduling"])["timeoutSeconds"]); why != "" {
+			return fail("operation", why)
+		}
+		if step.Historical {
 			return fail("operation", "当前简化流程尚未支持此动作")
+		}
+		if issue := step.CheckSettings(node, true); issue != "" {
+			return fail("settings", issue)
 		}
 		for _, k := range []string{"condition", "branch", "switch"} {
 			if key := str(publicationMap(node[k]), "parameterKey"); key != "" && !declared[key] {
 				return fail("parameterKey", "分支条件须选择开始节点的普通变量")
 			}
 		}
-		switch node["type"] {
-		case "BUILD":
-			build := publicationMap(node["build"])
-			if !publicationPath(str(build, "repoPath")) {
-				return fail("build.repoPath", "请填写不含父级跳转的相对路径")
-			}
-			if file := str(build, "dockerfilePath"); file != "" {
-				if !publicationPath(file) {
-					return fail("build.dockerfilePath", "请填写不含父级跳转的相对路径")
-				}
-				if path.Clean(strings.TrimSpace(file)) == "." {
-					return fail("build.dockerfilePath", "请选择构建目录下的 Dockerfile")
-				}
-			} else if strings.TrimSpace(str(build, "buildCommand")) == "" && strings.TrimSpace(str(build, "installCommand")) == "" {
-				return fail("build.buildCommand", "请填写构建命令")
-			}
-		case "SHELL", "CHECK":
-			shell := publicationMap(node["shell"])
-			if !publicationPath(str(shell, "directory")) {
-				return fail("shell.directory", "请填写不含父级跳转的相对路径")
-			}
-			if strings.TrimSpace(str(shell, "command")) == "" {
-				return fail("shell.command", "请填写执行命令")
-			}
-		case "SOURCE_REVIEW":
-			if len(sources) == 0 {
-				return fail("operation", "源码审核需要开始节点的仓库")
+		if step.Validate != nil {
+			if key, msg := step.Validate(node, len(sources)); msg != "" {
+				return fail(key, msg)
 			}
 		}
 	}

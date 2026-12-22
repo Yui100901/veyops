@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Yui100901/veyops/internal/depcache"
+	"github.com/Yui100901/veyops/internal/flowsteps"
 	"github.com/Yui100901/veyops/internal/graphadvance"
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
@@ -89,6 +90,9 @@ func (q *request) currentRunPublication(in graphStart, replay bool) (*controlRun
 	if flow["model"] != "FLOW_V2" || at(def, "canvas", "model") != "FLOW_V2" {
 		return nil, reject(409, "此执行流使用旧版编排，请发布简化执行链（FLOW_V2）后运行")
 	}
+	if issues := q.stepIssues(flow, true); len(issues) > 0 {
+		return nil, graphCandidateRejected(issues[0])
+	}
 	// Older publications may predate the name check. Reject them before
 	// writing flow_name or a node name to a PostgreSQL text column.
 	if strings.ContainsRune(field(flow, "name"), 0) {
@@ -97,10 +101,6 @@ func (q *request) currentRunPublication(in graphStart, replay bool) (*controlRun
 	for _, n := range items(flow["nodes"]) {
 		if strings.ContainsRune(field(obj(n), "name"), 0) {
 			return nil, reject(400, "节点名称不能包含空字符")
-		}
-		switch at(n, "type") {
-		case "APPROVAL", "DEPLOY_ARTIFACT", "ROLLBACK_ARTIFACT", "HEALTH_CHECK":
-			return nil, reject(400, "请移除旧受管发布节点，使用命令节点设置部署和检查")
 		}
 	}
 	return &controlRunPlan{flow: flow, graphID: field(graph, "id")}, nil
@@ -115,7 +115,7 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 	nodes := items(flow["nodes"])
 	start := findObject(nodes, "type", "START")
 	fixed := frozenServerIDs(flow, nil)
-	if in.defaults && len(fixed) != 1 {
+	if in.defaults && len(fixed) != 1 && !platformEntry(flow, in) {
 		return &controlRunPlan{confirm: object{"outcome": "NEEDS_CONFIRMATION", "version": in.version, "nodeId": start["id"], "reason": "请先确认本次运行的执行服务器"}}, nil
 	}
 	if in.defaults {
@@ -131,6 +131,9 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 		}
 		return nil, err
 	}
+	if src.platform {
+		return src.plan(in, nil, commit)
+	}
 	target, err := q.controlRunTarget(in, start, fixed, commit)
 	if err != nil {
 		return nil, err
@@ -145,6 +148,7 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 // the same publication, project variables and workspace policy. The snapshot
 // is immutable and does not hold a database transaction during streaming.
 type controlRunSource struct {
+	platform      bool
 	git           []object
 	files         *graphFilePlan
 	graphID, slug string
@@ -156,6 +160,10 @@ type controlRunSource struct {
 	history       object
 }
 
+func platformEntry(flow object, in graphStart) bool {
+	return !flowsteps.Needs(flow).Server && len(items(in.inputs["serverIds"])) == 0
+}
+
 func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*controlRunSource, error) {
 	flow := publication.flow
 	nodes := items(flow["nodes"])
@@ -165,11 +173,6 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 		return nil, reject(400, "请按服务器预览已配置的执行目标")
 	}
 	for _, n := range nodes {
-		switch at(n, "type") {
-		case "START", "END", "LOG", "DELAY", "PARALLEL", "JOIN", "CONDITION", "SWITCH", "SHELL", "CHECK", "BUILD", "CHECKOUT", "SOURCE_REVIEW":
-		default:
-			return nil, controlRunUnavailable()
-		}
 		for _, kind := range []string{"condition", "switch", "branch"} {
 			if f := at(n, kind, "targetFact"); f != nil && (flow["model"] != "FLOW_V2" || f != "OS" && f != "PACKAGE_MANAGER" || at(n, kind, "parameterKey") != nil || at(n, kind, "key") != nil || at(n, "type") != "CONDITION" && at(n, "type") != "SWITCH") {
 				return nil, reject(400, "系统信息条件只能选择系统或软件包管理器作为比较来源")
@@ -184,10 +187,6 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 	if err := q.row("select slug from projects where id=? and deleted_at is null", in.project).Scan(&slug); err != nil {
 		return nil, err
 	}
-	settings, _, _, err := q.operationDefaults(selectedHosts{ProjectIDs: []string{in.project}})
-	if err != nil {
-		return nil, err
-	}
 	files, err := requestedGraphFiles(in, config)
 	if err != nil {
 		return nil, err
@@ -196,11 +195,37 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 	if err != nil {
 		return nil, err
 	}
+	if failure, err := q.projectReadValues(in.project, flow, env); err != nil {
+		return nil, err
+	} else if failure != nil {
+		return nil, graphCandidateRejected(failure)
+	}
 	if err := resolveRunParameters(in, config, env); err != nil {
 		return nil, err
 	}
 	if in.triggerType != "" && len(obj(env["secretVariables"])) > 0 {
 		return nil, reject(400, "自动执行不能使用敏感变量")
+	}
+	if platformEntry(flow, in) {
+		for key := range obj(in.inputs["parameters"]) {
+			if !strings.HasPrefix(key, "input:") {
+				return nil, reject(400, "平台入口不接受工作区或产物参数")
+			}
+		}
+		if in.inputs["dependencyCache"] != nil || files != nil {
+			return nil, reject(400, "平台入口不使用构建缓存或仓库文件")
+		}
+		if err := ensureInputSources(env); err != nil {
+			return nil, err
+		}
+		return &controlRunSource{platform: true, graphID: publication.graphID, slug: slug, flow: flow, env: env, entries: entries}, nil
+	}
+	if !q.api.Plan.Has("servers") {
+		return nil, reject(400, "此入口需要服务器接入模块")
+	}
+	settings, _, _, err := q.operationDefaults(selectedHosts{ProjectIDs: []string{in.project}})
+	if err != nil {
+		return nil, err
 	}
 	if err := q.bindGraphService(in.project, config, env); err != nil {
 		return nil, err
@@ -228,7 +253,19 @@ func (src *controlRunSource) plan(in graphStart, target object, commit bool) (*c
 	nodes := items(flow["nodes"])
 	config := obj(findObject(nodes, "type", "START")["start"])
 	end := obj(findObject(nodes, "type", "END")["finish"])
-	result := &controlRunPlan{graphID: src.graphID, flow: flow}
+	if src.platform {
+		if target != nil {
+			return nil, reject(400, "平台入口不接受批量服务器")
+		}
+		plan := object{"placement": object{"location": "PLATFORM"}, "environment": env, "finish": object{}}
+		if config["scheduling"] != nil {
+			plan["scheduling"] = config["scheduling"]
+		}
+		if entries != nil {
+			plan["environmentEntries"] = entries
+		}
+		return src.freeze(in, plan, nil, env, entries, commit)
+	}
 	server := field(target, "id")
 	finish := object{"workspaceRetention": firstValue(end["workspaceRetention"], "KEEP_ON_FAILURE")}
 	if end["artifacts"] != nil {
@@ -287,6 +324,14 @@ func (src *controlRunSource) plan(in graphStart, target object, commit bool) (*c
 		}
 		plan["dependencyCache"] = mode
 	}
+	return src.freeze(in, plan, target, env, entries, commit)
+}
+
+func (src *controlRunSource) freeze(in graphStart, plan, target, env object, entries []any, commit bool) (*controlRunPlan, error) {
+	flow := src.flow
+	nodes := items(flow["nodes"])
+	server := field(target, "id")
+	result := &controlRunPlan{graphID: src.graphID, flow: flow}
 	inputs := object{"parameters": env["variables"]}
 	if value, ok := in.inputs["value"].(string); ok {
 		plan["value"] = redactLogText(value, nil)
@@ -329,8 +374,7 @@ func (src *controlRunSource) plan(in graphStart, target object, commit bool) (*c
 	return result, nil
 }
 
-// All FLOW_V2 runs reserve a named execution target, even if they have no
-// remote actions. Resolve the same identity for preview and submission.
+// Resolve the same remote identity for preview and submission.
 func (q *request) controlRunTarget(in graphStart, start object, fixed []string, commit bool) (object, error) {
 	issue := func(message string) error {
 		return &problem{status: 400, message: message, planIssue: object{"code": "BUILD_TARGET", "fieldId": "start.execution.serverId", "flowId": in.flowID, "nodeId": start["id"], "nodeName": start["name"], "message": message}}
@@ -381,8 +425,11 @@ func (p *controlRunPlan) previewData(in graphStart) object {
 	if source := obj(plan["workspaceSource"]); source != nil {
 		simple["workspaceSource"] = selectFields(source, "kind", "artifactId", "runId", "serverId", "createdAt", "sizeBytes", "sources")
 	}
-	simple["location"], simple["serverId"], simple["serverName"] = "TARGET", target["id"], target["name"]
-	simple["workspaceRetention"] = at(plan, "finish", "workspaceRetention")
+	simple["location"] = at(plan, "placement", "location")
+	if target != nil {
+		simple["serverId"], simple["serverName"] = target["id"], target["name"]
+		simple["workspaceRetention"] = at(plan, "finish", "workspaceRetention")
+	}
 	scripts, gates := []object{}, []object{}
 	var caches []object
 	nodes := make([]object, 0, len(p.selection.Order))
@@ -407,13 +454,13 @@ func (p *controlRunPlan) previewData(in graphStart) object {
 					"mode": firstValue(plan["dependencyCache"], "USE"), "usedBytes": depcache.Usage(taskLogDir(), bucket, now()), "maxMiB": c.MaxMiB, "expireDays": c.Days})
 			}
 		}
-		if n["type"] == "SOURCE_REVIEW" {
+		if n["type"] == "SOURCE_REVIEW" || n["type"] == "CONFIRM" {
 			gates = append(gates, object{"kind": n["type"], "nodeId": id, "flowId": in.flowID, "name": n["name"]})
 		}
 		if n["type"] == "SHELL" || n["type"] == "CHECK" || n["type"] == "BUILD" {
 			scripts = append(scripts, object{"flowId": in.flowID, "nodeId": id, "nodeName": n["name"], "serverId": target["id"], "serverName": target["name"], "directory": firstValue(at(n, "shell", "directory"), at(n, "build", "repoPath"), ".")})
 		}
-		nodes = append(nodes, object{"nodeId": id, "name": n["name"], "type": n["type"], "selected": slices.Contains(p.selection.Selected, id), "conditional": false})
+		nodes = append(nodes, object{"nodeId": id, "name": n["name"], "type": n["type"], "selected": slices.Contains(p.selection.Selected, id), "conditional": len(items(n["reads"])) > 0})
 		for _, i := range p.selection.Incoming[id] {
 			edge := routes[i]
 			from := field(edge, "from")
@@ -423,6 +470,16 @@ func (p *controlRunPlan) previewData(in graphStart) object {
 				edge["status"] = "CERTAIN"
 			}
 		}
+	}
+	var pending []object
+	for _, raw := range items(p.flow["nodes"]) {
+		n := obj(raw)
+		if len(items(n["reads"])) > 0 && slices.Contains(p.selection.Selected, field(n, "id")) {
+			pending = append(pending, selectFields(n, "id", "name", "reads"))
+		}
+	}
+	if len(pending) > 0 {
+		simple["pendingInputs"] = pending
 	}
 	if len(caches) > 0 {
 		simple["dependencyCaches"] = caches

@@ -8,6 +8,7 @@ import {
   simplifiedModel,
   simplifiedReleaseKinds,
   simplifiedTarget,
+  platformEntry,
   simplifiedWorkspaceInput,
 } from '../simplified-flow';
 import type { SimplifiedSource, EntryParameter } from '../simplified-flow';
@@ -263,7 +264,9 @@ export function triggerFlows(definition: GraphDocument['draft']): TriggerFlow[] 
           parameters: start?.start?.parameters,
           sources: start?.start?.sources ?? [],
           useUpstreamArtifact: usesUpstreamArtifact(start),
-          fixedExecutionServerCount: simplifiedTarget(start?.start)?.serverIds.length ?? 0,
+          fixedExecutionServerCount: platformEntry(nodes)
+            ? undefined
+            : (simplifiedTarget(start?.start)?.serverIds.length ?? 0),
           requiredArtifacts: requiredArtifacts(start, nodes, workspace),
           requiresHistoryDirectory: workspace?.required,
         }),
@@ -295,7 +298,9 @@ export function triggerFlows(definition: GraphDocument['draft']): TriggerFlow[] 
           parameters: start.start?.parameters,
           sources: start.start?.sources ?? [],
           useUpstreamArtifact: usesUpstreamArtifact(start),
-          fixedExecutionServerCount: simplifiedTarget(start.start)?.serverIds.length ?? 0,
+          fixedExecutionServerCount: platformEntry(flowNodes)
+            ? undefined
+            : (simplifiedTarget(start.start)?.serverIds.length ?? 0),
           requiredArtifacts: requiredArtifacts(start, flowNodes, workspace),
           requiresHistoryDirectory: workspace?.required,
         }),

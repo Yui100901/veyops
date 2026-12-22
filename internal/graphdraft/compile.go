@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+
+	"github.com/Yui100901/veyops/internal/flowsteps"
 )
 
 type Object = map[string]any
@@ -107,6 +109,9 @@ func (g graph) scope(p Object) (scope, error) {
 	return s, nil
 }
 func dynamic(node Object, indices []int, edges []edge) bool {
+	if len(flowsteps.Outlets(str(node, "type"))) > 0 {
+		return true
+	}
 	switch str(node, "type") {
 	case "CONDITION", "SWITCH", "PARALLEL":
 		return true
@@ -121,7 +126,7 @@ func dynamic(node Object, indices []int, edges []edge) bool {
 }
 func validOut(n Object, labels []string) bool {
 	typ := str(n, "type")
-	var want []string
+	want := flowsteps.Outlets(typ)
 	switch typ {
 	case "CONDITION":
 		if v, ok := n["branch"].(Object); ok {

@@ -1,3 +1,7 @@
+import { WaitReceipt } from '../WaitSettings';
+import { ReadReceipt } from '../RuntimeReads';
+import type { ReadEvidence } from '../execution-graph-definition';
+import { StepFields } from '../StepProvider';
 import { RunExecutionEvidence, type ExecutionEvidence } from './RunExecutionEvidence';
 import { DeploymentOutcome, type DeploymentResult } from '../../access/DeploymentOutcome';
 import { ParameterReceipt } from '../EntryParameters';
@@ -75,6 +79,7 @@ import './execution-graph-history.css';
 import '../execution-graph.css';
 
 interface RunNode {
+  canConfirm?: boolean;
   nodeId: string;
   name: string;
   type: string;
@@ -111,6 +116,7 @@ interface RunNode {
     isSecret: boolean;
     overriddenSources?: string[];
   }[];
+  readEvidence?: ReadEvidence;
   output?: Record<string, unknown> & {
     sources?: { repositoryId: string; commitSha: string; directory: string }[];
     checkoutSkipped?: 'HISTORICAL_WORKSPACE';
@@ -925,6 +931,12 @@ export function ExecutionGraphRunDetails({
                           </div>
                           <Status value={n.status} />
                         </header>
+                        {n.readEvidence && (
+                          <ReadReceipt evidence={n.readEvidence} branch={n.output?.branchId} />
+                        )}
+                        {nodeDefinition?.stepVersion && (
+                          <StepFields node={nodeDefinition} output={n.output} />
+                        )}
                         {(n.startedAt != null || n.finishedAt != null) && (
                           <div className="graph-node-actions field-note">
                             {n.startedAt != null && <span>开始 {formatTime(n.startedAt)}</span>}
@@ -1154,6 +1166,14 @@ export function ExecutionGraphRunDetails({
                               )}
                             </dl>
                           </details>
+                        )}
+                        {(n.type === 'CONFIRM' || n.type === 'ITERATE') && nodeDefinition && (
+                          <WaitReceipt
+                            path={path}
+                            node={nodeDefinition}
+                            entry={n}
+                            reload={run.reload}
+                          />
                         )}
                         {n.type === 'DELAY' && n.status === 'WAITING' && n.output?.wakeAt && (
                           <p>计划恢复 · {formatTime(n.output.wakeAt)}</p>
