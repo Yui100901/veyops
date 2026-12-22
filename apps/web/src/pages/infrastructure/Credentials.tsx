@@ -21,6 +21,8 @@ import { submittedForm, trimmedFormValue } from '../../form-data';
 
 import {
   CredentialCreateForm,
+  GitKeyBinding,
+  isPrivateKey,
   credentialKinds,
   credentialLabels,
   isAccountCredential,
@@ -82,6 +84,12 @@ export function CredentialsPage({ user }: { user: User }) {
       status: trimmedFormValue(form, 'status'),
     };
     try {
+      if (
+        managing.type === 'GIT_SSH_KEY' &&
+        !replacement &&
+        ['hostKey', 'serverIds', 'hookUrl', 'sshUrl', 'passphrase'].some((k) => form.get(k))
+      )
+        throw new Error('调整 Git SSH 授权时请一并提供私钥和完整配置');
       if (replacement) payload.secret = readCredentialSecret(managing.type, form);
       await api(`/credentials/${managing.id}`, { method: 'PATCH', body: JSON.stringify(payload) });
       setManaging(undefined);
@@ -294,7 +302,7 @@ export function CredentialsPage({ user }: { user: User }) {
                   label={`替换${credentialLabels[managing.type]}（可选）`}
                   hint="留空表示保留原有敏感内容。"
                 >
-                  {managing.type === 'SSH_KEY' ? (
+                  {isPrivateKey(managing.type) ? (
                     <textarea
                       name="secret"
                       rows={6}
@@ -312,7 +320,8 @@ export function CredentialsPage({ user }: { user: User }) {
                     />
                   )}
                 </Field>
-                {managing.type === 'SSH_KEY' && (
+                {managing.type === 'GIT_SSH_KEY' && <GitKeyBinding replace />}
+                {isPrivateKey(managing.type) && (
                   <Field label="新私钥口令（可选）" hint="仅在同时替换私钥时生效。">
                     <input name="passphrase" type="password" autoComplete="new-password" />
                   </Field>

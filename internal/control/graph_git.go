@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Yui100901/veyops/internal/gitssh"
 	"github.com/Yui100901/veyops/internal/targetgit"
 	"github.com/Yui100901/veyops/internal/taskworker"
 	"github.com/Yui100901/veyops/internal/transport"
@@ -116,15 +117,27 @@ func (q *request) graphGitBindings(project string, flow, history object, files *
 		}
 		dirs[key] = true
 		access := object{"clone_url": row["clone_url"], "credential_id": row["credential_id"]}
-		if row["credential_id"] != nil {
+		var servers []string
+		if gitssh.Valid(field(row, "clone_url")) {
+			remote, e := q.repositoryRemote(row)
+			if e != nil {
+				return nil, graphGitIssue(flow, "Git SSH 仓库需要绑定独立且有效的只读部署密钥")
+			}
+			servers = remote.SSH.Servers()
+			access["credentialNonce"] = row["current_nonce"]
+		} else if row["credential_id"] != nil {
 			if row["credential_status"] != "ACTIVE" || !slices.Contains([]string{"GIT_PASSWORD", "GIT_TOKEN", "USERNAME_PASSWORD"}, field(row, "credential_type")) || field(row, "current_nonce") == "" {
 				return nil, graphGitIssue(flow, "仓库访问凭据已停用或类型不匹配")
 			}
 			access["credentialNonce"] = row["current_nonce"]
 		}
-		result = append(result, object{"id": id, "directory": directory, "mode": mode, "selected": selected, "source": object{
+		binding := object{"id": id, "directory": directory, "mode": mode, "selected": selected, "source": object{
 			"repositoryId": repo, "repositoryName": row["name"], "access": access, "fullClone": at(checkout, "checkout", "fullClone") == true,
-		}})
+		}}
+		if servers != nil {
+			binding["gitServers"] = servers
+		}
+		result = append(result, binding)
 	}
 	return files.historyBindings(result, history)
 }
@@ -139,6 +152,11 @@ func (src *controlRunSource) gitSources(in graphStart, target object) ([]any, er
 			return nil, reject(409, "事件没有匹配的仓库")
 		}
 		return []any{}, nil
+	}
+	for _, b := range src.git {
+		if allowed, ok := b["gitServers"].([]string); ok && !slices.Contains(allowed, field(target, "id")) {
+			return nil, reject(403, "Git SSH 部署密钥未授权给该执行机")
+		}
 	}
 	// Rule validation inspects only the shape of a flow. No placeholder
 	// commit is ever recorded or accepted by the run or the worker.
@@ -280,7 +298,7 @@ func (q *request) resolveGraphGitTarget(in graphStart, flow object, id string, b
 					return err
 				}
 			}
-			user, password, err := q.checkoutAuth(row)
+			remote, err := q.repositoryRemote(row)
 			if err != nil {
 				return err
 			}
@@ -297,8 +315,14 @@ func (q *request) resolveGraphGitTarget(in graphStart, flow object, id string, b
 				}
 				mode, selected = "TAG", strings.TrimPrefix(field(event, "ref"), tagRefRoot)
 			}
-			v, err := targetgit.Resolve(client, field(access, "clone_url"), user, password, mode, selected)
-			if err != nil || password != "" && strings.Contains(v.Branch+v.Tag, password) {
+			if remote.SSH != nil && !remote.SSH.Allows(id) {
+				return reject(403, "Git SSH 部署密钥未授权给该执行机")
+			}
+			v, err := targetgit.ResolveWithIdentity(client, remote.URL, remote.User, remote.Password, mode, selected, remote.SSH)
+			if err != nil && remote.SSH != nil && in.triggerType == "" {
+				return graphGitIssue(flow, "执行机 Git SSH 预检失败，请核对 Git、OpenSSH、代理转发、主机公钥和仓库权限")
+			}
+			if err != nil || remote.Password != "" && strings.Contains(v.Branch+v.Tag, remote.Password) {
 				return refsUnavailable
 			}
 			src["commitSha"], src["ref"] = v.CommitSHA, v.CommitSHA
@@ -348,7 +372,7 @@ func (q *request) resolveGraphGitTarget(in graphStart, flow object, id string, b
 					}
 					return nil
 				}
-				if e := pin.inspectFiles(client, files.requests, checkout, user, password, guard); e != nil {
+				if e := pin.inspectFiles(client, files.requests, checkout, remote, guard); e != nil {
 					return e
 				}
 			}

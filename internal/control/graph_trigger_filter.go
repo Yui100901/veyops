@@ -91,7 +91,7 @@ func (q *request) checkPushPaths(r *graphRule, s triggerCheckout, meta object, h
 	if err != nil || triggerRepositoryBinding(repo) != s.binding {
 		return false, hookProblem("RULE_CHANGED")
 	}
-	user, pass, err := q.checkoutAuth(repo)
+	remote, err := q.repositoryRemote(repo)
 	if err != nil {
 		return false, err
 	}
@@ -103,7 +103,7 @@ func (q *request) checkPushPaths(r *graphRule, s triggerCheckout, meta object, h
 	case <-ctx.Done():
 		return false, hookProblem("SOURCE_UNAVAILABLE")
 	}
-	remote := gitmetadata.Repository{URL: s.clone, User: user, Password: pass}
+
 	paths, err := remote.PushPaths(ctx, s.ref, head, base, field(meta, "commitSha"))
 	if errors.Is(err, gitmetadata.ErrPushRange) {
 		return false, hookProblem("RANGE_UNVERIFIED")

@@ -36,8 +36,13 @@ export function ProjectRepositoryEditor({
   const canChooseCredential = role === 'ADMIN';
   const credentials = useCredentialChoices(canChooseCredential);
   const [credentialId, setCredentialId] = useState(repository?.credentialId ?? '');
+  const [cloneUrl, setCloneUrl] = useState(repository?.cloneUrl ?? initialUrl ?? '');
+  const isSSH = /^(git@|ssh:\/\/)/.test(cloneUrl.trim());
+  const kinds = isSSH
+    ? (['GIT_SSH_KEY'] as const)
+    : (['GIT_TOKEN', 'GIT_PASSWORD', 'USERNAME_PASSWORD'] as const);
   const gitCredentials = credentials.data?.filter(
-    ({ type, status }) => (type === 'GIT_TOKEN' || type === 'GIT_PASSWORD') && status === 'ACTIVE',
+    ({ type, status }) => kinds.some((kind) => kind === type) && status === 'ACTIVE',
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -123,22 +128,31 @@ export function ProjectRepositoryEditor({
           <Field label="名称" required>
             <input name="name" required autoFocus defaultValue={repository?.name} maxLength={100} />
           </Field>
-          <Field label="Git 仓库地址" required hint="使用仓库的 HTTP(S) 克隆地址。">
+          <Field
+            label="Git 仓库地址"
+            required
+            hint="支持 HTTP(S)、git@主机:组织/仓库.git 或 ssh://git@主机:端口/组织/仓库.git。"
+          >
             <input
               name="cloneUrl"
               placeholder="https://github.com/team/repository.git"
-              type="url"
-              pattern="https?://.+"
-              defaultValue={repository?.cloneUrl ?? initialUrl}
+              type="text"
+              pattern="(https?://|git@|ssh://git@).+"
+              value={cloneUrl}
+              onChange={(e) => {
+                if (isSSH !== /^(git@|ssh:\/\/)/.test(e.target.value.trim())) setCredentialId('');
+                setCloneUrl(e.target.value);
+              }}
               required
             />
           </Field>
           {canChooseCredential && (
             <>
               <CredentialSelectField
-                label="Git 认证凭据（可选）"
+                label={isSSH ? 'Git SSH 只读部署密钥' : 'Git 认证凭据（可选）'}
+                required={isSSH}
                 name="credentialId"
-                types={['GIT_TOKEN', 'GIT_PASSWORD']}
+                types={kinds}
                 value={credentialId}
                 disabled={busy}
                 onChange={(event) => setCredentialId(event.target.value)}
@@ -147,8 +161,9 @@ export function ProjectRepositoryEditor({
                   setCredentialId(item.id);
                 }}
               >
-                <option value="">公开仓库，无需认证</option>
+                <option value="">{isSSH ? '请绑定单仓库部署密钥' : '公开仓库，无需认证'}</option>
                 {repository?.credentialId &&
+                  cloneUrl === repository.cloneUrl &&
                   !gitCredentials?.some(({ id }) => id === repository.credentialId) && (
                     <option value={repository.credentialId}>保留当前凭据</option>
                   )}

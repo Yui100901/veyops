@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"sync"
 
+	"github.com/Yui100901/veyops/internal/gitssh"
 	"github.com/Yui100901/veyops/internal/secrets"
 	"github.com/Yui100901/veyops/internal/transport"
 	"golang.org/x/crypto/ssh"
@@ -165,6 +166,10 @@ func sshRunWithSecrets(ctx context.Context, q *Queue, v *secrets.Vault, t Target
 	return sshInput(ctx, q, v, t, command, input, emit, check, interactive, values)
 }
 func sshInput(ctx context.Context, q *Queue, v *secrets.Vault, t Target, command string, privateInput io.Reader, emit func([]byte) error, check func(context.Context) error, interactive interaction, values map[string]string) Result {
+	return sshInputWithGit(ctx, q, v, t, command, privateInput, emit, check, interactive, values, nil)
+}
+
+func sshInputWithGit(ctx context.Context, q *Queue, v *secrets.Vault, t Target, command string, privateInput io.Reader, emit func([]byte) error, check func(context.Context) error, interactive interaction, values map[string]string, id *gitssh.Identity) Result {
 	cred, e := q.credential(ctx, t, v)
 	if e != nil {
 		return failed("AUTHENTICATION", "主机身份或凭据已变化")
@@ -225,6 +230,19 @@ func sshInput(ctx context.Context, q *Queue, v *secrets.Vault, t Target, command
 	}
 	if e = check(ctx); e != nil {
 		return failed("", "任务租约或权限已变化")
+	}
+	if id != nil {
+		if !id.Allows(t.ID) || privateInput == nil || interactive != nil || values != nil {
+			return failed("AUTHENTICATION", "Git SSH 目标授权无效")
+		}
+		release, err := client.Git.Attach(client.Client, s, id)
+		if err != nil {
+			return failed("AUTHENTICATION", err.Error())
+		}
+		defer release()
+		if e = check(ctx); e != nil {
+			return failed("", "Git SSH 授权或任务租约已变化")
+		}
 	}
 	if e = s.Start(command); e != nil {
 		return uncertain("命令发送未获确认，请核查远端")

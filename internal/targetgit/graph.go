@@ -7,13 +7,18 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/Yui100901/veyops/internal/gitssh"
 	"github.com/Yui100901/veyops/internal/transport"
 )
 
 // Resolve uses an already authenticated, context-bound SSH connection. An
 // event can only select a commit advertised by this host for the approved ref.
 func Resolve(c *transport.SSHClient, url, user, password, mode, selected string) (Receipt, error) {
-	p := input{Action: "resolve", URL: url, Username: user, Password: password, Mode: mode, Selected: selected}
+	return ResolveWithIdentity(c, url, user, password, mode, selected, nil)
+}
+
+func ResolveWithIdentity(c *transport.SSHClient, url, user, password, mode, selected string, id *gitssh.Identity) (Receipt, error) {
+	p := input{Action: "resolve", URL: url, Username: user, Password: password, Mode: mode, Selected: selected, sshURL: id != nil, identity: id}
 	if err := p.validate(); err != nil {
 		return Receipt{}, err
 	}
@@ -35,7 +40,7 @@ func CheckoutCommand(url, commit, directory string, full bool) (string, error) {
 		strings.EqualFold(directory, ".git") || strings.HasPrefix(strings.ToLower(directory), ".veyops") {
 		return "", errors.New("无效的仓库检出目录")
 	}
-	p := input{Action: "resolve", Mode: "COMMIT", URL: url, Selected: commit, Full: full}
+	p := input{Action: "resolve", Mode: "COMMIT", URL: url, Selected: commit, Full: full, sshURL: gitssh.Valid(url)}
 	if err := p.validate(); err != nil {
 		return "", err
 	}

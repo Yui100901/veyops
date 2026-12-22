@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/Yui100901/veyops/internal/gitmetadata"
 	"github.com/Yui100901/veyops/internal/targetgit"
 	"github.com/Yui100901/veyops/internal/taskworker"
 	"github.com/Yui100901/veyops/internal/transport"
@@ -94,7 +95,7 @@ func (p *graphFilePlan) historyBindings(git []object, history object) ([]object,
 
 // Probe outside database transactions. Discard cleartext before retaining a
 // pin in request memory. The authenticated command worker reads the blob anew.
-func (pin *graphGitPin) inspectFiles(c *transport.SSHClient, requests []graphFileRequest, checkout object, user, password string, guard func() error) error {
+func (pin *graphGitPin) inspectFiles(c *transport.SSHClient, requests []graphFileRequest, checkout object, remote gitmetadata.Repository, guard func() error) error {
 	for _, file := range requests {
 		if file.source != checkout["id"] {
 			continue
@@ -107,7 +108,7 @@ func (pin *graphGitPin) inspectFiles(c *transport.SSHClient, requests []graphFil
 			return err
 		}
 		source := binding.Source
-		values, err := targetgit.Environment(c, source.Access.URL, user, password, source.CommitSHA, file.path)
+		values, err := targetgit.EnvironmentWithIdentity(c, source.Access.URL, remote.User, remote.Password, source.CommitSHA, file.path, remote.SSH)
 		if err != nil {
 			return reject(400, "已确认的源码缺少有效的变量文件，请检查 UTF-8 格式和 64 KiB 大小限制")
 		}

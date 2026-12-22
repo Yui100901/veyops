@@ -557,6 +557,16 @@ Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑�
 
 新建仓库、修改克隆地址或凭据时，系统探测远端 HEAD、分支及其完整提交 SHA，并记录 Git 标签名。使用 `GET /projects/:projectId/repositories/:repositoryId/branch-cache` 查询快照，使用该路径的 `POST /refresh` 重新探测。状态有 `PENDING`、`CURRENT`、`STALE` 和 `ERROR`。同一仓库探测失败时保留上次成功快照，切换仓库地址或凭据会清除旧快照。项目详情中的仓库包含 `defaultBranch`、`branchNames`、`branchCount`、`tagNames` 和 `tagCount`。尚未同步的名称列表及未知标签数返回 `null`，成功同步的空列表返回 `[]`。
 
+### Git SSH 只读身份
+
+管理员用 `POST /credentials` 创建 `type:"GIT_SSH_KEY"`。加密的 `secret` 包含以下字段，均为字符串。
+
+- `sshUrl` 填 `git@host:team/App.git` 或 `ssh://git@host:2222/team/App.git`。主机、组织、仓库使用 ASCII 字母、数字、点、连字符或下划线，路径段须以字母、数字或下划线开头。只允许账号 `git`，禁用参数、查询、凭据和路径跳转。
+- `privateKey` 为单仓只读 Ed25519 私钥，`passphrase` 可省略。`hostKey` 为管理员带外确认的 Git 服务 Ed25519 主机公钥行。`serverIds` 为 1 至 100 个已确认指纹的执行机 UUID，以半角逗号分隔。
+- 可选 `hookUrl` 登记同一仓库完整 HTTPS 克隆地址。使用 Gitea 原生事件时必填，签名、协议、主机端口、路径、`full_name`、引用和 SHA 都须通过验证。其他同名仓库的事件被忽略。
+- 项目仓库的 `cloneUrl` 必须与登记的 `sshUrl` 完全相同，绑定 `credentialId` 仍需管理员。通过 `PATCH /credentials/:id` 轮换时提交完整 `secret`，原授权版本失效。SSH 地址已保存但尚未绑定专用密钥的旧记录不能发起读取。登录密钥、自动构建脚本授权和仓库密钥各自独立。
+- 仅扩展独立 Go 控制面项目仓库和执行流检出路径。管理端直接读取引用与历史，执行机独立读取提交或环境文件。检出会话仅代理已核对目的主机、用户 `git` 的临时登录签名，禁止任意签名与再次转发。托管平台需将该公钥限制为唯一仓库只读，控制面无法代替平台设置此权限。
+
 ### 命令部署和历史发布记录
 
 命令部署的结果可以在执行流运行详情逐目标查询。重发和回滚通过执行同一条部署命令并选择对应的历史产物版本完成。部署切换和健康判断由命令定义。

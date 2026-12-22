@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Yui100901/veyops/internal/gitssh"
 	"github.com/Yui100901/veyops/internal/transport"
 )
 
@@ -40,11 +41,15 @@ func EnvironmentPath(file string) (string, error) {
 // Environment reads only a regular Git blob from the exact commit, without
 // consulting a mutable working directory. The cleartext only travels over SSH.
 func Environment(c *transport.SSHClient, url, user, password, commit, file string) (map[string]string, error) {
+	return EnvironmentWithIdentity(c, url, user, password, commit, file, nil)
+}
+
+func EnvironmentWithIdentity(c *transport.SSHClient, url, user, password, commit, file string, id *gitssh.Identity) (map[string]string, error) {
 	normalized, err := EnvironmentPath(file)
 	if err != nil || normalized != file {
 		return nil, errEnvironment
 	}
-	p := input{Action: "file", Mode: "COMMIT", URL: url, Username: user, Password: password, Selected: commit, File: file}
+	p := input{Action: "file", Mode: "COMMIT", URL: url, Username: user, Password: password, Selected: commit, File: file, sshURL: id != nil, identity: id}
 	var out bytes.Buffer
 	var v Receipt
 	if p.validate() != nil || p.execute(c, &out) != nil || json.Unmarshal(out.Bytes(), &v) != nil || v.Content == nil || v.CommitSHA != commit {

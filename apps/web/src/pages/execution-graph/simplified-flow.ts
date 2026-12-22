@@ -468,8 +468,13 @@ export function simplifiedRuntimeInputs(flow: GraphFlow): GraphField[] {
 export function simplifiedSourceDirectory(url: string) {
   let name: string;
   try {
-    const address = new URL(url);
-    if (address.protocol !== 'http:' && address.protocol !== 'https:') return;
+    const address = new URL(url.replace(/^git@([\w.-]+):/, 'ssh://git@$1/'));
+    if (
+      address.protocol !== 'http:' &&
+      address.protocol !== 'https:' &&
+      !(address.protocol === 'ssh:' && address.username === 'git' && !address.password)
+    )
+      return;
     name = decodeURIComponent(address.pathname.replace(/\/+$/, '').split('/').at(-1) ?? '').replace(
       /\.git$/i,
       '',

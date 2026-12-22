@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/Yui100901/veyops/internal/gitssh"
 )
 
 // Only published, reachable nodes participate. Reuse the typed graph projection
@@ -228,15 +230,18 @@ func graphSourceDirectory(cloneURL string) string {
 }
 
 func graphCheckoutDirectory(cloneURL string) string {
-	canonical, err := repoURL(cloneURL)
-	if err != nil {
-		return ""
+	path := cloneURL
+	if !gitssh.Valid(cloneURL) {
+		canonical, err := repoURL(cloneURL)
+		if err != nil {
+			return ""
+		}
+		u, err := url.Parse(canonical)
+		if err != nil {
+			return ""
+		}
+		path = strings.TrimRight(u.EscapedPath(), "/")
 	}
-	u, err := url.Parse(canonical)
-	if err != nil {
-		return ""
-	}
-	path := strings.TrimRight(u.EscapedPath(), "/")
 	name, err := url.PathUnescape(path[strings.LastIndexByte(path, '/')+1:])
 	if err != nil || !utf8.ValidString(name) {
 		return ""

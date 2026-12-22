@@ -9,14 +9,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Yui100901/veyops/internal/gitmetadata"
+	"github.com/Yui100901/veyops/internal/gitssh"
 	"github.com/Yui100901/veyops/internal/taskworker"
 )
 
 // A webhook can supply an event, never a clone URL, credential, branch to
 // fetch or target to execute on. Resolve those from the selected publication.
 type triggerCheckout struct {
-	repository, source, ref, node, clone, binding string
+	repository, source, ref, node, clone, hookURL, binding string
 }
 type triggerObservation struct {
 	hash, event       string
@@ -148,8 +148,18 @@ func (q *request) triggerCheckout(r *graphRule, flow object) (triggerCheckout, e
 		return s, reject(400, "开始节点源码项需配置匹配的分支，使用默认分支时仓库需先同步")
 	}
 	s.clone = field(repo, "clone_url")
-	if _, err = repoURL(s.clone); err != nil {
-		return s, reject(400, "自动观察仓库需要 HTTP(S) 仓库地址")
+	s.hookURL = s.clone
+	if gitssh.Valid(s.clone) {
+		remote, e := q.repositoryRemote(repo)
+		if e != nil {
+			return s, reject(400, "请为自动观察仓库绑定独立 Git SSH 部署密钥")
+		}
+		s.hookURL = remote.SSH.Alias()
+		if r.cfg["webhookProtocol"] == "GITEA" && s.hookURL == "" {
+			return s, reject(400, "请先在部署密钥中明确登记此 Gitea 仓库的 HTTPS 地址")
+		}
+	} else if _, err = repoURL(s.clone); err != nil {
+		return s, reject(400, "自动观察仓库地址无效")
 	}
 	s.binding = triggerRepositoryBinding(repo)
 	return s, nil
@@ -177,7 +187,7 @@ func (q *request) readTriggerHead(r *graphRule, s triggerCheckout, meta object) 
 	if triggerRepositoryBinding(repo) != s.binding || repo["credential_id"] != nil && q.api.Vault == nil {
 		return "", refsUnavailable
 	}
-	user, pass, err := q.checkoutAuth(repo)
+	remote, err := q.repositoryRemote(repo)
 	if err != nil {
 		return "", err
 	}
@@ -189,7 +199,7 @@ func (q *request) readTriggerHead(r *graphRule, s triggerCheckout, meta object) 
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
-	refs, err := getRefs(ctx, s.clone, user, pass)
+	refs, err := repositoryRefs(ctx, remote)
 	if err != nil {
 		return "", err
 	}
@@ -231,7 +241,7 @@ func (q *request) verifiedAncestor(r *graphRule, s triggerCheckout, head, sha st
 	if err != nil || triggerRepositoryBinding(repo) != s.binding {
 		return false
 	}
-	user, pass, err := q.checkoutAuth(repo)
+	remote, err := q.repositoryRemote(repo)
 	if err != nil {
 		return false
 	}
@@ -243,7 +253,7 @@ func (q *request) verifiedAncestor(r *graphRule, s triggerCheckout, head, sha st
 	case <-ctx.Done():
 		return false
 	}
-	remote := gitmetadata.Repository{URL: s.clone, User: user, Password: pass}
+
 	commits, err := remote.History(ctx, strings.TrimPrefix(s.ref, "refs/heads/"), head, 128)
 	if err != nil {
 		return false
@@ -302,7 +312,7 @@ func (q *request) prepareTrigger(r *graphRule, meta object, test bool, provider 
 		p.scope = s
 		if !poll && (provider.unsupported || meta["ref"] != s.ref || field(meta, "commitSha") == "" || strings.Trim(field(meta, "commitSha"), "0") == "" ||
 			r.cfg["webhookProtocol"] == "SIGNED" && meta["repositoryId"] != s.repository ||
-			r.cfg["webhookProtocol"] == "GITEA" && !provider.matches(s.clone)) {
+			r.cfg["webhookProtocol"] == "GITEA" && !provider.matches(s.hookURL)) {
 			p.status, p.reason = "IGNORED", "推送事件、仓库、引用或提交与规则不匹配"
 			return p, nil
 		}

@@ -3,9 +3,33 @@ umask 077
 export LC_ALL=C GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 IFS= read -r VEYOPS_GIT_USER
 IFS= read -r VEYOPS_GIT_PASS
-export VEYOPS_GIT_USER VEYOPS_GIT_PASS
+unset GIT_DIR GIT_WORK_TREE GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_SSH GIT_SSH_COMMAND GIT_ASKPASS SSH_ASKPASS
+export GIT_LFS_SKIP_SMUDGE=1
+tmp='' known=''
+cleanup_git() {
+  if test -n "$known"; then rm -f -- "$known"; fi
+  if test -n "$tmp"; then rm -rf -- "$tmp"; fi
+}
+trap cleanup_git EXIT
+case "$2" in
+  ssh://git@*|git@*)
+    command -v ssh >/dev/null
+    test -S "$SSH_AUTH_SOCK"
+    known=$(mktemp /tmp/veyops-git-host.XXXXXXXXXX)
+    printf 'veyops-git %s\n' "$VEYOPS_GIT_USER" >"$known"
+    unset VEYOPS_GIT_USER VEYOPS_GIT_PASS
+    export GIT_SSH_VARIANT=ssh
+    GIT_SSH_COMMAND="ssh -F /dev/null -o IdentityFile=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o HostKeyAlias=veyops-git -o HostKeyAlgorithms=ssh-ed25519 -o CheckHostIP=no -o UserKnownHostsFile=$known -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no -o ForwardAgent=no -o PreferredAuthentications=publickey -o ConnectTimeout=10"
+    export GIT_SSH_COMMAND
+    ;;
+  *) export VEYOPS_GIT_USER VEYOPS_GIT_PASS ;;
+esac
 git_safe() {
-  git -c protocol.allow=never -c protocol.http.allow=always -c protocol.https.allow=always \
+  if test -n "$known"; then
+    git -c core.hooksPath=/dev/null -c protocol.allow=never -c protocol.ssh.allow=always "$@"
+    return
+  fi
+  git -c core.hooksPath=/dev/null -c protocol.allow=never -c protocol.http.allow=always -c protocol.https.allow=always \
     -c http.followRedirects=false -c credential.helper= \
     -c 'credential.helper=!f() { test "$1" = get || exit 0; printf "username=%s\npassword=%s\n" "$VEYOPS_GIT_USER" "$VEYOPS_GIT_PASS"; }; f' "$@"
 }
@@ -48,7 +72,6 @@ if test "$action" = checkout || test "$mode" = COMMIT || test "$pinned" = true; 
     cd -P -- "$staging/repo"
   else
     tmp=$(mktemp -d)
-    trap 'rm -rf -- "$tmp"' EXIT
     cd -- "$tmp"
   fi
   git_safe -c init.defaultBranch=unborn init -q --object-format="$format"

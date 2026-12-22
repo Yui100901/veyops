@@ -6,7 +6,6 @@ import (
 	"net"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/Yui100901/veyops/internal/targetgit"
 	"github.com/Yui100901/veyops/internal/transport"
@@ -112,14 +111,13 @@ func (h *Host) readGraphEnvironment(ctx context.Context, t Target, env *graphRes
 		if _, err := h.queue.credential(ctx, t, h.vault); err != nil {
 			return nil, nil, ErrLease
 		}
-		private, err := h.checkoutCredentials(ctx, env.project, f.Checkout)
+		remote, err := h.checkoutCredentials(ctx, env.project, t.ID, f.Checkout)
 		if err != nil {
 			return nil, nil, ErrLease
 		}
-		user, password, _ := strings.Cut(strings.TrimSuffix(string(private), "\n"), "\n")
-		clear(private)
+
 		source := f.Checkout.Source
-		loaded, err := targetgit.Environment(c, source.Access.URL, user, password, source.CommitSHA, f.Path)
+		loaded, err := targetgit.EnvironmentWithIdentity(c, source.Access.URL, remote.User, remote.Password, source.CommitSHA, f.Path, remote.SSH)
 		if err != nil {
 			return nil, nil, ErrLease
 		}

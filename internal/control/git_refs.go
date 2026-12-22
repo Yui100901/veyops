@@ -230,11 +230,11 @@ func (q *request) refreshRefs(project, id string, timeout time.Duration) (object
 		return nil, e
 	}
 	before := raw.(object)
-	user, secret, fetchErr := q.checkoutAuth(before)
+	remote, fetchErr := q.repositoryRemote(before)
 	var result snapshot
 	if fetchErr == nil {
 		ctx, cancel := context.WithTimeout(q.Context(), timeout)
-		result, fetchErr = getRefs(ctx, field(before, "clone_url"), user, secret)
+		result, fetchErr = repositoryRefs(ctx, remote)
 		cancel()
 	}
 	raw, e = q.write(operator, false, func(q *request) (any, error) {

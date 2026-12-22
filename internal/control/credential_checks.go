@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Yui100901/veyops/internal/gitssh"
 	"github.com/Yui100901/veyops/internal/registryapi"
 	"github.com/Yui100901/veyops/internal/secrets"
 	"github.com/go-chi/chi/v5"
@@ -31,7 +32,7 @@ func (q *request) checkBinding(id, kind, target string) (usageBinding, error) {
 	query += ",c.type,c.nonce,c.auth_tag,c.ciphertext from "
 	switch kind {
 	case "server":
-		query += "servers s join credentials c on c.id=s.credential_id where s.is_active=1"
+		query += "servers s join credentials c on c.id=s.credential_id where s.is_active=1 and c.type in ('SSH_PASSWORD','SSH_KEY')"
 	case "registry":
 		query += "registries s join credentials c on c.id=s.credential_id where 1=1"
 	case "repo":
@@ -97,6 +98,18 @@ func (b usageBinding) verify(ctx context.Context, kind string, vault *secrets.Va
 			return "UNCONFIRMED"
 		}
 	case "repo":
+		if r["type"] == gitssh.Kind {
+			id, err := gitssh.New(values)
+			if err != nil || !id.Matches(field(r, "clone_url")) {
+				return "FAILED"
+			}
+			if b, e := id.Advertisement(ctx); e == nil {
+				if _, e := advertised(b, ""); e == nil {
+					return "ACCESSIBLE"
+				}
+			}
+			return "FAILED"
+		}
 		address, err := repoURL(field(r, "clone_url"))
 		if err != nil {
 			return "FAILED"
