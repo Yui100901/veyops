@@ -53,7 +53,8 @@ type loginGate struct {
 	nextSweep time.Time
 }
 
-func (g *loginGate) admit(address string) bool {
+func (g *loginGate) admit(address string) bool { return g.admitLimit(address, 15) }
+func (g *loginGate) admitLimit(address string, limit int) bool {
 	host, _, e := net.SplitHostPort(address)
 	if e != nil {
 		host = address
@@ -78,5 +79,5 @@ func (g *loginGate) admit(address string) bool {
 	}
 	b.count++
 	g.entries[host] = b
-	return b.count <= 15
+	return b.count <= limit
 }

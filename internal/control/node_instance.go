@@ -313,6 +313,12 @@ func removeNode(q *request) (any, error) {
 		if _, e = q.exec("update nodes set state='REMOVED',revision=revision+1,updated_at=? where id=?", now(), id); e != nil {
 			return nil, e
 		}
+		if _, e = q.exec("delete from node_identities where node_id=?", id); e != nil {
+			return nil, e
+		}
+		if _, e = q.exec("delete from node_gateway_devices where node_id=?", id); e != nil {
+			return nil, e
+		}
 		if _, e = q.exec("delete from node_credential_refs where node_id=?", id); e != nil {
 			return nil, e
 		}

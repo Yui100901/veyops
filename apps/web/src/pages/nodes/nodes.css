@@ -523,3 +523,25 @@
     max-width: 100%;
   }
 }
+.node-gateway {
+  display: grid;
+  gap: 16px;
+  padding: 16px var(--surface-inset);
+  border-top: 1px solid var(--border);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.node-gateway small {
+  display: block;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.node-one-time {
+  display: block;
+  padding: 15px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #f6fafb;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
