@@ -51,6 +51,9 @@ func (q *request) graphNodeLogs() (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		if chunk.Cleaned {
+			out["cleaned"] = true
+		}
 		out["source"], out["content"], out["nextOffset"] = "TASK", chunk.Content, chunk.Next
 	} else {
 		out["content"] = ""

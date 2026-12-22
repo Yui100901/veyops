@@ -18,6 +18,7 @@ const Window = 256 << 10
 var serverID = regexp.MustCompile("^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$")
 
 type Chunk struct {
+	Cleaned bool   `json:"cleaned,omitempty"`
 	Content string `json:"content"`
 	Next    int64  `json:"nextOffset"`
 }

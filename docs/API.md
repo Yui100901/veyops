@@ -796,3 +796,11 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 | `/legacy-pipelines/:pipelineId/trigger-history` | 旧流水线事件的原始 ID（含 `legacy:` 前缀）、触发器和任务引用 |
 
 旧表 `pipeline_webhooks`、`pipeline_triggers` 和 `pipeline_trigger_history` 随数据库备份恢复。归档接口只读，生产入口仍由执行图的 Webhook 和调度器负责。
+
+### 运行历史与任务日志保留
+
+独立 Go 控制面 `settings` 模块，仅管理员。使用 `GET /run-retention` 读取 `revision`（首次为空字符串）、`projects`、`standalone` 和 `settings`。策略示例为 `{"automatic":false,"defaults":{"history":{"mode":"DISABLED"},"logs":{"mode":"DAYS","value":30}},"projects":{}}`。每个项目 ID 可单独指定 `history`、`logs`，允许 `INHERIT`。两层都允许 `DISABLED`、`DAYS`（1–3650 天）、`LAST`（1–10000 批）。仅后两者可设 `includeFailures:true`。缺省不清理存量。
+
+1. `POST /run-retention/preview` 提交 `{revision,settings}`。返回全系统 `previewHash,groups,history,logs,estimatedBytes,skipped,batchSize`，不修改数据。
+2. `PUT /run-retention` 提交上述请求及 `previewHash`，重新检查并返回新的 `revision,settings`。仅显式开启 `automatic` 后独立 Worker 定期执行。
+3. 以已保存策略重新预览后，`POST /run-retention/execute` 只提交 `{revision,previewHash}`。版本或候选变化返回 409。成功返回本批 `history,logs,deferred,remaining,cursor`，延期请检查文件权限与归属。每轮最多 50 批。已清理的日志返回 `cleaned:true` 和提示内容。计数和保护规则见 [保留说明](go-artifact-retention.md)。

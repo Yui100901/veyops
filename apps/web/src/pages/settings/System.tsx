@@ -1,3 +1,4 @@
+import { RunRetention } from './RunRetention';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import {
@@ -39,6 +40,7 @@ type SystemInfo = Partial<SystemRuntimeDefaults> & {
 export function SystemPage({ user }: { user: User }) {
   const resource = useResource<SystemInfo>('/system');
   const [editing, setEditing] = useInlineEditor<true>();
+  const [retentionOpen, setRetentionOpen] = useState(false);
   const [editingRetention, setEditingRetention] = useState(false);
   const [cleanup, setCleanup] = useState(false);
   const value = resource.data;
@@ -164,9 +166,18 @@ export function SystemPage({ user }: { user: User }) {
             <div className="setting-row">
               <span>
                 <FileClock size={17} />
-                任务日志保留
+                运行历史与任务日志
               </span>
-              <strong>随任务记录保留</strong>
+              {user.role === 'ADMIN' ? (
+                <button
+                  className="button secondary small edit-action"
+                  onClick={() => setRetentionOpen(true)}
+                >
+                  保留策略与清理
+                </button>
+              ) : (
+                <strong>按管理员设置保留</strong>
+              )}
             </div>
             {user.role === 'ADMIN' && (
               <div className="setting-row">
@@ -230,6 +241,9 @@ export function SystemPage({ user }: { user: User }) {
       </div>
       <AISettings user={user} />
       <FailureHandlingSettings user={user} />
+      {retentionOpen && user.role === 'ADMIN' && (
+        <RunRetention onClose={() => setRetentionOpen(false)} />
+      )}
       {editingRetention && <ArtifactRetentionPolicy onClose={() => setEditingRetention(false)} />}
       {cleanup && <ArtifactCleanup onClose={() => setCleanup(false)} onPruned={resource.reload} />}
     </>

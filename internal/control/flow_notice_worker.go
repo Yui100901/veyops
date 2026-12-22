@@ -29,31 +29,44 @@ type flowIncident struct {
 	Verification bool   `json:"verification,omitempty"`
 }
 
-// The terminal run, not each GRAPH_MODULE task, is the durable source. A
-// manual retry is a new run. Original batch members share one result, as
-// do all the targets in a single automatic delivery. Never notify for an
-// approval or a submitted/partly running group.
-func (q *request) pendingFlowResults() ([]object, error) {
+// Both the notification worker and retention use the same eligibility
+// window so that a delayed sweep cannot lose a pending result.
+func (q *request) flowSubscriptionWindows() (map[string]int64, error) {
 	subscribers, err := q.rows(`select s.value_json from system_settings s join users u on s.key=?||u.id where u.status='ACTIVE'`, flowSubscriptionPrefix)
 	if err != nil {
 		return nil, err
 	}
-	projects := []string{}
-	first := int64(0)
+	windows := map[string]int64{}
 	for _, user := range subscribers {
 		var subs []flowSubscription
 		if err = json.Unmarshal([]byte(field(user, "value_json")), &subs); err != nil {
 			return nil, err
 		}
 		for _, s := range subs {
-			projects = append(projects, s.Project)
-			if first == 0 || s.Since < first {
-				first = s.Since
+			if first, ok := windows[s.Project]; !ok || s.Since < first {
+				windows[s.Project] = s.Since
 			}
 		}
 	}
-	if len(projects) == 0 {
-		return nil, nil
+	return windows, nil
+}
+
+// The terminal run, not each GRAPH_MODULE task, is the durable source. A
+// manual retry is a new run. Original batch members share one result, as
+// do all the targets in a single automatic delivery. Never notify for an
+// approval or a submitted/partly running group.
+func (q *request) pendingFlowResults() ([]object, error) {
+	windows, err := q.flowSubscriptionWindows()
+	if err != nil || len(windows) == 0 {
+		return nil, err
+	}
+	projects := make([]string, 0, len(windows))
+	var first int64
+	for project, since := range windows {
+		if len(projects) == 0 || since < first {
+			first = since
+		}
+		projects = append(projects, project)
 	}
 	aggregate := "json_group_array(r.id)"
 	if q.api.Database.Dialect == "postgres" {

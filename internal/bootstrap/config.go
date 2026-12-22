@@ -258,7 +258,8 @@ func serve(ctx context.Context, standalone bool) error {
 					periodicScan(3*time.Second, api.GraphTriggerSweep()),
 					periodicScan(5*time.Second, api.AgentFailureSweep(queue.CheckOwner)),
 					periodicScan(3*time.Second, api.ArtifactCleanupSweep(queue.CheckOwner)),
-					periodicScan(time.Hour, api.RetiredArchiveSweep()))
+					periodicScan(time.Hour, api.RetiredArchiveSweep()),
+					periodicScan(time.Hour, api.RunRetentionSweep(queue.CheckOwner)))
 				if modules["notification-inbox"] {
 					worker.Maintenance = append(worker.Maintenance, periodicScan(5*time.Second, api.FlowNoticeSweep(queue.CheckOwner)))
 				}

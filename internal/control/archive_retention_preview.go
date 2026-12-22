@@ -168,6 +168,9 @@ func (q *request) deploymentAndTaskArtifacts() (map[string]bool, error) {
 		ids[identity(at(p, "graphModule", "shell", "artifact", "instanceId"))] = true
 		ids[identity(at(p, "simplifiedAction", "plan", "workspaceSource", "artifactId"))] = true
 	}
+	if err := q.protectNativeDelivery(ids, nil, now()); err != nil {
+		return nil, err
+	}
 	return ids, q.protectArchiveDeployments(ids)
 }
 

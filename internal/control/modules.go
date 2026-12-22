@@ -209,6 +209,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	}
 	if m["settings"] {
 		a.settingsRoutes(r, version)
+		a.runRetentionRoutes(r)
 		a.artifactCatalogRoutes(r)
 		a.route(r, "GET", "artifact-retention/jobs/{id}", 200, admin, (*request).cleanupJob)
 		a.route(r, "POST", "artifact-retention/jobs/{id}/retry", 201, admin, (*request).cleanupJob)
