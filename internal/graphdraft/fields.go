@@ -136,6 +136,16 @@ func checkSimplifiedFields(n Object) error {
 	if reason != "" {
 		return dtoNodeIssue(n, "stepVersion", reason)
 	}
+	if c := publicationMap(n["resourceQuery"]); c != nil {
+		if step.Editor != "QUERY" || flowsteps.Sensitive(c["contains"]) || hasPlainCredential(str(c, "contains")) {
+			return dtoNodeIssue(n, "resourceQuery", "请核对查询设置并移除敏感条件")
+		}
+	}
+	if c := publicationMap(n["resourceSignal"]); c != nil {
+		if step.Editor != "SIGNAL" || !flowsteps.PublicKey(str(c, "ruleKey")) || flowsteps.Sensitive(c["title"]) || hasPlainCredential(str(c, "title")) {
+			return dtoNodeIssue(n, "resourceSignal", "请核对规则键并移除敏感内容")
+		}
+	}
 	if c := publicationMap(n["resourceAction"]); c != nil {
 		if step.Type != "RESOURCE_ACTION" {
 			return dtoNodeIssue(n, "resourceAction", "此步骤不接受资源行为设置")

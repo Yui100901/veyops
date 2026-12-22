@@ -36,7 +36,7 @@ func (a *API) RunResource(ctx context.Context, tx *sql.Tx, r graphadvance.Resour
 	q.tx = tx
 	q.user.ID = r.Actor
 	if r.Definition["type"] != "RESOURCE_ACTION" {
-		return graphadvance.ResourceResult{}, graphadvance.ErrUnsupported
+		return q.observeResource(r)
 	}
 	if r.Task != "" {
 		return q.observeFlowAction(r)

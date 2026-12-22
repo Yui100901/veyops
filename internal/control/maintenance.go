@@ -38,6 +38,19 @@ func (q *request) windowCoverage(o object) (windowCoverage, error) {
 	eligible := "id=? and is_active=1"
 	hosts := "select h.id,h.name from servers h where h.is_active=1 and h.id=?"
 	switch c.Kind {
+	case "NODE":
+		if !q.api.Plan.Has("nodes") {
+			return c, grantDenied()
+		}
+		rows, e := q.rows("select name from nodes where id=? and server_id is null and state<>'REMOVED'", c.ID)
+		if e != nil {
+			return c, e
+		}
+		if len(rows) != 1 {
+			return c, reject(404, "设备不存在或已移除")
+		}
+		c.Name = field(rows[0], "name")
+		return c, nil
 	case "GROUP":
 		table = "server_groups"
 		eligible = "id=?"
@@ -164,7 +177,7 @@ func (a *API) maintenanceWindows(r chi.Router) {
 		if selectionHash(c) != field(o, "revision") {
 			return nil, reject(409, "覆盖范围已更改，请重新预览")
 		}
-		if len(c.Servers) == 0 {
+		if c.Kind != "NODE" && len(c.Servers) == 0 {
 			return nil, reject(400, "分组中没有启用的服务器")
 		}
 		at := now()

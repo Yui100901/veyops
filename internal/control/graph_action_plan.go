@@ -153,7 +153,10 @@ func actionPin(p nodeActionPlan, n object) string {
 }
 
 func (q *request) flowResourcePins(in graphStart, flow object, authoring bool) (object, error) {
-	pins := object{}
+	pins, e := q.observationPins(in, flow)
+	if e != nil {
+		return nil, e
+	}
 	for _, raw := range items(flow["nodes"]) {
 		n := obj(raw)
 		if n["type"] != "RESOURCE_ACTION" {

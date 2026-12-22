@@ -1,6 +1,7 @@
 import { WaitReceipt } from '../WaitSettings';
 import { ReadReceipt } from '../RuntimeReads';
 import type { ReadEvidence } from '../execution-graph-definition';
+import { ObservationReceipt, type AlertCycle } from '../ObservationSettings';
 import { ActionReceipt } from '../ResourceActionSettings';
 import { StepFields } from '../StepProvider';
 import { RunExecutionEvidence, type ExecutionEvidence } from './RunExecutionEvidence';
@@ -80,6 +81,7 @@ import './execution-graph-history.css';
 import '../execution-graph.css';
 
 interface RunNode {
+  alert?: AlertCycle;
   canConfirm?: boolean;
   nodeId: string;
   name: string;
@@ -935,6 +937,14 @@ export function ExecutionGraphRunDetails({
                         {n.readEvidence && (
                           <ReadReceipt evidence={n.readEvidence} branch={n.output?.branchId} />
                         )}
+                        {n.output && !!(n.output.queryAt || n.output.disposition) && (
+                          <ObservationReceipt
+                            projectId={projectId}
+                            run={item.id}
+                            output={n.output}
+                            alert={n.alert}
+                          />
+                        )}
                         {n.type === 'RESOURCE_ACTION' && (
                           <ActionReceipt output={n.output} task={n.taskId ?? undefined} />
                         )}
@@ -1105,6 +1115,23 @@ export function ExecutionGraphRunDetails({
                           values={n.output}
                           omit={[
                             ...(n.type === 'RESOURCE_ACTION' ? ['operations', 'batches'] : []),
+                            ...(n.output?.queryAt
+                              ? [
+                                  'matches',
+                                  'sampleId',
+                                  'capability',
+                                  'nodeId',
+                                  'observedAt',
+                                  'queryAt',
+                                  'receivedAt',
+                                  'from',
+                                  'limit',
+                                  'quality',
+                                  'freshness',
+                                  'unit',
+                                  'type',
+                                ]
+                              : []),
                             ...(n.output?.scope ? ['scope', 'scopeHash', 'review', 'actorId'] : []),
                             ...(isReleaseNode(n) || n.type === 'HEALTH_CHECK' ? ['release'] : []),
                             ...(item.simplified && n.type === 'CHECKOUT'

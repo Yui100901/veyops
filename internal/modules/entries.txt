@@ -116,3 +116,4 @@ table logs resource_log_offsets resource_log_entries resource_log_rules resource
 timer logs ExtractLogs
 subscription logs device.log
 table actions node_action_batches
+table notifications resource_alert_cycles resource_signal_receipts

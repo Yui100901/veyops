@@ -14,6 +14,7 @@ type ResourceRequest struct {
 	Version, At, Deadline                        int64
 	Cancel, Expired                              bool
 	Definition, Inputs, Pin, Previous, Trigger   object
+	Query, Evidence                              object
 }
 type ResourceResult struct {
 	Status, Message, Task string
@@ -47,6 +48,17 @@ func (run *execution) resourceStep(ctx context.Context, tx *sql.Tx, n *nodeRun, 
 	req := ResourceRequest{Project: run.project, Entry: run.flow, Run: run.id, Actor: run.owner, Node: n.key, Step: n.id, Task: n.task.String,
 		Version: run.version, At: now, Deadline: deadline, Cancel: run.status == "CANCEL_REQUESTED", Expired: run.timedOut || deadline > 0 && deadline <= now && run.status != "CANCEL_REQUESTED",
 		Definition: def, Inputs: values, Pin: obj(run.resources[n.key]), Previous: previous, Trigger: run.trigger}
+	if source := text(obj(def["resourceSignal"])["queryId"]); source != "" {
+		producer := run.nodes[source]
+		if producer == nil || producer.status != "SUCCESS" || run.route.steps[source].Editor != "QUERY" {
+			return n.write(ctx, tx, "FAILED", "上游查询未执行，不能发送通知。", nil, start, millis(now), nil)
+		}
+		req.Query = run.route.nodes[source]
+		req.Evidence, err = producer.waitingOutput()
+		if err != nil {
+			return err
+		}
+	}
 	result, err := run.resource(ctx, tx, req)
 	if err != nil {
 		return err

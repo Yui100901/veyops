@@ -59,6 +59,7 @@ import {
   SimplifiedText,
 } from './SimplifiedFlowSettings';
 import { WaitSettings } from '../WaitSettings';
+import { ObservationSettings } from '../ObservationSettings';
 import { ResourceActionSettings } from '../ResourceActionSettings';
 import { RuntimeReads, RuleEditor } from '../RuntimeReads';
 import { StepFields, useStepCatalog, stepOf } from '../StepProvider';
@@ -222,7 +223,7 @@ export function ProjectGraphEditor({
   const steps = catalog.data?.steps;
   const fields = steps?.filter(
     (s, i) =>
-      ['FIELDS', 'RESOURCE'].includes(s.editor) &&
+      ['FIELDS', 'RESOURCE', 'QUERY', 'SIGNAL'].includes(s.editor) &&
       !s.unavailable &&
       !s.historical &&
       steps.findIndex((x) => x.type === s.type) === i,
@@ -1426,7 +1427,13 @@ export function ProjectGraphEditor({
                     patch={canEdit ? patch : undefined}
                   />
                 )}
-                {stepOf(catalog.data, inspected)?.editor === 'RESOURCE' ? (
+                {['QUERY', 'SIGNAL'].includes(stepOf(catalog.data, inspected)?.editor ?? '') ? (
+                  <ObservationSettings
+                    canvas={canvas}
+                    node={inspected}
+                    patch={canEdit ? patch : undefined}
+                  />
+                ) : stepOf(catalog.data, inspected)?.editor === 'RESOURCE' ? (
                   <ResourceActionSettings node={inspected} patch={canEdit ? patch : undefined} />
                 ) : stepOf(catalog.data, inspected)?.editor === 'WAIT' ? (
                   <WaitSettings node={inspected} patch={canEdit ? patch : undefined} />

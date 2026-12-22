@@ -29,7 +29,7 @@ const typeLabel = { NUMBER: '数值', TEXT: '文本', BOOLEAN: '布尔值' };
 const readID = (r: Pick<RuntimeRead, 'from' | 'key' | 'nodeId'>) =>
   [r.from, r.nodeId, r.key].join('/');
 
-function upstream(canvas: GraphCanvas, node: GraphNode) {
+export function upstream(canvas: GraphCanvas, node: GraphNode) {
   const seen = new Set([node.id]);
   const queue = [node.id];
   for (const to of queue)

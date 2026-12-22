@@ -39,6 +39,12 @@ func validateReads(flow Object, ordered []Object) Object {
 		ancestors[id] = a
 		step, _ := flowsteps.Resolve(n, nil)
 		steps[id] = step
+		if step.Editor == "SIGNAL" {
+			src := str(publicationMap(n["resourceSignal"]), "queryId")
+			if !a[src] || steps[src].Editor != "QUERY" {
+				return executionDiagnostic(flow, n, "resourceSignal", "请选择当前入口上游的属性、指标或日志查询")
+			}
+		}
 		fail := func(msg string) Object { return executionDiagnostic(flow, n, "reads", msg) }
 		bindings := list(n, "reads")
 		branch := publicationMap(n["branch"])
@@ -147,7 +153,7 @@ func validateReads(flow Object, ordered []Object) Object {
 func ValidReads(flow Object) bool {
 	if !slices.ContainsFunc(list(flow, "nodes"), func(raw any) bool {
 		n := publicationMap(raw)
-		if n["reads"] != nil {
+		if n["reads"] != nil || n["resourceSignal"] != nil {
 			return true
 		}
 		for _, c := range list(publicationMap(n["branch"]), "cases") {

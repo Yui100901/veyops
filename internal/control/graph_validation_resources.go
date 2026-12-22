@@ -109,7 +109,7 @@ func (q *request) graphValidationResources(definition object) ([]object, error) 
 				if n == nil {
 					n = start
 				}
-				return []object{validationIssue(flow, n, "resourceAction", issue.message)}, nil
+				return []object{validationIssue(flow, n, field(issue.planIssue, "fieldId"), issue.message)}, nil
 			}
 			return nil, e
 		}

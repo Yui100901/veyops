@@ -4,6 +4,12 @@ import type { SimplifiedFinish, SimplifiedStart, simplifiedModel } from './simpl
 export const graphNodeLabels = {
   START: '开始',
   LOG: '记录日志',
+  READ_PROPERTY: '读取节点属性',
+  QUERY_METRIC: '统计指标',
+  QUERY_LOGS: '查询异常日志',
+  OPEN_ALERT: '创建站内告警',
+  RESOLVE_ALERT: '恢复站内告警',
+  NOTIFY: '发送站内通知',
   RESOURCE_ACTION: '执行资源行为',
   CONFIRM: '人工确认',
   ITERATE: '有界检查',
@@ -40,6 +46,12 @@ export const graphOperations = Object.keys(graphNodeLabels).filter(
       'CONDITION',
       'SWITCH',
       'LOG',
+      'READ_PROPERTY',
+      'QUERY_METRIC',
+      'QUERY_LOGS',
+      'OPEN_ALERT',
+      'RESOLVE_ALERT',
+      'NOTIFY',
       'RESOURCE_ACTION',
       'CONFIRM',
       'ITERATE',
@@ -236,7 +248,34 @@ export type ResourceAction = {
     dynamic?: { groupId: string; typeId: string; tags?: string[] };
   };
 };
+export interface QueryGrant {
+  grantId: string;
+  name: string;
+  purpose: 'READ' | 'LOG';
+  capability: { id: string; version: number };
+  nodes: { id: string; name: string }[];
+  fields: { key: string; type: string; label: string; unit?: string }[];
+  audience: { id: string; name: string; nodes: string[]; fields?: string[] }[];
+}
+export type ResourceQuery = {
+  grantId: string;
+  nodeId: string;
+  field?: string;
+  level?: string;
+  contains?: string;
+  maxAgeSeconds?: number;
+  aggregate?: 'AVG' | 'MIN' | 'MAX' | 'LAST';
+  windowSeconds?: number;
+  limit?: number;
+};
+export type ResourceSignal = {
+  queryId: string;
+  ruleKey: string;
+  title: string;
+  recipientIds?: string[];
+};
 export interface GraphCatalog {
+  queryGrants?: QueryGrant[];
   actionGrants?: ActionGrant[];
   eventFields?: Record<string, DataType>;
   projectFields?: string[];
@@ -383,6 +422,8 @@ export type Iteration = {
   value: string;
 };
 export interface GraphNode {
+  resourceQuery?: ResourceQuery;
+  resourceSignal?: ResourceSignal;
   resourceAction?: ResourceAction;
   confirmation?: Confirmation;
   iteration?: Iteration;

@@ -155,6 +155,7 @@ var increments = [][]string{
 	{"012-resource-events"},
 	{"013-resource-logs"},
 	{"014-node-batches"},
+	{"015-resource-alerts"},
 }
 
 func (s *Store) verifyShape(ctx context.Context, tx *sql.Tx, version int) error {
