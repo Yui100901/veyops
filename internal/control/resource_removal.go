@@ -135,12 +135,19 @@ func (a *API) targetResourceRoutes(r chi.Router) {
 		a.route(r, "GET", path+"/{id}", 200, signed, func(q *request) (any, error) { return q.targetDetail(kind, chi.URLParam(q.Request, "id")) })
 		a.route(r, "GET", path+"/{id}/project-references", 200, signed, func(q *request) (any, error) {
 			id := chi.URLParam(q.Request, "id")
+			if kind == "SERVER_GROUP" {
+				if _, err := q.nodeGroup(id, true); err != nil {
+					return nil, err
+				}
+			}
 			if e := q.resourceExists(kind, id, false); e != nil {
 				return nil, e
 			}
 			return q.targetReferences(kind, id, false)
 		})
-		a.route(r, "DELETE", path+"/{id}", 200, admin, func(q *request) (any, error) { return q.removeReferenced(kind, chi.URLParam(q.Request, "id")) })
+		if kind == "SERVER" {
+			a.route(r, "DELETE", path+"/{id}", 200, admin, func(q *request) (any, error) { return q.removeReferenced(kind, chi.URLParam(q.Request, "id")) })
+		}
 	}
 }
 

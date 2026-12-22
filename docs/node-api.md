@@ -78,3 +78,9 @@
   "bindings": [{ "id": "power.offAfter", "version": 1, "limits": { "minutes": { "min": 1, "max": 30 } } }]
 }
 ```
+
+## 节点组
+
+`GET /node-groups` 和 `GET /node-groups/{id}` 返回完整有序的 `nodeIds`、`memberCount`、类型分布 `types`、`composition`、`revision` 和 `memberRevision`。组构成可能为 `EMPTY`、`SINGLE_TYPE` 或 `MIXED`。暂停和待配置均计入成员，移除才退出分组。
+
+`POST /node-groups` 提交 `name`、可选 `description` 和完整的 `nodeIds`。可以为空，最多 100 个不同的节点，重复 ID 保留首次位置。`PATCH /node-groups/{id}` 另传 `expectedRevision`。仅名称或说明变化不更新成员修订。删除使用 `DELETE /node-groups/{id}?expectedRevision=…`，先检查基线、计划和项目引用。原 `/server-groups` 仅支持空组及纯服务器组。保存成员不要求 SSH 配置。
