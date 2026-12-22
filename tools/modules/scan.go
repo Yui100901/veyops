@@ -173,27 +173,24 @@ func (r *report) file(path string, src any) error {
 				}
 			}
 		case *ast.CallExpr:
-			fun, ok := x.Fun.(*ast.Ident)
-			if !ok || fun.Name != "periodicScan" || !strings.HasPrefix(path, "internal/bootstrap/") {
+			if !strings.HasPrefix(path, "internal/bootstrap/") {
+				break
+			}
+			if ident, ok := x.Fun.(*ast.Ident); ok && ident.Name == "periodicScan" && path != "internal/bootstrap/periodic.go" {
+				err = fmt.Errorf("%s: timer bypasses scanSet", fs.Position(x.Pos()))
+				break
+			}
+			fun, ok := x.Fun.(*ast.SelectorExpr)
+			if !ok || fun.Sel.Name != "add" {
+				break
+			}
+			id, ok := fun.X.(*ast.Ident)
+			if !ok || id.Name != "scans" {
 				break
 			}
 			var name string
 			if lit, ok := x.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
 				name, _ = strconv.Unquote(lit.Value)
-			}
-			if name == "" {
-				ast.Inspect(x.Args[len(x.Args)-1], func(n ast.Node) bool {
-					if s, ok := n.(*ast.SelectorExpr); ok && name == "" && s.Sel.Name != "Context" {
-						name = s.Sel.Name
-						switch name {
-						case "Tick":
-							name = "GraphTick"
-						case "Sweep":
-							name = "DependencyCacheSweep"
-						}
-					}
-					return name == ""
-				})
 			}
 			if modules.Owner("timer", name) == "" {
 				err = fmt.Errorf("%s: unowned timer %s", fs.Position(x.Pos()), name)

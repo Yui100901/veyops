@@ -14,6 +14,7 @@ import (
 	"github.com/Yui100901/veyops/internal/buildreport"
 	"github.com/Yui100901/veyops/internal/depcache"
 	"github.com/Yui100901/veyops/internal/imagearchive"
+	"github.com/Yui100901/veyops/internal/modules"
 	"github.com/Yui100901/veyops/internal/serverqueue"
 	"github.com/Yui100901/veyops/internal/store"
 	"github.com/Yui100901/veyops/internal/tasknotice"
@@ -29,6 +30,7 @@ const ownerKey = "worker:sqlite-owner"
 const prefix = "go-worker/"
 
 type Queue struct {
+	Plan               *modules.Plan
 	NodeActions        NodeActions
 	CheckNodeCommand   func(context.Context, *sql.Tx, string, []byte) error
 	ServiceProtection  bool
@@ -157,7 +159,10 @@ func (q *Queue) imageDownloadTask() string {
 func (q *Queue) eligible() string {
 	// Graph and AI tasks retain their domain-specific finalization. Ordinary
 	// scheduled snapshots join this queue when their scheduler is enabled.
-	kinds := "'COMMAND','OPERATION_PLAN'"
+	kinds := "null"
+	if q.Plan.Has("operations") {
+		kinds += " ,'COMMAND','OPERATION_PLAN'"
+	}
 	if q.AppTransfers {
 		kinds += ",'APP_TRANSFER'"
 	}

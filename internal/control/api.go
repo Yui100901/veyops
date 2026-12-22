@@ -17,6 +17,7 @@ import (
 
 	"github.com/Yui100901/veyops/internal/addressprobe"
 	"github.com/Yui100901/veyops/internal/graphadvance"
+	"github.com/Yui100901/veyops/internal/modules"
 	"github.com/Yui100901/veyops/internal/secrets"
 	"github.com/Yui100901/veyops/internal/store"
 	"github.com/Yui100901/veyops/internal/transport"
@@ -25,6 +26,7 @@ import (
 )
 
 type API struct {
+	Plan              *modules.Plan
 	ChatClosing       <-chan struct{}
 	chatSlots         chan struct{}
 	packageTickets    packageTickets

@@ -197,11 +197,31 @@ func (p *Plan) Degraded() map[string][]string {
 	}
 	return missing
 }
-func (p *Plan) Allows(kind, name string) bool { return p == nil || p.Has(Owner(kind, name)) }
+func (p *Plan) Allows(kind, name string) bool {
+	if p == nil {
+		return true
+	}
+	if !p.Has(Owner(kind, name)) {
+		return false
+	}
+	switch kind + " " + name {
+	case "timer FlowNoticeSweep", "subscription flow.notice":
+		return p.Has("flows")
+	case "timer AgentFailureSweep", "subscription task.failure":
+		return p.Has("delivery") && p.Has("operations")
+	case "task NODE_ACTION", "subscription node.receipt":
+		return p.Has("https")
+	case "subscription node.report":
+		return p.Has("https")
+	case "tool manage_image":
+		return p.Has("operations")
+	}
+	return true
+}
 func (p *Plan) Bindings(kind string) []string {
 	out := []string{}
 	for _, b := range Entries() {
-		if b.Kind == kind && p.Has(b.Owner) {
+		if b.Kind == kind && p.Allows(kind, b.Name) {
 			out = append(out, b.Name)
 		}
 	}

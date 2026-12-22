@@ -15,6 +15,7 @@ import	internal/bootstrap/build_args.go	core	buildargs	delivery	buildargs.API	5	
 import	internal/bootstrap/config.go	core	control	core	control.API	10	1
 import	internal/bootstrap/config.go	core	depcache	delivery	depcache.API	5	1
 import	internal/bootstrap/config.go	core	graphadvance	flows	graphadvance.API	5	1
+import	internal/bootstrap/config.go	core	modules	core	modules.API	10	1
 import	internal/bootstrap/config.go	core	registryapi	containers	registryapi.API	10	1
 import	internal/bootstrap/config.go	core	secrets	credentials	secrets.API	2	1
 import	internal/bootstrap/config.go	core	store	core	store.API	10	1
@@ -22,10 +23,13 @@ import	internal/bootstrap/config.go	core	taskworker	core	taskworker.API	10	1
 import	internal/bootstrap/decisions.go	core	rundecision	flows	rundecision.API	5	1
 import	internal/bootstrap/handoff.go	core	control	core	control.API	10	1
 import	internal/bootstrap/handoff.go	core	graphadvance	flows	graphadvance.API	5	1
+import	internal/bootstrap/handoff.go	core	modules	core	modules.API	10	1
 import	internal/bootstrap/handoff.go	core	taskworker	core	taskworker.API	10	1
 import	internal/bootstrap/http.go	core	catalog	resources	catalog.API	2	1
 import	internal/bootstrap/http.go	core	contract	core	contract.API	10	1
+import	internal/bootstrap/http.go	core	modules	core	modules.API	10	1
 import	internal/bootstrap/http.go	core	store	core	store.API	10	1
+import	internal/bootstrap/periodic.go	core	modules	core	modules.API	10	1
 import	internal/bootstrap/release_journal.go	core	releasejournal	delivery	releasejournal.API	5	1
 import	internal/bootstrap/routes.go	core	control	core	control.API	10	1
 import	internal/buildargs/resolve.go	delivery	store	core	store.API	10	1
@@ -64,6 +68,7 @@ import	internal/control/agent_source.go	ai	secrets	credentials	secrets.API	2	1
 import	internal/control/agent_source_apply.go	ai	gitmetadata	delivery	gitmetadata.API	5	1
 import	internal/control/api.go	core	addressprobe	monitor	addressprobe.API	9	1
 import	internal/control/api.go	core	graphadvance	flows	graphadvance.API	5	1
+import	internal/control/api.go	core	modules	core	modules.API	10	1
 import	internal/control/api.go	core	secrets	credentials	secrets.API	2	1
 import	internal/control/api.go	core	store	core	store.API	10	1
 import	internal/control/api.go	core	transport	core	transport.API	10	1
@@ -288,6 +293,7 @@ import	internal/control/package_targets.go	containers	dockerendpoint	containers	
 import	internal/control/package_targets.go	containers	transport	core	transport.API	10	1
 import	internal/control/plan_graph.go	operations	graphdraft	flows	graphdraft.API	5	1
 import	internal/control/plan_runtime.go	operations	taskworker	core	taskworker.API	10	1
+import	internal/control/product.go	core	modules	core	modules.API	10	1
 import	internal/control/project_artifact.go	projects	registryapi	containers	registryapi.API	10	1
 import	internal/control/project_reads.go	projects	catalog	resources	catalog.API	2	1
 import	internal/control/project_variables.go	projects	secrets	credentials	secrets.API	2	1
@@ -448,6 +454,7 @@ import	internal/taskworker/protection.go	delivery	tasklog	core	tasklog.API	10	1
 import	internal/taskworker/queue.go	core	buildreport	delivery	buildreport.API	5	1
 import	internal/taskworker/queue.go	core	depcache	delivery	depcache.API	5	1
 import	internal/taskworker/queue.go	core	imagearchive	containers	imagearchive.API	10	1
+import	internal/taskworker/queue.go	core	modules	core	modules.API	10	1
 import	internal/taskworker/queue.go	core	serverqueue	servers	serverqueue.API	2	1
 import	internal/taskworker/queue.go	core	store	core	store.API	10	1
 import	internal/taskworker/queue.go	core	tasknotice	notifications	tasknotice.API	9	1
@@ -465,6 +472,8 @@ read	internal/agentreceipt/receipt.go#Apply	ai	system_settings	core	core.Query	1
 read	internal/agentreceipt/receipt.go#Apply	ai	users	access	access.Query	2	1
 read	internal/artifactretention/candidates.go#LoadPolicies	delivery	system_settings	core	core.Query	10	1
 read	internal/backup/apps.go#appCatalog	core	docker_app_packages	containers	containers.Query	10	1
+read	internal/bootstrap/handoff.go#checkProductHandoff	core	execution_flow_runs	flows	flows.Query	5	1
+read	internal/bootstrap/handoff.go#checkProductHandoff	core	execution_graph_trigger_events	flows	flows.Query	5	1
 read	internal/buildargs/resolve.go#Resolve	delivery	project_environment_set_variables	projects	projects.Query	8	1
 read	internal/buildargs/resolve.go#Resolve	delivery	project_environment_sets	projects	projects.Query	8	1
 read	internal/buildargs/resolve.go#Resolve	delivery	projects	projects	projects.Query	8	1
@@ -477,7 +486,7 @@ read	internal/catalog/projects.go#Projects	resources	services	delivery	delivery.
 read	internal/catalog/projects.go#cards	resources	services	delivery	delivery.Query	5	1
 read	internal/catalog/read.go#page	resources	projects	projects	projects.Query	8	1
 read	internal/catalog/read.go#page	resources	services	delivery	delivery.Query	5	1
-read	internal/catalog/search.go#Search	resources	projects	projects	projects.Query	8	1
+read	internal/catalog/search.go#SearchEnabled	resources	projects	projects	projects.Query	8	1
 read	internal/catalog/server_delivery.go#ServerDeliveries	resources	artifact_sources	delivery	delivery.Query	5	1
 read	internal/catalog/server_delivery.go#ServerDeliveries	resources	artifacts	delivery	delivery.Query	5	1
 read	internal/catalog/server_delivery.go#ServerDeliveries	resources	deployment_records	delivery	delivery.Query	5	1

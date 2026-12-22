@@ -20,6 +20,9 @@ type operationSubmission struct {
 // The server-row lock and monotonically increasing timestamp are shared with both
 // the Nest queue and flow submissions; always acquire multiple rows in ID order.
 func (q *request) enqueueOperation(in operationSubmission) (string, error) {
+	if !q.api.Plan.Allows("task", in.kind) {
+		return "", reject(409, "该任务所属模块未启用")
+	}
 	if len(in.targets) == 0 && in.kind != "IMAGE_REBUILD" {
 		return "", reject(400, "请选择至少一台服务器")
 	}

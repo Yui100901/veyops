@@ -28,6 +28,9 @@ func ImageLabel(ref, id string) string {
 	return digest.ReplaceAllString(runTag.ReplaceAllString(ref, ":run-$1"), "$1…")
 }
 func (s Reader) Search(ctx context.Context, term, kind string) (Row, error) {
+	return s.SearchEnabled(ctx, term, kind, func(string) bool { return true })
+}
+func (s Reader) SearchEnabled(ctx context.Context, term, kind string, enabled func(string) bool) (Row, error) {
 	term = strings.ToLower(strings.TrimSpace(term))
 	if term == "" {
 		return Row{"items": []Row{}, "hasMore": false}, nil
@@ -41,6 +44,9 @@ func (s Reader) Search(ctx context.Context, term, kind string) (Row, error) {
 	}
 	parts := make([]string, 0, len(kinds))
 	for _, k := range kinds {
+		if !enabled(k) {
+			continue
+		}
 		// The default result set has exactly one route for each object.
 		// Existing server hits retain their dedicated tools. Explicit legacy
 		// group searches still only return server-compatible groups.
@@ -59,6 +65,9 @@ func (s Reader) Search(ctx context.Context, term, kind string) (Row, error) {
 			q = strings.ReplaceAll(q, "r.image_repository || ':' || r.image_tag", "cast(null as text)")
 		}
 		parts = append(parts, q)
+	}
+	if len(parts) == 0 {
+		return Row{"items": []Row{}, "hasMore": false}, nil
 	}
 	q := `with visible_projects as (select p.id,p.name,p.slug from projects p where ` + visible + `), hits as (` + strings.Join(parts, " union all ") + `) select kind,id,name,identifier,"projectId","projectName",image_context from hits order by priority,case when kind='ARTIFACT_VERSION' then 1 else 0 end,lower(name),kind,id limit 31`
 	e := escaped(term)

@@ -142,6 +142,9 @@ func (q *request) agentAttachment(ref object) (object, error) {
 		"ARTIFACT_DEFINITION": "id,name,slug,kind from project_artifact_definitions",
 		"ENVIRONMENT_SET":     "id,name,revision from project_environment_sets",
 	}
+	if !q.api.Plan.Resource(field(ref, "kind")) {
+		return nil, reject(403, "关注资源所属模块未启用")
+	}
 	projection, ok := cols[field(ref, "kind")]
 	if !ok {
 		return nil, reject(400, "无法读取此类型的关注资源")

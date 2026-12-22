@@ -92,3 +92,11 @@ table operations command_template_versions command_templates config_file_changes
 table projects project_addresses project_environment_set_variables project_environment_sets project_variables projects
 table servers servers
 table telemetry node_report_latest node_reports
+
+resource projects PROJECT ENVIRONMENT_SET
+resource delivery SERVICE ARTIFACT_DEFINITION ARTIFACT_VERSION REPOSITORY
+resource servers SERVER SERVER_GROUP
+resource nodes NODE NODE_GROUP
+resource containers DOCKER_IMAGE
+resource operations OPERATION_PLAN
+resource core TASK

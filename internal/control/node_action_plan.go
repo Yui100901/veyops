@@ -114,6 +114,9 @@ func (p *nodeActionPlan) summary() object {
 
 func (q *request) planNodeAction(intent nodeActionIntent) (nodeActionPlan, error) {
 	p := nodeActionPlan{Intent: intent, Actor: q.user.ID, Role: q.user.Role, Kind: "NODE_ACTION"}
+	if !q.api.Plan.Has("actions") {
+		return p, reject(409, "节点控制模块未启用")
+	}
 	var group nodeGroup
 	if intent.RetryOf != "" {
 		var err error
@@ -208,7 +211,13 @@ func (q *request) planNodeAction(intent nodeActionIntent) (nodeActionPlan, error
 	if err != nil {
 		return p, err
 	}
+	if !c.Builtin && !q.api.Plan.Has("https") {
+		return p, reject(409, "HTTPS 线路未启用")
+	}
 	if c.Builtin {
+		if !q.api.Plan.Has("operations") {
+			return p, reject(409, "运维命令模块未启用")
+		}
 		targets, err := q.sshTargets(ids)
 		if err != nil {
 			return p, err

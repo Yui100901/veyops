@@ -33,7 +33,7 @@ func (q *request) agentPolicies() (any, error) {
 		scope["mode"] = row["mode"]
 		if row["project_id"] == nil {
 			system, configured = scope, true
-		} else {
+		} else if q.api.Plan.Has("projects") {
 			scope["projectId"] = row["project_id"]
 			projects = append(projects, scope)
 		}
@@ -46,6 +46,9 @@ func (q *request) saveAgentPolicy() (any, error) {
 		"approvedPipelineHashes", "allowedActions", "deniedActions", "requireConfirmActions", "actionRules")
 	if err != nil {
 		return nil, err
+	}
+	if !q.api.Plan.Has("projects") && (body["projectId"] != nil || len(items(body["projectIds"])) > 0) {
+		return nil, reject(409, "项目模块未启用")
 	}
 	if err := validateAgentPolicy(body); err != nil {
 		return nil, err

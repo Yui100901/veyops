@@ -10,6 +10,9 @@ import (
 // Device permissions are explicit contract metadata. They never turn a
 // gateway into an SSH executor or grant command access to a scoped account.
 func (q *request) canControlNode(b nodeBinding) bool {
+	if !q.api.Plan.Has("actions") || b.Builtin && !q.api.Plan.Has("operations") || !b.Builtin && !q.api.Plan.Allows("task", "NODE_ACTION") {
+		return false
+	}
 	if q.user.Restricted || q.user.MustChange || !b.Enabled || b.State != "PUBLISHED" || b.Direction != "ACTION" {
 		return false
 	}
