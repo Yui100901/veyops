@@ -29,24 +29,53 @@ type flowIncident struct {
 	Verification bool   `json:"verification,omitempty"`
 }
 
-// Both the notification worker and retention use the same eligibility
-// window so that a delayed sweep cannot lose a pending result.
-func (q *request) flowSubscriptionWindows() (map[string]int64, error) {
+// For each project and entry, keep the earliest time any active subscriber
+// could see a result. The empty entry is the fallback for the whole project.
+type flowNoticeWindows map[[2]string]int64
+
+func (w flowNoticeWindows) first(project, flow string) (int64, bool) {
+	since, ok := w[[2]string{project, flow}]
+	if !ok {
+		since, ok = w[[2]string{project, ""}]
+	}
+	return since, ok
+}
+
+// The worker and retention must agree even while a sweep is delayed.
+func (q *request) flowSubscriptionWindows() (flowNoticeWindows, error) {
 	subscribers, err := q.rows(`select s.value_json from system_settings s join users u on s.key=?||u.id where u.status='ACTIVE'`, flowSubscriptionPrefix)
 	if err != nil {
 		return nil, err
 	}
-	windows := map[string]int64{}
+	windows := flowNoticeWindows{}
+	defaults := map[string][]flowNoticeWindows{}
 	for _, user := range subscribers {
 		var subs []flowSubscription
 		if err = json.Unmarshal([]byte(field(user, "value_json")), &subs); err != nil {
 			return nil, err
 		}
+		personal := flowNoticeWindows{}
 		for _, s := range subs {
-			if first, ok := windows[s.Project]; !ok || s.Since < first {
-				windows[s.Project] = s.Since
+			key := [2]string{s.Project, s.Flow}
+			personal[key] = s.Since
+			if first, ok := windows[key]; !ok || s.Since < first {
+				windows[key] = s.Since
+			}
+			if s.Flow == "" {
+				defaults[s.Project] = append(defaults[s.Project], personal)
 			}
 		}
+	}
+	// An explicit choice overrides only that user's project default.
+	for key, earliest := range windows {
+		if key[1] == "" {
+			continue
+		}
+		for _, personal := range defaults[key[0]] {
+			since, _ := personal.first(key[0], key[1])
+			earliest = min(earliest, since)
+		}
+		windows[key] = earliest
 	}
 	return windows, nil
 }
@@ -60,28 +89,33 @@ func (q *request) pendingFlowResults() ([]object, error) {
 	if err != nil || len(windows) == 0 {
 		return nil, err
 	}
-	projects := make([]string, 0, len(windows))
-	var first int64
-	for project, since := range windows {
-		if len(projects) == 0 || since < first {
-			first = since
-		}
-		projects = append(projects, project)
+	scopes := make([]object, 0, len(windows))
+	for key, since := range windows {
+		scopes = append(scopes, object{"project": key[0], "entry": key[1], "since": since})
 	}
+	source := `select json_extract(value,'$.project') as project, json_extract(value,'$.entry') as entry,
+		json_extract(value,'$.since') as since from json_each(?)`
 	aggregate := "json_group_array(r.id)"
 	if q.api.Database.Dialect == "postgres" {
+		source = "select * from jsonb_to_recordset(cast(? as jsonb)) as s(project text,entry text,since bigint)"
 		aggregate = "json_agg(r.id)::text"
 	}
-	return q.rows(`select coalesce(m.batch_id,l.event_id,r.id) as batch,r.project_id,r.flow_id,
+	// Filter before the page limit, but compare the subscription time to
+	// the last finish in each complete group, never to individual members.
+	return q.rows(`with scopes as materialized (`+source+`)
+		select coalesce(m.batch_id,l.event_id,r.id) as batch,r.project_id,r.flow_id,
 		max(r.finished_at) as stamp, `+aggregate+` as ids
 		from execution_flow_runs r join projects p on p.id=r.project_id and p.deleted_at is null
+		left join scopes f on f.project=r.project_id and f.entry=r.flow_id
+		left join scopes d on d.project=r.project_id and d.entry=''
 		left join release_batch_members m on m.run_id=r.id and m.attempt=1
 		left join execution_graph_trigger_event_runs l on l.run_id=r.id
-		where r.deleted_at is null and r.parent_run_id is null and r.project_id<>? and r.project_id in (`+q.listParam()+`)
-		and not exists(select 1 from system_settings d where d.key=?||coalesce(m.batch_id,l.event_id,r.id))
-		group by coalesce(m.batch_id,l.event_id,r.id),r.project_id,r.flow_id
-		having max(r.finished_at)>=? and count(*)=count(case when r.status in ('SUCCESS','CANCELLED',`+failedTaskStates+`) then r.finished_at end)
-		order by stamp,max(r.created_at),batch limit 25`, systemProject, encode(projects), flowNoticeDone, first)
+		where r.deleted_at is null and r.parent_run_id is null and r.project_id<>?
+		and r.project_id in (select project from scopes) and coalesce(f.since,d.since) is not null
+		and not exists(select 1 from system_settings done where done.key=?||coalesce(m.batch_id,l.event_id,r.id))
+		group by coalesce(m.batch_id,l.event_id,r.id),r.project_id,r.flow_id,coalesce(f.since,d.since)
+		having max(r.finished_at)>=coalesce(f.since,d.since) and count(*)=count(case when r.status in ('SUCCESS','CANCELLED',`+failedTaskStates+`) then r.finished_at end)
+		order by stamp,max(r.created_at),batch limit 25`, encode(scopes), systemProject, flowNoticeDone)
 }
 
 // A failure rolls back only this delivery. The worker can retry it on the

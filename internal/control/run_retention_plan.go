@@ -104,7 +104,7 @@ func (q *request) historyRetentionGroups(stamp int64) (map[string]*historyRetent
 		finished, _ := row["finished_at"].(int64)
 		g.observe(field(row, "status"), finished)
 		associate(field(row, "task_id"), g)
-		if first, ok := windows[g.Project]; ok && row["processed"] == nil {
+		if first, ok := windows.first(g.Project, field(row, "flow_id")); ok && row["processed"] == nil {
 			if resultAt, _ := row["result_at"].(int64); resultAt >= first {
 				g.HistoryReason = "站内通知待汇总"
 			}
