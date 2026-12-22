@@ -25,10 +25,23 @@ async function withNodeApp(verify, custom = {}) {
     ENCRYPTION_KEY: randomBytes(32).toString('hex'),
     ...custom,
   };
-  const out = process.env.VEYOPS_NODE_SCREENSHOTS;
   try {
     execFileSync(binary, ['migrate'], { env });
-    await withHost(binary, ['serve', '--standalone'], env, async (origin) => {
+    await withNodeSession(binary, env, verify);
+  } finally {
+    await rm(data, { recursive: true, force: true });
+  }
+}
+
+async function withNodeSession(binary, env, verify, capture) {
+  const password = env.ADMIN_PASSWORD;
+  const data = env.DATA_DIR;
+  const out = process.env.VEYOPS_NODE_SCREENSHOTS;
+  await withHost(
+    binary,
+    ['serve', '--standalone'],
+    env,
+    async (origin) => {
       const browser = await chromium.launch({
         executablePath: process.env.VEYOPS_CHROMIUM_EXECUTABLE || '/usr/bin/chromium',
         headless: true,
@@ -60,6 +73,7 @@ async function withNodeApp(verify, custom = {}) {
               path: join(out, name + '.png'),
               fullPage: true,
               animations: 'disabled',
+              mask: [page.locator('.node-one-time, input[type=password]')],
             });
         };
         const fit = async () => {
@@ -84,9 +98,8 @@ async function withNodeApp(verify, custom = {}) {
       } finally {
         await browser.close();
       }
-    });
-  } finally {
-    await rm(data, { recursive: true, force: true });
-  }
+    },
+    capture,
+  );
 }
-module.exports = { withNodeApp };
+module.exports = { withNodeApp, withNodeSession };

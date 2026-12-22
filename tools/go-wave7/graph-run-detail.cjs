@@ -325,7 +325,6 @@ async function seed(db, project, actor) {
 }
 
 async function check(binary) {
-  execFileSync(binary, ['migrate'], { stdio: 'inherit' });
   require('@nestjs/common').Logger.overrideLogger(false);
   const { createApp } = require('../../apps/api/dist/bootstrap');
   const { DatabaseService } = require('../../apps/api/dist/core/database/database.service');
@@ -406,7 +405,8 @@ async function check(binary) {
     await app.close();
   }
 
-  // Reuse the exact session and DB after Nest has released the listener.
+  // Stop the legacy owner before migrating its database and reusing the session.
+  execFileSync(binary, ['migrate'], { stdio: 'inherit' });
   const go = spawn(binary, ['serve', '--standalone'], {
     env: {
       ...process.env,
@@ -464,7 +464,7 @@ async function main(driver) {
       DATA_DIR: dir,
       DATABASE_PATH: join(dir, 'app.db'),
       DATABASE_CLIENT: driver,
-      DATABASE_MIGRATION_OWNER: 'go',
+      DATABASE_MIGRATION_OWNER: 'kysely',
       DATABASE_URL: '',
       ADMIN_PASSWORD: uuid(),
       ENCRYPTION_KEY: randomBytes(32).toString('hex'),

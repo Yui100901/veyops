@@ -40,8 +40,7 @@ async function check(driver, dsn) {
       [join(fixtureRoot, 'tools/migration-baseline/capture.cjs'), 'seed', dir],
       { cwd: fixtureRoot, stdio: 'inherit' },
     );
-    await Promise.all([1, 2].map(() => promisify(execFile)(binary, ['migrate'])));
-    process.env.DATABASE_MIGRATION_OWNER = 'go';
+    process.env.DATABASE_MIGRATION_OWNER = 'kysely';
     process.env.TS_BEHIND_GO_GATEWAY = 'true';
     const { Logger } = require('@nestjs/common');
     Logger.overrideLogger(false);
@@ -88,6 +87,8 @@ async function check(driver, dsn) {
       })
       .execute();
     await require('./fixtures.cjs')(db, project, serviceId, id);
+    // Test-only reference listener, with workers disabled. Seed the old schema before adoption.
+    await Promise.all([1, 2].map(() => promisify(execFile)(binary, ['migrate'])));
     const n = await port(),
       origin = 'http://127.0.0.1:' + n;
     child = spawn(binary, ['serve'], {

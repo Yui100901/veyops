@@ -68,6 +68,17 @@ export class DatabaseService implements OnModuleInit, OnApplicationShutdown {
     } else throw new Error('DATABASE_CLIENT must be sqlite or postgres');
   }
   async onModuleInit() {
+    // A legacy worker cannot enforce whole-group checks or fence node operations.
+    // Refuse a migrated registry even when the old installation omits the owner flag.
+    const registry =
+      this.client === 'sqlite'
+        ? sql`select 1 from sqlite_master where type='table' and name='node_group_members'`
+        : sql`select 1 from pg_catalog.pg_tables
+            where schemaname=current_schema() and tablename='node_group_members'`;
+    if ((await registry.execute(this.db)).rows.length)
+      throw new Error(
+        'Node registry requires standalone Go. Restore a pre-upgrade backup to run the TS host.',
+      );
     if (process.env.DATABASE_MIGRATION_OWNER === 'go') {
       const { rows } = await sql<{ version_id: number }>`select version_id from goose_db_version
         where is_applied order by id desc limit 1`.execute(this.db);

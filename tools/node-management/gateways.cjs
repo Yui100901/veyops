@@ -42,7 +42,7 @@ withGateway(async (ctx, peer) => {
     await button(name).click();
     await button('确认').click();
     const value = await page.locator('dialog .node-one-time').innerText();
-    assert.match(value, /^vn[cr]_[0-9a-f]{64}$/);
+    assert.ok(/^vn[cr]_[0-9a-f]{64}$/.test(value), 'Unexpected device token format');
     await button('已保存，关闭').click();
     assert.equal(await page.locator('.node-one-time').count(), 0);
     return value;

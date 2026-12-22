@@ -5,6 +5,7 @@ import { createServer, type AddressInfo } from 'node:net';
 import { setTimeout } from 'node:timers/promises';
 import type { TestContext } from 'node:test';
 import request from 'supertest';
+import { migrateGatewayFixture } from './go-gateway';
 
 // Run the very same editor and runner contract suite against either owner.
 export async function graphAgent(t: TestContext, app: NestExpressApplication) {
@@ -20,6 +21,7 @@ export async function testGateway(
   bin?: string,
 ) {
   if (!bin) return app.getHttpServer();
+  migrateGatewayFixture(bin, modules);
   await app.listen(0, '127.0.0.1');
   const reserve = createServer();
   reserve.listen(0, '127.0.0.1');

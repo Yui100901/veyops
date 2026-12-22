@@ -164,9 +164,8 @@ func TestFencingAndRecovery(t *testing.T) {
 				}
 			}
 		}
-		stale := *job
-		stale.Attempt++
-		if _, e := winner.renew(ctx, &stale); !errors.Is(e, ErrLease) {
+		stale := &Job{ID: job.ID, Kind: job.Kind, Owner: job.Owner, Attempt: job.Attempt + 1}
+		if _, e := winner.renew(ctx, stale); !errors.Is(e, ErrLease) {
 			t.Fatal("accepted different attempt", e)
 		}
 		statement(t, winner, "update tasks set lease_expires_at=0 where id=$1", id)

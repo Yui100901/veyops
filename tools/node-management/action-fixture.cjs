@@ -75,4 +75,44 @@ async function powerRoom(ctx, peer) {
   }
   return { device, a, b, s, rack, gateway, mapping, link, issue, tokens, receipt, waitTask };
 }
-module.exports = { powerRoom };
+async function installTimer({ post, call, get }, { a, b, gateway, mapping, tokens, issue }) {
+  const timer = 'power.offAfter';
+  await post('node-capabilities', {
+    id: timer,
+    name: '定时关闭',
+    state: 'PUBLISHED',
+    direction: 'ACTION',
+    adapter: 'GATEWAY',
+    permission: 'OPERATOR',
+    batch: true,
+    fields: [
+      {
+        key: 'minutes',
+        label: '等待分钟',
+        type: 'integer',
+        required: true,
+        min: 1,
+        max: 60,
+        unit: '分钟',
+      },
+    ],
+  });
+  await call('PATCH', 'node-gateways/' + gateway.id, {
+    expectedRevision: gateway.revision,
+    operations: [
+      mapping,
+      { id: timer, version: 1, operation: 'relay.timer', parameters: { minutes: 'delay' } },
+    ],
+  });
+  for (const n of [a, b]) tokens[n.id] = await issue(n);
+  async function addTimer(n, min, max) {
+    const p = 'nodes/' + n.id;
+    await call('PATCH', p, {
+      expectedRevision: (await get(p)).revision,
+      bindings: [{ id: timer, version: 1, limits: { minutes: { min, max } } }],
+    });
+    tokens[n.id + '/' + timer] = await issue(n, timer);
+  }
+  return { timer, addTimer };
+}
+module.exports = { powerRoom, installTimer };

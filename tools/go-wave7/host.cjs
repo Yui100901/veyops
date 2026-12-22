@@ -4,7 +4,7 @@ const { once } = require('node:events');
 const net = require('node:net');
 const { setTimeout: delay } = require('node:timers/promises');
 
-async function withHost(command, args, env, verify) {
+async function withHost(command, args, env, verify, capture) {
   const socket = net.createServer().listen(0, '127.0.0.1');
   await once(socket, 'listening');
   const port = socket.address().port;
@@ -23,8 +23,16 @@ async function withHost(command, args, env, verify) {
       GO_READ_ROUTES: '',
       TS_UPSTREAM: args.includes('--standalone') ? 'invalid-nest-origin' : 'http://127.0.0.1:1',
     },
-    stdio: [closeInput ? 'pipe' : 'ignore', 'ignore', 'inherit'],
+    stdio: [
+      closeInput ? 'pipe' : 'ignore',
+      capture ? 'pipe' : 'ignore',
+      capture ? 'pipe' : 'inherit',
+    ],
   });
+  if (capture) {
+    child.stdout.on('data', capture);
+    child.stderr.on('data', capture);
+  }
   const exit = once(child, 'exit');
   try {
     const deadline = Date.now() + 10000;
