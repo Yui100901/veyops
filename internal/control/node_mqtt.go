@@ -165,6 +165,9 @@ func saveMQTT(q *request) (any, error) {
 	if e != nil {
 		return nil, e
 	}
+	if err = q.checkSocketKey(credential); err != nil {
+		return nil, err
+	}
 	if credential != previous || status == "ACTIVE" {
 		secret, _, e := q.gatewayKey(credential)
 		if e != nil {

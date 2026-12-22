@@ -184,6 +184,13 @@ func (a *API) runDeviceTarget(ctx context.Context, w nodeWork, operation, gatewa
 		return false, err
 	}
 	q := a.recoveryRequest(ctx)
+	// Native WSS and MQTT sessions shut down with the listener. Once the
+	// host is closing, waiting out the lease drain cannot produce a reply.
+	// Return control to the lease owner for durable interruption settlement.
+	var transportClosing <-chan struct{}
+	if dispatch.send != nil {
+		transportClosing = a.ServiceClosing
+	}
 	ticker := time.NewTicker(150 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -207,6 +214,8 @@ func (a *API) runDeviceTarget(ctx context.Context, w nodeWork, operation, gatewa
 		select {
 		case <-ctx.Done():
 			return false, ctx.Err()
+		case <-transportClosing:
+			return false, context.Canceled
 		case <-ticker.C:
 		}
 	}

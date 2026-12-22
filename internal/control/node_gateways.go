@@ -127,6 +127,9 @@ func saveNodeGateway(q *request) (any, error) {
 	if used != 0 {
 		return nil, reject(409, "网关名称已存在")
 	}
+	if err = q.checkSocketKey(key); err != nil {
+		return nil, err
+	}
 	if create || key != original["credentialId"] || status == "ACTIVE" {
 		if _, _, err = q.gatewayKey(key); err != nil {
 			return nil, err

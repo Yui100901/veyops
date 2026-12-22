@@ -98,6 +98,7 @@ func (q *request) messageRoute(m *deviceMessage, purpose string) (channelRoute, 
 		if r.Purpose != purpose {
 			continue
 		}
+		src.Capability, src.Version, src.Purpose, src.RouteRevision = ref.ID, ref.Version, purpose, r.Revision
 		if !r.Enabled || r.nonce != src.CredentialVersion || p.Verify != nil && !p.Verify(src) {
 			return zero, "", denied
 		}

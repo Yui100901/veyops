@@ -43,6 +43,29 @@ lab(process.env.TMPDIR || '/tmp', {}, async ({ trust, config, secret }) => {
     await button('保存接入').click();
     await page.getByText(/不重复的消息名称/).waitFor();
     await fit();
+    await page.reload();
+    await button('原生 WSS').click();
+    const native = await post('credentials', {
+      name: '独立客户端',
+      type: 'API_KEY',
+      secret: { apiKey: require('node:crypto').randomUUID() },
+    });
+    await button('登记WSS 客户端').click();
+    await page.getByLabel('接入名称').fill('走廊控制器');
+    await page.getByLabel('接入凭据').selectOption(native.id);
+    await page.getByLabel('设备编号').fill('lamp-a');
+    await page.getByLabel('接收下发').check();
+    await page.getByLabel('进度与回执').check();
+    await fit();
+    await button('保存接入').click();
+    await page.getByText(/未配置专用 TLS 监听/).waitFor();
+    assert.match(
+      await page.locator('article code').innerText(),
+      /^\/api\/v1\/node-wss\/[a-f0-9-]+\/connect$/,
+    );
+    await fit();
+    await snap('wss');
+    console.log('PASS native WSS credential, external identity, purposes and dedicated address');
     console.log(
       'PASS MQTT editor, connectivity, live health, pause & resume, 390px, topic validation and redaction',
     );

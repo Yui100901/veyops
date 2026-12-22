@@ -54,7 +54,7 @@ func (q *request) channelRoutes(ids []string) (channelSet, error) {
 		return result, nil
 	}
 	rows, err := q.rows(`select r.node_id,r.capability_id,r.capability_version,r.purpose,r.endpoint_id,r.external_id,r.fields_json,r.revision,
- e.protocol,e.revision as endpoint_revision,e.credential_id,k.nonce,
+ e.protocol,e.config_json,e.revision as endpoint_revision,e.credential_id,k.nonce,
  case when e.status='ACTIVE' and (e.credential_id is null or k.status='ACTIVE' and k.nonce<>'') then 1 else 0 end as enabled
  from node_channel_routes r join node_endpoints e on e.id=r.endpoint_id left join credentials k on k.id=e.credential_id
  where r.node_id in (`+q.listParam()+") order by r.node_id,r.capability_id,r.purpose", encode(ids))
@@ -68,6 +68,10 @@ func (q *request) channelRoutes(ids []string) (channelSet, error) {
 		}
 		route := channelRoute{routeSpec: routeSpec{Purpose: field(v, "purpose"), Endpoint: field(v, "endpoint_id"), External: field(v, "external_id")},
 			Version: int(v["capability_version"].(int64)), Protocol: field(v, "protocol"), Revision: v["revision"].(int64), EndpointRevision: v["endpoint_revision"].(int64), Enabled: v["enabled"] == int64(1), credential: field(v, "credential_id"), nonce: field(v, "nonce")}
+		if route.Protocol == "WSS" {
+			cfg := socketPolicy(field(v, "config_json"))
+			route.Enabled = route.Enabled && cfg.External == route.External && slices.Contains(cfg.Purposes, route.Purpose)
+		}
 		if err = json.Unmarshal([]byte(field(v, "fields_json")), &route.Fields); err != nil {
 			return nil, err
 		}
@@ -156,7 +160,7 @@ func (q *request) getChannels() (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	registered, e := q.rows(`select e.id,e.name,e.protocol,e.revision from node_endpoints e left join credentials k on k.id=e.credential_id
+	registered, e := q.rows(`select e.id,e.name,e.protocol,e.revision,e.config_json from node_endpoints e left join credentials k on k.id=e.credential_id
  where e.status='ACTIVE' and (e.credential_id is null or k.status='ACTIVE' and k.nonce<>'') order by e.name,e.id`)
 	if e != nil {
 		return nil, e
@@ -165,6 +169,12 @@ func (q *request) getChannels() (any, error) {
 	for _, row := range registered {
 		if p, ok := q.api.protocol(field(row, "protocol")); ok {
 			row["purposes"] = p.Purposes
+			if row["protocol"] == "WSS" {
+				cfg := socketPolicy(field(row, "config_json"))
+				row["purposes"] = cfg.Purposes
+				row["externalId"] = cfg.External
+			}
+			delete(row, "config_json")
 			endpoints = append(endpoints, row)
 		}
 	}

@@ -76,7 +76,7 @@ func (turn *chatTurn) heartbeat(q request, cancel context.CancelFunc) func() {
 				return
 			case <-stop:
 				return
-			case <-q.api.ChatClosing:
+			case <-q.api.ServiceClosing:
 				cancel()
 				return
 			case <-ticker.C:

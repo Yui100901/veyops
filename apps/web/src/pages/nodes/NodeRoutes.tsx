@@ -16,7 +16,13 @@ type Item = VersionRef & { legacy: boolean; ready: boolean; routes: Channel[] };
 type Channels = {
   revision: number;
   items: Item[];
-  endpoints: { id: string; name: string; protocol: string; purposes: Purpose[] }[];
+  endpoints: {
+    id: string;
+    name: string;
+    protocol: string;
+    externalId?: string;
+    purposes: Purpose[];
+  }[];
 };
 type Preview = { stamp: string; revokedIdentities: number; blockedTargets: number };
 
@@ -104,7 +110,14 @@ function Edit({
                     <select
                       required
                       value={route.endpointId}
-                      onChange={(e) => update(i, { endpointId: e.target.value })}
+                      onChange={(e) => {
+                        const endpointId = e.target.value;
+                        const endpoint = channels.endpoints.find((ep) => ep.id === endpointId);
+                        update(i, {
+                          endpointId,
+                          externalId: endpoint?.externalId ?? route.externalId,
+                        });
+                      }}
                     >
                       <option value="">选择已登记端点</option>
                       {channels.endpoints
@@ -119,6 +132,9 @@ function Edit({
                   <Field label={name + '设备编号'}>
                     <input
                       required
+                      readOnly={
+                        !!channels.endpoints.find((ep) => ep.id === route.endpointId)?.externalId
+                      }
                       value={route.externalId}
                       maxLength={96}
                       onChange={(e) => update(i, { externalId: e.target.value })}

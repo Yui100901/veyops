@@ -15,7 +15,7 @@ func (q *request) routeSpec(id string, c nodeCapability, s routeSpec) (channelRo
 	if s.Fields, err = s.fieldMap(c); err != nil {
 		return r, err
 	}
-	rows, err := q.rows(`select e.protocol,e.revision,k.nonce from node_endpoints e left join credentials k on k.id=e.credential_id
+	rows, err := q.rows(`select e.protocol,e.revision,e.config_json,k.nonce from node_endpoints e left join credentials k on k.id=e.credential_id
  where e.id=? and e.status='ACTIVE' and (e.credential_id is null or k.status='ACTIVE' and k.nonce<>'')`, s.Endpoint)
 	if err != nil {
 		return r, err
@@ -24,6 +24,12 @@ func (q *request) routeSpec(id string, c nodeCapability, s routeSpec) (channelRo
 		return r, reject(409, "端点缺失、停用或凭据无效")
 	}
 	protocol := field(rows[0], "protocol")
+	if protocol == "WSS" {
+		cfg := socketPolicy(field(rows[0], "config_json"))
+		if cfg.External != s.External || !slices.Contains(cfg.Purposes, s.Purpose) {
+			return r, reject(409, "设备编号或用途与 WSS 接入授权不符")
+		}
+	}
 	p, ok := q.api.protocol(protocol)
 	if !ok || !slices.Contains(p.Purposes, s.Purpose) {
 		return r, reject(409, "该端点没有启用此用途的适配器")

@@ -24,7 +24,7 @@ func (q *Queue) nodeTask() string {
 	}
 	gate := ""
 	if q.Plan != nil {
-		for _, transport := range []struct{ module, send, receive string }{{"https", "GATEWAY", "HTTPS"}, {"mqtt", "MQTT", "MQTT"}} {
+		for _, transport := range []struct{ module, send, receive string }{{"https", "GATEWAY", "HTTPS"}, {"mqtt", "MQTT", "MQTT"}, {"wss", "WSS", "WSS"}} {
 			if !q.Plan.Has(transport.module) {
 				gate += " and not exists(select 1 from node_action_targets t join node_operation_routes r on t.operation_id=r.operation_id where t.task_id=tasks.id and (r.protocol='" + transport.send + "' or r.receipt_protocol='" + transport.receive + "'))"
 			}

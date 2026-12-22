@@ -15,7 +15,9 @@ export type Endpoint<T> = {
   credentialStatus: string;
   config: T;
   deviceCount: number;
+  connectPath?: string;
   health: {
+    lastHeartbeat?: number;
     state: string;
     reason?: string;
     since: number;
@@ -39,6 +41,7 @@ const labels: Record<string, string> = {
   ONLINE: '已连接',
   RECONNECTING: '等待重连',
   CONNECTING: '正在连接',
+  NOT_LISTENING: '未配置专用 TLS 监听',
 };
 
 function EditConnector<T>({
@@ -370,6 +373,105 @@ const mqtt: Description<Broker> = {
     </>
   ),
 };
-export function MqttConnectors() {
-  return <ConnectorList spec={mqtt} />;
+type NativeConfig = { externalId: string; purposes: string[] };
+const purposes: Record<string, string> = {
+  REPORT: '上报',
+  DISPATCH: '接收下发',
+  RECEIPT: '进度与回执',
+};
+const native: Description<NativeConfig> = {
+  label: 'WSS 客户端',
+  path: '/node-wss',
+  description: '客户端主动建立加密连接。新连接完成能力协商后替换旧连接，每台设备使用独立凭据。',
+  initial: { externalId: '', purposes: ['REPORT'] },
+  editor: (c, set) => (
+    <>
+      <Field label="设备编号" required hint="与客户端声明和节点接入线路保持一致。">
+        <input
+          required
+          value={c.externalId}
+          maxLength={96}
+          onChange={(e) => set({ ...c, externalId: e.target.value })}
+        />
+      </Field>
+      <fieldset className="node-field-box">
+        <legend>允许用途</legend>
+        <div className="node-actions">
+          {Object.entries(purposes).map(([k, label]) => (
+            <label className="check" key={k}>
+              <input
+                type="checkbox"
+                checked={c.purposes.includes(k)}
+                onChange={(e) =>
+                  set({
+                    ...c,
+                    purposes: e.target.checked
+                      ? [...c.purposes, k]
+                      : c.purposes.filter((p) => p !== k),
+                  })
+                }
+              />
+              {label}
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <p className="node-notice">
+        设备只能在所选用途内声明已绑定的能力。选择至少 24 位的独立 API Key，通过 Authorization
+        请求头传递。
+      </p>
+    </>
+  ),
+  detail: (e) => (
+    <>
+      <div>
+        <small>设备编号 · 协议 v1</small>
+        {e.config.externalId}
+      </div>
+      <div>
+        <small>允许用途</small>
+        {e.config.purposes.map((p) => purposes[p]).join(' · ')}
+      </div>
+      <div>
+        <small>最近心跳</small>
+        {e.health.lastHeartbeat ? formatTime(e.health.lastHeartbeat) : '暂无'}
+      </div>
+      <div>
+        <small>专用 WSS 接入路径</small>
+        <code>{e.connectPath}</code>
+      </div>
+    </>
+  ),
+};
+export function ProtocolConnectors({ enabled }: { enabled: string[] }) {
+  const mqttOn = enabled.includes('mqtt'),
+    nativeOn = enabled.includes('wss');
+  const [type, choose] = useState(mqttOn ? 'mqtt' : 'wss');
+  return (
+    <div className="node-stack">
+      {mqttOn && nativeOn && (
+        <div className="node-actions" role="group" aria-label="协议类型">
+          <button
+            className={'button small ' + (type === 'mqtt' ? 'primary' : 'secondary')}
+            aria-pressed={type === 'mqtt'}
+            onClick={() => choose('mqtt')}
+          >
+            MQTT
+          </button>
+          <button
+            className={'button small ' + (type === 'wss' ? 'primary' : 'secondary')}
+            aria-pressed={type === 'wss'}
+            onClick={() => choose('wss')}
+          >
+            原生 WSS
+          </button>
+        </div>
+      )}
+      {type === 'mqtt' && mqttOn ? (
+        <ConnectorList key={mqtt.path} spec={mqtt} />
+      ) : nativeOn ? (
+        <ConnectorList key={native.path} spec={native} />
+      ) : null}
+    </div>
+  );
 }

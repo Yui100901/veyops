@@ -14,6 +14,9 @@ import (
 var ErrNotSent = errors.New("command not submitted")
 
 type Source struct {
+	Capability, Purpose          string
+	Version                      int
+	RouteRevision                int64
 	Kind                         string // optional frame type guaranteed by the transport, e.g. topic
 	Protocol, Endpoint, External string
 	Revision                     int64
@@ -25,6 +28,9 @@ type Source struct {
 }
 
 type Command struct {
+	Capability                      string
+	Version                         int
+	RouteRevision                   int64
 	Endpoint, External, OperationID string
 	Revision, Deadline              int64
 	Packet                          []byte

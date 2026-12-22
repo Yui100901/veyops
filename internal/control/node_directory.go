@@ -12,6 +12,7 @@ import (
 func (a *API) nodeRoutes(r chi.Router) {
 	a.nodeGatewayRoutes(r)
 	a.mqttRoutes(r)
+	a.socketRoutes(r)
 	a.nodeReportRoutes(r)
 	a.nodeActionRoutes(r)
 	a.nodeReceiptRoutes(r)

@@ -4,6 +4,7 @@ go 1.27.0
 
 require (
 	github.com/Yui100901/docker-manager/sdk v0.6.2
+	github.com/coder/websocket v1.8.17
 	github.com/containerd/errdefs v1.0.0
 	github.com/distribution/reference v0.6.0
 	github.com/eclipse/paho.golang v0.24.0

@@ -499,3 +499,7 @@ servers	POST /api/v1/servers/{id}/host-key/accept	GO_CONTROL_MODULES=servers
 servers	POST /api/v1/servers/{id}/test	GO_CONTROL_MODULES=servers
 telemetry	GET /api/v1/nodes/{id}/reports	GO_CONTROL_MODULES=servers
 telemetry	POST /api/v1/nodes/{id}/reports	GO_CONTROL_MODULES=servers
+wss	GET /api/v1/node-wss	GO_CONTROL_MODULES=servers
+wss	GET /api/v1/node-wss/{id}/connect	GO_CONTROL_MODULES=servers
+wss	PATCH /api/v1/node-wss/{id}	GO_CONTROL_MODULES=servers
+wss	POST /api/v1/node-wss	GO_CONTROL_MODULES=servers

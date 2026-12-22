@@ -11,7 +11,7 @@ import { NodeGroups } from './NodeGroups';
 import { NodeGroupEditor } from './GroupEditor';
 import { useCatalog, type NodeGroup } from './model';
 import { Gateways } from './Gateways';
-import { MqttConnectors } from './Connectors';
+import { ProtocolConnectors } from './Connectors';
 import './nodes.css';
 
 export function NodesPage({ user, search }: { user: User; search?: string }) {
@@ -26,7 +26,11 @@ export function NodesPage({ user, search }: { user: User; search?: string }) {
   const inEditor = !!id || !!editing || !!create;
   const tab = params.get('tab');
   const definitions = tab === 'catalog' && !inEditor;
-  const connectors = admin && enabled?.includes('mqtt') && tab === 'connectors' && !inEditor;
+  const connectors =
+    admin &&
+    enabled?.some((id) => id === 'mqtt' || id === 'wss') &&
+    tab === 'connectors' &&
+    !inEditor;
   const gateways = admin && enabled?.includes('https') && tab === 'gateways' && !inEditor;
   const showGroups = tab === 'groups';
   const groups = useResource<NodeGroup[]>(
@@ -68,7 +72,7 @@ export function NodesPage({ user, search }: { user: User; search?: string }) {
           onSaved={(node) => to({ new: undefined, nodeId: node.id, tab: undefined })}
         />
       );
-    if (connectors) return <MqttConnectors />;
+    if (connectors) return <ProtocolConnectors enabled={enabled ?? []} />;
     if (gateways) return <Gateways catalog={catalog.data} gatewayId={params.get('gatewayId')} />;
     if (definitions) return <NodeCatalog catalog={catalog.data} admin={admin} reload={reload} />;
     if (groups.loading || (!groups.error && !groups.data)) return <Loading />;
@@ -147,7 +151,7 @@ export function NodesPage({ user, search }: { user: User; search?: string }) {
           <Boxes size={16} />
           类型与能力
         </a>
-        {admin && enabled?.includes('mqtt') && (
+        {admin && enabled?.some((id) => id === 'mqtt' || id === 'wss') && (
           <a href="#/nodes?tab=connectors" aria-current={connectors ? 'page' : undefined}>
             <Radio size={16} />
             协议接入

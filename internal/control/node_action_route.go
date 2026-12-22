@@ -83,6 +83,6 @@ func (q *request) buildDevicePacket(d *nodeDispatch, w nodeWork, operation, id s
 	if len(d.packet) > gatewayPacketLimit {
 		return reject(413, "设备请求过大")
 	}
-	d.command = device.Command{Endpoint: route.Endpoint, External: route.External, Revision: route.EndpointRevision, Deadline: d.deadline, Packet: d.packet, OperationID: operation, CredentialVersion: route.nonce}
+	d.command = device.Command{Capability: ref.ID, Version: ref.Version, RouteRevision: route.Revision, Endpoint: route.Endpoint, External: route.External, Revision: route.EndpointRevision, Deadline: d.deadline, Packet: d.packet, OperationID: operation, CredentialVersion: route.nonce}
 	return q.nodeRate("actions/"+route.Endpoint, 240)
 }
