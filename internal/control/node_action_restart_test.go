@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"crypto/x509"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"net"
@@ -25,6 +26,27 @@ type crashNodeOwner struct{ *API }
 func (c crashNodeOwner) RunNodeAction(ctx context.Context, _ *taskworker.Job, _ taskworker.NodeChange) error {
 	<-ctx.Done()
 	return ctx.Err()
+}
+
+// Test-only crash point after the canary decision has committed but before
+// the next window can be released. All sends and receipt handling are real.
+type batchBoundaryOwner struct{ *API }
+
+func (a batchBoundaryOwner) RunNodeAction(ctx context.Context, j *taskworker.Job, change taskworker.NodeChange) error {
+	return a.API.RunNodeAction(ctx, j, func(ctx context.Context, fn func(*sql.Tx) error) error {
+		if e := change(ctx, fn); e != nil {
+			return e
+		}
+		var n int
+		if e := a.recoveryRequest(ctx).row("select count(*) from node_action_batches where task_id=? and status='PASSED'", j.ID).Scan(&n); e != nil {
+			return e
+		}
+		if n > 0 {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	})
 }
 
 func TestNodeWorkerChild(t *testing.T) {
@@ -59,6 +81,8 @@ func TestNodeWorkerChild(t *testing.T) {
 	queue.NodeActions = api
 	if os.Getenv("VEYOPS_TEST_NODE_PHASE") == "before" {
 		queue.NodeActions = crashNodeOwner{api}
+	} else if os.Getenv("VEYOPS_TEST_NODE_PHASE") == "batch-committed" {
+		queue.NodeActions = batchBoundaryOwner{api}
 	}
 	host := taskworker.NewHost(queue, nil, os.Getenv("VEYOPS_TEST_NODE_DATA"), 1)
 	if err = host.Run(t.Context()); err != nil {
@@ -86,13 +110,16 @@ func TestNodeWorkerRestart(t *testing.T) {
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(object{"operationId": op, "status": result})
 		})
-		for _, phase := range []string{"before", "sent", "partial", "remaining"} {
+		for _, phase := range []string{"before", "sent", "partial", "remaining", "batch-committed", "batch-unknown"} {
 			t.Run(phase, func(t *testing.T) {
 				old := f.t
 				f.t = t
 				defer func() { f.t = old }()
 				input := f.whole()
 				input["policy"] = object{"strategy": "SEQUENTIAL", "failurePolicy": "CONTINUE"}
+				if phase == "batch-committed" || phase == "batch-unknown" {
+					input["policy"] = batchPolicy()
+				}
 				if phase == "sent" {
 					input = powerAction(object{"nodeId": f.a})
 				}
@@ -106,7 +133,7 @@ func TestNodeWorkerRestart(t *testing.T) {
 				if phase == "sent" || phase == "partial" {
 					mode[a] = "ACCEPTED"
 				}
-				if phase == "remaining" {
+				if phase == "remaining" || phase == "batch-unknown" {
 					mode[b] = "ACCEPTED"
 				}
 				mu.Unlock()
@@ -127,7 +154,21 @@ func TestNodeWorkerRestart(t *testing.T) {
 				}()
 				if phase == "before" {
 					f.waitDeviceStatus(task, "RUNNING")
-				} else if phase == "remaining" {
+				} else if phase == "batch-committed" {
+					for {
+						var n int
+						if err := f.q.row("select count(*) from node_action_batches where task_id=? and status='PASSED'", task).Scan(&n); err != nil {
+							t.Fatal(err)
+						}
+						if n == 1 {
+							break
+						}
+						if ctx.Err() != nil {
+							t.Fatal("did not pass canary")
+						}
+						time.Sleep(20 * time.Millisecond)
+					}
+				} else if phase == "remaining" || phase == "batch-unknown" {
 					f.waitOperation(b, "ACCEPTED")
 				} else {
 					f.waitOperation(a, "ACCEPTED")
@@ -145,10 +186,10 @@ func TestNodeWorkerRestart(t *testing.T) {
 				}
 				stop := f.worker()
 				want, unknown := "NEEDS_ATTENTION", a
-				if phase == "before" {
+				if phase == "before" || phase == "batch-committed" {
 					want, unknown = "SUCCESS", ""
 				}
-				if phase == "remaining" {
+				if phase == "remaining" || phase == "batch-unknown" {
 					unknown = b
 				}
 				f.waitDeviceStatus(task, want)
@@ -156,6 +197,17 @@ func TestNodeWorkerRestart(t *testing.T) {
 				mu.Lock()
 				sendsA, sendsB := calls[a], calls[b]
 				mu.Unlock()
+				if phase == "batch-unknown" {
+					if sendsA != 0 || sendsB != 1 {
+						t.Fatal(sendsA, sendsB)
+					}
+					f.count(t, "node_action_batches where task_id=? and status='PAUSED'", 1, task)
+					f.count(t, "node_action_targets where task_id=? and status='CANCELLED'", 1, task)
+					f.api("POST", "node-actions/"+unknown+"/resolve", object{"outcome": "SUCCESS", "note": "模拟设备已核实"}, 200)
+					f.count(t, "node_action_batches where task_id=? and status='PAUSED'", 1, task)
+					f.count(t, "node_action_targets where task_id=? and sent_at is null", 1, task)
+					return
+				}
 				if sendsA != 1 || b != "" && sendsB != 1 {
 					t.Fatalf("operation counts A=%d B=%d", sendsA, sendsB)
 				}

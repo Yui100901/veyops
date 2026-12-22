@@ -200,6 +200,9 @@ func (q *request) submitDeviceAction(p nodeActionPlan, previewID string) (string
 			return "", err
 		}
 	}
+	if e := q.createBatches(id, p.Intent.Policy.batches(len(p.Members))); e != nil {
+		return "", e
+	}
 	for i, m := range p.Members {
 		a := p.Identities[i]
 		operation := uuid.NewString()

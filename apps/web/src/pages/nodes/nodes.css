@@ -716,3 +716,26 @@
 .node-gateway-tools {
   padding: 12px var(--surface-inset);
 }
+
+.node-batches {
+  display: grid;
+  gap: 0.5rem;
+  padding: var(--surface-inset);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.node-batches :is(h4, p, ol) {
+  margin: 0;
+}
+.node-batches ol {
+  list-style: none;
+  padding: 0;
+  max-height: 20rem;
+  overflow: auto;
+}
+.node-batches li {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.65rem 0;
+  border-block-start: 1px solid var(--border);
+}

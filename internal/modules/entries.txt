@@ -115,3 +115,4 @@ subscription events resource.event
 table logs resource_log_offsets resource_log_entries resource_log_rules resource_log_matches
 timer logs ExtractLogs
 subscription logs device.log
+table actions node_action_batches

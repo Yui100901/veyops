@@ -1,3 +1,4 @@
+import { BatchList } from './BatchList';
 import { useState } from 'react';
 import { ArrowLeft, Check, Clock3, TriangleAlert, X } from 'lucide-react';
 import { api, formatTime, message, navigate, post } from '../../api';
@@ -239,12 +240,16 @@ export function NodeTask({
           )
         }
       >
-        {rows.map((r) => (
+        <BatchList rows={task.nodeBatches} />
+        {rows.map((r, index) => (
           <article className="node-result" aria-label={r.nodeName} key={r.operationId}>
             <div className="node-line">
               <div className="node-actions">
                 <TargetStatus row={r} />
-                <strong>{r.nodeName}</strong>
+                <strong>
+                  {task.nodeBatches?.length ? index + 1 + ' · ' : ''}
+                  {r.nodeName}
+                </strong>
                 <span>
                   {r.typeId} · v{r.typeVersion}
                 </span>

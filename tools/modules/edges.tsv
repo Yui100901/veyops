@@ -1100,10 +1100,11 @@ read	internal/control/node_action_settle.go#summarizeNodeAction	actions	tasks	co
 read	internal/control/node_action_settle.go#summarizeNodeAction	actions	users	access	access.Query	2	1
 read	internal/control/node_action_submit.go#confirmNodeAction	actions	tasks	core	core.Query	10	1
 read	internal/control/node_action_submit.go#submitDeviceAction	actions	nodes	nodes	nodes.Query	2	1
+read	internal/control/node_action_worker.go#authorizeNodeDispatch	actions	tasks	core	core.Query	10	1
+read	internal/control/node_action_worker.go#authorizeNodeDispatch	actions	users	access	access.Query	2	1
 read	internal/control/node_action_worker.go#prepareNodeDispatch	actions	node_gateway_operations	https	https.Query	3	1
 read	internal/control/node_action_worker.go#prepareNodeDispatch	actions	node_gateways	https	https.Query	3	1
-read	internal/control/node_action_worker.go#prepareNodeDispatch	actions	tasks	core	core.Query	10	1
-read	internal/control/node_action_worker.go#prepareNodeDispatch	actions	users	access	access.Query	2	1
+read	internal/control/node_batches.go#settleBatches	actions	tasks	core	core.Query	10	1
 read	internal/control/node_bindings.go#effectiveNodeBindings	nodes	credentials	credentials	credentials.Query	2	2
 read	internal/control/node_bindings.go#effectiveNodeBindings	nodes	node_action_targets	actions	actions.Query	6	1
 read	internal/control/node_bindings.go#effectiveNodeBindings	nodes	node_gateway_devices	https	https.Query	3	1
@@ -1117,6 +1118,9 @@ read	internal/control/node_catalog.go#nodeDefinitionUsage	nodes	node_gateways	ht
 read	internal/control/node_catalog.go#nodeDefinitionUsage	nodes	node_report_latest	telemetry	telemetry.Query	4	1
 read	internal/control/node_catalog.go#nodeDefinitionUsage	nodes	tasks	core	core.Query	10	1
 read	internal/control/node_directory.go#nodeRoutes	nodes	servers	servers	servers.Query	2	1
+read	internal/control/node_dynamic.go#selectNodeTargets	actions	node_group_members	nodes	nodes.Query	2	1
+read	internal/control/node_dynamic.go#selectNodeTargets	actions	node_types	nodes	nodes.Query	2	1
+read	internal/control/node_dynamic.go#selectNodeTargets	actions	nodes	nodes	nodes.Query	2	1
 read	internal/control/node_endpoints.go#channelRoutes	nodes	credentials	credentials	credentials.Query	2	1
 read	internal/control/node_endpoints.go#getChannels	nodes	credentials	credentials	credentials.Query	2	1
 read	internal/control/node_endpoints.go#getChannels	nodes	node_gateway_devices	https	https.Query	3	1

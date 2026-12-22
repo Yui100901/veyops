@@ -8,11 +8,41 @@ import (
 )
 
 type nodeActionPolicy struct {
+	Canary         bool   `json:"canary,omitempty"`
+	BatchSize      int    `json:"batchSize,omitempty"`
+	SuccessPercent int    `json:"successPercent,omitempty"`
 	Strategy       string `json:"strategy"`
 	FailurePolicy  string `json:"failurePolicy"`
 	MaxParallel    int    `json:"maxParallel"`
 	ReceiptTimeout int    `json:"receiptTimeoutSeconds,omitempty"`
 }
+
+func (p nodeActionPolicy) valid(server bool) bool {
+	limit := 10
+	if server {
+		limit = 100
+	}
+	if p.MaxParallel < 1 || p.MaxParallel > limit || (p.FailurePolicy != "STOP" && p.FailurePolicy != "CONTINUE") {
+		return false
+	}
+	if server && p.ReceiptTimeout != 0 || !server && (p.ReceiptTimeout < 1 || p.ReceiptTimeout > 300) {
+		return false
+	}
+	if p.Strategy != "BATCHED" && (p.BatchSize != 0 || p.SuccessPercent != 0 || p.Canary) {
+		return false
+	}
+	switch p.Strategy {
+	case "SEQUENTIAL":
+		return p.MaxParallel == 1
+	case "PARALLEL":
+		return p.FailurePolicy == "CONTINUE"
+	case "BATCHED":
+		return !server && p.BatchSize >= 1 && p.BatchSize <= 100 && p.SuccessPercent >= 1 && p.SuccessPercent <= 100
+	default:
+		return false
+	}
+}
+
 type nodeActionIntent struct {
 	Dynamic    *nodeSelector `json:",omitempty"`
 	RetryOf    string        `json:",omitempty"`
@@ -71,7 +101,7 @@ func parseActionIntent(o object) (nodeActionIntent, error) {
 	if v.Parameters == nil {
 		return v, reject(400, "动作参数需为对象")
 	}
-	policy := nodeActionPolicy{"PARALLEL", "CONTINUE", 4, 30}
+	policy := nodeActionPolicy{Strategy: "PARALLEL", FailurePolicy: "CONTINUE", MaxParallel: 4, ReceiptTimeout: 30}
 	if ref.ID == "server.exec" {
 		policy.ReceiptTimeout = 0
 	}
@@ -81,6 +111,9 @@ func parseActionIntent(o object) (nodeActionIntent, error) {
 			return v, reject(400, "策略需为对象")
 		}
 		for key := range settings {
+			if slices.Contains([]string{"canary", "batchSize", "successPercent"}, key) && settings["strategy"] == "BATCHED" && ref.ID != "server.exec" && settings[key] != nil {
+				continue
+			}
 			if !slices.Contains([]string{"strategy", "failurePolicy", "maxParallel", "receiptTimeoutSeconds"}, key) || key == "receiptTimeoutSeconds" && ref.ID == "server.exec" {
 				return v, reject(400, "未知策略设置")
 			}
@@ -92,14 +125,8 @@ func parseActionIntent(o object) (nodeActionIntent, error) {
 			policy.MaxParallel = 1
 		}
 	}
-	maxParallel := 10
-	if ref.ID == "server.exec" {
-		maxParallel = 100
-	}
-	if policy.Strategy != "PARALLEL" && policy.Strategy != "SEQUENTIAL" || policy.FailurePolicy != "STOP" && policy.FailurePolicy != "CONTINUE" ||
-		policy.MaxParallel < 1 || policy.MaxParallel > maxParallel || policy.Strategy == "SEQUENTIAL" && policy.MaxParallel != 1 || policy.Strategy == "PARALLEL" && policy.FailurePolicy == "STOP" ||
-		ref.ID != "server.exec" && (policy.ReceiptTimeout < 1 || policy.ReceiptTimeout > 300) {
-		return v, reject(400, "执行模式、并发数、失败策略或回执时限无效")
+	if !policy.valid(ref.ID == "server.exec") {
+		return v, reject(400, "执行模式、并发数、批次、成功率、失败策略或回执时限无效")
 	}
 	v.Policy = policy
 	return v, nil
@@ -117,6 +144,9 @@ func (p *nodeActionPlan) summary() object {
 	ref := p.Intent.Capability
 	out := object{"source": p.Source, "members": p.Members, "count": len(p.Members), "taskType": p.Kind,
 		"capability": object{"key": ref.ID, "version": ref.Version, "name": p.Name}, "policy": p.Intent.Policy}
+	if batches := p.Intent.Policy.batches(len(p.Members)); len(batches) > 0 {
+		out["batches"] = batches
+	}
 	if p.Intent.RetryOf != "" {
 		out["sourceTaskId"] = p.Intent.RetryOf
 	}

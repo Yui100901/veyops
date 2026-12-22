@@ -252,6 +252,19 @@ node tools/node-management/editor.cjs
 - 核对整组再 POST `/node-actions/execute`，正文仅为 `{"previewId":"<预览 ID>","confirmationId":"<一次生成的 UUID>"}`。成功返回 201 及 `taskId`、`taskType`。响应丢失时重用这两个编号。确认号限 16–100 个英文字母、数字、下划线或连字符。相同请求只接受一次，任务已删除或同号换内容返回 409。
 - `error.details.reason` 为 `PREVIEW_STALE` 或 `PREVIEW_EXPIRED` 时，依照变化提示重新预览。普通上报不会令预览失效。设备 Worker 不可用时返回 503，未产生任务。确认成功后的成员变化不会改变快照。
 
+### 分批放行
+
+设备动作可选以下 `policy`。服务器命令沿用 SSH 队列，不能使用设备批次策略。
+
+```json
+{"strategy":"BATCHED","canary":true,"batchSize":5,"maxParallel":2,"failurePolicy":"CONTINUE","successPercent":80,"receiptTimeoutSeconds":30}
+```
+
+1. 按本次预览的成员顺序冻结批次。`canary` 为真时先单独验证首台，只有明确成功才放行。其余每批 1 到 100 台，并发 1 到 10，仍受工作槽、网关连接和设备互斥限制。
+2. `successPercent` 为 1 至 100 的整数。用该批明确成功数乘以 100 与该批计划数乘以阈值比较，不舍入。示例的 11 台会分为 1、5、5，第二批 4 台成功且 1 台明确失败能继续，最终任务仍保留失败项。`STOP` 优先，失败后不再派发，已发送的操作继续等待结果。
+3. 结果未明使本批进入 `PAUSED`，后续未发项标为取消。先核实实际状态，核实不自动放行。停止、取消、失去授权均保留已发记录。重启只恢复仍有资格的未发项，不重做已发送操作。
+4. 预览的 `batches` 和任务详情的 `nodeBatches` 使用从 1 开始的序号及起始位置。已决批次保存决定时的分子、分母、时间与原因。后续核实只更新逐项目标及任务结果。`node.action.batch.opened` 和 `node.action.batch.decided` 记录审计。显式失败项重试在选中子集上沿用策略并重新排批。
+
 ### 动态群控
 
 节点管理的「动态群控」使用单独的范围表单，不采纳当前列表的分页、搜索、勾选和状态过滤。相同的预览接口也支持以下请求。

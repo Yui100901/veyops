@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
+import { BatchList } from './BatchList';
 import { formatTime } from '../../api';
 import type { NodeActionPolicy, NodeTaskSource } from '../../models';
 import type { GroupMember, Values, Descriptor } from './model';
@@ -14,11 +15,27 @@ export type Preview = {
   capability: { key: string; name: string; version: number };
   parameters: Values;
   policy: NodeActionPolicy;
+  batches?: import('../../models').NodeBatch[];
 };
 export function policyText(p: NodeActionPolicy) {
   return [
-    p.strategy === 'SEQUENTIAL' ? '按名单顺序串行' : '并行 · 最多 ' + p.maxParallel + ' 个',
-    p.failurePolicy === 'STOP' ? '失败后停止' : '失败后继续',
+    p.strategy === 'BATCHED'
+      ? (p.canary ? '先验证首台，' : '') +
+        '每批 ' +
+        p.batchSize +
+        ' 台，最多并发 ' +
+        p.maxParallel +
+        ' 台，成功率至少 ' +
+        p.successPercent +
+        '%'
+      : p.strategy === 'SEQUENTIAL'
+        ? '按名单顺序串行'
+        : '并行 · 最多 ' + p.maxParallel + ' 个',
+    p.failurePolicy === 'STOP'
+      ? '失败后停止'
+      : p.strategy === 'BATCHED'
+        ? '完成本批后判断'
+        : '失败后继续',
     p.receiptTimeoutSeconds ? '回执时限 ' + p.receiptTimeoutSeconds + ' 秒' : '',
   ]
     .filter(Boolean)
@@ -91,6 +108,7 @@ export function ActionReview({ preview: p, fields }: { preview: Preview; fields?
           ))}
         </ol>
       </div>
+      <BatchList rows={p.batches} />
       <dl className="node-properties">
         <div>
           <dt>执行动作</dt>

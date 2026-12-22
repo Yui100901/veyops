@@ -41,6 +41,9 @@ func (a *API) SettleNodeAction(ctx context.Context, tx *sql.Tx, id string, cance
 	if err != nil {
 		return err
 	}
+	if e := q.settleBatches(id, cancelled); e != nil {
+		return e
+	}
 	return q.summarizeNodeAction(id, cancelled, false)
 }
 

@@ -35,7 +35,18 @@ export function ActionInputs({
   );
   const cap = actions.find((a) => refKey(a) === key) ?? actions[0];
   const [params, setParams] = useState(() => initial?.parameters ?? defaultsOf(cap.fields));
-  const [parallel, setParallel] = useState(initial?.policy.strategy !== 'SEQUENTIAL');
+  const [mode, setMode] = useState(
+    initial?.policy.strategy === 'BATCHED'
+      ? 'batched'
+      : initial?.policy.strategy === 'SEQUENTIAL'
+        ? 'sequential'
+        : 'parallel',
+  );
+  const [canary, setCanary] = useState(initial?.policy.canary ?? true);
+  const [batch, setBatch] = useState(String(initial?.policy.batchSize ?? 5));
+  const [percent, setPercent] = useState(String(initial?.policy.successPercent ?? 100));
+  const parallel = mode !== 'sequential';
+  const batched = group && !cap.builtin && mode === 'batched';
   const [stop, setStop] = useState(initial?.policy.failurePolicy === 'STOP');
   const [count, setCount] = useState(String(initial?.policy.maxParallel ?? 4));
   const [timeout, setTimeout] = useState(
@@ -53,8 +64,9 @@ export function ActionInputs({
       onSubmit={(event) => {
         event.preventDefault();
         const policy: NodeActionPolicy = {
-          strategy: group && parallel ? 'PARALLEL' : 'SEQUENTIAL',
-          failurePolicy: group && !parallel && stop ? 'STOP' : 'CONTINUE',
+          strategy: batched ? 'BATCHED' : group && parallel ? 'PARALLEL' : 'SEQUENTIAL',
+          failurePolicy: group && (!parallel || batched) && stop ? 'STOP' : 'CONTINUE',
+          ...(batched ? { canary, batchSize: Number(batch), successPercent: Number(percent) } : {}),
           maxParallel: group && parallel ? Number(count) : 1,
           ...(device ? { receiptTimeoutSeconds: Number(timeout) } : {}),
         };
@@ -98,15 +110,46 @@ export function ActionInputs({
         {group && (
           <>
             <Field label="执行方式">
-              <select
-                value={parallel ? 'parallel' : 'sequential'}
-                onChange={(e) => setParallel(e.target.value === 'parallel')}
-              >
+              <select value={mode} onChange={(e) => setMode(e.target.value)}>
                 <option value="parallel">并行，失败后继续</option>
                 <option value="sequential">按顺序串行</option>
+                {device && <option value="batched">分批放行</option>}
               </select>
             </Field>
-            {parallel ? (
+            {batched && (
+              <>
+                <Field label="首台验证">
+                  <select
+                    value={canary ? 'yes' : 'no'}
+                    onChange={(e) => setCanary(e.target.value === 'yes')}
+                  >
+                    <option value="yes">先验证第一台</option>
+                    <option value="no">从第一批开始</option>
+                  </select>
+                </Field>
+                <Field label="每批数量">
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    required
+                    value={batch}
+                    onChange={(e) => setBatch(e.target.value)}
+                  />
+                </Field>
+                <Field label="放行成功率（%）" hint="按本批计划数计算，遇错停止时以停止策略为准。">
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    required
+                    value={percent}
+                    onChange={(e) => setPercent(e.target.value)}
+                  />
+                </Field>
+              </>
+            )}
+            {parallel && (
               <Field label="最大并发">
                 <input
                   type="number"
@@ -117,13 +160,16 @@ export function ActionInputs({
                   onChange={(e) => setCount(e.target.value)}
                 />
               </Field>
-            ) : (
+            )}{' '}
+            {(!parallel || batched) && (
               <Field label="失败时">
                 <select
                   value={stop ? 'stop' : 'continue'}
                   onChange={(e) => setStop(e.target.value === 'stop')}
                 >
-                  <option value="continue">继续后续节点</option>
+                  <option value="continue">
+                    {batched ? '完成本批再判断成功率' : '继续后续节点'}
+                  </option>
                   <option value="stop">停止后续节点</option>
                 </select>
               </Field>

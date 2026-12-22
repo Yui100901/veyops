@@ -110,6 +110,13 @@ func (q *request) describeTask(row object, detail bool) error {
 			return e
 		}
 		row["nodeTargets"] = targets
+		if at(p, "nodeAction", "policy", "strategy") == "BATCHED" {
+			batches, e := q.nodeBatches(id)
+			if e != nil {
+				return e
+			}
+			row["nodeBatches"] = batches
+		}
 		if e = q.deviceTaskPermissions(row, targets); e != nil {
 			return e
 		}
