@@ -2,6 +2,8 @@
 
 备份包含数据库和其中的凭据密文、任务日志 `DATA_DIR/logs`、本地托管产物 `DATA_DIR/artifacts`、系统设置以及 `DATA_DIR/config` 中的文件。SQLite 备份包含已提交的 WAL 数据，PostgreSQL 使用 `pg_dump` 保存 VeyOps 当前 schema。备份目录内的清单记录文件 SHA-256，并使用实例的加密主密钥认证。
 
+默认安装清单 `DATA_DIR/modules.json` 存在时，当前 Go 版会核对清单格式与模块依赖，按原始字节将其纳入备份。目标有同名文件时拒绝覆盖。旧备份不含清单时不会自动生成，启动前须从安装记录核对选择范围。单独指定的 `VEYOPS_MODULE_FILE`、`VEYOPS_PRESET`、`VEYOPS_MODULES` 和 TLS 证书需另外保管。备份程序不会为此读取任意外部路径。在线启停的修订、排空进度与规则状态随数据库保存。详见[平台升级和恢复](platform-upgrade.md)。
+
 通过部署环境或密码管理器独立保存原有的 `ENCRYPTION_KEY`，恢复时使用相同的密钥。旧开发实例曾生成的 `DATA_DIR/config/encryption.key` 也需要单独保管。外部 `.env`、数据库账号、容器 Registry 内的镜像及部署目标端的数据各自保留。备份文件可能包含敏感日志和应用数据，请按生产数据限制目录访问。
 
 ## 节点、网关和在途任务

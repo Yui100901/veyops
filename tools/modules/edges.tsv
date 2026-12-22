@@ -8,6 +8,7 @@ import	internal/backup/apps.go	core	secrets	credentials	secrets.API	2	1
 import	internal/backup/database.go	core	store	core	store.API	10	1
 import	internal/backup/database.go	core	transport	core	transport.API	10	1
 import	internal/backup/files.go	core	archivefile	core	archivefile.API	10	1
+import	internal/backup/files.go	core	modules	core	modules.API	10	1
 import	internal/backup/operations.go	core	secrets	credentials	secrets.API	2	1
 import	internal/bootstrap/agent_receipt.go	core	agentreceipt	ai	agentreceipt.API	10	1
 import	internal/bootstrap/artifact_retention.go	core	artifactretention	delivery	artifactretention.API	5	1
