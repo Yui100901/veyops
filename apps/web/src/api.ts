@@ -196,6 +196,7 @@ export function refreshResourceLists(...paths: string[]) {
 
 export function useResource<T>(path: string | null, interval = 0, stopWhen?: (data: T) => boolean) {
   const [data, setData] = useState<T>();
+  const [errorStatus, setErrorStatus] = useState<number>();
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const version = useRef(0);
@@ -209,16 +210,21 @@ export function useResource<T>(path: string | null, interval = 0, stopWhen?: (da
       const value = await api<T>(path);
       if (request === version.current) {
         setData(value);
+        setErrorStatus(undefined);
         setError('');
       }
     } catch (err) {
-      if (request === version.current) setError(message(err));
+      if (request === version.current) {
+        setErrorStatus(err instanceof ApiError ? err.status : undefined);
+        setError(message(err));
+      }
     } finally {
       if (request === version.current) setLoading(false);
     }
   }, [path]);
   useEffect(() => {
     setData(undefined);
+    setErrorStatus(undefined);
     setError('');
     setLoading(true);
     void reload();
@@ -244,7 +250,7 @@ export function useResource<T>(path: string | null, interval = 0, stopWhen?: (da
     }, interval);
     return () => window.clearInterval(timer);
   }, [path, reload, interval, stopped]);
-  return { data, error, loading, reload, setData };
+  return { data, error, errorStatus, loading, reload, setData };
 }
 
 export function navigate(path: string) {

@@ -74,10 +74,28 @@ export function ProjectWorkspace({
     [user.id, id],
   );
   const summary = useResource<ProjectDetail>('/projects/' + id + '/workspace');
-  const ws = summary.data?.workspace;
+  // Only the pre-workspace migration host lacks both APIs. A denied or
+  // archived project on a modular host must keep its normal error state.
+  const capabilities = useResource<{ enabled: string[] }>(
+    summary.errorStatus === 404 ? '/modules' : null,
+  );
+  const legacy = summary.errorStatus === 404 && capabilities.errorStatus === 404;
+  const ws =
+    summary.data?.workspace ??
+    (legacy ? { delivery: true, flows: true, monitor: false } : undefined);
   type Entry = keyof typeof projectEntries;
   const visible = (k: Entry) => {
     if (!ws) return false;
+    if (legacy)
+      return [
+        'services',
+        'repositories',
+        'environment-sets',
+        'environments',
+        'graph',
+        'artifacts',
+        'configuration',
+      ].includes(k);
     switch (k) {
       case 'artifacts':
       case 'services':
@@ -102,11 +120,11 @@ export function ProjectWorkspace({
         return true;
     }
   };
-  const entry = visible(requested) ? requested : 'overview';
+  const entry = visible(requested) ? requested : legacy ? 'graph' : 'overview';
   const needDelivery = ws?.delivery && ['graph', 'triggers', 'artifacts'].includes(entry);
-  const needResources = ['services', 'repositories', 'environment-sets', 'environments'].includes(
-    entry,
-  );
+  const needResources =
+    (legacy && entry === 'configuration') ||
+    ['services', 'repositories', 'environment-sets', 'environments'].includes(entry);
   const delivery = useResource<ProjectDetail>(
     needDelivery ? '/projects/' + id + '/delivery-context' : null,
   );
