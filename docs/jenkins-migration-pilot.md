@@ -65,6 +65,26 @@
 
 ## 重跑
 
+在 Linux 仓库根目录执行。准备项目要求的 Go 和 Node.js、竞态检测需要的 C 编译器、Git、OpenSSH 客户端、Python 3、GNU coreutils、tar、find 和 flock。运行 `npm ci`。安装 Chromium 和 playwright-core，后者若装在独立目录，可用 `PLAYWRIGHT_MODULE` 指定模块绝对路径。使用允许建删临时 schema 的 PostgreSQL 测试库，与并行的 TypeScript 测试分库。
+
+```sh
+export VEYOPS_TEST_POSTGRES_URL='postgres://localhost/veyops_go_test'
+export BROWSER_EXECUTABLE_PATH=/usr/bin/chromium
+tools/acceptance/migration-414.sh
+```
+
+默认运行双库和组件回归，覆盖发布顺序、调度、授权、参数、预览、五账号审批与回滚、签名请求、消息、保留策略和按需项。两个样例只在维序侧执行。脚本按测试名核对 Go 的 JSON 结果，任何必测项缺失、跳过或失败都会返回非零，不能用未配置 PostgreSQL 的单库结果代替。
+
+复核外部系统交接时，使用非 root 账号，准备 Java 21、git-lfs 和下文列出的两份本地发行文件。先核对来源与摘要，再运行以下命令。脚本会重新构建 Web，启动临时 Jenkins、Gitea 和维序 API，增加同提交双轨构建、单写切换与退回、真实签名推送、私有仓库 LFS 上传与还原以及浏览器撤权检查。脚本不会连接在役实例或自行下载这两个发行文件。Windows 原生机仍未验证。
+
+```sh
+export VEYOPS_TEST_JENKINS_WAR=/path/to/trusted/jenkins.war
+export VEYOPS_TEST_GITEA=/path/to/trusted/gitea
+tools/acceptance/migration-414.sh --live
+```
+
+### 单项排查
+
 使用项目要求的 Go 版本、Linux、Git、Python 3、install 与可用的 Java 21。`VEYOPS_TEST_POSTGRES_URL` 指向允许创建和删除独立测试 schema 的测试库。`VEYOPS_TEST_JENKINS_WAR` 只可指定已验证的本地 Jenkins WAR 文件，执行前应核对发行方摘要。本次使用的 2.541.3 WAR 的 SHA-256 为 `0000addfa8722963164137a4e0e60abc227d9d60710c4deb19481f9a751cf512`。
 
 ```sh
@@ -74,10 +94,12 @@ go test -race -count=1 -v -run '^TestMigrationPilot$' ./internal/control
 
 未设置 WAR 时只运行维序侧，未设置测试库地址时只运行 SQLite。检查输出有两个 Jenkins 作业、两个数据库的构建和 `single-writer rehearsal`，并检查测试未跳过。此测试仅启动临时 Jenkins，不使用在役系统凭据。样例在 `internal/control/testdata/migration`。
 
-签名推送可单独复现。指定经校验的 Gitea 1.24.6 可执行文件（本次 Linux amd64 文件的 SHA-256 为 `bb09d565d7e22ed07a9525d22e6f7c468ec00b58484a9691d61ff70940452676`），以非 root 用户运行。测试仅在临时目录初始化实例、创建测试账号及本地仓库，允许 Hook 访问回环端口，禁用动作、邮件和 SSH 服务。只读核对该测试实例 SQLite 的 `hook_task` 投递记录，因此使用其他 Gitea 版本时需复核测试接口。维序本身无需读取 Gitea 数据库或获得写权限。LFS 的真实上传和还原是独立演练。
+签名推送与 LFS 可单独复现。指定经校验的 Gitea 1.24.6 可执行文件（本次 Linux amd64 文件的 SHA-256 为 `bb09d565d7e22ed07a9525d22e6f7c468ec00b58484a9691d61ff70940452676`），以非 root 用户运行。测试仅在临时目录初始化实例、创建测试账号及本地仓库，允许 Hook 访问回环端口，禁用动作、邮件和 SSH 服务。只读核对该测试实例 SQLite 的 `hook_task` 投递记录，因此使用其他 Gitea 版本时需复核测试接口。维序本身无需读取 Gitea 数据库或获得写权限。
+
+`TestGiteaLFS` 用 git-lfs 3.6.1 生成并核对指针，向临时私有仓库上传另一个 3,145,728 字节样例。在维序侧通过 API 登记读取凭据及仓库，按固定提交检出后，在 SSH 目标核对文件长度和 SHA-256。两种数据库得到的摘要均为 `9da870c3705aa45827dd1e11d175d5e4a0386b3920a736944efa9f413455f8e7`。上传工具仅在生成样例时使用。
 
 ```sh
-VEYOPS_TEST_GITEA=/path/to/trusted/gitea go test -race -count=1 -v -run '^TestGiteaMigration$' ./internal/control
+VEYOPS_TEST_GITEA=/path/to/trusted/gitea go test -race -count=1 -v -run '^TestGitea(Migration|LFS)$' ./internal/control
 ```
 
 要在编译后的 Web 上复核权限，安装 playwright-core 与 Chromium，设置 `BROWSER_EXECUTABLE_PATH`，再运行以下命令。测试会在回环端口启动独立 API 和静态站点，分别为只读接班成员、无历史授权的成员及管理员建立浏览器会话。真实登录后查看通知、标记已读并打开详情，再通过管理员 API 撤权。检查打开的弹窗随正常轮询退回登录页、重新登录未读数为零、原详情返回 404。两种数据库均已通过。

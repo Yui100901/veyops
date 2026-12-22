@@ -66,7 +66,7 @@ Windows 下若 better-sqlite3 预编译下载失败，检查到 GitHub Releases 
 | 运维方案   | 编辑步骤、参数、前置检查和执行后验证，按版本执行，查看逐目标结果并重试，预置巡检和 Docker、Node.js、Nginx 初始化方案                                                                          |
 | 控制台     | 首页服务状态、最近部署和失败任务汇总，资源页面、批量命令二次确认、任务结果和日志、审计及配置展示                                                                                              |
 | 系统设置   | 配置目标端工作根目录、单批运维并行目标数、单台服务器共享的任务并发和通知。项目可覆盖工作根目录                                                                                                |
-| 交付       | 每个运行实例在一台目标服务器检出、构建和登记产物。部署和健康检查通过用户命令执行                                                                                                |
+| 交付       | 每个运行实例在一台目标服务器检出、构建和登记产物。团队可按授权查看历史与失败节点，使用同一份产物审批发布、检查业务结果和回滚                                                                  |
 | 环境       | 项目变量集合、固定仓库环境文件和节点变量分层合并。目标由执行图明确绑定                                                                                                                        |
 | AI         | 可选 OpenAI 兼容 Provider、加密 API Key、多模型排序与自动降级、单项测试、私有会话、业务工具、草稿、三种权限模式与提案确认                                                                     |
 
@@ -183,6 +183,8 @@ npm run start:worker
 旧版维护 CLI 和停机回退步骤见 [备份与恢复](docs/BACKUP.md) 与 [Go 安装与回退](docs/go-install.md)。
 
 ## 测试与验证
+
+迁移 Jenkins 作业前，先按[项目迁移清单](docs/jenkins-migration.md)盘点依赖、审批和写入范围。[双轨试点与重跑步骤](docs/jenkins-migration-pilot.md#重跑)提供双数据库回归命令，以及在临时 Jenkins、Gitea 和 Web 上验证交接与退回的方法。
 
 Go 核心使用 `go test ./...`。双库、升级回退、真实 Engine 与浏览器验收步骤见 [Go CI](.github/workflows/go-core.yml) 和[切换验收](.github/workflows/go-cutover.yml)。下列命令和历史验证记录对应 TypeScript 对照环境。
 
