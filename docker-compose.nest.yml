@@ -1,38 +1,36 @@
+# Disposable reference fixtures only. Never mount a live or Go-managed database.
+name: veyops-compat
 services:
   veyops:
     build:
       context: .
       dockerfile: Dockerfile.nest
-    image: ${VEYOPS_IMAGE:-veyops:nest-local}
-    restart: unless-stopped
+    image: ${VEYOPS_COMPAT_IMAGE:-veyops:nest-compat}
+    restart: "no"
     init: true
     ports:
-      - "127.0.0.1:${PORT:-3000}:3000"
+      - "127.0.0.1:${VEYOPS_COMPAT_PORT:-3300}:3000"
     environment: &veyops-environment
       NODE_ENV: production
       HOST: 0.0.0.0
       PORT: "3000"
-      DATABASE_CLIENT: ${DATABASE_CLIENT:-sqlite}
-      DATABASE_URL: ${DATABASE_URL:-}
+      DATABASE_CLIENT: ${VEYOPS_COMPAT_DATABASE_CLIENT:-sqlite}
+      DATABASE_URL: ${VEYOPS_COMPAT_DATABASE_URL:-}
       DATABASE_PATH: /app/data/database/app.db
       DATA_DIR: /app/data
-      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Set a persistent 64-character hex ENCRYPTION_KEY in .env}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
-      WORKER_ENABLED: ${WORKER_ENABLED:-true}
+      ENCRYPTION_KEY: ${VEYOPS_COMPAT_ENCRYPTION_KEY:?Set a separate test key}
+      ADMIN_PASSWORD: ${VEYOPS_COMPAT_ADMIN_PASSWORD:-}
+      WORKER_ENABLED: "false"
       WORKER_CONCURRENCY: "1"
-      CONFIGURATION_SAMPLE_CONCURRENCY: ${CONFIGURATION_SAMPLE_CONCURRENCY:-4}
-      COOKIE_SECURE: ${COOKIE_SECURE:-false}
-      VEYOPS_AI_AGENT_ENABLED: ${VEYOPS_AI_AGENT_ENABLED:-true}
-      AI_PIPELINE_ANALYSIS: ${AI_PIPELINE_ANALYSIS:-false}
-      VEYOPS_AI_HTTP_ENDPOINTS: ${VEYOPS_AI_HTTP_ENDPOINTS:-}
-      VEYOPS_AUTO_DELIVERY_TRIGGERS: ${VEYOPS_AUTO_DELIVERY_TRIGGERS:-}
+      COOKIE_SECURE: "false"
+      VEYOPS_AI_AGENT_ENABLED: "false"
     volumes: &veyops-volumes
-      - veyops-data:/app/data
+      - compat-data:/app/data
 
   worker:
-    profiles: [split-worker]
-    image: ${VEYOPS_IMAGE:-veyops:nest-local}
-    restart: unless-stopped
+    profiles: [compat-worker]
+    image: ${VEYOPS_COMPAT_IMAGE:-veyops:nest-compat}
+    restart: "no"
     init: true
     command: ["node", "apps/api/dist/worker.js"]
     environment: *veyops-environment
@@ -44,4 +42,4 @@ services:
         condition: service_healthy
 
 volumes:
-  veyops-data:
+  compat-data:
