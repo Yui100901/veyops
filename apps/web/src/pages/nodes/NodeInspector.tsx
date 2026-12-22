@@ -4,6 +4,7 @@ import { InlineEditor } from '../../InlineEditor';
 import { Confirm, ErrorBanner, Loading, RefreshButton } from '../../components';
 import { SingleControl } from './NodeActions';
 import { RelatedResources } from '../../ResourceReferences';
+import { ResourceLogs } from '../resources/ResourceLogs';
 import { EventTimeline } from '../resources/ResourceEvents';
 import { NodeReports } from './NodeReports';
 import { NodeRoutes } from './NodeRoutes';
@@ -259,6 +260,15 @@ export function NodeInspector({
           </dl>
           <RelatedResources target={{ module: 'nodes', kind: 'NODE', id }} />
           {enabled.includes('telemetry') && <NodeReports node={node} />}
+          {enabled.includes('logs') && (
+            <ResourceLogs
+              key={node.id + '/logs'}
+              url={path + '/logs'}
+              bindings={node.bindings}
+              modules={enabled}
+              admin={admin}
+            />
+          )}
           {enabled.includes('events') && (
             <EventTimeline key={node.id} url={'/nodes/' + node.id + '/events'} />
           )}

@@ -10,6 +10,8 @@ import (
 // resource ownership, including targets resolved during a write transaction.
 func allowsResourceScope(method, path string) bool {
 	switch method + " " + path {
+	case "GET " + logGrant:
+		return true
 	case "GET " + eventGrant, "GET " + eventGrant + "/{eventId}", "GET " + eventSubs, "POST " + eventSubs, "DELETE " + eventSubs + "/{consumer}", "GET " + eventSubs + "/{consumer}/deliveries":
 		return true
 	case "GET " + grantPath, "GET " + permitPath + "/data", "POST " + permitPath + "/approve", "GET " + permitPath + "/tasks/{id}", "GET " + grantBase + "/search", "POST " + grantBase + "/resolve",

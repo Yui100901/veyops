@@ -153,6 +153,7 @@ var increments = [][]string{
 	{"010-device-messages"},
 	{"011-node-property-observations"},
 	{"012-resource-events"},
+	{"013-resource-logs"},
 }
 
 func (s *Store) verifyShape(ctx context.Context, tx *sql.Tx, version int) error {

@@ -112,3 +112,6 @@ table telemetry node_property_checks
 table events resource_events resource_event_consumers resource_event_targets resource_event_deliveries node_presence
 timer events EventSweep
 subscription events resource.event
+table logs resource_log_offsets resource_log_entries resource_log_rules resource_log_matches
+timer logs ExtractLogs
+subscription logs device.log

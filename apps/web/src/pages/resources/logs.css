@@ -1,0 +1,90 @@
+.resource-logs,
+.log-rules,
+.log-rule-form {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.resource-logs {
+  padding-block: 12px;
+  border-top: 1px solid var(--border);
+}
+.resource-logs > .text-button,
+.log-rules > .text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-self: start;
+}
+.log-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.resource-logs :is(input, select) {
+  min-width: 0;
+  max-width: 100%;
+}
+.resource-logs small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.log-rule-form {
+  grid-template-columns: repeat(auto-fit, minmax(min(214px, 100%), 1fr));
+  border: 1px solid var(--border);
+  padding: 14px;
+  border-radius: 8px;
+}
+.log-rule-form :is(.log-controls, strong, output) {
+  grid-column: 1/-1;
+}
+.resource-lines {
+  min-width: 0;
+  background: #172430;
+  color: #d7e6ef;
+  padding: 8px 14px;
+  max-height: 360px;
+  overflow: auto;
+  border-radius: 8px;
+  font-size: 12px;
+}
+.resource-lines details {
+  padding: 8px 0;
+  border-bottom: 1px solid #385064;
+}
+.resource-lines details:last-child {
+  border-bottom: 0;
+}
+.resource-lines summary {
+  cursor: pointer;
+}
+.resource-lines code {
+  display: block;
+  color: #e5f2fa;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+}
+.resource-lines strong {
+  display: inline-block;
+  font-weight: 500;
+  margin-right: 10px;
+  color: #7fe3cc;
+}
+.resource-lines time,
+.resource-lines details div {
+  color: #a9c2d1;
+  line-height: 1.75;
+}
+.line-level {
+  color: #adf0e9;
+}
+.line-level.WARN {
+  color: #ffd392;
+}
+.line-level.ERROR,
+.line-level.FATAL {
+  color: #ffaea6;
+}

@@ -1,3 +1,5 @@
+import { ResourceLogs } from '../resources/ResourceLogs';
+import { EventTimeline } from '../resources/ResourceEvents';
 import { useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { formatTime, message, navigate, post, useResource } from '../../api';
@@ -47,6 +49,7 @@ export function MonitorLogs({
   canEdit: boolean;
 }) {
   const base = '/service-monitors/' + encodeURIComponent(monitor.id) + '/logs';
+  const enabled = useResource<{ enabled: string[] }>('/modules').data?.enabled ?? [];
   const sources = useResource<SourceList>(base + '/sources', 15000);
   const [draft, setDraft] = useState({ ...emptyFilters, instance: initialInstance });
   const [filters, setFilters] = useState({ ...emptyFilters, instance: initialInstance });
@@ -111,6 +114,12 @@ export function MonitorLogs({
         )
       }
     >
+      {enabled.includes('events') && (
+        <EventTimeline url={'/service-monitors/' + encodeURIComponent(monitor.id) + '/timeline'} />
+      )}
+      {enabled.includes('logs') && (
+        <ResourceLogs service admin={canEdit} modules={enabled} url={base + '/observations'} />
+      )}
       <div className="service-log-panel">
         <ErrorBanner
           error={sources.error || error}

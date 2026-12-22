@@ -168,7 +168,7 @@ func (q *request) advanceProperties(m deviceMessage, b nodeBinding, data object,
 			}
 		}
 	}
-	if len(live) > 0 {
+	if len(live) > 0 && m.Source.Protocol != "LOG" {
 		if err := q.observePresence(m, int64(b.Interval)); err != nil {
 			return err
 		}

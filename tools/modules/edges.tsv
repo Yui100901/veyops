@@ -331,6 +331,11 @@ import	internal/control/release_version_scope.go	delivery	deliveryexec	delivery	
 import	internal/control/resource_event_sources.go	events	device	nodes	device.API	2	1
 import	internal/control/resource_event_sources.go	events	devicesocket	wss	devicesocket.API	10	1
 import	internal/control/resource_events.go	events	device	nodes	device.API	2	1
+import	internal/control/resource_log_ingress.go	logs	logextract	logs	logextract.API	9	1
+import	internal/control/resource_log_ingress.go	logs	secrets	credentials	secrets.API	2	1
+import	internal/control/resource_log_rules.go	logs	logextract	logs	logextract.API	9	1
+import	internal/control/resource_log_worker.go	logs	device	nodes	device.API	2	1
+import	internal/control/resource_log_worker.go	logs	logextract	logs	logextract.API	9	1
 import	internal/control/resource_policy.go	access	graphdraft	flows	graphdraft.API	5	1
 import	internal/control/resource_refs.go	resources	modules	core	modules.API	10	1
 import	internal/control/resource_run.go	core	runledger	flows	runledger.API	5	1
@@ -1297,6 +1302,17 @@ read	internal/control/resource_grant_routes.go#permitData	access	node_bindings	n
 read	internal/control/resource_grant_routes.go#permitData	access	node_report_latest	telemetry	telemetry.Query	4	1
 read	internal/control/resource_grant_routes.go#permitData	access	tasks	core	core.Query	10	1
 read	internal/control/resource_grant_routes.go#permitTask	access	tasks	core	core.Query	10	1
+read	internal/control/resource_log_api.go#logRef	logs	nodes	nodes	nodes.Query	2	1
+read	internal/control/resource_log_api.go#logRef	logs	projects	projects	projects.Query	8	1
+read	internal/control/resource_log_api.go#logRef	logs	service_monitors	monitor	monitor.Query	9	1
+read	internal/control/resource_log_api.go#logRef	logs	services	delivery	delivery.Query	5	1
+read	internal/control/resource_log_ingress.go#deviceLog	logs	node_bindings	nodes	nodes.Query	2	1
+read	internal/control/resource_log_ingress.go#deviceLog	logs	node_message_records	nodes	nodes.Query	2	1
+read	internal/control/resource_log_worker.go#ExtractLogs	logs	node_message_records	nodes	nodes.Query	2	1
+read	internal/control/resource_log_worker.go#applyLogResult	logs	nodes	nodes	nodes.Query	2	1
+read	internal/control/resource_log_worker.go#applyLogResult	logs	projects	projects	projects.Query	8	1
+read	internal/control/resource_log_worker.go#applyLogResult	logs	service_monitors	monitor	monitor.Query	9	1
+read	internal/control/resource_log_worker.go#applyLogResult	logs	services	delivery	delivery.Query	5	1
 read	internal/control/resource_policy.go#accessWorkspace	access	execution_flow_runs	flows	flows.Query	5	1
 read	internal/control/resource_policy.go#checkEnvironmentExpansion	access	system_settings	core	core.Query	10	1
 read	internal/control/resource_policy.go#releaseEnvironments	access	system_settings	core	core.Query	10	1
@@ -1704,6 +1720,7 @@ write	internal/control/registries.go#saveRegistry	containers	credentials	credent
 write	internal/control/release_protection.go#setReleaseProtection	delivery	system_settings	core	core.Command	10	1
 write	internal/control/resource_event_worker.go#applyEvent	events	operations_notices	notifications	notifications.Command	9	1
 write	internal/control/resource_guard.go#checkScopeRoleChange	access	system_settings	core	core.Command	10	1
+write	internal/control/resource_log_worker.go#ExtractLogs	logs	node_message_records	nodes	nodes.Command	2	1
 write	internal/control/resource_policy.go#deleteReleaseEnvironment	access	system_settings	core	core.Command	10	2
 write	internal/control/resource_policy.go#saveResourceScope	access	system_settings	core	core.Command	10	1
 write	internal/control/resource_policy.go#storeResourceRecord	access	system_settings	core	core.Command	10	1

@@ -1,3 +1,4 @@
+import { ResourceLogs } from '../resources/ResourceLogs';
 import { EventTimeline, EventSubscriptions } from '../resources/ResourceEvents';
 import { useState } from 'react';
 import { message, post, useResource } from '../../api';
@@ -638,6 +639,10 @@ function GrantList({
                 </button>
               )}
             </div>
+            {g.status === 'ACTIVE' &&
+              g.subjectId === actor &&
+              g.purpose === 'LOG' &&
+              modules.includes('logs') && <ResourceLogs url={path + '/logs'} targets={g.targets} />}
             {g.status === 'ACTIVE' && g.subjectId === actor && g.purpose === 'CONTROL' && (
               <GrantControl g={g} url={path} />
             )}

@@ -141,6 +141,11 @@ func (q *request) receiveFrame(src device.Source) (object, error) {
 	allowed := []string{"type", "messageId", "capability", "observedAt", "operationId"}
 	purpose := "REPORT"
 	switch head.Type {
+	case "LOG":
+		if !q.api.Plan.Has("logs") {
+			return nil, reject(403, "日志接入未启用")
+		}
+		allowed = []string{"type", "messageId", "capability", "observedAt", "message", "level", "historical"}
 	case "EVENT":
 		if !q.api.Plan.Has("events") {
 			return nil, reject(403, "事件接入未启用")
@@ -192,6 +197,9 @@ func (q *request) receiveFrame(src device.Source) (object, error) {
 	}
 	if key != "" && (strings.Contains(m.Message, key) || strings.Contains(m.Operation, key)) {
 		return nil, reject(400, "消息包含敏感字段")
+	}
+	if m.Kind == "LOG" {
+		return q.deviceLog(m, o, key)
 	}
 	if purpose == "REPORT" {
 		data, e := r.inbound(o["data"])

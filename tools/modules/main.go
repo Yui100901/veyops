@@ -83,6 +83,8 @@ func product(flag, route string) string {
 		}
 	case "servers":
 		switch {
+		case (starts("nodes/") || has("/resources/grants/") || starts("service-monitors/")) && has("/logs"):
+			return "logs"
 		case has("/events") || has("/event-subscriptions") || starts("service-monitors/") && has("/timeline"):
 			return "events"
 		case starts("node-wss"):

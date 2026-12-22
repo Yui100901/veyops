@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/Yui100901/veyops/internal/device"
@@ -88,6 +89,9 @@ func (q *request) persistReport(id string, ref nodeCapabilityRef, message string
 	attrs, e := parseReportAttributes(o, data)
 	if e != nil {
 		return nil, e
+	}
+	if src.Protocol == "LOG" {
+		attrs.Source = src.External + " / " + src.Endpoint + " v" + strconv.FormatInt(src.Revision, 10)
 	}
 	canonical, raw := encode(data), encode(attrs)
 	if err = attrs.validate(b, data); err != nil {
