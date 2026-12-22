@@ -189,6 +189,9 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
         action={
           <div hidden={panelOpen}>
             <div className="row-actions">
+              <a className="button secondary" href="#/nodes">
+                节点管理
+              </a>
               {section === 'servers' && <RefreshButton onClick={reloadServers} />}
               {(section === 'servers' || section === 'groups') && (
                 <button

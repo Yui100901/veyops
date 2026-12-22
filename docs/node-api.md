@@ -110,3 +110,16 @@
 
 - 运维计划沿用 `POST /operation-schedules/{id}/preview` 和 `POST /operation-schedules/{id}/enable`，后者提交重新审核的 `expectedConfigurationHash`。
 - 基线保留 `pausedReason` 和 `pausedIntervalMinutes`。恢复时向 `POST /configuration-inspections/baselines/{group}/schedule/preview` 提交 `expectedVersion`、`expectedIntervalMinutes` 与 `intervalMinutes`，核对名单后 PATCH 对应的 `/schedule`，追加 `expectedTargetHash`。名单或身份变化须重新审核。
+
+## 浏览器验收
+
+在仓库根目录安装工作区依赖并构建 Web。以下脚本在回环地址启动真实的独立 Go 服务与临时 SQLite 库。它会生成随机主密钥、管理员和测试设备身份。测试结束后关闭服务和 SSH 测试端并删除临时数据。可用 `VEYOPS_NODE_SCREENSHOTS` 指定已有的专用截图目录。
+
+```sh
+npm run build -w apps/web
+go build -o /tmp/veyops-nodes ./cmd/veyops
+export VEYOPS_NODE_BINARY=/tmp/veyops-nodes
+node tools/node-management/editor.cjs
+```
+
+使用 Chromium、playwright-core 和仓库的 ssh2 依赖。脚本依次检查定义、草稿发布、实例能力隔离、升级预览、冲突恢复、受限账号和原服务器接入流程。
