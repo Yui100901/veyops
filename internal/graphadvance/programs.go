@@ -7,10 +7,12 @@ import (
 	"strings"
 
 	"github.com/Yui100901/veyops/internal/buildreport"
+	"github.com/Yui100901/veyops/internal/depcache"
 	"github.com/Yui100901/veyops/internal/taskworker"
 )
 
 type commandSet struct {
+	Caches            map[string]*depcache.Config       `json:",omitempty"`
 	Reports           map[string]buildreport.Specs      `json:",omitempty"`
 	Retries           map[string]*taskworker.GraphRetry `json:",omitempty"`
 	EnvironmentDigest string                            `json:",omitempty"`
@@ -89,11 +91,21 @@ func programs(flow, snapshot object) (*commandSet, error) {
 			add("script", text(n["name"]), text(config["command"]))
 		case "BUILD":
 			config = obj(n["build"])
-			if !plainConfig(config, "installCommand", "buildCommand", "repoPath", "timeout", "dockerfilePath", "retry", "reports") {
+			if !plainConfig(config, "installCommand", "buildCommand", "repoPath", "timeout", "dockerfilePath", "retry", "reports", "dependencyCache") {
 				return nil, ErrUnsupported
 			}
 			dir = text(config["repoPath"])
 			add("install", "安装依赖", text(config["installCommand"]))
+			if config["dependencyCache"] != nil {
+				c, ok := depcache.Decode(config["dependencyCache"])
+				if !ok || len(set.Steps[id]) == 0 {
+					return nil, ErrUnsupported
+				}
+				if set.Caches == nil {
+					set.Caches = map[string]*depcache.Config{}
+				}
+				set.Caches[id] = &c
+			}
 			add("build", "构建", text(config["buildCommand"]))
 			if config["dockerfilePath"] != nil {
 				build := &taskworker.GraphBuild{NodeID: id, ContextPath: dir, Dockerfile: text(config["dockerfilePath"])}

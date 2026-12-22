@@ -335,6 +335,18 @@ export function simplifiedReleaseKinds(method?: 'FILE' | 'COMPOSE'): GraphArtifa
 }
 
 export interface SimplifiedPublicPlan {
+  dependencyCaches?: {
+    nodeId: string;
+    name: string;
+    tool: string;
+    toolchain: string;
+    lockFile: string;
+    path: string;
+    mode: 'USE' | 'SKIP' | 'REBUILD';
+    usedBytes: number;
+    maxMiB: number;
+    expireDays: number;
+  }[];
   runtimeInputs?: RuntimeInput[];
   location: 'MANAGER' | 'TARGET';
   serverId?: string;

@@ -483,6 +483,10 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 			seconds = p.Timeout
 		}
 		step, stop := j.graph.stepContext(ctx, seconds)
+		var install *dependencyInstall
+		if j.graph != nil && j.graph.Cache != nil && s.Key == "install" {
+			install = h.startDependencyInstall(step, j, b.Target, *workspace, &s, first && i == 0, check)
+		}
 		specs := j.graph.stepReports(s)
 		var before []reportFile
 		if specs != nil {
@@ -524,6 +528,9 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 				command = workspace.script(s, first && i == 0, i == len(steps)-1, result.Status == "SUCCESS")
 			}
 			r = h.execute(step, b.Target, command, emit, check)
+		}
+		if install != nil {
+			h.finishDependencyInstall(step, install, &r)
 		}
 		if specs != nil {
 			r = h.collectReports(step, r, b.Target, *workspace, specs, before, check)

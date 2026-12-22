@@ -108,7 +108,10 @@ func (q *request) graphStartRequest(defaults, preview, batch bool) (graphStart, 
 }
 
 func validateGraphInputs(inputs object) error {
-	if !known(inputs, "parameters", "value", "serverIds") ||
+	if raw, ok := inputs["dependencyCache"]; ok && raw != "SKIP" && raw != "REBUILD" {
+		return reject(400, "临时缓存方式必须是跳过或重建")
+	}
+	if !known(inputs, "parameters", "value", "serverIds", "dependencyCache") ||
 		inputs["parameters"] != nil && (obj(inputs["parameters"]) == nil || len(obj(inputs["parameters"])) > 33) {
 		return reject(400, "运行参数必须由流程入口声明，环境变量请在开始节点配置")
 	}

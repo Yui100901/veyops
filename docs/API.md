@@ -812,3 +812,11 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 运行详情及有权限的 `GET /access/history/{id}` 增加可选 `reports`，每节点、执行目标、格式仅返回最后一次执行的摘要。含 `nodeId,serverId,serverName,attempt,format,required` 和 JUnit 的 `passed,failed,skipped,durationMs,failedCases` 或 Cobertura 的 `lines,covered`。可比较时 `previousPercent` 为同项目、版本、入口、环境、节点和目标、当前可见的上一次成功运行覆盖率。只返回数字及固定状态，忽略 XML 内标签值、测试名、文件路径与输出。归档后普通详情不再可读。
 
 `issue` 取 `MISSING`、`UNSAFE`、`LIMIT`、`EMPTY`、`INVALID`、`UNAVAILABLE` 或 `UNCHANGED` 时无有效数据，若 `required:true` 则步骤失败。收集错误不会触发命令重试。JUnit 根据 testcase 元素统计，failure 和 error 合计失败，同一用例只计算一次；耗时按用例 time 秒数累加。失败定位以文档顺序从 1 开始，最多列出 20 个序号。Cobertura 使用根元素 lines-valid 与 lines-covered，不混合不同目标的分母。
+
+### 可选依赖缓存
+
+FLOW_V2 的 `BUILD.build.dependencyCache` 接受 `{"tool":"NPM","toolchain":"node22-npm11","lockFile":"package-lock.json","maxMiB":64,"expireDays":7}`。必须配置安装命令。工具为 `NPM`、`MAVEN` 或 `NUGET`。锁文件相对构建目录，最大 4 MiB、8192 个校验值。工具链标识限 80 个 ASCII 字母、数字、点、加号、减号或下划线，首位为字母或数字。每项目、目标、入口和节点合计 1–256 MiB，包保存后 1–90 天过期。默认无此配置。
+
+手动预览和确认运行使用相同的 `inputs.dependencyCache`。不传为常规恢复，`SKIP` 完全跳过平台缓存，`REBUILD` 不读取、安装成功且校验通过后更新。未配置缓存的入口不可指定覆盖。预览的 `simplified.dependencyCaches` 仅给出节点、工具、版本、相对锁文件、缓存路径前缀、容量、已用和期限。容量统计不参与配置摘要。未检出时不能预判命中。
+
+有权访问的运行详情返回 `dependencyCaches[]`，含 `nodeId,durationMs,cache`。其中 `cache` 仅含工具、`maxMiB,restoredBytes,savedBytes,status`。状态为 `HIT/MISS/SKIP/REBUILD/CORRUPT/UNAVAILABLE/UNPINNED/BYPASS_SECRETS`。保存字节为 0 表示本次没有发布新副本。取得的包仅供安装工具使用，退出结果仍取决于原安装命令。缓存不能下载或作为发布输入。

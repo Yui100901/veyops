@@ -190,6 +190,7 @@ func (run *execution) enqueueCommand(ctx context.Context, tx *sql.Tx, n *nodeRun
 	if !binding.InterruptedCleanup {
 		binding.Deadline = run.deadline()
 	}
+	binding.Cache = cmds.Caches[n.key]
 	binding.Reports = cmds.Reports[n.key]
 	binding.Retry = cmds.Retries[n.key]
 	binding.Checkout = n.kind == "CHECKOUT"

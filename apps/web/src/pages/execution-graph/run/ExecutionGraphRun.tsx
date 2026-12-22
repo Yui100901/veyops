@@ -45,7 +45,12 @@ import {
 
 export { ExecutionGraphHistory } from './ExecutionGraphHistory';
 
-type Inputs = { parameters: Record<string, unknown>; value?: string; serverIds?: string[] };
+type Inputs = {
+  dependencyCache?: 'SKIP' | 'REBUILD';
+  parameters: Record<string, unknown>;
+  value?: string;
+  serverIds?: string[];
+};
 type TargetBatchRun = { runId: string; serverId: string };
 type ParameterEdits = Record<string, { schema: string; value: unknown }>;
 export type GraphRunDrafts = Map<string, ParameterEdits> & { artifactStorageKey?: string };
@@ -155,6 +160,8 @@ export function ExecutionGraphStart({
   const entryFields = fields.filter(({ id }) => id !== simplifiedWorkspaceArtifactField);
   const fixedTargets = simplifiedTarget(start);
   const targets = useBatchTargetResources();
+  const hasCache = flow.nodes.some((n) => n.type === 'BUILD' && n.build?.dependencyCache);
+  const [cacheMode, setCacheMode] = useState<Inputs['dependencyCache']>();
   const [runServerIds, setRunServerIds] = useState<string[]>([]);
   const targetIds = fixedTargets?.serverIds ?? runServerIds;
   const targetName = (id: string) =>
@@ -262,6 +269,7 @@ export function ExecutionGraphStart({
     needsParameter(p, parameters['input:' + p.key]),
   );
   const useDefaults =
+    !cacheMode &&
     fixedTargets?.serverIds.length === 1 &&
     !invalidParameter &&
     !historicalWorkspace &&
@@ -436,6 +444,7 @@ export function ExecutionGraphStart({
     return {
       value: typeof condition === 'string' && condition !== '' ? condition : undefined,
       serverIds: fixedTargets ? undefined : runServerIds,
+      dependencyCache: hasCache ? cacheMode : undefined,
       parameters: Object.fromEntries(
         fields.flatMap((field) => {
           const edit = edits[field.id];
@@ -556,6 +565,21 @@ export function ExecutionGraphStart({
         disabled={busy || Boolean(preview || revision)}
         hidden={Boolean(preview || revision)}
       >
+        {hasCache && (
+          <Field label="本次依赖缓存">
+            <select
+              value={cacheMode ?? ''}
+              onChange={(e) => {
+                setCacheMode((e.target.value || undefined) as Inputs['dependencyCache']);
+                clearBatchFeedback();
+              }}
+            >
+              <option value="">按节点设置恢复</option>
+              <option value="SKIP">仅本次跳过，不读写缓存</option>
+              <option value="REBUILD">仅本次重建，正常安装后更新</option>
+            </select>
+          </Field>
+        )}
         {!fixedTargets && (
           <div className="graph-run-target-picker">
             <strong>执行服务器</strong>

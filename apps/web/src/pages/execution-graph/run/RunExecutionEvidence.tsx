@@ -2,7 +2,28 @@ import { ReportEvidence, type ReportRow } from './ReportEvidence';
 import { formatTime } from '../../../api';
 import { Status } from '../../../components';
 
+const cacheStates = {
+  HIT: '已命中',
+  MISS: '未命中',
+  REBUILD: '指定重建',
+  SKIP: '本次跳过',
+  UNAVAILABLE: '缓存不可用，按原命令安装',
+  UNPINNED: '无可校验的依赖包',
+  CORRUPT: '缓存损坏，按原命令安装',
+  BYPASS_SECRETS: '注入机密，本次跳过',
+};
 export type ExecutionEvidence = {
+  dependencyCaches?: {
+    nodeId: string;
+    durationMs: number;
+    cache: {
+      tool: string;
+      status: keyof typeof cacheStates;
+      restoredBytes: number;
+      savedBytes: number;
+      maxMiB: number;
+    };
+  }[];
   reports?: ReportRow[];
   executionLimit?: {
     timeoutSeconds: number;
@@ -41,6 +62,17 @@ export function RunExecutionEvidence({
           )}
         </p>
       )}
+      {item.dependencyCaches?.map(({ nodeId, cache, durationMs }) => (
+        <div className="graph-field-card" key={nodeId}>
+          <strong>
+            {title(nodeId)} · {cache.tool} 依赖缓存 · {cacheStates[cache.status]}
+          </strong>
+          <p>
+            恢复 {cache.restoredBytes.toLocaleString()} 字节 · 保存{' '}
+            {cache.savedBytes.toLocaleString()} 字节 · 安装用时 {(durationMs / 1000).toFixed(2)} 秒
+          </p>
+        </div>
+      ))}
       {!!item.reports?.length && <ReportEvidence reports={item.reports} title={title} />}
       {!!item.stepAttempts?.length && (
         <details>

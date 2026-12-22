@@ -1,3 +1,4 @@
+import { DependencyCacheSettings } from './DependencyCacheSettings';
 import { ReportSettings } from './ReportSettings';
 import { RetryPolicy } from './RetryPolicy';
 import { EntryParameterEditor } from '../EntryParameters';
@@ -979,6 +980,11 @@ export function SimplifiedActionSettings({
             (installCommand) => patch({ build: { ...build, installCommand } }),
             true,
           )}
+          <DependencyCacheSettings
+            canEdit={canEdit}
+            value={build.dependencyCache}
+            onChange={(dependencyCache) => patch({ build: { ...build, dependencyCache } })}
+          />
           {text(
             'build.buildCommand',
             '构建命令',

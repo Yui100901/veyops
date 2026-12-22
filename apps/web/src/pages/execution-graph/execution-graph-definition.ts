@@ -220,7 +220,15 @@ export interface StepRetry {
   backoffSeconds: number;
   exitCodes: number[];
 }
+export interface DependencyCache {
+  tool: 'NPM' | 'MAVEN' | 'NUGET';
+  lockFile: string;
+  toolchain: string;
+  maxMiB: number;
+  expireDays: number;
+}
 export interface FlowBuildDefinition {
+  dependencyCache?: DependencyCache;
   reports?: StepReport[];
   retry?: StepRetry;
   dependencies?: string[];

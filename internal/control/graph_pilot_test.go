@@ -97,7 +97,15 @@ func (p *pilotGraph) run(t *testing.T, want string) object {
 	t.Helper()
 	p.publish(t)
 	start := p.post(t, "flows/start/run-defaults", object{"version": 1, "idempotencyKey": uuid.NewString()}, 201)
+	return p.wait(t, start, want)
+}
+
+func (p *pilotGraph) wait(t *testing.T, start object, want string) object {
+	t.Helper()
 	id := field(start, "runId")
+	if id == "" {
+		id = field(start, "id")
+	}
 	if id == "" {
 		t.Fatal(start)
 	}

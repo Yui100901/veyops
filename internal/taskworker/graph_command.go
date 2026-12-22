@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/Yui100901/veyops/internal/buildreport"
+	"github.com/Yui100901/veyops/internal/depcache"
 	"github.com/Yui100901/veyops/internal/runledger"
 	"github.com/google/uuid"
 )
@@ -24,6 +25,7 @@ const linkedGraphTask = `tasks.task_type='GRAPH_MODULE' and tasks.origin='USER' 
 
 // GraphCommand is issued exclusively by the transactional graph runner.
 type GraphCommand struct {
+	Cache              *depcache.Config  `json:"dependencyCache,omitempty"`
 	Reports            buildreport.Specs `json:"reports,omitempty"`
 	Deadline           int64             `json:"deadline,omitempty"`
 	Retry              *GraphRetry       `json:"retry,omitempty"`
@@ -115,6 +117,9 @@ func (q *Queue) checkGraphCommand(ctx context.Context, tx *sql.Tx, j *Job) error
 		BuildAccess     *BuildAccess
 	}
 	if json.Unmarshal([]byte(raw), &meta) != nil {
+		return ErrLease
+	}
+	if g.Cache != nil && (!g.Cache.Valid() || kind != "BUILD" || g.Cleanup || g.Checkout) {
 		return ErrLease
 	}
 	if g.Reports != nil && (!g.Reports.Valid() || g.Cleanup || g.Checkout || kind != "CHECK" && kind != "BUILD" && kind != "SHELL") {

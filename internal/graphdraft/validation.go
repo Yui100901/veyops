@@ -9,6 +9,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/Yui100901/veyops/internal/buildreport"
+	"github.com/Yui100901/veyops/internal/depcache"
 )
 
 // A strict compilation can report one configuration issue in each flow. Keep
@@ -290,6 +291,11 @@ func validateFlowActions(flow Object, ordered []Object) Object {
 	checkouts := 0
 	for _, node := range ordered {
 		shell, build := publicationMap(node["shell"]), publicationMap(node["build"])
+		if build["dependencyCache"] != nil {
+			if _, ok := depcache.Decode(build["dependencyCache"]); !ok || node["type"] != "BUILD" || strings.TrimSpace(str(build, "installCommand")) == "" {
+				return executionDiagnostic(flow, node, "dependencyCache", "请填写安装命令、相对构建目录的依赖锁文件、工具链版本与缓存上限")
+			}
+		}
 		if shell["reports"] != nil || build["reports"] != nil {
 			reports := shell["reports"]
 			valid := (node["type"] == "SHELL" || node["type"] == "CHECK") && build["reports"] == nil && shell["continueOnFailure"] != true && strings.TrimSpace(str(shell, "command")) != ""

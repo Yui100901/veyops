@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Yui100901/veyops/internal/buildreport"
+	"github.com/Yui100901/veyops/internal/depcache"
 	"github.com/Yui100901/veyops/internal/imagearchive"
 	"github.com/Yui100901/veyops/internal/serverqueue"
 	"github.com/Yui100901/veyops/internal/store"
@@ -367,6 +368,7 @@ type FleetReceipt struct {
 	Item, Status, Message, Digest string
 }
 type Result struct {
+	Cache                  *depcache.Receipt
 	Reports                []buildreport.Summary
 	Fleet                  *FleetReceipt
 	Status, Phase, Message string
@@ -403,8 +405,11 @@ func (q *Queue) writeReceipt(ctx context.Context, tx *sql.Tx, j *Job, id string,
 	summary := ""
 	if step {
 		table = "task_steps"
-		if r.Message != "" || len(r.Reports) > 0 {
+		if r.Message != "" || len(r.Reports) > 0 || r.Cache != nil {
 			details := map[string]any{}
+			if r.Cache != nil && r.Cache.Valid() {
+				details["dependencyCache"] = r.Cache
+			}
 			if r.Message != "" {
 				details["error"] = r.Message
 			}

@@ -48,6 +48,10 @@ var dtoRetry = dtoObject("safeToRepeat count backoffSeconds exitCodes", dtoField
 })
 
 var dtoBuild = dtoObject("", dtoFields{
+	"dependencyCache": dtoObject("tool toolchain lockFile maxMiB expireDays", dtoFields{
+		"tool": dtoOneOf("NPM", "MAVEN", "NUGET"), "toolchain": dtoText(1, 80), "lockFile": dtoText(1, 300),
+		"maxMiB": dtoInt(1, 256), "expireDays": dtoInt(1, 90),
+	}),
 	"reports":      dtoReports,
 	"retry":        dtoRetry,
 	"dependencies": dtoNullable(dtoUnique(0, 8, dtoMatches("^[a-z][a-z0-9-]{0,31}$"))),

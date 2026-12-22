@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Yui100901/veyops/internal/depcache"
 	"github.com/Yui100901/veyops/internal/graphadvance"
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
@@ -280,12 +281,24 @@ func (src *controlRunSource) plan(in graphStart, target object, commit bool) (*c
 	if err := src.artifacts.bind(plan, target, end); err != nil {
 		return nil, err
 	}
+	if mode := field(in.inputs, "dependencyCache"); mode != "" {
+		if !slices.ContainsFunc(nodes, func(n any) bool { return at(n, "build", "dependencyCache") != nil }) {
+			return nil, reject(400, "当前入口未配置依赖缓存")
+		}
+		plan["dependencyCache"] = mode
+	}
 	inputs := object{"parameters": env["variables"]}
 	if value, ok := in.inputs["value"].(string); ok {
 		plan["value"] = redactLogText(value, nil)
 		inputs["value"] = plan["value"]
 	}
 	for _, n := range nodes {
+		if raw := at(n, "build", "dependencyCache"); raw != nil {
+			if _, ok := depcache.Decode(raw); !ok || strings.TrimSpace(field(obj(at(n, "build")), "installCommand")) == "" {
+				message := "请核对依赖工具、锁文件相对路径、版本、容量和安装命令"
+				return nil, &problem{status: 400, message: message, planIssue: object{"code": "CONFIGURATION", "flowId": in.flowID, "nodeId": at(n, "id"), "fieldId": "dependencyCache", "message": message}}
+			}
+		}
 		for _, kind := range []string{"condition", "branch", "switch"} {
 			if key := field(obj(at(n, kind)), "parameterKey"); entries != nil && key != "" && at(env, "variables", key) == nil {
 				message := fmt.Sprintf("条件变量「%s」需要由环境变量列表提供普通值", key)
@@ -371,6 +384,7 @@ func (p *controlRunPlan) previewData(in graphStart) object {
 	simple["location"], simple["serverId"], simple["serverName"] = "TARGET", target["id"], target["name"]
 	simple["workspaceRetention"] = at(plan, "finish", "workspaceRetention")
 	scripts, gates := []object{}, []object{}
+	var caches []object
 	nodes := make([]object, 0, len(p.selection.Order))
 	routes := make([]object, 0, len(items(p.flow["edges"])))
 	conditional := map[string]int{}
@@ -385,6 +399,14 @@ func (p *controlRunPlan) previewData(in graphStart) object {
 	certain := map[string]bool{p.selection.Order[0]: true}
 	for _, id := range p.selection.Order {
 		n := findObject(items(p.flow["nodes"]), "id", id)
+		if raw := at(n, "build", "dependencyCache"); raw != nil {
+			c, ok := depcache.Decode(raw)
+			if ok {
+				bucket := depcache.Bucket(in.project, field(target, "id"), in.flowID, id)
+				caches = append(caches, object{"nodeId": id, "name": n["name"], "tool": c.Tool, "toolchain": c.Toolchain, "lockFile": c.Lock, "path": depcache.Directory + "/" + bucket[:12],
+					"mode": firstValue(plan["dependencyCache"], "USE"), "usedBytes": depcache.Usage(taskLogDir(), bucket, now()), "maxMiB": c.MaxMiB, "expireDays": c.Days})
+			}
+		}
 		if n["type"] == "SOURCE_REVIEW" {
 			gates = append(gates, object{"kind": n["type"], "nodeId": id, "flowId": in.flowID, "name": n["name"]})
 		}
@@ -401,6 +423,9 @@ func (p *controlRunPlan) previewData(in graphStart) object {
 				edge["status"] = "CERTAIN"
 			}
 		}
+	}
+	if len(caches) > 0 {
+		simple["dependencyCaches"] = caches
 	}
 	return object{"projectId": in.project, "graphId": p.graphID, "flowId": in.flowID, "flowName": p.flow["name"],
 		"version": in.version, "configurationHash": p.digest, "environmentSet": p.snapshot["environmentSet"], "parameters": object{}, "parameterSources": object{},

@@ -49,5 +49,8 @@ func (q *request) entryEvidence(result object, id string, input object, start an
 		}
 		result["stepAttempts"] = retries
 	}
+	if err := q.cacheEvidence(result, id); err != nil {
+		return err
+	}
 	return q.reportEvidence(result, id)
 }

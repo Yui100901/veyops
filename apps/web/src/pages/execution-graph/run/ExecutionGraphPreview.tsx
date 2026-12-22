@@ -761,6 +761,33 @@ export function SimplifiedPlanDetails({
   return (
     <>
       <ParameterReceipt inputs={plan.runtimeInputs} />
+      {!!plan.dependencyCaches?.length && (
+        <section>
+          <h4>依赖缓存</h4>
+          {plan.dependencyCaches.map((c) => (
+            <div className="graph-field-card" key={c.nodeId}>
+              <strong>
+                {c.name} · {c.tool} ·{' '}
+                {c.mode === 'SKIP'
+                  ? '本次跳过'
+                  : c.mode === 'REBUILD'
+                    ? '本次重建'
+                    : '按锁文件恢复'}
+              </strong>
+              <p>
+                构建目录 / {c.lockFile} · {c.toolchain}
+              </p>
+              <p>
+                <code>{c.path}…</code> · 已用 {(c.usedBytes / 1048576).toFixed(2)} / {c.maxMiB} MiB
+                · {c.expireDays} 天过期
+              </p>
+            </div>
+          ))}
+          <small>
+            容量按本项目、目标、入口和节点统计。实际命中取决于执行机、信任范围和检出的锁文件。
+          </small>
+        </section>
+      )}
       {Boolean(plan.environmentEntries?.length) && (
         <section>
           <h4>环境变量加载顺序</h4>
