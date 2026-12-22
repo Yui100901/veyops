@@ -62,6 +62,9 @@ func (q *request) publishResourceEvent(v *resourceEvent) (bool, error) {
 	if v.ID == "" {
 		v.ID = uuid.NewString()
 	}
+	if e := q.inheritEventTrace(v); e != nil {
+		return false, e
+	}
 	if v.Trace == "" {
 		v.Trace = v.ID
 	}
@@ -86,7 +89,8 @@ func (q *request) publishResourceEvent(v *resourceEvent) (bool, error) {
 		if original != digest {
 			return false, reject(409, "相同事件编号的内容不一致")
 		}
-		return false, nil
+		_, err = q.exec("update resource_event_deliveries set duplicates=duplicates+1 where event_id=?", v.ID)
+		return false, err
 	}
 	_, err = q.exec(`insert into resource_event_deliveries(event_id,consumer_id,revision,status,due_at,updated_at)
  select ?,c.id,c.revision,'PENDING',?,? from resource_event_consumers c join resource_event_targets t on t.consumer_id=c.id

@@ -124,3 +124,24 @@
   margin: 0.35rem 0 0;
   padding-inline-start: 1.3rem;
 }
+
+.event-trigger-rules,
+.event-trigger-history,
+.event-trigger-history article,
+.event-trigger-rules .event-trigger-editor {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.event-trigger-rules,
+.event-trigger-history article {
+  border-top: 1px solid var(--border);
+  padding-top: 0.6rem;
+}
+.event-trigger-history {
+  max-height: 30rem;
+  overflow: auto;
+}
+.event-trigger-history small { display: block; color: var(--text-secondary); }
+.event-trigger-editor :is(input, select) { min-width: 0; width: 100%; }

@@ -40,13 +40,14 @@ type propertyWindow struct {
 	Next         int64  `json:"nextAt,omitempty"`
 	Expires      int64  `json:"expiresAt,omitempty"`
 	// Only compare hashes. Do not return them to clients.
-	Base      string `json:"base,omitempty"`
-	Candidate string `json:"candidate,omitempty"`
+	Base             string `json:"base,omitempty"`
+	Candidate        string `json:"candidate,omitempty"`
+	PendingOperation string `json:"pendingOperation,omitempty"`
 }
 
 func (w *propertyWindow) interrupt(reason string) {
 	w.Since, w.Next, w.Expires = 0, 0, 0
-	w.Base, w.Candidate = "", ""
+	w.Base, w.Candidate, w.PendingOperation = "", "", ""
 	w.Status, w.Reason = "UNKNOWN", reason
 	// Preserve an open cycle. Loss of signal is never a recovery.
 }
@@ -57,6 +58,22 @@ func (w *propertyWindow) expire(at int64) bool {
 	}
 	w.interrupt("GAP")
 	return true
+}
+
+// Only a validated operation from this uninterrupted candidate can
+// cause its eventual transition. Periodic confirmations often omit it.
+func (w *propertyWindow) transition(c propertyCondition, s propertySample, value any, live bool, period int64) (string, string) {
+	before, candidate := w.Since, w.Candidate
+	event := w.observe(c, s, value, live, period)
+	op := s.Operation
+	if op == "" && (w.Since == before && before != 0 || event == "property.changed" && w.Base == candidate) {
+		op = w.PendingOperation
+	}
+	w.PendingOperation = ""
+	if w.Status == "PENDING" {
+		w.PendingOperation = op
+	}
+	return event, op
 }
 
 func (w *propertyWindow) observe(c propertyCondition, s propertySample, value any, live bool, period int64) string {

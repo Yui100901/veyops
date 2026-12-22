@@ -11,6 +11,7 @@ import (
 // project the verified event envelope onto these keys before scheduling.
 var EventFields = map[string]string{
 	"kind": "TEXT", "eventSource": "TEXT", "eventId": "TEXT", "triggeredAt": "NUMBER", "upstreamStatus": "TEXT", "upstreamRunId": "TEXT", "ref": "TEXT", "commitSha": "TEXT",
+	"sourceKind": "TEXT", "capabilityId": "TEXT", "capabilityVersion": "NUMBER", "traceId": "TEXT", "causeId": "TEXT", "level": "TEXT", "depth": "NUMBER", "typeVersion": "NUMBER", "occurredAt": "NUMBER",
 	"resourceId": "TEXT", "eventType": "TEXT", "quality": "TEXT", "number": "NUMBER", "text": "TEXT", "boolean": "BOOLEAN",
 }
 var Qualities = []string{"GOOD", "MISSING", "STALE", "FAILED", "SKIPPED", "UNKNOWN"}

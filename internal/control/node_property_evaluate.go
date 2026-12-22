@@ -52,7 +52,7 @@ func (q *request) evaluateProperties(m deviceMessage, b nodeBinding, data object
 		}
 		if !allowed {
 			w.interrupt("REVOKED")
-		} else if event := w.observe(c, info[key], data[key], slices.Contains(live, key), b.Fields[index].period(int64(b.Interval))); event != "" {
+		} else if event, op := w.transition(c, info[key], data[key], slices.Contains(live, key), b.Fields[index].period(int64(b.Interval))); event != "" {
 			level := "WARNING"
 			if event == "property.recovered" {
 				level = "RECOVERY"
@@ -60,8 +60,8 @@ func (q *request) evaluateProperties(m deviceMessage, b nodeBinding, data object
 				level = "INFO"
 			}
 			evidence := object{"ruleId": id, "ruleRevision": r["revision"], "field": key, "cycle": w.Cycle, "messageId": m.Message, "reason": w.Reason}
-			if m.Operation != "" {
-				evidence["operationId"] = m.Operation
+			if op != "" {
+				evidence["operationId"] = op
 			}
 			v := resourceEvent{Source: newResourceRef("NODE", m.Node), Capability: m.Ref, Project: field(r, "project_id"),
 				Key: tokenHash(encode([]any{id, r["revision"], m.Message, event})), Origin: "PROPERTY", Type: event, Level: level,

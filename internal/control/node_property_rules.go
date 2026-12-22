@@ -134,7 +134,7 @@ func (q *request) propertyRuleList(g *projectGrant, fields []nodeField) (any, er
 			return nil, err
 		}
 		w.expire(stamp)
-		w.Base, w.Candidate = "", ""
+		w.Base, w.Candidate, w.PendingOperation = "", "", ""
 		rule := out[len(out)-1]
 		rule["states"] = append(rule["states"].([]object), object{"nodeId": row["node_id"], "name": row["name"], "window": w})
 	}

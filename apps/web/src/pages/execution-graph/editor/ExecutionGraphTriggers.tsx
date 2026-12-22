@@ -3,6 +3,7 @@ import { Play, Plus } from 'lucide-react';
 import { api, message, useResource } from '../../../api';
 import { ErrorBanner, Loading, RefreshButton, Status } from '../../../components';
 import type { ProjectDetail } from '../../../models';
+import { EventTriggers } from './EventTriggers';
 import { ExecutionGraphTriggerDetails } from './ExecutionGraphTriggerDetails';
 import { ExecutionGraphTriggerEditor } from './ExecutionGraphTriggerEditor';
 import {
@@ -116,6 +117,15 @@ export function ExecutionGraphTriggers({
           )}
         </div>
       )}
+      {canManage && (
+        <EventTriggers
+          path={path}
+          entry={startId}
+          flows={flows}
+          onRun={onRun}
+          latestVersion={latestVersion}
+        />
+      )}
       <ErrorBanner error={rules.error || error} />
       {!latestVersion && canManage && (
         <p className="field-note">可以先保存触发规则草稿。发布执行流后再预检并启用。</p>
@@ -224,7 +234,7 @@ export function ExecutionGraphTriggers({
           ))}
         </ul>
       ) : (
-        !editing && <p className="graph-trigger-empty">此开始节点尚无自动触发规则。</p>
+        !editing && <p className="graph-trigger-empty">暂无定时、推送、上游或 API 规则。</p>
       )}
       {rule && (
         <ExecutionGraphTriggerDetails
