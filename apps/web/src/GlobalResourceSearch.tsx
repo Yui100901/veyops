@@ -9,6 +9,7 @@ import {
   Layers3,
   Network,
   Cpu,
+  Router,
   Package,
   Search,
   Server,
@@ -21,6 +22,8 @@ import { projectGraphPath, projectResourcePath } from './pages/projects/project-
 import './global-resource-search.css';
 
 const types = {
+  GATEWAY: { label: 'HTTPS 网关', icon: Router },
+  CONTAINER: { label: '容器实例', icon: Container },
   SERVER: { label: '服务器', icon: Server },
   NODE: { label: '节点', icon: Cpu },
   NODE_GROUP: { label: '节点组', icon: Network },
@@ -39,10 +42,11 @@ type WorkspaceKind =
   'SERVER' | 'SERVER_GROUP' | 'NODE' | 'NODE_GROUP' | 'PROJECT' | 'OPERATION_PLAN';
 type Hit = { id: string; name: string; identifier: string; projectName?: string } & (
   | { kind: WorkspaceKind }
+  | { kind: 'GATEWAY' | 'CONTAINER'; href: string }
   | { kind: 'DOCKER_IMAGE'; serverId: string; imageId: string }
   | { kind: 'DOCKER_IMAGE'; registryId: string; repository: string; tag?: string; after?: string }
   | {
-      kind: Exclude<Kind, WorkspaceKind | 'DOCKER_IMAGE'>;
+      kind: Exclude<Kind, WorkspaceKind | 'DOCKER_IMAGE' | 'GATEWAY' | 'CONTAINER'>;
       projectId: string;
     }
 );
@@ -50,6 +54,9 @@ type SearchPage = { items: Hit[]; hasMore: boolean };
 
 function resourceHref(hit: Hit) {
   switch (hit.kind) {
+    case 'GATEWAY':
+    case 'CONTAINER':
+      return hit.href;
     case 'NODE':
       return '#/nodes?' + new URLSearchParams({ nodeId: hit.id });
     case 'NODE_GROUP':
@@ -103,7 +110,7 @@ function SearchPanel({ close, id }: { close: () => void; id: string }) {
   const list = useRef<HTMLUListElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const q = text.trim();
-  const search = q ? '/search?' + new URLSearchParams(kind ? { q, kind } : { q }) : '';
+  const search = q ? '/resources/search?' + new URLSearchParams(kind ? { q, kind } : { q }) : '';
   const key = search + ':' + retry;
   const current = response?.key === key ? response : undefined;
   const hits = current?.data?.items ?? [];

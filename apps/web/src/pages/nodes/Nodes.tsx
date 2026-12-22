@@ -61,7 +61,7 @@ export function NodesPage({ user, search }: { user: User; search?: string }) {
           onSaved={(node) => to({ new: undefined, nodeId: node.id, tab: undefined })}
         />
       );
-    if (gateways) return <Gateways catalog={catalog.data} />;
+    if (gateways) return <Gateways catalog={catalog.data} gatewayId={params.get('gatewayId')} />;
     if (definitions) return <NodeCatalog catalog={catalog.data} admin={admin} reload={reload} />;
     if (groups.loading || (!groups.error && !groups.data)) return <Loading />;
     if (groups.error) return <ErrorBanner error={groups.error} retry={groups.reload} />;

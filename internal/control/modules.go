@@ -12,7 +12,7 @@ var availableModules = []string{
 	"address-sampling", "agent-chat", "agent-policies", "agent-providers", "application-packages", "auth", "backups", "command-input", "config-file-results", "container-recovery", "container-recreation", "credentials",
 	"deployment-config", "docker-inventory", "environment-sets", "execution-graphs", "external-jobs", "favorites", "fleet-submissions", "git-catalog",
 	"image-downloads", "image-operations", "image-rebuilds", "inspection-history", "maintenance-windows", "monitor-capture", "monitor-sampling", "monitor-snapshots",
-	"mount-directories", "notification-inbox", "notification-mail", "operation-plans", "operation-schedules", "registries", "runtime-discovery",
+	"mount-directories", "notification-inbox", "notification-mail", "operation-plans", "operation-schedules", "registries", "resource-directory", "runtime-discovery",
 	"servers", "service-log-collector", "service-log-views", "service-protection", "service-protection-jobs", "service-protection-scheduler",
 	"service-sampling", "settings", "task-logs",
 }
@@ -40,6 +40,9 @@ func Modules(config string) (map[string]bool, error) {
 	return m, nil
 }
 func (a *API) registerLegacy(r chi.Router, m map[string]bool, version string) {
+	if m["resource-directory"] {
+		a.resourceProviders(r)
+	}
 	if m["address-sampling"] {
 		const probe = "service-addresses/{id}/probe"
 		a.route(r, "GET", probe, 200, signed, (*request).getAddressProbe)

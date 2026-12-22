@@ -232,6 +232,15 @@ async function directory(ctx) {
   console.log('PASS preview cancel, confirmation and paused schedule');
   const actor = await account(ctx, 'limited', 'OPERATOR', true);
   assert.equal((await actor.context.request.get('/api/v1/search?q=Web&kind=NODE')).status(), 403);
+  assert.equal((await actor.context.request.get('/api/v1/resources/search?q=Web')).status(), 403);
+  assert.equal(
+    (
+      await actor.context.request.post('/api/v1/resources/resolve', {
+        data: { refs: [{ module: 'nodes', kind: 'NODE', id: s1 }] },
+      })
+    ).status(),
+    403,
+  );
   await actor.context.close();
   console.log('PASS retry and scoped search denial');
 }

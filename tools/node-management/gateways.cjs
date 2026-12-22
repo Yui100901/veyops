@@ -57,6 +57,11 @@ withGateway(async (ctx, peer) => {
   await page.setViewportSize({ width: 390, height: 860 });
   await fit();
   await snap('gateway-identity');
+  await page.getByText('关联资源', { exact: true }).click();
+  await page.getByRole('link', { name: 'HTTPS 网关 · 南楼' }).click();
+  await page.getByText('查看全部网关').waitFor();
+  await page.getByText('关联资源', { exact: true }).click();
+  await page.getByRole('link', { name: '节点 · 一号插座' }).click();
   await button('解除绑定').click();
   await button('确认').click();
   await button('绑定网关').waitFor();

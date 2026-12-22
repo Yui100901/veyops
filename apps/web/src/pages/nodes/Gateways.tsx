@@ -1,3 +1,4 @@
+import { RelatedResources } from '../../ResourceReferences';
 import { useState, type FormEvent } from 'react';
 import { Cable, Plus } from 'lucide-react';
 import { api, post, message, useResource } from '../../api';
@@ -207,7 +208,7 @@ function GatewayEditor({
   );
 }
 
-export function Gateways({ catalog }: { catalog: Catalog }) {
+export function Gateways({ catalog, gatewayId }: { catalog: Catalog; gatewayId: string | null }) {
   const resource = useResource<Gateway[]>('/node-gateways');
   const [edit, setEdit] = useState<Gateway | 'create'>();
   const [check, setCheck] = useState<Gateway>();
@@ -289,7 +290,15 @@ export function Gateways({ catalog }: { catalog: Catalog }) {
         <Loading />
       ) : (
         <Section title="受管 HTTPS 网关" subtitle="设备编号在同一网关内唯一。">
-          {!resource.data?.length && !resource.error && (
+          {gatewayId && (
+            <div className="node-note">
+              {!resource.data?.some((g) => g.id === gatewayId) && '引用的网关不可用。'}
+              <a className="text-link" href="#/nodes?tab=gateways">
+                查看全部网关
+              </a>
+            </div>
+          )}
+          {!gatewayId && !resource.data?.length && !resource.error && (
             <p className="node-notice">
               尚未登记网关。请先在{' '}
               <a href="#/credentials" className="text-link">
@@ -298,67 +307,70 @@ export function Gateways({ catalog }: { catalog: Catalog }) {
               保存独立的 API Key。
             </p>
           )}
-          {resource.data?.map((g) => (
-            <article className="node-gateway" key={g.id}>
-              <div className="node-line">
-                <div className="node-actions">
-                  <h3>{g.name}</h3>
-                  <span className={'node-badge ' + (activeGateway(g) ? 'ACTIVE' : 'PAUSED')}>
-                    {g.status !== 'ACTIVE'
-                      ? '已停用'
-                      : g.credentialStatus !== 'ACTIVE'
-                        ? '凭据已停用'
-                        : '启用中'}
-                  </span>
-                  <span>{g.deviceCount} 个节点</span>
+          {resource.data
+            ?.filter((g) => !gatewayId || gatewayId === g.id)
+            .map((g) => (
+              <article className="node-gateway" key={g.id}>
+                <div className="node-line">
+                  <div className="node-actions">
+                    <h3>{g.name}</h3>
+                    <span className={'node-badge ' + (activeGateway(g) ? 'ACTIVE' : 'PAUSED')}>
+                      {g.status !== 'ACTIVE'
+                        ? '已停用'
+                        : g.credentialStatus !== 'ACTIVE'
+                          ? '凭据已停用'
+                          : '启用中'}
+                    </span>
+                    <span>{g.deviceCount} 个节点</span>
+                  </div>
+                  <div className="node-actions">
+                    <button
+                      className="button small secondary"
+                      disabled={busy || !activeGateway(g)}
+                      onClick={() => void run(g, true)}
+                    >
+                      <Cable size={15} />
+                      测试连接
+                    </button>
+                    <button className="text-button" disabled={busy} onClick={() => setEdit(g)}>
+                      编辑
+                    </button>
+                    <button
+                      className="text-button"
+                      disabled={busy}
+                      onClick={() => (g.status === 'ACTIVE' ? setCheck(g) : void run(g, false))}
+                    >
+                      {g.status === 'ACTIVE' ? '停用' : '启用'}
+                    </button>
+                  </div>
                 </div>
-                <div className="node-actions">
-                  <button
-                    className="button small secondary"
-                    disabled={busy || !activeGateway(g)}
-                    onClick={() => void run(g, true)}
-                  >
-                    <Cable size={15} />
-                    测试连接
-                  </button>
-                  <button className="text-button" disabled={busy} onClick={() => setEdit(g)}>
-                    编辑
-                  </button>
-                  <button
-                    className="text-button"
-                    disabled={busy}
-                    onClick={() => (g.status === 'ACTIVE' ? setCheck(g) : void run(g, false))}
-                  >
-                    {g.status === 'ACTIVE' ? '停用' : '启用'}
-                  </button>
-                </div>
-              </div>
-              <div className="node-field-grid">
-                <div>
-                  <small>HTTPS 源站 · 固定地址</small>
-                  <p>
-                    {g.origin} · {g.address}
-                  </p>
-                </div>
-                <div>
-                  <small>下发凭据</small>
-                  <p>
-                    <a className="text-link" href="#/credentials">
-                      {g.credentialName}
-                    </a>
-                  </p>
-                </div>
-                <div>
-                  <small>允许的操作</small>
-                  {g.operations.map((o) => (
-                    <p key={refKey(o)}>
-                      {refKey(o)} → {o.operation}
+                <div className="node-field-grid">
+                  <div>
+                    <small>HTTPS 源站 · 固定地址</small>
+                    <p>
+                      {g.origin} · {g.address}
                     </p>
-                  ))}
+                  </div>
+                  <div>
+                    <small>下发凭据</small>
+                    <p>
+                      <a className="text-link" href="#/credentials">
+                        {g.credentialName}
+                      </a>
+                    </p>
+                  </div>
+                  <div>
+                    <small>允许的操作</small>
+                    {g.operations.map((o) => (
+                      <p key={refKey(o)}>
+                        {refKey(o)} → {o.operation}
+                      </p>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            </article>
-          ))}
+                <RelatedResources target={{ module: 'https', kind: 'GATEWAY', id: g.id }} />
+              </article>
+            ))}
         </Section>
       )}
     </div>

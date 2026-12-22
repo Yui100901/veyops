@@ -3,6 +3,7 @@ import { message, post, useResource } from '../../api';
 import { InlineEditor } from '../../InlineEditor';
 import { Confirm, ErrorBanner, Loading, RefreshButton } from '../../components';
 import { SingleControl } from './NodeActions';
+import { RelatedResources } from '../../ResourceReferences';
 import { NodeReports } from './NodeReports';
 import { NodeAccess } from './NodeAccess';
 import { BindingEditor, BindingList } from './Bindings';
@@ -252,6 +253,7 @@ export function NodeInspector({
               </div>
             ))}
           </dl>
+          <RelatedResources target={{ module: 'nodes', kind: 'NODE', id }} />
           <NodeReports node={node} />
           {editAllowed && versions.length > 0 && (
             <div className="node-actions">
