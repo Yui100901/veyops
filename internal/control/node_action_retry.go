@@ -28,7 +28,7 @@ func previewNodeRetry(q *request) (any, error) {
 }
 
 func (q *request) controlsDeviceTask(creator string) bool {
-	return !q.user.Restricted && !q.user.MustChange && (q.user.Role == "ADMIN" || q.user.Role == "OPERATOR" && q.user.ID == creator)
+	return (!q.user.Restricted || q.grant != nil) && !q.user.MustChange && (q.user.Role == "ADMIN" || q.user.Role == "OPERATOR" && q.user.ID == creator)
 }
 
 func retryUnavailable() error {
@@ -39,6 +39,9 @@ func retryUnavailable() error {
 // particular never expand the source group's current membership on a retry.
 func (q *request) loadNodeRetry(intent *nodeActionIntent, source *nodeActionSource) (nodeGroup, error) {
 	var group nodeGroup
+	if e := q.checkTaskGrant(intent.RetryOf); e != nil {
+		return group, e
+	}
 	query := `select status,created_by,payload_json from tasks where id=? and task_type='NODE_ACTION' and deleted_at is null`
 	if q.api.Database.Dialect == "postgres" {
 		query += " for share"
@@ -140,6 +143,9 @@ func (q *request) deviceTaskPermissions(row object, targets []object) error {
 		row["canCancel"] = row["status"] == "PENDING" || row["status"] == "RUNNING"
 		return nil
 	}
+	if err := q.checkTaskGrant(field(row, "id")); err != nil {
+		return nil
+	}
 	ids := []string{}
 	for _, target := range targets {
 		if target["status"] == "FAILED" && target["retryTaskId"] == nil {
@@ -157,7 +163,7 @@ func (q *request) deviceTaskPermissions(row object, targets []object) error {
 	if e != nil {
 		return e
 	}
-	if !q.canControlNode(nodeBinding{nodeCapability: c, Enabled: true}) {
+	if c.Policy.Retry != "MANUAL_FAILED" || !q.canControlNode(nodeBinding{nodeCapability: c, Enabled: true}) {
 		return nil
 	}
 	candidates, e := q.nodeRetryCandidates(field(row, "id"), ref, ids)

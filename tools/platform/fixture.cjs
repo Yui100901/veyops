@@ -19,7 +19,7 @@ async function eventually(check, timeout = 10000) {
   assert.fail('Timed out awaiting ' + check.toString().slice(0, 120));
 }
 
-async function fixture(driver, work) {
+async function fixture(driver, work, baseline) {
   const bin = process.env.VEYOPS_BINARY || process.env.VEYOPS_NODE_BINARY;
   assert.ok(bin, 'Set VEYOPS_BINARY to the current Go binary');
   const root = await mkdtemp(join(tmpdir(), 'veyops-platform-'));
@@ -40,8 +40,8 @@ async function fixture(driver, work) {
         VEYOPS_MODULES: '',
         VEYOPS_NODE_BINARY: bin,
       };
-      const cli = (command, custom = {}, want) => {
-        const res = spawnSync(bin, Array.isArray(command) ? command : [command], {
+      const cli = (command, custom = {}, want, binary = bin) => {
+        const res = spawnSync(binary, Array.isArray(command) ? command : [command], {
           env: { ...env, ...custom },
           encoding: 'utf8',
           timeout: 15000,
@@ -52,7 +52,7 @@ async function fixture(driver, work) {
         } else assert.equal(res.status, 0, res.stderr);
         return res.stdout;
       };
-      cli('migrate');
+      cli('migrate', {}, undefined, baseline || bin);
       async function sql(text, ...args) {
         if (driver === 'sqlite') {
           const { DatabaseSync } = require('node:sqlite');
@@ -78,9 +78,9 @@ async function fixture(driver, work) {
           await client.end();
         }
       }
-      async function serve(custom, verify) {
+      async function serve(custom, verify, binary = bin) {
         const current = { ...env, ...custom };
-        await withHost(bin, ['serve', '--standalone'], current, async (origin) => {
+        await withHost(binary, ['serve', '--standalone'], current, async (origin) => {
           async function login(username = 'root', password = current.ADMIN_PASSWORD) {
             let cookie = '';
             async function call(method, path, data, status = method === 'POST' ? 201 : 200) {

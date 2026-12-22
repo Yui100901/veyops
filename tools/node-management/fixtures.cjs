@@ -17,7 +17,12 @@ async function account({ browser, origin, post }, username, role, restricted = f
   await submit('auth/login', { username, password: newPassword }, 201);
   const page = await context.newPage();
   page.setDefaultTimeout(5500);
-  return { context, page, user };
+  return {
+    context,
+    page,
+    user,
+    login: () => submit('auth/login', { username, password: newPassword }, 201),
+  };
 }
 
 async function withSSH(post, run, name = '本地 SSH') {

@@ -3,7 +3,7 @@
 legacy core settings backups task-logs always
 legacy access auth
 legacy credentials credentials
-legacy resources search
+legacy resources search resource-directory
 legacy servers servers
 legacy projects project-catalog portal
 legacy delivery deployment-config git-catalog environment-sets image-rebuilds service-protection service-protection-jobs service-protection-scheduler favorites service-portal service-portal/options
@@ -97,6 +97,10 @@ resource projects PROJECT ENVIRONMENT_SET
 resource delivery SERVICE ARTIFACT_DEFINITION ARTIFACT_VERSION REPOSITORY
 resource servers SERVER SERVER_GROUP
 resource nodes NODE NODE_GROUP
+resource https GATEWAY
+resource monitor CONTAINER
 resource containers DOCKER_IMAGE
 resource operations OPERATION_PLAN
 resource core TASK
+table nodes node_endpoints node_channel_routes
+table access project_resource_grants project_grant_usage

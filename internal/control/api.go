@@ -46,6 +46,7 @@ type API struct {
 	Secure            bool
 	creatingBackup    atomic.Bool
 	gate              loginGate
+	protocols         map[string]nodeProtocol
 	gateway           gatewayClient
 	deviceGate        loginGate
 	logWindows        logSubscriptions
@@ -84,6 +85,8 @@ type request struct {
 	tx                  *sql.Tx
 	cookie              *http.Cookie
 	enqueuedTask        bool
+	grant               *projectGrant
+	grantSource         string
 	resourceRoute       bool
 	approvedEnvironment string
 	agentProbe          *agentHostProbe

@@ -31,7 +31,10 @@ export function BindingList({ node, edit }: { node: NodeDetail; edit?: (item: Bi
           </div>
           <small>
             {b.id} · {b.source === 'TEMPLATE' ? '类型默认' : '实例添加'} ·{' '}
-            {transportLabels[b.adapter]} · {roleLabels[b.permission]}
+            {b.protocol && !Object.hasOwn(transportLabels, b.protocol)
+              ? b.protocol
+              : transportLabels[(b.protocol ?? b.adapter) as keyof typeof transportLabels]}{' '}
+            · {roleLabels[b.permission]}
             {b.direction === 'ACTION'
               ? b.batch
                 ? ' · 可批量'

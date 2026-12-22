@@ -52,11 +52,19 @@ withGateway(async (ctx, peer) => {
   assert.ok(receipt !== rotated);
   await page.reload();
   await button('停用回执令牌').waitFor();
+  await page.getByText('接入线路', { exact: true }).click();
+  await page.getByText(/下发 · GATEWAY · relay-01/).waitFor();
+  await page.getByText(/回执 · HTTPS/).waitFor();
   for (const s of [receipt, rotated])
     assert.ok(!JSON.stringify(await get('nodes/' + plug.id + '/access')).includes(s));
   await page.setViewportSize({ width: 390, height: 860 });
   await fit();
   await snap('gateway-identity');
+  await page.getByText('关联资源', { exact: true }).click();
+  await page.getByRole('link', { name: 'HTTPS 网关 · 南楼' }).click();
+  await page.getByText('查看全部网关').waitFor();
+  await page.getByText('关联资源', { exact: true }).click();
+  await page.getByRole('link', { name: '节点 · 一号插座' }).click();
   await button('解除绑定').click();
   await button('确认').click();
   await button('绑定网关').waitFor();

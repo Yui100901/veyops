@@ -34,7 +34,7 @@ func changeNodeIdentity(q *request) (any, error) {
 			break
 		}
 	}
-	if b.ID == "" || o["version"] != float64(b.Version) || purpose == "REPORT" && b.Adapter != "HTTPS" || purpose == "RECEIPT" && b.Adapter != "GATEWAY" {
+	if b.ID == "" || o["version"] != float64(b.Version) || b.Builtin || purpose == "REPORT" && b.Direction != "REPORT" || purpose == "RECEIPT" && b.Direction != "ACTION" {
 		return nil, reject(400, "能力版本与身份用途不匹配")
 	}
 	var old string
@@ -48,6 +48,9 @@ func changeNodeIdentity(q *request) (any, error) {
 	var digest any
 	token, status := "", "DISABLED"
 	if action != "DISABLE" {
+		if len(b.routes) > 0 {
+			return nil, reject(409, "该能力已使用独立线路，不能再发放 HTTPS 令牌")
+		}
 		if b.Reason == "NODE_INACTIVE" || !b.Enabled || b.State != "PUBLISHED" {
 			return nil, reject(409, "请先启用节点和能力")
 		}
@@ -123,7 +126,8 @@ func (q *request) nodeGrant(purpose, node string) (nodeGrant, error) {
  join node_capabilities c on c.id=b.capability_id and c.version=b.capability_version
  join nodes n on n.id=b.node_id
  where i.digest=? and i.purpose=? and i.node_id=? and i.status='ACTIVE' and n.state='ACTIVE' and b.enabled=1 and c.state='PUBLISHED'
- and ((i.purpose='REPORT' and c.direction='REPORT' and c.adapter='HTTPS') or (i.purpose='RECEIPT' and c.direction='ACTION' and c.adapter='GATEWAY'))`
+ and c.builtin=0 and ((i.purpose='REPORT' and c.direction='REPORT') or (i.purpose='RECEIPT' and c.direction='ACTION'))
+ and not exists(select 1 from node_channel_routes r where r.node_id=i.node_id and r.capability_id=c.id)`
 	if q.api.Database.Dialect == "postgres" {
 		query += " for share of n,b,c,i"
 	}

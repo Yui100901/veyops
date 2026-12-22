@@ -27,13 +27,21 @@ export type Template = Definition & {
 };
 export type Capability = Definition & {
   direction: 'ACTION' | 'REPORT';
-  adapter: 'GATEWAY' | 'SSH' | 'HTTPS';
+  adapter: 'GATEWAY' | 'SSH' | 'HTTPS' | 'INSTANCE';
+  policy?: {
+    automation: boolean;
+    approval?: string;
+    timeoutSeconds?: number;
+    receipt?: string;
+    retry?: string;
+  };
   permission: 'ADMIN' | 'OPERATOR' | 'DEVICE';
   batch: boolean;
   result: Descriptor[];
 };
 export type Binding = Capability & {
   bindingRevision: number;
+  protocol?: string;
   source: 'TEMPLATE' | 'INSTANCE';
   limits: Record<string, Limit>;
   enabled: boolean;
@@ -115,7 +123,12 @@ export const parseTags = (input: string) =>
         .filter(Boolean),
     ),
   );
-export const transportLabels = { GATEWAY: '受管网关', HTTPS: 'HTTPS 上报', SSH: 'SSH 命令' };
+export const transportLabels = {
+  INSTANCE: '按实例接入',
+  GATEWAY: '受管网关',
+  HTTPS: 'HTTPS 上报',
+  SSH: 'SSH 命令',
+};
 export const roleLabels = {
   ADMIN: '仅管理员',
   OPERATOR: '管理员与全局操作员',

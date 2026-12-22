@@ -58,7 +58,7 @@ func (s Reader) SearchEnabled(ctx context.Context, term, kind string, enabled fu
 			name = "artifact_all"
 		}
 		q := s.fragment(name)
-		if k == "NODE" && kind == "" {
+		if k == "NODE" && kind == "" && enabled("SERVER") {
 			q += " and (r.type_id<>'server' or r.state='PAUSED')"
 		}
 		if !strings.Contains(term, ":") {

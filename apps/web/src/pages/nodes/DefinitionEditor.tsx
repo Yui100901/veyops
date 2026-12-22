@@ -205,6 +205,10 @@ export function DefinitionEditor({
   const [permission, setPermission] = useState(
     capability?.permission === 'ADMIN' ? 'ADMIN' : 'OPERATOR',
   );
+  const [automation, setAutomation] = useState(capability?.policy?.automation ?? false);
+  const [approval, setApproval] = useState(capability?.policy?.approval ?? 'NONE');
+  const [retry, setRetry] = useState(capability?.policy?.retry ?? 'NEVER');
+  const [timeout, setTimeoutSeconds] = useState(capability?.policy?.timeoutSeconds ?? 300);
   const [batch, setBatch] = useState(capability?.batch ?? false);
   const [defaults, setDefaults] = useState<VersionRef[]>(template?.defaults ?? []);
   const [summary, setSummary] = useState<Template['summary']>(template?.summary ?? []);
@@ -238,7 +242,10 @@ export function DefinitionEditor({
         ? { defaults, summary }
         : {
             direction,
-            adapter: report ? 'HTTPS' : 'GATEWAY',
+            adapter: 'INSTANCE',
+            policy: report
+              ? {}
+              : { automation, approval, retry, timeoutSeconds: timeout, receipt: 'REQUIRED' },
             permission: report ? 'DEVICE' : permission,
             batch: !report && batch,
             result: report ? [] : result,
@@ -353,10 +360,46 @@ export function DefinitionEditor({
                 允许同类型节点整组执行
               </label>
             )}
+            {!report && (
+              <>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={automation}
+                    onChange={(e) => setAutomation(e.target.checked)}
+                  />
+                  允许经项目单独授权的自动执行
+                </label>
+                <div className="node-field-grid">
+                  <Field label="业务回执时限上限（秒）">
+                    <input
+                      type="number"
+                      min={1}
+                      max={300}
+                      required
+                      value={timeout || ''}
+                      onChange={(e) => setTimeoutSeconds(Number(e.target.value))}
+                    />
+                  </Field>
+                  <Field label="审批要求">
+                    <select value={approval} onChange={(e) => setApproval(e.target.value)}>
+                      <option value="NONE">按项目授权</option>
+                      <option value="INDEPENDENT">独立审批</option>
+                    </select>
+                  </Field>
+                  <Field label="重试限制">
+                    <select value={retry} onChange={(e) => setRetry(e.target.value)}>
+                      <option value="NEVER">禁止重试</option>
+                      <option value="MANUAL_FAILED">明确失败后手动重试</option>
+                    </select>
+                  </Field>
+                </div>
+              </>
+            )}
             <p className="node-note">
               {report
-                ? '通过独立 HTTPS 身份接收上报，至少定义一个上报字段。'
-                : '通过受管网关执行，需在节点上绑定网关操作。自定义动作不支持 SSH。'}
+                ? '至少定义一个上报字段。在节点上选择上报线路，静态参数保存在类型表单。'
+                : '在节点上选择下发和回执线路。动作必须收到业务回执，自定义动作不支持 SSH。'}
             </p>
           </>
         )}

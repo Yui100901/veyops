@@ -36,8 +36,12 @@ export function ActionInputs({
   const [parallel, setParallel] = useState(initial?.policy.strategy !== 'SEQUENTIAL');
   const [stop, setStop] = useState(initial?.policy.failurePolicy === 'STOP');
   const [count, setCount] = useState(String(initial?.policy.maxParallel ?? 4));
-  const [timeout, setTimeout] = useState(String(initial?.policy.receiptTimeoutSeconds ?? 30));
-  const device = cap.adapter === 'GATEWAY';
+  const [timeout, setTimeout] = useState(
+    String(
+      initial?.policy.receiptTimeoutSeconds ?? Math.min(30, cap.policy?.timeoutSeconds ?? 300),
+    ),
+  );
+  const device = !cap.builtin;
   return (
     <Form
       busy={busy}
@@ -118,12 +122,15 @@ export function ActionInputs({
           </>
         )}
         {device && (
-          <Field label="回执时限（秒）" hint="1 至 300 秒。超时后需要核实设备状态。">
+          <Field
+            label="回执时限（秒）"
+            hint={'1 至 ' + (cap.policy?.timeoutSeconds ?? 300) + ' 秒。超时后需要核实设备状态。'}
+          >
             <input
               type="number"
               required
               min={1}
-              max={300}
+              max={cap.policy?.timeoutSeconds ?? 300}
               value={timeout}
               onChange={(e) => setTimeout(e.target.value)}
             />
