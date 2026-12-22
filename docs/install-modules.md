@@ -53,6 +53,12 @@ docker compose up -d --wait
 
 运行中调整已安装模块见[在线启停和接管](module-lifecycle.md)。启停不重写安装清单。重启仍使用最后确认的运行状态。
 
+## 备份和恢复选择
+
+默认 `DATA_DIR/modules.json` 由当前 Go 备份保存。新目标中已存在同名文件时，先在独立空目录恢复并比较差异。外部清单、环境选择和证书需分别保存。恢复旧格式的备份时，不能仅凭 `modules check` 成功推断原选择是全量。根据原部署记录核对 `installed`、`enabled`，再登录管理员账号检查 [在线变更修订](module-lifecycle.md)。同一份安装清单中的已安装功能可能已经在线停用。
+
+恢复后先在隔离环境验证每种任务、定时器和订阅的数量。禁用模块的收藏与直调接口仍须受限。详见[平台故障接管](platform-upgrade.md)和[双库验收](platform-verification.md)。
+
 ## 健康检查与验收
 
 `GET /api/v1/health` 提供版本和存活状态，`GET /readyz/worker` 检查任务领取器，`GET /readyz/modules` 校验数据库与 Worker、返回安装和启用数量以及定时器数量。登录后 `GET /api/v1/modules` 返回模块、已启用能力、缺失可选项、导航、任务、定时器和订阅。`availability` 区分未安装、已停用、未配置、降级和就绪。可选服务未配置不会使整个主机离线。检查不会发起模型调用或测试连接。

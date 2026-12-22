@@ -74,6 +74,7 @@ set -eu
   export DATA_DIR=/srv/veyops-rehearsal/data
   export DATABASE_PATH="$DATA_DIR/database/app.db"
   ./start.sh backup restore /srv/backups/before-go
+  ./veyops modules check
   ./veyops migrate
   ./start.sh check-standalone
 )
@@ -83,7 +84,7 @@ set -eu
 
 ## 从旧版交接
 
-**节点管理升级** 请按[存量升级与回退](node-upgrade.md)核验分组、在途操作和回执。本版使用独立 Go 服务及配套 Web。旧 API 与 Worker 须先停机并隔离。
+**节点及平台升级** 请按[节点存量升级](node-upgrade.md)核验分组、在途操作和回执，再按[平台升级与故障接管](platform-upgrade.md)核验模块清单、规则、场景、审批与快照后的真实变更。本版使用独立 Go 服务及配套 Web。旧 API 与 Worker 须先停机并隔离。
 
 **先确认数据库版本。** Go 的 `migrate` 可以创建新库，首次接管的旧库必须符合冻结基线 `4757176a9e33888eb86dceee6f0e86a2789b6f1f`。它会核对 92 条 Kysely 迁移记录（最后一条为 `093_git_sources`）和实际表结构。已接管的库还校验 Goose 账本与对应结构指纹。当前版本为 21，可从已登记的连续旧版本逐步迁移。原版 `v1.0.0` 只到 `005_batch_operations`，不能直接换用 Go 镜像启动。版本号相同的安装也需检查 `SELECT name FROM kysely_migration ORDER BY name`。禁止补写账本、删除旧库或改用空库绕过检查。
 
@@ -134,6 +135,8 @@ npm run db:migrate
 4. 确认新端停止、旧端只指向隔离的旧副本且差异已处理，再决定是否恢复唯一执行权和流量。演练见[验证清单](legacy-validation.md)。`Dockerfile.nest` 与 `docker-compose.nest.yml` 只用于合成旧库对照，不能作为升级后现场的启动入口。
 
 ## 构建与验收
+
+[逐项验收记录](platform-verification.md)列出模块、设备协议、执行链、五场景和双库恢复的对应提交与复验入口。
 
 在同一提交的干净仓库根目录使用 Go 1.27、Node 24、npm 和 Linux 归档工具构建。无需编译 Nest API。
 

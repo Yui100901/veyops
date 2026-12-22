@@ -26,6 +26,18 @@
 {"type":"RECEIPT","messageId":"m3","operationId":"op-7","capability":{"key":"light.dim","version":1},"observedAt":1797948001000,"status":"SUCCESS"}
 ```
 
+## 协议与故障定位
+
+| 接入 | 核对项目 | 复验入口 |
+| --- | --- | --- |
+| [HTTPS 网关](node-api.md#网关派发回执与核实) | 地址、固定 IP、独立的上报和回执身份、网关与外部编号 | `node tools/node-management/examples.cjs` |
+| [MQTT 5](mqtt.md) | TLS 及主题 ACL，核对传输确认与业务结果 | `node tools/platform/mqtt.cjs` |
+| [MQTT over WSS](mqtt.md#经安全-websocket-连接-broker) | 连接到 Broker 的路径、TLS 和 `mqtt` 子协议 | `node tools/platform/mqtt.cjs --wss` |
+| [设备原生 WSS](device-wss.md) | 设备连入独立监听器，确认能力声明、连接代次与未决操作 | `node tools/platform/wss.cjs` |
+| [服务器 SSH](node-api.md#服务器专属入口) | 主机指纹、命令权限、实际退出与原任务目标 | `node tools/platform/ssh-batches.cjs` |
+
+复验环境见[逐项记录](platform-verification.md)。恢复备份前先按[接管步骤](platform-upgrade.md)对照快照之后的真实执行记录。
+
 ## 故障与恢复
 
 * 确认会冻结完整成员列表、能力版本、字段映射、端点与线路修订、外部编号和回执来源。凭据只参加校验。派发前重新检查权限、授权范围及冻结内容。跨端点操作仍在同一节点上串行。

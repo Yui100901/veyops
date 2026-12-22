@@ -110,6 +110,13 @@ Go 版先按[安装说明](docs/go-install.md)启用可选 Agent，再由管理�
 - [接入和操作指南](docs/用户使用手册.md#2-管理节点与节点组) · [API 与设备接入示例](docs/node-api.md)
 - [升级与回退](docs/node-upgrade.md) · [权限边界](docs/resource-access.md#节点资源边界) · [双库验收](docs/node-acceptance.md) · [五种安装组合的联合验收](docs/platform-acceptance.md)
 
+### 设备、项目和协议
+
+设备可用 [HTTPS、MQTT、MQTT over WSS 和原生 WSS](docs/device-messages.md) 接入。通过[项目授权](docs/project-grants.md)分别指定查看、订阅、手动控制和自动执行范围。在[项目场景](docs/project-scenes.md)中把温度计、空调与插座绑定到具体机房，用同一张执行图按上报来源联动。未发送目标在派发前复核权限，已发送但结果不明的操作需人工核实。
+
+- [安装预设与依赖](docs/install-modules.md) · [在线启停和排空](docs/module-lifecycle.md) · [模块化平台升级与隔离回退](docs/platform-upgrade.md)
+- [全部阶段的实现与验收记录](docs/platform-verification.md) · [设备协议示例](docs/device-messages.md#协议与故障定位)
+
 ### 服务器工具
 
 在「节点管理 → 服务器工具 → 维护窗口」选择单台服务器或分组，预览本次覆盖的服务器和监控位置，再确认起止时间。窗口内继续采样、记录事件、执行命令和发布。同一主机上的有效窗口全部结束后，下一次采样若确认故障仍在，会补发一次通知。平时若多个位置同时因同一台主机 SSH 不可达而告警，可在通知里展开受影响的位置，并跳到各自的监控详情。
