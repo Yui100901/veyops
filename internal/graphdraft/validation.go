@@ -80,6 +80,10 @@ func CompilePublication(canvas Object) (Object, error) {
 				return nil, &Issue{Flow: str(flow, "id"), Node: str(node, "id"), Message: fmt.Sprintf("「%s」 → 「%s」 · %s", str(flow, "name"), str(node, "name"), message)}
 			}
 		}
+		if issue := validateReads(flow, ordered); issue != nil {
+			diagnostics = append(diagnostics, issue)
+			continue
+		}
 		if issue := validateFlowActions(flow, ordered); issue != nil {
 			diagnostics = append(diagnostics, issue)
 		}
@@ -168,6 +172,9 @@ func invalidAction(node Object) string {
 			label := str(c, "label")
 			if !safeGraphID(id) || c["value"] == nil || exceedsJSLength(value, 500) || exceedsJSLength(label, 100) || hasPlainCredential(value) || hasPlainCredential(label) {
 				return "条件分支须配置 1 到 10 个有效规则"
+			}
+			if str(c, "op") != "" {
+				value = str(c, "op") + "|" + value
 			}
 			if ids[id] || values[value] {
 				return "条件分支的规则 ID 和匹配值须各自唯一"

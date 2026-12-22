@@ -212,7 +212,16 @@ func (s Step) CheckSettings(n Object, required bool) string {
 		}
 		return ""
 	}
-	return Check(s.Inputs, obj(n["settings"]), required)
+	fields := slices.Clone(s.Inputs)
+	for _, r := range list(n, "reads") {
+		as := str(obj(r), "as")
+		for i := range fields {
+			if fields[i].Key == as {
+				fields[i].Required = false
+			}
+		}
+	}
+	return Check(fields, obj(n["settings"]), required)
 }
 func obj(raw any) Object            { m, _ := raw.(Object); return m }
 func str(m Object, k string) string { s, _ := m[k].(string); return s }

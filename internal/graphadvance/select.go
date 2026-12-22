@@ -12,6 +12,7 @@ import (
 
 	"github.com/Yui100901/veyops/internal/flowruntime"
 	"github.com/Yui100901/veyops/internal/flowsteps"
+	"github.com/Yui100901/veyops/internal/graphdraft"
 	"github.com/google/uuid"
 )
 
@@ -44,7 +45,10 @@ func seconds(v any, max int64) int64 {
 }
 
 type route struct {
-	commands *commandSet
+	pending     map[string]bool
+	graph       []flowruntime.Node
+	environment object
+	commands    *commandSet
 	flowruntime.Selection
 	steps   map[string]flowsteps.Step
 	nodes   map[string]object
@@ -64,7 +68,7 @@ func Select(flow, snapshot object) (flowruntime.Selection, string, error) {
 		return flowruntime.Selection{}, "", err
 	}
 	for _, id := range r.Selected {
-		if match, decision := r.matches[id]; decision && match == "" {
+		if match, decision := r.matches[id]; decision && match == "" && !r.pending[id] {
 			return r.Selection, id, nil
 		}
 	}
@@ -82,6 +86,9 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 		resuming && simple["sourceValidationOnly"] != nil || !empty(simple["composeArtifacts"]) || !plainFinish(obj(simple["finish"])) {
 		return nil, ErrUnsupported
 	}
+	if !graphdraft.ValidReads(flow) {
+		return nil, ErrUnsupported
+	}
 	commands, err := programs(flow, snapshot)
 	if err != nil || commands != nil && simple["commandDigest"] != commands.digest() || commands == nil && simple["commandDigest"] != nil {
 		return nil, ErrUnsupported
@@ -89,7 +96,7 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 	if commands == nil && (!empty(obj(simple["finish"])["images"]) || !empty(simple["pathArtifacts"]) || !empty(simple["artifactInputs"]) || !empty(obj(simple["finish"])["artifacts"]) || !empty(obj(simple["finish"])["pathArtifactDefinitionIds"])) {
 		return nil, ErrUnsupported
 	}
-	r := &route{steps: map[string]flowsteps.Step{}, commands: commands, nodes: map[string]object{}, matches: map[string]string{}, simple: simple != nil}
+	r := &route{pending: map[string]bool{}, environment: obj(simple["environment"]), steps: map[string]flowsteps.Step{}, commands: commands, nodes: map[string]object{}, matches: map[string]string{}, simple: simple != nil}
 	var nodes []flowruntime.Node
 	for _, value := range list(flow["nodes"]) {
 		node := obj(value)
@@ -131,6 +138,7 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 				return nil, ErrUnsupported
 			}
 		case "CONDITION", "SWITCH":
+			r.pending[id] = len(list(node["reads"])) > 0
 			match, err := branch(flow, node, snapshot)
 			if err != nil {
 				return nil, err
@@ -156,7 +164,8 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 		e := obj(edge)
 		r.edges = append(r.edges, flowruntime.Edge{From: text(e["from"]), To: text(e["to"]), When: text(e["when"])})
 	}
-	r.Selection, err = flowruntime.Select(nodes, r.edges)
+	r.graph = nodes
+	err = r.reselect()
 	if err != nil {
 		return nil, ErrUnsupported
 	}
@@ -171,6 +180,9 @@ func plainFinish(f object) bool {
 // The input is frozen. A missing value remains unresolved (the condition
 // fails when reached), and no unselected branch is eagerly executed.
 func branch(flow, node, snapshot object) (string, error) {
+	if len(list(node["reads"])) > 0 {
+		return "", nil
+	}
 	config := obj(node["condition"])
 	cases := obj(node["branch"])
 	sw := obj(node["switch"])

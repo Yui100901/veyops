@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"regexp"
 	"strings"
 
@@ -214,14 +215,23 @@ func (run *execution) step(ctx context.Context, tx *sql.Tx, n *nodeRun, now int6
 	var out object
 	var evidence *string
 	step := plan.steps[n.key]
+	values, reads, valid := run.readFields(def)
+	if !valid {
+		return n.write(ctx, tx, "FAILED", "运行时输入缺测、失效或不符合声明。", object{"_reads": reads}, at, at, nil)
+	}
 	switch step.Handler {
 	case "PURE":
-		result, err := step.Pure(obj(def["settings"]))
+		args := maps.Clone(values)
+		maps.Copy(args, obj(def["settings"]))
+		if flowsteps.Check(step.Inputs, args, true) != "" {
+			return n.write(ctx, tx, "FAILED", "运行时参数类型错误。", nil, at, at, nil)
+		}
+		result, err := step.Pure(args)
 		if err != nil || flowsteps.Check(step.Outputs, result, true) != "" {
 			return n.write(ctx, tx, "FAILED", "步骤未返回约定的结果。", nil, at, at, nil)
 		}
 		for _, v := range result {
-			if s, ok := v.(string); ok && privateValue.MatchString(s) {
+			if s, ok := v.(string); ok && (privateValue.MatchString(s) || flowsteps.Sensitive(s)) {
 				return n.write(ctx, tx, "FAILED", "输出包含敏感内容。", nil, at, at, nil)
 			}
 		}
@@ -232,13 +242,22 @@ func (run *execution) step(ctx context.Context, tx *sql.Tx, n *nodeRun, now int6
 	case "START":
 		log = "执行流已开始"
 	case "LOG":
-		log = text(def["message"])
+		log = text(def["message"]) + inputSummary(values)
 	case "PARALLEL":
 		log = "并行分支就绪。"
 	case "JOIN":
 		log = "已选中的分支全部完成。"
 	case "CONDITION", "SWITCH":
 		match := plan.matches[n.key]
+		if plan.pending[n.key] {
+			match = judge(def, obj(reads["value"]))
+			if match == "" {
+				return n.write(ctx, tx, "FAILED", "当前数据质量没有匹配的出口。", object{"_reads": reads}, at, at, nil)
+			}
+			if err := plan.choose(n.key, match); err != nil {
+				return err
+			}
+		}
 		if match == "" {
 			return n.write(ctx, tx, "FAILED", "判断节点缺少所选分支的输入。", nil, at, at, nil)
 		}
@@ -293,6 +312,15 @@ func (run *execution) step(ctx context.Context, tx *sql.Tx, n *nodeRun, now int6
 		}
 	default:
 		return ErrUnsupported
+	}
+	if len(reads) > 0 {
+		if out == nil {
+			out = object{}
+		}
+		if n.kind == "END" {
+			maps.Copy(out, values)
+		}
+		out["_reads"] = reads
 	}
 	return n.write(ctx, tx, "SUCCESS", log, out, at, at, evidence)
 }

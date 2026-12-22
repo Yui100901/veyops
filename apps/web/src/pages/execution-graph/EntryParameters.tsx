@@ -42,6 +42,7 @@ export function ParameterReceipt({ inputs }: { inputs?: RuntimeInput[] | null })
 export function needsParameter(p: EntryParameter, value: unknown) {
   if (value === undefined) return !!p.required && p.defaultValue === undefined && !p.useVariable;
   if (p.kind === 'BOOLEAN') return typeof value !== 'boolean';
+  if (p.kind === 'NUMBER') return typeof value !== 'number' || !Number.isFinite(value);
   return (
     typeof value !== 'string' ||
     (!!p.required && !value.trim()) ||
@@ -59,7 +60,7 @@ export function ParameterControl({
   param: EntryParameter;
   value: unknown;
   disabled?: boolean;
-  change: (next: string | boolean | undefined) => void;
+  change: (next: string | boolean | number | undefined) => void;
 }) {
   const fallback = p.useVariable
     ? '沿用普通变量'
@@ -74,7 +75,18 @@ export function ParameterControl({
   return (
     <div className="graph-fields">
       <Field label={label}>
-        {p.kind === 'TEXT' ? (
+        {p.kind === 'NUMBER' ? (
+          <input
+            type="number"
+            step="any"
+            aria-label={label}
+            placeholder={fallback}
+            disabled={disabled}
+            required={required}
+            value={typeof value === 'number' ? value : ''}
+            onChange={(e) => change(e.target.value === '' ? undefined : e.target.valueAsNumber)}
+          />
+        ) : p.kind === 'TEXT' ? (
           <input
             aria-label={label}
             placeholder={fallback}
@@ -181,6 +193,7 @@ export function EntryParameterEditor({
                   }
                 >
                   <option value="TEXT">短文本</option>
+                  <option value="NUMBER">数值</option>
                   <option value="BOOLEAN">布尔值</option>
                   <option value="SELECT">单选</option>
                 </select>

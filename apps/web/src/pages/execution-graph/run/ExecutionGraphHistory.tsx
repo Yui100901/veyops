@@ -1,3 +1,5 @@
+import { ReadReceipt } from '../RuntimeReads';
+import type { ReadEvidence } from '../execution-graph-definition';
 import { StepFields } from '../StepProvider';
 import { RunExecutionEvidence, type ExecutionEvidence } from './RunExecutionEvidence';
 import { DeploymentOutcome, type DeploymentResult } from '../../access/DeploymentOutcome';
@@ -112,6 +114,7 @@ interface RunNode {
     isSecret: boolean;
     overriddenSources?: string[];
   }[];
+  readEvidence?: ReadEvidence;
   output?: Record<string, unknown> & {
     sources?: { repositoryId: string; commitSha: string; directory: string }[];
     checkoutSkipped?: 'HISTORICAL_WORKSPACE';
@@ -926,6 +929,9 @@ export function ExecutionGraphRunDetails({
                           </div>
                           <Status value={n.status} />
                         </header>
+                        {n.readEvidence && (
+                          <ReadReceipt evidence={n.readEvidence} branch={n.output?.branchId} />
+                        )}
                         {nodeDefinition?.stepVersion && (
                           <StepFields node={nodeDefinition} output={n.output} />
                         )}

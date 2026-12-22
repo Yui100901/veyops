@@ -82,6 +82,10 @@ func (q *request) graphRunNodes(run string, flows map[string]object, checkout ob
 			if err != nil {
 				return nil, nil, err
 			}
+			if reads := output["_reads"]; reads != nil {
+				node["readEvidence"] = reads
+				delete(output, "_reads")
+			}
 			node["output"] = output
 		}
 		maps.Copy(node, selectFields(evidence, "inputs", "environment", "outputFields", "issue", "snapshotTaskId"))

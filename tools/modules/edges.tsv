@@ -194,6 +194,7 @@ import	internal/control/graph_release_check.go	delivery	release	delivery	release
 import	internal/control/graph_release_check.go	delivery	transport	core	transport.API	10	1
 import	internal/control/graph_run_commands.go	flows	graphadvance	flows	graphadvance.API	5	1
 import	internal/control/graph_run_commands.go	flows	rundecision	flows	rundecision.API	5	1
+import	internal/control/graph_run_parameters.go	flows	flowsteps	flows	flowsteps.API	5	1
 import	internal/control/graph_run_parameters.go	flows	graphdraft	flows	graphdraft.API	5	1
 import	internal/control/graph_run_service.go	flows	taskworker	core	taskworker.API	10	1
 import	internal/control/graph_run_start.go	flows	deliveryexec	delivery	deliveryexec.API	5	1
@@ -221,6 +222,7 @@ import	internal/control/graph_trigger_source.go	flows	taskworker	core	taskworker
 import	internal/control/graph_trigger_write.go	flows	schedule	operations	schedule.API	6	1
 import	internal/control/graph_trigger_write.go	flows	secrets	credentials	secrets.API	2	1
 import	internal/control/graph_validation_resources.go	flows	gitssh	delivery	gitssh.API	5	1
+import	internal/control/graph_value_inputs.go	flows	flowsteps	flows	flowsteps.API	5	1
 import	internal/control/host_sampling.go	core	transport	core	transport.API	10	1
 import	internal/control/image_container.go	containers	dockerinventory	containers	dockerinventory.API	10	1
 import	internal/control/image_diagnostics.go	containers	dockerendpoint	containers	dockerendpoint.API	10	1
@@ -407,16 +409,20 @@ import	internal/graphadvance/runner.go	flows	store	core	store.API	10	1
 import	internal/graphadvance/runner.go	flows	taskworker	core	taskworker.API	10	1
 import	internal/graphadvance/select.go	flows	flowruntime	flows	flowruntime.API	5	1
 import	internal/graphadvance/select.go	flows	flowsteps	flows	flowsteps.API	5	1
+import	internal/graphadvance/select.go	flows	graphdraft	flows	graphdraft.API	5	1
 import	internal/graphadvance/settle.go	flows	flowjoin	flows	flowjoin.API	5	1
 import	internal/graphadvance/settle.go	flows	flowruntime	flows	flowruntime.API	5	1
 import	internal/graphadvance/settle.go	flows	flowsteps	flows	flowsteps.API	5	1
 import	internal/graphadvance/source_review.go	flows	deliveryexec	delivery	deliveryexec.API	5	1
 import	internal/graphadvance/source_review.go	flows	taskworker	core	taskworker.API	10	1
+import	internal/graphadvance/values.go	flows	flowruntime	flows	flowruntime.API	5	1
+import	internal/graphadvance/values.go	flows	flowsteps	flows	flowsteps.API	5	1
 import	internal/graphdraft/dto_canvas.go	flows	flowsteps	flows	flowsteps.API	5	1
 import	internal/graphdraft/fields.go	flows	flowsteps	flows	flowsteps.API	5	1
 import	internal/graphdraft/parameters.go	flows	flowsteps	flows	flowsteps.API	5	1
 import	internal/graphdraft/validation.go	flows	flowsteps	flows	flowsteps.API	5	1
 import	internal/graphdraft/validation_inputs.go	flows	flowsteps	flows	flowsteps.API	5	1
+import	internal/graphdraft/values.go	flows	flowsteps	flows	flowsteps.API	5	1
 import	internal/imagearchive/upload.go	containers	tasklog	core	tasklog.API	10	1
 import	internal/imagebuild/build.go	delivery	dockerendpoint	containers	dockerendpoint.API	10	1
 import	internal/imagebuild/build.go	delivery	dockerinventory	containers	dockerinventory.API	10	1
@@ -927,6 +933,7 @@ read	internal/control/graph_run_history.go#graphReleaseBatch	flows	servers	serve
 read	internal/control/graph_run_history.go#graphRunHistory	flows	release_batch_members	delivery	delivery.Query	5	1
 read	internal/control/graph_run_start.go#insertControlRun	flows	task_targets	core	core.Query	10	1
 read	internal/control/graph_run_start_preview.go#controlSource	flows	projects	projects	projects.Query	8	1
+read	internal/control/graph_steps.go#graphStepCatalog	flows	project_variables	projects	projects.Query	8	1
 read	internal/control/graph_template_append.go#templateTargetReview	flows	credentials	credentials	credentials.Query	2	1
 read	internal/control/graph_template_append.go#templateTargetReview	flows	servers	servers	servers.Query	2	1
 read	internal/control/graph_trigger_handoff.go#	flows	projects	projects	projects.Query	8	1
@@ -947,6 +954,7 @@ read	internal/control/graph_validation_resources.go#indexedGraphResources	flows	
 read	internal/control/graph_validation_resources.go#indexedGraphResources	flows	repositories	delivery	delivery.Query	5	1
 read	internal/control/graph_validation_resources.go#indexedGraphResources	flows	servers	servers	servers.Query	2	1
 read	internal/control/graph_validation_resources.go#indexedGraphResources	flows	services	delivery	delivery.Query	5	1
+read	internal/control/graph_value_inputs.go#projectReadValues	flows	project_variables	projects	projects.Query	8	1
 read	internal/control/groups.go#groupAutomationRefs	nodes	configuration_baselines	operations	operations.Query	6	1
 read	internal/control/groups.go#groupAutomationRefs	nodes	operation_schedules	operations	operations.Query	6	1
 read	internal/control/host_capacity_sample.go#recordCapacity	core	maintenance_window_servers	monitor	monitor.Query	9	1

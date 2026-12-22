@@ -56,46 +56,48 @@ export function StepFields({
         {step.unavailable && ' · ' + step.unavailable}
       </p>
       {step.editor === 'FIELDS' &&
-        step.inputs.map((f) => {
-          const value = node.settings?.[f.key];
-          return (
-            <label key={f.key} className="field">
-              {f.label}
-              {f.required ? ' *' : ''}
-              {!patch ? (
-                <strong>{String(value ?? '未填写')}</strong>
-              ) : f.type === 'BOOLEAN' ? (
-                <select
-                  value={String(value ?? '')}
-                  onChange={(e) =>
-                    change(f.key, e.target.value === '' ? undefined : e.target.value === 'true')
-                  }
-                >
-                  <option value="">未设置</option>
-                  <option value="true">是</option>
-                  <option value="false">否</option>
-                </select>
-              ) : (
-                <input
-                  type={f.type === 'NUMBER' ? 'number' : 'text'}
-                  step={f.type === 'NUMBER' ? 'any' : undefined}
-                  maxLength={4096}
-                  value={String(value ?? '')}
-                  onChange={(e) =>
-                    change(
-                      f.key,
-                      e.target.value === ''
-                        ? undefined
-                        : f.type === 'NUMBER'
-                          ? e.target.valueAsNumber
-                          : e.target.value,
-                    )
-                  }
-                />
-              )}
-            </label>
-          );
-        })}
+        step.inputs
+          .filter((f) => !node.reads?.some((r) => r.as === f.key))
+          .map((f) => {
+            const value = node.settings?.[f.key];
+            return (
+              <label key={f.key} className="field">
+                {f.label}
+                {f.required ? ' *' : ''}
+                {!patch ? (
+                  <strong>{String(value ?? '未填写')}</strong>
+                ) : f.type === 'BOOLEAN' ? (
+                  <select
+                    value={String(value ?? '')}
+                    onChange={(e) =>
+                      change(f.key, e.target.value === '' ? undefined : e.target.value === 'true')
+                    }
+                  >
+                    <option value="">未设置</option>
+                    <option value="true">是</option>
+                    <option value="false">否</option>
+                  </select>
+                ) : (
+                  <input
+                    type={f.type === 'NUMBER' ? 'number' : 'text'}
+                    step={f.type === 'NUMBER' ? 'any' : undefined}
+                    maxLength={4096}
+                    value={String(value ?? '')}
+                    onChange={(e) =>
+                      change(
+                        f.key,
+                        e.target.value === ''
+                          ? undefined
+                          : f.type === 'NUMBER'
+                            ? e.target.valueAsNumber
+                            : e.target.value,
+                      )
+                    }
+                  />
+                )}
+              </label>
+            );
+          })}
       {step.editor === 'FIELDS' &&
         step.outputs.map((f) => (
           <div className="field-note" key={f.key}>

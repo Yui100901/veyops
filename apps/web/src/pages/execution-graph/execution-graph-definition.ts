@@ -184,7 +184,23 @@ export interface StepDescriptor {
   historical?: boolean;
   unavailable?: string;
 }
+export type DataType = 'TEXT' | 'NUMBER' | 'BOOLEAN';
+export type RuntimeRead = {
+  as: string;
+  from: 'STEP' | 'SYSTEM' | 'EVENT' | 'PROJECT' | 'PARAMETER';
+  key: string;
+  type: DataType;
+  nodeId?: string;
+  onMissing: 'FAIL' | 'OMIT' | 'ROUTE';
+};
+export type ReadEvidence = Record<
+  string,
+  RuntimeRead & { quality: string; value?: string | boolean | number }
+>;
+export type Comparison = 'EQ' | 'NE' | 'GT' | 'GTE' | 'LT' | 'LTE' | 'QUALITY';
 export interface GraphCatalog {
+  eventFields?: Record<string, DataType>;
+  projectFields?: string[];
   steps?: StepDescriptor[];
   fieldTypes: Record<GraphFieldType, string>;
   inputPresets: GraphField[];
@@ -308,6 +324,7 @@ export type GraphEnvironmentSetSummary = { id: string; name: string; revision: n
 type GraphComparisonSource = { parameterKey?: string; targetFact?: 'OS' | 'PACKAGE_MANAGER' };
 
 export interface GraphNode {
+  reads?: RuntimeRead[];
   stepVersion?: number;
   settings?: Record<string, string | number | boolean>;
   id: string;
@@ -348,7 +365,9 @@ export interface GraphNode {
   moduleId?: string;
   moduleVersion?: number;
   condition?: GraphComparisonSource & { key?: 'input' | 'commitSha'; value: string };
-  branch?: GraphComparisonSource & { cases: { id: string; value: string; label?: string }[] };
+  branch?: GraphComparisonSource & {
+    cases: { id: string; value: string; label?: string; op?: Comparison }[];
+  };
   switch?: GraphComparisonSource & { key?: 'input' | 'commitSha'; cases: string[] };
   delaySeconds?: number;
   approval?: { timeoutSeconds?: number; releaseNodeId?: string; buildNodeId?: string };
@@ -488,9 +507,16 @@ export function branchOptions(
     ];
   if (node?.type === 'CONDITION' && node.branch)
     return [
-      ...node.branch.cases.map(({ id, label, value }, index) => ({
+      ...node.branch.cases.map(({ id, label, value, op }, index) => ({
         value: `CASE:${id}` as const,
-        label: label || value || `规则 ${index + 1}`,
+        label:
+          label ||
+          (op
+            ? { EQ: '=', NE: '≠', GT: '>', GTE: '≥', LT: '<', LTE: '≤', QUALITY: '质量' }[op] +
+              ' ' +
+              value
+            : value) ||
+          `规则 ${index + 1}`,
       })),
       { value: 'DEFAULT', label: '默认' },
     ];

@@ -58,6 +58,7 @@ import {
   SimplifiedStartSettings,
   SimplifiedText,
 } from './SimplifiedFlowSettings';
+import { RuntimeReads, RuleEditor } from '../RuntimeReads';
 import { StepFields, useStepCatalog, stepOf } from '../StepProvider';
 import { graphPaletteGroups, simplifiedModel, simplifiedNodeLabel } from '../simplified-flow';
 import './execution-graph-editor.css';
@@ -1413,6 +1414,13 @@ export function ProjectGraphEditor({
               )}
             {simplified ? (
               <>
+                {context === 'project' && (
+                  <RuntimeReads
+                    canvas={canvas}
+                    node={inspected}
+                    patch={canEdit ? patch : undefined}
+                  />
+                )}
                 {stepOf(catalog.data, inspected)?.editor === 'FIELDS' ? (
                   <StepFields node={inspected} patch={canEdit ? patch : undefined} />
                 ) : isFunction && effectiveNodeType(inspected) !== 'LOG' ? (
@@ -2171,6 +2179,7 @@ function changeOperation(
     moduleId: undefined,
     moduleVersion: undefined,
     stepVersion: undefined,
+    reads: undefined,
     settings: undefined,
     message: next.message,
     checkout: next.checkout,
@@ -2299,7 +2308,7 @@ export function NodeOperationFields({
   }
   return (
     <>
-      {simplifiedStart && branch && (
+      {simplifiedStart && branch && !node.reads?.length && (
         <Field label="比较值来源">
           <select
             data-graph-node-field="parameterKey"
@@ -2649,14 +2658,23 @@ function ConditionBranchFields({
       {cases.map(({ id, value, label }, index) => (
         <section className="graph-field-card form-card-with-actions" key={id}>
           <div className="graph-field-pair">
-            <Field label="匹配值">
-              <input
-                value={value}
-                maxLength={500}
-                readOnly={!canEdit}
-                onChange={(event) => edit(id, { value: event.target.value })}
+            {node.reads?.length ? (
+              <RuleEditor
+                read={node.reads[0]!}
+                rule={cases[index]!}
+                disabled={!canEdit}
+                change={(next) => edit(id, next)}
               />
-            </Field>
+            ) : (
+              <Field label="匹配值">
+                <input
+                  value={value}
+                  maxLength={500}
+                  readOnly={!canEdit}
+                  onChange={(event) => edit(id, { value: event.target.value })}
+                />
+              </Field>
+            )}
             <Field label="出口名称">
               <input
                 value={label ?? ''}

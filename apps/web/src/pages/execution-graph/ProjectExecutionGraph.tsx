@@ -55,6 +55,7 @@ import {
 import { GraphVersionTools } from './ExecutionGraphVersions';
 import { effectiveNodeType, graphNodeTypeLabel, isReleaseNode } from './execution-graph-definition';
 import { StepCatalog, useStepCatalog, unavailableSteps, StepFields, stepOf } from './StepProvider';
+import { RuntimeReads } from './RuntimeReads';
 import { GraphResourceContext } from './graph-resource-context';
 import type {
   GraphCanvas,
@@ -1759,6 +1760,9 @@ function PublishedNodes({
                   inspectedFlow && <p className="field-note">所属执行流 · {inspectedFlow.name}</p>
                 )}
                 {renderResources?.(inspectedNode, inspectedFlow)}
+                {definition.canvas && !!inspectedNode.reads?.length && (
+                  <RuntimeReads node={inspectedNode} canvas={definition.canvas} />
+                )}
                 {catalog.error && <ErrorBanner error={catalog.error} retry={catalog.reload} />}
                 {unavailableSteps(catalog.data, [inspectedNode]).map((msg) => (
                   <p role="status" key={msg} className="graph-notice">

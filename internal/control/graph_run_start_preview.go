@@ -195,6 +195,11 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 	if err != nil {
 		return nil, err
 	}
+	if failure, err := q.projectReadValues(in.project, flow, env); err != nil {
+		return nil, err
+	} else if failure != nil {
+		return nil, graphCandidateRejected(failure)
+	}
 	if err := resolveRunParameters(in, config, env); err != nil {
 		return nil, err
 	}
@@ -455,7 +460,7 @@ func (p *controlRunPlan) previewData(in graphStart) object {
 		if n["type"] == "SHELL" || n["type"] == "CHECK" || n["type"] == "BUILD" {
 			scripts = append(scripts, object{"flowId": in.flowID, "nodeId": id, "nodeName": n["name"], "serverId": target["id"], "serverName": target["name"], "directory": firstValue(at(n, "shell", "directory"), at(n, "build", "repoPath"), ".")})
 		}
-		nodes = append(nodes, object{"nodeId": id, "name": n["name"], "type": n["type"], "selected": slices.Contains(p.selection.Selected, id), "conditional": false})
+		nodes = append(nodes, object{"nodeId": id, "name": n["name"], "type": n["type"], "selected": slices.Contains(p.selection.Selected, id), "conditional": len(items(n["reads"])) > 0})
 		for _, i := range p.selection.Incoming[id] {
 			edge := routes[i]
 			from := field(edge, "from")
@@ -465,6 +470,16 @@ func (p *controlRunPlan) previewData(in graphStart) object {
 				edge["status"] = "CERTAIN"
 			}
 		}
+	}
+	var pending []object
+	for _, raw := range items(p.flow["nodes"]) {
+		n := obj(raw)
+		if len(items(n["reads"])) > 0 && slices.Contains(p.selection.Selected, field(n, "id")) {
+			pending = append(pending, selectFields(n, "id", "name", "reads"))
+		}
+	}
+	if len(pending) > 0 {
+		simple["pendingInputs"] = pending
 	}
 	if len(caches) > 0 {
 		simple["dependencyCaches"] = caches

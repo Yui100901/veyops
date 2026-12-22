@@ -119,7 +119,8 @@ func validateGraphInputs(inputs object) error {
 		id, ok := value.(string)
 		if name, entry := strings.CutPrefix(key, "input:"); entry {
 			_, boolean := value.(bool)
-			if len(name) > 64 || !variableName.MatchString(name) || !boolean && (!ok || !validText(id, 0, 500)) {
+			_, numeric := value.(float64)
+			if len(name) > 64 || !variableName.MatchString(name) || !boolean && !numeric && (!ok || !validText(id, 0, 500)) {
 				return reject(400, "运行参数类型或格式无效")
 			}
 			continue

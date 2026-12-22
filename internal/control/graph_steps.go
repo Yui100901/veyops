@@ -17,6 +17,18 @@ func (q *request) graphStepCatalog() (any, error) {
 		return nil, err
 	}
 	catalog["steps"] = flowsteps.Catalog(q.api.Plan.Has)
+	catalog["eventFields"] = flowsteps.EventFields
+	ordinary, err := q.rows("select key from project_variables where project_id=? and is_secret=0 and credential_id is null order by key", q.graphProject())
+	if err != nil {
+		return nil, err
+	}
+	keys := []string{}
+	for _, r := range ordinary {
+		if k := field(r, "key"); flowsteps.PublicKey(k) {
+			keys = append(keys, k)
+		}
+	}
+	catalog["projectFields"] = keys
 	return catalog, nil
 }
 

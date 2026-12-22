@@ -83,6 +83,7 @@ func dtoOperation(v any) *Issue {
 var dtoReservedNodeType = dtoOneOf("START", "END", "CONDITION", "SWITCH", "FUNCTION")
 
 var dtoNode = dtoObject("id name type", dtoFields{
+	"reads":    dtoList(0, 16, dtoObject("as from key type onMissing", dtoFields{"as": dtoVariable, "from": dtoOneOf("STEP", "PARAMETER", "PROJECT", "EVENT", "SYSTEM"), "key": dtoVariable, "nodeId": dtoID, "type": dtoOneOf("TEXT", "NUMBER", "BOOLEAN"), "onMissing": dtoOneOf("FAIL", "OMIT", "ROUTE")})),
 	"settings": dtoRecord, "stepVersion": dtoInt(1, 2147483647),
 	"id": dtoID, "name": dtoName, "model": dtoModel, "referenceName": dtoReference,
 	"type": func(v any) *Issue {
@@ -112,7 +113,7 @@ var dtoNode = dtoObject("id name type", dtoFields{
 	}),
 	"branch": dtoObject("cases", dtoFields{
 		"targetFact": dtoTargetFact, "parameterKey": dtoVariable,
-		"cases": dtoList(1, 10, dtoObject("id value", dtoFields{"id": dtoID, "value": dtoText(0, 500), "label": dtoText(0, 100)})),
+		"cases": dtoList(1, 10, dtoObject("id value", dtoFields{"id": dtoID, "value": dtoText(0, 500), "label": dtoText(0, 100), "op": dtoOneOf("EQ", "NE", "GT", "GTE", "LT", "LTE", "QUALITY")})),
 	}),
 	"switch": dtoObject("cases", dtoFields{
 		"key": dtoConditionKey, "targetFact": dtoTargetFact, "parameterKey": dtoVariable, "cases": dtoUnique(1, 10, dtoText(0, 500)),

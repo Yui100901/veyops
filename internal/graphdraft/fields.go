@@ -136,7 +136,7 @@ func checkSimplifiedFields(n Object) error {
 		return dtoNodeIssue(n, "settings", msg)
 	}
 	for _, v := range publicationMap(n["settings"]) {
-		if t, ok := v.(string); ok && hasPlainCredential(t) {
+		if t, ok := v.(string); ok && (hasPlainCredential(t) || flowsteps.Sensitive(t)) {
 			return dtoNodeIssue(n, "settings", "步骤参数不能包含明文凭据")
 		}
 	}

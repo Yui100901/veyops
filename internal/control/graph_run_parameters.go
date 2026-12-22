@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Yui100901/veyops/internal/flowsteps"
 	"github.com/Yui100901/veyops/internal/graphdraft"
 )
 
@@ -39,6 +40,11 @@ func resolveRunParameters(in graphStart, config, env object) error {
 			v, origin = def.Default, "DEFAULT"
 			if def.UseVariable {
 				v, origin = existing, "VARIABLE"
+				if def.Kind == "NUMBER" {
+					if num, valid := flowsteps.Literal("NUMBER", field(variables, key)); valid {
+						v = num
+					}
+				}
 				if def.Kind == "BOOLEAN" && (v == "true" || v == "false") {
 					v = v == "true"
 				}

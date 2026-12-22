@@ -55,11 +55,11 @@ export interface EntryParameter {
   key: string;
   label?: string;
   help?: string;
-  kind: 'BOOLEAN' | 'TEXT' | 'SELECT';
+  kind: 'BOOLEAN' | 'TEXT' | 'SELECT' | 'NUMBER';
   required?: boolean;
   options?: string[];
   useVariable?: boolean;
-  defaultValue?: string | boolean;
+  defaultValue?: string | boolean | number;
   maxLength?: number;
 }
 
@@ -67,7 +67,7 @@ export interface RuntimeInput {
   key: string;
   kind: EntryParameter['kind'];
   source: 'INPUT' | 'DEFAULT' | 'VARIABLE' | 'MAPPING' | 'OMITTED';
-  value?: string | boolean;
+  value?: string | boolean | number;
 }
 
 export interface SimplifiedInputArtifact {
@@ -384,6 +384,7 @@ export interface SimplifiedPublicPlan {
     expireDays: number;
   }[];
   runtimeInputs?: RuntimeInput[];
+  pendingInputs?: Pick<GraphNode, 'id' | 'name' | 'reads'>[];
   location: 'MANAGER' | 'TARGET' | 'PLATFORM';
   serverId?: string;
   serverName?: string;
@@ -484,7 +485,7 @@ export function simplifiedRuntimeInputs(flow: GraphFlow): GraphField[] {
       (p): GraphField => ({
         id: 'input:' + p.key,
         name: p.label || p.key,
-        type: p.kind === 'BOOLEAN' ? 'BOOLEAN' : 'TEXT',
+        type: p.kind === 'NUMBER' ? 'NUMBER' : p.kind === 'BOOLEAN' ? 'BOOLEAN' : 'TEXT',
         options: p.options,
         required: p.required && !p.useVariable && p.defaultValue === undefined,
       }),
@@ -494,6 +495,7 @@ export function simplifiedRuntimeInputs(flow: GraphFlow): GraphField[] {
       const comparison = node.condition ?? node.branch ?? node.switch;
       return (
         ['CONDITION', 'SWITCH'].includes(effectiveNodeType(node)) &&
+        !node.reads?.length &&
         !comparison?.parameterKey &&
         !comparison?.targetFact
       );

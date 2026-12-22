@@ -417,6 +417,9 @@ func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project strin
 	if len(run.nodes) != len(run.route.nodes) {
 		return nil, ErrUnsupported
 	}
+	if err = run.restoreDecisions(); err != nil {
+		return nil, err
+	}
 	if run.parent.Valid {
 		var parentFlow, caller string
 		err = tx.QueryRowContext(ctx, `select p.flow_id,n.node_id from execution_flow_runs p join execution_node_runs n on n.run_id=p.id
