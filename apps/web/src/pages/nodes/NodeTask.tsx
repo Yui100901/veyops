@@ -1,4 +1,5 @@
 import { BatchList } from './BatchList';
+import { useModule } from '../../modules';
 import { graphWorkbenchPath } from '../execution-graph/graph-workbench-context';
 import { useState, useEffect } from 'react';
 import { ArrowLeft, Check, Clock3, TriangleAlert, X } from 'lucide-react';
@@ -109,6 +110,9 @@ export function NodeTask({
   reload: () => Promise<void>;
   search?: string;
 }) {
+  const actions = useModule('actions'),
+    flows = useModule('flows'),
+    nodes = useModule('nodes');
   const [checked, setChecked] = useState<string[]>([]);
   const [dialog, setDialog] = useState<'cancel' | 'delete' | NodeOutcome>();
   const [error, setError] = useState('');
@@ -171,8 +175,8 @@ export function NodeTask({
           <ArrowLeft size={14} />
           返回任务中心
         </a>
-        <SourceLink source={a.source} search={search} />
-        {flow && (
+        {nodes && <SourceLink source={a.source} search={search} />}
+        {flows && flow && (
           <a
             className="text-link"
             href={
@@ -256,11 +260,13 @@ export function NodeTask({
       <Section
         title={'逐节点结果 · ' + rows.length}
         subtitle={
-          rows.some((r) => r.canRetry)
+          actions && rows.some((r) => r.canRetry)
             ? '勾选需要重试的失败目标，核对范围后提交新任务。'
             : '按任务提交时的目标顺序显示。'
         }
         action={
+          actions &&
+          (!flow || flows) &&
           user.role !== 'VIEWER' && (
             <ActionButton
               name={task.name}
@@ -293,7 +299,7 @@ export function NodeTask({
                   {r.typeId} · v{r.typeVersion}
                 </span>
               </div>
-              {r.canRetry && r.status === 'FAILED' && (
+              {actions && (!flow || flows) && r.canRetry && r.status === 'FAILED' && (
                 <label className="node-retry">
                   <input
                     type="checkbox"
@@ -314,7 +320,8 @@ export function NodeTask({
                   查看重试任务
                 </a>
               )}
-              {r.status === 'NEEDS_ATTENTION' &&
+              {actions &&
+                r.status === 'NEEDS_ATTENTION' &&
                 task.status === 'NEEDS_ATTENTION' &&
                 user.role === 'ADMIN' && (
                   <button className="button secondary small" onClick={() => setDialog(r)}>
@@ -364,7 +371,7 @@ export function NodeTask({
           onConfirm={() => void apply()}
         />
       )}
-      {dialog && typeof dialog !== 'string' && (
+      {actions && dialog && typeof dialog !== 'string' && (
         <Modal
           title={'核实结果 · ' + dialog.nodeName}
           description="请先查看实际设备状态与回执。结论和说明会作为操作记录保留。"

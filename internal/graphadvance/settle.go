@@ -205,7 +205,7 @@ func (run *execution) step(ctx context.Context, tx *sql.Tx, n *nodeRun, now int6
 			out["stopReason"] = state
 			return n.write(ctx, tx, state, "整链已停止，保留等待记录。", out, n.started, at, nil)
 		}
-		if n.kind == "END" && run.workspace.Valid {
+		if n.kind == "END" && run.workspace.Valid && !run.moduleStop {
 			return run.interruptedWorkspace(ctx, tx, n, now)
 		}
 		if run.timedOut && (n.status == "WAITING" || n.waitingForTarget || run.join(n).State == "ready") {

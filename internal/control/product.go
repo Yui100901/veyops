@@ -18,9 +18,22 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	all, _ := Modules("*")
 	source := chi.NewRouter()
 	a.registerLegacy(source, all, version)
+	installed := a.Plan.Potential()
 	err := chi.Walk(source, func(method, path string, h http.Handler, _ ...func(http.Handler) http.Handler) error {
-		if a.Plan.Route(method, path) {
-			r.Method(method, path, h)
+		if installed.Route(method, path) {
+			r.MethodFunc(method, path, func(w http.ResponseWriter, req *http.Request) {
+				if method == "GET" && (path == prefix+"modules" || path == prefix+"modules/manage") {
+					defer a.Plan.Admit()()
+				}
+				if !a.Plan.Route(method, path) {
+					w.Header().Set("Content-Type", "application/json; charset=utf-8")
+					w.Header().Set("Cache-Control", "no-store")
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"error":{"code":"HTTP_404","message":"模块未启用"}}`))
+					return
+				}
+				h.ServeHTTP(w, req)
+			})
 		}
 		return nil
 	})
@@ -39,9 +52,14 @@ func (q *request) moduleCapabilities() (any, error) {
 			provided[d.ID] = d.Provides
 		}
 	}
+	tools := []string{}
+	if p.Has("ai") {
+		tools = p.Bindings("tool")
+	}
 	return object{
-		"enabled": p.Names(), "missingOptional": p.Degraded(), "capabilities": provided,
-		"navigation": p.Bindings("ui"), "timers": p.Bindings("timer"),
+		"tools":    tools,
+		"revision": p.Revision(), "availability": q.ModuleHealth(), "installed": p.InstalledNames(), "enabled": p.Names(), "missingOptional": p.Degraded(), "capabilities": provided,
+		"navigation": p.Bindings("ui"), "resourceKinds": p.Bindings("resource"), "timers": p.Bindings("timer"),
 		"subscriptions": p.Bindings("subscription"), "taskTypes": p.Bindings("task"),
 	}, nil
 }

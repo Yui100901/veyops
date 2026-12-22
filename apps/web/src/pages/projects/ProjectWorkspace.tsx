@@ -254,7 +254,7 @@ function ProjectWorkspaceSummary({
   scope: ProjectScope;
 }) {
   const runs = useResource<{ id: string; flowName: string; status: string; createdAt: number }[]>(
-    `/projects/${project.id}/execution-graph/runs`,
+    project.workspace?.flows === false ? null : `/projects/${project.id}/execution-graph/runs`,
   );
   const latest = runs.data?.[0];
   return (
@@ -273,12 +273,14 @@ function ProjectWorkspaceSummary({
           </span>
         </>
       )}
-      <a
-        className="text-link"
-        href={'#' + projectGraphPath(project.id, { ...scope, pane: 'history', run: latest?.id })}
-      >
-        {latest ? `最近运行 · ${latest.flowName} · ${formatTime(latest.createdAt)}` : '运行记录'}
-      </a>
+      {project.workspace?.flows !== false && (
+        <a
+          className="text-link"
+          href={'#' + projectGraphPath(project.id, { ...scope, pane: 'history', run: latest?.id })}
+        >
+          {latest ? `最近运行 · ${latest.flowName} · ${formatTime(latest.createdAt)}` : '运行记录'}
+        </a>
+      )}
       {latest && <Status value={latest.status} />}
     </div>
   );

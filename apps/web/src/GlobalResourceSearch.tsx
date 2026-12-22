@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
+import { useContext, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import {
+  Activity,
   Box,
   Boxes,
   Braces,
@@ -14,14 +15,20 @@ import {
   Search,
   Server,
 } from 'lucide-react';
+import { ModuleContext } from './modules';
 import { api, message } from './api';
 import { ErrorBanner } from './components';
 import { deliveryPath } from './pages/delivery/delivery-route';
 import { serverResourceHref } from './pages/infrastructure/server-resource-route';
-import { projectGraphPath, projectResourcePath } from './pages/projects/project-workspace-route';
+import {
+  projectEntryPath,
+  projectGraphPath,
+  projectResourcePath,
+} from './pages/projects/project-workspace-route';
 import './global-resource-search.css';
 
 const types = {
+  MONITOR: { label: '服务监控', icon: Activity },
   GATEWAY: { label: 'HTTPS 网关', icon: Router },
   CONTAINER: { label: '容器实例', icon: Container },
   SERVER: { label: '服务器', icon: Server },
@@ -39,7 +46,7 @@ const types = {
 } as const;
 type Kind = keyof typeof types;
 type WorkspaceKind =
-  'SERVER' | 'SERVER_GROUP' | 'NODE' | 'NODE_GROUP' | 'PROJECT' | 'OPERATION_PLAN';
+  'MONITOR' | 'SERVER' | 'SERVER_GROUP' | 'NODE' | 'NODE_GROUP' | 'PROJECT' | 'OPERATION_PLAN';
 type Hit = { id: string; name: string; identifier: string; projectName?: string } & (
   | { kind: WorkspaceKind }
   | { kind: 'GATEWAY' | 'CONTAINER'; href: string }
@@ -52,11 +59,13 @@ type Hit = { id: string; name: string; identifier: string; projectName?: string 
 );
 type SearchPage = { items: Hit[]; hasMore: boolean };
 
-function resourceHref(hit: Hit) {
+function resourceHref(hit: Hit, flows: boolean) {
   switch (hit.kind) {
     case 'GATEWAY':
     case 'CONTAINER':
       return hit.href;
+    case 'MONITOR':
+      return '#/service-management/' + encodeURIComponent(hit.id);
     case 'NODE':
       return '#/nodes?' + new URLSearchParams({ nodeId: hit.id });
     case 'NODE_GROUP':
@@ -79,7 +88,7 @@ function resourceHref(hit: Hit) {
     case 'OPERATION_PLAN':
       return '#/operations/plans?' + new URLSearchParams({ planId: hit.id });
     case 'PROJECT':
-      return '#' + projectGraphPath(hit.id);
+      return '#' + (flows ? projectGraphPath(hit.id) : projectEntryPath(hit.id, 'overview', {}));
     case 'REPOSITORY':
       return (
         '#' + projectResourcePath(hit.projectId, { resource: 'repositories', repositoryId: hit.id })
@@ -101,7 +110,9 @@ function resourceHref(hit: Hit) {
   }
 }
 
-function SearchPanel({ close, id }: { close: () => void; id: string }) {
+function SearchPanel({ close, id, admin }: { close: () => void; id: string; admin: boolean }) {
+  const plan = useContext(ModuleContext);
+  const flows = !plan || plan.enabled.includes('flows');
   const [text, setText] = useState('');
   const [kind, setKind] = useState('');
   const [active, setActive] = useState(0);
@@ -139,7 +150,7 @@ function SearchPanel({ close, id }: { close: () => void; id: string }) {
     if (event.nativeEvent.isComposing || !hits.length) return;
     if (event.key === 'Enter' && hits[active]) {
       event.preventDefault();
-      window.location.hash = resourceHref(hits[active]);
+      window.location.hash = resourceHref(hits[active], flows);
       close();
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
@@ -186,11 +197,17 @@ function SearchPanel({ close, id }: { close: () => void; id: string }) {
           }}
         >
           <option value="">全部资源</option>
-          {Object.entries(types).map(([value, { label }]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
+          {Object.entries(types)
+            .filter(
+              ([k]) =>
+                (!plan?.resourceKinds || plan.resourceKinds.includes(k)) &&
+                (admin || k !== 'GATEWAY'),
+            )
+            .map(([value, { label }]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
         </select>
       </div>
       <div className="resource-search-status" role="status">
@@ -223,7 +240,7 @@ function SearchPanel({ close, id }: { close: () => void; id: string }) {
           return (
             <li key={hit.kind + hit.id} role="presentation">
               <a
-                href={resourceHref(hit)}
+                href={resourceHref(hit, flows)}
                 id={listId + '-' + index}
                 role="option"
                 aria-selected={index === active}
@@ -246,7 +263,7 @@ function SearchPanel({ close, id }: { close: () => void; id: string }) {
   );
 }
 
-export function GlobalResourceSearch() {
+export function GlobalResourceSearch({ admin }: { admin: boolean }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -311,7 +328,7 @@ export function GlobalResourceSearch() {
         <span>搜索资源</span>
         <kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd>
       </button>
-      {open && <SearchPanel id={id} close={dismiss} />}
+      {open && <SearchPanel admin={admin} id={id} close={dismiss} />}
     </div>
   );
 }

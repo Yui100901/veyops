@@ -9,8 +9,11 @@ import (
 	"strings"
 )
 
-const incidentEvent = ` from service_monitor_events e join service_log_sources l on l.id=e.location_id join service_monitors m on m.id=l.monitor_id join servers h on h.id=l.server_id left join services s on s.id=m.service_id left join projects p on p.id=m.project_id `
-const visibleIncident = "p.deleted_at is null and s.archived_at is null and e.kind<>'HOST_RECOVERED'"
+func (q *request) incidentFrom() string {
+	return ` from service_monitor_events e join service_log_sources l on l.id=e.location_id join ` + q.monitorView() + ` m on m.id=l.monitor_id join servers h on h.id=l.server_id `
+}
+
+const visibleIncident = "e.kind<>'HOST_RECOVERED'"
 
 type incidentEpisode struct {
 	event     object
@@ -19,7 +22,7 @@ type incidentEpisode struct {
 }
 
 func (q *request) episode(id string) (*incidentEpisode, error) {
-	rows, e := q.rows("select e.id,e.kind,e.status,e.created_at,e.host_event_id,l.id as location,m.id as monitor,m.project_id"+incidentEvent+"where "+visibleIncident+" and e.id=?", id)
+	rows, e := q.rows("select e.id,e.kind,e.status,e.created_at,e.host_event_id,l.id as location,m.id as monitor,m.project_id"+q.incidentFrom()+"where "+visibleIncident+" and e.id=?", id)
 	if e != nil {
 		return nil, e
 	}
@@ -103,7 +106,7 @@ func (a *API) incidentCases(r chi.Router) {
 		if e != nil {
 			return nil, e
 		}
-		return q.rows(`select distinct e.id,m.id as "monitorId",l.id as "locationId"`+incidentEvent+"join incident_cases c on c.anchor_id=e.id join incident_history ih on ih.case_id=c.id where "+visibleIncident+" and ih.task_id=?", id)
+		return q.rows(`select distinct e.id,m.id as "monitorId",l.id as "locationId"`+q.incidentFrom()+"join incident_cases c on c.anchor_id=e.id join incident_history ih on ih.case_id=c.id where "+visibleIncident+" and ih.task_id=?", id)
 	})
 }
 func changeIncident(q *request) (any, error) {
@@ -193,7 +196,11 @@ func changeIncident(q *request) (any, error) {
 	}
 	if o["taskId"] != nil {
 		var ok bool
-		e = q.row("select exists(select 1 from tasks t left join projects p on p.id=t.project_id where t.id=? and t.deleted_at is null and p.deleted_at is null)", o["taskId"]).Scan(&ok)
+		if q.api.Plan.Has("projects") {
+			e = q.row("select exists(select 1 from tasks t left join projects p on p.id=t.project_id where t.id=? and t.deleted_at is null and p.deleted_at is null)", o["taskId"]).Scan(&ok)
+		} else {
+			e = q.row("select exists(select 1 from tasks where id=? and deleted_at is null and project_id is null)", o["taskId"]).Scan(&ok)
+		}
 		if e != nil {
 			return nil, e
 		}
@@ -213,10 +220,10 @@ func changeIncident(q *request) (any, error) {
 	if _, e = q.exec("insert into incident_history(id,case_id,revision,action,actor,previous_owner,next_owner,note,task_id,at) values(?,?,?,?,?,?,?,?,?,?)", uuid.NewString(), c["id"], revision, action, q.user.Username, c["username"], name, note, o["taskId"], at); e != nil {
 		return nil, e
 	}
-	if action == "TRANSFER" {
+	if action == "TRANSFER" && q.api.Plan.Has("notifications") {
 		link := v.event
 		if v.anchor != id {
-			rows, e := q.rows("select e.id,l.id as location,m.id as monitor,m.project_id"+incidentEvent+"where "+visibleIncident+" and e.id=?", v.anchor)
+			rows, e := q.rows("select e.id,l.id as location,m.id as monitor,m.project_id"+q.incidentFrom()+"where "+visibleIncident+" and e.id=?", v.anchor)
 			if e != nil {
 				return nil, e
 			}

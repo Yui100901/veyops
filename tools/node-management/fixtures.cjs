@@ -31,7 +31,7 @@ async function withSSH(post, run, name = '本地 SSH') {
     await run({ ...peer, credential });
   });
 }
-async function withSSHServer(name, run) {
+async function withSSHServer(name, run, respond) {
   const key = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
     type: 'pkcs1',
     format: 'pem',
@@ -60,7 +60,7 @@ async function withSSHServer(name, run) {
               const channel = open();
               channel.on('error', () => {});
               dispatched.push(info.command);
-              channel.write('Linux\nVEYOPS_OS=Linux\n');
+              channel.write(respond ? respond(info.command) : 'Linux\nVEYOPS_OS=Linux\n');
               channel.exit(0);
               channel.end();
             }),

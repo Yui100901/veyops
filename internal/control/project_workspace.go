@@ -30,7 +30,7 @@ func (q *request) installedWorkspace() workspaceOptions {
 // The absence of a row is intentional for legacy imports and system scopes.
 func (q *request) workspaceState(id string) (workspaceState, error) {
 	installed := q.installedWorkspace()
-	ws := workspaceState{workspaceOptions: installed, Installed: installed, Monitor: q.api.Plan.Has("monitor")}
+	ws := workspaceState{workspaceOptions: installed, Installed: installed, Monitor: q.api.Plan.Has("monitor") && q.monitorProjects()}
 	rows, e := q.rows("select flows_enabled,delivery_enabled,revision from project_workspaces where project_id=?", id)
 	if e != nil {
 		return ws, e
@@ -121,7 +121,7 @@ func (q *request) workspaceMonitors() (any, error) {
 	if e := q.project(project); e != nil {
 		return nil, e
 	}
-	return q.rows(`select m.id,m.name,s.name as "serviceName" from service_monitors m left join services s on s.id=m.service_id where m.project_id=? and s.archived_at is null order by m.name,m.id`, project)
+	return q.rows(`select m.id,m.name,m.service_label as "serviceName" from `+q.monitorView()+` m where m.project_id=? order by m.name,m.id`, project)
 }
 func (q *request) workspaceOverview() (any, error) {
 	id := q.graphProject()

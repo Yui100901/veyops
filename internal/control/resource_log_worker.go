@@ -24,9 +24,8 @@ func (q *request) applyLogResult(r object, p logProgram, x logextract.Result, at
 		if !q.api.Plan.Has("monitor") {
 			return "", grantDenied()
 		}
-		if e := q.row(`select coalesce(m.project_id,'') from service_monitors m join service_log_sources l on l.monitor_id=m.id
-   left join projects p on p.id=m.project_id left join services s on s.id=m.service_id
-   where m.id=? and l.id=? and l.removed_at is null and s.archived_at is null and p.deleted_at is null and l.enabled=1`, ref.ID, r["location_id"]).Scan(&project); e != nil {
+		if e := q.row(`select coalesce(m.project_id,'') from `+q.monitorView()+` m join service_log_sources l on l.monitor_id=m.id
+   where m.id=? and l.id=? and l.removed_at is null and l.enabled=1`, ref.ID, r["location_id"]).Scan(&project); e != nil {
 			return "", e
 		}
 	} else {

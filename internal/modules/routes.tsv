@@ -120,6 +120,8 @@ core	GET /api/v1/backups/{id}/download	GO_CONTROL_MODULES=backups
 core	GET /api/v1/dashboard	GO_CONTROL_MODULES=settings
 core	GET /api/v1/health	always
 core	GET /api/v1/modules	GO_CONTROL_MODULES=settings
+core	GET /api/v1/modules/changes/{revision}	GO_CONTROL_MODULES=settings
+core	GET /api/v1/modules/manage	GO_CONTROL_MODULES=settings
 core	GET /api/v1/system	GO_CONTROL_MODULES=settings
 core	GET /api/v1/tasks	GO_CONTROL_MODULES=task-logs
 core	GET /api/v1/tasks/center	GO_CONTROL_MODULES=task-logs
@@ -132,6 +134,8 @@ core	GET /api/v1/tasks/{id}/targets/{targetId}/logs	GO_CONTROL_MODULES=task-logs
 core	PATCH /api/v1/system	GO_CONTROL_MODULES=settings
 core	POST /api/v1/backups	GO_CONTROL_MODULES=backups
 core	POST /api/v1/backups/{id}/verify	GO_CONTROL_MODULES=backups
+core	POST /api/v1/modules/apply	GO_CONTROL_MODULES=settings
+core	POST /api/v1/modules/preflight	GO_CONTROL_MODULES=settings
 core	POST /api/v1/tasks/{id}/cancel	GO_CONTROL_MODULES=task-logs
 credentials	DELETE /api/v1/credentials/{id}	GO_CONTROL_MODULES=credentials
 credentials	GET /api/v1/credentials	GO_CONTROL_MODULES=credentials

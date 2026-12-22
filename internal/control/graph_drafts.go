@@ -236,6 +236,9 @@ func (q *request) expandGraph() (any, error) {
 	if _, e := q.graphRow(); e != nil {
 		return nil, e
 	}
+	if err := q.checkDeliveryTemplate(); err != nil {
+		return nil, err
+	}
 	b, e := q.body("templateId", "artifactType", "artifactDefinitionId", "model")
 	if e != nil {
 		return nil, e

@@ -140,6 +140,9 @@ func (q *request) replaceMonitorLocations(monitor string, project, service any, 
 		}
 		seen[key] = true
 		prev := old[key]
+		if !q.api.Plan.Has("logs") && loc.Logs && (prev == nil || prev["removed_at"] != nil || prev["enabled"] != int64(1)) {
+			return c, reject(403, "尚未启用日志采集")
+		}
 		monitorChanged := prev == nil || (prev["monitor_enabled"] == int64(1)) != loc.Monitor
 		if prev != nil {
 			loc.ID = field(prev, "id")

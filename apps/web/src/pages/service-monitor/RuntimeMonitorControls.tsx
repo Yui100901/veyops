@@ -1,3 +1,4 @@
+import { useModule } from '../../modules';
 import { useState } from 'react';
 import { api, message, refreshResourceLists } from '../../api';
 import { ErrorBanner } from '../../components';
@@ -41,6 +42,7 @@ export function RuntimeMonitorControls({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const withLogs = useModule('logs');
   const id = association?.monitorId ?? association?.serviceId;
   const enabled = Boolean(association?.monitorEnabled);
   const params = new URLSearchParams({ serverId, type });
@@ -61,7 +63,9 @@ export function RuntimeMonitorControls({
         location.monitorEnabled = !enabled;
         if (enabled) location.alertsEnabled = false;
       } else {
-        locations.push(instanceLocation(serverId, type, name));
+        const added = instanceLocation(serverId, type, name);
+        if (!withLogs) added.logsEnabled = false;
+        locations.push(added);
       }
       await api(path, {
         method: 'PATCH',

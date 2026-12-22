@@ -93,11 +93,11 @@ func (q *request) maintenanceImpact() (any, error) {
 func (q *request) impactServices(hosts string, selected map[string]bool, at int64) ([]*impactService, error) {
 	rows, err := q.rows(`with positions as (
  select l.id,l.server_id,h.name as host,h.is_active,l.monitor_enabled,m.id as monitor,
- coalesce(s.name,m.name) as name, coalesce(m.service_id,m.id) as service_key, o.checked_at,o.status
- from service_log_sources l join service_monitors m on m.id=l.monitor_id join servers h on h.id=l.server_id
- left join projects p on p.id=m.project_id left join services s on s.id=m.service_id
+ coalesce(m.service_label,m.name) as name, coalesce(m.service_id,m.id) as service_key, o.checked_at,o.status
+ from service_log_sources l join `+q.monitorView()+` m on m.id=l.monitor_id join servers h on h.id=l.server_id
+
  left join service_monitor_observations o on o.location_id=l.id
- where l.removed_at is null and p.deleted_at is null and s.archived_at is null)
+ where l.removed_at is null)
  select * from positions where service_key in (select service_key from positions where server_id in (`+q.listParam()+`))
  order by name,service_key,host,id`, hosts)
 	if err != nil {
@@ -140,19 +140,20 @@ func (q *request) impactServices(hosts string, selected map[string]bool, at int6
 func (q *request) hostEvidence(hosts string) ([]impactEvidence, error) {
 	queries := []string{
 		`select x.server_id,'任务目标快照' as source,t.name, case when x.status='RUNNING' then '正在运行' else '目标已确定，等待执行' end as detail,'#/tasks/'||t.id as href
- from task_targets x join tasks t on t.id=x.task_id where t.deleted_at is null and t.status in ('PENDING','RUNNING','CANCEL_REQUESTED') and x.status in ('PENDING','RUNNING') and x.server_id in (` + q.listParam() + `) order by x.server_id,t.id`,
-		`select a.server_id,'周期地址探测' as source,s.name||' / '||l.name as name,'该主机是探测来源，下线期间可能缺少观测' as detail,
+ from task_targets x join tasks t on t.id=x.task_id where t.deleted_at is null and t.status in ('PENDING','RUNNING','CANCEL_REQUESTED') and x.status in ('PENDING','RUNNING') and x.server_id in (` + q.listParam() + `) order by x.server_id,t.id`}
+	if q.monitorProjects() {
+		queries = append(queries, `select a.server_id,'周期地址探测' as source,s.name||' / '||l.name as name,'该主机是探测来源，下线期间可能缺少观测' as detail,
  p.id as project_id,s.id as service_id,l.id as probe_id
  from address_probes a join service_addresses l on l.id=a.address_id join services s on s.id=l.service_id join projects p on p.id=s.project_id
- where a.enabled=1 and s.archived_at is null and p.deleted_at is null and a.server_id in (` + q.listParam() + `) order by a.server_id,l.id`,
-		`with active as (select d.server_id,p.name as project,s.name as service,r.task_id,
+ where a.enabled=1 and s.archived_at is null and p.deleted_at is null and a.server_id in (`+q.listParam()+`) order by a.server_id,l.id`,
+			`with active as (select d.server_id,p.name as project,s.name as service,r.task_id,
  row_number() over(partition by d.service_id,d.server_id,coalesce(d.release_scope_key,d.environment_id)
  order by coalesce(d.activated_at,d.started_at,r.created_at) desc,r.created_at desc,d.id desc) as priority
  from deployment_records d join pipeline_runs r on r.id=d.pipeline_run_id left join task_targets x on x.id=d.task_target_id
  join services s on s.id=d.service_id join projects p on p.id=s.project_id
- where d.server_id in (` + q.listParam() + `) and (d.activated_at is not null or (x.release_scope_key is null and d.status='SUCCESS'))
+ where d.server_id in (`+q.listParam()+`) and (d.activated_at is not null or (x.release_scope_key is null and d.status='SUCCESS'))
  and s.archived_at is null and p.deleted_at is null)
- select server_id,'部署记录' as source,project||' / '||service as name,'在此主机有已生效的部署记录，实时状态以监控位置为准' as detail,'#/tasks/'||task_id as href from active where priority=1 order by server_id,project,service,task_id`,
+ select server_id,'部署记录' as source,project||' / '||service as name,'在此主机有已生效的部署记录，实时状态以监控位置为准' as detail,'#/tasks/'||task_id as href from active where priority=1 order by server_id,project,service,task_id`)
 	}
 	var out []impactEvidence
 	for _, sql := range queries {
@@ -173,9 +174,13 @@ func (q *request) hostEvidence(hosts string) ([]impactEvidence, error) {
 
 func (q *request) plannedEvidence(w impactWindow, selected map[string]bool) ([]impactEvidence, error) {
 	var out []impactEvidence
-	backups, err := q.rows(`select s.id,p.id as project,s.name,c.config_json,c.next_at from service_protection_configs c join services s on s.id=c.service_id join projects p on p.id=s.project_id where s.archived_at is null and p.deleted_at is null order by s.id`)
-	if err != nil {
-		return nil, err
+	var backups, jobs []object
+	var err error
+	if q.monitorProjects() {
+		backups, err = q.rows(`select s.id,p.id as project,s.name,c.config_json,c.next_at from service_protection_configs c join services s on s.id=c.service_id join projects p on p.id=s.project_id where s.archived_at is null and p.deleted_at is null order by s.id`)
+		if err != nil {
+			return nil, err
+		}
 	}
 	for _, r := range backups {
 		cfg, e := parseObject(r["config_json"])
@@ -204,9 +209,11 @@ func (q *request) plannedEvidence(w impactWindow, selected map[string]bool) ([]i
 			out = append(out, impactEvidence{id, "服务数据保护", field(r, "name"), detail, "#/projects/" + field(r, "project") + "/services?serviceId=" + field(r, "id") + "&panel=data-protection", when})
 		}
 	}
-	jobs, err := q.rows("select id,name,config_json,approved_targets_json,next_run_at from operation_schedules where status='ENABLED' order by id")
-	if err != nil {
-		return nil, err
+	if q.api.Plan.Has("operations") {
+		jobs, err = q.rows("select id,name,config_json,approved_targets_json,next_run_at from operation_schedules where status='ENABLED' order by id")
+		if err != nil {
+			return nil, err
+		}
 	}
 	for _, r := range jobs {
 		var targets struct{ IDs []string }
@@ -231,6 +238,9 @@ func (q *request) plannedEvidence(w impactWindow, selected map[string]bool) ([]i
 				}
 			}
 		}
+	}
+	if !q.api.Plan.Has("flows") {
+		return out, nil
 	}
 	rules, err := q.rows("select id,name,kind,config_json,next_at from " + activeGraphRules)
 	if err != nil {

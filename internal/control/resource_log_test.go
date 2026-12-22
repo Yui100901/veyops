@@ -164,7 +164,7 @@ func TestResourceLogService(t *testing.T) {
 		path := "service-monitors/" + monitor
 		rule := logRule{Name: "fault", Pattern: "connection failed", Output: "EVENT", EventType: "log.connection", EventVersion: 1, Severity: "ERROR"}
 		f.create(path+"/logs/observations/rules", object{"spec": rule})
-		rows, err := f.q.rows(sourceSelect+" and l.id=?", source)
+		rows, err := f.q.rows(f.q.sourceQuery()+" and l.id=?", source)
 		if err != nil || len(rows) != 1 {
 			t.Fatal(err)
 		}

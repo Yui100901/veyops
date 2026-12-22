@@ -52,10 +52,9 @@ func (s *queueSampleStats) percentiles() {
 func (q *request) samplingQueueMetrics() (any, error) {
 	at := now()
 	rows, err := q.db().QueryContext(q.Context(), `select l.monitor_enabled,o.next_at,o.lease_until,o.checked_at,l.enabled,l.next_at,l.lease_until,l.succeeded_at
-  from service_log_sources l join service_monitors m on m.id=l.monitor_id join servers h on h.id=l.server_id
-  left join projects p on p.id=m.project_id left join services s on s.id=m.service_id
+  from service_log_sources l join `+q.monitorView()+` m on m.id=l.monitor_id join servers h on h.id=l.server_id
   left join service_monitor_observations o on o.location_id=l.id
-  where p.deleted_at is null and s.archived_at is null and h.is_active=1 and l.removed_at is null and (l.enabled=1 or l.monitor_enabled=1)`)
+  where h.is_active=1 and l.removed_at is null and (l.enabled=1 or l.monitor_enabled=1)`)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +70,9 @@ func (q *request) samplingQueueMetrics() (any, error) {
 			states.add(state, at)
 		}
 		if logOn {
-			logs.add(log, at)
+			if q.api.Plan.Has("logs") {
+				logs.add(log, at)
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {

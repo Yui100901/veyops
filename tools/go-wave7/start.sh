@@ -17,6 +17,11 @@ positive_bounded() {
     [ "$1" -gt 0 ] && [ "$1" -le "$2" ]
 }
 
+# Planning and validating the local module manifest never opens the database.
+if [ "${1:-}" = modules ]; then
+    exec ./veyops "$@"
+fi
+
 [ -n "${ENCRYPTION_KEY:-}" ] && [ "${#ENCRYPTION_KEY}" = 64 ] || fail 'ENCRYPTION_KEY must be 64 hex characters'
 case "$ENCRYPTION_KEY" in
     *[!a-fA-F0-9]*) fail 'ENCRYPTION_KEY must be 64 hex characters' ;;
@@ -75,5 +80,6 @@ case "$VEYOPS_AI_AGENT_ENABLED" in
     false) ;;
     *) fail 'VEYOPS_AI_AGENT_ENABLED must be true or false' ;;
 esac
+./veyops modules check >/dev/null
 ./veyops migrate
 exec ./veyops serve --standalone

@@ -13,6 +13,17 @@ import (
 func (a *API) SettleNodeAction(ctx context.Context, tx *sql.Tx, id string, cancelled, interrupted bool) error {
 	q := a.recoveryRequest(ctx)
 	q.tx = tx
+	if a.Plan != nil && interrupted {
+		var held bool
+		if e := q.row("select exists(select 1 from module_drain_work w join module_changes c on c.revision=w.revision where c.phase='DRAINING' and w.kind='TASK' and w.work_id=?)", id).Scan(&held); e != nil {
+			return e
+		}
+		// The durable supervisor owns the cut-off and the final summary, even
+		// after the dispatch worker exits or this process is interrupted.
+		if held {
+			return nil
+		}
+	}
 	at := now()
 	reason := "进程中断，操作可能已生效"
 	if cancelled {

@@ -56,7 +56,7 @@ subscription telemetry node.report
 subscription actions node.receipt
 subscription monitor external.receipt
 
-ui core /overview /platform /settings /settings/backups /tasks
+ui core /modules /overview /platform /settings /settings/backups /tasks
 ui access /account/password /audit /settings/users
 ui credentials /credentials
 ui nodes /nodes
@@ -95,8 +95,8 @@ table projects project_addresses project_environment_set_variables project_envir
 table servers servers
 table telemetry node_report_latest node_reports
 
-resource projects PROJECT ENVIRONMENT_SET
-resource delivery SERVICE ARTIFACT_DEFINITION ARTIFACT_VERSION REPOSITORY
+resource projects PROJECT
+resource delivery ENVIRONMENT_SET SERVICE ARTIFACT_DEFINITION ARTIFACT_VERSION REPOSITORY
 resource servers SERVER SERVER_GROUP
 resource nodes NODE NODE_GROUP
 resource https GATEWAY
@@ -122,3 +122,4 @@ table flows flow_event_starts
 table projects project_workspaces project_resource_links
 table projects project_scene_sets project_scene_instances project_scene_sources
 table flows project_operations project_operation_calls
+table core module_changes module_drain_work

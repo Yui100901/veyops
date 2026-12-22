@@ -1,3 +1,4 @@
+import { useModule } from '../../modules';
 import { useState, type FormEvent } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { api, message, navigate, post, refreshResourceLists, useResource } from '../../api';
@@ -24,6 +25,8 @@ export function MonitorEditor({
 }) {
   const serverId = query.get('serverId');
   const type = query.get('type');
+  const linked = useModule('delivery');
+  const withLogs = useModule('logs');
   const instance = query.get('instance');
   const [projectId, setProjectId] = useState(record?.projectId ?? '');
   const [serviceId, setServiceId] = useState(record?.serviceId ?? '');
@@ -44,6 +47,7 @@ export function MonitorEditor({
       type === 'SYSTEMD' ? 'SYSTEMD' : 'DOCKER',
       instance || '',
     );
+    if (!withLogs) location.logsEnabled = false;
     if (
       existing.some(
         (loc) =>
@@ -57,8 +61,8 @@ export function MonitorEditor({
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const pickProject = !record && !!projectId;
-  const projects = useResource<Project[]>(!record ? '/projects' : null);
+  const pickProject = linked && !record && !!projectId;
+  const projects = useResource<Project[]>(linked && !record ? '/projects' : null);
   const project = useResource<ProjectDetail>(
     pickProject && projectId ? '/projects/' + encodeURIComponent(projectId) : null,
   );
@@ -133,7 +137,7 @@ export function MonitorEditor({
         >
           <fieldset className="monitor-editor-form" disabled={busy}>
             <div className="monitor-location-grid">
-              {!record && (
+              {linked && !record && (
                 <Field label="关联项目（可选）">
                   <select
                     value={projectId}

@@ -739,3 +739,7 @@
   padding: 0.65rem 0;
   border-block-start: 1px solid var(--border);
 }
+.node-gateway[aria-current='location'] {
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 var(--accent);
+}

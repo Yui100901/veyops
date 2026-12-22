@@ -161,6 +161,7 @@ var increments = [][]string{
 	{"018-project-workspaces"},
 	{"019-project-scenes"},
 	{"020-project-operations"},
+	{"021-module-changes"},
 }
 
 func (s *Store) verifyShape(ctx context.Context, tx *sql.Tx, version int) error {
@@ -174,6 +175,16 @@ func (s *Store) verifyShape(ctx context.Context, tx *sql.Tx, version int) error 
 	if version > 1 {
 		want = schemaSQL(fmt.Sprintf("migrations/%03d-%s.sha256", version, s.Dialect))
 		if s.Dialect == "postgres" {
+			// In migration 014, BETWEEN is expanded into a nested AND. On
+			// replaying pg_dump's SQL PostgreSQL flattens the first AND.
+			// Match the entire restored constraint, including all limits, so
+			// genuine changes still fail the published fingerprint.
+			if version >= 14 {
+				const key = "\nkey:node_action_batches:node_action_batches_check:CHECK ("
+				const limits = " AND (first_position >= 0) AND ((first_position + planned) <= 100) AND ((success_percent >= 1) AND (success_percent <= 100))))\n"
+				const bounds = "(planned >= 1) AND (planned <= 100)"
+				shape = strings.Replace(shape, key+"("+bounds+limits, key+"(("+bounds+")"+limits, 1)
+			}
 			objects, err := lines(ctx, tx, schemaSQL("migrations/objects-postgres.sql"))
 			if err != nil {
 				return err

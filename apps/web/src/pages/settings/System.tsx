@@ -1,3 +1,4 @@
+import { useModule } from '../../modules';
 import { RunRetention } from './RunRetention';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
@@ -38,6 +39,12 @@ type SystemInfo = Partial<SystemRuntimeDefaults> & {
   [key: string]: unknown;
 };
 export function SystemPage({ user }: { user: User }) {
+  const delivery = useModule('delivery'),
+    notifications = useModule('notifications'),
+    flows = useModule('flows'),
+    monitor = useModule('monitor'),
+    ai = useModule('ai'),
+    operations = useModule('operations');
   const resource = useResource<SystemInfo>('/system');
   const [editing, setEditing] = useInlineEditor<true>();
   const [retentionOpen, setRetentionOpen] = useState(false);
@@ -58,18 +65,22 @@ export function SystemPage({ user }: { user: User }) {
         action={
           user.role === 'ADMIN' && (
             <>
-              <a className="button secondary" href="#/settings/git-sources">
-                Git 来源
-              </a>
+              {delivery && (
+                <a className="button secondary" href="#/settings/git-sources">
+                  Git 来源
+                </a>
+              )}
               <a className="button secondary" href="#/settings/users">
                 <Users size={16} /> 用户管理
               </a>
               <a className="button secondary" href="#/settings/backups">
                 <Archive size={16} /> 备份管理
               </a>
-              <a className="button secondary" href="#/settings/smtp">
-                <Mail size={16} /> SMTP 发件设置
-              </a>
+              {notifications && (
+                <a className="button secondary" href="#/settings/smtp">
+                  <Mail size={16} /> SMTP 发件设置
+                </a>
+              )}
             </>
           )
         }
@@ -168,7 +179,7 @@ export function SystemPage({ user }: { user: User }) {
                 <FileClock size={17} />
                 运行历史与任务日志
               </span>
-              {user.role === 'ADMIN' ? (
+              {flows && user.role === 'ADMIN' ? (
                 <button
                   className="button secondary small edit-action"
                   onClick={() => setRetentionOpen(true)}
@@ -179,7 +190,7 @@ export function SystemPage({ user }: { user: User }) {
                 <strong>按管理员设置保留</strong>
               )}
             </div>
-            {user.role === 'ADMIN' && (
+            {delivery && user.role === 'ADMIN' && (
               <div className="setting-row">
                 <span>
                   <Archive size={17} /> 构建产物保留
@@ -203,7 +214,7 @@ export function SystemPage({ user }: { user: User }) {
               </div>
             )}
           </Section>
-          <MonitoringSettings user={user} />
+          {monitor && <MonitoringSettings user={user} />}
           <Section title="安全基础" subtitle="资源访问与执行的安全机制">
             <div className="security-feature">
               <span>
@@ -239,13 +250,17 @@ export function SystemPage({ user }: { user: User }) {
         <LockKeyhole size={18} />
         <p>数据库连接、加密主密钥与 Worker 进程由服务端配置。</p>
       </div>
-      <AISettings user={user} />
-      <FailureHandlingSettings user={user} />
-      {retentionOpen && user.role === 'ADMIN' && (
+      {ai && <AISettings user={user} />}
+      {ai && delivery && operations && <FailureHandlingSettings user={user} />}
+      {flows && retentionOpen && user.role === 'ADMIN' && (
         <RunRetention onClose={() => setRetentionOpen(false)} />
       )}
-      {editingRetention && <ArtifactRetentionPolicy onClose={() => setEditingRetention(false)} />}
-      {cleanup && <ArtifactCleanup onClose={() => setCleanup(false)} onPruned={resource.reload} />}
+      {delivery && editingRetention && (
+        <ArtifactRetentionPolicy onClose={() => setEditingRetention(false)} />
+      )}
+      {delivery && cleanup && (
+        <ArtifactCleanup onClose={() => setCleanup(false)} onPruned={resource.reload} />
+      )}
     </>
   );
 }

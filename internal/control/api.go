@@ -30,6 +30,7 @@ import (
 
 type API struct {
 	Plan              *modules.Plan
+	moduleOwner       failureOwner
 	ServiceClosing    <-chan struct{}
 	chatSlots         chan struct{}
 	packageTickets    packageTickets
@@ -51,7 +52,8 @@ type API struct {
 	gate              loginGate
 	sockets           devicesocket.Hub
 	socketHandshakes  chan struct{}
-	socketListening   bool
+	socketListening   atomic.Bool
+	SetDeviceListener func(bool) error
 	mqtt              mqttlink.Manager
 	protocols         device.Registry
 	gateway           gatewayClient
@@ -266,6 +268,12 @@ func (a *API) handle(q *request, w http.ResponseWriter, method, path string, per
 			return nil, reject(400, "无效正文")
 		}
 		q.raw = b
+	}
+	if write && a.Plan != nil && path != "modules/apply" {
+		defer a.Plan.Admit()()
+		if !a.Plan.Route(method, prefix+path) {
+			return nil, reject(404, "模块未启用")
+		}
 	}
 	if !write || permission == public || !transactional {
 		return f(q)

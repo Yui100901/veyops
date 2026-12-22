@@ -24,13 +24,13 @@ const socketHeartbeat = 10 * time.Second
 // The device listener exposes only the native stream. Neither browser
 // cookies nor proxy headers can stand in for TLS or device authentication.
 func (a *API) DeviceListener() http.Handler {
-	a.socketListening = true
+	a.socketListening.Store(true)
 	r := chi.NewRouter()
 	r.Get(socketPath, a.nativeSocket)
 	return r
 }
 
-func (a *API) StopDeviceSockets() { a.sockets.Stop() }
+func (a *API) StopDeviceSockets() { a.socketListening.Store(false); a.sockets.Stop() }
 
 func (q *request) socketLogin(endpoint, auth string) (devicesocket.Identity, socketConfig, bool) {
 	var i devicesocket.Identity
@@ -110,14 +110,14 @@ func (q *request) hello(i *devicesocket.Identity, cfg socketConfig) (any, error)
 		for _, p := range d.Purposes {
 			scope := devicesocket.Scope{Key: d.Key, Version: d.Version, Purpose: p}
 			scope.Revision = allowed[scope]
-			if !slices.Contains(cfg.Purposes, p) || scope.Revision < 1 || i.Grants[scope] || p != "REPORT" && !q.api.Plan.Has("actions") {
+			if !slices.Contains(cfg.Purposes, p) || scope.Revision < 1 || i.Grants[scope] || p != "REPORT" && !q.api.Plan.Receipt("actions") {
 				return nil, denied
 			}
 			i.Grants[scope] = true
 		}
 	}
 	pending := []object{}
-	if q.api.Plan.Has("actions") {
+	if q.api.Plan.Receipt("actions") {
 		entries, e := q.rows(`select x.operation_id,x.capability_id,x.capability_version,x.status,x.deadline_at,r.receipt_revision
  from node_action_targets x join node_operation_routes r on r.operation_id=x.operation_id
  where x.node_id=? and r.receipt_endpoint_id=? and r.receipt_endpoint_revision=? and r.receipt_external_id=? and x.sent_at is not null
@@ -150,7 +150,7 @@ func (a *API) nativeSocket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid native client headers", 400)
 		return
 	}
-	if _, ok := a.protocol("WSS"); !ok {
+	if !a.Plan.Receipt("wss") || !a.socketListening.Load() {
 		http.NotFound(w, r)
 		return
 	}

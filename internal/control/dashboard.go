@@ -14,12 +14,32 @@ func (q *request) dashboard() (any, error) {
 	}
 	out := object{"servers": counters[0]}
 	var projects, tasks, active int64
-	err = q.row(`select (select count(*) from projects where deleted_at is null and id<>?),count(*),count(*) filter(where status in ('PENDING','RUNNING','CANCEL_REQUESTED'))
-		from tasks where deleted_at is null`, systemProject).Scan(&projects, &tasks, &active)
-	if err != nil {
+	if q.api.Plan.Has("projects") {
+		if err = q.row("select count(*) from projects where deleted_at is null and id<>?", systemProject).Scan(&projects); err != nil {
+			return nil, err
+		}
+	}
+	if err = q.row(`select count(*),count(*) filter(where status in ('PENDING','RUNNING','CANCEL_REQUESTED')) from tasks where deleted_at is null`).Scan(&tasks, &active); err != nil {
 		return nil, err
 	}
 	out["projects"], out["totalTasks"], out["activeTasks"] = projects, tasks, active
+	if q.api.Plan.Has("delivery") {
+		if err = q.deliveryDashboard(out); err != nil {
+			return nil, err
+		}
+	} else {
+		out["services"] = object{"total": 0, "abnormal": 0, "running": 0}
+		out["recentDeployments"] = []object{}
+	}
+	out["recentTasks"], err = q.recentTasks(6, false)
+	if err != nil {
+		return nil, err
+	}
+	out["recentFailedTasks"], err = q.recentTasks(6, true)
+	return out, err
+}
+
+func (q *request) deliveryDashboard(out object) error {
 	services, err := q.rows(`with live as(select id from projects where deleted_at is null and id<>?),ranked as(
 		select d.service_id,d.status,d.health_status,row_number() over(partition by r.project_id,d.service_id,d.environment_id,d.server_id,d.release_scope_key
 		order by coalesce(d.started_at,r.created_at) desc,r.created_at desc,d.id desc) as seq
@@ -30,7 +50,7 @@ func (q *request) dashboard() (any, error) {
 		select count(*) as total,count(*) filter(where h.abnormal>0) as abnormal,count(*) filter(where h.abnormal=0 and h.healthy>0) as running
 		from services s join live p on p.id=s.project_id left join health h on h.service_id=s.id`, systemProject)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	out["services"] = services[0]
 	out["recentDeployments"], err = q.rows(`select d.id,r.task_id as "taskId",r.project_id as "projectId",d.service_id as "serviceId",d.environment_id as "environmentId",
@@ -40,19 +60,11 @@ func (q *request) dashboard() (any, error) {
 		join projects p on p.id=r.project_id join services s on s.id=d.service_id join environments e on e.id=d.environment_id
 		join task_targets t on t.id=d.task_target_id left join servers h on h.id=d.server_id where p.deleted_at is null and p.id<>?
 		order by coalesce(d.started_at,r.created_at) desc,r.created_at desc,d.id desc limit 6`, systemProject)
-	if err != nil {
-		return nil, err
-	}
-	out["recentTasks"], err = q.recentTasks(6, false)
-	if err != nil {
-		return nil, err
-	}
-	out["recentFailedTasks"], err = q.recentTasks(6, true)
-	return out, err
+	return err
 }
 
 const monitorLocationFields = `m.id as "monitorId",m.name as "monitorName",l.id as "locationId",h.id as "serverId",h.name as "serverName",
-	l.type,m.project_id as "projectId",p.name as "projectName",m.service_id as "serviceId"`
+	l.type,m.project_id as "projectId",m.project_label as "projectName",m.service_id as "serviceId"`
 
 func (q *request) monitorActivity() (any, error) {
 	limit := 20
@@ -66,7 +78,7 @@ func (q *request) monitorActivity() (any, error) {
 		}
 		limit = v
 	}
-	events, err := q.rows("select "+monitorLocationFields+`,e.id,e.kind,e.status,e.level,e.message,e.created_at as "createdAt",e.instances_json`+incidentEvent+" where "+visibleIncident+" order by e.created_at desc,e.id desc limit ?", limit)
+	events, err := q.rows("select "+monitorLocationFields+`,e.id,e.kind,e.status,e.level,e.message,e.created_at as "createdAt",e.instances_json`+q.incidentFrom()+" where "+visibleIncident+" order by e.created_at desc,e.id desc limit ?", limit)
 	if err != nil {
 		return nil, err
 	}
@@ -78,10 +90,9 @@ func (q *request) monitorActivity() (any, error) {
 		delete(e, "instances_json")
 		e["instances"] = instances
 	}
-	const from = ` from service_log_sources l join service_monitors m on m.id=l.monitor_id join servers h on h.id=l.server_id
-		left join projects p on p.id=m.project_id left join services s on s.id=m.service_id
+	from := ` from service_log_sources l join ` + q.monitorView() + ` m on m.id=l.monitor_id join servers h on h.id=l.server_id
 		left join service_monitor_observations o on o.location_id=l.id
-		where p.deleted_at is null and s.archived_at is null and l.monitor_enabled=1 and l.removed_at is null and h.is_active=1`
+		where l.monitor_enabled=1 and l.removed_at is null and h.is_active=1`
 	issues, err := q.rows("select " + monitorLocationFields + `,o.status,o.message,o.checked_at as "checkedAt",(select e.id from service_monitor_events e
 		where e.location_id=l.id and e.status=o.status order by e.created_at desc,e.id desc limit 1) as "latestEventId"` + from + " and o.status not in ('RUNNING','PENDING') order by o.checked_at desc,l.id limit 8")
 	if err != nil {

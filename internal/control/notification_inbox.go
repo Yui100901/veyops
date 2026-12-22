@@ -13,13 +13,25 @@ func (s inboxSource) from(extraJoins string) string {
 	return " from " + s.table + " n " + s.joins + " " + extraJoins + " where n.user_id=? " + s.scope
 }
 
-const visibleNoticeMembers = `select 1 from service_monitor_events member join service_log_sources ml on ml.id=member.location_id join service_monitors mm on mm.id=ml.monitor_id join servers mh on mh.id=ml.server_id left join projects mp on mp.id=mm.project_id left join services ms on ms.id=mm.service_id where member.kind='UNREACHABLE' and member.host_event_id=e.host_event_id and mp.deleted_at is null and ms.archived_at is null`
+func (q *request) visibleNoticeMembers() string {
+	return `select 1 from service_monitor_events member join service_log_sources ml on ml.id=member.location_id join ` + q.monitorView() + ` mm on mm.id=ml.monitor_id join servers mh on mh.id=ml.server_id where member.kind='UNREACHABLE' and member.host_event_id=e.host_event_id`
+}
 
-var inboxes = []inboxSource{
-	{"user_notifications", `join notification_events e on e.id=n.event_id join projects p on p.id=e.project_id `, `and p.deleted_at is null`},
-	{"service_monitor_notices", `join service_monitor_events e on e.id=n.event_id join service_log_sources l on l.id=e.location_id join service_monitors m on m.id=l.monitor_id join servers h on h.id=l.server_id left join projects p on p.id=m.project_id left join services s on s.id=m.service_id `, `and ((p.deleted_at is null and s.archived_at is null) or exists(` + visibleNoticeMembers + `))`},
-	{"address_probe_alert_receipts", `join address_probe_alert_events e on e.id=n.event_id join service_addresses a on a.id=e.address_id join services s on s.id=a.service_id join projects p on p.id=s.project_id `, `and p.deleted_at is null and s.archived_at is null`},
-	{"mount_capacity_notices", `join mount_capacity_events e on e.id=n.event_id join servers s on s.id=e.server_id `, ``},
+func (q *request) inboxSources() []inboxSource {
+	var sources []inboxSource
+	if q.api.Plan.Has("delivery") {
+		sources = append(sources, inboxSource{"user_notifications", `join notification_events e on e.id=n.event_id join projects p on p.id=e.project_id `, `and p.deleted_at is null`})
+	}
+	if q.api.Plan.Has("monitor") {
+		// A host outage may have started on a monitor which was archived
+		// or is now dormant. Only show active members of the same outage.
+		sources = append(sources, inboxSource{"service_monitor_notices", `join service_monitor_events e on e.id=n.event_id join service_log_sources l on l.id=e.location_id left join ` + q.monitorView() + ` m on m.id=l.monitor_id join servers h on h.id=l.server_id `, `and (m.id is not null or exists(` + q.visibleNoticeMembers() + `))`},
+			inboxSource{"mount_capacity_notices", `join mount_capacity_events e on e.id=n.event_id join servers s on s.id=e.server_id `, ``})
+		if q.monitorProjects() {
+			sources = append(sources, inboxSource{"address_probe_alert_receipts", `join address_probe_alert_events e on e.id=n.event_id join service_addresses a on a.id=e.address_id join services s on s.id=a.service_id join projects p on p.id=s.project_id `, `and p.deleted_at is null and s.archived_at is null`})
+		}
+	}
+	return sources
 }
 
 type visibleInbox struct {
@@ -33,9 +45,16 @@ type visibleInbox struct {
 func (q *request) visibleInboxes() ([]visibleInbox, error) {
 	var out []visibleInbox
 	if !q.user.Restricted {
-		for _, src := range inboxes {
+		for _, src := range q.inboxSources() {
 			out = append(out, visibleInbox{src, []any{q.user.ID}})
 		}
+	}
+	if !q.api.Plan.Has("flows") {
+		if !q.user.Restricted {
+			src := inboxSource{"operations_notices", "", "and n.project_id is null and n.event_key not like '" + flowNoticePrefix + "%'"}
+			out = append(out, visibleInbox{src, []any{q.user.ID}})
+		}
+		return out, nil
 	}
 	src := inboxSource{"operations_notices", `left join projects p on p.id=n.project_id
 		left join system_settings fr on fr.key='` + flowNoticeMembers + `'||n.id `, `and p.deleted_at is null and (`}
@@ -66,6 +85,9 @@ func (q *request) visibleInboxes() ([]visibleInbox, error) {
 }
 
 func (q *request) unreadNotificationCount(sources []visibleInbox) (int, error) {
+	if len(sources) == 0 {
+		return 0, nil
+	}
 	var counts []string
 	var args []any
 	for _, src := range sources {

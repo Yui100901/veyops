@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Cable, Plus, Radio } from 'lucide-react';
 import { api, post, message, useResource, formatTime } from '../../api';
 import { Confirm, ErrorBanner, Field, Form, Loading, Section } from '../../components';
@@ -130,8 +130,19 @@ function EditConnector<T>({
   );
 }
 
-export function ConnectorList<T>({ spec }: { spec: Description<T> }) {
+export function ConnectorList<T>({
+  spec,
+  endpointId,
+}: {
+  spec: Description<T>;
+  endpointId?: string | null;
+}) {
   const data = useResource<Endpoint<T>[]>(spec.path, 4000);
+  const current = useRef<HTMLElement>(null);
+  const loaded = data.data?.some((e) => e.id === endpointId);
+  useEffect(() => {
+    if (loaded) current.current?.scrollIntoView({ block: 'nearest' });
+  }, [loaded, endpointId]);
   const [edit, setEdit] = useState<Endpoint<T> | 'new'>();
   const [check, setCheck] = useState<Endpoint<T>>();
   const [busy, setBusy] = useState(false);
@@ -204,7 +215,13 @@ export function ConnectorList<T>({ spec }: { spec: Description<T> }) {
         )
       )}
       {data.data?.map((e) => (
-        <article key={e.id} className="node-gateway" aria-label={e.name}>
+        <article
+          key={e.id}
+          className="node-gateway"
+          aria-current={endpointId === e.id ? 'location' : undefined}
+          aria-label={e.name}
+          ref={e.id === endpointId ? current : undefined}
+        >
           <div className="node-line">
             <div>
               <small>
@@ -476,10 +493,18 @@ const native: Description<NativeConfig> = {
     </>
   ),
 };
-export function ProtocolConnectors({ enabled }: { enabled: string[] }) {
+export function ProtocolConnectors({
+  enabled,
+  protocol,
+  endpointId,
+}: {
+  enabled: string[];
+  protocol: string | null;
+  endpointId: string | null;
+}) {
   const mqttOn = enabled.includes('mqtt'),
     nativeOn = enabled.includes('wss');
-  const [type, choose] = useState(mqttOn ? 'mqtt' : 'wss');
+  const [type, choose] = useState(mqttOn && !(nativeOn && protocol === 'wss') ? 'mqtt' : 'wss');
   return (
     <div className="node-stack">
       {mqttOn && nativeOn && (
@@ -501,9 +526,9 @@ export function ProtocolConnectors({ enabled }: { enabled: string[] }) {
         </div>
       )}
       {type === 'mqtt' && mqttOn ? (
-        <ConnectorList key={mqtt.path} spec={mqtt} />
+        <ConnectorList endpointId={endpointId} key={mqtt.path} spec={mqtt} />
       ) : nativeOn ? (
-        <ConnectorList key={native.path} spec={native} />
+        <ConnectorList endpointId={endpointId} key={native.path} spec={native} />
       ) : null}
     </div>
   );

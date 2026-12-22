@@ -1,3 +1,4 @@
+import { useModule } from '../../modules';
 import { RecreationDialog, RecreationHistory } from './ContainerRecreation';
 import { ContainerConfigDialog } from './ContainerConfigDialog';
 import { MountReportDialog } from './DockerMountInventory';
@@ -330,6 +331,8 @@ function RuntimeRows({
   reload: () => Promise<void>;
   track: (request: ConfirmedOperation) => void;
 }) {
+  const containers = useModule('containers');
+  const delivery = useModule('delivery');
   const [page, setPage] = useState(0);
   const [reverse, setReverse] = useState<RuntimeService>();
   const [recreate, setRecreate] = useState<RuntimeService>();
@@ -448,123 +451,129 @@ function RuntimeRows({
                     )
                   )}
                 </div>
-                <div className="runtime-actions">
-                  {!scope && item.type === 'DOCKER' && (
-                    <a
-                      className="button secondary small"
-                      href={
-                        '#/images?' +
-                        new URLSearchParams({ serverId, containerId: item.id, diagnose: '1' })
-                      }
-                    >
-                      关联诊断
-                    </a>
-                  )}
-                  {!scope && item.type === 'DOCKER' && (
+                {containers && (
+                  <div className="runtime-actions">
+                    {!scope && item.type === 'DOCKER' && (
+                      <a
+                        className="button secondary small"
+                        href={
+                          '#/images?' +
+                          new URLSearchParams({ serverId, containerId: item.id, diagnose: '1' })
+                        }
+                      >
+                        关联诊断
+                      </a>
+                    )}
+                    {!scope && item.type === 'DOCKER' && (
+                      <button
+                        type="button"
+                        className="button secondary small"
+                        onClick={() => setMountId(item.id)}
+                      >
+                        挂载
+                      </button>
+                    )}
                     <button
-                      type="button"
                       className="button secondary small"
-                      onClick={() => setMountId(item.id)}
-                    >
-                      挂载
-                    </button>
-                  )}
-                  <button
-                    className="button secondary small"
-                    type="button"
-                    onClick={() => setLogs(item)}
-                  >
-                    <ScrollText size={14} />
-                    查看日志
-                  </button>
-                  {scope && item.type === 'DOCKER' && item.binding && (
-                    <button
                       type="button"
-                      className="button secondary small"
-                      onClick={() => setReverse(item)}
+                      onClick={() => setLogs(item)}
                     >
-                      还原运行命令
+                      <ScrollText size={14} />
+                      查看日志
                     </button>
-                  )}
-                  {canEdit && (
-                    <>
-                      {scope &&
-                        item.type === 'DOCKER' &&
-                        item.binding &&
-                        (item.composeProject ? (
-                          <small>Compose 项目 · {item.composeProject}，请在项目发布中调整。</small>
-                        ) : (
-                          <button
-                            type="button"
-                            className="button secondary small"
-                            disabled={
-                              busy || !['RUNNING', 'STOPPED', 'FAILED'].includes(item.status)
-                            }
-                            onClick={() => setRecreate(item)}
-                          >
-                            按原配置重建
-                          </button>
-                        ))}
-                      {!scope &&
-                        item.type === 'DOCKER' &&
-                        (item.composeProject ? (
-                          <small>
-                            Compose 项目 · {item.composeProject}
-                            {' · '}
-                            <a href="#/projects">项目发布</a>
-                          </small>
-                        ) : (
-                          <details>
-                            <summary>更多操作</summary>
+                    {scope && item.type === 'DOCKER' && item.binding && (
+                      <button
+                        type="button"
+                        className="button secondary small"
+                        onClick={() => setReverse(item)}
+                      >
+                        还原运行命令
+                      </button>
+                    )}
+                    {canEdit && (
+                      <>
+                        {scope &&
+                          item.type === 'DOCKER' &&
+                          item.binding &&
+                          (item.composeProject ? (
+                            <small>
+                              Compose 项目 · {item.composeProject}，请在项目发布中调整。
+                            </small>
+                          ) : (
                             <button
                               type="button"
                               className="button secondary small"
-                              disabled={busy}
+                              disabled={
+                                busy || !['RUNNING', 'STOPPED', 'FAILED'].includes(item.status)
+                              }
                               onClick={() => setRecreate(item)}
                             >
-                              重建容器
+                              按原配置重建
                             </button>
-                            <button
-                              type="button"
-                              className="button secondary small"
-                              disabled={busy}
-                              onClick={() => setRename({ item, value: item.name })}
-                            >
-                              重命名
-                            </button>
-                            <button
-                              type="button"
-                              className="button danger small"
-                              disabled={
-                                busy || item.active || !['STOPPED', 'FAILED'].includes(item.status)
-                              }
-                              onClick={() => confirm(item, 'REMOVE')}
-                            >
-                              删除已停止容器
-                            </button>
-                          </details>
-                        ))}
-                      <button
-                        className="button secondary small"
-                        type="button"
-                        disabled={busy || (!!scope && item.status === 'UNKNOWN')}
-                        onClick={() => confirm(item, active ? 'STOP' : 'START')}
-                      >
-                        {active ? <Square size={13} /> : <Play size={14} />}{' '}
-                        {active ? '停止' : '启动'}
-                      </button>
-                      <button
-                        className="button secondary small"
-                        type="button"
-                        disabled={busy || (!!scope && (!active || item.status === 'UNKNOWN'))}
-                        onClick={() => confirm(item, 'RESTART')}
-                      >
-                        <RotateCw size={14} />
-                        重启
-                      </button>
-                    </>
-                  )}
-                </div>
+                          ))}
+                        {!scope &&
+                          item.type === 'DOCKER' &&
+                          (item.composeProject ? (
+                            <small>
+                              Compose 项目 · {item.composeProject}
+                              {' · '}
+                              {delivery && <a href="#/projects">项目发布</a>}
+                            </small>
+                          ) : (
+                            <details>
+                              <summary>更多操作</summary>
+                              <button
+                                type="button"
+                                className="button secondary small"
+                                disabled={busy}
+                                onClick={() => setRecreate(item)}
+                              >
+                                重建容器
+                              </button>
+                              <button
+                                type="button"
+                                className="button secondary small"
+                                disabled={busy}
+                                onClick={() => setRename({ item, value: item.name })}
+                              >
+                                重命名
+                              </button>
+                              <button
+                                type="button"
+                                className="button danger small"
+                                disabled={
+                                  busy ||
+                                  item.active ||
+                                  !['STOPPED', 'FAILED'].includes(item.status)
+                                }
+                                onClick={() => confirm(item, 'REMOVE')}
+                              >
+                                删除已停止容器
+                              </button>
+                            </details>
+                          ))}
+                        <button
+                          className="button secondary small"
+                          type="button"
+                          disabled={busy || (!!scope && item.status === 'UNKNOWN')}
+                          onClick={() => confirm(item, active ? 'STOP' : 'START')}
+                        >
+                          {active ? <Square size={13} /> : <Play size={14} />}{' '}
+                          {active ? '停止' : '启动'}
+                        </button>
+                        <button
+                          className="button secondary small"
+                          type="button"
+                          disabled={busy || (!!scope && (!active || item.status === 'UNKNOWN'))}
+                          onClick={() => confirm(item, 'RESTART')}
+                        >
+                          <RotateCw size={14} />
+                          重启
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
               </li>
             );
           })}
@@ -717,6 +726,7 @@ export function RuntimeServiceList({
   filters: ServiceFilters;
   canEdit: boolean;
 }) {
+  const containers = useModule('containers');
   const base = '/servers/' + encodeURIComponent(serverId) + '/runtime-services';
   const [history, setHistory] = useState(false);
   const [configs, setConfigs] = useState(false);
@@ -775,12 +785,12 @@ export function RuntimeServiceList({
       }
     >
       <ErrorBanner error={list.error} retry={list.reload} />
-      {!scope && filters.type !== 'SYSTEMD' && (
+      {containers && !scope && filters.type !== 'SYSTEMD' && (
         <button type="button" className="button secondary small" onClick={() => setMounts(true)}>
           Docker 挂载盘点
         </button>
       )}
-      {!scope && filters.type !== 'SYSTEMD' && (
+      {containers && !scope && filters.type !== 'SYSTEMD' && (
         <button
           type="button"
           className="button secondary small"
@@ -790,12 +800,12 @@ export function RuntimeServiceList({
           导出与对比容器配置
         </button>
       )}
-      {!unsupported && canEdit && filters.type !== 'SYSTEMD' && (
+      {containers && !unsupported && canEdit && filters.type !== 'SYSTEMD' && (
         <button type="button" className="button secondary small" onClick={() => setHistory(true)}>
           容器重建记录
         </button>
       )}
-      {!scope && canEdit && filters.type !== 'SYSTEMD' && (
+      {containers && !scope && canEdit && filters.type !== 'SYSTEMD' && (
         <a className="button secondary small" href={'#/images/app-transfers?serverId=' + serverId}>
           备份与迁移容器
         </a>
@@ -826,7 +836,7 @@ export function RuntimeServiceList({
           close={() => setMounts(false)}
         />
       )}
-      {unsupported ? (
+      {!containers ? null : unsupported ? (
         <ErrorBanner error="当前 API 无法核对服务与实例绑定，请使用更新后的 Go API，或从服务器服务清单查看。" />
       ) : (
         <RecentOperations

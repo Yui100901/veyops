@@ -144,7 +144,7 @@ func (q *request) monitorEvent(location, id, kind, status, level string, at int6
 		return nil
 	}
 	var project, monitor, service string
-	if err := q.row(`select coalesce(m.project_id,''),m.id,coalesce(m.service_id,'') from service_monitors m
+	if err := q.row(`select coalesce(m.project_id,''),m.id,coalesce(m.service_id,'') from `+q.monitorView()+` m
  join service_log_sources l on l.monitor_id=m.id where l.id=?`, location).Scan(&project, &monitor, &service); err != nil {
 		return err
 	}

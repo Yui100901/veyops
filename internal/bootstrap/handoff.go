@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 
 	"github.com/Yui100901/veyops/internal/modules"
 
@@ -18,27 +17,27 @@ import (
 func workerQueue(api *control.API, modules map[string]bool, standalone bool) *taskworker.Queue {
 	q := taskworker.NewQueue(api.Database)
 	q.Plan = api.Plan
-	q.ConfigFiles = api.Plan.Has("operations")
+	q.ConfigFiles = api.Plan.Installed("operations")
 	q.CheckNodeCommand = api.CheckNodeCommand
 	q.CommandBatches = api
 	q.Schedules = modules["operation-schedules"]
 	q.ImageDownloads = modules["image-downloads"] || modules["image-operations"]
 	q.ImageOperations = modules["image-operations"]
 	if standalone {
-		if (api.Plan == nil && modules["servers"]) || (api.Plan != nil && api.Plan.Allows("task", "NODE_ACTION")) {
+		if (api.Plan == nil && modules["servers"]) || (api.Plan != nil && api.Plan.Potential().Allows("task", "NODE_ACTION")) {
 			q.NodeActions = api
 		}
 		q.AppTransfers = modules["application-packages"]
 		q.DockerFleet = modules["fleet-submissions"]
 		q.ServiceProtection = modules["service-protection-jobs"]
 		q.ImageRebuilds = modules["image-rebuilds"]
-		q.GraphCommands = api.Plan.Has("flows")
-		if api.Plan.Has("ai") {
-			if api.Plan.Has("operations") {
+		q.GraphCommands = api.Plan.Installed("flows")
+		if api.Plan.Installed("ai") {
+			if api.Plan.Installed("operations") {
 				q.CheckAgentRepair = api.CheckAgentRepair
 			}
 			q.CheckAgentAction = api.CheckAgentAction
-			if api.Plan.Allows("subscription", "task.failure") {
+			if api.Plan.Potential().Allows("subscription", "task.failure") {
 				q.RecordAgentFailure = api.RecordAgentFailure
 			}
 		}
@@ -54,12 +53,15 @@ func CheckStandalone(ctx context.Context) error {
 		return err
 	}
 	defer db.Close()
-	p, err := modules.Resolve(os.Getenv("VEYOPS_MODULES"))
+	p, err := modules.LoadPlan()
 	if err != nil {
 		return err
 	}
 	api := control.New(db, false)
 	api.Plan = p
+	if err := api.RestoreModules(ctx); err != nil {
+		return err
+	}
 	return checkProductHandoff(ctx, api, p.Legacy(control.ModuleNames()), true)
 }
 
@@ -72,7 +74,11 @@ func checkProductHandoff(ctx context.Context, api *control.API, flags map[string
 	}
 	if !api.Plan.Has("flows") {
 		var count int
-		err := api.Database.QueryRowContext(ctx, `select (select count(*) from execution_flow_runs where deleted_at is null and status in ('QUEUED','WAITING','RUNNING','CANCEL_REQUESTED','WAITING_APPROVAL'))+(select count(*) from execution_graph_trigger_events where status='PENDING')`).Scan(&count)
+		exclude := ""
+		if api.Plan.Draining("flows") {
+			exclude = fmt.Sprintf(" and not (status='CANCEL_REQUESTED' and exists(select 1 from module_drain_work d where d.kind='RUN' and d.work_id=execution_flow_runs.id and d.revision=%d))", api.Plan.Revision())
+		}
+		err := api.Database.QueryRowContext(ctx, `select (select count(*) from execution_flow_runs where deleted_at is null and status in ('QUEUED','WAITING','RUNNING','CANCEL_REQUESTED','WAITING_APPROVAL')`+exclude+`)+(select count(*) from execution_graph_trigger_events where status='PENDING')`).Scan(&count)
 		if err != nil {
 			return err
 		}

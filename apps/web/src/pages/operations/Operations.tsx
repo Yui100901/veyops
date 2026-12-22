@@ -1,3 +1,4 @@
+import { useModule } from '../../modules';
 import { lazy, Suspense, useDeferredValue, useEffect, useRef, useState, type Ref } from 'react';
 import { NodeTask } from '../nodes/NodeTask';
 import { BatchList } from '../nodes/BatchList';
@@ -77,6 +78,7 @@ function renderTaskLog(
 }
 
 export function TasksPage() {
+  const operations = useModule('operations');
   const [filter, setFilter] = useState('ALL');
   const [search, setSearch] = useState('');
   const [cursors, setCursors] = useState<string[]>([]);
@@ -96,9 +98,11 @@ export function TasksPage() {
         description="查看执行流、命令和运维方案的运行进度。"
         action={
           <>
-            <a className="button secondary" href="#/operations/schedules">
-              <Clock3 size={16} /> 定时运维
-            </a>
+            {operations && (
+              <a className="button secondary" href="#/operations/schedules">
+                <Clock3 size={16} /> 定时运维
+              </a>
+            )}
             <RefreshButton onClick={resource.reload} />
           </>
         }
@@ -153,10 +157,12 @@ export function TasksPage() {
             title="还没有执行任务"
             description="运行项目执行流、命令或运维方案后，可以在这里查看。"
             action={
-              <a className="button primary" href="#/operations">
-                <Terminal size={16} />
-                打开运维中心
-              </a>
+              operations && (
+                <a className="button primary" href="#/operations">
+                  <Terminal size={16} />
+                  打开运维中心
+                </a>
+              )
             }
           />
         ) : (
@@ -213,6 +219,11 @@ function StandardTaskPage({
   search?: string;
   task: ReturnType<typeof useResource<Task>>;
 }) {
+  const operations = useModule('operations'),
+    delivery = useModule('delivery'),
+    flows = useModule('flows'),
+    containers = useModule('containers'),
+    monitor = useModule('monitor');
   const done = task.data ? terminalExecution(task.data) : false;
   const interval = done ? 0 : 2000;
   const targets = useResource<TaskTarget[]>(`/tasks/${id}/targets`, interval);
@@ -297,8 +308,10 @@ function StandardTaskPage({
     origin: scope.origin,
     originQuery: scope.originQuery,
   };
-  const returnToDelivery = value.projectId && deliveryTaskReturn(value.projectId, search);
+  const returnToDelivery =
+    delivery && value.projectId && deliveryTaskReturn(value.projectId, search);
   const flowHref =
+    flows &&
     value.projectId &&
     value.flowRunId &&
     '#' +
@@ -327,13 +340,13 @@ function StandardTaskPage({
     );
   return (
     <>
-      <EventReturnLink executionId={id} />
+      {monitor && <EventReturnLink executionId={id} />}
       {value.nodeSource && <SourceLink source={value.nodeSource} search={search} />}
       <a
         href={
           returnToDelivery
             ? '#' + returnToDelivery
-            : value.type === 'PIPELINE' && value.projectId && !flowHref
+            : flows && value.type === 'PIPELINE' && value.projectId && !flowHref
               ? '#' + `/projects/${value.projectId}/execution-graph?pane=history`
               : '#/tasks'
         }
@@ -342,7 +355,7 @@ function StandardTaskPage({
         <ArrowLeft size={14} />
         {returnToDelivery
           ? '返回交付记录'
-          : value.type === 'PIPELINE' && value.projectId && !flowHref
+          : flows && value.type === 'PIPELINE' && value.projectId && !flowHref
             ? '返回项目执行记录'
             : '返回任务中心'}
       </a>
@@ -367,7 +380,7 @@ function StandardTaskPage({
                 查看来源任务
               </a>
             )}
-            {value.type === 'COMMAND' && !flowHref && (
+            {operations && value.type === 'COMMAND' && !flowHref && (
               <a
                 className="button secondary"
                 href={
@@ -381,12 +394,12 @@ function StandardTaskPage({
                 {canReuseCommand ? '沿用目标和命令' : '返回运维命令'}
               </a>
             )}
-            {value.type === 'APP_TRANSFER' && user.role !== 'VIEWER' && (
+            {containers && value.type === 'APP_TRANSFER' && user.role !== 'VIEWER' && (
               <a className="button secondary" href={'#/images/app-transfers?taskId=' + id}>
                 查看逐卷迁移结果
               </a>
             )}
-            {value.type === 'OPERATION_PLAN' && (
+            {operations && value.type === 'OPERATION_PLAN' && (
               <a className="button secondary" href="#/operations/plans">
                 查看运维方案
               </a>
@@ -653,7 +666,7 @@ function StandardTaskPage({
                         </p>
                       )}
                       {target.errorSummary && <p className="error-text">{target.errorSummary}</p>}
-                      {user.role !== 'VIEWER' && target.canRetry && (
+                      {operations && user.role !== 'VIEWER' && target.canRetry && (
                         <button
                           className="text-button"
                           onClick={() => {
@@ -799,7 +812,7 @@ function StandardTaskPage({
           label="确认取消"
         />
       )}
-      {retryTarget && (
+      {operations && retryTarget && (
         <Confirm
           title="重试此目标"
           description={`将在 ${retryTarget.serverName}（${retryTarget.host}）上使用原任务配置重新执行。请先检查该目标是否已产生需要保留的变更。`}

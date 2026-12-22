@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { FlowSubscriptions, type FlowPreferences } from './FlowSubscriptions';
 import type { FormEvent } from 'react';
 import { ArrowLeft, Bell, Check, Mail, RefreshCw, Settings2 } from 'lucide-react';
+import { useModule } from '../../modules';
 import { api, formatTime, message, post, useResource } from '../../api';
 import {
   Empty,
@@ -250,8 +251,12 @@ export function NotificationPage({
     notificationsPath + (query.size ? '?' + query.toString() : ''),
     10000,
   );
-  const projects = useResource<Project[]>(restricted ? null : '/projects');
-  const scoped = useResource<FlowPreferences>(restricted ? '/notifications/flows' : null);
+  const withProjects = useModule('projects');
+  const withFlows = useModule('flows');
+  const projects = useResource<Project[]>(restricted || !withProjects ? null : '/projects');
+  const scoped = useResource<FlowPreferences>(
+    restricted && withFlows ? '/notifications/flows' : null,
+  );
   const available = restricted ? (scoped.error ? [] : scoped.data?.projects) : projects.data;
   const visible = notifications.error ? undefined : notifications.data;
   const unreadCount = visible?.unreadCount ?? 0;
@@ -318,16 +323,18 @@ export function NotificationPage({
         }
       >
         <div className="notification-filters form-grid">
-          <Field label="项目">
-            <select value={project} onChange={(event) => setProject(event.target.value)}>
-              <option value="">所有项目</option>
-              {available?.map((item) => (
-                <option value={item.id} key={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
-          </Field>
+          {withProjects && (!restricted || withFlows) && (
+            <Field label="项目">
+              <select value={project} onChange={(event) => setProject(event.target.value)}>
+                <option value="">所有项目</option>
+                {available?.map((item) => (
+                  <option value={item.id} key={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
           <Field label="等级">
             <select value={level} onChange={(event) => setLevel(event.target.value)}>
               <option value="">所有等级</option>
@@ -837,7 +844,9 @@ export function NotificationPreferencesPage({ restricted = false }: { restricted
   const subscriptions = useResource<{ subscriptions: Subscription[] }>(
     restricted ? null : notificationsPath + '/subscriptions',
   );
-  const projects = useResource<Project[]>(restricted ? null : '/projects');
+  const withProjects = useModule('projects');
+  const withFlows = useModule('flows');
+  const projects = useResource<Project[]>(restricted || !withProjects ? null : '/projects');
   return (
     <>
       <PageHeader
@@ -852,7 +861,7 @@ export function NotificationPreferencesPage({ restricted = false }: { restricted
           </a>
         }
       />
-      <FlowSubscriptions />
+      {withFlows && <FlowSubscriptions />}
       <ErrorBanner error={preferences.error || subscriptions.error || projects.error} />
       {restricted ? null : preferences.loading || subscriptions.loading || projects.loading ? (
         <Loading />

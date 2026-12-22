@@ -11,7 +11,7 @@ import (
 
 type historyQuery struct{ fields, extra, project, level, at string }
 
-const eventLocation = `m.id as "monitorId",m.name as "monitorName",l.id as "locationId",h.id as "serverId",h.name as "serverName",l.type,m.project_id as "projectId",p.name as "projectName",m.service_id as "serviceId",s.name as "serviceName"`
+const eventLocation = `m.id as "monitorId",m.name as "monitorName",l.id as "locationId",h.id as "serverId",h.name as "serverName",l.type,m.project_id as "projectId",m.project_label as "projectName",m.service_id as "serviceId",m.service_label as "serviceName"`
 const eventFields = `e.id as "eventId",e.kind,e.status,e.level,e.message,e.created_at as "eventAt",` + eventLocation
 
 var noticeHistory = map[string]historyQuery{
@@ -24,9 +24,9 @@ var noticeHistory = map[string]historyQuery{
 	"address_probe_alert_receipts": {fields: `'ADDRESS_PROBE' as stage,e.kind as status,p.id as "projectId",p.name as "projectName",s.id as "serviceId",s.name as "serviceName",e.address_id as "addressId",e.address_name as "addressName",e.location_name as "locationName",e.revision,e.checked_at as "checkedAt",e.first_failure_at as "firstFailureAt",e.http_status as "httpStatus",e.failure_kind as "failureKind",e.certificate_expires_at as "certificateExpiresAt"`,
 		project: "p.id=?", level: "e.level", at: "n.created_at"},
 	"mount_capacity_notices": {fields: `'MOUNT_CAPACITY' as stage,e.kind as status,e.mount,e.used_percent as "usedPercent",e.available_bytes as "availableBytes",s.id as "serverId",s.name as "serverName"`, level: "case when e.kind='LOW' then 'WARNING' else 'NORMAL' end", at: "e.created_at"},
-	"service_monitor_notices": {fields: `'SERVICE_MONITOR' as stage,` + eventFields + `,e.host_event_id as root,case when p.deleted_at is null and s.archived_at is null then 1 else 0 end as direct,owner.username as handler,ic.latest_note as note,ic.latest_task as task,ic.reviewed_at as reviewed,o.event_id as active`,
-		extra:   `left join service_monitor_host_outages o on o.event_id=e.host_event_id left join incident_cases ic on ic.anchor_id=e.host_event_id left join users owner on owner.id=ic.owner_id`,
-		project: "((m.project_id=? and p.deleted_at is null and s.archived_at is null) or exists(" + visibleNoticeMembers + " and mm.project_id=?))", level: "e.level", at: "coalesce(n.delivered_at,e.created_at)"},
+	"service_monitor_notices": {fields: `'SERVICE_MONITOR' as stage,` + eventFields + `,e.host_event_id as root,case when m.id is not null then 1 else 0 end as direct,owner.username as handler,ic.latest_note as note,ic.latest_task as task,ic.reviewed_at as reviewed,o.event_id as active`,
+		extra: `left join service_monitor_host_outages o on o.event_id=e.host_event_id left join incident_cases ic on ic.anchor_id=e.host_event_id left join users owner on owner.id=ic.owner_id`,
+		level: "e.level", at: "coalesce(n.delivered_at,e.created_at)"},
 }
 
 // Only fields meant for the client are copied into nested payloads.
@@ -59,6 +59,13 @@ func (q *request) notificationHistory() (any, error) {
 	rows := []object{}
 	for _, src := range sources {
 		h := noticeHistory[src.table]
+		if src.table == "service_monitor_notices" && q.monitorProjects() {
+			h.project = "(m.project_id=? or exists(" + q.visibleNoticeMembers() + " and mm.project_id=?))"
+		}
+		if src.table == "operations_notices" && !q.api.Plan.Has("flows") {
+			h.fields = `'OPERATIONS' as stage,'' as status,n.title,n.message,n.href,n.project_id as "projectId"`
+			h.project = ""
+		}
 		if project != "" && h.project == "" {
 			continue
 		}
@@ -161,7 +168,7 @@ func (q *request) noticeIncidentMembers(rows []object, project string) (map[stri
 		return groups, nil
 	}
 	sql := `select * from (select ` + eventFields + `,e.host_event_id as root,row_number() over(partition by e.host_event_id,l.id order by e.created_at,e.id) as ordinal
-        ` + incidentEvent + `where e.kind='UNREACHABLE' and p.deleted_at is null and s.archived_at is null and e.host_event_id in (` + strings.TrimSuffix(strings.Repeat("?,", len(args)), ",") + ")"
+        ` + q.incidentFrom() + `where e.kind='UNREACHABLE' and e.host_event_id in (` + strings.TrimSuffix(strings.Repeat("?,", len(args)), ",") + ")"
 	if project != "" {
 		sql += " and m.project_id=?"
 		args = append(args, project)

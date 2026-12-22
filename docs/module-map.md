@@ -89,6 +89,10 @@ graph LR
   monitor --> servers
   monitor -.-> notifications
   monitor -.-> projects
+  monitor -.-> delivery
+  monitor -.-> logs
+  monitor -.-> operations
+  monitor -.-> containers
   logs --> resources
   logs -.-> monitor
   logs -.-> nodes
@@ -125,7 +129,7 @@ graph LR
 | flows | 执行链 | compile、run、trigger、decision | projects | delivery、operations、actions、events、telemetry、logs、notifications |
 | containers | 容器与镜像 | inventory、image | servers |  |
 | delivery | 构建与发布 | git、build、release、approve、rollback | flows、servers | containers |
-| monitor | 服务监控 | sample、alert、maintenance | servers | notifications、projects |
+| monitor | 服务监控 | sample、alert、maintenance | servers | notifications、projects、delivery、logs、operations、containers |
 | logs | 日志 | logs.read、logs.collect | resources | monitor、nodes、https、mqtt、wss、events、telemetry |
 | notifications | 通知 | inbox、mail | access | credentials |
 | ai | AI 助手 | agent | credentials | operations、flows、delivery、containers |

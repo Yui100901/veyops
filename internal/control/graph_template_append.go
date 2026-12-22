@@ -15,6 +15,13 @@ func (a *API) builtinTemplateRoutes(r chi.Router) {
 		if _, err := q.graphRow(); err != nil {
 			return nil, err
 		}
+		ws, err := q.workspaceState(q.graphProject())
+		if err != nil {
+			return nil, err
+		}
+		if !ws.Delivery {
+			return []object{}, nil
+		}
 		return flowTemplateCatalog(), nil
 	})
 	a.direct(r, "POST", path+"preview", 200, operator, readSnapshot(operator, func(q *request) (any, error) {
@@ -23,6 +30,17 @@ func (a *API) builtinTemplateRoutes(r chi.Router) {
 	a.route(r, "POST", path+"append", 201, operator, func(q *request) (any, error) {
 		return q.builtinTemplate(true)
 	})
+}
+
+func (q *request) checkDeliveryTemplate() error {
+	ws, e := q.workspaceState(q.graphProject())
+	if e != nil {
+		return e
+	}
+	if !ws.Delivery {
+		return reject(409, "项目未启用构建与发布，内置交付模板不可用")
+	}
+	return nil
 }
 
 // Rebuild from the declared choices under the writer lock. Neither the
@@ -42,6 +60,9 @@ func (q *request) builtinTemplate(save bool) (any, error) {
 	}
 	row, err := q.graphRow()
 	if err != nil {
+		return nil, err
+	}
+	if err = q.checkDeliveryTemplate(); err != nil {
 		return nil, err
 	}
 	if err = checkGraphRevision(row, b); err != nil {

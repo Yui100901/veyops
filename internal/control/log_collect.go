@@ -24,7 +24,9 @@ type logSource struct {
 
 const maxEntriesPerLogSource = 5000
 
-const sourceSelect = `select l.*,case when l.project_id is null then m.runtime_name else s.runtime_name end as runtime from service_log_sources l join service_monitors m on m.id=l.monitor_id join servers h on h.id=l.server_id left join services s on s.id=m.service_id left join projects p on p.id=m.project_id where l.enabled=1 and l.removed_at is null and h.is_active=1 and s.archived_at is null and p.deleted_at is null`
+func (q *request) sourceQuery() string {
+	return `select l.*,m.log_runtime as runtime from service_log_sources l join ` + q.monitorView() + ` m on m.id=l.monitor_id join servers h on h.id=l.server_id where l.enabled=1 and l.removed_at is null and h.is_active=1`
+}
 
 func sourceFrom(r object) logSource {
 	return logSource{ID: field(r, "id"), Host: field(r, "server_id"), Monitor: field(r, "monitor_id"), Project: field(r, "project_id"), Service: field(r, "service_id"), Kind: field(r, "type"), Selector: field(r, "selector_json"), Runtime: field(r, "runtime"), From: r["read_from"].(int64), Lease: field(r, "lease")}
@@ -39,7 +41,7 @@ func (q *request) claimLogSources(at int64) ([]logSource, error) {
 		if e := q.row("select count(*) from service_log_sources where lease_until>?", at).Scan(&busy); e != nil || busy >= 2 {
 			return nil, e
 		}
-		rows, e := q.rows("with due as ("+sourceSelect+" and l.next_at<=? and l.lease_until<=? and not exists(select 1 from service_log_sources x where x.server_id=l.server_id and x.lease_until>?)), ranked as (select due.*,row_number() over(partition by server_id order by next_at,id) as pos from due) select * from ranked where pos=1 order by next_at,id limit ?", at, at, at, 2-busy)
+		rows, e := q.rows("with due as ("+q.sourceQuery()+" and l.next_at<=? and l.lease_until<=? and not exists(select 1 from service_log_sources x where x.server_id=l.server_id and x.lease_until>?)), ranked as (select due.*,row_number() over(partition by server_id order by next_at,id) as pos from due) select * from ranked where pos=1 order by next_at,id limit ?", at, at, at, 2-busy)
 		if e != nil {
 			return nil, e
 		}
@@ -92,7 +94,7 @@ func (q *request) ownsLogSource(s logSource, at int64) (bool, error) {
 	if e != nil || n == 0 {
 		return false, e
 	}
-	rows, e := q.rows(sourceSelect+" and l.id=?", s.ID)
+	rows, e := q.rows(q.sourceQuery()+" and l.id=?", s.ID)
 	if e != nil || len(rows) != 1 {
 		return false, e
 	}

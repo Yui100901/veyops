@@ -15,6 +15,7 @@ import {
   LoaderCircle,
   LogOut,
   Menu,
+  Blocks,
   PanelLeftClose,
   PanelLeftOpen,
   Server,
@@ -24,6 +25,7 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
+import { ModuleContext, missingModule, useModuleSelection } from './modules';
 import { ApiError, api, message, navigate, post, useRoute } from './api';
 import './pages/access/access.css';
 import { ErrorBanner, Loading, PageHeader, Section } from './components';
@@ -68,6 +70,7 @@ const ProjectWorkspace = lazy(() =>
     default: ProjectWorkspace,
   })),
 );
+const ModulesPage = lazy(() => import('./pages/modules/ModulesPage'));
 const GitSourcesPage = lazy(() => import('./pages/settings/GitSources'));
 const SystemPage = lazy(() =>
   import('./pages/settings/System').then(({ SystemPage }) => ({ default: SystemPage })),
@@ -105,6 +108,7 @@ const sidebarPreference = 'veyops:sidebar-collapsed';
 const platformPages = [
   { path: '/credentials', name: '凭据中心', icon: KeyRound },
   { path: '/audit', name: '操作审计', icon: FileClock },
+  { path: '/modules', name: '模块管理', icon: Blocks },
   { path: '/settings', name: '系统设置', icon: Settings2 },
 ];
 
@@ -126,6 +130,24 @@ const routeTitles: Record<string, string> = {
   '/notifications': '通知',
 };
 
+function ModuleNotice({ id, admin }: { id: string; admin?: boolean }) {
+  return (
+    <section className="panel not-found">
+      <h1>此功能暂不可用</h1>
+      <p>模块 {id} 未启用。恢复后可从原地址继续访问。</p>
+      <div className="row-actions">
+        <a className="button secondary" href="#/overview">
+          返回概览
+        </a>
+        {admin && (
+          <a href={'#/modules?id=' + id} className="button primary">
+            查看模块
+          </a>
+        )}
+      </div>
+    </section>
+  );
+}
 function Redirect({ path }: { path: string }) {
   useEffect(() => {
     window.location.replace('#' + path);
@@ -133,10 +155,16 @@ function Redirect({ path }: { path: string }) {
   return <Loading />;
 }
 
-function PlatformNavigation({ selected }: { selected: string }) {
+function PlatformNavigation({
+  selected,
+  pages,
+}: {
+  selected: string;
+  pages: typeof platformPages;
+}) {
   return (
     <nav className="resource-section-switcher platform-page-nav" aria-label="平台管理">
-      {platformPages.map(({ path, name, icon: Icon }) => (
+      {pages.map(({ path, name, icon: Icon }) => (
         <a key={path} href={'#' + path} aria-current={path === selected ? 'page' : undefined}>
           <Icon size={17} aria-hidden="true" /> {name}
         </a>
@@ -487,6 +515,12 @@ export function App() {
   const params = new URLSearchParams(routeSearch);
   const creatingProject = routePath === projectCreationPath;
   const projectRoute = readProjectWorkspace(routePath, routeSearch);
+  const signedIn = user && !user.mustChangePassword && !user.passwordChangeRecommended;
+  const modules = useModuleSelection(!!signedIn, projectRoute?.id);
+  const plan = modules.data ?? null;
+  const has = (name: string) => !plan || plan.enabled.includes(name);
+  const moduleKey = plan?.enabled.join() ?? 'legacy';
+  const unavailable = missingModule(plan, routePath, params);
   const flowTaskRoute = /^\/tasks\/flows\/([^/]+)\/([^/]+)$/.exec(routePath);
   async function boot() {
     setLoading(true);
@@ -514,7 +548,14 @@ export function App() {
     window.scrollTo(0, 0);
   }, [route]);
   useEffect(() => {
-    if (!user || user.restricted || user.mustChangePassword || user.passwordChangeRecommended)
+    if (
+      !user ||
+      user.restricted ||
+      user.mustChangePassword ||
+      user.passwordChangeRecommended ||
+      unavailable ||
+      (!plan && modules.errorStatus !== 404)
+    )
       return;
     if (
       routePath === '/ai' ||
@@ -524,13 +565,15 @@ export function App() {
       window.dispatchEvent(new Event('veyops:open-agent'));
       const destination =
         routePath === '/ai'
-          ? '/projects'
+          ? plan && !plan.enabled.includes('projects')
+            ? '/overview'
+            : '/projects'
           : routePath === '/operations/ai'
             ? '/operations/commands'
             : routePath.replace(/\/ai$/, '/execution-graph');
       window.location.replace('#' + destination);
     }
-  }, [routePath, user]);
+  }, [routePath, user, unavailable, plan, modules.errorStatus]);
   function toggleSidebar() {
     const collapsed = !sidebarCollapsed;
     setSidebarCollapsed(collapsed);
@@ -599,41 +642,59 @@ export function App() {
     />
   );
   if (user.mustChangePassword || user.passwordChangeRecommended) return changePassword;
-  if (user.restricted) {
-    return (
-      <main className="main-content access-shell" key={user.id}>
-        <div className="access-topbar">
-          <a href="#/" aria-label="返回工作台">
-            <Brand />
-          </a>
-          <div className="heading-actions">
-            <NotificationBell key={user.id} active={routePath === '/notifications'} />
-            <strong>
-              {user.username} · {userRoleNames[user.role]}
-            </strong>
-            <a href="#/account/password" className="text-link">
-              修改密码
-            </a>
-            <button className="text-button" disabled={loggingOut} onClick={() => void logout()}>
-              <LogOut size={15} /> 退出登录
-            </button>
-          </div>
-        </div>
-        <ErrorBanner error={error} />
-        <Suspense fallback={<Loading />}>
-          {routePath === '/account/password' ? (
-            changePassword
-          ) : routePath === '/notifications' ? (
-            <NotificationPage restricted runId={params.get('run')} />
-          ) : routePath === '/account/notifications' ? (
-            <NotificationPreferencesPage restricted />
-          ) : (
-            <AccessWorkspace user={user} />
-          )}
-        </Suspense>
-      </main>
+  if (signedIn && !plan && modules.errorStatus !== 404) {
+    return modules.error ? (
+      <ErrorBanner error={modules.error} retry={modules.reload} />
+    ) : (
+      <Loading />
     );
   }
+  if (user.restricted) {
+    return (
+      <ModuleContext.Provider value={plan}>
+        <main className="main-content access-shell" key={user.id}>
+          <div className="access-topbar">
+            <a href="#/" aria-label="返回工作台">
+              <Brand />
+            </a>
+            <div className="heading-actions">
+              {has('notifications') && (
+                <NotificationBell key={user.id} active={routePath === '/notifications'} />
+              )}
+              <strong>
+                {user.username} · {userRoleNames[user.role]}
+              </strong>
+              <a href="#/account/password" className="text-link">
+                修改密码
+              </a>
+              <button className="text-button" disabled={loggingOut} onClick={() => void logout()}>
+                <LogOut size={15} /> 退出登录
+              </button>
+            </div>
+          </div>
+          <ErrorBanner error={error} />
+          <Suspense fallback={<Loading />}>
+            {unavailable ? (
+              <ModuleNotice id={unavailable} />
+            ) : routePath === '/account/password' ? (
+              changePassword
+            ) : routePath === '/notifications' ? (
+              <NotificationPage restricted runId={params.get('run')} />
+            ) : routePath === '/account/notifications' ? (
+              <NotificationPreferencesPage restricted />
+            ) : (
+              <AccessWorkspace key={moduleKey} user={user} />
+            )}
+          </Suspense>
+        </main>
+      </ModuleContext.Provider>
+    );
+  }
+  const platformLinks = platformPages.filter(
+    ({ path }) =>
+      (!plan || plan.navigation.includes(path)) &&
+      (path !== '/modules' || (user.role === 'ADMIN' && !!plan)),
+  );
   const operationsTab = operationsTabForPath(routePath);
   const platformPage = platformPages.find(
     ({ path }) => routePath === path || routePath.startsWith(path + '/'),
@@ -689,11 +750,15 @@ export function App() {
         { label: pageTitle },
       ];
   let page;
-  if ((routePath === '/' || routePath === '/portal') && !routeSearch)
+  if (unavailable) page = <ModuleNotice id={unavailable} admin={user.role === 'ADMIN'} />;
+  else if (routePath === '/modules' && plan && user.role === 'ADMIN')
+    page = <ModulesPage id={params.get('id') ?? ''} />;
+  else if ((routePath === '/' || routePath === '/portal') && !routeSearch)
     page = <Redirect path="/overview" />;
   else if (routePath === '/' || routePath === '/portal' || routePath === '/builds')
     page = <Redirect path={'/projects' + (routeSearch ? '?' + routeSearch : '')} />;
-  else if (routePath === '/platform') page = <Redirect path={platformPages[0].path} />;
+  else if (routePath === '/platform')
+    page = <Redirect path={platformLinks[0]?.path ?? '/settings'} />;
   else if (routePath === '/overview') page = <DashboardPage />;
   else if (routePath === '/approvals' && user.role !== 'VIEWER')
     page = <AccessWorkspace key={user.id} user={user} />;
@@ -708,7 +773,8 @@ export function App() {
     );
   else if (routeRoot === 'service-management')
     page = <ServiceMonitor key={routePath} path={routePath} query={params} user={user} />;
-  else if (routePath === '/nodes') page = <NodesPage user={user} search={routeSearch} />;
+  else if (routePath === '/nodes')
+    page = <NodesPage key={moduleKey} user={user} search={routeSearch} />;
   else if (routePath === '/servers' || routePath === '/targets')
     page = <ServersPage user={user} search={routeSearch} />;
   else if (routePath === '/credentials') page = <CredentialsPage user={user} />;
@@ -730,7 +796,7 @@ export function App() {
   else if (projectRoute)
     page = (
       <ProjectWorkspace
-        key={projectRoute.id}
+        key={projectRoute.id + ':' + has('flows') + ':' + has('delivery')}
         route={projectRoute}
         user={user}
         onProject={setBreadcrumbProject}
@@ -833,6 +899,7 @@ export function App() {
         </div>
         <nav className="nav-group" aria-label="主导航" onScroll={() => setNavTooltip(undefined)}>
           {navigation
+            .filter((item) => !plan || plan.navigation.includes(item.path))
             .filter((item) => item.path !== '/approvals' || user.role !== 'VIEWER')
             .map((item) => (
               <a
@@ -912,9 +979,16 @@ export function App() {
             <WorkspaceBreadcrumb items={breadcrumb} />
           </div>
           <div className="topbar-right">
-            <GlobalResourceSearch key={user.id + route} />
-            <AgentDrawer key={'agent-' + user.id} user={user} />
-            <NotificationBell key={user.id} active={routePath === '/notifications'} />
+            {has('resources') && (
+              <GlobalResourceSearch
+                admin={user.role === 'ADMIN'}
+                key={user.id + route + moduleKey}
+              />
+            )}
+            {has('ai') && <AgentDrawer key={'agent-' + user.id + moduleKey} user={user} />}
+            {has('notifications') && (
+              <NotificationBell key={user.id} active={routePath === '/notifications'} />
+            )}
             <span className="secure-indicator">
               <ShieldCheck size={14} />
               安全会话
@@ -930,7 +1004,9 @@ export function App() {
         </header>
         <main className="main-content">
           <ErrorBanner error={error} />
-          {platformPage && <PlatformNavigation selected={platformPage.path} />}
+          {platformPage && (
+            <PlatformNavigation selected={platformPage.path} pages={platformLinks} />
+          )}
           <Suspense fallback={<Loading />}>{page}</Suspense>
         </main>
       </div>
@@ -938,7 +1014,7 @@ export function App() {
   );
   return (
     <ResourceNavigationProvider key={user.id} role={user.role}>
-      {shell}
+      <ModuleContext.Provider value={plan}>{shell}</ModuleContext.Provider>
     </ResourceNavigationProvider>
   );
 }

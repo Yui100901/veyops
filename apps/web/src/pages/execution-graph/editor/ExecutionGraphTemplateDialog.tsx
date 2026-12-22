@@ -71,7 +71,8 @@ export function ExecutionGraphTemplateDialog(props: TemplateProps) {
     repos.data?.find((r) => r.isPrimary) ?? (repos.data?.length === 1 ? repos.data[0] : undefined);
   const quick = quickId ? { serviceId, primary } : undefined;
 
-  const [custom, setCustom] = useState(false);
+  const delivery = project.workspace?.delivery !== false;
+  const [custom, setCustom] = useState(!delivery);
   const [inventory, setInventory] = useState(false);
   const [seed, setSeed] = useState<Seed>();
   const [busy, setBusy] = useState(false);
@@ -90,20 +91,22 @@ export function ExecutionGraphTemplateDialog(props: TemplateProps) {
       onClose={close}
     >
       <div className="row-actions flow-template-tabs">
-        <button
-          type="button"
-          className={'button ' + (!custom && !inventory ? 'primary' : 'secondary')}
-          disabled={busy}
-          aria-pressed={!custom && !inventory}
-          onClick={() => {
-            if (quickId || inventory) setTemplate();
-            setInventory(false);
-            setCustom(false);
-            setSeed(undefined);
-          }}
-        >
-          {quickId ? '全部内置模板' : '系统内置'}
-        </button>
+        {delivery && (
+          <button
+            type="button"
+            className={'button ' + (!custom && !inventory ? 'primary' : 'secondary')}
+            disabled={busy}
+            aria-pressed={!custom && !inventory}
+            onClick={() => {
+              if (quickId || inventory) setTemplate();
+              setInventory(false);
+              setCustom(false);
+              setSeed(undefined);
+            }}
+          >
+            {quickId ? '全部内置模板' : '系统内置'}
+          </button>
+        )}
         <button
           type="button"
           className={'button ' + (custom ? 'primary' : 'secondary')}
@@ -116,20 +119,22 @@ export function ExecutionGraphTemplateDialog(props: TemplateProps) {
         >
           自定义
         </button>
-        <button
-          type="button"
-          disabled={busy}
-          aria-pressed={inventory}
-          className={'button ' + (inventory ? 'primary' : 'secondary')}
-          onClick={() => {
-            setTemplate();
-            setCustom(false);
-            setSeed(undefined);
-            setInventory(true);
-          }}
-        >
-          作业迁移
-        </button>
+        {delivery && (
+          <button
+            type="button"
+            disabled={busy}
+            aria-pressed={inventory}
+            className={'button ' + (inventory ? 'primary' : 'secondary')}
+            onClick={() => {
+              setTemplate();
+              setCustom(false);
+              setSeed(undefined);
+              setInventory(true);
+            }}
+          >
+            作业迁移
+          </button>
+        )}
       </div>
       <JobInventory
         active={inventory}

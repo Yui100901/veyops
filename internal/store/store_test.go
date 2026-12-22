@@ -37,6 +37,41 @@ func migrationDSNs(t *testing.T) map[string]string {
 	return cases
 }
 
+func TestRestoredBatchConstraint(t *testing.T) {
+	dsn := migrationDSNs(t)["postgres"]
+	if dsn == "" {
+		t.Skip("requires VEYOPS_TEST_POSTGRES_URL")
+	}
+	db, err := Open(t.Context(), "postgres", dsn, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err = db.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var check string
+	if err = db.QueryRow(`select pg_get_constraintdef(oid) from pg_constraint
+		where conrelid='node_action_batches'::regclass and conname='node_action_batches_check'`).Scan(&check); err != nil {
+		t.Fatal(err)
+	}
+	recreate := func(def string) {
+		t.Helper()
+		if _, err := db.Exec(`alter table node_action_batches drop constraint node_action_batches_check,
+			add constraint node_action_batches_check ` + def); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recreate(check)
+	if err = db.Migrate(t.Context()); err != nil {
+		t.Fatal("replayed PostgreSQL constraint rejected", err)
+	}
+	recreate(strings.Replace(check, "planned <= 100", "planned <= 101", 1))
+	if err = db.Migrate(t.Context()); err == nil || !strings.Contains(err.Error(), "schema differs") {
+		t.Fatal("modified batch limit must fail schema verification", err)
+	}
+}
+
 func TestMigration(t *testing.T) {
 	ctx := t.Context()
 	for driver, dsn := range migrationDSNs(t) {

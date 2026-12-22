@@ -259,8 +259,9 @@ function Workspace({
   >();
   const busy = pendingAction !== undefined;
   const [leaving, setLeaving] = useState<RouteTransition | null>(null);
+  const hasDelivery = project.workspace?.delivery !== false;
   const [templateOpen, setTemplateOpen] = useState<false | 'quick' | 'all'>(
-    pane === 'draft' && params.get('quick') === 'deploy' ? 'quick' : false,
+    hasDelivery && pane === 'draft' && params.get('quick') === 'deploy' ? 'quick' : false,
   );
   const [resettingDraft, setResettingDraft] = useState(false);
   const [reloadingDraft, setReloadingDraft] = useState(false);
@@ -795,7 +796,7 @@ function Workspace({
                   <p>发布执行图后，开始节点会在这里提供运行入口。</p>
                   {canEdit && (
                     <div>
-                      {canEditDraft && (
+                      {hasDelivery && canEditDraft && (
                         <button
                           className="button primary"
                           type="button"
@@ -834,14 +835,16 @@ function Workspace({
                 >
                   <ListPlus size={16} /> 添加执行流
                 </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  className="button secondary"
-                  onClick={() => setTemplateOpen('quick')}
-                >
-                  快速创建部署草稿
-                </button>
+                {hasDelivery && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className="button secondary"
+                    onClick={() => setTemplateOpen('quick')}
+                  >
+                    快速创建部署草稿
+                  </button>
+                )}
                 <button
                   type="button"
                   className="button secondary compact"

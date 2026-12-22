@@ -15,8 +15,8 @@ func (q *request) removeMonitor() (any, error) {
 		return nil, err
 	}
 	var service sql.NullString
-	err = q.row(`select m.service_id from service_monitors m left join services s on s.id=m.service_id left join projects p on p.id=m.project_id
-		where m.id=? and s.archived_at is null and p.deleted_at is null`, id).Scan(&service)
+	err = q.row(`select m.service_id from `+q.monitorView()+` m
+		where m.id=?`, id).Scan(&service)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, reject(404, "监控资源不存在或已归档")
 	}
@@ -70,7 +70,7 @@ func (q *request) preserveMonitorIncidents(id string) error {
 		}
 	}
 	for _, root := range roots {
-		members, err := q.rows("select e.id,l.id as location,m.id as monitor,m.project_id"+incidentEvent+
+		members, err := q.rows("select e.id,l.id as location,m.id as monitor,m.project_id"+q.incidentFrom()+
 			"where "+visibleIncident+" and e.host_event_id=? and e.kind='UNREACHABLE' and l.server_id=? and l.monitor_id<>? and l.removed_at is null order by e.created_at,e.id limit 1", root["id"], root["server_id"], id)
 		if err != nil {
 			return err

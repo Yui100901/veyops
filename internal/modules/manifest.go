@@ -8,6 +8,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 type Definition struct {
@@ -42,7 +44,7 @@ func Definitions() []Definition {
 	add("flows", "执行链", "projects", "delivery operations actions events telemetry logs notifications", "compile run trigger decision")
 	add("containers", "容器与镜像", "servers", "", "inventory image")
 	add("delivery", "构建与发布", "flows servers", "containers", "git build release approve rollback")
-	add("monitor", "服务监控", "servers", "notifications projects", "sample alert maintenance")
+	add("monitor", "服务监控", "servers", "notifications projects delivery logs operations containers", "sample alert maintenance")
 	add("logs", "日志", "resources", "monitor nodes https mqtt wss events telemetry", "logs.read logs.collect")
 	add("notifications", "通知", "access", "credentials", "inbox mail")
 	add("ai", "AI 助手", "credentials", "operations flows delivery containers", "agent")
@@ -135,9 +137,14 @@ var ownership = func() map[string]string {
 
 func Owner(kind, name string) string { return ownership[kind+" "+name] }
 
-// Plan is immutable after resolution. A nil plan is the unfiltered legacy
-// gateway used by migration tests. New standalone hosts always resolve a plan.
-type Plan struct{ enabled map[string]bool }
+// Installation and initial selection are immutable. Runtime changes publish
+// one snapshot shared by routers, schedulers and the embedded worker.
+// A nil plan is the unfiltered gateway for migration comparisons.
+type Plan struct {
+	installed, enabled map[string]bool
+	admission          sync.RWMutex
+	state              atomic.Pointer[runtimeState]
+}
 
 func Resolve(config string) (*Plan, error) {
 	ds := Definitions()
@@ -145,7 +152,7 @@ func Resolve(config string) (*Plan, error) {
 		return nil, err
 	}
 	all := map[string]Definition{}
-	p := &Plan{map[string]bool{}}
+	p := &Plan{enabled: map[string]bool{}}
 	for _, d := range ds {
 		all[d.ID] = d
 		if config == "" || config == "*" {
@@ -177,14 +184,22 @@ func Resolve(config string) (*Plan, error) {
 			}
 		}
 	}
+	p.installed = maps.Clone(p.enabled)
 	return p, nil
 }
-func (p *Plan) Has(id string) bool { return p == nil || p.enabled[id] }
+func (p *Plan) Installed(id string) bool { return p == nil || p.installed[id] }
+func (p *Plan) InstalledNames() []string {
+	if p == nil {
+		return p.Names()
+	}
+	return slices.Sorted(maps.Keys(p.installed))
+}
+func (p *Plan) Has(id string) bool { return p == nil || p.current().enabled[id] }
 func (p *Plan) Names() []string {
 	if p == nil {
 		p, _ = Resolve("")
 	}
-	return slices.Sorted(maps.Keys(p.enabled))
+	return slices.Sorted(maps.Keys(p.current().enabled))
 }
 func (p *Plan) Degraded() map[string][]string {
 	missing := map[string][]string{}
@@ -207,6 +222,8 @@ func (p *Plan) Allows(kind, name string) bool {
 		return false
 	}
 	switch kind + " " + name {
+	case "timer SampleDueAddresses", "timer DiscoverRuntimes", "timer AdvanceExternalJobs", "legacy address-sampling", "legacy runtime-discovery", "legacy external-jobs", "subscription external.receipt":
+		return p.Has("delivery")
 	case "timer CollectDueServiceLogs", "timer PruneServiceLogs":
 		return p.Has("monitor")
 	case "subscription device.log":

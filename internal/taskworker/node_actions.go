@@ -15,7 +15,7 @@ type NodeActions interface {
 type NodeChange func(context.Context, func(*sql.Tx) error) error
 
 func (q *Queue) nodeTask() string {
-	if q.NodeActions == nil {
+	if q.NodeActions == nil || !q.Plan.Allows("task", "NODE_ACTION") {
 		return "false"
 	}
 	marker := "json_type(payload_json,'$.nodeAction')='object'"

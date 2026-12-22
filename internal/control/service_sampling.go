@@ -10,7 +10,9 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-const activeServiceLocations = ` from service_log_sources l join service_monitors m on m.id=l.monitor_id join servers h on h.id=l.server_id left join services s on s.id=m.service_id left join projects p on p.id=m.project_id where l.monitor_enabled=1 and l.removed_at is null and h.is_active=1 and s.archived_at is null and p.deleted_at is null`
+func (q *request) liveLocations() string {
+	return ` from service_log_sources l join ` + q.monitorView() + ` m on m.id=l.monitor_id join servers h on h.id=l.server_id where l.monitor_enabled=1 and l.removed_at is null and h.is_active=1`
+}
 
 type serviceClaim struct {
 	id, server, lease, key, kind, runtime string
@@ -20,7 +22,7 @@ type serviceClaim struct {
 }
 
 func (q *request) serviceLocation(id string) (object, error) {
-	rows, e := q.rows(`select l.id,l.server_id,l.monitor_id,l.selector_json,l.type,l.alerts_enabled,m.runtime_name,h.host,h.port,h.username,h.host_key_fingerprint,h.docker_socket_path,h.credential_id,(select nonce from credentials c where c.id=h.credential_id and c.status='ACTIVE') as nonce`+activeServiceLocations+" and l.id=?", id)
+	rows, e := q.rows(`select l.id,l.server_id,l.monitor_id,l.selector_json,l.type,l.alerts_enabled,m.runtime_name,h.host,h.port,h.username,h.host_key_fingerprint,h.docker_socket_path,h.credential_id,(select nonce from credentials c where c.id=h.credential_id and c.status='ACTIVE') as nonce`+q.liveLocations()+" and l.id=?", id)
 	if e != nil || len(rows) == 0 {
 		return nil, e
 	}
@@ -145,7 +147,7 @@ func (a *API) SampleServices(ctx context.Context, at int64) error {
 	}
 	q := request{api: a, Request: req}
 	// Select one due location per host before applying the global limit.
-	rows, e := q.rows(`select id from (select l.id,coalesce(o.next_at,0) as due,row_number() over(partition by l.server_id order by coalesce(o.next_at,0),l.id) as place from service_log_sources l join service_monitors m on m.id=l.monitor_id join servers h on h.id=l.server_id left join projects p on p.id=m.project_id left join services s on s.id=m.service_id left join service_monitor_observations o on o.location_id=l.id where h.is_active=1 and l.removed_at is null and l.monitor_enabled=1 and p.deleted_at is null and s.archived_at is null and coalesce(o.next_at,0)<=? and coalesce(o.lease_until,0)<=? and not exists(select 1 from service_monitor_observations live join service_log_sources busy on busy.id=live.location_id where busy.server_id=l.server_id and live.lease_until>?)) candidates where place=1 order by due,id limit 3`, at, at, at)
+	rows, e := q.rows(`select id from (select l.id,coalesce(o.next_at,0) as due,row_number() over(partition by l.server_id order by coalesce(o.next_at,0),l.id) as place from service_log_sources l join `+q.monitorView()+` m on m.id=l.monitor_id join servers h on h.id=l.server_id left join service_monitor_observations o on o.location_id=l.id where h.is_active=1 and l.removed_at is null and l.monitor_enabled=1 and coalesce(o.next_at,0)<=? and coalesce(o.lease_until,0)<=? and not exists(select 1 from service_monitor_observations live join service_log_sources busy on busy.id=live.location_id where busy.server_id=l.server_id and live.lease_until>?)) candidates where place=1 order by due,id limit 3`, at, at, at)
 	if e != nil {
 		return e
 	}
@@ -162,14 +164,14 @@ func (a *API) serviceSampling(r chi.Router) {
 		if e != nil {
 			return nil, e
 		}
-		var exists bool
-		if e = q.row(`select exists(select 1 from service_monitors m left join projects p on p.id=m.project_id left join services s on s.id=m.service_id where m.id=? and p.deleted_at is null and s.archived_at is null union all select 1 from services s join projects p on p.id=s.project_id where s.id=? and s.archived_at is null and p.deleted_at is null)`, id, id).Scan(&exists); e != nil {
+		exists, e := q.monitorExists(id)
+		if e != nil {
 			return nil, e
 		}
 		if !exists {
 			return nil, reject(404, "服务监控不存在")
 		}
-		sql := "select l.id,l.server_id" + activeServiceLocations + " and m.id=?"
+		sql := "select l.id,l.server_id" + q.liveLocations() + " and m.id=?"
 		args := []any{id}
 		loc := q.URL.Query().Get("locationId")
 		if loc != "" {

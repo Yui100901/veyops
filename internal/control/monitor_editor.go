@@ -93,8 +93,7 @@ func (q *request) saveMonitor() (any, error) {
 	if err = q.graphLock(); err != nil {
 		return nil, err
 	}
-	old, err := q.rows(`select m.* from service_monitors m left join services s on m.service_id=s.id
-		left join projects p on m.project_id=p.id where m.id=? and s.archived_at is null and p.deleted_at is null`, id)
+	old, err := q.rows(`select m.* from `+q.monitorView()+` m where m.id=?`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -102,10 +101,16 @@ func (q *request) saveMonitor() (any, error) {
 	if len(old) > 0 && (create || old[0]["revision"] != revision) {
 		return nil, conflict
 	}
-	services, err := q.rows(`select s.id,s.name,s.project_id,s.runtime_name from services s join projects p on p.id=s.project_id
+	var services []object
+	if !q.monitorProjects() && b["serviceId"] != nil {
+		return nil, reject(403, "当前安装不支持项目服务关联")
+	}
+	if q.monitorProjects() {
+		services, err = q.rows(`select s.id,s.name,s.project_id,s.runtime_name from services s join projects p on p.id=s.project_id
 		where s.id=? and s.archived_at is null and p.deleted_at is null`, id)
-	if err != nil {
-		return nil, err
+		if err != nil {
+			return nil, err
+		}
 	}
 	var service object
 	if len(services) > 0 {

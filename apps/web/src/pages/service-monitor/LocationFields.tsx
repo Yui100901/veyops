@@ -1,3 +1,4 @@
+import { useModule } from '../../modules';
 import { useRef, useState } from 'react';
 import { RuntimePicker } from './RuntimePicker';
 import { Plus } from 'lucide-react';
@@ -47,6 +48,7 @@ export function LocationFields({
   disabled?: boolean;
   showCreateActions?: boolean;
 }) {
+  const withLogs = useModule('logs');
   const { servers, groups } = useBatchTargetResources(locations.length > 0);
   // Opening an existing service must not start an SSH query on every saved host.
   const nextKey = useRef(locations.length);
@@ -234,14 +236,16 @@ export function LocationFields({
                 </>
               )}
               <div className="monitor-switches">
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={loc.logsEnabled}
-                    onChange={(e) => update(index, { logsEnabled: e.target.checked })}
-                  />
-                  采集日志
-                </label>
+                {withLogs && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={loc.logsEnabled}
+                      onChange={(e) => update(index, { logsEnabled: e.target.checked })}
+                    />
+                    采集日志
+                  </label>
+                )}
                 <label>
                   <input
                     type="checkbox"
@@ -291,7 +295,7 @@ export function LocationFields({
                 serverId: '',
                 type: 'DOCKER',
                 selector: initialSelector(projectService ? 'RUNTIME_NAME' : 'CONTAINER_NAME'),
-                logsEnabled: true,
+                logsEnabled: withLogs,
                 monitorEnabled: true,
                 alertsEnabled: false,
               },

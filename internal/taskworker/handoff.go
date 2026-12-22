@@ -25,6 +25,11 @@ func (q *Queue) CheckHandoff(ctx context.Context, offline bool) error {
 	} else {
 		args = append(args, q.now())
 	}
+	if q.Plan.InDrain() {
+		// Only a persisted drain can take over running work excluded by the
+		// normal claim filter. Unrelated or unsent rows still fail handoff.
+		scope += " and not (status in ('RUNNING','CANCEL_REQUESTED') and lease_owner like 'go-worker/%' and exists(select 1 from module_drain_work d join module_changes c on c.revision=d.revision where d.work_id=tasks.id and d.kind='TASK' and c.phase='DRAINING' and c.revision=" + fmt.Sprint(q.Plan.Revision()) + "))"
+	}
 	query := `select id,task_type,status,count(*) over() from tasks where ` + scope + ` and not coalesce((` + compatible + `),false) order by created_at,id limit 5`
 	rows, err := q.db.QueryContext(ctx, query, args...)
 	if err != nil {

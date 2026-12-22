@@ -49,8 +49,8 @@ func (q *request) logRef() (resourceRef, error) {
 		e = q.row("select count(*) from nodes where id=? and server_id is null and state<>'REMOVED'", id).Scan(&n)
 	case monitor != "":
 		ref = newResourceRef("MONITOR", monitor)
-		e = q.row(`select count(*) from service_monitors m left join projects p on p.id=m.project_id left join services s on s.id=m.service_id
-   where m.id=? and s.archived_at is null and p.deleted_at is null`, monitor).Scan(&n)
+		e = q.row(`select count(*) from `+q.monitorView()+` m
+   where m.id=?`, monitor).Scan(&n)
 	default:
 		return ref, grantDenied()
 	}

@@ -1,3 +1,5 @@
+import { useContext } from 'react';
+import { ModuleContext, missingModule } from './modules';
 import type { ProjectDetail } from './models';
 import { deliveryPath, deliveryTabs } from './pages/delivery/delivery-route';
 import {
@@ -92,18 +94,23 @@ export function projectBreadcrumbs(
 }
 
 export function WorkspaceBreadcrumb({ items }: { items: Crumb[] }) {
+  const plan = useContext(ModuleContext);
+  const visible = (href: string) => {
+    const [path, query] = href.split('?');
+    return !missingModule(plan, path, new URLSearchParams(query));
+  };
   return (
     <nav className="workspace-breadcrumb" aria-label="当前位置">
       <ol>
         <li>
-          <a href="#/projects">工作空间</a>
+          <a href={visible('/projects') ? '#/projects' : '#/overview'}>工作空间</a>
         </li>
         {items.map(({ label, href }, index) => (
           <li key={index}>
-            {href && index < items.length - 1 ? (
+            {href && visible(href) && index < items.length - 1 ? (
               <a href={'#' + href}>{label}</a>
             ) : (
-              <span aria-current="page">{label}</span>
+              <span aria-current={index === items.length - 1 ? 'page' : undefined}>{label}</span>
             )}
           </li>
         ))}

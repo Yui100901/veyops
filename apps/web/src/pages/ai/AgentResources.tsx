@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { ModuleContext } from '../../modules';
+import { useContext, useEffect, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { api, message } from '../../api';
 import { DeleteIconButton, ErrorBanner, Field } from '../../components';
@@ -96,7 +97,11 @@ export function AgentResources({
   disabled: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const [kind, setKind] = useState<Kind>('PROJECT');
+  const plan = useContext(ModuleContext);
+  const choices = (Object.keys(labels) as Kind[]).filter(
+    (k) => !plan || plan.resourceKinds.includes(k),
+  );
+  const [kind, setKind] = useState<Kind>(choices[0] ?? 'TASK');
   const [projectId, setProject] = useState('');
   const [itemId, setItem] = useState('');
   const [catalogs, setCatalogs] = useState<Record<string, Catalog>>({});
@@ -176,9 +181,9 @@ export function AgentResources({
                   setItem('');
                 }}
               >
-                {Object.entries(labels).map(([value, label]) => (
+                {choices.map((value) => (
                   <option key={value} value={value}>
-                    {label}
+                    {labels[value]}
                   </option>
                 ))}
               </select>

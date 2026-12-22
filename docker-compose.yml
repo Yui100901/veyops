@@ -4,6 +4,7 @@ services:
       context: .
       args:
         VEYOPS_AI_AGENT_ENABLED: ${VEYOPS_AI_AGENT_ENABLED:-false}
+        VEYOPS_POSTGRES_TOOLS: ${VEYOPS_POSTGRES_TOOLS:-true}
     image: ${VEYOPS_IMAGE:-veyops:go-local}
     restart: unless-stopped
     init: true
@@ -17,6 +18,9 @@ services:
       DATABASE_URL: ${DATABASE_URL:-}
       DATABASE_PATH: /app/data/database/app.db
       DATA_DIR: /app/data
+      VEYOPS_PRESET: ${VEYOPS_PRESET:-}
+      VEYOPS_MODULES: ${VEYOPS_MODULES:-}
+      VEYOPS_MODULE_FILE: ${VEYOPS_MODULE_FILE:-}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Set a persistent 64-character hex ENCRYPTION_KEY in .env}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       WORKER_ENABLED: ${WORKER_ENABLED:-true}
