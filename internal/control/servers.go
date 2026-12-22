@@ -278,6 +278,12 @@ func (a *API) saveServer(q *request) (any, error) {
 	if e != nil {
 		return nil, e
 	}
+	return a.saveServerInput(q, o)
+}
+
+// Both entry points use the same SSH host verification, credential and
+// automatic-execution invalidation transaction.
+func (a *API) saveServerInput(q *request, o object) (any, error) {
 	h, p, e := endpoint(o)
 	if e != nil {
 		return nil, e

@@ -56,7 +56,7 @@ func (q *request) resourceExists(kind, id string, removing bool) error {
 		table, filter = "credentials", " and type<>'ENVIRONMENT_VARIABLE'"
 	case "SERVER":
 		if removing {
-			filter = " and is_active=1"
+			filter = " and (is_active=1 or exists(select 1 from nodes n where n.server_id=servers.id and n.state='PAUSED'))"
 		}
 	default:
 		return fmt.Errorf("invalid resource type")
@@ -88,10 +88,16 @@ func (q *request) removeReferenced(kind, id string) (any, error) {
 	switch kind {
 	case "SERVER":
 		action, resource = "server.delete", "server"
+		if err := q.checkServerRemoval(id); err != nil {
+			return nil, err
+		}
 		if err := q.detachNodeGroups(id); err != nil {
 			return nil, err
 		}
 		_, e = q.exec("update servers set is_active=0,updated_at=? where id=?", now(), id)
+		if e == nil {
+			_, e = q.exec("update nodes set state='REMOVED' where id=? and state='PAUSED'", id)
+		}
 	case "SERVER_GROUP":
 		action, resource = "server-group.delete", "server-group"
 		_, e = q.exec("delete from server_groups where id=?", id)

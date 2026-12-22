@@ -51,3 +51,30 @@
 ```
 
 字段 `type` 支持 `text`、`boolean`、`integer`、`number` 和 `enum`。数值可设置含端点的 `min`、`max` 及 `unit`。枚举列出 `options`。仅类型接入字段可用 `credential` 引用凭据。凭据不允许默认值。其他字段的 `default` 需满足相同约束。上报与动作结果仅按实际收到的数据记录，缺测不填默认值。
+
+## 节点实例
+
+- `GET /nodes` 支持 `q`、`categoryId`、`typeId`、`groupId`、可重复的 `tag`、`state`、`page`、`pageSize`。条件取交集。未分组用 `groupId=ungrouped`。页码从 1 开始，每页默认 30，最多 100。返回 `items`、`total`、`page`、`pageSize`。已移除节点不进入目录。
+- `POST /nodes` 按指定的 `typeId` 和 `typeVersion` 接入，从模板复制默认能力。服务器的 `server` 对象沿用原 SSH 地址、登录用户、凭据、指纹确认和 Docker 路径，仍可直接使用原 `/servers` 入口。设备不能保存此对象。
+- `GET /nodes/{id}` 查看历史身份、状态、修订、组和实际能力。`PATCH /nodes/{id}` 需 `expectedRevision`。绑定按 ID 增量更新，关闭动作传 `enabled: false`。类型固定。暂停用 `state: "PAUSED"`，恢复用 `"ACTIVE"`。暂停保留成员，服务器同时退出旧版可操作主机集合。凭据轮换不恢复暂停节点。
+- `POST /nodes/{id}/upgrade-preview` 传 `typeVersion` 和 `expectedRevision` 比对接入字段与默认能力。显式升级时将 `upgradeHash`、新版本、修订和完整属性一起传给 PATCH。新必填值缺失会阻止升级。
+- `DELETE /nodes/{id}?expectedRevision=…` 检查引用后软移除并更新受影响的组。历史任务及成员快照不重写。
+
+例如接入一台温湿度计。
+
+```json
+{
+  "typeId": "sensor", "typeVersion": 1, "name": "温湿度计 01",
+  "properties": { "zone": "机房" }, "tags": ["华东"],
+  "bindings": [{ "id": "climate.report", "version": 1, "intervalSeconds": 60 }]
+}
+```
+
+实例自定义能力时，可以在 `bindings` 中单独追加已发布的版本。下例将定时关闭的范围从 1–60 分钟收窄到 1–30 分钟。
+
+```json
+{
+  "expectedRevision": 1,
+  "bindings": [{ "id": "power.offAfter", "version": 1, "limits": { "minutes": { "min": 1, "max": 30 } } }]
+}
+```
