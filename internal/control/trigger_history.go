@@ -33,12 +33,21 @@ func (q *request) graphTriggerHistory() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.rows(`select e.id,e.event_key as "eventId",e.status,r.id as "runId",r.status as "runStatus",
+	filter := " where e.trigger_id=?"
+	args := []any{project, project, trigger}
+	if key := q.URL.Query().Get("deliveryId"); key != "" {
+		if !deliveryKey.MatchString(key) {
+			return nil, reject(400, "投递或事件编号无效")
+		}
+		filter += " and (e.event_key=? or e.id=?)"
+		args = append(args, key, key)
+	}
+	rows, err := q.rows(`select e.id,e.trigger_id as "triggerId",e.event_key as "eventId",e.status,r.id as "runId",r.status as "runStatus",
    e.graph_version as version,e.flow_id as "flowId",e.rule_revision as "ruleRevision",e.resolved_inputs,
    c.id as "duplicateOf",e.error,e.created_at as "createdAt",e.finished_at as "finishedAt",e.input_value
    from execution_graph_trigger_events e`+canonicalTriggerJoin+`
    left join execution_flow_runs r on r.id=coalesce(e.run_id,c.run_id) and r.project_id=? and r.deleted_at is null
-   where e.trigger_id=? order by e.created_at desc,e.id desc limit 100`, project, project, trigger)
+   `+filter+` order by e.created_at desc,e.id desc limit 100`, args...)
 	if err != nil || len(rows) == 0 {
 		return rows, err
 	}

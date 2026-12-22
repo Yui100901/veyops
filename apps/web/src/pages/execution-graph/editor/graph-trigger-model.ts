@@ -131,6 +131,7 @@ export interface TriggerEvent {
   upstreamRunId?: string | null;
   upstreamStatus?: string | null;
   metadata?: {
+    receiptCode?: string;
     eventSource?: string;
     repositoryId?: string;
     ref?: string;

@@ -23,16 +23,16 @@ type triggerObservation struct {
 	sequence, checked int64
 }
 type triggerPreparation struct {
-	historical, each           bool
-	facts                      graphFactPins
-	pins                       graphGitPins
-	scope                      triggerCheckout
-	prior                      triggerObservation
-	status, reason, head, hash string
+	historical, each                     bool
+	facts                                graphFactPins
+	pins                                 graphGitPins
+	scope                                triggerCheckout
+	prior                                triggerObservation
+	status, reason, head, hash, hookCode string
 }
 type providerDelivery struct {
-	clone, name string
-	unsupported bool
+	clone, name          string
+	unsupported, deleted bool
 }
 
 func (q *request) hookDelivery(protocol string) (string, object, providerDelivery, error) {
@@ -58,6 +58,7 @@ func (q *request) hookDelivery(protocol string) (string, object, providerDeliver
 		provider.name = field(repo, "full_name")
 		event := q.Header.Get("X-Gitea-Event")
 		provider.unsupported = event != "push"
+		provider.deleted = event == "push" && deliveryCommit.MatchString(sha) && strings.Trim(sha, "0") == ""
 		if event == "create" && field(body, "ref_type") == "tag" && validRef(ref) {
 			ref, sha = tagRefRoot+ref, field(body, "sha")
 			provider.unsupported = false
@@ -319,6 +320,9 @@ func (q *request) prepareTrigger(r *graphRule, meta object, test bool, provider 
 			if q.Context().Err() != nil {
 				return nil, q.Context().Err()
 			}
+			if r.cfg["webhookProtocol"] == "GITEA" && (errors.Is(err, refsTemporary) || errors.Is(err, context.DeadlineExceeded)) {
+				return nil, hookProblem("SOURCE_UNAVAILABLE")
+			}
 			return nil, reject(409, "无法读取远端引用，请检查仓库和访问凭据")
 		}
 		p.each = at(start, "start", "scheduling", "pushes") == "EACH"
@@ -370,7 +374,7 @@ func (q *request) prepareDelivery(r *graphRule, meta object, test bool, provider
 		if !errors.As(err, &issue) {
 			return nil, err
 		}
-		return &triggerPreparation{status: "REJECTED", reason: issue.message}, nil
+		return &triggerPreparation{status: "REJECTED", reason: issue.message, hookCode: hookRejectionCode(issue)}, nil
 	}
 	return p, nil
 }

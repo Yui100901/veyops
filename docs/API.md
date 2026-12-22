@@ -296,6 +296,23 @@
 
 自动执行有外部影响的节点时，入口类型须在 API 和执行器进程的 `VEYOPS_AUTO_DELIVERY_TRIGGERS` 中放行。通过 `PATCH /servers/:id/automatic-execution` 提交 `{enabled:true}` 为已验证 SSH 身份的目标授权。运行使用已确认的资源和私有工作目录。
 
+### Gitea 正式投递回执
+
+独立 Go 版在事件、运行和审计事务提交后返回。只有正式 Gitea 地址使用下表。验证地址仍返回 202 和 `TESTED` 或 `IGNORED`，SIGNED、BEARER 与已登录的 API 调用保留原有契约。请求体上限为 1 MiB。
+
+| HTTP | code | 含义 |
+| --- | --- | --- |
+| 202 | `ACCEPTED` | 已持久入队。运行可能仍会失败 |
+| 200 | `IGNORED`、`DUPLICATE` | 不匹配、删除、按策略忽略，或已有运行。本次没有新增运行 |
+| 400 / 401 | `INVALID_DELIVERY`、`HTTP_401` | 事件数据无效，或未通过认证。未知规则与签名错误统一提示 |
+| 403 | `NOT_AUTHORIZED` | 缺少自动执行授权 |
+| 409 / 422 | `RULE_PAUSED`、`RULE_CHANGED`、`DELIVERY_CONFLICT`、`POLICY_REJECTED` | 核对规则、授权、引用或投递编号冲突 |
+| 503 | `SOURCE_UNAVAILABLE`、`TARGET_UNAVAILABLE`、`QUEUE_UNAVAILABLE` | 核对来源仓库、执行机或入队服务，再根据重投字段操作 |
+
+成功响应读取 `data`，失败响应读取 `error`。验签通过后可用 `code`、`message`、`deliveryId`（兼容字段 `eventId`）和 `replayed` 定位。已记录事件附 `id`、`status`，首个运行见 `runId`。重复受理沿用原运行状态，按 `code` 区分是否新建。按规则请求 `GET /triggers/:triggerId/events?deliveryId=...` 精确查投递号或事件号，包括最近 100 条之前的记录及多机运行。团队历史的 `q` 也能查已有运行。
+
+错误中的 `retryable` 表示临时故障。`newDeliveryRequired:true` 时原编号已有持久决定或发生冲突，修复后须生成新投递编号。原编号重放会返回同一条拒绝记录，旧数据缺少具体分类时返回 `POLICY_REJECTED`。未确认入队时优先用原编号和原参数安全重试。认证失败不会回显请求信息。
+
 ## 项目发布和服务器
 
 `GET /project-catalog` 接受 `q`、`tag`、`projectId`、`serviceId` 和 `abnormal=true`。传入 `page` 和 `pageSize` 可对筛选结果分页，响应中的 `projects` 为本页项目，`total` 为匹配项目数。异常按服务过滤。当前版本和最近一次发布尝试分别返回，例如当前健康与最近发布失败可以同时存在。健康检查失败、待核查和首次发布失败均计入异常。未检测、未发布、执行中或取消独立展示。

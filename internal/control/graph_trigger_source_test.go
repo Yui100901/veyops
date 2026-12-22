@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -87,7 +88,18 @@ func TestNativeTriggerSources(t *testing.T) {
 			if test {
 				path += "/test"
 			}
-			return ruleResponse(t, f.call(t, "POST", path, body, headers), status)
+			w := f.call(t, "POST", path, body, headers)
+			if strings.Contains(w.Body.String(), "do-not-store") || strings.Contains(w.Body.String(), clone) || strings.Contains(w.Body.String(), field(hook, "secret")) {
+				t.Fatal("sensitive delivery material echoed")
+			}
+			if status >= 400 {
+				var result struct{ Error object }
+				if w.Code != status || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Error["code"] == nil {
+					t.Fatalf("HTTP %d want %d: %s", w.Code, status, w.Body)
+				}
+				return result.Error
+			}
+			return ruleResponse(t, w, status)
 		}
 		send := func(key, sha, url, branch, secret string, test bool, want int) object {
 			t.Helper()
@@ -97,15 +109,25 @@ func TestNativeTriggerSources(t *testing.T) {
 			return post(gitea, body, map[string]string{"X-Gitea-Event": "push", "X-Gitea-Signature": fmt.Sprintf("%x", mac.Sum(nil)), "X-Gitea-Delivery": key}, test, want)
 		}
 		secret := field(gitea, "secret")
-		send("noauth", a, clone, ref, "wrong", false, 401)
+		if denied := send("noauth", a, clone, ref, "wrong", false, 401); denied["code"] != "HTTP_401" || len(denied) != 2 {
+			t.Fatal(denied)
+		}
+		if invalid := send("bad", "bad", clone, ref, secret, false, 400); invalid["code"] != "INVALID_DELIVERY" || invalid["deliveryId"] != "bad" {
+			t.Fatal(invalid)
+		}
+		f.put(t, "update execution_graph_triggers set enabled=0 where id=?", gitea["id"])
+		if paused := send("paused", a, clone, ref, secret, false, 409); paused["code"] != "RULE_PAUSED" {
+			t.Fatal(paused)
+		}
+		f.put(t, "update execution_graph_triggers set enabled=1 where id=?", gitea["id"])
 		f.count(t, "execution_graph_trigger_events", 0)
 		for key, out := range map[string]object{
-			"ref":     send("ref", a, clone, "refs/heads/other", secret, false, 202),
-			"repo":    send("repo", a, clone+"x", ref, secret, false, 202),
-			"deleted": send("deleted", strings.Repeat("0", 40), clone, ref, secret, false, 202),
-			"stale":   send("stale", b, clone, ref, secret, false, 202),
+			"ref":     send("ref", a, clone, "refs/heads/other", secret, false, 200),
+			"repo":    send("repo", a, clone+"x", ref, secret, false, 200),
+			"deleted": send("deleted", strings.Repeat("0", 40), clone, ref, secret, false, 200),
+			"stale":   send("stale", b, clone, ref, secret, false, 200),
 		} {
-			if out["status"] != "IGNORED" {
+			if out["status"] != "IGNORED" || out["code"] != "IGNORED" || out["eventId"] != key {
 				t.Fatal(key, out)
 			}
 		}
@@ -136,33 +158,71 @@ func TestNativeTriggerSources(t *testing.T) {
 		f.count(t, "execution_graph_trigger_events where trigger_id=?", 0, poll["id"])
 		f.count(t, "execution_graph_source_observations where sequence=1 and commit_sha=? and event_id is null", 1, a)
 		head.Store("")
+		unavailable := send("offline", a, clone, ref, secret, false, 503)
+		if unavailable["code"] != "SOURCE_UNAVAILABLE" || unavailable["status"] != "REJECTED" || unavailable["retryable"] != true || unavailable["newDeliveryRequired"] != true {
+			t.Fatal(unavailable)
+		}
+		f.count(t, "audit_logs where action='execution-graph.trigger.invoke' and details_json like ?", 1, "%"+field(unavailable, "id")+"%")
 		tick()
 		f.count(t, "execution_graph_trigger_events where trigger_id=? and status='REJECTED'", 1, poll["id"])
 		f.count(t, "execution_graph_source_observations where sequence=1 and commit_sha=?", 1, a)
 		head.Store(b)
+		if replay := send("offline", a, clone, ref, secret, false, 503); replay["replayed"] != true || replay["id"] != unavailable["id"] {
+			t.Fatal(replay)
+		}
+		f.count(t, "execution_graph_trigger_events where trigger_id=? and event_key='offline'", 1, gitea["id"])
 		tick()
 		f.count(t, "execution_flow_runs where trigger_type='CRON'", 1)
 		f.count(t, "execution_graph_source_observations where sequence=2 and commit_sha=? and event_id is not null", 1, b)
 		f.count(t, "execution_graph_trigger_events where trigger_id=? and status='QUEUED' and input_value like ?", 1, poll["id"], "%previousCommitSha%"+a+"%")
 		f.count(t, "execution_flow_runs where inputs_json like ? and inputs_json like ?", 1, "%eventPinned%true%", "%"+b+"%")
-		duplicate := send("already", b, clone, ref, secret, false, 202)
-		if duplicate["status"] != "IGNORED" || duplicate["duplicateOf"] == nil || duplicate["runId"] == nil {
+		duplicate := send("already", b, clone, ref, secret, false, 200)
+		if duplicate["code"] != "DUPLICATE" || duplicate["status"] != "IGNORED" || duplicate["duplicateOf"] == nil || duplicate["runId"] == nil {
 			t.Fatal(duplicate)
 		}
 		history := f.call(t, "GET", f.base+"/"+field(gitea, "id")+"/events", nil, nil)
 		if history.Code != 200 || !strings.Contains(history.Body.String(), field(duplicate, "duplicateOf")) || strings.Contains(history.Body.String(), "do-not-store") {
 			t.Fatal(history.Code, history.Body.String())
 		}
+		filtered := f.call(t, "GET", f.base+"/"+field(gitea, "id")+"/events?deliveryId=offline", nil, nil)
+		if filtered.Code != 200 || !strings.Contains(filtered.Body.String(), field(unavailable, "id")) || strings.Contains(filtered.Body.String(), field(duplicate, "id")) {
+			t.Fatal(filtered.Body)
+		}
+		if invalid := f.call(t, "GET", f.base+"/"+field(gitea, "id")+"/events?deliveryId=bad%25", nil, nil); invalid.Code != 400 {
+			t.Fatal(invalid.Code)
+		}
 		head.Store(a)
+		t.Setenv("VEYOPS_AUTO_DELIVERY_TRIGGERS", "API,CRON")
+		refused := send("no-grant", a, clone, ref, secret, false, 403)
+		if refused["code"] != "NOT_AUTHORIZED" || refused["id"] == nil || refused["retryable"] != false {
+			t.Fatal(refused)
+		}
+		t.Setenv("VEYOPS_AUTO_DELIVERY_TRIGGERS", "API,WEBHOOK,CRON,UPSTREAM")
+		if replay := send("no-grant", a, clone, ref, secret, false, 403); replay["replayed"] != true || replay["id"] != refused["id"] {
+			t.Fatal(replay)
+		}
+		f.count(t, "execution_flow_runs", 1)
+		// A failed commit must report uncertainty without retaining either a
+		// partial run or the idempotency key. Retry the same delivery below.
+		f.put(t, "alter table audit_logs rename to offline_audits")
+		failed := send("rollback", a, clone, ref, secret, false, 503)
+		if failed["code"] != "QUEUE_UNAVAILABLE" || failed["newDeliveryRequired"] != false || failed["id"] != nil {
+			t.Fatal(failed)
+		}
+		f.count(t, "execution_flow_runs", 1)
+		f.count(t, "execution_graph_trigger_events where event_key='rollback'", 0)
+		f.put(t, "alter table offline_audits rename to audit_logs")
 		pushed := send("rollback", a, clone, ref, secret, false, 202)
-		if pushed["status"] != "QUEUED" || at(pushed, "metadata", "sourceId") != "watched" {
+		if pushed["code"] != "ACCEPTED" || pushed["status"] != "QUEUED" || at(pushed, "metadata", "sourceId") != "watched" {
 			t.Fatal(pushed)
 		}
 		head.Store("")
-		if replay := send("rollback", a, clone, ref, secret, false, 202); replay["id"] != pushed["id"] {
+		if replay := send("rollback", a, clone, ref, secret, false, 200); replay["id"] != pushed["id"] || replay["code"] != "DUPLICATE" || replay["replayed"] != true {
 			t.Fatal(replay)
 		}
-		send("rollback", b, clone, ref, secret, false, 409)
+		if conflict := send("rollback", b, clone, ref, secret, false, 409); conflict["code"] != "DELIVERY_CONFLICT" {
+			t.Fatal(conflict)
+		}
 		head.Store(a)
 		tick()
 		f.count(t, "execution_flow_runs", 2)

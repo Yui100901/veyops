@@ -353,7 +353,11 @@ func (q *request) resolveGraphGitTarget(in graphStart, flow object, id string, b
 	if err != nil {
 		var p *problem
 		if !errors.As(err, &p) {
-			err = graphGitIssue(flow, "目标服务器无法解析已配置的仓库或提交")
+			if in.gitRule != nil && in.gitRule.cfg["webhookProtocol"] == "GITEA" {
+				err = hookProblem("TARGET_UNAVAILABLE")
+			} else {
+				err = graphGitIssue(flow, "目标服务器无法解析已配置的仓库或提交")
+			}
 		}
 		pin.err = err
 	} else if event != nil && !matched {
