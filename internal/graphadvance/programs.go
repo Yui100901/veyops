@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/Yui100901/veyops/internal/buildreport"
 	"github.com/Yui100901/veyops/internal/taskworker"
 )
 
 type commandSet struct {
+	Reports           map[string]buildreport.Specs      `json:",omitempty"`
 	Retries           map[string]*taskworker.GraphRetry `json:",omitempty"`
 	EnvironmentDigest string                            `json:",omitempty"`
 	History           *taskworker.GraphHistory          `json:",omitempty"`
@@ -80,14 +82,14 @@ func programs(flow, snapshot object) (*commandSet, error) {
 		switch n["type"] {
 		case "SHELL", "CHECK":
 			config = obj(n["shell"])
-			if !plainConfig(config, "command", "timeout", "directory", "continueOnFailure", "retry") {
+			if !plainConfig(config, "command", "timeout", "directory", "continueOnFailure", "retry", "reports") {
 				return nil, ErrUnsupported
 			}
 			dir = text(config["directory"])
 			add("script", text(n["name"]), text(config["command"]))
 		case "BUILD":
 			config = obj(n["build"])
-			if !plainConfig(config, "installCommand", "buildCommand", "repoPath", "timeout", "dockerfilePath", "retry") {
+			if !plainConfig(config, "installCommand", "buildCommand", "repoPath", "timeout", "dockerfilePath", "retry", "reports") {
 				return nil, ErrUnsupported
 			}
 			dir = text(config["repoPath"])
@@ -109,6 +111,16 @@ func programs(flow, snapshot object) (*commandSet, error) {
 			}
 		default:
 			continue
+		}
+		if config["reports"] != nil {
+			specs, ok := buildreport.Decode(config["reports"])
+			if !ok || config["continueOnFailure"] == true || n["type"] == "BUILD" && (strings.TrimSpace(text(config["buildCommand"])) == "" || !specs.Under(dir)) {
+				return nil, ErrUnsupported
+			}
+			if set.Reports == nil {
+				set.Reports = map[string]buildreport.Specs{}
+			}
+			set.Reports[id] = specs
 		}
 		if config["retry"] != nil {
 			var retry taskworker.GraphRetry

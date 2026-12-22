@@ -483,6 +483,15 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 			seconds = p.Timeout
 		}
 		step, stop := j.graph.stepContext(ctx, seconds)
+		specs := j.graph.stepReports(s)
+		var before []reportFile
+		if specs != nil {
+			if first && i == 0 {
+				before = make([]reportFile, len(specs))
+			} else {
+				before = h.readReports(step, b.Target, *workspace, specs, "stat", check)
+			}
+		}
 		var r Result
 		if j.Kind == "APP_TRANSFER" {
 			r = h.AppTransfer(step, j, b, check)
@@ -515,6 +524,9 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 				command = workspace.script(s, first && i == 0, i == len(steps)-1, result.Status == "SUCCESS")
 			}
 			r = h.execute(step, b.Target, command, emit, check)
+		}
+		if specs != nil {
+			r = h.collectReports(step, r, b.Target, *workspace, specs, before, check)
 		}
 		stop()
 		if ctx.Err() != nil {

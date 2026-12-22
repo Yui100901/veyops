@@ -20,6 +20,10 @@ var dtoArtifacts = dtoList(0, 30, dtoObject("name type", dtoFields{
 	"persist": dtoBool, "composeFilePath": dtoPath,
 }))
 
+var dtoReports = dtoList(1, 2, dtoObject("format path", dtoFields{
+	"format": dtoOneOf("JUNIT", "COBERTURA"), "path": dtoText(1, 300), "required": dtoBool,
+}))
+
 var dtoRetry = dtoObject("safeToRepeat count backoffSeconds exitCodes", dtoFields{
 	"safeToRepeat": func(v any) *Issue {
 		if v != true {
@@ -44,6 +48,7 @@ var dtoRetry = dtoObject("safeToRepeat count backoffSeconds exitCodes", dtoField
 })
 
 var dtoBuild = dtoObject("", dtoFields{
+	"reports":      dtoReports,
 	"retry":        dtoRetry,
 	"dependencies": dtoNullable(dtoUnique(0, 8, dtoMatches("^[a-z][a-z0-9-]{0,31}$"))),
 	"repositoryId": dtoUUID, "branch": dtoRefValue, "commitSha": dtoCommit,
@@ -105,6 +110,7 @@ var dtoNode = dtoObject("id name type", dtoFields{
 		"repositoryId": dtoUUID, "mode": dtoRefKind, "branch": dtoRefValue, "tag": dtoRefValue, "commitSha": dtoCommit, "fullClone": dtoBool,
 	}),
 	"shell": dtoObject("", dtoFields{
+		"reports":  dtoReports,
 		"retry":    dtoRetry,
 		"serverId": dtoUUID, "command": dtoCommand, "location": dtoLocation, "timeout": dtoTimeout,
 		"directory": dtoPath, "artifactPath": dtoPath, "continueOnFailure": dtoBool, "params": dtoPorts,

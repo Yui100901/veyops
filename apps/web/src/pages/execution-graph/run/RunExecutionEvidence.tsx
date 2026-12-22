@@ -1,7 +1,9 @@
+import { ReportEvidence, type ReportRow } from './ReportEvidence';
 import { formatTime } from '../../../api';
 import { Status } from '../../../components';
 
 export type ExecutionEvidence = {
+  reports?: ReportRow[];
   executionLimit?: {
     timeoutSeconds: number;
     expiresAt?: number;
@@ -39,6 +41,7 @@ export function RunExecutionEvidence({
           )}
         </p>
       )}
+      {!!item.reports?.length && <ReportEvidence reports={item.reports} title={title} />}
       {!!item.stepAttempts?.length && (
         <details>
           <summary>步骤重试记录</summary>

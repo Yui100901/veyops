@@ -27,6 +27,23 @@ func TestEntrySafetyFields(t *testing.T) {
 			delete(retry, k)
 		}
 	}
+	report := Object{"format": "JUNIT", "path": "test.xml", "required": true}
+	work["shell"].(Object)["reports"] = []any{report}
+	if _, err := DraftFields(d); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range (Object{"format": "OTHER", "path": "", "required": "false", "command": "ignore"}) {
+		prev, found := report[k]
+		report[k] = v
+		if _, err := DraftFields(d); err == nil {
+			t.Fatal(k)
+		}
+		if found {
+			report[k] = prev
+		} else {
+			delete(report, k)
+		}
+	}
 	schedule["timeoutSeconds"] = 604801
 	if _, err := DraftFields(d); err == nil {
 		t.Fatal("limit")

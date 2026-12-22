@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"slices"
 
+	"github.com/Yui100901/veyops/internal/buildreport"
 	"github.com/Yui100901/veyops/internal/runledger"
 	"github.com/google/uuid"
 )
@@ -23,24 +24,25 @@ const linkedGraphTask = `tasks.task_type='GRAPH_MODULE' and tasks.origin='USER' 
 
 // GraphCommand is issued exclusively by the transactional graph runner.
 type GraphCommand struct {
-	Deadline           int64         `json:"deadline,omitempty"`
-	Retry              *GraphRetry   `json:"retry,omitempty"`
-	InterruptedCleanup bool          `json:"interruptedCleanup,omitempty"`
-	BuildDigest        string        `json:"buildDigest,omitempty"`
-	EnvironmentDigest  string        `json:"environmentDigest,omitempty"`
-	History            *GraphHistory `json:"workspaceSource,omitempty"`
-	Checkout           bool          `json:"checkout,omitempty"`
-	RunID              string        `json:"runId"`
-	NodeRowID          string        `json:"nodeRowId"`
-	Token              string        `json:"token"`
-	First              bool          `json:"first"`
-	Cleanup            bool          `json:"cleanup"`
-	Inputs             []GraphInput  `json:"inputs,omitempty"`
-	Outputs            []GraphPath   `json:"outputs,omitempty"`
-	ServiceID          string        `json:"serviceId,omitempty"`
-	Images             []GraphImage  `json:"images,omitempty"`
-	Build              *GraphBuild   `json:"build,omitempty"`
-	Reviews            []GraphReview `json:"reviews,omitempty"`
+	Reports            buildreport.Specs `json:"reports,omitempty"`
+	Deadline           int64             `json:"deadline,omitempty"`
+	Retry              *GraphRetry       `json:"retry,omitempty"`
+	InterruptedCleanup bool              `json:"interruptedCleanup,omitempty"`
+	BuildDigest        string            `json:"buildDigest,omitempty"`
+	EnvironmentDigest  string            `json:"environmentDigest,omitempty"`
+	History            *GraphHistory     `json:"workspaceSource,omitempty"`
+	Checkout           bool              `json:"checkout,omitempty"`
+	RunID              string            `json:"runId"`
+	NodeRowID          string            `json:"nodeRowId"`
+	Token              string            `json:"token"`
+	First              bool              `json:"first"`
+	Cleanup            bool              `json:"cleanup"`
+	Inputs             []GraphInput      `json:"inputs,omitempty"`
+	Outputs            []GraphPath       `json:"outputs,omitempty"`
+	ServiceID          string            `json:"serviceId,omitempty"`
+	Images             []GraphImage      `json:"images,omitempty"`
+	Build              *GraphBuild       `json:"build,omitempty"`
+	Reviews            []GraphReview     `json:"reviews,omitempty"`
 }
 
 func (p Plan) graphSession(steps []Step) (*canvasSession, bool) {
@@ -113,6 +115,9 @@ func (q *Queue) checkGraphCommand(ctx context.Context, tx *sql.Tx, j *Job) error
 		BuildAccess     *BuildAccess
 	}
 	if json.Unmarshal([]byte(raw), &meta) != nil {
+		return ErrLease
+	}
+	if g.Reports != nil && (!g.Reports.Valid() || g.Cleanup || g.Checkout || kind != "CHECK" && kind != "BUILD" && kind != "SHELL") {
 		return ErrLease
 	}
 	if g.Retry != nil && (kind != "CHECK" && kind != "BUILD" || !g.Retry.Valid() || g.Build != nil || meta.DeploymentFence != nil && slices.Contains(meta.DeploymentFence.Writes, node)) {

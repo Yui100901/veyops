@@ -1,3 +1,4 @@
+import { ReportSettings } from './ReportSettings';
 import { RetryPolicy } from './RetryPolicy';
 import { EntryParameterEditor } from '../EntryParameters';
 import { Plus } from 'lucide-react';
@@ -895,10 +896,19 @@ export function SimplifiedActionSettings({
                   ...shell,
                   continueOnFailure,
                   retry: continueOnFailure ? undefined : shell.retry,
+                  reports: continueOnFailure ? undefined : shell.reports,
                 },
               })
             }
           />
+          {!shell.continueOnFailure && (
+            <ReportSettings
+              directory={shell.directory}
+              canEdit={canEdit}
+              reports={shell.reports}
+              onChange={(reports) => patch({ shell: { ...shell, reports } })}
+            />
+          )}
           {operation === 'CHECK' && !shell.continueOnFailure && (
             <RetryPolicy
               key={node.id}
@@ -976,6 +986,12 @@ export function SimplifiedActionSettings({
             (buildCommand) => patch({ build: { ...build, buildCommand } }),
             true,
           )}
+          <ReportSettings
+            directory={build.repoPath}
+            canEdit={canEdit}
+            reports={build.reports}
+            onChange={(reports) => patch({ build: { ...build, reports } })}
+          />
         </>
       )}
       {(operation === 'DEPLOY_ARTIFACT' || operation === 'ROLLBACK_ARTIFACT') && (

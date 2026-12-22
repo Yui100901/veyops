@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf16"
+
+	"github.com/Yui100901/veyops/internal/buildreport"
 )
 
 // A strict compilation can report one configuration issue in each flow. Keep
@@ -288,6 +290,17 @@ func validateFlowActions(flow Object, ordered []Object) Object {
 	checkouts := 0
 	for _, node := range ordered {
 		shell, build := publicationMap(node["shell"]), publicationMap(node["build"])
+		if shell["reports"] != nil || build["reports"] != nil {
+			reports := shell["reports"]
+			valid := (node["type"] == "SHELL" || node["type"] == "CHECK") && build["reports"] == nil && shell["continueOnFailure"] != true && strings.TrimSpace(str(shell, "command")) != ""
+			if node["type"] == "BUILD" {
+				reports = build["reports"]
+				valid = shell["reports"] == nil && strings.TrimSpace(str(build, "buildCommand")) != ""
+			}
+			if specs, ok := buildreport.Decode(reports); !valid || !ok || node["type"] == "BUILD" && !specs.Under(str(build, "repoPath")) {
+				return executionDiagnostic(flow, node, "reports", "请为构建、检查或命令配置不同的工作区相对 XML 文件，构建报告需在构建目录下，每种格式限一份，不适用于忽略失败的步骤")
+			}
+		}
 		if shell["retry"] != nil && (node["type"] != "CHECK" || shell["continueOnFailure"] == true || strings.TrimSpace(str(shell, "command")) == "") ||
 			build["retry"] != nil && (node["type"] != "BUILD" || build["dockerfilePath"] != nil || strings.TrimSpace(str(build, "buildCommand")) == "") {
 			return executionDiagnostic(flow, node, "retry", "仅允许重试已确认可安全重复的检查命令或普通构建命令")

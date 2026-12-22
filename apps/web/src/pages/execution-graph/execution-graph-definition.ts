@@ -209,6 +209,11 @@ export interface GraphArtifactOutput {
   required?: boolean;
   persist?: boolean;
 }
+export interface StepReport {
+  format: 'JUNIT' | 'COBERTURA';
+  path: string;
+  required?: boolean;
+}
 export interface StepRetry {
   safeToRepeat: true;
   count: number;
@@ -216,6 +221,7 @@ export interface StepRetry {
   exitCodes: number[];
 }
 export interface FlowBuildDefinition {
+  reports?: StepReport[];
   retry?: StepRetry;
   dependencies?: string[];
   repositoryId?: string;
@@ -247,6 +253,7 @@ export interface FlowDeployDefinition {
   composeFilePath?: string;
 }
 interface GraphShell {
+  reports?: StepReport[];
   retry?: StepRetry;
   command?: string;
   serverId?: string;

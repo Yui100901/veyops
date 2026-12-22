@@ -804,3 +804,11 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 1. `POST /run-retention/preview` 提交 `{revision,settings}`。返回全系统 `previewHash,groups,history,logs,estimatedBytes,skipped,batchSize`，不修改数据。
 2. `PUT /run-retention` 提交上述请求及 `previewHash`，重新检查并返回新的 `revision,settings`。仅显式开启 `automatic` 后独立 Worker 定期执行。
 3. 以已保存策略重新预览后，`POST /run-retention/execute` 只提交 `{revision,previewHash}`。版本或候选变化返回 409。成功返回本批 `history,logs,deferred,remaining,cursor`，延期请检查文件权限与归属。每轮最多 50 批。已清理的日志返回 `cleaned:true` 和提示内容。计数和保护规则见 [保留说明](go-artifact-retention.md)。
+
+### 构建与检查报告
+
+在 FLOW_V2 的 `CHECK.shell`、`SHELL.shell` 或 `BUILD.build` 可选配置 `reports`。例如 `[{"format":"JUNIT","path":"api/reports/junit.xml","required":true},{"format":"COBERTURA","path":"api/reports/coverage.xml"}]`。路径从本次工作区根目录起算，限 16 层、300 字符，每层为字母、数字、下划线开头的 ASCII 文件名，可含点或短横线。构建报告必须位于该构建目录下。每种格式最多一份，路径不可重复。命令不得设置忽略失败，构建必须提供构建命令。旧图无此字段时执行和摘要不变。
+
+运行详情及有权限的 `GET /access/history/{id}` 增加可选 `reports`，每节点、执行目标、格式仅返回最后一次执行的摘要。含 `nodeId,serverId,serverName,attempt,format,required` 和 JUnit 的 `passed,failed,skipped,durationMs,failedCases` 或 Cobertura 的 `lines,covered`。可比较时 `previousPercent` 为同项目、版本、入口、环境、节点和目标、当前可见的上一次成功运行覆盖率。只返回数字及固定状态，忽略 XML 内标签值、测试名、文件路径与输出。归档后普通详情不再可读。
+
+`issue` 取 `MISSING`、`UNSAFE`、`LIMIT`、`EMPTY`、`INVALID`、`UNAVAILABLE` 或 `UNCHANGED` 时无有效数据，若 `required:true` 则步骤失败。收集错误不会触发命令重试。JUnit 根据 testcase 元素统计，failure 和 error 合计失败，同一用例只计算一次；耗时按用例 time 秒数累加。失败定位以文档顺序从 1 开始，最多列出 20 个序号。Cobertura 使用根元素 lines-valid 与 lines-covered，不混合不同目标的分母。

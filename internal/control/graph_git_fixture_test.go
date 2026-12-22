@@ -86,6 +86,9 @@ func graphCheckoutHost(t *testing.T, dir, password string) (int, string) {
 						code := uint32(0)
 						if err := command.Run(); err != nil {
 							code = 1
+							if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() > 0 {
+								code = uint32(exit.ExitCode())
+							}
 						}
 						channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{code}))
 						break

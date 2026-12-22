@@ -133,6 +133,7 @@ interface RunDetail extends GraphRun {
   commitSha?: string;
   artifactIds?: string[];
   definition?: GraphFlow;
+  reports?: ExecutionEvidence['reports'];
   stepAttempts?: ExecutionEvidence['stepAttempts'];
   executionLimit?: ExecutionEvidence['executionLimit'];
   schedule?: {
