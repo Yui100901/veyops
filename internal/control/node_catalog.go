@@ -250,7 +250,8 @@ func (q *request) nodeDefinitionUsage(kind string, remove bool) (any, error) {
 		revision = c.Revision
 		refs, e = q.rows(`select 'TYPE' as kind,t.id,t.name,b.type_version as version from node_types t join node_type_capabilities b on b.type_id=t.id where b.capability_id=? and b.capability_version=?
             union all select 'NODE',n.id,n.name,n.type_version from nodes n join node_bindings b on b.node_id=n.id where b.capability_id=? and b.capability_version=?
- union all select 'GATEWAY',g.id,g.name,b.capability_version from node_gateways g join node_gateway_operations b on b.gateway_id=g.id where b.capability_id=? and b.capability_version=? order by 1,2`, id, v, id, v, id, v)
+ union all select 'GATEWAY',g.id,g.name,b.capability_version from node_gateways g join node_gateway_operations b on b.gateway_id=g.id where b.capability_id=? and b.capability_version=?
+ union all select 'REPORT',n.id,n.name,l.capability_version from node_report_latest l join nodes n on n.id=l.node_id where l.capability_id=? and l.capability_version=? order by 1,2`, id, v, id, v, id, v, id, v)
 	}
 	if e != nil {
 		return nil, e

@@ -167,3 +167,22 @@ node tools/node-management/editor.cjs
 `ISSUE` 和 `ROTATE` 只在本次响应返回 `data.token`，请安全交付。设备使用 `Authorization: Bearer <token>`。平台只保存摘要。轮换或 `DISABLE` 后原令牌失效。重新绑定、更换网关地址、凭据引用或操作映射、停用网关会撤销相关回执身份。轮换下发密钥会改变网关修订，原确认预览失效。上报与回执按节点、能力版本和用途隔离。每项身份每分钟至多 120 条，设备入口每个来源地址每进程每分钟至多 1200 次，超限返回 429。
 
 本地验收可运行 `node tools/node-management/gateways.cjs`。它需要私有 IPv4 接口和 OpenSSL，临时签发隔离证书，在独立实例上验收网关配置、健康检查、上报和回执身份管理，不操作真实设备。
+
+## 上报、最新值与历史
+
+设备通过 HTTPS 向 `POST /nodes/{id}/reports` 发送不超过 32 KiB 的 JSON。使用该节点、该版本的上报令牌。用户会话、控制密钥和回执身份不能代替它。示例的 `observedAt` 需替换为实际采集时的 Unix 毫秒时间。
+
+```json
+{
+  "messageId": "climate-01-1042",
+  "capability": { "key": "climate.report", "version": 1 },
+  "observedAt": 1797908400000,
+  "data": { "temperature": 23.6, "humidity": 48 }
+}
+```
+
+- 字段及单位由能力版本定义，设备发送原始标量。未知字段、类型不符、缺少必填值、湿度越界、未来超过 2 分钟或超过 30 天的采集时间均拒绝写入。缺失的可选值标为缺测，不填默认值。
+- 成功返回 200，含 `messageId`、`observedAt` 和 `receivedAt`。历史保留期内按节点与消息编号去重，完全相同的重试返回原结果，改内容重用编号返回 409。首次写入的补传数据更新通信时间，重复消息不更新时间。上报不改变控制配置，也不会完成任务。
+- 最新值按节点、能力键、版本单独维护。较晚的采集时间优先，同一毫秒按较大的消息编号确定。超过两个期望周期为 `STALE`，其余有数据的为 `FRESH`，从未收到数据为 `NEVER`。默认周期为 300 秒。
+- 登录后用 `GET /nodes/{id}/reports?capability=climate.report&version=1&limit=40` 查询。可用 `from` 和 `to` 指定包含端点的采集时间，`limit` 默认为 50，最多 200。返回的 `items` 按采集时间、消息编号倒序，下一页原样携带筛选条件并传 `cursor=上一次的 nextCursor`。独立的 `series` 提供当前与历史版本各自的最新值和字段定义。列表的 `summary` 按节点模板配置的字段顺序展示。
+- 内嵌 Worker 每分钟按批清理采集时间超过 30 天的历史，保留各版本最后一次读数。服务器仍使用原有监控采样和保留设置。浏览器回归见 `tools/node-management/reports.cjs`。

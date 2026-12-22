@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { message, post, useResource } from '../../api';
 import { InlineEditor } from '../../InlineEditor';
 import { Confirm, ErrorBanner, Loading, RefreshButton } from '../../components';
+import { NodeReports } from './NodeReports';
 import { NodeAccess } from './NodeAccess';
 import { BindingEditor, BindingList } from './Bindings';
 import { NodeForm, type Upgrade } from './NodeForm';
@@ -249,6 +250,7 @@ export function NodeInspector({
               </div>
             ))}
           </dl>
+          <NodeReports node={node} />
           {editAllowed && versions.length > 0 && (
             <div className="node-actions">
               可升级版本
