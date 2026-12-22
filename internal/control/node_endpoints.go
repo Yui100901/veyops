@@ -4,15 +4,26 @@ import (
 	"encoding/json"
 	"slices"
 
+	"github.com/Yui100901/veyops/internal/device"
 	"github.com/go-chi/chi/v5"
 )
 
 // A connector declares exactly the purposes it implements. Registration is
 // process-local. Endpoint records cannot install arbitrary adapters or code.
-type nodeProtocol struct {
-	Module    string
-	Purposes  []string
-	Available func(node, endpoint, external string) bool
+type nodeProtocol = device.Adapter
+
+func registeredProtocols() device.Registry {
+	r := device.Registry{}
+	for name, a := range map[string]device.Adapter{
+		"SSH":     {Module: "servers", Purposes: []string{"DISPATCH"}},
+		"HTTPS":   {Module: "https", Purposes: []string{"REPORT", "RECEIPT"}},
+		"GATEWAY": {Module: "https", Purposes: []string{"DISPATCH"}},
+	} {
+		if e := r.Register(name, a); e != nil {
+			panic(e)
+		}
+	}
+	return r
 }
 
 func (a *API) protocol(name string) (nodeProtocol, bool) {

@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/Yui100901/veyops/internal/device"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -52,11 +53,27 @@ func (q *request) receiveNodeReport(id string) (any, error) {
 	if ref.ID != grant.Capability || ref.Version != grant.Version {
 		return nil, reject(403, "上报身份与能力版本不匹配")
 	}
-	received := now()
+	src := device.Source{Protocol: "HTTPS", Endpoint: "https:direct", External: id, Revision: grant.Revision}
+	if sensitiveDeviceValues(data, "") || nodeSecret.MatchString(message) {
+		return nil, reject(400, "上报含有敏感字段")
+	}
+	return q.persistReport(id, ref, message, data, o, src)
+}
+
+func deviceObserved(o object, received int64) (int64, error) {
 	stamp, ok := o["observedAt"].(float64)
 	observed := int64(stamp)
 	if !ok || float64(observed) != stamp || observed < received-reportRetention || observed > received+120000 {
-		return nil, reject(400, "采集时间需使用毫秒时间戳，允许补传 30 天内数据，时钟最多领先 2 分钟")
+		return 0, reject(400, "采集时间需使用毫秒时间戳，允许补传 30 天内数据，时钟最多领先 2 分钟")
+	}
+	return observed, nil
+}
+
+func (q *request) persistReport(id string, ref nodeCapabilityRef, message string, data, o object, src device.Source) (object, error) {
+	received := now()
+	observed, err := deviceObserved(o, received)
+	if err != nil {
+		return nil, err
 	}
 	bindings, err := q.effectiveNodeBindings([]string{id})
 	if err != nil {
@@ -99,6 +116,10 @@ func (q *request) receiveNodeReport(id string) (any, error) {
  message_id=excluded.message_id,observed_at=excluded.observed_at,received_at=excluded.received_at,data_json=excluded.data_json
  where excluded.observed_at>node_report_latest.observed_at or (excluded.observed_at=node_report_latest.observed_at and excluded.message_id>node_report_latest.message_id)`, id, ref.ID, ref.Version, message, observed, received, canonical)
 	if err != nil {
+		return nil, err
+	}
+	m := deviceMessage{Node: id, Ref: ref, Source: src, Message: message, Kind: "REPORT", Observed: observed, Received: received, Operation: field(o, "operationId")}
+	if err = q.saveMessage(m, tokenHash(canonical), "APPLIED"); err != nil {
 		return nil, err
 	}
 	return object{"messageId": message, "observedAt": observed, "receivedAt": received}, nil
@@ -210,7 +231,17 @@ func (a *API) NodeReportSweep(owner failureOwner) func(context.Context, int64) e
 				if e != nil {
 					return nil, e
 				}
-				return r.RowsAffected()
+				n, e := r.RowsAffected()
+				if e != nil {
+					return nil, e
+				}
+				r, e = q.exec(`delete from node_message_records where (node_id,kind,message_id) in
+    (select node_id,kind,message_id from node_message_records where observed_at<? order by observed_at,node_id,kind,message_id limit 2000)`, at-reportRetention)
+				if e != nil {
+					return nil, e
+				}
+				m, e := r.RowsAffected()
+				return max(n, m), e
 			})
 			if err != nil || out.(int64) < 2000 {
 				return err

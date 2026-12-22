@@ -202,13 +202,14 @@ func (q *request) submitDeviceAction(p nodeActionPlan, previewID string) (string
 	}
 	for i, m := range p.Members {
 		a := p.Identities[i]
+		operation := uuid.NewString()
 		// Submit under the graph lock, serializing equal-clock submissions in
 		// device order without touching task_targets or server queue timestamps.
 		result, err := q.exec(`insert into node_action_targets(operation_id,task_id,position,node_id,node_name,type_id,type_version,
    capability_id,capability_version,gateway_id,external_id,credential_id,binding_stamp,receipt_revision,queued_at)
    select ?,?,?,n.id,n.name,n.type_id,n.type_version,?,?,?,?,?,?,?,
    (select case when max(queued_at)>=? then max(queued_at)+1 else ? end from node_action_targets where node_id=n.id)
-   from nodes n where n.id=?`, uuid.NewString(), id, i, p.Intent.Capability.ID, p.Intent.Capability.Version, a.Gateway, a.External, a.Credential, a.Stamp, a.ReceiptRevision, at, at, m.ID)
+   from nodes n where n.id=?`, operation, id, i, p.Intent.Capability.ID, p.Intent.Capability.Version, a.Gateway, a.External, a.Credential, a.Stamp, a.ReceiptRevision, at, at, m.ID)
 		if err != nil {
 			return "", err
 		}
@@ -216,6 +217,9 @@ func (q *request) submitDeviceAction(p nodeActionPlan, previewID string) (string
 			return "", e
 		} else if n != 1 {
 			return "", actionConflict("PREVIEW_STALE", "目标已变化，未创建任务", nil)
+		}
+		if err = q.freezeOperation(operation, a, p); err != nil {
+			return "", err
 		}
 	}
 	if p.Intent.RetryOf != "" {

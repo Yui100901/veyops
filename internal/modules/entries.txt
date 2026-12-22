@@ -104,3 +104,5 @@ resource operations OPERATION_PLAN
 resource core TASK
 table nodes node_endpoints node_channel_routes
 table access project_resource_grants project_grant_usage
+table actions node_operation_routes
+table nodes node_message_records

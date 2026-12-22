@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/Yui100901/veyops/internal/device"
 	"github.com/Yui100901/veyops/internal/taskworker"
 )
 
@@ -18,6 +19,8 @@ type nodeWork struct {
 	change taskworker.NodeChange
 }
 type nodeDispatch struct {
+	command    device.Command
+	send       func(context.Context, device.Command) (device.Delivery, error)
 	connection gatewayConnection
 	packet     []byte
 	deadline   int64
@@ -147,16 +150,35 @@ func (a *API) runDeviceTarget(ctx context.Context, w nodeWork, operation, gatewa
 	// The durable DISPATCHING transition is the point of no automatic retry.
 	// A transport error cannot prove whether the device took effect.
 	sendCtx, stop := context.WithDeadline(ctx, time.UnixMilli(dispatch.deadline))
-	reply, networkErr := a.gateway.exchange(sendCtx, dispatch.connection, dispatch.packet)
+	var delivery device.Delivery
+	var networkErr error
+	if dispatch.send == nil {
+		delivery.Reply, networkErr = a.gateway.exchange(sendCtx, dispatch.connection, dispatch.packet)
+	} else {
+		delivery, networkErr = dispatch.send(sendCtx, dispatch.command)
+	}
+
 	stop()
 	release()
 	err = w.change(ctx, func(tx *sql.Tx) error {
 		q := a.recoveryRequest(ctx)
 		q.tx = tx
-		if networkErr != nil {
-			return q.markNodeUnknown(operation, "未收到有效的网关响应")
+		if errors.Is(networkErr, device.ErrNotSent) {
+			_, e := q.exec(`update node_action_targets set status='FAILED',sent_at=null,deadline_at=null,finished_at=?,error_summary=?
+ where operation_id=? and status='DISPATCHING'`, now(), "连接不可用，未发送", operation)
+			return e
 		}
-		return q.synchronousReceipt(operation, w.action.Capability, reply, dispatch.connection.key)
+		if networkErr != nil {
+			return q.markNodeUnknown(operation, "未能确认线路送达，需核实实际状态")
+		}
+		if dispatch.send != nil {
+			if delivery.Acknowledged {
+				_, e := q.exec("update node_operation_routes set transport_acked_at=? where operation_id=?", now(), operation)
+				return e
+			}
+			return nil
+		}
+		return q.synchronousReceipt(operation, w.action.Capability, delivery.Reply, dispatch.connection.key)
 	})
 	if err != nil {
 		return false, err
@@ -224,14 +246,16 @@ func (q *request) prepareNodeDispatch(w nodeWork, operation string) (nodeDispatc
 		return d, err
 	}
 	rows, err := q.rows(`select d.node_id,d.external_id,d.gateway_id,d.binding_stamp,d.receipt_revision,g.origin,g.address,g.credential_id,
- o.operation,o.parameters_json from node_action_targets d join node_gateways g on g.id=d.gateway_id
- join node_gateway_operations o on o.gateway_id=g.id and o.capability_id=d.capability_id and o.capability_version=d.capability_version
+ o.operation,o.parameters_json,f.protocol,f.dispatch_json,f.receipt_json from node_action_targets d
+ join node_operation_routes f on f.operation_id=d.operation_id
+ left join node_gateways g on g.id=d.gateway_id and f.protocol='GATEWAY'
+ left join node_gateway_operations o on o.gateway_id=g.id and o.capability_id=d.capability_id and o.capability_version=d.capability_version
  where d.task_id=? and d.operation_id=? and d.status='PENDING' and d.capability_id=? and d.capability_version=?`, w.job.ID, operation, ref.ID, ref.Version)
 	if err != nil {
 		return d, err
 	}
 	if len(rows) != 1 {
-		return d, reject(409, "原网关映射已变化")
+		return d, reject(409, "原线路映射已变化")
 	}
 	r := rows[0]
 	id := field(r, "node_id")
@@ -243,7 +267,7 @@ func (q *request) prepareNodeDispatch(w nodeWork, operation string) (nodeDispatc
 		return d, err
 	}
 	b, ok := findNodeBinding(bindings[id], ref.ID, ref.Version)
-	if !ok || b.Builtin || b.Protocol != "GATEWAY" || !b.Ready || !b.CanControl {
+	if !ok || b.Builtin || b.Protocol != r["protocol"] || !b.Ready || !b.CanControl {
 		return d, reject(403, "设备动作已不可用")
 	}
 	identities, err := q.actionIdentities([]string{id}, ref)
@@ -254,33 +278,11 @@ func (q *request) prepareNodeDispatch(w nodeWork, operation string) (nodeDispatc
 	if identity.Stamp != r["binding_stamp"] || identity.External != r["external_id"] || identity.Gateway != r["gateway_id"] || identity.ReceiptRevision != r["receipt_revision"] {
 		return d, reject(409, "设备身份已变化")
 	}
-	op := gatewayOperation{nodeCapabilityRef: ref, Operation: field(r, "operation")}
-	if json.Unmarshal([]byte(field(r, "parameters_json")), &op.Parameters) != nil || op.validate(b.nodeCapability) != nil {
-		return d, reject(409, "不允许的网关操作")
-	}
-	args, err := nodeValues(b.Fields, w.args, false)
-	if err != nil {
-		return d, err
-	}
-	mapped := object{}
-	for k, v := range args {
-		mapped[op.Parameters[k]] = v
-	}
-	d.packet = []byte(encode(object{"operationId": operation, "nodeId": id, "gatewayId": identity.Gateway, "externalId": identity.External, "operation": op.Operation,
-		"capability": object{"key": ref.ID, "version": ref.Version}, "parameters": mapped}))
-	if len(d.packet) > gatewayPacketLimit {
-		return d, reject(413, "网关请求过大")
-	}
-	key, _, err := q.gatewayKey(field(r, "credential_id"))
-	if err != nil {
-		return d, err
-	}
-	d.connection = gatewayConnection{field(r, "origin"), field(r, "address"), key}
-	if err = q.nodeRate("actions/"+identity.Gateway, 240); err != nil {
-		return d, err
-	}
 	at := now()
 	d.deadline = at + int64(w.action.Policy.ReceiptTimeout)*1000
+	if err = q.buildDevicePacket(&d, w, operation, id, b, r, identity); err != nil {
+		return d, err
+	}
 	res, err := q.exec("update node_action_targets set status='DISPATCHING',sent_at=?,deadline_at=? where operation_id=? and status='PENDING'", at, d.deadline, operation)
 	if err != nil {
 		return d, err

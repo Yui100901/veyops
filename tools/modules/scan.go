@@ -49,6 +49,8 @@ func sourceOwner(pkg, file string) string {
 		return "containers"
 	case "artifactretention", "buildargs", "buildreport", "deliveryexec", "depcache", "gitcheckout", "gitmetadata", "gitssh", "imagebuild", "release", "releasejournal", "targetgit", "workspace", "workspaceexec":
 		return "delivery"
+	case "device":
+		return "nodes"
 	case "catalog":
 		return "resources"
 	case "configfile", "schedule":

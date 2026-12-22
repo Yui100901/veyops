@@ -51,11 +51,8 @@ func (q *request) receiptData(ref nodeCapabilityRef, o object, key string) (obje
 		return nil, reject(400, "回执不符合结果定义")
 	}
 	// No unstructured upstream error strings are copied into task records.
-	for k, v := range data {
-		s, ok := v.(string)
-		if ok && (secretMeta.MatchString(k) || nodeSecret.MatchString(s) || secretAssignment.MatchString(s) || key != "" && strings.Contains(s, key)) {
-			return nil, reject(400, "回执包含敏感字段")
-		}
+	if sensitiveDeviceValues(data, key) {
+		return nil, reject(400, "回执包含敏感字段")
 	}
 	return data, nil
 }
@@ -100,7 +97,7 @@ func receiveNodeReceipt(q *request) (any, error) {
 			return nil, denied
 		}
 		var credential string
-		e = q.row(`select g.credential_id from node_action_targets x join node_gateway_devices d on d.node_id=x.node_id and d.external_id=x.external_id and d.gateway_id=x.gateway_id
+		e = q.row(`select g.credential_id from node_action_targets x join node_operation_routes f on f.operation_id=x.operation_id and f.receipt_protocol='HTTPS' join node_gateway_devices d on d.node_id=x.node_id and d.external_id=x.external_id and d.gateway_id=x.gateway_id
     join node_gateways g on g.id=d.gateway_id and g.status='ACTIVE'
     where x.operation_id=? and x.node_id=? and x.gateway_id=? and x.external_id=? and x.capability_id=? and x.capability_version=? and x.receipt_revision=?`,
 			op, grant.Node, field(o, "gatewayId"), field(o, "externalId"), ref.ID, ref.Version, grant.Revision).Scan(&credential)
@@ -177,6 +174,15 @@ func (q *request) recordNodeReceipt(op, status string, result object) (string, e
 		disposition = "LATE"
 	}
 	_, e = q.exec("insert into node_receipt_evidence(operation_id,receipt_hash,received_at,disposition,outcome,result_json) values(?,?,?,?,?,?)", op, digest, at, disposition, status, encode(result))
+	if e != nil {
+		return "", e
+	}
+	// Legacy callbacks have no separate message id. Use their immutable
+	// evidence hash and operation as the replay key for the common ledger.
+	_, e = q.exec(`insert into node_message_records
+ (node_id,message_id,kind,capability_id,capability_version,protocol,endpoint_id,external_id,observed_at,received_at,operation_id,origin_json,digest,disposition)
+ select x.node_id,?,'RECEIPT',x.capability_id,x.capability_version,o.receipt_protocol,o.receipt_endpoint_id,o.receipt_external_id,?,?,x.operation_id,o.origin_json,?,?
+ from node_action_targets x join node_operation_routes o on o.operation_id=x.operation_id where x.operation_id=? and o.protocol='GATEWAY'`, tokenHash(op+digest), at, at, digest, disposition, op)
 	if e != nil {
 		return "", e
 	}

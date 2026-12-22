@@ -67,7 +67,11 @@ func nodeReportHistory(q *request) (any, error) {
 		where += " and (observed_at<? or (observed_at=? and message_id<?))"
 		args = append(args, cursor.Observed, cursor.Observed, cursor.Message)
 	}
-	history, e := q.rows(`select message_id as "messageId",capability_id as "id",capability_version as version,observed_at as "observedAt",received_at as "receivedAt",data_json from node_reports where `+where+" order by observed_at desc,message_id desc limit ?", append(args, limit+1)...)
+	history, e := q.rows(`select message_id as "messageId",capability_id as "id",capability_version as version,observed_at as "observedAt",received_at as "receivedAt",data_json,
+ (select m.protocol from node_message_records m where m.node_id=n.node_id and m.message_id=n.message_id and m.kind='REPORT') as protocol,
+ (select m.historical from node_message_records m where m.node_id=n.node_id and m.message_id=n.message_id and m.kind='REPORT') as historical,
+ (select m.retained from node_message_records m where m.node_id=n.node_id and m.message_id=n.message_id and m.kind='REPORT') as retained
+ from node_reports n where `+where+" order by observed_at desc,message_id desc limit ?", append(args, limit+1)...)
 	if e != nil {
 		return nil, e
 	}
@@ -78,6 +82,11 @@ func nodeReportHistory(q *request) (any, error) {
 		out["nextCursor"] = base64.RawURLEncoding.EncodeToString([]byte(encode(reportCursor{scope, last["observedAt"].(int64), field(last, "messageId")})))
 	}
 	for _, h := range history {
+		if h["protocol"] == nil {
+			h["protocol"] = "HTTPS"
+		}
+		h["historical"] = h["historical"] == int64(1)
+		h["retained"] = h["retained"] == int64(1)
 		h["data"], err = parseObject(h["data_json"])
 		if err != nil {
 			return nil, err

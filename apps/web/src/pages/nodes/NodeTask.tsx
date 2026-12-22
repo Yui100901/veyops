@@ -61,6 +61,18 @@ function RecordDetails({ row: r }: { row: NodeOutcome }) {
           <dt>排队时间</dt>
           <dd>{formatTime(r.queuedAt)}</dd>
         </div>
+        {r.protocol && (
+          <div>
+            <dt>发送线路</dt>
+            <dd>{r.protocol}</dd>
+          </div>
+        )}
+        {r.transportAckedAt && (
+          <div>
+            <dt>传输确认</dt>
+            <dd>{formatTime(r.transportAckedAt)}</dd>
+          </div>
+        )}
         {r.deadlineAt && (
           <div>
             <dt>回执截止</dt>
@@ -258,6 +270,10 @@ export function NodeTask({
             </div>
             <div className="node-actions">
               <span>{r.sentAt ? '发送于 ' + formatTime(r.sentAt) : '尚未发送'}</span>
+              {r.transportAckedAt && r.status === 'DISPATCHING' && (
+                <span>线路已确认，等待设备回执</span>
+              )}
+              {r.progress != null && <span>设备进度 {r.progress}%</span>}
               {r.finishedAt && <span>结束于 {formatTime(r.finishedAt)}</span>}
               {r.errorSummary && <span className="node-blocked">{r.errorSummary}</span>}
             </div>

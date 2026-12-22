@@ -100,6 +100,9 @@ func (q *request) nodeTaskTargets(id string) ([]object, error) {
 	rows, e := q.rows(`select operation_id as "operationId",node_id as "nodeId",node_name as "nodeName",type_id as "typeId",
  type_version as "typeVersion",capability_id as "capabilityId",capability_version as "version",status,
  queued_at as "queuedAt",sent_at as "sentAt",deadline_at as "deadlineAt",finished_at as "finishedAt",error_summary as "errorSummary",
+ (select protocol from node_operation_routes f where f.operation_id=node_action_targets.operation_id) as protocol,
+ (select transport_acked_at from node_operation_routes f where f.operation_id=node_action_targets.operation_id) as "transportAckedAt",
+ (select progress from node_operation_routes f where f.operation_id=node_action_targets.operation_id) as progress,
  retry_task_id as "retryTaskId",result_json,resolution,resolved_by as "resolvedBy",resolved_at as "resolvedAt"
  from node_action_targets where task_id=? order by position`, id)
 	if e != nil {
