@@ -81,13 +81,15 @@ async function check(url, schema) {
         await resetSchema();
       }
       restore('restore', artifact, env);
-      await recovery.recoveredAccount(binary, env, project);
       if (label === 'from-ts') {
         execFileSync(process.execPath, [join(__dirname, 'restored-trigger-routes.cjs')], {
           env,
           stdio: 'inherit',
         });
       }
+      // The saved schema is still the frozen one until the old reader
+      // has exited. All subsequent application reads use standalone Go.
+      await recovery.recoveredAccount(binary, env, project);
       assert.equal(
         await fs.readFile(join(env.DATA_DIR, 'artifacts/fixture.txt'), 'utf8'),
         'synthetic workspace artifact\n',

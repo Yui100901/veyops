@@ -29,6 +29,9 @@ export VEYOPS_NODE_BINARY="$temp/current"
 go build -o "$VEYOPS_NODE_BINARY" ./cmd/veyops
 npm run build
 npm run lint
+npm run compat:build
+npm run compat:lint
+export NODE_PATH="$PWD/apps/api/node_modules"
 go vet ./...
 export VEYOPS_TEST_AGENT_ENTRY="$PWD/apps/agent/dist/worker.js"
 export VEYOPS_TEST_WEB_DIST="$PWD/apps/web/dist"

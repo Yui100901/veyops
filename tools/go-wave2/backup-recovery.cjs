@@ -2,41 +2,24 @@ const assert = require('node:assert/strict');
 const { spawn, execFileSync } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs/promises');
-const net = require('node:net');
+const { withHost } = require('../go-wave7/host.cjs');
 const { join } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 
 async function recoveredAccount(binary, env, project) {
-  const listener = net.createServer().listen(0, '127.0.0.1');
-  await once(listener, 'listening');
-  const port = listener.address().port;
-  await new Promise((resolve) => listener.close(resolve));
-  const child = spawn(binary, ['serve'], {
-    env: {
-      ...env,
-      GO_CONTROL_MODULES: 'auth,execution-graphs',
-      GO_READ_ROUTES: '',
-      TASK_EXECUTOR: 'ts',
-      HOST: '127.0.0.1',
-      PORT: String(port),
-      TS_UPSTREAM: 'http://127.0.0.1:1',
-      // A generated replacement root would have a different password.
-      ADMIN_PASSWORD: 'different-password-on-restore',
-    },
-    stdio: 'ignore',
-  });
-  const exited = once(child, 'exit');
-  const api = 'http://127.0.0.1:' + port + '/api/v1/auth';
-  try {
-    let ready = false;
-    for (let i = 0; i < 200 && child.exitCode === null; i++) {
-      if ((await fetch(api + '/status').catch(() => null))?.ok) {
-        ready = true;
-        break;
-      }
-      await delay(25);
-    }
-    assert.ok(ready, 'restored Go authentication started');
+  const host = {
+    ...env,
+    TASK_EXECUTOR: 'go',
+    WORKER_ENABLED: 'true',
+    VEYOPS_AI_AGENT_ENABLED: 'false',
+    // A generated replacement root would have a different password.
+    ADMIN_PASSWORD: 'different-password-on-restore',
+  };
+  for (const command of ['migrate', 'check-standalone'])
+    execFileSync(binary, [command], { env: host, stdio: 'inherit' });
+  await withHost(binary, ['serve', '--standalone'], host, async (origin) => {
+    const api = origin + '/api/v1/auth';
+    assert.equal((await fetch(api + '/status')).status, 200);
     const login = await fetch(api + '/login', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -47,10 +30,7 @@ async function recoveredAccount(binary, env, project) {
     const me = await fetch(api + '/me', { headers: { cookie: session } });
     assert.equal((await me.json()).data.username, 'root');
     await require('./trigger-archive.cjs').checkTriggerArchive(api, session, project);
-  } finally {
-    child.kill();
-    await exited;
-  }
+  });
 }
 
 // Observe the real staging directory, then kill the CLI while the SQLite engine

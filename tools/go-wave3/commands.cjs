@@ -114,13 +114,16 @@ async function run(driver, url) {
     app = await createApp();
     await app.listen(0, '127.0.0.1');
     const db = app.get(DatabaseService).db;
-    gateway = await workerGateway(
+    const loadFlag = process.argv.indexOf('--log-subscriber-report');
+    const hostLoad = process.argv.indexOf('--host-load-report');
+    if (loadFlag === -1 && hostLoad === -1) gateway = await workerGateway(
       process.env.VEYOPS_BINARY,
       await app.getUrl(),
       'servers,operation-plans,task-logs,config-file-results,command-input,operation-schedules,monitor-sampling,monitor-snapshots,mount-directories',
     );
+    const origin = gateway?.origin || await app.getUrl();
     const request = (path, body, headers = {}) =>
-      fetch(gateway.origin + '/api/v1' + path, {
+      fetch(origin + '/api/v1' + path, {
         method: body ? 'POST' : 'GET',
         headers: { cookie, 'content-type': 'application/json', ...headers },
         body: body && JSON.stringify(body),
@@ -144,11 +147,10 @@ async function run(driver, url) {
     });
     login = await request('/auth/login', { username: 'root', password });
     cookie = login.headers.getSetCookie()[0].split(';')[0];
-    const loadFlag = process.argv.indexOf('--log-subscriber-report');
     if (loadFlag !== -1) {
       const { measureLogSubscribers } = require('../go-wave7/log-subscribers.cjs');
       await measureLogSubscribers({
-        db, data, origins: { ts: await app.getUrl(), go: gateway.origin }, cookie, driver,
+        db, data, origin, cookie, driver,
         output: process.argv[loadFlag + 1],
       });
       return;
@@ -158,7 +160,6 @@ async function run(driver, url) {
       type: 'SSH_PASSWORD',
       secret: { password: secret },
     });
-    const hostLoad = process.argv.indexOf('--host-load-report');
     const usernames =
       hostLoad === -1
         ? ['pass', 'failed', 'revoked']
@@ -175,16 +176,12 @@ async function run(driver, url) {
       updated_at: Date.now(),
     }));
     await db.insertInto('servers').values(servers).execute();
-    if (process.argv.includes('--worker-handoff')) {
-      await require('../go-wave7/worker-handoff.cjs').handoff({app,db,gateway,server:servers[0],cookie,dispatched});
-      return;
-    }
     if (hostLoad !== -1) {
       const { measureHostLoad } = require('../go-wave7/host-load.cjs');
       await measureHostLoad({
         db,
         app,
-        gateway,
+        secret,
         cookie,
         servers,
         dispatched,
@@ -566,6 +563,8 @@ async function run(driver, url) {
 }
 async function main() {
   const d = process.argv[2];
+  if (process.argv.includes('--worker-handoff'))
+    return require('../go-wave7/worker-handoff.cjs').handoff(d);
   if (d === 'sqlite') return run('sqlite');
   if (d === 'postgres-isolated') return run('postgres', process.env.VEYOPS_ISOLATED_URL);
   assert.equal(d, 'postgres');

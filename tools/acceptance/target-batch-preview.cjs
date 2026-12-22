@@ -1,4 +1,4 @@
-// After npm run build -w apps/api, run node --test tools/acceptance/target-batch-preview.cjs.
+// After npm run compat:build with NODE_PATH=apps/api/node_modules, run node --test tools/acceptance/target-batch-preview.cjs.
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { performance } = require('node:perf_hooks');
