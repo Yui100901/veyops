@@ -74,4 +74,11 @@ go test -race -count=1 -v -run '^TestMigrationPilot$' ./internal/control
 
 未设置 WAR 时只运行维序侧，未设置测试库地址时只运行 SQLite。检查输出有两个 Jenkins 作业、两个数据库的构建和 `single-writer rehearsal`，并检查测试未跳过。此测试仅启动临时 Jenkins，不使用在役系统凭据。样例在 `internal/control/testdata/migration`，Gitea 实际投递和 LFS 验证为单独的本地集成演练。
 
-浏览器回归需安装 playwright-core 和 Chromium。设置 `BROWSER_EXECUTABLE_PATH` 后，可执行 `node tools/acceptance/flow-templates-browser.cjs`、`node tools/acceptance/team-history-browser.cjs`、`node tools/acceptance/authorized-versions-browser.cjs` 和 `node tools/acceptance/flow-notifications-browser.cjs`，分别核对预览、历史、版本和站内结果。
+要在编译后的 Web 上复核权限，安装 playwright-core 与 Chromium，设置 `BROWSER_EXECUTABLE_PATH`，再运行以下命令。测试会在回环端口启动独立 API 和静态站点，分别为只读接班成员、无历史授权的成员及管理员建立浏览器会话。真实登录后查看通知、标记已读并打开详情，再通过管理员 API 撤权。检查打开的弹窗随正常轮询退回登录页、重新登录未读数为零、原详情返回 404。两种数据库均已通过。
+
+```sh
+npm run build -w apps/web
+VEYOPS_TEST_WEB_DIST="$PWD/apps/web/dist" go test -race -count=1 -v -run '^TestFlowFeedbackBrowser$' ./internal/control
+```
+
+组件级浏览器回归也需安装 playwright-core 和 Chromium。设置 `BROWSER_EXECUTABLE_PATH` 后，可执行 `node tools/acceptance/flow-templates-browser.cjs`、`node tools/acceptance/team-history-browser.cjs`、`node tools/acceptance/authorized-versions-browser.cjs` 和 `node tools/acceptance/flow-notifications-browser.cjs`，分别核对预览、历史、版本和站内结果。
