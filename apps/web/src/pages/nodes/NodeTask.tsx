@@ -197,7 +197,17 @@ export function NodeTask({
           <div className="node-line">
             <strong>
               {task.sourceTaskId ? '指定目标重试 · ' : ''}
-              {a.source.kind === 'GROUP' ? '原节点组' : '原节点'} · {a.source.name}
+              {a.source.dynamic
+                ? '动态群控'
+                : a.source.kind === 'GROUP'
+                  ? '原节点组'
+                  : '原节点'} · {a.source.name}
+              {a.source.dynamic && (
+                <>
+                  {' '}
+                  · {a.source.dynamic.typeId} · {a.source.dynamic.tags?.join('、') || '不限标签'}
+                </>
+              )}
             </strong>
             <span>提交于 {formatTime(task.createdAt)}</span>
           </div>

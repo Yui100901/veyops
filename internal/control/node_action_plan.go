@@ -14,8 +14,9 @@ type nodeActionPolicy struct {
 	ReceiptTimeout int    `json:"receiptTimeoutSeconds,omitempty"`
 }
 type nodeActionIntent struct {
-	RetryOf    string   `json:",omitempty"`
-	RetryIDs   []string `json:",omitempty"`
+	Dynamic    *nodeSelector `json:",omitempty"`
+	RetryOf    string        `json:",omitempty"`
+	RetryIDs   []string      `json:",omitempty"`
 	NodeID     string
 	GroupID    string
 	Capability nodeCapabilityRef
@@ -23,11 +24,12 @@ type nodeActionIntent struct {
 	Policy     nodeActionPolicy
 }
 type nodeActionSource struct {
-	Kind           string `json:"kind"`
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	Revision       int64  `json:"revision"`
-	MemberRevision int64  `json:"memberRevision,omitempty"`
+	Dynamic        *nodeSelector `json:"dynamic,omitempty"`
+	Kind           string        `json:"kind"`
+	ID             string        `json:"id"`
+	Name           string        `json:"name"`
+	Revision       int64         `json:"revision"`
+	MemberRevision int64         `json:"memberRevision,omitempty"`
 }
 type nodeActionIdentity struct {
 	Routes                        []channelRoute `json:",omitempty"`
@@ -48,10 +50,16 @@ func parseActionIntent(o object) (nodeActionIntent, error) {
 	var v nodeActionIntent
 	target := obj(o["target"])
 	v.NodeID, v.GroupID = field(target, "nodeId"), field(target, "groupId")
-	if len(target) != 1 || (v.NodeID == "") == (v.GroupID == "") {
-		return v, reject(400, "必须只指定一个节点或一个完整的节点组")
+	if raw, ok := target["dynamic"]; ok && len(target) == 1 {
+		d, err := parseSelector(raw)
+		if err != nil {
+			return v, err
+		}
+		v.Dynamic = d
+	} else if len(target) != 1 || (v.NodeID == "") == (v.GroupID == "") {
+		return v, reject(400, "请选择单个节点、完整节点组或动态条件中的一项")
 	}
-	if !validText(strings.TrimSpace(v.NodeID+v.GroupID), 1, 256) || strings.ContainsRune(v.NodeID+v.GroupID, 0) {
+	if v.Dynamic == nil && (!validText(strings.TrimSpace(v.NodeID+v.GroupID), 1, 256) || strings.ContainsRune(v.NodeID+v.GroupID, 0)) {
 		return v, reject(400, "目标编号无效")
 	}
 	ref, err := messageCapability(o["capability"])
@@ -162,12 +170,21 @@ func (q *request) planNodeAction(intent nodeActionIntent) (nodeActionPlan, error
 	if c.Builtin {
 		p.Kind = "COMMAND"
 	}
-	if intent.GroupID != "" {
+	if intent.Dynamic != nil {
+		if !c.Batch {
+			return p, actionConflict("BATCH_DISABLED", "该能力未允许群体控制", nil)
+		}
+		group, err = q.selectNodeTargets(intent.Dynamic, &p.Source)
+		if err != nil {
+			return p, err
+		}
+		p.Members = group.Members
+	} else if intent.GroupID != "" {
 		group, err = q.nodeGroup(intent.GroupID, false)
 		if err != nil {
 			return p, err
 		}
-		p.Source = nodeActionSource{"GROUP", group.ID, group.Name, group.Revision, group.MemberRevision}
+		p.Source = nodeActionSource{Kind: "GROUP", ID: group.ID, Name: group.Name, Revision: group.Revision, MemberRevision: group.MemberRevision}
 		p.Members = group.Members
 		switch group.Composition {
 		case "EMPTY":
@@ -187,7 +204,7 @@ func (q *request) planNodeAction(intent nodeActionIntent) (nodeActionPlan, error
 			return p, reject(404, "节点不存在")
 		}
 		r := rows[0]
-		p.Source = nodeActionSource{"NODE", intent.NodeID, field(r, "name"), r["revision"].(int64), 0}
+		p.Source = nodeActionSource{Kind: "NODE", ID: intent.NodeID, Name: field(r, "name"), Revision: r["revision"].(int64)}
 		p.Members = []nodeGroupMember{{intent.NodeID, p.Source.Name, field(r, "type_id"), field(r, "type_name"), field(r, "state")}}
 	}
 	if len(p.Members) == 0 || len(p.Members) > 100 {
@@ -198,22 +215,28 @@ func (q *request) planNodeAction(intent nodeActionIntent) (nodeActionPlan, error
 	if e != nil {
 		return p, e
 	}
-	for _, id := range ids {
+	for i, id := range ids {
+		block := func(code, reason string) error {
+			details := p.summary()
+			details["blockedTarget"] = p.Members[i]
+			details["position"] = i + 1
+			return actionConflict(code, reason, details)
+		}
 		b, ok := findNodeBinding(bindings[id], ref.ID, ref.Version)
 		if !ok || !b.Enabled {
-			return p, actionConflict("NO_COMMON_ACTION", "部分目标未启用该版本的动作", p.summary())
+			return p, block("NO_COMMON_ACTION", "部分目标未启用该版本的动作")
 		}
 		if !b.CanControl {
 			return p, reject(403, "无权控制所选目标")
 		}
 		if b.Reason == "REVIEW_REQUIRED" {
-			return p, actionConflict("REVIEW_REQUIRED", "该设备存在待核实的操作，请先确认实际结果", p.summary())
+			return p, block("REVIEW_REQUIRED", "该设备存在待核实的操作，请先确认实际结果")
 		}
 		if !b.Ready {
-			return p, actionConflict("TARGET_NOT_READY", "部分目标已暂停或未完成接入配置", p.summary())
+			return p, block("TARGET_NOT_READY", "部分目标已暂停或未完成接入配置")
 		}
 	}
-	if intent.GroupID != "" || len(p.Members) > 1 {
+	if intent.GroupID != "" || intent.Dynamic != nil || len(p.Members) > 1 {
 		group.evaluate(bindings, nil)
 		i := slices.IndexFunc(group.CommonActions, func(a nodeGroupAction) bool { return a.ID == ref.ID && a.Version == ref.Version && a.Ready })
 		if i < 0 {
@@ -353,7 +376,7 @@ func (p nodeActionPlan) stale(cause error, after nodeActionPlan) error {
 		if !slices.Equal(p.ids(), after.ids()) {
 			changes = append(changes, "目标成员或顺序发生变化")
 		}
-		if p.Source != after.Source {
+		if encode(p.Source) != encode(after.Source) {
 			changes = append(changes, "来源名称或修订发生变化")
 		}
 		if p.Role != after.Role {

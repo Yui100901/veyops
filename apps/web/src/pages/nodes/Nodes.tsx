@@ -7,6 +7,7 @@ import { NodeCatalog } from './Catalog';
 import { NewNode } from './NodeForm';
 import { NodeInspector } from './NodeInspector';
 import { Directory, nodeHref } from './Directory';
+import { DynamicTargets } from './DynamicTargets';
 import { NodeGroups } from './NodeGroups';
 import { NodeGroupEditor } from './GroupEditor';
 import { useCatalog, type NodeGroup } from './model';
@@ -32,6 +33,8 @@ export function NodesPage({ user, search }: { user: User; search?: string }) {
     tab === 'connectors' &&
     !inEditor;
   const gateways = admin && enabled?.includes('https') && tab === 'gateways' && !inEditor;
+  const canTarget = user.role !== 'VIEWER' && enabled?.includes('actions');
+  const dynamic = tab === 'dynamic' && canTarget && !inEditor;
   const showGroups = tab === 'groups';
   const groups = useResource<NodeGroup[]>(
     !definitions && !gateways && !connectors && !id ? '/node-groups' : null,
@@ -77,6 +80,15 @@ export function NodesPage({ user, search }: { user: User; search?: string }) {
     if (definitions) return <NodeCatalog catalog={catalog.data} admin={admin} reload={reload} />;
     if (groups.loading || (!groups.error && !groups.data)) return <Loading />;
     if (groups.error) return <ErrorBanner error={groups.error} retry={groups.reload} />;
+    if (dynamic)
+      return (
+        <DynamicTargets
+          catalog={catalog.data}
+          groups={groups.data ?? []}
+          admin={admin}
+          params={params}
+        />
+      );
     if (editing && !group)
       return <ErrorBanner error="分组已失效，请返回节点组重新选择。" retry={groups.reload} />;
     if (create === 'group' || editing)
@@ -115,6 +127,7 @@ export function NodesPage({ user, search }: { user: User; search?: string }) {
         action={
           !inEditor &&
           !gateways &&
+          !dynamic &&
           !connectors && (
             <div className="node-actions">
               <RefreshButton onClick={reload} />
@@ -137,7 +150,7 @@ export function NodesPage({ user, search }: { user: User; search?: string }) {
         <a
           href={list}
           aria-current={
-            !connectors && !gateways && !definitions && !showGroups ? 'page' : undefined
+            !dynamic && !connectors && !gateways && !definitions && !showGroups ? 'page' : undefined
           }
         >
           <Cpu size={16} />
@@ -147,6 +160,12 @@ export function NodesPage({ user, search }: { user: User; search?: string }) {
           <Layers3 size={16} />
           节点组
         </a>
+        {canTarget && (
+          <a href="#/nodes?tab=dynamic" aria-current={dynamic ? 'page' : undefined}>
+            <Network size={16} />
+            动态群控
+          </a>
+        )}
         <a href={types} aria-current={definitions ? 'page' : undefined}>
           <Boxes size={16} />
           类型与能力

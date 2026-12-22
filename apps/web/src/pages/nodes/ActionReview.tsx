@@ -28,13 +28,21 @@ export function policyText(p: NodeActionPolicy) {
 export function SourceLink({ source, search }: { source: NodeTaskSource; search?: string }) {
   const from = new URLSearchParams(search).get('nodesFrom');
   const group = source.kind === 'GROUP';
-  const href =
-    from && /^\/nodes(?:\?|$)/.test(from)
+  const dynamic = source.dynamic;
+  const query = new URLSearchParams({ tab: 'dynamic' });
+  if (dynamic) {
+    query.set('typeId', dynamic.typeId);
+    if (dynamic.groupId) query.set('groupId', dynamic.groupId);
+    for (const tag of dynamic.tags ?? []) query.append('tag', tag);
+  }
+  const href = dynamic
+    ? '#/nodes?' + query.toString()
+    : from && /^\/nodes(?:\?|$)/.test(from)
       ? '#' + from
       : '#/nodes?' + (group ? 'groupId' : 'nodeId') + '=' + encodeURIComponent(source.id);
   return (
     <a className="text-link" href={href}>
-      返回{group ? '节点组' : '节点'} · {source.name}
+      返回{dynamic ? '动态群控' : group ? '节点组' : '节点'} · {source.name}
     </a>
   );
 }
@@ -44,6 +52,7 @@ export function ActionReview({ preview: p, fields }: { preview: Preview; fields?
   useLayoutEffect(() => {
     heading.current?.focus();
   }, [p.previewId]);
+  const dynamic = p.source.dynamic;
   const group = p.source.kind === 'GROUP';
   return (
     <>
@@ -54,14 +63,24 @@ export function ActionReview({ preview: p, fields }: { preview: Preview; fields?
             ? '重试所选 ' + p.count + ' 个失败目标'
             : group
               ? '全组 ' + p.count + ' 个节点'
-              : '单个节点'}
+              : dynamic
+                ? '匹配 ' + p.count + ' 个节点'
+                : '单个节点'}
         </h3>
         <p>
           {p.sourceTaskId
             ? '沿用来源任务的参数和策略。只对下列失败目标创建新任务。'
             : group
               ? '将操作完整节点组，包含被筛选或分页隐藏的成员。'
-              : '只操作以下节点。'}
+              : dynamic
+                ? '类型 ' +
+                  dynamic.typeId +
+                  ' · ' +
+                  (dynamic.groupId ? '组内筛选' : '全部同类型节点') +
+                  ' · ' +
+                  (dynamic.tags?.length ? '全部标签 ' + dynamic.tags.join('、') : '不限标签') +
+                  '。只对本次名单执行。'
+                : '只操作以下节点。'}
         </p>
         <ol aria-label="本次全部目标" className="node-action-members">
           {p.members.map((m) => (

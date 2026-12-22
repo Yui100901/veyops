@@ -124,6 +124,11 @@ func (q *request) checkGrantIntent(v nodeActionIntent) error {
 				return grantDenied()
 			}
 		}
+	} else if v.Dynamic != nil {
+		// A dynamic plan may only narrow an already approved, frozen group.
+		if g.Ref.Kind != "NODE_GROUP" || g.Ref.ID != v.Dynamic.GroupID {
+			return grantDenied()
+		}
 	} else if g.Ref.Kind == "NODE" && g.Ref.ID != v.NodeID || g.Ref.Kind == "NODE_GROUP" && g.Ref.ID != v.GroupID {
 		return grantDenied()
 	}

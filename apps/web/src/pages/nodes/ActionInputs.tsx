@@ -13,6 +13,7 @@ export function ActionInputs({
   initial,
   actions,
   group,
+  dynamic,
   busy,
   error,
   invalid,
@@ -22,6 +23,7 @@ export function ActionInputs({
   initial?: ActionDraft;
   actions: Capability[];
   group: boolean;
+  dynamic?: boolean;
   busy: boolean;
   error: string;
   invalid?: string;
@@ -66,7 +68,13 @@ export function ActionInputs({
       <Field
         label="执行动作"
         required
-        hint={group ? '仅列出全组已就绪的共同批量动作。' : '只对当前节点生效。'}
+        hint={
+          dynamic
+            ? '列出可用的批量动作，预览时核对所选范围。'
+            : group
+              ? '仅列出全组已就绪的共同批量动作。'
+              : '只对当前节点生效。'
+        }
       >
         <select
           aria-label="执行动作"
@@ -75,6 +83,7 @@ export function ActionInputs({
             const next = actions.find((a) => refKey(a) === e.target.value)!;
             setKey(refKey(next));
             setParams(defaultsOf(next.fields));
+            setTimeout(String(Math.min(30, next.policy?.timeoutSeconds ?? 300)));
           }}
         >
           {actions.map((a) => (

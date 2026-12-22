@@ -299,7 +299,8 @@ export interface DeliveryStepNode {
   type: DeliveryStepType;
 }
 export interface NodeTaskSource {
-  kind: 'GROUP' | 'NODE';
+  kind: 'GROUP' | 'NODE' | 'DYNAMIC';
+  dynamic?: { typeId: string; groupId?: string; tags?: string[] };
   id: string;
   name: string;
   revision: number;

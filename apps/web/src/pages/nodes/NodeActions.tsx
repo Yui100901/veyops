@@ -9,7 +9,10 @@ import { reasonLabel, type Capability, type NodeDetail, type NodeGroup } from '.
 
 type Confirmation = { previewId: string; confirmationId: string };
 type Request =
-  { nodeId: string } | { groupId: string } | { sourceTaskId: string; nodeIds: string[] };
+  | { dynamic: NonNullable<import('../../models').NodeTaskSource['dynamic']> }
+  | { nodeId: string }
+  | { groupId: string }
+  | { sourceTaskId: string; nodeIds: string[] };
 type Review = { preview: Preview; confirmation: Confirmation; action?: Capability };
 function remember(key: string, confirmation?: Confirmation) {
   try {
@@ -68,6 +71,7 @@ export function ActionButton({
   actions?: Capability[];
 }) {
   const group = 'groupId' in target;
+  const dynamic = 'dynamic' in target;
   const retry = 'sourceTaskId' in target;
   const storageKey =
     'veyops:node-confirm:' +
@@ -75,7 +79,9 @@ export function ActionButton({
       ? 'retry:' + target.sourceTaskId
       : group
         ? 'group:' + target.groupId
-        : 'node:' + target.nodeId);
+        : dynamic
+          ? 'dynamic'
+          : 'node:' + target.nodeId);
   const [pending, setPending] = useState(() => recall(storageKey));
   const [open, setOpen] = useState(false);
   const [review, setReview] = useState<Review>();
@@ -91,7 +97,9 @@ export function ActionButton({
       ? '预览重试（' + target.nodeIds.length + '）'
       : group
         ? '整组控制'
-        : '控制节点';
+        : dynamic
+          ? '配置动态动作'
+          : '控制节点';
   const Icon = retry ? RotateCcw : Play;
   function reset() {
     setReview(undefined);
@@ -132,7 +140,13 @@ export function ActionButton({
       });
       setStale(false);
     } catch (e) {
-      setError(message(e));
+      const details = e instanceof ApiError ? e.details : undefined;
+      const blocked = details?.blockedTarget as { name?: string } | undefined;
+      const scope = typeof details?.count === 'number' ? '匹配 ' + details.count + ' 个目标。' : '';
+      const targetName = blocked?.name
+        ? '请核对第 ' + details?.position + ' 个节点「' + blocked.name + '」。'
+        : '';
+      setError(scope + targetName + message(e));
       if (e instanceof ApiError && typeof e.details?.field === 'string')
         setInvalid(e.details.field);
     } finally {
@@ -211,7 +225,8 @@ export function ActionButton({
           {!pending && !review && !retry && !stale && !unavailable ? (
             <ActionInputs
               actions={actions}
-              group={group}
+              group={group || dynamic}
+              dynamic={dynamic}
               busy={busy}
               initial={draft}
               invalid={invalid}
