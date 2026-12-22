@@ -171,10 +171,45 @@ func (q *request) requireUnprotectedEnvironment(id string) error {
 
 func (a *API) releaseProtectionRoutes(r chi.Router) {
 	a.route(r, "GET", "access/protections", 200, admin, readSnapshot(admin, func(q *request) (any, error) {
-		items, err := q.releaseProtections()
-		return object{"items": items}, err
+		boundaries, err := q.productionBoundaries()
+		if err != nil {
+			return nil, err
+		}
+		items := []object{}
+		for _, b := range boundaries {
+			// Read each candidate once per policy, even on a large fleet.
+			scopes := []resourceScope{}
+			for _, id := range b.policy.ApproverIDs {
+				scope, active, err := q.reviewerScope(id)
+				if err != nil {
+					return nil, err
+				}
+				if active {
+					scopes = append(scopes, scope)
+				}
+			}
+			blocked := []string{}
+			for _, server := range b.env.ServerIDs {
+				r := releaseRequest{approvalView: approvalView{EnvironmentID: b.env.ID, ProjectID: b.env.ProjectID, ServerID: server}}
+				if !slices.ContainsFunc(scopes, r.visibleTo) {
+					blocked = append(blocked, server)
+				}
+			}
+			items = append(items, object{"environmentId": b.policy.EnvironmentID, "revision": b.policy.Revision, "approverIds": b.policy.ApproverIDs, "blockedServerIds": blocked})
+		}
+		return object{"items": items}, nil
 	}))
 	a.route(r, "PUT", "access/environments/{id}/protection", 200, admin, (*request).setReleaseProtection)
+}
+
+func (q *request) reviewerScope(id string) (resourceScope, bool, error) {
+	var active bool
+	err := q.row("select exists(select 1 from users where id=? and status='ACTIVE' and must_change_password=0 and role in ('ADMIN','OPERATOR'))", id).Scan(&active)
+	if err != nil || !active {
+		return resourceScope{}, false, err
+	}
+	scope, err := q.resourceScopeFor(id)
+	return scope, true, err
 }
 
 func (q *request) validatePolicyApprovers(env releaseEnvironment, ids []string) error {
@@ -182,16 +217,12 @@ func (q *request) validatePolicyApprovers(env releaseEnvironment, ids []string) 
 		return reject(400, "请选择 1 至 20 个不重复的有效审批人")
 	}
 	for _, id := range ids {
-		var active bool
-		if err := q.row("select exists(select 1 from users where id=? and status='ACTIVE' and role in ('ADMIN','OPERATOR'))", id).Scan(&active); err != nil {
+		scope, active, err := q.reviewerScope(id)
+		if err != nil {
 			return err
 		}
 		if !active {
-			return reject(400, "审批人必须是启用的管理员或操作员")
-		}
-		scope, err := q.resourceScopeFor(id)
-		if err != nil {
-			return err
+			return reject(400, "审批人必须是已启用且已完成首次密码修改的管理员或操作员")
 		}
 		if scope.Restricted && (!slices.Contains(scope.EnvironmentIDs, env.ID) || !slices.Contains(scope.ProjectIDs, env.ProjectID) || len(resourceIntersection(scope.ServerIDs, env.ServerIDs)) == 0) {
 			return reject(400, "审批人需要可见此项目、发布环境及至少一台环境内服务器")

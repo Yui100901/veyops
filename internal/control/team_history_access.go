@@ -54,7 +54,7 @@ func (q *request) teamHistoryAccess() (teamHistoryAccess, error) {
 		if json.Unmarshal([]byte(field(row, "receipt")), &r) != nil || row["key"] != releaseRequestPrefix+r.ID {
 			return a, reject(409, "发布申请记录无效")
 		}
-		if r.Status == "EXECUTED" && r.ReviewerID == a.actor && r.visibleTo(a.scope) && buildFilterID(r.RunID) {
+		if r.Status == "EXECUTED" && r.ReviewerID == a.actor && r.visibleIn(a.scope, a.catalog) && buildFilterID(r.RunID) {
 			a.reviewed = append(a.reviewed, r.RunID)
 		}
 	}

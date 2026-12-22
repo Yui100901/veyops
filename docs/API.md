@@ -137,6 +137,12 @@
 
 每个变量提交 `key`、可选 `description` 和普通 `value`。敏感项使用 `isSecret:true`，同时提交一个新 `value`、管理员绑定的 `credentialId` 或 `keepSecret:true`。集合详情与导出默认掩码。写入校验失败返回 `error.details.fieldErrors`，修订冲突返回 `error.details.currentRevision`。归档集合从新计划选择中退出，已确认的运行及历史继续读取其快照。
 
+### 受保护环境的审批交接
+
+`GET /access/approvals` 按当前账号返回申请、可审待办和本人处理记录，管理员可审计全部记录。`handledByMe` 仅说明曾经处理，按钮分别读取 `canReview`、`canExecute`、`canWithdraw`。换人后历史可读范围仍须覆盖项目、环境、入口和服务器。查看关联运行使用 `GET /access/history/:id`，不会获得该入口其他运行的查看权。
+
+管理员调用 `GET /access/protections` 可查看每项策略中无合格人选的 `blockedServerIds`。申请人调用 `POST /access/preview` 时会额外排除本人，若无独立审批人则返回 `approvalBlockedReason`，新申请返回 409。原待审申请临时显示 `BLOCKED` 和 `blockedReason`，允许申请人撤回。已有策略版本、部署基线或授权失效时显示 `STALE`，改派不会复活旧单。
+
 ### 项目内交付
 
 项目交付页使用 `GET /projects/:id/delivery-context` 加载项目、服务、仓库和环境。已删除项目仍可查看历史，返回 `archived: true`。`archivedServices`、`archivedEnvironments` 和 `archivedRepositories` 供历史筛选核对归属。以下列表在数据库内先应用筛选，再返回最近的记录。

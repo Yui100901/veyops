@@ -8,6 +8,7 @@ import { ErrorBanner, Field, Loading, Modal, RefreshButton, Section } from '../.
 
 const labels = {
   PENDING: '待审批',
+  BLOCKED: '暂无可用审批人',
   APPROVED: '待执行',
   REJECTED: '已驳回',
   WITHDRAWN: '已撤回',
@@ -41,6 +42,8 @@ type Approval = {
   environmentId: string;
   baseline?: DeploymentBaseline;
   staleReason?: string;
+  blockedReason?: string;
+  handledByMe?: boolean;
   changedByRun?: string;
   runtimeInputs?: RuntimeInput[];
   artifactFingerprints?: string[];
@@ -85,12 +88,13 @@ export function ReleaseApprovals({
   const [tab, setTab] = useState('mine');
   const [opened, setOpened] = useState('');
   const [notice, setNotice] = useState('');
-  const rows = approvals.data?.items ?? [];
+  const rows = approvals.error ? [] : (approvals.data?.items ?? []);
   const review = rows.filter((row) => row.canReview && row.requesterId !== userId);
   const mine = rows.filter((row) => row.requesterId === userId);
   const tabs = [
     { key: 'mine', title: '我的申请', items: mine },
     { key: 'review', title: '待我审批', items: review },
+    { key: 'handled', title: '我已处理', items: rows.filter((row) => row.handledByMe) },
     { key: 'all', title: '全部记录', items: rows },
   ];
   const current = tabs.find((t) => t.key === tab) ?? tabs[0];
@@ -156,6 +160,7 @@ export function ReleaseApprovals({
                     {labels[row.status]}
                     {row.result && <DeploymentOutcome result={row.result} compact />}
                     {row.staleReason && <small className="cell-sub">{row.staleReason}</small>}
+                    {row.blockedReason && <small className="cell-sub">{row.blockedReason}</small>}
                   </td>
                   <td>
                     <button
@@ -299,6 +304,15 @@ function ApprovalDialog({
               <dt>申请时部署基线</dt>
               <dd>
                 <Baseline value={item.baseline} />
+              </dd>
+            </>
+          )}
+          {item.blockedReason && (
+            <>
+              <dt>阻塞原因</dt>
+              <dd>
+                {item.blockedReason}
+                {own && '可撤回申请。若审批策略已变更，请重新预览并申请。'}
               </dd>
             </>
           )}

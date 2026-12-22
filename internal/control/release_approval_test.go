@@ -324,6 +324,75 @@ func testReleaseApprovalAPI(t *testing.T, driver, location string) {
 	onlyReviewer := requestBody(manager)
 	onlyReviewer["reason"] = reason
 	send(manager, "POST", approvals, onlyReviewer, 409)
+	// A named substitute cannot revive a request issued against an older
+	// policy. A reviewer retains only their own decisions and only while
+	// the project, entry, environment and physical host remain visible.
+	readPolicy := func() object {
+		return findObject(items(send(manager, "GET", "access/protections", nil, 200)["items"]), "environmentId", env.ID)
+	}
+	setApprovers := func(ids ...string) {
+		policy["revision"] = readPolicy()["revision"]
+		policy["approverIds"] = ids
+		send(manager, "PUT", protection, policy, 200)
+	}
+	setApprovers(reviewer.id)
+	waiting := submit(applicant, requestBody(applicant))
+	withdraw := submit(applicant, requestBody(applicant))
+	f.put(t, "update users set status='DISABLED' where id=?", reviewer.id)
+	if blocked := entry(applicant, waiting); blocked["status"] != "BLOCKED" || blocked["blockedReason"] == nil || blocked["canWithdraw"] != true || blocked["canExecute"] != false {
+		t.Fatal(blocked)
+	}
+	if targets := items(readPolicy()["blockedServerIds"]); len(targets) != 1 || targets[0] != f.server {
+		t.Fatal(targets)
+	}
+	if preview := send(applicant, "POST", "access/preview", object{"environmentId": env.ID, "flowId": "start", "version": 1, "serverId": f.server}, 200); preview["approvalBlockedReason"] == nil {
+		t.Fatal(preview)
+	}
+	noReviewer := requestBody(applicant)
+	noReviewer["reason"] = reason
+	send(applicant, "POST", approvals, noReviewer, 409)
+	action(applicant, withdraw, "withdraw", object{}, 200)
+	send(reviewer, "GET", approvals, nil, 401)
+	f.put(t, "update users set status='ACTIVE' where id=?", reviewer.id)
+	if item := entry(reviewer, waiting); item["status"] != "PENDING" || item["canReview"] != true {
+		t.Fatal(item)
+	}
+	f.put(t, "update system_settings set value_json=? where key=?", encode(revoked), resourceUserPrefix+reviewer.id)
+	if entry(applicant, waiting)["status"] != "BLOCKED" || entry(reviewer, rejected) != nil {
+		t.Fatal("revoked access still usable")
+	}
+	f.put(t, "update system_settings set value_json=? where key=?", encode(visibility), resourceUserPrefix+reviewer.id)
+	decided := approved()
+	setApprovers(reviewer.id, other.id)
+	for _, key := range []string{rejected, decided, updated} {
+		item := entry(reviewer, key)
+		if item["handledByMe"] != true || item["canReview"] != false || item["canExecute"] != false || item["canWithdraw"] != false {
+			t.Fatal("lost handled decision or gained authority", item)
+		}
+		if entry(restored, key) != nil {
+			t.Fatal("substitute saw earlier decision")
+		}
+	}
+	if entry(applicant, waiting)["status"] != "STALE" || entry(applicant, decided)["status"] != "STALE" {
+		t.Fatal("substitution revived pending or approved request")
+	}
+	action(reviewer, waiting, "decision", approve, 409)
+	action(restored, waiting, "decision", approve, 409)
+	action(applicant, decided, "execute", object{}, 409)
+	setApprovers(other.id)
+	if entry(reviewer, rejected)["handledByMe"] != true {
+		t.Fatal("removed reviewer lost read-only history")
+	}
+	outside := visibility
+	outside.ProjectIDs = []string{uuid.NewString()}
+	f.put(t, "update system_settings set value_json=? where key=?", encode(outside), resourceUserPrefix+reviewer.id)
+	if entry(reviewer, rejected) != nil || entry(manager, rejected) == nil {
+		t.Fatal("project isolation or administrator audit broke")
+	}
+	f.put(t, "update system_settings set value_json=? where key=?", encode(visibility), resourceUserPrefix+reviewer.id)
+	if entry(reviewer, rejected)["status"] != "REJECTED" {
+		t.Fatal("history stayed hidden after restored visibility")
+	}
 	f.count(t, "execution_flow_runs", 4)
 	f.count(t, "audit_logs where action='release.execute'", 4)
 	f.count(t, "audit_logs where action like 'release.%' and details_json like ?", 0, "%"+privateValue+"%")

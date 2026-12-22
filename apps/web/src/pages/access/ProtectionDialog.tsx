@@ -8,6 +8,7 @@ import type { ReleaseEnvironment } from './resource-access';
 export interface Protection {
   environmentId: string;
   approverIds: string[];
+  blockedServerIds?: string[];
   revision: string;
 }
 
@@ -31,7 +32,10 @@ export function ProtectionDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const candidates =
-    users.data?.filter((account) => account.status === 'ACTIVE' && account.role !== 'VIEWER') ?? [];
+    users.data?.filter(
+      (account) =>
+        account.status === 'ACTIVE' && account.role !== 'VIEWER' && !account.mustChangePassword,
+    ) ?? [];
   const selected = approvers.filter((id) => candidates.some((account) => account.id === id));
   const unchanged =
     initial?.approverIds.length === selected.length &&
@@ -101,6 +105,12 @@ export function ProtectionDialog({
         {enabled ? (
           <>
             <ErrorBanner error={users.error} retry={users.reload} />
+            {!!initial?.blockedServerIds?.length && (
+              <p role="alert" className="field-note">
+                当前有 {initial.blockedServerIds.length}{' '}
+                台目标无人可审。请指派已启用且有目标查看权限的独立审批人，确认账号已完成首次密码修改。
+              </p>
+            )}
             {users.loading ? (
               <Loading />
             ) : (
@@ -140,7 +150,7 @@ export function ProtectionDialog({
               </fieldset>
             )}
             {!users.loading && approvers.length > selected.length && (
-              <p>部分原审批人已停用或角色已变化，保存时会移除这些账号。</p>
+              <p>部分原审批人已停用、角色已变化或需要修改密码，保存时会移除这些账号。</p>
             )}
             {selected.length === 1 && (
               <small>若唯一的审批人也要申请发布，请再指定一人，申请人不能自批。</small>
