@@ -84,7 +84,11 @@ async function run(driver) {
               });
               node.connectPath = ep.connectPath;
               await connectLight(ctx, node, ep.id);
-              assert.equal((await fetch(ctx.origin + ep.connectPath)).status, 426);
+              assert.equal((await fetch(ctx.origin + ep.connectPath)).status, 401);
+              const plain = await fetch(ctx.origin + ep.connectPath, {
+                headers: { authorization: 'Bearer invalid' },
+              });
+              assert.equal(plain.status, 426);
             }
             const automated = await start(1, false);
             const active = await start(0);

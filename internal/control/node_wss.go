@@ -136,11 +136,17 @@ func (q *request) hello(i *devicesocket.Identity, cfg socketConfig) (any, error)
 }
 
 func (a *API) nativeSocket(w http.ResponseWriter, r *http.Request) {
+	// Preserve the common anonymous route contract. Never inspect a token
+	// or query credentials on a cleartext connection.
+	if len(r.Header.Values("Authorization")) != 1 || r.Header.Get("Authorization") == "" {
+		http.Error(w, "device authentication required", http.StatusUnauthorized)
+		return
+	}
 	if r.TLS == nil {
 		http.Error(w, "TLS required", 426)
 		return
 	}
-	if r.URL.RawQuery != "" || r.URL.ForceQuery || r.Header.Get("Origin") != "" || r.Header.Get("Cookie") != "" || len(r.Header.Values("Authorization")) != 1 {
+	if r.URL.RawQuery != "" || r.URL.ForceQuery || r.Header.Get("Origin") != "" || r.Header.Get("Cookie") != "" {
 		http.Error(w, "invalid native client headers", 400)
 		return
 	}
