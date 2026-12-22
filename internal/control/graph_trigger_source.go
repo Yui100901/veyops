@@ -31,7 +31,7 @@ type triggerPreparation struct {
 	status, reason, head, hash, hookCode string
 }
 type providerDelivery struct {
-	clone, name          string
+	clone, name, before  string
 	unsupported, deleted bool
 }
 
@@ -56,6 +56,7 @@ func (q *request) hookDelivery(protocol string) (string, object, providerDeliver
 			provider.clone = field(repo, "html_url")
 		}
 		provider.name = field(repo, "full_name")
+		provider.before = field(body, "before")
 		event := q.Header.Get("X-Gitea-Event")
 		provider.unsupported = event != "push"
 		provider.deleted = event == "push" && deliveryCommit.MatchString(sha) && strings.Trim(sha, "0") == ""
@@ -104,6 +105,11 @@ func sourceRule(r *graphRule, flow object) bool {
 
 func (q *request) triggerCheckout(r *graphRule, flow object) (triggerCheckout, error) {
 	var s triggerCheckout
+	if r.cfg["pushFilter"] != nil {
+		if err := validatePushFilter(r.cfg); err != nil {
+			return s, err
+		}
+	}
 	nodes := items(flow["nodes"])
 	node := findObject(nodes, "type", "CHECKOUT")
 	if node == nil {
@@ -286,8 +292,11 @@ func (q *request) prepareTrigger(r *graphRule, meta object, test bool, provider 
 		if err != nil {
 			return nil, err
 		}
-		if !s.bindTag(r.cfg, meta) {
+		if !s.bindRef(r.cfg, meta) {
 			p.status, p.reason = "IGNORED", "事件不匹配指定的 Git 标签"
+			if r.cfg["pushFilter"] != nil {
+				p.reason = "分支未在允许范围或已被排除"
+			}
 			return p, nil
 		}
 		p.scope = s
@@ -325,6 +334,7 @@ func (q *request) prepareTrigger(r *graphRule, meta object, test bool, provider 
 			}
 			return nil, reject(409, "无法读取远端引用，请检查仓库和访问凭据")
 		}
+		remoteHead := head
 		p.each = at(start, "start", "scheduling", "pushes") == "EACH"
 		if !poll && meta["commitSha"] != head {
 			if !p.each {
@@ -340,6 +350,17 @@ func (q *request) prepareTrigger(r *graphRule, meta object, test bool, provider 
 			head = field(meta, "commitSha")
 		}
 		meta["commitSha"] = head
+		if filtersPaths(r.cfg) {
+			ok, err := q.checkPushPaths(r, p.scope, meta, remoteHead)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				// Never suppress another rule on this flow and branch.
+				p.status, p.reason = "IGNORED", "已核对变更范围，没有符合条件的路径"
+				return p, nil
+			}
+		}
 		p.head = head
 		if !p.historical && (p.prior.hash == head && (poll || p.prior.event != "") || poll && p.prior.hash == "" && r.cfg["buildOnFirstObservation"] != true) {
 			return p, nil
@@ -399,7 +420,7 @@ func (q *request) confirmObservation(r *graphRule, meta object) (duplicate strin
 	if err != nil {
 		return "", false, err
 	}
-	if !scope.bindTag(r.cfg, meta) || scope != p.scope {
+	if !scope.bindRef(r.cfg, meta) || scope != p.scope {
 		return "", false, reject(409, "Git 引用或凭据已变化，请重新投递")
 	}
 	if p.historical {

@@ -56,7 +56,7 @@ func validTriggerText(v any, n int) bool {
 }
 
 func (q *request) triggerConfig(check bool, stamp int64) (*graphRule, []int64, error) {
-	keys := []string{"name", "kind", "flowId", "version", "draftRevision", "enabled", "buildGrants", "expectedGrantHash", "inputValue", "cron", "timeZone", "credentialId", "upstreamFlowId", "upstreamStatus", "parameterMappings", "repositoryId", "sourceId", "cronMode", "buildOnFirstObservation", "webhookProtocol", "ref", "refPrefix", "tagPattern"}
+	keys := []string{"name", "kind", "flowId", "version", "draftRevision", "enabled", "buildGrants", "expectedGrantHash", "inputValue", "cron", "timeZone", "credentialId", "upstreamFlowId", "upstreamStatus", "parameterMappings", "repositoryId", "sourceId", "cronMode", "buildOnFirstObservation", "webhookProtocol", "ref", "refPrefix", "tagPattern", "pushFilter"}
 	if check {
 		keys = append(keys, "triggerId")
 	}
@@ -107,6 +107,15 @@ func (q *request) configureGraphRule(b, g, proposed object, project, id string, 
 	}
 	cfg := object{"revision": uuid.NewString(), "followLatest": true}
 	r.cfg = cfg
+	if b["pushFilter"] != nil {
+		if r.kind != "WEBHOOK" {
+			return r, nil, reject(400, "推送过滤仅支持 Gitea Webhook")
+		}
+		if err := validatePushFilter(b); err != nil {
+			return r, nil, err
+		}
+		cfg["pushFilter"] = b["pushFilter"]
+	}
 	if b["tagPattern"] != nil {
 		if r.kind != "WEBHOOK" || b["ref"] != nil || b["refPrefix"] != nil || !validTagPattern(field(b, "tagPattern")) {
 			return r, nil, reject(400, "Git 标签仅用于源码 Webhook。请填写 *、名称前缀加 * 或 SEMVER，勿同时设置分支或引用前缀")

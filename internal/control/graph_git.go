@@ -285,6 +285,12 @@ func (q *request) resolveGraphGitTarget(in graphStart, flow object, id string, b
 				return err
 			}
 			mode, selected := field(b, "mode"), field(b, "selected")
+			if event != nil && b["id"] == event["sourceId"] && in.gitRule != nil && at(in.gitRule.cfg, "pushFilter", "branches") != nil {
+				if mode != "BRANCH" || in.gitRule.kind != "WEBHOOK" || in.gitRule.cfg["webhookProtocol"] != "GITEA" || !acceptsPushBranch(in.gitRule.cfg, field(event, "ref")) || src["repositoryId"] != event["repositoryId"] {
+					return reject(409, "分支不匹配已确认的源码规则")
+				}
+				selected = strings.TrimPrefix(field(event, "ref"), "refs/heads/")
+			}
 			if event != nil && b["id"] == event["sourceId"] && strings.HasPrefix(field(event, "ref"), tagRefRoot) {
 				if mode != "BRANCH" || in.gitRule == nil || in.gitRule.kind != "WEBHOOK" || !acceptsTag(field(in.gitRule.cfg, "tagPattern"), field(event, "ref")) || src["repositoryId"] != event["repositoryId"] {
 					return reject(409, "标签不匹配已确认的源码规则")

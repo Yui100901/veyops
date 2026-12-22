@@ -156,6 +156,7 @@ export function ExecutionGraphTriggers({
               )}
               <small className="cell-detail">
                 {triggerChoices[triggerChoice(item)]}
+                {item.pushFilter && ' · 分支和路径过滤'}
                 {item.tagPattern && ' · ' + tagRuleLabel(item.tagPattern)}
                 {item.enabled && item.version ? ' · 跟随当前发布版 v' + item.version : ''}
               </small>

@@ -153,6 +153,9 @@ func (q *request) acceptGraphWebhook(before *graphRule, test bool) (any, error) 
 	if liveGitea && (q.Header.Get("X-Gitea-Event") == "" || !provider.unsupported && invalidPush) {
 		return nil, hookProblem("INVALID_DELIVERY")
 	}
+	if filtersPaths(before.cfg) && deliveryCommit.MatchString(provider.before) {
+		meta["pushBase"] = strings.ToLower(provider.before)
+	}
 	meta["eventSource"] = before.cfg["webhookProtocol"]
 	prepared, err := q.prepareRequestEvent(before, key, meta, test, provider)
 	if err != nil {

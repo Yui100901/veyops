@@ -242,6 +242,22 @@ function EventEvidence({
           </dd>
         </div>
       )}
+      {context?.pushBase && (
+        <div>
+          <dt>推送起点</dt>
+          <dd>
+            <code>{context.pushBase}</code>
+          </dd>
+        </div>
+      )}
+      {context?.changedPathCount !== undefined && (
+        <div>
+          <dt>路径核对</dt>
+          <dd>
+            {context.changedPathCount} 个路径 · {context.pathMatched ? '匹配' : '无匹配'}
+          </dd>
+        </div>
+      )}
       {previous && (
         <div>
           <dt>上次提交</dt>

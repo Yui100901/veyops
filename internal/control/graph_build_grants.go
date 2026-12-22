@@ -27,7 +27,7 @@ func (q *request) buildAccess(r *graphRule, flow, meta object, ids []string, tar
 	nodes := items(flow["nodes"])
 	start := obj(findObject(nodes, "type", "START")["start"])
 	sources := items(start["sources"])
-	if len(entries) > 12 || r.version < 1 || len(sources) != 1 || at(sources[0], "ref", "kind") != "BRANCH" || r.cfg["tagPattern"] != nil || r.cfg["refPrefix"] != nil || r.cfg["webhookProtocol"] == "BEARER" || at(r.cfg, "parameterMappings", "workspaceArtifactId") != nil || start["workspaceRebuild"] == true {
+	if len(entries) > 12 || r.version < 1 || len(sources) != 1 || at(sources[0], "ref", "kind") != "BRANCH" || r.cfg["tagPattern"] != nil || at(r.cfg, "pushFilter", "branches") != nil || r.cfg["refPrefix"] != nil || r.cfg["webhookProtocol"] == "BEARER" || at(r.cfg, "parameterMappings", "workspaceArtifactId") != nil || start["workspaceRebuild"] == true {
 		return nil, reject(400, "构建凭据需要已发布入口和单一明确的受信任分支，禁止标签、历史目录或无签名推送")
 	}
 	repo, ref := field(obj(sources[0]), "repositoryId"), "refs/heads/"+field(obj(at(sources[0], "ref")), "value")

@@ -302,6 +302,25 @@
 
 自动执行有外部影响的节点时，入口类型须在 API 和执行器进程的 `VEYOPS_AUTO_DELIVERY_TRIGGERS` 中放行。通过 `PATCH /servers/:id/automatic-execution` 提交 `{enabled:true}` 为已验证 SSH 身份的目标授权。运行使用已确认的资源和私有工作目录。
 
+### Gitea 分支及路径过滤
+
+在已选定源码项的 `WEBHOOK` 规则上可选填 `pushFilter`。仅支持 `webhookProtocol: "GITEA"` 的分支推送，与 `tagPattern`、`ref` 和 `refPrefix` 互斥。例如
+
+```json
+{
+  "pushFilter": {
+    "branches": ["main", "release/*"],
+    "excludeBranches": ["release/sandbox"],
+    "paths": ["api/**", "shared/schema.json"],
+    "excludePaths": ["api/docs/**"]
+  }
+}
+```
+
+每组 1 至 32 项，单项最多 255 字节。分支和路径均按原样区分大小写，仅支持示例中的末尾通配形式。分支排除须同时指定允许分支。省略分支组时只允许开始节点的分支。指定分支组时禁止绑定 `buildGrants`。路径逐项排除后取任意一条包含项，省略包含时选全部，空变更不命中路径组。没有过滤配置时沿用原规则。
+
+正式投递按签名正文的 `before` 和 `after` 查已授权远端，核实实际分支头和执行机看到的 SHA。比较第一父链各次变更并取并集，合并提交按合入该分支的实际内容计算。重命名计算新旧两条路径。新分支按初始树，删除忽略。无需信任事件的文件清单、截断标记或提交总数。仅记录 `pushBase`、`changedPathCount` 和 `pathMatched`，不保存文件名。超出 128 次第一父变更、10000 条不同路径、20 万条树记录、64 层目录、无法证明的强推或缺少起点均拒绝并提示复核（422 `RANGE_UNVERIFIED`）。读取仓库失败返回 503。测试投递只核验来源及引用，不获取文件清单。各次推送范围独立，晚到事件仍由入口的最新或逐次策略处理。
+
 ### Gitea 正式投递回执
 
 独立 Go 版在事件、运行和审计事务提交后返回。只有正式 Gitea 地址使用下表。验证地址仍返回 202 和 `TESTED` 或 `IGNORED`，SIGNED、BEARER 与已登录的 API 调用保留原有契约。请求体上限为 1 MiB。

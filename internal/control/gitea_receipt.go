@@ -22,6 +22,7 @@ var hookResults = map[string]hookResult{
 	"RULE_PAUSED":        {409, "规则已暂停"},
 	"RULE_CHANGED":       {409, "规则已变更，请重新投递"},
 	"DELIVERY_CONFLICT":  {409, "该事件标识已用于另一组触发参数"},
+	"RANGE_UNVERIFIED":   {422, "无法核实变更范围，请核对起止提交、强推或历史深度，确认后手动构建。"},
 	"POLICY_REJECTED":    {422, "策略拒绝，请在维序核对规则预检和触发事件。"},
 	"SOURCE_UNAVAILABLE": {503, "暂时无法读取来源，请核对仓库服务和网络后重投。"},
 	"TARGET_UNAVAILABLE": {503, "执行机暂时无法确认源码，请核对连接及仓库访问后重投。"},
@@ -105,7 +106,7 @@ func giteaReceipt(key string, event object, err error) hookReceipt {
 		// request a new delivery, even after a transient dependency error.
 		body["newDeliveryRequired"] = event["id"] != nil || code == "DELIVERY_CONFLICT"
 	} else {
-		body["metadata"] = selectFields(obj(event["metadata"]), "eventSource", "ref", "commitSha", "sourceId", "repositoryId")
+		body["metadata"] = selectFields(obj(event["metadata"]), "eventSource", "ref", "commitSha", "sourceId", "repositoryId", "pushBase", "changedPathCount", "pathMatched")
 	}
 	return hookReceipt{result.status, object{envelope: body}}
 }
