@@ -47,6 +47,11 @@ func (q *request) applyRetention(plan retentionPlan, stamp int64, after string) 
 			if err := q.tombstoneRuns(g.Runs, g.Tasks, stamp); err != nil {
 				return nil, err
 			}
+			for _, task := range g.Tasks {
+				if err := q.storeResourceRecord(tasklog.RetentionOwner+task, object{"retiredAt": stamp}); err != nil {
+					return nil, err
+				}
+			}
 			if err := q.audit("execution-flow.retire", "flow-run", g.Runs[0], object{"projectId": g.Project, "runs": g.Runs}); err != nil {
 				return nil, err
 			}

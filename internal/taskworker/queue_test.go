@@ -430,6 +430,13 @@ func TestStandaloneReclaimsArchivedPipelineLogs(t *testing.T) {
 			}
 		}
 		check(false, false)
+		statement(t, q, "insert into system_settings(key,value_json,updated_at) values($1,'{}',0)", tasklog.RetentionOwner+id)
+		check(true, false)
+		statement(t, q, "delete from system_settings where key=$1", tasklog.RetentionOwner+id)
+		peer, _ := seedJob(t, q, 0)
+		statement(t, q, "update tasks set log_file_key=$1 where id=$2", key, peer)
+		check(true, false)
+		statement(t, q, "update tasks set log_file_key=null where id=$1", peer)
 		check(true, true)
 	})
 }

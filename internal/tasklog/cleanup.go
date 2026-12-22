@@ -10,6 +10,10 @@ import (
 	"time"
 )
 
+// RetentionOwner marks history archived by policy. Its log files remain
+// subject to the independent log policy, including after a worker restart.
+const RetentionOwner = "task-log-policy:"
+
 // Remove only generated task logs and image downloads, after the parent tombstone
 // has been locked. An unrecognised entry preserves the directory for review.
 func Remove(dir, id, key string, created int64) error {

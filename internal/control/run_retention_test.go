@@ -194,6 +194,7 @@ func TestRunRetentionAPI(t *testing.T) {
 		f.count(t, "execution_flow_runs where deleted_at is not null", 1)
 		f.count(t, "execution_flow_runs where id=? and deleted_at is null", 1, fail)
 		f.count(t, "tasks where deleted_at is not null", 1)
+		f.count(t, "system_settings where key=?", 1, tasklog.RetentionOwner+task)
 		f.count(t, "audit_logs where action='execution-flow.retire'", 1)
 		if err := a.RunRetentionSweep(func(context.Context, *sql.Tx) error { return sql.ErrTxDone })(t.Context(), now()); !errors.Is(err, sql.ErrTxDone) {
 			t.Fatal("missing lease guard", err)

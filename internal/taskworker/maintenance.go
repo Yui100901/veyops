@@ -93,11 +93,16 @@ func (h *Host) cleanLogs(ctx context.Context) error {
 	if !h.CleanAllArchivedLogs {
 		scope = "task_type in ('COMMAND','OPERATION_PLAN','CONFIG_FILE','IMAGE_OPERATION') and "
 	}
-	sel := q.sql("select id,log_file_key,created_at from tasks where " + scope + "deleted_at is not null and lease_owner is null and status in ('SUCCESS','FAILED','PARTIAL_FAILED','TIMED_OUT','CANCELLED','NEEDS_ATTENTION') and log_file_key is not null and id>$1 order by id limit 100")
+	// Only explicit archival transfers ownership of files (including image
+	// archives) to this collector. Never unlink another task's shared key.
+	sel := q.sql("select id,log_file_key,created_at from tasks t where " + scope + `deleted_at is not null and lease_owner is null and status in ('SUCCESS','FAILED','PARTIAL_FAILED','TIMED_OUT','CANCELLED','NEEDS_ATTENTION')
+ and log_file_key is not null and id>$1 and not exists(select 1 from system_settings s where s.key=$2||t.id)
+ and not exists(select 1 from tasks x where x.id<>t.id and x.log_file_key=t.log_file_key)
+ order by id limit 100`)
 	if q.db.Dialect == "postgres" {
 		sel += " for update skip locked"
 	}
-	rows, e := tx.QueryContext(ctx, sel, h.cleanupCursor)
+	rows, e := tx.QueryContext(ctx, sel, h.cleanupCursor, tasklog.RetentionOwner)
 	if e != nil {
 		return e
 	}
