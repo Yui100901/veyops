@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { createServer } = require('node:net');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -9,6 +9,8 @@ async function workerGateway(
   upstream,
   modules = 'servers,operation-plans,task-logs,config-file-results,command-input',
 ) {
+  // Serve alone does not migrate. Prepare the fixture once, outside crash/restart loops.
+  execFileSync(binary, ['migrate']);
   const socket = createServer().listen(0, '127.0.0.1');
   await once(socket, 'listening');
   const port = socket.address().port;

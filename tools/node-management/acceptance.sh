@@ -10,7 +10,7 @@ fi
 if [[ "${1:-}" != --isolated ]]; then
   exec node tools/node-management/test-database.cjs bash tools/node-management/acceptance.sh --isolated
 fi
-for program in go node npm git tar pg_dump pg_restore openssl; do
+for program in go node npm git tar pg_dump pg_restore openssl python3; do
   command -v "$program" >/dev/null
 done
 export VEYOPS_CHROMIUM_EXECUTABLE="${VEYOPS_CHROMIUM_EXECUTABLE:-/usr/bin/chromium}"
@@ -35,14 +35,10 @@ export VEYOPS_TEST_WEB_DIST="$PWD/apps/web/dist"
 export BROWSER_EXECUTABLE_PATH="$VEYOPS_CHROMIUM_EXECUTABLE"
 export PLAYWRIGHT_MODULE="${VEYOPS_PLAYWRIGHT_MODULE:-playwright-core}"
 go test -count=1 -timeout 20m -race ./internal/store ./internal/backup ./internal/taskworker ./internal/bootstrap ./internal/control \
-  -run '^Test(Node.*|Migration|UpgradeNodeRegistry|ApplicationBackup.*|StandaloneHandoff|TaskHandoff|FencingAndRecovery|LegacyTriggerHandoff|AccessBoundaries|ReleaseProtection|GraphTargetBatches|FlowFeedbackBrowser)$'
+  -run '^Test(Node.*|Migration|UpgradeNodeRegistry|ApplicationBackup.*|StandaloneHandoff|TaskHandoff|FencingAndRecovery|AgentFailureHandling|LegacyTriggerHandoff|AccessBoundaries|ReleaseProtection|GraphTargetBatches|FlowFeedbackBrowser)$'
 export VEYOPS_BINARY="$VEYOPS_NODE_BINARY"
 node tools/go-wave7/route-ownership.cjs "$temp/routes.json"
-VEYOPS_TEST_MAINTENANCE_GATEWAY="$VEYOPS_BINARY" VEYOPS_TEST_DELIVERY_GATEWAY="$VEYOPS_BINARY" \
-  VEYOPS_TEST_FLEET_GATEWAY="$VEYOPS_BINARY" VEYOPS_TEST_GRAPH_GATEWAY="$VEYOPS_BINARY" \
-  VEYOPS_GRAPH_GO_BINARY="$VEYOPS_BINARY" VEYOPS_RELEASE_GO_BINARY="$VEYOPS_BINARY" \
-  node --test --test-concurrency=1 apps/api/dist/tests/{maintenance-windows,portal,docker-fleet-requests,graph-execution-plan,target-batch-preview,graph-upstream-fanout,graph-runtime-parity,execution-graphs,simplified-flow-run}.test.js
-node --test tools/acceptance/target-batch-preview.cjs
+bash tools/node-management/compatibility.sh
 for name in editor directory fixed-groups gateways reports worker actions examples; do
   node "tools/node-management/$name.cjs"
 done

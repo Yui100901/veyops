@@ -179,6 +179,15 @@ func testAgentFailureHandling(t *testing.T, driver, location string) {
 		approval(true, false)
 		put(change[1])
 	}
+	// A legacy projection would still see the original server in this mixed
+	// group. The proposal must not allow approval against that partial list.
+	sensor := uuid.NewString()
+	put("insert into node_types(id,name,category_id) values('sensor','Sensor','iot')")
+	put("insert into node_type_versions(type_id,version,state) values('sensor',1,'PUBLISHED')")
+	put("insert into nodes(id,type_id,type_version,name,created_at,updated_at) values(?,'sensor',1,'Room sensor',0,0)", sensor)
+	put("insert into node_group_members(group_id,node_id,created_at,sort_order) values(?,?,0,1)", group, sensor)
+	approval(true, false)
+	put("delete from node_group_members where group_id=? and node_id=?", group, sensor)
 	extra := uuid.NewString()
 	put("insert into servers(id,name,host,username,credential_id,host_key_fingerprint,created_at,updated_at) values(?,'extra','extra','ops',?,'fp',0,0)", extra, cred)
 	put("insert into server_group_members(group_id,server_id,created_at) values(?,?,0)", group, extra)

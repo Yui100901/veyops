@@ -1,8 +1,21 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
+
+// These modules use node groups or include node and gateway credential references.
+// Adopt only the disposable fixture after the legacy test host has initialized.
+export function migrateGatewayFixture(binary: string, modules: string) {
+  const registry = [
+    'agent-policies',
+    'credentials',
+    'execution-graphs',
+    'maintenance-windows',
+    'servers',
+  ];
+  if (modules.split(',').some((name) => registry.includes(name))) execFileSync(binary, ['migrate']);
+}
 
 export async function startGoGateway(
   binary: string,
@@ -10,6 +23,7 @@ export async function startGoGateway(
   workspace: string,
   modules = 'auth,credentials,git-catalog',
 ) {
+  migrateGatewayFixture(binary, modules);
   const socket = createServer().listen(0, '127.0.0.1');
   await once(socket, 'listening');
   const address = socket.address();
