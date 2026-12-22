@@ -186,7 +186,10 @@ func (q *request) advanceProperties(m deviceMessage, b nodeBinding, data object,
 		return e
 	}
 	_, e = q.exec("update node_reports set advanced_json=?,live_json=? where node_id=? and message_id=?", encode(advanced), encode(live), m.Node, m.Message)
-	return e
+	if e != nil {
+		return e
+	}
+	return q.evaluateProperties(m, b, data, info, advanced, live)
 }
 
 func propertyView(s propertySample, f nodeField, period, at int64) object {

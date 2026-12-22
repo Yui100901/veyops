@@ -112,7 +112,9 @@ export function ExecutionGraphTriggerEditor({
         : form.tagPattern === 'SEMVER'
           ? 'semver'
           : 'prefix';
+  const sourceAllowed = start?.allowedSources?.includes(form.kind) ?? true;
   const valid = Boolean(
+    sourceAllowed &&
     (!form.pushFilter ||
       (Object.keys(form.pushFilter).length > 0 && (!form.pushFilter.branches || !grants.length))) &&
     (form.tagPattern === undefined || (showSources && choice === 'WEBHOOK' && form.tagPattern)) &&
@@ -259,6 +261,11 @@ export function ExecutionGraphTriggerEditor({
         <p className="field-note">此入口需要在运行时手动选择历史目录。配置源码后可启用自动触发。</p>
       )}
       <ErrorBanner error={error || (signed ? credentials.error : '')} />
+      {!sourceAllowed && (
+        <p role="alert" className="field-note">
+          当前开始节点未允许该来源，请先调整启动来源或选择其他规则类型。
+        </p>
+      )}
       <fieldset disabled={busy}>
         <div className="form-grid">
           <Field label="规则名称">

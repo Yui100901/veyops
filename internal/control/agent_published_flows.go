@@ -37,7 +37,7 @@ func (turn *chatTurn) publishedFlowIndex(q *request, project string, scopes map[
 			id := field(flow, "id")
 			service, _ := at(start, "start", "release", "serviceId").(string)
 			entry := object{"id": id, "name": flow["name"], "serviceId": nullText(service), "version": row["version"],
-				"publishedTriggers": []object{}}
+				"manualAllowed": entryPermitted(graphStart{}, flow) == nil, "publishedTriggers": []object{}}
 			if resources {
 				// Explicit checkout branches help distinguish environments even
 				// on manually launched flows. Do not infer a default from a name.

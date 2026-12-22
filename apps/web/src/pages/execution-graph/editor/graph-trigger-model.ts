@@ -180,6 +180,7 @@ export interface TriggerPreflightIssue extends GraphIssueLocation {
 }
 
 export interface TriggerFlow {
+  allowedSources?: string[];
   parameters?: EntryParameter[];
   consumers?: BuildConsumer[];
   id: string;
@@ -261,6 +262,7 @@ export function triggerFlows(definition: GraphDocument['draft']): TriggerFlow[] 
         outputs: nodes.find(({ type }) => type === 'END')?.outputs ?? [],
         ...(model === simplifiedModel && {
           consumers: buildConsumers(nodes),
+          allowedSources: start?.start?.allowedSources,
           parameters: start?.start?.parameters,
           sources: start?.start?.sources ?? [],
           useUpstreamArtifact: usesUpstreamArtifact(start),
@@ -295,6 +297,7 @@ export function triggerFlows(definition: GraphDocument['draft']): TriggerFlow[] 
         outputs: (endId ? nodes.get(endId)?.outputs : undefined) ?? [],
         ...(model === simplifiedModel && {
           consumers: buildConsumers(flowNodes),
+          allowedSources: start.start?.allowedSources,
           parameters: start.start?.parameters,
           sources: start.start?.sources ?? [],
           useUpstreamArtifact: usesUpstreamArtifact(start),

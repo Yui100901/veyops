@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/Yui100901/veyops/internal/graphadvance"
 )
@@ -97,6 +98,9 @@ func (a *API) RunResource(ctx context.Context, tx *sql.Tx, r graphadvance.Resour
 func (q *request) validActionRule(o *flowActionOrigin) bool {
 	if o.Rule == "" {
 		return o.RuleVersion == 0
+	}
+	if strings.HasPrefix(o.Rule, "ev-") {
+		return q.validEventStart(o)
 	}
 	rule, e := q.loadRule(o.Rule)
 	return e == nil && rule.enabled && rule.project == o.Project && rule.flow == o.Entry && rule.version == o.Version && rule.actor == q.user.ID && rule.updated == o.RuleVersion

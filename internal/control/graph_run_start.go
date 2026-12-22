@@ -264,6 +264,12 @@ func (q *request) insertControlRun(in graphStart, p *controlRunPlan, run string)
 	if !q.api.Plan.Has("flows") {
 		return reject(409, "执行链模块未启用")
 	}
+	if in.triggerType != "" && in.triggerRule == "" {
+		return reject(403, "缺少启动规则")
+	}
+	if e := entryPermitted(in, p.flow); e != nil {
+		return e
+	}
 	if err := q.checkProductionBoundary(in, p); err != nil {
 		return err
 	}

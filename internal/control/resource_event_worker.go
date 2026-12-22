@@ -13,6 +13,9 @@ type eventResult struct{ status, reason, id string }
 type eventSink func(*request, resourceEvent, object, int64) (eventResult, error)
 
 func applyEvent(q *request, v resourceEvent, work object, at int64) (eventResult, error) {
+	if work["destination"] == "FLOW" {
+		return q.dispatchEventFlow(v, work, at)
+	}
 	denied := eventResult{status: "SUPPRESSED", reason: "授权已失效"}
 	g, err := q.grantFor(field(work, "project_id"), field(work, "grant_id"), field(work, "user_id"), "SUBSCRIBE")
 	if err != nil {
@@ -139,6 +142,9 @@ func (a *API) eventSweep(owner failureOwner, sink eventSink) func(context.Contex
 			}
 		}
 		if e = use(func() error {
+			if _, err := q.exec(`delete from flow_event_starts where run_id in (select s.run_id from flow_event_starts s where s.started_at<? and not exists(select 1 from execution_flow_runs r where r.id=s.run_id) order by s.started_at,s.run_id limit 1000)`, at-eventRetention); err != nil {
+				return err
+			}
 			_, err := q.exec(`delete from resource_events where id in (select id from resource_events where received_at<? order by received_at,id limit 1000)`, at-eventRetention)
 			return err
 		}); e != nil {

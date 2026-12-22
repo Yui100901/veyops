@@ -15,6 +15,7 @@ func (a *API) nodeRoutes(r chi.Router) {
 	a.socketRoutes(r)
 	a.nodeReportRoutes(r)
 	a.resourceEventRoutes(r)
+	a.propertyRuleRoutes(r)
 	a.resourceLogRoutes(r)
 	a.nodeActionRoutes(r)
 	a.nodeReceiptRoutes(r)

@@ -3,6 +3,7 @@ import { Play, Plus } from 'lucide-react';
 import { api, message, useResource } from '../../../api';
 import { ErrorBanner, Loading, RefreshButton, Status } from '../../../components';
 import type { ProjectDetail } from '../../../models';
+import { EventTriggers } from './EventTriggers';
 import { ExecutionGraphTriggerDetails } from './ExecutionGraphTriggerDetails';
 import { ExecutionGraphTriggerEditor } from './ExecutionGraphTriggerEditor';
 import {
@@ -52,6 +53,7 @@ export function ExecutionGraphTriggers({
   const [saved, setSaved] = useState<TriggerRule>();
   const [error, setError] = useState('');
   const [pausing, setPausing] = useState<string>();
+  const manual = flows.find((f) => f.id === startId)?.allowedSources?.includes('MANUAL') ?? true;
   const scopedRules = rules.data?.filter(({ flowId }) => flowId === startId) ?? [];
   const displayed =
     saved && !scopedRules.some(({ id }) => id === saved.id) ? [...scopedRules, saved] : scopedRules;
@@ -99,17 +101,30 @@ export function ExecutionGraphTriggers({
       {(canManage || canInvoke) && (
         <div className="graph-trigger-manual">
           <div className="graph-trigger-manual-summary">
-            <strong>手动运行</strong>
+            <strong>{manual ? '手动运行' : '已禁用手动运行'}</strong>
             <small>
-              {latestVersion ? '当前发布版 v' + latestVersion : '发布可运行的执行流后可手动运行。'}
+              {!manual
+                ? '仅允许开始节点配置的来源。'
+                : latestVersion
+                  ? '当前发布版 v' + latestVersion
+                  : '发布可运行的执行流后可手动运行。'}
             </small>
           </div>
-          {canInvoke && latestVersion && manualHref && (
+          {manual && canInvoke && latestVersion && manualHref && (
             <a className="button secondary small" href={manualHref}>
               <Play size={15} /> 前往运行
             </a>
           )}
         </div>
+      )}
+      {canManage && (
+        <EventTriggers
+          path={path}
+          entry={startId}
+          flows={flows}
+          onRun={onRun}
+          latestVersion={latestVersion}
+        />
       )}
       <ErrorBanner error={rules.error || error} />
       {!latestVersion && canManage && (
@@ -219,7 +234,7 @@ export function ExecutionGraphTriggers({
           ))}
         </ul>
       ) : (
-        !editing && <p className="graph-trigger-empty">此开始节点尚无自动触发规则。</p>
+        !editing && <p className="graph-trigger-empty">暂无定时、推送、上游或 API 规则。</p>
       )}
       {rule && (
         <ExecutionGraphTriggerDetails

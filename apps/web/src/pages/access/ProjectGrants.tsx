@@ -1,3 +1,4 @@
+import { PropertyRules } from '../resources/PropertyRules';
 import { ResourceLogs } from '../resources/ResourceLogs';
 import { EventTimeline, EventSubscriptions } from '../resources/ResourceEvents';
 import { useState } from 'react';
@@ -655,10 +656,15 @@ function GrantList({
               modules.includes('events') &&
               g.capability.id &&
               (g.purpose === 'SUBSCRIBE' ? (
-                <EventSubscriptions
-                  url={path + '/event-subscriptions'}
-                  canNotify={!!users && modules.includes('notifications')}
-                />
+                <>
+                  {modules.includes('telemetry') && !!g.fields?.length && (
+                    <PropertyRules key={path} url={path + '/property-rules'} />
+                  )}
+                  <EventSubscriptions
+                    url={path + '/event-subscriptions'}
+                    canNotify={!!users && modules.includes('notifications')}
+                  />
+                </>
               ) : g.purpose === 'READ' ? (
                 <EventTimeline url={path + '/events'} />
               ) : null)}

@@ -60,6 +60,9 @@ func controlRunUnavailable() error {
 // Replays still need the same published FLOW_V2 contract, but an accepted
 // run is bound to its own version even if it has since been retired.
 func (q *request) currentRunPublication(in graphStart, replay bool) (*controlRunPlan, error) {
+	return q.entryPublication(in, replay, false)
+}
+func (q *request) entryPublication(in graphStart, replay, simulate bool) (*controlRunPlan, error) {
 	graph, err := q.graphRowFor(in.project)
 	if err != nil {
 		return nil, err
@@ -89,6 +92,11 @@ func (q *request) currentRunPublication(in graphStart, replay bool) (*controlRun
 	}
 	if flow["model"] != "FLOW_V2" || at(def, "canvas", "model") != "FLOW_V2" {
 		return nil, reject(409, "此执行流使用旧版编排，请发布简化执行链（FLOW_V2）后运行")
+	}
+	if !simulate {
+		if e := q.checkEntry(in, flow, graph); e != nil {
+			return nil, e
+		}
 	}
 	if issues := q.stepIssues(flow, true); len(issues) > 0 {
 		return nil, graphCandidateRejected(issues[0])
@@ -183,7 +191,7 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 			}
 		}
 	}
-	if config != nil && !known(config, "execution", "environmentSetId", "environmentEntries", "variables", "workspaceRebuild", "sources", "artifacts", "release", "dotenv", "deployment", "scheduling", "parameters") ||
+	if config != nil && !known(config, "allowedSources", "execution", "environmentSetId", "environmentEntries", "variables", "workspaceRebuild", "sources", "artifacts", "release", "dotenv", "deployment", "scheduling", "parameters") ||
 		end != nil && !known(end, "workspaceRetention", "artifacts") {
 		return nil, controlRunUnavailable()
 	}

@@ -249,6 +249,14 @@ func testGraphTargetBatches(t *testing.T, driver, location string) {
 		t.Fatal(previewRetry)
 	}
 	retryArgs := object{"expectedConfigurationHash": previewRetry["configurationHash"]}
+	// The old member and its retry preview predate the current policy.
+	put(`update execution_graph_versions set definition_json=replace(definition_json,'"execution":','"allowedSources":["CRON"],"execution":') where version=2`)
+	put("update execution_graphs set published_version=2 where id=?", project)
+	check(call(retry+"preview-retry", object{}), 403)
+	check(call(retry+"retry", retryArgs), 403)
+	check(call(preview, args), 403)
+	count("execution_flow_runs", 3)
+	put("update execution_graphs set published_version=1 where id=?", project)
 	put("update users set role='VIEWER' where id='u'")
 	check(call(retry+"retry", retryArgs), 403)
 	put("update users set role='OPERATOR' where id='u'")

@@ -117,3 +117,5 @@ timer logs ExtractLogs
 subscription logs device.log
 table actions node_action_batches
 table notifications resource_alert_cycles resource_signal_receipts
+table telemetry property_rules property_rule_states
+table flows flow_event_starts

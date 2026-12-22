@@ -726,6 +726,15 @@ export function ExecutionGraphRunDetails({
                   </p>
                 )
               )}
+              {item.trigger?.kind === 'RESOURCE_EVENT' && (
+                <div className="field-note">
+                  资源事件 · {String(item.trigger.eventType)} · 订阅 {String(item.trigger.name)} ·
+                  修订 {String(item.trigger.revision)}
+                  <br />
+                  来源 <code>{String(item.trigger.resourceId)}</code> · 追踪{' '}
+                  <code>{String(item.trigger.traceId)}</code>
+                </div>
+              )}
               {item.trigger?.historicalPush === true && (
                 <p>晚到推送已通过分支归属验证，固定构建事件提交，禁止自动部署。</p>
               )}

@@ -20,6 +20,12 @@ func (q *request) observeResource(r graphadvance.ResourceRequest) (graphadvance.
 		return deny, nil
 	}
 	q.user = actor
+	if r.Trigger["kind"] == flowEventKind {
+		var revision int64
+		if nodeDecode(r.Trigger["revision"], &revision) != nil || !q.validEventStart(&flowActionOrigin{Run: r.Run, Rule: field(r.Trigger, "id"), RuleVersion: revision, Project: r.Project, Entry: r.Entry, Version: r.Version}) {
+			return resourceFailure("", "事件授权、入口或时效已失效。"), nil
+		}
+	}
 	query := r.Definition
 	if r.Query != nil {
 		query = r.Query
