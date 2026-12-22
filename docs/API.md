@@ -415,11 +415,16 @@ Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑�
 | PATCH     | `/notifications/:id/read` 或 `/notifications/read-all`                         | 标记单条或全部已读                                                        |
 | GET / PUT | `/notifications/preferences`                                                   | 个人收件邮箱、`emailEnabled`、`minimumLevel` 和邮箱验证时间               |
 | POST      | `/notifications/email/verify-request` 或 `/notifications/email/verify-confirm` | 申请六位邮箱验证码，确认时提交 `{code}`                                   |
+| GET / PUT | `/notifications/flows` | 站内执行链订阅。GET 返回可见项目、入口与现有订阅。PUT 按当前账号全量保存 `{subscriptions:[{projectId,flowId?,mode}]}` |
 | GET / PUT | `/notifications/subscriptions`                                                 | 读取或保存 `{subscriptions:[{projectId,stage}]}`                          |
 | GET / PUT | `/notifications/smtp`                                                          | 管理员设置发件地址、平台访问地址、SMTP 和凭据引用                         |
 | POST      | `/notifications/smtp/test`                                                     | 管理员验证 SMTP 连接和认证                                                |
 
-通知阶段为 `BUILD`、`DEPLOY`、`ROLLBACK`，等级依次为 `NORMAL`、`WARNING`、`FAILURE`。邮件阈值包含所选等级，个人站内通知保留全部等级。手动与 AI 提交的任务通知发起人，自动触发的任务通知对应项目与阶段的有效订阅者。SMTP 凭据来自凭据中心，使用用户名及密码的发件配置需选择 TLS 或 STARTTLS。邮件队列对明确的临时失败有限重试，投递结果不明时标记待核查。
+独立 Go 版的 `stage: "FLOW"` 以执行链终态为准，复用站内收件箱。默认关闭。每人最多设置 300 项。省略 `flowId` 表示整个项目，具体入口优先。模式 `FAILURE` 只接收失败、部分失败、超时或待核查，`RECOVERY` 再接收恢复，`ALL` 接收全部终态（含取消）。GET 返回的 `since` 是服务端记录的起始时间，保存时不要提交。未变化的订阅保留起始时间。
+
+初始多目标批次或同次触发共用一条通知，人工单机重试独立汇总。响应的 `title`、`message`、`createdAt`、`href` 和 `runs:[{id,name,status}]` 只包含当前成员获准查看的摘要。详情调用 `GET /access/history/:id`。任一原目标不可见时该条汇总整体隐藏，包括已读操作和未读计数。指定范围账号只可查看获授权的执行链通知。此类事件不创建邮件任务。
+
+原有任务的通知阶段为 `BUILD`、`DEPLOY`、`ROLLBACK`，等级依次为 `NORMAL`、`WARNING`、`FAILURE`。邮件阈值包含所选等级，个人站内通知保留全部等级。手动与 AI 提交的任务通知发起人，自动触发的任务通知对应项目与阶段的有效订阅者。SMTP 凭据来自凭据中心，使用用户名及密码的发件配置需选择 TLS 或 STARTTLS。邮件队列对明确的临时失败有限重试，投递结果不明时标记待核查。
 
 ## 运维方案
 

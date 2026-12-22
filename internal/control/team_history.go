@@ -10,8 +10,9 @@ import (
 )
 
 type teamHistoryQuery struct {
-	id, project, environment, flow, server, search, cursor, filter, status, group string
-	limit                                                                         int
+	id, project, environment, flow, server, search, cursor, filter, status string
+	ids                                                                    []string
+	limit                                                                  int
 }
 
 func (q *request) teamHistoryPage() (any, error) {
@@ -67,9 +68,9 @@ func (q *request) teamHistoryRows(a teamHistoryAccess, h teamHistoryQuery) ([]ob
 			args = append(args, cond[1])
 		}
 	}
-	if h.group != "" {
-		sqlText += " and coalesce(m.batch_id,e.id,r.id)=?"
-		args = append(args, h.group)
+	if len(h.ids) > 0 {
+		sqlText += " and r.id in (" + q.listParam() + ")"
+		args = append(args, encode(h.ids))
 	}
 	switch h.filter {
 	case "":

@@ -597,6 +597,7 @@ export function App() {
         <div className="access-topbar">
           <a href="#/" aria-label="返回工作台"><Brand /></a>
           <div className="heading-actions">
+            <NotificationBell key={user.id} active={routePath === '/notifications'} />
             <strong>{user.username} · {userRoleNames[user.role]}</strong>
             <a href="#/account/password" className="text-link">修改密码</a>
             <button className="text-button" disabled={loggingOut} onClick={() => void logout()}>
@@ -606,7 +607,10 @@ export function App() {
         </div>
         <ErrorBanner error={error} />
         <Suspense fallback={<Loading />}>
-          {routePath === '/account/password' ? changePassword : <AccessWorkspace user={user} />}
+          {routePath === '/account/password' ? changePassword
+            : routePath === '/notifications' ? <NotificationPage restricted runId={params.get('run')} />
+            : routePath === '/account/notifications' ? <NotificationPreferencesPage restricted />
+            : <AccessWorkspace user={user} />}
         </Suspense>
       </main>
     );
@@ -764,7 +768,7 @@ export function App() {
   else if (routePath === '/settings/backups') page = <BackupsPage user={user} />;
   else if (routePath === '/settings/users') page = <UsersPage user={user} />;
   else if (routePath === '/settings/smtp') page = <NotificationSmtpPage user={user} />;
-  else if (routePath === '/notifications') page = <NotificationPage />;
+  else if (routePath === '/notifications') page = <NotificationPage runId={params.get('run')} />;
   else if (routePath === '/account/notifications') page = <NotificationPreferencesPage />;
   else if (routePath === '/account/password') page = changePassword;
   else if (routePath === '/ai') page = <Loading />;
