@@ -328,6 +328,9 @@ func validateFlowActions(flow Object, ordered []Object) Object {
 		if reason != "" {
 			return fail("stepVersion", reason)
 		}
+		if why := WaitProblem(node, publicationMap(config["scheduling"])["timeoutSeconds"]); why != "" {
+			return fail("operation", why)
+		}
 		if step.Historical {
 			return fail("operation", "当前简化流程尚未支持此动作")
 		}

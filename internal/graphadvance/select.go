@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -125,6 +126,11 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 				return nil, ErrUnsupported
 			}
 			r.end = id
+		case "CONFIRM", "ITERATE":
+			if graphdraft.WaitProblem(node, obj(simple["scheduling"])["timeoutSeconds"]) != "" {
+				return nil, ErrUnsupported
+			}
+			r.pending[id] = true
 		case "DELAY":
 			if seconds(node["delaySeconds"], 86400) == 0 {
 				return nil, ErrUnsupported
@@ -163,6 +169,13 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 	for _, edge := range list(flow["edges"]) {
 		e := obj(edge)
 		r.edges = append(r.edges, flowruntime.Edge{From: text(e["from"]), To: text(e["to"]), When: text(e["when"])})
+	}
+	for _, n := range nodes {
+		for _, outlet := range flowsteps.Outlets(n.Type) {
+			if !slices.ContainsFunc(r.edges, func(edge flowruntime.Edge) bool { return edge.From == n.ID && edge.When == outlet }) {
+				return nil, ErrUnsupported
+			}
+		}
 	}
 	r.graph = nodes
 	err = r.reselect()

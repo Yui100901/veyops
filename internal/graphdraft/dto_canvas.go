@@ -83,6 +83,14 @@ func dtoOperation(v any) *Issue {
 var dtoReservedNodeType = dtoOneOf("START", "END", "CONDITION", "SWITCH", "FUNCTION")
 
 var dtoNode = dtoObject("id name type", dtoFields{
+	"confirmation": dtoObject("prompt role timeoutSeconds", dtoFields{
+		"prompt": dtoNotBlank(500), "role": dtoOneOf("ADMIN", "OPERATOR"), "independent": dtoBool, "timeoutSeconds": dtoInt(1, 604800), "userIds": dtoUnique(1, 20, dtoID),
+	}),
+	"iteration": dtoObject("maxAttempts intervalSeconds probe key op value", dtoFields{
+		"maxAttempts": dtoInt(1, flowsteps.MaxRounds), "intervalSeconds": dtoInt(1, 3600),
+		"probe": dtoObject("type", dtoFields{"type": dtoOperation, "stepVersion": dtoInt(1, 2147483647), "settings": dtoRecord}),
+		"items": dtoList(1, flowsteps.MaxRounds, dtoAny), "key": dtoVariable, "op": dtoOneOf("EQ", "NE", "GT", "GTE", "LT", "LTE"), "value": dtoText(0, 500),
+	}),
 	"reads":    dtoList(0, 16, dtoObject("as from key type onMissing", dtoFields{"as": dtoVariable, "from": dtoOneOf("STEP", "PARAMETER", "PROJECT", "EVENT", "SYSTEM"), "key": dtoVariable, "nodeId": dtoID, "type": dtoOneOf("TEXT", "NUMBER", "BOOLEAN"), "onMissing": dtoOneOf("FAIL", "OMIT", "ROUTE")})),
 	"settings": dtoRecord, "stepVersion": dtoInt(1, 2147483647),
 	"id": dtoID, "name": dtoName, "model": dtoModel, "referenceName": dtoReference,

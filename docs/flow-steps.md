@@ -43,3 +43,19 @@
 条件节点将单个引用绑定到 `value`，使用多路规则的 `op` 选择 EQ、NE、GT、GTE、LT、LTE 或 QUALITY。只有数值能比较大小。默认出口仅接收有效且未命中规则的值。FAIL 立即停止，ROUTE 按 MISSING、STALE、SKIPPED、FAILED 或 UNKNOWN 明确分流，没有匹配的异常出口时停止。日志、结束输出和可选的普通步骤输入可选择 OMIT 省略缺值。日志不插入凭据，运行时引用不能拼入远端脚本。
 
 预览保留所有可能出口。生产者完成后，运行器在一次事务内保存本次输入、质量和分支。恢复时只沿已记录的出口继续。节点详情的 `readEvidence` 可核对这次判断，结束节点的命名结果位于 `outputs`。浏览器脚本 `tools/platform/runtime-values.cjs` 验证高温、正常和缺测路径。
+
+## 人工确认和有界检查
+
+在开始节点设置整链超时，拖入控制节点并连好每个出口。执行记录里可查看当前事项、决定依据和每轮检查的时间。等待期间不占用任务执行槽位。取消整条执行链会停止后续派发，与选择某个控制出口的效果不同。
+
+- `CONFIRM` 的 `confirmation` 必填 `prompt`、`role`（ADMIN 或 OPERATOR）和 `timeoutSeconds`（1 至 604800）。`independent` 排除本次发起人，`userIds` 是进一步限制的名单，管理员也须符合。出口为 `CASE:CONFIRM`、`CASE:REJECT`、`CASE:CANCEL`、`CASE:TIMEOUT`。超时由平台裁定。
+- 处理人从本次步骤的输出取得 `scopeHash`，向 `POST /projects/{project}/execution-graph/runs/{run}/nodes/{node}/confirm` 提交 `expectedScopeHash`、`decision`（CONFIRM、REJECT 或 CANCEL）和不含凭据的 `reason`。服务端在事务内复查账号、事项、角色和期限，已处理或超时的请求返回冲突。普通决定只能选中出口，生产发布仍需单独审批。
+- `ITERATE` 的 `iteration` 仅允许调用无副作用的只读检查。填写 1 至 20 次、1 至 3600 秒间隔及开始节点的整链截止时间。指定 `items` 时列表长度等于次数上限，每轮取一个普通标量。达到条件走 `CASE:MET`，耗尽走 `CASE:EXHAUSTED`。检查失败停止执行，图中仍禁止回边。重启读取已提交轮次和下次唤醒时间，不能用迭代复发外部动作。
+
+例如，三次读数中第二次首次达到 30，输出 `matched=true` 和 `attempts=2`。
+
+```json
+{"iteration":{"probe":{"type":"NUMBER_VALUE"},"items":[26,32.5,33],"key":"value","op":"GTE","value":"30","maxAttempts":3,"intervalSeconds":1}}
+```
+
+`tools/platform/wait-controls.cjs` 在 SQLite、PostgreSQL 的临时实例上验证进程重启、确认、拒绝、超时及迭代恢复。

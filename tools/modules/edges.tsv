@@ -163,6 +163,7 @@ import	internal/control/git_ssh.go	delivery	secrets	credentials	secrets.API	2	1
 import	internal/control/graph_build_grants.go	delivery	runledger	flows	runledger.API	5	1
 import	internal/control/graph_build_grants.go	delivery	taskworker	core	taskworker.API	10	1
 import	internal/control/graph_candidate.go	flows	graphdraft	flows	graphdraft.API	5	1
+import	internal/control/graph_confirmation.go	flows	graphadvance	flows	graphadvance.API	5	1
 import	internal/control/graph_custom_bindings.go	flows	graphdraft	flows	graphdraft.API	5	1
 import	internal/control/graph_custom_directories.go	flows	graphdraft	flows	graphdraft.API	5	1
 import	internal/control/graph_custom_templates.go	flows	graphdraft	flows	graphdraft.API	5	1
@@ -194,6 +195,7 @@ import	internal/control/graph_release_check.go	delivery	release	delivery	release
 import	internal/control/graph_release_check.go	delivery	transport	core	transport.API	10	1
 import	internal/control/graph_run_commands.go	flows	graphadvance	flows	graphadvance.API	5	1
 import	internal/control/graph_run_commands.go	flows	rundecision	flows	rundecision.API	5	1
+import	internal/control/graph_run_detail.go	flows	flowsteps	flows	flowsteps.API	5	1
 import	internal/control/graph_run_parameters.go	flows	flowsteps	flows	flowsteps.API	5	1
 import	internal/control/graph_run_parameters.go	flows	graphdraft	flows	graphdraft.API	5	1
 import	internal/control/graph_run_service.go	flows	taskworker	core	taskworker.API	10	1
@@ -396,7 +398,9 @@ import	internal/graphadvance/commands.go	flows	flowruntime	flows	flowruntime.API
 import	internal/graphadvance/commands.go	flows	runledger	flows	runledger.API	5	1
 import	internal/graphadvance/commands.go	flows	taskworker	core	taskworker.API	10	1
 import	internal/graphadvance/commands.go	flows	workspace	delivery	workspace.API	5	1
+import	internal/graphadvance/confirmation.go	flows	flowsteps	flows	flowsteps.API	5	1
 import	internal/graphadvance/decisions.go	flows	deliveryexec	delivery	deliveryexec.API	5	1
+import	internal/graphadvance/iteration.go	flows	flowsteps	flows	flowsteps.API	5	1
 import	internal/graphadvance/paths.go	flows	taskworker	core	taskworker.API	10	1
 import	internal/graphadvance/programs.go	flows	buildreport	delivery	buildreport.API	5	1
 import	internal/graphadvance/programs.go	flows	depcache	delivery	depcache.API	5	1
@@ -417,12 +421,14 @@ import	internal/graphadvance/source_review.go	flows	deliveryexec	delivery	delive
 import	internal/graphadvance/source_review.go	flows	taskworker	core	taskworker.API	10	1
 import	internal/graphadvance/values.go	flows	flowruntime	flows	flowruntime.API	5	1
 import	internal/graphadvance/values.go	flows	flowsteps	flows	flowsteps.API	5	1
+import	internal/graphdraft/compile.go	flows	flowsteps	flows	flowsteps.API	5	1
 import	internal/graphdraft/dto_canvas.go	flows	flowsteps	flows	flowsteps.API	5	1
 import	internal/graphdraft/fields.go	flows	flowsteps	flows	flowsteps.API	5	1
 import	internal/graphdraft/parameters.go	flows	flowsteps	flows	flowsteps.API	5	1
 import	internal/graphdraft/validation.go	flows	flowsteps	flows	flowsteps.API	5	1
 import	internal/graphdraft/validation_inputs.go	flows	flowsteps	flows	flowsteps.API	5	1
 import	internal/graphdraft/values.go	flows	flowsteps	flows	flowsteps.API	5	1
+import	internal/graphdraft/waits.go	flows	flowsteps	flows	flowsteps.API	5	1
 import	internal/imagearchive/upload.go	containers	tasklog	core	tasklog.API	10	1
 import	internal/imagebuild/build.go	delivery	dockerendpoint	containers	dockerendpoint.API	10	1
 import	internal/imagebuild/build.go	delivery	dockerinventory	containers	dockerinventory.API	10	1
@@ -1529,6 +1535,8 @@ read	internal/graphadvance/commands.go#enqueueCommand	flows	servers	servers	serv
 read	internal/graphadvance/commands.go#enqueueCommand	flows	users	access	access.Query	2	1
 read	internal/graphadvance/commands.go#observeCommand	flows	task_steps	core	core.Query	10	1
 read	internal/graphadvance/commands.go#observeCommand	flows	tasks	core	core.Query	10	2
+read	internal/graphadvance/confirmation.go#Confirm	flows	system_settings	core	core.Query	10	1
+read	internal/graphadvance/confirmation.go#Confirm	flows	users	access	access.Query	2	1
 read	internal/graphadvance/deadline.go#enforceDeadline	flows	audit_logs	core	core.Query	10	1
 read	internal/graphadvance/decisions.go#Decide	flows	users	access	access.Query	2	1
 read	internal/graphadvance/paths.go#captureResult	flows	artifacts	delivery	delivery.Query	5	2

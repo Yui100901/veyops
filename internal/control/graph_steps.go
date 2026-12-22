@@ -42,6 +42,10 @@ func (q *request) stepIssues(scope object, launch bool) []object {
 			n := obj(raw)
 			step, reason := flowsteps.Resolve(n, q.api.Plan.Has)
 			fieldID := "stepVersion"
+			if reason == "" && step.Type == "ITERATE" && n["iteration"] != nil {
+				_, reason = flowsteps.Probe(obj(n["iteration"]), q.api.Plan.Has)
+				fieldID = "iteration"
+			}
 			if reason == "" && launch {
 				if step.Historical {
 					reason = "请移除旧受管发布节点，使用命令节点设置部署和检查"

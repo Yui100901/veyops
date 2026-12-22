@@ -187,6 +187,18 @@ func (run *execution) step(ctx context.Context, tx *sql.Tx, n *nodeRun, now int6
 		return run.observeChild(ctx, tx, n, now)
 	}
 	if run.status == "CANCEL_REQUESTED" {
+		if n.status == "WAITING" && (n.kind == "CONFIRM" || n.kind == "ITERATE") {
+			out, err := n.waitingOutput()
+			if err != nil {
+				return err
+			}
+			state := "CANCELLED"
+			if run.timedOut {
+				state = "TIMED_OUT"
+			}
+			out["stopReason"] = state
+			return n.write(ctx, tx, state, "整链已停止，保留等待记录。", out, n.started, at, nil)
+		}
 		if n.kind == "END" && run.workspace.Valid {
 			return run.interruptedWorkspace(ctx, tx, n, now)
 		}
@@ -220,6 +232,10 @@ func (run *execution) step(ctx context.Context, tx *sql.Tx, n *nodeRun, now int6
 		return n.write(ctx, tx, "FAILED", "运行时输入缺测、失效或不符合声明。", object{"_reads": reads}, at, at, nil)
 	}
 	switch step.Handler {
+	case "CONFIRM":
+		return run.waitConfirmation(ctx, tx, n, def, now)
+	case "ITERATE":
+		return run.iterate(ctx, tx, n, def, now)
 	case "PURE":
 		args := maps.Clone(values)
 		maps.Copy(args, obj(def["settings"]))

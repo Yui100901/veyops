@@ -59,6 +59,8 @@ const icons = {
   CONDITION: GitBranch,
   SWITCH: ListTree,
   DELAY: Clock3,
+  CONFIRM: ShieldCheck,
+  ITERATE: RotateCcw,
   APPROVAL: ShieldCheck,
   PARALLEL: GitFork,
   JOIN: GitMerge,

@@ -369,6 +369,13 @@ func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project strin
 			return nil, ErrUnsupported
 		}
 	}
+	for _, def := range run.route.nodes {
+		if def["type"] == "ITERATE" {
+			if _, why := flowsteps.Probe(obj(def["iteration"]), r.HasModule); why != "" {
+				return nil, ErrUnsupported
+			}
+		}
+	}
 	if program := run.route.commands; program != nil {
 		run.marker = text(snapshot["commandToken"])
 		if u, err := uuid.Parse(run.marker); err != nil || u.String() != run.marker {
@@ -465,7 +472,7 @@ func (n *nodeRun) valid() bool {
 		return n.child.Valid && n.status == "WAITING"
 	}
 	if n.status == "WAITING" {
-		return n.started.Valid && (n.kind == "APPROVAL" || n.kind == "SOURCE_REVIEW" || n.kind == "DELAY")
+		return n.started.Valid && (n.kind == "APPROVAL" || n.kind == "SOURCE_REVIEW" || n.kind == "DELAY" || n.kind == "CONFIRM" || n.kind == "ITERATE")
 	}
 	return n.status == "PENDING"
 }

@@ -454,7 +454,7 @@ func (p *controlRunPlan) previewData(in graphStart) object {
 					"mode": firstValue(plan["dependencyCache"], "USE"), "usedBytes": depcache.Usage(taskLogDir(), bucket, now()), "maxMiB": c.MaxMiB, "expireDays": c.Days})
 			}
 		}
-		if n["type"] == "SOURCE_REVIEW" {
+		if n["type"] == "SOURCE_REVIEW" || n["type"] == "CONFIRM" {
 			gates = append(gates, object{"kind": n["type"], "nodeId": id, "flowId": in.flowID, "name": n["name"]})
 		}
 		if n["type"] == "SHELL" || n["type"] == "CHECK" || n["type"] == "BUILD" {

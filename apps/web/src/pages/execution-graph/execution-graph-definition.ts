@@ -4,6 +4,8 @@ import type { SimplifiedFinish, SimplifiedStart, simplifiedModel } from './simpl
 export const graphNodeLabels = {
   START: '开始',
   LOG: '记录日志',
+  CONFIRM: '人工确认',
+  ITERATE: '有界检查',
   CHECKOUT: '代码拉取',
   LOAD_ENV: '加载变量文件',
   SHELL: 'Shell 脚本',
@@ -37,6 +39,8 @@ export const graphOperations = Object.keys(graphNodeLabels).filter(
       'CONDITION',
       'SWITCH',
       'LOG',
+      'CONFIRM',
+      'ITERATE',
       'REGISTER_ARTIFACT',
       'PARALLEL',
       'JOIN',
@@ -323,7 +327,29 @@ export type GraphEnvironmentSetSummary = { id: string; name: string; revision: n
 
 type GraphComparisonSource = { parameterKey?: string; targetFact?: 'OS' | 'PACKAGE_MANAGER' };
 
+export type Confirmation = {
+  prompt: string;
+  role: 'ADMIN' | 'OPERATOR';
+  timeoutSeconds: number;
+  independent?: boolean;
+  userIds?: string[];
+};
+export type Iteration = {
+  maxAttempts: number;
+  intervalSeconds: number;
+  probe: {
+    type: string;
+    stepVersion: number;
+    settings?: Record<string, number | string | boolean>;
+  };
+  items?: (number | string | boolean)[];
+  key: string;
+  op: Exclude<Comparison, 'QUALITY'>;
+  value: string;
+};
 export interface GraphNode {
+  confirmation?: Confirmation;
+  iteration?: Iteration;
   reads?: RuntimeRead[];
   stepVersion?: number;
   settings?: Record<string, string | number | boolean>;
@@ -491,7 +517,7 @@ export function isReleaseNode(node: { type: string; operation?: GraphOperation }
 
 export function graphDynamicOutlets(node: GraphNode, edges: readonly GraphEdge[]) {
   return (
-    ['CONDITION', 'SWITCH', 'PARALLEL'].includes(effectiveNodeType(node)) ||
+    ['CONDITION', 'SWITCH', 'PARALLEL', 'ITERATE', 'CONFIRM'].includes(effectiveNodeType(node)) ||
     (isReleaseNode(node) &&
       edges.some(({ when }) => when === 'SUCCESS' || when === 'PARTIAL_SUCCESS'))
   );
@@ -500,6 +526,18 @@ export function graphDynamicOutlets(node: GraphNode, edges: readonly GraphEdge[]
 export function branchOptions(
   node?: GraphNode,
 ): { value: NonNullable<GraphEdge['when']>; label: string }[] {
+  if (node && effectiveNodeType(node) === 'CONFIRM')
+    return [
+      { value: 'CASE:CONFIRM', label: '确认' },
+      { value: 'CASE:REJECT', label: '拒绝' },
+      { value: 'CASE:TIMEOUT', label: '超时' },
+      { value: 'CASE:CANCEL', label: '取消确认' },
+    ];
+  if (node && effectiveNodeType(node) === 'ITERATE')
+    return [
+      { value: 'CASE:MET', label: '条件满足' },
+      { value: 'CASE:EXHAUSTED', label: '达到上限' },
+    ];
   if (node && isReleaseNode(node))
     return [
       { value: 'SUCCESS', label: '全部发布成功' },

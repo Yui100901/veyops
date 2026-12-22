@@ -55,6 +55,7 @@ import {
 import { GraphVersionTools } from './ExecutionGraphVersions';
 import { effectiveNodeType, graphNodeTypeLabel, isReleaseNode } from './execution-graph-definition';
 import { StepCatalog, useStepCatalog, unavailableSteps, StepFields, stepOf } from './StepProvider';
+import { WaitSettings } from './WaitSettings';
 import { RuntimeReads } from './RuntimeReads';
 import { GraphResourceContext } from './graph-resource-context';
 import type {
@@ -1769,7 +1770,9 @@ function PublishedNodes({
                     {msg}
                   </p>
                 ))}
-                {stepOf(catalog.data, inspectedNode)?.editor === 'FIELDS' ? (
+                {stepOf(catalog.data, inspectedNode)?.editor === 'WAIT' ? (
+                  <WaitSettings node={inspectedNode} />
+                ) : stepOf(catalog.data, inspectedNode)?.editor === 'FIELDS' ? (
                   <StepFields node={inspectedNode} />
                 ) : simplified && inspectedNode.type === 'START' ? (
                   <SimplifiedStartSettings

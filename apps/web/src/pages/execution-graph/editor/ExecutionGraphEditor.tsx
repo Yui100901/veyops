@@ -58,6 +58,7 @@ import {
   SimplifiedStartSettings,
   SimplifiedText,
 } from './SimplifiedFlowSettings';
+import { WaitSettings } from '../WaitSettings';
 import { RuntimeReads, RuleEditor } from '../RuntimeReads';
 import { StepFields, useStepCatalog, stepOf } from '../StepProvider';
 import { graphPaletteGroups, simplifiedModel, simplifiedNodeLabel } from '../simplified-flow';
@@ -1104,6 +1105,9 @@ export function ProjectGraphEditor({
               <div className="graph-palette-more">
                 {context === 'project' && (
                   <div className="graph-palette-group">
+                    <h4>人工与迭代</h4>
+                    {paletteButton('CONFIRM')}
+                    {paletteButton('ITERATE')}
                     <h4>数据与日志</h4>
                     {paletteButton('LOG')}
                     {fields?.map((s) => paletteButton(s.type))}
@@ -1421,7 +1425,9 @@ export function ProjectGraphEditor({
                     patch={canEdit ? patch : undefined}
                   />
                 )}
-                {stepOf(catalog.data, inspected)?.editor === 'FIELDS' ? (
+                {stepOf(catalog.data, inspected)?.editor === 'WAIT' ? (
+                  <WaitSettings node={inspected} patch={canEdit ? patch : undefined} />
+                ) : stepOf(catalog.data, inspected)?.editor === 'FIELDS' ? (
                   <StepFields node={inspected} patch={canEdit ? patch : undefined} />
                 ) : isFunction && effectiveNodeType(inspected) !== 'LOG' ? (
                   <SimplifiedActionSettings
@@ -2179,6 +2185,8 @@ function changeOperation(
     moduleId: undefined,
     moduleVersion: undefined,
     stepVersion: undefined,
+    iteration: undefined,
+    confirmation: undefined,
     reads: undefined,
     settings: undefined,
     message: next.message,

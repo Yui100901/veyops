@@ -127,10 +127,32 @@ func dtoNodeIssue(n Object, field, message string) *Issue {
 	return issue
 }
 
+func validProbeValue(v any) bool {
+	return flowsteps.Scalar("NUMBER", v) || flowsteps.Scalar("BOOLEAN", v) || flowsteps.Scalar("TEXT", v) && !flowsteps.Sensitive(v) && !hasPlainCredential(v.(string))
+}
+
 func checkSimplifiedFields(n Object) error {
 	step, reason := flowsteps.Resolve(n, nil)
 	if reason != "" {
 		return dtoNodeIssue(n, "stepVersion", reason)
+	}
+	if c := publicationMap(n["confirmation"]); c != nil && flowsteps.Sensitive(c["prompt"]) {
+		return dtoNodeIssue(n, "confirmation", "请移除敏感内容")
+	}
+	if c := publicationMap(n["iteration"]); c != nil {
+		for _, v := range list(c, "items") {
+			if !validProbeValue(v) {
+				return dtoNodeIssue(n, "iteration", "请移除敏感内容")
+			}
+		}
+		if flowsteps.Sensitive(c["value"]) {
+			return dtoNodeIssue(n, "iteration", "请移除敏感内容")
+		}
+		for _, v := range publicationMap(publicationMap(c["probe"])["settings"]) {
+			if !validProbeValue(v) {
+				return dtoNodeIssue(n, "iteration", "请移除敏感内容")
+			}
+		}
 	}
 	if msg := step.CheckSettings(n, false); msg != "" {
 		return dtoNodeIssue(n, "settings", msg)

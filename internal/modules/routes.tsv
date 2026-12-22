@@ -303,6 +303,7 @@ flows	POST /api/v1/projects/{project}/execution-graph/flows/{flow}/run-targets	G
 flows	POST /api/v1/projects/{project}/execution-graph/publication-impact	GO_CONTROL_MODULES=execution-graphs
 flows	POST /api/v1/projects/{project}/execution-graph/publish	GO_CONTROL_MODULES=execution-graphs
 flows	POST /api/v1/projects/{project}/execution-graph/runs/{run}/cancel	GO_CONTROL_MODULES=execution-graphs
+flows	POST /api/v1/projects/{project}/execution-graph/runs/{run}/nodes/{node}/confirm	GO_CONTROL_MODULES=execution-graphs
 flows	POST /api/v1/projects/{project}/execution-graph/runs/{run}/nodes/{node}/decision	GO_CONTROL_MODULES=execution-graphs
 flows	POST /api/v1/projects/{project}/execution-graph/triggers	GO_CONTROL_MODULES=execution-graphs
 flows	POST /api/v1/projects/{project}/execution-graph/triggers/preflight	GO_CONTROL_MODULES=execution-graphs

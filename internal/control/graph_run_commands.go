@@ -28,6 +28,7 @@ func (a *API) graphRunCommandRoutes(r chi.Router) {
 	register("/batches/{batch}/members/{run}/retry", operator, (*request).retryGraphMember)
 	register("/runs/{run}/cancel", operator, (*request).cancelGraphRun)
 	register("/runs/{run}/nodes/{node}/decision", admin, (*request).decideGraphRun)
+	register("/runs/{run}/nodes/{node}/confirm", operator, (*request).confirmGraphRun)
 }
 
 func (a *API) graphRunner() *graphadvance.Runner {
@@ -128,6 +129,7 @@ func (q *request) decideGraphRun() (any, error) {
 	node := chi.URLParam(q.Request, "node")
 	runner := graphadvance.New(q.api.Database)
 	runner.Guard = q.graphCommandGuard(admin)
+	runner.HasModule = q.api.Plan.Has
 	runner.Wake = q.api.graphRunner().Wake
 	if err := graphCommandError(runner.Decide(q.Context(), q.user.ID, project, run, node, decision, hash)); err != nil {
 		return nil, err

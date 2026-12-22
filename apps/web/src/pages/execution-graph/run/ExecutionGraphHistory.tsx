@@ -1,3 +1,4 @@
+import { WaitReceipt } from '../WaitSettings';
 import { ReadReceipt } from '../RuntimeReads';
 import type { ReadEvidence } from '../execution-graph-definition';
 import { StepFields } from '../StepProvider';
@@ -78,6 +79,7 @@ import './execution-graph-history.css';
 import '../execution-graph.css';
 
 interface RunNode {
+  canConfirm?: boolean;
   nodeId: string;
   name: string;
   type: string;
@@ -1164,6 +1166,14 @@ export function ExecutionGraphRunDetails({
                               )}
                             </dl>
                           </details>
+                        )}
+                        {(n.type === 'CONFIRM' || n.type === 'ITERATE') && nodeDefinition && (
+                          <WaitReceipt
+                            path={path}
+                            node={nodeDefinition}
+                            entry={n}
+                            reload={run.reload}
+                          />
                         )}
                         {n.type === 'DELAY' && n.status === 'WAITING' && n.output?.wakeAt && (
                           <p>计划恢复 · {formatTime(n.output.wakeAt)}</p>
