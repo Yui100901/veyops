@@ -304,6 +304,9 @@ func serve(ctx context.Context, standalone bool) error {
 			if modules["notification-mail"] {
 				worker.Maintenance = append(worker.Maintenance, periodicScan(5*time.Second, api.AdvanceNotificationMail))
 			}
+			if modules["servers"] {
+				worker.Maintenance = append(worker.Maintenance, periodicScan(time.Minute, api.NodeReportSweep(queue.CheckOwner)))
+			}
 			if modules["operation-schedules"] {
 				worker.Maintenance = append(worker.Maintenance, periodicScan(time.Second, api.AdvanceOperationSchedules))
 			}

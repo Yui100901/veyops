@@ -545,3 +545,47 @@
   overflow-wrap: anywhere;
   user-select: all;
 }
+.node-sample.STALE {
+  color: #9f501c;
+}
+.node-reading {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: linear-gradient(155deg, #f4fbf8, #fff);
+  padding: 14px 16px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.node-reading strong {
+  font-size: 22px;
+}
+.node-reading svg {
+  color: var(--accent-dark);
+  width: 100%;
+  max-height: 110px;
+}
+.node-reports small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.node-report-log {
+  max-height: 280px;
+  overflow: auto;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.node-report-log .node-line {
+  border-top: 1px solid var(--border);
+  padding: 9px 0;
+}
+.node-report-log small {
+  display: block;
+  margin-top: 4px;
+}
+.node-reports select {
+  width: auto;
+  max-width: 100%;
+}

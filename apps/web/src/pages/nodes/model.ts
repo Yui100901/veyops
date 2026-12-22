@@ -42,6 +42,15 @@ export type Binding = Capability & {
   reason?: string;
   intervalSeconds?: number;
 };
+export type Freshness = 'NEVER' | 'FRESH' | 'STALE';
+export type Summary = VersionRef & {
+  key: string;
+  label: string;
+  unit: string;
+  value?: Value | null;
+  freshness: Freshness;
+  observedAt?: number;
+};
 export type NodeRow = Named & {
   description: string;
   tags: string[];
@@ -53,6 +62,7 @@ export type NodeRow = Named & {
   categoryName: string;
   categoryId: string;
   groups: Named[];
+  summary?: Summary[];
   lastContactAt?: number | null;
   host?: string;
   connectionStatus?: string;

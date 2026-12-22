@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Cpu, Radio, Search, Server } from 'lucide-react';
 import { formatTime, navigate, useResource } from '../../api';
 import { Empty, ErrorBanner, Field, Loading } from '../../components';
+import { ReportSummary } from './NodeReports';
 import { GroupBanner } from './NodeGroups';
 import { parseTags, type Catalog, type NodeGroup, type NodeRow, type Page } from './model';
 
@@ -185,11 +186,13 @@ function DirectoryRow({ node: n, params }: { node: NodeRow; params: URLSearchPar
       <div className="node-last">
         <span>{n.lastContactAt ? formatTime(n.lastContactAt) : '暂无通信'}</span>
         <small>
-          {n.typeId === 'server'
-            ? ({ ONLINE: '连接正常', OFFLINE: '连接失败', UNKNOWN: '待检测' }[
-                n.connectionStatus ?? 'UNKNOWN'
-              ] ?? '待检测')
-            : '等待上报'}
+          {n.typeId === 'server' ? (
+            ({ ONLINE: '连接正常', OFFLINE: '连接失败', UNKNOWN: '待检测' }[
+              n.connectionStatus ?? 'UNKNOWN'
+            ] ?? '待检测')
+          ) : (
+            <ReportSummary summary={n.summary} />
+          )}
         </small>
       </div>
       <a
@@ -216,7 +219,7 @@ export function Directory({
   const query = new URLSearchParams();
   for (const key of ['q', 'categoryId', 'typeId', 'tag', 'state', 'groupId', 'page', 'pageSize'])
     for (const value of params.getAll(key)) if (value) query.append(key, value);
-  const { data, loading, error, reload } = useResource<Page>('/nodes?' + query);
+  const { data, loading, error, reload } = useResource<Page>('/nodes?' + query, 30000);
   const group = groups.find((g) => g.id === params.get('groupId'));
   const missing = !!params.get('groupId') && params.get('groupId') !== 'ungrouped' && !group;
   const size = data?.pageSize ?? 30;
