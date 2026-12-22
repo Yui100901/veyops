@@ -3,6 +3,8 @@ package control
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/Yui100901/veyops/internal/flowsteps"
 	"github.com/Yui100901/veyops/internal/graphdraft"
@@ -22,6 +24,19 @@ func (q *request) graphStepCatalog() (any, error) {
 	}
 	catalog["steps"] = flowsteps.Catalog(func(module string) bool { return q.api.Plan.Has(module) && (module != "delivery" || ws.Delivery) })
 	catalog["eventFields"] = flowsteps.EventFields
+	if set, e := q.sceneSet(q.graphProject(), ""); e != nil {
+		return nil, e
+	} else if len(set.Roles) > 0 {
+		catalog["sceneRoles"] = set.Roles
+		list := []object{}
+		for _, inst := range set.Instances {
+			if slices.Contains(inst.Users, q.user.ID) {
+				list = append(list, object{"id": inst.ID, "name": inst.Name, "revision": inst.Revision})
+			}
+		}
+		slices.SortFunc(list, func(a, b object) int { return strings.Compare(field(a, "id"), field(b, "id")) })
+		catalog["scenes"] = list
+	}
 	ordinary, err := q.rows("select key from project_variables where project_id=? and is_secret=0 and credential_id is null order by key", q.graphProject())
 	if err != nil {
 		return nil, err
@@ -57,7 +72,7 @@ func (q *request) stepIssues(scope object, launch bool) []object {
 				fieldID = "iteration"
 			}
 			if reason == "" && step.Type == "RESOURCE_ACTION" && n["resourceAction"] != nil {
-				if _, e := parseActionIntent(obj(n["resourceAction"])); e != nil {
+				if _, e := parseRoleIntent(obj(n["resourceAction"])); e != nil {
 					reason = e.Error()
 					fieldID = "resourceAction"
 				}

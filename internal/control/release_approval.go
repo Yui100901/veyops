@@ -19,6 +19,7 @@ const noIndependentReviewer = "该目标暂无申请人以外的合格审批人�
 // Only this projection is returned to browsers. The replay body is encrypted
 // separately from the review metadata and never copied into audit details.
 type approvalView struct {
+	Scene                object              `json:"scene,omitempty"`
 	HandledByMe          bool                `json:"handledByMe,omitempty"`
 	BlockedReason        string              `json:"blockedReason,omitempty"`
 	Result               *deploymentResult   `json:"result,omitempty"`
@@ -328,6 +329,9 @@ func releaseNote(b object, key string, required bool) (string, error) {
 func (r *releaseRequest) captureSources(snapshot object) {
 	r.Delivery, _ = snapshot["delivery"].(*runledger.Delivery)
 	plan := obj(snapshot["simplified"])
+	if s := obj(plan["scene"]); s != nil {
+		r.Scene = selectFields(s, "id", "name", "revision")
+	}
 	r.RuntimeInputs = items(at(plan, "environment", "runtimeInputs"))
 	for _, item := range items(plan["sources"]) {
 		if sha := field(obj(at(item, "source")), "commitSha"); objectID.MatchString(sha) {

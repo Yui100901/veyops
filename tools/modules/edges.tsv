@@ -329,6 +329,7 @@ import	internal/control/plan_runtime.go	operations	taskworker	core	taskworker.AP
 import	internal/control/product.go	core	modules	core	modules.API	10	1
 import	internal/control/project_artifact.go	projects	registryapi	containers	registryapi.API	10	1
 import	internal/control/project_reads.go	projects	catalog	resources	catalog.API	2	1
+import	internal/control/project_scene_plan.go	projects	flowsteps	flows	flowsteps.API	5	1
 import	internal/control/project_variables.go	projects	secrets	credentials	secrets.API	2	1
 import	internal/control/project_view.go	projects	catalog	resources	catalog.API	2	1
 import	internal/control/project_workspace.go	projects	flowsteps	flows	flowsteps.API	5	1
@@ -1330,6 +1331,9 @@ read	internal/control/project_recent.go#serviceGraphRuns	projects	execution_flow
 read	internal/control/project_recent.go#serviceGraphRuns	projects	execution_node_runs	flows	flows.Query	5	2
 read	internal/control/project_recent.go#serviceGraphRuns	projects	services	delivery	delivery.Query	5	1
 read	internal/control/project_recent.go#serviceGraphRuns	projects	tasks	core	core.Query	10	1
+read	internal/control/project_scene_flow.go#sceneImpact	projects	execution_graph_versions	flows	flows.Query	5	1
+read	internal/control/project_scene_flow.go#sceneImpact	projects	execution_graphs	flows	flows.Query	5	1
+read	internal/control/project_scene_flow.go#sceneImpact	projects	resource_event_consumers	events	events.Query	4	1
 read	internal/control/project_services.go#replaceServiceDefinitions	projects	project_artifact_definitions	delivery	delivery.Query	5	1
 read	internal/control/project_services.go#saveProjectService	projects	services	delivery	delivery.Query	5	3
 read	internal/control/project_variables.go#prepareProjectVar	projects	credentials	credentials	credentials.Query	2	1

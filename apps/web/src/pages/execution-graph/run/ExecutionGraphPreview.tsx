@@ -776,6 +776,15 @@ export function SimplifiedPlanDetails({
   const hasWorkspace = Boolean(source || plan.workspacePath || plan.sources?.length);
   return (
     <>
+      {plan.scene && (
+        <section className="graph-field-card">
+          <strong>场景实例 · {plan.scene.name}</strong>
+          <p>
+            {plan.scene.id} · 绑定修订 {plan.scene.revision}
+            {plan.scene.environmentName && ' · 发布环境 ' + plan.scene.environmentName}
+          </p>
+        </section>
+      )}
       {Object.entries(plan.resources ?? {}).map(
         ([id, pin]) =>
           pin.summary && (

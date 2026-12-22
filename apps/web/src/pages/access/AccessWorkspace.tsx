@@ -280,6 +280,14 @@ function RunDialog({
     recovery?.serverId ?? (servers.length === 1 ? servers[0].id : ''),
   );
   const flow = flows.find((f) => f.id === flowId);
+  const [sceneId, setScene] = useState('');
+  const choices =
+    flow?.scenes?.filter(
+      (s) =>
+        (!s.environmentId || s.environmentId === env.id) &&
+        (!s.serverId || s.serverId === serverId),
+    ) ?? [];
+  const missingScene = flow?.requiresScene && !choices.some((s) => s.id === sceneId);
   const [value, setValue] = useState('');
   const [reason, setReason] = useState('');
   const [artifacts, setArtifacts] = useState<Record<string, ScopedVersion | undefined>>({});
@@ -306,6 +314,7 @@ function RunDialog({
       busy ||
       !flow ||
       !serverId ||
+      missingScene ||
       invalidArtifacts ||
       (preview?.protected && (!!preview.approvalBlockedReason || !reason.trim()))
     )
@@ -318,6 +327,7 @@ function RunDialog({
       serverId,
       version: flow.version,
       inputs: {
+        sceneId: flow.requiresScene ? sceneId : undefined,
         value: value || undefined,
         parameters: {
           ...parameters,
@@ -391,6 +401,7 @@ function RunDialog({
           !readOnly &&
           (!flow ||
             !serverId ||
+            missingScene ||
             invalidArtifacts ||
             (preview?.protected && (!!preview.approvalBlockedReason || !reason.trim())))
         }
@@ -411,6 +422,7 @@ function RunDialog({
               setArgs({});
               setArtifacts({});
               setValue('');
+              setScene('');
               setFlow(e.target.value);
             }}
           >
@@ -428,6 +440,7 @@ function RunDialog({
             value={serverId}
             disabled={!!recovery || busy || !!preview}
             onChange={(e) => {
+              setScene('');
               setServer(e.target.value);
               setArtifacts({});
             }}
@@ -440,6 +453,23 @@ function RunDialog({
             ))}
           </select>
         </Field>
+        {!readOnly && flow?.requiresScene && (
+          <Field label="场景实例">
+            <select
+              value={sceneId}
+              required
+              disabled={busy || !!preview}
+              onChange={(e) => setScene(e.target.value)}
+            >
+              <option value="">选择与当前目标匹配的实例</option>
+              {choices.map((s) => (
+                <option value={s.id} key={s.id}>
+                  {s.name} · {s.id} · 修订 {s.revision}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
         {!preview &&
           !readOnly &&
           flow?.parameters?.map((p) => (

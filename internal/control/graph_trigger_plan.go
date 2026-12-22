@@ -51,6 +51,10 @@ func (q *request) checkUpstream(r *graphRule, def object) error {
 // workspace, variables or selected flow invalidate the saved automatic approval.
 func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (graphStart, []*controlRunPlan, string, error) {
 	in := graphStart{project: r.project, flowID: r.flow, version: r.version, triggerType: r.kind, triggerRule: r.id, ruleVersion: r.updated, inputs: object{}}
+	if r.kind == flowEventKind && r.sceneID != "" {
+		in.inputs["sceneId"] = r.sceneID
+		in.sceneSource = true
+	}
 	if v := firstValue(meta["value"], r.cfg["inputValue"]); v != nil {
 		in.inputs["value"] = v
 	}

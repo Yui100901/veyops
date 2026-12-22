@@ -12,6 +12,7 @@ export const projectCreationPath = '/projects/new';
 export const projectEntries = {
   overview: '概览',
   links: '资源',
+  scenes: '场景',
   graph: '执行图',
   triggers: '触发器',
   variables: '变量',

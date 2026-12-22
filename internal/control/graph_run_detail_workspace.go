@@ -28,7 +28,7 @@ func (q *request) graphRunArtifacts(project, run string) ([]object, error) {
 }
 
 func publicRunPlan(row, flow, plan object, nodes, artifacts []object) object {
-	out := selectFields(plan, "resources","dotenv", "environmentEntries", "finish", "pathArtifacts")
+	out := selectFields(plan, "scene", "resources", "dotenv", "environmentEntries", "finish", "pathArtifacts")
 	placement := obj(plan["placement"])
 	out["location"] = placement["location"]
 	if placement["location"] == "PLATFORM" {

@@ -36,6 +36,7 @@ export function Baseline({ value }: { value: DeploymentBaseline }) {
   );
 }
 type Approval = {
+  scene?: { id: string; name: string; revision: number };
   flowId: string;
   serverId: string;
   result?: DeploymentResult;
@@ -343,6 +344,14 @@ function ApprovalDialog({
           )}
           <dt>变更说明</dt>
           <dd>{item.reason}</dd>
+          {item.scene && (
+            <>
+              <dt>场景实例</dt>
+              <dd>
+                {item.scene.name} · {item.scene.id} · 绑定修订 {item.scene.revision}
+              </dd>
+            </>
+          )}
           <dt>执行步骤</dt>
           <dd>{item.steps.join(' → ') || '无'}</dd>
           {!!item.artifactIds?.length && (

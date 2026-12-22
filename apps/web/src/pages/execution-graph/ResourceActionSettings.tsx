@@ -37,11 +37,16 @@ export function ResourceActionSettings({
   node: GraphNode;
   patch?: (fields: Partial<GraphNode>) => void;
 }) {
-  const grants = useStepCatalog().data?.actionGrants ?? [];
+  const catalog = useStepCatalog().data;
+  const grants = catalog?.actionGrants ?? [];
+  const roles = (catalog?.sceneRoles ?? []).filter(
+    (r) => r.kind === 'NODE' && r.operations.some((p) => p === 'CONTROL' || p === 'AUTOMATE'),
+  );
   const cfg = node.resourceAction;
   const g = grants.find((a) => a.grantId === cfg?.grantId);
-  const group = g?.ref.kind === 'NODE_GROUP';
-  const d = cfg?.target.dynamic;
+  const role = roles.find((r) => r.id === cfg?.roleId);
+  const group = g?.ref.kind === 'NODE_GROUP' || (!!role && role.max > 1);
+  const d = cfg?.target?.dynamic;
   const policy = cfg?.policy ?? initialPolicy('PARALLEL', 30);
   const change = (p: Partial<ResourceAction>) =>
     cfg && patch?.({ resourceAction: { ...cfg, ...p } });
@@ -51,9 +56,22 @@ export function ResourceActionSettings({
       <legend>执行资源行为</legend>
       <Field label="已授权资源与能力">
         <select
-          value={cfg?.grantId ?? ''}
+          value={cfg?.roleId ? 'role:' + cfg.roleId : (cfg?.grantId ?? '')}
           onChange={(e) => {
             const selected = grants.find((a) => a.grantId === e.target.value);
+            const role = roles.find((r) => 'role:' + r.id === e.target.value);
+            if (role?.capability) {
+              patch?.({
+                resourceAction: {
+                  roleId: role.id,
+                  capability: { key: role.capability.id, version: role.capability.version },
+                  parameters: {},
+                  timeoutSeconds: 300,
+                },
+                reads: undefined,
+              });
+              return;
+            }
             patch?.({
               resourceAction: selected ? actionFor(selected) : undefined,
               reads: undefined,
@@ -61,8 +79,13 @@ export function ResourceActionSettings({
           }}
         >
           <option value="">选择资源和能力版本</option>
-          {cfg && !g && (
-            <option value={cfg.grantId}>
+          {roles.map((r) => (
+            <option key={r.id} value={'role:' + r.id}>
+              角色 · {r.name} · {r.capability?.id} v{r.capability?.version}
+            </option>
+          ))}
+          {cfg && !g && !role && (
+            <option value={cfg.roleId ? 'role:' + cfg.roleId : cfg.grantId}>
               {cfg.capability.key} v{cfg.capability.version} · 授权不可用
             </option>
           )}
@@ -74,10 +97,65 @@ export function ResourceActionSettings({
           ))}
         </select>
       </Field>
-      {!g && (
+      {!g && !role && (
         <p className="field-note">
           请先为当前账号授予本项目的控制或自动执行权限。绑定和凭据由节点管理。
         </p>
+      )}
+      {role && cfg && (
+        <>
+          <p className="field-note">
+            由场景实例提供 {role.min} 至 {role.max} 个目标。运行时核对各项授权与取值。
+          </p>
+          {Object.entries(role.inputs ?? {})
+            .filter(([key]) => !node.reads?.some((r) => r.as === key))
+            .map(([key, type]) => {
+              const value = cfg.parameters[key];
+              const set = (raw: string) => {
+                const parameters = { ...cfg.parameters };
+                if (!raw) delete parameters[key];
+                else
+                  parameters[key] =
+                    type === 'boolean'
+                      ? raw === 'true'
+                      : type === 'integer' || type === 'number'
+                        ? Number(raw)
+                        : raw;
+                change({ parameters });
+              };
+              return (
+                <Field key={key} label={key + ' · ' + type}>
+                  {type === 'boolean' ? (
+                    <select value={String(value ?? '')} onChange={(e) => set(e.target.value)}>
+                      <option value="">选择输入值</option>
+                      <option value="true">是</option>
+                      <option value="false">否</option>
+                    </select>
+                  ) : (
+                    <input
+                      type={type === 'integer' || type === 'number' ? 'number' : 'text'}
+                      step={type === 'integer' ? 1 : 'any'}
+                      value={String(value ?? '')}
+                      onChange={(e) => set(e.target.value)}
+                    />
+                  )}
+                </Field>
+              );
+            })}
+          {role.max === 1 && Object.keys(role.outputs ?? {}).length > 0 && (
+            <Field label="单节点结果字段">
+              <select
+                value={cfg.outputField ?? ''}
+                onChange={(e) => change({ outputField: e.target.value || undefined })}
+              >
+                <option value="">仅输出状态和计数</option>
+                {Object.keys(role.outputs ?? {}).map((k) => (
+                  <option key={k}>{k}</option>
+                ))}
+              </select>
+            </Field>
+          )}
+        </>
       )}
       {g && cfg && (
         <>
@@ -167,6 +245,10 @@ export function ResourceActionSettings({
               </select>
             </Field>
           )}
+        </>
+      )}
+      {(g || role) && cfg && (
+        <>
           {group && (
             <>
               <Field label="群控策略">
@@ -244,11 +326,11 @@ export function ResourceActionSettings({
               )}
             </>
           )}
-          <Field label={'回执超时（1–' + g.capability.timeoutSeconds + ' 秒）'}>
+          <Field label={'回执超时（1–' + (g?.capability.timeoutSeconds ?? 300) + ' 秒）'}>
             <input
               type="number"
               min={1}
-              max={g.capability.timeoutSeconds}
+              max={g?.capability.timeoutSeconds ?? 300}
               value={policy.receiptTimeoutSeconds ?? 30}
               onChange={(e) => update({ receiptTimeoutSeconds: Number(e.target.value) })}
             />

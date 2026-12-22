@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { lazy, useState } from 'react';
 import { api, formatTime, message, navigate, post, useResource } from '../../api';
 import { Confirm, ErrorBanner, Field, Loading, Section } from '../../components';
 import type { ManagedUser, ProjectDetail, User, WorkspaceOptions } from '../../models';
@@ -19,7 +19,9 @@ type Props = {
   scope: ProjectScope;
   reload: () => Promise<void>;
 };
-type Panel = 'links' | 'variables' | 'permissions' | 'monitors' | 'triggers' | 'overview';
+const ProjectScenes = lazy(() => import('./ProjectScenes'));
+type Panel =
+  'scenes' | 'links' | 'variables' | 'permissions' | 'monitors' | 'triggers' | 'overview';
 
 function Overview({ project, user, scope, reload }: Props) {
   const ws = project.workspace!;
@@ -391,6 +393,8 @@ function Triggers({ project, user, scope }: Props) {
 
 export default function ProjectWorkspacePanels({ entry, ...props }: Props & { entry: Panel }) {
   switch (entry) {
+    case 'scenes':
+      return <ProjectScenes project={props.project} user={props.user} />;
     case 'links':
       return <Links {...props} />;
     case 'permissions':

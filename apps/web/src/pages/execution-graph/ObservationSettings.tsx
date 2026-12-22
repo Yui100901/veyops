@@ -34,13 +34,33 @@ function QueryFields({ node, patch }: Props) {
     metric = kind === 'QUERY_METRIC';
   const cfg = node.resourceQuery;
   const fields = (g: QueryGrant) => g.fields.filter((f) => !metric || metricField(f.type));
-  const grants = (useStepCatalog().data?.queryGrants ?? []).filter((g) =>
+  const catalog = useStepCatalog().data;
+  const roles = (catalog?.sceneRoles ?? []).filter(
+    (r) => r.kind === 'NODE' && r.max === 1 && r.operations.includes(logs ? 'LOG' : 'READ'),
+  );
+  const role = roles.find((r) => r.id === cfg?.roleId);
+  const grants = (catalog?.queryGrants ?? []).filter((g) =>
     logs ? g.purpose === 'LOG' : g.purpose === 'READ' && fields(g).length,
   );
   const grant = grants.find((g) => g.grantId === cfg?.grantId);
   const change = (p: Partial<ResourceQuery>) => cfg && patch?.({ resourceQuery: { ...cfg, ...p } });
   function choose(id: string) {
     const g = grants.find((item) => item.grantId === id);
+    const role = roles.find((r) => 'role:' + r.id === id);
+    if (role) {
+      patch?.({
+        resourceQuery: {
+          roleId: role.id,
+          field: logs
+            ? undefined
+            : Object.entries(role.outputs ?? {}).find(([, t]) => !metric || metricField(t))?.[0],
+          ...((metric || logs) && { windowSeconds: 300, limit: 50 }),
+          ...(metric && { aggregate: 'AVG' }),
+          ...(logs && { level: 'ERROR' }),
+        },
+      });
+      return;
+    }
     patch?.({
       resourceQuery: g
         ? {
@@ -58,9 +78,19 @@ function QueryFields({ node, patch }: Props) {
     <fieldset disabled={!patch} className="graph-fields" data-graph-node-field="resourceQuery">
       <legend>{graphNodeTypeLabel(node)}</legend>
       <Field label="查询授权">
-        <select value={cfg?.grantId ?? ''} onChange={(e) => choose(e.target.value)}>
+        <select
+          value={cfg?.roleId ? 'role:' + cfg.roleId : (cfg?.grantId ?? '')}
+          onChange={(e) => choose(e.target.value)}
+        >
           <option value="">选择资源和能力</option>
-          {cfg && !grant && <option value={cfg.grantId}>原授权已失效</option>}
+          {roles.map((r) => (
+            <option value={'role:' + r.id} key={r.id}>
+              角色 · {r.name}
+            </option>
+          ))}
+          {cfg && !grant && !role && (
+            <option value={cfg.roleId ? 'role:' + cfg.roleId : cfg.grantId}>原授权已失效</option>
+          )}
           {grants.map((g) => (
             <option value={g.grantId} key={g.grantId}>
               {g.name} · {g.capability.id} v{g.capability.version}
@@ -68,24 +98,31 @@ function QueryFields({ node, patch }: Props) {
           ))}
         </select>
       </Field>
-      {!grants.length && (
+      {!grants.length && !roles.length && (
         <p className="field-note">请先为当前账号授予本项目的{logs ? '日志' : '属性读取'}权限。</p>
       )}
-      {grant && cfg && (
+      {(grant || role) && cfg && (
         <>
-          <Field label="来源节点">
-            <select value={cfg.nodeId} onChange={(e) => change({ nodeId: e.target.value })}>
-              {grant.nodes.map((n) => (
-                <option key={n.id} value={n.id}>
-                  {n.name}
-                </option>
-              ))}
-            </select>
-          </Field>
+          {grant && (
+            <Field label="来源节点">
+              <select value={cfg.nodeId} onChange={(e) => change({ nodeId: e.target.value })}>
+                {grant.nodes.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {n.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
           {!logs && (
             <Field label="属性字段">
               <select value={cfg.field} onChange={(e) => change({ field: e.target.value })}>
-                {fields(grant).map((f) => (
+                {(grant
+                  ? fields(grant)
+                  : Object.entries(role?.outputs ?? {})
+                      .filter(([, t]) => !metric || metricField(t))
+                      .map(([key, type]) => ({ key, type, label: key, unit: '' }))
+                ).map((f) => (
                   <option key={f.key} value={f.key}>
                     {f.label} · {kindLabel(f.type)} {f.unit}
                   </option>
@@ -189,6 +226,7 @@ function SignalFields({ node, canvas, patch }: Props) {
     .filter(
       (p) =>
         query &&
+        query.nodeId &&
         p.nodes.includes(query.nodeId) &&
         (!query.field || p.fields?.includes(query.field)),
     )

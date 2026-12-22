@@ -81,11 +81,30 @@ func (q *request) admitEventFlow(v resourceEvent, work object, at int64) (eventR
 	if e = q.pinEventPublication(project, s.Version); e != nil {
 		return empty, e
 	}
-	in, p, pin, e := q.planEventRule(project, id, revision, fresh, true)
+	scene := ""
+	if s.Role != "" {
+		binding, err := q.eventScene(project, s, v.Source.ID)
+		if err != nil {
+			return empty, err
+		}
+		if binding != b.ScenePlans[v.Source.ID].Scene {
+			return empty, reject(409, "来源的场景绑定已变更，请重新预检订阅")
+		}
+		scene = binding.ID
+	}
+	in, p, pin, e := q.planEventRule(project, id, revision, fresh, scene, true)
 	if e != nil {
 		return empty, e
 	}
 	fresh.Plan = pin
+	if scene != "" {
+		if pin != b.ScenePlans[v.Source.ID].Plan {
+			return empty, reject(409, "该场景的计划或授权已变化，请重新预览")
+		}
+		fresh.Plan = b.Plan
+		fresh.ScenePlans = b.ScenePlans
+		meta["sceneId"] = scene
+	}
 	if selectionHash(fresh) != selectionHash(b) {
 		return empty, reject(409, "来源、属性规则修订或执行授权已变化，请重新预览")
 	}
@@ -130,7 +149,7 @@ func (q *request) validEventStart(o *flowActionOrigin) bool {
 	if !strings.HasPrefix(o.Rule, "ev-") || !q.api.Plan.Has("events") {
 		return false
 	}
-	rows, e := q.rows(`select c.settings_json from flow_event_starts s
+	rows, e := q.rows(`select c.settings_json,s.source_id from flow_event_starts s
  join resource_event_consumers c on c.id=s.consumer_id and c.revision=s.revision and c.destination='FLOW' and c.enabled=1
  join execution_flow_runs r on r.id=s.run_id and r.trigger_type='RESOURCE_EVENT' and r.created_by=c.user_id and r.project_id=c.project_id and r.deleted_at is null
  join execution_graphs g on g.id=r.graph_id and g.published_version=s.graph_version
@@ -146,6 +165,14 @@ func (q *request) validEventStart(o *flowActionOrigin) bool {
 	active, e := q.eventBinding(o.Project, old.Spec)
 	if e != nil {
 		return false
+	}
+	if old.Spec.Role != "" {
+		source := field(rows[0], "source_id")
+		binding, e := q.eventScene(o.Project, old.Spec, source)
+		if e != nil || binding != old.ScenePlans[source].Scene || o.Scene != nil && binding != *o.Scene {
+			return false
+		}
+		active.ScenePlans = old.ScenePlans
 	}
 	active.Plan = old.Plan
 	return selectionHash(active) == selectionHash(old)

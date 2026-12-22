@@ -1,6 +1,7 @@
 import './project-workspace.css';
 import { lazy, Suspense, useEffect, useMemo } from 'react';
 import {
+  Layers,
   LayoutGrid,
   Link2,
   Workflow,
@@ -35,6 +36,7 @@ import {
 const ProjectExecutionGraph = lazy(() => import('../execution-graph/ProjectExecutionGraph'));
 const ProjectWorkspacePanels = lazy(() => import('./ProjectWorkspacePanels'));
 const icons = {
+  scenes: Layers,
   overview: LayoutGrid,
   links: Link2,
   triggers: Workflow,
@@ -88,6 +90,8 @@ export function ProjectWorkspace({
         return ws.monitor;
       case 'configuration':
         return !summary.data?.archived;
+      case 'scenes':
+        return !summary.data?.archived && user.role === 'ADMIN';
       case 'permissions':
         return !summary.data?.archived && user.role !== 'VIEWER';
       default:
@@ -189,7 +193,8 @@ export function ProjectWorkspace({
           onSaved={projectResource.reload}
           backPath={back.path}
         />
-      ) : entry === 'links' ||
+      ) : entry === 'scenes' ||
+        entry === 'links' ||
         entry === 'overview' ||
         entry === 'variables' ||
         entry === 'permissions' ||

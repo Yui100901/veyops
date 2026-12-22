@@ -17,6 +17,8 @@ import (
 var graphRunKey = regexp.MustCompile("^[A-Za-z0-9_-]{1,120}$")
 
 type graphStart struct {
+	scene                                *sceneSelection
+	sceneSource                          bool
 	triggerRule                          string
 	ruleVersion                          int64
 	submission                           string
@@ -113,7 +115,10 @@ func validateGraphInputs(inputs object) error {
 	if raw, ok := inputs["dependencyCache"]; ok && raw != "SKIP" && raw != "REBUILD" {
 		return reject(400, "临时缓存方式必须是跳过或重建")
 	}
-	if !known(inputs, "parameters", "value", "serverIds", "dependencyCache") ||
+	if inputs["sceneId"] != nil && !flowPath.MatchString(field(inputs, "sceneId")) {
+		return reject(400, "场景实例标识无效")
+	}
+	if !known(inputs, "sceneId", "parameters", "value", "serverIds", "dependencyCache") ||
 		inputs["parameters"] != nil && (obj(inputs["parameters"]) == nil || len(obj(inputs["parameters"])) > 33) {
 		return reject(400, "运行参数必须由流程入口声明，环境变量请在开始节点配置")
 	}

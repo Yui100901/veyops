@@ -120,12 +120,15 @@ func (a *API) resourcePolicyRoutes(r chi.Router) {
 }
 
 type resourceFlow struct {
-	DeployOnly     bool                      `json:"deployOnly,omitempty"`
-	ArtifactInputs []deliverySelector        `json:"artifactInputs,omitempty"`
-	Parameters     []graphdraft.RunParameter `json:"parameters,omitempty"`
-	ID             string                    `json:"id"`
-	Name           string                    `json:"name"`
-	Version        int64                     `json:"version"`
+	EnvironmentRole string                    `json:"-"`
+	Scenes          []object                  `json:"scenes,omitempty"`
+	RequiresScene   bool                      `json:"requiresScene,omitempty"`
+	DeployOnly      bool                      `json:"deployOnly,omitempty"`
+	ArtifactInputs  []deliverySelector        `json:"artifactInputs,omitempty"`
+	Parameters      []graphdraft.RunParameter `json:"parameters,omitempty"`
+	ID              string                    `json:"id"`
+	Name            string                    `json:"name"`
+	Version         int64                     `json:"version"`
 }
 
 type resourceProject struct {
@@ -246,7 +249,7 @@ func (q *request) resourceCatalog(scope resourceScope) (resourceCatalog, error) 
 							only = false
 						}
 					}
-					p.Flows = append(p.Flows, resourceFlow{ID: f.ID, Name: f.Name, Version: version, Parameters: args, ArtifactInputs: inputs, DeployOnly: only})
+					p.Flows = append(p.Flows, resourceFlow{ID: f.ID, Name: f.Name, Version: version, EnvironmentRole: field(start, "environmentRoleId"), RequiresScene: len(sceneRolesIn(object{"nodes": f.Nodes})) > 0, Parameters: args, ArtifactInputs: inputs, DeployOnly: only})
 				}
 			}
 		}
@@ -298,6 +301,9 @@ func (q *request) accessWorkspace() (any, error) {
 		return nil, err
 	}
 	scope = c.effectiveScope(scope, q.user.Role)
+	if err = q.scopedSceneChoices(c, scope); err != nil {
+		return nil, err
+	}
 	boundaries, err := q.productionBoundaries()
 	if err != nil {
 		return nil, err

@@ -168,6 +168,8 @@ export function SimplifiedStartSettings({
   const commands = flowNodes.filter((item) => effectiveNodeType(item) === 'SHELL');
   const producesFiles = flowNodes.some(producesWorkspace);
   const stepCatalog = useStepCatalog();
+  const environmentRoles =
+    stepCatalog.data?.sceneRoles?.filter((r) => r.kind === 'ENVIRONMENT') ?? [];
   const platform = resourceContext && platformEntry([node, ...flowNodes], stepCatalog.data);
   const hasCheckout = flowNodes.some((item) => effectiveNodeType(item) === 'CHECKOUT');
   const targets = useBatchTargetResources(fixedExecution);
@@ -229,7 +231,27 @@ export function SimplifiedStartSettings({
     project.slug;
   return (
     <div className="graph-start-config">
-      {platform ? (
+      {(environmentRoles.length > 0 || start.environmentRoleId) && (
+        <Field label="发布环境角色">
+          <select
+            disabled={!canEdit}
+            value={start.environmentRoleId ?? ''}
+            onChange={(e) =>
+              patchStart({ environmentRoleId: e.target.value || undefined, execution: undefined })
+            }
+          >
+            <option value="">不绑定环境角色</option>
+            {environmentRoles.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+      )}
+      {start.environmentRoleId ? (
+        <p className="field-note">服务器由运行时选择的场景实例确定。</p>
+      ) : platform ? (
         <p className="field-note" data-graph-node-field="start.execution">
           平台运行 · 加入命令、构建或需要目标系统信息的步骤后，可配置执行服务器。
         </p>

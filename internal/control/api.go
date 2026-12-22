@@ -253,7 +253,7 @@ func (a *API) handle(q *request, w http.ResponseWriter, method, path string, per
 		if strings.HasPrefix(path, "graph-webhooks/") {
 			limit = 1 << 20
 		}
-		if path == "config-files/previews" || path == "commands/execute" {
+		if path == "config-files/previews" || path == "commands/execute" || path == scenePath || path == scenePath+"/preview" {
 			limit = 2 << 20
 		}
 		b, e := io.ReadAll(http.MaxBytesReader(w, q.Body, limit))

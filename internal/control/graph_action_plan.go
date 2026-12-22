@@ -70,6 +70,17 @@ func (q *request) actionCatalog(project string) ([]object, error) {
 // and a permitted example. The example is never persisted or sent. Submission
 // rechecks the actual typed value and the full set of binding restrictions.
 func (q *request) flowAction(in graphStart, n, inputs object, authoring bool) (nodeActionPlan, error) {
+	if sceneRoleID(n) != "" {
+		purpose := "CONTROL"
+		if in.triggerType != "" {
+			purpose = "AUTOMATE"
+		}
+		resolved, e := in.scene.resolveStep(n, q.user.ID, purpose, in.triggerRule, in.flowID)
+		if e != nil {
+			return nodeActionPlan{}, e
+		}
+		n = resolved
+	}
 	cfg := obj(n["resourceAction"])
 	v, e := parseActionIntent(cfg)
 	var empty nodeActionPlan
@@ -153,13 +164,22 @@ func actionPin(p nodeActionPlan, n object) string {
 }
 
 func (q *request) flowResourcePins(in graphStart, flow object, authoring bool) (object, error) {
-	pins, e := q.observationPins(in, flow)
+	if authoring && len(sceneRolesIn(flow)) > 0 {
+		set, e := q.sceneSet(in.project, "")
+		if e != nil {
+			return nil, e
+		}
+		if e = checkSceneFlow(set.Roles, flow); e != nil {
+			return nil, e
+		}
+	}
+	pins, e := q.observationPins(in, flow, authoring)
 	if e != nil {
 		return nil, e
 	}
 	for _, raw := range items(flow["nodes"]) {
 		n := obj(raw)
-		if n["type"] != "RESOURCE_ACTION" {
+		if n["type"] != "RESOURCE_ACTION" || authoring && sceneRoleID(n) != "" {
 			continue
 		}
 		if in.retryOf != "" || len(frozenServerIDs(flow, nil)) > 1 || len(items(in.inputs["serverIds"])) > 1 {
@@ -177,6 +197,9 @@ func (q *request) flowResourcePins(in graphStart, flow object, authoring bool) (
 			return nil, grantDenied()
 		}
 		pin := object{"digest": actionPin(p, n), "summary": p.summary(), "grantId": p.Permit.ID, "revision": p.Permit.Revision, "ruleId": p.Permit.Rule, "source": p.Permit.Source}
+		if in.scene != nil {
+			pin["scene"] = in.scene.pin
+		}
 		if in.triggerRule != "" {
 			pin["ruleVersion"] = in.ruleVersion
 		}

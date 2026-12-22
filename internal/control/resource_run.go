@@ -61,7 +61,7 @@ func parseScopedRun(b object, submit bool) (*scopedRun, error) {
 	in.inputs = object{}
 	if b["inputs"] != nil {
 		inputs := obj(b["inputs"])
-		if !known(inputs, "value", "parameters") {
+		if !known(inputs, "sceneId", "value", "parameters") {
 			return nil, reject(400, "请通过环境选择执行服务器，输入仅允许已声明的参数和条件值")
 		}
 		in.inputs = maps.Clone(inputs)
@@ -184,6 +184,9 @@ func (q *request) scopedPlan(in *scopedRun, commit bool) (*controlRunPlan, objec
 		}
 		return nil, nil, err
 	}
+	if selected := at(plan.snapshot, "simplified", "scene", "environmentId"); selected != nil && selected != in.environmentID {
+		return nil, nil, reject(403, "实例与获准的发布环境不一致")
+	}
 	if plan.server != in.serverID || graphFactFlowHash(plan.flow) != flowHash {
 		return nil, nil, reject(409, "执行目标或发布版本已变化，请重新预览")
 	}
@@ -229,7 +232,7 @@ func (q *request) scopedPlan(in *scopedRun, commit bool) (*controlRunPlan, objec
 	}
 	digest := selectionHash(receipt)
 	return plan, object{"environmentId": env.ID, "projectId": in.project, "flowId": in.flowID, "serverId": plan.server,
-		"version": in.version, "configurationHash": digest, "baseline": review.Baseline, "artifactIds": review.ArtifactIDs, "artifactFingerprints": review.ArtifactFingerprints, "runtimeInputs": review.RuntimeInputs, "commitShas": review.CommitSHAs, "steps": steps, "protected": policy.EnvironmentID != "", "approvalBlockedReason": optionalString(blockedReason)}, nil
+		"version": in.version, "configurationHash": digest, "scene": at(plan.snapshot, "simplified", "scene"), "baseline": review.Baseline, "artifactIds": review.ArtifactIDs, "artifactFingerprints": review.ArtifactFingerprints, "runtimeInputs": review.RuntimeInputs, "commitShas": review.CommitSHAs, "steps": steps, "protected": policy.EnvironmentID != "", "approvalBlockedReason": optionalString(blockedReason)}, nil
 }
 
 func (q *request) insertScopedRun(in *scopedRun, plan *controlRunPlan, preview object, id string) error {

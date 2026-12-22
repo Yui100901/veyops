@@ -98,6 +98,7 @@ export type SimplifiedEnvironmentEntry =
   | ({ kind: 'VARIABLE' } & SimplifiedVariable);
 
 export interface SimplifiedStart {
+  environmentRoleId?: string;
   allowedSources?: import('./entry-sources').EntrySource[];
   parameters?: EntryParameter[];
   workspaceRebuild?: boolean;
@@ -298,6 +299,7 @@ export function platformEntry(nodes: GraphNode[], catalog?: GraphCatalog) {
       node.condition?.targetFact ||
       node.branch?.targetFact ||
       node.switch?.targetFact ||
+      start?.environmentRoleId ||
       start?.execution?.serverId ||
       start?.execution?.serverIds ||
       start?.sources?.length ||
@@ -372,6 +374,13 @@ export function simplifiedReleaseKinds(method?: 'FILE' | 'COMPOSE'): GraphArtifa
 }
 
 export interface SimplifiedPublicPlan {
+  scene?: {
+    id: string;
+    name: string;
+    revision: number;
+    environmentName?: string;
+    serverId?: string;
+  };
   resources?: Record<
     string,
     {

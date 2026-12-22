@@ -159,6 +159,7 @@ var increments = [][]string{
 	{"016-property-rules"},
 	{"017-flow-event-starts"},
 	{"018-project-workspaces"},
+	{"019-project-scenes"},
 }
 
 func (s *Store) verifyShape(ctx context.Context, tx *sql.Tx, version int) error {

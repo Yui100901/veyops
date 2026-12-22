@@ -48,6 +48,7 @@ import {
 export { ExecutionGraphHistory } from './ExecutionGraphHistory';
 
 type Inputs = {
+  sceneId?: string;
   dependencyCache?: 'SKIP' | 'REBUILD';
   parameters: Record<string, unknown>;
   value?: string;
@@ -161,8 +162,14 @@ export function ExecutionGraphStart({
   const workspaceField = fields.find(({ id }) => id === simplifiedWorkspaceArtifactField);
   const entryFields = fields.filter(({ id }) => id !== simplifiedWorkspaceArtifactField);
   const fixedTargets = simplifiedTarget(start);
-  const platform = platformEntry(flow.nodes, useStepCatalog().data);
-  const targets = useBatchTargetResources(!platform);
+  const catalog = useStepCatalog().data;
+  const platform = platformEntry(flow.nodes, catalog);
+  const environmentRole = start?.environmentRoleId;
+  const sceneRequired = Boolean(
+    environmentRole || flow.nodes.some((n) => n.resourceAction?.roleId || n.resourceQuery?.roleId),
+  );
+  const [sceneId, setScene] = useState('');
+  const targets = useBatchTargetResources(!platform && !environmentRole);
   const hasCache = flow.nodes.some((n) => n.type === 'BUILD' && n.build?.dependencyCache);
   const [cacheMode, setCacheMode] = useState<Inputs['dependencyCache']>();
   const [runServerIds, setRunServerIds] = useState<string[]>([]);
@@ -272,6 +279,7 @@ export function ExecutionGraphStart({
     needsParameter(p, parameters['input:' + p.key]),
   );
   const useDefaults =
+    !sceneRequired &&
     !cacheMode &&
     (platform || fixedTargets?.serverIds.length === 1) &&
     !invalidParameter &&
@@ -446,7 +454,8 @@ export function ExecutionGraphStart({
     const condition = parameters[simplifiedConditionField];
     return {
       value: typeof condition === 'string' && condition !== '' ? condition : undefined,
-      serverIds: platform || fixedTargets ? undefined : runServerIds,
+      sceneId: sceneRequired ? sceneId : undefined,
+      serverIds: platform || environmentRole || fixedTargets ? undefined : runServerIds,
       dependencyCache: hasCache ? cacheMode : undefined,
       parameters: Object.fromEntries(
         fields.flatMap((field) => {
@@ -583,10 +592,36 @@ export function ExecutionGraphStart({
             </select>
           </Field>
         )}
+        {sceneRequired && (
+          <Field
+            label="场景实例"
+            hint={
+              environmentRole
+                ? '执行服务器来自实例的发布环境，提交时复核审批与权限。'
+                : '预览后将固定本次实例与角色绑定修订。'
+            }
+          >
+            <select
+              required
+              value={sceneId}
+              onChange={(e) => {
+                setScene(e.target.value);
+                clearBatchFeedback();
+              }}
+            >
+              <option value="">请选择获准的实例</option>
+              {catalog?.scenes?.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} · {s.id} · 修订 {s.revision}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
         {platform && !preview && (
           <p className="field-note">平台运行 · 此入口无需执行服务器或工作区。</p>
         )}
-        {!platform && !fixedTargets && (
+        {!platform && !environmentRole && !fixedTargets && (
           <div className="graph-run-target-picker">
             <strong>执行服务器</strong>
             <BatchTargetPicker
@@ -917,7 +952,8 @@ export function ExecutionGraphStart({
           disabled={
             busy ||
             invalidParameter ||
-            (!platform && !targetIds.length) ||
+            (sceneRequired && !sceneId) ||
+            (!platform && !environmentRole && !targetIds.length) ||
             (!preview && historicalWorkspace && !parameters[simplifiedWorkspaceArtifactField]) ||
             requiresUpstream
           }

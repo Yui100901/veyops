@@ -17,6 +17,7 @@ import (
 )
 
 type graphRule struct {
+	sceneID                                     string
 	reviewGrants                                bool
 	review                                      object
 	probeBindings                               map[string]string

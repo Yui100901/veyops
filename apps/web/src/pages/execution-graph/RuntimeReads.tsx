@@ -56,20 +56,26 @@ export function RuntimeReads({
   const decision = kind === 'CONDITION' && node.branch;
   const action = kind === 'RESOURCE_ACTION' && node.resourceAction;
   const grant = action && catalog?.actionGrants?.find((g) => g.grantId === action.grantId);
-  const inputs = grant
-    ? grant.capability.fields
-        .filter((f) => grant.allowed[f.key]?.length)
-        .map((f) => ({
-          key: f.key,
-          type:
-            f.type === 'boolean'
-              ? 'BOOLEAN'
-              : f.type === 'integer' || f.type === 'number'
-                ? 'NUMBER'
-                : 'TEXT',
-        }))
-    : (step?.inputs ?? []);
-  const typed = step?.editor === 'FIELDS' || !!grant;
+  const role = action && catalog?.sceneRoles?.find((r) => r.id === action.roleId);
+  const inputs = role
+    ? Object.entries(role.inputs ?? {}).map(([key, t]) => ({
+        key,
+        type: t === 'boolean' ? 'BOOLEAN' : t === 'integer' || t === 'number' ? 'NUMBER' : 'TEXT',
+      }))
+    : grant
+      ? grant.capability.fields
+          .filter((f) => grant.allowed[f.key]?.length)
+          .map((f) => ({
+            key: f.key,
+            type:
+              f.type === 'boolean'
+                ? 'BOOLEAN'
+                : f.type === 'integer' || f.type === 'number'
+                  ? 'NUMBER'
+                  : 'TEXT',
+          }))
+      : (step?.inputs ?? []);
+  const typed = step?.editor === 'FIELDS' || !!grant || !!role;
   const reads = node.reads ?? [];
   if ((!decision && !typed && kind !== 'LOG' && kind !== 'END') || (!patch && !reads.length))
     return null;

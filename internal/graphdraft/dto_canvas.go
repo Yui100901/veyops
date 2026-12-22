@@ -83,12 +83,12 @@ func dtoOperation(v any) *Issue {
 var dtoReservedNodeType = dtoOneOf("START", "END", "CONDITION", "SWITCH", "FUNCTION")
 
 var dtoNode = dtoObject("id name type", dtoFields{
-	"resourceQuery": dtoObject("grantId nodeId", dtoFields{
+	"resourceQuery": dtoObject("", dtoFields{"roleId": dtoText(1, 64),
 		"grantId": dtoUUID, "nodeId": dtoID, "field": dtoVariable, "maxAgeSeconds": dtoInt(1, 86400), "windowSeconds": dtoInt(1, 86400), "limit": dtoInt(1, 100),
 		"level": dtoOneOf("TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL"), "contains": dtoNotBlank(80), "aggregate": dtoOneOf("MIN", "MAX", "AVG", "LAST"),
 	}),
 	"resourceSignal": dtoObject("queryId ruleKey title", dtoFields{"queryId": dtoID, "ruleKey": dtoVariable, "title": dtoNotBlank(100), "recipientIds": dtoUnique(1, 10, dtoID)}),
-	"resourceAction": dtoObject("grantId target capability parameters timeoutSeconds", dtoFields{
+	"resourceAction": dtoObject("capability parameters timeoutSeconds", dtoFields{"roleId": dtoText(1, 64),
 		"grantId": dtoUUID, "target": dtoObject("", dtoFields{"nodeId": dtoID, "groupId": dtoID, "dynamic": dtoObject("typeId groupId", dtoFields{"typeId": dtoID, "groupId": dtoID, "tags": dtoUnique(0, 20, dtoText(1, 64))})}),
 		"capability": dtoObject("key version", dtoFields{"key": dtoText(1, 64), "version": dtoInt(1, 2147483647)}),
 		"parameters": dtoRecord, "policy": dtoRecord, "timeoutSeconds": dtoInt(1, 604800), "outputField": dtoVariable,

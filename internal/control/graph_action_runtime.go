@@ -12,18 +12,19 @@ import (
 )
 
 type flowActionOrigin struct {
-	Project     string `json:"projectId"`
-	Entry       string `json:"entryId"`
-	Version     int64  `json:"version"`
-	Run         string `json:"runId"`
-	Node        string `json:"nodeId"`
-	Step        string `json:"nodeRunId"`
-	Iteration   int    `json:"iteration"`
-	Deadline    int64  `json:"deadlineAt"`
-	Grant       string `json:"grantId"`
-	Revision    int64  `json:"grantRevision"`
-	Rule        string `json:"ruleId,omitempty"`
-	RuleVersion int64  `json:"ruleVersion,omitempty"`
+	Scene       *scenePin `json:"scene,omitempty"`
+	Project     string    `json:"projectId"`
+	Entry       string    `json:"entryId"`
+	Version     int64     `json:"version"`
+	Run         string    `json:"runId"`
+	Node        string    `json:"nodeId"`
+	Step        string    `json:"nodeRunId"`
+	Iteration   int       `json:"iteration"`
+	Deadline    int64     `json:"deadlineAt"`
+	Grant       string    `json:"grantId"`
+	Revision    int64     `json:"grantRevision"`
+	Rule        string    `json:"ruleId,omitempty"`
+	RuleVersion int64     `json:"ruleVersion,omitempty"`
 }
 
 func resourceFailure(task, msg string) graphadvance.ResourceResult {
@@ -64,6 +65,10 @@ func (a *API) RunResource(ctx context.Context, tx *sql.Tx, r graphadvance.Resour
 			return deny, nil
 		}
 	}
+	in.scene, e = q.restoreScene(r.Project, r.Pin)
+	if e != nil {
+		return deny, nil
+	}
 	p, e := q.flowAction(in, r.Definition, r.Inputs, false)
 	if e != nil {
 		var issue *problem
@@ -77,6 +82,9 @@ func (a *API) RunResource(ctx context.Context, tx *sql.Tx, r graphadvance.Resour
 	}
 	origin := &flowActionOrigin{Project: r.Project, Entry: r.Entry, Version: r.Version, Run: r.Run, Node: r.Node, Step: r.Step, Iteration: 1, Deadline: r.Deadline,
 		Grant: p.Permit.ID, Revision: p.Permit.Revision, Rule: p.Permit.Rule, RuleVersion: in.ruleVersion}
+	if in.scene != nil {
+		origin.Scene = &in.scene.pin
+	}
 	if !q.validActionRule(origin) {
 		return deny, nil
 	}
@@ -96,6 +104,11 @@ func (a *API) RunResource(ctx context.Context, tx *sql.Tx, r graphadvance.Resour
 }
 
 func (q *request) validActionRule(o *flowActionOrigin) bool {
+	if o.Scene != nil {
+		if _, e := q.resolveScene(o.Project, o.Scene.ID, o.Scene); e != nil {
+			return false
+		}
+	}
 	if o.Rule == "" {
 		return o.RuleVersion == 0
 	}

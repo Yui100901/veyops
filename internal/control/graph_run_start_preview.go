@@ -127,6 +127,9 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 		return &controlRunPlan{confirm: object{"outcome": "NEEDS_CONFIRMATION", "version": in.version, "nodeId": start["id"], "reason": "请先确认本次运行的执行服务器"}}, nil
 	}
 	if in.defaults {
+		if len(sceneRolesIn(flow)) > 0 {
+			return &controlRunPlan{confirm: object{"outcome": "NEEDS_CONFIRMATION", "version": in.version, "nodeId": start["id"], "reason": "请先选择场景并预览目标"}}, nil
+		}
 		if action := findObject(nodes, "type", "RESOURCE_ACTION"); action != nil {
 			return &controlRunPlan{confirm: object{"outcome": "NEEDS_CONFIRMATION", "version": in.version, "nodeId": action["id"], "reason": "请先预览资源目标与操作策略"}}, nil
 		}
@@ -141,6 +144,12 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 			return &controlRunPlan{confirm: object{"outcome": "NEEDS_CONFIRMATION", "version": in.version, "nodeId": start["id"], "reason": issue.message}}, nil
 		}
 		return nil, err
+	}
+	if src.scene != nil && src.scene.environment != nil {
+		if src.platform {
+			return nil, reject(400, "环境角色仅支持需要执行服务器的入口")
+		}
+		fixed = []string{src.scene.server}
 	}
 	if src.platform {
 		return src.plan(in, nil, commit)
@@ -159,6 +168,7 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 // the same publication, project variables and workspace policy. The snapshot
 // is immutable and does not hold a database transaction during streaming.
 type controlRunSource struct {
+	scene         *sceneSelection
 	resources     object
 	platform      bool
 	git           []object
@@ -194,7 +204,7 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 			}
 		}
 	}
-	if config != nil && !known(config, "allowedSources", "execution", "environmentSetId", "environmentEntries", "variables", "workspaceRebuild", "sources", "artifacts", "release", "dotenv", "deployment", "scheduling", "parameters") ||
+	if config != nil && !known(config, "environmentRoleId", "allowedSources", "execution", "environmentSetId", "environmentEntries", "variables", "workspaceRebuild", "sources", "artifacts", "release", "dotenv", "deployment", "scheduling", "parameters") ||
 		end != nil && !known(end, "workspaceRetention", "artifacts") {
 		return nil, controlRunUnavailable()
 	}
@@ -221,6 +231,10 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 	if in.triggerType != "" && len(obj(env["secretVariables"])) > 0 {
 		return nil, reject(400, "自动执行不能使用敏感变量")
 	}
+	in.scene, err = q.sceneForFlow(in, flow)
+	if err != nil {
+		return nil, err
+	}
 	pins, e := q.flowResourcePins(in, flow, false)
 	if e != nil {
 		return nil, e
@@ -237,7 +251,7 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 		if err := ensureInputSources(env); err != nil {
 			return nil, err
 		}
-		return &controlRunSource{resources: pins, platform: true, graphID: publication.graphID, slug: slug, flow: flow, env: env, entries: entries}, nil
+		return &controlRunSource{scene: in.scene, resources: pins, platform: true, graphID: publication.graphID, slug: slug, flow: flow, env: env, entries: entries}, nil
 	}
 	if !q.api.Plan.Has("servers") {
 		return nil, reject(400, "此入口需要服务器接入模块")
@@ -264,7 +278,7 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 	if err != nil {
 		return nil, err
 	}
-	return &controlRunSource{resources: pins, files: files, history: history, git: git, artifacts: artifacts, graphID: publication.graphID, slug: slug, flow: flow, env: env, entries: entries, root: settings["targetWorkspaceRoot"], hasRunner: q.api.GraphRunner != nil}, nil
+	return &controlRunSource{scene: in.scene, resources: pins, files: files, history: history, git: git, artifacts: artifacts, graphID: publication.graphID, slug: slug, flow: flow, env: env, entries: entries, root: settings["targetWorkspaceRoot"], hasRunner: q.api.GraphRunner != nil}, nil
 }
 
 func (src *controlRunSource) plan(in graphStart, target object, commit bool) (*controlRunPlan, error) {
@@ -370,6 +384,13 @@ func (src *controlRunSource) freeze(in graphStart, plan, target, env object, ent
 			}
 		}
 	}
+	if src.scene != nil {
+		if src.scene.environment != nil && server != src.scene.server {
+			return nil, reject(403, "实际服务器与场景绑定不一致")
+		}
+		plan["scene"] = src.scene.summary()
+		inputs["sceneId"] = src.scene.pin.ID
+	}
 	if len(src.resources) > 0 {
 		plan["resources"] = src.resources
 	}
@@ -437,7 +458,7 @@ func (q *request) controlRunTarget(in graphStart, start object, fixed []string, 
 func (p *controlRunPlan) previewData(in graphStart) object {
 	plan := obj(p.snapshot["simplified"])
 	target := obj(at(plan, "placement", "target"))
-	simple := selectFields(plan, "resources", "targetFacts", "dotenv", "environmentEntries", "finish", "artifactInputs", "pathArtifacts", "serviceId", "deployment", "scheduling")
+	simple := selectFields(plan, "scene", "resources", "targetFacts", "dotenv", "environmentEntries", "finish", "artifactInputs", "pathArtifacts", "serviceId", "deployment", "scheduling")
 	if args := at(plan, "environment", "runtimeInputs"); args != nil {
 		simple["runtimeInputs"] = args
 	}

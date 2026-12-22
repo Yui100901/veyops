@@ -236,13 +236,14 @@ export type ActionGrant = {
   };
 };
 export type ResourceAction = {
-  grantId: string;
+  roleId?: string;
+  grantId?: string;
   timeoutSeconds: number;
   outputField?: string;
   capability: { key: string; version: number };
   parameters: import('../nodes/model').Values;
   policy?: import('../../models').NodeActionPolicy;
-  target: {
+  target?: {
     nodeId?: string;
     groupId?: string;
     dynamic?: { groupId: string; typeId: string; tags?: string[] };
@@ -258,8 +259,9 @@ export interface QueryGrant {
   audience: { id: string; name: string; nodes: string[]; fields?: string[] }[];
 }
 export type ResourceQuery = {
-  grantId: string;
-  nodeId: string;
+  roleId?: string;
+  grantId?: string;
+  nodeId?: string;
   field?: string;
   level?: string;
   contains?: string;
@@ -274,7 +276,20 @@ export type ResourceSignal = {
   title: string;
   recipientIds?: string[];
 };
+export type SceneRole = {
+  id: string;
+  name: string;
+  kind: 'NODE' | 'ENVIRONMENT';
+  min: number;
+  max: number;
+  capability?: { id: string; version: number };
+  operations: string[];
+  inputs?: Record<string, string>;
+  outputs?: Record<string, string>;
+};
 export interface GraphCatalog {
+  sceneRoles?: SceneRole[];
+  scenes?: { id: string; name: string; revision: number }[];
   queryGrants?: QueryGrant[];
   actionGrants?: ActionGrant[];
   eventFields?: Record<string, DataType>;
