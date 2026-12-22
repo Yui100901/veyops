@@ -58,6 +58,9 @@ func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (gra
 	if err != nil {
 		return in, nil, "", err
 	}
+	if e := entryPermitted(in, flow); e != nil {
+		return in, nil, "", e
+	}
 	if issues := q.stepIssues(flow, true); len(issues) > 0 {
 		return in, nil, "", graphCandidateRejected(issues[0])
 	}

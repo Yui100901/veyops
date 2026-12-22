@@ -15,6 +15,8 @@ import {
 } from '../../api';
 import { Confirm, ErrorBanner, Field, Loading, Modal, PageHeader, Section } from '../../components';
 import type { ProjectDetail, User } from '../../models';
+import { EntrySimulation } from './EntrySources';
+import { canStartManually, sourceSummary } from './entry-sources';
 import { NodeMap } from './editor/ExecutionGraphCanvas';
 import { ExecutionGraphInputSummary } from './editor/ExecutionGraphInputSummary';
 import { actionCardText, graphActionSources, startCardText } from './editor/graph-action-sources';
@@ -712,6 +714,12 @@ function Workspace({
                   <li key={flow.id}>
                     <strong>{flow.name}</strong> ·{' '}
                     {flow.change === 'ADDED' ? '新增' : flow.change === 'REMOVED' ? '移除' : '修改'}
+                    {flow.change !== 'REMOVED' && (
+                      <div className="field-note">
+                        启动来源 ·{' '}
+                        {sourceSummary(canvas.nodes.find((n) => n.id === flow.id)?.start)}
+                      </div>
+                    )}
                     {!!flow.triggers.length && (
                       <div className="field-note">涉及规则 · {flow.triggers.join('、')}</div>
                     )}
@@ -758,6 +766,7 @@ function Workspace({
               <PublishedRun
                 key={`${publishedRun.data.version}:${linkedStart ?? ''}:${linkedNode ?? ''}:${linkedFlow ?? ''}:${scope.serviceId ?? ''}:${scope.environmentId ?? ''}:${linkedArtifactId ?? ''}`}
                 published={publishedRun.data}
+                current={latest.data}
                 project={project}
                 path={path}
                 canRun={
@@ -1047,6 +1056,9 @@ function Workspace({
       )}
       {pane === 'history' && params.get('batch') && !selectedRun && (
         <ReleaseBatch
+          manualIds={
+            new Set(latest.data?.definition.flows.filter(canStartManually).map((f) => f.id))
+          }
           key={params.get('batch')}
           projectId={project.id}
           id={params.get('batch')!}
@@ -1073,6 +1085,7 @@ function Workspace({
 
 function PublishedRun({
   published,
+  current,
   project,
   path,
   canRun,
@@ -1090,6 +1103,7 @@ function PublishedRun({
   onRun,
 }: {
   published: PublishedGraph;
+  current?: PublishedGraph;
   project: ProjectDetail;
   path: string;
   canRun: boolean;
@@ -1108,6 +1122,10 @@ function PublishedRun({
 }) {
   const scoped = Boolean(scope.serviceId || scope.environmentId);
   const { flows } = published.definition;
+  const manual = (candidate: GraphFlow) => {
+    const live = current?.definition.flows.find((f) => f.id === candidate.id);
+    return canStartManually(candidate) && Boolean(current) && (!live || canStartManually(live));
+  };
   const stepCatalog = useStepCatalog();
   const simplifiedVersion = published.definition.canvas?.model === simplifiedModel;
   const starts = new Map(
@@ -1134,6 +1152,8 @@ function PublishedRun({
   );
   const flow =
     readiness &&
+    selected &&
+    manual(selected) &&
     readiness.status !== 'CONTEXT_MISMATCH' &&
     !invalidArtifact &&
     !unavailableSteps(stepCatalog.data, selected?.nodes ?? []).length
@@ -1195,9 +1215,10 @@ function PublishedRun({
           new Set(
             flows
               .filter(
-                ({ id, nodes }) =>
-                  starts.get(id)?.status !== 'CONTEXT_MISMATCH' &&
-                  !unavailableSteps(stepCatalog.data, nodes).length,
+                (entry) =>
+                  manual(entry) &&
+                  starts.get(entry.id)?.status !== 'CONTEXT_MISMATCH' &&
+                  !unavailableSteps(stepCatalog.data, entry.nodes).length,
               )
               .map(({ id }) => id),
           )
@@ -1243,6 +1264,15 @@ function PublishedRun({
                 project={project}
                 scope={scope}
               />
+              {canRun && node.type === 'START' && inspectedFlow && (
+                <EntrySimulation
+                  key={published.version + ':' + inspectedFlow.id}
+                  path={path}
+                  flow={inspectedFlow}
+                  version={published.version}
+                  manual={manual(inspectedFlow)}
+                />
+              )}
               {showTriggers && node.type === 'START' && inspectedFlow && (
                 <ExecutionGraphTriggers
                   key={inspectedFlow.id}
@@ -1256,7 +1286,7 @@ function PublishedRun({
                   canPause={canManageTriggers}
                   issueHref={triggerIssueHref}
                   manualHref={
-                    flow?.id !== inspectedFlow.id
+                    manual(inspectedFlow) && flow?.id !== inspectedFlow.id
                       ? '#' + graphWorkbenchPath(project.id, { ...scope, start: inspectedFlow.id })
                       : undefined
                   }
@@ -1461,11 +1491,11 @@ function PublishedVersions({
                 {!retiredAt &&
                   canRestore &&
                   isSimplifiedVersion &&
-                  !!live.definition.flows.length && (
+                  live.definition.flows.some(canStartManually) && (
                     <details className="graph-field-card">
                       <summary>从此版本发起运行</summary>
                       <ul className="graph-edge-list">
-                        {live.definition.flows.map((flow) => (
+                        {live.definition.flows.filter(canStartManually).map((flow) => (
                           <li key={flow.id}>
                             <a
                               className="text-link"

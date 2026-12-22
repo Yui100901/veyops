@@ -98,6 +98,7 @@ export type SimplifiedEnvironmentEntry =
   | ({ kind: 'VARIABLE' } & SimplifiedVariable);
 
 export interface SimplifiedStart {
+  allowedSources?: import('./entry-sources').EntrySource[];
   parameters?: EntryParameter[];
   workspaceRebuild?: boolean;
   sources?: SimplifiedSource[];

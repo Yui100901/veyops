@@ -145,6 +145,17 @@ func TestFlowActionRetry(t *testing.T) {
 			t.Fatal(first["nodeTargets"])
 		}
 		p := obj(f.api("POST", url, retryIDs(task, f.a), 200))
+		// A source task cannot be lent to an operator after its entry is closed.
+		gated := actionCanvas(cfg)
+		obj(items(at(gated, "canvas", "nodes"))[0])["start"] = object{"allowedSources": []string{"CRON"}}
+		g.request("PUT", "/draft", object{"definition": gated, "expectedRevision": 2}, 200)
+		g.request("POST", "/publish", object{"expectedRevision": 3}, 201)
+		f.api("POST", url, retryIDs(task, f.a), 403)
+		f.api("POST", path+"/actions/execute", confirmAction(p), 403)
+		f.count(t, "tasks", 1)
+		g.request("PUT", "/draft", object{"definition": actionCanvas(cfg), "expectedRevision": 3}, 200)
+		g.request("POST", "/publish", object{"expectedRevision": 4}, 201)
+		p = obj(f.api("POST", url, retryIDs(task, f.a), 200))
 		fixed.Store(true)
 		retry := field(f.create(path+"/actions/execute", confirmAction(p)), "taskId")
 		if detail := f.waitDeviceStatus(retry, "SUCCESS"); detail["sourceTaskId"] != task || at(detail, "nodeAction", "source", "flow") != nil || calls.Load() != 3 {

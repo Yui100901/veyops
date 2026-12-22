@@ -41,21 +41,21 @@ func (q *request) checkRetryGrant(id string) error {
 	if e := q.checkTaskGrant(id); e == nil || q.grant == nil || q.grantSource != "MANUAL" {
 		return e
 	}
-	var authorized bool
-	e := q.row(`select exists(select 1 from project_grant_usage u join execution_node_runs n on n.task_id=u.task_id
+	rows, e := q.rows(`select r.flow_id,r.version from project_grant_usage u join execution_node_runs n on n.task_id=u.task_id
  join execution_flow_runs r on r.id=n.run_id join tasks t on t.id=u.task_id
  where u.task_id=? and u.grant_id=? and u.grant_revision=? and u.subject_id=? and u.source='FLOW' and r.project_id=?
  and n.node_type='RESOURCE_ACTION' and r.created_by=u.subject_id and t.created_by=r.created_by and t.origin='FLOW'
  and t.idempotency_key='node-action:flow-'||n.id and t.project_id=r.project_id and r.deleted_at is null and r.trigger_type is null
- and r.finished_at is not null and r.status in ('FAILED','PARTIAL_FAILED') and n.status in ('FAILED','PARTIAL_FAILED'))`,
-		id, q.grant.ID, q.grant.Revision, q.user.ID, q.grant.Project).Scan(&authorized)
+ and r.finished_at is not null and r.status in ('FAILED','PARTIAL_FAILED') and n.status in ('FAILED','PARTIAL_FAILED')`,
+		id, q.grant.ID, q.grant.Revision, q.user.ID, q.grant.Project)
 	if e != nil {
 		return e
 	}
-	if !authorized {
+	if len(rows) != 1 {
 		return grantDenied()
 	}
-	return nil
+	_, e = q.currentRunPublication(graphStart{project: q.grant.Project, flowID: field(rows[0], "flow_id"), version: rows[0]["version"].(int64)}, false)
+	return e
 }
 
 // Use the original ordered operations for both preview and confirmation. In

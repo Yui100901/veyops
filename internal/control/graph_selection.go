@@ -84,6 +84,7 @@ func frozenServerIDs(flow, body object) []string {
 }
 func (a *API) graphValidationRoutes(r chi.Router) {
 	a.direct(r, "POST", graphPrefix+"/validate", 201, operator, readSnapshot(operator, (*request).validateStoredProjectGraph))
+	a.direct(r, "POST", graphPrefix+"/flows/{flow}/simulate", 201, operator, readSnapshot(operator, (*request).simulateGraph))
 	a.direct(r, "POST", graphPrefix+"/flows/{flow}/preview", 201, operator, func(q *request) (any, error) {
 		if q.api.SharedGraph == nil {
 			return q.previewGraphRun()

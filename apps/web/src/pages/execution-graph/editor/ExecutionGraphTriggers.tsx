@@ -52,6 +52,7 @@ export function ExecutionGraphTriggers({
   const [saved, setSaved] = useState<TriggerRule>();
   const [error, setError] = useState('');
   const [pausing, setPausing] = useState<string>();
+  const manual = flows.find((f) => f.id === startId)?.allowedSources?.includes('MANUAL') ?? true;
   const scopedRules = rules.data?.filter(({ flowId }) => flowId === startId) ?? [];
   const displayed =
     saved && !scopedRules.some(({ id }) => id === saved.id) ? [...scopedRules, saved] : scopedRules;
@@ -99,12 +100,16 @@ export function ExecutionGraphTriggers({
       {(canManage || canInvoke) && (
         <div className="graph-trigger-manual">
           <div className="graph-trigger-manual-summary">
-            <strong>手动运行</strong>
+            <strong>{manual ? '手动运行' : '已禁用手动运行'}</strong>
             <small>
-              {latestVersion ? '当前发布版 v' + latestVersion : '发布可运行的执行流后可手动运行。'}
+              {!manual
+                ? '仅允许开始节点配置的来源。'
+                : latestVersion
+                  ? '当前发布版 v' + latestVersion
+                  : '发布可运行的执行流后可手动运行。'}
             </small>
           </div>
-          {canInvoke && latestVersion && manualHref && (
+          {manual && canInvoke && latestVersion && manualHref && (
             <a className="button secondary small" href={manualHref}>
               <Play size={15} /> 前往运行
             </a>

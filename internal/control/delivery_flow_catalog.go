@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Yui100901/veyops/internal/graphdraft"
 	"github.com/google/uuid"
 )
 
@@ -240,6 +241,6 @@ func catalogRuntime(flow object) object {
 		variable := obj(raw)
 		runtimeInputs = runtimeInputs || (variable["allowOverride"] == true && field(variable, "credentialId") == "")
 	}
-	return object{"serviceId": release["serviceId"], "needsArtifactInput": requiresArtifact || (override && release["useUpstreamArtifact"] == true),
+	return object{"allowedSources": graphdraft.EntrySources(flow), "serviceId": release["serviceId"], "needsArtifactInput": requiresArtifact || (override && release["useUpstreamArtifact"] == true),
 		"supportsWorkspaceInput": workspace, "needsWorkspaceInput": needsWorkspace, "hasRuntimeInputs": runtimeInputs}
 }

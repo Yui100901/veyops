@@ -318,6 +318,11 @@ func (q *request) useCustomTemplate(apply bool) (any, error) {
 	fragment := obj(t["canvas"])
 	binder := &templateBinder{bindings: obj(body["bindings"]), kinds: obj(t["artifactKinds"]), local: project == source, parameters: []object{}, seen: map[[2]string]object{}}
 	binder.remap(fragment, rules, requestID)
+	var linked []object
+	for _, v := range rules {
+		linked = append(linked, obj(v))
+	}
+	defaultLinkedSources(fragment, linked)
 	options, problems, err := q.templateBindings(binder, stored)
 	if err != nil {
 		return nil, err

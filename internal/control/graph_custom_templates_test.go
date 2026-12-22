@@ -26,7 +26,7 @@ func TestCustomTemplateDrafts(t *testing.T) {
 		a["start"] = object{"sources": []any{object{"id": "src", "repositoryId": repo, "ref": object{"kind": "BRANCH", "value": "main"}}}, "execution": object{"serverId": f.server}}
 		finish["finish"] = object{"artifacts": []any{object{"artifactDefinitionId": artifact}}}
 		b, deploy, end := makeNode("b", "START"), makeNode("deploy", "SHELL"), makeNode("end", "END")
-		b["start"] = object{"release": object{"serviceId": service}, "execution": object{"serverIds": []any{f.server}}, "artifacts": []any{object{"artifactDefinitionId": artifact, "source": "UPSTREAM"}}}
+		b["start"] = object{"allowedSources": []any{"UPSTREAM"}, "release": object{"serviceId": service}, "execution": object{"serverIds": []any{f.server}}, "artifacts": []any{object{"artifactDefinitionId": artifact, "source": "UPSTREAM"}}}
 		deploy["shell"] = object{"command": "echo release"}
 		edges := []any{object{"from": "a", "to": "checkout"}, object{"from": "checkout", "to": "finish"}, object{"from": "b", "to": "deploy"}, object{"from": "deploy", "to": "end"}}
 		endpoints := []any{object{"startId": "a", "endId": "finish"}, object{"startId": "b", "endId": "end"}}
@@ -107,6 +107,9 @@ func TestCustomTemplateDrafts(t *testing.T) {
 			rule := obj(items(preview["triggers"])[0])
 			if at(items(at(nodes[0], "start", "sources"))[0], "repositoryId") != bindings[repoSlot] || at(nodes[3], "start", "release", "serviceId") != bindings[serviceSlot] || items(at(nodes[3], "start", "execution", "serverIds"))[0] != bindings[targetSlot] || at(nodes[0], "start", "execution", "serverId") != f.server {
 				t.Fatal("bindings lost or leaked across copies", preview)
+			}
+			if encode(at(nodes[3], "start", "allowedSources")) != `["UPSTREAM"]` {
+				t.Fatal("template dropped explicit entry sources")
 			}
 			if rule["upstreamFlowId"] != at(nodes[0], "id") || rule["flowId"] != at(nodes[3], "id") || at(items(at(nodes[0], "start", "sources"))[0], "ref", "value") != name {
 				t.Fatal(preview)

@@ -10,6 +10,7 @@ import { useResource } from '../../../api';
 import { DeleteIconButton, Field } from '../../../components';
 import type { ProjectDetail, ProjectExecutionSettings } from '../../../models';
 import { BatchTargetPicker, useBatchTargetResources } from '../../operations/CompactTargetPicker';
+import { EntrySourceSettings } from '../EntrySources';
 import { effectiveNodeType, graphKey } from '../execution-graph-definition';
 import type { GraphField, GraphNode } from '../execution-graph-definition';
 import {
@@ -300,6 +301,13 @@ export function SimplifiedStartSettings({
         ]}
         change={(parameters) => patchStart({ parameters })}
       />
+      {project.id && (
+        <EntrySourceSettings
+          start={start}
+          canEdit={canEdit}
+          change={(allowedSources) => patchStart({ allowedSources })}
+        />
+      )}
       <details className="graph-field-card" data-graph-node-field="start.scheduling">
         <summary>入口调度 · {modes[scheduling.mode]}</summary>
         <Field

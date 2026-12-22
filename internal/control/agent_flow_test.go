@@ -110,6 +110,11 @@ func testAgentFlowApproval(t *testing.T, driver, loc string) {
 	}
 	p := propose()
 	f.post(t, p+"/confirm", object{"version": 1}, 400)
+	// An already prepared AI proposal cannot override an entry restriction.
+	f.put(t, "update execution_graph_versions set definition_json=? where graph_id=?", strings.ReplaceAll(def, `"execution":`, `"allowedSources":["CRON"],"execution":`), project)
+	f.post(t, p+"/confirm", object{}, 403)
+	count("execution_flow_runs", 0)
+	f.put(t, "update execution_graph_versions set definition_json=? where graph_id=?", def, project)
 	f.put(t, "update credentials set nonce='rotated' where id=?", credential)
 	f.post(t, p+"/confirm", object{}, 409)
 	f.post(t, p+"/reject", object{}, 201)

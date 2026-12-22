@@ -361,6 +361,7 @@ func (turn *chatTurn) graphSuggestion(q *request, args object, scopes map[string
 		return nil, err
 	}
 	rules = append(rules, childRules...)
+	defaultLinkedSources(canvas, rules)
 	normalized, err := graphdraft.DraftFields(object{"canvas": canvas})
 	if err != nil {
 		return nil, draftInputHint("请检查步骤名称、相对路径、来源和分支配置。只使用工具支持的节点和字段。")

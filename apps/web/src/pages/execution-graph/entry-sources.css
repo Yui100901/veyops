@@ -1,0 +1,40 @@
+.entry-source-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  margin-block: 0.75rem;
+}
+.entry-source-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.entry-simulation details[open] > :not(summary) {
+  margin-block-start: 0.75rem;
+}
+.entry-simulation textarea {
+  font-family: ui-monospace, monospace;
+  max-width: 100%;
+}
+.entry-simulation-inputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
+  gap: 0.75rem;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.entry-simulation-results {
+  padding-inline-start: 1.6rem;
+  margin-bottom: 0;
+  overflow-wrap: anywhere;
+}
+.entry-simulation-results li {
+  border-top: 1px solid var(--border);
+  padding-block: 0.5rem;
+}
+.entry-simulation-results li[data-state='SKIPPED'],
+.entry-simulation-results li[data-state='BLOCKED'] {
+  color: var(--muted);
+}

@@ -300,6 +300,7 @@ flows	POST /api/v1/projects/{project}/execution-graph/flows/{flow}/preview-targe
 flows	POST /api/v1/projects/{project}/execution-graph/flows/{flow}/run	GO_CONTROL_MODULES=execution-graphs
 flows	POST /api/v1/projects/{project}/execution-graph/flows/{flow}/run-defaults	GO_CONTROL_MODULES=execution-graphs
 flows	POST /api/v1/projects/{project}/execution-graph/flows/{flow}/run-targets	GO_CONTROL_MODULES=execution-graphs
+flows	POST /api/v1/projects/{project}/execution-graph/flows/{flow}/simulate	GO_CONTROL_MODULES=execution-graphs
 flows	POST /api/v1/projects/{project}/execution-graph/publication-impact	GO_CONTROL_MODULES=execution-graphs
 flows	POST /api/v1/projects/{project}/execution-graph/publish	GO_CONTROL_MODULES=execution-graphs
 flows	POST /api/v1/projects/{project}/execution-graph/runs/{run}/cancel	GO_CONTROL_MODULES=execution-graphs

@@ -63,6 +63,7 @@ type Flow = {
   inDraft: boolean;
   serviceIds: string[];
   hasRuntimeInputs?: boolean;
+  allowedSources?: string[];
   needsArtifactInput?: boolean;
   needsWorkspaceInput?: boolean;
   supportsWorkspaceInput?: boolean;
@@ -96,10 +97,17 @@ function ProjectFlowRow({
     version,
     field: simplifiedWorkspaceArtifactField,
   });
+  const manual = flow.allowedSources?.includes('MANUAL') ?? true;
   const secondary = [];
-  if (version && flow.supportsWorkspaceInput && !flow.needsWorkspaceInput)
+  if (manual && version && flow.supportsWorkspaceInput && !flow.needsWorkspaceInput)
     secondary.push({ label: '从历史目录构建', href: workspaceHref });
-  if (version && flow.hasRuntimeInputs && !flow.needsArtifactInput && !flow.needsWorkspaceInput)
+  if (
+    manual &&
+    version &&
+    flow.hasRuntimeInputs &&
+    !flow.needsArtifactInput &&
+    !flow.needsWorkspaceInput
+  )
     secondary.push({ label: '带参数运行', href: href({ pane: 'run', start: id, version }) });
 
   return (
@@ -129,7 +137,11 @@ function ProjectFlowRow({
       </div>
       {canEdit && (
         <div className="workbench-actions project-flow-actions">
-          {version && flow.needsArtifactInput ? (
+          {version && !manual ? (
+            <a className="button secondary small" href={href({ pane: 'run', start: id, version })}>
+              已禁手动 · 模拟
+            </a>
+          ) : version && flow.needsArtifactInput ? (
             <a
               className="button primary small"
               href={href({ pane: 'run', start: id, version, field: 'artifactId' })}

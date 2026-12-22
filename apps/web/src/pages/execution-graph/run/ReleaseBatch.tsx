@@ -8,6 +8,8 @@ export const batchHref = (project: string, batch: string) =>
   '/execution-graph?pane=history&batch=' +
   encodeURIComponent(batch);
 interface Member {
+  flowId: string;
+  triggerType: string;
   id: string;
   serverId: string;
   serverName: string | null;
@@ -22,10 +24,12 @@ export function ReleaseBatch({
   projectId,
   id,
   canRun,
+  manualIds,
 }: {
   projectId: string;
   id: string;
   canRun: boolean;
+  manualIds: ReadonlySet<string>;
 }) {
   const path = '/projects/' + projectId + '/execution-graph/batches/' + id;
   const batch = useResource<{ members: Member[]; createdAt: number }>(path, 3000, (v) =>
@@ -108,13 +112,12 @@ export function ReleaseBatch({
                     {!m.inputs.length && !m.outputs.length && !m.commits.length ? '—' : null}
                   </td>
                   <td>
-                    <a
-                      className="text-link"
-                      href={runHref(m.id)}
-                    >
+                    <a className="text-link" href={runHref(m.id)}>
                       运行与日志
                     </a>
                     {canRun &&
+                      manualIds.has(m.flowId) &&
+                      m.triggerType === 'MANUAL' &&
                       ['FAILED', 'PARTIAL_FAILED'].includes(m.status) &&
                       !rows.some((r) => r.serverId === m.serverId && r.attempt > m.attempt) && (
                         <button

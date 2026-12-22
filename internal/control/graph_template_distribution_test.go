@@ -85,7 +85,7 @@ func TestBuiltinDistribution(t *testing.T) {
 		f.count(t, "execution_graph_triggers", 0)
 		f.count(t, "execution_graphs where revision=1", 1)
 		nodes := items(at(preview, "canvas", "nodes"))
-		if len(nodes) != 6 || len(items(at(nodes[3], "start", "execution", "serverIds"))) != 2 || at(nodes[1], "operation") != "BUILD" || at(nodes[4], "operation") != "SHELL" || at(items(at(nodes[3], "start", "artifacts"))[0], "source") != "UPSTREAM" {
+		if len(nodes) != 6 || encode(at(nodes[3], "start", "allowedSources")) != `["UPSTREAM"]` || len(items(at(nodes[3], "start", "execution", "serverIds"))) != 2 || at(nodes[1], "operation") != "BUILD" || at(nodes[4], "operation") != "SHELL" || at(items(at(nodes[3], "start", "artifacts"))[0], "source") != "UPSTREAM" {
 			t.Fatal("one producer, two targets expected", preview)
 		}
 		rule := obj(items(preview["triggers"])[0])
