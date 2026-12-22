@@ -51,6 +51,47 @@ const fixture = `
 
 async function check(page) {
   const button = (name) => page.getByRole('button', { name });
+  await button('作业迁移').click();
+  await button('示例 · 简单构建').click();
+  await page.getByLabel('脚本依赖名称').fill('$(echo blocked)');
+  await button('预览迁移映射').click();
+  await page
+    .getByRole('alert')
+    .getByText(/只填简短/)
+    .or(page.getByText(/只填简短/))
+    .first()
+    .waitFor();
+  await page.getByLabel('脚本依赖名称').fill('python3');
+  await page.getByLabel('参数名及类型').fill('PATH:TEXT');
+  await button('预览迁移映射').click();
+  await page.getByText(/不使用系统保留名/).waitFor();
+  await button('示例 · 简单构建').click();
+  await button('预览迁移映射').click();
+  await page.getByText('BUILD_ONLY', { exact: true }).waitFor();
+  await page.getByText(/实际提交读取 VEYOPS_GIT_COMMIT_SHA/).waitFor();
+  await button('打开内置模板配置').click();
+  assert.equal(await page.getByLabel(/构建命令/).inputValue(), '');
+  await button('作业迁移').click();
+  await button('示例 · 参数与跨机交付').click();
+  await page.getByLabel('另需核对的插件行为').fill('private-plugin');
+  await button('预览迁移映射').click();
+  await page.getByText('BUILD_DISTRIBUTE', { exact: true }).waitFor();
+  await page.getByText(/FLAVOR:SELECT/).waitFor();
+  await page.getByText(/private-plugin/).waitFor();
+  await page.getByText(/1 项暂不支持/).waitFor();
+  await button('修改清单').click();
+  await page.getByLabel('另需核对的插件行为').fill('');
+  await button('预览迁移映射').click();
+  await button('打开内置模板配置').click();
+  assert.equal(await page.getByLabel(/构建命令/).inputValue(), '');
+  assert.equal(await page.getByLabel(/部署命令/).inputValue(), '');
+  assert.equal(await page.evaluate(() => requests.length), 0);
+  await page.evaluate(() => reopen({ isAdmin: false }));
+  await button('作业迁移').click();
+  await button('示例 · 参数与跨机交付').click();
+  await button('预览迁移映射').click();
+  assert.equal(await button('打开内置模板配置').isDisabled(), true);
+  await page.evaluate(() => reopen());
   await button(/构建成功后自动部署/).click();
   async function select(label, hosts) {
     await button(label).click();

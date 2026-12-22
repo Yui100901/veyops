@@ -14,6 +14,7 @@ import { simplifiedModel } from '../simplified-flow';
 import type { TriggerConfig } from './graph-trigger-model';
 import { CustomGraphTemplates } from './CustomGraphTemplates';
 import { BuiltinFlowTemplate } from './BuiltinFlowTemplate';
+import { JobInventory } from './JobInventory';
 import './flow-templates.css';
 
 const artifactNames: Record<GraphArtifactType, string> = {
@@ -71,6 +72,7 @@ export function ExecutionGraphTemplateDialog(props: TemplateProps) {
   const quick = quickId ? { serviceId, primary } : undefined;
 
   const [custom, setCustom] = useState(false);
+  const [inventory, setInventory] = useState(false);
   const [seed, setSeed] = useState<Seed>();
   const [busy, setBusy] = useState(false);
   function copy(expansion: Seed) {
@@ -90,11 +92,12 @@ export function ExecutionGraphTemplateDialog(props: TemplateProps) {
       <div className="row-actions flow-template-tabs">
         <button
           type="button"
-          className={'button ' + (!custom ? 'primary' : 'secondary')}
+          className={'button ' + (!custom && !inventory ? 'primary' : 'secondary')}
           disabled={busy}
-          aria-pressed={!custom}
+          aria-pressed={!custom && !inventory}
           onClick={() => {
-            if (quickId) setTemplate();
+            if (quickId || inventory) setTemplate();
+            setInventory(false);
             setCustom(false);
             setSeed(undefined);
           }}
@@ -106,11 +109,37 @@ export function ExecutionGraphTemplateDialog(props: TemplateProps) {
           className={'button ' + (custom ? 'primary' : 'secondary')}
           disabled={busy}
           aria-pressed={custom}
-          onClick={() => setCustom(true)}
+          onClick={() => {
+            setInventory(false);
+            setCustom(true);
+          }}
         >
           自定义
         </button>
+        <button
+          type="button"
+          disabled={busy}
+          aria-pressed={inventory}
+          className={'button ' + (inventory ? 'primary' : 'secondary')}
+          onClick={() => {
+            setTemplate();
+            setCustom(false);
+            setSeed(undefined);
+            setInventory(true);
+          }}
+        >
+          作业迁移
+        </button>
       </div>
+      <JobInventory
+        active={inventory}
+        templates={scenarios.data ?? []}
+        isAdmin={props.isAdmin}
+        choose={(choice) => {
+          setInventory(false);
+          setTemplate(choice);
+        }}
+      />
       {quickId && !custom && options.length > 0 && (
         <div className="form-body">
           <Field label="项目部署方式">
@@ -136,7 +165,7 @@ export function ExecutionGraphTemplateDialog(props: TemplateProps) {
             原草稿有未选仓库的入口。追加时将保留它们，请先补齐或在画布上移除不用的示例，再检查整图发布条件。
           </p>
         )}
-      {custom ? (
+      {inventory ? null : custom ? (
         <CustomGraphTemplates
           path={path}
           project={project}
