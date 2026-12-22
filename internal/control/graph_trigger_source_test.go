@@ -19,6 +19,18 @@ import (
 	"github.com/google/uuid"
 )
 
+func webhookResponse(t *testing.T, w *httptest.ResponseRecorder, status int) object {
+	t.Helper()
+	if status >= 400 {
+		var result struct{ Error object }
+		if w.Code != status || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Error["code"] == nil {
+			t.Fatalf("HTTP %d want %d: %s", w.Code, status, w.Body)
+		}
+		return result.Error
+	}
+	return ruleResponse(t, w, status)
+}
+
 func TestNativeTriggerSources(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("target Git script requires a POSIX shell")
@@ -92,14 +104,7 @@ func TestNativeTriggerSources(t *testing.T) {
 			if strings.Contains(w.Body.String(), "do-not-store") || strings.Contains(w.Body.String(), clone) || strings.Contains(w.Body.String(), field(hook, "secret")) {
 				t.Fatal("sensitive delivery material echoed")
 			}
-			if status >= 400 {
-				var result struct{ Error object }
-				if w.Code != status || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Error["code"] == nil {
-					t.Fatalf("HTTP %d want %d: %s", w.Code, status, w.Body)
-				}
-				return result.Error
-			}
-			return ruleResponse(t, w, status)
+			return webhookResponse(t, w, status)
 		}
 		send := func(key, sha, url, branch, secret string, test bool, want int) object {
 			t.Helper()
