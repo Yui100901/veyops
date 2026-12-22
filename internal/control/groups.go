@@ -24,16 +24,19 @@ type nodeGroupType struct {
 	Count int    `json:"count"`
 }
 type nodeGroup struct {
-	ID             string          `json:"id"`
-	Name           string          `json:"name"`
-	Description    string          `json:"description"`
-	CreatedAt      int64           `json:"createdAt"`
-	Revision       int64           `json:"revision"`
-	MemberRevision int64           `json:"memberRevision"`
-	NodeIDs        []string        `json:"nodeIds"`
-	MemberCount    int             `json:"memberCount"`
-	Types          []nodeGroupType `json:"types"`
-	Composition    string          `json:"composition"`
+	CommonActions  []nodeGroupAction `json:"commonActions"`
+	Blocked        []string          `json:"blockedReasons"`
+	CanControl     bool              `json:"canControl"`
+	ID             string            `json:"id"`
+	Name           string            `json:"name"`
+	Description    string            `json:"description"`
+	CreatedAt      int64             `json:"createdAt"`
+	Revision       int64             `json:"revision"`
+	MemberRevision int64             `json:"memberRevision"`
+	NodeIDs        []string          `json:"nodeIds"`
+	MemberCount    int               `json:"memberCount"`
+	Types          []nodeGroupType   `json:"types"`
+	Composition    string            `json:"composition"`
 }
 
 func (g *nodeGroup) addMember(id, kind, name string) {
@@ -116,8 +119,20 @@ func (a *API) groupRoutes(r chi.Router) {
 		}
 		return out, nil
 	}))
-	a.route(r, "GET", "node-groups", 200, signed, signedSnapshot(func(q *request) (any, error) { return q.loadNodeGroups(nil) }))
-	a.route(r, "GET", "node-groups/{id}", 200, signed, signedSnapshot(func(q *request) (any, error) { return q.nodeGroup(chi.URLParam(q.Request, "id"), false) }))
+	a.route(r, "GET", "node-groups", 200, signed, signedSnapshot(func(q *request) (any, error) {
+		groups, e := q.loadNodeGroups(nil)
+		if e != nil {
+			return nil, e
+		}
+		return groups, q.evaluateNodeGroups(groups)
+	}))
+	a.route(r, "GET", "node-groups/{id}", 200, signed, signedSnapshot(func(q *request) (any, error) {
+		g, e := q.nodeGroup(chi.URLParam(q.Request, "id"), false)
+		if e != nil {
+			return nil, e
+		}
+		return q.groupView(g)
+	}))
 	for path, legacy := range map[string]bool{"server-groups": true, "node-groups": false} {
 		save := func(q *request) (any, error) { return q.saveNodeGroup(legacy) }
 		a.route(r, "POST", path, 201, admin, save)
@@ -282,5 +297,5 @@ func (q *request) saveNodeGroup(legacy bool) (any, error) {
 	if legacy {
 		return g.serverGroup(), nil
 	}
-	return g, nil
+	return q.groupView(g)
 }

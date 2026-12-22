@@ -44,20 +44,10 @@ func (q *request) groupedIDs(ids []string, deployment, scoped bool) ([]string, e
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	table, members, gid, order := "server_groups", "server_group_members", "group_id", "s.id"
-	if scoped {
-		order = "m.sort_order,m.created_at,m.server_id"
+	if !deployment {
+		return q.serverGroupIDs(ids, true)
 	}
-	if deployment {
-		table, members, gid, order = "deployment_targets", "deployment_target_servers", "target_id", "m.sort_order,m.server_id"
-	}
-	host := "s.id"
-	join := " left join servers s on s.id=m.server_id and s.is_active=1"
-	if deployment {
-		host = "m.server_id"
-		join = ""
-	}
-	rows, e := q.rows("select g.id,"+host+" as sid from "+table+" g left join "+members+" m on m."+gid+"=g.id"+join+" where g.id in("+q.listParam()+") order by "+order, encode(ids))
+	rows, e := q.rows("select g.id,m.server_id as sid from deployment_targets g left join deployment_target_servers m on m.target_id=g.id where g.id in("+q.listParam()+") order by m.sort_order,m.server_id", encode(ids))
 	if e != nil {
 		return nil, e
 	}
