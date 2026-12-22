@@ -106,6 +106,29 @@ func (q *request) nodeGroup(id string, legacy bool) (nodeGroup, error) {
 }
 
 func (a *API) groupRoutes(r chi.Router) {
+	// Fixed target forms freeze a roster only after a user confirms the
+	// complete group. Do not accept the currently visible client subset.
+	a.route(r, "POST", "server-groups/{id}/resolve", 200, operator, func(q *request) (any, error) {
+		o, err := q.nodeBody("expectedMemberRevision")
+		if err != nil {
+			return nil, err
+		}
+		if err = q.graphLock(); err != nil {
+			return nil, err
+		}
+		id := chi.URLParam(q.Request, "id")
+		g, err := q.nodeGroup(id, true)
+		if err != nil {
+			return nil, err
+		}
+		if o["expectedMemberRevision"] != float64(g.MemberRevision) {
+			return nil, reject(409, "分组成员已更新，请刷新后重新选择")
+		}
+		if _, err = q.serverGroupIDs([]string{id}, false); err != nil {
+			return nil, err
+		}
+		return g.serverGroup(), nil
+	})
 	a.route(r, "GET", "server-groups", 200, signed, signedSnapshot(func(q *request) (any, error) {
 		groups, e := q.loadNodeGroups(nil)
 		if e != nil {

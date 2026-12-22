@@ -34,13 +34,19 @@ func (q *request) windowCoverage(o object) (windowCoverage, error) {
 		return c, reject(400, "范围标识无效")
 	}
 	table := "servers"
+	var hostArg any = c.ID
 	eligible := "id=? and is_active=1"
 	hosts := "select h.id,h.name from servers h where h.is_active=1 and h.id=?"
 	switch c.Kind {
 	case "GROUP":
 		table = "server_groups"
 		eligible = "id=?"
-		hosts = "select h.id,h.name from servers h join server_group_members g on g.server_id=h.id where h.is_active=1 and g.group_id=?"
+		ids, e := q.serverGroupIDs([]string{c.ID}, false)
+		if e != nil {
+			return c, e
+		}
+		hostArg = encode(ids)
+		hosts = "select h.id,h.name from servers h where h.is_active=1 and h.id in (" + q.listParam() + ")"
 	case "SERVER":
 	default:
 		return c, reject(400, "范围类型无效")
@@ -53,14 +59,14 @@ func (q *request) windowCoverage(o object) (windowCoverage, error) {
 		return c, reject(404, "服务器或分组不存在或已停用")
 	}
 	c.Name = field(rows[0], "name")
-	rows, e = q.rows(hosts+" order by h.id", c.ID)
+	rows, e = q.rows(hosts+" order by h.id", hostArg)
 	if e != nil {
 		return c, e
 	}
 	for _, r := range rows {
 		c.Servers = append(c.Servers, windowHost{field(r, "id"), field(r, "name")})
 	}
-	rows, e = q.rows(`select l.id,l.server_id,m.id as monitor_id,m.name,l.type from service_log_sources l join service_monitors m on m.id=l.monitor_id left join projects p on p.id=m.project_id left join services s on s.id=m.service_id where p.deleted_at is null and s.archived_at is null and l.monitor_enabled=1 and l.removed_at is null and l.server_id in (select id from (`+hosts+`) eligible_hosts) order by l.id`, c.ID)
+	rows, e = q.rows(`select l.id,l.server_id,m.id as monitor_id,m.name,l.type from service_log_sources l join service_monitors m on m.id=l.monitor_id left join projects p on p.id=m.project_id left join services s on s.id=m.service_id where p.deleted_at is null and s.archived_at is null and l.monitor_enabled=1 and l.removed_at is null and l.server_id in (select id from (`+hosts+`) eligible_hosts) order by l.id`, hostArg)
 	if e != nil {
 		return c, e
 	}
@@ -123,6 +129,9 @@ func (a *API) maintenanceWindows(r chi.Router) {
 	a.route(r, "POST", "maintenance-windows/preview", 201, operator, func(q *request) (any, error) {
 		o, e := q.body("scopeType", "scopeId")
 		if e != nil {
+			return nil, e
+		}
+		if e = q.graphLock(); e != nil {
 			return nil, e
 		}
 		c, e := q.windowCoverage(o)

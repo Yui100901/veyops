@@ -27,8 +27,9 @@ type fileReading struct {
 	Content *string `json:"content,omitempty"`
 }
 type frozenFile struct {
-	Target  sshTarget   `json:"target"`
-	Reading fileReading `json:"reading"`
+	MemberRevision int64       `json:"memberRevision,omitempty"`
+	Target         sshTarget   `json:"target"`
+	Reading        fileReading `json:"reading"`
 }
 
 func fileSum(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
@@ -142,21 +143,16 @@ func (q *request) fileRoster(group string, ids []string) ([]sshTarget, error) {
 	var rows []object
 	var e error
 	if group != "" {
-		var ok bool
-		if e = q.row("select exists(select 1 from server_groups where id=?)", group).Scan(&ok); e != nil {
+		ids, e = q.serverGroupIDs([]string{group}, false)
+		if e != nil {
 			return nil, e
 		}
-		if !ok {
-			return nil, reject(404, "服务器分组不存在")
-		}
-		rows, e = q.rows(columns+" join server_group_members m on m.server_id=s.id where s.is_active=1 and m.group_id=? order by m.sort_order,m.created_at,s.id limit 101", group)
-	} else {
-		rows, e = q.rows(columns+" where s.is_active=1 and s.id in("+q.listParam()+")", encode(ids))
 	}
+	rows, e = q.rows(columns+" where s.is_active=1 and s.id in("+q.listParam()+")", encode(ids))
 	if e != nil {
 		return nil, e
 	}
-	if len(rows) == 0 || len(rows) > 100 || group == "" && len(rows) != len(ids) {
+	if len(rows) == 0 || len(rows) > 100 || len(rows) != len(ids) {
 		return nil, reject(400, "目标列表为空、超过限制或有服务器已停用")
 	}
 	hosts := make([]sshTarget, 0, len(rows))
@@ -166,10 +162,8 @@ func (q *request) fileRoster(group string, ids []string) ([]sshTarget, error) {
 		hosts = append(hosts, h)
 		byID[h.ID] = h
 	}
-	if group == "" {
-		for i, id := range ids {
-			hosts[i] = byID[id]
-		}
+	for i, id := range ids {
+		hosts[i] = byID[id]
 	}
 	return hosts, nil
 }
@@ -207,6 +201,14 @@ func (q *request) makeFilePreview(o object) (any, error) {
 		if e != nil {
 			return nil, e
 		}
+	}
+	var revision int64
+	if group != "" {
+		g, err := q.nodeGroup(group, false)
+		if err != nil {
+			return nil, err
+		}
+		revision = g.MemberRevision
 	}
 	hosts, e := q.fileRoster(group, ids)
 	if e != nil {
@@ -258,7 +260,7 @@ func (q *request) makeFilePreview(o object) (any, error) {
 					row["diff"] = configfile.Diff(old, content)
 				}
 				reading.Content = nil
-				roster[i] = frozenFile{h, reading}
+				roster[i] = frozenFile{Target: h, Reading: reading, MemberRevision: revision}
 				report[i] = row
 			}
 		})
@@ -281,6 +283,15 @@ func (q *request) makeFilePreview(o object) (any, error) {
 		fresh, e := q.fileRoster(group, ids)
 		if e != nil {
 			return nil, e
+		}
+		if group != "" {
+			g, err := q.nodeGroup(group, false)
+			if err != nil {
+				return nil, err
+			}
+			if g.MemberRevision != revision {
+				return nil, reject(409, "节点组成员已变更，请重新预览")
+			}
 		}
 		if !slices.Equal(fresh, hosts) {
 			return nil, reject(409, "目标或 SSH 配置已变化，请重新预览")

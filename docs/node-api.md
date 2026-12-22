@@ -86,3 +86,16 @@
 `POST /node-groups` 提交 `name`、可选 `description` 和完整的 `nodeIds`。可以为空，最多 100 个不同的节点，重复 ID 保留首次位置。`PATCH /node-groups/{id}` 另传 `expectedRevision`。仅名称或说明变化不更新成员修订。删除使用 `DELETE /node-groups/{id}?expectedRevision=…`，先检查基线、计划和项目引用。原 `/server-groups` 仅支持空组及纯服务器组。保存成员不要求 SSH 配置。
 
 组接口的 `commonActions` 只包含同版本、全员开启且允许批量的共同动作。数值与枚举按交集显示。每项的 `ready` 和 `blockedReasons` 表示当次就绪情况。组级 `canControl` 表示至少有一项可以执行。常见阻断码有 `EMPTY_GROUP`、`MIXED_TYPES`、`NO_COMMON_ACTION`、`INCOMPATIBLE_PARAMETERS`、`TARGET_NOT_READY`、`FORBIDDEN`、`PROTECTED_TARGET`。少一个成员或一个版本不一致都不会自动缩小目标。
+
+### 服务器专属入口
+
+| 入口 | 完整组检查与快照边界 |
+| --- | --- |
+| 命令、运维方案、计划、Agent | 统一解析组、项目和环境默认目标，再去重。检查 `server.exec`、SSH 和生产保护。提交后按原目标和权限执行。 |
+| 固定主机选择 | 确认整组时调用 `POST /server-groups/{id}/resolve`，提交 `expectedMemberRevision`。成功后才保存有序的 `serverIds`。动态选择保留 `groupIds`。 |
+| 文件分发 | 预览保留组、修订和顺序。确认时重查。盘点的显式子集也先验证原组。 |
+| 维护窗口 | 检查完整的活动服务器组，确认后冻结名单。 |
+| 发布、镜像、版本核对 | 通过统一目标解析或原有显式主机检查，并沿用各自的平台、发布保护和权限规则。 |
+| 全局搜索和项目反查 | 原服务器组投影不返回混合组的局部名单。失效的动态组引用保留原因和组 ID，历史执行记录按快照展示。 |
+
+可执行 `node tools/node-management/fixed-groups.cjs` 验证固定名单确认和动态组选择。需要可用的 Chromium 和 playwright-core，可用环境变量 `VEYOPS_CHROMIUM_EXECUTABLE` 和 `VEYOPS_PLAYWRIGHT_MODULE` 指定。

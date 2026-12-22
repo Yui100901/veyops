@@ -133,6 +133,9 @@ func (q *request) runPlan(id, action string) (any, error) {
 		if len(hosts) == 0 {
 			return nil, reject(400, "请选择至少一台服务器")
 		}
+		if e = q.checkOperationTargets(hosts); e != nil {
+			return nil, e
+		}
 		if e = q.planEvent(event, hosts); e != nil {
 			return nil, e
 		}

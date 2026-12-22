@@ -62,6 +62,12 @@ func confirmBaseline(q *request) (any, error) {
 	if len(keys) == 0 {
 		return nil, reject(400, "请选择盘点字段")
 	}
+	if e = q.graphLock(); e != nil {
+		return nil, e
+	}
+	if _, e = q.serverGroupIDs([]string{group}, false); e != nil {
+		return nil, e
+	}
 	current, e := q.lockedBaseline(group)
 	if e != nil {
 		return nil, e
@@ -147,6 +153,14 @@ func setBaselineInterval(q *request) (any, error) {
 		v, ok := o[k]
 		if !ok || v != nil && !inRange(v, 1, 10080, true) {
 			return nil, reject(400, "无效的盘点周期")
+		}
+	}
+	if e = q.graphLock(); e != nil {
+		return nil, e
+	}
+	if o["intervalMinutes"] != nil {
+		if _, e = q.serverGroupIDs([]string{group}, false); e != nil {
+			return nil, e
 		}
 	}
 	baseline, e := q.lockedBaseline(group)

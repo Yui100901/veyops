@@ -68,7 +68,7 @@ func confirmFile(q *request) (any, error) {
 	if _, e = q.exec("update config_file_previews set expires_at=expires_at where id=?", id); e != nil {
 		return nil, e
 	}
-	rs, e := q.rows("select owner_id,targets_json,source_digest,validation,expires_at,task_id from config_file_previews where id=?", id)
+	rs, e := q.rows("select owner_id,targets_json,source_digest,validation,expires_at,task_id,group_id from config_file_previews where id=?", id)
 	if e != nil {
 		return nil, e
 	}
@@ -118,6 +118,24 @@ func confirmFile(q *request) (any, error) {
 	}
 	if p["expires_at"].(int64) <= now() {
 		return nil, reject(409, "预览已过期")
+	}
+	if group := field(p, "group_id"); group != "" {
+		g, err := q.nodeGroup(group, true)
+		if err != nil {
+			return nil, err
+		}
+		ids, err := q.serverGroupIDs([]string{group}, false)
+		if err != nil {
+			return nil, err
+		}
+		if len(ids) != len(roster) {
+			return nil, reject(409, "分组名单变化，请重新预览")
+		}
+		for i, h := range roster {
+			if ids[i] != h.Target.ID || h.MemberRevision > 0 && h.MemberRevision != g.MemberRevision {
+				return nil, reject(409, "分组名单变化，请重新预览")
+			}
+		}
 	}
 	// Recheck identity on admission; the executor checks again immediately before the write.
 	for _, h := range hosts {

@@ -250,11 +250,35 @@ func (q *request) expandRefs(project string, refs referenceList) (referenceList,
 			continue
 		}
 		ids := slices.Sorted(maps.Keys(sources))
-		table, member, owner, idKey, nameKey := "server_groups", "server_group_members", "group_id", "viaGroupId", "viaGroupName"
-		if kind == "LEGACY_TARGET" {
-			table, member, owner, idKey, nameKey = "deployment_targets", "deployment_target_servers", "target_id", "viaTargetId", "viaTargetName"
+		if kind == "SERVER_GROUP" {
+			groups, err := q.loadNodeGroups(ids)
+			if err != nil {
+				return nil, err
+			}
+			visited := map[string]bool{}
+			for _, g := range groups {
+				visited[g.ID] = true
+				for _, source := range sources[g.ID] {
+					if !g.legacy() || len(g.NodeIDs) == 0 {
+						source["blockedReason"] = "分组为空或含非服务器节点，请在节点管理中调整成员"
+						continue
+					}
+					for _, nodeID := range g.NodeIDs {
+						refs = append(refs, withSource(source, "resourceType", "SERVER", "resourceId", nodeID, "viaGroupId", g.ID, "viaGroupName", g.Name))
+					}
+				}
+			}
+			for id, list := range sources {
+				if !visited[id] {
+					for _, source := range list {
+						source["blockedReason"] = "原分组已失效，请重新选择"
+					}
+				}
+			}
+			continue
 		}
-		rows, e := q.rows("select g.id,g.name,m.server_id from "+member+" m join "+table+" g on g.id=m."+owner+" where g.id in("+q.listParam()+") order by g.id,m.sort_order,m.server_id", encode(ids))
+		idKey, nameKey := "viaTargetId", "viaTargetName"
+		rows, e := q.rows("select g.id,g.name,m.server_id from deployment_target_servers m join deployment_targets g on g.id=m.target_id where g.id in("+q.listParam()+") order by g.id,m.sort_order,m.server_id", encode(ids))
 		if e != nil {
 			return nil, e
 		}

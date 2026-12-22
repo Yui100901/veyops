@@ -56,6 +56,8 @@ export interface Server {
   description?: string;
 }
 export interface ServerGroup {
+  revision?: number;
+  memberRevision?: number;
   id: string;
   name: string;
   description?: string;

@@ -121,6 +121,9 @@ func (q *request) prepareAgentCommand(conversation string, c ownedConversation, 
 	if err != nil {
 		return nil, nil, err
 	}
+	if err = q.checkOperationTargets(hosts); err != nil {
+		return nil, nil, err
+	}
 	if len(hosts) != len(ids) {
 		return nil, nil, reject(409, "提案服务器已变化")
 	}

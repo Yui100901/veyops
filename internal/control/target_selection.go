@@ -141,7 +141,7 @@ func (q *request) resolveSelection(s selectedHosts) ([]sshTarget, object, error)
 					return nil, nil, reject(400, "所选项目或环境不存在")
 				}
 			}
-			rows, e := q.rows("select distinct c.target_id,c.target_selection_json from service_environment_configs c join environments e on e.id=c.environment_id join projects p on p.id=e.project_id where p.deleted_at is null and (p.id in("+q.listParam()+") or e.id in("+q.listParam()+")) order by c.target_id", encode(append([]string{}, s.ProjectIDs...)), encode(append([]string{}, s.EnvironmentIDs...)))
+			rows, e := q.rows("select distinct c.target_id,coalesce(c.target_selection_json,case when c.target_id is null then e.default_target_selection_json end) as target_selection_json from environments e join projects p on p.id=e.project_id left join service_environment_configs c on c.environment_id=e.id where p.deleted_at is null and e.archived_at is null and (p.id in("+q.listParam()+") or e.id in("+q.listParam()+")) order by c.target_id,target_selection_json", encode(append([]string{}, s.ProjectIDs...)), encode(append([]string{}, s.EnvironmentIDs...)))
 			if e != nil {
 				return nil, nil, e
 			}

@@ -173,3 +173,29 @@
   font-size: 0.8rem;
   font-weight: 600;
 }
+
+.server-target-review {
+  min-inline-size: 0;
+  padding: 0.65rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.server-target-review p,
+.server-target-review ol {
+  margin: 0.5rem 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.server-target-review ol {
+  padding-inline-start: 1.5rem;
+}
+
+.server-target-review .server-target-option {
+  display: block;
+}
+
+.server-target-review [role='alert'] {
+  color: var(--danger);
+}

@@ -49,7 +49,15 @@ func (q *request) prepareInspection(b object, due *inspectionSlot) (inspectionPl
 		return plan, reject(400, "请选择分组或服务器")
 	}
 	var baseline object
+	var members []string
 	if group != "" {
+		if err = q.graphLock(); err != nil {
+			return plan, err
+		}
+		members, err = q.serverGroupIDs([]string{group}, false)
+		if err != nil {
+			return plan, err
+		}
 		baseline, err = q.lockedBaseline(group)
 		if err != nil {
 			return plan, err
@@ -74,35 +82,23 @@ func (q *request) prepareInspection(b object, due *inspectionSlot) (inspectionPl
 			return plan, reject(409, "基线已更新，请刷新后重新盘点")
 		}
 	}
-	rosterGroup := group
-	if ids != nil {
-		rosterGroup = ""
-		if group != "" {
-			var n int
-			if err = q.row("select count(*) from server_group_members where group_id=? and server_id in ("+q.listParam()+")", group, encode(ids)).Scan(&n); err != nil {
-				return plan, err
-			}
-			if n != len(ids) {
-				return plan, reject(400, "手选服务器须属于所选基线分组")
+	if group != "" {
+		if ids == nil {
+			ids = members
+		} else {
+			for _, id := range ids {
+				if !slices.Contains(members, id) {
+					return plan, reject(400, "手选服务器须属于所选基线分组")
+				}
 			}
 		}
 	}
-	if due != nil {
-		var active bool
-		if err = q.row("select exists(select 1 from server_group_members m join servers s on s.id=m.server_id where m.group_id=? and s.is_active=1)", group).Scan(&active); err != nil {
-			return plan, err
-		}
-		if active {
-			plan.hosts, err = q.fileRoster(rosterGroup, ids)
-		}
-	} else {
-		plan.hosts, err = q.fileRoster(rosterGroup, ids)
-	}
+	plan.hosts, err = q.fileRoster("", ids)
 	if err != nil {
 		return plan, err
 	}
 	if due != nil && len(plan.hosts) > 0 {
-		rows, e := q.rows("select s.id from server_group_members m join servers s on s.id=m.server_id join credentials c on c.id=s.credential_id where m.group_id=? and s.is_active=1 and c.status='ACTIVE' and c.nonce=s.automatic_execution_credential_nonce", group)
+		rows, e := q.rows("select s.id from servers s join credentials c on c.id=s.credential_id where s.id in ("+q.listParam()+") and s.is_active=1 and c.status='ACTIVE' and c.nonce=s.automatic_execution_credential_nonce", encode(ids))
 		if e != nil {
 			return plan, e
 		}
