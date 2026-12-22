@@ -776,6 +776,7 @@ export function SimplifiedPlanDetails({
   const hasWorkspace = Boolean(source || plan.workspacePath || plan.sources?.length);
   return (
     <>
+      {plan.location === 'PLATFORM' && <p className="field-note">执行位置 · 平台</p>}
       <ParameterReceipt inputs={plan.runtimeInputs} />
       {!!plan.dependencyCaches?.length && (
         <section>

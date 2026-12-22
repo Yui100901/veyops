@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Yui100901/veyops/internal/flowsteps"
 	"github.com/Yui100901/veyops/internal/runledger"
 	"github.com/Yui100901/veyops/internal/serverqueue"
 	"github.com/Yui100901/veyops/internal/store"
@@ -144,7 +145,7 @@ func (r *Runner) advance(ctx context.Context, id string) (string, error) {
 		return "", nil
 	}
 	now := r.now()
-	if run.host.Valid && !run.admitted.Valid && run.status != "CANCEL_REQUESTED" {
+	if (run.platform || run.host.Valid) && !run.admitted.Valid && run.status != "CANCEL_REQUESTED" {
 		if run.status != "QUEUED" || host != run.host.String {
 			return "", ErrUnsupported
 		}
@@ -154,7 +155,18 @@ func (r *Runner) advance(ctx context.Context, id string) (string, error) {
 				return "", err
 			}
 		}
-		ok, err := admit(ctx, tx, host, id, now)
+		var ok bool
+		if run.platform {
+			var changed sql.Result
+			changed, err = tx.ExecContext(ctx, "update execution_flow_runs set execution_admitted_at=$1 where id=$2 and execution_server_id is null and status='QUEUED' and execution_admitted_at is null", now, id)
+			if err == nil {
+				var count int64
+				count, err = changed.RowsAffected()
+				ok = count == 1
+			}
+		} else {
+			ok, err = admit(ctx, tx, host, id, now)
+		}
 		if err != nil {
 			return "", err
 		}
@@ -210,6 +222,7 @@ func admit(ctx context.Context, tx *sql.Tx, host, id string, now int64) (bool, e
 }
 
 type execution struct {
+	platform                                        bool
 	limit                                           int64
 	timedOut                                        bool
 	delivery                                        *runledger.Delivery
@@ -311,10 +324,11 @@ func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project strin
 		}
 		run.fence = meta.DeploymentFence
 	}
+	run.platform = obj(obj(snapshot["simplified"])["placement"])["location"] == "PLATFORM"
 	schedule := obj(obj(snapshot["simplified"])["scheduling"])
 	if schedule["timeoutSeconds"] != nil {
 		run.limit = seconds(schedule["timeoutSeconds"], 604800)
-		if run.limit == 0 || !run.host.Valid {
+		if run.limit == 0 || !run.host.Valid && !run.platform {
 			return nil, ErrUnsupported
 		}
 	}
@@ -326,7 +340,11 @@ func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project strin
 	if value := obj(snapshot["simplified"])["placement"]; value != nil {
 		placement := obj(value)
 		host := text(obj(placement["target"])["id"])
-		if placement["location"] != "TARGET" || host == "" || !run.host.Valid || host != run.host.String {
+		if run.platform {
+			if run.host.Valid || run.workspace.Valid || run.fence != nil || !plainConfig(placement, "location") || run.status != "QUEUED" && !run.admitted.Valid && run.status != "CANCEL_REQUESTED" && run.active() {
+				return nil, ErrUnsupported
+			}
+		} else if placement["location"] != "TARGET" || host == "" || !run.host.Valid || host != run.host.String {
 			return nil, ErrUnsupported
 		}
 	}
@@ -338,6 +356,9 @@ func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project strin
 			}
 			flow = f
 		}
+	}
+	if run.platform && flowsteps.Needs(flow).Server {
+		return nil, ErrUnsupported
 	}
 	run.route, err = routing(flow, snapshot, true)
 	if err != nil {

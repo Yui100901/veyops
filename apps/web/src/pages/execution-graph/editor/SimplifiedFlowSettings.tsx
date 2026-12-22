@@ -15,6 +15,7 @@ import type { GraphField, GraphNode } from '../execution-graph-definition';
 import {
   isSimplifiedAction,
   producesWorkspace,
+  platformEntry,
   simplifiedEnvironmentEntries,
   simplifiedEnvironmentPatch,
   simplifiedNodeGroups,
@@ -33,6 +34,7 @@ import {
 import { GraphFieldValue, referenceId } from './ExecutionGraphFields';
 import { GraphResourceDialog } from '../GraphResourceDialog';
 import { GraphServiceLogHint } from '../GraphServiceLogHint';
+import { useStepCatalog } from '../StepProvider';
 import { GraphResourceContext } from '../graph-resource-context';
 import { SimplifiedEnvironmentSettings } from './SimplifiedEnvironmentSettings';
 import { SimplifiedArtifactInputs, SimplifiedArtifactOutputs } from './SimplifiedArtifactSettings';
@@ -164,6 +166,8 @@ export function SimplifiedStartSettings({
   };
   const commands = flowNodes.filter((item) => effectiveNodeType(item) === 'SHELL');
   const producesFiles = flowNodes.some(producesWorkspace);
+  const stepCatalog = useStepCatalog();
+  const platform = resourceContext && platformEntry([node, ...flowNodes], stepCatalog.data);
   const hasCheckout = flowNodes.some((item) => effectiveNodeType(item) === 'CHECKOUT');
   const targets = useBatchTargetResources(fixedExecution);
   const runtime = useResource<ProjectExecutionSettings>(
@@ -224,60 +228,66 @@ export function SimplifiedStartSettings({
     project.slug;
   return (
     <div className="graph-start-config">
-      <div
-        className="graph-fields graph-execution-settings"
-        data-graph-node-field="start.execution"
-      >
-        <div className="graph-execution-row">
-          <label className="field graph-execution-label" htmlFor={executionModeId}>
-            执行服务器
-          </label>
-          <select
-            id={executionModeId}
-            data-graph-node-field="start.execution.serverId"
-            value={fixedExecution ? 'FIXED' : 'RUNTIME'}
-            disabled={!canEdit}
-            onChange={(event) =>
-              patchStart({
-                execution: event.target.value === 'FIXED' ? { serverIds: [] } : undefined,
-              })
-            }
-          >
-            <option value="RUNTIME">运行时选择</option>
-            <option value="FIXED">固定服务器</option>
-          </select>
-          {fixedExecution && (
-            <div
-              className="graph-execution-targets"
-              data-graph-node-field="start.execution.serverIds"
-            >
-              <BatchTargetPicker
-                resources={targets}
-                selection={selectedTargets ?? {}}
-                fixedServers
-                maxServers={100}
-                disabled={!canEdit}
-                onChange={(selection) =>
-                  patchStart({
-                    execution: {
-                      serverIds: selection.serverIds ?? [],
-                    },
-                  })
-                }
-              />
-            </div>
-          )}
-        </div>
-        <p className="field-note graph-workspace-path">
-          每台服务器各自运行一次完整执行流。
-          {producesFiles && project.id && legacyExecution?.location !== 'MANAGER' && (
-            <>
-              {' '}
-              工作区 · <code>{projectWorkspace}/&lt;执行 ID&gt;</code>
-            </>
-          )}
+      {platform ? (
+        <p className="field-note" data-graph-node-field="start.execution">
+          平台运行 · 加入命令、构建或需要目标系统信息的步骤后，可配置执行服务器。
         </p>
-      </div>
+      ) : (
+        <div
+          className="graph-fields graph-execution-settings"
+          data-graph-node-field="start.execution"
+        >
+          <div className="graph-execution-row">
+            <label className="field graph-execution-label" htmlFor={executionModeId}>
+              执行服务器
+            </label>
+            <select
+              id={executionModeId}
+              data-graph-node-field="start.execution.serverId"
+              value={fixedExecution ? 'FIXED' : 'RUNTIME'}
+              disabled={!canEdit}
+              onChange={(event) =>
+                patchStart({
+                  execution: event.target.value === 'FIXED' ? { serverIds: [] } : undefined,
+                })
+              }
+            >
+              <option value="RUNTIME">运行时选择</option>
+              <option value="FIXED">固定服务器</option>
+            </select>
+            {fixedExecution && (
+              <div
+                className="graph-execution-targets"
+                data-graph-node-field="start.execution.serverIds"
+              >
+                <BatchTargetPicker
+                  resources={targets}
+                  selection={selectedTargets ?? {}}
+                  fixedServers
+                  maxServers={100}
+                  disabled={!canEdit}
+                  onChange={(selection) =>
+                    patchStart({
+                      execution: {
+                        serverIds: selection.serverIds ?? [],
+                      },
+                    })
+                  }
+                />
+              </div>
+            )}
+          </div>
+          <p className="field-note graph-workspace-path">
+            每台服务器各自运行一次完整执行流。
+            {producesFiles && project.id && legacyExecution?.location !== 'MANAGER' && (
+              <>
+                {' '}
+                工作区 · <code>{projectWorkspace}/&lt;执行 ID&gt;</code>
+              </>
+            )}
+          </p>
+        </div>
+      )}
       <EntryParameterEditor
         parameters={start.parameters}
         canEdit={canEdit}
@@ -292,7 +302,14 @@ export function SimplifiedStartSettings({
       />
       <details className="graph-field-card" data-graph-node-field="start.scheduling">
         <summary>入口调度 · {modes[scheduling.mode]}</summary>
-        <Field label="并发策略" hint="仍受服务器并发上限、发布审批和同一部署目标写入保护约束。">
+        <Field
+          label="并发策略"
+          hint={
+            platform
+              ? '排队和超时按当前入口计算。'
+              : '仍受服务器并发上限、发布审批和同一部署目标写入保护约束。'
+          }
+        >
           <select
             value={scheduling.mode}
             disabled={!canEdit}
@@ -337,8 +354,8 @@ export function SimplifiedStartSettings({
             >
               <option value="FLOW">整个入口</option>
               <option value="REF">按仓库和分支</option>
-              <option value="TARGET">按目标服务器</option>
-              <option value="REF_TARGET">按仓库、分支和目标服务器</option>
+              {!platform && <option value="TARGET">按目标服务器</option>}
+              {!platform && <option value="REF_TARGET">按仓库、分支和目标服务器</option>}
             </select>
           </Field>
         )}
@@ -499,7 +516,8 @@ export function SimplifiedStartSettings({
           )}
         </fieldset>
       )}
-      {project.id &&
+      {!platform &&
+        project.id &&
         (project.services.length > 0 || serviceId) &&
         control('start.release.serviceId', '关联项目服务（可选）', 'SERVICE', serviceId, (value) =>
           patchStart({ release: value ? { serviceId: String(value) } : undefined }),
@@ -608,7 +626,7 @@ export function SimplifiedStartSettings({
           )}
         </div>
       )}
-      {project.id && (
+      {!platform && project.id && (
         <SimplifiedArtifactInputs
           consumers={flowNodes.filter((n) =>
             ['SHELL', 'BUILD', 'CHECK'].includes(effectiveNodeType(n)),
@@ -639,6 +657,16 @@ export function SimplifiedEndSettings({
   flowNodes,
 }: NodeSettings & { flowNodes: GraphNode[] }) {
   const finish = node.finish ?? {};
+  const stepCatalog = useStepCatalog();
+  const projectContext = useContext(GraphResourceContext);
+  if (projectContext && platformEntry([node, ...flowNodes], stepCatalog.data)) {
+    return (
+      <div className="graph-fields">
+        <strong>平台执行结果</strong>
+        <p className="field-note">汇总执行状态和步骤输出，无需配置工作区保留或交付产物。</p>
+      </div>
+    );
+  }
   const workspaceRetention = simplifiedWorkspaceRetention(finish);
   const legacyFinish = [
     'saveWorkspace',

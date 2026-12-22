@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Yui100901/veyops/internal/depcache"
+	"github.com/Yui100901/veyops/internal/flowsteps"
 	"github.com/Yui100901/veyops/internal/graphadvance"
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
@@ -114,7 +115,7 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 	nodes := items(flow["nodes"])
 	start := findObject(nodes, "type", "START")
 	fixed := frozenServerIDs(flow, nil)
-	if in.defaults && len(fixed) != 1 {
+	if in.defaults && len(fixed) != 1 && !platformEntry(flow, in) {
 		return &controlRunPlan{confirm: object{"outcome": "NEEDS_CONFIRMATION", "version": in.version, "nodeId": start["id"], "reason": "请先确认本次运行的执行服务器"}}, nil
 	}
 	if in.defaults {
@@ -130,6 +131,9 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 		}
 		return nil, err
 	}
+	if src.platform {
+		return src.plan(in, nil, commit)
+	}
 	target, err := q.controlRunTarget(in, start, fixed, commit)
 	if err != nil {
 		return nil, err
@@ -144,6 +148,7 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 // the same publication, project variables and workspace policy. The snapshot
 // is immutable and does not hold a database transaction during streaming.
 type controlRunSource struct {
+	platform      bool
 	git           []object
 	files         *graphFilePlan
 	graphID, slug string
@@ -153,6 +158,10 @@ type controlRunSource struct {
 	hasRunner     bool
 	artifacts     *graphPathPlan
 	history       object
+}
+
+func platformEntry(flow object, in graphStart) bool {
+	return !flowsteps.Needs(flow).Server && len(items(in.inputs["serverIds"])) == 0
 }
 
 func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*controlRunSource, error) {
@@ -178,10 +187,6 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 	if err := q.row("select slug from projects where id=? and deleted_at is null", in.project).Scan(&slug); err != nil {
 		return nil, err
 	}
-	settings, _, _, err := q.operationDefaults(selectedHosts{ProjectIDs: []string{in.project}})
-	if err != nil {
-		return nil, err
-	}
 	files, err := requestedGraphFiles(in, config)
 	if err != nil {
 		return nil, err
@@ -195,6 +200,27 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 	}
 	if in.triggerType != "" && len(obj(env["secretVariables"])) > 0 {
 		return nil, reject(400, "自动执行不能使用敏感变量")
+	}
+	if platformEntry(flow, in) {
+		for key := range obj(in.inputs["parameters"]) {
+			if !strings.HasPrefix(key, "input:") {
+				return nil, reject(400, "平台入口不接受工作区或产物参数")
+			}
+		}
+		if in.inputs["dependencyCache"] != nil || files != nil {
+			return nil, reject(400, "平台入口不使用构建缓存或仓库文件")
+		}
+		if err := ensureInputSources(env); err != nil {
+			return nil, err
+		}
+		return &controlRunSource{platform: true, graphID: publication.graphID, slug: slug, flow: flow, env: env, entries: entries}, nil
+	}
+	if !q.api.Plan.Has("servers") {
+		return nil, reject(400, "此入口需要服务器接入模块")
+	}
+	settings, _, _, err := q.operationDefaults(selectedHosts{ProjectIDs: []string{in.project}})
+	if err != nil {
+		return nil, err
 	}
 	if err := q.bindGraphService(in.project, config, env); err != nil {
 		return nil, err
@@ -222,7 +248,19 @@ func (src *controlRunSource) plan(in graphStart, target object, commit bool) (*c
 	nodes := items(flow["nodes"])
 	config := obj(findObject(nodes, "type", "START")["start"])
 	end := obj(findObject(nodes, "type", "END")["finish"])
-	result := &controlRunPlan{graphID: src.graphID, flow: flow}
+	if src.platform {
+		if target != nil {
+			return nil, reject(400, "平台入口不接受批量服务器")
+		}
+		plan := object{"placement": object{"location": "PLATFORM"}, "environment": env, "finish": object{}}
+		if config["scheduling"] != nil {
+			plan["scheduling"] = config["scheduling"]
+		}
+		if entries != nil {
+			plan["environmentEntries"] = entries
+		}
+		return src.freeze(in, plan, nil, env, entries, commit)
+	}
 	server := field(target, "id")
 	finish := object{"workspaceRetention": firstValue(end["workspaceRetention"], "KEEP_ON_FAILURE")}
 	if end["artifacts"] != nil {
@@ -281,6 +319,14 @@ func (src *controlRunSource) plan(in graphStart, target object, commit bool) (*c
 		}
 		plan["dependencyCache"] = mode
 	}
+	return src.freeze(in, plan, target, env, entries, commit)
+}
+
+func (src *controlRunSource) freeze(in graphStart, plan, target, env object, entries []any, commit bool) (*controlRunPlan, error) {
+	flow := src.flow
+	nodes := items(flow["nodes"])
+	server := field(target, "id")
+	result := &controlRunPlan{graphID: src.graphID, flow: flow}
 	inputs := object{"parameters": env["variables"]}
 	if value, ok := in.inputs["value"].(string); ok {
 		plan["value"] = redactLogText(value, nil)
@@ -323,8 +369,7 @@ func (src *controlRunSource) plan(in graphStart, target object, commit bool) (*c
 	return result, nil
 }
 
-// All FLOW_V2 runs reserve a named execution target, even if they have no
-// remote actions. Resolve the same identity for preview and submission.
+// Resolve the same remote identity for preview and submission.
 func (q *request) controlRunTarget(in graphStart, start object, fixed []string, commit bool) (object, error) {
 	issue := func(message string) error {
 		return &problem{status: 400, message: message, planIssue: object{"code": "BUILD_TARGET", "fieldId": "start.execution.serverId", "flowId": in.flowID, "nodeId": start["id"], "nodeName": start["name"], "message": message}}
@@ -375,8 +420,11 @@ func (p *controlRunPlan) previewData(in graphStart) object {
 	if source := obj(plan["workspaceSource"]); source != nil {
 		simple["workspaceSource"] = selectFields(source, "kind", "artifactId", "runId", "serverId", "createdAt", "sizeBytes", "sources")
 	}
-	simple["location"], simple["serverId"], simple["serverName"] = "TARGET", target["id"], target["name"]
-	simple["workspaceRetention"] = at(plan, "finish", "workspaceRetention")
+	simple["location"] = at(plan, "placement", "location")
+	if target != nil {
+		simple["serverId"], simple["serverName"] = target["id"], target["name"]
+		simple["workspaceRetention"] = at(plan, "finish", "workspaceRetention")
+	}
 	scripts, gates := []object{}, []object{}
 	var caches []object
 	nodes := make([]object, 0, len(p.selection.Order))

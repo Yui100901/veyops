@@ -279,7 +279,10 @@ func (run *execution) step(ctx context.Context, tx *sql.Tx, n *nodeRun, now int6
 		if plan.commands != nil && plan.commands.captures() {
 			return n.write(ctx, tx, "FAILED", "登记产物需要已完成的工作区动作。", nil, at, at, nil)
 		}
-		if plan.simple {
+		if run.platform {
+			log = "平台执行链已结束。"
+			out = object{}
+		} else if plan.simple {
 			log = "执行流已核对交付结果。"
 			out = object{"artifactIds": []string{}, "sources": []string{}}
 		} else {

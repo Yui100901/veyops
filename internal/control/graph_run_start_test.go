@@ -163,9 +163,9 @@ func testGraphRunStart(t *testing.T, driver, location string) {
 		t.Fatalf("request deduplication: %v, %d runs", err, count)
 	}
 
-	// Default starts require the latest publication and a unique server.
+	// A remote step still requires the latest publication and a unique server.
 	nodes := items(flow["nodes"])
-	flow["nodes"] = []any{nodes[0], nodes[3], nodes[4]}
+	flow["nodes"] = []any{nodes[0], object{"id": "skip", "name": "Check target", "type": "CHECK", "shell": object{"command": "true"}}, nodes[4]}
 	flow["edges"] = []any{object{"from": "start", "to": "skip"}, object{"from": "skip", "to": "end"}}
 	start := obj(at(nodes[0], "start"))
 	delete(start, "execution")
@@ -178,6 +178,7 @@ func testGraphRunStart(t *testing.T, driver, location string) {
 	}
 	post("preview", object{"version": 2}, 400)
 	post("preview", object{"version": 2, "inputs": object{"serverIds": []string{server}}}, 201)
+	flow["nodes"] = []any{nodes[0], nodes[3], nodes[4]}
 	// The frozen format distinguishes omitted entries from empty arrays.
 	start["execution"] = object{"serverIds": []string{server}}
 	start["environmentEntries"], start["artifacts"] = []any{}, []any{}

@@ -144,6 +144,19 @@ func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (gra
 			in.gitEvent = selectFields(meta, "sourceId", "repositoryId", "ref", "commitSha", "verifiedHead")
 		}
 	}
+	if platformEntry(flow, in) {
+		src, e := q.controlSource(in, &controlRunPlan{flow: flow, graphID: r.graph})
+		if e != nil {
+			return in, nil, "", e
+		}
+		plan, e := src.plan(in, nil, true)
+		if e != nil {
+			return in, nil, "", e
+		}
+		// Seal the publication and variable sources. Individual webhook payloads
+		// may vary and are frozen separately with each accepted event.
+		return in, []*controlRunPlan{plan}, selectionHash([]any{r.project, r.version, r.flow, "PLATFORM", src.env, src.entries}), nil
+	}
 	ids, err := batchServerIDs(in, flow)
 	if err != nil {
 		return in, nil, "", err
