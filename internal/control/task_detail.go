@@ -110,6 +110,9 @@ func (q *request) describeTask(row object, detail bool) error {
 			return e
 		}
 		row["nodeTargets"] = targets
+		if e = q.deviceTaskPermissions(row, targets); e != nil {
+			return e
+		}
 		if row["status"] == "NEEDS_ATTENTION" {
 			return nil
 		}

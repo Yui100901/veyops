@@ -31,7 +31,7 @@ func (q *request) cancelTask() (any, error) {
 		return nil, err
 	}
 	if kind == "NODE_ACTION" {
-		if creator != q.user.ID && q.user.Role != "ADMIN" {
+		if !q.controlsDeviceTask(creator) {
 			return nil, reject(403, "仅提交者或管理员可以取消设备任务")
 		}
 		if status == "CANCELLED" {

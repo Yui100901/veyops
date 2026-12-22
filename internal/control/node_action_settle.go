@@ -100,7 +100,7 @@ func (q *request) nodeTaskTargets(id string) ([]object, error) {
 	rows, e := q.rows(`select operation_id as "operationId",node_id as "nodeId",node_name as "nodeName",type_id as "typeId",
  type_version as "typeVersion",capability_id as "capabilityId",capability_version as "version",status,
  queued_at as "queuedAt",sent_at as "sentAt",deadline_at as "deadlineAt",finished_at as "finishedAt",error_summary as "errorSummary",
- result_json,resolution,resolved_by as "resolvedBy",resolved_at as "resolvedAt"
+ retry_task_id as "retryTaskId",result_json,resolution,resolved_by as "resolvedBy",resolved_at as "resolvedAt"
  from node_action_targets where task_id=? order by position`, id)
 	if e != nil {
 		return nil, e
@@ -130,6 +130,9 @@ func (q *request) nodeTaskTargets(id string) ([]object, error) {
 
 func nodeTaskMetadata(row, payload object) {
 	if action := obj(payload["nodeAction"]); action != nil && row["type"] == "NODE_ACTION" {
+		if payload["sourceTaskId"] != nil {
+			row["sourceTaskId"] = payload["sourceTaskId"]
+		}
 		row["nodeAction"] = selectFields(action, "name", "source", "capability", "policy")
 	} else if source := obj(payload["nodeSource"]); source != nil && row["type"] == "COMMAND" {
 		row["nodeSource"] = source

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Folder, Layers3, Pencil } from 'lucide-react';
 import { message, remove } from '../../api';
 import { Confirm, DeleteIconButton, Empty, Section } from '../../components';
+import { GroupControl } from './NodeActions';
 import { reasonLabel, type NodeGroup } from './model';
 type GroupActions = { edit?: (g: NodeGroup) => void; reload: () => void };
 function Composition({ group }: { group: NodeGroup }) {
@@ -20,6 +21,7 @@ function Composition({ group }: { group: NodeGroup }) {
 function Availability({ group: g }: { group: NodeGroup }) {
   return (
     <div className="node-actions">
+      <GroupControl group={g} />
       {g.commonActions.map((a) => (
         <span key={a.id} className={'node-badge ' + (a.ready ? 'ACTIVE' : '')}>
           {a.name} v{a.version}

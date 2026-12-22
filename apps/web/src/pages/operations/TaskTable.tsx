@@ -1,6 +1,6 @@
 import { batchHref } from '../execution-graph/run/ReleaseBatch';
 import { Fragment, useState } from 'react';
-import { ChevronDown, ChevronUp, Terminal, Workflow } from 'lucide-react';
+import { ChevronDown, ChevronUp, Radio, Terminal, Workflow } from 'lucide-react';
 import { formatTime } from '../../api';
 import { Status } from '../../components';
 import type { Task } from '../../models';
@@ -12,6 +12,7 @@ const taskTypeNames: Record<string, string> = {
   DOCKER_FLEET: 'Docker 批量作业',
   APP_TRANSFER: '应用迁移',
   COMMAND: '命令任务',
+  NODE_ACTION: '节点动作',
   CONFIG_FILE: '配置文件',
   OPERATION_PLAN: '运维方案',
   PIPELINE: '构建与部署',
@@ -64,7 +65,7 @@ export function TaskTable({ tasks, compact = false }: { tasks: Task[]; compact?:
               executionFlow && task.projectId
                 ? '#' + executionFlowTaskPath(task.projectId, task.flowRunId ?? task.id)
                 : '#/tasks/' + task.id;
-            const Icon = executionFlow ? Workflow : Terminal;
+            const Icon = executionFlow ? Workflow : task.type === 'NODE_ACTION' ? Radio : Terminal;
             const open = expanded === key;
             const Chevron = open ? ChevronUp : ChevronDown;
             const image = task.imageOperation;
@@ -121,6 +122,26 @@ export function TaskTable({ tasks, compact = false }: { tasks: Task[]; compact?:
                           <>
                             <dt>项目</dt>
                             <dd>{task.projectName}</dd>
+                          </>
+                        )}
+                        {task.nodeAction && (
+                          <>
+                            <dt>节点动作</dt>
+                            <dd>
+                              {task.nodeAction.name} · v{task.nodeAction.capability.version}
+                            </dd>
+                            <dt>原始来源</dt>
+                            <dd>{task.nodeAction.source.name}</dd>
+                            {task.sourceTaskId && (
+                              <>
+                                <dt>重试来源</dt>
+                                <dd>
+                                  <a className="text-link" href={'#/tasks/' + task.sourceTaskId}>
+                                    查看来源任务
+                                  </a>
+                                </dd>
+                              </>
+                            )}
                           </>
                         )}
                         {image && (

@@ -298,7 +298,54 @@ export interface DeliveryStepNode {
   name: string;
   type: DeliveryStepType;
 }
+export interface NodeTaskSource {
+  kind: 'GROUP' | 'NODE';
+  id: string;
+  name: string;
+  revision: number;
+  memberRevision?: number;
+}
+export interface NodeActionPolicy {
+  strategy: 'SEQUENTIAL' | 'PARALLEL';
+  failurePolicy: 'CONTINUE' | 'STOP';
+  maxParallel: number;
+  receiptTimeoutSeconds?: number;
+}
+export interface NodeOutcome {
+  operationId: string;
+  nodeId: string;
+  nodeName: string;
+  typeId: string;
+  typeVersion: number;
+  status:
+    'PENDING' | 'DISPATCHING' | 'ACCEPTED' | 'SUCCESS' | 'FAILED' | 'CANCELLED' | 'NEEDS_ATTENTION';
+  queuedAt: number;
+  sentAt: number | null;
+  deadlineAt: number | null;
+  finishedAt: number | null;
+  errorSummary?: string;
+  canRetry?: boolean;
+  retryTaskId?: string;
+  resolution?: string;
+  resolvedBy?: string;
+  resolvedAt?: number;
+  result?: Record<string, ParameterValue>;
+  receipts: {
+    outcome: 'SUCCESS' | 'FAILED';
+    receivedAt: number;
+    disposition: 'APPLIED' | 'CONFLICT' | 'LATE';
+  }[];
+}
 export interface Task {
+  nodeAction?: {
+    name: string;
+    source: NodeTaskSource;
+    capability: { id: string; version: number };
+    policy: NodeActionPolicy;
+  };
+  nodeSource?: NodeTaskSource;
+  nodeTargets?: NodeOutcome[];
+  canCancel?: boolean;
   batchId?: string | null;
   imageOperation?: {
     operation:
