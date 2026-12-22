@@ -70,6 +70,9 @@ func TestProjectResourceGrants(t *testing.T) {
 		f.api("POST", adminPath, object{"terms": denied}, 403)
 		f.token = viewer
 		data := f.get(read + "/data")
+		if p := obj(obj(items(data["items"])[0])["properties"]); len(p) != 1 || at(p, "temperature", "quality") != "GOOD" || at(p, "temperature", "messageId") != nil {
+			t.Fatal(p)
+		}
 		if v := obj(obj(items(data["items"])[0])["data"]); len(v) != 1 || v["temperature"] != float64(24) {
 			t.Fatal(data)
 		}

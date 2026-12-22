@@ -502,6 +502,9 @@ func saveNodeCapability(q *request) (any, error) {
 	if e = validateNodeFields(c.Fields, false); e != nil {
 		return nil, e
 	}
+	if e = q.validateProperties(c); e != nil {
+		return nil, e
+	}
 	if e = validateNodeFields(c.Result, false); e != nil {
 		return nil, e
 	}

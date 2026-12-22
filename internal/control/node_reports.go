@@ -40,20 +40,20 @@ func (q *request) receiveNodeReport(id string) (any, error) {
 	if len(q.raw) > gatewayPacketLimit {
 		return nil, reject(413, "上报正文过大")
 	}
-	o, e := q.nodeBody("messageId", "capability", "observedAt", "data")
+	o, e := q.nodeBody("messageId", "capability", "observedAt", "data", "quality", "clear", "operationId", "historical")
 	if e != nil {
 		return nil, e
 	}
 	message := field(o, "messageId")
 	ref, err := messageCapability(o["capability"])
 	data, ok := o["data"].(object)
-	if err != nil || !nodeMessageID.MatchString(message) || !ok || len(data) == 0 {
+	if err != nil || !nodeMessageID.MatchString(message) || !ok {
 		return nil, reject(400, "请核对消息编号、能力与采集数据")
 	}
 	if ref.ID != grant.Capability || ref.Version != grant.Version {
 		return nil, reject(403, "上报身份与能力版本不匹配")
 	}
-	src := device.Source{Protocol: "HTTPS", Endpoint: "https:direct", External: id, Revision: grant.Revision}
+	src := device.Source{Protocol: "HTTPS", Endpoint: "https:direct", External: id, Revision: grant.Revision, Historical: o["historical"] == true}
 	if sensitiveDeviceValues(data, "") || nodeSecret.MatchString(message) {
 		return nil, reject(400, "上报含有敏感字段")
 	}
@@ -85,16 +85,29 @@ func (q *request) persistReport(id string, ref nodeCapabilityRef, message string
 	}
 	// An exact retry keeps its original acknowledgement even if instance
 	// limits have since tightened. Never apply defaults to a missing reading.
-	canonical := encode(data)
-	if _, err = nodeValues(b.Fields, data, false); err != nil {
-		prev, e := q.previousReport(id, message, ref, observed, canonical)
+	attrs, e := parseReportAttributes(o, data)
+	if e != nil {
+		return nil, e
+	}
+	canonical, raw := encode(data), encode(attrs)
+	if err = attrs.validate(b, data); err != nil {
+		prev, e := q.previousReport(id, message, ref, observed, canonical, raw)
 		if e != nil || prev != nil {
 			return prev, e
 		}
 		return nil, err
 	}
-	res, err := q.exec(`insert into node_reports(node_id,message_id,capability_id,capability_version,observed_at,received_at,data_json)
- values(?,?,?,?,?,?,?) on conflict(node_id,message_id) do nothing`, id, message, ref.ID, ref.Version, observed, received, canonical)
+	if attrs.Operation != "" {
+		var n int
+		if err = q.row("select count(*) from node_action_targets where operation_id=? and node_id=? and sent_at is not null", attrs.Operation, id).Scan(&n); err != nil {
+			return nil, err
+		}
+		if n != 1 {
+			return nil, reject(403, "关联操作与节点不匹配")
+		}
+	}
+	res, err := q.exec(`insert into node_reports(node_id,message_id,capability_id,capability_version,observed_at,received_at,data_json,attributes_json)
+ values(?,?,?,?,?,?,?,?) on conflict(node_id,message_id) do nothing`, id, message, ref.ID, ref.Version, observed, received, canonical, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -103,34 +116,28 @@ func (q *request) persistReport(id string, ref nodeCapabilityRef, message string
 		return nil, err
 	}
 	if count == 0 {
-		prev, e := q.previousReport(id, message, ref, observed, canonical)
+		prev, e := q.previousReport(id, message, ref, observed, canonical, raw)
 		if e == nil && prev == nil {
 			return nil, reject(409, "消息记录已清理，请核对采集时间")
 		}
 		return prev, e
 	}
-	// One atomic comparison, including a deterministic tie-breaker for the
-	// same millisecond. An old packet cannot move observation time backwards.
-	_, err = q.exec(`insert into node_report_latest(node_id,capability_id,capability_version,message_id,observed_at,received_at,data_json)
- values(?,?,?,?,?,?,?) on conflict(node_id,capability_id,capability_version) do update set
- message_id=excluded.message_id,observed_at=excluded.observed_at,received_at=excluded.received_at,data_json=excluded.data_json
- where excluded.observed_at>node_report_latest.observed_at or (excluded.observed_at=node_report_latest.observed_at and excluded.message_id>node_report_latest.message_id)`, id, ref.ID, ref.Version, message, observed, received, canonical)
-	if err != nil {
+	m := deviceMessage{Node: id, Ref: ref, Source: src, Message: message, Kind: "REPORT", Observed: observed, Received: received, Operation: attrs.Operation}
+	if err = q.advanceProperties(m, b, data, attrs); err != nil {
 		return nil, err
 	}
-	m := deviceMessage{Node: id, Ref: ref, Source: src, Message: message, Kind: "REPORT", Observed: observed, Received: received, Operation: field(o, "operationId")}
-	if err = q.saveMessage(m, tokenHash(canonical), "APPLIED"); err != nil {
+	if err = q.saveMessage(m, tokenHash(encode([]any{canonical, raw})), "APPLIED"); err != nil {
 		return nil, err
 	}
 	return object{"messageId": message, "observedAt": observed, "receivedAt": received}, nil
 }
-func (q *request) previousReport(id, message string, ref nodeCapabilityRef, observed int64, data string) (object, error) {
-	rows, e := q.rows(`select capability_id,capability_version,observed_at,received_at,data_json from node_reports where node_id=? and message_id=?`, id, message)
+func (q *request) previousReport(id, message string, ref nodeCapabilityRef, observed int64, data, attrs string) (object, error) {
+	rows, e := q.rows(`select capability_id,capability_version,observed_at,received_at,data_json,attributes_json from node_reports where node_id=? and message_id=?`, id, message)
 	if e != nil || len(rows) == 0 {
 		return nil, e
 	}
 	r := rows[0]
-	if r["capability_id"] != ref.ID || r["capability_version"] != int64(ref.Version) || r["observed_at"] != observed || r["data_json"] != data {
+	if r["capability_id"] != ref.ID || r["capability_version"] != int64(ref.Version) || r["observed_at"] != observed || r["data_json"] != data || r["attributes_json"] != attrs {
 		return nil, reject(409, "消息编号已用于其他内容")
 	}
 	return object{"messageId": message, "observedAt": observed, "receivedAt": r["received_at"]}, nil
@@ -149,7 +156,7 @@ func reportFreshness(observed, interval, at int64) string {
 // One query for a page, with fields chosen by the node's pinned template.
 // No HTTP calls and no updates to node, group or credential revisions.
 func (q *request) nodeReportSummaries(nodes []object, ids []string) error {
-	rows, e := q.rows(`select b.node_id,c.id,c.version,c.fields_json,t.summary_json,b.interval_seconds,l.observed_at,l.received_at,l.data_json,
+	rows, e := q.rows(`select b.node_id,c.id,c.version,c.fields_json,t.summary_json,b.interval_seconds,l.observed_at,l.received_at,l.data_json,l.properties_json,l.message_id,
  (select max(h.received_at) from node_reports h where h.node_id=n.id) as contact_at
  from node_bindings b join nodes n on n.id=b.node_id join node_type_versions t on t.type_id=n.type_id and t.version=n.type_version
  join node_capabilities c on c.id=b.capability_id and c.version=b.capability_version and c.direction='REPORT'
@@ -186,13 +193,19 @@ func (q *request) nodeReportSummaries(nodes []object, ids []string) error {
 				return e
 			}
 		}
+		props, e := properties(field(row, "properties_json"), spec, data, field(row, "message_id"), observed, received)
+		if e != nil {
+			return e
+		}
 		for _, k := range fields[id] {
 			if k.ID != capability {
 				continue
 			}
 			for _, f := range spec {
 				if f.Key == k.Key {
-					byID[id][k.ID+"/"+k.Key] = object{"id": capability, "version": row["version"], "key": f.Key, "label": f.Label, "unit": f.Unit, "value": data[k.Key], "observedAt": row["observed_at"], "freshness": reportFreshness(observed, row["interval_seconds"].(int64), at)}
+					v := propertyView(props[f.Key], f, row["interval_seconds"].(int64), at)
+					v["id"], v["version"], v["key"], v["label"], v["unit"], v["value"] = capability, row["version"], f.Key, f.Label, f.Unit, data[k.Key]
+					byID[id][k.ID+"/"+k.Key] = v
 				}
 			}
 		}

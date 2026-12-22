@@ -1117,6 +1117,11 @@ read	internal/control/node_mqtt.go#mqttViews	mqtt	credentials	credentials	creden
 read	internal/control/node_mqtt.go#mqttViews	mqtt	node_channel_routes	nodes	nodes.Query	2	1
 read	internal/control/node_mqtt.go#mqttViews	mqtt	node_endpoints	nodes	nodes.Query	2	1
 read	internal/control/node_mqtt.go#saveMQTT	mqtt	node_endpoints	nodes	nodes.Query	2	1
+read	internal/control/node_property_checks.go#expectProperties	telemetry	node_bindings	nodes	nodes.Query	2	1
+read	internal/control/node_property_checks.go#expectProperties	telemetry	node_capabilities	nodes	nodes.Query	2	1
+read	internal/control/node_property_checks.go#propertyChecks	telemetry	node_action_targets	actions	actions.Query	6	1
+read	internal/control/node_property_checks.go#propertyChecks	telemetry	node_operation_routes	actions	actions.Query	6	1
+read	internal/control/node_property_checks.go#verifyProperty	telemetry	node_action_targets	actions	actions.Query	6	2
 read	internal/control/node_report_history.go#nodeReportHistory	telemetry	node_message_records	nodes	nodes.Query	2	3
 read	internal/control/node_report_history.go#nodeReportHistory	telemetry	nodes	nodes	nodes.Query	2	1
 read	internal/control/node_report_history.go#reportSeries	telemetry	node_bindings	nodes	nodes.Query	2	2
@@ -1126,6 +1131,7 @@ read	internal/control/node_reports.go#nodeReportSummaries	telemetry	node_binding
 read	internal/control/node_reports.go#nodeReportSummaries	telemetry	node_capabilities	nodes	nodes.Query	2	1
 read	internal/control/node_reports.go#nodeReportSummaries	telemetry	node_type_versions	nodes	nodes.Query	2	1
 read	internal/control/node_reports.go#nodeReportSummaries	telemetry	nodes	nodes	nodes.Query	2	1
+read	internal/control/node_reports.go#persistReport	telemetry	node_action_targets	actions	actions.Query	6	1
 read	internal/control/node_routes.go#configureChannels	nodes	node_action_targets	actions	actions.Query	6	2
 read	internal/control/node_routes.go#configureChannels	nodes	node_identities	https	https.Query	3	1
 read	internal/control/node_routes.go#routeSpec	nodes	credentials	credentials	credentials.Query	2	1
@@ -1275,6 +1281,7 @@ read	internal/control/resource_grant_auth.go#liveGrant	access	node_bindings	node
 read	internal/control/resource_grant_auth.go#liveGrant	access	node_capabilities	nodes	nodes.Query	2	1
 read	internal/control/resource_grant_auth.go#liveGrant	access	nodes	nodes	nodes.Query	2	2
 read	internal/control/resource_grant_routes.go#permitData	access	node_action_targets	actions	actions.Query	6	1
+read	internal/control/resource_grant_routes.go#permitData	access	node_bindings	nodes	nodes.Query	2	1
 read	internal/control/resource_grant_routes.go#permitData	access	node_report_latest	telemetry	telemetry.Query	4	1
 read	internal/control/resource_grant_routes.go#permitData	access	tasks	core	core.Query	10	1
 read	internal/control/resource_grant_routes.go#permitTask	access	tasks	core	core.Query	10	1

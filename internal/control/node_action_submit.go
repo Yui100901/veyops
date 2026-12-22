@@ -218,6 +218,9 @@ func (q *request) submitDeviceAction(p nodeActionPlan, previewID string) (string
 		} else if n != 1 {
 			return "", actionConflict("PREVIEW_STALE", "目标已变化，未创建任务", nil)
 		}
+		if err = q.expectProperties(m.ID, operation, p); err != nil {
+			return "", err
+		}
 		if err = q.freezeOperation(operation, a, p); err != nil {
 			return "", err
 		}
