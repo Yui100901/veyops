@@ -43,6 +43,26 @@ node --version
 pg_dump --version
 "$VEYOPS_CHROMIUM_EXECUTABLE" --version
 
+# Exercise offline maintenance through the launcher as delivered. Never start
+# the installed host. The Go binary and UI must match with and without Agent.
+for agent in true false; do
+  out="$temp/install-$agent"
+  VEYOPS_PACKAGE_AGENT="$agent" bash tools/go-wave7/package.sh "$out"
+  (cd "$out" && sha256sum -c ./*.sha256 && tar -xzf ./*.tar.gz)
+  test "$(cat "$out/veyops/REVISION")" = "$(git rev-parse HEAD)"
+  cmp "$VEYOPS_BINARY" "$out/veyops/veyops"
+  cmp apps/web/dist/index.html "$out/veyops/apps/web/dist/index.html"
+  test ! -e "$out/veyops/apps/api"
+  if [[ "$agent" == true ]]; then
+    test -s "$out/veyops/apps/agent/dist/worker.js"
+    test -s "$out/veyops/apps/agent/dist/model.js"
+  else
+    test ! -e "$out/veyops/apps/agent"
+  fi
+  bash tools/go-wave7/offline-backup.sh "$out/veyops"
+  echo "PASS archive release, guides and offline module restore (agent=$agent)"
+done
+
 # An absent test or a conditional skip cannot make the named recovery suite green.
 cases=(
   RecoveryAfterProcessTermination FencingAndRecovery RecoveryFollowsEnabledTaskTypes

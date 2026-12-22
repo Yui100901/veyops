@@ -26,6 +26,8 @@ export ENCRYPTION_KEY="$(cat instance/key)"
 ./veyops/start.sh
 ```
 
+解压后在 `veyops/README.md` 查看本指南。`veyops/docs/` 随包提供[安装预设](install-modules.md)、[升级与回退](platform-upgrade.md)、[协议示例](device-messages.md)和[逐项验收](platform-verification.md)等离线文档。源码链接指向 `REVISION` 中的提交，访问这些链接需要联网。
+
 服务监听 `127.0.0.1:3000`。启动脚本从环境变量读取配置，不自动加载 `.env`。重启时仅需重新导出配置并运行脚本。使用服务管理器时为其配置持久环境变量和至少 45 秒的停机宽限期。服务账号需能写入数据和临时目录，程序和静态资源可设为只读。可选 Agent 使用归档内的 `apps/agent/dist/worker.js`，需要 PATH 中有 Node 24 并设置 `VEYOPS_AI_AGENT_ENABLED=true`。缺少运行时或入口脚本时，启动脚本会发出警告并禁用 AI。
 
 ### 从源码构建容器

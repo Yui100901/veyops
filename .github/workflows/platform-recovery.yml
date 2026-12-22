@@ -13,6 +13,11 @@ on:
       - apps/api/src/tests/helpers/graph-gateway.ts
       - apps/api/src/tests/portal.test.ts
       - docs/node-api.md
+      - docs/go-install.md
+      - docs/platform-*.md
+      - tools/go-wave7/package.sh
+      - tools/go-wave7/start.sh
+      - tools/go-wave7/offline-backup.sh
       - tools/node-management/**
       - tools/platform/recovery/**
       - tools/platform/fixture.cjs
