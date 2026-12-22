@@ -130,6 +130,9 @@ func (q *request) prepareControlRun(in graphStart, commit bool) (*controlRunPlan
 		if len(sceneRolesIn(flow)) > 0 {
 			return &controlRunPlan{confirm: object{"outcome": "NEEDS_CONFIRMATION", "version": in.version, "nodeId": start["id"], "reason": "请先选择场景并预览目标"}}, nil
 		}
+		if op := findObject(nodes, "type", "FLOW_CALL"); op != nil {
+			return &controlRunPlan{confirm: object{"outcome": "NEEDS_CONFIRMATION", "version": in.version, "nodeId": op["id"], "reason": "请先核对项目操作版本、参数和目标"}}, nil
+		}
 		if action := findObject(nodes, "type", "RESOURCE_ACTION"); action != nil {
 			return &controlRunPlan{confirm: object{"outcome": "NEEDS_CONFIRMATION", "version": in.version, "nodeId": action["id"], "reason": "请先预览资源目标与操作策略"}}, nil
 		}
@@ -234,6 +237,18 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 	in.scene, err = q.sceneForFlow(in, flow)
 	if err != nil {
 		return nil, err
+	}
+	in.callEnvironment = env
+	if findObject(nodes, "type", "FLOW_CALL") != nil {
+		in.callHosts = append(slices.Clone(in.callHosts), frozenServerIDs(flow, nil)...)
+		for _, id := range items(in.inputs["serverIds"]) {
+			if server, ok := id.(string); ok {
+				in.callHosts = append(in.callHosts, server)
+			}
+		}
+		if in.scene != nil && in.scene.server != "" {
+			in.callHosts = append(in.callHosts, in.scene.server)
+		}
 	}
 	pins, e := q.flowResourcePins(in, flow, false)
 	if e != nil {

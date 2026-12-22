@@ -17,6 +17,12 @@ import (
 var graphRunKey = regexp.MustCompile("^[A-Za-z0-9_-]{1,120}$")
 
 type graphStart struct {
+	operation                            *operationInvocation
+	callPath                             []operationCaller
+	callEnvironment                      object
+	callHosts                            []string
+	probingCall                          bool
+	callCount                            *int
 	scene                                *sceneSelection
 	sceneSource                          bool
 	triggerRule                          string
@@ -310,6 +316,11 @@ func (q *request) insertControlRun(in graphStart, p *controlRunPlan, run string)
 	} else if at(p.snapshot, "simplified", "placement", "location") != "PLATFORM" || at(p.snapshot, "simplified", "commandDigest") != nil {
 		return controlRunUnavailable()
 	}
+	if in.operation != nil {
+		if err = q.prepareOperationRecord(in, p, t); err != nil {
+			return err
+		}
+	}
 	if err = q.bindDeployment(in, p, run, t); err != nil {
 		return err
 	}
@@ -334,5 +345,12 @@ func (q *request) insertControlRun(in graphStart, p *controlRunPlan, run string)
 			return err
 		}
 	}
-	return q.audit("execution-flow.run", "flow-run", run, object{"projectId": in.project, "flowId": in.flowID, "version": in.version, "parentRunId": nil, "triggerType": firstValue(optionalString(in.triggerType), "MANUAL")})
+	var parent any
+	if in.operation != nil {
+		parent = optionalString(in.operation.Parent)
+		if err = q.recordOperationRun(in, p, run, t); err != nil {
+			return err
+		}
+	}
+	return q.audit("execution-flow.run", "flow-run", run, object{"projectId": in.project, "flowId": in.flowID, "version": in.version, "parentRunId": parent, "triggerType": firstValue(optionalString(in.triggerType), "MANUAL")})
 }

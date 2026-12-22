@@ -560,6 +560,10 @@ export function ExecutionGraphRunDetails({
           run: runId,
           node,
         }));
+  const callHref = (id: string, owner: unknown) =>
+    typeof owner === 'string' && owner !== projectId
+      ? '#' + graphWorkbenchPath(owner, { pane: 'history', run: id })
+      : runHref(id);
   const nodeHref = (node: string) => (item ? runHref(item.id, node) : '#');
   const baseReleaseContext = {
     projectId,
@@ -745,8 +749,18 @@ export function ExecutionGraphRunDetails({
                   </a>
                 </div>
               )}
+              {item.operation && (
+                <p>
+                  项目操作 · {item.operation.name} · 修订 {item.operation.revision} ·{' '}
+                  {item.operation.source === 'FLOW_CALL' ? '流程调用' : '手动调用'}
+                  {item.operation.callerFlowId && ' · 来自 ' + item.operation.callerFlowId}
+                </p>
+              )}
               {item.parentRunId && (
-                <a className="text-link" href={runHref(item.parentRunId)}>
+                <a
+                  className="text-link"
+                  href={callHref(item.parentRunId, item.operation?.callerProjectId)}
+                >
                   返回父运行
                 </a>
               )}
@@ -1307,8 +1321,26 @@ export function ExecutionGraphRunDetails({
                             </ul>
                           </details>
                         )}
+                        {n.type === 'FLOW_CALL' && typeof n.output?.operationName === 'string' && (
+                          <p>
+                            调用 {n.output.operationName} · 修订 {String(n.output.revision)}
+                            {typeof n.output.callId === 'string' && (
+                              <small> · {n.output.callId}</small>
+                            )}
+                          </p>
+                        )}
+                        {n.type === 'FLOW_CALL' &&
+                          typeof n.output?.approvalId === 'string' &&
+                          !n.childRunId && (
+                            <a className="text-link" href="#/approvals">
+                              查看发布审批 · {n.output.approvalId}
+                            </a>
+                          )}
                         {n.childRunId && (
-                          <a className="text-link" href={runHref(n.childRunId)}>
+                          <a
+                            className="text-link"
+                            href={callHref(n.childRunId, n.output?.projectId)}
+                          >
                             查看子流运行
                           </a>
                         )}

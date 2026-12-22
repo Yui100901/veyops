@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Yui100901/veyops/internal/graphadvance"
+	"github.com/Yui100901/veyops/internal/runledger"
 )
 
 type flowActionOrigin struct {
@@ -37,6 +38,9 @@ func (a *API) RunResource(ctx context.Context, tx *sql.Tx, r graphadvance.Resour
 	q := a.recoveryRequest(ctx)
 	q.tx = tx
 	q.user.ID = r.Actor
+	if r.Definition["type"] == "FLOW_CALL" {
+		return q.runOperationStep(r)
+	}
 	if r.Definition["type"] != "RESOURCE_ACTION" {
 		return q.observeResource(r)
 	}
@@ -112,6 +116,9 @@ func (q *request) validActionRule(o *flowActionOrigin) bool {
 	if o.Rule == "" {
 		return o.RuleVersion == 0
 	}
+	if strings.HasPrefix(o.Rule, "op-") {
+		return q.validOperationRule(o)
+	}
 	if strings.HasPrefix(o.Rule, "ev-") {
 		return q.validEventStart(o)
 	}
@@ -123,6 +130,9 @@ func (q *request) authorizeFlowTask(w nodeWork) error {
 	f := w.action.Source.Flow
 	g := q.grant
 	if !q.api.Plan.Has("flows") || f == nil || f.Deadline <= now() || f.Iteration != 1 || g == nil || g.Project != f.Project || g.ID != f.Grant || g.Revision != f.Revision || g.Rule != f.Rule || q.grantSource != "FLOW" && q.grantSource != "RULE" || q.grantSource == "RULE" && g.Entry != f.Entry || !q.validActionRule(f) {
+		return grantDenied()
+	}
+	if live, e := runledger.OperationLive(q.Context(), q.db(), f.Run); e != nil || !live {
 		return grantDenied()
 	}
 	var output string

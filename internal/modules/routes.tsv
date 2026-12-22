@@ -280,6 +280,7 @@ flows	GET /api/v1/projects/{project}/execution-graph/triggers	GO_CONTROL_MODULES
 flows	GET /api/v1/projects/{project}/execution-graph/triggers/{trigger}/events	GO_CONTROL_MODULES=execution-graphs
 flows	GET /api/v1/projects/{project}/execution-graph/versions	GO_CONTROL_MODULES=execution-graphs
 flows	GET /api/v1/projects/{project}/execution-graph/versions/{version}	GO_CONTROL_MODULES=execution-graphs
+flows	GET /api/v1/projects/{project}/workspace/operations	GO_CONTROL_MODULES=deployment-config
 flows	GET /api/v1/run-retention	GO_CONTROL_MODULES=settings
 flows	PATCH /api/v1/projects/{id}/execution-settings	GO_CONTROL_MODULES=settings
 flows	PATCH /api/v1/projects/{project}/execution-graph/triggers/{trigger}	GO_CONTROL_MODULES=execution-graphs
@@ -319,10 +320,15 @@ flows	POST /api/v1/projects/{project}/execution-graph/validate	GO_CONTROL_MODULE
 flows	POST /api/v1/projects/{project}/execution-graph/versions/{version}/_restore-fields	GO_CONTROL_MODULES=execution-graphs
 flows	POST /api/v1/projects/{project}/execution-graph/versions/{version}/restore	GO_CONTROL_MODULES=execution-graphs
 flows	POST /api/v1/projects/{project}/execution-graph/versions/{version}/retire	GO_CONTROL_MODULES=execution-graphs
+flows	POST /api/v1/projects/{project}/workspace/operations/check	GO_CONTROL_MODULES=deployment-config
+flows	POST /api/v1/projects/{project}/workspace/operations/{operation}/disable	GO_CONTROL_MODULES=deployment-config
+flows	POST /api/v1/projects/{project}/workspace/operations/{operation}/preview	GO_CONTROL_MODULES=deployment-config
+flows	POST /api/v1/projects/{project}/workspace/operations/{operation}/run	GO_CONTROL_MODULES=deployment-config
 flows	POST /api/v1/run-retention/execute	GO_CONTROL_MODULES=settings
 flows	POST /api/v1/run-retention/preview	GO_CONTROL_MODULES=settings
 flows	PUT /api/v1/projects/{project}/execution-graph/custom-templates/{template}	GO_CONTROL_MODULES=execution-graphs
 flows	PUT /api/v1/projects/{project}/execution-graph/draft	GO_CONTROL_MODULES=execution-graphs
+flows	PUT /api/v1/projects/{project}/workspace/operations	GO_CONTROL_MODULES=deployment-config
 flows	PUT /api/v1/run-retention	GO_CONTROL_MODULES=settings
 https	GET /api/v1/node-gateways	GO_CONTROL_MODULES=servers
 https	GET /api/v1/nodes/{id}/access	GO_CONTROL_MODULES=servers

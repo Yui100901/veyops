@@ -29,7 +29,7 @@ export const graphNodeLabels = {
   APPROVAL: '人工审批',
   PARALLEL: '并行分支',
   JOIN: '汇合',
-  FLOW_CALL: '调用执行流',
+  FLOW_CALL: '调用项目操作',
   END: '结束',
   FUNCTION: '自定义节点',
 };
@@ -287,7 +287,36 @@ export type SceneRole = {
   inputs?: Record<string, string>;
   outputs?: Record<string, string>;
 };
+export type OperationValues = Record<string, string | boolean | number>;
+export interface OperationCall {
+  operationId: string;
+  revision: number;
+  parameters: OperationValues;
+  outputs: Record<string, DataType>;
+  sceneId?: string;
+}
+export type ProjectOperation = {
+  id: string;
+  name: string;
+  description: string;
+  projectId: string;
+  version: number;
+  flowId: string;
+  revision: number;
+  enabled: boolean;
+  canRun: boolean;
+  diagnostic?: string;
+  allowedSources: ('MANUAL' | 'FLOW_CALL')[];
+  parameters?: import('./simplified-flow').EntryParameter[] | null;
+  outputs: Record<string, DataType>;
+  timeoutSeconds: number;
+  maxConcurrent: number;
+  callerFlowIds?: string[];
+  requiresScene: boolean;
+  scenes?: { id: string; name: string }[];
+};
 export interface GraphCatalog {
+  operations?: ProjectOperation[];
   sceneRoles?: SceneRole[];
   scenes?: { id: string; name: string; revision: number }[];
   queryGrants?: QueryGrant[];
@@ -439,6 +468,7 @@ export type Iteration = {
 export interface GraphNode {
   resourceQuery?: ResourceQuery;
   resourceSignal?: ResourceSignal;
+  operationCall?: OperationCall;
   resourceAction?: ResourceAction;
   confirmation?: Confirmation;
   iteration?: Iteration;
@@ -550,6 +580,16 @@ export interface GraphDocument {
   draft: { flows: GraphFlow[]; canvas?: GraphCanvas };
 }
 export interface GraphRun {
+  operation?: {
+    name: string;
+    operationId: string;
+    revision: number;
+    source: string;
+    callerProjectId?: string;
+    callerFlowId?: string;
+    nodeRunId?: string;
+    deadlineAt: number;
+  };
   batchId?: string | null;
   id: string;
   flowId: string;

@@ -1,3 +1,4 @@
+import { OperationTargets } from '../OperationCallSettings';
 import { ParameterReceipt } from '../EntryParameters';
 import type { ProjectDetail } from '../../../models';
 import { formatTime } from '../../../api';
@@ -785,6 +786,7 @@ export function SimplifiedPlanDetails({
           </p>
         </section>
       )}
+      <OperationTargets plan={plan} />
       {Object.entries(plan.resources ?? {}).map(
         ([id, pin]) =>
           pin.summary && (

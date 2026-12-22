@@ -1,0 +1,68 @@
+.operation-item {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding-block: 16px;
+  border-block-end: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.operation-item > div:first-child {
+  flex: 1 1 min(21rem, 100%);
+  min-width: 0;
+}
+.operation-item p,
+.operation-review p {
+  margin: 6px 0;
+}
+.operation-item small,
+.operation-review p {
+  color: var(--muted);
+}
+.operation-item details {
+  margin-block-start: 8px;
+}
+.operation-item summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.operation-review {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+  display: grid;
+  gap: 6px;
+}
+.operation-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+.operation-sources {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.operation-sources label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.operation-sources input[type='checkbox'] {
+  width: 1rem;
+  min-height: 1rem;
+}
+.operation-caller {
+  display: flex;
+  gap: 10px;
+  align-items: end;
+  flex-wrap: wrap;
+}
+.operation-caller > label {
+  flex: 1 1 14rem;
+  min-width: 0;
+}

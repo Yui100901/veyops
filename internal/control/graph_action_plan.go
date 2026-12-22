@@ -205,6 +205,9 @@ func (q *request) flowResourcePins(in graphStart, flow object, authoring bool) (
 		}
 		pins[field(n, "id")] = pin
 	}
+	if e = q.operationPins(in, flow, pins, authoring); e != nil {
+		return nil, e
+	}
 	if len(encode(pins)) > nodePlanLimit {
 		return nil, reject(413, "资源执行计划过大")
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 
 	"github.com/Yui100901/veyops/internal/deliveryexec"
+	"github.com/Yui100901/veyops/internal/runledger"
 	"github.com/google/uuid"
 )
 
@@ -17,11 +18,12 @@ func (r *Runner) CheckCancelTx(ctx context.Context, tx *sql.Tx, project, id stri
 	if project == "" || id == "" {
 		return 400, "操作参数无效", nil
 	}
+	projects := map[string]string{id: project}
 	batch := []string{id}
 	seen := map[string]bool{id: true}
 	for i := 0; i < len(batch); i++ {
 		next := batch[i]
-		run, err := r.load(ctx, tx, next, project)
+		run, err := r.load(ctx, tx, next, projects[next])
 		if errors.Is(err, sql.ErrNoRows) {
 			return 404, "执行记录不存在", nil
 		}
@@ -34,14 +36,14 @@ func (r *Runner) CheckCancelTx(ctx context.Context, tx *sql.Tx, project, id stri
 		if next == id && !run.active() && run.status != "CANCELLED" {
 			return 409, "执行流已经结束", nil
 		}
-		rows, err := tx.QueryContext(ctx, "select id from execution_flow_runs where parent_run_id=$1 and project_id=$2 and deleted_at is null order by id", next, project)
+		rows, err := tx.QueryContext(ctx, runledger.Children, next, run.project)
 		if err != nil {
 			return 0, "", err
 		}
 		children := map[string]bool{}
 		for rows.Next() {
-			var child string
-			if err = rows.Scan(&child); err != nil {
+			var child, childProject string
+			if err = rows.Scan(&child, &childProject); err != nil {
 				rows.Close()
 				return 0, "", err
 			}
@@ -51,6 +53,7 @@ func (r *Runner) CheckCancelTx(ctx context.Context, tx *sql.Tx, project, id stri
 			}
 			seen[child] = true
 			children[child] = true
+			projects[child] = childProject
 			batch = append(batch, child)
 		}
 		err = rows.Err()

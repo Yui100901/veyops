@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/Yui100901/veyops/internal/runledger"
 	"github.com/Yui100901/veyops/internal/store"
 	"github.com/google/uuid"
 )
@@ -84,6 +85,7 @@ func audit(ctx context.Context, tx *sql.Tx, req Request, action, kind string, de
 }
 
 func cancelFlow(ctx context.Context, tx *sql.Tx, req Request) (Result, error) {
+	projects := map[string]string{req.ID: req.Project}
 	queue := []string{req.ID}
 	seen := map[string]bool{req.ID: true}
 	changed := false
@@ -92,7 +94,7 @@ func cancelFlow(ctx context.Context, tx *sql.Tx, req Request) (Result, error) {
 		id := queue[i]
 		// The runner takes the same row lock before advancing or creating a child.
 		var status string
-		err := tx.QueryRowContext(ctx, "update execution_flow_runs set status=status where id=$1 and project_id=$2 and deleted_at is null returning status", id, req.Project).Scan(&status)
+		err := tx.QueryRowContext(ctx, "update execution_flow_runs set status=status where id=$1 and project_id=$2 and deleted_at is null returning status", id, projects[id]).Scan(&status)
 		if errors.Is(err, sql.ErrNoRows) {
 			if i == 0 {
 				return Result{Code: 404, Message: "执行记录不存在"}, nil
@@ -120,18 +122,19 @@ func cancelFlow(ctx context.Context, tx *sql.Tx, req Request) (Result, error) {
 				return Result{Code: 409, Message: "执行流已经结束"}, nil
 			}
 		}
-		rows, err := tx.QueryContext(ctx, "select id from execution_flow_runs where parent_run_id=$1 and project_id=$2 and deleted_at is null order by id", id, req.Project)
+		rows, err := tx.QueryContext(ctx, runledger.Children, id, projects[id])
 		if err != nil {
 			return Result{}, err
 		}
 		for rows.Next() {
-			var child string
-			if err = rows.Scan(&child); err != nil {
+			var child, childProject string
+			if err = rows.Scan(&child, &childProject); err != nil {
 				rows.Close()
 				return Result{}, err
 			}
 			if !seen[child] {
 				seen[child] = true
+				projects[child] = childProject
 				queue = append(queue, child)
 			}
 		}

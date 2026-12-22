@@ -385,6 +385,19 @@ export interface SimplifiedPublicPlan {
     string,
     {
       source: string;
+      operation?: {
+        name: string;
+        operationId: string;
+        revision: number;
+        version: number;
+        projectId: string;
+        flowId: string;
+        protected?: boolean;
+        scene?: { name: string };
+        parameters: Record<string, unknown>;
+        serverId?: string;
+        resources?: SimplifiedPublicPlan['resources'];
+      };
       summary?: Pick<
         import('../nodes/ActionReview').Preview,
         'members' | 'source' | 'count' | 'capability' | 'batches' | 'policy'

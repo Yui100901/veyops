@@ -99,6 +99,10 @@ func validateReads(flow Object, ordered []Object) Object {
 				return fail("只有条件节点可按质量分流")
 			}
 			switch step.Type {
+			case "FLOW_CALL":
+				if step.Editor != "OPERATION" || missing != "FAIL" || publicationMap(publicationMap(n["operationCall"])["parameters"])[as] != nil {
+					return fail("项目操作映射须在缺测时停止，不能重复赋值")
+				}
 			case "RESOURCE_ACTION":
 				if missing != "FAIL" || publicationMap(publicationMap(n["resourceAction"])["parameters"])[as] != nil {
 					return fail("动作输入须在缺测时停止，不能重复赋值")

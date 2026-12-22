@@ -14,6 +14,7 @@ export const projectEntries = {
   links: '资源',
   scenes: '场景',
   graph: '执行图',
+  operations: '项目操作',
   triggers: '触发器',
   variables: '变量',
   environments: '环境',

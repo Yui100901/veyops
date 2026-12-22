@@ -113,6 +113,7 @@ func (a *API) workspaceRoutes(r chi.Router) {
 	a.route(r, "POST", "projects/{project}/restore", 200, operator, (*request).restoreProject)
 	a.workspaceLinkRoutes(r)
 	a.sceneRoutes(r)
+	a.operationRoutes(r)
 	a.direct(r, "GET", base+"/monitors", 200, signed, signedSnapshot((*request).workspaceMonitors))
 }
 func (q *request) workspaceMonitors() (any, error) {

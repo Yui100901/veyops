@@ -19,6 +19,7 @@ const noIndependentReviewer = "该目标暂无申请人以外的合格审批人�
 // Only this projection is returned to browsers. The replay body is encrypted
 // separately from the review metadata and never copied into audit details.
 type approvalView struct {
+	Operation            object              `json:"operation,omitempty"`
 	Scene                object              `json:"scene,omitempty"`
 	HandledByMe          bool                `json:"handledByMe,omitempty"`
 	BlockedReason        string              `json:"blockedReason,omitempty"`
@@ -224,14 +225,14 @@ func (q *request) displayReleaseState(r releaseRequest, p releaseProtection) (st
 	}
 	var current bool
 	err = q.row(`select exists(select 1 from projects p join execution_graphs g on g.project_id=p.id
-		join execution_graph_versions v on v.graph_id=g.id and v.version=g.published_version
+		join execution_graph_versions v on v.graph_id=g.id and (v.version=g.published_version or ?)
 		join servers s on s.id=? and s.is_active=1
 		where p.id=? and p.deleted_at is null and v.version=? and v.retired_at is null)`,
-		r.ServerID, r.ProjectID, r.Version).Scan(&current)
+		r.Operation != nil, r.ServerID, r.ProjectID, r.Version).Scan(&current)
 	if err != nil {
 		return "", err
 	}
-	if !current {
+	if !current || r.Operation != nil && !q.currentOperationRelease(r) {
 		return "STALE", nil
 	}
 	if status == "PENDING" {
@@ -378,77 +379,92 @@ func (q *request) requestRelease() (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		p, err := q.protectionFor(env.ID)
-		if err != nil {
-			return nil, err
-		}
-		// Persist a pointer independent of the mutable state of an application.
-		key := "release-submit:" + selectionHash([]string{q.user.ID, in.key})
-		var prior string
-		err = q.row("select value_json from system_settings where key=?", key).Scan(&prior)
-		if err == nil {
-			var id string
-			if json.Unmarshal([]byte(prior), &id) != nil {
-				return nil, reject(409, "提交记录无效")
-			}
-			r, err := q.releaseRequestByID(id)
-			if err != nil {
-				return nil, err
-			}
-			if r.RequesterID != q.user.ID || r.RequestHash != hash {
-				return nil, reject(409, "提交标识已用于其他发布申请")
-			}
-			status, err := q.displayReleaseState(r, p)
-			return object{"id": r.ID, "status": status}, err
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
-		}
-		if p.EnvironmentID == "" {
-			return nil, reject(409, "环境未配置发布保护，请重新预览")
-		}
-		plan, preview, err := q.scopedPlan(in, true)
-		if err != nil {
-			return nil, err
-		}
-		if in.expected != preview["configurationHash"] {
-			return nil, reject(409, "发布计划已变化，请重新预览")
-		}
-		t := now()
-		r := releaseRequest{approvalView: approvalView{
-			ID: uuid.NewString(), EnvironmentID: env.ID, EnvironmentName: env.Name, ProjectID: env.ProjectID,
-			ServerID: in.serverID, FlowID: in.flowID, FlowName: field(plan.flow, "name"), Version: in.version,
-			ConfigurationHash: in.expected, Steps: preview["steps"].([]string), RequesterID: q.user.ID, RequesterName: q.user.Username,
-			CreatedAt: t, ExpiresAt: t + (24 * time.Hour).Milliseconds(), Status: "PENDING", Reason: reason},
-			EnvironmentRevision: env.Revision, PolicyRevision: p.Revision, RequestHash: hash}
-		r.Baseline, _ = preview["baseline"].(*runledger.Baseline)
-		r.captureSources(plan.snapshot)
-		if err = q.row("select p.name,s.name from projects p cross join servers s where p.id=? and s.id=?", r.ProjectID, r.ServerID).Scan(&r.ProjectName, &r.ServerName); err != nil {
-			return nil, err
-		}
-		r.RequesterRevision, err = q.releaseActorRevision(q.user.ID, r, true, true)
-		if err != nil {
-			return nil, err
-		}
-		if r.RequesterRevision == "" {
-			return nil, reject(403, "当前账号无权申请发布")
-		}
-		eligible, err := q.hasIndependentReviewer(r, p)
-		if err != nil {
-			return nil, err
-		}
-		if !eligible {
-			return nil, reject(409, noIndependentReviewer)
-		}
-		r.SealedInput, err = q.api.Vault.SealBound(releaseRequestPrefix+r.ID, string(q.raw))
-		if err != nil {
-			return nil, err
-		}
-		if err = q.storeResourceRecord(key, r.ID); err != nil {
-			return nil, err
-		}
-		return q.recordRelease(r, "release.request")
+		return q.newRelease(in, env, hash, reason, string(q.raw))
 	})
+}
+
+// The same independent review and applicant checks apply to a project
+// operation. Only server-generated sealed input may include a parent binding.
+func (q *request) newRelease(in *scopedRun, env releaseEnvironment, hash, reason, raw string) (any, error) {
+	if q.api.SharedGraph != nil || q.api.Vault == nil {
+		return nil, controlRunUnavailable()
+	}
+	p, err := q.protectionFor(env.ID)
+	if err != nil {
+		return nil, err
+	}
+	// Persist a pointer independent of the mutable state of an application.
+	key := "release-submit:" + selectionHash([]string{q.user.ID, in.key})
+	var prior string
+	err = q.row("select value_json from system_settings where key=?", key).Scan(&prior)
+	if err == nil {
+		var id string
+		if json.Unmarshal([]byte(prior), &id) != nil {
+			return nil, reject(409, "提交记录无效")
+		}
+		r, err := q.releaseRequestByID(id)
+		if err != nil {
+			return nil, err
+		}
+		if r.RequesterID != q.user.ID || r.RequestHash != hash {
+			return nil, reject(409, "提交标识已用于其他发布申请")
+		}
+		status, err := q.displayReleaseState(r, p)
+		return object{"id": r.ID, "status": status}, err
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if p.EnvironmentID == "" {
+		return nil, reject(409, "环境未配置发布保护，请重新预览")
+	}
+	plan, preview, err := q.scopedPlan(in, true)
+	if err != nil {
+		return nil, err
+	}
+	if in.expected != preview["configurationHash"] {
+		return nil, reject(409, "发布计划已变化，请重新预览")
+	}
+	t := now()
+	r := releaseRequest{approvalView: approvalView{
+		ID: uuid.NewString(), EnvironmentID: env.ID, EnvironmentName: env.Name, ProjectID: env.ProjectID,
+		ServerID: in.serverID, FlowID: in.flowID, FlowName: field(plan.flow, "name"), Version: in.version,
+		ConfigurationHash: in.expected, Steps: preview["steps"].([]string), RequesterID: q.user.ID, RequesterName: q.user.Username,
+		CreatedAt: t, ExpiresAt: t + (24 * time.Hour).Milliseconds(), Status: "PENDING", Reason: reason},
+		EnvironmentRevision: env.Revision, PolicyRevision: p.Revision, RequestHash: hash}
+	r.Baseline, _ = preview["baseline"].(*runledger.Baseline)
+	r.captureSources(plan.snapshot)
+	if in.operation != nil {
+		r.Operation = in.operation.public()
+		if in.operation.Deadline > 0 {
+			r.ExpiresAt = min(r.ExpiresAt, in.operation.Deadline)
+		}
+	}
+	if err = q.row("select p.name,s.name from projects p cross join servers s where p.id=? and s.id=?", r.ProjectID, r.ServerID).Scan(&r.ProjectName, &r.ServerName); err != nil {
+		return nil, err
+	}
+	r.RequesterRevision, err = q.releaseActorRevision(q.user.ID, r, true, true)
+	if err != nil {
+		return nil, err
+	}
+	if r.RequesterRevision == "" {
+		return nil, reject(403, "当前账号无权申请发布")
+	}
+	eligible, err := q.hasIndependentReviewer(r, p)
+	if err != nil {
+		return nil, err
+	}
+	if !eligible {
+		return nil, reject(409, noIndependentReviewer)
+	}
+	r.SealedInput, err = q.api.Vault.SealBound(releaseRequestPrefix+r.ID, raw)
+	if err != nil {
+		return nil, err
+	}
+	if err = q.storeResourceRecord(key, r.ID); err != nil {
+		return nil, err
+	}
+	return q.recordRelease(r, "release.request")
 }
 
 // The graph lock serializes policy edits, withdrawals, competing reviews and
@@ -486,6 +502,12 @@ func (q *request) checkReleaseApplicant(r releaseRequest) error {
 	env, _, err := q.checkRunAccess(r.RequesterID, r.EnvironmentID, r.FlowID, r.ServerID)
 	if err != nil || env.Revision != r.EnvironmentRevision || env.ProjectID != r.ProjectID {
 		return reject(409, "发布范围已变化，请重新申请")
+	}
+	if r.Operation != nil {
+		if !q.currentOperationRelease(r) {
+			return reject(409, "项目操作、授权或父运行已变化")
+		}
+		return nil
 	}
 	_, err = q.currentRunPublication(graphStart{project: r.ProjectID, flowID: r.FlowID, version: r.Version, defaults: true}, false)
 	if err != nil {
@@ -567,6 +589,16 @@ func (q *request) replayReleaseInput(r releaseRequest) (*scopedRun, error) {
 		return nil, reject(409, "申请内容不匹配，请重新申请")
 	}
 	in.project = r.ProjectID
+	if r.Operation != nil {
+		var call operationInvocation
+		if nodeDecode(b["operation"], &call) != nil || selectionHash(call.public()) != selectionHash(r.Operation) {
+			return nil, reject(409, "原始项目操作不可用")
+		}
+		in.operation = &call
+		if call.Source == "FLOW_CALL" {
+			in.triggerType, in.triggerRule, in.ruleVersion = call.Source, call.ID, call.Revision
+		}
+	}
 	in.key = "release-" + r.ID
 	in.hash = selectionHash([]string{"release", r.ID, r.RequestHash})
 	return in, nil

@@ -129,7 +129,7 @@ func (q *request) scopedPlan(in *scopedRun, commit bool) (*controlRunPlan, objec
 	}
 	in.project = env.ProjectID
 	current := in.graphStart
-	current.defaults = true // Require the current version even for an explicitly chosen server.
+	current.defaults = in.operation == nil // Only a server-resolved operation pins a published revision.
 	pub, err := q.currentRunPublication(current, false)
 	if err != nil {
 		return nil, nil, err
@@ -229,6 +229,9 @@ func (q *request) scopedPlan(in *scopedRun, commit bool) (*controlRunPlan, objec
 		delivery.ArtifactIDs = review.ArtifactIDs
 		plan.snapshot["delivery"] = delivery
 		receipt = append(receipt, delivery)
+	}
+	if in.operation != nil {
+		receipt = append(receipt, in.operation)
 	}
 	digest := selectionHash(receipt)
 	return plan, object{"environmentId": env.ID, "projectId": in.project, "flowId": in.flowID, "serverId": plan.server,

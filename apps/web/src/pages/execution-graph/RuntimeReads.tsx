@@ -57,25 +57,34 @@ export function RuntimeReads({
   const action = kind === 'RESOURCE_ACTION' && node.resourceAction;
   const grant = action && catalog?.actionGrants?.find((g) => g.grantId === action.grantId);
   const role = action && catalog?.sceneRoles?.find((r) => r.id === action.roleId);
-  const inputs = role
-    ? Object.entries(role.inputs ?? {}).map(([key, t]) => ({
-        key,
-        type: t === 'boolean' ? 'BOOLEAN' : t === 'integer' || t === 'number' ? 'NUMBER' : 'TEXT',
+  const call = node.operationCall;
+  const operation =
+    call &&
+    catalog?.operations?.find((o) => o.id === call.operationId && o.revision === call.revision);
+  const inputs = operation
+    ? (operation.parameters ?? []).map((p) => ({
+        key: p.key,
+        type: p.kind === 'SELECT' ? 'TEXT' : p.kind,
       }))
-    : grant
-      ? grant.capability.fields
-          .filter((f) => grant.allowed[f.key]?.length)
-          .map((f) => ({
-            key: f.key,
-            type:
-              f.type === 'boolean'
-                ? 'BOOLEAN'
-                : f.type === 'integer' || f.type === 'number'
-                  ? 'NUMBER'
-                  : 'TEXT',
-          }))
-      : (step?.inputs ?? []);
-  const typed = step?.editor === 'FIELDS' || !!grant || !!role;
+    : role
+      ? Object.entries(role.inputs ?? {}).map(([key, t]) => ({
+          key,
+          type: t === 'boolean' ? 'BOOLEAN' : t === 'integer' || t === 'number' ? 'NUMBER' : 'TEXT',
+        }))
+      : grant
+        ? grant.capability.fields
+            .filter((f) => grant.allowed[f.key]?.length)
+            .map((f) => ({
+              key: f.key,
+              type:
+                f.type === 'boolean'
+                  ? 'BOOLEAN'
+                  : f.type === 'integer' || f.type === 'number'
+                    ? 'NUMBER'
+                    : 'TEXT',
+            }))
+        : (step?.inputs ?? []);
+  const typed = step?.editor === 'FIELDS' || !!operation || !!grant || !!role;
   const reads = node.reads ?? [];
   if ((!decision && !typed && kind !== 'LOG' && kind !== 'END') || (!patch && !reads.length))
     return null;
@@ -88,6 +97,8 @@ export function RuntimeReads({
     nodeId?: string,
   ) => options.push({ from, key, type, label, nodeId });
   for (const n of upstream(canvas, node)) {
+    for (const [key, type] of Object.entries(n.operationCall?.outputs ?? {}))
+      add('STEP', key, type, n.name + ' · ' + key, n.id);
     for (const f of stepOf(catalog, n)?.outputs ?? []) {
       if (f.sensitive || !['NUMBER', 'TEXT', 'BOOLEAN'].includes(f.type)) continue;
       add('STEP', f.key, f.type as DataType, n.name + ' · ' + f.label, n.id);
@@ -104,9 +115,10 @@ export function RuntimeReads({
     if (decision)
       change.branch = { cases: decision.cases.map((c) => (remove ? { ...c, op: undefined } : c)) };
     if (typed) {
-      const settings = { ...(action ? action.parameters : node.settings) };
+      const settings = { ...(call ? call.parameters : action ? action.parameters : node.settings) };
       for (const r of next) delete settings[r.as];
-      if (action) change.resourceAction = { ...action, parameters: settings };
+      if (call) change.operationCall = { ...call, parameters: settings };
+      else if (action) change.resourceAction = { ...action, parameters: settings };
       else change.settings = settings;
     }
     patch?.(change);
@@ -173,7 +185,7 @@ export function RuntimeReads({
                 {decision ? (
                   <option value="ROUTE">按数据质量选择出口</option>
                 ) : (
-                  !action && <option value="OMIT">省略此项</option>
+                  !action && !call && <option value="OMIT">省略此项</option>
                 )}
               </select>
             </Field>

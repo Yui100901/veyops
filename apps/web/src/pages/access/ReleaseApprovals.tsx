@@ -36,6 +36,12 @@ export function Baseline({ value }: { value: DeploymentBaseline }) {
   );
 }
 type Approval = {
+  operation?: {
+    operationId: string;
+    revision: number;
+    callerFlowId?: string;
+    parentRunId?: string;
+  };
   scene?: { id: string; name: string; revision: number };
   flowId: string;
   serverId: string;
@@ -344,6 +350,17 @@ function ApprovalDialog({
           )}
           <dt>变更说明</dt>
           <dd>{item.reason}</dd>
+          {item.operation && (
+            <div>
+              <strong>项目操作 · 修订 {item.operation.revision}</strong>
+              <p>{item.operation.operationId}</p>
+              {item.operation.parentRunId && (
+                <p>
+                  来源入口 {item.operation.callerFlowId} · 父运行 {item.operation.parentRunId}
+                </p>
+              )}
+            </div>
+          )}
           {item.scene && (
             <>
               <dt>场景实例</dt>

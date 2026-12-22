@@ -114,6 +114,9 @@ func product(flag, route string) string {
 			return "flows"
 		}
 	case "deployment-config":
+		if starts("projects/{project}/workspace/operations") {
+			return "flows"
+		}
 		if p == "projects/{project}/workspace/monitors" {
 			return "monitor"
 		}

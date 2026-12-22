@@ -48,6 +48,9 @@ func (q *request) graphStepCatalog() (any, error) {
 		}
 	}
 	catalog["projectFields"] = keys
+	if catalog["operations"], err = q.operationCatalog(q.graphProject(), true); err != nil {
+		return nil, err
+	}
 	if catalog["queryGrants"], err = q.queryCatalog(q.graphProject()); err != nil {
 		return nil, err
 	}
