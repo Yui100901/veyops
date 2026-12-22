@@ -28,6 +28,20 @@ import {
 } from '../simplified-flow';
 import './execution-graph-preview.css';
 
+export function LFSReceipt({ info }: { info?: SimplifiedPublicPlan['sources'][number]['lfs'] }) {
+  if (!info) return null;
+  return (
+    <small>
+      Git LFS · {info.files} 个文件 · {info.bytes.toLocaleString('zh-CN')} 字节 ·{' '}
+      {info.complete === undefined
+        ? '检出时核验'
+        : info.complete
+          ? '完整性已确认'
+          : '尚未确认完整性'}
+    </small>
+  );
+}
+
 interface NodeScope {
   flowId?: string;
   nodeId?: string;
@@ -206,6 +220,7 @@ export interface Preview extends DeliveryPreview {
     fullClone?: boolean;
     fetchMode?: 'LATEST' | 'FULL';
     submodules?: SimplifiedPublicPlan['sources'][number]['submodules'];
+    lfs?: SimplifiedPublicPlan['sources'][number]['lfs'];
     fetchModeDeferred?: boolean;
     directory?: string;
   })[];
@@ -984,6 +999,7 @@ export function SimplifiedPlanDetails({
                   source.repositoryId}
               </strong>
               <code>{source.commitSha}</code>
+              <LFSReceipt info={source.lfs} />
               {source.submodules?.map((m) => (
                 <small key={m.path}>
                   子模块 {m.path} · <code>{m.commitSha}</code>
@@ -1275,6 +1291,7 @@ export function ExecutionPlan({
                 {checkoutModeLabel(checkout)}
               </span>
               <code>{checkout.commitSha}</code>
+              <LFSReceipt info={checkout.lfs} />
               {checkout.submodules?.map((m) => (
                 <small key={m.path}>
                   子模块 {m.path} · {name.repository(m.repositoryId)} · <code>{m.commitSha}</code>
@@ -1738,6 +1755,7 @@ function reviewRows(preview: Preview, project: ProjectDetail) {
         checkout.branch ?? checkout.tag,
         checkout.commitSha,
         checkout.submodules?.map((m) => m.path + ' ' + m.commitSha).join('、'),
+        checkout.lfs && `LFS ${checkout.lfs.files} 个文件 / ${checkout.lfs.bytes} 字节`,
         checkoutModeLabel(checkout),
       ]
         .filter(Boolean)

@@ -18,6 +18,7 @@ export interface SimplifiedSource {
   repositoryId?: string;
   ref?: SimplifiedGitRef;
   submodules?: { path: string; repositoryId?: string }[];
+  lfs?: boolean;
 }
 
 export interface SimplifiedExecution {
@@ -361,6 +362,7 @@ export interface SimplifiedPublicPlan {
     branch?: string;
     tag?: string;
     submodules?: { path: string; repositoryId: string; commitSha: string }[];
+    lfs?: { files: number; bytes: number; complete?: boolean };
     path: string;
   }[];
   finish: SimplifiedFinish;

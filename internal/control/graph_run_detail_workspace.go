@@ -37,6 +37,14 @@ func publicRunPlan(row, flow, plan object, nodes, artifacts []object) object {
 	sources := []object{}
 	for _, source := range items(plan["sources"]) {
 		ref := publicGitSource(obj(at(source, "source")))
+		if l := obj(ref["lfs"]); l != nil {
+			l["complete"] = false
+			for _, n := range nodes {
+				if n["type"] == "CHECKOUT" {
+					l["complete"] = n["status"] == "SUCCESS"
+				}
+			}
+		}
 		ref["id"], ref["path"] = at(source, "id"), at(source, "directory")
 		sources = append(sources, ref)
 	}

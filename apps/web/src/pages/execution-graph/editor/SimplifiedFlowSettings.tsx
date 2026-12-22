@@ -193,7 +193,7 @@ export function SimplifiedStartSettings({
   function selectSourceRepository(lineId: string, repositoryId?: string) {
     const source = sources.find((row) => row.id === lineId);
     if (source && source.repositoryId !== repositoryId)
-      sourceChange(lineId, { repositoryId, ref: undefined, submodules: undefined });
+      sourceChange(lineId, { repositoryId, ref: undefined, submodules: undefined, lfs: undefined });
   }
   function control(
     id: string,

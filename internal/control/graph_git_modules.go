@@ -133,6 +133,9 @@ func (q *request) pinGraphModules(client *transport.SSHClient, flow, src object,
 
 func publicGitSource(src object) object {
 	result := selectFields(src, "repositoryId", "repositoryName", "commitSha", "ref", "branch", "tag")
+	if l := publicLFS(src["lfs"]); l != nil {
+		result["lfs"] = l
+	}
 	var modules []object
 	for _, m := range items(src["submodules"]) {
 		modules = append(modules, selectFields(obj(m), "path", "repositoryId", "commitSha"))

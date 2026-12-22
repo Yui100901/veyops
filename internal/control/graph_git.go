@@ -91,7 +91,7 @@ func (q *request) graphGitBindings(project string, flow, history object, files *
 	for _, value := range sources {
 		src := obj(value)
 		id, repo := field(src, "id"), field(src, "repositoryId")
-		if id == "" || ids[id] || repo == "" || !known(src, "id", "repositoryId", "ref", "submodules") {
+		if id == "" || ids[id] || repo == "" || !known(src, "id", "repositoryId", "ref", "submodules", "lfs") {
 			return nil, graphGitIssue(flow, "源码标识、仓库或配置无效")
 		}
 		ids[id] = true
@@ -125,6 +125,19 @@ func (q *request) graphGitBindings(project string, flow, history object, files *
 		}}
 		if servers != nil {
 			binding["gitServers"] = servers
+		}
+		if raw, ok := src["lfs"]; ok {
+			enabled, ok := raw.(bool)
+			if !ok {
+				return nil, graphGitIssue(flow, "LFS 配置无效")
+			}
+			if enabled {
+				remote := gitmetadata.Repository{URL: field(row, "clone_url")}
+				if !remote.SupportsLFS() {
+					return nil, graphGitIssue(flow, "LFS 仅支持同仓库 HTTPS 克隆地址，本机回环测试可使用 HTTP")
+				}
+				binding["lfs"] = true
+			}
 		}
 		if err := q.bindGraphModules(project, flow, src, binding); err != nil {
 			return nil, err
@@ -329,6 +342,11 @@ func (q *request) resolveGraphGitTarget(in graphStart, flow object, id string, b
 				}
 				if err = q.pinGraphModules(client, flow, src, remote, probe); err != nil {
 					return err
+				}
+			}
+			if b["lfs"] == true {
+				if e := q.pinGraphLFS(client, flow, src, probe); e != nil {
+					return e
 				}
 			}
 			checkout := object{"id": b["id"], "directory": b["directory"], "source": src}

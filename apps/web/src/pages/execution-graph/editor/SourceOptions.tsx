@@ -18,10 +18,30 @@ export function SourceOptions({
     onChange({ submodules: values.length ? values : undefined });
   const set = (index: number, patch: Partial<(typeof modules)[number]>) =>
     update(modules.map((m, i) => (i === index ? { ...m, ...patch } : m)));
-  if (!source.repositoryId || (!canEdit && !modules.length)) return null;
+  if (!source.repositoryId || (!canEdit && !modules.length && !source.lfs)) return null;
+  const ssh = /^(ssh:\/\/|git@)/.test(
+    repositories.find((r) => r.id === source.repositoryId)?.cloneUrl ?? '',
+  );
   return (
     <details className="graph-field-card">
-      <summary>子模块 · {modules.length ? `已绑定 ${modules.length} 项` : '未启用'}</summary>
+      <summary>
+        子模块与大文件 · {modules.length ? `已绑定 ${modules.length} 个子模块` : '无子模块'}
+        {source.lfs && ' · Git LFS'}
+      </summary>
+      <label className="checkbox-line">
+        <input
+          type="checkbox"
+          checked={!!source.lfs}
+          disabled={!canEdit || (ssh && !source.lfs)}
+          onChange={(e) => onChange({ lfs: e.target.checked || undefined })}
+        />
+        下载并校验此仓库的 Git LFS 文件
+      </label>
+      <p className="field-note">
+        {ssh
+          ? '启用 LFS 需要项目仓库的 HTTPS 地址。'
+          : '仅从本仓库 HTTPS 接口下载。每个源码项最多 128 个文件、合计 512 MiB。Linux 执行机需有 Python 3.8 以上版本。'}
+      </p>
       <p className="field-note">
         仅拉取明确选择的一级子模块，使用主仓固定的提交。请先在项目中单独登记子仓和只读凭据，地址须与
         .gitmodules 完全一致。

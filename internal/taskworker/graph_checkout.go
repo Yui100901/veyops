@@ -28,6 +28,7 @@ type GraphCheckout struct {
 		FullClone    bool             `json:"fullClone"`
 		Access       GitAccess        `json:"access"`
 		Submodules   []GraphSubmodule `json:"submodules,omitempty"`
+		LFS          *gitcheckout.LFS `json:"lfs,omitempty"`
 	} `json:"source"`
 }
 
@@ -63,6 +64,9 @@ func (c GraphCheckout) Step() Step {
 
 func (c GraphCheckout) Command() (string, error) {
 	s := c.Source
+	if s.LFS != nil && (!s.LFS.Valid() || !(gitmetadata.Repository{URL: s.Access.URL}).SupportsLFS()) {
+		return "", ErrLease
+	}
 	if len(s.Submodules) > gitcheckout.MaxModules {
 		return "", ErrLease
 	}
@@ -151,6 +155,12 @@ func (h *Host) checkoutGraph(ctx context.Context, j *Job, t Target, workspace *c
 	r := h.materializeGit(ctx, project, t, workspace, c, command, g.First && index == 0, emit, check)
 	if r.Status != "SUCCESS" {
 		return r
+	}
+	if c.Source.LFS != nil {
+		r = h.materializeLFS(ctx, project, t, workspace, c, emit, check)
+		if r.Status != "SUCCESS" {
+			return r
+		}
 	}
 	for _, m := range c.Source.Submodules {
 		child, cmd, err := c.child(m)
