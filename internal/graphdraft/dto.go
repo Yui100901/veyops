@@ -264,9 +264,10 @@ var dtoStart = dtoObject("", dtoFields{
 		},
 	})),
 	"scheduling": dtoObject("mode", dtoFields{
-		"mode":   dtoOneOf("PARALLEL", "FIFO", "LATEST", "CANCEL_SAFE"),
-		"scope":  dtoOneOf("FLOW", "REF", "TARGET", "REF_TARGET"),
-		"pushes": dtoOneOf("HEAD", "EACH"),
+		"mode":           dtoOneOf("PARALLEL", "FIFO", "LATEST", "CANCEL_SAFE"),
+		"scope":          dtoOneOf("FLOW", "REF", "TARGET", "REF_TARGET"),
+		"pushes":         dtoOneOf("HEAD", "EACH"),
+		"timeoutSeconds": dtoInt(1, 604800),
 	}),
 	"deployment": dtoObject("", dtoFields{
 		"scope": dtoMatches("^[a-zA-Z0-9_-]{1,64}$"), "writeNodeId": dtoID, "verificationNodeId": dtoID,
@@ -275,7 +276,9 @@ var dtoStart = dtoObject("", dtoFields{
 	"workspaceRebuild": dtoBool,
 	"sources": dtoList(0, 20, dtoObject("id", dtoFields{
 		"id": dtoID, "repositoryId": dtoUUID,
-		"ref": dtoObject("kind value", dtoFields{"kind": dtoRefKind, "value": dtoRefValue}),
+		"lfs":        dtoBool,
+		"submodules": dtoList(0, 8, dtoObject("", dtoFields{"path": dtoText(0, 512), "repositoryId": dtoUUID})),
+		"ref":        dtoObject("kind value", dtoFields{"kind": dtoRefKind, "value": dtoRefValue}),
 	})),
 	"execution": dtoObject("", dtoFields{
 		"serverId": dtoUUID, "serverIds": dtoUnique(0, 100, dtoUUID),

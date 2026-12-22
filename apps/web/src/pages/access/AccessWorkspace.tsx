@@ -243,6 +243,7 @@ interface Preview {
   baseline?: DeploymentBaseline;
   artifactFingerprints?: string[];
   protected: boolean;
+  approvalBlockedReason?: string | null;
   artifactIds?: string[];
   commitShas?: string[];
   configurationHash: string;
@@ -299,7 +300,13 @@ function RunDialog({
       onClose();
       return;
     }
-    if (busy || !flow || !serverId || invalidArtifacts || (preview?.protected && !reason.trim()))
+    if (
+      busy ||
+      !flow ||
+      !serverId ||
+      invalidArtifacts ||
+      (preview?.protected && (!!preview.approvalBlockedReason || !reason.trim()))
+    )
       return;
     setError('');
     setBusy(true);
@@ -380,7 +387,10 @@ function RunDialog({
         }
         submitDisabled={
           !readOnly &&
-          (!flow || !serverId || invalidArtifacts || (preview?.protected && !reason.trim()))
+          (!flow ||
+            !serverId ||
+            invalidArtifacts ||
+            (preview?.protected && (!!preview.approvalBlockedReason || !reason.trim())))
         }
         busy={busy}
         error={error}
@@ -472,7 +482,8 @@ function RunDialog({
             {Object.values(artifacts).map(
               (item, index) => item && <VersionReceipt key={index} item={item} />,
             )}
-            {preview.protected && (
+            {preview.approvalBlockedReason && <ErrorBanner error={preview.approvalBlockedReason} />}
+            {preview.protected && !preview.approvalBlockedReason && (
               <Field
                 label="变更说明"
                 hint="申请自提交起 24 小时内有效。请勿填写凭据、敏感参数或脚本。"

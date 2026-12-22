@@ -1,3 +1,7 @@
+import { SourceOptions } from './SourceOptions';
+import { DependencyCacheSettings } from './DependencyCacheSettings';
+import { ReportSettings } from './ReportSettings';
+import { RetryPolicy } from './RetryPolicy';
 import { EntryParameterEditor } from '../EntryParameters';
 import { Plus } from 'lucide-react';
 import { useContext, useId, useState } from 'react';
@@ -189,7 +193,7 @@ export function SimplifiedStartSettings({
   function selectSourceRepository(lineId: string, repositoryId?: string) {
     const source = sources.find((row) => row.id === lineId);
     if (source && source.repositoryId !== repositoryId)
-      sourceChange(lineId, { repositoryId, ref: undefined });
+      sourceChange(lineId, { repositoryId, ref: undefined, submodules: undefined, lfs: undefined });
   }
   function control(
     id: string,
@@ -301,6 +305,24 @@ export function SimplifiedStartSettings({
             ))}
           </select>
         </Field>
+        <Field
+          label="整链时限（秒）"
+          hint="留空不限制。排队结束后计时，等待、并行分支和重试共用时限。最长 7 天。"
+        >
+          <input
+            data-graph-node-field="start.scheduling.timeoutSeconds"
+            type="number"
+            min={1}
+            max={604800}
+            value={scheduling.timeoutSeconds ?? ''}
+            readOnly={!canEdit}
+            onChange={(e) =>
+              updateScheduling({
+                timeoutSeconds: e.target.value ? Number(e.target.value) : undefined,
+              })
+            }
+          />
+        </Field>
         {scheduling.mode === 'CANCEL_SAFE' && (
           <p className="field-note">
             仅适用于可中断的构建。开始执行自定义命令、审批或发布后，后续运行会等待原任务结束。
@@ -397,6 +419,12 @@ export function SimplifiedStartSettings({
                       />
                     </div>
                   </div>
+                  <SourceOptions
+                    source={source}
+                    canEdit={canEdit}
+                    repositories={project.repositories}
+                    onChange={(patch) => sourceChange(source.id, patch)}
+                  />
                   {(directory || legacy?.allowRefOverride) && (
                     <div className="graph-source-footer">
                       {directory && (
@@ -870,8 +898,33 @@ export function SimplifiedActionSettings({
             label="命令失败后继续执行下游"
             value={shell.continueOnFailure}
             canEdit={canEdit}
-            change={(continueOnFailure) => patch({ shell: { ...shell, continueOnFailure } })}
+            change={(continueOnFailure) =>
+              patch({
+                shell: {
+                  ...shell,
+                  continueOnFailure,
+                  retry: continueOnFailure ? undefined : shell.retry,
+                  reports: continueOnFailure ? undefined : shell.reports,
+                },
+              })
+            }
           />
+          {!shell.continueOnFailure && (
+            <ReportSettings
+              directory={shell.directory}
+              canEdit={canEdit}
+              reports={shell.reports}
+              onChange={(reports) => patch({ shell: { ...shell, reports } })}
+            />
+          )}
+          {operation === 'CHECK' && !shell.continueOnFailure && (
+            <RetryPolicy
+              key={node.id}
+              canEdit={canEdit}
+              retry={shell.retry}
+              onChange={(retry) => patch({ shell: { ...shell, retry } })}
+            />
+          )}
         </>
       )}
       {operation === 'BUILD' && (
@@ -900,9 +953,23 @@ export function SimplifiedActionSettings({
             value={build.dockerfilePath !== undefined}
             canEdit={canEdit}
             change={(enabled) =>
-              patch({ build: { ...build, dockerfilePath: enabled ? 'Dockerfile' : undefined } })
+              patch({
+                build: {
+                  ...build,
+                  dockerfilePath: enabled ? 'Dockerfile' : undefined,
+                  retry: undefined,
+                },
+              })
             }
           />
+          {build.dockerfilePath === undefined && (
+            <RetryPolicy
+              key={node.id}
+              canEdit={canEdit}
+              retry={build.retry}
+              onChange={(retry) => patch({ build: { ...build, retry } })}
+            />
+          )}
           {build.dockerfilePath !== undefined &&
             text(
               'build.dockerfilePath',
@@ -920,6 +987,11 @@ export function SimplifiedActionSettings({
             (installCommand) => patch({ build: { ...build, installCommand } }),
             true,
           )}
+          <DependencyCacheSettings
+            canEdit={canEdit}
+            value={build.dependencyCache}
+            onChange={(dependencyCache) => patch({ build: { ...build, dependencyCache } })}
+          />
           {text(
             'build.buildCommand',
             '构建命令',
@@ -927,6 +999,12 @@ export function SimplifiedActionSettings({
             (buildCommand) => patch({ build: { ...build, buildCommand } }),
             true,
           )}
+          <ReportSettings
+            directory={build.repoPath}
+            canEdit={canEdit}
+            reports={build.reports}
+            onChange={(reports) => patch({ build: { ...build, reports } })}
+          />
         </>
       )}
       {(operation === 'DEPLOY_ARTIFACT' || operation === 'ROLLBACK_ARTIFACT') && (

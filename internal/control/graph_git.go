@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Yui100901/veyops/internal/gitmetadata"
 	"github.com/Yui100901/veyops/internal/targetgit"
 	"github.com/Yui100901/veyops/internal/taskworker"
 	"github.com/Yui100901/veyops/internal/transport"
@@ -90,7 +91,7 @@ func (q *request) graphGitBindings(project string, flow, history object, files *
 	for _, value := range sources {
 		src := obj(value)
 		id, repo := field(src, "id"), field(src, "repositoryId")
-		if id == "" || ids[id] || repo == "" || !known(src, "id", "repositoryId", "ref") {
+		if id == "" || ids[id] || repo == "" || !known(src, "id", "repositoryId", "ref", "submodules", "lfs") {
 			return nil, graphGitIssue(flow, "源码标识、仓库或配置无效")
 		}
 		ids[id] = true
@@ -115,16 +116,33 @@ func (q *request) graphGitBindings(project string, flow, history object, files *
 			return nil, graphGitIssue(flow, "源码目录无效或重名")
 		}
 		dirs[key] = true
-		access := object{"clone_url": row["clone_url"], "credential_id": row["credential_id"]}
-		if row["credential_id"] != nil {
-			if row["credential_status"] != "ACTIVE" || !slices.Contains([]string{"GIT_PASSWORD", "GIT_TOKEN", "USERNAME_PASSWORD"}, field(row, "credential_type")) || field(row, "current_nonce") == "" {
-				return nil, graphGitIssue(flow, "仓库访问凭据已停用或类型不匹配")
-			}
-			access["credentialNonce"] = row["current_nonce"]
+		access, servers, err := q.graphGitAccess(flow, row)
+		if err != nil {
+			return nil, err
 		}
-		result = append(result, object{"id": id, "directory": directory, "mode": mode, "selected": selected, "source": object{
+		binding := object{"id": id, "directory": directory, "mode": mode, "selected": selected, "source": object{
 			"repositoryId": repo, "repositoryName": row["name"], "access": access, "fullClone": at(checkout, "checkout", "fullClone") == true,
-		}})
+		}}
+		if servers != nil {
+			binding["gitServers"] = servers
+		}
+		if raw, ok := src["lfs"]; ok {
+			enabled, ok := raw.(bool)
+			if !ok {
+				return nil, graphGitIssue(flow, "LFS 配置无效")
+			}
+			if enabled {
+				remote := gitmetadata.Repository{URL: field(row, "clone_url")}
+				if !remote.SupportsLFS() {
+					return nil, graphGitIssue(flow, "LFS 仅支持同仓库 HTTPS 克隆地址，本机回环测试可使用 HTTP")
+				}
+				binding["lfs"] = true
+			}
+		}
+		if err := q.bindGraphModules(project, flow, src, binding); err != nil {
+			return nil, err
+		}
+		result = append(result, binding)
 	}
 	return files.historyBindings(result, history)
 }
@@ -139,6 +157,11 @@ func (src *controlRunSource) gitSources(in graphStart, target object) ([]any, er
 			return nil, reject(409, "事件没有匹配的仓库")
 		}
 		return []any{}, nil
+	}
+	for _, b := range src.git {
+		if allowed, ok := b["gitServers"].([]string); ok && !slices.Contains(allowed, field(target, "id")) {
+			return nil, reject(403, "Git SSH 部署密钥未授权给该执行机")
+		}
 	}
 	// Rule validation inspects only the shape of a flow. No placeholder
 	// commit is ever recorded or accepted by the run or the worker.
@@ -220,7 +243,7 @@ func (q *request) resolveGraphGit(in graphStart, flow object, ids []string) (gra
 }
 
 func (q *request) resolveGraphGitTarget(in graphStart, flow object, id string, bindings []object, files *graphFilePlan) graphGitPin {
-	targets, err := q.sshTargets([]string{id})
+	targets, err := q.graphTargets([]string{id})
 	if err != nil {
 		return graphGitPin{err: err}
 	}
@@ -256,43 +279,32 @@ func (q *request) resolveGraphGitTarget(in graphStart, flow object, id string, b
 	matched := false
 	err = q.withDockerSSH(q.Context(), t, func(client *transport.SSHClient) error {
 		for _, b := range bindings {
-			// A blocked SSH handshake must not let a changed machine receive
-			// a repository credential or authorize an old repository URL.
-			if in.triggerType == "" {
-				if err := q.authorize(operator, false); err != nil {
-					return err
-				}
-			} else if err := q.checkTriggerProbe(in, id, t.Nonce); err != nil {
-				return err
-			}
-			current, err := q.sshTargets([]string{id})
-			if err != nil || current[0] != t {
-				return reject(409, "目标服务器连接已变化")
-			}
 			src := maps.Clone(obj(b["source"]))
-			access := obj(src["access"])
-			row, err := q.repoState(in.project, field(src, "repositoryId"))
-			if err != nil || row["clone_url"] != access["clone_url"] || row["credential_id"] != access["credential_id"] || row["current_nonce"] != access["credentialNonce"] || row["credential_id"] != nil && q.api.Vault == nil {
-				return reject(409, "仓库连接或凭据已变化")
+			probe := func(source object) (gitmetadata.Repository, error) {
+				return q.gitProbeRemote(in, t, pin.binding, source)
 			}
-			if in.probeGuard != nil {
-				if err := in.probeGuard(q, pin.binding); err != nil {
-					return err
-				}
-			}
-			user, password, err := q.checkoutAuth(row)
+			remote, err := probe(src)
 			if err != nil {
 				return err
 			}
 			mode, selected := field(b, "mode"), field(b, "selected")
+			if event != nil && b["id"] == event["sourceId"] && in.gitRule != nil && at(in.gitRule.cfg, "pushFilter", "branches") != nil {
+				if mode != "BRANCH" || in.gitRule.kind != "WEBHOOK" || in.gitRule.cfg["webhookProtocol"] != "GITEA" || !acceptsPushBranch(in.gitRule.cfg, field(event, "ref")) || src["repositoryId"] != event["repositoryId"] {
+					return reject(409, "分支不匹配已确认的源码规则")
+				}
+				selected = strings.TrimPrefix(field(event, "ref"), "refs/heads/")
+			}
 			if event != nil && b["id"] == event["sourceId"] && strings.HasPrefix(field(event, "ref"), tagRefRoot) {
 				if mode != "BRANCH" || in.gitRule == nil || in.gitRule.kind != "WEBHOOK" || !acceptsTag(field(in.gitRule.cfg, "tagPattern"), field(event, "ref")) || src["repositoryId"] != event["repositoryId"] {
 					return reject(409, "标签不匹配已确认的源码规则")
 				}
 				mode, selected = "TAG", strings.TrimPrefix(field(event, "ref"), tagRefRoot)
 			}
-			v, err := targetgit.Resolve(client, field(access, "clone_url"), user, password, mode, selected)
-			if err != nil || password != "" && strings.Contains(v.Branch+v.Tag, password) {
+			v, err := targetgit.ResolveWithIdentity(client, remote.URL, remote.User, remote.Password, mode, selected, remote.SSH)
+			if err != nil && remote.SSH != nil && in.triggerType == "" {
+				return graphGitIssue(flow, "执行机 Git SSH 预检失败，请核对 Git、OpenSSH、代理转发、主机公钥和仓库权限")
+			}
+			if err != nil || remote.Password != "" && strings.Contains(v.Branch+v.Tag, remote.Password) {
 				return refsUnavailable
 			}
 			src["commitSha"], src["ref"] = v.CommitSHA, v.CommitSHA
@@ -323,26 +335,24 @@ func (q *request) resolveGraphGitTarget(in graphStart, flow object, id string, b
 				}
 				src["eventPinned"], matched = true, true
 			}
+			if len(items(src["submodules"])) > 0 {
+				remote, err = probe(src)
+				if err != nil {
+					return err
+				}
+				if err = q.pinGraphModules(client, flow, src, remote, probe); err != nil {
+					return err
+				}
+			}
+			if b["lfs"] == true {
+				if e := q.pinGraphLFS(client, flow, src, probe); e != nil {
+					return e
+				}
+			}
 			checkout := object{"id": b["id"], "directory": b["directory"], "source": src}
 			if files != nil {
-				guard := func() error {
-					if e := q.authorize(operator, false); e != nil {
-						return e
-					}
-					fresh, e := q.sshTargets([]string{id})
-					if e != nil || fresh[0] != t {
-						return reject(409, "目标服务器连接已变化")
-					}
-					current, e := q.repoState(in.project, field(src, "repositoryId"))
-					if e != nil || current["clone_url"] != row["clone_url"] || current["credential_id"] != row["credential_id"] || current["current_nonce"] != row["current_nonce"] || current["credential_status"] != row["credential_status"] {
-						return reject(409, "仓库连接或凭据已变化")
-					}
-					if in.probeGuard != nil {
-						return in.probeGuard(q, pin.binding)
-					}
-					return nil
-				}
-				if e := pin.inspectFiles(client, files.requests, checkout, user, password, guard); e != nil {
+				guard := func() error { _, e := probe(src); return e }
+				if e := pin.inspectFiles(client, files.requests, checkout, remote, guard); e != nil {
 					return e
 				}
 			}
@@ -353,7 +363,11 @@ func (q *request) resolveGraphGitTarget(in graphStart, flow object, id string, b
 	if err != nil {
 		var p *problem
 		if !errors.As(err, &p) {
-			err = graphGitIssue(flow, "目标服务器无法解析已配置的仓库或提交")
+			if in.gitRule != nil && in.gitRule.cfg["webhookProtocol"] == "GITEA" {
+				err = hookProblem("TARGET_UNAVAILABLE")
+			} else {
+				err = graphGitIssue(flow, "目标服务器无法解析已配置的仓库或提交")
+			}
 		}
 		pin.err = err
 	} else if event != nil && !matched {
@@ -366,7 +380,7 @@ func graphGitPreview(plan, flow object) ([]object, []object) {
 	sources, checkouts := []object{}, []object{}
 	checkout := findObject(items(flow["nodes"]), "type", "CHECKOUT")
 	for _, raw := range items(plan["sources"]) {
-		v := selectFields(obj(at(raw, "source")), "repositoryId", "repositoryName", "commitSha", "ref", "branch", "tag")
+		v := publicGitSource(obj(at(raw, "source")))
 		v["id"], v["path"] = at(raw, "id"), at(raw, "directory")
 		sources = append(sources, v)
 		c := maps.Clone(v)

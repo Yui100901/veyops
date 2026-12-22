@@ -1,7 +1,7 @@
 package control
 
 import (
-	"regexp"
+	"github.com/Yui100901/veyops/internal/gitssh"
 	"slices"
 	"strings"
 	"time"
@@ -9,8 +9,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
-
-var sshRepositoryURL = regexp.MustCompile("^git@[a-zA-Z0-9_.-]+:[a-zA-Z0-9_./-]+$")
 
 func (a *API) manualRepository(q *request) (any, error) {
 	project, id := chi.URLParam(q.Request, "project"), chi.URLParam(q.Request, "repo")
@@ -57,7 +55,7 @@ func (q *request) saveRepository(project, id string, o object, reuse bool) (obje
 	if !validText(name, 1, 100) || !validText(clone, 1, 2048) {
 		return nil, reject(400, "仓库参数无效")
 	}
-	httpRepo := !sshRepositoryURL.MatchString(clone)
+	httpRepo := !gitssh.Valid(clone)
 	if httpRepo {
 		clone, err = repoURL(clone)
 		if err != nil {
@@ -123,15 +121,20 @@ func (q *request) saveRepository(project, id string, o object, reuse bool) (obje
 	changed := old["clone_url"] != clone || old["credential_id"] != cred
 	if cred != nil && changed {
 		var kind string
-		rows, e := q.rows("select type from credentials where id=? and status='ACTIVE'", cred)
+		rows, e := q.rows("select type,nonce from credentials where id=? and status='ACTIVE'", cred)
 		if e != nil {
 			return nil, e
 		}
 		if len(rows) > 0 {
 			kind = field(rows[0], "type")
 		}
-		if httpRepo && !slices.Contains([]string{"GIT_PASSWORD", "GIT_TOKEN", "USERNAME_PASSWORD"}, kind) || !httpRepo && kind != "SSH_KEY" {
+		if httpRepo && !slices.Contains([]string{"GIT_PASSWORD", "GIT_TOKEN", "USERNAME_PASSWORD"}, kind) || !httpRepo && kind != gitssh.Kind {
 			return nil, reject(400, "凭据无效或与仓库协议不匹配")
+		}
+		if !httpRepo {
+			if _, e := q.gitIdentity(cred.(string), field(rows[0], "nonce"), clone); e != nil {
+				return nil, reject(400, "Git SSH 专用密钥没有登记该仓库地址")
+			}
 		}
 	}
 	provider, desc := field(old, "provider"), field(old, "description")

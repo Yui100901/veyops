@@ -9,30 +9,30 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Yui100901/veyops/internal/gitmetadata"
+	"github.com/Yui100901/veyops/internal/gitssh"
 	"github.com/Yui100901/veyops/internal/taskworker"
 )
 
 // A webhook can supply an event, never a clone URL, credential, branch to
 // fetch or target to execute on. Resolve those from the selected publication.
 type triggerCheckout struct {
-	repository, source, ref, node, clone, binding string
+	repository, source, ref, node, clone, hookURL, binding string
 }
 type triggerObservation struct {
 	hash, event       string
 	sequence, checked int64
 }
 type triggerPreparation struct {
-	historical, each           bool
-	facts                      graphFactPins
-	pins                       graphGitPins
-	scope                      triggerCheckout
-	prior                      triggerObservation
-	status, reason, head, hash string
+	historical, each                     bool
+	facts                                graphFactPins
+	pins                                 graphGitPins
+	scope                                triggerCheckout
+	prior                                triggerObservation
+	status, reason, head, hash, hookCode string
 }
 type providerDelivery struct {
-	clone, name string
-	unsupported bool
+	clone, name, before  string
+	unsupported, deleted bool
 }
 
 func (q *request) hookDelivery(protocol string) (string, object, providerDelivery, error) {
@@ -56,8 +56,10 @@ func (q *request) hookDelivery(protocol string) (string, object, providerDeliver
 			provider.clone = field(repo, "html_url")
 		}
 		provider.name = field(repo, "full_name")
+		provider.before = field(body, "before")
 		event := q.Header.Get("X-Gitea-Event")
 		provider.unsupported = event != "push"
+		provider.deleted = event == "push" && deliveryCommit.MatchString(sha) && strings.Trim(sha, "0") == ""
 		if event == "create" && field(body, "ref_type") == "tag" && validRef(ref) {
 			ref, sha = tagRefRoot+ref, field(body, "sha")
 			provider.unsupported = false
@@ -103,6 +105,11 @@ func sourceRule(r *graphRule, flow object) bool {
 
 func (q *request) triggerCheckout(r *graphRule, flow object) (triggerCheckout, error) {
 	var s triggerCheckout
+	if r.cfg["pushFilter"] != nil {
+		if err := validatePushFilter(r.cfg); err != nil {
+			return s, err
+		}
+	}
 	nodes := items(flow["nodes"])
 	node := findObject(nodes, "type", "CHECKOUT")
 	if node == nil {
@@ -141,8 +148,18 @@ func (q *request) triggerCheckout(r *graphRule, flow object) (triggerCheckout, e
 		return s, reject(400, "开始节点源码项需配置匹配的分支，使用默认分支时仓库需先同步")
 	}
 	s.clone = field(repo, "clone_url")
-	if _, err = repoURL(s.clone); err != nil {
-		return s, reject(400, "自动观察仓库需要 HTTP(S) 仓库地址")
+	s.hookURL = s.clone
+	if gitssh.Valid(s.clone) {
+		remote, e := q.repositoryRemote(repo)
+		if e != nil {
+			return s, reject(400, "请为自动观察仓库绑定独立 Git SSH 部署密钥")
+		}
+		s.hookURL = remote.SSH.Alias()
+		if r.cfg["webhookProtocol"] == "GITEA" && s.hookURL == "" {
+			return s, reject(400, "请先在部署密钥中明确登记此 Gitea 仓库的 HTTPS 地址")
+		}
+	} else if _, err = repoURL(s.clone); err != nil {
+		return s, reject(400, "自动观察仓库地址无效")
 	}
 	s.binding = triggerRepositoryBinding(repo)
 	return s, nil
@@ -170,7 +187,7 @@ func (q *request) readTriggerHead(r *graphRule, s triggerCheckout, meta object) 
 	if triggerRepositoryBinding(repo) != s.binding || repo["credential_id"] != nil && q.api.Vault == nil {
 		return "", refsUnavailable
 	}
-	user, pass, err := q.checkoutAuth(repo)
+	remote, err := q.repositoryRemote(repo)
 	if err != nil {
 		return "", err
 	}
@@ -182,7 +199,7 @@ func (q *request) readTriggerHead(r *graphRule, s triggerCheckout, meta object) 
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
-	refs, err := getRefs(ctx, s.clone, user, pass)
+	refs, err := repositoryRefs(ctx, remote)
 	if err != nil {
 		return "", err
 	}
@@ -224,7 +241,7 @@ func (q *request) verifiedAncestor(r *graphRule, s triggerCheckout, head, sha st
 	if err != nil || triggerRepositoryBinding(repo) != s.binding {
 		return false
 	}
-	user, pass, err := q.checkoutAuth(repo)
+	remote, err := q.repositoryRemote(repo)
 	if err != nil {
 		return false
 	}
@@ -236,7 +253,7 @@ func (q *request) verifiedAncestor(r *graphRule, s triggerCheckout, head, sha st
 	case <-ctx.Done():
 		return false
 	}
-	remote := gitmetadata.Repository{URL: s.clone, User: user, Password: pass}
+
 	commits, err := remote.History(ctx, strings.TrimPrefix(s.ref, "refs/heads/"), head, 128)
 	if err != nil {
 		return false
@@ -285,14 +302,17 @@ func (q *request) prepareTrigger(r *graphRule, meta object, test bool, provider 
 		if err != nil {
 			return nil, err
 		}
-		if !s.bindTag(r.cfg, meta) {
+		if !s.bindRef(r.cfg, meta) {
 			p.status, p.reason = "IGNORED", "事件不匹配指定的 Git 标签"
+			if r.cfg["pushFilter"] != nil {
+				p.reason = "分支未在允许范围或已被排除"
+			}
 			return p, nil
 		}
 		p.scope = s
 		if !poll && (provider.unsupported || meta["ref"] != s.ref || field(meta, "commitSha") == "" || strings.Trim(field(meta, "commitSha"), "0") == "" ||
 			r.cfg["webhookProtocol"] == "SIGNED" && meta["repositoryId"] != s.repository ||
-			r.cfg["webhookProtocol"] == "GITEA" && !provider.matches(s.clone)) {
+			r.cfg["webhookProtocol"] == "GITEA" && !provider.matches(s.hookURL)) {
 			p.status, p.reason = "IGNORED", "推送事件、仓库、引用或提交与规则不匹配"
 			return p, nil
 		}
@@ -319,8 +339,12 @@ func (q *request) prepareTrigger(r *graphRule, meta object, test bool, provider 
 			if q.Context().Err() != nil {
 				return nil, q.Context().Err()
 			}
+			if r.cfg["webhookProtocol"] == "GITEA" && (errors.Is(err, refsTemporary) || errors.Is(err, context.DeadlineExceeded)) {
+				return nil, hookProblem("SOURCE_UNAVAILABLE")
+			}
 			return nil, reject(409, "无法读取远端引用，请检查仓库和访问凭据")
 		}
+		remoteHead := head
 		p.each = at(start, "start", "scheduling", "pushes") == "EACH"
 		if !poll && meta["commitSha"] != head {
 			if !p.each {
@@ -336,6 +360,17 @@ func (q *request) prepareTrigger(r *graphRule, meta object, test bool, provider 
 			head = field(meta, "commitSha")
 		}
 		meta["commitSha"] = head
+		if filtersPaths(r.cfg) {
+			ok, err := q.checkPushPaths(r, p.scope, meta, remoteHead)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				// Never suppress another rule on this flow and branch.
+				p.status, p.reason = "IGNORED", "已核对变更范围，没有符合条件的路径"
+				return p, nil
+			}
+		}
 		p.head = head
 		if !p.historical && (p.prior.hash == head && (poll || p.prior.event != "") || poll && p.prior.hash == "" && r.cfg["buildOnFirstObservation"] != true) {
 			return p, nil
@@ -370,7 +405,7 @@ func (q *request) prepareDelivery(r *graphRule, meta object, test bool, provider
 		if !errors.As(err, &issue) {
 			return nil, err
 		}
-		return &triggerPreparation{status: "REJECTED", reason: issue.message}, nil
+		return &triggerPreparation{status: "REJECTED", reason: issue.message, hookCode: hookRejectionCode(issue)}, nil
 	}
 	return p, nil
 }
@@ -395,7 +430,7 @@ func (q *request) confirmObservation(r *graphRule, meta object) (duplicate strin
 	if err != nil {
 		return "", false, err
 	}
-	if !scope.bindTag(r.cfg, meta) || scope != p.scope {
+	if !scope.bindRef(r.cfg, meta) || scope != p.scope {
 		return "", false, reject(409, "Git 引用或凭据已变化，请重新投递")
 	}
 	if p.historical {

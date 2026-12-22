@@ -163,6 +163,7 @@ func (r *Runner) advance(ctx context.Context, id string) (string, error) {
 			}
 			return "", nil
 		}
+		run.admitted = millis(now)
 	}
 	if err = run.settle(ctx, tx, now); err != nil {
 		return "", err
@@ -208,6 +209,8 @@ func admit(ctx context.Context, tx *sql.Tx, host, id string, now int64) (bool, e
 }
 
 type execution struct {
+	limit                                           int64
+	timedOut                                        bool
 	delivery                                        *runledger.Delivery
 	access                                          *taskworker.BuildAccess
 	schedule                                        *runledger.Entry
@@ -306,6 +309,13 @@ func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project strin
 			return nil, ErrUnsupported
 		}
 		run.fence = meta.DeploymentFence
+	}
+	schedule := obj(obj(snapshot["simplified"])["scheduling"])
+	if schedule["timeoutSeconds"] != nil {
+		run.limit = seconds(schedule["timeoutSeconds"], 604800)
+		if run.limit == 0 || !run.host.Valid {
+			return nil, ErrUnsupported
+		}
 	}
 	run.trigger = obj(snapshot["trigger"])
 	run.environmentID = text(snapshot["resourceEnvironmentId"])

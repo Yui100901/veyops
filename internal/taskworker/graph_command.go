@@ -7,7 +7,10 @@ import (
 	"encoding/json"
 	"slices"
 
+	"github.com/Yui100901/veyops/internal/buildreport"
+	"github.com/Yui100901/veyops/internal/depcache"
 	"github.com/Yui100901/veyops/internal/runledger"
+	"github.com/Yui100901/veyops/internal/workspace"
 	"github.com/google/uuid"
 )
 
@@ -23,26 +26,34 @@ const linkedGraphTask = `tasks.task_type='GRAPH_MODULE' and tasks.origin='USER' 
 
 // GraphCommand is issued exclusively by the transactional graph runner.
 type GraphCommand struct {
-	BuildDigest       string        `json:"buildDigest,omitempty"`
-	EnvironmentDigest string        `json:"environmentDigest,omitempty"`
-	History           *GraphHistory `json:"workspaceSource,omitempty"`
-	Checkout          bool          `json:"checkout,omitempty"`
-	RunID             string        `json:"runId"`
-	NodeRowID         string        `json:"nodeRowId"`
-	Token             string        `json:"token"`
-	First             bool          `json:"first"`
-	Cleanup           bool          `json:"cleanup"`
-	Inputs            []GraphInput  `json:"inputs,omitempty"`
-	Outputs           []GraphPath   `json:"outputs,omitempty"`
-	ServiceID         string        `json:"serviceId,omitempty"`
-	Images            []GraphImage  `json:"images,omitempty"`
-	Build             *GraphBuild   `json:"build,omitempty"`
-	Reviews           []GraphReview `json:"reviews,omitempty"`
+	Cache              *depcache.Config  `json:"dependencyCache,omitempty"`
+	Reports            buildreport.Specs `json:"reports,omitempty"`
+	Deadline           int64             `json:"deadline,omitempty"`
+	Retry              *GraphRetry       `json:"retry,omitempty"`
+	InterruptedCleanup bool              `json:"interruptedCleanup,omitempty"`
+	BuildDigest        string            `json:"buildDigest,omitempty"`
+	EnvironmentDigest  string            `json:"environmentDigest,omitempty"`
+	History            *GraphHistory     `json:"workspaceSource,omitempty"`
+	Checkout           bool              `json:"checkout,omitempty"`
+	RunID              string            `json:"runId"`
+	NodeRowID          string            `json:"nodeRowId"`
+	Token              string            `json:"token"`
+	First              bool              `json:"first"`
+	Cleanup            bool              `json:"cleanup"`
+	Inputs             []GraphInput      `json:"inputs,omitempty"`
+	Outputs            []GraphPath       `json:"outputs,omitempty"`
+	ServiceID          string            `json:"serviceId,omitempty"`
+	Images             []GraphImage      `json:"images,omitempty"`
+	Build              *GraphBuild       `json:"build,omitempty"`
+	Reviews            []GraphReview     `json:"reviews,omitempty"`
 }
 
 func (p Plan) graphSession(steps []Step) (*canvasSession, bool) {
 	g := p.GraphCommand
 	if g == nil || p.CanvasWorkspace == nil || p.CanvasWorkspace.ServiceID != g.ServiceID || g.First && g.Cleanup {
+		return nil, false
+	}
+	if g.InterruptedCleanup && (!g.Cleanup || len(steps) != 1 || steps[0].Key != "cleanup" || steps[0].Command != ":" || g.Deadline != 0 || g.Retry != nil) {
 		return nil, false
 	}
 	if u, err := uuid.Parse(g.Token); err != nil || u.String() != g.Token {
@@ -89,13 +100,13 @@ func (q *Queue) checkGraphCommand(ctx context.Context, tx *sql.Tx, j *Job) error
 		return ErrLease
 	}
 	g := j.graph
-	var raw, node string
-	err := tx.QueryRowContext(ctx, q.sql(`select r.inputs_json,n.node_id from execution_flow_runs r
+	var raw, node, kind, platform string
+	err := tx.QueryRowContext(ctx, q.sql(`select r.inputs_json,n.node_id,n.node_type,coalesce(s.os_type,'') from execution_flow_runs r join servers s on s.id=r.execution_server_id
  join execution_node_runs n on n.run_id=r.id join users u on u.id=r.created_by join projects p on p.id=r.project_id
  where r.id=$1 and n.id=$2 and n.task_id=$3 and r.execution_server_id=$4
- and n.status='RUNNING' and r.status='RUNNING' and r.execution_admitted_at is not null and (n.node_type='CHECKOUT')=$5
- and r.deleted_at is null and p.deleted_at is null and u.status='ACTIVE' and u.role in ('ADMIN','OPERATOR') and u.must_change_password=0`), g.RunID, g.NodeRowID, j.ID, j.graphServer, g.Checkout).Scan(&raw, &node)
-	if err == sql.ErrNoRows {
+ and n.status='RUNNING' and (r.status='RUNNING' or ($6 and r.status='CANCEL_REQUESTED' and n.node_type='END')) and r.execution_admitted_at is not null and (n.node_type='CHECKOUT')=$5
+ and r.deleted_at is null and p.deleted_at is null and u.status='ACTIVE' and u.role in ('ADMIN','OPERATOR') and u.must_change_password=0`), g.RunID, g.NodeRowID, j.ID, j.graphServer, g.Checkout, g.InterruptedCleanup).Scan(&raw, &node, &kind, &platform)
+	if err == sql.ErrNoRows || workspace.WindowsTarget(platform) {
 		return ErrLease
 	}
 	if err != nil {
@@ -107,6 +118,15 @@ func (q *Queue) checkGraphCommand(ctx context.Context, tx *sql.Tx, j *Job) error
 		BuildAccess     *BuildAccess
 	}
 	if json.Unmarshal([]byte(raw), &meta) != nil {
+		return ErrLease
+	}
+	if g.Cache != nil && (!g.Cache.Valid() || kind != "BUILD" || g.Cleanup || g.Checkout) {
+		return ErrLease
+	}
+	if g.Reports != nil && (!g.Reports.Valid() || g.Cleanup || g.Checkout || kind != "CHECK" && kind != "BUILD" && kind != "SHELL") {
+		return ErrLease
+	}
+	if g.Retry != nil && (kind != "CHECK" && kind != "BUILD" || !g.Retry.Valid() || g.Build != nil || meta.DeploymentFence != nil && slices.Contains(meta.DeploymentFence.Writes, node)) {
 		return ErrLease
 	}
 	if meta.BuildAccess.ForNode(node) != g.BuildDigest || g.BuildDigest != "" && g.EnvironmentDigest != "" {

@@ -14,10 +14,13 @@ import (
 )
 
 const releaseRequestPrefix = "release-request:"
+const noIndependentReviewer = "该目标暂无申请人以外的合格审批人，请联系管理员核对审批人状态和目标权限。"
 
 // Only this projection is returned to browsers. The replay body is encrypted
 // separately from the review metadata and never copied into audit details.
 type approvalView struct {
+	HandledByMe          bool                `json:"handledByMe,omitempty"`
+	BlockedReason        string              `json:"blockedReason,omitempty"`
 	Result               *deploymentResult   `json:"result,omitempty"`
 	Baseline             *runledger.Baseline `json:"baseline,omitempty"`
 	StaleReason          string              `json:"staleReason,omitempty"`
@@ -136,6 +139,39 @@ func (q *request) releaseActorRevision(id string, r releaseRequest, run, lock bo
 	return selectionHash([]any{id, role, updated, scope.Revision}), nil
 }
 
+func (q *request) hasIndependentReviewer(r releaseRequest, p releaseProtection) (bool, error) {
+	for _, id := range p.ApproverIDs {
+		if id == r.RequesterID {
+			continue
+		}
+		rev, err := q.releaseActorRevision(id, r, false, false)
+		if err != nil {
+			return false, err
+		}
+		if rev != "" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// The reviewer recorded on an old decision is independent of the current
+// policy revision. It never grants read access outside the live environment.
+func (r releaseRequest) visibleIn(scope resourceScope, catalog resourceCatalog) bool {
+	if !scope.Restricted {
+		return true
+	}
+	if !r.visibleTo(scope) {
+		return false
+	}
+	for _, env := range catalog.Environments {
+		if env.ID == r.EnvironmentID && env.ProjectID == r.ProjectID && slices.Contains(env.FlowIDs, r.FlowID) && slices.Contains(env.ServerIDs, r.ServerID) {
+			return true
+		}
+	}
+	return false
+}
+
 func (r releaseRequest) state(p releaseProtection) string {
 	if r.Status != "PENDING" && r.Status != "APPROVED" {
 		return r.Status
@@ -197,6 +233,15 @@ func (q *request) displayReleaseState(r releaseRequest, p releaseProtection) (st
 	if !current {
 		return "STALE", nil
 	}
+	if status == "PENDING" {
+		eligible, err := q.hasIndependentReviewer(r, p)
+		if err != nil {
+			return "", err
+		}
+		if !eligible {
+			return "BLOCKED", nil
+		}
+	}
 	return status, nil
 }
 
@@ -204,6 +249,14 @@ func (q *request) listReleaseRequests() (any, error) {
 	scope, err := q.resourceScopeFor(q.user.ID)
 	if err != nil {
 		return nil, err
+	}
+	var catalog resourceCatalog
+	if scope.Restricted {
+		catalog, err = q.resourceCatalog(scope)
+		if err != nil {
+			return nil, err
+		}
+		scope = catalog.effectiveScope(scope, q.user.Role)
 	}
 	policies, err := q.releaseProtections()
 	if err != nil {
@@ -229,14 +282,19 @@ func (q *request) listReleaseRequests() (any, error) {
 		}
 		p := byID[r.EnvironmentID]
 		own := q.user.ID == r.RequesterID
-		reviewer := !own && p.Revision == r.PolicyRevision && q.user.Role != "VIEWER" && slices.Contains(p.ApproverIDs, q.user.ID)
-		if !r.visibleTo(scope) || !own && !reviewer && q.user.Role != "ADMIN" {
+		handled := !own && r.ReviewerID == q.user.ID && r.ReviewedAt > 0
+		reviewer := !own && r.Status == "PENDING" && p.Revision == r.PolicyRevision && q.user.Role != "VIEWER" && slices.Contains(p.ApproverIDs, q.user.ID)
+		if !r.visibleIn(scope, catalog) || !own && !reviewer && !handled && q.user.Role != "ADMIN" {
 			continue
 		}
 		v := r.approvalView
+		v.HandledByMe = handled
 		v.Status, err = q.displayReleaseState(r, p)
 		if err != nil {
 			return nil, err
+		}
+		if v.Status == "BLOCKED" {
+			v.BlockedReason = noIndependentReviewer
 		}
 		if v.Status == "STALE" && v.StaleReason == "" {
 			v.StaleReason = "发布版本、保护策略或授权已变化，请重新预览并申请"
@@ -250,7 +308,7 @@ func (q *request) listReleaseRequests() (any, error) {
 		}
 		v.CanReadRun = r.RunID != "" && (!scope.Restricted || own || r.ReviewerID == q.user.ID || slices.Contains(scope.HistoryEnvironmentIDs, r.EnvironmentID))
 		v.CanReview = reviewer && v.Status == "PENDING"
-		v.CanWithdraw = own && q.user.Role != "VIEWER" && (v.Status == "PENDING" || v.Status == "APPROVED")
+		v.CanWithdraw = own && q.user.Role != "VIEWER" && (v.Status == "PENDING" || v.Status == "APPROVED" || v.Status == "BLOCKED")
 		v.CanExecute = own && q.user.Role != "VIEWER" && v.Status == "APPROVED" && (!scope.Restricted || slices.Contains(scope.RunEnvironmentIDs, r.EnvironmentID))
 		out = append(out, v)
 	}
@@ -371,22 +429,12 @@ func (q *request) requestRelease() (any, error) {
 		if r.RequesterRevision == "" {
 			return nil, reject(403, "当前账号无权申请发布")
 		}
-		eligible := false
-		for _, id := range p.ApproverIDs {
-			if id == r.RequesterID {
-				continue
-			}
-			rev, err := q.releaseActorRevision(id, r, false, false)
-			if err != nil {
-				return nil, err
-			}
-			if rev != "" {
-				eligible = true
-				break
-			}
+		eligible, err := q.hasIndependentReviewer(r, p)
+		if err != nil {
+			return nil, err
 		}
 		if !eligible {
-			return nil, reject(409, "当前目标没有可用的独立审批人，请联系管理员")
+			return nil, reject(409, noIndependentReviewer)
 		}
 		r.SealedInput, err = q.api.Vault.SealBound(releaseRequestPrefix+r.ID, string(q.raw))
 		if err != nil {

@@ -41,7 +41,7 @@ func (q *request) graphArtifactInputs(in graphStart, src *controlRunSource, targ
 			ev.Registry = nil
 		}
 		if ev.Physical["kind"] == "DOCKER_IMAGE" && need.selection.Destinations == nil {
-			dest, err := q.sshTargets(targets)
+			dest, err := q.graphTargets(targets)
 			if err != nil && !unavailableArtifactHost(err) {
 				return err
 			}

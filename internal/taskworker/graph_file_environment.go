@@ -4,9 +4,9 @@ import (
 	"context"
 	"maps"
 	"net"
+	"reflect"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/Yui100901/veyops/internal/targetgit"
 	"github.com/Yui100901/veyops/internal/transport"
@@ -51,7 +51,7 @@ func (s GraphSecrets) validFiles() bool {
 func (s GraphSecrets) MatchSources(sources []GraphCheckout, history *GraphHistory, variables map[string]any) bool {
 	for _, f := range s.Files {
 		if history == nil {
-			if !slices.Contains(sources, f.Checkout) {
+			if !slices.ContainsFunc(sources, func(c GraphCheckout) bool { return reflect.DeepEqual(c, f.Checkout) }) {
 				return false
 			}
 		} else {
@@ -112,14 +112,13 @@ func (h *Host) readGraphEnvironment(ctx context.Context, t Target, env *graphRes
 		if _, err := h.queue.credential(ctx, t, h.vault); err != nil {
 			return nil, nil, ErrLease
 		}
-		private, err := h.checkoutCredentials(ctx, env.project, f.Checkout)
+		remote, err := h.checkoutCredentials(ctx, env.project, t.ID, f.Checkout)
 		if err != nil {
 			return nil, nil, ErrLease
 		}
-		user, password, _ := strings.Cut(strings.TrimSuffix(string(private), "\n"), "\n")
-		clear(private)
+
 		source := f.Checkout.Source
-		loaded, err := targetgit.Environment(c, source.Access.URL, user, password, source.CommitSHA, f.Path)
+		loaded, err := targetgit.EnvironmentWithIdentity(c, source.Access.URL, remote.User, remote.Password, source.CommitSHA, f.Path, remote.SSH)
 		if err != nil {
 			return nil, nil, ErrLease
 		}

@@ -135,7 +135,7 @@ func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (gra
 		if !commit {
 			r.cfg["sourceId"] = scope.source
 		} else {
-			if !scope.bindTag(r.cfg, meta) || r.prepared == nil || r.prepared.scope != scope || r.prepared.head == "" || meta["commitSha"] != r.prepared.head {
+			if !scope.bindRef(r.cfg, meta) || r.prepared == nil || r.prepared.scope != scope || r.prepared.head == "" || meta["commitSha"] != r.prepared.head {
 				return in, nil, "", reject(409, "触发来源或 Git 引用已变化，请重新投递")
 			}
 			in.gitEvent = selectFields(meta, "sourceId", "repositoryId", "ref", "commitSha", "verifiedHead")
@@ -187,6 +187,9 @@ func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (gra
 	}
 	if len(batch.source.git) > 0 {
 		bindings = append(bindings, batch.source.git, resolvedRef)
+		if filter := r.cfg["pushFilter"]; filter != nil {
+			bindings = append(bindings, filter)
+		}
 		if !commit {
 			r.probeBindings = make(map[string]string, len(ids))
 			for i, id := range ids {

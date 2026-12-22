@@ -202,6 +202,7 @@ func (q *request) scopedPlan(in *scopedRun, commit bool) (*controlRunPlan, objec
 	// Preserve the native digest in the execution record. The web receipt
 	// additionally binds the actor, authorization revisions and input values.
 	var review releaseRequest
+	var blockedReason string
 	review.captureSources(plan.snapshot)
 	if policy.EnvironmentID != "" {
 		baseline, err := q.previewDeployment(in.project, plan)
@@ -209,6 +210,16 @@ func (q *request) scopedPlan(in *scopedRun, commit bool) (*controlRunPlan, objec
 			return nil, nil, err
 		}
 		review.Baseline = baseline
+		if !commit {
+			review.RequesterID, review.EnvironmentID, review.ProjectID, review.ServerID = actor, env.ID, env.ProjectID, plan.server
+			eligible, err := q.hasIndependentReviewer(review, policy)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !eligible {
+				blockedReason = noIndependentReviewer
+			}
+		}
 	}
 	receipt := []any{actor, scope.Revision, env.ID, env.Revision, in.project, in.flowID, in.version, in.inputs, flowHash, plan.digest, policy.Revision, review.Baseline}
 	if delivery != nil && len(review.ArtifactIDs) > 0 {
@@ -218,7 +229,7 @@ func (q *request) scopedPlan(in *scopedRun, commit bool) (*controlRunPlan, objec
 	}
 	digest := selectionHash(receipt)
 	return plan, object{"environmentId": env.ID, "projectId": in.project, "flowId": in.flowID, "serverId": plan.server,
-		"version": in.version, "configurationHash": digest, "baseline": review.Baseline, "artifactIds": review.ArtifactIDs, "artifactFingerprints": review.ArtifactFingerprints, "runtimeInputs": review.RuntimeInputs, "commitShas": review.CommitSHAs, "steps": steps, "protected": policy.EnvironmentID != ""}, nil
+		"version": in.version, "configurationHash": digest, "baseline": review.Baseline, "artifactIds": review.ArtifactIDs, "artifactFingerprints": review.ArtifactFingerprints, "runtimeInputs": review.RuntimeInputs, "commitShas": review.CommitSHAs, "steps": steps, "protected": policy.EnvironmentID != "", "approvalBlockedReason": optionalString(blockedReason)}, nil
 }
 
 func (q *request) insertScopedRun(in *scopedRun, plan *controlRunPlan, preview object, id string) error {

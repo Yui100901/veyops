@@ -47,7 +47,7 @@ func checkTagDeliveries(t *testing.T, f *ruleFixture, clone, repo, a, b string, 
 	if hook["tagPattern"] != "SEMVER" || hook["sourceId"] != "watched" {
 		t.Fatal("unbound tag")
 	}
-	send := func(key, ref, hash, url, kind string) object {
+	send := func(key, ref, hash, url, kind string, want int) object {
 		body := object{"ref": ref, "after": hash, "repository": object{"full_name": "team/App", "clone_url": url}}
 		if kind == "create" {
 			delete(body, "after")
@@ -55,15 +55,15 @@ func checkTagDeliveries(t *testing.T, f *ruleFixture, clone, repo, a, b string, 
 		}
 		mac := hmac.New(sha256.New, []byte(field(hook, "secret")))
 		mac.Write([]byte(encode(body)))
-		return post(hook, body, map[string]string{"X-Gitea-Event": kind, "X-Gitea-Signature": fmt.Sprintf("%x", mac.Sum(nil)), "X-Gitea-Delivery": key}, false, 202)
+		return post(hook, body, map[string]string{"X-Gitea-Event": kind, "X-Gitea-Signature": fmt.Sprintf("%x", mac.Sum(nil)), "X-Gitea-Delivery": key}, false, want)
 	}
 	for _, v := range []object{
-		send("branch", "refs/heads/main", a, clone, "push"),
-		send("other", "refs/tags/build-7", a, clone, "push"),
-		send("moved", "refs/tags/v1.2.3", a, clone, "push"),
-		send("deleted", "refs/tags/v1.2.3", strings.Repeat("0", 40), clone, "push"),
-		send("badrepo", "refs/tags/v1.2.3", b, clone+"-other", "push"),
-		send("missing", "refs/tags/v2.1.2", b, clone, "push"),
+		send("branch", "refs/heads/main", a, clone, "push", 200),
+		send("other", "refs/tags/build-7", a, clone, "push", 200),
+		send("moved", "refs/tags/v1.2.3", a, clone, "push", 200),
+		send("deleted", "refs/tags/v1.2.3", strings.Repeat("0", 40), clone, "push", 200),
+		send("badrepo", "refs/tags/v1.2.3", b, clone+"-other", "push", 200),
+		send("missing", "refs/tags/v2.1.2", b, clone, "push", 409),
 	} {
 		if v["status"] != "IGNORED" && v["status"] != "REJECTED" {
 			t.Fatalf("unexpected tag dispatch: %v", v)
@@ -71,17 +71,17 @@ func checkTagDeliveries(t *testing.T, f *ruleFixture, clone, repo, a, b string, 
 	}
 	f.count(t, "execution_flow_runs", 4)
 	raw := strings.Repeat("c", 40)
-	res := send("annotated", "refs/tags/v1.2.3", raw, clone, "push")
+	res := send("annotated", "refs/tags/v1.2.3", raw, clone, "push", 202)
 	if res["status"] != "QUEUED" || at(res, "metadata", "commitSha") != b || at(res, "metadata", "ref") != "refs/tags/v1.2.3" {
 		t.Fatal(res)
 	}
-	if send("annotated", "refs/tags/v1.2.3", raw, clone, "push")["id"] != res["id"] {
+	if send("annotated", "refs/tags/v1.2.3", raw, clone, "push", 200)["id"] != res["id"] {
 		t.Error("replay replaced delivery")
 	}
-	if dup := send("duplicate", "v1.2.3", b, clone, "create"); dup["status"] != "IGNORED" || dup["duplicateOf"] != res["id"] {
+	if dup := send("duplicate", "v1.2.3", b, clone, "create", 200); dup["status"] != "IGNORED" || dup["duplicateOf"] != res["id"] {
 		t.Fatal(dup)
 	}
-	if next := send("lightweight", "v1.2.4", b, clone, "create"); next["status"] != "QUEUED" {
+	if next := send("lightweight", "v1.2.4", b, clone, "create", 202); next["status"] != "QUEUED" {
 		t.Fatal(next)
 	}
 	f.count(t, "execution_graph_source_observations where ref like 'refs/tags/%' and commit_sha=?", 2, b)

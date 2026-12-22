@@ -60,7 +60,15 @@ function buildConsumers(nodes: GraphNode[]) {
   }
   return result;
 }
+export interface PushFilter {
+  branches?: string[];
+  excludeBranches?: string[];
+  paths?: string[];
+  excludePaths?: string[];
+}
+
 export interface TriggerConfig {
+  pushFilter?: PushFilter;
   buildGrants?: BuildGrant[];
   name: string;
   kind: 'CRON' | 'WEBHOOK' | 'API' | 'UPSTREAM';
@@ -131,6 +139,10 @@ export interface TriggerEvent {
   upstreamRunId?: string | null;
   upstreamStatus?: string | null;
   metadata?: {
+    receiptCode?: string;
+    pushBase?: string;
+    changedPathCount?: number;
+    pathMatched?: boolean;
     eventSource?: string;
     repositoryId?: string;
     ref?: string;
@@ -341,6 +353,7 @@ export function triggerRequest(config: TriggerConfig, enabled: boolean, version?
     }),
     ...(config.kind === 'WEBHOOK' && {
       webhookProtocol: config.webhookProtocol ?? 'SIGNED',
+      ...(config.pushFilter && { pushFilter: config.pushFilter }),
       ...(config.tagPattern !== undefined && { tagPattern: config.tagPattern }),
       credentialId:
         config.webhookProtocol === 'SIGNED' ? config.credentialId || undefined : undefined,

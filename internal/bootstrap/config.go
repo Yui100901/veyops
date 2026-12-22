@@ -18,6 +18,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/Yui100901/veyops/internal/control"
+	"github.com/Yui100901/veyops/internal/depcache"
 	"github.com/Yui100901/veyops/internal/graphadvance"
 	"github.com/Yui100901/veyops/internal/registryapi"
 	"github.com/Yui100901/veyops/internal/secrets"
@@ -258,7 +259,12 @@ func serve(ctx context.Context, standalone bool) error {
 					periodicScan(3*time.Second, api.GraphTriggerSweep()),
 					periodicScan(5*time.Second, api.AgentFailureSweep(queue.CheckOwner)),
 					periodicScan(3*time.Second, api.ArtifactCleanupSweep(queue.CheckOwner)),
-					periodicScan(time.Hour, api.RetiredArchiveSweep()))
+					periodicScan(time.Hour, api.RetiredArchiveSweep()),
+					periodicScan(time.Hour, api.RunRetentionSweep(queue.CheckOwner)),
+					periodicScan(time.Hour, func(_ context.Context, at int64) error { return depcache.Sweep(env("DATA_DIR", "data"), at) }))
+				if modules["notification-inbox"] {
+					worker.Maintenance = append(worker.Maintenance, periodicScan(5*time.Second, api.FlowNoticeSweep(queue.CheckOwner)))
+				}
 			}
 			api.WakeWorker = worker.Wake
 			if protectionEnabled {

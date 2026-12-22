@@ -50,7 +50,12 @@ export function ExecutionGraphTriggerDetails({
   onRun: (id: string) => void;
   onChanged: () => void;
 }) {
-  const events = useResource<TriggerEvent[]>(path + '/events', 5000);
+  const [query, setQuery] = useState('');
+  const [deliveryId, setDeliveryId] = useState('');
+  const events = useResource<TriggerEvent[]>(
+    path + '/events' + (deliveryId ? '?deliveryId=' + encodeURIComponent(deliveryId) : ''),
+    5000,
+  );
   return (
     <div className="graph-properties graph-trigger-details">
       <h4>{rule.name} · 最近触发事件</h4>
@@ -77,6 +82,42 @@ export function ExecutionGraphTriggerDetails({
           onAccepted={() => void events.reload()}
         />
       )}
+      {rule.webhookProtocol === 'GITEA' && (
+        <form
+          className="heading-actions"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setDeliveryId(query.trim());
+          }}
+        >
+          <input
+            type="search"
+            aria-label="投递或事件编号"
+            placeholder="投递或事件编号"
+            maxLength={120}
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              if (!event.target.value) setDeliveryId('');
+            }}
+          />
+          <button className="button secondary small" type="submit">
+            查找
+          </button>
+          {deliveryId && (
+            <button
+              type="button"
+              className="button ghost small"
+              onClick={() => {
+                setDeliveryId('');
+                setQuery('');
+              }}
+            >
+              显示最近事件
+            </button>
+          )}
+        </form>
+      )}
       <ErrorBanner error={events.error} retry={events.reload} />
       {events.loading ? (
         <Loading />
@@ -92,6 +133,12 @@ export function ExecutionGraphTriggerDetails({
                 <code>{item.eventId}</code>
                 {!item.runs?.length && item.runStatus && <Status value={item.runStatus} />}
               </div>
+              {rule.webhookProtocol === 'GITEA' && (
+                <small>
+                  事件 · <code>{item.id}</code>
+                  {item.metadata?.receiptCode && <> · {item.metadata.receiptCode}</>}
+                </small>
+              )}
               {item.error && <p>{item.error}</p>}
               <EventEvidence
                 project={project}
@@ -131,7 +178,9 @@ export function ExecutionGraphTriggerDetails({
           ))}
         </ol>
       ) : (
-        <div className="mini-empty">尚无触发事件。</div>
+        <div className="mini-empty">
+          {deliveryId ? '未找到匹配记录，请核对规则和投递编号。' : '尚无触发事件。'}
+        </div>
       )}
     </div>
   );
@@ -190,6 +239,22 @@ function EventEvidence({
           <dt>Git 引用</dt>
           <dd>
             <code>{ref}</code>
+          </dd>
+        </div>
+      )}
+      {context?.pushBase && (
+        <div>
+          <dt>推送起点</dt>
+          <dd>
+            <code>{context.pushBase}</code>
+          </dd>
+        </div>
+      )}
+      {context?.changedPathCount !== undefined && (
+        <div>
+          <dt>路径核对</dt>
+          <dd>
+            {context.changedPathCount} 个路径 · {context.pathMatched ? '匹配' : '无匹配'}
           </dd>
         </div>
       )}

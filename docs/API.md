@@ -137,6 +137,12 @@
 
 每个变量提交 `key`、可选 `description` 和普通 `value`。敏感项使用 `isSecret:true`，同时提交一个新 `value`、管理员绑定的 `credentialId` 或 `keepSecret:true`。集合详情与导出默认掩码。写入校验失败返回 `error.details.fieldErrors`，修订冲突返回 `error.details.currentRevision`。归档集合从新计划选择中退出，已确认的运行及历史继续读取其快照。
 
+### 受保护环境的审批交接
+
+`GET /access/approvals` 按当前账号返回申请、可审待办和本人处理记录，管理员可审计全部记录。`handledByMe` 仅说明曾经处理，按钮分别读取 `canReview`、`canExecute`、`canWithdraw`。换人后历史可读范围仍须覆盖项目、环境、入口和服务器。查看关联运行使用 `GET /access/history/:id`，不会获得该入口其他运行的查看权。
+
+管理员调用 `GET /access/protections` 可查看每项策略中无合格人选的 `blockedServerIds`。申请人调用 `POST /access/preview` 时会额外排除本人，若无独立审批人则返回 `approvalBlockedReason`，新申请返回 409。原待审申请临时显示 `BLOCKED` 和 `blockedReason`，允许申请人撤回。已有策略版本、部署基线或授权失效时显示 `STALE`，改派不会复活旧单。
+
 ### 项目内交付
 
 项目交付页使用 `GET /projects/:id/delivery-context` 加载项目、服务、仓库和环境。已删除项目仍可查看历史，返回 `archived: true`。`archivedServices`、`archivedEnvironments` 和 `archivedRepositories` 供历史筛选核对归属。以下列表在数据库内先应用筛选，再返回最近的记录。
@@ -273,6 +279,12 @@
 
 项目发布工作台通过 `GET /delivery-flows?projectIds=<当前页项目 ID，以逗号分隔>` 批量读取简化执行图的草稿、发布状态、关联服务、触发类型及最近运行。
 
+### 整链执行策略
+
+独立 Go 的 `FLOW_V2` 可在 `start.scheduling` 上附加 `timeoutSeconds`（1–604800）。从每台目标的 `execution_admitted_at` 计时。命令实际超时取步骤上限和整链剩余时间中的较小值。运行详情的 `executionLimit` 返回 `timeoutSeconds`、取得槽位后的 `expiresAt`，发生整链超时时另有 `timedOut` 和 `nodeIds`。远端结果待核实优先显示 `NEEDS_ATTENTION`。
+
+可在 `CHECK.shell` 或普通 `BUILD.build` 中显式声明 `"retry": {"safeToRepeat":true,"count":2,"backoffSeconds":5,"exitCodes":[75]}`。上限为额外重试 1–3 次，首次等待 1–60 秒，逐次加倍。指定 1–8 个不重复的退出码，范围 1–124。仅对已确认的普通非零命令退出生效，不能与失败后继续、Dockerfile 构建或部署写入组合。每次保留独立步骤回执。退避期间仍持有任务租约，重启后未确认的任务进入人工核对。详情和授权团队历史均通过 `stepAttempts` 展示已重试节点的每次状态、时间、退出码和从 1 开始的序号。默认不启用整链超时和自动重试。
+
 ### 执行图触发器
 
 路径前缀为 `/projects/:id/execution-graph`。管理员可在草稿的开始节点保存停用的规则。启用时可带可选的 `version` 来确认当前发布版。兼容发布更新启用规则关联的版本，规则 ID 和 Webhook 地址继续有效。
@@ -295,6 +307,42 @@
 `parameterMappings` 按开始字段 ID 指定固定值、事件字段或上游输出。启动时选版本的具名产物以 `artifact:<产物定义 UUID>` 为字段 ID，可用固定映射提供该定义的版本 ID。既有配置使用原有的 `artifact:<KEY>`。事件字段按规则类型开放，包括 `repository`、`commit`、`ref`、`eventId`、`scheduledAt`、`upstreamRunId` 和 `upstreamStatus`。
 
 自动执行有外部影响的节点时，入口类型须在 API 和执行器进程的 `VEYOPS_AUTO_DELIVERY_TRIGGERS` 中放行。通过 `PATCH /servers/:id/automatic-execution` 提交 `{enabled:true}` 为已验证 SSH 身份的目标授权。运行使用已确认的资源和私有工作目录。
+
+### Gitea 分支及路径过滤
+
+在已选定源码项的 `WEBHOOK` 规则上可选填 `pushFilter`。仅支持 `webhookProtocol: "GITEA"` 的分支推送，与 `tagPattern`、`ref` 和 `refPrefix` 互斥。例如
+
+```json
+{
+  "pushFilter": {
+    "branches": ["main", "release/*"],
+    "excludeBranches": ["release/sandbox"],
+    "paths": ["api/**", "shared/schema.json"],
+    "excludePaths": ["api/docs/**"]
+  }
+}
+```
+
+每组 1 至 32 项，单项最多 255 字节。分支和路径均按原样区分大小写，仅支持示例中的末尾通配形式。分支排除须同时指定允许分支。省略分支组时只允许开始节点的分支。指定分支组时禁止绑定 `buildGrants`。路径逐项排除后取任意一条包含项，省略包含时选全部，空变更不命中路径组。没有过滤配置时沿用原规则。
+
+正式投递按签名正文的 `before` 和 `after` 查已授权远端，核实实际分支头和执行机看到的 SHA。比较第一父链各次变更并取并集，合并提交按合入该分支的实际内容计算。重命名计算新旧两条路径。新分支按初始树，删除忽略。无需信任事件的文件清单、截断标记或提交总数。仅记录 `pushBase`、`changedPathCount` 和 `pathMatched`，不保存文件名。超出 128 次第一父变更、10000 条不同路径、20 万条树记录、64 层目录、无法证明的强推或缺少起点均拒绝并提示复核（422 `RANGE_UNVERIFIED`）。读取仓库失败返回 503。测试投递只核验来源及引用，不获取文件清单。各次推送范围独立，晚到事件仍由入口的最新或逐次策略处理。
+
+### Gitea 正式投递回执
+
+独立 Go 版在事件、运行和审计事务提交后返回。只有正式 Gitea 地址使用下表。验证地址仍返回 202 和 `TESTED` 或 `IGNORED`，SIGNED、BEARER 与已登录的 API 调用保留原有契约。请求体上限为 1 MiB。
+
+| HTTP | code | 含义 |
+| --- | --- | --- |
+| 202 | `ACCEPTED` | 已持久入队。运行可能仍会失败 |
+| 200 | `IGNORED`、`DUPLICATE` | 不匹配、删除、按策略忽略，或已有运行。本次没有新增运行 |
+| 400 / 401 | `INVALID_DELIVERY`、`HTTP_401` | 事件数据无效，或未通过认证。未知规则与签名错误统一提示 |
+| 403 | `NOT_AUTHORIZED` | 缺少自动执行授权 |
+| 409 / 422 | `RULE_PAUSED`、`RULE_CHANGED`、`DELIVERY_CONFLICT`、`POLICY_REJECTED` | 核对规则、授权、引用或投递编号冲突 |
+| 503 | `SOURCE_UNAVAILABLE`、`TARGET_UNAVAILABLE`、`QUEUE_UNAVAILABLE` | 核对来源仓库、执行机或入队服务，再根据重投字段操作 |
+
+成功响应读取 `data`，失败响应读取 `error`。验签通过后可用 `code`、`message`、`deliveryId`（兼容字段 `eventId`）和 `replayed` 定位。已记录事件附 `id`、`status`，首个运行见 `runId`。重复受理沿用原运行状态，按 `code` 区分是否新建。按规则请求 `GET /triggers/:triggerId/events?deliveryId=...` 精确查投递号或事件号，包括最近 100 条之前的记录及多机运行。团队历史的 `q` 也能查已有运行。
+
+错误中的 `retryable` 表示临时故障。`newDeliveryRequired:true` 时原编号已有持久决定或发生冲突，修复后须生成新投递编号。原编号重放会返回同一条拒绝记录，旧数据缺少具体分类时返回 `POLICY_REJECTED`。未确认入队时优先用原编号和原参数安全重试。认证失败不会回显请求信息。
 
 ## 项目发布和服务器
 
@@ -398,11 +446,16 @@ Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑�
 | PATCH     | `/notifications/:id/read` 或 `/notifications/read-all`                         | 标记单条或全部已读                                                        |
 | GET / PUT | `/notifications/preferences`                                                   | 个人收件邮箱、`emailEnabled`、`minimumLevel` 和邮箱验证时间               |
 | POST      | `/notifications/email/verify-request` 或 `/notifications/email/verify-confirm` | 申请六位邮箱验证码，确认时提交 `{code}`                                   |
+| GET / PUT | `/notifications/flows` | 站内执行链订阅。GET 返回可见项目、入口与现有订阅。PUT 按当前账号全量保存 `{subscriptions:[{projectId,flowId?,mode}]}` |
 | GET / PUT | `/notifications/subscriptions`                                                 | 读取或保存 `{subscriptions:[{projectId,stage}]}`                          |
 | GET / PUT | `/notifications/smtp`                                                          | 管理员设置发件地址、平台访问地址、SMTP 和凭据引用                         |
 | POST      | `/notifications/smtp/test`                                                     | 管理员验证 SMTP 连接和认证                                                |
 
-通知阶段为 `BUILD`、`DEPLOY`、`ROLLBACK`，等级依次为 `NORMAL`、`WARNING`、`FAILURE`。邮件阈值包含所选等级，个人站内通知保留全部等级。手动与 AI 提交的任务通知发起人，自动触发的任务通知对应项目与阶段的有效订阅者。SMTP 凭据来自凭据中心，使用用户名及密码的发件配置需选择 TLS 或 STARTTLS。邮件队列对明确的临时失败有限重试，投递结果不明时标记待核查。
+独立 Go 版的 `stage: "FLOW"` 以执行链终态为准，复用站内收件箱。默认关闭。每人最多设置 300 项。省略 `flowId` 表示整个项目，具体入口优先。模式 `FAILURE` 只接收失败、部分失败、超时或待核查，`RECOVERY` 再接收恢复，`ALL` 接收全部终态（含取消）。GET 返回的 `since` 是服务端记录的起始时间，保存时不要提交。未变化的订阅保留起始时间。
+
+初始多目标批次或同次触发共用一条通知，人工单机重试独立汇总。构建恢复按实际源码仓库和引用隔离，同分支允许由后续提交恢复。团队历史的 `sources[].triggered` 标出触发来源，多仓通知优先显示该引用及提交。部署恢复以受保护的写入目标为准。响应的 `title`、`message`、`createdAt`、`href` 和 `runs:[{id,name,status}]` 只包含当前成员获准查看的摘要。详情调用 `GET /access/history/:id`。任一原目标不可见时该条汇总整体隐藏，包括已读操作和未读计数。指定范围账号只可查看获授权的执行链通知。此类事件不创建邮件任务。
+
+原有任务的通知阶段为 `BUILD`、`DEPLOY`、`ROLLBACK`，等级依次为 `NORMAL`、`WARNING`、`FAILURE`。邮件阈值包含所选等级，个人站内通知保留全部等级。手动与 AI 提交的任务通知发起人，自动触发的任务通知对应项目与阶段的有效订阅者。SMTP 凭据来自凭据中心，使用用户名及密码的发件配置需选择 TLS 或 STARTTLS。邮件队列对明确的临时失败有限重试，投递结果不明时标记待核查。
 
 ## 运维方案
 
@@ -503,6 +556,28 @@ Worker 为正常轮询保留 5 秒容差。到期超过 5 秒的执行按漏跑�
 管理员和操作员可调用 `/projects/:projectId/repositories/:repositoryId/connection`、`/branches` 和 `/commits` 的 GET 接口检查仓库、读取分支和查询最近提交。`/commits` 接受 `branch` 和 `limit`，默认 20 条，最多 50 条。给仓库绑定凭据需要管理员角色。
 
 新建仓库、修改克隆地址或凭据时，系统探测远端 HEAD、分支及其完整提交 SHA，并记录 Git 标签名。使用 `GET /projects/:projectId/repositories/:repositoryId/branch-cache` 查询快照，使用该路径的 `POST /refresh` 重新探测。状态有 `PENDING`、`CURRENT`、`STALE` 和 `ERROR`。同一仓库探测失败时保留上次成功快照，切换仓库地址或凭据会清除旧快照。项目详情中的仓库包含 `defaultBranch`、`branchNames`、`branchCount`、`tagNames` 和 `tagCount`。尚未同步的名称列表及未知标签数返回 `null`，成功同步的空列表返回 `[]`。
+
+### Git SSH 只读身份
+
+管理员用 `POST /credentials` 创建 `type:"GIT_SSH_KEY"`。加密的 `secret` 包含以下字段，均为字符串。
+
+- `sshUrl` 填 `git@host:team/App.git` 或 `ssh://git@host:2222/team/App.git`。主机、组织、仓库使用 ASCII 字母、数字、点、连字符或下划线，路径段须以字母、数字或下划线开头。只允许账号 `git`，禁用参数、查询、凭据和路径跳转。
+- `privateKey` 为单仓只读 Ed25519 私钥，`passphrase` 可省略。`hostKey` 为管理员带外确认的 Git 服务 Ed25519 主机公钥行。`serverIds` 为 1 至 100 个已确认指纹的执行机 UUID，以半角逗号分隔。
+- 可选 `hookUrl` 登记同一仓库完整 HTTPS 克隆地址。使用 Gitea 原生事件时必填，签名、协议、主机端口、路径、`full_name`、引用和 SHA 都须通过验证。其他同名仓库的事件被忽略。
+- 项目仓库的 `cloneUrl` 必须与登记的 `sshUrl` 完全相同，绑定 `credentialId` 仍需管理员。通过 `PATCH /credentials/:id` 轮换时提交完整 `secret`，原授权版本失效。SSH 地址已保存但尚未绑定专用密钥的旧记录不能发起读取。登录密钥、自动构建脚本授权和仓库密钥各自独立。
+- 仅扩展独立 Go 控制面项目仓库和执行流检出路径。管理端直接读取引用与历史，执行机独立读取提交或环境文件。检出会话仅代理已核对目的主机、用户 `git` 的临时登录签名，禁止任意签名与再次转发。托管平台需将该公钥限制为唯一仓库只读，控制面无法代替平台设置此权限。
+
+### 显式检出子模块
+
+单个 `start.sources[]` 可携带 `submodules:[{path:"libs/client",repositoryId:"子仓 UUID"}]`，不填或空数组表示跳过。每个源最多 8 项，路径为仓库内相对目录，支持 16 段以内的 ASCII 字母、数字、下划线、点、短横线，段首为字母、数字或下划线。子仓须在同一项目中单独登记，使用独立读取凭据或匿名访问。SSH 子仓也须授权到本次目标。直接调用、模板重绑和自动触发均校验子仓。
+
+预览时管理端读取父提交的常规 `.gitmodules` 文件（上限 64 KiB）和 gitlink，地址必须与已登记的子仓克隆地址逐字相同。只按 gitlink 检出一级所选项，忽略跟踪分支，不递归，不执行自定义更新命令。执行机另行确认能读取每个固定 SHA。预览和运行的公开源码信息返回 `submodules[].{path,repositoryId,commitSha}`，不返回凭据、内部授权版本或克隆地址。重新运行时需保留该提交和子仓的有效授权。
+
+### Git LFS 大文件
+
+开始节点的 `sources[].lfs:true` 仅作用于该主仓，默认关闭。支持 HTTPS 仓库的 Git LFS v1 标准 SHA-256 指针和 basic 下载。仅回环 IP 允许 HTTP 测试。SSH 仓库需另行使用已授权的 HTTPS 登记。子模块内容不递归处理。启用前需清除自定义 `.lfsconfig`。需要独立 Linux 执行机和 Python 3.8 或以上版本，无需在目标机安装 Git LFS 客户端。
+
+管理端从固定提交读取不超过 1 KiB 的标准指针，核对同一仓库 `/info/lfs/objects/batch` 返回的对象、大小和动作。支持与登记地址严格相同的 `<cloneUrl>/info/lfs/objects/<oid>`，可携带单项临时 `Authorization`。禁用重定向、签名查询、自定义头和其他端点。元数据读取每个 HTTP 响应上限 64 MiB，遍历少于 100,000 个树条目，单个源码项最多 128 个文件，展开后合计不超过 512 MiB，仍受检出步骤时限约束。预览与详情的 `sources[].lfs` 只返回 `files` 和 `bytes`，运行详情另有 `complete`。检出成功前该值为假。下载动作不持久化，执行时重新核实仓库授权并获取。Worker 与执行机分别计算文件摘要，全部核对通过后再替换指针。未完成会阻止后续构建。
 
 ### 命令部署和历史发布记录
 
@@ -743,3 +818,31 @@ API Key 不回显，更新时省略 Key 表示保留。AI 为空或禁用不会�
 | `/legacy-pipelines/:pipelineId/trigger-history` | 旧流水线事件的原始 ID（含 `legacy:` 前缀）、触发器和任务引用 |
 
 旧表 `pipeline_webhooks`、`pipeline_triggers` 和 `pipeline_trigger_history` 随数据库备份恢复。归档接口只读，生产入口仍由执行图的 Webhook 和调度器负责。
+
+### 运行历史与任务日志保留
+
+独立 Go 控制面 `settings` 模块，仅管理员。使用 `GET /run-retention` 读取 `revision`（首次为空字符串）、`projects`、`standalone` 和 `settings`。策略示例为 `{"automatic":false,"defaults":{"history":{"mode":"DISABLED"},"logs":{"mode":"DAYS","value":30}},"projects":{}}`。每个项目 ID 可单独指定 `history`、`logs`，允许 `INHERIT`。两层都允许 `DISABLED`、`DAYS`（1–3650 天）、`LAST`（1–10000 批）。仅后两者可设 `includeFailures:true`。缺省不清理存量。
+
+1. `POST /run-retention/preview` 提交 `{revision,settings}`。返回全系统 `previewHash,groups,history,logs,estimatedBytes,skipped,batchSize`，不修改数据。
+2. `PUT /run-retention` 提交上述请求及 `previewHash`，重新检查并返回新的 `revision,settings`。仅显式开启 `automatic` 后独立 Worker 定期执行。
+3. 以已保存策略重新预览后，`POST /run-retention/execute` 只提交 `{revision,previewHash}`。版本或候选变化返回 409。成功返回本批 `history,logs,deferred,remaining,cursor`，延期请检查文件权限与归属。每轮最多 50 批。已清理的日志返回 `cleaned:true` 和提示内容。计数和保护规则见 [保留说明](go-artifact-retention.md)。
+
+### 构建与检查报告
+
+在 FLOW_V2 的 `CHECK.shell`、`SHELL.shell` 或 `BUILD.build` 可选配置 `reports`。例如 `[{"format":"JUNIT","path":"api/reports/junit.xml","required":true},{"format":"COBERTURA","path":"api/reports/coverage.xml"}]`。路径从本次工作区根目录起算，限 16 层、300 字符，每层为字母、数字、下划线开头的 ASCII 文件名，可含点或短横线。构建报告必须位于该构建目录下。每种格式最多一份，路径不可重复。命令不得设置忽略失败，构建必须提供构建命令。旧图无此字段时执行和摘要不变。
+
+运行详情及有权限的 `GET /access/history/{id}` 增加可选 `reports`，每节点、执行目标、格式仅返回最后一次执行的摘要。含 `nodeId,serverId,serverName,attempt,format,required` 和 JUnit 的 `passed,failed,skipped,durationMs,failedCases` 或 Cobertura 的 `lines,covered`。可比较时 `previousPercent` 为同项目、版本、入口、环境、节点和目标、当前可见的上一次成功运行覆盖率。只返回数字及固定状态，忽略 XML 内标签值、测试名、文件路径与输出。归档后普通详情不再可读。
+
+`issue` 取 `MISSING`、`UNSAFE`、`LIMIT`、`EMPTY`、`INVALID`、`UNAVAILABLE` 或 `UNCHANGED` 时无有效数据，若 `required:true` 则步骤失败。收集错误不会触发命令重试。JUnit 根据 testcase 元素统计，failure 和 error 合计失败，同一用例只计算一次；耗时按用例 time 秒数累加。失败定位以文档顺序从 1 开始，最多列出 20 个序号。Cobertura 使用根元素 lines-valid 与 lines-covered，不混合不同目标的分母。
+
+### 可选依赖缓存
+
+FLOW_V2 的 `BUILD.build.dependencyCache` 接受 `{"tool":"NPM","toolchain":"node22-npm11","lockFile":"package-lock.json","maxMiB":64,"expireDays":7}`。必须配置安装命令。工具为 `NPM`、`MAVEN` 或 `NUGET`。锁文件相对构建目录，最大 4 MiB、8192 个校验值。工具链标识限 80 个 ASCII 字母、数字、点、加号、减号或下划线，首位为字母或数字。每项目、目标、入口和节点合计 1–256 MiB，包保存后 1–90 天过期。默认无此配置。
+
+手动预览和确认运行使用相同的 `inputs.dependencyCache`。不传为常规恢复，`SKIP` 完全跳过平台缓存，`REBUILD` 不读取、安装成功且校验通过后更新。未配置缓存的入口不可指定覆盖。预览的 `simplified.dependencyCaches` 仅给出节点、工具、版本、相对锁文件、缓存路径前缀、容量、已用和期限。容量统计不参与配置摘要。未检出时不能预判命中。
+
+有权访问的运行详情返回 `dependencyCaches[]`，含 `nodeId,durationMs,cache`。其中 `cache` 仅含工具、`maxMiB,restoredBytes,savedBytes,status`。状态为 `HIT/MISS/SKIP/REBUILD/CORRUPT/UNAVAILABLE/UNPINNED/BYPASS_SECRETS`。保存字节为 0 表示本次没有发布新副本。取得的包仅供安装工具使用，退出结果仍取决于原安装命令。缓存不能下载或作为发布输入。
+
+### 执行机平台边界
+
+手动执行链及批量目标预检对已识别的 Windows 原生或兼容层执行机返回 `BUILD_TARGET` 错误，触发规则预检返回 `eligible:false` 和原因。直接提交、队列派发和跨机源读取也需通过平台检查。原有缺少操作系统探测值的服务器继续兼容，迁移前应核实实际平台。详见 [Windows 核对表](windows-build-readiness.md)。

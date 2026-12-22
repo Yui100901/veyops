@@ -43,6 +43,20 @@ func taskLogFor(q *request, id, target string, offset int64) (tasklog.Chunk, str
 	if e != nil {
 		return tasklog.Chunk{}, "", e
 	}
+	if terminalTask(status) {
+		var cleaned bool
+		if e = q.row("select exists(select 1 from system_settings where key=?)", prunedTaskLog+id).Scan(&cleaned); e != nil {
+			return tasklog.Chunk{}, "", e
+		}
+		if cleaned {
+			const notice = "任务日志已按保留策略清理。"
+			chunk := tasklog.Chunk{Cleaned: true, Next: int64(len(notice))}
+			if offset == 0 {
+				chunk.Content = notice
+			}
+			return chunk, status, nil
+		}
+	}
 	chunk, e := tasklog.Read(taskLogDir(), key, server, offset, terminalTask(status))
 	return chunk, status, e
 }
@@ -109,7 +123,7 @@ func (a *API) taskLogs(r chi.Router) {
 			}
 			offset = chunk.Next
 			complete := chunk.Content == "" && terminalTask(status)
-			data, _ := json.Marshal(object{"content": chunk.Content, "nextOffset": offset, "status": status, "complete": complete})
+			data, _ := json.Marshal(object{"content": chunk.Content, "nextOffset": offset, "status": status, "complete": complete, "cleaned": chunk.Cleaned})
 			_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			_, e = fmt.Fprintf(w, "id: %d\nevent: log\ndata: %s\n\n", offset, data)
 			if e != nil || rc.Flush() != nil || complete {

@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"github.com/Yui100901/veyops/internal/gitssh"
 	"github.com/Yui100901/veyops/internal/transport"
 	"io"
 	"net"
@@ -23,7 +24,9 @@ var sha = regexp.MustCompile("^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 var stage = regexp.MustCompile(`/\.runs/[0-9a-f-]{36}/checkout-[0-9a-f-]{36}$`)
 
 type input struct {
-	Target struct {
+	sshURL   bool
+	identity *gitssh.Identity
+	Target   struct {
 		Host, Username, HostKeyFingerprint string
 		Port                               int
 	}
@@ -60,7 +63,11 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 
 func (p input) validate() error {
 	u, e := url.Parse(p.URL)
-	if e != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Fragment != "" || u.RawQuery != "" {
+	if p.sshURL {
+		if !gitssh.Valid(p.URL) || p.Username != "" || p.Password != "" {
+			return errors.New("无效的 Git SSH 连接")
+		}
+	} else if e != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Fragment != "" || u.RawQuery != "" {
 		return errors.New("无效的仓库地址")
 	}
 	for _, s := range []string{p.URL, p.Username, p.Password, p.Selected, p.EventRef, p.EventSHA, p.Staging, p.File} {
@@ -110,7 +117,19 @@ func (p input) execute(c *transport.SSHClient, out io.Writer) error {
 		return errors.New("不能打开目标 Git 会话")
 	}
 	defer s.Close()
-	s.Stdin = strings.NewReader(p.Username + "\n" + p.Password + "\n")
+	if p.sshURL {
+		if !p.identity.Matches(p.URL) {
+			return errors.New("请检查仓库与 Git SSH 部署密钥的绑定")
+		}
+		release, e := c.Git.Attach(c.Client, s, p.identity)
+		if e != nil {
+			return e
+		}
+		defer release()
+		s.Stdin = strings.NewReader(p.identity.HostKey() + "\n\n")
+	} else {
+		s.Stdin = strings.NewReader(p.Username + "\n" + p.Password + "\n")
+	}
 	r, e := s.StdoutPipe()
 	if e != nil {
 		return e
@@ -128,6 +147,9 @@ func (p input) execute(c *transport.SSHClient, out io.Writer) error {
 		return errors.New("目标 Git 回执超限")
 	}
 	if e = s.Wait(); e != nil {
+		if p.sshURL {
+			return errors.New("执行机 Git SSH 读取失败，请核对 Git、OpenSSH、代理转发、固定主机公钥和仓库权限")
+		}
 		return errors.New("目标服务器无法读取仓库或固定提交")
 	}
 	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")

@@ -12,6 +12,7 @@ import (
 	"github.com/Yui100901/veyops/internal/flowruntime"
 	"github.com/Yui100901/veyops/internal/runledger"
 	"github.com/Yui100901/veyops/internal/taskworker"
+	"github.com/Yui100901/veyops/internal/workspace"
 	"github.com/google/uuid"
 )
 
@@ -52,15 +53,19 @@ func (run *execution) enqueueCommand(ctx context.Context, tx *sql.Tx, n *nodeRun
 		return nil
 	}
 	t := cmds.Target
-	var current bool
-	err := tx.QueryRowContext(ctx, `select exists(select 1 from servers s join credentials c on c.id=s.credential_id
+	var platform string
+	err := tx.QueryRowContext(ctx, `select coalesce(s.os_type,'') from servers s join credentials c on c.id=s.credential_id
  join projects p on p.id=$1 join users u on u.id=$2
  where s.id=$3 and s.is_active=1 and s.host=$4 and s.port=$5 and s.username=$6 and s.host_key_fingerprint=$7
  and c.id=$8 and c.nonce=$9 and c.status='ACTIVE' and c.type in ('SSH_KEY','SSH_PASSWORD')
- and p.deleted_at is null and u.status='ACTIVE' and u.role in ('ADMIN','OPERATOR') and u.must_change_password=0)`,
-		run.project, run.owner, t.ID, t.Host, t.Port, t.Username, t.HostKeyFingerprint, t.CredentialID, t.CredentialNonce).Scan(&current)
-	if err != nil {
+ and p.deleted_at is null and u.status='ACTIVE' and u.role in ('ADMIN','OPERATOR') and u.must_change_password=0`,
+		run.project, run.owner, t.ID, t.Host, t.Port, t.Username, t.HostKeyFingerprint, t.CredentialID, t.CredentialNonce).Scan(&platform)
+	current := err == nil
+	if err != nil && err != sql.ErrNoRows {
 		return err
+	}
+	if workspace.WindowsTarget(platform) {
+		return n.write(ctx, tx, "FAILED", workspace.UnsupportedWindows, nil, millis(now), millis(now), nil)
 	}
 	if current && cmds.Workspace.ServiceID != "" {
 		var ids []string
@@ -176,7 +181,7 @@ func (run *execution) enqueueCommand(ctx context.Context, tx *sql.Tx, n *nodeRun
 		title = "清理执行工作区"
 		steps = []taskworker.Step{{Key: "cleanup", Name: title, Command: ":", Timeout: 120}}
 	}
-	if n.kind == "END" && cmds.captures() && run.join(n).State == "ready" {
+	if n.kind == "END" && run.status != "CANCEL_REQUESTED" && cmds.captures() && run.join(n).State == "ready" {
 		title = "核验并登记工作区产物"
 		binding.Outputs, binding.Images = cmds.Outputs, cmds.Images
 		steps = append([]taskworker.Step{{Key: "capture", Name: title, Command: ":", Timeout: 1800}}, steps...)
@@ -186,6 +191,13 @@ func (run *execution) enqueueCommand(ctx context.Context, tx *sql.Tx, n *nodeRun
 	for _, s := range steps {
 		programs = append(programs, object{"key": s.Key, "name": s.Name, "command": s.Command, "directory": s.Directory, "timeout": s.Timeout})
 	}
+	binding.InterruptedCleanup = cleanup && run.status == "CANCEL_REQUESTED"
+	if !binding.InterruptedCleanup {
+		binding.Deadline = run.deadline()
+	}
+	binding.Cache = cmds.Caches[n.key]
+	binding.Reports = cmds.Reports[n.key]
+	binding.Retry = cmds.Retries[n.key]
 	binding.Checkout = n.kind == "CHECKOUT"
 	if !cleanup && (n.kind == "SHELL" || n.kind == "CHECK" || n.kind == "BUILD") {
 		binding.EnvironmentDigest = cmds.EnvironmentDigest
@@ -232,6 +244,16 @@ func (run *execution) observeCommand(ctx context.Context, tx *sql.Tx, n *nodeRun
 	}
 	if err != nil {
 		return err
+	}
+	if !terminal(status) && run.status == "CANCEL_REQUESTED" && n.kind == "END" {
+		var raw string
+		var plan struct{ GraphCommand taskworker.GraphCommand }
+		if err = tx.QueryRowContext(ctx, "select payload_json from tasks where id=$1", n.task.String).Scan(&raw); err != nil {
+			return err
+		}
+		if json.Unmarshal([]byte(raw), &plan) == nil && plan.GraphCommand.InterruptedCleanup && plan.GraphCommand.Cleanup {
+			return nil
+		}
 	}
 	if !terminal(status) && run.status == "CANCEL_REQUESTED" {
 		err = tx.QueryRowContext(ctx, `update tasks set status=case when status='PENDING' then 'CANCELLED' else 'CANCEL_REQUESTED' end,
@@ -282,7 +304,7 @@ func (run *execution) observeCommand(ctx context.Context, tx *sql.Tx, n *nodeRun
 				return err
 			}
 		}
-		if run.join(n).State != "ready" {
+		if run.status == "CANCEL_REQUESTED" || run.join(n).State != "ready" {
 			status = "SKIPPED"
 		}
 		out["sources"], out["artifactIds"] = []string{}, []string{}
@@ -296,7 +318,14 @@ func (run *execution) observeCommand(ctx context.Context, tx *sql.Tx, n *nodeRun
 			}
 		}
 	}
-	return n.write(ctx, tx, status, "任务已结束，请查看任务日志。", out, started, finished, nil)
+	message := "任务已结束，请查看任务日志。"
+	if run.timedOut && n.kind != "END" && finished.Int64 >= run.deadline() {
+		message = "已到达整链时限，请核对任务回执和远端状态。"
+		if status == "CANCELLED" {
+			status = "TIMED_OUT"
+		}
+	}
+	return n.write(ctx, tx, status, message, out, started, finished, nil)
 }
 
 // Wait for all siblings before cleanup, including branches upstream of a

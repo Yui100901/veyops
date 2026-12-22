@@ -17,6 +17,8 @@ export interface SimplifiedSource {
   id: string;
   repositoryId?: string;
   ref?: SimplifiedGitRef;
+  submodules?: { path: string; repositoryId?: string }[];
+  lfs?: boolean;
 }
 
 export interface SimplifiedExecution {
@@ -103,6 +105,7 @@ export interface SimplifiedStart {
     mode: 'PARALLEL' | 'FIFO' | 'LATEST' | 'CANCEL_SAFE';
     scope?: 'FLOW' | 'REF' | 'TARGET' | 'REF_TARGET';
     pushes?: 'HEAD' | 'EACH';
+    timeoutSeconds?: number;
   };
   deployment?: {
     scope?: string;
@@ -334,6 +337,18 @@ export function simplifiedReleaseKinds(method?: 'FILE' | 'COMPOSE'): GraphArtifa
 }
 
 export interface SimplifiedPublicPlan {
+  dependencyCaches?: {
+    nodeId: string;
+    name: string;
+    tool: string;
+    toolchain: string;
+    lockFile: string;
+    path: string;
+    mode: 'USE' | 'SKIP' | 'REBUILD';
+    usedBytes: number;
+    maxMiB: number;
+    expireDays: number;
+  }[];
   runtimeInputs?: RuntimeInput[];
   location: 'MANAGER' | 'TARGET';
   serverId?: string;
@@ -346,6 +361,8 @@ export interface SimplifiedPublicPlan {
     ref?: string;
     branch?: string;
     tag?: string;
+    submodules?: { path: string; repositoryId: string; commitSha: string }[];
+    lfs?: { files: number; bytes: number; complete?: boolean };
     path: string;
   }[];
   finish: SimplifiedFinish;
@@ -455,8 +472,13 @@ export function simplifiedRuntimeInputs(flow: GraphFlow): GraphField[] {
 export function simplifiedSourceDirectory(url: string) {
   let name: string;
   try {
-    const address = new URL(url);
-    if (address.protocol !== 'http:' && address.protocol !== 'https:') return;
+    const address = new URL(url.replace(/^git@([\w.-]+):/, 'ssh://git@$1/'));
+    if (
+      address.protocol !== 'http:' &&
+      address.protocol !== 'https:' &&
+      !(address.protocol === 'ssh:' && address.username === 'git' && !address.password)
+    )
+      return;
     name = decodeURIComponent(address.pathname.replace(/\/+$/, '').split('/').at(-1) ?? '').replace(
       /\.git$/i,
       '',

@@ -2,10 +2,11 @@ package control
 
 import (
 	"encoding/json"
-	"github.com/google/uuid"
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 type historyQuery struct{ fields, extra, project, level, at string }
@@ -19,7 +20,7 @@ var noticeHistory = map[string]historyQuery{
 		extra:   `left join services s on s.id=e.service_id left join environments env on env.id=e.environment_id left join notification_mail mail on mail.notification_id=n.id`,
 		project: "e.project_id=?", level: "e.level", at: "n.created_at",
 	},
-	"operations_notices": {fields: `'OPERATIONS' as stage,'' as status,n.title,n.message,n.href,n.project_id as "projectId",p.name as "projectName"`, project: "n.project_id=?", level: "n.level", at: "n.created_at"},
+	"operations_notices": {fields: `case when n.event_key like 'flow-result:%' then 'FLOW' else 'OPERATIONS' end as stage,'' as status,n.title,n.message,n.href,n.project_id as "projectId",p.name as "projectName",fr.value_json as flow_members`, project: "n.project_id=?", level: "n.level", at: "n.created_at"},
 	"address_probe_alert_receipts": {fields: `'ADDRESS_PROBE' as stage,e.kind as status,p.id as "projectId",p.name as "projectName",s.id as "serviceId",s.name as "serviceName",e.address_id as "addressId",e.address_name as "addressName",e.location_name as "locationName",e.revision,e.checked_at as "checkedAt",e.first_failure_at as "firstFailureAt",e.http_status as "httpStatus",e.failure_kind as "failureKind",e.certificate_expires_at as "certificateExpiresAt"`,
 		project: "p.id=?", level: "e.level", at: "n.created_at"},
 	"mount_capacity_notices": {fields: `'MOUNT_CAPACITY' as stage,e.kind as status,e.mount,e.used_percent as "usedPercent",e.available_bytes as "availableBytes",s.id as "serverId",s.name as "serverName"`, level: "case when e.kind='LOW' then 'WARNING' else 'NORMAL' end", at: "e.created_at"},
@@ -47,18 +48,22 @@ func (q *request) notificationHistory() (any, error) {
 	if level != "" && !slices.Contains(noticeLevels, level) || unread != "" && unread != "true" && unread != "false" {
 		return nil, reject(400, "通知筛选条件无效")
 	}
-	total, err := q.unreadNotificationCount()
+	sources, err := q.visibleInboxes()
+	if err != nil {
+		return nil, err
+	}
+	total, err := q.unreadNotificationCount(sources)
 	if err != nil {
 		return nil, err
 	}
 	rows := []object{}
-	for _, src := range inboxes {
+	for _, src := range sources {
 		h := noticeHistory[src.table]
 		if project != "" && h.project == "" {
 			continue
 		}
 		statement := `select n.id,n.read_at as "readAt",` + h.at + ` as "createdAt",` + h.level + ` as level,` + h.fields + src.from(h.extra)
-		args := []any{q.user.ID}
+		args := src.args
 		if project != "" {
 			statement += " and " + h.project
 			args = append(args, project)
@@ -117,7 +122,15 @@ func (q *request) notificationHistory() (any, error) {
 			details := noticeFields(r, "mount", "usedPercent", "availableBytes", "serverId", "serverName")
 			details["kind"] = r["status"]
 			item["capacity"] = details
-		case "OPERATIONS":
+		case "FLOW", "OPERATIONS":
+			if r["stage"] == "FLOW" {
+				var members []flowNoticeMember
+				if err = json.Unmarshal([]byte(field(r, "flow_members")), &members); err != nil {
+					return nil, err
+				}
+				item["runs"] = members
+				item["projectName"] = teamHistoryLabel(field(r, "projectName"))
+			}
 			for _, key := range []string{"title", "message", "href"} {
 				item[key] = r[key]
 			}

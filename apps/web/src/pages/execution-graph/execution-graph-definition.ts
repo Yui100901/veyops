@@ -209,7 +209,28 @@ export interface GraphArtifactOutput {
   required?: boolean;
   persist?: boolean;
 }
+export interface StepReport {
+  format: 'JUNIT' | 'COBERTURA';
+  path: string;
+  required?: boolean;
+}
+export interface StepRetry {
+  safeToRepeat: true;
+  count: number;
+  backoffSeconds: number;
+  exitCodes: number[];
+}
+export interface DependencyCache {
+  tool: 'NPM' | 'MAVEN' | 'NUGET';
+  lockFile: string;
+  toolchain: string;
+  maxMiB: number;
+  expireDays: number;
+}
 export interface FlowBuildDefinition {
+  dependencyCache?: DependencyCache;
+  reports?: StepReport[];
+  retry?: StepRetry;
   dependencies?: string[];
   repositoryId?: string;
   branch?: string;
@@ -240,6 +261,8 @@ export interface FlowDeployDefinition {
   composeFilePath?: string;
 }
 interface GraphShell {
+  reports?: StepReport[];
+  retry?: StepRetry;
   command?: string;
   serverId?: string;
   timeout?: number;

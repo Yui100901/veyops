@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Yui100901/veyops/internal/gitmetadata"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -16,11 +15,7 @@ func (a *API) liveRepository(q *request) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	addr, e := repoURL(field(row, "clone_url"))
-	if e != nil {
-		return nil, e
-	}
-	user, secret, e := q.checkoutAuth(row)
+	remote, e := q.repositoryRemote(row)
 	if e != nil {
 		return nil, reject(400, "仓库凭据无效")
 	}
@@ -32,7 +27,7 @@ func (a *API) liveRepository(q *request) (any, error) {
 	case <-ctx.Done():
 		return nil, reject(503, "仓库查询繁忙")
 	}
-	remote := gitmetadata.Repository{URL: addr, User: user, Password: secret}
+
 	action := q.URL.Path[strings.LastIndex(q.URL.Path, "/")+1:]
 	query := q.URL.Query()
 	limit := 20
@@ -66,7 +61,7 @@ func (a *API) liveRepository(q *request) (any, error) {
 		}
 		result = object{"files": files}
 	} else {
-		refs, err := getRefs(ctx, addr, user, secret)
+		refs, err := repositoryRefs(ctx, remote)
 		if err != nil {
 			return nil, reject(502, "Git 仓库查询失败，请检查仓库地址与凭据")
 		}

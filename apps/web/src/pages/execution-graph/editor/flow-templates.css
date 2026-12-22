@@ -55,3 +55,48 @@
 .flow-template-body .field-note {
   overflow-wrap: anywhere;
 }
+
+.inventory .inventory-fields {
+  display: grid;
+  gap: 0.75rem 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+}
+.inventory .inventory-review {
+  display: grid;
+  margin-block: 0;
+  gap: 0.85rem;
+}
+.inventory-review > div {
+  display: grid;
+  grid-template-columns: minmax(9rem, 26%) 1fr;
+  gap: 0.5rem;
+  font-size: 0.9rem;
+}
+.inventory-review dt {
+  font-weight: 600;
+}
+.inventory-review dt span {
+  display: block;
+  color: var(--accent);
+  font-size: 0.8rem;
+}
+.inventory-review dt span[data-blocked='true'] {
+  color: var(--danger);
+}
+.inventory-review dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.inventory .row-actions {
+  flex-wrap: wrap;
+}
+@media (max-width: 540px) {
+  .inventory-review > div {
+    grid-template-columns: 1fr;
+  }
+  .inventory-review dt span {
+    display: inline;
+    margin-inline-start: 0.6rem;
+  }
+}

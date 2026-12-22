@@ -24,6 +24,7 @@ import (
 
 var objectID = regexp.MustCompile("^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 var refsUnavailable = errors.New("分支同步失败，请检查仓库配置并重试")
+var refsTemporary = errors.New("仓库服务暂时不可用，请稍后重试")
 
 type ref struct {
 	Name string `json:"name"`
@@ -156,15 +157,21 @@ func getRefs(ctx context.Context, clone, user, secret string) (snapshot, error) 
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	response, e := client.Do(req)
 	if e != nil {
-		return snapshot{}, refsUnavailable
+		return snapshot{}, refsTemporary
 	}
 	defer response.Body.Close()
+	if response.StatusCode >= 500 || response.StatusCode == http.StatusTooManyRequests || response.StatusCode == http.StatusRequestTimeout {
+		return snapshot{}, refsTemporary
+	}
 	if response.StatusCode != 200 {
 		return snapshot{}, refsUnavailable
 	}
 	const limit = 8 << 20
 	b, e := io.ReadAll(io.LimitReader(response.Body, limit+1))
-	if e != nil || len(b) > limit {
+	if e != nil {
+		return snapshot{}, refsTemporary
+	}
+	if len(b) > limit {
 		return snapshot{}, refsUnavailable
 	}
 	return advertised(b, secret)
@@ -223,11 +230,11 @@ func (q *request) refreshRefs(project, id string, timeout time.Duration) (object
 		return nil, e
 	}
 	before := raw.(object)
-	user, secret, fetchErr := q.checkoutAuth(before)
+	remote, fetchErr := q.repositoryRemote(before)
 	var result snapshot
 	if fetchErr == nil {
 		ctx, cancel := context.WithTimeout(q.Context(), timeout)
-		result, fetchErr = getRefs(ctx, field(before, "clone_url"), user, secret)
+		result, fetchErr = repositoryRefs(ctx, remote)
 		cancel()
 	}
 	raw, e = q.write(operator, false, func(q *request) (any, error) {

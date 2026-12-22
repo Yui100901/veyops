@@ -6,9 +6,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 
+	"github.com/Yui100901/veyops/internal/gitssh"
 	git "github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/config"
 	"github.com/go-git/go-git/v6/plumbing"
@@ -19,7 +21,10 @@ import (
 	githttp "github.com/go-git/go-git/v6/plumbing/transport/http"
 )
 
-type Repository struct{ URL, User, Password string }
+type Repository struct {
+	URL, User, Password string
+	SSH                 *gitssh.Identity `json:"-"`
+}
 type Commit struct {
 	SHA        string `json:"sha"`
 	Subject    string `json:"subject"`
@@ -48,6 +53,12 @@ func (limitedTransport) RoundTrip(q *http.Request) (*http.Response, error) {
 	return r, nil
 }
 func (remote Repository) read(ctx context.Context, sha, ref string, depth int, filter packp.Filter, visit func(*git.Repository) error) error {
+	if remote.SSH == nil {
+		u, err := url.Parse(remote.URL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+			return errors.New("Git metadata requires an explicit repository binding")
+		}
+	}
 	dir, e := os.MkdirTemp("", "veyops-git-metadata-")
 	if e != nil {
 		return e
@@ -67,7 +78,12 @@ func (remote Repository) read(ctx context.Context, sha, ref string, depth int, f
 		return e
 	}
 	opts := []client.Option{client.WithRedirectPolicy(client.NoFollowRedirects), client.WithHTTPClient(&http.Client{Transport: limitedTransport{}})}
-	if remote.Password != "" {
+	if remote.SSH != nil {
+		if !remote.SSH.Matches(remote.URL) || remote.Password != "" {
+			return errors.New("Git SSH binding changed")
+		}
+		opts = append(opts, client.WithSSHAuth(remote.SSH), client.WithDialer(remote.SSH.Dial))
+	} else if remote.Password != "" {
 		opts = append(opts, client.WithHTTPAuth(&githttp.BasicAuth{Username: remote.User, Password: remote.Password}))
 	}
 	const dst = "refs/heads/metadata"

@@ -10,8 +10,9 @@ import (
 )
 
 type teamHistoryQuery struct {
-	id, project, environment, flow, server, search, cursor, filter, status, group string
-	limit                                                                         int
+	id, project, environment, flow, server, search, cursor, filter, status string
+	ids                                                                    []string
+	limit                                                                  int
 }
 
 func (q *request) teamHistoryPage() (any, error) {
@@ -22,7 +23,7 @@ func (q *request) teamHistoryPage() (any, error) {
 			return nil, reject(400, "无效的资源编号")
 		}
 	}
-	if h.flow != "" && !flowPath.MatchString(h.flow) || h.search != "" && !validText(h.search, 1, 100) {
+	if h.flow != "" && !flowPath.MatchString(h.flow) || h.search != "" && !validText(h.search, 1, 120) {
 		return nil, reject(400, "入口或检索条件无效")
 	}
 	if p.Has("limit") {
@@ -54,7 +55,7 @@ func (q *request) teamHistoryRows(a teamHistoryAccess, h teamHistoryQuery) ([]ob
 	sqlText := `select r.id,r.project_id as "projectId",p.name as "projectName",r.flow_id as "flowId",r.flow_name as "flowName",r.version,
  r.status,r.execution_server_id as "serverId",s.name as "serverName",r.created_at as "createdAt",r.finished_at as "finishedAt",
  r.created_by as actor,u.username,coalesce(r.trigger_type,case when r.parent_run_id is null then 'MANUAL' else 'FLOW_CALL' end) as "triggerType",
- r.inputs_json,m.batch_id,m.attempt,e.event_key,e.id as "eventId"
+ r.inputs_json,r.execution_admitted_at,m.batch_id,m.attempt,e.event_key,e.id as "eventId"
  from execution_flow_runs r join projects p on p.id=r.project_id and p.deleted_at is null
  left join servers s on s.id=r.execution_server_id left join users u on u.id=r.created_by
  left join release_batch_members m on m.run_id=r.id
@@ -67,9 +68,9 @@ func (q *request) teamHistoryRows(a teamHistoryAccess, h teamHistoryQuery) ([]ob
 			args = append(args, cond[1])
 		}
 	}
-	if h.group != "" {
-		sqlText += " and coalesce(m.batch_id,e.id,r.id)=?"
-		args = append(args, h.group)
+	if len(h.ids) > 0 {
+		sqlText += " and r.id in (" + q.listParam() + ")"
+		args = append(args, encode(h.ids))
 	}
 	switch h.filter {
 	case "":
@@ -118,8 +119,17 @@ func (q *request) teamHistoryRows(a teamHistoryAccess, h teamHistoryQuery) ([]ob
 		if q.api.Database.Dialect == "postgres" {
 			sources = `exists(select 1 from jsonb_array_elements(case when jsonb_typeof(r.inputs_json::jsonb#>'{simplified,sources}')='array' then r.inputs_json::jsonb#>'{simplified,sources}' else '[]'::jsonb end) x where lower(coalesce(x.value#>>'{source,commitSha}','')||' '||coalesce(x.value#>>'{source,ref}','')) like ? escape '!')`
 		}
-		sqlText += " or " + sources + ")"
+		sqlText += " or " + sources
 		args = append(args, term, term, term)
+		// Cross-provider deduplication can associate a later delivery with
+		// the same run as a poll. Keep the run's own visibility predicate.
+		if deliveryKey.MatchString(h.search) {
+			sqlText += ` or exists (select 1 from execution_graph_trigger_events d
+ join execution_graph_triggers t on t.id=d.trigger_id and t.project_id=r.project_id
+ where d.duplicate_of=e.id and d.flow_id=r.flow_id and (d.event_key=? or d.id=?))`
+			args = append(args, h.search, h.search)
+		}
+		sqlText += ")"
 	}
 	rows, err := q.rows(sqlText+" order by r.created_at desc,r.id desc limit ?", append(args, h.limit+1)...)
 	if err != nil {
@@ -139,6 +149,15 @@ func (q *request) teamHistoryRows(a teamHistoryAccess, h teamHistoryQuery) ([]ob
 		item, err := q.teamHistorySummary(a, row, h.environment)
 		if err != nil {
 			return nil, nil, err
+		}
+		if h.id != "" {
+			input, err := parseObject(row["inputs_json"])
+			if err != nil {
+				return nil, nil, err
+			}
+			if err := q.entryEvidence(item, id, input, row["execution_admitted_at"]); err != nil {
+				return nil, nil, err
+			}
 		}
 		byID[id] = item
 		ids = append(ids, id)
@@ -197,7 +216,9 @@ func (q *request) teamHistorySummary(a teamHistoryAccess, row object, env string
 	for _, src := range items(simple["sources"]) {
 		teamAddHistorySource(item, obj(at(src, "source")))
 	}
-	teamAddHistorySource(item, obj(snapshot["trigger"]))
+	if source := teamAddHistorySource(item, obj(snapshot["trigger"])); source != nil {
+		source["triggered"] = true
+	}
 	if fence := obj(snapshot["deploymentFence"]); fence != nil {
 		result, err := q.deploymentResult(id, field(row, "status"), field(fence, "key"), field(fence, "verification"))
 		if err != nil {

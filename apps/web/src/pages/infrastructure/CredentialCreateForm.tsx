@@ -5,12 +5,13 @@ import { message, post, useResource } from '../../api';
 import { Field, Form, Modal } from '../../components';
 import { InlineEditor } from '../../InlineEditor';
 import { submittedForm, trimmedFormValue } from '../../form-data';
-import type { Credential } from '../../models';
+import type { Credential, Server } from '../../models';
 import './credential-choice.css';
 
 const labels = {
   SSH_PASSWORD: 'SSH 密码',
   SSH_KEY: 'SSH 私钥',
+  GIT_SSH_KEY: 'Git SSH 只读部署密钥',
   GIT_TOKEN: 'Git Token',
   GIT_PASSWORD: 'Git 账号密码',
   API_KEY: 'API Key',
@@ -30,6 +31,7 @@ export function isAccountCredential(type: string) {
 const secretFields: Record<CredentialKind, string> = {
   SSH_PASSWORD: 'password',
   SSH_KEY: 'privateKey',
+  GIT_SSH_KEY: 'privateKey',
   GIT_TOKEN: 'token',
   GIT_PASSWORD: 'password',
   API_KEY: 'apiKey',
@@ -46,9 +48,87 @@ export function readCredentialSecret(type: string, form: FormData): Record<strin
     secret.username = trimmedFormValue(form, 'username');
     if (!secret.username) throw new Error('保存密码时需要同时提供用户名');
   }
-  if (type === 'SSH_KEY' && form.get('passphrase'))
+  if (type === 'GIT_SSH_KEY') {
+    for (const field of ['sshUrl', 'hostKey', 'hookUrl'])
+      secret[field] = trimmedFormValue(form, field);
+    secret.serverIds = form.getAll('serverIds').join(',');
+    if (!secret.sshUrl || !secret.hostKey || !secret.serverIds)
+      throw new Error('请填写仓库地址、主机公钥并选择执行机');
+  }
+  if (isPrivateKey(type) && form.get('passphrase'))
     secret.passphrase = String(form.get('passphrase'));
   return secret;
+}
+
+export const isPrivateKey = (type: string) => type === 'SSH_KEY' || type === 'GIT_SSH_KEY';
+
+export function GitKeyBinding({ replace = false }: { replace?: boolean }) {
+  const servers = useResource<Server[]>('/servers');
+  const list = servers.data?.filter((s) => s.hostKeyFingerprint);
+  return (
+    <>
+      <p className="field-note">
+        {replace
+          ? '只改名称或状态时请留空。轮换密钥或调整授权时须重新提供整组配置。'
+          : '请在代码托管平台为此仓库单独添加只读 Ed25519 部署密钥。'}
+      </p>
+      <Field label="Git SSH 克隆地址" required={!replace} hint="必须与项目仓库地址完全相同。">
+        <input
+          name="sshUrl"
+          required={!replace}
+          autoComplete="off"
+          placeholder="git@git.example.com:team/App.git"
+        />
+      </Field>
+      <Field
+        label="Git 主机公钥"
+        required={!replace}
+        hint="请从可信渠道核对 Ed25519 公钥，不能只填指纹。"
+      >
+        <input
+          name="hostKey"
+          autoComplete="off"
+          required={!replace}
+          placeholder="ssh-ed25519 AAAA…"
+          spellCheck={false}
+        />
+      </Field>
+      <Field
+        label="允许检出的执行机"
+        required={!replace}
+        hint={
+          servers.error ||
+          (list?.length === 0
+            ? '请先在服务器页面核对主机指纹。'
+            : '可多选。仅授权可信执行机，需支持 OpenSSH 代理转发。')
+        }
+      >
+        <select
+          name="serverIds"
+          multiple
+          required={!replace}
+          size={Math.min(5, Math.max(2, list?.length ?? 0))}
+        >
+          {list?.map((s) => (
+            <option value={s.id} key={s.id}>
+              {s.name} · {s.host}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <Field
+        label="Gitea Hook 对应地址（可选）"
+        hint="使用 Gitea Hook 时填写同一仓库的完整 HTTPS 克隆地址。"
+      >
+        <input
+          name="hookUrl"
+          type="url"
+          pattern="https://.+"
+          placeholder="https://git.example.com/team/App.git"
+        />
+      </Field>
+    </>
+  );
 }
 
 export function useCredentialChoices(enabled = true) {
@@ -122,7 +202,7 @@ export function CredentialCreateForm({
           </Field>
         )}
         <Field
-          label={type === 'SSH_KEY' ? '私钥内容' : account ? '密码' : labels[type]}
+          label={isPrivateKey(type) ? '私钥内容' : account ? '密码' : labels[type]}
           required
           hint={
             type === 'CUSTOM_SECRET'
@@ -130,7 +210,7 @@ export function CredentialCreateForm({
               : undefined
           }
         >
-          {type === 'SSH_KEY' ? (
+          {isPrivateKey(type) ? (
             <textarea
               key={type}
               name="secret"
@@ -145,7 +225,8 @@ export function CredentialCreateForm({
             <input key={type} name="secret" type="password" required autoComplete="new-password" />
           )}
         </Field>
-        {type === 'SSH_KEY' && (
+        {type === 'GIT_SSH_KEY' && <GitKeyBinding />}
+        {isPrivateKey(type) && (
           <Field label="私钥口令（可选）">
             <input name="passphrase" type="password" autoComplete="new-password" />
           </Field>

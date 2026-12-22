@@ -365,7 +365,16 @@ export function EnvironmentManager() {
                         {env.name}
                         {protectedEnv && (
                           <small className="cell-sub">
-                            已保护 · {protectedEnv.approverIds.length} 名审批人
+                            已保护 · 已指定 {protectedEnv.approverIds.length} 名审批人
+                            {!!protectedEnv.blockedServerIds?.length && (
+                              <span role="alert" className="cell-sub">
+                                无人可审 ·{' '}
+                                {protectedEnv.blockedServerIds
+                                  .map((id) => resourceName(data.servers, id))
+                                  .join('、')}
+                                ，请更新发布保护。
+                              </span>
+                            )}
                           </small>
                         )}
                       </td>

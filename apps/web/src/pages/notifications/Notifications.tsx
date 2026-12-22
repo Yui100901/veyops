@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import { FlowSubscriptions, type FlowPreferences } from './FlowSubscriptions';
 import type { FormEvent } from 'react';
 import { ArrowLeft, Bell, Check, Mail, RefreshCw, Settings2 } from 'lucide-react';
 import { api, formatTime, message, post, useResource } from '../../api';
@@ -25,6 +26,9 @@ import {
   useCredentialChoices,
 } from '../infrastructure/CredentialCreateForm';
 
+const TeamRunDialog = lazy(() =>
+  import('../access/TeamHistory').then(({ TeamRunDialog }) => ({ default: TeamRunDialog })),
+);
 const notificationsPath = '/notifications';
 const unreadChanged = 'veyops:notifications-read';
 const levelNames = { NORMAL: '普通', WARNING: '告警', FAILURE: '失败' } as const;
@@ -116,6 +120,13 @@ interface AddressProbeNotice {
 
 type Notice =
   | DeliveryNotice
+  | (NoticeBase & {
+      stage: 'FLOW';
+      title: string;
+      message: string;
+      href: string;
+      runs: { id: string; name: string; status: string }[];
+    })
   | (NoticeBase & { stage: 'OPERATIONS'; title: string; message: string; href: string })
   | (NoticeBase & { stage: 'ADDRESS_PROBE'; addressProbe: AddressProbeNotice })
   | (NoticeBase & {
@@ -137,6 +148,7 @@ type Notice =
 
 function noticeTitle(notice: Notice) {
   switch (notice.stage) {
+    case 'FLOW':
     case 'OPERATIONS':
       return notice.title;
     case 'SERVICE_MONITOR':
@@ -180,7 +192,7 @@ function put<T>(path: string, data: unknown) {
 }
 
 export function NotificationBell({ active }: { active: boolean }) {
-  const { data, reload } = useResource<{ unreadCount: number }>(
+  const { data, error, reload } = useResource<{ unreadCount: number }>(
     notificationsPath + '/unread-count',
     15000,
   );
@@ -191,7 +203,7 @@ export function NotificationBell({ active }: { active: boolean }) {
     window.addEventListener(unreadChanged, update);
     return () => window.removeEventListener(unreadChanged, update);
   }, [reload]);
-  const count = data?.unreadCount ?? 0;
+  const count = error ? 0 : (data?.unreadCount ?? 0);
   const label = count ? '通知，' + count + ' 条未读' : '通知';
   return (
     <a
@@ -221,7 +233,10 @@ function LevelBadge({ level }: { level: Level }) {
   );
 }
 
-export function NotificationPage() {
+export function NotificationPage({
+  restricted = false,
+  runId,
+}: { restricted?: boolean; runId?: string | null } = {}) {
   const [level, setLevel] = useState('');
   const [project, setProject] = useState('');
   const [unread, setUnread] = useState('');
@@ -235,8 +250,11 @@ export function NotificationPage() {
     notificationsPath + (query.size ? '?' + query.toString() : ''),
     10000,
   );
-  const projects = useResource<Project[]>('/projects');
-  const unreadCount = notifications.data?.unreadCount ?? 0;
+  const projects = useResource<Project[]>(restricted ? null : '/projects');
+  const scoped = useResource<FlowPreferences>(restricted ? '/notifications/flows' : null);
+  const available = restricted ? (scoped.error ? [] : scoped.data?.projects) : projects.data;
+  const visible = notifications.error ? undefined : notifications.data;
+  const unreadCount = visible?.unreadCount ?? 0;
   async function markRead(id?: string) {
     setBusy(true);
     setError('');
@@ -254,7 +272,11 @@ export function NotificationPage() {
     <>
       <PageHeader
         title="通知"
-        description="查看服务告警、恢复通知和交付结果。"
+        description={
+          restricted
+            ? '查看授权范围内的执行链结果和恢复通知。'
+            : '查看服务告警、恢复通知和交付结果。'
+        }
         action={
           <>
             <a className="button secondary" href="#/account/notifications">
@@ -266,9 +288,20 @@ export function NotificationPage() {
         }
       />
       <ErrorBanner
-        error={notifications.error || projects.error || error}
+        error={notifications.error || projects.error || scoped.error || error}
         retry={notifications.error ? notifications.reload : undefined}
       />
+      {runId && (
+        <Suspense fallback={<Loading />}>
+          <TeamRunDialog
+            key={runId}
+            id={runId}
+            onClose={() => {
+              window.location.hash = '/notifications';
+            }}
+          />
+        </Suspense>
+      )}
       <Section
         title="站内通知"
         subtitle={unreadCount ? unreadCount + ' 条未读' : '没有未读通知'}
@@ -288,7 +321,7 @@ export function NotificationPage() {
           <Field label="项目">
             <select value={project} onChange={(event) => setProject(event.target.value)}>
               <option value="">所有项目</option>
-              {projects.data?.map((item) => (
+              {available?.map((item) => (
                 <option value={item.id} key={item.id}>
                   {item.name}
                 </option>
@@ -315,7 +348,7 @@ export function NotificationPage() {
         </div>
         {notifications.loading ? (
           <Loading />
-        ) : !notifications.data?.items.length ? (
+        ) : !visible?.items.length ? (
           <Empty
             title="暂无匹配的通知"
             description="可调整项目、等级或阅读状态。"
@@ -323,7 +356,7 @@ export function NotificationPage() {
           />
         ) : (
           <ul className="delivery-notices">
-            {notifications.data.items.map((notice) => {
+            {visible.items.map((notice) => {
               const monitor = notice.stage === 'SERVICE_MONITOR' ? notice.monitorEvent : undefined;
               const hostIncident =
                 notice.stage === 'SERVICE_MONITOR' ? notice.hostIncident : undefined;
@@ -340,9 +373,11 @@ export function NotificationPage() {
                       )}
                       <h3>{noticeTitle(notice)}</h3>
                       <LevelBadge level={notice.level} />
-                      {notice.stage !== 'OPERATIONS' && !monitor && !address && !capacity && (
-                        <Status value={notice.status} />
-                      )}
+                      {notice.stage !== 'OPERATIONS' &&
+                        notice.stage !== 'FLOW' &&
+                        !monitor &&
+                        !address &&
+                        !capacity && <Status value={notice.status} />}
                     </div>
                     <time dateTime={new Date(notice.createdAt).toISOString()}>
                       {formatTime(notice.createdAt)}
@@ -365,6 +400,27 @@ export function NotificationPage() {
                       .filter(Boolean)
                       .join(' · ') || '—'}
                   </p>
+                  {notice.stage === 'FLOW' && (
+                    <>
+                      <p>
+                        {notice.message} ·{' '}
+                        <a className="text-link" href={notice.href}>
+                          查看运行
+                        </a>
+                      </p>
+                      <div className="schedule-actions">
+                        {notice.runs.map((r) => (
+                          <a
+                            className="text-link"
+                            key={r.id}
+                            href={'#/notifications?run=' + encodeURIComponent(r.id)}
+                          >
+                            {r.name} · {r.status}
+                          </a>
+                        ))}
+                      </div>
+                    </>
+                  )}
                   {notice.stage === 'OPERATIONS' && (
                     <p>
                       {notice.message} ·{' '}
@@ -774,17 +830,21 @@ function ProjectSubscriptions({
   );
 }
 
-export function NotificationPreferencesPage() {
-  const preferences = useResource<Preferences>(notificationsPath + '/preferences');
-  const subscriptions = useResource<{ subscriptions: Subscription[] }>(
-    notificationsPath + '/subscriptions',
+export function NotificationPreferencesPage({ restricted = false }: { restricted?: boolean } = {}) {
+  const preferences = useResource<Preferences>(
+    restricted ? null : notificationsPath + '/preferences',
   );
-  const projects = useResource<Project[]>('/projects');
+  const subscriptions = useResource<{ subscriptions: Subscription[] }>(
+    restricted ? null : notificationsPath + '/subscriptions',
+  );
+  const projects = useResource<Project[]>(restricted ? null : '/projects');
   return (
     <>
       <PageHeader
         title="通知设置"
-        description="管理个人收件邮箱、邮件等级及项目订阅。"
+        description={
+          restricted ? '管理执行链站内通知。' : '管理执行链提醒、收件邮箱、邮件等级及项目订阅。'
+        }
         action={
           <a className="button secondary" href="#/notifications">
             <ArrowLeft size={16} />
@@ -792,8 +852,9 @@ export function NotificationPreferencesPage() {
           </a>
         }
       />
+      <FlowSubscriptions />
       <ErrorBanner error={preferences.error || subscriptions.error || projects.error} />
-      {preferences.loading || subscriptions.loading || projects.loading ? (
+      {restricted ? null : preferences.loading || subscriptions.loading || projects.loading ? (
         <Loading />
       ) : (
         <div className="settings-grid">

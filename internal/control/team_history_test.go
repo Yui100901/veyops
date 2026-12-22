@@ -49,7 +49,8 @@ func TestTeamHistory(t *testing.T) {
 		f.put(t, "update execution_node_runs set name='password=PRIVATE',log='command /tmp/hidden token=PRIVATE',status='FAILED' where run_id=? and node_id='log'", recent)
 		f.put(t, "update execution_flow_runs set inputs_json=?,flow_name='PRIVATE' where id=?", encode(object{"resourceEnvironmentId": uuid.NewString()}), other)
 		f.put(t, "update execution_flow_runs set deleted_at=1,flow_name='PRIVATE' where id=?", removed)
-		f.put(t, "update execution_flow_runs set inputs_json=?,created_at=44 where id=?", encode(object{"runNumber": 785, "scriptText": "PRIVATE", "trigger": object{"ref": "refs/heads/alpha", "commitSha": strings.Repeat("a", 40)}}), automatic)
+		// A 13-digit number cannot occur as a substring of a random UUID.
+		f.put(t, "update execution_flow_runs set inputs_json=?,created_at=44 where id=?", encode(object{"runNumber": 7851000000001, "scriptText": "PRIVATE", "trigger": object{"ref": "refs/heads/alpha", "commitSha": strings.Repeat("a", 40)}}), automatic)
 		if len(items(get(*f, "", 200)["items"])) != 2 {
 			t.Fatal("creator saw untagged or deleted run")
 		}
@@ -78,7 +79,7 @@ func TestTeamHistory(t *testing.T) {
 		if len(items(rest["items"])) != 2 || rest["nextCursor"] != nil {
 			t.Fatal(rest)
 		}
-		for _, q := range []string{"?q=stable", "?q=alpha", "?q=785", "?q=" + strings.Repeat("a", 24), "?filter=FAILED", "?status=FAILED"} {
+		for _, q := range []string{"?q=stable", "?q=alpha", "?q=7851000000001", "?q=" + strings.Repeat("a", 24), "?filter=FAILED", "?status=FAILED"} {
 			if v := get(reader, q, 200); len(items(v["items"])) != 1 {
 				t.Fatal(q, v)
 			}

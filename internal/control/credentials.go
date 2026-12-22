@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/Yui100901/veyops/internal/gitssh"
 	"github.com/Yui100901/veyops/internal/secrets"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -14,7 +15,7 @@ import (
 const credFields = `id,name,type,status,created_at as "createdAt",updated_at as "updatedAt"`
 
 var secretMeta = regexp.MustCompile(`(?i)password|secret|token|key`)
-var types = []string{"SSH_PASSWORD", "SSH_KEY", "GIT_TOKEN", "GIT_PASSWORD", "API_KEY", "API_SECRET", "DOCKER_REGISTRY", "USERNAME_PASSWORD", "CUSTOM_SECRET"}
+var types = []string{"SSH_PASSWORD", "SSH_KEY", gitssh.Kind, "GIT_TOKEN", "GIT_PASSWORD", "API_KEY", "API_SECRET", "DOCKER_REGISTRY", "USERNAME_PASSWORD", "CUSTOM_SECRET"}
 
 func (a *API) credentialRoutes(r chi.Router) {
 	a.direct(r, "POST", "credentials/{id}/usage/check", 201, admin, a.verifyUsage)
@@ -87,6 +88,9 @@ func (a *API) saveCredential(q *request) (any, error) {
 		if key != "" && values[key] == "" {
 			return nil, reject(400, "凭据缺少 "+key)
 		}
+		if err := q.distinctGitKey(kind, values); err != nil {
+			return nil, err
+		}
 		ct, e = a.Vault.Seal(values)
 		if e != nil {
 			return nil, e
@@ -101,6 +105,9 @@ func (a *API) saveCredential(q *request) (any, error) {
 		values, err := a.Vault.Open(old)
 		if err != nil {
 			return nil, reject(409, "凭据内容不可用，请提供新的密钥材料后启用")
+		}
+		if err := q.distinctGitKey(kind, values); err != nil {
+			return nil, err
 		}
 		ct, e = a.Vault.Seal(values)
 		if e != nil {
@@ -135,7 +142,7 @@ func (a *API) saveCredential(q *request) (any, error) {
 		}
 		_, changed := o["status"]
 		if e == nil && (rotated || changed) {
-			if kind == "GIT_TOKEN" || kind == "GIT_PASSWORD" || kind == "USERNAME_PASSWORD" {
+			if kind == gitssh.Kind || kind == "GIT_TOKEN" || kind == "GIT_PASSWORD" || kind == "USERNAME_PASSWORD" {
 				if _, e = q.exec("update repositories set branch_cache_json=null,branch_checked_at=null,branch_error=null,branch_request_id=null where credential_id=?", id); e != nil {
 					return nil, e
 				}

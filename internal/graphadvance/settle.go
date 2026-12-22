@@ -52,6 +52,9 @@ func (n *nodeRun) write(ctx context.Context, tx *sql.Tx, status, log string, out
 }
 
 func (run *execution) settle(ctx context.Context, tx *sql.Tx, now int64) error {
+	if err := run.enforceDeadline(ctx, tx, now); err != nil {
+		return err
+	}
 	plan := run.route
 	statuses := make([]string, 0, len(plan.Order))
 	for _, key := range plan.Order {
@@ -64,6 +67,9 @@ func (run *execution) settle(ctx context.Context, tx *sql.Tx, now int64) error {
 		statuses = append(statuses, n.status)
 	}
 	state := flowruntime.Outcome(statuses, run.status == "CANCEL_REQUESTED", false, run.nodes[plan.end].status == "SUCCESS")
+	if run.timedOut && state.Finished && state.Status != "NEEDS_ATTENTION" {
+		state.Status = "TIMED_OUT"
+	}
 	// An explicitly required check excluded by routing cannot turn a
 	// successful write into a successful upstream event.
 	if f := run.fence; state.Finished && state.Status == "SUCCESS" && f != nil && f.Verification != "" {
@@ -179,6 +185,12 @@ func (run *execution) step(ctx context.Context, tx *sql.Tx, n *nodeRun, now int6
 		return run.observeChild(ctx, tx, n, now)
 	}
 	if run.status == "CANCEL_REQUESTED" {
+		if n.kind == "END" && run.workspace.Valid {
+			return run.interruptedWorkspace(ctx, tx, n, now)
+		}
+		if run.timedOut && (n.status == "WAITING" || n.waitingForTarget || run.join(n).State == "ready") {
+			return n.write(ctx, tx, "TIMED_OUT", "整链执行已超时，未启动后续动作。", nil, n.started, at, nil)
+		}
 		state := "SKIPPED"
 		if n.status == "WAITING" {
 			state = "CANCELLED"

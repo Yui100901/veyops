@@ -507,7 +507,8 @@ export function App() {
     window.scrollTo(0, 0);
   }, [route]);
   useEffect(() => {
-    if (!user || user.restricted || user.mustChangePassword || user.passwordChangeRecommended) return;
+    if (!user || user.restricted || user.mustChangePassword || user.passwordChangeRecommended)
+      return;
     if (
       routePath === '/ai' ||
       routePath === '/operations/ai' ||
@@ -595,10 +596,17 @@ export function App() {
     return (
       <main className="main-content access-shell" key={user.id}>
         <div className="access-topbar">
-          <a href="#/" aria-label="返回工作台"><Brand /></a>
+          <a href="#/" aria-label="返回工作台">
+            <Brand />
+          </a>
           <div className="heading-actions">
-            <strong>{user.username} · {userRoleNames[user.role]}</strong>
-            <a href="#/account/password" className="text-link">修改密码</a>
+            <NotificationBell key={user.id} active={routePath === '/notifications'} />
+            <strong>
+              {user.username} · {userRoleNames[user.role]}
+            </strong>
+            <a href="#/account/password" className="text-link">
+              修改密码
+            </a>
             <button className="text-button" disabled={loggingOut} onClick={() => void logout()}>
               <LogOut size={15} /> 退出登录
             </button>
@@ -606,7 +614,15 @@ export function App() {
         </div>
         <ErrorBanner error={error} />
         <Suspense fallback={<Loading />}>
-          {routePath === '/account/password' ? changePassword : <AccessWorkspace user={user} />}
+          {routePath === '/account/password' ? (
+            changePassword
+          ) : routePath === '/notifications' ? (
+            <NotificationPage restricted runId={params.get('run')} />
+          ) : routePath === '/account/notifications' ? (
+            <NotificationPreferencesPage restricted />
+          ) : (
+            <AccessWorkspace user={user} />
+          )}
         </Suspense>
       </main>
     );
@@ -732,7 +748,8 @@ export function App() {
   else if (routePath === '/registries') page = <Redirect path="/images/registries" />;
   else if (routePath === '/images/registry')
     page = <Redirect path={'/images' + (routeSearch ? '?' + routeSearch : '')} />;
-  else if(routePath === '/images/fleet' && user.role!=='VIEWER')page=<DockerFleet user={user} initial={params.get('serverId')||''}/>;
+  else if (routePath === '/images/fleet' && user.role !== 'VIEWER')
+    page = <DockerFleet user={user} initial={params.get('serverId') || ''} />;
   else if (routePath === '/images/app-transfers' && user.role !== 'VIEWER')
     page = (
       <AppTransfers
@@ -764,7 +781,7 @@ export function App() {
   else if (routePath === '/settings/backups') page = <BackupsPage user={user} />;
   else if (routePath === '/settings/users') page = <UsersPage user={user} />;
   else if (routePath === '/settings/smtp') page = <NotificationSmtpPage user={user} />;
-  else if (routePath === '/notifications') page = <NotificationPage />;
+  else if (routePath === '/notifications') page = <NotificationPage runId={params.get('run')} />;
   else if (routePath === '/account/notifications') page = <NotificationPreferencesPage />;
   else if (routePath === '/account/password') page = changePassword;
   else if (routePath === '/ai') page = <Loading />;
@@ -807,25 +824,27 @@ export function App() {
           </span>
         </div>
         <nav className="nav-group" aria-label="主导航" onScroll={() => setNavTooltip(undefined)}>
-          {navigation.filter(item => item.path !== '/approvals' || user.role !== 'VIEWER').map((item) => (
-            <a
-              href={`#${item.path}`}
-              key={item.path}
-              className={item === current ? 'active' : ''}
-              aria-label={item.name}
-              aria-current={item === current ? 'page' : undefined}
-              onPointerEnter={(event) => showNavigationLabel(item.name, event.currentTarget)}
-              onPointerLeave={() => setNavTooltip(undefined)}
-              onFocus={(event) => showNavigationLabel(item.name, event.currentTarget)}
-              onBlur={() => setNavTooltip(undefined)}
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') setNavTooltip(undefined);
-              }}
-            >
-              <item.icon size={18} aria-hidden="true" />
-              <span>{item.name}</span>
-            </a>
-          ))}
+          {navigation
+            .filter((item) => item.path !== '/approvals' || user.role !== 'VIEWER')
+            .map((item) => (
+              <a
+                href={`#${item.path}`}
+                key={item.path}
+                className={item === current ? 'active' : ''}
+                aria-label={item.name}
+                aria-current={item === current ? 'page' : undefined}
+                onPointerEnter={(event) => showNavigationLabel(item.name, event.currentTarget)}
+                onPointerLeave={() => setNavTooltip(undefined)}
+                onFocus={(event) => showNavigationLabel(item.name, event.currentTarget)}
+                onBlur={() => setNavTooltip(undefined)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') setNavTooltip(undefined);
+                }}
+              >
+                <item.icon size={18} aria-hidden="true" />
+                <span>{item.name}</span>
+              </a>
+            ))}
         </nav>
         <div className="sidebar-bottom">
           <div className="local-label">

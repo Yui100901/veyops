@@ -59,6 +59,7 @@ type problem struct {
 	status     int
 	message    string
 	details    object
+	hookCode   string
 	planIssue  object
 	references []object
 }

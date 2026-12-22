@@ -6,13 +6,18 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/Yui100901/veyops/internal/buildreport"
+	"github.com/Yui100901/veyops/internal/depcache"
 	"github.com/Yui100901/veyops/internal/taskworker"
 )
 
 type commandSet struct {
-	EnvironmentDigest string                     `json:",omitempty"`
-	History           *taskworker.GraphHistory   `json:",omitempty"`
-	Checkouts         []taskworker.GraphCheckout `json:",omitempty"`
+	Caches            map[string]*depcache.Config       `json:",omitempty"`
+	Reports           map[string]buildreport.Specs      `json:",omitempty"`
+	Retries           map[string]*taskworker.GraphRetry `json:",omitempty"`
+	EnvironmentDigest string                            `json:",omitempty"`
+	History           *taskworker.GraphHistory          `json:",omitempty"`
+	Checkouts         []taskworker.GraphCheckout        `json:",omitempty"`
 	Steps             map[string][]taskworker.Step
 	Target            taskworker.Target
 	Workspace         taskworker.CanvasWorkspace
@@ -79,18 +84,28 @@ func programs(flow, snapshot object) (*commandSet, error) {
 		switch n["type"] {
 		case "SHELL", "CHECK":
 			config = obj(n["shell"])
-			if !plainConfig(config, "command", "timeout", "directory", "continueOnFailure") {
+			if !plainConfig(config, "command", "timeout", "directory", "continueOnFailure", "retry", "reports") {
 				return nil, ErrUnsupported
 			}
 			dir = text(config["directory"])
 			add("script", text(n["name"]), text(config["command"]))
 		case "BUILD":
 			config = obj(n["build"])
-			if !plainConfig(config, "installCommand", "buildCommand", "repoPath", "timeout", "dockerfilePath") {
+			if !plainConfig(config, "installCommand", "buildCommand", "repoPath", "timeout", "dockerfilePath", "retry", "reports", "dependencyCache") {
 				return nil, ErrUnsupported
 			}
 			dir = text(config["repoPath"])
 			add("install", "安装依赖", text(config["installCommand"]))
+			if config["dependencyCache"] != nil {
+				c, ok := depcache.Decode(config["dependencyCache"])
+				if !ok || len(set.Steps[id]) == 0 {
+					return nil, ErrUnsupported
+				}
+				if set.Caches == nil {
+					set.Caches = map[string]*depcache.Config{}
+				}
+				set.Caches[id] = &c
+			}
 			add("build", "构建", text(config["buildCommand"]))
 			if config["dockerfilePath"] != nil {
 				build := &taskworker.GraphBuild{NodeID: id, ContextPath: dir, Dockerfile: text(config["dockerfilePath"])}
@@ -108,6 +123,28 @@ func programs(flow, snapshot object) (*commandSet, error) {
 			}
 		default:
 			continue
+		}
+		if config["reports"] != nil {
+			specs, ok := buildreport.Decode(config["reports"])
+			if !ok || config["continueOnFailure"] == true || n["type"] == "BUILD" && (strings.TrimSpace(text(config["buildCommand"])) == "" || !specs.Under(dir)) {
+				return nil, ErrUnsupported
+			}
+			if set.Reports == nil {
+				set.Reports = map[string]buildreport.Specs{}
+			}
+			set.Reports[id] = specs
+		}
+		if config["retry"] != nil {
+			var retry taskworker.GraphRetry
+			data, err := json.Marshal(config["retry"])
+			if err != nil || json.Unmarshal(data, &retry) != nil || !retry.Valid() || n["type"] != "CHECK" && n["type"] != "BUILD" ||
+				config["continueOnFailure"] == true || n["type"] == "BUILD" && (config["dockerfilePath"] != nil || strings.TrimSpace(text(config["buildCommand"])) == "") {
+				return nil, ErrUnsupported
+			}
+			if set.Retries == nil {
+				set.Retries = map[string]*taskworker.GraphRetry{}
+			}
+			set.Retries[id] = &retry
 		}
 		if len(set.Steps[id]) == 0 || config["timeout"] != nil && seconds(config["timeout"], 86400) == 0 || !empty(n["outputs"]) || !empty(n["inputs"]) {
 			return nil, ErrUnsupported

@@ -88,8 +88,7 @@ func (h *Host) graphSecretValues(ctx context.Context, j *Job, t Target) (*graphR
 		}
 	}
 	for _, file := range env.Files {
-		private, err := h.checkoutCredentials(ctx, project, file.Checkout)
-		clear(private)
+		_, err := h.checkoutCredentials(ctx, project, t.ID, file.Checkout)
 		if err != nil {
 			return nil, ErrLease
 		}

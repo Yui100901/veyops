@@ -1,3 +1,4 @@
+import { PushFilterFields } from './PushFilterFields';
 import { ParameterControl } from '../EntryParameters';
 import { useState, type FormEvent } from 'react';
 import { api, message, post, useResource } from '../../../api';
@@ -102,8 +103,9 @@ export function ExecutionGraphTriggerEditor({
     form.kind === 'UPSTREAM' && form.upstreamStatus === 'SUCCESS'
       ? (flows.find(({ id }) => id === form.upstreamFlowId)?.outputs ?? [])
       : [];
-  const tagChoice =
-    form.tagPattern === undefined
+  const tagChoice = form.pushFilter
+    ? 'filter'
+    : form.tagPattern === undefined
       ? 'branch'
       : form.tagPattern === '*'
         ? 'any'
@@ -111,6 +113,8 @@ export function ExecutionGraphTriggerEditor({
           ? 'semver'
           : 'prefix';
   const valid = Boolean(
+    (!form.pushFilter ||
+      (Object.keys(form.pushFilter).length > 0 && (!form.pushFilter.branches || !grants.length))) &&
     (form.tagPattern === undefined || (showSources && choice === 'WEBHOOK' && form.tagPattern)) &&
     form.name.trim() &&
     (form.kind !== 'CRON' || form.cron?.trim()) &&
@@ -281,6 +285,7 @@ export function ExecutionGraphTriggerEditor({
                   ref: undefined,
                   refPrefix: undefined,
                   tagPattern: undefined,
+                  pushFilter: undefined,
                 });
               }}
             >
@@ -326,7 +331,10 @@ export function ExecutionGraphTriggerEditor({
               <select
                 value={form.webhookProtocol ?? 'GITEA'}
                 onChange={(e) =>
-                  patch({ webhookProtocol: e.target.value as TriggerConfig['webhookProtocol'] })
+                  patch({
+                    webhookProtocol: e.target.value as TriggerConfig['webhookProtocol'],
+                    pushFilter: undefined,
+                  })
                 }
               >
                 <option value="GITEA">Gitea 原生签名</option>
@@ -431,6 +439,7 @@ export function ExecutionGraphTriggerEditor({
                   value={tagChoice}
                   onChange={(event) =>
                     patch({
+                      pushFilter: event.target.value === 'filter' ? {} : undefined,
                       tagPattern: (
                         { branch: undefined, any: '*', semver: 'SEMVER', prefix: '' } as Record<
                           string,
@@ -443,11 +452,22 @@ export function ExecutionGraphTriggerEditor({
                   }
                 >
                   <option value="branch">开始节点的分支</option>
+                  {form.webhookProtocol === 'GITEA' && (
+                    <option value="filter">指定分支和变更路径</option>
+                  )}
                   <option value="any">全部 Git 标签</option>
                   <option value="prefix">按标签名前缀</option>
                   <option value="semver">语义化版本标签（如 v1.2.3）</option>
                 </select>
               </Field>
+              {form.pushFilter && (
+                <PushFilterFields
+                  key={sourceId}
+                  fixed={sources.find((s) => s.id === sourceId)?.ref?.value ?? ''}
+                  value={form.pushFilter}
+                  onChange={(pushFilter) => patch({ pushFilter })}
+                />
+              )}
               {tagChoice === 'prefix' && (
                 <Field
                   label="标签名前缀"
@@ -470,9 +490,11 @@ export function ExecutionGraphTriggerEditor({
             <Field
               label="源码来源"
               hint={
-                form.tagPattern === undefined
-                  ? '从开始节点选择要跟踪的分支。'
-                  : '选择接收标签事件的项目仓库。'
+                form.pushFilter
+                  ? '过滤条件仅适用于选定的源码项。切换来源后请再次核对允许分支。'
+                  : form.tagPattern === undefined
+                    ? '从开始节点选择要跟踪的分支。'
+                    : '选择接收标签事件的项目仓库。'
               }
             >
               <select

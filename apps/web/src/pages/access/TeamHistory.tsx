@@ -1,3 +1,7 @@
+import {
+  RunExecutionEvidence,
+  type ExecutionEvidence,
+} from '../execution-graph/run/RunExecutionEvidence';
 import { useState } from 'react';
 import { formatTime, useResource } from '../../api';
 import { ErrorBanner, Loading, Modal, RefreshButton, Section, Status } from '../../components';
@@ -15,7 +19,7 @@ type Step = {
   startedAt?: number;
   finishedAt?: number;
 };
-type RecordRow = {
+type RecordRow = ExecutionEvidence & {
   id: string;
   projectName: string;
   projectId: string;
@@ -38,7 +42,7 @@ type RecordRow = {
   approvalId?: string;
   batch?: boolean;
   attempt?: number;
-  sources?: { commitSha: string; ref?: string }[];
+  sources?: { commitSha: string; ref?: string; triggered?: boolean }[];
   artifacts?: {
     id: string;
     input?: boolean;
@@ -80,6 +84,7 @@ function Sources({ item, full = false }: { item: RecordRow; full?: boolean }) {
       </div>
       {item.sources?.map((source, i) => (
         <small key={i} className="cell-sub">
+          {source.triggered && '触发来源 · '}
           {source.ref} <code>{full ? source.commitSha : source.commitSha.slice(0, 12)}</code>
         </small>
       ))}
@@ -148,6 +153,7 @@ export function TeamRunDialog({
             {item.approvalId && <div>审批单 · {item.approvalId} · 已提交运行</div>}
             <div>
               <Outcome item={item} />
+              <RunExecutionEvidence item={item} />
             </div>
             {restore && item.environmentId && item.deployment?.recoverable && (
               <button

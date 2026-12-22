@@ -133,23 +133,29 @@ func TestHistoricalPush(t *testing.T) {
 		f.put(t, "update execution_graph_versions set definition_json=?", encode(f.def))
 		f.put(t, "update execution_graphs set draft_json=?", encode(f.def))
 		rule := f.post(t, "", object{"name": "all", "kind": "WEBHOOK", "webhookProtocol": "GITEA", "flowId": "start", "enabled": true}, 201)
-		send := func(key, sha string) object {
+		send := func(key, sha string, status int, code string) object {
 			t.Helper()
 			b := object{"ref": "refs/heads/main", "after": sha, "repository": object{"clone_url": url, "full_name": "team/App"}}
 			mac := hmac.New(sha256.New, []byte(field(rule, "secret")))
 			mac.Write([]byte(encode(b)))
 			headers := map[string]string{"X-Gitea-Event": "push", "X-Gitea-Signature": fmt.Sprintf("%x", mac.Sum(nil)), "X-Gitea-Delivery": key}
-			return ruleResponse(t, f.call(t, "POST", "graph-webhooks/"+field(rule, "id"), b, headers), 202)
+			receipt := webhookResponse(t, f.call(t, "POST", "graph-webhooks/"+field(rule, "id"), b, headers), status)
+			if receipt["code"] != code || receipt["deliveryId"] != key {
+				t.Fatalf("unexpected %s receipt: %v", key, receipt)
+			}
+			return receipt
 		}
-		latest := send("head", head)
-		late := send("late", first)
+		latest := send("head", head, 202, "ACCEPTED")
+		late := send("late", first, 202, "ACCEPTED")
 		if late["status"] != "QUEUED" || latest["status"] != "QUEUED" || late["runId"] == latest["runId"] {
 			t.Fatal(latest, late)
 		}
-		if send("late", first)["runId"] != late["runId"] || send("repeat", first)["status"] != "IGNORED" {
+		replay := send("late", first, 200, "DUPLICATE")
+		repeat := send("repeat", first, 200, "DUPLICATE")
+		if replay["runId"] != late["runId"] || replay["replayed"] != true || repeat["status"] != "IGNORED" || repeat["duplicateOf"] != late["id"] || repeat["runId"] != late["runId"] {
 			t.Fatal("duplicate push accepted")
 		}
-		if send("unreachable", strings.Repeat("1", 40))["status"] != "REJECTED" {
+		if send("unreachable", strings.Repeat("1", 40), 422, "POLICY_REJECTED")["status"] != "REJECTED" {
 			t.Fatal("unexpected commit accepted")
 		}
 		f.count(t, "execution_flow_runs", 2)

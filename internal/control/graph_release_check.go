@@ -202,7 +202,7 @@ func (i inspectionIDs) load(q *request) (releaseInspection, error) {
 	if pin.Socket == "" {
 		pin.Socket = "/var/run/docker.sock"
 	}
-	targets, err := q.sshTargets([]string{i.server})
+	targets, err := q.graphTargets([]string{i.server})
 	if err != nil {
 		var p *problem
 		if errors.As(err, &p) && p.status == 400 {

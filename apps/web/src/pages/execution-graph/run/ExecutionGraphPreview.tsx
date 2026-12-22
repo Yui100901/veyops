@@ -28,6 +28,20 @@ import {
 } from '../simplified-flow';
 import './execution-graph-preview.css';
 
+export function LFSReceipt({ info }: { info?: SimplifiedPublicPlan['sources'][number]['lfs'] }) {
+  if (!info) return null;
+  return (
+    <small>
+      Git LFS · {info.files} 个文件 · {info.bytes.toLocaleString('zh-CN')} 字节 ·{' '}
+      {info.complete === undefined
+        ? '检出时核验'
+        : info.complete
+          ? '完整性已确认'
+          : '尚未确认完整性'}
+    </small>
+  );
+}
+
 interface NodeScope {
   flowId?: string;
   nodeId?: string;
@@ -205,6 +219,8 @@ export interface Preview extends DeliveryPreview {
     commitSha: string;
     fullClone?: boolean;
     fetchMode?: 'LATEST' | 'FULL';
+    submodules?: SimplifiedPublicPlan['sources'][number]['submodules'];
+    lfs?: SimplifiedPublicPlan['sources'][number]['lfs'];
     fetchModeDeferred?: boolean;
     directory?: string;
   })[];
@@ -761,6 +777,33 @@ export function SimplifiedPlanDetails({
   return (
     <>
       <ParameterReceipt inputs={plan.runtimeInputs} />
+      {!!plan.dependencyCaches?.length && (
+        <section>
+          <h4>依赖缓存</h4>
+          {plan.dependencyCaches.map((c) => (
+            <div className="graph-field-card" key={c.nodeId}>
+              <strong>
+                {c.name} · {c.tool} ·{' '}
+                {c.mode === 'SKIP'
+                  ? '本次跳过'
+                  : c.mode === 'REBUILD'
+                    ? '本次重建'
+                    : '按锁文件恢复'}
+              </strong>
+              <p>
+                构建目录 / {c.lockFile} · {c.toolchain}
+              </p>
+              <p>
+                <code>{c.path}…</code> · 已用 {(c.usedBytes / 1048576).toFixed(2)} / {c.maxMiB} MiB
+                · {c.expireDays} 天过期
+              </p>
+            </div>
+          ))}
+          <small>
+            容量按本项目、目标、入口和节点统计。实际命中取决于执行机、信任范围和检出的锁文件。
+          </small>
+        </section>
+      )}
       {Boolean(plan.environmentEntries?.length) && (
         <section>
           <h4>环境变量加载顺序</h4>
@@ -956,6 +999,12 @@ export function SimplifiedPlanDetails({
                   source.repositoryId}
               </strong>
               <code>{source.commitSha}</code>
+              <LFSReceipt info={source.lfs} />
+              {source.submodules?.map((m) => (
+                <small key={m.path}>
+                  子模块 {m.path} · <code>{m.commitSha}</code>
+                </small>
+              ))}
               <small>
                 工作区相对路径 · <code>{source.path}</code>
               </small>
@@ -1242,6 +1291,12 @@ export function ExecutionPlan({
                 {checkoutModeLabel(checkout)}
               </span>
               <code>{checkout.commitSha}</code>
+              <LFSReceipt info={checkout.lfs} />
+              {checkout.submodules?.map((m) => (
+                <small key={m.path}>
+                  子模块 {m.path} · {name.repository(m.repositoryId)} · <code>{m.commitSha}</code>
+                </small>
+              ))}
               {checkout.directory && (
                 <small>
                   工作区相对路径 · <code>{checkout.directory}</code>
@@ -1699,6 +1754,8 @@ function reviewRows(preview: Preview, project: ProjectDetail) {
         name.repository(checkout.repositoryId),
         checkout.branch ?? checkout.tag,
         checkout.commitSha,
+        checkout.submodules?.map((m) => m.path + ' ' + m.commitSha).join('、'),
+        checkout.lfs && `LFS ${checkout.lfs.files} 个文件 / ${checkout.lfs.bytes} 字节`,
         checkoutModeLabel(checkout),
       ]
         .filter(Boolean)

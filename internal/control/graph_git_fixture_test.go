@@ -69,7 +69,14 @@ func graphCheckoutHost(t *testing.T, dir, password string) (int, string) {
 					if err != nil {
 						return
 					}
+					var socket string
+					var release func()
 					for req := range requests {
+						if req.Type == "auth-agent-req@openssh.com" && socket == "" {
+							socket, release = fixtureAgentSocket(t, client)
+							req.Reply(socket != "", nil)
+							continue
+						}
 						var p struct{ Command string }
 						if req.Type != "exec" || ssh.Unmarshal(req.Payload, &p) != nil {
 							req.Reply(false, nil)
@@ -82,13 +89,22 @@ func graphCheckoutHost(t *testing.T, dir, password string) (int, string) {
 						command := exec.CommandContext(t.Context(), "/bin/sh", "-c", p.Command)
 						command.Dir = dir
 						command.Env = []string{"HOME=" + dir, "PATH=" + os.Getenv("PATH"), "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+						if socket != "" {
+							command.Env = append(command.Env, "SSH_AUTH_SOCK="+socket)
+						}
 						command.Stdin, command.Stdout, command.Stderr = channel, channel, channel.Stderr()
 						code := uint32(0)
 						if err := command.Run(); err != nil {
 							code = 1
+							if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() > 0 {
+								code = uint32(exit.ExitCode())
+							}
 						}
 						channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{code}))
 						break
+					}
+					if release != nil {
+						release()
 					}
 					channel.Close()
 				}

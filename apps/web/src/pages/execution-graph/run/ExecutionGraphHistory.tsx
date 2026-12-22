@@ -1,3 +1,4 @@
+import { RunExecutionEvidence, type ExecutionEvidence } from './RunExecutionEvidence';
 import { DeploymentOutcome, type DeploymentResult } from '../../access/DeploymentOutcome';
 import { ParameterReceipt } from '../EntryParameters';
 import type { RuntimeInput } from '../simplified-flow';
@@ -132,6 +133,10 @@ interface RunDetail extends GraphRun {
   commitSha?: string;
   artifactIds?: string[];
   definition?: GraphFlow;
+  dependencyCaches?: ExecutionEvidence['dependencyCaches'];
+  reports?: ExecutionEvidence['reports'];
+  stepAttempts?: ExecutionEvidence['stepAttempts'];
+  executionLimit?: ExecutionEvidence['executionLimit'];
   schedule?: {
     mode: string;
     reason?: string;
@@ -694,6 +699,7 @@ export function ExecutionGraphRunDetails({
                 </small>
               </div>
               {item.deploymentResult && <DeploymentOutcome result={item.deploymentResult} />}
+              <RunExecutionEvidence item={item} />
               {item.schedule?.replacement ? (
                 <p role="status">
                   {item.schedule.replacement.reason} ·{' '}

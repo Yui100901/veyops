@@ -158,7 +158,7 @@ func (q *request) graphFactTarget(in graphStart, id string, r graphFactRequest) 
 		} else if err := q.authorize(operator, false); err != nil {
 			return err
 		}
-		targets, err := q.sshTargets([]string{id})
+		targets, err := q.graphTargets([]string{id})
 		if err != nil || targets[0] != t {
 			return reject(409, "执行服务器连接已变化，请重新预览")
 		}

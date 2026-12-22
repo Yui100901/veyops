@@ -221,7 +221,7 @@ func portableTriggers(canvas object, raw any) ([]any, error) {
 		if len(obj(r["parameterMappings"])) > 0 || r["inputValue"] != nil {
 			return nil, reject(400, "模板不能复制触发参数值或映射，请移除该规则并在采用后重新配置")
 		}
-		rule := selectFields(r, "name", "kind", "flowId", "upstreamFlowId", "upstreamStatus", "sourceId", "repositoryId", "ref", "refPrefix", "tagPattern", "cron", "timeZone", "cronMode", "buildOnFirstObservation", "webhookProtocol")
+		rule := selectFields(r, "name", "kind", "flowId", "upstreamFlowId", "upstreamStatus", "sourceId", "repositoryId", "ref", "refPrefix", "tagPattern", "pushFilter", "cron", "timeZone", "cronMode", "buildOnFirstObservation", "webhookProtocol")
 		for key, value := range rule {
 			if value == nil {
 				delete(rule, key)

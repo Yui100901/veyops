@@ -68,7 +68,7 @@ func (q *request) cleanArchivedLog(id string) {
 	_, err := q.jobTransaction(func() (any, error) {
 		var key string
 		var created int64
-		query := "select log_file_key,created_at from tasks where id=? and deleted_at is not null and lease_owner is null and log_file_key is not null"
+		query := "select log_file_key,created_at from tasks t where id=? and deleted_at is not null and lease_owner is null and log_file_key is not null and not exists(select 1 from tasks x where x.id<>t.id and x.log_file_key=t.log_file_key)"
 		if q.api.Database.Dialect == "postgres" {
 			query += " for update"
 		}
@@ -120,7 +120,7 @@ func (q *request) archiveGraphRun() (any, error) {
 			return nil, reject(409, "请在主执行流中删除子执行流记录")
 		}
 		const tree = `with recursive tree(id) as (select id from execution_flow_runs where id=? union select r.id from execution_flow_runs r join tree on tree.id=r.parent_run_id) `
-		query := tree + "select r.id,r.status,r.project_id,r.task_id from execution_flow_runs r join tree on tree.id=r.id order by r.id"
+		query := tree + "select r.id,r.status,r.project_id,r.task_id,r.workspace_path,r.workspace_cleaned_at from execution_flow_runs r join tree on tree.id=r.id order by r.id"
 		if q.api.Database.Dialect == "postgres" {
 			query += " for update of r"
 		}
@@ -133,6 +133,9 @@ func (q *request) archiveGraphRun() (any, error) {
 		for _, r := range runs {
 			if r["project_id"] != project || (!terminalTask(field(r, "status")) && r["status"] != "SKIPPED") {
 				return nil, reject(409, "执行流结束后才可以删除")
+			}
+			if r["status"] == "NEEDS_ATTENTION" || r["workspace_path"] != nil && r["workspace_cleaned_at"] == nil {
+				return nil, reject(409, "请先核实远端结果并按工作区策略清理")
 			}
 			runIDs = append(runIDs, field(r, "id"))
 			tasks[field(r, "task_id")] = true
@@ -157,15 +160,18 @@ func (q *request) archiveGraphRun() (any, error) {
 		}
 		slices.Sort(taskIDs)
 		stamp := now()
-		for _, id := range taskIDs {
-			if err = q.markArchivedTask(id, stamp, true); err != nil {
-				return nil, err
-			}
+		group := &historyRetentionGroup{}
+		byRun := map[string]*historyRetentionGroup{}
+		for _, id := range runIDs {
+			byRun[id] = group
 		}
-		if _, err = q.exec("update execution_node_runs set log='' where run_id"+selected, ids); err != nil {
+		if err = q.retentionReferences(byRun, stamp); err != nil {
 			return nil, err
 		}
-		if _, err = q.exec("update execution_flow_runs set deleted_at=? where id"+selected, stamp, ids); err != nil {
+		if group.Protected != "" || group.HistoryReason != "" {
+			return nil, reject(409, "该记录仍有审计、产物、通知或发布引用，暂不可删除")
+		}
+		if err = q.tombstoneRuns(runIDs, taskIDs, stamp); err != nil {
 			return nil, err
 		}
 		return nil, q.audit("execution-flow.delete", "flow-run", run, object{"projectId": project})

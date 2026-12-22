@@ -134,9 +134,27 @@ func (q *request) receiveGraphWebhook(test bool) (any, error) {
 	if err != nil || q.authenticateHook(before, false) != nil {
 		return nil, reject(401, "Webhook 验证失败")
 	}
+	out, err := q.acceptGraphWebhook(before, test)
+	// Translate after commit. A durable refusal and its audit must survive
+	// a non-success response. Keep verification and other protocols intact.
+	if !test && before.cfg["webhookProtocol"] == "GITEA" {
+		return giteaReceipt(q.Header.Get("X-Gitea-Delivery"), obj(out), err), nil
+	}
+	return out, err
+}
+
+func (q *request) acceptGraphWebhook(before *graphRule, test bool) (any, error) {
 	key, meta, provider, err := q.hookDelivery(field(before.cfg, "webhookProtocol"))
 	if err != nil {
 		return nil, err
+	}
+	liveGitea := !test && before.cfg["webhookProtocol"] == "GITEA"
+	invalidPush := meta["ref"] == nil || meta["commitSha"] == nil && !provider.deleted || provider.clone == "" || provider.name == ""
+	if liveGitea && (q.Header.Get("X-Gitea-Event") == "" || !provider.unsupported && invalidPush) {
+		return nil, hookProblem("INVALID_DELIVERY")
+	}
+	if filtersPaths(before.cfg) && deliveryCommit.MatchString(provider.before) {
+		meta["pushBase"] = strings.ToLower(provider.before)
 	}
 	meta["eventSource"] = before.cfg["webhookProtocol"]
 	prepared, err := q.prepareRequestEvent(before, key, meta, test, provider)
@@ -148,17 +166,20 @@ func (q *request) receiveGraphWebhook(test bool) (any, error) {
 		if err := q.lockRunProject(before.project); err != nil {
 			return nil, err
 		}
-		r, err := q.loadRule(id)
+		r, err := q.loadRule(before.id)
 		if err != nil {
 			return nil, err
 		}
 		if !sameTrigger(before, r) {
-			return nil, reject(409, "规则已变更，请重新投递")
+			return nil, hookProblem("RULE_CHANGED")
 		}
 		if err = q.authenticateHook(r, true); err != nil {
 			return nil, err
 		}
 		if !r.enabled && !test {
+			if liveGitea {
+				return nil, hookProblem("RULE_PAUSED")
+			}
 			return nil, reject(404, "规则已暂停")
 		}
 		r.prepared = prepared
@@ -166,8 +187,14 @@ func (q *request) receiveGraphWebhook(test bool) (any, error) {
 		created = runs
 		return event, err
 	})
-	if err == nil {
-		q.advanceBatch(created)
+	if err == nil && len(created) > 0 {
+		if liveGitea && q.api.WakeWorker != nil {
+			// A standalone runner scans committed QUEUED rows. The sender
+			// need not wait for admission or node execution.
+			q.api.WakeWorker()
+		} else {
+			q.advanceBatch(created)
+		}
 	}
 	return out, err
 }
@@ -185,7 +212,7 @@ func (q *request) priorGraphEvent(r *graphRule, key, hash string) (object, error
 	}
 	out := prior[0]
 	if out["request_hash"] != hash {
-		return nil, reject(409, "该事件标识已用于另一组触发参数")
+		return nil, hookProblem("DELIVERY_CONFLICT")
 	}
 	delete(out, "request_hash")
 	out["metadata"], err = parseObject(out["input_value"])
@@ -224,10 +251,17 @@ func (q *request) dispatchEvent(r *graphRule, key string, meta object, test bool
 		hash = r.prepared.hash
 	}
 	if prior, err := q.priorGraphEvent(r, key, hash); err != nil || prior != nil {
+		if prior != nil && !test && r.cfg["webhookProtocol"] == "GITEA" {
+			prior["replayed"] = true
+		}
 		return prior, nil, err
 	}
 	actor, err := q.triggerOwner(r)
 	if err != nil {
+		var issue *problem
+		if r.cfg["webhookProtocol"] == "GITEA" && !test && errors.As(err, &issue) {
+			return nil, nil, hookProblem("NOT_AUTHORIZED")
+		}
 		return nil, nil, err
 	}
 	if r.kind != "API" {
@@ -235,7 +269,7 @@ func (q *request) dispatchEvent(r *graphRule, key string, meta object, test bool
 	}
 	event := uuid.NewString()
 	status := "QUEUED"
-	message := ""
+	message, hookCode := "", ""
 	var runs []string
 	var parameters any
 	var first any
@@ -248,7 +282,7 @@ func (q *request) dispatchEvent(r *graphRule, key string, meta object, test bool
 	}
 	switch {
 	case r.prepared != nil && r.prepared.status != "":
-		status, message = r.prepared.status, r.prepared.reason
+		status, message, hookCode = r.prepared.status, r.prepared.reason, r.prepared.hookCode
 	case duplicate != "":
 		status, message = "IGNORED", "该分支变化已有触发事件"
 		if err = q.row("select run_id from execution_graph_trigger_events where id=?", duplicate).Scan(&first); err != nil {
@@ -285,7 +319,7 @@ func (q *request) dispatchEvent(r *graphRule, key string, meta object, test bool
 			if !errors.As(err, &p) {
 				return nil, nil, err
 			}
-			status, message = "REJECTED", p.message
+			status, message, hookCode = "REJECTED", p.message, hookRejectionCode(p)
 			break
 		}
 		if len(obj(in.inputs["parameters"])) > 0 {
@@ -308,6 +342,14 @@ func (q *request) dispatchEvent(r *graphRule, key string, meta object, test bool
 			}
 			runs = append(runs, run)
 		}
+	}
+	if !test && r.cfg["webhookProtocol"] == "GITEA" && status == "REJECTED" {
+		// Keep the public category independent from the private reason
+		// and the request hash. Replays use the original decision.
+		if hookCode == "" {
+			hookCode = "POLICY_REJECTED"
+		}
+		meta["receiptCode"] = hookCode
 	}
 	stamp := now()
 	_, err = q.exec(`insert into execution_graph_trigger_events(id,trigger_id,event_key,request_hash,input_value,status,run_id,error,created_at,finished_at,graph_version,flow_id,rule_revision,duplicate_of,resolved_inputs)

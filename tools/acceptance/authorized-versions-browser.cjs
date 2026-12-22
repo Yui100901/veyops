@@ -24,7 +24,10 @@ const fixture = `
   }
   if(url.endsWith('/access/preview'))return reply({steps:['分发'],protected:true,configurationHash:'hash',artifactIds:['one']});
   if(url.endsWith('/access/approvals')&&body)return reply({id:'request'});
-  if(url.endsWith('/access/approvals'))return reply({items:[{id:'failed',requesterId:'member',requesterName:'发布人',environmentId:'prod',environmentName:'生产',projectName:'test',flowId:'ship',flowName:'交付',serverId:'b',serverName:'节点二',version:9,createdAt:1700000000000,status:'EXECUTED',steps:[],result:{status:'FAILED',applied:true,current:true,verification:'FAILED',previousVerified:'prior',recoverable:true}}]});
+  if(url.endsWith('/access/approvals'))return reply({items:[
+   {id:'blocked',requesterId:'member',requesterName:'发布人',status:'BLOCKED',steps:[],blockedReason:'请联系管理员。',canWithdraw:true},
+   {id:'handled',requesterId:'other',requesterName:'其他成员',status:'REJECTED',steps:[],handledByMe:true,comment:'已核实旧版本'},
+   {id:'failed',requesterId:'member',requesterName:'发布人',environmentId:'prod',environmentName:'生产',projectName:'test',flowId:'ship',flowName:'交付',serverId:'b',serverName:'节点二',version:9,createdAt:1700000000000,status:'EXECUTED',steps:[],result:{status:'FAILED',applied:true,current:true,verification:'FAILED',previousVerified:'prior',recoverable:true}}]});
   return reply({items:[]});
  };
  window.render=mode=>{
@@ -79,6 +82,19 @@ async function check(page) {
   assert.equal(body.expectedConfigurationHash, 'hash');
   await page.getByText('业务验证失败', { exact: true }).waitFor();
   assert.equal(await page.getByText('已完成回滚').count(), 0);
+  await button('待我审批 · 0').waitFor();
+  await page.getByRole('row').filter({ hasText: '暂无可用审批人' }).getByRole('button').click();
+  await page.getByText(/请联系管理员。可撤回申请/).waitFor();
+  await button('撤回申请').waitFor();
+  await button('返回').click();
+  await button('我已处理 · 1').click();
+  await button('查看详情').click();
+  await page.getByText('已核实旧版本').waitFor();
+  for (const name of ['通过审批', '驳回', '确认执行', '撤回申请']) {
+    assert.equal(await button(name).count(), 0);
+  }
+  await button('返回').click();
+  await button('我的申请 · 2').click();
   await button('预览回滚').click();
   await page.getByText(/回滚预览仅列出/).waitFor();
   assert.equal(await server.inputValue(), 'b');

@@ -36,7 +36,14 @@ func acceptsTag(pattern, ref string) bool {
 
 // The approval pin keeps the filter. A delivery, observation and checkout
 // always use the concrete tag, so two tags pointing at one commit are distinct.
-func (s *triggerCheckout) bindTag(cfg, meta object) bool {
+func (s *triggerCheckout) bindRef(cfg, meta object) bool {
+	if at(cfg, "pushFilter", "branches") != nil {
+		if !acceptsPushBranch(cfg, field(meta, "ref")) {
+			return false
+		}
+		s.ref = field(meta, "ref")
+		return true
+	}
 	if cfg["tagPattern"] == nil {
 		return true
 	}

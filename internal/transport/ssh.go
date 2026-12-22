@@ -8,6 +8,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/Yui100901/veyops/internal/gitssh"
 	"github.com/Yui100901/veyops/internal/hostkey"
 	"golang.org/x/crypto/ssh"
 )
@@ -18,6 +19,7 @@ type Endpoint struct{ Address, User, Fingerprint string }
 type SSHClient struct {
 	*ssh.Client
 	stop func() bool
+	Git  gitssh.Forwarder
 }
 
 func (c *SSHClient) Close() error { c.stop(); return c.Client.Close() }
@@ -71,7 +73,7 @@ func Dial(ctx context.Context, t Endpoint, cred map[string]string) (*SSHClient, 
 		c, ch, req, e := ssh.NewClientConn(conn, t.Address, &cfg)
 		if e == nil {
 			conn.SetDeadline(time.Time{})
-			return &SSHClient{ssh.NewClient(c, ch, req), stop}, "", nil
+			return &SSHClient{Client: ssh.NewClient(c, ch, req), stop: stop}, "", nil
 		}
 		stop()
 		conn.Close()

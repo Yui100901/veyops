@@ -10,11 +10,29 @@ import (
 	"time"
 )
 
+// RetentionOwner marks history archived by policy. Its log files remain
+// subject to the independent log policy, including after a worker restart.
+const RetentionOwner = "task-log-policy:"
+
 // Remove only generated task logs and image downloads, after the parent tombstone
 // has been locked. An unrecognised entry preserves the directory for review.
 func Remove(dir, id, key string, created int64) error {
+	return removeOwned(dir, id, key, created, true)
+}
+
+// RemoveLogs preserves adjacent imports and downloadable image archives.
+// It shares ownership, link and directory checks with explicit task removal.
+func RemoveLogs(dir, id, key string, created int64) error {
+	return removeOwned(dir, id, key, created, false)
+}
+
+func OwnedKey(id, key string, created int64) bool {
 	date := time.UnixMilli(created).UTC()
-	if !serverID.MatchString(id) || fmt.Sprintf("logs/%04d/%02d/%s.log", date.Year(), date.Month(), id) != key {
+	return serverID.MatchString(id) && fmt.Sprintf("logs/%04d/%02d/%s.log", date.Year(), date.Month(), id) == key
+}
+
+func removeOwned(dir, id, key string, created int64, archives bool) error {
+	if !OwnedKey(id, key, created) {
 		return errors.New("invalid owned log key")
 	}
 	p, _ := fileKey(key, "")
@@ -61,13 +79,15 @@ func Remove(dir, id, key string, created int64) error {
 		}
 		owned = append(owned, sub)
 	}
-	for _, suffix := range []string{".image.tar.gz.part", ".image.tar.gz", ".image-import.tar"} {
-		archive := p + suffix
-		// A crash during publication can leave both names pointing to the same file.
-		if e = regularPath(root, archive); e != nil {
-			return e
+	if archives {
+		for _, suffix := range []string{".image.tar.gz.part", ".image.tar.gz", ".image-import.tar"} {
+			archive := p + suffix
+			// A crash during publication can leave both names pointing to the same file.
+			if e = regularPath(root, archive); e != nil {
+				return e
+			}
+			owned = append(owned, archive)
 		}
-		owned = append(owned, archive)
 	}
 	owned = append(owned, p)
 	for _, f := range owned {
