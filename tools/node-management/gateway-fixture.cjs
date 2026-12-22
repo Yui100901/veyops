@@ -9,6 +9,9 @@ const { withNodeApp } = require('./host.cjs');
 // Ephemeral isolated gateway. The application must trust the certificate
 // and dial the registered IP directly, even though the hostname is .invalid.
 async function withGateway(verify, extra = {}) {
+  return withPeer((peer, trust) => withNodeApp((ctx) => verify(ctx, peer), { ...trust, ...extra }));
+}
+async function withPeer(verify) {
   const address = Object.values(networkInterfaces())
     .flat()
     .find(
@@ -92,7 +95,7 @@ async function withGateway(verify, extra = {}) {
       server.once('error', reject).listen(0, address, resolve),
     );
     peer.origin = 'https://peer.invalid:' + server.address().port;
-    await withNodeApp((ctx) => verify(ctx, peer), { SSL_CERT_FILE: cert, ...extra });
+    await verify(peer, { SSL_CERT_FILE: cert });
   } finally {
     if (server?.listening) {
       server.closeAllConnections();
@@ -148,4 +151,4 @@ async function deviceCatalog({ post }) {
   }
   return async (typeId, name) => post('nodes', { name, typeId, typeVersion: 1 });
 }
-module.exports = { withGateway, deviceCatalog };
+module.exports = { withGateway, withPeer, deviceCatalog };

@@ -1,14 +1,12 @@
 const assert = require('node:assert/strict');
 const { withGateway } = require('./gateway-fixture.cjs');
-const { powerRoom } = require('./action-fixture.cjs');
+const { powerRoom, installTimer } = require('./action-fixture.cjs');
 const { account, withSSH } = require('./fixtures.cjs');
 
 async function actions(ctx, peer, ssh) {
   const { get, post, call, page, fit, snap } = ctx;
-  const { a, b, s, rack, gateway, mapping, tokens, issue, waitTask, receipt } = await powerRoom(
-    ctx,
-    peer,
-  );
+  const room = await powerRoom(ctx, peer);
+  const { a, b, s, rack, waitTask, receipt } = room;
   const button = (name) => page.getByRole('button', { name, exact: true });
   const dialog = page.getByRole('dialog');
   const action = dialog.getByLabel('执行动作', { exact: true });
@@ -39,43 +37,7 @@ async function actions(ctx, peer, ssh) {
     name: '一号机房',
     nodeIds: [server.id, a.id, b.id, s.id],
   });
-  const timer = 'power.offAfter';
-  await post('node-capabilities', {
-    id: timer,
-    name: '定时关闭',
-    state: 'PUBLISHED',
-    direction: 'ACTION',
-    adapter: 'GATEWAY',
-    permission: 'OPERATOR',
-    batch: true,
-    fields: [
-      {
-        key: 'minutes',
-        label: '等待分钟',
-        type: 'integer',
-        required: true,
-        min: 1,
-        max: 60,
-        unit: '分钟',
-      },
-    ],
-  });
-  await call('PATCH', 'node-gateways/' + gateway.id, {
-    expectedRevision: gateway.revision,
-    operations: [
-      mapping,
-      { id: timer, version: 1, operation: 'relay.timer', parameters: { minutes: 'delay' } },
-    ],
-  });
-  for (const n of [a, b]) tokens[n.id] = await issue(n);
-  async function addTimer(n, min, max) {
-    const p = 'nodes/' + n.id;
-    await call('PATCH', p, {
-      expectedRevision: (await get(p)).revision,
-      bindings: [{ id: timer, version: 1, limits: { minutes: { min, max } } }],
-    });
-    await issue(n, timer);
-  }
+  const { timer, addTimer } = await installTimer(ctx, room);
   await addTimer(a, 1, 45);
   const node = (n) => '/#/nodes?nodeId=' + n.id;
   const group = (g) => '/#/nodes?groupId=' + g.id;

@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -34,6 +35,8 @@ async function checkWindows(t: TestContext, url?: string) {
     await app.init();
     const db = app.get(DatabaseService).db;
     const base = '/api/v1/maintenance-windows';
+    // The Go preview checks membership in the authoritative node registry.
+    if (binary) execFileSync(binary, ['migrate']);
     const gateway = await testGateway(t, app, 'maintenance-windows', binary);
     const operator = request.agent(gateway);
     const viewer = request.agent(gateway);

@@ -21,16 +21,22 @@ async function account({ browser, origin, post }, username, role, restricted = f
 }
 
 async function withSSH(post, run, name = '本地 SSH') {
+  return withSSHServer(name, async ({ credentialInput, ...peer }) => {
+    const credential = await post('credentials', credentialInput);
+    await run({ ...peer, credential });
+  });
+}
+async function withSSHServer(name, run) {
   const key = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
     type: 'pkcs1',
     format: 'pem',
   });
   const password = randomUUID();
-  const credential = await post('credentials', {
+  const credentialInput = {
     name,
     type: 'SSH_PASSWORD',
     secret: { password },
-  });
+  };
   const clients = new Set();
   const dispatched = [];
   const server = new Server({ hostKeys: [key] }, (client) => {
@@ -62,7 +68,7 @@ async function withSSH(post, run, name = '本地 SSH') {
     const fingerprint = createHash('sha256')
       .update(utils.parseKey(key).getPublicSSH())
       .digest('hex');
-    await run({ credential, port: server.address().port, dispatched, fingerprint });
+    await run({ credentialInput, port: server.address().port, dispatched, fingerprint });
   } finally {
     for (const client of clients) client.end();
     server.close();
@@ -93,4 +99,4 @@ async function verifyServer({ page, post, get }, name = '主服务器') {
   });
   console.log('PASS server fingerprint, credential and SSH login');
 }
-module.exports = { account, verifyServer, withSSH };
+module.exports = { account, verifyServer, withSSH, withSSHServer };

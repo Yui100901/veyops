@@ -15,7 +15,7 @@ install -m 644 docs/go-install.md "$app/README.md"
 cp -R apps/web/dist "$app/apps/web/dist"
 test -s "$app/apps/web/dist/index.html"
 install -m 644 apps/agent/dist/{worker,model}.js "$app/apps/agent/dist/"
-install -m 644 docs/BACKUP.md "$app/BACKUP.md"
+install -m 644 docs/{BACKUP,go-install,node-upgrade,node-api,resource-access}.md "$app/"
 echo "$revision" > "$app/REVISION"
 archive="veyops-$(go env GOOS)-$(go env GOARCH)-${revision:0:12}.tar.gz"
 tar -czf "$stage/$archive" -C "$stage" veyops

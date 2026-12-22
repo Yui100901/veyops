@@ -119,7 +119,15 @@
 
 `GET /projects/:id/services/:serviceId/recent-deployments` 返回该服务最近五条逐目标部署记录。传入 `environmentId` 时先按环境过滤。服务和环境须为该项目的可用资源。
 
+### 节点、设备上报与控制
+
+独立 Go 服务提供[节点 API 和接入示例](node-api.md)。管理员通过 `/node-categories`、`/node-types`、`/node-capabilities` 定义分类、类型及能力。`/nodes`、`/node-groups` 管理实际对象与完整有序的成员关系。`/node-gateways` 登记 HTTPS 网关。上报和回执各用单独的设备令牌。
+
+控制先 POST `/node-actions/preview`，再用预览编号和确认编号 POST `/node-actions/execute`。整组只提交组 ID，服务端核对完整名单、类型、共同动作、参数交集与授权。确认超时可用 `/node-actions/confirmation` 查询原任务。任务中心通过 `/tasks/{id}` 读取逐节点结果。
+
 ### 全局服务器与分组
+
+原 `/server-groups` 接口只供服务器场景使用。设备及混合组请使用 `/node-groups`。命令、项目、镜像、维护和配置基线等入口不会从混合组抽取服务器子集。
 
 服务器和分组列表供各项目选择同一全局资源 ID。服务器详情和分组详情中的 `projects`，以及独立的 `project-references` 接口，使用 `{id,name,slug,references}` 对应引用该目标的项目。每条引用可定位配置、图版本、运行、任务或用于选择该服务器的组。管理员管理服务器登记、连接配置、指纹、停用和分组。管理员和操作员可发起连接检查与配置对比。
 

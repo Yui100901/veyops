@@ -2,6 +2,13 @@
 
 独立 Go 服务使用 `/api/v1` 前缀。用户请求沿用登录会话，响应为 `{ "data": ... }`。失败时读取 `error.message`、`error.details.field` 或 `error.references`。写操作发送 JSON 对象，未填写的可选项请省略。重复键、空值、未知结构及越界参数会被拒绝。指定范围账号继续通过授权工作台访问获准资源。
 
+## 一号机房接入顺序
+
+1. 管理员先发布以下三项能力和两个类型。`iot` 是预置的「物联设备」分类。将类型、能力的 ID 和版本作为稳定引用。
+2. 接入温湿度计和两个插座。保存响应中的节点 ID。绑定网关及身份时使用最新的节点修订，每次变更后重新读取。
+3. 为温湿度计发放上报令牌并发送读数。为插座登记网关、绑定独立的外部编号，按节点和动作分别发放回执令牌。密钥请经安全渠道交付。
+4. 建立「机柜供电」组，核对共同动作和参数范围，再按下文预览并确认「设置通断」。将传感器加入同一个组后，整组控制应立即不可用。可用新的「一号机房」混合组来浏览全部对象，保留原组用于控制。
+
 ## 分类、类型和能力
 
 | 路径 | 方法 | 用途 |
@@ -15,7 +22,7 @@
 
 管理员负责写入。PATCH 携带 `expectedRevision`，值为读取时的 `revision`，冲突返回 409。DELETE 可附加同名查询参数。新版本默认 `DRAFT`。用 `state` 发布为 `PUBLISHED`，此后只允许停用为 `DISABLED` 或重新启用，改动结构请另建版本。发布不会自动修改已有节点。
 
-能力通过 `id` 和 `version` 标识。如下两个示例分别 POST 到 `/node-capabilities`。
+能力通过 `id` 和 `version` 标识。如下三个示例分别 POST 到 `/node-capabilities`。
 
 ```json
 {
@@ -37,6 +44,14 @@
 }
 ```
 
+```json
+{
+  "id": "power.offAfter", "name": "定时关闭", "state": "PUBLISHED",
+  "direction": "ACTION", "adapter": "GATEWAY", "permission": "OPERATOR", "batch": true,
+  "fields": [{ "key": "minutes", "label": "等待分钟", "type": "integer", "unit": "分钟", "min": 1, "max": 60, "required": true }]
+}
+```
+
 自定义控制动作可选 `ADMIN` 或 `OPERATOR`，仅允许调用已登记的网关。上报身份独立，不支持批量或控制回执。内置的 `server`、`server.exec` 和 SSH 适配器受保护。
 
 以下示例 POST 到 `/node-types`。默认能力必须引用确定的已发布版本。摘要由默认上报能力的 ID 和字段键组成，最多六项。
@@ -47,6 +62,13 @@
   "fields": [{ "key": "zone", "label": "位置", "type": "text" }],
   "defaults": [{ "id": "climate.report", "version": 1 }],
   "summary": [{ "id": "climate.report", "key": "temperature" }, { "id": "climate.report", "key": "humidity" }]
+}
+```
+
+```json
+{
+  "id": "plug", "name": "智能插座", "categoryId": "iot", "state": "PUBLISHED",
+  "defaults": [{ "id": "power.set", "version": 1 }, { "id": "power.offAfter", "version": 1 }]
 }
 ```
 
@@ -70,6 +92,12 @@
 }
 ```
 
+接入两台插座。向 `POST /nodes` 提交两次，第二次把名称改为「插座 B」。
+
+```json
+{"typeId":"plug","typeVersion":1,"name":"插座 A"}
+```
+
 实例自定义能力时，可以在 `bindings` 中单独追加已发布的版本。下例将定时关闭的范围从 1–60 分钟收窄到 1–30 分钟。
 
 ```json
@@ -80,6 +108,12 @@
 ```
 
 ## 节点组
+
+以下示例 POST 到 `/node-groups`，替换两个节点 ID。返回的组 ID 用于控制预览。
+
+```json
+{"name":"机柜供电","nodeIds":["<插座 A 的 ID>","<插座 B 的 ID>"]}
+```
 
 `GET /node-groups` 和 `GET /node-groups/{id}` 返回完整有序的 `nodeIds`、`memberCount`、类型分布 `types`、`composition`、`revision` 和 `memberRevision`。组构成可能为 `EMPTY`、`SINGLE_TYPE` 或 `MIXED`。暂停和待配置均计入成员，移除才退出分组。
 
@@ -124,6 +158,8 @@ node tools/node-management/editor.cjs
 
 使用 Chromium、playwright-core 和仓库的 ssh2 依赖。脚本依次检查定义、草稿发布、实例能力隔离、升级预览、冲突恢复、受限账号和原服务器接入流程。
 
+配置好私有 IPv4 网卡和 OpenSSL 后，运行 `node tools/node-management/examples.cjs`，可用隔离 TLS 网关执行本文的 17 个 JSON 示例。程序会替换测试地址、节点编号、修订和时间，并检查实际的下发字段、读数、回执及可重试范围。使用 `bash tools/node-management/acceptance.sh` 可执行双库验收，另需独立 PostgreSQL 测试环境和升级前的二进制或对应 Git 历史。
+
 ## 节点目录与旧链接
 
 - `#/nodes` 使用 `q`、`categoryId`、`typeId`、`groupId`、`state`、可重复的 `tag`、`page` 和 `pageSize`。各条件取交集。未分组用 `groupId=ungrouped`。
@@ -152,13 +188,22 @@ node tools/node-management/editor.cjs
 {
   "name": "南楼", "origin": "https://gateway.example.com:8443", "address": "10.20.1.30",
   "credentialId": "<凭据 ID>",
-  "operations": [{ "id": "power.set", "version": 1, "operation": "relay.set", "parameters": { "on": "enabled" } }]
+  "operations": [
+    { "id": "power.set", "version": 1, "operation": "relay.set", "parameters": { "on": "enabled" } },
+    { "id": "power.offAfter", "version": 1, "operation": "relay.timer", "parameters": { "minutes": "delay" } }
+  ]
 }
 ```
 
 源站只包含 HTTPS、主机和可选端口。服务端直连登记的 IP，按主机名校验证书，要求 TLS 1.2 以上，不使用代理或跟随重定向。总超时 5 秒，请求及响应正文各限 32 KiB。仅使用 GET `/health` 和 POST `/actions`。前者期望 2xx，后者须按操作 ID 提供明确结果或受理状态。
 
-直接上报无需配置网关。下例为传感器发放上报令牌。插座先绑定设备编号，再将 `id` 换为 `power.set`、`purpose` 换为 `RECEIPT` 发放单独的回执令牌。
+为插座 A 向 `POST /nodes/{id}/gateway` 提交下例。插座 B 更换节点 ID 和外部编号。用 `GET /nodes/{id}` 返回的最新 `revision` 替换 `expectedRevision`。
+
+```json
+{"gatewayId":"<网关 ID>","externalId":"slot-a","expectedRevision":1}
+```
+
+直接上报无需配置网关。下例通过 `POST /nodes/{id}/identities` 为传感器发放上报令牌。插座绑定后，将 `id` 分别换为 `power.set` 和 `power.offAfter`，`purpose` 换为 `RECEIPT`，为每台设备的每个动作发放单独的回执令牌。
 
 ```json
 {"id":"climate.report","version":1,"purpose":"REPORT","action":"ISSUE","expectedRevision":1}

@@ -46,7 +46,7 @@ async function seedGates(project, actor) {
   const { DatabaseService } = require('../../apps/api/dist/core/database/database.service');
   const db = new DatabaseService();
   try {
-    await db.onModuleInit();
+    // Offline fixture only. Use the query builder without starting the legacy migrator.
     return await db.db.transaction().execute(async (tx) => {
       const { id: graph } = await tx
         .selectFrom('execution_graphs')
@@ -139,7 +139,6 @@ async function exercise(url = '') {
     DATABASE_URL: url,
     DATABASE_PATH: join(dir, 'state.db'),
     DATA_DIR: dir,
-    DATABASE_MIGRATION_OWNER: 'go',
     ADMIN_PASSWORD: password,
     COOKIE_SECURE: 'false',
     WORKER_ENABLED: 'true',
