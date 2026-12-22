@@ -1,4 +1,4 @@
-import { Boxes, Cpu, Layers3, Plus, Server } from 'lucide-react';
+import { Boxes, Cpu, Layers3, Network, Plus, Server } from 'lucide-react';
 import type { User } from '../../models';
 import { navigate, refreshResourceLists, useResource } from '../../api';
 import { ErrorBanner, Loading, PageHeader, RefreshButton } from '../../components';
@@ -10,6 +10,7 @@ import { Directory, nodeHref } from './Directory';
 import { NodeGroups } from './NodeGroups';
 import { NodeGroupEditor } from './GroupEditor';
 import { useCatalog, type NodeGroup } from './model';
+import { Gateways } from './Gateways';
 import './nodes.css';
 
 export function NodesPage({ user, search }: { user: User; search?: string }) {
@@ -22,8 +23,9 @@ export function NodesPage({ user, search }: { user: User; search?: string }) {
   const inEditor = !!id || !!editing || !!create;
   const tab = params.get('tab');
   const definitions = tab === 'catalog' && !inEditor;
+  const gateways = admin && tab === 'gateways' && !inEditor;
   const showGroups = tab === 'groups';
-  const groups = useResource<NodeGroup[]>(!definitions && !id ? '/node-groups' : null);
+  const groups = useResource<NodeGroup[]>(!definitions && !gateways && !id ? '/node-groups' : null);
   const group = groups.data?.find((g) => g.id === editing);
   const [list, types, allGroups] = ['#/nodes', '#/nodes?tab=catalog', '#/nodes?tab=groups'];
   const reload = () => {
@@ -59,6 +61,7 @@ export function NodesPage({ user, search }: { user: User; search?: string }) {
           onSaved={(node) => to({ new: undefined, nodeId: node.id, tab: undefined })}
         />
       );
+    if (gateways) return <Gateways catalog={catalog.data} />;
     if (definitions) return <NodeCatalog catalog={catalog.data} admin={admin} reload={reload} />;
     if (groups.loading || (!groups.error && !groups.data)) return <Loading />;
     if (groups.error) return <ErrorBanner error={groups.error} retry={groups.reload} />;
@@ -98,7 +101,8 @@ export function NodesPage({ user, search }: { user: User; search?: string }) {
         title="节点管理"
         description="管理服务器、物联设备和其他可控制或上报数据的对象。"
         action={
-          !inEditor && (
+          !inEditor &&
+          !gateways && (
             <div className="node-actions">
               <RefreshButton onClick={reload} />
               {admin && (
@@ -117,7 +121,7 @@ export function NodesPage({ user, search }: { user: User; search?: string }) {
         </a>
       )}
       <nav className="node-nav" aria-label="节点管理">
-        <a href={list} aria-current={!definitions && !showGroups ? 'page' : undefined}>
+        <a href={list} aria-current={!gateways && !definitions && !showGroups ? 'page' : undefined}>
           <Cpu size={16} />
           节点列表
         </a>
@@ -129,6 +133,12 @@ export function NodesPage({ user, search }: { user: User; search?: string }) {
           <Boxes size={16} />
           类型与能力
         </a>
+        {admin && (
+          <a href="#/nodes?tab=gateways" aria-current={gateways ? 'page' : undefined}>
+            <Network size={16} />
+            受管网关
+          </a>
+        )}
         <a href="#/servers">
           <Server size={16} />
           服务器工具

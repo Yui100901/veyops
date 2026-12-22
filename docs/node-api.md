@@ -132,3 +132,38 @@ node tools/node-management/editor.cjs
 - 全局检索支持 `NODE`、`NODE_GROUP`、`SERVER`、`SERVER_GROUP`。默认搜索每个对象只返回一次。指定范围账号依旧仅能访问授权工作台。
 
 沿用浏览器验收环境运行 `node tools/node-management/directory.cjs` 以复现五节点机房、分组编辑、暂停计划、网络重试与旧链接验证。
+
+## 受管网关和设备身份
+
+只有全局管理员可访问下表。先在凭据中心创建独立的 `API_KEY`。平台下发只取加密保存的 `apiKey`，不用设备令牌。部署时在入口启用 HTTPS，为私有网关安装受信任的 CA。网关必须验证平台传来的 Bearer 凭据，并按登记的外部编号限制目标。
+
+| 方法和路径 | 操作 |
+| --- | --- |
+| GET、POST `/node-gateways` | 列出配置和修订，或登记网关 |
+| PATCH `/node-gateways/{id}` | 带网关 `expectedRevision` 更新地址、凭据引用、允许的操作或状态 `ACTIVE / DISABLED` |
+| POST `/node-gateways/{id}/test` | 带网关 `expectedRevision`，只访问 GET `/health`，每网关每分钟至多 10 次 |
+| GET `/nodes/{id}/access` | 获取节点修订、网关绑定及各用途身份状态，不回显令牌或摘要 |
+| POST `/nodes/{id}/gateway` | 用 `gatewayId`、`externalId` 和节点 `expectedRevision` 绑定，解除时只传 `detach: true` 和修订 |
+| POST `/nodes/{id}/identities` | 指定能力、用途、操作及节点修订，签发、轮换或停用令牌 |
+
+登记示例将平台的 `on` 字段映射为网关的 `enabled`。只允许静态操作名与逐字段重命名。服务器命令仍走 SSH。
+
+```json
+{
+  "name": "南楼", "origin": "https://gateway.example.com:8443", "address": "10.20.1.30",
+  "credentialId": "<凭据 ID>",
+  "operations": [{ "id": "power.set", "version": 1, "operation": "relay.set", "parameters": { "on": "enabled" } }]
+}
+```
+
+源站只包含 HTTPS、主机和可选端口。服务端直连登记的 IP，按主机名校验证书，要求 TLS 1.2 以上，不使用代理或跟随重定向。总超时 5 秒，请求及响应正文各限 32 KiB。仅使用 GET `/health` 和 POST `/actions`。前者期望 2xx，后者须按操作 ID 提供明确结果或受理状态。
+
+直接上报无需配置网关。下例为传感器发放上报令牌。插座先绑定设备编号，再将 `id` 换为 `power.set`、`purpose` 换为 `RECEIPT` 发放单独的回执令牌。
+
+```json
+{"id":"climate.report","version":1,"purpose":"REPORT","action":"ISSUE","expectedRevision":1}
+```
+
+`ISSUE` 和 `ROTATE` 只在本次响应返回 `data.token`，请安全交付。设备使用 `Authorization: Bearer <token>`。平台只保存摘要。轮换或 `DISABLE` 后原令牌失效。重新绑定、更换网关地址、凭据引用或操作映射、停用网关会撤销相关回执身份。轮换下发密钥会改变网关修订，原确认预览失效。上报与回执按节点、能力版本和用途隔离。每项身份每分钟至多 120 条，设备入口每个来源地址每进程每分钟至多 1200 次，超限返回 429。
+
+本地验收可运行 `node tools/node-management/gateways.cjs`。它需要私有 IPv4 接口和 OpenSSL，临时签发隔离证书，在独立实例上验收网关配置、健康检查、上报和回执身份管理，不操作真实设备。

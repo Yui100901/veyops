@@ -34,11 +34,17 @@ func (q *request) effectiveNodeBindings(ids []string) (map[string][]nodeBinding,
 	}
 	query := `select b.node_id,b.enabled,b.source,b.revision,b.limits_json,b.interval_seconds,n.state,
         c.id,c.version,c.name,c.state,c.direction,c.adapter,c.permission,c.batch,c.fields_json,c.result_json,c.builtin,c.revision,
-        case when s.is_active=1 and s.host_key_fingerprint<>'' and k.nonce<>'' then 1 else 0 end
+        case when s.is_active=1 and s.host_key_fingerprint<>'' and k.nonce<>'' then 1 else 0 end,
+        case when i.purpose='REPORT' and c.adapter='HTTPS' or i.purpose='RECEIPT' and c.adapter='GATEWAY' and op.gateway_id is not null and ck.id is not null then 1 else 0 end
         from node_bindings b join nodes n on n.id=b.node_id
         join node_capabilities c on c.id=b.capability_id and c.version=b.capability_version
         left join servers s on n.server_id=s.id
         left join credentials k on k.id=s.credential_id and k.status='ACTIVE' and k.type in ('SSH_PASSWORD','SSH_KEY')
+        left join node_identities i on i.node_id=b.node_id and i.capability_id=c.id and i.capability_version=c.version and i.status='ACTIVE'
+        left join node_gateway_devices d on d.node_id=b.node_id
+        left join node_gateways g on g.id=d.gateway_id and g.status='ACTIVE'
+        left join credentials ck on ck.id=g.credential_id and ck.type='API_KEY' and ck.status='ACTIVE' and ck.nonce<>''
+        left join node_gateway_operations op on op.gateway_id=g.id and op.capability_id=c.id and op.capability_version=c.version
         where b.node_id in (` + q.listParam() + ") order by b.node_id,c.id"
 	rows, err := q.db().QueryContext(q.Context(), q.bind(query), encode(ids))
 	if err != nil {
@@ -48,8 +54,8 @@ func (q *request) effectiveNodeBindings(ids []string) (map[string][]nodeBinding,
 	for rows.Next() {
 		var b nodeBinding
 		var id, state, limits, fields, resultFields string
-		var enabled, batch, builtin, ssh int
-		if err = rows.Scan(&id, &enabled, &b.Source, &b.BindingRevision, &limits, &b.Interval, &state, &b.ID, &b.Version, &b.Name, &b.State, &b.Direction, &b.Adapter, &b.Permission, &batch, &fields, &resultFields, &builtin, &b.Revision, &ssh); err != nil {
+		var enabled, batch, builtin, ssh, device int
+		if err = rows.Scan(&id, &enabled, &b.Source, &b.BindingRevision, &limits, &b.Interval, &state, &b.ID, &b.Version, &b.Name, &b.State, &b.Direction, &b.Adapter, &b.Permission, &batch, &fields, &resultFields, &builtin, &b.Revision, &ssh, &device); err != nil {
 			return nil, err
 		}
 		b.Enabled = enabled == 1
@@ -75,7 +81,7 @@ func (q *request) effectiveNodeBindings(ids []string) (map[string][]nodeBinding,
 			b.Reason = "NODE_INACTIVE"
 		case !b.Enabled || b.State != "PUBLISHED":
 			b.Reason = "DISABLED"
-		case b.Adapter == "SSH" && ssh == 1:
+		case b.Adapter == "SSH" && ssh == 1, device == 1:
 			b.Ready = true
 		default:
 			b.Reason = "NOT_CONFIGURED"
@@ -177,6 +183,11 @@ func (q *request) applyNodeBindings(id string, t nodeTemplate, raw any, applyTem
 		}
 		if exists && old.Version == change.Version && old.Enabled == enabled && old.Source == source && encode(old.Limits) == encode(limits) && (c.Direction != "REPORT" || old.Interval == interval) {
 			continue
+		}
+		if exists && old.Version != change.Version {
+			if _, err = q.exec("delete from node_identities where node_id=? and capability_id=?", id, change.ID); err != nil {
+				return err
+			}
 		}
 		_, err = q.exec(`insert into node_bindings(node_id,capability_id,capability_version,enabled,source,limits_json,interval_seconds) values(?,?,?,?,?,?,?)
             on conflict(node_id,capability_id) do update set capability_version=excluded.capability_version,enabled=excluded.enabled,source=excluded.source,

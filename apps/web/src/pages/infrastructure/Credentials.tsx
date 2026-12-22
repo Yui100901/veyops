@@ -110,16 +110,21 @@ export function CredentialsPage({ user }: { user: User }) {
           description="安全保存认证信息，让资源通过引用使用凭据。"
           action={
             user.role === 'ADMIN' && (
-              <button
-                className="button primary"
-                onClick={() => {
-                  setError('');
-                  setCreating(true);
-                }}
-              >
-                <Plus size={17} />
-                创建凭据
-              </button>
+              <>
+                <a className="button secondary" href="#/nodes?tab=gateways">
+                  受管网关
+                </a>{' '}
+                <button
+                  className="button primary"
+                  onClick={() => {
+                    setError('');
+                    setCreating(true);
+                  }}
+                >
+                  <Plus size={17} />
+                  创建凭据
+                </button>
+              </>
             )
           }
         />

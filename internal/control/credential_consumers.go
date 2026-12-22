@@ -338,6 +338,25 @@ func (u *consumers) projects(q *request) error {
 }
 
 func (u *consumers) extra(q *request, credential string) error {
+	gateways, err := q.rows("select id,name,credential_id,status from node_gateways")
+	if err != nil {
+		return err
+	}
+	for _, g := range gateways {
+		impact := "轮换后请验证网关，未执行的确认将失效"
+		if g["status"] != "ACTIVE" {
+			impact = "网关已停用，仍绑定凭据"
+		}
+		u.add(field(g, "credential_id"), usageRow("gateway/"+field(g, "id"), "受管网关", field(g, "name"), "CONFIGURED", impact, "#/nodes?tab=gateways"), "HTTPS 下发")
+	}
+	devices, err := q.rows("select n.id,n.name,r.credential_id,r.field_key from node_credential_refs r join nodes n on n.id=r.node_id")
+	if err != nil {
+		return err
+	}
+	for _, d := range devices {
+		id := field(d, "id")
+		u.add(field(d, "credential_id"), usageRow("node/"+id, "节点", field(d, "name"), "CONFIGURED", "轮换后请核对设备配置", "#/nodes?nodeId="+id), field(d, "field_key"))
+	}
 	if u.history {
 		rows, e := q.rows("select v.id,v.version,v.credential_paths_json,g.project_id,p.name from execution_graph_versions v join execution_graphs g on g.id=v.graph_id join projects p on p.id=g.project_id where v.credential_paths_json is not null and p.id<>?", systemProject)
 		if e != nil {

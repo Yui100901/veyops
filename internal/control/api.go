@@ -43,6 +43,8 @@ type API struct {
 	Secure            bool
 	creatingBackup    atomic.Bool
 	gate              loginGate
+	gateway           gatewayClient
+	deviceGate        loginGate
 	logWindows        logSubscriptions
 	doctors           doctorGroup
 	imageReports      imageReportCache
@@ -195,6 +197,9 @@ func (a *API) handle(q *request, w http.ResponseWriter, method, path string, per
 	// any new endpoint outside this list remain unavailable to scoped users.
 	q.resourceRoute = allowsResourceScope(method, path)
 	write := method != "GET"
+	if write && permission == public && strings.HasPrefix(path, "node") && !a.deviceGate.admitLimit(q.RemoteAddr, 1200) {
+		return nil, reject(429, "设备请求过于频繁")
+	}
 	if write {
 		if q.Header.Get("Sec-Fetch-Site") == "cross-site" {
 			return nil, reject(403, "不允许跨站请求")

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { message, post, useResource } from '../../api';
 import { InlineEditor } from '../../InlineEditor';
 import { Confirm, ErrorBanner, Loading, RefreshButton } from '../../components';
+import { NodeAccess } from './NodeAccess';
 import { BindingEditor, BindingList } from './Bindings';
 import { NodeForm, type Upgrade } from './NodeForm';
 import { useNodeImpact, type NodeImpact } from './NodeImpact';
@@ -282,6 +283,15 @@ export function NodeInspector({
                 : undefined
             }
           />
+          {editAllowed && node.typeId !== 'server' && node.bindings.length > 0 && (
+            <NodeAccess
+              node={node}
+              refresh={() => {
+                void detail.reload();
+                reload();
+              }}
+            />
+          )}
         </div>
       )}
     </InlineEditor>
