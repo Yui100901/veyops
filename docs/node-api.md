@@ -123,3 +123,12 @@ node tools/node-management/editor.cjs
 ```
 
 使用 Chromium、playwright-core 和仓库的 ssh2 依赖。脚本依次检查定义、草稿发布、实例能力隔离、升级预览、冲突恢复、受限账号和原服务器接入流程。
+
+## 节点目录与旧链接
+
+- `#/nodes` 使用 `q`、`categoryId`、`typeId`、`groupId`、`state`、可重复的 `tag`、`page` 和 `pageSize`。各条件取交集。未分组用 `groupId=ungrouped`。
+- `#/nodes?tab=groups` 管理节点组。组的 `members` 与 `nodeIds` 同序，包含暂停节点。筛选只影响目录。整组构成、数量和共同动作以组接口为准。
+- `#/nodes?nodeId=…` 打开节点详情，`#/nodes?tab=catalog` 查看类型与能力。服务器原详情、指标、创建和项目返回地址继续有效。旧组已变为混合组时跳转到完整组。
+- 全局检索支持 `NODE`、`NODE_GROUP`、`SERVER`、`SERVER_GROUP`。默认搜索每个对象只返回一次。指定范围账号依旧仅能访问授权工作台。
+
+沿用浏览器验收环境运行 `node tools/node-management/directory.cjs` 以复现五节点机房、分组编辑、暂停计划、网络重试与旧链接验证。

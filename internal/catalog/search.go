@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-var Kinds = []string{"PROJECT", "SERVICE", "SERVER", "SERVER_GROUP", "DOCKER_IMAGE", "ARTIFACT_DEFINITION", "ARTIFACT_VERSION", "REPOSITORY", "ENVIRONMENT_SET", "OPERATION_PLAN"}
+var Kinds = []string{"PROJECT", "SERVICE", "SERVER", "SERVER_GROUP", "NODE", "NODE_GROUP", "DOCKER_IMAGE", "ARTIFACT_DEFINITION", "ARTIFACT_VERSION", "REPOSITORY", "ENVIRONMENT_SET", "OPERATION_PLAN"}
 var runTag = regexp.MustCompile(`(?i):run-([0-9a-f]{8})-[0-9a-f-]{27}$`)
 var digest = regexp.MustCompile(`(?i)(@sha256:[0-9a-f]{12})[0-9a-f]{52}$`)
 
@@ -41,11 +41,20 @@ func (s Reader) Search(ctx context.Context, term, kind string) (Row, error) {
 	}
 	parts := make([]string, 0, len(kinds))
 	for _, k := range kinds {
+		// The default result set has exactly one route for each object.
+		// Existing server hits retain their dedicated tools. Explicit legacy
+		// group searches still only return server-compatible groups.
+		if k == "SERVER_GROUP" && kind == "" {
+			continue
+		}
 		name := strings.ToLower(k)
 		if k == "ARTIFACT_VERSION" && kind == "" {
 			name = "artifact_all"
 		}
 		q := s.fragment(name)
+		if k == "NODE" && kind == "" {
+			q += " and (r.type_id<>'server' or r.state='PAUSED')"
+		}
 		if !strings.Contains(term, ":") {
 			q = strings.ReplaceAll(q, "r.image_repository || ':' || r.image_tag", "cast(null as text)")
 		}

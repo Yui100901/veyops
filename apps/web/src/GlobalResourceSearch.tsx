@@ -8,6 +8,7 @@ import {
   GitFork,
   Layers3,
   Network,
+  Cpu,
   Package,
   Search,
   Server,
@@ -21,7 +22,9 @@ import './global-resource-search.css';
 
 const types = {
   SERVER: { label: '服务器', icon: Server },
-  SERVER_GROUP: { label: '服务器分组', icon: Network },
+  NODE: { label: '节点', icon: Cpu },
+  NODE_GROUP: { label: '节点组', icon: Network },
+  SERVER_GROUP: { label: '纯服务器组', icon: Network },
   DOCKER_IMAGE: { label: 'Docker 镜像', icon: Container },
   PROJECT: { label: '项目', icon: FolderGit2 },
   SERVICE: { label: '服务', icon: Box },
@@ -32,7 +35,8 @@ const types = {
   OPERATION_PLAN: { label: '运维方案', icon: Layers3 },
 } as const;
 type Kind = keyof typeof types;
-type WorkspaceKind = 'SERVER' | 'SERVER_GROUP' | 'PROJECT' | 'OPERATION_PLAN';
+type WorkspaceKind =
+  'SERVER' | 'SERVER_GROUP' | 'NODE' | 'NODE_GROUP' | 'PROJECT' | 'OPERATION_PLAN';
 type Hit = { id: string; name: string; identifier: string; projectName?: string } & (
   | { kind: WorkspaceKind }
   | { kind: 'DOCKER_IMAGE'; serverId: string; imageId: string }
@@ -46,6 +50,10 @@ type SearchPage = { items: Hit[]; hasMore: boolean };
 
 function resourceHref(hit: Hit) {
   switch (hit.kind) {
+    case 'NODE':
+      return '#/nodes?' + new URLSearchParams({ nodeId: hit.id });
+    case 'NODE_GROUP':
+      return '#/nodes?' + new URLSearchParams({ groupId: hit.id });
     case 'SERVER':
       return serverResourceHref({ serverId: hit.id });
     case 'SERVER_GROUP':

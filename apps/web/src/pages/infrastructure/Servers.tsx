@@ -1,3 +1,4 @@
+import type { NodeGroup } from '../nodes/model';
 import { useNodeImpact } from '../nodes/NodeImpact';
 import { InlineEditor, useInlineEditor } from '../../InlineEditor';
 import { useEffect, useState } from 'react';
@@ -60,6 +61,26 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
   const detailGroup = useResource<ServerGroup>(
     detailGroupId && !serverId ? `/server-groups/${encodeURIComponent(detailGroupId)}` : null,
   );
+  const fallback = useResource<NodeGroup>(
+    detailGroupId && !serverId && detailGroup.error
+      ? '/node-groups/' + encodeURIComponent(detailGroupId)
+      : null,
+  );
+  useEffect(() => {
+    if (
+      !serverId &&
+      detailGroupId &&
+      fallback.data?.id === detailGroupId &&
+      fallback.data.types.some((t) => t.id !== 'server')
+    ) {
+      const dest = new URLSearchParams({ groupId: detailGroupId });
+      if (view.returnPath && view.projectId) {
+        dest.set('projectId', view.projectId);
+        dest.set('returnPath', view.returnPath);
+      }
+      window.location.replace('#/nodes?' + dest);
+    }
+  }, [serverId, detailGroupId, fallback.data, view.returnPath, view.projectId]);
   const canEdit = user.role === 'ADMIN';
   const requestedEditor =
     canEdit && !serverId && !detailGroupId ? new URLSearchParams(routeSearch).get('new') : null;
@@ -185,7 +206,7 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
       <PageHeader
         eyebrow="INFRASTRUCTURE"
         title="服务器"
-        description="管理 SSH 主机与服务器分组。"
+        description="管理 SSH、监控、配置对比和维护窗口。跨类型分组请前往节点管理。"
         action={
           <div hidden={panelOpen}>
             <div className="row-actions">
