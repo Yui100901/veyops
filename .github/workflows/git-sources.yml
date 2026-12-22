@@ -13,13 +13,16 @@ on:
       - 'apps/web/src/pages/settings/GitSources.tsx'
       - 'apps/web/src/pages/execution-graph/editor/SimplifiedFlowSettings.tsx'
       - 'tools/acceptance/git-sources-browser.cjs'
+      - 'tools/platform/git-sources.cjs'
+      - 'tools/platform/legacy-guard.cjs'
+      - 'apps/api/package*.json'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   catalog:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 32
     services:
       postgres:
         image: postgres:16
@@ -31,6 +34,9 @@ jobs:
           --health-cmd "pg_isready -U postgres -d postgres" --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
       - uses: actions/setup-node@v6
         with:
           node-version: 24
@@ -45,13 +51,20 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run lint
-      - name: Run the API regression suite and Git source browser acceptance
+      - name: Install the isolated TypeScript comparison suite
+        run: |
+          npm run compat:build
+          npm run compat:lint
+          echo "NODE_PATH=$GITHUB_WORKSPACE/apps/api/node_modules" >> "$GITHUB_ENV"
+      - name: Verify the comparison API and worker refuse Go node databases
+        env:
+          VEYOPS_TEST_POSTGRES_URL: postgres://postgres:fixture@127.0.0.1:5432/postgres
+        run: VEYOPS_BINARY="$GITHUB_WORKSPACE/artifacts/veyops" node tools/platform/legacy-guard.cjs
+      - name: Run all reference tests and original Git source browser acceptance
         env:
           VEYOPS_TEST_POSTGRES_URL: postgres://postgres:fixture@127.0.0.1:5432/postgres
           VEYOPS_GIT_SOURCE_BROWSER: '1'
         run: |
-          npm install --prefix "$RUNNER_TEMP/git-source-browser" --no-save playwright-core@1.62.1
-          export VEYOPS_PLAYWRIGHT_MODULE="$RUNNER_TEMP/git-source-browser/node_modules/playwright-core"
           export VEYOPS_CHROMIUM_EXECUTABLE="$(command -v google-chrome)"
           cd apps/api
           node --test --test-concurrency=1 'dist/**/*.test.js'

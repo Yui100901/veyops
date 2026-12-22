@@ -49,7 +49,7 @@ Worker 从失败任务中提取阶段、退出码和固定故障分类。下载�
 
 ### 用真实模型验证故障处理
 
-默认回归使用本机模拟服务。若要调用真实模型，先运行 `npm run build -w apps/api`。在测试进程中同时设置 `VEYOPS_TEST_FAILURE_AI_BASE_URL`（完整兼容端点）、`VEYOPS_TEST_FAILURE_AI_MODEL`（模型名）和 `VEYOPS_TEST_FAILURE_AI_KEY`（由测试环境注入），再运行 `node --test --test-name-pattern="live provider classifies" apps/api/dist/tests/ai-failure-handling.test.js`。仅配置其中一部分会在请求前报错。使用内网 HTTP 时仍需按上文配置 `VEYOPS_AI_HTTP_ENDPOINTS`。
+默认回归使用本机模拟服务。若要调用真实模型，在隔离对照目录运行 `npm ci` 和 `npm run compat:build`。在测试进程中同时设置 `VEYOPS_TEST_FAILURE_AI_BASE_URL`（完整兼容端点）、`VEYOPS_TEST_FAILURE_AI_MODEL`（模型名）和 `VEYOPS_TEST_FAILURE_AI_KEY`（由测试环境注入），再运行 `node --test --test-name-pattern="live provider classifies" apps/api/dist/tests/ai-failure-handling.test.js`。仅配置其中一部分会在请求前报错。使用内网 HTTP 时仍需按上文配置 `VEYOPS_AI_HTTP_ENDPOINTS`。
 
 此用例会向指定模型提交模拟故障。SSH 巡检、安装和验证使用测试替身，目标服务器不会执行安装命令。
 
@@ -123,7 +123,7 @@ Go 独立模式的调用与数据写入见 [Go 会话与命令审批](go-agent-c
 
 聊天、仓库分析、诊断和 Provider 连接测试共用模型适配器。API 为一次调用启动一个 `apps/agent` 子进程。配置 `VEYOPS_AGENT_GO_BINARY` 时，每轮聊天中的每次模型调用均向 Go 申请一次性标识。Go 在事务中核对操作者、对话、资源选择、仍在执行的用户消息和当前策略。该标识仅在当前子进程的私有 IPC 上生效，须在 15 秒内发起一次上游请求。连接测试等无聊天轮次的入口使用 API 创建的本地标识。Agent 根据工具选项生成模型请求参数。API 将这些参数与本次选定的模型、提示词和可见工具一起发送到已校验的 Provider，独立设置字节上限和截止时间。只有 API 持有长期密钥并添加认证头。上游回显在进入子进程前经过检查，工具参数带有 Provider 密钥时整次调用失败。取消、子进程失联或超时会中止上游请求并释放子进程。
 
-在 API 环境设置 `VEYOPS_AI_AGENT_ENABLED=false` 并重启可停用模型进程。构建 API 时会一并编译 Agent，部署时保持 `apps/api/dist` 与 `apps/agent/dist` 的相对位置。
+在 API 环境设置 `VEYOPS_AI_AGENT_ENABLED=false` 并重启可停用模型进程。源码构建用 `npm run build` 单独生成 `apps/agent/dist`。发布物按需包含 Node 和 Agent。
 
 | API 与 Agent 组合 | 模型调用行为 |
 | --- | --- |

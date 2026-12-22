@@ -54,7 +54,8 @@
 
 ```bash
 npm ci
-npm run build -w apps/api
+npm run compat:build
+export NODE_PATH="$PWD/apps/api/node_modules"
 node tools/acceptance/project-catalog-performance.cjs
 ```
 
