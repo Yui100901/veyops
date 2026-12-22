@@ -5,6 +5,8 @@ import (
 	"maps"
 	"regexp"
 	"strings"
+
+	"github.com/Yui100901/veyops/internal/flowsteps"
 )
 
 // DraftFields is the editable project graph contract. A legacy flow may be
@@ -126,6 +128,19 @@ func dtoNodeIssue(n Object, field, message string) *Issue {
 }
 
 func checkSimplifiedFields(n Object) error {
+	step, reason := flowsteps.Resolve(n, nil)
+	if reason != "" {
+		return dtoNodeIssue(n, "stepVersion", reason)
+	}
+	if msg := step.CheckSettings(n, false); msg != "" {
+		return dtoNodeIssue(n, "settings", msg)
+	}
+	for _, v := range publicationMap(n["settings"]) {
+		if t, ok := v.(string); ok && hasPlainCredential(t) {
+			return dtoNodeIssue(n, "settings", "步骤参数不能包含明文凭据")
+		}
+	}
+
 	for _, field := range []string{"contract", "buildLocation", "sameHostRelease", "declaredPorts", "moduleId", "moduleVersion",
 		"inputDefaults", "environmentDefaults", "inputs", "outputs", "environmentSet", "registerArtifacts", "loadEnvironment"} {
 		if _, ok := n[field]; ok {

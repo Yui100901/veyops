@@ -58,6 +58,7 @@ import {
   SimplifiedStartSettings,
   SimplifiedText,
 } from './SimplifiedFlowSettings';
+import { StepFields, useStepCatalog, stepOf } from '../StepProvider';
 import { graphPaletteGroups, simplifiedModel, simplifiedNodeLabel } from '../simplified-flow';
 import './execution-graph-editor.css';
 
@@ -212,11 +213,31 @@ export function ProjectGraphEditor({
     setConnector(undefined);
     setFocusRequest(undefined);
   }, [insertedStartId]);
-  const catalog = useResource<GraphCatalog>(
-    canvas.model === simplifiedModel || context !== 'project'
-      ? null
-      : '/projects/' + project.id + '/execution-graph/catalog',
+  const catalog = useStepCatalog(
+    context === 'project' ? '/projects/' + project.id + '/execution-graph' : undefined,
   );
+  const steps = catalog.data?.steps;
+  const fields = steps?.filter(
+    (s, i) =>
+      s.editor === 'FIELDS' &&
+      !s.unavailable &&
+      !s.historical &&
+      steps.findIndex((x) => x.type === s.type) === i,
+  );
+  function paletteNode(kind: NodeType) {
+    const custom = fields?.find((s) => s.type === kind);
+    return custom
+      ? authoredNode({
+          type: kind,
+          id: graphKey('node'),
+          name: custom.label,
+          model: simplifiedModel,
+          stepVersion: custom.version,
+          settings: {},
+        })
+      : makeNode(kind, paletteModel);
+  }
+
   const triggers = useResource<TriggerRule[]>(
     templateRules || context !== 'project' || project.archived
       ? null
@@ -563,8 +584,8 @@ export function ProjectGraphEditor({
   function drop(payload: string, position: Position) {
     const kind = payload.startsWith('type:') ? (payload.slice(5) as NodeType) : undefined;
     const node =
-      kind && Object.hasOwn(graphNodeLabels, kind)
-        ? makeNode(kind, paletteModel)
+      kind && (Object.hasOwn(graphNodeLabels, kind) || fields?.some((s) => s.type === kind))
+        ? paletteNode(kind)
         : canvas.templates.find(({ id }) => payload === 'template:' + id);
     if (node) addNode(node, position);
   }
@@ -1013,6 +1034,8 @@ export function ProjectGraphEditor({
   }
 
   function paletteButton(type: NodeType) {
+    const step = steps?.find((s) => s.type === type);
+    if (steps && (!step || step.historical || step.unavailable)) return null;
     return (
       <button
         type="button"
@@ -1020,10 +1043,10 @@ export function ProjectGraphEditor({
         draggable
         className="graph-palette-node add-action"
         onDragStart={(event) => drag(event, 'type:' + type)}
-        onClick={() => addNode(makeNode(type, paletteModel))}
+        onClick={() => addNode(paletteNode(type))}
       >
         <Plus size={14} />
-        {simplifiedNodeLabel(type)}
+        {step?.editor === 'FIELDS' ? step.label : simplifiedNodeLabel(type)}
       </button>
     );
   }
@@ -1078,6 +1101,13 @@ export function ProjectGraphEditor({
             <details className="graph-palette-section">
               <summary>更多节点</summary>
               <div className="graph-palette-more">
+                {context === 'project' && (
+                  <div className="graph-palette-group">
+                    <h4>数据与日志</h4>
+                    {paletteButton('LOG')}
+                    {fields?.map((s) => paletteButton(s.type))}
+                  </div>
+                )}
                 {advancedNodeGroups.map(({ name, types }) => (
                   <div key={name} className="graph-palette-group">
                     <h4>{name}</h4>
@@ -1383,7 +1413,9 @@ export function ProjectGraphEditor({
               )}
             {simplified ? (
               <>
-                {isFunction ? (
+                {stepOf(catalog.data, inspected)?.editor === 'FIELDS' ? (
+                  <StepFields node={inspected} patch={canEdit ? patch : undefined} />
+                ) : isFunction && effectiveNodeType(inspected) !== 'LOG' ? (
                   <SimplifiedActionSettings
                     node={inspected}
                     project={project}
@@ -2138,6 +2170,8 @@ function changeOperation(
     environmentDefaults: undefined,
     moduleId: undefined,
     moduleVersion: undefined,
+    stepVersion: undefined,
+    settings: undefined,
     message: next.message,
     checkout: next.checkout,
     shell: next.shell,

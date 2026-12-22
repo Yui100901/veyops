@@ -7,7 +7,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode/utf16"
+
+	"github.com/Yui100901/veyops/internal/flowsteps"
 )
 
 var (
@@ -15,44 +16,10 @@ var (
 	publicationKey         = regexp.MustCompile("^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 	publicationArtifactKey = regexp.MustCompile("^[A-Z][A-Z0-9_]{0,63}$")
 	publicationImagePart   = regexp.MustCompile("^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$")
-	publicationAbsolute    = regexp.MustCompile("^[A-Za-z]:")
 )
 
-func hasPathControl(s string) bool {
-	return strings.ContainsFunc(s, func(r rune) bool { return r < 32 || r == 127 })
-}
-
-func publicationRef(ref Object) bool {
-	name := str(ref, "value")
-	switch ref["kind"] {
-	case "COMMIT":
-		return publicationSHA.MatchString(name)
-	case "BRANCH", "TAG":
-	default:
-		return false
-	}
-	if name == "" || len(utf16.Encode([]rune(name))) > 255 || name == "@" || name[0] == '-' || strings.HasSuffix(name, ".") || strings.Contains(name, "..") || strings.Contains(name, "@{") || strings.ContainsAny(name, " ~^:?*[\\]") || hasPathControl(name) {
-		return false
-	}
-	for _, part := range strings.Split(name, "/") {
-		if part == "" || part[0] == '.' || strings.HasSuffix(part, ".lock") {
-			return false
-		}
-	}
-	return true
-}
-
-func safePublicationRelative(s string) bool {
-	return s != "" && !strings.HasPrefix(s, "/") && !publicationAbsolute.MatchString(s) && !strings.Contains(s, "\\") && !slices.Contains(strings.Split(s, "/"), "..") && !hasPathControl(s)
-}
-
-func publicationPath(s string) bool {
-	s = strings.TrimSpace(s)
-	return s == "" || safePublicationRelative(s)
-}
-
 func publicationFile(s string) bool {
-	return safePublicationRelative(s) && path.Clean(s) != "." && !strings.HasSuffix(s, "/") && !slices.Contains(strings.Split(strings.ToLower(s), "/"), ".git")
+	return flowsteps.SafeRelative(s) && path.Clean(s) != "." && !strings.HasSuffix(s, "/") && !slices.Contains(strings.Split(strings.ToLower(s), "/"), ".git")
 }
 
 func publicationEnvironment(flow, start Object, sources map[string]bool) (map[string]bool, Object) {

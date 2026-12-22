@@ -160,7 +160,32 @@ export interface GraphModule {
   inputs: GraphField[];
   outputs: GraphField[];
 }
+export interface StepField {
+  key: string;
+  label: string;
+  type: string;
+  required?: boolean;
+  sensitive?: boolean;
+}
+export interface StepDescriptor {
+  type: GraphNode['type'];
+  version: number;
+  provider: string;
+  label: string;
+  editor: string;
+  inputs: StepField[];
+  outputs: StepField[];
+  resources: string[];
+  modules: string[];
+  permissions: string[];
+  effect: string;
+  recovery: string;
+  timeoutSeconds: number;
+  historical?: boolean;
+  unavailable?: string;
+}
 export interface GraphCatalog {
+  steps?: StepDescriptor[];
   fieldTypes: Record<GraphFieldType, string>;
   inputPresets: GraphField[];
   outputPresets: GraphField[];
@@ -283,6 +308,8 @@ export type GraphEnvironmentSetSummary = { id: string; name: string; revision: n
 type GraphComparisonSource = { parameterKey?: string; targetFact?: 'OS' | 'PACKAGE_MANAGER' };
 
 export interface GraphNode {
+  stepVersion?: number;
+  settings?: Record<string, string | number | boolean>;
   id: string;
   type: keyof typeof graphNodeLabels;
   model?: typeof simplifiedModel;
@@ -335,7 +362,7 @@ export function effectiveNodeType(node: Pick<GraphNode, 'type' | 'operation'>) {
 }
 
 export function graphNodeTypeLabel(node: Pick<GraphNode, 'type' | 'operation'>) {
-  return graphNodeLabels[effectiveNodeType(node)];
+  return graphNodeLabels[effectiveNodeType(node)] ?? effectiveNodeType(node);
 }
 
 export function graphNodeFamily(node: Pick<GraphNode, 'type'>) {

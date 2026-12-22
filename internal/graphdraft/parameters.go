@@ -6,12 +6,14 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/Yui100901/veyops/internal/flowsteps"
 )
 
 var inputSecret = regexp.MustCompile(`(?i)(?:token|passwd|password|secret|api[_-]?key|authorization)[[:space:]]*[:=][[:space:]]*[^[:space:]]+`)
 
 func unsafeInput(v string) bool {
-	return hasPlainCredential(v) || inputSecret.MatchString(v) || hasPathControl(v)
+	return hasPlainCredential(v) || inputSecret.MatchString(v) || flowsteps.HasPathControl(v)
 }
 
 func reservedParameter(key string) bool {

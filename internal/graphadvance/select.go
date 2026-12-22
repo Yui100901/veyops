@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Yui100901/veyops/internal/flowruntime"
+	"github.com/Yui100901/veyops/internal/flowsteps"
 	"github.com/google/uuid"
 )
 
@@ -45,6 +46,7 @@ func seconds(v any, max int64) int64 {
 type route struct {
 	commands *commandSet
 	flowruntime.Selection
+	steps   map[string]flowsteps.Step
 	nodes   map[string]object
 	edges   []flowruntime.Edge
 	matches map[string]string
@@ -87,12 +89,17 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 	if commands == nil && (!empty(obj(simple["finish"])["images"]) || !empty(simple["pathArtifacts"]) || !empty(simple["artifactInputs"]) || !empty(obj(simple["finish"])["artifacts"]) || !empty(obj(simple["finish"])["pathArtifactDefinitionIds"])) {
 		return nil, ErrUnsupported
 	}
-	r := &route{commands: commands, nodes: map[string]object{}, matches: map[string]string{}, simple: simple != nil}
+	r := &route{steps: map[string]flowsteps.Step{}, commands: commands, nodes: map[string]object{}, matches: map[string]string{}, simple: simple != nil}
 	var nodes []flowruntime.Node
 	for _, value := range list(flow["nodes"]) {
 		node := obj(value)
 		kind, id := text(node["type"]), text(node["id"])
-		switch kind {
+		step, reason := flowsteps.Resolve(node, nil)
+		if reason != "" || step.CheckSettings(node, true) != "" {
+			return nil, ErrUnsupported
+		}
+		r.steps[id] = step
+		switch step.Handler {
 		case "START":
 			start := obj(node["start"])
 			if commands == nil && (!empty(start["artifacts"]) || start["workspaceRebuild"] == true) {
@@ -135,7 +142,7 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 			if !resuming || text(node["flowId"]) == "" || !empty(node["outputs"]) {
 				return nil, ErrUnsupported
 			}
-		case "LOG", "PARALLEL", "JOIN", "SHELL", "CHECK", "BUILD", "CHECKOUT":
+		case "LOG", "PARALLEL", "JOIN", "REMOTE", "PURE":
 		default:
 			return nil, ErrUnsupported
 		}

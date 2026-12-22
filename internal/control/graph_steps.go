@@ -1,0 +1,51 @@
+package control
+
+import (
+	"encoding/json"
+	"fmt"
+
+	"github.com/Yui100901/veyops/internal/flowsteps"
+	"github.com/Yui100901/veyops/internal/graphdraft"
+)
+
+func (q *request) graphStepCatalog() (any, error) {
+	if _, err := q.graphRow(); err != nil {
+		return nil, err
+	}
+	var catalog object
+	if err := json.Unmarshal(graphdraft.Catalog, &catalog); err != nil {
+		return nil, err
+	}
+	catalog["steps"] = flowsteps.Catalog(q.api.Plan.Has)
+	return catalog, nil
+}
+
+// On edit/publication check the whole canvas, including reusable nodes. On
+// launch only the selected compiled flow is in scope. Historical definitions
+// and disabled modules remain readable and are never rewritten here.
+func (q *request) stepIssues(scope object, launch bool) []object {
+	var issues []object
+	for _, group := range []string{"nodes", "templates"} {
+		for _, raw := range items(scope[group]) {
+			n := obj(raw)
+			step, reason := flowsteps.Resolve(n, q.api.Plan.Has)
+			fieldID := "stepVersion"
+			if reason == "" && launch {
+				if step.Historical {
+					reason = "请移除旧受管发布节点，使用命令节点设置部署和检查"
+				} else if msg := step.CheckSettings(n, true); msg != "" {
+					reason = msg
+					fieldID = "settings"
+				}
+			}
+			if reason != "" {
+				issue := object{"fieldSection": "execution", "fieldId": fieldID, "nodeId": n["id"], "severity": "ERROR", "message": fmt.Sprintf("「%s」 · %s", n["name"], reason)}
+				if scope["id"] != nil {
+					issue["flowId"] = scope["id"]
+				}
+				issues = append(issues, issue)
+			}
+		}
+	}
+	return issues
+}

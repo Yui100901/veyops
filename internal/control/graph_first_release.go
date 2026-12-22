@@ -126,6 +126,9 @@ func (q *request) firstGraphRelease() (any, error) {
 	}
 	canvas := obj(def["canvas"])
 	applyFirstGraphRelease(canvas, roles, b, artifact, kind)
+	if issues := q.stepIssues(canvas, false); len(issues) > 0 {
+		return nil, graphCandidateRejected(issues[0])
+	}
 	def, err = graphdraft.Compile(canvas, false)
 	if err != nil {
 		return nil, graphIssue(err)

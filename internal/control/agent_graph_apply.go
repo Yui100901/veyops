@@ -122,6 +122,9 @@ func (q *request) applyAgentGraph() (any, error) {
 	if err != nil {
 		return nil, graphIssue(err)
 	}
+	if issues := q.stepIssues(merged, false); len(issues) > 0 {
+		return nil, graphCandidateRejected(issues[0])
+	}
 	def, err := graphdraft.Compile(merged, false)
 	if err != nil {
 		return nil, graphIssue(err)

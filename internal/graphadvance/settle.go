@@ -10,6 +10,7 @@ import (
 
 	"github.com/Yui100901/veyops/internal/flowjoin"
 	"github.com/Yui100901/veyops/internal/flowruntime"
+	"github.com/Yui100901/veyops/internal/flowsteps"
 )
 
 // Match the task log filter for graph-authored messages and node names.
@@ -212,8 +213,21 @@ func (run *execution) step(ctx context.Context, tx *sql.Tx, n *nodeRun, now int6
 	var log string
 	var out object
 	var evidence *string
-	switch n.kind {
-	case "SHELL", "CHECK", "BUILD", "CHECKOUT":
+	step := plan.steps[n.key]
+	switch step.Handler {
+	case "PURE":
+		result, err := step.Pure(obj(def["settings"]))
+		if err != nil || flowsteps.Check(step.Outputs, result, true) != "" {
+			return n.write(ctx, tx, "FAILED", "步骤未返回约定的结果。", nil, at, at, nil)
+		}
+		for _, v := range result {
+			if s, ok := v.(string); ok && privateValue.MatchString(s) {
+				return n.write(ctx, tx, "FAILED", "输出包含敏感内容。", nil, at, at, nil)
+			}
+		}
+		out = result
+		log = step.Label + "已完成。"
+	case "REMOTE":
 		return run.enqueueCommand(ctx, tx, n, now, false)
 	case "START":
 		log = "执行流已开始"

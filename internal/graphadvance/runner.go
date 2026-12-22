@@ -19,8 +19,9 @@ import (
 const active = "'QUEUED','WAITING','RUNNING','CANCEL_REQUESTED'"
 
 type Runner struct {
-	Wake func()
-	db   *store.Store
+	HasModule func(string) bool
+	Wake      func()
+	db        *store.Store
 	// Guard fences the transaction with the embedded worker's current lease.
 	Guard    func(context.Context, *sql.Tx) error
 	now      func() int64
@@ -341,6 +342,11 @@ func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project strin
 	run.route, err = routing(flow, snapshot, true)
 	if err != nil {
 		return nil, err
+	}
+	for _, step := range run.route.steps {
+		if step.Missing(r.HasModule) != "" {
+			return nil, ErrUnsupported
+		}
 	}
 	if program := run.route.commands; program != nil {
 		run.marker = text(snapshot["commandToken"])

@@ -89,6 +89,9 @@ func (q *request) currentRunPublication(in graphStart, replay bool) (*controlRun
 	if flow["model"] != "FLOW_V2" || at(def, "canvas", "model") != "FLOW_V2" {
 		return nil, reject(409, "此执行流使用旧版编排，请发布简化执行链（FLOW_V2）后运行")
 	}
+	if issues := q.stepIssues(flow, true); len(issues) > 0 {
+		return nil, graphCandidateRejected(issues[0])
+	}
 	// Older publications may predate the name check. Reject them before
 	// writing flow_name or a node name to a PostgreSQL text column.
 	if strings.ContainsRune(field(flow, "name"), 0) {
@@ -97,10 +100,6 @@ func (q *request) currentRunPublication(in graphStart, replay bool) (*controlRun
 	for _, n := range items(flow["nodes"]) {
 		if strings.ContainsRune(field(obj(n), "name"), 0) {
 			return nil, reject(400, "节点名称不能包含空字符")
-		}
-		switch at(n, "type") {
-		case "APPROVAL", "DEPLOY_ARTIFACT", "ROLLBACK_ARTIFACT", "HEALTH_CHECK":
-			return nil, reject(400, "请移除旧受管发布节点，使用命令节点设置部署和检查")
 		}
 	}
 	return &controlRunPlan{flow: flow, graphID: field(graph, "id")}, nil
@@ -165,11 +164,6 @@ func (q *request) controlSource(in graphStart, publication *controlRunPlan) (*co
 		return nil, reject(400, "请按服务器预览已配置的执行目标")
 	}
 	for _, n := range nodes {
-		switch at(n, "type") {
-		case "START", "END", "LOG", "DELAY", "PARALLEL", "JOIN", "CONDITION", "SWITCH", "SHELL", "CHECK", "BUILD", "CHECKOUT", "SOURCE_REVIEW":
-		default:
-			return nil, controlRunUnavailable()
-		}
 		for _, kind := range []string{"condition", "switch", "branch"} {
 			if f := at(n, kind, "targetFact"); f != nil && (flow["model"] != "FLOW_V2" || f != "OS" && f != "PACKAGE_MANAGER" || at(n, kind, "parameterKey") != nil || at(n, kind, "key") != nil || at(n, "type") != "CONDITION" && at(n, "type") != "SWITCH") {
 				return nil, reject(400, "系统信息条件只能选择系统或软件包管理器作为比较来源")

@@ -1,3 +1,4 @@
+import { StepFields } from '../StepProvider';
 import { RunExecutionEvidence, type ExecutionEvidence } from './RunExecutionEvidence';
 import { DeploymentOutcome, type DeploymentResult } from '../../access/DeploymentOutcome';
 import { ParameterReceipt } from '../EntryParameters';
@@ -925,6 +926,9 @@ export function ExecutionGraphRunDetails({
                           </div>
                           <Status value={n.status} />
                         </header>
+                        {nodeDefinition?.stepVersion && (
+                          <StepFields node={nodeDefinition} output={n.output} />
+                        )}
                         {(n.startedAt != null || n.finishedAt != null) && (
                           <div className="graph-node-actions field-note">
                             {n.startedAt != null && <span>开始 {formatTime(n.startedAt)}</span>}

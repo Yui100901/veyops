@@ -54,6 +54,9 @@ func (q *request) compileGraphCandidate(definition object, checkResources bool) 
 	if err != nil {
 		return nil, graphdraft.PublicationIssues(err), nil
 	}
+	if issues := q.stepIssues(canvas, false); len(issues) > 0 {
+		return nil, issues, nil
+	}
 	if !checkResources {
 		return compiled, nil, nil
 	}

@@ -264,6 +264,7 @@ func serve(ctx context.Context, standalone bool) error {
 			if standalone {
 				if plan.Has("flows") {
 					api.GraphRunner = graphadvance.New(writer)
+					api.GraphRunner.HasModule = plan.Has
 					api.GraphRunner.Wake = worker.Wake
 					api.GraphRunner.Guard = queue.CheckOwner
 					scans.add("GraphTick", &worker.Maintenance, time.Second, func(ctx context.Context, _ int64) error { return api.GraphRunner.Tick(ctx) })

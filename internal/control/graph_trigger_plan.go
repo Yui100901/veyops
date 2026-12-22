@@ -58,6 +58,9 @@ func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (gra
 	if err != nil {
 		return in, nil, "", err
 	}
+	if issues := q.stepIssues(flow, true); len(issues) > 0 {
+		return in, nil, "", graphCandidateRejected(issues[0])
+	}
 	if mappings := obj(r.cfg["parameterMappings"]); len(mappings) > 0 {
 		parameters, err := triggerArtifactParameters(flow, mappings)
 		if err != nil {

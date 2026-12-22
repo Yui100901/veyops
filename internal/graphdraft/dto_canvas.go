@@ -1,5 +1,7 @@
 package graphdraft
 
+import "github.com/Yui100901/veyops/internal/flowsteps"
+
 // GraphField and the legacy action shapes are also needed for validating
 // historical definitions supplied without a canvas. They do not re-enable
 // legacy port bindings on a FLOW_V2 draft.
@@ -70,11 +72,18 @@ var dtoDeploy = dtoObject("", dtoFields{
 	"composeFilePath": dtoText(0, 300), "startCommand": dtoCommand, "stopCommand": dtoCommand, "healthCheckCommand": dtoCommand,
 })
 
-var dtoOperation = dtoOneOf("LOG", "CHECKOUT", "LOAD_ENV", "SHELL", "CHECK", "BUILD", "REGISTER_ARTIFACT",
-	"DEPLOY_ARTIFACT", "ROLLBACK_ARTIFACT", "HEALTH_CHECK", "SOURCE_REVIEW", "DELAY", "APPROVAL", "PARALLEL", "JOIN", "FLOW_CALL")
+func dtoOperation(v any) *Issue {
+	name, _ := v.(string)
+	if dtoReservedNodeType(v) == nil || !flowsteps.Known(name) {
+		return &Issue{Message: "不在允许的选项中"}
+	}
+	return nil
+}
+
 var dtoReservedNodeType = dtoOneOf("START", "END", "CONDITION", "SWITCH", "FUNCTION")
 
 var dtoNode = dtoObject("id name type", dtoFields{
+	"settings": dtoRecord, "stepVersion": dtoInt(1, 2147483647),
 	"id": dtoID, "name": dtoName, "model": dtoModel, "referenceName": dtoReference,
 	"type": func(v any) *Issue {
 		if dtoReservedNodeType(v) == nil {

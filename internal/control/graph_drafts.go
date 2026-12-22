@@ -163,6 +163,9 @@ func (q *request) saveGraph() (any, error) {
 	if e != nil {
 		return nil, e
 	}
+	if issues := q.stepIssues(canvas, false); len(issues) > 0 {
+		return nil, graphCandidateRejected(issues[0])
+	}
 	def, e := graphdraft.Compile(canvas, false)
 	if e != nil {
 		return nil, graphIssue(e)
@@ -190,6 +193,9 @@ func (q *request) saveGraph() (any, error) {
 		old, e := unmarshalGraph(field(row, "draft_json"))
 		if e != nil {
 			return nil, e
+		}
+		if issues := q.stepIssues(obj(old["canvas"]), false); len(issues) > 0 {
+			return nil, graphCandidateRejected(issues[0])
 		}
 		changed := !layout || !reflect.DeepEqual(old, def)
 		if changed {
@@ -259,6 +265,9 @@ func (q *request) expandGraph() (any, error) {
 		}
 	}
 	out, e := graphdraft.Template(field(b, "templateId"), kind, id)
+	if issues := q.stepIssues(obj(out["canvas"]), false); e == nil && len(issues) > 0 {
+		return nil, graphCandidateRejected(issues[0])
+	}
 	return out, graphIssue(e)
 }
 func (a *API) graphDraftRoutes(r chi.Router) {
@@ -289,7 +298,7 @@ func (a *API) graphDraftRoutes(r chi.Router) {
 		}
 		return presentDraft(row)
 	})
-	a.direct(r, "GET", graphPrefix+"/catalog", 200, signed, func(q *request) (any, error) { _, e := q.graphRow(); return graphdraft.Catalog, e })
+	a.direct(r, "GET", graphPrefix+"/catalog", 200, signed, (*request).graphStepCatalog)
 	for _, detail := range []bool{false, true} {
 		path := "/versions"
 		if detail {

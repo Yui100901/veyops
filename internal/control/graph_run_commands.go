@@ -34,7 +34,9 @@ func (a *API) graphRunner() *graphadvance.Runner {
 	if a.GraphRunner != nil {
 		return a.GraphRunner
 	}
-	return graphadvance.New(a.Database)
+	r := graphadvance.New(a.Database)
+	r.HasModule = a.Plan.Has
+	return r
 }
 
 // A session can expire or be revoked while the HTTP body is arriving.
