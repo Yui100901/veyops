@@ -46,7 +46,8 @@ async function processHost(binary, env, hosts) {
   };
 }
 async function lab(root, config, work) {
-  return withPeer(async ({ address }, trust) => {
+  return withPeer(async (peer, trust) => {
+    const { address } = peer;
     const bin = process.env.MQTT_LAB || join(root, 'mqttlab');
     if (!process.env.MQTT_LAB) execFileSync('go', ['build', '-o', bin, './tools/platform/mqttlab']);
     const hosts = new Set();
@@ -58,7 +59,7 @@ async function lab(root, config, work) {
       LAB_HOST: 'peer.invalid',
       LAB_CONFIG: JSON.stringify(config),
     };
-    for (const k of ['platform', 'lamp-a', 'lamp-b'])
+    for (const k of ['platform', 'lamp-a', 'lamp-b', 'sensor-a', 'sensor-b'])
       env['LAB_' + k] = randomBytes(20).toString('hex');
     const run = (opts) => processHost(bin, opts, hosts);
     const start = async () => {
@@ -96,6 +97,7 @@ async function lab(root, config, work) {
       const broker = await start();
       await work({
         broker,
+        peer,
         start,
         open,
         topic,
