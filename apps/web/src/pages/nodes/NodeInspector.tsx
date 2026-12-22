@@ -5,6 +5,7 @@ import { Confirm, ErrorBanner, Loading, RefreshButton } from '../../components';
 import { SingleControl } from './NodeActions';
 import { RelatedResources } from '../../ResourceReferences';
 import { NodeReports } from './NodeReports';
+import { NodeRoutes } from './NodeRoutes';
 import { NodeAccess } from './NodeAccess';
 import { BindingEditor, BindingList } from './Bindings';
 import { NodeForm, type Upgrade } from './NodeForm';
@@ -289,8 +290,19 @@ export function NodeInspector({
                 : undefined
             }
           />
+          {editAllowed && node.bindings.length > 0 && (
+            <NodeRoutes
+              key={node.revision}
+              node={node}
+              refresh={() => {
+                void detail.reload();
+                reload();
+              }}
+            />
+          )}
           {editAllowed && node.typeId !== 'server' && node.bindings.length > 0 && (
             <NodeAccess
+              key={node.bindings.map((b) => b.protocol).join(',')}
               node={node}
               refresh={() => {
                 void detail.reload();

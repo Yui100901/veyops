@@ -10,18 +10,19 @@ import (
 )
 
 type nodeCapability struct {
-	ID         string      `json:"id"`
-	Version    int         `json:"version"`
-	Name       string      `json:"name"`
-	State      string      `json:"state"`
-	Direction  string      `json:"direction"`
-	Adapter    string      `json:"adapter"`
-	Permission string      `json:"permission"`
-	Batch      bool        `json:"batch"`
-	Fields     []nodeField `json:"fields"`
-	Result     []nodeField `json:"result"`
-	Builtin    bool        `json:"builtin"`
-	Revision   int64       `json:"revision"`
+	Policy     capabilityPolicy `json:"policy"`
+	ID         string           `json:"id"`
+	Version    int              `json:"version"`
+	Name       string           `json:"name"`
+	State      string           `json:"state"`
+	Direction  string           `json:"direction"`
+	Adapter    string           `json:"adapter"`
+	Permission string           `json:"permission"`
+	Batch      bool             `json:"batch"`
+	Fields     []nodeField      `json:"fields"`
+	Result     []nodeField      `json:"result"`
+	Builtin    bool             `json:"builtin"`
+	Revision   int64            `json:"revision"`
 }
 type nodeTemplate struct {
 	ID           string              `json:"id"`
@@ -38,7 +39,7 @@ type nodeTemplate struct {
 }
 
 func (q *request) nodeCapabilities(id string, version int) ([]nodeCapability, error) {
-	query := `select id,version,name,state,direction,adapter,permission,batch,fields_json,result_json,builtin,revision from node_capabilities`
+	query := `select id,version,name,state,direction,adapter,permission,batch,fields_json,result_json,builtin,revision,policy_json from node_capabilities`
 	var args []any
 	if id != "" {
 		query += " where id=? and version=?"
@@ -52,12 +53,15 @@ func (q *request) nodeCapabilities(id string, version int) ([]nodeCapability, er
 	out := []nodeCapability{}
 	for rows.Next() {
 		var c nodeCapability
-		var fs, rs string
+		var fs, rs, policy string
 		var batch, builtin int
-		if err = rows.Scan(&c.ID, &c.Version, &c.Name, &c.State, &c.Direction, &c.Adapter, &c.Permission, &batch, &fs, &rs, &builtin, &c.Revision); err != nil {
+		if err = rows.Scan(&c.ID, &c.Version, &c.Name, &c.State, &c.Direction, &c.Adapter, &c.Permission, &batch, &fs, &rs, &builtin, &c.Revision, &policy); err != nil {
 			return nil, err
 		}
 		c.Builtin = builtin == 1
+		if err = c.readPolicy(policy); err != nil {
+			return nil, err
+		}
 		c.Batch = batch == 1
 		if err = json.Unmarshal([]byte(fs), &c.Fields); err != nil {
 			return nil, err
@@ -169,6 +173,7 @@ func nodeRevision(o object, actual int64) error {
 }
 
 func (a *API) nodeCatalogRoutes(r chi.Router) {
+	a.nodeRouteHandlers(r)
 	a.route(r, "GET", "node-categories", 200, signed, signedSnapshot(func(q *request) (any, error) {
 		rows, e := q.rows("select id,name,builtin,revision from node_categories order by name,id")
 		for _, v := range rows {
@@ -438,7 +443,7 @@ func saveNodeCapability(q *request) (any, error) {
 	if e := q.graphLock(); e != nil {
 		return nil, e
 	}
-	o, e := q.nodeBody("id", "version", "name", "state", "direction", "adapter", "permission", "batch", "fields", "result", "expectedRevision")
+	o, e := q.nodeBody("id", "version", "name", "state", "direction", "adapter", "permission", "batch", "fields", "result", "policy", "expectedRevision")
 	if e != nil {
 		return nil, e
 	}
@@ -463,6 +468,12 @@ func saveNodeCapability(q *request) (any, error) {
 	if _, ok := o["result"]; ok {
 		c.Result = nil
 	}
+	if raw, ok := o["policy"]; ok {
+		if obj(raw) == nil {
+			return nil, reject(400, "策略需为对象")
+		}
+		c.Policy = capabilityPolicy{}
+	}
 	if e = nodeDecode(o, &c); e != nil {
 		return nil, e
 	}
@@ -470,14 +481,20 @@ func saveNodeCapability(q *request) (any, error) {
 	if !validNodeKey(c.ID) || !validText(c.Name, 1, 100) || !slices.Contains([]string{"DRAFT", "PUBLISHED", "DISABLED"}, c.State) || create && c.State == "DISABLED" || c.Fields == nil || c.Result == nil {
 		return nil, reject(400, "能力标识、名称、状态或结构无效")
 	}
+	if c.Adapter == "" {
+		c.Adapter = "INSTANCE"
+	}
+	if e = c.validatePolicy(); e != nil {
+		return nil, e
+	}
 	switch c.Direction {
 	case "ACTION":
-		if c.Adapter != "GATEWAY" || (c.Permission != "ADMIN" && c.Permission != "OPERATOR") {
-			return nil, reject(400, "控制动作须绑定受管网关及执行角色")
+		if c.Adapter != "INSTANCE" && c.Adapter != "GATEWAY" || (c.Permission != "ADMIN" && c.Permission != "OPERATOR") {
+			return nil, reject(400, "控制动作需指定执行角色，线路在实例上配置")
 		}
 	case "REPORT":
-		if c.Adapter != "HTTPS" || c.Permission != "DEVICE" || c.Batch || len(c.Result) > 0 || len(c.Fields) == 0 {
-			return nil, reject(400, "上报须使用 HTTPS 设备身份，不能设置批量控制或动作结果")
+		if c.Adapter != "INSTANCE" && c.Adapter != "HTTPS" || c.Permission != "DEVICE" || c.Batch || len(c.Result) > 0 || len(c.Fields) == 0 {
+			return nil, reject(400, "上报须使用设备身份，不能设置批量控制或动作结果")
 		}
 	default:
 		return nil, reject(400, "未知能力方向")
@@ -492,11 +509,11 @@ func saveNodeCapability(q *request) (any, error) {
 		if e = q.nextNodeVersion("capability", c.ID, c.Version); e != nil {
 			return nil, e
 		}
-		_, e = q.exec(`insert into node_capabilities(id,version,name,state,direction,adapter,permission,batch,fields_json,result_json)
-         values(?,?,?,?,?,?,?,?,?,?)`, c.ID, c.Version, c.Name, c.State, c.Direction, c.Adapter, c.Permission, nodeBit(c.Batch), encode(c.Fields), encode(c.Result))
+		_, e = q.exec(`insert into node_capabilities(id,version,name,state,direction,adapter,permission,batch,fields_json,result_json,policy_json)
+         values(?,?,?,?,?,?,?,?,?,?,?)`, c.ID, c.Version, c.Name, c.State, c.Direction, c.Adapter, c.Permission, nodeBit(c.Batch), encode(c.Fields), encode(c.Result), encode(c.Policy))
 	} else {
-		_, e = q.exec(`update node_capabilities set name=?,state=?,direction=?,adapter=?,permission=?,batch=?,fields_json=?,result_json=?,revision=revision+1 where id=? and version=?`,
-			c.Name, c.State, c.Direction, c.Adapter, c.Permission, nodeBit(c.Batch), encode(c.Fields), encode(c.Result), c.ID, c.Version)
+		_, e = q.exec(`update node_capabilities set name=?,state=?,direction=?,adapter=?,permission=?,batch=?,fields_json=?,result_json=?,policy_json=?,revision=revision+1 where id=? and version=?`,
+			c.Name, c.State, c.Direction, c.Adapter, c.Permission, nodeBit(c.Batch), encode(c.Fields), encode(c.Result), encode(c.Policy), c.ID, c.Version)
 	}
 	if e != nil {
 		return nil, e

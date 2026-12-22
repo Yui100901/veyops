@@ -141,6 +141,17 @@ func (q *request) planNodeAction(intent nodeActionIntent) (nodeActionPlan, error
 	if !q.canControlNode(nodeBinding{nodeCapability: c, Enabled: true}) {
 		return p, reject(403, "无权执行此动作")
 	}
+	if !c.Builtin {
+		if c.Policy.Approval == "INDEPENDENT" {
+			return p, reject(403, "此动作要求独立审批")
+		}
+		if intent.RetryOf != "" && c.Policy.Retry != "MANUAL_FAILED" {
+			return p, reject(403, "该动作禁止重试")
+		}
+		if intent.Policy.ReceiptTimeout > c.Policy.Timeout {
+			return p, reject(400, "回执时限超出能力版本限制")
+		}
+	}
 	p.Name = c.Name
 	if c.Builtin {
 		p.Kind = "COMMAND"
@@ -257,8 +268,25 @@ func (q *request) actionIdentities(ids []string, ref nodeCapabilityRef) ([]nodeA
 		return nil, e
 	}
 	byID := map[string]nodeActionIdentity{}
+	routes, err := q.channelRoutes(ids)
+	if err != nil {
+		return nil, err
+	}
 	checked := map[string]bool{}
 	for _, r := range rows {
+		if links := routes[field(r, "id")][ref.ID]; len(links) > 0 {
+			if len(links) != 2 || links[0].Purpose != "DISPATCH" || links[1].Purpose != "RECEIPT" {
+				return nil, actionConflict("TARGET_NOT_READY", "线路不完整", nil)
+			}
+			for _, v := range links {
+				if _, ok := q.api.protocol(v.Protocol); !ok || !v.Enabled || v.Version != ref.Version {
+					return nil, actionConflict("TARGET_NOT_READY", "线路已变化", nil)
+				}
+			}
+			send, receipt := links[0], links[1]
+			byID[field(r, "id")] = nodeActionIdentity{send.Endpoint, send.External, send.credential, receipt.Revision, tokenHash(encode([]any{r, links, send.nonce, receipt.nonce}))}
+			continue
+		}
 		cred := field(r, "credential_id")
 		if ref.ID != "server.exec" {
 

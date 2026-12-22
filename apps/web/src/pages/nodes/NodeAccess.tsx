@@ -16,7 +16,7 @@ export function NodeAccess({ node, refresh }: Props) {
   const path = '/nodes/' + node.id;
   const current = useResource<Access>(path + '/access');
   const gateways = useResource<Gateway[]>(
-    node.bindings.some((b) => b.adapter === 'GATEWAY') ? '/node-gateways' : null,
+    node.bindings.some((b) => b.protocol === 'GATEWAY') ? '/node-gateways' : null,
   );
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -128,7 +128,7 @@ export function NodeAccess({ node, refresh }: Props) {
           </div>
         </Modal>
       )}
-      {view && (bound || node.bindings.some((b) => b.adapter === 'GATEWAY')) && (
+      {view && (bound || node.bindings.some((b) => b.protocol === 'GATEWAY')) && (
         <div className="node-field-box">
           <div className="node-field-grid">
             <Field label="控制网关">
@@ -187,48 +187,54 @@ export function NodeAccess({ node, refresh }: Props) {
         </div>
       )}
       {view &&
-        node.bindings.map((b) => {
-          const identity = byVersion(view.identities, b);
-          const valid = identity?.status === 'ACTIVE';
-          const report = b.direction === 'REPORT';
-          const label = report ? '上报' : '回执';
-          const g = gateways.data?.find((v) => v.id === bound?.gatewayId);
-          const missing = !report && (!g || !activeGateway(g) || !byVersion(g.operations, b));
-          const disabled =
-            blocked || node.state !== 'ACTIVE' || !b.enabled || b.state !== 'PUBLISHED' || missing;
-          return (
-            <div className="node-binding node-line" key={refKey(b)}>
-              <div>
-                <strong>
-                  {b.name} · {label}身份
-                </strong>
-                <p className="node-dim">
-                  {valid ? '已发放 · 修订 ' + identity.revision : identity ? '已停用' : '未发放'} ·{' '}
-                  {report ? '直接 HTTPS 上报' : missing ? '需绑定允许该动作的网关' : refKey(b)}
-                </p>
-              </div>
-              <div className="node-actions">
-                <button
-                  className="button small secondary"
-                  disabled={disabled}
-                  onClick={() => request(b, valid ? 'ROTATE' : 'ISSUE')}
-                >
-                  {valid ? '轮换' : '发放'}
-                  {label}令牌
-                </button>
-                {valid && (
+        node.bindings
+          .filter((b) => b.protocol === 'GATEWAY' || b.protocol === 'HTTPS')
+          .map((b) => {
+            const identity = byVersion(view.identities, b);
+            const valid = identity?.status === 'ACTIVE';
+            const report = b.direction === 'REPORT';
+            const label = report ? '上报' : '回执';
+            const g = gateways.data?.find((v) => v.id === bound?.gatewayId);
+            const missing = !report && (!g || !activeGateway(g) || !byVersion(g.operations, b));
+            const disabled =
+              blocked ||
+              node.state !== 'ACTIVE' ||
+              !b.enabled ||
+              b.state !== 'PUBLISHED' ||
+              missing;
+            return (
+              <div className="node-binding node-line" key={refKey(b)}>
+                <div>
+                  <strong>
+                    {b.name} · {label}身份
+                  </strong>
+                  <p className="node-dim">
+                    {valid ? '已发放 · 修订 ' + identity.revision : identity ? '已停用' : '未发放'}{' '}
+                    · {report ? '直接 HTTPS 上报' : missing ? '需绑定允许该动作的网关' : refKey(b)}
+                  </p>
+                </div>
+                <div className="node-actions">
                   <button
-                    className="text-button"
-                    disabled={blocked}
-                    onClick={() => request(b, 'DISABLE')}
+                    className="button small secondary"
+                    disabled={disabled}
+                    onClick={() => request(b, valid ? 'ROTATE' : 'ISSUE')}
                   >
-                    停用{label}令牌
+                    {valid ? '轮换' : '发放'}
+                    {label}令牌
                   </button>
-                )}
+                  {valid && (
+                    <button
+                      className="text-button"
+                      disabled={blocked}
+                      onClick={() => request(b, 'DISABLE')}
+                    >
+                      停用{label}令牌
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
-          );
-        })}
+            );
+          })}
     </section>
   );
 }

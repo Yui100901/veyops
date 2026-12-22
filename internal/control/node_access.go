@@ -20,7 +20,7 @@ func (q *request) canControlNode(b nodeBinding) bool {
 		if b.ID != "server.exec" || b.Version != 1 || b.Adapter != "SSH" {
 			return false
 		}
-	} else if b.Adapter != "GATEWAY" || !validNodeKey(b.ID) {
+	} else if !validNodeKey(b.ID) || b.Policy.Approval == "INDEPENDENT" {
 		return false
 	}
 	return q.user.Role == "ADMIN" || q.user.Role == "OPERATOR" && b.Permission == "OPERATOR"

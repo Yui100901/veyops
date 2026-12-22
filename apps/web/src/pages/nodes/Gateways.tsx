@@ -44,7 +44,7 @@ function GatewayEditor({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const allowed = catalog.capabilities.filter(
-    (c) => c.adapter === 'GATEWAY' && (c.state === 'PUBLISHED' || byVersion(ops, c)),
+    (c) => !c.builtin && c.direction === 'ACTION' && (c.state === 'PUBLISHED' || byVersion(ops, c)),
   );
   function update(op: Operation) {
     setOps(ops.map((o) => (refKey(o) === refKey(op) ? op : o)));

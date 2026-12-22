@@ -157,7 +157,7 @@ func (q *request) deviceTaskPermissions(row object, targets []object) error {
 	if e != nil {
 		return e
 	}
-	if !q.canControlNode(nodeBinding{nodeCapability: c, Enabled: true}) {
+	if c.Policy.Retry != "MANUAL_FAILED" || !q.canControlNode(nodeBinding{nodeCapability: c, Enabled: true}) {
 		return nil
 	}
 	candidates, e := q.nodeRetryCandidates(field(row, "id"), ref, ids)

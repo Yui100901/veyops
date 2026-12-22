@@ -64,7 +64,7 @@ var gatewayReserved = regexp.MustCompile(`(?i)^(url|uri|origin|host|address|port
 // Mapping is a total, one-to-one rename of a published set of fields.
 // No expressions, destinations, authentication or templates are accepted.
 func (op gatewayOperation) validate(c nodeCapability) error {
-	if c.Adapter != "GATEWAY" || c.Direction != "ACTION" || c.State != "PUBLISHED" || !validNodeKey(op.Operation) || gatewayReserved.MatchString(op.Operation) || op.Parameters == nil || len(op.Parameters) != len(c.Fields) {
+	if c.Builtin || c.Direction != "ACTION" || c.State != "PUBLISHED" || !validNodeKey(op.Operation) || gatewayReserved.MatchString(op.Operation) || op.Parameters == nil || len(op.Parameters) != len(c.Fields) {
 		return reject(400, "请选择已发布的网关动作并完整映射参数")
 	}
 	seen := map[string]bool{}

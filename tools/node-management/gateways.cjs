@@ -52,6 +52,9 @@ withGateway(async (ctx, peer) => {
   assert.ok(receipt !== rotated);
   await page.reload();
   await button('停用回执令牌').waitFor();
+  await page.getByText('接入线路', { exact: true }).click();
+  await page.getByText(/下发 · GATEWAY · relay-01/).waitFor();
+  await page.getByText(/回执 · HTTPS/).waitFor();
   for (const s of [receipt, rotated])
     assert.ok(!JSON.stringify(await get('nodes/' + plug.id + '/access')).includes(s));
   await page.setViewportSize({ width: 390, height: 860 });

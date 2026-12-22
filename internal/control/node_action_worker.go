@@ -229,7 +229,7 @@ func (q *request) prepareNodeDispatch(w nodeWork, operation string) (nodeDispatc
 		return d, err
 	}
 	b, ok := findNodeBinding(bindings[id], ref.ID, ref.Version)
-	if !ok || b.Builtin || b.Adapter != "GATEWAY" || !b.Ready || !b.CanControl {
+	if !ok || b.Builtin || b.Protocol != "GATEWAY" || !b.Ready || !b.CanControl {
 		return d, reject(403, "设备动作已不可用")
 	}
 	identities, err := q.actionIdentities([]string{id}, ref)

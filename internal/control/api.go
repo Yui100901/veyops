@@ -46,6 +46,7 @@ type API struct {
 	Secure            bool
 	creatingBackup    atomic.Bool
 	gate              loginGate
+	protocols         map[string]nodeProtocol
 	gateway           gatewayClient
 	deviceGate        loginGate
 	logWindows        logSubscriptions
