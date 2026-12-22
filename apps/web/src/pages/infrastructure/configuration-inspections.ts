@@ -23,6 +23,8 @@ export type ConfigurationBaseline = {
   referenceServerName: string;
   confirmedAt: number;
   intervalMinutes: number | null;
+  pausedReason?: string;
+  pausedIntervalMinutes?: number;
 };
 export type InspectionSummary = {
   id: string;

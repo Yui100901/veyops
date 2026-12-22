@@ -117,6 +117,9 @@ func (q *request) editSchedule(action string) (any, error) {
 		}
 	}
 	return q.write(operator, false, func(q *request) (any, error) {
+		if err := q.lockScheduleGraph(id); err != nil {
+			return nil, err
+		}
 		if existing != nil {
 			var current string
 			err := q.row("update operation_schedules set revision=revision where id=? and revision=? and status<>'DELETED' and (owner_id=? or ?='ADMIN') returning id", id, existing["revision"], q.user.ID, q.user.Role).Scan(&current)
@@ -126,9 +129,6 @@ func (q *request) editSchedule(action string) (any, error) {
 			if err != nil {
 				return nil, err
 			}
-		}
-		if err := q.graphLock(); err != nil {
-			return nil, err
 		}
 		locked, err := q.planVersion(source, version)
 		if err != nil {
@@ -283,6 +283,9 @@ func (q *request) editSchedule(action string) (any, error) {
 		}
 		var rows []object
 		audit := "schedule.update"
+		if existing["status"] == "PAUSED" && enabled {
+			audit = "schedule.resume"
+		}
 		if existing == nil {
 			id = uuid.NewString()
 			audit = "schedule.create"

@@ -60,6 +60,9 @@ func (a *API) scheduleHistory(r chi.Router) {
 			if remove {
 				state, reason, action = "DELETED", "计划已删除", "schedule.delete"
 			}
+			if e := q.graphLock(); e != nil {
+				return nil, e
+			}
 			rows, e := q.rows("update operation_schedules set status=?,next_run_at=null,status_reason=null,revision=revision+1,updated_at=? where id=? and status<>'DELETED' and (owner_id=? or ?='ADMIN') returning *", state, now(), id, q.user.ID, q.user.Role)
 			if e != nil {
 				return nil, e

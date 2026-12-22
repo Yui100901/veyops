@@ -159,7 +159,8 @@ func (a *API) groupRoutes(r chi.Router) {
 	for path, legacy := range map[string]bool{"server-groups": true, "node-groups": false} {
 		save := func(q *request) (any, error) { return q.saveNodeGroup(legacy) }
 		a.route(r, "POST", path, 201, admin, save)
-		a.route(r, "PATCH", path+"/{id}", 200, admin, save)
+		a.route(r, "PATCH", path+"/{id}", 200, admin, guardNodeChange("group", false, save))
+		a.route(r, "POST", path+"/{id}/impact", 200, admin, guardNodeChange("group", true, save))
 		a.route(r, "DELETE", path+"/{id}", 200, admin, func(q *request) (any, error) {
 			if e := q.graphLock(); e != nil {
 				return nil, e
@@ -189,7 +190,7 @@ func (q *request) groupAutomationRefs(group string) ([]object, error) {
 	if e != nil {
 		return nil, e
 	}
-	schedules, e := q.rows("select id,name,revision,config_json from operation_schedules where config_json like ? order by id", "%"+group+"%")
+	schedules, e := q.rows("select id,name,revision,config_json from operation_schedules where status<>'DELETED' and config_json like ? order by id", "%"+group+"%")
 	if e != nil {
 		return nil, e
 	}

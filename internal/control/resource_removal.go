@@ -146,7 +146,7 @@ func (a *API) targetResourceRoutes(r chi.Router) {
 			return q.targetReferences(kind, id, false)
 		})
 		if kind == "SERVER" {
-			a.route(r, "DELETE", path+"/{id}", 200, admin, func(q *request) (any, error) { return q.removeReferenced(kind, chi.URLParam(q.Request, "id")) })
+			a.route(r, "DELETE", path+"/{id}", 200, admin, guardNodeChange("node", false, func(q *request) (any, error) { return q.removeReferenced(kind, chi.URLParam(q.Request, "id")) }))
 		}
 	}
 }

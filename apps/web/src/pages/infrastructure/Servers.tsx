@@ -1,3 +1,4 @@
+import { useNodeImpact } from '../nodes/NodeImpact';
 import { InlineEditor, useInlineEditor } from '../../InlineEditor';
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
@@ -11,7 +12,7 @@ import {
   ShieldCheck,
   Wifi,
 } from 'lucide-react';
-import { api, ApiError, formatTime, message, navigate, post, remove, useResource } from '../../api';
+import { ApiError, formatTime, message, navigate, post, useResource } from '../../api';
 import { GroupEditor, ServerGroupOverview, ServerGroups, ServerOverview } from './ServerResources';
 import { ServerComparison } from './ServerComparison';
 import { comparisonPath } from './configuration-inspections';
@@ -47,6 +48,7 @@ function tags(value: string) {
 }
 
 export function ServersPage({ user, search: routeSearch }: { user: User; search?: string }) {
+  const impact = useNodeImpact();
   const view = readServerResourceLocation(routeSearch);
   const { serverId, groupId: detailGroupId } = view;
   const resource = useResource<Server[]>('/servers');
@@ -167,7 +169,7 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
     setBusy(true);
     setError('');
     try {
-      await remove(`/servers/${deleting.id}`);
+      if (!(await impact.submit(`/servers/${deleting.id}`, { method: 'DELETE' }))) return;
       if (keyMismatch?.id === deleting.id) setKeyMismatch(undefined);
       setDeleting(undefined);
       await resource.reload();
@@ -179,6 +181,7 @@ export function ServersPage({ user, search: routeSearch }: { user: User; search?
   }
   return (
     <>
+      {impact.dialog}
       <PageHeader
         eyebrow="INFRASTRUCTURE"
         title="服务器"
@@ -701,6 +704,7 @@ function ServerEditor({
   const [credentialId, setCredentialId] = useState(editing?.credentialId ?? '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const impact = useNodeImpact();
   const probe = useHostKeyProbe(editing?.id);
   const available = (credentials.data ?? []).filter(
     (item) =>
@@ -733,11 +737,12 @@ function ServerEditor({
     };
     try {
       const server = editing
-        ? await api<Server>(`/servers/${editing.id}`, {
+        ? await impact.submit<Server>(`/servers/${editing.id}`, {
             method: 'PATCH',
             body: JSON.stringify(payload),
           })
         : await post<Server>('/servers', payload);
+      if (!server) return;
       onSaved(
         server,
         Boolean(
@@ -755,6 +760,7 @@ function ServerEditor({
   }
   return (
     <InlineEditor title={editing ? '编辑服务器' : '接入服务器'} busy={busy} onClose={onClose}>
+      {impact.dialog}
       <form onSubmit={save}>
         <div className="form-body">
           <Field label="服务器名称" required>
@@ -904,6 +910,7 @@ function ServerHostKeyDialog({
   onClose: () => void;
   onSaved: (server: Server, verify: boolean) => void;
 }) {
+  const impact = useNodeImpact();
   const probe = useHostKeyProbe(server.id);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -921,9 +928,11 @@ function ServerHostKeyDialog({
     setSaving(true);
     setError('');
     try {
-      const updated = await post<Server>(`/servers/${server.id}/host-key/accept`, {
-        hostKeyAcceptanceToken: result.acceptanceToken,
+      const updated = await impact.submit<Server>(`/servers/${server.id}/host-key/accept`, {
+        method: 'POST',
+        body: JSON.stringify({ hostKeyAcceptanceToken: result.acceptanceToken }),
       });
+      if (!updated) return;
       onSaved(updated, true);
     } catch (err) {
       probe.reset();
@@ -938,6 +947,7 @@ function ServerHostKeyDialog({
       description={`${server.name} · ${server.host} · ${server.port}`}
       onClose={() => !busy && onClose()}
     >
+      {impact.dialog}
       <div className="form-body">
         <div className="server-key-action">
           <HostKeyProbeButton

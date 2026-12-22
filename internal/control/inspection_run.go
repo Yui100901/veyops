@@ -62,6 +62,16 @@ func (q *request) prepareInspection(b object, due *inspectionSlot) (inspectionPl
 		if err != nil {
 			return plan, err
 		}
+		if due != nil {
+			var valid bool
+			if e := q.row(`select exists(select 1 from configuration_baselines b join configuration_schedule_guard l on l.id=1
+      where b.group_id=? and b.version=? and b.current_version=1 and b.next_at=? and b.interval_minutes=? and l.owner=? and l.expires_at>?)`, group, due.version, due.due, due.interval, due.owner, now()).Scan(&valid); e != nil {
+				return plan, e
+			}
+			if !valid {
+				return plan, reject(409, "定期盘点已暂停或发生变化")
+			}
+		}
 		err = q.row("select name from server_groups where id=?", group).Scan(&plan.groupName)
 		if errors.Is(err, sql.ErrNoRows) {
 			return plan, reject(404, "服务器分组不存在")

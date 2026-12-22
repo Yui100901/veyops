@@ -60,8 +60,8 @@ func (q *request) configuredRefs(sc referenceScope, l *referenceList) error {
 	// Columns are projected explicitly; variable values and credential material are never loaded.
 	queries := []struct{ kind, sql string }{
 		{"SERVICE_PROTECTION", "select s.id,s.id as svc,s.name as label,s.archived_at as archived,c.config_json from service_protection_configs c join services s on s.id=c.service_id and s.project_id=c.project_id where c.project_id=? order by s.id"},
-		{"ENVIRONMENT_DEFAULT", "select id,name as label,id as env,archived_at as archived,default_target_selection_json as selection from environments where project_id=? and default_target_selection_json is not null order by id"},
-		{"SERVICE_ENVIRONMENT", "select c.id,s.name || ' · ' || e.name as label,s.id as svc,e.id as env,coalesce(s.archived_at,e.archived_at) as archived,c.target_selection_json as selection,c.target_id,c.config_json from service_environment_configs c join services s on s.id=c.service_id join environments e on e.id=c.environment_id and e.project_id=s.project_id where s.project_id=? order by c.id"},
+		{"ENVIRONMENT_DEFAULT", "select id,name as label,id as env,archived_at as archived,updated_at as revision,default_target_selection_json as selection from environments where project_id=? and default_target_selection_json is not null order by id"},
+		{"SERVICE_ENVIRONMENT", "select c.id,s.name || ' · ' || e.name as label,s.id as svc,e.id as env,coalesce(s.archived_at,e.archived_at) as archived,c.updated_at as revision,c.target_selection_json as selection,c.target_id,c.config_json from service_environment_configs c join services s on s.id=c.service_id join environments e on e.id=c.environment_id and e.project_id=s.project_id where s.project_id=? order by c.id"},
 		{"SERVICE_REPOSITORY", "select s.id || ':' || r.id as id,s.id as svc,s.name as label,r.id as repo,coalesce(s.archived_at,r.archived_at) as archived from service_repositories l join services s on s.id=l.service_id join repositories r on r.id=l.repository_id and r.project_id=s.project_id where s.project_id=? order by s.id,r.id"},
 		{"REPOSITORY", "select id,name as label,archived_at as archived,credential_id from repositories where project_id=? and credential_id is not null order by id"},
 		{"VARIABLE", "select id,key as label,credential_id from project_variables where project_id=? and credential_id is not null order by id"},
@@ -79,7 +79,7 @@ func (q *request) configuredRefs(sc referenceScope, l *referenceList) error {
 			if !sc.want(st) {
 				continue
 			}
-			s := withSource(src(query.kind, st, r["id"]), "serviceId", r["svc"], "environmentId", r["env"], "label", r["label"])
+			s := withSource(src(query.kind, st, r["id"]), "serviceId", r["svc"], "environmentId", r["env"], "label", r["label"], "revision", r["revision"])
 			l.add(s, "LEGACY_TARGET", r["target_id"])
 			l.add(s, "REPOSITORY", r["repo"])
 			l.add(s, "CREDENTIAL", r["credential_id"])
@@ -120,7 +120,7 @@ func (q *request) projectRefs(sc referenceScope) (referenceList, error) {
 func (q *request) graphAndRunRefs(sc referenceScope) (referenceList, error) {
 	var refs referenceList
 	if sc.want("DRAFT") {
-		rows, e := q.rows("select id,draft_json from execution_graphs where project_id=?", sc.project)
+		rows, e := q.rows("select id,revision,draft_json from execution_graphs where project_id=?", sc.project)
 		if e != nil {
 			return nil, e
 		}
@@ -129,7 +129,7 @@ func (q *request) graphAndRunRefs(sc referenceScope) (referenceList, error) {
 			if e != nil {
 				return nil, e
 			}
-			refs.graph(src("GRAPH", "DRAFT", r["id"]), d)
+			refs.graph(withSource(src("GRAPH", "DRAFT", r["id"]), "revision", r["revision"]), d)
 		}
 	}
 	filter := ""
@@ -255,6 +255,16 @@ func (q *request) expandRefs(project string, refs referenceList) (referenceList,
 			if err != nil {
 				return nil, err
 			}
+			serverIDs := []string{}
+			for _, g := range groups {
+				if g.legacy() {
+					serverIDs = append(serverIDs, g.NodeIDs...)
+				}
+			}
+			bindings, err := q.effectiveNodeBindings(distinct(serverIDs))
+			if err != nil {
+				return nil, err
+			}
 			visited := map[string]bool{}
 			for _, g := range groups {
 				visited[g.ID] = true
@@ -262,6 +272,12 @@ func (q *request) expandRefs(project string, refs referenceList) (referenceList,
 					if !g.legacy() || len(g.NodeIDs) == 0 {
 						source["blockedReason"] = "分组为空或含非服务器节点，请在节点管理中调整成员"
 						continue
+					}
+					for _, nodeID := range g.NodeIDs {
+						if b, ok := findNodeBinding(bindings[nodeID], "server.exec", 1); !ok || !b.Ready {
+							source["blockedReason"] = "组内存在暂停、命令能力关闭或 SSH 接入不可用的服务器"
+							break
+						}
 					}
 					for _, nodeID := range g.NodeIDs {
 						refs = append(refs, withSource(source, "resourceType", "SERVER", "resourceId", nodeID, "viaGroupId", g.ID, "viaGroupName", g.Name))

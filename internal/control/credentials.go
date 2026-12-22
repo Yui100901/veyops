@@ -23,7 +23,7 @@ func (a *API) credentialRoutes(r chi.Router) {
 		return q.rows("select " + credFields + " from credentials where type<>'ENVIRONMENT_VARIABLE' order by created_at desc")
 	})
 	a.route(r, "POST", "credentials", 201, admin, a.saveCredential)
-	a.route(r, "PATCH", "credentials/{id}", 200, admin, a.saveCredential)
+	a.route(r, "PATCH", "credentials/{id}", 200, admin, guardNodeChange("credential", false, a.saveCredential))
 }
 func (q *request) graphLock() error { return q.lock("projects:dependency-graph-lock") }
 func (a *API) saveCredential(q *request) (any, error) {

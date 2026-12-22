@@ -1,3 +1,4 @@
+import { useNodeImpact } from '../nodes/NodeImpact';
 import { ImpactButton } from './MaintenanceImpact';
 import { InlineEditor, useInlineEditor } from '../../InlineEditor';
 import { useState } from 'react';
@@ -175,6 +176,7 @@ export function GroupEditor({
   onClose: () => void;
   onSave: () => void;
 }) {
+  const impact = useNodeImpact();
   const [selected, setSelected] = useState(group?.serverIds ?? []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -185,13 +187,20 @@ export function GroupEditor({
       name: String(form.get('name')).trim(),
       description: String(form.get('description')).trim(),
       serverIds: selected,
+      expectedRevision: group?.revision,
     };
     setBusy(true);
     setError('');
     try {
-      if (group)
-        await api(`/server-groups/${group.id}`, { method: 'PATCH', body: JSON.stringify(body) });
-      else await post('/server-groups', body);
+      if (group) {
+        if (
+          !(await impact.submit(`/server-groups/${group.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify(body),
+          }))
+        )
+          return;
+      } else await post('/server-groups', body);
       onSave();
     } catch (err) {
       setError(message(err));
@@ -205,6 +214,7 @@ export function GroupEditor({
       title={group ? '编辑服务器分组' : '创建服务器分组'}
       onClose={() => !busy && onClose()}
     >
+      {impact.dialog}
       <Form onSubmit={save} busy={busy} error={error} onCancel={onClose}>
         <Field label="名称" required>
           <input name="name" defaultValue={group?.name} maxLength={100} required autoFocus />

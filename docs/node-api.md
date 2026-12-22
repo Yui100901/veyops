@@ -99,3 +99,14 @@
 | 全局搜索和项目反查 | 原服务器组投影不返回混合组的局部名单。失效的动态组引用保留原因和组 ID，历史执行记录按快照展示。 |
 
 可执行 `node tools/node-management/fixed-groups.cjs` 验证固定名单确认和动态组选择。需要可用的 Chromium 和 playwright-core，可用环境变量 `VEYOPS_CHROMIUM_EXECUTABLE` 和 `VEYOPS_PLAYWRIGHT_MODULE` 指定。
+
+### 修改前确认影响
+
+管理员向 `POST /node-groups/{id}/impact` 或 `POST /nodes/{id}/impact` 提交准备保存的完整 PATCH 正文。移除预览使用 `POST /nodes/{id}/remove-preview?expectedRevision=…`。返回 `groups` 中的前后完整构成、增减、顺序及共同动作，以及 `projects`、`schedules`、`baselines`、`frozen`。试写及其业务审计在同一事务中回滚。未结束任务或有效删除引用仍会阻止删除。
+
+若 `confirmationRequired` 为真，确认后对原 PATCH 或 DELETE 增加查询参数 `impactHash`。摘要绑定操作者、全部成员及修订、身份、影响和关联引用。保存时重新计算，缺失或过期会返回 409 和 `error.details.impact`，仍须用户重新确认。原服务器组、服务器编辑、换指纹和移除路径也应用该检查。轮换或停用 SSH 凭据会直接暂停受影响的自动执行，避免阻碍紧急撤权。
+
+成员变化、移除、暂停、相关能力或身份变化会暂停关联自动任务，跳过未确认的执行，保留原计划配置、基线及快照。恢复兼容不会自动启动计划。
+
+- 运维计划沿用 `POST /operation-schedules/{id}/preview` 和 `POST /operation-schedules/{id}/enable`，后者提交重新审核的 `expectedConfigurationHash`。
+- 基线保留 `pausedReason` 和 `pausedIntervalMinutes`。恢复时向 `POST /configuration-inspections/baselines/{group}/schedule/preview` 提交 `expectedVersion`、`expectedIntervalMinutes` 与 `intervalMinutes`，核对名单后 PATCH 对应的 `/schedule`，追加 `expectedTargetHash`。名单或身份变化须重新审核。

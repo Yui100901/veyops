@@ -13,9 +13,11 @@ func (a *API) nodeRoutes(r chi.Router) {
 	a.route(r, "GET", "nodes", 200, signed, signedSnapshot((*request).nodeDirectory))
 	a.route(r, "GET", "nodes/{id}", 200, signed, signedSnapshot(func(q *request) (any, error) { return q.nodeDetail(chi.URLParam(q.Request, "id")) }))
 	a.route(r, "POST", "nodes", 201, admin, saveNode)
-	a.route(r, "PATCH", "nodes/{id}", 200, admin, saveNode)
+	a.route(r, "PATCH", "nodes/{id}", 200, admin, guardNodeChange("node", false, saveNode))
+	a.route(r, "POST", "nodes/{id}/impact", 200, admin, guardNodeChange("node", true, saveNode))
+	a.route(r, "POST", "nodes/{id}/remove-preview", 200, admin, guardNodeChange("node", true, removeNode))
 	a.route(r, "POST", "nodes/{id}/upgrade-preview", 200, admin, previewNodeUpgrade)
-	a.route(r, "DELETE", "nodes/{id}", 200, admin, removeNode)
+	a.route(r, "DELETE", "nodes/{id}", 200, admin, guardNodeChange("node", false, removeNode))
 }
 
 const nodeColumns = `select n.id,n.name,n.description,n.tags_json,n.type_id as "typeId",n.type_version as "typeVersion",n.state,n.revision,
