@@ -17,7 +17,11 @@ func (q *Queue) CheckHandoff(ctx context.Context, offline bool) error {
 	compatible := q.eligible()
 	if offline {
 		scope = "status in ('PENDING','RUNNING','CANCEL_REQUESTED')"
-		compatible = "(" + compatible + ") and (case when status='PENDING' then (" + q.localRebuild() + ") or exists(select 1 from task_targets x where x.task_id=tasks.id and x.status='PENDING' and x.server_id is not null) else lease_owner like 'go-worker/%' and lease_expires_at is not null end)"
+		device := "false"
+		if q.NodeActions != nil {
+			device = "(" + q.nodeTask() + " and exists(select 1 from node_action_targets d where d.task_id=tasks.id and d.status='PENDING'))"
+		}
+		compatible = "(" + compatible + ") and (case when status='PENDING' then (" + q.localRebuild() + ") or " + device + " or exists(select 1 from task_targets x where x.task_id=tasks.id and x.status='PENDING' and x.server_id is not null) else lease_owner like 'go-worker/%' and lease_expires_at is not null end)"
 	} else {
 		args = append(args, q.now())
 	}

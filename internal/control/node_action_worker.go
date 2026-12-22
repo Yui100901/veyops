@@ -1,0 +1,280 @@
+package control
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/Yui100901/veyops/internal/taskworker"
+)
+
+type nodeWork struct {
+	job    *taskworker.Job
+	action deviceAction
+	args   object
+	change taskworker.NodeChange
+}
+type nodeDispatch struct {
+	connection gatewayConnection
+	packet     []byte
+	deadline   int64
+}
+
+func (a *API) RunNodeAction(ctx context.Context, j *taskworker.Job, change taskworker.NodeChange) error {
+	work := nodeWork{job: j, change: change}
+	var p struct {
+		Action deviceAction `json:"nodeAction"`
+	}
+	if json.Unmarshal(j.Raw, &p) != nil || p.Action.Policy.MaxParallel < 1 || p.Action.Policy.MaxParallel > 10 || p.Action.Policy.ReceiptTimeout < 1 || p.Action.Policy.ReceiptTimeout > 300 || a.Vault == nil {
+		return a.stopNodeTargets(ctx, work, "任务快照无效", true)
+	}
+	plaintext, err := a.Vault.OpenBound("node-task/"+j.ID, p.Action.ParametersSealed, gatewayPacketLimit)
+	if err != nil || json.Unmarshal([]byte(plaintext), &work.args) != nil || work.args == nil {
+		return a.stopNodeTargets(ctx, work, "动作参数不可用", true)
+	}
+	work.action = p.Action
+	q := a.recoveryRequest(ctx)
+	rows, err := q.rows("select operation_id,gateway_id,status from node_action_targets where task_id=? order by position", j.ID)
+	if err != nil {
+		return err
+	}
+	if len(rows) < 1 || len(rows) > 100 {
+		return a.stopNodeTargets(ctx, work, "任务目标异常", true)
+	}
+	policy := work.action.Policy
+	sequential := policy.Strategy == "SEQUENTIAL"
+	stopOnFailure := policy.FailurePolicy == "STOP"
+	if !slices.Contains([]string{"SEQUENTIAL", "PARALLEL"}, policy.Strategy) || !slices.Contains([]string{"STOP", "CONTINUE"}, policy.FailurePolicy) || !sequential && stopOnFailure || sequential && policy.MaxParallel != 1 {
+		return a.stopNodeTargets(ctx, work, "执行策略无效", true)
+	}
+	pending := []object{}
+	for _, r := range rows {
+		if r["status"] == "PENDING" {
+			pending = append(pending, r)
+		} else if stopOnFailure && r["status"] != "SUCCESS" {
+			return a.stopNodeTargets(ctx, work, "前序操作未成功", false)
+		}
+	}
+	// A slot stays occupied until a final receipt (or timeout). The network
+	// connection slot is released as soon as the HTTPS exchange finishes.
+	type outcome struct {
+		ok  bool
+		err error
+	}
+	done := make(chan outcome, policy.MaxParallel)
+	ctx, cancel := context.WithCancel(ctx)
+	running := 0
+	defer func() {
+		cancel()
+		for running > 0 {
+			<-done
+			running--
+		}
+	}()
+	for len(pending) > 0 || running > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		for running < policy.MaxParallel && len(pending) > 0 {
+			target := pending[0]
+			pending = pending[1:]
+			running++
+			go func() {
+				ok, e := a.runDeviceTarget(ctx, work, field(target, "operation_id"), field(target, "gateway_id"))
+				done <- outcome{ok, e}
+			}()
+		}
+		result := <-done
+		running--
+		if result.err != nil {
+			return result.err
+		}
+		if !result.ok && stopOnFailure {
+			return a.stopNodeTargets(ctx, work, "前序操作未成功", false)
+		}
+	}
+	return nil
+}
+
+func (a *API) stopNodeTargets(ctx context.Context, w nodeWork, message string, invalid bool) error {
+	return w.change(ctx, func(tx *sql.Tx) error {
+		q := a.recoveryRequest(ctx)
+		q.tx = tx
+		state := "CANCELLED"
+		if invalid {
+			state = "FAILED"
+		}
+		_, e := q.exec("update node_action_targets set status=?,finished_at=?,error_summary=? where task_id=? and status='PENDING'", state, now(), message, w.job.ID)
+		return e
+	})
+}
+
+func (a *API) runDeviceTarget(ctx context.Context, w nodeWork, operation, gateway string) (bool, error) {
+	release, err := a.Connections.Acquire(ctx, "node-gateway/"+gateway, false)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	var dispatch nodeDispatch
+	err = w.change(ctx, func(tx *sql.Tx) error {
+		q := a.recoveryRequest(ctx)
+		q.tx = tx
+		d, e := q.prepareNodeDispatch(w, operation)
+		if e != nil {
+			var p *problem
+			if !errors.As(e, &p) {
+				return e
+			}
+			reason := "派发前复核未通过，未发送"
+			if p.status == 429 {
+				reason = "网关请求频率已达上限，未发送"
+			}
+			if _, e = q.exec(`update node_action_targets set status='FAILED',finished_at=?,error_summary=? where task_id=? and operation_id=? and status='PENDING'`, now(), reason, w.job.ID, operation); e != nil {
+				return e
+			}
+			q.user = User{}
+			return q.audit("node.action.blocked", "task", w.job.ID, object{"operationId": operation, "status": p.status})
+		}
+		dispatch = d
+		return nil
+	})
+	if err != nil || dispatch.packet == nil {
+		return false, err
+	}
+	// The durable DISPATCHING transition is the point of no automatic retry.
+	// A transport error cannot prove whether the device took effect.
+	sendCtx, stop := context.WithDeadline(ctx, time.UnixMilli(dispatch.deadline))
+	reply, networkErr := a.gateway.exchange(sendCtx, dispatch.connection, dispatch.packet)
+	stop()
+	release()
+	err = w.change(ctx, func(tx *sql.Tx) error {
+		q := a.recoveryRequest(ctx)
+		q.tx = tx
+		if networkErr != nil {
+			return q.markNodeUnknown(operation, "未收到有效的网关响应")
+		}
+		return q.synchronousReceipt(operation, w.action.Capability, reply, dispatch.connection.key)
+	})
+	if err != nil {
+		return false, err
+	}
+	q := a.recoveryRequest(ctx)
+	ticker := time.NewTicker(150 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var status string
+		if e := q.row("select status from node_action_targets where operation_id=?", operation).Scan(&status); e != nil {
+			return false, e
+		}
+		if status != "ACCEPTED" && status != "DISPATCHING" {
+			return status == "SUCCESS", nil
+		}
+		if now() >= dispatch.deadline {
+			if e := w.change(ctx, func(tx *sql.Tx) error {
+				inner := a.recoveryRequest(ctx)
+				inner.tx = tx
+				return inner.markNodeUnknown(operation, "等待设备回执超时")
+			}); e != nil {
+				return false, e
+			}
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func (q *request) prepareNodeDispatch(w nodeWork, operation string) (nodeDispatch, error) {
+	var d nodeDispatch
+	ref := w.action.Capability
+	// The task row and lease are held by the worker. Read the current actor
+	// before taking the graph lock, and never expand the frozen target list.
+	auth := `select u.id,u.role from users u join tasks t on t.created_by=u.id
+ where t.id=? and t.task_type='NODE_ACTION' and t.status='RUNNING' and t.deleted_at is null and t.payload_json=?
+ and u.status='ACTIVE' and u.must_change_password=0 and u.role in ('ADMIN','OPERATOR')
+ and not exists(select 1 from system_settings s where s.key='access:user:'||u.id)`
+	if q.api.Database.Dialect == "postgres" {
+		auth += " for share of u nowait"
+	}
+	err := q.row(auth, w.job.ID, string(w.job.Raw)).Scan(&q.user.ID, &q.user.Role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return d, reject(403, "执行授权已撤回")
+	}
+	if err != nil {
+		return d, err
+	}
+	if err = q.graphLock(); err != nil {
+		return d, err
+	}
+	rows, err := q.rows(`select d.node_id,d.external_id,d.gateway_id,d.binding_stamp,d.receipt_revision,g.origin,g.address,g.credential_id,
+ o.operation,o.parameters_json from node_action_targets d join node_gateways g on g.id=d.gateway_id
+ join node_gateway_operations o on o.gateway_id=g.id and o.capability_id=d.capability_id and o.capability_version=d.capability_version
+ where d.task_id=? and d.operation_id=? and d.status='PENDING' and d.capability_id=? and d.capability_version=?`, w.job.ID, operation, ref.ID, ref.Version)
+	if err != nil {
+		return d, err
+	}
+	if len(rows) != 1 {
+		return d, reject(409, "原网关映射已变化")
+	}
+	r := rows[0]
+	id := field(r, "node_id")
+	bindings, err := q.effectiveNodeBindings([]string{id})
+	if err != nil {
+		return d, err
+	}
+	b, ok := findNodeBinding(bindings[id], ref.ID, ref.Version)
+	if !ok || b.Builtin || b.Adapter != "GATEWAY" || !b.Ready || !b.CanControl {
+		return d, reject(403, "设备动作已不可用")
+	}
+	identities, err := q.actionIdentities([]string{id}, ref)
+	if err != nil {
+		return d, err
+	}
+	identity := identities[0]
+	if identity.Stamp != r["binding_stamp"] || identity.External != r["external_id"] || identity.Gateway != r["gateway_id"] || identity.ReceiptRevision != r["receipt_revision"] {
+		return d, reject(409, "设备身份已变化")
+	}
+	op := gatewayOperation{nodeCapabilityRef: ref, Operation: field(r, "operation")}
+	if json.Unmarshal([]byte(field(r, "parameters_json")), &op.Parameters) != nil || op.validate(b.nodeCapability) != nil {
+		return d, reject(409, "不允许的网关操作")
+	}
+	args, err := nodeValues(b.Fields, w.args, false)
+	if err != nil {
+		return d, err
+	}
+	mapped := object{}
+	for k, v := range args {
+		mapped[op.Parameters[k]] = v
+	}
+	d.packet = []byte(encode(object{"operationId": operation, "nodeId": id, "gatewayId": identity.Gateway, "externalId": identity.External, "operation": op.Operation,
+		"capability": object{"key": ref.ID, "version": ref.Version}, "parameters": mapped}))
+	if len(d.packet) > gatewayPacketLimit {
+		return d, reject(413, "网关请求过大")
+	}
+	key, _, err := q.gatewayKey(field(r, "credential_id"))
+	if err != nil {
+		return d, err
+	}
+	d.connection = gatewayConnection{field(r, "origin"), field(r, "address"), key}
+	if err = q.nodeRate("actions/"+identity.Gateway, 240); err != nil {
+		return d, err
+	}
+	at := now()
+	d.deadline = at + int64(w.action.Policy.ReceiptTimeout)*1000
+	res, err := q.exec("update node_action_targets set status='DISPATCHING',sent_at=?,deadline_at=? where operation_id=? and status='PENDING'", at, d.deadline, operation)
+	if err != nil {
+		return d, err
+	}
+	if n, e := res.RowsAffected(); e != nil {
+		return d, e
+	} else if n != 1 {
+		return d, taskworker.ErrLease
+	}
+	return d, q.audit("node.action.dispatch", "task", w.job.ID, object{"operationId": operation, "nodeId": id, "capability": ref.ID})
+}

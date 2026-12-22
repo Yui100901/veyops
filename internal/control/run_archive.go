@@ -48,7 +48,7 @@ func (q *request) archiveTask() (any, error) {
 }
 
 func (q *request) markArchivedTask(id string, at int64, related bool) error {
-	query := "update tasks set deleted_at=?,updated_at=? where id=? and lease_owner is null and status in (" + archiveTerminal + ")"
+	query := "update tasks set deleted_at=?,updated_at=? where id=? and lease_owner is null and not (task_type='NODE_ACTION' and status='NEEDS_ATTENTION') and status in (" + archiveTerminal + ")"
 	if !related {
 		query += " and deleted_at is null"
 	}

@@ -49,6 +49,7 @@ func (q *request) describeTask(row object, detail bool) error {
 		return err
 	}
 	id := field(row, "id")
+	nodeTaskMetadata(row, p)
 	key := field(row, "idempotency_key")
 	available, approved, owner := row["available_at"], row["release_approved_by"], row["lease_owner"]
 	for _, k := range []string{"idempotency_key", "available_at", "release_approved_by"} {
@@ -102,6 +103,16 @@ func (q *request) describeTask(row object, detail bool) error {
 	}
 	if !detail {
 		return nil
+	}
+	if row["type"] == "NODE_ACTION" {
+		targets, e := q.nodeTaskTargets(id)
+		if e != nil {
+			return e
+		}
+		row["nodeTargets"] = targets
+		if row["status"] == "NEEDS_ATTENTION" {
+			return nil
+		}
 	}
 	if row["type"] == "COMMAND" && reusableCommand(p) != "" {
 		row["canReuseCommand"] = true

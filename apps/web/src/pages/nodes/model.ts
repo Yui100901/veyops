@@ -126,6 +126,7 @@ export function reasonLabel(reason?: string) {
     NODE_INACTIVE: '节点已暂停',
     DISABLED: '能力已关闭或停用',
     NOT_CONFIGURED: '待配置接入身份',
+    REVIEW_REQUIRED: '有设备操作待核实，请先前往任务中心',
     PROTECTED: '请经发布审批操作',
     EMPTY_GROUP: '空组不能整组控制',
     MIXED_TYPES: '混合组不能整组控制',

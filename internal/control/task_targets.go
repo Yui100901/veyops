@@ -32,6 +32,9 @@ func (a *API) taskTargetRoutes(r chi.Router) {
 		if e != nil {
 			return nil, e
 		}
+		if task["task_type"] == "NODE_ACTION" {
+			return q.nodeTaskTargets(id)
+		}
 		versioned := map[string]bool{}
 		for _, v := range items(p["targets"]) {
 			t := obj(v)

@@ -108,6 +108,7 @@ func taskCenter(q *request) (any, error) {
 			return nil, err
 		}
 		delete(row, "payload_json")
+		nodeTaskMetadata(row, payload)
 		if payload["interactive"] == true {
 			row["interactive"] = true
 		}
