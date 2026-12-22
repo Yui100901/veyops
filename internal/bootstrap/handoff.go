@@ -19,6 +19,9 @@ func workerQueue(api *control.API, modules map[string]bool, standalone bool) *ta
 	q.ImageDownloads = modules["image-downloads"] || modules["image-operations"]
 	q.ImageOperations = modules["image-operations"]
 	if standalone {
+		if modules["servers"] {
+			q.NodeActions = api
+		}
 		q.AppTransfers = modules["application-packages"]
 		q.DockerFleet = modules["fleet-submissions"]
 		q.ServiceProtection = modules["service-protection-jobs"]

@@ -35,7 +35,10 @@ func (q *request) effectiveNodeBindings(ids []string) (map[string][]nodeBinding,
 	query := `select b.node_id,b.enabled,b.source,b.revision,b.limits_json,b.interval_seconds,n.state,
         c.id,c.version,c.name,c.state,c.direction,c.adapter,c.permission,c.batch,c.fields_json,c.result_json,c.builtin,c.revision,
         case when s.is_active=1 and s.host_key_fingerprint<>'' and k.nonce<>'' then 1 else 0 end,
-        case when i.purpose='REPORT' and c.adapter='HTTPS' or i.purpose='RECEIPT' and c.adapter='GATEWAY' and op.gateway_id is not null and ck.id is not null then 1 else 0 end
+        case when c.adapter='GATEWAY' and exists(
+          select 1 from node_action_targets x where x.status='NEEDS_ATTENTION'
+          and (x.node_id=n.id or (x.gateway_id=d.gateway_id and x.external_id=d.external_id))) then -1
+        when i.purpose='REPORT' and c.adapter='HTTPS' or i.purpose='RECEIPT' and c.adapter='GATEWAY' and op.gateway_id is not null and ck.id is not null then 1 else 0 end
         from node_bindings b join nodes n on n.id=b.node_id
         join node_capabilities c on c.id=b.capability_id and c.version=b.capability_version
         left join servers s on n.server_id=s.id
@@ -81,6 +84,8 @@ func (q *request) effectiveNodeBindings(ids []string) (map[string][]nodeBinding,
 			b.Reason = "NODE_INACTIVE"
 		case !b.Enabled || b.State != "PUBLISHED":
 			b.Reason = "DISABLED"
+		case device == -1:
+			b.Reason = "REVIEW_REQUIRED"
 		case b.Adapter == "SSH" && ssh == 1, device == 1:
 			b.Ready = true
 		default:

@@ -76,6 +76,7 @@ func (g *nodeGroup) evaluate(bindings map[string][]nodeBinding, protected map[st
 		}
 		common := nodeGroupAction{nodeCapability: seed.nodeCapability, Blocked: []string{}}
 		allowed, ready, shared, restricted := true, true, true, false
+		review := false
 		for _, id := range g.NodeIDs {
 			b, ok := findNodeBinding(bindings[id], seed.ID, seed.Version)
 			if !ok || !b.batchAction() {
@@ -91,6 +92,7 @@ func (g *nodeGroup) evaluate(bindings map[string][]nodeBinding, protected map[st
 			common.Fields = fields
 			allowed = allowed && b.CanControl
 			ready = ready && b.Ready
+			review = review || b.Reason == "REVIEW_REQUIRED"
 			restricted = restricted || protected[id]
 		}
 		if !shared {
@@ -101,6 +103,8 @@ func (g *nodeGroup) evaluate(bindings map[string][]nodeBinding, protected map[st
 			common.Blocked = []string{"FORBIDDEN"}
 		case restricted:
 			common.Blocked = []string{"PROTECTED_TARGET"}
+		case review:
+			common.Blocked = []string{"REVIEW_REQUIRED"}
 		case !ready:
 			common.Blocked = []string{"TARGET_NOT_READY"}
 		default:

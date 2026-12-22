@@ -204,3 +204,29 @@ node tools/node-management/editor.cjs
 - 成功预览返回来源 `source`、完整有序 `members`、任务类型、能力版本、规范化参数、策略、`previewId` 和 `expiresAt`。有效期 5 分钟。预览不会接触目标设备。混合组、停用、缺身份、缺权限、空组和约束不兼容时不签发预览。
 - 核对整组再 POST `/node-actions/execute`，正文仅为 `{"previewId":"<预览 ID>","confirmationId":"<一次生成的 UUID>"}`。成功返回 201 及 `taskId`、`taskType`。响应丢失时重用这两个编号。确认号限 16–100 个英文字母、数字、下划线或连字符。相同请求只接受一次，任务已删除或同号换内容返回 409。
 - `error.details.reason` 为 `PREVIEW_STALE` 或 `PREVIEW_EXPIRED` 时，依照变化提示重新预览。普通上报不会令预览失效。设备 Worker 不可用时返回 503，未产生任务。确认成功后的成员变化不会改变快照。
+
+## 网关派发、回执与核实
+
+独立 Go Worker 就绪后才能受理设备动作。平台在发送前锁定任务租约、复核当前操作者、绑定、凭据和网关映射，写入 `DISPATCHING` 后向登记的网关 POST `/actions`。同一设备串行，单网关每分钟至多 240 个下发。网关需以 `operationId` 去重。以下请求将 `on` 映射为 `enabled`。
+
+```json
+{
+  "operationId":"<本次操作 ID>", "gatewayId":"<网关 ID>", "nodeId":"<插座 ID>",
+  "externalId":"slot-a", "operation":"relay.set",
+  "capability":{"key":"power.set","version":1}, "parameters":{"enabled":true}
+}
+```
+
+同步响应使用 2xx 并返回 `{"operationId":"<原操作 ID>","status":"SUCCESS","result":{}}`。明确失败填 `FAILED`。成功结果按能力的 `result` 校验。异步受理只返回 `{"operationId":"<原操作 ID>","status":"ACCEPTED"}`，然后使用本节点、本能力的回执令牌 POST `/node-actions/{operationId}/receipt`。
+
+```json
+{
+  "gatewayId":"<网关 ID>", "nodeId":"<插座 ID>", "externalId":"slot-a",
+  "capability":{"key":"power.set","version":1}, "status":"SUCCESS", "result":{}
+}
+```
+
+- 相同结果幂等，矛盾结果返回 409 并留证。超时后的回执记录为 `LATE`。HTTP 错误、响应不完整、超时或进程中断后无法确定是否已生效，标为 `NEEDS_ATTENTION`，不会自动重发。
+- 取消只停止未发送目标。恢复时仅 `PENDING` 且尚未发送的目标可被重新领取。已完成的目标保留实际结果。发出但未确认的目标保留核查提示。
+- `GET /tasks/{id}` 的 `nodeAction`、`nodeTargets` 提供当时来源及逐节点记录。`GET /tasks/{id}/targets` 同样按原顺序返回。查看通知或任务中心了解汇总。已完成任务的未核实目标，管理员可在核对现场后 POST `/node-actions/{operationId}/resolve`，例如 `{"outcome":"FAILED","note":"现场确认继电器未闭合"}`。核实结论为 `SUCCESS` 或 `FAILED`。请勿在说明中粘贴凭据。
+- 异常排查先核对任务和操作 ID。若接入信息失效，请检查凭据、设备编号和回执身份。待核实期间同一设备的新操作会被阻断。使用 `tools/node-management/worker.cjs` 验证隔离 TLS 网关、逐目标回执和独立运行交接。

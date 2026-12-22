@@ -171,6 +171,9 @@ func (q *request) planNodeAction(intent nodeActionIntent) (nodeActionPlan, error
 		if !b.CanControl {
 			return p, reject(403, "无权控制所选目标")
 		}
+		if b.Reason == "REVIEW_REQUIRED" {
+			return p, actionConflict("REVIEW_REQUIRED", "该设备存在待核实的操作，请先确认实际结果", p.summary())
+		}
 		if !b.Ready {
 			return p, actionConflict("TARGET_NOT_READY", "部分目标已暂停或未完成接入配置", p.summary())
 		}
@@ -234,6 +237,7 @@ func (q *request) actionIdentities(ids []string, ref nodeCapabilityRef) ([]nodeA
 	for _, r := range rows {
 		cred := field(r, "credential_id")
 		if ref.ID != "server.exec" {
+
 			if field(r, "operation") == "" || r["gateway_status"] != "ACTIVE" || r["credential_status"] != "ACTIVE" || r["receipt_status"] != "ACTIVE" {
 				return nil, actionConflict("TARGET_NOT_READY", "网关或回执身份不可用", nil)
 			}

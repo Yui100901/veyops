@@ -268,6 +268,12 @@ func (h *Host) runJob(parent context.Context, j *Job) {
 			}
 		}
 	}()
+	if j.Kind == "NODE_ACTION" {
+		h.runNodeJob(ctx, j)
+		close(stopped)
+		<-done
+		return
+	}
 	forced := ""
 	if j.Kind == "SERVICE_PROTECTION" {
 		if e := h.runProtection(ctx, j, p, parseErr); e == nil || errors.Is(e, errImageDeferred) {

@@ -29,6 +29,7 @@ const ownerKey = "worker:sqlite-owner"
 const prefix = "go-worker/"
 
 type Queue struct {
+	NodeActions        NodeActions
 	CheckNodeCommand   func(context.Context, *sql.Tx, string, []byte) error
 	ServiceProtection  bool
 	CheckAgentRepair   func(context.Context, *sql.Tx, string, []byte) error
@@ -203,6 +204,9 @@ func (q *Queue) eligible() string {
 		}
 		common = "((" + common + ") or (task_type='OPERATION_PLAN' and origin='USER' and deleted_at is null and idempotency_key like 'ai-repair:%' and " + marker + "='go-repair-v1'))"
 	}
+	if q.NodeActions != nil {
+		common = "((" + common + ") or " + q.nodeTask() + ")"
+	}
 	if q.GraphCommands {
 		return "((" + common + ") or (" + linkedGraphTask + "))"
 	}
@@ -249,6 +253,9 @@ func (q *Queue) claim(ctx context.Context) (*Job, error) {
 	}
 	if q.ImageRebuilds {
 		ready = " and ((" + q.localRebuild() + ") or (true " + ready + "))"
+	}
+	if q.NodeActions != nil {
+		ready = " and (" + nodeReady + " or (task_type<>'NODE_ACTION' " + ready + "))"
 	}
 	sel := "select id from tasks where status='PENDING' and available_at<=" + q.sql("$1") + " and " + q.eligible() + ready + order
 	var id string
@@ -571,6 +578,12 @@ func (q *Queue) recover(ctx context.Context) error {
 		return e
 	}
 	for _, v := range list {
+		if v[2] == "NODE_ACTION" {
+			if e = q.NodeActions.SettleNodeAction(ctx, tx, v[0], v[1] == "CANCEL_REQUESTED", true); e != nil {
+				return e
+			}
+			continue
+		}
 		if v[2] == "CONFIG_FILE" {
 			if e = q.recoverFileReceipts(ctx, tx, v[0]); e != nil {
 				return e

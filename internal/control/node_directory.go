@@ -13,6 +13,7 @@ func (a *API) nodeRoutes(r chi.Router) {
 	a.nodeGatewayRoutes(r)
 	a.nodeReportRoutes(r)
 	a.nodeActionRoutes(r)
+	a.nodeReceiptRoutes(r)
 	a.route(r, "GET", "nodes", 200, signed, signedSnapshot((*request).nodeDirectory))
 	a.route(r, "GET", "nodes/{id}", 200, signed, signedSnapshot(func(q *request) (any, error) { return q.nodeDetail(chi.URLParam(q.Request, "id")) }))
 	a.route(r, "POST", "nodes", 201, admin, saveNode)

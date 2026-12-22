@@ -234,6 +234,9 @@ func serve(ctx context.Context, standalone bool) error {
 			queue := workerQueue(api, modules, standalone)
 			worker = taskworker.NewHost(queue, taskworker.SSH(queue, api.Vault), env("DATA_DIR", "data"), slots)
 			worker.CleanAllArchivedLogs = standalone
+			if queue.NodeActions != nil {
+				api.NodeActionReady = func() bool { s := worker.State(); return s.Ready && !s.Draining }
+			}
 			// Mixed deployments retain a single Nest owner of fleet tasks.
 			if standalone && modules["application-packages"] {
 				worker.AppTransfer = api.AppTransfer
