@@ -59,8 +59,12 @@ var brokerAccount = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.@:-]{0,95}$")
 
 func brokerAddress(c *mqttlink.Config) (string, string, error) {
 	u, e := url.Parse(c.Origin)
-	if e != nil || u.Scheme != "mqtts" || c.Origin != "mqtts://"+u.Host || u.Port() == "" || u.User != nil || !brokerAccount.MatchString(c.Username) {
-		return "", "", reject(400, "请输入 mqtts://主机:端口 和有效的 Broker 用户名")
+	scheme := "mqtts"
+	if c.Transport == "WSS" {
+		scheme = "wss"
+	}
+	if e != nil || u.Scheme != scheme || c.Origin != scheme+"://"+u.Host || u.Port() == "" || u.User != nil || !brokerAccount.MatchString(c.Username) {
+		return "", "", reject(400, "请输入 "+scheme+"://主机:端口 和有效的 Broker 用户名，路径请单独填写")
 	}
 	host, pinned, e := gatewayEndpoint("https://"+u.Host, c.Address)
 	if e != nil {

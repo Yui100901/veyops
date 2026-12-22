@@ -2,7 +2,8 @@ const { withNodeApp } = require('../node-management/host.cjs');
 const { lab } = require('./mqtt-fixture.cjs');
 const assert = require('node:assert/strict');
 
-lab(process.env.TMPDIR || '/tmp', {}, async ({ trust, config, secret }) => {
+const transport = process.argv.includes('--wss') ? { transport: 'WSS', path: '/iot/mqtt' } : {};
+lab(process.env.TMPDIR || '/tmp', transport, async ({ trust, config, secret }) => {
   await withNodeApp(async ({ page, fit, post, snap }) => {
     const k = await post('credentials', {
       name: '照明设备',
@@ -15,6 +16,10 @@ lab(process.env.TMPDIR || '/tmp', {}, async ({ trust, config, secret }) => {
     await button('登记MQTT 连接器').click();
     await page.getByLabel('接入名称').fill('走廊照明');
     await page.getByLabel('接入凭据').selectOption(k.id);
+    if (transport.transport === 'WSS') {
+      await page.getByLabel('传输方式').selectOption('WSS');
+      await page.getByLabel('WebSocket 路径').fill(transport.path);
+    }
     await page.getByLabel('Broker 地址').fill(config.origin);
     await page.getByLabel('固定 IP').fill(config.address);
     await page.getByLabel('Broker 用户名').fill(config.username);

@@ -88,7 +88,13 @@ func broker(e mqttlink.Endpoint) error {
 	if err = server.AddHook(&acl{config: e.Config}, nil); err != nil {
 		return err
 	}
-	listener := listeners.NewTCP(listeners.Config{ID: "lab", Address: e.Pinned, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}})
+	config := listeners.Config{ID: "lab", Address: e.Pinned, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}}
+	var listener listeners.Listener
+	if e.Transport == "WSS" {
+		listener = &wsListener{config: config, path: e.Path}
+	} else {
+		listener = listeners.NewTCP(config)
+	}
 	if err = server.AddListener(listener); err != nil {
 		return err
 	}

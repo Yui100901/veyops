@@ -276,6 +276,8 @@ export function ConnectorList<T>({ spec }: { spec: Description<T> }) {
 }
 
 type Broker = {
+  transport?: 'WSS' | 'TLS';
+  path?: string;
   origin: string;
   address: string;
   username: string;
@@ -301,12 +303,42 @@ const mqtt: Description<Broker> = {
   editor: (c, set) => (
     <>
       <div className="node-field-grid">
+        <Field label="传输方式" required>
+          <select
+            value={c.transport ?? 'TLS'}
+            onChange={(e) => {
+              const useSocket = e.target.value === 'WSS';
+              set({
+                ...c,
+                transport: useSocket ? 'WSS' : 'TLS',
+                origin: c.origin.replace(/^(mqtts|wss):/, useSocket ? 'wss:' : 'mqtts:'),
+                path: useSocket ? '/mqtt' : '',
+              });
+            }}
+          >
+            <option value="TLS">MQTT · TLS</option>
+            <option value="WSS">MQTT over WSS</option>
+          </select>
+        </Field>
+        {c.transport === 'WSS' && (
+          <Field label="WebSocket 路径" required hint="与外部 Broker 的 mqtt 子协议路径一致。">
+            <input
+              required
+              value={c.path ?? '/mqtt'}
+              onChange={(e) => set({ ...c, path: e.target.value })}
+            />
+          </Field>
+        )}
         <Field label="Broker 地址" required hint="证书需匹配主机名，必须使用 TLS。">
           <input
             required
             type="url"
             value={c.origin}
-            placeholder="mqtts://broker.example.com:8883"
+            placeholder={
+              c.transport === 'WSS'
+                ? 'wss://broker.example.com:443'
+                : 'mqtts://broker.example.com:8883'
+            }
             onChange={(e) => set({ ...c, origin: e.target.value })}
           />
         </Field>
@@ -357,8 +389,9 @@ const mqtt: Description<Broker> = {
   detail: ({ config: c }) => (
     <>
       <div>
-        <small>Broker · 固定 IP</small>
-        {c.origin} · {c.address}
+        <small>{c.transport === 'WSS' ? 'MQTT over WSS' : 'MQTT · TLS'} · 固定 IP</small>
+        {c.origin}
+        {c.path} · {c.address}
       </div>
       <div>
         <small>订阅与下发</small>

@@ -35,6 +35,12 @@ type Client struct {
 func (c *Client) Close() { _ = c.conn.Close() }
 
 func (e Endpoint) dial(ctx context.Context) (net.Conn, error) {
+	if e.Transport == "WSS" {
+		return e.dialWebSocket(ctx)
+	}
+	if e.Transport != "" && e.Transport != "TLS" {
+		return nil, ErrDial
+	}
 	d := tls.Dialer{Config: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: e.Host}}
 	conn, err := d.DialContext(ctx, "tcp", e.Pinned)
 	if err != nil {

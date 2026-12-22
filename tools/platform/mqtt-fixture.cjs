@@ -72,13 +72,17 @@ async function lab(root, config, work) {
       external +
       '/' +
       (config.topics?.[kind] || kind.toLowerCase());
+    const origin = () =>
+      (config.transport === 'WSS' ? 'wss' : 'mqtts') +
+      '://peer.invalid:' +
+      env.LAB_ADDRESS.split(':')[1];
     const open = async (external) => {
       const d = await run({
         ...trust,
         LAB_HOST: env.LAB_HOST,
         LAB_ADDRESS: env.LAB_ADDRESS,
         LAB_STORE: join(root, external + '.jsonl'),
-        LAB_CONFIG: JSON.stringify({ ...config, username: external }),
+        LAB_CONFIG: JSON.stringify({ ...config, origin: origin(), username: external }),
         LAB_PASSWORD: env['LAB_' + external],
       });
       return {
@@ -90,7 +94,6 @@ async function lab(root, config, work) {
     };
     try {
       const broker = await start();
-      const origin = 'mqtts://peer.invalid:' + env.LAB_ADDRESS.split(':')[1];
       await work({
         broker,
         start,
@@ -99,7 +102,7 @@ async function lab(root, config, work) {
         trust,
         address,
         secret: env.LAB_platform,
-        config: { ...config, address, origin, username: 'platform' },
+        config: { ...config, address, origin: origin(), username: 'platform' },
       });
     } finally {
       await Promise.all([...hosts].map((f) => f()));

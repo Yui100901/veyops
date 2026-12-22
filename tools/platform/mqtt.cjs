@@ -23,13 +23,62 @@ async function mqtt(driver, custom) {
           for (const patch of [
             { origin: 'mqtt://peer.invalid:1883' },
             { address: '127.0.0.1' },
+            { transport: 'WSS', path: '/mqtt?token=bad' },
+            { path: '/../test' },
+            { transport: 'H2' },
             { prefix: 'foo/+' },
             { topics: { REPORT: 'receipt' } },
             { origin: 'mqtts://user:secret@peer.invalid:443' },
           ]) {
             await call('POST', 'node-mqtt', { ...params, config: { ...config, ...patch } }, 400);
           }
-          const ep = await post('node-mqtt', params);
+          const socket = config.transport === 'WSS';
+          let ep = await post(
+            'node-mqtt',
+            socket
+              ? {
+                  ...params,
+                  config: {
+                    ...config,
+                    transport: 'TLS',
+                    origin: config.origin.replace('wss:', 'mqtts:'),
+                    path: '',
+                  },
+                }
+              : params,
+          );
+          for (const device of [a, b]) await connectLight(ctx, device, ep.id);
+          if (socket) {
+            const update = async (patch) => {
+              ep = await call('PATCH', 'node-mqtt/' + ep.id, {
+                config: { ...config, ...patch },
+                expectedRevision: ep.revision,
+              });
+            };
+            for (const [patch, diagnosis] of [
+              [{ path: '/wrong' }, /路径/],
+              [{ origin: config.origin.replace('peer.invalid', 'mismatch.invalid') }, /证书/],
+            ]) {
+              await update(patch);
+              const failure = await call(
+                'POST',
+                'node-mqtt/' + ep.id + '/test',
+                { expectedRevision: ep.revision },
+                502,
+              );
+              assert.match(failure.message, diagnosis);
+            }
+            await update({});
+            assert.equal(
+              (await get('nodes/' + a.id + '/routes')).items[0].routes[0].endpointId,
+              ep.id,
+            );
+            console.log(
+              'PASS',
+              driver,
+              'MQTT over WSS, original capability bindings, path and certificate diagnostics',
+            );
+          }
           const list = () => get('node-mqtt');
           const health = async () => (await list())[0].health;
           const online = () => eventually(async () => (await health()).state === 'ONLINE', 18000);
@@ -42,7 +91,6 @@ async function mqtt(driver, custom) {
           assert.equal(verify.connected, true);
           assert.ok(!JSON.stringify(await list()).includes(secret));
           await call('POST', 'node-mqtt', { ...params, name: '重复' }, 409);
-          for (const device of [a, b]) await connectLight(ctx, device, ep.id);
           await online();
           const first = await open(a.externalId),
             second = await open(b.externalId);
@@ -148,12 +196,17 @@ async function mqtt(driver, custom) {
   );
 }
 async function main() {
+  const opts = process.argv.includes('--wss') ? { transport: 'WSS', path: '/service/mqtt' } : {};
   for (const d of ['sqlite', 'postgres'])
     await mqtt(
       d,
       d === 'sqlite'
-        ? {}
-        : { prefix: 'floor/west', topics: { REPORT: 'thermal', COMMAND: 'dim', RECEIPT: 'done' } },
+        ? opts
+        : {
+            ...opts,
+            prefix: 'floor/west',
+            topics: { REPORT: 'thermal', COMMAND: 'dim', RECEIPT: 'done' },
+          },
     );
 }
 if (require.main === module)

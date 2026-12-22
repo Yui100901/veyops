@@ -36,6 +36,18 @@ topic write veyops/v1/lamp-b/receipt
 
 业务消息使用 [JSON 设备帧](device-messages.md)。按需为设备增加 state、event、log 主题写权限，仍限定到该设备。只收到主题订阅确认不表示对应业务模块已启用。消息类型必须匹配主题。使用 Clean Start 和短会话，重连按 1 到 30 秒退避并加入随机延迟。上报可保留快照，设备自行补发时必须设置 `historical:true`。传输保留标志和补传标志均不能产生实时控制。保留的回执、进度无效。控制仅使用 QoS 1，禁止 retain，带消息失效期与绝对截止时间。PUBACK 只确认传输，业务成功仍需设备回执。
 
+## 经安全 WebSocket 连接 Broker
+
+平台侧在编辑 MQTT 连接器时选择「MQTT over WSS」，分别填写 `wss://broker.example.com:9443` 和 `/mqtt`。固定 IP、证书主机名、账号、ACL 和主题映射仍然生效。服务端只接受 `mqtt` 子协议二进制帧，不跟随重定向，不降级到明文。连接测试分别报告证书、路径或子协议、MQTT 认证和订阅错误。更改传输方式会提高接入修订，需重新预览控制，能力、节点和执行图的定义无需变更。
+
+设备侧单独选择直连 MQTT TLS 或经 WSS 连同一个 Broker。是否启用维序的原生 `wss` 模块不影响这两端。不同网络可选择不同的连接方式。WSS 演练中，平台和设备都只通过 Broker 的 WSS 监听连接，未开启维序原生 WSS。
+
+[开发配置](../tools/platform/mqttlab/mosquitto-wss.conf) 仅保留 WebSocket 监听。准备好开发证书、凭据文件与上述最小 ACL 后，用 `mosquitto -c tools/platform/mqttlab/mosquitto-wss.conf` 启动。客户端路径以 Broker 或前置代理的实际设置为准。样例设备的 `LAB_CONFIG` 可填写以下配置。`LAB_HOST` 使用相同主机名，`LAB_ADDRESS` 为指定的 IP 与端口。
+
+```json
+{"transport":"WSS","origin":"wss://broker.example.com:9443","path":"/mqtt","prefix":"veyops/v1","username":"lamp-a"}
+```
+
 ## 演练
 
 在已构建的前端和 Go 程序所在仓库运行。使用独立临时数据库、私网 TLS Broker 和两个单独的设备进程。设置 `VEYOPS_TEST_POSTGRES_URL` 为有权创建临时数据库的测试连接。测试会实际停止和重启它自己创建的 Broker。
@@ -43,6 +55,7 @@ topic write veyops/v1/lamp-b/receipt
 ```sh
 go build -o /tmp/veyops ./cmd/veyops
 VEYOPS_BINARY=/tmp/veyops node tools/platform/mqtt.cjs
+VEYOPS_BINARY=/tmp/veyops node tools/platform/mqtt.cjs --wss
 ```
 
 [设备示例](../tools/platform/mqttlab/main.go) 的 device 模式只连接 Broker。设 `LAB_CONFIG` 为含 username、prefix 和可选 topics 的 JSON，`LAB_HOST` 为证书域名，`LAB_ADDRESS` 为固定 IP 和端口，`LAB_PASSWORD` 从设备自己的凭据提供，`LAB_STORE` 指向该设备可写的操作记录。示例对照截止时间和持久化编号后模拟设置亮度，在标准输出给出结果。从标准输入逐行发送 `{"topic":"veyops/v1/lamp-a/receipt","body":{…}}`，将 body 替换为含原 operationId 的完整回执。自动化演练覆盖无 HTTP 回调的完整过程。真实执行器需原子保存操作编号与业务效果。
