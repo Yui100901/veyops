@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Yui100901/veyops/internal/device"
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 )
@@ -132,6 +133,19 @@ func TestWSSDevices(t *testing.T) {
 		if cmd := active.read("COMMAND"); cmd["operationId"] != op || cmd["externalId"] != "bulb-a" {
 			t.Fatal(cmd)
 		}
+		// Inject a frame that was already queued by the displaced reader.
+		// The endpoint, key, route, operation and capability are all valid.
+		login, _, ok := f.q.socketLogin(a.endpoint, "Bearer "+a.secret)
+		if !ok {
+			t.Fatal("could not load current route credentials")
+		}
+		stale := device.Source{
+			Protocol: "WSS", Endpoint: a.endpoint, External: login.External,
+			Revision: login.Revision, CredentialVersion: login.CredentialVersion,
+			Generation: field(g1, "generation"),
+		}
+		f.deliver(stale, frame(op, "superseded", "SUCCESS"), 403)
+		f.count(t, "node_receipt_evidence where operation_id=?", 0, op)
 		other.send(frame(op, "other", "SUCCESS"))
 		if o := other.read("ERROR"); o["code"] != float64(403) {
 			t.Fatal(o)
@@ -147,6 +161,10 @@ func TestWSSDevices(t *testing.T) {
 			t.Fatal(reconciled)
 		}
 		active.read("CLOSED")
+		stale.Generation = field(g2, "generation")
+		final := frame(op, "result", "SUCCESS")
+		f.deliver(stale, final, 403)
+		f.waitOperation(op, "ACCEPTED")
 		progress := frame(op, "progress", "")
 		delete(progress, "status")
 		progress["type"] = "PROGRESS"
@@ -154,7 +172,7 @@ func TestWSSDevices(t *testing.T) {
 		replacement.send(progress)
 		replacement.read("ACK")
 		f.waitOperation(op, "ACCEPTED")
-		replacement.send(frame(op, "result", "SUCCESS"))
+		replacement.send(final)
 		replacement.read("ACK")
 		f.waitDeviceStatus(task, "SUCCESS")
 		sensor.send(object{"type": "REPORT", "data": strings.Repeat("a", 33<<10)})
