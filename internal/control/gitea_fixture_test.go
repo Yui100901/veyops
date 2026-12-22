@@ -60,6 +60,7 @@ HTTP_PORT = %d
 ROOT_URL = %s/
 OFFLINE_MODE = true
 DISABLE_SSH = true
+LFS_START_SERVER = true
 [database]
 DB_TYPE = sqlite3
 PATH = %s
