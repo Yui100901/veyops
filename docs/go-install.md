@@ -85,7 +85,7 @@ set -eu
 
 **节点管理升级** 请按[存量升级与回退](node-upgrade.md)核验分组、在途操作和回执。本版使用独立 Go 服务及配套 Web。旧 API 与 Worker 须先停机并隔离。
 
-**先确认数据库版本。** Go 的 `migrate` 可以创建新库，首次接管的旧库必须符合冻结基线 `4757176a9e33888eb86dceee6f0e86a2789b6f1f`。它会核对 92 条 Kysely 迁移记录（最后一条为 `093_git_sources`）和实际表结构。已接管的库还校验 Goose 账本与对应结构指纹。当前版本为 7，可从已登记的连续旧版本逐步迁移。原版 `v1.0.0` 只到 `005_batch_operations`，不能直接换用 Go 镜像启动。版本号相同的安装也需检查 `SELECT name FROM kysely_migration ORDER BY name`。禁止补写账本、删除旧库或改用空库绕过检查。
+**先确认数据库版本。** Go 的 `migrate` 可以创建新库，首次接管的旧库必须符合冻结基线 `4757176a9e33888eb86dceee6f0e86a2789b6f1f`。它会核对 92 条 Kysely 迁移记录（最后一条为 `093_git_sources`）和实际表结构。已接管的库还校验 Goose 账本与对应结构指纹。当前版本为 21，可从已登记的连续旧版本逐步迁移。原版 `v1.0.0` 只到 `005_batch_operations`，不能直接换用 Go 镜像启动。版本号相同的安装也需检查 `SELECT name FROM kysely_migration ORDER BY name`。禁止补写账本、删除旧库或改用空库绕过检查。
 
 1. 记录原始提交、镜像摘要、数据库版本、Compose 项目名、数据卷与配置。核对同一修订的 `http-route-ownership` 报告，包括每组路由、表写入点、任务和定时器。按项目实际使用的流程在无 Nest 的副本上验证，特别检查触发、执行、产物、发布、监控与 AI 工具。尚未移交的任务种类不得继续受理。
 2. 暂停写流量与自动触发，停止领取，记录待执行和在途任务、目标、触发槽、日志位置及回执。排空或核查未完成操作。对于旧版 split-worker 部署，使用原 Compose 配置执行 `docker compose --profile split-worker stop -t 45 worker veyops`。同时检查宿主机服务和其他容器，确保没有其他写入者。禁止删除卷。
@@ -128,13 +128,10 @@ npm run db:migrate
 
 ## 回退
 
-**已迁入节点管理的库只能用相容的 Go 版本恢复。** 退回节点管理之前的版本时，先按[节点升级与回退](node-upgrade.md)对账，再恢复升级前的备份到独立空目标。禁止启动旧进程直接访问新版库。下列通用兼容检查只适用于能读取相同数据库结构的版本。
-
-先暂停入口和自动调度，记录切换后新增的写入和远端结果，停止 Go 并等待排空。备份切换后的数据库与数据目录，在隔离副本验证旧版本对新增数据的兼容性。确认兼容后，使用先前记录的镜像、主密钥和配置启动旧版，核对新增凭据、会话、任务日志、在途状态和远端记录。若新增写入无法被旧版读取，应保持暂停并完成数据对账。直接覆盖为迁移前快照会丢失切换后的写入。
-
-含 `.veyapp` 文件的新备份需要用 Go 的离线命令还原到空目标，冻结版 TypeScript 备份工具不接受这些路径。核对旧程序可以读取还原后的库和文件，再切回旧程序。旧备份中未包含的应用包须从停机副本单独找回，详见[备份与恢复](BACKUP.md)。
-
-仓库中的 `Dockerfile.nest` 和 `docker-compose.nest.yml` 用于构建和验证过渡环境。冻结基线为 `4757176a9e33888eb86dceee6f0e86a2789b6f1f`。旧版独立 Worker 必须在 API 配置了 `WORKER_ENABLED=false` 并确认 Go 已退出之后启用。仅在完成兼容验证后恢复任务受理，核对重复确认不会重放结果不明的远端操作。
+1. 暂停入口、Webhook、定时器和设备联动。停止 Go 并确认旧进程和租约均已释放。保留完整现场，单独保存切换后数据库、数据目录、模块清单和审计导出。
+2. 只把**升级前**的备份还原到另一个空数据库和空目录。使用原密钥、原配置和原版本，先隔离 SSH、Broker、WebSocket、通知与外部仓库。禁止在升级后的数据库或其副本上运行旧版 API、Worker 或迁移工具。节点库只允许结构相容的 Go 版本打开。
+3. 逐项核对快照后变更的权限、凭据用途、节点绑定、组成员、审批、产物、任务与真实远端结果。回退库没有升级后的新写入。不能核实的请求保留现场并暂停，避免重放或恢复已经撤销的授权。包含 `.veyapp` 的新备份另由相容的 Go 离线恢复到空目标，仅用于核实和向前恢复。
+4. 确认新端停止、旧端只指向隔离的旧副本且差异已处理，再决定是否恢复唯一执行权和流量。演练见[验证清单](legacy-validation.md)。`Dockerfile.nest` 与 `docker-compose.nest.yml` 只用于合成旧库对照，不能作为升级后现场的启动入口。
 
 ## 构建与验收
 
@@ -148,4 +145,4 @@ GOWORK=off CGO_ENABLED=0 go build -mod=readonly -trimpath -o artifacts/veyops ./
 VEYOPS_BINARY="$PWD/artifacts/veyops" bash tools/go-wave7/package.sh artifacts/install
 ```
 
-`tools/go-wave7/container-install.sh` 使用临时 Compose 项目构建三种镜像，验证无 Node 的核心与带 Agent 的重启、登录和就绪状态，以及复用 SQLite 数据卷的独立监控组合。双库升级、旧版回读与中断恢复演练使用 `restart-install.cjs` 和 `commands.cjs --worker-handoff`。`tools/go-wave7/offline-backup.sh` 使用独立 SQLite 数据目录校验归档内的备份、恢复和拒绝覆盖。完整切换仍需核对同一提交上的真实服务测试与各业务验收记录。
+`tools/go-wave7/container-install.sh` 使用临时 Compose 项目构建三种镜像，验证无 Node 的核心与带 Agent 的重启、登录和就绪状态，以及复用 SQLite 数据卷的独立监控组合。双库升级、升级前独立副本回退与 Go 中断接管演练使用 `tools/go-wave7/restart-install.cjs` 和 `tools/go-wave7/worker-handoff.cjs`。`tools/go-wave7/offline-backup.sh` 使用独立 SQLite 数据目录校验归档内的备份、恢复和拒绝覆盖。完整切换仍需核对同一提交上的真实服务测试与各业务验收记录。

@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - 'tools/migration-baseline/**'
+      - 'tools/go-wave2/backup*.cjs'
+      - 'tools/go-wave7/restart-install.cjs'
+      - 'tools/go-wave7/retention-archive-fixture.cjs'
       - '.github/workflows/go-migration-baseline.yml'
   workflow_dispatch:
 permissions:
@@ -10,7 +13,7 @@ permissions:
 jobs:
   replay:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     services:
       postgres:
         image: postgres:16
@@ -26,7 +29,7 @@ jobs:
           path: harness
       - uses: actions/checkout@v6
         with:
-          ref: pre-go-20261209
+          ref: 4757176a9e33888eb86dceee6f0e86a2789b6f1f # pre-go-20261209
           fetch-depth: 0
           path: frozen
       - uses: actions/setup-node@v6
@@ -60,6 +63,34 @@ jobs:
           done
           cd apps/api
           node --test --test-concurrency=1 dist/tests/{backup,backup-api,graph-triggers,task-database-parity,credential-usage}.test.js
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: harness/go.mod
+          cache-dependency-path: harness/go.sum
+      - name: Verify Go adoption, repeated starts and rollback to a separate frozen copy
+        working-directory: harness
+        env:
+          VEYOPS_TEST_POSTGRES_URL: postgres://postgres:fixture@127.0.0.1:5432/postgres
+        run: |
+          npm ci
+          npm run build
+          export VEYOPS_FROZEN_ROOT="$GITHUB_WORKSPACE/frozen"
+          export WEB_DIST="$PWD/apps/web/dist" VEYOPS_BINARY="$PWD/artifacts/veyops"
+          for db in sqlite postgres; do
+            node tools/go-wave7/restart-install.cjs "$db"
+          done
+      - name: Restore a historical backup, interrupt a restore and verify archived triggers
+        working-directory: harness
+        env:
+          VEYOPS_TEST_POSTGRES_URL: postgres://postgres:fixture@127.0.0.1:5432/postgres
+        run: |
+          npm run compat:build
+          export NODE_PATH="$PWD/apps/api/node_modules"
+          export VEYOPS_FROZEN_ROOT="$GITHUB_WORKSPACE/frozen"
+          export VEYOPS_BINARY="$PWD/artifacts/veyops"
+          for db in sqlite postgres; do
+            node tools/node-management/test-database.cjs node tools/go-wave2/backup.cjs "$db"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: frozen-ts-evidence

@@ -2,6 +2,7 @@
 # Called after the Web, TS reference and Go binaries have been built.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+export NODE_PATH="$PWD/apps/api/node_modules"
 : "${VEYOPS_BINARY:?Set VEYOPS_BINARY to the Go executable}"
 : "${VEYOPS_TEST_POSTGRES_URL:?Use a dedicated PostgreSQL test database}"
 

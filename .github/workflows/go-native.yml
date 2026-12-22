@@ -1,0 +1,61 @@
+name: Go host and React
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      VEYOPS_TEST_POSTGRES_URL: postgres://postgres:fixture@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - name: Select PostgreSQL 16 clients and Chromium
+        run: |
+          if [ ! -x /usr/lib/postgresql/16/bin/pg_dump ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y postgresql-client-16
+          fi
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+          echo "VEYOPS_CHROMIUM_EXECUTABLE=$(command -v google-chrome)" >> "$GITHUB_ENV"
+      - name: Install the default workspaces only
+        run: |
+          npm ci
+          test ! -d node_modules/@nestjs
+          test ! -d node_modules/better-sqlite3
+          test ! -d apps/api/node_modules
+          npm run lint
+          node tools/compatibility/inventory.cjs --check
+      - name: Build Go and React and test on SQLite and PostgreSQL
+        run: npm test
+      - name: Exercise dev proxy, migration, repeat starts and embedded Worker
+        run: node tools/platform/native-start.cjs
+      - name: Verify single-worker crash recovery with no old host installed
+        run: |
+          export VEYOPS_BINARY="$GITHUB_WORKSPACE/artifacts/veyops"
+          node tools/go-wave7/worker-handoff.cjs sqlite &
+          sqlite=$!
+          node tools/go-wave7/worker-handoff.cjs postgres
+          wait "$sqlite"
+      - name: Exercise graph, modules, optional Agent and Git sources on standalone Go
+        run: |
+          npm run test:browser
+          VEYOPS_BINARY="$GITHUB_WORKSPACE/artifacts/veyops" node tools/platform/git-sources.cjs
+          test ! -d apps/api/dist

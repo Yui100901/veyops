@@ -143,14 +143,25 @@ async function sample({ db, userId, data, origin, cookie, count }) {
   }
 }
 
-async function measureLogSubscribers({ db, data, origins, cookie, driver, output }) {
+async function measureLogSubscribers({ db, data, origin, cookie, driver, output }) {
+  const { withLoadHost } = require('./load-fixture.cjs');
+  await withLoadHost(driver, async (go) => {
+    await compare({ ts: { db, data, origin, cookie }, go }, driver, output);
+  });
+}
+async function compare(hosts, driver, output) {
+  const db = hosts.ts.db;
   assert.ok(output, 'supply a JSON output path');
-  const { id: userId } = await db
-    .selectFrom('users')
-    .select('id')
-    .where('username', '=', 'root')
-    .executeTakeFirstOrThrow();
-  await mkdir(join(data, 'logs'), { recursive: true });
+  for (const host of Object.values(hosts)) {
+    host.userId = (
+      await host.db
+        .selectFrom('users')
+        .select('id')
+        .where('username', '=', 'root')
+        .executeTakeFirstOrThrow()
+    ).id;
+    await mkdir(join(host.data, 'logs'), { recursive: true });
+  }
   const version =
     driver === 'postgres'
       ? sql`select version() as version`
@@ -170,12 +181,11 @@ async function measureLogSubscribers({ db, data, origins, cookie, driver, output
     trials: [],
     comparisons: [],
   };
-  for (const owner of ['ts', 'go'])
-    await sample({ db, userId, data, origin: origins[owner], cookie, count: 1 });
+  for (const owner of ['ts', 'go']) await sample({ ...hosts[owner], count: 1 });
   for (const count of [1, 20, 100]) {
     for (let repeat = 1; repeat <= 3; repeat++) {
       for (const owner of repeat % 2 ? ['ts', 'go'] : ['go', 'ts']) {
-        const result = await sample({ db, userId, data, origin: origins[owner], cookie, count });
+        const result = await sample({ ...hosts[owner], count });
         report.trials.push({ owner, repeat, ...result });
       }
     }

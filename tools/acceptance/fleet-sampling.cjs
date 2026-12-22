@@ -1,4 +1,4 @@
-// Run after npm run build -w apps/api: node --test tools/acceptance/fleet-sampling.cjs
+// Run after npm run compat:build with NODE_PATH=apps/api/node_modules: node --test tools/acceptance/fleet-sampling.cjs
 const assert = require('node:assert/strict');
 const { setImmediate: checkpoint } = require('node:timers/promises');
 const { test } = require('node:test');

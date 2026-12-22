@@ -55,17 +55,36 @@ permissions:
 jobs:
   engine:
     runs-on: ubuntu-24.04
-    timeout-minutes: 22
+    timeout-minutes: 36
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: npm
       - run: npm ci
       - run: npm run build
       - run: npm run lint
-      - name: Run the API regression suite
+      - name: Exercise the Go host and Docker without reference dependencies
+        env:
+          VEYOPS_TEST_ENGINE_SOCKET: /var/run/docker.sock
+          TEST_DOCKER_IMAGE: busybox:1.36.1
+        run: |
+          set -o pipefail
+          test ! -d apps/api/dist
+          cp artifacts/veyops "$RUNNER_TEMP/veyops"
+          docker pull "$TEST_DOCKER_IMAGE"
+          go test -json -count=1 -run '^TestLive(ImageResourceReport|ArtifactImage|ImageRebuild)$' ./internal/control | node tools/go-wave7/require-go-tests.cjs TestLiveImageResourceReport TestLiveArtifactImage TestLiveImageRebuild
+          go test -json -count=1 -run '^TestLiveReleaseRuntime$' ./internal/deliveryexec | node tools/go-wave7/require-go-tests.cjs TestLiveReleaseRuntime
+      - name: Install the isolated TypeScript comparison suite
+        run: |
+          npm run compat:build
+          npm run compat:lint
+          echo "NODE_PATH=$GITHUB_WORKSPACE/apps/api/node_modules" >> "$GITHUB_ENV"
+      - name: Keep the original API regression suite
         working-directory: apps/api
         run: node --test --test-concurrency=2 'dist/**/*.test.js'
       - name: Exercise SSH transport and a live daemon
@@ -73,11 +92,6 @@ jobs:
           TEST_DOCKER_SOCKET: /var/run/docker.sock
           TEST_DOCKER_IMAGE: busybox:1.36.1
         run: node --test --test-concurrency=1 apps/api/dist/tests/docker-engine*.test.js apps/api/dist/tests/deployment-protection.test.js apps/api/dist/tests/pipelines.test.js apps/api/dist/tests/pipeline-delivery.test.js apps/api/dist/tests/flow-image-artifact.test.js
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-      - name: Build the Go release worker
-        run: go build -o "$RUNNER_TEMP/veyops" ./cmd/veyops
       - name: Verify shell-free delivery and detect deleted remote files, directories and images
         env:
           TEST_DOCKER_SOCKET: /var/run/docker.sock

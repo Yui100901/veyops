@@ -60,7 +60,9 @@ async function withSSHServer(name, run, respond) {
               const channel = open();
               channel.on('error', () => {});
               dispatched.push(info.command);
-              channel.write(respond ? respond(info.command) : 'Linux\nVEYOPS_OS=Linux\n');
+              const output = respond ? respond(info.command, channel) : 'Linux\nVEYOPS_OS=Linux\n';
+              if (output === null) return; // The fixture owns this channel until the peer disconnects.
+              channel.write(output);
               channel.exit(0);
               channel.end();
             }),

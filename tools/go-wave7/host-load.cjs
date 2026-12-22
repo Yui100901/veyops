@@ -25,7 +25,8 @@ async function processSnapshot(pid) {
   return { cpuTicks: Number(fields[11]) + Number(fields[12]), rssBytes: Number(rssKiB[1]) * 1024 };
 }
 
-async function measureHostLoad({ db, app, gateway, cookie, servers, dispatched, output, driver }) {
+async function measureHostLoad({ db, app, secret, cookie, servers, dispatched, output, driver }) {
+  const { withLoadHost } = require('./load-fixture.cjs');
   assert.ok(output, 'Specify an output JSON path');
   const { TaskWorkerService } = require('../../apps/api/dist/modules/tasks/task-worker.service');
   const rounds = [];
@@ -33,16 +34,16 @@ async function measureHostLoad({ db, app, gateway, cookie, servers, dispatched, 
     process.platform === 'linux'
       ? Number(execFileSync('getconf', ['CLK_TCK'], { encoding: 'utf8' }).trim())
       : null;
-  async function resources() {
+  async function resources(child) {
     if (!ticksPerSecond) return null;
-    const pids = gateway.pid ? [process.pid, gateway.pid] : [process.pid];
+    const pids = child ? [process.pid, child.pid] : [process.pid];
     const snapshots = await Promise.all(pids.map(processSnapshot));
     return {
       cpuTicks: snapshots.reduce((sum, p) => sum + p.cpuTicks, 0),
       rssBytes: snapshots.reduce((sum, p) => sum + p.rssBytes, 0),
     };
   }
-  async function sample(owner, origin, count, round) {
+  async function sample(owner, { origin, db, servers, cookie, child }, count, round) {
     async function post(path, body) {
       const response = await fetch(origin + '/api/v1/commands/' + path, {
         method: 'POST',
@@ -58,7 +59,7 @@ async function measureHostLoad({ db, app, gateway, cookie, servers, dispatched, 
     const { targetHash } = await post('preview', { serverIds });
     const offset = dispatched.length;
     const confirmationId = randomUUID();
-    const before = await resources();
+    const before = await resources(child);
     const { id } = await post('execute', {
       serverIds,
       command: 'fixture-output',
@@ -78,7 +79,7 @@ async function measureHostLoad({ db, app, gateway, cookie, servers, dispatched, 
       if (task.finished_at != null) break;
       await delay(60);
     } while (Date.now() < deadline);
-    const after = await resources();
+    const after = await resources(child);
     assert.equal(task.status, 'SUCCESS', owner + ' ' + id + ' (' + count + ' hosts)');
     const targets = await db
       .selectFrom('task_targets')
@@ -140,18 +141,35 @@ async function measureHostLoad({ db, app, gateway, cookie, servers, dispatched, 
       },
     };
   }
+  async function measure(owner, ctx) {
+    await sample(owner, ctx, 1, 0);
+    for (let round = 1; round <= 3; round++)
+      for (const count of [1, 10, 50]) rounds.push(await sample(owner, ctx, count, round));
+  }
+  await withLoadHost(driver, async (ctx) => {
+    const cred = await ctx.post('credentials', {
+      name: 'fixture',
+      type: 'SSH_PASSWORD',
+      secret: { password: secret },
+    });
+    const targets = [];
+    for (const { username, port, host, name, host_key_fingerprint } of servers) {
+      const { id } = await ctx.post('servers', {
+        username,
+        port,
+        host,
+        name,
+        credentialId: cred.id,
+        hostKeyFingerprint: host_key_fingerprint,
+      });
+      targets.push({ id, username });
+    }
+    await measure('go', { ...ctx, servers: targets });
+  });
   const tsWorker = app.get(TaskWorkerService);
   try {
-    for (const owner of ['go', 'ts']) {
-      const origin = owner === 'go' ? gateway.origin : await app.getUrl();
-      if (owner === 'ts') {
-        await gateway.stop();
-        tsWorker.start();
-      }
-      await sample(owner, origin, 1, 0);
-      for (let round = 1; round <= 3; round++)
-        for (const count of [1, 10, 50]) rounds.push(await sample(owner, origin, count, round));
-    }
+    tsWorker.start();
+    await measure('ts', { db, servers, cookie, origin: await app.getUrl() });
   } finally {
     await tsWorker.shutdown();
   }

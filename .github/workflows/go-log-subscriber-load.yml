@@ -3,7 +3,7 @@ on:
   workflow_call:
   workflow_dispatch:
   pull_request:
-    branches: [migration/go-core]
+    branches: [main, migration/go-core]
     paths:
       - 'internal/control/task_logs.go'
       - 'internal/tasklog/**'
@@ -38,13 +38,14 @@ jobs:
       - name: Build both implementations from the same revision
         run: |
           npm ci
-          npm run build -w apps/api
-          go build -o "$RUNNER_TEMP/veyops" ./cmd/veyops
+          npm run build
+          npm run compat:build
+          echo "NODE_PATH=$GITHUB_WORKSPACE/apps/api/node_modules" >> "$GITHUB_ENV"
       - name: Compare SSH tasks and live streams on SQLite and PostgreSQL
         env:
           VEYOPS_TEST_POSTGRES_URL: postgres://postgres:fixture@127.0.0.1:5432/postgres
         run: |
-          export VEYOPS_BINARY="$RUNNER_TEMP/veyops"
+          export VEYOPS_BINARY="$GITHUB_WORKSPACE/artifacts/veyops"
           for db in sqlite postgres; do
             node tools/go-wave3/commands.cjs "$db" --log-subscriber-report "$RUNNER_TEMP/log-load/$db.json"
             node tools/go-wave3/commands.cjs "$db" --host-load-report "$RUNNER_TEMP/log-load/hosts-$db.json"

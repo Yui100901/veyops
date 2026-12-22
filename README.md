@@ -17,34 +17,27 @@ curl -fsS http://127.0.0.1:3000/readyz/worker
 
 **已有安装请先阅读[Go 安装与回退](docs/go-install.md)**。原版 v1.0.0 等早期数据库需先在隔离副本升级至冻结基线。排空原执行器并完成交接检查后再切换。下文产品能力包括旧版基线的功能，独立运行的范围、验收记录和旧任务处理见[切换审查](docs/go-cutover-review.md) 与 [#105](https://github.com/Yui100901/veyops/issues/105) 至 [#107](https://github.com/Yui100901/veyops/issues/107) 跟踪。原 v1.0.0 归档见[发布与安装](docs/RELEASES.md)。
 
-## 启动 TypeScript 对照环境
+## 源码开发与本地运行
 
-仅在独立旧库上做对照。节点管理使用独立 Go 服务。本仓库的 Nest API 和旧 Worker 检测到节点库会拒绝启动。切换前请先阅读[节点升级与回退](docs/node-upgrade.md)。
+使用 Go 1.27、Node.js 24 和 npm。默认工作区仅包含 React 与可选 Agent。源码命令使用同一个 Go 主机、内嵌 Worker 和项目根目录的 `.env`。以下命令针对全新本地开发目录。已有数据先按[交接步骤](docs/go-install.md#从旧版交接)备份并确认原密钥，不要重建密钥。
 
-需要 Node.js **22.12+（推荐 24 LTS）** 和 npm。
-
-```powershell
+```sh
 npm ci
-Copy-Item .env.example .env
+node -e "const fs=require('node:fs'); if(!fs.existsSync('.env')) fs.writeFileSync('.env','ENCRYPTION_KEY='+require('node:crypto').randomBytes(32).toString('hex')+'\n',{flag:'wx',mode:0o600})"
 npm run dev
 ```
 
-打开 <http://localhost:5173>。API 运行于 `127.0.0.1:3000`，前端开发代理转发 `/api`。启动时自动迁移数据库。空库会初始化管理员 `root`。可在 `.env` 中用 `ADMIN_PASSWORD` 提供 12–256 位的初始密码，留空则生成随机密码，并在初始化成功后打印到启动控制台。Docker Compose 部署可用 `docker compose logs veyops` 查看首次启动输出。
+浏览器打开 <http://127.0.0.1:5173>。`npm run dev` 编译 Go、迁移开发库、启动独立服务并通过 Vite 代理 `/api` 到 `127.0.0.1:3000`。可设置 `WEB_DEV_PORT` 和 `PORT`。修改 Go 代码后重启开发命令。首次启动使用 `ADMIN_PASSWORD` 或终端显示的一次性初始密码登录 `root`。管理员可在「系统设置 → 用户管理」管理账号、角色和临时密码。
 
-使用初始密码登录后，可按提示修改密码，也可选择「跳过并进入工作台」，之后在账户设置中修改。跳过后保留当前会话，改密后需重新登录。重启或修改 `ADMIN_PASSWORD` 不会重置现有账号密码。
+停止开发服务后可改用构建产物。以下步骤由 Go 在 <http://127.0.0.1:3000> 提供 React 与 API。
 
-管理员可在「系统设置 → 用户管理」创建账号、调整角色、启用或停用账号，以及重置临时密码。新建或重置的账号登录后必须先修改密码。需要修改自己的密码时，使用账号旁的「修改密码」。
-
-也可以构建后由 NestJS 同时提供前端和 API：
-
-```powershell
+```sh
 npm run build
+npm run db:migrate
 npm start
 ```
 
-打开 <http://127.0.0.1:3000>。本地开发 API 文档位于 <http://127.0.0.1:3000/api/docs>，请求示例见 [API 文档](docs/API.md)。
-
-Windows 下若 better-sqlite3 预编译下载失败，检查到 GitHub Releases 的网络或代理；需要本地编译时安装 Visual Studio C++ Build Tools 与 Python。此次环境已安装与 Node 24 匹配的官方预编译绑定。不要用 `--ignore-scripts` 作为最终安装方式，它会跳过 SQLite 原生绑定。
+`npm run db:migrate` 只执行迁移，重复执行会复核账本。`npm start` 需要已构建的 `artifacts/veyops` 和 `apps/web/dist`。默认关闭模型进程。设置 `VEYOPS_AI_AGENT_ENABLED=true` 后可使用单独编译的 `apps/agent/dist/worker.js`。源码命令不启动旧版 API 或独立 Worker。接口示例见 [API 文档](docs/API.md)，安装组合见[安装模块](docs/install-modules.md)。
 
 ## 团队授权
 
@@ -143,7 +136,7 @@ Go 版先按[安装说明](docs/go-install.md)启用可选 Agent，再由管理�
 
 ## 配置与部署
 
-配置项见 [.env.example](.env.example)。TypeScript 开发环境会在 `data/config/encryption.key` 自动生成主密钥。Go 安装入口要求显式提供稳定的 64 位十六进制 `ENCRYPTION_KEY`。
+配置项见 [.env.example](.env.example)。生产和新开发目录使用持久的 64 位十六进制 `ENCRYPTION_KEY`。非生产模式可读取既有的 `DATA_DIR/config/encryption.key`。首次安装也可用以下命令单独生成密钥。
 
 ```powershell
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
@@ -174,42 +167,23 @@ Go 版本使用纯 Go SQLite 驱动和 pgx，TypeScript 对照环境使用 Kysel
 
 管理员可在「系统设置 → 备份管理」创建、校验和下载备份。停机恢复使用 `./start.sh backup restore 备份目录`，该命令不会启动 Worker。恢复到隔离的新库和空数据目录，核对任务与远端结果后再启动。命令示例见[备份与恢复](docs/BACKUP.md)。
 
-### 旧版独立 Worker 的回退入口
+### 执行端和回退
 
-Go 版仅支持内嵌 Worker。以下独立 Worker 步骤仅适用于已完成停机和兼容性检查的 TypeScript 对照环境。分开运行时，在共同配置中设置 `WORKER_ENABLED=false`，并分别启动 API 与 Worker。
-
-```text
-npm start
-npm run start:worker
-```
-
-两个进程使用同一数据库、`DATA_DIR` 和 `ENCRYPTION_KEY`。SQLite 只启动一个 Worker。PostgreSQL 的多进程任务领取依赖数据库租约。Worker 需要能够访问部署或构建所需的 SSH 目标及运行环境。
-
-排查任务排队时，可查看 Worker 日志中的 `worker.scheduling`。Worker 每分钟报告执行图触发器上次扫描用时、当前扫描已运行时间、最老到期任务的等待时间，以及按来源统计的领取等待 P95。Git 仓库轮询进行期间，Worker 仍可领取其他服务器上已入队的任务。
-
-排查服务监控更新缓慢时，管理员和运维员可查询 `GET /api/v1/service-monitor-queues`，查看状态和历史日志分别有多少位置已到期、多久没有采到新数据。每个采集进程分别为状态和日志安排并发，同一队列在一台服务器上同时只采一个位置。跨进程通过数据库租约避免重复采集同一位置，多 Worker 的总并发会随进程数增加。[服务管理与运行日志](docs/API.md#服务管理与运行日志)
-
-使用 Docker Compose 时同样在 `.env` 中设置 `WORKER_ENABLED=false`，再运行 `docker compose -f docker-compose.nest.yml --profile split-worker up -d --build`。独立 Worker 共用数据卷，并在 API 就绪后启动。
-
-旧版维护 CLI 和停机回退步骤见 [备份与恢复](docs/BACKUP.md) 与 [Go 安装与回退](docs/go-install.md)。
+每次只启动一个 Go 实例。检查 `/readyz/worker` 和 `/readyz/modules` 确认可用。出现排队时核对任务、租约和远端回执。未明结果须人工核实。旧版不能直接读取升级后的库。需要回退时先停止并保存现场，在独立空目标恢复升级前备份，核对变更和单一执行权后再切换。详见[备份与恢复](docs/BACKUP.md)、[升级与回退](docs/go-install.md#回退)。
 
 ## 测试与验证
 
 迁移 Jenkins 作业前，先按[项目迁移清单](docs/jenkins-migration.md)盘点依赖、审批和写入范围。[双轨试点与重跑步骤](docs/jenkins-migration-pilot.md#重跑)提供双数据库回归命令，以及在临时 Jenkins、Gitea 和 Web 上验证交接与退回的方法。
 
-Go 核心使用 `go test ./...`。双库、升级回退、真实 Engine 与浏览器验收步骤见 [Go CI](.github/workflows/go-core.yml) 和[切换验收](.github/workflows/go-cutover.yml)。下列命令和历史验证记录对应 TypeScript 对照环境。
+[默认 CI](.github/workflows/go-native.yml) 使用干净工作区。根目录执行以下命令，`npm test` 会构建 Go、React 和 Agent，运行页面逻辑测试、模块检查与 Go 全包测试。默认只运行不需要外部服务的测试。
 
-```powershell
-npm test
+```sh
+npm ci
 npm run lint
-npm run build
+npm test
 ```
 
-数据库、API、执行引擎和真实 SSH 协议测试使用独立临时数据库或本机临时 SSH Server，不会自动连接生产服务器。覆盖权限限制、凭据不回显、外键保护、事务回滚、重复领取、固定快照、并发/失败/取消/超时和租约异常。
-
-需要复测 PostgreSQL 时，先设置 `VEYOPS_TEST_POSTGRES_URL` 指向可创建临时 schema 的测试数据库，再运行 `npm test`。PostgreSQL 用例为每次运行创建隔离 schema，测试结束后清理。省略此变量时只运行默认的本地测试。
-
-并行运行 `go test ./...` 和 `npm test` 时，请在两个终端分别设置 `VEYOPS_TEST_POSTGRES_URL`，指向同一实例中的两个独立测试库（如 `veyops_go_test` 和 `veyops_ts_test`）。TypeScript 迁移检查会跨 schema 读取系统目录。另一组测试同时清理临时 schema 时，查询可能报 `3F000`（schema 不存在）。只有一个测试库时，请等一组测试结束后再启动另一组。
+需要双库验证时，在命令环境中设置 `VEYOPS_TEST_POSTGRES_URL` 指向可创建临时数据库的专用集群，安装与数据库同主版本的 `pg_dump` 和 `pg_restore`。不要传入生产连接。Linux 上可指定 `VEYOPS_CHROMIUM_EXECUTABLE` 后运行 `npm run test:browser` 和 `node tools/platform/native-start.cjs`，验证执行图、模块、可选 Agent、开发代理及重复启动。原始 API、Worker、Docker 和升级夹具的对应关系、复验命令及保留理由见[旧版验证与退出清单](docs/legacy-validation.md)。旧版对照独立安装，不能在节点库上执行。
 
 已在 Linux 的隔离 Compose 项目中验证 SQLite 和 PostgreSQL 17 空库安装、首次改密、容器重建和备份恢复。恢复后检查了迁移记录、凭据解密、任务日志和产物 SHA-256。两个环境还用同一提交从不同子目录并发构建到同一 Registry 仓库，验证了各自的镜像标签、Digest 和实际运行内容。
 
@@ -233,7 +207,7 @@ tools/acceptance/       手动验收与历史版本复测脚本
 data/                   本地运行数据和验证文件（Git 忽略）
 ```
 
-Go 核心由 `serve --standalone` 启动内嵌 Worker。独立 Worker 命令只适用于旧版。
+Go 核心由 `serve --standalone` 启动内嵌 Worker。旧版对照工具与默认发布物分开构建。
 
 要测试多语言构建、前后端打包或镜像交付，可从 [测试项目示例](examples/README.md) 选择独立仓库素材。
 
@@ -254,7 +228,8 @@ VEYOPS_TEST_ENGINE_SOCKET=/var/run/docker.sock go test -count=1 -run '^TestLiveI
 以下命令运行 TypeScript 对照测试。
 
 ```sh
-npm run build -w @veyops/api
+npm run compat:build
+export NODE_PATH="$PWD/apps/api/node_modules"
 TEST_DOCKER_SOCKET=/var/run/docker.sock node --test apps/api/dist/tests/docker-engine.test.js
 ```
 

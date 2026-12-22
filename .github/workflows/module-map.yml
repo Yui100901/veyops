@@ -2,7 +2,6 @@ name: Product module boundaries
 on:
   pull_request:
     branches: [main]
-    paths: ['internal/**', 'tools/modules/**', 'cmd/**', 'docs/module-map.md', '.github/workflows/module-map.yml']
   workflow_dispatch:
 permissions:
   contents: read

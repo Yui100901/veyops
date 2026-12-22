@@ -2,7 +2,7 @@
 
 备份包含数据库和其中的凭据密文、任务日志 `DATA_DIR/logs`、本地托管产物 `DATA_DIR/artifacts`、系统设置以及 `DATA_DIR/config` 中的文件。SQLite 备份包含已提交的 WAL 数据，PostgreSQL 使用 `pg_dump` 保存 VeyOps 当前 schema。备份目录内的清单记录文件 SHA-256，并使用实例的加密主密钥认证。
 
-通过部署环境或密码管理器独立保存原有的 `ENCRYPTION_KEY`，恢复时使用相同的密钥。开发实例自动生成的 `DATA_DIR/config/encryption.key` 也需要单独保管。外部 `.env`、数据库账号、容器 Registry 内的镜像及部署目标端的数据各自保留。备份文件可能包含敏感日志和应用数据，请按生产数据限制目录访问。
+通过部署环境或密码管理器独立保存原有的 `ENCRYPTION_KEY`，恢复时使用相同的密钥。旧开发实例曾生成的 `DATA_DIR/config/encryption.key` 也需要单独保管。外部 `.env`、数据库账号、容器 Registry 内的镜像及部署目标端的数据各自保留。备份文件可能包含敏感日志和应用数据，请按生产数据限制目录访问。
 
 ## 节点、网关和在途任务
 
@@ -18,7 +18,7 @@ Go 版在线和离线备份都以同一份数据库快照中的 `docker_app_pack
 
 Go 可还原未包含应用包的旧版备份。旧版备份可能只保存了登记记录，校验成功无法补回缺失文件。还原到空目标后、启动前，按源库快照的 `SELECT id, bytes FROM docker_app_packages` 核对应用包清单。对缺失项，从同一停机副本的 `app-transfers` 目录单独复制同名的普通 `.veyapp` 文件，禁止跟随链接或覆盖已有文件。核对长度、复制前后 SHA-256 和服务账号读权限，沿用原主密钥及签名信任配置。若找不到原文件，保留原卷并暂停交接。早于该功能的数据库没有此表。
 
-冻结版 TypeScript 备份工具不接受包含 `app-transfers` 的新清单。回退时先使用 Go 离线恢复到隔离空目标，完成兼容性核对后再由旧服务读取数据。早期版本升级数据库的步骤见安装包 README 或仓库中的 `docs/go-install.md`。
+冻结版 TypeScript 备份工具不接受包含 `app-transfers` 的新清单。新备份只能由相容的 Go 版本离线恢复到隔离空目标。历史回退必须从升级前的备份另行恢复，不能让旧版连接已升级的数据。早期版本升级数据库的步骤见安装包 README 或仓库中的 `docs/go-install.md`。
 
 ## 控制台
 
@@ -68,7 +68,7 @@ docker compose -p veyops-rehearsal --env-file restore.env run --rm --no-deps vey
 
 ## 旧版 TypeScript 对照环境
 
-以下 Node 命令仅供历史发布物及 Nest 对照环境使用。Compose 命令在旧版本的源码或发布目录内运行。如果使用当前仓库的对照环境，选择 `docker-compose.nest.yml` 并确认旧版 API 与 Worker 都已停机。在空目标实例恢复，在验证恢复结果前保持旧版 Worker 禁用。
+以下命令仅供在升级前备份的独立旧库上验证历史发布物。Compose 示例在相应旧发布物的目录内操作，严禁将新库或新备份指向旧版。当前仓库的 `docker-compose.nest.yml` 使用独立的 `VEYOPS_COMPAT_*` 变量和卷，限隔离测试，见[历史验证清单](legacy-validation.md)。
 
 ```sh
 mkdir ./restore-bundle
@@ -78,7 +78,7 @@ node apps/api/dist/core/database/backup-cli.js restore ./restore-bundle
 
 ### TypeScript 源码安装
 
-在实例目录运行 `npm run build -w apps/api`。命令读取与运行实例相同的环境变量和 `.env`，其中包括 `DATABASE_CLIENT`、`DATABASE_PATH` 或 `DATABASE_URL`、`DATA_DIR` 以及主密钥。PostgreSQL 需要安装兼容的 `pg_dump` 和 `pg_restore`，可通过 `VEYOPS_PG_DUMP` 和 `VEYOPS_PG_RESTORE` 指定可执行文件路径。优先选择与服务端主版本相同的客户端。[PostgreSQL 客户端文档](https://www.postgresql.org/docs/17/app-pgdump.html)
+在当时的历史修订上按该版本说明构建。若使用本仓库的合成旧库对照，先运行 `npm ci` 和 `npm run compat:build`。命令读取与运行实例相同的环境变量和 `.env`，其中包括 `DATABASE_CLIENT`、`DATABASE_PATH` 或 `DATABASE_URL`、`DATA_DIR` 以及主密钥。PostgreSQL 需要安装兼容的 `pg_dump` 和 `pg_restore`，可通过 `VEYOPS_PG_DUMP` 和 `VEYOPS_PG_RESTORE` 指定可执行文件路径。优先选择与服务端主版本相同的客户端。[PostgreSQL 客户端文档](https://www.postgresql.org/docs/17/app-pgdump.html)
 
 等待正在运行的任务结束，停止源 VeyOps 实例的 API 和 Worker，让数据库与日志、产物处于同一状态。`/srv/backups/veyops-2026-11-13` 是待创建的目录，可替换成可写的绝对路径。成功后重新启动源实例。
 

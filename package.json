@@ -4,26 +4,36 @@
   "private": true,
   "description": "轻量级 AI 智能服务器管理与服务部署平台",
   "workspaces": [
-    "apps/*"
+    "apps/web",
+    "apps/agent"
   ],
   "engines": {
     "node": ">=22.12"
   },
   "scripts": {
-    "dev": "concurrently -k -n api,web -c cyan,green \"npm run dev -w apps/api\" \"npm run dev -w apps/web\"",
-    "build": "npm run build --workspaces",
-    "test": "npm run test -w apps/api",
-    "lint": "eslint apps --max-warnings 0",
-    "format": "prettier --write apps docs README.md",
-    "db:migrate": "npm run db:migrate -w apps/api",
-    "start": "npm run start -w apps/api",
-    "start:worker": "npm run start:worker -w apps/api"
+    "dev": "npm run build:go && node tools/runtime.cjs dev",
+    "build": "npm run build:go && npm run build -w apps/agent -w apps/web",
+    "build:go": "node tools/runtime.cjs build",
+    "db:migrate": "npm run build:go && node tools/runtime.cjs migrate",
+    "start": "node tools/runtime.cjs start",
+    "test": "npm run build && npm run test:web && node tools/runtime.cjs test",
+    "test:web": "node --experimental-strip-types --test tools/acceptance/batch-outcomes.test.mjs",
+    "test:browser": "node tools/platform/native-ui.cjs",
+    "lint": "eslint apps/web apps/agent --max-warnings 0",
+    "format": "prettier --write apps/web apps/agent docs README.md",
+    "compat:build": "npm ci --prefix apps/api --no-audit --no-fund && npm run build --prefix apps/api",
+    "compat:test": "npm run test --prefix apps/api",
+    "compat:lint": "eslint apps/api --max-warnings 0"
   },
   "devDependencies": {
-    "concurrently": "^9.2.1",
-    "typescript": "~5.9.3",
+    "esbuild": "0.28.2",
     "eslint": "^9.39.0",
-    "typescript-eslint": "^8.46.0",
-    "prettier": "^3.6.2"
+    "js-yaml": "^4.3.2",
+    "pg": "^8.23.1",
+    "playwright-core": "1.62.1",
+    "prettier": "^3.6.2",
+    "ssh2": "^1.17.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.46.0"
   }
 }

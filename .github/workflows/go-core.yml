@@ -9,7 +9,7 @@ permissions:
 jobs:
   gateway:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 90
     services:
       postgres:
         image: postgres:16
@@ -37,10 +37,12 @@ jobs:
             sudo apt-get install -y postgresql-client-16 postgresql-16
           fi
           echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
-      - name: Build TypeScript application
+      - name: Build the Go host, React, Agent and isolated reference suite
         run: |
           npm ci
           npm run build
+          npm run compat:build
+          echo "NODE_PATH=$GITHUB_WORKSPACE/apps/api/node_modules" >> "$GITHUB_ENV"
       - name: Exercise model process cancellation and manual operation with AI disabled
         run: |
           node --test apps/api/dist/tests/agent-disabled.test.js apps/api/dist/tests/ai-pipeline-analyzer.test.js
@@ -69,7 +71,7 @@ jobs:
           python3 -B internal/hostsnapshot/proc_test.py
           sudo unshare --mount --pid --fork --mount-proc python3 -B internal/hostsnapshot/linux_acceptance.py
           set -o pipefail
-          VEYOPS_TEST_AGENT_ENTRY="$GITHUB_WORKSPACE/apps/agent/dist/worker.js" go test -race -json ./... | node tools/go-wave7/require-go-tests.cjs \
+          VEYOPS_TEST_AGENT_ENTRY="$GITHUB_WORKSPACE/apps/agent/dist/worker.js" go test -race -json -timeout 65m ./... | node tools/go-wave7/require-go-tests.cjs \
             TestAccessBoundaries/{sqlite,postgres} TestGraphGitCheckout/{sqlite,postgres} \
             TestGraphPathRun/{sqlite,postgres} TestGraphServiceSourceReview/{sqlite,postgres} \
             TestNativeGraphTriggers/{sqlite,postgres} TestGraphTargetBatches/{sqlite,postgres} \

@@ -169,31 +169,31 @@ function BackupRestore() {
             停止。PostgreSQL 的目标 schema 名称须与源相同。
           </li>
           <li>
-            执行恢复命令，以 <code>WORKER_ENABLED=false</code>{' '}
-            启动目标。检查历史任务、日志和产物后，再按需启动 Worker。
+            离线校验并恢复。在重新接入网络和启动服务前，逐项核对备份后变更的权限、绑定和远端任务。结果未明的操作不要重发。仅启动一个
+            Go 实例，使用内置 Worker。
           </li>
         </ol>
         <details>
           <summary>查看维护命令</summary>
           <p>
-            原生安装时，在项目根目录应用目标环境配置，并将 <code>/srv/backups/veyops-restore</code>{' '}
-            替换为解压后的备份目录。
+            归档安装时，在解压的安装目录加载隔离目标的环境配置，并将{' '}
+            <code>/srv/backups/veyops-restore</code> 替换为解压后的备份目录。
           </p>
           <pre className="code-preview">
-            <code>
-              node apps/api/dist/core/database/backup-cli.js restore /srv/backups/veyops-restore
-            </code>
+            <code>{`./start.sh backup verify /srv/backups/veyops-restore
+./start.sh backup restore /srv/backups/veyops-restore`}</code>
           </pre>
           <p>Compose 安装使用独立的项目名和数据卷，目标配置写在 restore.env 中。</p>
           <pre className="code-preview">
             <code>{`docker compose -p veyops-restore --env-file restore.env run --rm --no-deps \\
-  -v /srv/backups:/backup:ro veyops \\
-  node apps/api/dist/core/database/backup-cli.js restore /backup/veyops-restore`}</code>
+  -v /srv/backups:/backup:ro veyops ./start.sh backup verify /backup/veyops-restore
+docker compose -p veyops-restore --env-file restore.env run --rm --no-deps \\
+  -v /srv/backups:/backup:ro veyops ./start.sh backup restore /backup/veyops-restore`}</code>
           </pre>
           <p>
-            创建同一维护时点的完整备份时，等待执行任务结束并停止源 API 和 Worker，使用{' '}
-            <code>backup-cli.js create &lt;备份目录&gt;</code>。仓库中的 <code>docs/BACKUP.md</code>{' '}
-            提供两种安装方式的完整步骤。
+            创建同一维护时点的完整备份时，先等待任务结束并停止源服务，再执行{' '}
+            <code>./start.sh backup create &lt;备份目录&gt;</code>。仅在独立空目标上恢复。详见{' '}
+            <code>docs/BACKUP.md</code>。
           </p>
         </details>
       </div>

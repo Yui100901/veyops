@@ -3,12 +3,17 @@ const { createHash, randomUUID } = require('node:crypto');
 // Add an expired archive on the frozen schema. Its pipeline marker and service
 // are isolated from the graph fixture, so the expected preview is unambiguous.
 async function seedRetentionArchive(env, retiredKey, bytes) {
-  const { Kysely, SqliteDialect, PostgresDialect } = require('kysely');
+  const fromSnapshot = env.VEYOPS_FROZEN_ROOT
+    ? require('node:module').createRequire(
+        require('node:path').resolve(env.VEYOPS_FROZEN_ROOT, 'package.json'),
+      )
+    : require;
+  const { Kysely, SqliteDialect, PostgresDialect } = fromSnapshot('kysely');
   const dialect =
     env.DATABASE_CLIENT === 'sqlite'
-      ? new SqliteDialect({ database: require('better-sqlite3')(env.DATABASE_PATH) })
+      ? new SqliteDialect({ database: fromSnapshot('better-sqlite3')(env.DATABASE_PATH) })
       : new PostgresDialect({
-          pool: new (require('pg').Pool)({ connectionString: env.DATABASE_URL }),
+          pool: new (fromSnapshot('pg').Pool)({ connectionString: env.DATABASE_URL }),
         });
   const db = new Kysely({ dialect });
   const archiveId = randomUUID();
