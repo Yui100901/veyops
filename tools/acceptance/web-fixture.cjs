@@ -15,19 +15,22 @@ async function browserFixture(jsx, check) {
   });
   const browser = await chromium.launch({ executablePath: process.env.BROWSER_EXECUTABLE_PATH });
   try {
-    const page = await browser.newPage();
     const errors = [];
-    page.on('pageerror', (error) => errors.push(error));
-    page.setDefaultTimeout(4000);
-    await page.route('**/*', (route) => route.abort());
-    await page.setContent(
-      '<!doctype html><html lang="zh-CN"><body><div id="root"></div></body></html>',
-    );
-    for (const file of result.outputFiles.filter((file) => file.path.endsWith('.css')))
-      await page.addStyleTag({ content: file.text });
-    for (const file of result.outputFiles.filter((file) => file.path.endsWith('.js')))
-      await page.addScriptTag({ content: file.text });
-    await check(page);
+    async function isolatedPage() {
+      const page = await browser.newPage();
+      page.on('pageerror', (error) => errors.push(error));
+      page.setDefaultTimeout(4000);
+      await page.route('**/*', (route) => route.abort());
+      await page.setContent(
+        '<!doctype html><html lang="zh-CN"><body><div id="root"></div></body></html>',
+      );
+      for (const file of result.outputFiles.filter((file) => file.path.endsWith('.css')))
+        await page.addStyleTag({ content: file.text });
+      for (const file of result.outputFiles.filter((file) => file.path.endsWith('.js')))
+        await page.addScriptTag({ content: file.text });
+      return page;
+    }
+    await check(await isolatedPage(), isolatedPage);
     if (errors.length) throw errors[0];
   } finally {
     await browser.close();

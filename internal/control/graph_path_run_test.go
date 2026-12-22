@@ -721,11 +721,29 @@ func testProtectedRollback(t *testing.T, admin *ruleFixture, endpoint *httptest.
 	if findObject(items(list("&filter=CURRENT")["items"]), "id", v2) == nil || findObject(items(list("&filter=VERIFIED")["items"]), "id", v1) == nil {
 		t.Fatal("current version confused with verified")
 	}
-	for _, actor := range []ruleFixture{f, reviewer} {
+	standby, uid := scopedMember(t, admin, "standby", env, false)
+	standbyScope := resourceScope{Restricted: true, Revision: uuid.NewString(), ProjectIDs: []string{f.project}, ServerIDs: []string{f.server}, EnvironmentIDs: []string{env.ID}, HistoryEnvironmentIDs: []string{env.ID}}
+	f.put(t, "update system_settings set value_json=? where key=?", encode(standbyScope), resourceUserPrefix+uid)
+	for _, actor := range []ruleFixture{f, reviewer, standby} {
+		history := ruleResponse(t, actor.call(t, "GET", "access/history/"+broken, nil, nil), 200)
+		if at(history, "failure", "nodeId") != "business" || at(history, "deployment", "verification") != "FAILED" || history["approvalId"] != brokenRequest || at(history, "deployment", "previousVerified") != initial || strings.Contains(encode(history), "GET /orders") || strings.Contains(encode(history), source) {
+			t.Fatal("unsafe history or missing result", history)
+		}
+		if actor.token == standby.token {
+			ruleResponse(t, actor.call(t, "POST", "access/preview", bad, nil), 403)
+			continue
+		}
 		requests := ruleResponse(t, actor.call(t, "GET", "access/approvals", nil, nil), 200)
 		row := findObject(items(requests["items"]), "id", brokenRequest)
 		if row["status"] != "EXECUTED" || at(row, "result", "status") != "FAILED" || at(row, "result", "current") != true || at(row, "result", "recoverable") != true || at(row, "result", "verification") != "FAILED" || at(row, "result", "previousVerified") != initial {
 			t.Fatal("misleading approval result", row)
+		}
+	}
+	ruleResponse(t, dev.call(t, "GET", "access/history/"+broken, nil, nil), 404)
+	for filter, want := range map[string]string{"CURRENT": broken, "VERIFIED": initial} {
+		page := ruleResponse(t, f.call(t, "GET", "access/history?environmentId="+env.ID+"&filter="+filter, nil, nil), 200)
+		if len(items(page["items"])) != 1 || at(items(page["items"])[0], "id") != want {
+			t.Fatal(filter, page)
 		}
 	}
 	restored := execute(approve(v1), 201)

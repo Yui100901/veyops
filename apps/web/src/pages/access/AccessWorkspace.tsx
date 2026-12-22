@@ -1,3 +1,4 @@
+import { TeamHistory } from './TeamHistory';
 import type { Recovery } from './DeploymentOutcome';
 import { ScopedVersionPicker, VersionReceipt, type ScopedVersion } from './ScopedVersionPicker';
 import {
@@ -8,7 +9,7 @@ import {
 import type { RuntimeInput } from '../execution-graph/simplified-flow';
 import { useState } from 'react';
 import { Play, Terminal } from 'lucide-react';
-import { formatTime, message, post, refreshResourceLists, useResource } from '../../api';
+import { message, post, refreshResourceLists, useResource } from '../../api';
 import {
   Empty,
   ErrorBanner,
@@ -19,7 +20,6 @@ import {
   PageHeader,
   RefreshButton,
   Section,
-  Status,
 } from '../../components';
 import type { User } from '../../models';
 import { graphKey } from '../execution-graph/execution-graph-definition';
@@ -37,18 +37,7 @@ import {
   UnknownDeployments,
 } from './ReleaseApprovals';
 
-interface Run {
-  id: string;
-  projectId: string;
-  flowId: string;
-  serverId: string;
-  environmentId: string;
-  version: number;
-  status: string;
-  createdAt: number;
-}
-
-type Workspace = ResourceCatalog & { scope: ResourceScope; runs: Run[] };
+type Workspace = ResourceCatalog & { scope: ResourceScope };
 type Completed = (notice: string) => void;
 
 export default function AccessWorkspace({ user }: { user: User }) {
@@ -64,9 +53,25 @@ export default function AccessWorkspace({ user }: { user: User }) {
     setRecovery(undefined);
     setRunning(undefined);
     setCommand(undefined);
-    refreshResourceLists('/access/approvals');
+    refreshResourceLists('/access/approvals', '/access/history');
     void workspace.reload();
   };
+  function reapply(id: string, restore?: Recovery) {
+    const env = data?.environments.find((item) => item.id === id);
+    if (env && (!data?.scope.restricted || data.scope.runEnvironmentIds.includes(id))) {
+      if (
+        restore &&
+        !data?.projects
+          .find((p) => p.id === env.projectId)
+          ?.flows.some((flow) => env.flowIds.includes(flow.id) && flow.deployOnly)
+      ) {
+        setNotice('请先配置并授权使用历史产物的仅部署入口。');
+        return;
+      }
+      setRecovery(restore);
+      setRunning(env);
+    } else setNotice('发布环境或授权已变化，请刷新工作台并联系管理员。');
+  }
   return (
     <>
       <PageHeader
@@ -84,7 +89,9 @@ export default function AccessWorkspace({ user }: { user: User }) {
               </a>
             )}
             <RefreshButton
-              onClick={() => refreshResourceLists('/access/workspace', '/access/approvals')}
+              onClick={() =>
+                refreshResourceLists('/access/workspace', '/access/approvals', '/access/history')
+              }
             />
           </>
         }
@@ -99,23 +106,11 @@ export default function AccessWorkspace({ user }: { user: User }) {
       {operator && (
         <ReleaseApprovals
           userId={user.id}
-          onChange={workspace.reload}
-          onReapply={(id, restore) => {
-            const env = data?.environments.find((item) => item.id === id);
-            if (env && (!data?.scope.restricted || data.scope.runEnvironmentIds.includes(id))) {
-              if (
-                restore &&
-                !data?.projects
-                  .find((p) => p.id === env.projectId)
-                  ?.flows.some((flow) => env.flowIds.includes(flow.id) && flow.deployOnly)
-              ) {
-                setNotice('请先配置并授权使用历史产物的仅部署入口。');
-                return;
-              }
-              setRecovery(restore);
-              setRunning(env);
-            } else setNotice('发布环境或授权已变化，请刷新工作台并联系管理员。');
+          onChange={() => {
+            refreshResourceLists('/access/history');
+            void workspace.reload();
           }}
+          onReapply={reapply}
         />
       )}
       {workspace.loading && <Loading />}
@@ -212,46 +207,7 @@ export default function AccessWorkspace({ user }: { user: User }) {
               </div>
             </Section>
           )}
-          <Section title="我的运行记录" action={<RefreshButton onClick={workspace.reload} />}>
-            {data.runs.length ? (
-              <div className="table-scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>时间</th>
-                      <th>项目 / 环境</th>
-                      <th>入口</th>
-                      <th>服务器</th>
-                      <th>状态</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.runs.map((run) => {
-                      const project = data.projects.find((p) => p.id === run.projectId);
-                      return (
-                        <tr key={run.id}>
-                          <td>{formatTime(run.createdAt)}</td>
-                          <td>
-                            {project?.name} / {resourceName(data.environments, run.environmentId)}
-                          </td>
-                          <td>
-                            {resourceName(project?.flows ?? [], run.flowId)} · v{run.version}
-                            <small className="cell-sub">{run.id}</small>
-                          </td>
-                          <td>{resourceName(data.servers, run.serverId)}</td>
-                          <td>
-                            <Status value={run.status} />
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <p>暂无运行记录。</p>
-            )}
-          </Section>
+          <TeamHistory catalog={data} restore={operator ? reapply : undefined} />
           {running && (
             <RunDialog
               readOnly={

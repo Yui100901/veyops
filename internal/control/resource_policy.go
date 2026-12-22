@@ -15,19 +15,20 @@ import (
 // No user row means the existing, global role. A restricted account with no
 // grants has no resources. Never treat a broken record as an unrestricted one.
 type resourceScope struct {
-	Restricted        bool     `json:"restricted"`
-	ProjectIDs        []string `json:"projectIds"`
-	ServerIDs         []string `json:"serverIds"`
-	CommandServerIDs  []string `json:"commandServerIds"`
-	EnvironmentIDs    []string `json:"environmentIds"`
-	RunEnvironmentIDs []string `json:"runEnvironmentIds"`
-	Revision          string   `json:"revision"`
+	Restricted            bool     `json:"restricted"`
+	ProjectIDs            []string `json:"projectIds"`
+	ServerIDs             []string `json:"serverIds"`
+	CommandServerIDs      []string `json:"commandServerIds"`
+	EnvironmentIDs        []string `json:"environmentIds"`
+	HistoryEnvironmentIDs []string `json:"historyEnvironmentIds"`
+	RunEnvironmentIDs     []string `json:"runEnvironmentIds"`
+	Revision              string   `json:"revision"`
 }
 
 func emptyResourceScope() resourceScope {
 	return resourceScope{
 		ProjectIDs: []string{}, ServerIDs: []string{}, CommandServerIDs: []string{},
-		EnvironmentIDs: []string{}, RunEnvironmentIDs: []string{},
+		EnvironmentIDs: []string{}, RunEnvironmentIDs: []string{}, HistoryEnvironmentIDs: []string{},
 	}
 }
 
@@ -66,7 +67,7 @@ func (q *request) resourceScopeFor(userID string) (resourceScope, error) {
 }
 
 func (s *resourceScope) normalize() {
-	for _, ids := range []*[]string{&s.ProjectIDs, &s.ServerIDs, &s.CommandServerIDs, &s.EnvironmentIDs, &s.RunEnvironmentIDs} {
+	for _, ids := range []*[]string{&s.ProjectIDs, &s.ServerIDs, &s.CommandServerIDs, &s.EnvironmentIDs, &s.RunEnvironmentIDs, &s.HistoryEnvironmentIDs} {
 		if *ids == nil {
 			*ids = []string{}
 		}
@@ -91,6 +92,7 @@ func (q *request) releaseEnvironments() ([]releaseEnvironment, error) {
 }
 
 func (a *API) resourcePolicyRoutes(r chi.Router) {
+	a.resourceHistoryRoutes(r)
 	a.route(r, "GET", "users/{id}/access", 200, admin, readSnapshot(admin, func(q *request) (any, error) {
 		id := chi.URLParam(q.Request, "id")
 		user, err := q.userByID(id)
@@ -275,6 +277,7 @@ func (c resourceCatalog) effectiveScope(scope resourceScope, role string) resour
 	scope.ProjectIDs = resourceIntersection(scope.ProjectIDs, projects)
 	scope.ServerIDs = resourceIntersection(scope.ServerIDs, c.activeServers())
 	scope.EnvironmentIDs = resourceIntersection(scope.EnvironmentIDs, envs)
+	scope.HistoryEnvironmentIDs = resourceIntersection(scope.HistoryEnvironmentIDs, scope.EnvironmentIDs)
 	scope.RunEnvironmentIDs = resourceIntersection(scope.RunEnvironmentIDs, scope.EnvironmentIDs)
 	scope.CommandServerIDs = resourceIntersection(scope.CommandServerIDs, scope.ServerIDs)
 	if role == "VIEWER" {
@@ -357,7 +360,7 @@ func (q *request) saveResourceScope() (any, error) {
 	if id == q.user.ID {
 		return nil, reject(409, "不能修改自己的资源权限")
 	}
-	o, err := q.body("restricted", "revision", "projectIds", "serverIds", "commandServerIds", "environmentIds", "runEnvironmentIds")
+	o, err := q.body("restricted", "revision", "projectIds", "serverIds", "commandServerIds", "environmentIds", "runEnvironmentIds", "historyEnvironmentIds")
 	if err != nil {
 		return nil, err
 	}
@@ -366,7 +369,7 @@ func (q *request) saveResourceScope() (any, error) {
 		return nil, reject(400, "请提供访问范围和当前权限版本")
 	}
 	next.normalize()
-	for _, ids := range [][]string{next.ProjectIDs, next.ServerIDs, next.CommandServerIDs, next.EnvironmentIDs, next.RunEnvironmentIDs} {
+	for _, ids := range [][]string{next.ProjectIDs, next.ServerIDs, next.CommandServerIDs, next.EnvironmentIDs, next.RunEnvironmentIDs, next.HistoryEnvironmentIDs} {
 		if !validResourceIDs(ids, 500, buildFilterID) || !next.Restricted && len(ids) > 0 {
 			return nil, reject(400, "资源标识重复、无效、过多或与全局访问冲突")
 		}
@@ -408,6 +411,7 @@ func (q *request) saveResourceScope() (any, error) {
 		}
 		if len(c.Projects) != len(next.ProjectIDs) || len(c.Servers) != len(next.ServerIDs) || len(c.Environments) != len(next.EnvironmentIDs) ||
 			len(resourceIntersection(next.CommandServerIDs, next.ServerIDs)) != len(next.CommandServerIDs) ||
+			len(resourceIntersection(next.HistoryEnvironmentIDs, next.EnvironmentIDs)) != len(next.HistoryEnvironmentIDs) ||
 			len(resourceIntersection(next.RunEnvironmentIDs, next.EnvironmentIDs)) != len(next.RunEnvironmentIDs) {
 			return nil, reject(400, "资源不可用或超出所选范围，环境需包含所属项目和至少一台已授权服务器")
 		}

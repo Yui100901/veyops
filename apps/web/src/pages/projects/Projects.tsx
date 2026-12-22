@@ -1,3 +1,4 @@
+import { ProjectHistory } from '../access/TeamHistory';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ChevronDown, ChevronUp, FolderGit2, Pencil, ScrollText, Play, Plus } from 'lucide-react';
 import { ActionMenu } from '../../ActionMenu';
@@ -188,6 +189,7 @@ function ProjectCard({
   runError?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [history, setHistory] = useState(false);
   const detailsId = 'project-details-' + project.id;
   const flows = entry?.flows ?? [];
   const visibleServices = expanded
@@ -226,6 +228,9 @@ function ProjectCard({
             </a>
           </h2>
           <div className="project-card-meta">
+            <button type="button" className="text-button" onClick={() => setHistory(true)}>
+              交付历史
+            </button>
             <span className="project-slug mono">{project.slug}</span>
             {entry?.hasDraftChanges && <span className="tag">有未发布修改</span>}
           </div>
@@ -247,6 +252,9 @@ function ProjectCard({
           </button>
         )}
       </div>
+      {history && (
+        <ProjectHistory id={project.id} name={project.name} onClose={() => setHistory(false)} />
+      )}
       {project.tags.length > 0 && (
         <div className="tags">
           {project.tags.map((tag) => (
@@ -329,7 +337,13 @@ function ProjectCard({
                   <small>未启用监控</small>
                 )}
               </div>
-              <ProjectAccessLinks addresses={service.addresses} density="compact" showEmpty projectId={project.id} canEditProbes={canEdit} />
+              <ProjectAccessLinks
+                addresses={service.addresses}
+                density="compact"
+                showEmpty
+                projectId={project.id}
+                canEditProbes={canEdit}
+              />
               <div className="project-card-flows">
                 <h4>关联执行流</h4>
                 {related.length

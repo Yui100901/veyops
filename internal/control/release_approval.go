@@ -48,6 +48,7 @@ type approvalView struct {
 	ReviewerName         string              `json:"reviewerName,omitempty"`
 	ReviewedAt           int64               `json:"reviewedAt,omitempty"`
 	RunID                string              `json:"runId,omitempty"`
+	CanReadRun           bool                `json:"canReadRun,omitempty"`
 	CanReview            bool                `json:"canReview"`
 	CanExecute           bool                `json:"canExecute"`
 	CanWithdraw          bool                `json:"canWithdraw"`
@@ -247,6 +248,7 @@ func (q *request) listReleaseRequests() (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		v.CanReadRun = r.RunID != "" && (!scope.Restricted || own || r.ReviewerID == q.user.ID || slices.Contains(scope.HistoryEnvironmentIDs, r.EnvironmentID))
 		v.CanReview = reviewer && v.Status == "PENDING"
 		v.CanWithdraw = own && q.user.Role != "VIEWER" && (v.Status == "PENDING" || v.Status == "APPROVED")
 		v.CanExecute = own && q.user.Role != "VIEWER" && v.Status == "APPROVED" && (!scope.Restricted || slices.Contains(scope.RunEnvironmentIDs, r.EnvironmentID))
