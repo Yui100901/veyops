@@ -103,6 +103,7 @@ export interface SimplifiedStart {
     mode: 'PARALLEL' | 'FIFO' | 'LATEST' | 'CANCEL_SAFE';
     scope?: 'FLOW' | 'REF' | 'TARGET' | 'REF_TARGET';
     pushes?: 'HEAD' | 'EACH';
+    timeoutSeconds?: number;
   };
   deployment?: {
     scope?: string;

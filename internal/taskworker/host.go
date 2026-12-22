@@ -459,11 +459,20 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 			}
 		}
 	}
-	for i, s := range steps {
+	attempt := 0
+	for i := 0; i < len(steps); i++ {
+		s := steps[i]
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
-		id, e := h.queue.beginStep(ctx, j, b, s, i, func(tx *sql.Tx) error {
+		if j.graph != nil && j.graph.Deadline > 0 && h.queue.now() >= j.graph.Deadline {
+			result = Result{Status: "TIMED_OUT", Message: "整链时限已到，未发送下一步"}
+			break
+		}
+		id, e := h.queue.beginStepAttempt(ctx, j, b, s, i, attempt, func(tx *sql.Tx) error {
+			if attempt > 0 {
+				return appendLog(tx, []byte(fmt.Sprintf("\n[%s] 步骤 %d/%d · 重试 %d/%d\n", b.Target.ID, i+1, len(steps), attempt, j.graph.Retry.Count)))
+			}
 			return appendLog(tx, []byte(fmt.Sprintf("\n[%s] 步骤 %d/%d\n", b.Target.ID, i+1, len(steps))))
 		})
 		if e != nil {
@@ -473,7 +482,7 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 		if seconds <= 0 {
 			seconds = p.Timeout
 		}
-		step, stop := context.WithTimeout(ctx, time.Duration(seconds)*time.Second)
+		step, stop := j.graph.stepContext(ctx, seconds)
 		var r Result
 		if j.Kind == "APP_TRANSFER" {
 			r = h.AppTransfer(step, j, b, check)
@@ -510,6 +519,24 @@ func (h *Host) runTarget(ctx context.Context, j *Job, b Binding, p Plan) (Result
 		stop()
 		if ctx.Err() != nil {
 			return r, ctx.Err()
+		}
+		if delay := j.graph.retryDelay(s, r, attempt); delay > 0 && i+1 == len(steps) {
+			if j.graph.Deadline == 0 || h.queue.now()+delay.Milliseconds() < j.graph.Deadline {
+				// Persist the failed attempt before waiting. Lease loss during
+				// backoff enters normal recovery and never replays this task.
+				if err := h.queue.receipt(ctx, j, id, true, r); err != nil {
+					return r, err
+				}
+				select {
+				case <-ctx.Done():
+					return r, ctx.Err()
+				case <-time.After(delay):
+				}
+				attempt++
+				first = false
+				i--
+				continue
+			}
 		}
 		if r.Status != "SUCCESS" {
 			result = r

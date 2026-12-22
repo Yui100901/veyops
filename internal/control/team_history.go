@@ -55,7 +55,7 @@ func (q *request) teamHistoryRows(a teamHistoryAccess, h teamHistoryQuery) ([]ob
 	sqlText := `select r.id,r.project_id as "projectId",p.name as "projectName",r.flow_id as "flowId",r.flow_name as "flowName",r.version,
  r.status,r.execution_server_id as "serverId",s.name as "serverName",r.created_at as "createdAt",r.finished_at as "finishedAt",
  r.created_by as actor,u.username,coalesce(r.trigger_type,case when r.parent_run_id is null then 'MANUAL' else 'FLOW_CALL' end) as "triggerType",
- r.inputs_json,m.batch_id,m.attempt,e.event_key,e.id as "eventId"
+ r.inputs_json,r.execution_admitted_at,m.batch_id,m.attempt,e.event_key,e.id as "eventId"
  from execution_flow_runs r join projects p on p.id=r.project_id and p.deleted_at is null
  left join servers s on s.id=r.execution_server_id left join users u on u.id=r.created_by
  left join release_batch_members m on m.run_id=r.id
@@ -149,6 +149,15 @@ func (q *request) teamHistoryRows(a teamHistoryAccess, h teamHistoryQuery) ([]ob
 		item, err := q.teamHistorySummary(a, row, h.environment)
 		if err != nil {
 			return nil, nil, err
+		}
+		if h.id != "" {
+			input, err := parseObject(row["inputs_json"])
+			if err != nil {
+				return nil, nil, err
+			}
+			if err := q.entryEvidence(item, id, input, row["execution_admitted_at"]); err != nil {
+				return nil, nil, err
+			}
 		}
 		byID[id] = item
 		ids = append(ids, id)

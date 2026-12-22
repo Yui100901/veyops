@@ -25,7 +25,7 @@ func (q *request) readGraphRun() (any, error) {
 
 func (q *request) graphRunDetail(project, run string) (object, error) {
 	rows, err := q.rows("select "+graphRunColumns+`,
-		r.inputs_json,r.workspace_path,r.workspace_cleanup_after,r.workspace_cleaned_at,
+		r.inputs_json,r.execution_admitted_at,r.workspace_path,r.workspace_cleanup_after,r.workspace_cleaned_at,
 		v.definition_json,p.plan_id,p.version as plan_version
 		from execution_flow_runs r
 		left join release_batch_members m on m.run_id=r.id
@@ -72,6 +72,9 @@ func (q *request) graphRunDetail(project, run string) (object, error) {
 			return nil, err
 		}
 		result["deploymentResult"] = outcome
+	}
+	if err = q.entryEvidence(result, run, snapshot, row["execution_admitted_at"]); err != nil {
+		return nil, err
 	}
 	if err = q.entryReceipt(result, snapshot, run); err != nil {
 		return nil, err

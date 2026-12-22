@@ -6,11 +6,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"github.com/Yui100901/veyops/internal/serverqueue"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/Yui100901/veyops/internal/imagearchive"
+	"github.com/Yui100901/veyops/internal/serverqueue"
 	"github.com/Yui100901/veyops/internal/store"
 	"github.com/Yui100901/veyops/internal/tasknotice"
 	"github.com/google/uuid"
@@ -235,7 +236,11 @@ func (q *Queue) claim(ctx context.Context) (*Job, error) {
 	if q.GraphCommands {
 		// Linked remote nodes inherit an already admitted flow slot. They
 		// are deliberately absent from both serverqueue unions.
-		ready = " and ((task_type='GRAPH_MODULE' and exists(select 1 from execution_node_runs n join execution_flow_runs r on r.id=n.run_id where n.task_id=tasks.id and r.status='RUNNING')) or (task_type<>'GRAPH_MODULE' " + ready + "))"
+		cleanup := "json_extract(tasks.payload_json,'$.graphCommand.interruptedCleanup')=1"
+		if q.db.Dialect == "postgres" {
+			cleanup = "tasks.payload_json::jsonb #>> '{graphCommand,interruptedCleanup}'='true'"
+		}
+		ready = " and ((task_type='GRAPH_MODULE' and exists(select 1 from execution_node_runs n join execution_flow_runs r on r.id=n.run_id where n.task_id=tasks.id and (r.status='RUNNING' or (r.status='CANCEL_REQUESTED' and n.node_type='END' and " + cleanup + ")))) or (task_type<>'GRAPH_MODULE' " + ready + "))"
 	}
 	if q.ImageRebuilds {
 		ready = " and ((" + q.localRebuild() + ") or (true " + ready + "))"
@@ -326,6 +331,9 @@ func (q *Queue) renew(ctx context.Context, j *Job) (bool, error) {
 	return cancel, e
 }
 func (q *Queue) beginStep(ctx context.Context, j *Job, b Binding, s Step, index int, logHeader func(*sql.Tx) error) (string, error) {
+	return q.beginStepAttempt(ctx, j, b, s, index, 0, logHeader)
+}
+func (q *Queue) beginStepAttempt(ctx context.Context, j *Job, b Binding, s Step, index, attempt int, logHeader func(*sql.Tx) error) (string, error) {
 	id := uuid.NewString()
 	key := s.Key
 	if key == "" {
@@ -340,6 +348,10 @@ func (q *Queue) beginStep(ctx context.Context, j *Job, b Binding, s Step, index 
 			if err := q.auditBuildGrant(ctx, tx, j, key); err != nil {
 				return err
 			}
+		}
+		if attempt > 0 {
+			key += fmt.Sprintf(".retry.%d", attempt)
+			index += attempt
 		}
 		_, e := tx.ExecContext(ctx, q.sql(`insert into task_steps(id,task_id,task_target_id,execution_target_key,step_key,step_order,step_type,status,input_json,started_at) values($1,$2,$3,$4,$5,$6,'SSH_COMMAND','RUNNING',$7,$8)`), id, j.ID, b.RowID, b.Target.ID, key, index, string(input), q.now())
 		if e != nil || logHeader == nil {

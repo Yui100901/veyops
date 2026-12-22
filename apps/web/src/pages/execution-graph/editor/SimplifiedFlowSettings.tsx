@@ -1,3 +1,4 @@
+import { RetryPolicy } from './RetryPolicy';
 import { EntryParameterEditor } from '../EntryParameters';
 import { Plus } from 'lucide-react';
 import { useContext, useId, useState } from 'react';
@@ -300,6 +301,24 @@ export function SimplifiedStartSettings({
               </option>
             ))}
           </select>
+        </Field>
+        <Field
+          label="整链时限（秒）"
+          hint="留空不限制。排队结束后计时，等待、并行分支和重试共用时限。最长 7 天。"
+        >
+          <input
+            data-graph-node-field="start.scheduling.timeoutSeconds"
+            type="number"
+            min={1}
+            max={604800}
+            value={scheduling.timeoutSeconds ?? ''}
+            readOnly={!canEdit}
+            onChange={(e) =>
+              updateScheduling({
+                timeoutSeconds: e.target.value ? Number(e.target.value) : undefined,
+              })
+            }
+          />
         </Field>
         {scheduling.mode === 'CANCEL_SAFE' && (
           <p className="field-note">
@@ -870,8 +889,24 @@ export function SimplifiedActionSettings({
             label="命令失败后继续执行下游"
             value={shell.continueOnFailure}
             canEdit={canEdit}
-            change={(continueOnFailure) => patch({ shell: { ...shell, continueOnFailure } })}
+            change={(continueOnFailure) =>
+              patch({
+                shell: {
+                  ...shell,
+                  continueOnFailure,
+                  retry: continueOnFailure ? undefined : shell.retry,
+                },
+              })
+            }
           />
+          {operation === 'CHECK' && !shell.continueOnFailure && (
+            <RetryPolicy
+              key={node.id}
+              canEdit={canEdit}
+              retry={shell.retry}
+              onChange={(retry) => patch({ shell: { ...shell, retry } })}
+            />
+          )}
         </>
       )}
       {operation === 'BUILD' && (
@@ -900,9 +935,23 @@ export function SimplifiedActionSettings({
             value={build.dockerfilePath !== undefined}
             canEdit={canEdit}
             change={(enabled) =>
-              patch({ build: { ...build, dockerfilePath: enabled ? 'Dockerfile' : undefined } })
+              patch({
+                build: {
+                  ...build,
+                  dockerfilePath: enabled ? 'Dockerfile' : undefined,
+                  retry: undefined,
+                },
+              })
             }
           />
+          {build.dockerfilePath === undefined && (
+            <RetryPolicy
+              key={node.id}
+              canEdit={canEdit}
+              retry={build.retry}
+              onChange={(retry) => patch({ build: { ...build, retry } })}
+            />
+          )}
           {build.dockerfilePath !== undefined &&
             text(
               'build.dockerfilePath',

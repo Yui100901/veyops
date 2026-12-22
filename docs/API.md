@@ -279,6 +279,12 @@
 
 项目发布工作台通过 `GET /delivery-flows?projectIds=<当前页项目 ID，以逗号分隔>` 批量读取简化执行图的草稿、发布状态、关联服务、触发类型及最近运行。
 
+### 整链执行策略
+
+独立 Go 的 `FLOW_V2` 可在 `start.scheduling` 上附加 `timeoutSeconds`（1–604800）。从每台目标的 `execution_admitted_at` 计时。命令实际超时取步骤上限和整链剩余时间中的较小值。运行详情的 `executionLimit` 返回 `timeoutSeconds`、取得槽位后的 `expiresAt`，发生整链超时时另有 `timedOut` 和 `nodeIds`。远端结果待核实优先显示 `NEEDS_ATTENTION`。
+
+可在 `CHECK.shell` 或普通 `BUILD.build` 中显式声明 `"retry": {"safeToRepeat":true,"count":2,"backoffSeconds":5,"exitCodes":[75]}`。上限为额外重试 1–3 次，首次等待 1–60 秒，逐次加倍。指定 1–8 个不重复的退出码，范围 1–124。仅对已确认的普通非零命令退出生效，不能与失败后继续、Dockerfile 构建或部署写入组合。每次保留独立步骤回执。退避期间仍持有任务租约，重启后未确认的任务进入人工核对。详情和授权团队历史均通过 `stepAttempts` 展示已重试节点的每次状态、时间、退出码和从 1 开始的序号。默认不启用整链超时和自动重试。
+
 ### 执行图触发器
 
 路径前缀为 `/projects/:id/execution-graph`。管理员可在草稿的开始节点保存停用的规则。启用时可带可选的 `version` 来确认当前发布版。兼容发布更新启用规则关联的版本，规则 ID 和 Webhook 地址继续有效。

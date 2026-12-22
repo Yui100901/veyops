@@ -176,7 +176,7 @@ func (run *execution) enqueueCommand(ctx context.Context, tx *sql.Tx, n *nodeRun
 		title = "清理执行工作区"
 		steps = []taskworker.Step{{Key: "cleanup", Name: title, Command: ":", Timeout: 120}}
 	}
-	if n.kind == "END" && cmds.captures() && run.join(n).State == "ready" {
+	if n.kind == "END" && run.status != "CANCEL_REQUESTED" && cmds.captures() && run.join(n).State == "ready" {
 		title = "核验并登记工作区产物"
 		binding.Outputs, binding.Images = cmds.Outputs, cmds.Images
 		steps = append([]taskworker.Step{{Key: "capture", Name: title, Command: ":", Timeout: 1800}}, steps...)
@@ -186,6 +186,11 @@ func (run *execution) enqueueCommand(ctx context.Context, tx *sql.Tx, n *nodeRun
 	for _, s := range steps {
 		programs = append(programs, object{"key": s.Key, "name": s.Name, "command": s.Command, "directory": s.Directory, "timeout": s.Timeout})
 	}
+	binding.InterruptedCleanup = cleanup && run.status == "CANCEL_REQUESTED"
+	if !binding.InterruptedCleanup {
+		binding.Deadline = run.deadline()
+	}
+	binding.Retry = cmds.Retries[n.key]
 	binding.Checkout = n.kind == "CHECKOUT"
 	if !cleanup && (n.kind == "SHELL" || n.kind == "CHECK" || n.kind == "BUILD") {
 		binding.EnvironmentDigest = cmds.EnvironmentDigest
@@ -232,6 +237,16 @@ func (run *execution) observeCommand(ctx context.Context, tx *sql.Tx, n *nodeRun
 	}
 	if err != nil {
 		return err
+	}
+	if !terminal(status) && run.status == "CANCEL_REQUESTED" && n.kind == "END" {
+		var raw string
+		var plan struct{ GraphCommand taskworker.GraphCommand }
+		if err = tx.QueryRowContext(ctx, "select payload_json from tasks where id=$1", n.task.String).Scan(&raw); err != nil {
+			return err
+		}
+		if json.Unmarshal([]byte(raw), &plan) == nil && plan.GraphCommand.InterruptedCleanup && plan.GraphCommand.Cleanup {
+			return nil
+		}
 	}
 	if !terminal(status) && run.status == "CANCEL_REQUESTED" {
 		err = tx.QueryRowContext(ctx, `update tasks set status=case when status='PENDING' then 'CANCELLED' else 'CANCEL_REQUESTED' end,
@@ -282,7 +297,7 @@ func (run *execution) observeCommand(ctx context.Context, tx *sql.Tx, n *nodeRun
 				return err
 			}
 		}
-		if run.join(n).State != "ready" {
+		if run.status == "CANCEL_REQUESTED" || run.join(n).State != "ready" {
 			status = "SKIPPED"
 		}
 		out["sources"], out["artifactIds"] = []string{}, []string{}
@@ -296,7 +311,14 @@ func (run *execution) observeCommand(ctx context.Context, tx *sql.Tx, n *nodeRun
 			}
 		}
 	}
-	return n.write(ctx, tx, status, "任务已结束，请查看任务日志。", out, started, finished, nil)
+	message := "任务已结束，请查看任务日志。"
+	if run.timedOut && n.kind != "END" && finished.Int64 >= run.deadline() {
+		message = "已到达整链时限，请核对任务回执和远端状态。"
+		if status == "CANCELLED" {
+			status = "TIMED_OUT"
+		}
+	}
+	return n.write(ctx, tx, status, message, out, started, finished, nil)
 }
 
 // Wait for all siblings before cleanup, including branches upstream of a

@@ -287,6 +287,11 @@ func validateFlowActions(flow Object, ordered []Object) Object {
 	}
 	checkouts := 0
 	for _, node := range ordered {
+		shell, build := publicationMap(node["shell"]), publicationMap(node["build"])
+		if shell["retry"] != nil && (node["type"] != "CHECK" || shell["continueOnFailure"] == true || strings.TrimSpace(str(shell, "command")) == "") ||
+			build["retry"] != nil && (node["type"] != "BUILD" || build["dockerfilePath"] != nil || strings.TrimSpace(str(build, "buildCommand")) == "") {
+			return executionDiagnostic(flow, node, "retry", "仅允许重试已确认可安全重复的检查命令或普通构建命令")
+		}
 		if node["type"] != "CHECKOUT" {
 			continue
 		}

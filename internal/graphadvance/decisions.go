@@ -153,6 +153,15 @@ func (r *Runner) Decide(ctx context.Context, actor, project, id, node, decision,
 		return 409, "此节点没有等待审批", nil
 	}
 	now := r.now()
+	if run.deadline() > 0 && now >= run.deadline() {
+		if err = run.settle(ctx, tx, now); err != nil {
+			return 0, "", err
+		}
+		if err = tx.Commit(); err != nil {
+			return 0, "", err
+		}
+		return 409, "整链执行已超时，不能继续审批", nil
+	}
 	expires := deadline(run.route.nodes[node], n.started.Int64)
 	waiting, err := n.waitingOutput()
 	if err != nil {

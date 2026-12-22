@@ -209,7 +209,14 @@ export interface GraphArtifactOutput {
   required?: boolean;
   persist?: boolean;
 }
+export interface StepRetry {
+  safeToRepeat: true;
+  count: number;
+  backoffSeconds: number;
+  exitCodes: number[];
+}
 export interface FlowBuildDefinition {
+  retry?: StepRetry;
   dependencies?: string[];
   repositoryId?: string;
   branch?: string;
@@ -240,6 +247,7 @@ export interface FlowDeployDefinition {
   composeFilePath?: string;
 }
 interface GraphShell {
+  retry?: StepRetry;
   command?: string;
   serverId?: string;
   timeout?: number;

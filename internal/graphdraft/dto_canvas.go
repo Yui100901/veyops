@@ -20,7 +20,31 @@ var dtoArtifacts = dtoList(0, 30, dtoObject("name type", dtoFields{
 	"persist": dtoBool, "composeFilePath": dtoPath,
 }))
 
+var dtoRetry = dtoObject("safeToRepeat count backoffSeconds exitCodes", dtoFields{
+	"safeToRepeat": func(v any) *Issue {
+		if v != true {
+			return &Issue{Message: "请先确认命令无外部副作用且可重复执行"}
+		}
+		return nil
+	},
+	"count": dtoInt(1, 3), "backoffSeconds": dtoInt(1, 60),
+	"exitCodes": func(v any) *Issue {
+		if issue := dtoList(1, 8, dtoInt(1, 124))(v); issue != nil {
+			return issue
+		}
+		seen := map[any]bool{}
+		for _, code := range v.([]any) {
+			if seen[code] {
+				return &Issue{Message: "退出码不能重复"}
+			}
+			seen[code] = true
+		}
+		return nil
+	},
+})
+
 var dtoBuild = dtoObject("", dtoFields{
+	"retry":        dtoRetry,
 	"dependencies": dtoNullable(dtoUnique(0, 8, dtoMatches("^[a-z][a-z0-9-]{0,31}$"))),
 	"repositoryId": dtoUUID, "branch": dtoRefValue, "commitSha": dtoCommit,
 	"buildLocation": dtoLocation, "artifactType": dtoOneOf("FILE", "DOCKER_IMAGE"),
@@ -81,6 +105,7 @@ var dtoNode = dtoObject("id name type", dtoFields{
 		"repositoryId": dtoUUID, "mode": dtoRefKind, "branch": dtoRefValue, "tag": dtoRefValue, "commitSha": dtoCommit, "fullClone": dtoBool,
 	}),
 	"shell": dtoObject("", dtoFields{
+		"retry":    dtoRetry,
 		"serverId": dtoUUID, "command": dtoCommand, "location": dtoLocation, "timeout": dtoTimeout,
 		"directory": dtoPath, "artifactPath": dtoPath, "continueOnFailure": dtoBool, "params": dtoPorts,
 		"outputs": dtoPorts, "artifacts": dtoArtifacts,

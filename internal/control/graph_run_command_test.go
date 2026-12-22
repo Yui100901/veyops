@@ -100,6 +100,10 @@ func checkGraphCommands(t *testing.T, q *request, server string, put func(string
 		cmd.Dir = root
 		data, err := cmd.CombinedOutput()
 		if err != nil {
+			if cmd.ProcessState != nil && (cmd.ProcessState.ExitCode() == 75 || cmd.ProcessState.ExitCode() == 76) {
+				code := cmd.ProcessState.ExitCode()
+				return taskworker.Result{Status: "FAILED", Phase: "DISPATCHED", Exit: &code}
+			}
 			t.Errorf("%v %s", err, data)
 			return taskworker.Result{Status: "FAILED"}
 		}
@@ -173,4 +177,5 @@ func checkGraphCommands(t *testing.T, q *request, server string, put func(string
 	if _, err := os.Stat(filepath.Join(root, ".veyops", "workspace", "typed-flow", id)); !os.IsNotExist(err) {
 		t.Fatal("workspace not cleaned", err)
 	}
+	checkEntryLimits(t, q, input, publish, post, cancelRun)
 }

@@ -41,7 +41,7 @@ func (q *request) teamHistoryEvidence(byID map[string]object, ids []string, deta
  x.step_key as phase,x.exit_code,tt.result_json
  from execution_node_runs n join execution_flow_runs r on r.id=n.run_id
  left join task_targets tt on tt.task_id=n.task_id and tt.server_id=r.execution_server_id
- left join task_steps x on x.id=(select step.id from task_steps step where step.task_id=n.task_id and step.status in ('FAILED','TIMED_OUT','NEEDS_ATTENTION') order by step.started_at,step.id limit 1)
+ left join task_steps x on x.id=(select step.id from task_steps step where step.task_id=n.task_id and step.status in ('FAILED','TIMED_OUT','NEEDS_ATTENTION') order by step.step_order desc,step.started_at desc,step.id limit 1)
  where n.run_id in (`+q.listParam()+`) order by n.run_id,n.position`, encode(ids))
 	if err != nil {
 		return err

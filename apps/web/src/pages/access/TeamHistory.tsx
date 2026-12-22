@@ -1,3 +1,7 @@
+import {
+  RunExecutionEvidence,
+  type ExecutionEvidence,
+} from '../execution-graph/run/RunExecutionEvidence';
 import { useState } from 'react';
 import { formatTime, useResource } from '../../api';
 import { ErrorBanner, Loading, Modal, RefreshButton, Section, Status } from '../../components';
@@ -15,7 +19,7 @@ type Step = {
   startedAt?: number;
   finishedAt?: number;
 };
-type RecordRow = {
+type RecordRow = ExecutionEvidence & {
   id: string;
   projectName: string;
   projectId: string;
@@ -148,6 +152,7 @@ export function TeamRunDialog({
             {item.approvalId && <div>审批单 · {item.approvalId} · 已提交运行</div>}
             <div>
               <Outcome item={item} />
+              <RunExecutionEvidence item={item} />
             </div>
             {restore && item.environmentId && item.deployment?.recoverable && (
               <button
