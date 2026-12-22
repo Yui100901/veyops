@@ -17,6 +17,7 @@ export interface SimplifiedSource {
   id: string;
   repositoryId?: string;
   ref?: SimplifiedGitRef;
+  submodules?: { path: string; repositoryId?: string }[];
 }
 
 export interface SimplifiedExecution {
@@ -359,6 +360,7 @@ export interface SimplifiedPublicPlan {
     ref?: string;
     branch?: string;
     tag?: string;
+    submodules?: { path: string; repositoryId: string; commitSha: string }[];
     path: string;
   }[];
   finish: SimplifiedFinish;

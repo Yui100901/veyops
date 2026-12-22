@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/Yui100901/veyops/internal/gitcheckout"
 	"github.com/Yui100901/veyops/internal/gitmetadata"
 	"github.com/Yui100901/veyops/internal/gitssh"
 	"github.com/Yui100901/veyops/internal/secrets"
@@ -21,16 +22,37 @@ type GraphCheckout struct {
 	ID        string `json:"id"`
 	Directory string `json:"directory"`
 	Source    struct {
-		RepositoryID string `json:"repositoryId"`
-		CommitSHA    string `json:"commitSha"`
-		Ref          string `json:"ref"`
-		FullClone    bool   `json:"fullClone"`
-		Access       struct {
-			URL             string `json:"clone_url"`
-			CredentialID    string `json:"credential_id"`
-			CredentialNonce string `json:"credentialNonce"`
-		} `json:"access"`
+		RepositoryID string           `json:"repositoryId"`
+		CommitSHA    string           `json:"commitSha"`
+		Ref          string           `json:"ref"`
+		FullClone    bool             `json:"fullClone"`
+		Access       GitAccess        `json:"access"`
+		Submodules   []GraphSubmodule `json:"submodules,omitempty"`
 	} `json:"source"`
+}
+
+type GitAccess struct {
+	URL             string `json:"clone_url"`
+	CredentialID    string `json:"credential_id"`
+	CredentialNonce string `json:"credentialNonce"`
+}
+
+type GraphSubmodule struct {
+	Path         string    `json:"path"`
+	RepositoryID string    `json:"repositoryId"`
+	Access       GitAccess `json:"access"`
+	CommitSHA    string    `json:"commitSha"`
+}
+
+func (c GraphCheckout) child(m GraphSubmodule) (GraphCheckout, string, error) {
+	var child GraphCheckout
+	child.Directory = c.Directory + "/" + m.Path
+	child.Source.Access = m.Access
+	child.Source.RepositoryID = m.RepositoryID
+	child.Source.FullClone = c.Source.FullClone
+	child.Source.CommitSHA = m.CommitSHA
+	cmd, err := targetgit.SubmoduleCommand(c.Directory, c.Source.CommitSHA, m.Path, m.Access.URL, m.CommitSHA, c.Source.FullClone)
+	return child, cmd, err
 }
 
 func (c GraphCheckout) Step() Step {
@@ -41,6 +63,17 @@ func (c GraphCheckout) Step() Step {
 
 func (c GraphCheckout) Command() (string, error) {
 	s := c.Source
+	if len(s.Submodules) > gitcheckout.MaxModules {
+		return "", ErrLease
+	}
+	for _, m := range s.Submodules {
+		if m.RepositoryID == "" || m.RepositoryID == s.RepositoryID || m.Access.URL == s.Access.URL || (m.Access.CredentialID == "") != (m.Access.CredentialNonce == "") || m.Access.CredentialID != "" && m.Access.CredentialID == s.Access.CredentialID {
+			return "", ErrLease
+		}
+		if _, _, err := c.child(m); err != nil {
+			return "", err
+		}
+	}
 	return targetgit.CheckoutCommand(s.Access.URL, s.CommitSHA, c.Directory, s.FullClone)
 }
 
@@ -115,6 +148,33 @@ func (h *Host) checkoutGraph(ctx context.Context, j *Job, t Target, workspace *c
 	if err != nil || steps[index] != c.Step() {
 		return invalid
 	}
+	r := h.materializeGit(ctx, project, t, workspace, c, command, g.First && index == 0, emit, check)
+	if r.Status != "SUCCESS" {
+		return r
+	}
+	for _, m := range c.Source.Submodules {
+		child, cmd, err := c.child(m)
+		if err != nil {
+			return invalid
+		}
+		guard := func(ctx context.Context) error {
+			if err := check(ctx); err != nil {
+				return err
+			}
+			_, err := h.checkoutCredentials(ctx, project, t.ID, c)
+			return err
+		}
+		r = h.materializeGit(ctx, project, t, workspace, child, cmd, false, emit, guard)
+		if r.Status != "SUCCESS" {
+			r.Message = "子模块 " + m.Path + " 检出失败。" + r.Message
+			return r
+		}
+	}
+	return r
+}
+
+func (h *Host) materializeGit(ctx context.Context, project string, t Target, workspace *canvasSession, c GraphCheckout, command string, first bool, emit func([]byte) error, check func(context.Context) error) Result {
+	invalid := failed("", "检出请求或仓库绑定已失效")
 	remote, err := h.checkoutCredentials(ctx, project, t.ID, c)
 	if err != nil {
 		return invalid
@@ -136,7 +196,7 @@ func (h *Host) checkoutGraph(ctx context.Context, j *Job, t Target, workspace *c
 	}
 	plain := *workspace
 	plain.exports = ""
-	script := plain.script(Step{Command: command}, g.First && index == 0, false, true)
+	script := plain.script(Step{Command: command}, first, false, true)
 	var receipt bytes.Buffer
 	r := sshInputWithGit(ctx, h.queue, h.vault, t, script, bytes.NewReader(input), func(data []byte) error {
 		if receipt.Len()+len(data) > 512 {

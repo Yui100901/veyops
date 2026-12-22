@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"net"
+	"reflect"
 	"slices"
 	"strconv"
 
@@ -50,7 +51,7 @@ func (s GraphSecrets) validFiles() bool {
 func (s GraphSecrets) MatchSources(sources []GraphCheckout, history *GraphHistory, variables map[string]any) bool {
 	for _, f := range s.Files {
 		if history == nil {
-			if !slices.Contains(sources, f.Checkout) {
+			if !slices.ContainsFunc(sources, func(c GraphCheckout) bool { return reflect.DeepEqual(c, f.Checkout) }) {
 				return false
 			}
 		} else {

@@ -31,13 +31,17 @@ func ResolveWithIdentity(c *transport.SSHClient, url, user, password, mode, sele
 	return v, err
 }
 
+func validDirectory(directory string) bool {
+	return strings.TrimSpace(directory) != "" && directory != "." && directory != ".." &&
+		!strings.ContainsAny(directory, "/\\") && !strings.ContainsFunc(directory, unicode.IsControl) &&
+		!strings.EqualFold(directory, ".git") && !strings.HasPrefix(strings.ToLower(directory), ".veyops")
+}
+
 // CheckoutCommand runs from an authenticated workspace, before exporting
 // user-provided variables. Credentials travel exclusively on stdin. The
 // detached tree becomes visible only after the entire fetch has succeeded.
 func CheckoutCommand(url, commit, directory string, full bool) (string, error) {
-	if strings.TrimSpace(directory) == "" || directory == "." || directory == ".." ||
-		strings.ContainsAny(directory, "/\\") || strings.ContainsFunc(directory, unicode.IsControl) ||
-		strings.EqualFold(directory, ".git") || strings.HasPrefix(strings.ToLower(directory), ".veyops") {
+	if !validDirectory(directory) {
 		return "", errors.New("无效的仓库检出目录")
 	}
 	p := input{Action: "resolve", Mode: "COMMIT", URL: url, Selected: commit, Full: full, sshURL: gitssh.Valid(url)}

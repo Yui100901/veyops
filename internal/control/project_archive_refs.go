@@ -89,6 +89,11 @@ func (r projectResource) flow(flow object, flows map[string]object) bool {
 				if r.matches("REPOSITORY", at(s, "repositoryId")) {
 					return true
 				}
+				for _, m := range items(at(s, "submodules")) {
+					if r.matches("REPOSITORY", at(m, "repositoryId")) {
+						return true
+					}
+				}
 			}
 			continue
 		}
@@ -224,6 +229,11 @@ func (r projectResource) run(p object, flowID string, flows map[string]object) b
 	for _, v := range items(simple["sources"]) {
 		if r.matches("REPOSITORY", at(v, "source", "repositoryId")) {
 			return true
+		}
+		for _, m := range items(at(v, "source", "submodules")) {
+			if r.matches("REPOSITORY", at(m, "repositoryId")) {
+				return true
+			}
 		}
 	}
 	for _, v := range items(simple["environmentEntries"]) {

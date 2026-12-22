@@ -82,6 +82,9 @@ func (l *referenceList) simple(s, n object) {
 	add := func(f, k string, v any) { l.add(withSource(s, "fieldId", f), k, v) }
 	for _, r := range items(start["sources"]) {
 		add("start.sources."+field(obj(r), "id")+".repositoryId", "REPOSITORY", at(r, "repositoryId"))
+		for i, m := range items(at(r, "submodules")) {
+			add(fmt.Sprintf("start.sources.%s.submodules.%d.repositoryId", field(obj(r), "id"), i), "REPOSITORY", at(m, "repositoryId"))
+		}
 	}
 	exec := obj(start["execution"])
 	if exec["location"] != "MANAGER" {
@@ -550,6 +553,10 @@ func (l *referenceList) runRefs(s, p object, flows map[string]object) {
 	for _, v := range items(simple["sources"]) {
 		l.add(s, "REPOSITORY", at(v, "source", "repositoryId"))
 		l.add(s, "CREDENTIAL", at(v, "source", "access", "credential_id"))
+		for _, m := range items(at(v, "source", "submodules")) {
+			l.add(s, "REPOSITORY", at(m, "repositoryId"))
+			l.add(s, "CREDENTIAL", at(m, "access", "credential_id"))
+		}
 	}
 	if s["state"] == "HISTORY" {
 		l.add(s, "REPOSITORY", at(p, "trigger", "repositoryId"))

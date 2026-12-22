@@ -1,3 +1,4 @@
+import { SourceOptions } from './SourceOptions';
 import { DependencyCacheSettings } from './DependencyCacheSettings';
 import { ReportSettings } from './ReportSettings';
 import { RetryPolicy } from './RetryPolicy';
@@ -192,7 +193,7 @@ export function SimplifiedStartSettings({
   function selectSourceRepository(lineId: string, repositoryId?: string) {
     const source = sources.find((row) => row.id === lineId);
     if (source && source.repositoryId !== repositoryId)
-      sourceChange(lineId, { repositoryId, ref: undefined });
+      sourceChange(lineId, { repositoryId, ref: undefined, submodules: undefined });
   }
   function control(
     id: string,
@@ -418,6 +419,12 @@ export function SimplifiedStartSettings({
                       />
                     </div>
                   </div>
+                  <SourceOptions
+                    source={source}
+                    canEdit={canEdit}
+                    repositories={project.repositories}
+                    onChange={(patch) => sourceChange(source.id, patch)}
+                  />
                   {(directory || legacy?.allowRefOverride) && (
                     <div className="graph-source-footer">
                       {directory && (

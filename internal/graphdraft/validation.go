@@ -10,6 +10,7 @@ import (
 
 	"github.com/Yui100901/veyops/internal/buildreport"
 	"github.com/Yui100901/veyops/internal/depcache"
+	"github.com/Yui100901/veyops/internal/gitcheckout"
 )
 
 // A strict compilation can report one configuration issue in each flow. Keep
@@ -283,6 +284,9 @@ func validateFlowActions(flow Object, ordered []Object) Object {
 		sources[id] = true
 		if str(src, "repositoryId") == "" {
 			return report(base+".repositoryId", "请选择项目仓库")
+		}
+		if _, ok := gitcheckout.Modules(src); !ok {
+			return report(base+".submodules", "请选择独立子仓并填写不重复的子模块路径")
 		}
 		if ref := publicationMap(src["ref"]); ref != nil && !publicationRef(ref) {
 			return report(base+".ref", "请选择有效的分支、标签或完整提交 SHA")

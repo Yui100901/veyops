@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/Yui100901/veyops/internal/gitcheckout"
 	"github.com/Yui100901/veyops/internal/taskworker"
 )
 
@@ -59,6 +60,16 @@ func bindCheckouts(flow, simple object, set *commandSet) error {
 			seen[key] || c.Source.FullClone != full || (c.Source.Access.CredentialID == "") != (c.Source.Access.CredentialNonce == "") {
 			return ErrUnsupported
 		}
+		modules, ok := gitcheckout.Modules(entry)
+		if !ok || len(modules) != len(c.Source.Submodules) {
+			return ErrUnsupported
+		}
+		for i, m := range modules {
+			frozen := c.Source.Submodules[i]
+			if m.Path != frozen.Path || m.RepositoryID != frozen.RepositoryID {
+				return ErrUnsupported
+			}
+		}
 		seen[key] = true
 		if simple["sourceValidationOnly"] != true {
 			if _, err := c.Command(); err != nil || c.Source.Ref == "" {
@@ -83,7 +94,15 @@ func (c *commandSet) checkoutOutput() []object {
 		}
 	}
 	for _, v := range c.Checkouts {
-		sources = append(sources, object{"repositoryId": v.Source.RepositoryID, "commitSha": v.Source.CommitSHA, "ref": v.Source.Ref, "directory": v.Directory, "fullClone": v.Source.FullClone})
+		source := object{"repositoryId": v.Source.RepositoryID, "commitSha": v.Source.CommitSHA, "ref": v.Source.Ref, "directory": v.Directory, "fullClone": v.Source.FullClone}
+		var children []object
+		for _, m := range v.Source.Submodules {
+			children = append(children, object{"repositoryId": m.RepositoryID, "path": m.Path, "commitSha": m.CommitSHA})
+		}
+		if len(children) > 0 {
+			source["submodules"] = children
+		}
+		sources = append(sources, source)
 	}
 	return sources
 }

@@ -205,6 +205,7 @@ export interface Preview extends DeliveryPreview {
     commitSha: string;
     fullClone?: boolean;
     fetchMode?: 'LATEST' | 'FULL';
+    submodules?: SimplifiedPublicPlan['sources'][number]['submodules'];
     fetchModeDeferred?: boolean;
     directory?: string;
   })[];
@@ -983,6 +984,11 @@ export function SimplifiedPlanDetails({
                   source.repositoryId}
               </strong>
               <code>{source.commitSha}</code>
+              {source.submodules?.map((m) => (
+                <small key={m.path}>
+                  子模块 {m.path} · <code>{m.commitSha}</code>
+                </small>
+              ))}
               <small>
                 工作区相对路径 · <code>{source.path}</code>
               </small>
@@ -1269,6 +1275,11 @@ export function ExecutionPlan({
                 {checkoutModeLabel(checkout)}
               </span>
               <code>{checkout.commitSha}</code>
+              {checkout.submodules?.map((m) => (
+                <small key={m.path}>
+                  子模块 {m.path} · {name.repository(m.repositoryId)} · <code>{m.commitSha}</code>
+                </small>
+              ))}
               {checkout.directory && (
                 <small>
                   工作区相对路径 · <code>{checkout.directory}</code>
@@ -1726,6 +1737,7 @@ function reviewRows(preview: Preview, project: ProjectDetail) {
         name.repository(checkout.repositoryId),
         checkout.branch ?? checkout.tag,
         checkout.commitSha,
+        checkout.submodules?.map((m) => m.path + ' ' + m.commitSha).join('、'),
         checkoutModeLabel(checkout),
       ]
         .filter(Boolean)

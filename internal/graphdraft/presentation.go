@@ -80,7 +80,7 @@ func FirstReleaseRoles(def Object) (FirstReleaseNodes, bool) {
 		}
 		for _, raw := range list(s, "sources") {
 			src, _ := raw.(Object)
-			if src["repositoryId"] != nil || src["ref"] != nil {
+			if src["repositoryId"] != nil || src["ref"] != nil || src["submodules"] != nil {
 				return roles, false
 			}
 		}

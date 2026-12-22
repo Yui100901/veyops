@@ -30,6 +30,8 @@ func TestPublicationValidation(t *testing.T) {
 		{"valid", Object{}, log(), Object{}, "", ""},
 		{"remote build", Object{}, Object{"type": "BUILD", "build": Object{"dockerfilePath": "Dockerfile"}}, Object{}, "", ""},
 		{"valid checkout", Object{"sources": []any{source}, "environmentEntries": []any{Object{"kind": "FILE", "sourceId": "code", "path": "prod/.env"}}}, Object{"type": "CHECKOUT"}, Object{}, "", ""},
+		{"pin explicit module", Object{"sources": []any{Object{"id": "code", "repositoryId": id, "submodules": []any{Object{"path": "libs/a", "repositoryId": "11111111-2222-4333-8444-555555555554"}}}}}, Object{"type": "CHECKOUT"}, Object{}, "", ""},
+		{"reject nested link", Object{"sources": []any{Object{"id": "code", "repositoryId": id, "submodules": []any{Object{"path": "lib", "repositoryId": "11111111-2222-4333-8444-555555555554"}, Object{"path": "Lib/a", "repositoryId": "11111111-2222-4333-8444-555555555553"}}}}}, Object{"type": "CHECKOUT"}, Object{}, "start.sources.code.submodules", "独立子仓"},
 		{"missing checkout", Object{"sources": []any{source}}, log(), Object{}, "start.sources", "请添加代码拉取动作"},
 		{"missing repository", Object{}, Object{"type": "CHECKOUT"}, Object{}, "start.sources", "请配置代码拉取使用的项目仓库"},
 		{"invalid reference", Object{"sources": []any{Object{"id": "code", "repositoryId": id, "ref": Object{"kind": "BRANCH", "value": "feat/../a"}}}}, Object{"type": "CHECKOUT"}, Object{}, "start.sources.code.ref", "请选择有效的分支"},

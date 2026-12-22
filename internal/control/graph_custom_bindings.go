@@ -83,6 +83,9 @@ func (b *templateBinder) remap(canvas object, rules []any, requestID uuid.UUID) 
 				role = id + "/" + field(source, "id")
 			}
 			source["repositoryId"] = b.bind("REPOSITORY", role, name+" · 仓库 "+field(source, "id"), repo)
+			for _, m := range items(source["submodules"]) {
+				b.resource(obj(m), "repositoryId", "REPOSITORY", name+" · 子模块 "+field(obj(m), "path"))
+			}
 			ref := obj(source["ref"])
 			if ref == nil {
 				if branch := b.bind("BRANCH", role+"/", name+" · 分支（留空用默认分支）", ""); branch != "" {

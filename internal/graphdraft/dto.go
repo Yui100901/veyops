@@ -276,7 +276,8 @@ var dtoStart = dtoObject("", dtoFields{
 	"workspaceRebuild": dtoBool,
 	"sources": dtoList(0, 20, dtoObject("id", dtoFields{
 		"id": dtoID, "repositoryId": dtoUUID,
-		"ref": dtoObject("kind value", dtoFields{"kind": dtoRefKind, "value": dtoRefValue}),
+		"submodules": dtoList(0, 8, dtoObject("", dtoFields{"path": dtoText(0, 512), "repositoryId": dtoUUID})),
+		"ref":        dtoObject("kind value", dtoFields{"kind": dtoRefKind, "value": dtoRefValue}),
 	})),
 	"execution": dtoObject("", dtoFields{
 		"serverId": dtoUUID, "serverIds": dtoUnique(0, 100, dtoUUID),

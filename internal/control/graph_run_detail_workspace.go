@@ -36,7 +36,7 @@ func publicRunPlan(row, flow, plan object, nodes, artifacts []object) object {
 	}
 	sources := []object{}
 	for _, source := range items(plan["sources"]) {
-		ref := selectFields(obj(at(source, "source")), "repositoryId", "repositoryName", "commitSha", "ref", "branch", "tag")
+		ref := publicGitSource(obj(at(source, "source")))
 		ref["id"], ref["path"] = at(source, "id"), at(source, "directory")
 		sources = append(sources, ref)
 	}
