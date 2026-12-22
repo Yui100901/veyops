@@ -128,6 +128,7 @@ func serve(ctx context.Context, standalone bool) error {
 		}
 	}
 	var mount func(chi.Router)
+	var socketDone <-chan error
 	var worker *taskworker.Host
 	var schedulers []func(context.Context)
 	executor := env("TASK_EXECUTOR", "ts")
@@ -166,7 +167,7 @@ func serve(ctx context.Context, standalone bool) error {
 		scans := newScanSet(plan)
 		api.MixedAppTransfers = !standalone
 		api.MixedAgentTasks = !standalone
-		api.ChatClosing = ctx.Done()
+		api.ServiceClosing = ctx.Done()
 		protectionEnabled := modules["service-protection-scheduler"] && os.Getenv("WORKER_ENABLED") != "false"
 		if os.Getenv("WORKER_ENABLED") != "false" {
 			active := modules
@@ -323,6 +324,17 @@ func serve(ctx context.Context, standalone bool) error {
 			}
 		}
 		if standalone {
+			if plan.Allows("subscription", "wss.devices") {
+				var shutdown func()
+				socketDone, shutdown, e = serveDevices(ctx, api)
+				if e != nil {
+					return e
+				}
+				defer shutdown()
+			}
+			if plan.Allows("subscription", "mqtt.broker") {
+				schedulers = append(schedulers, api.RunMQTT)
+			}
 			for _, name := range plan.Bindings("timer") {
 				if !scans.names[name] {
 					return fmt.Errorf("timer %s selected but not registered", name)
@@ -378,6 +390,10 @@ func serve(ctx context.Context, standalone bool) error {
 	go func() { done <- server.Serve(listener) }()
 	select {
 	case e := <-done:
+		return e
+	case e := <-socketDone:
+		_ = server.Close()
+		<-done
 		return e
 	case e := <-workerDone:
 		workerDone = nil

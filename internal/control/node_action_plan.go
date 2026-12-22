@@ -1,6 +1,7 @@
 package control
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -29,6 +30,7 @@ type nodeActionSource struct {
 	MemberRevision int64  `json:"memberRevision,omitempty"`
 }
 type nodeActionIdentity struct {
+	Routes                        []channelRoute `json:",omitempty"`
 	Gateway, External, Credential string
 	ReceiptRevision               int64
 	Stamp                         string
@@ -229,9 +231,7 @@ func (q *request) planNodeAction(intent nodeActionIntent) (nodeActionPlan, error
 	if q.grant != nil && !q.grant.allowsParameters(p.Intent.Parameters) {
 		return p, grantDenied()
 	}
-	if !c.Builtin && !q.api.Plan.Has("https") {
-		return p, reject(409, "HTTPS 线路未启用")
-	}
+
 	if c.Builtin {
 		if !q.api.Plan.Has("operations") {
 			return p, reject(409, "运维命令模块未启用")
@@ -291,12 +291,16 @@ func (q *request) actionIdentities(ids []string, ref nodeCapabilityRef) ([]nodeA
 				}
 			}
 			send, receipt := links[0], links[1]
-			byID[field(r, "id")] = nodeActionIdentity{send.Endpoint, send.External, send.credential, receipt.Revision, tokenHash(encode([]any{r, links, send.nonce, receipt.nonce}))}
+			byID[field(r, "id")] = nodeActionIdentity{links, send.Endpoint, send.External, send.credential, receipt.Revision, tokenHash(encode([]any{r, links, send.nonce, receipt.nonce}))}
 			continue
 		}
 		cred := field(r, "credential_id")
 		if ref.ID != "server.exec" {
-
+			gateway, on := q.api.protocol("GATEWAY")
+			callback, receive := q.api.protocol("HTTPS")
+			if !on || !receive || !gateway.Allows("DISPATCH") || !callback.Allows("RECEIPT") {
+				return nil, actionConflict("TARGET_NOT_READY", "HTTPS 线路未启用", nil)
+			}
 			if field(r, "operation") == "" || r["gateway_status"] != "ACTIVE" || r["credential_status"] != "ACTIVE" || r["receipt_status"] != "ACTIVE" {
 				return nil, actionConflict("TARGET_NOT_READY", "网关或回执身份不可用", nil)
 			}
@@ -312,7 +316,18 @@ func (q *request) actionIdentities(ids []string, ref nodeCapabilityRef) ([]nodeA
 			}
 		}
 		receipt, _ := r["receipt_revision"].(int64)
-		byID[field(r, "id")] = nodeActionIdentity{field(r, "gateway_id"), field(r, "external_id"), cred, receipt, tokenHash(encode(r))}
+		var frozen []channelRoute
+		if ref.ID != "server.exec" {
+			var params map[string]string
+			if json.Unmarshal([]byte(field(r, "parameters_json")), &params) != nil {
+				return nil, reject(409, "网关参数映射无效")
+			}
+			frozen = []channelRoute{
+				{routeSpec: routeSpec{Purpose: "DISPATCH", Endpoint: field(r, "gateway_id"), External: field(r, "external_id"), Fields: params}, Protocol: "GATEWAY", Version: ref.Version, Enabled: true, Revision: r["device_revision"].(int64), EndpointRevision: r["gateway_revision"].(int64)},
+				{routeSpec: routeSpec{Purpose: "RECEIPT", Endpoint: "https:direct", External: field(r, "id")}, Protocol: "HTTPS", Version: ref.Version, Enabled: true, Revision: receipt, EndpointRevision: receipt},
+			}
+		}
+		byID[field(r, "id")] = nodeActionIdentity{frozen, field(r, "gateway_id"), field(r, "external_id"), cred, receipt, tokenHash(encode(r))}
 	}
 	out := make([]nodeActionIdentity, 0, len(ids))
 	for _, id := range ids {
@@ -344,7 +359,7 @@ func (p nodeActionPlan) stale(cause error, after nodeActionPlan) error {
 		if p.Role != after.Role {
 			changes = append(changes, "操作者角色已变化")
 		}
-		if after.SSHHash != p.SSHHash || !slices.Equal(p.Identities, after.Identities) {
+		if after.SSHHash != p.SSHHash || !slices.EqualFunc(p.Identities, after.Identities, func(a, b nodeActionIdentity) bool { return a.Stamp == b.Stamp }) {
 			changes = append(changes, "目标配置、凭据或接入身份已变化")
 		}
 	}

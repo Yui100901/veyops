@@ -50,6 +50,8 @@ timer actions NodePreviewSweep
 subscription flows graph.webhook graph.upstream graph.cron
 subscription ai task.failure
 subscription notifications notification.inbox flow.notice
+subscription wss wss.devices
+subscription mqtt mqtt.broker
 subscription telemetry node.report
 subscription actions node.receipt
 subscription monitor external.receipt
@@ -104,3 +106,5 @@ resource operations OPERATION_PLAN
 resource core TASK
 table nodes node_endpoints node_channel_routes
 table access project_resource_grants project_grant_usage
+table actions node_operation_routes
+table nodes node_message_records

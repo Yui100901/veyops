@@ -11,6 +11,8 @@ graph LR
   nodes[节点与分组]
   servers[服务器接入]
   https[HTTPS 网关]
+  wss[设备 WSS]
+  mqtt[MQTT 接入]
   telemetry[属性与数据]
   events[事件]
   actions[节点控制]
@@ -36,12 +38,24 @@ graph LR
   servers --> credentials
   https --> nodes
   https --> credentials
+  wss --> nodes
+  wss --> credentials
+  wss -.-> actions
+  wss -.-> telemetry
+  mqtt --> nodes
+  mqtt --> credentials
+  mqtt -.-> actions
+  mqtt -.-> telemetry
   telemetry --> nodes
   telemetry -.-> https
+  telemetry -.-> mqtt
+  telemetry -.-> wss
   events --> resources
   events -.-> notifications
   actions --> nodes
   actions -.-> https
+  actions -.-> mqtt
+  actions -.-> wss
   actions -.-> servers
   operations --> servers
   operations -.-> actions
@@ -79,9 +93,11 @@ graph LR
 | nodes | 节点与分组 | nodes、groups、capabilities | resources |  |
 | servers | 服务器接入 | ssh | nodes、credentials |  |
 | https | HTTPS 网关 | https.ingress、https.dispatch | nodes、credentials |  |
-| telemetry | 属性与数据 | report、history.read | nodes | https |
+| wss | 设备 WSS | wss.ingress、wss.dispatch | nodes、credentials | actions、telemetry |
+| mqtt | MQTT 接入 | mqtt.ingress、mqtt.dispatch | nodes、credentials | actions、telemetry |
+| telemetry | 属性与数据 | report、history.read | nodes | https、mqtt、wss |
 | events | 事件 | event.publish、event.consume | resources | notifications |
-| actions | 节点控制 | preview、dispatch、receipt | nodes | https、servers |
+| actions | 节点控制 | preview、dispatch、receipt | nodes | https、mqtt、wss、servers |
 | operations | 服务器运维 | command、operation.schedule、files | servers | actions、notifications |
 | projects | 项目 | project | resources | nodes |
 | flows | 执行链 | compile、run、trigger、decision | projects | delivery、operations、actions、events |

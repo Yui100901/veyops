@@ -312,6 +312,9 @@ export interface NodeActionPolicy {
   receiptTimeoutSeconds?: number;
 }
 export interface NodeOutcome {
+  protocol?: string;
+  transportAckedAt?: number;
+  progress?: number;
   operationId: string;
   nodeId: string;
   nodeName: string;

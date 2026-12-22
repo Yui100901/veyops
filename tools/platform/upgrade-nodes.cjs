@@ -11,7 +11,7 @@ async function upgrade(driver) {
     driver,
     async ({ serve, sql, cli }) =>
       withPeer(async (peer, tls) => {
-        let room, server, task;
+        let room, server, task, failed;
         const fingerprint = 'a'.repeat(64);
         const action = { capability: { key: 'power.set', version: 1 }, parameters: { on: true } };
         await serve(
@@ -39,7 +39,24 @@ async function upgrade(driver) {
               confirmationId: randomUUID(),
             });
             await room.waitTask(task.taskId, (t) => t.nodeTargets[0].status === 'ACCEPTED');
-            await room.receipt(peer.actions[0], 'SUCCESS');
+            await room.receipt(peer.actions[0], 'FAILED');
+            await room.waitTask(task.taskId, (t) => t.status === 'FAILED');
+            failed = task;
+            const retry = await ctx.call(
+              'POST',
+              'node-actions/retry-preview',
+              {
+                sourceTaskId: failed.taskId,
+                nodeIds: [room.a.id],
+              },
+              200,
+            );
+            task = await ctx.post('node-actions/execute', {
+              previewId: retry.previewId,
+              confirmationId: randomUUID(),
+            });
+            await room.waitTask(task.taskId, (t) => t.nodeTargets[0].status === 'ACCEPTED');
+            await room.receipt(peer.actions[1], 'SUCCESS');
             await room.waitTask(task.taskId, (t) => t.status === 'SUCCESS');
           },
           base,
@@ -67,7 +84,12 @@ async function upgrade(driver) {
             assert.deepEqual(await identities(), old);
             const sent = await ctx.get('tasks/' + task.taskId);
             assert.equal(sent.status, 'SUCCESS');
-            assert.equal(sent.nodeTargets[0].operationId, peer.actions[0].operationId);
+            const source = await ctx.get('tasks/' + failed.taskId);
+            assert.equal(source.nodeTargets[0].retryTaskId, task.taskId);
+            assert.equal(source.nodeTargets[0].receipts.length, 1);
+            assert.equal(sent.sourceTaskId, failed.taskId);
+            assert.equal(sent.nodeTargets[0].protocol, 'GATEWAY');
+            assert.equal(sent.nodeTargets[0].operationId, peer.actions[1].operationId);
             assert.equal(sent.nodeTargets[0].receipts.length, 1);
             const report = (token) =>
               fetch(ctx.origin + '/api/v1/nodes/' + s.id + '/reports', {
@@ -87,7 +109,7 @@ async function upgrade(driver) {
               previewId: preview.previewId,
               confirmationId: randomUUID(),
             });
-            const op = await eventually(() => peer.actions[pass]);
+            const op = await eventually(() => peer.actions[pass + 1]);
             await eventually(
               async () =>
                 (await ctx.get('tasks/' + run.taskId)).nodeTargets[0].status === 'ACCEPTED',
@@ -109,13 +131,13 @@ async function upgrade(driver) {
             await eventually(
               async () => (await ctx.get('tasks/' + run.taskId)).status === 'SUCCESS',
             );
-            assert.equal(peer.actions.length, pass + 1);
+            assert.equal(peer.actions.length, pass + 2);
           });
         }
         console.log(
           'PASS',
           driver,
-          '90e8a404 upgrade and restart, SSH identity, gateway, TLS dispatch, HTTPS report, isolated receipt identities and historical operation',
+          '90e8a404 upgrade and restart, SSH identity, gateway, TLS dispatch, HTTPS report, isolated receipt identities and historical retry evidence',
         );
       }),
     base,

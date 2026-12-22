@@ -78,44 +78,50 @@ async function fixture(driver, work, baseline) {
           await client.end();
         }
       }
-      async function serve(custom, verify, binary = bin) {
+      async function serve(custom, verify, binary = bin, capture) {
         const current = { ...env, ...custom };
-        await withHost(binary, ['serve', '--standalone'], current, async (origin) => {
-          async function login(username = 'root', password = current.ADMIN_PASSWORD) {
-            let cookie = '';
-            async function call(method, path, data, status = method === 'POST' ? 201 : 200) {
-              const reply = await fetch(origin + '/api/v1/' + path, {
-                method,
-                body: data == null ? undefined : JSON.stringify(data),
-                headers: { cookie, 'content-type': 'application/json' },
-                signal: AbortSignal.timeout(15000),
-              });
-              const body = await reply.json();
-              assert.equal(
-                reply.status,
-                status,
-                method + ' ' + path + ' ' + (body.error?.message || ''),
-              );
-              if (reply.headers.has('set-cookie'))
-                cookie = reply.headers.get('set-cookie').split(';')[0];
-              return status >= 400 ? body.error : body.data;
+        await withHost(
+          binary,
+          ['serve', '--standalone'],
+          current,
+          async (origin) => {
+            async function login(username = 'root', password = current.ADMIN_PASSWORD) {
+              let cookie = '';
+              async function call(method, path, data, status = method === 'POST' ? 201 : 200) {
+                const reply = await fetch(origin + '/api/v1/' + path, {
+                  method,
+                  body: data == null ? undefined : JSON.stringify(data),
+                  headers: { cookie, 'content-type': 'application/json' },
+                  signal: AbortSignal.timeout(15000),
+                });
+                const body = await reply.json();
+                assert.equal(
+                  reply.status,
+                  status,
+                  method + ' ' + path + ' ' + (body.error?.message || ''),
+                );
+                if (reply.headers.has('set-cookie'))
+                  cookie = reply.headers.get('set-cookie').split(';')[0];
+                return status >= 400 ? body.error : body.data;
+              }
+              await call('POST', 'auth/login', { username, password });
+              return {
+                call,
+                get: (path) => call('GET', path),
+                post: (path, body) => call('POST', path, body),
+                cookie,
+              };
             }
-            await call('POST', 'auth/login', { username, password });
-            return {
-              call,
-              get: (path) => call('GET', path),
-              post: (path, body) => call('POST', path, body),
-              cookie,
-            };
-          }
-          const admin = await login();
-          await admin.call('POST', 'auth/dismiss-password-reminder', {}, 200);
-          await eventually(async () => {
-            const r = await fetch(origin + '/readyz/worker');
-            return r.ok && (await r.json()).ready;
-          });
-          await verify({ origin, login, ...admin });
-        });
+            const admin = await login();
+            await admin.call('POST', 'auth/dismiss-password-reminder', {}, 200);
+            await eventually(async () => {
+              const r = await fetch(origin + '/readyz/worker');
+              return r.ok && (await r.json()).ready;
+            });
+            await verify({ origin, login, ...admin });
+          },
+          capture,
+        );
       }
       await work({ bin, env, root, cli, sql, serve });
     });

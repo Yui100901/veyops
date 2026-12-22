@@ -23,12 +23,14 @@ export function NodeInspector({
   id,
   catalog,
   admin,
+  enabled,
   onClose,
   reload,
 }: {
   id: string;
   catalog: Catalog;
   admin: boolean;
+  enabled: string[];
   onClose: () => void;
   reload: () => void;
 }) {
@@ -193,7 +195,7 @@ export function NodeInspector({
               <span className={'node-badge ' + node.state}>
                 {paused ? '已暂停' : node.state === 'REMOVED' ? '已移除' : '启用中'}
               </span>
-              <SingleControl node={node} />
+              {enabled.includes('actions') && <SingleControl node={node} />}
               {node.typeId === 'server' && (
                 <a className="text-link" href={'#/servers?serverId=' + id}>
                   服务器详情与监控
@@ -255,7 +257,7 @@ export function NodeInspector({
             ))}
           </dl>
           <RelatedResources target={{ module: 'nodes', kind: 'NODE', id }} />
-          <NodeReports node={node} />
+          {enabled.includes('telemetry') && <NodeReports node={node} />}
           {editAllowed && versions.length > 0 && (
             <div className="node-actions">
               可升级版本
@@ -300,16 +302,19 @@ export function NodeInspector({
               }}
             />
           )}
-          {editAllowed && node.typeId !== 'server' && node.bindings.length > 0 && (
-            <NodeAccess
-              key={node.bindings.map((b) => b.protocol).join(',')}
-              node={node}
-              refresh={() => {
-                void detail.reload();
-                reload();
-              }}
-            />
-          )}
+          {editAllowed &&
+            enabled.includes('https') &&
+            node.typeId !== 'server' &&
+            node.bindings.length > 0 && (
+              <NodeAccess
+                key={node.bindings.map((b) => b.protocol).join(',')}
+                node={node}
+                refresh={() => {
+                  void detail.reload();
+                  reload();
+                }}
+              />
+            )}
         </div>
       )}
     </InlineEditor>

@@ -109,8 +109,12 @@ func (q *request) nodeRetryCandidates(task string, ref nodeCapabilityRef, ids []
 	return q.rows(`select n.id,n.name,n.type_id,t.name as type_name,n.state
  from node_action_targets x join nodes n on n.id=x.node_id and n.type_id=x.type_id
  join node_types t on t.id=n.type_id
- join node_gateway_devices d on d.node_id=x.node_id and d.gateway_id=x.gateway_id and d.external_id=x.external_id
- where x.task_id=? and x.status='FAILED' and x.retry_task_id is null and n.state<>'REMOVED'
+ join node_operation_routes frozen on frozen.operation_id=x.operation_id
+ left join node_gateway_devices d on d.node_id=x.node_id and d.gateway_id=x.gateway_id and d.external_id=x.external_id
+ left join node_channel_routes live on live.node_id=x.node_id and live.purpose='DISPATCH' and live.capability_id=x.capability_id
+ where ((frozen.protocol='GATEWAY' and d.node_id is not null and live.node_id is null) or
+ (frozen.protocol<>'GATEWAY' and live.endpoint_id=frozen.endpoint_id and live.external_id=frozen.external_id and live.revision=frozen.route_revision))
+ and x.task_id=? and x.status='FAILED' and x.retry_task_id is null and n.state<>'REMOVED'
  and not exists (select 1 from node_receipt_evidence e where e.operation_id=x.operation_id
   and e.outcome='SUCCESS' and (x.resolved_at is null or e.received_at>x.resolved_at))
  and x.capability_id=? and x.capability_version=? and x.node_id in (`+q.listParam()+`)

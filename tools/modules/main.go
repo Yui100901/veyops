@@ -83,6 +83,10 @@ func product(flag, route string) string {
 		}
 	case "servers":
 		switch {
+		case starts("node-wss"):
+			return "wss"
+		case starts("node-mqtt"):
+			return "mqtt"
 		case starts("node-actions/"):
 			return "actions"
 		case starts("node-gateways") || has("/gateway") || has("/identities") || has("/access"):

@@ -19,7 +19,7 @@ import (
 // Files in the former control and worker packages do not yet have package
 // boundaries. Use their domain prefixes until extraction is complete.
 var prefixes = []struct{ owner, prefixes string }{
-	{"actions", "node_action node_group_actions"}, {"telemetry", "node_report"}, {"https", "node_gateway node_identit"},
+	{"wss", "node_wss"}, {"mqtt", "node_mqtt"}, {"actions", "node_action node_group_actions"}, {"telemetry", "node_report"}, {"https", "node_gateway node_identit"},
 	{"resources", "resource_refs resource_providers resource_search"}, {"nodes", "node_ groups"}, {"access", "auth users resource_guard resource_policy resource_grant password team"},
 	{"credentials", "credential"}, {"servers", "server ssh"}, {"notifications", "notification"},
 	{"logs", "service_log log_"}, {"monitor", "monitor service_alert service_location service_observation service_sampling service_queue incident address maintenance_window mount runtime_discovery external"},
@@ -41,6 +41,10 @@ func sourceOwner(pkg, file string) string {
 		return "core"
 	}
 	switch pkg {
+	case "devicesocket":
+		return "wss"
+	case "mqttlink":
+		return "mqtt"
 	case "addressprobe", "hostsnapshot", "mountscan":
 		return "monitor"
 	case "agentpolicy", "agentreceipt":
@@ -49,6 +53,8 @@ func sourceOwner(pkg, file string) string {
 		return "containers"
 	case "artifactretention", "buildargs", "buildreport", "deliveryexec", "depcache", "gitcheckout", "gitmetadata", "gitssh", "imagebuild", "release", "releasejournal", "targetgit", "workspace", "workspaceexec":
 		return "delivery"
+	case "device":
+		return "nodes"
 	case "catalog":
 		return "resources"
 	case "configfile", "schedule":

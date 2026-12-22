@@ -22,7 +22,8 @@ func (q *request) canControlNode(b nodeBinding) bool {
 		}
 	}
 	if b.Builtin {
-		if b.ID != "server.exec" || b.Version != 1 || b.Adapter != "SSH" {
+		p, ok := q.api.protocol("SSH")
+		if !ok || !p.Allows("DISPATCH") || b.ID != "server.exec" || b.Version != 1 || b.Adapter != "SSH" {
 			return false
 		}
 	} else if !validNodeKey(b.ID) || b.Policy.Approval == "INDEPENDENT" && (q.grant == nil || q.grant.Approver == "") {

@@ -16,8 +16,11 @@ import (
 	"time"
 
 	"github.com/Yui100901/veyops/internal/addressprobe"
+	"github.com/Yui100901/veyops/internal/device"
+	"github.com/Yui100901/veyops/internal/devicesocket"
 	"github.com/Yui100901/veyops/internal/graphadvance"
 	"github.com/Yui100901/veyops/internal/modules"
+	"github.com/Yui100901/veyops/internal/mqttlink"
 	"github.com/Yui100901/veyops/internal/secrets"
 	"github.com/Yui100901/veyops/internal/store"
 	"github.com/Yui100901/veyops/internal/transport"
@@ -27,7 +30,7 @@ import (
 
 type API struct {
 	Plan              *modules.Plan
-	ChatClosing       <-chan struct{}
+	ServiceClosing    <-chan struct{}
 	chatSlots         chan struct{}
 	packageTickets    packageTickets
 	WakeWorker        func()
@@ -46,7 +49,11 @@ type API struct {
 	Secure            bool
 	creatingBackup    atomic.Bool
 	gate              loginGate
-	protocols         map[string]nodeProtocol
+	sockets           devicesocket.Hub
+	socketHandshakes  chan struct{}
+	socketListening   bool
+	mqtt              mqttlink.Manager
+	protocols         device.Registry
 	gateway           gatewayClient
 	deviceGate        loginGate
 	logWindows        logSubscriptions
@@ -58,7 +65,10 @@ type API struct {
 }
 
 func New(db *store.Store, secure bool) *API {
-	return &API{chatSlots: make(chan struct{}, 8), probeAddress: addressprobe.Check, archiveSlots: make(chan struct{}, 2), Connections: &transport.Limits{}, Database: db, Secure: secure, hashSlots: make(chan struct{}, 4), refSlots: make(chan struct{}, 4), probeSlots: make(chan struct{}, 4)}
+	a := &API{protocols: registeredProtocols(), chatSlots: make(chan struct{}, 8), probeAddress: addressprobe.Check, archiveSlots: make(chan struct{}, 2), Connections: &transport.Limits{}, Database: db, Secure: secure, hashSlots: make(chan struct{}, 4), refSlots: make(chan struct{}, 4), probeSlots: make(chan struct{}, 4)}
+	a.registerMQTT()
+	a.registerWSS()
+	return a
 }
 
 type problem struct {
