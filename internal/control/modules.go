@@ -39,7 +39,7 @@ func Modules(config string) (map[string]bool, error) {
 	}
 	return m, nil
 }
-func (a *API) Register(r chi.Router, m map[string]bool, version string) {
+func (a *API) registerLegacy(r chi.Router, m map[string]bool, version string) {
 	if m["address-sampling"] {
 		const probe = "service-addresses/{id}/probe"
 		a.route(r, "GET", probe, 200, signed, (*request).getAddressProbe)
@@ -208,6 +208,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 		a.credentialConsumers(r)
 	}
 	if m["settings"] {
+		a.route(r, "GET", "modules", 200, signed, (*request).moduleCapabilities)
 		a.settingsRoutes(r, version)
 		a.runRetentionRoutes(r)
 		a.artifactCatalogRoutes(r)

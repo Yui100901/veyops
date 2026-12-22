@@ -17,6 +17,9 @@ func (a *API) GraphTriggerSweep() func(context.Context, int64) error {
 	var mu sync.Mutex
 	cursor := ""
 	return func(ctx context.Context, at int64) error {
+		if !a.Plan.Has("flows") {
+			return nil
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		q := a.recoveryRequest(ctx)

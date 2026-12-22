@@ -155,7 +155,7 @@ func (turn *chatTurn) respond(q *request, state *string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	definitions, allowed := turn.tools()
+	definitions, allowed := q.api.agentTools(turn)
 	required := turn.page["kind"] == "COMMAND_TARGETS"
 	used := 0
 	hasDraft := false
@@ -282,6 +282,9 @@ func (turn *chatTurn) respond(q *request, state *string) (string, error) {
 }
 
 func (turn *chatTurn) dispatch(q *request, c agentToolCall) (string, error) {
+	if !q.api.Plan.AllowsTool(c.Function.Name) {
+		return "", reject(403, "工具所属模块未启用")
+	}
 	call := turn.scope
 	call.Op, call.CallID, call.Tool, call.Token = "claim", c.ID, c.Function.Name, uuid.NewString()
 	call.Digest = selectionHash([]string{call.Tool, c.Function.Arguments})

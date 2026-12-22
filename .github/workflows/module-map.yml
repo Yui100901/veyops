@@ -1,0 +1,19 @@
+name: Product module boundaries
+on:
+  pull_request:
+    branches: [main]
+    paths: ['internal/**', 'tools/modules/**', 'cmd/**', 'docs/module-map.md', '.github/workflows/module-map.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go test ./internal/modules ./tools/modules
+      - run: go run ./tools/modules -check

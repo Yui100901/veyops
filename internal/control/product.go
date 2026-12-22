@@ -1,0 +1,60 @@
+package control
+
+import (
+	"net/http"
+
+	"github.com/Yui100901/veyops/internal/modules"
+	"github.com/go-chi/chi/v5"
+)
+
+// Register keeps the gateway flags intact for frozen migration comparisons.
+// A product host instead mounts a subset of the complete resolved router so
+// e.g. monitoring can own its catalogue without the log collector running.
+func (a *API) Register(r chi.Router, m map[string]bool, version string) {
+	if a.Plan == nil {
+		a.registerLegacy(r, m, version)
+		return
+	}
+	all, _ := Modules("*")
+	source := chi.NewRouter()
+	a.registerLegacy(source, all, version)
+	err := chi.Walk(source, func(method, path string, h http.Handler, _ ...func(http.Handler) http.Handler) error {
+		if a.Plan.Route(method, path) {
+			r.Method(method, path, h)
+		}
+		return nil
+	})
+	if err != nil {
+		panic(err)
+	}
+}
+func (q *request) moduleCapabilities() (any, error) {
+	p := q.api.Plan
+	if p == nil {
+		p, _ = modules.Resolve("")
+	}
+	provided := map[string][]string{}
+	for _, d := range modules.Definitions() {
+		if p.Has(d.ID) {
+			provided[d.ID] = d.Provides
+		}
+	}
+	return object{
+		"enabled": p.Names(), "missingOptional": p.Degraded(), "capabilities": provided,
+		"navigation": p.Bindings("ui"), "timers": p.Bindings("timer"),
+		"subscriptions": p.Bindings("subscription"), "taskTypes": p.Bindings("task"),
+	}, nil
+}
+func (a *API) agentTools(turn *chatTurn) ([]object, map[string]bool) {
+	defs, allowed := turn.tools()
+	out := defs[:0]
+	for _, d := range defs {
+		name := field(obj(d["function"]), "name")
+		if a.Plan.AllowsTool(name) {
+			out = append(out, d)
+		} else {
+			delete(allowed, name)
+		}
+	}
+	return out, allowed
+}

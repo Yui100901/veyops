@@ -20,6 +20,7 @@ import (
 	"github.com/Yui100901/veyops/internal/control"
 	"github.com/Yui100901/veyops/internal/depcache"
 	"github.com/Yui100901/veyops/internal/graphadvance"
+	product "github.com/Yui100901/veyops/internal/modules"
 	"github.com/Yui100901/veyops/internal/registryapi"
 	"github.com/Yui100901/veyops/internal/secrets"
 	"github.com/Yui100901/veyops/internal/store"
@@ -85,9 +86,14 @@ func serve(ctx context.Context, standalone bool) error {
 		}
 	}
 	enabled := map[string]bool{}
+	var plan *product.Plan
 	if standalone {
+		plan, e = product.Resolve(os.Getenv("VEYOPS_MODULES"))
+		if e != nil {
+			return e
+		}
 		for name := range routes {
-			enabled[name] = true
+			enabled[name] = plan.Route("GET", prefix+name)
 		}
 	} else {
 		for _, v := range strings.Split(os.Getenv("GO_READ_ROUTES"), ",") {
@@ -109,13 +115,17 @@ func serve(ctx context.Context, standalone bool) error {
 		}
 		defer db.Close()
 	}
-	selection := os.Getenv("GO_CONTROL_MODULES")
+	var modules map[string]bool
 	if standalone {
-		selection = "*"
-	}
-	modules, e := control.Modules(selection)
-	if e != nil {
-		return e
+		modules = plan.Legacy(control.ModuleNames())
+	} else {
+		if os.Getenv("VEYOPS_MODULES") != "" {
+			return errors.New("VEYOPS_MODULES requires serve --standalone; do not use a migration proxy")
+		}
+		modules, e = control.Modules(os.Getenv("GO_CONTROL_MODULES"))
+		if e != nil {
+			return e
+		}
 	}
 	var mount func(chi.Router)
 	var worker *taskworker.Host
@@ -126,10 +136,8 @@ func serve(ctx context.Context, standalone bool) error {
 			return errors.New("standalone serve requires the embedded Go worker; clear WORKER_ENABLED=false and TASK_EXECUTOR=ts")
 		}
 		api := control.New(db, false)
-		if err := workerQueue(api, modules, true).CheckHandoff(ctx, false); err != nil {
-			return err
-		}
-		if err := api.CheckTriggerHandoff(ctx, false); err != nil {
+		api.Plan = plan
+		if err := checkProductHandoff(ctx, api, modules, false); err != nil {
 			return err
 		}
 		executor = "go"
@@ -154,6 +162,8 @@ func serve(ctx context.Context, standalone bool) error {
 		}
 		defer writer.Close()
 		api := control.New(writer, os.Getenv("COOKIE_SECURE") == "true")
+		api.Plan = plan
+		scans := newScanSet(plan)
 		api.MixedAppTransfers = !standalone
 		api.MixedAgentTasks = !standalone
 		api.ChatClosing = ctx.Done()
@@ -204,13 +214,13 @@ func serve(ctx context.Context, standalone bool) error {
 				return e
 			}
 		}
-		if modules["settings"] {
+		if modules["settings"] && plan.Has("ai") {
 			if err := api.ImportInitialProvider(ctx, env("DATA_DIR", "data")); err != nil {
 				fmt.Fprintln(os.Stderr, "可选 AI 初始配置尚未导入，请检查配置和本地主密钥")
 			}
 		}
 		if protectionEnabled && !runWorker {
-			schedulers = append(schedulers, periodicScan(15*time.Second, api.AdvanceProtection))
+			scans.add("AdvanceProtection", &schedulers, 15*time.Second, api.AdvanceProtection)
 		}
 		if modules["service-sampling"] && os.Getenv("WORKER_ENABLED") != "false" {
 			if !runWorker {
@@ -218,13 +228,13 @@ func serve(ctx context.Context, standalone bool) error {
 					return err
 				}
 			}
-			schedulers = append(schedulers, periodicScan(5*time.Second, api.SampleServices))
+			scans.add("SampleServices", &schedulers, 5*time.Second, api.SampleServices)
 		}
 		if modules["address-sampling"] && os.Getenv("WORKER_ENABLED") != "false" {
-			schedulers = append(schedulers, periodicScan(5*time.Second, api.SampleDueAddresses))
+			scans.add("SampleDueAddresses", &schedulers, 5*time.Second, api.SampleDueAddresses)
 		}
 		if modules["inspection-history"] && os.Getenv("WORKER_ENABLED") != "false" {
-			schedulers = append(schedulers, periodicScan(15*time.Second, api.SampleDueConfigurations))
+			scans.add("SampleDueConfigurations", &schedulers, 15*time.Second, api.SampleDueConfigurations)
 		}
 		if runWorker {
 			slots, err := strconv.Atoi(env("GO_WORKER_MAX_JOBS", env("WORKER_CONCURRENCY", "4")))
@@ -251,33 +261,29 @@ func serve(ctx context.Context, standalone bool) error {
 				worker.ImageRebuild = api.RebuildImage
 			}
 			if standalone {
-				// The mixed host keeps Nest as the only graph execution owner.
-				api.GraphRunner = graphadvance.New(writer)
-				api.GraphRunner.Wake = worker.Wake
-				api.GraphRunner.Guard = queue.CheckOwner
-				worker.Maintenance = append(worker.Maintenance,
-					periodicScan(time.Second, func(ctx context.Context, _ int64) error {
-						return api.GraphRunner.Tick(ctx)
-					}),
-					periodicScan(3*time.Second, api.GraphTriggerSweep()),
-					periodicScan(5*time.Second, api.AgentFailureSweep(queue.CheckOwner)),
-					periodicScan(3*time.Second, api.ArtifactCleanupSweep(queue.CheckOwner)),
-					periodicScan(time.Hour, api.RetiredArchiveSweep()),
-					periodicScan(time.Hour, api.RunRetentionSweep(queue.CheckOwner)),
-					periodicScan(time.Hour, func(_ context.Context, at int64) error { return depcache.Sweep(env("DATA_DIR", "data"), at) }))
-				if modules["notification-inbox"] {
-					worker.Maintenance = append(worker.Maintenance, periodicScan(5*time.Second, api.FlowNoticeSweep(queue.CheckOwner)))
+				if plan.Has("flows") {
+					api.GraphRunner = graphadvance.New(writer)
+					api.GraphRunner.Wake = worker.Wake
+					api.GraphRunner.Guard = queue.CheckOwner
+					scans.add("GraphTick", &worker.Maintenance, time.Second, func(ctx context.Context, _ int64) error { return api.GraphRunner.Tick(ctx) })
 				}
+				scans.add("GraphTriggerSweep", &worker.Maintenance, 3*time.Second, api.GraphTriggerSweep())
+				scans.add("AgentFailureSweep", &worker.Maintenance, 5*time.Second, api.AgentFailureSweep(queue.CheckOwner))
+				scans.add("ArtifactCleanupSweep", &worker.Maintenance, 3*time.Second, api.ArtifactCleanupSweep(queue.CheckOwner))
+				scans.add("RetiredArchiveSweep", &worker.Maintenance, time.Hour, api.RetiredArchiveSweep())
+				scans.add("RunRetentionSweep", &worker.Maintenance, time.Hour, api.RunRetentionSweep(queue.CheckOwner))
+				scans.add("DependencyCacheSweep", &worker.Maintenance, time.Hour, func(_ context.Context, at int64) error { return depcache.Sweep(env("DATA_DIR", "data"), at) })
+				scans.add("FlowNoticeSweep", &worker.Maintenance, 5*time.Second, api.FlowNoticeSweep(queue.CheckOwner))
 			}
 			api.WakeWorker = worker.Wake
 			if protectionEnabled {
-				worker.Maintenance = append(worker.Maintenance, periodicScan(15*time.Second, api.AdvanceProtection))
+				scans.add("AdvanceProtection", &worker.Maintenance, 15*time.Second, api.AdvanceProtection)
 			}
 			worker.Connections = api.Connections
 			if modules["image-downloads"] || modules["image-operations"] {
 				worker.ImageDownload = api.ImageDownload(env("DATA_DIR", "data"))
 				if modules["image-operations"] {
-					worker.Maintenance = append(worker.Maintenance, periodicScan(10*time.Minute, api.SweepImagePreviews))
+					scans.add("SweepImagePreviews", &worker.Maintenance, 10*time.Minute, api.SweepImagePreviews)
 					worker.ImageDownload = api.ImageOperation(env("DATA_DIR", "data"))
 					worker.ImageTransfer = api.ImageTransfer(env("DATA_DIR", "data"))
 				}
@@ -290,28 +296,37 @@ func serve(ctx context.Context, standalone bool) error {
 				worker.ClaimRecovery = api.ClaimRecovery
 			}
 			if modules["runtime-discovery"] {
-				worker.Maintenance = append(worker.Maintenance, periodicScan(5*time.Second, api.DiscoverRuntimes))
+				scans.add("DiscoverRuntimes", &worker.Maintenance, 5*time.Second, api.DiscoverRuntimes)
 			}
 			if modules["monitor-sampling"] {
-				worker.Maintenance = append(worker.Maintenance, periodicScan(2*time.Second, api.SampleDueHosts))
+				scans.add("SampleDueHosts", &worker.Maintenance, 2*time.Second, api.SampleDueHosts)
 			}
 			if modules["monitor-snapshots"] || modules["monitor-sampling"] {
-				worker.Maintenance = append(worker.Maintenance, periodicScan(time.Minute, api.PruneMonitorSamples))
+				scans.add("PruneMonitorSamples", &worker.Maintenance, time.Minute, api.PruneMonitorSamples)
 			}
 			if modules["service-log-collector"] {
-				worker.Maintenance = append(worker.Maintenance, periodicScan(5*time.Second, api.CollectDueServiceLogs), periodicScan(time.Minute, api.PruneServiceLogs))
+				scans.add("CollectDueServiceLogs", &worker.Maintenance, 5*time.Second, api.CollectDueServiceLogs)
+				scans.add("PruneServiceLogs", &worker.Maintenance, time.Minute, api.PruneServiceLogs)
 			}
 			if modules["external-jobs"] {
-				worker.Maintenance = append(worker.Maintenance, periodicScan(15*time.Second, api.AdvanceExternalJobs))
+				scans.add("AdvanceExternalJobs", &worker.Maintenance, 15*time.Second, api.AdvanceExternalJobs)
 			}
 			if modules["notification-mail"] {
-				worker.Maintenance = append(worker.Maintenance, periodicScan(5*time.Second, api.AdvanceNotificationMail))
+				scans.add("AdvanceNotificationMail", &worker.Maintenance, 5*time.Second, api.AdvanceNotificationMail)
 			}
-			if modules["servers"] {
-				worker.Maintenance = append(worker.Maintenance, periodicScan(time.Minute, api.NodeReportSweep(queue.CheckOwner)), periodicScan(time.Minute, api.NodePreviewSweep(queue.CheckOwner)))
+			if standalone || modules["servers"] {
+				scans.add("NodeReportSweep", &worker.Maintenance, time.Minute, api.NodeReportSweep(queue.CheckOwner))
+				scans.add("NodePreviewSweep", &worker.Maintenance, time.Minute, api.NodePreviewSweep(queue.CheckOwner))
 			}
 			if modules["operation-schedules"] {
-				worker.Maintenance = append(worker.Maintenance, periodicScan(time.Second, api.AdvanceOperationSchedules))
+				scans.add("AdvanceOperationSchedules", &worker.Maintenance, time.Second, api.AdvanceOperationSchedules)
+			}
+		}
+		if standalone {
+			for _, name := range plan.Bindings("timer") {
+				if !scans.names[name] {
+					return fmt.Errorf("timer %s selected but not registered", name)
+				}
 			}
 		}
 		mount = func(r chi.Router) {
@@ -341,7 +356,7 @@ func serve(ctx context.Context, standalone bool) error {
 	if e != nil {
 		return e
 	}
-	server := &http.Server{Handler: newRouter(db, target, enabled, web, mount), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Handler: newRouter(db, target, enabled, web, mount, plan), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	workerCtx, stopWorker := context.WithCancel(ctx)
 	var background sync.WaitGroup
 	for _, scan := range schedulers {

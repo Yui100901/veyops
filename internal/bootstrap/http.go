@@ -20,6 +20,7 @@ import (
 
 	"github.com/Yui100901/veyops/internal/catalog"
 	"github.com/Yui100901/veyops/internal/contract"
+	"github.com/Yui100901/veyops/internal/modules"
 	"github.com/Yui100901/veyops/internal/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -52,7 +53,11 @@ func proxy(target *url.URL) http.Handler {
 func New(db *store.Store, target *url.URL, enabled map[string]bool, web fs.FS) http.Handler {
 	return newRouter(db, target, enabled, web, nil)
 }
-func newRouter(db *store.Store, target *url.URL, enabled map[string]bool, web fs.FS, mount func(chi.Router)) http.Handler {
+func newRouter(db *store.Store, target *url.URL, enabled map[string]bool, web fs.FS, mount func(chi.Router), plans ...*modules.Plan) http.Handler {
+	var plan *modules.Plan
+	if len(plans) > 0 {
+		plan = plans[0]
+	}
 	router := chi.NewRouter()
 	router.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -74,7 +79,7 @@ func newRouter(db *store.Store, target *url.URL, enabled map[string]bool, web fs
 	})
 	for route := range routes {
 		if enabled[route] {
-			router.Get(prefix+route, func(w http.ResponseWriter, r *http.Request) { read(w, r, db, route) })
+			router.Get(prefix+route, func(w http.ResponseWriter, r *http.Request) { read(w, r, db, route, plan) })
 		}
 	}
 	fallback := func(w http.ResponseWriter, r *http.Request) {
@@ -211,7 +216,7 @@ func globalSession(w http.ResponseWriter, r *http.Request, db *store.Store, id s
 	return true
 }
 
-func read(w http.ResponseWriter, r *http.Request, db *store.Store, route string) {
+func read(w http.ResponseWriter, r *http.Request, db *store.Store, route string, plan *modules.Plan) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	c, err := r.Cookie("veyops_session")
 	if err != nil || len(c.Value) != 64 {
@@ -247,7 +252,7 @@ func read(w http.ResponseWriter, r *http.Request, db *store.Store, route string)
 	var data catalog.Row
 	switch route {
 	case "search":
-		data, err = rd.Search(r.Context(), q.Get("q"), q.Get("kind"))
+		data, err = rd.SearchEnabled(r.Context(), q.Get("q"), q.Get("kind"), plan.Resource)
 	case "service-portal":
 		data, err = rd.Services(r.Context(), q, actor.ID)
 	case "service-portal/options":

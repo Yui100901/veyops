@@ -45,6 +45,9 @@ func (q *request) chatInput() (chatInput, error) {
 	}
 	in.conversation = strings.ToLower(field(b, "conversationId"))
 	in.project = strings.ToLower(field(b, "projectId"))
+	if in.project != "" && !q.api.Plan.Has("projects") {
+		return in, reject(409, "项目模块未启用")
+	}
 	in.requestID = field(b, "runId")
 	if b["runId"] != nil && (!chatRequestID.MatchString(in.requestID) || in.conversation == "") {
 		return in, reject(400, "指定运行标识时需要已有会话和有效的标识")

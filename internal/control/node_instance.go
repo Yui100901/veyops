@@ -229,6 +229,9 @@ func saveNode(q *request) (any, error) {
 		return nil, e
 	}
 	if typeID == "server" {
+		if !q.api.Plan.Has("servers") {
+			return nil, reject(409, "服务器接入模块未启用")
+		}
 		id, e = q.saveNodeServer(current, o, name, desc, tags, state)
 		if e != nil {
 			return nil, e

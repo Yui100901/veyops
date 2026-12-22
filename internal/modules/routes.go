@@ -1,0 +1,65 @@
+package modules
+
+import (
+	_ "embed"
+	"strings"
+)
+
+//go:embed routes.tsv
+var manifest string
+
+var routeOwners = func() map[string]string {
+	out := map[string]string{}
+	for line := range strings.SplitSeq(strings.TrimSpace(manifest), "\n") {
+		f := strings.Split(line, "\t")
+		if len(f) == 3 {
+			out[f[1]] = f[0]
+		}
+	}
+	return out
+}()
+
+// Route is evaluated on registered templates. Incoming IDs cannot affect the
+// module decision and adding an undeclared route never implicitly enables it.
+func (p *Plan) Route(method, pattern string) bool {
+	if p == nil {
+		return true
+	}
+	owner, ok := routeOwners[method+" "+pattern]
+	if !ok || !p.Has(owner) {
+		return false
+	}
+	path := strings.TrimPrefix(pattern, "/api/v1/")
+	switch {
+	case (strings.HasPrefix(path, "projects/") || strings.HasPrefix(path, "ai/policies/projects/")) && !p.Has("projects"):
+		return false
+	case strings.HasSuffix(path, "/ai-draft/apply"):
+		return p.Has("flows")
+	case strings.Contains(path, "/failure-handling"):
+		return p.Has("delivery") && p.Has("operations")
+	case strings.HasPrefix(path, "projects/") && strings.Contains(path, "/services/"):
+		return p.Has("delivery")
+	case method == "POST" && (strings.HasSuffix(path, "/reports") && strings.HasPrefix(path, "nodes/") || strings.HasSuffix(path, "/receipt") && strings.HasPrefix(path, "node-actions/")):
+		return p.Has("https")
+	case path == "notifications/flows":
+		return p.Has("flows")
+	}
+	return true
+}
+
+func (p *Plan) Legacy(names []string) map[string]bool {
+	out := map[string]bool{}
+	for _, n := range names {
+		if p.Allows("legacy", n) {
+			out[n] = true
+		}
+	}
+	return out
+}
+func (p *Plan) AllowsTool(name string) bool { return p.Has("ai") && p.Allows("tool", name) }
+func (p *Plan) Resource(kind string) bool {
+	if p == nil {
+		return true
+	}
+	return p.Allows("resource", kind)
+}

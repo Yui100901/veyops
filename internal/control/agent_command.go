@@ -158,6 +158,9 @@ func (q *request) confirmAgentProposalTx(in *graphStart) (any, error) {
 		return nil, reject(404, "操作提案不存在")
 	}
 	row := rows[0]
+	if !q.api.Plan.AllowsTool(field(row, "actionType")) {
+		return nil, reject(403, "此提案的执行模块已停用")
+	}
 	conversation := field(row, "conversationId")
 	if sourceWrite(field(row, "actionType")) {
 		return q.confirmSourceTx(row)

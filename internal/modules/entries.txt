@@ -1,0 +1,102 @@
+# Kind, product owner, one or more stable bindings. Legacy switches may span
+# products. The generated route manifest below the module boundary resolves them.
+legacy core settings backups task-logs always
+legacy access auth
+legacy credentials credentials
+legacy resources search
+legacy servers servers
+legacy projects project-catalog portal
+legacy delivery deployment-config git-catalog environment-sets image-rebuilds service-protection service-protection-jobs service-protection-scheduler favorites service-portal service-portal/options
+legacy operations command-input config-file-results inspection-history operation-plans operation-schedules
+legacy containers application-packages container-recovery container-recreation docker-inventory fleet-submissions image-downloads image-operations registries
+legacy monitor address-sampling external-jobs maintenance-windows monitor-capture monitor-sampling monitor-snapshots mount-directories runtime-discovery service-sampling
+legacy logs service-log-collector service-log-views
+legacy flows execution-graphs
+legacy notifications notification-inbox notification-mail
+legacy ai agent-chat agent-policies agent-providers
+
+# Historical Nest module inventory is independent of Go migration switches.
+migration access auth audit
+migration credentials credentials
+migration core tasks system
+migration nodes servers
+migration operations command-center config-files operation-plans operation-schedules
+migration monitor monitoring address-probes external-jobs
+migration logs service-logs
+migration projects portal projects
+migration delivery artifacts builds deployment-targets deployments git-sources image-rebuilds pipeline-hooks pipeline-triggers pipelines service-configs service-protection
+migration containers app-transfers container-recreations docker-fleet images registries
+migration resources search
+migration notifications notifications
+migration flows execution-graphs
+migration ai ai
+
+task operations COMMAND OPERATION_PLAN CONFIG_FILE
+task actions NODE_ACTION
+task flows GRAPH_MODULE
+task containers APP_TRANSFER DOCKER_FLEET IMAGE_OPERATION
+task delivery IMAGE_REBUILD SERVICE_PROTECTION
+
+timer operations SampleDueConfigurations AdvanceOperationSchedules
+timer monitor SampleServices SampleDueAddresses DiscoverRuntimes SampleDueHosts PruneMonitorSamples AdvanceExternalJobs
+timer flows GraphTick GraphTriggerSweep RunRetentionSweep
+timer delivery AdvanceProtection ArtifactCleanupSweep RetiredArchiveSweep DependencyCacheSweep
+timer logs CollectDueServiceLogs PruneServiceLogs
+timer notifications FlowNoticeSweep AdvanceNotificationMail
+timer ai AgentFailureSweep
+timer containers SweepImagePreviews
+timer telemetry NodeReportSweep
+timer actions NodePreviewSweep
+subscription flows graph.webhook graph.upstream graph.cron
+subscription ai task.failure
+subscription notifications notification.inbox flow.notice
+subscription telemetry node.report
+subscription actions node.receipt
+subscription monitor external.receipt
+
+ui core /overview /platform /settings /settings/backups /tasks
+ui access /account/password /audit /settings/users
+ui credentials /credentials
+ui nodes /nodes
+ui servers /servers /targets
+ui operations /operations
+ui monitor /service-management
+ui projects /projects /projects/new
+ui delivery /approvals /artifacts /deployments /settings/git-sources
+ui containers /images /images/registries
+ui notifications /account/notifications /notifications /settings/smtp
+ui ai /ai
+tool core list_tasks get_task
+tool ai respond_to_operator
+tool servers list_servers
+tool operations execute_command get_operation_plan list_operation_plans suggest_operation_plan inspect_servers initialize_component draft_operation_plan
+tool projects list_projects
+tool flows list_execution_flows draft_execution_graph run_execution_flow
+tool delivery get_project list_project_resources advise_project diagnose_deployment draft_source_change publish_source_branch open_pull_request query_pipeline draft_pipeline analyze_repository_deployment
+tool containers list_server_images browse_image_registry manage_image
+
+table access auth_sessions users
+table actions node_action_previews node_action_targets node_receipt_evidence
+table ai ai_action_proposals ai_conversations ai_failure_incidents ai_failure_settings ai_messages ai_permission_policies ai_policy_rules ai_providers
+table containers container_recreations docker_app_packages docker_app_transfer_items docker_app_transfers docker_fleet_batches docker_fleet_items docker_fleet_pins registries registry_repositories registry_tags server_image_inventories
+table core audit_logs goose_db_version kysely_migration kysely_migration_lock system_settings task_steps task_targets tasks
+table credentials credential_usage_checks credentials
+table delivery artifact_cleanup_items artifact_cleanup_jobs artifact_sources artifacts deployment_records deployment_target_servers deployment_targets environment_variables environments git_source_repos git_sources image_rebuild_previews pipeline_runs pipeline_trigger_history pipeline_triggers pipeline_versions pipeline_webhooks pipelines project_artifact_definition_services project_artifact_definitions release_batch_members release_batches repositories repository_source_reviews service_addresses service_compose_templates service_environment_configs service_environment_variables service_portal_favorites service_protection_configs service_protection_copies service_protection_jobs service_repositories service_source_reviews service_version_observations service_version_reports services
+table flows execution_flow_runs execution_graph_source_observations execution_graph_trigger_event_runs execution_graph_trigger_events execution_graph_triggers execution_graph_versions execution_graphs execution_node_runs
+table https node_gateway_devices node_gateway_operations node_gateways node_identities node_ingress_limits
+table logs service_log_entries service_log_sources service_log_streams
+table monitor address_diagnostic_rows address_probe_alert_events address_probe_alert_receipts address_probe_alert_state address_probe_guard address_probe_samples address_probe_slots address_probes docker_mount_reports external_cycles external_jobs external_receipts external_subscriptions incident_cases incident_history incident_snapshots maintenance_window_servers maintenance_windows monitor_hosts monitor_samples monitor_settings mount_capacity_events mount_capacity_hosts mount_capacity_notices runtime_change_links runtime_operations service_monitor_deferred service_monitor_events service_monitor_host_outages service_monitor_notices service_monitor_observations service_monitor_responses service_monitors service_runtime_discovery
+table nodes node_bindings node_capabilities node_categories node_credential_refs node_group_members node_type_capabilities node_type_versions node_types nodes server_group_members server_groups
+table notifications notification_events notification_mail notification_preferences notification_subscriptions operations_notices user_notifications
+table operations command_template_versions command_templates config_file_changes config_file_previews configuration_baselines configuration_field_comparisons configuration_host_readings configuration_inspections configuration_probe_guard configuration_probe_hosts configuration_schedule_guard interactive_command_inputs operation_plan_versions operation_plans operation_schedule_runs operation_schedules saved_targets
+table projects project_addresses project_environment_set_variables project_environment_sets project_variables projects
+table servers servers
+table telemetry node_report_latest node_reports
+
+resource projects PROJECT ENVIRONMENT_SET
+resource delivery SERVICE ARTIFACT_DEFINITION ARTIFACT_VERSION REPOSITORY
+resource servers SERVER SERVER_GROUP
+resource nodes NODE NODE_GROUP
+resource containers DOCKER_IMAGE
+resource operations OPERATION_PLAN
+resource core TASK

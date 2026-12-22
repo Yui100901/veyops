@@ -130,6 +130,12 @@ func (q *request) nodeDirectoryExtras(rows []object) error {
 		delete(r, "tags_json")
 		r["groups"] = append([]object{}, byID[ids[i]]...)
 	}
+	if !q.api.Plan.Has("telemetry") {
+		for _, n := range rows {
+			n["summary"] = []object{}
+		}
+		return nil
+	}
 	return q.nodeReportSummaries(rows, ids)
 }
 
@@ -179,7 +185,7 @@ func (q *request) nodeDetail(id string) (object, error) {
 		}
 	}
 	n["bindings"] = append([]nodeBinding{}, bindings[id]...)
-	if n["typeId"] == "server" && q.user.Role == "ADMIN" {
+	if n["typeId"] == "server" && q.user.Role == "ADMIN" && q.api.Plan.Has("servers") {
 		servers, err := q.filteredServers(id, false)
 		if err != nil {
 			return nil, err
