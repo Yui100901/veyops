@@ -127,6 +127,15 @@ func (r *resourceItem) relate(kind, id string) {
 	}
 }
 func (q *request) resolveRefs(refs []resourceRef) ([]resourceItem, error) {
+	if q.user.Restricted {
+		return nil, grantDenied()
+	}
+	return q.resolveAuthorizedRefs(refs)
+}
+
+// Only call after checking the entire input set. Project providers filter
+// relationships, capabilities and links again before returning the result.
+func (q *request) resolveAuthorizedRefs(refs []resourceRef) ([]resourceItem, error) {
 	entries := resourceEntries{}
 	byKind := map[string][]string{}
 	for _, r := range refs {
@@ -136,7 +145,7 @@ func (q *request) resolveRefs(refs []resourceRef) ([]resourceItem, error) {
 		}
 		item := &resourceItem{Ref: r, Status: "UNAVAILABLE"}
 		entries[r] = item
-		if q.user.Restricted || r.Kind == "GATEWAY" && q.user.Role != "ADMIN" {
+		if r.Kind == "GATEWAY" && q.user.Role != "ADMIN" {
 			continue
 		}
 		if !q.api.Plan.Has(r.Module) {

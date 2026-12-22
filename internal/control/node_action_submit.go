@@ -13,6 +13,7 @@ const nodePreviewTTL = int64(5 * time.Minute / time.Millisecond)
 const nodePlanLimit = 512 << 10
 
 type deviceAction struct {
+	Permit           *permitProof      `json:"permit,omitempty"`
 	Source           nodeActionSource  `json:"source"`
 	Capability       nodeCapabilityRef `json:"capability"`
 	Name             string            `json:"name"`
@@ -60,7 +61,11 @@ func (q *request) storeNodePreview(intent nodeActionIntent) (any, error) {
 		return nil, err
 	}
 	at := now()
-	_, err = q.exec(`insert into node_action_previews(id,actor_id,intent_sealed,stamp,created_at,expires_at) values(?,?,?,?,?,?)`, id, q.user.ID, sealed, tokenHash(raw), at, at+nodePreviewTTL)
+	var grantID any
+	if q.grant != nil {
+		grantID = q.grant.ID
+	}
+	_, err = q.exec(`insert into node_action_previews(id,actor_id,intent_sealed,stamp,created_at,expires_at,grant_id) values(?,?,?,?,?,?,?)`, id, q.user.ID, sealed, tokenHash(raw), at, at+nodePreviewTTL, grantID)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +92,7 @@ func confirmNodeAction(q *request, submit bool) (any, error) {
 	}
 	// Authenticated role and scope were re-read under the actor lock. Resolve
 	// retries before expiry, and never reuse a deleted or inaccessible task.
-	rows, err := q.rows(`select p.id,p.confirmation_id,p.task_id,p.intent_sealed,p.stamp,p.expires_at,t.task_type
+	rows, err := q.rows(`select p.id,p.grant_id,p.confirmation_id,p.task_id,p.intent_sealed,p.stamp,p.expires_at,t.task_type
  from node_action_previews p left join tasks t on t.id=p.task_id and t.created_by=p.actor_id and t.deleted_at is null
  where p.actor_id=? and (p.id=? or p.confirmation_id=?)`, q.user.ID, id, confirmation)
 	if err != nil {
@@ -101,6 +106,9 @@ func confirmNodeAction(q *request, submit bool) (any, error) {
 		return nil, conflict
 	}
 	row := rows[0]
+	if q.grant == nil && row["grant_id"] != nil || q.grant != nil && row["grant_id"] != q.grant.ID {
+		return nil, grantDenied()
+	}
 	if row["task_id"] != nil {
 		if row["confirmation_id"] != confirmation || row["task_type"] == nil {
 			return nil, conflict
@@ -177,7 +185,7 @@ func (q *request) submitDeviceAction(p nodeActionPlan, previewID string) (string
 	if err != nil {
 		return "", err
 	}
-	action := deviceAction{p.Source, p.Intent.Capability, p.Name, p.Intent.Policy, sealed}
+	action := deviceAction{p.Permit, p.Source, p.Intent.Capability, p.Name, p.Intent.Policy, sealed}
 	payload := object{"nodeAction": action}
 	if p.Intent.RetryOf != "" {
 		payload["sourceTaskId"] = p.Intent.RetryOf
@@ -186,6 +194,11 @@ func (q *request) submitDeviceAction(p nodeActionPlan, previewID string) (string
  values(?,'NODE_ACTION',?,?,?,?,?,?,?)`, id, nodeActionName(p), q.user.ID, "node-action:"+previewID, encode(payload), at, at, at)
 	if err != nil {
 		return "", err
+	}
+	if g := p.Permit; g != nil {
+		if _, err = q.exec(`insert into project_grant_usage(task_id,grant_id,grant_revision,source,entry_id,rule_id,subject_id,publisher_id,created_at)values(?,?,?,?,?,?,?,?,?)`, id, g.ID, g.Revision, g.Source, g.Entry, g.Rule, g.Subject, g.Publisher, at); err != nil {
+			return "", err
+		}
 	}
 	for i, m := range p.Members {
 		a := p.Identities[i]

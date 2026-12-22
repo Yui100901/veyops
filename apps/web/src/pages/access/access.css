@@ -206,3 +206,27 @@
 .team-history .table-scroll table {
   min-width: 720px;
 }
+
+.project-grant-card,
+.project-grant-editor {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  overflow-wrap: anywhere;
+  padding: 12px;
+  border: 0;
+}
+article.project-grant-card {
+  border-top: 1px solid var(--border);
+}
+.project-grant-card summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+}
+.project-grant-editor .node-line {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}

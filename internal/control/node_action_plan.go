@@ -34,6 +34,7 @@ type nodeActionIdentity struct {
 	Stamp                         string
 }
 type nodeActionPlan struct {
+	Permit                           *permitProof `json:",omitempty"`
 	Intent                           nodeActionIntent
 	Source                           nodeActionSource
 	Name, Kind, Actor, Role, SSHHash string
@@ -113,7 +114,7 @@ func (p *nodeActionPlan) summary() object {
 }
 
 func (q *request) planNodeAction(intent nodeActionIntent) (nodeActionPlan, error) {
-	p := nodeActionPlan{Intent: intent, Actor: q.user.ID, Role: q.user.Role, Kind: "NODE_ACTION"}
+	p := nodeActionPlan{Permit: q.grant.proof(q.grantSource), Intent: intent, Actor: q.user.ID, Role: q.user.Role, Kind: "NODE_ACTION"}
 	if !q.api.Plan.Has("actions") {
 		return p, reject(409, "节点控制模块未启用")
 	}
@@ -126,6 +127,9 @@ func (q *request) planNodeAction(intent nodeActionIntent) (nodeActionPlan, error
 		}
 		p.Intent = intent
 		p.Members = group.Members
+	}
+	if e := q.checkGrantIntent(intent); e != nil {
+		return p, e
 	}
 	ref := intent.Capability
 	c, err := q.nodeCapability(ref.ID, ref.Version)
@@ -142,7 +146,7 @@ func (q *request) planNodeAction(intent nodeActionIntent) (nodeActionPlan, error
 		return p, reject(403, "无权执行此动作")
 	}
 	if !c.Builtin {
-		if c.Policy.Approval == "INDEPENDENT" {
+		if c.Policy.Approval == "INDEPENDENT" && (q.grant == nil || q.grant.Approver == "") {
 			return p, reject(403, "此动作要求独立审批")
 		}
 		if intent.RetryOf != "" && c.Policy.Retry != "MANUAL_FAILED" {
@@ -221,6 +225,9 @@ func (q *request) planNodeAction(intent nodeActionIntent) (nodeActionPlan, error
 	p.Intent.Parameters, err = validateNodeInputs(bindings, ids, c, intent.Parameters)
 	if err != nil {
 		return p, err
+	}
+	if q.grant != nil && !q.grant.allowsParameters(p.Intent.Parameters) {
+		return p, grantDenied()
 	}
 	if !c.Builtin && !q.api.Plan.Has("https") {
 		return p, reject(409, "HTTPS 线路未启用")

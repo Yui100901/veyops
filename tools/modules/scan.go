@@ -20,7 +20,7 @@ import (
 // boundaries. Use their domain prefixes until extraction is complete.
 var prefixes = []struct{ owner, prefixes string }{
 	{"actions", "node_action node_group_actions"}, {"telemetry", "node_report"}, {"https", "node_gateway node_identit"},
-	{"resources", "resource_refs resource_providers resource_search"}, {"nodes", "node_ groups"}, {"access", "auth users resource_guard resource_policy password team"},
+	{"resources", "resource_refs resource_providers resource_search"}, {"nodes", "node_ groups"}, {"access", "auth users resource_guard resource_policy resource_grant password team"},
 	{"credentials", "credential"}, {"servers", "server ssh"}, {"notifications", "notification"},
 	{"logs", "service_log log_"}, {"monitor", "monitor service_alert service_location service_observation service_sampling service_queue incident address maintenance_window mount runtime_discovery external"},
 	{"operations", "operation config_file file_ command plan schedule inspection saved target_"},

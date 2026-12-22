@@ -15,6 +15,7 @@ import {
   Section,
   Status,
 } from '../../components';
+import { GrantManager } from '../access/ProjectGrants';
 import { EnvironmentManager, ScopeDialog } from '../access/ResourcePermissions';
 import type { ResourceCatalog } from '../access/resource-access';
 import { userRoleNames } from '../../models';
@@ -40,6 +41,7 @@ function UserManagement({ currentUserId }: { currentUserId: string }) {
   const [action, setAction] = useState<UserAction>();
   const [notice, setNotice] = useState('');
   const [grantee, setGrantee] = useState<ManagedUser>();
+  const [grants, setGrants] = useState(false);
   const [environments, setEnvironments] = useState(false);
   const newUserButton = (
     <button className="button primary" type="button" onClick={() => setAction({ kind: 'create' })}>
@@ -64,6 +66,13 @@ function UserManagement({ currentUserId }: { currentUserId: string }) {
             >
               <Layers size={16} /> 发布环境
             </button>
+            <button
+              className="button secondary"
+              aria-expanded={grants}
+              onClick={() => setGrants(!grants)}
+            >
+              项目授权
+            </button>
             {newUserButton}
           </>
         }
@@ -75,6 +84,7 @@ function UserManagement({ currentUserId }: { currentUserId: string }) {
         </p>
       )}
       {environments && <EnvironmentManager />}
+      {grants && users.data && <GrantManager users={users.data} issuer={currentUserId} />}
       <Section title="账户列表" action={<RefreshButton onClick={users.reload} />}>
         {users.loading ? (
           <Loading />

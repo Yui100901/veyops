@@ -1,3 +1,4 @@
+import { ProjectGrants } from './ProjectGrants';
 import { TeamHistory } from './TeamHistory';
 import type { Recovery } from './DeploymentOutcome';
 import { ScopedVersionPicker, VersionReceipt, type ScopedVersion } from './ScopedVersionPicker';
@@ -116,6 +117,7 @@ export default function AccessWorkspace({ user }: { user: User }) {
       {workspace.loading && <Loading />}
       {data && (
         <>
+          {data.projects.length > 0 && <ProjectGrants projects={data.projects} actor={user.id} />}
           <Section title="发布环境" subtitle="执行前请核对已发布的版本、入口和目标服务器。">
             {!data.environments.length ? (
               <Empty

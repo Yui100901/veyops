@@ -103,3 +103,4 @@ resource containers DOCKER_IMAGE
 resource operations OPERATION_PLAN
 resource core TASK
 table nodes node_endpoints node_channel_routes
+table access project_resource_grants project_grant_usage

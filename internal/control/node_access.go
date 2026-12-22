@@ -13,14 +13,19 @@ func (q *request) canControlNode(b nodeBinding) bool {
 	if !q.api.Plan.Has("actions") || b.Builtin && !q.api.Plan.Has("operations") || !b.Builtin && !q.api.Plan.Allows("task", "NODE_ACTION") {
 		return false
 	}
-	if q.user.Restricted || q.user.MustChange || !b.Enabled || b.State != "PUBLISHED" || b.Direction != "ACTION" {
+	if q.user.Restricted && q.grant == nil || q.user.MustChange || !b.Enabled || b.State != "PUBLISHED" || b.Direction != "ACTION" {
 		return false
+	}
+	if g := q.grant; g != nil {
+		if b.Builtin || g.Subject != q.user.ID || g.Capability != (nodeCapabilityRef{b.ID, b.Version}) || g.Purpose != "CONTROL" && g.Purpose != "AUTOMATE" || g.Purpose == "AUTOMATE" && !b.Policy.Automation {
+			return false
+		}
 	}
 	if b.Builtin {
 		if b.ID != "server.exec" || b.Version != 1 || b.Adapter != "SSH" {
 			return false
 		}
-	} else if !validNodeKey(b.ID) || b.Policy.Approval == "INDEPENDENT" {
+	} else if !validNodeKey(b.ID) || b.Policy.Approval == "INDEPENDENT" && (q.grant == nil || q.grant.Approver == "") {
 		return false
 	}
 	return q.user.Role == "ADMIN" || q.user.Role == "OPERATOR" && b.Permission == "OPERATOR"

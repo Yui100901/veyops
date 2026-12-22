@@ -198,7 +198,7 @@ func (q *request) prepareNodeDispatch(w nodeWork, operation string) (nodeDispatc
 	auth := `select u.id,u.role from users u join tasks t on t.created_by=u.id
  where t.id=? and t.task_type='NODE_ACTION' and t.status='RUNNING' and t.deleted_at is null and t.payload_json=?
  and u.status='ACTIVE' and u.must_change_password=0 and u.role in ('ADMIN','OPERATOR')
- and not exists(select 1 from system_settings s where s.key='access:user:'||u.id)`
+`
 	if q.api.Database.Dialect == "postgres" {
 		auth += " for share of u nowait"
 	}
@@ -210,6 +210,17 @@ func (q *request) prepareNodeDispatch(w nodeWork, operation string) (nodeDispatc
 		return d, err
 	}
 	if err = q.graphLock(); err != nil {
+		return d, err
+	}
+	scope, e := q.resourceScopeFor(q.user.ID)
+	if e != nil {
+		return d, e
+	}
+	q.user.Restricted = scope.Restricted
+	if err = q.restorePermit(w.action.Permit); err != nil {
+		return d, err
+	}
+	if err = q.checkTaskGrant(w.job.ID); err != nil {
 		return d, err
 	}
 	rows, err := q.rows(`select d.node_id,d.external_id,d.gateway_id,d.binding_stamp,d.receipt_revision,g.origin,g.address,g.credential_id,
@@ -224,6 +235,9 @@ func (q *request) prepareNodeDispatch(w nodeWork, operation string) (nodeDispatc
 	}
 	r := rows[0]
 	id := field(r, "node_id")
+	if g := q.grant; g != nil && (!slices.Contains(g.Targets, id) || !g.allowsParameters(w.args)) {
+		return d, grantDenied()
+	}
 	bindings, err := q.effectiveNodeBindings([]string{id})
 	if err != nil {
 		return d, err

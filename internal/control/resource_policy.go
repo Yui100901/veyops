@@ -92,6 +92,7 @@ func (q *request) releaseEnvironments() ([]releaseEnvironment, error) {
 }
 
 func (a *API) resourcePolicyRoutes(r chi.Router) {
+	a.grantRoutes(r)
 	a.resourceHistoryRoutes(r)
 	a.route(r, "GET", "users/{id}/access", 200, admin, readSnapshot(admin, func(q *request) (any, error) {
 		id := chi.URLParam(q.Request, "id")

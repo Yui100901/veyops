@@ -33,6 +33,8 @@ func (p *Plan) Route(method, pattern string) bool {
 	switch {
 	case (strings.HasPrefix(path, "projects/") || strings.HasPrefix(path, "ai/policies/projects/")) && !p.Has("projects"):
 		return false
+	case strings.HasPrefix(path, "projects/") && strings.Contains(path, "/resources/grants/") && strings.Contains(path, "/actions/"):
+		return p.Has("actions")
 	case strings.HasSuffix(path, "/ai-draft/apply"):
 		return p.Has("flows")
 	case strings.Contains(path, "/failure-handling"):
