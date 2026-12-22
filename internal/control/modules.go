@@ -226,6 +226,7 @@ func (a *API) Register(r chi.Router, m map[string]bool, version string) {
 	}
 	if m["servers"] {
 		a.serverRoutes(r)
+		a.nodeCatalogRoutes(r)
 		a.commandSubmissions(r)
 		a.taskTargetRoutes(r)
 		a.targetResourceRoutes(r)
