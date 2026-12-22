@@ -3,6 +3,7 @@ package control
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -49,6 +50,13 @@ func (a *API) taskTargetRoutes(r chi.Router) {
 		if e != nil {
 			return nil, e
 		}
+		if p["commandBatch"] != nil {
+			order := map[string]int{}
+			for i, v := range items(p["targets"]) {
+				order[field(obj(v), "id")] = i
+			}
+			slices.SortStableFunc(rows, func(a, b object) int { return order[field(a, "serverId")] - order[field(b, "serverId")] })
+		}
 		for _, v := range rows {
 			res, e := parseObject(v["result_json"])
 			if e != nil {
@@ -60,7 +68,7 @@ func (a *API) taskTargetRoutes(r chi.Router) {
 				v["sshFailure"] = val
 			}
 			delete(v, "result_json")
-			v["canRetry"] = (q.user.Role == "ADMIN" || q.user.Role == "OPERATOR" && q.user.ID == task["created_by"]) && p["interactive"] != true && versioned[field(v, "serverId")] && canRetryTarget(task, v)
+			v["canRetry"] = (q.user.Role == "ADMIN" || q.user.Role == "OPERATOR" && q.user.ID == task["created_by"]) && p["interactive"] != true && versioned[field(v, "serverId")] && canRetryTarget(task, v) && (p["commandBatch"] == nil || v["status"] == "FAILED")
 		}
 		return rows, nil
 	})
@@ -117,7 +125,7 @@ func retryTarget(q *request) (any, error) {
 		return nil, reject(404, "任务目标不存在")
 	}
 	t := rows[0]
-	if !canRetryTarget(task, t) || p["interactive"] == true {
+	if p["commandBatch"] != nil && t["status"] != "FAILED" || !canRetryTarget(task, t) || p["interactive"] == true {
 		return nil, reject(409, "此目标的执行结果不允许重试")
 	}
 	key := "retry:" + targetID
@@ -163,6 +171,7 @@ func retryTarget(q *request) (any, error) {
 	if !strings.HasPrefix(name, "重试 · ") {
 		name = "重试 · " + name
 	}
+	delete(p, "commandBatch")
 	p["strategy"], p["maxParallel"], p["retryOf"] = "SEQUENTIAL", 1, object{"taskId": id, "targetId": targetID}
 	retry, e := q.enqueueOperation(operationSubmission{kind: field(task, "task_type"), name: name, project: task["project_id"], environment: task["environment_id"], service: task["service_id"], target: task["target_id"], version: task["operation_plan_version_id"], confirmation: key, payload: p, targets: []sshTarget{original}})
 	if e != nil {

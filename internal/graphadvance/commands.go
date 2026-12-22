@@ -22,7 +22,7 @@ func (run *execution) commandReady(n *nodeRun) bool {
 	var occupied []string
 	initialized := false
 	for _, other := range run.nodes {
-		if !other.task.Valid {
+		if !other.task.Valid || other.kind == "RESOURCE_ACTION" {
 			continue
 		}
 		if terminal(other.status) {

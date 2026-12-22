@@ -110,12 +110,26 @@ func (q *request) describeTask(row object, detail bool) error {
 			return e
 		}
 		row["nodeTargets"] = targets
+		if at(p, "nodeAction", "policy", "strategy") == "BATCHED" {
+			batches, e := q.nodeBatches(id)
+			if e != nil {
+				return e
+			}
+			row["nodeBatches"] = batches
+		}
 		if e = q.deviceTaskPermissions(row, targets); e != nil {
 			return e
 		}
 		if row["status"] == "NEEDS_ATTENTION" {
 			return nil
 		}
+	}
+	if row["type"] == "COMMAND" && p["commandBatch"] != nil {
+		batches, e := q.commandBatches(id)
+		if e != nil {
+			return e
+		}
+		row["nodeBatches"] = batches.details()
 	}
 	if row["type"] == "COMMAND" && reusableCommand(p) != "" {
 		row["canReuseCommand"] = true

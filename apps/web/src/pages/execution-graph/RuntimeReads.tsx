@@ -29,7 +29,7 @@ const typeLabel = { NUMBER: '数值', TEXT: '文本', BOOLEAN: '布尔值' };
 const readID = (r: Pick<RuntimeRead, 'from' | 'key' | 'nodeId'>) =>
   [r.from, r.nodeId, r.key].join('/');
 
-function upstream(canvas: GraphCanvas, node: GraphNode) {
+export function upstream(canvas: GraphCanvas, node: GraphNode) {
   const seen = new Set([node.id]);
   const queue = [node.id];
   for (const to of queue)
@@ -54,7 +54,22 @@ export function RuntimeReads({
   const step = stepOf(catalog, node);
   const kind = effectiveNodeType(node);
   const decision = kind === 'CONDITION' && node.branch;
-  const typed = step?.editor === 'FIELDS';
+  const action = kind === 'RESOURCE_ACTION' && node.resourceAction;
+  const grant = action && catalog?.actionGrants?.find((g) => g.grantId === action.grantId);
+  const inputs = grant
+    ? grant.capability.fields
+        .filter((f) => grant.allowed[f.key]?.length)
+        .map((f) => ({
+          key: f.key,
+          type:
+            f.type === 'boolean'
+              ? 'BOOLEAN'
+              : f.type === 'integer' || f.type === 'number'
+                ? 'NUMBER'
+                : 'TEXT',
+        }))
+    : (step?.inputs ?? []);
+  const typed = step?.editor === 'FIELDS' || !!grant;
   const reads = node.reads ?? [];
   if ((!decision && !typed && kind !== 'LOG' && kind !== 'END') || (!patch && !reads.length))
     return null;
@@ -83,15 +98,16 @@ export function RuntimeReads({
     if (decision)
       change.branch = { cases: decision.cases.map((c) => (remove ? { ...c, op: undefined } : c)) };
     if (typed) {
-      const settings = { ...node.settings };
+      const settings = { ...(action ? action.parameters : node.settings) };
       for (const r of next) delete settings[r.as];
-      change.settings = settings;
+      if (action) change.resourceAction = { ...action, parameters: settings };
+      else change.settings = settings;
     }
     patch?.(change);
   }
-  const max = decision ? 1 : typed ? (step?.inputs.length ?? 0) : 16;
+  const max = decision ? 1 : typed ? inputs.length : 16;
   const sourcesFor = (as?: string) => {
-    const req = typed && step?.inputs.find((f) => f.key === as);
+    const req = typed && inputs.find((f) => f.key === as);
     return req ? options.filter((o) => o.type === req.type) : options;
   };
   const choose = (id: string, as: string, at?: number) => {
@@ -151,7 +167,7 @@ export function RuntimeReads({
                 {decision ? (
                   <option value="ROUTE">按数据质量选择出口</option>
                 ) : (
-                  <option value="OMIT">省略此项</option>
+                  !action && <option value="OMIT">省略此项</option>
                 )}
               </select>
             </Field>
@@ -173,8 +189,7 @@ export function RuntimeReads({
       {patch && reads.length < max && (
         <>
           {(typed
-            ? (step?.inputs.filter((f) => !reads.some((r) => r.as === f.key)).map((f) => f.key) ??
-              [])
+            ? (inputs.filter((f) => !reads.some((r) => r.as === f.key)).map((f) => f.key) ?? [])
             : [decision ? 'value' : reads.length ? 'value' + (reads.length + 1) : 'value']
           ).map((as) => (
             <Field key={as} label={typed ? '绑定 ' + as : '添加引用'}>

@@ -168,7 +168,7 @@ func (q *request) submitNodeCommand(p nodeActionPlan, previewID string) (string,
 	policy := p.Intent.Policy
 	v, err := q.submitCommandWithSource(object{"serverIds": ids, "command": p.Intent.Parameters["command"], "confirmed": true,
 		"timeout": p.Intent.Parameters["timeoutSeconds"], "strategy": policy.Strategy, "maxParallel": float64(policy.MaxParallel), "failurePolicy": policy.FailurePolicy,
-		"expectedTargetHash": p.SSHHash, "confirmationId": tokenHash("node-command/" + previewID), "name": nodeActionName(p)}, &p.Source)
+		"expectedTargetHash": p.SSHHash, "confirmationId": tokenHash("node-command/" + previewID), "name": nodeActionName(p)}, &p.Source, &policy)
 	if err != nil {
 		return "", err
 	}
@@ -190,8 +190,16 @@ func (q *request) submitDeviceAction(p nodeActionPlan, previewID string) (string
 	if p.Intent.RetryOf != "" {
 		payload["sourceTaskId"] = p.Intent.RetryOf
 	}
-	_, err = q.exec(`insert into tasks(id,task_type,name,created_by,idempotency_key,payload_json,created_at,updated_at,available_at)
- values(?,'NODE_ACTION',?,?,?,?,?,?,?)`, id, nodeActionName(p), q.user.ID, "node-action:"+previewID, encode(payload), at, at, at)
+	origin, key := "USER", "node-action:"+previewID
+	var project any
+	if f := p.Source.Flow; f != nil {
+		if p.Permit == nil || p.Permit.Source != "FLOW" && p.Permit.Source != "RULE" || p.Intent.RetryOf != "" || f.Step == "" || f.Project != p.Permit.Project {
+			return "", grantDenied()
+		}
+		origin, project, key = "FLOW", f.Project, "node-action:flow-"+f.Step
+	}
+	_, err = q.exec(`insert into tasks(id,task_type,name,created_by,idempotency_key,payload_json,created_at,updated_at,available_at,origin,project_id)
+ values(?,'NODE_ACTION',?,?,?,?,?,?,?,?,?)`, id, nodeActionName(p), q.user.ID, key, encode(payload), at, at, at, origin, project)
 	if err != nil {
 		return "", err
 	}
@@ -199,6 +207,9 @@ func (q *request) submitDeviceAction(p nodeActionPlan, previewID string) (string
 		if _, err = q.exec(`insert into project_grant_usage(task_id,grant_id,grant_revision,source,entry_id,rule_id,subject_id,publisher_id,created_at)values(?,?,?,?,?,?,?,?,?)`, id, g.ID, g.Revision, g.Source, g.Entry, g.Rule, g.Subject, g.Publisher, at); err != nil {
 			return "", err
 		}
+	}
+	if e := q.createBatches(id, p.Intent.Policy.batches(len(p.Members))); e != nil {
+		return "", e
 	}
 	for i, m := range p.Members {
 		a := p.Identities[i]

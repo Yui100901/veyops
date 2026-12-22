@@ -39,7 +39,7 @@ func Definitions() []Definition {
 	add("actions", "节点控制", "nodes", "https mqtt wss servers", "preview dispatch receipt")
 	add("operations", "服务器运维", "servers", "actions notifications", "command operation.schedule files")
 	add("projects", "项目", "resources", "nodes", "project")
-	add("flows", "执行链", "projects", "delivery operations actions events", "compile run trigger decision")
+	add("flows", "执行链", "projects", "delivery operations actions events telemetry logs notifications", "compile run trigger decision")
 	add("containers", "容器与镜像", "servers", "", "inventory image")
 	add("delivery", "构建与发布", "flows servers", "containers", "git build release approve rollback")
 	add("monitor", "服务监控", "servers", "notifications projects", "sample alert maintenance")

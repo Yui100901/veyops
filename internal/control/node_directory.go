@@ -80,11 +80,7 @@ func (q *request) nodeDirectory() (any, error) {
 		if tag == "" {
 			continue
 		}
-		if q.api.Database.Dialect == "postgres" {
-			add("exists(select 1 from jsonb_array_elements_text(cast(n.tags_json as jsonb)) as tags(value) where tags.value=?)", tag)
-		} else {
-			add("exists(select 1 from json_each(n.tags_json) where value=?)", tag)
-		}
+		add(q.nodeTagCondition(), tag)
 	}
 	if k := strings.ToLower(strings.TrimSpace(params.Get("q"))); k != "" {
 		if !validText(k, 1, 160) {

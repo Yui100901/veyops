@@ -31,7 +31,7 @@ func (a *API) RunNodeAction(ctx context.Context, j *taskworker.Job, change taskw
 	var p struct {
 		Action deviceAction `json:"nodeAction"`
 	}
-	if json.Unmarshal(j.Raw, &p) != nil || p.Action.Policy.MaxParallel < 1 || p.Action.Policy.MaxParallel > 10 || p.Action.Policy.ReceiptTimeout < 1 || p.Action.Policy.ReceiptTimeout > 300 || a.Vault == nil {
+	if json.Unmarshal(j.Raw, &p) != nil || !p.Action.Policy.valid(false) || a.Vault == nil {
 		return a.stopNodeTargets(ctx, work, "任务快照无效", true)
 	}
 	plaintext, err := a.Vault.OpenBound("node-task/"+j.ID, p.Action.ParametersSealed, gatewayPacketLimit)
@@ -48,11 +48,10 @@ func (a *API) RunNodeAction(ctx context.Context, j *taskworker.Job, change taskw
 		return a.stopNodeTargets(ctx, work, "任务目标异常", true)
 	}
 	policy := work.action.Policy
-	sequential := policy.Strategy == "SEQUENTIAL"
-	stopOnFailure := policy.FailurePolicy == "STOP"
-	if !slices.Contains([]string{"SEQUENTIAL", "PARALLEL"}, policy.Strategy) || !slices.Contains([]string{"STOP", "CONTINUE"}, policy.FailurePolicy) || !sequential && stopOnFailure || sequential && policy.MaxParallel != 1 {
-		return a.stopNodeTargets(ctx, work, "执行策略无效", true)
+	if policy.Strategy == "BATCHED" {
+		return a.runDeviceBatches(ctx, work, len(rows))
 	}
+	stopOnFailure := policy.FailurePolicy == "STOP"
 	pending := []object{}
 	for _, r := range rows {
 		if r["status"] == "PENDING" {
@@ -61,11 +60,21 @@ func (a *API) RunNodeAction(ctx context.Context, j *taskworker.Job, change taskw
 			return a.stopNodeTargets(ctx, work, "前序操作未成功", false)
 		}
 	}
+	return a.runNodeWindow(ctx, work, pending)
+}
+
+// Each window drains already admitted sends even when no more work may start.
+func (a *API) runNodeWindow(ctx context.Context, work nodeWork, pending []object) error {
+	policy := work.action.Policy
+	batched := policy.Strategy == "BATCHED"
+	stopOnFailure := policy.FailurePolicy == "STOP"
+	q := a.recoveryRequest(ctx)
 	// A slot stays occupied until a final receipt (or timeout). The network
 	// connection slot is released as soon as the HTTPS exchange finishes.
 	type outcome struct {
-		ok  bool
-		err error
+		ok        bool
+		err       error
+		operation string
 	}
 	done := make(chan outcome, policy.MaxParallel)
 	ctx, cancel := context.WithCancel(ctx)
@@ -87,7 +96,7 @@ func (a *API) RunNodeAction(ctx context.Context, j *taskworker.Job, change taskw
 			running++
 			go func() {
 				ok, e := a.runDeviceTarget(ctx, work, field(target, "operation_id"), field(target, "gateway_id"))
-				done <- outcome{ok, e}
+				done <- outcome{ok, e, field(target, "operation_id")}
 			}()
 		}
 		result := <-done
@@ -95,7 +104,16 @@ func (a *API) RunNodeAction(ctx context.Context, j *taskworker.Job, change taskw
 		if result.err != nil {
 			return result.err
 		}
-		if !result.ok && stopOnFailure {
+		if !result.ok && batched {
+			// Unknown delivery stops further admissions, including the rest of this window.
+			var status string
+			if e := q.row("select status from node_action_targets where operation_id=?", result.operation).Scan(&status); e != nil {
+				return e
+			}
+			if stopOnFailure || status != "FAILED" {
+				pending = nil
+			}
+		} else if !result.ok && stopOnFailure {
 			return a.stopNodeTargets(ctx, work, "前序操作未成功", false)
 		}
 	}
@@ -125,6 +143,20 @@ func (a *API) runDeviceTarget(ctx context.Context, w nodeWork, operation, gatewa
 	err = w.change(ctx, func(tx *sql.Tx) error {
 		q := a.recoveryRequest(ctx)
 		q.tx = tx
+		if w.action.Policy.Strategy == "BATCHED" {
+			// The lease lock serializes new dispatches with already recorded
+			// failures. Do not start a queued goroutine after a stop decision.
+			var blocked int
+			if e := q.row(`select count(*) from node_action_targets t
+ join node_action_batches b on b.task_id=t.task_id and t.position>=b.first_position and t.position<b.first_position+b.planned
+ where b.task_id=? and b.status='RUNNING' and (t.status in ('NEEDS_ATTENTION','CANCELLED') or (t.status='FAILED' and ?=1))`,
+				w.job.ID, nodeBit(w.action.Policy.FailurePolicy == "STOP")).Scan(&blocked); e != nil {
+				return e
+			}
+			if blocked > 0 {
+				return nil
+			}
+		}
 		d, e := q.prepareNodeDispatch(w, operation)
 		if e != nil {
 			var p *problem
@@ -224,34 +256,7 @@ func (a *API) runDeviceTarget(ctx context.Context, w nodeWork, operation, gatewa
 func (q *request) prepareNodeDispatch(w nodeWork, operation string) (nodeDispatch, error) {
 	var d nodeDispatch
 	ref := w.action.Capability
-	// The task row and lease are held by the worker. Read the current actor
-	// before taking the graph lock, and never expand the frozen target list.
-	auth := `select u.id,u.role from users u join tasks t on t.created_by=u.id
- where t.id=? and t.task_type='NODE_ACTION' and t.status='RUNNING' and t.deleted_at is null and t.payload_json=?
- and u.status='ACTIVE' and u.must_change_password=0 and u.role in ('ADMIN','OPERATOR')
-`
-	if q.api.Database.Dialect == "postgres" {
-		auth += " for share of u nowait"
-	}
-	err := q.row(auth, w.job.ID, string(w.job.Raw)).Scan(&q.user.ID, &q.user.Role)
-	if errors.Is(err, sql.ErrNoRows) {
-		return d, reject(403, "执行授权已撤回")
-	}
-	if err != nil {
-		return d, err
-	}
-	if err = q.graphLock(); err != nil {
-		return d, err
-	}
-	scope, e := q.resourceScopeFor(q.user.ID)
-	if e != nil {
-		return d, e
-	}
-	q.user.Restricted = scope.Restricted
-	if err = q.restorePermit(w.action.Permit); err != nil {
-		return d, err
-	}
-	if err = q.checkTaskGrant(w.job.ID); err != nil {
+	if err := q.authorizeNodeDispatch(w); err != nil {
 		return d, err
 	}
 	rows, err := q.rows(`select d.node_id,d.external_id,d.gateway_id,d.binding_stamp,d.receipt_revision,g.origin,g.address,g.credential_id,
@@ -289,6 +294,12 @@ func (q *request) prepareNodeDispatch(w nodeWork, operation string) (nodeDispatc
 	}
 	at := now()
 	d.deadline = at + int64(w.action.Policy.ReceiptTimeout)*1000
+	if f := w.action.Source.Flow; f != nil {
+		if f.Deadline <= at {
+			return d, grantDenied()
+		}
+		d.deadline = min(d.deadline, f.Deadline)
+	}
 	if err = q.buildDevicePacket(&d, w, operation, id, b, r, identity); err != nil {
 		return d, err
 	}
@@ -302,4 +313,47 @@ func (q *request) prepareNodeDispatch(w nodeWork, operation string) (nodeDispatc
 		return d, taskworker.ErrLease
 	}
 	return d, q.audit("node.action.dispatch", "task", w.job.ID, object{"operationId": operation, "nodeId": id, "capability": ref.ID})
+}
+
+func (q *request) authorizeNodeDispatch(w nodeWork) error {
+	// The task row and lease are held by the worker. Read the current actor
+	// before taking the graph lock, and never expand the frozen target list.
+	auth := `select u.id,u.role,t.origin from users u join tasks t on t.created_by=u.id
+ where t.id=? and t.task_type='NODE_ACTION' and t.status='RUNNING' and t.deleted_at is null and t.payload_json=?
+ and u.status='ACTIVE' and u.must_change_password=0 and u.role in ('ADMIN','OPERATOR')
+`
+	if q.api.Database.Dialect == "postgres" {
+		auth += " for share of u nowait"
+	}
+	var origin string
+	err := q.row(auth, w.job.ID, string(w.job.Raw)).Scan(&q.user.ID, &q.user.Role, &origin)
+	if errors.Is(err, sql.ErrNoRows) {
+		return reject(403, "执行授权已撤回")
+	}
+	if err != nil {
+		return err
+	}
+	if err = q.graphLock(); err != nil {
+		return err
+	}
+	scope, e := q.resourceScopeFor(q.user.ID)
+	if e != nil {
+		return e
+	}
+	q.user.Restricted = scope.Restricted
+	if err = q.restorePermit(w.action.Permit); err != nil {
+		return err
+	}
+	if origin == "FLOW" {
+		if err = q.authorizeFlowTask(w); err != nil {
+			return err
+		}
+	} else if origin != "USER" || w.action.Source.Flow != nil || q.grant != nil && q.grantSource != "MANUAL" {
+		return grantDenied()
+	}
+	if err = q.checkTaskGrant(w.job.ID); err != nil {
+		return err
+	}
+
+	return nil
 }

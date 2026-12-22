@@ -299,17 +299,49 @@ export interface DeliveryStepNode {
   type: DeliveryStepType;
 }
 export interface NodeTaskSource {
-  kind: 'GROUP' | 'NODE';
+  flow?: {
+    projectId: string;
+    runId: string;
+    nodeId: string;
+    nodeRunId: string;
+    entryId: string;
+    version: number;
+    iteration: number;
+    deadlineAt: number;
+    grantId: string;
+    grantRevision: number;
+    ruleId?: string;
+  };
+  kind: 'GROUP' | 'NODE' | 'DYNAMIC';
+  dynamic?: { typeId: string; groupId?: string; tags?: string[] };
   id: string;
   name: string;
   revision: number;
   memberRevision?: number;
 }
 export interface NodeActionPolicy {
-  strategy: 'SEQUENTIAL' | 'PARALLEL';
+  strategy: 'SEQUENTIAL' | 'PARALLEL' | 'BATCHED';
   failurePolicy: 'CONTINUE' | 'STOP';
   maxParallel: number;
   receiptTimeoutSeconds?: number;
+  canary?: boolean;
+  batchSize?: number;
+  successPercent?: number;
+}
+export interface NodeBatch {
+  number: number;
+  first: number;
+  size: number;
+  canary: boolean | 0 | 1;
+  successPercent: number;
+  status?: 'PENDING' | 'RUNNING' | 'PASSED' | 'STOPPED' | 'PAUSED' | 'CANCELLED';
+  reason?: string;
+  successful?: number;
+  failed?: number;
+  cancelled?: number;
+  uncertain?: number;
+  startedAt?: number;
+  decidedAt?: number;
 }
 export interface NodeOutcome {
   protocol?: string;
@@ -348,6 +380,7 @@ export interface Task {
   };
   nodeSource?: NodeTaskSource;
   nodeTargets?: NodeOutcome[];
+  nodeBatches?: NodeBatch[];
   canCancel?: boolean;
   batchId?: string | null;
   imageOperation?: {

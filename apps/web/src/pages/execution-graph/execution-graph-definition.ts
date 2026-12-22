@@ -4,6 +4,13 @@ import type { SimplifiedFinish, SimplifiedStart, simplifiedModel } from './simpl
 export const graphNodeLabels = {
   START: '开始',
   LOG: '记录日志',
+  READ_PROPERTY: '读取节点属性',
+  QUERY_METRIC: '统计指标',
+  QUERY_LOGS: '查询异常日志',
+  OPEN_ALERT: '创建站内告警',
+  RESOLVE_ALERT: '恢复站内告警',
+  NOTIFY: '发送站内通知',
+  RESOURCE_ACTION: '执行资源行为',
   CONFIRM: '人工确认',
   ITERATE: '有界检查',
   CHECKOUT: '代码拉取',
@@ -39,6 +46,13 @@ export const graphOperations = Object.keys(graphNodeLabels).filter(
       'CONDITION',
       'SWITCH',
       'LOG',
+      'READ_PROPERTY',
+      'QUERY_METRIC',
+      'QUERY_LOGS',
+      'OPEN_ALERT',
+      'RESOLVE_ALERT',
+      'NOTIFY',
+      'RESOURCE_ACTION',
       'CONFIRM',
       'ITERATE',
       'REGISTER_ARTIFACT',
@@ -202,7 +216,67 @@ export type ReadEvidence = Record<
   RuntimeRead & { quality: string; value?: string | boolean | number }
 >;
 export type Comparison = 'EQ' | 'NE' | 'GT' | 'GTE' | 'LT' | 'LTE' | 'QUALITY';
+export type ActionGrant = {
+  grantId: string;
+  name: string;
+  purpose: 'CONTROL' | 'AUTOMATE';
+  entryId?: string;
+  ruleId?: string;
+  ref: { kind: 'NODE' | 'NODE_GROUP'; id: string };
+  typeId: string;
+  count: number;
+  allowed: Record<string, import('../nodes/model').Value[]>;
+  capability: {
+    key: string;
+    version: number;
+    name: string;
+    fields: import('../nodes/model').Descriptor[];
+    result: import('../nodes/model').Descriptor[];
+    timeoutSeconds: number;
+  };
+};
+export type ResourceAction = {
+  grantId: string;
+  timeoutSeconds: number;
+  outputField?: string;
+  capability: { key: string; version: number };
+  parameters: import('../nodes/model').Values;
+  policy?: import('../../models').NodeActionPolicy;
+  target: {
+    nodeId?: string;
+    groupId?: string;
+    dynamic?: { groupId: string; typeId: string; tags?: string[] };
+  };
+};
+export interface QueryGrant {
+  grantId: string;
+  name: string;
+  purpose: 'READ' | 'LOG';
+  capability: { id: string; version: number };
+  nodes: { id: string; name: string }[];
+  fields: { key: string; type: string; label: string; unit?: string }[];
+  audience: { id: string; name: string; nodes: string[]; fields?: string[] }[];
+}
+export type ResourceQuery = {
+  grantId: string;
+  nodeId: string;
+  field?: string;
+  level?: string;
+  contains?: string;
+  maxAgeSeconds?: number;
+  aggregate?: 'AVG' | 'MIN' | 'MAX' | 'LAST';
+  windowSeconds?: number;
+  limit?: number;
+};
+export type ResourceSignal = {
+  queryId: string;
+  ruleKey: string;
+  title: string;
+  recipientIds?: string[];
+};
 export interface GraphCatalog {
+  queryGrants?: QueryGrant[];
+  actionGrants?: ActionGrant[];
   eventFields?: Record<string, DataType>;
   projectFields?: string[];
   steps?: StepDescriptor[];
@@ -348,6 +422,9 @@ export type Iteration = {
   value: string;
 };
 export interface GraphNode {
+  resourceQuery?: ResourceQuery;
+  resourceSignal?: ResourceSignal;
+  resourceAction?: ResourceAction;
   confirmation?: Confirmation;
   iteration?: Iteration;
   reads?: RuntimeRead[];

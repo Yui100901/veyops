@@ -59,6 +59,8 @@ import {
   SimplifiedText,
 } from './SimplifiedFlowSettings';
 import { WaitSettings } from '../WaitSettings';
+import { ObservationSettings } from '../ObservationSettings';
+import { ResourceActionSettings } from '../ResourceActionSettings';
 import { RuntimeReads, RuleEditor } from '../RuntimeReads';
 import { StepFields, useStepCatalog, stepOf } from '../StepProvider';
 import { graphPaletteGroups, simplifiedModel, simplifiedNodeLabel } from '../simplified-flow';
@@ -221,7 +223,7 @@ export function ProjectGraphEditor({
   const steps = catalog.data?.steps;
   const fields = steps?.filter(
     (s, i) =>
-      s.editor === 'FIELDS' &&
+      ['FIELDS', 'RESOURCE', 'QUERY', 'SIGNAL'].includes(s.editor) &&
       !s.unavailable &&
       !s.historical &&
       steps.findIndex((x) => x.type === s.type) === i,
@@ -235,7 +237,7 @@ export function ProjectGraphEditor({
           name: custom.label,
           model: simplifiedModel,
           stepVersion: custom.version,
-          settings: {},
+          settings: custom.editor === 'FIELDS' ? {} : undefined,
         })
       : makeNode(kind, paletteModel);
   }
@@ -1425,7 +1427,15 @@ export function ProjectGraphEditor({
                     patch={canEdit ? patch : undefined}
                   />
                 )}
-                {stepOf(catalog.data, inspected)?.editor === 'WAIT' ? (
+                {['QUERY', 'SIGNAL'].includes(stepOf(catalog.data, inspected)?.editor ?? '') ? (
+                  <ObservationSettings
+                    canvas={canvas}
+                    node={inspected}
+                    patch={canEdit ? patch : undefined}
+                  />
+                ) : stepOf(catalog.data, inspected)?.editor === 'RESOURCE' ? (
+                  <ResourceActionSettings node={inspected} patch={canEdit ? patch : undefined} />
+                ) : stepOf(catalog.data, inspected)?.editor === 'WAIT' ? (
                   <WaitSettings node={inspected} patch={canEdit ? patch : undefined} />
                 ) : stepOf(catalog.data, inspected)?.editor === 'FIELDS' ? (
                   <StepFields node={inspected} patch={canEdit ? patch : undefined} />

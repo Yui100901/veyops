@@ -50,7 +50,7 @@ func (q *request) checkUpstream(r *graphRule, def object) error {
 // Build all target snapshots together. Changes to the server, credential revision,
 // workspace, variables or selected flow invalidate the saved automatic approval.
 func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (graphStart, []*controlRunPlan, string, error) {
-	in := graphStart{project: r.project, flowID: r.flow, version: r.version, triggerType: r.kind, inputs: object{}}
+	in := graphStart{project: r.project, flowID: r.flow, version: r.version, triggerType: r.kind, triggerRule: r.id, ruleVersion: r.updated, inputs: object{}}
 	if v := firstValue(meta["value"], r.cfg["inputValue"]); v != nil {
 		in.inputs["value"] = v
 	}
@@ -155,7 +155,7 @@ func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (gra
 		}
 		// Seal the publication and variable sources. Individual webhook payloads
 		// may vary and are frozen separately with each accepted event.
-		return in, []*controlRunPlan{plan}, selectionHash([]any{r.project, r.version, r.flow, "PLATFORM", src.env, src.entries}), nil
+		return in, []*controlRunPlan{plan}, selectionHash(resourceBindings([]any{r.project, r.version, r.flow, "PLATFORM", src.env, src.entries}, src.resources)), nil
 	}
 	ids, err := batchServerIDs(in, flow)
 	if err != nil {
@@ -187,7 +187,7 @@ func (q *request) triggerPlans(r *graphRule, def, meta object, commit bool) (gra
 			return in, nil, "", reject(403, "请先复核目标服务器的 SSH 身份并授权自动执行")
 		}
 	}
-	bindings := []any{r.project, r.version, r.flow, batch.targets, batch.source.env, batch.source.entries, batch.source.root}
+	bindings := resourceBindings([]any{r.project, r.version, r.flow, batch.targets, batch.source.env, batch.source.entries, batch.source.root}, batch.source.resources)
 	access, err := q.buildAccess(r, flow, meta, ids, batch.targets, plans, commit)
 	if err != nil {
 		return in, nil, "", err

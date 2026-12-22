@@ -52,7 +52,7 @@ func (run *execution) interruptedWorkspace(ctx context.Context, tx *sql.Tx, end 
 		if !terminal(n.status) {
 			return nil
 		}
-		if !n.task.Valid {
+		if !n.task.Valid || n.kind == "RESOURCE_ACTION" {
 			continue
 		}
 		switch n.status {

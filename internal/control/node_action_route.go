@@ -13,6 +13,9 @@ func (q *request) freezeOperation(operation string, identity nodeActionIdentity,
 	}
 	d, r := links[0], links[1]
 	origin := object{"kind": p.Source.Kind, "id": p.Source.ID, "source": "MANUAL"}
+	if p.Source.Flow != nil {
+		origin["flow"] = p.Source.Flow
+	}
 	if p.Permit != nil {
 		origin["projectId"] = p.Permit.Project
 		origin["source"] = p.Permit.Source

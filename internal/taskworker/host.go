@@ -289,7 +289,7 @@ func (h *Host) runJob(parent context.Context, j *Job) {
 			return
 		}
 		forced = "NEEDS_ATTENTION"
-	} else if parseErr != nil || p.MaxParallel < 1 || p.Timeout < 1 || (p.Strategy != "SEQUENTIAL" && p.Strategy != "PARALLEL") || (p.OperationChain == nil && len(p.Steps) == 0) {
+	} else if parseErr != nil || p.MaxParallel < 1 || p.Timeout < 1 || (p.Strategy != "SEQUENTIAL" && p.Strategy != "PARALLEL" && !(j.Kind == "COMMAND" && p.Strategy == "BATCHED" && h.queue.CommandBatches != nil && h.queue.CheckNodeCommand != nil && !p.Interactive && p.OperationChain == nil && len(p.Steps) == 1)) || (p.OperationChain == nil && len(p.Steps) == 0) {
 		forced = "FAILED"
 	} else if j.Kind == "GRAPH_MODULE" && (p.GraphCommand == nil || p.CanvasWorkspace == nil || p.Interactive || p.OperationChain != nil || len(p.Targets) != 1) {
 		forced = "FAILED"
@@ -309,6 +309,10 @@ func (h *Host) runJob(parent context.Context, j *Job) {
 				return
 			}
 			if e != nil {
+				forced = "NEEDS_ATTENTION"
+			}
+		} else if p.Strategy == "BATCHED" {
+			if e = h.dispatchBatches(ctx, j, p, pending); e != nil && !errors.Is(e, context.Canceled) {
 				forced = "NEEDS_ATTENTION"
 			}
 		} else if e = h.dispatch(ctx, j, p, pending); e != nil && !errors.Is(e, context.Canceled) {
@@ -365,6 +369,11 @@ func (h *Host) dispatch(ctx context.Context, j *Job, p Plan, pending []Binding) 
 				continue
 			}
 			ok, e := h.queue.admit(ctx, j, b)
+			if errors.Is(e, errBatchBlocked) {
+				release()
+				pending = nil
+				break
+			}
 			if e != nil {
 				release()
 				return e
@@ -385,6 +394,9 @@ func (h *Host) dispatch(ctx context.Context, j *Job, p Plan, pending []Binding) 
 				finished <- outcome{r, e}
 			}()
 		}
+		if len(pending) == 0 && active == 0 {
+			return nil
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -393,6 +405,10 @@ func (h *Host) dispatch(ctx context.Context, j *Job, p Plan, pending []Binding) 
 			active--
 			if o.err != nil {
 				return o.err
+			}
+			if p.Strategy == "BATCHED" && o.result.Status != "SUCCESS" && (o.result.Status != "FAILED" || p.FailurePolicy == "STOP") {
+				// Drain already admitted commands. Never guess about a missing receipt.
+				pending = nil
 			}
 			if o.result.Status != "SUCCESS" && p.Strategy == "SEQUENTIAL" && p.FailurePolicy == "STOP" {
 				return nil

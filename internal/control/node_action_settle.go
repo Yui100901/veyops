@@ -41,6 +41,9 @@ func (a *API) SettleNodeAction(ctx context.Context, tx *sql.Tx, id string, cance
 	if err != nil {
 		return err
 	}
+	if e := q.settleBatches(id, cancelled); e != nil {
+		return e
+	}
 	return q.summarizeNodeAction(id, cancelled, false)
 }
 
@@ -135,6 +138,9 @@ func nodeTaskMetadata(row, payload object) {
 	if action := obj(payload["nodeAction"]); action != nil && row["type"] == "NODE_ACTION" {
 		if payload["sourceTaskId"] != nil {
 			row["sourceTaskId"] = payload["sourceTaskId"]
+		}
+		if f := obj(at(action, "source", "flow")); f != nil {
+			row["flowRunId"], row["flowNodeId"] = f["runId"], f["nodeId"]
 		}
 		row["nodeAction"] = selectFields(action, "name", "source", "capability", "policy")
 	} else if source := obj(payload["nodeSource"]); source != nil && row["type"] == "COMMAND" {

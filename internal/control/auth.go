@@ -32,7 +32,11 @@ func (q *request) authorize(p policy, locked bool) error {
 	}
 	suffix := ""
 	if locked && q.api.Database.Dialect == "postgres" {
-		suffix = " for update of u,s"
+		// Serialize role changes and revocations, but permit the KEY SHARE
+		// lock taken by a graph worker inserting a notice for this user.
+		// Otherwise that worker can hold the graph lock while a new
+		// submission holds the user lock and waits for the graph.
+		suffix = " for no key update of u for update of s"
 	}
 	var u User
 	var must, rem int

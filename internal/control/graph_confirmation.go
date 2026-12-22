@@ -17,6 +17,7 @@ func (q *request) confirmGraphRun() (any, error) {
 	runner := graphadvance.New(q.api.Database)
 	runner.Guard = q.graphCommandGuard(operator)
 	runner.HasModule = q.api.Plan.Has
+	runner.Resource = q.api.RunResource
 	runner.Wake = q.api.graphRunner().Wake
 	node := chi.URLParam(q.Request, "node")
 	if err = graphCommandError(runner.Confirm(q.Context(), q.user.ID, project, id, node, field(body, "decision"), field(body, "expectedScopeHash"), field(body, "reason"))); err != nil {

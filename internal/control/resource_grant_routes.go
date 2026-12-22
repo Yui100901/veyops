@@ -279,5 +279,12 @@ func (q *request) permitTask() (any, error) {
 		allowed = append(allowed, selectFields(t, "nodeId", "nodeName", "operationId", "status", "sentAt", "finishedAt", "receipts", "retryTaskId"))
 	}
 	rows[0]["nodeTargets"] = allowed
+	batches, e := q.nodeBatches(id)
+	if e != nil {
+		return nil, e
+	}
+	if len(batches) > 0 {
+		rows[0]["nodeBatches"] = batches
+	}
 	return rows[0], nil
 }

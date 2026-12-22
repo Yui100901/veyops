@@ -82,9 +82,17 @@ func (q *request) graphRunNodes(run string, flows map[string]object, checkout ob
 			if err != nil {
 				return nil, nil, err
 			}
+			delete(output, "payloadHash")
 			if reads := output["_reads"]; reads != nil {
 				node["readEvidence"] = reads
 				delete(output, "_reads")
+			}
+			if id := field(output, "alertId"); id != "" && (node["type"] == "OPEN_ALERT" || node["type"] == "RESOLVE_ALERT") {
+				alert, e := q.runAlert(run, id)
+				if e != nil {
+					return nil, nil, e
+				}
+				node["alert"] = alert
 			}
 			node["output"] = output
 		}

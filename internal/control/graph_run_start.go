@@ -17,6 +17,8 @@ import (
 var graphRunKey = regexp.MustCompile("^[A-Za-z0-9_-]{1,120}$")
 
 type graphStart struct {
+	triggerRule                          string
+	ruleVersion                          int64
 	submission                           string
 	retryOf                              string
 	artifactPins                         *needGraphArtifacts

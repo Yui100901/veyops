@@ -37,6 +37,7 @@ func (a *API) graphRunner() *graphadvance.Runner {
 	}
 	r := graphadvance.New(a.Database)
 	r.HasModule = a.Plan.Has
+	r.Resource = a.RunResource
 	return r
 }
 
@@ -130,6 +131,7 @@ func (q *request) decideGraphRun() (any, error) {
 	runner := graphadvance.New(q.api.Database)
 	runner.Guard = q.graphCommandGuard(admin)
 	runner.HasModule = q.api.Plan.Has
+	runner.Resource = q.api.RunResource
 	runner.Wake = q.api.graphRunner().Wake
 	if err := graphCommandError(runner.Decide(q.Context(), q.user.ID, project, run, node, decision, hash)); err != nil {
 		return nil, err

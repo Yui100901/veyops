@@ -181,6 +181,9 @@ func (run *execution) step(ctx context.Context, tx *sql.Tx, n *nodeRun, now int6
 	def := plan.nodes[n.key]
 	at := millis(now)
 	if n.task.Valid {
+		if n.kind == "RESOURCE_ACTION" {
+			return run.resourceStep(ctx, tx, n, nil, nil, now)
+		}
 		return run.observeCommand(ctx, tx, n, now)
 	}
 	if n.child.Valid {
@@ -236,6 +239,8 @@ func (run *execution) step(ctx context.Context, tx *sql.Tx, n *nodeRun, now int6
 		return run.waitConfirmation(ctx, tx, n, def, now)
 	case "ITERATE":
 		return run.iterate(ctx, tx, n, def, now)
+	case "RESOURCE":
+		return run.resourceStep(ctx, tx, n, values, reads, now)
 	case "PURE":
 		args := maps.Clone(values)
 		maps.Copy(args, obj(def["settings"]))

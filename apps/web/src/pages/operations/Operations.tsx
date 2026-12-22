@@ -1,5 +1,6 @@
 import { lazy, Suspense, useDeferredValue, useEffect, useRef, useState, type Ref } from 'react';
 import { NodeTask } from '../nodes/NodeTask';
+import { BatchList } from '../nodes/BatchList';
 import { SourceLink } from '../nodes/ActionReview';
 import { EventReturnLink } from '../service-monitor/MonitorEventDetail';
 import {
@@ -596,6 +597,7 @@ function StandardTaskPage({
             steps={steps.data ?? []}
           />
         )}
+      <BatchList rows={value.nodeBatches} />
       <div className="task-layout">
         {value.type === 'CONFIG_FILE' ? (
           <ConfigFileTask
@@ -630,14 +632,17 @@ function StandardTaskPage({
                 <p className="mini-empty">当前任务没有远程目标。</p>
               ) : (
                 <div className="target-results">
-                  {targets.data?.map((target) => (
+                  {targets.data?.map((target, index) => (
                     <div key={target.id} className="target-result">
                       <div className="target-result-main">
                         <span className="resource-avatar">
                           <ServerIcon size={18} />
                         </span>
                         <div>
-                          <strong>{target.serverName}</strong>
+                          <strong>
+                            {value.nodeBatches?.length ? index + 1 + ' · ' : ''}
+                            {target.serverName}
+                          </strong>
                           <small>{target.host}</small>
                         </div>
                         <Status value={target.status} />

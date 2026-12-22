@@ -50,6 +50,18 @@ func (q *Queue) admit(ctx context.Context, j *Job, b Binding) (bool, error) {
 		if err := q.checkDispatch(ctx, tx, j); err != nil {
 			return err
 		}
+		if j.commandBatch {
+			// A failure can be committed while its goroutine still has
+			// not sent the outcome to the dispatch loop.
+			var blocked bool
+			if e := tx.QueryRowContext(ctx, q.sql(`select exists(select 1 from task_targets where task_id=$1 and
+                 (status in ('NEEDS_ATTENTION','TIMED_OUT','CANCELLED') or (status='FAILED' and $2)))`), j.ID, j.stopOnFailure).Scan(&blocked); e != nil {
+				return e
+			}
+			if blocked {
+				return errBatchBlocked
+			}
+		}
 		var err error
 		admitted, err = q.admitTarget(ctx, tx, j, b)
 		return err

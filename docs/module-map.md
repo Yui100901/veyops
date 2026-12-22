@@ -77,6 +77,9 @@ graph LR
   flows -.-> operations
   flows -.-> actions
   flows -.-> events
+  flows -.-> telemetry
+  flows -.-> logs
+  flows -.-> notifications
   containers --> servers
   delivery --> flows
   delivery --> servers
@@ -117,7 +120,7 @@ graph LR
 | actions | 节点控制 | preview、dispatch、receipt | nodes | https、mqtt、wss、servers |
 | operations | 服务器运维 | command、operation.schedule、files | servers | actions、notifications |
 | projects | 项目 | project | resources | nodes |
-| flows | 执行链 | compile、run、trigger、decision | projects | delivery、operations、actions、events |
+| flows | 执行链 | compile、run、trigger、decision | projects | delivery、operations、actions、events、telemetry、logs、notifications |
 | containers | 容器与镜像 | inventory、image | servers |  |
 | delivery | 构建与发布 | git、build、release、approve、rollback | flows、servers | containers |
 | monitor | 服务监控 | sample、alert、maintenance | servers | notifications、projects |

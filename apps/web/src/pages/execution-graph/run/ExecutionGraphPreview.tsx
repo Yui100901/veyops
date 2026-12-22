@@ -776,6 +776,38 @@ export function SimplifiedPlanDetails({
   const hasWorkspace = Boolean(source || plan.workspacePath || plan.sources?.length);
   return (
     <>
+      {Object.entries(plan.resources ?? {}).map(
+        ([id, pin]) =>
+          pin.summary && (
+            <section key={id} className="graph-field-card">
+              <strong>
+                {pin.summary.source.name} · {pin.summary.capability.name} v
+                {pin.summary.capability.version}
+              </strong>
+              <p>
+                本次执行 {pin.summary.count} 个节点 · 并发上限 {pin.summary.policy.maxParallel}
+                {pin.summary.batches?.length
+                  ? ' · ' +
+                    pin.summary.batches.length +
+                    ' 批 · 达标率 ' +
+                    pin.summary.policy.successPercent +
+                    '%'
+                  : ''}
+                {pin.summary.policy.canary ? ' · 首台验证' : ''}
+              </p>
+              <details>
+                <summary>核对冻结的目标清单</summary>
+                <ol>
+                  {pin.summary.members.map((m) => (
+                    <li key={m.id}>
+                      {m.name} · {m.id}
+                    </li>
+                  ))}
+                </ol>
+              </details>
+            </section>
+          ),
+      )}
       {plan.location === 'PLATFORM' && <p className="field-note">执行位置 · 平台</p>}
       {!!plan.pendingInputs?.length && (
         <section>

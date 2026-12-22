@@ -236,7 +236,7 @@ node tools/node-management/editor.cjs
 
 ## 预览与确认动作
 
-全局操作员可使用授予 `OPERATOR` 的动作，管理员还可使用 `ADMIN` 动作。指定范围账号继续使用授权工作台，不能调用通用动作接口。POST `/node-actions/preview` 只接受下例各字段。`target` 必须只填 `groupId` 或 `nodeId`。不接受客户端拼出的成员名单。
+全局操作员可使用授予 `OPERATOR` 的动作，管理员还可使用 `ADMIN` 动作。指定范围账号继续使用授权工作台，不能调用通用动作接口。POST `/node-actions/preview` 只接受下例各字段。`target` 在 `groupId`、`nodeId` 和 `dynamic` 中选一项。不接受客户端拼出的成员名单。
 
 ```json
 {
@@ -251,6 +251,35 @@ node tools/node-management/editor.cjs
 - 成功预览返回来源 `source`、完整有序 `members`、任务类型、能力版本、规范化参数、策略、`previewId` 和 `expiresAt`。有效期 5 分钟。预览不会接触目标设备。混合组、停用、缺身份、缺权限、空组和约束不兼容时不签发预览。
 - 核对整组再 POST `/node-actions/execute`，正文仅为 `{"previewId":"<预览 ID>","confirmationId":"<一次生成的 UUID>"}`。成功返回 201 及 `taskId`、`taskType`。响应丢失时重用这两个编号。确认号限 16–100 个英文字母、数字、下划线或连字符。相同请求只接受一次，任务已删除或同号换内容返回 409。
 - `error.details.reason` 为 `PREVIEW_STALE` 或 `PREVIEW_EXPIRED` 时，依照变化提示重新预览。普通上报不会令预览失效。设备 Worker 不可用时返回 503，未产生任务。确认成功后的成员变化不会改变快照。
+
+### 分批放行
+
+设备动作可选以下 `policy`。节点组的服务器命令同样支持首台验证和分批，使用 SSH 命令超时时间，须省略 `receiptTimeoutSeconds`。
+
+```json
+{"strategy":"BATCHED","canary":true,"batchSize":5,"maxParallel":2,"failurePolicy":"CONTINUE","successPercent":80,"receiptTimeoutSeconds":30}
+```
+
+1. 按本次预览的成员顺序冻结批次。`canary` 为真时先单独验证首台，只有明确成功才放行。其余每批 1 到 100 台，设备并发 1 到 10，仍受工作槽、网关连接和设备互斥限制。服务器并发 1 到 100，受现有连接容量和主机队列限制。
+2. `successPercent` 为 1 至 100 的整数。用该批明确成功数乘以 100 与该批计划数乘以阈值比较，不舍入。示例的 11 台会分为 1、5、5，第二批 4 台成功且 1 台明确失败能继续，最终任务仍保留失败项。`STOP` 优先，失败后不再派发，已发送的操作继续等待结果。
+3. 结果未明使本批进入 `PAUSED`，后续未发项标为取消。先核实实际状态，核实不自动放行。停止、取消、失去授权均保留已发记录。SSH 任务中断时保留已完成回执，未完成派发的目标需核查，其余未放行项取消。重启不会重做已发送操作。
+4. 预览的 `batches` 和任务详情的 `nodeBatches` 使用从 1 开始的序号及起始位置。已决批次保存决定时的分子、分母、时间与原因。后续核实只更新逐项目标及任务结果。`node.action.batch.opened` 和 `node.action.batch.decided` 记录审计。设备显式失败项重试在选中子集上沿用策略并重新排批。SSH 使用原任务的逐台重试，只允许有明确失败退出码且 SSH 身份未变的目标，未放行或结果未知均不可重试。
+
+### 动态群控
+
+节点管理的「动态群控」使用单独的范围表单，不采纳当前列表的分页、搜索、勾选和状态过滤。相同的预览接口也支持以下请求。
+
+```json
+{
+  "target": {"dynamic":{"typeId":"plug","groupId":"<同类型节点组 ID>","tags":["机房","A"]}},
+  "capability":{"key":"power.set","version":1},
+  "parameters":{"on":true}
+}
+```
+
+- 类型必填，最多 20 个标签，按全包含匹配。指定组时先核对整组类型，再按组内次序匹配。全局操作员可省略组，结果按节点 ID 排序。使用项目授权时必须指定已授权的同一节点组，扩组后需重新授权。
+- 范围内所有节点均须支持所选的已发布批量动作及版本，并通过绑定、参数交集和权限复核。未启用、暂停或版本不同均会阻止操作。0 个或超过 100 个匹配时拒绝，返回完整计数。可定位的阻塞项带有 `blockedTarget` 和从 1 开始的 `position`。
+- 预览来源 `DYNAMIC` 记录规范化条件。确认时重算名单，核对节点、组及线路修订，生效后任务仅按本次有序快照执行。任务详情可回看当时条件。失败项重试始终按原任务的操作 ID 核对具体节点和设备身份。
 
 ## 网关派发、回执与核实
 

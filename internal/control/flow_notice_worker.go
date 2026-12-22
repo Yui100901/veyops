@@ -370,11 +370,16 @@ func (q *request) deliverFlowResult(s flowSubscription, batch string, ids []stri
 	if firstFailure != nil {
 		details = append(details, field(firstFailure, "name")+" · "+field(firstFailure, "summary"))
 	}
+	return q.insertFlowNotice(q.user.ID, batch, s.Project, field(anchor, "flowName")+" · "+title, strings.Join(details, " · "), "#/notifications?run="+field(anchor, "id"), level, stamp, members)
+}
+
+// A stored membership proof lets the inbox recheck live history access for
+// every read. These notices never enter the SMTP delivery queue.
+func (q *request) insertFlowNotice(user, key, project, title, message, href, level string, stamp int64, members []flowNoticeMember) error {
 	id := uuid.NewString()
-	if _, err = q.exec(`insert into operations_notices(id,user_id,event_key,project_id,title,message,href,level,created_at)
-		values(?,?,?,?,?,?,?,?,?)`, id, q.user.ID, flowNoticePrefix+batch, s.Project, field(anchor, "flowName")+" · "+title, strings.Join(details, " · "), "#/notifications?run="+field(anchor, "id"), level, stamp); err != nil {
+	if _, err := q.exec(`insert into operations_notices(id,user_id,event_key,project_id,title,message,href,level,created_at) values(?,?,?,?,?,?,?,?,?)`, id, user, flowNoticePrefix+key, project, title, message, href, level, stamp); err != nil {
 		return err
 	}
-	_, err = q.exec("insert into system_settings(key,value_json,updated_at) values(?,?,?)", flowNoticeMembers+id, encode(members), stamp)
+	_, err := q.exec("insert into system_settings(key,value_json,updated_at) values(?,?,?)", flowNoticeMembers+id, encode(members), stamp)
 	return err
 }

@@ -43,6 +43,11 @@ func (q *request) cancelTask() (any, error) {
 		if _, err := q.exec("update task_targets set status='CANCELLED',finished_at=? where task_id=? and status='PENDING'", at, id); err != nil {
 			return nil, err
 		}
+		if kind == "COMMAND" {
+			if err = q.api.SettleCommandBatches(q.Context(), q.tx, id, true); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if err := q.audit("task.cancel", "task", id, object{}); err != nil {
 		return nil, err

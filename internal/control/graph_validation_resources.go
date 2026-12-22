@@ -1,6 +1,7 @@
 package control
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -101,6 +102,17 @@ func (q *request) graphValidationResources(definition object) ([]object, error) 
 	for _, raw := range items(definition["flows"]) {
 		flow := obj(raw)
 		start := findObject(items(flow["nodes"]), "type", "START")
+		if _, e := q.flowResourcePins(graphStart{project: q.graphProject(), flowID: field(flow, "id")}, flow, true); e != nil {
+			var issue *problem
+			if errors.As(e, &issue) {
+				n := findObject(items(flow["nodes"]), "id", issue.planIssue["nodeId"])
+				if n == nil {
+					n = start
+				}
+				return []object{validationIssue(flow, n, field(issue.planIssue, "fieldId"), issue.message)}, nil
+			}
+			return nil, e
+		}
 		if issue, err := q.projectReadValues(q.graphProject(), flow, nil); err != nil {
 			return nil, err
 		} else if issue != nil {

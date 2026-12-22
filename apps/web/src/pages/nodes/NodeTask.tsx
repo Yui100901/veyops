@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import { BatchList } from './BatchList';
+import { graphWorkbenchPath } from '../execution-graph/graph-workbench-context';
+import { useState, useEffect } from 'react';
 import { ArrowLeft, Check, Clock3, TriangleAlert, X } from 'lucide-react';
 import { api, formatTime, message, navigate, post } from '../../api';
 import {
@@ -113,6 +115,16 @@ export function NodeTask({
   const [busy, setBusy] = useState(false);
   const a = task.nodeAction;
   const rows = task.nodeTargets ?? [];
+  const flow = a?.source.flow;
+  const op = new URLSearchParams(search).get('operation');
+  useEffect(() => {
+    if (!op) return;
+    const item = document.getElementById('op-' + op);
+    if (!item) return;
+    const panel = item.querySelector('details');
+    if (panel) panel.open = true;
+    item.scrollIntoView({ block: 'center' });
+  }, [op]);
   if (!a) return <ErrorBanner error="节点任务快照不可用" retry={reload} />;
   const retry = rows
     .filter((r) => r.canRetry && r.status === 'FAILED' && checked.includes(r.nodeId))
@@ -160,6 +172,21 @@ export function NodeTask({
           返回任务中心
         </a>
         <SourceLink source={a.source} search={search} />
+        {flow && (
+          <a
+            className="text-link"
+            href={
+              '#' +
+              graphWorkbenchPath(flow.projectId, {
+                pane: 'history',
+                run: flow.runId,
+                node: flow.nodeId,
+              })
+            }
+          >
+            返回发起步骤 · v{flow.version} · 第 {flow.iteration} 次
+          </a>
+        )}
       </div>
       <PageHeader
         eyebrow="节点动作"
@@ -197,7 +224,17 @@ export function NodeTask({
           <div className="node-line">
             <strong>
               {task.sourceTaskId ? '指定目标重试 · ' : ''}
-              {a.source.kind === 'GROUP' ? '原节点组' : '原节点'} · {a.source.name}
+              {a.source.dynamic
+                ? '动态群控'
+                : a.source.kind === 'GROUP'
+                  ? '原节点组'
+                  : '原节点'} · {a.source.name}
+              {a.source.dynamic && (
+                <>
+                  {' '}
+                  · {a.source.dynamic.typeId} · {a.source.dynamic.tags?.join('、') || '不限标签'}
+                </>
+              )}
             </strong>
             <span>提交于 {formatTime(task.createdAt)}</span>
           </div>
@@ -225,16 +262,33 @@ export function NodeTask({
         }
         action={
           user.role !== 'VIEWER' && (
-            <ActionButton name={task.name} target={{ sourceTaskId: task.id, nodeIds: retry }} />
+            <ActionButton
+              name={task.name}
+              base={
+                flow
+                  ? '/projects/' + flow.projectId + '/resources/grants/' + flow.grantId + '/actions'
+                  : undefined
+              }
+              target={{ sourceTaskId: task.id, nodeIds: retry }}
+            />
           )
         }
       >
-        {rows.map((r) => (
-          <article className="node-result" aria-label={r.nodeName} key={r.operationId}>
+        <BatchList rows={task.nodeBatches} />
+        {rows.map((r, index) => (
+          <article
+            id={'op-' + r.operationId}
+            className="node-result"
+            aria-label={r.nodeName}
+            key={r.operationId}
+          >
             <div className="node-line">
               <div className="node-actions">
                 <TargetStatus row={r} />
-                <strong>{r.nodeName}</strong>
+                <strong>
+                  {task.nodeBatches?.length ? index + 1 + ' · ' : ''}
+                  {r.nodeName}
+                </strong>
                 <span>
                   {r.typeId} · v{r.typeVersion}
                 </span>

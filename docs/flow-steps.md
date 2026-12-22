@@ -2,13 +2,13 @@
 
 项目执行图的 `GET /projects/{project}/execution-graph/catalog` 返回 `steps`。步骤由编译进 Go 二进制的提供方按类型和整数版本注册。旧画布未写 `stepVersion` 时按 1 读取，`FUNCTION.operation` 在编译后仍为原来的类型。历史模块字段 `moduleVersion` 属于旧端口协议，不能充当步骤版本。
 
-| 约定 | 使用方式 |
-| --- | --- |
-| `provider`、`type`、`version` | 旧实现和新版本可同时保留，严格匹配，缺失时标出步骤 ID 和版本 |
-| `inputs`、`outputs`、`editor` | 原生表单继续使用原节点字段，通用表单仅接受 `settings` 内声明的普通标量 |
-| `modules`、`permissions`、`resources` | 模块装配决定可用性，入口与资源授权仍由服务端校验 |
+| 约定                                   | 使用方式                                                                               |
+| -------------------------------------- | -------------------------------------------------------------------------------------- |
+| `provider`、`type`、`version`          | 旧实现和新版本可同时保留，严格匹配，缺失时标出步骤 ID 和版本                           |
+| `inputs`、`outputs`、`editor`          | 原生表单继续使用原节点字段，通用表单仅接受 `settings` 内声明的普通标量                 |
+| `modules`、`permissions`、`resources`  | 模块装配决定可用性，入口与资源授权仍由服务端校验                                       |
 | `effect`、`timeoutSeconds`、`recovery` | 事务内计算、按时间唤醒、等待决定或观察已绑定任务。时间为协议上限，0 表示使用执行链期限 |
-| `historical`、`unavailable` | 历史动作由原协议处理。缺失提供方的配置可查看，不能保存、发布或用受影响入口发起运行 |
+| `historical`、`unavailable`            | 历史动作由原协议处理。缺失提供方的配置可查看，不能保存、发布或用受影响入口发起运行     |
 
 ## 添加提供方
 
@@ -32,13 +32,13 @@
 
 节点的 `reads` 数组最多声明 16 个标量。每项包含 `as`、`from`、`key`、`type` 和 `onMissing`。引用步骤还需提供 `nodeId`。来源只读，名称必须唯一，不允许保留变量、密钥、任意 JSON 路径或跨入口引用。
 
-| 来源 | 数据范围 |
-| --- | --- |
-| STEP | 本入口上游步骤声明的普通输出。并行分支需先建立汇合依赖 |
-| EVENT | 可信触发记录提供的事件字段，手动运行时未提供的字段视为缺测 |
-| PROJECT | 当前项目未关联凭据的普通变量原值，声明类型为 TEXT |
-| PARAMETER | 当前入口已声明的运行参数，单选项按 TEXT 读取，数值和布尔保留原类型 |
-| SYSTEM | 平台提供的项目 ID 和项目标识，使用 VEYOPS_PROJECT_ID 或 VEYOPS_PROJECT_SLUG |
+| 来源      | 数据范围                                                                    |
+| --------- | --------------------------------------------------------------------------- |
+| STEP      | 本入口上游步骤声明的普通输出。并行分支需先建立汇合依赖                      |
+| EVENT     | 可信触发记录提供的事件字段，手动运行时未提供的字段视为缺测                  |
+| PROJECT   | 当前项目未关联凭据的普通变量原值，声明类型为 TEXT                           |
+| PARAMETER | 当前入口已声明的运行参数，单选项按 TEXT 读取，数值和布尔保留原类型          |
+| SYSTEM    | 平台提供的项目 ID 和项目标识，使用 VEYOPS_PROJECT_ID 或 VEYOPS_PROJECT_SLUG |
 
 条件节点将单个引用绑定到 `value`，使用多路规则的 `op` 选择 EQ、NE、GT、GTE、LT、LTE 或 QUALITY。只有数值能比较大小。默认出口仅接收有效且未命中规则的值。FAIL 立即停止，ROUTE 按 MISSING、STALE、SKIPPED、FAILED 或 UNKNOWN 明确分流，没有匹配的异常出口时停止。日志、结束输出和可选的普通步骤输入可选择 OMIT 省略缺值。日志不插入凭据，运行时引用不能拼入远端脚本。
 
@@ -55,7 +55,66 @@
 例如，三次读数中第二次首次达到 30，输出 `matched=true` 和 `attempts=2`。
 
 ```json
-{"iteration":{"probe":{"type":"NUMBER_VALUE"},"items":[26,32.5,33],"key":"value","op":"GTE","value":"30","maxAttempts":3,"intervalSeconds":1}}
+{
+  "iteration": {
+    "probe": { "type": "NUMBER_VALUE" },
+    "items": [26, 32.5, 33],
+    "key": "value",
+    "op": "GTE",
+    "value": "30",
+    "maxAttempts": 3,
+    "intervalSeconds": 1
+  }
+}
 ```
 
 `tools/platform/wait-controls.cjs` 在 SQLite、PostgreSQL 的临时实例上验证进程重启、确认、拒绝、超时及迭代恢复。
+
+## 在执行链中控制资源
+
+`RESOURCE_ACTION` 使用项目授权。画布目录的 `actionGrants` 只列出当前主体在该项目可用的能力版本、字段和值域。手动入口使用 `CONTROL`，自动规则使用已批准的 `AUTOMATE`，后者必须同时匹配规则、入口和执行主体。可以先保存停用的规则获得规则 ID，申请授权并独立审批，发布画布后再启用规则。更改规则或资源绑定后需要重新核对运行计划。
+
+```json
+{
+  "id": "light",
+  "name": "开启照明",
+  "type": "RESOURCE_ACTION",
+  "stepVersion": 1,
+  "resourceAction": {
+    "grantId": "c2690eaf-48ca-4e9c-8088-5fb3913a23df",
+    "target": { "dynamic": { "typeId": "light", "groupId": "hall", "tags": ["floor1"] } },
+    "capability": { "key": "power.set", "version": 1 },
+    "parameters": { "on": true },
+    "timeoutSeconds": 180,
+    "policy": {
+      "strategy": "BATCHED",
+      "failurePolicy": "STOP",
+      "canary": true,
+      "successPercent": 100,
+      "batchSize": 5,
+      "maxParallel": 2,
+      "receiptTimeoutSeconds": 20
+    }
+  }
+}
+```
+
+- `target` 也接受单个 `nodeId` 或完整 `groupId`。动态条件只能缩小指定同类型组的授权范围。运行预览冻结完整清单、授权修订、身份和绑定。协议、地址和凭据不进入画布。服务器命令沿用原 SSH 步骤，生产边界审批仍由入口校验。
+- 通过 `reads[].as` 绑定动作参数时，删除该参数的常量并选择 `onMissing=FAIL`。运行时重新校验实际类型和值域。单台可指定 `outputField`，按声明类型从 `number`、`text` 或 `boolean` 读取结果。每次运行均记录 `status`、`total`、`success`、`failed`、`cancelled`、`uncertain`、`allSucceeded`、批次、失败目标和操作 ID。
+- 父运行在同一事务创建并关联唯一任务，步骤进入等待，不占用 Worker 槽位。现有流程的动作每步执行一次，迭代号为 1。有界循环仅接纳纯计算探针。重启只观察已关联任务，已发未明的操作必须核实。
+- 动作超时和整链时限取较早值。取消和到期会拦截未发送的目标，已发待确认的操作保留证据，优先显示待核实。禁止默认快速运行、整链失败重试和多服务器展开导致的重复下发。手动链结束后，仅原主体持有效控制授权可预览并确认明确失败且尚未重试的目标。规则任务不转为手动重试。
+
+## 从观测数据到站内告警
+
+把查询接到判断步骤，在 `reads` 中引用查询输出。读取时按项目、主体、节点、能力版本和字段校验，运行前后都会检查授权。授权不足会阻断执行，不能按“缺测”继续。禁用模块后无法发布或运行依赖它的步骤。
+
+| 步骤            | `resourceQuery` 中除 `grantId`、`nodeId` 外的字段                                      | 可用结果                                              |
+| --------------- | -------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `READ_PROPERTY` | `field`，可用 `maxAgeSeconds` 缩短有效期                                               | `number`、`boolean` 或 `text`，以及单位、时间和新鲜度 |
+| `QUERY_METRIC`  | 数值 `field`，`aggregate` 选 `AVG`、`MIN`、`MAX` 或 `LAST`，`windowSeconds` 和 `limit` | 最新一批实时样本的统计值和样本数                      |
+| `QUERY_LOGS`    | `windowSeconds` 和 `limit`，可选级别 `level`、字面量 `contains`                        | 匹配数和有限的日志定位信息，不输出原文                |
+
+- 属性和指标使用 `READ` 授权，日志使用 `LOG`。查询窗口为 1 至 86400 秒，最多取 100 条，步骤输出上限 8192 字节。无匹配日志是正常的零条结果。
+- 选择 `onMissing=ROUTE` 并按 `QUALITY` 判断，分别处理缺测 `MISSING`、过期 `STALE` 和查询失败 `FAILED`。有效数据再按值比较。补传数据不参与实时指标。
+- `OPEN_ALERT`、`RESOLVE_ALERT` 和 `NOTIFY` 均需在 `resourceSignal` 指定上游查询 `queryId`、规则键 `ruleKey` 和标题 `title`。例如高温和恢复分支使用同一个 `roomTemp` 规则键。相同项目、资源、能力版本和字段下的同一规则只保留一个未恢复周期，运行详情可回看触发和恢复证据。
+- 默认通知执行人。管理员可在 `recipientIds` 选择有匹配授权且可查看运行的收件人，发送时重新检查。站内消息与处理记录在同一事务提交。同一证据或触发事件重复处理不会重发。维护窗口抑制时记录 `MAINTENANCE`，结束后不补发被抑制的消息。

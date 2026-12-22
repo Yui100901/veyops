@@ -15,7 +15,7 @@ import {
 import { serviceMonitorPath } from '../service-monitor/service-monitor-route';
 
 type Target = { id: string; name: string };
-type Scope = 'SERVER' | 'GROUP';
+type Scope = 'SERVER' | 'GROUP' | 'NODE';
 type Preview = {
   impact?: Impact;
   scopeType: Scope;
@@ -41,7 +41,7 @@ type Maintenance = Pick<Preview, 'scopeType' | 'scopeId' | 'scopeName' | 'server
 };
 const windowsPath = '/maintenance-windows';
 const stateNames = { SCHEDULED: '已计划', ACTIVE: '维护中', ENDED: '已结束' };
-const scopeNames = { SERVER: '服务器', GROUP: '服务器分组' };
+const scopeNames = { SERVER: '服务器', GROUP: '服务器分组', NODE: '设备节点' };
 
 function localDateTime(date: Date) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
@@ -61,6 +61,11 @@ function WindowEditor({
   onCreated: () => void;
 }) {
   const [scope, setScope] = useState<Scope>('SERVER');
+  const [term, setTerm] = useState('');
+  const modules = useResource<{ enabled: string[] }>('/modules');
+  const devices = useResource<import('../nodes/model').Page>(
+    scope === 'NODE' ? '/nodes?pageSize=100&q=' + encodeURIComponent(term) : null,
+  );
   const [start] = useState(() => new Date());
   const [preview, setPreview] = useState<Preview & { startsAt: number; endsAt: number }>();
   const [busy, setBusy] = useState(false);
@@ -79,7 +84,9 @@ function WindowEditor({
           item.state !== 'ENDED' &&
           item.startsAt < preview.endsAt &&
           preview.startsAt < item.endsAt &&
-          item.servers.some((server) => selectedServers.has(server.id)),
+          (scope === 'NODE'
+            ? item.scopeType === 'NODE' && item.scopeId === preview.scopeId
+            : item.servers.some((server) => selectedServers.has(server.id))),
       )
     : [];
 
@@ -163,8 +170,21 @@ function WindowEditor({
               >
                 <option value="SERVER">服务器</option>
                 <option value="GROUP">服务器分组</option>
+                {modules.data?.enabled.includes('nodes') && <option value="NODE">设备节点</option>}
               </select>
             </Field>
+            {scope === 'NODE' && (
+              <Field label="查找设备">
+                <input
+                  value={term}
+                  onChange={(e) => setTerm(e.target.value)}
+                  placeholder="输入名称可缩小范围"
+                />
+              </Field>
+            )}
+            {scope === 'NODE' && devices.error && (
+              <ErrorBanner error={devices.error} retry={devices.reload} />
+            )}
             <Field label={scopeNames[scope]} required>
               <select
                 aria-label={scopeNames[scope]}
@@ -175,7 +195,12 @@ function WindowEditor({
                 disabled={busy}
               >
                 <option value="">选择{scopeNames[scope]}</option>
-                {(scope === 'SERVER' ? servers : groups).map((item) => (
+                {(scope === 'NODE'
+                  ? (devices.data?.items.filter((n) => n.typeId !== 'server') ?? [])
+                  : scope === 'SERVER'
+                    ? servers
+                    : groups
+                ).map((item) => (
                   <option key={item.id} value={item.id}>
                     {item.name}
                   </option>
@@ -207,61 +232,76 @@ function WindowEditor({
           {preview && (
             <div className="maintenance-preview" role="region" aria-label="覆盖预览">
               {preview.impact && <ImpactReport value={preview.impact} />}
-              {preview.servers.length > 250 && (
-                <p className="field-note">
-                  本组超过 250 台。可从「维护前影响预览」分批查看业务影响。
-                </p>
-              )}
-              <strong>
-                将覆盖 {preview.servers.length} 台服务器、当前 {preview.locations.length} 个监控位置
-              </strong>
-              <p className="field-note">
-                服务器范围在确认时固定。窗口内这些主机新增的监控位置也会暂停通知。
-              </p>
-              {overlaps.length > 0 && (
-                <div>
-                  <strong>有 {overlaps.length} 个窗口与所选主机和时间重叠</strong>
-                  {overlaps.map((item) => (
-                    <div key={item.id}>
-                      {item.scopeName} · {formatTime(item.startsAt)} 至 {formatTime(item.endsAt)}
-                    </div>
-                  ))}
+              {scope === 'NODE' ? (
+                <>
+                  <strong>{preview.scopeName} · 设备节点</strong>
                   <p className="field-note">
-                    同一台服务器上的最后一个有效窗口结束后，仍持续的故障会恢复通知。
+                    窗口内继续记录采样和告警，暂停此设备的执行链站内通知。
+                    {overlaps.length > 0 && '已有 ' + overlaps.length + ' 个时间重叠的维护窗口。'}
                   </p>
-                </div>
+                </>
+              ) : (
+                <>
+                  {preview.servers.length > 250 && (
+                    <p className="field-note">
+                      本组超过 250 台。可从「维护前影响预览」分批查看业务影响。
+                    </p>
+                  )}
+                  <strong>
+                    将覆盖 {preview.servers.length} 台服务器、当前 {preview.locations.length}{' '}
+                    个监控位置
+                  </strong>
+                  <p className="field-note">
+                    服务器范围在确认时固定。窗口内这些主机新增的监控位置也会暂停通知。
+                  </p>
+                  {overlaps.length > 0 && (
+                    <div>
+                      <strong>有 {overlaps.length} 个窗口与所选主机和时间重叠</strong>
+                      {overlaps.map((item) => (
+                        <div key={item.id}>
+                          {item.scopeName} · {formatTime(item.startsAt)} 至{' '}
+                          {formatTime(item.endsAt)}
+                        </div>
+                      ))}
+                      <p className="field-note">
+                        同一台服务器上的最后一个有效窗口结束后，仍持续的故障会恢复通知。
+                      </p>
+                    </div>
+                  )}
+                  <div className="table-scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>服务器</th>
+                          <th>监控位置</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {preview.servers.map((server) => (
+                          <tr key={server.id}>
+                            <td>{server.name}</td>
+                            <td>
+                              {positions.get(server.id)?.map((loc) => (
+                                <div key={loc.id}>
+                                  <a
+                                    className="text-link"
+                                    href={'#' + serviceMonitorPath(loc.monitorId, loc.id)}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                  >
+                                    {loc.monitorName} ·{' '}
+                                    {loc.type === 'SYSTEMD' ? 'systemd' : 'Docker'}
+                                  </a>
+                                </div>
+                              )) ?? '暂无监控位置'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
               )}
-              <div className="table-scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>服务器</th>
-                      <th>监控位置</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {preview.servers.map((server) => (
-                      <tr key={server.id}>
-                        <td>{server.name}</td>
-                        <td>
-                          {positions.get(server.id)?.map((loc) => (
-                            <div key={loc.id}>
-                              <a
-                                className="text-link"
-                                href={'#' + serviceMonitorPath(loc.monitorId, loc.id)}
-                                target="_blank"
-                                rel="noreferrer"
-                              >
-                                {loc.monitorName} · {loc.type === 'SYSTEMD' ? 'systemd' : 'Docker'}
-                              </a>
-                            </div>
-                          )) ?? '暂无监控位置'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
             </div>
           )}
           <ErrorBanner error={error} />
@@ -273,7 +313,7 @@ function WindowEditor({
           <button
             type="submit"
             className="button primary"
-            disabled={busy || (preview && !preview.servers.length)}
+            disabled={busy || (preview && scope !== 'NODE' && !preview.servers.length)}
           >
             {busy ? '正在处理…' : preview ? '确认创建' : '预览覆盖范围'}
           </button>
@@ -358,7 +398,7 @@ export function MaintenanceWindows({
                         ))}
                       </details>
                     ) : (
-                      item.scopeName
+                      (item.scopeType === 'NODE' ? '设备 · ' : '') + item.scopeName
                     )}
                   </td>
                   <td>
