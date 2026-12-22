@@ -26,6 +26,7 @@ import {
   Trash2,
   Unlink2,
   Workflow,
+  CircuitBoard,
   Upload,
 } from 'lucide-react';
 import { DeleteIconButton } from '../../../components';
@@ -59,6 +60,7 @@ const icons = {
   CONDITION: GitBranch,
   SWITCH: ListTree,
   DELAY: Clock3,
+  RESOURCE_ACTION: CircuitBoard,
   CONFIRM: ShieldCheck,
   ITERATE: RotateCcw,
   APPROVAL: ShieldCheck,

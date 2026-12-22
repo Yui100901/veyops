@@ -20,6 +20,7 @@ import (
 const active = "'QUEUED','WAITING','RUNNING','CANCEL_REQUESTED'"
 
 type Runner struct {
+	Resource  ResourceHandler
 	HasModule func(string) bool
 	Wake      func()
 	db        *store.Store
@@ -222,6 +223,8 @@ func admit(ctx context.Context, tx *sql.Tx, host, id string, now int64) (bool, e
 }
 
 type execution struct {
+	resource                                        ResourceHandler
+	resources                                       object
 	platform                                        bool
 	limit                                           int64
 	timedOut                                        bool
@@ -324,6 +327,8 @@ func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project strin
 		}
 		run.fence = meta.DeploymentFence
 	}
+	run.resource = r.Resource
+	run.resources = obj(obj(snapshot["simplified"])["resources"])
 	run.platform = obj(obj(snapshot["simplified"])["placement"])["location"] == "PLATFORM"
 	schedule := obj(obj(snapshot["simplified"])["scheduling"])
 	if schedule["timeoutSeconds"] != nil {
@@ -410,7 +415,7 @@ func (r *Runner) loadSnapshot(ctx context.Context, tx *sql.Tx, id, project strin
 		if external || run.route.nodes[n.key]["type"] != n.kind || !n.valid() {
 			return nil, ErrUnsupported
 		}
-		if n.task.Valid && (!run.workspace.Valid || run.route.commands == nil || n.kind != "END" && len(run.route.commands.Steps[n.key]) == 0) {
+		if n.task.Valid && n.kind != "RESOURCE_ACTION" && (!run.workspace.Valid || run.route.commands == nil || n.kind != "END" && len(run.route.commands.Steps[n.key]) == 0) {
 			return nil, ErrUnsupported
 		}
 		if n.child.Valid && (!childFlow.Valid || run.route.nodes[n.key]["flowId"] != childFlow.String) {
@@ -466,6 +471,9 @@ func (n *nodeRun) valid() bool {
 		return false
 	}
 	if n.task.Valid {
+		if n.kind == "RESOURCE_ACTION" {
+			return n.status == "WAITING" && n.started.Valid
+		}
 		return n.status == "RUNNING" && n.started.Valid
 	}
 	if n.kind == "FLOW_CALL" {

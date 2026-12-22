@@ -190,8 +190,16 @@ func (q *request) submitDeviceAction(p nodeActionPlan, previewID string) (string
 	if p.Intent.RetryOf != "" {
 		payload["sourceTaskId"] = p.Intent.RetryOf
 	}
-	_, err = q.exec(`insert into tasks(id,task_type,name,created_by,idempotency_key,payload_json,created_at,updated_at,available_at)
- values(?,'NODE_ACTION',?,?,?,?,?,?,?)`, id, nodeActionName(p), q.user.ID, "node-action:"+previewID, encode(payload), at, at, at)
+	origin, key := "USER", "node-action:"+previewID
+	var project any
+	if f := p.Source.Flow; f != nil {
+		if p.Permit == nil || p.Permit.Source != "FLOW" && p.Permit.Source != "RULE" || p.Intent.RetryOf != "" || f.Step == "" || f.Project != p.Permit.Project {
+			return "", grantDenied()
+		}
+		origin, project, key = "FLOW", f.Project, "node-action:flow-"+f.Step
+	}
+	_, err = q.exec(`insert into tasks(id,task_type,name,created_by,idempotency_key,payload_json,created_at,updated_at,available_at,origin,project_id)
+ values(?,'NODE_ACTION',?,?,?,?,?,?,?,?,?)`, id, nodeActionName(p), q.user.ID, key, encode(payload), at, at, at, origin, project)
 	if err != nil {
 		return "", err
 	}

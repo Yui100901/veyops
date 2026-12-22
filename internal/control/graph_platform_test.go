@@ -13,6 +13,7 @@ func (f *graphFixture) advance(run string) object {
 	// A fresh runner can only use committed state, just like a worker restart.
 	r := graphadvance.New(f.q.api.Database)
 	r.HasModule = f.q.api.Plan.Has
+	r.Resource = f.q.api.RunResource
 	if e := r.Advance(f.t.Context(), run); e != nil {
 		f.t.Fatal(e)
 	}

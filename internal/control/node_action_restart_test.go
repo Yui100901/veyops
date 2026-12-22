@@ -110,7 +110,10 @@ func TestNodeWorkerRestart(t *testing.T) {
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(object{"operationId": op, "status": result})
 		})
-		for _, phase := range []string{"before", "sent", "partial", "remaining", "batch-committed", "batch-unknown"} {
+		g := f.graph()
+		cfg, _ := f.flowPermit(false)
+		g.publish(actionCanvas(cfg))
+		for _, phase := range []string{"before", "sent", "partial", "remaining", "batch-committed", "batch-unknown", "flow-before", "flow-sent", "flow-receipt"} {
 			t.Run(phase, func(t *testing.T) {
 				old := f.t
 				f.t = t
@@ -123,9 +126,22 @@ func TestNodeWorkerRestart(t *testing.T) {
 				if phase == "sent" {
 					input = powerAction(object{"nodeId": f.a})
 				}
-				task := f.submitAction(input)
+				var task, parent string
+				if phase == "flow-before" || phase == "flow-sent" || phase == "flow-receipt" {
+					run := g.run("start", phase, nil)
+					task, parent = lampTask(run), field(run, "id")
+					if phase == "flow-before" {
+						phase = "before"
+					}
+					if phase == "flow-sent" {
+						phase = "sent"
+					}
+				} else {
+					task = f.submitAction(input)
+				}
+
 				a, b := f.op(task, f.a), ""
-				if phase != "sent" {
+				if phase != "sent" && parent == "" {
 					b = f.op(task, f.b)
 				}
 				mu.Lock()
@@ -154,6 +170,8 @@ func TestNodeWorkerRestart(t *testing.T) {
 				}()
 				if phase == "before" {
 					f.waitDeviceStatus(task, "RUNNING")
+				} else if phase == "flow-receipt" {
+					f.waitDeviceStatus(task, "SUCCESS")
 				} else if phase == "batch-committed" {
 					for {
 						var n int
@@ -184,9 +202,9 @@ func TestNodeWorkerRestart(t *testing.T) {
 				if driver == "sqlite" {
 					f.put(t, "update system_settings set updated_at=0 where key='worker:sqlite-owner'")
 				}
-				stop := f.worker()
+				stop := f.workerSlots(1)
 				want, unknown := "NEEDS_ATTENTION", a
-				if phase == "before" || phase == "batch-committed" {
+				if phase == "before" || phase == "batch-committed" || phase == "flow-receipt" {
 					want, unknown = "SUCCESS", ""
 				}
 				if phase == "remaining" || phase == "batch-unknown" {
@@ -194,6 +212,15 @@ func TestNodeWorkerRestart(t *testing.T) {
 				}
 				f.waitDeviceStatus(task, want)
 				stop()
+				if parent != "" {
+					for range 2 {
+						done := g.advance(parent)
+						if lampTask(done) != task || done["status"] != want {
+							t.Fatal(done["status"], done["nodes"])
+						}
+					}
+					f.count(t, "node_action_targets where task_id=?", 1, task)
+				}
 				mu.Lock()
 				sendsA, sendsB := calls[a], calls[b]
 				mu.Unlock()

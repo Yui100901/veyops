@@ -4,6 +4,7 @@ import type { SimplifiedFinish, SimplifiedStart, simplifiedModel } from './simpl
 export const graphNodeLabels = {
   START: '开始',
   LOG: '记录日志',
+  RESOURCE_ACTION: '执行资源行为',
   CONFIRM: '人工确认',
   ITERATE: '有界检查',
   CHECKOUT: '代码拉取',
@@ -39,6 +40,7 @@ export const graphOperations = Object.keys(graphNodeLabels).filter(
       'CONDITION',
       'SWITCH',
       'LOG',
+      'RESOURCE_ACTION',
       'CONFIRM',
       'ITERATE',
       'REGISTER_ARTIFACT',
@@ -202,7 +204,40 @@ export type ReadEvidence = Record<
   RuntimeRead & { quality: string; value?: string | boolean | number }
 >;
 export type Comparison = 'EQ' | 'NE' | 'GT' | 'GTE' | 'LT' | 'LTE' | 'QUALITY';
+export type ActionGrant = {
+  grantId: string;
+  name: string;
+  purpose: 'CONTROL' | 'AUTOMATE';
+  entryId?: string;
+  ruleId?: string;
+  ref: { kind: 'NODE' | 'NODE_GROUP'; id: string };
+  typeId: string;
+  count: number;
+  allowed: Record<string, import('../nodes/model').Value[]>;
+  capability: {
+    key: string;
+    version: number;
+    name: string;
+    fields: import('../nodes/model').Descriptor[];
+    result: import('../nodes/model').Descriptor[];
+    timeoutSeconds: number;
+  };
+};
+export type ResourceAction = {
+  grantId: string;
+  timeoutSeconds: number;
+  outputField?: string;
+  capability: { key: string; version: number };
+  parameters: import('../nodes/model').Values;
+  policy?: import('../../models').NodeActionPolicy;
+  target: {
+    nodeId?: string;
+    groupId?: string;
+    dynamic?: { groupId: string; typeId: string; tags?: string[] };
+  };
+};
 export interface GraphCatalog {
+  actionGrants?: ActionGrant[];
   eventFields?: Record<string, DataType>;
   projectFields?: string[];
   steps?: StepDescriptor[];
@@ -348,6 +383,7 @@ export type Iteration = {
   value: string;
 };
 export interface GraphNode {
+  resourceAction?: ResourceAction;
   confirmation?: Confirmation;
   iteration?: Iteration;
   reads?: RuntimeRead[];

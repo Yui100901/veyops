@@ -30,7 +30,12 @@ func (q *Queue) nodeTask() string {
 			}
 		}
 	}
-	return `(task_type='NODE_ACTION' and origin='USER' and deleted_at is null and idempotency_key like 'node-action:%' and ` + marker + `
+	// A payload alone can never turn a user submission into graph work.
+	source := "(origin='USER' and idempotency_key not like 'node-action:flow-%')"
+	if q.Plan.Has("flows") {
+		source += " or (origin='FLOW' and exists(select 1 from execution_node_runs n join execution_flow_runs r on n.run_id=r.id join project_grant_usage u on u.task_id=n.task_id join project_resource_grants p on p.id=u.grant_id and p.project_id=r.project_id where n.task_id=tasks.id and n.node_type='RESOURCE_ACTION' and n.status='WAITING' and r.deleted_at is null and r.project_id=tasks.project_id and r.created_by=tasks.created_by and u.subject_id=r.created_by and u.source in ('FLOW','RULE') and tasks.idempotency_key='node-action:flow-'||n.id))"
+	}
+	return `(task_type='NODE_ACTION' and (` + source + `) and deleted_at is null and idempotency_key like 'node-action:%' and ` + marker + `
  ` + gate + ` and exists(select 1 from node_action_targets d where d.task_id=tasks.id)
  and not exists(select 1 from task_targets x where x.task_id=tasks.id))`
 }

@@ -299,6 +299,19 @@ export interface DeliveryStepNode {
   type: DeliveryStepType;
 }
 export interface NodeTaskSource {
+  flow?: {
+    projectId: string;
+    runId: string;
+    nodeId: string;
+    nodeRunId: string;
+    entryId: string;
+    version: number;
+    iteration: number;
+    deadlineAt: number;
+    grantId: string;
+    grantRevision: number;
+    ruleId?: string;
+  };
   kind: 'GROUP' | 'NODE' | 'DYNAMIC';
   dynamic?: { typeId: string; groupId?: string; tags?: string[] };
   id: string;

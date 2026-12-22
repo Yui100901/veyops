@@ -136,6 +136,19 @@ func checkSimplifiedFields(n Object) error {
 	if reason != "" {
 		return dtoNodeIssue(n, "stepVersion", reason)
 	}
+	if c := publicationMap(n["resourceAction"]); c != nil {
+		if step.Type != "RESOURCE_ACTION" {
+			return dtoNodeIssue(n, "resourceAction", "此步骤不接受资源行为设置")
+		}
+		for key, v := range publicationMap(c["parameters"]) {
+			if !flowsteps.PublicKey(key) || !validProbeValue(v) {
+				return dtoNodeIssue(n, "resourceAction", "仅支持普通类型的非敏感参数")
+			}
+		}
+		if c["outputField"] != nil && !flowsteps.PublicKey(str(c, "outputField")) {
+			return dtoNodeIssue(n, "resourceAction", "请移除敏感结果字段")
+		}
+	}
 	if c := publicationMap(n["confirmation"]); c != nil && flowsteps.Sensitive(c["prompt"]) {
 		return dtoNodeIssue(n, "confirmation", "请移除敏感内容")
 	}

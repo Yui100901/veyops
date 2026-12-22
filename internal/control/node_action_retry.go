@@ -35,11 +35,34 @@ func retryUnavailable() error {
 	return actionConflict("RETRY_UNAVAILABLE", "所选目标必须是原任务中尚未重试的明确失败项，且设备身份未更换", nil)
 }
 
+// A completed, manually initiated flow may lend its original CONTROL
+// grant to an explicit failed-only retry. RULE usage is never transferable.
+func (q *request) checkRetryGrant(id string) error {
+	if e := q.checkTaskGrant(id); e == nil || q.grant == nil || q.grantSource != "MANUAL" {
+		return e
+	}
+	var authorized bool
+	e := q.row(`select exists(select 1 from project_grant_usage u join execution_node_runs n on n.task_id=u.task_id
+ join execution_flow_runs r on r.id=n.run_id join tasks t on t.id=u.task_id
+ where u.task_id=? and u.grant_id=? and u.grant_revision=? and u.subject_id=? and u.source='FLOW' and r.project_id=?
+ and n.node_type='RESOURCE_ACTION' and r.created_by=u.subject_id and t.created_by=r.created_by and t.origin='FLOW'
+ and t.idempotency_key='node-action:flow-'||n.id and t.project_id=r.project_id and r.deleted_at is null and r.trigger_type is null
+ and r.finished_at is not null and r.status in ('FAILED','PARTIAL_FAILED') and n.status in ('FAILED','PARTIAL_FAILED'))`,
+		id, q.grant.ID, q.grant.Revision, q.user.ID, q.grant.Project).Scan(&authorized)
+	if e != nil {
+		return e
+	}
+	if !authorized {
+		return grantDenied()
+	}
+	return nil
+}
+
 // Use the original ordered operations for both preview and confirmation. In
 // particular never expand the source group's current membership on a retry.
 func (q *request) loadNodeRetry(intent *nodeActionIntent, source *nodeActionSource) (nodeGroup, error) {
 	var group nodeGroup
-	if e := q.checkTaskGrant(intent.RetryOf); e != nil {
+	if e := q.checkRetryGrant(intent.RetryOf); e != nil {
 		return group, e
 	}
 	query := `select status,created_by,payload_json from tasks where id=? and task_type='NODE_ACTION' and deleted_at is null`
@@ -101,6 +124,7 @@ func (q *request) loadNodeRetry(intent *nodeActionIntent, source *nodeActionSour
 		return group, retryUnavailable()
 	}
 	*source = a.Source
+	source.Flow = nil
 	intent.Capability, intent.Parameters, intent.Policy, intent.RetryIDs = a.Capability, original, a.Policy, group.NodeIDs
 	return group, nil
 }
@@ -147,7 +171,16 @@ func (q *request) deviceTaskPermissions(row object, targets []object) error {
 		row["canCancel"] = row["status"] == "PENDING" || row["status"] == "RUNNING"
 		return nil
 	}
-	if err := q.checkTaskGrant(field(row, "id")); err != nil {
+	if f := obj(at(row, "nodeAction", "source", "flow")); f != nil && q.grant == nil {
+		scoped := *q
+		grant, e := q.grantFor(field(f, "projectId"), field(f, "grantId"), q.user.ID, "CONTROL")
+		if e != nil {
+			return nil
+		}
+		scoped.grant, scoped.grantSource = grant, "MANUAL"
+		return scoped.deviceTaskPermissions(row, targets)
+	}
+	if err := q.checkRetryGrant(field(row, "id")); err != nil {
 		return nil
 	}
 	ids := []string{}

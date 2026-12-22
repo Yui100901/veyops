@@ -1,5 +1,6 @@
 import { BatchList } from './BatchList';
-import { useState } from 'react';
+import { graphWorkbenchPath } from '../execution-graph/graph-workbench-context';
+import { useState, useEffect } from 'react';
 import { ArrowLeft, Check, Clock3, TriangleAlert, X } from 'lucide-react';
 import { api, formatTime, message, navigate, post } from '../../api';
 import {
@@ -114,6 +115,16 @@ export function NodeTask({
   const [busy, setBusy] = useState(false);
   const a = task.nodeAction;
   const rows = task.nodeTargets ?? [];
+  const flow = a?.source.flow;
+  const op = new URLSearchParams(search).get('operation');
+  useEffect(() => {
+    if (!op) return;
+    const item = document.getElementById('op-' + op);
+    if (!item) return;
+    const panel = item.querySelector('details');
+    if (panel) panel.open = true;
+    item.scrollIntoView({ block: 'center' });
+  }, [op]);
   if (!a) return <ErrorBanner error="节点任务快照不可用" retry={reload} />;
   const retry = rows
     .filter((r) => r.canRetry && r.status === 'FAILED' && checked.includes(r.nodeId))
@@ -161,6 +172,21 @@ export function NodeTask({
           返回任务中心
         </a>
         <SourceLink source={a.source} search={search} />
+        {flow && (
+          <a
+            className="text-link"
+            href={
+              '#' +
+              graphWorkbenchPath(flow.projectId, {
+                pane: 'history',
+                run: flow.runId,
+                node: flow.nodeId,
+              })
+            }
+          >
+            返回发起步骤 · v{flow.version} · 第 {flow.iteration} 次
+          </a>
+        )}
       </div>
       <PageHeader
         eyebrow="节点动作"
@@ -236,13 +262,26 @@ export function NodeTask({
         }
         action={
           user.role !== 'VIEWER' && (
-            <ActionButton name={task.name} target={{ sourceTaskId: task.id, nodeIds: retry }} />
+            <ActionButton
+              name={task.name}
+              base={
+                flow
+                  ? '/projects/' + flow.projectId + '/resources/grants/' + flow.grantId + '/actions'
+                  : undefined
+              }
+              target={{ sourceTaskId: task.id, nodeIds: retry }}
+            />
           )
         }
       >
         <BatchList rows={task.nodeBatches} />
         {rows.map((r, index) => (
-          <article className="node-result" aria-label={r.nodeName} key={r.operationId}>
+          <article
+            id={'op-' + r.operationId}
+            className="node-result"
+            aria-label={r.nodeName}
+            key={r.operationId}
+          >
             <div className="node-line">
               <div className="node-actions">
                 <TargetStatus row={r} />

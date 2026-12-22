@@ -65,16 +65,19 @@ export function ActionButton({
   target,
   name,
   actions = [],
+  base = '/node-actions',
 }: {
   target: Request;
   name: string;
   actions?: Capability[];
+  base?: string;
 }) {
   const group = 'groupId' in target;
   const dynamic = 'dynamic' in target;
   const retry = 'sourceTaskId' in target;
   const storageKey =
     'veyops:node-confirm:' +
+    (base === '/node-actions' ? '' : base + ':') +
     (retry
       ? 'retry:' + target.sourceTaskId
       : group
@@ -129,7 +132,7 @@ export function ActionButton({
     setDraft(params);
     try {
       const result = await post<Preview>(
-        retry ? '/node-actions/retry-preview' : '/node-actions/preview',
+        base + (retry ? '/retry-preview' : '/preview'),
         retry ? target : { target, ...params },
         AbortSignal.timeout(30000),
       );
@@ -163,7 +166,7 @@ export function ActionButton({
     remember(storageKey, pair);
     try {
       const result = await post<{ taskId: string | null }>(
-        lookup ? '/node-actions/confirmation' : '/node-actions/execute',
+        base + (lookup ? '/confirmation' : '/execute'),
         pair,
         AbortSignal.timeout(20000),
       );

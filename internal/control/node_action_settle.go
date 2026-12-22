@@ -139,6 +139,9 @@ func nodeTaskMetadata(row, payload object) {
 		if payload["sourceTaskId"] != nil {
 			row["sourceTaskId"] = payload["sourceTaskId"]
 		}
+		if f := obj(at(action, "source", "flow")); f != nil {
+			row["flowRunId"], row["flowNodeId"] = f["runId"], f["nodeId"]
+		}
 		row["nodeAction"] = selectFields(action, "name", "source", "capability", "policy")
 	} else if source := obj(payload["nodeSource"]); source != nil && row["type"] == "COMMAND" {
 		row["nodeSource"] = source

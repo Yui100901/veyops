@@ -54,12 +54,13 @@ type nodeActionIntent struct {
 	Policy     nodeActionPolicy
 }
 type nodeActionSource struct {
-	Dynamic        *nodeSelector `json:"dynamic,omitempty"`
-	Kind           string        `json:"kind"`
-	ID             string        `json:"id"`
-	Name           string        `json:"name"`
-	Revision       int64         `json:"revision"`
-	MemberRevision int64         `json:"memberRevision,omitempty"`
+	Flow           *flowActionOrigin `json:"flow,omitempty"`
+	Dynamic        *nodeSelector     `json:"dynamic,omitempty"`
+	Kind           string            `json:"kind"`
+	ID             string            `json:"id"`
+	Name           string            `json:"name"`
+	Revision       int64             `json:"revision"`
+	MemberRevision int64             `json:"memberRevision,omitempty"`
 }
 type nodeActionIdentity struct {
 	Routes                        []channelRoute `json:",omitempty"`

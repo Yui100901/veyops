@@ -77,6 +77,9 @@ func (q *request) graphBatchInputs(in graphStart, pub *controlRunPlan, ids []str
 	if err != nil {
 		return nil, err
 	}
+	if len(src.resources) > 0 && len(ids) > 1 && findObject(items(pub.flow["nodes"]), "type", "RESOURCE_ACTION") != nil {
+		return nil, reject(409, "资源行为不支持重复展开至多台执行服务器")
+	}
 	// Trigger validation freezes definitions, not concrete upstream copies.
 	// Manual previews, confirmations and retries share one check per input.
 	if in.triggerType == "" {

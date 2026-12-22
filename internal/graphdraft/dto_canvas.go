@@ -83,6 +83,11 @@ func dtoOperation(v any) *Issue {
 var dtoReservedNodeType = dtoOneOf("START", "END", "CONDITION", "SWITCH", "FUNCTION")
 
 var dtoNode = dtoObject("id name type", dtoFields{
+	"resourceAction": dtoObject("grantId target capability parameters timeoutSeconds", dtoFields{
+		"grantId": dtoUUID, "target": dtoObject("", dtoFields{"nodeId": dtoID, "groupId": dtoID, "dynamic": dtoObject("typeId groupId", dtoFields{"typeId": dtoID, "groupId": dtoID, "tags": dtoUnique(0, 20, dtoText(1, 64))})}),
+		"capability": dtoObject("key version", dtoFields{"key": dtoText(1, 64), "version": dtoInt(1, 2147483647)}),
+		"parameters": dtoRecord, "policy": dtoRecord, "timeoutSeconds": dtoInt(1, 604800), "outputField": dtoVariable,
+	}),
 	"confirmation": dtoObject("prompt role timeoutSeconds", dtoFields{
 		"prompt": dtoNotBlank(500), "role": dtoOneOf("ADMIN", "OPERATOR"), "independent": dtoBool, "timeoutSeconds": dtoInt(1, 604800), "userIds": dtoUnique(1, 20, dtoID),
 	}),

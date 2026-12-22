@@ -82,6 +82,7 @@ func (q *request) graphRunNodes(run string, flows map[string]object, checkout ob
 			if err != nil {
 				return nil, nil, err
 			}
+			delete(output, "payloadHash")
 			if reads := output["_reads"]; reads != nil {
 				node["readEvidence"] = reads
 				delete(output, "_reads")

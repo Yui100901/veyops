@@ -371,6 +371,16 @@ export function simplifiedReleaseKinds(method?: 'FILE' | 'COMPOSE'): GraphArtifa
 }
 
 export interface SimplifiedPublicPlan {
+  resources?: Record<
+    string,
+    {
+      source: string;
+      summary?: Pick<
+        import('../nodes/ActionReview').Preview,
+        'members' | 'source' | 'count' | 'capability' | 'batches' | 'policy'
+      >;
+    }
+  >;
   dependencyCaches?: {
     nodeId: string;
     name: string;

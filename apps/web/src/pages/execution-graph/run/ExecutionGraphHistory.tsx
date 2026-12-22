@@ -1,6 +1,7 @@
 import { WaitReceipt } from '../WaitSettings';
 import { ReadReceipt } from '../RuntimeReads';
 import type { ReadEvidence } from '../execution-graph-definition';
+import { ActionReceipt } from '../ResourceActionSettings';
 import { StepFields } from '../StepProvider';
 import { RunExecutionEvidence, type ExecutionEvidence } from './RunExecutionEvidence';
 import { DeploymentOutcome, type DeploymentResult } from '../../access/DeploymentOutcome';
@@ -934,6 +935,9 @@ export function ExecutionGraphRunDetails({
                         {n.readEvidence && (
                           <ReadReceipt evidence={n.readEvidence} branch={n.output?.branchId} />
                         )}
+                        {n.type === 'RESOURCE_ACTION' && (
+                          <ActionReceipt output={n.output} task={n.taskId ?? undefined} />
+                        )}
                         {nodeDefinition?.stepVersion && (
                           <StepFields node={nodeDefinition} output={n.output} />
                         )}
@@ -1100,6 +1104,7 @@ export function ExecutionGraphRunDetails({
                         <GraphRunResults
                           values={n.output}
                           omit={[
+                            ...(n.type === 'RESOURCE_ACTION' ? ['operations', 'batches'] : []),
                             ...(n.output?.scope ? ['scope', 'scopeHash', 'review', 'actorId'] : []),
                             ...(isReleaseNode(n) || n.type === 'HEALTH_CHECK' ? ['release'] : []),
                             ...(item.simplified && n.type === 'CHECKOUT'

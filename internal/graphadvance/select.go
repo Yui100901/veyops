@@ -156,7 +156,7 @@ func routing(flow, snapshot object, resuming bool) (*route, error) {
 			if !resuming || text(node["flowId"]) == "" || !empty(node["outputs"]) {
 				return nil, ErrUnsupported
 			}
-		case "LOG", "PARALLEL", "JOIN", "REMOTE", "PURE":
+		case "LOG", "PARALLEL", "JOIN", "REMOTE", "PURE", "RESOURCE":
 		default:
 			return nil, ErrUnsupported
 		}

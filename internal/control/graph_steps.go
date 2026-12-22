@@ -29,6 +29,9 @@ func (q *request) graphStepCatalog() (any, error) {
 		}
 	}
 	catalog["projectFields"] = keys
+	if catalog["actionGrants"], err = q.actionCatalog(q.graphProject()); err != nil {
+		return nil, err
+	}
 	return catalog, nil
 }
 
@@ -45,6 +48,12 @@ func (q *request) stepIssues(scope object, launch bool) []object {
 			if reason == "" && step.Type == "ITERATE" && n["iteration"] != nil {
 				_, reason = flowsteps.Probe(obj(n["iteration"]), q.api.Plan.Has)
 				fieldID = "iteration"
+			}
+			if reason == "" && step.Type == "RESOURCE_ACTION" && n["resourceAction"] != nil {
+				if _, e := parseActionIntent(obj(n["resourceAction"])); e != nil {
+					reason = e.Error()
+					fieldID = "resourceAction"
+				}
 			}
 			if reason == "" && launch {
 				if step.Historical {

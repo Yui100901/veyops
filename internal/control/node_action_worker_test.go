@@ -13,7 +13,8 @@ import (
 	"github.com/Yui100901/veyops/internal/taskworker"
 )
 
-func (f *actionFixture) worker() func() {
+func (f *actionFixture) worker() func() { return f.workerSlots(4) }
+func (f *actionFixture) workerSlots(slots int) func() {
 	f.t.Helper()
 	t := f.t
 	q := taskworker.NewQueue(f.q.api.Database)
@@ -22,7 +23,7 @@ func (f *actionFixture) worker() func() {
 	if e := q.CheckHandoff(t.Context(), true); e != nil {
 		t.Fatal(e)
 	}
-	h := taskworker.NewHost(q, nil, t.TempDir(), 4)
+	h := taskworker.NewHost(q, nil, t.TempDir(), slots)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- h.Run(ctx) }()

@@ -294,6 +294,12 @@ func (q *request) prepareNodeDispatch(w nodeWork, operation string) (nodeDispatc
 	}
 	at := now()
 	d.deadline = at + int64(w.action.Policy.ReceiptTimeout)*1000
+	if f := w.action.Source.Flow; f != nil {
+		if f.Deadline <= at {
+			return d, grantDenied()
+		}
+		d.deadline = min(d.deadline, f.Deadline)
+	}
 	if err = q.buildDevicePacket(&d, w, operation, id, b, r, identity); err != nil {
 		return d, err
 	}
@@ -312,14 +318,15 @@ func (q *request) prepareNodeDispatch(w nodeWork, operation string) (nodeDispatc
 func (q *request) authorizeNodeDispatch(w nodeWork) error {
 	// The task row and lease are held by the worker. Read the current actor
 	// before taking the graph lock, and never expand the frozen target list.
-	auth := `select u.id,u.role from users u join tasks t on t.created_by=u.id
+	auth := `select u.id,u.role,t.origin from users u join tasks t on t.created_by=u.id
  where t.id=? and t.task_type='NODE_ACTION' and t.status='RUNNING' and t.deleted_at is null and t.payload_json=?
  and u.status='ACTIVE' and u.must_change_password=0 and u.role in ('ADMIN','OPERATOR')
 `
 	if q.api.Database.Dialect == "postgres" {
 		auth += " for share of u nowait"
 	}
-	err := q.row(auth, w.job.ID, string(w.job.Raw)).Scan(&q.user.ID, &q.user.Role)
+	var origin string
+	err := q.row(auth, w.job.ID, string(w.job.Raw)).Scan(&q.user.ID, &q.user.Role, &origin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return reject(403, "执行授权已撤回")
 	}
@@ -336,6 +343,13 @@ func (q *request) authorizeNodeDispatch(w nodeWork) error {
 	q.user.Restricted = scope.Restricted
 	if err = q.restorePermit(w.action.Permit); err != nil {
 		return err
+	}
+	if origin == "FLOW" {
+		if err = q.authorizeFlowTask(w); err != nil {
+			return err
+		}
+	} else if origin != "USER" || w.action.Source.Flow != nil || q.grant != nil && q.grantSource != "MANUAL" {
+		return grantDenied()
 	}
 	if err = q.checkTaskGrant(w.job.ID); err != nil {
 		return err
