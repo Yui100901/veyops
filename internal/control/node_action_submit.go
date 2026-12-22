@@ -168,7 +168,7 @@ func (q *request) submitNodeCommand(p nodeActionPlan, previewID string) (string,
 	policy := p.Intent.Policy
 	v, err := q.submitCommandWithSource(object{"serverIds": ids, "command": p.Intent.Parameters["command"], "confirmed": true,
 		"timeout": p.Intent.Parameters["timeoutSeconds"], "strategy": policy.Strategy, "maxParallel": float64(policy.MaxParallel), "failurePolicy": policy.FailurePolicy,
-		"expectedTargetHash": p.SSHHash, "confirmationId": tokenHash("node-command/" + previewID), "name": nodeActionName(p)}, &p.Source)
+		"expectedTargetHash": p.SSHHash, "confirmationId": tokenHash("node-command/" + previewID), "name": nodeActionName(p)}, &p.Source, &policy)
 	if err != nil {
 		return "", err
 	}

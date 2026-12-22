@@ -37,7 +37,7 @@ func (p nodeActionPolicy) valid(server bool) bool {
 	case "PARALLEL":
 		return p.FailurePolicy == "CONTINUE"
 	case "BATCHED":
-		return !server && p.BatchSize >= 1 && p.BatchSize <= 100 && p.SuccessPercent >= 1 && p.SuccessPercent <= 100
+		return p.BatchSize >= 1 && p.BatchSize <= 100 && p.SuccessPercent >= 1 && p.SuccessPercent <= 100
 	default:
 		return false
 	}
@@ -112,7 +112,7 @@ func parseActionIntent(o object) (nodeActionIntent, error) {
 			return v, reject(400, "策略需为对象")
 		}
 		for key := range settings {
-			if slices.Contains([]string{"canary", "batchSize", "successPercent"}, key) && settings["strategy"] == "BATCHED" && ref.ID != "server.exec" && settings[key] != nil {
+			if slices.Contains([]string{"canary", "batchSize", "successPercent"}, key) && settings["strategy"] == "BATCHED" && settings[key] != nil {
 				continue
 			}
 			if !slices.Contains([]string{"strategy", "failurePolicy", "maxParallel", "receiptTimeoutSeconds"}, key) || key == "receiptTimeoutSeconds" && ref.ID == "server.exec" {

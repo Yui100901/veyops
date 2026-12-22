@@ -284,9 +284,15 @@ func (q *request) resolveCommandSelection(s selectedHosts) ([]sshTarget, object,
 		for _, r := range rows {
 			eligible[field(r, "server_id")] = true
 		}
-		var original struct{ Targets []sshTarget }
+		var original struct {
+			Targets      []sshTarget
+			CommandBatch *nodeActionPolicy
+		}
 		if e = json.Unmarshal([]byte(field(src, "payload_json")), &original); e != nil {
 			return nil, nil, e
+		}
+		if original.CommandBatch != nil {
+			return nil, nil, reject(409, "分批命令请从任务详情单独重试明确失败的目标")
 		}
 		old := map[string]sshTarget{}
 		for _, t := range original.Targets {

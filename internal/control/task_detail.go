@@ -124,6 +124,13 @@ func (q *request) describeTask(row object, detail bool) error {
 			return nil
 		}
 	}
+	if row["type"] == "COMMAND" && p["commandBatch"] != nil {
+		batches, e := q.commandBatches(id)
+		if e != nil {
+			return e
+		}
+		row["nodeBatches"] = batches.details()
+	}
 	if row["type"] == "COMMAND" && reusableCommand(p) != "" {
 		row["canReuseCommand"] = true
 	}

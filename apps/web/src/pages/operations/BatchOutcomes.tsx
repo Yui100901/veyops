@@ -61,7 +61,8 @@ export function BatchOutcomes({
     groups.set(label, group);
   }
   const canSelect =
-    user.role === 'ADMIN' || (user.role === 'OPERATOR' && user.id === task.createdBy);
+    !task.nodeBatches?.length &&
+    (user.role === 'ADMIN' || (user.role === 'OPERATOR' && user.id === task.createdBy));
   const selection = new URLSearchParams({ sourceTask: task.id });
   for (const id of selected) selection.append('server', id);
   async function copy(rows: TaskTarget[]) {
@@ -90,7 +91,9 @@ export function BatchOutcomes({
           <span key={item}>{item}</span>
         ))}
       </p>
-      {counts.UNKNOWN > 0 && <p className="field-note">部分远端操作可能已生效，请先核查对应服务器。</p>}
+      {counts.UNKNOWN > 0 && (
+        <p className="field-note">部分远端操作可能已生效，请先核查对应服务器。</p>
+      )}
       {Array.from(groups, ([kind, rows]) => (
         <div className="batch-outcome-group" key={kind}>
           <div className="workbench-actions">

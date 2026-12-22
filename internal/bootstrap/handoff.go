@@ -20,6 +20,7 @@ func workerQueue(api *control.API, modules map[string]bool, standalone bool) *ta
 	q.Plan = api.Plan
 	q.ConfigFiles = api.Plan.Has("operations")
 	q.CheckNodeCommand = api.CheckNodeCommand
+	q.CommandBatches = api
 	q.Schedules = modules["operation-schedules"]
 	q.ImageDownloads = modules["image-downloads"] || modules["image-operations"]
 	q.ImageOperations = modules["image-operations"]

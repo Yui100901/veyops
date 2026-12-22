@@ -752,6 +752,9 @@ read	internal/control/build_reports.go#runReports	delivery	execution_flow_runs	f
 read	internal/control/build_reports.go#runReports	delivery	execution_node_runs	flows	flows.Query	5	1
 read	internal/control/build_reports.go#runReports	delivery	servers	servers	servers.Query	2	1
 read	internal/control/build_reports.go#runReports	delivery	task_steps	core	core.Query	10	1
+read	internal/control/command_batches.go#commandBatches	operations	node_action_batches	actions	actions.Query	6	1
+read	internal/control/command_batches.go#commandBatches	operations	task_targets	core	core.Query	10	1
+read	internal/control/command_batches.go#commandBatches	operations	tasks	core	core.Query	10	1
 read	internal/control/command_input.go#commandInput	operations	audit_logs	core	core.Query	10	1
 read	internal/control/command_input.go#commandInput	operations	task_targets	core	core.Query	10	1
 read	internal/control/command_submission.go#commandSubmissions	operations	tasks	core	core.Query	10	2
@@ -1680,6 +1683,7 @@ write	internal/control/agent_providers.go#newProviderCredential	ai	credentials	c
 write	internal/control/agent_source_apply.go#openAgentPull	ai	audit_logs	core	core.Command	10	1
 write	internal/control/auth.go#Initialize	access	operation_plan_versions	operations	operations.Command	6	1
 write	internal/control/auth.go#Initialize	access	operation_plans	operations	operations.Command	6	1
+write	internal/control/command_batches.go#AdvanceCommandBatch	operations	node_action_batches	actions	actions.Command	6	1
 write	internal/control/command_input.go#commandInput	operations	audit_logs	core	core.Command	10	1
 write	internal/control/command_input.go#commandInput	operations	tasks	core	core.Command	10	1
 write	internal/control/container_recreation.go#confirmContainer	containers	servers	servers	servers.Command	2	1

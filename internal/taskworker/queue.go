@@ -32,6 +32,7 @@ const prefix = "go-worker/"
 type Queue struct {
 	Plan               *modules.Plan
 	NodeActions        NodeActions
+	CommandBatches     CommandBatches
 	CheckNodeCommand   func(context.Context, *sql.Tx, string, []byte) error
 	ServiceProtection  bool
 	CheckAgentRepair   func(context.Context, *sql.Tx, string, []byte) error
@@ -62,14 +63,15 @@ func (q *Queue) sql(s string) string {
 }
 
 type Job struct {
-	commandRevoked          atomic.Bool
-	repair                  bool
-	AgentAction             bool
-	ID, Kind, Owner, LogKey string
-	Attempt                 int
-	Raw                     []byte
-	graph                   *GraphCommand
-	graphServer             string
+	commandRevoked              atomic.Bool
+	commandBatch, stopOnFailure bool
+	repair                      bool
+	AgentAction                 bool
+	ID, Kind, Owner, LogKey     string
+	Attempt                     int
+	Raw                         []byte
+	graph                       *GraphCommand
+	graphServer                 string
 }
 type Target struct {
 	ID, Name, Host, Username, CredentialID, CredentialNonce, HostKeyFingerprint, DockerSocketPath string
@@ -528,6 +530,9 @@ func (q *Queue) settle(ctx context.Context, tx *sql.Tx, id, forced string, cance
 	result, _ := json.Marshal(map[string]int{"total": total, "success": counts["SUCCESS"]})
 	var kind string
 	e = tx.QueryRowContext(ctx, q.sql("update tasks set status=$1,finished_at=$2,updated_at=$2,lease_owner=null,lease_expires_at=null,error_summary=$3,result_json=$4 where id=$5 returning task_type"), status, t, msg, string(result), id).Scan(&kind)
+	if e == nil && kind == "COMMAND" && q.CommandBatches != nil {
+		e = q.CommandBatches.SettleCommandBatches(ctx, tx, id, cancelled)
+	}
 	if e == nil && q.RecordAgentFailure != nil && (kind == "PIPELINE" || kind == "GRAPH_MODULE" || kind == "IMAGE_REBUILD") && status != "SUCCESS" && status != "CANCELLED" {
 		e = q.RecordAgentFailure(ctx, tx, id, t)
 	}

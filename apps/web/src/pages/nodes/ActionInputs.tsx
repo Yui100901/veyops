@@ -46,7 +46,7 @@ export function ActionInputs({
   const [batch, setBatch] = useState(String(initial?.policy.batchSize ?? 5));
   const [percent, setPercent] = useState(String(initial?.policy.successPercent ?? 100));
   const parallel = mode !== 'sequential';
-  const batched = group && !cap.builtin && mode === 'batched';
+  const batched = group && mode === 'batched';
   const [stop, setStop] = useState(initial?.policy.failurePolicy === 'STOP');
   const [count, setCount] = useState(String(initial?.policy.maxParallel ?? 4));
   const [timeout, setTimeout] = useState(
@@ -113,7 +113,7 @@ export function ActionInputs({
               <select value={mode} onChange={(e) => setMode(e.target.value)}>
                 <option value="parallel">并行，失败后继续</option>
                 <option value="sequential">按顺序串行</option>
-                {device && <option value="batched">分批放行</option>}
+                <option value="batched">分批放行</option>
               </select>
             </Field>
             {batched && (

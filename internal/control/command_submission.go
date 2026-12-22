@@ -14,7 +14,7 @@ var secretAssignment = regexp.MustCompile(`(?i)(?:password|api[_-]?key|access[_-
 
 func reusableCommand(p object) string {
 	steps := items(p["steps"])
-	if len(steps) != 1 || p["interactive"] == true || p["commandTemplate"] != nil || p["graphModule"] != nil || p["aiRepair"] != nil || p["environment"] != nil {
+	if p["commandBatch"] != nil || len(steps) != 1 || p["interactive"] == true || p["commandTemplate"] != nil || p["graphModule"] != nil || p["aiRepair"] != nil || p["environment"] != nil {
 		return ""
 	}
 	s := field(obj(steps[0]), "command")
@@ -93,8 +93,10 @@ func submitCommand(q *request) (any, error) {
 
 // Both the operator form and a confirmed AI proposal use the same validation,
 // authorization transaction, target snapshot and queue.
-func (q *request) submitCommandInput(o object) (any, error) { return q.submitCommandWithSource(o, nil) }
-func (q *request) submitCommandWithSource(o object, source *nodeActionSource) (any, error) {
+func (q *request) submitCommandInput(o object) (any, error) {
+	return q.submitCommandWithSource(o, nil, nil)
+}
+func (q *request) submitCommandWithSource(o object, source *nodeActionSource, rollout *nodeActionPolicy) (any, error) {
 	s, e := parseTargetSelection(o)
 	if e != nil {
 		return nil, e
@@ -118,7 +120,8 @@ func (q *request) submitCommandWithSource(o object, source *nodeActionSource) (a
 	}
 	strategy := firstValue(o["strategy"], "PARALLEL")
 	policy := o["failurePolicy"]
-	if (strategy != "PARALLEL" && strategy != "SEQUENTIAL") || (policy != nil && policy != "CONTINUE" && policy != "STOP") {
+	batched := strategy == "BATCHED" && source != nil && rollout != nil && rollout.Strategy == "BATCHED" && rollout.valid(true)
+	if (!batched && strategy != "PARALLEL" && strategy != "SEQUENTIAL") || (policy != nil && policy != "CONTINUE" && policy != "STOP") {
 		return nil, reject(400, "执行策略无效")
 	}
 	if v := o["interactive"]; v != nil {
@@ -141,6 +144,9 @@ func (q *request) submitCommandWithSource(o object, source *nodeActionSource) (a
 	if token != "" {
 		prefix := "command-confirm:"
 		parts := []any{o["sourceTaskId"], o["serverIds"], expected, cmd, o["name"], strategy, o["maxParallel"], policy, o["timeout"], o["interactive"]}
+		if batched {
+			parts = append(parts, rollout)
+		}
 		if s.Source != "" {
 			prefix = "source-command:"
 			rows, e := q.rows("select created_by from tasks where id=? and deleted_at is null", s.Source)
@@ -234,6 +240,9 @@ func (q *request) submitCommandWithSource(o object, source *nodeActionSource) (a
 	}
 	if source != nil {
 		payload["nodeSource"] = source
+		if batched {
+			payload["commandBatch"] = rollout
+		}
 	}
 	audit := object{"targetCount": len(targets)}
 	if s.Source != "" {
@@ -249,6 +258,11 @@ func (q *request) submitCommandWithSource(o object, source *nodeActionSource) (a
 	id, e := q.enqueueOperation(operationSubmission{kind: "COMMAND", name: name, confirmation: key, payload: payload, targets: targets, project: project, environment: env})
 	if e != nil {
 		return nil, e
+	}
+	if batched {
+		if e = q.createBatches(id, rollout.batches(len(targets))); e != nil {
+			return nil, e
+		}
 	}
 	if e = q.audit("command.execute", "task", id, audit); e != nil {
 		return nil, e
