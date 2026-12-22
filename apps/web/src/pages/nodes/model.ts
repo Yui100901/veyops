@@ -58,6 +58,21 @@ export type NodeRow = Named & {
   connectionStatus?: string;
 };
 export type NodeDetail = NodeRow & { server?: Server; bindings: Binding[]; properties: Values };
+export type GroupMember = Named & { typeId: string; typeName: string; state: NodeRow['state'] };
+export type GroupAction = Capability & { ready: boolean; blockedReasons: string[] };
+export type NodeGroup = Named & {
+  description: string;
+  nodeIds: string[];
+  members: GroupMember[];
+  memberCount: number;
+  revision: number;
+  memberRevision: number;
+  composition: 'MIXED' | 'EMPTY' | 'SINGLE_TYPE';
+  types: (Named & { count: number })[];
+  blockedReasons: string[];
+  commonActions: GroupAction[];
+  canControl: boolean;
+};
 export type Page = { items: NodeRow[]; total: number; page: number; pageSize: number };
 export type Catalog = { types: Template[]; categories: Category[]; capabilities: Capability[] };
 

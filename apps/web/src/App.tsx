@@ -18,6 +18,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Server,
+  Network,
   Settings2,
   ShieldCheck,
   Terminal,
@@ -95,7 +96,7 @@ const navigation = [
   { path: '/approvals', name: '发布审批', icon: ShieldCheck },
   { path: '/operations', name: '运维命令', icon: Terminal },
   { path: '/tasks', name: '任务中心', icon: ListTodo },
-  { path: '/servers', name: '服务器', icon: Server },
+  { path: '/nodes', name: '节点管理', icon: Network },
   { path: '/images', name: '镜像管理', icon: Boxes },
   { path: '/platform', name: '平台管理', icon: Settings2 },
 ];
@@ -109,6 +110,8 @@ const platformPages = [
 
 const routeTitles: Record<string, string> = {
   '/nodes': '节点管理',
+  '/servers': '服务器工具',
+  '/targets': '服务器工具',
   [projectCreationPath]: '新建项目',
   '/artifacts': '构建产物',
   '/deployments': '交付记录',
@@ -641,8 +644,8 @@ export function App() {
       ? '/operations'
       : routePath === '/'
         ? '/overview'
-        : routePath === '/targets' || routePath === '/nodes'
-          ? '/servers'
+        : routePath === '/targets' || routePath === '/servers'
+          ? '/nodes'
           : routePath;
   const current = navigation.find(
     (item) => navigationPath === item.path || navigationPath.startsWith(item.path + '/'),

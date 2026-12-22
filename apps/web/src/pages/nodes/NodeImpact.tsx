@@ -9,6 +9,7 @@ type GroupSnapshot = {
   types: { name: string; count: number }[];
   commonActions: { id: string; name: string; version: number }[];
   nodeIds: string[];
+  members: { id: string; name: string }[];
 };
 export type NodeImpact = {
   changed: boolean;
@@ -57,6 +58,25 @@ export function ImpactDetails({ impact: p }: { impact: NodeImpact }) {
           <p>
             新增 {added.length} 个，移除 {removed.length} 个{reordered ? '，顺序已调整' : ''}
           </p>
+          {added.length > 0 && (
+            <p>
+              新增成员 ·{' '}
+              {after.members
+                .filter((m) => added.includes(m.id))
+                .map((m) => m.name)
+                .join('、')}
+            </p>
+          )}
+          {removed.length > 0 && (
+            <p>
+              移除成员 ·{' '}
+              {before.members
+                .filter((m) => removed.includes(m.id))
+                .map((m) => m.name)
+                .join('、')}
+            </p>
+          )}
+          {reordered && <p>新顺序 · {after.members.map((m) => m.name).join(' → ')}</p>}
           <p>
             共同动作由「{actions(before)}」变为「{actions(after)}」
           </p>

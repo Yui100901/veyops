@@ -189,7 +189,7 @@ async function run(ctx) {
   ]) {
     const actor = await account(ctx, name, role, restricted);
     await actor.page.goto('/#/nodes?new=node');
-    await actor.page.locator(restricted ? '.access-shell' : '.nodes .node-rows').waitFor();
+    await actor.page.locator(restricted ? '.access-shell' : '.nodes .node-directory').waitFor();
     assert.equal(await actor.page.getByRole('button', { name: '接入节点' }).count(), 0);
     await actor.page.goto('/#/nodes?nodeId=' + a);
     await actor.page.locator(restricted ? '.access-shell' : '.node-bindings').waitFor();

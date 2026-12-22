@@ -23,7 +23,15 @@ type nodeGroupType struct {
 	Name  string `json:"name"`
 	Count int    `json:"count"`
 }
+type nodeGroupMember struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	TypeID   string `json:"typeId"`
+	TypeName string `json:"typeName"`
+	State    string `json:"state"`
+}
 type nodeGroup struct {
+	Members        []nodeGroupMember `json:"members"`
 	CommonActions  []nodeGroupAction `json:"commonActions"`
 	Blocked        []string          `json:"blockedReasons"`
 	CanControl     bool              `json:"canControl"`
@@ -65,7 +73,7 @@ func (g nodeGroup) serverGroup() object {
 // visibility, transport, status or pagination filter is applied to members.
 func (q *request) loadNodeGroups(ids []string) ([]nodeGroup, error) {
 	query := `select g.id,g.name,g.description,g.created_at,g.revision,g.member_revision,
-        n.id as member_id,n.type_id,t.name as type_name
+        n.id as member_id,n.name as member_name,n.state as member_state,n.type_id,t.name as type_name
         from server_groups g left join node_group_members m on g.id=m.group_id
         left join nodes n on m.node_id=n.id and n.state<>'REMOVED' left join node_types t on n.type_id=t.id`
 	var args []any
@@ -83,10 +91,13 @@ func (q *request) loadNodeGroups(ids []string) ([]nodeGroup, error) {
 		if len(out) == 0 || out[len(out)-1].ID != id {
 			out = append(out, nodeGroup{ID: id, Name: field(r, "name"), Description: field(r, "description"),
 				CreatedAt: r["created_at"].(int64), Revision: r["revision"].(int64), MemberRevision: r["member_revision"].(int64),
-				NodeIDs: []string{}, Types: []nodeGroupType{}, Composition: "EMPTY"})
+				Members: []nodeGroupMember{}, NodeIDs: []string{}, Types: []nodeGroupType{}, Composition: "EMPTY"})
 		}
 		if r["member_id"] != nil {
-			out[len(out)-1].addMember(field(r, "member_id"), field(r, "type_id"), field(r, "type_name"))
+			g := &out[len(out)-1]
+			entry := nodeGroupMember{ID: field(r, "member_id"), Name: field(r, "member_name"), TypeID: field(r, "type_id"), TypeName: field(r, "type_name"), State: field(r, "member_state")}
+			g.Members = append(g.Members, entry)
+			g.addMember(entry.ID, entry.TypeID, entry.TypeName)
 		}
 	}
 	return out, nil
