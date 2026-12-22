@@ -25,6 +25,9 @@ import (
 )
 
 func run(ctx context.Context, args []string) error {
+	if len(args) > 0 && args[0] == "modules" {
+		return moduleCommand(args[1:], os.Stdout)
+	}
 	if (len(args) == 4 || len(args) == 5) && (args[0] == "activate-release" || args[0] == "verify-release") {
 		var expected *string
 		if len(args) == 5 {
@@ -126,7 +129,7 @@ func run(ctx context.Context, args []string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("usage: veyops [serve [--standalone]|migrate|check-standalone|routes|version|backup create|verify|restore DIRECTORY]")
+	return fmt.Errorf("usage: veyops [serve [--standalone]|migrate|check-standalone|modules presets|plan|install|check|routes|version|backup create|verify|restore DIRECTORY]")
 }
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

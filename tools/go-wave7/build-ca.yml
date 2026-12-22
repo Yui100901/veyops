@@ -1,0 +1,9 @@
+# Optional Compose overlay for a TLS-inspecting enterprise build network.
+services:
+  veyops:
+    build:
+      secrets:
+        - build_ca
+secrets:
+  build_ca:
+    file: ${VEYOPS_BUILD_CA:?Set VEYOPS_BUILD_CA to the trusted PEM bundle}

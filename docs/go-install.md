@@ -2,6 +2,10 @@
 
 默认容器和安装包的 `start.sh` 使用同一套启动步骤。入口先检查旧 Worker 配置、端口、任务并发、主密钥格式和前端文件，再运行 `./veyops migrate`，最后用 `./veyops serve --standalone` 接管 HTTP、定时任务与内嵌 Worker。进程直接接收 SIGTERM。独立运行不访问 Nest。无参数的 `./veyops` 与 `./veyops serve` 启动迁移期的分域网关。直接运行 `./veyops serve --standalone` 会跳过启动脚本的配置检查与迁移步骤。
 
+## 安装范围
+
+默认保留全量安装。可在首次启动前运行 `./veyops/start.sh modules install --preset monitor`，只装独立监控、日志、站内通知及依赖。请先设置目标 `DATA_DIR`。其他预设与容器命令见[安装组合、依赖检查和健康状态](install-modules.md)。
+
 ## 全新安装
 
 任选以下方式。只在全新实例生成新的主密钥。将其单独备份，升级和恢复始终使用同一个值。密码、数据库连接串和密钥均不要提交到仓库。
@@ -144,4 +148,4 @@ GOWORK=off CGO_ENABLED=0 go build -mod=readonly -trimpath -o artifacts/veyops ./
 VEYOPS_BINARY="$PWD/artifacts/veyops" bash tools/go-wave7/package.sh artifacts/install
 ```
 
-`tools/go-wave7/container-install.sh` 使用临时 Compose 项目构建两种镜像，验证无 Node 的核心与带 Agent 的重启、登录和就绪状态。双库升级、旧版回读与中断恢复演练使用 `restart-install.cjs` 和 `commands.cjs --worker-handoff`。`tools/go-wave7/offline-backup.sh` 使用独立 SQLite 数据目录校验归档内的备份、恢复和拒绝覆盖。完整切换仍需核对同一提交上的真实服务测试与各业务验收记录。
+`tools/go-wave7/container-install.sh` 使用临时 Compose 项目构建三种镜像，验证无 Node 的核心与带 Agent 的重启、登录和就绪状态，以及复用 SQLite 数据卷的独立监控组合。双库升级、旧版回读与中断恢复演练使用 `restart-install.cjs` 和 `commands.cjs --worker-handoff`。`tools/go-wave7/offline-backup.sh` 使用独立 SQLite 数据目录校验归档内的备份、恢复和拒绝覆盖。完整切换仍需核对同一提交上的真实服务测试与各业务验收记录。

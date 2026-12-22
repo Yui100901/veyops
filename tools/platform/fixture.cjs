@@ -84,7 +84,7 @@ async function fixture(driver, work, baseline) {
           binary,
           ['serve', '--standalone'],
           current,
-          async (origin) => {
+          async (origin, child) => {
             async function login(username = 'root', password = current.ADMIN_PASSWORD) {
               let cookie = '';
               async function call(method, path, data, status = method === 'POST' ? 201 : 200) {
@@ -118,7 +118,7 @@ async function fixture(driver, work, baseline) {
               const r = await fetch(origin + '/readyz/worker');
               return r.ok && (await r.json()).ready;
             });
-            await verify({ origin, login, ...admin });
+            await verify({ origin, login, child, ...admin });
           },
           capture,
         );

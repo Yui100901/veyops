@@ -298,6 +298,7 @@ import	internal/control/log_pages.go	logs	transport	core	transport.API	10	1
 import	internal/control/log_persist.go	logs	secrets	credentials	secrets.API	2	1
 import	internal/control/maintenance_impact.go	core	schedule	operations	schedule.API	6	1
 import	internal/control/manual_repository.go	core	gitssh	delivery	gitssh.API	5	1
+import	internal/control/module_availability.go	core	modules	core	modules.API	10	1
 import	internal/control/monitor_scope.go	monitor	catalog	resources	catalog.API	2	1
 import	internal/control/mount_directories.go	monitor	dockerinventory	containers	dockerinventory.API	10	1
 import	internal/control/mount_directories.go	monitor	mountscan	monitor	mountscan.API	9	1
@@ -1107,6 +1108,9 @@ read	internal/control/manual_repository.go#saveRepository	core	credentials	crede
 read	internal/control/manual_repository.go#saveRepository	core	git_source_repos	delivery	delivery.Query	5	1
 read	internal/control/manual_service_logs.go#refreshLogTarget	core	service_log_sources	logs	logs.Query	9	1
 read	internal/control/manual_service_logs.go#refreshServiceLogs	core	service_log_sources	logs	logs.Query	9	1
+read	internal/control/module_availability.go#brokerAvailability	core	node_endpoints	nodes	nodes.Query	2	1
+read	internal/control/module_availability.go#modelAvailability	core	ai_providers	ai	ai.Query	10	1
+read	internal/control/module_availability.go#modelAvailability	core	credentials	credentials	credentials.Query	2	1
 read	internal/control/monitor_catalog.go#monitorDetail	monitor	projects	projects	projects.Query	8	1
 read	internal/control/monitor_catalog.go#monitorDetail	monitor	services	delivery	delivery.Query	5	1
 read	internal/control/monitor_catalog.go#monitorResources	monitor	servers	servers	servers.Query	2	1

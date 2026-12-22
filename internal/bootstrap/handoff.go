@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 
 	"github.com/Yui100901/veyops/internal/modules"
 
@@ -54,7 +53,7 @@ func CheckStandalone(ctx context.Context) error {
 		return err
 	}
 	defer db.Close()
-	p, err := modules.Resolve(os.Getenv("VEYOPS_MODULES"))
+	p, err := modules.LoadPlan()
 	if err != nil {
 		return err
 	}

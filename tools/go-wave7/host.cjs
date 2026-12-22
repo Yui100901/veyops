@@ -48,7 +48,7 @@ async function withHost(command, args, env, verify, capture) {
       assert.ok(Date.now() < deadline, 'Authentication route did not become ready');
       await delay(50);
     }
-    await verify(origin);
+    await verify(origin, child);
   } finally {
     let expired = false;
     const timeout = setTimeout(() => {

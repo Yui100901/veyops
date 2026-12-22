@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -52,10 +51,7 @@ func callAgentModel(ctx context.Context, p agentPrompt) (agentReply, error) {
 	if os.Getenv("VEYOPS_AI_AGENT_ENABLED") == "false" {
 		return empty, reject(503, "AI 助手已停用")
 	}
-	script := os.Getenv("VEYOPS_AI_AGENT_ENTRY")
-	if script == "" {
-		script = filepath.Join("apps", "agent", "dist", "worker.js")
-	}
+	script := agentScript()
 	cmd := exec.CommandContext(ctx, "node", script, "--stdio")
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
 	if root := os.Getenv("SystemRoot"); root != "" {

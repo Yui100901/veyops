@@ -40,7 +40,7 @@ func (q *request) moduleCapabilities() (any, error) {
 		}
 	}
 	return object{
-		"enabled": p.Names(), "missingOptional": p.Degraded(), "capabilities": provided,
+		"availability": q.ModuleHealth(), "installed": p.InstalledNames(), "enabled": p.Names(), "missingOptional": p.Degraded(), "capabilities": provided,
 		"navigation": p.Bindings("ui"), "timers": p.Bindings("timer"),
 		"subscriptions": p.Bindings("subscription"), "taskTypes": p.Bindings("task"),
 	}, nil

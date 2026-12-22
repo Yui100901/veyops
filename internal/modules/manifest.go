@@ -137,7 +137,7 @@ func Owner(kind, name string) string { return ownership[kind+" "+name] }
 
 // Plan is immutable after resolution. A nil plan is the unfiltered legacy
 // gateway used by migration tests. New standalone hosts always resolve a plan.
-type Plan struct{ enabled map[string]bool }
+type Plan struct{ installed, enabled map[string]bool }
 
 func Resolve(config string) (*Plan, error) {
 	ds := Definitions()
@@ -145,7 +145,7 @@ func Resolve(config string) (*Plan, error) {
 		return nil, err
 	}
 	all := map[string]Definition{}
-	p := &Plan{map[string]bool{}}
+	p := &Plan{enabled: map[string]bool{}}
 	for _, d := range ds {
 		all[d.ID] = d
 		if config == "" || config == "*" {
@@ -177,7 +177,15 @@ func Resolve(config string) (*Plan, error) {
 			}
 		}
 	}
+	p.installed = maps.Clone(p.enabled)
 	return p, nil
+}
+func (p *Plan) Installed(id string) bool { return p == nil || p.installed[id] }
+func (p *Plan) InstalledNames() []string {
+	if p == nil {
+		return p.Names()
+	}
+	return slices.Sorted(maps.Keys(p.installed))
 }
 func (p *Plan) Has(id string) bool { return p == nil || p.enabled[id] }
 func (p *Plan) Names() []string {

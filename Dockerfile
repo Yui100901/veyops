@@ -6,7 +6,9 @@ FROM ${GO_IMAGE} AS backend
 WORKDIR /src
 ENV CGO_ENABLED=0 GOWORK=off
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=secret,id=build_ca \
+    if [ -s /run/secrets/build_ca ]; then export SSL_CERT_FILE=/run/secrets/build_ca; fi; \
+    go mod download
 COPY cmd ./cmd
 COPY internal ./internal
 RUN go build -mod=readonly -trimpath -o /veyops ./cmd/veyops
@@ -16,12 +18,15 @@ WORKDIR /src
 COPY package.json package-lock.json ./
 COPY apps/agent/package.json ./apps/agent/package.json
 COPY apps/web/package.json ./apps/web/package.json
-RUN npm ci -w apps/agent -w apps/web --include-workspace-root --no-audit --no-fund
+RUN --mount=type=secret,id=build_ca \
+    if [ -s /run/secrets/build_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/build_ca; fi; \
+    npm ci -w apps/agent -w apps/web --include-workspace-root --no-audit --no-fund
 COPY apps/web ./apps/web
 COPY apps/agent ./apps/agent
 RUN npm run build -w apps/web -w apps/agent
 
 FROM debian:trixie-slim AS runtime
+ARG VEYOPS_POSTGRES_TOOLS=true
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=3000 \
@@ -34,7 +39,8 @@ ENV NODE_ENV=production \
 WORKDIR /app
 # Match the original installation's volume UID. Keep executables and static
 # assets owned by root, with only the persistent data directory writable.
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl postgresql-client \
+RUN case "$VEYOPS_POSTGRES_TOOLS" in true) pg=postgresql-client ;; false) pg= ;; *) exit 1 ;; esac \
+    && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl $pg \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 1000 veyops && useradd --no-create-home --home-dir /app --uid 1000 --gid 1000 veyops \
     && install -d -o veyops -g veyops -m 0700 /app/data /app/data/database
@@ -44,7 +50,7 @@ COPY --chmod=755 tools/go-wave7/start.sh /app/start.sh
 USER veyops
 EXPOSE 3000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=3 \
-    CMD curl -fsS --max-time 4 "http://127.0.0.1:${PORT}/readyz/worker" > /dev/null || exit 1
+    CMD curl -fsS --max-time 4 "http://127.0.0.1:${PORT}/readyz/modules" > /dev/null || exit 1
 CMD ["./start.sh"]
 
 FROM runtime AS agent-true

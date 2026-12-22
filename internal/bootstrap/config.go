@@ -88,7 +88,7 @@ func serve(ctx context.Context, standalone bool) error {
 	enabled := map[string]bool{}
 	var plan *product.Plan
 	if standalone {
-		plan, e = product.Resolve(os.Getenv("VEYOPS_MODULES"))
+		plan, e = product.LoadPlan()
 		if e != nil {
 			return e
 		}
@@ -119,8 +119,8 @@ func serve(ctx context.Context, standalone bool) error {
 	if standalone {
 		modules = plan.Legacy(control.ModuleNames())
 	} else {
-		if os.Getenv("VEYOPS_MODULES") != "" {
-			return errors.New("VEYOPS_MODULES requires serve --standalone; do not use a migration proxy")
+		if product.Configured() {
+			return errors.New("VEYOPS_MODULES and installation presets require serve --standalone; do not use a migration proxy")
 		}
 		modules, e = control.Modules(os.Getenv("GO_CONTROL_MODULES"))
 		if e != nil {
@@ -348,6 +348,17 @@ func serve(ctx context.Context, standalone bool) error {
 		mount = func(r chi.Router) {
 			api.Register(r, modules, Version)
 			if worker != nil {
+				if standalone {
+					r.Get("/readyz/modules", func(w http.ResponseWriter, r *http.Request) {
+						w.Header().Set("Content-Type", "application/json")
+						w.Header().Set("Cache-Control", "no-store")
+						ready := worker.State().Ready && writer.PingContext(r.Context()) == nil
+						if !ready {
+							w.WriteHeader(http.StatusServiceUnavailable)
+						}
+						_ = json.NewEncoder(w).Encode(map[string]any{"ready": ready, "installed": len(plan.InstalledNames()), "enabled": len(plan.Names()), "timers": len(plan.Bindings("timer"))})
+					})
+				}
 				r.Get("/readyz/worker", func(w http.ResponseWriter, _ *http.Request) {
 					s := worker.State()
 					w.Header().Set("Content-Type", "application/json")
