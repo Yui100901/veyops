@@ -11,7 +11,7 @@ import {
   readBytes,
   withLocalEngine,
 } from './engine';
-import { inspectImage, imageProgress } from './images';
+import { inspectImage, imageProgress, registryAuthHeader } from './images';
 
 export interface BuildContainer {
   taskId: string;
@@ -81,7 +81,7 @@ export async function runBuildContainer(
         await imageProgress(
           engine,
           '/images/create?' + new URLSearchParams({ fromImage: job.image }),
-          Buffer.from('{}').toString('base64url'),
+          registryAuthHeader(''),
         );
         image = await inspectImage(engine, job.image);
       }

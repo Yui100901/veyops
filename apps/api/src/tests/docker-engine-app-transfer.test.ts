@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pack } from 'tar-stream';
 import { seal, unpack, rewrap, validateManifest } from '../modules/app-transfers/bundle';
 import { treeReceipt } from '../infrastructure/docker/app-transfer/volume';
@@ -25,6 +26,7 @@ import {
   withLocalEngine,
   readBytes,
 } from '../infrastructure/docker/engine';
+import { listContainers } from '../infrastructure/docker/containers';
 import { DockerResources } from '../infrastructure/docker/resources';
 import { inspectImage, removeImage } from '../infrastructure/docker/images';
 
@@ -475,6 +477,15 @@ test(
           const input = { ids: [dataId, serviceId], volumes: [vol], quiesced: true, offline: true };
           assert.match((await capturePlan(source, input)).blocks.join(), /写入/);
           await api.control(dataId, 'STOP');
+          // The daemon can acknowledge STOP before its list snapshot catches up with inspect.
+          // Wait only for our writer. A different writer must still block the capture below.
+          for (let attempt = 0; ; attempt++) {
+            const state = (await api.container(dataId)).State.Status;
+            const listed = (await listContainers(source)).find((c) => c.Id === dataId)?.State;
+            if (state === 'exited' && listed === 'exited') break;
+            if (attempt >= 50) assert.fail(`writer did not exit: inspect=${state}, list=${listed}`);
+            await delay(100, undefined, { signal: s });
+          }
           const p = await capturePlan(source, input);
           assert.deepEqual(p.blocks, []);
           const m = await captureApp(source, input, owner, stage, p.fingerprint, journal);
@@ -506,6 +517,7 @@ test(
           const originalStream = target.stream.bind(target);
           let cuts = 0;
           const interruptedPlan = await restorePlan(target, portable, restoreOptions, interrupted);
+          assert.deepEqual(interruptedPlan.blocks, []);
           target.stream = async (path, method, body, headers) => {
             if (method === 'PUT' && path.includes('/archive?') && body) {
               cuts++;

@@ -6,9 +6,27 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Server, utils } from 'ssh2';
 import { SshService } from '../infrastructure/ssh/ssh.service';
 import { Readable } from 'node:stream';
-import { imageProgress, inspectImage } from '../infrastructure/docker/images';
+import { imageProgress, inspectImage, registryAuthHeader } from '../infrastructure/docker/images';
 import { EngineError, withLocalEngine, readBytes } from '../infrastructure/docker/engine';
 import { dockerLogs, dockerLogEntries, containerPath } from '../infrastructure/docker/containers';
+
+test('Docker registry headers keep URL-safe Base64 padding for every payload length', () => {
+  const address = '127.0.0.1:5111';
+  const lengths = new Set<number>();
+  for (const password of ['x'.repeat(47), 'x'.repeat(48), 'x'.repeat(49), '测试🔑?>']) {
+    const credentials = { username: 'runner', password };
+    const header = registryAuthHeader(address, credentials);
+    assert.equal(header.length % 4, 0);
+    assert.match(header, /^[a-zA-Z0-9_-]+={0,2}$/);
+    lengths.add(header.length - header.replace(/=+$/, '').length);
+    assert.deepEqual(JSON.parse(Buffer.from(header, 'base64url').toString()), {
+      ...credentials,
+      serveraddress: address,
+    });
+  }
+  assert.equal(lengths.size, 3);
+  assert.equal(registryAuthHeader(''), 'e30=');
+});
 
 test('Engine HTTP negotiates a supported version over SSH streamlocal, validates the host and decodes framed logs', async (t) => {
   const id = 'f'.repeat(64);
@@ -207,7 +225,7 @@ test(
       await imageProgress(
         engine,
         '/images/create?' + new URLSearchParams({ fromImage: image }),
-        Buffer.from('{}').toString('base64url'),
+        registryAuthHeader(''),
       );
       const pinned = await inspectImage(engine, image);
       assert.ok(pinned?.Id);
@@ -561,14 +579,8 @@ test(
       !process.env.TEST_DOCKER_IMAGE,
   },
   async () => {
-    const {
-      tagImage,
-      removeImage,
-      registryAuthHeader,
-      pushImage,
-      verifyPushedTag,
-      registryClientConfig,
-    } = await import('../infrastructure/docker/images.js');
+    const { tagImage, removeImage, pushImage, verifyPushedTag, registryClientConfig } =
+      await import('../infrastructure/docker/images.js');
     const address = process.env.TEST_DOCKER_REGISTRY!;
     assert.match(address, /^127\.0\.0\.1:\d{1,5}$/);
     const repository = address + '/veyops/fixture';
