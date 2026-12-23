@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { createConnection } from 'node:net';
 import { createHash, randomUUID } from 'node:crypto';
@@ -35,9 +36,15 @@ test('Engine HTTP negotiates a supported version over SSH streamlocal, validates
     res.writeHead(404);
     res.end();
   });
-  await new Promise<void>((r, j) => daemon.once('error', j).listen(0, '127.0.0.1', r));
+  daemon.listen(0, '127.0.0.1');
+  await once(daemon, 'listening');
+  t.after(() => {
+    daemon.closeAllConnections();
+    daemon.close();
+  });
   const port = (daemon.address() as import('node:net').AddressInfo).port;
-  const key = utils.generateKeyPairSync('ed25519');
+  // ssh2 1.17 can truncate a leading zero in an Ed25519 public key.
+  const key = utils.generateKeyPairSync('ecdsa', { bits: 256 });
   const hostKey = Buffer.from(key.public.split(' ')[1]!, 'base64');
   const sshd = new Server({ hostKeys: [key.private] }, (client) => {
     client.on('error', () => {});
@@ -71,11 +78,10 @@ test('Engine HTTP negotiates a supported version over SSH streamlocal, validates
       peer.pipe(stream).pipe(peer);
     });
   });
-  await new Promise<void>((r) => sshd.listen(0, '127.0.0.1', r));
-  t.after(async () => {
+  sshd.listen(0, '127.0.0.1');
+  await once(sshd, 'listening');
+  t.after(() => {
     sshd.close();
-    daemon.closeAllConnections();
-    daemon.close();
   });
   const service = new SshService({ decrypt: async () => ({ password: 'fixture' }) } as never);
   const target = {
