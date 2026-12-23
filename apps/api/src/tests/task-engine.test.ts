@@ -783,8 +783,14 @@ async function verifySharedSlots(provided?: DatabaseService) {
     assert.equal((await tasks.get(remote.id)).status, 'PENDING');
     assert.equal((await tasks.get(after.id)).status, 'PENDING');
     assert.equal((await tasks.get(standalone.id)).status, 'PENDING');
+    // This fixture polls manually. Releasing a gate wakes handlers but does
+    // not wait for either server's slot to be released in the database.
     releaseCommand();
-    await waitFor(async () => (await tasks.get(first.id)).status === 'SUCCESS');
+    await waitFor(
+      async () =>
+        (await tasks.get(first.id)).status === 'SUCCESS' &&
+        (await tasks.get(separate.id)).status === 'SUCCESS',
+    );
     await worker.tick();
     await waitFor(async () => (await tasks.get(remote.id)).status === 'SUCCESS');
     assert.equal((await tasks.get(after.id)).status, 'PENDING');
@@ -801,7 +807,15 @@ async function verifySharedSlots(provided?: DatabaseService) {
     });
     await worker.tick();
     assert.equal((await tasks.get(after.id)).status, 'PENDING');
+    // Finish both inherited tasks before retiring their parent reservation.
     releaseNodes();
+    await waitFor(
+      async () =>
+        (await tasks.get(left.id)).status === 'SUCCESS' &&
+        (await tasks.get(right.id)).status === 'SUCCESS',
+    );
+    assert.equal((await tasks.get(after.id)).status, 'PENDING');
+    assert.equal((await tasks.get(standalone.id)).status, 'PENDING');
     await database.db
       .updateTable('execution_flow_runs')
       .set({ status: 'SUCCESS', finished_at: Date.now() })
