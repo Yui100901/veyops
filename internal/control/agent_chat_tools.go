@@ -188,9 +188,9 @@ func (turn *chatTurn) tools() ([]object, map[string]bool) {
 			props[k] = object{"type": "string"}
 		}
 	}
-	add("list_execution_flows", "默认列出当前发布入口。新建上游触发时传 draft=true，查询草稿入口 ID 及各自登记的产物定义 ID。", "projectId", "SERVICE")
+	add("list_execution_flows", "核对依赖、触发状态、缺失或重复时先用 draft=false（默认）读取发布入口。publishedTriggers 是已登记规则，artifactInputs 是消费来源。仅在起草时用 draft=true 查草稿入口 ID 和输出，不含触发与输入信息。", "projectId", "SERVICE")
 	if allowed["list_execution_flows"] {
-		obj(at(defs[len(defs)-1], "function", "parameters", "properties"))["draft"] = object{"type": "boolean"}
+		obj(at(defs[len(defs)-1], "function", "parameters", "properties"))["draft"] = object{"type": "boolean", "description": "默认 false 查发布现状。true 只查草稿输出，不能用于判断规则或输入缺失。"}
 	}
 	if (turn.scope.Role == "ADMIN" || turn.scope.Role == "OPERATOR") && (turn.mode == "CONFIRM" || turn.mode == "FULL_CONTROL") && (kind == "" || kind == "SERVICE") {
 		defs = append(defs, agentFlowSchema())

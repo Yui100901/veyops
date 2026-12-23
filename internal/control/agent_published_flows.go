@@ -2,6 +2,19 @@ package control
 
 import "strings"
 
+// Published and draft views must filter the same repository and page scopes.
+func (turn *chatTurn) canReadFlowIndex(flow object, project string, scopes map[string]proposalScope) bool {
+	if !visibleAgentFlow(flow, turn.page) {
+		return false
+	}
+	start := findObject(items(flow["nodes"]), "type", "START")
+	var repos []string
+	for _, source := range items(at(start, "start", "sources")) {
+		repos = append(repos, field(obj(source), "repositoryId"))
+	}
+	return checkToolScope(scopes, "list_execution_flows", project, nil, repos) == nil
+}
+
 // Project the current published version inside the caller's signed read
 // snapshot. Never forward a trigger DTO, raw graph, or webhook path to a model.
 func (turn *chatTurn) publishedFlowIndex(q *request, project string, scopes map[string]proposalScope) (any, error) {
@@ -22,18 +35,11 @@ func (turn *chatTurn) publishedFlowIndex(q *request, project string, scopes map[
 		sources := map[string][]any{}
 		for _, raw := range items(def["flows"]) {
 			flow := obj(raw)
-			if !visibleAgentFlow(flow, turn.page) {
+			if !turn.canReadFlowIndex(flow, project, scopes) {
 				continue
 			}
 			start := findObject(items(flow["nodes"]), "type", "START")
 			checkouts := items(at(start, "start", "sources"))
-			repos := []string{}
-			for _, s := range checkouts {
-				repos = append(repos, field(obj(s), "repositoryId"))
-			}
-			if checkToolScope(scopes, "list_execution_flows", project, nil, repos) != nil {
-				continue
-			}
 			id := field(flow, "id")
 			service, _ := at(start, "start", "release", "serviceId").(string)
 			entry := object{"id": id, "name": flow["name"], "serviceId": nullText(service), "version": row["version"],

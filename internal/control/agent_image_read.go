@@ -1,6 +1,7 @@
 package control
 
 import (
+	"errors"
 	"math"
 	"slices"
 	"strings"
@@ -25,7 +26,7 @@ func agentServerImageSchema() object {
 
 func agentRegistrySchema() object {
 	return object{"type": "function", "function": object{
-		"name": browseRegistryTool, "description": "不传参数列出镜像仓库。指定 registryId 浏览镜像库，增加 repository 列出标签，after 可翻页。",
+		"name": browseRegistryTool, "description": "不传参数列出镜像仓库。指定 registryId 浏览镜像库，增加 repository 列出标签，after 可翻页。仅在需要仓库实况时使用。目录产物或起草运行时选版无需查询。读取失败表示未核实，不代表仓库为空。",
 		"parameters": object{"type": "object", "additionalProperties": false,
 			"properties": object{"registryId": object{"type": "string"}, "repository": object{"type": "string"}, "after": object{"type": "string"}},
 			"required":   []string{}},
@@ -174,7 +175,17 @@ func (turn *chatTurn) browseImageRegistry(q *request, args object) (any, error) 
 	// and the response, including the exact credential used by the client.
 	page, err := q.registryImagePage(g.row, g.binding, repo, after, turn.imageLinks(g.scopes, browseRegistryTool, nil))
 	if err != nil {
-		return nil, err
+		var bad *problem
+		if !errors.As(err, &bad) || bad.status != 502 {
+			return nil, err
+		}
+		if cause := q.Context().Err(); cause != nil {
+			return nil, cause
+		}
+		// A registry is optional when drafting against project definitions.
+		// Store a redacted failure, never an empty catalog or a partial page.
+		// Revalidate the grant below on failure as well as success.
+		page = object{"available": false, "error": "镜像仓库读取失败，实际镜像与标签尚未核实。请核对仓库和访问权限。不能据此判断镜像存在或缺失。"}
 	}
 	current, err := turn.read(q, lookup)
 	if err != nil {
